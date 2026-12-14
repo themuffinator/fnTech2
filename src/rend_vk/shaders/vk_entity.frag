@@ -574,7 +574,20 @@ float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal, bool allow_d
     if (allow_dual_cube && SHADOW_FILTER_SPEC != 2 && result > 0.001) {
         int dyn_layer = shadow_page_dyn_layer(page);
         if (dyn_layer >= 0) {
-            result = min(result, shadow_compare_depth_pl(pool, float(dyn_layer), tc.xy, tc.z - bias));
+            float dlay = float(dyn_layer);
+            float dref = tc.z - bias;
+            float dyn_vis;
+            if (SHADOW_FILTER_SPEC == 0 || filter_mode < 0.5) {
+                dyn_vis = shadow_compare_depth_pl(pool, dlay, tc.xy, dref);
+            } else {
+                vec2 dr = vec2(texel_size * clamp(shadow_global.z * 0.65, 0.5, 2.5));
+                dyn_vis = 0.25 * (
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2(-dr.x, -dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2( dr.x, -dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2(-dr.x,  dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2( dr.x,  dr.y), dref));
+            }
+            result = min(result, dyn_vis);
         }
     }
     result = clamp(result, 0.0, 1.0);
@@ -1039,6 +1052,7 @@ void main() {
 // light receiver work.  It preserves the generic lightmap, intensity, and
 // fog formula while avoiding its unrelated material and shadow branches.
 void main() {
+    float ssr_mat_weight = 0.0;
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     vec4 base = sample_retro_base(tex_sampler, uv);
     // GPU inline-BSP fast-light batches are accepted only after the native
@@ -1058,6 +1072,9 @@ void main() {
 #ifndef VK_ENTITY_GPU_BMODEL_FAST_LIT_NO_FOG
     apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
 #endif
+    if (r14_ssr.x > 0.5) {
+        out_color.a = 0.0;
+    }
 #ifdef VK_ENTITY_BLOOM_MRT
     out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
 #endif
@@ -1068,6 +1085,7 @@ void main() {
 // alpha-tested inputs, so this companion is deliberately discard-free and
 // preserves only base texture, optional intensity, and surface fog.
 void main() {
+    float ssr_mat_weight = 0.0;
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     out_color = sample_retro_base(tex_sampler, uv);
     if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
@@ -1076,6 +1094,9 @@ void main() {
 #ifndef VK_ENTITY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG
     apply_fog(out_color.rgb, false);
 #endif
+    if (r14_ssr.x > 0.5) {
+        out_color.a = 0.0;
+    }
 #ifdef VK_ENTITY_BLOOM_MRT
     out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
 #endif
@@ -1167,6 +1188,7 @@ vec3 pbr_eval_probes(vec3 pos, vec3 R, out float probe_weight) {
 }
 #endif
 void main() {
+    float ssr_mat_weight = 0.0;
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     vec4 base = sample_retro_base(tex_sampler, uv);
 #ifndef VK_ENTITY_OPAQUE_NO_DISCARD
@@ -1319,8 +1341,14 @@ void main() {
             float oa = base.a * in_color.a;
             out_color = vec4(mix(base.rgb + glow_emission, lum * in_color.rgb, oa), base.a);
             float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    float orig_ent_alpha = out_color.a;
+#ifdef VK_ENTITY_OPAQUE_NO_DISCARD
+    if (r14_ssr.x > 0.5) {
+        out_color.a = ssr_mat_weight;
+    }
+#endif
 #ifdef VK_ENTITY_BLOOM_MRT
-            out_bloom = vec4(glow_emission * (fog_atten * (1.0 - oa)), out_color.a);
+            out_bloom = vec4(glow_emission * (fog_atten * (1.0 - oa)), orig_ent_alpha);
 #endif
             return;
         }
@@ -1334,6 +1362,12 @@ void main() {
         }
         out_color.rgb += glow_emission;
         float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    float orig_ent_alpha = out_color.a;
+#ifdef VK_ENTITY_OPAQUE_NO_DISCARD
+    if (r14_ssr.x > 0.5) {
+        out_color.a = ssr_mat_weight;
+    }
+#endif
 #ifdef VK_ENTITY_BLOOM_MRT
         // Match OpenGL mesh.c (GLS_ITEM_COLORIZE strips GLS_BLOOM_MASK so the
         // colorized overlay pass does not double-emit bloom over the base pass).
@@ -1350,6 +1384,12 @@ void main() {
         rim *= rim;
         out_color = vec4(in_color.rgb * rim, in_color.a * rim);
         float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    float orig_ent_alpha = out_color.a;
+#ifdef VK_ENTITY_OPAQUE_NO_DISCARD
+    if (r14_ssr.x > 0.5) {
+        out_color.a = ssr_mat_weight;
+    }
+#endif
 #ifdef VK_ENTITY_BLOOM_MRT
         vec3 rim_bloom = vec3(0.0);
         float rim_alpha = 0.0;
@@ -1680,6 +1720,17 @@ void main() {
             vec3 cc_ibl = cc_env * (0.04 * dfg_cc.x + dfg_cc.y) * (pbr_cc_s * r10_pbr.z * spec_ao * horiz);
             lit_lin = lit_lin * (1.0 - max(fc_k, fc_ibl)) + irr_lin * (cc_k * spec_ao) + cc_ibl;
         }
+        if (r14_ssr.x > 0.5) {
+            float ssr_max_r = clamp(r14_ssr.y, 0.05, 0.95);
+            float ssr_base_w = 1.0 - smoothstep(ssr_max_r * 0.55, ssr_max_r, pbr_rough);
+            float ssr_f0 = max(dot(f0, vec3(0.3333)), 0.04);
+            float ssr_fres = ssr_f0 + (1.0 - ssr_f0) * pow(1.0 - ndv, 5.0);
+            float ssr_cc_w = (pbr_cc_s > 0.001)
+                ? (pbr_cc_s * (1.0 - smoothstep(ssr_max_r * 0.55, ssr_max_r, pbr_cc_r)) *
+                   (0.04 + 0.96 * pow(1.0 - ndv, 5.0)))
+                : 0.0;
+            ssr_mat_weight = clamp(max(ssr_base_w * ssr_fres * (0.45 + 0.55 * pbr_metal), ssr_cc_w) * spec_ao, 0.0, 0.85);
+        }
         int dbg = int(r10_pbr2.w + 0.5);
         if (dbg == 1)      lit_lin = albedo_lin;
         else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
@@ -1725,6 +1776,12 @@ void main() {
                          (fx_params.x * 0.65 * up_w * dist_fade);
     }
     float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    float orig_ent_alpha = out_color.a;
+#ifdef VK_ENTITY_OPAQUE_NO_DISCARD
+    if (r14_ssr.x > 0.5) {
+        out_color.a = ssr_mat_weight;
+    }
+#endif
 #ifdef VK_ENTITY_BLOOM_MRT
     vec3 mrt_emission = vec3(0.0);
     if ((in_flags & VK_ENTITY_VERTEX_BLOOM_SHELL) != 0u) {
@@ -1749,7 +1806,7 @@ void main() {
         }
         mrt_emission *= fog_atten;
     }
-    out_bloom = vec4(mrt_emission, out_color.a);
+    out_bloom = vec4(mrt_emission, orig_ent_alpha);
 #endif
 }
 #endif

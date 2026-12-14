@@ -1268,6 +1268,7 @@ static bool VK_MD5_ComputeNormals(vk_md5_mesh_t *mesh,
 
     for (uint32_t i = 0; i < mesh->num_verts; i++) {
         vk_md5_vertex_t *vert = &mesh->vertices[i];
+        VectorClear(vert->normal);
         vec3_t *normal = HashMap_Lookup(vec3_t, position_normals,
                                         &final_vertices[i]);
         if (!normal) {
@@ -1537,6 +1538,144 @@ static bool VK_MD5_ParseMesh(vk_md5_t *out_md5, const char *source)
         }
         if (!VK_MD5_ComputeNormals(mesh, base_joints)) {
             VK_MD5_ParseError("could not compute MD5 vertex normals");
+        }
+
+        /* REND-20: Shape-preserving load-time Phong subdivision for MD5 skeletal meshes */
+        {
+            int req_level = R_ModelSubdiv_GetLevel();
+            if (req_level > 0 && mesh->num_verts >= 3u && mesh->num_indices >= 3u &&
+                (mesh->num_indices % 3u) == 0u && parsed.num_joints > 0u) {
+                int level = req_level;
+                while (level > 0) {
+                    uint64_t est_tris = (uint64_t)(mesh->num_indices / 3u) << (2 * level);
+                    uint64_t est_verts = (uint64_t)mesh->num_verts + est_tris * 3ULL;
+                    uint64_t est_weights = (uint64_t)mesh->num_weights +
+                                           (est_verts - (uint64_t)mesh->num_verts) * 4ULL;
+                    if (est_verts <= UINT16_MAX &&
+                        est_tris * 3ULL <= VK_MD5_MAX_INDICES &&
+                        est_weights <= VK_MD5_MAX_WEIGHTS && est_weights <= UINT16_MAX) {
+                        break;
+                    }
+                    level--;
+                }
+                if (level > 0) {
+                    r_subdiv_vertex_t *in_v = calloc((size_t)mesh->num_verts, sizeof(*in_v));
+                    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
+                    if (in_v && in_i) {
+                        for (uint32_t ii = 0; ii < mesh->num_indices; ii++)
+                            in_i[ii] = (uint32_t)mesh->indices[ii];
+                        for (uint32_t vi = 0; vi < mesh->num_verts; vi++) {
+                            const vk_md5_vertex_t *mv = &mesh->vertices[vi];
+                            vec3_t bp = { 0, 0, 0 };
+                            uint16_t top_j[4] = { 0, 0, 0, 0 };
+                            float top_w[4] = { 0, 0, 0, 0 };
+                            for (uint32_t wi = 0; wi < mv->count; wi++) {
+                                uint32_t widx = (uint32_t)mv->start + wi;
+                                const vk_md5_weight_t *wt = &mesh->weights[widx];
+                                uint8_t jn = mesh->jointnums[widx];
+                                const vk_md5_base_joint_t *jt = &base_joints[jn];
+                                vec3_t wv;
+                                Quat_RotatePoint(jt->orient, wt->pos, wv);
+                                VectorAdd(jt->pos, wv, wv);
+                                VectorMA(bp, wt->bias, wv, bp);
+                                int min_k = 0;
+                                for (int k = 1; k < 4; k++)
+                                    if (top_w[k] < top_w[min_k]) min_k = k;
+                                if (wt->bias > top_w[min_k]) {
+                                    top_w[min_k] = wt->bias;
+                                    top_j[min_k] = (uint16_t)jn;
+                                }
+                            }
+                            float wsum = top_w[0] + top_w[1] + top_w[2] + top_w[3];
+                            if (wsum > 1e-6f) {
+                                for (int k = 0; k < 4; k++) top_w[k] /= wsum;
+                            } else {
+                                top_w[0] = 1.0f;
+                            }
+                            VectorCopy(bp, in_v[vi].pos);
+                            in_v[vi].uv[0] = mesh->tcoords[vi].st[0];
+                            in_v[vi].uv[1] = mesh->tcoords[vi].st[1];
+                            for (int k = 0; k < 4; k++) {
+                                in_v[vi].joints[k] = top_j[k];
+                                in_v[vi].weights[k] = top_w[k];
+                            }
+                        }
+                        r_subdiv_mesh_t sm;
+                        if (R_ModelSubdiv_Apply(in_v, mesh->num_verts, in_i,
+                                                mesh->num_indices, level,
+                                                R_ModelSubdiv_GetCreaseDegrees(), true, &sm) &&
+                            sm.num_vertices <= UINT16_MAX && sm.num_indices <= VK_MD5_MAX_INDICES) {
+                            uint32_t extra_weights = 0;
+                            for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
+                                for (int k = 0; k < 4; k++)
+                                    if (sm.vertices[vi].weights[k] > 1e-5f) extra_weights++;
+                            }
+                            uint32_t total_weights = mesh->num_weights + extra_weights;
+                            if (total_weights <= VK_MD5_MAX_WEIGHTS && total_weights <= UINT16_MAX) {
+                                vk_md5_vertex_t *nv = calloc(sm.num_vertices, sizeof(*nv));
+                                vk_md5_tc_t     *nt = calloc(sm.num_vertices, sizeof(*nt));
+                                uint16_t        *ni = calloc(sm.num_indices, sizeof(*ni));
+                                vk_md5_weight_t *nw = calloc(total_weights, sizeof(*nw));
+                                uint8_t         *nj = calloc(total_weights, sizeof(*nj));
+                                if (nv && nt && ni && nw && nj) {
+                                    memcpy(nv, mesh->vertices, (size_t)mesh->num_verts * sizeof(*nv));
+                                    memcpy(nw, mesh->weights, (size_t)mesh->num_weights * sizeof(*nw));
+                                    memcpy(nj, mesh->jointnums, (size_t)mesh->num_weights * sizeof(*nj));
+                                    for (uint32_t vi = 0; vi < sm.num_vertices; vi++) {
+                                        nt[vi].st[0] = sm.vertices[vi].uv[0];
+                                        nt[vi].st[1] = sm.vertices[vi].uv[1];
+                                    }
+                                    for (uint32_t ii = 0; ii < sm.num_indices; ii++)
+                                        ni[ii] = (uint16_t)sm.indices[ii];
+                                    uint32_t wcur = mesh->num_weights;
+                                    for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
+                                        const r_subdiv_vertex_t *sv = &sm.vertices[vi];
+                                        nv[vi].start = (uint16_t)wcur;
+                                        uint16_t wcnt = 0;
+                                        for (int k = 0; k < 4; k++) {
+                                            if (sv->weights[k] <= 1e-5f)
+                                                continue;
+                                            uint16_t jn = (sv->joints[k] < (uint16_t)parsed.num_joints)
+                                                ? sv->joints[k] : 0;
+                                            const vk_md5_base_joint_t *jt = &base_joints[jn];
+                                            vec3_t rel, jpos;
+                                            quat_t invq;
+                                            VectorSubtract(sv->pos, jt->pos, rel);
+                                            Quat_Conjugate(jt->orient, invq);
+                                            Quat_RotatePoint(invq, rel, jpos);
+                                            nw[wcur].bias = sv->weights[k];
+                                            VectorCopy(jpos, nw[wcur].pos);
+                                            nj[wcur] = (uint8_t)jn;
+                                            wcur++;
+                                            wcnt++;
+                                        }
+                                        nv[vi].count = wcnt;
+                                    }
+                                    free(mesh->vertices);
+                                    free(mesh->tcoords);
+                                    free(mesh->indices);
+                                    free(mesh->weights);
+                                    free(mesh->jointnums);
+                                    mesh->vertices = nv;
+                                    mesh->tcoords = nt;
+                                    mesh->indices = ni;
+                                    mesh->weights = nw;
+                                    mesh->jointnums = nj;
+                                    mesh->num_verts = sm.num_vertices;
+                                    mesh->num_indices = sm.num_indices;
+                                    mesh->num_weights = wcur;
+                                    VK_MD5_ComputeNormals(mesh, base_joints);
+                                } else {
+                                    free(nv); free(nt); free(ni); free(nw); free(nj);
+                                }
+                            }
+                        }
+                        R_ModelSubdiv_Free(&sm);
+                    }
+                    free(in_v);
+                    free(in_i);
+                }
+            }
         }
     }
 
@@ -3707,6 +3846,9 @@ static bool VK_Entity_EnsureBatchCapacity(uint32_t needed)
 
 static VkDescriptorSet VK_Entity_SetForImage(qhandle_t handle)
 {
+    if (handle > 0) {
+        VK_UI_TouchImageForStreaming(handle, 128.0f);
+    }
     VkDescriptorSet set = VK_UI_GetDescriptorSetForImage(handle);
     return set ? set : vk_entity.white_set;
 }
@@ -10080,32 +10222,18 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
         }
         mesh->skins[0] = skin_h;
         if (gmat && skin_h > 0) {
-            r_material_t *mat = R_Material_Register(skin_path[0] ? skin_path : model->name,
-                                                    IT_SKIN, 0, -1, skin_h);
-            if (mat) {
-                mat->roughness = Q_clipf(gmat->roughness_factor, 0.04f, 1.0f);
-                mat->metallic = Q_clipf(gmat->metallic_factor, 0.0f, 1.0f);
-                mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
-                mat->source = R_MAT_SRC_MAT_FILE;
-                if (gmat->normal_uri[0]) {
-                    char norm_path[MAX_QPATH];
-                    VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
-                    qhandle_t nh = VK_UI_RegisterImage(norm_path, IT_SKIN, IF_NONE);
-                    if (nh > 0) {
-                        mat->normal_handle = nh;
-                        mat->flags |= R_MAT_FLAG_HAS_NORMAL;
-                    }
-                }
-                if (gmat->mr_uri[0]) {
-                    char orm_path[MAX_QPATH];
-                    VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
-                    qhandle_t oh = VK_UI_RegisterImage(orm_path, IT_SKIN, IF_NONE);
-                    if (oh > 0) {
-                        mat->orm_handle = oh;
-                        mat->flags |= R_MAT_FLAG_HAS_ORM;
-                    }
-                }
+            char norm_path[MAX_QPATH] = { 0 };
+            char orm_path[MAX_QPATH] = { 0 };
+            if (gmat->normal_uri[0]) {
+                VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
             }
+            if (gmat->mr_uri[0]) {
+                VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
+            }
+            VK_UI_ApplyAuthoredPbr(skin_h, gmat->roughness_factor,
+                                   gmat->metallic_factor,
+                                   norm_path[0] ? norm_path : NULL,
+                                   orm_path[0] ? orm_path : NULL);
         }
 
         for (uint32_t v = 0; v < num_verts; v++) {
@@ -10199,40 +10327,50 @@ static void VK_Entity_SubdivideMd2Mesh(vk_md2_t *mesh)
     }
 
     const float crease_deg = R_ModelSubdiv_GetCreaseDegrees();
-    r_subdiv_vertex_t *in_v = malloc((size_t)mesh->num_vertices * sizeof(*in_v));
+    const size_t total_in_verts = (size_t)mesh->num_frames * (size_t)mesh->num_vertices;
+    r_subdiv_vertex_t *in_frames = malloc(total_in_verts * sizeof(*in_frames));
     uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
-    if (!in_v || !in_i) {
-        free(in_v);
+    if (!in_frames || !in_i) {
+        free(in_frames);
         free(in_i);
         return;
     }
     for (uint32_t i = 0; i < mesh->num_indices; i++) {
         in_i[i] = (uint32_t)mesh->indices[i];
     }
-    for (uint32_t v = 0; v < mesh->num_vertices; v++) {
-        memset(&in_v[v], 0, sizeof(in_v[v]));
-        VectorCopy(&mesh->positions[v * 3u], in_v[v].pos);
-        VectorCopy(&mesh->normals[v * 3u], in_v[v].normal);
-        in_v[v].uv[0] = mesh->uv[v * 2u + 0u];
-        in_v[v].uv[1] = mesh->uv[v * 2u + 1u];
+    for (uint32_t f = 0; f < mesh->num_frames; f++) {
+        size_t base = (size_t)f * (size_t)mesh->num_vertices;
+        for (uint32_t v = 0; v < mesh->num_vertices; v++) {
+            r_subdiv_vertex_t *dv = &in_frames[base + v];
+            memset(dv, 0, sizeof(*dv));
+            VectorCopy(&mesh->positions[(base + v) * 3u], dv->pos);
+            VectorCopy(&mesh->normals[(base + v) * 3u], dv->normal);
+            dv->uv[0] = mesh->uv[v * 2u + 0u];
+            dv->uv[1] = mesh->uv[v * 2u + 1u];
+        }
     }
 
-    r_subdiv_mesh_t sm0;
-    if (!R_ModelSubdiv_Apply(in_v, mesh->num_vertices, in_i, mesh->num_indices,
-                             level, crease_deg, false, &sm0) ||
-        sm0.num_vertices > UINT16_MAX) {
-        R_ModelSubdiv_Free(&sm0);
-        free(in_v);
+    r_subdiv_vertex_t *out_frames = NULL;
+    uint32_t *out_idx = NULL;
+    uint32_t out_nv = 0, out_ni = 0;
+    if (!R_ModelSubdiv_ApplyMultiFrame(in_frames, mesh->num_frames, mesh->num_vertices,
+                                       in_i, mesh->num_indices, level, crease_deg, false,
+                                       &out_frames, &out_nv, &out_idx, &out_ni) ||
+        out_nv > UINT16_MAX) {
+        free(out_frames);
+        free(out_idx);
+        free(in_frames);
         free(in_i);
         return;
     }
 
     size_t frame_verts = 0, vec_comps = 0, uv_comps = 0;
-    if (!VK_Entity_ArrayBytes(mesh->num_frames, sm0.num_vertices, &frame_verts, "subdiv frame verts") ||
+    if (!VK_Entity_ArrayBytes(mesh->num_frames, out_nv, &frame_verts, "subdiv frame verts") ||
         !VK_Entity_ArrayBytes(frame_verts, 3, &vec_comps, "subdiv vectors") ||
-        !VK_Entity_ArrayBytes(sm0.num_vertices, 2, &uv_comps, "subdiv UVs")) {
-        R_ModelSubdiv_Free(&sm0);
-        free(in_v);
+        !VK_Entity_ArrayBytes(out_nv, 2, &uv_comps, "subdiv UVs")) {
+        free(out_frames);
+        free(out_idx);
+        free(in_frames);
         free(in_i);
         return;
     }
@@ -10240,69 +10378,45 @@ static void VK_Entity_SubdivideMd2Mesh(vk_md2_t *mesh)
     float *new_pos = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv pos");
     float *new_nrm = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv nrm");
     float *new_uv  = VK_Entity_CallocArray(uv_comps, sizeof(float), "subdiv uv");
-    uint16_t *new_idx = VK_Entity_CallocArray(sm0.num_indices, sizeof(uint16_t), "subdiv idx");
+    uint16_t *new_idx = VK_Entity_CallocArray(out_ni, sizeof(uint16_t), "subdiv idx");
     if (!new_pos || !new_nrm || !new_uv || !new_idx) {
         free(new_pos); free(new_nrm); free(new_uv); free(new_idx);
-        R_ModelSubdiv_Free(&sm0);
-        free(in_v);
-        free(in_i);
+        free(out_frames); free(out_idx);
+        free(in_frames); free(in_i);
         return;
     }
 
-    for (uint32_t v = 0; v < sm0.num_vertices; v++) {
-        new_uv[v * 2u + 0u] = sm0.vertices[v].uv[0];
-        new_uv[v * 2u + 1u] = sm0.vertices[v].uv[1];
+    for (uint32_t v = 0; v < out_nv; v++) {
+        new_uv[v * 2u + 0u] = out_frames[v].uv[0];
+        new_uv[v * 2u + 1u] = out_frames[v].uv[1];
     }
-    for (uint32_t i = 0; i < sm0.num_indices; i++) {
-        new_idx[i] = (uint16_t)sm0.indices[i];
+    for (uint32_t i = 0; i < out_ni; i++) {
+        new_idx[i] = (uint16_t)out_idx[i];
     }
 
     /* Note: mesh->frame_bounds and frame_radii remain UNTOUCHED (base-vertex bounds isolation) */
-    bool ok_all = true;
     for (uint32_t f = 0; f < mesh->num_frames; f++) {
-        r_subdiv_mesh_t smf;
-        const r_subdiv_mesh_t *src_sm = &sm0;
-        if (f > 0) {
-            size_t src_base = (size_t)f * (size_t)mesh->num_vertices;
-            for (uint32_t v = 0; v < mesh->num_vertices; v++) {
-                VectorCopy(&mesh->positions[(src_base + v) * 3u], in_v[v].pos);
-                VectorCopy(&mesh->normals[(src_base + v) * 3u], in_v[v].normal);
-            }
-            if (!R_ModelSubdiv_Apply(in_v, mesh->num_vertices, in_i, mesh->num_indices,
-                                     level, crease_deg, false, &smf) ||
-                smf.num_vertices != sm0.num_vertices) {
-                R_ModelSubdiv_Free(&smf);
-                ok_all = false;
-                break;
-            }
-            src_sm = &smf;
-        }
-        size_t dst_base = (size_t)f * (size_t)sm0.num_vertices;
-        for (uint32_t v = 0; v < sm0.num_vertices; v++) {
-            VectorCopy(src_sm->vertices[v].pos, &new_pos[(dst_base + v) * 3u]);
-            VectorCopy(src_sm->vertices[v].normal, &new_nrm[(dst_base + v) * 3u]);
-        }
-        if (f > 0) {
-            R_ModelSubdiv_Free(&smf);
+        size_t dst_base = (size_t)f * (size_t)out_nv;
+        for (uint32_t v = 0; v < out_nv; v++) {
+            VectorCopy(out_frames[dst_base + v].pos, &new_pos[(dst_base + v) * 3u]);
+            VectorCopy(out_frames[dst_base + v].normal, &new_nrm[(dst_base + v) * 3u]);
         }
     }
 
-    if (ok_all) {
-        free(mesh->positions);
-        free(mesh->normals);
-        free(mesh->uv);
-        free(mesh->indices);
-        mesh->positions = new_pos;
-        mesh->normals = new_nrm;
-        mesh->uv = new_uv;
-        mesh->indices = new_idx;
-        mesh->num_vertices = sm0.num_vertices;
-        mesh->num_indices = sm0.num_indices;
-    } else {
-        free(new_pos); free(new_nrm); free(new_uv); free(new_idx);
-    }
-    R_ModelSubdiv_Free(&sm0);
-    free(in_v);
+    free(mesh->positions);
+    free(mesh->normals);
+    free(mesh->uv);
+    free(mesh->indices);
+    mesh->positions = new_pos;
+    mesh->normals = new_nrm;
+    mesh->uv = new_uv;
+    mesh->indices = new_idx;
+    mesh->num_vertices = out_nv;
+    mesh->num_indices = out_ni;
+
+    free(out_frames);
+    free(out_idx);
+    free(in_frames);
     free(in_i);
 }
 

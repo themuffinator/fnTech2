@@ -123,6 +123,7 @@ typedef struct vk_frame_context_s {
     VkImageView reflect_depth_view;
     VkFramebuffer reflect_framebuffer;
     VkDescriptorSet reflect_scene_descriptor_set;
+    VkDescriptorSet reflect_opaque_descriptor_set;
     VkExtent2D reflect_extent;
     bool submitted;
 } vk_frame_context_t;

@@ -1884,6 +1884,41 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     gls.u_block.r14_contact[1] = ssr_p.contact_shadows_distance;
     gls.u_block.r14_contact[2] = taa_on ? 1.0f : 0.0f;
     gls.u_block.r14_contact[3] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
+    if (cs_on) {
+      vec3_t vf, vr, vu, wdir = { 0.35f, 0.25f, 0.90f };
+      const r_map_lighting_info_t *mli = R_MapLights_GetLastInfo();
+      if (mli && mli->sun_active) {
+        VectorNegate(mli->sun_dir, wdir);
+      } else if (glr.fd.num_dlights > 0 && glr.fd.dlights) {
+        const dlight_t *best = NULL;
+        float best_score = 0.0f;
+        for (int i = 0; i < glr.fd.num_dlights; ++i) {
+          const dlight_t *dl = &glr.fd.dlights[i];
+          if (dl->radius <= 1.0f)
+            continue;
+          float d = Distance(dl->origin, glr.fd.vieworg);
+          float sc = dl->radius / max(d, 32.0f);
+          if (sc > best_score) {
+            best_score = sc;
+            best = dl;
+          }
+        }
+        if (best) {
+          VectorSubtract(best->origin, glr.fd.vieworg, wdir);
+          if (VectorNormalize(wdir) < 1e-4f) {
+            VectorSet(wdir, 0.35f, 0.25f, 0.90f);
+          }
+        }
+      }
+      VectorNormalize(wdir);
+      AngleVectors(glr.fd.viewangles, vf, vr, vu);
+      gls.u_block.r14_contact_dir[0] = DotProduct(wdir, vr);
+      gls.u_block.r14_contact_dir[1] = DotProduct(wdir, vu);
+      gls.u_block.r14_contact_dir[2] = DotProduct(wdir, vf);
+      gls.u_block.r14_contact_dir[3] = 1.0f;
+    } else {
+      Vector4Clear(gls.u_block.r14_contact_dir);
+    }
     gls.u_block.r19_taa[0] = taa_on ? 1.0f : 0.0f;
     gls.u_block.r19_taa[1] = (taa_on && hist_usable) ? 1.0f : 0.0f;
     gls.u_block.r19_taa[2] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
@@ -2499,7 +2534,8 @@ static bool gl_portal_lru_init = false;
 
 static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
                                       bool *out_is_mirror,
-                                      r_portal_desc_t *out_portal) {
+                                      r_portal_desc_t *out_portal,
+                                      int *out_face_idx) {
   const bsp_t *bsp = gl_static.world.cache;
   if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices)
     return false;
@@ -2511,8 +2547,22 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
   bool found = false;
   bool best_mirror = false;
 
+  vec3_t view_fwd;
+  AngleVectors(glr.fd.viewangles, view_fwd, NULL, NULL);
+  visrow_t pvs_buf;
+  const byte *pvs = NULL;
+  if (bsp->nodes && bsp->vis) {
+    const mleaf_t *cam_leaf = BSP_PointLeaf(bsp->nodes, glr.fd.vieworg);
+    if (cam_leaf && cam_leaf->cluster >= 0) {
+      BSP_ClusterVis(bsp, &pvs_buf, cam_leaf->cluster, DVIS_PVS);
+      pvs = pvs_buf.b;
+    }
+  }
+
   if (out_portal)
     memset(out_portal, 0, sizeof(*out_portal));
+  if (out_face_idx)
+    *out_face_idx = -1;
 
   for (int i = 0; i < bsp->numfaces; i++) {
     const mface_t *face = &bsp->faces[i];
@@ -2520,10 +2570,14 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
       continue;
     const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
         ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+    const char *tname = face->texinfo ? face->texinfo->name : "";
     const r_material_t *mat = (face->texinfo && face->texinfo->image)
         ? R_Material_FindByHandle((qhandle_t)(face->texinfo->image - r_images)) : NULL;
-    const char *tname = face->texinfo ? face->texinfo->name : "";
-    const bool is_mirror = (face->drawflags & DSURF_REFLECT) != 0;
+    if (!mat && tname[0])
+      mat = R_Material_FindByName(tname, IT_WALL);
+    const bool is_mirror = ((fsc && fsc->mirror) ||
+                            (tname[0] && (Q_stristr(tname, "mirror") != NULL ||
+                                          Q_stristr(tname, "reflect") != NULL)));
     const bool is_portal = want_portals &&
         ((fsc && fsc->portal) || (mat && mat->portal) ||
          (tname[0] && Q_stristr(tname, "portal") != NULL));
@@ -2556,22 +2610,37 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
 
     vec3_t center = {0.0f, 0.0f, 0.0f};
     int vcnt = 0;
+    bool any_in_front = false;
     for (int k = 0; k < face->numsurfedges; k++) {
       const msurfedge_t *se = &face->firstsurfedge[k];
       if ((int)se->edge < bsp->numedges) {
         uint32_t vidx = bsp->edges[se->edge].v[se->vert];
         if ((int)vidx < bsp->numvertices) {
-          VectorAdd(center, bsp->vertices[vidx].point, center);
+          const float *vp = bsp->vertices[vidx].point;
+          VectorAdd(center, vp, center);
           vcnt++;
+          vec3_t to_v;
+          VectorSubtract(vp, glr.fd.vieworg, to_v);
+          if (DotProduct(to_v, view_fwd) > 0.0f)
+            any_in_front = true;
         }
       }
     }
-    if (vcnt == 0)
+    if (vcnt == 0 || !any_in_front)
       continue;
     VectorScale(center, 1.0f / (float)vcnt, center);
+    if (pvs && bsp->nodes) {
+      vec3_t probe;
+      VectorMA(center, 2.0f, fn, probe);
+      const mleaf_t *fleaf = BSP_PointLeaf(bsp->nodes, probe);
+      if (fleaf && fleaf->cluster >= 0 && !Q_IsBitSet(pvs, fleaf->cluster))
+        continue;
+    }
 
     const bool is_planar_special = is_mirror || is_portal || is_camera;
     const float d2 = DistanceSquared(center, glr.fd.vieworg);
+    if (d2 > 2048.0f * 2048.0f)
+      continue;
     if (!found || (is_planar_special && !best_mirror) ||
         (is_planar_special == best_mirror && d2 < best_dist2)) {
       VectorCopy(fn, out_normal);
@@ -2580,6 +2649,8 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
       best_dist2 = d2;
       best_mirror = is_planar_special;
       found = true;
+      if (out_face_idx)
+        *out_face_idx = i;
       if (out_portal) {
         memset(out_portal, 0, sizeof(*out_portal));
         out_portal->active = true;
@@ -2634,8 +2705,9 @@ static void GL_RenderPlanarReflection(void) {
   vec3_t plane_n = {0.0f, 0.0f, 1.0f};
   float plane_d = 0.0f;
   bool is_mirror = false;
+  int portal_face_idx = -1;
   r_portal_desc_t pdesc;
-  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror, &pdesc)) {
+  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror, &pdesc, &portal_face_idx)) {
     R_Portals_SetRuntimeStats(&pstats);
     return;
   }
@@ -2761,6 +2833,24 @@ static void GL_RenderPlanarReflection(void) {
   memcpy(glr.viewaxis, sub_axis, sizeof(glr.viewaxis));
   GL_ForceMatrix(glr.entmatrix, glr.viewmatrix);
   GL_MultMatrix(glr.reflect_vp, proj, view_mat);
+  if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
+      portal_face_idx >= 0 && gl_static.world.cache &&
+      portal_face_idx < gl_static.world.cache->numfaces) {
+    const bsp_t *bsp = gl_static.world.cache;
+    const mface_t *mface = &bsp->faces[portal_face_idx];
+    vec3_t pts[64];
+    int npts = 0;
+    for (int k = 0; k < mface->numsurfedges && npts < 64; ++k) {
+      const msurfedge_t *se = &mface->firstsurfedge[k];
+      if ((int)se->edge < bsp->numedges) {
+        uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+        if ((int)vidx < bsp->numvertices) {
+          VectorCopy(bsp->vertices[vidx].point, pts[npts++]);
+        }
+      }
+    }
+    R_Portals_BuildMonitorProjection(pts, npts, plane_n, glr.reflect_vp);
+  }
 
   if (flip_cull) {
     qglFrontFace(GL_CCW);
@@ -3039,6 +3129,16 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.r11_ssao[1] = ml_info.ssao_strength;
     gls.u_block.r11_ssao[2] = ml_info.ssao_radius;
     gls.u_block.r11_ssao[3] = tanf(DEG2RAD(fov_y * 0.5f));
+    {
+      r_ssr_frame_params_t ssr_3d;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_3d);
+      const bool ssr_3d_on = world_view && gl_static.postfx_dof &&
+                             !glr.in_reflection_pass && (ssr_3d.ssr_effective > 0);
+      gls.u_block.r14_ssr[0] = ssr_3d_on ? (float)ssr_3d.ssr_effective : 0.0f;
+      gls.u_block.r14_ssr[1] = ssr_3d.ssr_max_roughness;
+      gls.u_block.r14_ssr[2] = ssr_3d.ssr_thickness;
+      gls.u_block.r14_ssr[3] = ssr_3d.contact_shadows ? ssr_3d.contact_shadows_strength : 0.0f;
+    }
     gls.u_block_dirty = true;
   }
 
@@ -3609,8 +3709,10 @@ static void GL_GfxInfo_f(void) {
              gl_static.postfx_dof ? "yes" : "no",
              gl_static.postfx_msaa_samples,
              glr.render_scale_w, glr.render_scale_h,
-             (r_resolutionscale_filter && r_resolutionscale_filter->integer)
-                 ? "nearest" : "linear");
+             (!r_resolutionscale_filter || r_resolutionscale_filter->integer <= 0)
+                 ? "linear"
+                 : (r_resolutionscale_filter->integer == R_RESCALE_FILTER_NEAREST
+                        ? "nearest" : "cas"));
 
   Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=sdr "
              "(backend=%s paper_white=%.0f max_nits=%.0f dither=%d)\n",

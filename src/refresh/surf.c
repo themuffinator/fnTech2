@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 
 lightmap_builder_t lm;
 static bool gl_lm_cached_relight_indirect;
@@ -3534,7 +3535,7 @@ void GL_LoadWorld(const char *name)
 
     gl_static.world.has_trans_warp = false;
 
-    /* Load KMQuake2 world material .script shaders (scripts/*.script + textures/<name>.script) */
+    /* Load KMQuake2 world material .script shaders (scripts/<name>.script + textures/<name>.script) */
     Kmq2Script_LoadWorldScripts();
     bool any_world_script = false;
     for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
@@ -3595,9 +3596,37 @@ void GL_LoadWorld(const char *name)
 
         const kmq2_skin_script_t *face_sc = (surf->texinfo && surf->texinfo->kmq2_script)
                                           ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
-        if (surf->texinfo && ((face_sc && face_sc->mirror) ||
+        const r_material_t *face_mat = (surf->texinfo && surf->texinfo->image &&
+                                        surf->texinfo->image >= r_images &&
+                                        surf->texinfo->image < &r_images[MAX_RIMAGES])
+                                     ? R_Material_FindByHandle((qhandle_t)(surf->texinfo->image - r_images))
+                                     : NULL;
+        if (!face_mat && surf->texinfo && surf->texinfo->name[0]) {
+            face_mat = R_Material_FindByName(surf->texinfo->name, IT_WALL);
+            if (!face_mat) {
+                r_mat_override_t mat_ovr;
+                char mat_probe[MAX_QPATH];
+                Q_snprintf(mat_probe, sizeof(mat_probe), "textures/%s.wal", surf->texinfo->name);
+                if (R_Material_LoadMatFile(mat_probe, &mat_ovr) &&
+                    (mat_ovr.portal || mat_ovr.camera_target[0])) {
+                    qhandle_t ih = (surf->texinfo->image && surf->texinfo->image >= r_images &&
+                                    surf->texinfo->image < &r_images[MAX_RIMAGES])
+                                 ? (qhandle_t)(surf->texinfo->image - r_images) : 0;
+                    r_material_t *reg = R_Material_Register(mat_probe, IT_WALL, 0, -1, ih);
+                    if (reg) {
+                        R_Material_ApplyOverride(reg, &mat_ovr, R_MAT_SRC_MAT_FILE);
+                        face_mat = reg;
+                    }
+                }
+            }
+        }
+        if (surf->texinfo && ((face_sc && (face_sc->mirror || face_sc->portal || face_sc->camera_target[0])) ||
+                              (face_mat && (face_mat->portal || face_mat->camera_target[0])) ||
                               Q_stristr(surf->texinfo->name, "mirror") ||
-                              Q_stristr(surf->texinfo->name, "reflect"))) {
+                              Q_stristr(surf->texinfo->name, "reflect") ||
+                              Q_stristr(surf->texinfo->name, "portal") ||
+                              Q_stristr(surf->texinfo->name, "camera") ||
+                              Q_stristr(surf->texinfo->name, "monitor"))) {
             surf->drawflags |= DSURF_REFLECT;
         }
 

@@ -70,6 +70,26 @@ bool R_ModelSubdiv_Apply(const r_subdiv_vertex_t *in_verts,
                          bool has_skinning,
                          r_subdiv_mesh_t *out_mesh);
 
+/*
+ * Topology-locked multi-frame subdivision for vertex-animated meshes (MD2/MD3/MDL).
+ * Locks seam welds, dihedral creases, and edge-split vertex indices on frame 0
+ * so all `num_frames` frames share identical vertex counts and triangle indices.
+ * `in_frames` holds `num_frames * in_num_verts` vertices; `out_frames_verts`
+ * receives a malloc'd array of `num_frames * out_num_verts` subdivided vertices.
+ */
+bool R_ModelSubdiv_ApplyMultiFrame(const r_subdiv_vertex_t *in_frames,
+                                   uint32_t num_frames,
+                                   uint32_t in_num_verts,
+                                   const uint32_t *in_indices,
+                                   uint32_t in_num_indices,
+                                   int level,
+                                   float crease_degrees,
+                                   bool has_skinning,
+                                   r_subdiv_vertex_t **out_frames_verts,
+                                   uint32_t *out_num_verts,
+                                   uint32_t **out_indices,
+                                   uint32_t *out_num_indices);
+
 void R_ModelSubdiv_Free(r_subdiv_mesh_t *mesh);
 
 /* Compute strict AABB bounds exclusively over base vertices [0..base_num_vertices-1] */

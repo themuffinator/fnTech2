@@ -1123,10 +1123,41 @@ bool R_Gltf_LoadFromVfs(const char *path, r_gltf_model_t *out_model)
     }
     byte *bin_raw = NULL;
     int bin_len = 0;
-    if (!Q_stricmp(COM_FileExtension(path), "gltf")) {
+    const char *pext = COM_FileExtension(path);
+    if (pext && *pext == '.') {
+        pext++;
+    }
+    if (pext && !Q_stricmp(pext, "gltf")) {
         char bin_path[MAX_QPATH];
-        COM_StripExtension(bin_path, path, sizeof(bin_path));
-        Q_strlcat(bin_path, ".bin", sizeof(bin_path));
+        bin_path[0] = '\0';
+        /* Parse buffers[0].uri if specified in the glTF JSON, falling back to <stem>.bin */
+        r_jslice_t bufs_sl;
+        if (r_j_find_key((const char *)raw, (const char *)raw + len, "buffers", &bufs_sl)) {
+            r_jslice_t b0;
+            if (r_j_iter_array(bufs_sl, &b0, 1) == 1) {
+                r_jslice_t uri_sl;
+                char uri_buf[MAX_QPATH] = { 0 };
+                if (r_j_find_key(b0.start, b0.start + b0.len, "uri", &uri_sl) &&
+                    r_j_slice_to_string(uri_sl, uri_buf, sizeof(uri_buf)) &&
+                    uri_buf[0] && strncmp(uri_buf, "data:", 5) != 0) {
+                    const char *slash = strrchr(path, '/');
+                    if (slash && !strchr(uri_buf, ':') && uri_buf[0] != '/') {
+                        size_t dir_len = (size_t)(slash - path) + 1u;
+                        if (dir_len < sizeof(bin_path)) {
+                            memcpy(bin_path, path, dir_len);
+                            bin_path[dir_len] = '\0';
+                            Q_strlcat(bin_path, uri_buf, sizeof(bin_path));
+                        }
+                    } else {
+                        Q_strlcpy(bin_path, uri_buf, sizeof(bin_path));
+                    }
+                }
+            }
+        }
+        if (!bin_path[0]) {
+            COM_StripExtension(bin_path, path, sizeof(bin_path));
+            Q_strlcat(bin_path, ".bin", sizeof(bin_path));
+        }
         bin_len = FS_LoadFile(bin_path, (void **)&bin_raw);
         if (bin_len < 0) {
             bin_len = 0;
@@ -1159,7 +1190,10 @@ bool R_Gltf_FindReplacementPath(const char *legacy_model_path,
         return false;
     }
     const char *ext = COM_FileExtension(legacy_model_path);
-    if (!Q_stricmp(ext, "glb") || !Q_stricmp(ext, "gltf")) {
+    if (ext && *ext == '.') {
+        ext++;
+    }
+    if (ext && (!Q_stricmp(ext, "glb") || !Q_stricmp(ext, "gltf"))) {
         if (FS_FileExistsEx(legacy_model_path, FS_TYPE_ANY)) {
             Q_strlcpy(out_path, legacy_model_path, out_size);
             return true;

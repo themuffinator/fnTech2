@@ -592,7 +592,20 @@ float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal, bool allow_d
     if (allow_dual_cube && SHADOW_FILTER_SPEC != 2 && result > 0.001) {
         int dyn_layer = shadow_page_dyn_layer(page);
         if (dyn_layer >= 0) {
-            result = min(result, shadow_compare_depth_pl(pool, float(dyn_layer), tc.xy, tc.z - bias));
+            float dlay = float(dyn_layer);
+            float dref = tc.z - bias;
+            float dyn_vis;
+            if (SHADOW_FILTER_SPEC == 0 || filter_mode < 0.5) {
+                dyn_vis = shadow_compare_depth_pl(pool, dlay, tc.xy, dref);
+            } else {
+                vec2 dr = vec2(texel_size * clamp(shadow_global.z * 0.65, 0.5, 2.5));
+                dyn_vis = 0.25 * (
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2(-dr.x, -dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2( dr.x, -dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2(-dr.x,  dr.y), dref) +
+                    shadow_compare_depth_pl(pool, dlay, tc.xy + vec2( dr.x,  dr.y), dref));
+            }
+            result = min(result, dyn_vis);
         }
     }
     result = clamp(result, 0.0, 1.0);
@@ -1101,6 +1114,9 @@ void main() {
 #ifndef VK_WORLD_STATIC_FAST_LIT_NO_FOG
     apply_fog(color.rgb, false);
 #endif
+    if (r14_ssr.x > 0.5) {
+        color.a = 0.0;
+    }
     out_color = color;
 #ifdef VK_WORLD_BLOOM_MRT
     out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
@@ -1133,7 +1149,7 @@ void main() {
 #else
     float fog_atten = 1.0;
 #endif
-    out_color = color;
+    out_color = (r14_ssr.x > 0.5) ? vec4(color.rgb, 0.0) : color;
 #ifdef VK_WORLD_BLOOM_MRT
     out_bloom = vec4(base.rgb * (glow_sample * glow_scale * fog_atten), base.a);
 #endif
@@ -1153,6 +1169,9 @@ void main() {
 #ifndef VK_WORLD_TEXTURE_REPLACE_NO_FOG
     apply_fog(color.rgb, false);
 #endif
+    if (r14_ssr.x > 0.5) {
+        color.a = 0.0;
+    }
     out_color = color;
 #ifdef VK_WORLD_BLOOM_MRT
     out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
@@ -1168,6 +1187,7 @@ void main() {
 void main() {
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     vec4 base = VK_SAMPLE_DIFFUSE(uv);
+    float ssr_mat_weight = 0.0;
     bool fullbright = shadow_moment_tuning.w > 0.5 ||
                       (in_flags & VK_WORLD_VERTEX_FULLBRIGHT) != 0u;
     bool lightmapped = (in_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0u;
@@ -1196,7 +1216,7 @@ void main() {
 #else
     float fog_atten = 1.0;
 #endif
-    out_color = color;
+    out_color = (r14_ssr.x > 0.5) ? vec4(color.rgb, 0.0) : color;
 #ifdef VK_WORLD_BLOOM_MRT
     out_bloom = (glow_sample > 0.0)
         ? vec4(base.rgb * (glow_sample * glow_scale * fog_atten), base.a)
@@ -1396,6 +1416,7 @@ void main() {
     }
 #endif
     vec4 base = VK_SAMPLE_DIFFUSE(uv);
+    float ssr_mat_weight = 0.0;
 #ifdef VK_WORLD_LIGHTMAP_DEBUG
     // r_lightmap mirrors OpenGL's diagnostic view: render the combined
     // authored lightmap on a white base without material emission or scene
@@ -1670,6 +1691,17 @@ void main() {
                 vec3 cc_ibl = cc_env * (0.04 * dfg_cc.x + dfg_cc.y) * (pbr_cc_s * r10_pbr.z * spec_ao * horiz);
                 lit_lin = lit_lin * (1.0 - max(fc_dom, fc_ibl)) + lm_lin * (cc_dom * spec_ao) + cc_ibl;
             }
+            if (r14_ssr.x > 0.5) {
+                float ssr_max_r = clamp(r14_ssr.y, 0.05, 0.95);
+                float ssr_base_w = 1.0 - smoothstep(ssr_max_r * 0.55, ssr_max_r, pbr_rough);
+                float ssr_f0 = max(dot(f0, vec3(0.3333)), 0.04);
+                float ssr_fres = ssr_f0 + (1.0 - ssr_f0) * pow(1.0 - ndv, 5.0);
+                float ssr_cc_w = (pbr_cc_s > 0.001)
+                    ? (pbr_cc_s * (1.0 - smoothstep(ssr_max_r * 0.55, ssr_max_r, pbr_cc_r)) *
+                       (0.04 + 0.96 * pow(1.0 - ndv, 5.0)))
+                    : 0.0;
+                ssr_mat_weight = clamp(max(ssr_base_w * ssr_fres * (0.45 + 0.55 * pbr_metal), ssr_cc_w) * spec_ao, 0.0, 0.85);
+            }
             int dbg = int(r10_pbr2.w + 0.5);
             if (dbg == 1)      lit_lin = albedo_lin;
             else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
@@ -1769,6 +1801,15 @@ void main() {
     }
 #endif
     out_color = color;
+#if defined(VK_WORLD_NO_DISCARD)
+    if (r14_ssr.x > 0.5 && (in_flags & VK_WORLD_VERTEX_SKY) == 0u) {
+        out_color.a = ssr_mat_weight;
+    }
+#else
+    if (r14_ssr.x > 0.5 && (in_flags & VK_WORLD_VERTEX_ALPHATEST) != 0u) {
+        out_color.a = ssr_mat_weight;
+    }
+#endif
 #ifdef VK_WORLD_BLOOM_MRT
 #ifndef VK_WORLD_LIGHTMAP_DEBUG
     vec3 mrt_emission = vec3(0.0);

@@ -17,13 +17,14 @@
   "commit": "20d3b4c1",
   "host": {
     "os": "Windows 11",
-    "architectures": ["win64-x86_64", "win32-x86"],
-    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "architectures": ["win64-x86_64", "win32-x86", "linux64-gcc-unit"],
+    "gpus": ["NVIDIA GeForce RTX 4060 Laptop GPU", "Intel(R) Iris(R) Xe Graphics (Vulkan 1.3.284)"],
     "vulkan_sdk": "1.4.313.1"
   },
   "automated_tests": {
     "win64_meson_tests": "33/33 passed (-Dwerror=true)",
     "win32_meson_tests": "33/33 passed (-Dwerror=true)",
+    "linux64_gcc_renderer_and_presets_tests": "passed (-Wall -Werror, GCC 13.3.0)",
     "renderer_source_tests_py": "18/18 passed",
     "vulkan_spirv_modules_validated": 93
   },
@@ -39,14 +40,20 @@
     "rollback_opengl": {
       "static_wall_mean_abs_diff": 0.0,
       "static_wall_max_diff": 0,
-      "unchanged_pixel_pct": 99.57,
+      "unchanged_pixel_pct": 99.68,
       "vram_after_bytes": { "ssr": 0, "taa": 0, "portals": 0 }
     },
     "rollback_vulkan": {
       "static_wall_mean_abs_diff": 0.0,
       "static_wall_max_diff": 0,
-      "unchanged_pixel_pct": 99.56,
+      "unchanged_pixel_pct": 99.68,
       "vram_after_bytes": { "ssr": 0, "taa": 0, "portals": 0 }
+    },
+    "adversarial_followup_cases": {
+      "gl_es3_2_base1": { "gl_errors": 0, "models_vram_mb": 38.61, "filter_label": "cas" },
+      "intel_iris_xe_vk_q1": { "vk_validation_vuids": 0, "perface_reused": 27, "perface_dirty": 2, "dual_cube_copyfree": 2 },
+      "rend17_visible_floor_mirror_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend17_off_pvs_cull_gl_vk": { "subviews": 0, "gl_errors": 0, "vk_validation_vuids": 0 }
     },
     "perf01_summary_ms": {
       "rend14_ssr_cs_opengl": { "cpu_ms": 3.865, "gpu_ms": 1.619, "ssr_vram_bytes": 7372800 },

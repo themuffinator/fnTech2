@@ -327,15 +327,49 @@ void R_MipStream_Touch(qhandle_t handle, float distance, uint64_t frame_num)
     }
 }
 
-bool R_MipStream_PopNextUpgrade(uint64_t frame_num, qhandle_t *out_handle,
-                                char *out_name, size_t name_size)
+bool R_MipStream_PopNextUpgradeBudgeted(uint64_t budget_bytes, uint64_t frame_num,
+                                        qhandle_t *out_handle,
+                                        char *out_name, size_t name_size)
 {
+    uint64_t current_resident = 0;
+    if (budget_bytes > 0) {
+        for (uint32_t i = 0; i < r_mip_count; ++i) {
+            const r_mip_stream_entry_t *e = &r_mip_entries[i];
+            if (!e->in_use) {
+                continue;
+            }
+            /* Count in-flight STREAMING entries at full_bytes so concurrent
+             * async worker decodes cannot overshoot the budget watermark. */
+            current_resident += (e->state != R_MIP_STATE_TAIL_ONLY)
+                                    ? e->full_bytes : e->tail_bytes;
+        }
+    }
+
+    /* 92% upgrade headroom ceiling prevents upgrade -> immediate-evict thrash */
+    const uint64_t upgrade_ceil = (budget_bytes > 0)
+                                      ? ((budget_bytes * 92ULL) / 100ULL)
+                                      : 0ULL;
+
     r_mip_stream_entry_t *best = NULL;
     float best_score = -1.0f;
     for (uint32_t i = 0; i < r_mip_count; ++i) {
         r_mip_stream_entry_t *e = &r_mip_entries[i];
         if (!e->in_use || e->state != R_MIP_STATE_TAIL_ONLY) {
             continue;
+        }
+        const uint64_t delta = (e->full_bytes > e->tail_bytes)
+                                   ? (uint64_t)(e->full_bytes - e->tail_bytes) : 0ULL;
+        if (budget_bytes > 0) {
+            /* Respect cooldown after LRU demotion unless player moved very close */
+            const bool urgent_near = (e->last_used_frame + 4u >= frame_num) &&
+                                     (e->priority >= 4.0f);
+            if (e->demoted_frame > 0 && frame_num < e->demoted_frame + 120u &&
+                !urgent_near) {
+                continue;
+            }
+            if (current_resident + delta > upgrade_ceil) {
+                continue;
+            }
         }
         float recency = (e->last_used_frame + 4u >= frame_num) ? 2.0f : 0.25f;
         float score = (e->priority + 0.01f) * recency;
@@ -357,6 +391,22 @@ bool R_MipStream_PopNextUpgrade(uint64_t frame_num, qhandle_t *out_handle,
     return true;
 }
 
+bool R_MipStream_PopNextUpgrade(uint64_t frame_num, qhandle_t *out_handle,
+                                char *out_name, size_t name_size)
+{
+    uint64_t budget = R_MipStream_IsEnabled() ? R_MipStream_GetBudgetBytes() : 0ULL;
+    return R_MipStream_PopNextUpgradeBudgeted(budget, frame_num, out_handle,
+                                              out_name, name_size);
+}
+
+void R_MipStream_CancelUpgrade(qhandle_t handle)
+{
+    r_mip_stream_entry_t *e = r_mip_find(handle);
+    if (e && e->state == R_MIP_STATE_STREAMING) {
+        e->state = R_MIP_STATE_TAIL_ONLY;
+    }
+}
+
 void R_MipStream_MarkFullResident(qhandle_t handle, uint64_t frame_num)
 {
     r_mip_stream_entry_t *e = r_mip_find(handle);
@@ -367,6 +417,7 @@ void R_MipStream_MarkFullResident(qhandle_t handle, uint64_t frame_num)
     e->resident_width = e->full_width;
     e->resident_height = e->full_height;
     e->last_used_frame = frame_num;
+    e->demoted_frame = 0;
     e->priority = 0.0f;
 }
 
@@ -414,6 +465,7 @@ uint32_t R_MipStream_EnforceBudget(uint64_t budget_bytes, uint64_t frame_num,
         victim->state = R_MIP_STATE_TAIL_ONLY;
         victim->resident_width = min(victim->full_width, R_MipStream_EntryCeiling());
         victim->resident_height = min(victim->full_height, R_MipStream_EntryCeiling());
+        victim->demoted_frame = max(frame_num, 1ULL);
         victim->priority = 0.0f;
         resident = (resident > saved) ? (resident - saved) : 0;
         r_mip_demotions++;

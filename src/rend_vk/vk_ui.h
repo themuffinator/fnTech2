@@ -52,6 +52,8 @@ void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
                           int opt_w, int opt_h,
                           surfflags_t surf_flags, int step_id);
+void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
+                            const char *normal_path, const char *mr_path);
 void VK_UI_EnsureAllActiveMaterialsPbr(void);
 void VK_UI_ReleaseAllPbrMaterials(void);
 void VK_UI_UnregisterImage(qhandle_t handle);
@@ -119,4 +121,5 @@ void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index);
 
 /* PERF-13: progressive mip streaming & unified asset residency hooks */
 void VK_UI_TickMipStreaming(uint64_t frame_num);
+void VK_UI_TouchImageForStreaming(qhandle_t handle, float distance);
 void VK_UI_UpdateAssetResidency(uint32_t evictions);

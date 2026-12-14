@@ -76,6 +76,7 @@ typedef struct {
     uint32_t                full_bytes;
     r_mip_residency_state_t state;
     uint64_t                last_used_frame;
+    uint64_t                demoted_frame;
     float                   priority; /* higher = closer / more urgent */
 } r_mip_stream_entry_t;
 
@@ -131,6 +132,10 @@ void     R_MipStream_UnregisterTexture(qhandle_t handle);
 void     R_MipStream_Touch(qhandle_t handle, float distance, uint64_t frame_num);
 bool     R_MipStream_PopNextUpgrade(uint64_t frame_num, qhandle_t *out_handle,
                                     char *out_name, size_t name_size);
+bool     R_MipStream_PopNextUpgradeBudgeted(uint64_t budget_bytes, uint64_t frame_num,
+                                            qhandle_t *out_handle,
+                                            char *out_name, size_t name_size);
+void     R_MipStream_CancelUpgrade(qhandle_t handle);
 void     R_MipStream_MarkFullResident(qhandle_t handle, uint64_t frame_num);
 uint32_t R_MipStream_EnforceBudget(uint64_t budget_bytes, uint64_t frame_num,
                                    qhandle_t *out_demoted, uint32_t max_demoted);

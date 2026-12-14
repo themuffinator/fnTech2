@@ -517,7 +517,11 @@ int R_LightCookies_RegisterCustom(const char *path, bool is_ies)
     byte *dst = r_cookie_atlas + slice_bytes * (size_t)slot;
 
     bool ok = false;
-    if (is_ies || !Q_stricmp(COM_FileExtension(path), "ies")) {
+    const char *fext = COM_FileExtension(path);
+    if (fext && *fext == '.') {
+        fext++;
+    }
+    if (is_ies || (fext && !Q_stricmp(fext, "ies"))) {
         char *txt = (char *)malloc((size_t)len + 1u);
         if (txt) {
             memcpy(txt, raw, (size_t)len);

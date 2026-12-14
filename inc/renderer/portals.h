@@ -123,6 +123,12 @@ void R_Portals_WorldPlaneToCameraSpace(const vec3_t plane_normal,
                                        const vec3_t cam_fwd,
                                        vec4_t out_plane_cam);
 
+/* Build column-major 4x4 projection mapping a planar monitor face's bounds onto NDC [-1, 1]^2 */
+bool R_Portals_BuildMonitorProjection(const vec3_t *pts,
+                                      int num_pts,
+                                      const vec3_t face_normal,
+                                      float out_vp[16]);
+
 /* Bounded LRU subview pool */
 void     R_Portals_LruInit(r_portal_lru_pool_t *pool, uint32_t max_views);
 uint32_t R_Portals_LruAcquire(r_portal_lru_pool_t *pool,

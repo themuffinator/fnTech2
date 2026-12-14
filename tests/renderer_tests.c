@@ -16,6 +16,7 @@ version.
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/intreadwrite.h"
+#include "common/math.h"
 #include "renderer/asset_residency.h"
 #include "renderer/bloom_params.h"
 #include "renderer/blue_noise.h"
@@ -5255,6 +5256,125 @@ static int test_perf13_residency_mipstream_and_shadow_budget(void)
     return 0;
 }
 
+static int test_adversarial_regressions_rend14_to_perf13(void)
+{
+    /* 1. PERF-13: Budget-gated mip streaming must NEVER thrash over 120 frames under 5 MiB limit */
+    R_AssetResidency_Init();
+    R_MipStream_Reset();
+    const uint64_t tight_budget = 5ULL * 1024ULL * 1024ULL;
+    for (int i = 1; i <= 20; ++i) {
+        char tname[64];
+        Q_snprintf(tname, sizeof(tname), "textures/thrash_%d.png", i);
+        R_MipStream_RegisterTexture(i, tname, 1024, 1024, 64, 64,
+                                    16u * 1024u, 2u * 1024u * 1024u, false);
+    }
+    uint32_t total_evictions = 0;
+    uint32_t upgrades_after_settle = 0;
+    for (uint64_t f = 1; f <= 120; ++f) {
+        qhandle_t h = 0;
+        char nm[MAX_QPATH];
+        for (int s = 0; s < 2; ++s) {
+            if (R_MipStream_PopNextUpgradeBudgeted(tight_budget, f, &h, nm, sizeof(nm))) {
+                R_MipStream_MarkFullResident(h, f);
+                if (f > 20) upgrades_after_settle++;
+            }
+        }
+        qhandle_t dem[8];
+        total_evictions += R_MipStream_EnforceBudget(tight_budget, f, dem, 8u);
+    }
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    CHECK(ms.resident_bytes <= tight_budget);
+    CHECK(total_evictions == 0u);
+    CHECK(upgrades_after_settle == 0u);
+    /* Verify CancelUpgrade returns STREAMING -> TAIL_ONLY cleanly */
+    R_MipStream_Reset();
+    R_MipStream_RegisterTexture(77, "textures/cancel_me.png", 512, 512, 64, 64, 16384u, 1048576u, false);
+    qhandle_t ch = 0;
+    CHECK(R_MipStream_PopNextUpgradeBudgeted(tight_budget, 1, &ch, NULL, 0));
+    CHECK(ch == 77);
+    R_MipStream_CancelUpgrade(77);
+    CHECK(R_MipStream_PopNextUpgradeBudgeted(tight_budget, 2, &ch, NULL, 0));
+    CHECK(ch == 77);
+    R_AssetResidency_Shutdown();
+
+    /* 2. REND-16: R_Material_ResetForMap must NOT invalidate cross-map LRU ext material slots */
+    R_Material_Init();
+    r_pbr_ext_mat_gpu_t ext_in;
+    memset(&ext_in, 0, sizeof(ext_in));
+    ext_in.p0[0] = 0.04f;
+    ext_in.p0[1] = 0.65f; /* sss_strength */
+    ext_in.p0[2] = 0.80f; /* cc_strength */
+    ext_in.p0[3] = 0.08f; /* cc_roughness */
+    ext_in.p2[0] = 11.0f; /* mask */
+    byte slot_before = R_Material_AllocExtSlot(&ext_in);
+    CHECK(slot_before >= 1);
+    R_Material_ResetForMap();
+    const r_pbr_ext_mat_table_t *ext_tbl = R_Material_GetExtTable();
+    CHECK(ext_tbl != NULL);
+    CHECK(ext_tbl->count > (uint32_t)slot_before);
+    CHECK(fabsf(ext_tbl->entries[slot_before].p0[2] - 0.80f) < 1e-4f);
+    R_Material_Shutdown();
+
+    /* 3. REND-17: Monitor quad projection maps all 4 corners accurately to NDC [-1, +1]^2 */
+    {
+        vec3_t quad[4] = {
+            { 100.0f, -64.0f,  0.0f },
+            { 100.0f,  64.0f,  0.0f },
+            { 100.0f,  64.0f, 96.0f },
+            { 100.0f, -64.0f, 96.0f },
+        };
+        vec3_t fn = { -1.0f, 0.0f, 0.0f };
+        float vp[16];
+        CHECK(R_Portals_BuildMonitorProjection(quad, 4, fn, vp));
+        for (int c = 0; c < 4; ++c) {
+            float cx = vp[0] * quad[c][0] + vp[4] * quad[c][1] + vp[8]  * quad[c][2] + vp[12];
+            float cy = vp[1] * quad[c][0] + vp[5] * quad[c][1] + vp[9]  * quad[c][2] + vp[13];
+            float cw = vp[3] * quad[c][0] + vp[7] * quad[c][1] + vp[11] * quad[c][2] + vp[15];
+            CHECK(fabsf(cw - 1.0f) < 1e-4f);
+            CHECK(fabsf(fabsf(cx) - 1.0f) < 1e-3f);
+            CHECK(fabsf(fabsf(cy) - 1.0f) < 1e-3f);
+        }
+    }
+
+    /* 4. REND-20: Multi-frame topology-locked subdivision stays 100% consistent under heavy deformation */
+    {
+        r_subdiv_vertex_t frames[3 * 4];
+        memset(frames, 0, sizeof(frames));
+        const uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int f = 0; f < 3; ++f) {
+            float bend = (float)f * 18.0f;
+            r_subdiv_vertex_t *fv = &frames[f * 4];
+            VectorSet(fv[0].pos, -16.0f, -16.0f, 0.0f);
+            VectorSet(fv[1].pos,  16.0f, -16.0f, bend);
+            VectorSet(fv[2].pos,  16.0f,  16.0f, 0.0f);
+            VectorSet(fv[3].pos, -16.0f,  16.0f, -bend);
+            for (int v = 0; v < 4; ++v) {
+                VectorSet(fv[v].normal, 0.0f, 0.0f, 1.0f);
+                fv[v].uv[0] = (v == 1 || v == 2) ? 1.0f : 0.0f;
+                fv[v].uv[1] = (v >= 2) ? 1.0f : 0.0f;
+            }
+        }
+        r_subdiv_vertex_t *out_f = NULL;
+        uint32_t *out_i = NULL;
+        uint32_t out_nv = 0, out_ni = 0;
+        CHECK(R_ModelSubdiv_ApplyMultiFrame(frames, 3u, 4u, idx, 6u, 2, 45.0f, false,
+                                            &out_f, &out_nv, &out_i, &out_ni));
+        CHECK(out_nv > 4u);
+        CHECK(out_ni == 6u * 16u);
+        /* Base vertices [0..3] must remain bit-identical across all 3 frames */
+        for (uint32_t f = 0; f < 3u; ++f) {
+            for (uint32_t v = 0; v < 4u; ++v) {
+                CHECK(VectorCompare(frames[f * 4u + v].pos, out_f[f * out_nv + v].pos));
+            }
+        }
+        free(out_f);
+        free(out_i);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -5334,6 +5454,8 @@ int main(void)
     if (test_rend20_model_subdivision_and_gltf())
         return 1;
     if (test_perf13_residency_mipstream_and_shadow_budget())
+        return 1;
+    if (test_adversarial_regressions_rend14_to_perf13())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

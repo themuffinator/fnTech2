@@ -1395,6 +1395,7 @@ typedef struct {
     /* REND-14 / REND-15 / REND-19: SSR, Contact Shadows, Cookies & TAA */
     vec4_t      r14_ssr;         // x = ssr_mode, y = max_rough, z = thickness, w = contact_strength
     vec4_t      r14_contact;     // x = contact_on, y = contact_dist, z = taa_on, w = taa_sharpness
+    vec4_t      r14_contact_dir; // xyz = view-space primary light dir, w = contact_on
     vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
     vec4_t      r19_taa;         // x = taa_active, y = hist_valid, z = taa_sharpness, w = ssr_hist_valid
     mat4_t      r19_reproj;      // prev_vp * inv(cur_vp)
@@ -1778,6 +1779,8 @@ void GL_PBR_OnSkyChanged(const char *sky_name);
 void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         int opt_w, int opt_h,
                         surfflags_t surf_flags, int step_id);
+void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
+                                  const char *normal_path, const char *mr_path);
 void GL_PBR_BeginFrame(void);
 void GL_LightCookies_BeginFrame(void);
 void GL_LightCookies_Bind(void);

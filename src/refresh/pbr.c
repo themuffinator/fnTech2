@@ -544,6 +544,17 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
         image->pbr_wetness_scale       = mat->wetness_scale;
         image->pbr_flags              |= mat->flags;
+    } else if (mat && (mat->flags & R_MAT_FLAG_AUTHORED_PBR)) {
+        image->pbr_roughness           = mat->roughness;
+        image->pbr_metallic            = mat->metallic;
+        image->pbr_normal_scale        = mat->normal_scale;
+        image->pbr_ior                 = mat->ior;
+        image->pbr_sss_strength        = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, image->pbr_sss_color);
+        image->pbr_clearcoat_strength  = mat->clearcoat_strength;
+        image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
+        image->pbr_wetness_scale       = mat->wetness_scale;
+        image->pbr_flags              |= mat->flags;
     }
 
     uint32_t vram = 0;
@@ -613,7 +624,8 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         free(s_raw);
         free(g_raw);
         free(orm_packed);
-    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat) {
+    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat &&
+               !(image->pbr_flags & R_MAT_FLAG_AUTHORED_PBR)) {
         /* Bounded stock PBR synthesis (r_pbr 2) */
         byte *readback = NULL;
         const byte *src_rgba = opt_diffuse_rgba;
@@ -764,6 +776,95 @@ void GL_PBR_BeginFrame(void)
     GL_BindTexture(TMU_NORMALMAP, TEXNUM_PBR_FLAT_NORMAL);
     GL_BindTexture(TMU_ORMMAP, TEXNUM_PBR_DEFAULT_ORM);
     GL_BindTexture(TMU_DELUXEMAP, TEXNUM_PBR_DELUXE_DEFAULT);
+}
+
+void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
+                                  const char *normal_path, const char *mr_path)
+{
+    if (!image || !image->name[0]) {
+        return;
+    }
+    const float r = Q_clipf(roughness, 0.04f, 1.0f);
+    const float m = Q_clipf(metallic, 0.0f, 1.0f);
+    const qhandle_t handle = (qhandle_t)(image - r_images);
+    r_material_t *mat = R_Material_Register(image->name, (imagetype_t)image->type, 0, -1, handle);
+    if (mat) {
+        mat->roughness = r;
+        mat->metallic = m;
+        mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
+        mat->source = R_MAT_SRC_MAT_FILE;
+    }
+
+    GL_PBR_ReleaseImageTextures(image);
+    image->pbr_roughness           = r;
+    image->pbr_metallic            = m;
+    image->pbr_normal_scale        = 1.0f;
+    image->pbr_parallax_scale      = 0.0f;
+    image->pbr_ior                 = 1.5f;
+    image->pbr_emissive_scale      = 1.0f;
+    image->pbr_sss_strength        = 0.0f;
+    VectorSet(image->pbr_sss_color, 1.0f, 0.35f, 0.22f);
+    image->pbr_clearcoat_strength  = 0.0f;
+    image->pbr_clearcoat_roughness = 0.12f;
+    image->pbr_wetness_scale       = 1.0f;
+    image->pbr_flags               = R_MAT_FLAG_AUTHORED_PBR;
+
+    const int mode = R_Material_GetMode();
+    if (mode <= R_PBR_MODE_OFF) {
+        image->pbr_built_mode = 0;
+        return;
+    }
+
+    gl_pbr_ensure_defaults();
+    uint32_t vram = 0;
+
+    if (normal_path && normal_path[0]) {
+        byte *norm_raw = NULL, *norm_packed = NULL;
+        int nw = 0, nh = 0, out_w = 0, out_h = 0;
+        bool has_h = false;
+        if (gl_pbr_decode_vfs_rgba(normal_path, &nw, &nh, &norm_raw) &&
+            R_Material_BuildNormalHeightRgba(norm_raw, nw, nh, false, false,
+                                             NULL, 0, 0, &out_w, &out_h,
+                                             &norm_packed, &has_h)) {
+            qglGenTextures(1, &image->texnum_normal);
+            if (image->texnum_normal) {
+                gl_pbr_upload_linear_rgba8(image->texnum_normal, norm_packed, out_w, out_h, true, true);
+                image->pbr_flags |= R_MAT_FLAG_HAS_NORMAL;
+                vram += (uint32_t)((size_t)out_w * (size_t)out_h * 4u * 4u / 3u);
+            }
+        }
+        free(norm_raw);
+        free(norm_packed);
+    }
+
+    if (mr_path && mr_path[0]) {
+        byte *mr_raw = NULL;
+        int mw = 0, mh = 0;
+        if (gl_pbr_decode_vfs_rgba(mr_path, &mw, &mh, &mr_raw) && mr_raw && mw > 0 && mh > 0) {
+            /* glTF metallicRoughnessTexture stores G = roughness, B = metallic; ensure R (AO) = 255 */
+            const size_t cnt = (size_t)mw * (size_t)mh;
+            for (size_t p = 0; p < cnt; ++p) {
+                mr_raw[p * 4u + 0u] = 255;
+                mr_raw[p * 4u + 3u] = 255;
+            }
+            qglGenTextures(1, &image->texnum_orm);
+            if (image->texnum_orm) {
+                gl_pbr_upload_linear_rgba8(image->texnum_orm, mr_raw, mw, mh, true, true);
+                image->pbr_flags |= R_MAT_FLAG_HAS_ORM;
+                vram += (uint32_t)((size_t)mw * (size_t)mh * 4u * 4u / 3u);
+            }
+        }
+        free(mr_raw);
+    }
+
+    image->pbr_vram_bytes = vram;
+    image->pbr_built_mode = mode;
+    if (mat) {
+        mat->flags = image->pbr_flags;
+        mat->pbr_vram_bytes = vram;
+        if (image->texnum_normal) mat->normal_handle = handle;
+        if (image->texnum_orm)    mat->orm_handle    = handle;
+    }
 }
 
 void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,

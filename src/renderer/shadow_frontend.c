@@ -1509,12 +1509,6 @@ static int ShadowFrontend_FindPrevSelectedIndex(const shadow_frontend_state_t *s
     return -1;
 }
 
-static bool ShadowFrontend_WasSelectedLastFrame(const shadow_frontend_state_t *state,
-                                                uint32_t stable_id)
-{
-    return ShadowFrontend_FindPrevSelectedIndex(state, stable_id) >= 0;
-}
-
 static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
 {
     int count = 0;

@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
+#include "renderer/asset_residency.h"
 
 typedef enum {
     SHADOW_NO,
@@ -985,6 +986,13 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
 
     if (glow_texnum)
         GL_BindTexture(TMU_GLOWMAP, glow_texnum);
@@ -1095,6 +1103,13 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
                 if (overlay_bits & GLS_GLOWMAP_ENABLE)
                     GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
 
@@ -1881,6 +1896,13 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
         if (skin->texnum2)
             GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
         if (gls.pbr_active) {

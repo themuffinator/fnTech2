@@ -2404,11 +2404,15 @@ void VK_UI_BeginRegistration(void)
     }
 }
 
+static void VK_UI_DrainMipStreaming(void);
+
 void VK_UI_EndRegistration(void)
 {
     if (!vk_ui.initialized || !vk_ui.images || vk_ui.image_capacity <= 1u) {
         return;
     }
+
+    VK_UI_DrainMipStreaming();
 
     const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
     uint64_t budget_bytes = 0;
@@ -5849,6 +5853,8 @@ void VK_UI_Shutdown(vk_context_t *ctx)
         return;
     }
 
+    VK_UI_DrainMipStreaming();
+
     VK_UI_UnregisterAnisotropyCvars();
     VK_UI_UnregisterTextureFilterCvars();
     VK_UI_UnregisterTextureSaturationCvars();
@@ -6357,17 +6363,98 @@ void VK_UI_UpdateAssetResidency(uint32_t evictions)
                                  R_MipStream_GetBudgetBytes());
 }
 
+#define VK_MIP_ASYNC_SLOTS 2
+
+typedef struct {
+    bool              in_flight;
+    qhandle_t         handle;
+    char              name[MAX_QPATH];
+    imagetype_t       type;
+    imageflags_t      flags;
+    bool              use_ov;
+    byte             *rgba;
+    int               w;
+    int               h;
+    bool              ok;
+    job_list_handle_t job;
+} vk_mip_async_slot_t;
+
+static vk_mip_async_slot_t vk_mip_async[VK_MIP_ASYNC_SLOTS];
+static uint64_t vk_ui_mip_frame = 0;
+
+static void VK_UI_MipStreamWorkerDecode(void *user, uint32_t item_index, job_exec_ctx_t *ctx)
+{
+    vk_mip_async_slot_t *slot = (vk_mip_async_slot_t *)user;
+    (void)item_index;
+    (void)ctx;
+    slot->ok = VK_UI_LoadImageData(slot->name, slot->type, slot->flags,
+                                   slot->use_ov, false,
+                                   &slot->w, &slot->h, NULL, NULL,
+                                   &slot->rgba, NULL, NULL, true);
+}
+
+static void VK_UI_DrainMipStreaming(void)
+{
+    for (int i = 0; i < VK_MIP_ASYNC_SLOTS; i++) {
+        vk_mip_async_slot_t *slot = &vk_mip_async[i];
+        if (!slot->in_flight)
+            continue;
+        Jobs_WaitList(slot->job);
+        if (slot->rgba)
+            free(slot->rgba);
+        R_MipStream_CancelUpgrade(slot->handle);
+        memset(slot, 0, sizeof(*slot));
+    }
+}
+
+void VK_UI_TouchImageForStreaming(qhandle_t handle, float distance)
+{
+    if (!vk_ui.initialized || handle <= 0 || !R_MipStream_IsEnabled()) {
+        return;
+    }
+    R_MipStream_Touch(handle, distance, vk_ui_mip_frame);
+}
+
 void VK_UI_TickMipStreaming(uint64_t frame_num)
 {
+    vk_ui_mip_frame = frame_num;
     if (!vk_ui.initialized || !R_MipStream_IsEnabled()) {
+        VK_UI_DrainMipStreaming();
         return;
     }
 
     bool changed = false;
-    for (int step = 0; step < 2; step++) {
+
+    /* 1. Retire completed PERF-12 async worker decodes on main thread */
+    int active_async = 0;
+    for (int i = 0; i < VK_MIP_ASYNC_SLOTS; i++) {
+        vk_mip_async_slot_t *slot = &vk_mip_async[i];
+        if (!slot->in_flight)
+            continue;
+        if (!Jobs_IsListComplete(slot->job)) {
+            active_async++;
+            continue;
+        }
+        Jobs_WaitList(slot->job);
+        vk_ui_image_t *img = VK_UI_ImageForHandle(slot->handle);
+        if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
+            img && img->in_use && img->name[0] && !Q_stricmp(img->name, slot->name)) {
+            VK_UI_SetImagePixels(img, slot->w, slot->h, slot->rgba);
+            changed = true;
+        }
+        if (slot->rgba)
+            free(slot->rgba);
+        R_MipStream_MarkFullResident(slot->handle, frame_num);
+        memset(slot, 0, sizeof(*slot));
+    }
+
+    /* 2. Dispatch budget-gated upgrades */
+    const uint64_t budget = R_MipStream_GetBudgetBytes();
+    const bool use_async = FS_ParallelIoEnabled() && Jobs_IsThreaded();
+    for (int step = active_async; step < VK_MIP_ASYNC_SLOTS; step++) {
         qhandle_t h = 0;
         char name[MAX_QPATH];
-        if (!R_MipStream_PopNextUpgrade(frame_num, &h, name, sizeof(name))) {
+        if (!R_MipStream_PopNextUpgradeBudgeted(budget, frame_num, &h, name, sizeof(name))) {
             break;
         }
         vk_ui_image_t *img = VK_UI_ImageForHandle(h);
@@ -6375,9 +6462,42 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
             R_MipStream_MarkFullResident(h, frame_num);
             continue;
         }
+        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
+        if (use_async) {
+            vk_mip_async_slot_t *free_slot = NULL;
+            for (int s = 0; s < VK_MIP_ASYNC_SLOTS; s++) {
+                if (!vk_mip_async[s].in_flight) {
+                    free_slot = &vk_mip_async[s];
+                    break;
+                }
+            }
+            if (free_slot) {
+                memset(free_slot, 0, sizeof(*free_slot));
+                free_slot->handle = h;
+                Q_strlcpy(free_slot->name, img->name, sizeof(free_slot->name));
+                free_slot->type = img->type;
+                free_slot->flags = img->flags;
+                free_slot->use_ov = use_ov;
+                job_item_desc_t item = {
+                    .fn = VK_UI_MipStreamWorkerDecode,
+                    .user = free_slot,
+                };
+                job_list_desc_t desc = {
+                    .name = "vk_mip_decode",
+                    .priority = JOB_PRIORITY_LOW,
+                    .items = &item,
+                    .item_count = 1u,
+                };
+                if (Jobs_SubmitList(&desc, &free_slot->job) == JOB_SUBMIT_OK) {
+                    free_slot->in_flight = true;
+                    continue;
+                }
+                memset(free_slot, 0, sizeof(*free_slot));
+            }
+        }
+
         int fw = 0, fh = 0;
         byte *rgba = NULL;
-        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
         if (VK_UI_LoadImageData(img->name, img->type, img->flags, use_ov, false,
                                 &fw, &fh, NULL, NULL, &rgba, NULL, NULL, false) &&
             rgba && fw > 0 && fh > 0) {
@@ -6390,9 +6510,9 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
         R_MipStream_MarkFullResident(h, frame_num);
     }
 
-    qhandle_t demoted[4];
-    uint32_t dcnt = R_MipStream_EnforceBudget(R_MipStream_GetBudgetBytes(),
-                                              frame_num, demoted, 4u);
+    /* 3. Enforce r_textureMemoryLimit via LRU demotion to tail mips */
+    qhandle_t demoted[8];
+    uint32_t dcnt = R_MipStream_EnforceBudget(budget, frame_num, demoted, 8u);
     const int ceil_dim = R_MipStream_EntryCeiling();
     for (uint32_t i = 0; i < dcnt; i++) {
         vk_ui_image_t *img = VK_UI_ImageForHandle(demoted[i]);
@@ -6843,6 +6963,17 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
         mat_wet_s = mat->wetness_scale;
         mat_pom_s = mat->parallax_scale;
         flags    |= mat->flags;
+    } else if (mat && (mat->flags & R_MAT_FLAG_AUTHORED_PBR)) {
+        mat_rough = mat->roughness;
+        mat_metal = mat->metallic;
+        mat_ior   = mat->ior;
+        mat_sss_s = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, mat_sss_c);
+        mat_cc_s  = mat->clearcoat_strength;
+        mat_cc_r  = mat->clearcoat_roughness;
+        mat_wet_s = mat->wetness_scale;
+        mat_pom_s = mat->parallax_scale;
+        flags    |= mat->flags;
     }
 
     uint32_t vram = 0;
@@ -6903,7 +7034,8 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
         free(m_raw);
         free(s_raw);
         free(g_raw);
-    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat) {
+    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat &&
+               !(flags & R_MAT_FLAG_AUTHORED_PBR)) {
         byte *decoded = NULL;
         const byte *src_rgba = opt_diffuse_rgba;
         int sw = opt_w, sh = opt_h;
@@ -7061,6 +7193,126 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
         if (has_comp && mat->source == R_MAT_SRC_LEGACY) {
             mat->source = R_MAT_SRC_COMPANION;
         }
+    }
+}
+
+void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
+                            const char *normal_path, const char *mr_path)
+{
+    vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
+    if (!image || image->internal_glowmap || !image->name[0] || !image->view) {
+        return;
+    }
+    const float r = Q_clipf(roughness, 0.04f, 1.0f);
+    const float m = Q_clipf(metallic, 0.0f, 1.0f);
+    r_material_t *mat = R_Material_Register(image->name, image->type, 0, -1, handle);
+    if (mat) {
+        mat->roughness = r;
+        mat->metallic = m;
+        mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
+        mat->source = R_MAT_SRC_MAT_FILE;
+    }
+
+    const int mode = R_Material_GetMode();
+    if (mode <= R_PBR_MODE_OFF) {
+        return;
+    }
+
+    if (image->pbr_built_mode > 0) {
+        VK_UI_ReleaseImagePbr(image, handle);
+    }
+
+    uint32_t flags = R_MAT_FLAG_AUTHORED_PBR;
+    uint32_t vram = 0;
+
+    if (normal_path && normal_path[0]) {
+        byte *norm_raw = NULL, *norm_packed = NULL;
+        int nw = 0, nh = 0, out_w = 0, out_h = 0;
+        bool has_h = false;
+        if (VK_UI_DecodeVfsRgbaForPbr(normal_path, &nw, &nh, &norm_raw) &&
+            R_Material_BuildNormalHeightRgba(norm_raw, nw, nh, false, false,
+                                             NULL, 0, 0, &out_w, &out_h,
+                                             &norm_packed, &has_h)) {
+            if (VK_PBR_UploadImage2D(norm_packed, out_w, out_h, VK_FORMAT_R8G8B8A8_UNORM, 4u, true,
+                                     &image->pbr_normal_image, &image->pbr_normal_memory,
+                                     &image->pbr_normal_view)) {
+                flags |= R_MAT_FLAG_HAS_NORMAL;
+                vram += (uint32_t)((size_t)out_w * (size_t)out_h * 4u * 4u / 3u);
+            }
+        }
+        free(norm_raw);
+        free(norm_packed);
+    }
+
+    byte *orm_upload = NULL;
+    int orm_w = 0, orm_h = 0;
+    if (mr_path && mr_path[0]) {
+        byte *mr_raw = NULL;
+        int mw = 0, mh = 0;
+        if (VK_UI_DecodeVfsRgbaForPbr(mr_path, &mw, &mh, &mr_raw) && mr_raw && mw > 0 && mh > 0) {
+            const size_t cnt = (size_t)mw * (size_t)mh;
+            for (size_t p = 0; p < cnt; ++p) {
+                int rv = (int)(mr_raw[p * 4u + 1u] * r + 0.5f);
+                int mv = (int)(mr_raw[p * 4u + 2u] * m + 0.5f);
+                mr_raw[p * 4u + 0u] = 255;
+                mr_raw[p * 4u + 1u] = (byte)Q_clip(rv, 13, 255);
+                mr_raw[p * 4u + 2u] = (byte)Q_clip(mv, 0, 255);
+                mr_raw[p * 4u + 3u] = 255;
+            }
+            orm_upload = mr_raw;
+            orm_w = mw;
+            orm_h = mh;
+            flags |= R_MAT_FLAG_HAS_ORM;
+        }
+    }
+    if (!orm_upload) {
+        orm_w = 1;
+        orm_h = 1;
+        orm_upload = (byte *)malloc(4u);
+        if (orm_upload) {
+            orm_upload[0] = 255;
+            orm_upload[1] = (byte)Q_clip((int)(r * 255.0f + 0.5f), 13, 255);
+            orm_upload[2] = (byte)Q_clip((int)(m * 255.0f + 0.5f), 0, 255);
+            orm_upload[3] = 255;
+            flags |= R_MAT_FLAG_HAS_ORM;
+        }
+    }
+
+    if (orm_upload && orm_w > 0 && orm_h > 0) {
+        uint32_t mask4 = 8u | 2u | (image->pbr_normal_view ? 1u : 0u);
+        r_pbr_ext_mat_gpu_t ext_entry;
+        memset(&ext_entry, 0, sizeof(ext_entry));
+        ext_entry.p0[0] = R_PBR_IorToF0(1.5f);
+        ext_entry.p0[3] = 0.12f;
+        ext_entry.p1[0] = 1.0f; ext_entry.p1[1] = 0.35f; ext_entry.p1[2] = 0.22f; ext_entry.p1[3] = 1.0f;
+        ext_entry.p2[0] = (float)mask4;
+        byte packed_a = R_Material_AllocExtSlot(&ext_entry);
+        const size_t cnt = (size_t)orm_w * (size_t)orm_h;
+        for (size_t p = 0; p < cnt; ++p) {
+            orm_upload[p * 4u + 3u] = packed_a;
+        }
+        if (VK_PBR_UploadImage2D(orm_upload, orm_w, orm_h, VK_FORMAT_R8G8B8A8_UNORM, 4u,
+                                 (orm_w > 1 || orm_h > 1),
+                                 &image->pbr_orm_image, &image->pbr_orm_memory, &image->pbr_orm_view)) {
+            if (orm_w > 1 || orm_h > 1) {
+                vram += (uint32_t)((size_t)orm_w * (size_t)orm_h * 4u * 4u / 3u);
+            }
+        }
+        free(orm_upload);
+    }
+
+    image->pbr_flags = flags;
+    image->pbr_vram_bytes = vram;
+    image->pbr_built_mode = mode;
+
+    if (image->descriptor_set && (image->pbr_normal_view || image->pbr_orm_view)) {
+        VK_UI_UpdateDescriptorSet(image);
+    }
+    if (mat) {
+        mat->flags = flags;
+        mat->pbr_vram_bytes = vram;
+        if (image->pbr_normal_view) mat->normal_handle = handle;
+        if (image->pbr_orm_view)    mat->orm_handle    = handle;
     }
 }
 

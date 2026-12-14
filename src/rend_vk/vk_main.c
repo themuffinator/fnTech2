@@ -2771,6 +2771,8 @@ static void VK_DestroyReflectResources(vk_context_t *ctx, bool destroy_render_pa
         vk_frame_context_t *frame = &ctx->frames[i];
         VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
         frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
+        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
         if (frame->reflect_framebuffer) {
             vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
             frame->reflect_framebuffer = VK_NULL_HANDLE;
@@ -2880,13 +2882,16 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
     if (frame->reflect_framebuffer &&
         frame->reflect_extent.width == extent.width &&
         frame->reflect_extent.height == extent.height &&
-        frame->reflect_scene_descriptor_set) {
+        frame->reflect_scene_descriptor_set &&
+        frame->reflect_opaque_descriptor_set) {
         return true;
     }
 
     if (frame->reflect_framebuffer) {
         VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
         frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
+        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
         vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
         frame->reflect_framebuffer = VK_NULL_HANDLE;
         vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
@@ -2975,6 +2980,12 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!frame->reflect_scene_descriptor_set) {
+        return false;
+    }
+    frame->reflect_opaque_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
+        frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!frame->reflect_opaque_descriptor_set) {
         return false;
     }
 
@@ -6612,6 +6623,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     VkExtent2D reflect_extent = { 0, 0 };
     VkDescriptorSet reflect_scene_set = VK_NULL_HANDLE;
+    VkDescriptorSet reflect_opaque_set = VK_NULL_HANDLE;
     if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
         VkImageView refract_view = linear_scene
             ? frame->linear_scene_copy_view
@@ -6633,12 +6645,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_World_RecordReflectionOpaque(cmd, &reflect_extent);
             vkCmdEndRenderPass(cmd);
             reflect_scene_set = frame->reflect_scene_descriptor_set;
+            reflect_opaque_set = frame->reflect_opaque_descriptor_set;
         }
     }
 
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
     if (draw_world) {
-        VK_World_RecordOpaque(cmd, &ctx->scene_extent);
+        VK_World_RecordOpaque(cmd, &ctx->scene_extent, reflect_opaque_set);
         VK_World_RecordDecals(cmd, &ctx->scene_extent);
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);

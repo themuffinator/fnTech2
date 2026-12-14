@@ -109,6 +109,7 @@ static r_mat_miss_entry_t r_mat_miss_cache[R_MAT_MISS_SLOTS];
 static uint64_t           r_mat_miss_fs_gen;
 #endif
 
+#ifndef FNTECH2_JOBS_TEST_ONLY
 static uint64_t r_mat_fnv1a(const char *s)
 {
     uint64_t h = 14695981039346656037ULL;
@@ -125,6 +126,7 @@ static uint64_t r_mat_fnv1a(const char *s)
     }
     return h;
 }
+#endif
 
 static void r_mat_normalize_stem(const char *in_path, char *out_stem, size_t out_size)
 {
@@ -253,7 +255,9 @@ void R_Material_Shutdown(void)
 void R_Material_ResetForMap(void)
 {
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
-    R_Material_ResetExtTable();
+    /* Do NOT reset r_pbr_ext_table across map transitions: PERF-11 cross-map
+     * texture LRU retains ORM textures whose alpha channel carries deduplicated
+     * slot indices into r_pbr_ext_table. Table resets only on full shutdown. */
     r_pbr_rain_wetness = 0.0f;
     r_pbr_map_wetness = 0.0f;
     r_pbr_sky_ibl_valid = false;
@@ -407,6 +411,34 @@ r_material_t *R_Material_FindByHandle(qhandle_t base_handle)
     return NULL;
 }
 
+static void r_material_strip_stem(const char *src, char *out, size_t out_size)
+{
+    if (!src || !out || out_size == 0) {
+        if (out && out_size) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    const char *p = src;
+    while (*p == '/' || *p == '\\') {
+        p++;
+    }
+    if (!Q_strncasecmp(p, "textures/", 9) || !Q_strncasecmp(p, "textures\\", 9)) {
+        p += 9;
+    }
+    Q_strlcpy(out, p, out_size);
+    for (char *q = out; *q; ++q) {
+        if (*q == '\\') {
+            *q = '/';
+        }
+    }
+    char *dot = strrchr(out, '.');
+    char *slash = strrchr(out, '/');
+    if (dot && (!slash || dot > slash)) {
+        *dot = '\0';
+    }
+}
+
 r_material_t *R_Material_FindByName(const char *name, imagetype_t type)
 {
     if (!name || !name[0]) {
@@ -415,6 +447,21 @@ r_material_t *R_Material_FindByName(const char *name, imagetype_t type)
     for (uint32_t i = 0; i < r_material_count; ++i) {
         if (r_materials[i].in_use && r_materials[i].type == type &&
             !Q_stricmp(r_materials[i].name, name)) {
+            return &r_materials[i];
+        }
+    }
+    char query_stem[MAX_QPATH];
+    r_material_strip_stem(name, query_stem, sizeof(query_stem));
+    if (!query_stem[0]) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < r_material_count; ++i) {
+        if (!r_materials[i].in_use || r_materials[i].type != type) {
+            continue;
+        }
+        char cand_stem[MAX_QPATH];
+        r_material_strip_stem(r_materials[i].name, cand_stem, sizeof(cand_stem));
+        if (cand_stem[0] && !Q_stricmp(cand_stem, query_stem)) {
             return &r_materials[i];
         }
     }

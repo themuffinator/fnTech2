@@ -24,6 +24,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/image_codec.h"
 #include "renderer/light_cookies.h"
 #include "renderer/material.h"
+#include "renderer/ssr.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -955,6 +956,14 @@ void VK_PBR_BeginFrame(void)
         (float)Sys_Milliseconds() * 0.001f,
         r15_cp.coronas_enabled ? 1.0f : 0.0f
     };
+    r_ssr_frame_params_t ssr_p;
+    R_SSR_GetFrameParams(vk_pbr.ctx ? vk_pbr.ctx->hw_caps.effective_tier : 1, &ssr_p);
+    const float r14_ssr[4] = {
+        (float)ssr_p.ssr_effective,
+        ssr_p.ssr_max_roughness,
+        ssr_p.ssr_thickness,
+        0.0f
+    };
 
     if (p.pbr_mode <= R_PBR_MODE_OFF) {
         if (vk_pbr.last_mode > R_PBR_MODE_OFF) {
@@ -967,7 +976,7 @@ void VK_PBR_BeginFrame(void)
             r18_shadow_fx[0], r18_shadow_fx[1], 0.0f, r18_shadow_fx[3]
         };
         VK_Shadow_SetPbrParams(zero, zero);
-        VK_Shadow_SetPbrExtParams(zero, r18_no_pbr, r15_cookies, NULL);
+        VK_Shadow_SetPbrExtParams(zero, r18_no_pbr, r15_cookies, r14_ssr);
         return;
     }
 
@@ -1038,7 +1047,7 @@ void VK_PBR_BeginFrame(void)
         r18_shadow_fx[3]
     };
     VK_Shadow_SetPbrParams(r10_pbr, r10_pbr2);
-    VK_Shadow_SetPbrExtParams(r16_pbr_ext, r18_pbr_on, r15_cookies, NULL);
+    VK_Shadow_SetPbrExtParams(r16_pbr_ext, r18_pbr_on, r15_cookies, r14_ssr);
 }
 
 VkImageView VK_PBR_GetFlatNormalView(void)    { return vk_pbr.flat_normal_view; }

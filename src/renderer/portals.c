@@ -437,6 +437,63 @@ uint32_t R_Portals_GetMapCameraCount(void)
     return r_portal_camera_count;
 }
 
+bool R_Portals_BuildMonitorProjection(const vec3_t *pts,
+                                      int num_pts,
+                                      const vec3_t face_normal,
+                                      float out_vp[16])
+{
+    if (!pts || num_pts < 3 || !face_normal || !out_vp) {
+        return false;
+    }
+    vec3_t n;
+    VectorCopy(face_normal, n);
+    if (VectorNormalize(n) < 1e-5f) {
+        return false;
+    }
+    vec3_t ref_up = { 0.0f, 0.0f, 1.0f };
+    if (fabsf(n[2]) > 0.95f) {
+        VectorSet(ref_up, 0.0f, 1.0f, 0.0f);
+    }
+    vec3_t right, up;
+    CrossProduct(ref_up, n, right);
+    if (VectorNormalize(right) < 1e-5f) {
+        return false;
+    }
+    CrossProduct(n, right, up);
+    if (VectorNormalize(up) < 1e-5f) {
+        return false;
+    }
+
+    float u_min = 1e30f, u_max = -1e30f;
+    float v_min = 1e30f, v_max = -1e30f;
+    for (int i = 0; i < num_pts; ++i) {
+        float u = DotProduct(pts[i], right);
+        float v = DotProduct(pts[i], up);
+        if (u < u_min) u_min = u;
+        if (u > u_max) u_max = u;
+        if (v < v_min) v_min = v;
+        if (v > v_max) v_max = v;
+    }
+    float u_span = max(u_max - u_min, 1.0f);
+    float v_span = max(v_max - v_min, 1.0f);
+    float sx = 2.0f / u_span;
+    float sy = 2.0f / v_span;
+    float ox = -(u_max + u_min) / u_span;
+    float oy = -(v_max + v_min) / v_span;
+
+    memset(out_vp, 0, 16u * sizeof(float));
+    out_vp[0]  = right[0] * sx;
+    out_vp[4]  = right[1] * sx;
+    out_vp[8]  = right[2] * sx;
+    out_vp[12] = ox;
+    out_vp[1]  = up[0] * sy;
+    out_vp[5]  = up[1] * sy;
+    out_vp[9]  = up[2] * sy;
+    out_vp[13] = oy;
+    out_vp[15] = 1.0f;
+    return true;
+}
+
 void R_Portals_SetRuntimeStats(const r_portal_stats_t *stats)
 {
     if (stats) {

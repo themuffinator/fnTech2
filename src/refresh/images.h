@@ -151,4 +151,5 @@ bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic);
 /* PERF-13: progressive mip streaming & unified asset residency hooks */
 bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w, int *out_h);
 void IMG_TickMipStreaming(uint64_t frame_num);
+void IMG_DrainMipStreaming(void);
 void IMG_UpdateAssetResidency(uint32_t evictions);

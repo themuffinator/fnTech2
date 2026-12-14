@@ -3354,6 +3354,8 @@ void IMG_FreeUnused(void)
     int i, count = 0;
     const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
 
+    IMG_DrainMipStreaming();
+
     uint64_t lru_budget = 0;
     if (r_texture_lru_mb) {
         if (r_texture_lru_mb->integer < 0) {
@@ -3442,7 +3444,7 @@ bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w,
     int fmt = IM_MAX;
     if (ext && *ext) {
         for (int i = 0; i < IM_MAX; i++) {
-            if (img_loaders[i].ext && !Q_stricmp(ext, img_loaders[i].ext)) {
+            if (img_loaders[i].ext[0] && !Q_stricmp(ext, img_loaders[i].ext)) {
                 fmt = i;
                 break;
             }
@@ -3495,6 +3497,8 @@ void IMG_FreeAll(void)
 {
     image_t *image;
     int i, count = 0;
+
+    IMG_DrainMipStreaming();
 
     for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
         if (!image->name[0])

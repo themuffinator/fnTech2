@@ -258,6 +258,7 @@ void R_Material_ResetForMap(void);
 int  R_Material_GetMode(void);
 void R_Material_GetFrameParams(r_pbr_frame_params_t *out);
 bool R_Material_IsActive(void);
+bool R_Material_UseDeluxemap(void);
 int  R_Material_MaxSynthDim(void);
 
 /* --- Unified Registry --- */

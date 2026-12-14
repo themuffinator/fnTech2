@@ -17,11 +17,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -1831,6 +1833,9 @@ static void GL_DrawScriptedFace(const mface_t *surf, const gl_world_mat_script_t
 
 static void GL_DrawFace(const mface_t *surf)
 {
+    if (glr.in_reflection_pass && (surf->drawflags & DSURF_REFLECT))
+        return;
+
     const int numtris = surf->numsurfedges - 2;
     const int numindices = numtris * 3;
     glIndex_t *dst_indices;
@@ -1970,6 +1975,20 @@ static void GL_DrawFace(const mface_t *surf)
     tess_const_color = want_const_color;
     tess_const_alpha = want_const_alpha;
     tess_pbr_image = (image_t *)image;
+    if (R_MipStream_IsEnabled() && image >= &r_images[R_NUM_AUTO_IMG] &&
+        image < &r_images[MAX_RIMAGES]) {
+        float dist = 256.0f;
+        const bsp_t *bsp = gl_static.world.cache;
+        if (bsp && bsp->edges && bsp->vertices && surf->firstsurfedge && surf->numsurfedges > 0) {
+            const msurfedge_t *se = surf->firstsurfedge;
+            if ((int)se->edge < bsp->numedges) {
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx < bsp->numvertices)
+                    dist = Distance(glr.fd.vieworg, bsp->vertices[vidx].point);
+            }
+        }
+        R_MipStream_Touch((qhandle_t)(image - r_images), dist, glr.drawframe);
+    }
     tess_pbr_surf_flags = surf->drawflags;
     tess_pbr_step_id = surf->texinfo ? surf->texinfo->step_id : 0;
     tess_deluxe_tex = want_deluxe_tex;
@@ -2047,7 +2066,8 @@ void GL_DrawSolidFaces(void)
         }
         if (use_mdi) {
             for (const mface_t *face = head; face; face = face->next) {
-                int32_t mdi_idx = GL_WorldMdi_FaceIndex(face);
+                int32_t mdi_idx = (face->drawflags & DSURF_REFLECT)
+                    ? -1 : GL_WorldMdi_FaceIndex(face);
                 if (mdi_idx >= 0)
                     GL_WorldMdi_AddFace(face, mdi_idx);
                 else
