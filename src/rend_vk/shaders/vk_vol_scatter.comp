@@ -1,0 +1,346 @@
+#version 450
+
+#define VK_SHADOW_MAX_PAGES 64
+#define VK_SHADOW_MAX_DLIGHTS 64
+#define VK_SHADOW_RESOLUTION_POOL_COUNT 7
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+struct vol_local_t {
+    vec4 center_radius;
+    vec4 half_extents_pad;
+    vec4 axis_x_density;
+    vec4 axis_y_flags;
+    vec4 axis_z_aniso;
+    vec4 color_scatter;
+};
+
+struct shadow_page_t {
+    mat4 matrix;
+    vec4 params;
+    vec4 location;
+};
+
+struct shadow_dlight_t {
+    vec4 position_radius;
+    vec4 color_intensity;
+    vec4 cone;
+    vec4 shadow_pages0;
+    vec4 shadow_pages1;
+};
+
+layout(std140, set = 0, binding = 0) uniform VolumetricsBlock {
+    vec4 v_grid_dims;
+    vec4 v_depth_params;
+    vec4 v_view_origin;
+    vec4 v_view_forward;
+    vec4 v_view_right;
+    vec4 v_view_up;
+    vec4 v_prev_origin;
+    vec4 v_prev_forward;
+    vec4 v_prev_right;
+    vec4 v_prev_up;
+    vec4 v_jitter_params;
+    vec4 v_media_global;
+    vec4 v_media_height;
+    vec4 v_media_height2;
+    vec4 v_media_underwater;
+    vec4 v_media_underwater2;
+    vec4 v_sun_dir_int;
+    vec4 v_sun_color_active;
+    vec4 v_sky_ambient_pad;
+    vec4 v_limits_debug;
+    vec4 v_counts_params;
+    vec4 v_viewport_depth;
+    vol_local_t v_volumes[16];
+};
+
+layout(rgba16f, set = 0, binding = 1) uniform readonly image3D u_density_img;
+layout(rgba16f, set = 0, binding = 2) uniform writeonly image3D u_scatter_out;
+layout(set = 0, binding = 3) uniform sampler3D u_scatter_prev;
+
+layout(set = 1, binding = 0) uniform sampler2DArray shadow_sampler[VK_SHADOW_RESOLUTION_POOL_COUNT];
+layout(std140, set = 1, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+    vec4 shadow_dlight_count;
+    vec4 view_origin;
+    vec4 shadow_fog_color_density;
+    vec4 shadow_heightfog_start;
+    vec4 shadow_heightfog_end;
+    vec4 shadow_fog_params;
+    vec4 cluster_view_right;
+    vec4 cluster_view_up;
+    vec4 cluster_view_forward;
+    vec4 cluster_view_origin;
+    vec4 cluster_viewport;
+    vec4 cluster_depth;
+    shadow_page_t shadow_pages[VK_SHADOW_MAX_PAGES];
+    shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
+    vec4 fx_params;
+    mat4 reflect_vp;
+    vec4 present_world;
+    vec4 depth_fade_params;
+    vec4 ripple_pos[4];
+    vec4 ripple_params[4];
+    vec4 r11_lighting;
+    vec4 r11_sun_dir;
+    vec4 r11_sun_color;
+    vec4 r11_sky_ambient;
+    vec4 r11_gi_mins;
+    vec4 r11_gi_inv_size;
+    vec4 r11_view_dir;
+};
+layout(std430, set = 1, binding = 4) readonly buffer LightClusters {
+    uvec4 masks[];
+} light_clusters;
+layout(std430, set = 1, binding = 5) readonly buffer LightTable {
+    shadow_dlight_t lights[];
+} light_table;
+layout(std430, set = 1, binding = 6) readonly buffer ShadowPageTable {
+    shadow_page_t pages[];
+} shadow_page_table;
+
+float vol_near_ramp(float dist) {
+    float t = clamp(dist * (1.0 / 48.0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+vec3 vol_soft_ceiling(vec3 x, float lim) {
+    float l = max(lim, 0.001);
+    return l * (vec3(1.0) - exp(-max(x, vec3(0.0)) / l));
+}
+
+float vol_hg_phase(float cos_theta, float g) {
+    float g2 = g * g;
+    float d = max(1.0 + g2 - 2.0 * g * cos_theta, 0.0001);
+    return (1.0 - g2) / (12.5663706 * d * sqrt(d));
+}
+
+float vol_slice_depth(float s) {
+    return v_depth_params.x * pow(v_depth_params.y / max(v_depth_params.x, 1.0), clamp(s, 0.0, 1.0));
+}
+
+vec3 vol_world_from_uv_z(vec2 uv, float lin_z) {
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec3 ray = v_view_forward.xyz
+             + v_view_right.xyz * (ndc.x * v_view_right.w)
+             + v_view_up.xyz * (ndc.y * v_prev_origin.w * v_view_up.w);
+    return v_view_origin.xyz + ray * lin_z;
+}
+
+float vol_sample_pool_depth(int pool, float layer, vec2 uv) {
+    switch (pool) {
+        case 0: return textureLod(shadow_sampler[0], vec3(uv, layer), 0.0).r;
+        case 1: return textureLod(shadow_sampler[1], vec3(uv, layer), 0.0).r;
+        case 2: return textureLod(shadow_sampler[2], vec3(uv, layer), 0.0).r;
+        case 3: return textureLod(shadow_sampler[3], vec3(uv, layer), 0.0).r;
+        case 4: return textureLod(shadow_sampler[4], vec3(uv, layer), 0.0).r;
+        case 5: return textureLod(shadow_sampler[5], vec3(uv, layer), 0.0).r;
+        default: return textureLod(shadow_sampler[6], vec3(uv, layer), 0.0).r;
+    }
+}
+
+float vol_page_bias(shadow_page_t sp, float clip_w) {
+    float raw_bias = sp.params.z;
+    float near_z = sp.location.z;
+    float inv_range = sp.location.w;
+    if (inv_range > 0.0 && raw_bias > 0.0) {
+        float persp_scale = near_z / max(clip_w * clip_w, near_z * near_z);
+        return clamp(raw_bias * persp_scale * 2.5, 0.00001, 0.004);
+    }
+    return clamp(max(raw_bias * 2.5, 0.0006), 0.0006, 0.008);
+}
+
+float vol_sample_shadow_page(int page, vec3 wpos) {
+    if (page < 0 || page >= int(shadow_global.x + 0.5)) return 1.0;
+    shadow_page_t sp = shadow_page_table.pages[page];
+    vec4 clip = sp.matrix * vec4(wpos, 1.0);
+    if (clip.w <= 0.0001) return 1.0;
+    vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
+    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;
+    int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
+    float layer = max(sp.location.x, 0.0);
+    float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
+    float bias = vol_page_bias(sp, clip.w);
+    return (tc.z - bias <= d_map) ? 1.0 : 0.0;
+}
+
+float vol_sun_shadow(vec3 wpos) {
+    if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;
+    int first_p = int(shadow_sun.x + 0.5);
+    int cnt = int(shadow_sun.y + 0.5);
+    for (int i = 0; i < 4; ++i) {
+        if (i >= cnt) break;
+        int p = first_p + i;
+        if (p < 0 || p >= int(shadow_global.x + 0.5)) continue;
+        shadow_page_t sp = shadow_page_table.pages[p];
+        vec4 clip = sp.matrix * vec4(wpos, 1.0);
+        if (clip.w <= 0.0001) continue;
+        vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
+        if (any(lessThan(tc, vec3(0.01))) || any(greaterThan(tc, vec3(0.99)))) continue;
+        int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
+        float layer = max(sp.location.x, 0.0);
+        float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
+        float bias = vol_page_bias(sp, clip.w);
+        return (tc.z - bias <= d_map) ? 1.0 : 0.0;
+    }
+    return 1.0;
+}
+
+float vol_light_shadow(shadow_dlight_t lt, vec3 wpos) {
+    float kind = lt.shadow_pages1.z;
+    if (kind < 0.5) return 1.0;
+    float page_f;
+    if (kind < 1.5) {
+        vec3 d = wpos - lt.position_radius.xyz;
+        vec3 ad = abs(d);
+        int face = (ad.x >= ad.y && ad.x >= ad.z) ? (d.x >= 0.0 ? 0 : 1)
+                 : (ad.y >= ad.z) ? (d.y >= 0.0 ? 2 : 3) : (d.z >= 0.0 ? 4 : 5);
+        page_f = (face < 4) ? lt.shadow_pages0[face] : lt.shadow_pages1[face - 4];
+    } else {
+        page_f = lt.shadow_pages0.x;
+    }
+    if (page_f < 0.0) return 1.0;
+    return vol_sample_shadow_page(int(page_f + 0.5), wpos);
+}
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    ivec3 dims = ivec3(v_grid_dims.xyz + 0.5);
+    if (id.x >= dims.x || id.y >= dims.y || id.z >= dims.z) return;
+
+    vec4 media = imageLoad(u_density_img, id);
+    vec3 sigma_s = media.rgb;
+    float sigma_t = media.a;
+
+    vec3 cell = (vec3(id) + vec3(0.5) + v_jitter_params.xyz) / vec3(dims);
+    cell = clamp(cell, vec3(0.0001), vec3(0.9999));
+    float lin_z = vol_slice_depth(cell.z);
+    vec3 wpos = vol_world_from_uv_z(cell.xy, lin_z);
+
+    vec3 to_p = wpos - v_view_origin.xyz;
+    float dist = length(to_p);
+    vec3 vdir = to_p / max(dist, 1e-4);
+    float ramp = vol_near_ramp(dist);
+    float g = v_media_underwater2.w;
+    float intensity = v_media_underwater2.z;
+    int debug_mode = int(v_limits_debug.w + 0.5);
+    bool ignore_shadows = (debug_mode == 2);
+
+    vec3 hero_sum = vec3(0.0);
+    vec3 fill_sum = vec3(0.0);
+
+    if (dot(sigma_s, sigma_s) > 1e-12) {
+        if (v_sun_color_active.w > 0.5 && v_sun_dir_int.w > 0.001) {
+            float sun_vis = ignore_shadows ? 1.0 : vol_sun_shadow(wpos);
+            float phase = vol_hg_phase(dot(vdir, -v_sun_dir_int.xyz), g) * 4.0;
+            hero_sum += v_sun_color_active.rgb * (v_sun_dir_int.w * phase * sun_vis);
+        }
+        fill_sum += v_sky_ambient_pad.rgb * v_sky_ambient_pad.w;
+
+        int num_l = int(shadow_dlight_count.x + 0.5);
+        int max_l = min(int(v_counts_params.x + 0.5), num_l);
+        if (max_l > 0) {
+            if (cluster_view_origin.w > 0.5) {
+                int tx = clamp(int(cell.x * 16.0), 0, 15);
+                int ty = clamp(int(cell.y * 8.0), 0, 7);
+                int tz = clamp(int(floor(log2(max(lin_z, cluster_depth.x)) * cluster_depth.z + cluster_depth.w)), 0, 23);
+                int base = (tx + ty * 16 + tz * 128) * 2;
+                uvec4 m0 = light_clusters.masks[base];
+                uvec4 m1 = light_clusters.masks[base + 1];
+                int eval_n = 0;
+                while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u && eval_n < max_l) {
+                    int idx;
+                    if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }
+                    else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }
+                    else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }
+                    else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }
+                    else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }
+                    else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }
+                    else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }
+                    else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }
+                    shadow_dlight_t lt = light_table.lights[idx];
+                    vec3 to_l = lt.position_radius.xyz - wpos;
+                    float d2 = dot(to_l, to_l);
+                    float rad = max(lt.position_radius.w, 1.0);
+                    if (d2 >= rad * rad) continue;
+                    eval_n++;
+                    float dl = sqrt(d2);
+                    float nd = dl / rad;
+                    float win = max(1.0 - nd * nd, 0.0);
+                    float soft = max(rad * 0.28, 32.0);
+                    float atten = (win * win) * (soft * soft) / (d2 + soft * soft) * 1.4;
+                    vec3 ldir = to_l / max(dl, 1e-4);
+                    if (lt.cone.w != 0.0) {
+                        float mag = -dot(ldir, lt.cone.xyz);
+                        float spot = clamp((mag - clamp(lt.cone.w, -1.0, 0.9999)) / max(1.0 - lt.cone.w, 0.0001), 0.0, 1.0);
+                        if (spot <= 0.0) continue;
+                        atten *= spot;
+                    }
+                    float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;
+                    bool is_shadowed = (lt.shadow_pages1.z > 0.5);
+                    float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;
+                    vec3 contrib = max(lt.color_intensity.rgb, vec3(0.0)) * (max(lt.color_intensity.a, 0.0) * atten * phase * vis);
+                    if (is_shadowed) hero_sum += contrib;
+                    else             fill_sum += contrib * 0.45;
+                }
+            } else {
+                int ubo_max = min(max_l, VK_SHADOW_MAX_DLIGHTS);
+                for (int idx = 0; idx < VK_SHADOW_MAX_DLIGHTS; ++idx) {
+                    if (idx >= ubo_max) break;
+                    shadow_dlight_t lt = shadow_dlights[idx];
+                    vec3 to_l = lt.position_radius.xyz - wpos;
+                    float d2 = dot(to_l, to_l);
+                    float rad = max(lt.position_radius.w, 1.0);
+                    if (d2 >= rad * rad) continue;
+                    float dl = sqrt(d2);
+                    float nd = dl / rad;
+                    float win = max(1.0 - nd * nd, 0.0);
+                    float soft = max(rad * 0.28, 32.0);
+                    float atten = (win * win) * (soft * soft) / (d2 + soft * soft) * 1.4;
+                    vec3 ldir = to_l / max(dl, 1e-4);
+                    if (lt.cone.w != 0.0) {
+                        float mag = -dot(ldir, lt.cone.xyz);
+                        float spot = clamp((mag - clamp(lt.cone.w, -1.0, 0.9999)) / max(1.0 - lt.cone.w, 0.0001), 0.0, 1.0);
+                        if (spot <= 0.0) continue;
+                        atten *= spot;
+                    }
+                    float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;
+                    bool is_shadowed = (lt.shadow_pages1.z > 0.5);
+                    float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;
+                    vec3 contrib = max(lt.color_intensity.rgb, vec3(0.0)) * (max(lt.color_intensity.a, 0.0) * atten * phase * vis);
+                    if (is_shadowed) hero_sum += contrib;
+                    else             fill_sum += contrib * 0.45;
+                }
+            }
+        }
+    }
+
+    vec3 lit = vol_soft_ceiling(hero_sum * intensity, v_limits_debug.x)
+             + vol_soft_ceiling(fill_sum * intensity, v_limits_debug.y);
+    vec4 cur = vec4(sigma_s * lit * ramp, sigma_t * ramp);
+
+    if (v_prev_forward.w > 0.01 && v_jitter_params.w > 0.5) {
+        vec3 unjit_cell = (vec3(id) + vec3(0.5)) / vec3(dims);
+        vec3 uwpos = vol_world_from_uv_z(unjit_cell.xy, vol_slice_depth(unjit_cell.z));
+        vec3 rel = uwpos - v_prev_origin.xyz;
+        float pz = dot(rel, v_prev_forward.xyz);
+        if (pz > v_depth_params.x && pz < v_depth_params.y) {
+            float px = dot(rel, v_prev_right.xyz) / max(pz * v_prev_right.w, 1e-5);
+            float py = dot(rel, v_prev_up.xyz) / max(pz * v_prev_up.w, 1e-5);
+            vec2 puv = vec2(px * 0.5 + 0.5, (py * v_prev_origin.w) * 0.5 + 0.5);
+            float ps = log2(max(pz, v_depth_params.x)) * v_depth_params.z + v_depth_params.w;
+            if (all(greaterThanEqual(puv, vec2(0.0))) && all(lessThanEqual(puv, vec2(1.0))) && ps >= 0.0 && ps <= 1.0) {
+                vec4 prev = textureLod(u_scatter_prev, vec3(puv, ps), 0.0);
+                float diff = length(cur.rgb - prev.rgb) / max(length(cur.rgb) + length(prev.rgb) + 0.01, 0.01);
+                float w = v_prev_forward.w * clamp(1.0 - diff * 1.4, 0.0, 1.0);
+                cur = mix(cur, prev, w);
+            }
+        }
+    }
+
+    imageStore(u_scatter_out, id, max(cur, vec4(0.0)));
+}

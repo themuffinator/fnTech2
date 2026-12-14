@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_alloc.h"
 
 #include "renderer/map_lights.h"
+#include "renderer/volumetrics.h"
 #include "renderer/view_setup.h"
 #include "refresh/debug.h"
 #include "vk_debug_spv.h"
@@ -74,6 +75,7 @@ typedef struct {
     float gpu_frame_ms;
     float gpu_upload_ms;
     float gpu_shadow_ms;
+    float gpu_volumetrics_ms;
     float gpu_opaque_world_ms;
     float gpu_opaque_entity_ms;
     float gpu_scene_ms;
@@ -99,9 +101,12 @@ enum {
     VK_DEBUG_GPU_TIMESTAMP_BEGIN,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_UPLOAD,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_SHADOW,
+    VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_COMPUTE,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_OPAQUE_WORLD,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_OPAQUE_ENTITY,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_SCENE,
+    VK_DEBUG_GPU_TIMESTAMP_BEFORE_VOL_RAYMARCH,
+    VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_RAYMARCH,
     VK_DEBUG_GPU_TIMESTAMP_AFTER_POSTPROCESS,
     VK_DEBUG_GPU_TIMESTAMP_END,
     VK_DEBUG_GPU_TIMESTAMP_COUNT,
@@ -134,6 +139,7 @@ typedef struct {
     float last_gpu_frame_ms;
     float last_gpu_upload_ms;
     float last_gpu_shadow_ms;
+    float last_gpu_volumetrics_ms;
     float last_gpu_opaque_world_ms;
     float last_gpu_opaque_entity_ms;
     float last_gpu_scene_ms;
@@ -841,6 +847,7 @@ void VK_Debug_DestroySwapchainResources(vk_context_t *ctx)
     vk_debug.last_gpu_frame_ms = 0.0f;
     vk_debug.last_gpu_upload_ms = 0.0f;
     vk_debug.last_gpu_shadow_ms = 0.0f;
+    vk_debug.last_gpu_volumetrics_ms = 0.0f;
     vk_debug.last_gpu_opaque_world_ms = 0.0f;
     vk_debug.last_gpu_opaque_entity_ms = 0.0f;
     vk_debug.last_gpu_scene_ms = 0.0f;
@@ -864,6 +871,7 @@ void VK_Debug_BeginFrame(void)
     vk_debug.current.gpu_frame_ms = vk_debug.last_gpu_frame_ms;
     vk_debug.current.gpu_upload_ms = vk_debug.last_gpu_upload_ms;
     vk_debug.current.gpu_shadow_ms = vk_debug.last_gpu_shadow_ms;
+    vk_debug.current.gpu_volumetrics_ms = vk_debug.last_gpu_volumetrics_ms;
     vk_debug.current.gpu_opaque_world_ms =
         vk_debug.last_gpu_opaque_world_ms;
     vk_debug.current.gpu_opaque_entity_ms =
@@ -890,14 +898,19 @@ static void VK_Debug_EmitPerfJson(void)
     const uint32_t w = vk_debug.ctx ? vk_debug.ctx->scene_extent.width : (uint32_t)r_config.width;
     const uint32_t h = vk_debug.ctx ? vk_debug.ctx->scene_extent.height : (uint32_t)r_config.height;
     const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+    const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
         "\"width\":%u,\"height\":%u,"
         "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
+        "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
+        "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
+        "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"record\":%.3f,\"render\":%.3f,\"sync_wait\":%.3f},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
+        "\"volumetrics\":%.3f,"
         "\"world_opaque\":%.3f,\"entities\":%.3f,\"scene\":%.3f,\"postfx\":%.3f},"
         "\"counts\":{\"draws\":%llu,\"world_draws\":%llu,\"entity_draws\":%llu,"
         "\"shadow_draws\":%llu,\"post_draws\":%llu,\"ui_draws\":%llu,\"tris\":%llu,"
@@ -912,6 +925,16 @@ static void VK_Debug_EmitPerfJson(void)
         ml ? ml->gi_mode : 0,
         ml ? ml->ssao_mode : 0,
         ml ? ml->injected_light_count : 0u,
+        vt ? vt->effective_mode : 0,
+        vt ? vt->quality : 0,
+        vt ? vt->grid_w : 0u, vt ? vt->grid_h : 0u, vt ? vt->grid_d : 0u,
+        vt ? vt->raymarch_steps : 0u,
+        vt ? vt->debug_mode : 0,
+        (vt && vt->temporal_active) ? "true" : "false",
+        vt ? vt->lru_slots_used : 0u,
+        vt ? (unsigned long long)vt->lru_allocations : 0ULL,
+        vt ? (unsigned long long)vt->lru_hits : 0ULL,
+        vt ? (unsigned long long)vt->vram_bytes : 0ULL,
         stats->cpu_frame_ms,
         stats->cpu_shadow_ms,
         stats->cpu_world_ms,
@@ -923,6 +946,7 @@ static void VK_Debug_EmitPerfJson(void)
         stats->gpu_frame_ms,
         stats->gpu_upload_ms,
         stats->gpu_shadow_ms,
+        stats->gpu_volumetrics_ms,
         stats->gpu_opaque_world_ms,
         stats->gpu_opaque_entity_ms,
         stats->gpu_scene_ms,
@@ -1100,15 +1124,21 @@ void VK_Debug_ResolveGpuFrame(uint32_t frame_index)
     vk_debug.last_gpu_shadow_ms = (float)(
         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SHADOW] -
          timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_UPLOAD]) * milliseconds_per_tick);
+    vk_debug.last_gpu_volumetrics_ms = (float)(
+        ((timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_COMPUTE] -
+          timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SHADOW]) +
+         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_RAYMARCH] -
+          timestamps[VK_DEBUG_GPU_TIMESTAMP_BEFORE_VOL_RAYMARCH])) *
+        milliseconds_per_tick);
     vk_debug.last_gpu_opaque_world_ms = (float)(
         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_OPAQUE_WORLD] -
-         timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SHADOW]) * milliseconds_per_tick);
+         timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_COMPUTE]) * milliseconds_per_tick);
     vk_debug.last_gpu_opaque_entity_ms = (float)(
         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_OPAQUE_ENTITY] -
          timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_OPAQUE_WORLD]) * milliseconds_per_tick);
     vk_debug.last_gpu_scene_ms = (float)(
         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SCENE] -
-         timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SHADOW]) * milliseconds_per_tick);
+         timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_VOL_COMPUTE]) * milliseconds_per_tick);
     vk_debug.last_gpu_postprocess_ms = (float)(
         (timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_POSTPROCESS] -
          timestamps[VK_DEBUG_GPU_TIMESTAMP_AFTER_SCENE]) * milliseconds_per_tick);

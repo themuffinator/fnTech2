@@ -19,7 +19,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_debug.h"
 #include "vk_entity.h"
 #include "vk_postprocess_spv.h"
+#include "vk_shadow.h"
 #include "vk_ui.h"
+#include "vk_volumetrics.h"
 #include "vk_world.h"
 
 #include "renderer/bloom_params.h"
@@ -133,6 +135,8 @@ typedef struct {
     bool descriptor_bloom_emission_active;
     bool descriptor_dof_active;
     bool descriptor_ssao_active;
+    bool descriptor_vol_active;
+    uint32_t descriptor_vol_gen;
     bool descriptor_hdr_auto_active;
     bool descriptor_nearest_upscale;
     uint32_t descriptor_generation;
@@ -178,10 +182,13 @@ typedef struct {
     // REND-11 SSAO/GTAO controls.
     float ssao[4];
     float ssao_depth[4];
+    // REND-12 Volumetrics controls.
+    float vol[4];
+    float vol2[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 12) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 14) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -315,6 +322,12 @@ typedef struct {
     bool dof_active;
     bool ssao_requested;
     bool ssao_active;
+    bool vol_requested;
+    bool vol_active;
+    float vol_znear;
+    float vol_zfar;
+    uint32_t vol_scene_w;
+    uint32_t vol_scene_h;
     bool crt_active;
     bool display_history_active;
     uint32_t display_signal_frame;
@@ -362,6 +375,8 @@ typedef struct {
     float present_fx3_controls[4];
     float ssao_controls[4];
     float ssao_depth_controls[4];
+    float vol_controls[4];
+    float vol2_controls[4];
     bool present_fx_active;
     r_exposure_guard_t exposure_guard;
     r_underwater_state_t uw_state;
@@ -531,7 +546,7 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
         return false;
     }
 
-    VkDescriptorSetLayoutBinding bindings[3] = {
+    VkDescriptorSetLayoutBinding bindings[5] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -546,6 +561,18 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
         },
         {
             .binding = 2,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 3,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 4,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -570,7 +597,7 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
         },
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 8,
+            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 16,
         },
     };
     VkDescriptorPoolCreateInfo pool_info = {
@@ -681,49 +708,65 @@ static void VK_PostProcess_UpdateDirectSceneKernelDescriptors(vk_context_t *ctx)
             .imageView = scene_frame->linear_scene_view,
             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        VkWriteDescriptorSet writes[5] = {
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->direct_scene_kernel_descriptor_set,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->direct_scene_kernel_descriptor_set,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->blur_kernel_descriptor_set,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->auto_exposure_kernel_descriptor_sets[0],
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->auto_exposure_kernel_descriptor_sets[1],
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image_info,
-            },
+        VkImageView vol_3d = VK_Volumetrics_GetFroxelImageView();
+        VkImageView vol_2d = VK_Volumetrics_GetRaymarchImageView();
+        VkSampler vol_samp = VK_Volumetrics_GetLinearSampler();
+        VkDescriptorImageInfo vol_3d_info = {
+            .sampler = vol_samp,
+            .imageView = vol_3d,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        vkUpdateDescriptorSets(ctx->device, q_countof(writes), writes, 0, NULL);
+        VkDescriptorImageInfo vol_2d_info = {
+            .sampler = vol_samp,
+            .imageView = vol_2d,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkWriteDescriptorSet writes[13];
+        uint32_t wc = 0;
+        writes[wc++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->direct_scene_kernel_descriptor_set,
+            .dstBinding = 1,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &image_info,
+        };
+        VkDescriptorSet ksets[4] = {
+            frame->direct_scene_kernel_descriptor_set,
+            frame->blur_kernel_descriptor_set,
+            frame->auto_exposure_kernel_descriptor_sets[0],
+            frame->auto_exposure_kernel_descriptor_sets[1],
+        };
+        for (int k = 0; k < 4; ++k) {
+            if (!ksets[k]) continue;
+            writes[wc++] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = ksets[k],
+                .dstBinding = 2,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &image_info,
+            };
+            if (vol_3d && vol_2d && vol_samp) {
+                writes[wc++] = (VkWriteDescriptorSet){
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = ksets[k],
+                    .dstBinding = 3,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &vol_3d_info,
+                };
+                writes[wc++] = (VkWriteDescriptorSet){
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = ksets[k],
+                    .dstBinding = 4,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &vol_2d_info,
+                };
+            }
+        }
+        vkUpdateDescriptorSets(ctx->device, wc, writes, 0, NULL);
     }
 }
 
@@ -762,6 +805,10 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->ssao));
     memcpy(mapped->ssao_depth, vk_postprocess.ssao_depth_controls,
            sizeof(mapped->ssao_depth));
+    memcpy(mapped->vol, vk_postprocess.vol_controls,
+           sizeof(mapped->vol));
+    memcpy(mapped->vol2, vk_postprocess.vol2_controls,
+           sizeof(mapped->vol2));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -846,6 +893,8 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     frame->descriptor_bloom_passes_active = false;
     frame->descriptor_show_bloom_active = false;
     frame->descriptor_ssao_active = false;
+    frame->descriptor_vol_active = false;
+    frame->descriptor_vol_gen = 0;
     frame->descriptor_bloom_emission_active = false;
     frame->descriptor_dof_active = false;
     frame->descriptor_hdr_auto_active = false;
@@ -965,6 +1014,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             vk_postprocess.bloom_authored_emission &&
         frame->descriptor_dof_active == vk_postprocess.dof_active &&
         frame->descriptor_ssao_active == vk_postprocess.ssao_active &&
+        frame->descriptor_vol_active == vk_postprocess.vol_active &&
+        frame->descriptor_vol_gen == VK_Volumetrics_GetResourceGeneration() &&
         frame->descriptor_hdr_auto_active == vk_postprocess.hdr_auto_active &&
         frame->descriptor_nearest_upscale == nearest_upscale) {
         return;
@@ -975,11 +1026,11 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     if (!scene_view) {
         return;
     }
-    // The final fragment module declares both auto-exposure and depth samplers
-    // even when disabled, so keep every frame-slot kernel descriptor valid.
+    // The final fragment module declares auto-exposure, depth, and volumetric
+    // samplers even when disabled, so keep every frame-slot kernel descriptor valid.
     if (frame->blur_kernel_descriptor_set &&
         vk_postprocess.auto_exposure_sampler) {
-        VkImageView depth_view = vk_postprocess.ssao_active
+        VkImageView depth_view = (vk_postprocess.ssao_active || vk_postprocess.vol_active)
             ? VK_PostProcess_CurrentDepthView() : VK_NULL_HANDLE;
         VkDescriptorImageInfo image_info = {
             .sampler = vk_postprocess.auto_exposure_sampler,
@@ -993,7 +1044,20 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        VkWriteDescriptorSet writes[5];
+        VkImageView vol_3d = VK_Volumetrics_GetFroxelImageView();
+        VkImageView vol_2d = VK_Volumetrics_GetRaymarchImageView();
+        VkSampler vol_samp = VK_Volumetrics_GetLinearSampler();
+        VkDescriptorImageInfo vol_3d_info = {
+            .sampler = vol_samp,
+            .imageView = vol_3d,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkDescriptorImageInfo vol_2d_info = {
+            .sampler = vol_samp,
+            .imageView = vol_2d,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkWriteDescriptorSet writes[13];
         uint32_t write_count = 0;
         writes[write_count++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1003,43 +1067,40 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &image_info,
         };
-        writes[write_count++] = (VkWriteDescriptorSet){
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->blur_kernel_descriptor_set,
-            .dstBinding = 2,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = &depth_info,
+        VkDescriptorSet ksets[4] = {
+            frame->blur_kernel_descriptor_set,
+            frame->direct_scene_kernel_descriptor_set,
+            frame->auto_exposure_kernel_descriptor_sets[0],
+            frame->auto_exposure_kernel_descriptor_sets[1],
         };
-        if (frame->direct_scene_kernel_descriptor_set) {
+        for (int k = 0; k < 4; ++k) {
+            if (!ksets[k]) continue;
             writes[write_count++] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->direct_scene_kernel_descriptor_set,
+                .dstSet = ksets[k],
                 .dstBinding = 2,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .pImageInfo = &depth_info,
             };
-        }
-        if (frame->auto_exposure_kernel_descriptor_sets[0]) {
-            writes[write_count++] = (VkWriteDescriptorSet){
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->auto_exposure_kernel_descriptor_sets[0],
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &depth_info,
-            };
-        }
-        if (frame->auto_exposure_kernel_descriptor_sets[1]) {
-            writes[write_count++] = (VkWriteDescriptorSet){
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->auto_exposure_kernel_descriptor_sets[1],
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &depth_info,
-            };
+            if (vol_3d && vol_2d && vol_samp) {
+                writes[write_count++] = (VkWriteDescriptorSet){
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = ksets[k],
+                    .dstBinding = 3,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &vol_3d_info,
+                };
+                writes[write_count++] = (VkWriteDescriptorSet){
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = ksets[k],
+                    .dstBinding = 4,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &vol_2d_info,
+                };
+            }
         }
         vkUpdateDescriptorSets(vk_postprocess.ctx->device, write_count, writes,
                                0, NULL);
@@ -1268,6 +1329,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         vk_postprocess.bloom_authored_emission;
     frame->descriptor_dof_active = vk_postprocess.dof_active;
     frame->descriptor_ssao_active = vk_postprocess.ssao_active;
+    frame->descriptor_vol_active = vk_postprocess.vol_active;
+    frame->descriptor_vol_gen = VK_Volumetrics_GetResourceGeneration();
     frame->descriptor_hdr_auto_active = vk_postprocess.hdr_auto_active;
     frame->descriptor_nearest_upscale = nearest_upscale;
     frame->descriptor_generation = vk_postprocess.descriptor_generation;
@@ -3045,30 +3108,50 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     const float ssao_radius = vk_postprocess.ssao_radius
         ? Cvar_ClampValue(vk_postprocess.ssao_radius, 4.0f, 64.0f) : 18.0f;
     const bool ssao_want = (ssao_mode > 0 && ssao_strength > 0.001f);
+    const bool vol_want = allow_world_postfx && R_Volumetrics_IsEnabled();
     vk_postprocess.ssao_requested = ssao_want;
-    if (ssao_want) {
-        float znear = max(VK_GetZNear(), 0.5f);
-        float zfar = 8192.0f;
+    vk_postprocess.vol_requested = vol_want;
+
+    float depth_znear = max(VK_GetZNear(), 0.5f);
+    float depth_zfar = 8192.0f;
+    if (ssao_want || vol_want) {
         const bsp_t *bsp = VK_World_GetBsp();
         if (bsp && bsp->numnodes > 0) {
             vec3_t extents;
             VectorSubtract(bsp->nodes[0].maxs, bsp->nodes[0].mins, extents);
-            zfar = max(2048.0f, VectorLength(extents) * 4.0f);
+            depth_zfar = max(2048.0f, VectorLength(extents) * 4.0f);
         }
-        zfar = max(zfar, znear + 16.0f);
+        depth_zfar = max(depth_zfar, depth_znear + 16.0f);
+        vk_postprocess.ssao_depth_controls[0] = depth_znear;
+        vk_postprocess.ssao_depth_controls[1] = depth_zfar;
+        vk_postprocess.ssao_depth_controls[2] = (float)ssao_scene_w;
+        vk_postprocess.ssao_depth_controls[3] = (float)ssao_scene_h;
+    } else {
+        memset(vk_postprocess.ssao_depth_controls, 0, sizeof(vk_postprocess.ssao_depth_controls));
+    }
+    if (ssao_want) {
         const float fov_y = (fd && fd->fov_y > 1.0f) ? Q_clipf(fd->fov_y, 20.0f, 150.0f) : 75.0f;
         vk_postprocess.ssao_controls[0] = (float)ssao_mode;
         vk_postprocess.ssao_controls[1] = ssao_strength;
         vk_postprocess.ssao_controls[2] = ssao_radius;
         vk_postprocess.ssao_controls[3] = tanf(DEG2RAD(fov_y * 0.5f));
-        vk_postprocess.ssao_depth_controls[0] = znear;
-        vk_postprocess.ssao_depth_controls[1] = zfar;
-        vk_postprocess.ssao_depth_controls[2] = (float)ssao_scene_w;
-        vk_postprocess.ssao_depth_controls[3] = (float)ssao_scene_h;
     } else {
         memset(vk_postprocess.ssao_controls, 0, sizeof(vk_postprocess.ssao_controls));
-        memset(vk_postprocess.ssao_depth_controls, 0, sizeof(vk_postprocess.ssao_depth_controls));
     }
+    vk_postprocess.vol_znear = depth_znear;
+    vk_postprocess.vol_zfar = depth_zfar;
+    vk_postprocess.vol_scene_w = ssao_scene_w;
+    vk_postprocess.vol_scene_h = ssao_scene_h;
+    VK_Volumetrics_PrepareFrame(fd, R_MapLights_GetLastInfo(),
+                                &vk_postprocess.uw_state,
+                                ssao_scene_w, ssao_scene_h,
+                                depth_znear, depth_zfar);
+    VK_Volumetrics_FillUniforms(vk_postprocess.vol_controls,
+                                vk_postprocess.vol2_controls);
+    VK_Shadow_SetVolumetrics(vk_postprocess.vol_controls,
+                             vk_postprocess.vol2_controls,
+                             depth_znear, depth_zfar,
+                             ssao_scene_w, ssao_scene_h);
 
     vk_postprocess.present_fx_active = allow_world_postfx && (
         linear_pipe ||
@@ -3363,8 +3446,26 @@ void VK_PostProcess_PrepareFrame(void)
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     vk_postprocess.ssao_active = vk_postprocess.ssao_requested &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    if (!vk_postprocess.ssao_active && frame->blur_kernel_mapped) {
-        ((vk_postprocess_blur_kernel_t *)frame->blur_kernel_mapped)->ssao[0] = 0.0f;
+    vk_postprocess.vol_active = vk_postprocess.vol_requested &&
+        VK_Volumetrics_IsActive() &&
+        VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
+    VK_Volumetrics_FillUniforms(vk_postprocess.vol_controls,
+                                vk_postprocess.vol2_controls);
+    if (!vk_postprocess.vol_active) {
+        memset(vk_postprocess.vol_controls, 0, sizeof(vk_postprocess.vol_controls));
+        memset(vk_postprocess.vol2_controls, 0, sizeof(vk_postprocess.vol2_controls));
+    }
+    VK_Shadow_SetVolumetrics(vk_postprocess.vol_controls,
+                             vk_postprocess.vol2_controls,
+                             vk_postprocess.vol_znear, vk_postprocess.vol_zfar,
+                             vk_postprocess.vol_scene_w, vk_postprocess.vol_scene_h);
+    if (frame->blur_kernel_mapped) {
+        vk_postprocess_blur_kernel_t *km = frame->blur_kernel_mapped;
+        if (!vk_postprocess.ssao_active) {
+            km->ssao[0] = 0.0f;
+        }
+        memcpy(km->vol, vk_postprocess.vol_controls, sizeof(km->vol));
+        memcpy(km->vol2, vk_postprocess.vol2_controls, sizeof(km->vol2));
     }
     VK_PostProcess_UpdateExternalDescriptors();
 }
@@ -3976,7 +4077,7 @@ bool VK_PostProcess_UsesCompositePass(void)
          vk_postprocess.split_active || vk_postprocess.lut_active ||
          vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
          vk_postprocess.bloom_active || vk_postprocess.dof_active ||
-         vk_postprocess.ssao_active ||
+         vk_postprocess.ssao_active || vk_postprocess.vol_active ||
          vk_postprocess.voodoo_active || vk_postprocess.present_fx_active) &&
         vk_postprocess.final_pipeline;
 }
@@ -3994,7 +4095,7 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
         !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
         !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
-        !vk_postprocess.ssao_active &&
+        !vk_postprocess.ssao_active && !vk_postprocess.vol_active &&
         !vk_postprocess.voodoo_active && !vk_postprocess.present_fx_active;
 }
 
@@ -4062,6 +4163,12 @@ bool VK_PostProcess_UsesSsao(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
         vk_postprocess.ssao_active && vk_postprocess.final_pipeline;
+}
+
+bool VK_PostProcess_UsesVolumetrics(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
+        vk_postprocess.vol_active && vk_postprocess.final_pipeline;
 }
 
 void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,

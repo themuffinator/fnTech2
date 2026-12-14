@@ -8,6 +8,7 @@ Copyright (C) 2026
 
 #include "vk_entity.h"
 #include "vk_postprocess.h"
+#include "vk_volumetrics.h"
 #include "vk_world.h"
 #include "vk_world_spv.h"
 #include "common/game_profile.h"
@@ -184,6 +185,9 @@ typedef struct {
     float r11_gi_mins[4];
     float r11_gi_inv_size[4];
     float r11_view_dir[4];
+    float r12_vol[4];
+    float r12_vol2[4];
+    float r12_vol_depth[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -237,6 +241,7 @@ typedef struct {
     VkBuffer md5_bound_joint_buffer;
     size_t md5_bound_joint_bytes;
     uint64_t descriptor_generation;
+    uint32_t vol_descriptor_generation;
 } vk_shadow_frame_resources_t;
 
 typedef struct {
@@ -1568,12 +1573,13 @@ static void VK_Shadow_DestroyDescriptors(void)
 static bool VK_Shadow_CreateDescriptors(void)
 {
     VkDevice device = vk_shadow.ctx->device;
-    VkDescriptorSetLayoutBinding bindings[8] = {
+    VkDescriptorSetLayoutBinding bindings[9] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
+                          VK_SHADER_STAGE_COMPUTE_BIT,
         },
         {
             .binding = 1,
@@ -1613,11 +1619,18 @@ static bool VK_Shadow_CreateDescriptors(void)
             .binding = 6,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
+                          VK_SHADER_STAGE_COMPUTE_BIT,
         },
         {
             .binding = 7,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 8,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
         },
@@ -1700,7 +1713,7 @@ static bool VK_Shadow_CreateDescriptors(void)
     VkDescriptorPoolSize pool_sizes[3] = {
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 3 * VK_SHADOW_RESOLUTION_POOL_COUNT *
+            .descriptorCount = (3 * VK_SHADOW_RESOLUTION_POOL_COUNT + 1) *
                                VK_MAX_FRAMES_IN_FLIGHT,
         },
         {
@@ -1905,7 +1918,14 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
         .offset = 0,
         .range = sizeof(float) * 4u * R_GI_GRID_CELLS,
     };
-    VkWriteDescriptorSet writes[8] = {
+    VkImageView vol_froxel_view = VK_Volumetrics_GetFroxelImageView();
+    VkSampler vol_linear_sampler = VK_Volumetrics_GetLinearSampler();
+    VkDescriptorImageInfo vol_froxel_info = {
+        .sampler = vol_linear_sampler,
+        .imageView = vol_froxel_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet writes[9] = {
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = frame->descriptor_set,
@@ -1970,10 +1990,21 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .pBufferInfo = &gi_grid_info,
         },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 8,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &vol_froxel_info,
+        },
     };
-    vkUpdateDescriptorSets(vk_shadow.ctx->device, q_countof(writes), writes,
+    const uint32_t write_count = (vol_froxel_view && vol_linear_sampler) ? 9u : 8u;
+    vkUpdateDescriptorSets(vk_shadow.ctx->device, write_count, writes,
                            0, NULL);
     frame->descriptor_generation = vk_shadow.descriptor_generation;
+    frame->vol_descriptor_generation = (write_count == 9u)
+        ? VK_Volumetrics_GetResourceGeneration() : 0u;
 }
 
 static void VK_Shadow_UpdateDescriptorSet(void)
@@ -2005,7 +2036,9 @@ static void VK_Shadow_SyncCurrentFrameDescriptorSet(void)
     }
     vk_shadow_frame_resources_t *frame =
         &vk_shadow.frame_resources[vk_shadow.ctx->current_frame];
-    if (frame->descriptor_generation != vk_shadow.descriptor_generation) {
+    const uint32_t vol_gen = VK_Volumetrics_GetResourceGeneration();
+    if (frame->descriptor_generation != vk_shadow.descriptor_generation ||
+        (vol_gen && frame->vol_descriptor_generation != vol_gen)) {
         VK_Shadow_UpdateFrameDescriptorSet(vk_shadow.ctx->current_frame);
     }
 }
@@ -4618,6 +4651,9 @@ static void VK_Shadow_UpdateFog(const refdef_t *fd)
     if (!fd || !vk_fog || vk_fog->integer <= 0) {
         return;
     }
+    if (!(fd->rdflags & RDF_NOWORLDMODEL) && R_Volumetrics_IsEnabled()) {
+        return;
+    }
 
     uint32_t flags = 0;
     if (fd->fog.density > 0.0f) {
@@ -4744,6 +4780,36 @@ void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
             vk_shadow.uniform.r11_gi_mins[3] = 1.0f;
             VectorCopy(gi->inv_size, vk_shadow.uniform.r11_gi_inv_size);
             vk_shadow.uniform.r11_gi_inv_size[3] = info->has_sky ? 1.0f : 0.0f;
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
+void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],
+                              float znear, float zfar,
+                              uint32_t scene_w, uint32_t scene_h)
+{
+    if (vol) {
+        memcpy(vk_shadow.uniform.r12_vol, vol, sizeof(vk_shadow.uniform.r12_vol));
+    } else {
+        memset(vk_shadow.uniform.r12_vol, 0, sizeof(vk_shadow.uniform.r12_vol));
+    }
+    if (vol2) {
+        memcpy(vk_shadow.uniform.r12_vol2, vol2, sizeof(vk_shadow.uniform.r12_vol2));
+    } else {
+        memset(vk_shadow.uniform.r12_vol2, 0, sizeof(vk_shadow.uniform.r12_vol2));
+    }
+    vk_shadow.uniform.r12_vol_depth[0] = max(znear, 0.5f);
+    vk_shadow.uniform.r12_vol_depth[1] = max(zfar, znear + 16.0f);
+    vk_shadow.uniform.r12_vol_depth[2] = 1.0f / (float)max(scene_w, 1u);
+    vk_shadow.uniform.r12_vol_depth[3] = 1.0f / (float)max(scene_h, 1u);
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, r12_vol);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
         }
     }
     vk_shadow.uniform_dirty = true;
@@ -6953,6 +7019,7 @@ void VK_Shadow_RecordClusterCompute(VkCommandBuffer cmd)
         .size = R_LIGHT_CLUSTER_BUFFER_BYTES_SSBO,
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                          0, NULL, 1, &barrier, 0, NULL);
 }

@@ -10963,13 +10963,19 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         return false;
     }
 
-    const int32_t spec_vals[2] = {
+    const int32_t vol_blend_spec =
+        (!bloom_extract && !bloom_depth_sample && !outline && !planar_shadow && alpha)
+            ? (additive ? 2 : 1)
+            : 0;
+    const int32_t spec_vals[3] = {
         shadow_filter_spec,
         ctx->retro_3d_pipelines_active ? 1 : 0,
+        vol_blend_spec,
     };
-    const VkSpecializationMapEntry spec_entries[2] = {
+    const VkSpecializationMapEntry spec_entries[3] = {
         { .constantID = 0, .offset = 0, .size = sizeof(int32_t) },
         { .constantID = 1, .offset = sizeof(int32_t), .size = sizeof(int32_t) },
+        { .constantID = 2, .offset = 2u * sizeof(int32_t), .size = sizeof(int32_t) },
     };
     const VkSpecializationInfo vert_spec_info = {
         .mapEntryCount = 1,
@@ -10978,7 +10984,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .pData = spec_vals,
     };
     const VkSpecializationInfo frag_spec_info = {
-        .mapEntryCount = shadow_filter_spec >= 0 ? 2u : 1u,
+        .mapEntryCount = shadow_filter_spec >= 0 ? 3u : 2u,
         .pMapEntries = shadow_filter_spec >= 0 ? spec_entries : &spec_entries[1],
         .dataSize = sizeof(spec_vals),
         .pData = spec_vals,

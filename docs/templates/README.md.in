@@ -142,8 +142,10 @@ reads them without modifying them.
   `r_shadow_report`) + classic planar `gl_shadows`, gateable `r_lighting_mode`
   (`classic` / `hybrid` / `realtime`) with automatic BSP light/emissive/Sun-sky/
   indirect-GI extraction, indoor sky-exposure roof masking, & opt-in SSAO/GTAO,
-  native GPU BC1–BC7 `.dds` + `.ktx2` textures, bindless Multi-Draw Indirect &
-  compute
+  gateable `r_volumetrics` (`0` off / `1` Tier 1 LRU-pooled raymarch / `2`
+  Tier 2/3 compute 3D froxels) with shadowed light shafts & unified
+  global/height/underwater/noise/local fog media, native GPU BC1–BC7 `.dds` +
+  `.ktx2` textures, bindless Multi-Draw Indirect & compute
   frustum/backface/Hi-Z culling, double-buffered immutable render-thread frame
   snapshots, `O(1)` loose-dir VFS indexing, cross-map texture LRU, parallel
   archive I/O & Vulkan pipeline warming, gateable scene-referred linear HDR
@@ -209,12 +211,11 @@ reads them without modifying them.
 
 Active post-`1.0` and qualification tracks in the
 [Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
-profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`), scalable
-volumetric lighting & fog (`REND-12`), wall-occluded spatial audio & `.azb`
-zones (`AUD-03`), in-game 3D Dear ImGui Entity Editor (`UXLN-09`), interactive
-console & pro screenshot/FFmpeg capture (`UXLN-10`), engine sidecar package &
-offline HTML manual (`REL-03`), and deferred optional unified Vulkan path
-tracing (`OPT-01`).
+profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`),
+wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D Dear ImGui
+Entity Editor (`UXLN-09`), interactive console & pro screenshot/FFmpeg capture
+(`UXLN-10`), engine sidecar package & offline HTML manual (`REL-03`), and
+deferred optional unified Vulkan path tracing (`OPT-01`).
 
 ## 3. Getting Started
 

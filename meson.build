@@ -338,6 +338,7 @@ refresh_src = [
   'src/renderer/render_graph.c',
   'src/renderer/renderer.c',
   'src/renderer/shadow_frontend.c',
+  'src/renderer/volumetrics.c',
   'src/renderer/tex_lru.c',
   'src/renderer/view_setup.c',
   'src/refresh/draw.c',
@@ -357,6 +358,7 @@ refresh_src = [
   'src/refresh/surf.c',
   'src/refresh/tess.c',
   'src/refresh/texture.c',
+  'src/refresh/volumetrics.c',
   'src/refresh/world.c',
   'src/refresh/debug.c',
   'src/refresh/debug_text.c',
@@ -380,6 +382,7 @@ refresh_src = [
   'inc/renderer/render_graph.h',
   'inc/renderer/renderer_backend.h',
   'inc/renderer/shadow_frontend.h',
+  'inc/renderer/volumetrics.h',
   'inc/renderer/tex_lru.h',
   'inc/renderer/view_setup.h',
 ]
@@ -965,6 +968,8 @@ if vulkan_found
     'src/rend_vk/vk_shadow.h',
     'src/rend_vk/vk_ui.c',
     'src/rend_vk/vk_ui.h',
+    'src/rend_vk/vk_volumetrics.c',
+    'src/rend_vk/vk_volumetrics.h',
     'src/rend_vk/vk_world.c',
     'src/rend_vk/vk_world.h',
   ]
@@ -1613,6 +1618,7 @@ if get_option('unit-tests')
     'src/renderer/map_lights.c',
     'src/renderer/render_graph.c',
     'src/renderer/shadow_frontend.c',
+    'src/renderer/volumetrics.c',
     'src/renderer/view_setup.c',
     'src/shared/shared.c',
   ]

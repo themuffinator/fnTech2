@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_postprocess.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
+#include "vk_volumetrics.h"
 #include "vk_world.h"
 #include "common/aspect.h"
 #include "common/game_profile.h"
@@ -6445,6 +6446,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VK_Shadow_Record(cmd);
     VK_Shadow_RecordClusterCompute(cmd);
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_SHADOW);
+    VK_Volumetrics_RecordCompute(cmd, ctx->current_frame);
+    VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_COMPUTE);
     VK_Entity_ResetFlareQueries(cmd);
 
     // Native menu previews are submitted after RmlUi has queued its draw
@@ -6486,6 +6489,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
         VK_PostProcess_UsesSsao();
+    const bool depth_vol = !entity_overlay && final_postprocess &&
+        VK_PostProcess_UsesVolumetrics();
     const bool scaled_scene_blit = linear_scene &&
         !ctx->scene_is_float && ctx->scaled_scene_blit_supported &&
         !liquid_refraction && VK_PostProcess_AllowsScaledSceneBlit();
@@ -6506,6 +6511,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool elide_msaa_depth_resolve = scene_multisampled &&
         !ctx->scene_single_sample_active &&
         !liquid_refraction && !depth_dof && !bloom_emission && !depth_ssao &&
+        !depth_vol &&
         ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
@@ -6709,6 +6715,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     ctx->scene_single_sample_active = false;
 
     bool ui_recorded = false;
+    bool vol_raymarch_marked = false;
     if ((scaled_scene_blit || (linear_scene && !final_postprocess && ctx->scaled_scene_blit_supported)) &&
         VK_BlitScaledSceneToPresentation(cmd, image_index)) {
         // The native transfer path already prepared presentation for the
@@ -6738,21 +6745,28 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 frame->bloom_emission_initialized = true;
             }
         }
-        if (depth_ssao) {
+        const bool depth_for_post = depth_ssao || depth_vol;
+        if (depth_for_post) {
             VK_DepthToShaderRead(cmd, frame);
         }
         if (linear_scene && VK_PostProcess_UsesAutoExposure()) {
             VK_PostProcess_RecordAutoExposure(cmd);
         }
         if (depth_dof) {
-            if (!depth_ssao) {
+            if (!depth_for_post) {
                 VK_DepthToShaderRead(cmd, frame);
             }
             VK_PostProcess_RecordDof(cmd);
-            if (!depth_ssao) {
+            if (!depth_for_post) {
                 VK_DepthToAttachment(cmd, frame);
             }
         }
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_BEGIN);
+        if (depth_vol && VK_Volumetrics_EffectiveMode() == R_VOL_MODE_RAYMARCH) {
+            VK_Volumetrics_RecordRaymarch(cmd, ctx->current_frame, frame->depth_sample_view);
+        }
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_END);
+        vol_raymarch_marked = true;
         VK_PostProcess_RecordBloom(cmd);
 
         if (postprocess_composite) {
@@ -6779,7 +6793,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
         }
-        if (depth_ssao) {
+        if (depth_for_post) {
             VK_DepthToAttachment(cmd, frame);
         }
     }
@@ -6851,6 +6865,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
 
+    if (!vol_raymarch_marked) {
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_BEGIN);
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_END);
+    }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_POSTPROCESS);
 
     if (vk_screenshot_armed) {
@@ -7061,12 +7079,14 @@ static bool VK_DrawFrame(void)
     VK_PostProcess_RefreshCrtState();
     const bool postprocess_resources_need_update =
         VK_PostProcess_NeedsSafeResourceUpdate();
+    const bool volumetrics_resources_need_update =
+        VK_Volumetrics_NeedsSafeResourceUpdate();
     const bool crt_scene_copy_needs_update =
         VK_CrtSceneCopyResourcesNeedUpdate(ctx);
     const bool display_history_needs_update =
         VK_DisplayHistoryResourcesNeedUpdate(ctx);
-    if (postprocess_resources_need_update || crt_scene_copy_needs_update ||
-        display_history_needs_update) {
+    if (postprocess_resources_need_update || volumetrics_resources_need_update ||
+        crt_scene_copy_needs_update || display_history_needs_update) {
         const uint64_t sync_begin_us = VK_HighResMicroseconds();
         const bool submitted_frames_ready = VK_WaitForSubmittedFrames(
             ctx, "vkWaitForFences(postprocess resource rebuild)");
@@ -7075,6 +7095,7 @@ static bool VK_DrawFrame(void)
             return false;
         }
     }
+    VK_Volumetrics_SyncResources(ctx);
     VK_UpdateCrtSceneCopyResources(ctx);
     VK_UpdateDisplayHistoryResources(ctx);
     VK_PostProcess_PrepareFrame();
@@ -7220,6 +7241,7 @@ static void VK_DestroyContext(void)
     VK_Debug_Shutdown(ctx);
     VK_Entity_Shutdown(ctx);
     VK_PostProcess_Shutdown(ctx);
+    VK_Volumetrics_Shutdown(ctx);
     VK_World_Shutdown(ctx);
     VK_UI_Shutdown(ctx);
     VK_Screenshot_DestroyBuffer();
@@ -7354,6 +7376,18 @@ static void VK_GfxInfo_f(void)
                    ml ? ml->injected_light_count : 0u,
                    vk_shadow_backend_ops.max_pages,
                    vk_shadow_backend_ops.max_resolution);
+        const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
+        if (vt) {
+            const r_vol_grid_spec_t vspec = R_Volumetrics_GetGridSpec((r_vol_quality_t)vt->quality);
+            Com_Printf("Volumetrics(REND-12): mode=%s(%d) quality=%s froxels=%ux%ux%u "
+                       "raymarch_steps=%u temporal=%d lru=%u/%u vram=%.2fMiB\n",
+                       R_Volumetrics_ModeName((r_vol_mode_t)vt->effective_mode),
+                       vt->effective_mode, vspec.label,
+                       vt->grid_w, vt->grid_h, vt->grid_d,
+                       vt->raymarch_steps, vt->temporal_active ? 1 : 0,
+                       vt->lru_slots_used, (unsigned)R_VOL_LRU_POOL_CAPACITY,
+                       (double)vt->vram_bytes / (1024.0 * 1024.0));
+        }
     }
 }
 
@@ -7557,6 +7591,7 @@ static bool VK_R_Init(bool total)
             vk_context_t *ctx = &vk_state.ctx;
             VK_InitPalette();
             if (!VK_Shadow_Init(ctx) ||
+                !VK_Volumetrics_Init(ctx) ||
                 !VK_UI_Init(ctx) ||
                 !VK_PostProcess_Init(ctx) ||
                 !VK_World_Init(ctx) ||
@@ -7642,7 +7677,15 @@ static bool VK_R_Init(bool total)
         return false;
     }
 
+    if (!VK_Volumetrics_Init(&vk_state.ctx)) {
+        VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_DestroyContext();
+        vid->shutdown();
+        return false;
+    }
+
     if (!VK_UI_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
@@ -7650,6 +7693,7 @@ static bool VK_R_Init(bool total)
     }
 
     if (!VK_PostProcess_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
@@ -7657,6 +7701,7 @@ static bool VK_R_Init(bool total)
     }
 
     if (!VK_World_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
@@ -7664,6 +7709,7 @@ static bool VK_R_Init(bool total)
     }
 
     if (!VK_Entity_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
@@ -7671,6 +7717,7 @@ static bool VK_R_Init(bool total)
     }
 
     if (!VK_Debug_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
@@ -7689,6 +7736,8 @@ static bool VK_R_Init(bool total)
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("r_shadow_report", VK_ShadowReport_f);
         Cmd_AddCommand("vk_shadow_report", VK_ShadowReport_f);
+        Cmd_AddCommand("r_volumetric_report", VK_Volumetrics_Report_f);
+        Cmd_AddCommand("vk_volumetric_report", VK_Volumetrics_Report_f);
         Cmd_AddCommand("screenshot", VK_ScreenShot_f);
         Cmd_AddCommand("screenshotpng", VK_ScreenShotPNG_f);
         Cmd_AddCommand("screenshotjpg", VK_ScreenShotJPG_f);
@@ -7735,6 +7784,7 @@ static void VK_R_Shutdown(bool total)
             VK_Debug_Shutdown(ctx);
             VK_Entity_Shutdown(ctx);
             VK_PostProcess_Shutdown(ctx);
+            VK_Volumetrics_Shutdown(ctx);
             VK_World_Shutdown(ctx);
             VK_UI_Shutdown(ctx);
             VK_Screenshot_DestroyBuffer();
@@ -7784,6 +7834,8 @@ static void VK_R_Shutdown(bool total)
         Cmd_RemoveCommand("vk_shadow_dump");
         Cmd_RemoveCommand("r_shadow_report");
         Cmd_RemoveCommand("vk_shadow_report");
+        Cmd_RemoveCommand("r_volumetric_report");
+        Cmd_RemoveCommand("vk_volumetric_report");
         Cmd_RemoveCommand("screenshot");
         Cmd_RemoveCommand("screenshotpng");
         Cmd_RemoveCommand("screenshotjpg");

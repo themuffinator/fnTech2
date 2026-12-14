@@ -440,7 +440,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_ripple_pos[4]; vec4 u_ripple_params[4];
        vec4 u_r11_lighting; vec4 u_r11_sun_dir; vec4 u_r11_sun_color;
        vec4 u_r11_sky_ambient; vec4 u_r11_gi_mins; vec4 u_r11_gi_inv_size;
-       vec4 u_r11_ssao;)
+       vec4 u_r11_ssao;
+       vec4 u_r12_vol; vec4 u_r12_vol2;)
   GLSF("};\n");
 }
 
@@ -1620,7 +1621,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   }
 
   if ((bits & GLS_UNIFORM_MASK) || retro_3d_tex ||
-      (ext_bits & GLSEXT_DEPTH_FADE) || (bits & GLS_MESH_ANY))
+      (ext_bits & (GLSEXT_DEPTH_FADE | GLSEXT_VOLUMETRIC_FOG)) ||
+      (bits & GLS_MESH_ANY))
     write_block(buf, bits);
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
@@ -1664,8 +1666,14 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & (GLS_POSTFX | GLS_EXPOSURE_UPDATE | GLS_BLOOM_SHOW))
     GLSL(uniform sampler2D u_exposure;)
 
-  if (bits & GLS_POSTFX)
+  if (bits & GLS_POSTFX) {
     GLSL(uniform sampler2D u_lut;)
+    if (qglTexImage3D)
+      GLSL(uniform sampler3D u_volumetric_3d;)
+    GLSL(uniform sampler2D u_volumetric_2d;)
+  } else if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D) {
+    GLSL(uniform sampler3D u_volumetric_3d;)
+  }
   if (bits & GLS_CRT)
     GLSL(uniform sampler2D u_crt_history;)
 
@@ -1721,7 +1729,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   else if (bits & GLS_BLUR_BOX)
     write_box_blur(buf);
 
-  if ((bits & (GLS_DOF_COC | GLS_POSTFX)) || (ext_bits & GLSEXT_DEPTH_FADE)) {
+  if ((bits & (GLS_DOF_COC | GLS_POSTFX)) ||
+      (ext_bits & (GLSEXT_DEPTH_FADE | GLSEXT_VOLUMETRIC_FOG))) {
     GLSL(float linearize_depth(float z_near, float z_far, float raw_depth) {
       float z = raw_depth * 2.0 - 1.0;
       return (2.0 * z_near) / max(z_far + z_near - z * (z_far - z_near), 1e-5);
@@ -2282,6 +2291,84 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           float ao = 1.0 - clamp((occ / max(total_w, 1.0)) * strength * 1.25, 0.0, 0.78);
           float dist_fade = smoothstep(2400.0, 600.0, p_c.z);
           return mix(1.0, ao, dist_fade);
+        })
+    GLSL(vec3 postfx_apply_volumetrics(vec3 src_rgb, vec2 uv, out bool vol_debug_override) {
+          vol_debug_override = false;
+          float vmode = u_r12_vol.x;
+          if (vmode < 0.5)
+            return src_rgb;
+          float vdbg = u_r12_vol.y;
+          float raw_c = texture(u_scene_depth, uv).r;
+          if (raw_c <= 0.305) {
+            if (vdbg > 0.5) {
+              vol_debug_override = true;
+              return vec3(0.0);
+            }
+            return src_rgb;
+          }
+          bool is_sky = (raw_c >= 0.9998);
+          float z_near = max(u_present_fx3.w, 0.5);
+          float z_far = max(u_dof_screen.w, z_near + 16.0);
+          float lin_c = is_sky ? u_r12_vol.w : (linearize_depth(z_near, z_far, raw_c) * z_far);
+          float sigma_z = max(lin_c * 0.14, 16.0);
+          vec2 px = max(u_crt_texel.xy, vec2(1.0 / 4096.0));
+          vec4 vol = vec4(0.0, 0.0, 0.0, 1.0);)
+    if (qglTexImage3D) {
+      GLSL(if (vmode > 1.5) {
+            float slice_c = clamp(log2(max(lin_c, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);
+            vec4 acc = texture(u_volumetric_3d, vec3(uv, slice_c));
+            float wsum = 1.0;
+            vec2 step_uv = px * 1.5;
+            vec2 offs[4] = vec2[4](vec2(step_uv.x, 0.0), vec2(-step_uv.x, 0.0),
+                                   vec2(0.0, step_uv.y), vec2(0.0, -step_uv.y));
+            for (int ti = 0; ti < 4; ++ti) {
+              vec2 tuv = clamp(uv + offs[ti], vec2(0.001), vec2(0.999));
+              float raw_t = texture(u_scene_depth, tuv).r;
+              if (raw_t <= 0.305) continue;
+              bool t_sky = (raw_t >= 0.9998);
+              if (t_sky != is_sky) continue;
+              float lin_t = t_sky ? u_r12_vol.w : (linearize_depth(z_near, z_far, raw_t) * z_far);
+              float st = clamp(log2(max(lin_t, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);
+              float wz = 0.5 * exp(-abs(lin_t - lin_c) / sigma_z);
+              acc += texture(u_volumetric_3d, vec3(tuv, st)) * wz;
+              wsum += wz;
+            }
+            vol = acc / max(wsum, 1e-4);
+            if (is_sky && vdbg < 0.5) {
+              vol.a = mix(1.0, vol.a, u_r12_vol2.w);
+              vol.rgb *= 0.65;
+            }
+          } else {)
+    } else {
+      GLSL({)
+    }
+    GLSL(
+            vec4 acc = vec4(0.0);
+            float wsum = 0.0;
+            vec2 step_uv = px * 2.0;
+            for (int dy = -1; dy <= 1; ++dy) {
+              for (int dx = -1; dx <= 1; ++dx) {
+                vec2 tuv = clamp(uv + vec2(float(dx), float(dy)) * step_uv, vec2(0.001), vec2(0.999));
+                float raw_t = texture(u_scene_depth, tuv).r;
+                if (raw_t <= 0.305) continue;
+                bool t_sky = (raw_t >= 0.9998);
+                if (t_sky != is_sky) continue;
+                float lin_t = t_sky ? u_r12_vol.w : (linearize_depth(z_near, z_far, raw_t) * z_far);
+                float ws = exp(-0.5 * float(dx * dx + dy * dy));
+                float wz = exp(-abs(lin_t - lin_c) / sigma_z);
+                float w = ws * wz;
+                acc += texture(u_volumetric_2d, tuv) * w;
+                wsum += w;
+              }
+            }
+            vol = (wsum > 1e-4) ? (acc / wsum) : texture(u_volumetric_2d, uv);
+          }
+          if (vdbg > 0.5) {
+            vol_debug_override = true;
+            vec3 dbg_lin = clamp(max(vol.rgb, vec3(0.0)), 0.0, 1.0);
+            return pow(dbg_lin, vec3(1.0 / 2.2));
+          }
+          return src_rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0));
         })
   }
 
@@ -2919,6 +3006,25 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
   if (bits & GLS_FOG_SKY)
     GLSL(diffuse.rgb = mix(diffuse.rgb, u_fog_color.rgb, u_fog_sky_factor);)
+
+  if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D) {
+    GLSL(if (u_r12_vol.x > 1.5 && u_r12_vol.y < 0.5) {
+      vec2 v_uv = clamp(gl_FragCoord.xy * u_crt_texel.xy, vec2(0.001), vec2(0.999));
+      float v_zn = max(u_present_fx3.w, 0.5);
+      float v_zf = max(u_dof_screen.w, v_zn + 16.0);
+      float v_lin = linearize_depth(v_zn, v_zf, gl_FragCoord.z) * v_zf;
+      float v_slice = clamp(log2(max(v_lin, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);
+      vec4 vol = texture(u_volumetric_3d, vec3(v_uv, v_slice));)
+    if (bits & GLS_BLEND_ADD) {
+      /* Additive effects scale by transmittance only so they never brighten in fog */
+      GLSL(diffuse.rgb *= clamp(vol.a, 0.0, 1.0);)
+    } else if (bits & GLS_BLEND_PREMUL) {
+      GLSL(diffuse.rgb = diffuse.rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0)) * diffuse.a;)
+    } else {
+      GLSL(diffuse.rgb = diffuse.rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0));)
+    }
+    GLSL(})
+  }
 if (bits & GLS_REFRACT_ENABLE) {
   GLSL(if (u_refract_scale > 0.0) {
     vec2 base_tc = gl_FragCoord.xy * u_crt_texel.xy;
@@ -3046,6 +3152,13 @@ if (bits & GLS_POSTFX) {
          if (u_r11_ssao.x > 0.5) {
            src_rgb *= postfx_eval_ssao(tc);
          }
+         bool vol_debug_override = false;
+         if (u_r12_vol.x > 0.5) {
+           src_rgb = postfx_apply_volumetrics(src_rgb, tc, vol_debug_override);
+         }
+         if (vol_debug_override) {
+           postfx_color = src_rgb;
+         } else {
          postfx_color = postfx_grade_color(src_rgb, tc);
          if (u_present_fx2.a > 0.001 && u_present_fx3.y > 0.001) {
            vec2 vp = (v_tc - vec2(0.5)) * 2.0;
@@ -3105,6 +3218,7 @@ if (bits & GLS_POSTFX) {
            float ign1 = fract(52.9829189 * fract(dot(dpx, vec2(0.06711056, 0.00583715))));
            float ign2 = fract(52.9829189 * fract(dot(dpx + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
            postfx_color += ((ign1 + ign2) - 1.0) * (1.0 / 255.0);
+         }
          }
        }
        diffuse.rgb = clamp(postfx_sanitize(postfx_color), 0.0, 1.0);)
@@ -3372,8 +3486,14 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
   if (bits & (GLS_POSTFX | GLS_EXPOSURE_UPDATE | GLS_BLOOM_SHOW))
     bind_texture_unit(program, "u_exposure", TMU_EXPOSURE);
 
-  if (bits & GLS_POSTFX)
+  if (bits & GLS_POSTFX) {
     bind_texture_unit(program, "u_lut", TMU_LUT);
+    if (qglTexImage3D)
+      bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
+    bind_texture_unit(program, "u_volumetric_2d", TMU_VOLUMETRIC_2D);
+  } else if ((pkey.ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D) {
+    bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
+  }
 
   if (bits & GLS_CRT)
     bind_texture_unit(program, "u_crt_history", TMU_LIGHTMAP);
@@ -3424,7 +3544,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
       !(pkey.core_bits & GLS_LIGHTMAP_ENABLE)) {
     pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
   }
-  if (pkey.ext_bits & GLSEXT_RETRO_3D) {
+  if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG)) {
     glStateBits_t non_3d_mask =
         GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
         GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
@@ -3432,8 +3552,13 @@ static void shader_use_program_key(glProgramKey_t pkey) {
 #ifdef GLS_LUMA_DOWNSAMPLE
     non_3d_mask |= GLS_LUMA_DOWNSAMPLE;
 #endif
-    if (pkey.core_bits & non_3d_mask)
-      pkey.ext_bits &= ~GLSEXT_RETRO_3D;
+    if (pkey.core_bits & non_3d_mask) {
+      pkey.ext_bits &= ~(GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG);
+    }
+    if ((pkey.ext_bits & GLSEXT_VOLUMETRIC_FOG) &&
+        (!(pkey.core_bits & GLS_BLEND_MASK) || !qglTexImage3D)) {
+      pkey.ext_bits &= ~GLSEXT_VOLUMETRIC_FOG;
+    }
   }
   pkey.key_version = GL_PROGRAM_KEY_VERSION;
   GLuint *prog = HashMap_Lookup(GLuint, gl_static.programs, &pkey);

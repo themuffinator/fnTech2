@@ -32,6 +32,7 @@
 //  2 = Moment (VSM/EVSM), 3 = PCSS (with PCF fallback for secondary lights).
 layout(constant_id = 0) const int SHADOW_FILTER_SPEC = -1;
 layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
+layout(constant_id = 2) const int VOL_BLEND_SPEC = 0;
 
 struct shadow_page_t {
     mat4 matrix;
@@ -86,6 +87,9 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 r11_gi_mins;
     vec4 r11_gi_inv_size;
     vec4 r11_view_dir;
+    vec4 r12_vol;
+    vec4 r12_vol2;
+    vec4 r12_vol_depth;
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -100,6 +104,9 @@ layout(std430, set = 2, binding = 6) readonly buffer ShadowPageTable {
 layout(std430, set = 2, binding = 7) readonly buffer GiGrid {
     vec4 cells[];
 } gi_grid;
+#if !defined(VK_ENTITY_OPAQUE) && !defined(VK_ENTITY_FAST_LIT) && !defined(VK_ENTITY_CELSHADING) && !defined(VK_ENTITY_BLOOM_EXTRACT)
+layout(set = 2, binding = 8) uniform sampler3D vol_froxel_sampler;
+#endif
 layout(set = 0, binding = 1) uniform sampler2D glow_sampler;
 
 layout(location = 0) in vec2 in_uv;
@@ -746,6 +753,24 @@ float apply_fog(inout vec3 diffuse, bool no_fog) {
         diffuse = mix(diffuse, fog_color, fog);
         fog_atten *= 1.0 - fog;
     }
+#if !defined(VK_ENTITY_OPAQUE) && !defined(VK_ENTITY_FAST_LIT) && !defined(VK_ENTITY_CELSHADING) && !defined(VK_ENTITY_BLOOM_EXTRACT)
+    if (VOL_BLEND_SPEC != 0 && r12_vol.x > 1.5 && r12_vol.y < 0.5) {
+        vec2 v_uv = clamp(gl_FragCoord.xy * r12_vol_depth.zw, vec2(0.001), vec2(0.999));
+        float z_n = max(r12_vol_depth.x, 0.5);
+        float z_f = max(r12_vol_depth.y, z_n + 16.0);
+        float z_ndc = gl_FragCoord.z * 2.0 - 1.0;
+        float v_lin = (2.0 * z_n * z_f) / max(z_f + z_n - z_ndc * (z_f - z_n), 1e-5);
+        float v_slice = clamp(log2(max(v_lin, r12_vol.z)) * r12_vol2.x + r12_vol2.y, 0.0, 1.0);
+        vec4 vol = texture(vol_froxel_sampler, vec3(v_uv, v_slice));
+        float t = clamp(vol.a, 0.0, 1.0);
+        if (VOL_BLEND_SPEC == 2) {
+            diffuse *= t;
+        } else {
+            diffuse = diffuse * t + max(vol.rgb, vec3(0.0));
+        }
+        fog_atten *= t;
+    }
+#endif
     return fog_atten;
 }
 

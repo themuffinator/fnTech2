@@ -251,6 +251,15 @@ SHADER_GROUPS = (
             ("vk_dof.frag", "vk_dof_frag_spv"),
         ),
     ),
+    (
+        REPO_ROOT / "src" / "rend_vk" / "vk_volumetrics_spv.h",
+        (
+            ("vk_vol_density.comp", "vk_vol_density_comp_spv"),
+            ("vk_vol_scatter.comp", "vk_vol_scatter_comp_spv"),
+            ("vk_vol_integrate.comp", "vk_vol_integrate_comp_spv"),
+            ("vk_vol_raymarch.frag", "vk_vol_raymarch_frag_spv"),
+        ),
+    ),
 )
 
 WORDS_PER_LINE = 8

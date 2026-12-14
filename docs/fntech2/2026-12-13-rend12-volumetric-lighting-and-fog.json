@@ -1,0 +1,95 @@
+{
+  "record": "2026-12-13-rend12-volumetric-lighting-and-fog",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "task": "REND-12",
+  "tasks_closed": [
+    "REND-12"
+  ],
+  "title": "Scalable Volumetric Lighting and Volumetric Fog (Compute Froxels & Tier 1 Raymarch Fallback)",
+  "status": "closed",
+  "platforms": [
+    {
+      "os": "Windows 11",
+      "arch": "x64",
+      "build_dir": "meson/build/win64-dev",
+      "profiles": ["q2re", "q1"],
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+    },
+    {
+      "os": "Windows 11",
+      "arch": "x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "profiles": ["q2"],
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+    }
+  ],
+  "spirv_validation": {
+    "modules_validated": 93,
+    "headers": 10,
+    "failures": 0
+  },
+  "live_matrix": {
+    "total_cases": 41,
+    "passed_cases": 41,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "shader_compile_errors": 0
+  },
+  "rollback": {
+    "opengl": {
+      "sequence": "0->2->0",
+      "mean_abs_diff": 0.0,
+      "max_abs_diff": 0,
+      "byte_identical": true,
+      "vram_bytes": 0
+    },
+    "vulkan": {
+      "sequence": "0->2->0",
+      "mean_abs_diff": 0.0,
+      "max_abs_diff": 0,
+      "byte_identical": true,
+      "vram_bytes": 0
+    }
+  },
+  "shadow_leak_checks": {
+    "gl_bunk1_vol2": { "total_pixels": 921600, "lit_pixels": 875774, "shadowed_pixels": 875774, "leak_pixels": 0, "max_leak_channel": 0 },
+    "vk_bunk1_vol2": { "total_pixels": 921600, "lit_pixels": 875514, "shadowed_pixels": 875514, "leak_pixels": 0, "max_leak_channel": 0 },
+    "gl_bunk1_vol1": { "total_pixels": 921600, "lit_pixels": 875503, "shadowed_pixels": 875503, "leak_pixels": 0, "max_leak_channel": 0 },
+    "vk_bunk1_vol1": { "total_pixels": 921600, "lit_pixels": 875475, "shadowed_pixels": 875475, "leak_pixels": 0, "max_leak_channel": 0 },
+    "gl_base1_vol2": { "total_pixels": 921600, "lit_pixels": 875751, "shadowed_pixels": 875751, "leak_pixels": 0, "max_leak_channel": 0 },
+    "vk_base1_vol2": { "total_pixels": 921600, "lit_pixels": 875525, "shadowed_pixels": 875525, "leak_pixels": 0, "max_leak_channel": 0 }
+  },
+  "tier1_lru_stress": {
+    "opengl": { "lru_slots": 2, "lru_capacity": 4, "lru_allocs": 2, "lru_hits": 44, "vram_bytes": 2880000 },
+    "vulkan": { "lru_slots": 2, "lru_capacity": 4, "lru_allocs": 2, "lru_hits": 55, "vram_bytes": 2880000 }
+  },
+  "gl_vs_vk_parity_mean_abs_diff_255": {
+    "q2re_base1_vol2": 2.6186,
+    "q2re_bunk1_vol2": 1.1642,
+    "q2re_base1_vol1": 2.6772,
+    "q2re_bunk1_vol1": 1.3386,
+    "q1_e1m1_vol2": 1.0944,
+    "win32_q2_base1_vol2": 1.0918
+  },
+  "perf_01_base1_1280x720_hybrid": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "opengl": {
+      "off":    { "cpu_ms": 0.94, "gpu_frame_ms": 0.75, "gpu_vol_ms": 0.00, "gpu_postfx_ms": 0.14, "vram_bytes": 0 },
+      "tier1":  { "cpu_ms": 1.03, "gpu_frame_ms": 1.37, "gpu_vol_ms": 0.54, "gpu_postfx_ms": 0.21, "vram_bytes": 1843200, "raymarch_steps": 12, "lru_allocs": 1, "lru_hits": 269 },
+      "low":    { "cpu_ms": 1.04, "gpu_frame_ms": 0.87, "gpu_vol_ms": 0.09, "gpu_postfx_ms": 0.19, "vram_bytes": 5529600,  "grid": [80, 45, 48] },
+      "medium": { "cpu_ms": 1.15, "gpu_frame_ms": 0.96, "gpu_vol_ms": 0.17, "gpu_postfx_ms": 0.19, "vram_bytes": 16711680, "grid": [120, 68, 64] },
+      "high":   { "cpu_ms": 0.95, "gpu_frame_ms": 1.24, "gpu_vol_ms": 0.43, "gpu_postfx_ms": 0.19, "vram_bytes": 44236800, "grid": [160, 90, 96] },
+      "ultra":  { "cpu_ms": 0.93, "gpu_frame_ms": 1.48, "gpu_vol_ms": 0.59, "gpu_postfx_ms": 0.19, "vram_bytes": 58982400, "grid": [160, 90, 128] }
+    },
+    "vulkan": {
+      "off":    { "cpu_ms": 0.80, "gpu_frame_ms": 1.03, "gpu_vol_ms": 0.00, "gpu_postfx_ms": 0.12, "vram_bytes": 0 },
+      "tier1":  { "cpu_ms": 1.48, "gpu_frame_ms": 1.86, "gpu_vol_ms": 0.75, "gpu_postfx_ms": 1.09, "vram_bytes": 1843200, "raymarch_steps": 12, "lru_allocs": 1, "lru_hits": 239 },
+      "low":    { "cpu_ms": 1.60, "gpu_frame_ms": 1.15, "gpu_vol_ms": 0.09, "gpu_postfx_ms": 0.20, "vram_bytes": 5529600,  "grid": [80, 45, 48] },
+      "medium": { "cpu_ms": 1.08, "gpu_frame_ms": 1.33, "gpu_vol_ms": 0.18, "gpu_postfx_ms": 0.19, "vram_bytes": 16711680, "grid": [120, 68, 64] },
+      "high":   { "cpu_ms": 1.14, "gpu_frame_ms": 1.48, "gpu_vol_ms": 0.42, "gpu_postfx_ms": 0.18, "vram_bytes": 44236800, "grid": [160, 90, 96] },
+      "ultra":  { "cpu_ms": 1.28, "gpu_frame_ms": 1.65, "gpu_vol_ms": 0.56, "gpu_postfx_ms": 0.18, "vram_bytes": 58982400, "grid": [160, 90, 128] }
+    }
+  }
+}

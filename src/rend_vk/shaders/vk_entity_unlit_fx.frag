@@ -13,6 +13,7 @@
 #define VK_FOG_HEIGHT 2u
 
 layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
+layout(constant_id = 2) const int VOL_BLEND_SPEC = 0;
 
 #define VK_SHADOW_MAX_PAGES 64
 #define VK_SHADOW_MAX_DLIGHTS 64
@@ -64,7 +65,11 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 r11_gi_mins;
     vec4 r11_gi_inv_size;
     vec4 r11_view_dir;
+    vec4 r12_vol;
+    vec4 r12_vol2;
+    vec4 r12_vol_depth;
 };
+layout(set = 2, binding = 8) uniform sampler3D vol_froxel_sampler;
 
 layout(location = 0) in vec2 in_uv;
 layout(location = 2) in vec4 in_color;
@@ -82,37 +87,52 @@ float apply_fog(inout vec3 diffuse, bool no_fog) {
         return 1.0;
     }
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
-    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) == 0u) {
-        return 1.0;
-    }
     float fog_atten = 1.0;
-    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
-    if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
-        float d = shadow_fog_color_density.a * frag_depth;
-        float exp_d2 = exp(-(d * d));
-        diffuse = mix(diffuse, shadow_fog_color_density.rgb, 1.0 - exp_d2);
-        fog_atten *= exp_d2;
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0u) {
+        float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+        if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
+            float d = shadow_fog_color_density.a * frag_depth;
+            float exp_d2 = exp(-(d * d));
+            diffuse = mix(diffuse, shadow_fog_color_density.rgb, 1.0 - exp_d2);
+            fog_atten *= exp_d2;
+        }
+        if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
+            float dir_z = normalize(in_world_pos - view_origin.xyz).z;
+            float s = sign(dir_z);
+            dir_z += 0.00001 * (1.0 - s * s);
+            float eye = view_origin.z - shadow_heightfog_start.w;
+            float pos = in_world_pos.z - shadow_heightfog_start.w;
+            float density =
+                (exp(-shadow_fog_params.y * eye) -
+                 exp(-shadow_fog_params.y * pos)) /
+                (shadow_fog_params.y * dir_z);
+            float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
+            float fraction = clamp((pos - shadow_heightfog_start.w) /
+                                       (shadow_heightfog_end.w -
+                                        shadow_heightfog_start.w),
+                                   0.0, 1.0);
+            vec3 fog_color = mix(shadow_heightfog_start.rgb,
+                                 shadow_heightfog_end.rgb, fraction) * extinction;
+            float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
+            diffuse = mix(diffuse, fog_color, fog);
+            fog_atten *= 1.0 - fog;
+        }
     }
-    if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
-        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
-        float s = sign(dir_z);
-        dir_z += 0.00001 * (1.0 - s * s);
-        float eye = view_origin.z - shadow_heightfog_start.w;
-        float pos = in_world_pos.z - shadow_heightfog_start.w;
-        float density =
-            (exp(-shadow_fog_params.y * eye) -
-             exp(-shadow_fog_params.y * pos)) /
-            (shadow_fog_params.y * dir_z);
-        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
-        float fraction = clamp((pos - shadow_heightfog_start.w) /
-                                   (shadow_heightfog_end.w -
-                                    shadow_heightfog_start.w),
-                               0.0, 1.0);
-        vec3 fog_color = mix(shadow_heightfog_start.rgb,
-                             shadow_heightfog_end.rgb, fraction) * extinction;
-        float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
-        diffuse = mix(diffuse, fog_color, fog);
-        fog_atten *= 1.0 - fog;
+    if (VOL_BLEND_SPEC != 0 && r12_vol.x > 1.5 && r12_vol.y < 0.5) {
+        vec2 v_uv = clamp(gl_FragCoord.xy * r12_vol_depth.zw, vec2(0.001), vec2(0.999));
+        float z_n = max(r12_vol_depth.x, 0.5);
+        float z_f = max(r12_vol_depth.y, z_n + 16.0);
+        float z_ndc = gl_FragCoord.z * 2.0 - 1.0;
+        float v_lin = (2.0 * z_n * z_f) / max(z_f + z_n - z_ndc * (z_f - z_n), 1e-5);
+        float v_slice = clamp(log2(max(v_lin, r12_vol.z)) * r12_vol2.x + r12_vol2.y, 0.0, 1.0);
+        vec4 vol = texture(vol_froxel_sampler, vec3(v_uv, v_slice));
+        float t = clamp(vol.a, 0.0, 1.0);
+        if (VOL_BLEND_SPEC == 2) {
+            diffuse *= t;
+        } else {
+            diffuse = diffuse * t + max(vol.rgb, vec3(0.0));
+        }
+        fog_atten *= t;
     }
     return fog_atten;
 }

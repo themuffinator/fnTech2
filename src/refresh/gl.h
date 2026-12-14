@@ -45,6 +45,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
 #include "renderer/shadow_frontend.h"
+#include "renderer/volumetrics.h"
 #include "system/hunk.h"
 #include "images.h"
 #include "qgl.h"
@@ -485,6 +486,7 @@ typedef struct {
 typedef enum {
     GL_GPU_PROFILE_WORLD_OPAQUE,
     GL_GPU_PROFILE_SHADOWS,
+    GL_GPU_PROFILE_VOLUMETRICS,
     GL_GPU_PROFILE_ENTITIES,
     GL_GPU_PROFILE_LIGHTMAP_UPDATE,
     GL_GPU_PROFILE_EFFECTS,
@@ -1168,6 +1170,8 @@ typedef enum {
     TMU_SHADOW_MOMENT,
     TMU_SHADOW_CMP,
     TMU_GI_GRID,
+    TMU_VOLUMETRIC_3D,
+    TMU_VOLUMETRIC_2D,
     MAX_TMUS,
 
     // MD5
@@ -1183,7 +1187,7 @@ typedef enum {
     GLB_COUNT
 } glBufferBinding_t;
 
-enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR };
+enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR, UBO_VOLUMETRICS };
 enum {
     SSBO_WEIGHTS,
     SSBO_JOINTNUMS,
@@ -1337,6 +1341,9 @@ typedef struct {
     vec4_t      r11_gi_mins;     // xyz = gi_grid.mins, w = gi_grid.valid (0/1)
     vec4_t      r11_gi_inv_size; // xyz = gi_grid.inv_size, w = ent_sky_exposure
     vec4_t      r11_ssao;        // x = ssao_mode (0..2), y = strength, z = radius, w = tan_half_fov_y
+    /* REND-12: Volumetric lighting & volumetric fog composite/transparent controls */
+    vec4_t      r12_vol;         // x = eff_mode (0/1/2), y = debug_mode (0..2), z = vol_near, w = vol_far
+    vec4_t      r12_vol2;        // x = log_scale, y = log_bias, z = total_limit, w = sky_preserve
 } glUniformBlock_t;
 
 typedef struct {
@@ -1391,6 +1398,7 @@ typedef struct {
     uint64_t            ext_bits;
     uint64_t            program_ext_bits;
     bool                retro_3d_active;
+    bool                volumetric_fog_active;
 } glState_t;
 
 extern glState_t gls;
@@ -1459,7 +1467,9 @@ static inline void GL_BindSampler(glTmu_t tmu, GLuint sampler)
 
 static inline uint64_t GL_EffectiveExtBits(void)
 {
-    return gls.ext_bits | (gls.retro_3d_active ? GLSEXT_RETRO_3D : 0ULL);
+    return gls.ext_bits |
+           (gls.retro_3d_active ? GLSEXT_RETRO_3D : 0ULL) |
+           (gls.volumetric_fog_active ? GLSEXT_VOLUMETRIC_FOG : 0ULL);
 }
 
 static inline void GL_ExtBits(uint64_t ext)
@@ -1696,6 +1706,28 @@ void GL_Shadow_BindPageSsbo(void);
 GLuint GL_GiGrid_Texture(void);
 void GL_GiGrid_Update(void);
 void GL_GiGrid_Shutdown(void);
+
+/*
+ * volumetrics.c (REND-12)
+ *
+ */
+void GL_Volumetrics_Init(void);
+void GL_Volumetrics_Shutdown(void);
+bool GL_Volumetrics_IsActive(void);
+r_vol_mode_t GL_Volumetrics_EffectiveMode(void);
+void GL_Volumetrics_PrepareFrame(const refdef_t *fd,
+                                 const r_map_lighting_info_t *ml_info,
+                                 const r_underwater_state_t *uw_state,
+                                 uint32_t scene_w, uint32_t scene_h,
+                                 float z_near, float z_far);
+void GL_Volumetrics_DispatchCompute(void);
+void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h);
+void GL_Volumetrics_BindForScene(void);
+void GL_Volumetrics_BindForPostFx(void);
+void GL_Volumetrics_FillUniforms(vec4_t out_vol, vec4_t out_vol2);
+GLuint GL_Volumetrics_Dummy3DTexture(void);
+GLuint GL_Volumetrics_Dummy2DTexture(void);
+void GL_Volumetrics_Report_f(void);
 
 /*
  * gl_tess.c

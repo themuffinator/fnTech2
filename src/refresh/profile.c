@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "gl.h"
 #include "renderer/map_lights.h"
+#include "renderer/volumetrics.h"
 #include "system/system.h"
 
 #define GL_GPU_TIMER_LATENCY 4
@@ -242,16 +243,20 @@ static void GL_ProfileEmitJson(void)
     if (!renderer_str)
         renderer_str = "unknown";
     const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+    const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"opengl\",\"device\":\"%s\",\"frame\":%u,"
         "\"width\":%d,\"height\":%d,"
         "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
+        "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
+        "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
+        "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"uploads\":%.3f,\"postfx\":%.3f,\"sync_wait\":0.000},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
-        "\"world_opaque\":%.3f,\"entities\":%.3f,\"transparent\":%.3f,\"effects\":%.3f,"
-        "\"postfx\":%.3f},"
+        "\"volumetrics\":%.3f,\"world_opaque\":%.3f,\"entities\":%.3f,\"transparent\":%.3f,"
+        "\"effects\":%.3f,\"postfx\":%.3f},"
         "\"counts\":{\"draws\":%d,\"draws_2d\":%d,\"tris\":%d,\"faces\":%d,\"entities\":%d,"
         "\"dlights\":%d,\"particles\":%d,\"tex_switches\":%d,\"tex_uploads\":%d,"
         "\"upload_bytes\":%llu,\"gpu_missed\":%d}}\n",
@@ -264,6 +269,18 @@ static void GL_ProfileEmitJson(void)
         ml ? ml->gi_mode : 0,
         ml ? ml->ssao_mode : 0,
         ml ? ml->injected_light_count : 0u,
+        vt ? vt->effective_mode : 0,
+        vt ? vt->quality : 0,
+        vt ? vt->grid_w : 0u,
+        vt ? vt->grid_h : 0u,
+        vt ? vt->grid_d : 0u,
+        vt ? vt->raymarch_steps : 0u,
+        vt ? vt->debug_mode : 0,
+        (vt && vt->temporal_active) ? "true" : "false",
+        vt ? vt->lru_slots_used : 0u,
+        (unsigned long long)(vt ? vt->lru_allocations : 0ULL),
+        (unsigned long long)(vt ? vt->lru_hits : 0ULL),
+        (unsigned long long)(vt ? vt->vram_bytes : 0ULL),
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_FRAME),
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_SHADOWS),
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_WORLD_NODE) +
@@ -275,6 +292,7 @@ static void GL_ProfileEmitJson(void)
         GL_ProfileGpuFrameMilliseconds(),
         GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_LIGHTMAP_UPDATE),
         GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_SHADOWS),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_VOLUMETRICS),
         GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_WORLD_OPAQUE),
         GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_ENTITIES),
         GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_TRANSPARENT),

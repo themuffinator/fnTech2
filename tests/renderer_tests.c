@@ -38,6 +38,7 @@ version.
 #include "renderer/retro_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
+#include "renderer/volumetrics.h"
 
 #if USE_VULKAN
 #include "../src/rend_vk/qvk.h"
@@ -3968,6 +3969,220 @@ static int test_rend11_realtime_lighting_and_shadows(void)
     return 0;
 }
 
+static int test_rend12_volumetrics(void)
+{
+    /* 1. Quality grid ladder & bounds clamping */
+    const r_vol_grid_spec_t g_low = R_Volumetrics_GetGridSpec(R_VOL_QUALITY_LOW);
+    const r_vol_grid_spec_t g_med = R_Volumetrics_GetGridSpec(R_VOL_QUALITY_MEDIUM);
+    const r_vol_grid_spec_t g_hi  = R_Volumetrics_GetGridSpec(R_VOL_QUALITY_HIGH);
+    const r_vol_grid_spec_t g_ult = R_Volumetrics_GetGridSpec(R_VOL_QUALITY_ULTRA);
+    CHECK(g_low.width == 80u && g_low.height == 45u && g_low.depth == 48u);
+    CHECK(g_med.width == 120u && g_med.height == 68u && g_med.depth == 64u);
+    CHECK(g_hi.width == 160u && g_hi.height == 90u && g_hi.depth == 96u);
+    CHECK(g_ult.width == 160u && g_ult.height == 90u && g_ult.depth == 128u);
+    CHECK(g_low.raymarch_steps >= 8u && g_ult.raymarch_steps <= 16u);
+    CHECK(R_Volumetrics_GetGridSpec((r_vol_quality_t)-5).width == g_low.width);
+    CHECK(R_Volumetrics_GetGridSpec((r_vol_quality_t)99).depth == g_ult.depth);
+
+    /* 2. 48-unit near-camera smoothstep ramp */
+    CHECK_NEAR(R_Vol_NearRamp(-10.0f), 0.0f, 1e-6);
+    CHECK_NEAR(R_Vol_NearRamp(0.0f), 0.0f, 1e-6);
+    CHECK_NEAR(R_Vol_NearRamp(24.0f), 0.5f, 1e-5);
+    CHECK_NEAR(R_Vol_NearRamp(48.0f), 1.0f, 1e-6);
+    CHECK_NEAR(R_Vol_NearRamp(200.0f), 1.0f, 1e-6);
+    CHECK(R_Vol_NearRamp(12.0f) < R_Vol_NearRamp(24.0f));
+    CHECK(R_Vol_NearRamp(24.0f) < R_Vol_NearRamp(36.0f));
+
+    /* 3. Monotonic per-channel soft saturation ceilings */
+    CHECK_NEAR(R_Vol_SoftCeiling(0.0f, 0.35f), 0.0f, 1e-6);
+    CHECK_NEAR(R_Vol_SoftCeiling(-1.0f, 0.35f), 0.0f, 1e-6);
+    float prev_c = 0.0f;
+    for (int i = 1; i <= 20; ++i) {
+        float x = (float)i * 0.25f;
+        float y = R_Vol_SoftCeiling(x, 0.35f);
+        CHECK(y > prev_c);
+        CHECK(y < 0.35f);
+        prev_c = y;
+    }
+    CHECK(R_Vol_SoftCeiling(100.0f, 0.35f) > 0.349f);
+    vec3_t in_rgb = { 0.1f, 0.5f, 4.0f }, out_rgb;
+    R_Vol_SoftCeilingRGB(in_rgb, 0.45f, out_rgb);
+    CHECK(out_rgb[0] > 0.0f && out_rgb[0] < out_rgb[1]);
+    CHECK(out_rgb[1] < out_rgb[2] && out_rgb[2] < 0.45f);
+
+    /* 4. Two-octave multi-scattering transmittance (luminous dense fog) */
+    CHECK_NEAR(R_Vol_MultiScatterTransmittance(0.0f), 1.0f, 1e-6);
+    float ms1 = R_Vol_MultiScatterTransmittance(1.5f);
+    float ss1 = expf(-1.5f);
+    CHECK(ms1 > ss1 && ms1 < 1.0f);
+    CHECK_NEAR(ms1, 0.65f * expf(-1.5f) + 0.35f * expf(-0.375f), 1e-5);
+    CHECK(R_Vol_MultiScatterTransmittance(100.0f) >= 0.0f);
+
+    /* 5. Henyey-Greenstein phase normalization & forward peak */
+    CHECK_NEAR(R_Vol_HenyeyGreenstein(0.5f, 0.0f), 1.0f / (4.0f * (float)M_PI), 1e-5);
+    CHECK(R_Vol_HenyeyGreenstein(1.0f, 0.65f) > R_Vol_HenyeyGreenstein(-1.0f, 0.65f));
+    /* Numerical integral over sphere: 2*pi * integral_{-1..1} p(u) du == 1.0 */
+    double hg_sum = 0.0;
+    const int hg_n = 2000;
+    for (int i = 0; i < hg_n; ++i) {
+        float u = -1.0f + ((float)i + 0.5f) * (2.0f / (float)hg_n);
+        hg_sum += (double)R_Vol_HenyeyGreenstein(u, 0.62f) * (2.0 / (double)hg_n);
+    }
+    CHECK_NEAR((float)(2.0 * M_PI * hg_sum), 1.0f, 1e-3);
+
+    /* 6. Analytical Beer-Lambert segment integration */
+    vec3_t sc = { 0.8f, 0.4f, 0.2f };
+    vec3_t insc = { 0 };
+    float tr = 0.0f;
+    R_Vol_BeerLambertSegment(sc, 0.0f, 10.0f, insc, &tr);
+    CHECK_NEAR(tr, 1.0f, 1e-6);
+    CHECK_NEAR(insc[0], 8.0f, 1e-4);
+    CHECK_NEAR(insc[1], 4.0f, 1e-4);
+    R_Vol_BeerLambertSegment(sc, 0.05f, 20.0f, insc, &tr);
+    float expected_t = expf(-1.0f);
+    CHECK_NEAR(tr, expected_t, 1e-5);
+    CHECK_NEAR(insc[0], (0.8f / 0.05f) * (1.0f - expected_t), 1e-4);
+
+    /* 7. Exponential depth slice round-trip */
+    const float znear = 4.0f, zfar = 2048.0f;
+    for (int s = 0; s <= 16; ++s) {
+        float sn = (float)s / 16.0f;
+        float d = R_Vol_SliceDepth(sn, znear, zfar);
+        float sn2 = R_Vol_DepthToSlice(d, znear, zfar);
+        CHECK_NEAR(sn, sn2, 1e-4);
+    }
+
+    /* 8. Analytical 6-plane light-frustum ray clipping */
+    const vec4_t box_planes[6] = {
+        {  1.0f,  0.0f,  0.0f, 10.0f }, /* x >= -10 */
+        { -1.0f,  0.0f,  0.0f, 10.0f }, /* x <=  10 */
+        {  0.0f,  1.0f,  0.0f, 10.0f }, /* y >= -10 */
+        {  0.0f, -1.0f,  0.0f, 10.0f }, /* y <=  10 */
+        {  0.0f,  0.0f,  1.0f, 10.0f }, /* z >= -10 */
+        {  0.0f,  0.0f, -1.0f, 10.0f }, /* z <=  10 */
+    };
+    vec3_t ro = { -50.0f, 0.0f, 0.0f }, rd = { 1.0f, 0.0f, 0.0f };
+    float ct0 = 0.0f, ct1 = 0.0f;
+    CHECK(R_Vol_ClipRayToFrustum6(ro, rd, 0.0f, 100.0f, box_planes, &ct0, &ct1));
+    CHECK_NEAR(ct0, 40.0f, 1e-4);
+    CHECK_NEAR(ct1, 60.0f, 1e-4);
+    vec3_t ro_miss = { -50.0f, 25.0f, 0.0f };
+    CHECK(!R_Vol_ClipRayToFrustum6(ro_miss, rd, 0.0f, 100.0f, box_planes, &ct0, &ct1));
+
+    /* 9. Tier 1 LRU viewport pool (0 per-frame reallocations under mirrors/dynamic res) */
+    r_vol_lru_pool_t pool;
+    R_Vol_LruPool_Reset(&pool);
+    bool alloc = false;
+    int s0 = R_Vol_LruPool_Acquire(&pool, 640, 360, &alloc); CHECK(s0 == 0 && alloc);
+    int s1 = R_Vol_LruPool_Acquire(&pool, 320, 180, &alloc); CHECK(s1 == 1 && alloc);
+    int s2 = R_Vol_LruPool_Acquire(&pool, 512, 288, &alloc); CHECK(s2 == 2 && alloc);
+    int s3 = R_Vol_LruPool_Acquire(&pool, 480, 270, &alloc); CHECK(s3 == 3 && alloc);
+    CHECK(pool.allocations == 4u && pool.evictions == 0u);
+    /* Alternating between main, mirror, and dynamic-res extents -> 100% cache hits */
+    for (int f = 0; f < 32; ++f) {
+        int h0 = R_Vol_LruPool_Acquire(&pool, 640, 360, &alloc); CHECK(h0 == s0 && !alloc);
+        int h1 = R_Vol_LruPool_Acquire(&pool, 320, 180, &alloc); CHECK(h1 == s1 && !alloc);
+    }
+    CHECK(pool.allocations == 4u && pool.evictions == 0u && pool.hits == 64u);
+    /* 5th distinct extent evicts LRU slot (s2 = 512x288, least recently used) */
+    int s4 = R_Vol_LruPool_Acquire(&pool, 800, 450, &alloc);
+    CHECK(s4 == s2 && alloc && pool.allocations == 5u && pool.evictions == 1u);
+
+    /* 10. BSP local fog volume entity parser (normal + dark absorbing exclusion) */
+    const char *fog_ents =
+        "{\n"
+        "\"classname\" \"func_fog\"\n"
+        "\"origin\" \"100 200 50\"\n"
+        "\"size\" \"256 128 64\"\n"
+        "\"angles\" \"0 90 0\"\n"
+        "\"color\" \"0.4 0.6 0.8\"\n"
+        "\"density\" \"0.008\"\n"
+        "\"feather\" \"0.25\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"fog_volume\"\n"
+        "\"origin\" \"-50 0 16\"\n"
+        "\"mins\" \"-64 -64 -32\"\n"
+        "\"maxs\" \"64 64 32\"\n"
+        "\"color\" \"0.01 0.01 0.01\"\n"
+        "\"density\" \"0.02\"\n"
+        "}\n";
+    r_vol_local_volume_t vols[4];
+    uint32_t vcount = R_Volumetrics_ParseEntities(fog_ents, vols, 4);
+    CHECK(vcount == 2u);
+    CHECK_NEAR(vols[0].center[0], 100.0f, 1e-4);
+    CHECK_NEAR(vols[0].half_extents[0], 128.0f, 1e-4);
+    CHECK_NEAR(vols[0].edge_feather, 0.25f, 1e-4);
+    CHECK(!vols[0].absorbing_dark);
+    CHECK(vols[1].absorbing_dark);
+    CHECK_NEAR(vols[1].half_extents[0], 64.0f, 1e-4);
+
+    /* 11. Lifecycle, Tier 1 auto-fallback, rollback, debug determinism, teleport reset */
+    R_Volumetrics_Init();
+    cvar_t *cv_vol = Cvar_FindVar("r_volumetrics");
+    cvar_t *cv_dbg = Cvar_FindVar("r_volumetric_debug");
+    CHECK(cv_vol != NULL && cv_dbg != NULL);
+    CHECK(R_Volumetrics_GetRequestedMode() == R_VOL_MODE_OFF);
+    CHECK(!R_Volumetrics_IsEnabled());
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.width = 1280;
+    fd.height = 720;
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 64.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+
+    r_volumetric_ubo_t ubo;
+    CHECK(!R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+
+    /* Mode 2 on Tier 1 hardware without compute -> auto-downgrades to Mode 1 */
+    Cvar_SetByVar(cv_vol, "2", FROM_CONSOLE);
+    CHECK(R_Volumetrics_ResolveEffectiveMode(false) == R_VOL_MODE_RAYMARCH);
+    CHECK(R_Volumetrics_ResolveEffectiveMode(true) == R_VOL_MODE_FROXELS);
+
+    /* RDF_NOWORLDMODEL viewports must never activate volumetrics */
+    fd.rdflags = RDF_NOWORLDMODEL;
+    CHECK(!R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+    fd.rdflags = 0;
+
+    /* Normal frame 0 (history unprimed -> temporal weight 0), frame 1 (history valid -> > 0) */
+    R_Volumetrics_ResetHistory();
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+    CHECK_NEAR(ubo.prev_forward[3], 0.0f, 1e-6);
+    CHECK_NEAR(ubo.prev_origin[3], 1.0f, 1e-6); /* GL uv_y_sign = +1 */
+    fd.time += 0.016f;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, -1.0f, true, &ubo));
+    CHECK(ubo.prev_forward[3] > 0.5f);
+    CHECK_NEAR(ubo.prev_origin[3], -1.0f, 1e-6); /* VK uv_y_sign = -1 */
+
+    /* Teleport (> 256 u) resets temporal history immediately to prevent smearing */
+    fd.vieworg[0] += 512.0f;
+    fd.time += 0.016f;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+    CHECK_NEAR(ubo.prev_forward[3], 0.0f, 1e-6);
+
+    /* Debug mode 1 & 2 disable jitter and temporal history for exact pixel leak comparison */
+    fd.time += 0.016f;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+    Cvar_SetByVar(cv_dbg, "1", FROM_CONSOLE);
+    fd.time += 0.016f;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+    CHECK_NEAR(ubo.limits_debug[3], 1.0f, 1e-6);
+    CHECK_NEAR(ubo.prev_forward[3], 0.0f, 1e-6);
+    CHECK_NEAR(ubo.jitter_params[0], 0.0f, 1e-6);
+    CHECK_NEAR(ubo.jitter_params[1], 0.0f, 1e-6);
+    CHECK_NEAR(ubo.jitter_params[2], 0.0f, 1e-6);
+    CHECK_NEAR(ubo.jitter_params[3], 0.0f, 1e-6);
+
+    /* Restore defaults */
+    Cvar_SetByVar(cv_dbg, "0", FROM_CONSOLE);
+    Cvar_SetByVar(cv_vol, "0", FROM_CONSOLE);
+    R_Volumetrics_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -4027,6 +4242,8 @@ int main(void)
     if (test_rend08_rend09_linear_hdr_output_and_presentation_fx())
         return 1;
     if (test_rend11_realtime_lighting_and_shadows())
+        return 1;
+    if (test_rend12_volumetrics())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

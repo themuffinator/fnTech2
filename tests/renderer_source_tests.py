@@ -735,5 +735,96 @@ def test_rend11_realtime_lighting_and_shadow_contracts():
         assert f'"{cvar_name}"' in rml_cpp
 
 
+def test_rend12_volumetrics_contracts():
+    vol_h = (REPO_ROOT / "inc" / "renderer" / "volumetrics.h").read_text(encoding="utf-8")
+    vol_c = (REPO_ROOT / "src" / "renderer" / "volumetrics.c").read_text(encoding="utf-8")
+    gl_vol = (REPO_ROOT / "src" / "refresh" / "volumetrics.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_prof = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_vol_h = (REPO_ROOT / "src" / "rend_vk" / "vk_volumetrics.h").read_text(encoding="utf-8")
+    vk_vol_c = (REPO_ROOT / "src" / "rend_vk" / "vk_volumetrics.c").read_text(encoding="utf-8")
+    vk_shadow_c = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_ent_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    vk_unlit_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity_unlit_fx.frag").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    vk_vol_dens = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_density.comp").read_text(encoding="utf-8")
+    vk_vol_scat = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_scatter.comp").read_text(encoding="utf-8")
+    vk_vol_int = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_integrate.comp").read_text(encoding="utf-8")
+    vk_vol_ray = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_raymarch.frag").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # 1. Shared clean-room frontend & radiometry contracts
+    for sym in (
+        "R_Volumetrics_BuildFrameUniforms",
+        "R_Volumetrics_ParseEntities",
+        "R_Vol_LruPool_Acquire",
+        "R_Vol_NearRamp",
+        "R_Vol_SoftCeilingRGB",
+        "R_Vol_MultiScatterTransmittance",
+        "R_Vol_HenyeyGreenstein",
+        "R_Vol_BeerLambertSegment",
+        "R_Vol_ClipRayToFrustum6",
+    ):
+        assert sym in vol_h
+        assert sym in vol_c
+
+    # 2. Dual-tier OpenGL & Vulkan compute froxels + Tier 1 LRU raymarch parity
+    assert "GL_Volumetrics_DispatchCompute" in gl_vol
+    assert "GL_Volumetrics_RenderRaymarch" in gl_vol
+    assert "GL_Vol_DestroyFroxelTextures" in gl_vol and "GL_Vol_DestroyLruTargets" in gl_vol
+    assert "VK_Volumetrics_RecordCompute" in vk_vol_h and "VK_Volumetrics_RecordCompute" in vk_vol_c
+    assert "VK_Volumetrics_RecordRaymarch" in vk_vol_h and "VK_Volumetrics_RecordRaymarch" in vk_vol_c
+    assert "VK_Volumetrics_RecordCompute(" in vk_main
+    assert "VK_Volumetrics_RecordRaymarch(" in vk_main
+    assert "R_Vol_LruPool_Acquire" in gl_vol and "R_Vol_LruPool_Acquire" in vk_vol_c
+
+    # 3. Vulkan SPIR-V shaders implement 4-stage pipeline + transparent additive attenuation
+    assert "u_density_img" in vk_vol_dens
+    assert "u_scatter_out" in vk_vol_scat
+    assert "u_integrated_out" in vk_vol_int
+    assert "ray_push" in vk_vol_ray
+    assert "apply_volumetrics" in vk_post_frag
+    assert "postfx_apply_volumetrics" in gl_shader
+    for frag in (vk_world_frag, vk_ent_frag, vk_unlit_frag):
+        assert "VOL_BLEND_SPEC" in frag
+        assert "vol_froxel_sampler" in frag
+    assert "u_volumetric_3d" in gl_shader
+
+    # 4. Zero-cost rollback, legacy height-fog isolation, debug leak mode, report & PERF_JSON
+    assert "R_Volumetrics_IsEnabled()" in gl_main
+    assert "R_Volumetrics_IsEnabled()" in vk_shadow_c
+    assert "VK_PostProcess_UsesVolumetrics" in vk_post_c
+    assert '"r_volumetric_report"' in gl_main
+    assert '"r_volumetric_report"' in vk_main
+    assert '\\"volumetrics\\":{' in gl_prof
+    assert '\\"volumetrics\\":{' in vk_debug
+
+    # 5. Presets & Classic/RmlUi menus expose REND-12 controls
+    assert '"r_volumetrics"' in presets_c
+    assert '"r_volumetric_quality"' in presets_c
+    for cvar_name in (
+        "r_volumetrics",
+        "r_volumetric_quality",
+        "r_volumetric_density",
+        "r_volumetric_intensity",
+        "r_volumetric_anisotropy",
+        "r_volumetric_sun_intensity",
+        "r_volumetric_max_distance",
+        "r_volumetric_max_lights",
+        "r_volumetric_noise",
+        "r_volumetric_temporal",
+    ):
+        assert cvar_name in q2pro_menu
+        assert f'"{cvar_name}"' in rml_cpp
+
+
+
 
 

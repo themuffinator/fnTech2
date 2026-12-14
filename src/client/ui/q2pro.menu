@@ -200,6 +200,16 @@ begin effects
     values "screen-space AO" r_ssao "off" "fast" "quality"
     values "stable sun cascades" r_shadow_csm_stable_cascades "off" "1 near" "2 near" "all"
     toggle "cached far cascade" r_shadow_csm_far_map
+    values "volumetric lighting" r_volumetrics "off" "raymarch" "froxels"
+    values "volumetric quality" r_volumetric_quality "low" "medium" "high" "ultra"
+    range "volumetric density" r_volumetric_density 0.0 0.02 0.001
+    range "volumetric intensity" r_volumetric_intensity 0.0 2.0 0.1
+    range "volumetric anisotropy" r_volumetric_anisotropy 0.0 0.9 0.05
+    range "volumetric sun shafts" r_volumetric_sun_intensity 0.0 2.0 0.1
+    range "volumetric max distance" r_volumetric_max_distance 512 4096 256
+    range "volumetric max lights" r_volumetric_max_lights 1 32 1
+    range "volumetric turbulence" r_volumetric_noise 0.0 1.0 0.1
+    toggle "volumetric temporal" r_volumetric_temporal
     toggle "world decals" r_decals
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"

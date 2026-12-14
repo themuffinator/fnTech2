@@ -5,6 +5,8 @@ layout(set = 0, binding = 1) uniform sampler2D lut_sampler;
 layout(set = 0, binding = 2) uniform sampler2D bloom_sampler;
 layout(set = 1, binding = 1) uniform sampler2D auto_exposure_sampler;
 layout(set = 1, binding = 2) uniform sampler2D scene_depth_sampler;
+layout(set = 1, binding = 3) uniform sampler3D vol_froxel_sampler;
+layout(set = 1, binding = 4) uniform sampler2D vol_raymarch_sampler;
 
 // The symmetric paired Gaussian weights occupy the first 26 vec4s in the
 // shared per-frame post-process UBO. Only the final pass consumes the trailing
@@ -23,6 +25,8 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 present_fx3;  // x = uw_vignette, yz = crop_origin_px, w = pad
     vec4 ssao;         // x = mode (0..2), y = strength, z = radius, w = tan_half_fov_y
     vec4 ssao_depth;   // x = z_near, y = z_far, z = scene_w, w = scene_h
+    vec4 vol;          // x = eff_mode (0/1/2), y = debug_mode (0..2), z = vol_near, w = vol_far
+    vec4 vol2;         // x = log_scale, y = log_bias, z = total_limit, w = sky_preserve
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -361,7 +365,77 @@ float eval_ssao(vec2 uv) {
     return mix(1.0, ao, dist_fade);
 }
 
-vec4 grade_sample(vec2 base_tc) {
+vec3 apply_volumetrics(vec3 src_rgb, vec2 uv) {
+    float vmode = post_controls.vol.x;
+    if (vmode < 0.5) {
+        return src_rgb;
+    }
+    float vdbg = post_controls.vol.y;
+    float raw_c = texture(scene_depth_sampler, uv).r;
+    if (raw_c <= 0.305) {
+        return (vdbg > 0.5) ? vec3(0.0) : src_rgb;
+    }
+    bool is_sky = (raw_c >= 0.9998);
+    float z_near = max(post_controls.ssao_depth.x, 0.5);
+    float z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
+    float lin_c = is_sky ? post_controls.vol.w : ssao_linearize_depth(z_near, z_far, raw_c);
+    float sigma_z = max(lin_c * 0.14, 16.0);
+    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
+    vec2 px = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
+    vec4 vol = vec4(0.0, 0.0, 0.0, 1.0);
+    if (vmode > 1.5) {
+        float slice_c = clamp(log2(max(lin_c, post_controls.vol.z)) * post_controls.vol2.x + post_controls.vol2.y, 0.0, 1.0);
+        vec4 acc = texture(vol_froxel_sampler, vec3(uv, slice_c));
+        float wsum = 1.0;
+        vec2 step_uv = px * 1.5;
+        vec2 offs[4] = vec2[4](vec2(step_uv.x, 0.0), vec2(-step_uv.x, 0.0),
+                               vec2(0.0, step_uv.y), vec2(0.0, -step_uv.y));
+        for (int ti = 0; ti < 4; ++ti) {
+            vec2 tuv = clamp(uv + offs[ti], vec2(0.001), vec2(0.999));
+            float raw_t = texture(scene_depth_sampler, tuv).r;
+            if (raw_t <= 0.305) continue;
+            bool t_sky = (raw_t >= 0.9998);
+            if (t_sky != is_sky) continue;
+            float lin_t = t_sky ? post_controls.vol.w : ssao_linearize_depth(z_near, z_far, raw_t);
+            float st = clamp(log2(max(lin_t, post_controls.vol.z)) * post_controls.vol2.x + post_controls.vol2.y, 0.0, 1.0);
+            float wz = 0.5 * exp(-abs(lin_t - lin_c) / sigma_z);
+            acc += texture(vol_froxel_sampler, vec3(tuv, st)) * wz;
+            wsum += wz;
+        }
+        vol = acc / max(wsum, 1e-4);
+        if (is_sky && vdbg < 0.5) {
+            vol.a = mix(1.0, vol.a, post_controls.vol2.w);
+            vol.rgb *= 0.65;
+        }
+    } else {
+        vec4 acc = vec4(0.0);
+        float wsum = 0.0;
+        vec2 step_uv = px * 2.0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                vec2 tuv = clamp(uv + vec2(float(dx), float(dy)) * step_uv, vec2(0.001), vec2(0.999));
+                float raw_t = texture(scene_depth_sampler, tuv).r;
+                if (raw_t <= 0.305) continue;
+                bool t_sky = (raw_t >= 0.9998);
+                if (t_sky != is_sky) continue;
+                float lin_t = t_sky ? post_controls.vol.w : ssao_linearize_depth(z_near, z_far, raw_t);
+                float ws = exp(-0.5 * float(dx * dx + dy * dy));
+                float wz = exp(-abs(lin_t - lin_c) / sigma_z);
+                float w = ws * wz;
+                acc += texture(vol_raymarch_sampler, tuv) * w;
+                wsum += w;
+            }
+        }
+        vol = (wsum > 1e-4) ? (acc / wsum) : texture(vol_raymarch_sampler, uv);
+    }
+    if (vdbg > 0.5) {
+        vec3 dbg_lin = clamp(max(vol.rgb, vec3(0.0)), 0.0, 1.0);
+        return pow(dbg_lin, vec3(1.0 / 2.2));
+    }
+    return src_rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0));
+}
+
+vec2 postfx_warp_tc(vec2 base_tc) {
     vec2 tc = base_tc;
     if (push_data.waterwarp > 0.5) {
         // The copied scene is sampled in framebuffer coordinates, while
@@ -373,22 +447,10 @@ vec4 grade_sample(vec2 base_tc) {
             warp_tc.yx * 31.41592653589793 + push_data.time);
         tc += warp_offset * vec2(1.0, -1.0);
     }
+    return tc;
+}
 
-    vec4 color = texture(scene_sampler, tc);
-    if (post_controls.ssao.x > 0.5) {
-        color.rgb *= eval_ssao(tc);
-    }
-    if (dot(post_controls.present_fx.xy, post_controls.present_fx.xy) > 1e-8) {
-        vec2 mb_v = post_controls.present_fx.xy;
-        vec3 mb_sum = color.rgb;
-        for (int mi = -3; mi <= 3; ++mi) {
-            if (mi != 0) {
-                vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
-                mb_sum += texture(scene_sampler, mtc).rgb;
-            }
-        }
-        color.rgb = mb_sum * (1.0 / 7.0);
-    }
+vec4 grade_sample_color(vec2 tc, vec4 color) {
     if (post_controls.present_fx.w > 0.001) {
         float uw_b = clamp(post_controls.present_fx.w, 0.0, 1.0);
         vec2 uw_dir = (tc - vec2(0.5)) * (post_controls.present_fx2.a * uw_b);
@@ -496,6 +558,11 @@ vec4 grade_sample(vec2 base_tc) {
     return color;
 }
 
+vec4 grade_sample_retro(vec2 base_tc) {
+    vec2 tc = postfx_warp_tc(base_tc);
+    return grade_sample_color(tc, texture(scene_sampler, tc));
+}
+
 void main() {
     // Pass 1 of linear-light auto-exposure: reduce mip 0 of the scene into a
     // 16x16 log-luminance grid (64x64 = 4096 stratified viewport samples).
@@ -581,7 +648,7 @@ void main() {
     vec2 frag_local = gl_FragCoord.xy - post_controls.present_fx3.yz;
     vec2 base_tc = frag_local / output_size;
     vec4 color;
-    if (post_controls.voodoo.x > 0.5) {
+    if (post_controls.voodoo.x > 0.5 && post_controls.vol.y < 0.5) {
         float retro_mode = post_controls.voodoo.x;
         vec2 v_virt = max(post_controls.voodoo2.xy, vec2(1.0));
         vec2 v_inv = post_controls.voodoo2.zw;
@@ -594,7 +661,7 @@ void main() {
         float v_dither = post_controls.voodoo.y;
         float v_param = post_controls.voodoo.z;
         vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
-        vec4 s0 = grade_sample(uv0);
+        vec4 s0 = grade_sample_retro(uv0);
         vec3 retro_col;
         if (retro_mode < 1.5) {
             vec3 q0 = voodoo_quantize_rgb565(s0.rgb, v_px, v_dither);
@@ -604,10 +671,10 @@ void main() {
                 vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
                 vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
                 vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
-                vec3 qm2 = voodoo_quantize_rgb565(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
-                vec3 qm1 = voodoo_quantize_rgb565(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
-                vec3 qp1 = voodoo_quantize_rgb565(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
-                vec3 qp2 = voodoo_quantize_rgb565(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
+                vec3 qm2 = voodoo_quantize_rgb565(grade_sample_retro(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
+                vec3 qm1 = voodoo_quantize_rgb565(grade_sample_retro(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
+                vec3 qp1 = voodoo_quantize_rgb565(grade_sample_retro(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
+                vec3 qp2 = voodoo_quantize_rgb565(grade_sample_retro(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
                 vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
                 retro_col = mix(q0, filtered, v_param);
             }
@@ -625,12 +692,12 @@ void main() {
                 vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
                 float v_y_up = clamp((v_px.y - 0.5) * v_inv.y, v_min_y, v_max_y);
                 float v_y_dn = clamp((v_px.y + 1.5) * v_inv.y, v_min_y, v_max_y);
-                vec3 qm2 = n64_quantize_rgb555(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
-                vec3 qm1 = n64_quantize_rgb555(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
-                vec3 qp1 = n64_quantize_rgb555(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
-                vec3 qp2 = n64_quantize_rgb555(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
-                vec3 qup = n64_quantize_rgb555(grade_sample(vec2(uv0.x, v_y_up)).rgb, v_px + vec2(0.0, -1.0), v_dither);
-                vec3 qdn = n64_quantize_rgb555(grade_sample(vec2(uv0.x, v_y_dn)).rgb, v_px + vec2(0.0,  1.0), v_dither);
+                vec3 qm2 = n64_quantize_rgb555(grade_sample_retro(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
+                vec3 qm1 = n64_quantize_rgb555(grade_sample_retro(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
+                vec3 qp1 = n64_quantize_rgb555(grade_sample_retro(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
+                vec3 qp2 = n64_quantize_rgb555(grade_sample_retro(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
+                vec3 qup = n64_quantize_rgb555(grade_sample_retro(vec2(uv0.x, v_y_up)).rgb, v_px + vec2(0.0, -1.0), v_dither);
+                vec3 qdn = n64_quantize_rgb555(grade_sample_retro(vec2(uv0.x, v_y_dn)).rgb, v_px + vec2(0.0,  1.0), v_dither);
                 vec3 h_filt = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
                 vec3 vi_col = h_filt * 0.75 + (qup + qdn) * 0.125;
                 retro_col = mix(q0, vi_col, v_param);
@@ -643,7 +710,30 @@ void main() {
         }
         color = vec4(retro_col, s0.a);
     } else {
-        color = grade_sample(base_tc);
+        vec2 tc = postfx_warp_tc(base_tc);
+        vec4 raw_c = texture(scene_sampler, tc);
+        if (post_controls.ssao.x > 0.5) {
+            raw_c.rgb *= eval_ssao(tc);
+        }
+        if (post_controls.vol.x > 0.5) {
+            raw_c.rgb = apply_volumetrics(raw_c.rgb, tc);
+            if (post_controls.vol.y > 0.5) {
+                out_color = vec4(clamp(sanitize_hdr(raw_c.rgb), 0.0, 1.0), 1.0);
+                return;
+            }
+        }
+        if (dot(post_controls.present_fx.xy, post_controls.present_fx.xy) > 1e-8) {
+            vec2 mb_v = post_controls.present_fx.xy;
+            vec3 mb_sum = raw_c.rgb;
+            for (int mi = -3; mi <= 3; ++mi) {
+                if (mi != 0) {
+                    vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
+                    mb_sum += texture(scene_sampler, mtc).rgb;
+                }
+            }
+            raw_c.rgb = mb_sum * (1.0 / 7.0);
+        }
+        color = grade_sample_color(tc, raw_c);
         if (post_controls.present_fx.w > 0.001 && post_controls.present_fx3.x > 0.001) {
             vec2 vp = (base_tc - vec2(0.5)) * 2.0;
             float vig = clamp(1.0 - dot(vp, vp) * (0.38 * post_controls.present_fx3.x * post_controls.present_fx.w), 0.35, 1.0);

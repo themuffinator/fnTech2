@@ -35,6 +35,9 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      const r_liquid_ripple_uniforms_t *ripples);
 void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
                               float sun_angle_deg, const vec3_t view_dir);
+void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],
+                              float znear, float zfar,
+                              uint32_t scene_w, uint32_t scene_h);
 void VK_Shadow_ReleaseIdleResources(void);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);

@@ -1904,6 +1904,7 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
       GL_ForceTexture(TMU_LUT, lut_tex);
       GL_ForceTexture(TMU_REFLECT,
                       gl_static.postfx_dof ? TEXNUM_PP_DEPTH : TEXNUM_WHITE);
+      GL_Volumetrics_BindForPostFx();
     }
   }
 
@@ -2150,6 +2151,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (R_MapLights_GetSsaoMode() > 0)
       postfx_enabled = true;
+    if (R_Volumetrics_IsEnabled())
+      postfx_enabled = true;
     if (r_motionBlur && r_motionBlur->integer > 0)
       postfx_enabled = true;
     if (r_underwater && r_underwater->integer > 0 &&
@@ -2177,7 +2180,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
-      (allow_world_postfx && R_MapLights_GetSsaoMode() > 0);
+      (allow_world_postfx && R_MapLights_GetSsaoMode() > 0) ||
+      (allow_world_postfx && R_Volumetrics_IsEnabled());
   const bool hdr_changed =
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
       (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
@@ -2508,7 +2512,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   glr.fog_bits = glr.fog_bits_sky = 0;
 
   if (gl_static.use_shaders) {
-    if (gl_fog->integer > 0) {
+    const bool vol_replaces_fog =
+        !(glr.fd.rdflags & RDF_NOWORLDMODEL) && R_Volumetrics_IsEnabled();
+    if (gl_fog->integer > 0 && !vol_replaces_fog) {
       if (glr.fd.fog.density > 0)
         glr.fog_bits |= GLS_FOG_GLOBAL;
       if (glr.fd.heightfog.density > 0 && glr.fd.heightfog.falloff > 0)
@@ -2636,9 +2642,10 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
 
   /* REND-11: Update dynamic indirect GI bounce grid & resolve Sun/lighting uniforms */
+  r_map_lighting_info_t ml_info;
+  memset(&ml_info, 0, sizeof(ml_info));
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
-    r_map_lighting_info_t ml_info;
     if (world_view) {
       R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
       GL_GiGrid_Update();
@@ -2844,6 +2851,19 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
   GL_ClusteredLights_BeginFrame(orig_dlights);
 
+  {
+    const float vol_znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+    const float vol_zfar = max(gl_static.world.size * 2.0f, 4096.0f);
+    const uint32_t vol_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const uint32_t vol_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    GL_Volumetrics_PrepareFrame(&glr.fd, &ml_info, &gl_uw_state,
+                                vol_w, vol_h, vol_znear, vol_zfar);
+    GL_Volumetrics_DispatchCompute();
+    GL_Volumetrics_BindForScene();
+    GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
+    gls.u_block_dirty = true;
+  }
+
   GL_SetupFrustum();
 
   if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_drawworld->integer)
@@ -2858,6 +2878,11 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }
+
+  gls.volumetric_fog_active =
+      GL_Volumetrics_IsActive() &&
+      GL_Volumetrics_EffectiveMode() == R_VOL_MODE_FROXELS &&
+      !(glr.fd.rdflags & RDF_NOWORLDMODEL);
 
   {
     glDebugGroup_t group = GL_DebugGroupBegin("transparent surfaces");
@@ -2894,6 +2919,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DebugGroupEnd(&group);
   }
 
+  gls.volumetric_fog_active = false;
+
   {
     glDebugGroup_t group = GL_DebugGroupBegin("debug draw");
     GL_DrawDebugObjects();
@@ -2905,7 +2932,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       const bool need_depth_resolve =
           (pp_flags & PP_DOF) != 0 ||
           (r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
-          R_MapLights_GetSsaoMode() > 0;
+          R_MapLights_GetSsaoMode() > 0 ||
+          GL_Volumetrics_IsActive();
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
@@ -2916,6 +2944,14 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
 
   tess.dlight_bits = 0;
+
+  if (GL_Volumetrics_IsActive() &&
+      GL_Volumetrics_EffectiveMode() == R_VOL_MODE_RAYMARCH) {
+    GL_Volumetrics_RenderRaymarch((uint32_t)max(glr.framebuffer_width, 1),
+                                  (uint32_t)max(glr.framebuffer_height, 1));
+    GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
+    gls.u_block_dirty = true;
+  }
 
   // go back into 2D mode
   glCpuProfileGuard_t cpu_postfx = GL_ProfileCpuBegin(GL_CPU_PROFILE_POSTFX);
@@ -3215,6 +3251,18 @@ static void GL_GfxInfo_f(void) {
                  ml->gi_mode, ml->ssao_mode,
                  ml->injected_light_count,
                  ml->entity_light_count + ml->emissive_light_count);
+    }
+    const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
+    if (vt) {
+      const r_vol_grid_spec_t vspec = R_Volumetrics_GetGridSpec((r_vol_quality_t)vt->quality);
+      Com_Printf("Volumetrics(REND-12): mode=%s(%d) quality=%s froxels=%ux%ux%u "
+                 "raymarch_steps=%u temporal=%d lru=%u/%u vram=%.2fMiB\n",
+                 R_Volumetrics_ModeName((r_vol_mode_t)vt->effective_mode),
+                 vt->effective_mode, vspec.label,
+                 vt->grid_w, vt->grid_h, vt->grid_d,
+                 vt->raymarch_steps, vt->temporal_active ? 1 : 0,
+                 vt->lru_slots_used, (unsigned)R_VOL_LRU_POOL_CAPACITY,
+                 (double)vt->vram_bytes / (1024.0 * 1024.0));
     }
   }
 
@@ -3863,6 +3911,8 @@ static void GL_Register(void) {
   Cmd_AddCommand("r_shadow_dump", GL_ShadowDump_f);
   Cmd_AddCommand("gl_shadow_dump", GL_ShadowDump_f);
   Cmd_AddCommand("r_shadow_report", GL_ShadowReport_f);
+  Cmd_AddCommand("r_volumetric_report", GL_Volumetrics_Report_f);
+  Cmd_AddCommand("gl_volumetric_report", GL_Volumetrics_Report_f);
 
 #if USE_DEBUG
   Cmd_AddMacro("gl_viewcluster", GL_ViewCluster_m);
@@ -3895,6 +3945,8 @@ static void GL_Unregister(void) {
   Cmd_RemoveCommand("r_shadow_dump");
   Cmd_RemoveCommand("gl_shadow_dump");
   Cmd_RemoveCommand("r_shadow_report");
+  Cmd_RemoveCommand("r_volumetric_report");
+  Cmd_RemoveCommand("gl_volumetric_report");
   gl_shadow_frontend_cvars_registered = false;
 }
 
@@ -4315,6 +4367,7 @@ bool GL_R_Init(bool total) {
   GL_InitDebugDraw();
 
   GL_Shadow_Init();
+  GL_Volumetrics_Init();
   if (!gl_shadow_frontend) {
     gl_shadow_frontend = calloc(1, sizeof(*gl_shadow_frontend));
   }
@@ -4375,6 +4428,7 @@ void GL_R_Shutdown(bool total) {
     free(gl_shadow_frontend);
     gl_shadow_frontend = NULL;
   }
+  GL_Volumetrics_Shutdown();
   GL_Shadow_Shutdown();
 
   GL_ShutdownState();

@@ -4878,22 +4878,32 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         return false;
     }
 
-    const int32_t spec_vals[2] = {
+    const int32_t vol_blend_spec =
+        (alpha_blend && !bloom_extract && !lightmap_debug && !sky_array) ? 1 : 0;
+    const int32_t spec_vals[3] = {
         shadow_filter_spec,
         ctx->retro_3d_pipelines_active ? 1 : 0,
+        vol_blend_spec,
     };
-    const VkSpecializationMapEntry spec_entries[2] = {
+    const VkSpecializationMapEntry spec_entries[3] = {
         { .constantID = 0, .offset = 0, .size = sizeof(int32_t) },
         { .constantID = 1, .offset = sizeof(int32_t), .size = sizeof(int32_t) },
+        { .constantID = 2, .offset = 2u * sizeof(int32_t), .size = sizeof(int32_t) },
     };
     const VkSpecializationInfo frag_spec_both = {
-        .mapEntryCount = 2,
+        .mapEntryCount = 3,
         .pMapEntries = spec_entries,
         .dataSize = sizeof(spec_vals),
         .pData = spec_vals,
     };
     const VkSpecializationInfo retro_spec_only = {
         .mapEntryCount = 1,
+        .pMapEntries = &spec_entries[1],
+        .dataSize = sizeof(spec_vals),
+        .pData = spec_vals,
+    };
+    const VkSpecializationInfo frag_spec_no_shadow = {
+        .mapEntryCount = 2,
         .pMapEntries = &spec_entries[1],
         .dataSize = sizeof(spec_vals),
         .pData = spec_vals,
@@ -4912,7 +4922,7 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
             .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
             .module = frag_shader,
             .pName = "main",
-            .pSpecializationInfo = shadow_filter_spec >= 0 ? &frag_spec_both : &retro_spec_only,
+            .pSpecializationInfo = shadow_filter_spec >= 0 ? &frag_spec_both : &frag_spec_no_shadow,
         },
     };
 

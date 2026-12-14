@@ -30,7 +30,7 @@ static inline GLenum GL_TextureTarget(glTmu_t tmu)
     if (tmu == TMU_SHADOW || tmu == TMU_SHADOW_MOMENT || tmu == TMU_SHADOW_CMP) {
         return GL_TEXTURE_2D_ARRAY;
     }
-    if (tmu == TMU_GI_GRID) {
+    if (tmu == TMU_GI_GRID || tmu == TMU_VOLUMETRIC_3D) {
         return GL_TEXTURE_3D;
     }
     return GL_TEXTURE_2D;
@@ -259,6 +259,7 @@ void GL_Setup2D(void)
         gl_backend->setup_2d();
 
     GL_UpdateRetro3DUniforms(false);
+    gls.volumetric_fog_active = false;
     gl_backend->load_matrix(GL_MODELVIEW, gl_identity, gl_identity);
 }
 
