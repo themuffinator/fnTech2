@@ -18,6 +18,7 @@ Copyright (C) 2026
 #include "common/relight.h"
 #define JSMN_HEADER
 #include "common/jsmn.h"
+#include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/light_cookies.h"
@@ -13538,6 +13539,37 @@ void VK_Entity_EndRegistration(void)
                 VK_UI_TouchImage(vk_entity.bmodel_texture_handles[i]);
             }
         }
+    }
+
+    {
+        uint64_t ram_b = 0, vram_b = 0;
+        uint32_t mcnt = 0;
+        for (int i = 0; i < vk_entity.num_models; i++) {
+            const vk_model_t *m = &vk_entity.models[i];
+            if (!m->type) {
+                continue;
+            }
+            mcnt++;
+            if (m->type == VK_MODEL_MD2) {
+                uint64_t fbytes = (uint64_t)m->md2.num_frames * (uint64_t)m->md2.num_vertices * 24ULL;
+                uint64_t ubytes = (uint64_t)m->md2.num_vertices * 8ULL + (uint64_t)m->md2.num_indices * 2ULL;
+                ram_b += fbytes + ubytes;
+                if (m->md2.gpu_ready) {
+                    vram_b += fbytes + ubytes;
+                }
+            } else if (m->type == VK_MODEL_MD3 && m->md3.meshes) {
+                for (uint32_t mi = 0; mi < m->md3.num_meshes; ++mi) {
+                    const vk_md2_t *sub = &m->md3.meshes[mi];
+                    uint64_t fbytes = (uint64_t)sub->num_frames * (uint64_t)sub->num_vertices * 24ULL;
+                    uint64_t ubytes = (uint64_t)sub->num_vertices * 8ULL + (uint64_t)sub->num_indices * 2ULL;
+                    ram_b += fbytes + ubytes;
+                    if (sub->gpu_ready) {
+                        vram_b += fbytes + ubytes;
+                    }
+                }
+            }
+        }
+        R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, ram_b, vram_b, mcnt, 0, 0);
     }
 }
 

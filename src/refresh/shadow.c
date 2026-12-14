@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "format/heretic2.h"
+#include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/map_lights.h"
 
@@ -58,6 +59,7 @@ typedef struct {
 typedef struct {
   uint32_t generation;
   uint32_t layer;
+  int dyn_layer;
   int view_res;
   uint64_t last_used_frame;
   bool valid;
@@ -1146,8 +1148,57 @@ static void GL_Shadow_DestroyResources(bool reset_mappings) {
   memset(gl_shadow.layer_res, 0, sizeof(gl_shadow.layer_res));
   if (reset_mappings) {
     memset(gl_shadow.page_mappings, 0, sizeof(gl_shadow.page_mappings));
+    for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+      gl_shadow.page_mappings[i].dyn_layer = -1;
+    }
   }
+  R_AssetResidency_SetCategory(R_ASSET_CAT_SHADOWS, 0, 0, 0, 0, 0);
   GL_Shadow_InvalidateTextureBindings();
+}
+
+static int GL_Shadow_AcquireDualDynLayer(glShadowPageMapping_t *mapping) {
+  if (!mapping || gl_shadow.page_capacity <= 1) {
+    return -1;
+  }
+  const int cap = min(gl_shadow.page_capacity, GL_SHADOW_MAX_PAGES);
+  if (mapping->dyn_layer >= 0 && mapping->dyn_layer < cap) {
+    bool clash = false;
+    for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+      const glShadowPageMapping_t *c = &gl_shadow.page_mappings[i];
+      if (!c->valid) {
+        continue;
+      }
+      if ((int)c->layer == mapping->dyn_layer ||
+          (c != mapping && c->dyn_layer == mapping->dyn_layer)) {
+        clash = true;
+        break;
+      }
+    }
+    if (!clash) {
+      return mapping->dyn_layer;
+    }
+  }
+  mapping->dyn_layer = -1;
+  bool used[GL_SHADOW_MAX_PAGES] = { false };
+  for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+    const glShadowPageMapping_t *c = &gl_shadow.page_mappings[i];
+    if (!c->valid) {
+      continue;
+    }
+    if (c->layer < (uint32_t)cap) {
+      used[c->layer] = true;
+    }
+    if (c->dyn_layer >= 0 && c->dyn_layer < cap) {
+      used[c->dyn_layer] = true;
+    }
+  }
+  for (int l = cap - 1; l >= 0; --l) {
+    if (!used[l]) {
+      mapping->dyn_layer = l;
+      return l;
+    }
+  }
+  return -1;
 }
 
 static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
@@ -1166,6 +1217,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     mapping->last_used_frame = gl_shadow.frame_counter;
     if (mapping->view_res != view_res) {
       mapping->view_res = view_res;
+      mapping->dyn_layer = -1;
       if (mapping->layer < GL_SHADOW_MAX_PAGES) {
         gl_shadow.static_layer_valid[mapping->layer] = false;
       }
@@ -1175,11 +1227,15 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
   }
 
   mapping->valid = false;
+  mapping->dyn_layer = -1;
   bool used[GL_SHADOW_MAX_PAGES] = { false };
   for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
     const glShadowPageMapping_t *candidate = &gl_shadow.page_mappings[i];
     if (candidate->valid && candidate->layer < GL_SHADOW_MAX_PAGES) {
       used[candidate->layer] = true;
+      if (candidate->dyn_layer >= 0 && candidate->dyn_layer < GL_SHADOW_MAX_PAGES) {
+        used[candidate->dyn_layer] = true;
+      }
     }
   }
   for (uint32_t layer = 0; layer < GL_SHADOW_MAX_PAGES; layer++) {
@@ -1188,6 +1244,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     }
     mapping->generation = view->page.generation;
     mapping->layer = layer;
+    mapping->dyn_layer = -1;
     mapping->view_res = view_res;
     mapping->last_used_frame = gl_shadow.frame_counter;
     mapping->valid = true;
@@ -1197,6 +1254,27 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
       *allocated = true;
     }
     return true;
+  }
+  /* If all slots are occupied only by dual-cube dynamic layers, reclaim one */
+  for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+    glShadowPageMapping_t *candidate = &gl_shadow.page_mappings[i];
+    if (candidate->valid && candidate->dyn_layer >= 0 &&
+        candidate->dyn_layer < GL_SHADOW_MAX_PAGES) {
+      uint32_t layer = (uint32_t)candidate->dyn_layer;
+      candidate->dyn_layer = -1;
+      mapping->generation = view->page.generation;
+      mapping->layer = layer;
+      mapping->dyn_layer = -1;
+      mapping->view_res = view_res;
+      mapping->last_used_frame = gl_shadow.frame_counter;
+      mapping->valid = true;
+      gl_shadow.static_layer_valid[layer] = false;
+      *out_layer = layer;
+      if (allocated) {
+        *allocated = true;
+      }
+      return true;
+    }
   }
   return false;
 }
@@ -3354,6 +3432,9 @@ static void GL_Shadow_DrawCasterRange(const shadow_caster_t *casters,
 
 void GL_Shadow_Init(void) {
   memset(&gl_shadow, 0, sizeof(gl_shadow));
+  for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+    gl_shadow.page_mappings[i].dyn_layer = -1;
+  }
   gl_shadow.moment_filter_loc = -1;
   gl_shadow.moment_params_loc = -1;
   gl_shadow.alpha_diffuse_loc = -1;
@@ -3440,6 +3521,9 @@ void GL_Shadow_Shutdown(void) {
   }
 #endif
   memset(&gl_shadow, 0, sizeof(gl_shadow));
+  for (uint32_t i = 0; i < GL_SHADOW_MAX_PAGES; i++) {
+    gl_shadow.page_mappings[i].dyn_layer = -1;
+  }
   gl_shadow.moment_filter_loc = -1;
   gl_shadow.moment_params_loc = -1;
   gl_shadow.alpha_diffuse_loc = -1;
@@ -3583,7 +3667,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     return false;
   }
 
-  const glShadowPageMapping_t *mapping =
+  glShadowPageMapping_t *mapping =
       &gl_shadow.page_mappings[view->page.index];
   if (!mapping->valid || mapping->generation != view->page.generation ||
       mapping->layer >= (uint32_t)gl_shadow.page_capacity) {
@@ -3597,19 +3681,55 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   const bool moment = view->storage_family == SHADOW_STORAGE_MOMENT;
   const int physical_layer = (int)mapping->layer;
   const int view_res = GL_Shadow_ViewResolution(view);
+  const int split = Q_clip(view->static_caster_count, 0, caster_count);
+  const bool has_dyn_casters = (split < caster_count);
+
+  /* PERF-13: copy-free dual-cube static/dynamic point-shadow split */
+  int dual_dyn_layer = -1;
+  bool use_dual_cube = false;
+  if (view->dual_cube_split && !moment) {
+    if (!has_dyn_casters) {
+      use_dual_cube = true;
+      mapping->dyn_layer = -1;
+    } else {
+      dual_dyn_layer = GL_Shadow_AcquireDualDynLayer(mapping);
+      if (dual_dyn_layer >= 0) {
+        use_dual_cube = true;
+      }
+    }
+  } else {
+    mapping->dyn_layer = -1;
+  }
+
   const bool has_static_cache =
+      !use_dual_cube &&
       gl_shadow.policy.cache_mode == SHADOW_CACHE_STATIC_REUSE &&
       gl_shadow.static_fbo && gl_shadow.static_depth_array &&
       (!moment || gl_shadow.static_moment_array) && qglBlitFramebuffer != NULL;
+  const bool dual_static_valid =
+      use_dual_cube && view->dynamic_only &&
+      !gl_shadow.reallocated_this_frame &&
+      gl_shadow.static_layer_valid[physical_layer] &&
+      gl_shadow.layer_res[physical_layer] == view_res;
   const bool can_reuse_static =
       has_static_cache && view->dynamic_only &&
       !gl_shadow.reallocated_this_frame &&
       gl_shadow.static_layer_valid[physical_layer] &&
       gl_shadow.layer_res[physical_layer] == view_res;
 
+  if (dual_static_valid && !has_dyn_casters) {
+    /* Mover left this face: static layer is already clean, zero draws & zero copies */
+    return true;
+  }
+
   GL_Shadow_EnterPass(moment);
-  qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                             gl_shadow.depth_array, 0, physical_layer);
+  if (dual_static_valid && dual_dyn_layer >= 0) {
+    qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                               gl_shadow.depth_array, 0, dual_dyn_layer);
+  } else {
+    qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                               gl_shadow.depth_array, 0, physical_layer);
+  }
   if (moment) {
     qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                gl_shadow.moment_array, 0, physical_layer);
@@ -3693,10 +3813,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   tess.dlight_bits = 0;
   memset(tess.texnum, 0, sizeof(tess.texnum));
 
-  const int split =
-      Q_clip(view->static_caster_count, 0, caster_count);
-
-  if (!can_reuse_static) {
+  if (!can_reuse_static && !dual_static_valid) {
     shadow_view_cull_t view_cull;
     ShadowFrontend_InitViewCull(view, &view_cull);
     GL_Shadow_DrawWorldDepth(view, &view_cull);
@@ -3705,7 +3822,16 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                               view_matrix);
     GL_Shadow_FlushPositions();
 
-    if (has_static_cache) {
+    if (use_dual_cube) {
+      /* Static depth lives permanently in depth_array[physical_layer]: zero copy! */
+      gl_shadow.static_layer_valid[physical_layer] = true;
+      gl_shadow.layer_res[physical_layer] = view_res;
+      if (has_dyn_casters && dual_dyn_layer >= 0) {
+        qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                   gl_shadow.depth_array, 0, dual_dyn_layer);
+        qglClear(GL_DEPTH_BUFFER_BIT);
+      }
+    } else if (has_static_cache) {
       if (!view->skip_static_save) {
         GL_Shadow_BlitStaticLayer(gl_shadow.fbo, gl_shadow.static_fbo,
                                   physical_layer, view_res, moment);
@@ -3716,9 +3842,11 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     }
   }
 
-  GL_Shadow_DrawCasterRange(casters, caster_indices, split, caster_count, view,
-                            view_matrix);
-  GL_Shadow_FlushPositions();
+  if (has_dyn_casters) {
+    GL_Shadow_DrawCasterRange(casters, caster_indices, split, caster_count, view,
+                              view_matrix);
+    GL_Shadow_FlushPositions();
+  }
 
   gl_shadow.current_view = NULL;
   gl_shadow.layer_res[physical_layer] = view_res;
@@ -3738,6 +3866,21 @@ void GL_Shadow_EndFrame(void *userdata,
   (void)stats;
 
   if (gl_shadow.max_active_page >= 0 && gl_shadow.resources_ok) {
+    /* PERF-13: pack optional copy-free dual-cube dynamic layer into location.x */
+    const int page_lim = min(gl_shadow.max_active_page + 1, GL_SHADOW_MAX_PAGES);
+    for (int p = 0; p < page_lim; ++p) {
+      const glShadowPageMapping_t *m = &gl_shadow.page_mappings[p];
+      if (!m->valid) {
+        continue;
+      }
+      const int packed = (m->dyn_layer >= 0 && gl_shadow.policy.dual_cube)
+          ? ((int)m->layer + ((m->dyn_layer + 1) << 9))
+          : (int)m->layer;
+      gl_shadow.pages_all[p].location[0] = (float)packed;
+      if (p < GL_SHADOW_MAX_PAGES_UBO) {
+        gls.u_shadows.pages[p].location[0] = (float)packed;
+      }
+    }
     gls.u_shadows.params[0] = (float)(gl_shadow.max_active_page + 1);
     gls.u_shadows.params[1] = GL_SHADOW_DEFAULT_STRENGTH;
     gls.u_shadows.params[2] = Q_clipf(gl_shadow.policy.softness, 0.25f, 4.0f);
@@ -3806,6 +3949,31 @@ void GL_Shadow_EndFrame(void *userdata,
                      gl_shadow.pages_all);
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES, buf);
+  }
+
+  /* PERF-13: report live shadow pool VRAM to unified AssetResidency */
+  {
+    uint64_t sh_vram = 0;
+    if (gl_shadow.resources_ok && gl_shadow.resolution > 0 && gl_shadow.page_capacity > 0) {
+      const uint64_t layer_px =
+          (uint64_t)gl_shadow.resolution * (uint64_t)gl_shadow.resolution;
+      sh_vram += layer_px * 4ULL * (uint64_t)gl_shadow.page_capacity;
+      if (gl_shadow.static_depth_array) {
+        sh_vram += layer_px * 4ULL * (uint64_t)gl_shadow.page_capacity;
+      }
+      if (gl_shadow.moment_array) {
+        const uint64_t bpp = gl_shadow.moment_fp32 ? 16ULL : (gl_shadow.moment_rg16f ? 4ULL : 8ULL);
+        sh_vram += (layer_px * bpp * 4ULL / 3ULL) * (uint64_t)gl_shadow.page_capacity;
+        if (gl_shadow.static_moment_array) {
+          sh_vram += layer_px * bpp * (uint64_t)gl_shadow.page_capacity;
+        }
+      }
+    }
+    R_AssetResidency_SetCategory(
+        R_ASSET_CAT_SHADOWS, 0, sh_vram,
+        gl_shadow.resources_ok ? (uint32_t)gl_shadow.page_capacity : 0u,
+        stats ? (uint32_t)stats->evictions : 0u,
+        (uint64_t)gl_shadow.policy.atlas_budget_texels * 4ULL);
   }
 }
 

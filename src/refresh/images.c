@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/intreadwrite.h"
 #include "common/jobs.h"
 #include "common/sizebuf.h"
+#include "renderer/asset_residency.h"
 #include "system/system.h"
 #include "format/heretic2.h"
 #include "format/daikatana.h"
@@ -3403,6 +3404,78 @@ void IMG_FreeUnused(void)
     if (count || retained)
         Com_DPrintf("%s: %i images freed, %u retained in cross-map LRU\n",
                     __func__, count, retained);
+    IMG_UpdateAssetResidency((uint32_t)count);
+}
+
+bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w, int *out_h)
+{
+    if (!img || !img->name[0] || !out_pic || !out_w || !out_h)
+        return false;
+    *out_pic = NULL;
+    *out_w = 0;
+    *out_h = 0;
+
+    void *raw = NULL;
+    int len = FS_LoadFile(img->name, &raw);
+    if (!raw || len <= 0) {
+        if (raw)
+            FS_FreeFile(raw);
+        return false;
+    }
+
+    const char *ext = COM_FileExtension(img->name);
+    if (ext && *ext == '.')
+        ext++;
+    int fmt = IM_MAX;
+    if (ext && *ext) {
+        for (int i = 0; i < IM_MAX; i++) {
+            if (img_loaders[i].ext && !Q_stricmp(ext, img_loaders[i].ext)) {
+                fmt = i;
+                break;
+            }
+        }
+    }
+    if (fmt >= IM_MAX || !img_loaders[fmt].load) {
+        FS_FreeFile(raw);
+        return false;
+    }
+
+    image_t tmp = *img;
+    byte *pic = NULL;
+    int ret = img_loaders[fmt].load((const byte *)raw, (size_t)len, &tmp, &pic);
+    FS_FreeFile(raw);
+    if (ret < 0 || !pic || tmp.upload_width <= 0 || tmp.upload_height <= 0) {
+        if (pic)
+            IMG_FreePixels(pic);
+        return false;
+    }
+
+    *out_pic = pic;
+    *out_w = tmp.upload_width;
+    *out_h = tmp.upload_height;
+    return true;
+}
+
+void IMG_UpdateAssetResidency(uint32_t evictions)
+{
+    static uint32_t gl_tex_evictions_total = 0;
+    gl_tex_evictions_total += evictions;
+    uint64_t vram = 0;
+    uint32_t cnt = 0;
+    for (int i = R_NUM_AUTO_IMG; i < r_numImages; i++) {
+        const image_t *img = &r_images[i];
+        if (!img->name[0] || !img->texnum)
+            continue;
+        cnt++;
+        vram += img->gpu_bytes
+            ? (uint64_t)img->gpu_bytes
+            : (uint64_t)max(img->upload_width, 1) * (uint64_t)max(img->upload_height, 1) * 4ULL;
+    }
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, vram, cnt,
+                                 gl_tex_evictions_total + ms.demotion_count,
+                                 R_MipStream_GetBudgetBytes());
 }
 
 void IMG_FreeAll(void)
@@ -3428,6 +3501,8 @@ void IMG_FreeAll(void)
 
     // &r_images[0] == R_NOTEXTURE
     r_numImages = R_NUM_AUTO_IMG;
+    R_MipStream_Reset();
+    IMG_UpdateAssetResidency((uint32_t)count);
 }
 
 /*

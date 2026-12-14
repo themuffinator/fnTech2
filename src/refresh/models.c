@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/anox_model.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
+#include "renderer/asset_residency.h"
 #include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 
@@ -221,6 +222,21 @@ void MOD_FreeUnused(void)
 
     if (count)
         Com_DPrintf("%s: %i models freed\n", __func__, count);
+
+    {
+        uint64_t ram_b = 0, vram_b = 0;
+        uint32_t mcnt = 0;
+        for (i = 0, model = r_models; i < r_numModels; i++, model++) {
+            if (!model->type)
+                continue;
+            mcnt++;
+            ram_b += (uint64_t)model->hunk.cursize;
+            if (model->buffers[0])
+                vram_b += (uint64_t)model->hunk.cursize;
+        }
+        R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, ram_b, vram_b,
+                                     mcnt, (uint32_t)count, 0);
+    }
 }
 
 void MOD_FreeAll(void)
@@ -246,6 +262,7 @@ void MOD_FreeAll(void)
     memset(r_model_hash_head, 0, sizeof(r_model_hash_head));
     memset(r_model_hash_next, 0, sizeof(r_model_hash_next));
     r_numModels = 0;
+    R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, 0, 0, 0, (uint32_t)count, 0);
 }
 
 static void LittleBlock(void *out, const void *in, size_t size)

@@ -195,7 +195,11 @@ int shadow_page_pool(int page) {
 }
 
 int shadow_page_layer(int page) {
-    return max(int(shadow_page_table.pages[page].location.x + 0.5), 0);
+    return max(int(shadow_page_table.pages[page].location.x + 0.5), 0) & 511;
+}
+
+int shadow_page_dyn_layer(int page) {
+    return (max(int(shadow_page_table.pages[page].location.x + 0.5), 0) >> 9) - 1;
 }
 
 float shadow_compare_depth_pl(int pool, float layer, vec2 uv, float depth) {
@@ -582,6 +586,16 @@ float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal) {
             result = shadow_pcss_depth_pl(page, pool, layer, texel_size, tc,
                                           bias, rp_bias);
         }
+    }
+    int dyn_layer = shadow_page_dyn_layer(page);
+    if (dyn_layer >= 0 && SHADOW_FILTER_SPEC != 2 && result > 0.001) {
+        float dl = float(dyn_layer);
+        float dvis = (SHADOW_FILTER_SPEC == 0 || filter_mode < 0.5)
+            ? shadow_compare_depth_pl(pool, dl, tc.xy, tc.z - bias)
+            : shadow_pcf_depth_pl(pool, dl, texel_size, tc, bias,
+                                  max(shadow_global.z, 0.25),
+                                  shadow_disk_rotation(), rp_bias, 12);
+        result = min(result, dvis);
     }
     result = clamp(result, 0.0, 1.0);
     return mix(1.0, result, clamp(shadow_global.y, 0.0, 1.0));

@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "qal.h"
 #endif
 #include "common/game_profile.h"
+#include "renderer/asset_residency.h"
 
 // =======================================================================
 // Internal sound data & structures
@@ -609,6 +610,19 @@ void S_EndRegistration(void)
 
     if (s_started && s_api->end_registration)
         s_api->end_registration();
+
+    {
+        uint64_t total_audio = 0;
+        uint32_t loaded_audio = 0;
+        for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
+            if (sfx->name[0] && sfx->cache) {
+                total_audio += (uint64_t)sfx->cache->size;
+                loaded_audio++;
+            }
+        }
+        R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, total_audio, 0,
+                                     loaded_audio, 0, 0);
+    }
 
     s_registering = false;
 }

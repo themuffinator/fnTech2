@@ -147,3 +147,8 @@ void GL_R_AttachRawGlowmap(image_t *base, int width, int height, const byte *glo
 void GL_R_AttachGlowmapFile(image_t *base, const char *path);
 void GL_R_UnregisterImage(qhandle_t handle);
 bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic);
+
+/* PERF-13: progressive mip streaming & unified asset residency hooks */
+bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w, int *out_h);
+void IMG_TickMipStreaming(uint64_t frame_num);
+void IMG_UpdateAssetResidency(uint32_t evictions);

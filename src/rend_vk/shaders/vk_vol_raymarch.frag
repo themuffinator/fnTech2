@@ -280,8 +280,13 @@ float vol_sample_shadow_page(int page, vec3 wpos) {
     vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;
     int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
-    float layer = max(sp.location.x, 0.0);
+    int packed_l = max(int(sp.location.x + 0.5), 0);
+    float layer = float(packed_l & 511);
     float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
+    int dyn_l = (packed_l >> 9) - 1;
+    if (dyn_l >= 0) {
+        d_map = min(d_map, vol_sample_pool_depth(pool, float(dyn_l), clamp(tc.xy, vec2(0.0005), vec2(0.9995))));
+    }
     float bias = vol_page_bias(sp, clip.w);
     return (tc.z - bias <= d_map) ? 1.0 : 0.0;
 }
@@ -300,7 +305,8 @@ float vol_sun_shadow(vec3 wpos) {
         vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
         if (any(lessThan(tc, vec3(0.01))) || any(greaterThan(tc, vec3(0.99)))) continue;
         int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
-        float layer = max(sp.location.x, 0.0);
+        int packed_l = max(int(sp.location.x + 0.5), 0);
+        float layer = float(packed_l & 511);
         float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
         float bias = vol_page_bias(sp, clip.w);
         return (tc.z - bias <= d_map) ? 1.0 : 0.0;

@@ -546,16 +546,30 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
 
   if (filter_spec == GLS_SHADOW_FILTER_PCSS ||
       (!hw_cmp && filter_spec != GLS_SHADOW_FILTER_MOMENT)) {
-    GLSL(float shadow_raw_depth(float layer, vec2 uv) {
-      return texture(u_shadowmap, vec3(uv, layer)).r;
-    })
+    GLSF("float shadow_raw_depth(float layer, vec2 uv) {\n"
+         "  int p = int(floor(layer + 0.5));\n"
+         "  float base_l = float(p & 511);\n"
+         "  int dyn_l = (p >> 9) - 1;\n"
+         "  float d = texture(u_shadowmap, vec3(uv, base_l)).r;\n"
+         "  if (dyn_l >= 0) {\n"
+         "    d = min(d, texture(u_shadowmap, vec3(uv, float(dyn_l))).r);\n"
+         "  }\n"
+         "  return d;\n"
+         "}\n");
   }
 
   if (filter_spec != GLS_SHADOW_FILTER_MOMENT) {
     if (hw_cmp) {
-      GLSL(float shadow_compare_depth(float layer, vec2 uv, float depth) {
-        return texture(u_shadowmap_cmp, vec4(uv, layer, depth));
-      })
+      GLSF("float shadow_compare_depth(float layer, vec2 uv, float depth) {\n"
+           "  int p = int(floor(layer + 0.5));\n"
+           "  float base_l = float(p & 511);\n"
+           "  int dyn_l = (p >> 9) - 1;\n"
+           "  float v = texture(u_shadowmap_cmp, vec4(uv, base_l, depth));\n"
+           "  if (dyn_l >= 0) {\n"
+           "    v = min(v, texture(u_shadowmap_cmp, vec4(uv, float(dyn_l), depth)));\n"
+           "  }\n"
+           "  return v;\n"
+           "}\n");
     } else {
       GLSL(float shadow_compare_depth(float layer, vec2 uv, float depth) {
         return depth <= shadow_raw_depth(layer, uv) ? 1.0 : 0.0;
@@ -654,14 +668,20 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       float blocker_depth = 0.0;
       float center_vis = 1.0;)
     if (has_tex_gather) {
-      GLSL(vec4 g4 = textureGather(u_shadowmap, vec3(clamp(uv, uv_min, uv_max), layer), 0);
-           vec4 blk = vec4(lessThan(g4, vec4(receiver)));
-           float g_cnt = dot(blk, vec4(1.0));
-           center_vis = 1.0 - g_cnt * 0.25;
-           if (g_cnt > 0.0) {
-             blocker_depth += dot(g4, blk) * 0.5;
-             blockers += g_cnt * 0.5;
-           })
+      GLSF("  int p_g = int(floor(layer + 0.5));\n"
+           "  float base_g = float(p_g & 511);\n"
+           "  int dyn_g = (p_g >> 9) - 1;\n"
+           "  vec4 g4 = textureGather(u_shadowmap, vec3(clamp(uv, uv_min, uv_max), base_g), 0);\n"
+           "  if (dyn_g >= 0) {\n"
+           "    g4 = min(g4, textureGather(u_shadowmap, vec3(clamp(uv, uv_min, uv_max), float(dyn_g)), 0));\n"
+           "  }\n"
+           "  vec4 blk = vec4(lessThan(g4, vec4(receiver)));\n"
+           "  float g_cnt = dot(blk, vec4(1.0));\n"
+           "  center_vis = 1.0 - g_cnt * 0.25;\n"
+           "  if (g_cnt > 0.0) {\n"
+           "    blocker_depth += dot(g4, blk) * 0.5;\n"
+           "    blockers += g_cnt * 0.5;\n"
+           "  }\n");
     } else {
       GLSL(float c_depth = shadow_raw_depth(layer, clamp(uv, uv_min, uv_max));
            if (c_depth < receiver) {

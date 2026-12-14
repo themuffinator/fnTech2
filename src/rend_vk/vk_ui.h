@@ -116,3 +116,7 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                         qhandle_t texture, r_ui_blend_t blend,
                         const clipRect_t *scissor_px);
 void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index);
+
+/* PERF-13: progressive mip streaming & unified asset residency hooks */
+void VK_UI_TickMipStreaming(uint64_t frame_num);
+void VK_UI_UpdateAssetResidency(uint32_t evictions);

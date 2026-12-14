@@ -3331,6 +3331,16 @@ void GL_R_EndFrame(void) {
 
   GL_DrawCrtEndFrame();
 
+  /* PERF-13: progressive mip streaming tick & device VRAM pressure accounting */
+  IMG_TickMipStreaming(glr.drawframe);
+  if (gl_config.hw_caps.vram_budget_mib > 0) {
+    r_asset_residency_snapshot_t snap;
+    R_AssetResidency_GetSnapshot(&snap);
+    R_AssetResidency_SetDeviceVramPressure(
+        snap.total_vram_bytes,
+        (uint64_t)gl_config.hw_caps.vram_budget_mib * 1024ULL * 1024ULL);
+  }
+
   if (gl_showerrors->integer > 1)
     GL_ShowErrors(__func__);
 

@@ -26,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/ktx2.h"
 #include "renderer/load_profiler.h"
 #include "renderer/material.h"
+#include "renderer/asset_residency.h"
 #include "renderer/tex_lru.h"
 #include "q1/q1_bsp.h"
 #include "format/heretic2.h"
@@ -2472,6 +2473,7 @@ void VK_UI_EndRegistration(void)
         Com_DPrintf("VK_UI_EndRegistration: evicted=%u retained=%u (budget=%.1f MiB)\n",
                     evict_count, retained, (double)budget_bytes / (1024.0 * 1024.0));
     }
+    VK_UI_UpdateAssetResidency(evict_count);
 }
 
 static bool VK_UI_FlushUploadBatchKeepActive(void)
@@ -4628,6 +4630,50 @@ static bool VK_UI_LoadGlowmapData(const char *canonical_name, imagetype_t type,
 
     return false;
 }
+static byte *VK_UI_MipStreamDownsample(const byte *src, int src_w, int src_h,
+                                       int ceil_dim, int *out_w, int *out_h)
+{
+    int w = src_w;
+    int h = src_h;
+    byte *buf = malloc((size_t)w * (size_t)h * 4u);
+    if (!buf) {
+        return NULL;
+    }
+    memcpy(buf, src, (size_t)w * (size_t)h * 4u);
+    while ((w > ceil_dim || h > ceil_dim) && (w > 1 || h > 1)) {
+        int nw = max(w >> 1, 1);
+        int nh = max(h >> 1, 1);
+        byte *next = malloc((size_t)nw * (size_t)nh * 4u);
+        if (!next) {
+            free(buf);
+            return NULL;
+        }
+        for (int y = 0; y < nh; y++) {
+            int sy0 = min(y * 2, h - 1);
+            int sy1 = min(sy0 + 1, h - 1);
+            for (int x = 0; x < nw; x++) {
+                int sx0 = min(x * 2, w - 1);
+                int sx1 = min(sx0 + 1, w - 1);
+                const byte *p00 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p10 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx1) * 4u;
+                const byte *p01 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p11 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx1) * 4u;
+                byte *dst = next + ((size_t)y * (size_t)nw + (size_t)x) * 4u;
+                for (int c = 0; c < 4; c++) {
+                    dst[c] = (byte)(((unsigned)p00[c] + p10[c] + p01[c] + p11[c] + 2u) >> 2);
+                }
+            }
+        }
+        free(buf);
+        buf = next;
+        w = nw;
+        h = nh;
+    }
+    *out_w = w;
+    *out_h = h;
+    return buf;
+}
+
 static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflags_t flags,
                                    int width, int height, const byte *rgba)
 {
@@ -4698,7 +4744,28 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
             upload_rgba, (size_t)width * (size_t)height);
     }
 
+    const bool stream_eligible =
+        R_MipStream_IsEnabled() && name && *name &&
+        (type == IT_WALL || type == IT_SKIN) &&
+        !(flags & (IF_CUBEMAP | IF_PERMANENT | IF_SCRAP | IF_SPECIAL | IF_CLASSIC_SKY));
+    const int ceil_dim = R_MipStream_EntryCeiling();
+    const int full_w = width;
+    const int full_h = height;
+    byte *stream_tail_rgba = NULL;
+    bool loaded_tail_only = false;
+    if (stream_eligible && (width > ceil_dim || height > ceil_dim)) {
+        int tw = 0, th = 0;
+        stream_tail_rgba = VK_UI_MipStreamDownsample(upload_rgba, width, height, ceil_dim, &tw, &th);
+        if (stream_tail_rgba) {
+            upload_rgba = stream_tail_rgba;
+            width = tw;
+            height = th;
+            loaded_tail_only = true;
+        }
+    }
+
     if (!VK_UI_SetImagePixels(image, width, height, upload_rgba)) {
+        free(stream_tail_rgba);
         free(picmip_rgba);
         free(gamma_rgba);
         free(saturation_rgba);
@@ -4707,9 +4774,18 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
         return 0;
     }
 
+    free(stream_tail_rgba);
     free(picmip_rgba);
     free(gamma_rgba);
     free(saturation_rgba);
+
+    if (stream_eligible) {
+        uint32_t full_b = (uint32_t)min((uint64_t)full_w * (uint64_t)full_h * 16ULL / 3ULL,
+                                        (uint64_t)UINT32_MAX);
+        R_MipStream_RegisterTexture(handle, name, full_w, full_h, width, height,
+                                    image->gpu_bytes, max(full_b, image->gpu_bytes),
+                                    !loaded_tail_only);
+    }
 
     VK_UI_NameTableInsert(handle);
     return handle;
@@ -6229,6 +6305,94 @@ clear:
     vk_ui.clip_enabled = true;
 }
 
+void VK_UI_UpdateAssetResidency(uint32_t evictions)
+{
+    static uint32_t vk_tex_evictions_total = 0;
+    vk_tex_evictions_total += evictions;
+    uint64_t vram = 0;
+    uint32_t cnt = 0;
+    for (uint32_t i = 1; i < vk_ui.image_capacity; i++) {
+        const vk_ui_image_t *img = &vk_ui.images[i];
+        if (!img->in_use) {
+            continue;
+        }
+        cnt++;
+        vram += img->gpu_bytes
+            ? (uint64_t)img->gpu_bytes
+            : (uint64_t)max(img->width, 1) * (uint64_t)max(img->height, 1) * 4ULL;
+    }
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, vram, cnt,
+                                 vk_tex_evictions_total + ms.demotion_count,
+                                 R_MipStream_GetBudgetBytes());
+}
+
+void VK_UI_TickMipStreaming(uint64_t frame_num)
+{
+    if (!vk_ui.initialized || !R_MipStream_IsEnabled()) {
+        return;
+    }
+
+    bool changed = false;
+    for (int step = 0; step < 2; step++) {
+        qhandle_t h = 0;
+        char name[MAX_QPATH];
+        if (!R_MipStream_PopNextUpgrade(frame_num, &h, name, sizeof(name))) {
+            break;
+        }
+        vk_ui_image_t *img = VK_UI_ImageForHandle(h);
+        if (!img || !img->in_use || !img->name[0]) {
+            R_MipStream_MarkFullResident(h, frame_num);
+            continue;
+        }
+        int fw = 0, fh = 0;
+        byte *rgba = NULL;
+        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
+        if (VK_UI_LoadImageData(img->name, img->type, img->flags, use_ov, false,
+                                &fw, &fh, NULL, NULL, &rgba, NULL, NULL, false) &&
+            rgba && fw > 0 && fh > 0) {
+            VK_UI_SetImagePixels(img, fw, fh, rgba);
+            free(rgba);
+            changed = true;
+        } else if (rgba) {
+            free(rgba);
+        }
+        R_MipStream_MarkFullResident(h, frame_num);
+    }
+
+    qhandle_t demoted[4];
+    uint32_t dcnt = R_MipStream_EnforceBudget(R_MipStream_GetBudgetBytes(),
+                                              frame_num, demoted, 4u);
+    const int ceil_dim = R_MipStream_EntryCeiling();
+    for (uint32_t i = 0; i < dcnt; i++) {
+        vk_ui_image_t *img = VK_UI_ImageForHandle(demoted[i]);
+        if (!img || !img->in_use || !img->name[0]) {
+            continue;
+        }
+        int fw = 0, fh = 0;
+        byte *rgba = NULL;
+        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
+        if (VK_UI_LoadImageData(img->name, img->type, img->flags, use_ov, false,
+                                &fw, &fh, NULL, NULL, &rgba, NULL, NULL, false) &&
+            rgba && fw > 0 && fh > 0) {
+            int tw = 0, th = 0;
+            byte *tail = VK_UI_MipStreamDownsample(rgba, fw, fh, ceil_dim, &tw, &th);
+            free(rgba);
+            if (tail) {
+                VK_UI_SetImagePixels(img, tw, th, tail);
+                free(tail);
+                changed = true;
+            }
+        } else if (rgba) {
+            free(rgba);
+        }
+    }
+    if (changed) {
+        VK_UI_UpdateAssetResidency(0);
+    }
+}
+
 qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t flags)
 {
     if (!vk_ui.initialized || !name || !*name) {
@@ -7119,6 +7283,7 @@ void VK_UI_UnregisterImage(qhandle_t handle)
     const qhandle_t glow_handle = image->glow_image;
     image->glow_image = 0;
     VK_UI_NameTableRemove(handle, image->name, image->type);
+    R_MipStream_UnregisterTexture(handle);
     VK_UI_DestroyImageResources(image);
     memset(image, 0, sizeof(*image));
 

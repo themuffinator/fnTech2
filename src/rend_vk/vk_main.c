@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/daikatana.h"
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
+#include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
@@ -7932,6 +7933,7 @@ static void VK_UpdateMemoryBudgetStats(void)
     }
 
     Com_MemBudget_UpdateGPU(budget, usage);
+    R_AssetResidency_SetDeviceVramPressure(usage, budget);
 }
 
 static void VK_R_BeginRegistration(const char *map)
@@ -8658,6 +8660,16 @@ static void VK_R_EndFrame(void)
                       (float)(frame_total_us - frame_sync_wait_us) / 1000.0f,
                       (float)frame_sync_wait_us / 1000.0f);
     VK_RecordResolutionScaleTime();
+
+    /* PERF-13: progressive mip streaming tick & periodic VRAM budget refresh */
+    {
+        static uint64_t vk_mip_frame = 0;
+        vk_mip_frame++;
+        VK_UI_TickMipStreaming(vk_mip_frame);
+        if ((vk_mip_frame & 31ULL) == 0ULL) {
+            VK_UpdateMemoryBudgetStats();
+        }
+    }
 
     /* Periodic 30-second idle reclamation for empty Vulkan slabs & RG pool slots */
     uint64_t now_ms = Sys_Milliseconds();

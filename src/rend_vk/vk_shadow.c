@@ -16,6 +16,7 @@ Copyright (C) 2026
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "format/heretic2.h"
+#include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/light_cookies.h"
 #include "renderer/light_cluster.h"
@@ -139,6 +140,8 @@ typedef struct {
     shadow_storage_family_t storage_family;
     bool save_static;
     bool load_static;
+    bool dual_cube_split;
+    uint32_t dyn_layer_plus1;
 } vk_shadow_job_t;
 
 typedef struct {
@@ -429,6 +432,7 @@ typedef struct {
     uint32_t generation;
     uint32_t pool_index;
     uint32_t pool_layer;
+    uint32_t dyn_layer_plus1;
     bool valid;
     uint64_t latest_version;
     uint64_t slot_version[VK_MAX_FRAMES_IN_FLIGHT];
@@ -813,6 +817,7 @@ static bool VK_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     // or transferred to another resolution family. Its old local layer can be
     // reused; the new mapping reports allocation so the frontend redraws it.
     mapping->valid = false;
+    mapping->dyn_layer_plus1 = 0;
     bool used[VK_SHADOW_MAX_PAGES] = { false };
     for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
         const vk_shadow_page_mapping_t *candidate =
@@ -820,6 +825,10 @@ static bool VK_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
         if (candidate->valid && candidate->pool_index == pool_index &&
             candidate->pool_layer < VK_SHADOW_MAX_PAGES) {
             used[candidate->pool_layer] = true;
+            if (candidate->dyn_layer_plus1 > 0 &&
+                candidate->dyn_layer_plus1 - 1u < VK_SHADOW_MAX_PAGES) {
+                used[candidate->dyn_layer_plus1 - 1u] = true;
+            }
         }
     }
     for (uint32_t layer = 0; layer < VK_SHADOW_MAX_PAGES; layer++) {
@@ -843,6 +852,54 @@ static bool VK_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     return false;
 }
 
+static uint32_t VK_Shadow_AcquireDualDynLayerPlus1(uint32_t pool_index,
+                                                   vk_shadow_page_mapping_t *mapping)
+{
+    if (!mapping || vk_shadow.page_capacity <= 1u) {
+        return 0;
+    }
+    const uint32_t cap = min(vk_shadow.page_capacity, (uint32_t)VK_SHADOW_MAX_PAGES);
+    if (mapping->dyn_layer_plus1 > 0 && mapping->dyn_layer_plus1 - 1u < cap) {
+        uint32_t cur = mapping->dyn_layer_plus1 - 1u;
+        bool clash = false;
+        for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
+            const vk_shadow_page_mapping_t *c = &vk_shadow_page_mappings[i];
+            if (!c->valid || c->pool_index != pool_index) {
+                continue;
+            }
+            if (c->pool_layer == cur ||
+                (c != mapping && c->dyn_layer_plus1 == mapping->dyn_layer_plus1)) {
+                clash = true;
+                break;
+            }
+        }
+        if (!clash) {
+            return mapping->dyn_layer_plus1;
+        }
+    }
+    mapping->dyn_layer_plus1 = 0;
+    bool used[VK_SHADOW_MAX_PAGES] = { false };
+    for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
+        const vk_shadow_page_mapping_t *c = &vk_shadow_page_mappings[i];
+        if (!c->valid || c->pool_index != pool_index) {
+            continue;
+        }
+        if (c->pool_layer < cap) {
+            used[c->pool_layer] = true;
+        }
+        if (c->dyn_layer_plus1 > 0 && c->dyn_layer_plus1 - 1u < cap) {
+            used[c->dyn_layer_plus1 - 1u] = true;
+        }
+    }
+    for (int l = (int)cap - 1; l >= 0; --l) {
+        if (!used[l]) {
+            mapping->dyn_layer_plus1 = (uint32_t)l + 1u;
+            return mapping->dyn_layer_plus1;
+        }
+    }
+    return 0;
+}
+
 static void VK_Shadow_InvalidatePoolMappings(uint32_t pool_index,
                                              uint32_t max_valid_layers)
 {
@@ -852,6 +909,7 @@ static void VK_Shadow_InvalidatePoolMappings(uint32_t pool_index,
             if (mapping->pool_layer >= max_valid_layers) {
                 memset(mapping, 0, sizeof(*mapping));
             } else {
+                mapping->dyn_layer_plus1 = 0;
                 mapping->latest_version = 0;
                 mapping->latest_static_version = 0;
                 memset(mapping->slot_version, 0, sizeof(mapping->slot_version));
@@ -867,6 +925,7 @@ static void VK_Shadow_ResetPoolMappingVersions(uint32_t pool_index)
     for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
         vk_shadow_page_mapping_t *mapping = &vk_shadow_page_mappings[i];
         if (mapping->valid && mapping->pool_index == pool_index) {
+            mapping->dyn_layer_plus1 = 0;
             mapping->latest_version = 0;
             mapping->latest_static_version = 0;
             memset(mapping->slot_version, 0, sizeof(mapping->slot_version));
@@ -5616,8 +5675,35 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         s->static_image != VK_NULL_HANDLE &&
         (view->storage_family != SHADOW_STORAGE_MOMENT ||
          s->static_moment_image != VK_NULL_HANDLE);
+    const int split = Q_clip(view->static_caster_count, 0, caster_count);
+    const bool has_dyn_casters = (split < caster_count);
+    const bool want_dual_cube = view->dual_cube_split &&
+        view->storage_family == SHADOW_STORAGE_DEPTH_COMPARE;
+    uint32_t dual_dyn_p1 = 0;
+    bool use_dual_cube = false;
+    if (want_dual_cube) {
+        if (!has_dyn_casters) {
+            use_dual_cube = true;
+            mapping->dyn_layer_plus1 = 0;
+        } else {
+            dual_dyn_p1 = VK_Shadow_AcquireDualDynLayerPlus1(pool_index, mapping);
+            if (dual_dyn_p1 > 0) {
+                use_dual_cube = true;
+            }
+        }
+    } else {
+        mapping->dyn_layer_plus1 = 0;
+    }
+
     bool can_reuse_static = false;
-    if (has_static_cache && s->static_layer_valid[pool_layer] &&
+    if (use_dual_cube && s->static_layer_valid[pool_layer] &&
+        !vk_shadow.pool_reallocated_this_frame[pool_index]) {
+        if (sync_only) {
+            can_reuse_static = static_slot_current;
+        } else {
+            can_reuse_static = view->dynamic_only && static_slot_current;
+        }
+    } else if (!use_dual_cube && has_static_cache && s->static_layer_valid[pool_layer] &&
         !vk_shadow.pool_reallocated_this_frame[pool_index]) {
         if (sync_only) {
             can_reuse_static = static_slot_current;
@@ -5640,8 +5726,10 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->slope_bias = VK_Shadow_ViewSlopeBias(view);
     job->bias_scale = VK_Shadow_ViewConstantBias(view);
     job->storage_family = view->storage_family;
+    job->dual_cube_split = use_dual_cube;
+    job->dyn_layer_plus1 = use_dual_cube ? dual_dyn_p1 : 0u;
     job->load_static = can_reuse_static;
-    job->save_static = !can_reuse_static && has_static_cache &&
+    job->save_static = !use_dual_cube && !can_reuse_static && has_static_cache &&
                        !view->skip_static_save;
     VK_Shadow_BuildPush(view, job->push.view_proj);
     job->push.filter = (float)view->filter_family;
@@ -5660,7 +5748,6 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     const bool use_gpu_world = world_vbuf != VK_NULL_HANDLE;
     const bool allow_cull = VK_Shadow_ViewAllowBackfaceCull(view);
     const bsp_t *world_bsp = VK_World_GetBsp();
-    const int split = Q_clip(view->static_caster_count, 0, caster_count);
 
     if (!can_reuse_static) {
         shadow_view_cull_t view_cull;
@@ -5719,9 +5806,15 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     VK_Shadow_CoalesceDrawRange(job->dynamic_first_draw,
                                 &job->dynamic_draw_count);
 
+    if (job->dual_cube_split && job->dynamic_draw_count == 0) {
+        job->dyn_layer_plus1 = 0;
+        mapping->dyn_layer_plus1 = 0;
+    }
+
+    const bool preserves_static = job->save_static || job->dual_cube_split;
     if (sync_only) {
         mapping->slot_version[slot] = mapping->latest_version;
-        if (!can_reuse_static && !job->save_static) {
+        if (!can_reuse_static && !preserves_static) {
             s->static_layer_valid[pool_layer] = false;
             mapping->slot_static_version[slot] = 0;
         } else {
@@ -5738,7 +5831,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         mapping->latest_version++;
         mapping->slot_version[slot] = mapping->latest_version;
         if (!can_reuse_static) {
-            if (job->save_static) {
+            if (preserves_static) {
                 if (static_truly_dirty || mapping->latest_static_version == 0) {
                     mapping->latest_static_version++;
                 }
@@ -5856,6 +5949,20 @@ void VK_Shadow_EndFrame(void *userdata,
 
     if (vk_shadow.max_active_page >= 0 &&
         VK_Shadow_AnyResolutionPoolResources()) {
+        const int page_lim = min(vk_shadow.max_active_page + 1, VK_SHADOW_MAX_PAGES);
+        for (int p = 0; p < page_lim; ++p) {
+            const vk_shadow_page_mapping_t *m = &vk_shadow_page_mappings[p];
+            if (!m->valid) {
+                continue;
+            }
+            const uint32_t packed = (m->dyn_layer_plus1 > 0 && vk_shadow.policy.dual_cube)
+                ? (m->pool_layer + (m->dyn_layer_plus1 << 9))
+                : m->pool_layer;
+            vk_shadow.pages_all[p].location[0] = (float)packed;
+            if (p < VK_SHADOW_MAX_PAGES_UBO) {
+                vk_shadow.uniform.pages[p].location[0] = (float)packed;
+            }
+        }
         vk_shadow.uniform.global[0] = (float)(vk_shadow.max_active_page + 1);
         vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
         vk_shadow.uniform.global[2] =
@@ -5964,6 +6071,41 @@ void VK_Shadow_EndFrame(void *userdata,
         memcpy(frame->vertex_staging_mapped, vk_shadow.vertices, bytes);
         frame->vertex_upload_bytes = bytes;
         VK_Debug_RecordUpload(VK_DEBUG_DOMAIN_SHADOW, bytes);
+    }
+
+    /* PERF-13: report live Vulkan shadow pool VRAM to unified AssetResidency */
+    {
+        uint64_t sh_vram = 0;
+        uint32_t sh_pages = 0;
+        for (uint32_t pi = 0; pi < VK_SHADOW_RESOLUTION_POOL_COUNT; ++pi) {
+            const bool active = (pi == vk_shadow_active_resolution_pool);
+            const bool ok = active ? vk_shadow.resources_ok
+                : vk_shadow_resolution_pools[pi].resources_ok;
+            const uint32_t cap = active ? vk_shadow.page_capacity
+                : vk_shadow_resolution_pools[pi].page_capacity;
+            const uint32_t sc = active ? vk_shadow.slot_count
+                : vk_shadow_resolution_pools[pi].slot_count;
+            if (!ok || cap == 0 || sc == 0) {
+                continue;
+            }
+            const uint64_t res = (uint64_t)VK_Shadow_ResolutionForPool(pi);
+            const uint64_t layer_px = res * res;
+            const bool has_sc = active ? vk_shadow.has_static_cache
+                : vk_shadow_resolution_pools[pi].has_static_cache;
+            const shadow_storage_family_t sf = active ? vk_shadow.storage_family
+                : vk_shadow_resolution_pools[pi].storage_family;
+            uint64_t per_slot = layer_px * 4ULL * (uint64_t)cap * (has_sc ? 2ULL : 1ULL);
+            if (sf == SHADOW_STORAGE_MOMENT) {
+                per_slot += (layer_px * 8ULL * 4ULL / 3ULL) * (uint64_t)cap *
+                    (has_sc ? 2ULL : 1ULL);
+            }
+            sh_vram += per_slot * (uint64_t)sc;
+            sh_pages += cap;
+        }
+        R_AssetResidency_SetCategory(
+            R_ASSET_CAT_SHADOWS, 0, sh_vram, sh_pages,
+            stats ? (uint32_t)stats->evictions : 0u,
+            (uint64_t)vk_shadow.policy.atlas_budget_texels * 4ULL);
     }
 }
 
@@ -6095,8 +6237,25 @@ static uint32_t VK_Shadow_CollectMomentPages(
         const vk_shadow_job_t *job = &vk_shadow.jobs[i];
         if (job->pool_index != pool_index ||
             job->pool_layer >= vk_shadow.page_capacity ||
-            !slot->framebuffers[job->pool_layer] ||
-            seen[job->pool_layer]) {
+            !slot->framebuffers[job->pool_layer]) {
+            continue;
+        }
+        if (job->dual_cube_split) {
+            if ((!job->load_static || !slot->static_layer_valid[job->pool_layer]) &&
+                !seen[job->pool_layer]) {
+                seen[job->pool_layer] = true;
+                pages[page_count++] = job->pool_layer;
+            }
+            if (job->dyn_layer_plus1 > 0 && job->dynamic_draw_count > 0) {
+                uint32_t dl = job->dyn_layer_plus1 - 1u;
+                if (dl < vk_shadow.page_capacity && slot->framebuffers[dl] && !seen[dl]) {
+                    seen[dl] = true;
+                    pages[page_count++] = dl;
+                }
+            }
+            continue;
+        }
+        if (seen[job->pool_layer]) {
             continue;
         }
         seen[job->pool_layer] = true;
@@ -7021,7 +7180,8 @@ static void VK_Shadow_RecordResolutionPool(
 
             for (uint32_t i = 0; i < vk_shadow.job_count; i++) {
                 const vk_shadow_job_t *job = &vk_shadow.jobs[i];
-                if (job->pool_index != pool_index ||
+                if (job->dual_cube_split ||
+                    job->pool_index != pool_index ||
                     job->pool_layer >= vk_shadow.page_capacity ||
                     !slot->framebuffers[job->pool_layer]) {
                     continue;
@@ -7101,6 +7261,51 @@ static void VK_Shadow_RecordResolutionPool(
             clear_values[0].color.float32[1] = 1.0f;
             clear_values[0].color.float32[2] = 0.0f;
             clear_values[0].color.float32[3] = 1.0f;
+        }
+
+        if (job->dual_cube_split) {
+            /* PERF-13: copy-free dual-cube static/dynamic split (0 vkCmdCopyImage) */
+            if (!job->load_static || !slot->static_layer_valid[job->pool_layer]) {
+                VkRenderPassBeginInfo st_begin = {
+                    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                    .renderPass = vk_shadow.render_pass,
+                    .framebuffer = slot->framebuffers[job->pool_layer],
+                    .renderArea = {
+                        .offset = { 0, 0 },
+                        .extent = { (uint32_t)vk_shadow.resolution,
+                                    (uint32_t)vk_shadow.resolution },
+                    },
+                    .clearValueCount = 1u,
+                    .pClearValues = &clear,
+                };
+                vkCmdBeginRenderPass(cmd, &st_begin, VK_SUBPASS_CONTENTS_INLINE);
+                VK_Shadow_RecordDrawRange(cmd, frame, job, job->static_first_draw,
+                                          job->static_draw_count, NULL);
+                vkCmdEndRenderPass(cmd);
+                slot->static_layer_valid[job->pool_layer] = true;
+            }
+            if (job->dyn_layer_plus1 > 0 && job->dynamic_draw_count > 0) {
+                uint32_t dl = job->dyn_layer_plus1 - 1u;
+                if (dl < vk_shadow.page_capacity && slot->framebuffers[dl]) {
+                    VkRenderPassBeginInfo dyn_begin = {
+                        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                        .renderPass = vk_shadow.render_pass,
+                        .framebuffer = slot->framebuffers[dl],
+                        .renderArea = {
+                            .offset = { 0, 0 },
+                            .extent = { (uint32_t)vk_shadow.resolution,
+                                        (uint32_t)vk_shadow.resolution },
+                        },
+                        .clearValueCount = 1u,
+                        .pClearValues = &clear,
+                    };
+                    vkCmdBeginRenderPass(cmd, &dyn_begin, VK_SUBPASS_CONTENTS_INLINE);
+                    VK_Shadow_RecordDrawRange(cmd, frame, job, job->dynamic_first_draw,
+                                              job->dynamic_draw_count, NULL);
+                    vkCmdEndRenderPass(cmd);
+                }
+            }
+            continue;
         }
 
         const bool can_use_static = vk_shadow.has_static_cache &&
