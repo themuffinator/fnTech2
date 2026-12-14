@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
@@ -22,6 +23,7 @@ version.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "refresh/refresh.h"
 #include "system/system.h"
 
@@ -74,11 +76,21 @@ static bool H2_Menu_HasDemoness(void)
 
 static int H2_Menu_ClassCount(void)
 {
+    if (Com_GameIsHexenWorld()) {
+        return HW_MAX_PLAYER_CLASS;
+    }
     return H2_Menu_HasDemoness() ? 5 : 4;
 }
 
 static const char *H2_Menu_StartMap(void)
 {
+    if (Com_GameIsHexenWorld()) {
+        if (FS_FileExists("maps/hw1.bsp"))    return "hw1";
+        if (FS_FileExists("maps/siege.bsp"))  return "siege";
+        if (FS_FileExists("maps/ravdm1.bsp")) return "ravdm1";
+        if (FS_FileExists("maps/demo1.bsp"))  return "demo1";
+        return "hw1";
+    }
     if (fs_game && !Q_stricmp(fs_game->string, "portals") && FS_FileExists("maps/keep1.bsp")) {
         return "keep1";
     }
@@ -113,7 +125,8 @@ void H2_Menu_Init(void)
     h2_m_page = H2_M_NONE;
     h2_m_cursor = 0;
     cvar_t *pc = Cvar_FindVar("cl_playerclass");
-    if (pc && pc->integer >= H2_CLASS_PALADIN && pc->integer <= H2_CLASS_DEMONESS) {
+    int max_cls = Com_GameIsHexenWorld() ? HW_MAX_PLAYER_CLASS : H2_CLASS_DEMONESS;
+    if (pc && pc->integer >= H2_CLASS_PALADIN && pc->integer <= max_cls) {
         h2_m_selected_class = pc->integer;
     } else {
         h2_m_selected_class = H2_CLASS_PALADIN;
@@ -244,7 +257,8 @@ void H2_Menu_Draw(void)
             "OPTIONS",
             "QUIT"
         };
-        H2_M_DrawBanner(cx, py + 12 * sc, sc, h2_pic_title0, "HEXEN II");
+        H2_M_DrawBanner(cx, py + 12 * sc, sc, h2_pic_title0,
+                        Com_GameIsHexenWorld() ? "HEXENWORLD" : "HEXEN II");
         for (int i = 0; i < 4; i++) {
             color_t c = (i == h2_m_cursor) ? col_sel : col_norm;
             if (i == h2_m_cursor) {
@@ -253,7 +267,10 @@ void H2_Menu_Draw(void)
             H2_M_DrawText(item_x, base_y + i * step_y, sc, items[i], c);
         }
         H2_M_DrawCenteredText(cx, py + panel_h - 18 * sc, sc,
-                              "fnTech2 Unified Hexen II Runtime", col_dim);
+                              Com_GameIsHexenWorld()
+                                  ? "fnTech2 Unified HexenWorld Runtime"
+                                  : "fnTech2 Unified Hexen II Runtime",
+                              col_dim);
         break;
     }
 
@@ -337,7 +354,8 @@ void H2_Menu_Draw(void)
         H2_M_DrawText(item_x, base_y + 0 * step_y, sc,
                       va("PLAYER CLASS: %s", H2_ClassName(h2_m_selected_class)),
                       (h2_m_cursor == 0) ? col_sel : col_norm);
-        H2_M_DrawText(item_x, base_y + 1 * step_y, sc, "HOST LAN GAME (PORT 26900)",
+        H2_M_DrawText(item_x, base_y + 1 * step_y, sc,
+                      Com_GameIsHexenWorld() ? "HOST HEXENWORLD (PORT 26950)" : "HOST LAN GAME (PORT 26900)",
                       (h2_m_cursor == 1) ? col_sel : col_norm);
         H2_M_DrawText(item_x, base_y + 2 * step_y, sc, "BACK",
                       (h2_m_cursor == 2) ? col_sel : col_norm);
@@ -369,7 +387,8 @@ void H2_Menu_Draw(void)
     }
 
     case H2_M_QUIT:
-        H2_M_DrawBanner(cx, py + 16 * sc, sc, h2_pic_title0, "QUIT HEXEN II");
+        H2_M_DrawBanner(cx, py + 16 * sc, sc, h2_pic_title0,
+                        Com_GameIsHexenWorld() ? "QUIT HEXENWORLD" : "QUIT HEXEN II");
         H2_M_DrawCenteredText(cx, base_y + 24 * sc, sc, "Are you sure you want to quit?", col_sel);
         H2_M_DrawCenteredText(cx, base_y + 48 * sc, sc, "Press Y to quit, N or ESC to stay", col_norm);
         break;
@@ -518,8 +537,13 @@ void H2_Menu_KeyEvent(int key, bool down)
         } else if (key == K_ENTER || key == K_KP_ENTER) {
             if (h2_m_cursor == 1) {
                 H2_Menu_Close();
-                Cbuf_AddText(&cmd_buffer, va("disconnect\ndeathmatch 1\nmaxplayers 8\nlisten 1\ncl_playerclass %d\nmap %s\n",
-                                             h2_m_selected_class, H2_Menu_StartMap()));
+                if (Com_GameIsHexenWorld()) {
+                    Cbuf_AddText(&cmd_buffer, va("disconnect\ndeathmatch 1\nmaxclients 16\ncl_playerclass %d\nmap %s\n",
+                                                 h2_m_selected_class, H2_Menu_StartMap()));
+                } else {
+                    Cbuf_AddText(&cmd_buffer, va("disconnect\ndeathmatch 1\nmaxplayers 8\nlisten 1\ncl_playerclass %d\nmap %s\n",
+                                                 h2_m_selected_class, H2_Menu_StartMap()));
+                }
             } else if (h2_m_cursor == 2) {
                 h2_m_page = H2_M_MAIN;
                 h2_m_cursor = 1;

@@ -603,6 +603,20 @@ bool RootHasQwCompanionInstall(const stdfs::path &root)
     return false;
 }
 
+bool RootHasHwCompanionInstall(const stdfs::path &root)
+{
+    const stdfs::path hwDir = fs::FindChild(root, "hw");
+    if (!hwDir.empty() && fs::IsDirectory(hwDir)) return true;
+    static const char *const kHwFiles[] = {
+        "glhwcl.exe", "hwcl.exe", "hwsv.exe", "hwcl", "glhwcl", "hwsv"
+    };
+    for (const char *name : kHwFiles) {
+        const stdfs::path found = fs::FindChild(root, name);
+        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    }
+    return false;
+}
+
 std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate)
 {
     std::vector<Installation> result;
@@ -618,6 +632,11 @@ std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const 
         !(effectiveMarkers & FNTECH2_MARKER_QW) &&
         RootHasQwCompanionInstall(probe.root)) {
         effectiveMarkers |= FNTECH2_MARKER_QW;
+    }
+    if ((effectiveMarkers & FNTECH2_MARKER_HEXEN2) &&
+        !(effectiveMarkers & FNTECH2_MARKER_HEXENWORLD) &&
+        RootHasHwCompanionInstall(probe.root)) {
+        effectiveMarkers |= FNTECH2_MARKER_HEXENWORLD;
     }
     for (unsigned i = 0; i < Com_GameManagerProfileCount(); ++i) {
         const fntech2_game_profile_t *profile = Com_GameManagerProfileAt(i);
@@ -777,6 +796,7 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (base != "data" && lower == "data") continue;
         if (base != "data1" && lower == "data1") continue;
         if (profile->id == FNTECH2_PROFILE_QW && lower == "qw") continue;
+        if (profile->id == FNTECH2_PROFILE_HEXENWORLD && lower == "hw") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -788,7 +808,7 @@ std::vector<std::string> FindMods(const Installation &installation,
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
                     HasExtension(p, ".sin") || HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dat") ||
                     HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
-                    leaf == "progs.dat" || leaf == "qwprogs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
+                    leaf == "progs.dat" || leaf == "qwprogs.dat" || leaf == "hwprogs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
                     hasContent = true;
                 }
             }
@@ -851,7 +871,8 @@ std::vector<std::string> FindMaps(const Installation &installation,
     const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1 ||
                       profile->id == FNTECH2_PROFILE_Q1RE ||
                       profile->id == FNTECH2_PROFILE_QW ||
-                      profile->id == FNTECH2_PROFILE_HEXEN2;
+                      profile->id == FNTECH2_PROFILE_HEXEN2 ||
+                      profile->id == FNTECH2_PROFILE_HEXENWORLD;
     const bool isDkPak = (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK) != 0u;
 
     std::map<std::string, std::string> modMaps;
@@ -860,6 +881,12 @@ std::vector<std::string> FindMaps(const Installation &installation,
     }
 
     std::map<std::string, std::string> baseMaps;
+    if (profile->id == FNTECH2_PROFILE_HEXENWORLD) {
+        ScanGameDirMaps(fs::FindChild(installation.root, "hw"), isQ1, isDkPak, baseMaps);
+        ScanGameDirMaps(fs::FindChild(installation.root, "portals"), isQ1, isDkPak, baseMaps);
+    } else if (profile->id == FNTECH2_PROFILE_QW) {
+        ScanGameDirMaps(fs::FindChild(installation.root, "qw"), isQ1, isDkPak, baseMaps);
+    }
     ScanGameDirMaps(fs::FindChild(installation.root, profile->base_game), isQ1, isDkPak, baseMaps);
 
     std::vector<std::pair<std::string, std::string>> orderedModMaps(modMaps.begin(), modMaps.end());
@@ -942,6 +969,9 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "ad")) return "Arcane Dimensions (ad)";
     if (fs::EqualsNoCase(folder, "copper")) return "Copper (copper)";
     if (fs::EqualsNoCase(folder, "alkaline")) return "Alkaline (alkaline)";
+    if (fs::EqualsNoCase(folder, "portals")) return "Portal of Praevus (portals)";
+    if (fs::EqualsNoCase(folder, "siege")) return "HexenWorld: Siege (siege)";
+    if (fs::EqualsNoCase(folder, "hwctf")) return "HexenWorld CTF (hwctf)";
     if (fs::EqualsNoCase(folder, "dwell")) return "Dwell (dwell)";
     if (fs::EqualsNoCase(folder, "quoth")) return "Quoth (quoth)";
     if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
@@ -1022,7 +1052,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         if (out) {
             out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
                             profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC_QW) ? "QuakeC"
-                         : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC"
+                         : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC ||
+                            profile->module_abi == FNTECH2_MODULE_ABI_HEXENC_HW) ? "HexenC"
                          : (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native"
                          : (profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
                             profile->module_abi == FNTECH2_MODULE_ABI_SOF) ? "Built-in"
@@ -1045,6 +1076,7 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
     if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
         profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC_QW ||
         profile->module_abi == FNTECH2_MODULE_ABI_HEXENC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_HEXENC_HW ||
         profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA ||
         profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
         profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
@@ -1056,7 +1088,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
                 out->arch = entry.arch;
                 out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
                                 profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC_QW) ? "QuakeC"
-                             : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC"
+                             : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC ||
+                                profile->module_abi == FNTECH2_MODULE_ABI_HEXENC_HW) ? "HexenC"
                              : (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native"
                              : "Built-in";
             }

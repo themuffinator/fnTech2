@@ -14,7 +14,9 @@ version.
 
 #include "q1/q1_slist.h"
 #include "q1/q1_net.h"
+#include "q1/h2_defs.h"
 #include "q1/qw_defs.h"
+#include "q1/hw_defs.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/game_profile.h"
@@ -229,6 +231,16 @@ static void Q1_SL_AddOrUpdate(const q1_slist_entry_t *entry)
 static void Q1_SL_SendServerInfoToAddr(const struct sockaddr_in *dst)
 {
     if (q1_sl_sock == Q1_SL_INVALID_SOCK || !dst) return;
+    if (Com_GameIsHexenWorld()) {
+        static const byte hw_status[] = "\xff\xff\xff\xffstatus\n";
+        byte huff[64];
+        int huff_len = 0;
+        if (HW_Huff_Encode(hw_status, (int)(sizeof(hw_status) - 1), huff, (int)sizeof(huff), &huff_len)) {
+            sendto(q1_sl_sock, (const char *)huff, huff_len, 0,
+                   (const struct sockaddr *)dst, sizeof(*dst));
+        }
+        return;
+    }
     if (Com_GameIsQW()) {
         static const char qw_status[] = "\xff\xff\xff\xffstatus\n";
         sendto(q1_sl_sock, qw_status, (int)(sizeof(qw_status) - 1), 0,
@@ -279,11 +291,13 @@ static bool QW_SList_ParseStatusReply(const byte *data, size_t len,
 
     memset(out_entry, 0, sizeof(*out_entry));
     Q_strlcpy(out_entry->address, sender_addr ? sender_addr : "", sizeof(out_entry->address));
-    Q_strlcpy(out_entry->hostname, host[0] ? host : "QuakeWorld Server", sizeof(out_entry->hostname));
+    Q_strlcpy(out_entry->hostname,
+              host[0] ? host : (Com_GameIsHexenWorld() ? "HexenWorld Server" : "QuakeWorld Server"),
+              sizeof(out_entry->hostname));
     Q_strlcpy(out_entry->mapname, map[0] ? map : "unknown", sizeof(out_entry->mapname));
     out_entry->players = players;
     out_entry->maxplayers = maxc[0] ? atoi(maxc) : 8;
-    out_entry->protocol = QW_PROTOCOL_VERSION;
+    out_entry->protocol = Com_GameIsHexenWorld() ? HW_PROTOCOL_VERSION : QW_PROTOCOL_VERSION;
     out_entry->ping_ms = max(0, ping_ms);
     return true;
 }
@@ -352,7 +366,9 @@ void Q1_SList_Refresh(bool query_lan, bool query_master)
     q1_sl_searching = true;
 
     if (query_lan) {
-        int default_port = Com_GameIsQW() ? QW_PORT_SERVER : Q1_DEFAULT_PORT;
+        int default_port = Com_GameIsHexenWorld() ? HW_PORT_SERVER
+                         : (Com_GameIsQW() ? QW_PORT_SERVER
+                         : (Com_GameIsHexen2() ? H2_DEFAULT_PORT : Q1_DEFAULT_PORT));
         int port = default_port;
         cvar_t *port_cv = Cvar_FindVar("port");
         if (port_cv && port_cv->integer > 0 && port_cv->integer <= 65535) {
@@ -449,9 +465,18 @@ void Q1_SList_Poll(void)
         Q_snprintf(addrstr, sizeof(addrstr), "%s:%u", ipstr, (unsigned)ntohs(from.sin_port));
 
         q1_slist_entry_t entry;
-        bool parsed = Com_GameIsQW()
-                          ? QW_SList_ParseStatusReply(buf, (size_t)n, addrstr, elapsed, &entry)
-                          : Q1_SList_ParseServerInfoReply(buf, (size_t)n, addrstr, elapsed, &entry);
+        bool parsed = false;
+        if (Com_GameIsHexenWorld()) {
+            byte decoded[1500];
+            int dec_len = 0;
+            if (HW_Huff_Decode(buf, n, decoded, (int)sizeof(decoded), &dec_len)) {
+                parsed = QW_SList_ParseStatusReply(decoded, (size_t)dec_len, addrstr, elapsed, &entry);
+            }
+        } else if (Com_GameIsQW()) {
+            parsed = QW_SList_ParseStatusReply(buf, (size_t)n, addrstr, elapsed, &entry);
+        } else {
+            parsed = Q1_SList_ParseServerInfoReply(buf, (size_t)n, addrstr, elapsed, &entry);
+        }
         if (parsed) {
             int prev_count = q1_sl_count;
             Q1_SL_AddOrUpdate(&entry);

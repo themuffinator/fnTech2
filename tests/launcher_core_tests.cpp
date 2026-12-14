@@ -387,10 +387,11 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 21);
+    CHECK(Com_GameManagerProfileCount() == 22);
     CHECK(ModDisplayName("lazarus") == "Lazarus (lazarus)");
     CHECK(ModDisplayName("fortress", Com_GameManagerFindProfile("qw")) == "TeamFortress (fortress)");
     CHECK(ModDisplayName("ktx", Com_GameManagerFindProfile("qw")) == "KTX (ktx)");
+    CHECK(ModDisplayName("siege", Com_GameManagerFindProfile("hw")) == "HexenWorld: Siege (siege)");
     CHECK(ModDisplayName("arena") == "Rocket Arena 2 (arena)");
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
@@ -496,6 +497,29 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
         if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_QW) saw_qw_card = true;
     }
     CHECK(saw_q1_card && saw_qw_card);
+
+    // Classic Hexen II install with companion hw/ directory surfaces BOTH hexen2 and hw cards.
+    const stdfs::path h2HwDir = scratch / "Hexen2WithHW";
+    WritePak(h2HwDir / "data1" / "pak0.pak", {
+        { "strings.txt", "Hexen II" },
+        { "progs.dat", "H2QC" },
+        { "maps/demo1.bsp", "BSP" },
+    });
+    WriteText(h2HwDir / "hw" / "hwprogs.dat", "HWQC");
+    const auto h2HwProbes = ProbeFolder(h2HwDir);
+    CHECK(h2HwProbes.size() == 1 && (h2HwProbes[0].markers & FNTECH2_MARKER_HEXEN2));
+    Candidate h2HwCand;
+    h2HwCand.path = h2HwDir;
+    h2HwCand.store = Store::Local;
+    const auto h2HwInstalls = InstallationsFromProbe(h2HwProbes[0], h2HwCand);
+    CHECK(h2HwInstalls.size() == 2);
+    bool saw_h2_card = false;
+    bool saw_hw_card = false;
+    for (const auto &inst : h2HwInstalls) {
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_HEXEN2) saw_h2_card = true;
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_HEXENWORLD) saw_hw_card = true;
+    }
+    CHECK(saw_h2_card && saw_hw_card);
 
     const stdfs::path pb2Dir = scratch / "Paintball2";
     MakePaintball2(pb2Dir);
@@ -734,6 +758,15 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     qwInst.rootUtf8 = qwInst.root.u8string();
     CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("qw"), &qwInst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
+
+    // HexenWorld (hwprogs.dat HexenC bytecode) is architecture-neutral and launches on 64-bit engines directly.
+    Installation hwInst;
+    hwInst.title = FNTECH2_TITLE_HEXENWORLD;
+    hwInst.group = "hw";
+    hwInst.root = scratch / "hw_fake";
+    hwInst.rootUtf8 = hwInst.root.u8string();
+    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("hw"), &hwInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "HexenC");
 #endif
 }
 

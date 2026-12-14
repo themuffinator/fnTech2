@@ -1117,7 +1117,7 @@ void Q1_SV_Physics(void)
         }
 
         if (i > 0 && i <= q1_svs.maxclients) {
-            if (!Com_GameIsQW()) {
+            if (!Com_GameIsQW() && !Com_GameIsHexenWorld()) {
                 Q1_SV_Physics_Client(ent, i);
             }
             continue;

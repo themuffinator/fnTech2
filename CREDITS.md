@@ -83,12 +83,16 @@ remain authoritative.
   protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
   (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
   Protocol 34 print/temp-entity extensions, and client HUD layout.
-- Raven Software's GPL-2.0-or-later *Hexen II* source release and the
-  GPL-2.0-or-later [FTEQW](https://github.com/fte-team/fteqw) engine (reference
-  observations only): consulted for exact Hexen II (`hexen2`) file format,
-  8-hull BSP29, `RAPO` v50 MDL, HexenC opcode/builtin table, and Protocol
-  `18`/`19` wire contracts implemented clean-room in `inc/q1/h2_defs.h` and
-  `src/q1/h2_*.c`.
+- Raven Software's GPL-2.0-or-later *Hexen II* & *HexenWorld* source releases,
+  the GPL-2.0-or-later [Hammer of Thyrion (`uhexen2`)](https://github.com/sezero/uhexen2)
+  port (by Ozkan Sezer and contributors), and the GPL-2.0-or-later
+  [FTEQW](https://github.com/fte-team/fteqw) engine (reference observations
+  only): consulted for exact Hexen II (`hexen2`) and HexenWorld (`hw`) file
+  formats, 8-hull BSP29, `RAPO` v50 MDL, HexenC opcode/builtin tables,
+  Protocol `18`/`19`, HexenWorld Protocol `24`/`25`/`26`, Raven Software's
+  static Huffman packet compression table, 6-hull `HW_PlayerMove`, and Siege
+  wire/VM contracts implemented clean-room in `inc/q1/h2_defs.h`,
+  `inc/q1/hw_defs.h`, `src/q1/h2_*.c`, and `src/q1/hw_*.c`.
 - [Yamagi Quake II](https://github.com/yquake2/yquake2) (GPL-2.0-or-later) and
   Team Evolve's GPL-2.0-or-later *Zaero* game source release: used strictly as
   compatibility reference observations (no code copied) for the `sv_entfile`

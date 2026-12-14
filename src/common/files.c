@@ -5270,6 +5270,8 @@ const char *FS_ServerGameDir(void)
 
     if (Com_GameIsQW())
         return "qw";
+    if (Com_GameIsHexenWorld())
+        return "hw";
 
     const char *base_game = FS_BaseGame();
     return Q_stricmp(base_game, BASEGAME) != 0 ? base_game : "";
@@ -5305,6 +5307,21 @@ static void setup_base_paths(void)
         add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, "qw", *home);
         if (*home) {
             add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, "qw", false);
+        }
+    }
+
+    // HexenWorld layers optional portals/ (Portal of Praevus) and hw/ (pak4.pak,
+    // hwprogs.dat, strings.txt) on top of data1/ while preserving Siege/mod stacking above hw/.
+    if (Com_GameIsHexenWorld()) {
+        if (os_access(va("%s/portals", base), F_OK) == 0) {
+            add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, "portals", *home);
+        }
+        add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, "hw", *home);
+        if (*home) {
+            if (os_access(va("%s/portals", home), F_OK) == 0) {
+                add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, "portals", false);
+            }
+            add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, "hw", false);
         }
     }
 
@@ -5371,7 +5388,9 @@ static void setup_game_paths(void)
 
 static void setup_base_gamedir(void)
 {
-    const char *base_game = Com_GameIsQW() ? "qw" : FS_BaseGame();
+    const char *base_game = Com_GameIsQW() ? "qw"
+                          : Com_GameIsHexenWorld() ? "hw"
+                          : FS_BaseGame();
     if (sys_homedir->string[0]) {
         Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/%s", sys_homedir->string, base_game);
     } else {
@@ -5665,13 +5684,15 @@ static const char *fs_mod_friendly_title(const char *dir)
         if (!Q_stricmp(dir, "ctf"))
             return "SiN Capture the Flag (ctf)";
     }
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         if (!Q_stricmp(dir, "portals"))
             return "Portal of Praevus (portals)";
         if (!Q_stricmp(dir, "hw"))
             return "HexenWorld (hw)";
         if (!Q_stricmp(dir, "siege"))
             return "HexenWorld: Siege (siege)";
+        if (!Q_stricmp(dir, "hwctf"))
+            return "HexenWorld CTF (hwctf)";
     }
     if (Com_GameIsQW()) {
         if (!Q_stricmp(dir, "fortress"))
@@ -5900,7 +5921,9 @@ static void fs_game_changed(cvar_t *self)
 
     // validate it
     if (*s) {
-        if (!Q_stricmp(s, FS_BaseGame()) || (Com_GameIsQW() && !Q_stricmp(s, "qw"))) {
+        if (!Q_stricmp(s, FS_BaseGame()) ||
+            (Com_GameIsQW() && !Q_stricmp(s, "qw")) ||
+            (Com_GameIsHexenWorld() && !Q_stricmp(s, "hw"))) {
             Cvar_SetByVar(self, "", FROM_CODE);
         } else if (Com_GameUsesQ1Runtime() && (strchr(s, ',') || strchr(s, ';'))) {
             char copy[256];

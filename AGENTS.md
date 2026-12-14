@@ -16,7 +16,7 @@ It is the id Tech 2 counterpart to
 [q2repro](https://github.com/Paril/q2repro) (which descends from
 [Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
 release), informed by [WORR](https://github.com/DarkMatter-Productions/WORR),
-and currently spans twenty-one registered profiles across eighteen id Tech 2
+and currently spans twenty-two registered profiles across nineteen id Tech 2
 titles (with room to grow cleanly over time):
 
 - **Quake & Hexen II family (id Tech 2 / Quake engine lineage)**:
@@ -37,6 +37,13 @@ titles (with room to grow cleanly over time):
     *Portal of Praevus* (`portals`), Hexen II Demo, 8-hull BSP29, `RAPO` v50,
     HexenC VM (`progs.dat`/`progs2.dat`), hub persistence, and Protocols
     `18`/`19`.
+  - **HexenWorld** (`hw` / `hexenworld` / `h2w` / `hwcl` / `hwsv`) — Raven
+    Software's 1998 internet multiplayer expansion for *Hexen II* (`hw/` +
+    optional `portals/` layered over `data1/`, `hwprogs.dat` 5 official CRCs
+    HexenC VM with 121 builtins, Raven static Huffman Protocol `24`/`25`/`26`
+    UDP `26950`, 8-byte `hw_netchan_t`, 6-hull `HW_PlayerMove`, Siege mode &
+    6th *Dwarf* class, HW Rankings scoreboard, and 28-byte usercmd `.qwd`
+    demos).
 - **Quake II core & official releases**:
   - **Quake II** (`q2` / `quake2`) — original retail Quake II (`3.05` through
     `3.20`/`3.21`), official mission packs (`xatrix` — *The Reckoning*,
@@ -89,7 +96,7 @@ titles (with room to grow cleanly over time):
     `R_Mesh3D` OpenGL/Vulkan bridge, API v10 `base/game.dll`, TCP Protocol
     `18`).
 
-All twenty-one registered profiles are accessible in every build, including
+All twenty-two registered profiles are accessible in every build, including
 release builds. Never gate a game behind a development flag or compatibility
 warning. Keep each profile's actual module ABI, architecture, installation, and
 host-platform checks: availability does not establish complete compatibility or
@@ -136,7 +143,7 @@ evidence.
    (`q2test_proxy`), Q2RE (`GetGameAPI` / `GetCGameAPI`), KMQuake2 / Blendo
    (`kmq2_proxy`), Kingpin (`kingpin_proxy`), SiN (`sin_proxy`), Heretic II
    (`heretic2_proxy` + `quake2.dll` shim), UFO:AI (`GAME_API_VERSION = 10`),
-   and bytecode/built-in runtimes (`q1`/`q1re`/`qw` QuakeC, `hexen2` HexenC,
+   and bytecode/built-in runtimes (`q1`/`q1re`/`qw` QuakeC, `hexen2`/`hw` HexenC,
    `daikatana`, `anachronox`, `sof`) — and marshal at the boundary; do not
    expose one profile's expanded structures to another profile's native modules
    or packets.
@@ -159,7 +166,7 @@ evidence.
    targets and are excluded from engine-only release packages. Compatibility is
    exercised with user-supplied legitimate installations.
 9. Respect native-module architecture boundaries honestly. Bytecode-VM titles
-   (`q1`, `q1re`, `qw`, `hexen2`) and clean-room built-in runtimes (`daikatana`,
+   (`q1`, `q1re`, `qw`, `hexen2`, `hw`) and clean-room built-in runtimes (`daikatana`,
    `anachronox`, `sof`) run identically on 64-bit and 32-bit hosts across
    Windows, Linux, and macOS. Native-DLL titles require host-matching module
    architectures: retail classic `q2`, mission packs, official demos, `q2-test`,

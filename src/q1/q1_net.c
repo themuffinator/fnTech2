@@ -15,6 +15,7 @@ version.
 #include "q1/q1_net.h"
 #include "q1/h2_defs.h"
 #include "q1/qw_defs.h"
+#include "q1/hw_defs.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/game_profile.h"
@@ -775,6 +776,9 @@ static void Q1_NET_SendControlReply(intptr_t sock_fd, const struct sockaddr_in *
 
 static inline int Q1_NET_DefaultPort(void)
 {
+    if (Com_GameIsHexenWorld()) {
+        return HW_PORT_SERVER;
+    }
     if (Com_GameIsQW()) {
         return QW_PORT_SERVER;
     }
@@ -841,6 +845,10 @@ void Q1_NET_Shutdown(void)
 
 void Q1_NET_Listen(bool enable, int port)
 {
+    if (Com_GameIsHexenWorld()) {
+        HW_SV_Listen(enable, (port > 0 && port <= 65535) ? port : HW_PORT_SERVER);
+        return;
+    }
     if (Com_GameIsQW()) {
         QW_SV_Listen(enable, (port > 0 && port <= 65535) ? port : QW_PORT_SERVER);
         return;

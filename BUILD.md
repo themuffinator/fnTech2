@@ -10,8 +10,8 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all twenty-one registered game profiles (`q1`, `q1re`,
-`qw`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `gravitybone`, `tfol`, `aqtion`,
+Every build includes all twenty-two registered game profiles (`q1`, `q1re`,
+`qw`, `hexen2`, `hw`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `gravitybone`, `tfol`, `aqtion`,
 `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`,
 `ufoai`, `sof`). A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.
@@ -47,8 +47,8 @@ libraries so every system gets honest, predictable behavior:
 
 - **Architecture-neutral across every OS and CPU (`x64`, `x86`, `ARM64` on
   Windows, Linux, Steam Deck, and macOS)** — Quake (`q1`), Quake Rerelease
-  (`q1re`), and QuakeWorld (`qw`, 64-bit-safe QuakeC v6/v7 + CSQC + `qwprogs.dat` VM), Hexen II (`hexen2`, 64-bit-safe
-  HexenC v6 VM), Daikatana (`daikatana`, clean-room GPL runtime), Anachronox
+  (`q1re`), and QuakeWorld (`qw`, 64-bit-safe QuakeC v6/v7 + CSQC + `qwprogs.dat` VM), Hexen II (`hexen2`) and HexenWorld (`hw`, 64-bit-safe
+  HexenC v6 / `hwprogs.dat` VM), Daikatana (`daikatana`, clean-room GPL runtime), Anachronox
   (`anachronox`, clean-room RPG runtime), and Soldier of Fortune (`sof`,
   clean-room `GetSoFGameAPI`) run identically without native DLL architecture
   constraints.

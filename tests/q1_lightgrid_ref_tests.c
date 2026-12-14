@@ -41,6 +41,8 @@ cvar_t *developer = NULL;
 cvar_t *fs_game = NULL;
 char fs_gamedir[MAX_OSPATH] = "";
 bool Com_GameIsHexen2(void) { return false; }
+bool Com_GameIsHexenWorld(void) { return false; }
+bool Com_GameIsHexen2Family(void) { return false; }
 
 void *Z_Malloc(size_t size) { return malloc(size ? size : 1); }
 void *Z_Mallocz(size_t size) { return calloc(1, size ? size : 1); }

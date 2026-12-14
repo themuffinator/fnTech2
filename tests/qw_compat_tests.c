@@ -62,8 +62,13 @@ cvar_t        *developer = NULL;
 char           fs_gamedir[MAX_OSPATH] = "";
 
 bool Com_GameIsHexen2(void) { return false; }
+bool Com_GameIsHexenWorld(void) { return false; }
+bool Com_GameIsHexen2Family(void) { return false; }
 bool Com_GameIsQW(void)     { return g_is_qw; }
 bool Com_GameIsQ1(void)     { return false; }
+void HW_SV_Listen(bool enable, int port) { (void)enable; (void)port; }
+q1_builtin_t hw_pr_builtins[1] = { NULL };
+const int hw_pr_numbuiltins = 1;
 
 q1_server_static_t q1_svs;
 q1_server_t        q1_sv;

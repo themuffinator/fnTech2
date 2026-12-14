@@ -564,7 +564,7 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
 
     // Unpack embedded skins (Q1 opaque or MF_HOLEY index-255 alpha-test, or Hexen II T7G1/T4A4/Holey)
     q1_baked_skin_t *skins = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)total_skins);
-    const bool use_h2_trans = (Com_GameIsHexen2() || is_rapo) &&
+    const bool use_h2_trans = (Com_GameIsHexen2Family() || is_rapo) &&
                               ((mdl_flags & (H2_MF_TRANSPARENT | H2_MF_HOLEY | H2_MF_SPECIAL_TRANS)) != 0);
     const bool q1_holey = (!use_h2_trans) && ((mdl_flags & Q1_MF_HOLEY) != 0);
     for (uint32_t s = 0; s < total_skins; s++) {

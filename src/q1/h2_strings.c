@@ -453,6 +453,7 @@ const char *H2_ClassName(int class_id)
     case H2_CLASS_NECROMANCER:  return "Necromancer";
     case H2_CLASS_ASSASSIN:     return "Assassin";
     case H2_CLASS_DEMONESS:     return "Demoness";
+    case 6:                     return "Dwarf";
     default:                    return "Unknown";
     }
 }
@@ -536,14 +537,15 @@ bool H2_UnpackSkinRGBA(const byte *src, int width, int height,
 
 int H2_CalcArmorValue(int class_id, const int armor_pieces[4])
 {
-    static const int kClassArmorBase[5][4] = {
-        { 8, 6, 2, 4 }, /* Paladin */
-        { 4, 8, 6, 2 }, /* Crusader */
-        { 2, 4, 8, 6 }, /* Necromancer */
-        { 6, 2, 4, 8 }, /* Assassin */
-        { 6, 2, 4, 8 }, /* Demoness */
+    static const int kClassArmorBase[6][4] = {
+        { 8,  6,  2,  4 }, /* Paladin */
+        { 4,  8,  6,  2 }, /* Crusader */
+        { 2,  4,  8,  6 }, /* Necromancer */
+        { 6,  2,  4,  8 }, /* Assassin */
+        { 6,  2,  4,  8 }, /* Demoness / Succubus */
+        { 0, 10, 12, 10 }, /* Dwarf (HexenWorld Siege) */
     };
-    if (!armor_pieces || class_id < 1 || class_id > 5) {
+    if (!armor_pieces || class_id < 1 || class_id > 6) {
         return 0;
     }
     float ac = 0.0f;

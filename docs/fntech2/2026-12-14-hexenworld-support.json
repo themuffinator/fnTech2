@@ -1,0 +1,82 @@
+{
+  "record": "2026-12-14-hexenworld-support",
+  "schema_version": 1,
+  "date": "2026-12-14",
+  "profile_key": "hw",
+  "profile_aliases": ["hexenworld", "h2w", "hwcl", "hwsv"],
+  "title_id": "FNTECH2_TITLE_HEXENWORLD",
+  "catalog_profiles": 22,
+  "catalog_titles": 20,
+  "base_commit": "aa1716ab6ff5b42fc26c8e3c79ff41327327ea58",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "toolchains": [
+      "MSVC 19.50.35724 (VS 18 Insiders, x64)",
+      "MSVC 19.44.35222 (VS 2022 Community, x86)"
+    ],
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 35,
+    "win64_meson_total": 35,
+    "win32_meson_passed": 35,
+    "win32_meson_total": 35,
+    "hw_compat_tests": "pass",
+    "game_profile_tests": "pass",
+    "launcher_core_tests": "pass",
+    "core_features_tests": "pass",
+    "test_hexenworld_profile_and_runtime_isolation": "pass"
+  },
+  "fixture_verification": {
+    "fixture_type": "clean_room_synthetic",
+    "retail_assets_present": false,
+    "win64_dedicated_hw1": {
+      "status": "pass",
+      "udp_port": 26950,
+      "huffman": true,
+      "progs": "hwprogs.dat (synthetic CRC 25203)",
+      "mode": "Siege (dmMode=3)",
+      "protocol": "25/26"
+    },
+    "win32_dedicated_hw1": {
+      "status": "pass",
+      "udp_port": 26950,
+      "huffman": true,
+      "mode": "Siege (dmMode=3)"
+    },
+    "rendering": {
+      "win64_opengl_hw1_paladin": "pass",
+      "win64_opengl_rankings_scoreboard": "pass",
+      "win64_vulkan_hw1_dwarf": "pass",
+      "win32_opengl_hw1_paladin": "pass"
+    },
+    "udp_self_play": {
+      "status": "pass",
+      "port": 26950,
+      "huffman": true,
+      "client_renderer": "vulkan",
+      "player_class": "Dwarf (6)",
+      "dwarf_ac": 40,
+      "chat_verified": true
+    },
+    "demos": {
+      "qwd_record_bytes": 6280,
+      "qwd_cross_process_playback": "pass",
+      "corrupt_qwd_rejection": "pass"
+    },
+    "sibling_non_regression": {
+      "qw": "pass",
+      "q1": "pass",
+      "hexen2": "pass",
+      "q2": "pass",
+      "q2re": "pass"
+    }
+  },
+  "remaining_gaps": [
+    "User-supplied retail Hexen II (data1/pak0.pak, pak1.pak), Portal of Praevus (portals/pak3.pak), and HexenWorld (hw/pak4.pak, retail hwprogs.dat, Siege maps/assets) live verification",
+    "Live bidirectional UDP 26950 interoperability against retail hwsv.exe/hwcl.exe or Hammer of Thyrion (uhexen2) peers",
+    "Full multiplayer Siege playthrough (key/crown capture, catapults, packed missile/raven visuals) and physical audio/input checks"
+  ]
+}

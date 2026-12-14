@@ -68,8 +68,11 @@ unsigned Sys_Milliseconds(void)
 #endif
 }
 bool Com_GameIsHexen2(void) { return false; }
+bool Com_GameIsHexenWorld(void) { return false; }
+bool Com_GameIsHexen2Family(void) { return false; }
 bool Com_GameIsQW(void) { return false; }
 void QW_SV_Listen(bool enable, int port) { (void)enable; (void)port; }
+void HW_SV_Listen(bool enable, int port) { (void)enable; (void)port; }
 void Q1_NET_GetServerInfoCallback(q1_net_server_info_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 void Q1_NET_GetPlayerInfoCallback(int p, char *n, size_t nc, int *c, int *f, int *t,
                                   char *a, size_t ac, bool *found)

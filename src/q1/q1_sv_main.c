@@ -14,6 +14,7 @@ version.
 
 #include "q1/h2_defs.h"
 #include "q1/qw_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_server.h"
 #include "q1/q1_client.h"
 #include "q1/q1_effectinfo.h"
@@ -381,6 +382,10 @@ void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
 {
     if (Com_GameIsQW()) {
         QW_SV_StartSound(entity, channel, sample, volume, attenuation);
+        return;
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_SV_StartSound(entity, channel, sample, volume, attenuation);
         return;
     }
     if (volume < 0 || volume > 255) volume = Q_clip(volume, 0, 255);
@@ -2382,6 +2387,9 @@ bool Q1_SV_SpawnServer(const char *mapname)
     if (Com_GameIsQW()) {
         return QW_SV_SpawnServer(mapname);
     }
+    if (Com_GameIsHexenWorld()) {
+        return HW_SV_SpawnServer(mapname);
+    }
     if (!mapname || !mapname[0]) {
         return false;
     }
@@ -2584,6 +2592,11 @@ void Q1_SV_Shutdown(bool crash)
         Cvar_Set("sv_running", "0");
         return;
     }
+    if (Com_GameIsHexenWorld()) {
+        HW_SV_Shutdown(crash);
+        Cvar_Set("sv_running", "0");
+        return;
+    }
 
     if (q1_sv.active && q1_svs.clients) {
         for (int i = 0; i < q1_svs.maxclients; i++) {
@@ -2640,6 +2653,9 @@ unsigned Q1_SV_Frame(unsigned msec)
 {
     if (Com_GameIsQW()) {
         return QW_SV_Frame(msec);
+    }
+    if (Com_GameIsHexenWorld()) {
+        return HW_SV_Frame(msec);
     }
     Q1_NET_Poll();
 
@@ -3267,19 +3283,23 @@ static void Q1_SV_ExecuteRconCommand(const char *command, char *reply_buf, size_
 void Q1_SV_Init(void)
 {
     if (q1_sv_initialized) return;
-    if (Com_GameIsQW()) {
-        static const char *const qw_override_cmds[] = {
+    if (Com_GameIsQW() || Com_GameIsHexenWorld()) {
+        static const char *const mp_override_cmds[] = {
             "map", "changelevel", "status", "kick", "serverinfo", "localinfo"
         };
-        for (size_t i = 0; i < q_countof(qw_override_cmds); i++) {
-            if (Cmd_Exists(qw_override_cmds[i])) {
-                Cmd_RemoveCommand(qw_override_cmds[i]);
+        for (size_t i = 0; i < q_countof(mp_override_cmds); i++) {
+            if (Cmd_Exists(mp_override_cmds[i])) {
+                Cmd_RemoveCommand(mp_override_cmds[i]);
             }
         }
         if (COM_DEDICATED && Cmd_Exists("say")) {
             Cmd_RemoveCommand("say");
         }
-        QW_SV_Init();
+        if (Com_GameIsHexenWorld()) {
+            HW_SV_Init();
+        } else {
+            QW_SV_Init();
+        }
         q1_sv_initialized = true;
         return;
     }

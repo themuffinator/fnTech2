@@ -1,7 +1,7 @@
 # Games Guide
 
-Every build of fnTech2 includes all twenty-one registered id Tech 2 profiles
-spanning eighteen titles (`q1`, `q1re`, `qw`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
+Every build of fnTech2 includes all twenty-two registered id Tech 2 profiles
+spanning nineteen titles (`q1`, `q1re`, `qw`, `hexen2`, `hw`, `q2`, `q2-demo`, `q2-test`,
 `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`) and, when
 built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
@@ -17,7 +17,7 @@ and launch installed copies through the standalone
 game.
 
 **Full unified compatibility across the `1.0` core milestone and the complete
-twenty-one-profile catalog is not yet complete** (`q2-test` has met all four of
+twenty-two-profile catalog is not yet complete** (`q2-test` has met all four of
 its compatibility gates on Windows x86 and `q2re` has passed `6 / 8` gates on
 Windows x64, while every other profile still carries open or partial gates) —
 see the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
@@ -31,6 +31,7 @@ behind each gate.
 | Quake | `q1re` | `id1` | Architecture-neutral QuakeC VM + `QuakeEX.kpf` (x64 / x86 / Linux / macOS) | [Quake Rerelease (`q1re`)](#quake-rerelease-q1re) |
 | Quake | `qw` | `id1` (`qw/` layered) | Architecture-neutral `qwprogs.dat` QuakeC VM, Protocol `28` (x64 / x86 / Linux / macOS) | [QuakeWorld (`qw`)](#quakeworld-qw) |
 | Quake | `hexen2` | `data1` | Architecture-neutral HexenC v6 VM (x64 / x86 / Linux / macOS) | [Hexen II (`hexen2`)](#hexen-ii-hexen2) |
+| Quake | `hw` | `data1` (`hw/` layered) | Architecture-neutral `hwprogs.dat` HexenC VM, Huffman Protocol `24`–`26` (x64 / x86 / Linux / macOS) | [HexenWorld (`hw`)](#hexenworld-hw) |
 | Quake II | `q2` | `baseq2` | Native classic API v1/v2/v3 (`gamex86.dll` Win32 x86; native `.so`/`.dylib` on POSIX) | [Quake II (`q2`)](#quake-ii-q2) |
 | Quake II | `q2-demo` | `baseq2` | Native classic demo API (`gamex86.dll` Win32 x86) | [Quake II Demo (`q2-demo`)](#quake-ii-demo-q2-demo) |
 | Quake II | `q2-test` | `baseq2` | Isolated Oct 1997 API v1 proxy (`gamex86.dll` Win32 x86) | [Quake II Test (`q2-test`)](#quake-ii-test-q2-test) |
@@ -179,6 +180,44 @@ behind each gate.
   synthetic `data1/` fixture. Live retail verification against user-supplied
   `data1/pak0.pak`, `pak1.pak`, and `portals/pak3.pak` installations and
   bidirectional retail peer interop remain open in the compatibility ledger.
+
+## HexenWorld (`hw`)
+
+- **Canonical key**: `hw` (aliases: `hexenworld`, `h2w`, `hwcl`, `hwsv`)
+- **Base directory**: `data1` with optional `portals/` and `hw/` layered on top
+  (`homedir/hw` > `basedir/hw` > optional `portals/` > `homedir/data1` >
+  `basedir/data1`; Siege and custom mods such as `siege` and `hwctf` stack
+  above `hw/` via `-game <mod>` or `+set game <mod>`)
+- **Scope**: Raven Software's 1998 internet multiplayer expansion for *Hexen II*
+  (**HexenWorld**, including Siege mode and the 6th *Dwarf* player class),
+  running on user-supplied `data1/` assets plus `hw/pak4.pak` and
+  `hw/hwprogs.dat` (with `progs.dat` fallback). Includes Raven Software's
+  static Huffman packet compression on UDP `26950` and loopback, 8-byte
+  `hw_netchan_t` (no qport), direct OOB `connect <portals> "<userinfo>"`
+  handshake, 3-byte `U_*` entity deltas (including `FL_CLASS_DEPENDENT`
+  per-class model substitution), 16-bit `PF_*` playerinfo, 40-bit
+  `svc_packmissile`, `svc_update_inv` (`SC1_*`/`SC2_*`), 6-hull
+  `HW_PlayerMove` prediction (standing hull 1 vs. crouched hull 3, foot-origin
+  shift, `hasted`, flying, waterjump, spectator), Siege top HUD banner,
+  HexenWorld Rankings scoreboard (`PING | TIME | FRAGS | CLASS | TEAM | NAME`),
+  Huffman-aware `slist` server queries, self-contained `.qwd` (28-byte usercmd
+  with `light_level`) recording/playback with demo scrubber bar, and OpenGL +
+  native Vulkan rendering with OpenAL Soft audio.
+- **Module boundary**: Architecture-neutral 64-bit-safe HexenC v6 bytecode VM
+  supporting all five official `hwprogs.dat` CRCs (`25203`, `61593`, `40218`,
+  `48691`, `27922`), Siege globals/fields, and the 121-entry `hw_pr_builtins[]`
+  table identically across Windows x64, Windows x86, Linux, and macOS.
+- **Protocols**: HexenWorld Protocol `24` / `25` / `26` over Huffman-compressed
+  loopback and UDP (default port `26950`).
+- **Current status**: Fixture-verified on Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`) via `hw_compat_tests`, headless Win64 & Win32
+  `fntech2.ded.exe`, windowed Win64 OpenGL & native Vulkan + Win32 OpenGL
+  visual parity renders, live UDP `26950` Huffman Vulkan ↔ `fntech2.ded.exe`
+  Siege multiplayer + chat, and cross-process `.qwd` record/playback + corrupt
+  rejection against a clean-room synthetic fixture. Live retail verification
+  against user-supplied `data1`/`hw/pak4.pak`/`hwprogs.dat` installations and
+  bidirectional retail `hwsv`/`hwcl` peer interop remain open in the
+  compatibility ledger.
 
 ## Quake II (`q2`)
 

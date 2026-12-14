@@ -15,6 +15,7 @@ version.
 #include "q1/q1_progs.h"
 #include "q1/h2_defs.h"
 #include "q1/qw_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/crc.h"
@@ -422,6 +423,7 @@ void Q1_PR_Shutdown(void)
     memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
     q1_pr.h2_g.fn_ClassChangeWeapon = 0;
     q1_pr.h2_g.fn_ClientReEnter = 0;
+    q1_pr.h2_g.fn_SmitePlayer = 0;
     memset(&q1_pr.h2_f, -1, sizeof(q1_pr.h2_f));
 }
 
@@ -679,6 +681,7 @@ static void H2_PR_BindSymbols(void)
     memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
     q1_pr.h2_g.fn_ClassChangeWeapon = 0;
     q1_pr.h2_g.fn_ClientReEnter = 0;
+    q1_pr.h2_g.fn_SmitePlayer = 0;
     memset(&q1_pr.h2_f, -1, sizeof(q1_pr.h2_f));
     memset(&q1_pr.h2_shadow_globals, 0, sizeof(q1_pr.h2_shadow_globals));
 
@@ -720,6 +723,24 @@ static void H2_PR_BindSymbols(void)
     q1_pr.h2_g.msg_entity         = H2_FindGlobalOfs("msg_entity");
     q1_pr.h2_g.cycle_wrapped      = H2_FindGlobalOfs("cycle_wrapped");
     q1_pr.h2_g.cl_playerclass     = H2_FindGlobalOfs("cl_playerclass");
+    q1_pr.h2_g.dmMode             = H2_FindGlobalOfs("dmMode");
+    q1_pr.h2_g.max_players        = H2_FindGlobalOfs("max_players");
+    q1_pr.h2_g.defLosses          = H2_FindGlobalOfs("defLosses");
+    q1_pr.h2_g.attLosses          = H2_FindGlobalOfs("attLosses");
+    q1_pr.h2_g.damageScale        = H2_FindGlobalOfs("damageScale");
+    q1_pr.h2_g.meleeDamScale      = H2_FindGlobalOfs("meleeDamScale");
+    q1_pr.h2_g.shyRespawn         = H2_FindGlobalOfs("shyRespawn");
+    q1_pr.h2_g.spartanPrint       = H2_FindGlobalOfs("spartanPrint");
+    q1_pr.h2_g.manaScale          = H2_FindGlobalOfs("manaScale");
+    q1_pr.h2_g.tomeMode           = H2_FindGlobalOfs("tomeMode");
+    q1_pr.h2_g.tomeRespawn        = H2_FindGlobalOfs("tomeRespawn");
+    q1_pr.h2_g.w2Respawn          = H2_FindGlobalOfs("w2Respawn");
+    q1_pr.h2_g.altRespawn         = H2_FindGlobalOfs("altRespawn");
+    q1_pr.h2_g.fixedLevel         = H2_FindGlobalOfs("fixedLevel");
+    q1_pr.h2_g.autoItems          = H2_FindGlobalOfs("autoItems");
+    q1_pr.h2_g.easyFourth         = H2_FindGlobalOfs("easyFourth");
+    q1_pr.h2_g.patternRunner      = H2_FindGlobalOfs("patternRunner");
+    q1_pr.h2_g.exp_mult           = H2_FindGlobalOfs("exp_mult");
 
     q1_pr.h2_shadow_globals.main              = H2_FindFuncIdx("main");
     q1_pr.h2_shadow_globals.StartFrame        = H2_FindFuncIdx("StartFrame");
@@ -733,6 +754,7 @@ static void H2_PR_BindSymbols(void)
     q1_pr.h2_shadow_globals.SetChangeParms    = H2_FindFuncIdx("SetChangeParms");
     q1_pr.h2_g.fn_ClassChangeWeapon           = H2_FindFuncIdx("ClassChangeWeapon");
     q1_pr.h2_g.fn_ClientReEnter               = H2_FindFuncIdx("ClientReEnter");
+    q1_pr.h2_g.fn_SmitePlayer                 = H2_FindFuncIdx("SmitePlayer");
 
     /* Bind Hexen II extra entity fields */
     q1_pr.h2_f.drawflags        = H2_FindFieldOfs("drawflags");
@@ -786,6 +808,16 @@ static void H2_PR_BindSymbols(void)
     q1_pr.h2_f.flags2           = H2_FindFieldOfs("flags2");
     q1_pr.h2_f.rings            = H2_FindFieldOfs("rings");
     q1_pr.h2_f.thingtype        = H2_FindFieldOfs("thingtype");
+    q1_pr.h2_f.siege_team       = H2_FindFieldOfs("siege_team");
+    q1_pr.h2_f.has_portals      = H2_FindFieldOfs("has_portals");
+    q1_pr.h2_f.wpn_sound        = H2_FindFieldOfs("wpn_sound");
+    q1_pr.h2_f.next_playerclass = H2_FindFieldOfs("next_playerclass");
+    q1_pr.h2_f.targAng          = H2_FindFieldOfs("targAng");
+    q1_pr.h2_f.targPitch        = H2_FindFieldOfs("targPitch");
+    q1_pr.h2_f.targDist         = H2_FindFieldOfs("targDist");
+    q1_pr.h2_f.hoverz           = H2_FindFieldOfs("hoverz");
+    q1_pr.h2_f.string_index     = H2_FindFieldOfs("string_index");
+    q1_pr.h2_f.artifact_flags   = H2_FindFieldOfs("artifact_flags");
 
     q1_pr.global_struct = &q1_pr.h2_shadow_globals;
     Q1_PR_SyncH2GlobalsOut();
@@ -995,7 +1027,13 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         return false;
     }
 
-    const bool is_hexen2 = Com_GameIsHexen2() ||
+    const bool is_hw_crc = (hdr->crc == (int32_t)HW_PROGS_V015_CRC ||
+                            hdr->crc == (int32_t)HW_PROGS_V014_CRC ||
+                            hdr->crc == (int32_t)HW_PROGS_V012_CRC ||
+                            hdr->crc == (int32_t)HW_PROGS_V011_CRC ||
+                            hdr->crc == (int32_t)HW_PROGS_V009_CRC);
+    const bool is_hw = Com_GameIsHexenWorld() || is_hw_crc;
+    const bool is_hexen2 = is_hw || Com_GameIsHexen2() ||
                            hdr->crc == H2_PROGHEADER_CRC_111 ||
                            hdr->crc == H2_PROGHEADER_CRC_MP ||
                            hdr->crc == H2_PROGHEADER_CRC_103;
@@ -1003,7 +1041,15 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
                        (hdr->crc == (int32_t)QW_PROGHEADER_CRC ||
                         (Com_GameIsQW() && hdr->crc != Q1_PROGHEADER_CRC));
 
-    if (is_hexen2) {
+    if (is_hw) {
+        if (!is_hw_crc &&
+            hdr->crc != H2_PROGHEADER_CRC_111 &&
+            hdr->crc != H2_PROGHEADER_CRC_MP &&
+            hdr->crc != H2_PROGHEADER_CRC_103) {
+            Com_WPrintf("Q1_PR_LoadProgs: HexenWorld hwprogs.dat CRC %d differs from standard 25203/61593/40218/48691/27922 (continuing)\n",
+                        hdr->crc);
+        }
+    } else if (is_hexen2) {
         if (hdr->crc != H2_PROGHEADER_CRC_111 &&
             hdr->crc != H2_PROGHEADER_CRC_MP &&
             hdr->crc != H2_PROGHEADER_CRC_103) {
@@ -1120,6 +1166,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.is_32bit = is_32bit;
     q1_pr.is_hexen2 = is_hexen2;
     q1_pr.is_qw = is_qw;
+    q1_pr.is_hw = is_hw;
     q1_pr.functions = (q1_dfunction_t *)(copy + hdr->ofs_functions);
     q1_pr.strings = (char *)(copy + hdr->ofs_strings);
     q1_pr.strings_size = hdr->numstrings;
@@ -2165,7 +2212,24 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             q1_dfunction_t *newf = &q1_pr.functions[a->function];
             if (newf->first_statement < 0) {
                 int builtin_idx = -newf->first_statement;
-                if (q1_pr.is_hexen2) {
+                if (q1_pr.is_hw || Com_GameIsHexenWorld()) {
+                    q1_builtin_t fn = (builtin_idx >= 0 && builtin_idx < hw_pr_numbuiltins)
+                                          ? hw_pr_builtins[builtin_idx]
+                                          : NULL;
+                    if (!fn && builtin_idx >= 0 && builtin_idx < h2_pr_numbuiltins) {
+                        fn = h2_pr_builtins[builtin_idx];
+                    }
+                    if (!fn) {
+                        Q1_PR_RunError("Bad HexenWorld builtin call number %d", builtin_idx);
+                    }
+                    if (H2_BuiltinNeedsGlobalSync(builtin_idx)) {
+                        Q1_PR_SyncH2GlobalsOut();
+                        fn();
+                        Q1_PR_SyncH2GlobalsIn();
+                    } else {
+                        fn();
+                    }
+                } else if (q1_pr.is_hexen2) {
                     if (builtin_idx >= h2_pr_numbuiltins || !h2_pr_builtins[builtin_idx]) {
                         Q1_PR_RunError("Bad Hexen II builtin call number %d", builtin_idx);
                     }

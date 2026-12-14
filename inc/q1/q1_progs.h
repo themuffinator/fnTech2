@@ -88,8 +88,28 @@ typedef struct {
     int32_t     msg_entity;
     int32_t     cycle_wrapped;
     int32_t     cl_playerclass;
+    /* HexenWorld / Siege optional globals (-1 if absent) */
+    int32_t     dmMode;
+    int32_t     max_players;
+    int32_t     defLosses;
+    int32_t     attLosses;
+    int32_t     damageScale;
+    int32_t     meleeDamScale;
+    int32_t     shyRespawn;
+    int32_t     spartanPrint;
+    int32_t     manaScale;
+    int32_t     tomeMode;
+    int32_t     tomeRespawn;
+    int32_t     w2Respawn;
+    int32_t     altRespawn;
+    int32_t     fixedLevel;
+    int32_t     autoItems;
+    int32_t     easyFourth;
+    int32_t     patternRunner;
+    int32_t     exp_mult;
     q1_func_t   fn_ClassChangeWeapon;
     q1_func_t   fn_ClientReEnter;
+    q1_func_t   fn_SmitePlayer;
 } h2_global_ofs_t;
 
 typedef struct {
@@ -126,6 +146,17 @@ typedef struct {
     int         flags2;
     int         rings;
     int         thingtype;
+    /* HexenWorld / Siege optional entity fields (-1 if absent) */
+    int         siege_team;
+    int         has_portals;
+    int         wpn_sound;
+    int         next_playerclass;
+    int         targAng;
+    int         targPitch;
+    int         targDist;
+    int         hoverz;
+    int         string_index;
+    int         artifact_flags;
 } h2_field_ofs_t;
 
 typedef struct {
@@ -141,6 +172,7 @@ typedef struct {
     bool                is_32bit;
     bool                is_hexen2;
     bool                is_qw;
+    bool                is_hw;
     int32_t             qw_newmis;
     q1_globalvars_t     h2_shadow_globals;
     h2_global_ofs_t     h2_g;
@@ -267,13 +299,15 @@ void Q1_ED_Print(q1_edict_t *ed);
 void Q1_PR_ExecuteProgram(q1_func_t fnum);
 void Q1_PR_RunError(const char *fmt, ...) q_printf(1, 2);
 
-/* Builtins tables (defined in q1_pr_cmds.c, h2_pr_cmds.c, and qw_pr_cmds.c) */
+/* Builtins tables (defined in q1_pr_cmds.c, h2_pr_cmds.c, qw_pr_cmds.c, and hw_pr_cmds.c) */
 extern q1_builtin_t q1_pr_builtins[];
 extern const int    q1_pr_numbuiltins;
 extern q1_builtin_t h2_pr_builtins[];
 extern const int    h2_pr_numbuiltins;
 extern q1_builtin_t qw_pr_builtins[];
 extern const int    qw_pr_numbuiltins;
+extern q1_builtin_t hw_pr_builtins[];
+extern const int    hw_pr_numbuiltins;
 
 /* Hexen II global shadow sync & entity field helpers */
 void        Q1_PR_SyncH2GlobalsIn(void);

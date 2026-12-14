@@ -59,6 +59,7 @@ enum class EmblemKind {
     QW,
     SoF,
     Hexen2,
+    HexenWorld,
     Kmq2
 };
 
@@ -95,6 +96,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_QW:          return EmblemKind::QW;
     case FNTECH2_PROFILE_SOF:         return EmblemKind::SoF;
     case FNTECH2_PROFILE_HEXEN2:      return EmblemKind::Hexen2;
+    case FNTECH2_PROFILE_HEXENWORLD:  return EmblemKind::HexenWorld;
     case FNTECH2_PROFILE_KMQ2:        return EmblemKind::Kmq2;
     default:                          return EmblemKind::App;
     }
@@ -250,6 +252,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.86f, 0.68f, 0.22f, 1.0f };
         p.accent2 = { 0.98f, 0.88f, 0.52f, 1.0f };
         p.rim     = { 0.86f, 0.24f, 0.22f, 0.60f };
+        break;
+    case EmblemKind::HexenWorld:
+        p.bgTop   = { 0.14f, 0.08f, 0.24f, 1.0f };
+        p.bgBot   = { 0.06f, 0.03f, 0.11f, 1.0f };
+        p.accent  = { 0.86f, 0.28f, 0.22f, 1.0f };
+        p.accent2 = { 0.98f, 0.84f, 0.42f, 1.0f };
+        p.rim     = { 0.72f, 0.36f, 0.94f, 0.62f };
         break;
     case EmblemKind::Kmq2:
         p.bgTop   = { 0.10f, 0.16f, 0.24f, 1.0f };
@@ -594,6 +603,28 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { glyphCol.r, glyphCol.g, glyphCol.b, SmoothAlpha(glyph, aa) });
         const float gem = (std::fabs(u) + std::fabs(v + 0.02f)) - 0.14f;
         out = Blend(out, { 0.92f, 0.16f, 0.18f, 0.95f * SmoothAlpha(gem, aa) });
+    } else if (kind == EmblemKind::HexenWorld) {
+        // HexenWorld emblem: arcane globe ring + gothic golden H pillars + crimson Siege diamond
+        const float globeRing = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.58f)) - 0.042f;
+        const float equator   = SdSegment(u, v, -0.56f, 0.0f, 0.56f, 0.0f, 0.022f);
+        const float meridianL = std::fabs(SdCircle(u - 0.32f, v, 0.0f, 0.0f, 0.60f)) - 0.020f;
+        const float meridianR = std::fabs(SdCircle(u + 0.32f, v, 0.0f, 0.0f, 0.60f)) - 0.020f;
+        const float insideGlobe = SdCircle(u, v, 0.0f, 0.0f, 0.58f);
+        float globe = globeRing;
+        if (insideGlobe < 0.02f) {
+            globe = std::min({ globe, equator, meridianL, meridianR });
+        }
+        out = Blend(out, { rim.r, rim.g, rim.b, 0.82f * SmoothAlpha(globe, aa) });
+        const float leftPillar  = SdSegment(u, v, -0.25f, -0.40f, -0.25f, 0.42f, 0.068f);
+        const float rightPillar = SdSegment(u, v,  0.25f, -0.40f,  0.25f, 0.42f, 0.068f);
+        const float crossBar    = SdSegment(u, v, -0.25f,  0.00f,  0.25f, 0.00f, 0.058f);
+        const float crownL      = SdSegment(u, v, -0.33f, -0.40f, -0.17f, -0.40f, 0.038f);
+        const float crownR      = SdSegment(u, v,  0.17f, -0.40f,  0.33f, -0.40f, 0.038f);
+        const float glyph = std::min({ leftPillar, rightPillar, crossBar, crownL, crownR });
+        const Color glyphCol = Lerp(accent2, accent, grad * 0.45f);
+        out = Blend(out, { glyphCol.r, glyphCol.g, glyphCol.b, SmoothAlpha(glyph, aa) });
+        const float gem = (std::fabs(u) + std::fabs(v)) - 0.14f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.96f * SmoothAlpha(gem, aa) });
     } else if (kind == EmblemKind::Kmq2) {
         // KMQuake2 / Lazarus emblem: twin Q2 blades framed by an armored arc & cyan crown chevron
         const float outerArc = std::fabs(SdCircle(u, v, 0.0f, -0.02f, 0.56f)) - 0.068f;
@@ -745,6 +776,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kQ1RECandidates[] = { "Quake_x64_steam.exe", "Quake_x64_gog.exe", "Quake_x64_ms.exe", "quake_x64.exe", NULL };
     static const char *const kQWCandidates[] = { "qwcl2.ico", "glqwcl.exe", "qwcl.exe", "ezquake.exe", "fteqw64.exe", "quake.ico", NULL };
     static const char *const kHexen2Candidates[] = { "h2.exe", "glh2.exe", "hexen2.exe", "h2mp.exe", "glh2mp.exe", "hexen2.ico", NULL };
+    static const char *const kHexenWorldCandidates[] = { "glhwcl.exe", "hwcl.exe", "hwsv.exe", "h2.exe", "hexen2.ico", NULL };
     static const char *const kGBCandidates[] = { "gravitybone.exe", "kmquake2.exe", NULL };
     static const char *const kTFOLCandidates[] = { "thirtyflightsofloving.exe", "kmquake2.exe", NULL };
     static const char *const kAQtionCandidates[] = { "aqtion.exe", "q2pro.exe", "quake2.exe", NULL };
@@ -766,6 +798,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_Q1RE:        candidates = kQ1RECandidates; break;
     case FNTECH2_PROFILE_QW:          candidates = kQWCandidates; break;
     case FNTECH2_PROFILE_HEXEN2:      candidates = kHexen2Candidates; break;
+    case FNTECH2_PROFILE_HEXENWORLD:  candidates = kHexenWorldCandidates; break;
     case FNTECH2_PROFILE_GRAVITYBONE: candidates = kGBCandidates; break;
     case FNTECH2_PROFILE_TFOL:        candidates = kTFOLCandidates; break;
     case FNTECH2_PROFILE_AQTION:      candidates = kAQtionCandidates; break;

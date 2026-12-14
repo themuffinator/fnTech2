@@ -1895,6 +1895,8 @@ int NET_DefaultPort(void)
 {
     if (Com_GameIsQW())
         return 27500;
+    if (Com_GameIsHexenWorld())
+        return 26950;
     if (Com_GameIsKingpin())
         return PORT_SERVER_KINGPIN;
     if (Com_GameIsHeretic2())

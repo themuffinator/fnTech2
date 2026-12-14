@@ -1294,7 +1294,7 @@ void Qcommon_Init(int argc, char **argv)
         Cvar_Get("gamma", "1", CVAR_ARCHIVE);
         Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
         Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
-        if (Com_GameIsHexen2()) {
+        if (Com_GameIsHexen2Family()) {
             Cvar_Get("cl_playerclass", "1", CVAR_ARCHIVE | CVAR_USERINFO);
             Cvar_Get("bgmtype", "cd", CVAR_ARCHIVE);
         }
@@ -1366,6 +1366,12 @@ void Qcommon_Init(int argc, char **argv)
                         Cbuf_AddText(&cmd_buffer, "exec qw.rc\n");
                         Cbuf_Execute(&cmd_buffer);
                     }
+                } else if (Com_GameIsHexenWorld()) {
+                    /* HexenWorld opens straight to menu/console (never auto-loops SP demo1.dem). */
+                    if (FS_FileExists("hw.rc")) {
+                        Cbuf_AddText(&cmd_buffer, "exec hw.rc\n");
+                        Cbuf_Execute(&cmd_buffer);
+                    }
                 } else if (Com_GameIsHexen2() && FS_FileExists("hexen.rc")) {
                     Cbuf_AddText(&cmd_buffer, "exec hexen.rc\n");
                     Cbuf_Execute(&cmd_buffer);
@@ -1412,10 +1418,12 @@ void Qcommon_Init(int argc, char **argv)
             // UFO:AI server manages TCP stream protocol 18 listening sockets itself.
         } else if (Com_GameUsesQ1Runtime()) {
             cvar_t *q1port = Cvar_FindVar("port");
-            if ((!q1port || q1port->integer <= 0) && Com_GameIsQW()) {
+            if ((!q1port || q1port->integer <= 0) && (Com_GameIsQW() || Com_GameIsHexenWorld())) {
                 q1port = Cvar_FindVar("net_port");
             }
-            int def_port = Com_GameIsQW() ? 27500 : (Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT);
+            int def_port = Com_GameIsQW() ? 27500
+                         : (Com_GameIsHexenWorld() ? 26950
+                         : (Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT));
             Q1_NET_Listen(true, (q1port && q1port->integer > 0) ? q1port->integer : def_port);
         } else {
             NET_Config(NET_SERVER);

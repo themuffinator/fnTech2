@@ -746,7 +746,7 @@ static void Q1_Menu_ScanSaves(bool for_save)
 
 void Q1_Menu_Init(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_Init();
         return;
     }
@@ -757,7 +757,7 @@ void Q1_Menu_Init(void)
 
 void Q1_Menu_RegisterMedia(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_RegisterMedia();
         return;
     }
@@ -785,7 +785,7 @@ void Q1_Menu_RegisterMedia(void)
 
 void Q1_Menu_Open(int menu_id)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_Open(menu_id);
         return;
     }
@@ -827,7 +827,7 @@ void Q1_Menu_Open(int menu_id)
 
 void Q1_Menu_Close(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_Close();
         return;
     }
@@ -838,7 +838,7 @@ void Q1_Menu_Close(void)
 
 bool Q1_Menu_IsOpen(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         return H2_Menu_IsOpen() && (Key_GetDest() & KEY_MENU) != 0;
     }
     return m_state != Q1_M_NONE && (Key_GetDest() & KEY_MENU) != 0;
@@ -851,7 +851,7 @@ bool Q1_Menu_IsTransparent(void)
 
 void Q1_Menu_Draw(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_Draw();
         return;
     }
@@ -1215,7 +1215,7 @@ void Q1_Menu_Draw(void)
 
 void Q1_Menu_CharEvent(int ch)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_CharEvent(ch);
         return;
     }
@@ -1253,7 +1253,7 @@ void Q1_Menu_CharEvent(int ch)
 
 void Q1_Menu_MouseEvent(int x, int y)
 {
-    if (Com_GameIsHexen2() || !Q1_Menu_IsOpen()) {
+    if (Com_GameIsHexen2Family() || !Q1_Menu_IsOpen()) {
         return;
     }
     m_mouse_x = x;
@@ -1335,7 +1335,7 @@ void Q1_Menu_MouseEvent(int x, int y)
 
 void Q1_Menu_KeyEvent(int key, bool down)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Menu_KeyEvent(key, down);
         return;
     }

@@ -228,6 +228,21 @@ def test_qw_profile_and_runtime_isolation() -> None:
     assert "Com_GameIsQW()" in files_c
 
 
+def test_hexenworld_profile_and_runtime_isolation() -> None:
+    profile_cpp = (ROOT / "src/common/game_profile.cpp").read_text(encoding="utf-8")
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    hw_common_c = (ROOT / "src/q1/hw_common.c").read_text(encoding="utf-8")
+    q1_sv_main_c = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")
+    q1_cl_main_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    assert "FNTECH2_PROFILE_HEXENWORLD" in profile_cpp
+    assert "FNTECH2_MODULE_ABI_HEXENC_HW" in profile_cpp
+    assert "HW_Huff_Encode" in hw_common_c
+    assert "HW_Huff_Decode" in hw_common_c
+    assert "HW_SV_Frame" in q1_sv_main_c
+    assert "HW_CL_Frame" in q1_cl_main_c
+    assert "Com_GameIsHexenWorld()" in files_c
+
+
 def test_kpf_mounts_below_base_game_dir_lifo() -> None:
     files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
     fn = files_c.split("static void setup_base_paths(", 1)[1].split("\n}\n", 1)[0]

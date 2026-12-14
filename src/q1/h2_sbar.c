@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_wad.h"
 #include "client/client.h"
@@ -20,6 +21,7 @@ version.
 #include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_profile.h"
 #include "refresh/refresh.h"
 
 #include <stdio.h>
@@ -67,6 +69,9 @@ static void H2_InvLeft_f(void)
             break;
         }
     }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_SelectInventory(h2_inv_cur_item + 1);
+    }
 }
 
 static void H2_InvRight_f(void)
@@ -79,6 +84,9 @@ static void H2_InvRight_f(void)
         if (q1_cl.stats[H2_STAT_CNT_FIRST + h2_inv_cur_item] > 0) {
             break;
         }
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_SelectInventory(h2_inv_cur_item + 1);
     }
 }
 
@@ -228,9 +236,154 @@ static void H2_DrawNum(int vx, int vy, int num, int digits,
     }
 }
 
+static void HW_Sbar_DrawSiegeOverlay(int sw, float scale)
+{
+    const hw_siege_state_t *siege = HW_CL_GetSiegeState();
+    if (!siege || !siege->active) {
+        return;
+    }
+
+    int tsc = max(1, (int)(scale + 0.5f));
+    double match_t = q1_cl.time + siege->server_time_offset;
+    if (match_t < 0.0) match_t = 0.0;
+    int disp_sec = (siege->timelimit_sec > 0)
+                       ? max(0, siege->timelimit_sec - (int)match_t)
+                       : (int)match_t;
+    int mins = disp_sec / 60;
+    int secs = disp_sec % 60;
+
+    char line1[160];
+    if (siege->fraglimit > 0) {
+        Q_snprintf(line1, sizeof(line1),
+                   "SIEGE  TIME %02d:%02d   DEF LOSS:%d/%d   ATT LOSS:%d/%d",
+                   mins, secs, siege->def_losses, siege->fraglimit,
+                   siege->att_losses, siege->fraglimit);
+    } else {
+        Q_snprintf(line1, sizeof(line1),
+                   "SIEGE  TIME %02d:%02d   DEF LOSS:%d   ATT LOSS:%d",
+                   mins, secs, siege->def_losses, siege->att_losses);
+    }
+
+    char line2[160];
+    line2[0] = '\0';
+    if (siege->keyholder >= 0 && siege->keyholder < HW_MAX_CLIENTS) {
+        const hw_player_info_t *kh = HW_CL_GetPlayerInfo(siege->keyholder);
+        if (kh && kh->name[0]) {
+            Q_strlcat(line2, va("KEYHOLDER: %s   ", kh->name), sizeof(line2));
+        }
+    }
+    if (siege->doc >= 0 && siege->doc < HW_MAX_CLIENTS) {
+        const hw_player_info_t *dc = HW_CL_GetPlayerInfo(siege->doc);
+        if (dc && dc->name[0]) {
+            Q_strlcat(line2, va("CROWN DEFENDER: %s", dc->name), sizeof(line2));
+        }
+    }
+
+    int cols = max((int)strlen(line1), (int)strlen(line2));
+    int bw = min(sw - 16, (cols + 4) * 8 * tsc);
+    int bh = (line2[0] ? 32 : 20) * tsc;
+    int bx = (sw - bw) / 2;
+    int by = 20 * tsc;
+
+    R_DrawFill32(bx, by, bw, bh, COLOR_RGBA(22, 14, 16, 224));
+    R_DrawFill32(bx, by, bw, 2 * tsc, COLOR_RGBA(205, 160, 62, 255));
+    R_DrawFill32(bx, by + bh - 2 * tsc, bw, 2 * tsc, COLOR_RGBA(140, 102, 38, 255));
+
+    int x1 = bx + (bw - (int)strlen(line1) * 8 * tsc) / 2;
+    H2_DrawStringScaled(x1, by + 6 * tsc, tsc, line1, COLOR_RGBA(250, 226, 152, 255));
+    if (line2[0]) {
+        int x2 = bx + (bw - (int)strlen(line2) * 8 * tsc) / 2;
+        H2_DrawStringScaled(x2, by + 18 * tsc, tsc, line2, COLOR_RGBA(168, 224, 255, 255));
+    }
+}
+
+static void HW_Sbar_DrawScoreboard(int sw, int sh, float scale)
+{
+    int tsc = max(1, (int)(scale + 0.5f));
+    const hw_siege_state_t *siege = HW_CL_GetSiegeState();
+    bool is_siege = siege && siege->active;
+
+    int order[HW_MAX_CLIENTS];
+    int count = 0;
+    for (int i = 0; i < HW_MAX_CLIENTS; i++) {
+        const hw_player_info_t *pi = HW_CL_GetPlayerInfo(i);
+        if (pi && pi->name[0]) {
+            order[count++] = i;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        for (int j = i + 1; j < count; j++) {
+            const hw_player_info_t *a = HW_CL_GetPlayerInfo(order[i]);
+            const hw_player_info_t *b = HW_CL_GetPlayerInfo(order[j]);
+            if (a && b && b->frags > a->frags) {
+                int tmp = order[i];
+                order[i] = order[j];
+                order[j] = tmp;
+            }
+        }
+    }
+
+    int max_rows = min(count, 16);
+    int panel_cols = 54;
+    int pw = min(sw - 24, panel_cols * 8 * tsc);
+    int ph = min(sh - 48, (54 + max(1, max_rows) * 12) * tsc);
+    int px = (sw - pw) / 2;
+    int py = (sh - ph) / 2 - 12 * tsc;
+    if (py < 42 * tsc) py = 42 * tsc;
+
+    R_DrawFill32(px, py, pw, ph, COLOR_RGBA(18, 11, 13, 232));
+    R_DrawFill32(px, py, pw, 2 * tsc, COLOR_RGBA(212, 168, 66, 255));
+    R_DrawFill32(px, py + ph - 2 * tsc, pw, 2 * tsc, COLOR_RGBA(146, 106, 40, 255));
+    R_DrawFill32(px, py, 2 * tsc, ph, COLOR_RGBA(146, 106, 40, 255));
+    R_DrawFill32(px + pw - 2 * tsc, py, 2 * tsc, ph, COLOR_RGBA(146, 106, 40, 255));
+
+    const char *map_val = HW_CL_GetServerInfoValue("map");
+    char title[96];
+    Q_snprintf(title, sizeof(title), "HEXENWORLD RANKINGS - %s (%s)",
+               (map_val && map_val[0]) ? map_val : (q1_cl.levelname[0] ? q1_cl.levelname : "arena"),
+               is_siege ? "SIEGE" : "DEATHMATCH");
+    int tx = px + (pw - (int)strlen(title) * 8 * tsc) / 2;
+    H2_DrawStringScaled(tx, py + 8 * tsc, tsc, title, COLOR_RGBA(252, 220, 112, 255));
+
+    const char *hdr = "  PING TIME FRAGS CLASS       TEAM  NAME";
+    H2_DrawStringScaled(px + 10 * tsc, py + 24 * tsc, tsc, hdr, COLOR_RGBA(184, 168, 132, 255));
+    R_DrawFill32(px + 8 * tsc, py + 34 * tsc, pw - 16 * tsc, max(1, tsc), COLOR_RGBA(140, 102, 38, 220));
+
+    double now = HW_CL_GetRealTime();
+    int y = py + 40 * tsc;
+    for (int r = 0; r < max_rows; r++) {
+        int slot = order[r];
+        const hw_player_info_t *pi = HW_CL_GetPlayerInfo(slot);
+        if (!pi) continue;
+        int mins = max(0, (int)((now - pi->entertime) / 60.0));
+        const char *team_str = pi->spectator ? "SPEC"
+                             : (is_siege ? (pi->siege_team == 1 ? "DEF" : (pi->siege_team == 2 ? "ATT" : "-"))
+                                         : (pi->team[0] ? pi->team : "-"));
+        bool is_me = (slot == q1_cl.viewentity - 1);
+
+        char row[96];
+        Q_snprintf(row, sizeof(row), "%c %4d %4d %5d %-11s %-5.5s %.16s",
+                   is_me ? '>' : ' ',
+                   Q_clip(pi->ping, 0, 9999),
+                   Q_clip(mins, 0, 9999),
+                   pi->frags,
+                   H2_ClassName(pi->playerclass),
+                   team_str,
+                   pi->name);
+
+        color_t col = is_me ? COLOR_RGBA(255, 232, 128, 255)
+                            : (pi->spectator ? COLOR_RGBA(156, 164, 178, 255)
+                                             : (pi->siege_team == 1 ? COLOR_RGBA(158, 214, 255, 255)
+                                                                    : (pi->siege_team == 2 ? COLOR_RGBA(255, 168, 142, 255)
+                                                                                           : COLOR_RGBA(232, 220, 194, 255))));
+        H2_DrawStringScaled(px + 10 * tsc, y, tsc, row, col);
+        y += 12 * tsc;
+    }
+}
+
 void H2_Sbar_Draw(void)
 {
-    if (!q1_cl.worldmodel || q1_cl.intermission) {
+    if (!q1_cl.worldmodel) {
         return;
     }
 
@@ -241,6 +394,17 @@ void H2_Sbar_Draw(void)
     float scale = (float)sw / 640.0f;
     if (scale < 1.0f) scale = 1.0f;
     if (scale > 4.0f) scale = 4.0f;
+
+    if (Com_GameIsHexenWorld()) {
+        HW_Sbar_DrawSiegeOverlay(sw, scale);
+    }
+
+    if (q1_cl.intermission) {
+        if (Com_GameIsHexenWorld()) {
+            HW_Sbar_DrawScoreboard(sw, sh, scale);
+        }
+        return;
+    }
 
     int bar_w = (int)(320.0f * scale);
     int bar_h = (int)(46.0f * scale);
@@ -256,7 +420,8 @@ void H2_Sbar_Draw(void)
     int maxmana   = q1_cl.stats[H2_STAT_MAXMANA];
     if (maxmana <= 0) maxmana = 100;
     int pclass    = q1_cl.stats[H2_STAT_PLAYERCLASS];
-    if (pclass < 1 || pclass > H2_NUM_CLASSES) pclass = 1;
+    int max_cls   = Com_GameIsHexenWorld() ? HW_MAX_PLAYER_CLASS : H2_NUM_CLASSES;
+    if (pclass < 1 || pclass > max_cls) pclass = 1;
     int armors[4] = {
         q1_cl.stats[H2_STAT_ARMOUR1],
         q1_cl.stats[H2_STAT_ARMOUR2],
@@ -337,7 +502,7 @@ void H2_Sbar_Draw(void)
             if (h2_pic_btmbar1 && h2_pic_btmbar2) {
                 H2_DrawScaledPic(0,   46, 160, 98, h2_pic_btmbar1, base_x, base_y, scale);
                 H2_DrawScaledPic(160, 46, 160, 98, h2_pic_btmbar2, base_x, base_y, scale);
-                if (h2_pic_cport[pclass - 1]) {
+                if (pclass >= 1 && pclass <= H2_NUM_CLASSES && h2_pic_cport[pclass - 1]) {
                     H2_DrawScaledPic(134, 50, 49, 56, h2_pic_cport[pclass - 1], base_x, base_y, scale);
                 }
                 for (int i = 0; i < 4; i++) {
@@ -438,5 +603,9 @@ void H2_Sbar_Draw(void)
         if (!shown) {
             H2_DrawStringScaled(px + 12 * tsc, ly, tsc, "No active objectives.", COLOR_RGBA(180, 170, 150, 255));
         }
+    }
+
+    if (Com_GameIsHexenWorld() && (q1_cl.showscores || health <= 0)) {
+        HW_Sbar_DrawScoreboard(sw, sh, scale);
     }
 }

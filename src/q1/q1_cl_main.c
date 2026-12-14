@@ -14,6 +14,7 @@ version.
 
 #include "q1/h2_defs.h"
 #include "q1/qw_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "q1/q1_effectinfo.h"
@@ -124,6 +125,9 @@ q1_cl_entity_t *Q1_CL_EnsureEntity(int num)
                sizeof(*grown) * (size_t)(new_cap - q1_cl.entities_cap));
         q1_cl.entities = grown;
         q1_cl.entities_cap = new_cap;
+    }
+    if (num >= q1_cl.num_entities) {
+        q1_cl.num_entities = num + 1;
     }
     return &q1_cl.entities[num];
 }
@@ -420,7 +424,7 @@ qhandle_t Q1_GetConcharsFont(void)
             }
         }
         /* Hexen II stores its 128x128 console font in gfx/menu/conchars.lmp or gfx/conchars.lmp */
-        if (!q1_cl.conchars_pic && Com_GameIsHexen2()) {
+        if (!q1_cl.conchars_pic && Com_GameIsHexen2Family()) {
             static const char *const h2_con_paths[] = {
                 "gfx/menu/conchars.lmp",
                 "gfx/conchars.lmp",
@@ -447,7 +451,7 @@ qhandle_t Q1_GetConcharsFont(void)
             }
         }
         /* Clean fallback to built-in 8x8 conchars when fixture has neither gfx.wad nor conchars.lmp */
-        if (!q1_cl.conchars_pic && Com_GameIsHexen2()) {
+        if (!q1_cl.conchars_pic && Com_GameIsHexen2Family()) {
             q1_cl.conchars_pic = R_RegisterFont("conchars");
         }
     }
@@ -481,13 +485,15 @@ void Q1_CL_RegisterMedia(void)
 
     Q1_Sbar_RegisterMedia();
     Q1_Menu_RegisterMedia();
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Sbar_RegisterMedia();
     }
     Q1_CSQC_InvalidatePics();
     Q1_CL_ClearPlayerSkinCache(-1);
     if (Com_GameIsQW()) {
         QW_CL_RegisterMedia();
+    } else if (Com_GameIsHexenWorld()) {
+        HW_CL_RegisterMedia();
     }
     if (q1_r_md5) {
         Q1_MD5_Changed(q1_r_md5);
@@ -511,6 +517,8 @@ void Q1_CL_OnGameChanged(void)
     Q1_CL_RegisterMedia();
     if (Com_GameIsQW()) {
         QW_CL_OnGameChanged();
+    } else if (Com_GameIsHexenWorld()) {
+        HW_CL_OnGameChanged();
     }
     OGG_LoadTrackList();
 }
@@ -669,6 +677,12 @@ static void Q1_CL_ApplyPlayerSkins(entity_t *re, int slot, const char *model_nam
             return;
         }
         const qw_player_info_t *pi = QW_CL_GetPlayerInfo(slot);
+        colors = pi ? ((pi->topcolor << 4) | (pi->bottomcolor & 15)) : 0;
+    } else if (Com_GameIsHexenWorld()) {
+        if (slot >= HW_MAX_CLIENTS) {
+            return;
+        }
+        const hw_player_info_t *pi = HW_CL_GetPlayerInfo(slot);
         colors = pi ? ((pi->topcolor << 4) | (pi->bottomcolor & 15)) : 0;
     } else {
         if (slot >= Q1_MAX_SCOREBOARD) {
@@ -1990,7 +2004,7 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
     if (mflags & Q1_MF_ROTATE) {
         re->angles[YAW] = fmodf((float)(q1_cl.time * 100.0), 360.0f);
     }
-    if (Com_GameIsHexen2() && (mflags & H2_MF_FACE_VIEW)) {
+    if (Com_GameIsHexen2Family() && (mflags & H2_MF_FACE_VIEW)) {
         re->angles[PITCH] = -q1_cl.refdef_viewangles[PITCH];
         re->angles[YAW]   = q1_cl.refdef_viewangles[YAW] + 180.0f;
         re->angles[ROLL]  = 0.0f;
@@ -2020,7 +2034,7 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
     }
 
     /* Alpha translucency (FitzQuake/RMQ U_ALPHA or Hexen II DRF_TRANSLUCENT / MLS_*) */
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         if (src->drawflags & H2_DRF_TRANSLUCENT) {
             re->flags |= RF_TRANSLUCENT;
             re->alpha = 0.6f;
@@ -2598,6 +2612,10 @@ void Q1_CL_Disconnect(void)
         QW_CL_Disconnect();
         return;
     }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_Disconnect();
+        return;
+    }
     S_StopAllSounds();
 
     if (q1_cls.demorecording) {
@@ -2630,6 +2648,10 @@ void Q1_CL_EstablishConnection(const char *host)
         QW_CL_Connect(host);
         return;
     }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_Connect(host);
+        return;
+    }
     if (q1_cls.demoplayback) return;
 
     Q1_CL_Disconnect();
@@ -2651,6 +2673,9 @@ bool Q1_CL_IsConnected(void)
     if (Com_GameIsQW()) {
         return QW_CL_IsConnected();
     }
+    if (Com_GameIsHexenWorld()) {
+        return HW_CL_IsConnected();
+    }
     return q1_cls.state == Q1_CA_CONNECTED;
 }
 
@@ -2659,6 +2684,9 @@ bool Q1_CL_IsActive(void)
     if (Com_GameIsQW()) {
         return QW_CL_IsActive();
     }
+    if (Com_GameIsHexenWorld()) {
+        return HW_CL_IsActive();
+    }
     return q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS;
 }
 
@@ -2666,6 +2694,10 @@ void Q1_Cmd_ForwardToServer(void)
 {
     if (Com_GameIsQW()) {
         QW_CL_ForwardToServer();
+        return;
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_ForwardToServer();
         return;
     }
     if (q1_cls.state != Q1_CA_CONNECTED || q1_cls.demoplayback) {
@@ -2691,6 +2723,27 @@ void Q1_CL_Frame(double frametime)
     if (frametime < 0.0) frametime = 0.0;
 
     Q1_SList_Poll();
+
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_Frame(frametime);
+        if (q1_stuff_cmdbuf.cursize > 0) {
+            Cbuf_Execute(&q1_stuff_cmdbuf);
+        }
+        if (HW_CL_IsActive()) {
+            q1_cl.last_frametime_ms = (float)(frametime * 1000.0);
+            if (q1_cl.mapname_banner_time > 0.0) {
+                q1_cl.mapname_banner_time -= frametime;
+                if (q1_cl.mapname_banner_time < 0.0) {
+                    q1_cl.mapname_banner_time = 0.0;
+                }
+            }
+            Q1_CL_UpdateParticlesAndEffects(frametime);
+            Q1_CL_CalcViewValues(frametime);
+        }
+        CL_Q1_SyncState(HW_CL_IsActive(), HW_CL_IsDemoPlayback(),
+                        (q1_cl.viewentity > 0) ? (q1_cl.viewentity - 1) : 0);
+        return;
+    }
 
     if (Com_GameIsQW()) {
         QW_CL_Frame(frametime);
@@ -2779,6 +2832,10 @@ void Q1_CL_Rcon_f(void)
 {
     if (Com_GameIsQW()) {
         QW_CL_Rcon_f();
+        return;
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_Rcon_f();
         return;
     }
     if (Cmd_Argc() < 2) {
@@ -3465,7 +3522,7 @@ void Q1_CL_Init(void)
 
     Q1_Sbar_Init();
     Q1_Menu_Init();
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_CL_InitEffects();
         H2_Sbar_Init();
     }
@@ -3474,7 +3531,7 @@ void Q1_CL_Init(void)
     Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
 
-    if (Com_GameIsQW()) {
+    if (Com_GameIsQW() || Com_GameIsHexenWorld()) {
         Cmd_RemoveCommand("cmd");
         Cmd_RemoveCommand("reconnect");
         Cmd_RemoveCommand("color");
@@ -3486,7 +3543,11 @@ void Q1_CL_Init(void)
         Cmd_AddCommand("say_team", Q1_Cmd_ForwardToServer);
         Cmd_AddCommand("kill", Q1_Cmd_ForwardToServer);
         Cmd_AddCommand("pause", Q1_Cmd_ForwardToServer);
-        QW_CL_Init();
+        if (Com_GameIsHexenWorld()) {
+            HW_CL_Init();
+        } else {
+            QW_CL_Init();
+        }
     }
 
     q1_cl_initialized = true;
@@ -3498,6 +3559,8 @@ void Q1_CL_Shutdown(void)
 
     if (Com_GameIsQW()) {
         QW_CL_Shutdown();
+    } else if (Com_GameIsHexenWorld()) {
+        HW_CL_Shutdown();
     }
     Q1_CL_Disconnect();
     Q1_CSQC_Shutdown();

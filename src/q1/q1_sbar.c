@@ -745,7 +745,7 @@ static void Q1_Sbar_DrawModernWidescreen(float scale)
 
 void Q1_Sbar_Draw(void)
 {
-    if (Com_GameIsHexen2()) {
+    if (Com_GameIsHexen2Family()) {
         H2_Sbar_Draw();
         return;
     }

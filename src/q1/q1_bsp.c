@@ -1311,7 +1311,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         const uint32_t h2_numfaces_slot = RL32(m0 + 76);
         if ((lump_len[Q1_LUMP_MODELS] % 64) != 0) {
             is_hexen2_bsp = true;
-        } else if (Com_GameIsHexen2() && h2_numfaces_slot > 0) {
+        } else if (Com_GameIsHexen2Family() && h2_numfaces_slot > 0) {
             is_hexen2_bsp = true;
         } else if (q1_numfaces_slot == 0 && h2_numfaces_slot > 0) {
             is_hexen2_bsp = true;

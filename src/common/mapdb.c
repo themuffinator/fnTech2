@@ -1134,6 +1134,21 @@ static void MapDB_PopulateClassicFallback(void)
 		                                     h2_hubs, q_countof(h2_hubs), "map demo1");
 		return;
 	}
+	if (profile_id == FNTECH2_PROFILE_HEXENWORLD) {
+		static const classic_mapdb_entry_t hw_maps[] = {
+			{ "hw1",      "Raven's Keep (HW1)",            1 },
+			{ "hw2",      "The Citadel (HW2)",             2 },
+			{ "hw3",      "Halls of Chaos (HW3)",          3 },
+			{ "hw4",      "Tomb of Shadows (HW4)",         4 },
+			{ "hw5",      "Temple of Thysis (HW5)",        5 },
+			{ "siege",    "Siege: Castle of Chaos",        6 },
+			{ "ravdm1",   "Raven Deathmatch 1",            7 },
+			{ "demo1",    "Blackmarsh Courtyard",          8 },
+		};
+		MapDB_PopulateStandaloneMapsFallback("hw", "HexenWorld", "HW",
+		                                     hw_maps, q_countof(hw_maps), "deathmatch 1 ; map hw1");
+		return;
+	}
 
 	static const classic_mapdb_entry_t q2_units[] = {
 		{ "base1",   "Unit 1: Base",            1 },

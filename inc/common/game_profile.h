@@ -43,6 +43,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_HEXEN2,
     FNTECH2_PROFILE_KMQ2,
     FNTECH2_PROFILE_QW,
+    FNTECH2_PROFILE_HEXENWORLD,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -66,7 +67,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_SOF,
     FNTECH2_TITLE_HEXEN2,
     FNTECH2_TITLE_KMQ2,
-    FNTECH2_TITLE_QUAKEWORLD
+    FNTECH2_TITLE_QUAKEWORLD,
+    FNTECH2_TITLE_HEXENWORLD
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -85,6 +87,7 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_QUAKEC,
     FNTECH2_MODULE_ABI_QUAKEC_QW,
     FNTECH2_MODULE_ABI_HEXENC,
+    FNTECH2_MODULE_ABI_HEXENC_HW,
     FNTECH2_MODULE_ABI_DAIKATANA,
     FNTECH2_MODULE_ABI_ANACHRONOX,
     FNTECH2_MODULE_ABI_UFOAI,
@@ -137,7 +140,8 @@ enum {
     FNTECH2_MARKER_HEXEN2           = 1u << 18,
     FNTECH2_MARKER_KMQ2             = 1u << 19,
     FNTECH2_MARKER_QW               = 1u << 20,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 21
+    FNTECH2_MARKER_HEXENWORLD       = 1u << 21,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 22
 };
 
 enum {
@@ -170,7 +174,8 @@ enum {
     FNTECH2_PROTO_FAMILY_SOF        = 1u << 16,
     FNTECH2_PROTO_FAMILY_HEXEN2     = 1u << 17,
     FNTECH2_PROTO_FAMILY_KMQ2       = 1u << 18,
-    FNTECH2_PROTO_FAMILY_QW         = 1u << 19
+    FNTECH2_PROTO_FAMILY_QW         = 1u << 19,
+    FNTECH2_PROTO_FAMILY_HW         = 1u << 20
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -283,6 +288,8 @@ bool Com_GameIsAnachronox(void);
 bool Com_GameIsUfoAI(void);
 bool Com_GameIsSoF(void);
 bool Com_GameIsHexen2(void);
+bool Com_GameIsHexenWorld(void);
+bool Com_GameIsHexen2Family(void);
 bool Com_GameUsesQ1Runtime(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);

@@ -755,7 +755,7 @@ static void CL_Rcon_f(void)
 {
     netadr_t    address;
 
-    if (Com_GameIsQ1() || Com_GameIsQW()) {
+    if (Com_GameIsQ1() || Com_GameIsQW() || Com_GameIsHexenWorld()) {
         Q1_CL_Rcon_f();
         return;
     }

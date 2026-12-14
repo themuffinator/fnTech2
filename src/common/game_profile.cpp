@@ -49,6 +49,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_HEXEN2,           "hexen2",      "Hexen II" },
     { FNTECH2_TITLE_KMQ2,             "kmq2",        "KMQuake2 / Lazarus" },
     { FNTECH2_TITLE_QUAKEWORLD,       "qw",          "QuakeWorld" },
+    { FNTECH2_TITLE_HEXENWORLD,       "hw",          "HexenWorld" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -702,6 +703,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "28 (QuakeWorld UDP 27500), 26-28 (.qwd / .mvd demos)",
         /* status_summary            */ "Playable (QuakeWorld Protocol 28 UDP/loopback, qwprogs.dat VM on x64/x86, client-side pmove prediction, .qwd/.mvd demos, OpenGL & Vulkan)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_HEXENWORLD,
+        /* title_id                  */ FNTECH2_TITLE_HEXENWORLD,
+        /* key                       */ "hw",
+        /* aliases                   */ { "hexenworld", "h2w", "hwcl", "hwsv" },
+        /* title                     */ "HexenWorld",
+        /* base_game                 */ "data1",
+        /* config_file               */ "fntech2_hw.cfg",
+        /* server_config_file        */ "fntech2_hw_server.cfg",
+        /* steam_app_id              */ "9060",
+        /* steam_install_dir         */ "Hexen 2",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_HEXENC_HW,
+        /* install_marker            */ FNTECH2_MARKER_HEXENWORLD,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_HW,
+        /* preferred_protocol        */ 25,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 512,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "hwprogs.dat",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "25/26 (HexenWorld Huffman UDP 26950 & Siege), 24 (legacy), .qwd demos",
+        /* status_summary            */ "Fixture-verified (HexenWorld Protocol 25/26 Huffman UDP/loopback, hwprogs.dat HexenC VM on x64/x86, 6-hull pmove, Siege HUD, .qwd demos, GL/VK; retail data check open)",
     },
 };
 
@@ -3009,6 +3041,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_QUAKEC_QW:
     case FNTECH2_MODULE_ABI_HEXENC:
+    case FNTECH2_MODULE_ABI_HEXENC_HW:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
     case FNTECH2_MODULE_ABI_SOF:
@@ -3141,6 +3174,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_QUAKEC_QW:
     case FNTECH2_MODULE_ABI_HEXENC:
+    case FNTECH2_MODULE_ABI_HEXENC_HW:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
     case FNTECH2_MODULE_ABI_SOF:
@@ -3332,6 +3366,22 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
         const stdfs::path data1_dir = ResolveCaseInsensitiveEntry(root, "data1", true);
         if (!data1_dir.empty()) {
             markers |= ClassifyHexen2Dir(data1_dir);
+        } else {
+            // Standalone hw/ tree without data1/ resolves unambiguously to hw while
+            // preserving hexen2 auto-detection on standard Hexen II installs that carry
+            // both data1/ and hw/.
+            const stdfs::path hw_dir = ResolveCaseInsensitiveEntry(root, "hw", true);
+            if (!hw_dir.empty()) {
+                const bool has_hw_marker =
+                    !ResolveCaseInsensitiveEntry(hw_dir, "hwprogs.dat", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(hw_dir, "pak4.pak", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(hw_dir, "pak0.pak", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(hw_dir, "pak0.pk3", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(hw_dir, "strings.txt", false).empty();
+                if (has_hw_marker) {
+                    markers |= FNTECH2_MARKER_HEXENWORLD;
+                }
+            }
         }
 
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
@@ -3607,9 +3657,19 @@ bool Com_GameIsHexen2(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_HEXEN2;
 }
 
+bool Com_GameIsHexenWorld(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_HEXENWORLD;
+}
+
+bool Com_GameIsHexen2Family(void)
+{
+    return Com_GameIsHexen2() || Com_GameIsHexenWorld();
+}
+
 bool Com_GameUsesQ1Runtime(void)
 {
-    return Com_GameIsQ1() || Com_GameIsQW() || Com_GameIsHexen2();
+    return Com_GameIsQ1() || Com_GameIsQW() || Com_GameIsHexen2Family();
 }
 
 unsigned Com_ProtocolFamilyForVersion(int protocol)
@@ -3627,14 +3687,17 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 19:
         families |= FNTECH2_PROTO_FAMILY_HEXEN2;
         break;
+    case 24:
+        families |= FNTECH2_PROTO_FAMILY_HW;
+        break;
     case 25:
-        families |= FNTECH2_PROTO_FAMILY_Q2_TEST;
+        families |= FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_HW;
         break;
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
-                    FNTECH2_PROTO_FAMILY_QW;
+                    FNTECH2_PROTO_FAMILY_QW | FNTECH2_PROTO_FAMILY_HW;
         break;
     case 27:
     case 28:

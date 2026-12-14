@@ -2251,7 +2251,7 @@ static void BSP_RelightCheck_f(void)
     }
 
     char report[512];
-    bool ok = RLIT_CheckFiles(bsp_arg, rl_arg, mode, Com_GameIsHexen2(), report, sizeof(report));
+    bool ok = RLIT_CheckFiles(bsp_arg, rl_arg, mode, Com_GameIsHexen2Family(), report, sizeof(report));
     if (ok) {
         Com_Printf("%s\n", report);
     } else {
