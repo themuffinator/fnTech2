@@ -10049,13 +10049,33 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
         const r_gltf_material_t *gmat = (gp->material_index >= 0 &&
             (uint32_t)gp->material_index < gm->num_materials)
             ? &gm->materials[gp->material_index] : NULL;
-        qhandle_t skin_h = vk_entity.white_image;
+        qhandle_t skin_h = 0;
         char skin_path[MAX_QPATH] = { 0 };
         if (gmat && gmat->base_color_uri[0]) {
             VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->base_color_uri, skin_path, sizeof(skin_path));
-            qhandle_t reg = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
-            if (reg > 0) {
-                skin_h = reg;
+            skin_h = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
+        }
+        if (skin_h <= 0) {
+            byte solid[4 * 4 * 4];
+            const float r_lin = gmat ? Q_clipf(gmat->base_color_factor[0], 0.0f, 1.0f) : 1.0f;
+            const float g_lin = gmat ? Q_clipf(gmat->base_color_factor[1], 0.0f, 1.0f) : 1.0f;
+            const float b_lin = gmat ? Q_clipf(gmat->base_color_factor[2], 0.0f, 1.0f) : 1.0f;
+            const float a_lin = gmat ? Q_clipf(gmat->base_color_factor[3], 0.0f, 1.0f) : 1.0f;
+            const byte cr = (byte)Q_clip((int)(powf(r_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte cg = (byte)Q_clip((int)(powf(g_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte cb = (byte)Q_clip((int)(powf(b_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte ca = (byte)Q_clip((int)(a_lin * 255.0f + 0.5f), 0, 255);
+            for (int px = 0; px < 16; px++) {
+                solid[px * 4 + 0] = cr;
+                solid[px * 4 + 1] = cg;
+                solid[px * 4 + 2] = cb;
+                solid[px * 4 + 3] = ca;
+            }
+            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%02x%02x%02x%02x_%u**",
+                       cr, cg, cb, ca, p);
+            skin_h = VK_UI_RegisterRawImage(skin_path, 4, 4, solid, IT_SKIN, IF_REPEAT);
+            if (skin_h <= 0) {
+                skin_h = vk_entity.white_image;
             }
         }
         mesh->skins[0] = skin_h;
