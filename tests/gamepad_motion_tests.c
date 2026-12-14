@@ -368,6 +368,30 @@ static void test_prompt_family_detection(void)
     CHECK(strcmp(IN_MapGamepadNameToPromptFamily("Generic Pad", 0), "xbox") == 0);
 }
 
+static void test_dualsense_adaptive_triggers(void)
+{
+    /* #92: DualSense 47-byte SDL_SendGamepadEffect payload encoding */
+    uint8_t report[IN_DUALSENSE_EFFECT_REPORT_SIZE];
+    CHECK(IN_DualSense_BuildTriggerReport(NULL, NULL, report));
+    CHECK(report[0] == 0x0Cu);
+    CHECK(report[10] == 0x05u && report[21] == 0x05u); /* Both triggers OFF */
+
+    in_trigger_effect_t left_fx, right_fx;
+    IN_DualSense_ProfileForWeapon(true, 2 /* Super Shotgun */, 0.8f, &left_fx, &right_fx);
+    CHECK(right_fx.mode == IN_TRIGGER_EFFECT_WEAPON && right_fx.force > 100);
+    CHECK(IN_DualSense_BuildTriggerReport(&left_fx, &right_fx, report));
+    CHECK(report[10] == 0x02u && report[13] == right_fx.force);
+    CHECK(report[21] == 0x01u);
+
+    IN_DualSense_ProfileForWeapon(true, 64 /* Thunderbolt */, 0.7f, &left_fx, &right_fx);
+    CHECK(right_fx.mode == IN_TRIGGER_EFFECT_VIBRATION && right_fx.frequency == 50);
+    CHECK(IN_DualSense_BuildTriggerReport(&left_fx, &right_fx, report));
+    CHECK(report[10] == 0x06u && report[11] == 50u);
+
+    IN_DualSense_ProfileForWeapon(true, 4096 /* Axe */, 0.7f, &left_fx, &right_fx);
+    CHECK(right_fx.mode == IN_TRIGGER_EFFECT_RESISTANCE);
+}
+
 int main(void)
 {
     test_gravity_space_gyro_projection_and_rws();
@@ -376,6 +400,7 @@ int main(void)
     test_adaptive_stick_deadzones_and_outer_boost();
     test_haptics_mixer_dampening_directional_and_pcm();
     test_prompt_family_detection();
+    test_dualsense_adaptive_triggers();
 
     if (g_failures > 0) {
         fprintf(stderr, "gamepad_motion_tests: %d failure(s)\n", g_failures);

@@ -63,6 +63,7 @@ typedef struct q1_client_s {
     int             old_frags;
     int             last_custom_stats[Q1_MAX_CL_STATS];
     bool            custom_stats_init;
+    int             last_weaponskin;
     int             last_ent_cursor;
 
     /* Hexen II per-client class & delta inventory tracking */
@@ -198,6 +199,7 @@ void       Q1_SV_ResetSignon(void);
 void Q1_SV_Init(void);
 void Q1_SV_Shutdown(bool crash);
 unsigned Q1_SV_Frame(unsigned msec);
+bool Q1_SV_GetInterpolationPhase(double *out_accum, double *out_step);
 bool Q1_SV_SpawnServer(const char *mapname);
 void Q1_SV_SaveSpawnparms(void);
 void Q1_SV_DropClient(bool crash);

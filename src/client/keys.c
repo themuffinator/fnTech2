@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "ufoai/ufoai_bridge.h"
 
@@ -1100,16 +1101,23 @@ void Key_Event(unsigned key, bool down, unsigned time)
         IN_Activate();
     }
 
-    // interactive demo scrubber & transport controls on scr_demobar
-    if (cls.key_dest == KEY_GAME &&
-        (cls.demo.playback
+    // interactive demo scrubber & transport controls on scr_demobar (Q1 & Q2; #95)
+    {
+        const bool in_demo = cls.demo.playback ||
+                             (Com_GameUsesQ1Runtime() && Q1_CL_IsDemoPlayback())
 #if USE_MVD_CLIENT
-         || sv_running->integer == ss_broadcast
+                             || (sv_running->integer == ss_broadcast)
 #endif
-        ) &&
-        (key == K_MOUSE1 || key == K_MWHEELUP || key == K_MWHEELDOWN)) {
-        if (SCR_DemoBar_KeyEvent(key, down)) {
-            return;
+            ;
+        if (cls.key_dest == KEY_GAME && in_demo) {
+            if ((key == K_MOUSE1 || key == K_MWHEELUP || key == K_MWHEELDOWN) &&
+                SCR_DemoBar_KeyEvent(key, down)) {
+                return;
+            }
+            if (down && keydown[key] <= 1 && !keybindings[key] &&
+                SCR_DemoBar_HandleShortcutKey(key)) {
+                return;
+            }
         }
     }
 

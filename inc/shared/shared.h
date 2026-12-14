@@ -789,9 +789,9 @@ static inline int32_t SignExtend(uint32_t v, int bits)
      (b)[1]=LittleFloat((a)[1]),\
      (b)[2]=LittleFloat((a)[2]))
 
-// color u32; only used because of screen.c
-#define COLOR_U32_RGBA(r, g, b, a) MakeLittleLong(r, g, b, a)
-#define COLOR_U32_RGB(r, g, b)     MakeLittleLong(r, g, b, 255)
+// color u32 in memory byte order [R, G, B, A] (endian-safe; #128)
+#define COLOR_U32_RGBA(r, g, b, a) MakeRawLong(r, g, b, a)
+#define COLOR_U32_RGB(r, g, b)     MakeRawLong(r, g, b, 255)
 
 #define COLOR_U32_BLACK   COLOR_U32_RGB(  0,   0,   0)
 #define COLOR_U32_RED     COLOR_U32_RGB(255,   0,   0)

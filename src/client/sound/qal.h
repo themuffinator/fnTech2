@@ -46,6 +46,7 @@ QALAPI LPALGENBUFFERS qalGenBuffers;
 QALAPI LPALGENSOURCES qalGenSources;
 QALAPI LPALGETENUMVALUE qalGetEnumValue;
 QALAPI LPALGETERROR qalGetError;
+QALAPI LPALGETINTEGERV qalGetIntegerv;
 QALAPI LPALGETPROCADDRESS qalGetProcAddress;
 QALAPI LPALGETSOURCEF qalGetSourcef;
 QALAPI LPALGETSOURCEI qalGetSourcei;
@@ -87,6 +88,16 @@ typedef void (AL_APIENTRY *LPALPROCESSUPDATESSOFT)(void);
 #endif
 QALAPI LPALDEFERUPDATESSOFT qalDeferUpdatesSOFT;
 QALAPI LPALPROCESSUPDATESSOFT qalProcessUpdatesSOFT;
+
+// AL_SOFT_source_resampler (optional; #93)
+#ifndef AL_SOFT_source_resampler
+#define AL_NUM_RESAMPLERS_SOFT      0x1210
+#define AL_DEFAULT_RESAMPLER_SOFT   0x1211
+#define AL_SOURCE_RESAMPLER_SOFT    0x1212
+#define AL_RESAMPLER_NAME_SOFT      0x1213
+typedef const ALchar *(AL_APIENTRY *LPALGETSTRINGISOFT)(ALenum pname, ALsizei index);
+#endif
+QALAPI LPALGETSTRINGISOFT qalGetStringiSOFT;
 
 int QAL_Init(void);
 void QAL_Shutdown(void);

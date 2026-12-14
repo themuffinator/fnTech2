@@ -159,6 +159,7 @@ static const alsection_t sections[] = {
             QAL_FN(GenSources),
             QAL_FN(GetEnumValue),
             QAL_FN(GetError),
+            QAL_FN(GetIntegerv),
             QAL_FN(GetProcAddress),
             QAL_FN(GetSourcef),
             QAL_FN(GetSourcei),
@@ -425,6 +426,7 @@ void QAL_Shutdown(void)
     qalcEventCallbackSOFT = NULL;
     qalDeferUpdatesSOFT = NULL;
     qalProcessUpdatesSOFT = NULL;
+    qalGetStringiSOFT = NULL;
     qal_cached_sample_rate = 0;
     qal_has_hrtf = false;
     qal_has_disconnect = false;
@@ -653,6 +655,11 @@ int QAL_Init(void)
             qalDeferUpdatesSOFT = NULL;
             qalProcessUpdatesSOFT = NULL;
         }
+    }
+
+    if (qalIsExtensionPresent && qalGetProcAddress &&
+        qalIsExtensionPresent("AL_SOFT_source_resampler")) {
+        qalGetStringiSOFT = (LPALGETSTRINGISOFT)qalGetProcAddress("alGetStringiSOFT");
     }
 
     qal_refresh_sample_rate();

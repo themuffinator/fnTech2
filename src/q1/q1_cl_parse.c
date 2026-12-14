@@ -19,6 +19,7 @@ version.
 #include "q1/q1_online.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
+#include "client/gamepad.h"
 #include "client/sound/sound.h"
 #include "common/cmd.h"
 #include "common/common.h"
@@ -53,6 +54,7 @@ static void Q1_CL_AddWorldDecal(const vec3_t pos, float radius, r_decal_kind_t k
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static bool q1_demo_seeking = false;
 
@@ -595,6 +597,147 @@ bool Q1_CL_DemoRewind(double delta_seconds)
     return Q1_CL_DemoSeek(target);
 }
 
+bool Q1_CL_IsDemoPlayback(void)
+{
+    return q1_cls.demoplayback;
+}
+
+bool Q1_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_speed,
+                          double *out_cur_time, double *out_total_time)
+{
+    if (!q1_cls.demoplayback || q1_cls.signon != Q1_SIGNONS) {
+        return false;
+    }
+    double dur = q1_cls.demo_end_time - q1_cls.demo_start_time;
+    double elapsed = q1_cl.time - q1_cls.demo_start_time;
+    if (elapsed < 0.0) elapsed = 0.0;
+    float progress = (dur > 0.001) ? Q_clipf((float)(elapsed / dur), 0.0f, 1.0f) : 0.0f;
+    if (out_progress)   *out_progress = progress;
+    if (out_paused)     *out_paused = q1_cls.demo_paused;
+    if (out_speed)      *out_speed = (float)(q1_cls.demo_speed > 0.0 ? q1_cls.demo_speed : 1.0);
+    if (out_cur_time)   *out_cur_time = elapsed;
+    if (out_total_time) *out_total_time = (dur > 0.0) ? dur : 0.0;
+    return true;
+}
+
+void Q1_CL_DemoSeekPercent(float percent)
+{
+    if (!q1_cls.demoplayback) return;
+    double dur = q1_cls.demo_end_time - q1_cls.demo_start_time;
+    if (dur <= 0.001) return;
+    float p = Q_clipf(percent, 0.0f, 99.5f) * 0.01f;
+    Q1_CL_DemoSeek(q1_cls.demo_start_time + dur * (double)p);
+}
+
+void Q1_CL_DemoStep(int delta_frames)
+{
+    if (!q1_cls.demoplayback || !delta_frames) return;
+    if (q1_cls.demo_frame_count > 0 && q1_cls.demo_frames) {
+        int cur = 0;
+        for (int i = 0; i < q1_cls.demo_frame_count; i++) {
+            if (q1_cls.demo_frames[i].time <= q1_cl.time + 0.0005) {
+                cur = i;
+            } else {
+                break;
+            }
+        }
+        int target_idx = Q_clip(cur + delta_frames, 0, q1_cls.demo_frame_count - 1);
+        q1_cls.demo_paused = true;
+        Q1_CL_DemoSeek(q1_cls.demo_frames[target_idx].time);
+    } else {
+        q1_cls.demo_paused = true;
+        double target = q1_cl.time + (double)delta_frames * (1.0 / 72.0);
+        if (target < q1_cls.demo_start_time) target = q1_cls.demo_start_time;
+        Q1_CL_DemoSeek(target);
+    }
+}
+
+void Q1_CL_DemoAdjustSpeed(bool faster)
+{
+    static const double speeds[] = { 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0 };
+    double cur = (q1_cls.demo_speed > 0.0) ? q1_cls.demo_speed : 1.0;
+    int idx = 3;
+    for (int i = 0; i < (int)q_countof(speeds); i++) {
+        if (fabs(cur - speeds[i]) < 0.05) {
+            idx = i;
+            break;
+        }
+        if (speeds[i] < cur) idx = i;
+    }
+    if (faster) {
+        idx = (idx + 1 < (int)q_countof(speeds)) ? (idx + 1) : 0;
+    } else {
+        idx = (idx > 0) ? (idx - 1) : 0;
+    }
+    q1_cls.demo_speed = speeds[idx];
+}
+
+void Q1_CL_DemoPauseToggle(void)
+{
+    if (!q1_cls.demoplayback) return;
+    q1_cls.demo_paused = !q1_cls.demo_paused;
+}
+
+static void Q1_CL_PruneAutoDemos(int max_keep)
+{
+    if (max_keep <= 0) return;
+    int count = 0;
+    void **list = FS_ListFiles("", ".dem", FS_TYPE_REAL | FS_SEARCH_STRIPEXT, &count);
+    if (!list || count <= 0) {
+        if (list) FS_FreeList(list);
+        return;
+    }
+    const char *autos[512];
+    int n_auto = 0;
+    for (int i = 0; i < count && n_auto < (int)q_countof(autos); i++) {
+        const char *name = (const char *)list[i];
+        if (name && !Q_strncasecmp(name, "auto_", 5)) {
+            autos[n_auto++] = name;
+        }
+    }
+    /* Lexicographical sort puts oldest YYYYMMDD_HHMMSS timestamps first */
+    for (int i = 0; i < n_auto; i++) {
+        for (int j = i + 1; j < n_auto; j++) {
+            if (Q_stricmp(autos[j], autos[i]) < 0) {
+                const char *tmp = autos[i];
+                autos[i] = autos[j];
+                autos[j] = tmp;
+            }
+        }
+    }
+    int to_delete = n_auto - max_keep;
+    for (int i = 0; i < to_delete; i++) {
+        FS_RemoveFile(va("%s.dem", autos[i]));
+    }
+    FS_FreeList(list);
+}
+
+void Q1_CL_MaybeAutoRecord(const char *mapname)
+{
+    if (q1_cls.demoplayback || q1_cls.demorecording) return;
+    cvar_t *ar = Cvar_FindVar("cl_autorecord");
+    if (!ar || !ar->integer) return;
+
+    time_t now = time(NULL);
+    struct tm tmbuf;
+    memset(&tmbuf, 0, sizeof(tmbuf));
+#ifdef _WIN32
+    localtime_s(&tmbuf, &now);
+#else
+    localtime_r(&now, &tmbuf);
+#endif
+    char stem[96];
+    Q1_CL_FormatAutoDemoName(mapname,
+                             tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
+                             tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec,
+                             stem, sizeof(stem));
+    cvar_t *ar_max = Cvar_FindVar("cl_autorecord_max");
+    if (ar_max && ar_max->integer > 0) {
+        Q1_CL_PruneAutoDemos(ar_max->integer > 1 ? ar_max->integer - 1 : 0);
+    }
+    Q1_CL_RecordDemo(stem, NULL, q1_cl.cdtrack);
+}
+
 /* =========================================================================
  * Protocol 15 / 666 / 999 server message parser
  * ========================================================================= */
@@ -643,6 +786,7 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
     char raw_levelname[128];
     Q1_MSG_ReadString(msg, raw_levelname, sizeof(raw_levelname));
     Q1_Loc_Expand(raw_levelname, q1_cl.levelname, sizeof(q1_cl.levelname));
+    q1_cl.mapname_banner_time = 4.0;
 
     Com_Printf("\n%s\n", q1_cl.levelname);
 
@@ -869,6 +1013,9 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
         q1_cl.viewmodel_frame_time = q1_cl.time;
         q1_cl.viewmodel_frame_interval = 0.1f;
     } else if (weaponframe != q1_cl.viewmodel_frame) {
+        if (q1_cl.viewmodel_frame == 0 && weaponframe > 0 && !q1_cls.demoplayback) {
+            IN_Gamepad_HapticQ1WeaponFire(activewep);
+        }
         double elapsed = q1_cl.time - q1_cl.viewmodel_frame_time;
         if (elapsed >= 0.01 && elapsed <= 0.15) {
             q1_cl.viewmodel_frame_interval = (float)elapsed;
@@ -939,13 +1086,19 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
 {
     if (q1_cls.signon == Q1_SIGNONS - 1) {
         q1_cls.signon = Q1_SIGNONS;
-        /* Signon complete */
-        q1_cl.time = q1_cl.mtime[0];
+        /* Signon complete: start inside [mtime[1], mtime[0]] when a prior snapshot exists (#107) */
+        q1_cl.time = (!q1_cls.demoplayback &&
+                      q1_cl.mtime[1] > 0.0 && q1_cl.mtime[0] > q1_cl.mtime[1] &&
+                      (q1_cl.mtime[0] - q1_cl.mtime[1]) <= 0.1)
+                         ? q1_cl.mtime[1]
+                         : q1_cl.mtime[0];
         q1_cl.oldtime = q1_cl.time;
         CL_Q1_SyncState(true, q1_cls.demoplayback, (q1_cl.viewentity > 0) ? (q1_cl.viewentity - 1) : 0);
         if (!q1_cls.demoplayback) {
             Con_Close(true);
             Q1_Menu_Close();
+            const char *mname = (q1_cl.model_names[1][0]) ? q1_cl.model_names[1] : q1_cl.levelname;
+            Q1_CL_MaybeAutoRecord(mname);
         }
     }
 
@@ -1447,12 +1600,18 @@ static void H2_CL_ParseReferenceEntities(sizebuf_t *msg)
 {
     if (q1_cls.signon == Q1_SIGNONS - 1) {
         q1_cls.signon = Q1_SIGNONS;
-        q1_cl.time = q1_cl.mtime[0];
+        q1_cl.time = (!q1_cls.demoplayback &&
+                      q1_cl.mtime[1] > 0.0 && q1_cl.mtime[0] > q1_cl.mtime[1] &&
+                      (q1_cl.mtime[0] - q1_cl.mtime[1]) <= 0.1)
+                         ? q1_cl.mtime[1]
+                         : q1_cl.mtime[0];
         q1_cl.oldtime = q1_cl.time;
         CL_Q1_SyncState(true, q1_cls.demoplayback, (q1_cl.viewentity > 0) ? (q1_cl.viewentity - 1) : 0);
         if (!q1_cls.demoplayback) {
             Con_Close(true);
             Q1_Menu_Close();
+            const char *mname = (q1_cl.model_names[1][0]) ? q1_cl.model_names[1] : q1_cl.levelname;
+            Q1_CL_MaybeAutoRecord(mname);
         }
     }
 

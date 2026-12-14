@@ -104,6 +104,17 @@ void S_FormatMusicDisplayTitle(const char *tag_artist,
 
 float S_ComputeToastAlpha(int mode, uint64_t now_ms, uint64_t start_ms, uint64_t duration_ms);
 
+/* OpenAL Soft AL_SOFT_source_resampler selection & DMA mixer resampling (#93). */
+int QAL_ResolveResamplerIndex(const char *mode_str,
+                              const char *const *names,
+                              int count,
+                              int default_idx);
+
+void DMA_ResamplePCM(const void *src, int src_samples,
+                     int width, int channels,
+                     void *dst, int out_samples,
+                     int64_t fracstep, bool linear_interp);
+
 #ifdef __cplusplus
 }
 #endif

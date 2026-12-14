@@ -306,6 +306,35 @@ const char *IN_StickLayout_Name(in_stick_layout_t layout);
 const char *IN_GyroMode_Name(in_gyro_mode_t mode);
 const char *IN_MapGamepadNameToPromptFamily(const char *device_name, int sdl_gamepad_type);
 
+/* ---- DualSense Adaptive Trigger HID Report Builder (#92) ---- */
+
+#define IN_DUALSENSE_EFFECT_REPORT_SIZE 47
+
+typedef enum {
+    IN_TRIGGER_EFFECT_OFF = 0,
+    IN_TRIGGER_EFFECT_RESISTANCE,   // Continuous resistance from start_pos
+    IN_TRIGGER_EFFECT_WEAPON,       // Crisp mechanical break-point [start_pos..end_pos]
+    IN_TRIGGER_EFFECT_VIBRATION,    // Automatic/rapid-fire trigger buzz
+} in_trigger_effect_mode_t;
+
+typedef struct {
+    in_trigger_effect_mode_t mode;
+    uint8_t                  start_pos;  // [0..9]
+    uint8_t                  end_pos;    // [0..9]
+    uint8_t                  force;      // [0..255]
+    uint8_t                  frequency;  // Hz [1..60] for VIBRATION mode
+} in_trigger_effect_t;
+
+/* Build the 47-byte DualSense output payload passed to SDL_SendGamepadEffect(). */
+bool IN_DualSense_BuildTriggerReport(const in_trigger_effect_t *left,
+                                     const in_trigger_effect_t *right,
+                                     uint8_t out_report[IN_DUALSENSE_EFFECT_REPORT_SIZE]);
+
+/* Choose ergonomic trigger resistance profiles for Q1/Q1RE or Q2 weapons. */
+void IN_DualSense_ProfileForWeapon(bool is_q1, int active_weapon, float strength,
+                                   in_trigger_effect_t *out_left,
+                                   in_trigger_effect_t *out_right);
+
 #ifdef __cplusplus
 }
 #endif

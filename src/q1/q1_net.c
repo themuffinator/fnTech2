@@ -68,7 +68,221 @@ static bool          q1_udp_listening;
 static int           q1_udp_listen_port = Q1_DEFAULT_PORT;
 static struct in_addr q1_udp_bind_addr;
 static cvar_t       *q1_sv_natfix;
+static cvar_t       *q1_rcon_password;
+static cvar_t       *q1_sv_password;
+static cvar_t       *q1_cl_password;
+static q1_net_rcon_exec_t q1_rcon_exec_fn;
 static bool          q1_net_initialized;
+
+/* Per-source-IP rate limiting for failed OOB rcon authentication attempts (#79) */
+#define Q1_RCON_RATELIMIT_SLOTS     32
+#define Q1_RCON_FAIL_WINDOW_SEC     5.0
+#define Q1_RCON_MAX_FAILS_PER_WIN   3
+
+typedef struct {
+    uint32_t    addr_be;
+    double      window_start;
+    int         fail_count;
+} q1_rcon_fail_slot_t;
+
+static q1_rcon_fail_slot_t q1_rcon_fail_slots[Q1_RCON_RATELIMIT_SLOTS];
+
+static bool Q1_NET_ConstantTimeEqual(const char *a, const char *b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    size_t max_len = (la > lb) ? la : lb;
+    unsigned char diff = (unsigned char)(la != lb);
+    for (size_t i = 0; i < max_len; i++) {
+        unsigned char ca = (i < la) ? (unsigned char)a[i] : 0u;
+        unsigned char cb = (i < lb) ? (unsigned char)b[i] : 0u;
+        diff |= (unsigned char)(ca ^ cb);
+    }
+    return diff == 0u;
+}
+
+static bool Q1_NET_RconIsRateLimited(uint32_t addr_be, double now)
+{
+    for (int i = 0; i < Q1_RCON_RATELIMIT_SLOTS; i++) {
+        if (q1_rcon_fail_slots[i].addr_be == addr_be) {
+            if ((now - q1_rcon_fail_slots[i].window_start) >= Q1_RCON_FAIL_WINDOW_SEC) {
+                q1_rcon_fail_slots[i].fail_count = 0;
+                q1_rcon_fail_slots[i].window_start = now;
+                return false;
+            }
+            return q1_rcon_fail_slots[i].fail_count >= Q1_RCON_MAX_FAILS_PER_WIN;
+        }
+    }
+    return false;
+}
+
+static void Q1_NET_RconRecordFailure(uint32_t addr_be, double now)
+{
+    int oldest = 0;
+    for (int i = 0; i < Q1_RCON_RATELIMIT_SLOTS; i++) {
+        if (q1_rcon_fail_slots[i].addr_be == addr_be) {
+            if ((now - q1_rcon_fail_slots[i].window_start) >= Q1_RCON_FAIL_WINDOW_SEC) {
+                q1_rcon_fail_slots[i].window_start = now;
+                q1_rcon_fail_slots[i].fail_count = 1;
+            } else {
+                q1_rcon_fail_slots[i].fail_count++;
+            }
+            return;
+        }
+        if (q1_rcon_fail_slots[i].addr_be == 0u ||
+            q1_rcon_fail_slots[i].window_start < q1_rcon_fail_slots[oldest].window_start) {
+            oldest = i;
+        }
+    }
+    q1_rcon_fail_slots[oldest].addr_be = addr_be;
+    q1_rcon_fail_slots[oldest].window_start = now;
+    q1_rcon_fail_slots[oldest].fail_count = 1;
+}
+
+static void Q1_NET_RconResetFailure(uint32_t addr_be)
+{
+    for (int i = 0; i < Q1_RCON_RATELIMIT_SLOTS; i++) {
+        if (q1_rcon_fail_slots[i].addr_be == addr_be) {
+            q1_rcon_fail_slots[i].addr_be = 0u;
+            q1_rcon_fail_slots[i].fail_count = 0;
+            q1_rcon_fail_slots[i].window_start = 0.0;
+            return;
+        }
+    }
+}
+
+void Q1_NET_SetRconExecutor(q1_net_rcon_exec_t exec_fn)
+{
+    q1_rcon_exec_fn = exec_fn;
+}
+
+bool Q1_NET_ParseRconPacket(const char *payload, size_t len,
+                            char *out_pass, size_t pass_sz,
+                            char *out_cmd, size_t cmd_sz)
+{
+    if (out_pass && pass_sz) out_pass[0] = '\0';
+    if (out_cmd && cmd_sz) out_cmd[0] = '\0';
+    if (!payload || len < 6u) {
+        return false;
+    }
+
+    /* Trim trailing NUL / CR / LF */
+    while (len > 0 && (payload[len - 1] == '\0' || payload[len - 1] == '\n' || payload[len - 1] == '\r')) {
+        len--;
+    }
+    if (len < 6u || Q_strncasecmp(payload, "rcon", 4) != 0 ||
+        (payload[4] != ' ' && payload[4] != '\t')) {
+        return false;
+    }
+
+    size_t pos = 5u;
+    while (pos < len && (payload[pos] == ' ' || payload[pos] == '\t')) {
+        pos++;
+    }
+    if (pos >= len) {
+        return false;
+    }
+
+    size_t pass_start = pos;
+    while (pos < len && payload[pos] != ' ' && payload[pos] != '\t') {
+        pos++;
+    }
+    size_t pass_len = pos - pass_start;
+    if (pass_len == 0u) {
+        return false;
+    }
+    if (out_pass && pass_sz > 0) {
+        size_t copy = (pass_len < pass_sz - 1u) ? pass_len : (pass_sz - 1u);
+        memcpy(out_pass, payload + pass_start, copy);
+        out_pass[copy] = '\0';
+    }
+
+    while (pos < len && (payload[pos] == ' ' || payload[pos] == '\t')) {
+        pos++;
+    }
+    if (pos >= len) {
+        return false;
+    }
+
+    size_t cmd_len = len - pos;
+    if (out_cmd && cmd_sz > 0) {
+        size_t copy = (cmd_len < cmd_sz - 1u) ? cmd_len : (cmd_sz - 1u);
+        memcpy(out_cmd, payload + pos, copy);
+        out_cmd[copy] = '\0';
+    }
+    return true;
+}
+
+static void Q1_NET_SendOOBReply(intptr_t fd, const struct sockaddr_in *to, const char *text)
+{
+    if (fd == Q1_INVALID_SOCK || !to || !text) {
+        return;
+    }
+    size_t total = strlen(text);
+    size_t offset = 0;
+    const size_t max_chunk = 1200u;
+    do {
+        size_t chunk = (total - offset > max_chunk) ? max_chunk : (total - offset);
+        byte pkt[5 + 1200 + 1];
+        pkt[0] = 0xffu;
+        pkt[1] = 0xffu;
+        pkt[2] = 0xffu;
+        pkt[3] = 0xffu;
+        pkt[4] = (byte)'n';
+        if (chunk > 0) {
+            memcpy(pkt + 5, text + offset, chunk);
+        }
+        pkt[5 + chunk] = '\0';
+        (void)sendto(Q1_TO_OS_SOCK(fd), (const char *)pkt, (int)(5 + chunk), 0,
+                     (const struct sockaddr *)to, sizeof(*to));
+        offset += chunk;
+    } while (offset < total);
+}
+
+static void Q1_NET_HandleOOBPacket(intptr_t fd, const struct sockaddr_in *from,
+                                   const byte *payload, size_t len, double now)
+{
+    if (!from || !payload || len < 6u) {
+        return;
+    }
+
+    char pass[128], cmd[1024];
+    if (!Q1_NET_ParseRconPacket((const char *)payload, len, pass, sizeof(pass), cmd, sizeof(cmd))) {
+        return;
+    }
+
+    cvar_t *pw_cv = q1_rcon_password ? q1_rcon_password : Cvar_FindVar("rcon_password");
+    if (!pw_cv || !pw_cv->string || !pw_cv->string[0]) {
+        /* Rcon disabled when rcon_password is empty; drop silently to prevent amplification */
+        return;
+    }
+
+    if (Q1_NET_RconIsRateLimited(from->sin_addr.s_addr, now)) {
+        return;
+    }
+
+    if (!Q1_NET_ConstantTimeEqual(pass, pw_cv->string)) {
+        Q1_NET_RconRecordFailure(from->sin_addr.s_addr, now);
+        Q1_NET_SendOOBReply(fd, from, "Bad rcon_password.\n");
+        return;
+    }
+
+    Q1_NET_RconResetFailure(from->sin_addr.s_addr);
+
+    char reply[4096];
+    reply[0] = '\0';
+    if (q1_rcon_exec_fn) {
+        q1_rcon_exec_fn(cmd, reply, sizeof(reply));
+    } else {
+        Q_strlcpy(reply, "Rcon command handler unavailable.\n", sizeof(reply));
+    }
+    if (reply[0]) {
+        Q1_NET_SendOOBReply(fd, from, reply);
+    }
+}
 #ifdef _WIN32
 static bool          q1_wsa_started;
 #endif
@@ -582,7 +796,11 @@ void Q1_NET_Init(void)
     q1_udp_listening = false;
     q1_udp_listen_port = Q1_NET_DefaultPort();
     q1_udp_bind_addr.s_addr = htonl(INADDR_ANY);
+    memset(q1_rcon_fail_slots, 0, sizeof(q1_rcon_fail_slots));
     q1_sv_natfix = Cvar_Get("sv_natfix", "1", CVAR_ARCHIVE);
+    q1_rcon_password = Cvar_Get("rcon_password", "", CVAR_PRIVATE);
+    q1_sv_password = Cvar_Get("sv_password", "", CVAR_PRIVATE);
+    q1_cl_password = Cvar_Get("password", "", CVAR_USERINFO);
 
 #ifdef _WIN32
     WSADATA wsa;
@@ -872,12 +1090,20 @@ q1_qsocket_t *Q1_NET_Connect(const char *host)
         return NULL;
     }
 
-    byte req_body[32];
+    byte req_body[160];
     sizebuf_t req;
     SZ_InitWrite(&req, req_body, sizeof(req_body));
     SZ_WriteByte(&req, Q1_CCREQ_CONNECT);
     SZ_WriteString(&req, Q1_NET_GameToken());
     SZ_WriteByte(&req, Q1_NET_PROTOCOL_VERSION);
+    /* Optional password extension (#79): omitted completely when password is empty
+     * so retail NetQuake/FitzQuake/RMQ servers receive the exact retail packet. */
+    cvar_t *pw_cv = q1_cl_password ? q1_cl_password : Cvar_FindVar("password");
+    if (pw_cv && pw_cv->string && pw_cv->string[0]) {
+        char pw_tok[128];
+        Q_snprintf(pw_tok, sizeof(pw_tok), "password=%s", pw_cv->string);
+        SZ_WriteString(&req, pw_tok);
+    }
 
     bool accepted = false;
     int accepted_port = 0;
@@ -1121,6 +1347,11 @@ static void Q1_NET_PumpSharedUDPSocket(void)
         if (n < 5) continue;
 
         uint32_t header = Q1_ReadBE32(buf);
+        if (header == 0xFFFFFFFFu) {
+            /* DarkPlaces / QSS / QuakeWorld connectionless OOB packet (e.g. rcon; #79) */
+            Q1_NET_HandleOOBPacket(q1_udp_accept_sock, &from, buf + 4, (size_t)(n - 4), now);
+            continue;
+        }
         uint32_t flags = header & ~Q1_NETFLAG_LENGTH_MASK;
         uint32_t length = header & Q1_NETFLAG_LENGTH_MASK;
 
@@ -1219,6 +1450,31 @@ static void Q1_NET_PumpSharedUDPSocket(void)
             SZ_WriteString(&rep, "Incompatible version.\n");
             Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
             continue;
+        }
+
+        /* Optional server join password check (#79): skipped completely when sv_password
+         * is empty so retail NetQuake/FitzQuake/RMQ clients remain 100% compatible. */
+        cvar_t *sv_pw_cv = q1_sv_password ? q1_sv_password : Cvar_FindVar("sv_password");
+        if (sv_pw_cv && sv_pw_cv->string && sv_pw_cv->string[0]) {
+            char client_pw_raw[128];
+            client_pw_raw[0] = '\0';
+            if (sb.readcount < sb.cursize) {
+                Q1_MSG_ReadString(&sb, client_pw_raw, sizeof(client_pw_raw));
+            }
+            const char *client_pw = client_pw_raw;
+            if (!Q_strncasecmp(client_pw, "password=", 9)) {
+                client_pw += 9;
+            }
+            if (!Q1_NET_ConstantTimeEqual(client_pw, sv_pw_cv->string)) {
+                byte rep_body[128];
+                sizebuf_t rep;
+                SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+                SZ_WriteByte(&rep, Q1_CCREP_REJECT);
+                SZ_WriteString(&rep, client_pw[0] ? "Invalid password.\n"
+                                                  : "Server requires a password.\n");
+                Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+                continue;
+            }
         }
 
         q1_net_server_info_t info;
@@ -1647,4 +1903,113 @@ int Q1_NET_GetMessage(q1_qsocket_t *sock, sizebuf_t *out_msg)
     }
 
     return 0;
+}
+
+bool Q1_NET_SendRcon(const char *host, const char *password, const char *command,
+                     char *reply_buf, size_t reply_sz)
+{
+    if (reply_buf && reply_sz > 0) {
+        reply_buf[0] = '\0';
+    }
+    if (!q1_net_initialized) {
+        Q1_NET_Init();
+    }
+    if (!host || !host[0] || !password || !password[0] || !command || !command[0]) {
+        return false;
+    }
+
+    struct sockaddr_in dst;
+    if (!Q1_NET_ResolveHost(host, Q1_NET_DefaultPort(), &dst)) {
+        return false;
+    }
+
+    intptr_t fd = Q1_NET_OpenUDPSocket(0, false);
+    if (fd == Q1_INVALID_SOCK) {
+        return false;
+    }
+
+    char pkt[1400];
+    pkt[0] = (char)0xff;
+    pkt[1] = (char)0xff;
+    pkt[2] = (char)0xff;
+    pkt[3] = (char)0xff;
+    int body_len = Q_snprintf(pkt + 4, sizeof(pkt) - 4u, "rcon %s %s", password, command);
+    if (body_len <= 0 || (size_t)body_len >= sizeof(pkt) - 4u) {
+        Q1_CLOSE_SOCK(fd);
+        return false;
+    }
+
+    int sent = sendto(Q1_TO_OS_SOCK(fd), pkt, 4 + body_len, 0,
+                      (const struct sockaddr *)&dst, sizeof(dst));
+    if (sent < 0) {
+        Q1_CLOSE_SOCK(fd);
+        return false;
+    }
+
+    bool got_reply = false;
+    size_t out_len = 0;
+    double deadline = Q1_NET_Time() + 0.40;
+    double idle_deadline = deadline;
+
+    while (Q1_NET_Time() < deadline && (!got_reply || Q1_NET_Time() < idle_deadline)) {
+        /* Pump in-process listener so loopback rcon (and unit tests) responds synchronously */
+        if (q1_udp_listening && q1_udp_accept_sock != Q1_INVALID_SOCK) {
+            Q1_NET_PumpSharedUDPSocket();
+        }
+
+        fd_set readfds;
+        FD_ZERO(&readfds);
+        FD_SET(Q1_TO_OS_SOCK(fd), &readfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000; /* 10ms */
+#ifdef _WIN32
+        int ready = select(0, &readfds, NULL, NULL, &tv);
+#else
+        int ready = select(Q1_TO_OS_SOCK(fd) + 1, &readfds, NULL, NULL, &tv);
+#endif
+        if (ready <= 0) {
+            continue;
+        }
+
+        byte rbuf[1500];
+        struct sockaddr_in from;
+        socklen_t fromlen = sizeof(from);
+        int n = recvfrom(Q1_TO_OS_SOCK(fd), (char *)rbuf, sizeof(rbuf) - 1u, 0,
+                         (struct sockaddr *)&from, &fromlen);
+        if (n < 5) {
+            continue;
+        }
+        if (from.sin_port != dst.sin_port) {
+            continue;
+        }
+        if (Q1_ReadBE32(rbuf) != 0xFFFFFFFFu) {
+            continue;
+        }
+        rbuf[n] = '\0';
+        const char *text = NULL;
+        if (rbuf[4] == (byte)'n') {
+            text = (const char *)(rbuf + 5);
+        } else if (n >= 10 && !memcmp(rbuf + 4, "print\n", 6)) {
+            text = (const char *)(rbuf + 10);
+        } else {
+            continue;
+        }
+
+        got_reply = true;
+        idle_deadline = Q1_NET_Time() + 0.05;
+        if (reply_buf && reply_sz > 1u && text[0]) {
+            size_t tlen = strlen(text);
+            size_t avail = (out_len < reply_sz - 1u) ? (reply_sz - 1u - out_len) : 0u;
+            size_t copy = (tlen < avail) ? tlen : avail;
+            if (copy > 0) {
+                memcpy(reply_buf + out_len, text, copy);
+                out_len += copy;
+                reply_buf[out_len] = '\0';
+            }
+        }
+    }
+
+    Q1_CLOSE_SOCK(fd);
+    return got_reply;
 }

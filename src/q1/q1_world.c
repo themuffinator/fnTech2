@@ -17,6 +17,7 @@ version.
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/math.h"
+#include "common/zone.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -243,11 +244,17 @@ void Q1_SV_UnlinkEdict(q1_edict_t *ent)
 
 static void Q1_SV_TouchLinks(q1_edict_t *ent, q1_areanode_t *node)
 {
-    q1_link_t *l, *next;
-    for (l = node->trigger_edicts.next; l != &node->trigger_edicts; l = next) {
-        next = l->next;
+    /* Snapshot candidate triggers in this areanode before invoking QuakeC touch
+     * callbacks so removing or relinking another trigger inside touch() (e.g.
+     * end.bsp teleport/hurt_touch chains) cannot corrupt iteration or spin (#110). */
+    q1_edict_t *stack_buf[64];
+    q1_edict_t **touches = stack_buf;
+    int cap = (int)q_countof(stack_buf);
+    int count = 0;
+
+    for (q1_link_t *l = node->trigger_edicts.next; l && l != &node->trigger_edicts; l = l->next) {
         q1_edict_t *touch = Q1_EDICT_FROM_AREA(l);
-        if (touch == ent) continue;
+        if (touch == ent || touch->free) continue;
         if (!touch->v.touch || touch->v.solid != Q1_SOLID_TRIGGER) continue;
         if (ent->v.absmin[0] > touch->v.absmax[0] ||
             ent->v.absmin[1] > touch->v.absmax[1] ||
@@ -257,6 +264,34 @@ static void Q1_SV_TouchLinks(q1_edict_t *ent, q1_areanode_t *node)
             ent->v.absmax[2] < touch->v.absmin[2]) {
             continue;
         }
+        if (count >= cap) {
+            int new_cap = cap * 2;
+            q1_edict_t **grown = (touches == stack_buf)
+                                     ? Z_Malloc((size_t)new_cap * sizeof(*grown))
+                                     : Z_Realloc(touches, (size_t)new_cap * sizeof(*grown));
+            if (!grown) break;
+            if (touches == stack_buf) {
+                memcpy(grown, stack_buf, (size_t)count * sizeof(*grown));
+            }
+            touches = grown;
+            cap = new_cap;
+        }
+        touches[count++] = touch;
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (ent->free) break;
+        q1_edict_t *touch = touches[i];
+        if (touch->free || !touch->v.touch || touch->v.solid != Q1_SOLID_TRIGGER) continue;
+        if (ent->v.absmin[0] > touch->v.absmax[0] ||
+            ent->v.absmin[1] > touch->v.absmax[1] ||
+            ent->v.absmin[2] > touch->v.absmax[2] ||
+            ent->v.absmax[0] < touch->v.absmin[0] ||
+            ent->v.absmax[1] < touch->v.absmin[1] ||
+            ent->v.absmax[2] < touch->v.absmin[2]) {
+            continue;
+        }
+
         int32_t old_self = q1_pr.global_struct->self;
         int32_t old_other = q1_pr.global_struct->other;
 
@@ -269,11 +304,15 @@ static void Q1_SV_TouchLinks(q1_edict_t *ent, q1_areanode_t *node)
         q1_pr.global_struct->other = old_other;
     }
 
-    if (node->axis == -1) return;
+    if (touches != stack_buf) {
+        Z_Free(touches);
+    }
+
+    if (ent->free || node->axis == -1) return;
     if (ent->v.absmax[node->axis] > node->dist) {
         Q1_SV_TouchLinks(ent, node->children[0]);
     }
-    if (ent->v.absmin[node->axis] < node->dist) {
+    if (!ent->free && ent->v.absmin[node->axis] < node->dist) {
         Q1_SV_TouchLinks(ent, node->children[1]);
     }
 }

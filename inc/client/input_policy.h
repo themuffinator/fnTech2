@@ -217,6 +217,31 @@ in_utf8_decoded_t IN_DecodeUtf8(const uint8_t *bytes, size_t length);
 void IN_Utf16Decoder_Reset(in_utf16_decoder_t *decoder);
 bool IN_Utf16Decoder_Consume(in_utf16_decoder_t *decoder, uint16_t unit, uint32_t *out_codepoint);
 
+// Opt-in cl_autohop jump queueing & single-player/PvE controller aim assist (#91)
+bool IN_AutoHop_ShouldEmitJump(bool enabled, bool jump_held, bool policy_allowed,
+                               bool onground, bool inwater, bool prev_emitted);
+
+typedef struct {
+    float   strength;           // [0..1] (0 = disabled)
+    bool    allowed_in_session; // true in single-player / PvE; false in competitive MP
+    bool    has_target;
+    bool    stick_moving;       // true when player is actively deflecting right stick
+    float   target_yaw_err_deg;   // signed yaw error (+left / -right) to target center
+    float   target_pitch_err_deg; // signed pitch error (+down / -up) to target center
+    float   target_dist;        // world distance to target
+    float   cone_deg;           // outer assist cone half-angle (default 8.0 deg)
+    float   dt_sec;
+} in_aim_assist_input_t;
+
+typedef struct {
+    float   slowdown_factor;    // [0.45..1.0] multiplier on stick turn speed
+    float   delta_yaw_deg;      // gentle rotational magnetism yaw nudge
+    float   delta_pitch_deg;    // gentle rotational magnetism pitch nudge
+    bool    engaged;
+} in_aim_assist_output_t;
+
+void IN_AimAssist_Compute(const in_aim_assist_input_t *in, in_aim_assist_output_t *out);
+
 #ifdef __cplusplus
 }
 #endif

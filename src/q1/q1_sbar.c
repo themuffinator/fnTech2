@@ -308,6 +308,20 @@ static void Q1_DrawNum(int base_x, int base_y, int x, int y, float scale, int nu
     }
 }
 
+static void Q1_DrawNumLeft(int base_x, int base_y, int x, int y, float scale, int num, int color)
+{
+    char str[16];
+    Q_snprintf(str, sizeof(str), "%d", num);
+    int len = (int)strlen(str);
+    for (int i = 0; i < len; i++) {
+        int frame = (str[i] == '-') ? Q1_STAT_MINUS : (str[i] - '0');
+        if (frame >= 0 && frame <= 10) {
+            Q1_DrawScaledPic(base_x, base_y, x, y, scale, sb_nums[color ? 1 : 0][frame]);
+        }
+        x += 24;
+    }
+}
+
 static void Q1_DrawSmallAmmoNum(int base_x, int base_y, int x, int y, float scale, int val)
 {
     char str[16];
@@ -409,6 +423,22 @@ static void Q1_DrawSoloScoreboard(int base_x, int base_y, float scale)
         }
         Q1_DrawScaledString(base_x, base_y, name_x, 12, scale, name_str, false);
     }
+
+    /* Named skill level strip directly above solo scoreboard (#98) */
+    {
+        cvar_t *sk = Cvar_FindVar("skill");
+        int skill_val = sk ? sk->integer : 1;
+        char skill_str[32];
+        Q_snprintf(skill_str, sizeof(skill_str), "Skill: %s", Q1_SkillName(skill_val));
+        int slen = (int)strlen(skill_str);
+        int sx = (320 - slen * 8) / 2;
+        R_DrawFill32(base_x + Q1_Sbar_Px((float)(sx - 4), scale),
+                     base_y - Q1_Sbar_Px(11.0f, scale),
+                     max(1, Q1_Sbar_Px((float)(slen * 8 + 8), scale)),
+                     max(1, Q1_Sbar_Px(10.0f, scale)),
+                     COLOR_RGBA(0, 0, 0, 160));
+        Q1_DrawScaledString(base_x, base_y, sx, -10, scale, skill_str, true);
+    }
 }
 
 static void Q1_DrawDeathmatchOverlay(float scale)
@@ -420,6 +450,17 @@ static void Q1_DrawDeathmatchOverlay(float scale)
         int w = 0, h = 0;
         R_GetPicSize(&w, &h, pic_ranking);
         Q1_DrawScaledPic(base_x, base_y, (320 - w) / 2, 8, scale, pic_ranking);
+    }
+
+    /* Match clock below ranking banner (#98) */
+    {
+        double t = q1_cl.time > 0.0 ? q1_cl.time : 0.0;
+        int mins = (int)(t / 60.0);
+        int secs = (int)t - mins * 60;
+        char clock_str[32];
+        Q_snprintf(clock_str, sizeof(clock_str), "Time %d:%02d", mins, secs);
+        int cx = (320 - (int)strlen(clock_str) * 8) / 2;
+        Q1_DrawScaledString(base_x, base_y, cx, 30, scale, clock_str, true);
     }
 
     int order[Q1_MAX_SCOREBOARD];
@@ -437,7 +478,7 @@ static void Q1_DrawDeathmatchOverlay(float scale)
         }
     }
 
-    int y = 40;
+    int y = 42;
     const uint32_t *pal = Q1_Palette_RGBA_Opaque();
     for (int i = 0; i < count; i++) {
         const q1_scoreboard_t *sc = &q1_cl.scores[order[i]];
@@ -464,11 +505,16 @@ static void Q1_DrawDeathmatchOverlay(float scale)
     }
 }
 
+static void Q1_Sbar_DrawCenteredWrappedLine(int y, float scale, const char *s, int len);
+
 void Q1_Sbar_DrawSpeedrunOverlays(void)
 {
     float scale = Q1_Sbar_Scale();
-    cvar_t *show_timer = Cvar_FindVar("scr_showtimer");
-    cvar_t *show_speed = Cvar_FindVar("scr_showspeed");
+    cvar_t *show_timer   = Cvar_FindVar("scr_showtimer");
+    cvar_t *show_speed   = Cvar_FindVar("scr_showspeed");
+    cvar_t *show_stats   = Cvar_FindVar("scr_showstats");
+    cvar_t *show_mapname = Cvar_FindVar("scr_showmapname");
+    cvar_t *r_speeds_cv  = Cvar_FindVar("r_speeds");
     int top_y = Q1_Sbar_Px(8.0f, scale);
     int line_step = max(1, Q1_Sbar_Px(10.0f, scale));
 
@@ -498,7 +544,43 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         top_y += line_step;
     }
 
-    if (q1_cls.demoplayback && (q1_cls.demo_paused || fabsf((float)q1_cls.demo_speed - 1.0f) > 0.01f)) {
+    /* Persistent kills/secrets/time HUD overlay (scr_showstats; #98) */
+    if (show_stats && show_stats->integer) {
+        double t = q1_cl.time > 0.0 ? q1_cl.time : 0.0;
+        int mins = (int)(t / 60.0);
+        int secs = (int)t - mins * 60;
+        char stbuf[64];
+        Q_snprintf(stbuf, sizeof(stbuf), "K:%d/%d S:%d/%d %d:%02d",
+                   q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
+                   q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS],
+                   mins, secs);
+        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(stbuf) * 8 + 8), scale);
+        Q1_DrawScaledString(x, top_y, 0, 0, scale, stbuf, false);
+        top_y += line_step;
+    }
+
+    /* Mapper performance readout (r_speeds; #98) */
+    if (r_speeds_cv && r_speeds_cv->integer) {
+        char rbuf[96];
+        Q_snprintf(rbuf, sizeof(rbuf), "%4.1fms %4d wpoly %4d epoly %2d dl",
+                   q1_cl.last_frametime_ms, q1_cl.last_wpoly,
+                   q1_cl.last_epoly, q1_cl.last_dlights);
+        int x = Q1_Sbar_Px(8.0f, scale);
+        int y = Q1_Sbar_Px(8.0f, scale);
+        Q1_DrawScaledString(x, y, 0, 0, scale, rbuf, false);
+    }
+
+    /* Optional level-entry map title banner (scr_showmapname; #98) */
+    if (show_mapname && show_mapname->integer &&
+        q1_cl.mapname_banner_time > 0.0 && q1_cl.levelname[0]) {
+        int banner_y = Q1_Sbar_Px(24.0f, scale);
+        Q1_Sbar_DrawCenteredWrappedLine(banner_y, scale,
+                                        q1_cl.levelname, (int)strlen(q1_cl.levelname));
+    }
+
+    cvar_t *demobar = Cvar_FindVar("scr_demobar");
+    if (q1_cls.demoplayback && !(demobar && demobar->integer) &&
+        (q1_cls.demo_paused || fabsf((float)q1_cls.demo_speed - 1.0f) > 0.01f)) {
         char dbuf[32];
         if (q1_cls.demo_paused) {
             Q_strlcpy(dbuf, "DEMO PAUSED", sizeof(dbuf));
@@ -515,23 +597,23 @@ static void Q1_Sbar_DrawModernWidescreen(float scale)
     int pad = Q1_Sbar_Px(12.0f, scale);
     int y = r_config.height - Q1_Sbar_Px(28.0f, scale);
 
-    /* Bottom-left: Health + Armor */
+    /* Bottom-left: Health + Armor (left-aligned digits immediately beside icons; #98) */
     R_DrawFill32(pad - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
                  max(1, Q1_Sbar_Px(196.0f, scale)), max(1, Q1_Sbar_Px(30.0f, scale)),
                  COLOR_RGBA(0, 0, 0, 128));
     Q1_DrawFace(pad - Q1_Sbar_Px(112.0f, scale), y, scale);
-    Q1_DrawNum(pad, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH], 3,
-               q1_cl.stats[Q1_STAT_HEALTH] <= 25);
+    Q1_DrawNumLeft(pad, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH],
+                   q1_cl.stats[Q1_STAT_HEALTH] <= 25);
 
     if (q1_cl.items & Q1_IT_INVULNERABILITY) {
         Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_face_invuln);
-        Q1_DrawNum(pad, y, 126, 0, scale, 666, 3, 1);
+        Q1_DrawNumLeft(pad, y, 128, 0, scale, 666, 1);
     } else if (q1_cl.stats[Q1_STAT_ARMOR] > 0) {
         if (q1_cl.items & Q1_IT_ARMOR3)      Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[2]);
         else if (q1_cl.items & Q1_IT_ARMOR2) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[1]);
         else if (q1_cl.items & Q1_IT_ARMOR1) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[0]);
-        Q1_DrawNum(pad, y, 126, 0, scale, q1_cl.stats[Q1_STAT_ARMOR], 3,
-                   q1_cl.stats[Q1_STAT_ARMOR] <= 25);
+        Q1_DrawNumLeft(pad, y, 128, 0, scale, q1_cl.stats[Q1_STAT_ARMOR],
+                       q1_cl.stats[Q1_STAT_ARMOR] <= 25);
     }
 
     /* Bottom-right: Ammo + Keys/Powerups */
@@ -802,6 +884,12 @@ void Q1_Sbar_DrawIntermission(void)
     float scale = Q1_Sbar_Scale();
     int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
     int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
+
+    cvar_t *inter_title = Cvar_FindVar("scr_intermission_mapname");
+    if (inter_title && inter_title->integer && q1_cl.levelname[0]) {
+        Q1_Sbar_DrawCenteredWrappedLine(base_y + Q1_Sbar_Px(8.0f, scale), scale,
+                                        q1_cl.levelname, (int)strlen(q1_cl.levelname));
+    }
 
     Q1_DrawScaledPic(base_x, base_y, 64, 24, scale, pic_complete);
     Q1_DrawScaledPic(base_x, base_y, 0, 56, scale, pic_inter);

@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad_motion.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 
 #include <math.h>
@@ -70,6 +71,10 @@ static cvar_t *joy_rumble_audio;
 static cvar_t *joy_rumble_audio_scale;
 static cvar_t *joy_rumble_gyro_dampen;
 static cvar_t *joy_led;
+static cvar_t *joy_adaptive_triggers;
+static cvar_t *joy_adaptive_triggers_strength;
+static cvar_t *joy_aim_assist;
+static cvar_t *joy_aim_assist_cone;
 static cvar_t *joy_default_binds;
 
 typedef struct {
@@ -231,10 +236,14 @@ typedef struct {
     float                       raw_lx, raw_ly;
     float                       raw_rx, raw_ry;
 
-    // LED throttling & classic health-delta damage detection
+    // LED throttling, DualSense adaptive triggers, & classic health-delta damage detection
     uint8_t                     last_led_rgb[3];
     bool                        led_valid;
     unsigned                    last_led_update_ms;
+    bool                        is_dualsense;
+    uint8_t                     last_trigger_report[IN_DUALSENSE_EFFECT_REPORT_SIZE];
+    bool                        trigger_report_active;
+    unsigned                    last_trigger_update_ms;
     int                         last_classic_health;
     int                         last_classic_armor;
     bool                        classic_stats_valid;
@@ -469,6 +478,29 @@ void IN_Gamepad_HapticMuzzleFlash(int weapon_mz, bool silenced)
     IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_MUZZLE, low * s, high * s, lt * s, rt * s, ms);
 }
 
+void IN_Gamepad_HapticQ1WeaponFire(int active_weapon)
+{
+    float low = 0.25f, high = 0.45f, rt = 0.40f;
+    unsigned dur = 70u;
+
+    if (active_weapon == Q1_IT_AXE) {
+        low = 0.14f; high = 0.28f; rt = 0.18f; dur = 50u;
+    } else if (active_weapon == Q1_IT_SHOTGUN) {
+        low = 0.42f; high = 0.60f; rt = 0.65f; dur = 85u;
+    } else if (active_weapon == Q1_IT_SUPER_SHOTGUN) {
+        low = 0.68f; high = 0.85f; rt = 0.90f; dur = 125u;
+    } else if (active_weapon == Q1_IT_NAILGUN || active_weapon == Q1_IT_SUPER_NAILGUN) {
+        low = 0.22f; high = 0.55f; rt = 0.48f; dur = 50u;
+    } else if (active_weapon == Q1_IT_GRENADE_LAUNCHER) {
+        low = 0.58f; high = 0.52f; rt = 0.78f; dur = 115u;
+    } else if (active_weapon == Q1_IT_ROCKET_LAUNCHER) {
+        low = 0.82f; high = 0.75f; rt = 0.95f; dur = 150u;
+    } else if (active_weapon == Q1_IT_LIGHTNING) {
+        low = 0.35f; high = 0.80f; rt = 0.60f; dur = 65u;
+    }
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_MUZZLE, low, high, 0.0f, rt, dur);
+}
+
 void IN_Gamepad_HapticExplosion(float distance, float radius, float strength)
 {
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
@@ -625,6 +657,10 @@ static void IN_Gamepad_RegisterCvarsAndCmds(void)
     joy_rumble_audio_scale = Cvar_Get("joy_rumble_audio_scale", "0.55", CVAR_ARCHIVE);
     joy_rumble_gyro_dampen = Cvar_Get("joy_rumble_gyro_dampen", "0.25", CVAR_ARCHIVE);
     joy_led = Cvar_Get("joy_led", "1", CVAR_ARCHIVE);
+    joy_adaptive_triggers = Cvar_Get("joy_adaptive_triggers", "0", CVAR_ARCHIVE);
+    joy_adaptive_triggers_strength = Cvar_Get("joy_adaptive_triggers_strength", "0.7", CVAR_ARCHIVE);
+    joy_aim_assist = Cvar_Get("joy_aim_assist", "0", CVAR_ARCHIVE);
+    joy_aim_assist_cone = Cvar_Get("joy_aim_assist_cone", "8.0", CVAR_ARCHIVE);
     joy_default_binds = Cvar_Get("joy_default_binds", "1", CVAR_ARCHIVE);
 }
 
@@ -777,6 +813,109 @@ static void IN_Gamepad_BuildSampleFromAxes(float raw_lx, float raw_ly, float raw
     direct_pitch += gp.pending_gyro_pitch_deg;
     gp.pending_gyro_yaw_deg = 0.0f;
     gp.pending_gyro_pitch_deg = 0.0f;
+
+    // Optional single-player / PvE controller aim assist (#91; strictly opt-in, 0 default)
+    if (joy_aim_assist && joy_aim_assist->value > 0.0f &&
+        !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !CL_Wheel_IsOpen()) {
+        bool is_q1 = Com_GameUsesQ1Runtime();
+        bool allowed = false;
+        vec3_t vieworg, viewangles;
+        VectorClear(vieworg);
+        VectorClear(viewangles);
+
+        if (is_q1 && Q1_CL_IsActive() && !q1_cls.demoplayback) {
+            allowed = (q1_cl.maxclients <= 1 || q1_cl.gametype != Q1_GAME_DEATHMATCH);
+            VectorCopy(q1_cl.refdef_vieworg, vieworg);
+            VectorCopy(q1_cl.refdef_viewangles, viewangles);
+        } else if (!is_q1 && cls.state == ca_active && !cls.demo.playback) {
+            allowed = (cl.maxclients <= 1);
+            VectorCopy(cl.refdef.vieworg, vieworg);
+            VectorCopy(cl.viewangles, viewangles);
+        }
+
+        if (allowed) {
+            float cone = joy_aim_assist_cone ? Q_clipf(joy_aim_assist_cone->value, 1.0f, 25.0f) : 8.0f;
+            float best_ang = cone;
+            float best_yaw_err = 0.0f, best_pitch_err = 0.0f, best_dist = 0.0f;
+            bool found = false;
+
+            if (is_q1) {
+                for (int i = 1; i < q1_cl.num_entities && i < q1_cl.entities_cap; i++) {
+                    const q1_cl_entity_t *e = &q1_cl.entities[i];
+                    if (e->msgtime != q1_cl.mtime[0] || i == q1_cl.viewentity) continue;
+                    if (e->modelindex <= 1 || e->modelindex >= Q1_MAX_MODELS) continue;
+                    const char *mn = q1_cl.model_names[e->modelindex];
+                    if (!mn || mn[0] == '*') continue;
+                    vec3_t dir;
+                    VectorSubtract(e->origin, vieworg, dir);
+                    dir[2] += 16.0f;
+                    float dist = VectorLength(dir);
+                    if (dist < 24.0f || dist > 1600.0f) continue;
+                    vec3_t ang;
+                    vectoangles2(dir, ang);
+                    float dy = anglemod(ang[YAW] - viewangles[YAW]);
+                    if (dy > 180.0f) dy -= 360.0f;
+                    float dp = anglemod(ang[PITCH] - viewangles[PITCH]);
+                    if (dp > 180.0f) dp -= 360.0f;
+                    float err = hypotf(dy, dp);
+                    if (err < best_ang) {
+                        best_ang = err;
+                        best_yaw_err = dy;
+                        best_pitch_err = dp;
+                        best_dist = dist;
+                        found = true;
+                    }
+                }
+            } else {
+                for (int i = 0; i < cl.frame.numEntities; i++) {
+                    const entity_state_t *es = &cl.entityStates[(cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK];
+                    if (es->number == cl.frame.clientNum + 1 || !es->modelindex) continue;
+                    if (!(es->effects & EF_ANIM_ALL) && es->solid == 0) continue;
+                    vec3_t dir;
+                    VectorSubtract(es->origin, vieworg, dir);
+                    dir[2] += 16.0f;
+                    float dist = VectorLength(dir);
+                    if (dist < 24.0f || dist > 1600.0f) continue;
+                    vec3_t ang;
+                    vectoangles2(dir, ang);
+                    float dy = anglemod(ang[YAW] - viewangles[YAW]);
+                    if (dy > 180.0f) dy -= 360.0f;
+                    float dp = anglemod(ang[PITCH] - viewangles[PITCH]);
+                    if (dp > 180.0f) dp -= 360.0f;
+                    float err = hypotf(dy, dp);
+                    if (err < best_ang) {
+                        best_ang = err;
+                        best_yaw_err = dy;
+                        best_pitch_err = dp;
+                        best_dist = dist;
+                        found = true;
+                    }
+                }
+            }
+
+            if (found) {
+                in_aim_assist_input_t aai = {
+                    .strength = joy_aim_assist->value,
+                    .allowed_in_session = true,
+                    .has_target = true,
+                    .stick_moving = (fabsf(look_yaw) > 0.02f || fabsf(look_pitch) > 0.02f),
+                    .target_yaw_err_deg = best_yaw_err,
+                    .target_pitch_err_deg = best_pitch_err,
+                    .target_dist = best_dist,
+                    .cone_deg = cone,
+                    .dt_sec = dt_sec,
+                };
+                in_aim_assist_output_t aao;
+                IN_AimAssist_Compute(&aai, &aao);
+                if (aao.engaged) {
+                    look_yaw *= aao.slowdown_factor;
+                    look_pitch *= aao.slowdown_factor;
+                    direct_yaw -= aao.delta_yaw_deg;
+                    direct_pitch += aao.delta_pitch_deg;
+                }
+            }
+        }
+    }
 
     if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !CL_Wheel_IsOpen()) {
         direct_yaw += IN_SmoothTurn_Step(&gp.smooth_yaw, dt_sec);
@@ -948,7 +1087,33 @@ static void IN_Gamepad_UpdateLightbar(void)
     gp.last_led_update_ms = com_eventTime;
 
     uint8_t r = 36, g = 96, b = 180; // Calm blue in menus / idle
-    if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameUsesQ1Runtime()) {
+    if (Com_GameUsesQ1Runtime() && Q1_CL_IsActive() && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE))) {
+        /* Quake 1 / Q1RE / Hexen II health, damage, underwater & powerup lightbar (#92) */
+        int hp = q1_cl.stats[Q1_STAT_HEALTH];
+        float dmg = (float)q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent / 255.0f;
+        if (dmg > 0.18f) {
+            r = 255; g = 24; b = 16; // Immediate red flash on damage
+        } else if (hp <= 0) {
+            r = 90; g = 0; b = 0;
+        } else if (q1_cl.items & Q1_IT_QUAD) {
+            r = 60; g = 110; b = 255; // Quad Damage royal blue
+        } else if (q1_cl.items & Q1_IT_INVULNERABILITY) {
+            r = 255; g = 40; b = 40; // Pentagram crimson
+        } else if (q1_cl.items & Q1_IT_INVISIBILITY) {
+            r = 160; g = 175; b = 210; // Ring of Shadows spectral mist
+        } else if (hp < 25) {
+            float pulse = 0.5f + 0.5f * sinf((float)com_eventTime * 0.012f);
+            r = (uint8_t)(120 + (int)(135.0f * pulse));
+            g = 12;
+            b = 8;
+        } else if (hp < 60) {
+            r = 220; g = 135; b = 18; // Amber warning
+        } else if (q1_cl.inwater) {
+            r = 24; g = 160; b = 220; // Cyan underwater
+        } else {
+            r = 28; g = 185; b = 88; // Healthy emerald
+        }
+    } else if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameUsesQ1Runtime()) {
         int hp = cl.frame.ps.stats[STAT_HEALTH];
         float dmg = cl.refdef.damage_blend[3];
         if (dmg > 0.18f) {
@@ -992,9 +1157,61 @@ static void IN_Gamepad_StopHardwareRumble(void)
     gp.rumble_hardware_active = false;
 }
 
+static void IN_Gamepad_ResetAdaptiveTriggers(void)
+{
+    if (!gp.gamepad || !gp.is_dualsense || !gp.trigger_report_active)
+        return;
+    uint8_t off_report[IN_DUALSENSE_EFFECT_REPORT_SIZE];
+    if (IN_DualSense_BuildTriggerReport(NULL, NULL, off_report)) {
+        (void)SDL_SendGamepadEffect(gp.gamepad, off_report, (int)sizeof(off_report));
+    }
+    memset(gp.last_trigger_report, 0, sizeof(gp.last_trigger_report));
+    gp.trigger_report_active = false;
+}
+
+static void IN_Gamepad_UpdateAdaptiveTriggers(void)
+{
+    if (!gp.gamepad || !gp.is_dualsense)
+        return;
+
+    bool enabled = (joy_adaptive_triggers && joy_adaptive_triggers->integer != 0);
+    bool in_game = !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) &&
+                   ((Com_GameUsesQ1Runtime() && Q1_CL_IsActive() && !q1_cls.demoplayback) ||
+                    (!Com_GameUsesQ1Runtime() && cls.state == ca_active && !cls.demo.playback));
+
+    if (!enabled || !in_game) {
+        IN_Gamepad_ResetAdaptiveTriggers();
+        return;
+    }
+
+    if (gp.last_trigger_update_ms && (com_eventTime - gp.last_trigger_update_ms) < 80u)
+        return;
+    gp.last_trigger_update_ms = com_eventTime;
+
+    bool is_q1 = Com_GameUsesQ1Runtime();
+    int active_weapon = is_q1 ? q1_cl.stats[Q1_STAT_ACTIVEWEAPON] : cl.frame.ps.gunindex;
+    float strength = joy_adaptive_triggers_strength ? joy_adaptive_triggers_strength->value : 0.7f;
+
+    in_trigger_effect_t left_fx, right_fx;
+    IN_DualSense_ProfileForWeapon(is_q1, active_weapon, strength, &left_fx, &right_fx);
+
+    uint8_t report[IN_DUALSENSE_EFFECT_REPORT_SIZE];
+    if (!IN_DualSense_BuildTriggerReport(&left_fx, &right_fx, report))
+        return;
+
+    if (!gp.trigger_report_active ||
+        memcmp(report, gp.last_trigger_report, sizeof(report)) != 0) {
+        if (SDL_SendGamepadEffect(gp.gamepad, report, (int)sizeof(report))) {
+            memcpy(gp.last_trigger_report, report, sizeof(report));
+            gp.trigger_report_active = true;
+        }
+    }
+}
+
 static void IN_Gamepad_CloseActiveDevice(void)
 {
     IN_Gamepad_StopHardwareRumble();
+    IN_Gamepad_ResetAdaptiveTriggers();
 
     if (gp.gamepad) {
         if (gp.has_gyro && gp.gyro_sensor_type != SDL_SENSOR_INVALID)
@@ -1018,6 +1235,8 @@ static void IN_Gamepad_CloseActiveDevice(void)
     gp.has_trigger_rumble = false;
     gp.has_led = false;
     gp.led_valid = false;
+    gp.is_dualsense = false;
+    gp.trigger_report_active = false;
     gp.touchpad_touched = false;
     gp.gyro_sensor_type = SDL_SENSOR_INVALID;
     gp.accel_sensor_type = SDL_SENSOR_INVALID;
@@ -1139,6 +1358,7 @@ static void IN_Gamepad_RefreshDevices(void)
             gp.has_trigger_rumble = props ? SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false) : false;
             gp.has_led = props ? (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false) ||
                                   SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_MONO_LED_BOOLEAN, false)) : false;
+            gp.is_dualsense = (real_type == SDL_GAMEPAD_TYPE_PS5);
 
             IN_Gamepad_ConfigureSensors();
             IN_Gamepad_UpdateBatteryLabel();
@@ -1622,6 +1842,7 @@ void IN_Gamepad_Frame(void)
     IN_Gamepad_PollActiveDevice(dt_sec);
     IN_Gamepad_StepHapticsHardware(dt_sec);
     IN_Gamepad_UpdateLightbar();
+    IN_Gamepad_UpdateAdaptiveTriggers();
 }
 
 void IN_Gamepad_EnumDevices(void (*sink)(int index, const char *name, void *ctx), void *ctx)

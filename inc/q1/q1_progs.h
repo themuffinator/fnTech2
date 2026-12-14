@@ -169,6 +169,7 @@ typedef struct {
     int                 ofs_gravity;    // per-entity gravity multiplier
     int                 ofs_modelflags; // optional modelflags override
     int                 ofs_pitch_speed; // optional pitch_speed for changepitch
+    int                 ofs_weaponskin; // optional weaponskin for first-person vm->skinnum (#99)
 
     /* Optional mod callback function indices (0 if absent) */
     q1_func_t           fn_SV_ParseClientCommand;
@@ -237,6 +238,18 @@ bool        Q1_ED_ParseEpair(void *base, const q1_ddef32_t *key, const char *s);
 const char *Q1_ED_ParseEdict(const char *data, q1_edict_t *ent);
 const char *Q1_ED_ParseGlobals(const char *data);
 void        Q1_ED_LoadFromFile(const char *data);
+
+/* Opt-in CRC-verified built-in map fixes (sv_map_fixes 1; #74).
+ * Retail entity-string CRC-16/CCITT values observed directly from retail id1/PAK1.PAK:
+ *   dm2.bsp  ("Claustrophobopolis", 17848 chars): 0xc67c (missing worldspawn.sounds = 5)
+ *   e4m7.bsp ("Azure Agony",        38716 chars): 0xe155 (t80/t81/t82 origins 4u too high) */
+#define Q1_MAPFIX_CRC_DM2   0xc67cu
+#define Q1_MAPFIX_CRC_E4M7  0xe155u
+
+bool Q1_ApplyMapFixToEdict(const char *mapname, uint16_t ent_crc,
+                           bool map_fixes_enabled,
+                           const char *classname, const char *targetname,
+                           float *sounds, vec3_t origin);
 
 /* Savegame serialization helpers */
 void Q1_ED_WriteGlobals(qhandle_t f);

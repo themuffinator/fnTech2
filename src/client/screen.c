@@ -422,7 +422,11 @@ void SCR_DemoBar_MouseMove(int x, int y)
 
     if (scr_demobar_ui.dragging && scr_demobar_ui.active && scr_demobar_ui.track_w > 0) {
         float pct = ((float)(x - scr_demobar_ui.track_x) / (float)scr_demobar_ui.track_w) * 100.0f;
-        CL_DemoSeekPercent(pct);
+        if (Com_GameUsesQ1Runtime()) {
+            Q1_CL_DemoSeekPercent(pct);
+        } else {
+            CL_DemoSeekPercent(pct);
+        }
     }
 }
 
@@ -485,7 +489,63 @@ bool SCR_DemoBar_KeyEvent(int key, bool down)
         mx >= scr_demobar_ui.track_x && mx < scr_demobar_ui.track_x + scr_demobar_ui.track_w) {
         float pct = ((float)(mx - scr_demobar_ui.track_x) / (float)scr_demobar_ui.track_w) * 100.0f;
         scr_demobar_ui.dragging = true;
-        CL_DemoSeekPercent(pct);
+        if (Com_GameUsesQ1Runtime()) {
+            Q1_CL_DemoSeekPercent(pct);
+        } else {
+            CL_DemoSeekPercent(pct);
+        }
+        return true;
+    }
+    return false;
+}
+
+/* Optional keyboard shortcuts during Q1/Q2 demo playback (0-9 seek 0%-90%,
+ * ','/'.' single-frame step, Home/End, '['/']' speed, Space pause; #95).
+ * Strictly respects user keybindings: caller only invokes for unbound keys. */
+bool SCR_DemoBar_HandleShortcutKey(int key)
+{
+    cvar_t *sc = Cvar_FindVar("cl_demo_shortcuts");
+    if (sc && !sc->integer) {
+        return false;
+    }
+
+    const bool is_q1 = Com_GameUsesQ1Runtime();
+    if (key >= '0' && key <= '9') {
+        float pct = (float)(key - '0') * 10.0f;
+        if (is_q1) Q1_CL_DemoSeekPercent(pct);
+        else       CL_DemoSeekPercent(pct);
+        return true;
+    }
+    if (key == ',') {
+        if (is_q1) Q1_CL_DemoStep(-1);
+        else       CL_DemoStep(-1);
+        return true;
+    }
+    if (key == '.') {
+        if (is_q1) Q1_CL_DemoStep(1);
+        else       CL_DemoStep(1);
+        return true;
+    }
+    if (key == K_HOME) {
+        if (is_q1) Q1_CL_DemoSeekPercent(0.0f);
+        else       CL_DemoSeekPercent(0.0f);
+        return true;
+    }
+    if (key == K_END) {
+        if (is_q1) Q1_CL_DemoSeekPercent(99.0f);
+        else       CL_DemoSeekPercent(99.0f);
+        return true;
+    }
+    if (key == K_SPACE) {
+        Cbuf_AddText(&cmd_buffer, "demo_pause\n");
+        return true;
+    }
+    if (key == '[') {
+        Cbuf_AddText(&cmd_buffer, "demo_speed slower\n");
+        return true;
+    }
+    if (key == ']') {
+        Cbuf_AddText(&cmd_buffer, "demo_speed faster\n");
         return true;
     }
     return false;
@@ -611,6 +671,17 @@ static void SCR_DrawDemo(void)
 
     if (!scr_demobar->integer) {
         scr_demobar_ui.dragging = false;
+        return;
+    }
+
+    if (Com_GameUsesQ1Runtime()) {
+        float q1_prog = 0.0f, q1_spd = 1.0f;
+        bool q1_paused = false;
+        double q1_cur = 0.0, q1_tot = 0.0;
+        if (Q1_CL_GetDemoBarInfo(&q1_prog, &q1_paused, &q1_spd, &q1_cur, &q1_tot)) {
+            int fake_frames = (int)(q1_cur * (double)BASE_FRAMERATE);
+            draw_progress_bar(q1_prog, q1_paused, fake_frames);
+        }
         return;
     }
 
@@ -1208,7 +1279,9 @@ Keybinding command
 */
 static void SCR_SizeUp_f(void)
 {
-    Cvar_SetInteger(scr_viewsize, scr_viewsize->integer + 10, FROM_CONSOLE);
+    int max_vs = Com_GameUsesQ1Runtime() ? 120 : 100;
+    int next = min(scr_viewsize->integer + 10, max_vs);
+    Cvar_SetInteger(scr_viewsize, next, FROM_CONSOLE);
 }
 
 /*
@@ -1220,7 +1293,9 @@ Keybinding command
 */
 static void SCR_SizeDown_f(void)
 {
-    Cvar_SetInteger(scr_viewsize, scr_viewsize->integer - 10, FROM_CONSOLE);
+    int min_vs = Com_GameUsesQ1Runtime() ? 30 : 40;
+    int next = max(scr_viewsize->integer - 10, min_vs);
+    Cvar_SetInteger(scr_viewsize, next, FROM_CONSOLE);
 }
 
 /*
@@ -2825,6 +2900,11 @@ static void SCR_DrawActive(void)
                     SCR_DrawNowPlaying(color);
                     R_SetScale(1.0f);
                 }
+            }
+            if (!(cls.key_dest & KEY_MENU)) {
+                scr.hud_height = r_config.height;
+                scr.hud_width = r_config.width;
+                SCR_DrawDemo();
             }
         }
         return;

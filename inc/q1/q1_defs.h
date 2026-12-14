@@ -272,6 +272,7 @@ enum {
     Q1_STAT_TOTALMONSTERS   = 12,
     Q1_STAT_SECRETS         = 13,
     Q1_STAT_MONSTERS        = 14,
+    Q1_STAT_WEAPONSKIN      = 25,
     Q1_MAX_CL_STATS         = 256,
 };
 

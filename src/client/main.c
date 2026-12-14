@@ -755,6 +755,11 @@ static void CL_Rcon_f(void)
 {
     netadr_t    address;
 
+    if (Com_GameIsQ1()) {
+        Q1_CL_Rcon_f();
+        return;
+    }
+
     if (Cmd_Argc() < 2) {
         Com_Printf("Usage: %s <command>\n", Cmd_Argv(0));
         return;
@@ -3216,7 +3221,7 @@ static void CL_InitLocal(void)
     }
     info_rate = Cvar_Get("rate", "15000", CVAR_USERINFO | CVAR_ARCHIVE);
     info_msg = Cvar_Get("msg", "1", CVAR_USERINFO | CVAR_ARCHIVE);
-    info_hand = Cvar_Get("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);
+    info_hand = Cvar_Get("hand", Com_GameUsesQ1Runtime() ? "2" : "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand->changed = info_hand_changed;
     info_bobskip = Cvar_Get("bobskip", "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_fov = Cvar_Get("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);

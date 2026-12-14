@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_dma.c -- main control for any streaming sound output device
 
 #include "sound.h"
+#include "qal_hotplug.h"
 #include "common/intreadwrite.h"
 
 #define PAINTBUFFER_SIZE    2048
@@ -34,6 +35,7 @@ cvar_t      *s_khz;
 static cvar_t       *s_testsound;
 static cvar_t       *s_swapstereo;
 static cvar_t       *s_mixahead;
+static cvar_t       *s_dma_resample;
 
 static float    snd_vol;
 
@@ -80,17 +82,20 @@ static sfxcache_t *DMA_UploadSfx(sfx_t *sfx)
 
     Q_assert(stepscale == 1.0 || s_info.samples <= MAX_SFX_SAMPLES);
 
-// resample / decimate to the current source rate
+// resample / decimate to the current source rate (optional linear interpolation; #93)
     if (s_info.rate == dma.speed) // fast special case
         memcpy(sc->data, s_info.data, size);
-    else if (sc->width == 1 && sc->channels == 1) {
-        RESAMPLE sc->data[i] = s_info.data[j]; }
-    } else if (sc->width == 2 && sc->channels == 2) {
-        RESAMPLE memcpy(sc->data + i * 4, s_info.data + j * 4, 4); }
-    } else {
-        RESAMPLE ((uint16_t *)sc->data)[i] = ((uint16_t *)s_info.data)[j]; }
+    else {
+        bool linear = (!s_dma_resample || s_dma_resample->integer != 0);
+        DMA_ResamplePCM(s_info.data, s_info.samples,
+                        sc->width, sc->channels,
+                        sc->data, outcount,
+                        fracstep, linear);
     }
 
+    (void)i;
+    (void)j;
+    (void)frac;
     return sc;
 }
 
@@ -580,6 +585,7 @@ static bool DMA_Init(void)
     s_mixahead = Cvar_Get("s_mixahead", "0.1", CVAR_ARCHIVE);
     s_testsound = Cvar_Get("s_testsound", "0", 0);
     s_swapstereo = Cvar_Get("s_swapstereo", "0", 0);
+    s_dma_resample = Cvar_Get("s_dma_resample", "1", CVAR_ARCHIVE | CVAR_SOUND);
     cvar_t *s_driver = Cvar_Get("s_driver", "", CVAR_SOUND);
 
     for (i = 0; s_drivers[i]; i++) {

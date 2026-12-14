@@ -81,6 +81,7 @@ void IN_Gamepad_RumbleFull(float low_freq, float high_freq,
                            float left_trigger, float right_trigger,
                            unsigned duration_ms);
 void IN_Gamepad_HapticMuzzleFlash(int weapon_mz, bool silenced);
+void IN_Gamepad_HapticQ1WeaponFire(int active_weapon);
 void IN_Gamepad_HapticExplosion(float distance, float radius, float strength);
 void IN_Gamepad_HapticDamage(float damage_amount, float right_dot);
 void IN_Gamepad_HapticLanding(float intensity);

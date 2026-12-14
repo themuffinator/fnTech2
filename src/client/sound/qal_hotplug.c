@@ -471,3 +471,139 @@ float S_ComputeToastAlpha(int mode, uint64_t now_ms, uint64_t start_ms, uint64_t
     }
     return 1.0f;
 }
+
+static bool qal_ieq_ci(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return false;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool qal_contains_ci(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !*needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+int QAL_ResolveResamplerIndex(const char *mode_str,
+                              const char *const *names,
+                              int count,
+                              int default_idx)
+{
+    if (count <= 0)
+        return 0;
+    if (default_idx < 0 || default_idx >= count)
+        default_idx = 0;
+    if (!mode_str || !mode_str[0] || qal_ieq_ci(mode_str, "default") || qal_ieq_ci(mode_str, "auto"))
+        return default_idx;
+
+    /* Numeric index directly (e.g. "0", "1", "2") */
+    bool all_digits = true;
+    for (const char *p = mode_str; *p; p++) {
+        if (!isdigit((unsigned char)*p)) {
+            all_digits = false;
+            break;
+        }
+    }
+    if (all_digits) {
+        int idx = atoi(mode_str);
+        if (idx >= 0 && idx < count)
+            return idx;
+        return default_idx;
+    }
+
+    if (!names)
+        return default_idx;
+
+    /* Pass 1: exact case-insensitive match */
+    for (int i = 0; i < count; i++) {
+        if (names[i] && qal_ieq_ci(names[i], mode_str))
+            return i;
+    }
+
+    /* Pass 2: case-insensitive substring match (e.g. "cubic" -> "Cubic Spline", "bsinc" -> "Fast BSinc12") */
+    for (int i = 0; i < count; i++) {
+        if (names[i] && qal_contains_ci(names[i], mode_str))
+            return i;
+    }
+
+    return default_idx;
+}
+
+static inline int16_t dma_read_s16(const uint8_t *p)
+{
+    int16_t v = 0;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline void dma_write_s16(uint8_t *p, int16_t v)
+{
+    memcpy(p, &v, sizeof(v));
+}
+
+void DMA_ResamplePCM(const void *src, int src_samples,
+                     int width, int channels,
+                     void *dst, int out_samples,
+                     int64_t fracstep, bool linear_interp)
+{
+    if (!src || !dst || src_samples <= 0 || out_samples <= 0)
+        return;
+    if (width != 1 && width != 2)
+        return;
+    if (channels != 1 && channels != 2)
+        return;
+    if (fracstep < 1)
+        fracstep = 1;
+
+    const uint8_t *s8 = (const uint8_t *)src;
+    uint8_t *d8 = (uint8_t *)dst;
+    const int last = src_samples - 1;
+
+    int64_t frac = 0;
+    for (int i = 0; i < out_samples; i++, frac += fracstep) {
+        int j = (int)(frac >> 8);
+        if (j > last) j = last;
+        int j1 = (j < last) ? (j + 1) : last;
+        int alpha = linear_interp ? (int)(frac & 0xff) : 0;
+
+        for (int ch = 0; ch < channels; ch++) {
+            int idx0 = j * channels + ch;
+            int idx1 = j1 * channels + ch;
+            int oidx = i * channels + ch;
+
+            if (width == 1) {
+                /* 8-bit unsigned PCM [0..255] */
+                int a = (int)s8[idx0];
+                int b = (int)s8[idx1];
+                int v = a + (((b - a) * alpha) >> 8);
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                d8[oidx] = (uint8_t)v;
+            } else {
+                /* 16-bit signed host-endian PCM [-32768..32767] (endian-safe; #128) */
+                int a = (int)dma_read_s16(s8 + idx0 * 2);
+                int b = (int)dma_read_s16(s8 + idx1 * 2);
+                int v = a + (((b - a) * alpha) >> 8);
+                if (v < -32768) v = -32768;
+                if (v > 32767) v = 32767;
+                dma_write_s16(d8 + oidx * 2, (int16_t)v);
+            }
+        }
+    }
+}

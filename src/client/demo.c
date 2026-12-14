@@ -23,6 +23,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
+#include <time.h>
 
 static byte     demo_buffer[MAX_MSGLEN];
 
@@ -31,6 +33,10 @@ static cvar_t   *cl_demomsglen;
 static cvar_t   *cl_demowait;
 static cvar_t   *cl_demosuspendtoggle;
 static cvar_t   *cl_demo_protocol_kex;
+static cvar_t   *cl_autorecord;
+static cvar_t   *cl_autorecord_max;
+static cvar_t   *cl_demo_shortcuts;
+static int       cl_autorecord_servercount = -1;
 
 q2protoio_ioarg_t demo_q2protoio_ioarg = {.sz_write = &cls.demo.buffer};
 
@@ -1791,8 +1797,78 @@ void CL_CleanupDemos(void)
 CL_DemoFrame
 ====================
 */
+static void CL_AutoRecord_Prune(int max_keep)
+{
+    if (max_keep <= 0) return;
+    int count = 0;
+    void **list = FS_ListFiles("demos", ".dm2", FS_TYPE_REAL | FS_SEARCH_STRIPEXT, &count);
+    if (!list || count <= 0) {
+        if (list) FS_FreeList(list);
+        return;
+    }
+    const char *autos[512];
+    int n_auto = 0;
+    for (int i = 0; i < count && n_auto < (int)q_countof(autos); i++) {
+        const char *name = (const char *)list[i];
+        if (name && !Q_strncasecmp(name, "auto_", 5)) {
+            autos[n_auto++] = name;
+        }
+    }
+    for (int i = 0; i < n_auto; i++) {
+        for (int j = i + 1; j < n_auto; j++) {
+            if (Q_stricmp(autos[j], autos[i]) < 0) {
+                const char *tmp = autos[i];
+                autos[i] = autos[j];
+                autos[j] = tmp;
+            }
+        }
+    }
+    int to_delete = n_auto - max_keep;
+    for (int i = 0; i < to_delete; i++) {
+        FS_RemoveFile(va("demos/%s.dm2", autos[i]));
+    }
+    FS_FreeList(list);
+}
+
+static void CL_AutoRecord_Check(void)
+{
+    if (!cl_autorecord || !cl_autorecord->integer) {
+        return;
+    }
+    if (Com_GameUsesQ1Runtime() || cls.demo.playback || cls.demo.recording) {
+        return;
+    }
+    if (cls.state != ca_active || !cl.mapname[0]) {
+        return;
+    }
+    if (cl_autorecord_servercount == cl.servercount) {
+        return;
+    }
+    cl_autorecord_servercount = cl.servercount;
+
+    time_t now = time(NULL);
+    struct tm tmbuf;
+    memset(&tmbuf, 0, sizeof(tmbuf));
+#ifdef _WIN32
+    localtime_s(&tmbuf, &now);
+#else
+    localtime_r(&now, &tmbuf);
+#endif
+    char stem[96];
+    Q1_CL_FormatAutoDemoName(cl.mapname,
+                             tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
+                             tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec,
+                             stem, sizeof(stem));
+    if (cl_autorecord_max && cl_autorecord_max->integer > 0) {
+        CL_AutoRecord_Prune(cl_autorecord_max->integer > 1 ? cl_autorecord_max->integer - 1 : 0);
+    }
+    Cbuf_AddText(&cmd_buffer, va("record %s\n", stem));
+}
+
 void CL_DemoFrame(void)
 {
+    CL_AutoRecord_Check();
+
     if (!cls.demo.playback) {
         return;
     }
@@ -1854,6 +1930,9 @@ void CL_InitDemos(void)
     cl_demowait = Cvar_Get("cl_demowait", "0", 0);
     cl_demosuspendtoggle = Cvar_Get("cl_demosuspendtoggle", "1", 0);
     cl_demo_protocol_kex = Cvar_Get("cl_demo_protocol_kex", "1", 0);
+    cl_autorecord = Cvar_Get("cl_autorecord", "0", CVAR_ARCHIVE);
+    cl_autorecord_max = Cvar_Get("cl_autorecord_max", "0", CVAR_ARCHIVE);
+    cl_demo_shortcuts = Cvar_Get("cl_demo_shortcuts", "1", CVAR_ARCHIVE);
 
     Cmd_Register(c_demo);
 }

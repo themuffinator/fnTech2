@@ -298,11 +298,18 @@ typedef struct {
 
 #define Q1_CENTERSTRING_SIZE 4096
 
-    /* HUD / centerprint / finale state */
+    /* HUD / centerprint / finale / mapper readout state */
     char                centerstring[Q1_CENTERSTRING_SIZE];
     double              centertime_off;
     double              centertime_start;
     int                 center_lines;
+    double              mapname_banner_time;
+    int                 last_wpoly;
+    int                 last_epoly;
+    int                 last_dlights;
+    float               last_frametime_ms;
+    qhandle_t           crosshair_custom_pic;
+    char                crosshair_custom_key[64];
     bool                showscores;
     bool                loading;
 
@@ -351,6 +358,7 @@ extern q1_wad_t             q1_gfx_wad;
 void Q1_CL_Init(void);
 void Q1_CL_Shutdown(void);
 void Q1_CL_Frame(double frametime);
+void Q1_CL_Rcon_f(void);
 void Q1_CL_RegisterMedia(void);
 void Q1_CL_OnGameChanged(void);
 void Q1_CL_Disconnect(void);
@@ -376,6 +384,14 @@ void Q1_CL_WriteDemoMessage(const sizebuf_t *msg);
 void Q1_CL_FinishTimeDemo(void);
 bool Q1_CL_DemoSeek(double target_time);
 bool Q1_CL_DemoRewind(double delta_seconds);
+bool Q1_CL_IsDemoPlayback(void);
+bool Q1_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_speed,
+                          double *out_cur_time, double *out_total_time);
+void Q1_CL_DemoSeekPercent(float percent);
+void Q1_CL_DemoStep(int delta_frames);
+void Q1_CL_DemoAdjustSpeed(bool faster);
+void Q1_CL_DemoPauseToggle(void);
+void Q1_CL_MaybeAutoRecord(const char *mapname);
 void Q1_CL_CenterPrint(const char *str);
 void Q1_CL_AddStuffText(const char *text);
 void Q1_CL_ReloadMapMedia(void);
@@ -510,6 +526,49 @@ static inline float Q1_SmoothStairZ(double cur_z, bool onground, double dt,
     }
     *oldz = cur_z;
     return 0.0f;
+}
+
+/* Compute client entity interpolation fraction in [0, 1] between mtime1 and mtime0.
+ * When connected to a local loopback server (use_local_phase), derives the exact
+ * sub-tick phase from the server's fixed-step accumulator so moving platforms and
+ * entities progress smoothly at arbitrary refresh rates (60/72/120/144/240+ Hz)
+ * without frac=1.0 stalls or timer-beat jitter (#107). */
+static inline float Q1_CL_ComputeLerpFrac(double *cl_time,
+                                          double mtime0, double mtime1,
+                                          bool timedemo,
+                                          bool use_local_phase,
+                                          double local_accum, double local_step)
+{
+    double span = mtime0 - mtime1;
+    if (span <= 0.0 || span > 0.1 || timedemo) {
+        if (cl_time) {
+            *cl_time = mtime0;
+        }
+        return 1.0f;
+    }
+
+    if (use_local_phase && local_step > 0.0) {
+        double phase = local_accum / local_step;
+        if (phase < 0.0) phase = 0.0;
+        if (phase > 1.0) phase = 1.0;
+        if (cl_time) {
+            *cl_time = mtime1 + phase * span;
+        }
+        return (float)phase;
+    }
+
+    if (!cl_time) {
+        return 1.0f;
+    }
+    if (*cl_time > mtime0) {
+        *cl_time = mtime0;
+        return 1.0f;
+    }
+    if (*cl_time < mtime1) {
+        *cl_time = mtime1;
+        return 0.0f;
+    }
+    return (float)((*cl_time - mtime1) / span);
 }
 
 typedef struct {
@@ -938,6 +997,96 @@ static inline void Q1_CL_UpdateChaseCam(const bsp_t *world, const vec3_t eye_org
     }
 
     VectorCopy(chase_pos, out_vieworg);
+}
+
+static inline const char *Q1_SkillName(int skill)
+{
+    if (skill <= 0) return "Easy";
+    if (skill == 1) return "Normal";
+    if (skill == 2) return "Hard";
+    return "Nightmare";
+}
+
+/* Evaluate first-person viewmodel Ring of Shadows visibility and alpha (#99). */
+static inline float Q1_CalcRingAlpha(bool invisible, float r_ringalpha, bool *out_draw)
+{
+    if (!invisible) {
+        if (out_draw) *out_draw = true;
+        return 1.0f;
+    }
+    if (r_ringalpha <= 0.0f) {
+        if (out_draw) *out_draw = false;
+        return 0.0f;
+    }
+    if (out_draw) *out_draw = true;
+    return Q_clipf(r_ringalpha, 0.0f, 1.0f);
+}
+
+/* Compute viewmodel local-space (forward, right, up) offset from hand alignment,
+ * explicit gun offsets, and optional figure-8 lateral cl_bobmodel sway (#99).
+ * hand_mode matches Q2/fnTech2 convention: 0 = right, 1 = left, 2 = center (Q1 default). */
+static inline void Q1_CalcViewmodelOffset(int hand_mode,
+                                          float gunx, float guny, float gunz,
+                                          bool bobmodel, double cl_time,
+                                          const vec3_t velocity, bool onground,
+                                          vec3_t out_local_ofs)
+{
+    float fwd_ofs = Q_clipf(gunx, -16.0f, 16.0f);
+    float right_ofs = Q_clipf(guny, -16.0f, 16.0f);
+    float up_ofs = Q_clipf(gunz, -16.0f, 16.0f);
+
+    if (hand_mode == 0) {
+        right_ofs += 3.5f;
+    } else if (hand_mode == 1) {
+        right_ofs -= 3.5f;
+    }
+
+    if (bobmodel && onground && velocity) {
+        float hspeed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+        float scale = Q_clipf(hspeed / 320.0f, 0.0f, 1.0f);
+        if (scale > 0.01f) {
+            double phase = cl_time * 7.0;
+            right_ofs += sinf((float)phase) * 1.15f * scale;
+            up_ofs    += -fabsf(cosf((float)phase)) * 0.65f * scale;
+        }
+    }
+
+    out_local_ofs[0] = fwd_ofs;
+    out_local_ofs[1] = right_ofs;
+    out_local_ofs[2] = up_ofs;
+}
+
+/* Format timestamped cl_autorecord demo stem: auto_<sanitized_map>_YYYYMMDD_HHMMSS (#95). */
+static inline size_t Q1_CL_FormatAutoDemoName(const char *mapname,
+                                              int year, int mon, int day,
+                                              int hour, int min, int sec,
+                                              char *out, size_t out_sz)
+{
+    if (!out || !out_sz) {
+        return 0;
+    }
+    const char *base = (mapname && mapname[0]) ? COM_SkipPath(mapname) : "map";
+    char clean[48];
+    size_t cl = 0;
+    for (const char *p = base; *p && cl + 1 < sizeof(clean); p++) {
+        if (*p == '.' && (!Q_stricmp(p, ".bsp") || !Q_stricmp(p, ".dem"))) {
+            break;
+        }
+        unsigned char c = (unsigned char)*p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            clean[cl++] = (char)c;
+        } else {
+            clean[cl++] = '_';
+        }
+    }
+    if (cl == 0) {
+        Q_strlcpy(clean, "map", sizeof(clean));
+    } else {
+        clean[cl] = '\0';
+    }
+    return (size_t)Q_snprintf(out, out_sz, "auto_%s_%04d%02d%02d_%02d%02d%02d",
+                              clean, year, mon, day, hour, min, sec);
 }
 
 #ifdef __cplusplus

@@ -60,6 +60,13 @@ static cvar_t      *q1_cl_bobup;
 static cvar_t      *q1_cl_rollangle;
 static cvar_t      *q1_cl_rollspeed;
 static cvar_t      *q1_r_drawviewmodel;
+static cvar_t      *q1_r_ringalpha;
+static cvar_t      *q1_cl_bobmodel;
+static cvar_t      *q1_cl_gunx;
+static cvar_t      *q1_cl_guny;
+static cvar_t      *q1_cl_gunz;
+static cvar_t      *q1_r_speeds;
+static cvar_t      *q1_crosshair_image;
 static cvar_t      *q1_r_lerpmodels;
 static cvar_t      *q1_v_contentblend;
 static cvar_t      *q1_v_damagecshift;
@@ -1278,21 +1285,16 @@ void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from)
 
 static float Q1_CL_LerpPoint(void)
 {
-    float f = (float)(q1_cl.mtime[0] - q1_cl.mtime[1]);
-    if (f <= 0.0f || f > 0.1f || q1_cls.timedemo) {
-        q1_cl.time = q1_cl.mtime[0];
-        return 1.0f;
-    }
+    double sv_accum = 0.0, sv_step = 0.0;
+    const bool use_local_phase =
+        !q1_cls.demoplayback &&
+        q1_cls.netcon && q1_cls.netcon->is_loopback &&
+        Q1_SV_GetInterpolationPhase(&sv_accum, &sv_step);
 
-    if (q1_cl.time > q1_cl.mtime[0]) {
-        q1_cl.time = q1_cl.mtime[0];
-        return 1.0f;
-    }
-    if (q1_cl.time < q1_cl.mtime[1]) {
-        q1_cl.time = q1_cl.mtime[1];
-        return 0.0f;
-    }
-    return (float)((q1_cl.time - q1_cl.mtime[1]) / f);
+    return Q1_CL_ComputeLerpFrac(&q1_cl.time,
+                                 q1_cl.mtime[0], q1_cl.mtime[1],
+                                 q1_cls.timedemo,
+                                 use_local_phase, sv_accum, sv_step);
 }
 
 static void Q1_CL_RelinkEntities(float frac)
@@ -1809,7 +1811,37 @@ static void Q1_CL_SendMove(void)
  * Scene submission (OpenGL + Vulkan parity via R_RenderFrame)
  * ========================================================================= */
 
-static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
+/* Dynamically growing client render-entity submission pool so mega-maps
+ * (e.g. Arcane Dimensions ad_fbg / ad_sepulcher) never truncate past 2048 (#110). */
+#define Q1_MAX_RENDER_ENTITIES 16384
+
+static entity_t *q1_render_ents;
+static int       q1_render_ents_cap;
+
+static entity_t *Q1_AllocRenderEntitySlot(int *out_count, int max_ents)
+{
+    if (*out_count >= max_ents) {
+        return NULL;
+    }
+    if (*out_count >= q1_render_ents_cap) {
+        int new_cap = (q1_render_ents_cap > 0) ? (q1_render_ents_cap * 2) : MAX_ENTITIES;
+        if (new_cap > max_ents) {
+            new_cap = max_ents;
+        }
+        if (new_cap <= *out_count) {
+            return NULL;
+        }
+        entity_t *grown = Z_Realloc(q1_render_ents, (size_t)new_cap * sizeof(entity_t));
+        if (!grown) {
+            return NULL;
+        }
+        q1_render_ents = grown;
+        q1_render_ents_cap = new_cap;
+    }
+    return &q1_render_ents[(*out_count)++];
+}
+
+static void Q1_AddRenderEntity(int *out_count, int max_ents,
                                const q1_cl_entity_t *src, int ent_id, bool is_static)
 {
     if (*out_count >= max_ents) return;
@@ -1821,7 +1853,8 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
     const char *mname = q1_cl.model_names[src->modelindex];
     bool is_bmodel = (mname[0] == '*');
 
-    entity_t *re = &out_list[(*out_count)++];
+    entity_t *re = Q1_AllocRenderEntitySlot(out_count, max_ents);
+    if (!re) return;
     memset(re, 0, sizeof(*re));
     re->model = model;
     re->id = ent_id;
@@ -1933,7 +1966,6 @@ void Q1_CL_RenderScene(void)
         return;
     }
 
-    static entity_t     r_ents[MAX_ENTITIES];
     static dlight_t     r_dlights[MAX_DLIGHTS];
     static particle_t   r_parts[MAX_PARTICLES];
     static lightstyle_t r_styles[MAX_LIGHTSTYLES];
@@ -1976,7 +2008,7 @@ void Q1_CL_RenderScene(void)
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
         if (i == q1_cl.viewentity && !thirdperson) continue;
-        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES - 1, ent, i, false);
+        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, ent, i, false);
     }
 
     /* Lightning beams */
@@ -2007,8 +2039,9 @@ void Q1_CL_RenderScene(void)
 
         vec3_t org;
         VectorCopy(start, org);
-        while (len > 0.0f && num_ents < MAX_ENTITIES - 1) {
-            entity_t *re = &r_ents[num_ents++];
+        while (len > 0.0f && num_ents < Q1_MAX_RENDER_ENTITIES - 1) {
+            entity_t *re = Q1_AllocRenderEntitySlot(&num_ents, Q1_MAX_RENDER_ENTITIES - 1);
+            if (!re) break;
             memset(re, 0, sizeof(*re));
             re->model = b->model;
             VectorCopy(org, re->origin);
@@ -2044,53 +2077,81 @@ void Q1_CL_RenderScene(void)
             }
             if (!visible) continue;
         }
-        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES - 1, se, 10000 + i, true);
+        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, se, 10000 + i, true);
     }
 
-    /* First-person viewmodel (always reserved a slot; supports Q1_SU_WEAPONALPHA) */
-    if (!q1_cl.intermission && !thirdperson &&
-        (!q1_r_drawviewmodel || q1_r_drawviewmodel->integer) &&
-        !(q1_cl.items & Q1_IT_INVISIBILITY) &&
-        q1_cl.stats[Q1_STAT_HEALTH] > 0 &&
-        q1_cl.viewmodel_index > 1 && q1_cl.viewmodel_index < Q1_MAX_MODELS &&
-        q1_cl.model_precache[q1_cl.viewmodel_index] &&
-        num_ents < MAX_ENTITIES) {
-        entity_t *vm = &r_ents[num_ents++];
-        memset(vm, 0, sizeof(*vm));
-        vm->model = q1_cl.model_precache[q1_cl.viewmodel_index];
-        vec3_t fwd, right, up;
-        AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
-        VectorCopy(q1_cl.refdef_vieworg, vm->origin);
-        VectorMA(vm->origin, q1_cl.bob * 0.4f, fwd, vm->origin);
-        vm->origin[2] += q1_cl.bob;
-        {
-            int vs = q1_viewsize ? q1_viewsize->integer : 100;
-            float z_fudge = 0.0f;
-            if (vs <= 100)      z_fudge = 3.0f;
-            else if (vs == 110) z_fudge = 1.5f;
-            VectorMA(vm->origin, z_fudge, up, vm->origin);
-        }
-        VectorCopy(vm->origin, vm->oldorigin);
-        VectorCopy(q1_cl.refdef_viewangles, vm->angles);
-        VectorSet(vm->scale, 1.0f, 1.0f, 1.0f);
-        vm->frame = (unsigned)max(q1_cl.viewmodel_frame, 0);
-        vm->oldframe = (unsigned)max(q1_cl.viewmodel_oldframe, 0);
-        if ((!q1_r_lerpmodels || q1_r_lerpmodels->integer) && vm->frame != vm->oldframe) {
-            double vm_interval = (q1_cl.viewmodel_frame_interval > 0.001f)
-                                     ? (double)q1_cl.viewmodel_frame_interval
-                                     : 0.1;
-            float t = (float)((q1_cl.time - q1_cl.viewmodel_frame_time) / vm_interval);
-            vm->backlerp = Q_clipf(1.0f - t, 0.0f, 1.0f);
-        }
-        vm->flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
-        vm->rgba = COLOR_WHITE;
-        vm->alpha = 1.0f;
-        if (q1_cl.viewmodel_alpha != Q1_ENTALPHA_DEFAULT &&
-            q1_cl.viewmodel_alpha != Q1_ENTALPHA_OPAQUE) {
-            vm->flags |= RF_TRANSLUCENT;
-            vm->alpha = (q1_cl.viewmodel_alpha == Q1_ENTALPHA_ZERO)
-                            ? 0.0f
-                            : ((float)(q1_cl.viewmodel_alpha - 1) / 254.0f);
+    /* First-person viewmodel (always reserved a slot; supports hand/offsets,
+     * cl_bobmodel, r_ringalpha, Q1_SU_WEAPONALPHA, and weaponskin QC field; #99) */
+    {
+        bool vm_ring_draw = true;
+        float ring_alpha = Q1_CalcRingAlpha((q1_cl.items & Q1_IT_INVISIBILITY) != 0,
+                                            q1_r_ringalpha ? q1_r_ringalpha->value : 0.0f,
+                                            &vm_ring_draw);
+        if (!q1_cl.intermission && !thirdperson && vm_ring_draw &&
+            (!q1_r_drawviewmodel || q1_r_drawviewmodel->integer) &&
+            q1_cl.stats[Q1_STAT_HEALTH] > 0 &&
+            q1_cl.viewmodel_index > 1 && q1_cl.viewmodel_index < Q1_MAX_MODELS &&
+            q1_cl.model_precache[q1_cl.viewmodel_index] &&
+            num_ents < Q1_MAX_RENDER_ENTITIES) {
+            entity_t *vm = Q1_AllocRenderEntitySlot(&num_ents, Q1_MAX_RENDER_ENTITIES);
+            if (vm) {
+                memset(vm, 0, sizeof(*vm));
+                vm->model = q1_cl.model_precache[q1_cl.viewmodel_index];
+                vec3_t fwd, right, up;
+                AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
+                VectorCopy(q1_cl.refdef_vieworg, vm->origin);
+                VectorMA(vm->origin, q1_cl.bob * 0.4f, fwd, vm->origin);
+                vm->origin[2] += q1_cl.bob;
+                {
+                    int vs = q1_viewsize ? q1_viewsize->integer : 100;
+                    float z_fudge = 0.0f;
+                    if (vs <= 100)      z_fudge = 3.0f;
+                    else if (vs == 110) z_fudge = 1.5f;
+                    VectorMA(vm->origin, z_fudge, up, vm->origin);
+                }
+                {
+                    cvar_t *hand_cv = Cvar_FindVar("hand");
+                    int hand_mode = hand_cv ? hand_cv->integer : 2;
+                    vec3_t vm_ofs;
+                    Q1_CalcViewmodelOffset(hand_mode,
+                                           q1_cl_gunx ? q1_cl_gunx->value : 0.0f,
+                                           q1_cl_guny ? q1_cl_guny->value : 0.0f,
+                                           q1_cl_gunz ? q1_cl_gunz->value : 0.0f,
+                                           q1_cl_bobmodel && q1_cl_bobmodel->integer != 0,
+                                           q1_cl.time, q1_cl.velocity, q1_cl.onground,
+                                           vm_ofs);
+                    VectorMA(vm->origin, vm_ofs[0], fwd, vm->origin);
+                    VectorMA(vm->origin, vm_ofs[1], right, vm->origin);
+                    VectorMA(vm->origin, vm_ofs[2], up, vm->origin);
+                }
+                VectorCopy(vm->origin, vm->oldorigin);
+                VectorCopy(q1_cl.refdef_viewangles, vm->angles);
+                VectorSet(vm->scale, 1.0f, 1.0f, 1.0f);
+                vm->frame = (unsigned)max(q1_cl.viewmodel_frame, 0);
+                vm->oldframe = (unsigned)max(q1_cl.viewmodel_oldframe, 0);
+                vm->skinnum = max(0, q1_cl.stats[Q1_STAT_WEAPONSKIN]);
+                if ((!q1_r_lerpmodels || q1_r_lerpmodels->integer) && vm->frame != vm->oldframe) {
+                    double vm_interval = (q1_cl.viewmodel_frame_interval > 0.001f)
+                                             ? (double)q1_cl.viewmodel_frame_interval
+                                             : 0.1;
+                    float t = (float)((q1_cl.time - q1_cl.viewmodel_frame_time) / vm_interval);
+                    vm->backlerp = Q_clipf(1.0f - t, 0.0f, 1.0f);
+                }
+                vm->flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
+                vm->rgba = COLOR_WHITE;
+                vm->alpha = 1.0f;
+                if (q1_cl.viewmodel_alpha != Q1_ENTALPHA_DEFAULT &&
+                    q1_cl.viewmodel_alpha != Q1_ENTALPHA_OPAQUE) {
+                    vm->flags |= RF_TRANSLUCENT;
+                    vm->alpha = (q1_cl.viewmodel_alpha == Q1_ENTALPHA_ZERO)
+                                    ? 0.0f
+                                    : ((float)(q1_cl.viewmodel_alpha - 1) / 254.0f);
+                }
+                if (ring_alpha < 1.0f) {
+                    vm->flags |= RF_TRANSLUCENT;
+                    vm->alpha *= ring_alpha;
+                }
+            }
         }
     }
 
@@ -2237,7 +2298,7 @@ void Q1_CL_RenderScene(void)
     fd.time = (float)q1_cl.time;
     fd.lightstyles = r_styles;
     fd.num_entities = num_ents;
-    fd.entities = r_ents;
+    fd.entities = q1_render_ents;
     fd.num_dlights = num_dlights;
     fd.dlights = r_dlights;
     fd.num_particles = num_parts;
@@ -2280,6 +2341,24 @@ void Q1_CL_RenderScene(void)
 
     if (q1_viewer_underwater && (!q1_r_waterwarp || q1_r_waterwarp->integer)) {
         fd.rdflags |= RDF_UNDERWATER;
+    }
+
+    /* Update r_speeds mapper telemetry (OpenGL + Vulkan parity; #98) */
+    q1_cl.last_epoly = num_ents;
+    q1_cl.last_dlights = num_dlights;
+    if (q1_r_speeds && q1_r_speeds->integer && q1_cl.worldmodel) {
+        int wpoly = 0;
+        if (view_pvs && q1_cl.worldmodel->leafs) {
+            for (int li = 0; li < q1_cl.worldmodel->numleafs; li++) {
+                const mleaf_t *leaf = &q1_cl.worldmodel->leafs[li];
+                if (leaf->cluster >= 0 && Q_IsBitSet(view_pvs, leaf->cluster)) {
+                    wpoly += (int)leaf->numleaffaces;
+                }
+            }
+        } else {
+            wpoly = q1_cl.worldmodel->numfaces;
+        }
+        q1_cl.last_wpoly = wpoly;
     }
 
     R_RenderFrame(&fd);
@@ -2345,7 +2424,30 @@ void Q1_CL_Draw2D(void)
                 }
                 col.a = cv_alpha ? (byte)Q_rint(Q_clipf(cv_alpha->value, 0.0f, 1.0f) * 255.0f) : 255;
 
-                R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
+                /* Optional custom PNG/TGA crosshair image (crosshair >= 2 or crosshair_image; #98) */
+                qhandle_t custom_pic = 0;
+                char want_key[64];
+                want_key[0] = '\0';
+                if (q1_crosshair_image && q1_crosshair_image->string[0]) {
+                    Q_strlcpy(want_key, q1_crosshair_image->string, sizeof(want_key));
+                } else if (q1_crosshair->integer >= 2) {
+                    Q_snprintf(want_key, sizeof(want_key), "ch%d", q1_crosshair->integer);
+                }
+                if (want_key[0]) {
+                    if (strcmp(q1_cl.crosshair_custom_key, want_key) != 0) {
+                        Q_strlcpy(q1_cl.crosshair_custom_key, want_key, sizeof(q1_cl.crosshair_custom_key));
+                        q1_cl.crosshair_custom_pic = R_RegisterImage(want_key, IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+                        if (!q1_cl.crosshair_custom_pic && !strchr(want_key, '/')) {
+                            q1_cl.crosshair_custom_pic = R_RegisterImage(va("gfx/%s", want_key), IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+                        }
+                    }
+                    custom_pic = q1_cl.crosshair_custom_pic;
+                }
+                if (custom_pic) {
+                    R_DrawStretchPic(cx, cy, size, size, col, custom_pic);
+                } else {
+                    R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
+                }
             }
         }
         if (draw_engine_sbar) {
@@ -2461,15 +2563,8 @@ void Q1_CL_Frame(double frametime)
 
     Q1_SList_Poll();
 
-    if (q1_cls.state == Q1_CA_CONNECTED) {
-        Q1_CL_ReadFromServer();
-    }
-    if (q1_stuff_cmdbuf.cursize > 0) {
-        Cbuf_Execute(&q1_stuff_cmdbuf);
-    }
-
+    double dt = frametime;
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS) {
-        double dt = frametime;
         if (q1_cls.demoplayback) {
             if (q1_cls.demo_paused) {
                 dt = 0.0;
@@ -2482,7 +2577,23 @@ void Q1_CL_Frame(double frametime)
         if (!q1_cl.paused) {
             q1_cl.time += dt;
         }
+    }
 
+    if (q1_cls.state == Q1_CA_CONNECTED) {
+        Q1_CL_ReadFromServer();
+    }
+    if (q1_stuff_cmdbuf.cursize > 0) {
+        Cbuf_Execute(&q1_stuff_cmdbuf);
+    }
+
+    if (q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS) {
+        q1_cl.last_frametime_ms = (float)(frametime * 1000.0);
+        if (q1_cl.mapname_banner_time > 0.0) {
+            q1_cl.mapname_banner_time -= frametime;
+            if (q1_cl.mapname_banner_time < 0.0) {
+                q1_cl.mapname_banner_time = 0.0;
+            }
+        }
         float frac = Q1_CL_LerpPoint();
         Q1_CL_RelinkEntities(frac);
         Q1_CL_UpdateParticlesAndEffects(dt);
@@ -2512,6 +2623,47 @@ static void Q1_Connect_f(void)
     }
     q1_cls.demonum = -1;
     Q1_CL_EstablishConnection(Cmd_Argv(1));
+}
+
+void Q1_CL_Rcon_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: rcon <command>\n");
+        return;
+    }
+
+    cvar_t *pw_cv = Cvar_FindVar("rcon_password");
+    if (!pw_cv || !pw_cv->string[0]) {
+        Com_Printf("You must set 'rcon_password' before issuing an rcon command.\n");
+        return;
+    }
+
+    const char *target = NULL;
+    if (q1_cls.state == Q1_CA_CONNECTED && !q1_cls.demoplayback &&
+        q1_cls.netcon && !q1_cls.netcon->is_loopback && !q1_cls.netcon->is_relay &&
+        q1_cls.netcon->address[0]) {
+        target = q1_cls.netcon->address;
+    } else {
+        cvar_t *addr_cv = Cvar_FindVar("rcon_address");
+        if (addr_cv && addr_cv->string[0]) {
+            target = addr_cv->string;
+        }
+    }
+
+    if (!target || !target[0]) {
+        Com_Printf("You must either be connected to a UDP Q1 server or set 'rcon_address'.\n");
+        return;
+    }
+
+    const char *raw_cmd = COM_StripQuotes(Cmd_RawArgs());
+    char reply[4096];
+    if (Q1_NET_SendRcon(target, pw_cv->string, raw_cmd, reply, sizeof(reply))) {
+        if (reply[0]) {
+            Com_Printf("%s", reply);
+        }
+    } else {
+        Com_Printf("Q1 rcon: no response from %s\n", target);
+    }
 }
 
 static void Q1_Disconnect_f(void)
@@ -2871,6 +3023,41 @@ static void Q1_DemoRewind_f(void)
     }
 }
 
+static void Q1_DemoFF_f(void)
+{
+    double delta = (Cmd_Argc() >= 2) ? atof(Cmd_Argv(1)) : 5.0;
+    if (delta <= 0.0) delta = 5.0;
+    if (Q1_CL_DemoSeek(q1_cl.time + delta)) {
+        Com_Printf("Demo fast-forwarded to %.2fs.\n", q1_cl.time);
+    }
+}
+
+static void Q1_DemoStep_f(void)
+{
+    int delta = (Cmd_Argc() >= 2) ? atoi(Cmd_Argv(1)) : 1;
+    if (delta == 0) delta = 1;
+    Q1_CL_DemoStep(delta);
+}
+
+static void Q1_DemoSpeed_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Q1_DemoSetSpeed_f();
+        return;
+    }
+    const char *arg = Cmd_Argv(1);
+    if (!Q_stricmp(arg, "faster") || !Q_stricmp(arg, "+")) {
+        Q1_CL_DemoAdjustSpeed(true);
+    } else if (!Q_stricmp(arg, "slower") || !Q_stricmp(arg, "-")) {
+        Q1_CL_DemoAdjustSpeed(false);
+    } else if (!Q_stricmp(arg, "reset")) {
+        q1_cls.demo_speed = 1.0;
+        Com_Printf("Demo playback speed reset to 1.00x\n");
+    } else {
+        Q1_DemoSetSpeed_f();
+    }
+}
+
 static void Q1_SList_f(void)
 {
     bool query_lan = true;
@@ -2964,7 +3151,17 @@ void Q1_CL_Init(void)
     Cvar_Get("scr_sbarstyle", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_showstats", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_showmapname", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_intermission_mapname", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
+    q1_r_speeds        = Cvar_Get("r_speeds", "0", 0);
+    q1_r_ringalpha     = Cvar_Get("r_ringalpha", "0", CVAR_ARCHIVE);
+    q1_cl_bobmodel     = Cvar_Get("cl_bobmodel", "0", CVAR_ARCHIVE);
+    q1_cl_gunx         = Cvar_Get("cl_gunx", "0", CVAR_ARCHIVE);
+    q1_cl_guny         = Cvar_Get("cl_guny", "0", CVAR_ARCHIVE);
+    q1_cl_gunz         = Cvar_Get("cl_gunz", "0", CVAR_ARCHIVE);
+    q1_crosshair_image = Cvar_Get("crosshair_image", "", CVAR_ARCHIVE);
     q1_r_md5           = Cvar_Get("r_q1_md5", "1", CVAR_ARCHIVE);
     q1_r_md5->changed  = Q1_MD5_Changed;
     Q1_MD5_Changed(q1_r_md5);
@@ -3038,11 +3235,19 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("stop", Q1_Stop_f);
     Cmd_AddCommand("startdemos", Q1_StartDemos_f);
     Cmd_AddCommand("demos", Q1_Demos_f);
+    Cmd_RemoveCommand("demo_pause");
+    Cmd_RemoveCommand("demo_step");
+    Cmd_RemoveCommand("demo_speed");
+    Cmd_RemoveCommand("demo_rewind");
+    Cmd_RemoveCommand("demo_ff");
     Cmd_AddCommand("demo_setspeed", Q1_DemoSetSpeed_f);
     Cmd_AddCommand("demo_pause", Q1_DemoPause_f);
     Cmd_AddCommand("demo_togglepause", Q1_DemoPause_f);
     Cmd_AddCommand("demo_seek", Q1_DemoSeek_f);
     Cmd_AddCommand("demo_rewind", Q1_DemoRewind_f);
+    Cmd_AddCommand("demo_ff", Q1_DemoFF_f);
+    Cmd_AddCommand("demo_step", Q1_DemoStep_f);
+    Cmd_AddCommand("demo_speed", Q1_DemoSpeed_f);
     Cmd_AddCommand("slist", Q1_SList_f);
     Cmd_AddCommand("bf", Q1_Bf_f);
     Cmd_AddCommand("v_cshift", Q1_VCshift_f);
@@ -3096,5 +3301,7 @@ void Q1_CL_Shutdown(void)
     Q1_CSQC_Shutdown();
     Q1_SList_Shutdown();
     Q1_Wad_ShutdownDefault();
+    Z_Freep(&q1_render_ents);
+    q1_render_ents_cap = 0;
     q1_cl_initialized = false;
 }

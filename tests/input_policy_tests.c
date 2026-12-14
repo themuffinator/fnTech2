@@ -387,6 +387,55 @@ static void test_modifiers_gamepad_and_unicode(void)
     CHECK(IN_Utf16Decoder_Consume(&u16, 'A', &cp) && cp == 'A');
 }
 
+static void test_autohop_and_aim_assist(void)
+{
+    /* #91: cl_autohop strictly opt-in, MP-policy-aware, continuous swim underwater */
+    CHECK(!IN_AutoHop_ShouldEmitJump(false, false, true, true, false, false));
+    CHECK(IN_AutoHop_ShouldEmitJump(false, true, true, false, false, true)); /* disabled: raw hold */
+    CHECK(IN_AutoHop_ShouldEmitJump(true, true, false, false, false, true)); /* MP blocked: raw hold */
+    CHECK(IN_AutoHop_ShouldEmitJump(true, true, true, false, true, true));   /* underwater: swim up */
+    CHECK(IN_AutoHop_ShouldEmitJump(true, true, true, true, false, false));  /* landing tick: jump */
+    CHECK(!IN_AutoHop_ShouldEmitJump(true, true, true, true, false, true));  /* release edge */
+    CHECK(!IN_AutoHop_ShouldEmitJump(true, true, true, false, false, false)); /* midair: release */
+
+    /* #91: controller aim assist strictly opt-in and auto-disabled in MP */
+    in_aim_assist_input_t in = {
+        .strength = 0.0f,
+        .allowed_in_session = true,
+        .has_target = true,
+        .stick_moving = true,
+        .target_yaw_err_deg = 2.0f,
+        .target_pitch_err_deg = 1.0f,
+        .target_dist = 200.0f,
+        .cone_deg = 8.0f,
+        .dt_sec = 0.016f,
+    };
+    in_aim_assist_output_t out;
+    IN_AimAssist_Compute(&in, &out);
+    CHECK(!out.engaged && near_f(out.slowdown_factor, 1.0f, 1e-5f) && out.delta_yaw_deg == 0.0f);
+
+    /* Disabled in competitive MP even with strength=1 */
+    in.strength = 1.0f;
+    in.allowed_in_session = false;
+    IN_AimAssist_Compute(&in, &out);
+    CHECK(!out.engaged && near_f(out.slowdown_factor, 1.0f, 1e-5f));
+
+    /* Active in SP: slowdown engaged, magnetism only when stick_moving */
+    in.allowed_in_session = true;
+    in.stick_moving = false;
+    IN_AimAssist_Compute(&in, &out);
+    CHECK(out.engaged && out.slowdown_factor < 0.85f && out.delta_yaw_deg == 0.0f);
+
+    in.stick_moving = true;
+    IN_AimAssist_Compute(&in, &out);
+    CHECK(out.engaged && out.slowdown_factor < 0.85f && out.delta_yaw_deg > 0.0f && out.delta_pitch_deg > 0.0f);
+
+    /* Outside cone: zero engagement */
+    in.target_yaw_err_deg = 12.0f;
+    IN_AimAssist_Compute(&in, &out);
+    CHECK(!out.engaged && near_f(out.slowdown_factor, 1.0f, 1e-5f));
+}
+
 int main(void)
 {
     test_pointer_ownership();
@@ -395,6 +444,7 @@ int main(void)
     test_checked_parsing_and_generations();
     test_mouse_transform_and_filter();
     test_modifiers_gamepad_and_unicode();
+    test_autohop_and_aim_assist();
 
     if (g_failures) {
         fprintf(stderr, "input_policy_tests: %d failure(s)\n", g_failures);

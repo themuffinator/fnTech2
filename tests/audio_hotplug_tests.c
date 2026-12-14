@@ -297,6 +297,39 @@ static int test_music_title_and_toast_alpha(void)
     return 0;
 }
 
+static int test_resampler_and_dma_pcm(void)
+{
+    /* #93: OpenAL Soft AL_SOFT_source_resampler name/index resolution */
+    const char *names[] = { "Point", "Linear", "Cubic Spline", "Fast BSinc12", "BSinc24" };
+    CHECK(QAL_ResolveResamplerIndex("default", names, 5, 1) == 1);
+    CHECK(QAL_ResolveResamplerIndex("", names, 5, 1) == 1);
+    CHECK(QAL_ResolveResamplerIndex("point", names, 5, 1) == 0);
+    CHECK(QAL_ResolveResamplerIndex("LINEAR", names, 5, 1) == 1);
+    CHECK(QAL_ResolveResamplerIndex("cubic", names, 5, 1) == 2);
+    CHECK(QAL_ResolveResamplerIndex("bsinc24", names, 5, 1) == 4);
+    CHECK(QAL_ResolveResamplerIndex("3", names, 5, 1) == 3);
+    CHECK(QAL_ResolveResamplerIndex("99", names, 5, 1) == 1);
+    CHECK(QAL_ResolveResamplerIndex("nonexistent", names, 5, 1) == 1);
+    CHECK(QAL_ResolveResamplerIndex("point", NULL, 0, 0) == 0);
+
+    /* #93: DMA 2x upsampling (fracstep = 128 -> 0.5 source samples/output sample) */
+    uint8_t src8[3] = { 0, 100, 200 };
+    uint8_t dst8_lin[5] = { 0 };
+    uint8_t dst8_pt[5] = { 0 };
+    DMA_ResamplePCM(src8, 3, 1, 1, dst8_lin, 5, 128, true);
+    DMA_ResamplePCM(src8, 3, 1, 1, dst8_pt, 5, 128, false);
+    CHECK(dst8_lin[0] == 0 && dst8_lin[1] == 50 && dst8_lin[2] == 100 && dst8_lin[3] == 150 && dst8_lin[4] == 200);
+    CHECK(dst8_pt[0] == 0 && dst8_pt[1] == 0 && dst8_pt[2] == 100 && dst8_pt[3] == 100 && dst8_pt[4] == 200);
+
+    int16_t src16[4] = { 0, -1000, 1000, 1000 }; /* 2 stereo frames: (0,-1000) -> (1000,1000) */
+    int16_t dst16_lin[6] = { 0 };
+    DMA_ResamplePCM(src16, 2, 2, 2, dst16_lin, 3, 128, true);
+    CHECK(dst16_lin[0] == 0 && dst16_lin[1] == -1000);
+    CHECK(dst16_lin[2] == 500 && dst16_lin[3] == 0);
+    CHECK(dst16_lin[4] == 1000 && dst16_lin[5] == 1000);
+    return 0;
+}
+
 int main(void)
 {
     if (test_device_list_parsing() != 0) return 1;
@@ -305,6 +338,7 @@ int main(void)
     if (test_hotplug_state_machine() != 0) return 1;
     if (test_bmodel_sound_origin() != 0) return 1;
     if (test_music_title_and_toast_alpha() != 0) return 1;
+    if (test_resampler_and_dma_pcm() != 0) return 1;
 
     printf("audio_hotplug_tests: all passed\n");
     return 0;

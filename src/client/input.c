@@ -58,7 +58,10 @@ static cvar_t    *cl_pitchspeed;
 static cvar_t    *cl_run;
 static cvar_t    *cl_crouch_toggle;
 static cvar_t    *cl_sprint_toggle;
+static cvar_t    *cl_autohop;
 static cvar_t    *cl_anglespeedkey;
+static bool       cl_autohop_prev_jump_q2;
+static bool       cl_autohop_prev_jump_q1;
 
 static cvar_t    *freelook;
 static cvar_t    *lookspring;
@@ -1200,8 +1203,20 @@ void CL_UpdateCmd(int msec)
 
     // get basic movement from keyboard + gamepad, including jump/crouch
     CL_BaseMove(cl.localmove);
-    if (in_up.state & 3)
-        cl.cmd.buttons |= BUTTON_JUMP;
+    if (in_up.state & 3) {
+        bool autohop_on = (cl_autohop && cl_autohop->integer != 0);
+        bool policy_ok = (cl.maxclients <= 1);
+        bool onground = (cl.frame.ps.pmove.pm_flags & PMF_ON_GROUND) != 0;
+        bool inwater = (cl.refdef.rdflags & RDF_UNDERWATER) != 0;
+        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, true, policy_ok,
+                                              onground, inwater, cl_autohop_prev_jump_q2);
+        cl_autohop_prev_jump_q2 = emit;
+        if (emit) {
+            cl.cmd.buttons |= BUTTON_JUMP;
+        }
+    } else {
+        cl_autohop_prev_jump_q2 = false;
+    }
     if ((in_down.state & 3) || in_crouch_toggled)
         cl.cmd.buttons |= BUTTON_CROUCH;
 
@@ -1568,6 +1583,7 @@ void CL_RegisterInput(void)
     cl_run = Cvar_Get("cl_run", "1", CVAR_ARCHIVE);
     cl_crouch_toggle = Cvar_Get("cl_crouch_toggle", "0", CVAR_ARCHIVE);
     cl_sprint_toggle = Cvar_Get("cl_sprint_toggle", "0", CVAR_ARCHIVE);
+    cl_autohop = Cvar_Get("cl_autohop", "0", CVAR_ARCHIVE);
 
     freelook = Cvar_Get("freelook", "1", CVAR_ARCHIVE);
     lookspring = Cvar_Get("lookspring", "0", CVAR_ARCHIVE);
@@ -1633,8 +1649,20 @@ void CL_FinalizeCmd(void)
         cl.cmd.buttons |= BUTTON_HOLSTER;
     if (in_activate.state & 3)
         cl.cmd.buttons |= BUTTON_HOLSTER;
-    if (in_up.state & 3)
-        cl.cmd.buttons |= BUTTON_JUMP;
+    if (in_up.state & 3) {
+        bool autohop_on = (cl_autohop && cl_autohop->integer != 0);
+        bool policy_ok = (cl.maxclients <= 1);
+        bool onground = (cl.frame.ps.pmove.pm_flags & PMF_ON_GROUND) != 0;
+        bool inwater = (cl.refdef.rdflags & RDF_UNDERWATER) != 0;
+        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, true, policy_ok,
+                                              onground, inwater, cl_autohop_prev_jump_q2);
+        cl_autohop_prev_jump_q2 = emit;
+        if (emit) {
+            cl.cmd.buttons |= BUTTON_JUMP;
+        }
+    } else {
+        cl_autohop_prev_jump_q2 = false;
+    }
     if ((in_down.state & 3) || in_crouch_toggled)
         cl.cmd.buttons |= BUTTON_CROUCH;
 
@@ -1720,7 +1748,18 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
 
     int btns = 0;
     if ((in_attack.state & 3) || (cmd->buttons & BUTTON_ATTACK)) btns |= Q1_BUTTON_ATTACK;
-    if ((in_up.state & 3)     || (cmd->buttons & BUTTON_JUMP))   btns |= Q1_BUTTON_JUMP;
+    {
+        bool jump_held = ((in_up.state & 3) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
+        bool autohop_on = (cl_autohop && cl_autohop->integer != 0);
+        bool policy_ok = (q1_cl.maxclients <= 1 || q1_cl.gametype != Q1_GAME_DEATHMATCH);
+        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, jump_held, policy_ok,
+                                              q1_cl.onground, q1_cl.inwater,
+                                              cl_autohop_prev_jump_q1);
+        cl_autohop_prev_jump_q1 = emit;
+        if (emit) {
+            btns |= Q1_BUTTON_JUMP;
+        }
+    }
     if ((in_use.state & 3)    || (cmd->buttons & BUTTON_USE))    btns |= Q1_BUTTON_USE;
     if (out_buttons) *out_buttons = btns;
 

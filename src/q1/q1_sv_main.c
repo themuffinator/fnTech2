@@ -840,6 +840,18 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
     if (bits & Q1_SU_WEAPON2)      SZ_WriteByte(msg, (weaponmodel >> 8) & 0xff);
     if (bits & Q1_SU_WEAPONFRAME2) SZ_WriteByte(msg, (weaponframe >> 8) & 0xff);
     if (bits & Q1_SU_WEAPONALPHA)  SZ_WriteByte(msg, weaponalpha);
+
+    /* Propagate optional QuakeC weaponskin field via standard Q1_SVC_UPDATESTAT (#99) */
+    if (q1_pr.ofs_weaponskin >= 0 && q1_host_client) {
+        q1_eval_t *ws = Q1_GetEdictFieldValue(ent, q1_pr.ofs_weaponskin);
+        int wskin = ws ? max(0, (int)ws->_float) : 0;
+        if (wskin != q1_host_client->last_weaponskin) {
+            q1_host_client->last_weaponskin = wskin;
+            SZ_WriteByte(msg, Q1_SVC_UPDATESTAT);
+            SZ_WriteByte(msg, Q1_STAT_WEAPONSKIN);
+            SZ_WriteLong(msg, wskin);
+        }
+    }
 }
 
 void H2_SV_WriteInventoryUpdate(q1_client_t *cl, sizebuf_t *msg, bool force_all)
@@ -2271,6 +2283,28 @@ void Q1_SV_Shutdown(bool crash)
     Cvar_Set("sv_running", "0");
 }
 
+static double Q1_SV_FixedStep(void)
+{
+    return (q1_sv_ticrate && q1_sv_ticrate->value > 0.001f)
+               ? Q_clipf(q1_sv_ticrate->value, 1.0f / 144.0f, 0.05f)
+               : (1.0 / 72.0);
+}
+
+bool Q1_SV_GetInterpolationPhase(double *out_accum, double *out_step)
+{
+    if (!q1_sv.active || q1_sv.paused) {
+        return false;
+    }
+    double step = Q1_SV_FixedStep();
+    if (out_accum) {
+        *out_accum = q1_sv_accum;
+    }
+    if (out_step) {
+        *out_step = step;
+    }
+    return true;
+}
+
 unsigned Q1_SV_Frame(unsigned msec)
 {
     Q1_NET_Poll();
@@ -2281,9 +2315,7 @@ unsigned Q1_SV_Frame(unsigned msec)
 
     // Decoupled fixed-step QuakeC physics (default exact 72 Hz = 1/72s) while client
     // rendering interpolates smoothly at arbitrary refresh rates (30..360+ Hz).
-    double fixed_step = (q1_sv_ticrate && q1_sv_ticrate->value > 0.001f)
-                            ? Q_clipf(q1_sv_ticrate->value, 1.0f / 144.0f, 0.05f)
-                            : (1.0 / 72.0);
+    double fixed_step = Q1_SV_FixedStep();
     double dt = (double)msec * 0.001;
     if (dt > 0.1) dt = 0.1;
     if (dt < 0.0) dt = 0.0;
@@ -2313,10 +2345,11 @@ unsigned Q1_SV_Frame(unsigned msec)
         if (!q1_sv.paused) {
             Q1_SV_Physics();
         }
+        /* Emit one snapshot per physics step so client mtime[0] - mtime[1]
+         * remains uniform (fixed_step) instead of wobbling across 1..3 ticks (#107). */
+        Q1_SV_SendClientMessages();
         steps++;
     }
-
-    Q1_SV_SendClientMessages();
 
     return (unsigned)(fixed_step * 1000.0);
 }
@@ -2781,6 +2814,51 @@ static const cmdreg_t q1_sv_cmds[] = {
     { NULL }
 };
 
+static char  *q1_rcon_capture_buf;
+static size_t q1_rcon_capture_sz;
+static size_t q1_rcon_capture_len;
+
+static void Q1_SV_RconFlushRedirect(int target, const char *buffer, size_t len)
+{
+    (void)target;
+    if (!q1_rcon_capture_buf || !q1_rcon_capture_sz || !buffer || !len) {
+        return;
+    }
+    size_t avail = (q1_rcon_capture_len < q1_rcon_capture_sz - 1u)
+                       ? (q1_rcon_capture_sz - 1u - q1_rcon_capture_len)
+                       : 0u;
+    size_t copy = (len < avail) ? len : avail;
+    if (copy > 0) {
+        memcpy(q1_rcon_capture_buf + q1_rcon_capture_len, buffer, copy);
+        q1_rcon_capture_len += copy;
+        q1_rcon_capture_buf[q1_rcon_capture_len] = '\0';
+    }
+}
+
+static void Q1_SV_ExecuteRconCommand(const char *command, char *reply_buf, size_t reply_sz)
+{
+    if (!command || !command[0]) {
+        return;
+    }
+    char redirect_buf[2048];
+    q1_rcon_capture_buf = reply_buf;
+    q1_rcon_capture_sz = reply_sz;
+    q1_rcon_capture_len = 0;
+    if (reply_buf && reply_sz > 0) {
+        reply_buf[0] = '\0';
+    }
+
+    /* RD_PACKET (2) redirects console output into redirect_buf and flushes via callback */
+    Com_BeginRedirect(2, redirect_buf, sizeof(redirect_buf) - 1u, Q1_SV_RconFlushRedirect);
+    Cmd_TokenizeString(command, true);
+    Cmd_ExecuteCommand(&cmd_buffer);
+    Com_EndRedirect();
+
+    q1_rcon_capture_buf = NULL;
+    q1_rcon_capture_sz = 0;
+    q1_rcon_capture_len = 0;
+}
+
 void Q1_SV_Init(void)
 {
     if (q1_sv_initialized) return;
@@ -2845,6 +2923,7 @@ void Q1_SV_Init(void)
     Cmd_Register(q1_sv_cmds);
 
     Q1_NET_Init();
+    Q1_NET_SetRconExecutor(Q1_SV_ExecuteRconCommand);
     q1_svs.maxclients = q1_requested_maxplayers;
     q1_sv_initialized = true;
 }

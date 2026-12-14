@@ -415,6 +415,7 @@ void Q1_PR_Shutdown(void)
     q1_pr.ofs_gravity    = -1;
     q1_pr.ofs_modelflags = -1;
     q1_pr.ofs_pitch_speed = -1;
+    q1_pr.ofs_weaponskin = -1;
     memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
     q1_pr.h2_g.fn_ClassChangeWeapon = 0;
     q1_pr.h2_g.fn_ClientReEnter = 0;
@@ -1189,6 +1190,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_ddef32_t *f_gravity    = Q1_ED_FindField("gravity");
     q1_ddef32_t *f_modelflags = Q1_ED_FindField("modelflags");
     q1_ddef32_t *f_pitch_spd  = Q1_ED_FindField("pitch_speed");
+    q1_ddef32_t *f_weaponskin = Q1_ED_FindField("weaponskin");
     q1_pr.ofs_alpha      = f_alpha      ? (int)f_alpha->ofs      : -1;
     q1_pr.ofs_scale      = f_scale      ? (int)f_scale->ofs      : -1;
     q1_pr.ofs_items2     = f_items2     ? (int)f_items2->ofs     : -1;
@@ -1198,6 +1200,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.ofs_gravity    = f_gravity    ? (int)f_gravity->ofs    : -1;
     q1_pr.ofs_modelflags = f_modelflags ? (int)f_modelflags->ofs : -1;
     q1_pr.ofs_pitch_speed = f_pitch_spd ? (int)f_pitch_spd->ofs  : -1;
+    q1_pr.ofs_weaponskin = f_weaponskin ? (int)f_weaponskin->ofs : -1;
 
     q1_dfunction_t *fn_pcc = Q1_ED_FindFunction("SV_ParseClientCommand");
     q1_pr.fn_SV_ParseClientCommand = fn_pcc ? (q1_func_t)(fn_pcc - q1_pr.functions) : 0;
@@ -1452,11 +1455,52 @@ const char *Q1_ED_ParseGlobals(const char *data)
     }
 }
 
+bool Q1_ApplyMapFixToEdict(const char *mapname, uint16_t ent_crc,
+                           bool map_fixes_enabled,
+                           const char *classname, const char *targetname,
+                           float *sounds, vec3_t origin)
+{
+    if (!map_fixes_enabled || !mapname || !mapname[0] || !classname || !classname[0]) {
+        return false;
+    }
+
+    /* Retail dm2.bsp ("Claustrophobopolis") omitted worldspawn.sounds = 5 during compile. */
+    if (!Q_stricmp(mapname, "dm2") && ent_crc == Q1_MAPFIX_CRC_DM2) {
+        if (!Q_stricmp(classname, "worldspawn") && sounds && *sounds == 0.0f) {
+            *sounds = 5.0f;
+            return true;
+        }
+        return false;
+    }
+
+    /* Retail e4m7.bsp ("Azure Agony") places zombie info_teleport_destination entities
+     * t80/t81/t82 too close to the ceiling (info_teleport_destination adds +27u Z),
+     * wedging zombies against the ceiling instead of letting them drop into the water pits. */
+    if (!Q_stricmp(mapname, "e4m7") && ent_crc == Q1_MAPFIX_CRC_E4M7) {
+        if (!Q_stricmp(classname, "info_teleport_destination") &&
+            targetname && origin &&
+            (!strcmp(targetname, "t80") || !strcmp(targetname, "t81") || !strcmp(targetname, "t82"))) {
+            origin[2] -= 4.0f;
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
 void Q1_ED_LoadFromFile(const char *data)
 {
     char token[1024];
     q1_edict_t *ent = NULL;
     int inhibit = 0;
+    int map_fixes_applied = 0;
+
+    cvar_t *sv_map_fixes_cv = Cvar_FindVar("sv_map_fixes");
+    const bool map_fixes_enabled = (sv_map_fixes_cv && sv_map_fixes_cv->integer != 0);
+    const uint16_t ent_crc = (data && data[0])
+                                 ? CRC_Block((const byte *)data, strlen(data))
+                                 : 0u;
 
     q1_pr.global_struct->time = (float)q1_sv.time;
 
@@ -1511,6 +1555,13 @@ void Q1_ED_LoadFromFile(const char *data)
             continue;
         }
 
+        if (map_fixes_enabled &&
+            Q1_ApplyMapFixToEdict(q1_sv.name, ent_crc, true, classname,
+                                  Q1_PR_GetString(ent->v.targetname),
+                                  &ent->v.sounds, ent->v.origin)) {
+            map_fixes_applied++;
+        }
+
         q1_dfunction_t *func = Q1_ED_FindFunction(classname);
         if (!func) {
             Com_DPrintf("No spawn function for '%s'\n", classname);
@@ -1522,6 +1573,10 @@ void Q1_ED_LoadFromFile(const char *data)
         Q1_PR_ExecuteProgram((q1_func_t)(func - q1_pr.functions));
     }
 
+    if (map_fixes_applied > 0) {
+        Com_Printf("Q1: applied %d built-in sv_map_fixes patch(es) to %s (crc=%04x)\n",
+                   map_fixes_applied, q1_sv.name, (unsigned)ent_crc);
+    }
     Com_DPrintf("Q1_ED_LoadFromFile: %d entities inhibited, %d active edicts\n",
                 inhibit, q1_sv.num_edicts);
 }

@@ -163,6 +163,16 @@ void Q1_NET_GetPlayerInfoCallback(int active_index, char *name_out, size_t name_
                                   int *colors_out, int *frags_out, int *connect_time_out,
                                   char *addr_out, size_t addr_size, bool *found_out);
 
+/* NetQuake / DarkPlaces OOB rcon & optional server password helpers (#79) */
+typedef void (*q1_net_rcon_exec_t)(const char *command, char *reply_buf, size_t reply_sz);
+
+void Q1_NET_SetRconExecutor(q1_net_rcon_exec_t exec_fn);
+bool Q1_NET_ParseRconPacket(const char *payload, size_t len,
+                            char *out_pass, size_t pass_sz,
+                            char *out_cmd, size_t cmd_sz);
+bool Q1_NET_SendRcon(const char *host, const char *password, const char *command,
+                     char *reply_buf, size_t reply_sz);
+
 #ifdef __cplusplus
 }
 #endif

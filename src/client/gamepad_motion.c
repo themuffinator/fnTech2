@@ -1038,3 +1038,124 @@ const char *IN_MapGamepadNameToPromptFamily(const char *device_name, int sdl_gam
 
     return "xbox";
 }
+
+/* ---- DualSense Adaptive Trigger HID Report Builder (#92) ---- */
+
+static void in_dualsense_encode_trigger(const in_trigger_effect_t *fx, uint8_t dst[11])
+{
+    memset(dst, 0, 11);
+    if (!fx || fx->mode == IN_TRIGGER_EFFECT_OFF || fx->force == 0) {
+        dst[0] = 0x05; // Sony DualSense "Off" effect mode
+        return;
+    }
+
+    uint8_t start = (fx->start_pos > 9u) ? 9u : fx->start_pos;
+    uint8_t end   = (fx->end_pos > 9u) ? 9u : fx->end_pos;
+    if (end <= start) {
+        end = (start < 9u) ? (uint8_t)(start + 1u) : 9u;
+    }
+
+    switch (fx->mode) {
+    case IN_TRIGGER_EFFECT_RESISTANCE:
+        dst[0] = 0x01; // Continuous resistance
+        dst[1] = (uint8_t)(start * 28u);
+        dst[2] = fx->force;
+        break;
+    case IN_TRIGGER_EFFECT_WEAPON:
+        dst[0] = 0x02; // Section / weapon trigger break-point
+        dst[1] = (uint8_t)(start * 28u);
+        dst[2] = (uint8_t)(end * 28u);
+        dst[3] = fx->force;
+        break;
+    case IN_TRIGGER_EFFECT_VIBRATION:
+        dst[0] = 0x06; // Vibration pulse
+        dst[1] = (uint8_t)(fx->frequency ? fx->frequency : 25u);
+        dst[2] = fx->force;
+        dst[3] = (uint8_t)(start * 28u);
+        break;
+    default:
+        dst[0] = 0x05;
+        break;
+    }
+}
+
+bool IN_DualSense_BuildTriggerReport(const in_trigger_effect_t *left,
+                                     const in_trigger_effect_t *right,
+                                     uint8_t out_report[IN_DUALSENSE_EFFECT_REPORT_SIZE])
+{
+    if (!out_report) {
+        return false;
+    }
+    memset(out_report, 0, IN_DUALSENSE_EFFECT_REPORT_SIZE);
+    /* DualSense SDL_SendGamepadEffect 47-byte payload layout:
+     *   [0] enable_bits1: 0x04 = right trigger, 0x08 = left trigger
+     *   [10..20] right trigger effect block (11 bytes)
+     *   [21..31] left trigger effect block (11 bytes) */
+    out_report[0] = 0x04u | 0x08u;
+    in_dualsense_encode_trigger(right, out_report + 10);
+    in_dualsense_encode_trigger(left, out_report + 21);
+    return true;
+}
+
+void IN_DualSense_ProfileForWeapon(bool is_q1, int active_weapon, float strength,
+                                   in_trigger_effect_t *out_left,
+                                   in_trigger_effect_t *out_right)
+{
+    if (out_left)  memset(out_left, 0, sizeof(*out_left));
+    if (out_right) memset(out_right, 0, sizeof(*out_right));
+
+    float s = gm_clamp(strength, 0.0f, 1.0f);
+    if (s <= 0.0f || !out_right) {
+        return;
+    }
+
+    uint8_t light  = (uint8_t)gm_clamp(95.0f * s, 24.0f, 255.0f);
+    uint8_t med    = (uint8_t)gm_clamp(165.0f * s, 32.0f, 255.0f);
+    uint8_t heavy  = (uint8_t)gm_clamp(230.0f * s, 48.0f, 255.0f);
+
+    if (is_q1) {
+        /* Quake 1 IT_* weapon bitmasks */
+        if (active_weapon == 4096) { // Q1_IT_AXE
+            out_right->mode = IN_TRIGGER_EFFECT_RESISTANCE;
+            out_right->start_pos = 3;
+            out_right->force = light;
+        } else if (active_weapon == 1 || active_weapon == 2) { // Shotgun / Super Shotgun
+            out_right->mode = IN_TRIGGER_EFFECT_WEAPON;
+            out_right->start_pos = 2;
+            out_right->end_pos = 6;
+            out_right->force = (active_weapon == 2) ? heavy : med;
+        } else if (active_weapon == 4 || active_weapon == 8) { // Nailgun / Super Nailgun
+            out_right->mode = IN_TRIGGER_EFFECT_VIBRATION;
+            out_right->start_pos = 2;
+            out_right->force = (active_weapon == 8) ? heavy : med;
+            out_right->frequency = (active_weapon == 8) ? 35 : 22;
+        } else if (active_weapon == 16 || active_weapon == 32) { // Grenade / Rocket Launcher
+            out_right->mode = IN_TRIGGER_EFFECT_WEAPON;
+            out_right->start_pos = 2;
+            out_right->end_pos = 7;
+            out_right->force = heavy;
+        } else if (active_weapon == 64) { // Thunderbolt / Lightning
+            out_right->mode = IN_TRIGGER_EFFECT_VIBRATION;
+            out_right->start_pos = 1;
+            out_right->force = med;
+            out_right->frequency = 50;
+        } else {
+            out_right->mode = IN_TRIGGER_EFFECT_WEAPON;
+            out_right->start_pos = 2;
+            out_right->end_pos = 6;
+            out_right->force = med;
+        }
+    } else {
+        /* Default crisp weapon break-point for Q2 / id Tech 2 firearms */
+        out_right->mode = IN_TRIGGER_EFFECT_WEAPON;
+        out_right->start_pos = 2;
+        out_right->end_pos = 6;
+        out_right->force = med;
+    }
+
+    if (out_left) {
+        out_left->mode = IN_TRIGGER_EFFECT_RESISTANCE;
+        out_left->start_pos = 4;
+        out_left->force = (uint8_t)(light / 2u);
+    }
+}

@@ -880,3 +880,75 @@ bool IN_Utf16Decoder_Consume(in_utf16_decoder_t *decoder, uint16_t unit, uint32_
     *out_codepoint = (uint32_t)unit;
     return true;
 }
+
+bool IN_AutoHop_ShouldEmitJump(bool enabled, bool jump_held, bool policy_allowed,
+                               bool onground, bool inwater, bool prev_emitted)
+{
+    if (!jump_held) {
+        return false;
+    }
+    if (!enabled || !policy_allowed) {
+        return true;
+    }
+    if (inwater) {
+        /* Keep continuous upward swim while underwater */
+        return true;
+    }
+    /* Release in midair so FL_JUMPRELEASED / PMF_JUMP_HELD re-arms, then emit a
+     * fresh jump press on the landing tick (or alternate if stuck grounded). */
+    return onground && !prev_emitted;
+}
+
+void IN_AimAssist_Compute(const in_aim_assist_input_t *in, in_aim_assist_output_t *out)
+{
+    if (!out) {
+        return;
+    }
+    out->slowdown_factor = 1.0f;
+    out->delta_yaw_deg = 0.0f;
+    out->delta_pitch_deg = 0.0f;
+    out->engaged = false;
+
+    if (!in || !in->allowed_in_session || !in->has_target) {
+        return;
+    }
+    float strength = clamp_f(IN_FiniteOr(in->strength, 0.0f), 0.0f, 1.0f);
+    if (strength <= 0.0f) {
+        return;
+    }
+
+    float cone = clamp_f(IN_FiniteOr(in->cone_deg, 8.0f), 1.0f, 25.0f);
+    float yaw_err = IN_FiniteOr(in->target_yaw_err_deg, 0.0f);
+    float pitch_err = IN_FiniteOr(in->target_pitch_err_deg, 0.0f);
+    float ang_err = hypotf(yaw_err, pitch_err);
+    if (ang_err >= cone) {
+        return;
+    }
+
+    float dist = IN_FiniteOr(in->target_dist, 0.0f);
+    if (dist <= 8.0f || dist > 1600.0f) {
+        return;
+    }
+
+    /* Smooth falloff inside cone and at long range */
+    float cone_weight = 1.0f - (ang_err / cone);
+    float dist_weight = (dist > 900.0f) ? clamp_f(1.0f - (dist - 900.0f) / 700.0f, 0.0f, 1.0f) : 1.0f;
+    float weight = cone_weight * dist_weight * strength;
+    if (weight <= 0.001f) {
+        return;
+    }
+
+    out->engaged = true;
+    /* Reticle slowdown (up to 55% at strength=1.0 directly on target) */
+    out->slowdown_factor = clamp_f(1.0f - 0.55f * weight, 0.45f, 1.0f);
+
+    /* Subtle rotational magnetism ONLY while player actively steers right stick */
+    float dt = clamp_f(IN_FiniteOr(in->dt_sec, 0.0f), 0.0f, 0.1f);
+    if (in->stick_moving && dt > 0.0f && ang_err > 0.35f) {
+        float max_step = 75.0f * weight * dt;
+        float step = (ang_err * 0.35f < max_step) ? (ang_err * 0.35f) : max_step;
+        float scale = step / ang_err;
+        out->delta_yaw_deg = yaw_err * scale;
+        out->delta_pitch_deg = pitch_err * scale;
+    }
+}

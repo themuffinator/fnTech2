@@ -13,6 +13,7 @@ version.
 
 #include "q1/q1_loc.h"
 #include "common/common.h"
+#include "common/cvar.h"
 #include "common/files.h"
 #include "common/zone.h"
 
@@ -30,6 +31,114 @@ typedef struct q1_loc_entry_s {
 
 static q1_loc_entry_t  *q1_loc_buckets[Q1_LOC_HASH_SIZE];
 static int              q1_loc_count;
+static cvar_t          *q1_cl_language;
+static cvar_t          *q1_language_alias;
+static bool             q1_loc_syncing_cvar;
+
+static void Q1_Loc_LanguageChanged(cvar_t *self)
+{
+    if (q1_loc_syncing_cvar || !self) {
+        return;
+    }
+    q1_loc_syncing_cvar = true;
+    const char *val = (self->string && self->string[0]) ? self->string : "english";
+    if (self == q1_cl_language && q1_language_alias &&
+        Q_stricmp(q1_language_alias->string, val) != 0) {
+        Cvar_Set("language", val);
+    } else if (self == q1_language_alias && q1_cl_language &&
+               Q_stricmp(q1_cl_language->string, val) != 0) {
+        Cvar_Set("cl_language", val);
+    }
+    q1_loc_syncing_cvar = false;
+    Q1_Loc_LoadFromVFS();
+}
+
+void Q1_Loc_InitCvars(void)
+{
+    if (!q1_cl_language) {
+        q1_cl_language = Cvar_Get("cl_language", "english", CVAR_ARCHIVE);
+        if (q1_cl_language) {
+            q1_cl_language->changed = Q1_Loc_LanguageChanged;
+        }
+    }
+    if (!q1_language_alias) {
+        const char *init_lang = (q1_cl_language && q1_cl_language->string[0])
+                                    ? q1_cl_language->string
+                                    : "english";
+        q1_language_alias = Cvar_Get("language", init_lang, 0);
+        if (q1_language_alias) {
+            q1_language_alias->changed = Q1_Loc_LanguageChanged;
+        }
+    }
+}
+
+bool Q1_Loc_SanitizeLanguage(const char *lang, char *out, size_t out_sz)
+{
+    if (!out || !out_sz) {
+        return false;
+    }
+    if (!lang || !lang[0]) {
+        Q_strlcpy(out, "english", out_sz);
+        return false;
+    }
+
+    char clean[32];
+    size_t len = 0;
+    for (const char *p = lang; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (isalnum(c) || c == '_' || c == '-') {
+            if (len + 1 >= sizeof(clean)) {
+                Q_strlcpy(out, "english", out_sz);
+                return false;
+            }
+            clean[len++] = (char)tolower(c);
+        } else {
+            /* Reject path separators, dots, whitespace, or control chars */
+            Q_strlcpy(out, "english", out_sz);
+            return false;
+        }
+    }
+    clean[len] = '\0';
+    if (len == 0) {
+        Q_strlcpy(out, "english", out_sz);
+        return false;
+    }
+    Q_strlcpy(out, clean, out_sz);
+    return true;
+}
+
+int Q1_Loc_BuildFileList(const char *lang, char out_paths[4][64])
+{
+    if (!out_paths) {
+        return 0;
+    }
+    char clean[32];
+    Q1_Loc_SanitizeLanguage(lang, clean, sizeof(clean));
+
+    int count = 0;
+    Q_strlcpy(out_paths[count++], "localization/loc_english.txt", 64);
+    Q_strlcpy(out_paths[count++], "localization/loc_english_mod.txt", 64);
+    if (Q_stricmp(clean, "english") != 0) {
+        Q_snprintf(out_paths[count++], 64, "localization/loc_%s.txt", clean);
+        Q_snprintf(out_paths[count++], 64, "localization/loc_%s_mod.txt", clean);
+    }
+    return count;
+}
+
+bool Q1_Loc_ParseLayers(const char *const *texts, const size_t *lens, size_t count)
+{
+    Q1_Loc_Clear();
+    if (!texts || !lens || !count) {
+        return false;
+    }
+    bool any = false;
+    for (size_t i = 0; i < count; i++) {
+        if (texts[i] && lens[i] > 0 && Q1_Loc_ParseMemory(texts[i], lens[i])) {
+            any = true;
+        }
+    }
+    return any;
+}
 
 static unsigned Q1_Loc_Hash(const char *s)
 {
@@ -178,18 +287,25 @@ bool Q1_Loc_ParseMemory(const char *text, size_t len)
     return parsed > 0;
 }
 
-bool Q1_Loc_LoadFromVFS(void)
+static bool Q1_Loc_LoadFileLayered(const char *relpath)
 {
-    Q1_Loc_Clear();
-
-    static const char *const files[] = {
-        "localization/loc_english.txt",
-        "localization/loc_english_mod.txt"
+    /* Walk VFS layers lowest-to-highest priority so partial mod/addon localization
+     * files merge cleanly over base QuakeEX.kpf entries without shadowing keys (#76). */
+    static const unsigned layer_flags[] = {
+        FS_PATH_BASE | FS_TYPE_PAK  | FS_DIR_BASE,
+        FS_PATH_BASE | FS_TYPE_PAK  | FS_DIR_HOME,
+        FS_PATH_BASE | FS_TYPE_REAL | FS_DIR_BASE,
+        FS_PATH_BASE | FS_TYPE_REAL | FS_DIR_HOME,
+        FS_PATH_GAME | FS_TYPE_PAK  | FS_DIR_BASE,
+        FS_PATH_GAME | FS_TYPE_PAK  | FS_DIR_HOME,
+        FS_PATH_GAME | FS_TYPE_REAL | FS_DIR_BASE,
+        FS_PATH_GAME | FS_TYPE_REAL | FS_DIR_HOME
     };
+
     bool any = false;
-    for (size_t i = 0; i < q_countof(files); i++) {
+    for (size_t i = 0; i < q_countof(layer_flags); i++) {
         char *buf = NULL;
-        int len = FS_LoadFile(files[i], (void **)&buf);
+        int len = FS_LoadFileEx(relpath, (void **)&buf, layer_flags[i], TAG_FILESYSTEM);
         if (buf && len > 0) {
             if (Q1_Loc_ParseMemory(buf, (size_t)len)) {
                 any = true;
@@ -199,8 +315,36 @@ bool Q1_Loc_LoadFromVFS(void)
             FS_FreeFile(buf);
         }
     }
+    return any;
+}
+
+bool Q1_Loc_LoadFromVFS(void)
+{
+    Q1_Loc_InitCvars();
+    Q1_Loc_Clear();
+
+    const char *raw_lang = "english";
+    if (q1_cl_language && q1_cl_language->string[0] &&
+        Q_stricmp(q1_cl_language->string, "english") != 0) {
+        raw_lang = q1_cl_language->string;
+    } else if (q1_language_alias && q1_language_alias->string[0]) {
+        raw_lang = q1_language_alias->string;
+    } else if (q1_cl_language && q1_cl_language->string[0]) {
+        raw_lang = q1_cl_language->string;
+    }
+
+    char files[4][64];
+    int file_count = Q1_Loc_BuildFileList(raw_lang, files);
+
+    bool any = false;
+    for (int i = 0; i < file_count; i++) {
+        if (Q1_Loc_LoadFileLayered(files[i])) {
+            any = true;
+        }
+    }
     if (any) {
-        Com_DPrintf("Q1_Loc: loaded %d localization entries\n", q1_loc_count);
+        Com_DPrintf("Q1_Loc: loaded %d localization entries (lang=%s)\n",
+                    q1_loc_count, raw_lang);
     }
     return any;
 }

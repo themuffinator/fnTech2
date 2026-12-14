@@ -19,8 +19,12 @@ version.
 extern "C" {
 #endif
 
+void        Q1_Loc_InitCvars(void);
 void        Q1_Loc_Clear(void);
 bool        Q1_Loc_ParseMemory(const char *text, size_t len);
+bool        Q1_Loc_ParseLayers(const char *const *texts, const size_t *lens, size_t count);
+bool        Q1_Loc_SanitizeLanguage(const char *lang, char *out, size_t out_sz);
+int         Q1_Loc_BuildFileList(const char *lang, char out_paths[4][64]);
 bool        Q1_Loc_LoadFromVFS(void);
 const char *Q1_Loc_Lookup(const char *key);
 

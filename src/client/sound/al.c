@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "sound.h"
 #include "qal.h"
+#include "qal_hotplug.h"
 #include "common/json.h"
 
 // translates from AL coordinate system to quake
@@ -32,6 +33,7 @@ static cvar_t       *al_reverb_lerp_time;
 
 static cvar_t       *al_timescale;
 static cvar_t       *al_merge_looping;
+static cvar_t       *al_resampler;
 static cvar_t       *s_doppler;
 static cvar_t       *s_doppler_factor;
 static cvar_t       *s_doppler_speed;
@@ -47,6 +49,10 @@ static ALuint       s_stream_buffers;
 static bool         s_stream_paused;
 static bool         s_loop_points;
 static bool         s_source_spatialize;
+static bool         s_source_resampler;
+static int          s_num_resamplers;
+static int          s_default_resampler;
+static int          s_active_resampler;
 static ALuint       s_framecount;
 static ALint        s_merge_looping_minval;
 
@@ -641,6 +647,46 @@ static void AL_Reverb_stat(void)
 static void AL_StreamStop(void);
 static void AL_StopChannel(channel_t *ch);
 
+static const char *AL_ActiveResamplerName(void)
+{
+    if (!s_source_resampler || !qalGetStringiSOFT || s_num_resamplers <= 0)
+        return "unsupported";
+    const char *name = qalGetStringiSOFT(AL_RESAMPLER_NAME_SOFT, s_active_resampler);
+    return (name && name[0]) ? name : "default";
+}
+
+static void AL_ApplyResampler(void)
+{
+    if (!s_source_resampler || !qalGetIntegerv || !qalGetStringiSOFT || s_num_resamplers <= 0)
+        return;
+
+    const char *names[32];
+    int n = min(s_num_resamplers, (int)q_countof(names));
+    for (int i = 0; i < n; i++) {
+        names[i] = qalGetStringiSOFT(AL_RESAMPLER_NAME_SOFT, i);
+    }
+
+    const char *mode = (al_resampler && al_resampler->string) ? al_resampler->string : "default";
+    int idx = QAL_ResolveResamplerIndex(mode, names, n, s_default_resampler);
+    s_active_resampler = idx;
+
+    if (s_srcnums) {
+        for (int i = 0; i < s_numchannels; i++) {
+            qalSourcei(s_srcnums[i], AL_SOURCE_RESAMPLER_SOFT, idx);
+        }
+    }
+    if (s_stream) {
+        qalSourcei(s_stream, AL_SOURCE_RESAMPLER_SOFT, idx);
+    }
+    Com_DPrintf("OpenAL: source resampler set to [%d] %s\n", idx, AL_ActiveResamplerName());
+}
+
+static void al_resampler_changed(cvar_t *self)
+{
+    (void)self;
+    AL_ApplyResampler();
+}
+
 static void AL_SoundInfo(void)
 {
     const char *device_name = QAL_GetDeviceName();
@@ -651,6 +697,7 @@ static void AL_SoundInfo(void)
     if (sample_rate > 0)
         Com_Printf("AL_SAMPLE_RATE: %d\n", sample_rate);
     Com_Printf("AL_HRTF_STATUS: %s\n", QAL_GetHrtfStatus());
+    Com_Printf("AL_RESAMPLER: %s\n", AL_ActiveResamplerName());
     Com_Printf("AL_HOTPLUG: %s\n",
                QAL_HasHotplugSupport() ? "enabled (seamless reopen)" :
                (QAL_HasDisconnectSupport() ? "disconnect-poll" : "unavailable"));
@@ -801,7 +848,28 @@ static bool AL_Init(void)
 
     s_loop_points = qalIsExtensionPresent("AL_SOFT_loop_points");
     s_source_spatialize = qalIsExtensionPresent("AL_SOFT_source_spatialize");
+    s_source_resampler = qalIsExtensionPresent("AL_SOFT_source_resampler") &&
+                         qalGetIntegerv && qalGetStringiSOFT;
     s_supports_float = qalIsExtensionPresent("AL_EXT_float32");
+
+    s_num_resamplers = 0;
+    s_default_resampler = 0;
+    s_active_resampler = 0;
+    if (s_source_resampler) {
+        ALint num_r = 0, def_r = 0;
+        qalGetIntegerv(AL_NUM_RESAMPLERS_SOFT, &num_r);
+        qalGetIntegerv(AL_DEFAULT_RESAMPLER_SOFT, &def_r);
+        if (num_r > 0) {
+            s_num_resamplers = (int)num_r;
+            s_default_resampler = (def_r >= 0 && def_r < num_r) ? (int)def_r : 0;
+            s_active_resampler = s_default_resampler;
+        } else {
+            s_source_resampler = false;
+        }
+    }
+    al_resampler = Cvar_Get("al_resampler", "default", CVAR_ARCHIVE);
+    al_resampler->changed = al_resampler_changed;
+    AL_ApplyResampler();
 
     // init distance model
     qalDistanceModel(AL_LINEAR_DISTANCE_CLAMPED);
@@ -912,6 +980,10 @@ static void AL_Shutdown(void)
     s_volume->changed = NULL;
     if (al_merge_looping)
         al_merge_looping->changed = NULL;
+    if (al_resampler)
+        al_resampler->changed = NULL;
+    s_source_resampler = false;
+    s_num_resamplers = 0;
     if (al_reverb)
         al_reverb->changed = NULL;
     if (s_doppler)

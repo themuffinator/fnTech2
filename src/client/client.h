@@ -1441,4 +1441,5 @@ void CL_DemoSeekPercent(float percent);
 void CL_DemoStep(int delta_frames);
 void SCR_DemoBar_MouseMove(int x, int y);
 bool SCR_DemoBar_KeyEvent(int key, bool down);
+bool SCR_DemoBar_HandleShortcutKey(int key);
 void CL_RecordRecentServer(const char *address);
