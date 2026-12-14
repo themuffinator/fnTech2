@@ -434,6 +434,24 @@ static void test_autohop_and_aim_assist(void)
     in.target_yaw_err_deg = 12.0f;
     IN_AimAssist_Compute(&in, &out);
     CHECK(!out.engaged && near_f(out.slowdown_factor, 1.0f, 1e-5f));
+
+    /* #104: Q1 gamepad swim-up & opt-in cl_smartjump */
+    bool btn = false;
+    float up = 0.0f;
+    IN_Q1_ComputeJumpSwim(false, true, false, 200.0f, &btn, &up);
+    CHECK(!btn && up == 0.0f);
+
+    /* Default smartjump=0 underwater: emits BOTH upward swim velocity AND jump button */
+    IN_Q1_ComputeJumpSwim(true, true, false, 200.0f, &btn, &up);
+    CHECK(btn && near_f(up, 200.0f, 1e-5f));
+
+    /* Opt-in smartjump=1 underwater: suppresses jump button while keeping full swim-up */
+    IN_Q1_ComputeJumpSwim(true, true, true, 200.0f, &btn, &up);
+    CHECK(!btn && near_f(up, 200.0f, 1e-5f));
+
+    /* On dry land with smartjump=1: jump button still emitted normally */
+    IN_Q1_ComputeJumpSwim(true, false, true, 200.0f, &btn, &up);
+    CHECK(btn && near_f(up, 200.0f, 1e-5f));
 }
 
 int main(void)

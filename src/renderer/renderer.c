@@ -623,6 +623,83 @@ void R_BeginFrame(void)
     }
 }
 
+bool R_WriteThumbnailTGAFromRGB(const char *rel_path,
+                                const byte *src, int src_w, int src_h,
+                                int src_stride, int src_bpp, bool flip_y,
+                                int max_w, int max_h)
+{
+    if (!rel_path || !rel_path[0] || !src || src_w <= 0 || src_h <= 0 ||
+        (src_bpp != 3 && src_bpp != 4) || max_w <= 0 || max_h <= 0) {
+        return false;
+    }
+    if (src_stride < src_w * src_bpp) {
+        src_stride = src_w * src_bpp;
+    }
+
+    int dst_w = src_w;
+    int dst_h = src_h;
+    if (dst_w > max_w || dst_h > max_h) {
+        float sx = (float)max_w / (float)src_w;
+        float sy = (float)max_h / (float)src_h;
+        float sc = (sx < sy) ? sx : sy;
+        dst_w = max(1, (int)(src_w * sc + 0.5f));
+        dst_h = max(1, (int)(src_h * sc + 0.5f));
+    }
+
+    size_t pix_bytes = (size_t)dst_w * (size_t)dst_h * 3u;
+    byte *out = Z_Malloc(18u + pix_bytes);
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, 18u);
+    out[2]  = 2;
+    out[12] = (byte)(dst_w & 0xff);
+    out[13] = (byte)((dst_w >> 8) & 0xff);
+    out[14] = (byte)(dst_h & 0xff);
+    out[15] = (byte)((dst_h >> 8) & 0xff);
+    out[16] = 24;
+    out[17] = 0x20; /* top-left origin */
+
+    byte *dst = out + 18u;
+    for (int y = 0; y < dst_h; y++) {
+        int sy = (int)(((int64_t)y * src_h) / dst_h);
+        if (flip_y) {
+            sy = (src_h - 1) - sy;
+        }
+        sy = Q_clip(sy, 0, src_h - 1);
+        const byte *row = src + (size_t)sy * (size_t)src_stride;
+        for (int x = 0; x < dst_w; x++) {
+            int sx = (int)(((int64_t)x * src_w) / dst_w);
+            sx = Q_clip(sx, 0, src_w - 1);
+            const byte *px = row + (size_t)sx * (size_t)src_bpp;
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst += 3;
+        }
+    }
+
+    qhandle_t f = 0;
+    int64_t ret = FS_OpenFile(rel_path, &f, FS_MODE_WRITE);
+    if (ret < 0 || !f) {
+        Z_Free(out);
+        return false;
+    }
+    int64_t written = FS_Write(out, 18u + pix_bytes, f);
+    FS_CloseFile(f);
+    Z_Free(out);
+    return written == (int64_t)(18u + pix_bytes);
+}
+
+bool R_CaptureThumbnailTGA(const char *rel_path, int max_w, int max_h)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (!re || !re->CaptureThumbnailTGA) {
+        return false;
+    }
+    return re->CaptureThumbnailTGA(rel_path, max_w, max_h);
+}
+
 void R_EndFrame(void)
 {
     R_RenderQueue_WaitIdle();

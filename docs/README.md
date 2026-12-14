@@ -34,6 +34,8 @@ open gates.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   14-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
   dedicated servers.
+- [CVar Reference](CVARS.md) — player-facing console variables across profiles,
+  renderers, retro modes, audio, HUD, demos, input, saves, and optional presence.
 - [Games Guide](GAMES.md) — all twenty profiles (`q1`, `q1re`, `hexen2`,
   `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`,
   `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,

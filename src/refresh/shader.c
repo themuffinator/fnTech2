@@ -3472,7 +3472,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   }
 if (bits & GLS_REFRACT_ENABLE) {
   GLSL(if (u_refract_scale > 0.0) {
-    vec2 base_tc = gl_FragCoord.xy * u_crt_texel.xy;
+    vec2 half_px = 0.5 * u_crt_texel.xy;
+    vec2 base_tc = clamp(gl_FragCoord.xy * u_crt_texel.xy, half_px, vec2(1.0) - half_px);
     vec2 refr_tc = base_tc;
     vec2 warp_tc = warp_ofs * u_refract_scale;
 
@@ -3483,9 +3484,11 @@ if (bits & GLS_REFRACT_ENABLE) {
       vec2 pix_ofs = vec2((dytc.y * warp_tc.x - dxtc.y * warp_tc.y),
                           (-dytc.x * warp_tc.x + dxtc.x * warp_tc.y)) /
                      det;
-      refr_tc = base_tc + pix_ofs * u_crt_texel.xy;
+      /* Clamp grazing-angle Jacobian spike & keep UV strictly inside viewport (#124) */
+      pix_ofs = clamp(pix_ofs, vec2(-48.0), vec2(48.0));
+      refr_tc = clamp(base_tc + pix_ofs * u_crt_texel.xy, half_px, vec2(1.0) - half_px);
     } else {
-      refr_tc = base_tc + warp_tc;
+      refr_tc = clamp(base_tc + clamp(warp_tc, vec2(-0.05), vec2(0.05)), half_px, vec2(1.0) - half_px);
     }
 
     vec3 base = texture(u_refract, base_tc).rgb;

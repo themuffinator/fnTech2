@@ -588,9 +588,15 @@ static bool init(void)
         }
         Com_Printf("Falling back to failsafe config\n");
         SDL_GL_ResetAttributes();
+        /* Preserve 24-bit depth buffer in failsafe path to avoid Wayland/SDL3 16-bit z-fighting (#124) */
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         if (!create_window_and_context(&rc, false)) {
-            shutdown();
-            return false;
+            SDL_GL_ResetAttributes();
+            if (!create_window_and_context(&rc, false)) {
+                shutdown();
+                return false;
+            }
         }
     }
 

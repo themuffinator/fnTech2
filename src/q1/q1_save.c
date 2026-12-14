@@ -21,6 +21,95 @@ version.
 #include "common/game_profile.h"
 #include "common/zone.h"
 #include "server/server.h"
+#if USE_REF
+#include "refresh/refresh.h"
+#endif
+
+static cvar_t *q1_sv_autosave_level;
+static cvar_t *q1_sv_autosave_interval;
+static cvar_t *q1_cl_save_thumbnails;
+
+static void Q1_Save_EnsureCvars(void)
+{
+    if (!q1_sv_autosave_level) {
+        q1_sv_autosave_level = Cvar_Get("sv_q1_autosave_level", "1", CVAR_ARCHIVE);
+    }
+    if (!q1_sv_autosave_interval) {
+        q1_sv_autosave_interval = Cvar_Get("sv_q1_autosave_interval", "0", CVAR_ARCHIVE);
+    }
+    if (!q1_cl_save_thumbnails) {
+        q1_cl_save_thumbnails = Cvar_Get("cl_save_thumbnails", "1", CVAR_ARCHIVE);
+    }
+}
+
+bool Q1_SV_WriteThumbnailTGAFromRGB(const char *rel_path,
+                                    const byte *src, int src_w, int src_h,
+                                    int src_stride, int src_bpp, bool flip_y,
+                                    int max_w, int max_h)
+{
+    if (!rel_path || !rel_path[0] || !src || src_w <= 0 || src_h <= 0 ||
+        (src_bpp != 3 && src_bpp != 4) || max_w <= 0 || max_h <= 0) {
+        return false;
+    }
+    if (src_stride < src_w * src_bpp) {
+        src_stride = src_w * src_bpp;
+    }
+
+    int dst_w = src_w;
+    int dst_h = src_h;
+    if (dst_w > max_w || dst_h > max_h) {
+        float sx = (float)max_w / (float)src_w;
+        float sy = (float)max_h / (float)src_h;
+        float sc = (sx < sy) ? sx : sy;
+        dst_w = max(1, (int)(src_w * sc + 0.5f));
+        dst_h = max(1, (int)(src_h * sc + 0.5f));
+    }
+
+    size_t pix_bytes = (size_t)dst_w * (size_t)dst_h * 3u;
+    byte *out = Z_Malloc(18u + pix_bytes);
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, 18u);
+    out[2]  = 2; /* uncompressed true-color TGA */
+    out[12] = (byte)(dst_w & 0xff);
+    out[13] = (byte)((dst_w >> 8) & 0xff);
+    out[14] = (byte)(dst_h & 0xff);
+    out[15] = (byte)((dst_h >> 8) & 0xff);
+    out[16] = 24;
+    out[17] = 0x20; /* top-left origin */
+
+    byte *dst = out + 18u;
+    for (int y = 0; y < dst_h; y++) {
+        int sy = (int)(((int64_t)y * src_h) / dst_h);
+        if (flip_y) {
+            sy = (src_h - 1) - sy;
+        }
+        sy = Q_clip(sy, 0, src_h - 1);
+        const byte *row = src + (size_t)sy * (size_t)src_stride;
+        for (int x = 0; x < dst_w; x++) {
+            int sx = (int)(((int64_t)x * src_w) / dst_w);
+            sx = Q_clip(sx, 0, src_w - 1);
+            const byte *px = row + (size_t)sx * (size_t)src_bpp;
+            /* TGA 24-bit pixel order is B, G, R */
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst += 3;
+        }
+    }
+
+    qhandle_t f = 0;
+    int64_t ret = FS_OpenFile(rel_path, &f, FS_MODE_WRITE);
+    if (ret < 0 || !f) {
+        Z_Free(out);
+        return false;
+    }
+    int64_t written = FS_Write(out, 18u + pix_bytes, f);
+    FS_CloseFile(f);
+    Z_Free(out);
+    return written == (int64_t)(18u + pix_bytes);
+}
 
 #include <ctype.h>
 #include <stdio.h>
@@ -193,6 +282,17 @@ bool Q1_SV_SaveGame(const char *name)
         return false;
     }
 
+    Q1_Save_EnsureCvars();
+#if USE_CLIENT && USE_REF
+    if (!COM_DEDICATED && q1_cl_save_thumbnails && q1_cl_save_thumbnails->integer &&
+        Q_strncasecmp(name, "h2hub_", 6) != 0) {
+        char thumb_path[MAX_QPATH];
+        if (Q1_SV_BuildThumbnailPath(name, thumb_path, sizeof(thumb_path))) {
+            R_CaptureThumbnailTGA(thumb_path, 160, 90);
+        }
+    }
+#endif
+
     CL_InvalidateSaveScan();
     if (Com_GameIsHexen2() && Q_strncasecmp(name, "h2hub_", 6) != 0) {
         H2_Hub_CopyTempToSlot(name);
@@ -201,29 +301,98 @@ bool Q1_SV_SaveGame(const char *name)
     return true;
 }
 
-bool Q1_SV_Quicksave(void)
+static void Q1_SV_RotateSlotRing(const char *prefix, int slots)
 {
-    int slots = SV_GetQuicksaveSlots();
-    if (slots > 1) {
-        char oldest[MAX_QPATH], oldest_path[MAX_QPATH];
-        SV_FormatRotatingSlotName("quick", slots - 1, oldest, sizeof(oldest));
-        if (Q1_BuildSavePath(oldest, oldest_path, sizeof(oldest_path)))
-            FS_RemoveFile(oldest_path);
+    if (slots <= 1) {
+        return;
+    }
+    char oldest[MAX_QPATH], oldest_path[MAX_QPATH], oldest_thumb[MAX_QPATH];
+    SV_FormatRotatingSlotName(prefix, slots - 1, oldest, sizeof(oldest));
+    if (Q1_BuildSavePath(oldest, oldest_path, sizeof(oldest_path)))
+        FS_RemoveFile(oldest_path);
+    if (Q1_SV_BuildThumbnailPath(oldest, oldest_thumb, sizeof(oldest_thumb)))
+        FS_RemoveFile(oldest_thumb);
 
-        for (int i = slots - 2; i >= 0; i--) {
-            char from_slot[MAX_QPATH], to_slot[MAX_QPATH];
-            char from_path[MAX_QPATH], to_path[MAX_QPATH];
-            SV_FormatRotatingSlotName("quick", i, from_slot, sizeof(from_slot));
-            SV_FormatRotatingSlotName("quick", i + 1, to_slot, sizeof(to_slot));
-            if (Q1_BuildSavePath(from_slot, from_path, sizeof(from_path)) &&
-                Q1_BuildSavePath(to_slot, to_path, sizeof(to_path)) &&
-                FS_FileExistsEx(from_path, FS_TYPE_REAL | FS_PATH_GAME)) {
-                FS_RenameFile(from_path, to_path);
-            }
+    for (int i = slots - 2; i >= 0; i--) {
+        char from_slot[MAX_QPATH], to_slot[MAX_QPATH];
+        char from_path[MAX_QPATH], to_path[MAX_QPATH];
+        char from_thumb[MAX_QPATH], to_thumb[MAX_QPATH];
+        SV_FormatRotatingSlotName(prefix, i, from_slot, sizeof(from_slot));
+        SV_FormatRotatingSlotName(prefix, i + 1, to_slot, sizeof(to_slot));
+        if (Q1_BuildSavePath(from_slot, from_path, sizeof(from_path)) &&
+            Q1_BuildSavePath(to_slot, to_path, sizeof(to_path)) &&
+            FS_FileExistsEx(from_path, FS_TYPE_REAL | FS_PATH_GAME)) {
+            FS_RenameFile(from_path, to_path);
+        }
+        if (Q1_SV_BuildThumbnailPath(from_slot, from_thumb, sizeof(from_thumb)) &&
+            Q1_SV_BuildThumbnailPath(to_slot, to_thumb, sizeof(to_thumb)) &&
+            FS_FileExistsEx(from_thumb, FS_TYPE_REAL | FS_PATH_GAME)) {
+            FS_RenameFile(from_thumb, to_thumb);
         }
     }
+}
 
+bool Q1_SV_Quicksave(void)
+{
+    Q1_SV_RotateSlotRing("quick", SV_GetQuicksaveSlots());
     return Q1_SV_SaveGame("quick");
+}
+
+bool Q1_SV_Autosave(void)
+{
+    int slots = SV_GetAutosaveSlots();
+    if (slots <= 0) {
+        return false;
+    }
+    Q1_SV_RotateSlotRing("auto", slots);
+    return Q1_SV_SaveGame("auto");
+}
+
+void Q1_SV_CheckAutosave(void)
+{
+    Q1_Save_EnsureCvars();
+    if (!q1_sv.active || q1_svs.maxclients != 1 || !q1_svs.clients) {
+        return;
+    }
+    if (SV_GetAutosaveSlots() <= 0) {
+        q1_sv.pending_level_autosave = false;
+        return;
+    }
+
+    const q1_client_t *cl = &q1_svs.clients[0];
+    const q1_edict_t *ent = cl->edict;
+    bool want_level = q1_sv.pending_level_autosave && q1_sv_autosave_level &&
+                      q1_sv_autosave_level->integer > 0;
+    if (want_level && q1_sv_autosave_level->integer == 1 && !Q_stricmp(q1_sv.name, "start")) {
+        q1_sv.pending_level_autosave = false;
+        want_level = false;
+    }
+
+    int interval_sec = q1_sv_autosave_interval ? q1_sv_autosave_interval->integer : 0;
+    bool want_interval = (interval_sec >= 15 && q1_sv.next_autosave_time > 0.0 &&
+                          q1_sv.time >= q1_sv.next_autosave_time);
+    if (!want_level && !want_interval) {
+        return;
+    }
+    if (want_level && q1_sv.time < 1.2) {
+        return;
+    }
+
+    int contents = ent ? Q1_SV_PointContents(ent->v.origin) : Q1_CONTENTS_EMPTY;
+    bool safe = ent && Q1_SV_IsSafeForAutosave(q1_sv.active, q1_svs.maxclients,
+                                               cl->active, cl->spawned,
+                                               ent->v.health, (int)ent->v.flags,
+                                               (int)ent->v.waterlevel, contents);
+    if (!safe) {
+        return;
+    }
+
+    if (Q1_SV_Autosave()) {
+        q1_sv.pending_level_autosave = false;
+        if (interval_sec >= 15) {
+            q1_sv.next_autosave_time = q1_sv.time + (double)interval_sec;
+        }
+    }
 }
 
 bool Q1_SV_Quickload(int index)
@@ -235,13 +404,16 @@ bool Q1_SV_Quickload(int index)
 
 bool Q1_SV_DeleteSave(const char *name)
 {
-    char path[MAX_QPATH];
+    char path[MAX_QPATH], thumb[MAX_QPATH];
     if (!Q1_BuildSavePath(name, path, sizeof(path)))
         return false;
     if (!FS_FileExistsEx(path, FS_TYPE_REAL | FS_PATH_GAME))
         return false;
     if (FS_RemoveFile(path) < 0)
         return false;
+    if (Q1_SV_BuildThumbnailPath(name, thumb, sizeof(thumb))) {
+        FS_RemoveFile(thumb);
+    }
     CL_InvalidateSaveScan();
     return true;
 }
@@ -399,6 +571,7 @@ bool Q1_SV_LoadGame(const char *name)
     }
     q1_sv.current_skill = saved_skill;
     q1_sv.current_skill_latched = true;
+    q1_sv.pending_level_autosave = false;
 
     /* Unlink all map-spawned edicts and reset q1_areanodes before restoring
      * saved edicts, preventing dangling/cyclic area links or ghost triggers

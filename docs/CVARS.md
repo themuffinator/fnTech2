@@ -1,0 +1,105 @@
+# fnTech2 Console Variables (CVar) Reference
+
+This reference documents key player-facing console variables introduced or
+updated across **fnTech2**, `q2repro` / Rerelease, OpenGL & Vulkan renderers,
+OpenAL Soft audio, SDL3 input/gamepad, demo playback, savegames, Quake 1 /
+Quake Rerelease, and optional local-IPC presence.
+
+See also [Getting Started](GETTING_STARTED.md) and the
+[Games Guide](GAMES.md).
+
+## Startup, Profile & Filesystem
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `com_gameProfile` | *(auto)* | Startup (immutable) | Explicitly select one startup game profile (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`). |
+| `basedir` | `.` | Startup | Read-only game installation root containing `baseq2/`, `id1/`, `rerelease/`, etc. |
+| `homedir` | *(OS user dir)* | Startup | Writable root for configs, saves, logs, demos, and screenshots. |
+| `fs_portable` | `0` | Startup | When `1`, keep writable data beside the executable instead of the OS user profile. |
+| `game` | *(profile base)* | Runtime | Active mod directory (supports comma/semicolon stacking on `q1`/`q1re`, e.g. `quoth,my_mod`). |
+| `cl_language` / `language` | `"english"` | `q1`, `q1re` | Localization language selector (`loc_<lang>.txt` layered over `loc_english.txt` across VFS). |
+| `cl_gameIcon` | `0` | All | Window icon source (`0` fnTech2, `1` game remake icon, `2` retail install icon). |
+
+## Renderer, Display & Aspect
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `r_renderer` | `"opengl"` | All | Active renderer backend (`opengl` or `vulkan`). |
+| `vid_fullscreen` | `0` | All | `0` windowed, `1` borderless fullscreen, `>=2` exclusive mode index. |
+| `r_crop_43` / `r_pillarbox` | `0` | All | Opt-in centered 4:3 pillarbox/letterbox viewport with black bars. |
+| `r_pixel_aspect` | `1.0` | All | Opt-in pixel aspect ratio (`0.5`–`2.0`; set `1.2` for authentic DOS 320x200 / 640x400 on 4:3 CRTs). |
+| `r_borderless_scale` | `0` | All | Optional borderless fullscreen internal resolution scale (`0` native, `0.25`–`1.0`). |
+| `gl_resolution_scale` / `r_resolutionscale` | `1.0` | All | Internal render scale (`0.1`–`2.0` SSAA). |
+| `r_resolutionscale_filter` | `0` | All | Upscale filter (`0` linear, `1` crisp nearest-neighbor). |
+| `r_anisotropy` / `gl_anisotropy` | `1` | All | Anisotropic texture filtering (`1`, `2`, `4`, `8`, `16`). |
+| `gl_multisamples` / `r_multisamples` | `0` | All | MSAA sample count (`0`, `2`, `4`, `8`). |
+| `gl_bloom` / `r_bloom` | `0` | All | Post-process bloom glow. |
+| `gl_fog` / `r_fog` | `1` | All | Global and height fog rendering. |
+| `gl_glowmap_intensity` / `r_glowmap_intensity` | `1.0` | All | Emissive fullbright/glowmap brightness multiplier. |
+| `gl_flarespeed` | `8` | Q2/Q2RE | Fade speed for dynamic light flares (`cl_flares` toggles flares). |
+| `gl_md5_load` / `gl_md5_use` / `gl_md5_distance` | `1` / `1` / `2048` | Q2RE / Q1RE | Load, toggle, and LOD distance for Nightdive remastered MD5 models (`r_q1_md5` on Q1RE). |
+| `gl_damageblend_frac` | `1.0` | All | Intensity multiplier for screen damage tint blends. |
+| `r_lighting_mode` | `"classic"` | All | Lighting pipeline (`classic`, `hybrid`, `realtime`). |
+| `r_pbr` / `r_parallax` / `r_volumetrics` | `0` | All | Opt-in modern PBR materials, parallax mapping, and volumetric lighting. |
+| `r_colorPipeline` / `r_hdrDisplay` | `"legacy"` / `0` | All | Linear HDR color pipeline and OS HDR display output (`VK_EXT_hdr_metadata`). |
+| `r_maxparticles` | `16384` | `q1`, `q1re` | Dynamic on-demand ceiling (`1024`–`65536`) for Quake 1 particle pools. |
+| `r_wadtextures` | `1` | `q1`, `q1re` | Resolve external `.wad` archives named by worldspawn `"wad"` (`0` off, `1` fallback when missing, `2` override). |
+| `r_retro_software` | `0` | All | Opt-in 1997 software-renderer palette quantization & ordered dithering emulation. |
+| `r_retro_software_colormap` | `1` | `q1`, `q1re` | Guide retro software LUT quantization with `gfx/colormap.lmp` shade ramps. |
+| `r_retro_software_dither_viewmodel` | `0` | `q1`, `q1re` | Keep viewmodels un-dithered in retro software mode when `0` (matching WinQuake). |
+| `r_retro_menu_dim` | `1` | `q1`, `q1re` | Use authentic 8-bit stipple menu dimming when `r_retro_software` is active. |
+
+## Audio (OpenAL Soft, DMA & Music)
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `s_enable` | `2` | All | Sound engine (`0` disabled, `1` software DMA, `2` OpenAL Soft). |
+| `al_device` | `""` | All | Preferred OpenAL Soft output device name (supports live hotplug). |
+| `al_resampler` | `"default"` | All | OpenAL Soft `AL_SOFT_source_resampler` preset (`default`, `point`, `linear`, `cubic`, etc.). |
+| `s_dma_resample` | `1` | All | Software DMA mixer upsampling (`0` point-sampled, `1` linear interpolation). |
+| `al_hrtf` | `1` | All | Headphone HRTF 3D spatialization (`0` off, `1` auto, `2` force). |
+| `al_reverb` / `al_reverb_lerp_time` | `1` / `0.5` | All | OpenAL EFX environmental reverb and preset crossfade time (seconds). |
+| `al_timescale` | `1` | All | Scale OpenAL pitch with `timescale` during slow-motion / demo playback. |
+| `ogg_enable` / `ogg_volume` | `1` / `0.7` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`). |
+| `ogg_menu_track` / `ogg_remap_tracks` | `""` / `1` | All | Optional main-menu music track and mission-pack track remapping. |
+| `s_q1_remastered_audio` | `1` | `q1re` | Select 2021 remastered (`1`) vs sibling retail classic `id1` (`0`) WAV sound effects. |
+
+## Client, HUD, Viewmodel & Demos
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `cl_cgame_notify` | `1` | Q2RE | Route cgame notification lines through the client notify overlay. |
+| `cl_flares` | `1` | Q2 / Q2RE | Render light sprite flares. |
+| `scr_safe_zone` | `0.0` | All | Overscan HUD safe-zone margin fraction (`0.0`–`0.1`). |
+| `cl_gunfov` | `0` | All | Independent viewmodel field of view (`0` matches world FOV). |
+| `bobskip` | `0` | All | Suppress camera view bobbing for motion-sickness accessibility. |
+| `hand` | `2` (`q1`) / `0` (`q2`) | All | Viewmodel alignment (`0` right, `1` left, `2` center). |
+| `cl_gunx` / `cl_guny` / `cl_gunz` | `0` | `q1`, `q1re` | Fine local-space viewmodel offset adjustments. |
+| `r_ringalpha` / `cl_bobmodel` | `0` / `0` | `q1`, `q1re` | Optional translucent Ring of Shadows viewmodel (`>0`) and figure-8 weapon bob (`1`). |
+| `scr_showstats` / `scr_showmapname` / `scr_intermission_mapname` | `0` | `q1`, `q1re` | Opt-in kills/secrets/timer HUD, 4s map-entry title banner, and intermission map title. |
+| `r_speeds` | `0` | `q1`, `q1re` | Frame timing, world/entity polygon count, and dlight overlay (OpenGL & Vulkan). |
+| `crosshair` / `crosshair_image` | `1` / `""` | All | Built-in or custom PNG/TGA crosshair image (`ch_scale`, `ch_x`, `ch_y`, `ch_health`). |
+| `scr_demobar` / `cl_demo_shortcuts` | `1` / `1` | All | Interactive demo timeline scrubber and unbound keyboard shortcuts (`0`–`9`, `,`/`.`, `Home`/`End`, `[`/`]`, `Space`). |
+| `cl_autorecord` / `cl_autorecord_max` | `0` / `0` | All | Opt-in automatic timestamped demo recording (`auto_<map>_YYYYMMDD_HHMMSS`) with optional pruning cap. |
+| `ui_mouse` | `1` | All | Toggle mouse hover/click/wheel navigation in classic menus. |
+| `cl_q1_default_mod` | `""` | `q1`, `q1re` | Pinned default mod highlighted in the Classic Q1 Mods Browser. |
+
+## Input, Gamepad & Gameplay
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `cl_autohop` | `0` | All | Opt-in jump auto-retrigger while holding jump (automatically disabled in competitive MP). |
+| `cl_smartjump` | `0` | `q1`, `q1re` | Opt-in full-speed underwater swim-up on jump without vanilla QC clamp (`0` preserves speedrun/demo parity). |
+| `joy_aim_assist` / `joy_aim_assist_cone` | `0` / `8.0` | All | Opt-in SP/PvE controller reticle slowdown & active-stick magnetism (auto-disabled in competitive MP). |
+| `joy_adaptive_triggers` / `joy_adaptive_triggers_strength` | `0` / `0.7` | All | Opt-in DualSense PS5 adaptive trigger profiles via SDL3 HID effects. |
+| `sv_map_fixes` | `1` | All | CRC-verified opt-in entity fixes for known retail map bugs (e.g. Q1 `dm2.bsp` music, `e4m7.bsp` teleporter destination). |
+| `sv_autosave_slots` / `sv_q1_autosave_level` / `sv_q1_autosave_interval` | `3` / `1` / `0` | All / `q1` | Rotating grounded autosave slots, level-start autosave trigger, and optional interval (seconds). |
+| `cl_save_thumbnails` | `1` | All | Capture optional sidecar `.tga` preview thumbnails alongside saves (without altering retail save formats). |
+
+## Optional Online & Presence
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `rcon_password` / `sv_password` / `password` | `""` | All | Server remote-console password and optional connect password (NetQuake/DarkPlaces OOB `rcon` on `q1`/`q1re`). |
+| `cl_discord_rpc` | `0` | All | Opt-in cleanroom local-IPC Discord Rich Presence (`0` dormant; fails silently when Discord is not running). |
+| `cl_discord_rpc_client_id` | `""` | All | Optional custom Discord Application ID for local-IPC Rich Presence. |

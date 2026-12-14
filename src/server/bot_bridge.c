@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server/bot.h"
 #include "server/nav.h"
 #include "common/game_profile.h"
+#include "q1/q1_server.h"
 
 #if USE_REF
 #include "refresh/refresh.h"
@@ -1608,6 +1609,10 @@ static void SV_BotProfile_f(void)
 
 static void SV_BotStatus_f(void)
 {
+    if (Com_GameUsesQ1Runtime()) {
+        Q1_SV_PrintBotStatus();
+        return;
+    }
     if (!bot_core) {
         Com_Printf("Bot subsystem is not initialized.\n");
         return;
@@ -1662,6 +1667,12 @@ static void SV_NavBuild_f(void)
 
 static void SV_AddBot_f(void)
 {
+    if (Com_GameUsesQ1Runtime()) {
+        const char *name = Cmd_Argc() > 1 ? Cmd_Argv(1) : "";
+        float skill = Cmd_Argc() > 2 ? Q_atof(Cmd_Argv(2)) : -1.0f;
+        Q1_SV_AddBot(name, skill);
+        return;
+    }
     if (!bot_core || !svs.initialized) {
         Com_Printf("No server running.\n");
         return;
@@ -1683,6 +1694,17 @@ static void SV_AddBot_f(void)
 
 static void SV_AddBots_f(void)
 {
+    if (Com_GameUsesQ1Runtime()) {
+        int count = Cmd_Argc() > 1 ? Q_clip(Q_atoi(Cmd_Argv(1)), 0, 16) : 1;
+        float skill = Cmd_Argc() > 2 ? Q_atof(Cmd_Argv(2)) : -1.0f;
+        int added = 0;
+        for (int i = 0; i < count; i++) {
+            if (Q1_SV_AddBot("", skill) >= 0) added++;
+            else break;
+        }
+        Com_Printf("Added %d Quake 1 bot%s.\n", added, added == 1 ? "" : "s");
+        return;
+    }
     if (!bot_core || !svs.initialized) {
         Com_Printf("No server running.\n");
         return;
@@ -1768,6 +1790,13 @@ static void SV_BotStartMatch_f(void)
 
 static void SV_RemoveBot_f(void)
 {
+    if (Com_GameUsesQ1Runtime()) {
+        const char *target = Cmd_Argc() > 1 ? Cmd_Argv(1) : "";
+        if (!Q1_SV_RemoveBot(target)) {
+            Com_Printf("No matching Quake 1 bot found.\n");
+        }
+        return;
+    }
     if (!bot_core || !svs.initialized) {
         Com_Printf("No server running.\n");
         return;
@@ -1780,6 +1809,11 @@ static void SV_RemoveBot_f(void)
 
 static void SV_KickBots_f(void)
 {
+    if (Com_GameUsesQ1Runtime()) {
+        int removed = Q1_SV_KickBots();
+        Com_Printf("Removed %d Quake 1 bot%s.\n", removed, removed == 1 ? "" : "s");
+        return;
+    }
     if (!bot_core || !svs.initialized) {
         Com_Printf("No server running.\n");
         return;
@@ -1855,8 +1889,10 @@ void SV_Bot_Init(void)
 
     Cmd_Register(c_bot);
 
-    bot_core = BotCore_Create(&sv_bot_bridge);
-    bot_sync_config();
+    if (!Com_GameUsesQ1Runtime()) {
+        bot_core = BotCore_Create(&sv_bot_bridge);
+        bot_sync_config();
+    }
     bot_initialized = true;
 }
 
@@ -1865,8 +1901,10 @@ void SV_Bot_Shutdown(void)
     if (!bot_initialized)
         return;
 
-    BotCore_Destroy(bot_core);
-    bot_core = NULL;
+    if (bot_core) {
+        BotCore_Destroy(bot_core);
+        bot_core = NULL;
+    }
     bot_initialized = false;
     Z_LeakTest(TAG_BOT);
 }

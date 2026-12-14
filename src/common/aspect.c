@@ -55,11 +55,28 @@ float Aspect_CalcFov(float fov_from, float from_dim, float to_dim)
     return (float)clamp_double(out_deg, 0.01, ASPECT_FOV_MAX);
 }
 
-void Aspect_CalcFovPair(float base_fov_x,
-                        float ref_width, float ref_height,
-                        float width, float height,
-                        fov_scale_mode_t mode,
-                        float *out_fov_x, float *out_fov_y)
+static float aspect_pixel_aspect = 1.0f;
+
+void Aspect_SetPixelAspect(float par)
+{
+    if (!isfinite(par) || par <= 0.0f) {
+        aspect_pixel_aspect = 1.0f;
+        return;
+    }
+    aspect_pixel_aspect = (float)clamp_double((double)par, 0.5, 2.0);
+}
+
+float Aspect_GetPixelAspect(void)
+{
+    return aspect_pixel_aspect;
+}
+
+void Aspect_CalcFovPairPAR(float base_fov_x,
+                           float ref_width, float ref_height,
+                           float width, float height,
+                           float pixel_aspect,
+                           fov_scale_mode_t mode,
+                           float *out_fov_x, float *out_fov_y)
 {
     if (!isfinite(ref_width) || !isfinite(ref_height) || ref_width <= 0.0f || ref_height <= 0.0f) {
         ref_width = ASPECT_REF_WIDTH;
@@ -74,9 +91,14 @@ void Aspect_CalcFovPair(float base_fov_x,
     if (!isfinite(base_fov_x))
         base_fov_x = 90.0f;
 
+    double par = (!isfinite(pixel_aspect) || pixel_aspect <= 0.0f)
+        ? 1.0 : clamp_double((double)pixel_aspect, 0.5, 2.0);
+
     double clamped_base = clamp_double((double)base_fov_x, ASPECT_FOV_MIN, ASPECT_FOV_MAX);
     double ref_aspect = (double)ref_width / (double)ref_height;
-    double aspect = (double)width / (double)height;
+    /* Effective physical display aspect ratio = (width / height) / par for tall pixels
+     * (e.g. DOS 320x200 with PAR=1.2 => pixel height = 1.2 * pixel width => display 4:3). */
+    double aspect = ((double)width / (double)height) / par;
 
     double base_tan_x = tan(deg_to_half_rad(clamped_base));
     double base_tan_y = base_tan_x / ref_aspect;
@@ -94,8 +116,6 @@ void Aspect_CalcFovPair(float base_fov_x,
         break;
     case FOV_SCALE_AUTO:
     default:
-        // Never crop either axis relative to the authored reference rectangle:
-        // Hor+ on wide viewports (aspect >= ref_aspect), Vert+ on tall viewports (aspect < ref_aspect).
         if (aspect >= ref_aspect) {
             tan_y = base_tan_y;
             tan_x = tan_y * aspect;
@@ -106,7 +126,6 @@ void Aspect_CalcFovPair(float base_fov_x,
         break;
     }
 
-    // Clamp extreme aspect ribbons while preserving tan_x / tan_y == aspect (zero distortion).
     double max_tan = tan(deg_to_half_rad(ASPECT_FOV_MAX));
     if (tan_x > max_tan) {
         tan_x = max_tan;
@@ -117,7 +136,6 @@ void Aspect_CalcFovPair(float base_fov_x,
         tan_x = tan_y * aspect;
     }
 
-    // Prevent numerical underflow on degenerate extreme ratios.
     const double min_tan = 1e-5;
     if (tan_x < min_tan) {
         tan_x = min_tan;
@@ -132,6 +150,17 @@ void Aspect_CalcFovPair(float base_fov_x,
         *out_fov_x = (float)half_rad_to_deg(atan(tan_x));
     if (out_fov_y)
         *out_fov_y = (float)half_rad_to_deg(atan(tan_y));
+}
+
+void Aspect_CalcFovPair(float base_fov_x,
+                        float ref_width, float ref_height,
+                        float width, float height,
+                        fov_scale_mode_t mode,
+                        float *out_fov_x, float *out_fov_y)
+{
+    Aspect_CalcFovPairPAR(base_fov_x, ref_width, ref_height,
+                          width, height, aspect_pixel_aspect,
+                          mode, out_fov_x, out_fov_y);
 }
 
 void Aspect_CalcViewportFov(float base_fov_x,

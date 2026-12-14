@@ -3847,6 +3847,41 @@ unsigned CL_Frame(unsigned msec)
 
     CL_ProcessEvents();
 
+    /* Lightweight opt-in local-IPC Discord Rich Presence update (cl_discord_rpc 0 default; #105) */
+    {
+        static unsigned next_rpc_ms;
+        if (cls.realtime >= next_rpc_ms) {
+            next_rpc_ms = cls.realtime + 4000u;
+            cvar_t *rpc = Cvar_FindVar("cl_discord_rpc");
+            if (rpc && rpc->integer) {
+                const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+                const char *title = (prof && prof->title) ? prof->title : "fnTech2";
+                char details[128];
+                if (fs_game && fs_game->string[0] &&
+                    (!prof || !prof->base_game || Q_stricmp(fs_game->string, prof->base_game) != 0)) {
+                    Q_snprintf(details, sizeof(details), "%s (%s)", title, fs_game->string);
+                } else {
+                    Q_strlcpy(details, title, sizeof(details));
+                }
+                if (Com_GameUsesQ1Runtime()) {
+                    if (Q1_CL_IsActive() && q1_cl.levelname[0]) {
+                        int active_p = 0;
+                        for (int i = 0; i < q1_cl.maxclients && i < Q1_MAX_SCOREBOARD; i++) {
+                            if (q1_cl.scores[i].name[0]) active_p++;
+                        }
+                        Online_DiscordSetPresence(details, q1_cl.levelname, active_p, q1_cl.maxclients);
+                    } else {
+                        Online_DiscordSetPresence(details, "In Menu", 0, 0);
+                    }
+                } else if (cls.state == ca_active && cl.mapname[0]) {
+                    Online_DiscordSetPresence(details, cl.mapname, cl.maxclients > 1 ? 1 : 0, cl.maxclients);
+                } else {
+                    Online_DiscordSetPresence(details, "In Menu", 0, 0);
+                }
+            }
+        }
+    }
+
     switch (sync_mode) {
     case SYNC_TIMEDEMO:
         // timedemo just runs at full speed

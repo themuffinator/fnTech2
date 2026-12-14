@@ -2381,6 +2381,7 @@ void SV_Init(void)
 
     if (Com_GameUsesQ1Runtime()) {
         Q1_SV_Init();
+        SV_Bot_Init();
         sv_registered = true;
         return;
     }

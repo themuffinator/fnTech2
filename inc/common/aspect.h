@@ -69,6 +69,19 @@ typedef struct {
     bool active;
 } aspect_crop_rect_t;
 
+// Optional pixel aspect ratio (PAR) for non-square CRT displays (e.g. 1.2 for
+// DOS 320x200 / 640x400 stretched to 4:3; #94). Default is 1.0 (square pixels).
+void  Aspect_SetPixelAspect(float par);
+float Aspect_GetPixelAspect(void);
+
+// Compute a distortion-free (fov_x, fov_y) pair with explicit pixel aspect ratio.
+void Aspect_CalcFovPairPAR(float base_fov_x,
+                           float ref_width, float ref_height,
+                           float width, float height,
+                           float pixel_aspect,
+                           fov_scale_mode_t mode,
+                           float *out_fov_x, float *out_fov_y);
+
 // Compute a centered 4:3 active viewport rectangle inside a physical drawable of
 // (phys_w, phys_h). Pillarboxes widescreen displays (aspect > 4:3), letterboxes
 // tall/portrait displays (aspect < 4:3), and leaves exact 4:3 or disabled modes

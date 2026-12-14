@@ -74,6 +74,7 @@ begin video
     values "video mode" vid_fullscreen windowed $$vid_modelist
     values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
     toggle "4:3 screen crop" r_crop_43
+    pairs "pixel aspect" r_pixel_aspect "1.0 (Square)" 1.0 "1.2 (DOS 4:3)" 1.2 "0.75 (Tall)" 0.75
     pairs "vertical sync" gl_swapinterval Off 0 On 1 Adaptive -1
     pairs "anti-aliasing" gl_multisamples no 0 "2x MSAA" 2 "4x MSAA" 4 "8x MSAA" 8
     pairs "resolution scale" gl_resolution_scale "50%" 0.5 "75%" 0.75 "100% (Native)" 1.0 "125%" 1.25 "150% (SSAA)" 1.5 "200% (SSAA)" 2.0
@@ -158,7 +159,10 @@ begin sound
     values "sound engine" s_enable "no sound" "software" "OpenAL"
     audiodevice "output device" al_device
     values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
+    strings "OpenAL resampler" al_resampler default point linear cubic
     toggle "EFX reverb" al_reverb
+    range "reverb fade time" al_reverb_lerp_time 0.0 2.0 0.1
+    toggle "timescale pitch" al_timescale
     toggle "underwater effect" s_underwater
     toggle "Doppler effect" s_doppler
     toggle "BSP nearest sound" s_bsp_soundpos
@@ -168,6 +172,7 @@ begin sound
     toggle "enable music" ogg_enable
     toggle "shuffle tracks" ogg_shuffle
     toggle "ignore track 0" ogg_ignoretrack0
+    toggle "remap expansion tracks" ogg_remap_tracks
     values "now playing HUD" ogg_showtrack "off" "toast" "always"
     values "ambient sounds" s_ambient "no" "yes" "only player's own"
     values "chat beep" cl_chat_sound "disabled" "default" "alternative"
@@ -243,6 +248,15 @@ begin effects
     values "monochrome phosphor" r_display_mono "off" "amber (P3)" "green (P1)" "white (P4)"
     range "phosphor persistence" r_display_mono_persistence 0.0 0.9 0.1
     toggle "screen blending" gl_polyblend
+    range "damage tint scale" gl_damageblend_frac 0.0 1.0 0.1
+    toggle "bloom glow" gl_bloom
+    toggle "fog" gl_fog
+    range "glowmap intensity" gl_glowmap_intensity 0.0 2.0 0.1
+    toggle "light flares" cl_flares
+    range "flare fade speed" gl_flarespeed 1 16 1
+    toggle "remastered MD5 models" gl_md5_use
+    range "MD5 LOD distance" gl_md5_distance 256 4096 256
+    toggle "1997 software mode" r_retro_software
     toggle "screen warping" gl_waterwarp
     toggle "depth of field" r_dof
     toggle "grenade explosions" cl_disable_explosions ~0
@@ -276,7 +290,13 @@ begin screen
     range "screen size" viewsize 40 100 10
     toggle "ping graph" scr_lag_draw
     values "demo bar" scr_demobar no yes verbose
+    toggle "auto-record demos" cl_autorecord
     range "HUD opacity" scr_alpha 0 1
+    range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
+    toggle "cgame notifications" cl_cgame_notify
+    range "weapon FOV" cl_gunfov 0 110 5
+    toggle "menu mouse" ui_mouse
+    toggle "Discord presence" cl_discord_rpc
     range "console opacity" con_alpha 0 1
     pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
     values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
@@ -490,6 +510,8 @@ begin input
     toggle "toggle crouch" cl_crouch_toggle
     toggle "toggle sprint" cl_sprint_toggle
     toggle "disable view bob" bobskip
+    toggle "auto-hop (SP/PvE)" cl_autohop
+    toggle "smart water jump" cl_smartjump
     blank
     action --align "gamepad setup..." pushmenu gamepad
     action --align "gyro & haptics..." pushmenu gyro
@@ -510,6 +532,7 @@ begin gamepad
     range "outer turn boost" joy_outer_boost 1.0 3.0 0.1
     range "flick snap time" joy_flick_time 0.04 0.25 0.01
     toggle "invert look pitch" joy_invert_pitch
+    toggle "aim assist (SP/PvE)" joy_aim_assist
     range "trigger threshold" joy_trigger_threshold 0.10 0.80 0.05
     blank
     action --align "gyro & haptics..." pushmenu gyro
@@ -529,6 +552,7 @@ begin gyro
     toggle "rumble / haptics" joy_rumble
     range "rumble intensity" joy_rumble_scale 0.0 1.5 0.1
     toggle "impulse triggers" joy_trigger_rumble
+    toggle "PS5 adaptive triggers" joy_adaptive_triggers
     toggle "audio rumble fallback" joy_rumble_audio
     range "gyro rumble dampen" joy_rumble_gyro_dampen 0.0 1.0 0.05
     toggle "controller RGB LED" joy_led

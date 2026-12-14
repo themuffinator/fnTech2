@@ -369,6 +369,39 @@ static int test_q1re_dual_slot_and_q1_net_relay(const char *plat_lib, const char
     return 0;
 }
 
+static int test_discord_ipc_framing(void)
+{
+    /* #105: Cleanroom Discord Rich Presence JSON escaping & LE32 IPC frame layout */
+    char json[512];
+    size_t jlen = Online_DiscordFormatActivityJson(
+        4242, "Quake \"1\" \\ id1", "e1m1\nSlipgate", 1700000000LL, 7u, json, sizeof(json));
+    CHECK(jlen > 0 && jlen == strlen(json));
+    CHECK(strstr(json, "\"cmd\":\"SET_ACTIVITY\"") != NULL);
+    CHECK(strstr(json, "\"pid\":4242") != NULL);
+    CHECK(strstr(json, "Quake \\\"1\\\" \\\\ id1") != NULL);
+    CHECK(strstr(json, "e1m1Slipgate") != NULL); /* control chars stripped */
+    CHECK(strstr(json, "\"start\":1700000000") != NULL);
+    CHECK(strstr(json, "\"nonce\":\"fntech2-7\"") != NULL);
+
+    uint8_t frame[600];
+    size_t flen = Online_DiscordBuildIpcFrame(1u, json, frame, sizeof(frame));
+    CHECK(flen == 8u + jlen);
+    CHECK(frame[0] == 1u && frame[1] == 0u && frame[2] == 0u && frame[3] == 0u);
+    uint32_t encoded_len = (uint32_t)frame[4] | ((uint32_t)frame[5] << 8) |
+                           ((uint32_t)frame[6] << 16) | ((uint32_t)frame[7] << 24);
+    CHECK(encoded_len == (uint32_t)jlen);
+    CHECK(memcmp(frame + 8, json, jlen) == 0);
+
+    /* Reject undersized buffer cleanly */
+    CHECK(Online_DiscordBuildIpcFrame(1u, json, frame, 4u) == 0u);
+    CHECK(Online_DiscordBuildIpcFrame(1u, json, frame, 8u + jlen - 1u) == 0u);
+
+    /* Presence setter and fail-silent shutdown work safely without Discord running */
+    Online_DiscordSetPresence("Quake II", "q2dm1", 2, 8);
+    Online_DiscordShutdown();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4) {
@@ -381,6 +414,7 @@ int main(int argc, char **argv)
     if (test_malformed_abi_and_capability_stripping(argv[3]) != 0) return 1;
     if (test_q2re_dual_slot_flow(argv[1], argv[2]) != 0) return 1;
     if (test_q1re_dual_slot_and_q1_net_relay(argv[1], argv[2]) != 0) return 1;
+    if (test_discord_ipc_framing() != 0) return 1;
 
     printf("online_provider_tests: all checks passed\n");
     return 0;

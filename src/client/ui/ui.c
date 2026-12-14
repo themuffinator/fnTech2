@@ -32,6 +32,7 @@ LIST_DECL(ui_menus);
 cvar_t    *ui_debug;
 static cvar_t    *ui_open;
 static cvar_t    *ui_scale;
+static cvar_t    *ui_mouse;
 
 // ===========================================================================
 
@@ -478,6 +479,19 @@ void UI_MouseEvent(int x, int y)
         return;
     }
 
+    if (ui_mouse && !ui_mouse->integer) {
+        uis.mouseCoords[0] = -1;
+        uis.mouseCoords[1] = -1;
+        return;
+    }
+
+    if (Com_GameUsesQ1Runtime()) {
+        if (Q1_Menu_IsOpen()) {
+            Q1_Menu_MouseEvent(x, y);
+        }
+        return;
+    }
+
     uis.mouseCoords[0] = Q_rint(x * uis.scale);
     uis.mouseCoords[1] = Q_rint(y * uis.scale);
 
@@ -558,7 +572,8 @@ void UI_Draw(unsigned realtime)
     }
 
     // draw custom cursor in fullscreen mode while pointer is inside the window
-    if ((r_config.flags & QVF_FULLSCREEN) && uis.mouseInWindow) {
+    if ((r_config.flags & QVF_FULLSCREEN) && uis.mouseInWindow &&
+        (!ui_mouse || ui_mouse->integer)) {
         R_DrawPic(uis.mouseCoords[0] - uis.cursorWidth / 2,
                   uis.mouseCoords[1] - uis.cursorHeight / 2,
                   COLOR_WHITE, uis.cursorHandle);
@@ -791,6 +806,7 @@ void UI_Init(void)
     if (Com_GameUsesQ1Runtime()) {
         ui_debug = Cvar_Get("ui_debug", "0", 0);
         ui_open = Cvar_Get("ui_open", "0", 0);
+        ui_mouse = Cvar_Get("ui_mouse", "1", CVAR_ARCHIVE);
         UI_Modern_Init();
         UI_ModeChanged();
         uis.initialized = true;
@@ -801,6 +817,7 @@ void UI_Init(void)
 
     ui_debug = Cvar_Get("ui_debug", "0", 0);
     ui_open = Cvar_Get("ui_open", "0", 0);
+    ui_mouse = Cvar_Get("ui_mouse", "1", CVAR_ARCHIVE);
 
     UI_Modern_Init();
     UI_ModeChanged();

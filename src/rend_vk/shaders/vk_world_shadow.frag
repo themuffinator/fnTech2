@@ -1579,7 +1579,9 @@ void main() {
     // source-alpha blend performed by the graphics pipeline.
     if (in_refraction_enabled != 0u && in_refraction_scale > 0.0 &&
         (in_flags & 1u) != 0u) {
-        vec2 base_tc = gl_FragCoord.xy / vec2(textureSize(refract_sampler, 0));
+        vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
+        vec2 half_px = 0.5 * inv_sz;
+        vec2 base_tc = clamp(gl_FragCoord.xy * inv_sz, half_px, vec2(1.0) - half_px);
         vec2 refr_tc = base_tc;
         vec2 warp_tc = warp_ofs * in_refraction_scale;
         vec2 dxtc = dFdx(in_uv);
@@ -1588,9 +1590,10 @@ void main() {
         if (abs(det) > 1e-6) {
             vec2 pix_ofs = vec2((dytc.y * warp_tc.x - dxtc.y * warp_tc.y),
                                 (-dytc.x * warp_tc.x + dxtc.x * warp_tc.y)) / det;
-            refr_tc = base_tc + pix_ofs / vec2(textureSize(refract_sampler, 0));
+            pix_ofs = clamp(pix_ofs, vec2(-48.0), vec2(48.0));
+            refr_tc = clamp(base_tc + pix_ofs * inv_sz, half_px, vec2(1.0) - half_px);
         } else {
-            refr_tc = base_tc + warp_tc;
+            refr_tc = clamp(base_tc + clamp(warp_tc, vec2(-0.05), vec2(0.05)), half_px, vec2(1.0) - half_px);
         }
         vec3 scene_base = texture(refract_sampler, base_tc).rgb;
         vec3 scene_refracted = texture(refract_sampler, refr_tc).rgb;

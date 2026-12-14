@@ -199,6 +199,7 @@ void Q1_CL_ClearState(void)
     Z_Freep(&q1_cl.entities);
     Z_Freep(&q1_cl.static_entities);
     Z_Freep(&q1_cl.static_sounds);
+    Z_Freep(&q1_cl.particles);
 
     qhandle_t saved_conchars = q1_cl.conchars_pic;
     qhandle_t saved_conback  = q1_cl.conback_pic;
@@ -2294,6 +2295,12 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_INTERMISSION:
             q1_cl.intermission = 1;
             q1_cl.completed_time = q1_cl.time;
+            if (!q1_cls.demoplayback && q1_cl.model_names[1][0]) {
+                char map_bare[64];
+                COM_StripExtension(map_bare, COM_SkipPath(q1_cl.model_names[1]), sizeof(map_bare));
+                const char *mod = (fs_game && fs_game->string[0]) ? fs_game->string : "id1";
+                Q1_Menu_MarkMapCompleted(mod, map_bare);
+            }
             break;
 
         case Q1_SVC_FINALE: {

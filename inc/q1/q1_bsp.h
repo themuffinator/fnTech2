@@ -95,6 +95,7 @@ typedef struct {
     float       telealpha;
     char        midi[64];
     int         cd_track;
+    char        wad[256];
 } q1_worldspawn_meta_t;
 
 typedef struct {
@@ -244,6 +245,9 @@ bool Q1_BSP_DetectWaterVis(const bsp_t *bsp, const q1_bsp_data_t *q1);
 
 /* Determine whether an un-watervised Q1 BSP currently needs PVS bypass for translucent water (#54). */
 bool Q1_BSP_ShouldBypassPVSForUnvisedWater(const bsp_t *bsp);
+
+/* Parse semicolon-separated worldspawn "wad" list into safe bare .wad basenames (#100). */
+int Q1_BSP_ParseWadList(const char *wad_str, char out_names[][64], int max_names);
 
 /* Q1 lightpoint face filter predicate (#56): skips back-facing surfaces and SURF_ALPHATEST grates. */
 static inline bool Q1_BSP_ShouldSkipLightPointFace(int drawflags, int side, int nolm_mask)

@@ -382,6 +382,35 @@ static int test_crop_43_geometry(void)
     return 0;
 }
 
+static int test_pixel_aspect_ratio_crt(void)
+{
+    /* #94: DOS 320x200 / 640x400 with r_pixel_aspect = 1.2 yields exact 4:3 FOV */
+    float fx_43 = 0.0f, fy_43 = 0.0f;
+    Aspect_CalcFovPairPAR(90.0f, 4.0f, 3.0f, 640.0f, 480.0f, 1.0f, FOV_SCALE_AUTO, &fx_43, &fy_43);
+
+    float fx_dos = 0.0f, fy_dos = 0.0f;
+    Aspect_CalcFovPairPAR(90.0f, 4.0f, 3.0f, 320.0f, 200.0f, 1.2f, FOV_SCALE_AUTO, &fx_dos, &fy_dos);
+    CHECK_NEAR(fx_dos, fx_43, 0.01);
+    CHECK_NEAR(fy_dos, fy_43, 0.01);
+
+    /* Global setter clamps invalid values safely and restores to 1.0 */
+    Aspect_SetPixelAspect(1.2f);
+    CHECK_NEAR(Aspect_GetPixelAspect(), 1.2, 1e-5);
+    float fx_glob = 0.0f, fy_glob = 0.0f;
+    Aspect_CalcViewportFov(90.0f, 640.0f, 400.0f, FOV_SCALE_AUTO, &fx_glob, &fy_glob);
+    CHECK_NEAR(fx_glob, fx_43, 0.01);
+    CHECK_NEAR(fy_glob, fy_43, 0.01);
+
+    Aspect_SetPixelAspect(-3.0f);
+    CHECK_NEAR(Aspect_GetPixelAspect(), 1.0, 1e-5);
+    Aspect_SetPixelAspect(99.0f);
+    CHECK_NEAR(Aspect_GetPixelAspect(), 2.0, 1e-5);
+    Aspect_SetPixelAspect(1.0f);
+    CHECK_NEAR(Aspect_GetPixelAspect(), 1.0, 1e-5);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_fov_reference_values())
@@ -391,6 +420,8 @@ int main(void)
     if (test_ui_auto_scale_and_clamp())
         return 1;
     if (test_crop_43_geometry())
+        return 1;
+    if (test_pixel_aspect_ratio_crt())
         return 1;
 
     printf("aspect_tests: all tests passed\n");

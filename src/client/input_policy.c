@@ -952,3 +952,30 @@ void IN_AimAssist_Compute(const in_aim_assist_input_t *in, in_aim_assist_output_
         out->delta_pitch_deg = pitch_err * scale;
     }
 }
+
+void IN_Q1_ComputeJumpSwim(bool jump_held,
+                           bool inwater,
+                           bool smartjump_enabled,
+                           float upspeed,
+                           bool *out_want_jump_btn,
+                           float *out_up_delta)
+{
+    if (out_want_jump_btn) {
+        *out_want_jump_btn = false;
+    }
+    if (out_up_delta) {
+        *out_up_delta = 0.0f;
+    }
+    if (!jump_held) {
+        return;
+    }
+    if (upspeed < 0.0f) {
+        upspeed = 0.0f;
+    }
+    if (out_up_delta) {
+        *out_up_delta = upspeed;
+    }
+    if (out_want_jump_btn) {
+        *out_want_jump_btn = !(smartjump_enabled && inwater);
+    }
+}

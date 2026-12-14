@@ -17,6 +17,7 @@ version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -25,7 +26,11 @@ version.
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -100,7 +105,356 @@ static online_state_t g_online;
 #ifndef FNTECH2_ONLINE_TEST_ONLY
 static cvar_t *online_platformLib;
 static cvar_t *online_serviceLib;
+static cvar_t *cl_discord_rpc;
+static cvar_t *cl_discord_rpc_client_id;
 #endif
+
+/* =========================================================================
+ * Optional fail-silent local-IPC Discord Rich Presence (#105)
+ * ========================================================================= */
+static void online_strlcpy(char *dst, const char *src, size_t cap);
+static uint64_t online_now_ms(void);
+#define DISCORD_IPC_OP_HANDSHAKE 0u
+#define DISCORD_IPC_OP_FRAME     1u
+#define DISCORD_IPC_OP_CLOSE     2u
+#define DISCORD_IPC_DEFAULT_ID   "1358124000000000000"
+
+typedef struct {
+#ifdef _WIN32
+    HANDLE   pipe;
+#else
+    int      fd;
+#endif
+    bool     connected;
+    bool     dirty;
+    uint64_t next_retry_ms;
+    int64_t  session_start_ts;
+    uint32_t nonce;
+    char     details[128];
+    char     state[128];
+    int      players;
+    int      max_players;
+} discord_rpc_state_t;
+
+static discord_rpc_state_t g_discord = {
+#ifdef _WIN32
+    .pipe = INVALID_HANDLE_VALUE,
+#else
+    .fd = -1,
+#endif
+    .connected = false,
+};
+
+static size_t discord_json_escape(const char *src, char *dst, size_t dst_cap)
+{
+    if (!dst || dst_cap == 0) {
+        return 0;
+    }
+    size_t w = 0;
+    if (src) {
+        for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+            unsigned char c = *p;
+            if (c < 0x20u || c == 0x7fu) {
+                continue;
+            }
+            if (c == '"' || c == '\\') {
+                if (w + 2 >= dst_cap) break;
+                dst[w++] = '\\';
+                dst[w++] = (char)c;
+            } else {
+                if (w + 1 >= dst_cap) break;
+                dst[w++] = (char)c;
+            }
+        }
+    }
+    dst[w] = '\0';
+    return w;
+}
+
+size_t Online_DiscordFormatActivityJson(int pid,
+                                        const char *details,
+                                        const char *state,
+                                        int64_t start_ts,
+                                        uint32_t nonce,
+                                        char *out,
+                                        size_t out_sz)
+{
+    if (!out || out_sz == 0) {
+        return 0;
+    }
+    char esc_details[256];
+    char esc_state[256];
+    discord_json_escape(details && details[0] ? details : "fnTech2", esc_details, sizeof(esc_details));
+    discord_json_escape(state && state[0] ? state : "In Menu", esc_state, sizeof(esc_state));
+
+    int n = snprintf(out, out_sz,
+                     "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%d,"
+                     "\"activity\":{\"details\":\"%s\",\"state\":\"%s\","
+                     "\"timestamps\":{\"start\":%lld}}},\"nonce\":\"fntech2-%u\"}",
+                     pid, esc_details, esc_state,
+                     (long long)(start_ts > 0 ? start_ts : 0),
+                     (unsigned)nonce);
+    if (n < 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    if ((size_t)n >= out_sz) {
+        out[out_sz - 1] = '\0';
+        return out_sz - 1;
+    }
+    return (size_t)n;
+}
+
+size_t Online_DiscordBuildIpcFrame(uint32_t opcode,
+                                   const char *json_payload,
+                                   uint8_t *out_buf,
+                                   size_t out_cap)
+{
+    if (!json_payload || !out_buf || out_cap < 8u) {
+        return 0;
+    }
+    size_t plen = strlen(json_payload);
+    if (plen > out_cap - 8u) {
+        return 0;
+    }
+    /* Little-endian 8-byte Discord IPC header: opcode (u32), length (u32) */
+    out_buf[0] = (uint8_t)(opcode & 0xffu);
+    out_buf[1] = (uint8_t)((opcode >> 8) & 0xffu);
+    out_buf[2] = (uint8_t)((opcode >> 16) & 0xffu);
+    out_buf[3] = (uint8_t)((opcode >> 24) & 0xffu);
+    uint32_t len32 = (uint32_t)plen;
+    out_buf[4] = (uint8_t)(len32 & 0xffu);
+    out_buf[5] = (uint8_t)((len32 >> 8) & 0xffu);
+    out_buf[6] = (uint8_t)((len32 >> 16) & 0xffu);
+    out_buf[7] = (uint8_t)((len32 >> 24) & 0xffu);
+    memcpy(out_buf + 8u, json_payload, plen);
+    return 8u + plen;
+}
+
+static bool discord_ipc_write(uint32_t opcode, const char *payload)
+{
+    uint8_t frame[1024];
+    size_t flen = Online_DiscordBuildIpcFrame(opcode, payload, frame, sizeof(frame));
+    if (flen == 0) {
+        return false;
+    }
+#ifdef _WIN32
+    if (g_discord.pipe == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    if (!WriteFile(g_discord.pipe, frame, (DWORD)flen, &written, NULL) || written != (DWORD)flen) {
+        return false;
+    }
+    return true;
+#else
+    if (g_discord.fd < 0) {
+        return false;
+    }
+    ssize_t w = send(g_discord.fd, frame, flen, MSG_DONTWAIT
+#ifdef MSG_NOSIGNAL
+                     | MSG_NOSIGNAL
+#endif
+    );
+    return w == (ssize_t)flen;
+#endif
+}
+
+static void discord_ipc_close(bool send_close)
+{
+    if (g_discord.connected && send_close) {
+        (void)discord_ipc_write(DISCORD_IPC_OP_CLOSE, "{}");
+    }
+#ifdef _WIN32
+    if (g_discord.pipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_discord.pipe);
+        g_discord.pipe = INVALID_HANDLE_VALUE;
+    }
+#else
+    if (g_discord.fd >= 0) {
+        close(g_discord.fd);
+        g_discord.fd = -1;
+    }
+#endif
+    g_discord.connected = false;
+}
+
+static bool discord_ipc_try_connect(const char *client_id)
+{
+    char esc_id[64];
+    discord_json_escape((client_id && client_id[0]) ? client_id : DISCORD_IPC_DEFAULT_ID,
+                        esc_id, sizeof(esc_id));
+    char handshake[160];
+    snprintf(handshake, sizeof(handshake), "{\"v\":1,\"client_id\":\"%s\"}", esc_id);
+
+#ifdef _WIN32
+    for (int i = 0; i < 10; i++) {
+        char pname[64];
+        snprintf(pname, sizeof(pname), "\\\\.\\pipe\\discord-ipc-%d", i);
+        HANDLE h = CreateFileA(pname, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD mode = PIPE_NOWAIT;
+            SetNamedPipeHandleState(h, &mode, NULL, NULL);
+            g_discord.pipe = h;
+            g_discord.connected = true;
+            if (discord_ipc_write(DISCORD_IPC_OP_HANDSHAKE, handshake)) {
+                return true;
+            }
+            discord_ipc_close(false);
+        }
+    }
+    return false;
+#else
+    const char *roots[5];
+    int nroots = 0;
+    const char *e;
+    if ((e = getenv("XDG_RUNTIME_DIR")) && e[0]) roots[nroots++] = e;
+    if ((e = getenv("TMPDIR")) && e[0])          roots[nroots++] = e;
+    if ((e = getenv("TMP")) && e[0])             roots[nroots++] = e;
+    if ((e = getenv("TEMP")) && e[0])            roots[nroots++] = e;
+    roots[nroots++] = "/tmp";
+
+    static const char *const subdirs[] = { "", "/app/com.discordapp.Discord" };
+    for (int r = 0; r < nroots; r++) {
+        for (size_t s = 0; s < sizeof(subdirs) / sizeof(subdirs[0]); s++) {
+            for (int i = 0; i < 10; i++) {
+                struct sockaddr_un addr;
+                memset(&addr, 0, sizeof(addr));
+                addr.sun_family = AF_UNIX;
+                int n = snprintf(addr.sun_path, sizeof(addr.sun_path),
+                                 "%s%s/discord-ipc-%d", roots[r], subdirs[s], i);
+                if (n <= 0 || (size_t)n >= sizeof(addr.sun_path)) continue;
+                int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+                if (fd < 0) continue;
+                int flags = fcntl(fd, F_GETFL, 0);
+                if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+                if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                    g_discord.fd = fd;
+                    g_discord.connected = true;
+                    if (discord_ipc_write(DISCORD_IPC_OP_HANDSHAKE, handshake)) {
+                        return true;
+                    }
+                    discord_ipc_close(false);
+                } else {
+                    close(fd);
+                }
+            }
+        }
+    }
+    return false;
+#endif
+}
+
+void Online_DiscordSetPresence(const char *details,
+                               const char *state,
+                               int players,
+                               int max_players)
+{
+    const char *d = (details && details[0]) ? details : "fnTech2";
+    char st_buf[128];
+    if (max_players > 1 && players > 0) {
+        snprintf(st_buf, sizeof(st_buf), "%s (%d/%d)",
+                 (state && state[0]) ? state : "Multiplayer", players, max_players);
+    } else {
+        online_strlcpy(st_buf, (state && state[0]) ? state : "In Menu", sizeof(st_buf));
+    }
+
+    if (strcmp(g_discord.details, d) == 0 &&
+        strcmp(g_discord.state, st_buf) == 0 &&
+        g_discord.players == players &&
+        g_discord.max_players == max_players) {
+        return;
+    }
+    online_strlcpy(g_discord.details, d, sizeof(g_discord.details));
+    online_strlcpy(g_discord.state, st_buf, sizeof(g_discord.state));
+    g_discord.players = players;
+    g_discord.max_players = max_players;
+    g_discord.dirty = true;
+}
+
+void Online_DiscordFrame(void)
+{
+#ifndef FNTECH2_ONLINE_TEST_ONLY
+    if (!cl_discord_rpc) {
+        cl_discord_rpc = Cvar_Get("cl_discord_rpc", "0", CVAR_ARCHIVE);
+        cl_discord_rpc_client_id = Cvar_Get("cl_discord_rpc_client_id", "", CVAR_ARCHIVE);
+    }
+    if (!cl_discord_rpc->integer) {
+        if (g_discord.connected) {
+            discord_ipc_close(true);
+        }
+        return;
+    }
+    if (COM_DEDICATED) {
+        return;
+    }
+
+    uint64_t now = online_now_ms();
+    if (!g_discord.connected) {
+        if (g_discord.next_retry_ms != 0 && now < g_discord.next_retry_ms) {
+            return;
+        }
+        const char *cid = (cl_discord_rpc_client_id && cl_discord_rpc_client_id->string[0])
+                              ? cl_discord_rpc_client_id->string
+                              : DISCORD_IPC_DEFAULT_ID;
+        if (!discord_ipc_try_connect(cid)) {
+            g_discord.next_retry_ms = now + 15000ull;
+            return;
+        }
+        if (g_discord.session_start_ts == 0) {
+            g_discord.session_start_ts = (int64_t)time(NULL);
+        }
+        g_discord.dirty = true;
+    }
+
+    /* Drain any pending inbound Discord IPC bytes non-blockingly so the pipe never stalls */
+#ifdef _WIN32
+    if (g_discord.pipe != INVALID_HANDLE_VALUE) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(g_discord.pipe, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            char trash[512];
+            DWORD got = 0;
+            ReadFile(g_discord.pipe, trash, avail < sizeof(trash) ? avail : (DWORD)sizeof(trash), &got, NULL);
+        }
+    }
+#else
+    if (g_discord.fd >= 0) {
+        char trash[512];
+        while (recv(g_discord.fd, trash, sizeof(trash), MSG_DONTWAIT) > 0) {}
+    }
+#endif
+
+    if (g_discord.dirty) {
+        char json[768];
+        int pid =
+#ifdef _WIN32
+            (int)GetCurrentProcessId();
+#else
+            (int)getpid();
+#endif
+        g_discord.nonce++;
+        if (Online_DiscordFormatActivityJson(pid, g_discord.details, g_discord.state,
+                                             g_discord.session_start_ts, g_discord.nonce,
+                                             json, sizeof(json)) > 0) {
+            if (!discord_ipc_write(DISCORD_IPC_OP_FRAME, json)) {
+                discord_ipc_close(false);
+                g_discord.next_retry_ms = now + 15000ull;
+                return;
+            }
+        }
+        g_discord.dirty = false;
+    }
+#endif
+}
+
+void Online_DiscordShutdown(void)
+{
+    discord_ipc_close(true);
+    g_discord.dirty = false;
+    g_discord.next_retry_ms = 0;
+    g_discord.session_start_ts = 0;
+}
 
 /* =========================================================================
  * Bounded string / utility helpers
@@ -794,6 +1148,8 @@ void Online_Init(void)
 
 void Online_Frame(void)
 {
+    Online_DiscordFrame();
+
     if (!g_online.initialized || !g_online.profile_eligible) {
         return;
     }
@@ -830,6 +1186,8 @@ void Online_Frame(void)
 
 void Online_Shutdown(void)
 {
+    Online_DiscordShutdown();
+
     if (!g_online.initialized) {
         return;
     }

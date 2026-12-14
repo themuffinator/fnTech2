@@ -55,14 +55,22 @@ typedef struct {
     int             numlumps;
 } q1_wad_t;
 
-/* Palette management (768-byte RGB table from gfx/palette.lmp). */
+/* Palette & colormap management (768-byte gfx/palette.lmp + 16384-byte gfx/colormap.lmp). */
 bool Q1_Palette_LoadFromMemory(const byte *raw, size_t len);
 bool Q1_Palette_Load(void);
+bool Q1_Palette_Reload(void);
 bool Q1_Palette_IsLoaded(void);
+uint32_t Q1_Palette_Generation(void);
 const byte *Q1_Palette_RGB(void);
 const uint32_t *Q1_Palette_RGBA_Opaque(void);
 const uint32_t *Q1_Palette_RGBA_Alpha(void);
 const uint32_t *Q1_Palette_RGBA_Fullbright(void);
+
+bool Q1_Colormap_LoadFromMemory(const byte *raw, size_t len);
+bool Q1_Colormap_Load(void);
+bool Q1_Colormap_IsLoaded(void);
+const byte *Q1_Colormap_Data(void);
+bool Q1_Palette_IsFullbright(byte idx);
 
 /* Build 256-entry player shirt/pants translation map (top/bottom in 0..13). */
 void Q1_BuildPlayerColorMap(byte out_map[256], int top_color, int bottom_color);
@@ -72,10 +80,15 @@ bool Q1_UnpackIndexedRGBA(const byte *src, int width, int height,
                           bool transparent_255, bool transparent_0,
                           byte *dst_rgba, bool *out_has_alpha);
 
-/* Extract fullbright pixels (palette indices 224..254) to RGBA32 glow buffer.
+/* Extract fullbright pixels (derived from colormap.lmp or classic 224..254) to RGBA32 glow buffer.
  * Returns true if at least one fullbright pixel was present. */
 bool Q1_ExtractFullbrightRGBA(const byte *src, int width, int height,
                               bool transparent_255, byte *dst_glow_rgba);
+
+/* Zero RGB on fullbright texels in an unlightmapped alias/MDL diffuse skin when an
+ * additive glowmap is attached, preventing double-brightening and GL_LINEAR edge bleed (#114). */
+void Q1_MaskFullbrightDiffuseRGBA(const byte *src, int width, int height,
+                                  bool transparent_255, byte *dst_diffuse_rgba);
 
 /* Decode a Quake 1 qpic_t (.lmp or WAD2 TYP_QPIC) into RGBA32.
  * Caller owns *out_rgba (allocated via Z_Malloc). */

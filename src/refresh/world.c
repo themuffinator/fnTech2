@@ -360,6 +360,22 @@ static void GL_MarkLights_r(const mnode_t *node, const vec3_t center, float radi
         GL_MarkLights_r(node->children[0], center, radius, lightbit, check_pvs);
         node = node->children[1];
     }
+
+    /* Mark leaf-only faces (e.g. ericw-tools Q1 func_detail_illusionary / func_detail_fence; #125) */
+    const mleaf_t *leaf = (const mleaf_t *)node;
+    if (check_pvs && leaf->visframe != glr.visframe)
+        return;
+    mface_t **mark = leaf->firstleafface;
+    for (i = 0; i < leaf->numleaffaces; i++, mark++) {
+        face = *mark;
+        if (!face || (face->drawflags & gl_static.nolm_mask))
+            continue;
+        if (face->dlightframe != glr.dlightframe) {
+            face->dlightframe = glr.dlightframe;
+            face->dlightbits = 0;
+        }
+        face->dlightbits |= lightbit;
+    }
 }
 
 static void GL_MarkLights(void)

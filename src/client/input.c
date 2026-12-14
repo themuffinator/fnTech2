@@ -59,6 +59,7 @@ static cvar_t    *cl_run;
 static cvar_t    *cl_crouch_toggle;
 static cvar_t    *cl_sprint_toggle;
 static cvar_t    *cl_autohop;
+static cvar_t    *cl_smartjump;
 static cvar_t    *cl_anglespeedkey;
 static bool       cl_autohop_prev_jump_q2;
 static bool       cl_autohop_prev_jump_q1;
@@ -1584,6 +1585,7 @@ void CL_RegisterInput(void)
     cl_crouch_toggle = Cvar_Get("cl_crouch_toggle", "0", CVAR_ARCHIVE);
     cl_sprint_toggle = Cvar_Get("cl_sprint_toggle", "0", CVAR_ARCHIVE);
     cl_autohop = Cvar_Get("cl_autohop", "0", CVAR_ARCHIVE);
+    cl_smartjump = Cvar_Get("cl_smartjump", "0", CVAR_ARCHIVE);
 
     freelook = Cvar_Get("freelook", "1", CVAR_ARCHIVE);
     lookspring = Cvar_Get("lookspring", "0", CVAR_ARCHIVE);
@@ -1741,18 +1743,26 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
     if (out_forward) *out_forward = cmd->forwardmove;
     if (out_side)    *out_side    = cmd->sidemove;
 
+    float upspeed = cl_upspeed ? cl_upspeed->value : 200.0f;
     float up = 0.0f;
-    if (in_up.state & 1)   up += cl_upspeed ? cl_upspeed->value : 200.0f;
-    if ((in_down.state & 1) || in_crouch_toggled) up -= cl_upspeed ? cl_upspeed->value : 200.0f;
+    bool jump_held = ((in_up.state & 3) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
+    bool jump_hold_cont = ((in_up.state & 1) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
+    bool smartjump_on = (cl_smartjump && cl_smartjump->integer != 0);
+    bool want_jump_btn = false;
+    float jump_up_delta = 0.0f;
+    IN_Q1_ComputeJumpSwim(jump_hold_cont, q1_cl.inwater, smartjump_on, upspeed,
+                          &want_jump_btn, &jump_up_delta);
+    up += jump_up_delta;
+    if ((in_down.state & 1) || in_crouch_toggled) up -= upspeed;
     if (out_up) *out_up = up;
 
     int btns = 0;
     if ((in_attack.state & 3) || (cmd->buttons & BUTTON_ATTACK)) btns |= Q1_BUTTON_ATTACK;
     {
-        bool jump_held = ((in_up.state & 3) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
+        bool jump_req = jump_held && !(smartjump_on && q1_cl.inwater);
         bool autohop_on = (cl_autohop && cl_autohop->integer != 0);
         bool policy_ok = (q1_cl.maxclients <= 1 || q1_cl.gametype != Q1_GAME_DEATHMATCH);
-        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, jump_held, policy_ok,
+        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, jump_req, policy_ok,
                                               q1_cl.onground, q1_cl.inwater,
                                               cl_autohop_prev_jump_q1);
         cl_autohop_prev_jump_q1 = emit;

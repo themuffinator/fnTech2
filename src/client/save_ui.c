@@ -33,7 +33,40 @@ static bool               g_in_flight = false;
 static bool               g_active = false;
 static uint32_t           g_generation = 0;
 
+static bool probe_sidecar_thumbnail(const char *gamedir, bool is_q1, const char *slot,
+                                    char out_rel[64])
+{
+    static const char *const exts[] = { "tga", "png", "jpg" };
+    out_rel[0] = '\0';
+    if (!gamedir || !gamedir[0] || !slot || !slot[0]) {
+        return false;
+    }
+    for (size_t i = 0; i < q_countof(exts); i++) {
+        char full[MAX_OSPATH];
+        if (is_q1) {
+            if (Q_snprintf(full, sizeof(full), "%s/%s.%s", gamedir, slot, exts[i]) >= sizeof(full))
+                continue;
+        } else {
+            if (Q_snprintf(full, sizeof(full), "%s/save/%s/thumb.%s", gamedir, slot, exts[i]) >= sizeof(full))
+                continue;
+        }
+        FILE *fp = fopen(full, "rb");
+        if (fp) {
+            fclose(fp);
+            if (is_q1) {
+                Q_snprintf(out_rel, 64, "%s.%s", slot, exts[i]);
+            } else {
+                Q_snprintf(out_rel, 64, "save/%s/thumb.%s", slot, exts[i]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 static void add_entry(save_ui_snapshot_t *snap,
+                      const char *gamedir,
+                      bool is_q1,
                       const char *slot,
                       const char *label,
                       const char *comment,
@@ -56,6 +89,9 @@ static void add_entry(save_ui_snapshot_t *snap,
     e->deletable = occupied && deletable;
     e->is_quick  = is_quick;
     e->is_auto   = is_auto;
+    if (occupied) {
+        e->has_thumbnail = probe_sidecar_thumbnail(gamedir, is_q1, slot, e->thumb_path);
+    }
 }
 
 static bool probe_q1_save_on_disk(const char *gamedir, const char *slot, char out_comment[64])
@@ -177,7 +213,20 @@ static void save_ui_scan_worker(void *arg)
                 Q_snprintf(label, sizeof(label), "Quick Save #%d", i + 1);
             bool occ = probe_q1_save_on_disk(job->gamedir, slot, comment);
             if (i == 0 || occ) {
-                add_entry(snap, slot, label, comment, occ, (i == 0), true, true, false);
+                add_entry(snap, job->gamedir, true, slot, label, comment, occ, (i == 0), true, true, false);
+            }
+        }
+        // Rotating autosaves (auto, auto1..autoM-1; #80)
+        for (int i = 0; i < job->auto_slots; i++) {
+            char slot[32], label[64], comment[64];
+            SV_FormatRotatingSlotName("auto", i, slot, sizeof(slot));
+            if (i == 0)
+                Q_strlcpy(label, "Auto Save", sizeof(label));
+            else
+                Q_snprintf(label, sizeof(label), "Auto Save #%d", i + 1);
+            bool occ = probe_q1_save_on_disk(job->gamedir, slot, comment);
+            if (occ) {
+                add_entry(snap, job->gamedir, true, slot, label, comment, true, false, true, false, true);
             }
         }
         // Standard Quake 1 slots s0..s11
@@ -186,7 +235,7 @@ static void save_ui_scan_worker(void *arg)
             Q_snprintf(slot, sizeof(slot), "s%d", i);
             Q_snprintf(label, sizeof(label), "Slot %d", i + 1);
             bool occ = probe_q1_save_on_disk(job->gamedir, slot, comment);
-            add_entry(snap, slot, label, comment, occ, true, true, false, false);
+            add_entry(snap, job->gamedir, true, slot, label, comment, occ, true, true, false, false);
         }
     } else {
         // Rotating quick saves (quick, quick1..quickN-1)
@@ -199,7 +248,7 @@ static void save_ui_scan_worker(void *arg)
                 Q_snprintf(label, sizeof(label), "Quick Save #%d", i + 1);
             bool occ = probe_q2_save_on_disk(job->gamedir, slot, comment);
             if (i == 0 || occ) {
-                add_entry(snap, slot, label, comment, occ, (i == 0), true, true, false);
+                add_entry(snap, job->gamedir, false, slot, label, comment, occ, (i == 0), true, true, false);
             }
         }
 
@@ -213,14 +262,14 @@ static void save_ui_scan_worker(void *arg)
                 Q_snprintf(label, sizeof(label), "Auto Save #%d", i + 1);
             bool occ = probe_q2_save_on_disk(job->gamedir, slot, comment);
             if (occ) {
-                add_entry(snap, slot, label, comment, true, false, true, false, true);
+                add_entry(snap, job->gamedir, false, slot, label, comment, true, false, true, false, true);
             }
         }
 
         {
             char comment[128];
             bool occ = probe_q2_save_on_disk(job->gamedir, "save0", comment);
-            add_entry(snap, "save0", "Level Entry (save0)", comment, occ, false, true, false, true);
+            add_entry(snap, job->gamedir, false, "save0", "Level Entry (save0)", comment, occ, false, true, false, true);
         }
 
         // Manual slots save1..save15 (unified across Classic and Modern UIs)
@@ -229,7 +278,7 @@ static void save_ui_scan_worker(void *arg)
             Q_snprintf(slot, sizeof(slot), "save%d", i);
             Q_snprintf(label, sizeof(label), "Slot %d", i);
             bool occ = probe_q2_save_on_disk(job->gamedir, slot, comment);
-            add_entry(snap, slot, label, comment, occ, true, true, false, false);
+            add_entry(snap, job->gamedir, false, slot, label, comment, occ, true, true, false, false);
         }
     }
 

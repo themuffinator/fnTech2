@@ -31,6 +31,8 @@ extern "C" {
 #define Q1_MAX_BEAMS            32
 #define Q1_MAX_DLIGHTS          64
 #define Q1_MAX_PARTICLES        4096
+#define Q1_PARTICLES_INITIAL    4096
+#define Q1_PARTICLES_MAX        65536
 #define Q1_MAX_DEMOS            8
 #define Q1_SIGNONS              4
 
@@ -273,7 +275,9 @@ typedef struct {
 
     q1_dlight_t         dlights[Q1_MAX_DLIGHTS];
     q1_beam_t           beams[Q1_MAX_BEAMS];
-    q1_particle_t       particles[Q1_MAX_PARTICLES];
+    q1_particle_t       *particles;
+    int                 particles_cap;
+    int                 particle_cursor;
     q1_static_sound_t   *static_sounds;
     int                 static_sounds_cap;
     int                 num_static_sounds;
@@ -453,6 +457,9 @@ bool Q1_Menu_IsTransparent(void);
 void Q1_Menu_Draw(void);
 void Q1_Menu_KeyEvent(int key, bool down);
 void Q1_Menu_CharEvent(int ch);
+void Q1_Menu_MouseEvent(int x, int y);
+void Q1_Menu_MarkMapCompleted(const char *mod_dir, const char *map_name);
+bool Q1_Menu_IsMapCompleted(const char *mod_dir, const char *map_name);
 
 /* Shared helper to register a WAD2 QPIC lump as an engine qhandle_t */
 qhandle_t Q1_RegisterWadPic(const char *lump_name, bool permanent);
@@ -1087,6 +1094,29 @@ static inline size_t Q1_CL_FormatAutoDemoName(const char *mapname,
     }
     return (size_t)Q_snprintf(out, out_sz, "auto_%s_%04d%02d%02d_%02d%02d%02d",
                               clean, year, mon, day, hour, min, sec);
+}
+
+/* Compute next grown particle capacity without exceeding max_cap (#78). */
+static inline int Q1_CL_NextParticlePoolCap(int cur_cap, int min_needed, int max_cap)
+{
+    if (max_cap < Q1_PARTICLES_INITIAL) {
+        max_cap = Q1_PARTICLES_INITIAL;
+    }
+    if (max_cap > Q1_PARTICLES_MAX) {
+        max_cap = Q1_PARTICLES_MAX;
+    }
+    int next = (cur_cap > 0) ? cur_cap : Q1_PARTICLES_INITIAL;
+    while (next < min_needed && next < max_cap) {
+        if (next > max_cap / 2) {
+            next = max_cap;
+        } else {
+            next *= 2;
+        }
+    }
+    if (next > max_cap) {
+        next = max_cap;
+    }
+    return next;
 }
 
 #ifdef __cplusplus

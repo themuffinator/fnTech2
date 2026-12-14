@@ -572,6 +572,8 @@ void OGG_Play(void)
             /* opened directly from Daikatana music/ or VFS archive */
         } else if (Com_GameIsAnachronox() && ogg_play_q1_vfs(s)) {
             /* opened directly from Anachronox music/ or VFS */
+        } else if (Com_GameUsesQ1Runtime() && ogg_play_q1_vfs(s)) {
+            /* opened directly from Q1/Q1RE/Hexen II music/ or shareware VFS (#126) */
         } else {
             Com_DPrintf("No such track: %s\n", s);
         }

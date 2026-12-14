@@ -242,6 +242,16 @@ typedef struct {
 
 void IN_AimAssist_Compute(const in_aim_assist_input_t *in, in_aim_assist_output_t *out);
 
+/* Compute Q1 jump button & underwater swim-up velocity from combined keyboard/gamepad jump (#104).
+ * Fixes gamepad BUTTON_JUMP omitting upward swim velocity; opt-in cl_smartjump (default 0)
+ * suppresses Q1_BUTTON_JUMP while submerged so vanilla QuakeC doesn't clamp swim speed to 100. */
+void IN_Q1_ComputeJumpSwim(bool jump_held,
+                           bool inwater,
+                           bool smartjump_enabled,
+                           float upspeed,
+                           bool *out_want_jump_btn,
+                           float *out_up_delta);
+
 #ifdef __cplusplus
 }
 #endif

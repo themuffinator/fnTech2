@@ -471,4 +471,107 @@ static inline void R_Retro_BuildPaletteLut32(const uint32_t palette[256],
     }
 }
 
+static inline uint64_t R_Retro_HashColormap(const uint8_t *colormap)
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    if (!colormap)
+        return 0u;
+    for (int i = 0; i < 16384; i += 17) {
+        h ^= (uint64_t)colormap[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h ? h : 1u;
+}
+
+/*
+ * Bake a 32x32x32 software-emulation LUT guided by Quake 1's 64x256 gfx/colormap.lmp
+ * shade ramps (#73). Constrains shaded dark tones onto authentic colormap shade entries
+ * rather than stray fullbright/off-ramp palette indices (preventing red/magenta noise in
+ * dark brown/copper gradients).
+ */
+static inline void R_Retro_BuildColormapLut32(const uint32_t palette[256],
+                                              const uint8_t colormap[16384],
+                                              uint8_t *out_rgba)
+{
+    if (!palette || !out_rgba)
+        return;
+    if (!colormap) {
+        R_Retro_BuildPaletteLut32(palette, out_rgba);
+        return;
+    }
+
+    int pal_r[255], pal_g[255], pal_b[255];
+    bool is_fullbright[255];
+    for (int i = 0; i < 255; ++i) {
+        const color_t c = COLOR_U32(palette[i]);
+        pal_r[i] = (int)c.r;
+        pal_g[i] = (int)c.g;
+        pal_b[i] = (int)c.b;
+        is_fullbright[i] = ((pal_r[i] | pal_g[i] | pal_b[i]) != 0) &&
+                           (colormap[0 * 256 + i] == (uint8_t)i) &&
+                           (colormap[32 * 256 + i] == (uint8_t)i) &&
+                           (colormap[63 * 256 + i] == (uint8_t)i);
+    }
+
+    /* Precompute distinct palette indices produced at each dark/mid/bright band
+     * by colormap.lmp so dark cells stay strictly on valid shaded ramp outputs. */
+    uint8_t band_used[4][255];
+    memset(band_used, 0, sizeof(band_used));
+    for (int row = 0; row < 64; ++row) {
+        int band = row >> 4; /* 0 = bright (0..15), 3 = dark (48..63) */
+        for (int i = 0; i < 255; ++i) {
+            if (is_fullbright[i] && row >= 16)
+                continue; /* Fullbrights are unshaded; exclude from shaded dark bands */
+            uint8_t mapped = colormap[row * 256 + i];
+            if (mapped < 255)
+                band_used[band][mapped] = 1;
+        }
+    }
+
+    for (int b = 0; b < R_RETRO_PALETTE_LUT_SIZE; ++b) {
+        const int tb = (b * 255 + 15) / 31;
+        for (int g = 0; g < R_RETRO_PALETTE_LUT_SIZE; ++g) {
+            const int tg = (g * 255 + 15) / 31;
+            uint8_t *row_out = out_rgba +
+                ((size_t)g * (size_t)R_RETRO_PALETTE_LUT_WIDTH +
+                 (size_t)b * (size_t)R_RETRO_PALETTE_LUT_SIZE) * 4u;
+            for (int r = 0; r < R_RETRO_PALETTE_LUT_SIZE; ++r) {
+                const int tr = (r * 255 + 15) / 31;
+                const int vmax = (tr > tg ? (tr > tb ? tr : tb) : (tg > tb ? tg : tb));
+                const int shade_band = (vmax < 64) ? 3 : ((vmax < 128) ? 2 : ((vmax < 192) ? 1 : 0));
+
+                int best_idx = 0;
+                int best_dist = INT_MAX;
+                for (int i = 0; i < 255; ++i) {
+                    if (shade_band >= 2 && is_fullbright[i])
+                        continue;
+                    if (shade_band == 3 && !band_used[3][i] && !band_used[2][i])
+                        continue;
+                    const int dr = tr - pal_r[i];
+                    const int dg = tg - pal_g[i];
+                    const int db = tb - pal_b[i];
+                    const int rmean = (tr + pal_r[i]) >> 1;
+                    int dist = (((512 + rmean) * dr * dr) >> 8) +
+                               4 * dg * dg +
+                               (((767 - rmean) * db * db) >> 8);
+                    /* Slight preference for indices directly reachable in this colormap band */
+                    if (!band_used[shade_band][i]) {
+                        dist += 128;
+                    }
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        best_idx = i;
+                        if (dist == 0)
+                            break;
+                    }
+                }
+                row_out[r * 4 + 0] = (uint8_t)pal_r[best_idx];
+                row_out[r * 4 + 1] = (uint8_t)pal_g[best_idx];
+                row_out[r * 4 + 2] = (uint8_t)pal_b[best_idx];
+                row_out[r * 4 + 3] = 255u;
+            }
+        }
+    }
+}
+
 #endif /* RENDERER_RETRO_PARAMS_H */

@@ -14,6 +14,7 @@ version.
 
 #include "q1/q1_wad.h"
 #include "common/common.h"
+#include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
 #include "common/game_profile.h"
@@ -29,14 +30,54 @@ static byte     q1_pal_rgb[Q1_PALETTE_BYTES];
 static uint32_t q1_pal_rgba_opaque[256];
 static uint32_t q1_pal_rgba_alpha[256];
 static uint32_t q1_pal_rgba_fullbright[256];
+static bool     q1_fullbright_mask[256];
 static bool     q1_pal_loaded;
+static uint32_t q1_pal_generation;
+
+static byte     q1_colormap[Q1_COLORMAP_BYTES];
+static bool     q1_colormap_loaded;
 
 static q1_wad_t q1_default_wad;
 static bool     q1_default_wad_loaded;
 static bool     q1_default_wad_attempted;
 
+static void Q1_RebuildFullbrightMask(void)
+{
+    if (q1_colormap_loaded) {
+        /* Detect fullbright indices directly from gfx/colormap.lmp (#114):
+         * non-black entries that remain invariant across light->dark shade rows. */
+        for (int i = 0; i < 256; i++) {
+            if (i == Q1_TRANSPARENT_IDX) {
+                q1_fullbright_mask[i] = false;
+                continue;
+            }
+            const byte r = q1_pal_rgb[i * 3 + 0];
+            const byte g = q1_pal_rgb[i * 3 + 1];
+            const byte b = q1_pal_rgb[i * 3 + 2];
+            if ((r | g | b) == 0) {
+                q1_fullbright_mask[i] = false;
+                continue;
+            }
+            bool invariant = true;
+            static const int check_rows[5] = { 0, 16, 32, 48, 63 };
+            for (int k = 0; k < 5; k++) {
+                if (q1_colormap[check_rows[k] * 256 + i] != (byte)i) {
+                    invariant = false;
+                    break;
+                }
+            }
+            q1_fullbright_mask[i] = invariant;
+        }
+    } else {
+        for (int i = 0; i < 256; i++) {
+            q1_fullbright_mask[i] = (i >= Q1_FULLBRIGHT_FIRST && i <= Q1_FULLBRIGHT_LAST);
+        }
+    }
+}
+
 static void Q1_RebuildPaletteTables(void)
 {
+    Q1_RebuildFullbrightMask();
     for (int i = 0; i < 256; i++) {
         const byte r = q1_pal_rgb[i * 3 + 0];
         const byte g = q1_pal_rgb[i * 3 + 1];
@@ -47,12 +88,13 @@ static void Q1_RebuildPaletteTables(void)
                                     ? COLOR_RGBA(0, 0, 0, 0).u32
                                     : COLOR_RGBA(r, g, b, 255).u32;
 
-        if (i >= Q1_FULLBRIGHT_FIRST && i <= Q1_FULLBRIGHT_LAST) {
+        if (q1_fullbright_mask[i]) {
             q1_pal_rgba_fullbright[i] = COLOR_RGBA(r, g, b, 255).u32;
         } else {
             q1_pal_rgba_fullbright[i] = COLOR_RGBA(0, 0, 0, 255).u32;
         }
     }
+    q1_pal_generation++;
 }
 
 static void Q1_EnsureFallbackPalette(void)
@@ -79,6 +121,63 @@ bool Q1_Palette_LoadFromMemory(const byte *raw, size_t len)
     return true;
 }
 
+bool Q1_Colormap_LoadFromMemory(const byte *raw, size_t len)
+{
+    if (!raw || len < Q1_COLORMAP_BYTES) {
+        return false;
+    }
+    memcpy(q1_colormap, raw, Q1_COLORMAP_BYTES);
+    q1_colormap_loaded = true;
+    Q1_RebuildPaletteTables();
+    return true;
+}
+
+bool Q1_Colormap_Load(void)
+{
+    byte *data = NULL;
+    int ret = FS_LoadFile("gfx/colormap.lmp", (void **)&data);
+    if (!data || ret < Q1_COLORMAP_BYTES) {
+        if (data) {
+            FS_FreeFile(data);
+            data = NULL;
+        }
+        ret = FS_LoadFile("colormap.lmp", (void **)&data);
+    }
+
+    if (data && ret >= Q1_COLORMAP_BYTES) {
+        bool ok = Q1_Colormap_LoadFromMemory(data, (size_t)ret);
+        FS_FreeFile(data);
+        return ok;
+    }
+    if (data) {
+        FS_FreeFile(data);
+    }
+    q1_colormap_loaded = false;
+    Q1_RebuildPaletteTables();
+    return false;
+}
+
+bool Q1_Colormap_IsLoaded(void)
+{
+    return q1_colormap_loaded;
+}
+
+const byte *Q1_Colormap_Data(void)
+{
+    return q1_colormap_loaded ? q1_colormap : NULL;
+}
+
+bool Q1_Palette_IsFullbright(byte idx)
+{
+    Q1_EnsureFallbackPalette();
+    return q1_fullbright_mask[idx];
+}
+
+uint32_t Q1_Palette_Generation(void)
+{
+    return q1_pal_generation;
+}
+
 bool Q1_Palette_Load(void)
 {
     byte *data = NULL;
@@ -94,6 +193,7 @@ bool Q1_Palette_Load(void)
     if (data && ret >= Q1_PALETTE_BYTES) {
         bool ok = Q1_Palette_LoadFromMemory(data, (size_t)ret);
         FS_FreeFile(data);
+        Q1_Colormap_Load();
         return ok;
     }
 
@@ -102,7 +202,15 @@ bool Q1_Palette_Load(void)
     }
 
     Q1_EnsureFallbackPalette();
+    Q1_Colormap_Load();
     return false;
+}
+
+bool Q1_Palette_Reload(void)
+{
+    q1_pal_loaded = false;
+    q1_colormap_loaded = false;
+    return Q1_Palette_Load();
 }
 
 bool Q1_Palette_IsLoaded(void)
@@ -238,7 +346,7 @@ bool Q1_ExtractFullbrightRGBA(const byte *src, int width, int height,
 
     for (size_t i = 0; i < pixels; i++) {
         const byte idx = src[i];
-        if (idx >= Q1_FULLBRIGHT_FIRST && idx <= Q1_FULLBRIGHT_LAST &&
+        if (q1_fullbright_mask[idx] &&
             (!transparent_255 || idx != Q1_TRANSPARENT_IDX)) {
             out[i] = q1_pal_rgba_opaque[idx];
             has_fullbright = true;
@@ -248,6 +356,28 @@ bool Q1_ExtractFullbrightRGBA(const byte *src, int width, int height,
     }
 
     return has_fullbright;
+}
+
+void Q1_MaskFullbrightDiffuseRGBA(const byte *src, int width, int height,
+                                  bool transparent_255, byte *dst_diffuse_rgba)
+{
+    if (!src || !dst_diffuse_rgba || width <= 0 || height <= 0 ||
+        width > Q1_MAX_PIC_DIM || height > Q1_MAX_PIC_DIM) {
+        return;
+    }
+
+    Q1_EnsureFallbackPalette();
+    const size_t pixels = (size_t)width * (size_t)height;
+    uint32_t *out = (uint32_t *)dst_diffuse_rgba;
+    for (size_t i = 0; i < pixels; i++) {
+        const byte idx = src[i];
+        if (q1_fullbright_mask[idx] &&
+            (!transparent_255 || idx != Q1_TRANSPARENT_IDX)) {
+            /* Keep alpha intact while zeroing lit diffuse RGB so additive glowmap
+             * yields exact (1-t)*(D*L) + t*F linear filtering with zero edge bleed (#114). */
+            out[i] = COLOR_RGBA(0, 0, 0, COLOR_U32(out[i]).a).u32;
+        }
+    }
 }
 
 int Q1_DecodeQPic(const byte *raw, size_t len,
@@ -331,6 +461,10 @@ int Q1_DecodeLmpSkin(const byte *raw, size_t len,
     if (out_glow_rgba) {
         byte *glow = Z_Malloc(rgba_bytes);
         if (Q1_ExtractFullbrightRGBA(raw + 8, (int)w, (int)h, false, glow)) {
+            cvar_t *gm = Cvar_FindVar("r_glowmaps");
+            if (!gm || gm->integer) {
+                Q1_MaskFullbrightDiffuseRGBA(raw + 8, (int)w, (int)h, false, rgba);
+            }
             *out_glow_rgba = glow;
         } else {
             Z_Free(glow);

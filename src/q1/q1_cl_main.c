@@ -23,6 +23,7 @@ version.
 #include "client/client.h"
 #include "client/gamepad.h"
 #include "client/sound/sound.h"
+#include "common/aspect.h"
 #include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
@@ -92,6 +93,7 @@ static cvar_t      *q1_r_dlight_shadows;
 static cvar_t      *q1_ambient_level;
 static cvar_t      *q1_ambient_fade;
 static cvar_t      *q1_r_part_rain;
+static cvar_t      *q1_r_maxparticles;
 static cvar_t      *q1_bgmvolume;
 static cvar_t      *q1_scr_sbaralpha;
 static cvar_t      *q1_scr_conscale;
@@ -462,10 +464,16 @@ qhandle_t Q1_GetConbackPic(void)
 void Q1_CL_RegisterMedia(void)
 {
     Q1_Palette_Load();
+    {
+        extern uint32_t d_8to24table[256];
+        memcpy(d_8to24table, Q1_Palette_RGBA_Opaque(), sizeof(d_8to24table));
+    }
     Q1_Wad_InitDefault();
 
     q1_cl.conchars_pic = 0;
     q1_cl.conback_pic = 0;
+    q1_cl.crosshair_custom_pic = 0;
+    q1_cl.crosshair_custom_key[0] = '\0';
     (void)Q1_GetConcharsFont();
     (void)Q1_GetConbackPic();
     Con_RegisterMedia();
@@ -789,21 +797,75 @@ void Q1_CL_ParseBeam(int model_slot, sizebuf_t *msg)
     }
 }
 
+static int Q1_GetMaxParticlesLimit(void)
+{
+    int lim = q1_r_maxparticles ? q1_r_maxparticles->integer : 16384;
+    return Q_clip(lim, 1024, Q1_PARTICLES_MAX);
+}
+
+static bool Q1_GrowParticlePool(int min_needed)
+{
+    int limit = Q1_GetMaxParticlesLimit();
+    if (q1_cl.particles && q1_cl.particles_cap >= min_needed) {
+        return true;
+    }
+    if (q1_cl.particles_cap >= limit) {
+        return false;
+    }
+    int new_cap = Q1_CL_NextParticlePoolCap(q1_cl.particles_cap, min_needed, limit);
+    if (new_cap <= q1_cl.particles_cap) {
+        return false;
+    }
+    q1_particle_t *grown = Z_Realloc(q1_cl.particles, sizeof(*grown) * (size_t)new_cap);
+    if (!grown) {
+        return false;
+    }
+    memset(grown + q1_cl.particles_cap, 0,
+           sizeof(*grown) * (size_t)(new_cap - q1_cl.particles_cap));
+    q1_cl.particles = grown;
+    q1_cl.particles_cap = new_cap;
+    return true;
+}
+
 static q1_particle_t *Q1_AllocParticle(void)
 {
-    static int cursor = 0;
-    for (int i = 0; i < Q1_MAX_PARTICLES; i++) {
-        int idx = (cursor + i) % Q1_MAX_PARTICLES;
+    static q1_particle_t oom_fallback;
+    if (!q1_cl.particles || q1_cl.particles_cap <= 0) {
+        if (!Q1_GrowParticlePool(Q1_PARTICLES_INITIAL)) {
+            memset(&oom_fallback, 0, sizeof(oom_fallback));
+            oom_fallback.active = true;
+            return &oom_fallback;
+        }
+    }
+
+    int cap = q1_cl.particles_cap;
+    if (q1_cl.particle_cursor < 0 || q1_cl.particle_cursor >= cap) {
+        q1_cl.particle_cursor = 0;
+    }
+
+    for (int i = 0; i < cap; i++) {
+        int idx = (q1_cl.particle_cursor + i) % cap;
         if (!q1_cl.particles[idx].active || q1_cl.particles[idx].die < q1_cl.time) {
-            cursor = (idx + 1) % Q1_MAX_PARTICLES;
+            q1_cl.particle_cursor = (idx + 1) % cap;
             q1_particle_t *p = &q1_cl.particles[idx];
             memset(p, 0, sizeof(*p));
             p->active = true;
             return p;
         }
     }
-    cursor = (cursor + 1) % Q1_MAX_PARTICLES;
-    q1_particle_t *p = &q1_cl.particles[cursor];
+
+    /* Pool is saturated: grow dynamically on demand up to r_maxparticles (#78). */
+    int old_cap = cap;
+    if (Q1_GrowParticlePool(old_cap + 1) && q1_cl.particles_cap > old_cap) {
+        q1_cl.particle_cursor = (old_cap + 1) % q1_cl.particles_cap;
+        q1_particle_t *p = &q1_cl.particles[old_cap];
+        memset(p, 0, sizeof(*p));
+        p->active = true;
+        return p;
+    }
+
+    q1_cl.particle_cursor = (q1_cl.particle_cursor + 1) % cap;
+    q1_particle_t *p = &q1_cl.particles[q1_cl.particle_cursor];
     memset(p, 0, sizeof(*p));
     p->active = true;
     return p;
@@ -1463,7 +1525,10 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
     float grav = fdt * 800.0f * 0.05f;
     float dvel = 4.0f * fdt;
 
-    for (int i = 0; i < Q1_MAX_PARTICLES; i++) {
+    if (!q1_cl.particles || q1_cl.particles_cap <= 0) {
+        return;
+    }
+    for (int i = 0; i < q1_cl.particles_cap; i++) {
         q1_particle_t *p = &q1_cl.particles[i];
         if (!p->active) continue;
         if (p->die < q1_cl.time) {
@@ -1815,8 +1880,30 @@ static void Q1_CL_SendMove(void)
  * (e.g. Arcane Dimensions ad_fbg / ad_sepulcher) never truncate past 2048 (#110). */
 #define Q1_MAX_RENDER_ENTITIES 16384
 
-static entity_t *q1_render_ents;
-static int       q1_render_ents_cap;
+static entity_t   *q1_render_ents;
+static int         q1_render_ents_cap;
+static particle_t *q1_render_parts;
+static int         q1_render_parts_cap;
+
+static particle_t *Q1_AllocRenderParticleSlot(int *out_count, int max_parts)
+{
+    if (*out_count >= max_parts) {
+        return NULL;
+    }
+    if (*out_count >= q1_render_parts_cap) {
+        int new_cap = Q1_CL_NextParticlePoolCap(q1_render_parts_cap, *out_count + 1, max_parts);
+        if (new_cap <= *out_count) {
+            return NULL;
+        }
+        particle_t *grown = Z_Realloc(q1_render_parts, (size_t)new_cap * sizeof(particle_t));
+        if (!grown) {
+            return NULL;
+        }
+        q1_render_parts = grown;
+        q1_render_parts_cap = new_cap;
+    }
+    return &q1_render_parts[(*out_count)++];
+}
 
 static entity_t *Q1_AllocRenderEntitySlot(int *out_count, int max_ents)
 {
@@ -1967,7 +2054,6 @@ void Q1_CL_RenderScene(void)
     }
 
     static dlight_t     r_dlights[MAX_DLIGHTS];
-    static particle_t   r_parts[MAX_PARTICLES];
     static lightstyle_t r_styles[MAX_LIGHTSTYLES];
 
     int num_ents = 0;
@@ -2236,12 +2322,14 @@ void Q1_CL_RenderScene(void)
         }
     }
 
-    /* Particles */
+    /* Particles (dynamically grown beyond 4096/8192 up to r_maxparticles; #78) */
     const uint32_t *pal = Q1_Palette_RGBA_Opaque();
-    for (int i = 0; i < Q1_MAX_PARTICLES && num_parts < MAX_PARTICLES; i++) {
+    const int max_render_parts = Q1_GetMaxParticlesLimit();
+    for (int i = 0; q1_cl.particles && i < q1_cl.particles_cap && num_parts < max_render_parts; i++) {
         const q1_particle_t *p = &q1_cl.particles[i];
         if (!p->active || p->die < q1_cl.time) continue;
-        particle_t *rp = &r_parts[num_parts++];
+        particle_t *rp = Q1_AllocRenderParticleSlot(&num_parts, max_render_parts);
+        if (!rp) break;
         memset(rp, 0, sizeof(*rp));
         VectorCopy(p->org, rp->origin);
         rp->color = -1; /* Use RGBA directly */
@@ -2268,11 +2356,10 @@ void Q1_CL_RenderScene(void)
     int height = r_config.height;
 
     float fov_x = q1_fov ? Q_clipf(q1_fov->value, 60.0f, 130.0f) : 90.0f;
-    /* Adjust horizontal FOV for widescreen aspect ratio (Hor+ from 4:3 base) */
-    float aspect = (height > 0) ? ((float)width / (float)height) : (4.0f / 3.0f);
-    float base_rad = fov_x * (float)(M_PI / 360.0);
-    float fov_y = 2.0f * atanf(tanf(base_rad) / (4.0f / 3.0f)) * (float)(180.0 / M_PI);
-    float adj_fov_x = 2.0f * atanf(tanf(fov_y * (float)(M_PI / 360.0)) * aspect) * (float)(180.0 / M_PI);
+    /* Adjust FOV for widescreen & optional non-square CRT r_pixel_aspect (#94) */
+    float adj_fov_x = fov_x, fov_y = fov_x;
+    Aspect_CalcFovPair(fov_x, 4.0f, 3.0f, (float)max(width, 1), (float)max(height, 1),
+                       FOV_SCALE_AUTO, &adj_fov_x, &fov_y);
     adj_fov_x = Q_clipf(adj_fov_x, 60.0f, 150.0f);
 
     refdef_t fd;
@@ -2302,7 +2389,7 @@ void Q1_CL_RenderScene(void)
     fd.num_dlights = num_dlights;
     fd.dlights = r_dlights;
     fd.num_particles = num_parts;
-    fd.particles = r_parts;
+    fd.particles = q1_render_parts;
     fd.extended = true;
 
     /* Global exponential fog (FitzQuake/QuakeSpasm/Ironwail EXP2 fog on OpenGL & Vulkan) */
@@ -3092,6 +3179,28 @@ static void Q1_MenuQuit_f(void)         { Q1_Menu_Open(10); }
 static void Q1_MenuJoin_f(void)         { Q1_Menu_Open(11); }
 static void Q1_MenuMods_f(void)         { Q1_Menu_Open(13); }
 static void Q1_MenuMaps_f(void)         { Q1_Menu_Open(14); }
+static void Q1_ReloadPalette_f(void)
+{
+    bool ok = Q1_Palette_Reload();
+    {
+        extern uint32_t d_8to24table[256];
+        memcpy(d_8to24table, Q1_Palette_RGBA_Opaque(), sizeof(d_8to24table));
+    }
+    Q1_Wad_ShutdownDefault();
+    Q1_CL_RegisterMedia();
+    Com_Printf("Reloaded Quake 1 palette.lmp (%s) and colormap.lmp (%s).\n",
+               ok ? "loaded" : "fallback",
+               Q1_Colormap_IsLoaded() ? "loaded" : "default 224-254");
+}
+
+static void Q1_RemasteredAudio_Changed(cvar_t *self)
+{
+    (void)self;
+    if (q1_cl_initialized && Com_GameIsQ1RE()) {
+        Cbuf_AddText(&cmd_buffer, "snd_restart\n");
+    }
+}
+
 static void Q1_ToggleMenu_f(void)
 {
     if (Q1_Menu_IsOpen()) Q1_Menu_Close();
@@ -3198,6 +3307,12 @@ void Q1_CL_Init(void)
     q1_r_scale->changed = Q1_RenderScale_Changed;
     q1_r_dlight_shadows = Cvar_Get("q1_r_dlight_shadows", "0", CVAR_ARCHIVE);
     q1_r_part_rain     = Cvar_Get("r_part_rain", "1", CVAR_ARCHIVE);
+    q1_r_maxparticles  = Cvar_Get("r_maxparticles", "16384", CVAR_ARCHIVE);
+    Cvar_Get("r_wadtextures", "1", CVAR_ARCHIVE);
+    {
+        cvar_t *rem_audio = Cvar_Get("s_q1_remastered_audio", "1", CVAR_ARCHIVE);
+        rem_audio->changed = Q1_RemasteredAudio_Changed;
+    }
     q1_ambient_level   = Cvar_Get("ambient_level", "0.3", CVAR_ARCHIVE);
     q1_ambient_fade    = Cvar_Get("ambient_fade", "100", CVAR_ARCHIVE);
     Cvar_Get("gl_flashblend", "0", CVAR_ARCHIVE);
@@ -3278,6 +3393,8 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("menu_mods", Q1_MenuMods_f);
     Cmd_AddCommand("menu_maps", Q1_MenuMaps_f);
     Cmd_AddCommand("togglemenu", Q1_ToggleMenu_f);
+    Cmd_AddCommand("q1_reloadpalette", Q1_ReloadPalette_f);
+    Cmd_AddCommand("reloadpalette", Q1_ReloadPalette_f);
 
     Q1_Sbar_Init();
     Q1_Menu_Init();
@@ -3303,5 +3420,9 @@ void Q1_CL_Shutdown(void)
     Q1_Wad_ShutdownDefault();
     Z_Freep(&q1_render_ents);
     q1_render_ents_cap = 0;
+    Z_Freep(&q1_render_parts);
+    q1_render_parts_cap = 0;
+    Z_Freep(&q1_cl.particles);
+    q1_cl.particles_cap = 0;
     q1_cl_initialized = false;
 }

@@ -540,12 +540,12 @@ void Q1_SV_DropClient(bool crash)
             SZ_WriteByte(&q1_host_client->message, Q1_SVC_DISCONNECT);
             Q1_NET_SendMessage(q1_host_client->netconnection, &q1_host_client->message);
         }
-        if (q1_host_client->edict && q1_host_client->spawned && q1_pr.progs) {
-            int32_t save_self = q1_pr.global_struct->self;
-            q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_host_client->edict);
-            Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientDisconnect);
-            q1_pr.global_struct->self = save_self;
-        }
+    }
+    if (!crash && q1_host_client->edict && q1_host_client->spawned && q1_pr.progs) {
+        int32_t save_self = q1_pr.global_struct->self;
+        q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_host_client->edict);
+        Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientDisconnect);
+        q1_pr.global_struct->self = save_self;
     }
 
     if (q1_host_client->netconnection) {
@@ -555,6 +555,7 @@ void Q1_SV_DropClient(bool crash)
 
     q1_host_client->active = false;
     q1_host_client->spawned = false;
+    q1_host_client->is_bot = false;
     q1_host_client->name[0] = '\0';
     q1_host_client->old_frags = -999999;
 
@@ -1416,6 +1417,10 @@ void Q1_SV_SendClientMessages(void)
     for (int i = 0; i < q1_svs.maxclients; i++) {
         q1_host_client = &q1_svs.clients[i];
         if (!q1_host_client->active) continue;
+        if (q1_host_client->is_bot) {
+            SZ_Clear(&q1_host_client->message);
+            continue;
+        }
 
         if (q1_host_client->spawned) {
             if (!Q1_SV_SendClientDatagram(q1_host_client)) continue;
@@ -1996,6 +2001,307 @@ static bool Q1_SV_ReadClientMessage(void)
     return true;
 }
 
+static const char *const q1_bot_names[] = {
+    "Ranger", "Vortex", "Omicron", "Klesk", "Nyx", "Slash", "Sarge", "Bitterman",
+    "Brimstone", "Valkyrie", "Cinder", "Goliath", "Torque", "Spectre", "Wrath", "Fury"
+};
+
+static void Q1_SV_BotThink(q1_client_t *cl)
+{
+    q1_edict_t *self = cl->edict;
+    if (!self || self->free) {
+        return;
+    }
+
+    memset(&cl->cmd, 0, sizeof(cl->cmd));
+    self->v.button0 = 0.0f;
+    self->v.button2 = 0.0f;
+
+    /* Respawn automatically when killed */
+    if (self->v.health <= 0.0f || self->v.deadflag > 0.0f) {
+        if (q1_sv.time >= cl->bot_next_fire) {
+            self->v.button0 = 1.0f;
+            cl->bot_next_fire = q1_sv.time + 0.35;
+        }
+        return;
+    }
+
+    /* Acquire nearest visible enemy player/bot or fall back to nearest pickup/item */
+    q1_edict_t *enemy = NULL;
+    float enemy_dist = 1600.0f;
+    vec3_t eye;
+    VectorCopy(self->v.origin, eye);
+    eye[2] += 22.0f;
+
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *other = &q1_svs.clients[i];
+        if (other == cl || !other->active || !other->spawned || !other->edict) continue;
+        q1_edict_t *oe = other->edict;
+        if (oe->free || oe->v.health <= 0.0f || oe->v.deadflag > 0.0f) continue;
+        if (q1_teamplay && q1_teamplay->integer && oe->v.team == self->v.team) continue;
+
+        vec3_t oeye, delta;
+        VectorCopy(oe->v.origin, oeye);
+        oeye[2] += 22.0f;
+        VectorSubtract(oeye, eye, delta);
+        float d = VectorLength(delta);
+        if (d >= enemy_dist) continue;
+
+        q1_trace_t tr = Q1_SV_Move(eye, vec3_origin, vec3_origin, oeye, Q1_MOVE_NOMONSTERS, self);
+        if (tr.fraction >= 0.99f) {
+            enemy = oe;
+            enemy_dist = d;
+        }
+    }
+
+    /* Choose best weapon owned by bot */
+    int items = (int)self->v.items;
+    int best_imp = 2;
+    if ((items & Q1_IT_LIGHTNING) && self->v.ammo_cells >= 2.0f && enemy_dist < 620.0f) best_imp = 8;
+    else if ((items & Q1_IT_ROCKET_LAUNCHER) && self->v.ammo_rockets >= 1.0f && enemy_dist > 140.0f) best_imp = 7;
+    else if ((items & Q1_IT_SUPER_NAILGUN) && self->v.ammo_nails >= 2.0f) best_imp = 5;
+    else if ((items & Q1_IT_SUPER_SHOTGUN) && self->v.ammo_shells >= 2.0f) best_imp = 3;
+    else if ((items & Q1_IT_NAILGUN) && self->v.ammo_nails >= 1.0f) best_imp = 4;
+    else if ((items & Q1_IT_SHOTGUN) && self->v.ammo_shells >= 1.0f) best_imp = 2;
+    else best_imp = 1;
+
+    if (enemy && (int)self->v.weapon != (1 << (best_imp - 1))) {
+        self->v.impulse = (float)best_imp;
+    }
+
+    vec3_t aim_dir;
+    bool have_goal = false;
+    if (enemy) {
+        VectorSubtract(enemy->v.origin, self->v.origin, aim_dir);
+        have_goal = true;
+    } else {
+        /* Pursue nearest reachable pickup item/weapon/health */
+        float best_item_d = 900.0f;
+        for (int e = q1_svs.maxclients + 1; e < q1_sv.num_edicts; e++) {
+            q1_edict_t *it = Q1_EDICT_NUM(e);
+            if (it->free || it->v.solid != Q1_SOLID_TRIGGER || it->v.modelindex <= 0.0f) continue;
+            const char *cn = Q1_PR_GetString(it->v.classname);
+            if (!cn || (Q_strncasecmp(cn, "item_", 5) != 0 && Q_strncasecmp(cn, "weapon_", 7) != 0)) {
+                continue;
+            }
+            vec3_t d;
+            VectorSubtract(it->v.origin, self->v.origin, d);
+            float dist = VectorLength(d);
+            if (dist > 32.0f && dist < best_item_d) {
+                q1_trace_t tr = Q1_SV_Move(eye, vec3_origin, vec3_origin, it->v.origin, Q1_MOVE_NOMONSTERS, self);
+                if (tr.fraction >= 0.9f) {
+                    VectorCopy(d, aim_dir);
+                    best_item_d = dist;
+                    have_goal = true;
+                }
+            }
+        }
+    }
+
+    if (!have_goal) {
+        if (VectorLength(cl->bot_wander_dir) < 0.1f || q1_sv.time >= cl->bot_next_strafe) {
+            float ang = (float)(rand() % 360) * (float)(M_PI / 180.0);
+            cl->bot_wander_dir[0] = cosf(ang);
+            cl->bot_wander_dir[1] = sinf(ang);
+            cl->bot_wander_dir[2] = 0.0f;
+            cl->bot_next_strafe = q1_sv.time + 1.5 + (double)(rand() % 20) * 0.1;
+        }
+        /* Wall avoidance probe */
+        vec3_t ahead;
+        VectorMA(eye, 72.0f, cl->bot_wander_dir, ahead);
+        q1_trace_t wtr = Q1_SV_Move(eye, vec3_origin, vec3_origin, ahead, Q1_MOVE_NOMONSTERS, self);
+        if (wtr.fraction < 1.0f) {
+            float yaw = atan2f(wtr.plane.normal[1], wtr.plane.normal[0]) + (((rand() & 1) ? 0.8f : -0.8f));
+            cl->bot_wander_dir[0] = cosf(yaw);
+            cl->bot_wander_dir[1] = sinf(yaw);
+            cl->bot_wander_dir[2] = 0.0f;
+        }
+        VectorCopy(cl->bot_wander_dir, aim_dir);
+    }
+
+    float yaw = atan2f(aim_dir[1], aim_dir[0]) * (float)(180.0 / M_PI);
+    float horiz = sqrtf(aim_dir[0] * aim_dir[0] + aim_dir[1] * aim_dir[1]);
+    float pitch = -atan2f(aim_dir[2], max(horiz, 1.0f)) * (float)(180.0 / M_PI);
+    pitch = Q_clipf(pitch, -70.0f, 70.0f);
+
+    /* Smooth turn rate scaled by bot_skill (0..3) */
+    float turn_rate = 180.0f + Q_clipf(cl->bot_skill, 0.0f, 3.0f) * 120.0f;
+    float max_turn = turn_rate * (float)q1_host_frametime;
+    float dyaw = anglemod(yaw - self->v.v_angle[YAW]);
+    if (dyaw > 180.0f) dyaw -= 360.0f;
+    self->v.v_angle[YAW] = anglemod(self->v.v_angle[YAW] + Q_clipf(dyaw, -max_turn, max_turn));
+    self->v.v_angle[PITCH] = pitch;
+    self->v.v_angle[ROLL] = 0.0f;
+    self->v.angles[YAW] = self->v.v_angle[YAW];
+    self->v.angles[PITCH] = -pitch / 3.0f;
+    self->v.angles[ROLL] = 0.0f;
+
+    /* Movement & combat strafing */
+    if (enemy) {
+        if (q1_sv.time >= cl->bot_next_strafe) {
+            cl->bot_strafe_dir = (rand() & 1) ? 1.0f : -1.0f;
+            cl->bot_next_strafe = q1_sv.time + 0.6 + (double)(rand() % 10) * 0.1;
+        }
+        cl->cmd.forwardmove = (enemy_dist > 260.0f) ? 320.0f : ((enemy_dist < 140.0f) ? -220.0f : 60.0f);
+        cl->cmd.sidemove = cl->bot_strafe_dir * 260.0f;
+        if (fabsf(dyaw) < (24.0f - Q_clipf(cl->bot_skill, 0.0f, 3.0f) * 4.0f)) {
+            self->v.button0 = 1.0f;
+        }
+    } else {
+        cl->cmd.forwardmove = 320.0f;
+        cl->cmd.sidemove = 0.0f;
+    }
+
+    if ((int)self->v.waterlevel >= 2) {
+        cl->cmd.upmove = 200.0f;
+    } else if (VectorLength(self->v.velocity) < 30.0f && q1_sv.time >= cl->bot_next_jump) {
+        self->v.button2 = 1.0f;
+        cl->bot_next_jump = q1_sv.time + 0.8;
+    }
+}
+
+int Q1_SV_AddBot(const char *name, float skill)
+{
+    if (!q1_sv.active || !q1_pr.progs || !q1_svs.clients) {
+        Com_Printf("No Quake 1 server running.\n");
+        return -1;
+    }
+    if (q1_svs.maxclients < 2) {
+        Com_Printf("Cannot add Q1 bot with maxplayers %d (run 'maxplayers 8; deathmatch 1; map <map>' first).\n",
+                   q1_svs.maxclients);
+        return -1;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        if (!q1_svs.clients[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        Com_Printf("Server is full (%d/%d slots occupied).\n", q1_svs.maxclients, q1_svs.maxclients);
+        return -1;
+    }
+
+    q1_client_t *cl = &q1_svs.clients[slot];
+    memset(cl, 0, sizeof(*cl));
+    cl->active = true;
+    cl->spawned = true;
+    cl->is_bot = true;
+    cl->bot_skill = (skill >= 0.0f) ? Q_clipf(skill, 0.0f, 3.0f) : 1.5f;
+    cl->bot_strafe_dir = (slot & 1) ? 1.0f : -1.0f;
+    cl->edict = Q1_EDICT_NUM(slot + 1);
+    cl->old_frags = -999999;
+    SZ_InitWrite(&cl->message, cl->msgbuf, sizeof(cl->msgbuf));
+
+    if (name && name[0]) {
+        Q_strlcpy(cl->name, name, sizeof(cl->name));
+    } else {
+        Q_strlcpy(cl->name, q1_bot_names[slot % (int)q_countof(q1_bot_names)], sizeof(cl->name));
+    }
+    int top = (slot * 3 + 1) % 14;
+    int bot = (slot * 5 + 4) % 14;
+    cl->colors = (top << 4) | bot;
+
+    q1_edict_t *ent = cl->edict;
+    memset(&ent->v, 0, (size_t)q1_pr.progs->entityfields * 4);
+    ent->free = false;
+    ent->v.colormap = (float)(slot + 1);
+    ent->v.team = (float)(bot + 1);
+    ent->v.netname = Q1_PR_SetEngineString(cl->name);
+
+    q1_client_t *old_hc = q1_host_client;
+    q1_edict_t  *old_pl = q1_sv_player;
+    q1_host_client = cl;
+    q1_sv_player = ent;
+
+    q1_pr.global_struct->time = (float)q1_sv.time;
+    q1_pr.global_struct->self = Q1_EDICT_TO_PROG(ent);
+    Q1_PR_ExecuteProgram(q1_pr.global_struct->SetNewParms);
+    for (int j = 0; j < Q1_NUM_SPAWN_PARMS; j++) {
+        cl->spawn_parms[j] = (&q1_pr.global_struct->parm1)[j];
+    }
+    Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientConnect);
+    Q1_PR_ExecuteProgram(q1_pr.global_struct->PutClientInServer);
+
+    SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATENAME);
+    SZ_WriteByte(&q1_sv.reliable_datagram, slot);
+    SZ_WriteString(&q1_sv.reliable_datagram, cl->name);
+    SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATECOLORS);
+    SZ_WriteByte(&q1_sv.reliable_datagram, slot);
+    SZ_WriteByte(&q1_sv.reliable_datagram, cl->colors);
+    SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATEFRAGS);
+    SZ_WriteByte(&q1_sv.reliable_datagram, slot);
+    SZ_WriteShort(&q1_sv.reliable_datagram, 0);
+
+    q1_host_client = old_hc;
+    q1_sv_player = old_pl;
+
+    Com_Printf("Added Quake 1 bot '%s' (slot %d, skill %.1f).\n", cl->name, slot, cl->bot_skill);
+    return slot;
+}
+
+bool Q1_SV_RemoveBot(const char *name)
+{
+    if (!q1_sv.active || !q1_svs.clients) {
+        return false;
+    }
+    q1_client_t *old_hc = q1_host_client;
+    q1_edict_t  *old_pl = q1_sv_player;
+    for (int i = q1_svs.maxclients - 1; i >= 0; i--) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active || !cl->is_bot) continue;
+        if (name && name[0] && Q_stricmp(cl->name, name) != 0) continue;
+        q1_host_client = cl;
+        q1_sv_player = cl->edict;
+        Com_Printf("Removed Quake 1 bot '%s'.\n", cl->name);
+        Q1_SV_DropClient(false);
+        q1_host_client = old_hc;
+        q1_sv_player = old_pl;
+        return true;
+    }
+    return false;
+}
+
+int Q1_SV_KickBots(void)
+{
+    int removed = 0;
+    while (Q1_SV_RemoveBot("")) {
+        removed++;
+    }
+    return removed;
+}
+
+int Q1_SV_CountBots(void)
+{
+    if (!q1_sv.active || !q1_svs.clients) return 0;
+    int n = 0;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        if (q1_svs.clients[i].active && q1_svs.clients[i].is_bot) n++;
+    }
+    return n;
+}
+
+void Q1_SV_PrintBotStatus(void)
+{
+    if (!q1_sv.active || !q1_svs.clients) {
+        Com_Printf("No Quake 1 server running.\n");
+        return;
+    }
+    int count = 0;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        const q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active || !cl->is_bot) continue;
+        int frags = cl->edict ? (int)cl->edict->v.frags : 0;
+        int hp = cl->edict ? (int)cl->edict->v.health : 0;
+        Com_Printf("  slot %2d: %-16s skill=%.1f frags=%d hp=%d\n",
+                   i, cl->name, cl->bot_skill, frags, hp);
+        count++;
+    }
+    Com_Printf("Quake 1 bots active: %d / %d slots.\n", count, q1_svs.maxclients);
+}
+
 void Q1_SV_RunClients(void)
 {
     for (int i = 0; i < q1_svs.maxclients; i++) {
@@ -2003,6 +2309,13 @@ void Q1_SV_RunClients(void)
         if (!q1_host_client->active) continue;
 
         q1_sv_player = q1_host_client->edict;
+        if (q1_host_client->is_bot) {
+            if (!q1_sv.paused && q1_host_client->spawned) {
+                Q1_SV_BotThink(q1_host_client);
+                Q1_SV_ClientThink();
+            }
+            continue;
+        }
         if (!Q1_SV_ReadClientMessage()) {
             Q1_SV_DropClient(false);
             continue;
@@ -2126,6 +2439,11 @@ bool Q1_SV_SpawnServer(const char *mapname)
     q1_sv.models[1] = world;
     q1_sv.state = Q1_SS_LOADING;
     q1_sv.time = 1.0;
+    q1_sv.pending_level_autosave = (q1_svs.maxclients == 1);
+    {
+        cvar_t *iv = Cvar_FindVar("sv_q1_autosave_interval");
+        q1_sv.next_autosave_time = (iv && iv->integer >= 15) ? (1.0 + (double)iv->integer) : 0.0;
+    }
 
     // Count map entity blocks to size edict pool dynamically & choose protocol before spawn
     int entity_blocks = Q1_SV_CountEntityBlocks(world->entitystring);
@@ -2344,6 +2662,7 @@ unsigned Q1_SV_Frame(unsigned msec)
 
         if (!q1_sv.paused) {
             Q1_SV_Physics();
+            Q1_SV_CheckAutosave();
         }
         /* Emit one snapshot per physics step so client mtime[0] - mtime[1]
          * remains uniform (fixed_step) instead of wobbling across 1..3 ticks (#107). */
@@ -2786,6 +3105,73 @@ static void Q1_Cmd_Maps_f(void)
     FS_FreeList(list);
 }
 
+static void Q1_Cmd_Autosave_f(void)
+{
+    Q1_SV_Autosave();
+}
+
+static void Q1_Cmd_FindMonsters_f(void)
+{
+    if (!q1_sv.active || !q1_pr.progs) {
+        Com_Printf("No Quake 1 server active.\n");
+        return;
+    }
+    if (!Q1_SV_CheatsAllowed()) {
+        Com_Printf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+        return;
+    }
+    vec3_t ref_org = { 0.0f, 0.0f, 0.0f };
+    if (q1_svs.clients && q1_svs.clients[0].active && q1_svs.clients[0].edict) {
+        VectorCopy(q1_svs.clients[0].edict->v.origin, ref_org);
+    }
+    int found = 0, stuck = 0;
+    for (int i = 1; i < q1_sv.num_edicts; i++) {
+        const q1_edict_t *e = Q1_EDICT_NUM(i);
+        if (e->free) continue;
+        if (((int)e->v.flags & Q1_FL_MONSTER) == 0 || e->v.health <= 0.0f) continue;
+        vec3_t delta;
+        VectorSubtract(e->v.origin, ref_org, delta);
+        float dist = VectorLength(delta);
+        bool in_solid = (Q1_SV_PointContents(e->v.origin) == Q1_CONTENTS_SOLID);
+        if (in_solid) stuck++;
+        Com_Printf("  edict %4d: %-22s hp=%4.0f pos=(%.0f %.0f %.0f) dist=%.0f%s\n",
+                   i, Q1_PR_GetString(e->v.classname), e->v.health,
+                   e->v.origin[0], e->v.origin[1], e->v.origin[2], dist,
+                   in_solid ? " [STUCK/SOLID]" : "");
+        found++;
+    }
+    Com_Printf("Found %d live monster%s (%d in solid).\n",
+               found, found == 1 ? "" : "s", stuck);
+}
+
+static void Q1_Cmd_KillMonsters_f(void)
+{
+    if (!q1_sv.active || !q1_pr.progs) {
+        Com_Printf("No Quake 1 server active.\n");
+        return;
+    }
+    if (!Q1_SV_CheatsAllowed()) {
+        Com_Printf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+        return;
+    }
+    const bool stuck_only = (Cmd_Argc() > 1 && !Q_stricmp(Cmd_Argv(1), "stuck"));
+    int cleared = 0;
+    for (int i = 1; i < q1_sv.num_edicts; i++) {
+        q1_edict_t *e = Q1_EDICT_NUM(i);
+        if (e->free) continue;
+        if (((int)e->v.flags & Q1_FL_MONSTER) == 0 || e->v.health <= 0.0f) continue;
+        if (stuck_only && Q1_SV_PointContents(e->v.origin) != Q1_CONTENTS_SOLID) continue;
+        e->v.health = 0.0f;
+        Q1_ED_Free(e);
+        if (q1_pr.global_struct) {
+            q1_pr.global_struct->killed_monsters += 1.0f;
+        }
+        cleared++;
+    }
+    Com_Printf("Cleared %d %smonster%s.\n", cleared,
+               stuck_only ? "stuck " : "", cleared == 1 ? "" : "s");
+}
+
 static const cmdreg_t q1_sv_cmds[] = {
     { "map",        Q1_Cmd_Map_f,         Q1_Map_c },
     { "changelevel", Q1_Cmd_Changelevel_f, Q1_Map_c },
@@ -2795,7 +3181,10 @@ static const cmdreg_t q1_sv_cmds[] = {
     { "load",       Q1_Cmd_Load_f },
     { "quicksave",  Q1_Cmd_Quicksave_f },
     { "quickload",  Q1_Cmd_Quickload_f },
+    { "autosave",   Q1_Cmd_Autosave_f },
     { "deletesave", Q1_Cmd_DeleteSave_f },
+    { "q1_findmonsters", Q1_Cmd_FindMonsters_f },
+    { "q1_killmonsters", Q1_Cmd_KillMonsters_f },
     { "maxplayers", Q1_Cmd_Maxplayers_f },
     { "listen",     Q1_Cmd_Listen_f },
     { "status",     Q1_Cmd_Status_f },

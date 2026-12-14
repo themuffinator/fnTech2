@@ -22,11 +22,13 @@ typedef struct {
     char slot[32];
     char label[64];
     char comment[128];
+    char thumb_path[64];
     bool occupied;
     bool writable;
     bool deletable;
     bool is_quick;
     bool is_auto;
+    bool has_thumbnail;
 } save_ui_entry_t;
 
 typedef struct {

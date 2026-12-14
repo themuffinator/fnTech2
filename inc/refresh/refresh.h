@@ -503,3 +503,4 @@ const char *R_GetRendererName(void);
 bool    R_IsVulkan(void);
 bool    R_SelectRenderer(const char *name);
 bool    R_VulkanCompiledIn(void);
+bool    R_CaptureThumbnailTGA(const char *rel_path, int max_w, int max_h);

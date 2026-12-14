@@ -1545,7 +1545,13 @@ static void GL_DestroyRetroPaletteLut(void) {
 }
 
 static bool GL_EnsureRetroPaletteLut(void) {
-  uint64_t hash = R_Retro_HashPalette(d_8to24table);
+  cvar_t *use_cm = Cvar_FindVar("r_retro_software_colormap");
+  const uint8_t *cm = (Com_GameUsesQ1Runtime() && (!use_cm || use_cm->integer) &&
+                       Q1_Colormap_IsLoaded())
+                          ? Q1_Colormap_Data()
+                          : NULL;
+  uint64_t hash = R_Retro_HashPalette(d_8to24table) ^
+                  (cm ? (R_Retro_HashColormap(cm) * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
   if (gl_retro_palette_lut_texnum && gl_retro_palette_lut_hash == hash)
     return true;
 
@@ -1553,7 +1559,11 @@ static bool GL_EnsureRetroPaletteLut(void) {
   if (!rgba)
     return false;
 
-  R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+  if (cm) {
+    R_Retro_BuildColormapLut32(d_8to24table, cm, rgba);
+  } else {
+    R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+  }
   if (!gl_retro_palette_lut_texnum)
     qglGenTextures(1, &gl_retro_palette_lut_texnum);
 
@@ -3793,6 +3803,8 @@ static void GL_Register(void) {
       Cvar_Get("r_retro_software_dither", "1", CVAR_ARCHIVE);
   r_retro_software_res_height =
       Cvar_Get("r_retro_software_res_height", "480", CVAR_ARCHIVE);
+  Cvar_Get("r_retro_software_colormap", "1", CVAR_ARCHIVE);
+  Cvar_Get("r_retro_software_dither_viewmodel", "0", CVAR_ARCHIVE);
   r_psx = Cvar_Get("r_psx", "0", CVAR_ARCHIVE);
   r_psx_legacy = Cvar_Get("r_ps1", r_psx->string, CVAR_NOARCHIVE);
   r_psx_snap = Cvar_Get("r_psx_snap", "1", CVAR_ARCHIVE);
@@ -4648,6 +4660,22 @@ static bool GL_R_SupportsDebugLines(void) {
   return true;
 }
 
+static bool GL_R_CaptureThumbnailTGA(const char *rel_path, int max_w, int max_h) {
+  if (!rel_path || !rel_path[0] || !qglReadPixels || (!gl_config.ver_gl && !gl_config.ver_es)) {
+    return false;
+  }
+  screenshot_t s;
+  memset(&s, 0, sizeof(s));
+  if (IMG_ReadPixels(&s) < 0 || !s.pixels || s.width <= 0 || s.height <= 0) {
+    Z_Free(s.pixels);
+    return false;
+  }
+  bool ok = R_WriteThumbnailTGAFromRGB(rel_path, s.pixels, s.width, s.height,
+                                       s.rowbytes, s.bpp, true, max_w, max_h);
+  Z_Free(s.pixels);
+  return ok;
+}
+
 static const refexport_t gl_ref_export = {
   .name                     = "opengl",
   .is_vulkan                = false,
@@ -4702,6 +4730,7 @@ static const refexport_t gl_ref_export = {
   .GetGLConfig              = GL_R_GetGLConfig,
   .GetHardwareInfo          = GL_R_GetHardwareInfo,
   .AddDebugText             = GL_R_AddDebugText,
+  .CaptureThumbnailTGA      = GL_R_CaptureThumbnailTGA,
 };
 
 const refexport_t *GL_GetRefAPI(void) {

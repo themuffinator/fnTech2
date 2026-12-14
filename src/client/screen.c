@@ -29,6 +29,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 static cvar_t   *scr_viewsize;
 static cvar_t   *r_crop_43;
+static cvar_t   *r_pillarbox;
+static cvar_t   *r_pixel_aspect;
+static cvar_t   *r_borderless_scale;
 static cvar_t   *scr_showpause;
 static cvar_t   *scr_showloading;
 #if USE_DEBUG
@@ -1892,7 +1895,11 @@ SCR_Init
 */
 static void scr_crop_43_changed(cvar_t *self)
 {
-    (void)self;
+    if (self == r_pillarbox && r_crop_43 && r_crop_43->integer != r_pillarbox->integer) {
+        Cvar_SetInteger(r_crop_43, r_pillarbox->integer ? 1 : 0, FROM_CODE);
+    } else if (self == r_crop_43 && r_pillarbox && r_pillarbox->integer != r_crop_43->integer) {
+        Cvar_SetInteger(r_pillarbox, r_crop_43->integer ? 1 : 0, FROM_CODE);
+    }
     if (!cls.ref_initialized)
         return;
 
@@ -1904,11 +1911,35 @@ static void scr_crop_43_changed(cvar_t *self)
     }
 }
 
+static void scr_pixel_aspect_changed(cvar_t *self)
+{
+    float par = self ? self->value : 1.0f;
+    Aspect_SetPixelAspect(par);
+}
+
+static void scr_borderless_scale_changed(cvar_t *self)
+{
+    if (!self) return;
+    float sc = Q_clipf(self->value, 0.0f, 1.0f);
+    if (sc > 0.0f && sc < 0.25f) sc = 0.25f;
+    cvar_t *rs = Cvar_FindVar("r_resolutionscale");
+    if (rs && sc > 0.0f) {
+        Cvar_SetValue(rs, sc, FROM_CODE);
+    }
+}
+
 void SCR_Init(void)
 {
     scr_viewsize = Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
     r_crop_43 = Cvar_Get("r_crop_43", "0", CVAR_ARCHIVE);
     r_crop_43->changed = scr_crop_43_changed;
+    r_pillarbox = Cvar_Get("r_pillarbox", r_crop_43->string, CVAR_NOARCHIVE);
+    r_pillarbox->changed = scr_crop_43_changed;
+    r_pixel_aspect = Cvar_Get("r_pixel_aspect", "1.0", CVAR_ARCHIVE);
+    r_pixel_aspect->changed = scr_pixel_aspect_changed;
+    Aspect_SetPixelAspect(r_pixel_aspect->value);
+    r_borderless_scale = Cvar_Get("r_borderless_scale", "0", CVAR_ARCHIVE);
+    r_borderless_scale->changed = scr_borderless_scale_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_showloading = Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);

@@ -208,6 +208,9 @@ static vk_screenshot_fmt_t vk_screenshot_fmt;
 static int vk_screenshot_param = -1;
 static bool vk_screenshot_pending;
 static bool vk_screenshot_armed;
+static bool vk_screenshot_is_thumb;
+static int  vk_screenshot_thumb_w;
+static int  vk_screenshot_thumb_h;
 static bool vk_screenshot_supported;
 static VkBuffer vk_screenshot_buffer;
 static VkDeviceMemory vk_screenshot_memory;
@@ -5243,6 +5246,16 @@ static void VK_Screenshot_Complete(void)
     vkUnmapMemory(ctx->device, vk_screenshot_memory);
 
     bool ok = false;
+    if (vk_screenshot_is_thumb) {
+        ok = R_WriteThumbnailTGAFromRGB(vk_screenshot_path, rgb,
+                                        (int)width, (int)height,
+                                        (int)width * 3, 3, false,
+                                        vk_screenshot_thumb_w > 0 ? vk_screenshot_thumb_w : 160,
+                                        vk_screenshot_thumb_h > 0 ? vk_screenshot_thumb_h : 90);
+        vk_screenshot_is_thumb = false;
+        Z_Free(rgb);
+        return;
+    }
     switch (vk_screenshot_fmt) {
     case VK_SCREENSHOT_TGA:
         ok = R_ImageCodec_WriteTGA(vk_screenshot_path, (int)width, (int)height, rgb);
@@ -5418,6 +5431,7 @@ static void VK_RequestScreenshot(const char *custom_name,
 
     vk_screenshot_fmt = fmt;
     vk_screenshot_param = param;
+    vk_screenshot_is_thumb = false;
     vk_screenshot_pending = true;
 }
 
@@ -8846,6 +8860,25 @@ static void VK_R_AddDebugText(const vec3_t origin, const vec3_t angles, const ch
     VK_Debug_AddText(origin, angles, text, size, color, time, depth_test);
 }
 
+static bool VK_R_CaptureThumbnailTGA(const char *rel_path, int max_w, int max_h)
+{
+    if (!vk_state.initialized || vk_state.device_lost || !vk_screenshot_supported ||
+        !rel_path || !rel_path[0]) {
+        return false;
+    }
+    if (vk_screenshot_pending) {
+        return false; /* Don't clobber an explicit user screenshot in flight */
+    }
+    Q_strlcpy(vk_screenshot_path, rel_path, sizeof(vk_screenshot_path));
+    vk_screenshot_fmt = VK_SCREENSHOT_TGA;
+    vk_screenshot_param = -1;
+    vk_screenshot_is_thumb = true;
+    vk_screenshot_thumb_w = max_w > 0 ? max_w : 160;
+    vk_screenshot_thumb_h = max_h > 0 ? max_h : 90;
+    vk_screenshot_pending = true;
+    return true;
+}
+
 static const refexport_t vk_ref_export = {
     .name = "vulkan",
     .is_vulkan = true,
@@ -8900,6 +8933,7 @@ static const refexport_t vk_ref_export = {
     .GetHardwareInfo = VK_R_GetHardwareInfo,
     .ExpireDebugObjects = VK_R_ExpireDebugObjects,
     .AddDebugText = VK_R_AddDebugText,
+    .CaptureThumbnailTGA = VK_R_CaptureThumbnailTGA,
 };
 
 const refexport_t *VK_GetRefAPI(void)

@@ -213,7 +213,7 @@ static void gl_texturemode_g(genctx_t *ctx)
 
 static void gl_anisotropy_changed(cvar_t *self)
 {
-    if (!self)
+    if (!self || !qglGetFloatv || (!gl_config.ver_gl && !gl_config.ver_es))
         return;
 
     GLfloat value = 1;

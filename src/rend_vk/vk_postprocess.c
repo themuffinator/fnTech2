@@ -965,7 +965,13 @@ static void VK_PostProcess_ColorLutChanged(cvar_t *self)
 static bool VK_PostProcess_EnsureRetroPaletteLut(void)
 {
     extern uint32_t d_8to24table[256];
-    const uint64_t hash = R_Retro_HashPalette(d_8to24table);
+    cvar_t *use_cm = Cvar_FindVar("r_retro_software_colormap");
+    const uint8_t *cm = (Com_GameUsesQ1Runtime() && (!use_cm || use_cm->integer) &&
+                         Q1_Colormap_IsLoaded())
+                            ? Q1_Colormap_Data()
+                            : NULL;
+    const uint64_t hash = R_Retro_HashPalette(d_8to24table) ^
+                          (cm ? (R_Retro_HashColormap(cm) * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
     if (vk_postprocess.retro_palette_lut_image &&
         vk_postprocess.retro_palette_lut_hash == hash &&
         VK_UI_GetImageView(vk_postprocess.retro_palette_lut_image)) {
@@ -974,7 +980,11 @@ static bool VK_PostProcess_EnsureRetroPaletteLut(void)
 
     byte *rgba = Z_Malloc((size_t)R_RETRO_PALETTE_LUT_WIDTH *
                           (size_t)R_RETRO_PALETTE_LUT_HEIGHT * 4u);
-    R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+    if (cm) {
+        R_Retro_BuildColormapLut32(d_8to24table, cm, rgba);
+    } else {
+        R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+    }
     qhandle_t handle = VK_UI_RegisterRawImage(
         "**retro_palette_lut**", R_RETRO_PALETTE_LUT_WIDTH,
         R_RETRO_PALETTE_LUT_HEIGHT, rgba, IT_PIC,
@@ -2075,6 +2085,8 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
         Cvar_Get("r_retro_software_dither", "1", CVAR_ARCHIVE);
     vk_postprocess.retro_software_res_height =
         Cvar_Get("r_retro_software_res_height", "480", CVAR_ARCHIVE);
+    Cvar_Get("r_retro_software_colormap", "1", CVAR_ARCHIVE);
+    Cvar_Get("r_retro_software_dither_viewmodel", "0", CVAR_ARCHIVE);
     R_CvarSync_Register(vk_postprocess.retro_software,
                         vk_postprocess.retro_software_legacy, NULL);
     vk_postprocess.psx = Cvar_Get("r_psx", "0", CVAR_ARCHIVE);

@@ -33,6 +33,7 @@ version.
 #include "common/intreadwrite.h"
 #include "common/sizebuf.h"
 #include "common/zone.h"
+#include "renderer/retro_params.h"
 
 #include <math.h>
 #include <setjmp.h>
@@ -4037,6 +4038,114 @@ static int test_round6_github_issues_r2(void)
     return 0;
 }
 
+static int test_round7_github_issues_r3(void)
+{
+    /* 1. #78: Dynamic Q1 particle pool growth past 4096/8192 up to 65536 */
+    {
+        CHECK(Q1_CL_NextParticlePoolCap(0, 1, 16384) == 4096);
+        CHECK(Q1_CL_NextParticlePoolCap(4096, 4097, 16384) == 8192);
+        CHECK(Q1_CL_NextParticlePoolCap(8192, 8193, 16384) == 16384);
+        CHECK(Q1_CL_NextParticlePoolCap(16384, 16385, 65536) == 32768);
+        CHECK(Q1_CL_NextParticlePoolCap(32768, 40000, 65536) == 65536);
+        CHECK(Q1_CL_NextParticlePoolCap(65536, 70000, 65536) == 65536);
+        CHECK(Q1_CL_NextParticlePoolCap(4096, 50000, 12000) == 12000);
+    }
+
+    /* 2. #80: Grounded Q1 autosave safety predicate & strict sidecar thumbnail path */
+    {
+        CHECK(Q1_SV_IsSafeForAutosave(true, 1, true, true, 100.0f, Q1_FL_ONGROUND, 0, Q1_CONTENTS_EMPTY));
+        CHECK(!Q1_SV_IsSafeForAutosave(true, 1, true, true, 100.0f, 0, 0, Q1_CONTENTS_EMPTY)); /* midair */
+        CHECK(!Q1_SV_IsSafeForAutosave(true, 1, true, true, 0.0f, Q1_FL_ONGROUND, 0, Q1_CONTENTS_EMPTY)); /* dead */
+        CHECK(!Q1_SV_IsSafeForAutosave(true, 1, true, true, 100.0f, Q1_FL_ONGROUND, 2, Q1_CONTENTS_LAVA));
+        CHECK(!Q1_SV_IsSafeForAutosave(true, 1, true, true, 100.0f, Q1_FL_ONGROUND, 2, Q1_CONTENTS_SLIME));
+        CHECK(Q1_SV_IsSafeForAutosave(true, 1, true, true, 100.0f, 0, 2, Q1_CONTENTS_WATER)); /* safe swim */
+        CHECK(!Q1_SV_IsSafeForAutosave(true, 4, true, true, 100.0f, Q1_FL_ONGROUND, 0, Q1_CONTENTS_EMPTY)); /* MP */
+
+        char tp[64];
+        CHECK(Q1_SV_BuildThumbnailPath("quick", tp, sizeof(tp)) && strcmp(tp, "quick.tga") == 0);
+        CHECK(Q1_SV_BuildThumbnailPath("auto1.sav", tp, sizeof(tp)) && strcmp(tp, "auto1.tga") == 0);
+        CHECK(!Q1_SV_BuildThumbnailPath("../escape", tp, sizeof(tp)));
+        CHECK(!Q1_SV_BuildThumbnailPath("sub/slot", tp, sizeof(tp)));
+        CHECK(!Q1_SV_BuildThumbnailPath("c:slot", tp, sizeof(tp)));
+    }
+
+    /* 3. #100: Worldspawn "wad" list parser (strip paths, reject traversal & non-.wad) */
+    {
+        char names[8][64];
+        int n = Q1_BSP_ParseWadList(
+            "C:\\quake\\wads\\quake101.wad;/usr/share/custom.wad;quake101.wad;../evil.wad;readme.txt;ad_tex.WAD",
+            names, 8);
+        CHECK(n == 3);
+        CHECK(Q_stricmp(names[0], "quake101.wad") == 0);
+        CHECK(Q_stricmp(names[1], "custom.wad") == 0);
+        CHECK(Q_stricmp(names[2], "ad_tex.WAD") == 0);
+        CHECK(Q1_BSP_ParseWadList("..;notawad;a\\b\\..", names, 8) == 0);
+    }
+
+    /* 4. #114 & #73: Custom colormap.lmp fullbright detection, MDL diffuse masking & retro LUT */
+    {
+        byte pal[Q1_PALETTE_BYTES];
+        for (int i = 0; i < 256; i++) {
+            pal[i * 3 + 0] = (byte)i;
+            pal[i * 3 + 1] = (byte)((i * 3) & 255);
+            pal[i * 3 + 2] = (byte)((i * 5) & 255);
+        }
+        pal[0] = pal[1] = pal[2] = 0;
+        uint32_t gen_before = Q1_Palette_Generation();
+        CHECK(Q1_Palette_LoadFromMemory(pal, sizeof(pal)));
+        CHECK(Q1_Palette_Generation() > gen_before);
+
+        /* Synthetic custom colormap: make ONLY indices 208..215 invariant across shade rows */
+        byte cm[Q1_COLORMAP_BYTES];
+        for (int row = 0; row < 64; row++) {
+            for (int i = 0; i < 256; i++) {
+                if (i >= 208 && i <= 215) {
+                    cm[row * 256 + i] = (byte)i;
+                } else {
+                    cm[row * 256 + i] = (byte)((row == 0) ? i : (i > row ? i - row : 0));
+                }
+            }
+        }
+        CHECK(Q1_Colormap_LoadFromMemory(cm, sizeof(cm)));
+        CHECK(Q1_Colormap_IsLoaded());
+        CHECK(Q1_Palette_IsFullbright(210));
+        CHECK(!Q1_Palette_IsFullbright(230));
+        CHECK(!Q1_Palette_IsFullbright(0));
+
+        /* MDL diffuse masking zeros fullbright RGB while preserving diffuse & alpha */
+        const byte skin[4] = { 42, 210, 230, 212 };
+        byte diff[4 * 4], glow[4 * 4];
+        CHECK(Q1_UnpackIndexedRGBA(skin, 2, 2, false, false, diff, NULL));
+        CHECK(Q1_ExtractFullbrightRGBA(skin, 2, 2, false, glow));
+        Q1_MaskFullbrightDiffuseRGBA(skin, 2, 2, false, diff);
+
+        const uint32_t *d32 = (const uint32_t *)diff;
+        const uint32_t *g32 = (const uint32_t *)glow;
+        CHECK(COLOR_U32(d32[0]).r == 42 && COLOR_U32(g32[0]).a == 0);
+        CHECK(COLOR_U32(d32[1]).r == 0 && COLOR_U32(d32[1]).g == 0 && COLOR_U32(d32[1]).b == 0 &&
+              COLOR_U32(d32[1]).a == 255 && COLOR_U32(g32[1]).a == 255);
+        CHECK(COLOR_U32(d32[2]).r == 230 && COLOR_U32(g32[2]).a == 0);
+        CHECK(COLOR_U32(d32[3]).r == 0 && COLOR_U32(g32[3]).a == 255);
+
+        /* #73: Colormap-guided retro software LUT builds and hashes deterministically */
+        CHECK(R_Retro_HashColormap(cm) != 0);
+        uint8_t *lut = (uint8_t *)Z_Malloc(R_RETRO_PALETTE_LUT_BYTES);
+        R_Retro_BuildColormapLut32(Q1_Palette_RGBA_Opaque(), cm, lut);
+        /* Dark RGB cell (1,1,1) must map to a dark non-fullbright shade entry */
+        const uint8_t *dark_px = lut + (1u * R_RETRO_PALETTE_LUT_WIDTH + 1u * R_RETRO_PALETTE_LUT_SIZE + 1u) * 4u;
+        CHECK(dark_px[3] == 255u && dark_px[0] < 64u && dark_px[1] < 64u && dark_px[2] < 64u);
+        Z_Free(lut);
+    }
+
+    /* 5. #126: Out-of-range / negative skin index safely clamps */
+    {
+        CHECK(Q1_ModelMeta_ResolveSkin("nonexistent.mdl", -5, 1.0f) == 0);
+        CHECK(Q1_ModelMeta_ResolveSkin("nonexistent.mdl", 2, 1.0f) == 2);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -4053,7 +4162,8 @@ int main(void)
     if (test_round4_q1_renderer_asset_regressions() != 0) return 1;
     if (test_round5_github_issue_regressions() != 0) return 1;
     if (test_round6_github_issues_r2() != 0) return 1;
+    if (test_round7_github_issues_r3() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6 regressions verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7 regressions verified)\n");
     return 0;
 }

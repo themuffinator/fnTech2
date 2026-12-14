@@ -17,6 +17,7 @@ version.
 #include "q1/q1_bsp.h"
 #include "q1/q1_wad.h"
 #include "common/common.h"
+#include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
 #include "common/game_profile.h"
@@ -167,7 +168,7 @@ int Q1_ModelMeta_ResolveSkin(const char *model_name, int skin, float time)
 {
     const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
     if (!m || !m->skin_groups) {
-        return skin;
+        return max(0, skin);
     }
     return Q1_ResolveGroup(m->skin_groups, m->num_skin_groups, skin, time);
 }
@@ -334,7 +335,8 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             skin_groups[i].count = gcount;
             for (int g = 0; g < gcount; g++) {
                 float iv = LongToFloat(RL32(raw + pos + (size_t)g * 4));
-                skin_groups[i].intervals[g] = (iv > 0.0f) ? iv : (0.1f * (float)(g + 1));
+                float prev = (g > 0) ? skin_groups[i].intervals[g - 1] : 0.0f;
+                skin_groups[i].intervals[g] = (iv > prev) ? iv : (prev + 0.1f);
             }
             pos += (size_t)gcount * 4;
             for (int g = 0; g < gcount; g++) {
@@ -580,6 +582,11 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
 
         byte *glow = Z_Malloc(skin_bytes * 4);
         if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, q1_holey, glow)) {
+            cvar_t *gm = Cvar_FindVar("r_glowmaps");
+            if (!gm || gm->integer) {
+                Q1_MaskFullbrightDiffuseRGBA(skin_ptrs[s], skinwidth, skinheight,
+                                             q1_holey, skins[s].rgba);
+            }
             skins[s].glow_rgba = glow;
         } else {
             Z_Free(glow);

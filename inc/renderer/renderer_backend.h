@@ -105,7 +105,13 @@ typedef struct refexport_s {
     bool (*GetHardwareInfo)(r_hw_info_t *out);
     void (*AddDebugText)(const vec3_t origin, const vec3_t angles, const char *text,
                          float size, color_t color, uint32_t time, bool depth_test);
+    bool (*CaptureThumbnailTGA)(const char *rel_path, int max_w, int max_h);
 } refexport_t;
+
+bool R_WriteThumbnailTGAFromRGB(const char *rel_path,
+                                const byte *src, int src_w, int src_h,
+                                int src_stride, int src_bpp, bool flip_y,
+                                int max_w, int max_h);
 
 extern uint32_t d_8to24table[256];
 

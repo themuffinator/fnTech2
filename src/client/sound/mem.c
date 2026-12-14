@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/intreadwrite.h"
 #include "format/daikatana.h"
 #include "format/sof.h"
+#include <stdio.h>
 
 #define FORMAT_PCM          1
 #define FORMAT_IMA_ADPCM    DK_WAV_FORMAT_IMA_ADPCM
@@ -509,10 +510,105 @@ static void ConvertSamples(void)
 S_LoadSound
 ==============
 */
+/* Load classic 11 kHz WAV from sibling Steam Quake/id1/pak*.pak when running q1re
+ * with s_q1_remastered_audio 0 (#100). Strict read-only path containment. */
+static int S_TryLoadQ1ClassicPakAudio(const char *rel_name, byte **out_data)
+{
+    *out_data = NULL;
+    if (!Com_GameIsQ1RE() || !rel_name || Q_strncasecmp(rel_name, "sound/", 6) != 0) {
+        return Q_ERR(ENOENT);
+    }
+    if (strstr(rel_name, "..") || strchr(rel_name, '\\') || strchr(rel_name, ':')) {
+        return Q_ERR(ENOENT);
+    }
+    cvar_t *rem = Cvar_FindVar("s_q1_remastered_audio");
+    if (!rem || rem->integer != 0) {
+        return Q_ERR(ENOENT);
+    }
+    cvar_t *bd = Cvar_FindVar("basedir");
+    if (!bd || !bd->string[0]) {
+        return Q_ERR(ENOENT);
+    }
+
+    char parent[MAX_OSPATH];
+    Q_strlcpy(parent, bd->string, sizeof(parent));
+    size_t plen = strlen(parent);
+    while (plen > 0 && (parent[plen - 1] == '/' || parent[plen - 1] == '\\')) {
+        parent[--plen] = '\0';
+    }
+    /* Only probe parent/id1 when basedir points to a "rerelease" directory */
+    char *sep = NULL;
+    for (size_t i = plen; i > 0; i--) {
+        if (parent[i - 1] == '/' || parent[i - 1] == '\\') {
+            sep = &parent[i - 1];
+            break;
+        }
+    }
+    if (!sep || Q_stricmp(sep + 1, "rerelease") != 0) {
+        return Q_ERR(ENOENT);
+    }
+    *sep = '\0';
+
+    /* Search pak1.pak then pak0.pak (retail Quake precedence) */
+    for (int pnum = 1; pnum >= 0; pnum--) {
+        char pakpath[MAX_OSPATH];
+        if (Q_snprintf(pakpath, sizeof(pakpath), "%s/id1/pak%d.pak", parent, pnum) >= sizeof(pakpath)) {
+            continue;
+        }
+        FILE *fp = fopen(pakpath, "rb");
+        if (!fp) {
+            continue;
+        }
+        byte hdr[12];
+        if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "PACK", 4) != 0) {
+            fclose(fp);
+            continue;
+        }
+        uint32_t dirofs = RL32(hdr + 4);
+        uint32_t dirlen = RL32(hdr + 8);
+        if (dirlen == 0 || (dirlen % 64u) != 0 || dirlen > 64u * 16384u) {
+            fclose(fp);
+            continue;
+        }
+        if (fseek(fp, (long)dirofs, SEEK_SET) != 0) {
+            fclose(fp);
+            continue;
+        }
+        uint32_t count = dirlen / 64u;
+        byte entry[64];
+        for (uint32_t i = 0; i < count; i++) {
+            if (fread(entry, 1, 64, fp) != 64) {
+                break;
+            }
+            char ename[57];
+            memcpy(ename, entry, 56);
+            ename[56] = '\0';
+            if (!Q_stricmp(ename, rel_name)) {
+                uint32_t fpos = RL32(entry + 56);
+                uint32_t flen = RL32(entry + 60);
+                if (flen > 0 && flen <= 32u * 1024u * 1024u &&
+                    fseek(fp, (long)fpos, SEEK_SET) == 0) {
+                    byte *buf = FS_AllocTempMem(flen);
+                    if (buf && fread(buf, 1, flen, fp) == flen) {
+                        fclose(fp);
+                        *out_data = buf;
+                        return (int)flen;
+                    }
+                    if (buf) FS_FreeTempMem(buf);
+                }
+                break;
+            }
+        }
+        fclose(fp);
+    }
+    return Q_ERR(ENOENT);
+}
+
 sfxcache_t *S_LoadSound(sfx_t *s)
 {
     sizebuf_t   sz;
-    byte        *data;
+    byte        *data = NULL;
+    bool        data_is_temp = false;
     int16_t     *sof_adp_pcm = NULL;
     sfxcache_t  *sc = NULL;
     int         len;
@@ -537,7 +633,12 @@ sfxcache_t *S_LoadSound(sfx_t *s)
     else
         name = s->name;
 
-    len = FS_LoadFile(name, (void **)&data);
+    len = S_TryLoadQ1ClassicPakAudio(name, &data);
+    if (data && len > 0) {
+        data_is_temp = true;
+    } else {
+        len = FS_LoadFile(name, (void **)&data);
+    }
     if (!data && Com_GameIsSoF()) {
         /* Soldier of Fortune mixes .wav and .adp (Raven IMA ADPCM) audio */
         const char *ext = COM_FileExtension(name);
@@ -605,6 +706,9 @@ fail:
         Z_Free(sof_adp_pcm);
     if (!sc)
         Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(name), Com_GetLastError());
-    FS_FreeFile(data);
+    if (data_is_temp)
+        FS_FreeTempMem(data);
+    else
+        FS_FreeFile(data);
     return sc;
 }

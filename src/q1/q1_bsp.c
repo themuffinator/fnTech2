@@ -345,6 +345,8 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
             Q_strlcpy(out->midi, val, sizeof(out->midi));
         } else if (!Q_stricmp(key, "cd")) {
             out->cd_track = atoi(val);
+        } else if (!Q_stricmp(key, "wad") || !Q_stricmp(key, "_wad")) {
+            Q_strlcpy(out->wad, val, sizeof(out->wad));
         }
     }
 
@@ -833,6 +835,98 @@ static void Q1_MakeCheckerboardRGBA(byte *dst, int w, int h)
     }
 }
 
+#define Q1_MAX_MAP_WADS 8
+
+int Q1_BSP_ParseWadList(const char *wad_str, char out_names[][64], int max_names)
+{
+    if (!wad_str || !wad_str[0] || !out_names || max_names <= 0) {
+        return 0;
+    }
+    int count = 0;
+    const char *p = wad_str;
+    while (*p && count < max_names) {
+        while (*p == ';' || *p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != ';') p++;
+        size_t len = (size_t)(p - seg);
+        while (len > 0 && (seg[len - 1] == ' ' || seg[len - 1] == '\t')) len--;
+        if (len == 0) continue;
+
+        /* Reject explicit parent-directory traversal segments (..) */
+        bool has_dotdot = false;
+        for (size_t i = 0; i + 1 < len; i++) {
+            if (seg[i] == '.' && seg[i + 1] == '.' &&
+                (i == 0 || seg[i - 1] == '/' || seg[i - 1] == '\\') &&
+                (i + 2 == len || seg[i + 2] == '/' || seg[i + 2] == '\\')) {
+                has_dotdot = true;
+                break;
+            }
+        }
+        if (has_dotdot) continue;
+
+        /* Strip mapper host path prefixes (C:\quake\wads\foo.wad -> foo.wad) */
+        const char *base = seg;
+        for (size_t i = 0; i < len; i++) {
+            if (seg[i] == '/' || seg[i] == '\\' || seg[i] == ':') {
+                base = seg + i + 1;
+            }
+        }
+        size_t blen = (size_t)((seg + len) - base);
+        if (blen < 5 || blen >= 64) continue;
+        if (Q_stricmpn(base + blen - 4, ".wad", 4) != 0) continue;
+
+        bool ok = true;
+        for (size_t i = 0; i < blen; i++) {
+            unsigned char c = (unsigned char)base[i];
+            if (c < 0x20u || c == 0x7fu || c == '/' || c == '\\' || c == ':') {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok || (base[0] == '.' && base[1] == '.')) continue;
+
+        char clean[64];
+        memcpy(clean, base, blen);
+        clean[blen] = '\0';
+        bool dup = false;
+        for (int k = 0; k < count; k++) {
+            if (!Q_stricmp(out_names[k], clean)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            Q_strlcpy(out_names[count++], clean, 64);
+        }
+    }
+    return count;
+}
+
+static bool Q1_LoadExternalWadMiptex(const q1_wad_t *wads, int num_wads,
+                                     const char *texname, uint32_t *out_w, uint32_t *out_h,
+                                     const byte **out_pixels)
+{
+    for (int wi = 0; wi < num_wads; wi++) {
+        const q1_wad_lump_t *lump = Q1_Wad_FindLump(&wads[wi], texname);
+        if (!lump || lump->type != Q1_TYP_MIPTEX) continue;
+        size_t lsz = 0;
+        const byte *ldata = Q1_Wad_LumpData(&wads[wi], lump, &lsz);
+        if (!ldata || lsz < 40) continue;
+        uint32_t ww = RL32(ldata + 16);
+        uint32_t hh = RL32(ldata + 20);
+        uint32_t mo = RL32(ldata + 24);
+        if (ww == 0 || hh == 0 || ww > 4096 || hh > 4096) continue;
+        uint64_t px = (uint64_t)ww * (uint64_t)hh;
+        if (mo < 40 || (uint64_t)mo + px > (uint64_t)lsz) continue;
+        *out_w = ww;
+        *out_h = hh;
+        *out_pixels = ldata + mo;
+        return true;
+    }
+    return false;
+}
+
 static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *lump, uint32_t lumplen)
 {
     if (!lump || lumplen < 4) {
@@ -849,6 +943,34 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
     }
     if (4ULL + (uint64_t)num_miptex * 4ULL > lumplen) {
         return;
+    }
+
+    /* Optional external WAD resolution via worldspawn "wad" key (r_wadtextures; #100) */
+    cvar_t *rw = Cvar_FindVar("r_wadtextures");
+    const int wad_mode = rw ? rw->integer : 1;
+    q1_wad_t map_wads[Q1_MAX_MAP_WADS];
+    int num_map_wads = 0;
+    if (wad_mode > 0 && q1->worldspawn.wad[0]) {
+        char wad_names[Q1_MAX_MAP_WADS][64];
+        int nnames = Q1_BSP_ParseWadList(q1->worldspawn.wad, wad_names, Q1_MAX_MAP_WADS);
+        static const char *const dirs[] = { "", "gfx/", "textures/", "maps/" };
+        for (int wi = 0; wi < nnames && num_map_wads < Q1_MAX_MAP_WADS; wi++) {
+            for (size_t di = 0; di < q_countof(dirs); di++) {
+                char probe[MAX_QPATH];
+                if (Q_snprintf(probe, sizeof(probe), "%s%s", dirs[di], wad_names[wi]) >= sizeof(probe))
+                    continue;
+                byte *wbuf = NULL;
+                int wlen = FS_LoadFile(probe, (void **)&wbuf);
+                if (wbuf && wlen > 12) {
+                    if (Q1_Wad_LoadFromMemory(&map_wads[num_map_wads], wbuf, (size_t)wlen) == Q_ERR_SUCCESS) {
+                        num_map_wads++;
+                    }
+                    FS_FreeFile(wbuf);
+                    break;
+                }
+                if (wbuf) FS_FreeFile(wbuf);
+            }
+        }
     }
 
     q1->num_miptex = num_miptex;
@@ -879,9 +1001,24 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
             Q_snprintf(mt->name, sizeof(mt->name), "unnamed%d", i);
         }
 
-        const uint32_t w = RL32(m + 16);
-        const uint32_t h = RL32(m + 20);
+        uint32_t w = RL32(m + 16);
+        uint32_t h = RL32(m + 20);
         const uint32_t mip0_ofs = RL32(m + 24);
+
+        const uint64_t embedded_px = (uint64_t)w * (uint64_t)h;
+        const bool have_embedded = (w > 0 && h > 0 && w <= 4096 && h <= 4096 &&
+                                    mip0_ofs >= 40 && (uint64_t)ofs + (uint64_t)mip0_ofs + embedded_px <= lumplen);
+        const byte *src = have_embedded ? (m + mip0_ofs) : NULL;
+
+        if (num_map_wads > 0 && (!src || wad_mode >= 2)) {
+            uint32_t ww = 0, hh = 0;
+            const byte *wsrc = NULL;
+            if (Q1_LoadExternalWadMiptex(map_wads, num_map_wads, mt->name, &ww, &hh, &wsrc)) {
+                w = ww;
+                h = hh;
+                src = wsrc;
+            }
+        }
 
         if (w == 0 || h == 0 || w > 4096 || h > 4096) {
             mt->width = 16;
@@ -905,8 +1042,6 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
 #endif
 
         const uint64_t pix_count = (uint64_t)w * (uint64_t)h;
-        const bool have_pixels = (mip0_ofs >= 40 && (uint64_t)ofs + (uint64_t)mip0_ofs + pix_count <= lumplen);
-        const byte *src = have_pixels ? (m + mip0_ofs) : NULL;
 
         if (mt->is_sky && src) {
             if (w == 2 * h && h >= 8 && h <= 2048) {
@@ -962,6 +1097,10 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
             mt->rgba = Z_Malloc((size_t)pix_count * 4);
             Q1_MakeCheckerboardRGBA(mt->rgba, (int)w, (int)h);
         }
+    }
+
+    for (int wi = 0; wi < num_map_wads; wi++) {
+        Q1_Wad_Free(&map_wads[wi]);
     }
 }
 

@@ -71,6 +71,15 @@ typedef struct q1_client_s {
     int             h2_last_inv[48];
     char            h2_last_puzzles[8][32];
     bool            h2_inv_init;
+
+    /* Native Q1 DM bot state (#104) */
+    bool            is_bot;
+    float           bot_skill;
+    float           bot_strafe_dir;
+    double          bot_next_strafe;
+    double          bot_next_fire;
+    double          bot_next_jump;
+    vec3_t          bot_wander_dir;
 } q1_client_t;
 
 #define Q1_MAX_PENDING_SOUNDS   128
@@ -133,6 +142,10 @@ typedef struct {
     char                h2_startspot[64];
     char                h2_midi_name[64];
     int                 h2_cd_track;
+
+    /* Grounded level-start & periodic autosave state (#80) */
+    bool                pending_level_autosave;
+    double              next_autosave_time;
 } q1_server_t;
 
 typedef struct {
@@ -334,8 +347,58 @@ bool Q1_SV_SaveGame(const char *name);
 bool Q1_SV_LoadGame(const char *name);
 bool Q1_SV_Quicksave(void);
 bool Q1_SV_Quickload(int index);
+bool Q1_SV_Autosave(void);
+void Q1_SV_CheckAutosave(void);
 bool Q1_SV_DeleteSave(const char *name);
 bool Q1_SV_ReadSaveComment(const char *name, char out_comment[40]);
+bool Q1_SV_WriteThumbnailTGAFromRGB(const char *rel_path,
+                                    const byte *src, int src_w, int src_h,
+                                    int src_stride, int src_bpp, bool flip_y,
+                                    int max_w, int max_h);
+
+/* Grounded / safe-state check for Q1 autosaves (#80): defers saving while dead,
+ * airborne/falling, or inside lava/slime hazards. */
+static inline bool Q1_SV_IsSafeForAutosave(bool sv_active, int maxclients,
+                                           bool player_active, bool player_spawned,
+                                           float health, int flags,
+                                           int waterlevel, int contents)
+{
+    if (!sv_active || maxclients != 1 || !player_active || !player_spawned) {
+        return false;
+    }
+    if (health <= 0.0f) {
+        return false;
+    }
+    if (contents == Q1_CONTENTS_LAVA || contents == Q1_CONTENTS_SLIME) {
+        return false;
+    }
+    if ((flags & Q1_FL_ONGROUND) != 0) {
+        return true;
+    }
+    /* Allow safely treading non-hazard water (waterlevel >= 2). */
+    return (waterlevel >= 2 && contents == Q1_CONTENTS_WATER);
+}
+
+/* Build strict sidecar thumbnail path ("<slot>.tga") without modifying .sav format (#80). */
+static inline bool Q1_SV_BuildThumbnailPath(const char *slot, char *out, size_t out_size)
+{
+    if (!slot || !slot[0] || !out || out_size < 6) {
+        return false;
+    }
+    if (strstr(slot, "..") || strchr(slot, '/') || strchr(slot, '\\') || strchr(slot, ':')) {
+        return false;
+    }
+    char stem[MAX_QPATH];
+    Q_strlcpy(stem, slot, sizeof(stem));
+    size_t len = strlen(stem);
+    if (len > 4 && !Q_stricmp(stem + len - 4, ".sav")) {
+        stem[len - 4] = '\0';
+    }
+    if (!stem[0]) {
+        return false;
+    }
+    return Q_snprintf(out, out_size, "%s.tga", stem) < out_size;
+}
 
 /* Mission pack helpers */
 bool Q1_IsHipnotic(void);
@@ -352,6 +415,13 @@ bool Q1_BSP_ReadTitleFromVFS(const char *map_bare, char *out_title, size_t out_s
 
 /* Client command forwarding hook (called from Q1 client when connected to remote server) */
 void Q1_Cmd_ForwardToServer(void);
+
+/* Native Q1 DM server bots (#104) */
+int  Q1_SV_AddBot(const char *name, float skill);
+bool Q1_SV_RemoveBot(const char *name);
+int  Q1_SV_KickBots(void);
+void Q1_SV_PrintBotStatus(void);
+int  Q1_SV_CountBots(void);
 
 #ifdef __cplusplus
 }

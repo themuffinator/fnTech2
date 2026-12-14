@@ -94,11 +94,25 @@ bool R_FrameSnapshot_Capture(r_frame_snapshot_t *dst, const refdef_t *src, uint6
         dst->fd.lightstyles = dst->lightstyles;
     }
 
-    /* 3. Deep-copy entities and clear borrowed intrusive next links */
+    /* 3. Deep-copy entities and clear borrowed intrusive next links; grow dynamically on demand (#78/#110). */
     uint32_t num_ents = (src->num_entities > 0 && src->entities)
         ? (uint32_t)src->num_entities : 0u;
     if (num_ents > dst->entities_cap) {
-        num_ents = dst->entities_cap;
+        uint32_t new_cap = dst->entities_cap ? dst->entities_cap : (uint32_t)MAX_ENTITIES;
+        while (new_cap < num_ents && new_cap < 65536u) {
+            new_cap *= 2u;
+        }
+        if (new_cap > 65536u) {
+            new_cap = 65536u;
+        }
+        entity_t *grown = (entity_t *)realloc(dst->entities, (size_t)new_cap * sizeof(entity_t));
+        if (grown) {
+            dst->entities = grown;
+            dst->entities_cap = new_cap;
+        }
+        if (num_ents > dst->entities_cap) {
+            num_ents = dst->entities_cap;
+        }
     }
     if (num_ents > 0) {
         memcpy(dst->entities, src->entities, (size_t)num_ents * sizeof(entity_t));
@@ -121,11 +135,25 @@ bool R_FrameSnapshot_Capture(r_frame_snapshot_t *dst, const refdef_t *src, uint6
     dst->fd.num_dlights = (int)num_dlights;
     dst->fd.dlights = dst->dlights;
 
-    /* 5. Deep-copy particles */
+    /* 5. Deep-copy particles; grow dynamically on demand up to 65536 (#78). */
     uint32_t num_parts = (src->num_particles > 0 && src->particles)
         ? (uint32_t)src->num_particles : 0u;
     if (num_parts > dst->particles_cap) {
-        num_parts = dst->particles_cap;
+        uint32_t new_cap = dst->particles_cap ? dst->particles_cap : (uint32_t)MAX_PARTICLES;
+        while (new_cap < num_parts && new_cap < 65536u) {
+            new_cap *= 2u;
+        }
+        if (new_cap > 65536u) {
+            new_cap = 65536u;
+        }
+        particle_t *grown = (particle_t *)realloc(dst->particles, (size_t)new_cap * sizeof(particle_t));
+        if (grown) {
+            dst->particles = grown;
+            dst->particles_cap = new_cap;
+        }
+        if (num_parts > dst->particles_cap) {
+            num_parts = dst->particles_cap;
+        }
     }
     if (num_parts > 0) {
         memcpy(dst->particles, src->particles, (size_t)num_parts * sizeof(particle_t));

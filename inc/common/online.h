@@ -107,6 +107,26 @@ fntech2_online_result_t Online_CloseRelayPeer(uint64_t peer_id);
 fntech2_online_result_t Online_GetRelayPeerIdentity(
     uint64_t peer_id, fntech2_online_lobby_member_t *out_member);
 
+/* Optional fail-silent local-IPC Discord Rich Presence (cl_discord_rpc 0 default; #105).
+ * Pure open named-pipe / Unix-socket IPC with zero third-party or proprietary SDKs. */
+size_t Online_DiscordFormatActivityJson(int pid,
+                                        const char *details,
+                                        const char *state,
+                                        int64_t start_ts,
+                                        uint32_t nonce,
+                                        char *out,
+                                        size_t out_sz);
+size_t Online_DiscordBuildIpcFrame(uint32_t opcode,
+                                   const char *json_payload,
+                                   uint8_t *out_buf,
+                                   size_t out_cap);
+void Online_DiscordSetPresence(const char *details,
+                               const char *state,
+                               int players,
+                               int max_players);
+void Online_DiscordFrame(void);
+void Online_DiscordShutdown(void);
+
 /* Test-only explicit startup hook so unit tests can load synthetic fake providers directly. */
 #ifdef FNTECH2_ONLINE_TEST_ONLY
 bool Online_TestInitWithPaths(
