@@ -15,6 +15,8 @@ version.
 #define USE_SERVER 1
 
 #include "server/kmq2_proxy/kmq2_proxy.h"
+#include "server/save_kmq2.h"
+#include "common/arena.h"
 #include "common/kmq2_script.h"
 #include "refresh/refresh.h"
 #include "renderer/program_key.h"
@@ -75,7 +77,19 @@ static void test_abi_layouts(void)
     CHECK(sizeof(kmq2_pmove_state_t) == 32);
     CHECK(sizeof(kmq2_usercmd_t) == 16);
     CHECK(sizeof(kmq2_entity_state_t) == 104);
+    CHECK(sizeof(kmq2_std_entity_state_t) == 100);
+    CHECK(offsetof(kmq2_std_entity_state_t, modelindex5) == 56);
+    CHECK(offsetof(kmq2_std_entity_state_t, modelindex6) == 60);
+    CHECK(offsetof(kmq2_std_entity_state_t, alpha) == 72);
+    CHECK(offsetof(kmq2_std_entity_state_t, effects) == 76);
+    CHECK(offsetof(kmq2_std_entity_state_t, attenuation) == 92);
+    CHECK(offsetof(kmq2_std_entity_state_t, event) == 96);
     CHECK(sizeof(kmq2_player_state_t) == 672);
+    CHECK(KMQ2_STD_TE_BLASTER_COLORED == 58);
+    CHECK(KMQ2_STD_TE_RAILTRAIL_COLORED == 59);
+    CHECK(KMQ2_TE_TUNNEL_STAIN == 80);
+    CHECK(KMQ2_SVC_SKY == 22);
+    CHECK(KMQ2_STAT_TIMER_RANGE == 251 && KMQ2_STAT_WEAPON == 255);
     CHECK(offsetof(kmq2_entity_state_t, alpha) == 80);
     CHECK(offsetof(kmq2_entity_state_t, effects) == 84);
     CHECK(offsetof(kmq2_player_state_t, gunskin) == 100);
@@ -259,6 +273,160 @@ static void test_kmq2_script_parser(void)
     CHECK(fabsf(Kmq2Script_EvalWave(&s1->glow_wave, 2.5f) - 1.0f) < 0.001f);
 
     CHECK(Kmq2Script_ForSkin(&script, 2) == NULL);
+
+    /* Q2CL-03 generalized world & model .script directives */
+    const char *world_sample =
+        "textures/e1u1/glass_window.wal\n"
+        "{\n"
+        "    lightmap\n"
+        "    trans 0.5\n"
+        "    twosided\n"
+        "    noshadow\n"
+        "    envmap 0.3\n"
+        "    detail textures/e1u1/glass_detail.tga 4 4\n"
+        "}\n"
+        "e1u1/mirror_wall\n"
+        "{\n"
+        "    mirror\n"
+        "    scroll 0.25 -0.5\n"
+        "    tcmod rotate 90\n"
+        "    tcmod scale 2 2\n"
+        "}\n"
+        "e1u1/neon_anim\n"
+        "{\n"
+        "    animmap 4 textures/e1u1/n0.tga textures/e1u1/n1.tga textures/e1u1/n2.tga\n"
+        "    alphatest\n"
+        "    glow textures/e1u1/neon_glow.tga wave noise 0.5 0.5 0 2\n"
+        "}\n";
+
+    kmq2_world_script_entry_t wentries[16];
+    size_t wcount = 0;
+    size_t parsed = Kmq2Script_ParseWorldBuffer(world_sample, wentries, 16, &wcount);
+    CHECK(parsed == 3 && wcount == 3);
+    CHECK(strcmp(wentries[0].name, "e1u1/glass_window") == 0);
+    CHECK(wentries[0].material.lightmap && wentries[0].material.twosided && wentries[0].material.noshadow);
+    CHECK(fabsf(wentries[0].material.alpha - 0.5f) < 0.001f);
+    CHECK(fabsf(wentries[0].material.envmap - 0.3f) < 0.001f);
+    CHECK(strcmp(wentries[0].material.detail_image, "textures/e1u1/glass_detail.tga") == 0);
+    CHECK(fabsf(wentries[0].material.detail_scale[0] - 4.0f) < 0.001f);
+
+    CHECK(strcmp(wentries[1].name, "e1u1/mirror_wall") == 0);
+    CHECK(wentries[1].material.mirror);
+    CHECK(wentries[1].material.has_tcmod_scroll);
+    CHECK(wentries[1].material.has_tcmod_rotate && fabsf(wentries[1].material.tcmod_rotate - 90.0f) < 0.001f);
+    CHECK(wentries[1].material.has_tcmod_scale && fabsf(wentries[1].material.tcmod_scale[0] - 2.0f) < 0.001f);
+    float eu = 0.0f, ev = 0.0f;
+    Kmq2Script_EvalUV(&wentries[1].material, 1.0f, 0.5f, 0.5f, &eu, &ev);
+    CHECK(fabsf(eu - 1.25f) < 0.01f && fabsf(ev - (-0.5f)) < 0.01f);
+
+    CHECK(strcmp(wentries[2].name, "e1u1/neon_anim") == 0);
+    CHECK(wentries[2].material.alphatest);
+    CHECK(wentries[2].material.anim_count == 3);
+    CHECK(fabsf(wentries[2].material.anim_freq - 4.0f) < 0.001f);
+    CHECK(strcmp(wentries[2].material.anim_images[2], "textures/e1u1/n2.tga") == 0);
+    CHECK(wentries[2].material.glow_wave.type == KMQ2_WAVE_NOISE);
+    float nw = Kmq2Script_EvalWave(&wentries[2].material.glow_wave, 1.25f);
+    CHECK(nw >= 0.0f && nw <= 1.0f);
+}
+
+static void test_savz_zip_roundtrip_and_security(void)
+{
+    /* Path traversal & malformed entry name rejections */
+    CHECK(Kmq2Save_IsSafeEntryName("base1.sv2"));
+    CHECK(Kmq2Save_IsSafeEntryName("sub/base1.sav"));
+    CHECK(!Kmq2Save_IsSafeEntryName(""));
+    CHECK(!Kmq2Save_IsSafeEntryName("../escape.sv2"));
+    CHECK(!Kmq2Save_IsSafeEntryName("a/../escape.sv2"));
+    CHECK(!Kmq2Save_IsSafeEntryName("/etc/passwd"));
+    CHECK(!Kmq2Save_IsSafeEntryName("C:drive.sv2"));
+    CHECK(!Kmq2Save_IsSafeEntryName("bad\\slash.sv2"));
+
+    /* Round-trip deflate encode + decode of two entries (<map>.sv2 + <map>.sav) */
+    byte sv2_payload[512];
+    byte sav_payload[1024];
+    for (size_t i = 0; i < sizeof(sv2_payload); i++)
+        sv2_payload[i] = (byte)((i * 7u) & 0xFFu);
+    for (size_t i = 0; i < sizeof(sav_payload); i++)
+        sav_payload[i] = (byte)('A' + (i % 26u));
+
+    const kmq2_zip_entry_in_t entries[2] = {
+        { "base1.sv2", sv2_payload, sizeof(sv2_payload) },
+        { "base1.sav", sav_payload, sizeof(sav_payload) },
+    };
+    byte *zip_buf = NULL;
+    size_t zip_size = 0;
+    CHECK(Kmq2Save_WriteZipBuffer(entries, 2, &zip_buf, &zip_size));
+    CHECK(zip_buf != NULL && zip_size > 22 && zip_size < sizeof(sv2_payload) + sizeof(sav_payload));
+
+    byte *out_sv2 = NULL, *out_sav = NULL;
+    size_t out_sv2_sz = 0, out_sav_sz = 0;
+    CHECK(Kmq2Save_ReadZipEntryFromBuffer(zip_buf, zip_size, "base1.sv2", &out_sv2, &out_sv2_sz));
+    CHECK(out_sv2_sz == sizeof(sv2_payload) && memcmp(out_sv2, sv2_payload, sizeof(sv2_payload)) == 0);
+    CHECK(Kmq2Save_ReadZipEntryFromBuffer(zip_buf, zip_size, "BASE1.SAV", &out_sav, &out_sav_sz));
+    CHECK(out_sav_sz == sizeof(sav_payload) && memcmp(out_sav, sav_payload, sizeof(sav_payload)) == 0);
+    free(out_sv2);
+    free(out_sav);
+
+    /* Corrupt a payload byte -> CRC-32 mismatch must reject */
+    byte *corrupt = malloc(zip_size);
+    CHECK(corrupt != NULL);
+    memcpy(corrupt, zip_buf, zip_size);
+    corrupt[45] ^= 0x55u;
+    byte *bad_out = NULL;
+    size_t bad_sz = 0;
+    CHECK(!Kmq2Save_ReadZipEntryFromBuffer(corrupt, zip_size, "base1.sv2", &bad_out, &bad_sz));
+    CHECK(bad_out == NULL);
+    free(corrupt);
+
+    /* Truncated buffer must fail cleanly */
+    CHECK(!Kmq2Save_ReadZipEntryFromBuffer(zip_buf, 12, "base1.sv2", &bad_out, &bad_sz));
+    CHECK(!Kmq2Save_ReadZipEntryFromBuffer(zip_buf, zip_size - 4, "base1.sv2", &bad_out, &bad_sz));
+    free(zip_buf);
+}
+
+static void test_arena_parser(void)
+{
+    const char *sample =
+        "// Standard Q3 / KMQuake2 arena definition\n"
+        "{\n"
+        "    map        \"q2dm1\"\n"
+        "    longname   \"^2The Edge\"\n"
+        "    type       \"dm team duel\"\n"
+        "    fraglimit  30\n"
+        "    bots       \"grunt major\"\n"
+        "}\n"
+        "/* Multi-line comment */\n"
+        "{\n"
+        "    map        q2ctf1\n"
+        "    longname   \"McKinley Revival\"\n"
+        "    type       \"ctf 3tctf\"\n"
+        "}\n"
+        "{\n"
+        "    map        \"q2dm1\"\n"
+        "    longname   \"The Edge (HD)\"\n"
+        "    type       \"ffa\"\n"
+        "}\n";
+
+    arena_info_t entries[16];
+    size_t count = 0;
+    size_t n = Arena_ParseBuffer(sample, entries, 16, &count);
+    CHECK(n == 3 && count == 2); /* duplicate q2dm1 overrides earlier entry */
+    CHECK(strcmp(entries[0].map, "q2dm1") == 0);
+    CHECK(strcmp(entries[0].longname, "The Edge (HD)") == 0);
+    CHECK((entries[0].types & ARENA_TYPE_DM) != 0u);
+    CHECK(strcmp(entries[1].map, "q2ctf1") == 0);
+    CHECK(strcmp(entries[1].longname, "McKinley Revival") == 0);
+    CHECK((entries[1].types & (ARENA_TYPE_CTF | ARENA_TYPE_3TCTF)) == (ARENA_TYPE_CTF | ARENA_TYPE_3TCTF));
+
+    char fmt[64];
+    CHECK(Arena_FormatTypes(entries[1].types, fmt, sizeof(fmt)) > 0);
+    CHECK(strstr(fmt, "CTF") != NULL && strstr(fmt, "3TCTF") != NULL);
+
+    /* Malformed / unclosed block must not crash or emit empty map */
+    arena_info_t bad[4];
+    size_t bcount = 0;
+    Arena_ParseBuffer("{ longname \"No Map\" } { map \"\" }", bad, 4, &bcount);
+    CHECK(bcount == 0);
 }
 
 int main(void)
@@ -267,6 +435,8 @@ int main(void)
     test_configstring_remap();
     test_kmq2_pmove_large_coords_and_fly_mult();
     test_kmq2_script_parser();
+    test_savz_zip_roundtrip_and_security();
+    test_arena_parser();
     printf("kmq2_abi_tests: ALL PASSED\n");
     return 0;
 }

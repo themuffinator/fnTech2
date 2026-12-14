@@ -29,17 +29,25 @@
                 <div class="section-label">SCROLL</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('maps', -8)">Page Up</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('maps', 8)">Page Down</div>
+                <div class="levelshot-card" data-if="selected_map_bsp != ''">
+                    <img class="levelshot-img" data-if="selected_map_has_levelshot" data-attr-src="selected_map_levelshot" />
+                    <div class="levelshot-empty" data-if="!selected_map_has_levelshot">NO LEVELSHOT</div>
+                    <div class="levelshot-title">{{selected_map_title}}</div>
+                    <div class="levelshot-meta">{{selected_map_bsp}}  {{selected_map_types}}</div>
+                </div>
             </div>
 
             <div class="content-pane">
                 <div class="table-header">
                     <div class="col-grow">MAP / EPISODE</div>
                     <div class="col-md">BSP NAME</div>
+                    <div class="col-sm">MODES</div>
                     <div class="col-sm">ACTION</div>
                 </div>
-                <div class="table-row" data-for="m : vis_maps" data-event-click="launch_map(m.bsp)">
+                <div class="table-row" data-for="m : vis_maps" data-event-mouseover="preview_map(m.bsp)" data-event-click="launch_map(m.bsp)">
                     <div class="col-grow">{{m.title}}</div>
                     <div class="col-md">{{m.bsp}}</div>
+                    <div class="col-sm">{{m.types}}</div>
                     <div class="col-sm">PLAY &gt;</div>
                 </div>
                 <div class="card" data-if="vis_maps.size == 0">

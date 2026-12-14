@@ -355,7 +355,7 @@ void CL_RegisterTEntSounds(void)
 
     CL_RegisterFootsteps();
 
-    if (Com_GameIsBlendo())
+    if (Com_GameIsKMQ2())
         CL_BlendoRegisterSounds();
 
     cl_sfx_lightning = S_RegisterSound("weapons/tesla.wav");
@@ -1557,34 +1557,14 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_SPLASH:         // bullet hitting water
-        if (Com_GameIsBlendo() && te.color == KMQ2_TE_SPLASH_MAGIC) {
+        if (Com_GameIsKMQ2() && te.color == KMQ2_TE_SPLASH_MAGIC) {
             switch (te.count) {
-            case TE_HEATBEAM:
-                CL_BlendoMusicParticles(te.pos1);
+            case TE_FLAME:
+                CL_ParticleSteamEffect(te.pos1, te.dir, 0xe0, 28, 80);
+                CL_ColorFlash(te.pos1, 0, 140, 1.0f, 0.45f, 0.10f);
                 break;
-            case KMQ2_TE_FREONHIT:
-                CL_BlendoFreonParticles(te.pos1, te.dir);
-                break;
-            case KMQ2_TE_CIGSMOKE:
-                CL_BlendoSmokeParticles(te.pos1, te.dir, false, false);
-                break;
-            case KMQ2_TE_CIGBIGSMOKE:
-                CL_BlendoSmokeParticles(te.pos1, te.dir, true, false);
-                break;
-            case KMQ2_TE_BURPGAS:
-                CL_BlendoSmokeParticles(te.pos1, te.dir, false, true);
-                break;
-            case KMQ2_TE_WINEGLASSBREAK:
-                CL_BlendoGlassParticles(te.pos1, te.dir, 32);
-                break;
-            case KMQ2_TE_BLOODCOUGH:
-                CL_BlendoBloodCough(te.pos1, te.dir);
-                break;
-            case KMQ2_TE_LOBBYGLASS:
-                CL_BlendoGlassParticles(te.pos1, te.dir, 48);
-                break;
-            case KMQ2_TE_SHRED:
-                CL_BlendoShredParticles(te.pos1, te.dir);
+            case KMQ2_TE_TUNNEL_STAIN:
+                CL_AddCombatDecal(te.pos1, te.dir, 14.0f, R_DECAL_SCORCH, COLOR_WHITE);
                 break;
             case KMQ2_TE_SHOCKSPLASH:
                 CL_BlendoShockSplash(te.pos1, te.dir);
@@ -1594,9 +1574,54 @@ void CL_ParseTEnt(void)
                 if (cl_sfx_lashit)
                     S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
                 break;
+            case TE_HEATBEAM:
+                if (Com_GameIsBlendo())
+                    CL_BlendoMusicParticles(te.pos1);
+                break;
+            case KMQ2_TE_FREONHIT:
+                if (Com_GameIsBlendo())
+                    CL_BlendoFreonParticles(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_CIGSMOKE:
+                if (Com_GameIsBlendo())
+                    CL_BlendoSmokeParticles(te.pos1, te.dir, false, false);
+                break;
+            case KMQ2_TE_CIGBIGSMOKE:
+                if (Com_GameIsBlendo())
+                    CL_BlendoSmokeParticles(te.pos1, te.dir, true, false);
+                break;
+            case KMQ2_TE_BURPGAS:
+                if (Com_GameIsBlendo())
+                    CL_BlendoSmokeParticles(te.pos1, te.dir, false, true);
+                break;
+            case KMQ2_TE_WINEGLASSBREAK:
+                if (Com_GameIsBlendo())
+                    CL_BlendoGlassParticles(te.pos1, te.dir, 32);
+                break;
+            case KMQ2_TE_BLOODCOUGH:
+                if (Com_GameIsBlendo())
+                    CL_BlendoBloodCough(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_LOBBYGLASS:
+                if (Com_GameIsBlendo())
+                    CL_BlendoGlassParticles(te.pos1, te.dir, 48);
+                break;
+            case KMQ2_TE_SHRED:
+                if (Com_GameIsBlendo())
+                    CL_BlendoShredParticles(te.pos1, te.dir);
+                break;
             default:
                 break;
             }
+            break;
+        }
+        if (Com_GameIsKMQ2() && te.color == KMQ2_TE_SPLASH_MAGIC_RGB) {
+            int r = ((te.count >> 5) & 7) * 36;
+            int g = ((te.count >> 2) & 7) * 36;
+            int b = (te.count & 3) * 85;
+            CL_BlendoBlasterImpact(te.pos1, te.dir, r, g, b, -10, -10, -10, true);
+            if (cl_sfx_lashit)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
             break;
         }
         if (cl.csr.extended && te.color == SPLASH_ELECTRIC_N64) {

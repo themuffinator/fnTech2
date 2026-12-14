@@ -13,8 +13,9 @@ version.
 */
 
 /*
- * Shared KMQuake2 / Blendo Games model skin .script material parser.
- * Consumed by both OpenGL and Vulkan renderers for feature parity.
+ * Shared KMQuake2 / Blendo Games model skin and world texture .script
+ * material parser & registry. Consumed symmetrically by both OpenGL and
+ * Vulkan renderers for feature parity.
  */
 
 #pragma once
@@ -25,7 +26,9 @@ version.
 extern "C" {
 #endif
 
-#define KMQ2_MAX_SCRIPT_SKINS   32
+#define KMQ2_MAX_SCRIPT_SKINS       32
+#define KMQ2_SCRIPT_MAX_ANIM_FRAMES 16
+#define KMQ2_WORLD_MAX_SCRIPTS      512
 
 typedef enum {
     KMQ2_WAVE_NONE = 0,
@@ -33,7 +36,8 @@ typedef enum {
     KMQ2_WAVE_TRIANGLE,
     KMQ2_WAVE_SQUARE,
     KMQ2_WAVE_SAWTOOTH,
-    KMQ2_WAVE_INVERSESAWTOOTH
+    KMQ2_WAVE_INVERSESAWTOOTH,
+    KMQ2_WAVE_NOISE
 } kmq2_wave_type_t;
 
 typedef struct {
@@ -44,7 +48,7 @@ typedef struct {
     float               freq;
 } kmq2_wave_t;
 
-typedef struct {
+typedef struct kmq2_skin_script_s {
     bool        has_script;
     bool        twosided;
     bool        alphatest;
@@ -52,16 +56,29 @@ typedef struct {
     bool        nodraw;
     bool        noshadow;
     bool        nodiffuse;
+    bool        lightmap;       /* keep lightmap on translucent surfaces (glass) */
+    bool        mirror;         /* planar reflection / func_reflect mirror surface */
     bool        blend_alpha;
     bool        blend_add;
     float       alpha;
     float       envmap;
     char        glow_image[MAX_QPATH];
     kmq2_wave_t glow_wave;
+    int         anim_count;
+    float       anim_freq;
+    char        anim_images[KMQ2_SCRIPT_MAX_ANIM_FRAMES][MAX_QPATH];
+    char        detail_image[MAX_QPATH];
+    float       detail_scale[2];
     bool        has_tcmod_scroll;
     float       tcmod_scroll[2];
     bool        has_tcmod_turb;
     float       tcmod_turb[4];
+    bool        has_tcmod_rotate;
+    float       tcmod_rotate;
+    bool        has_tcmod_scale;
+    float       tcmod_scale[2];
+    bool        has_tcmod_stretch;
+    kmq2_wave_t tcmod_stretch;
     /* REND-10: Opt-in PBR extensions to .script material blocks */
     bool        has_pbr;
     bool        has_roughness;
@@ -94,10 +111,32 @@ typedef struct {
     kmq2_skin_script_t  skins[KMQ2_MAX_SCRIPT_SKINS];
 } kmq2_model_script_t;
 
+typedef struct {
+    char                name[MAX_QPATH]; /* normalized lowercase without textures/ or ext */
+    kmq2_skin_script_t  material;
+} kmq2_world_script_entry_t;
+
+void Kmq2Script_InitMaterial(kmq2_skin_script_t *mat);
+void Kmq2Script_NormalizeTexName(const char *raw, char *out, size_t out_size);
+
 void Kmq2Script_ParseBuffer(const char *text, const char *mesh_name, kmq2_model_script_t *out);
-bool Kmq2Script_LoadForModel(const char *model_name, const char *mesh_name, kmq2_model_script_t *out);
 const kmq2_skin_script_t *Kmq2Script_ForSkin(const kmq2_model_script_t *script, int skinnum);
+
+size_t Kmq2Script_ParseWorldBuffer(const char *text,
+                                   kmq2_world_script_entry_t *entries,
+                                   size_t max_entries,
+                                   size_t *io_count);
+
 float Kmq2Script_EvalWave(const kmq2_wave_t *wave, float time_sec);
+void Kmq2Script_EvalUV(const kmq2_skin_script_t *sc, float time_sec,
+                       float u_in, float v_in, float *u_out, float *v_out);
+
+#ifndef KMQ2_SCRIPT_NO_FS
+bool Kmq2Script_LoadForModel(const char *model_name, const char *mesh_name, kmq2_model_script_t *out);
+void Kmq2Script_LoadWorldScripts(void);
+void Kmq2Script_ShutdownWorldScripts(void);
+const kmq2_skin_script_t *Kmq2Script_FindWorldMaterial(const char *texname);
+#endif
 
 #ifdef __cplusplus
 }

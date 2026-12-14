@@ -3,7 +3,7 @@
 fnTech2 is a unified, engine-only source port built to appeal to **every id Tech
 2 player — from strict 1996–1998 purists and retro-hardware fans to competitive
 speedrunners and modern high-refresh remaster enthusiasts**. Currently spanning
-nineteen profiles across seventeen id Tech 2 titles, it includes no game data,
+twenty profiles across seventeen id Tech 2 titles, it includes no game data,
 maps, models, sounds, or retail game modules — point it at your own legitimate
 installations (or run [`fntech2-launcher`](LAUNCHER.md) to discover them
 automatically) and fnTech2 reads them without modifying them.
@@ -35,6 +35,7 @@ pass `auto` for deterministic marker detection):
 | Quake II | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | Quake II | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |
 | Quake II | `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | 2023 Quake II Rerelease (all 5 campaigns) |
+| Quake II | `kmq2` | `kmquake2`, `lazarus`, `kmq2-lazarus` | General KMQuake2 `0.20`–`0.21` & Lazarus campaigns/mods (`.pk3`, `.savz`, `.arena`, world/model `.script`) |
 | Licensee | `sin` | `sin1`, `singold`, `sin-gold`, `sin_gold` | SiN / SiN Gold (1998 Ritual Entertainment) and *Wages of Sin* (`+set game 2015`) |
 | Licensee | `heretic2` | `htic2`, `heretic-ii`, `heretic-2`, `hereticii` | Heretic II (1998 Raven Software / Activision) |
 | Licensee | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | Kingpin: Life of Crime (1999 Xatrix / Interplay) |
@@ -154,7 +155,7 @@ limits — every enhancement turns cleanly on or off with zero disabled overhead
 ## 6. Basic controls and console
 
 - Press **~** (the key below **Esc**) to open or close the console.
-- Type `gameList` to check all nineteen profiles and active selection.
+- Type `gameList` to check all twenty profiles and active selection.
 - Type `version` to see the running fnTech2 build string.
 - Settings are stored in `fntech2config.cfg` (or the active profile's scoped
   `fntech2_<profile>.cfg`) inside your `homedir`, with per-mod config isolation

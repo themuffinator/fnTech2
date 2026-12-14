@@ -47,6 +47,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_UFOAI,            "ufoai",       "UFO: Alien Invasion" },
     { FNTECH2_TITLE_SOF,              "sof",         "Soldier of Fortune" },
     { FNTECH2_TITLE_HEXEN2,           "hexen2",      "Hexen II" },
+    { FNTECH2_TITLE_KMQ2,             "kmq2",        "KMQuake2 / Lazarus" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -638,6 +639,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "18 (Hexen II 1.11), 19 (Portal of Praevus 1.12), .dem demos",
         /* status_summary            */ "Fixture-verified (HexenC VM on x64/x86, 8-hull BSP29, IDPO/RAPO v50 MDL, SPR, Portal of Praevus, hubs, proto 18/19; retail data check open)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_KMQ2,
+        /* title_id                  */ FNTECH2_TITLE_KMQ2,
+        /* key                       */ "kmq2",
+        /* aliases                   */ { "kmquake2", "lazarus", "kmq2-lazarus", nullptr },
+        /* title                     */ "KMQuake2 / Lazarus",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2_kmq2.cfg",
+        /* server_config_file        */ "fntech2_kmq2_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_KMQ2,
+        /* install_marker            */ FNTECH2_MARKER_KMQ2,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_KMQ2,
+        /* preferred_protocol        */ 1038,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 8192,
+        /* max_images                */ 2048,
+        /* max_stats                 */ 256,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "kmq2gamex64.dll",
+        /* retail_win_arch           */ "x64/x86",
+        /* protocols_summary         */ "1038 (fnTech2/Q2REPRO extended), 57 (KMQuake2 0.20u8)",
+        /* status_summary            */ "Playable (Win64 kmq2gamex64.dll & Win32 kmq2gamex86.dll, Lazarus/KMQuake2 mods, .pk3, .savz, .arena, world/model .script shaders)",
     },
 };
 
@@ -2512,7 +2544,10 @@ int Kmq2ArchiveGroup(const char *filename, unsigned long &out_num)
     if (EndsWithIgnoreCase(filename, ".pak")) {
         return 2; // non-numbered *.pak
     }
-    return 3; // non-numbered *.pk3 (highest priority, e.g. pak3_deck.pk3)
+    if (EndsWithIgnoreCase(filename, ".pkz")) {
+        return 3; // *.pkz
+    }
+    return 4; // non-numbered *.pk3 (highest priority, e.g. kmquake2.pk3 / pak3_deck.pk3)
 }
 
 int SinArchiveGroup(const char *filename, unsigned long &out_num)
@@ -2712,7 +2747,8 @@ int Com_GameManagerComparePaks(const fntech2_game_profile_t *profile,
     }
 
     if (profile && (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
-                    profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL)) {
+                    profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL ||
+                    profile->module_abi == FNTECH2_MODULE_ABI_KMQ2)) {
         unsigned long lnum = 0, rnum = 0;
         const int lgrp = Kmq2ArchiveGroup(left, lnum);
         const int rgrp = Kmq2ArchiveGroup(right, rnum);
@@ -2841,7 +2877,8 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     }
 
     case FNTECH2_MODULE_ABI_KMQ2_GB:
-    case FNTECH2_MODULE_ABI_KMQ2_TFOL: {
+    case FNTECH2_MODULE_ABI_KMQ2_TFOL:
+    case FNTECH2_MODULE_ABI_KMQ2: {
         if (is_dll) {
             if (is_x86) {
                 if (candidate == 0) return CopyName("kmq2gamex86.dll", destination, capacity);
@@ -2860,16 +2897,19 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
         if (is_x64) {
             if (candidate == 0) return CopyName(std::string("kmq2gamex64") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("kmq2gamex86_64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("kmq2game") + extension, destination, capacity);
             return false;
         }
         if (is_arm64) {
             if (candidate == 0) return CopyName(std::string("kmq2gamearm64") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("kmq2gameaarch64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("kmq2game") + extension, destination, capacity);
             return false;
         }
         if (is_x86) {
             if (candidate == 0) return CopyName(std::string("kmq2gamei386") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("kmq2gamex86") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("kmq2game") + extension, destination, capacity);
             return false;
         }
         if (candidate == 0) {
@@ -3058,6 +3098,9 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
+    case FNTECH2_MODULE_ABI_KMQ2:
+        return (is_dll && (is_x64 || is_x86)) ||
+               ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_AQTION:
     case FNTECH2_MODULE_ABI_DDAY:
         return (is_dll && (is_x64 || is_x86)) ||
@@ -3162,6 +3205,24 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             const stdfs::path pak0_pk3 = ResolveCaseInsensitiveEntry(baseq2, "pak0.pk3", false);
             if (!pak0_pk3.empty()) {
                 markers |= ClassifyBlendoPk3s(baseq2, pak0_pk3);
+            }
+
+            // A standalone KMQuake2 / Lazarus directory without classic pak0.pak or
+            // Blendo pak0.pk3 resolves unambiguously to kmq2. Dual classic Q2 + KMQ2
+            // installs keep FNTECH2_MARKER_Q2 so classic auto-detection stays intact
+            // while explicit '+set com_gameProfile kmq2' and fntech2-launcher surface both.
+            if (pak0_pak.empty() && pak0_pk3.empty()) {
+                const bool has_kmq2_mod =
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex64.dll", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex86.dll", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex64.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex86_64.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2game.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2game.dylib", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmquake2.pk3", false).empty();
+                if (has_kmq2_mod) {
+                    markers |= FNTECH2_MARKER_KMQ2;
+                }
             }
         }
 
@@ -3324,7 +3385,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, hexen2, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, hexen2, q2, q2-demo, q2-test, q2re, kmq2, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
                           requested);
         }
         return false;
@@ -3415,8 +3476,14 @@ bool Com_GameIsBlendo(void)
 bool Com_GameIsKMQ2(void)
 {
     return g_active_profile &&
-           (g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
+           (g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2 ||
+            g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
             g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
+}
+
+bool Com_GameIsKMQ2Standard(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_KMQ2;
 }
 
 bool Com_GameIsAQtion(void)
@@ -3558,12 +3625,13 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         families |= FNTECH2_PROTO_FAMILY_SIN;
         break;
     case 57:
-        families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
+        families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_KMQ2;
         break;
     case 1038:
         families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_SIN |
-                    FNTECH2_PROTO_FAMILY_HERETIC2 | FNTECH2_PROTO_FAMILY_DAIKATANA;
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_KMQ2 |
+                    FNTECH2_PROTO_FAMILY_SIN | FNTECH2_PROTO_FAMILY_HERETIC2 |
+                    FNTECH2_PROTO_FAMILY_DAIKATANA;
         break;
     case 2022:
     case 2023:

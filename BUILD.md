@@ -10,8 +10,8 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all nineteen registered game profiles (`q1`, `q1re`,
-`hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
+Every build includes all twenty registered game profiles (`q1`, `q1re`,
+`hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `gravitybone`, `tfol`, `aqtion`,
 `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`,
 `ufoai`, `sof`). A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.

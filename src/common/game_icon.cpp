@@ -57,7 +57,8 @@ enum class EmblemKind {
     Q1,
     Q1RE,
     SoF,
-    Hexen2
+    Hexen2,
+    Kmq2
 };
 
 struct PaletteColors {
@@ -92,6 +93,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     case FNTECH2_PROFILE_SOF:         return EmblemKind::SoF;
     case FNTECH2_PROFILE_HEXEN2:      return EmblemKind::Hexen2;
+    case FNTECH2_PROFILE_KMQ2:        return EmblemKind::Kmq2;
     default:                          return EmblemKind::App;
     }
 }
@@ -239,6 +241,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.86f, 0.68f, 0.22f, 1.0f };
         p.accent2 = { 0.98f, 0.88f, 0.52f, 1.0f };
         p.rim     = { 0.86f, 0.24f, 0.22f, 0.60f };
+        break;
+    case EmblemKind::Kmq2:
+        p.bgTop   = { 0.10f, 0.16f, 0.24f, 1.0f };
+        p.bgBot   = { 0.05f, 0.08f, 0.14f, 1.0f };
+        p.accent  = { 0.96f, 0.58f, 0.16f, 1.0f };
+        p.accent2 = { 0.42f, 0.80f, 0.98f, 1.0f };
+        p.rim     = { 0.96f, 0.58f, 0.16f, 0.58f };
         break;
     }
     return p;
@@ -557,6 +566,20 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { glyphCol.r, glyphCol.g, glyphCol.b, SmoothAlpha(glyph, aa) });
         const float gem = (std::fabs(u) + std::fabs(v + 0.02f)) - 0.14f;
         out = Blend(out, { 0.92f, 0.16f, 0.18f, 0.95f * SmoothAlpha(gem, aa) });
+    } else if (kind == EmblemKind::Kmq2) {
+        // KMQuake2 / Lazarus emblem: twin Q2 blades framed by an armored arc & cyan crown chevron
+        const float outerArc = std::fabs(SdCircle(u, v, 0.0f, -0.02f, 0.56f)) - 0.068f;
+        if (!(v < -0.28f && std::fabs(u) < 0.30f)) {
+            const Color arcCol = Lerp(accent2, accent, grad);
+            out = Blend(out, { arcCol.r, arcCol.g, arcCol.b, SmoothAlpha(outerArc, aa) });
+        }
+        const float chevL = SdSegment(u, v, -0.26f, -0.44f, 0.0f, -0.60f, 0.052f);
+        const float chevR = SdSegment(u, v,  0.0f, -0.60f, 0.26f, -0.44f, 0.052f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(std::min(chevL, chevR), aa) });
+        const float p1 = SdSegment(u, v, -0.15f, -0.34f, -0.15f, 0.52f, 0.072f);
+        const float p2 = SdSegment(u, v,  0.15f, -0.34f,  0.15f, 0.52f, 0.072f);
+        const Color pCol = Lerp(accent, accent2, 0.30f);
+        out = Blend(out, { pCol.r, pCol.g, pCol.b, SmoothAlpha(std::min(p1, p2), aa) });
     } else {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
         const float topCut = (v < -0.26f && std::fabs(u) < 0.28f) ? 1.0f : 0.0f;

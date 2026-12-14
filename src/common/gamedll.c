@@ -26,8 +26,73 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 
 #include <errno.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 extern cvar_t   *fs_game;
+
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+static void *q2_reserved_base_2000;
+static void *q2_reserved_base_1000;
+#endif
+
+void GameDll_ReserveClassicPreferredBases(void)
+{
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (!profile ||
+        (profile->id != FNTECH2_PROFILE_Q2 &&
+         profile->id != FNTECH2_PROFILE_Q2_DEMO &&
+         profile->id != FNTECH2_PROFILE_Q2_TEST)) {
+        return;
+    }
+
+    /*
+     * Retail 1997-1998 non-ASLR Win32 gamex86.dll builds use fixed preferred
+     * bases (0x20000000 for baseq2/rogue/ctf/q2test/zaero, 0x10000000 for
+     * xatrix) and serialize raw function pointer offsets in classic saves.
+     * Reserving those virtual ranges before GPU/Vulkan ICD and OpenAL drivers
+     * load prevents relocation so bidirectional retail saves work on both
+     * OpenGL and Vulkan.
+     */
+    if (!q2_reserved_base_2000) {
+        q2_reserved_base_2000 = VirtualAlloc((LPVOID)(uintptr_t)0x20000000u,
+                                             0x200000u,
+                                             MEM_RESERVE,
+                                             PAGE_NOACCESS);
+        if (q2_reserved_base_2000) {
+            Com_DPrintf("Reserved classic Q2 preferred DLL base at %p (2 MiB)\n",
+                        q2_reserved_base_2000);
+        }
+    }
+    if (!q2_reserved_base_1000) {
+        q2_reserved_base_1000 = VirtualAlloc((LPVOID)(uintptr_t)0x10000000u,
+                                             0x100000u,
+                                             MEM_RESERVE,
+                                             PAGE_NOACCESS);
+        if (q2_reserved_base_1000) {
+            Com_DPrintf("Reserved classic Q2 preferred DLL base at %p (1 MiB)\n",
+                        q2_reserved_base_1000);
+        }
+    }
+#endif
+}
+
+void GameDll_ReleaseClassicPreferredBases(void)
+{
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+    if (q2_reserved_base_2000) {
+        VirtualFree(q2_reserved_base_2000, 0, MEM_RELEASE);
+        q2_reserved_base_2000 = NULL;
+    }
+    if (q2_reserved_base_1000) {
+        VirtualFree(q2_reserved_base_1000, 0, MEM_RELEASE);
+        q2_reserved_base_1000 = NULL;
+    }
+#endif
+}
 
 static void *LoadGameLibraryFrom(const char *path)
 {
@@ -40,11 +105,14 @@ static void *LoadGameLibraryFrom(const char *path)
         return NULL;
     }
 
+    GameDll_ReleaseClassicPreferredBases();
     Sys_LoadLibrary(path, NULL, &gamelib);
     if (!gamelib)
         Com_EPrintf("Failed to load game library: %s\n", Com_GetLastError());
-    else
+    else {
         Com_Printf("Loaded game library from %s\n", path);
+        Com_DPrintf("Game library base address: %p\n", gamelib);
+    }
 
     return gamelib;
 }
@@ -248,7 +316,29 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
                          kmq2_bins[k]) < sizeof(retail_path) &&
                 os_access(retail_path, F_OK) == 0) {
                 Com_EPrintf("Found KMQuake2 module '%s', which uses the KMQuake2 game ABI and cannot be loaded under classic Quake II profile '%s'. "
-                            "Install a classic Quake II API v3 game module (e.g. gamex86.dll on 32-bit Windows or a matching 64-bit classic module).\n",
+                            "Launch with +set com_gameProfile kmq2 to run KMQuake2/Lazarus modules, or install a classic Quake II API v3 module.\n",
+                            retail_path, profile->key);
+            }
+        }
+    }
+
+    if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2 &&
+        gamedir && gamedir[0]) {
+        static const char *const classic_bins[] = {
+            "gamex86.dll",
+            "gamex86_64.dll",
+            "gamex64.dll",
+            "game.so",
+            "gamex86_64.so",
+            "game.dylib"
+        };
+        for (size_t k = 0; k < q_countof(classic_bins); k++) {
+            if (Q_concat(retail_path, sizeof(retail_path), libdir,
+                         PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
+                         classic_bins[k]) < sizeof(retail_path) &&
+                os_access(retail_path, F_OK) == 0) {
+                Com_EPrintf("Found classic Quake II module '%s' under KMQuake2 profile '%s'. "
+                            "Launch with +set com_gameProfile q2 for classic modules, or supply a matching kmq2game* module.\n",
                             retail_path, profile->key);
             }
         }

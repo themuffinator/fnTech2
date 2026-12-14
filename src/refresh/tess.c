@@ -1484,6 +1484,246 @@ static const image_t *GL_TextureAnimation(const mtexinfo_t *tex)
     return tex->image;
 }
 
+static void GL_DrawScriptedFace(const mface_t *surf, const gl_world_mat_script_t *wms,
+                                const image_t *image, glStateBits_t state, float alpha)
+{
+    const bsp_t *bsp = gl_static.world.cache;
+    const kmq2_skin_script_t *sc = wms ? wms->sc : NULL;
+    if (!bsp || !surf || !sc || surf->numsurfedges < 3 || !surf->firstsurfedge)
+        return;
+
+    const int numtris = surf->numsurfedges - 2;
+    const int tri_verts = numtris * 3;
+    if (tri_verts <= 0 || tri_verts > TESS_MAX_VERTICES)
+        return;
+
+    GL_Flush3D();
+    GL_BindArrays(VA_DECAL);
+    if (gls.pbr_active)
+        GL_PBR_BindMaterial(NULL, 0, 0, 0, NULL);
+    GL_LoadUniforms();
+
+    const mtexinfo_t *texinfo = surf->texinfo;
+    const image_t *dim_img = (texinfo && texinfo->image) ? texinfo->image : image;
+    float inv_w = (dim_img && dim_img->width > 0) ? (1.0f / (float)dim_img->width) : (1.0f / 64.0f);
+    float inv_h = (dim_img && dim_img->height > 0) ? (1.0f / (float)dim_img->height) : (1.0f / 64.0f);
+    if (surf->drawflags & SURF_N64_UV) {
+        inv_w *= 0.5f;
+        inv_h *= 0.5f;
+    }
+
+    vec3_t fnorm = { 0.0f, 0.0f, 1.0f };
+    if (surf->plane) {
+        VectorCopy(surf->plane->normal, fnorm);
+        if (surf->drawflags & DSURF_PLANEBACK)
+            VectorNegate(fnorm, fnorm);
+    }
+
+    const bool has_lm = surf->light_m != NULL && lm.scale > 0.0f &&
+                        !gl_fullbright->integer && !sc->fullbright;
+    const GLuint lm_tex = has_lm ? lm.texnums[surf->light_m - lm.lightmaps] : 0;
+
+    /* Helper macro to build vertex fan triangles into tess.vertices */
+    const msurfedge_t *se0 = &surf->firstsurfedge[0];
+    if ((int)se0->edge >= bsp->numedges) {
+        GL_BindArrays(VA_3D);
+        return;
+    }
+    uint32_t vidx0 = bsp->edges[se0->edge].v[se0->vert];
+    if ((int)vidx0 >= bsp->numvertices) {
+        GL_BindArrays(VA_3D);
+        return;
+    }
+
+    vec3_t pos_arr[256];
+    float base_u[256], base_v[256], lm_u[256], lm_v[256];
+    int nverts = min((int)surf->numsurfedges, 256);
+    for (int k = 0; k < nverts; k++) {
+        const msurfedge_t *se = &surf->firstsurfedge[k];
+        uint32_t vi = ((int)se->edge < bsp->numedges) ? bsp->edges[se->edge].v[se->vert] : 0;
+        const vec_t *pt = ((int)vi < bsp->numvertices) ? bsp->vertices[vi].point : vec3_origin;
+        VectorCopy(pt, pos_arr[k]);
+        float s = DotProduct(pt, texinfo->axis[0]) + texinfo->offset[0];
+        float t = DotProduct(pt, texinfo->axis[1]) + texinfo->offset[1];
+        base_u[k] = s * inv_w;
+        base_v[k] = t * inv_h;
+        if (has_lm) {
+            float lm_inv = (lm.block_size > 0) ? (1.0f / (float)lm.block_size) : (1.0f / 256.0f);
+            lm_u[k] = (DotProduct(pt, surf->lm_axis[0]) + surf->lm_offset[0] + 0.5f + (float)surf->light_s) * lm_inv;
+            lm_v[k] = (DotProduct(pt, surf->lm_axis[1]) + surf->lm_offset[1] + 0.5f + (float)surf->light_t) * lm_inv;
+        } else {
+            lm_u[k] = 0.0f;
+            lm_v[k] = 0.0f;
+        }
+    }
+
+    const int draw_tris = nverts - 2;
+    const int draw_verts = draw_tris * 3;
+    const byte alpha_b = (byte)Q_clipf(alpha * 255.0f + 0.5f, 0.0f, 255.0f);
+    const color_t base_col = COLOR_RGBA(255, 255, 255, alpha_b);
+    const glStateBits_t cull_bit = sc->twosided ? GLS_CULL_DISABLE : 0;
+
+    /* Pass 1: Base diffuse (+ optional lightmap / warp / alphatest / reflect) */
+    if (!sc->nodiffuse && image) {
+        vec_t *dst = tess.vertices;
+        for (int t = 1; t + 1 < nverts; t++) {
+            const int idxs[3] = { 0, t, t + 1 };
+            for (int c_i = 0; c_i < 3; c_i++) {
+                int k = idxs[c_i];
+                float su, sv;
+                Kmq2Script_EvalUV(sc, glr.fd.time, base_u[k], base_v[k], &su, &sv);
+                VectorCopy(pos_arr[k], dst);
+                WN32(dst + 3, base_col.u32);
+                dst[4] = su;
+                dst[5] = sv;
+                dst[6] = lm_u[k];
+                dst[7] = lm_v[k];
+                VectorCopy(fnorm, dst + 8);
+                dst += VERTEX_SIZE;
+            }
+        }
+
+        glStateBits_t pass_state = (state & ~(GLS_SCROLL_MASK | GLS_TEXTURE_REPLACE | GLS_GLOWMAP_ENABLE)) |
+                                   cull_bit | glr.fog_bits;
+        if (has_lm && lm_tex) {
+            pass_state |= GLS_LIGHTMAP_ENABLE;
+            GL_BindTexture(TMU_LIGHTMAP, lm_tex);
+        } else {
+            pass_state &= ~GLS_LIGHTMAP_ENABLE;
+        }
+        if ((pass_state & GLS_REFLECT_ENABLE) && glr.reflect_valid && !glr.in_reflection_pass) {
+            GL_BindTexture(TMU_REFLECT, TEXNUM_PP_REFLECT);
+        }
+        GL_BindTexture(TMU_TEXTURE, image->texnum);
+        GL_StateBits(pass_state);
+        GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL | (has_lm ? GLA_LMTC : 0));
+        GL_LockArrays(draw_verts);
+        qglDrawArrays(GL_TRIANGLES, 0, draw_verts);
+        GL_UnlockArrays();
+        c.trisDrawn += draw_tris;
+        c.batchesDrawn++;
+    }
+
+    qglEnable(GL_POLYGON_OFFSET_FILL);
+    qglPolygonOffset(-0.5f, -1.0f);
+
+    /* Pass 2: Tiled detail texture overlay (multiplicative 2x: DST_COLOR, SRC_COLOR) */
+    if (wms->detail_image) {
+        vec_t *dst = tess.vertices;
+        for (int t = 1; t + 1 < nverts; t++) {
+            const int idxs[3] = { 0, t, t + 1 };
+            for (int c_i = 0; c_i < 3; c_i++) {
+                int k = idxs[c_i];
+                float su, sv;
+                Kmq2Script_EvalUV(sc, glr.fd.time, base_u[k], base_v[k], &su, &sv);
+                VectorCopy(pos_arr[k], dst);
+                WN32(dst + 3, COLOR_WHITE.u32);
+                dst[4] = su * sc->detail_scale[0];
+                dst[5] = sv * sc->detail_scale[1];
+                dst[6] = 0.0f;
+                dst[7] = 0.0f;
+                VectorCopy(fnorm, dst + 8);
+                dst += VERTEX_SIZE;
+            }
+        }
+        glStateBits_t det_state = GLS_BLEND_MOD2X | GLS_DEPTHMASK_FALSE | cull_bit |
+                                  (sc->alphatest ? GLS_ALPHATEST_ENABLE : 0) | glr.fog_bits;
+        GL_BindTexture(TMU_TEXTURE, wms->detail_image->texnum);
+        GL_StateBits(det_state);
+        GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
+        GL_LockArrays(draw_verts);
+        qglDrawArrays(GL_TRIANGLES, 0, draw_verts);
+        GL_UnlockArrays();
+        c.trisDrawn += draw_tris;
+        c.batchesDrawn++;
+    }
+
+    /* Pass 3: Additive animated glow overlay */
+    if (wms->glow_image) {
+        float wave = Kmq2Script_EvalWave(&sc->glow_wave, glr.fd.time);
+        if (wave > 0.005f) {
+            byte wb = (byte)Q_clipf(wave * 255.0f + 0.5f, 0.0f, 255.0f);
+            color_t gcol = COLOR_RGBA(wb, wb, wb, alpha_b);
+            vec_t *dst = tess.vertices;
+            for (int t = 1; t + 1 < nverts; t++) {
+                const int idxs[3] = { 0, t, t + 1 };
+                for (int c_i = 0; c_i < 3; c_i++) {
+                    int k = idxs[c_i];
+                    float su, sv;
+                    Kmq2Script_EvalUV(sc, glr.fd.time, base_u[k], base_v[k], &su, &sv);
+                    VectorCopy(pos_arr[k], dst);
+                    WN32(dst + 3, gcol.u32);
+                    dst[4] = su;
+                    dst[5] = sv;
+                    dst[6] = 0.0f;
+                    dst[7] = 0.0f;
+                    VectorCopy(fnorm, dst + 8);
+                    dst += VERTEX_SIZE;
+                }
+            }
+            glStateBits_t glow_state = GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE | cull_bit |
+                                       (sc->has_tcmod_turb ? GLS_WARP_ENABLE : 0) | glr.fog_bits;
+            GL_BindTexture(TMU_TEXTURE, wms->glow_image->texnum);
+            GL_StateBits(glow_state);
+            GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
+            GL_LockArrays(draw_verts);
+            qglDrawArrays(GL_TRIANGLES, 0, draw_verts);
+            GL_UnlockArrays();
+            c.trisDrawn += draw_tris;
+            c.batchesDrawn++;
+        }
+    }
+
+    /* Pass 4: View-space spherical envmap overlay */
+    if (sc->envmap > 0.0f && wms->env_image) {
+        float env_a = Q_clipf(sc->envmap * alpha, 0.0f, 1.0f);
+        byte eb = (byte)Q_clipf(env_a * 255.0f + 0.5f, 0.0f, 255.0f);
+        color_t ecol = COLOR_RGBA(255, 255, 255, eb);
+        vec_t *dst = tess.vertices;
+        for (int t = 1; t + 1 < nverts; t++) {
+            const int idxs[3] = { 0, t, t + 1 };
+            for (int c_i = 0; c_i < 3; c_i++) {
+                int k = idxs[c_i];
+                vec3_t view_dir, refl;
+                VectorSubtract(pos_arr[k], glr.fd.vieworg, view_dir);
+                VectorNormalize(view_dir);
+                float ndotv = 2.0f * DotProduct(view_dir, fnorm);
+                VectorMA(view_dir, -ndotv, fnorm, refl);
+                float rx = DotProduct(refl, glr.viewaxis[1]);
+                float ry = DotProduct(refl, glr.viewaxis[2]);
+                float rz = DotProduct(refl, glr.viewaxis[0]);
+                float m = 2.0f * sqrtf(rx * rx + ry * ry + (rz + 1.0f) * (rz + 1.0f));
+                if (m < 1e-4f)
+                    m = 1.0f;
+                float eu = 0.5f + rx / m;
+                float ev = 0.5f - ry / m;
+                VectorCopy(pos_arr[k], dst);
+                WN32(dst + 3, ecol.u32);
+                dst[4] = eu;
+                dst[5] = ev;
+                dst[6] = 0.0f;
+                dst[7] = 0.0f;
+                VectorCopy(fnorm, dst + 8);
+                dst += VERTEX_SIZE;
+            }
+        }
+        glStateBits_t env_state = GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | cull_bit | glr.fog_bits;
+        GL_BindTexture(TMU_TEXTURE, wms->env_image->texnum);
+        GL_StateBits(env_state);
+        GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
+        GL_LockArrays(draw_verts);
+        qglDrawArrays(GL_TRIANGLES, 0, draw_verts);
+        GL_UnlockArrays();
+        c.trisDrawn += draw_tris;
+        c.batchesDrawn++;
+    }
+
+    qglDisable(GL_POLYGON_OFFSET_FILL);
+    GL_BindArrays(VA_3D);
+    c.facesTris += draw_tris;
+    c.facesDrawn++;
+}
+
 static void GL_DrawFace(const mface_t *surf)
 {
     const int numtris = surf->numsurfedges - 2;
@@ -1491,15 +1731,30 @@ static void GL_DrawFace(const mface_t *surf)
     glIndex_t *dst_indices;
     int i, j;
 
+    const bsp_t *bsp = gl_static.world.cache;
     const image_t *image = GL_TextureAnimation(surf->texinfo);
     glStateBits_t state = surf->statebits;
     GLuint texnum[MAX_TMUS] = { 0 };
     bool want_const_color = false;
     float want_const_alpha = 1.0f;
 
+    const gl_world_mat_script_t *wms = NULL;
+    if (q_unlikely(gl_static.world.mat_scripts && bsp && surf->texinfo)) {
+        int ti = (int)(surf->texinfo - bsp->texinfo);
+        if (ti >= 0 && ti < gl_static.world.num_mat_scripts &&
+            gl_static.world.mat_scripts[ti].sc) {
+            wms = &gl_static.world.mat_scripts[ti];
+            if (wms->anim_count > 0) {
+                int frame = (int)(glr.fd.time * wms->sc->anim_freq);
+                if (frame < 0)
+                    frame = 0;
+                image = wms->anim_images[frame % wms->anim_count];
+            }
+        }
+    }
+
     /* Honor entity-level translucency/additive on inline bmodels (#53) and
      * continuous Q1 liquid alpha (r_wateralpha / r_lavaalpha / etc.) */
-    const bsp_t *bsp = gl_static.world.cache;
     float base_alpha = 1.0f;
     if (bsp && bsp->q1_data && (surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK)) {
         int ti = (int)(surf->texinfo - bsp->texinfo);
@@ -1512,10 +1767,38 @@ static void GL_DrawFace(const mface_t *surf)
         want_const_color = true;
         want_const_alpha = base_alpha;
         state &= ~GLS_TEXTURE_REPLACE;
+    } else if (wms && wms->sc && wms->sc->alpha < 1.0f) {
+        base_alpha = wms->sc->alpha;
+        want_const_color = true;
+        want_const_alpha = base_alpha;
+        state &= ~GLS_TEXTURE_REPLACE;
     } else if (surf->drawflags & SURF_TRANS33) {
         base_alpha = 0.33f;
     } else if (surf->drawflags & SURF_TRANS66) {
         base_alpha = 0.66f;
+    }
+
+    if (q_unlikely(wms && wms->sc &&
+                   (wms->sc->has_tcmod_scroll || wms->sc->has_tcmod_rotate ||
+                    wms->sc->has_tcmod_scale || wms->sc->has_tcmod_stretch ||
+                    wms->sc->nodiffuse || wms->detail_image ||
+                    wms->glow_image || (wms->sc->envmap > 0.0f && wms->env_image)))) {
+        float eff_alpha = base_alpha;
+        if (glr.ent && glr.ent != &gl_world) {
+            bool ent_trans = (glr.ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) != 0 ||
+                             (glr.ent->alpha > 0.0f && glr.ent->alpha < 0.999f);
+            if (ent_trans) {
+                float ea = (glr.ent->alpha > 0.0f) ? Q_clipf(glr.ent->alpha, 0.0f, 1.0f) : 1.0f;
+                eff_alpha = Q_clipf(base_alpha * ea, 0.0f, 1.0f);
+            }
+        }
+        if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
+            ((surf->drawflags & DSURF_REFLECT) ||
+             ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+            state |= GLS_REFLECT_ENABLE;
+        }
+        GL_DrawScriptedFace(surf, wms, image, state, eff_alpha);
+        return;
     }
 
     if (glr.ent && glr.ent != &gl_world) {

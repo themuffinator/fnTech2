@@ -248,10 +248,16 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.fetch_maps = [h]() -> std::vector<MapItem> {
         std::vector<MapItem> out;
         if (h.enum_maps) {
-            h.enum_maps([](const char *title, const char *bsp, void *ctx) {
+            h.enum_maps([](const char *title, const char *bsp,
+                           const char *types, const char *levelshot, void *ctx) {
                 auto *vec = static_cast<std::vector<MapItem> *>(ctx);
                 if (bsp && *bsp) {
-                    vec->push_back(MapItem{ title ? title : bsp, bsp });
+                    MapItem item;
+                    item.title = (title && *title) ? title : bsp;
+                    item.bsp = bsp;
+                    item.types = types ? types : "";
+                    item.levelshot = levelshot ? levelshot : "";
+                    vec->push_back(std::move(item));
                 }
             }, &out);
         }

@@ -88,6 +88,14 @@ typedef struct {
 } vk_md2_frame_bounds_t;
 
 typedef struct {
+    kmq2_model_script_t script;
+    qhandle_t glow_skins[KMQ2_MAX_SCRIPT_SKINS];
+    qhandle_t detail_skins[KMQ2_MAX_SCRIPT_SKINS];
+    qhandle_t anim_skins[KMQ2_MAX_SCRIPT_SKINS][KMQ2_SCRIPT_MAX_ANIM_FRAMES];
+    int anim_counts[KMQ2_MAX_SCRIPT_SKINS];
+} vk_md2_script_assets_t;
+
+typedef struct {
     uint32_t num_frames;
     uint32_t num_vertices;
     uint32_t num_indices;
@@ -112,8 +120,8 @@ typedef struct {
     VkDeviceMemory gpu_index_memory;
     bool gpu_ready;
 
-    kmq2_model_script_t script;
-    qhandle_t glow_skins[KMQ2_MAX_SCRIPT_SKINS];
+    /* Lazy heap-allocated .script data (NULL when model has no .script). */
+    vk_md2_script_assets_t *script_assets;
 } vk_md2_t;
 
 #if USE_MD5
@@ -364,6 +372,7 @@ typedef struct {
     // and glassware) keeps depth writes enabled while alpha-blending, matching
     // OpenGL and retail KMQuake2/Gravity Bone.
     bool alpha_depth_write;
+    bool mod2x;
     bool planar_shadow;
     bool indexed;
     bool gpu_md2;
@@ -499,6 +508,7 @@ typedef struct {
     VkPipeline pipeline_alpha;
     VkPipeline pipeline_alpha_depth_write;
     VkPipeline pipeline_additive;
+    VkPipeline pipeline_mod2x;
     VkPipeline pipeline_celshading;
     VkPipeline pipeline_depthhack_opaque;
     VkPipeline pipeline_depthhack_opaque_alphatest;
@@ -507,6 +517,7 @@ typedef struct {
     VkPipeline pipeline_depthhack_alpha;
     VkPipeline pipeline_depthhack_alpha_depth_write;
     VkPipeline pipeline_depthhack_additive;
+    VkPipeline pipeline_depthhack_mod2x;
     VkPipeline pipeline_gpu_md2_opaque;
     VkPipeline pipeline_gpu_md2_bloom_extract;
     VkPipeline pipeline_gpu_md2_bloom_extract_alpha;
@@ -2520,6 +2531,8 @@ static void VK_Entity_FreeMd2Mesh(vk_md2_t *md2)
     free(md2->indices);
     free(md2->skins);
     free(md2->skin_names);
+    free(md2->script_assets);
+    md2->script_assets = NULL;
 }
 
 static void VK_Entity_FreeModel(vk_model_t *model)
@@ -3721,7 +3734,7 @@ static bool VK_Entity_AppendIndexedBatch(uint32_t first_vertex,
     uint32_t index_vertex_offset = 0;
     if (!batch || !batch->indexed || batch->set != set ||
         batch->alpha != alpha || batch->additive != additive ||
-        batch->alpha_depth_write != alpha_depth_write ||
+        batch->alpha_depth_write != alpha_depth_write || batch->mod2x ||
         batch->depth_hack != depth_hack || batch->weapon_model != weapon_model ||
         batch->flare || batch->occlusion ||
         batch->submit_phase != vk_entity.current_submit_phase ||
@@ -4501,7 +4514,8 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
                                   bool alpha, bool additive, bool depth_hack,
                                   bool weapon_model, uint32_t query_index,
                                   bool flare, bool occlusion, bool cutout,
-                                  bool no_depth_write, bool alpha_depth_write)
+                                  bool no_depth_write, bool alpha_depth_write,
+                                  bool mod2x)
 {
     if (!set) {
         return true;
@@ -4531,7 +4545,8 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
         batch->weapon_model != weapon_model || batch->flare != flare ||
         batch->occlusion != occlusion || batch->cutout != cutout ||
         batch->no_depth_write != no_depth_write ||
-        batch->alpha_depth_write != alpha_depth_write || batch->planar_shadow ||
+        batch->alpha_depth_write != alpha_depth_write ||
+        batch->mod2x != mod2x || batch->planar_shadow ||
         batch->submit_phase != vk_entity.current_submit_phase ||
         batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
         ((batch->vertex_flags &
@@ -4557,6 +4572,7 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
             .cutout = cutout,
             .no_depth_write = no_depth_write,
             .alpha_depth_write = alpha_depth_write,
+            .mod2x = mod2x,
             .submit_phase = vk_entity.current_submit_phase,
             .vertex_flags = a->flags &
                 (VK_ENTITY_VERTEX_CELSHADING | VK_ENTITY_VERTEX_ALPHATEST),
@@ -4622,7 +4638,7 @@ static bool VK_Entity_EmitTriBlend(const vk_vertex_t *a, const vk_vertex_t *b,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, alpha, additive, depth_hack,
                                  weapon_model, UINT32_MAX, false, false, false,
-                                 false, false);
+                                 false, false, false);
 }
 
 static bool VK_Entity_EmitTriAlphaDepthWrite(const vk_vertex_t *a,
@@ -4634,7 +4650,19 @@ static bool VK_Entity_EmitTriAlphaDepthWrite(const vk_vertex_t *a,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, true, false, depth_hack,
                                  weapon_model, UINT32_MAX, false, false, false,
-                                 false, true);
+                                 false, true, false);
+}
+
+static bool VK_Entity_EmitTriMod2x(const vk_vertex_t *a,
+                                   const vk_vertex_t *b,
+                                   const vk_vertex_t *c,
+                                   VkDescriptorSet set,
+                                   bool depth_hack,
+                                   bool weapon_model)
+{
+    return VK_Entity_EmitTriMode(a, b, c, set, true, false, depth_hack,
+                                 weapon_model, UINT32_MAX, false, false, false,
+                                 false, false, true);
 }
 
 static bool VK_Entity_EmitTriCutout(const vk_vertex_t *a, const vk_vertex_t *b,
@@ -4643,7 +4671,7 @@ static bool VK_Entity_EmitTriCutout(const vk_vertex_t *a, const vk_vertex_t *b,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, true, false, depth_hack,
                                  weapon_model, UINT32_MAX, false, false, true,
-                                 true, false);
+                                 true, false, false);
 }
 
 static bool VK_Entity_EmitTriOpaqueNoDepth(const vk_vertex_t *a,
@@ -4655,7 +4683,7 @@ static bool VK_Entity_EmitTriOpaqueNoDepth(const vk_vertex_t *a,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, false, false, depth_hack,
                                  weapon_model, UINT32_MAX, false, false,
-                                 false, true, false);
+                                 false, true, false, false);
 }
 
 // OpenGL renders item colorization as an untinted base followed by a
@@ -4798,7 +4826,7 @@ static bool VK_Entity_EmitTriSpecial(const vk_vertex_t *a, const vk_vertex_t *b,
                                      bool occlusion)
 {
     return VK_Entity_EmitTriMode(a, b, c, set, flare, flare, false, false, query_index,
-                                 flare, occlusion, false, false, false);
+                                 flare, occlusion, false, false, false, false);
 }
 
 static inline float VK_Entity_Alpha(const entity_t *ent)
@@ -7574,7 +7602,7 @@ static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
            vk_entity.gpu_md2_available && md2->gpu_ready &&
            !VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_MESH) &&
            !(ent->flags & (RF_OUTLINE | RF_TRANS_ADDITIVE | RF_ENVMAP | RF_MIRRORMODEL)) &&
-           Kmq2Script_ForSkin(&md2->script, ent->skinnum) == NULL;
+           (!md2->script_assets || Kmq2Script_ForSkin(&md2->script_assets->script, ent->skinnum) == NULL);
 }
 
 static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
@@ -7733,21 +7761,33 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     }
 
     bool shell = (ent->flags & RF_SHELL_MASK) != 0;
-    const kmq2_skin_script_t *sc = !shell ? Kmq2Script_ForSkin(&md2->script, ent->skinnum) : NULL;
+    const vk_md2_script_assets_t *sa = md2->script_assets;
+    const kmq2_skin_script_t *sc = (!shell && sa) ? Kmq2Script_ForSkin(&sa->script, ent->skinnum) : NULL;
     if (sc && sc->nodraw) {
         return true;
     }
 
+    const float time_sec = fd ? fd->time : 0.0f;
     float shell_scale = shell ? VK_Entity_ShellScale(ent) : 0.0f;
     qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2, subobj_index);
+    const int sc_skin_idx = (sc && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
+        ? ent->skinnum : -1;
+    if (!shell && sa && sc_skin_idx >= 0 && sa->anim_counts[sc_skin_idx] > 0) {
+        float fps = sc->anim_freq > 0.0f ? sc->anim_freq : 1.0f;
+        int aframe = ((int)floorf(time_sec * fps)) % sa->anim_counts[sc_skin_idx];
+        if (aframe < 0) aframe += sa->anim_counts[sc_skin_idx];
+        if (sa->anim_skins[sc_skin_idx][aframe]) {
+            skin = sa->anim_skins[sc_skin_idx][aframe];
+        }
+    }
     VkDescriptorSet set = shell ? vk_entity.white_set : VK_Entity_SetForImage(skin);
     if (!set) {
         return true;
     }
-    const float time_sec = fd ? fd->time : 0.0f;
     const qhandle_t script_glow_handle =
-        (sc && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
-            ? md2->glow_skins[ent->skinnum] : 0;
+        (sa && sc_skin_idx >= 0) ? sa->glow_skins[sc_skin_idx] : 0;
+    const qhandle_t script_detail_handle =
+        (sa && sc_skin_idx >= 0) ? sa->detail_skins[sc_skin_idx] : 0;
     /* Suppress the auto-loaded static glowmap when a scripted glow pass is
      * active (e.g. Gravity Bone's suitcase VU meter) so the glow texture is
      * not added twice. */
@@ -7823,11 +7863,12 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
      * surfaces (such as Gravity Bone's waiter glassware). */
     const bool emit_backfaces = twosided && !alpha;
     const bool mirrored = (ent->flags & RF_MIRRORMODEL) != 0;
-    const bool has_tcmod = sc && (sc->has_tcmod_scroll || sc->has_tcmod_turb);
+    const bool has_tcmod = sc && (sc->has_tcmod_scroll || sc->has_tcmod_turb ||
+                                  sc->has_tcmod_rotate || sc->has_tcmod_scale ||
+                                  sc->has_tcmod_stretch);
     const bool has_envmap = !shell && ((sc && sc->envmap > 0.0f) || (ent->flags & RF_ENVMAP));
-    const bool has_extra_pass = (script_glow_handle != 0) || has_envmap || (sc && sc->nodiffuse);
-    const float scroll_u = (sc && sc->has_tcmod_scroll) ? fmodf(time_sec * sc->tcmod_scroll[0], 1.0f) : 0.0f;
-    const float scroll_v = (sc && sc->has_tcmod_scroll) ? fmodf(time_sec * sc->tcmod_scroll[1], 1.0f) : 0.0f;
+    const bool has_extra_pass = (script_glow_handle != 0) || (script_detail_handle != 0) ||
+                                has_envmap || (sc && sc->nodiffuse);
 
     // Most MD2 instances have one material pass. Preserve the expanded path
     // for colorize/outline layering, but otherwise upload one transformed
@@ -7882,13 +7923,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             float u = md2->uv[uv_offset + 0];
             float v = md2->uv[uv_offset + 1];
             if (has_tcmod) {
-                u += scroll_u;
-                v += scroll_v;
-                if (sc->has_tcmod_turb) {
-                    float phase = (sc->tcmod_turb[2] + time_sec * sc->tcmod_turb[3]) * 2.0f * M_PIf;
-                    u += sinf((v * 2.0f) + phase) * sc->tcmod_turb[1];
-                    v += sinf((u * 2.0f) + phase) * sc->tcmod_turb[1];
-                }
+                Kmq2Script_EvalUV(sc, time_sec, u, v, &u, &v);
             }
             vertex->uv[0] = u;
             vertex->uv[1] = v;
@@ -7941,6 +7976,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     uint32_t model_first_vertex = vk_entity.vertex_count;
 
     VkDescriptorSet script_glow_set = script_glow_handle ? VK_Entity_SetForImage(script_glow_handle) : VK_NULL_HANDLE;
+    VkDescriptorSet script_detail_set = script_detail_handle ? VK_Entity_SetForImage(script_detail_handle) : VK_NULL_HANDLE;
     const float glow_wave = (sc && script_glow_set) ? Kmq2Script_EvalWave(&sc->glow_wave, time_sec) : 0.0f;
     const byte glow_c = (byte)Q_clip((int)(glow_wave * 255.0f + 0.5f), 0, 255);
     const color_t glow_color = COLOR_RGBA(glow_c, glow_c, glow_c, color.a);
@@ -8006,13 +8042,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             float u = md2->uv[uv_offset + 0];
             float v = md2->uv[uv_offset + 1];
             if (has_tcmod) {
-                u += scroll_u;
-                v += scroll_v;
-                if (sc->has_tcmod_turb) {
-                    float phase = (sc->tcmod_turb[2] + time_sec * sc->tcmod_turb[3]) * 2.0f * M_PIf;
-                    u += sinf((v * 2.0f) + phase) * sc->tcmod_turb[1];
-                    v += sinf((u * 2.0f) + phase) * sc->tcmod_turb[1];
-                }
+                Kmq2Script_EvalUV(sc, time_sec, u, v, &u, &v);
             }
             tri[j].uv[0] = u;
             tri[j].uv[1] = v;
@@ -8063,6 +8093,21 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                         return false;
                     }
                 }
+            }
+        }
+
+        if (script_detail_set && sc) {
+            vk_vertex_t dtri[3] = { tri[0], tri[1], tri[2] };
+            for (int k = 0; k < 3; k++) {
+                dtri[k].uv[0] *= sc->detail_scale[0];
+                dtri[k].uv[1] *= sc->detail_scale[1];
+                dtri[k].color = COLOR_WHITE.u32;
+                dtri[k].flags = (flags & ~VK_ENTITY_VERTEX_GLOWMAP) |
+                                VK_ENTITY_VERTEX_FULLBRIGHT | VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
+            }
+            if (!VK_Entity_EmitTriMod2x(&dtri[0], &dtri[i1], &dtri[i2], script_detail_set,
+                                        depth_hack, weapon_model)) {
+                return false;
             }
         }
 
@@ -8858,8 +8903,8 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
     if (ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK | RF_NOSHADOW)) {
         return true;
     }
-    if (model->type == VK_MODEL_MD2) {
-        const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&model->md2.script, ent->skinnum);
+    if (model->type == VK_MODEL_MD2 && model->md2.script_assets) {
+        const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&model->md2.script_assets->script, ent->skinnum);
         if (sc && (sc->noshadow || sc->nodraw)) {
             return true;
         }
@@ -9185,6 +9230,46 @@ static bool VK_Entity_LoadSP2(vk_model_t *model, const byte *raw, size_t len)
     return true;
 }
 
+static void VK_Entity_LoadKmq2ScriptAssets(const char *model_name,
+                                           const char *mesh_name,
+                                           vk_md2_t *mesh)
+{
+    if (!model_name || !mesh) {
+        return;
+    }
+    vk_md2_script_assets_t *sa = calloc(1, sizeof(*sa));
+    if (!sa) {
+        return;
+    }
+    if (!Kmq2Script_LoadForModel(model_name, mesh_name, &sa->script)) {
+        free(sa);
+        return;
+    }
+    for (int s = 0; s < KMQ2_MAX_SCRIPT_SKINS; s++) {
+        const kmq2_skin_script_t *sc = &sa->script.skins[s];
+        if (!sc->has_script) {
+            continue;
+        }
+        if (sc->glow_image[0]) {
+            sa->glow_skins[s] = VK_UI_RegisterImage(sc->glow_image, IT_SKIN,
+                                                    IF_OPTIONAL | IF_TURBULENT);
+        }
+        if (sc->detail_image[0]) {
+            sa->detail_skins[s] = VK_UI_RegisterImage(sc->detail_image, IT_SKIN,
+                                                      IF_OPTIONAL | IF_REPEAT);
+        }
+        for (int a = 0; a < sc->anim_count && a < KMQ2_SCRIPT_MAX_ANIM_FRAMES; a++) {
+            qhandle_t h = VK_UI_RegisterImage(sc->anim_images[a], IT_SKIN,
+                                              IF_OPTIONAL | IF_REPEAT);
+            if (h) {
+                sa->anim_skins[s][sa->anim_counts[s]++] = h;
+            }
+        }
+    }
+    free(mesh->script_assets);
+    mesh->script_assets = sa;
+}
+
 static bool VK_Entity_LoadMD2(vk_model_t *model, const byte *raw, size_t len)
 {
     if (len < sizeof(dmd2header_t)) {
@@ -9472,15 +9557,7 @@ static bool VK_Entity_LoadMD2(vk_model_t *model, const byte *raw, size_t len)
     model->md2.skins = skins;
     model->md2.skin_names = skin_names;
     model->md2.num_skins = (uint32_t)hdr.num_skins;
-    if (Kmq2Script_LoadForModel(model->name, "md2mesh", &model->md2.script)) {
-        for (int s = 0; s < KMQ2_MAX_SCRIPT_SKINS; s++) {
-            const kmq2_skin_script_t *sc = &model->md2.script.skins[s];
-            if (sc->has_script && sc->glow_image[0]) {
-                model->md2.glow_skins[s] = VK_UI_RegisterImage(sc->glow_image, IT_SKIN,
-                                                               IF_OPTIONAL | IF_TURBULENT);
-            }
-        }
-    }
+    VK_Entity_LoadKmq2ScriptAssets(model->name, "md2mesh", &model->md2);
     return true;
 
 fail:
@@ -9670,6 +9747,11 @@ static bool VK_Entity_LoadMD3(vk_model_t *model, const byte *raw, size_t len)
                 model_bounds[f].maxs[axis] = max(model_bounds[f].maxs[axis], bmax);
             }
         }
+
+        char mname[MD3_MAX_PATH + 1];
+        memcpy(mname, mhdr.name, MD3_MAX_PATH);
+        mname[MD3_MAX_PATH] = '\0';
+        VK_Entity_LoadKmq2ScriptAssets(model->name, mname, mesh);
 
         mesh_ptr += mhdr.meshsize;
         remaining -= mhdr.meshsize;
@@ -10755,6 +10837,7 @@ typedef enum {
     VK_ENTITY_BLEND_ALPHA,
     VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE,
     VK_ENTITY_BLEND_ADDITIVE,
+    VK_ENTITY_BLEND_MOD2X,
     VK_ENTITY_BLEND_CELSHADING,
     VK_ENTITY_BLEND_FLARE,
     VK_ENTITY_BLEND_OCCLUSION,
@@ -10829,6 +10912,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
                  !opaque_alphatest && !opaque_no_depth_write &&
                  !gpu_bmodel_opaque_special && !occlusion && !cutout;
     bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
+    bool mod2x = blend_mode == VK_ENTITY_BLEND_MOD2X;
     bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_MASK ||
                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH;
     bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_SHELL ||
@@ -11348,14 +11432,18 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     };
     VkPipelineColorBlendAttachmentState blend_attachment = {
         .blendEnable = alpha ? VK_TRUE : VK_FALSE,
-        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-        .dstColorBlendFactor = additive ? VK_BLEND_FACTOR_ONE
-                                        : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .srcColorBlendFactor = mod2x ? VK_BLEND_FACTOR_DST_COLOR
+                                     : VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = mod2x ? VK_BLEND_FACTOR_SRC_COLOR
+                                     : additive ? VK_BLEND_FACTOR_ONE
+                                                : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .colorBlendOp = VK_BLEND_OP_ADD,
-        .srcAlphaBlendFactor = additive ? VK_BLEND_FACTOR_SRC_ALPHA
-                                        : VK_BLEND_FACTOR_ONE,
-        .dstAlphaBlendFactor = additive ? VK_BLEND_FACTOR_ONE
-                                        : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .srcAlphaBlendFactor = mod2x ? VK_BLEND_FACTOR_ZERO
+                                     : additive ? VK_BLEND_FACTOR_SRC_ALPHA
+                                                : VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = mod2x ? VK_BLEND_FACTOR_ONE
+                                     : additive ? VK_BLEND_FACTOR_ONE
+                                                : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .alphaBlendOp = VK_BLEND_OP_ADD,
         .colorWriteMask = (occlusion || outline_mask || outline_clear)
             ? 0
@@ -11424,6 +11512,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          gpu_bmodel_texture_replace_no_fog ? "vkCreateGraphicsPipelines(entity inline-BSP texture replace no fog)" :
          gpu_bmodel_texture_replace ? "vkCreateGraphicsPipelines(entity inline-BSP texture replace)" :
          additive ? "vkCreateGraphicsPipelines(entity additive)" :
+         mod2x ? "vkCreateGraphicsPipelines(entity mod2x)" :
          alpha_depth_write ? "vkCreateGraphicsPipelines(entity alpha depth write)" :
          alpha ? "vkCreateGraphicsPipelines(entity alpha)" :
          opaque_no_depth_write ? "vkCreateGraphicsPipelines(entity opaque no depth write)" :
@@ -12038,6 +12127,10 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_additive, NULL);
         vk_entity.pipeline_additive = VK_NULL_HANDLE;
     }
+    if (vk_entity.pipeline_mod2x) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_mod2x, NULL);
+        vk_entity.pipeline_mod2x = VK_NULL_HANDLE;
+    }
     if (vk_entity.pipeline_celshading) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_celshading,
                           NULL);
@@ -12067,6 +12160,10 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_entity.pipeline_depthhack_additive) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_additive, NULL);
         vk_entity.pipeline_depthhack_additive = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_depthhack_mod2x) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_mod2x, NULL);
+        vk_entity.pipeline_depthhack_mod2x = VK_NULL_HANDLE;
     }
     if (vk_entity.pipeline_depthhack_opaque) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_opaque, NULL);
@@ -12270,7 +12367,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
     const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
 
     if (use_parallel) {
-        vk_entity_pipe_job_t jobs[96];
+        vk_entity_pipe_job_t jobs[104];
         memset(jobs, 0, sizeof(jobs));
         uint32_t n = 0;
 
@@ -12301,6 +12398,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha);
         ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_additive);
+        ADD_JOB(VK_ENTITY_BLEND_MOD2X, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_mod2x);
         ADD_JOB(VK_ENTITY_BLEND_FLARE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_flare);
         ADD_JOB(VK_ENTITY_BLEND_OCCLUSION, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_occlusion);
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque);
@@ -12310,6 +12408,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha);
         ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_additive);
+        ADD_JOB(VK_ENTITY_BLEND_MOD2X, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_mod2x);
 
         /* Optional dynamic pipelines */
         if (has_bloom) {
@@ -12673,7 +12772,11 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
     if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_additive)) {
+                                  &vk_entity.pipeline_additive) ||
+        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_MOD2X, false,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                  &vk_entity.pipeline_mod2x)) {
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
     }
@@ -12733,7 +12836,11 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
     if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, true,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_additive)) {
+                                  &vk_entity.pipeline_depthhack_additive) ||
+        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_MOD2X, true,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                  &vk_entity.pipeline_depthhack_mod2x)) {
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
     }
@@ -13245,9 +13352,20 @@ static void VK_Entity_TouchMd2MeshImages(const vk_md2_t *md2)
             }
         }
     }
-    for (int i = 0; i < KMQ2_MAX_SCRIPT_SKINS; i++) {
-        if (md2->glow_skins[i]) {
-            VK_UI_TouchImage(md2->glow_skins[i]);
+    if (md2->script_assets) {
+        const vk_md2_script_assets_t *sa = md2->script_assets;
+        for (int i = 0; i < KMQ2_MAX_SCRIPT_SKINS; i++) {
+            if (sa->glow_skins[i]) {
+                VK_UI_TouchImage(sa->glow_skins[i]);
+            }
+            if (sa->detail_skins[i]) {
+                VK_UI_TouchImage(sa->detail_skins[i]);
+            }
+            for (int a = 0; a < sa->anim_counts[i] && a < KMQ2_SCRIPT_MAX_ANIM_FRAMES; a++) {
+                if (sa->anim_skins[i][a]) {
+                    VK_UI_TouchImage(sa->anim_skins[i][a]);
+                }
+            }
         }
     }
 }
@@ -13720,8 +13838,8 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         }
 
         bool scripted_trans = false;
-        if (model->type == VK_MODEL_MD2) {
-            const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&model->md2.script, ent->skinnum);
+        if (model->type == VK_MODEL_MD2 && model->md2.script_assets) {
+            const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&model->md2.script_assets->script, ent->skinnum);
             if (sc && (sc->blend_alpha || sc->blend_add || sc->alpha < 1.0f)) {
                 scripted_trans = true;
             }
@@ -14962,6 +15080,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                                    vk_entity.pipeline_planar_shadow)
                     ? vk_entity.pipeline_planar_shadow
                     : batch->additive ? vk_entity.pipeline_additive
+                    : batch->mod2x ? vk_entity.pipeline_mod2x
                     : batch->cutout ? vk_entity.pipeline_cutout
                     : batch->no_depth_write
                         ? vk_entity.pipeline_opaque_no_depth_write
@@ -15151,6 +15270,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 } else {
                     target_pipeline = batch->additive
                         ? vk_entity.pipeline_depthhack_additive
+                        : batch->mod2x
+                            ? vk_entity.pipeline_depthhack_mod2x
                         : batch->cutout
                             ? vk_entity.pipeline_depthhack_cutout
                         : batch->no_depth_write

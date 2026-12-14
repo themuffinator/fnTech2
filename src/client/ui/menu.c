@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/save_ui.h"
 #include "client/video.h"
 #include "server/server.h"
+#include "common/arena.h"
 #include "common/files.h"
 #include "client/gamepad.h"
 #include "../sound/qal_hotplug.h"
@@ -2825,6 +2826,98 @@ static void Menu_DrawStatus(menuFrameWork_t *menu)
     }
 }
 
+static void Menu_DrawStartServerPreview(const menuFrameWork_t *menu)
+{
+    static char cached_map[MAX_QPATH];
+    static char cached_title[MAX_QPATH];
+    static char cached_types[32];
+    static qhandle_t cached_pic;
+
+    if (!menu || !menu->name || Q_stricmp(menu->name, "startserver") != 0)
+        return;
+
+    const char *mapname = Cvar_VariableString("_ui_nextserver");
+    if (!mapname || !mapname[0])
+        return;
+
+    if (Q_stricmp(cached_map, mapname) != 0) {
+        Q_strlcpy(cached_map, mapname, sizeof(cached_map));
+        cached_title[0] = '\0';
+        cached_types[0] = '\0';
+        cached_pic = 0;
+
+        const arena_info_t *arena = Arena_FindByMap(mapname);
+        if (arena) {
+            if (arena->longname[0])
+                Q_strlcpy(cached_title, arena->longname, sizeof(cached_title));
+            if (arena->types)
+                Arena_FormatTypes(arena->types, cached_types, sizeof(cached_types));
+        }
+
+        char ls_path[MAX_QPATH];
+        if (Arena_FindLevelshot(mapname, ls_path, sizeof(ls_path))) {
+            char reg_path[MAX_QPATH + 2];
+            if (ls_path[0] == '/' || ls_path[0] == '\\')
+                Q_strlcpy(reg_path, ls_path, sizeof(reg_path));
+            else
+                Q_snprintf(reg_path, sizeof(reg_path), "/%s", ls_path);
+            cached_pic = R_RegisterImage(reg_path, IT_PIC,
+                (imageflags_t)(IF_OPTIONAL | IF_NO_COLOR_ADJUST | IF_LINEAR));
+        }
+    }
+
+    if (!cached_pic && !cached_title[0] && !cached_types[0])
+        return;
+
+    int min_x = uis.width, max_x = 0;
+    for (int i = 0; i < menu->nitems; i++) {
+        const menuCommon_t *it = (const menuCommon_t *)menu->items[i];
+        if (!it || (it->flags & QMF_HIDDEN))
+            continue;
+        if (it->rect.width > 0) {
+            if (it->rect.x < min_x)
+                min_x = it->rect.x;
+            if (it->rect.x + it->rect.width > max_x)
+                max_x = it->rect.x + it->rect.width;
+        }
+    }
+
+    int right_space = (max_x > 0) ? (uis.width - max_x - 20) : (uis.width / 4);
+    int left_space  = (min_x < uis.width) ? (min_x - 20) : 0;
+    int pw, px;
+    if (right_space >= 96 && right_space >= left_space) {
+        pw = Q_clip(right_space, 96, 192);
+        px = uis.width - pw - 10;
+    } else if (left_space >= 96) {
+        pw = Q_clip(left_space, 96, 192);
+        px = 10;
+    } else {
+        return;
+    }
+    int ph = (pw * 3) / 4;
+    int py = menu->y1 + (menu->y2 - menu->y1 - ph) / 2 - 10;
+    if (py < menu->y1 + 8)
+        return;
+
+    R_DrawFill32(px - 2, py - 2, pw + 4, ph + 4, COLOR_RGBA(220, 220, 220, 180));
+    R_DrawFill32(px, py, pw, ph, COLOR_RGBA(16, 18, 22, 235));
+    if (cached_pic) {
+        R_DrawStretchPic(px, py, pw, ph, COLOR_WHITE, cached_pic);
+    } else {
+        UI_DrawString(px + pw / 2, py + ph / 2 - CONCHAR_HEIGHT / 2,
+                      UI_CENTER, COLOR_RGB(160, 160, 160), mapname);
+    }
+
+    int cy = py + ph + 6;
+    if (cached_title[0]) {
+        UI_DrawString(px + pw / 2, cy, UI_CENTER | UI_ALTCOLOR, COLOR_WHITE, cached_title);
+        cy += CONCHAR_HEIGHT + 2;
+    }
+    if (cached_types[0]) {
+        UI_DrawString(px + pw / 2, cy, UI_CENTER, COLOR_RGB(130, 220, 140), cached_types);
+    }
+}
+
 /*
 =================
 Menu_Draw
@@ -2954,6 +3047,7 @@ void Menu_Draw(menuFrameWork_t *menu)
 //
 // draw status bar
 //
+    Menu_DrawStartServerPreview(menu);
     if (menu->status) {
         Menu_DrawStatus(menu);
     }

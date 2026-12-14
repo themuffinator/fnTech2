@@ -16,7 +16,7 @@ It is the id Tech 2 counterpart to
 [q2repro](https://github.com/Paril/q2repro) (which descends from
 [Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
 release), informed by [WORR](https://github.com/DarkMatter-Productions/WORR),
-and currently spans nineteen registered profiles across seventeen id Tech 2
+and currently spans twenty registered profiles across seventeen id Tech 2
 titles (with room to grow cleanly over time):
 
 - **Quake & Hexen II family (id Tech 2 / Quake engine lineage)**:
@@ -47,6 +47,11 @@ titles (with room to grow cleanly over time):
     APIs, all five campaigns including *Call of the Machine* and *Quake II 64*,
     `mapdb.json`, `.nav`, MD5 models, KFont, weapon wheel, and KEX/Q2REPRO
     protocols).
+  - **KMQuake2 / Lazarus** (`kmq2` / `kmquake2` / `lazarus`) — general KMQuake2
+    `0.20`–`0.21` and *Lazarus* campaigns and mods (`kmq2gamex64`/`kmq2gamex86`
+    via generalized `kmq2_proxy`, `.pk3` + `basegame`..`basegame3`, zlib
+    `.savz`, `scripts/*.arena` + `levelshots/`, and generalized OpenGL/Vulkan
+    world & model `.script` material shaders).
 - **Commercial id Tech 2 licensees**:
   - **SiN / SiN Gold** (`sin` / `singold`) — Ritual Entertainment's 1998 *SiN*
     and *Wages of Sin* (`2015`), `.sin` (`SPAK`/`SRPK`), `RBSP` v1, `.swl`,
@@ -79,7 +84,7 @@ titles (with room to grow cleanly over time):
     `R_Mesh3D` OpenGL/Vulkan bridge, API v10 `base/game.dll`, TCP Protocol
     `18`).
 
-All nineteen registered profiles are accessible in every build, including
+All twenty registered profiles are accessible in every build, including
 release builds. Never gate a game behind a development flag or compatibility
 warning. Keep each profile's actual module ABI, architecture, installation, and
 host-platform checks: availability does not establish complete compatibility or

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "common/arena.h"
 #include "common/files.h"
 #include "common/mapdb.h"
 
@@ -252,6 +253,8 @@ CUSTOM MAPS BROWSER MENU
 typedef struct {
     char        bsp[MAX_QPATH];
     char        title[64];
+    char        types[32];
+    char        levelshot[MAX_QPATH];
     bool        from_mod;
     color_t     color;
     char        name[];
@@ -276,6 +279,12 @@ typedef struct {
     bool            mod_only;
     mapLaunchMode_t launch_mode;
     char            status[128];
+    char            preview_path[MAX_QPATH];
+    qhandle_t       preview_pic;
+    int             preview_x;
+    int             preview_y;
+    int             preview_w;
+    int             preview_h;
 } m_maps_t;
 
 static m_maps_t m_maps;
@@ -301,6 +310,35 @@ static void Maps_FreeAll(void)
     Z_Free(m_maps.list.items);
     m_maps.list.items = NULL;
     m_maps.list.numItems = 0;
+    m_maps.preview_path[0] = '\0';
+    m_maps.preview_pic = 0;
+}
+
+static void Maps_RefreshPreview(void)
+{
+    if (m_maps.list.numItems <= 0) {
+        m_maps.preview_path[0] = '\0';
+        m_maps.preview_pic = 0;
+        return;
+    }
+    int idx = Q_clip(m_maps.list.curvalue, 0, m_maps.list.numItems - 1);
+    const mapEntry_t *e = m_maps.list.items[idx];
+    if (!e || !e->levelshot[0]) {
+        m_maps.preview_path[0] = '\0';
+        m_maps.preview_pic = 0;
+        return;
+    }
+    if (!Q_stricmp(m_maps.preview_path, e->levelshot))
+        return;
+
+    Q_strlcpy(m_maps.preview_path, e->levelshot, sizeof(m_maps.preview_path));
+    char reg_path[MAX_QPATH + 2];
+    if (e->levelshot[0] == '/' || e->levelshot[0] == '\\')
+        Q_strlcpy(reg_path, e->levelshot, sizeof(reg_path));
+    else
+        Q_snprintf(reg_path, sizeof(reg_path), "/%s", e->levelshot);
+    m_maps.preview_pic = R_RegisterImage(reg_path, IT_PIC,
+        (imageflags_t)(IF_OPTIONAL | IF_NO_COLOR_ADJUST | IF_LINEAR));
 }
 
 static void Maps_UpdateStatus(void)
@@ -346,6 +384,7 @@ static void Maps_RebuildFiltered(void)
     }
 
     MenuList_Init(&m_maps.list);
+    Maps_RefreshPreview();
     Maps_UpdateStatus();
 }
 
@@ -367,6 +406,8 @@ static void Maps_BuildList(void)
     const bool has_mod = fs_game && fs_game->string[0] != '\0';
     const mapdb_t *db = MapDB_Get();
 
+    Arena_Reload();
+
     if (has_mod)
         mod_bsps = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT | FS_PATH_GAME, &mod_count);
 
@@ -378,8 +419,18 @@ static void Maps_BuildList(void)
             const char *stem = (const char *)all_bsps[i];
             bool from_mod = has_mod && mod_bsps && Maps_ListContains(mod_bsps, mod_count, stem);
             const char *title = "";
+            char type_tags[32] = "";
+            char levelshot[MAX_QPATH] = "";
 
-            if (db && db->maps) {
+            const arena_info_t *arena = Arena_FindByMap(stem);
+            if (arena) {
+                if (arena->longname[0])
+                    title = arena->longname;
+                if (arena->types)
+                    Arena_FormatTypes(arena->types, type_tags, sizeof(type_tags));
+            }
+
+            if (!title[0] && db && db->maps) {
                 for (size_t m = 0; m < db->num_maps; m++) {
                     if (!Q_stricmp(db->maps[m].bsp, stem)) {
                         title = db->maps[m].title;
@@ -388,13 +439,25 @@ static void Maps_BuildList(void)
                 }
             }
 
+            Arena_FindLevelshot(stem, levelshot, sizeof(levelshot));
+
+            char title_col[96];
+            if (type_tags[0]) {
+                Q_snprintf(title_col, sizeof(title_col), "%s [%s]",
+                           title[0] ? title : stem, type_tags);
+            } else {
+                Q_strlcpy(title_col, title[0] ? title : stem, sizeof(title_col));
+            }
+
             mapEntry_t *e = UI_FormatColumns(MAP_EXTRASIZE,
                                              stem,
-                                             title[0] ? title : stem,
+                                             title_col,
                                              from_mod ? "MOD" : "BASE",
                                              NULL);
             Q_strlcpy(e->bsp, stem, sizeof(e->bsp));
             Q_strlcpy(e->title, title[0] ? title : stem, sizeof(e->title));
+            Q_strlcpy(e->types, type_tags, sizeof(e->types));
+            Q_strlcpy(e->levelshot, levelshot, sizeof(e->levelshot));
             e->from_mod = from_mod;
             e->color.u32 = from_mod ? COLOR_U32_GREEN : COLOR_U32_WHITE;
             m_maps.all_items[m_maps.num_all++] = e;
@@ -427,18 +490,31 @@ static menuSound_t Maps_Activate(menuCommon_t *self)
 
 static menuSound_t Maps_Change(menuCommon_t *self)
 {
+    Maps_RefreshPreview();
     Maps_UpdateStatus();
     return QMS_SILENT;
 }
 
 static void Maps_Size(menuFrameWork_t *self)
 {
-    int w = uis.width - MLIST_PADDING * 2;
+    int preview_panel = 0;
+    if (uis.width >= 480) {
+        preview_panel = Q_clip(uis.width / 3, 144, 240);
+        m_maps.preview_w = preview_panel - 16;
+        m_maps.preview_h = (m_maps.preview_w * 3) / 4;
+        m_maps.preview_x = uis.width - preview_panel + 8;
+        m_maps.preview_y = CONCHAR_HEIGHT * 2 + 8;
+    } else {
+        m_maps.preview_w = 0;
+        m_maps.preview_h = 0;
+    }
+
+    int w = uis.width - preview_panel - MLIST_PADDING * 2;
     m_maps.list.generic.x      = 0;
     m_maps.list.generic.y      = CONCHAR_HEIGHT;
     m_maps.list.generic.height = uis.height - CONCHAR_HEIGHT * 2 - 1;
-    m_maps.list.columns[MAP_COL_NAME].width   = 18 * CONCHAR_WIDTH + MLIST_PADDING;
-    m_maps.list.columns[MAP_COL_SOURCE].width = 8 * CONCHAR_WIDTH + MLIST_PADDING;
+    m_maps.list.columns[MAP_COL_NAME].width   = 16 * CONCHAR_WIDTH + MLIST_PADDING;
+    m_maps.list.columns[MAP_COL_SOURCE].width = 6 * CONCHAR_WIDTH + MLIST_PADDING;
     m_maps.list.columns[MAP_COL_TITLE].width  = w - MLIST_SCROLLBAR_WIDTH -
                                                 m_maps.list.columns[MAP_COL_NAME].width -
                                                 m_maps.list.columns[MAP_COL_SOURCE].width;
@@ -511,6 +587,38 @@ static menuSound_t Maps_Keydown(menuFrameWork_t *self, int key)
 static void Maps_Draw(menuFrameWork_t *self)
 {
     Menu_Draw(self);
+
+    if (m_maps.preview_w > 0 && m_maps.list.numItems > 0) {
+        int idx = Q_clip(m_maps.list.curvalue, 0, m_maps.list.numItems - 1);
+        const mapEntry_t *e = m_maps.list.items[idx];
+        Maps_RefreshPreview();
+
+        int px = m_maps.preview_x;
+        int py = m_maps.preview_y;
+        int pw = m_maps.preview_w;
+        int ph = m_maps.preview_h;
+
+        R_DrawFill32(px - 2, py - 2, pw + 4, ph + 4, COLOR_RGBA(220, 220, 220, 180));
+        R_DrawFill32(px, py, pw, ph, COLOR_RGBA(16, 18, 22, 235));
+        if (m_maps.preview_pic) {
+            R_DrawStretchPic(px, py, pw, ph, COLOR_WHITE, m_maps.preview_pic);
+        } else {
+            UI_DrawString(px + pw / 2, py + ph / 2 - CONCHAR_HEIGHT / 2,
+                          UI_CENTER, COLOR_RGB(160, 160, 160), "No Levelshot");
+        }
+
+        int cy = py + ph + 8;
+        if (e) {
+            UI_DrawString(px + pw / 2, cy, UI_CENTER | UI_ALTCOLOR, COLOR_WHITE, e->title);
+            cy += CONCHAR_HEIGHT + 3;
+            UI_DrawString(px + pw / 2, cy, UI_CENTER, COLOR_RGB(200, 200, 200), e->bsp);
+            if (e->types[0]) {
+                cy += CONCHAR_HEIGHT + 3;
+                UI_DrawString(px + pw / 2, cy, UI_CENTER, COLOR_RGB(130, 220, 140), e->types);
+            }
+        }
+    }
+
     UI_DrawString(uis.width / 2, uis.height - CONCHAR_HEIGHT,
                   UI_CENTER, COLOR_WHITE, m_maps.status);
 }

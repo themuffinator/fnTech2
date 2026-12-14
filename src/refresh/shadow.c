@@ -2627,7 +2627,10 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
     for (int i = 0; i < model->numfaces; i++) {
       const mface_t *face = &model->firstface[i];
       int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
+      const kmq2_skin_script_t *sc = (face->texinfo && face->texinfo->kmq2_script)
+                                   ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
       if (!face->firstsurfedge || face->numsurfedges < 3 ||
+          (sc && sc->noshadow) ||
           (flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
           (skip_sky && (flags & SURF_SKY))) {
         continue;
@@ -2679,7 +2682,10 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
   for (int i = 0; i < model->numfaces; i++) {
     const mface_t *face = &model->firstface[i];
     int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
+    const kmq2_skin_script_t *sc = (face->texinfo && face->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
+        (sc && sc->noshadow) ||
         (flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
         (skip_sky && (flags & SURF_SKY))) {
       continue;
@@ -2812,7 +2818,10 @@ static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
     ClearBounds(bounds[i].mins, bounds[i].maxs);
     int surf_flags =
         face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
+    const kmq2_skin_script_t *sc = (face->texinfo && face->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
+        (sc && sc->noshadow) ||
         (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK))) {
       bounds[i].flags = GL_SHADOW_FACE_SKIP;
       continue;

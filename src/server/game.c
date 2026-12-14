@@ -1282,7 +1282,8 @@ void SV_InitGameProgs(void)
 
     bool use_kmq2_abi = profile &&
         (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
-         profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
+         profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL ||
+         profile->module_abi == FNTECH2_MODULE_ABI_KMQ2);
     bool use_q2test_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
     bool use_heretic2_abi = profile &&
@@ -1327,9 +1328,14 @@ void SV_InitGameProgs(void)
         Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS, FROM_CODE);
     } else if (use_kmq2_abi) {
         int kmq2_apiversion = 0;
-        bool is_tfol = (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
-        ge = GetKmq2Proxy(&import, entry, is_tfol, &kmq2_apiversion);
-        Com_DPrintf("KMQuake2 game API version: %d (profile %s)\n", kmq2_apiversion, profile->key);
+        kmq2_abi_mode_t abi_mode = KMQ2_ABI_GRAVITYBONE;
+        if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL)
+            abi_mode = KMQ2_ABI_TFOL;
+        else if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2)
+            abi_mode = KMQ2_ABI_STANDARD;
+        ge = GetKmq2Proxy(&import, entry, abi_mode, &kmq2_apiversion);
+        Com_DPrintf("KMQuake2 game API version: %d (profile %s, abi %d)\n",
+                    kmq2_apiversion, profile->key, (int)abi_mode);
         if (!ge) {
             Com_Error(ERR_DROP,
                       "Active profile '%s' expects KMQuake2 Game API %d, but loaded module exported API %d",
@@ -1337,7 +1343,10 @@ void SV_InitGameProgs(void)
         }
         Com_DPrintf("... using kmq2 proxy game\n");
         svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
-        Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES, FROM_CODE);
+        int kmq2_feats = GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES;
+        if (abi_mode == KMQ2_ABI_STANDARD)
+            kmq2_feats |= GMF_ALLOW_INDEX_OVERFLOW;
+        Cvar_SetInteger(g_features, kmq2_feats, FROM_CODE);
     } else if (use_q2test_abi) {
         int q2test_apiversion = 0;
         ge = GetQ2TestProxy(&import, entry, &q2test_apiversion);

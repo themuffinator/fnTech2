@@ -22,9 +22,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "shared/shared.h"
 
+#include "common/arena.h"
 #include "common/async.h"
 #include "common/bsp.h"
 #include "common/jobs.h"
+#include "common/kmq2_script.h"
 #if USE_REF
 #include "renderer/load_profiler.h"
 #endif
@@ -37,6 +39,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/fifo.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "common/gamedll.h"
 #include "common/h2_quake2_shim.h"
 #include "common/online.h"
 #include "q1/q1_net.h"
@@ -756,6 +759,9 @@ void Com_Quit(const char *reason, error_type_t type)
         Q1_Online_Shutdown();
     Online_Shutdown();
     Com_FlushDeferredLibraries();
+    GameDll_ReleaseClassicPreferredBases();
+    Arena_Shutdown();
+    Kmq2Script_ShutdownWorldScripts();
     NET_Shutdown();
     Sys_SaveHistory();
     logfile_close();
@@ -1138,6 +1144,7 @@ void Qcommon_Init(int argc, char **argv)
 {
     if (setjmp(com_abortframe)) {
         Com_FlushDeferredLibraries();
+    GameDll_ReleaseClassicPreferredBases();
         Sys_Error("Error during initialization: %s", com_errorMsg);
     }
 
@@ -1267,6 +1274,8 @@ void Qcommon_Init(int argc, char **argv)
     FS_Init();
     if (Com_GameIsHeretic2())
         H2_ReserveNativeModuleBase(sys_basedir ? sys_basedir->string : "");
+    else
+        GameDll_ReserveClassicPreferredBases();
 
     Sys_RunConsole();
 
@@ -1436,6 +1445,7 @@ void Qcommon_Frame(void)
 
     if (setjmp(com_abortframe)) {
         Com_FlushDeferredLibraries();
+    GameDll_ReleaseClassicPreferredBases();
         return; // an ERR_DROP was thrown
     }
 

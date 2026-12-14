@@ -3,7 +3,7 @@
 `fntech2-launcher` is a standalone, native SDL3 + Dear ImGui desktop hub
 modeled after [fnTech3](https://github.com/themuffinator/fnTech3)'s launcher.
 It serves as one unified front door for your supported id Tech 2 games —
-discovering legitimate local installations across all nineteen registered
+discovering legitimate local installations across all twenty registered
 profiles without modifying their game folders, explaining native-module
 architecture boundaries honestly, and launching `fntech2` with an explicit,
 immutable `+set com_gameProfile <key>` and `+set basedir <path>` so purists and
@@ -15,8 +15,8 @@ On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
 `data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `base/0ufos.pk3` /
 `0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `strings.txt`,
-`progs.dat`) across all nineteen registered profiles (`q1`, `q1re`, `hexen2`,
-`q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`,
+`progs.dat`) across all twenty registered profiles (`q1`, `q1re`, `hexen2`,
+`q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`,
 `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`,
 and `ufoai`):
 

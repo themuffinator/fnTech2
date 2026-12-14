@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/ui_modern.h"
 #include "client/presets.h"
 #include "client/video.h"
+#include "common/arena.h"
 #include "common/aspect.h"
 #include "common/files.h"
 #include "common/game_profile.h"
@@ -281,9 +282,24 @@ static uint32_t Host_CreateTexture(const uint8_t *rgba, int w, int h)
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 {
     if (!source || !*source) return 0;
-    qhandle_t handle = R_RegisterImage(
-        source, IT_PIC,
-        (imageflags_t)(IF_PERMANENT | IF_OPTIONAL | IF_NO_COLOR_ADJUST | IF_LINEAR));
+    const char *path = source;
+    while (*path == '/' || *path == '\\')
+        path++;
+    if (!*path) return 0;
+
+    /* RmlUi passes VFS-root paths such as "levelshots/base1.jpg" (after stripping
+     * any leading slash during URL resolution).  Try VFS-root ("/<path>") first
+     * for paths containing a directory separator, then fall back to IT_PIC's
+     * default "pics/<path>" lookup. */
+    imageflags_t flags = (imageflags_t)(IF_PERMANENT | IF_OPTIONAL | IF_NO_COLOR_ADJUST | IF_LINEAR);
+    qhandle_t handle = 0;
+    if (strchr(path, '/') || strchr(path, '\\')) {
+        char rooted[MAX_QPATH + 2];
+        if (Q_snprintf(rooted, sizeof(rooted), "/%s", path) < sizeof(rooted))
+            handle = R_RegisterImage(rooted, IT_PIC, flags);
+    }
+    if (!handle)
+        handle = R_RegisterImage(path, IT_PIC, flags);
     if (!handle) return 0;
     int w = 0, h = 0;
     R_GetPicSize(&w, &h, handle);
@@ -298,19 +314,40 @@ static void Host_ReleaseTexture(uint32_t tex)
         R_UnregisterImage((qhandle_t)tex);
 }
 
-static void Host_EnumMaps(void (*sink)(const char *title, const char *bsp, void *ctx), void *ctx)
+static void Host_EmitMapEntry(const char *bsp, const char *fallback_title,
+                              void (*sink)(const char *title, const char *bsp,
+                                           const char *types, const char *levelshot, void *ctx),
+                              void *ctx)
+{
+    const arena_info_t *arena = Arena_FindByMap(bsp);
+    const char *title = (arena && arena->longname[0]) ? arena->longname
+                        : (fallback_title && fallback_title[0] ? fallback_title : bsp);
+    char types[32] = "";
+    if (arena && arena->types)
+        Arena_FormatTypes(arena->types, types, sizeof(types));
+
+    char levelshot[MAX_QPATH] = "";
+    char ls_rel[MAX_QPATH] = "";
+    if (Arena_FindLevelshot(bsp, ls_rel, sizeof(ls_rel)))
+        Q_snprintf(levelshot, sizeof(levelshot), "/%s", ls_rel);
+
+    sink(title, bsp, types, levelshot, ctx);
+}
+
+static void Host_EnumMaps(void (*sink)(const char *title, const char *bsp,
+                                       const char *types, const char *levelshot, void *ctx), void *ctx)
 {
     if (!sink) return;
+
+    Arena_Reload();
 
     const mapdb_t *db = MapDB_Get();
     if (db && db->num_maps > 0) {
         for (size_t i = 0; i < db->num_maps; ++i) {
             const mapdb_map_t *m = &db->maps[i];
             if (!m->bsp[0]) continue;
-            const char *title = m->title[0] ? m->title : m->bsp;
-            sink(title, m->bsp, ctx);
+            Host_EmitMapEntry(m->bsp, m->title, sink, ctx);
         }
-        return;
     }
 
     int count = 0;
@@ -318,9 +355,18 @@ static void Host_EnumMaps(void (*sink)(const char *title, const char *bsp, void 
     if (list) {
         for (int i = 0; i < count; ++i) {
             const char *name = (const char *)list[i];
-            if (name && *name) {
-                sink(name, name, ctx);
+            if (!name || !*name) continue;
+            bool in_db = false;
+            if (db && db->maps) {
+                for (size_t j = 0; j < db->num_maps; ++j) {
+                    if (!Q_stricmp(db->maps[j].bsp, name)) {
+                        in_db = true;
+                        break;
+                    }
+                }
             }
+            if (!in_db)
+                Host_EmitMapEntry(name, name, sink, ctx);
         }
         FS_FreeList(list);
     }

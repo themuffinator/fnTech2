@@ -279,3 +279,46 @@ def test_mvd_wire_codec_and_header_contracts() -> None:
     mvd_game_c = (ROOT / "src" / "server" / "mvd" / "game.c").read_text(encoding="utf-8")
     assert "client->ps.viewangles[i] - client->lastcmd.angles[i]" in mvd_game_c
     assert "ANGLE2SHORT(client->ps.viewangles[i])" not in mvd_game_c
+
+
+def test_source_contracts_for_q2cl01_and_q2cl03() -> None:
+    # Q2CL-01: Win32 classic Q2 preferred DLL base reservation before Vulkan ICD load
+    gamedll_c = (ROOT / "src" / "common" / "gamedll.c").read_text(encoding="utf-8")
+    assert "GameDll_ReserveClassicPreferredBases" in gamedll_c
+    assert "GameDll_ReleaseClassicPreferredBases" in gamedll_c
+    assert "0x20000000" in gamedll_c and "0x10000000" in gamedll_c
+
+    common_c = (ROOT / "src" / "common" / "common.c").read_text(encoding="utf-8")
+    assert "GameDll_ReserveClassicPreferredBases();" in common_c
+    assert "Arena_Shutdown();" in common_c
+    assert "Kmq2Script_ShutdownWorldScripts();" in common_c
+
+    # Q2CL-03: Isolated kmq2 profile, fs_allow_pk3, .savz, .arena, GL/VK world .script parity
+    profile_cpp = (ROOT / "src" / "common" / "game_profile.cpp").read_text(encoding="utf-8")
+    assert "FNTECH2_PROFILE_KMQ2" in profile_cpp
+    assert "FNTECH2_MODULE_ABI_KMQ2" in profile_cpp
+    assert "Com_GameIsKMQ2Standard" in profile_cpp
+
+    files_c = (ROOT / "src" / "common" / "files.c").read_text(encoding="utf-8")
+    assert "fs_allow_pk3" in files_c
+    assert "basegame3" in files_c
+
+    save_c = (ROOT / "src" / "server" / "save.c").read_text(encoding="utf-8")
+    assert "sv_save_compress" in save_c
+    assert "Kmq2Save_WriteSavzVfs" in save_c
+    assert "Kmq2Save_ReadSavzEntryVfs" in save_c
+
+    gl_tess = (ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    assert "GL_DrawScriptedFace" in gl_tess
+    assert "GLS_BLEND_MOD2X" in gl_tess
+
+    vk_world = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "VK_World_RecordScripted" in vk_world
+    assert "pipeline_script_mod2x" in vk_world
+    assert "pipeline_script_add" in vk_world
+
+    vk_shadow = (ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    assert "sc->noshadow" in vk_shadow
+
+    gl_shadow = (ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    assert "sc->noshadow" in gl_shadow

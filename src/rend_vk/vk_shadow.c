@@ -12,6 +12,7 @@ Copyright (C) 2026
 #include "vk_volumetrics.h"
 #include "vk_world.h"
 #include "vk_world_spv.h"
+#include "common/kmq2_script.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "format/heretic2.h"
@@ -3621,6 +3622,8 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
         ClearBounds(bounds[i].mins, bounds[i].maxs);
         int surf_flags =
             face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
+        const kmq2_skin_script_t *sc = (face->texinfo && face->texinfo->kmq2_script)
+            ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
         if (!face->firstsurfedge || face->numsurfedges < 3 ||
             (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
             (sc && (sc->noshadow || sc->nodraw))) {
@@ -4290,6 +4293,9 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                             }
                             surfflags_t sf =
                                 face->texinfo ? face->texinfo->draw_flags : 0;
+                            const kmq2_skin_script_t *sc =
+                                (face->texinfo && face->texinfo->kmq2_script)
+                                    ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
                             if (((face->drawflags | sf) &
                                  (SURF_NODRAW | SURF_TRANS_MASK)) ||
                                 (sc && (sc->noshadow || sc->nodraw)) ||

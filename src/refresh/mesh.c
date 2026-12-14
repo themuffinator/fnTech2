@@ -52,6 +52,9 @@ static mat4_t       m_shadow_model;     // fog hack
 static const model_t            *m_model;
 static const kmq2_skin_script_t *m_script;
 static const image_t            *m_script_glow;
+static const image_t            *m_script_detail;
+static image_t *const           *m_script_anim;
+static int                       m_script_anim_count;
 
 #define OUTLINE_SCALE 1.02f
 #define OUTLINE_WIDTH_DEFAULT 2.0f
@@ -973,7 +976,15 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         GL_LoadUniforms();
     }
 
-    GL_BindTexture(TMU_TEXTURE, skin->texnum);
+    const image_t *draw_skin = skin;
+    if (m_script && m_script_anim && m_script_anim_count > 0) {
+        int aframe = (int)(glr.fd.time * m_script->anim_freq);
+        if (aframe < 0)
+            aframe = 0;
+        draw_skin = m_script_anim[aframe % m_script_anim_count];
+    }
+
+    GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
 
     if (glow_texnum)
         GL_BindTexture(TMU_GLOWMAP, glow_texnum);
@@ -993,6 +1004,21 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     if (single_pass_colorize)
         GL_ExtBits(GLSEXT_NONE);
+
+    /* KMQuake2 .script detail texture overlay pass on models */
+    if (m_script && m_script_detail) {
+        glStateBits_t det_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE |
+                                            GLS_DYNAMIC_LIGHT_MASK | GLS_MESH_SHADE |
+                                            GLS_BLOOM_MASK)) |
+                                 GLS_BLEND_MOD2X | GLS_DEPTHMASK_FALSE;
+        GL_StateBits(det_bits);
+        GL_BindTexture(TMU_TEXTURE, m_script_detail->texnum);
+        uniform_mesh_color(1.0f, 1.0f, 1.0f, draw_color[3]);
+        GL_LoadUniforms();
+        qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+        uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
+        GL_LoadUniforms();
+    }
 
     /* KMQuake2 / Blendo animated .script glow pass */
     if (use_script_glow_pass && m_script_glow) {
@@ -1060,7 +1086,15 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
                 overlay_bits |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_ITEM_COLORIZE;
 
                 GL_StateBits(overlay_bits);
-                GL_BindTexture(TMU_TEXTURE, skin->texnum);
+                const image_t *draw_skin = skin;
+    if (m_script && m_script_anim && m_script_anim_count > 0) {
+        int aframe = (int)(glr.fd.time * m_script->anim_freq);
+        if (aframe < 0)
+            aframe = 0;
+        draw_skin = m_script_anim[aframe % m_script_anim_count];
+    }
+
+    GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
                 if (overlay_bits & GLS_GLOWMAP_ENABLE)
                     GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
 
@@ -1597,6 +1631,12 @@ void GL_DrawAliasModel(const model_t *model)
         m_script = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
         m_script_glow = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
             ? mesh->glow_skins[ent->skinnum] : NULL;
+        m_script_detail = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
+            ? mesh->detail_skins[ent->skinnum] : NULL;
+        m_script_anim = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS &&
+                         mesh->anim_counts[ent->skinnum] > 0)
+            ? mesh->anim_skins[ent->skinnum] : NULL;
+        m_script_anim_count = m_script_anim ? mesh->anim_counts[ent->skinnum] : 0;
         if (!m_script || !m_script->nodraw) {
             tessfunc(mesh);
             draw_alias_mesh(mesh->indices, mesh->numindices,
@@ -1605,6 +1645,9 @@ void GL_DrawAliasModel(const model_t *model)
         }
         m_script = NULL;
         m_script_glow = NULL;
+        m_script_detail = NULL;
+        m_script_anim = NULL;
+        m_script_anim_count = 0;
     }
 
     if (ent->flags & RF_DEPTHHACK)
@@ -1829,7 +1872,15 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
 
         bind_alias_arrays(mesh);
         GL_StateBits(state);
-        GL_BindTexture(TMU_TEXTURE, skin->texnum);
+        const image_t *draw_skin = skin;
+    if (m_script && m_script_anim && m_script_anim_count > 0) {
+        int aframe = (int)(glr.fd.time * m_script->anim_freq);
+        if (aframe < 0)
+            aframe = 0;
+        draw_skin = m_script_anim[aframe % m_script_anim_count];
+    }
+
+    GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
         if (skin->texnum2)
             GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
         if (gls.pbr_active) {

@@ -12,19 +12,19 @@
   <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
 </p>
 
-*19 profiles across 17 titles: Quake, Quake Rerelease, Hexen II, Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, Paintball 2, Kingpin: Life of Crime, SiN / SiN Gold, Heretic II, Daikatana, Anachronox, UFO: Alien Invasion, and Soldier of Fortune · Base version: `0.1.0` · Current build: `0.1.0`*
+*20 profiles across 17 titles: Quake, Quake Rerelease, Hexen II, Quake II (retail, mission packs, demos, Q2Test, and KMQuake2 / Lazarus), Quake II Rerelease, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, Paintball 2, Kingpin: Life of Crime, SiN / SiN Gold, Heretic II, Daikatana, Anachronox, UFO: Alien Invasion, and Soldier of Fortune · Base version: `0.1.0` · Current build: `0.1.0`*
 
 </div>
 
 > [!IMPORTANT]
-> **fnTech2 is in active development.** Every build ships all nineteen
+> **fnTech2 is in active development.** Every build ships all twenty
 > registered id Tech 2 profiles with zero gating flags: `q2-test` has passed
 > all `4 / 4` Windows x86 gates, `q2re` has passed `6 / 8` Windows x64 gates,
-> `q1`, `q1re`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, `paintball2`,
+> `q1`, `q1re`, `q2`, `q2-demo`, `kmq2` (`Q2CL-03` closed), `gravitybone`, `aqtion`, `dday`, `paintball2`,
 > `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, and
 > `sof` are playable, `sin` assets and v14 ABI are verified, `tfol` is
 > ABI-verified, and `hexen2` is fixture-verified. Full compatibility sign-off
-> across the `1.0` core milestone and the full nineteen-profile catalog is not
+> across the `1.0` core milestone and the full twenty-profile catalog is not
 > yet complete — check the [compatibility ledger](docs/fntech2/COMPATIBILITY.md)
 > for observed evidence and open gates.
 
@@ -37,10 +37,10 @@ compromise. It is the id Tech 2 counterpart to
 [fnTech3](https://github.com/themuffinator/fnTech3): one unified distribution
 — one client (`fntech2`), one dedicated server
 (`fntech2.ded`), and one native desktop launcher
-(`fntech2-launcher`) — currently spanning nineteen registered
+(`fntech2-launcher`) — currently spanning twenty registered
 profiles across seventeen id Tech 2 titles, from *Quake*, *Hexen II*, and
-*Q2Test* through classic *Quake II*, official mission packs and commercial
-expansions (*Zaero*, *Juggernaut*), commercial licensees (*SiN*, *Heretic II*,
+*Q2Test* through classic *Quake II*, official mission packs, commercial
+expansions (*Zaero*, *Juggernaut*), and *KMQuake2 / Lazarus*, commercial licensees (*SiN*, *Heretic II*,
 *Kingpin*, *Daikatana*, *Soldier of Fortune*, *Anachronox*), indie and
 standalone community titles (*Gravity Bone*, *Thirty Flights of Loving*,
 *AQtion*, *D-Day: Normandy*, *Paintball 2*, *UFO: Alien Invasion*), and the
@@ -82,7 +82,7 @@ fnTech2 spans the complete player spectrum out of the box:
 
 ### Games and status
 
-All nineteen registered profiles are available in every build. Each game's
+All twenty registered profiles are available in every build. Each game's
 requirements, native-module architecture boundary, and verified evidence are
 documented in the [Games Guide](docs/GAMES.md) and
 [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md):
@@ -92,10 +92,11 @@ documented in the [Games Guide](docs/GAMES.md) and
 | Quake | Quake (retail `id1` + `hipnotic`, `rogue` & QuakeC/CSQC mods) | `q1` (`quake`, `quake1`, `id1`) | **Playable (Win64 / Win32 / POSIX)** — 64-bit-safe QuakeC v6/v7 + CSQC VM (`progs.dat`/`csprogs.dat`), `id1`/`hipnotic`/`rogue`/Arcane Dimensions 1.80 on OpenGL & Vulkan, live `game <mod>`, Mods/Maps/Server Browsers, widescreen HUD, speedrun demo tooling, `.dem`/`.sav`, UDP `slist` & Protocol `15`, and bidirectional `QuakeSpasm-Spiked` interop live-verified; 1997 `Winquake.exe` desktop interop & full campaign playthroughs open ([guide](docs/GAMES.md#quake-q1)). |
 | Quake | Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | **Playable (Win64 / Win32 / POSIX)** — immutable `q1re` profile (`QuakeEX.kpf` + `id1/`), `$qc_*` localization, `dopa`/`mg1`, Nine Inch Nails OGG music, and live-toggleable `r_q1_md5` GPU-skinned MD5 + `.lmp` glowmap overrides live-verified on OpenGL & Vulkan; full campaign playthroughs open ([guide](docs/GAMES.md#quake-rerelease-q1re)). |
 | Quake | Hexen II (retail `data1` + *Portal of Praevus* `portals` & demo) | `hexen2` (`hx2`, `hexen-2`, `hexenii`, `hexen-ii`) | **Fixture-verified (Win64 / Win32 / POSIX)** — architecture-neutral HexenC VM (`progs.dat`/`progs2.dat`, 118 builtins), 8-hull BSP29, `RAPO` v50 MDL, `IDSP` v2 SPR, 6-hull physics & `movechain`, Protocol `18`/`19` (UDP `26900`), `H2_CE_*` effects, hub saves, HUD/RPG sheet/objectives, and gothic native menus verified on OpenGL & Vulkan synthetic fixtures; live retail `data1/pak0.pak`/`pak1.pak`/`portals/pak3.pak` and retail peer interop await user-supplied retail files ([guide](docs/GAMES.md#hexen-ii-hexen2)). |
-| Quake II | Quake II (retail `3.05`–`3.20`/`3.21` + `xatrix`, `rogue`, `ctf`, *Zaero*, *Juggernaut*) | `q2` (`quake2`, `q2-retail`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (20/20 maps, VFS `.cin`, Visor HUD, Protocol `31` demos), and full retail 1998 *Juggernaut* (25/25 maps, Yamagi `.ent` mapfixes, `ntro.cin`, Protocol `26` demos) on OpenGL & Vulkan (plus 8 classic mods), bidirectional 1998 retail `quake2.exe` saves & Protocol `34` interop, demos `26`–`34` + MVD/GTV, and Linux `libcurl` HTTP downloads live-verified; standalone `3.05`–`3.19` DLLs & full manual campaign playthroughs open ([guide](docs/GAMES.md#quake-ii-q2)). |
+| Quake II | Quake II (retail `3.05`–`3.20`/`3.21` + `xatrix`, `rogue`, `ctf`, *Zaero*, *Juggernaut*) | `q2` (`quake2`, `q2-retail`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (20/20 maps) and *Juggernaut* (25/25 maps) on OpenGL & Vulkan, exhaustive `109 / 109` retail map sweep, bidirectional 1998 retail `quake2.exe` saves on **both OpenGL & Vulkan** (`0x20000000` DLL base reservation) & Protocol `34` interop, 25+ classic mods (*Rocket Arena 2*, *JailBreak*, *Eraser Bot*, *WOD Xtreme*, etc.) + opt-in `fs_allow_pk3` HD packs, demos `26`–`34` + MVD/GTV, and Linux `libcurl` HTTP downloads live-verified; standalone `3.05`–`3.19` DLLs & full manual campaign playthroughs open ([guide](docs/GAMES.md#quake-ii-q2)). |
 | Quake II | Quake II Demo (official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`, `quake2-demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
 | Quake II | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`, `quake2-test`) | **Supported (Win32 x86 — 4 / 4 gates `PASS`)** — live-verified against October 1997 retail `q2test` (`demo1`–`demo3` on OpenGL & Vulkan, isolated 42-import API v1 proxy, classic saves + Oct 1997 `save0`, 582-frame Protocol `25` demo) ([guide](docs/GAMES.md#quake-ii-test-q2-test)). |
 | Quake II | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`, `q2-rerelease`, `rerelease`) | **Playable (Win64 x64 — 6 / 8 gates `PASS`)** — stock retail `game_x64.dll`, `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (including *Call of the Machine* `35.6 MB` `QBSP` & *Quake II 64*), 20-weapon radial wheel + DOF, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and quiet offline service boundary verified; physical audio/controller & `ONL-02` sign-off open ([guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+| Quake II | KMQuake2 / Lazarus (Extended Quake II 0.20–0.21 Campaigns & Mods) | `kmq2` (`kmquake2`, `lazarus`, `kmq2-lazarus`) | **Playable (Win64 / Win32 — `Q2CL-03` closed)** — isolated `kmq2` profile + launcher companion card, generalized 32/64-bit `kmq2_proxy` (`11 / 11` real DLLs live-verified), `.pk3` + `basegame`..`basegame3`, cross-process zlib `.savz` saves, `.arena` + `levelshots/` in Classic & RmlUi menus, and OpenGL/Vulkan world + model `.script` shader parity live-verified ([guide](docs/GAMES.md#kmquake2-lazarus-kmq2)). |
 | Licensee | SiN / SiN Gold (1998 Ritual Entertainment + *Wages of Sin*) | `sin` (`sin1`, `singold`, `sin-gold`, `sin_gold`) | **Assets & ABI verified (Win64 / Win32)** — standalone `base/` (`2015`/`ctf` mods), `SPAK`/`SRPK` `.sin` archives, `RBSP` v1, `.swl` textures, `SDEF`+`SBM`+`SAM` animated models, `SPRT`, `.mus` music, SiN HUD on OpenGL & Vulkan, `.dm2` (`3436`), save/load, and 90-slot `GetGameApi` v13/v14 `sin_proxy` verified against real SiN assets (`silo`, `museum`) + v14 probe DLL; retail 1998/Gold 32-bit `gamex86.dll`, retail `SPAK`, and Protocol `41` interop open ([guide](docs/GAMES.md#sin-sin)). |
 | Licensee | Heretic II (1998 Raven Software / Activision) | `heretic2` (`htic2`, `heretic-ii`, `heretic-2`, `hereticii`) | **Playable (Win32 x86)** — standalone `base/` + `Htic2-*.pak`, retail `gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy, `.m8`/`.m32`/16-node `.fm` (Corvus mesh hiding)/`.sp2`/`.fnt`/`.bk`/`.smk`/OGG on OpenGL & Vulkan, third-person camera, Client Effects, native HUD, `.dm2`, cross-process retail saves + retail `save0`, and UDP `28910` MP verified; retail `Heretic2.exe` Protocol `51` interop, retail `.dm2`, full campaign & custom menus open ([guide](docs/GAMES.md#heretic-ii-heretic2)). |
 | Licensee | Kingpin: Life of Crime (1999 Xatrix / Interplay) | `kingpin` (`kp`, `kpin`, `kingpin-life-of-crime`) | **Playable on 1999 Demo (Win32 x86)** — standalone `main/`, isolated Retail/Demo `gamex86.dll` proxy, clean-room `IDPX` v4 MDX multi-subobject actors & viewmodels, embedded-palette PCX & `.tga` textures, OpenGL & Vulkan parity, Kingpin HUD, OpenAL `voice_pitch`, cross-process saves, Protocol `31` `.dm2`, and live UDP `31510` MP verified on 1999 Demo; full retail `v1.00`–`v1.21` campaign & retail `kingpin.exe` interop open ([guide](docs/GAMES.md#kingpin-life-of-crime-kingpin)). |
@@ -123,7 +124,7 @@ reads them without modifying them.
 
 ### Available today
 
-- **Immutable startup profiles & unified multi-arch launcher** — nineteen
+- **Immutable startup profiles & unified multi-arch launcher** — twenty
   registered profiles across seventeen id Tech 2 titles with deterministic
   archive-marker detection (`com_gameProfile auto`), strict per-profile ABI and
   protocol isolation, and the standalone SDL3 + Dear ImGui
@@ -269,7 +270,7 @@ isolated writable folder (`homedir`):
 .\fntech2.exe +set com_gameProfile ufoai +set basedir "<UFOAI-2.5 folder>" +set homedir ".\.tmp\ufoai-home" +set vid_fullscreen 0
 ```
 
-Useful console commands once in-game: `gameList` (inspect all 19 profiles),
+Useful console commands once in-game: `gameList` (inspect all 20 profiles),
 `r_renderer vulkan` / `opengl` (switch renderer live), `preset vanilla` /
 `software` / `verite` / `mystique` / `powervr` / `voodoo2` / `psx` / `n64` / `competitive` / `balanced` / `ultra`,
 `ui_backend modern` / `classic`, and `addbot` (zero-authoring Recast/Detour
@@ -296,8 +297,8 @@ record.
   auto-dispatching 64-bit/32-bit profiles with `fntech2-launcher`.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, presets,
   renderers, home folders, console basics, bots, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — all nineteen profiles (`q1`, `q1re`, `hexen2`,
-  `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`,
+- [Games Guide](docs/GAMES.md) — all twenty profiles (`q1`, `q1re`, `hexen2`,
+  `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`,
   `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,
   `paintball2`, and `ufoai`), module architecture boundaries, and current status.
 - [Migration Guide](docs/MIGRATION.md) — switching cleanly from Steam KEX,

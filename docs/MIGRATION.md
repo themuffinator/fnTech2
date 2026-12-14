@@ -24,7 +24,7 @@ per-mod config isolation).
    need to copy files into your Steam, GOG, or retail game folders).
 2. Double-click **`fntech2-launcher.exe`** in the root folder.
 3. The launcher automatically discovers your read-only Steam, GOG, Xbox, and
-   local installations across all nineteen id Tech 2 profiles and dispatches
+   local installations across all twenty id Tech 2 profiles and dispatches
    the matching `win64/fntech2.exe` (for 64-bit and architecture-neutral
    titles) or `win32/fntech2.exe` (for 32-bit retail DLL titles) automatically.
 4. Select any card to choose a **Mod**, **Map**, and **Skill** inline before

@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all nineteen registered id Tech 2 profiles
+Every build of fnTech2 includes all twenty registered id Tech 2 profiles
 spanning seventeen titles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
-`q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`,
+`q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`) and, when
 built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
 both the **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -17,7 +17,7 @@ and launch installed copies through the standalone
 game.
 
 **Full unified compatibility across the `1.0` core milestone and the complete
-nineteen-profile catalog is not yet complete** (`q2-test` has met all four of
+twenty-profile catalog is not yet complete** (`q2-test` has met all four of
 its compatibility gates on Windows x86 and `q2re` has passed `6 / 8` gates on
 Windows x64, while every other profile still carries open or partial gates) —
 see the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
@@ -34,6 +34,7 @@ behind each gate.
 | Quake II | `q2-demo` | `baseq2` | Native classic demo API (`gamex86.dll` Win32 x86) | [Quake II Demo (`q2-demo`)](#quake-ii-demo-q2-demo) |
 | Quake II | `q2-test` | `baseq2` | Isolated Oct 1997 API v1 proxy (`gamex86.dll` Win32 x86) | [Quake II Test (`q2-test`)](#quake-ii-test-q2-test) |
 | Quake II | `q2re` | `baseq2` | Native Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll` Win64 x64) | [Quake II Rerelease (`q2re`)](#quake-ii-rerelease-q2re) |
+| Quake II | `kmq2` | `baseq2` | Isolated KMQuake2 0.20–0.21 / Lazarus proxy (`kmq2gamex64`/`x86`, x64 & x86) | [KMQuake2 / Lazarus (`kmq2`)](#kmquake2-lazarus-kmq2) |
 | Licensee | `sin` | `base` | Isolated SiN `GetGameApi` v13/v14 proxy (`gamex86.dll` Win32 x86) | [SiN (`sin`)](#sin-sin) |
 | Licensee | `heretic2` | `base` | Isolated 77-import proxy + `quake2.dll` shim (`gamex86.dll` Win32 x86) | [Heretic II (`heretic2`)](#heretic-ii-heretic2) |
 | Licensee | `kingpin` | `main` | Isolated Retail/Demo proxy (`main/gamex86.dll` Win32 x86) | [Kingpin: Life of Crime (`kingpin`)](#kingpin-life-of-crime-kingpin) |
@@ -261,6 +262,36 @@ behind each gate.
   accepted non-goal), and honest offline service failure are live-verified.
   Subjective physical OpenAL listening/HRTF (`AUD-01`) and physical controller
   hardware sign-off (`INP-01`) remain open in the ledger.
+
+## KMQuake2 / Lazarus (`kmq2`)
+
+- **Canonical key**: `kmq2` (aliases: `kmquake2`, `lazarus`, `kmq2-lazarus`)
+- **Base directory**: `baseq2` (mounts `.pak`, `.pkz`, and `.pk3` archives natively;
+  supports KMQuake2 multi-mod stacking via `basegame` / `basegame2` / `basegame3`)
+- **Scope**: General KMQuake2 `0.20`–`0.21` and *Lazarus* single-player campaigns
+  and community mods (including `missionpack`, `zaero`, `rogue`, `xatrix`,
+  `awaken2`, `3zb2`, `.pk3` maps, and Lazarus campaign packs), with extended
+  limits (`8192` edicts/models, `2048` images, `+/-32768` coordinates), custom
+  temp entities, dynamic `svc_fog` / `svc_sky`, loop attenuation, bounds-checked
+  zlib `.savz` savegames, Quake 3-style `scripts/*.arena` metadata and
+  `levelshots/` previews in Classic & Modern RmlUi menus, and generalized OpenGL
+  & Vulkan world + model `.script` material shaders (`animmap`, `scroll`, `turb`,
+  `rotate`/`scale`/`stretch`, spherical `envmap`, animated `glow`, `detail`
+  mod2x, `alphatest`, `twosided`, `noshadow`, lightmapped translucent glass, and
+  planar `mirror` / `func_reflect`).
+- **Native module boundary**: Supports both 64-bit (`kmq2gamex64.dll`,
+  `kmq2game*.so`/`.dylib`) and 32-bit (`kmq2gamex86.dll`) KMQuake2/Lazarus
+  modules through the isolated generalized `kmq2_proxy` (`src/server/kmq2_proxy/`),
+  strictly separated from retail `q2` and `q2re`. `fntech2-launcher` surfaces a
+  dedicated **KMQuake2 / Lazarus** companion card whenever KMQuake2 modules are
+  present under an installation.
+- **Current status**: **Playable on Windows x64 (`win64-dev`) and Windows x86
+  (`win32-dev`) — `Q2CL-03` closed**. Live-verified across `11 / 11` real Win64
+  & Win32 KMQuake2/Lazarus DLLs, cross-process `.savz` save/load on Win64 &
+  Win32, Classic & Modern RmlUi `.arena` + `levelshots/` previews, and
+  pixel-verified OpenGL & Vulkan world/model `.script` shader parity. Full
+  multi-campaign playthroughs and physical audio/controller checks remain open in
+  the ledger.
 
 ## Gravity Bone (`gravitybone`)
 

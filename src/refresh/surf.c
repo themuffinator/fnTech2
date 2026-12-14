@@ -809,7 +809,8 @@ static void GL_WorldMdi_Build(void)
             continue;
         if (!(surf->statebits & GLS_TEXTURE_REPLACE))
             continue;
-        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next)
+        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next ||
+            surf->texinfo->kmq2_script)
             continue;
         if (surf->numsurfedges < 3 || !surf->texinfo->image->texnum)
             continue;
@@ -867,7 +868,8 @@ static void GL_WorldMdi_Build(void)
             continue;
         if (!(surf->statebits & GLS_TEXTURE_REPLACE))
             continue;
-        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next)
+        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next ||
+            surf->texinfo->kmq2_script)
             continue;
         if (surf->numsurfedges < 3 || !surf->texinfo->image->texnum)
             continue;
@@ -2625,6 +2627,13 @@ static uint32_t color_for_surface(const mface_t *surf)
         return COLOR_RGBA(255, 255, 255, a).u32;
     }
 
+    const kmq2_skin_script_t *sc = (surf->texinfo && surf->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
+    if (sc && sc->alpha < 1.0f) {
+        byte a = (byte)Q_clipf(sc->alpha * 255.0f + 0.5f, 1.0f, 255.0f);
+        return COLOR_RGBA(255, 255, 255, a).u32;
+    }
+
     if (surf->drawflags & SURF_TRANS33)
         return gl_static.inverse_intensity_33;
 
@@ -2639,6 +2648,11 @@ static uint32_t color_for_surface(const mface_t *surf)
 
 static bool enable_intensity_for_surface(const mface_t *surf)
 {
+    const kmq2_skin_script_t *sc = (surf->texinfo && surf->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
+    if (sc && sc->lightmap && surf->lightmap)
+        return true;
+
     // enable for any surface with a lightmap in BSPX maps
     if (surf->lightmap && gl_static.world.cache->has_bspx)
         return true;
@@ -2700,6 +2714,19 @@ static glStateBits_t statebits_for_surface(const mface_t *surf)
 
     if (surf->drawflags & SURF_N64_SCROLL_FLIP)
         statebits |= GLS_SCROLL_FLIP;
+
+    const kmq2_skin_script_t *sc = (surf->texinfo && surf->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
+    if (sc) {
+        if (sc->twosided)
+            statebits |= GLS_CULL_DISABLE;
+        if (sc->alphatest)
+            statebits |= GLS_ALPHATEST_ENABLE;
+        if (sc->blend_add)
+            statebits = (statebits & ~GLS_BLEND_MASK) | GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+        else if (sc->blend_alpha || sc->alpha < 1.0f)
+            statebits = (statebits & ~GLS_BLEND_MASK) | GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
+    }
 
     return statebits;
 }
@@ -2883,7 +2910,14 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     if (!surf->lightmap)
         return;
 
-    if (surf->drawflags & gl_static.nolm_mask)
+    const kmq2_skin_script_t *sc = (surf->texinfo && surf->texinfo->kmq2_script)
+                                 ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
+    if (sc && sc->fullbright)
+        return;
+
+    bool allow_script_lm = (sc && sc->lightmap &&
+                            !(surf->drawflags & (SURF_SKY | SURF_NODRAW | SURF_WARP)));
+    if (!allow_script_lm && (surf->drawflags & gl_static.nolm_mask))
         return;
 
     smax = surf->lm_width;
@@ -3141,7 +3175,13 @@ static void set_world_size(const mnode_t *node)
     for (i = 0, size = 0; i < 3; i++)
         size = max(size, node->maxs[i] - node->mins[i]);
 
-    if (size > 4096)
+    if (size > 32768)
+        gl_static.world.size = 65536;
+    else if (size > 16384)
+        gl_static.world.size = 32768;
+    else if (size > 8192)
+        gl_static.world.size = 16384;
+    else if (size > 4096)
         gl_static.world.size = 8192;
     else if (size > 2048)
         gl_static.world.size = 4096;
@@ -3185,6 +3225,7 @@ void GL_FreeWorld(void)
     BSP_Free(gl_static.world.cache);
     Z_Free(gl_static.world.vertices);
     Z_Free(gl_static.world.indices);
+    Z_Free(gl_static.world.mat_scripts);
     GL_ResetFaceBuckets(0);
     GL_DeleteBuffers(1, &gl_static.world.buffer);
     if (gl_static.world.index_buffer) {
@@ -3493,13 +3534,69 @@ void GL_LoadWorld(const char *name)
 
     gl_static.world.has_trans_warp = false;
 
+    /* Load KMQuake2 world material .script shaders (scripts/*.script + textures/<name>.script) */
+    Kmq2Script_LoadWorldScripts();
+    bool any_world_script = false;
+    for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+        const kmq2_skin_script_t *sc = Kmq2Script_FindWorldMaterial(info->name);
+        info->kmq2_script = sc;
+        if (sc) {
+            any_world_script = true;
+            if (sc->nodraw)
+                info->draw_flags |= SURF_NODRAW;
+            if (sc->alphatest)
+                info->draw_flags |= SURF_ALPHATEST;
+            if (sc->has_tcmod_turb)
+                info->draw_flags |= SURF_WARP;
+            if ((sc->blend_alpha || sc->blend_add || sc->alpha < 1.0f) &&
+                !(info->draw_flags & SURF_TRANS_MASK)) {
+                info->draw_flags |= SURF_TRANS66;
+            }
+        }
+    }
+
+    if (any_world_script && bsp->numtexinfo > 0) {
+        gl_static.world.mat_scripts = R_Mallocz((size_t)bsp->numtexinfo * sizeof(gl_world_mat_script_t));
+        gl_static.world.num_mat_scripts = bsp->numtexinfo;
+        for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+            const kmq2_skin_script_t *sc = (const kmq2_skin_script_t *)info->kmq2_script;
+            if (!sc)
+                continue;
+            gl_world_mat_script_t *wms = &gl_static.world.mat_scripts[i];
+            wms->sc = sc;
+            for (int f = 0; f < sc->anim_count && f < KMQ2_SCRIPT_MAX_ANIM_FRAMES; f++) {
+                image_t *img = IMG_Find(sc->anim_images[f], IT_WALL, IF_REPEAT);
+                if (img && img != R_NOTEXTURE)
+                    wms->anim_images[wms->anim_count++] = img;
+            }
+            if (sc->glow_image[0]) {
+                image_t *img = IMG_Find(sc->glow_image, IT_WALL, IF_REPEAT);
+                if (img && img != R_NOTEXTURE)
+                    wms->glow_image = img;
+            }
+            if (sc->detail_image[0]) {
+                image_t *img = IMG_Find(sc->detail_image, IT_WALL, IF_REPEAT);
+                if (img && img != R_NOTEXTURE)
+                    wms->detail_image = img;
+            }
+            if (sc->envmap > 0.0f) {
+                image_t *img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
+                if (img && img != R_NOTEXTURE)
+                    wms->env_image = img;
+            }
+        }
+    }
+
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
         surf->drawflags &= ~(DSURF_UNDERWATER | DSURF_REFLECT);
         surf->drawflags |= surf->texinfo->draw_flags & ~(DSURF_PLANEBACK | DSURF_UNDERWATER | DSURF_REFLECT);
 
-        if (surf->texinfo && (Q_stristr(surf->texinfo->name, "mirror") ||
+        const kmq2_skin_script_t *face_sc = (surf->texinfo && surf->texinfo->kmq2_script)
+                                          ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
+        if (surf->texinfo && ((face_sc && face_sc->mirror) ||
+                              Q_stristr(surf->texinfo->name, "mirror") ||
                               Q_stristr(surf->texinfo->name, "reflect"))) {
             surf->drawflags |= DSURF_REFLECT;
         }

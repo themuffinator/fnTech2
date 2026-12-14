@@ -15,14 +15,18 @@ version.
 */
 
 /*
- * Isolated KMQuake2 server game ABI proxy for Blendo Games profiles:
- *   - Gravity Bone (kmq2gamex86.dll, 47 game_import_t entries)
+ * Isolated KMQuake2 server game ABI proxy supporting:
+ *   - Gravity Bone (kmq2gamex86.dll, 47 game_import_t entries, 104B entity_state_t)
  *   - Thirty Flights of Loving (kmq2gamex86.dll / kmq2gamex64.{dll,so,dylib},
- *     59 game_import_t entries)
+ *     59 game_import_t entries, 104B entity_state_t)
+ *   - Standard KMQuake2 0.20-0.21 / Lazarus (kmq2gamex86.dll / kmq2gamex64.dll /
+ *     kmq2game*.so / .dylib, 59 game_import_t entries, 100B entity_state_t with
+ *     LOOP_SOUND_ATTENUATION)
  */
 
 #include "../server.h"
 #include "kmq2_proxy.h"
+#include "server/save_kmq2.h"
 #include "shared/base85.h"
 #include "common/game3_convert.h"
 #include "common/files.h"
@@ -34,10 +38,26 @@ version.
 #endif
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #define KMQ2_MAX_SHADOW_CVARS   512
 #define KMQ2_MAX_WRITE_OPS      1024
 #define KMQ2_MAX_OPEN_FILES     64
+
+typedef struct {
+    bool        in_use;
+    bool        is_zip;
+    bool        writable;
+    qhandle_t   fs_handle;
+    char        zip_os_path[MAX_OSPATH];
+    char        entry_name[MAX_QPATH];
+    byte        *mem_buf;
+    size_t      mem_size;
+    size_t      mem_cap;
+    size_t      mem_pos;
+} kmq2_open_file_t;
 
 typedef struct {
     kmq2_cvar_t kmq2;
@@ -69,7 +89,7 @@ static game_import_t        game_import;
 static kmq2_game_export_t   *kmq2_export;
 static game_export_t        game_export;
 static edict_t              *server_edicts;
-static bool                 kmq2_is_tfol;
+static kmq2_abi_mode_t      kmq2_abi_mode;
 static bool                 in_read_level;
 static kmq2_edict_t         *active_think_edict;
 
@@ -80,10 +100,20 @@ static kmq2_write_op_t      staged_ops[KMQ2_MAX_WRITE_OPS];
 static int                  num_staged_ops;
 static bool                 staged_overflow;
 
-static qhandle_t            open_file_handles[KMQ2_MAX_OPEN_FILES];
+static kmq2_open_file_t     open_files[KMQ2_MAX_OPEN_FILES];
 
+#define KMQ2_IS_TFOL()          (kmq2_abi_mode == KMQ2_ABI_TFOL)
+#define KMQ2_IS_STANDARD()      (kmq2_abi_mode == KMQ2_ABI_STANDARD)
 #define KMQ2_EDICT_NUM(n)       ((kmq2_edict_t *)((byte *)kmq2_export->edicts + (size_t)kmq2_export->edict_size * (size_t)(n)))
+#define KMQ2_STD_EDICT_NUM(n)   ((kmq2_std_edict_t *)((byte *)kmq2_export->edicts + (size_t)kmq2_export->edict_size * (size_t)(n)))
 #define NUM_FOR_KMQ2_EDICT(e)   ((int)(((byte *)(e) - (byte *)kmq2_export->edicts) / kmq2_export->edict_size))
+
+static inline kmq2_gclient_t *kmq2_get_edict_client(kmq2_edict_t *ent)
+{
+    if (!ent)
+        return NULL;
+    return KMQ2_IS_STANDARD() ? ((kmq2_std_edict_t *)ent)->client : ent->client;
+}
 
 static void sync_single_edict_server_to_game(int index);
 static void sync_edicts_server_to_game(void);
@@ -332,8 +362,11 @@ static bool flush_staged_ops_to_engine(void)
             float density_f = 0.0f;
             if (enable) {
                 if (model == 0) {
-                    int denom = fog_far > 64 ? fog_far : 64;
+                    int span = fog_far - fog_near;
+                    int denom = span > 64 ? span : (fog_far > 64 ? fog_far : 64);
                     density_f = 110.7f / (float)denom;
+                } else if (model == 2) {
+                    density_f = (float)Q_clip(density, 0, 100) * 0.0080f;
                 } else {
                     density_f = (float)Q_clip(density, 0, 100) * 0.0064f;
                 }
@@ -355,12 +388,42 @@ static bool flush_staged_ops_to_engine(void)
             return true;
         }
 
+        /* 1b. Optional KMQuake2 fork svc_sky (22) -> dynamic CS_SKY configstring */
+        if (svc == KMQ2_SVC_SKY && num_staged_ops >= 2 && staged_ops[1].type == KMQ2_OP_STRING) {
+            game_import.configstring(CS_SKY, staged_ops[1].s ? staged_ops[1].s : "");
+            if (num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_FLOAT)
+                game_import.configstring(CS_SKYROTATE, va("%f", staged_ops[2].f));
+            if (num_staged_ops >= 4 && staged_ops[3].type == KMQ2_OP_POS)
+                game_import.configstring(CS_SKYAXIS, va("%f %f %f",
+                                         staged_ops[3].v[0], staged_ops[3].v[1], staged_ops[3].v[2]));
+            clear_staged_ops();
+            return false;
+        }
+
         /* 2. Temp entities */
         if (svc == svc_temp_entity && num_staged_ops >= 2 && staged_ops[1].type == KMQ2_OP_BYTE) {
             int te = staged_ops[1].i;
 
+            /* TE_FLAME (32) is unimplemented in q2proto; tunnel safely via TE_SPLASH */
+            if (te == TE_FLAME) {
+                vec3_t pos = { 0.0f, 0.0f, 0.0f };
+                vec3_t dir = { 0.0f, 0.0f, 1.0f };
+                if (num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS)
+                    VectorCopy(staged_ops[2].v, pos);
+                if (num_staged_ops >= 4 && staged_ops[3].type == KMQ2_OP_DIR)
+                    VectorCopy(staged_ops[3].v, dir);
+                game_import.WriteByte(svc_temp_entity);
+                game_import.WriteByte(TE_SPLASH);
+                game_import.WriteByte(TE_FLAME);
+                game_import.WritePosition(pos);
+                game_import.WriteDir(dir);
+                game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC);
+                clear_staged_ops();
+                return true;
+            }
+
             /* TFoL hijacks TE_HEATBEAM (38) as single-pos music notes */
-            if (kmq2_is_tfol && te == TE_HEATBEAM && num_staged_ops == 3 && staged_ops[2].type == KMQ2_OP_POS) {
+            if (KMQ2_IS_TFOL() && te == TE_HEATBEAM && num_staged_ops == 3 && staged_ops[2].type == KMQ2_OP_POS) {
                 static const vec3_t up_dir = { 0.0f, 0.0f, 1.0f };
                 game_import.WriteByte(svc_temp_entity);
                 game_import.WriteByte(TE_SPLASH);
@@ -372,9 +435,8 @@ static bool flush_staged_ops_to_engine(void)
                 return true;
             }
 
-            /* Custom Blendo / KMQuake2 pos+dir temp entities tunneled via TE_SPLASH */
-            if (te == KMQ2_TE_REDBLASTER || te == KMQ2_TE_SHOCKSPLASH ||
-                (te >= KMQ2_TE_FREONHIT && te <= KMQ2_TE_SHRED)) {
+            /* Shared KMQuake2 / Blendo red blaster & shockwave splash */
+            if (te == KMQ2_TE_REDBLASTER || te == KMQ2_TE_SHOCKSPLASH) {
                 vec3_t pos = { 0.0f, 0.0f, 0.0f };
                 vec3_t dir = { 0.0f, 0.0f, 1.0f };
                 if (num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS)
@@ -392,30 +454,98 @@ static bool flush_staged_ops_to_engine(void)
                 return true;
             }
 
-            if (te == KMQ2_TE_BLASTER_COLORED && num_staged_ops >= 4 &&
-                staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_DIR) {
-                game_import.WriteByte(svc_temp_entity);
-                game_import.WriteByte(TE_BLASTER2);
-                game_import.WritePosition(staged_ops[2].v);
-                game_import.WriteDir(staged_ops[3].v);
-                clear_staged_ops();
-                return true;
-            }
+            if (KMQ2_IS_STANDARD()) {
+                /* Standard KMQuake2 0.20-0.21: 58 = TE_BLASTER_COLORED, 59 = TE_RAILTRAIL_COLORED */
+                if (te == KMQ2_STD_TE_BLASTER_COLORED && num_staged_ops >= 4 &&
+                    staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_DIR) {
+                    int r = (num_staged_ops >= 5) ? Q_clip(staged_ops[4].i, 0, 255) : 50;
+                    int g = (num_staged_ops >= 6) ? Q_clip(staged_ops[5].i, 0, 255) : 235;
+                    int b = (num_staged_ops >= 7) ? Q_clip(staged_ops[6].i, 0, 255) : 50;
+                    int rgb332 = ((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6);
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_SPLASH);
+                    game_import.WriteByte(rgb332);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WriteDir(staged_ops[3].v);
+                    game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC_RGB);
+                    clear_staged_ops();
+                    return true;
+                }
 
-            if (te == KMQ2_TE_RAILTRAIL_COLORED && num_staged_ops >= 4 &&
-                staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_POS) {
-                game_import.WriteByte(svc_temp_entity);
-                game_import.WriteByte(TE_RAILTRAIL);
-                game_import.WritePosition(staged_ops[2].v);
-                game_import.WritePosition(staged_ops[3].v);
-                clear_staged_ops();
-                return true;
-            }
+                if (te == KMQ2_STD_TE_RAILTRAIL_COLORED && num_staged_ops >= 4 &&
+                    staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_POS) {
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_RAILTRAIL);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WritePosition(staged_ops[3].v);
+                    clear_staged_ops();
+                    return true;
+                }
 
-            /* Drop unrecognized KMQuake2-only decorative TEs rather than breaking q2proto */
-            if (te >= KMQ2_TE_STAIN && te <= KMQ2_TE_WEATHERFX) {
-                clear_staged_ops();
-                return false;
+                /* Drop any unrecognized custom standard-KMQ2 TE >= 60 rather than breaking q2proto */
+                if (te >= 60) {
+                    clear_staged_ops();
+                    return false;
+                }
+            } else {
+                /* Blendo Games custom TEs (Gravity Bone / Thirty Flights of Loving) */
+                if (te >= KMQ2_TE_FREONHIT && te <= KMQ2_TE_SHRED) {
+                    vec3_t pos = { 0.0f, 0.0f, 0.0f };
+                    vec3_t dir = { 0.0f, 0.0f, 1.0f };
+                    if (num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS)
+                        VectorCopy(staged_ops[2].v, pos);
+                    if (num_staged_ops >= 4 && staged_ops[3].type == KMQ2_OP_DIR)
+                        VectorCopy(staged_ops[3].v, dir);
+
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_SPLASH);
+                    game_import.WriteByte(te);
+                    game_import.WritePosition(pos);
+                    game_import.WriteDir(dir);
+                    game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                if (te == KMQ2_TE_STAIN && num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS) {
+                    vec3_t dir = { 0.0f, 0.0f, 1.0f };
+                    if (num_staged_ops >= 4 && staged_ops[3].type == KMQ2_OP_DIR)
+                        VectorCopy(staged_ops[3].v, dir);
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_SPLASH);
+                    game_import.WriteByte(KMQ2_TE_TUNNEL_STAIN);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WriteDir(dir);
+                    game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                if (te == KMQ2_TE_BLASTER_COLORED && num_staged_ops >= 4 &&
+                    staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_DIR) {
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_BLASTER2);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WriteDir(staged_ops[3].v);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                if (te == KMQ2_TE_RAILTRAIL_COLORED && num_staged_ops >= 4 &&
+                    staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_POS) {
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_RAILTRAIL);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WritePosition(staged_ops[3].v);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                /* Drop unrecognized KMQuake2-only decorative TEs rather than breaking q2proto */
+                if (te >= KMQ2_TE_SMOKEPUFF && te <= KMQ2_TE_WEATHERFX) {
+                    clear_staged_ops();
+                    return false;
+                }
             }
         }
     }
@@ -643,8 +773,9 @@ static void wrap_Pmove(kmq2_pmove_t *pmove)
     kmq2_pmove_params_t params;
     memset(&params, 0, sizeof(params));
 
-    if (active_think_edict && active_think_edict->client) {
-        const kmq2_player_state_t *ps = &active_think_edict->client->ps;
+    kmq2_gclient_t *cl = kmq2_get_edict_client(active_think_edict);
+    if (cl) {
+        const kmq2_player_state_t *ps = &cl->ps;
         params.maxspeed   = (float)ps->maxspeed;
         params.duckspeed  = (float)ps->duckspeed;
         params.waterspeed = (float)ps->waterspeed;
@@ -652,7 +783,7 @@ static void wrap_Pmove(kmq2_pmove_t *pmove)
         params.stopspeed  = (float)ps->stopspeed;
     }
 
-    params.fly_speed_mult = kmq2_is_tfol ? 4.0f : 1.0f;
+    params.fly_speed_mult = KMQ2_IS_TFOL() ? 4.0f : 1.0f;
     if (sv.configstrings[svs.csr.airaccel][0])
         params.airaccelerate = (float)atof(sv.configstrings[svs.csr.airaccel]);
 
@@ -683,31 +814,56 @@ static char *wrap_args(void)
  * KMQuake2 / Blendo filesystem extension imports (entries 45..59)
  * ------------------------------------------------------------------------- */
 
-static int register_open_handle(qhandle_t h)
+static int alloc_open_file_slot(kmq2_open_file_t **out_slot)
 {
     for (int i = 0; i < KMQ2_MAX_OPEN_FILES; i++) {
-        if (!open_file_handles[i]) {
-            open_file_handles[i] = h;
+        if (!open_files[i].in_use) {
+            memset(&open_files[i], 0, sizeof(open_files[i]));
+            open_files[i].in_use = true;
+            if (out_slot)
+                *out_slot = &open_files[i];
             return i + 1;
         }
     }
     return 0;
 }
 
-static qhandle_t lookup_open_handle(kmq2_fileHandle_t f)
+static kmq2_open_file_t *lookup_open_file(kmq2_fileHandle_t f)
 {
     if (f <= 0 || f > KMQ2_MAX_OPEN_FILES)
-        return 0;
-    return open_file_handles[f - 1];
+        return NULL;
+    if (!open_files[f - 1].in_use)
+        return NULL;
+    return &open_files[f - 1];
+}
+
+static void close_open_file_slot(kmq2_open_file_t *slot)
+{
+    if (!slot || !slot->in_use)
+        return;
+
+    if (slot->is_zip) {
+        if (slot->writable && slot->zip_os_path[0] && slot->entry_name[0]) {
+            char dir_buf[MAX_OSPATH];
+            Q_strlcpy(dir_buf, slot->zip_os_path, sizeof(dir_buf));
+            FS_CreatePath(dir_buf);
+            Kmq2Save_UpsertZipEntryToOSFile(slot->zip_os_path, slot->entry_name,
+                                            slot->mem_buf ? slot->mem_buf : (const byte *)"",
+                                            slot->mem_size);
+        }
+        Z_Free(slot->mem_buf);
+    } else if (slot->fs_handle) {
+        FS_CloseFile(slot->fs_handle);
+    }
+
+    memset(slot, 0, sizeof(*slot));
 }
 
 static void close_all_open_handles(void)
 {
     for (int i = 0; i < KMQ2_MAX_OPEN_FILES; i++) {
-        if (open_file_handles[i]) {
-            FS_CloseFile(open_file_handles[i]);
-            open_file_handles[i] = 0;
-        }
+        if (open_files[i].in_use)
+            close_open_file_slot(&open_files[i]);
     }
 }
 
@@ -806,48 +962,161 @@ static int wrap_OpenFile(const char *name, kmq2_fileHandle_t *f, kmq2_fsMode_t m
     if (ret < 0 || !h)
         return -1;
 
-    int slot = register_open_handle(h);
+    kmq2_open_file_t *slot_ptr = NULL;
+    int slot = alloc_open_file_slot(&slot_ptr);
     if (!slot) {
         FS_CloseFile(h);
         return -1;
     }
 
+    slot_ptr->is_zip = false;
+    slot_ptr->fs_handle = h;
     *f = slot;
     return (int)ret;
+}
+
+static bool kmq2_resolve_zip_os_path(const char *zipName, char *out, size_t out_size)
+{
+    if (!zipName || !zipName[0] || !out || !out_size)
+        return false;
+#if defined(_WIN32)
+    bool is_abs = (zipName[0] == '/' || zipName[0] == '\\' ||
+                   (zipName[1] == ':' && (zipName[2] == '/' || zipName[2] == '\\')));
+#else
+    bool is_abs = (zipName[0] == '/');
+#endif
+    if (is_abs) {
+        return Q_strlcpy(out, zipName, out_size) < out_size;
+    }
+    return Q_snprintf(out, out_size, "%s/%s", fs_gamedir, zipName) < out_size;
 }
 
 static int wrap_OpenCompressedFile(const char *zipName, const char *fileName,
                                    kmq2_fileHandle_t *f, kmq2_fsMode_t mode)
 {
-    (void)zipName;
-    return wrap_OpenFile(fileName, f, mode);
+    if (f)
+        *f = 0;
+    if (!fileName || !fileName[0] || !f)
+        return -1;
+    if (!zipName || !zipName[0])
+        return wrap_OpenFile(fileName, f, mode);
+    if (!Kmq2Save_IsSafeEntryName(fileName))
+        return -1;
+
+    char zip_os[MAX_OSPATH];
+    if (!kmq2_resolve_zip_os_path(zipName, zip_os, sizeof(zip_os)))
+        return -1;
+
+    if (mode == KMQ2_FS_READ) {
+        byte *data = NULL;
+        size_t size = 0;
+        if (!Kmq2Save_ReadZipEntryFromOSFile(zip_os, fileName, &data, &size)) {
+            if (!Kmq2Save_ReadSavzEntryVfs(zipName, fileName, 0, &data, &size))
+                return wrap_OpenFile(fileName, f, mode);
+        }
+        kmq2_open_file_t *slot_ptr = NULL;
+        int slot = alloc_open_file_slot(&slot_ptr);
+        if (!slot) {
+            Z_Free(data);
+            return -1;
+        }
+        slot_ptr->is_zip = true;
+        slot_ptr->writable = false;
+        Q_strlcpy(slot_ptr->zip_os_path, zip_os, sizeof(slot_ptr->zip_os_path));
+        Q_strlcpy(slot_ptr->entry_name, fileName, sizeof(slot_ptr->entry_name));
+        slot_ptr->mem_buf = data;
+        slot_ptr->mem_size = size;
+        slot_ptr->mem_cap = size;
+        slot_ptr->mem_pos = 0;
+        *f = slot;
+        return (int)size;
+    }
+
+    if (mode == KMQ2_FS_WRITE || mode == KMQ2_FS_APPEND) {
+        kmq2_open_file_t *slot_ptr = NULL;
+        int slot = alloc_open_file_slot(&slot_ptr);
+        if (!slot)
+            return -1;
+
+        slot_ptr->is_zip = true;
+        slot_ptr->writable = true;
+        Q_strlcpy(slot_ptr->zip_os_path, zip_os, sizeof(slot_ptr->zip_os_path));
+        Q_strlcpy(slot_ptr->entry_name, fileName, sizeof(slot_ptr->entry_name));
+
+        if (mode == KMQ2_FS_APPEND) {
+            byte *existing = NULL;
+            size_t existing_sz = 0;
+            if (Kmq2Save_ReadZipEntryFromOSFile(zip_os, fileName, &existing, &existing_sz)) {
+                slot_ptr->mem_buf = existing;
+                slot_ptr->mem_size = existing_sz;
+                slot_ptr->mem_cap = existing_sz;
+                slot_ptr->mem_pos = existing_sz;
+            }
+        }
+
+        *f = slot;
+        return (int)slot_ptr->mem_size;
+    }
+
+    return -1;
 }
 
 static void wrap_CloseFile(kmq2_fileHandle_t f)
 {
-    if (f <= 0 || f > KMQ2_MAX_OPEN_FILES)
-        return;
-    if (open_file_handles[f - 1]) {
-        FS_CloseFile(open_file_handles[f - 1]);
-        open_file_handles[f - 1] = 0;
-    }
+    kmq2_open_file_t *slot = lookup_open_file(f);
+    if (slot)
+        close_open_file_slot(slot);
 }
 
 static int wrap_FRead(void *buffer, int size, kmq2_fileHandle_t f)
 {
-    qhandle_t h = lookup_open_handle(f);
-    if (!h || !buffer || size <= 0)
+    kmq2_open_file_t *slot = lookup_open_file(f);
+    if (!slot || !buffer || size <= 0)
         return 0;
-    int ret = FS_Read(buffer, (size_t)size, h);
+    if (slot->is_zip) {
+        if (slot->mem_pos >= slot->mem_size)
+            return 0;
+        size_t avail = slot->mem_size - slot->mem_pos;
+        size_t to_copy = ((size_t)size < avail) ? (size_t)size : avail;
+        memcpy(buffer, slot->mem_buf + slot->mem_pos, to_copy);
+        slot->mem_pos += to_copy;
+        return (int)to_copy;
+    }
+    int ret = FS_Read(buffer, (size_t)size, slot->fs_handle);
     return ret < 0 ? 0 : ret;
 }
 
 static int wrap_FWrite(const void *buffer, int size, kmq2_fileHandle_t f)
 {
-    qhandle_t h = lookup_open_handle(f);
-    if (!h || !buffer || size <= 0)
+    kmq2_open_file_t *slot = lookup_open_file(f);
+    if (!slot || !buffer || size <= 0)
         return 0;
-    int ret = FS_Write(buffer, (size_t)size, h);
+    if (slot->is_zip) {
+        if (!slot->writable)
+            return 0;
+        size_t end_pos = slot->mem_pos + (size_t)size;
+        if (end_pos < slot->mem_pos || end_pos > KMQ2_SAVZ_MAX_UNCOMPRESSED)
+            return 0;
+        if (end_pos > slot->mem_cap) {
+            size_t new_cap = slot->mem_cap ? slot->mem_cap * 2u : 4096u;
+            while (new_cap < end_pos)
+                new_cap *= 2u;
+            if (new_cap > KMQ2_SAVZ_MAX_UNCOMPRESSED)
+                new_cap = KMQ2_SAVZ_MAX_UNCOMPRESSED;
+            byte *new_buf = Z_Malloc(new_cap);
+            if (slot->mem_buf && slot->mem_size > 0)
+                memcpy(new_buf, slot->mem_buf, slot->mem_size);
+            Z_Free(slot->mem_buf);
+            slot->mem_buf = new_buf;
+            slot->mem_cap = new_cap;
+        }
+        memcpy(slot->mem_buf + slot->mem_pos, buffer, (size_t)size);
+        slot->mem_pos = end_pos;
+        if (end_pos > slot->mem_size)
+            slot->mem_size = end_pos;
+        return size;
+    }
+    int ret = FS_Write(buffer, (size_t)size, slot->fs_handle);
     return ret < 0 ? 0 : ret;
 }
 
@@ -896,9 +1165,25 @@ static char **wrap_GetFileList(const char *path, const char *extension, int *num
 
 static void wrap_FSeek(kmq2_fileHandle_t f, int offset, kmq2_fsOrigin_t origin)
 {
-    qhandle_t h = lookup_open_handle(f);
-    if (!h)
+    kmq2_open_file_t *slot = lookup_open_file(f);
+    if (!slot)
         return;
+
+    if (slot->is_zip) {
+        int64_t target = 0;
+        switch (origin) {
+        case KMQ2_FS_SEEK_SET: target = offset; break;
+        case KMQ2_FS_SEEK_CUR: target = (int64_t)slot->mem_pos + offset; break;
+        case KMQ2_FS_SEEK_END: target = (int64_t)slot->mem_size + offset; break;
+        default: return;
+        }
+        if (target < 0)
+            target = 0;
+        if ((uint64_t)target > slot->mem_size)
+            target = (int64_t)slot->mem_size;
+        slot->mem_pos = (size_t)target;
+        return;
+    }
 
     int whence = SEEK_SET;
     switch (origin) {
@@ -907,15 +1192,17 @@ static void wrap_FSeek(kmq2_fileHandle_t f, int offset, kmq2_fsOrigin_t origin)
     case KMQ2_FS_SEEK_END: whence = SEEK_END; break;
     default: return;
     }
-    FS_Seek(h, offset, whence);
+    FS_Seek(slot->fs_handle, offset, whence);
 }
 
 static int wrap_FTell(kmq2_fileHandle_t f)
 {
-    qhandle_t h = lookup_open_handle(f);
-    if (!h)
+    kmq2_open_file_t *slot = lookup_open_file(f);
+    if (!slot)
         return 0;
-    int64_t pos = FS_Tell(h);
+    if (slot->is_zip)
+        return (int)slot->mem_pos;
+    int64_t pos = FS_Tell(slot->fs_handle);
     return pos < 0 ? 0 : (int)pos;
 }
 
@@ -959,6 +1246,31 @@ static void kmq2_entity_state_to_server(entity_state_t *server_state, const kmq2
     server_state->event       = (entity_event_t)game_state->event;
     server_state->alpha       = (game_state->alpha > 0.0f) ? Q_clipf(game_state->alpha, 0.0f, 1.0f) : 0.0f;
     server_state->scale       = 0.0f;
+    server_state->loop_attenuation = 0.0f;
+}
+
+static void kmq2_std_entity_state_to_server(entity_state_t *server_state, const kmq2_std_entity_state_t *game_state)
+{
+    server_state->number      = game_state->number;
+    VectorCopy(game_state->origin, server_state->origin);
+    VectorCopy(game_state->angles, server_state->angles);
+    VectorCopy(game_state->old_origin, server_state->old_origin);
+    server_state->modelindex  = game_state->modelindex;
+    server_state->modelindex2 = game_state->modelindex2;
+    server_state->modelindex3 = game_state->modelindex3;
+    server_state->modelindex4 = game_state->modelindex4;
+    server_state->frame       = game_state->frame;
+    server_state->skinnum     = game_state->skinnum;
+    server_state->effects     = (effects_t)game_state->effects;
+    server_state->renderfx    = translate_kmq2_renderfx_to_server(game_state->renderfx);
+    server_state->solid       = game_state->solid;
+    server_state->sound       = game_state->sound;
+    server_state->event       = (entity_event_t)game_state->event;
+    server_state->alpha       = (game_state->alpha > 0.0f) ? Q_clipf(game_state->alpha, 0.0f, 1.0f) : 0.0f;
+    server_state->scale       = 0.0f;
+    server_state->loop_attenuation = (game_state->attenuation > 0.0f)
+                                   ? Q_clipf(game_state->attenuation, 0.0f, 4.0f)
+                                   : 0.0f;
 }
 
 static void kmq2_client_to_server(struct gclient_s *server_client, const kmq2_gclient_t *game_client)
@@ -994,13 +1306,14 @@ static void kmq2_client_to_server(struct gclient_s *server_client, const kmq2_gc
     Vector4Copy(gps->blend, sps->screen_blend);
     Vector4Clear(sps->damage_blend);
     sps->fov     = gps->fov;
-    if (kmq2_is_tfol) {
+    if (KMQ2_IS_TFOL()) {
         sps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL |
                                                         RDF_IRGOGGLES | RDF_UVGOGGLES |
                                                         KMQ2_RDF_CAMERAEFFECT | KMQ2_RDF_LETTERBOX));
     } else {
-        /* Gravity Bone uses bit 4 for RDF_BLOOM; strip it so it never collides
-         * with RDF_TELEPORT_BIT / RDF_NO_WEAPON_LERP or TFoL's KMQ2_RDF_CAMERAEFFECT. */
+        /* Gravity Bone uses bit 4 for RDF_BLOOM and standard KMQuake2 uses bits 4..5
+         * for bloom/effects; keep standard refdef flags so they never collide with
+         * fnTech2 RDF_TELEPORT_BIT or TFoL's KMQ2_RDF_CAMERAEFFECT. */
         sps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL |
                                                         RDF_IRGOGGLES | RDF_UVGOGGLES));
     }
@@ -1008,6 +1321,14 @@ static void kmq2_client_to_server(struct gclient_s *server_client, const kmq2_gc
     size_t copy_stats = min(sizeof(sps->stats), sizeof(gps->stats));
     memset(sps->stats, 0, sizeof(sps->stats));
     memcpy(sps->stats, gps->stats, copy_stats);
+
+    if (KMQ2_IS_STANDARD()) {
+        /* Map KMQuake2 high stats (251..255: TIMER_RANGE, MAXAMMO, MAXARMOR,
+         * MAXHEALTH, WEAPON) into fnTech2 slots 56..60 (MAX_STATS = 64). */
+        for (int k = 0; k < KMQ2_MAPPED_STAT_COUNT; k++) {
+            sps->stats[KMQ2_MAPPED_STAT_BASE + k] = gps->stats[KMQ2_STAT_TIMER_RANGE + k];
+        }
+    }
 
     server_client->ping = game_client->ping;
     server_client->clientNum = 0;
@@ -1050,6 +1371,47 @@ static void sync_single_edict_server_to_game(int index)
 {
     edict_t *server_edict = &server_edicts[index];
     server_entity_t *sent = &sv.entities[index];
+
+    if (KMQ2_IS_STANDARD()) {
+        kmq2_std_edict_t *game_edict = KMQ2_STD_EDICT_NUM(index);
+
+        bool server_edict_inuse = server_edict->inuse || HAS_EFFECTS(server_edict);
+        if (!server_edict_inuse && !game_edict->inuse)
+            return;
+
+        game_edict->inuse = server_edict->inuse;
+        if (!game_edict->inuse)
+            return;
+
+        game_edict->s.number     = server_edict->s.number;
+        VectorCopy(server_edict->s.old_origin, game_edict->s.old_origin);
+        game_edict->s.modelindex = server_edict->s.modelindex;
+        game_edict->s.solid      = server_edict->s.solid;
+        game_edict->s.event      = (int)server_edict->s.event;
+
+        if (!in_read_level && game_edict->client && server_edict->client)
+            game_edict->client->ping = server_edict->client->ping;
+
+        game_edict->linkcount    = server_edict->linkcount;
+        game_edict->area.next    = game_edict->area.prev = server_edict->linked ? &game_edict->area : NULL;
+        game_edict->num_clusters = sent->num_clusters;
+        memcpy(game_edict->clusternums, sent->clusternums, sizeof(game_edict->clusternums));
+        game_edict->headnode     = sent->headnode;
+        game_edict->areanum      = server_edict->areanum;
+        game_edict->areanum2     = server_edict->areanum2;
+        game_edict->svflags      = (game_edict->svflags & ~(int)KMQ2_SVF_ENGINE_MASK) |
+                                   (int)(server_edict->svflags & KMQ2_SVF_ENGINE_MASK);
+
+        VectorCopy(server_edict->mins, game_edict->mins);
+        VectorCopy(server_edict->maxs, game_edict->maxs);
+        VectorCopy(server_edict->absmin, game_edict->absmin);
+        VectorCopy(server_edict->absmax, game_edict->absmax);
+        VectorCopy(server_edict->size, game_edict->size);
+
+        game_edict->owner = (kmq2_std_edict_t *)translate_edict_to_game(server_edict->owner);
+        return;
+    }
+
     kmq2_edict_t *game_edict = KMQ2_EDICT_NUM(index);
 
     bool server_edict_inuse = server_edict->inuse || HAS_EFFECTS(server_edict);
@@ -1101,6 +1463,46 @@ static void sync_single_edict_game_to_server(int index)
 {
     edict_t *server_edict = &server_edicts[index];
     server_entity_t *sent = &sv.entities[index];
+
+    if (KMQ2_IS_STANDARD()) {
+        kmq2_std_edict_t *game_edict = KMQ2_STD_EDICT_NUM(index);
+
+        if (!in_read_level) {
+            if (game_edict->client) {
+                if (!server_edict->client)
+                    server_edict->client = Z_Mallocz(sizeof(struct gclient_s));
+                kmq2_client_to_server(server_edict->client, game_edict->client);
+                server_edict->client->clientNum = (index > 0) ? (index - 1) : 0;
+            } else if (server_edict->client) {
+                Z_Free(server_edict->client);
+                server_edict->client = NULL;
+            }
+        }
+
+        bool game_edict_inuse = game_edict->inuse || HAS_EFFECTS(game_edict);
+        if (!game_edict_inuse && !server_edict->inuse)
+            return;
+
+        server_edict->inuse = game_edict->inuse != 0;
+        kmq2_std_entity_state_to_server(&server_edict->s, &game_edict->s);
+        if (!server_edict->inuse)
+            return;
+
+        if (!game_edict->area.next && !game_edict->area.prev && (sent->area.next || sent->area.prev))
+            PF_UnlinkEdict(server_edict);
+
+        server_edict->svflags  = (svflags_t)((uint32_t)game_edict->svflags & KMQ2_SVF_ENGINE_MASK);
+        VectorCopy(game_edict->mins, server_edict->mins);
+        VectorCopy(game_edict->maxs, server_edict->maxs);
+        VectorCopy(game_edict->absmin, server_edict->absmin);
+        VectorCopy(game_edict->absmax, server_edict->absmax);
+        VectorCopy(game_edict->size, server_edict->size);
+        server_edict->solid    = (solid_t)game_edict->solid;
+        server_edict->clipmask = (contents_t)game_edict->clipmask;
+        server_edict->owner    = translate_edict_from_game((kmq2_edict_t *)game_edict->owner);
+        return;
+    }
+
     kmq2_edict_t *game_edict = KMQ2_EDICT_NUM(index);
 
     if (!in_read_level) {
@@ -1157,9 +1559,17 @@ static void sync_edicts_game_to_server(void)
 static char *kmq2_make_temp_directory(void)
 {
 #if defined(_WIN32)
+    static unsigned int seq = 0;
+    char base[MAX_OSPATH];
+    DWORD base_len = GetTempPathA((DWORD)sizeof(base), base);
+    if (base_len == 0 || base_len >= sizeof(base))
+        Q_strlcpy(base, ".", sizeof(base));
+    DWORD pid = GetCurrentProcessId();
     char temp_name[MAX_OSPATH];
-    for (int attempt = 0; attempt < 128; attempt++) {
-        if (tmpnam_s(temp_name, sizeof(temp_name)) != 0)
+    for (int attempt = 0; attempt < 256; attempt++) {
+        seq++;
+        if (Q_snprintf(temp_name, sizeof(temp_name), "%sfntech2_kmq2_%lu_%u",
+                       base, (unsigned long)pid, seq) >= sizeof(temp_name))
             return NULL;
         if (_mkdir(temp_name) == 0)
             return Z_CopyString(temp_name);
@@ -1334,9 +1744,10 @@ static void wrap_PreInit(void) { }
 
 static void wrap_Init(void)
 {
-    /* Pre-register KMQuake2 engine identity / fog / commentary cvars before Init() */
+    /* Ensure KMQuake2 engine identity / fog / commentary cvars are synced before Init() */
     wrap_cvar("vid_ref", "gl", 0);
     wrap_cvar("gl_driver", "opengl32", 0);
+    wrap_cvar("gl_driver_fog", "opengl32", 0);
     wrap_cvar("sv_engine", "KMQuake2", 0);
     wrap_cvar("sv_engine_version", "0.20", 0);
     wrap_cvar("commentary", "0", 0);
@@ -1494,7 +1905,10 @@ static void wrap_PrepFrame(void)
     if (!kmq2_export || !server_edicts)
         return;
     for (int i = 1; i < kmq2_export->num_edicts; i++) {
-        KMQ2_EDICT_NUM(i)->s.event = 0;
+        if (KMQ2_IS_STANDARD())
+            KMQ2_STD_EDICT_NUM(i)->s.event = 0;
+        else
+            KMQ2_EDICT_NUM(i)->s.event = 0;
         server_edicts[i].s.event = EV_NONE;
     }
 }
@@ -1521,14 +1935,24 @@ static const shadow_light_data_t *wrap_GetShadowLightData(int32_t n) { (void)n; 
  * Entry point
  * ------------------------------------------------------------------------- */
 
-game_export_t *GetKmq2Proxy(game_import_t *import, void *kmq2_entry, bool is_tfol, int *out_apiversion)
+game_export_t *GetKmq2Proxy(game_import_t *import, void *kmq2_entry, kmq2_abi_mode_t abi_mode, int *out_apiversion)
 {
     game_import = *import;
-    kmq2_is_tfol = is_tfol;
+    kmq2_abi_mode = abi_mode;
     in_read_level = false;
     num_shadow_cvars = 0;
     clear_staged_ops();
-    memset(open_file_handles, 0, sizeof(open_file_handles));
+    memset(open_files, 0, sizeof(open_files));
+
+    /* Standard KMQuake2 0.20-0.21 DLLs (baseq2, missionpack, rogue, zaero)
+     * call gi.cvar() inside GetGameAPI() before Init() to query renderer and
+     * fog driver cvars. Pre-register them before invoking entry(). */
+    wrap_cvar("vid_ref", "gl", 0);
+    wrap_cvar("gl_driver", "opengl32", 0);
+    wrap_cvar("gl_driver_fog", "opengl32", 0);
+    wrap_cvar("sv_engine", "KMQuake2", 0);
+    wrap_cvar("sv_engine_version", "0.20", 0);
+    wrap_cvar("commentary", "0", 0);
 
     kmq2_game_import_t kmq2_import;
     memset(&kmq2_import, 0, sizeof(kmq2_import));

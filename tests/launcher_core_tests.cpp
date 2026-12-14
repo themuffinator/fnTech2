@@ -387,7 +387,9 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 19);
+    CHECK(Com_GameManagerProfileCount() == 20);
+    CHECK(ModDisplayName("lazarus") == "Lazarus (lazarus)");
+    CHECK(ModDisplayName("arena") == "Rocket Arena 2 (arena)");
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
@@ -424,6 +426,25 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
 
     const auto q2Probes = ProbeFolder(q2Steam);
     CHECK(q2Probes.size() == 2);
+
+    // Classic Q2 install with companion KMQuake2 DLL/pk3 surfaces BOTH q2 and kmq2 cards.
+    const stdfs::path q2Kmq2Dir = scratch / "Quake2WithKmq2";
+    MakeQuake2(q2Kmq2Dir);
+    WriteText(q2Kmq2Dir / "baseq2" / "kmq2gamex64.dll", "MZ");
+    const auto kmq2CompanionProbes = ProbeFolder(q2Kmq2Dir);
+    CHECK(kmq2CompanionProbes.size() == 1 && (kmq2CompanionProbes[0].markers & FNTECH2_MARKER_Q2));
+    Candidate kmq2Cand;
+    kmq2Cand.path = q2Kmq2Dir;
+    kmq2Cand.store = Store::Local;
+    const auto kmq2Installs = InstallationsFromProbe(kmq2CompanionProbes[0], kmq2Cand);
+    CHECK(kmq2Installs.size() == 2);
+    bool saw_q2_card = false;
+    bool saw_kmq2_card = false;
+    for (const auto &inst : kmq2Installs) {
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_Q2) saw_q2_card = true;
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_KMQ2) saw_kmq2_card = true;
+    }
+    CHECK(saw_q2_card && saw_kmq2_card);
 
     const stdfs::path gbDir = scratch / "gravitybone";
     MakeGravityBone(gbDir);

@@ -397,6 +397,34 @@ static bool MOD_AllocMesh(model_t *model, maliasmesh_t *mesh)
     return true;
 }
 
+static void MOD_LoadKmq2ScriptAssets(const char *model_name, const char *mesh_name, maliasmesh_t *mesh)
+{
+    if (!Kmq2Script_LoadForModel(model_name, mesh_name, &mesh->script))
+        return;
+
+    for (int s = 0; s < KMQ2_MAX_SCRIPT_SKINS; s++) {
+        const kmq2_skin_script_t *sc = &mesh->script.skins[s];
+        if (!sc->has_script)
+            continue;
+        if (sc->glow_image[0]) {
+            image_t *glow = IMG_Find(sc->glow_image, IT_SKIN, IF_TURBULENT);
+            if (glow && glow != R_NOTEXTURE)
+                mesh->glow_skins[s] = glow;
+        }
+        if (sc->detail_image[0]) {
+            image_t *det = IMG_Find(sc->detail_image, IT_SKIN, IF_REPEAT);
+            if (det && det != R_NOTEXTURE)
+                mesh->detail_skins[s] = det;
+        }
+        mesh->anim_counts[s] = 0;
+        for (int f = 0; f < sc->anim_count && f < KMQ2_SCRIPT_MAX_ANIM_FRAMES; f++) {
+            image_t *img = IMG_Find(sc->anim_images[f], IT_SKIN, IF_TURBULENT);
+            if (img && img != R_NOTEXTURE)
+                mesh->anim_skins[s][mesh->anim_counts[s]++] = img;
+        }
+    }
+}
+
 static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
 {
     dmd2header_t    header;
@@ -625,16 +653,7 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
         dst_frame++;
     }
 
-    if (Kmq2Script_LoadForModel(model->name, "md2mesh", &mesh->script)) {
-        for (int s = 0; s < KMQ2_MAX_SCRIPT_SKINS; s++) {
-            const kmq2_skin_script_t *sc = &mesh->script.skins[s];
-            if (sc->has_script && sc->glow_image[0]) {
-                image_t *glow = IMG_Find(sc->glow_image, IT_SKIN, IF_TURBULENT);
-                if (glow && glow != R_NOTEXTURE)
-                    mesh->glow_skins[s] = glow;
-            }
-        }
-    }
+    MOD_LoadKmq2ScriptAssets(model->name, "md2mesh", mesh);
 
     return Q_ERR_SUCCESS;
 }
@@ -755,6 +774,8 @@ static int MOD_LoadMD3Mesh(model_t *model, maliasmesh_t *mesh,
         }
         *dst_idx++ = index;
     }
+
+    MOD_LoadKmq2ScriptAssets(model->name, header.name, mesh);
 
     *offset_p = header.meshsize;
     return Q_ERR_SUCCESS;

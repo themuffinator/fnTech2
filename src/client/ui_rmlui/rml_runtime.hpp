@@ -60,6 +60,8 @@ struct PerfStats {
 struct MapItem {
     std::string title;
     std::string bsp;
+    std::string types;
+    std::string levelshot;
 };
 
 struct ServerItem {

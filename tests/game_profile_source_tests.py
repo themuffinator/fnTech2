@@ -93,7 +93,7 @@ def test_gravitybone_entity_abi_events_and_hud_guards() -> None:
 
     # SVF isolation and Gravity Bone RDF_BLOOM isolation in kmq2_proxy
     assert "KMQ2_SVF_ENGINE_MASK" in proxy_c
-    assert "if (kmq2_is_tfol)" in proxy_c
+    assert "if (KMQ2_IS_TFOL())" in proxy_c
     assert "KMQ2_RDF_CAMERAEFFECT | KMQ2_RDF_LETTERBOX" in proxy_c
 
     # Entity events (EV_LOUDSTEP..EV_PLAYER_TELEPORT2) and KMQuake2 EF/RF handling

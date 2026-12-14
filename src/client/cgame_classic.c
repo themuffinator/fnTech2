@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
+#include "shared/kmq2_game.h"
 #include "shared/sin_game.h"
 
 #if HAVE_MALLOC_H
@@ -241,6 +242,68 @@ static void HUD_DrawNumber(int x, int y, int color, int width, int value)
     }
 }
 
+static int KMQ2_ReadStatValue(const player_state_t *ps, int raw_idx, int limit, const char *func)
+{
+    if (Com_GameIsKMQ2()) {
+        if (Com_GameIsKMQ2Standard() &&
+            raw_idx >= KMQ2_STAT_TIMER_RANGE &&
+            raw_idx < KMQ2_STAT_TIMER_RANGE + KMQ2_MAPPED_STAT_COUNT) {
+            return ps->stats[KMQ2_MAPPED_STAT_BASE + (raw_idx - KMQ2_STAT_TIMER_RANGE)];
+        }
+        if (raw_idx < 0 || raw_idx >= MAX_STATS)
+            return 0;
+        return ps->stats[raw_idx];
+    }
+
+    if (raw_idx < 0 || raw_idx >= limit) {
+        cgi.Com_Error(va("%s: invalid stat index", func));
+    }
+    return ps->stats[raw_idx];
+}
+
+static int KMQ2_RemapStatConfigstring(int kmq2_index)
+{
+    if (!csr || kmq2_index < 0)
+        return -1;
+    if (kmq2_index < KMQ2_CS_AIRACCEL)
+        return kmq2_index;
+    if (kmq2_index == KMQ2_CS_AIRACCEL)
+        return csr->airaccel;
+    if (kmq2_index == KMQ2_CS_MAXCLIENTS)
+        return csr->maxclients;
+    if (kmq2_index == KMQ2_CS_MAPCHECKSUM)
+        return csr->mapchecksum;
+    if (kmq2_index >= KMQ2_CS_MODELS && kmq2_index < KMQ2_CS_MODELS + KMQ2_MAX_MODELS) {
+        int off = kmq2_index - KMQ2_CS_MODELS;
+        return (off < csr->max_models) ? (csr->models + off) : -1;
+    }
+    if (kmq2_index >= KMQ2_CS_SOUNDS && kmq2_index < KMQ2_CS_SOUNDS + KMQ2_MAX_SOUNDS) {
+        int off = kmq2_index - KMQ2_CS_SOUNDS;
+        return (off < csr->max_sounds) ? (csr->sounds + off) : -1;
+    }
+    if (kmq2_index >= KMQ2_CS_IMAGES && kmq2_index < KMQ2_CS_IMAGES + KMQ2_MAX_IMAGES) {
+        int off = kmq2_index - KMQ2_CS_IMAGES;
+        return (off < csr->max_images) ? (csr->images + off) : -1;
+    }
+    if (kmq2_index >= KMQ2_CS_LIGHTS && kmq2_index < KMQ2_CS_LIGHTS + KMQ2_MAX_LIGHTSTYLES)
+        return csr->lights + (kmq2_index - KMQ2_CS_LIGHTS);
+    if (kmq2_index >= KMQ2_CS_ITEMS && kmq2_index < KMQ2_CS_ITEMS + KMQ2_MAX_ITEMS)
+        return csr->items + (kmq2_index - KMQ2_CS_ITEMS);
+    if (kmq2_index >= KMQ2_CS_PLAYERSKINS && kmq2_index < KMQ2_CS_PLAYERSKINS + KMQ2_MAX_CLIENTS)
+        return csr->playerskins + (kmq2_index - KMQ2_CS_PLAYERSKINS);
+    if (kmq2_index >= KMQ2_CS_GENERAL && kmq2_index < KMQ2_CS_GENERAL + KMQ2_MAX_GENERAL)
+        return csr->general + (kmq2_index - KMQ2_CS_GENERAL);
+    return -1;
+}
+
+static bool is_kmq2_cmp_if_token(const char *token)
+{
+    return !strcmp(token, "ifeq") || !strcmp(token, "ifneq") ||
+           !strcmp(token, "ifgt") || !strcmp(token, "ifge") ||
+           !strcmp(token, "iflt") || !strcmp(token, "ifle") ||
+           !strcmp(token, "ifbit") || !strcmp(token, "ifnbit");
+}
+
 static void SCR_SkipToEndif(const char **s)
 {
     int i, skip = 1;
@@ -284,6 +347,13 @@ static void SCR_SkipToEndif(const char **s)
             continue;
         }
 
+        if (is_kmq2_cmp_if_token(token)) {
+            COM_SkipToken(s);
+            COM_SkipToken(s);
+            skip++;
+            continue;
+        }
+
         if (!strcmp(token, "endif")) {
             if (--skip > 0)
                 continue;
@@ -304,12 +374,10 @@ static void layout_pic(vrect_t hud_vrect, const char **s, const player_state_t *
 {
     // draw a pic from a stat number
     char* token = COM_Parse(s);
-    int value = atoi(token);
-    if (value < 0 || value >= max_stats) {
-        cgi.Com_Error(va("%s: invalid stat index", __func__));
-    }
-    value = ps->stats[value];
+    int value = KMQ2_ReadStatValue(ps, atoi(token), max_stats, __func__);
     if (value < 0 || value >= csr->max_images) {
+        if (Com_GameIsKMQ2())
+            return;
         cgi.Com_Error(va("%s: invalid pic index", __func__));
     }
     const char* pic = cgi.get_configstring(csr->images + value);
@@ -408,11 +476,7 @@ static void layout_num(vrect_t hud_vrect, const char **s, const player_state_t *
     char* token = COM_Parse(s);
     int width = atoi(token);
     token = COM_Parse(s);
-    int value = atoi(token);
-    if (value < 0 || value >= MAX_STATS) {
-        cgi.Com_Error(va("%s: invalid stat index", __func__));
-    }
-    value = ps->stats[value];
+    int value = KMQ2_ReadStatValue(ps, atoi(token), MAX_STATS, __func__);
     HUD_DrawNumber(x, y, 0, width, value);
 }
 
@@ -479,12 +543,13 @@ static void layout_stat(const char* token, vrect_t hud_vrect, const char **s, co
     bool localize = !strncmp(token, "loc_", 4);
     const char *cmd = token + 5 + (localize ? 4 : 0);
     token = COM_Parse(s);
-    int index = atoi(token);
-    if (index < 0 || index >= MAX_STATS) {
-        cgi.Com_Error(va("%s: invalid stat index", __func__));
-    }
-    index = ps->stats[index];
-    if (index < 0 || index >= csr->end) {
+    int index = KMQ2_ReadStatValue(ps, atoi(token), MAX_STATS, __func__);
+    if (Com_GameIsKMQ2()) {
+        int mapped = KMQ2_RemapStatConfigstring(index);
+        if (mapped < 0 || mapped >= csr->end)
+            return;
+        index = mapped;
+    } else if (index < 0 || index >= csr->end) {
         cgi.Com_Error(va("%s: invalid string index", __func__));
     }
     const char* str = cgi.get_configstring(index);
@@ -710,11 +775,7 @@ static void SCR_ExecuteLayoutString(vrect_t hud_vrect, const char *s, int32_t pl
 
         if (!strcmp(token, "if")) {
             token = COM_Parse(&s);
-            value = atoi(token);
-            if (value < 0 || value >= MAX_STATS) {
-                cgi.Com_Error(va("%s: invalid stat index", __func__));
-            }
-            value = ps->stats[value];
+            value = KMQ2_ReadStatValue(ps, atoi(token), MAX_STATS, __func__);
             if (!value) {   // skip to endif
                 if (cgix.IsExtendedServer()) {
                     SCR_SkipToEndif(&s);
@@ -724,6 +785,28 @@ static void SCR_ExecuteLayoutString(vrect_t hud_vrect, const char *s, int32_t pl
                         break;
                     }
                 }
+            }
+            continue;
+        }
+
+        if (is_kmq2_cmp_if_token(token)) {
+            char op[16];
+            Q_strlcpy(op, token, sizeof(op));
+            token = COM_Parse(&s);
+            value = KMQ2_ReadStatValue(ps, atoi(token), MAX_STATS, __func__);
+            token = COM_Parse(&s);
+            int cmp = atoi(token);
+            bool pass = false;
+            if (!strcmp(op, "ifeq"))        pass = (value == cmp);
+            else if (!strcmp(op, "ifneq"))  pass = (value != cmp);
+            else if (!strcmp(op, "ifgt"))   pass = (value > cmp);
+            else if (!strcmp(op, "ifge"))   pass = (value >= cmp);
+            else if (!strcmp(op, "iflt"))   pass = (value < cmp);
+            else if (!strcmp(op, "ifle"))   pass = (value <= cmp);
+            else if (!strcmp(op, "ifbit"))  pass = ((value & cmp) != 0);
+            else if (!strcmp(op, "ifnbit")) pass = ((value & cmp) == 0);
+            if (!pass) {
+                SCR_SkipToEndif(&s);
             }
             continue;
         }

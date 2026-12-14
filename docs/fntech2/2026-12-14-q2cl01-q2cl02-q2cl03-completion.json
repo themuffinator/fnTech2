@@ -1,0 +1,115 @@
+{
+  "record": "2026-12-14-q2cl01-q2cl02-q2cl03-completion",
+  "schema_version": 1,
+  "date": "2026-12-14",
+  "tasks": ["Q2CL-01", "Q2CL-02", "Q2CL-03"],
+  "closed_tasks": ["Q2CL-03"],
+  "partial_tasks": ["Q2CL-01", "Q2CL-02"],
+  "base_commit": "067abfd5",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "toolchains": [
+      "MSVC 19.50 (VS 18 Insiders, x64)",
+      "MSVC 19.44 (VS 2022 Community, x86)"
+    ],
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 33,
+    "win64_meson_total": 33,
+    "win32_meson_passed": 33,
+    "win32_meson_total": 33,
+    "vulkan_spirv_modules_validated": 93,
+    "vulkan_spirv_headers": 10
+  },
+  "q2cl01": {
+    "status": "partial",
+    "win32_bss_mib_before": 556.89,
+    "win32_bss_mib_after": 109.90,
+    "win32_bss_reduction_mib": 448.76,
+    "vulkan_dll_base_address": "0x20000000",
+    "retail_1998_save_interop_opengl": "pass",
+    "retail_1998_save_interop_vulkan": "pass",
+    "exhaustive_map_sweep": {
+      "baseq2": { "passed": 47, "total": 47, "errors": 0 },
+      "xatrix": { "passed": 25, "total": 25, "errors": 0 },
+      "rogue": { "passed": 32, "total": 32, "errors": 0 },
+      "ctf": { "passed": 5, "total": 5, "errors": 0 },
+      "total_passed": 109,
+      "total_maps": 109
+    },
+    "hub_transition_base1_base2_base1": { "opengl": "pass", "vulkan": "pass" },
+    "vfs_cinematic_idlog": "pass",
+    "mission_packs_windowed": {
+      "xatrix_xswamp": { "opengl": "pass", "vulkan": "pass" },
+      "rogue_rmine1": { "opengl": "pass", "vulkan": "pass" },
+      "ctf_q2ctf1": { "opengl": "pass", "vulkan": "pass" }
+    },
+    "remaining_gaps": [
+      "Standalone retail 3.05-3.19 gamex86.dll installers not locally present",
+      "Full manual end-to-end campaign playthroughs and physical AUD-01/INP-01 sign-off"
+    ]
+  },
+  "q2cl02": {
+    "status": "partial",
+    "local_mods_passed": 15,
+    "local_mods_total": 15,
+    "verified_mods": [
+      "arena (Rocket Arena 2 v2.25, ded + live UDP 27988 GL/VK)",
+      "jail (1998 JailBreak v2.3a, ded + GL/VK)",
+      "eraser (Eraser Bot v1.010, ded + GL/VK)",
+      "weapons (WOD Xtreme, ded + GL/VK)",
+      "awaken2 (Awakening 2, ded)",
+      "gen (Generations, ded)",
+      "q2-25 (Q2-25 techbase, ded)",
+      "lazarus (Lazarus Classic animation, ded)",
+      "unseen (Unseen usdm1, ded)",
+      "plasma (Plasma, ded)",
+      "stroggq2 (StroggQ2, ded)",
+      "detain_v3 (Detain v3, ded)",
+      "yspq (YSPQ yinyangspq2, ded)",
+      "gladiator_recon (x86 ded)",
+      "gladiator_recon (x64 ded)"
+    ],
+    "hd_asset_packs": {
+      "fs_allow_pk3_0_blocks_pk3": true,
+      "fs_allow_pk3_1_mounts_pk3": true,
+      "neural_textures_pk3_pngs": 2201,
+      "opengl_base1": "pass",
+      "vulkan_base1": "pass"
+    },
+    "remaining_gaps": [
+      "Chaos DM, LMCTF, Weapons Factory, and classic Freeze Tag not locally present"
+    ]
+  },
+  "q2cl03": {
+    "status": "closed",
+    "profile_key": "kmq2",
+    "profile_aliases": ["kmquake2", "lazarus", "kmq2-lazarus"],
+    "catalog_profile_count": 20,
+    "catalog_title_count": 17,
+    "real_dlls_passed": 11,
+    "real_dlls_total": 11,
+    "savz_roundtrips": {
+      "win64": { "size_bytes": 47300, "entries": ["base1.sav", "base1.sv2"], "vk_save_gl_load": "pass" },
+      "win32": { "size_bytes": 44474, "entries": ["base1.sav", "base1.sv2"], "vk_save_gl_load": "pass" }
+    },
+    "ui_arena_levelshots": {
+      "classic_maps": { "opengl": "pass", "vulkan": "pass" },
+      "classic_startserver": { "opengl": "pass", "vulkan": "pass" },
+      "rmlui_startserver": { "opengl": "pass", "vulkan": "pass" },
+      "rmlui_campaigns": { "opengl": "pass", "vulkan": "pass" }
+    },
+    "script_shaders_parity": {
+      "pk3_map_q2_q3dm13": { "opengl": "pass", "vulkan": "pass" },
+      "world_and_model_showcase": { "opengl": "pass", "vulkan": "pass" }
+    },
+    "sibling_non_regression": {
+      "q2re_win64": "pass",
+      "q2_test_win32": "pass",
+      "gravitybone_win32": "pass"
+    }
+  }
+}

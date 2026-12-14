@@ -557,14 +557,49 @@ std::vector<ProbedRoot> ProbeFolder(const stdfs::path &folder)
     return result;
 }
 
+bool DirHasKmq2Indicator(const stdfs::path &dir)
+{
+    if (dir.empty() || !fs::IsDirectory(dir)) return false;
+    static const char *const kKmq2Files[] = {
+        "kmq2gamex64.dll", "kmq2gamex86.dll", "kmq2gamex86_64.dll",
+        "kmq2gamex64.so", "kmq2gamex86_64.so", "kmq2gamei386.so", "kmq2game.so",
+        "kmq2gamearm64.dylib", "kmq2game.dylib",
+        "kmquake2.pk3", "kmq2_pak00.pk3", "kmquake2_extras.pk3",
+        "kmquake2_missionpack_support.pk3"
+    };
+    for (const char *name : kKmq2Files) {
+        const stdfs::path found = fs::FindChild(dir, name);
+        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    }
+    return false;
+}
+
+bool RootHasKmq2CompanionInstall(const stdfs::path &root)
+{
+    const stdfs::path baseq2 = fs::FindChild(root, "baseq2");
+    if (DirHasKmq2Indicator(baseq2)) return true;
+    for (const stdfs::path &sub : fs::Subdirectories(root, 128)) {
+        const std::string leaf = fs::Lower(fs::ToUtf8(sub.filename()));
+        if (leaf == "baseq2" || leaf == "rerelease" || leaf.empty() || leaf[0] == '.') continue;
+        if (DirHasKmq2Indicator(sub)) return true;
+    }
+    return false;
+}
+
 std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate)
 {
     std::vector<Installation> result;
     const std::string rootUtf8 = fs::ToUtf8(probe.root);
     const std::string identity = fs::IdentityKey(probe.root);
+    unsigned effectiveMarkers = probe.markers;
+    if ((effectiveMarkers & FNTECH2_MARKER_Q2) &&
+        !(effectiveMarkers & FNTECH2_MARKER_KMQ2) &&
+        RootHasKmq2CompanionInstall(probe.root)) {
+        effectiveMarkers |= FNTECH2_MARKER_KMQ2;
+    }
     for (unsigned i = 0; i < Com_GameManagerProfileCount(); ++i) {
         const fntech2_game_profile_t *profile = Com_GameManagerProfileAt(i);
-        if (!profile || !(probe.markers & profile->install_marker)) continue;
+        if (!profile || !(effectiveMarkers & profile->install_marker)) continue;
         const std::string group = GroupKey(profile);
         auto existing = std::find_if(result.begin(), result.end(),
             [&group](const Installation &installation) { return installation.group == group; });
@@ -579,7 +614,7 @@ std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const 
         installation.group = group;
         installation.title = profile->title_id;
         installation.modes.push_back(profile);
-        installation.markers = probe.markers;
+        installation.markers = effectiveMarkers;
         installation.store = candidate.store;
         installation.detail = candidate.detail;
         installation.storeTitle = candidate.storeTitle;
@@ -863,6 +898,14 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "opentdm")) return "OpenTDM (opentdm)";
     if (fs::EqualsNoCase(folder, "tourney")) return "OSP Tourney (tourney)";
     if (fs::EqualsNoCase(folder, "lazarus")) return "Lazarus (lazarus)";
+    if (fs::EqualsNoCase(folder, "missionpack")) return "KMQuake2 Missionpack (missionpack)";
+    if (fs::EqualsNoCase(folder, "awaken2")) return "Awakening 2 (awaken2)";
+    if (fs::EqualsNoCase(folder, "citadel")) return "The Citadel (citadel)";
+    if (fs::EqualsNoCase(folder, "3zb2")) return "3rd Zigock Bot 2 (3zb2)";
+    if (fs::EqualsNoCase(folder, "weapons")) return "WOD Xtreme (weapons)";
+    if (fs::EqualsNoCase(folder, "gen")) return "Generations (gen)";
+    if (fs::EqualsNoCase(folder, "q2-25")) return "Quake II 25th Anniversary (q2-25)";
+    if (fs::EqualsNoCase(folder, "freezetag")) return "Freeze Tag (freezetag)";
     if (fs::EqualsNoCase(folder, "3tctf")) return "Three Team CTF (3tctf)";
     if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
     if (fs::EqualsNoCase(folder, "dday")) return "D-Day: Normandy (dday)";
@@ -910,6 +953,9 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
     }
     if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL) {
         return "Thirty Flights of Loving ships x86/x64 game modules (kmq2gamex86.dll / kmq2gamex64), which do not match this host architecture.";
+    }
+    if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2) {
+        return "KMQuake2 / Lazarus requires a host-matching kmq2game module (kmq2gamex64.dll / kmq2gamex86.dll / kmq2game*.so / .dylib).";
     }
     if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION) {
         return "AQtion ships x64/x86 Action Quake 2 game modules (gamex86_64 / gamex86), which do not match this host architecture.";

@@ -198,6 +198,8 @@ typedef struct {
         uint32_t    mdi_num_resident;
         bool        mdi_ready;
         bool        mdi_lightmap_nearest;
+        struct gl_world_mat_script_s *mat_scripts;
+        int         num_mat_scripts;
     } world;
     GLuint          lm_nearest_sampler;
     GLuint          reflect_depth_rbo;
@@ -824,7 +826,19 @@ typedef struct {
     image_t             **skins;
     kmq2_model_script_t script;
     image_t             *glow_skins[KMQ2_MAX_SCRIPT_SKINS];
+    image_t             *detail_skins[KMQ2_MAX_SCRIPT_SKINS];
+    image_t             *anim_skins[KMQ2_MAX_SCRIPT_SKINS][KMQ2_SCRIPT_MAX_ANIM_FRAMES];
+    int                 anim_counts[KMQ2_MAX_SCRIPT_SKINS];
 } maliasmesh_t;
+
+typedef struct gl_world_mat_script_s {
+    const kmq2_skin_script_t *sc;
+    image_t                  *anim_images[KMQ2_SCRIPT_MAX_ANIM_FRAMES];
+    int                       anim_count;
+    image_t                  *glow_image;
+    image_t                  *detail_image;
+    image_t                  *env_image;
+} gl_world_mat_script_t;
 
 typedef struct {
     int             width;
@@ -1076,6 +1090,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_LUMA_DOWNSAMPLE     BIT_ULL(55)
 #define GLS_CAUSTICS_ENABLE     BIT_ULL(56)
 #define GLS_REFLECT_ENABLE      BIT_ULL(57)
+#define GLS_BLEND_MOD2X         BIT_ULL(59)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -1087,7 +1102,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GL_DLIGHT_RECEIVER_WEAPON       BIT_ULL(63)
 #define GL_DLIGHT_RECEIVER_OWNER_MASK   0x7fffffffULL
 
-#define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE | GLS_BLEND_PREMUL)
+#define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE | GLS_BLEND_PREMUL | GLS_BLEND_MOD2X)
 #define GLS_COMMON_MASK         (GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE | GLS_BLEND_MASK)
 #define GLS_SKY_MASK            (GLS_CLASSIC_SKY | GLS_DEFAULT_SKY)
 #define GLS_FOG_MASK            (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT | GLS_FOG_SKY | GLS_FOG_RADIAL)

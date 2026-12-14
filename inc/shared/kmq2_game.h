@@ -16,12 +16,13 @@ version.
 
 /*
  * Frozen external ABI contract for KMQuake2-derived native game modules:
- *   - Gravity Bone (kmq2gamex86.dll, 47 game_import_t entries)
+ *   - Gravity Bone (kmq2gamex86.dll, 47 game_import_t entries, 104-byte entity_state_t)
  *   - Thirty Flights of Loving (kmq2gamex86.dll / kmq2gamex64.{dll,so,dylib},
- *     59 game_import_t entries)
+ *     59 game_import_t entries, 104-byte entity_state_t)
+ *   - Standard KMQuake2 0.20-0.21 / Lazarus (kmq2gamex86.dll / kmq2gamex64.dll /
+ *     kmq2game*.so / .dylib, 59 game_import_t entries, 100-byte entity_state_t
+ *     with modelindex5..6 and float attenuation from LOOP_SOUND_ATTENUATION)
  *
- * Both ship with KMQUAKE2_ENGINE_MOD, LARGE_MAP_SIZE, NEW_ENTITY_STATE_MEMBERS,
- * and NEW_PLAYER_STATE_MEMBERS enabled, and LOOP_SOUND_ATTENUATION disabled.
  * Keep this header strictly isolated from engine-internal structs.
  */
 
@@ -36,6 +37,12 @@ version.
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef enum {
+    KMQ2_ABI_GRAVITYBONE = 0,
+    KMQ2_ABI_TFOL        = 1,
+    KMQ2_ABI_STANDARD    = 2
+} kmq2_abi_mode_t;
 
 #define KMQ2_GAME_API_VERSION       3
 
@@ -104,9 +111,22 @@ extern "C" {
 #define KMQ2_STAT_GUNARM_YAW        50
 #define KMQ2_STAT_GUNARM_PITCH      51
 
+/* Standard KMQuake2 0.20+ high stat indices (251..255) mapped into fnTech2 slots 56..60 */
+#define KMQ2_STAT_TIMER_RANGE       251
+#define KMQ2_STAT_MAXAMMO           252
+#define KMQ2_STAT_MAXARMOR          253
+#define KMQ2_STAT_MAXHEALTH         254
+#define KMQ2_STAT_WEAPON            255
+#define KMQ2_MAPPED_STAT_BASE       56
+#define KMQ2_MAPPED_STAT_COUNT      5
+
 /* KMQuake2 / Blendo temp entity IDs */
 #define KMQ2_TE_REDBLASTER          56
 #define KMQ2_TE_SHOCKSPLASH         57
+/* Standard KMQuake2 0.20-0.21 IDs (collide with Blendo's 58..59; dispatch by ABI mode) */
+#define KMQ2_STD_TE_BLASTER_COLORED 58
+#define KMQ2_STD_TE_RAILTRAIL_COLORED 59
+/* Blendo Games IDs */
 #define KMQ2_TE_STAIN               58
 #define KMQ2_TE_SMOKEPUFF           59
 #define KMQ2_TE_LIGHTNINGFLARE      60
@@ -128,12 +148,17 @@ extern "C" {
 #define KMQ2_TE_BLASTER_COLORED     78
 #define KMQ2_TE_RAILTRAIL_COLORED   79
 
-/* Magic TE_SPLASH color byte used internally by kmq2_proxy to tunnel Blendo
+/* Internal tunnel IDs carried inside TE_SPLASH count with KMQ2_TE_SPLASH_MAGIC */
+#define KMQ2_TE_TUNNEL_STAIN        80
+
+/* Magic TE_SPLASH color bytes used internally by kmq2_proxy to tunnel KMQuake2/Blendo
  * custom temp entities cleanly through unmodified q2proto. */
 #define KMQ2_TE_SPLASH_MAGIC        0xF0
+#define KMQ2_TE_SPLASH_MAGIC_RGB    0xF1
 
-/* KMQuake2 svc_fog opcode (game DLL wire value) */
+/* KMQuake2 svc_fog & optional svc_sky opcodes (game DLL wire values) */
 #define KMQ2_SVC_FOG                21
+#define KMQ2_SVC_SKY                22
 
 /* KMQuake2 button / renderfx / refdef / event constants */
 #define KMQ2_BUTTON_ATTACK          1
@@ -258,7 +283,7 @@ typedef struct {
     int                 (*pointcontents)(vec3_t point);
 } kmq2_pmove_t;
 
-/* Frozen KMQuake2 entity_state_t (NEW_ENTITY_STATE_MEMBERS, NO attenuation, 104 bytes) */
+/* Frozen Blendo KMQuake2 entity_state_t (modelindex5..8, NO attenuation, 104 bytes) */
 typedef struct {
     int             number;
     vec3_t          origin;
@@ -276,6 +301,27 @@ typedef struct {
     int             sound;
     int             event;
 } kmq2_entity_state_t;
+
+/* Frozen standard KMQuake2 0.20-0.21 / Lazarus entity_state_t
+ * (NEW_ENTITY_STATE_MEMBERS + LOOP_SOUND_ATTENUATION: modelindex5..6 + float attenuation, 100 bytes) */
+typedef struct {
+    int             number;
+    vec3_t          origin;
+    vec3_t          angles;
+    vec3_t          old_origin;
+    int             modelindex;
+    int             modelindex2, modelindex3, modelindex4;
+    int             modelindex5, modelindex6;
+    int             frame;
+    int             skinnum;
+    float           alpha;
+    unsigned int    effects;
+    int             renderfx;
+    int             solid;
+    int             sound;
+    float           attenuation;
+    int             event;
+} kmq2_std_entity_state_t;
 
 /* Frozen KMQuake2 player_state_t (NEW_PLAYER_STATE_MEMBERS + stats[256], 672 bytes) */
 typedef struct {
@@ -308,7 +354,7 @@ typedef struct kmq2_gclient_s {
     int                 ping;
 } kmq2_gclient_t;
 
-/* Frozen KMQuake2 edict_t shared prefix */
+/* Frozen Blendo KMQuake2 edict_t shared prefix */
 typedef struct kmq2_edict_s {
     kmq2_entity_state_t s;
     kmq2_gclient_t      *client;
@@ -326,6 +372,26 @@ typedef struct kmq2_edict_s {
     int                 clipmask;
     struct kmq2_edict_s *owner;
 } kmq2_edict_t;
+
+/* Frozen standard KMQuake2 0.20-0.21 / Lazarus edict_t shared prefix
+ * (natural C alignment places client at offset 100 on x86 and 104 on x64). */
+typedef struct kmq2_std_edict_s {
+    kmq2_std_entity_state_t s;
+    kmq2_gclient_t          *client;
+    qboolean                inuse;
+    int                     linkcount;
+    kmq2_link_t             area;
+    int                     num_clusters;
+    int                     clusternums[KMQ2_MAX_ENT_CLUSTERS];
+    int                     headnode;
+    int                     areanum, areanum2;
+    int                     svflags;
+    vec3_t                  mins, maxs;
+    vec3_t                  absmin, absmax, size;
+    int                     solid;
+    int                     clipmask;
+    struct kmq2_std_edict_s *owner;
+} kmq2_std_edict_t;
 
 /*
  * Frozen KMQuake2 game_import_t (59 function pointers).
@@ -428,9 +494,16 @@ typedef struct {
 _Static_assert(sizeof(kmq2_pmove_state_t) == 32, "kmq2_pmove_state_t must be 32 bytes (LARGE_MAP_SIZE)");
 _Static_assert(sizeof(kmq2_usercmd_t) == 16, "kmq2_usercmd_t must be 16 bytes");
 _Static_assert(sizeof(kmq2_entity_state_t) == 104, "kmq2_entity_state_t must be 104 bytes (no attenuation)");
+_Static_assert(sizeof(kmq2_std_entity_state_t) == 100, "kmq2_std_entity_state_t must be 100 bytes (modelindex5..6 + attenuation)");
 _Static_assert(sizeof(kmq2_player_state_t) == 672, "kmq2_player_state_t must be 672 bytes");
 _Static_assert(offsetof(kmq2_entity_state_t, alpha) == 80, "kmq2_entity_state_t.alpha offset mismatch");
 _Static_assert(offsetof(kmq2_entity_state_t, effects) == 84, "kmq2_entity_state_t.effects offset mismatch");
+_Static_assert(offsetof(kmq2_std_entity_state_t, alpha) == 72, "kmq2_std_entity_state_t.alpha offset mismatch");
+_Static_assert(offsetof(kmq2_std_entity_state_t, effects) == 76, "kmq2_std_entity_state_t.effects offset mismatch");
+_Static_assert(offsetof(kmq2_std_entity_state_t, sound) == 88, "kmq2_std_entity_state_t.sound offset mismatch");
+_Static_assert(offsetof(kmq2_std_entity_state_t, attenuation) == 92, "kmq2_std_entity_state_t.attenuation offset mismatch");
+_Static_assert(offsetof(kmq2_std_entity_state_t, event) == 96, "kmq2_std_entity_state_t.event offset mismatch");
+_Static_assert(offsetof(kmq2_std_edict_t, client) == (sizeof(void *) == 8 ? 104 : 100), "kmq2_std_edict_t.client alignment mismatch");
 _Static_assert(offsetof(kmq2_player_state_t, gunskin) == 100, "kmq2_player_state_t.gunskin offset mismatch");
 _Static_assert(offsetof(kmq2_player_state_t, stats) == 160, "kmq2_player_state_t.stats offset mismatch");
 _Static_assert(sizeof(kmq2_game_import_t) == 59 * sizeof(void *), "kmq2_game_import_t must have 59 pointers");

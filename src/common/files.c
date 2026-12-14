@@ -260,6 +260,10 @@ static unsigned     fs_count_strlwr;
 static cvar_t       *fs_autoexec;
 static cvar_t       *fs_portable;
 static cvar_t       *fs_dir_index;
+static cvar_t       *fs_allow_pk3;
+static cvar_t       *fs_basegame;
+static cvar_t       *fs_basegame2;
+static cvar_t       *fs_basegame3;
 static cvar_t       *fs_parallel_io;
 
 #if USE_DEBUG
@@ -4215,6 +4219,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     // add any pack files allowed by the active game profile
     memset(&list, 0, sizeof(list));
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const bool optin_pk3 = Com_GameIsQ2() && fs_allow_pk3 && fs_allow_pk3->integer > 0;
 #if USE_ZLIB
     if (Com_GameUsesQ1Runtime())
         list.filter = ".pak;.pk3;.zip";
@@ -4222,11 +4227,17 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         list.filter = ".sin;.pak;.pkz";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_ADAT))
         list.filter = ".dat;.pak;.pkz";
+    else if (profile && ((profile->archive_flags & (FNTECH2_ARCHIVE_PKZ | FNTECH2_ARCHIVE_PK3)) ==
+                         (FNTECH2_ARCHIVE_PKZ | FNTECH2_ARCHIVE_PK3)))
+        list.filter = ".pak;.pkz;.pk3";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
         list.filter = ".pak;.pk3";
+    else if (optin_pk3)
+        list.filter = ".pak;.pkz;.pk3";
     else
         list.filter = ".pak;.pkz";
 #else
+    (void)optin_pk3;
     if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_SIN))
         list.filter = ".sin;.pak";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_ADAT))
@@ -4246,7 +4257,8 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         const char *fname = list.files[i];
         size_t flen = strlen(fname);
         bool is_q1_zip = Com_GameUsesQ1Runtime() && flen > 4 && !Q_stricmp(fname + flen - 4, ".zip");
-        if (profile && !is_q1_zip && !Com_GameManagerAllowsPak(profile, fname))
+        bool is_optin_pk3 = optin_pk3 && flen > 4 && !Q_stricmp(fname + flen - 4, ".pk3");
+        if (profile && !is_q1_zip && !is_optin_pk3 && !Com_GameManagerAllowsPak(profile, fname))
             continue;
         len = Q_concat(path, sizeof(path), fs_gamedir, "/", fname);
         if (len >= sizeof(path)) {
@@ -5293,6 +5305,21 @@ static void setup_game_paths(void)
     const char *base = sys_basedir->string;
     const char *home = sys_homedir->string;
 
+    if (Com_GameIsKMQ2Standard()) {
+        cvar_t *bg_vars[3] = { fs_basegame, fs_basegame2, fs_basegame3 };
+        for (int b = 0; b < 3; b++) {
+            const char *bg = (bg_vars[b] && bg_vars[b]->string) ? bg_vars[b]->string : "";
+            if (!bg[0] || !Q_stricmp(bg, FS_BaseGame()) ||
+                (fs_game->string[0] && !Q_stricmp(bg, fs_game->string)))
+                continue;
+            if (!FS_ValidateModDirectory(bg, NULL, 0))
+                continue;
+            add_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, bg, true);
+            if (*home)
+                add_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, bg, true);
+        }
+    }
+
     if (fs_game->string[0]) {
         if (Com_GameUsesQ1Runtime() && (strchr(fs_game->string, ',') || strchr(fs_game->string, ';'))) {
             char copy[256];
@@ -5708,6 +5735,16 @@ static void fs_inspect_mod_root(const char *root, const char *mod_name,
                     info->lib_arch = arch;
                     info->arch_compatible = false;
                     Q_strlcpy(info->arch_note, "kmq2 ABI", sizeof(info->arch_note));
+                } else if (profile && profile->module_abi == FNTECH2_MODULE_ABI_KMQ2 &&
+                           !info->has_native_lib &&
+                           (!Q_stricmp(f, "gamex86.dll") || !Q_stricmp(f, "gamex86_64.dll") ||
+                            !Q_stricmp(f, "gamex64.dll") || !Q_stricmp(f, "game.so") ||
+                            !Q_stricmp(f, "gamex86_64.so") || !Q_stricmp(f, "game.dylib"))) {
+                    fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(lib_path);
+                    info->has_native_lib = true;
+                    info->lib_arch = arch;
+                    info->arch_compatible = false;
+                    Q_strlcpy(info->arch_note, "q2 ABI", sizeof(info->arch_note));
                 }
             }
         }
@@ -6127,6 +6164,12 @@ void FS_Init(void)
     fs_portable = Cvar_Get("fs_portable", "0", CVAR_NOSET);
     fs_dir_index = Cvar_Get("fs_dir_index", "1", CVAR_ARCHIVE);
     fs_parallel_io = Cvar_Get("fs_parallel_io", "1", CVAR_ARCHIVE);
+    fs_allow_pk3 = Cvar_Get("fs_allow_pk3", "0", CVAR_ARCHIVE);
+    if (Com_GameIsKMQ2Standard()) {
+        fs_basegame  = Cvar_Get("basegame", "", CVAR_LATCH | CVAR_NOARCHIVE);
+        fs_basegame2 = Cvar_Get("basegame2", "", CVAR_LATCH | CVAR_NOARCHIVE);
+        fs_basegame3 = Cvar_Get("basegame3", "", CVAR_LATCH | CVAR_NOARCHIVE);
+    }
 
 #if USE_DEBUG
     fs_debug = Cvar_Get("fs_debug", "0", 0);

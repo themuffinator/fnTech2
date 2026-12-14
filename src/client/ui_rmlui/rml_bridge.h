@@ -110,7 +110,8 @@ typedef struct {
     uint32_t    (*load_texture)(const char *source, int *out_w, int *out_h);
     void        (*release_texture)(uint32_t tex);
 
-    void        (*enum_maps)(void (*sink)(const char *title, const char *bsp, void *ctx), void *ctx);
+    void        (*enum_maps)(void (*sink)(const char *title, const char *bsp,
+                                          const char *types, const char *levelshot, void *ctx), void *ctx);
     void        (*enum_saves)(void (*sink)(const char *slot, const char *label, const char *comment,
                                            bool occupied, bool writable, bool deletable, void *ctx), void *ctx);
     void        (*enum_demos)(void (*sink)(const char *name, const char *ext, void *ctx), void *ctx);

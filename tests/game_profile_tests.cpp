@@ -338,11 +338,12 @@ bool WriteAdatFile(const stdfs::path &path, const std::vector<std::pair<std::str
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 19);
-    CHECK(Com_GameManagerProfileCount() == 19);
-    CHECK(Com_GameManagerTitleCount() == 17);
-    CHECK(Com_GameProfileByIndex(19) == nullptr);
+    CHECK(Com_GameProfileCount() == 20);
+    CHECK(Com_GameManagerProfileCount() == 20);
+    CHECK(Com_GameManagerTitleCount() == 18);
+    CHECK(Com_GameProfileByIndex(20) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_KMQ2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_HEXEN2) != nullptr);
@@ -362,6 +363,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_HEXEN2) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2_RERELEASE) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_KMQ2) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_GRAVITYBONE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_TFOL) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
@@ -455,6 +457,20 @@ int test_catalog_and_titles()
     CHECK(q2re != nullptr && q2re->id == FNTECH2_PROFILE_Q2RE);
     CHECK(q2re->module_abi == FNTECH2_MODULE_ABI_RERELEASE);
     CHECK(std::strcmp(q2re->retail_win_module, "game_x64.dll") == 0);
+
+    const fntech2_game_profile_t *kmq2 = Com_FindGameProfile("kmq2");
+    CHECK(kmq2 != nullptr && kmq2->id == FNTECH2_PROFILE_KMQ2);
+    CHECK(kmq2->module_abi == FNTECH2_MODULE_ABI_KMQ2);
+    CHECK(std::strcmp(kmq2->base_game, "baseq2") == 0);
+    CHECK(std::strcmp(kmq2->config_file, "fntech2_kmq2.cfg") == 0);
+    CHECK((kmq2->archive_flags & FNTECH2_ARCHIVE_PK3) != 0u);
+    CHECK((kmq2->archive_flags & FNTECH2_ARCHIVE_PAK) != 0u);
+    CHECK(Com_FindGameProfile("kmquake2") == kmq2);
+    CHECK(Com_FindGameProfile("lazarus") == kmq2);
+    CHECK(Com_FindGameProfile("kmq2-lazarus") == kmq2);
+    CHECK(Com_GameManagerCanActivate(kmq2));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(kmq2, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(kmq2, "x86", ".dll"));
 
     const fntech2_game_profile_t *gb = Com_FindGameProfile("gravitybone");
     CHECK(gb != nullptr && gb->id == FNTECH2_PROFILE_GRAVITYBONE);
@@ -957,6 +973,48 @@ int test_marker_probing_and_detection()
         { "pics/copyright.tga", "TGA" },
     }));
     CHECK(Com_ProbeGameProfileMarkers(dir_tfol.u8string().c_str()) == FNTECH2_MARKER_TFOL);
+
+    // 6b. Standard KMQuake2-only install (no retail pak0.pak) detects as kmq2;
+    //     dual classic Q2 + KMQuake2 install preserves classic Q2 auto-detection.
+    const stdfs::path dir_kmq2_only = tmp_root / "kmq2_only";
+    CHECK(WriteZipFile(dir_kmq2_only / "baseq2" / "kmquake2.pk3", {
+        { "scripts/dm.arena", "{ map \"q2dm1\" longname \"The Edge\" }\n" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_kmq2_only.u8string().c_str()) == FNTECH2_MARKER_KMQ2);
+    {
+        fntech2_detection_inputs_t k_in = {};
+        k_in.requested_profile = "auto";
+        std::string ks = dir_kmq2_only.u8string();
+        k_in.base_path = ks.c_str();
+        const fntech2_detection_result_t kr = Com_DetectGameProfile(&k_in);
+        CHECK(kr.status == FNTECH2_DETECTION_OK);
+        CHECK(kr.profile != nullptr && kr.profile->id == FNTECH2_PROFILE_KMQ2);
+    }
+
+    const stdfs::path dir_q2_plus_kmq2 = tmp_root / "q2_plus_kmq2";
+    CHECK(WritePakFile(dir_q2_plus_kmq2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(WriteZipFile(dir_q2_plus_kmq2 / "baseq2" / "kmquake2.pk3", {
+        { "scripts/dm.arena", "{ map \"q2dm1\" }\n" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_q2_plus_kmq2.u8string().c_str()) == FNTECH2_MARKER_Q2);
+    {
+        fntech2_detection_inputs_t k_in = {};
+        k_in.requested_profile = "auto";
+        std::string ks = dir_q2_plus_kmq2.u8string();
+        k_in.base_path = ks.c_str();
+        const fntech2_detection_result_t kr = Com_DetectGameProfile(&k_in);
+        CHECK(kr.status == FNTECH2_DETECTION_OK);
+        CHECK(kr.profile != nullptr && kr.profile->id == FNTECH2_PROFILE_Q2);
+
+        k_in.requested_profile = "kmq2";
+        const fntech2_detection_result_t kr2 = Com_DetectGameProfile(&k_in);
+        CHECK(kr2.status == FNTECH2_DETECTION_OK);
+        CHECK(kr2.profile != nullptr && kr2.profile->id == FNTECH2_PROFILE_KMQ2);
+    }
 
     // 7. Mixed directory (Q2 + Gravity Bone) must report BOTH markers -> AMBIGUOUS
     const stdfs::path dir_mixed = tmp_root / "mixed";
@@ -1683,6 +1741,7 @@ int test_resolution_and_immutability()
     CHECK(Com_GameIsGravityBone());
     CHECK(Com_GameIsBlendo());
     CHECK(Com_GameIsKMQ2());
+    CHECK(!Com_GameIsKMQ2Standard());
     CHECK(!Com_GameIsTFOL());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_gravitybone.cfg") == 0);
 
@@ -1692,6 +1751,17 @@ int test_resolution_and_immutability()
     CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_TFOL, err, sizeof(err)));
     CHECK(std::strstr(err, "immutable") != nullptr);
     CHECK(Com_ActiveGameProfileId() == FNTECH2_PROFILE_GRAVITYBONE);
+
+    Com_ResetGameProfileForTests();
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_KMQ2, err, sizeof(err)));
+    CHECK(Com_GameIsKMQ2());
+    CHECK(Com_GameIsKMQ2Standard());
+    CHECK(!Com_GameIsBlendo());
+    CHECK(!Com_GameIsGravityBone());
+    CHECK(!Com_GameIsTFOL());
+    CHECK(!Com_GameIsQ2());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_kmq2.cfg") == 0);
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
 
     Com_ResetGameProfileForTests();
     CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_AQTION, err, sizeof(err)));
@@ -1951,6 +2021,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (19 profiles, 17 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (20 profiles, 17 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

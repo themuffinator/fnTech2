@@ -463,25 +463,25 @@ void CL_MuzzleFlash(void)
         dl->die = cl.time + 100;
         break;
     case KMQ2_MZ_BLUEBLASTER:
-        if (Com_GameIsBlendo()) {
+        if (Com_GameIsKMQ2()) {
             VectorSet(dl->color, 0.15f, 0.15f, 1.0f);
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/blastf1a.wav"), volume, ATTN_NORM, 0);
         }
         break;
     case KMQ2_MZ_GREENHYPERBLASTER:
-        if (Com_GameIsBlendo()) {
+        if (Com_GameIsKMQ2()) {
             VectorSet(dl->color, 0.15f, 1.0f, 0.15f);
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
         }
         break;
     case KMQ2_MZ_REDBLASTER:
-        if (Com_GameIsBlendo()) {
+        if (Com_GameIsKMQ2()) {
             VectorSet(dl->color, 1.0f, 0.15f, 0.15f);
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/blastf1a.wav"), volume, ATTN_NORM, 0);
         }
         break;
     case KMQ2_MZ_REDHYPERBLASTER:
-        if (Com_GameIsBlendo()) {
+        if (Com_GameIsKMQ2()) {
             VectorSet(dl->color, 1.0f, 0.15f, 0.15f);
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
         }

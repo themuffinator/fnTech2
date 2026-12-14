@@ -745,7 +745,7 @@ static bool SCR_StartCinematic(const char *name)
     // .roq/.cin from Blendo .pk3 archives, and VFS-resolved cinematics (.smk/.roq/.cin)
     // for Heretic II. Keep modern container formats (.ogv/.mkv/.mp4) restricted to loose files.
     if (ret == AVERROR(ENOENT)) {
-        const bool is_blendo = Com_GameIsBlendo();
+        const bool is_kmq2 = Com_GameIsKMQ2();
         const bool is_h2 = Com_GameIsHeretic2();
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
@@ -753,7 +753,7 @@ static bool SCR_StartCinematic(const char *name)
             const bool h2_vfs_ok = is_h2 && (!Q_stricmp(formats[i].ext, ".smk") ||
                                              !Q_stricmp(formats[i].ext, ".roq") ||
                                              !Q_stricmp(formats[i].ext, ".cin"));
-            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_kmq2))
                 continue;
 
             if (Q_snprintf(fullname, sizeof(fullname), "video/%s%s",
@@ -937,7 +937,7 @@ int SCR_CheckForCinematic(const char *name)
     const char *ext = COM_FileExtension(name);
     int len = (int)(ext - name);
     int ret = Q_ERR(ENOSYS);
-    const bool is_blendo = Com_GameIsBlendo();
+    const bool is_kmq2 = Com_GameIsKMQ2();
     const bool is_h2 = Com_GameIsHeretic2();
 
     for (int i = 0; i < q_countof(formats); i++) {
@@ -956,7 +956,7 @@ int SCR_CheckForCinematic(const char *name)
             const bool h2_vfs_ok = is_h2 && (!Q_stricmp(formats[i].ext, ".smk") ||
                                              !Q_stricmp(formats[i].ext, ".roq") ||
                                              !Q_stricmp(formats[i].ext, ".cin"));
-            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_kmq2))
                 continue;
             ret = FS_LoadFileEx(va("%.*s%s", len, name, formats[i].ext),
                                 NULL, 0, TAG_FREE);
@@ -981,7 +981,7 @@ void SCR_Cinematic_g(genctx_t *ctx)
     const unsigned real_flags = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT | FS_TYPE_REAL;
     const unsigned vfs_flags  = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT;
     const char *vfs_exts = Com_GameIsHeretic2() ? ".cin;.roq;.smk"
-                           : Com_GameIsBlendo() ? ".cin;.roq"
+                           : Com_GameIsKMQ2() ? ".cin;.roq"
                            : ".cin";
     int count;
     void **list;

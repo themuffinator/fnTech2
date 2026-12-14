@@ -674,3 +674,48 @@ scrollbarvertical sliderarrowinc {
 .hidden {
     display: none;
 }
+
+.levelshot-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6dp;
+    margin-top: 10dp;
+    padding: 8dp;
+    border-radius: 6dp;
+    background-color: rgba(12, 18, 26, 230);
+    border: 1dp rgba(255, 255, 255, 42);
+}
+
+.levelshot-inline {
+    width: 240dp;
+}
+
+.levelshot-img {
+    width: 100%;
+    height: 128dp;
+    border-radius: 4dp;
+    border: 1dp rgba(255, 255, 255, 36);
+}
+
+.levelshot-empty {
+    width: 100%;
+    height: 96dp;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11dp;
+    color: #94a3b8;
+    background-color: rgba(255, 255, 255, 10);
+    border-radius: 4dp;
+}
+
+.levelshot-title {
+    font-size: 12dp;
+    font-weight: bold;
+    color: #f8fafc;
+}
+
+.levelshot-meta {
+    font-size: 11dp;
+    color: #86efac;
+}

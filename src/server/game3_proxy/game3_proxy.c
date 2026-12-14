@@ -58,10 +58,12 @@ static char game3_saved_cwd[MAX_OSPATH];
 static int game3_cwd_depth;
 
 /*
- * Action Quake 2 / AQ2-TNG and D-Day: Normandy game modules open data/config
- * files (and legacy D-Day faction DLLs) via stdio/OS paths relative to the
- * working directory (e.g. fopen("action/action.ini", "r"),
- * fopen("dday/motd.txt", "r"), fopen("dday/ents/<map>.ent", "r")). When
+ * Classic Quake II community mods (Rocket Arena 2, Eraser Bot, JailBreak,
+ * Action Quake 2 / AQ2-TNG, D-Day: Normandy, Paintball 2, etc.) open data and
+ * config files (and legacy D-Day faction DLLs) via stdio/OS paths relative to
+ * the working directory (e.g. fopen("arena/arena.cfg", "r"),
+ * fopen("eraser/bots.cfg", "r"), fopen("jail/maps.txt", "r"),
+ * fopen("action/action.ini", "r"), fopen("dday/motd.txt", "r")). When
  * fnTech2 runs from a separate engine directory with +set basedir <install>,
  * temporarily switch CWD to sys_basedir around game entry points and always
  * restore it (including before Com_Error longjmp).
@@ -70,10 +72,9 @@ static bool game3_needs_basedir_cwd(void)
 {
     if (!sys_basedir || !sys_basedir->string[0])
         return false;
-    return Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() ||
-           (fs_game && (!Q_stricmp(fs_game->string, "action") ||
-                        !Q_stricmp(fs_game->string, "dday") ||
-                        !Q_stricmp(fs_game->string, "pball")));
+    return Com_GameIsQ2() || Com_GameIsQ2Demo() ||
+           Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() ||
+           (fs_game && fs_game->string[0]);
 }
 
 static bool game3_push_basedir_cwd(void)
@@ -246,15 +247,31 @@ static game3_proxy_edict_t *server_edicts;
 
 static edict_t *translate_edict_from_game(game3_edict_t *ent)
 {
-    assert(!ent || (ent >= GAME_EDICT_NUM(0) && ent < GAME_EDICT_NUM(game3_num_edicts_val())));
-    return ent ? &server_edicts[NUM_FOR_GAME_EDICT(ent)].edict : NULL;
+    if (!ent || !server_edicts)
+        return NULL;
+    const byte *base = (const byte *)game3_edicts_ptr();
+    size_t sz = (size_t)game3_edict_size_val();
+    int max_edicts = game3_max_edicts_val();
+    if (!base || sz == 0 || max_edicts <= 0)
+        return NULL;
+    const byte *ptr = (const byte *)ent;
+    if (ptr < base || ptr >= base + sz * (size_t)max_edicts)
+        return NULL;
+    int idx = NUM_FOR_GAME_EDICT(ent);
+    if (idx < 0 || idx >= max_edicts)
+        return NULL;
+    return &server_edicts[idx].edict;
 }
 
 static game3_edict_t* translate_edict_to_game(edict_t* ent)
 {
+    if (!ent || !server_edicts)
+        return NULL;
     game3_proxy_edict_t *proxy_edict = (game3_proxy_edict_t *)ent;
-    assert(!proxy_edict || (proxy_edict >= server_edicts && proxy_edict < server_edicts + game_export.num_edicts));
-    return ent ? GAME_EDICT_NUM(proxy_edict - server_edicts) : NULL;
+    int max_edicts = game3_max_edicts_val();
+    if (proxy_edict < server_edicts || proxy_edict >= server_edicts + max_edicts)
+        return NULL;
+    return GAME_EDICT_NUM((int)(proxy_edict - server_edicts));
 }
 
 static void wrap_multicast(const vec3_t origin, multicast_t to)
@@ -310,6 +327,8 @@ static void wrap_dprintf(const char *fmt, ...)
 static void wrap_cprintf(game3_edict_t *gent, int level, const char *fmt, ...)
 {
     edict_t *ent = translate_edict_from_game(gent);
+    if (gent && !ent)
+        return;
 
     char        msg[MAX_STRING_CHARS];
     va_list     argptr;
@@ -361,9 +380,12 @@ static void wrap_setmodel(game3_edict_t *gent, const char *name)
 {
     game_export.num_edicts = game3_num_edicts_val();
 
+    edict_t *sent = translate_edict_from_game(gent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_GAME_EDICT(gent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.setmodel(translate_edict_from_game(gent), name);
+    game_import.setmodel(sent, name);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -405,9 +427,12 @@ static void wrap_positioned_sound(const vec3_t origin, game3_edict_t *gent, int 
 
 static void wrap_unlinkentity(game3_edict_t *ent)
 {
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_GAME_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.unlinkentity(translate_edict_from_game(ent));
+    game_import.unlinkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -415,9 +440,12 @@ static void wrap_linkentity(game3_edict_t *ent)
 {
     game_export.num_edicts = game3_num_edicts_val();
 
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_GAME_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.linkentity(translate_edict_from_game(ent));
+    game_import.linkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 

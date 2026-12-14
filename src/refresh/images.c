@@ -3517,7 +3517,7 @@ fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
-        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+        if (Com_GameIsKMQ2() || Com_GameIsAQtion() || Com_GameIsDDay() ||
             Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsHeretic2() || Com_GameIsSoF()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);

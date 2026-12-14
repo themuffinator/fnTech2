@@ -10,11 +10,12 @@ and one native desktop launcher (`fntech2-launcher`) — locks an immutable game
 profile at startup and lets every player choose how each game looks, sounds,
 and controls without compromise.
 
-The active catalog covers **nineteen registered profiles across seventeen
+The active catalog covers **twenty registered profiles across seventeen
 titles**: **Quake** (`q1`), **Quake Rerelease** (`q1re`), **Hexen II**
 (`hexen2`), **Quake II** (`q2`, including `xatrix`, `rogue`, `ctf`, *Zaero*,
 *Juggernaut*, and community mods), **Quake II Demo** (`q2-demo`), **Quake II
-Test** (`q2-test`), **Quake II Rerelease** (`q2re`), **SiN / SiN Gold**
+Test** (`q2-test`), **Quake II Rerelease** (`q2re`), **KMQuake2 / Lazarus**
+(`kmq2`), **SiN / SiN Gold**
 (`sin`), **Heretic II** (`heretic2`), **Kingpin: Life of Crime** (`kingpin`),
 **Daikatana** (`daikatana`), **Soldier of Fortune** (`sof`), **Anachronox**
 (`anachronox`), **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving**
@@ -22,7 +23,7 @@ Test** (`q2-test`), **Quake II Rerelease** (`q2re`), **SiN / SiN Gold**
 Paintball 2** (`paintball2`), and **UFO: Alien Invasion** (`ufoai`). **`q2-test`
 has passed all four of its Windows x86 compatibility gates and `q2re` has
 passed `6 / 8` Windows x64 gates, while unified sign-off across the `1.0` core
-milestone and the full nineteen-profile catalog is still in progress.** Check
+milestone and the full twenty-profile catalog is still in progress.** Check
 the [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and
 open gates.
 
@@ -33,8 +34,8 @@ open gates.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   14-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
   dedicated servers.
-- [Games Guide](GAMES.md) — all nineteen profiles (`q1`, `q1re`, `hexen2`,
-  `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`,
+- [Games Guide](GAMES.md) — all twenty profiles (`q1`, `q1re`, `hexen2`,
+  `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`,
   `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,
   `paintball2`, and `ufoai`), native-module architecture notes, and current
   compatibility status.
@@ -68,6 +69,17 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-14 Q2CL-01..03: Classic Q2 Vulkan save interop & 109-map sweep, classic mods, and general KMQuake2 / Lazarus (`kmq2`)](fntech2/2026-12-14-q2cl01-q2cl02-q2cl03-completion.md)
+  ([JSON](fntech2/2026-12-14-q2cl01-q2cl02-q2cl03-completion.json)) —
+  Win32 Vulkan preferred DLL base reservation (`0x20000000`) + lazy
+  `vk_md2_t::script_assets` (`-448.76 MiB` `.bss`), bidirectional 1998 retail
+  `quake2.exe` ↔ fnTech2 GL & Vulkan saves, exhaustive `109 / 109` retail map
+  sweep, `15 / 15` additional local classic mods + opt-in `fs_allow_pk3` HD
+  packs, and full **`Q2CL-03`** closure (`kmq2` 20th startup profile +
+  launcher companion card, generalized 32/64-bit `kmq2_proxy` across `11 / 11`
+  real DLLs, `.pk3`/`.savz` cross-process save/load, `.arena` + `levelshots/`
+  in Classic & RmlUi, and pixel-verified OpenGL/Vulkan world + model `.script`
+  shader parity).
 - [2026-12-13 REND-13 retro accelerators & display signal stages](fntech2/2026-12-13-rend13-retro-accelerators-and-display-signals.md)
   ([JSON](fntech2/2026-12-13-rend13-retro-accelerators-and-display-signals.json)) —
   14-tier retro hardware & display suite (`verite`, `mystique`, `powervr`,

@@ -392,7 +392,7 @@ static void parse_entity_event(int number)
         return;
     }
 
-    if (Com_GameIsBlendo()) {
+    if (Com_GameIsKMQ2()) {
         switch (cent->current.event) {
         case KMQ2_EV_LOUDSTEP:
         case KMQ2_EV_SLOSH:
@@ -556,7 +556,7 @@ check_player_lerp(server_frame_t *oldframe, server_frame_t *frame, int framediv)
     if (!cl.csr.extended && (ops->pmove.pm_flags ^ ps->pmove.pm_flags) & PMF_TELEPORT_BIT)
         goto dup;
 
-    if (cl.csr.extended && cl.game_api != Q2PROTO_GAME_RERELEASE && !Com_GameIsBlendo() &&
+    if (cl.csr.extended && cl.game_api != Q2PROTO_GAME_RERELEASE && !Com_GameIsKMQ2() &&
         (ops->rdflags ^ ps->rdflags) & RDF_TELEPORT_BIT)
         goto dup;
 

@@ -1138,6 +1138,11 @@ struct RmlRuntime::Impl {
     int maps_offset = 0;
     std::string maps_total_label = "0 maps";
     std::string maps_window_label = "0 / 0";
+    std::string selected_map_bsp;
+    std::string selected_map_title;
+    std::string selected_map_types;
+    std::string selected_map_levelshot;
+    bool selected_map_has_levelshot = false;
 
     /* Multiplayer & Bots (virtualized) */
     int mp_tab = 0;
@@ -1155,6 +1160,11 @@ struct RmlRuntime::Impl {
     std::string servers_total_label = "0 servers";
     std::string servers_window_label = "0 / 0";
     std::string host_map = "q2dm1";
+    std::string host_map_title;
+    std::string host_map_types;
+    std::string host_map_levelshot;
+    bool host_map_has_levelshot = false;
+    std::string prev_host_map;
     int host_rules = 0;
     std::string host_rules_label = "Deathmatch";
     int host_maxclients = 8;
@@ -1627,6 +1637,35 @@ struct RmlRuntime::Impl {
         }
     }
 
+    void UpdateMapPreviewByBsp(const std::string &bsp, bool for_host)
+    {
+        std::string found_title = bsp;
+        std::string found_types;
+        std::string found_ls;
+
+        for (const auto &m : all_maps) {
+            if (ToLowerAscii(m.bsp) == ToLowerAscii(bsp)) {
+                found_title = m.title.empty() ? m.bsp : m.title;
+                found_types = m.types;
+                found_ls = m.levelshot;
+                break;
+            }
+        }
+
+        if (for_host) {
+            SetBound(host_map_title, found_title, "host_map_title");
+            SetBound(host_map_types, found_types, "host_map_types");
+            SetBound(host_map_levelshot, found_ls, "host_map_levelshot");
+            SetBound(host_map_has_levelshot, !found_ls.empty(), "host_map_has_levelshot");
+        } else {
+            SetBound(selected_map_bsp, bsp, "selected_map_bsp");
+            SetBound(selected_map_title, found_title, "selected_map_title");
+            SetBound(selected_map_types, found_types, "selected_map_types");
+            SetBound(selected_map_levelshot, found_ls, "selected_map_levelshot");
+            SetBound(selected_map_has_levelshot, !found_ls.empty(), "selected_map_has_levelshot");
+        }
+    }
+
     void RebuildMapsWindow()
     {
         if (maps_filter_dirty) {
@@ -1634,7 +1673,8 @@ struct RmlRuntime::Impl {
             filtered_maps.reserve(all_maps.size());
             for (size_t i = 0; i < all_maps.size(); ++i) {
                 const auto &m = all_maps[i];
-                if (ContainsIcase(m.title, maps_filter) || ContainsIcase(m.bsp, maps_filter))
+                if (ContainsIcase(m.title, maps_filter) || ContainsIcase(m.bsp, maps_filter) ||
+                    ContainsIcase(m.types, maps_filter))
                     filtered_maps.push_back(i);
             }
             maps_filter_dirty = false;
@@ -1649,6 +1689,17 @@ struct RmlRuntime::Impl {
             vis_maps.push_back(all_maps[filtered_maps[i]]);
 
         if (model_handle) model_handle.DirtyVariable("vis_maps");
+
+        if (!vis_maps.empty()) {
+            bool keep = false;
+            for (const auto &vm : vis_maps) {
+                if (vm.bsp == selected_map_bsp) { keep = true; break; }
+            }
+            if (!keep)
+                UpdateMapPreviewByBsp(vis_maps[0].bsp, false);
+        } else {
+            UpdateMapPreviewByBsp("", false);
+        }
 
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%d maps", total);
@@ -1779,6 +1830,12 @@ struct RmlRuntime::Impl {
             host_bot_autofill = af;
             SetBound(host_bot_autofill_label, af <= 0 ? std::string("Off") : (std::to_string(af) + " players"), "host_bot_autofill_label");
 
+            if (all_maps.empty() && host.fetch_maps) {
+                all_maps = host.fetch_maps();
+                maps_filter_dirty = true;
+            }
+            UpdateMapPreviewByBsp(host_map, true);
+            prev_host_map = host_map;
             if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
             RebuildServersWindow();
         } else if (screen == "saves") {
@@ -2156,6 +2213,8 @@ struct RmlRuntime::Impl {
         if (auto mh = ctor.RegisterStruct<MapItem>()) {
             mh.RegisterMember("title", &MapItem::title);
             mh.RegisterMember("bsp", &MapItem::bsp);
+            mh.RegisterMember("types", &MapItem::types);
+            mh.RegisterMember("levelshot", &MapItem::levelshot);
         }
         ctor.RegisterArray<std::vector<MapItem>>();
 
@@ -2236,6 +2295,11 @@ struct RmlRuntime::Impl {
         ctor.Bind("vis_maps", &vis_maps);
         ctor.Bind("maps_total_label", &maps_total_label);
         ctor.Bind("maps_window_label", &maps_window_label);
+        ctor.Bind("selected_map_bsp", &selected_map_bsp);
+        ctor.Bind("selected_map_title", &selected_map_title);
+        ctor.Bind("selected_map_types", &selected_map_types);
+        ctor.Bind("selected_map_levelshot", &selected_map_levelshot);
+        ctor.Bind("selected_map_has_levelshot", &selected_map_has_levelshot);
 
         ctor.Bind("mp_tab", &mp_tab);
         ctor.Bind("servers_filter", &servers_filter);
@@ -2246,6 +2310,10 @@ struct RmlRuntime::Impl {
         ctor.Bind("servers_total_label", &servers_total_label);
         ctor.Bind("servers_window_label", &servers_window_label);
         ctor.Bind("host_map", &host_map);
+        ctor.Bind("host_map_title", &host_map_title);
+        ctor.Bind("host_map_types", &host_map_types);
+        ctor.Bind("host_map_levelshot", &host_map_levelshot);
+        ctor.Bind("host_map_has_levelshot", &host_map_has_levelshot);
         ctor.Bind("host_rules_label", &host_rules_label);
         ctor.Bind("host_maxclients", &host_maxclients);
         ctor.Bind("host_bots", &host_bots);
@@ -2320,6 +2388,11 @@ struct RmlRuntime::Impl {
                 std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
                 host.exec_cmd(cmd.c_str());
                 if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("preview_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) {
+                UpdateMapPreviewByBsp(args[0].Get<Rml::String>(), false);
             }
         });
         ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -2679,6 +2752,10 @@ void RmlRuntime::Tick(double now_sec)
     if (impl_->player_name != impl_->prev_player_name) {
         impl_->prev_player_name = impl_->player_name;
         impl_->SetCvar("name", impl_->player_name.c_str());
+    }
+    if (impl_->host_map != impl_->prev_host_map) {
+        impl_->prev_host_map = impl_->host_map;
+        impl_->UpdateMapPreviewByBsp(impl_->host_map, true);
     }
 
     if (impl_->active_screen == "settings" && impl_->settings_tab == 4 &&

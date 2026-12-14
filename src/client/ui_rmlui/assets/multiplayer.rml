@@ -119,6 +119,11 @@
                         </div>
                     </div>
                 </div>
+                <div class="levelshot-card levelshot-inline" data-if="host_map_has_levelshot">
+                    <img class="levelshot-img" data-attr-src="host_map_levelshot" />
+                    <div class="levelshot-title">{{host_map_title}}</div>
+                    <div class="levelshot-meta">{{host_map}}  {{host_map_types}}</div>
+                </div>
                 <div class="toolbar">
                     <div class="btn btn-primary" data-event-click="action('start_server')">Start Server</div>
                 </div>

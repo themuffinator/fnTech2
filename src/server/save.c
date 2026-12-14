@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "server.h"
 #include "save_classic.h"
+#include "server/save_kmq2.h"
 #include "client/client.h"
 #include "heretic2_proxy/heretic2_proxy.h"
 #include "format/heretic2.h"
@@ -57,8 +58,25 @@ typedef enum {
 static cvar_t   *sv_noreload;
 static cvar_t   *sv_quicksave_slots;
 static cvar_t   *sv_autosave_slots;
+static cvar_t   *sv_save_compress;
 
 static bool have_enhanced_savegames(void);
+static bool use_classic_retail_savegames(void);
+
+static bool use_savz_compression(void)
+{
+#if !USE_ZLIB
+    return false;
+#else
+    if (use_classic_retail_savegames())
+        return false;
+    if (sv_save_compress && sv_save_compress->integer == 0)
+        return false;
+    if (sv_save_compress && sv_save_compress->integer > 0)
+        return true;
+    return Com_GameIsKMQ2Standard();
+#endif
+}
 
 static bool is_classic_retail_profile(void)
 {
@@ -336,6 +354,92 @@ static int write_level_file(bool transition)
     byte        portalbits[MAX_MAP_PORTAL_BYTES];
     qhandle_t   f;
 
+    if (use_savz_compression()) {
+        /* Build enhanced .sv2 stream in memory and pack <map>.sv2 + <map>.sav
+         * into a bounds-checked zlib ZIP archive (<map>.savz). */
+        size_t sv2_cap = 65536;
+        size_t sv2_len = 0;
+        byte *sv2_buf = Z_TagMalloc(sv2_cap, TAG_SERVER);
+
+        MSG_WriteLong(SAVE_MAGIC2);
+        MSG_WriteLong(SAVE_VERSION);
+
+        for (i = 0; i < svs.csr.end; i++) {
+            s = sv.configstrings[i];
+            if (!s[0])
+                continue;
+
+            len = Q_strnlen(s, CS_MAX_STRING_LENGTH);
+            MSG_WriteShort(i);
+            MSG_WriteData(s, len);
+            MSG_WriteByte(0);
+
+            if (msg_write.cursize > msg_write.maxsize / 2) {
+                if (sv2_len + msg_write.cursize > sv2_cap) {
+                    size_t next_cap = sv2_cap * 2;
+                    while (next_cap < sv2_len + msg_write.cursize)
+                        next_cap *= 2;
+                    byte *grown = Z_TagMalloc(next_cap, TAG_SERVER);
+                    memcpy(grown, sv2_buf, sv2_len);
+                    Z_Free(sv2_buf);
+                    sv2_buf = grown;
+                    sv2_cap = next_cap;
+                }
+                memcpy(sv2_buf + sv2_len, msg_write.data, msg_write.cursize);
+                sv2_len += msg_write.cursize;
+                SZ_Clear(&msg_write);
+            }
+        }
+        MSG_WriteShort(i);
+
+        len = CM_WritePortalBits(&sv.cm, portalbits);
+        MSG_WriteByte(len);
+        MSG_WriteData(portalbits, len);
+
+        if (sv2_len + msg_write.cursize > sv2_cap) {
+            size_t next_cap = sv2_cap * 2;
+            while (next_cap < sv2_len + msg_write.cursize)
+                next_cap *= 2;
+            byte *grown = Z_TagMalloc(next_cap, TAG_SERVER);
+            memcpy(grown, sv2_buf, sv2_len);
+            Z_Free(sv2_buf);
+            sv2_buf = grown;
+            sv2_cap = next_cap;
+        }
+        memcpy(sv2_buf + sv2_len, msg_write.data, msg_write.cursize);
+        sv2_len += msg_write.cursize;
+        SZ_Clear(&msg_write);
+
+        size_t json_size = 0;
+        char *level_json = ge->WriteLevelJson(transition, &json_size);
+        if (!level_json) {
+            Z_Free(sv2_buf);
+            return -1;
+        }
+
+        if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.savz", sv.name) >= MAX_QPATH) {
+            Z_Free(level_json);
+            Z_Free(sv2_buf);
+            return -1;
+        }
+
+        ret = Kmq2Save_WriteSavzVfs(name, sv.name, sv2_buf, sv2_len,
+                                    (const byte *)level_json, json_size);
+        Z_Free(level_json);
+        Z_Free(sv2_buf);
+        if (ret < 0)
+            return -1;
+
+        /* Remove any stale uncompressed level files in .current */
+        char stale[MAX_OSPATH];
+        if (Q_snprintf(stale, sizeof(stale), "%s/save/" SAVE_CURRENT "/%s.sv2", fs_gamedir, sv.name) < sizeof(stale))
+            remove(stale);
+        if (Q_snprintf(stale, sizeof(stale), "%s/save/" SAVE_CURRENT "/%s.sav", fs_gamedir, sv.name) < sizeof(stale))
+            remove(stale);
+        FS_InvalidateGameDirIndex();
+        return 0;
+    }
+
     if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.sv2", sv.name) >= MAX_QPATH)
         return -1;
 
@@ -467,7 +571,7 @@ static int remove_file(const char *dir, const char *name)
 
 static void **list_save_dir(const char *dir, int *count)
 {
-    return FS_ListFiles(va("save/%s", dir), ".ssv;.sav;.sv2",
+    return FS_ListFiles(va("save/%s", dir), ".ssv;.sav;.sv2;.savz",
         SAVE_LOOKUP_FLAGS | FS_SEARCH_RECURSIVE, count);
 }
 
@@ -1046,14 +1150,29 @@ static int read_server_file(void)
 static int read_level_file(void)
 {
     char    name[MAX_OSPATH];
+    char    savz_path[MAX_QPATH];
     size_t  len, maxlen;
     int     index;
-    void    *data;
+    void    *data = NULL;
+    bool    from_savz = false;
 
     if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.sv2", sv.name) >= MAX_QPATH)
         return -1;
 
     len = FS_LoadFileEx(name, &data, SAVE_LOOKUP_FLAGS, TAG_SERVER);
+    if (!data) {
+        char sv2_entry[MAX_QPATH];
+        if (Q_snprintf(savz_path, sizeof(savz_path), "save/" SAVE_CURRENT "/%s.savz", sv.name) < sizeof(savz_path) &&
+            Q_snprintf(sv2_entry, sizeof(sv2_entry), "%s.sv2", sv.name) < sizeof(sv2_entry)) {
+            byte *zdata = NULL;
+            size_t zlen = 0;
+            if (Kmq2Save_ReadSavzEntryVfs(savz_path, sv2_entry, SAVE_LOOKUP_FLAGS, &zdata, &zlen)) {
+                data = zdata;
+                len = zlen;
+                from_savz = true;
+            }
+        }
+    }
     if (!data)
         return -1;
 
@@ -1171,6 +1290,19 @@ static int read_level_file(void)
     FS_FreeFile(data);
 
     // read game level
+    if (from_savz) {
+        char sav_entry[MAX_QPATH];
+        if (Q_snprintf(sav_entry, sizeof(sav_entry), "%s.sav", sv.name) >= sizeof(sav_entry))
+            Com_Error(ERR_DROP, "Savegame path too long");
+        byte *sav_data = NULL;
+        size_t sav_len = 0;
+        if (!Kmq2Save_ReadSavzEntryVfs(savz_path, sav_entry, SAVE_LOOKUP_FLAGS, &sav_data, &sav_len))
+            Com_Error(ERR_DROP, "Couldn't read %s from %s", sav_entry, savz_path);
+        ge->ReadLevelJson((const char *)sav_data);
+        Z_Free(sav_data);
+        return 0;
+    }
+
     if (Q_snprintf(name, MAX_OSPATH, "save/" SAVE_CURRENT "/%s.sav", sv.name) >= MAX_OSPATH)
         Com_Error(ERR_DROP, "Savegame path too long");
 
@@ -1536,6 +1668,7 @@ void SV_RegisterSavegames(void)
     sv_noreload = Cvar_Get("sv_noreload", "0", 0);
     sv_quicksave_slots = Cvar_Get("sv_quicksave_slots", "3", CVAR_ARCHIVE);
     sv_autosave_slots = Cvar_Get("sv_autosave_slots", "3", CVAR_ARCHIVE);
+    sv_save_compress = Cvar_Get("sv_save_compress", "-1", CVAR_ARCHIVE);
 
     Cmd_Register(c_savegames);
 }

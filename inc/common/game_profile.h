@@ -41,6 +41,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_UFOAI,
     FNTECH2_PROFILE_SOF,
     FNTECH2_PROFILE_HEXEN2,
+    FNTECH2_PROFILE_KMQ2,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -62,7 +63,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_ANACHRONOX,
     FNTECH2_TITLE_UFOAI,
     FNTECH2_TITLE_SOF,
-    FNTECH2_TITLE_HEXEN2
+    FNTECH2_TITLE_HEXEN2,
+    FNTECH2_TITLE_KMQ2
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -71,6 +73,7 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_RERELEASE,
     FNTECH2_MODULE_ABI_KMQ2_GB,
     FNTECH2_MODULE_ABI_KMQ2_TFOL,
+    FNTECH2_MODULE_ABI_KMQ2,
     FNTECH2_MODULE_ABI_AQTION,
     FNTECH2_MODULE_ABI_DDAY,
     FNTECH2_MODULE_ABI_PAINTBALL2,
@@ -129,7 +132,8 @@ enum {
     FNTECH2_MARKER_UFOAI            = 1u << 16,
     FNTECH2_MARKER_SOF              = 1u << 17,
     FNTECH2_MARKER_HEXEN2           = 1u << 18,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 19
+    FNTECH2_MARKER_KMQ2             = 1u << 19,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 20
 };
 
 enum {
@@ -160,7 +164,8 @@ enum {
     FNTECH2_PROTO_FAMILY_ANACHRONOX = 1u << 14,
     FNTECH2_PROTO_FAMILY_UFOAI      = 1u << 15,
     FNTECH2_PROTO_FAMILY_SOF        = 1u << 16,
-    FNTECH2_PROTO_FAMILY_HEXEN2     = 1u << 17
+    FNTECH2_PROTO_FAMILY_HEXEN2     = 1u << 17,
+    FNTECH2_PROTO_FAMILY_KMQ2       = 1u << 18
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -258,6 +263,7 @@ bool Com_GameIsGravityBone(void);
 bool Com_GameIsTFOL(void);
 bool Com_GameIsBlendo(void);
 bool Com_GameIsKMQ2(void);
+bool Com_GameIsKMQ2Standard(void);
 bool Com_GameIsAQtion(void);
 bool Com_GameIsDDay(void);
 bool Com_GameIsPaintball2(void);

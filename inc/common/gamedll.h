@@ -23,3 +23,5 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 void *GameDll_Load(void);
+void GameDll_ReserveClassicPreferredBases(void);
+void GameDll_ReleaseClassicPreferredBases(void);
