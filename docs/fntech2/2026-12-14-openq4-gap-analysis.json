@@ -1,0 +1,86 @@
+{
+  "record": "2026-12-14-openq4-gap-analysis",
+  "date": "2026-12-14",
+  "commit": "1d642836",
+  "version": "0.1.0",
+  "evidence_level": "Source",
+  "status": "planned",
+  "reference_repo": "themuffinator/openQ4",
+  "reference_commit": "7001a61a5",
+  "licensing_policy": "Reference only (GPL-3.0 / Quake 4 SDK EULA); zero code imported into GPL-2.0-or-later fnTech2.",
+  "roadmap_tasks_added": [
+    {
+      "id": "CORE-05",
+      "category": "foundation",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "User file accessibility, cache/data separation (fs_cachepath), media routing, OS folder actions, and Files & Storage menu"
+    },
+    {
+      "id": "PERF-13",
+      "category": "renderer-performance",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Progressive texture mip streaming, unified asset residency accounting, and adaptive shadow tiers / per-face & copy-free dual-cube point shadows"
+    },
+    {
+      "id": "REND-18",
+      "category": "rendering",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Blue-noise Vogel-disk shadow PCF, perforated cutout shadow dithering, environment-aware lit smoke, physically reactive decals, and scotopic / 3D strip-LUT grading"
+    },
+    {
+      "id": "REND-19",
+      "category": "rendering",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Contrast-adaptive sharpening upscale (r_resolutionscale_filter 2) and opt-in Halton-jittered TAA/TAAU (r_taa)"
+    },
+    {
+      "id": "REND-20",
+      "category": "rendering",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Shape-preserving load-time model subdivision (r_model_subdivision) and clean-room glTF 2.0 replacement model pipeline"
+    },
+    {
+      "id": "AUD-04",
+      "category": "ux-audio-input",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Bounded async audio streaming, low-memory trimming, universal dialogue subtitles/captions, and independent dialogue volume"
+    },
+    {
+      "id": "INP-03",
+      "category": "ux-audio-input",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "High-rate mouse coalescing, opt-in presentation late look, multi-pad auto-handover, RmlUi on-screen keyboard, and interactive controller test panel"
+    }
+  ],
+  "roadmap_tasks_enriched": [
+    {
+      "id": "REND-15",
+      "addition": "Clean-room IESNA LM-63 photometric light profiles compiled into the single-TMU cookie atlas"
+    },
+    {
+      "id": "UXLN-09",
+      "addition": "Opt-in live developer CPU/GPU frame-pass profiler and unified AssetResidency VRAM overlay tab"
+    },
+    {
+      "id": "UXLN-10",
+      "addition": "Demo spline camera rigs (camrig_*) paired with FFmpeg video capture and suppressed-on-capture HUD capture notices"
+    }
+  ],
+  "deferred_decisions_added": [
+    "OPT-06",
+    "OPT-07"
+  ],
+  "rejected_features": [
+    "Unified single game DLL, Quake 4 gameplay modes, and client-side ODE/AF ragdoll physics",
+    "In-engine full brush/patch level editor and dmap/AAS compilers",
+    "Strict retail archive checksum refusal (fs_validateOfficialPaks 1)",
+    "In-engine binary self-updater"
+  ]
+}
