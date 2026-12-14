@@ -96,6 +96,22 @@ const byte *R_LightCookies_GetAtlasRgba(int *out_dim, int *out_layers,
 int  R_LightCookies_AssignDefaultCookie(const dlight_t *dl, bool cookies_on,
                                         bool ies_on);
 
+/* Bit-exact float packing into dlight shadow_pages1.w (values 0..4095, exact in fp32):
+ * bit 0: owner_weapon_spot, bits 1..5: cookie_index (0..31), bits 6..11: rotation (0..63). */
+static inline float R_LightCookies_PackPages1W(bool owner_weapon_spot,
+                                               int cookie_index,
+                                               float cookie_rotation_deg)
+{
+    int idx = (cookie_index > 0 && cookie_index < R_LIGHT_COOKIE_MAX_LAYERS) ? cookie_index : 0;
+    float r = fmodf(cookie_rotation_deg, 360.0f);
+    if (r < 0.0f) {
+        r += 360.0f;
+    }
+    int rquant = (int)(r * (64.0f / 360.0f) + 0.5f) & 63;
+    int packed = (rquant << 6) | ((idx & 31) << 1) | (owner_weapon_spot ? 1 : 0);
+    return (float)packed;
+}
+
 /* Depth-occluded HDR corona collector (zero CPU traces; GPU depth fade) */
 uint32_t R_Coronas_Collect(const refdef_t *fd,
                            const r_map_light_t *map_lights,

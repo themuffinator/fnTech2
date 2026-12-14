@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/bsp.h"
 #include "refresh/refresh.h"
+#include "renderer/hw_caps.h"
 #include "renderer/presentation_fx.h"
 
 #include <stdbool.h>
@@ -81,6 +82,8 @@ typedef struct {
     uint32_t             stable_id;
     float                area;
     int                  leaf_cluster;
+    uint8_t              cookie_index;
+    float                cookie_rotation;
 } r_map_light_t;
 
 typedef struct {
@@ -205,9 +208,14 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
                                   int max_dlights);
 
 void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights);
+void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
+                                   const dlight_t *dlights,
+                                   int num_dlights,
+                                   r_render_tier_t active_tier);
 
 const r_gi_grid_t *R_MapLights_GetGiGrid(void);
 const r_map_lighting_info_t *R_MapLights_GetLastInfo(void);
+const r_map_light_t *R_MapLights_GetExtractedLights(uint32_t *out_count);
 
 /* Sample the 3D irradiance grid on CPU (used for entities & unit tests) */
 void R_MapLights_SampleGiGridCpu(const r_gi_grid_t *grid,

@@ -8220,7 +8220,9 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     }
     r_map_lighting_info_t ml_info;
     if (world_view) {
-        R_MapLights_UpdateDynamicGi(shadow_fd.dlights, shadow_fd.num_dlights);
+        R_MapLights_UpdateDynamicGiEx(VK_World_GetBsp(),
+                                      shadow_fd.dlights, shadow_fd.num_dlights,
+                                      vk_state.ctx.hw_caps.effective_tier);
     }
     R_MapLights_ResolveFrameState(
         world_view ? VK_World_GetBsp() : NULL,

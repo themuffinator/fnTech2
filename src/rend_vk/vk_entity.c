@@ -20,6 +20,8 @@ Copyright (C) 2026
 #include "common/jsmn.h"
 #include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/light_cookies.h"
+#include "renderer/map_lights.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
@@ -895,6 +897,7 @@ static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md
 static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md5);
 static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const bsp_t *bsp,
                                   bool depth_hack, bool weapon_model);
+static bool VK_Entity_AddCoronas(const refdef_t *fd, const vec3_t view_axis[3]);
 static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]);
 static void VK_Entity_DestroyParticleTexture(void);
 static void VK_Entity_InitParticleTexture(void);
@@ -7335,6 +7338,57 @@ static void VK_Entity_InitBeamTexture(void)
         vk_entity.beam_image = 0;
         vk_entity.beam_set = vk_entity.white_set;
     }
+}
+
+static bool VK_Entity_AddCoronas(const refdef_t *fd, const vec3_t view_axis[3])
+{
+    if (!fd || (fd->rdflags & RDF_NOWORLDMODEL)) {
+        return true;
+    }
+    VkDescriptorSet set = vk_entity.particle_set ? vk_entity.particle_set : vk_entity.white_set;
+    if (!set) {
+        return true;
+    }
+    uint32_t ml_count = 0;
+    const r_map_light_t *mls = R_MapLights_GetExtractedLights(&ml_count);
+    r_corona_draw_t coronas[R_CORONA_MAX_DRAW];
+    uint32_t count = R_Coronas_Collect(fd, mls, ml_count, coronas, R_CORONA_MAX_DRAW);
+    if (count == 0) {
+        return true;
+    }
+
+    uint32_t qflags = VK_ENTITY_VERTEX_FULLBRIGHT |
+                      VK_ENTITY_VERTEX_NO_SHADOW |
+                      VK_ENTITY_VERTEX_NO_DLIGHT;
+    for (uint32_t i = 0; i < count; ++i) {
+        const r_corona_draw_t *co = &coronas[i];
+        color_t col;
+        col.r = (uint8_t)Q_clip((int)lroundf(co->color[0] * 255.0f), 0, 255);
+        col.g = (uint8_t)Q_clip((int)lroundf(co->color[1] * 255.0f), 0, 255);
+        col.b = (uint8_t)Q_clip((int)lroundf(co->color[2] * 255.0f), 0, 255);
+        col.a = (uint8_t)Q_clip((int)lroundf(Q_clipf(co->intensity * 0.42f, 0.0f, 1.0f) * 255.0f), 0, 255);
+        if (!col.a) {
+            continue;
+        }
+        vec3_t right, up;
+        VectorScale(view_axis[1], co->radius, right);
+        VectorScale(view_axis[2], co->radius, up);
+        vk_vertex_t q0 = { .uv = { 0.0f, 1.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q1 = { .uv = { 1.0f, 1.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q2 = { .uv = { 1.0f, 0.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q3 = { .uv = { 0.0f, 0.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        for (int k = 0; k < 3; ++k) {
+            q0.pos[k] = co->origin[k] - right[k] - up[k];
+            q1.pos[k] = co->origin[k] + right[k] - up[k];
+            q2.pos[k] = co->origin[k] + right[k] + up[k];
+            q3.pos[k] = co->origin[k] - right[k] + up[k];
+        }
+        if (!VK_Entity_EmitTriBlend(&q0, &q1, &q2, set, true, true, false, false) ||
+            !VK_Entity_EmitTriBlend(&q0, &q2, &q3, set, true, true, false, false)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3])
@@ -13946,6 +14000,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
     vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_POST_LIQUID;
     vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_FX;
     if (!VK_Entity_AddParticles(fd, view_axis)) {
+        return;
+    }
+    if (!VK_Entity_AddCoronas(fd, view_axis)) {
         return;
     }
     if (!VK_Entity_AddFlares(fd, view_axis, world_bsp)) {

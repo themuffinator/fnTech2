@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
@@ -570,6 +571,89 @@ draw_custom:
 
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
+}
+
+/* REND-15: Depth-occluded HDR light coronas (soft additive billboards with GPU depth-fade). */
+void GL_DrawCoronas(void)
+{
+    if ((glr.fd.rdflags & RDF_NOWORLDMODEL) || !gl_static.use_shaders) {
+        return;
+    }
+    uint32_t ml_count = 0;
+    const r_map_light_t *mls = R_MapLights_GetExtractedLights(&ml_count);
+    r_corona_draw_t coronas[R_CORONA_MAX_DRAW];
+    uint32_t count = R_Coronas_Collect(&glr.fd, mls, ml_count, coronas, R_CORONA_MAX_DRAW);
+    if (count == 0) {
+        return;
+    }
+
+    glDebugGroup_t dbg = GL_DebugGroupBegin("REND-15 HDR Coronas");
+    GL_LoadMatrix(gl_identity, glr.viewmatrix);
+    GL_LoadUniforms();
+    GL_BindArrays(VA_EFFECT);
+    const bool depth_fade = gl_static.use_shaders && glr.framebuffer_bound &&
+                            gl_static.postfx_dof && !(gl_showtris->integer & SHOWTRIS_FX) &&
+                            GL_CopySceneDepthForFX();
+    if (depth_fade) {
+        GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+            ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+        GL_BindTexture(TMU_REFLECT, depth_tex);
+        GL_ExtBits(GLSEXT_DEPTH_FADE);
+    }
+
+    GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
+    glStateBits_t state = GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE | glr.fog_bits;
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
+        state |= GLS_BLOOM_GENERATE | GLS_BLOOM_SHELL;
+    }
+    GL_StateBits(state);
+    GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
+
+    vec_t *dst_vert = tess.vertices;
+    uint32_t emitted = 0;
+    for (uint32_t i = 0; i < count && emitted < R_CORONA_MAX_DRAW; ++i) {
+        const r_corona_draw_t *co = &coronas[i];
+        float r = co->radius;
+        color_t c;
+        c.r = (byte)Q_clip((int)lroundf(co->color[0] * 255.0f), 0, 255);
+        c.g = (byte)Q_clip((int)lroundf(co->color[1] * 255.0f), 0, 255);
+        c.b = (byte)Q_clip((int)lroundf(co->color[2] * 255.0f), 0, 255);
+        c.a = (byte)Q_clip((int)lroundf(Q_clipf(co->intensity * 0.42f, 0.0f, 1.0f) * 255.0f), 0, 255);
+        if (c.a == 0) {
+            continue;
+        }
+        vec3_t right, up;
+        VectorScale(glr.viewaxis[1], r, right);
+        VectorScale(glr.viewaxis[2], r, up);
+        vec3_t q0, q1, q2, q3;
+        for (int k = 0; k < 3; ++k) {
+            q0[k] = co->origin[k] - right[k] - up[k];
+            q1[k] = co->origin[k] + right[k] - up[k];
+            q2[k] = co->origin[k] + right[k] + up[k];
+            q3[k] = co->origin[k] - right[k] + up[k];
+        }
+        VectorCopy(q0, dst_vert +  0); dst_vert[ 3] = 0.0f; dst_vert[ 4] = 1.0f; WN32(dst_vert +  5, c.u32);
+        VectorCopy(q1, dst_vert +  6); dst_vert[ 9] = 1.0f; dst_vert[10] = 1.0f; WN32(dst_vert + 11, c.u32);
+        VectorCopy(q2, dst_vert + 12); dst_vert[15] = 1.0f; dst_vert[16] = 0.0f; WN32(dst_vert + 17, c.u32);
+        VectorCopy(q0, dst_vert + 18); dst_vert[21] = 0.0f; dst_vert[22] = 1.0f; WN32(dst_vert + 23, c.u32);
+        VectorCopy(q2, dst_vert + 24); dst_vert[27] = 1.0f; dst_vert[28] = 0.0f; WN32(dst_vert + 29, c.u32);
+        VectorCopy(q3, dst_vert + 30); dst_vert[33] = 0.0f; dst_vert[34] = 0.0f; WN32(dst_vert + 35, c.u32);
+        dst_vert += 36;
+        emitted++;
+    }
+
+    if (emitted > 0) {
+        GL_LockArrays((int)(emitted * 6u));
+        qglDrawArrays(GL_TRIANGLES, 0, (GLsizei)(emitted * 6u));
+        GL_UnlockArrays();
+        c.trisDrawn += emitted * 2u;
+        c.batchesDrawn++;
+    }
+
+    if (depth_fade) {
+        GL_ExtBits(GLSEXT_NONE);
+    }
+    GL_DebugGroupEnd(&dbg);
 }
 
 static void GL_FlushBeamSegments(void)

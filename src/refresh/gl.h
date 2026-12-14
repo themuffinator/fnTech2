@@ -1206,8 +1206,10 @@ typedef enum {
     MAX_TMUS,
 
     // REND-10 IBL aliases (postfx-only TMU_EXPOSURE/TMU_LUT never overlap world/entity)
-    TMU_BRDF_LUT = TMU_EXPOSURE,
-    TMU_IBL_ENV  = TMU_LUT,
+    TMU_BRDF_LUT      = TMU_EXPOSURE,
+    TMU_IBL_ENV       = TMU_LUT,
+    // REND-15 single-TMU cookie/gobo/IES alias (TMU_VOLUMETRIC_2D is postfx-only; keeps <= 16 TMUs)
+    TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D,
 
     // MD5
     TMU_SKEL_WEIGHTS,
@@ -1775,6 +1777,9 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         int opt_w, int opt_h,
                         surfflags_t surf_flags, int step_id);
 void GL_PBR_BeginFrame(void);
+void GL_LightCookies_BeginFrame(void);
+void GL_LightCookies_Bind(void);
+void GL_LightCookies_Shutdown(void);
 void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
                          surfflags_t surf_flags, int step_id,
                          const kmq2_skin_script_t *script);
@@ -1815,6 +1820,7 @@ extern tesselator_t tess;
 
 void GL_Flush2D(void);
 void GL_DrawParticles(void);
+void GL_DrawCoronas(void);
 void GL_DrawBeams(void);
 void GL_DrawFlares(void);
 

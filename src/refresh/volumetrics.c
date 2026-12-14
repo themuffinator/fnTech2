@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "renderer/light_cookies.h"
 #include "renderer/volumetrics.h"
 
 #include <math.h>
@@ -345,7 +346,38 @@ static const char k_gl_vol_scatter_comp[] =
     "layout(rgba16f, binding = 0) readonly  uniform image3D u_density_img;\n"
     "layout(rgba16f, binding = 1) writeonly uniform image3D u_scatter_out;\n"
     "uniform sampler2DArray u_shadowmap;\n"
+    "uniform sampler2DArray u_light_cookies;\n"
     "uniform sampler3D      u_scatter_prev;\n"
+    "vec3 vol_eval_cookie(dlight_t lt, vec3 light_to_pos) {\n"
+    "  int packed = int(floor(lt.shadow_pages1.w + 0.5));\n"
+    "  int cidx = (packed >> 1) & 31;\n"
+    "  if (cidx <= 0) return vec3(1.0);\n"
+    "  float d = length(light_to_pos);\n"
+    "  if (d <= 1e-4) return vec3(1.0);\n"
+    "  vec3 dir = light_to_pos / d;\n"
+    "  float rot = float((packed >> 6) & 63) * (6.28318530718 / 64.0);\n"
+    "  vec2 uv;\n"
+    "  if (lt.cone.w != 0.0 && cidx != 3 && cidx != 4 && cidx != 7) {\n"
+    "    vec3 fwd = normalize(lt.cone.xyz);\n"
+    "    vec3 up_ref = (abs(fwd.z) < 0.92) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+    "    vec3 right = normalize(cross(fwd, up_ref));\n"
+    "    vec3 up = cross(right, fwd);\n"
+    "    float z = max(dot(dir, fwd), 0.05);\n"
+    "    float tan_h = sqrt(max(1.0 - lt.cone.w * lt.cone.w, 0.01)) / max(lt.cone.w, 0.08);\n"
+    "    vec2 p = vec2(dot(dir, right), dot(dir, up)) / (z * tan_h);\n"
+    "    float c = cos(rot), s = sin(rot);\n"
+    "    p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);\n"
+    "    uv = clamp(p * 0.5 + vec2(0.5), vec2(0.01), vec2(0.99));\n"
+    "  } else {\n"
+    "    float c = cos(rot), s = sin(rot);\n"
+    "    vec3 rdir = vec3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z);\n"
+    "    vec3 a = abs(rdir);\n"
+    "    vec2 oct = rdir.xy / max(a.x + a.y + a.z, 1e-5);\n"
+    "    if (rdir.z < 0.0) oct = (vec2(1.0) - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0, oct.y >= 0.0 ? 1.0 : -1.0);\n"
+    "    uv = clamp(oct * 0.5 + vec2(0.5), vec2(0.004), vec2(0.996));\n"
+    "  }\n"
+    "  return textureLod(u_light_cookies, vec3(uv, float(cidx)), 0.0).rgb;\n"
+    "}\n"
     GL_VOL_RADIOMETRY_FUNCS
     "float vol_page_bias(shadow_page_t sp, float clip_w) {\n"
     "  float raw_bias = sp.params.z;\n"
@@ -476,7 +508,8 @@ static const char k_gl_vol_scatter_comp[] =
     "          float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;\n"
     "          bool is_shadowed = (lt.shadow_pages1.z > 0.5);\n"
     "          float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;\n"
-    "          vec3 contrib = max(lt.color.rgb, vec3(0.0)) * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
+    "          vec3 cookie_c = vol_eval_cookie(lt, wpos - lt.position);\n"
+    "          vec3 contrib = max(lt.color.rgb, vec3(0.0)) * cookie_c * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
     "          if (is_shadowed) hero_sum += contrib;\n"
     "          else             fill_sum += contrib * 0.45;\n"
     "        }\n"
@@ -504,7 +537,8 @@ static const char k_gl_vol_scatter_comp[] =
     "          float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;\n"
     "          bool is_shadowed = (lt.shadow_pages1.z > 0.5);\n"
     "          float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;\n"
-    "          vec3 contrib = max(lt.color.rgb, vec3(0.0)) * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
+    "          vec3 cookie_c = vol_eval_cookie(lt, wpos - lt.position);\n"
+    "          vec3 contrib = max(lt.color.rgb, vec3(0.0)) * cookie_c * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
     "          if (is_shadowed) hero_sum += contrib;\n"
     "          else             fill_sum += contrib * 0.45;\n"
     "        }\n"
@@ -623,6 +657,37 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "#endif\n"
     "uniform sampler2D      u_scene_depth;\n"
     "uniform sampler2DArray u_shadowmap;\n"
+    "uniform sampler2DArray u_light_cookies;\n"
+    "vec3 vol_eval_cookie(dlight_t lt, vec3 light_to_pos) {\n"
+    "  int packed = int(floor(lt.shadow_pages1.w + 0.5));\n"
+    "  int cidx = (packed >> 1) & 31;\n"
+    "  if (cidx <= 0) return vec3(1.0);\n"
+    "  float d = length(light_to_pos);\n"
+    "  if (d <= 1e-4) return vec3(1.0);\n"
+    "  vec3 dir = light_to_pos / d;\n"
+    "  float rot = float((packed >> 6) & 63) * (6.28318530718 / 64.0);\n"
+    "  vec2 uv;\n"
+    "  if (lt.cone.w != 0.0 && cidx != 3 && cidx != 4 && cidx != 7) {\n"
+    "    vec3 fwd = normalize(lt.cone.xyz);\n"
+    "    vec3 up_ref = (abs(fwd.z) < 0.92) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+    "    vec3 right = normalize(cross(fwd, up_ref));\n"
+    "    vec3 up = cross(right, fwd);\n"
+    "    float z = max(dot(dir, fwd), 0.05);\n"
+    "    float tan_h = sqrt(max(1.0 - lt.cone.w * lt.cone.w, 0.01)) / max(lt.cone.w, 0.08);\n"
+    "    vec2 p = vec2(dot(dir, right), dot(dir, up)) / (z * tan_h);\n"
+    "    float c = cos(rot), s = sin(rot);\n"
+    "    p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);\n"
+    "    uv = clamp(p * 0.5 + vec2(0.5), vec2(0.01), vec2(0.99));\n"
+    "  } else {\n"
+    "    float c = cos(rot), s = sin(rot);\n"
+    "    vec3 rdir = vec3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z);\n"
+    "    vec3 a = abs(rdir);\n"
+    "    vec2 oct = rdir.xy / max(a.x + a.y + a.z, 1e-5);\n"
+    "    if (rdir.z < 0.0) oct = (vec2(1.0) - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0, oct.y >= 0.0 ? 1.0 : -1.0);\n"
+    "    uv = clamp(oct * 0.5 + vec2(0.5), vec2(0.004), vec2(0.996));\n"
+    "  }\n"
+    "  return textureLod(u_light_cookies, vec3(uv, float(cidx)), 0.0).rgb;\n"
+    "}\n"
     GL_VOL_NOISE_AND_MEDIA_FUNC
     GL_VOL_RADIOMETRY_FUNCS
     "float vol_lin_depth(float raw_d) {\n"
@@ -760,7 +825,8 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "        float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;\n"
     "        bool is_shadowed = (lt.shadow_pages1.z > 0.5);\n"
     "        float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;\n"
-    "        vec3 contrib = max(lt.color.rgb, vec3(0.0)) * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
+    "        vec3 cookie_c = vol_eval_cookie(lt, wpos - lt.position);\n"
+    "        vec3 contrib = max(lt.color.rgb, vec3(0.0)) * cookie_c * (max(lt.color.a, 0.0) * atten * phase * vis);\n"
     "        if (is_shadowed) hero_sum += contrib;\n"
     "        else             fill_sum += contrib * 0.45;\n"
     "      }\n"
@@ -902,6 +968,8 @@ static bool GL_Vol_EnsureComputePrograms(void)
     qglUseProgram(gl_vol.prog_scatter);
     GLint loc = qglGetUniformLocation(gl_vol.prog_scatter, "u_shadowmap");
     if (loc != -1) qglUniform1i(loc, TMU_SHADOW);
+    loc = qglGetUniformLocation(gl_vol.prog_scatter, "u_light_cookies");
+    if (loc != -1) qglUniform1i(loc, TMU_LIGHT_COOKIES);
     loc = qglGetUniformLocation(gl_vol.prog_scatter, "u_scatter_prev");
     if (loc != -1) qglUniform1i(loc, TMU_VOLUMETRIC_3D);
 
@@ -1027,6 +1095,8 @@ static bool GL_Vol_EnsureRaymarchProgram(void)
     if (loc != -1) qglUniform1i(loc, TMU_REFLECT);
     loc = qglGetUniformLocation(prog, "u_shadowmap");
     if (loc != -1) qglUniform1i(loc, TMU_SHADOW);
+    loc = qglGetUniformLocation(prog, "u_light_cookies");
+    if (loc != -1) qglUniform1i(loc, TMU_LIGHT_COOKIES);
     GL_RestoreShaderProgram();
 
     if (qglGenVertexArrays && !gl_vol.dummy_vao) {
@@ -1254,6 +1324,13 @@ static void GL_Vol_UploadFallbackDlights(void)
                 dst->cone[3] = 0.0f;
             }
             GL_Shadow_FillDlight(i, dst);
+            {
+                r_light_cookies_params_t rcp;
+                R_LightCookies_GetParams(&rcp);
+                int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
+                dst->shadow_pages1[3] =
+                    R_LightCookies_PackPages1W(false, cidx, dl->cookie_rotation);
+            }
         }
     }
     GL_RingUploadUniform(UBO_DLIGHTS, gl_static.dlight_buffer,
@@ -1298,6 +1375,7 @@ void GL_Volumetrics_DispatchCompute(void)
     GLuint shadow_tex = GL_Shadow_DepthTexture();
     GL_BindTexture(TMU_SHADOW, shadow_tex);
     GL_BindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
+    GL_LightCookies_Bind();
     GL_BindTexture(TMU_VOLUMETRIC_3D,
                    gl_vol.history_primed ? gl_vol.scatter_tex[prev_slot]
                                          : GL_Volumetrics_Dummy3DTexture());
@@ -1393,6 +1471,7 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
     GL_BindSampler(TMU_REFLECT, 0);
     GL_BindTexture(TMU_SHADOW, GL_Shadow_DepthTexture());
     GL_BindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
+    GL_LightCookies_Bind();
 
     qglUseProgram(gl_vol.prog_raymarch);
     if (gl_vol.dummy_vao && qglBindVertexArray) {

@@ -2760,7 +2760,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (world_view) {
     R_BlueNoise_AdvanceFrame();
     R_Material_TickWeather(glr.fd.frametime);
-    R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
+    R_MapLights_UpdateDynamicGiEx(gl_static.world.cache, glr.fd.dlights,
+                                  glr.fd.num_dlights,
+                                  gl_config.hw_caps.effective_tier);
     GL_GiGrid_Update();
   }
     R_MapLights_ResolveFrameState(
@@ -3015,6 +3017,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawBeams();
 
     GL_DrawParticles();
+    GL_DrawCoronas();
     GL_ProfileGpuEnd(&gpu);
     GL_DebugGroupEnd(&group);
   }

@@ -138,6 +138,10 @@ typedef struct {
             };
         };
     } spot;
+
+    // REND-15: optional projected cookie / octahedral gobo / IESNA LM-63 slot
+    uint8_t cookie_index;
+    float   cookie_rotation;
 } dlight_t;
 
 #define PART_FLAG_WORLD_SCALE   BIT(0)  /* scale is in world units (half-extent = scale * 0.75) */

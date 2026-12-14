@@ -106,6 +106,7 @@ layout(std430, set = 2, binding = 6) readonly buffer ShadowPageTable {
 layout(std430, set = 2, binding = 7) readonly buffer GiGrid {
     vec4 cells[];
 } gi_grid;
+layout(set = 2, binding = 12) uniform sampler2DArray light_cookie_atlas;
 #if !defined(VK_WORLD_OPAQUE) && !defined(VK_WORLD_BINDLESS_MDI) && !defined(VK_WORLD_LIGHTMAP_DEBUG) && !defined(VK_WORLD_FAST_LIT) && !defined(VK_WORLD_TEXTURE_REPLACE) && !defined(VK_WORLD_BLOOM_EXTRACT)
 layout(set = 2, binding = 8) uniform sampler3D vol_froxel_sampler;
 #endif
@@ -786,6 +787,50 @@ float pbr_eval_clearcoat_spec(vec3 N, vec3 V, vec3 L, float cc_str, float cc_rou
 }
 #endif
 
+vec3 eval_light_cookie(vec4 cone, vec4 pages1, vec3 light_to_pos) {
+    if (r15_cookies.x < 0.5) {
+        return vec3(1.0);
+    }
+    int packed = int(floor(pages1.w + 0.5));
+    int cidx = (packed >> 1) & 31;
+    if (cidx <= 0 || float(cidx) >= r15_cookies.y) {
+        return vec3(1.0);
+    }
+    float dist = length(light_to_pos);
+    if (dist <= 1e-4) {
+        return vec3(1.0);
+    }
+    vec3 dir = light_to_pos / dist;
+    float rot_rad = float((packed >> 6) & 63) * (6.28318530718 / 64.0);
+    if (cidx == 4) {
+        rot_rad += r15_cookies.z * 1.8;
+    }
+    vec2 uv;
+    if (cone.w != 0.0 && cidx != 3 && cidx != 4 && cidx != 7) {
+        vec3 fwd = normalize(cone.xyz);
+        vec3 up_ref = (abs(fwd.z) < 0.92) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 right = normalize(cross(fwd, up_ref));
+        vec3 up = cross(right, fwd);
+        float z = max(dot(dir, fwd), 0.05);
+        float tan_half = sqrt(max(1.0 - cone.w * cone.w, 0.01)) / max(cone.w, 0.08);
+        vec2 p = vec2(dot(dir, right), dot(dir, up)) / (z * tan_half);
+        float c = cos(rot_rad), s = sin(rot_rad);
+        p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+        uv = clamp(p * 0.5 + vec2(0.5), vec2(0.01), vec2(0.99));
+    } else {
+        float c = cos(rot_rad), s = sin(rot_rad);
+        vec3 rdir = vec3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z);
+        vec3 a = abs(rdir);
+        vec2 oct = rdir.xy / max(a.x + a.y + a.z, 1e-5);
+        if (rdir.z < 0.0) {
+            oct = (vec2(1.0) - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0,
+                                                   oct.y >= 0.0 ? 1.0 : -1.0);
+        }
+        uv = clamp(oct * 0.5 + vec2(0.5), vec2(0.004), vec2(0.996));
+    }
+    return texture(light_cookie_atlas, vec3(uv, float(cidx))).rgb;
+}
+
 vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
     // Stage SSBO loads behind distance/facing/cone culls to cut bandwidth and VGPRs.
     vec4 pos_rad = light_table.lights[i].position_radius;
@@ -840,6 +885,8 @@ vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
         return vec3(0.0);
     }
 
+    vec4 pages1_ck = light_table.lights[i].shadow_pages1;
+    result *= eval_light_cookie(cone, pages1_ck, world_pos - pos_rad.xyz);
     vec3 shaded = result * shadow_factor_for_light(i, pos_rad.xyz, world_pos, normal);
 #ifdef VK_WORLD_PBR_ENABLED
     if (g_pbr_spec_active && col_int.r >= 0.0) {

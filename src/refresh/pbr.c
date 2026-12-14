@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "renderer/blue_noise.h"
 #include "renderer/image_codec.h"
+#include "renderer/light_cookies.h"
 #include "renderer/material.h"
 
 #include <math.h>
@@ -46,6 +47,10 @@ typedef struct {
     GLuint   probes_ubo;
     uint32_t probes_gen;
     int      last_mode;
+    GLuint   cookie_atlas_tex;
+    GLuint   cookie_dummy_tex;
+    uint32_t cookie_atlas_gen;
+    int      cookie_atlas_layers;
 } gl_pbr_state_t;
 
 static gl_pbr_state_t gl_pbr;
@@ -291,8 +296,119 @@ void GL_PBR_ReleaseAllResources(void)
     R_Material_SetSkyIblValid(false);
 }
 
+void GL_LightCookies_Shutdown(void)
+{
+    if (gl_pbr.cookie_atlas_tex) {
+        if (qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
+        }
+        gl_pbr.cookie_atlas_tex = 0;
+    }
+    if (gl_pbr.cookie_dummy_tex) {
+        if (qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_dummy_tex);
+        }
+        gl_pbr.cookie_dummy_tex = 0;
+    }
+    gl_pbr.cookie_atlas_gen = 0;
+    gl_pbr.cookie_atlas_layers = 0;
+}
+
+void GL_LightCookies_BeginFrame(void)
+{
+    if (!gl_static.use_shaders || !qglTexImage3D) {
+        Vector4Clear(gls.u_block.r15_cookies);
+        return;
+    }
+
+    r_light_cookies_params_t cp;
+    R_LightCookies_GetParams(&cp);
+    const bool want = R_LightCookies_IsAtlasActive();
+    if (!want) {
+        if (gl_pbr.cookie_atlas_tex && qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
+            gl_pbr.cookie_atlas_tex = 0;
+            gl_pbr.cookie_atlas_gen = 0;
+            gl_pbr.cookie_atlas_layers = 0;
+        }
+        Vector4Set(gls.u_block.r15_cookies, 0.0f, 0.0f, glr.fd.time,
+                   cp.coronas_enabled ? 1.0f : 0.0f);
+        gls.u_block_dirty = true;
+        return;
+    }
+
+    int dim = 0, layers = 0;
+    uint32_t gen = 0;
+    const byte *rgba = R_LightCookies_GetAtlasRgba(&dim, &layers, &gen);
+    if (!rgba || dim <= 0 || layers <= 0) {
+        Vector4Set(gls.u_block.r15_cookies, 0.0f, 0.0f, glr.fd.time,
+                   cp.coronas_enabled ? 1.0f : 0.0f);
+        gls.u_block_dirty = true;
+        return;
+    }
+
+    if (!gl_pbr.cookie_atlas_tex || gl_pbr.cookie_atlas_gen != gen ||
+        gl_pbr.cookie_atlas_layers != layers) {
+        if (!gl_pbr.cookie_atlas_tex) {
+            qglGenTextures(1, &gl_pbr.cookie_atlas_tex);
+        }
+        if (gl_pbr.cookie_atlas_tex) {
+            GL_ActiveTexture(TMU_LIGHT_COOKIES);
+            qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_atlas_tex);
+            qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
+                          dim, dim, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gls.texnums[TMU_LIGHT_COOKIES] = 0;
+            gl_pbr.cookie_atlas_gen = gen;
+            gl_pbr.cookie_atlas_layers = layers;
+        }
+    }
+
+    Vector4Set(gls.u_block.r15_cookies,
+               gl_pbr.cookie_atlas_tex ? 1.0f : 0.0f,
+               (float)gl_pbr.cookie_atlas_layers,
+               glr.fd.time,
+               cp.coronas_enabled ? 1.0f : 0.0f);
+    gls.u_block_dirty = true;
+}
+
+void GL_LightCookies_Bind(void)
+{
+    if (!gl_static.use_shaders || !qglTexImage3D) {
+        return;
+    }
+    GLuint tex = gl_pbr.cookie_atlas_tex;
+    if (!tex) {
+        if (!gl_pbr.cookie_dummy_tex) {
+            static const byte white[4] = { 255, 255, 255, 255 };
+            qglGenTextures(1, &gl_pbr.cookie_dummy_tex);
+            if (gl_pbr.cookie_dummy_tex) {
+                GL_ActiveTexture(TMU_LIGHT_COOKIES);
+                qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_dummy_tex);
+                qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 1, 1, 1, 0,
+                              GL_RGBA, GL_UNSIGNED_BYTE, white);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+        }
+        tex = gl_pbr.cookie_dummy_tex;
+    }
+    if (tex) {
+        GL_ActiveTexture(TMU_LIGHT_COOKIES);
+        qglBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+        GL_BindSampler(TMU_LIGHT_COOKIES, 0);
+        gls.texnums[TMU_LIGHT_COOKIES] = 0;
+    }
+}
+
 void GL_PBR_Shutdown(void)
 {
+    GL_LightCookies_Shutdown();
     GL_PBR_ReleaseAllResources();
     memset(&gl_pbr, 0, sizeof(gl_pbr));
 }
@@ -566,6 +682,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
 
 void GL_PBR_BeginFrame(void)
 {
+    GL_LightCookies_BeginFrame();
     r_pbr_frame_params_t p;
     R_Material_GetFrameParams(&p);
 

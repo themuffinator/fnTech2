@@ -579,7 +579,10 @@ int R_LightCookies_AssignDefaultCookie(const dlight_t *dl, bool cookies_on,
     if (!dl || (!cookies_on && !ies_on)) {
         return R_COOKIE_NONE;
     }
-    if (cookies_on && (dl->cone[3] > 0.0f && dl->cone[3] < 85.0f || dl->conecos > 0.087f)) {
+    if (dl->cookie_index > 0 && dl->cookie_index < R_LIGHT_COOKIE_MAX_LAYERS) {
+        return (int)dl->cookie_index;
+    }
+    if (cookies_on && ((dl->cone[3] > 0.0f && dl->cone[3] < 85.0f) || dl->conecos > 0.087f)) {
         return R_COOKIE_FLASHLIGHT_OPTIC;
     }
     if (ies_on && dl->radius >= 180.0f) {

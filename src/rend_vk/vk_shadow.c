@@ -17,6 +17,7 @@ Copyright (C) 2026
 #include "common/jobs.h"
 #include "format/heretic2.h"
 #include "renderer/blue_noise.h"
+#include "renderer/light_cookies.h"
 #include "renderer/light_cluster.h"
 #include "renderer/view_setup.h"
 
@@ -1610,7 +1611,7 @@ static void VK_Shadow_DestroyDescriptors(void)
 static bool VK_Shadow_CreateDescriptors(void)
 {
     VkDevice device = vk_shadow.ctx->device;
-    VkDescriptorSetLayoutBinding bindings[12] = {
+    VkDescriptorSetLayoutBinding bindings[13] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1688,6 +1689,13 @@ static bool VK_Shadow_CreateDescriptors(void)
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 12,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
+                          VK_SHADER_STAGE_COMPUTE_BIT,
         },
     };
     VkDescriptorSetLayoutCreateInfo layout_info = {
@@ -1774,7 +1782,7 @@ static bool VK_Shadow_CreateDescriptors(void)
     VkDescriptorPoolSize pool_sizes[3] = {
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = (3 * VK_SHADOW_RESOLUTION_POOL_COUNT + 3) *
+            .descriptorCount = (3 * VK_SHADOW_RESOLUTION_POOL_COUNT + 4) *
                                VK_MAX_FRAMES_IN_FLIGHT,
         },
         {
@@ -1988,6 +1996,7 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
     };
     VkImageView pbr_brdf_view = VK_PBR_GetBrdfLutView();
     VkImageView pbr_ibl_view  = VK_PBR_GetIblEnvView();
+    VkImageView cookie_view   = VK_PBR_GetCookieAtlasView();
     VkSampler pbr_clamp_smp   = VK_PBR_GetLinearClampSampler();
     VkSampler pbr_ibl_smp     = VK_PBR_GetIblSampler();
     VkDeviceSize pbr_probes_sz = 0;
@@ -2002,12 +2011,17 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
         .imageView = pbr_ibl_view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
+    VkDescriptorImageInfo cookie_info = {
+        .sampler = pbr_clamp_smp,
+        .imageView = cookie_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
     VkDescriptorBufferInfo pbr_probes_info = {
         .buffer = pbr_probes_buf,
         .offset = 0,
         .range = pbr_probes_sz,
     };
-    VkWriteDescriptorSet writes[12];
+    VkWriteDescriptorSet writes[13];
     uint32_t write_count = 0;
     writes[write_count++] = (VkWriteDescriptorSet){
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -2109,6 +2123,16 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .pBufferInfo = &pbr_probes_info,
+        };
+    }
+    if (cookie_view && pbr_clamp_smp) {
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 12,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &cookie_info,
         };
     }
     vkUpdateDescriptorSets(vk_shadow.ctx->device, write_count, writes,
@@ -5177,7 +5201,13 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         bool owner_weapon_spot =
             local_weapon_owner > 0 && dl->light_type == DLIGHT_SPOT &&
             dl->shadow_owner_entity == local_weapon_owner;
-        out->shadow_pages1[3] = owner_weapon_spot ? 1.0f : 0.0f;
+        {
+            r_light_cookies_params_t rcp;
+            R_LightCookies_GetParams(&rcp);
+            int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
+            out->shadow_pages1[3] =
+                R_LightCookies_PackPages1W(owner_weapon_spot, cidx, dl->cookie_rotation);
+        }
         if (i < MAX_DLIGHTS) {
             vk_shadow.uniform.dlights[i] = *out;
         }

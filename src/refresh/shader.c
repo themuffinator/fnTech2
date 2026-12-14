@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/light_cookies.h"
 #include "renderer/material.h"
 #include "renderer/render_scale.h"
 #include "common/game_profile.h"
@@ -37,7 +38,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         6u
+#define GL_SHADER_CACHE_VERSION         7u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -912,6 +913,47 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     return 1.0;
   })
 
+  GLSF("uniform sampler2DArray u_light_cookies;\n"
+       "vec3 eval_light_cookie(dlight_t light, vec3 light_to_pos) {\n"
+       "  if (u_r15_cookies.x < 0.5)\n"
+       "    return vec3(1.0);\n"
+       "  int packed = int(floor(light.shadow_pages1.w + 0.5));\n"
+       "  int cidx = (packed >> 1) & 31;\n"
+       "  if (cidx <= 0 || float(cidx) >= u_r15_cookies.y)\n"
+       "    return vec3(1.0);\n"
+       "  float dist = length(light_to_pos);\n"
+       "  if (dist <= 1e-4)\n"
+       "    return vec3(1.0);\n"
+       "  vec3 dir = light_to_pos / dist;\n"
+       "  float rot_rad = float((packed >> 6) & 63) * (6.28318530718 / 64.0);\n"
+       "  if (cidx == 4)\n"
+       "    rot_rad += u_r15_cookies.z * 1.8;\n"
+       "  vec2 uv;\n"
+       "  if (light.cone.w != 0.0 && cidx != 3 && cidx != 4 && cidx != 7) {\n"
+       "    vec3 fwd = normalize(light.cone.xyz);\n"
+       "    vec3 up_ref = (abs(fwd.z) < 0.92) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+       "    vec3 right = normalize(cross(fwd, up_ref));\n"
+       "    vec3 up = cross(right, fwd);\n"
+       "    float z = max(dot(dir, fwd), 0.05);\n"
+       "    float tan_half = sqrt(max(1.0 - light.cone.w * light.cone.w, 0.01)) / max(light.cone.w, 0.08);\n"
+       "    vec2 p = vec2(dot(dir, right), dot(dir, up)) / (z * tan_half);\n"
+       "    float c = cos(rot_rad), s = sin(rot_rad);\n"
+       "    p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);\n"
+       "    uv = clamp(p * 0.5 + vec2(0.5), vec2(0.01), vec2(0.99));\n"
+       "  } else {\n"
+       "    float c = cos(rot_rad), s = sin(rot_rad);\n"
+       "    vec3 rdir = vec3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z);\n"
+       "    vec3 a = abs(rdir);\n"
+       "    vec2 oct = rdir.xy / max(a.x + a.y + a.z, 1e-5);\n"
+       "    if (rdir.z < 0.0) {\n"
+       "      oct = (vec2(1.0) - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0,\n"
+       "                                             oct.y >= 0.0 ? 1.0 : -1.0);\n"
+       "    }\n"
+       "    uv = clamp(oct * 0.5 + vec2(0.5), vec2(0.004), vec2(0.996));\n"
+       "  }\n"
+       "  return texture(u_light_cookies, vec3(uv, float(cidx))).rgb;\n"
+       "}\n");
+
   GLSL(vec3 eval_dynamic_light(dlight_t light, vec3 normal) {
     vec3 light_dir = light.position - v_world_pos;
     float light_radius = light.radius;
@@ -957,6 +999,7 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     if (dot(result, result) < 1e-6)
       return vec3(0.0);
 
+    result *= eval_light_cookie(light, v_world_pos - light.position);
     return result * shadow_factor_for_light(light, v_world_pos, normal);
   })
 
@@ -1992,7 +2035,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "      if (spot <= 0.0) continue;\n"
          "    }\n"
          "    float vis = shadow_factor_for_light(light, v_world_pos, N);\n"
-         "    vec3 rad = (light.color.rgb * light.color.a) * (atten * spot * vis);\n"
+         "    vec3 cookie_c = eval_light_cookie(light, v_world_pos - light.position);\n"
+         "    vec3 rad = (light.color.rgb * light.color.a) * cookie_c * (atten * spot * vis);\n"
          "    spec += rad * pbr_eval_direct_spec(N, V, L, f0, rough, k_ms);\n"
          "  }\n"
          "  return spec;\n"
@@ -4155,6 +4199,7 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
     const bool hw_cmp = GL_Shadow_HasHardwareCompare();
     bind_texture_unit(program, "u_gi_grid", TMU_GI_GRID);
+    bind_texture_unit(program, "u_light_cookies", TMU_LIGHT_COOKIES);
     if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
       bind_texture_unit(program, "u_shadowmoments", TMU_SHADOW_MOMENT);
     } else if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
@@ -4276,6 +4321,7 @@ static void shader_state_bits(glStateBits_t bits) {
     GLuint gi_tex = GL_GiGrid_Texture();
     if (gi_tex)
       GL_BindTexture(TMU_GI_GRID, gi_tex);
+    GL_LightCookies_Bind();
     GL_Shadow_BindPageSsbo();
   }
 
@@ -4415,6 +4461,13 @@ static void shader_load_lights(void) {
       gls.u_dlights.lights[i].cone[3] = 0.0f;
     }
     GL_Shadow_FillDlight(n, &gls.u_dlights.lights[i]);
+    {
+      r_light_cookies_params_t rcp;
+      R_LightCookies_GetParams(&rcp);
+      int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
+      gls.u_dlights.lights[i].shadow_pages1[3] =
+          R_LightCookies_PackPages1W(owner_weapon_spot, cidx, dl->cookie_rotation);
+    }
 
     i++;
   }
@@ -4672,6 +4725,13 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
       dst->cone[3] = 0.0f;
     }
     GL_Shadow_FillDlight(n < orig_dlights ? n : -1, dst);
+    {
+      r_light_cookies_params_t rcp;
+      R_LightCookies_GetParams(&rcp);
+      int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
+      dst->shadow_pages1[3] =
+          R_LightCookies_PackPages1W(false, cidx, dl->cookie_rotation);
+    }
     if (count < MAX_DLIGHTS) {
       gls.u_dlights.lights[count] = *dst;
     }

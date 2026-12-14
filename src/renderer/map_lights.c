@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "renderer/map_lights.h"
+#include "renderer/light_cookies.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
 #include "common/common.h"
@@ -78,6 +79,8 @@ typedef struct {
     int                   face_sky_count;
 
     r_gi_grid_t           gi_grid;
+    float                 gi_bounce_ema[R_GI_GRID_CELLS][3];
+    uint32_t              gi_bounce_frame;
     r_map_lighting_info_t last_info;
     float                 build_ms;
 } r_map_lights_runtime_t;
@@ -164,7 +167,7 @@ int R_MapLights_GetGiMode(void)
     if (!r_realtime_gi) {
         r_realtime_gi = Cvar_FindVar("r_realtime_gi");
     }
-    return r_realtime_gi ? Q_clip(r_realtime_gi->integer, 0, 2) : 1;
+    return r_realtime_gi ? Q_clip(r_realtime_gi->integer, 0, 3) : 1;
 }
 
 int R_MapLights_GetSsaoMode(void)
@@ -2096,6 +2099,8 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
     g_ml.baked_ref_luma = 0.72f;
     memset(&g_ml.worldspawn_sun, 0, sizeof(g_ml.worldspawn_sun));
     memset(&g_ml.gi_grid, 0, sizeof(g_ml.gi_grid));
+    memset(&g_ml.gi_bounce_ema, 0, sizeof(g_ml.gi_bounce_ema));
+    g_ml.gi_bounce_frame = 0;
 
     if (!bsp) {
         return;
@@ -2142,6 +2147,14 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
             lt.source = R_MAPLIGHT_SIDECAR;
             lt.stable_id = 0x53430000u | (i & 0xFFFFu);
             lt.leaf_cluster = -1;
+            lt.cookie_rotation = sl->cookie_rotation;
+            if (sl->cookie_path[0]) {
+                int slot = R_LightCookies_RegisterCustom(sl->cookie_path, sl->cookie_is_ies);
+                lt.cookie_index = (slot > 0 && slot < R_LIGHT_COOKIE_MAX_LAYERS)
+                    ? (uint8_t)slot : sl->cookie_index;
+            } else {
+                lt.cookie_index = sl->cookie_index;
+            }
             g_ml.lights[g_ml.light_count++] = lt;
             g_ml.sidecar_light_count++;
         }
@@ -2547,13 +2560,195 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
         } else {
             dl->light_type = DLIGHT_SPHERE;
         }
+        dl->cookie_index = ml->cookie_index;
+        dl->cookie_rotation = ml->cookie_rotation;
     }
 
     g_ml.last_info.injected_light_count = (uint32_t)(out_count - base_n);
     return out_count;
 }
 
-void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
+/* REND-15: Thread-safe iterative first-hit BSP ray trace for multi-bounce GI. */
+static bool ml_trace_first_hit(const bsp_t *bsp,
+                               const vec3_t start,
+                               const vec3_t dir,
+                               float max_dist,
+                               vec3_t out_hit_pos,
+                               vec3_t out_hit_normal,
+                               vec3_t out_albedo)
+{
+    if (!bsp || !bsp->nodes || !start || !dir || max_dist <= 1.0f) {
+        return false;
+    }
+
+    vec3_t end;
+    VectorMA(start, max_dist, dir, end);
+
+    typedef struct {
+        const mnode_t *node;
+        vec3_t         p1;
+        vec3_t         p2;
+        bool           test_faces;
+    } ml_bounce_seg_t;
+
+    ml_bounce_seg_t stack[192];
+    int sp = 0;
+    stack[sp].node = bsp->nodes;
+    VectorCopy(start, stack[sp].p1);
+    VectorCopy(end, stack[sp].p2);
+    stack[sp].test_faces = false;
+    sp++;
+
+    while (sp > 0) {
+        ml_bounce_seg_t cur = stack[--sp];
+        const mnode_t *node = cur.node;
+        if (!node) {
+            continue;
+        }
+        if (cur.test_faces) {
+            for (int i = 0; i < node->numfaces; ++i) {
+                const mface_t *f = &node->firstface[i];
+                if (!f->texinfo) {
+                    continue;
+                }
+                const int flags = f->texinfo->c.flags | f->drawflags;
+                if (flags & (SURF_NODRAW | SURF_SKY | SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHATEST)) {
+                    continue;
+                }
+                if (!ml_point_in_face(bsp, f, cur.p1)) {
+                    continue;
+                }
+                VectorCopy(cur.p1, out_hit_pos);
+                if (f->plane) {
+                    VectorCopy(f->plane->normal, out_hit_normal);
+                    if (DotProduct(out_hit_normal, dir) > 0.0f) {
+                        VectorNegate(out_hit_normal, out_hit_normal);
+                    }
+                } else {
+                    VectorNegate(dir, out_hit_normal);
+                }
+                if (flags & SURF_WARP) {
+                    VectorSet(out_albedo, 0.72f, 0.44f, 0.28f);
+                } else {
+                    /* Approximate diffuse bounce reflectance with warm/cool variation */
+                    const char *tname = f->texinfo->name;
+                    if (tname && (strstr(tname, "lava") || strstr(tname, "rust") || strstr(tname, "red"))) {
+                        VectorSet(out_albedo, 0.72f, 0.36f, 0.24f);
+                    } else if (tname && (strstr(tname, "slime") || strstr(tname, "green"))) {
+                        VectorSet(out_albedo, 0.34f, 0.68f, 0.30f);
+                    } else if (tname && (strstr(tname, "water") || strstr(tname, "blue") || strstr(tname, "tech"))) {
+                        VectorSet(out_albedo, 0.44f, 0.54f, 0.66f);
+                    } else {
+                        VectorSet(out_albedo, 0.58f, 0.55f, 0.50f);
+                    }
+                }
+                return true;
+            }
+            continue;
+        }
+
+        while (node && node->plane) {
+            float d1 = PlaneDiffFast(cur.p1, node->plane);
+            float d2 = PlaneDiffFast(cur.p2, node->plane);
+            int side = (d1 < 0.0f) ? 1 : 0;
+            if ((d2 < 0.0f ? 1 : 0) == side) {
+                node = node->children[side];
+                continue;
+            }
+            float denom = d1 - d2;
+            float frac = (fabsf(denom) > 1e-6f) ? Q_clipf(d1 / denom, 0.0f, 1.0f) : 0.5f;
+            vec3_t mid;
+            LerpVector(cur.p1, cur.p2, frac, mid);
+            if (sp + 2 < (int)q_countof(stack)) {
+                stack[sp].node = node->children[side ^ 1];
+                VectorCopy(mid, stack[sp].p1);
+                VectorCopy(cur.p2, stack[sp].p2);
+                stack[sp].test_faces = false;
+                sp++;
+                if (node->numfaces > 0) {
+                    stack[sp].node = node;
+                    VectorCopy(mid, stack[sp].p1);
+                    VectorCopy(mid, stack[sp].p2);
+                    stack[sp].test_faces = true;
+                    sp++;
+                }
+            }
+            VectorCopy(mid, cur.p2);
+            node = node->children[side];
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    vec3_t pos;
+    vec3_t color;
+    float  radius;
+    bool   hit;
+} ml_bounce_vpl_t;
+
+typedef struct {
+    const bsp_t    *bsp;
+    const dlight_t *lights[6];
+    int             light_count;
+    int             rays_per_light;
+    uint32_t        frame_seed;
+    ml_bounce_vpl_t vpls[96];
+} ml_bounce_job_t;
+
+static void ml_bounce_ray_worker(void *userdata, uint32_t start, uint32_t end,
+                                 job_exec_ctx_t *ctx)
+{
+    (void)ctx;
+    ml_bounce_job_t *job = (ml_bounce_job_t *)userdata;
+    const float golden_ang = 2.399963229728653f;
+    for (uint32_t r = start; r < end; ++r) {
+        job->vpls[r].hit = false;
+        int li = (int)(r / (uint32_t)job->rays_per_light);
+        int ri = (int)(r % (uint32_t)job->rays_per_light);
+        if (li >= job->light_count) {
+            continue;
+        }
+        const dlight_t *dl = job->lights[li];
+        /* Stratified Fibonacci sphere rotated temporally by golden ratio */
+        float y = 1.0f - 2.0f * (((float)ri + 0.5f) / (float)job->rays_per_light);
+        float rad = sqrtf(max(0.0f, 1.0f - y * y));
+        float theta = golden_ang * (float)(ri + (int)((job->frame_seed + (uint32_t)li * 13u) & 63u));
+        vec3_t dir = { cosf(theta) * rad, sinf(theta) * rad, y };
+        if (dl->light_type == DLIGHT_SPOT && VectorLengthSquared(dl->spot.direction) > 0.25f) {
+            if (DotProduct(dir, dl->spot.direction) < max(dl->spot.cos_total_width - 0.1f, -0.5f)) {
+                /* Bias ray into spotlight cone */
+                VectorMA(dl->spot.direction, 0.35f, dir, dir);
+                VectorNormalize(dir);
+            }
+        }
+        vec3_t start_p;
+        VectorMA(dl->origin, 4.0f, dir, start_p);
+        vec3_t hit_p, hit_n, albedo;
+        float max_d = min(dl->radius * 1.15f, 512.0f);
+        if (!ml_trace_first_hit(job->bsp, start_p, dir, max_d, hit_p, hit_n, albedo)) {
+            continue;
+        }
+        float dist = VectorDistance(dl->origin, hit_p);
+        float att = Q_clipf(1.0f - dist / max(dl->radius, 32.0f), 0.0f, 1.0f);
+        float energy = att * att * Q_clipf(dl->intensity, 0.1f, 3.0f) *
+                       (2.2f / (float)job->rays_per_light);
+        if (energy <= 0.002f) {
+            continue;
+        }
+        VectorMA(hit_p, 14.0f, hit_n, job->vpls[r].pos);
+        job->vpls[r].color[0] = max(dl->color[0], 0.0f) * albedo[0] * energy;
+        job->vpls[r].color[1] = max(dl->color[1], 0.0f) * albedo[1] * energy;
+        job->vpls[r].color[2] = max(dl->color[2], 0.0f) * albedo[2] * energy;
+        job->vpls[r].radius = Q_clipf(dl->radius * 0.72f, 96.0f, 360.0f);
+        job->vpls[r].hit = true;
+    }
+}
+
+void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
+                                   const dlight_t *dlights,
+                                   int num_dlights,
+                                   r_render_tier_t active_tier)
 {
     r_gi_grid_t *g = &g_ml.gi_grid;
     if (!g->valid) {
@@ -2561,8 +2756,120 @@ void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
     }
 
     memcpy(g->dynamic_cells, g->base_cells, sizeof(g->dynamic_cells));
-    if (R_MapLights_GetGiMode() < 2 || !dlights || num_dlights <= 0) {
+    int gi_mode = R_MapLights_GetGiMode();
+    if (gi_mode >= 3 && active_tier < R_TIER_MODERN) {
+        gi_mode = 2;
+    }
+    if (gi_mode < 2 || !dlights || num_dlights <= 0) {
         return;
+    }
+
+    /* REND-15: Tier 2/3 dynamic visibility-aware multi-bounce GI (r_realtime_gi 3). */
+    if (gi_mode >= 3 && bsp && bsp->nodes) {
+        ml_bounce_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.bsp = bsp;
+        job.frame_seed = ++g_ml.gi_bounce_frame;
+
+        /* Pick up to 6 brightest active lights (moving hero lights, explosions, flashlights, lava) */
+        const int scan_n = min(num_dlights, 64);
+        float best_scores[6] = { 0 };
+        for (int i = 0; i < scan_n; ++i) {
+            const dlight_t *dl = &dlights[i];
+            if (!isfinite(dl->radius) || dl->radius < 48.0f || dl->intensity <= 0.05f) {
+                continue;
+            }
+            float luma = 0.2126f * max(dl->color[0], 0.0f) +
+                         0.7152f * max(dl->color[1], 0.0f) +
+                         0.0722f * max(dl->color[2], 0.0f);
+            float score = dl->radius * dl->intensity * max(luma, 0.1f);
+            if (dl->shadow != DL_SHADOW_LIGHT || dl->shadow_lightstyle != 0) {
+                score *= 1.65f; /* prioritize dynamic/moving & flickering sources */
+            }
+            int worst = 0;
+            for (int k = 1; k < 6; ++k) {
+                if (best_scores[k] < best_scores[worst]) {
+                    worst = k;
+                }
+            }
+            if (score > best_scores[worst]) {
+                best_scores[worst] = score;
+                job.lights[worst] = dl;
+            }
+        }
+        for (int k = 0; k < 6; ++k) {
+            if (job.lights[k]) {
+                job.lights[job.light_count++] = job.lights[k];
+            }
+        }
+
+        if (job.light_count > 0) {
+            job.rays_per_light = min(96 / job.light_count, 16);
+            uint32_t total_rays = (uint32_t)(job.light_count * job.rays_per_light);
+            if (Jobs_IsThreaded() && total_rays >= 16u) {
+                Jobs_ParallelFor("gi_bounce", total_rays, 8u,
+                                 JOB_PRIORITY_HIGH, ml_bounce_ray_worker, &job, NULL);
+            } else {
+                ml_bounce_ray_worker(&job, 0u, total_rays, NULL);
+            }
+
+            float frame_bounce[R_GI_GRID_CELLS][3];
+            memset(frame_bounce, 0, sizeof(frame_bounce));
+
+            for (uint32_t r = 0; r < total_rays; ++r) {
+                const ml_bounce_vpl_t *vpl = &job.vpls[r];
+                if (!vpl->hit) {
+                    continue;
+                }
+                float br = vpl->radius;
+                float br2 = br * br;
+                int x0 = Q_clip((int)((vpl->pos[0] - br - g->mins[0]) * g->inv_size[0] * (float)R_GI_GRID_X), 0, (int)R_GI_GRID_X - 1);
+                int x1 = Q_clip((int)((vpl->pos[0] + br - g->mins[0]) * g->inv_size[0] * (float)R_GI_GRID_X), 0, (int)R_GI_GRID_X - 1);
+                int y0 = Q_clip((int)((vpl->pos[1] - br - g->mins[1]) * g->inv_size[1] * (float)R_GI_GRID_Y), 0, (int)R_GI_GRID_Y - 1);
+                int y1 = Q_clip((int)((vpl->pos[1] + br - g->mins[1]) * g->inv_size[1] * (float)R_GI_GRID_Y), 0, (int)R_GI_GRID_Y - 1);
+                int z0 = Q_clip((int)((vpl->pos[2] - br - g->mins[2]) * g->inv_size[2] * (float)R_GI_GRID_Z), 0, (int)R_GI_GRID_Z - 1);
+                int z1 = Q_clip((int)((vpl->pos[2] + br - g->mins[2]) * g->inv_size[2] * (float)R_GI_GRID_Z), 0, (int)R_GI_GRID_Z - 1);
+                for (int gz = z0; gz <= z1; ++gz) {
+                    float cz = g->mins[2] + (((float)gz + 0.5f) / (float)R_GI_GRID_Z) * (g->maxs[2] - g->mins[2]);
+                    float dz = cz - vpl->pos[2];
+                    for (int gy = y0; gy <= y1; ++gy) {
+                        float cy = g->mins[1] + (((float)gy + 0.5f) / (float)R_GI_GRID_Y) * (g->maxs[1] - g->mins[1]);
+                        float dy = cy - vpl->pos[1];
+                        for (int gx = x0; gx <= x1; ++gx) {
+                            float cx = g->mins[0] + (((float)gx + 0.5f) / (float)R_GI_GRID_X) * (g->maxs[0] - g->mins[0]);
+                            float dx = cx - vpl->pos[0];
+                            float d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 >= br2) {
+                                continue;
+                            }
+                            float t = 1.0f - sqrtf(d2) / br;
+                            float w = t * t;
+                            uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
+                                           (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
+                            frame_bounce[idx][0] += vpl->color[0] * w;
+                            frame_bounce[idx][1] += vpl->color[1] * w;
+                            frame_bounce[idx][2] += vpl->color[2] * w;
+                        }
+                    }
+                }
+            }
+
+            const float ema = 0.22f;
+            for (uint32_t idx = 0; idx < R_GI_GRID_CELLS; ++idx) {
+                for (int c = 0; c < 3; ++c) {
+                    g_ml.gi_bounce_ema[idx][c] =
+                        g_ml.gi_bounce_ema[idx][c] * (1.0f - ema) +
+                        min(frame_bounce[idx][c], 1.75f) * ema;
+                    g->dynamic_cells[idx][c] =
+                        min(g->dynamic_cells[idx][c] + g_ml.gi_bounce_ema[idx][c], 2.5f);
+                }
+            }
+            g->generation++;
+            if (g->generation == 0) {
+                g->generation = 1;
+            }
+            return;
+        }
     }
 
     /* Fast 1-bounce dynamic light injection into the coarse 16x16x8 irradiance grid */
@@ -2627,6 +2934,19 @@ void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
             g->generation = 1;
         }
     }
+}
+
+void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
+{
+    R_MapLights_UpdateDynamicGiEx(NULL, dlights, num_dlights, R_TIER_MODERN);
+}
+
+const r_map_light_t *R_MapLights_GetExtractedLights(uint32_t *out_count)
+{
+    if (out_count) {
+        *out_count = g_ml.light_count;
+    }
+    return g_ml.lights;
 }
 
 const r_gi_grid_t *R_MapLights_GetGiGrid(void)
