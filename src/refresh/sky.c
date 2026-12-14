@@ -524,9 +524,12 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
 
     if (!name || !*name || !gl_drawsky->integer) {
         gl_static.q1_custom_skybox = false;
+        GL_PBR_OnSkyChanged("");
         R_UnsetSky();
         return;
     }
+
+    GL_PBR_OnSkyChanged(name);
 
     Com_DDPrintf("%s: %s %.1f %d (%.1f %.1f %.1f)\n", __func__,
                  name, rotate, autorotate, axis[0], axis[1], axis[2]);

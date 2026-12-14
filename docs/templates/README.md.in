@@ -211,8 +211,7 @@ reads them without modifying them.
 
 Active post-`1.0` and qualification tracks in the
 [Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
-profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`),
-wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D Dear ImGui
+profile (`Q2CL-03`), wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D Dear ImGui
 Entity Editor (`UXLN-09`), interactive console & pro screenshot/FFmpeg capture
 (`UXLN-10`), engine sidecar package & offline HTML manual (`REL-03`), and
 deferred optional unified Vulkan path tracing (`OPT-01`).

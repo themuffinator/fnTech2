@@ -341,9 +341,10 @@ engine-only distributions (maintainer details in
     `R_Mesh3D` (`vk_mesh3d.{h,c}`), logical `.wal`/`.pcx` override dimensions,
     and `common/aspect.h` parity. Linear HDR (`REND-09`), zero-tweak realtime
     lighting / automatic map-light & GI extraction / unified Sun CSM (`REND-11`),
-    and scalable compute-froxel / Tier 1 raymarched volumetric lighting &
-    volumetric fog (`REND-12`) are landed across both backends; unified
-    legacy+PBR/IBL and optional path tracing remain roadmap work.
+    unified legacy + PBR materials, tangent frames, POM, BSPX deluxemaps,
+    and IBL/probes (`REND-10`), and scalable compute-froxel / Tier 1
+    raymarched volumetric lighting & volumetric fog (`REND-12`) are landed
+    across both backends; optional path tracing remains deferred roadmap work.
   - **External `.relight` (`RLIT` v1.0, `slopmap2`)**:
     [`inc/common/relight.h`](../../inc/common/relight.h) and
     [`src/common/relight.c`](../../src/common/relight.c) implement a clean-room

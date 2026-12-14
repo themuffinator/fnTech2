@@ -72,7 +72,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       33
+#define NUM_AUTO_TEXTURES       38
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -108,6 +108,11 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_REFLECT       AUTO_TEX(30)
 #define TEXNUM_PP_DEPTH_COPY    AUTO_TEX(31)
 #define TEXNUM_PP_CRT_HIST      AUTO_TEX(32)
+#define TEXNUM_PBR_FLAT_NORMAL  AUTO_TEX(33)
+#define TEXNUM_PBR_DEFAULT_ORM  AUTO_TEX(34)
+#define TEXNUM_PBR_BRDF_LUT     AUTO_TEX(35)
+#define TEXNUM_PBR_IBL_ENV      AUTO_TEX(36)
+#define TEXNUM_PBR_DELUXE_DEFAULT AUTO_TEX(37)
 
 // framebuffers
 #define FBO_COUNT       20
@@ -959,6 +964,8 @@ typedef struct {
     int         nummaps, maxmaps, block_bytes;
     uint16_t    inuse[LM_MAX_BLOCK_WIDTH];
     GLuint      texnums[LM_MAX_LIGHTMAPS];
+    GLuint      deluxe_texnums[LM_MAX_LIGHTMAPS];
+    bool        has_deluxemap;
     bool        bindless_locked[LM_MAX_LIGHTMAPS];
     lightmap_t  lightmaps[LM_MAX_LIGHTMAPS];
 } lightmap_builder_t;
@@ -1178,7 +1185,14 @@ typedef enum {
     TMU_GI_GRID,
     TMU_VOLUMETRIC_3D,
     TMU_VOLUMETRIC_2D,
+    TMU_NORMALMAP,
+    TMU_ORMMAP,
+    TMU_DELUXEMAP,
     MAX_TMUS,
+
+    // REND-10 IBL aliases (postfx-only TMU_EXPOSURE/TMU_LUT never overlap world/entity)
+    TMU_BRDF_LUT = TMU_EXPOSURE,
+    TMU_IBL_ENV  = TMU_LUT,
 
     // MD5
     TMU_SKEL_WEIGHTS,
@@ -1193,7 +1207,7 @@ typedef enum {
     GLB_COUNT
 } glBufferBinding_t;
 
-enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR, UBO_VOLUMETRICS };
+enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR, UBO_VOLUMETRICS, UBO_PBR_PROBES };
 enum {
     SSBO_WEIGHTS,
     SSBO_JOINTNUMS,
@@ -1350,6 +1364,10 @@ typedef struct {
     /* REND-12: Volumetric lighting & volumetric fog composite/transparent controls */
     vec4_t      r12_vol;         // x = eff_mode (0/1/2), y = debug_mode (0..2), z = vol_near, w = vol_far
     vec4_t      r12_vol2;        // x = log_scale, y = log_bias, z = total_limit, w = sky_preserve
+    /* REND-10: Unified PBR material + IBL + Parallax controls */
+    vec4_t      r10_pbr;         // x = pbr_mode (0/1/2), y = normal_scale, z = ibl_strength, w = parallax_mode
+    vec4_t      r10_pbr2;        // x = parallax_scale, y = spec_aa, z = probes_enabled, w = debug_mode
+    vec4_t      r10_mat;         // x = mat_roughness, y = mat_metallic, z = mat_mask, w = mat_f0
 } glUniformBlock_t;
 
 typedef struct {
@@ -1405,6 +1423,7 @@ typedef struct {
     uint64_t            program_ext_bits;
     bool                retro_3d_active;
     bool                volumetric_fog_active;
+    bool                pbr_active;
 } glState_t;
 
 extern glState_t gls;
@@ -1475,7 +1494,8 @@ static inline uint64_t GL_EffectiveExtBits(void)
 {
     return gls.ext_bits |
            (gls.retro_3d_active ? GLSEXT_RETRO_3D : 0ULL) |
-           (gls.volumetric_fog_active ? GLSEXT_VOLUMETRIC_FOG : 0ULL);
+           (gls.volumetric_fog_active ? GLSEXT_VOLUMETRIC_FOG : 0ULL) |
+           (gls.pbr_active ? GLSEXT_PBR_MATERIAL : 0ULL);
 }
 
 static inline void GL_ExtBits(uint64_t ext)
@@ -1719,6 +1739,19 @@ void GL_GiGrid_Shutdown(void);
  */
 void GL_Volumetrics_Init(void);
 void GL_Volumetrics_Shutdown(void);
+/* REND-10: OpenGL PBR material, IBL, and box-parallax probe helpers (pbr.c) */
+void GL_PBR_Init(void);
+void GL_PBR_Shutdown(void);
+void GL_PBR_ReleaseAllResources(void);
+void GL_PBR_ReleaseImageTextures(image_t *image);
+void GL_PBR_OnSkyChanged(const char *sky_name);
+void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
+                        int opt_w, int opt_h,
+                        surfflags_t surf_flags, int step_id);
+void GL_PBR_BeginFrame(void);
+void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
+                         surfflags_t surf_flags, int step_id,
+                         const kmq2_skin_script_t *script);
 bool GL_Volumetrics_IsActive(void);
 r_vol_mode_t GL_Volumetrics_EffectiveMode(void);
 void GL_Volumetrics_PrepareFrame(const refdef_t *fd,

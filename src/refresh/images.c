@@ -43,6 +43,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "images.h"
 #include "renderer/hdr_output.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/material.h"
+
+extern void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
+                               int opt_w, int opt_h,
+                               surfflags_t surf_flags, int step_id);
 #include "renderer/dds.h"
 #include "renderer/image_codec.h"
 #include "renderer/ktx2.h"
@@ -2636,6 +2641,11 @@ static image_t *find_or_load_image(const char *name, size_t len,
         IMG_Load(image, pic);
     }
 
+    if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+        !(flags & IF_SPECIAL)) {
+        GL_PBR_EnsureImage(image, pic, image->width, image->height, 0, 0);
+    }
+
     // don't need pics in memory after GL upload
     Z_Free(pic);
 
@@ -2669,6 +2679,52 @@ image_t *IMG_Find(const char *name, imagetype_t type, imageflags_t flags)
     if (!image)
         return R_NOTEXTURE;
     return image;
+}
+
+bool IMG_DecodeRgbaForPbr(const image_t *image, int *out_w, int *out_h, byte **out_rgba)
+{
+    if (!image || !image->name[0] || !out_w || !out_h || !out_rgba) {
+        return false;
+    }
+    *out_w = 0;
+    *out_h = 0;
+    *out_rgba = NULL;
+
+    image_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    Q_strlcpy(tmp.name, image->name, sizeof(tmp.name));
+    tmp.baselen = (size_t)(COM_FileExtension(tmp.name) - tmp.name);
+    if (tmp.baselen < 1 || tmp.name[tmp.baselen] != '.') {
+        return false;
+    }
+    tmp.type = image->type;
+    tmp.flags = image->flags;
+
+    imageformat_t fmt;
+    for (fmt = 0; fmt < IM_MAX; fmt++) {
+        if (!Q_stricmp(tmp.name + tmp.baselen + 1, img_loaders[fmt].ext))
+            break;
+    }
+    byte *pic = NULL;
+    int ret = load_image_data(&tmp, fmt, false, &pic, false);
+    if (ret < 0 || !pic || tmp.upload_width <= 0 || tmp.upload_height <= 0) {
+        Z_Free(pic);
+        return false;
+    }
+
+    const size_t bytes = (size_t)tmp.upload_width * (size_t)tmp.upload_height * 4u;
+    byte *copy = (byte *)malloc(bytes);
+    if (!copy) {
+        Z_Free(pic);
+        return false;
+    }
+    memcpy(copy, pic, bytes);
+    Z_Free(pic);
+
+    *out_w = tmp.upload_width;
+    *out_h = tmp.upload_height;
+    *out_rgba = copy;
+    return true;
 }
 
 typedef struct {
@@ -3147,6 +3203,10 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
         image->texnum2 = temporary.texnum;
     } else {
         IMG_Load(image, copy);
+        if ((type == IT_WALL || type == IT_SKIN) &&
+            !(name[0] == '*' && name[1] == '*') && R_Material_IsActive()) {
+            GL_PBR_EnsureImage(image, copy, width, height, 0, 0);
+        }
     }
     Z_Free(copy);
 

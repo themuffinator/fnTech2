@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/fx_atlas.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
@@ -2536,7 +2537,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
     bool use_ppl = gl_per_pixel_lighting->integer > 0 ||
                    shadowmaps_active ||
-                   R_MapLights_GetMode() != R_LIGHTING_CLASSIC;
+                   R_MapLights_GetMode() != R_LIGHTING_CLASSIC ||
+                   R_Material_IsActive();
     if (use_ppl)
       glr.ppl_bits |= GLS_DYNAMIC_LIGHTS |
                       GL_Shadow_FilterStateBitsForPolicy(&shadow_policy);
@@ -2872,6 +2874,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_Volumetrics_DispatchCompute();
     GL_Volumetrics_BindForScene();
     GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
+    GL_PBR_BeginFrame();
     gls.u_block_dirty = true;
   }
 
@@ -2961,6 +2964,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_Volumetrics_RenderRaymarch((uint32_t)max(glr.framebuffer_width, 1),
                                   (uint32_t)max(glr.framebuffer_height, 1));
     GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
+    GL_PBR_BeginFrame();
     gls.u_block_dirty = true;
   }
 
@@ -3275,6 +3279,7 @@ static void GL_GfxInfo_f(void) {
                  vt->lru_slots_used, (unsigned)R_VOL_LRU_POOL_CAPACITY,
                  (double)vt->vram_bytes / (1024.0 * 1024.0));
     }
+    R_Material_PrintInfo();
   }
 
   if (Cmd_Argc() > 1) {
@@ -4379,6 +4384,7 @@ bool GL_R_Init(bool total) {
 
   GL_Shadow_Init();
   GL_Volumetrics_Init();
+  GL_PBR_Init();
   if (!gl_shadow_frontend) {
     gl_shadow_frontend = calloc(1, sizeof(*gl_shadow_frontend));
   }
@@ -4439,6 +4445,7 @@ void GL_R_Shutdown(bool total) {
     free(gl_shadow_frontend);
     gl_shadow_frontend = NULL;
   }
+  GL_PBR_Shutdown();
   GL_Volumetrics_Shutdown();
   GL_Shadow_Shutdown();
 

@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/volumetrics.h"
 #include "renderer/renderer_backend.h"
 
@@ -148,6 +149,8 @@ bool R_Init(bool total)
         R_MapLights_Init();
         R_Volumetrics_RegisterCvars();
         R_Volumetrics_Init();
+        R_Material_RegisterCvars();
+        R_Material_Init();
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
         if (!r_render_queue_cmd_registered) {
             Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
@@ -175,6 +178,7 @@ void R_Shutdown(bool total)
             r_render_queue_cmd_registered = false;
         }
         R_RenderQueue_Shutdown();
+        R_Material_Shutdown();
         R_Volumetrics_Shutdown();
         R_MapLights_Shutdown();
     }

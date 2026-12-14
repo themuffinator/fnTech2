@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-14",
+  "gate": "REND-10",
+  "title": "Unified legacy + PBR material system, tangent frames, and IBL/indirect lighting",
+  "status": "passed",
+  "host": {
+    "os": "Windows 11",
+    "architectures": ["win64-x86_64", "win32-x86"],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "automated_tests": {
+    "win64_renderer_tests": "passed",
+    "win64_presets_tests": "passed",
+    "win32_werror_renderer_tests": "passed",
+    "win32_werror_presets_tests": "passed",
+    "renderer_source_tests_py": "17/17 passed",
+    "vulkan_spirv_modules_validated": 93
+  },
+  "live_verification": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "total_runs": 25,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "shader_errors": 0,
+    "rollback_gl": {
+      "byte_identical": true,
+      "mean_abs_diff": 0.0,
+      "max_diff": 0,
+      "pbr_vram_after_bytes": 0
+    },
+    "rollback_vk": {
+      "byte_identical": true,
+      "mean_abs_diff": 0.0,
+      "max_diff": 0,
+      "pbr_vram_after_bytes": 0
+    },
+    "q2re_base1": {
+      "pbr2_vs_off_gl_mean_diff": 14.7811,
+      "pbr2_vs_off_vk_mean_diff": 14.2623,
+      "authored_pom_vs_off_gl_mean_diff": 14.6859,
+      "authored_pom_vs_off_vk_mean_diff": 15.405,
+      "probes_count": 3
+    },
+    "q1_e1m1": {
+      "pbr2_vs_off_gl_mean_diff": 3.9588,
+      "pbr2_vs_off_vk_mean_diff": 3.9331,
+      "pbr2_gl_vs_vk_mean_diff": 2.6332,
+      "materials_synthesized_gl": 47,
+      "materials_synthesized_vk": 47,
+      "probes_count": 1,
+      "vram_mb_gl": 10.69,
+      "vram_mb_vk": 10.82
+    },
+    "win32_q2_base1": {
+      "max_synth_dim": 256,
+      "materials_synthesized_gl": 94,
+      "materials_synthesized_vk": 185,
+      "probes_count": 2,
+      "vram_mb_gl": 11.51,
+      "vram_mb_vk": 16.04
+    }
+  },
+  "perf01_q2re_base1_1280x720": {
+    "opengl": {
+      "r_pbr_0": { "cpu_ms": 1.835, "gpu_ms": 0.755, "vram_bytes": 0 },
+      "r_pbr_1_parallax_1": { "cpu_ms": 1.343, "gpu_ms": 1.304, "vram_bytes": 6116670 },
+      "r_pbr_2_parallax_1": { "cpu_ms": 1.275, "gpu_ms": 1.393, "vram_bytes": 144344865 }
+    },
+    "vulkan": {
+      "r_pbr_0": { "cpu_ms": 0.776, "gpu_ms": 0.939, "vram_bytes": 0 },
+      "r_pbr_1_parallax_1": { "cpu_ms": 0.982, "gpu_ms": 1.436, "vram_bytes": 23942394 },
+      "r_pbr_2_parallax_1": { "cpu_ms": 1.361, "gpu_ms": 1.619, "vram_bytes": 232891088 }
+    }
+  }
+}

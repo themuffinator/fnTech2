@@ -30,6 +30,7 @@ version.
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/program_key.h"
@@ -4183,6 +4184,289 @@ static int test_rend12_volumetrics(void)
     return 0;
 }
 
+static int test_rend10_pbr_materials_tangents_and_ibl(void)
+{
+    /* 1. BRDF math: GGX NDF, Height-Correlated Smith-GGX, Schlick Fresnel, IOR->F0 */
+    CHECK_NEAR(R_PBR_IorToF0(1.5f), 0.04f, 1e-5);
+    CHECK_NEAR(R_PBR_IorToF0(1.0f), 0.0f, 1e-5);
+    CHECK(R_PBR_GGX_NDF(1.0f, 0.25f) > R_PBR_GGX_NDF(0.5f, 0.25f));
+    CHECK(R_PBR_GGX_NDF(1.0f, 0.1f) > R_PBR_GGX_NDF(1.0f, 0.5f));
+    CHECK(R_PBR_SmithGGX_Vis(0.8f, 0.8f, 0.5f) > 0.0f);
+    {
+        const vec3_t f0 = { 0.04f, 0.04f, 0.04f };
+        vec3_t f_grazing = { 0 }, f_normal = { 0 };
+        R_PBR_SchlickFresnel(0.0f, f0, f_grazing);
+        R_PBR_SchlickFresnel(1.0f, f0, f_normal);
+        CHECK(f_grazing[0] > 0.999f);
+        CHECK_NEAR(f_normal[0], 0.04f, 1e-5);
+    }
+
+    /* 2. White-furnace multi-scattering energy conservation (< 1% energy loss) */
+    {
+        float *lut = (float *)malloc(64u * 64u * 4u * sizeof(float));
+        CHECK(lut != NULL);
+        R_IBL_GenerateBrdfLut(64, lut);
+        const float rough_grid[] = { 0.08f, 0.25f, 0.50f, 0.80f, 1.00f };
+        for (size_t ri = 0; ri < q_countof(rough_grid); ++ri) {
+            const float r = rough_grid[ri];
+            float scale = 0.0f, bias = 0.0f, ess = 0.0f;
+            R_IBL_SampleBrdfLutCpu(lut, 64, 0.7f, r, &scale, &bias, &ess);
+            CHECK(ess > 0.35f && ess <= 1.01f);
+            /* Pure white conductor (F0=1): single-scatter + Fdez-Aguera multi-scatter = 1.0 */
+            const vec3_t f0_white = { 1.0f, 1.0f, 1.0f };
+            vec3_t comp = { 0 };
+            R_PBR_MultiScatterComp(f0_white, ess, comp);
+            float furnace_metal = ess * comp[0];
+            CHECK(furnace_metal >= 0.99f && furnace_metal <= 1.01f);
+
+            /* Direct BRDF evaluation stays finite & positive */
+            const vec3_t N = { 0.0f, 0.0f, 1.0f };
+            const vec3_t V = { 0.0f, 0.5f, 0.8660254f };
+            const vec3_t L = { 0.0f, -0.5f, 0.8660254f };
+            const vec3_t alb = { 0.8f, 0.8f, 0.8f };
+            vec3_t brdf = { 0 };
+            R_PBR_EvalDirectBRDF(N, V, L, alb, r, 1.0f, 1.5f, ess, brdf);
+            CHECK(brdf[0] > 0.0f && isfinite(brdf[0]));
+        }
+        free(lut);
+    }
+
+    /* 3. Toksvig specular AA, multi-bounce AO, specular AO, horizon occlusion, irradiance continuity */
+    CHECK(R_PBR_ToksvigRoughness(0.2f, 0.75f) > 0.2f);
+    CHECK_NEAR(R_PBR_ToksvigRoughness(0.2f, 1.0f), 0.2f, 1e-5);
+    vec3_t red_alb = { 0.85f, 0.10f, 0.10f };
+    vec3_t mb_ao = { 0 };
+    R_PBR_MultiBounceAO(0.5f, red_alb, mb_ao);
+    CHECK(mb_ao[0] > 0.5f && mb_ao[0] > mb_ao[1]); /* red bounce preserved */
+    CHECK(R_PBR_SpecularAO(0.8f, 0.4f, 0.2f) <= 1.0f);
+    CHECK(R_PBR_SpecularAO(0.8f, 1.0f, 0.5f) > 0.99f);
+    const vec3_t ng_up = { 0.0f, 0.0f, 1.0f };
+    const vec3_t r_up  = { 0.0f, 0.0f, 1.0f };
+    const vec3_t r_dn  = { 0.0f, 0.0f, -1.0f };
+    CHECK_NEAR(R_PBR_HorizonOcclusion(r_up, ng_up), 1.0f, 1e-5);
+    CHECK_NEAR(R_PBR_HorizonOcclusion(r_dn, ng_up), 0.0f, 1e-5);
+
+    /* Legacy <-> PBR irradiance continuity: pi * sRGBToLinear */
+    const float irr = R_PBR_LegacyLightToLinearIrradiance(0.5f);
+    CHECK(irr > 0.65f && irr < 0.70f); /* pi * 0.214 ~= 0.672 */
+
+    /* 4. .mat JSON and KV parser */
+    {
+        r_mat_override_t ovr;
+        const char *json_mat =
+            "{\n"
+            "  \"roughness\": 0.25,\n"
+            "  \"metallic\": 0.9,\n"
+            "  \"normal_scale\": 1.4,\n"
+            "  \"parallax_scale\": 0.04,\n"
+            "  \"ior\": 1.6,\n"
+            "  \"dx_normal_y\": true,\n"
+            "  \"normal\": \"textures/e1u1/wall_n.png\",\n"
+            "  \"orm\": \"textures/e1u1/wall_orm.png\"\n"
+            "}\n";
+        CHECK(R_Material_ParseMatBuffer(json_mat, &ovr));
+        CHECK(ovr.has_roughness && fabsf(ovr.roughness - 0.25f) < 1e-4f);
+        CHECK(ovr.has_metallic  && fabsf(ovr.metallic  - 0.90f) < 1e-4f);
+        CHECK(ovr.has_normal_scale && fabsf(ovr.normal_scale - 1.4f) < 1e-4f);
+        CHECK(ovr.has_parallax_scale && fabsf(ovr.parallax_scale - 0.04f) < 1e-4f);
+        CHECK(ovr.has_ior && fabsf(ovr.ior - 1.6f) < 1e-4f);
+        CHECK(ovr.dx_normal_y);
+        CHECK(strcmp(ovr.normal_path, "textures/e1u1/wall_n.png") == 0);
+        CHECK(strcmp(ovr.orm_path, "textures/e1u1/wall_orm.png") == 0);
+
+        const char *kv_mat =
+            "// comment\n"
+            "roughness 0.42\n"
+            "metallic 0.15\n"
+            "two_sided 1\n"
+            "height textures/e1u1/wall_h.png\n";
+        CHECK(R_Material_ParseMatBuffer(kv_mat, &ovr));
+        CHECK(ovr.has_roughness && fabsf(ovr.roughness - 0.42f) < 1e-4f);
+        CHECK(ovr.has_metallic  && fabsf(ovr.metallic  - 0.15f) < 1e-4f);
+        CHECK(ovr.two_sided);
+        CHECK(strcmp(ovr.height_path, "textures/e1u1/wall_h.png") == 0);
+    }
+
+    /* 5. ORM packing (RMO swizzle, MRAO swizzle, separate maps, legacy spec+gloss) */
+    {
+        /* RMO input: R=rough(100), G=metal(200), B=ao(180) -> ORM output: R=180, G=100, B=200 */
+        const byte rmo_px[4] = { 100, 200, 180, 255 };
+        int ow = 0, oh = 0;
+        byte *packed = NULL;
+        CHECK(R_Material_PackOrmRgba(rmo_px, 1, 1, R_ORM_LAYOUT_RMO,
+                                     NULL, 0, 0, NULL, 0, 0, NULL, 0, 0,
+                                     NULL, 0, 0, NULL, 0, 0,
+                                     &ow, &oh, &packed));
+        CHECK(ow == 1 && oh == 1 && packed != NULL);
+        CHECK(packed[0] == 180 && packed[1] == 100 && packed[2] == 200);
+        free(packed);
+
+        /* Legacy spec (metallic bright 240) + gloss (204 -> rough ~= 51) */
+        const byte spec_px[4]  = { 240, 240, 240, 255 };
+        const byte gloss_px[4] = { 204, 204, 204, 255 };
+        packed = NULL;
+        CHECK(R_Material_PackOrmRgba(NULL, 0, 0, R_ORM_LAYOUT_NONE,
+                                     NULL, 0, 0, NULL, 0, 0, NULL, 0, 0,
+                                     spec_px, 1, 1, gloss_px, 1, 1,
+                                     &ow, &oh, &packed));
+        CHECK(ow == 1 && oh == 1 && packed != NULL);
+        CHECK(packed[0] == 255);
+        CHECK(packed[1] < 80);   /* low roughness from high gloss */
+        CHECK(packed[2] > 180);  /* high metallic from high spec */
+        free(packed);
+    }
+
+    /* 6. Normal + Height packing (Sobel height-to-normal + DX Y-flip) */
+    {
+        byte bump[4 * 4 * 4];
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                byte v = (byte)(x * 64);
+                size_t o = ((size_t)y * 4u + (size_t)x) * 4u;
+                bump[o + 0] = v; bump[o + 1] = v; bump[o + 2] = v; bump[o + 3] = 255;
+            }
+        }
+        int nw = 0, nh = 0;
+        byte *norm_out = NULL;
+        bool has_h = false;
+        CHECK(R_Material_BuildNormalHeightRgba(bump, 4, 4, true, false,
+                                               NULL, 0, 0, &nw, &nh, &norm_out, &has_h));
+        CHECK(nw == 4 && nh == 4 && norm_out != NULL && has_h);
+        CHECK(norm_out[2] > 128); /* +Z normal */
+        free(norm_out);
+
+        /* DirectX Y-flip: (128, 255, 128) -> green channel inverted to ~0 */
+        const byte dx_n[4] = { 128, 255, 128, 255 };
+        norm_out = NULL;
+        CHECK(R_Material_BuildNormalHeightRgba(dx_n, 1, 1, false, true,
+                                               NULL, 0, 0, &nw, &nh, &norm_out, &has_h));
+        CHECK(norm_out != NULL && norm_out[1] < 10);
+        free(norm_out);
+    }
+
+    /* 7. Bounded heuristic stock classification & synthesis */
+    {
+        float br = 0.0f, bm = 0.0f, bn = 0.0f;
+        CHECK(R_Material_ClassifyHeuristic("textures/e1u1/metal_plate1", 0, 0, &br, &bm, &bn) == R_MAT_CLASS_METAL);
+        CHECK(bm > 0.5f);
+        CHECK(R_Material_ClassifyHeuristic("textures/e1u1/rock_wall", 0, 0, &br, &bm, &bn) == R_MAT_CLASS_CONCRETE);
+        CHECK(R_Material_ClassifyHeuristic("textures/e1u1/crate_wood", 0, 0, &br, &bm, &bn) == R_MAT_CLASS_WOOD);
+        CHECK(R_Material_ClassifyHeuristic("textures/e1u1/pool", SURF_WARP, 0, &br, &bm, &bn) == R_MAT_CLASS_LIQUID);
+        CHECK(R_Material_ClassifyHeuristic("textures/e1u1/window", SURF_TRANS33, 0, &br, &bm, &bn) == R_MAT_CLASS_GLASS);
+
+        byte src[16 * 16 * 4];
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                byte v = (byte)(((x ^ y) & 1) ? 200 : 120);
+                size_t o = ((size_t)y * 16u + (size_t)x) * 4u;
+                src[o + 0] = v; src[o + 1] = v; src[o + 2] = v; src[o + 3] = 255;
+            }
+        }
+        int dw = 0, dh = 0;
+        byte *snorm = NULL, *sorm = NULL;
+        r_mat_heuristic_class_t cls = R_MAT_CLASS_DEFAULT;
+        CHECK(R_Material_SynthesizeHeuristicRgba("textures/e1u1/steel_floor", 0, 0,
+                                                 src, 16, 16, 64,
+                                                 &dw, &dh, &snorm, &sorm, &cls));
+        CHECK(cls == R_MAT_CLASS_METAL && dw == 16 && dh == 16 && snorm && sorm);
+        CHECK(sorm[2] > 140); /* metal class has strong metallic channel */
+        free(snorm);
+        free(sorm);
+    }
+
+    /* 8. BSP & MikkTSpace tangent frame generation + SNORM10_10_10_2 round-trip */
+    {
+        const vec3_t n = { 0.0f, 0.0f, 1.0f };
+        const vec3_t s_axis = { 1.0f, 0.0f, 0.0f };
+        const vec3_t t_axis = { 0.0f, 1.0f, 0.0f };
+        vec4_t bsp_tan = { 0 };
+        R_Tangent_ComputeBspVertex(n, s_axis, t_axis, bsp_tan);
+        CHECK_NEAR(bsp_tan[0], 1.0f, 1e-5);
+        CHECK_NEAR(bsp_tan[1], 0.0f, 1e-5);
+        CHECK_NEAR(bsp_tan[2], 0.0f, 1e-5);
+        CHECK_NEAR(bsp_tan[3], 1.0f, 1e-5);
+
+        uint32_t packed = R_Tangent_PackSnorm10_10_10_2(bsp_tan);
+        vec4_t unpacked = { 0 };
+        R_Tangent_UnpackSnorm10_10_10_2(packed, unpacked);
+        CHECK_NEAR(unpacked[0], 1.0f, 0.01f);
+        CHECK_NEAR(unpacked[1], 0.0f, 0.01f);
+        CHECK_NEAR(unpacked[2], 0.0f, 0.01f);
+        CHECK_NEAR(unpacked[3], 1.0f, 1e-5);
+
+        const float pos[12]  = { 0,0,0, 10,0,0, 10,10,0, 0,10,0 };
+        const float norm[12] = { 0,0,1,  0,0,1,   0,0,1,  0,0,1 };
+        const float uv[8]    = { 0,0, 1,0, 1,1, 0,1 };
+        const uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+        vec4_t out_t[4];
+        memset(out_t, 0, sizeof(out_t));
+        R_Tangent_ComputeMesh(pos, 3, norm, 3, uv, 2, 4, idx, 6, out_t);
+        for (int v = 0; v < 4; ++v) {
+            float tx = out_t[v][0], ty = out_t[v][1], tz = out_t[v][2], tw = out_t[v][3];
+            float len = sqrtf(tx * tx + ty * ty + tz * tz);
+            CHECK_NEAR(len, 1.0f, 1e-4);
+            CHECK_NEAR(tz, 0.0f, 1e-4);
+            CHECK(fabsf(tw) > 0.99f);
+        }
+    }
+
+    /* 9. Split-sum BRDF LUT, skybox GGX IBL prefilter, & box-parallax probes */
+    {
+        float *lut = (float *)malloc(32u * 32u * 4u * sizeof(float));
+        CHECK(lut != NULL);
+        R_IBL_GenerateBrdfLut(32, lut);
+        for (int i = 0; i < 32 * 32; ++i) {
+            float s = lut[i * 4 + 0];
+            float b = lut[i * 4 + 1];
+            CHECK(s >= 0.0f && s <= 1.01f);
+            CHECK(b >= 0.0f && b <= 1.01f);
+            CHECK((s + b) > 0.0f && (s + b) <= 1.02f);
+        }
+        free(lut);
+
+        size_t env_floats = R_IBL_CalcEnvMipFloats(32, 16, 4);
+        float *env = (float *)malloc(env_floats * sizeof(float));
+        vec3_t sh[9];
+        CHECK(env != NULL);
+        R_IBL_GenerateEnvFromSkybox(NULL, NULL, NULL, 32, 16, 4, env, sh);
+        CHECK(env[0] > 0.0f && env[1] > 0.0f && env[2] > 0.0f);
+        CHECK(sh[0][0] > 0.0f);
+        free(env);
+
+        r_pbr_probe_gpu_t probe;
+        memset(&probe, 0, sizeof(probe));
+        Vector4Set(probe.mins_weight, -128.0f, -128.0f, -64.0f, 1.0f);
+        Vector4Set(probe.maxs_pad,     128.0f,  128.0f,  64.0f, 32.0f);
+        Vector4Set(probe.center_radius,  0.0f,    0.0f,   0.0f, 160.0f);
+        for (int f = 0; f < 6; ++f) {
+            Vector4Set(probe.faces[f], 0.3f + 0.05f * (float)f, 0.4f, 0.5f, 1.0f);
+        }
+        const vec3_t ppos = { 64.0f, 0.0f, 0.0f };
+        const vec3_t rdir = { 0.0f, 1.0f, 0.0f };
+        vec3_t corr = { 0 };
+        R_Probes_BoxParallaxDir(ppos, rdir, probe.mins_weight, probe.maxs_pad, probe.center_radius, corr);
+        CHECK_NEAR(VectorLength(corr), 1.0f, 1e-4);
+        CHECK(corr[0] > 0.2f && corr[1] > 0.5f); /* pulled toward +X/+Y corner */
+
+        r_pbr_probe_set_t pset;
+        memset(&pset, 0, sizeof(pset));
+        pset.count = 1;
+        pset.probes[0] = probe;
+        vec3_t pcol = { 0 };
+        float pw = 0.0f;
+        R_Probes_EvalCpu(&pset, ppos, rdir, pcol, &pw);
+        CHECK(pw > 0.2f && pcol[0] > 0.2f && pcol[2] > 0.4f);
+
+        char json[256];
+        R_Material_Init();
+        R_Material_FormatTelemetryJson(json, sizeof(json));
+        CHECK(strstr(json, "\"mode\":") != NULL && strstr(json, "\"vram_bytes\":") != NULL);
+        R_Material_Shutdown();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -4244,6 +4528,8 @@ int main(void)
     if (test_rend11_realtime_lighting_and_shadows())
         return 1;
     if (test_rend12_volumetrics())
+        return 1;
+    if (test_rend10_pbr_materials_tangents_and_ibl())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

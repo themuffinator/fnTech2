@@ -877,6 +877,88 @@ def test_rend12_volumetrics_contracts():
         assert f'"{cvar_name}"' in rml_cpp
 
 
+def test_rend10_pbr_materials_tangents_and_ibl_parity() -> None:
+    """REND-10: Unified legacy+PBR material registry, tangents, IBL/probes, GL/VK parity."""
+    mat_h = (REPO_ROOT / "inc" / "renderer" / "material.h").read_text(encoding="utf-8")
+    mat_c = (REPO_ROOT / "src" / "renderer" / "material.c").read_text(encoding="utf-8")
+    bsp_c = (REPO_ROOT / "src" / "common" / "bsp.c").read_text(encoding="utf-8")
+    q1_bsp_c = (REPO_ROOT / "src" / "q1" / "q1_bsp.c").read_text(encoding="utf-8")
+    kmq2_script_c = (REPO_ROOT / "src" / "common" / "kmq2_script.c").read_text(encoding="utf-8")
+    gl_pbr = (REPO_ROOT / "src" / "refresh" / "pbr.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_prof = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_pbr_h = (REPO_ROOT / "src" / "rend_vk" / "vk_pbr.h").read_text(encoding="utf-8")
+    vk_pbr_c = (REPO_ROOT / "src" / "rend_vk" / "vk_pbr.c").read_text(encoding="utf-8")
+    vk_ui_c = (REPO_ROOT / "src" / "rend_vk" / "vk_ui.c").read_text(encoding="utf-8")
+    vk_shadow_c = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_world_c = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_ent_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # 1. Shared material registry, companion discovery, ORM packing, heuristics, tangents, BRDF, IBL, probes
+    for sym in (
+        "R_Material_DiscoverCompanions",
+        "R_Material_ParseMatBuffer",
+        "R_Material_BuildNormalHeightRgba",
+        "R_Material_PackOrmRgba",
+        "R_Material_SynthesizeHeuristicRgba",
+        "R_Tangent_ComputeBspVertex",
+        "R_Tangent_ComputeMesh",
+        "R_Tangent_PackSnorm10_10_10_2",
+        "R_PBR_MultiScatterComp",
+        "R_PBR_EvalDirectBRDF",
+        "R_PBR_ToksvigRoughness",
+        "R_PBR_MultiBounceAO",
+        "R_PBR_SpecularAO",
+        "R_IBL_GenerateBrdfLut",
+        "R_IBL_GenerateEnvFromSkybox",
+        "R_Probes_BuildFromBsp",
+        "R_Probes_BoxParallaxDir",
+    ):
+        assert sym in mat_h
+        assert sym in mat_c
+
+    # 2. BSPX DELUXEMAP/LIGHTINGDIR and extended .script PBR directives
+    assert '"DELUXEMAP"' in bsp_c and '"LIGHTINGDIR"' in bsp_c
+    assert '"DELUXEMAP"' in q1_bsp_c and '"LIGHTINGDIR"' in q1_bsp_c
+    assert '"roughness"' in kmq2_script_c and '"metallic"' in kmq2_script_c
+
+    # 3. OpenGL & Vulkan parity + zero-VRAM rollback on r_pbr 0
+    assert "GL_PBR_ReleaseAllResources" in gl_pbr
+    assert "GLSEXT_PBR_MATERIAL" in gl_shader
+    assert "pbr_eval_direct_spec" in gl_shader and "pbr_eval_probes" in gl_shader
+    assert "pbr_parallax_uv" in gl_shader and "pbr_multi_bounce_ao" in gl_shader
+    assert "VK_PBR_BeginFrame" in vk_pbr_h and "VK_PBR_BeginFrame" in vk_pbr_c
+    assert "VK_UI_ReleaseAllPbrMaterials" in vk_ui_c
+    assert "VK_UI_EnsureImagePbr" in vk_ui_c
+    assert "VK_Shadow_SetPbrParams" in vk_shadow_c
+    assert "R_Material_IsActive()" in vk_world_c
+    assert "VK_WORLD_PBR_ENABLED" in vk_world_frag
+    assert "pbr_eval_direct_spec" in vk_world_frag and "pbr_eval_probes" in vk_world_frag
+    assert "pbr_parallax_uv" in vk_world_frag and "pbr_multi_bounce_ao" in vk_world_frag
+    assert "VK_ENTITY_PBR_ENABLED" in vk_ent_frag
+    assert "pbr_eval_direct_spec" in vk_ent_frag and "pbr_eval_probes" in vk_ent_frag
+
+    # 4. Diagnostics, gfxinfo, and FNTECH2_PERF_JSON telemetry
+    assert "R_Material_PrintInfo()" in gl_main
+    assert "R_Material_PrintInfo()" in vk_main
+    assert "R_Material_FormatTelemetryJson" in gl_prof
+    assert "R_Material_FormatTelemetryJson" in vk_debug
+
+    # 5. Presets and Classic/RmlUi menus expose REND-10 controls
+    assert '"r_pbr"' in presets_c
+    assert '"r_parallax"' in presets_c
+    for cvar_name in ("r_pbr", "r_parallax", "r_pbr_ibl_strength", "r_pbr_spec_aa"):
+        assert cvar_name in q2pro_menu
+        assert f'"{cvar_name}"' in rml_cpp
+
+
 
 
 

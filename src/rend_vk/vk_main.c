@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_debug.h"
 #include "vk_entity.h"
 #include "vk_mesh3d.h"
+#include "vk_pbr.h"
 #include "vk_postprocess.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
@@ -36,6 +37,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_wad.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/image_codec.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
@@ -7244,6 +7246,7 @@ static void VK_DestroyContext(void)
     VK_Volumetrics_Shutdown(ctx);
     VK_World_Shutdown(ctx);
     VK_UI_Shutdown(ctx);
+    VK_PBR_Shutdown(ctx);
     VK_Screenshot_DestroyBuffer();
     vk_screenshot_armed = false;
     vk_screenshot_pending = false;
@@ -7388,6 +7391,7 @@ static void VK_GfxInfo_f(void)
                        vt->lru_slots_used, (unsigned)R_VOL_LRU_POOL_CAPACITY,
                        (double)vt->vram_bytes / (1024.0 * 1024.0));
         }
+        R_Material_PrintInfo();
     }
 }
 
@@ -7590,7 +7594,8 @@ static bool VK_R_Init(bool total)
         if (vk_state.media_shutdown) {
             vk_context_t *ctx = &vk_state.ctx;
             VK_InitPalette();
-            if (!VK_Shadow_Init(ctx) ||
+            if (!VK_PBR_Init(ctx) ||
+                !VK_Shadow_Init(ctx) ||
                 !VK_Volumetrics_Init(ctx) ||
                 !VK_UI_Init(ctx) ||
                 !VK_PostProcess_Init(ctx) ||
@@ -7671,7 +7676,14 @@ static bool VK_R_Init(bool total)
         return false;
     }
 
+    if (!VK_PBR_Init(&vk_state.ctx)) {
+        VK_DestroyContext();
+        vid->shutdown();
+        return false;
+    }
+
     if (!VK_Shadow_Init(&vk_state.ctx)) {
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7679,6 +7691,7 @@ static bool VK_R_Init(bool total)
 
     if (!VK_Volumetrics_Init(&vk_state.ctx)) {
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7687,6 +7700,7 @@ static bool VK_R_Init(bool total)
     if (!VK_UI_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7695,6 +7709,7 @@ static bool VK_R_Init(bool total)
     if (!VK_PostProcess_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7703,6 +7718,7 @@ static bool VK_R_Init(bool total)
     if (!VK_World_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7711,6 +7727,7 @@ static bool VK_R_Init(bool total)
     if (!VK_Entity_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7719,6 +7736,7 @@ static bool VK_R_Init(bool total)
     if (!VK_Debug_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
         VK_DestroyContext();
         vid->shutdown();
         return false;
@@ -7787,6 +7805,7 @@ static void VK_R_Shutdown(bool total)
             VK_Volumetrics_Shutdown(ctx);
             VK_World_Shutdown(ctx);
             VK_UI_Shutdown(ctx);
+            VK_PBR_Shutdown(ctx);
             VK_Screenshot_DestroyBuffer();
             vk_screenshot_armed = false;
             vk_screenshot_pending = false;
@@ -8108,6 +8127,7 @@ static void VK_FinishPendingThreadedFrame(void)
 static void VK_R_RenderFrame(const refdef_t *fd)
 {
     VK_FinishPendingThreadedFrame();
+    VK_PBR_BeginFrame();
 
     VK_Debug_SetRefdef(fd);
     VK_Debug_SetSceneCounts((uint32_t)max(fd->num_entities, 0),

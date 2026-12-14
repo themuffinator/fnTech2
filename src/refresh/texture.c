@@ -1309,6 +1309,9 @@ bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
 
 void IMG_Unload(image_t *image)
 {
+    GL_PBR_ReleaseImageTextures(image);
+    R_Material_UnregisterHandle((qhandle_t)(image - r_images));
+
     if (image->texnum && !(image->flags & IF_SCRAP)) {
         GLuint tex[2] = { image->texnum, image->texnum2 };
 
@@ -2951,6 +2954,7 @@ void GL_InitImages(void)
 
     qglGenTextures(NUM_AUTO_TEXTURES, gl_static.texnums);
     qglGenTextures(LM_MAX_LIGHTMAPS, lm.texnums);
+    qglGenTextures(LM_MAX_LIGHTMAPS, lm.deluxe_texnums);
 
     if (gl_static.use_shaders) {
         qglGenRenderbuffers(1, &gl_static.renderbuffer);
@@ -3003,9 +3007,12 @@ void GL_ShutdownImages(void)
     // delete auto textures
     qglDeleteTextures(NUM_AUTO_TEXTURES, gl_static.texnums);
     qglDeleteTextures(LM_MAX_LIGHTMAPS, lm.texnums);
+    qglDeleteTextures(LM_MAX_LIGHTMAPS, lm.deluxe_texnums);
 
     memset(gl_static.texnums, 0, sizeof(gl_static.texnums));
     memset(lm.texnums, 0, sizeof(lm.texnums));
+    memset(lm.deluxe_texnums, 0, sizeof(lm.deluxe_texnums));
+    lm.has_deluxemap = false;
     refraction_width = 0;
     refraction_height = 0;
     crt_fb_width = 0;

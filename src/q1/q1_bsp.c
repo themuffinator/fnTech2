@@ -62,6 +62,7 @@ typedef struct {
     q1_bspx_slice_t lightgrid;
     q1_bspx_slice_t brushlist;
     q1_bspx_slice_t facenormals;
+    q1_bspx_slice_t deluxemap;
 } q1_bspx_dir_t;
 
 q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname)
@@ -397,6 +398,8 @@ static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, 
         else if (!strcmp(lname, "LIGHTGRID_OCTREE")) dst = &out->lightgrid;
         else if (!strcmp(lname, "BRUSHLIST"))       dst = &out->brushlist;
         else if (!strcmp(lname, "FACENORMALS"))     dst = &out->facenormals;
+        else if (!strcmp(lname, "DELUXEMAP") || !strcmp(lname, "LIGHTINGDIR"))
+                                                    dst = &out->deluxemap;
 
         if (dst && dst->len == 0) {
             dst->ofs = lofs;
@@ -1493,6 +1496,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         } else {
             memset(bsp->lightmap, 255, rgb_light_bytes);
         }
+        if (bspx.deluxemap.len >= rgb_light_bytes) {
+            bsp->deluxemap = Z_Malloc(rgb_light_bytes);
+            memcpy(bsp->deluxemap, buf + bspx.deluxemap.ofs, rgb_light_bytes);
+            bsp->numdeluxemapbytes = (int)rgb_light_bytes;
+        }
     }
 
     // 7. Vertices
@@ -1604,11 +1612,15 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 (uint64_t)lightofs * 3ULL >= (uint64_t)bsp->numlightmapbytes) {
                 out->lightmap = NULL;
                 out->lightmap_hdr = NULL;
+                out->deluxemap = NULL;
             } else {
                 out->lightmap = bsp->lightmap + (size_t)lightofs * 3;
                 out->lightmap_hdr = (bsp->lightmap_hdr &&
                     (uint64_t)lightofs < (uint64_t)bsp->numlightmap_hdr_luxels)
                     ? (bsp->lightmap_hdr + (size_t)lightofs) : NULL;
+                out->deluxemap = (bsp->deluxemap &&
+                    (uint64_t)lightofs * 3ULL < (uint64_t)bsp->numdeluxemapbytes)
+                    ? (bsp->deluxemap + (size_t)lightofs * 3) : NULL;
             }
         }
     }
@@ -1637,11 +1649,15 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 (out->texinfo->c.flags & SURF_SKY)) {
                 out->lightmap = NULL;
                 out->lightmap_hdr = NULL;
+                out->deluxemap = NULL;
             } else if ((uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numlightmapbytes) {
                 out->lightmap = bsp->lightmap + (size_t)lm_ofs * 3;
                 out->lightmap_hdr = (bsp->lightmap_hdr &&
                     (uint64_t)lm_ofs < (uint64_t)bsp->numlightmap_hdr_luxels)
                     ? (bsp->lightmap_hdr + (size_t)lm_ofs) : NULL;
+                out->deluxemap = (bsp->deluxemap &&
+                    (uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numdeluxemapbytes)
+                    ? (bsp->deluxemap + (size_t)lm_ofs * 3) : NULL;
             } else {
                 out->lightmap = NULL;
                 out->lightmap_hdr = NULL;

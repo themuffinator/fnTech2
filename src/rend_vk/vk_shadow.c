@@ -7,6 +7,7 @@ Copyright (C) 2026
 #include "vk_debug.h"
 
 #include "vk_entity.h"
+#include "vk_pbr.h"
 #include "vk_postprocess.h"
 #include "vk_volumetrics.h"
 #include "vk_world.h"
@@ -189,6 +190,8 @@ typedef struct {
     float r12_vol[4];
     float r12_vol2[4];
     float r12_vol_depth[4];
+    float r10_pbr[4];
+    float r10_pbr2[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -243,6 +246,7 @@ typedef struct {
     size_t md5_bound_joint_bytes;
     uint64_t descriptor_generation;
     uint32_t vol_descriptor_generation;
+    uint32_t pbr_descriptor_generation;
 } vk_shadow_frame_resources_t;
 
 typedef struct {
@@ -397,6 +401,8 @@ typedef struct {
     vk_shadow_job_t jobs[VK_SHADOW_MAX_PAGES];
     uint32_t job_count;
     vk_shadow_uniform_t uniform;
+    float saved_r10_pbr[4];
+    float saved_r10_pbr2[4];
     vk_shadow_uniform_page_t pages_all[VK_SHADOW_MAX_PAGES];
     bool far_cascade_active;
     vk_shadow_uniform_dlight_t dlights_ssbo_cpu[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -1466,6 +1472,8 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     memset(frame->gi_ssbo_mapped, 0, sizeof(float) * 4u * R_GI_GRID_CELLS);
 
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
+    memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
+    memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
     vk_shadow.uniform.sun[0] = -1.0f;
     return true;
 }
@@ -1574,7 +1582,7 @@ static void VK_Shadow_DestroyDescriptors(void)
 static bool VK_Shadow_CreateDescriptors(void)
 {
     VkDevice device = vk_shadow.ctx->device;
-    VkDescriptorSetLayoutBinding bindings[9] = {
+    VkDescriptorSetLayoutBinding bindings[12] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1635,6 +1643,24 @@ static bool VK_Shadow_CreateDescriptors(void)
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
         },
+        {
+            .binding = 9,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 10,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 11,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
     };
     VkDescriptorSetLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -1649,9 +1675,9 @@ static bool VK_Shadow_CreateDescriptors(void)
     }
 
     // Shadow initialization precedes VK_UI_Init. Keep an explicitly equivalent
-    // three-sampler layout here so later VK_UI image descriptor sets remain
+    // four-sampler layout here so later VK_UI image descriptor sets remain
     // pipeline-compatible without introducing an init-order dependency.
-    VkDescriptorSetLayoutBinding material_bindings[3] = {
+    VkDescriptorSetLayoutBinding material_bindings[4] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1666,6 +1692,12 @@ static bool VK_Shadow_CreateDescriptors(void)
         },
         {
             .binding = 2,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 3,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1714,7 +1746,7 @@ static bool VK_Shadow_CreateDescriptors(void)
     VkDescriptorPoolSize pool_sizes[3] = {
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = (3 * VK_SHADOW_RESOLUTION_POOL_COUNT + 1) *
+            .descriptorCount = (3 * VK_SHADOW_RESOLUTION_POOL_COUNT + 3) *
                                VK_MAX_FRAMES_IN_FLIGHT,
         },
         {
@@ -1723,7 +1755,7 @@ static bool VK_Shadow_CreateDescriptors(void)
         },
         {
             .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .descriptorCount = 6 * VK_MAX_FRAMES_IN_FLIGHT,
+            .descriptorCount = 7 * VK_MAX_FRAMES_IN_FLIGHT,
         },
     };
     VkDescriptorPoolCreateInfo pool_info = {
@@ -1926,86 +1958,138 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
         .imageView = vol_froxel_view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet writes[9] = {
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 0,
-            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = image_infos,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 1,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .pBufferInfo = &buffer_info,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 2,
-            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = moment_infos,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 3,
-            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = compare_infos,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 4,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pBufferInfo = &cluster_info,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 5,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pBufferInfo = &light_table_info,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 6,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pBufferInfo = &page_table_info,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = frame->descriptor_set,
-            .dstBinding = 7,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pBufferInfo = &gi_grid_info,
-        },
-        {
+    VkImageView pbr_brdf_view = VK_PBR_GetBrdfLutView();
+    VkImageView pbr_ibl_view  = VK_PBR_GetIblEnvView();
+    VkSampler pbr_clamp_smp   = VK_PBR_GetLinearClampSampler();
+    VkSampler pbr_ibl_smp     = VK_PBR_GetIblSampler();
+    VkDeviceSize pbr_probes_sz = 0;
+    VkBuffer pbr_probes_buf   = VK_PBR_GetProbesBuffer(&pbr_probes_sz);
+    VkDescriptorImageInfo pbr_brdf_info = {
+        .sampler = pbr_clamp_smp,
+        .imageView = pbr_brdf_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorImageInfo pbr_ibl_info = {
+        .sampler = pbr_ibl_smp,
+        .imageView = pbr_ibl_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorBufferInfo pbr_probes_info = {
+        .buffer = pbr_probes_buf,
+        .offset = 0,
+        .range = pbr_probes_sz,
+    };
+    VkWriteDescriptorSet writes[12];
+    uint32_t write_count = 0;
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 0,
+        .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = image_infos,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 1,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .pBufferInfo = &buffer_info,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 2,
+        .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = moment_infos,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 3,
+        .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = compare_infos,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 4,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &cluster_info,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 5,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &light_table_info,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 6,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &page_table_info,
+    };
+    writes[write_count++] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = frame->descriptor_set,
+        .dstBinding = 7,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &gi_grid_info,
+    };
+    const bool has_vol = (vol_froxel_view && vol_linear_sampler);
+    if (has_vol) {
+        writes[write_count++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = frame->descriptor_set,
             .dstBinding = 8,
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &vol_froxel_info,
-        },
-    };
-    const uint32_t write_count = (vol_froxel_view && vol_linear_sampler) ? 9u : 8u;
+        };
+    }
+    const bool has_pbr = (pbr_brdf_view && pbr_ibl_view && pbr_clamp_smp && pbr_ibl_smp && pbr_probes_buf);
+    if (has_pbr) {
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 9,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &pbr_brdf_info,
+        };
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 10,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &pbr_ibl_info,
+        };
+        writes[write_count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 11,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &pbr_probes_info,
+        };
+    }
     vkUpdateDescriptorSets(vk_shadow.ctx->device, write_count, writes,
                            0, NULL);
     frame->descriptor_generation = vk_shadow.descriptor_generation;
-    frame->vol_descriptor_generation = (write_count == 9u)
+    frame->vol_descriptor_generation = has_vol
         ? VK_Volumetrics_GetResourceGeneration() : 0u;
+    frame->pbr_descriptor_generation = has_pbr
+        ? VK_PBR_GetResourceGeneration() : 0u;
 }
 
 static void VK_Shadow_UpdateDescriptorSet(void)
@@ -2038,8 +2122,10 @@ static void VK_Shadow_SyncCurrentFrameDescriptorSet(void)
     vk_shadow_frame_resources_t *frame =
         &vk_shadow.frame_resources[vk_shadow.ctx->current_frame];
     const uint32_t vol_gen = VK_Volumetrics_GetResourceGeneration();
+    const uint32_t pbr_gen = VK_PBR_GetResourceGeneration();
     if (frame->descriptor_generation != vk_shadow.descriptor_generation ||
-        (vol_gen && frame->vol_descriptor_generation != vol_gen)) {
+        (vol_gen && frame->vol_descriptor_generation != vol_gen) ||
+        (pbr_gen && frame->pbr_descriptor_generation != pbr_gen)) {
         VK_Shadow_UpdateFrameDescriptorSet(vk_shadow.ctx->current_frame);
     }
 }
@@ -3524,7 +3610,8 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
         int surf_flags =
             face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
         if (!face->firstsurfedge || face->numsurfedges < 3 ||
-            (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK))) {
+            (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
+            (sc && (sc->noshadow || sc->nodraw))) {
             bounds[i].flags = VK_SHADOW_FACE_SKIP;
             continue;
         }
@@ -4193,6 +4280,7 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                                 face->texinfo ? face->texinfo->draw_flags : 0;
                             if (((face->drawflags | sf) &
                                  (SURF_NODRAW | SURF_TRANS_MASK)) ||
+                                (sc && (sc->noshadow || sc->nodraw)) ||
                                 (skip_sky && ((face->drawflags | sf) & SURF_SKY))) {
                                 continue;
                             }
@@ -4448,6 +4536,8 @@ bool VK_Shadow_Init(vk_context_t *ctx)
     }
     vk_shadow_preferred_depth_format = vk_shadow.depth_format;
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
+    memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
+    memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
     vk_shadow.uniform.sun[0] = -1.0f;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         if (!VK_Shadow_CreateUniformBuffer(&vk_shadow.frame_resources[i])) {
@@ -4520,7 +4610,8 @@ bool VK_Shadow_HasActiveReceiverLighting(void)
 {
     return vk_shadow.sun_active ||
            vk_shadow.uniform.dlight_count[0] > 0.0f ||
-           vk_shadow.uniform.r11_lighting[0] > 0.5f;
+           vk_shadow.uniform.r11_lighting[0] > 0.5f ||
+           vk_shadow.uniform.r10_pbr[0] > 0.5f;
 }
 
 bool VK_Shadow_HasActiveSunLighting(void)
@@ -4811,6 +4902,34 @@ void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],
         vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
         if (frame && frame->uniform_mapped) {
             const size_t tail_ofs = offsetof(vk_shadow_uniform_t, r12_vol);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
+void VK_Shadow_SetPbrParams(const float r10_pbr[4], const float r10_pbr2[4])
+{
+    if (r10_pbr) {
+        memcpy(vk_shadow.saved_r10_pbr, r10_pbr, sizeof(vk_shadow.saved_r10_pbr));
+        memcpy(vk_shadow.uniform.r10_pbr, r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
+    } else {
+        memset(vk_shadow.saved_r10_pbr, 0, sizeof(vk_shadow.saved_r10_pbr));
+        memset(vk_shadow.uniform.r10_pbr, 0, sizeof(vk_shadow.uniform.r10_pbr));
+    }
+    if (r10_pbr2) {
+        memcpy(vk_shadow.saved_r10_pbr2, r10_pbr2, sizeof(vk_shadow.saved_r10_pbr2));
+        memcpy(vk_shadow.uniform.r10_pbr2, r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
+    } else {
+        memset(vk_shadow.saved_r10_pbr2, 0, sizeof(vk_shadow.saved_r10_pbr2));
+        memset(vk_shadow.uniform.r10_pbr2, 0, sizeof(vk_shadow.uniform.r10_pbr2));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, r10_pbr);
             memcpy((byte *)frame->uniform_mapped + tail_ofs,
                    (const byte *)&vk_shadow.uniform + tail_ofs,
                    sizeof(vk_shadow.uniform) - tail_ofs);
@@ -5138,6 +5257,8 @@ void VK_Shadow_BeginFrame(void *userdata,
     vk_shadow.world_faces_considered = 0;
     vk_shadow.world_faces_submitted = 0;
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
+    memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
+    memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
     memset(vk_shadow.pages_all, 0, sizeof(vk_shadow.pages_all));
     vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
     vk_shadow.uniform.sun[0] = -1.0f;

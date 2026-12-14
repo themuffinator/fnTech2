@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_alloc.h"
 
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/volumetrics.h"
 #include "renderer/view_setup.h"
 #include "refresh/debug.h"
@@ -899,6 +900,8 @@ static void VK_Debug_EmitPerfJson(void)
     const uint32_t h = vk_debug.ctx ? vk_debug.ctx->scene_extent.height : (uint32_t)r_config.height;
     const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
     const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
+    char pbr_json[320];
+    R_Material_FormatTelemetryJson(pbr_json, sizeof(pbr_json));
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
@@ -907,6 +910,7 @@ static void VK_Debug_EmitPerfJson(void)
         "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
         "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
         "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
+        "%s,"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"record\":%.3f,\"render\":%.3f,\"sync_wait\":%.3f},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
@@ -935,6 +939,7 @@ static void VK_Debug_EmitPerfJson(void)
         vt ? (unsigned long long)vt->lru_allocations : 0ULL,
         vt ? (unsigned long long)vt->lru_hits : 0ULL,
         vt ? (unsigned long long)vt->vram_bytes : 0ULL,
+        pbr_json,
         stats->cpu_frame_ms,
         stats->cpu_shadow_ms,
         stats->cpu_world_ms,

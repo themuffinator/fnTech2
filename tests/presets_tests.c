@@ -229,6 +229,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_volumetrics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_pbr", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_parallax", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
@@ -237,6 +239,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_volumetrics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_pbr", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_parallax", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_QUALITY, &h));
@@ -250,6 +254,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_ssao", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_volumetrics", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_volumetric_quality", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_pbr", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_parallax", &env), "1") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_QUALITY, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
@@ -259,6 +265,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_shadow_csm_far_map", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_volumetrics", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_volumetric_quality", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_pbr", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_parallax", &env), "2") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_ULTRA, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
@@ -267,6 +275,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
     CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_volumetrics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_pbr", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_parallax", &env), "0") == 0);
     CHECK(strcmp(mock_get("cl_viewShake", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_COMPETITIVE, &h));
 
@@ -302,6 +312,7 @@ static int test_preset_catalog_and_apply(void)
         CHECK(desc != NULL);
         bool saw_shadowmap_size = false;
         bool saw_volumetrics = false;
+        bool saw_pbr = false;
         for (size_t i = 0; i < desc->entry_count; i++) {
             CHECK(strcmp(desc->entries[i].cvar_name, "r_shadow_res") != 0);
             if (strcmp(desc->entries[i].cvar_name, "r_shadowmap_size") == 0) {
@@ -312,9 +323,13 @@ static int test_preset_catalog_and_apply(void)
             if (strcmp(desc->entries[i].cvar_name, "r_volumetrics") == 0) {
                 saw_volumetrics = true;
             }
+            if (strcmp(desc->entries[i].cvar_name, "r_pbr") == 0) {
+                saw_pbr = true;
+            }
         }
         CHECK(saw_shadowmap_size);
         CHECK(saw_volumetrics);
+        CHECK(saw_pbr);
     }
 
     return 0;

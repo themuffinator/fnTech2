@@ -12,6 +12,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_alloc.h"
 #include "vk_debug.h"
 #include "vk_mesh3d.h"
+#include "vk_pbr.h"
+#include "vk_world.h"
 
 #include "common/aspect.h"
 #include "common/files.h"
@@ -23,7 +25,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/image_codec.h"
 #include "renderer/ktx2.h"
 #include "renderer/load_profiler.h"
+#include "renderer/material.h"
 #include "renderer/tex_lru.h"
+#include "q1/q1_bsp.h"
 #include "format/heretic2.h"
 #include "format/daikatana.h"
 #include "format/pcx.h"
@@ -83,6 +87,17 @@ typedef struct {
     VkImageView view;
     VkDescriptorSet descriptor_set;
     qhandle_t glow_image;
+
+    /* REND-10: Optional per-material PBR companion GPU textures */
+    VkImage pbr_normal_image;
+    VkDeviceMemory pbr_normal_memory;
+    VkImageView pbr_normal_view;
+    VkImage pbr_orm_image;
+    VkDeviceMemory pbr_orm_memory;
+    VkImageView pbr_orm_view;
+    uint32_t pbr_flags;
+    int pbr_built_mode;
+    uint32_t pbr_vram_bytes;
 } vk_ui_image_t;
 
 typedef struct {
@@ -1092,6 +1107,20 @@ static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
 
     image->image_memory = VK_NULL_HANDLE;
     image->mip_levels = 0;
+
+    if (image->pbr_normal_image || image->pbr_normal_view) {
+        VK_PBR_DestroyImage(&image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view);
+    }
+    if (image->pbr_orm_image || image->pbr_orm_view) {
+        VK_PBR_DestroyImage(&image->pbr_orm_image, &image->pbr_orm_memory, &image->pbr_orm_view);
+    }
+    image->pbr_flags = 0;
+    image->pbr_built_mode = 0;
+    image->pbr_vram_bytes = 0;
+    if (vk_ui.images && image >= vk_ui.images &&
+        (uint32_t)(image - vk_ui.images) < vk_ui.image_capacity) {
+        R_Material_UnregisterHandle((qhandle_t)(image - vk_ui.images));
+    }
 }
 
 static vk_ui_image_t *VK_UI_ImageForHandle(qhandle_t handle)
@@ -1729,7 +1758,7 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptorEx(
         .imageView = third_view,
         .imageLayout = third_layout,
     };
-    VkWriteDescriptorSet writes[3] = {
+    VkWriteDescriptorSet writes[4] = {
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = set,
@@ -1750,6 +1779,14 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptorEx(
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = set,
             .dstBinding = 2,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &third_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = set,
+            .dstBinding = 3,
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &third_info,
@@ -1812,7 +1849,32 @@ static void VK_UI_UpdateDescriptorSet(vk_ui_image_t *image)
             ? fallback->view : image->view;
     }
 
-    VkWriteDescriptorSet writes[2] = {
+    VkSampler pbr_smp = VK_PBR_GetLinearRepeatSampler();
+    if (!pbr_smp) {
+        pbr_smp = sampler;
+    }
+    VkImageView norm_view = image->pbr_normal_view
+        ? image->pbr_normal_view : VK_PBR_GetFlatNormalView();
+    if (!norm_view) {
+        norm_view = glow_info.imageView;
+    }
+    VkImageView orm_view = image->pbr_orm_view
+        ? image->pbr_orm_view : VK_PBR_GetDefaultOrmView();
+    if (!orm_view) {
+        orm_view = glow_info.imageView;
+    }
+    VkDescriptorImageInfo normal_info = {
+        .sampler = pbr_smp,
+        .imageView = norm_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorImageInfo orm_info = {
+        .sampler = pbr_smp,
+        .imageView = orm_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+
+    VkWriteDescriptorSet writes[4] = {
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = image->descriptor_set,
@@ -1828,6 +1890,22 @@ static void VK_UI_UpdateDescriptorSet(vk_ui_image_t *image)
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &glow_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = image->descriptor_set,
+            .dstBinding = 2,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &normal_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = image->descriptor_set,
+            .dstBinding = 3,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &orm_info,
         },
     };
 
@@ -5277,7 +5355,7 @@ bool VK_UI_Init(vk_context_t *ctx)
         goto fail;
     }
 
-    VkDescriptorSetLayoutBinding bindings[3] = {
+    VkDescriptorSetLayoutBinding bindings[4] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -5292,6 +5370,12 @@ bool VK_UI_Init(vk_context_t *ctx)
         },
         {
             .binding = 2,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 3,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -5312,7 +5396,7 @@ bool VK_UI_Init(vk_context_t *ctx)
 
     VkDescriptorPoolSize pool_size = {
         .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .descriptorCount = 24576,
+        .descriptorCount = 32768,
     };
 
     VkDescriptorPoolCreateInfo pool_info = {
@@ -6222,6 +6306,9 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
         handle = VK_UI_CreateImage(normalized, type,
                                    flags | loaded_flags,
                                    width, height, rgba);
+        if (handle && R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN)) {
+            VK_UI_EnsureImagePbr(handle, rgba, width, height, 0, 0);
+        }
         free(rgba);
     }
     R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
@@ -6237,6 +6324,10 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     }
 
     VK_UI_AssociateGlowmap(handle);
+    if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+        created && !created->pbr_built_mode) {
+        VK_UI_EnsureImagePbr(handle, NULL, 0, 0, 0, 0);
+    }
 
     return handle;
 }
@@ -6373,6 +6464,9 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                 handle = VK_UI_CreateImage(it->normalized, type,
                                            it->flags | it->loaded_flags,
                                            it->width, it->height, it->rgba);
+                if (handle && R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN)) {
+                    VK_UI_EnsureImagePbr(handle, it->rgba, it->width, it->height, 0, 0);
+                }
                 free(it->rgba);
             }
             R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
@@ -6384,6 +6478,10 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                     created->logical_height = it->logical_height;
                 }
                 VK_UI_AssociateGlowmap(handle);
+                if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+                    created && !created->pbr_built_mode) {
+                    VK_UI_EnsureImagePbr(handle, NULL, 0, 0, 0, 0);
+                }
             }
         }
     }
@@ -6431,7 +6529,335 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
         return (qhandle_t)(existing - vk_ui.images);
     }
 
-    return VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+    qhandle_t raw_h = VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+    if (raw_h && R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN)) {
+        VK_UI_EnsureImagePbr(raw_h, pic, width, height, 0, 0);
+    }
+    return raw_h;
+}
+
+static bool VK_UI_DecodeVfsRgbaForPbr(const char *path, int *out_w, int *out_h, byte **out_rgba)
+{
+    if (!path || !path[0] || !out_w || !out_h || !out_rgba) {
+        return false;
+    }
+    *out_w = 0;
+    *out_h = 0;
+    *out_rgba = NULL;
+    byte *raw = NULL;
+    int len = FS_LoadFile(path, (void **)&raw);
+    if (len <= 0 || !raw) {
+        return false;
+    }
+    const char *ext = COM_FileExtension(path);
+    bool ok = R_ImageCodec_DecodeMemoryMalloc(raw, (size_t)len, ext,
+                                              out_w, out_h, out_rgba, NULL);
+    FS_FreeFile(raw);
+    return ok;
+}
+
+static void VK_UI_ReleaseImagePbr(vk_ui_image_t *image, qhandle_t handle)
+{
+    if (!image) {
+        return;
+    }
+    if (image->pbr_normal_image || image->pbr_normal_view) {
+        VK_PBR_DestroyImage(&image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view);
+    }
+    if (image->pbr_orm_image || image->pbr_orm_view) {
+        VK_PBR_DestroyImage(&image->pbr_orm_image, &image->pbr_orm_memory, &image->pbr_orm_view);
+    }
+    image->pbr_flags = 0;
+    image->pbr_built_mode = 0;
+    image->pbr_vram_bytes = 0;
+    if (image->descriptor_set && image->view) {
+        VK_UI_UpdateDescriptorSet(image);
+    }
+    r_material_t *mat = R_Material_FindByHandle(handle);
+    if (mat) {
+        mat->normal_handle = 0;
+        mat->orm_handle = 0;
+        mat->pbr_vram_bytes = 0;
+        mat->flags &= ~(R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
+                        R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_AUTHORED_PBR |
+                        R_MAT_FLAG_SYNTH_PBR);
+        mat->source = R_MAT_SRC_LEGACY;
+    }
+}
+
+void VK_UI_ReleaseAllPbrMaterials(void)
+{
+    if (!vk_ui.initialized || !vk_ui.images) {
+        return;
+    }
+    for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
+        vk_ui_image_t *img = &vk_ui.images[i];
+        if (img->in_use && (img->pbr_normal_view || img->pbr_orm_view || img->pbr_built_mode)) {
+            VK_UI_ReleaseImagePbr(img, (qhandle_t)i);
+        }
+    }
+}
+
+void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
+                          int opt_w, int opt_h,
+                          surfflags_t surf_flags, int step_id)
+{
+    vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
+    if (!image || image->internal_glowmap || !image->name[0] || !image->view) {
+        return;
+    }
+    if (image->type != IT_WALL && image->type != IT_SKIN) {
+        return;
+    }
+    const int mode = R_Material_GetMode();
+    if (mode <= R_PBR_MODE_OFF) {
+        return;
+    }
+    if (image->pbr_built_mode == mode &&
+        (!opt_diffuse_rgba || (image->pbr_flags & (R_MAT_FLAG_AUTHORED_PBR | R_MAT_FLAG_SYNTH_PBR)))) {
+        return;
+    }
+    if (image->pbr_built_mode > 0) {
+        VK_UI_ReleaseImagePbr(image, handle);
+    }
+
+    r_material_t *mat = R_Material_Register(image->name, image->type, surf_flags, step_id, handle);
+    r_mat_override_t ovr;
+    bool has_mat = R_Material_LoadMatFile(image->name, &ovr);
+    r_mat_companion_paths_t comp;
+    bool has_comp = R_Material_DiscoverCompanions(image->name, image->type,
+                                                  has_mat ? &ovr : NULL, &comp);
+
+    float mat_rough = 0.85f;
+    float mat_metal = 0.0f;
+    float mat_ior   = 1.5f;
+    uint32_t flags  = 0u;
+    if (has_mat && mat) {
+        R_Material_ApplyOverride(mat, &ovr, R_MAT_SRC_MAT_FILE);
+        mat_rough = mat->roughness;
+        mat_metal = mat->metallic;
+        mat_ior   = mat->ior;
+        flags    |= mat->flags;
+    }
+
+    uint32_t vram = 0;
+    byte *orm_upload = NULL;
+    int orm_w = 0, orm_h = 0;
+
+    if (has_comp) {
+        byte *norm_raw = NULL, *h_raw = NULL, *norm_packed = NULL;
+        int nw = 0, nh = 0, hw = 0, hh = 0, out_w = 0, out_h = 0;
+        bool has_h = false;
+        if (comp.normal_path[0]) VK_UI_DecodeVfsRgbaForPbr(comp.normal_path, &nw, &nh, &norm_raw);
+        if (comp.height_path[0]) VK_UI_DecodeVfsRgbaForPbr(comp.height_path, &hw, &hh, &h_raw);
+        if (R_Material_BuildNormalHeightRgba(norm_raw, nw, nh, comp.normal_is_bump,
+                                             comp.normal_dx_y || ((flags & R_MAT_FLAG_DX_NORMAL_Y) != 0),
+                                             h_raw, hw, hh,
+                                             &out_w, &out_h, &norm_packed, &has_h)) {
+            if (VK_PBR_UploadImage2D(norm_packed, out_w, out_h, VK_FORMAT_R8G8B8A8_UNORM, 4u, true,
+                                     &image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view)) {
+                flags |= R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_AUTHORED_PBR;
+                if (has_h) {
+                    flags |= R_MAT_FLAG_HAS_HEIGHT;
+                }
+                vram += (uint32_t)((size_t)out_w * (size_t)out_h * 4u * 4u / 3u);
+            }
+        }
+        free(norm_raw);
+        free(h_raw);
+        free(norm_packed);
+
+        byte *orm_raw = NULL, *ao_raw = NULL, *r_raw = NULL, *m_raw = NULL, *s_raw = NULL, *g_raw = NULL;
+        int ow = 0, oh = 0, aw = 0, ah = 0, rw = 0, rh = 0, mw = 0, mh = 0, sw = 0, sh = 0, gw = 0, gh = 0;
+        if (comp.orm_path[0])       VK_UI_DecodeVfsRgbaForPbr(comp.orm_path, &ow, &oh, &orm_raw);
+        if (comp.ao_path[0])        VK_UI_DecodeVfsRgbaForPbr(comp.ao_path, &aw, &ah, &ao_raw);
+        if (comp.roughness_path[0]) VK_UI_DecodeVfsRgbaForPbr(comp.roughness_path, &rw, &rh, &r_raw);
+        if (comp.metallic_path[0])  VK_UI_DecodeVfsRgbaForPbr(comp.metallic_path, &mw, &mh, &m_raw);
+        if (comp.spec_path[0])      VK_UI_DecodeVfsRgbaForPbr(comp.spec_path, &sw, &sh, &s_raw);
+        if (comp.gloss_path[0])     VK_UI_DecodeVfsRgbaForPbr(comp.gloss_path, &gw, &gh, &g_raw);
+        if (R_Material_PackOrmRgba(orm_raw, ow, oh, comp.orm_layout,
+                                   ao_raw, aw, ah, r_raw, rw, rh, m_raw, mw, mh,
+                                   s_raw, sw, sh, g_raw, gw, gh,
+                                   &orm_w, &orm_h, &orm_upload)) {
+            flags |= R_MAT_FLAG_HAS_ORM | R_MAT_FLAG_AUTHORED_PBR;
+            float r_mul = (has_mat && ovr.has_roughness) ? mat_rough : 1.0f;
+            float m_mul = (has_mat && ovr.has_metallic)  ? mat_metal : 1.0f;
+            if (r_mul != 1.0f || m_mul != 1.0f) {
+                size_t cnt = (size_t)orm_w * (size_t)orm_h;
+                for (size_t p = 0; p < cnt; ++p) {
+                    int rv = (int)(orm_upload[p * 4u + 1u] * r_mul + 0.5f);
+                    int mv = (int)(orm_upload[p * 4u + 2u] * m_mul + 0.5f);
+                    orm_upload[p * 4u + 1u] = (byte)Q_clip(rv, 13, 255);
+                    orm_upload[p * 4u + 2u] = (byte)Q_clip(mv, 0, 255);
+                }
+            }
+        }
+        free(orm_raw);
+        free(ao_raw);
+        free(r_raw);
+        free(m_raw);
+        free(s_raw);
+        free(g_raw);
+    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat) {
+        byte *decoded = NULL;
+        const byte *src_rgba = opt_diffuse_rgba;
+        int sw = opt_w, sh = opt_h;
+        if (!src_rgba || sw <= 0 || sh <= 0) {
+            int lw = 0, lh = 0;
+            imageflags_t lf = IF_NONE;
+            r_compressed_image_t cimg;
+            memset(&cimg, 0, sizeof(cimg));
+            if (VK_UI_LoadImageData(image->name, image->type, image->flags, true, false,
+                                    &sw, &sh, &lw, &lh, &decoded, &lf, &cimg, false)) {
+                if (!decoded && cimg.data) {
+                    bool ha = false;
+                    if (R_DecodeCompressedToRGBA(&cimg, &decoded, &ha, malloc) == Q_ERR_SUCCESS) {
+                        sw = (int)cimg.width;
+                        sh = (int)cimg.height;
+                    }
+                }
+                R_FreeCompressedImage(&cimg, free);
+                src_rgba = decoded;
+            }
+            if (!src_rgba) {
+                const bsp_t *bsp = VK_World_GetBsp();
+                if (bsp && bsp->q1_data && bsp->q1_data->miptex) {
+                    if (Q_strncasecmp(image->name, "*q1tex_", 7) == 0) {
+                        unsigned chk = 0;
+                        int idx = -1;
+                        if (sscanf(image->name + 7, "%x_%d_", &chk, &idx) == 2 &&
+                            idx >= 0 && idx < bsp->q1_data->num_miptex) {
+                            const q1_miptex_t *mt = &bsp->q1_data->miptex[idx];
+                            if (mt->rgba && mt->width > 0 && mt->height > 0) {
+                                src_rgba = mt->rgba;
+                                sw = mt->width;
+                                sh = mt->height;
+                            }
+                        }
+                    }
+                    if (!src_rgba) {
+                        const char *slash = strrchr(image->name, '/');
+                        const char *base = slash ? slash + 1 : image->name;
+                        char stem[MAX_QPATH];
+                        COM_StripExtension(stem, base, sizeof(stem));
+                        for (int i = 0; i < bsp->q1_data->num_miptex; ++i) {
+                            const q1_miptex_t *mt = &bsp->q1_data->miptex[i];
+                            if (mt->rgba && mt->width > 0 && mt->height > 0 &&
+                                (Q_stricmp(mt->name, stem) == 0 || Q_stricmp(mt->name, base) == 0)) {
+                                src_rgba = mt->rgba;
+                                sw = mt->width;
+                                sh = mt->height;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (src_rgba && sw > 0 && sh > 0) {
+            byte *snorm = NULL;
+            int dw = 0, dh = 0;
+            r_mat_heuristic_class_t cls = R_MAT_CLASS_DEFAULT;
+            if (R_Material_SynthesizeHeuristicRgba(image->name, surf_flags, step_id,
+                                                   src_rgba, sw, sh, R_Material_MaxSynthDim(),
+                                                   &dw, &dh, &snorm, &orm_upload, &cls)) {
+                if (VK_PBR_UploadImage2D(snorm, dw, dh, VK_FORMAT_R8G8B8A8_UNORM, 4u, true,
+                                         &image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view)) {
+                    orm_w = dw;
+                    orm_h = dh;
+                    flags |= R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
+                             R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_SYNTH_PBR;
+                    vram += (uint32_t)((size_t)dw * (size_t)dh * 4u * 4u / 3u);
+                    if (mat) {
+                        mat->heuristic_class = cls;
+                        mat->source = R_MAT_SRC_HEURISTIC;
+                    }
+                } else {
+                    free(orm_upload);
+                    orm_upload = NULL;
+                }
+            }
+            free(snorm);
+        }
+        free(decoded);
+    }
+
+    const bool mat_pbr = (flags & (R_MAT_FLAG_AUTHORED_PBR | R_MAT_FLAG_SYNTH_PBR)) != 0;
+    if (mat_pbr && !orm_upload) {
+        /* Material has .mat scalar or normal map only: synthesize 1x1 ORM with packed flags */
+        orm_w = 1;
+        orm_h = 1;
+        orm_upload = (byte *)malloc(4u);
+        if (orm_upload) {
+            orm_upload[0] = 255;
+            orm_upload[1] = (byte)Q_clip((int)(mat_rough * 255.0f + 0.5f), 13, 255);
+            orm_upload[2] = (byte)Q_clip((int)(mat_metal * 255.0f + 0.5f), 0, 255);
+            orm_upload[3] = 255;
+            flags |= R_MAT_FLAG_HAS_ORM;
+        }
+    }
+
+    if (orm_upload && orm_w > 0 && orm_h > 0) {
+        /* Pack per-material flags + dielectric F0 into constant ORM alpha channel */
+        uint32_t mask4 = 0u;
+        if (image->pbr_normal_view)     mask4 |= 1u;
+        if (flags & R_MAT_FLAG_HAS_ORM) mask4 |= 2u;
+        if (flags & R_MAT_FLAG_HAS_HEIGHT) mask4 |= 4u;
+        if (mat_pbr)                    mask4 |= 8u;
+        float f0 = R_PBR_IorToF0(mat_ior);
+        int f0_code = Q_clip((int)lroundf((f0 - 0.012f) / 0.014f), 0, 15);
+        byte packed_a = (byte)((f0_code << 4) | (int)mask4);
+        size_t cnt = (size_t)orm_w * (size_t)orm_h;
+        for (size_t p = 0; p < cnt; ++p) {
+            orm_upload[p * 4u + 3u] = packed_a;
+        }
+        if (VK_PBR_UploadImage2D(orm_upload, orm_w, orm_h, VK_FORMAT_R8G8B8A8_UNORM, 4u,
+                                 (orm_w > 1 || orm_h > 1),
+                                 &image->pbr_orm_image, &image->pbr_orm_memory, &image->pbr_orm_view)) {
+            if (orm_w > 1 || orm_h > 1) {
+                vram += (uint32_t)((size_t)orm_w * (size_t)orm_h * 4u * 4u / 3u);
+            }
+        }
+        free(orm_upload);
+    }
+
+    image->pbr_flags = flags;
+    image->pbr_vram_bytes = vram;
+    image->pbr_built_mode = mode;
+
+    if (image->descriptor_set && (image->pbr_normal_view || image->pbr_orm_view)) {
+        VK_UI_UpdateDescriptorSet(image);
+    }
+
+    if (mat) {
+        mat->flags |= flags | (image->glow_image ? R_MAT_FLAG_HAS_GLOW : 0u);
+        mat->pbr_vram_bytes = vram;
+        if (image->pbr_normal_view) mat->normal_handle = handle;
+        if (image->pbr_orm_view)    mat->orm_handle    = handle;
+        if (has_comp && mat->source == R_MAT_SRC_LEGACY) {
+            mat->source = R_MAT_SRC_COMPANION;
+        }
+    }
+}
+
+void VK_UI_EnsureAllActiveMaterialsPbr(void)
+{
+    if (!vk_ui.initialized || !vk_ui.images || !R_Material_IsActive()) {
+        return;
+    }
+    const int mode = R_Material_GetMode();
+    for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
+        vk_ui_image_t *img = &vk_ui.images[i];
+        if (!img->in_use || img->internal_glowmap || !img->view) {
+            continue;
+        }
+        if (img->type != IT_WALL && img->type != IT_SKIN) {
+            continue;
+        }
+        if (img->pbr_built_mode != mode) {
+            VK_UI_EnsureImagePbr((qhandle_t)i, NULL, 0, 0, 0, 0);
+        }
+    }
 }
 
 qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,

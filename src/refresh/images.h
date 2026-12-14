@@ -71,6 +71,16 @@ typedef struct image_s {
     uint16_t        upload_width, upload_height; // after power of two and picmip
     unsigned        registration_sequence;
     unsigned        texnum, texnum2; // gl texture binding
+    unsigned        texnum_normal, texnum_orm; // REND-10 linear PBR companions
+    uint32_t        pbr_flags;
+    int             pbr_built_mode;
+    uint32_t        pbr_vram_bytes;
+    float           pbr_roughness;
+    float           pbr_metallic;
+    float           pbr_normal_scale;
+    float           pbr_parallax_scale;
+    float           pbr_ior;
+    float           pbr_emissive_scale;
     uint32_t        gpu_bytes; // estimated VRAM footprint (PERF-08/PERF-11)
     uint64_t        fs_generation; // FS_Restart generation for LRU validity (PERF-11)
     float           sl, sh, tl, th;
@@ -94,6 +104,7 @@ extern unsigned r_registration_sequence;
 extern uint32_t d_8to24table[256];
 
 image_t *IMG_Find(const char *name, imagetype_t type, imageflags_t flags);
+bool IMG_DecodeRgbaForPbr(const image_t *image, int *out_w, int *out_h, byte **out_rgba);
 void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
                        uint32_t count);
 void IMG_FreeUnused(void);

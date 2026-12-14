@@ -62,6 +62,31 @@ typedef struct {
     float       tcmod_scroll[2];
     bool        has_tcmod_turb;
     float       tcmod_turb[4];
+    /* REND-10: Opt-in PBR extensions to .script material blocks */
+    bool        has_pbr;
+    bool        has_roughness;
+    bool        has_metallic;
+    bool        has_normal_scale;
+    bool        has_ao;
+    bool        has_emissive_scale;
+    bool        has_parallax_scale;
+    bool        has_ior;
+    bool        has_alpha_cutoff;
+    bool        dx_normal_y;
+    float       roughness;
+    float       metallic;
+    float       normal_scale;
+    float       ao_strength;
+    float       emissive_scale;
+    float       parallax_scale;
+    float       ior;
+    float       alpha_cutoff;
+    char        normal_image[MAX_QPATH];
+    char        orm_image[MAX_QPATH];
+    char        roughness_image[MAX_QPATH];
+    char        metallic_image[MAX_QPATH];
+    char        ao_image[MAX_QPATH];
+    char        height_image[MAX_QPATH];
 } kmq2_skin_script_t;
 
 typedef struct {

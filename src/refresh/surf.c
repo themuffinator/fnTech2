@@ -2273,6 +2273,8 @@ static void LM_RecycleBindlessTexnums(void)
     }
 }
 
+static byte *lm_deluxe_buf;
+
 static void LM_FreeBuffers(void)
 {
     GL_GpuLm_FreeMapData();
@@ -2281,6 +2283,8 @@ static void LM_FreeBuffers(void)
         Z_Free(lm.lightmaps[i].buffer);
         lm.lightmaps[i].buffer = NULL;
     }
+    Z_Freep(&lm_deluxe_buf);
+    lm.has_deluxemap = false;
     lm.nummaps = 0;
     lm.maxmaps = 0;
     lm.dirty = false;
@@ -2300,6 +2304,17 @@ static void LM_InitBlock(void)
     memset(lm.inuse, 0, sizeof(lm.inuse));
     if (LM_EnsureBuffer(lm.nummaps))
         memset(lm.lightmaps[lm.nummaps].buffer, 0, lm.block_bytes);
+    if (lm.has_deluxemap) {
+        size_t db = (size_t)lm.block_size * (size_t)lm.block_size * 4u;
+        if (!lm_deluxe_buf)
+            lm_deluxe_buf = R_Malloc(db);
+        for (size_t p = 0; p < db; p += 4u) {
+            lm_deluxe_buf[p + 0] = 128;
+            lm_deluxe_buf[p + 1] = 128;
+            lm_deluxe_buf[p + 2] = 255;
+            lm_deluxe_buf[p + 3] = 0;
+        }
+    }
 }
 
 static void LM_UploadBlock(void)
@@ -2323,6 +2338,17 @@ static void LM_UploadBlock(void)
         ? GL_NEAREST : GL_LINEAR;
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lm_filter);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lm_filter);
+
+    if (lm.has_deluxemap && lm_deluxe_buf && lm.deluxe_texnums[lm.nummaps]) {
+        GL_ForceTexture(TMU_DELUXEMAP, lm.deluxe_texnums[lm.nummaps]);
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                      lm.block_size, lm.block_size, 0,
+                      GL_RGBA, GL_UNSIGNED_BYTE, lm_deluxe_buf);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
 
     lm.nummaps++;
     lm.dirty = false;
@@ -2429,9 +2455,11 @@ static void LM_BeginBuilding(void)
     size_shift = bits * 2 + lm.pixel_shift;
     lm.block_bytes = 1 << size_shift;
     lm.maxmaps = min((int)(LM_MAX_TOTAL_BYTES >> size_shift), LM_MAX_LIGHTMAPS);
+    lm.has_deluxemap = (bsp && bsp->deluxemap != NULL);
 
-    Com_DPrintf("%s: %d lightmaps max, %d block size (%s)\n", __func__,
-                lm.maxmaps, lm.block_size, lm.is_hdr ? "RGBA16F HDR" : "RGBA8");
+    Com_DPrintf("%s: %d lightmaps max, %d block size (%s%s)\n", __func__,
+                lm.maxmaps, lm.block_size, lm.is_hdr ? "RGBA16F HDR" : "RGBA8",
+                lm.has_deluxemap ? ", BSPX DELUXEMAP" : "");
 
     LM_InitBlock();
 }
@@ -2444,6 +2472,7 @@ static void LM_EndBuilding(void)
 
     // upload the last lightmap
     LM_UploadBlock();
+    Z_Freep(&lm_deluxe_buf);
 
     // now build the real lightstyle map
     build_style_map(gl_dynamic->integer);
@@ -2498,6 +2527,21 @@ static void LM_BuildSurface(mface_t *surf)
 
     // build the primary lightmap
     build_primary_lightmap(surf);
+
+    if (lm.has_deluxemap && lm_deluxe_buf && surf->deluxemap) {
+        const byte *src = surf->deluxemap;
+        for (int ty = 0; ty < tmax; ty++) {
+            byte *dst = lm_deluxe_buf + (((size_t)(t + ty) * (size_t)lm.block_size) + (size_t)s) * 4u;
+            for (int tx = 0; tx < smax; tx++) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+                src += 3;
+                dst += 4;
+            }
+        }
+    }
 }
 
 static void LM_RebuildSurfaces(void)

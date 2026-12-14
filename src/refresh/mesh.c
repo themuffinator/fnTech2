@@ -951,14 +951,19 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (!single_pass_colorize &&
         !(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
         !(glr.ent->flags & RF_BRIGHTSKIN) &&
-        (glr.ppl_dlight_bits || GL_Lighting_HasActivePass())) {
+        (glr.ppl_dlight_bits || GL_Lighting_HasActivePass() || gls.pbr_active)) {
         state |= glr.ppl_bits;
         if (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
             state &= ~GLS_CLUSTERED_LIGHTS;
     }
 
     GL_StateBits(state);
-    if (single_pass_colorize && gls.u_block_dirty)
+    if (gls.pbr_active &&
+        !(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
+        !(glr.ent->flags & RF_BRIGHTSKIN)) {
+        GL_PBR_BindMaterial((image_t *)skin, 0, 0, 0, m_script);
+    }
+    if ((single_pass_colorize || gls.pbr_active) && gls.u_block_dirty)
         GL_LoadUniforms();
 
     if (m_script && m_script->has_tcmod_scroll) {
@@ -1819,7 +1824,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
             state |= GLS_GLOWMAP_ENABLE;
         if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
             state |= GLS_BLOOM_GENERATE;
-        if (union_dlight_bits || GL_Lighting_HasActivePass())
+        if (union_dlight_bits || GL_Lighting_HasActivePass() || gls.pbr_active)
             state |= glr.ppl_bits;
 
         bind_alias_arrays(mesh);
@@ -1827,6 +1832,11 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
         GL_BindTexture(TMU_TEXTURE, skin->texnum);
         if (skin->texnum2)
             GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
+        if (gls.pbr_active) {
+            GL_PBR_BindMaterial((image_t *)skin, 0, 0, 0, NULL);
+            if (gls.u_block_dirty)
+                GL_LoadUniforms();
+        }
 
         qglDrawElementsInstanced(GL_TRIANGLES, mesh->numindices,
                                  GL_UNSIGNED_SHORT, mesh->indices,

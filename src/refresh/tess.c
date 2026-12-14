@@ -33,6 +33,10 @@ static uint32_t faces_bucket_capacity;
 static mface_t  *faces_alpha;
 static bool     tess_const_color;
 static float    tess_const_alpha = 1.0f;
+static image_t *tess_pbr_image;
+static surfflags_t tess_pbr_surf_flags;
+static int      tess_pbr_step_id;
+static GLuint   tess_deluxe_tex;
 
 typedef struct {
     const mface_t *face;
@@ -1360,7 +1364,7 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
-        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass()) && glr.ppl_bits) {
+        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass() || gls.pbr_active) && glr.ppl_bits) {
             glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : tess.dlight_bits;
             glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
@@ -1411,6 +1415,13 @@ void GL_Flush3D(void)
         }
     }
 
+    if (gls.pbr_active && !(state & GLS_SKY_MASK) && (state & GLS_LIGHTMAP_ENABLE)) {
+        GL_PBR_BindMaterial(tess_pbr_image, tess_deluxe_tex,
+                            tess_pbr_surf_flags, tess_pbr_step_id, NULL);
+        if (gls.u_block_dirty)
+            GL_LoadUniforms();
+    }
+
     GL_DrawIndexed(SHOWTRIS_WORLD);
 
     c.batchesDrawn++;
@@ -1422,6 +1433,10 @@ void GL_Flush3D(void)
     tess.dlight_bits = 0;
     tess_const_color = false;
     tess_const_alpha = 1.0f;
+    tess_pbr_image = NULL;
+    tess_pbr_surf_flags = 0;
+    tess_pbr_step_id = 0;
+    tess_deluxe_tex = 0;
 }
 
 static int GL_CopyVerts(const mface_t *surf)
@@ -1551,15 +1566,25 @@ static void GL_DrawFace(const mface_t *surf)
         }
     }
 
+    GLuint want_deluxe_tex = 0;
+    if (gls.pbr_active && surf->light_m && lm.has_deluxemap && R_Material_UseDeluxemap()) {
+        want_deluxe_tex = lm.deluxe_texnums[surf->light_m - lm.lightmaps];
+    }
+
     if (memcmp(tess.texnum, texnum, sizeof(texnum)) ||
         tess.flags != state ||
         tess_const_color != want_const_color ||
         (want_const_color && fabsf(tess_const_alpha - want_const_alpha) > 0.002f) ||
+        (gls.pbr_active && (tess_pbr_image != image || tess_deluxe_tex != want_deluxe_tex)) ||
         tess.numindices + numindices > TESS_MAX_INDICES) {
         GL_Flush3D();
     }
     tess_const_color = want_const_color;
     tess_const_alpha = want_const_alpha;
+    tess_pbr_image = (image_t *)image;
+    tess_pbr_surf_flags = surf->drawflags;
+    tess_pbr_step_id = surf->texinfo ? surf->texinfo->step_id : 0;
+    tess_deluxe_tex = want_deluxe_tex;
 
     if (q_likely(!gl_static.world.vertices && gl_static.world.indices)) {
         memcpy(tess.indices + tess.numindices,
@@ -1612,7 +1637,8 @@ void GL_DrawSolidFaces(void)
     // first-seen BSP order (preserving front-to-back face order inside each
     // collision-free bucket) so hardware Early-Z rejects occluded walls,
     // alpha-tested cutouts, and sky portals.
-    const bool use_mdi = (glr.ent == &gl_world) && !glr.in_reflection_pass && GL_WorldMdi_IsReady();
+    const bool use_mdi = (glr.ent == &gl_world) && !glr.in_reflection_pass &&
+                         !gls.pbr_active && GL_WorldMdi_IsReady();
     if (use_mdi)
         GL_WorldMdi_BeginPass();
 
@@ -1841,6 +1867,11 @@ void GL_DrawDecals(void)
     GL_EnsureDecalAtlas();
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
     GL_BindArrays(VA_DECAL);
+    if (gls.pbr_active) {
+        GL_PBR_BindMaterial(NULL, 0, 0, 0, NULL);
+        if (gls.u_block_dirty)
+            GL_LoadUniforms();
+    }
 
     const bool use_dlights = gl_static.use_shaders && glr.ppl_bits &&
                              (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Lighting_HasActivePass());

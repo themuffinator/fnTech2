@@ -14,6 +14,7 @@ GNU General Public License for more details.
 
 #include "renderer/presentation_fx.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/volumetrics.h"
 #include "common/common.h"
 #include "common/cvar.h"
@@ -521,6 +522,7 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
     }
     R_MapLights_BuildForBsp(bsp, map_name);
     R_Volumetrics_BuildForBsp(bsp, map_name);
+    R_Material_BuildProbesForBsp(bsp);
 }
 
 const r_map_light_set_t *R_MapLights_GetCurrent(void)

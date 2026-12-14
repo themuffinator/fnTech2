@@ -71,6 +71,7 @@ typedef struct mtexinfo_s {  // used internally due to name len probs //ZOID
     struct image_s      *image; // used for texturing
     struct mtexinfo_s   *next; // used for animation
     int                 numframes;
+    const void          *kmq2_script; // optional kmq2_skin_script_t* for world .script materials
 #endif
 #if USE_CLIENT
     int                 step_id;
@@ -107,6 +108,7 @@ typedef struct mface_s {
 
     byte            *lightmap;
     uint32_t        *lightmap_hdr;  // optional lossless E5B9G9R9 HDR luxels
+    byte            *deluxemap;     // optional BSPX DELUXEMAP/LIGHTINGDIR tangent-space vectors
     byte            styles[MAX_LIGHTMAPS];
     byte            numstyles;
 
@@ -322,6 +324,8 @@ typedef struct {
     byte            *lightmap;
     int             numlightmap_hdr_luxels;
     uint32_t        *lightmap_hdr;  // optional lossless E5B9G9R9 HDR luxels (Q1 .lit2 / BSPX)
+    int             numdeluxemapbytes;
+    byte            *deluxemap;     // optional BSPX DELUXEMAP/LIGHTINGDIR luxels (Z_Malloc)
 
     int             numvertices;
     mvertex_t       *vertices;

@@ -805,6 +805,7 @@ void BSP_Free(bsp_t *bsp)
 #if USE_REF
         Z_Free(bsp->normals.normals);
         Z_Free(bsp->normals.normal_indices);
+        Z_Free(bsp->deluxemap);
 #endif
         Z_Free(bsp);
     }
@@ -1284,10 +1285,41 @@ static void BSP_ParseFaceNormals(bsp_t *bsp, const byte *in, size_t filelen)
     }
 }
 
+static void BSP_ParseDeluxemap(bsp_t *bsp, const byte *in, size_t filelen)
+{
+    if (!bsp || !bsp->lightmap || bsp->numlightmapbytes <= 0 || bsp->deluxemap)
+        return;
+
+    size_t expected = (size_t)bsp->numlightmapbytes;
+    if (filelen < expected) {
+        Com_WPrintf("Ignoring truncated DELUXEMAP lump (%zu < %zu)\n", filelen, expected);
+        return;
+    }
+
+    bsp->deluxemap = Z_Malloc(expected);
+    memcpy(bsp->deluxemap, in, expected);
+    bsp->numdeluxemapbytes = bsp->numlightmapbytes;
+
+    for (int i = 0; i < bsp->numfaces; i++) {
+        mface_t *f = &bsp->faces[i];
+        if (!f->lightmap) {
+            f->deluxemap = NULL;
+            continue;
+        }
+        ptrdiff_t ofs = f->lightmap - bsp->lightmap;
+        if (ofs >= 0 && (size_t)ofs < expected)
+            f->deluxemap = bsp->deluxemap + ofs;
+        else
+            f->deluxemap = NULL;
+    }
+}
+
 static const xlump_info_t bspx_lumps[] = {
     { "DECOUPLED_LM", BSP_ParseDecoupledLM },
     { "LIGHTGRID_OCTREE", BSP_ParseLightgrid, BSP_ParseLightgridHeader },
-    { "FACENORMALS", BSP_ParseFaceNormals }
+    { "FACENORMALS", BSP_ParseFaceNormals },
+    { "DELUXEMAP", BSP_ParseDeluxemap },
+    { "LIGHTINGDIR", BSP_ParseDeluxemap }
 };
 
 // returns amount of extra space to allocate

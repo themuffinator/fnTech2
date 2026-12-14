@@ -38,6 +38,7 @@ void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
 void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],
                               float znear, float zfar,
                               uint32_t scene_w, uint32_t scene_h);
+void VK_Shadow_SetPbrParams(const float r10_pbr[4], const float r10_pbr2[4]);
 void VK_Shadow_ReleaseIdleResources(void);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);

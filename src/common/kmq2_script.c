@@ -241,6 +241,87 @@ static void parse_skin_block(const char **pp, kmq2_skin_script_t *skin)
                     }
                 }
             }
+        } else if (!Q_stricmp(tok, "roughness")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->roughness = Q_clipf((float)atof(arg), 0.04f, 1.0f);
+                skin->has_roughness = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "metallic") || !Q_stricmp(tok, "metalness")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->metallic = Q_clipf((float)atof(arg), 0.0f, 1.0f);
+                skin->has_metallic = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "normalscale")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->normal_scale = Q_clipf((float)atof(arg), 0.0f, 4.0f);
+                skin->has_normal_scale = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "ao")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->ao_strength = Q_clipf((float)atof(arg), 0.0f, 1.0f);
+                skin->has_ao = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "emissivescale")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->emissive_scale = Q_clipf((float)atof(arg), 0.0f, 16.0f);
+                skin->has_emissive_scale = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "parallaxscale")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->parallax_scale = Q_clipf((float)atof(arg), 0.0f, 0.25f);
+                skin->has_parallax_scale = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "ior")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->ior = Q_clipf((float)atof(arg), 1.0f, 3.0f);
+                skin->has_ior = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "alphacutoff")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->alpha_cutoff = Q_clipf((float)atof(arg), 0.0f, 1.0f);
+                skin->has_alpha_cutoff = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "dxnormaly")) {
+            skin->dx_normal_y = true;
+            skin->has_pbr = true;
+        } else if (!Q_stricmp(tok, "normalmap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->normal_image, arg, sizeof(skin->normal_image));
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "ormmap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->orm_image, arg, sizeof(skin->orm_image));
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "roughnessmap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->roughness_image, arg, sizeof(skin->roughness_image));
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "metallicmap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->metallic_image, arg, sizeof(skin->metallic_image));
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "aomap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->ao_image, arg, sizeof(skin->ao_image));
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "heightmap")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->height_image, arg, sizeof(skin->height_image));
+                skin->has_pbr = true;
+            }
         }
 
         /* Drain any remaining tokens on the current line */

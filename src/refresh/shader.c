@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/material.h"
 #include "renderer/render_scale.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -36,7 +37,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         5u
+#define GL_SHADER_CACHE_VERSION         6u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -441,7 +442,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_r11_lighting; vec4 u_r11_sun_dir; vec4 u_r11_sun_color;
        vec4 u_r11_sky_ambient; vec4 u_r11_gi_mins; vec4 u_r11_gi_inv_size;
        vec4 u_r11_ssao;
-       vec4 u_r12_vol; vec4 u_r12_vol2;)
+       vec4 u_r12_vol; vec4 u_r12_vol2;
+       vec4 u_r10_pbr; vec4 u_r10_pbr2; vec4 u_r10_mat;)
   GLSF("};\n");
 }
 
@@ -1721,8 +1723,217 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(in vec3 v_norm;)
 
+  const bool pbr_mat =
+      ((ext_bits & GLSEXT_PBR_MATERIAL) != 0) &&
+      ((bits & GLS_DYNAMIC_LIGHTS) != 0) &&
+      ((bits & (GLS_LIGHTMAP_ENABLE | GLS_MESH_ANY)) != 0) &&
+      !bindless_world;
+
+  if (pbr_mat) {
+    GLSF("struct PbrProbe {\n"
+         "  vec4 mins_weight;\n"
+         "  vec4 maxs_pad;\n"
+         "  vec4 center_radius;\n"
+         "  vec4 faces[6];\n"
+         "};\n"
+         "layout(std140) uniform PbrProbes {\n"
+         "  vec4 u_pbr_probe_hdr;\n"
+         "  PbrProbe u_pbr_probes[32];\n"
+         "};\n"
+         "uniform sampler2D u_normalmap;\n"
+         "uniform sampler2D u_ormmap;\n"
+         "uniform sampler2D u_brdf_lut;\n"
+         "uniform sampler2D u_ibl_env;\n");
+    if (bits & GLS_LIGHTMAP_ENABLE) {
+      GLSF("uniform sampler2D u_deluxemap;\n");
+    }
+  }
+
   if (bits & GLS_DYNAMIC_LIGHTS)
     write_dynamic_lights(buf, bits);
+
+  if (pbr_mat) {
+    /* Shared clean-room REND-10 PBR + POM + Toksvig AA + Multi-Scatter GGX + IBL/Probes kernel */
+    GLSF("vec3 pbr_srgb_to_lin(vec3 c) {\n"
+         "  vec3 s = max(c, vec3(0.0));\n"
+         "  bvec3 lo = lessThanEqual(s, vec3(0.04045));\n"
+         "  return mix(pow((s + vec3(0.055)) / 1.055, vec3(2.4)), s / 12.92, lo);\n"
+         "}\n"
+         "vec3 pbr_lin_to_srgb(vec3 c) {\n"
+         "  vec3 s = max(c, vec3(0.0));\n"
+         "  bvec3 lo = lessThanEqual(s, vec3(0.0031308));\n"
+         "  return mix(1.055 * pow(s, vec3(1.0 / 2.4)) - vec3(0.055), s * 12.92, lo);\n"
+         "}\n"
+         "mat3 pbr_cotangent_frame(vec3 N, vec3 p, vec2 uv) {\n"
+         "  vec3 dp1 = dFdx(p);\n"
+         "  vec3 dp2 = dFdy(p);\n"
+         "  vec2 duv1 = dFdx(uv);\n"
+         "  vec2 duv2 = dFdy(uv);\n"
+         "  vec3 dp2perp = cross(dp2, N);\n"
+         "  vec3 dp1perp = cross(N, dp1);\n"
+         "  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+         "  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+         "  float invmax = max(dot(T, T), dot(B, B));\n"
+         "  if (invmax < 1e-12) {\n"
+         "    vec3 ref = (abs(N.z) > 0.99) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);\n"
+         "    vec3 t0 = normalize(cross(ref, N));\n"
+         "    return mat3(t0, cross(N, t0), N);\n"
+         "  }\n"
+         "  float s = inversesqrt(invmax);\n"
+         "  return mat3(T * s, B * s, N);\n"
+         "}\n"
+         "vec2 pbr_parallax_uv(vec2 uv, vec3 V_ts, float scale, int mode, out float self_shadow) {\n"
+         "  self_shadow = 1.0;\n"
+         "  if (mode <= 0 || scale <= 1e-4) return uv;\n"
+         "  int steps = (mode >= 2) ? 12 : 6;\n"
+         "  float layer_depth = 1.0 / float(steps);\n"
+         "  vec2 delta_uv = (V_ts.xy / max(abs(V_ts.z) + 0.42, 0.42)) * (scale / float(steps));\n"
+         "  vec2 cur_uv = uv;\n"
+         "  float cur_layer = 0.0;\n"
+         "  float cur_h = 1.0 - texture(u_normalmap, cur_uv).a;\n"
+         "  float prev_h = cur_h;\n"
+         "  vec2 prev_uv = cur_uv;\n"
+         "  for (int i = 0; i < 12; ++i) {\n"
+         "    if (i >= steps || cur_layer >= cur_h) break;\n"
+         "    prev_uv = cur_uv;\n"
+         "    prev_h = cur_h;\n"
+         "    cur_uv -= delta_uv;\n"
+         "    cur_h = 1.0 - texture(u_normalmap, cur_uv).a;\n"
+         "    cur_layer += layer_depth;\n"
+         "  }\n"
+         "  float after_d = cur_h - cur_layer;\n"
+         "  float before_d = prev_h - (cur_layer - layer_depth);\n"
+         "  float denom = after_d - before_d;\n"
+         "  float w = (abs(denom) > 1e-5) ? clamp(after_d / denom, 0.0, 1.0) : 0.0;\n"
+         "  vec2 final_uv = mix(cur_uv, prev_uv, w);\n"
+         "  if (mode >= 2) {\n"
+         "    float h0 = texture(u_normalmap, final_uv).a;\n"
+         "    float h1 = texture(u_normalmap, final_uv + delta_uv * 2.0).a;\n"
+         "    float occ = clamp((h1 - h0) * 2.2, 0.0, 0.55);\n"
+         "    self_shadow = 1.0 - occ;\n"
+         "  }\n"
+         "  return final_uv;\n"
+         "}\n"
+         "float pbr_d_ggx(float ndh, float a) {\n"
+         "  float a2 = max(a * a, 1e-4);\n"
+         "  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;\n"
+         "  return a2 / max(3.14159265 * d * d, 1e-6);\n"
+         "}\n"
+         "float pbr_v_smith(float ndv, float ndl, float a) {\n"
+         "  float a2 = max(a * a, 1e-4);\n"
+         "  float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);\n"
+         "  float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);\n"
+         "  return 0.5 / max(gv + gl, 1e-5);\n"
+         "}\n"
+         "vec3 pbr_f_schlick(float vdh, vec3 f0) {\n"
+         "  float f = pow(clamp(1.0 - vdh, 0.0, 1.0), 5.0);\n"
+         "  return f0 + (vec3(1.0) - f0) * f;\n"
+         "}\n"
+         "vec3 pbr_multi_bounce_ao(float ao, vec3 albedo) {\n"
+         "  vec3 a =  2.0404 * albedo - vec3(0.3324);\n"
+         "  vec3 b = -4.7951 * albedo + vec3(0.6417);\n"
+         "  vec3 c =  2.7552 * albedo + vec3(0.6903);\n"
+         "  return max(vec3(ao), ((ao * a + b) * ao + c) * ao);\n"
+         "}\n"
+         "float pbr_specular_ao(float ndv, float ao, float rough) {\n"
+         "  return clamp(pow(max(ndv + ao, 1e-4), exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);\n"
+         "}\n"
+         "vec3 pbr_eval_direct_spec(vec3 N, vec3 V, vec3 L, vec3 f0, float rough, vec3 k_ms) {\n"
+         "  float ndl = max(dot(N, L), 0.0);\n"
+         "  float ndv = max(dot(N, V), 1e-4);\n"
+         "  if (ndl <= 0.0) return vec3(0.0);\n"
+         "  vec3 H = normalize(V + L);\n"
+         "  float ndh = max(dot(N, H), 0.0);\n"
+         "  float vdh = max(dot(V, H), 0.0);\n"
+         "  float a = max(rough * rough, 0.0025);\n"
+         "  float D = pbr_d_ggx(ndh, a);\n"
+         "  float Vis = pbr_v_smith(ndv, ndl, a);\n"
+         "  vec3 F = pbr_f_schlick(vdh, f0);\n"
+         "  return (D * Vis) * F * k_ms * ndl;\n"
+         "}\n"
+         "vec3 pbr_sample_sky_ibl(vec3 dir, float rough) {\n"
+         "  vec3 d = normalize(dir);\n"
+         "  float u = atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5;\n"
+         "  float v = acos(clamp(d.z, -1.0, 1.0)) / 3.14159265;\n"
+         "  return textureLod(u_ibl_env, vec2(u, v), clamp(rough, 0.0, 1.0) * 4.0).rgb;\n"
+         "}\n"
+         "vec3 pbr_box_parallax_dir(vec3 pos, vec3 R, vec3 bmin, vec3 bmax, vec3 center) {\n"
+         "  vec3 inv_r = vec3(\n"
+         "    abs(R.x) > 1e-5 ? 1.0 / R.x : 1e5,\n"
+         "    abs(R.y) > 1e-5 ? 1.0 / R.y : 1e5,\n"
+         "    abs(R.z) > 1e-5 ? 1.0 / R.z : 1e5);\n"
+         "  vec3 t1 = (bmax - pos) * inv_r;\n"
+         "  vec3 t2 = (bmin - pos) * inv_r;\n"
+         "  vec3 tmax = max(t1, t2);\n"
+         "  float t = min(tmax.x, min(tmax.y, tmax.z));\n"
+         "  if (t <= 0.0) return R;\n"
+         "  vec3 hit = pos + R * t;\n"
+         "  vec3 corr = hit - center;\n"
+         "  float l2 = dot(corr, corr);\n"
+         "  return (l2 > 1e-6) ? corr * inversesqrt(l2) : R;\n"
+         "}\n"
+         "vec3 pbr_eval_probes(vec3 pos, vec3 R, out float probe_weight) {\n"
+         "  probe_weight = 0.0;\n"
+         "  int cnt = int(u_pbr_probe_hdr.x + 0.5);\n"
+         "  if (cnt <= 0 || u_r10_pbr2.z < 0.5) return vec3(0.0);\n"
+         "  vec3 sum = vec3(0.0);\n"
+         "  float wsum = 0.0;\n"
+         "  for (int i = 0; i < 32; ++i) {\n"
+         "    if (i >= cnt) break;\n"
+         "    vec3 c = u_pbr_probes[i].center_radius.xyz;\n"
+         "    float rad = max(u_pbr_probes[i].center_radius.w, 16.0);\n"
+         "    float d = length(pos - c);\n"
+         "    if (d >= rad * 1.6) continue;\n"
+         "    float w = clamp(1.0 - d / (rad * 1.6), 0.0, 1.0);\n"
+         "    w = w * w;\n"
+         "    vec3 rp = pbr_box_parallax_dir(pos, R, u_pbr_probes[i].mins_weight.xyz,\n"
+         "                                   u_pbr_probes[i].maxs_pad.xyz, c);\n"
+         "    vec3 sq = rp * rp;\n"
+         "    vec3 col = sq.x * (rp.x >= 0.0 ? u_pbr_probes[i].faces[0].rgb : u_pbr_probes[i].faces[1].rgb)\n"
+         "             + sq.y * (rp.y >= 0.0 ? u_pbr_probes[i].faces[2].rgb : u_pbr_probes[i].faces[3].rgb)\n"
+         "             + sq.z * (rp.z >= 0.0 ? u_pbr_probes[i].faces[4].rgb : u_pbr_probes[i].faces[5].rgb);\n"
+         "    sum += col * w;\n"
+         "    wsum += w;\n"
+         "  }\n"
+         "  probe_weight = clamp(wsum, 0.0, 1.0);\n"
+         "  return (wsum > 1e-4) ? (sum / wsum) : vec3(0.0);\n"
+         "}\n"
+         "vec3 pbr_eval_dlights_spec(vec3 N, vec3 V, vec3 f0, float rough, vec3 k_ms) {\n"
+         "  if (num_dlights <= 0) return vec3(0.0);\n"
+         "  vec3 spec = vec3(0.0);\n"
+         "  int ubo_count = min(num_dlights, MAX_DLIGHTS);\n"
+         "  for (int i = 0; i < ubo_count; ++i) {\n"
+         "    dlight_t light = dlights[i];\n"
+         "    vec3 ld = light.position - v_world_pos;\n"
+         "    float lr = light.radius;\n"
+         "    float d2 = dot(ld, ld);\n"
+         "    if (d2 >= lr * lr || light.color.r < 0.0) continue;\n"
+         "    float dist = sqrt(d2);\n"
+         "    float atten;\n"
+         "    if (u_r11_lighting.x > 1.5) {\n"
+         "      float nd = clamp(dist / max(lr, 1.0), 0.0, 1.0);\n"
+         "      float win = max(1.0 - nd * nd, 0.0);\n"
+         "      float soft = max(lr * 0.35, 48.0);\n"
+         "      atten = (win * win) * (soft * soft) / (d2 + soft * soft) * 1.65;\n"
+         "    } else {\n"
+         "      atten = max(lr - dist, 0.0) / (lr + DLIGHT_CUTOFF);\n"
+         "    }\n"
+         "    if (atten <= 0.0) continue;\n"
+         "    vec3 L = ld / max(dist, 1.0);\n"
+         "    float spot = 1.0;\n"
+         "    if (light.cone.w != 0.0) {\n"
+         "      float mag = -dot(L, light.cone.xyz);\n"
+         "      float ccos = clamp(light.cone.w, -1.0, 0.9999);\n"
+         "      spot = clamp((mag - ccos) / max(1.0 - ccos, 0.0001), 0.0, 1.0);\n"
+         "      if (spot <= 0.0) continue;\n"
+         "    }\n"
+         "    float vis = shadow_factor_for_light(light, v_world_pos, N);\n"
+         "    vec3 rad = (light.color.rgb * light.color.a) * (atten * spot * vis);\n"
+         "    spec += rad * pbr_eval_direct_spec(N, V, L, f0, rough, k_ms);\n"
+         "  }\n"
+         "  return spec;\n"
+         "}\n");
+  }
 
   if (bits & GLS_BLUR_GAUSS)
     write_gaussian_blur(buf);
@@ -2467,6 +2678,27 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     if (bits & GLS_REFRACT_ENABLE)
       GLSL(vec2 tc_base = tc;)
 
+    if (pbr_mat) {
+      GLSL(float pbr_pom_shadow = 1.0;
+           int pbr_mat_mask = int(u_r10_mat.z + 0.5);
+           bool pbr_on = (u_r10_pbr.x > 0.5) && ((pbr_mat_mask & 8) != 0);
+           vec3 pbr_ng = (dot(v_norm, v_norm) > 1e-6) ? normalize(v_norm) : vec3(0.0, 0.0, 1.0);
+           vec3 pbr_v = normalize(u_vieworg.xyz - v_world_pos);
+           mat3 pbr_tbn = mat3(1.0);
+           if (pbr_on) {
+             pbr_tbn = pbr_cotangent_frame(pbr_ng, v_world_pos, tc);
+             if (u_r10_pbr.w > 0.5 && (pbr_mat_mask & 4) != 0) {
+               float pbr_cam_d = length(u_vieworg.xyz - v_world_pos);
+               float pbr_fade = 1.0 - smoothstep(96.0, 320.0, pbr_cam_d);
+               if (pbr_fade > 0.01) {
+                 vec3 v_ts = transpose(pbr_tbn) * pbr_v;
+                 tc = pbr_parallax_uv(tc, v_ts, u_r10_pbr2.x * pbr_fade,
+                                      int(u_r10_pbr.w + 0.5), pbr_pom_shadow);
+               }
+             }
+           })
+    }
+
     if (bits & GLS_WARP_ENABLE) {
       if (bits & GLS_REFRACT_ENABLE) {
         GLSL(warp_ofs = w_amp * sin(tc.ts * w_phase + u_time);)
@@ -2737,6 +2969,41 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(float nlen2 = dot(v_norm, v_norm);
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
+  if (pbr_mat) {
+    GLSL(vec3 pbr_albedo_raw = diffuse.rgb;
+         vec3 pbr_N = frag_normal;
+         float pbr_ao = 1.0;
+         float pbr_rough = clamp(u_r10_mat.x, 0.05, 1.0);
+         float pbr_metal = clamp(u_r10_mat.y, 0.0, 1.0);
+         float pbr_f0_dielectric = clamp(u_r10_mat.w, 0.02, 0.25);
+         if (pbr_on) {
+           if ((pbr_mat_mask & 1) != 0) {
+             vec3 ts_n = texture(u_normalmap, tc).xyz * 2.0 - 1.0;
+             float raw_len = length(ts_n);
+             ts_n.xy *= u_r10_pbr.y;
+             ts_n.z = sqrt(max(1.0 - dot(ts_n.xy, ts_n.xy), 0.01));
+             pbr_N = normalize(pbr_tbn * ts_n);
+             if (u_r10_pbr2.y > 0.5 && raw_len < 0.995) {
+               float tok = clamp((1.0 - raw_len) / max(raw_len, 0.1), 0.0, 0.35);
+               pbr_rough = sqrt(clamp(pbr_rough * pbr_rough + tok, 0.0025, 1.0));
+             }
+           }
+           if ((pbr_mat_mask & 2) != 0) {
+             vec3 orm = texture(u_ormmap, tc).rgb;
+             pbr_ao = clamp(orm.r, 0.0, 1.0);
+             pbr_rough = clamp(orm.g * u_r10_mat.x, 0.05, 1.0);
+             pbr_metal = clamp(orm.b * u_r10_mat.y, 0.0, 1.0);
+           }
+           if (u_r10_pbr2.y > 0.5) {
+             vec3 dndu = dFdx(pbr_N);
+             vec3 dndv = dFdy(pbr_N);
+             float geom_var = min(2.0 * max(dot(dndu, dndu), dot(dndv, dndv)), 0.18);
+             pbr_rough = sqrt(clamp(pbr_rough * pbr_rough + geom_var, 0.0025, 1.0));
+           }
+           frag_normal = pbr_N;
+         })
+  }
+
   if (bits & GLS_LIGHTMAP_ENABLE) {
     GLSL(float r11_glow_mask = 0.0;)
     if (bindless_world) {
@@ -2823,7 +3090,72 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
                          lm_s / 12.92, lm_lo);
     })
 
-    GLSL(diffuse.rgb *= (lightmap.rgb + u_add) * u_modulate;)
+    if (pbr_mat) {
+      GLSL(if (pbr_on) {
+        bool scene_lin = (u_hdr_out_params.x > 0.5);
+        vec3 albedo_lin = scene_lin ? max(diffuse.rgb, vec3(0.0)) : pbr_srgb_to_lin(diffuse.rgb);
+        vec3 lm_lin = max((lightmap.rgb + u_add) * u_modulate, vec3(0.0));
+        if (!scene_lin) lm_lin = pbr_srgb_to_lin(lm_lin);
+        float ndv = clamp(dot(pbr_N, pbr_v), 1e-4, 1.0);
+        vec3 f0 = mix(vec3(pbr_f0_dielectric), albedo_lin, pbr_metal);
+        vec3 diff_col = albedo_lin * (1.0 - pbr_metal);
+        vec2 dfg = texture(u_brdf_lut, vec2(ndv, pbr_rough)).rg;
+        float e_ss = max(dfg.x + dfg.y, 0.05);
+        float e_ms = max(1.0 - e_ss, 0.0);
+        vec3 f_avg = f0 + (vec3(1.0) - f0) * (1.0 / 21.0);
+        vec3 f_ms = e_ss * f_avg / max(vec3(1.0) - f_avg * e_ms, vec3(1e-4));
+        vec3 k_ms = vec3(1.0) + f0 * (1.0 / e_ss - 1.0);
+        vec3 ao_mb = pbr_multi_bounce_ao(pbr_ao, albedo_lin);
+        float spec_ao = pbr_specular_ao(ndv, pbr_ao, pbr_rough);
+        vec3 R = reflect(-pbr_v, pbr_N);
+        float horiz = clamp(1.0 + dot(R, pbr_ng), 0.0, 1.0);
+        horiz *= horiz;
+        vec4 dlx = texture(u_deluxemap, v_lmtc);
+        vec3 dom_L;
+        if (dlx.a > 0.5) {
+          dom_L = normalize(dlx.rgb * 2.0 - 1.0);
+        } else if (u_r11_lighting.x > 0.5 && u_r11_sun_color.a > 0.001 && lightmap.a > 0.05) {
+          dom_L = normalize(-u_r11_sun_dir.xyz);
+        } else {
+          dom_L = normalize(pbr_ng * 0.65 + vec3(0.25, 0.15, 0.70));
+        }
+        float ng_l = max(dot(pbr_ng, dom_L), 0.25);
+        float n_l = max(dot(pbr_N, dom_L), 0.0);
+        float relief = mix(1.0, clamp(n_l / ng_l, 0.35, 1.55), 0.65);
+        vec3 indirect_diff = diff_col * lm_lin * ao_mb * relief * pbr_pom_shadow;
+        vec3 dom_spec = lm_lin * pbr_eval_direct_spec(pbr_N, pbr_v, dom_L, f0, pbr_rough, k_ms) *
+                        (1.15 * spec_ao * pbr_pom_shadow);
+        vec3 direct_spec = pbr_eval_dlights_spec(pbr_N, pbr_v, f0, pbr_rough, k_ms) *
+                           (u_modulate * spec_ao * pbr_pom_shadow);
+        if (u_r11_lighting.x > 0.5 && u_r11_sun_color.a > 0.001 && lightmap.a > 0.004) {
+          vec3 sL = normalize(-u_r11_sun_dir.xyz);
+          float svis = shadow_sun_factor(v_world_pos, pbr_N);
+          direct_spec += u_r11_sun_color.rgb * (u_r11_sun_color.a * lightmap.a * svis * u_modulate) *
+                         pbr_eval_direct_spec(pbr_N, pbr_v, sL, f0, pbr_rough, k_ms) * spec_ao;
+        }
+        vec3 sky_env = pbr_sample_sky_ibl(R, pbr_rough);
+        float pw = 0.0;
+        vec3 probe_env = pbr_eval_probes(v_world_pos, R, pw);
+        float lm_luma = max(dot(lm_lin, vec3(0.2126, 0.7152, 0.0722)), 0.02);
+        vec3 env_spec = mix(sky_env * clamp(lm_luma * 1.15, 0.08, 2.0), probe_env, pw * 0.75);
+        vec3 ibl_spec = env_spec * (f0 * dfg.x + vec3(dfg.y) + f_ms * e_ms) *
+                        (u_r10_pbr.z * spec_ao * horiz);
+        vec3 lit_lin = indirect_diff + dom_spec + direct_spec + ibl_spec;
+        int dbg = int(u_r10_pbr2.w + 0.5);
+        if (dbg == 1)      lit_lin = albedo_lin;
+        else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
+        else if (dbg == 3) lit_lin = vec3(pbr_rough);
+        else if (dbg == 4) lit_lin = vec3(pbr_metal);
+        else if (dbg == 5) lit_lin = vec3(pbr_ao);
+        else if (dbg == 6) lit_lin = ibl_spec;
+        diffuse.rgb = (scene_lin || dbg == 2 || dbg == 3 || dbg == 4 || dbg == 5)
+                          ? lit_lin : pbr_lin_to_srgb(lit_lin);
+      } else {
+        diffuse.rgb *= (lightmap.rgb + u_add) * u_modulate;
+      })
+    } else {
+      GLSL(diffuse.rgb *= (lightmap.rgb + u_add) * u_modulate;)
+    }
   } else if ((bits & GLS_DYNAMIC_LIGHTS) && !(bits & GLS_TEXTURE_REPLACE)) {
     GLSL(if (u_r11_lighting.x < 0.5) {
            color.rgb *= shadow_sun_factor(v_world_pos, frag_normal);
@@ -2877,8 +3209,57 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(float lum = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));)
     GLSL(diffuse.rgb = mix(diffuse.rgb, lum * u_colorize.rgb, clamp(diffuse.a * u_colorize.a, 0.0, 1.0));)
   } else if (!(bits & GLS_TEXTURE_REPLACE)) {
-    if (!(bits & GLS_ITEM_COLORIZE_BASE))
-      GLSL(diffuse *= color;)
+    if (!(bits & GLS_ITEM_COLORIZE_BASE)) {
+      if (pbr_mat && (bits & GLS_MESH_ANY)) {
+        GLSL(if (pbr_on) {
+          bool scene_lin = (u_hdr_out_params.x > 0.5);
+          vec3 albedo_lin = scene_lin ? max(diffuse.rgb, vec3(0.0)) : pbr_srgb_to_lin(diffuse.rgb);
+          vec3 irr_lin = scene_lin ? max(color.rgb, vec3(0.0)) : pbr_srgb_to_lin(max(color.rgb, vec3(0.0)));
+          float ndv = clamp(dot(pbr_N, pbr_v), 1e-4, 1.0);
+          vec3 f0 = mix(vec3(pbr_f0_dielectric), albedo_lin, pbr_metal);
+          vec3 diff_col = albedo_lin * (1.0 - pbr_metal);
+          vec2 dfg = texture(u_brdf_lut, vec2(ndv, pbr_rough)).rg;
+          float e_ss = max(dfg.x + dfg.y, 0.05);
+          float e_ms = max(1.0 - e_ss, 0.0);
+          vec3 f_avg = f0 + (vec3(1.0) - f0) * (1.0 / 21.0);
+          vec3 f_ms = e_ss * f_avg / max(vec3(1.0) - f_avg * e_ms, vec3(1e-4));
+          vec3 k_ms = vec3(1.0) + f0 * (1.0 / e_ss - 1.0);
+          vec3 ao_mb = pbr_multi_bounce_ao(pbr_ao, albedo_lin);
+          float spec_ao = pbr_specular_ao(ndv, pbr_ao, pbr_rough);
+          vec3 R = reflect(-pbr_v, pbr_N);
+          float horiz = clamp(1.0 + dot(R, pbr_ng), 0.0, 1.0);
+          horiz *= horiz;
+          vec3 key_L = (u_r11_lighting.x > 0.5 && u_r11_sun_color.a > 0.001)
+                           ? normalize(-u_r11_sun_dir.xyz)
+                           : normalize(vec3(0.35, 0.25, 0.90));
+          float relief = mix(1.0, clamp(max(dot(pbr_N, key_L), 0.0) / max(dot(pbr_ng, key_L), 0.25), 0.45, 1.5), 0.55);
+          vec3 direct_spec = pbr_eval_dlights_spec(pbr_N, pbr_v, f0, pbr_rough, k_ms) * (u_modulate * spec_ao)
+                           + irr_lin * pbr_eval_direct_spec(pbr_N, pbr_v, key_L, f0, pbr_rough, k_ms) * (0.95 * spec_ao);
+          vec3 sky_env = pbr_sample_sky_ibl(R, pbr_rough);
+          float pw = 0.0;
+          vec3 probe_env = pbr_eval_probes(v_world_pos, R, pw);
+          float irr_luma = max(dot(irr_lin, vec3(0.2126, 0.7152, 0.0722)), 0.05);
+          vec3 env_spec = mix(sky_env * clamp(irr_luma * 1.1, 0.1, 2.0), probe_env, pw * 0.70);
+          vec3 ibl_spec = env_spec * (f0 * dfg.x + vec3(dfg.y) + f_ms * e_ms) *
+                          (u_r10_pbr.z * spec_ao * horiz);
+          vec3 lit_lin = diff_col * irr_lin * ao_mb * relief + direct_spec + ibl_spec;
+          int dbg = int(u_r10_pbr2.w + 0.5);
+          if (dbg == 1)      lit_lin = albedo_lin;
+          else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
+          else if (dbg == 3) lit_lin = vec3(pbr_rough);
+          else if (dbg == 4) lit_lin = vec3(pbr_metal);
+          else if (dbg == 5) lit_lin = vec3(pbr_ao);
+          else if (dbg == 6) lit_lin = ibl_spec;
+          diffuse.rgb = (scene_lin || dbg == 2 || dbg == 3 || dbg == 4 || dbg == 5)
+                            ? lit_lin : pbr_lin_to_srgb(lit_lin);
+          diffuse.a *= color.a;
+        } else {
+          diffuse *= color;
+        })
+      } else {
+        GLSL(diffuse *= color;)
+      }
+    }
   }
 
   if (bits & GLS_MESH_ANY) {
@@ -3451,6 +3832,19 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
       goto fail;
   }
 
+  const bool pbr_mat =
+      ((ext_bits & GLSEXT_PBR_MATERIAL) != 0) &&
+      ((bits & GLS_DYNAMIC_LIGHTS) != 0) &&
+      ((bits & (GLS_LIGHTMAP_ENABLE | GLS_MESH_ANY)) != 0) &&
+      !bindless_world;
+  if (pbr_mat) {
+    const size_t pbr_probes_ubo_size =
+        sizeof(vec4_t) + sizeof(r_pbr_probe_gpu_t) * R_PBR_MAX_PROBES;
+    if (!bind_uniform_block(program, "PbrProbes", pbr_probes_ubo_size,
+                            UBO_PBR_PROBES))
+      goto fail;
+  }
+
   qglUseProgram(program);
 
 #if USE_MD5
@@ -3522,6 +3916,15 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     }
   }
 
+  if (pbr_mat) {
+    bind_texture_unit(program, "u_normalmap", TMU_NORMALMAP);
+    bind_texture_unit(program, "u_ormmap", TMU_ORMMAP);
+    bind_texture_unit(program, "u_brdf_lut", TMU_BRDF_LUT);
+    bind_texture_unit(program, "u_ibl_env", TMU_IBL_ENV);
+    if (bits & GLS_LIGHTMAP_ENABLE)
+      bind_texture_unit(program, "u_deluxemap", TMU_DELUXEMAP);
+  }
+
   return program;
 
 fail:
@@ -3550,7 +3953,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
       !(pkey.core_bits & GLS_LIGHTMAP_ENABLE)) {
     pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
   }
-  if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG)) {
+  if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL)) {
     glStateBits_t non_3d_mask =
         GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
         GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
@@ -3559,11 +3962,20 @@ static void shader_use_program_key(glProgramKey_t pkey) {
     non_3d_mask |= GLS_LUMA_DOWNSAMPLE;
 #endif
     if (pkey.core_bits & non_3d_mask) {
-      pkey.ext_bits &= ~(GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG);
+      pkey.ext_bits &= ~(GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL);
     }
     if ((pkey.ext_bits & GLSEXT_VOLUMETRIC_FOG) &&
         (!(pkey.core_bits & GLS_BLEND_MASK) || !qglTexImage3D)) {
       pkey.ext_bits &= ~GLSEXT_VOLUMETRIC_FOG;
+    }
+    if (pkey.ext_bits & GLSEXT_PBR_MATERIAL) {
+      if (!(pkey.core_bits & GLS_DYNAMIC_LIGHTS) ||
+          !(pkey.core_bits & (GLS_LIGHTMAP_ENABLE | GLS_MESH_ANY)) ||
+          (pkey.core_bits & (GLS_MESH_SHELL | GLS_RIMLIGHT)) ||
+          (pkey.ext_bits & (GLSEXT_BINDLESS_WORLD | GLSEXT_INSTANCED_PARTICLE |
+                            GLSEXT_GPU_ITEM_COLORIZE))) {
+        pkey.ext_bits &= ~GLSEXT_PBR_MATERIAL;
+      }
     }
   }
   pkey.key_version = GL_PROGRAM_KEY_VERSION;

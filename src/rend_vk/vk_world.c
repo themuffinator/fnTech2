@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_alloc.h"
 #include "vk_debug.h"
 
+#include "vk_pbr.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world_spv.h"
@@ -29,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "format/heretic2.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/view_setup.h"
 
@@ -2700,6 +2702,9 @@ static bool VK_World_ShouldUseMdi(void)
         return false;
     }
     if (!vk_r_mdi || !vk_r_mdi->integer) {
+        return false;
+    }
+    if (R_Material_IsActive()) {
         return false;
     }
     if (vk_r_depth_prepass && vk_r_depth_prepass->integer) {
@@ -6173,6 +6178,43 @@ void VK_World_BeginRegistration(const char *map)
                                     atlas_rgba, IT_PIC, lm_filter_flag));
     if (lightmap_handle) {
         VK_UI_SetImageFilterOverride(lightmap_handle, lm_nearest);
+        if (vk_world.bsp && vk_world.bsp->deluxemap && face_lms && atlas_size > 0) {
+            size_t dbytes = (size_t)atlas_size * (size_t)atlas_size * 4u;
+            byte *deluxe_rgba = (byte *)malloc(dbytes);
+            if (deluxe_rgba) {
+                for (size_t p = 0; p < dbytes; p += 4u) {
+                    deluxe_rgba[p + 0] = 128;
+                    deluxe_rgba[p + 1] = 128;
+                    deluxe_rgba[p + 2] = 255;
+                    deluxe_rgba[p + 3] = 0;
+                }
+                for (int fi = 0; fi < vk_world.bsp->numfaces; ++fi) {
+                    const mface_t *face = &vk_world.bsp->faces[fi];
+                    const vk_world_face_lightmap_t *flm = &face_lms[fi];
+                    if (!flm->has_lightmap || !face->deluxemap ||
+                        flm->width <= 0 || flm->height <= 0) {
+                        continue;
+                    }
+                    const byte *src = face->deluxemap;
+                    for (int ty = 0; ty < flm->height; ++ty) {
+                        int ay = (int)flm->y + ty;
+                        if (ay < 0 || ay >= atlas_size) continue;
+                        for (int tx = 0; tx < flm->width; ++tx) {
+                            int ax = (int)flm->x + tx;
+                            if (ax < 0 || ax >= atlas_size) continue;
+                            byte *dst = deluxe_rgba + ((size_t)ay * (size_t)atlas_size + (size_t)ax) * 4u;
+                            dst[0] = src[0];
+                            dst[1] = src[1];
+                            dst[2] = src[2];
+                            dst[3] = 255;
+                            src += 3;
+                        }
+                    }
+                }
+                VK_UI_AttachRawGlowmap(lightmap_handle, atlas_size, atlas_size, deluxe_rgba);
+                free(deluxe_rgba);
+            }
+        }
     }
     if (!lightmap_handle) {
       free(face_lms);
@@ -6561,6 +6603,8 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     if (!vk_world.initialized) {
         return;
     }
+
+    VK_PBR_OnSkyChanged(name);
 
     bool had_sky_images = false;
     for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
@@ -7929,6 +7973,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
             : vk_world.pipeline_fast_lit_opaque != VK_NULL_HANDLE;
         const bool run_receiver_lighting = sun_lighting_active ||
             VK_Shadow_HasActiveR11Lighting() ||
+            R_Material_IsActive() ||
             (receiver_lighting_active && run->has_dlights);
         const bool fast_lit_receivers_inactive =
             !world_fullbright && !lightmap_debug && !run_receiver_lighting;

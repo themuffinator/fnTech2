@@ -210,6 +210,10 @@ begin effects
     range "volumetric max lights" r_volumetric_max_lights 1 32 1
     range "volumetric turbulence" r_volumetric_noise 0.0 1.0 0.1
     toggle "volumetric temporal" r_volumetric_temporal
+    values "pbr materials" r_pbr "off" "authored" "authored + stock"
+    values "parallax mapping" r_parallax "off" "fast" "quality"
+    range "pbr ibl strength" r_pbr_ibl_strength 0.0 2.0 0.1
+    toggle "pbr specular aa" r_pbr_spec_aa
     toggle "world decals" r_decals
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"

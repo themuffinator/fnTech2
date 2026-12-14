@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "gl.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "renderer/volumetrics.h"
 #include "system/system.h"
 
@@ -244,11 +245,14 @@ static void GL_ProfileEmitJson(void)
         renderer_str = "unknown";
     const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
     const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
+    char pbr_json[384];
+    R_Material_FormatTelemetryJson(pbr_json, sizeof(pbr_json));
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"opengl\",\"device\":\"%s\",\"frame\":%u,"
         "\"width\":%d,\"height\":%d,"
         "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
+        "%s,"
         "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
         "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
         "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
@@ -269,6 +273,7 @@ static void GL_ProfileEmitJson(void)
         ml ? ml->gi_mode : 0,
         ml ? ml->ssao_mode : 0,
         ml ? ml->injected_light_count : 0u,
+        pbr_json,
         vt ? vt->effective_mode : 0,
         vt ? vt->quality : 0,
         vt ? vt->grid_w : 0u,
