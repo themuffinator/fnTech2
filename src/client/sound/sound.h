@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "../client.h"
 #include "shared/list.h"
+#include "acoustics.h"
 
 #if USE_SNDDMA
 #include "client/sound/dma.h"
@@ -52,6 +53,8 @@ typedef struct {
     float       haptic_low;
     float       haptic_high;
     unsigned    haptic_duration_ms;
+    uint64_t    last_used_ms;
+    uint64_t    last_used_seq;
 } sfx_t;
 
 #define PS_FIRST(list)      LIST_FIRST(playsound_t, list, entry)
@@ -71,6 +74,8 @@ typedef struct {
     vec3_t      origin;
     int         begin;          // begin on this sample
     float       pitch;          // playback pitch multiplier (1.0 = normal)
+    uint8_t     bus;            // s_sound_bus_t
+    bool        is_local;       // originated via S_StartLocalSound*
 } playsound_t;
 
 typedef struct {
@@ -85,6 +90,7 @@ typedef struct {
     vec_t       dist_mult;      // distance multiplier (attenuation/clipK)
     float       master_vol;     // 0.0-1.0 master volume
     float       pitch;          // playback pitch multiplier (1.0 = normal)
+    uint8_t     bus;            // s_sound_bus_t (world / UI dry / dialogue)
     bool        fixed_origin;   // use origin instead of fetching entnum's origin
     bool        autosound;      // from an entity->sound, cleared each frame
 #if USE_OPENAL
@@ -95,6 +101,12 @@ typedef struct {
     unsigned    last_time;
     float       last_pitch;
     bool        has_last_origin;
+    float       occlusion_current;
+    float       occlusion_target;
+    unsigned    last_occ_time;
+    vec3_t      last_occ_src;
+    vec3_t      last_occ_listener;
+    bool        has_occ_sample;
 #endif
 } channel_t;
 
@@ -181,12 +193,21 @@ extern cvar_t       *s_underwater;
 extern cvar_t       *s_underwater_gain_hf;
 extern cvar_t       *s_num_channels;
 extern cvar_t       *s_bsp_soundpos;
+extern cvar_t       *s_dialogueVolume;
+extern cvar_t       *s_memoryBudgetMB;
+
+bool S_IsListenerUnderWater(void);
+void S_OnSfxCached(sfx_t *sfx);
+bool S_IsSfxInUse(const sfx_t *sfx);
+void S_Subtitles_Init(void);
+void S_Subtitles_Shutdown(void);
+void S_Subtitles_OnRegistrationEnd(void);
+bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *out_is_dialogue);
 
 #define S_IsFullVolume(ch) \
-    ((ch)->entnum == -1 || (ch)->entnum == listener_entnum || (ch)->dist_mult == 0)
+    ((ch)->entnum == -1 || (ch)->entnum == listener_entnum || (ch)->dist_mult == 0 || (ch)->bus == SND_BUS_UI_DRY)
 
-#define S_IsUnderWater() \
-    (cls.state == ca_active && (cl.frame.ps.rdflags | cl.predicted_rdflags) & RDF_UNDERWATER && s_underwater->integer)
+#define S_IsUnderWater()    S_IsListenerUnderWater()
 
 #define S_Malloc(x)     Z_TagMalloc(x, TAG_SOUND)
 #define S_CopyString(x) Z_TagCopyString(x, TAG_SOUND)

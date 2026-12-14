@@ -609,6 +609,26 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     align-items: flex-start;
 }
 
+.hud-lower {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10dp;
+}
+
+.hud-subtitles {
+    max-width: 760dp;
+    padding: 7dp 14dp;
+    border-radius: 5dp;
+    background-color: rgba(8, 12, 16, 214);
+    border: 1dp rgba(255, 255, 255, 36);
+    border-left: 3dp #f59e0b;
+    font-size: 14dp;
+    font-weight: bold;
+    color: #f8fafc;
+    text-align: center;
+}
+
 .hud-bottom {
     display: flex;
     flex-direction: row;

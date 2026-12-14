@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -441,16 +442,26 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Disabled" }, { "1", "Software DMA" }, { "2", "OpenAL Soft" } } },
         { "al_device", "Audio Output Device", "Live playback endpoint (switches seamlessly on OpenAL Soft)", 3, false, false, SETTINGS_DEP_OPENAL,
           {} },
+        { "s_alOutputMode", "Speaker Output Mode", "Target playback layout (Auto, Headphones, Speakers, Quad, 5.1, 6.1, 7.1)", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "auto", "Auto" }, { "headphones", "Headphones" }, { "speakers", "Speakers (Stereo)" },
+            { "quad", "Quad (4.0)" }, { "5.1", "5.1 Surround" }, { "6.1", "6.1 Surround" }, { "7.1", "7.1 Surround" } } },
         { "al_hrtf", "HRTF 3D Audio", "Headphone binaural spatialization (Off, Auto-Detect, or Force)", 3, false, false, SETTINGS_DEP_OPENAL,
           { { "0", "Off" }, { "1", "Auto" }, { "2", "Force Headphones" } } },
         { "s_volume", "Master Volume", "Sound effects output gain", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
             { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
+        { "s_dialogueVolume", "Dialogue Volume", "Independent gain scaling for spoken dialogue and briefings", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.0", "Mute" }, { "0.5", "50%" }, { "0.75", "75%" }, { "1.0", "100% (Default)" },
+            { "1.25", "125%" }, { "1.5", "150%" }, { "2.0", "200%" } } },
         { "ogg_volume", "Music Volume", "Soundtrack playback gain (OGG / FLAC / Opus / MP3 / WAV)", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
             { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
+        { "cl_subtitles", "Dialogue Subtitles", "Universal playback-driven subtitles and closed captions", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "Dialogue Only" }, { "2", "Dialogue + SFX Captions" } } },
         { "ogg_enable", "Music Playback", "Enable soundtrack streaming", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "s_asyncStreamDecode", "Async Stream Decoding", "Decode soundtrack blocks on background worker threads to prevent hitches", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (Main Thread)" }, { "1", "On (Worker Lookahead)" } } },
         { "ogg_shuffle", "Shuffle Soundtrack", "Randomize discovered music tracks during gameplay", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "ogg_ignoretrack0", "Keep Music on Track 0", "Continue playing soundtrack on maps that request track 0", 3, false, false, SETTINGS_DEP_ALWAYS,
@@ -459,12 +470,22 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "Toast" }, { "2", "Always On" } } },
         { "al_reverb", "OpenAL EFX Reverb", "Per-map spatial environmental reverb", 3, false, false, SETTINGS_DEP_OPENAL,
           { { "0", "Off" }, { "1", "On" } } },
+        { "s_alAudioZones", "BSP Acoustic Zones", "Use precompiled .azb room acoustic zones when available", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off (Ray Probe)" }, { "1", "On (.azb + Fallback)" } } },
+        { "s_alOcclusion", "Wall & Liquid Occlusion", "Ray-traced low-pass muffling behind walls, doors, and liquids", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "s_alOcclusionStrength", "Occlusion Strength", "Intensity of wall and door sound muffling", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0.5", "50% (Subtle)" }, { "1.0", "100% (Default)" }, { "1.5", "150% (Strong)" }, { "2.0", "200% (Max)" } } },
+        { "s_alAirAbsorption", "Air Absorption", "Distance-based high-frequency rolloff through air (OpenAL EFX)", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0.0", "Off" }, { "1.0", "1.0 (Natural)" }, { "2.0", "2.0 (Default)" }, { "4.0", "4.0 (Strong)" } } },
         { "s_underwater", "Underwater Audio Filter", "Low-pass muffling while submerged", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "s_doppler", "Doppler Pitch Shift", "Velocity-based pitch shift on moving entities and projectiles", 3, false, false, SETTINGS_DEP_OPENAL,
           { { "0", "Off" }, { "1", "On" } } },
         { "s_bsp_soundpos", "BSP Brush Sound Origin", "Nearest-point AABB vs classic midpoint on doors & machinery", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Classic Center" }, { "1", "Nearest Point" } } },
+        { "s_memoryBudgetMB", "Audio Memory Budget", "Maximum resident sample cache before LRU idle eviction", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Unlimited" }, { "16", "16 MB" }, { "32", "32 MB" }, { "64", "64 MB" }, { "128", "128 MB" } } },
         { "s_auto_focus", "Background Audio", "Pause sound & music when window loses focus or minimizes", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Always Play" }, { "1", "When Visible" }, { "2", "When Focused" } } },
 
@@ -1222,6 +1243,7 @@ struct RmlRuntime::Impl {
     std::string hud_fps_label = "60 FPS";
     std::string hud_map_label;
     std::string hud_now_playing;
+    std::string hud_subtitle_line;
 
     presets_host_t MakePresetsHost()
     {
@@ -2346,6 +2368,7 @@ struct RmlRuntime::Impl {
         ctor.Bind("hud_fps_label", &hud_fps_label);
         ctor.Bind("hud_map_label", &hud_map_label);
         ctor.Bind("hud_now_playing", &hud_now_playing);
+        ctor.Bind("hud_subtitle_line", &hud_subtitle_line);
 
         ctor.BindEventCallback("action", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) HandleAction(args[0].Get<Rml::String>());
@@ -2841,6 +2864,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
     impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
+    impl_->SetBound(impl_->hud_subtitle_line, hud.subtitle_line, "hud_subtitle_line");
 
     if (impl_->dirty_layout) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;

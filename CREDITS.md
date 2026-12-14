@@ -64,10 +64,15 @@ remain authoritative.
   `src/client/input_policy.c`, reserved command-buffer headroom and generation
   tags, modifier-pair aggregation, multi-style mouse acceleration/CPI/view
   filtering, pointer presentation/projection alignment across Win32/SDL3/X11/
-  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`), and
-  the final-pass CRT emulation (`inc/renderer/crt_params.h`, OpenGL `GLS_CRT` in
-  `src/refresh/shader.c`, and Vulkan `src/rend_vk/shaders/vk_crt.frag`) adapt
-  fnTech3's GPL-2.0-or-later architecture and tooling.
+  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`), the
+  final-pass CRT emulation (`inc/renderer/crt_params.h`, OpenGL `GLS_CRT` in
+  `src/refresh/shader.c`, and Vulkan `src/rend_vk/shaders/vk_crt.frag`), and the
+  spatial acoustics design (reference for clean-room C99 ray-traced occlusion,
+  speaker output mode mapping, strict UI dry-bus isolation, `FQAZ` v1/v2/v3
+  `.azb` binary sidecars, and offline BSP acoustic zone compiler in
+  `src/client/sound/acoustics.{h,c}`, `src/client/sound/audio_zones.{h,c}`, and
+  `tools/audiozones/fntech2_audiozonesc.c`) adapt or reference fnTech3's
+  GPL-2.0-or-later architecture and tooling.
 - [KMQuake2](https://www.markshan.com/knightmare/) (by Knightmare,
   GPL-2.0-or-later) and Blendo Games' open-source
   [Gravity Bone](https://github.com/blendogames/gravitybone) and

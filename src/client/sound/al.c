@@ -19,7 +19,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "sound.h"
 #include "qal.h"
 #include "qal_hotplug.h"
+#include "audio_zones.h"
+#include "common/game_profile.h"
 #include "common/json.h"
+#include "q1/q1_client.h"
 
 // translates from AL coordinate system to quake
 #define AL_UnpackVector(v)  -v[1],v[2],-v[0]
@@ -30,6 +33,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 static cvar_t       *al_reverb;
 static cvar_t       *al_reverb_lerp_time;
+static cvar_t       *s_alReverbGain;
+static cvar_t       *s_alOcclusion;
+static cvar_t       *s_alOcclusionStrength;
+static cvar_t       *s_alAirAbsorption;
+static cvar_t       *s_alAudioZones;
 
 static cvar_t       *al_timescale;
 static cvar_t       *al_merge_looping;
@@ -37,12 +45,17 @@ static cvar_t       *al_resampler;
 static cvar_t       *s_doppler;
 static cvar_t       *s_doppler_factor;
 static cvar_t       *s_doppler_speed;
+static cvar_t       *s_alDopplerFactor;
+static cvar_t       *s_alDopplerSpeed;
+static bool         s_syncing_doppler_cvars;
 
 static vec3_t       s_listener_last_origin;
 static unsigned     s_listener_last_time;
 static bool         s_listener_has_last_origin;
 
 static ALuint       *s_srcnums;
+static ALuint       *s_chan_direct_filters;
+static ALuint       *s_chan_wet_filters;
 static int          s_numalsources;
 static ALuint       s_stream;
 static ALuint       s_stream_buffers;
@@ -50,6 +63,7 @@ static bool         s_stream_paused;
 static bool         s_loop_points;
 static bool         s_source_spatialize;
 static bool         s_source_resampler;
+static bool         s_has_efx_filters;
 static int          s_num_resamplers;
 static int          s_default_resampler;
 static int          s_active_resampler;
@@ -58,6 +72,19 @@ static ALint        s_merge_looping_minval;
 
 static ALuint       s_underwater_filter;
 static bool         s_underwater_flag;
+
+/* Active BSP Acoustic Zone (.azb) state (AUD-03) */
+static azb_zone_set_t       s_azb_set;
+static bool                 s_azb_loaded;
+static char                 s_azb_path[MAX_QPATH];
+static azb_eval_result_t    s_azb_eval;
+static bool                 s_azb_active;
+static const azb_zone_t     *s_azb_last_zone;
+static float                s_env_direct_lf = 1.0f;
+static float                s_env_direct_hf = 1.0f;
+static float                s_env_wet_gain = 0.85f;
+static float                s_env_wet_hf = 1.0f;
+static float                s_env_occlusion_mult = 1.0f;
 
 // reverb stuff
 typedef struct {
@@ -157,9 +184,16 @@ static const char *const s_reverb_names[] = {
 
 static void AL_LoadEffect(const EFXEAXREVERBPROPERTIES *reverb)
 {
+    if (!s_reverb_effect || !s_reverb_slot || !qalEffectf)
+        return;
+
+    float gain_scale = s_alReverbGain ? Cvar_ClampValue(s_alReverbGain, 0.0f, 2.0f) : 1.0f;
+    float zone_scale = s_azb_active ? s_azb_eval.reverb_gain : 1.0f;
+    float scaled_gain = Q_clipf(reverb->flGain * gain_scale * zone_scale, 0.0f, 1.0f);
+
     qalEffectf(s_reverb_effect, AL_EAXREVERB_DENSITY, reverb->flDensity);
     qalEffectf(s_reverb_effect, AL_EAXREVERB_DIFFUSION, reverb->flDiffusion);
-    qalEffectf(s_reverb_effect, AL_EAXREVERB_GAIN, reverb->flGain);
+    qalEffectf(s_reverb_effect, AL_EAXREVERB_GAIN, scaled_gain);
     qalEffectf(s_reverb_effect, AL_EAXREVERB_GAINHF, reverb->flGainHF);
     qalEffectf(s_reverb_effect, AL_EAXREVERB_GAINLF, reverb->flGainLF);
     qalEffectf(s_reverb_effect, AL_EAXREVERB_DECAY_TIME, reverb->flDecayTime);
@@ -182,6 +216,56 @@ static void AL_LoadEffect(const EFXEAXREVERBPROPERTIES *reverb)
     qalEffecti(s_reverb_effect, AL_EAXREVERB_DECAY_HFLIMIT, reverb->iDecayHFLimit);
 
     qalAuxiliaryEffectSloti(s_reverb_slot, AL_EFFECTSLOT_EFFECT, s_reverb_effect);
+}
+
+static uint8_t AL_AzbPresetToEfxIndex(int azb_preset)
+{
+    switch ((azb_preset_t)azb_preset) {
+    case AZB_PRESET_SMALL_ROOM: return 2;  /* room */
+    case AZB_PRESET_ROOM:       return 4;  /* living_room */
+    case AZB_PRESET_STONE_ROOM: return 5;  /* stone_room */
+    case AZB_PRESET_HALLWAY:    return 13; /* stone_corridor */
+    case AZB_PRESET_HALL:       return 10; /* hangar */
+    case AZB_PRESET_OUTDOORS:   return 19; /* plain */
+    case AZB_PRESET_UNDERWATER: return 22; /* underwater */
+    default:                    return 0;  /* generic */
+    }
+}
+
+static void AL_LerpReverbProps(const EFXEAXREVERBPROPERTIES *a,
+                               const EFXEAXREVERBPROPERTIES *b,
+                               float f,
+                               EFXEAXREVERBPROPERTIES *out)
+{
+#define AL_LERP_P(prop) out->prop = FASTLERP(a->prop, b->prop, f)
+    AL_LERP_P(flDensity);
+    AL_LERP_P(flDiffusion);
+    AL_LERP_P(flGain);
+    AL_LERP_P(flGainHF);
+    AL_LERP_P(flGainLF);
+    AL_LERP_P(flDecayTime);
+    AL_LERP_P(flDecayHFRatio);
+    AL_LERP_P(flDecayLFRatio);
+    AL_LERP_P(flReflectionsGain);
+    AL_LERP_P(flReflectionsDelay);
+    AL_LERP_P(flReflectionsPan[0]);
+    AL_LERP_P(flReflectionsPan[1]);
+    AL_LERP_P(flReflectionsPan[2]);
+    AL_LERP_P(flLateReverbGain);
+    AL_LERP_P(flLateReverbDelay);
+    AL_LERP_P(flLateReverbPan[0]);
+    AL_LERP_P(flLateReverbPan[1]);
+    AL_LERP_P(flLateReverbPan[2]);
+    AL_LERP_P(flEchoTime);
+    AL_LERP_P(flEchoDepth);
+    AL_LERP_P(flModulationTime);
+    AL_LERP_P(flModulationDepth);
+    AL_LERP_P(flAirAbsorptionGainHF);
+    AL_LERP_P(flHFReference);
+    AL_LERP_P(flLFReference);
+    AL_LERP_P(flRoomRolloffFactor);
+    out->iDecayHFLimit = (f >= 0.5f) ? b->iDecayHFLimit : a->iDecayHFLimit;
+#undef AL_LERP_P
 }
 
 static const vec3_t             s_reverb_probes[] = {
@@ -207,24 +291,72 @@ static float                    s_reverb_probe_avg;
 
 static const al_reverb_environment_t  *s_reverb_active_environment;
 
-static bool AL_EstimateDimensions(void)
+static bool AL_HasActiveWorld(void)
 {
-    if (!s_reverb_environments)
-        return false;
+    if (Com_GameUsesQ1Runtime())
+        return Q1_CL_IsActive() && q1_cl.worldmodel != NULL;
+    return cl.bsp != NULL;
+}
 
-    if (s_reverb_probe_time > cl.time)
+static bool AL_WorldLineTrace(const vec3_t start, const vec3_t end,
+                              float *out_fraction, vec3_t out_endpos,
+                              bool *out_startsolid, bool *out_sky,
+                              bool include_liquids)
+{
+    if (Com_GameUsesQ1Runtime()) {
+        return Q1_CL_AudioLineTrace(start, end, out_fraction, out_endpos,
+                                    out_startsolid, out_sky);
+    }
+    if (!cl.bsp)
         return false;
-
-    s_reverb_probe_time = cl.time + 13;
-    vec3_t end;
-    VectorMA(listener_origin, 8192.0f, s_reverb_probes[s_reverb_probe_index], end);
 
     trace_t tr;
-    CL_Trace(&tr, listener_origin, end, vec3_origin, vec3_origin, NULL, MASK_SOLID);
+    contents_t mask = MASK_SOLID;
+    if (include_liquids)
+        mask |= (CONTENTS_SLIME | CONTENTS_LAVA);
+    CL_Trace(&tr, start, end, vec3_origin, vec3_origin, NULL, mask);
+    if (out_fraction) *out_fraction = tr.fraction;
+    if (out_endpos) VectorCopy(tr.endpos, out_endpos);
+    if (out_startsolid) *out_startsolid = tr.startsolid || tr.allsolid;
+    if (out_sky) *out_sky = (tr.surface && (tr.surface->flags & SURF_SKY) != 0);
+    return true;
+}
 
-    VectorSubtract(tr.endpos, listener_origin, s_reverb_probe_results[s_reverb_probe_index]);
+static int AL_WorldPointLiquid(const vec3_t pt)
+{
+    if (Com_GameUsesQ1Runtime())
+        return Q1_CL_AudioPointContents(pt);
+    if (!cl.bsp)
+        return 0;
+    int c = CM_PointContents(pt, cl.bsp->nodes, cl.csr.extended);
+    if (c & (CONTENTS_SLIME | CONTENTS_LAVA))
+        return 2;
+    if (c & CONTENTS_WATER)
+        return 1;
+    return 0;
+}
 
-    if (s_reverb_probe_index == 1 && (tr.surface->flags & SURF_SKY)) {
+static bool AL_EstimateDimensions(void)
+{
+    if (!AL_HasActiveWorld())
+        return false;
+
+    unsigned now = cls.realtime;
+    if (s_reverb_probe_time > (int)now)
+        return false;
+
+    s_reverb_probe_time = (int)now + 13;
+    vec3_t end, hit_end;
+    VectorMA(listener_origin, 8192.0f, s_reverb_probes[s_reverb_probe_index], end);
+
+    float frac = 1.0f;
+    bool hit_sky = false;
+    if (!AL_WorldLineTrace(listener_origin, end, &frac, hit_end, NULL, &hit_sky, false))
+        return false;
+
+    VectorSubtract(hit_end, listener_origin, s_reverb_probe_results[s_reverb_probe_index]);
+
+    if (s_reverb_probe_index == 1 && hit_sky) {
         s_reverb_probe_results[s_reverb_probe_index][2] += 4096.f;
     }
 
@@ -240,6 +372,9 @@ static bool AL_EstimateDimensions(void)
     s_reverb_probe_avg = (extents[0] + extents[1] + extents[2]) / 3.0f;
 
     s_reverb_probe_index = (s_reverb_probe_index + 1) % q_countof(s_reverb_probes);
+
+    if (!s_reverb_environments || !s_reverb_active_environment)
+        return false;
 
     // check if we expanded or shrank the environment
     bool changed = false;
@@ -262,8 +397,11 @@ static bool AL_EstimateDimensions(void)
 
 static inline float AL_CalculateReverbFrac(void)
 {
-    float frac = (cl.time - (float) s_reverb_lerp_start) / (s_reverb_lerp_time - (float) s_reverb_lerp_start);
-    float bfrac = 1.0f - frac;
+    float denom = (float)(s_reverb_lerp_time - s_reverb_lerp_start);
+    if (denom <= 0.0f)
+        return 1.0f;
+    float frac = ((float)cls.realtime - (float)s_reverb_lerp_start) / denom;
+    float bfrac = 1.0f - Q_clipf(frac, 0.0f, 1.0f);
     float f = Q_clipf(1.0f - (bfrac * bfrac * bfrac), 0.0f, 1.0f);
     return f;
 }
@@ -273,18 +411,82 @@ static unsigned s_reverb_last_trace_time;
 static unsigned s_reverb_last_upload_time;
 static bool     s_reverb_pos_valid;
 
+static uint8_t AL_HeuristicPresetFromDimension(float dim)
+{
+    if (dim < 220.0f)
+        return 2;  /* room */
+    if (dim < 420.0f)
+        return 13; /* stone_corridor */
+    if (dim < 850.0f)
+        return 5;  /* stone_room */
+    if (dim < 1800.0f)
+        return 10; /* hangar */
+    return 19;     /* plain / outdoor */
+}
+
 static void AL_UpdateReverb(void)
 {
-    if (!s_reverb_environments)
+    if (!AL_HasActiveWorld() || !s_reverb_effect || !s_reverb_slot)
         return;
 
-    if (!cl.bsp)
-        return;
+    /* Priority 1: Precompiled BSP Acoustic Zones (.azb) when s_alAudioZones == 1 */
+    if (s_alAudioZones && s_alAudioZones->integer && s_azb_loaded) {
+        azb_eval_result_t ev;
+        if (AZB_Evaluate(&s_azb_set, listener_origin, &ev)) {
+            s_azb_eval = ev;
+            s_azb_active = true;
+            s_env_direct_lf = ev.direct_lf;
+            s_env_direct_hf = ev.direct_hf;
+            s_env_wet_gain = Q_clipf(ev.reverb_gain * 0.85f, 0.0f, 1.0f);
+            s_env_wet_hf = ev.wet_hf;
+            s_env_occlusion_mult = ev.occlusion_multiplier;
+
+            uint8_t p0 = AL_AzbPresetToEfxIndex(ev.primary_preset);
+            uint8_t p1 = AL_AzbPresetToEfxIndex(ev.secondary_preset);
+            EFXEAXREVERBPROPERTIES target_props = s_reverb_parameters[p0];
+            if (ev.portal_target && ev.portal_blend > 0.0f) {
+                AL_LerpReverbProps(&s_reverb_parameters[p0], &s_reverb_parameters[p1],
+                                   ev.portal_blend, &target_props);
+            }
+
+            if (ev.primary != s_azb_last_zone || p0 != s_reverb_current_preset) {
+                s_azb_last_zone = ev.primary;
+                s_reverb_current_preset = p0;
+                if (s_reverb_lerp_time) {
+                    memcpy(&s_active_reverb, &s_reverb_lerp_result, sizeof(s_reverb_lerp_result));
+                }
+                int trans_ms = ev.transition_ms > 0
+                    ? ev.transition_ms
+                    : (int)(al_reverb_lerp_time->value * 1000.0f);
+                if (trans_ms < 50) trans_ms = 50;
+                s_reverb_lerp_start = (int)cls.realtime;
+                s_reverb_lerp_time = (int)cls.realtime + trans_ms;
+                s_reverb_last_upload_time = 0;
+                s_reverb_lerp_to = target_props;
+            } else if (ev.portal_target && cls.realtime - s_reverb_last_upload_time >= 33u) {
+                s_reverb_lerp_to = target_props;
+                if (!s_reverb_lerp_time) {
+                    s_active_reverb = target_props;
+                    s_reverb_lerp_result = target_props;
+                    s_reverb_last_upload_time = cls.realtime;
+                    AL_LoadEffect(&s_active_reverb);
+                }
+            }
+            goto apply_lerp;
+        }
+    }
+
+    s_azb_active = false;
+    s_azb_last_zone = NULL;
+    s_env_direct_lf = 1.0f;
+    s_env_direct_hf = 1.0f;
+    s_env_wet_gain = 0.85f;
+    s_env_wet_hf = 1.0f;
+    s_env_occlusion_mult = 1.0f;
 
     AL_EstimateDimensions();
 
     // Throttle world-only floor material probe to ~15Hz or >4 units movement.
-    // Also fixes previously swapped (mins/maxs vs end) arguments to CL_Trace.
     if (!s_reverb_pos_valid ||
         cls.realtime - s_reverb_last_trace_time >= 66u ||
         DistanceSquared(listener_origin, s_reverb_last_pos) > 16.0f) {
@@ -292,40 +494,46 @@ static void AL_UpdateReverb(void)
         s_reverb_last_trace_time = cls.realtime;
         s_reverb_pos_valid = true;
 
-        trace_t tr;
-        const vec3_t mins = { -16, -16, 0 };
-        const vec3_t maxs = { 16, 16, 0 };
-        const vec3_t listener_start = { listener_origin[0], listener_origin[1], listener_origin[2] + 1.0f };
-        const vec3_t listener_down = { listener_start[0], listener_start[1], listener_start[2] - 256.0f };
-        CM_BoxTrace(&tr, listener_start, listener_down, mins, maxs, cl.bsp->nodes, MASK_SOLID, cl.csr.extended);
-
         uint8_t new_preset = s_reverb_current_preset;
 
-        if (tr.fraction < 1.0f && tr.surface->id) {
-            const mtexinfo_t *surf_info = cl.bsp->texinfo + (tr.surface->id - 1);
-            int16_t id = surf_info->step_id;
+        if (s_reverb_environments && s_reverb_active_environment && cl.bsp) {
+            trace_t tr;
+            const vec3_t mins = { -16, -16, 0 };
+            const vec3_t maxs = { 16, 16, 0 };
+            const vec3_t listener_start = { listener_origin[0], listener_origin[1], listener_origin[2] + 1.0f };
+            const vec3_t listener_down = { listener_start[0], listener_start[1], listener_start[2] - 256.0f };
+            CM_BoxTrace(&tr, listener_start, listener_down, mins, maxs, cl.bsp->nodes, MASK_SOLID, cl.csr.extended);
 
-            for (size_t i = 0; i < s_reverb_active_environment->num_reverbs; i++) {
-                const al_reverb_entry_t *entry = &s_reverb_active_environment->reverbs[i];
+            if (tr.fraction < 1.0f && tr.surface->id) {
+                const mtexinfo_t *surf_info = cl.bsp->texinfo + (tr.surface->id - 1);
+                int16_t id = surf_info->step_id;
 
-                if (!entry->num_materials) {
-                    new_preset = entry->preset;
-                    break;
-                }
+                for (size_t i = 0; i < s_reverb_active_environment->num_reverbs; i++) {
+                    const al_reverb_entry_t *entry = &s_reverb_active_environment->reverbs[i];
 
-                size_t m = 0;
-
-                for (; m < entry->num_materials; m++)
-                    if (entry->materials[m].step_id == id) {
+                    if (!entry->num_materials) {
                         new_preset = entry->preset;
                         break;
                     }
 
-                if (m != entry->num_materials)
-                    break;
+                    size_t m = 0;
+
+                    for (; m < entry->num_materials; m++)
+                        if (entry->materials[m].step_id == id) {
+                            new_preset = entry->preset;
+                            break;
+                        }
+
+                    if (m != entry->num_materials)
+                        break;
+                }
+            } else {
+                new_preset = 19;
             }
         } else {
-            new_preset = 19;
+            /* Built-in runtime ray-probe room heuristic for profiles/custom maps
+             * without sound/default.environments or .azb sidecars (q2, q1, mods). */
+            new_preset = S_IsUnderWater() ? 22 : AL_HeuristicPresetFromDimension(s_reverb_probe_avg);
         }
 
         if (new_preset != s_reverb_current_preset) {
@@ -335,53 +543,24 @@ static void AL_UpdateReverb(void)
                 memcpy(&s_active_reverb, &s_reverb_lerp_result, sizeof(s_reverb_lerp_result));
             }
 
-            s_reverb_lerp_start = cl.time;
-            s_reverb_lerp_time = cl.time + (al_reverb_lerp_time->value * 1000);
+            s_reverb_lerp_start = (int)cls.realtime;
+            s_reverb_lerp_time = (int)cls.realtime + (int)(al_reverb_lerp_time->value * 1000.0f);
             s_reverb_last_upload_time = 0;
             memcpy(&s_reverb_lerp_to, &s_reverb_parameters[s_reverb_current_preset], sizeof(s_active_reverb));
         }
     }
 
+apply_lerp:
     if (s_reverb_lerp_time) {
-        if (cl.time >= s_reverb_lerp_time) {
+        if ((int)cls.realtime >= s_reverb_lerp_time) {
             s_reverb_lerp_time = 0;
             memcpy(&s_active_reverb, &s_reverb_lerp_to, sizeof(s_active_reverb));
+            memcpy(&s_reverb_lerp_result, &s_active_reverb, sizeof(s_active_reverb));
             AL_LoadEffect(&s_active_reverb);
         } else if (cls.realtime - s_reverb_last_upload_time >= 33u) {
             s_reverb_last_upload_time = cls.realtime;
             float f = AL_CalculateReverbFrac();
-
-#define AL_LERP(prop) \
-                s_reverb_lerp_result.prop = FASTLERP(s_active_reverb.prop, s_reverb_lerp_to.prop, f)
-            
-            AL_LERP(flDensity);
-            AL_LERP(flDiffusion);
-            AL_LERP(flGain);
-            AL_LERP(flGainHF);
-            AL_LERP(flGainLF);
-            AL_LERP(flDecayTime);
-            AL_LERP(flDecayHFRatio);
-            AL_LERP(flDecayLFRatio);
-            AL_LERP(flReflectionsGain);
-            AL_LERP(flReflectionsDelay);
-            AL_LERP(flReflectionsPan[0]);
-            AL_LERP(flReflectionsPan[1]);
-            AL_LERP(flReflectionsPan[2]);
-            AL_LERP(flLateReverbGain);
-            AL_LERP(flLateReverbDelay);
-            AL_LERP(flLateReverbPan[0]);
-            AL_LERP(flLateReverbPan[1]);
-            AL_LERP(flLateReverbPan[2]);
-            AL_LERP(flEchoTime);
-            AL_LERP(flEchoDepth);
-            AL_LERP(flModulationTime);
-            AL_LERP(flModulationDepth);
-            AL_LERP(flAirAbsorptionGainHF);
-            AL_LERP(flHFReference);
-            AL_LERP(flLFReference);
-            AL_LERP(flRoomRolloffFactor);
-            AL_LERP(iDecayHFLimit);
-
+            AL_LerpReverbProps(&s_active_reverb, &s_reverb_lerp_to, f, &s_reverb_lerp_result);
             AL_LoadEffect(&s_reverb_lerp_result);
         }
     }
@@ -610,10 +789,69 @@ static void AL_LoadReverbEnvironments(void)
     }
 }
 
+static void AL_LoadAudioZones(void)
+{
+    AZB_FreeSet(&s_azb_set);
+    s_azb_loaded = false;
+    s_azb_active = false;
+    s_azb_last_zone = NULL;
+    s_azb_path[0] = '\0';
+
+    char mapname[MAX_QPATH];
+    mapname[0] = '\0';
+    if (Com_GameUsesQ1Runtime()) {
+        Q1_CL_GetAudioMapName(mapname, sizeof(mapname));
+    } else if (cl.mapname[0]) {
+        Q_strlcpy(mapname, cl.mapname, sizeof(mapname));
+    }
+    if (!mapname[0])
+        return;
+
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const char *prof_key = (prof && prof->key) ? prof->key : "q2";
+    const char *gamedir = fs_gamedir[0] ? fs_gamedir : (prof && prof->base_game ? prof->base_game : "baseq2");
+
+    char candidates[3][MAX_QPATH];
+    Q_snprintf(candidates[0], sizeof(candidates[0]), "maps/%s.azb", mapname);
+    Q_snprintf(candidates[1], sizeof(candidates[1]), "games/%s/%s/maps/%s.azb", prof_key, gamedir, mapname);
+    Q_snprintf(candidates[2], sizeof(candidates[2]), "sound/zones/%s.azb", mapname);
+
+    for (size_t i = 0; i < q_countof(candidates); i++) {
+        if (!FS_FileExists(candidates[i]))
+            continue;
+        void *buf = NULL;
+        int len = FS_LoadFile(candidates[i], &buf);
+        if (len <= 0 || !buf) {
+            if (buf) FS_FreeFile(buf);
+            continue;
+        }
+        char err[128] = { 0 };
+        bool ok = AZB_ParseBinary((const uint8_t *)buf, (size_t)len, &s_azb_set, err, sizeof(err));
+        FS_FreeFile(buf);
+        if (ok) {
+            s_azb_loaded = true;
+            Q_strlcpy(s_azb_path, candidates[i], sizeof(s_azb_path));
+            Com_DPrintf("OpenAL: loaded %u BSP audio zones from %s (v%u)\n",
+                        s_azb_set.num_zones, s_azb_path, s_azb_set.version);
+            return;
+        }
+        Com_WPrintf("OpenAL: rejected invalid audio zone sidecar %s (%s); falling back to ray probes.\n",
+                    candidates[i], err);
+    }
+}
+
 static void AL_Reverb_stat(void)
 {
+    if (s_azb_active && s_azb_eval.primary) {
+        SCR_StatKeyValue("zone", s_azb_eval.primary->name);
+        SCR_StatKeyValue("zone preset", AZB_PresetName(s_azb_eval.primary_preset));
+        if (s_azb_eval.portal_target) {
+            SCR_StatKeyValue("portal target", va("%s (%.0f%%)", s_azb_eval.portal_target->name, s_azb_eval.portal_blend * 100.0f));
+        }
+    }
     SCR_StatKeyValue("dimensions", va("%g", s_reverb_probe_avg));
-    SCR_StatKeyValue("env dim", va("%g", s_reverb_active_environment->dimension));
+    if (s_reverb_active_environment)
+        SCR_StatKeyValue("env dim", va("%g", s_reverb_active_environment->dimension));
     SCR_StatKeyValue("preset", s_reverb_names[s_reverb_current_preset]);
 
 #define AL_STATF(e) SCR_StatKeyValue(#e, va("%g", s_reverb_lerp_result.e))
@@ -696,13 +934,32 @@ static void AL_SoundInfo(void)
         Com_Printf("AL_DEVICE: %s\n", device_name);
     if (sample_rate > 0)
         Com_Printf("AL_SAMPLE_RATE: %d\n", sample_rate);
-    Com_Printf("AL_HRTF_STATUS: %s\n", QAL_GetHrtfStatus());
+    Com_Printf("AL_OUTPUT_MODE: %s (requested: %s)\n",
+               QAL_GetOutputModeString(), QAL_GetRequestedOutputModeString());
+    Com_Printf("AL_HRTF_STATUS: %s (profile: %s)\n",
+               QAL_GetHrtfStatus(), QAL_GetActiveHrtfName());
     Com_Printf("AL_RESAMPLER: %s\n", AL_ActiveResamplerName());
     Com_Printf("AL_HOTPLUG: %s\n",
                QAL_HasHotplugSupport() ? "enabled (seamless reopen)" :
                (QAL_HasDisconnectSupport() ? "disconnect-poll" : "unavailable"));
-    Com_Printf("AL_DOPPLER: %s\n",
-               (s_doppler && s_doppler->integer) ? "enabled" : "disabled");
+    Com_Printf("AL_EFX_FILTERS: %s\n", s_has_efx_filters ? "enabled" : "unavailable");
+    Com_Printf("AL_OCCLUSION: %s (strength=%.2f)\n",
+               (s_alOcclusion && s_alOcclusion->integer) ? "enabled" : "disabled",
+               s_alOcclusionStrength ? s_alOcclusionStrength->value : 1.0f);
+    Com_Printf("AL_AIR_ABSORPTION: %.2f\n",
+               s_alAirAbsorption ? s_alAirAbsorption->value : 0.0f);
+    Com_Printf("AL_DOPPLER: %s (factor=%.2f, speed=%.0f)\n",
+               (s_doppler && s_doppler->integer) ? "enabled" : "disabled",
+               s_alDopplerFactor ? s_alDopplerFactor->value : 1.0f,
+               s_alDopplerSpeed ? s_alDopplerSpeed->value : 13500.0f);
+    if (s_azb_loaded) {
+        Com_Printf("AL_AUDIO_ZONES: %u zones from %s (active=%s, zone=%s)\n",
+                   s_azb_set.num_zones, s_azb_path,
+                   (s_alAudioZones && s_alAudioZones->integer) ? "on" : "off",
+                   (s_azb_active && s_azb_eval.primary) ? s_azb_eval.primary->name : "fallback");
+    } else {
+        Com_Printf("AL_AUDIO_ZONES: none (runtime ray-probe fallback)\n");
+    }
     Com_Printf("AL_VENDOR: %s\n", qalGetString(AL_VENDOR));
     Com_Printf("AL_RENDERER: %s\n", qalGetString(AL_RENDERER));
     Com_Printf("AL_VERSION: %s\n", qalGetString(AL_VERSION));
@@ -715,8 +972,43 @@ static void AL_Devices_f(void)
     QAL_PrintDeviceList();
 }
 
+static void AL_ListHrtfs_f(void)
+{
+    QAL_PrintHrtfList();
+}
+
+static void AL_ZoneInfo_f(void)
+{
+    if (!s_azb_loaded) {
+        Com_Printf("Audio zones: no .azb sidecar loaded (using runtime ray-probe preset: %s, avg_dim=%.1f)\n",
+                   s_reverb_names[s_reverb_current_preset], s_reverb_probe_avg);
+        return;
+    }
+
+    Com_Printf("Audio zones: %u zones from %s (v%u, s_alAudioZones=%d)\n",
+               s_azb_set.num_zones, s_azb_path, s_azb_set.version,
+               s_alAudioZones ? s_alAudioZones->integer : 1);
+    if (s_azb_active && s_azb_eval.primary) {
+        Com_Printf("  Active zone : %s (preset=%s, material=%s, reverbGain=%.2f, occMult=%.2f)\n",
+                   s_azb_eval.primary->name,
+                   AZB_PresetName(s_azb_eval.primary_preset),
+                   AZB_MaterialName(s_azb_eval.primary->material_class),
+                   s_azb_eval.reverb_gain,
+                   s_azb_eval.occlusion_multiplier);
+        if (s_azb_eval.portal_target) {
+            Com_Printf("  Portal blend: -> %s (%.1f%%)\n",
+                       s_azb_eval.portal_target->name, s_azb_eval.portal_blend * 100.0f);
+        }
+    } else {
+        Com_Printf("  Active zone : none at listener (fallback preset: %s)\n",
+                   s_reverb_names[s_reverb_current_preset]);
+    }
+}
+
 static const cmdreg_t c_openal[] = {
     { "al_devices", AL_Devices_f },
+    { "s_alListHrtfs", AL_ListHrtfs_f },
+    { "s_alZoneInfo", AL_ZoneInfo_f },
     { NULL }
 };
 
@@ -746,8 +1038,8 @@ static void AL_ApplyDopplerParams(void)
         return;
 
     if (s_doppler && s_doppler->integer) {
-        float factor = s_doppler_factor ? Cvar_ClampValue(s_doppler_factor, 0.0f, 4.0f) : 1.0f;
-        float speed = s_doppler_speed ? Cvar_ClampValue(s_doppler_speed, 1000.0f, 100000.0f) : 13500.0f;
+        float factor = s_alDopplerFactor ? Cvar_ClampValue(s_alDopplerFactor, 0.0f, 10.0f) : 1.0f;
+        float speed = s_alDopplerSpeed ? Cvar_ClampValue(s_alDopplerSpeed, 1000.0f, 100000.0f) : 13500.0f;
         qalDopplerFactor(factor);
         qalSpeedOfSound(speed);
     } else {
@@ -763,8 +1055,28 @@ static void AL_ApplyDopplerParams(void)
 
 static void s_doppler_changed(cvar_t *self)
 {
-    (void)self;
+    if (s_syncing_doppler_cvars)
+        return;
+    s_syncing_doppler_cvars = true;
+    if (self == s_doppler_factor && s_alDopplerFactor) {
+        Cvar_SetByVar(s_alDopplerFactor, self->string, FROM_CODE);
+    } else if (self == s_alDopplerFactor && s_doppler_factor) {
+        Cvar_SetByVar(s_doppler_factor, self->string, FROM_CODE);
+    } else if (self == s_doppler_speed && s_alDopplerSpeed) {
+        Cvar_SetByVar(s_alDopplerSpeed, self->string, FROM_CODE);
+    } else if (self == s_alDopplerSpeed && s_doppler_speed) {
+        Cvar_SetByVar(s_doppler_speed, self->string, FROM_CODE);
+    }
+    s_syncing_doppler_cvars = false;
     AL_ApplyDopplerParams();
+}
+
+static void s_al_reverb_gain_changed(cvar_t *self)
+{
+    (void)self;
+    if (s_reverb_effect && s_reverb_slot) {
+        AL_LoadEffect(s_reverb_lerp_time ? &s_reverb_lerp_result : &s_active_reverb);
+    }
 }
 
 static void s_underwater_gain_hf_changed(cvar_t *self)
@@ -885,12 +1197,42 @@ static bool AL_Init(void)
     else if (qalIsExtensionPresent("AL_SOFT_direct_channels"))
         qalSourcei(s_stream, AL_DIRECT_CHANNELS_SOFT, AL_TRUE);
 
-    // init underwater filter
-    if (qalGenFilters && qalGetEnumValue("AL_FILTER_LOWPASS")) {
+    // init underwater & per-channel occlusion/wet low-pass EFX filters
+    s_has_efx_filters = false;
+    if (qalGenFilters && qalFilteri && qalFilterf && qalGetEnumValue("AL_FILTER_LOWPASS")) {
         qalGenFilters(1, &s_underwater_filter);
         qalFilteri(s_underwater_filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
         s_underwater_gain_hf->changed = s_underwater_gain_hf_changed;
         s_underwater_gain_hf_changed(s_underwater_gain_hf);
+
+        s_chan_direct_filters = Z_TagMallocz(sizeof(*s_chan_direct_filters) * s_numchannels, TAG_SOUND);
+        s_chan_wet_filters = Z_TagMallocz(sizeof(*s_chan_wet_filters) * s_numchannels, TAG_SOUND);
+        qalGetError();
+        qalGenFilters(s_numchannels, s_chan_direct_filters);
+        qalGenFilters(s_numchannels, s_chan_wet_filters);
+        if (qalGetError() == AL_NO_ERROR) {
+            for (int f = 0; f < s_numchannels; f++) {
+                qalFilteri(s_chan_direct_filters[f], AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+                qalFilterf(s_chan_direct_filters[f], AL_LOWPASS_GAIN, 1.0f);
+                qalFilterf(s_chan_direct_filters[f], AL_LOWPASS_GAINHF, 1.0f);
+                qalFilteri(s_chan_wet_filters[f], AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+                qalFilterf(s_chan_wet_filters[f], AL_LOWPASS_GAIN, 1.0f);
+                qalFilterf(s_chan_wet_filters[f], AL_LOWPASS_GAINHF, 1.0f);
+            }
+            s_has_efx_filters = true;
+        } else {
+            for (int f = 0; f < s_numchannels; f++) {
+                if (s_chan_direct_filters[f])
+                    qalDeleteFilters(1, &s_chan_direct_filters[f]);
+                if (s_chan_wet_filters[f])
+                    qalDeleteFilters(1, &s_chan_wet_filters[f]);
+            }
+            Z_Freep(&s_chan_direct_filters);
+            Z_Freep(&s_chan_wet_filters);
+        }
+
+        /* Set physical meters-per-Quake-unit for EFX AL_AIR_ABSORPTION_FACTOR. */
+        qalListenerf(AL_METERS_PER_UNIT, S_METERS_PER_QUAKE_UNIT);
     }
 
     if (qalGenEffects && qalGetEnumValue("AL_EFFECT_EAXREVERB")) {
@@ -902,6 +1244,12 @@ static bool AL_Init(void)
     al_reverb = Cvar_Get("al_reverb", "1", CVAR_ARCHIVE);
     al_reverb->changed = al_reverb_changed;
     al_reverb_lerp_time = Cvar_Get("al_reverb_lerp_time", "3.0", 0);
+    s_alReverbGain = Cvar_Get("s_alReverbGain", "1.0", CVAR_ARCHIVE);
+    s_alReverbGain->changed = s_al_reverb_gain_changed;
+    s_alOcclusion = Cvar_Get("s_alOcclusion", "1", CVAR_ARCHIVE);
+    s_alOcclusionStrength = Cvar_Get("s_alOcclusionStrength", "1.0", CVAR_ARCHIVE);
+    s_alAirAbsorption = Cvar_Get("s_alAirAbsorption", "2.0", CVAR_ARCHIVE);
+    s_alAudioZones = Cvar_Get("s_alAudioZones", "1", CVAR_ARCHIVE);
 
     al_timescale = Cvar_Get("al_timescale", "1", 0);
 
@@ -911,6 +1259,10 @@ static bool AL_Init(void)
     s_doppler_factor->changed = s_doppler_changed;
     s_doppler_speed = Cvar_Get("s_doppler_speed", "13500", CVAR_ARCHIVE);
     s_doppler_speed->changed = s_doppler_changed;
+    s_alDopplerFactor = Cvar_Get("s_alDopplerFactor", s_doppler_factor->string, CVAR_ARCHIVE);
+    s_alDopplerFactor->changed = s_doppler_changed;
+    s_alDopplerSpeed = Cvar_Get("s_alDopplerSpeed", s_doppler_speed->string, CVAR_ARCHIVE);
+    s_alDopplerSpeed->changed = s_doppler_changed;
     s_listener_has_last_origin = false;
     AL_ApplyDopplerParams();
 
@@ -934,6 +1286,17 @@ static void AL_Shutdown(void)
     Com_Printf("Shutting down OpenAL.\n");
 
     if (s_numchannels) {
+        if (s_chan_direct_filters) {
+            if (qalDeleteFilters)
+                qalDeleteFilters(s_numchannels, s_chan_direct_filters);
+            Z_Freep(&s_chan_direct_filters);
+        }
+        if (s_chan_wet_filters) {
+            if (qalDeleteFilters)
+                qalDeleteFilters(s_numchannels, s_chan_wet_filters);
+            Z_Freep(&s_chan_wet_filters);
+        }
+        s_has_efx_filters = false;
         // delete source names
         qalDeleteSources(s_numchannels, s_srcnums);
         Z_Free(s_srcnums);
@@ -941,6 +1304,12 @@ static void AL_Shutdown(void)
         s_numalsources = 0;
         s_numchannels = 0;
     }
+
+    AZB_FreeSet(&s_azb_set);
+    s_azb_loaded = false;
+    s_azb_active = false;
+    s_azb_last_zone = NULL;
+    s_azb_path[0] = '\0';
 
     if (s_stream) {
         AL_StreamStop();
@@ -986,12 +1355,18 @@ static void AL_Shutdown(void)
     s_num_resamplers = 0;
     if (al_reverb)
         al_reverb->changed = NULL;
+    if (s_alReverbGain)
+        s_alReverbGain->changed = NULL;
     if (s_doppler)
         s_doppler->changed = NULL;
     if (s_doppler_factor)
         s_doppler_factor->changed = NULL;
     if (s_doppler_speed)
         s_doppler_speed->changed = NULL;
+    if (s_alDopplerFactor)
+        s_alDopplerFactor->changed = NULL;
+    if (s_alDopplerSpeed)
+        s_alDopplerSpeed->changed = NULL;
     s_listener_has_last_origin = false;
 
     Cmd_Deregister(c_openal);
@@ -1080,13 +1455,163 @@ static int AL_GetBeginofs(float timeofs)
     return s_paintedtime + timeofs * 1000;
 }
 
+static float AL_ChannelEffectiveGain(const channel_t *ch)
+{
+    float dlg_vol = s_dialogueVolume ? s_dialogueVolume->value : 1.0f;
+    return ch->master_vol * S_Acoustics_BusVolumeScale((s_sound_bus_t)ch->bus, dlg_vol);
+}
+
+static void AL_ApplyChannelAcoustics(channel_t *ch, const vec3_t src_origin, bool has_origin)
+{
+    int idx = (int)(ch - s_channels);
+    bool is_dry = (ch->bus == SND_BUS_UI_DRY);
+    bool is_fullvol = (ch->fullvolume != 0);
+    bool reverb_on = !is_dry && AL_HasActiveWorld() && s_reverb_slot && al_reverb && al_reverb->integer;
+
+    /* 1. Strict UI / menu / chat / announcer dry-bus isolation */
+    if (is_dry) {
+        if (s_has_efx_filters || s_underwater_filter)
+            qalSourcei(ch->srcnum, AL_DIRECT_FILTER, AL_FILTER_NULL);
+        if (s_reverb_slot)
+            qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, AL_EFFECT_NULL, 0, AL_FILTER_NULL);
+        if (s_has_efx_filters)
+            qalSourcef(ch->srcnum, AL_AIR_ABSORPTION_FACTOR, 0.0f);
+        ch->occlusion_current = 0.0f;
+        ch->occlusion_target = 0.0f;
+        return;
+    }
+
+    /* 2. Per-source EFX distance air absorption */
+    if (s_has_efx_filters) {
+        float air = (!is_fullvol && s_alAirAbsorption)
+            ? Cvar_ClampValue(s_alAirAbsorption, 0.0f, 10.0f)
+            : 0.0f;
+        qalSourcef(ch->srcnum, AL_AIR_ABSORPTION_FACTOR, air);
+    }
+
+    /* 3. Ray-traced wall/door/liquid occlusion for 3D world sources */
+    float dist = 0.0f;
+    bool occ_enabled = !is_fullvol && has_origin && AL_HasActiveWorld() &&
+                       s_alOcclusion && s_alOcclusion->integer != 0 &&
+                       s_has_efx_filters;
+    if (has_origin)
+        dist = Distance(src_origin, listener_origin);
+
+    if (occ_enabled && dist >= S_OCC_MIN_DISTANCE) {
+        unsigned dt_ms = ch->has_occ_sample && cls.realtime >= ch->last_occ_time
+            ? (cls.realtime - ch->last_occ_time)
+            : 1000u;
+        bool moved = !ch->has_occ_sample ||
+                     DistanceSquared(src_origin, ch->last_occ_src) > 144.0f ||
+                     DistanceSquared(listener_origin, ch->last_occ_listener) > 144.0f;
+
+        if (!ch->has_occ_sample || dt_ms >= 40u || moved) {
+            vec3_t trace_src;
+            if (ch->fixed_origin) {
+                S_Acoustics_SurfaceEscapeOrigin(src_origin, listener_origin, S_OCC_SURFACE_BIAS, trace_src);
+            } else {
+                VectorCopy(src_origin, trace_src);
+            }
+
+            float targets[5][3];
+            int nprobes = S_Acoustics_BuildProbeFan(trace_src, listener_origin, targets);
+            int blocked = 0;
+            bool center_blocked = false;
+
+            for (int p = 0; p < nprobes; p++) {
+                float frac = 1.0f;
+                bool startsolid = false;
+                if (AL_WorldLineTrace(listener_origin, targets[p], &frac, NULL, &startsolid, NULL, true)) {
+                    if (p == 0 && startsolid && ch->fixed_origin) {
+                        /* Retry center probe with maximum safe 4-unit surface escape */
+                        vec3_t escaped;
+                        S_Acoustics_SurfaceEscapeOrigin(src_origin, listener_origin, S_OCC_SURFACE_ESCAPE, escaped);
+                        AL_WorldLineTrace(listener_origin, escaped, &frac, NULL, &startsolid, NULL, true);
+                    }
+                    if (frac < 0.98f || startsolid) {
+                        blocked++;
+                        if (p == 0)
+                            center_blocked = true;
+                    }
+                }
+            }
+
+            /* Liquid boundary check: water-to-air / slime / lava crossings muffle organically */
+            float liquid_penalty = 0.0f;
+            int l_liq = AL_WorldPointLiquid(listener_origin);
+            int s_liq = AL_WorldPointLiquid(trace_src);
+            if (l_liq != s_liq) {
+                liquid_penalty = (l_liq == 2 || s_liq == 2) ? 0.65f : 0.35f;
+            }
+
+            float raw_occ = S_Acoustics_OcclusionFromHits(blocked, nprobes, center_blocked, liquid_penalty);
+            float strength = s_alOcclusionStrength ? Cvar_ClampValue(s_alOcclusionStrength, 0.0f, 2.0f) : 1.0f;
+            ch->occlusion_target = S_Acoustics_ApplyStrength(raw_occ, strength, s_env_occlusion_mult);
+
+            if (!ch->has_occ_sample) {
+                ch->occlusion_current = ch->occlusion_target;
+                ch->has_occ_sample = true;
+            }
+            VectorCopy(src_origin, ch->last_occ_src);
+            VectorCopy(listener_origin, ch->last_occ_listener);
+            ch->last_occ_time = cls.realtime;
+        } else {
+            float dt_sec = (float)dt_ms * 0.001f;
+            ch->occlusion_current = S_Acoustics_SmoothOcclusion(ch->occlusion_current, ch->occlusion_target, dt_sec);
+        }
+    } else {
+        ch->occlusion_target = 0.0f;
+        ch->occlusion_current = S_Acoustics_SmoothOcclusion(ch->occlusion_current, 0.0f, 0.05f);
+    }
+
+    /* 4. Apply combined EFX direct & wet low-pass filters */
+    bool underwater = S_IsUnderWater();
+    float uw_hf = s_underwater_gain_hf ? Cvar_ClampValue(s_underwater_gain_hf, 0.001f, 1.0f) : 0.25f;
+    float dist_mix = has_origin ? Q_clipf(dist / 1024.0f, 0.0f, 1.0f) : 0.0f;
+
+    s_acoustic_filter_t filt;
+    S_Acoustics_ComputeFilter(ch->occlusion_current,
+                              s_env_direct_lf, s_env_direct_hf,
+                              s_env_wet_gain, s_env_wet_hf,
+                              dist_mix, underwater, uw_hf,
+                              (s_sound_bus_t)ch->bus, reverb_on, &filt);
+
+    if (s_has_efx_filters && idx >= 0 && idx < s_numchannels) {
+        if (filt.bypass_direct_filter) {
+            qalSourcei(ch->srcnum, AL_DIRECT_FILTER, AL_FILTER_NULL);
+        } else {
+            qalFilterf(s_chan_direct_filters[idx], AL_LOWPASS_GAIN, filt.direct_gain);
+            qalFilterf(s_chan_direct_filters[idx], AL_LOWPASS_GAINHF, filt.direct_hf);
+            qalSourcei(ch->srcnum, AL_DIRECT_FILTER, s_chan_direct_filters[idx]);
+        }
+
+        if (s_reverb_slot) {
+            if (filt.bypass_reverb_send) {
+                qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, AL_EFFECT_NULL, 0, AL_FILTER_NULL);
+            } else {
+                qalFilterf(s_chan_wet_filters[idx], AL_LOWPASS_GAIN, filt.wet_gain);
+                qalFilterf(s_chan_wet_filters[idx], AL_LOWPASS_GAINHF, filt.wet_hf);
+                qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, s_reverb_slot, 0, s_chan_wet_filters[idx]);
+            }
+        }
+    } else {
+        /* Fallback when only basic underwater filter / reverb slot exists */
+        if (s_underwater_filter)
+            qalSourcei(ch->srcnum, AL_DIRECT_FILTER, underwater ? s_underwater_filter : AL_FILTER_NULL);
+        if (s_reverb_slot) {
+            qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER,
+                        reverb_on ? s_reverb_slot : AL_EFFECT_NULL, 0, AL_FILTER_NULL);
+        }
+    }
+}
+
 static void AL_Spatialize(channel_t *ch)
 {
     // merged autosounds are handled differently
     if (ch->autosound && al_merge_looping->integer >= s_merge_looping_minval)
         return;
 
-    // anything coming from the view entity will always be full volume
+    // anything coming from the view entity or UI dry bus will always be full volume
     bool fullvolume = S_IsFullVolume(ch);
 
     // update fullvolume flag if needed
@@ -1107,31 +1632,48 @@ static void AL_Spatialize(channel_t *ch)
         ch->fullvolume = fullvolume;
     }
 
-    // update position and optional Doppler velocity if needed
-    if (!ch->fixed_origin && !ch->fullvolume) {
-        vec3_t origin;
-        CL_GetEntitySoundOrigin(ch->entnum, origin);
-        qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(origin));
-        if (s_doppler && s_doppler->integer) {
-            vec3_t vel;
-            if (ch->has_last_origin && cls.realtime >= ch->last_time) {
-                AL_ComputeClampedVelocity(origin, ch->last_origin, cls.realtime - ch->last_time, vel);
-            } else {
-                VectorClear(vel);
-            }
-            qalSource3f(ch->srcnum, AL_VELOCITY, AL_UnpackVector(vel));
-            VectorCopy(origin, ch->last_origin);
-            ch->last_time = cls.realtime;
-            ch->has_last_origin = true;
+    vec3_t cur_origin;
+    bool has_origin = false;
+    if (!ch->fullvolume) {
+        if (ch->fixed_origin) {
+            VectorCopy(ch->origin, cur_origin);
+            has_origin = true;
         } else {
-            qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
-            ch->has_last_origin = false;
+            CL_GetEntitySoundOrigin(ch->entnum, cur_origin);
+            has_origin = true;
+            qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(cur_origin));
+            if (s_doppler && s_doppler->integer && ch->bus != SND_BUS_UI_DRY) {
+                vec3_t vel;
+                if (ch->has_last_origin && cls.realtime >= ch->last_time) {
+                    AL_ComputeClampedVelocity(cur_origin, ch->last_origin, cls.realtime - ch->last_time, vel);
+                } else if (!Com_GameUsesQ1Runtime() && ch->entnum > 0 && ch->entnum < MAX_EDICTS) {
+                    /* Estimate frame-1 velocity from entity snapshot delta so fast
+                     * projectiles (rockets/grenades) receive immediate Doppler shift. */
+                    const centity_t *ent = &cl_entities[ch->entnum];
+                    AL_ComputeClampedVelocity(ent->current.origin, ent->prev.origin, 100u, vel);
+                } else {
+                    VectorClear(vel);
+                }
+                qalSource3f(ch->srcnum, AL_VELOCITY, AL_UnpackVector(vel));
+                VectorCopy(cur_origin, ch->last_origin);
+                ch->last_time = cls.realtime;
+                ch->has_last_origin = true;
+            } else {
+                qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+                ch->has_last_origin = false;
+            }
         }
     }
 
+    /* Update bus-scaled gain dynamically (supports live s_dialogueVolume changes) */
+    qalSourcef(ch->srcnum, AL_GAIN, AL_ChannelEffectiveGain(ch));
+
+    /* Apply wall/door/liquid occlusion, air absorption, reverb send, & dry-bus policy */
+    AL_ApplyChannelAcoustics(ch, cur_origin, has_origin);
+
     float base_pitch = (ch->pitch > 0.05f && ch->pitch <= 4.0f) ? ch->pitch : 1.0f;
     float desired_pitch = base_pitch;
-    if (al_timescale->integer) {
+    if (al_timescale->integer && ch->bus != SND_BUS_UI_DRY) {
         static cvar_t *s_timescale_cvar;
         if (!s_timescale_cvar)
             s_timescale_cvar = Cvar_FindVar("timescale");
@@ -1157,6 +1699,10 @@ static void AL_StopChannel(channel_t *ch)
     // stop it
     qalSourceStop(ch->srcnum);
     qalSourcei(ch->srcnum, AL_BUFFER, AL_NONE);
+    if (s_has_efx_filters || s_underwater_filter)
+        qalSourcei(ch->srcnum, AL_DIRECT_FILTER, AL_FILTER_NULL);
+    if (s_reverb_slot)
+        qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, AL_EFFECT_NULL, 0, AL_FILTER_NULL);
     memset(ch, 0, sizeof(*ch));
 }
 
@@ -1173,20 +1719,17 @@ static void AL_PlayChannel(channel_t *ch)
     qalGetError();
     qalSourcei(ch->srcnum, AL_BUFFER, sc->bufnum);
     qalSourcei(ch->srcnum, AL_LOOPING, ch->autosound || sc->loopstart >= 0);
-    qalSourcef(ch->srcnum, AL_GAIN, ch->master_vol);
+    qalSourcef(ch->srcnum, AL_GAIN, AL_ChannelEffectiveGain(ch));
     qalSourcef(ch->srcnum, AL_REFERENCE_DISTANCE, SOUND_FULLVOLUME);
     qalSourcef(ch->srcnum, AL_MAX_DISTANCE, 8192);
     qalSourcef(ch->srcnum, AL_ROLLOFF_FACTOR, ch->dist_mult * (8192 - SOUND_FULLVOLUME));
 
-    if (cl.bsp && s_reverb_slot && al_reverb->integer) {
-        qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, s_reverb_slot, 0, AL_FILTER_NULL);
-    } else {
-        qalSource3i(ch->srcnum, AL_AUXILIARY_SEND_FILTER, AL_EFFECT_NULL, 0, AL_FILTER_NULL);
-    }
-
-    // force update
+    // force update (also sets dry-bus / reverb / occlusion / air absorption)
     ch->fullvolume = -1;
     ch->has_last_origin = false;
+    ch->has_occ_sample = false;
+    ch->occlusion_current = 0.0f;
+    ch->occlusion_target = 0.0f;
     ch->last_pitch = 0.0f;
     qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
     AL_Spatialize(ch);
@@ -1553,8 +2096,25 @@ static void AL_UpdateUnderWater(void)
     if (underwater)
         filter = s_underwater_filter;
 
-    for (int i = 0; i < s_numchannels; i++)
-        qalSourcei(s_srcnums[i], AL_DIRECT_FILTER, filter);
+    /* Per-channel acoustic filters handle active non-dry channels in AL_Spatialize;
+     * when falling back without per-channel filters, explicitly skip SND_BUS_UI_DRY
+     * so menu clicks & notifications are never muffled underwater! */
+    if (!s_has_efx_filters) {
+        for (int i = 0; i < s_numchannels; i++) {
+            if (s_channels[i].sfx && s_channels[i].bus == SND_BUS_UI_DRY)
+                qalSourcei(s_srcnums[i], AL_DIRECT_FILTER, AL_FILTER_NULL);
+            else
+                qalSourcei(s_srcnums[i], AL_DIRECT_FILTER, filter);
+        }
+    } else {
+        /* Apply underwater filter only to merged autosound channels (not handled by AL_Spatialize) */
+        for (int i = 0; i < s_numchannels; i++) {
+            if (s_channels[i].sfx && s_channels[i].autosound &&
+                al_merge_looping->integer >= s_merge_looping_minval) {
+                qalSourcei(s_srcnums[i], AL_DIRECT_FILTER, filter);
+            }
+        }
+    }
 
     s_underwater_flag = underwater;
 }
@@ -1674,13 +2234,12 @@ static void AL_EndRegistration(void)
     s_reverb_pos_valid = false;
     s_reverb_last_trace_time = 0;
     s_reverb_last_upload_time = 0;
+    AL_LoadAudioZones();
     AL_LoadReverbEnvironments();
-
-    if (!s_reverb_environments)
-        return;
 
     s_reverb_current_preset = 19;
     memcpy(&s_active_reverb, &s_reverb_parameters[s_reverb_current_preset], sizeof(s_active_reverb));
+    memcpy(&s_reverb_lerp_result, &s_active_reverb, sizeof(s_active_reverb));
     AL_LoadEffect(&s_active_reverb);
     s_reverb_lerp_start = s_reverb_lerp_time = 0;
 
@@ -1689,9 +2248,11 @@ static void AL_EndRegistration(void)
     for (int i = 0; i < q_countof(s_reverb_probes); i++)
         VectorClear(s_reverb_probe_results[i]);
     s_reverb_probe_avg = (float) 8192;
-    s_reverb_active_environment = &s_reverb_environments[s_num_reverb_environments - 1];
+    s_reverb_active_environment = (s_reverb_environments && s_num_reverb_environments > 0)
+        ? &s_reverb_environments[s_num_reverb_environments - 1]
+        : NULL;
 
-    if (cl.bsp)
+    if (cl.bsp && s_reverb_environments)
         AL_SetReverbStepIDs();
 }
 

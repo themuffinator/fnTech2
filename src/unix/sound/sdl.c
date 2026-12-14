@@ -78,8 +78,29 @@ static sndinitstat_t Init(void)
     SDL_SetAppMetadata(PRODUCT, VERSION, "io.github.themuffinator.fntech2");
 
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        Com_EPrintf("Couldn't initialize SDL audio: %s\n", SDL_GetError());
-        return SIS_FAILURE;
+        char first_err[256];
+        Q_strlcpy(first_err, SDL_GetError(), sizeof(first_err));
+        /* On Linux environments where libpipewire is present without an active
+         * PipeWire daemon (e.g. WSLg or PulseAudio-only desktops), SDL3's
+         * PipeWire probe can fail instead of falling through to PulseAudio/ALSA. */
+        bool initialized = false;
+        if (!SDL_GetHint(SDL_HINT_AUDIO_DRIVER)) {
+            static const char *const fallback_drivers[] = { "pulseaudio", "alsa", "dsp" };
+            for (size_t i = 0; i < q_countof(fallback_drivers); i++) {
+                SDL_SetHint(SDL_HINT_AUDIO_DRIVER, fallback_drivers[i]);
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+                    initialized = true;
+                    break;
+                }
+            }
+            if (!initialized) {
+                SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+            }
+        }
+        if (!initialized) {
+            Com_EPrintf("Couldn't initialize SDL audio: %s\n", first_err);
+            return SIS_FAILURE;
+        }
     }
 
     switch (s_khz->integer) {

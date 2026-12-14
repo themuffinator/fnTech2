@@ -3553,6 +3553,88 @@ void Q1_CL_Init(void)
     q1_cl_initialized = true;
 }
 
+bool Q1_CL_GetAudioMapName(char *out, size_t out_sz)
+{
+    if (!out || !out_sz)
+        return false;
+    out[0] = '\0';
+    if (!q1_cl.worldmodel || !q1_cl.model_names[1][0])
+        return false;
+    const char *base = COM_SkipPath(q1_cl.model_names[1]);
+    COM_StripExtension(out, base, out_sz);
+    return out[0] != '\0';
+}
+
+bool Q1_CL_AudioLineTrace(const vec3_t start, const vec3_t end,
+                          float *out_fraction, vec3_t out_endpos,
+                          bool *out_startsolid, bool *out_sky)
+{
+    if (out_fraction) *out_fraction = 1.0f;
+    if (out_endpos && end) VectorCopy(end, out_endpos);
+    if (out_startsolid) *out_startsolid = false;
+    if (out_sky) *out_sky = false;
+
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->q1_data ||
+        q1_cl.worldmodel->q1_data->num_submodels <= 0 ||
+        !q1_cl.worldmodel->q1_data->submodels)
+        return false;
+
+    const q1_hull_t *hull = &q1_cl.worldmodel->q1_data->submodels[0].hulls[0];
+    if (!hull->clipnodes || !hull->planes)
+        return false;
+
+    q1_trace_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.fraction = 1.0f;
+    tr.allsolid = true;
+    VectorCopy(end, tr.endpos);
+
+    Q1_SV_RecursiveHullCheck(hull, hull->firstclipnode, 0.0f, 1.0f, start, end, &tr);
+    if (out_fraction) *out_fraction = tr.fraction;
+    if (out_endpos) VectorCopy(tr.endpos, out_endpos);
+    if (out_startsolid) *out_startsolid = tr.startsolid || tr.allsolid;
+
+    if (out_sky && tr.fraction < 1.0f && q1_cl.worldmodel->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, tr.endpos);
+        if (leaf) {
+            int idx = (int)(leaf - q1_cl.worldmodel->leafs);
+            if (idx >= 0 && idx < q1_cl.worldmodel->numleafs &&
+                q1_cl.worldmodel->q1_data->leaf_contents &&
+                q1_cl.worldmodel->q1_data->leaf_contents[idx] == Q1_CONTENTS_SKY) {
+                *out_sky = true;
+            }
+        }
+    }
+    return true;
+}
+
+int Q1_CL_AudioPointContents(const vec3_t point)
+{
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->nodes || !q1_cl.worldmodel->q1_data ||
+        !q1_cl.worldmodel->q1_data->leaf_contents)
+        return 0;
+
+    const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, point);
+    if (!leaf)
+        return 0;
+    int idx = (int)(leaf - q1_cl.worldmodel->leafs);
+    if (idx < 0 || idx >= q1_cl.worldmodel->numleafs)
+        return 0;
+    int c = q1_cl.worldmodel->q1_data->leaf_contents[idx];
+    if (c == Q1_CONTENTS_SLIME || c == Q1_CONTENTS_LAVA)
+        return 2;
+    if (c == Q1_CONTENTS_WATER)
+        return 1;
+    return 0;
+}
+
+bool Q1_CL_IsListenerUnderwater(void)
+{
+    if (!Q1_CL_IsActive())
+        return false;
+    return Q1_CL_AudioPointContents(q1_cl.refdef_vieworg) != 0;
+}
+
 void Q1_CL_Shutdown(void)
 {
     if (!q1_cl_initialized) return;

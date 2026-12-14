@@ -1119,6 +1119,13 @@ static inline int Q1_CL_NextParticlePoolCap(int cur_cap, int min_needed, int max
     return next;
 }
 
+bool Q1_CL_GetAudioMapName(char *out, size_t out_sz);
+bool Q1_CL_AudioLineTrace(const vec3_t start, const vec3_t end,
+                          float *out_fraction, vec3_t out_endpos,
+                          bool *out_startsolid, bool *out_sky);
+int Q1_CL_AudioPointContents(const vec3_t point);
+bool Q1_CL_IsListenerUnderwater(void);
+
 #ifdef __cplusplus
 }
 #endif

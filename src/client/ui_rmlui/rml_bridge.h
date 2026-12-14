@@ -46,6 +46,7 @@ typedef struct {
     int         fps;
     const char  *map_label;
     const char  *now_playing;
+    const char  *subtitle_line;
     bool        show_hud;
 } rml_bridge_hud_t;
 

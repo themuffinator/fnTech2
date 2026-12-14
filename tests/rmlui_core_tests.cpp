@@ -424,6 +424,7 @@ int TestResponsiveLayoutsAndAccessibility()
     hud.fps = 144;
     hud.map_label = "Outer Base";
     hud.now_playing = "NOW PLAYING: Sonic Mayhem - Quad Machine [OGG]";
+    hud.subtitle_line = "Command: Eliminate the Strogg communications array.";
     hud.show_hud = true;
     rt.RenderHud(hud);
     CHECK(rt.Stats().raw_draw_calls > 0);

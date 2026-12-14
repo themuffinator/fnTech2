@@ -158,22 +158,31 @@ begin sound
     title "Sound Setup"
     values "sound engine" s_enable "no sound" "software" "OpenAL"
     audiodevice "output device" al_device
+    strings "speaker mode" s_alOutputMode auto headphones speakers quad 5.1 6.1 7.1
     values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
     strings "OpenAL resampler" al_resampler default point linear cubic
     toggle "EFX reverb" al_reverb
     range "reverb fade time" al_reverb_lerp_time 0.0 2.0 0.1
+    toggle "wall occlusion" s_alOcclusion
+    range "occlusion strength" s_alOcclusionStrength 0.0 2.0 0.1
+    range "air absorption" s_alAirAbsorption 0.0 4.0 0.5
+    toggle "BSP audio zones" s_alAudioZones
     toggle "timescale pitch" al_timescale
     toggle "underwater effect" s_underwater
     toggle "Doppler effect" s_doppler
     toggle "BSP nearest sound" s_bsp_soundpos
     values "background audio" s_auto_focus "always" "when visible" "when focused"
     range "sound volume" s_volume 0 1
+    range "dialogue volume" s_dialogueVolume 0 2 0.1
     range "music volume" ogg_volume 0 1
+    values "subtitles" cl_subtitles "off" "dialogue" "all captions"
     toggle "enable music" ogg_enable
+    toggle "async music stream" s_asyncStreamDecode
     toggle "shuffle tracks" ogg_shuffle
     toggle "ignore track 0" ogg_ignoretrack0
     toggle "remap expansion tracks" ogg_remap_tracks
     values "now playing HUD" ogg_showtrack "off" "toast" "always"
+    pairs "audio mem budget" s_memoryBudgetMB Unlimited 0 "16 MB" 16 "32 MB" 32 "64 MB" 64 "128 MB" 128
     values "ambient sounds" s_ambient "no" "yes" "only player's own"
     values "chat beep" cl_chat_sound "disabled" "default" "alternative"
     range "sound latency" s_mixahead 0.05 0.2

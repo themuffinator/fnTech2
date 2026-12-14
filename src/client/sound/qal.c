@@ -82,11 +82,21 @@ typedef ALCboolean (ALC_APIENTRY *LPALCREOPENDEVICESOFT)(ALCdevice *device,
 #endif
 
 #ifndef ALC_SOFT_HRTF
-#define ALC_HRTF_SOFT           0x1992
-#define ALC_DONT_CARE_SOFT      0x0002
-#define ALC_HRTF_STATUS_SOFT    0x1993
+#define ALC_HRTF_SOFT               0x1992
+#define ALC_DONT_CARE_SOFT          0x0002
+#define ALC_HRTF_STATUS_SOFT        0x1993
+#define ALC_NUM_HRTF_SPECIFIERS_SOFT 0x1994
+#define ALC_HRTF_SPECIFIER_SOFT     0x1995
+#define ALC_HRTF_ID_SOFT            0x1996
+typedef const ALCchar *(ALC_APIENTRY *LPALCGETSTRINGISOFT)(ALCdevice *device,
+    ALCenum paramName, ALCsizei index);
 typedef ALCboolean (ALC_APIENTRY *LPALCRESETDEVICESOFT)(ALCdevice *device,
     const ALCint *attribs);
+#endif
+#ifndef ALC_NUM_HRTF_SPECIFIERS_SOFT
+#define ALC_NUM_HRTF_SPECIFIERS_SOFT 0x1994
+#define ALC_HRTF_SPECIFIER_SOFT      0x1995
+#define ALC_HRTF_ID_SOFT             0x1996
 #endif
 
 #ifndef ALC_SOFT_system_events
@@ -116,6 +126,7 @@ static LPALCOPENDEVICE qalcOpenDevice;
 /* Optional hotplug & live-reconfiguration ALC extensions */
 static LPALCREOPENDEVICESOFT qalcReopenDeviceSOFT;
 static LPALCRESETDEVICESOFT qalcResetDeviceSOFT;
+static LPALCGETSTRINGISOFT qalcGetStringiSOFT;
 static LPALCEVENTISSUPPORTEDSOFT qalcEventIsSupportedSOFT;
 static LPALCEVENTCONTROLSOFT qalcEventControlSOFT;
 static LPALCEVENTCALLBACKSOFT qalcEventCallbackSOFT;
@@ -205,12 +216,15 @@ static const alsection_t sections[] = {
 static cvar_t   *al_driver;
 static cvar_t   *al_device;
 static cvar_t   *al_hrtf;
+static cvar_t   *s_alHrtfId;
+static cvar_t   *s_alOutputMode;
 
 static void *handle;
 static ALCdevice *device;
 static ALCcontext *context;
 
 static bool qal_has_hrtf;
+static bool qal_has_output_mode;
 static bool qal_has_disconnect;
 static bool qal_system_events_active;
 static bool qal_in_cvar_reset;
@@ -360,7 +374,7 @@ static void qal_device_changed(cvar_t *self)
 static void qal_hrtf_changed(cvar_t *self)
 {
     (void)self;
-    if (!device || !qal_has_hrtf)
+    if (!device)
         return;
 
     if (qalcResetDeviceSOFT || qalcReopenDeviceSOFT) {
@@ -368,6 +382,37 @@ static void qal_hrtf_changed(cvar_t *self)
     } else {
         cvar_modified |= CVAR_SOUND;
     }
+}
+
+static int qal_resolve_hrtf_index(void)
+{
+    if (!device || !qal_has_hrtf || !qalcGetIntegerv || !qalcGetStringiSOFT)
+        return -1;
+    if (!s_alHrtfId || !s_alHrtfId->string[0])
+        return -1;
+
+    ALCint count = 0;
+    qalcGetIntegerv(device, ALC_NUM_HRTF_SPECIFIERS_SOFT, 1, &count);
+    if (count <= 0)
+        return -1;
+    if (count > 64)
+        count = 64;
+
+    const char *names[64];
+    for (ALCint i = 0; i < count; i++) {
+        names[i] = qalcGetStringiSOFT(device, ALC_HRTF_SPECIFIER_SOFT, i);
+    }
+    return QAL_ResolveHrtfSpecifierIndex(s_alHrtfId->string, names, (int)count);
+}
+
+static size_t qal_build_active_attribs(ALCint *attrs, size_t max_attrs)
+{
+    int hrtf_mode = al_hrtf ? al_hrtf->integer : 0;
+    int hrtf_idx = qal_resolve_hrtf_index();
+    qal_output_mode_t out_mode = QAL_ParseOutputMode(s_alOutputMode ? s_alOutputMode->string : "auto");
+    return QAL_BuildDeviceAttribs(hrtf_mode, qal_has_hrtf, hrtf_idx,
+                                  out_mode, qal_has_output_mode,
+                                  (int *)attrs, max_attrs);
 }
 
 static int qal_cached_sample_rate;
@@ -408,6 +453,14 @@ void QAL_Shutdown(void)
         al_hrtf->changed = NULL;
         al_hrtf->flags &= ~CVAR_SOUND;
     }
+    if (s_alHrtfId) {
+        s_alHrtfId->changed = NULL;
+        s_alHrtfId->flags &= ~CVAR_SOUND;
+    }
+    if (s_alOutputMode) {
+        s_alOutputMode->changed = NULL;
+        s_alOutputMode->flags &= ~CVAR_SOUND;
+    }
 
     if (context) {
         qalcMakeContextCurrent(NULL);
@@ -421,6 +474,7 @@ void QAL_Shutdown(void)
 
     qalcReopenDeviceSOFT = NULL;
     qalcResetDeviceSOFT = NULL;
+    qalcGetStringiSOFT = NULL;
     qalcEventIsSupportedSOFT = NULL;
     qalcEventControlSOFT = NULL;
     qalcEventCallbackSOFT = NULL;
@@ -429,6 +483,7 @@ void QAL_Shutdown(void)
     qalGetStringiSOFT = NULL;
     qal_cached_sample_rate = 0;
     qal_has_hrtf = false;
+    qal_has_output_mode = false;
     qal_has_disconnect = false;
     QAL_HotplugInitState(&qal_hotplug);
     qal_atomic_exchange(&qal_pending_events, QAL_EV_NONE);
@@ -492,6 +547,50 @@ void QAL_PrintDeviceList(void)
     }
 }
 
+void QAL_EnumHrtfs(void (*sink)(int index, const char *hrtf_name, void *ctx), void *ctx)
+{
+    if (!sink || !device || !qal_has_hrtf || !qalcGetIntegerv || !qalcGetStringiSOFT)
+        return;
+
+    ALCint count = 0;
+    qalcGetIntegerv(device, ALC_NUM_HRTF_SPECIFIERS_SOFT, 1, &count);
+    if (count > 64)
+        count = 64;
+    for (ALCint i = 0; i < count; i++) {
+        const char *name = qalcGetStringiSOFT(device, ALC_HRTF_SPECIFIER_SOFT, i);
+        if (name && *name)
+            sink((int)i, name, ctx);
+    }
+}
+
+void QAL_PrintHrtfList(void)
+{
+    if (!device || !qal_has_hrtf || !qalcGetIntegerv || !qalcGetStringiSOFT) {
+        Com_Printf("HRTF enumeration not supported by active OpenAL device.\n");
+        return;
+    }
+
+    ALCint count = 0;
+    qalcGetIntegerv(device, ALC_NUM_HRTF_SPECIFIERS_SOFT, 1, &count);
+    if (count <= 0) {
+        Com_Printf("Available HRTF profiles: none\n");
+        return;
+    }
+    if (count > 64)
+        count = 64;
+
+    int sel = qal_resolve_hrtf_index();
+    const char *active_name = QAL_GetActiveHrtfName();
+    Com_Printf("Available HRTF profiles (%d):\n", (int)count);
+    for (ALCint i = 0; i < count; i++) {
+        const char *name = qalcGetStringiSOFT(device, ALC_HRTF_SPECIFIER_SOFT, i);
+        if (!name)
+            continue;
+        bool mark = (sel == (int)i) || (sel < 0 && active_name && !Q_stricmp(active_name, name));
+        Com_Printf("  %c [%d] %s\n", mark ? '*' : ' ', (int)i, name);
+    }
+}
+
 int QAL_Init(void)
 {
     const alsection_t *sec;
@@ -502,6 +601,8 @@ int QAL_Init(void)
     al_driver = Cvar_Get("al_driver", "", 0);
     al_device = Cvar_Get("al_device", "", CVAR_ARCHIVE);
     al_hrtf = Cvar_Get("al_hrtf", "0", CVAR_ARCHIVE);
+    s_alHrtfId = Cvar_Get("s_alHrtfId", "", CVAR_ARCHIVE);
+    s_alOutputMode = Cvar_Get("s_alOutputMode", "auto", CVAR_ARCHIVE);
 
     QAL_HotplugInitState(&qal_hotplug);
     qal_atomic_exchange(&qal_pending_events, QAL_EV_NONE);
@@ -573,12 +674,17 @@ int QAL_Init(void)
     Com_DDPrintf("ALC_EXTENSIONS: %s\n", qalcGetString(device, ALC_EXTENSIONS));
 
     qal_has_hrtf = qalcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_FALSE;
+    qal_has_output_mode = qalcIsExtensionPresent(device, "ALC_SOFT_output_mode") != ALC_FALSE;
     qal_has_disconnect = qalcIsExtensionPresent(device, "ALC_EXT_disconnect") != ALC_FALSE;
+    if (qal_has_hrtf && qalcGetProcAddress) {
+        qalcGetStringiSOFT = (LPALCGETSTRINGISOFT)qalcGetProcAddress(device, "alcGetStringiSOFT");
+        qalcResetDeviceSOFT = (LPALCRESETDEVICESOFT)qalcGetProcAddress(device, "alcResetDeviceSOFT");
+    }
 
-    if (qal_has_hrtf) {
-        ALCint attrs[4] = { 0 };
-        QAL_BuildHrtfAttribs(al_hrtf->integer, true, attrs, q_countof(attrs));
-        context = qalcCreateContext(device, attrs);
+    if (qal_has_hrtf || qal_has_output_mode) {
+        ALCint attrs[8] = { 0 };
+        size_t n = qal_build_active_attribs(attrs, q_countof(attrs));
+        context = qalcCreateContext(device, n > 0 ? attrs : NULL);
     } else {
         context = qalcCreateContext(device, NULL);
     }
@@ -594,9 +700,6 @@ int QAL_Init(void)
 
     if (qalcIsExtensionPresent(device, "ALC_SOFT_reopen_device")) {
         qalcReopenDeviceSOFT = (LPALCREOPENDEVICESOFT)qalcGetProcAddress(device, "alcReopenDeviceSOFT");
-    }
-    if (qal_has_hrtf) {
-        qalcResetDeviceSOFT = (LPALCRESETDEVICESOFT)qalcGetProcAddress(device, "alcResetDeviceSOFT");
     }
     qal_register_system_events();
 
@@ -643,8 +746,16 @@ int QAL_Init(void)
 
     if (qal_has_hrtf) {
         al_hrtf->changed = qal_hrtf_changed;
-        if (!qalcResetDeviceSOFT && !qalcReopenDeviceSOFT)
+        s_alHrtfId->changed = qal_hrtf_changed;
+        if (!qalcResetDeviceSOFT && !qalcReopenDeviceSOFT) {
             al_hrtf->flags |= CVAR_SOUND;
+            s_alHrtfId->flags |= CVAR_SOUND;
+        }
+    }
+    if (qal_has_output_mode) {
+        s_alOutputMode->changed = qal_hrtf_changed;
+        if (!qalcResetDeviceSOFT && !qalcReopenDeviceSOFT)
+            s_alOutputMode->flags |= CVAR_SOUND;
     }
 
     if (qalIsExtensionPresent && qalGetProcAddress &&
@@ -686,23 +797,39 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         (now_ms < qal_hotplug.last_poll_ms) ||
         (now_ms - qal_hotplug.last_poll_ms >= QAL_HOTPLUG_POLL_INTERVAL_MS);
 
-    if (qal_has_disconnect && should_poll_disconnect) {
-        ALCint status = ALC_TRUE;
+    const char *configured = (al_device && al_device->string[0]) ? al_device->string : "";
+    const bool configured_is_set = configured[0] != '\0';
+    const char *avail = NULL;
+
+    if (should_poll_disconnect) {
         qal_hotplug.last_poll_ms = now_ms;
-        qalcGetIntegerv(device, ALC_CONNECTED, 1, &status);
-        connected = (status != ALC_FALSE);
+        if (qal_has_disconnect) {
+            ALCint status = ALC_TRUE;
+            qalcGetIntegerv(device, ALC_CONNECTED, 1, &status);
+            connected = (status != ALC_FALSE);
+        }
+
+        /* Fallback device-list hotplug polling when ALC_SOFT_system_events is
+         * unavailable (e.g. system OpenAL Soft 1.23.x on Linux PulseAudio). */
+        if (!qal_system_events_active && configured_is_set) {
+            avail = get_device_list_active();
+            if (avail) {
+                bool present = QAL_DeviceListContains(avail, configured);
+                if (!qal_hotplug.fallback_to_default && !present) {
+                    events |= QAL_EV_DEVICE_REMOVED;
+                } else if (qal_hotplug.fallback_to_default && present) {
+                    events |= QAL_EV_DEVICE_ADDED;
+                }
+            }
+        }
     }
 
     if (events == QAL_EV_NONE && connected && !qal_hotplug.disconnected)
         return false;
 
-    const char *avail = NULL;
-    if (events != QAL_EV_NONE || !connected) {
+    if (!avail && (events != QAL_EV_NONE || !connected)) {
         avail = get_device_list_active();
     }
-
-    const char *configured = (al_device && al_device->string[0]) ? al_device->string : "";
-    const bool configured_is_set = configured[0] != '\0';
 
     qal_hotplug_input_t in = {
         .events = events,
@@ -724,18 +851,19 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         return false;
     }
 
-    ALCint attrs[4] = { 0 };
+    ALCint attrs[8] = { 0 };
     const ALCint *attr_ptr = NULL;
-    if (qal_has_hrtf) {
-        QAL_BuildHrtfAttribs(al_hrtf ? al_hrtf->integer : 0, true, attrs, q_countof(attrs));
-        attr_ptr = attrs;
+    if (qal_has_hrtf || qal_has_output_mode) {
+        if (qal_build_active_attribs(attrs, q_countof(attrs)) > 0)
+            attr_ptr = attrs;
     }
 
     bool ok = false;
     if (action == QAL_ACTION_RESET_DEVICE) {
         ok = qalcResetDeviceSOFT(device, attr_ptr) != ALC_FALSE;
         if (ok) {
-            Com_Printf("OpenAL: updated device settings (HRTF: %s)\n", QAL_GetHrtfStatus());
+            Com_Printf("OpenAL: updated device settings (mode: %s, HRTF: %s)\n",
+                       QAL_GetOutputModeString(), QAL_GetHrtfStatus());
         } else {
             Com_WPrintf("OpenAL: alcResetDeviceSOFT failed; scheduling snd_restart.\n");
             cvar_modified |= CVAR_SOUND;
@@ -745,9 +873,9 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         ok = qalcReopenDeviceSOFT(device, configured, attr_ptr) != ALC_FALSE;
         if (ok) {
             QAL_NoteReopenResult(&qal_hotplug, action, true, configured_is_set, now_ms);
-            Com_Printf("OpenAL: switched output device to %s (HRTF: %s)\n",
+            Com_Printf("OpenAL: switched output device to %s (mode: %s, HRTF: %s)\n",
                        QAL_GetDeviceName() ? QAL_GetDeviceName() : configured,
-                       QAL_GetHrtfStatus());
+                       QAL_GetOutputModeString(), QAL_GetHrtfStatus());
         } else {
             Com_WPrintf("OpenAL: could not open '%s'; falling back to system default.\n", configured);
             bool fb_ok = qalcReopenDeviceSOFT(device, NULL, attr_ptr) != ALC_FALSE;
@@ -762,15 +890,16 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         ok = qalcReopenDeviceSOFT(device, NULL, attr_ptr) != ALC_FALSE;
         QAL_NoteReopenResult(&qal_hotplug, action, ok, configured_is_set, now_ms);
         if (ok) {
-            Com_Printf("OpenAL: migrated playback to %s (HRTF: %s)\n",
+            Com_Printf("OpenAL: migrated playback to %s (mode: %s, HRTF: %s)\n",
                        QAL_GetDeviceName() ? QAL_GetDeviceName() : "(system default)",
-                       QAL_GetHrtfStatus());
+                       QAL_GetOutputModeString(), QAL_GetHrtfStatus());
         } else {
             Com_DPrintf("OpenAL: default output reopen failed; will retry automatically.\n");
         }
     }
 
     if (ok) {
+        qal_refresh_sample_rate();
         qal_atomic_inc(&qal_device_list_gen);
         if (out_output_mode_flag)
             *out_output_mode_flag = qal_query_output_mode_flag();
@@ -809,6 +938,28 @@ const char *QAL_GetHrtfStatus(void)
     ALCint status = 0;
     qalcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &status);
     return QAL_HrtfStatusToString(status);
+}
+
+const char *QAL_GetActiveHrtfName(void)
+{
+    if (!device || !qal_has_hrtf || !qalcGetString)
+        return "none";
+    const char *name = qalcGetString(device, ALC_HRTF_SPECIFIER_SOFT);
+    return (name && *name) ? name : "default";
+}
+
+const char *QAL_GetOutputModeString(void)
+{
+    if (!device || !qal_has_output_mode || !qalcGetIntegerv)
+        return "default";
+    ALCint mode = 0;
+    qalcGetIntegerv(device, ALC_OUTPUT_MODE_SOFT, 1, &mode);
+    return QAL_OutputModeAlcEnumToString((int)mode);
+}
+
+const char *QAL_GetRequestedOutputModeString(void)
+{
+    return QAL_OutputModeToString(QAL_ParseOutputMode(s_alOutputMode ? s_alOutputMode->string : "auto"));
 }
 
 bool QAL_HasHotplugSupport(void)

@@ -71,6 +71,18 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-14 AUD-01..04 audio gates closure: spatial acoustics, `.azb` zones, Linux/Windows hotplug, bounded async streaming & universal subtitles](fntech2/2026-12-14-audio-gates-closure.md)
+  ([JSON](fntech2/2026-12-14-audio-gates-closure.json)) — closed all four audio
+  roadmap gates (`AUD-01`–`AUD-04`) across Win64 (`36/36`), Win32 x86 (`36/36`,
+  `-Dwerror=true`), and WSL2 Linux x64 (`audio_hotplug_tests`,
+  `audio_dsp_loopback_tests`, `presets_tests`, `rmlui_core_tests`,
+  `core_features_tests`, `openal_source_tests.py` `7/7`), backed by objective
+  `ALC_SOFT_loopback` PCM DSP measurements, offline `fntech2-audiozonesc`
+  compilation across `IBSP` v38/`QBSP`/`BSP29`, live Windows WASAPI & Linux
+  PulseAudio unplug/fallback/replug/auto-restore hotplug, DirectSound/SDL3 DMA
+  fallback, LRU memory trimming (`SDL_EVENT_LOW_MEMORY`), worker-thread async
+  OGG decoding, and Classic/Modern HUD subtitles (`captions/<profile>.json` +
+  Heretic II `levelmsg.txt`).
 - [2026-12-14 Q2CL-01..03: Classic Q2 Vulkan save interop & 109-map sweep, classic mods, and general KMQuake2 / Lazarus (`kmq2`)](fntech2/2026-12-14-q2cl01-q2cl02-q2cl03-completion.md)
   ([JSON](fntech2/2026-12-14-q2cl01-q2cl02-q2cl03-completion.json)) —
   Win32 Vulkan preferred DLL base reservation (`0x20000000`) + lazy

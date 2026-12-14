@@ -51,8 +51,38 @@ void S_PauseRawSamples(bool paused);
 void S_EnumOutputDevices(void (*sink)(const char *device_name, void *ctx), void *ctx);
 const char *S_GetActiveOutputDevice(void);
 const char *S_GetHrtfStatusString(void);
+const char *S_GetOutputModeString(void);
+void S_EnumHrtfs(void (*sink)(int index, const char *hrtf_name, void *ctx), void *ctx);
 unsigned S_GetOutputDeviceListGeneration(void);
 bool S_UseNearestBspSoundOrigin(void);
+
+/* Bounded audio memory residency & low-memory trimming (AUD-04 / PERF-13) */
+typedef struct {
+    size_t      resident_sfx_bytes;
+    size_t      stream_ring_bytes;
+    size_t      budget_bytes;
+    size_t      peak_sfx_bytes;
+    unsigned    resident_sfx_count;
+    unsigned    total_sfx_slots;
+    unsigned    evicted_count;
+    unsigned    trim_count;
+} s_residency_stats_t;
+
+void S_TrimMemory(bool aggressive);
+void S_GetResidencyStats(s_residency_stats_t *out);
+
+/* Universal playback-driven dialogue subtitles / closed captions (AUD-04) */
+typedef struct {
+    char        speaker[64];
+    char        text[256];
+    float       alpha;
+    bool        is_dialogue;
+} s_subtitle_line_t;
+
+void S_Subtitles_Push(const char *speaker, const char *text, float duration_sec, bool is_dialogue);
+size_t S_Subtitles_GetVisible(s_subtitle_line_t *out_lines, size_t max_lines);
+void S_Subtitles_Clear(void);
+void S_Subtitles_Reload(void);
 
 #if USE_AVCODEC
 void OGG_Play(void);
@@ -67,6 +97,7 @@ void OGG_Restart(void);
 bool OGG_GetNowPlaying(char *out_title, size_t title_size,
                        char *out_format, size_t format_size,
                        bool *out_paused, float *out_toast_alpha);
+size_t OGG_GetStreamRingBytes(void);
 #else
 #define OGG_Play()                      (void)0
 #define OGG_Stop()                      (void)0
@@ -78,6 +109,7 @@ bool OGG_GetNowPlaying(char *out_title, size_t title_size,
 #define OGG_Shutdown()                  (void)0
 #define OGG_Restart()                   (void)0
 #define OGG_GetNowPlaying(t, ts, f, fs, p, a) (false)
+#define OGG_GetStreamRingBytes()        ((size_t)0)
 #endif
 
 extern vec3_t   listener_origin;

@@ -17,6 +17,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client/sound/qal_hotplug.h"
+#include "client/sound/acoustics.h"
+#include "client/sound/audio_zones.h"
+#include "client/sound/budget.h"
+#include "client/sound/stream_async.h"
+#include "client/sound/subtitles.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -330,6 +335,355 @@ static int test_resampler_and_dma_pcm(void)
     return 0;
 }
 
+static int test_speaker_modes_and_named_hrtf(void)
+{
+    CHECK(QAL_ParseOutputMode(NULL) == QAL_OUT_AUTO);
+    CHECK(QAL_ParseOutputMode("auto") == QAL_OUT_AUTO);
+    CHECK(QAL_ParseOutputMode("headphones") == QAL_OUT_HEADPHONES);
+    CHECK(QAL_ParseOutputMode("stereo") == QAL_OUT_SPEAKERS);
+    CHECK(QAL_ParseOutputMode("speakers") == QAL_OUT_SPEAKERS);
+    CHECK(QAL_ParseOutputMode("quad") == QAL_OUT_QUAD);
+    CHECK(QAL_ParseOutputMode("5.1") == QAL_OUT_5POINT1);
+    CHECK(QAL_ParseOutputMode("6.1") == QAL_OUT_6POINT1);
+    CHECK(QAL_ParseOutputMode("7.1") == QAL_OUT_7POINT1);
+    CHECK(QAL_ParseOutputMode("nonsense") == QAL_OUT_AUTO);
+
+    CHECK(strcmp(QAL_OutputModeToString(QAL_OUT_5POINT1), "5.1") == 0);
+    CHECK(strcmp(QAL_OutputModeAlcEnumToString(QAL_ALC_STEREO_HRTF_SOFT), "headphones (HRTF)") == 0);
+    CHECK(strcmp(QAL_OutputModeAlcEnumToString(QAL_ALC_SURROUND_7_1_SOFT), "7.1 surround") == 0);
+
+    const char *hrtfs[] = { "Built-In HRTF", "Default 48000", "KEMAR Diffuse" };
+    CHECK(QAL_ResolveHrtfSpecifierIndex("", hrtfs, 3) == -1);
+    CHECK(QAL_ResolveHrtfSpecifierIndex("default", hrtfs, 3) == -1);
+    CHECK(QAL_ResolveHrtfSpecifierIndex("2", hrtfs, 3) == 2);
+    CHECK(QAL_ResolveHrtfSpecifierIndex("kemar", hrtfs, 3) == 2);
+    CHECK(QAL_ResolveHrtfSpecifierIndex("Built-In HRTF", hrtfs, 3) == 0);
+    CHECK(QAL_ResolveHrtfSpecifierIndex("99", hrtfs, 3) == -1);
+
+    int attribs[16];
+    /* Headphones mode with explicit HRTF index */
+    size_t n = QAL_BuildDeviceAttribs(1, true, 2, QAL_OUT_HEADPHONES, true, attribs, 16);
+    CHECK(n == 6);
+    CHECK(attribs[0] == QAL_ALC_HRTF_SOFT && attribs[1] == QAL_ALC_TRUE);
+    CHECK(attribs[2] == QAL_ALC_HRTF_ID_SOFT && attribs[3] == 2);
+    CHECK(attribs[4] == QAL_ALC_OUTPUT_MODE_SOFT && attribs[5] == QAL_ALC_STEREO_HRTF_SOFT);
+    CHECK(attribs[6] == 0);
+
+    /* Surround 5.1 disables HRTF even if mode is auto */
+    n = QAL_BuildDeviceAttribs(1, true, -1, QAL_OUT_5POINT1, true, attribs, 16);
+    CHECK(n == 4);
+    CHECK(attribs[0] == QAL_ALC_HRTF_SOFT && attribs[1] == QAL_ALC_FALSE);
+    CHECK(attribs[2] == QAL_ALC_OUTPUT_MODE_SOFT && attribs[3] == QAL_ALC_SURROUND_5_1_SOFT);
+    CHECK(attribs[4] == 0);
+    return 0;
+}
+
+static int test_acoustics_occlusion_and_buses(void)
+{
+    /* Surface escape bias must stay strictly <= 4 units toward listener */
+    const float src[3] = { 100.0f, 0.0f, 0.0f };
+    const float listener[3] = { 0.0f, 0.0f, 0.0f };
+    float escaped[3];
+    S_Acoustics_SurfaceEscapeOrigin(src, listener, 12.0f, escaped);
+    CHECK_NEAR(escaped[0], 96.0f, 0.001f);
+    CHECK_NEAR(escaped[1], 0.0f, 0.001f);
+    CHECK_NEAR(escaped[2], 0.0f, 0.001f);
+
+    /* Close source (< 96u) uses 1 ray; far source uses 5 perpendicular fan rays */
+    const float near_src[3] = { 80.0f, 0.0f, 0.0f };
+    const float far_src[3] = { 300.0f, 0.0f, 0.0f };
+    float fan[5][3];
+    CHECK(S_Acoustics_BuildProbeFan(near_src, listener, fan) == 1);
+    CHECK(S_Acoustics_BuildProbeFan(far_src, listener, fan) == 5);
+    /* Fan offsets must lie in Y/Z plane perpendicular to X axis */
+    CHECK_NEAR(fan[1][0], fan[0][0], 0.001f);
+    CHECK(fabsf(fan[1][1]) > 5.0f || fabsf(fan[1][2]) > 5.0f);
+
+    /* Occlusion from hits: 0 blocked -> 0, center blocked -> >= 0.55, liquid adds penalty */
+    CHECK_NEAR(S_Acoustics_OcclusionFromHits(0, 5, false, 0.0f), 0.0f, 0.001f);
+    CHECK(S_Acoustics_OcclusionFromHits(1, 5, true, 0.0f) >= S_OCC_CENTER_BLOCKED_MIN - 0.001f);
+    CHECK(S_Acoustics_OcclusionFromHits(5, 5, true, 0.0f) >= 0.99f);
+    CHECK(S_Acoustics_OcclusionFromHits(0, 5, false, 0.35f) >= 0.34f);
+
+    /* Strength + smoothing */
+    CHECK_NEAR(S_Acoustics_ApplyStrength(0.5f, 1.5f, 1.0f), 0.75f, 0.001f);
+    CHECK_NEAR(S_Acoustics_ApplyStrength(0.9f, 2.0f, 1.0f), 1.0f, 0.001f);
+    float sm = S_Acoustics_SmoothOcclusion(0.0f, 1.0f, 0.05f);
+    CHECK(sm > 0.1f && sm < 0.95f);
+
+    /* Strict UI dry-bus isolation even underwater + occluded + reverb enabled */
+    s_acoustic_filter_t f_ui;
+    S_Acoustics_ComputeFilter(1.0f, 0.4f, 0.2f, 0.9f, 0.5f, 1.0f, true, 0.15f,
+                              SND_BUS_UI_DRY, true, &f_ui);
+    CHECK(f_ui.bypass_direct_filter);
+    CHECK(f_ui.bypass_reverb_send);
+    CHECK_NEAR(f_ui.direct_gain, 1.0f, 0.001f);
+    CHECK_NEAR(f_ui.direct_hf, 1.0f, 0.001f);
+    CHECK_NEAR(f_ui.wet_gain, 0.0f, 0.001f);
+
+    /* Occluded world sound attenuates direct HF significantly */
+    s_acoustic_filter_t f_world;
+    S_Acoustics_ComputeFilter(1.0f, 1.0f, 1.0f, 0.5f, 0.8f, 0.5f, false, 1.0f,
+                              SND_BUS_WORLD, true, &f_world);
+    CHECK(!f_world.bypass_direct_filter);
+    CHECK(!f_world.bypass_reverb_send);
+    CHECK(f_world.direct_hf <= 0.15f);
+    CHECK(f_world.direct_gain <= 0.35f);
+
+    /* Bus classification & dialogue volume scaling */
+    CHECK(S_Acoustics_ClassifyBus("misc/menu1.wav", 1, 1, 0, true, false, false) == SND_BUS_UI_DRY);
+    CHECK(S_Acoustics_ClassifyBus("custom/click.wav", 1, 1, 0, true, true, false) == SND_BUS_UI_DRY);
+    CHECK(S_Acoustics_ClassifyBus("weapons/rocklf1a.wav", 2, 1, 0, false, true, false) == SND_BUS_WORLD);
+    CHECK(S_Acoustics_ClassifyBus("speech/briefing01.wav", 2, 1, 0, false, false, false) == SND_BUS_DIALOGUE);
+    CHECK(S_Acoustics_ClassifyBus("custom/npc_line.wav", 2, 1, 0, false, false, true) == SND_BUS_DIALOGUE);
+    CHECK(S_Acoustics_ClassifyBus("weapons/rocklf1a.wav", 2, 1, 0, false, false, false) == SND_BUS_WORLD);
+    CHECK_NEAR(S_Acoustics_BusVolumeScale(SND_BUS_WORLD, 0.25f), 1.0f, 0.001f);
+    CHECK_NEAR(S_Acoustics_BusVolumeScale(SND_BUS_UI_DRY, 0.25f), 1.0f, 0.001f);
+    CHECK_NEAR(S_Acoustics_BusVolumeScale(SND_BUS_DIALOGUE, 0.25f), 0.25f, 0.001f);
+    return 0;
+}
+
+static int test_audio_zones_binary_eval_and_audit(void)
+{
+    azb_zone_set_t set;
+    memset(&set, 0, sizeof(set));
+    set.version = AZB_VERSION_CURRENT;
+    set.num_zones = 2;
+    set.zones = calloc(2, sizeof(azb_zone_t));
+    CHECK(set.zones != NULL);
+
+    /* Zone 0: stone room [0..512, 0..512, 0..256] with portal to Zone 1 at x=512 */
+    azb_zone_t *z0 = &set.zones[0];
+    z0->mins[0] = 0;   z0->mins[1] = 0;   z0->mins[2] = 0;
+    z0->maxs[0] = 512; z0->maxs[1] = 512; z0->maxs[2] = 256;
+    z0->preset = AZB_PRESET_STONE_ROOM;
+    z0->reverb_gain = 0.7f;
+    z0->occlusion_multiplier = 1.0f;
+    z0->direct_lf = 1.0f; z0->direct_hf = 0.95f;
+    z0->wet_lf = 0.9f;    z0->wet_hf = 0.7f;
+    z0->transition_ms = 500;
+    z0->priority = 10;
+    z0->material_class = AZB_MAT_STONE;
+    z0->flags = AZB_FLAG_GENERATED;
+    snprintf(z0->name, sizeof(z0->name), "stone_chamber");
+    z0->num_portals = 1;
+    z0->portals[0].target_zone = 1;
+    z0->portals[0].mins[0] = 504; z0->portals[0].mins[1] = 192; z0->portals[0].mins[2] = 0;
+    z0->portals[0].maxs[0] = 520; z0->portals[0].maxs[1] = 320; z0->portals[0].maxs[2] = 128;
+    z0->portals[0].openness = 0.9f;
+    z0->portals[0].blend_distance = 192.0f;
+    z0->portals[0].min_blend = 0.02f;
+    z0->portals[0].max_blend = 0.45f;
+    z0->portals[0].blend_curve = AZB_CURVE_SMOOTH;
+
+    /* Zone 1: outdoor courtyard [512..1024, 0..512, 0..512] with reciprocal portal */
+    azb_zone_t *z1 = &set.zones[1];
+    z1->mins[0] = 512;  z1->mins[1] = 0;   z1->mins[2] = 0;
+    z1->maxs[0] = 1024; z1->maxs[1] = 512; z1->maxs[2] = 512;
+    z1->preset = AZB_PRESET_OUTDOORS;
+    z1->reverb_gain = 0.3f;
+    z1->occlusion_multiplier = 0.8f;
+    z1->direct_lf = 1.0f; z1->direct_hf = 1.0f;
+    z1->wet_lf = 0.5f;    z1->wet_hf = 0.4f;
+    z1->transition_ms = 650;
+    z1->priority = 10;
+    z1->material_class = AZB_MAT_SKY;
+    z1->flags = AZB_FLAG_GENERATED | AZB_FLAG_OUTDOOR;
+    snprintf(z1->name, sizeof(z1->name), "courtyard");
+    z1->num_portals = 1;
+    z1->portals[0].target_zone = 0;
+    z1->portals[0].mins[0] = 504; z1->portals[0].mins[1] = 192; z1->portals[0].mins[2] = 0;
+    z1->portals[0].maxs[0] = 520; z1->portals[0].maxs[1] = 320; z1->portals[0].maxs[2] = 128;
+    z1->portals[0].openness = 0.9f;
+    z1->portals[0].blend_distance = 192.0f;
+    z1->portals[0].min_blend = 0.02f;
+    z1->portals[0].max_blend = 0.45f;
+    z1->portals[0].blend_curve = AZB_CURVE_SMOOTH;
+
+    /* Serialize -> Parse round-trip */
+    uint8_t *blob = NULL;
+    size_t blob_len = 0;
+    CHECK(AZB_SerializeBinary(&set, &blob, &blob_len));
+    CHECK(blob != NULL && blob_len > 32);
+
+    azb_zone_set_t parsed;
+    char err[128] = { 0 };
+    CHECK(AZB_ParseBinary(blob, blob_len, &parsed, err, sizeof(err)));
+    CHECK(parsed.version == AZB_VERSION_CURRENT);
+    CHECK(parsed.num_zones == 2);
+    CHECK(strcmp(parsed.zones[0].name, "stone_chamber") == 0);
+    CHECK(strcmp(parsed.zones[1].name, "courtyard") == 0);
+    CHECK(parsed.zones[0].num_portals == 1);
+
+    /* Evaluate deep inside Zone 0 -> zero portal blend */
+    azb_eval_result_t ev;
+    const float p_deep[3] = { 64.0f, 256.0f, 64.0f };
+    CHECK(AZB_Evaluate(&parsed, p_deep, &ev));
+    CHECK(ev.primary == &parsed.zones[0]);
+    CHECK(ev.primary_preset == AZB_PRESET_STONE_ROOM);
+    CHECK_NEAR(ev.portal_blend, 0.0f, 0.001f);
+
+    /* Evaluate right next to portal -> active blend toward Zone 1 */
+    const float p_portal[3] = { 496.0f, 256.0f, 64.0f };
+    CHECK(AZB_Evaluate(&parsed, p_portal, &ev));
+    CHECK(ev.primary == &parsed.zones[0]);
+    CHECK(ev.portal_target == &parsed.zones[1]);
+    CHECK(ev.portal_blend > 0.25f && ev.portal_blend <= 0.45f);
+    CHECK(ev.reverb_gain < 0.7f && ev.reverb_gain > 0.3f);
+
+    /* Audit must report reciprocal portals & high coverage */
+    azb_audit_report_t rep;
+    AZB_Audit(&parsed, 1000, &rep);
+    CHECK(rep.num_zones == 2);
+    CHECK(rep.total_portals == 2);
+    CHECK(rep.non_reciprocal_portals == 0);
+    CHECK(rep.coverage_ratio > 0.4f);
+
+    /* Malformed binary rejections: bad magic, truncated, trailing byte, bad version */
+    azb_zone_set_t bad;
+    uint8_t *corrupt = malloc(blob_len + 1);
+    CHECK(corrupt != NULL);
+    memcpy(corrupt, blob, blob_len);
+    corrupt[0] = 'X';
+    CHECK(!AZB_ParseBinary(corrupt, blob_len, &bad, err, sizeof(err)));
+    memcpy(corrupt, blob, blob_len);
+    CHECK(!AZB_ParseBinary(corrupt, blob_len - 5, &bad, err, sizeof(err)));
+    corrupt[blob_len] = 0xAA;
+    CHECK(!AZB_ParseBinary(corrupt, blob_len + 1, &bad, err, sizeof(err)));
+    memcpy(corrupt, blob, blob_len);
+    corrupt[4] = 99; /* invalid version */
+    CHECK(!AZB_ParseBinary(corrupt, blob_len, &bad, err, sizeof(err)));
+
+    free(corrupt);
+    free(blob);
+    AZB_FreeSet(&parsed);
+    AZB_FreeSet(&set);
+    return 0;
+}
+
+static int test_audio_budget_and_async_stream(void)
+{
+    CHECK(S_AudioBudget_EffectiveTargetBytes(0, 0, false) == 0);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(64, 0, false) == 64u * 1024u * 1024u);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(64, 1, false) == 48u * 1024u * 1024u);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(64, 2, false) == 32u * 1024u * 1024u);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(64, 0, true) == 32u * 1024u * 1024u);
+
+    const s_budget_item_t items[] = {
+        { .slot_index = 10, .bytes = 1000, .last_used_seq = 50, .in_use = true,  .prior_level = true  }, /* active: NEVER evict */
+        { .slot_index = 11, .bytes = 2000, .last_used_seq = 20, .in_use = false, .prior_level = true  }, /* prior oldest -> #1 */
+        { .slot_index = 12, .bytes = 2000, .last_used_seq = 40, .in_use = false, .prior_level = true  }, /* prior newer  -> #2 */
+        { .slot_index = 13, .bytes = 2000, .last_used_seq = 10, .in_use = false, .prior_level = false }, /* current oldest -> #3 */
+        { .slot_index = 14, .bytes = 2000, .last_used_seq = 90, .in_use = false, .prior_level = false }, /* current newest -> keep */
+    };
+    int evict[8];
+    size_t freed = 0;
+    /* Total = 9000, target = 3500 -> need to free >= 5500 -> evict 11 (2000), 12 (2000), 13 (2000) = 6000 */
+    size_t n = S_AudioBudget_SelectEvictions(items, 5, 3500, false, evict, 8, &freed);
+    CHECK(n == 3);
+    CHECK(evict[0] == 11 && evict[1] == 12 && evict[2] == 13);
+    CHECK(freed == 6000);
+
+    /* Aggressive evict_all_idle frees all idle (11,12,13,14) while preserving active slot 10 */
+    n = S_AudioBudget_SelectEvictions(items, 5, 0, true, evict, 8, &freed);
+    CHECK(n == 4);
+    for (size_t i = 0; i < n; i++)
+        CHECK(evict[i] != 10);
+
+    /* Async PCM stream ring: 3-block lookahead & generation cancellation */
+    s_async_stream_ring_t *ring = S_AsyncStream_Create(3);
+    CHECK(ring != NULL);
+    uint32_t gen1 = S_AsyncStream_GetGeneration(ring);
+    uint8_t blk[64];
+    memset(blk, 0x5A, sizeof(blk));
+
+    CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
+    CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
+    CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2)); /* full */
+    CHECK(S_AsyncStream_BufferedCount(ring) == 3);
+
+    uint8_t out_blk[64];
+    size_t out_bytes = 0;
+    int out_samples = 0, out_rate = 0, out_width = 0, out_ch = 0;
+    CHECK(S_AsyncStream_Pop(ring, out_blk, sizeof(out_blk), &out_bytes,
+                            &out_samples, &out_rate, &out_width, &out_ch));
+    CHECK(out_bytes == sizeof(blk) && out_samples == 16 && out_rate == 44100);
+    CHECK(out_blk[0] == 0x5A && out_blk[63] == 0x5A);
+
+    /* Reset bumps generation; stale-generation push must be rejected */
+    uint32_t gen2 = S_AsyncStream_Reset(ring);
+    CHECK(gen2 != gen1);
+    CHECK(S_AsyncStream_BufferedCount(ring) == 0);
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
+    CHECK(S_AsyncStream_Push(ring, gen2, blk, sizeof(blk), 16, 44100, 2, 2));
+    S_AsyncStream_SetEof(ring, gen2, true, false);
+    bool eof = false, had_err = true;
+    S_AsyncStream_GetStatus(ring, &eof, &had_err);
+    CHECK(eof && !had_err);
+    S_AsyncStream_Destroy(ring);
+    return 0;
+}
+
+static int test_captions_and_subtitles(void)
+{
+    char key[S_CAPTION_KEY_MAX];
+    S_Caption_NormalizeKey("sound\\Speech\\Briefing01.WAV", key, sizeof(key));
+    CHECK(strcmp(key, "speech/briefing01") == 0);
+    S_Caption_NormalizeKey("*death1.wav", key, sizeof(key));
+    CHECK(strcmp(key, "*death1") == 0);
+
+    static const char sample_json[] =
+        "{\n"
+        "  \"entries\": {\n"
+        "    \"sound/speech/intro.wav\": {\"speaker\": \"Command\", \"text\": \"Primary objective: disable the Big Gun.\", \"duration\": 3.0, \"category\": \"dialogue\"},\n"
+        "    \"weapons/rocklf1a.wav\": {\"text\": \"[Rocket Fired]\", \"duration\": 1.5, \"category\": \"sfx\"},\n"
+        "    \"voice/short.wav\": \"Copy that.\"\n"
+        "  }\n"
+        "}\n";
+
+    s_caption_pack_t pack;
+    memset(&pack, 0, sizeof(pack));
+    char err[128] = { 0 };
+    CHECK(S_CaptionPack_ParseJson(sample_json, sizeof(sample_json) - 1, &pack, err, sizeof(err)));
+    CHECK(pack.count == 3);
+
+    const s_caption_entry_t *e1 = S_CaptionPack_Lookup(&pack, "speech/intro.wav");
+    CHECK(e1 != NULL && e1->is_dialogue && strcmp(e1->speaker, "Command") == 0);
+    const s_caption_entry_t *e2 = S_CaptionPack_Lookup(&pack, "sound/weapons/rocklf1a.wav");
+    CHECK(e2 != NULL && !e2->is_dialogue && strcmp(e2->text, "[Rocket Fired]") == 0);
+    const s_caption_entry_t *e3 = S_CaptionPack_Lookup(&pack, "VOICE\\SHORT.OGG");
+    CHECK(e3 != NULL && e3->is_dialogue && strcmp(e3->text, "Copy that.") == 0);
+
+    /* Malformed JSON rejected cleanly */
+    s_caption_pack_t bad;
+    memset(&bad, 0, sizeof(bad));
+    CHECK(!S_CaptionPack_ParseJson("{broken", 7, &bad, err, sizeof(err)));
+    S_CaptionPack_Free(&bad);
+
+    /* Timed queue: dialogue-only vs all, deduplication, hold & fade-out */
+    s_subtitle_queue_t q;
+    S_SubtitleQueue_Clear(&q);
+    S_SubtitleQueue_Push(&q, e1->speaker, e1->text, 2.0f, 1.0f, true, 1000);
+    S_SubtitleQueue_Push(&q, "", e2->text, 1.0f, 0.5f, false, 1100);
+
+    s_subtitle_view_t vis[S_SUBTITLE_MAX_VISIBLE];
+    CHECK(S_SubtitleQueue_GetVisible(&q, 0, 1500, vis, S_SUBTITLE_MAX_VISIBLE) == 0);
+    CHECK(S_SubtitleQueue_GetVisible(&q, 1, 1500, vis, S_SUBTITLE_MAX_VISIBLE) == 1);
+    CHECK(strcmp(vis[0].speaker, "Command") == 0 && vis[0].alpha >= 0.99f);
+    CHECK(S_SubtitleQueue_GetVisible(&q, 2, 1500, vis, S_SUBTITLE_MAX_VISIBLE) == 2);
+
+    /* Near expiration (3850ms of 4000ms expire) -> smooth fade-out alpha < 1 */
+    CHECK(S_SubtitleQueue_GetVisible(&q, 1, 3850, vis, S_SUBTITLE_MAX_VISIBLE) == 1);
+    CHECK(vis[0].alpha > 0.1f && vis[0].alpha < 0.8f);
+
+    /* Expired -> empty */
+    CHECK(S_SubtitleQueue_GetVisible(&q, 2, 5000, vis, S_SUBTITLE_MAX_VISIBLE) == 0);
+
+    S_CaptionPack_Free(&pack);
+    return 0;
+}
+
 int main(void)
 {
     if (test_device_list_parsing() != 0) return 1;
@@ -339,6 +693,11 @@ int main(void)
     if (test_bmodel_sound_origin() != 0) return 1;
     if (test_music_title_and_toast_alpha() != 0) return 1;
     if (test_resampler_and_dma_pcm() != 0) return 1;
+    if (test_speaker_modes_and_named_hrtf() != 0) return 1;
+    if (test_acoustics_occlusion_and_buses() != 0) return 1;
+    if (test_audio_zones_binary_eval_and_audit() != 0) return 1;
+    if (test_audio_budget_and_async_stream() != 0) return 1;
+    if (test_captions_and_subtitles() != 0) return 1;
 
     printf("audio_hotplug_tests: all passed\n");
     return 0;

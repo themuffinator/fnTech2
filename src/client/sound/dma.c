@@ -470,48 +470,56 @@ static void PaintChannels(int endtime)
         // clear the paint buffer
         memset(paintbuffer, 0, (end - s_paintedtime) * sizeof(paintbuffer[0]));
 
-        // paint in the channels.
-        for (i = 0, ch = s_channels; i < s_numchannels; i++, ch++) {
-            int ltime = s_paintedtime;
+        // paint in world/dialogue channels (affected by underwater filter)
+        for (int pass = 0; pass < 2; pass++) {
+            bool want_dry = (pass == 1);
+            for (i = 0, ch = s_channels; i < s_numchannels; i++, ch++) {
+                if (!ch->sfx)
+                    continue;
+                bool is_dry = (ch->bus == SND_BUS_UI_DRY);
+                if (is_dry != want_dry)
+                    continue;
 
-            while (ltime < end) {
-                if (!ch->sfx || (!ch->leftvol && !ch->rightvol))
-                    break;
+                int ltime = s_paintedtime;
+                while (ltime < end) {
+                    if (!ch->sfx || (!ch->leftvol && !ch->rightvol))
+                        break;
 
-                sfxcache_t *sc = S_LoadSound(ch->sfx);
-                if (!sc)
-                    break;
+                    sfxcache_t *sc = S_LoadSound(ch->sfx);
+                    if (!sc)
+                        break;
 
-                // max painting is to the end of the buffer
-                int count = min(end, ch->end) - ltime;
+                    // max painting is to the end of the buffer
+                    int count = min(end, ch->end) - ltime;
 
-                if (count > 0) {
-                    int func = (sc->width - 1) * 3 + (sc->channels - 1) * (S_IsFullVolume(ch) + 1);
-                    Q_assert(func < q_countof(paintfuncs));
-                    paintfuncs[func](ch, sc, count, &paintbuffer[ltime - s_paintedtime]);
-                    ch->pos += count;
-                    ltime += count;
-                }
+                    if (count > 0) {
+                        int func = (sc->width - 1) * 3 + (sc->channels - 1) * (S_IsFullVolume(ch) + 1);
+                        Q_assert(func < q_countof(paintfuncs));
+                        paintfuncs[func](ch, sc, count, &paintbuffer[ltime - s_paintedtime]);
+                        ch->pos += count;
+                        ltime += count;
+                    }
 
-                // if at end of loop, restart
-                if (ltime >= ch->end) {
-                    if (ch->autosound) {
-                        // autolooping sounds always go back to start
-                        ch->pos = 0;
-                        ch->end = ltime + sc->length;
-                    } else if (sc->loopstart >= 0) {
-                        ch->pos = sc->loopstart;
-                        ch->end = ltime + sc->length - ch->pos;
-                    } else {
-                        // channel just stopped
-                        ch->sfx = NULL;
+                    // if at end of loop, restart
+                    if (ltime >= ch->end) {
+                        if (ch->autosound) {
+                            // autolooping sounds always go back to start
+                            ch->pos = 0;
+                            ch->end = ltime + sc->length;
+                        } else if (sc->loopstart >= 0) {
+                            ch->pos = sc->loopstart;
+                            ch->end = ltime + sc->length - ch->pos;
+                        } else {
+                            // channel just stopped
+                            ch->sfx = NULL;
+                        }
                     }
                 }
             }
-        }
 
-        if (underwater)
-            underwater_filter(paintbuffer, end - s_paintedtime);
+            if (pass == 0 && underwater)
+                underwater_filter(paintbuffer, end - s_paintedtime);
+        }
 
         // add from the streaming sound source
         if (!s_raw_paused) {
@@ -687,11 +695,14 @@ DMA_Spatialize
 static void DMA_Spatialize(channel_t *ch)
 {
     vec3_t      origin;
+    float       bus_scale = S_Acoustics_BusVolumeScale((s_sound_bus_t)ch->bus,
+                                                       s_dialogueVolume ? s_dialogueVolume->value : 1.0f);
+    float       eff_vol = ch->master_vol * bus_scale;
 
     // anything coming from the view entity will always be full volume
     if (S_IsFullVolume(ch)) {
-        ch->leftvol = ch->master_vol;
-        ch->rightvol = ch->master_vol;
+        ch->leftvol = eff_vol;
+        ch->rightvol = eff_vol;
         return;
     }
 
@@ -701,7 +712,7 @@ static void DMA_Spatialize(channel_t *ch)
         CL_GetEntitySoundOrigin(ch->entnum, origin);
     }
 
-    S_SpatializeOrigin(origin, ch->master_vol, ch->dist_mult, &ch->leftvol, &ch->rightvol, dma.channels - 1);
+    S_SpatializeOrigin(origin, eff_vol, ch->dist_mult, &ch->leftvol, &ch->rightvol, dma.channels - 1);
 }
 
 #define GET_STEREO(ent) (S_GetEntityLoopStereoPan(ent) && dma.channels - 1)

@@ -54,13 +54,25 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | CVar | Default | Scope | Description |
 | --- | --- | --- | --- |
 | `s_enable` | `2` | All | Sound engine (`0` disabled, `1` software DMA, `2` OpenAL Soft). |
-| `al_device` | `""` | All | Preferred OpenAL Soft output device name (supports live hotplug). |
+| `al_device` | `""` | All | Preferred OpenAL Soft output device name (supports live hotplug and automatic fallback/restore; `al_devices` lists available endpoints). |
+| `s_alOutputMode` | `"auto"` | All | OpenAL Soft speaker output layout (`auto`, `headphones`, `speakers`, `quad`, `5.1`, `6.1`, `7.1`). |
 | `al_resampler` | `"default"` | All | OpenAL Soft `AL_SOFT_source_resampler` preset (`default`, `point`, `linear`, `cubic`, etc.). |
 | `s_dma_resample` | `1` | All | Software DMA mixer upsampling (`0` point-sampled, `1` linear interpolation). |
-| `al_hrtf` | `1` | All | Headphone HRTF 3D spatialization (`0` off, `1` auto, `2` force). |
+| `al_hrtf` | `0` | All | Headphone HRTF 3D spatialization (`0` off, `1` auto, `2` force; promoted automatically by `s_alOutputMode headphones` when `>= 1`). |
+| `s_alHrtfId` | `""` | All | Named or indexed OpenAL Soft HRTF profile override (`s_alListHrtfs` enumerates installed profiles). |
 | `al_reverb` / `al_reverb_lerp_time` | `1` / `0.5` | All | OpenAL EFX environmental reverb and preset crossfade time (seconds). |
+| `s_alOcclusion` / `s_alOcclusionStrength` | `1` / `1.0` | All | Ray-traced wall, door, and liquid sound occlusion with surface-escape bias and attenuation strength (`0.0`–`2.0`). |
+| `s_alAirAbsorption` | `2.0` | All | Per-source OpenAL EFX high-frequency distance air absorption (`0.0`–`10.0`, scaled via `AL_METERS_PER_UNIT`). |
+| `s_alAudioZones` / `s_alReverbGain` | `1` / `1.0` | All | Load compiled `.azb` BSP acoustic zone sidecars (`fntech2-audiozonesc`, `s_alZoneInfo`; falls back to runtime ray probes on custom maps) and scale wet reverb send gain. |
+| `s_doppler` / `s_alDopplerFactor` / `s_alDopplerSpeed` | `1` / `1.0` / `13500` | All | OpenAL 3D projectile Doppler pitch shift (`s_doppler_factor` and `s_doppler_speed` remain synced aliases). |
+| `s_bsp_soundpos` | `1` | `q2`, `q2-demo` | Use nearest-point AABB brush-model sound origin (`1`) vs classic midpoint (`0`). |
+| `s_dialogueVolume` | `1.0` | All | Independent volume multiplier (`0.0`–`2.0`) for spoken dialogue/briefing voice channels (`[VO]`). |
+| `s_memoryBudgetMB` | `64` (`32` on 32-bit) | All | Aggregate resident audio sample budget in MiB (`0` disables eviction; `listSounds` reports residency and `snd_trim` trims idle samples without cutting active voices). |
+| `s_asyncStreamDecode` | `1` | All | Decode soundtrack stream blocks asynchronously on `PERF-12` job workers (3-block lookahead; `0` uses synchronous main-thread decoding). |
+| `cl_subtitles` / `cl_subtitles_hold` / `cl_subtitles_scale` | `0` / `1.5` / `1.0` | All | Universal playback-driven closed captions (`0` off, `1` dialogue, `2` dialogue + SFX; loads `captions/<profile>.json` + native *Heretic II* `levelmsg.txt`, with `snd_subtitles_reload` and `subtitle_test`). |
 | `al_timescale` | `1` | All | Scale OpenAL pitch with `timescale` during slow-motion / demo playback. |
 | `ogg_enable` / `ogg_volume` | `1` / `0.7` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`). |
+| `ogg_ignoretrack0` / `ogg_showtrack` | `0` / `1` | All | Ignore silence track `0` requests and configure the HUD Now Playing toast (`0` off, `1` brief, `2` always). |
 | `ogg_menu_track` / `ogg_remap_tracks` | `""` / `1` | All | Optional main-menu music track and mission-pack track remapping. |
 | `s_q1_remastered_audio` | `1` | `q1re` | Select 2021 remastered (`1`) vs sibling retail classic `id1` (`0`) WAV sound effects. |
 

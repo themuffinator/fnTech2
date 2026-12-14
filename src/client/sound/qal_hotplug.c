@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int qal_stricmp(const char *a, const char *b)
@@ -210,6 +211,173 @@ const char *QAL_HrtfStatusToString(int status)
     case QAL_ALC_HRTF_UNSUPPORTED_FORMAT:  return "unsupported format";
     default:                               return "unknown";
     }
+}
+
+qal_output_mode_t QAL_ParseOutputMode(const char *str)
+{
+    if (!str || !*str)
+        return QAL_OUT_AUTO;
+    if (qal_stricmp(str, "headphones") == 0 || qal_stricmp(str, "headphone") == 0)
+        return QAL_OUT_HEADPHONES;
+    if (qal_stricmp(str, "speakers") == 0 || qal_stricmp(str, "stereo") == 0)
+        return QAL_OUT_SPEAKERS;
+    if (qal_stricmp(str, "quad") == 0 || qal_stricmp(str, "4.0") == 0)
+        return QAL_OUT_QUAD;
+    if (qal_stricmp(str, "5.1") == 0 || qal_stricmp(str, "surround") == 0 ||
+        qal_stricmp(str, "surround51") == 0)
+        return QAL_OUT_5POINT1;
+    if (qal_stricmp(str, "6.1") == 0 || qal_stricmp(str, "surround61") == 0)
+        return QAL_OUT_6POINT1;
+    if (qal_stricmp(str, "7.1") == 0 || qal_stricmp(str, "surround71") == 0)
+        return QAL_OUT_7POINT1;
+    return QAL_OUT_AUTO;
+}
+
+const char *QAL_OutputModeToString(qal_output_mode_t mode)
+{
+    switch (mode) {
+    case QAL_OUT_HEADPHONES: return "headphones";
+    case QAL_OUT_SPEAKERS:   return "speakers";
+    case QAL_OUT_QUAD:       return "quad";
+    case QAL_OUT_5POINT1:    return "5.1";
+    case QAL_OUT_6POINT1:    return "6.1";
+    case QAL_OUT_7POINT1:    return "7.1";
+    case QAL_OUT_AUTO:
+    default:                 return "auto";
+    }
+}
+
+const char *QAL_OutputModeAlcEnumToString(int alc_mode)
+{
+    switch (alc_mode) {
+    case QAL_ALC_MONO_SOFT:         return "mono";
+    case QAL_ALC_STEREO_SOFT:       return "stereo";
+    case QAL_ALC_STEREO_BASIC_SOFT: return "speakers (stereo basic)";
+    case QAL_ALC_STEREO_UHJ_SOFT:   return "stereo UHJ";
+    case QAL_ALC_STEREO_HRTF_SOFT:  return "headphones (HRTF)";
+    case QAL_ALC_QUAD_SOFT:         return "quad";
+    case QAL_ALC_SURROUND_5_1_SOFT: return "5.1 surround";
+    case QAL_ALC_SURROUND_6_1_SOFT: return "6.1 surround";
+    case QAL_ALC_SURROUND_7_1_SOFT: return "7.1 surround";
+    case QAL_ALC_ANY_SOFT:          return "auto";
+    default:                        return "unknown";
+    }
+}
+
+int QAL_ResolveHrtfSpecifierIndex(const char *hrtf_id_str,
+                                  const char *const *names,
+                                  int count)
+{
+    if (!hrtf_id_str || !*hrtf_id_str || count <= 0)
+        return -1;
+    if (qal_stricmp(hrtf_id_str, "default") == 0 ||
+        qal_stricmp(hrtf_id_str, "auto") == 0)
+        return -1;
+
+    bool all_digits = true;
+    for (const char *p = hrtf_id_str; *p; p++) {
+        if (!isdigit((unsigned char)*p)) {
+            all_digits = false;
+            break;
+        }
+    }
+    if (all_digits) {
+        int idx = atoi(hrtf_id_str);
+        return (idx >= 0 && idx < count) ? idx : -1;
+    }
+
+    if (!names)
+        return -1;
+
+    /* Pass 1: exact case-insensitive match */
+    for (int i = 0; i < count; i++) {
+        if (names[i] && qal_stricmp(names[i], hrtf_id_str) == 0)
+            return i;
+    }
+
+    /* Pass 2: case-insensitive substring match */
+    size_t nlen = strlen(hrtf_id_str);
+    for (int i = 0; i < count; i++) {
+        if (!names[i])
+            continue;
+        for (const char *p = names[i]; *p; p++) {
+            if (qal_strnicmp(p, hrtf_id_str, nlen) == 0)
+                return i;
+        }
+    }
+    return -1;
+}
+
+size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
+                              qal_output_mode_t out_mode, bool has_output_mode_ext,
+                              int *out_attribs, size_t max_attribs)
+{
+    if (!out_attribs || max_attribs == 0)
+        return 0;
+
+    size_t n = 0;
+    int effective_hrtf = hrtf_mode;
+    if (out_mode == QAL_OUT_HEADPHONES && effective_hrtf >= 1) {
+        /* Explicit headphones output mode activates HRTF whenever al_hrtf is Auto (1) or Force (2). */
+        effective_hrtf = 2;
+    } else if (out_mode == QAL_OUT_SPEAKERS && effective_hrtf == 1) {
+        /* Explicit desktop speakers mode disables Auto HRTF cleanly. */
+        effective_hrtf = 0;
+    } else if (out_mode == QAL_OUT_QUAD || out_mode == QAL_OUT_5POINT1 ||
+               out_mode == QAL_OUT_6POINT1 || out_mode == QAL_OUT_7POINT1) {
+        /* Multi-channel surround layouts disable stereo-only HRTF cleanly. */
+        effective_hrtf = 0;
+    }
+
+    if (has_hrtf_ext && n + 3 <= max_attribs) {
+        int hrtf_val = QAL_ALC_FALSE;
+        if (effective_hrtf == 1)
+            hrtf_val = QAL_ALC_DONT_CARE_SOFT;
+        else if (effective_hrtf >= 2)
+            hrtf_val = QAL_ALC_TRUE;
+
+        out_attribs[n++] = QAL_ALC_HRTF_SOFT;
+        out_attribs[n++] = hrtf_val;
+
+        if (hrtf_index >= 0 && effective_hrtf > 0 && n + 3 <= max_attribs) {
+            out_attribs[n++] = QAL_ALC_HRTF_ID_SOFT;
+            out_attribs[n++] = hrtf_index;
+        }
+    }
+
+    if (has_output_mode_ext && out_mode != QAL_OUT_AUTO && n + 3 <= max_attribs) {
+        int alc_mode = QAL_ALC_ANY_SOFT;
+        switch (out_mode) {
+        case QAL_OUT_HEADPHONES:
+            alc_mode = (effective_hrtf >= 2 && has_hrtf_ext)
+                ? QAL_ALC_STEREO_HRTF_SOFT
+                : QAL_ALC_STEREO_SOFT;
+            break;
+        case QAL_OUT_SPEAKERS:
+            alc_mode = QAL_ALC_STEREO_BASIC_SOFT;
+            break;
+        case QAL_OUT_QUAD:
+            alc_mode = QAL_ALC_QUAD_SOFT;
+            break;
+        case QAL_OUT_5POINT1:
+            alc_mode = QAL_ALC_SURROUND_5_1_SOFT;
+            break;
+        case QAL_OUT_6POINT1:
+            alc_mode = QAL_ALC_SURROUND_6_1_SOFT;
+            break;
+        case QAL_OUT_7POINT1:
+            alc_mode = QAL_ALC_SURROUND_7_1_SOFT;
+            break;
+        default:
+            alc_mode = QAL_ALC_ANY_SOFT;
+            break;
+        }
+        out_attribs[n++] = QAL_ALC_OUTPUT_MODE_SOFT;
+        out_attribs[n++] = alc_mode;
+    }
+
+    out_attribs[n] = 0;
+    return n;
 }
 
 void QAL_HotplugInitState(qal_hotplug_state_t *state)

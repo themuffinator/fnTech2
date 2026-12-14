@@ -245,12 +245,22 @@ client_src = [
   'src/client/screen.c',
   'src/client/sof_hud.c',
   'src/client/vid_policy.c',
+  'src/client/sound/acoustics.c',
+  'src/client/sound/acoustics.h',
+  'src/client/sound/audio_zones.c',
+  'src/client/sound/audio_zones.h',
+  'src/client/sound/budget.c',
+  'src/client/sound/budget.h',
   'src/client/sound/main.c',
   'src/client/sound/mem.c',
   'src/client/sound/qal_hotplug.c',
   'src/client/sound/qal_hotplug.h',
   'src/client/sound/qal.h',
   'src/client/sound/sound.h',
+  'src/client/sound/stream_async.c',
+  'src/client/sound/stream_async.h',
+  'src/client/sound/subtitles.c',
+  'src/client/sound/subtitles.h',
   'src/client/tent.c',
   'src/client/view.c',
   'src/client/wheel.c',
@@ -1284,6 +1294,17 @@ if get_option('build-rerelease-game')
   )
 endif
 
+  if get_option('build-client')
+    executable('fntech2-audiozonesc',
+      'tools/audiozones/fntech2_audiozonesc.c',
+      'src/client/sound/audio_zones.c',
+      include_directories: ['inc', 'src', 'version'],
+      dependencies: [cc.find_library('m', required: false)],
+      install: true,
+      install_dir: bindir,
+    )
+  endif
+
 if get_option('unit-tests')
   aspect_tests = executable('aspect_tests',
     'tests/aspect_tests.c',
@@ -1839,11 +1860,29 @@ if get_option('unit-tests')
   audio_hotplug_tests = executable('audio_hotplug_tests',
     'tests/audio_hotplug_tests.c',
     'src/client/sound/qal_hotplug.c',
+    'src/client/sound/acoustics.c',
+    'src/client/sound/audio_zones.c',
+    'src/client/sound/budget.c',
+    'src/client/sound/stream_async.c',
+    'src/client/sound/subtitles.c',
     include_directories: ['inc', 'src', 'version'],
-    dependencies: [cc.find_library('m', required: false)],
+    c_args: ['-DFNTECH2_SUBTITLES_PURE_ONLY=1'],
+    dependencies: [cc.find_library('m', required: false), dependency('threads')],
     install: false,
   )
   test('audio_hotplug_tests', audio_hotplug_tests)
+
+  if openal.found()
+    audio_dsp_loopback_tests = executable('audio_dsp_loopback_tests',
+      'tests/audio_dsp_loopback_tests.c',
+      'src/client/sound/qal_hotplug.c',
+      'src/client/sound/acoustics.c',
+      include_directories: ['inc', 'src', 'version'],
+      dependencies: [openal, cc.find_library('m', required: false)],
+      install: false,
+    )
+    test('audio_dsp_loopback_tests', audio_dsp_loopback_tests)
+  endif
 
   gamepad_motion_tests = executable('gamepad_motion_tests',
     'tests/gamepad_motion_tests.c',

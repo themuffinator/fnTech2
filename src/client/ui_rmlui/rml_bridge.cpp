@@ -490,6 +490,7 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
     snap.fps = hud->fps;
     snap.map_label = hud->map_label ? hud->map_label : "";
     snap.now_playing = hud->now_playing ? hud->now_playing : "";
+    snap.subtitle_line = hud->subtitle_line ? hud->subtitle_line : "";
     snap.show_hud = hud->show_hud;
     rt->RenderHud(snap);
 }

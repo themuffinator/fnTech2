@@ -11,18 +11,21 @@
         <div class="hud-chip" data-if="hud_now_playing != ''">{{hud_now_playing}}</div>
         <div class="hud-chip">{{hud_fps_label}}</div>
     </div>
-    <div class="hud-bottom">
-        <div class="hud-stat">
-            <div class="hud-stat-val">{{hud_health}}</div>
-            <div class="hud-stat-lbl">HEALTH</div>
-        </div>
-        <div class="hud-stat" data-if="hud_mode_label != 'Minimal'">
-            <div class="hud-stat-val">{{hud_armor}}</div>
-            <div class="hud-stat-lbl">ARMOR</div>
-        </div>
-        <div class="hud-stat">
-            <div class="hud-stat-val">{{hud_ammo}}</div>
-            <div class="hud-stat-lbl">AMMO</div>
+    <div class="hud-lower">
+        <div class="hud-subtitles" data-if="hud_subtitle_line != ''">{{hud_subtitle_line}}</div>
+        <div class="hud-bottom">
+            <div class="hud-stat">
+                <div class="hud-stat-val">{{hud_health}}</div>
+                <div class="hud-stat-lbl">HEALTH</div>
+            </div>
+            <div class="hud-stat" data-if="hud_mode_label != 'Minimal'">
+                <div class="hud-stat-val">{{hud_armor}}</div>
+                <div class="hud-stat-lbl">ARMOR</div>
+            </div>
+            <div class="hud-stat">
+                <div class="hud-stat-val">{{hud_ammo}}</div>
+                <div class="hud-stat-lbl">AMMO</div>
+            </div>
         </div>
     </div>
 </div>

@@ -620,8 +620,10 @@ sfxcache_t *S_LoadSound(sfx_t *s)
 
 // see if still in memory
     sc = s->cache;
-    if (sc)
+    if (sc) {
+        s->last_used_ms = Sys_Milliseconds();
         return sc;
+    }
 
 // don't retry after error
     if (s->error)
@@ -697,6 +699,8 @@ sfxcache_t *S_LoadSound(sfx_t *s)
     }
 
     sc = s_api->upload_sfx(s);
+    if (sc)
+        S_OnSfxCached(s);
 
     if (s_info.format != FORMAT_PCM && s_info.data)
         FS_FreeTempMem(s_info.data);

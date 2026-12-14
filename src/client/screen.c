@@ -2841,6 +2841,65 @@ static void SCR_DrawNowPlaying(color_t base_color)
     SCR_DrawString(box_x + 3 + pad_x, box_y + pad_y, UI_DROPSHADOW, fg, line);
 }
 
+static void SCR_DrawSubtitles(color_t base_color)
+{
+    s_subtitle_line_t lines[4];
+    size_t count = S_Subtitles_GetVisible(lines, q_countof(lines));
+    if (count == 0)
+        return;
+
+    int pad_x = 10;
+    int pad_y = 4;
+    int line_gap = 3;
+    int max_chars = (scr.hud_width - 48) / CONCHAR_WIDTH;
+    if (max_chars < 24) max_chars = 24;
+    if (max_chars > 72) max_chars = 72;
+
+    /* Anchor safely above classic Q2/Q1 bottom status bar (~56 px clearance) */
+    int bottom_y = scr.hud_height - 58;
+    if (bottom_y < 40)
+        bottom_y = scr.hud_height - 16;
+
+    for (int i = (int)count - 1; i >= 0; i--) {
+        char formatted[340];
+        if (lines[i].speaker[0]) {
+            Q_snprintf(formatted, sizeof(formatted), "%s: %s", lines[i].speaker, lines[i].text);
+        } else {
+            Q_strlcpy(formatted, lines[i].text, sizeof(formatted));
+        }
+
+        int len = (int)strlen(formatted);
+        if (len > max_chars) {
+            formatted[max_chars - 3] = '.';
+            formatted[max_chars - 2] = '.';
+            formatted[max_chars - 1] = '.';
+            formatted[max_chars] = '\0';
+            len = max_chars;
+        }
+
+        int text_w = len * CONCHAR_WIDTH;
+        int box_w = text_w + pad_x * 2 + 4;
+        int box_h = CONCHAR_HEIGHT + pad_y * 2;
+        int box_x = (scr.hud_width - box_w) / 2;
+        int box_y = bottom_y - box_h;
+        if (box_x < 8) box_x = 8;
+        if (box_y < 24) break;
+
+        float a = lines[i].alpha * (base_color.a / 255.0f);
+        color_t bg = COLOR_RGBA(8, 12, 16, (int)Q_rint(210.0f * a));
+        color_t accent = lines[i].is_dialogue
+            ? COLOR_RGBA(245, 158, 11, (int)Q_rint(240.0f * a))
+            : COLOR_RGBA(96, 165, 250, (int)Q_rint(230.0f * a));
+        color_t fg = COLOR_RGBA(245, 248, 252, (int)Q_rint(255.0f * a));
+
+        R_DrawFill32(box_x, box_y, box_w, box_h, bg);
+        R_DrawFill32(box_x, box_y, 3, box_h, accent);
+        SCR_DrawString(box_x + 3 + pad_x, box_y + pad_y, UI_DROPSHADOW, fg, formatted);
+
+        bottom_y = box_y - line_gap;
+    }
+}
+
 static void SCR_Draw2D(void)
 {
     if (scr_draw2d->integer <= 0)
@@ -2897,8 +2956,10 @@ static void SCR_Draw2D(void)
 
     SCR_DrawPause(color);
 
-    if (!modern_hud)
+    if (!modern_hud) {
         SCR_DrawNowPlaying(color);
+        SCR_DrawSubtitles(color);
+    }
 
     // debug stats have no alpha
 
@@ -2929,6 +2990,7 @@ static void SCR_DrawActive(void)
                     scr.hud_width = Q_rint(r_config.width * scr.hud_scale);
                     color_t color = COLOR_SETA_F(COLOR_WHITE, Cvar_ClampValue(scr_alpha, 0, 1));
                     SCR_DrawNowPlaying(color);
+                    SCR_DrawSubtitles(color);
                     R_SetScale(1.0f);
                 }
             }

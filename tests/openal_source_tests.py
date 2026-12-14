@@ -93,3 +93,82 @@ def test_aud02_openal_hotplug_spatial_and_soundtrack_contracts() -> None:
         assert token in menu, f"Classic Sound Setup missing {token}"
     for token in ('"al_device"', '"al_hrtf"', '"al_reverb"', '"s_doppler"', '"s_bsp_soundpos"', '"ogg_ignoretrack0"', '"ogg_showtrack"'):
         assert token in rml_cpp, f"Modern RmlUi Settings missing {token}"
+
+
+def test_aud03_spatial_acoustics_speaker_modes_and_audio_zones_contracts() -> None:
+    qal_c = (ROOT / "src" / "client" / "sound" / "qal.c").read_text(encoding="utf-8")
+    al_c = (ROOT / "src" / "client" / "sound" / "al.c").read_text(encoding="utf-8")
+    dma_c = (ROOT / "src" / "client" / "sound" / "dma.c").read_text(encoding="utf-8")
+    presets_c = (ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    compiler_c = (ROOT / "tools" / "audiozones" / "fntech2_audiozonesc.c").read_text(encoding="utf-8")
+
+    # Speaker output modes & named HRTF profiles
+    assert 's_alOutputMode = Cvar_Get("s_alOutputMode"' in qal_c
+    assert 's_alHrtfId = Cvar_Get("s_alHrtfId"' in qal_c
+    assert "ALC_SOFT_output_mode" in qal_c
+    assert "alcGetStringiSOFT" in qal_c
+    assert "s_alListHrtfs" in al_c
+
+    # Wall/door/liquid occlusion, air absorption, Doppler aliases, .azb zones & UI dry bus
+    for token in (
+        'Cvar_Get("s_alOcclusion"',
+        'Cvar_Get("s_alOcclusionStrength"',
+        'Cvar_Get("s_alAirAbsorption"',
+        'Cvar_Get("s_alAudioZones"',
+        'Cvar_Get("s_alDopplerFactor"',
+        'Cvar_Get("s_alDopplerSpeed"',
+        "AL_AIR_ABSORPTION_FACTOR",
+        "AL_METERS_PER_UNIT",
+        "SND_BUS_UI_DRY",
+        "AZB_Evaluate(",
+        "s_alZoneInfo",
+        "S_Acoustics_ComputeFilter(",
+    ):
+        assert token in al_c, f"al.c missing AUD-03 token: {token}"
+
+    assert "SND_BUS_UI_DRY" in dma_c
+    assert '"s_alOcclusion"' in presets_c
+    assert '"s_alAirAbsorption"' in presets_c
+
+    # Offline BSP acoustic zone compiler supports Q2 IBSP, Q2RE QBSP, Q1 BSP29/BSP2, audit & dump
+    for token in ("--from-bsp", "--audit", "--dump", "--merge", "AZB_SerializeBinary", "AZB_Audit"):
+        assert token in compiler_c, f"fntech2_audiozonesc.c missing {token}"
+
+    # UI exposure
+    for token in ("s_alOutputMode", "s_alOcclusion", "s_alOcclusionStrength", "s_alAirAbsorption", "s_alAudioZones"):
+        assert token in menu, f"Classic Sound Setup missing AUD-03 {token}"
+        assert f'"{token}"' in rml_cpp, f"Modern RmlUi Settings missing AUD-03 {token}"
+
+
+def test_aud04_memory_budget_async_stream_and_subtitles_contracts() -> None:
+    main_c = (ROOT / "src" / "client" / "sound" / "main.c").read_text(encoding="utf-8")
+    ogg_c = (ROOT / "src" / "client" / "sound" / "ogg.c").read_text(encoding="utf-8")
+    sub_c = (ROOT / "src" / "client" / "sound" / "subtitles.c").read_text(encoding="utf-8")
+    sdl_c = (ROOT / "src" / "unix" / "video" / "sdl.c").read_text(encoding="utf-8")
+    screen_c = (ROOT / "src" / "client" / "screen.c").read_text(encoding="utf-8")
+    hud_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "hud.rml").read_text(encoding="utf-8")
+    menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # Audio memory budget, listSounds, snd_trim, S_TrimMemory, SDL_EVENT_LOW_MEMORY
+    for token in ('Cvar_Get("s_memoryBudgetMB"', 'Cvar_Get("s_dialogueVolume"', '"listSounds"', '"snd_trim"', "S_TrimMemory("):
+        assert token in main_c, f"sound/main.c missing AUD-04 token: {token}"
+    assert "SDL_EVENT_LOW_MEMORY" in sdl_c
+    assert "S_TrimMemory(" in sdl_c
+
+    # Worker-thread async Ogg/Vorbis stream decoding
+    for token in ('Cvar_Get("s_asyncStreamDecode"', "S_AsyncStream_Create(", "Jobs_SubmitList(", "S_AsyncStream_Push(", "S_AsyncStream_Pop("):
+        assert token in ogg_c, f"sound/ogg.c missing AUD-04 token: {token}"
+
+    # Universal playback-driven dialogue subtitles
+    for token in ('Cvar_Get("cl_subtitles"', 'Cvar_Get("cl_subtitles_hold"', 'Cvar_Get("cl_subtitles_scale"', "levelmsg.txt", "Loc_Localize("):
+        assert token in sub_c, f"sound/subtitles.c missing AUD-04 token: {token}"
+    assert "SCR_DrawSubtitles(" in screen_c
+    assert "hud_subtitle_line" in hud_rml
+
+    # UI exposure
+    for token in ("s_dialogueVolume", "cl_subtitles", "s_asyncStreamDecode", "s_memoryBudgetMB"):
+        assert token in menu, f"Classic Sound Setup missing AUD-04 {token}"
+        assert f'"{token}"' in rml_cpp, f"Modern RmlUi Settings missing AUD-04 {token}"

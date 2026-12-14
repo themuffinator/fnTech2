@@ -32,12 +32,36 @@ extern "C" {
 #define QAL_ALC_TRUE                        1
 #define QAL_ALC_DONT_CARE_SOFT              0x0002
 #define QAL_ALC_HRTF_SOFT                   0x1992
+#define QAL_ALC_HRTF_ID_SOFT                0x1996
 #define QAL_ALC_HRTF_DISABLED_SOFT          0x0000
 #define QAL_ALC_HRTF_ENABLED_SOFT           0x0001
 #define QAL_ALC_HRTF_DENIED_SOFT            0x0002
 #define QAL_ALC_HRTF_REQUIRED_SOFT          0x0003
 #define QAL_ALC_HRTF_HEADPHONES_DETECTED    0x0004
 #define QAL_ALC_HRTF_UNSUPPORTED_FORMAT     0x0005
+
+/* ALC_SOFT_output_mode constants */
+#define QAL_ALC_OUTPUT_MODE_SOFT            0x19AC
+#define QAL_ALC_ANY_SOFT                    0x19AD
+#define QAL_ALC_MONO_SOFT                   0x1500
+#define QAL_ALC_STEREO_SOFT                 0x1501
+#define QAL_ALC_STEREO_BASIC_SOFT           0x19AE
+#define QAL_ALC_STEREO_UHJ_SOFT             0x19AF
+#define QAL_ALC_STEREO_HRTF_SOFT            0x19B2
+#define QAL_ALC_QUAD_SOFT                   0x1503
+#define QAL_ALC_SURROUND_5_1_SOFT           0x1504
+#define QAL_ALC_SURROUND_6_1_SOFT           0x1505
+#define QAL_ALC_SURROUND_7_1_SOFT           0x1506
+
+typedef enum {
+    QAL_OUT_AUTO = 0,
+    QAL_OUT_HEADPHONES,
+    QAL_OUT_SPEAKERS,
+    QAL_OUT_QUAD,
+    QAL_OUT_5POINT1,
+    QAL_OUT_6POINT1,
+    QAL_OUT_7POINT1,
+} qal_output_mode_t;
 
 #define QAL_HOTPLUG_POLL_INTERVAL_MS        250ULL
 #define QAL_HOTPLUG_RETRY_BACKOFF_MS        1000ULL
@@ -82,7 +106,16 @@ bool QAL_DeviceListContains(const char *double_nul_list, const char *target_name
 void QAL_FormatDeviceDisplayName(const char *raw_name, char *out_buf, size_t out_size, size_t max_chars);
 
 size_t QAL_BuildHrtfAttribs(int hrtf_mode, bool has_hrtf_ext, int *out_attribs, size_t max_attribs);
+size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
+                              qal_output_mode_t out_mode, bool has_output_mode_ext,
+                              int *out_attribs, size_t max_attribs);
 const char *QAL_HrtfStatusToString(int status);
+qal_output_mode_t QAL_ParseOutputMode(const char *str);
+const char *QAL_OutputModeToString(qal_output_mode_t mode);
+const char *QAL_OutputModeAlcEnumToString(int alc_mode);
+int QAL_ResolveHrtfSpecifierIndex(const char *hrtf_id_str,
+                                  const char *const *names,
+                                  int count);
 
 void QAL_HotplugInitState(qal_hotplug_state_t *state);
 qal_hotplug_action_t QAL_EvaluateHotplug(qal_hotplug_state_t *state, const qal_hotplug_input_t *in);

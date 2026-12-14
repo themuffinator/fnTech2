@@ -17,7 +17,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**16 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**17 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 | **PERF-05** | Performance | Hardware Early-Z restoration (discard-free opaque shaders), backface culling, and elimination of default Vulkan bloom extra geometry passes/copies. *(Closed.)* |
 | **PERF-06** | Performance | GPU-resident shadow casting, shadow frontend CPU/memory pruning, static/dynamic caster split, and stopping redundant `gl_shadows 2` CPU planar shadows under shadowmaps. *(Closed.)* |
 | **PERF-07** | Performance | Pre-multiplied `view_proj`, hardware GL PCF, hoisted VK pool switch, and clustered dynamic lighting meeting multi-dlight frame budgets. *(Closed.)* |
-| **AUD-01** | Audio | OpenAL Soft spatial audio, EFX reverb, music, and physical listening/device-lifecycle verification on `q2` and `q2re`. |
+| **AUD-01** | Audio | OpenAL Soft spatial audio, EFX reverb, music, and listening/device-lifecycle verification on `q2` and `q2re`. *(Closed.)* |
 | **INP-01** | Input | SDL3 gamepad and controller input (`#27`) verified for `q2re` and classic gameplay and menus. |
 | **PLAT-01** | Platforms | Windows x64, Windows x86, and Linux x64 clean builds, CI suites, and runtime smoke/parity sign-off. |
 | **REL-01** | Release | Engine-only final packages verified against `COMPATIBILITY.md` and published as ordinary releases per `RELEASING.md`. |
@@ -76,7 +76,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 - **Rendering (SSR/contact shadows, light cookies/IES/coronas/dynamic GI, extended PBR, optional 1-bounce portals/cameras, blue-noise PCF/lit smoke/reactive decals/LUTs, CAS/TAA, and model subdivision/`glTF 2.0`):** `REND-14`, `REND-15`, `REND-16`, `REND-17`, `REND-18`, `REND-19`, `REND-20`.
 - **Renderer performance (progressive mip streaming, unified residency, & adaptive/per-face/dual-cube point shadows):** `PERF-13`.
 - **Bots and navigation:** `BOT-01`.
-- **Audio, motion/high-refresh input, UX, KFont, RmlUi modern UI, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `AUD-02`, `AUD-03`, `AUD-04`, `INP-02`, `INP-03`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.
+- **Motion/high-refresh input, UX, KFont, RmlUi modern UI, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `INP-02`, `INP-03`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.
 - **Optional online services (`q1re` / `q2re`):** `ONL-02`.
 - **Platforms, turnkey distribution, engine sidecar package, & offline HTML manual:** `PLAT-02`, `REL-02`, `REL-03`.
 

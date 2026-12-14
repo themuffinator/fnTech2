@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/input.h"
 #include "client/input_policy.h"
 #include "client/keys.h"
+#include "client/sound/sound.h"
 #include "client/ui.h"
 #include "client/video.h"
 #include "refresh/refresh.h"
@@ -1010,6 +1011,9 @@ static void pump_events(void)
         switch (event.type) {
         case SDL_EVENT_QUIT:
             Com_Quit(NULL, ERR_DISCONNECT);
+            break;
+        case SDL_EVENT_LOW_MEMORY:
+            S_TrimMemory(true);
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:

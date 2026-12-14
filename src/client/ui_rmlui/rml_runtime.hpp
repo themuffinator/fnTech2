@@ -109,6 +109,7 @@ struct HudSnapshot {
     int fps = 60;
     std::string map_label;
     std::string now_playing;
+    std::string subtitle_line;
     bool show_hud = false;
 };
 

@@ -1,0 +1,109 @@
+{
+  "record": "2026-12-14-audio-gates-closure",
+  "date": "2026-12-14",
+  "tasks_closed": ["AUD-01", "AUD-02", "AUD-03", "AUD-04"],
+  "builds_verified": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "build_dir": "meson/build/win64-dev",
+      "compiler": "msvc 19.50.35724",
+      "openal_soft": "1.24.3",
+      "werror": true,
+      "meson_tests": "36/36 passed"
+    },
+    {
+      "platform": "windows",
+      "arch": "x86",
+      "build_dir": "meson/build/win32-dev",
+      "compiler": "msvc 19.44.35222",
+      "openal_soft": "1.24.3",
+      "werror": true,
+      "meson_tests": "36/36 passed"
+    },
+    {
+      "platform": "linux-wsl2",
+      "arch": "x64",
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "compiler": "gcc 13.3.0 (Ubuntu 24.04)",
+      "openal_soft": "1.23.1",
+      "tests_passed": [
+        "audio_hotplug_tests",
+        "audio_dsp_loopback_tests",
+        "presets_tests",
+        "rmlui_core_tests",
+        "core_features_tests"
+      ]
+    }
+  ],
+  "python_tests": {
+    "openal_source_tests.py": "7/7 passed",
+    "docs_links_tests.py": "passed",
+    "generate_docs_tests.py": "3/3 passed"
+  },
+  "dsp_loopback_measurements": {
+    "windows_x64_alsoft_1_24_3": {
+      "hrtf_status": "enabled",
+      "left_rms": [0.1429, 0.0646],
+      "right_rms": [0.0653, 0.1430],
+      "distance_near_vs_far_rms": [0.1940, 0.0216],
+      "occlusion_6khz_open_vs_occluded_rms": [0.1191, 0.0102],
+      "air_absorption_6khz_0_vs_8_rms": [0.00665, 0.00062],
+      "efx_reverb_tail_world_vs_ui_dry_rms": [0.14250, 0.00002],
+      "doppler_1khz_approach_vs_recede_hz": [1176.0, 872.0],
+      "dialogue_bus_1_0_vs_0_25_rms": [0.2431, 0.0631]
+    },
+    "linux_x64_alsoft_1_23_1": {
+      "hrtf_status": "enabled",
+      "left_rms": [0.1429, 0.0646],
+      "right_rms": [0.0653, 0.1430],
+      "distance_near_vs_far_rms": [0.1940, 0.0216],
+      "occlusion_6khz_open_vs_occluded_rms": [0.1191, 0.0102],
+      "air_absorption_6khz_0_vs_8_rms": [0.00665, 0.00062],
+      "efx_reverb_tail_world_vs_ui_dry_rms": [0.07562, 0.00002],
+      "doppler_1khz_approach_vs_recede_hz": [1176.0, 872.0],
+      "dialogue_bus_1_0_vs_0_25_rms": [0.2431, 0.0631]
+    }
+  },
+  "audiozones_compiler": {
+    "q2_base1_ibsp38": {"bytes": 11434, "zones": 73, "portals": 120, "non_reciprocal": 0, "oversized": 0, "coverage_pct": 32.1},
+    "q2re_mgu1m1_qbsp": {"bytes": 12305, "zones": 64, "portals": 156, "non_reciprocal": 0, "oversized": 0, "coverage_pct": 51.3},
+    "q1_start_bsp29": {"bytes": 692, "zones": 4, "portals": 8, "non_reciprocal": 0, "oversized": 0, "coverage_pct": 68.2}
+  },
+  "live_probes": {
+    "windows_x64_q2re": {
+      "renderers": ["opengl", "vulkan"],
+      "wasapi_endpoints": 4,
+      "sample_rate_hz": 48000,
+      "azb_active_zone": "bsp_stone-room_045",
+      "azb_portal_blend": "bsp_stone-room_021 (49.0%)",
+      "async_ogg_stream": "Track 10 [OGG] (0.10 MiB ring)",
+      "memory_trim_evictions": 120,
+      "dma_fallback": "DirectSound 44100 Hz 16-bit stereo -> OpenAL Soft"
+    },
+    "windows_x86_q2": {
+      "retail_module": "E:\\Games\\q2Clean\\baseq2\\gamex86.dll",
+      "azb_active_zone": "bsp_hallway_055",
+      "azb_portal_blend": "bsp_stone-room_054 (46.0%)",
+      "memory_trim_evictions": 54,
+      "dma_fallback": "DirectSound 44100 Hz -> OpenAL Soft"
+    },
+    "windows_x64_q1": {
+      "azb_active_zone": "bsp_hall_002",
+      "azb_portal_blend": "bsp_hall_000 (22.9%)",
+      "subtitles_verified": true
+    },
+    "windows_x86_heretic2": {
+      "levelmsg_captions_indexed": 46,
+      "reverb_fallback": "runtime ray-probe fallback"
+    },
+    "linux_x64_pulseaudio": {
+      "profiles": ["q2", "q2re", "q1"],
+      "hrtf_profiles": ["Default HRTF", "Built-In HRTF"],
+      "hotplug_unplug_migration": "fnTech2_Hotplug_Test_Sink -> RDP Sink (q2 and q2re)",
+      "hotplug_replug_auto_restore": "RDP Sink -> fnTech2_Hotplug_Test_Sink (q2 and q2re)",
+      "q2_memory_trim_evictions": 53,
+      "sdl3_dma_roundtrip": "SDL 3.4.22 dummy driver (16384 samples @ 44100 Hz) -> OpenAL Soft"
+    }
+  }
+}
