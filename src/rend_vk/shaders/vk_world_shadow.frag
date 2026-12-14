@@ -280,10 +280,32 @@ const vec2 k_shadow_poisson[16] = vec2[16](
     vec2(-0.298, -0.918), vec2( 0.196,  0.942)
 );
 
+const vec2 k_shadow_vogel[12] = vec2[12](
+    vec2( 0.2041,  0.0000), vec2(-0.2607,  0.2387),
+    vec2( 0.0398, -0.4547), vec2( 0.3490,  0.4122),
+    vec2(-0.6066, -0.0879), vec2( 0.5347, -0.4153),
+    vec2(-0.1507,  0.7206), vec2(-0.3795, -0.6933),
+    vec2( 0.8135,  0.0701), vec2(-0.7995,  0.3881),
+    vec2( 0.3474, -0.8706), vec2( 0.3693,  0.9073)
+);
+
+float shadow_vogel_noise() {
+    float bn = fract(52.9829189 *
+                     fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+#ifdef VK_WORLD_PBR_ENABLED
+    if (r18_shadow_fx.z > 0.5) {
+        vec2 uv = (mod(floor(gl_FragCoord.xy), 64.0) + vec2(0.5)) * (1.0 / 64.0);
+        bn = textureLod(pbr_brdf_lut, uv, 0.0).b;
+    }
+#endif
+    return fract(bn + r18_shadow_fx.y);
+}
+
 mat2 shadow_disk_rotation() {
-    float angle = fract(52.9829189 *
-                        fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) *
-                  6.28318530718;
+    float angle = (r18_shadow_fx.x > 0.5 ? shadow_vogel_noise()
+        : fract(52.9829189 *
+                fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) *
+        6.28318530718;
     float s = sin(angle);
     float c = cos(angle);
     return mat2(c, -s, s, c);
@@ -308,11 +330,12 @@ vec2 shadow_receiver_plane_bias(mat4 m, vec4 clip, vec3 normal) {
     return vec2(dot(gz, tu), dot(gz, tv)) / denom;
 }
 
-#define VK_SHADOW_PCF_12(SAMPLER, TCXY, LAYER, DEPTH, SCALED_ROT, RP_BIAS, MAX_RP, UV_MIN, UV_MAX, OUT_VAL) \
+#define VK_SHADOW_PCF_12(SAMPLER, TCXY, LAYER, DEPTH, SCALED_ROT, RP_BIAS, MAX_RP, UV_MIN, UV_MAX, VOGEL_W, OUT_VAL) \
     do { \
         float _acc = 0.0; \
         for (int _i = 0; _i < 12; _i++) { \
-            vec2 _uv = clamp((TCXY) + (SCALED_ROT) * k_shadow_poisson[_i], (UV_MIN), (UV_MAX)); \
+            vec2 _tap = mix(k_shadow_poisson[_i], k_shadow_vogel[_i], (VOGEL_W)); \
+            vec2 _uv = clamp((TCXY) + (SCALED_ROT) * _tap, (UV_MIN), (UV_MAX)); \
             float _tz = (DEPTH) + clamp(dot(_uv - (TCXY), (RP_BIAS)), -(MAX_RP), (MAX_RP) * 0.5); \
             _acc += texture((SAMPLER), vec4(_uv, (LAYER), _tz)); \
         } \
@@ -347,32 +370,6 @@ vec2 shadow_receiver_plane_bias(mat4 m, vec4 clip, vec3 normal) {
         (OUT_DEPTH) = _dep; \
     } while (false)
 
-float shadow_vogel_noise() {
-    float bn = fract(52.9829189 *
-                     fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-#ifdef VK_WORLD_PBR_ENABLED
-    if (r18_shadow_fx.z > 0.5) {
-        vec2 uv = (mod(floor(gl_FragCoord.xy), 64.0) + vec2(0.5)) * (1.0 / 64.0);
-        bn = textureLod(pbr_brdf_lut, uv, 0.0).b;
-    }
-#endif
-    return fract(bn + r18_shadow_fx.y);
-}
-
-#define VK_SHADOW_PCF_VOGEL(SAMPLER, TCXY, LAYER, DEPTH, RADIUS_UV, RP_BIAS, MAX_RP, UV_MIN, UV_MAX, TAPS, BASE_ANG, OUT_VAL) \
-    do { \
-        float _acc = 0.0; \
-        float _inv_n = 1.0 / float((TAPS)); \
-        for (int _i = 0; _i < (TAPS); _i++) { \
-            float _r = sqrt((float(_i) + 0.5) * _inv_n) * (RADIUS_UV); \
-            float _a = float(_i) * 2.39996323 + (BASE_ANG); \
-            vec2 _uv = clamp((TCXY) + vec2(cos(_a), sin(_a)) * _r, (UV_MIN), (UV_MAX)); \
-            float _tz = (DEPTH) + clamp(dot(_uv - (TCXY), (RP_BIAS)), -(MAX_RP), (MAX_RP) * 0.5); \
-            _acc += texture((SAMPLER), vec4(_uv, (LAYER), _tz)); \
-        } \
-        (OUT_VAL) = _acc * _inv_n; \
-    } while (false)
-
 float shadow_pcf_depth_pl(int pool, float layer, float texel_size, vec3 tc,
                           float bias, float radius_texels, mat2 rot,
                           vec2 rp_bias, int tap_count) {
@@ -382,21 +379,8 @@ float shadow_pcf_depth_pl(int pool, float layer, float texel_size, vec3 tc,
     vec2 uv_min = vec2(0.5 * texel_size);
     vec2 uv_max = vec2(1.0 - 0.5 * texel_size);
     float result = 0.0;
-    if (r18_shadow_fx.x > 0.5) {
-        int vtaps = clamp(int(r18_shadow_fx.x + 0.5), 5, 9);
-        float base_ang = shadow_vogel_noise() * 6.28318530718;
-        switch (pool) {
-            case 0: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[0], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            case 1: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[1], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            case 2: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[2], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            case 3: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[3], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            case 4: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[4], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            case 5: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[5], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-            default: VK_SHADOW_PCF_VOGEL(shadow_sampler_cmp[6], tc.xy, layer, depth, radius_uv, rp_bias, max_rp_shift, uv_min, uv_max, vtaps, base_ang, result); break;
-        }
-        return result;
-    }
     mat2 scaled_rot = rot * radius_uv;
+    float vogel_w = step(0.5, r18_shadow_fx.x);
     if (tap_count > 12) {
         switch (pool) {
             case 0: VK_SHADOW_PCF_16(shadow_sampler_cmp[0], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
@@ -409,13 +393,13 @@ float shadow_pcf_depth_pl(int pool, float layer, float texel_size, vec3 tc,
         }
     } else {
         switch (pool) {
-            case 0: VK_SHADOW_PCF_12(shadow_sampler_cmp[0], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            case 1: VK_SHADOW_PCF_12(shadow_sampler_cmp[1], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            case 2: VK_SHADOW_PCF_12(shadow_sampler_cmp[2], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            case 3: VK_SHADOW_PCF_12(shadow_sampler_cmp[3], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            case 4: VK_SHADOW_PCF_12(shadow_sampler_cmp[4], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            case 5: VK_SHADOW_PCF_12(shadow_sampler_cmp[5], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
-            default: VK_SHADOW_PCF_12(shadow_sampler_cmp[6], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, result); break;
+            case 0: VK_SHADOW_PCF_12(shadow_sampler_cmp[0], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            case 1: VK_SHADOW_PCF_12(shadow_sampler_cmp[1], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            case 2: VK_SHADOW_PCF_12(shadow_sampler_cmp[2], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            case 3: VK_SHADOW_PCF_12(shadow_sampler_cmp[3], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            case 4: VK_SHADOW_PCF_12(shadow_sampler_cmp[4], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            case 5: VK_SHADOW_PCF_12(shadow_sampler_cmp[5], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
+            default: VK_SHADOW_PCF_12(shadow_sampler_cmp[6], tc.xy, layer, depth, scaled_rot, rp_bias, max_rp_shift, uv_min, uv_max, vogel_w, result); break;
         }
     }
     return result;
@@ -551,7 +535,7 @@ bool shadow_project_page(int page, vec3 world_pos, vec3 normal,
     return true;
 }
 
-float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal) {
+float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal, bool allow_dual_cube) {
     int pool = shadow_page_pool(page);
     float layer = float(shadow_page_layer(page));
     float texel_size = shadow_page_table.pages[page].params.y;
@@ -605,15 +589,11 @@ float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal) {
                                           bias, rp_bias);
         }
     }
-    int dyn_layer = shadow_page_dyn_layer(page);
-    if (dyn_layer >= 0 && SHADOW_FILTER_SPEC != 2 && result > 0.001) {
-        float dl = float(dyn_layer);
-        float dvis = (SHADOW_FILTER_SPEC == 0 || filter_mode < 0.5)
-            ? shadow_compare_depth_pl(pool, dl, tc.xy, tc.z - bias)
-            : shadow_pcf_depth_pl(pool, dl, texel_size, tc, bias,
-                                  max(shadow_global.z, 0.25),
-                                  shadow_disk_rotation(), rp_bias, 12);
-        result = min(result, dvis);
+    if (allow_dual_cube && SHADOW_FILTER_SPEC != 2 && result > 0.001) {
+        int dyn_layer = shadow_page_dyn_layer(page);
+        if (dyn_layer >= 0) {
+            result = min(result, shadow_compare_depth_pl(pool, float(dyn_layer), tc.xy, tc.z - bias));
+        }
     }
     result = clamp(result, 0.0, 1.0);
     return mix(1.0, result, clamp(shadow_global.y, 0.0, 1.0));
@@ -668,9 +648,9 @@ float shadow_sun_factor(vec3 world_pos, vec3 normal) {
     if (p0 < 0) {
         return 1.0;
     }
-    float f0 = shadow_filter_page(p0, clip0, tc0, normal);
+    float f0 = shadow_filter_page(p0, clip0, tc0, normal, false);
     if (p1 >= 0) {
-        float f1 = shadow_filter_page(p1, clip1, tc1, normal);
+        float f1 = shadow_filter_page(p1, clip1, tc1, normal, false);
         return mix(f1, f0, smoothstep(0.0, 0.12, cov0));
     }
     if (cov0 > 0.12 && p0 + 1 < first_page + page_count) {
@@ -687,7 +667,7 @@ float shadow_sample_page(int page, vec3 world_pos, vec3 normal) {
     if (!shadow_project_page(page, world_pos, normal, clip, tc, covered)) {
         return 1.0;
     }
-    return shadow_filter_page(page, clip, tc, normal);
+    return shadow_filter_page(page, clip, tc, normal, true);
 }
 
 float shadow_point_page(vec4 pages0, vec4 pages1, vec3 light_to_frag) {
@@ -805,8 +785,8 @@ vec3 eval_light_cookie(vec4 cone, vec4 pages1, vec3 light_to_pos) {
     if (r15_cookies.x < 0.5) {
         return vec3(1.0);
     }
-    int packed = int(floor(pages1.w + 0.5));
-    int cidx = (packed >> 1) & 31;
+    int pkd = int(floor(pages1.w + 0.5));
+    int cidx = (pkd >> 1) & 31;
     if (cidx <= 0 || float(cidx) >= r15_cookies.y) {
         return vec3(1.0);
     }
@@ -815,7 +795,7 @@ vec3 eval_light_cookie(vec4 cone, vec4 pages1, vec3 light_to_pos) {
         return vec3(1.0);
     }
     vec3 dir = light_to_pos / dist;
-    float rot_rad = float((packed >> 6) & 63) * (6.28318530718 / 64.0);
+    float rot_rad = float((pkd >> 6) & 63) * (6.28318530718 / 64.0);
     if (cidx == 4) {
         rot_rad += r15_cookies.z * 1.8;
     }

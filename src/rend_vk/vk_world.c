@@ -7640,12 +7640,14 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
           ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
       const char *tname = face->texinfo->name ? face->texinfo->name : "";
+      const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
       const bool is_mirror = Q_stristr(tname, "mirror") ||
                              Q_stristr(tname, "reflect") ||
                              (fsc && fsc->mirror);
       const bool is_portal = want_portals &&
-          ((fsc && fsc->portal) || Q_stristr(tname, "portal") != NULL);
-      const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target : NULL;
+          ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal") != NULL);
+      const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
+          : ((fmat && fmat->camera_target[0]) ? fmat->camera_target : NULL);
       const bool is_camera = want_portals && has_map_cams &&
           (cam_tgt != NULL || Q_stristr(tname, "camera") != NULL || Q_stristr(tname, "monitor") != NULL);
       const bool is_water = want_water_reflect && (face->texinfo->draw_flags & SURF_WARP) != 0;
