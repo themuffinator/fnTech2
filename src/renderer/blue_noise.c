@@ -385,12 +385,12 @@ bool R_ColorLut_GenerateIdentity(int dim, r_color_lut_t *out)
             }
         }
     }
-    R_ColorLut_Free(out);
+    memset(out, 0, sizeof(*out));
     out->dim = dim;
     out->width = w;
     out->height = h;
     out->rgba = rgba;
-    out->generation++;
+    out->generation = 1u;
     Q_strlcpy(out->path, "<identity>", sizeof(out->path));
     return true;
 }
@@ -480,13 +480,20 @@ static void r_bn_refresh_lut_from_cvar(void)
     }
 
     if (!Q_stricmp(want, "identity") || !Q_stricmp(want, "neutral")) {
-        R_ColorLut_GenerateIdentity(16, &r_bn_active_lut);
+        uint32_t prev_gen = r_bn_active_lut.generation;
+        R_ColorLut_Free(&r_bn_active_lut);
+        if (R_ColorLut_GenerateIdentity(16, &r_bn_active_lut)) {
+            r_bn_active_lut.generation = prev_gen + 1u;
+        }
         return;
     }
 
     /* Built-in procedural cinema/cool/warm presets when named directly */
     if (!Q_stricmp(want, "film") || !Q_stricmp(want, "cool") || !Q_stricmp(want, "warm")) {
+        uint32_t prev_gen = r_bn_active_lut.generation;
+        R_ColorLut_Free(&r_bn_active_lut);
         if (R_ColorLut_GenerateIdentity(16, &r_bn_active_lut)) {
+            r_bn_active_lut.generation = prev_gen + 1u;
             const int cnt = r_bn_active_lut.width * r_bn_active_lut.height;
             for (int i = 0; i < cnt; ++i) {
                 byte *px = r_bn_active_lut.rgba + (size_t)i * 4u;

@@ -4959,7 +4959,7 @@ static int test_rend18_bluenoise_vogel_smoke_and_lut(void)
     CHECK(!R_ColorLut_ValidateDims(100, 16, &dim));
     CHECK(!R_ColorLut_ValidateDims(0, 0, &dim));
 
-    r_color_lut_t lut;
+    r_color_lut_t lut = { 0 };
     CHECK(R_ColorLut_GenerateIdentity(16, &lut));
     vec3_t in_c = { 0.37f, 0.62f, 0.81f }, out_c;
     R_ColorLut_SampleTrilinear(&lut, in_c, out_c);
