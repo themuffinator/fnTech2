@@ -400,6 +400,7 @@ void R_Portals_ParseMapEntities(const char *entitystring)
             targetname[0] &&
             (!Q_stricmp(classname, "misc_camera") ||
              !Q_stricmp(classname, "info_camera") ||
+             !Q_stricmp(classname, "target_camera") ||
              !Q_stricmp(classname, "func_monitor_camera") ||
              !Q_stricmp(classname, "misc_portal_camera") ||
              !Q_stricmp(classname, "info_portal_destination"))) {

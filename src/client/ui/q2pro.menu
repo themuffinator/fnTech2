@@ -77,7 +77,8 @@ begin video
     pairs "vertical sync" gl_swapinterval Off 0 On 1 Adaptive -1
     pairs "anti-aliasing" gl_multisamples no 0 "2x MSAA" 2 "4x MSAA" 4 "8x MSAA" 8
     pairs "resolution scale" gl_resolution_scale "50%" 0.5 "75%" 0.75 "100% (Native)" 1.0 "125%" 1.25 "150% (SSAA)" 1.5 "200% (SSAA)" 2.0
-    pairs "upscale filter" r_resolutionscale_filter Linear 0 "Nearest (Crisp)" 1
+    pairs "upscale filter" r_resolutionscale_filter Linear 0 "Nearest (Crisp)" 1 "CAS Sharpen" 2
+    toggle "temporal AA (TAA)" r_taa
     range "display gamma" vid_gamma 1.3 0.3
     pairs "gamma mode" r_ignorehwgamma "FBO shader" 1 "allow HW" 0
     pairs "window icon" cl_gameIcon fnTech2 0 "Game Remake" 1 "Install Icon" 2
@@ -196,8 +197,14 @@ begin effects
     toggle "classic dlight shadows" r_shadowmaps_classic_dlights
     strings "lighting mode" r_lighting_mode classic hybrid realtime
     toggle "auto map sun" r_sun_auto
-    values "indirect GI" r_realtime_gi "off" "static" "dynamic"
+    values "indirect GI" r_realtime_gi "off" "static" "dynamic" "multi-bounce"
     values "screen-space AO" r_ssao "off" "fast" "quality"
+    values "screen-space reflections" r_ssr "off" "fast" "quality"
+    toggle "contact shadows" r_contact_shadows
+    toggle "light cookies / gobos" r_light_cookies
+    toggle "IES light profiles" r_light_ies
+    toggle "HDR light coronas" r_coronas
+    toggle "Vogel blue-noise PCF" r_shadow_vogel_pcf
     values "stable sun cascades" r_shadow_csm_stable_cascades "off" "1 near" "2 near" "all"
     toggle "cached far cascade" r_shadow_csm_far_map
     values "volumetric lighting" r_volumetrics "off" "raymarch" "froxels"
@@ -214,6 +221,15 @@ begin effects
     values "parallax mapping" r_parallax "off" "fast" "quality"
     range "pbr ibl strength" r_pbr_ibl_strength 0.0 2.0 0.1
     toggle "pbr specular aa" r_pbr_spec_aa
+    toggle "pbr subsurface (SSS)" r_pbr_sss
+    toggle "pbr clearcoat" r_pbr_clearcoat
+    toggle "outdoor rain wetness" r_weather_wetness
+    toggle "portals & security cams" r_portals
+    toggle "lit & absorbing smoke" r_smoke_lighting
+    toggle "reactive PBR decals" r_reactive_decals
+    toggle "scotopic dark adapt" r_hdr_scotopic
+    values "model subdivision" r_model_subdivision "off" "4x (level 1)" "16x (level 2)"
+    toggle "progressive mip stream" r_mipStreaming
     toggle "world decals" r_decals
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"

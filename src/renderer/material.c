@@ -589,7 +589,7 @@ static bool r_mat_next_tok(const char **pp, char *out, size_t out_size)
 {
     const char *p = *pp;
     while (*p) {
-        while (*p && ((unsigned char)*p <= ' ' || *p == ',' || *p == ':' ||
+        while (*p && ((unsigned char)*p <= ' ' || *p == ',' || *p == ':' || *p == '=' ||
                       *p == '{' || *p == '}' || *p == '[' || *p == ']')) {
             p++;
         }
@@ -639,7 +639,7 @@ static bool r_mat_next_tok(const char **pp, char *out, size_t out_size)
             p++;
         }
     } else {
-        while (*p && (unsigned char)*p > ' ' && *p != ',' && *p != ':' &&
+        while (*p && (unsigned char)*p > ' ' && *p != ',' && *p != ':' && *p != '=' &&
                *p != '{' && *p != '}' && *p != '[' && *p != ']' && *p != '"') {
             if (len + 1 < out_size) {
                 out[len++] = *p;

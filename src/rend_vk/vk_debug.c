@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/asset_residency.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/portals.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
 #include "renderer/volumetrics.h"
@@ -905,10 +906,11 @@ static void VK_Debug_EmitPerfJson(void)
     const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
     char pbr_json[320];
     R_Material_FormatTelemetryJson(pbr_json, sizeof(pbr_json));
-    char ssr_json[192], taa_json[192], res_json[256];
+    char ssr_json[192], taa_json[192], res_json[384], portal_json[160];
     R_SSR_FormatTelemetryJson(ssr_json, sizeof(ssr_json));
     R_TAA_FormatTelemetryJson(taa_json, sizeof(taa_json));
     R_AssetResidency_FormatTelemetryJson(res_json, sizeof(res_json));
+    R_Portals_FormatTelemetryJson(portal_json, sizeof(portal_json));
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
@@ -917,7 +919,7 @@ static void VK_Debug_EmitPerfJson(void)
         "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
         "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
         "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
-        "%s,%s,%s,%s,"
+        "%s,\"ssr\":%s,\"taa\":%s,\"residency\":%s,\"portals\":%s,"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"record\":%.3f,\"render\":%.3f,\"sync_wait\":%.3f},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
@@ -950,6 +952,7 @@ static void VK_Debug_EmitPerfJson(void)
         ssr_json,
         taa_json,
         res_json,
+        portal_json,
         stats->cpu_frame_ms,
         stats->cpu_shadow_ms,
         stats->cpu_world_ms,

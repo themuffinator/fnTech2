@@ -959,6 +959,66 @@ def test_rend10_pbr_materials_tangents_and_ibl_parity() -> None:
         assert f'"{cvar_name}"' in rml_cpp
 
 
+def test_rend14_to_20_and_perf13_parity_contracts():
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_shadow = (REPO_ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    gl_models = (REPO_ROOT / "src" / "refresh" / "models.c").read_text(encoding="utf-8")
+    gl_prof = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_ent = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # OpenGL 16-TMU cap strictly preserved via non-overlapping aliases
+    assert "TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D" in gl_h
+    assert "TMU_BRDF_LUT" in gl_h and "= TMU_EXPOSURE" in gl_h
+
+    # REND-14 SSR + Contact Shadows + REND-19 CAS/TAA parity across GL and VK
+    assert "postfx_eval_ssr" in gl_shader and "eval_ssr" in vk_post_frag
+    assert "postfx_eval_taa" in gl_shader and "eval_taa" in vk_post_frag
+    assert "R_TAA_SetActiveJitter(0.0f, 0.0f)" in gl_main
+    assert "R_TAA_SetActiveJitter(0.0f, 0.0f)" in vk_main
+    assert "VK_PostProcess_RecordTemporalHistoryCopy" in vk_post
+
+    # REND-15 Cookies/IES + Coronas + Multi-Bounce GI
+    assert "eval_light_cookie" in gl_shader and "eval_light_cookie" in vk_world_frag
+    assert "GL_DrawCoronas" in (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    assert "VK_Entity_AddCoronas" in vk_ent
+
+    # REND-17 Portals + REND-20 Subdivision & glTF 2.0
+    assert "R_Portals_BuildSubview" in gl_main
+    assert "R_Portals_BuildSubview" in (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "MOD_LoadGLTF" in gl_models and "MOD_ApplyLoadTimeSubdivision" in gl_models
+    assert "VK_Entity_LoadGLTF" in vk_ent and "VK_Entity_SubdivideMd2Mesh" in vk_ent
+
+    # PERF-13 Mip streaming, AssetResidency, and copy-free dual-cube shadows
+    assert "IMG_TickMipStreaming" in gl_main and "VK_UI_TickMipStreaming" in vk_main
+    assert "GL_Shadow_AcquireDualDynLayer" in gl_shadow
+    assert "VK_Shadow_AcquireDualDynLayerPlus1" in vk_shadow
+    assert '"ssr":%s,"taa":%s,"residency":%s,"portals":%s' in gl_prof.replace('\\"', '"')
+    assert '"ssr":%s,"taa":%s,"residency":%s,"portals":%s' in vk_debug.replace('\\"', '"')
+
+    # Presets + Classic & Modern RmlUi settings expose new toggles
+    for cvar in (
+        "r_ssr", "r_contact_shadows", "r_light_cookies", "r_light_ies",
+        "r_coronas", "r_pbr_sss", "r_pbr_clearcoat", "r_weather_wetness",
+        "r_portals", "r_shadow_vogel_pcf", "r_smoke_lighting",
+        "r_reactive_decals", "r_hdr_scotopic", "r_taa",
+        "r_model_subdivision", "r_mipStreaming",
+    ):
+        assert f'"{cvar}"' in presets_c
+        assert cvar in q2pro_menu
+        assert f'"{cvar}"' in rml_cpp
+
+
 
 
 

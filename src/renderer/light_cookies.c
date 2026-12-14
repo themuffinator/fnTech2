@@ -460,6 +460,11 @@ void R_LightCookies_GetParams(r_light_cookies_params_t *out)
     out->ies_enabled     = r_light_ies && (r_light_ies->integer != 0);
     out->coronas_enabled = r_coronas && (r_coronas->integer != 0);
     out->corona_scale    = r_corona_scale ? Q_clipf(r_corona_scale->value, 0.25f, 4.0f) : 1.0f;
+#else
+    out->cookies_enabled = (r_cookie_atlas != NULL);
+    out->ies_enabled     = (r_cookie_atlas != NULL);
+    out->coronas_enabled = true;
+    out->corona_scale    = 1.0f;
 #endif
     if (!out->cookies_enabled && !out->ies_enabled) {
         /* Strictly 0 B CPU/GPU footprint when disabled */

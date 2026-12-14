@@ -505,13 +505,37 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
 
     int cur = r_shadow_clamp_pow2_tier(current_res, min_res, max_res);
     if (desired == cur) {
-        if (out_next_frames_held) *out_next_frames_held = frames_held + 1u;
+        /* Reset pending-transition hold counter whenever desired matches current */
+        if (out_next_frames_held) *out_next_frames_held = 0u;
         return cur;
     }
 
-    /* Frame hysteresis + deadband margin to guarantee 0 cache-thrash oscillation */
+    /* Spatial +/-10% deadband around tier boundaries to prevent jitter-induced transitions */
+    if (desired > cur) {
+        float up_thresh = 0.0f;
+        if (cur <= 128)      up_thresh = 0.10f * 1.10f;
+        else if (cur <= 256) up_thresh = 0.22f * 1.10f;
+        else if (cur <= 512) up_thresh = 0.45f * 1.10f;
+        else                 up_thresh = 0.85f * 1.10f;
+        if (ratio < up_thresh) {
+            if (out_next_frames_held) *out_next_frames_held = 0u;
+            return cur;
+        }
+    } else {
+        float down_thresh = 1.0f;
+        if (cur >= 2048)     down_thresh = 0.85f * 0.90f;
+        else if (cur >= 1024) down_thresh = 0.45f * 0.90f;
+        else if (cur >= 512) down_thresh = 0.22f * 0.90f;
+        else                 down_thresh = 0.10f * 0.90f;
+        if (ratio > down_thresh) {
+            if (out_next_frames_held) *out_next_frames_held = 0u;
+            return cur;
+        }
+    }
+
+    /* Consecutive-frame hysteresis hold to guarantee 0 cache-thrash oscillation */
     const uint32_t hold_min = (desired < cur) ? 30u : 24u;
-    if (frames_held < hold_min) {
+    if (frames_held + 1u < hold_min) {
         if (out_next_frames_held) *out_next_frames_held = frames_held + 1u;
         return cur;
     }
@@ -539,20 +563,24 @@ int R_ShadowBudget_UpdateVramWatermark(r_shadow_vram_budget_state_t *st,
         return 0;
     }
 
-    /* Dual watermark: step down above 90%, recover only below 80% after hold */
-    st->frames_in_state++;
+    /* Dual watermark: step down above 90%, recover only below 80% after consecutive hold */
     if (st->last_pressure_ratio >= 0.90f) {
+        st->frames_in_state++;
         if (st->pressure_tier_step < 3 && st->frames_in_state >= 12u) {
             st->pressure_tier_step++;
             st->frames_in_state = 0;
             st->transitions++;
         }
     } else if (st->last_pressure_ratio <= 0.80f) {
+        st->frames_in_state++;
         if (st->pressure_tier_step > 0 && st->frames_in_state >= 45u) {
             st->pressure_tier_step--;
             st->frames_in_state = 0;
             st->transitions++;
         }
+    } else {
+        /* Deadband (80..90%): reset consecutive pressure/recovery counter */
+        st->frames_in_state = 0;
     }
     return st->pressure_tier_step;
 }

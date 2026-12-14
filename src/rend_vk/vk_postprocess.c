@@ -349,6 +349,7 @@ typedef struct {
     bool temporal_hist_valid;
     uint32_t temporal_hist_width;
     uint32_t temporal_hist_height;
+    VkFormat temporal_hist_format;
     uint32_t temporal_hist_gen;
     vk_postprocess_bloom_image_t temporal_hist;
     r_taa_history_state_t taa_state;
@@ -1793,6 +1794,7 @@ static void VK_PostProcess_DestroyTemporalHistImage(void)
     VK_PostProcess_DestroyBloomImage(&vk_postprocess.temporal_hist);
     vk_postprocess.temporal_hist_width = 0;
     vk_postprocess.temporal_hist_height = 0;
+    vk_postprocess.temporal_hist_format = VK_FORMAT_UNDEFINED;
     vk_postprocess.temporal_hist_valid = false;
     vk_postprocess.temporal_hist_gen++;
     if (!vk_postprocess.temporal_hist_gen) {
@@ -1800,20 +1802,13 @@ static void VK_PostProcess_DestroyTemporalHistImage(void)
     }
 }
 
-static bool VK_PostProcess_CreateTemporalHistImage(uint32_t width, uint32_t height)
+static bool VK_PostProcess_CreateTemporalHistImage(uint32_t width, uint32_t height, VkFormat fmt)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
-    if (!ctx || !ctx->device || !width || !height) {
+    if (!ctx || !ctx->device || !width || !height || fmt == VK_FORMAT_UNDEFINED) {
         return false;
     }
     VK_PostProcess_DestroyTemporalHistImage();
-    VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
-    VkFormatProperties props;
-    vkGetPhysicalDeviceFormatProperties(ctx->physical_device, fmt, &props);
-    if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) ||
-        !(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
-        fmt = ctx->swapchain.format;
-    }
     VkImageCreateInfo img_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
@@ -1855,6 +1850,7 @@ static bool VK_PostProcess_CreateTemporalHistImage(uint32_t width, uint32_t heig
     vk_postprocess.temporal_hist.initialized = false;
     vk_postprocess.temporal_hist_width = width;
     vk_postprocess.temporal_hist_height = height;
+    vk_postprocess.temporal_hist_format = fmt;
     vk_postprocess.temporal_hist_valid = false;
     vk_postprocess.temporal_hist_gen++;
     if (!vk_postprocess.temporal_hist_gen) {
@@ -3794,13 +3790,23 @@ void VK_PostProcess_PrepareFrame(void)
         frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     if (vk_postprocess.temporal_hist_requested) {
-        const uint32_t th_w = vk_postprocess.ctx->scene_extent.width;
-        const uint32_t th_h = vk_postprocess.ctx->scene_extent.height;
+        const bool has_linear = (vk_postprocess.ctx->frame_count > 0 &&
+                                 vk_postprocess.ctx->frames[0].linear_scene_image != VK_NULL_HANDLE);
+        const VkFormat th_fmt = has_linear
+            ? vk_postprocess.ctx->scene_format
+            : vk_postprocess.ctx->swapchain.format;
+        const uint32_t th_w = has_linear
+            ? vk_postprocess.ctx->scene_extent.width
+            : vk_postprocess.ctx->swapchain.extent.width;
+        const uint32_t th_h = has_linear
+            ? vk_postprocess.ctx->scene_extent.height
+            : vk_postprocess.ctx->swapchain.extent.height;
         if (!vk_postprocess.temporal_hist.image ||
             vk_postprocess.temporal_hist_width != th_w ||
-            vk_postprocess.temporal_hist_height != th_h) {
+            vk_postprocess.temporal_hist_height != th_h ||
+            vk_postprocess.temporal_hist_format != th_fmt) {
             VK_PostProcess_DestroyAllExternalDescriptors();
-            (void)VK_PostProcess_CreateTemporalHistImage(th_w, th_h);
+            (void)VK_PostProcess_CreateTemporalHistImage(th_w, th_h, th_fmt);
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
@@ -4623,6 +4629,10 @@ void VK_PostProcess_RecordTemporalHistoryCopy(VkCommandBuffer cmd,
         return;
     }
 
+    if (src_extent.width != vk_postprocess.temporal_hist_width ||
+        src_extent.height != vk_postprocess.temporal_hist_height) {
+        return;
+    }
     VkImage dst_image = vk_postprocess.temporal_hist.image;
     const VkImageLayout dst_old = vk_postprocess.temporal_hist.initialized
         ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -4655,22 +4665,20 @@ void VK_PostProcess_RecordTemporalHistoryCopy(VkCommandBuffer cmd,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                          0, NULL, 0, NULL, 2, pre);
 
-    VkImageBlit blit = {
+    VkImageCopy region = {
         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .srcOffsets = {
-            { 0, 0, 0 },
-            { (int32_t)src_extent.width, (int32_t)src_extent.height, 1 },
-        },
+        .srcOffset = { 0, 0, 0 },
         .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .dstOffsets = {
-            { 0, 0, 0 },
-            { (int32_t)vk_postprocess.temporal_hist_width,
-              (int32_t)vk_postprocess.temporal_hist_height, 1 },
+        .dstOffset = { 0, 0, 0 },
+        .extent = {
+            vk_postprocess.temporal_hist_width,
+            vk_postprocess.temporal_hist_height,
+            1u,
         },
     };
-    vkCmdBlitImage(cmd, src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdCopyImage(cmd, src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, VK_FILTER_LINEAR);
+                   1, &region);
 
     VkImageMemoryBarrier post[2] = {
         {

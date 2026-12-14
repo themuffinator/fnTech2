@@ -37,6 +37,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_wad.h"
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
+#include "renderer/portals.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
 #include "renderer/shadow_frontend.h"
@@ -7405,6 +7406,23 @@ static void VK_GfxInfo_f(void)
                        (double)vt->vram_bytes / (1024.0 * 1024.0));
         }
         R_Material_PrintInfo();
+        {
+            r_ssr_stats_t ssr_st;
+            r_taa_stats_t taa_st;
+            r_portal_stats_t portal_st;
+            r_asset_residency_snapshot_t res_st;
+            R_SSR_GetRuntimeStats(&ssr_st);
+            R_TAA_GetRuntimeStats(&taa_st);
+            R_Portals_GetRuntimeStats(&portal_st);
+            R_AssetResidency_GetSnapshot(&res_st);
+            Com_Printf("ModernFX(REND-14..20/PERF-13): ssr=%d contact=%d taa=%d cas=%d portals=%d(%u) subdiv=%d mipStream=%d vram=%.1fMiB\n",
+                       ssr_st.ssr_mode, ssr_st.contact_shadows ? 1 : 0,
+                       taa_st.active ? 1 : 0, taa_st.cas_active ? 1 : 0,
+                       portal_st.active ? 1 : 0, portal_st.subviews_rendered,
+                       Cvar_VariableInteger("r_model_subdivision"),
+                       R_MipStream_IsEnabled() ? 1 : 0,
+                       (double)res_st.total_vram_bytes / (1024.0 * 1024.0));
+        }
     }
 }
 

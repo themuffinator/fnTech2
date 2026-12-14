@@ -432,11 +432,77 @@ static int test_dependencies_and_transaction_revert(void)
     return 0;
 }
 
+static int test_rend14_20_perf13_preset_contracts(void)
+{
+    mock_env_t env;
+    memset(&env, 0, sizeof(env));
+    strcpy(env.profile, "q2re");
+    env.vk_compiled = true;
+    presets_host_t h = make_host(&env);
+
+    /* Vanilla, Retro, Low Power, and Competitive strictly force all REND-14..20/PERF-13 toggles to 0 */
+    const experience_preset_t zero_presets[] = {
+        PRESET_VANILLA, PRESET_RETRO_CRT, PRESET_SOFTWARE, PRESET_VERITE,
+        PRESET_MYSTIQUE, PRESET_POWERVR, PRESET_VOODOO2, PRESET_PSX,
+        PRESET_N64, PRESET_LOW_POWER, PRESET_COMPETITIVE
+    };
+    const char *all_zero_cvars[] = {
+        "r_ssr", "r_contact_shadows", "r_light_cookies", "r_light_ies",
+        "r_coronas", "r_pbr_sss", "r_pbr_clearcoat", "r_weather_wetness",
+        "r_portals", "r_shadow_vogel_pcf", "r_smoke_lighting",
+        "r_reactive_decals", "r_hdr_scotopic", "r_taa",
+        "r_model_subdivision", "r_mipStreaming"
+    };
+    for (size_t pi = 0; pi < sizeof(zero_presets) / sizeof(zero_presets[0]); ++pi) {
+        CHECK(Presets_ApplyWithHost(zero_presets[pi], &h));
+        for (size_t ci = 0; ci < sizeof(all_zero_cvars) / sizeof(all_zero_cvars[0]); ++ci) {
+            CHECK(strcmp(mock_get(all_zero_cvars[ci], &env), "0") == 0);
+        }
+    }
+
+    /* Balanced turns on only light cookies */
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
+    CHECK(strcmp(mock_get("r_light_cookies", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_ssr", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_contact_shadows", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_taa", &env), "0") == 0);
+
+    /* Quality turns on SSR 1, contact shadows, cookies, SSS, clearcoat, Vogel PCF */
+    CHECK(Presets_ApplyWithHost(PRESET_QUALITY, &h));
+    CHECK(strcmp(mock_get("r_ssr", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_contact_shadows", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_light_cookies", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_pbr_sss", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_pbr_clearcoat", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_shadow_vogel_pcf", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_taa", &env), "0") == 0);
+
+    /* Ultra enables SSR 2, IES, coronas, outdoor wetness, lit smoke, reactive decals */
+    CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
+    CHECK(strcmp(mock_get("r_ssr", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_light_ies", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_coronas", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_weather_wetness", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_smoke_lighting", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_reactive_decals", &env), "1") == 0);
+
+    /* Opt-in features stay strictly 0 across ALL presets */
+    for (int p = 0; p < PRESET_COUNT; ++p) {
+        CHECK(Presets_ApplyWithHost((experience_preset_t)p, &h));
+        CHECK(strcmp(mock_get("r_taa", &env), "0") == 0);
+        CHECK(strcmp(mock_get("r_portals", &env), "0") == 0);
+        CHECK(strcmp(mock_get("r_model_subdivision", &env), "0") == 0);
+        CHECK(strcmp(mock_get("r_mipStreaming", &env), "0") == 0);
+    }
+    return 0;
+}
+
 int main(void)
 {
     if (test_preset_catalog_and_apply() != 0) return 1;
     if (test_hardware_autodetect() != 0) return 1;
     if (test_dependencies_and_transaction_revert() != 0) return 1;
+    if (test_rend14_20_perf13_preset_contracts() != 0) return 1;
     printf("presets_tests: all passed\n");
     return 0;
 }
