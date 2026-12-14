@@ -3082,13 +3082,18 @@ bool GL_EnsureReflectTarget(int w, int h)
 {
     if (!gl_static.use_shaders || !FBO_REFLECT || !TEXNUM_PP_REFLECT || w <= 0 || h <= 0)
         return false;
+    const bool want_hdr = gl_static.hdr_active;
     if (gl_static.reflect_width == w && gl_static.reflect_height == h &&
-        gl_static.reflect_depth_rbo) {
+        gl_static.reflect_hdr == want_hdr && gl_static.reflect_depth_rbo) {
         return true;
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFLECT);
-    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (want_hdr) {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+    } else {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -3111,11 +3116,13 @@ bool GL_EnsureReflectTarget(int w, int h)
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         gl_static.reflect_width = 0;
         gl_static.reflect_height = 0;
+        gl_static.reflect_hdr = false;
         return false;
     }
 
     gl_static.reflect_width = w;
     gl_static.reflect_height = h;
+    gl_static.reflect_hdr = want_hdr;
     return true;
 }
 
@@ -3326,6 +3333,7 @@ void GL_ShutdownImages(void)
     }
     gl_static.reflect_width = 0;
     gl_static.reflect_height = 0;
+    gl_static.reflect_hdr = false;
     gl_static.decal_atlas_uploaded = false;
     gl_static.particle_atlas_uploaded = false;
     if (gl_static.lm_nearest_sampler) {

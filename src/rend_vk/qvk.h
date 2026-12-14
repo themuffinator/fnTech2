@@ -90,6 +90,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdClearAttachments) \
     X(vkCmdClearColorImage) \
     X(vkCmdCopyBuffer) \
+    X(vkCmdUpdateBuffer) \
     X(vkCmdCopyBufferToImage) \
     X(vkCmdCopyImage) \
     X(vkCmdCopyImageToBuffer) \
@@ -242,6 +243,7 @@ bool QVK_IsLoaded(void);
 #define vkCmdClearAttachments                     qvkCmdClearAttachments
 #define vkCmdClearColorImage                      qvkCmdClearColorImage
 #define vkCmdCopyBuffer                           qvkCmdCopyBuffer
+#define vkCmdUpdateBuffer                         qvkCmdUpdateBuffer
 #define vkCmdCopyBufferToImage                    qvkCmdCopyBufferToImage
 #define vkCmdCopyImage                            qvkCmdCopyImage
 #define vkCmdCopyImageToBuffer                    qvkCmdCopyImageToBuffer

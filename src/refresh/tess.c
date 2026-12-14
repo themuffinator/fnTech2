@@ -1479,7 +1479,7 @@ void GL_Flush3D(void)
         array |= GLA_NORMAL;
     }
 
-    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+    if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
 
     if (!(state & GLS_TEXTURE_REPLACE)) {

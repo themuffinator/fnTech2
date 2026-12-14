@@ -1175,8 +1175,11 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             dm->tcoords[v].st[0] = gp->vertices[v].uv[0];
             dm->tcoords[v].st[1] = gp->vertices[v].uv[1];
         }
-        for (uint32_t i = 0; i < gp->num_indices; i++) {
-            dm->indices[i] = (uint16_t)gp->indices[i];
+        /* glTF 2.0 specifies CCW front-facing triangles; Quake II alias models use CW */
+        for (uint32_t i = 0; i + 2u < gp->num_indices; i += 3u) {
+            dm->indices[i + 0u] = (uint16_t)gp->indices[i + 0u];
+            dm->indices[i + 1u] = (uint16_t)gp->indices[i + 2u];
+            dm->indices[i + 2u] = (uint16_t)gp->indices[i + 1u];
         }
 
         for (uint32_t f = 0; f < num_frames; f++) {

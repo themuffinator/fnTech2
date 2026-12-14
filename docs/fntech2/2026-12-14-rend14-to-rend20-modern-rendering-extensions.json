@@ -14,7 +14,7 @@
     "REND-05"
   ],
   "status": "passed",
-  "commit": "20d3b4c1",
+  "commit": "feat/rend-perf-gates",
   "host": {
     "os": "Windows 11",
     "architectures": ["win64-x86_64", "win32-x86", "linux64-gcc-unit"],
@@ -52,8 +52,11 @@
     "adversarial_followup_cases": {
       "gl_es3_2_base1": { "gl_errors": 0, "models_vram_mb": 38.61, "filter_label": "cas" },
       "intel_iris_xe_vk_q1": { "vk_validation_vuids": 0, "perface_reused": 27, "perface_dirty": 2, "dual_cube_copyfree": 2 },
-      "rend17_visible_floor_mirror_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0 },
-      "rend17_off_pvs_cull_gl_vk": { "subviews": 0, "gl_errors": 0, "vk_validation_vuids": 0 }
+      "rend17_visible_floor_mirror_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0, "world_sky_entity_parity": true },
+      "rend17_pitchdown_mirror_skybox_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0, "skybox_parity": true },
+      "rend17_off_pvs_cull_gl_vk": { "subviews": 0, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend17_camera_monitor_gl_vk": { "subviews": 1, "off_vs_on_rms_gl": 5.672, "off_vs_on_rms_vk": 12.212, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend20_animated_skeletal_gltf_external_pbr_gl_vk": { "idle_vs_fire_rms_gl": 27.966, "idle_vs_fire_rms_vk": 26.918, "gl_errors": 0, "vk_validation_vuids": 0 }
     },
     "perf01_summary_ms": {
       "rend14_ssr_cs_opengl": { "cpu_ms": 3.865, "gpu_ms": 1.619, "ssr_vram_bytes": 7372800 },

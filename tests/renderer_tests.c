@@ -5372,6 +5372,181 @@ static int test_adversarial_regressions_rend14_to_perf13(void)
         free(out_i);
     }
 
+    /* 5. REND-20: Animated 2-bone skeletal .gltf with external textures + animation channels */
+    {
+        /* Build external .bin buffer:
+         *  0..35:   3x VEC3 positions (36 B)
+         *  36..71:  3x VEC3 normals (36 B)
+         *  72..95:  3x VEC2 uvs (24 B)
+         *  96..119: 3x VEC4 u16 joints (24 B)
+         *  120..167:3x VEC4 f32 weights (48 B)
+         *  168..175:3x u16 indices + 2B pad (8 B)
+         *  176..303:2x MAT4 invBindMatrices (128 B)
+         *  304..311:2x f32 times [0.0, 1.0] (8 B)
+         *  312..343:2x VEC4 rotations [identity, 90deg Z] (32 B)
+         *  344..367:2x VEC3 translations [(0,0,0), (0,0,10)] (24 B)
+         * Total: 368 B */
+        byte bin[368];
+        memset(bin, 0, sizeof(bin));
+        float pos[9]  = { 0,0,0, 10,0,0, 5,10,0 };
+        float nrm[9]  = { 0,0,1, 0,0,1, 0,0,1 };
+        float uv[6]   = { 0,0, 1,0, 0.5f,1 };
+        uint16_t jt[12] = { 0,0,0,0,  1,0,0,0,  1,0,0,0 };
+        float wt[12]  = { 1,0,0,0,  1,0,0,0,  0.5f,0.5f,0,0 };
+        uint16_t idxs[3] = { 0, 1, 2 };
+        float ibm[32];
+        memset(ibm, 0, sizeof(ibm));
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1.0f;
+        ibm[16] = ibm[21] = ibm[26] = ibm[31] = 1.0f;
+        float times[2] = { 0.0f, 1.0f };
+        float rots[8]  = { 0,0,0,1,  0,0,0.70710678f,0.70710678f };
+        float trans[6] = { 0,0,0,  0,0,10.0f };
+        memcpy(bin + 0,   pos, sizeof(pos));
+        memcpy(bin + 36,  nrm, sizeof(nrm));
+        memcpy(bin + 72,  uv, sizeof(uv));
+        memcpy(bin + 96,  jt, sizeof(jt));
+        memcpy(bin + 120, wt, sizeof(wt));
+        memcpy(bin + 168, idxs, sizeof(idxs));
+        memcpy(bin + 176, ibm, sizeof(ibm));
+        memcpy(bin + 304, times, sizeof(times));
+        memcpy(bin + 312, rots, sizeof(rots));
+        memcpy(bin + 344, trans, sizeof(trans));
+
+        const char *gltf_json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":368,\"uri\":\"rig.bin\"}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":120,\"byteLength\":48},"
+              "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":6},"
+              "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":128},"
+              "{\"buffer\":0,\"byteOffset\":304,\"byteLength\":8},"
+              "{\"buffer\":0,\"byteOffset\":312,\"byteLength\":32},"
+              "{\"buffer\":0,\"byteOffset\":344,\"byteLength\":24}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+              "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},"
+              "{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},"
+              "{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}"
+            "],"
+            "\"images\":[{\"uri\":\"albedo.png\"},{\"uri\":\"normal.png\"},{\"uri\":\"orm.png\"}],"
+            "\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],"
+            "\"materials\":[{\"name\":\"rig_mat\",\"pbrMetallicRoughness\":{"
+              "\"baseColorTexture\":{\"index\":0},"
+              "\"metallicRoughnessTexture\":{\"index\":2},"
+              "\"metallicFactor\":0.8,\"roughnessFactor\":0.25},"
+              "\"normalTexture\":{\"index\":1}}],"
+            "\"nodes\":["
+              "{\"name\":\"root\",\"children\":[1]},"
+              "{\"name\":\"tip\"}"
+            "],"
+            "\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":6}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{"
+              "\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},"
+              "\"indices\":5,\"material\":0}]}],"
+            "\"animations\":[{\"name\":\"swing\","
+              "\"samplers\":[{\"input\":7,\"output\":8},{\"input\":7,\"output\":9}],"
+              "\"channels\":["
+                "{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"rotation\"}},"
+                "{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"translation\"}}"
+              "]}]}";
+
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)gltf_json, strlen(gltf_json),
+                                    bin, sizeof(bin), "models/test/rig.gltf", &gm));
+        CHECK(gm.num_primitives == 1u);
+        CHECK(gm.primitives[0].has_skinning);
+        CHECK(gm.num_joints == 2u);
+        CHECK(gm.joints[1].parent == 0);
+        CHECK(gm.num_materials == 1u);
+        CHECK(!strcmp(gm.materials[0].base_color_uri, "albedo.png"));
+        CHECK(!strcmp(gm.materials[0].normal_uri, "normal.png"));
+        CHECK(!strcmp(gm.materials[0].mr_uri, "orm.png"));
+        CHECK(gm.num_animations == 1u);
+        CHECK(gm.animations[0].num_channels == 2u);
+        CHECK_NEAR(gm.animations[0].duration, 1.0, 1e-4);
+
+        float mats_t0[32], mats_t1[32];
+        R_Gltf_EvaluatePose(&gm, 0u, 0.0f, mats_t0);
+        R_Gltf_EvaluatePose(&gm, 0u, 1.0f, mats_t1);
+        /* At t=0: root translation is (0,0,0) and tip is identity */
+        CHECK_NEAR(mats_t0[14], 0.0, 1e-4);
+        CHECK_NEAR(mats_t0[16 + 0], 1.0, 1e-4);
+        /* At t=1.0 (end of clip, must NOT wrap to 0): root translated +10 Z, tip rotated 90deg Z */
+        CHECK_NEAR(mats_t1[14], 10.0, 1e-4);
+        CHECK_NEAR(mats_t1[16 + 14], 10.0, 1e-4);
+        CHECK_NEAR(mats_t1[16 + 0], 0.0, 1e-3);
+        CHECK_NEAR(mats_t1[16 + 1], 1.0, 1e-3);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 6. REND-17: Downward-pitched floor mirror oblique projection keeps visible world
+     * unclipped and monotonic in both GL [-1, 1] and VK GPU-mapped (z+w)*0.5 [0, 1] */
+    {
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        VectorSet(fd.vieworg, 0.0f, 0.0f, 32.0f);
+        VectorSet(fd.viewangles, 20.0f, 0.0f, 0.0f); /* Pitched 20 deg down toward floor */
+        fd.fov_x = 90.0f;
+        fd.fov_y = 60.0f;
+        renderer_view_push_t vp;
+        R_BuildViewPush(&fd, 2.0f, 8192.0f, &vp);
+
+        vec3_t fn = { 0.0f, 0.0f, 1.0f };
+        float fd_dist = 0.0f;
+        float rmat[16], vrefl[16], pob[16];
+        R_PlanarReflect_BuildMatrix(fn, fd_dist, rmat);
+        R_Mat4Mul(vrefl, vp.view, rmat);
+        memcpy(pob, vp.proj, sizeof(pob));
+
+        vec3_t cam_n = {
+            vrefl[0] * fn[0] + vrefl[4] * fn[1] + vrefl[8] * fn[2],
+            vrefl[1] * fn[0] + vrefl[5] * fn[1] + vrefl[9] * fn[2],
+            vrefl[2] * fn[0] + vrefl[6] * fn[1] + vrefl[10] * fn[2],
+        };
+        vec3_t cam_p = { vrefl[12], vrefl[13], vrefl[14] };
+        vec4_t clip_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+        CHECK(clip_cam[2] < 0.0f); /* Downward pitch produces negative cam_n.z */
+        CHECK(clip_cam[3] < 0.0f); /* Camera origin is strictly on negative side of floor */
+        R_PlanarReflect_ObliqueProjectionGL(pob, clip_cam);
+
+        float rvp[16];
+        R_Mat4Mul(rvp, pob, vrefl);
+
+        float p_near_above[4] = { 160.0f, 0.0f, 16.0f, 1.0f };
+        float p_far_above[4]  = { 320.0f, 0.0f, 96.0f, 1.0f };
+        float p_below[4]      = { 160.0f, 0.0f, -16.0f, 1.0f };
+        float c_near[4], c_far[4], c_below[4];
+        mat4_mul_vec4(rvp, p_near_above, c_near);
+        mat4_mul_vec4(rvp, p_far_above,  c_far);
+        mat4_mul_vec4(rvp, p_below,      c_below);
+        const float z_gl_near  = c_near[2] / c_near[3];
+        const float z_gl_far   = c_far[2] / c_far[3];
+        const float z_gl_below = c_below[2] / c_below[3];
+        CHECK(z_gl_near > -1.0f && z_gl_near < 1.0f);
+        CHECK(z_gl_far  > -1.0f && z_gl_far  < 1.0f);
+        CHECK(z_gl_near < z_gl_far);  /* Monotonic depth (no depth inversion!) */
+        CHECK(z_gl_below < -1.0f);    /* Clipped behind oblique near plane */
+        /* Vulkan GPU mapping (z + w) * 0.5 */
+        const float z_vk_near  = (c_near[2] + c_near[3]) * 0.5f / c_near[3];
+        const float z_vk_far   = (c_far[2] + c_far[3]) * 0.5f / c_far[3];
+        const float z_vk_below = (c_below[2] + c_below[3]) * 0.5f / c_below[3];
+        CHECK(z_vk_near > 0.0f && z_vk_near < 1.0f);
+        CHECK(z_vk_far  > 0.0f && z_vk_far  < 1.0f);
+        CHECK(z_vk_near < z_vk_far);
+        CHECK(z_vk_below < 0.0f);
+    }
+
     return 0;
 }
 

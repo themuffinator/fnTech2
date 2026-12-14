@@ -1441,7 +1441,7 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     VkBufferCreateInfo buffer_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = sizeof(vk_shadow.uniform),
-        .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     if (!VK_Shadow_Check(vkCreateBuffer(device, &buffer_info, NULL,
@@ -4726,6 +4726,58 @@ VkDescriptorSet VK_Shadow_GetDescriptorSet(void)
     VK_Shadow_SyncCurrentFrameDescriptorSet();
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     return frame ? frame->descriptor_set : VK_NULL_HANDLE;
+}
+
+void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
+                                     bool restore_main)
+{
+    if (!cmd || !vk_shadow.initialized) {
+        return;
+    }
+    vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+    if (!frame || !frame->uniform_buffer) {
+        return;
+    }
+    float v[4];
+    if (restore_main || !vieworg) {
+        memcpy(v, vk_shadow.uniform.view_origin, sizeof(v));
+    } else {
+        v[0] = vieworg[0];
+        v[1] = vieworg[1];
+        v[2] = vieworg[2];
+        v[3] = vk_shadow.uniform.view_origin[3];
+    }
+    const VkDeviceSize ofs = (VkDeviceSize)offsetof(vk_shadow_uniform_t, view_origin);
+    VkBufferMemoryBarrier pre_barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = frame->uniform_buffer,
+        .offset = ofs,
+        .size = sizeof(v),
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 1, &pre_barrier, 0, NULL);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer, ofs, sizeof(v), v);
+    VkBufferMemoryBarrier post_barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = frame->uniform_buffer,
+        .offset = ofs,
+        .size = sizeof(v),
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, NULL, 1, &post_barrier, 0, NULL);
 }
 
 bool VK_Shadow_HasActiveReceiverLighting(void)

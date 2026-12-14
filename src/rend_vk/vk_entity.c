@@ -496,6 +496,12 @@ typedef struct {
 
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_opaque;
+    VkPipeline pipeline_reflect_opaque;
+    VkPipeline pipeline_reflect_gpu_md2;
+    VkPipeline pipeline_reflect_gpu_bmodel;
+#if USE_MD5
+    VkPipeline pipeline_reflect_gpu_md5;
+#endif
     VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_gpu_bmodel_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_gpu_md2_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
@@ -10240,8 +10246,11 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
             mesh->uv[v * 2u + 0u] = gp->vertices[v].uv[0];
             mesh->uv[v * 2u + 1u] = gp->vertices[v].uv[1];
         }
-        for (uint32_t i = 0; i < num_indices; i++) {
-            mesh->indices[i] = (uint16_t)gp->indices[i];
+        /* glTF 2.0 specifies CCW front-facing triangles; Quake II alias models use CW */
+        for (uint32_t i = 0; i + 2u < num_indices; i += 3u) {
+            mesh->indices[i + 0u] = (uint16_t)gp->indices[i + 0u];
+            mesh->indices[i + 1u] = (uint16_t)gp->indices[i + 2u];
+            mesh->indices[i + 2u] = (uint16_t)gp->indices[i + 1u];
         }
 
         for (uint32_t f = 0; f < num_frames; f++) {
@@ -11357,6 +11366,7 @@ static bool VK_Entity_LoadQ1SPR(vk_model_t *model, const byte *raw, size_t len)
 
 typedef enum {
     VK_ENTITY_BLEND_OPAQUE,
+    VK_ENTITY_BLEND_REFLECT_OPAQUE,
     VK_ENTITY_BLEND_OPAQUE_ALPHATEST,
     VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
     VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT,
@@ -11429,6 +11439,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          vk_bmodel_texture_replace_specialization->integer);
     bool gpu_bmodel_opaque_special =
         gpu_bmodel_fast_lit || gpu_bmodel_texture_replace;
+    bool reflect_opaque = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE;
     bool opaque_alphatest = blend_mode == VK_ENTITY_BLEND_OPAQUE_ALPHATEST;
     bool opaque_no_depth_write =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE;
@@ -11439,6 +11450,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
     bool cutout = blend_mode == VK_ENTITY_BLEND_CUTOUT;
     bool alpha = blend_mode != VK_ENTITY_BLEND_OPAQUE &&
+                 !reflect_opaque &&
                  !opaque_alphatest && !opaque_no_depth_write &&
                  !gpu_bmodel_opaque_special && !occlusion && !cutout;
     bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
@@ -11499,7 +11511,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         return false;
     }
 
-    const bool mrt = !bloom_extract && !bloom_depth_sample &&
+    const bool mrt = !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_bloom_mrt_active;
     const bool use_unlit_fx_no_discard =
         planar_shadow && !bloom_extract && !bloom_depth_sample;
@@ -11510,7 +11522,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          flare) &&
         !bloom_extract && !bloom_depth_sample && !celshading && !outline;
     const bool pure_opaque_shader =
-        (blend_mode == VK_ENTITY_BLEND_OPAQUE || opaque_no_depth_write) &&
+        (blend_mode == VK_ENTITY_BLEND_OPAQUE || reflect_opaque || opaque_no_depth_write) &&
         !bloom_extract && !bloom_depth_sample && !outline && !planar_shadow;
     const uint32_t *frag_code = celshading
         ? (mrt ? vk_entity_celshading_mrt_frag_spv
@@ -11885,7 +11897,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     };
     const bool opaque_cullable =
         ctx->opaque_cull_enabled && !depth_hack && !bloom_extract &&
-        !bloom_depth_sample && !celshading && !outline && !planar_shadow &&
+        !bloom_depth_sample && !reflect_opaque && !celshading && !outline && !planar_shadow &&
         !alpha && !cutout && !opaque_alphatest && !opaque_no_depth_write &&
         !flare && !occlusion &&
         vertex_layout != VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE &&
@@ -11912,13 +11924,13 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .lineWidth = 1.0f,
     };
     const cvar_t *cv_a2c = Cvar_FindVar("r_ext_alpha_to_coverage");
-    const bool enable_a2c = (!bloom_extract && !bloom_depth_sample &&
+    const bool enable_a2c = (!bloom_extract && !bloom_depth_sample && !reflect_opaque &&
                              ctx->scene_samples > VK_SAMPLE_COUNT_1_BIT &&
                              (cutout || opaque_alphatest) && !alpha && !celshading &&
                              cv_a2c && cv_a2c->integer > 0);
     VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = (bloom_extract || bloom_depth_sample)
+        .rasterizationSamples = (bloom_extract || bloom_depth_sample || reflect_opaque)
             ? VK_SAMPLE_COUNT_1_BIT : ctx->scene_samples,
         .alphaToCoverageEnable = enable_a2c ? VK_TRUE : VK_FALSE,
     };
@@ -12022,13 +12034,15 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .pColorBlendState = &blend,
         .pDynamicState = &dynamic,
         .layout = vk_entity.pipeline_layout,
-        .renderPass = bloom_depth_sample ? ctx->bloom_rim_extract_render_pass
+        .renderPass = reflect_opaque ? ctx->reflect_render_pass
+                    : bloom_depth_sample ? ctx->bloom_rim_extract_render_pass
                     : bloom_extract ? ctx->bloom_extract_render_pass
                                     : ctx->scene_render_pass,
         .subpass = 0,
     };
 
     const char *pipe_name =
+        reflect_opaque ? "vkCreateGraphicsPipelines(entity reflect opaque)" :
         bloom_depth_sample ? "vkCreateGraphicsPipelines(entity rim bloom depth sample)" :
         bloom_extract ? "vkCreateGraphicsPipelines(entity bloom extract)" :
         outline_mask ? "vkCreateGraphicsPipelines(entity outline mask)" :
@@ -12053,7 +12067,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     // Build a compatible one-sample version for the native DOF scene pass.
     // Bloom extraction already has its own single-sample render pass and is
     // deliberately excluded from this mapping.
-    if (ok && !bloom_extract && !bloom_depth_sample &&
+    if (ok && !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_single_sample_render_pass) {
         VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -12606,7 +12620,23 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
     VK_Entity_DestroyGpuBeamPipelines();
 #if USE_MD5
     VK_Entity_DestroyGpuMd5Pipelines();
+    if (vk_entity.pipeline_reflect_gpu_md5) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_md5, NULL);
+        vk_entity.pipeline_reflect_gpu_md5 = VK_NULL_HANDLE;
+    }
 #endif
+    if (vk_entity.pipeline_reflect_opaque) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_opaque, NULL);
+        vk_entity.pipeline_reflect_opaque = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_reflect_gpu_md2) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_md2, NULL);
+        vk_entity.pipeline_reflect_gpu_md2 = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_reflect_gpu_bmodel) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_bmodel, NULL);
+        vk_entity.pipeline_reflect_gpu_bmodel = VK_NULL_HANDLE;
+    }
     if (vk_entity.pipeline_planar_shadow) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_planar_shadow, NULL);
         vk_entity.pipeline_planar_shadow = VK_NULL_HANDLE;
@@ -16085,6 +16115,198 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 void VK_Entity_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_ALL);
+}
+
+static bool VK_Entity_EnsureReflectPipelines(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->reflect_render_pass || !vk_entity.pipeline_layout) {
+        return false;
+    }
+    if (!vk_entity.pipeline_reflect_opaque) {
+        if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                      VK_ENTITY_STENCIL_NONE,
+                                      VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                      &vk_entity.pipeline_reflect_opaque)) {
+            return false;
+        }
+    }
+    if (!vk_entity.pipeline_reflect_gpu_md2) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
+                                       &vk_entity.pipeline_reflect_gpu_md2);
+    }
+    if (!vk_entity.pipeline_reflect_gpu_bmodel) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
+                                       &vk_entity.pipeline_reflect_gpu_bmodel);
+    }
+#if USE_MD5
+    if (!vk_entity.pipeline_reflect_gpu_md5 && vk_entity.pipeline_gpu_md5_opaque) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
+                                       &vk_entity.pipeline_reflect_gpu_md5);
+    }
+#endif
+    return vk_entity.pipeline_reflect_opaque != VK_NULL_HANDLE;
+}
+
+void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                const float reflect_vp[16])
+{
+    vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
+    if (!vk_entity.initialized || !vk_entity.swapchain_ready || !vk_entity.frame_active ||
+        !vk_entity.batch_count || !frame || !extent || !reflect_vp ||
+        !VK_Entity_EnsureReflectPipelines(vk_entity.ctx)) {
+        return;
+    }
+
+    VkDescriptorSet lightmap_set = VK_World_GetLightmapDescriptorSet();
+    if (!lightmap_set) {
+        lightmap_set = vk_entity.white_set;
+    }
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!lightmap_set || !shadow_set) {
+        return;
+    }
+
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = (float)extent->height,
+        .width = (float)extent->width,
+        .height = -(float)extent->height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .offset = { 0, 0 },
+        .extent = *extent,
+    };
+
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdPushConstants(cmd, vk_entity.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
+                       0, 16u * sizeof(float), reflect_vp);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_entity.pipeline_layout, 1, 1, &lightmap_set, 0, NULL);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_entity.pipeline_layout, 2, 1, &shadow_set, 0, NULL);
+
+    bool dynamic_buffers_bound = false;
+    bool bmodel_buffers_bound = false;
+    const vk_md2_t *bound_md2_model = NULL;
+    uint32_t bound_md2_frame = UINT32_MAX;
+    uint32_t bound_md2_oldframe = UINT32_MAX;
+#if USE_MD5
+    bool md5_set_bound = false;
+    const vk_md5_mesh_t *bound_md5_mesh = NULL;
+#endif
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkDescriptorSet last_set = VK_NULL_HANDLE;
+
+    for (uint32_t i = 0; i < vk_entity.batch_count; ++i) {
+        const vk_batch_t *batch = &vk_entity.batches[i];
+        if (!batch->vertex_count || !batch->set || batch->alpha || batch->depth_hack ||
+            batch->flare || batch->occlusion || batch->planar_shadow ||
+            batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
+            batch->gpu_particle || batch->gpu_beam) {
+            continue;
+        }
+
+        VkPipeline target_pipeline = VK_NULL_HANDLE;
+        if (batch->gpu_md2) {
+            if (!vk_entity.pipeline_reflect_gpu_md2) {
+                continue;
+            }
+            if (bound_md2_model != batch->gpu_md2_model ||
+                bound_md2_frame != batch->gpu_md2_frame ||
+                bound_md2_oldframe != batch->gpu_md2_oldframe) {
+                if (!VK_Entity_BindGpuMd2Batch(cmd, frame, batch)) {
+                    continue;
+                }
+                bound_md2_model = batch->gpu_md2_model;
+                bound_md2_frame = batch->gpu_md2_frame;
+                bound_md2_oldframe = batch->gpu_md2_oldframe;
+            } else if (batch->first_instance > vk_entity.md2_instance_count ||
+                       batch->instance_count >
+                           vk_entity.md2_instance_count - batch->first_instance) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
+#if USE_MD5
+            bound_md5_mesh = NULL;
+#endif
+            target_pipeline = vk_entity.pipeline_reflect_gpu_md2;
+        } else if (batch->gpu_bmodel) {
+            if (!vk_entity.pipeline_reflect_gpu_bmodel) {
+                continue;
+            }
+            if (!bmodel_buffers_bound) {
+                if (!VK_Entity_BindGpuBmodelBatch(cmd, frame, batch)) {
+                    continue;
+                }
+                bmodel_buffers_bound = true;
+            }
+            dynamic_buffers_bound = false;
+            bound_md2_model = NULL;
+#if USE_MD5
+            bound_md5_mesh = NULL;
+#endif
+            target_pipeline = vk_entity.pipeline_reflect_gpu_bmodel;
+#if USE_MD5
+        } else if (batch->gpu_md5) {
+            if (!vk_entity.pipeline_reflect_gpu_md5) {
+                continue;
+            }
+            if (bound_md5_mesh != batch->gpu_md5_mesh || !md5_set_bound) {
+                if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
+                    continue;
+                }
+                bound_md5_mesh = batch->gpu_md5_mesh;
+            } else if (batch->first_instance > vk_entity.md5_instance_count ||
+                       batch->instance_count >
+                           vk_entity.md5_instance_count - batch->first_instance) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
+            bound_md2_model = NULL;
+            target_pipeline = vk_entity.pipeline_reflect_gpu_md5;
+#endif
+        } else {
+            if (!frame->geometry_buffer) {
+                continue;
+            }
+            if (!dynamic_buffers_bound) {
+                VK_Entity_BindDynamicBuffers(cmd, frame);
+                dynamic_buffers_bound = true;
+                bmodel_buffers_bound = false;
+                bound_md2_model = NULL;
+#if USE_MD5
+                bound_md5_mesh = NULL;
+#endif
+            }
+            target_pipeline = vk_entity.pipeline_reflect_opaque;
+        }
+
+        if (bound_pipeline != target_pipeline) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipeline);
+            bound_pipeline = target_pipeline;
+            last_set = VK_NULL_HANDLE;
+        }
+        if (batch->gpu_bmodel) {
+            vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+        }
+        if (batch->set != last_set) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    vk_entity.pipeline_layout, 0, 1, &batch->set, 0, NULL);
+            last_set = batch->set;
+        }
+        VK_Entity_DrawBatch(cmd, batch);
+    }
 }
 
 static bool VK_Entity_BatchHasDirectBloomEmission(

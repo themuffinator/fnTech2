@@ -1090,6 +1090,171 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
         goto cleanup;
     }
 
+    /* 8. Skeletal Animations (channels + samplers mapped via node_to_joint) */
+    if (out_model->num_joints > 0 && r_j_find_key(json_ptr, j_end, "animations", &sl)) {
+        r_jslice_t anims_arr[R_GLTF_MAX_ANIMS];
+        int nanims = r_j_iter_array(sl, anims_arr, (int)R_GLTF_MAX_ANIMS);
+        if (nanims > 0) {
+            out_model->animations = (r_gltf_animation_t *)calloc((size_t)nanims, sizeof(r_gltf_animation_t));
+            if (!out_model->animations) {
+                goto cleanup;
+            }
+            out_model->num_animations = (uint32_t)nanims;
+
+            typedef struct { int input; int output; } r_gltf_sampler_t;
+            for (int ai = 0; ai < nanims; ++ai) {
+                r_gltf_animation_t *anim = &out_model->animations[ai];
+                const char *a0 = anims_arr[ai].start, *a1 = a0 + anims_arr[ai].len;
+                r_jslice_t f, samp_sl, ch_sl;
+                if (r_j_find_key(a0, a1, "name", &f)) {
+                    r_j_slice_to_string(f, anim->name, sizeof(anim->name));
+                }
+                if (!r_j_find_key(a0, a1, "samplers", &samp_sl) ||
+                    !r_j_find_key(a0, a1, "channels", &ch_sl)) {
+                    continue;
+                }
+                r_jslice_t samp_arr[256];
+                int nsamps = r_j_iter_array(samp_sl, samp_arr, 256);
+                if (nsamps <= 0) {
+                    continue;
+                }
+                r_gltf_sampler_t samps[256];
+                for (int si = 0; si < nsamps; ++si) {
+                    samps[si].input = -1;
+                    samps[si].output = -1;
+                    const char *s0 = samp_arr[si].start, *s1 = s0 + samp_arr[si].len;
+                    r_jslice_t sf;
+                    if (r_j_find_key(s0, s1, "input", &sf))  r_j_slice_to_int(sf, &samps[si].input);
+                    if (r_j_find_key(s0, s1, "output", &sf)) r_j_slice_to_int(sf, &samps[si].output);
+                }
+
+                r_jslice_t ch_arr[256];
+                int nchs = r_j_iter_array(ch_sl, ch_arr, 256);
+                if (nchs <= 0) {
+                    continue;
+                }
+                anim->channels = (r_gltf_anim_channel_t *)calloc((size_t)nchs, sizeof(r_gltf_anim_channel_t));
+                if (!anim->channels) {
+                    goto cleanup;
+                }
+                for (int ci = 0; ci < nchs; ++ci) {
+                    const char *c0 = ch_arr[ci].start, *c1 = c0 + ch_arr[ci].len;
+                    r_jslice_t sf, tgt_sl;
+                    int samp_idx = -1, tgt_node = -1;
+                    char path_str[32] = { 0 };
+                    if (!r_j_find_key(c0, c1, "sampler", &sf) || !r_j_slice_to_int(sf, &samp_idx) ||
+                        samp_idx < 0 || samp_idx >= nsamps) {
+                        continue;
+                    }
+                    if (!r_j_find_key(c0, c1, "target", &tgt_sl)) {
+                        continue;
+                    }
+                    const char *t0 = tgt_sl.start, *t1 = t0 + tgt_sl.len;
+                    if (!r_j_find_key(t0, t1, "node", &sf) || !r_j_slice_to_int(sf, &tgt_node) ||
+                        tgt_node < 0 || tgt_node >= R_GLTF_MAX_NODES ||
+                        node_to_joint[tgt_node] < 0) {
+                        continue;
+                    }
+                    if (!r_j_find_key(t0, t1, "path", &sf) ||
+                        !r_j_slice_to_string(sf, path_str, sizeof(path_str))) {
+                        continue;
+                    }
+                    const bool is_t = !Q_stricmp(path_str, "translation");
+                    const bool is_r = !Q_stricmp(path_str, "rotation");
+                    const bool is_s = !Q_stricmp(path_str, "scale");
+                    if (!is_t && !is_r && !is_s) {
+                        continue;
+                    }
+                    const int in_acc = samps[samp_idx].input;
+                    const int out_acc = samps[samp_idx].output;
+                    const uint32_t want_comps = is_r ? 4u : 3u;
+                    if (in_acc < 0 || in_acc >= num_accs || out_acc < 0 || out_acc >= num_accs ||
+                        accs[in_acc].component_type != 5126 || accs[in_acc].num_comps != 1u ||
+                        accs[out_acc].component_type != 5126 || accs[out_acc].num_comps != want_comps ||
+                        accs[in_acc].count == 0u || accs[in_acc].count > 4096u ||
+                        accs[out_acc].count < accs[in_acc].count) {
+                        continue;
+                    }
+                    const byte *in_p = NULL, *out_p = NULL;
+                    size_t in_s = 0, out_s = 0;
+                    if (!r_gltf_accessor_ptr(&accs[in_acc], views, num_views, bufs, num_bufs, &in_p, &in_s) ||
+                        !r_gltf_accessor_ptr(&accs[out_acc], views, num_views, bufs, num_bufs, &out_p, &out_s)) {
+                        continue;
+                    }
+
+                    const uint32_t kc = accs[in_acc].count;
+                    r_gltf_anim_channel_t *ch = &anim->channels[anim->num_channels];
+                    ch->joint_index = node_to_joint[tgt_node];
+                    ch->key_count = kc;
+                    ch->times = (float *)malloc((size_t)kc * sizeof(float));
+                    if (is_t)      ch->translations = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                    else if (is_r) ch->rotations    = (vec4_t *)malloc((size_t)kc * sizeof(vec4_t));
+                    else           ch->scales       = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                    if (!ch->times || (is_t && !ch->translations) ||
+                        (is_r && !ch->rotations) || (is_s && !ch->scales)) {
+                        free(ch->times); ch->times = NULL;
+                        free(ch->translations); ch->translations = NULL;
+                        free(ch->rotations); ch->rotations = NULL;
+                        free(ch->scales); ch->scales = NULL;
+                        goto cleanup;
+                    }
+
+                    bool ch_valid = true;
+                    float ch_max_t = 0.0f;
+                    for (uint32_t k = 0; k < kc; ++k) {
+                        float kt = r_gltf_read_f32_le(in_p + (size_t)k * in_s);
+                        if (!isfinite(kt) || kt < 0.0f) {
+                            ch_valid = false;
+                            break;
+                        }
+                        ch->times[k] = kt;
+                        if (kt > ch_max_t) {
+                            ch_max_t = kt;
+                        }
+                        const byte *op = out_p + (size_t)k * out_s;
+                        if (is_t) {
+                            float x = r_gltf_read_f32_le(op + 0);
+                            float y = r_gltf_read_f32_le(op + 4);
+                            float z = r_gltf_read_f32_le(op + 8);
+                            if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { ch_valid = false; break; }
+                            VectorSet(ch->translations[k], x, y, z);
+                        } else if (is_r) {
+                            float x = r_gltf_read_f32_le(op + 0);
+                            float y = r_gltf_read_f32_le(op + 4);
+                            float z = r_gltf_read_f32_le(op + 8);
+                            float w = r_gltf_read_f32_le(op + 12);
+                            if (!isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(w)) { ch_valid = false; break; }
+                            float ql = sqrtf(x * x + y * y + z * z + w * w);
+                            if (ql > 1e-6f) {
+                                Vector4Set(ch->rotations[k], x / ql, y / ql, z / ql, w / ql);
+                            } else {
+                                Vector4Set(ch->rotations[k], 0.0f, 0.0f, 0.0f, 1.0f);
+                            }
+                        } else {
+                            float x = r_gltf_read_f32_le(op + 0);
+                            float y = r_gltf_read_f32_le(op + 4);
+                            float z = r_gltf_read_f32_le(op + 8);
+                            if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { ch_valid = false; break; }
+                            VectorSet(ch->scales[k], x, y, z);
+                        }
+                    }
+                    if (!ch_valid) {
+                        free(ch->times); ch->times = NULL;
+                        free(ch->translations); ch->translations = NULL;
+                        free(ch->rotations); ch->rotations = NULL;
+                        free(ch->scales); ch->scales = NULL;
+                        ch->key_count = 0;
+                        continue;
+                    }
+                    if (ch_max_t > anim->duration) {
+                        anim->duration = ch_max_t;
+                    }
+                    anim->num_channels++;
+                }
+            }
+        }
+    }
+
     out_model->radius = RadiusFromBounds(out_model->mins, out_model->maxs);
     ok = true;
 
@@ -1316,7 +1481,16 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
 
         if (anim_index < model->num_animations && model->animations) {
             const r_gltf_animation_t *anim = &model->animations[anim_index];
-            float lt = (anim->duration > 1e-4f) ? fmodf(max(time_sec, 0.0f), anim->duration) : 0.0f;
+            float lt = 0.0f;
+            if (anim->duration > 1e-4f) {
+                if (time_sec <= 0.0f) {
+                    lt = 0.0f;
+                } else if (time_sec <= anim->duration) {
+                    lt = time_sec;
+                } else {
+                    lt = fmodf(time_sec, anim->duration);
+                }
+            }
             for (uint32_t c = 0; c < anim->num_channels; ++c) {
                 const r_gltf_anim_channel_t *ch = &anim->channels[c];
                 if ((uint32_t)ch->joint_index != j || ch->key_count == 0 || !ch->times) {
@@ -1324,15 +1498,20 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
                 }
                 uint32_t k0 = 0, k1 = 0;
                 float frac = 0.0f;
-                for (uint32_t k = 0; k + 1 < ch->key_count; ++k) {
-                    if (lt >= ch->times[k] && lt <= ch->times[k + 1]) {
-                        k0 = k;
-                        k1 = k + 1;
-                        float dt = max(ch->times[k1] - ch->times[k0], 1e-5f);
-                        frac = Q_clipf((lt - ch->times[k0]) / dt, 0.0f, 1.0f);
-                        break;
+                if (ch->key_count == 1u || lt <= ch->times[0]) {
+                    k0 = k1 = 0;
+                } else if (lt >= ch->times[ch->key_count - 1u]) {
+                    k0 = k1 = ch->key_count - 1u;
+                } else {
+                    for (uint32_t k = 0; k + 1u < ch->key_count; ++k) {
+                        if (lt >= ch->times[k] && lt <= ch->times[k + 1u]) {
+                            k0 = k;
+                            k1 = k + 1u;
+                            float dt = max(ch->times[k1] - ch->times[k0], 1e-5f);
+                            frac = Q_clipf((lt - ch->times[k0]) / dt, 0.0f, 1.0f);
+                            break;
+                        }
                     }
-                    k0 = k1 = ch->key_count - 1;
                 }
                 if (ch->translations) {
                     for (int a = 0; a < 3; ++a)
@@ -1350,13 +1529,34 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
         r_gltf_trs_to_mat4(t, r, s, local_mats + (size_t)j * 16u);
     }
 
+    uint8_t computed[R_GLTF_MAX_JOINTS];
+    memset(computed, 0, sizeof(computed));
+    for (uint32_t pass = 0; pass < nj; ++pass) {
+        bool progress = false;
+        for (uint32_t j = 0; j < nj; ++j) {
+            if (computed[j]) {
+                continue;
+            }
+            int p = model->joints[j].parent;
+            if (p < 0 || (uint32_t)p >= nj || p == (int)j) {
+                memcpy(world_mats + (size_t)j * 16u,
+                       local_mats + (size_t)j * 16u, 16u * sizeof(float));
+                computed[j] = 1u;
+                progress = true;
+            } else if (computed[p]) {
+                r_gltf_mat4_mul(world_mats + (size_t)p * 16u,
+                                local_mats + (size_t)j * 16u,
+                                world_mats + (size_t)j * 16u);
+                computed[j] = 1u;
+                progress = true;
+            }
+        }
+        if (!progress) {
+            break;
+        }
+    }
     for (uint32_t j = 0; j < nj; ++j) {
-        int p = model->joints[j].parent;
-        if (p >= 0 && (uint32_t)p < j) {
-            r_gltf_mat4_mul(world_mats + (size_t)p * 16u,
-                            local_mats + (size_t)j * 16u,
-                            world_mats + (size_t)j * 16u);
-        } else {
+        if (!computed[j]) {
             memcpy(world_mats + (size_t)j * 16u,
                    local_mats + (size_t)j * 16u, 16u * sizeof(float));
         }

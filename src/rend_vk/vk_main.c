@@ -6629,6 +6629,11 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             ? frame->linear_scene_copy_view
             : frame->liquid_scene_view;
         if (VK_EnsureReflectResources(ctx, frame, reflect_extent, refract_view)) {
+            vec3_t reflect_org;
+            const bool override_vieworg = VK_World_GetReflectViewOrigin(reflect_org);
+            if (override_vieworg) {
+                VK_Shadow_CmdOverrideViewOrigin(cmd, reflect_org, false);
+            }
             VkClearValue reflect_clears[2] = {
                 { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } },
                 { .depthStencil = { 1.0f, 0 } },
@@ -6643,7 +6648,16 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             };
             vkCmdBeginRenderPass(cmd, &rpass_info, VK_SUBPASS_CONTENTS_INLINE);
             VK_World_RecordReflectionOpaque(cmd, &reflect_extent);
+            if (draw_entities) {
+                float reflect_vp[16];
+                if (VK_World_GetReflectViewProj(reflect_vp)) {
+                    VK_Entity_RecordReflection(cmd, &reflect_extent, reflect_vp);
+                }
+            }
             vkCmdEndRenderPass(cmd);
+            if (override_vieworg) {
+                VK_Shadow_CmdOverrideViewOrigin(cmd, NULL, true);
+            }
             reflect_scene_set = frame->reflect_scene_descriptor_set;
             reflect_opaque_set = frame->reflect_opaque_descriptor_set;
         }

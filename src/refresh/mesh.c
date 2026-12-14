@@ -925,7 +925,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (glow_texnum)
         state |= GLS_GLOWMAP_ENABLE;
 
-    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
+    if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
         state |= GLS_BLOOM_GENERATE;
         if (glr.ent->flags & (RF_SHELL_MASK | RF_RIMLIGHT))
             state |= GLS_BLOOM_SHELL;
@@ -1619,7 +1619,7 @@ void GL_DrawAliasModel(const model_t *model)
     if (ent->flags & RF_WEAPONMODEL)
         setup_weaponmodel();
     else if (ent->flags & RF_MIRRORMODEL)
-        qglFrontFace(GL_CCW);
+        qglFrontFace((glr.in_reflection_pass && glr.in_reflection_flip_cull) ? GL_CW : GL_CCW);
 
     if (ent->flags & RF_DEPTHHACK)
         GL_DepthRange(0, 0.25f);
@@ -1672,7 +1672,7 @@ void GL_DrawAliasModel(const model_t *model)
         GL_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f);
         qglFrontFace(GL_CW);
     } else if (ent->flags & RF_MIRRORMODEL) {
-        qglFrontFace(GL_CW);
+        qglFrontFace((glr.in_reflection_pass && glr.in_reflection_flip_cull) ? GL_CCW : GL_CW);
     }
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
@@ -1880,7 +1880,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
         glStateBits_t state = GLS_INTENSITY_ENABLE | glr.fog_bits | meshbits;
         if (skin->texnum2)
             state |= GLS_GLOWMAP_ENABLE;
-        if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+        if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt)
             state |= GLS_BLOOM_GENERATE;
         if (union_dlight_bits || GL_Lighting_HasActivePass() || gls.pbr_active)
             state |= glr.ppl_bits;

@@ -499,9 +499,11 @@ static void GL_MarkLeaves(void)
         return;
     }
 
-    leaf = BSP_PointLeaf(bsp->nodes, glr.fd.vieworg);
+    const float *pvs_org = (glr.in_reflection_pass && glr.use_reflect_pvs_org)
+        ? glr.reflect_pvs_org : glr.fd.vieworg;
+    leaf = BSP_PointLeaf(bsp->nodes, pvs_org);
     cluster1 = cluster2 = leaf->cluster;
-    VectorCopy(glr.fd.vieworg, tmp);
+    VectorCopy(pvs_org, tmp);
     if (!leaf->contents[0])
         tmp[2] -= 16;
     else
@@ -652,10 +654,12 @@ void GL_DrawBspModel(mmodel_t *model)
         if (face->drawflags & SURF_NODRAW)
             continue;
 
-        dot = PlaneDiffFast(transformed, face->plane);
-        if ((face->drawflags & DSURF_PLANEBACK) ? (dot > BACKFACE_EPSILON) : (dot < -BACKFACE_EPSILON)) {
-            c.facesCulled++;
-            continue;
+        if (!glr.in_reflection_pass) {
+            dot = PlaneDiffFast(transformed, face->plane);
+            if ((face->drawflags & DSURF_PLANEBACK) ? (dot > BACKFACE_EPSILON) : (dot < -BACKFACE_EPSILON)) {
+                c.facesCulled++;
+                continue;
+            }
         }
 
         if (gl_dynamic->integer)
@@ -725,7 +729,7 @@ static inline void GL_DrawLeaf(const mleaf_t *leaf)
     if (leaf->contents[0] == CONTENTS_SOLID)
         return; // solid leaf
 
-    if (glr.fd.areabits && !Q_IsBitSet(glr.fd.areabits, leaf->area))
+    if (!glr.in_reflection_pass && glr.fd.areabits && !Q_IsBitSet(glr.fd.areabits, leaf->area))
         return; // door blocks sight
 
     for (int i = 0; i < leaf->numleaffaces; i++)
@@ -782,6 +786,13 @@ static void GL_WorldNode_r(const mnode_t *node, int clipflags)
 
         dot = PlaneDiffFast(glr.fd.vieworg, node->plane);
         side = dot < 0;
+
+        if (glr.in_reflection_pass) {
+            GL_WorldNode_r(node->children[side], clipflags);
+            GL_WorldNode_r(node->children[side ^ 1], clipflags);
+            GL_DrawNode(node);
+            break;
+        }
 
         GL_WorldNode_r(node->children[side], clipflags);
 

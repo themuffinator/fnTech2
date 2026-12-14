@@ -1241,6 +1241,8 @@ static void GL_DrawEntity(entity_t *ent) {
 
   if (ent->flags & RF_VIEWERMODEL)
     return;
+  if (glr.in_reflection_pass && (ent->flags & RF_WEAPONMODEL))
+    return;
 
   // convert angles to axis
   GL_SetEntityAxis();
@@ -2749,6 +2751,11 @@ static void GL_RenderPlanarReflection(void) {
   const int saved_rw = glr.render_width;
   const int saved_rh = glr.render_height;
   const refdef_t saved_fd = glr.fd;
+  const bool saved_clustered = glr.clustered_lights_active;
+  const glStateBits_t saved_ppl_bits = glr.ppl_bits;
+  const bool saved_pbr_active = gls.pbr_active;
+  const bool saved_scissor = draw.scissor;
+  const float saved_ssr_mode = gls.u_block.r14_ssr[0];
 
   mat4_t proj, view_mat;
   vec3_t sub_axis[3];
@@ -2772,6 +2779,9 @@ static void GL_RenderPlanarReflection(void) {
     }
     VectorCopy(subview.vieworg, glr.fd.vieworg);
     VectorCopy(subview.viewangles, glr.fd.viewangles);
+    glr.fd.fov_x = subview.fov_x;
+    glr.fd.fov_y = subview.fov_y;
+    glr.use_reflect_pvs_org = false;
   } else {
     vec3_t orig_axis[3];
     AnglesToAxis(glr.fd.viewangles, orig_axis);
@@ -2804,7 +2814,7 @@ static void GL_RenderPlanarReflection(void) {
     cam_p[1] = view_mat[1] * p_on_plane[0] + view_mat[5] * p_on_plane[1] + view_mat[9] * p_on_plane[2] + view_mat[13];
     cam_p[2] = view_mat[2] * p_on_plane[0] + view_mat[6] * p_on_plane[1] + view_mat[10] * p_on_plane[2] + view_mat[14];
     vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
-    if (clip_plane_cam[2] < 0.0f) {
+    if (clip_plane_cam[3] > 0.0f) {
       clip_plane_cam[0] = -clip_plane_cam[0];
       clip_plane_cam[1] = -clip_plane_cam[1];
       clip_plane_cam[2] = -clip_plane_cam[2];
@@ -2813,20 +2823,38 @@ static void GL_RenderPlanarReflection(void) {
     R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
     VectorCopy(mirror_org, glr.fd.vieworg);
     vectoangles2(mirror_fwd, glr.fd.viewangles);
+    VectorCopy(saved_fd.vieworg, glr.reflect_pvs_org);
+    glr.use_reflect_pvs_org = true;
   }
 
   glr.in_reflection_pass = true;
+  glr.in_reflection_flip_cull = flip_cull;
   glr.framebuffer_bound = true;
   glr.render_width = rw;
   glr.render_height = rh;
   glr.viewcluster1 = -2;
   glr.viewcluster2 = -2;
+  glr.clustered_lights_active = false;
+  glr.ppl_bits &= ~GLS_CLUSTERED_LIGHTS;
 
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_REFLECT);
+  if (draw.scissor) {
+    qglDisable(GL_SCISSOR_TEST);
+    draw.scissor = false;
+  }
   qglViewport(0, 0, rw, rh);
   GL_StateBits(GLS_DEFAULT);
   qglClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  if (gl_backend->setup_3d)
+    gl_backend->setup_3d();
+  GL_PBR_BeginFrame();
+  gls.dlight_bits = 0;
+  gls.dlight_receiver_key = ~0ULL;
+  gls.u_block.fx_params[1] = 0.0f;
+  gls.u_block.r14_ssr[0] = 0.0f;
+  gls.u_block_dirty = true;
 
   gl_backend->load_matrix(GL_PROJECTION, proj, gl_identity);
   memcpy(glr.viewmatrix, view_mat, sizeof(glr.viewmatrix));
@@ -2838,14 +2866,65 @@ static void GL_RenderPlanarReflection(void) {
       portal_face_idx < gl_static.world.cache->numfaces) {
     const bsp_t *bsp = gl_static.world.cache;
     const mface_t *mface = &bsp->faces[portal_face_idx];
-    vec3_t pts[64];
+    const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
+    vec3_t pts[256];
     int npts = 0;
-    for (int k = 0; k < mface->numsurfedges && npts < 64; ++k) {
+    for (int k = 0; k < mface->numsurfedges && npts < 256; ++k) {
       const msurfedge_t *se = &mface->firstsurfedge[k];
       if ((int)se->edge < bsp->numedges) {
         uint32_t vidx = bsp->edges[se->edge].v[se->vert];
         if ((int)vidx < bsp->numvertices) {
-          VectorCopy(bsp->vertices[vidx].point, pts[npts++]);
+          VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+          npts++;
+        }
+      }
+    }
+    /* Merge coplanar BSP-split sibling faces of the same monitor panel */
+    if (mtex && npts > 0) {
+      for (int fi = 0; fi < bsp->numfaces && npts < 256; ++fi) {
+        if (fi == portal_face_idx)
+          continue;
+        const mface_t *sf = &bsp->faces[fi];
+        if (!sf->plane || !sf->texinfo || sf->numsurfedges < 3 ||
+            Q_stricmp(sf->texinfo->name, mtex) != 0)
+          continue;
+        vec3_t sfn;
+        float sfd;
+        if (sf->drawflags & DSURF_PLANEBACK) {
+          VectorNegate(sf->plane->normal, sfn);
+          sfd = -sf->plane->dist;
+        } else {
+          VectorCopy(sf->plane->normal, sfn);
+          sfd = sf->plane->dist;
+        }
+        if (DotProduct(sfn, plane_n) < 0.99f || fabsf(sfd - plane_d) > 1.0f)
+          continue;
+        vec3_t sc = { 0.0f, 0.0f, 0.0f };
+        int sv = 0;
+        for (int k = 0; k < sf->numsurfedges; ++k) {
+          const msurfedge_t *se = &sf->firstsurfedge[k];
+          if ((int)se->edge < bsp->numedges) {
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx < bsp->numvertices) {
+              VectorAdd(sc, bsp->vertices[vidx].point, sc);
+              sv++;
+            }
+          }
+        }
+        if (sv == 0)
+          continue;
+        VectorScale(sc, 1.0f / (float)sv, sc);
+        if (DistanceSquared(sc, pdesc.src_origin) > 192.0f * 192.0f)
+          continue;
+        for (int k = 0; k < sf->numsurfedges && npts < 256; ++k) {
+          const msurfedge_t *se = &sf->firstsurfedge[k];
+          if ((int)se->edge < bsp->numedges) {
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx < bsp->numvertices) {
+              VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+              npts++;
+            }
+          }
         }
       }
     }
@@ -2865,13 +2944,25 @@ static void GL_RenderPlanarReflection(void) {
   }
 
   glr.in_reflection_pass = false;
+  glr.in_reflection_flip_cull = false;
+  glr.use_reflect_pvs_org = false;
   glr.framebuffer_bound = saved_fb_bound;
   glr.render_width = saved_rw;
   glr.render_height = saved_rh;
+  glr.clustered_lights_active = saved_clustered;
+  glr.ppl_bits = saved_ppl_bits;
+  gls.pbr_active = saved_pbr_active;
+  gls.u_block.r14_ssr[0] = saved_ssr_mode;
+  gls.u_block_dirty = true;
   glr.viewcluster1 = -2;
   glr.viewcluster2 = -2;
   glr.drawframe++;
   glr.fd = saved_fd;
+  qglClearColor(Vector4Unpack(gl_static.clearcolor));
+  if (saved_scissor) {
+    qglEnable(GL_SCISSOR_TEST);
+    draw.scissor = true;
+  }
   qglBindFramebuffer(GL_FRAMEBUFFER, saved_fb_bound ? FBO_SCENE : 0);
 
   VectorCopy(plane_n, glr.reflect_plane_normal);

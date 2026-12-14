@@ -205,6 +205,7 @@ typedef struct {
     GLuint          reflect_depth_rbo;
     int             reflect_width;
     int             reflect_height;
+    bool            reflect_hdr;
     bool            decal_atlas_uploaded;
     bool            particle_atlas_uploaded;
     GLuint          mdi_cull_program;
@@ -324,6 +325,9 @@ typedef struct {
     float           render_scale_w;
     float           render_scale_h;
     bool            in_reflection_pass;
+    bool            in_reflection_flip_cull;
+    bool            use_reflect_pvs_org;
+    vec3_t          reflect_pvs_org;
     bool            reflect_valid;
     bool            reflect_is_mirror;
     float           reflect_plane_z;

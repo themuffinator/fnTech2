@@ -4500,7 +4500,7 @@ static void shader_state_bits(glStateBits_t bits) {
     GL_CommonStateBits(bits);
 
   if (diff & GLS_BLOOM_GENERATE && glr.framebuffer_bound &&
-      !glr.shadow_pass_active) {
+      !glr.shadow_pass_active && !glr.in_reflection_pass) {
     int n = (bits & GLS_BLOOM_GENERATE) ? 2 : 1;
     qglDrawBuffers(
         n, (const GLenum[]){GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
