@@ -443,7 +443,10 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_r11_sky_ambient; vec4 u_r11_gi_mins; vec4 u_r11_gi_inv_size;
        vec4 u_r11_ssao;
        vec4 u_r12_vol; vec4 u_r12_vol2;
-       vec4 u_r10_pbr; vec4 u_r10_pbr2; vec4 u_r10_mat;)
+       vec4 u_r10_pbr; vec4 u_r10_pbr2; vec4 u_r10_mat;
+       vec4 u_r16_pbr_ext; vec4 u_r16_mat_ext; vec4 u_r16_mat_sss;
+       vec4 u_r18_params; vec4 u_r18_params2;
+       vec4 u_r14_ssr; vec4 u_r14_contact; vec4 u_r15_cookies;)
   GLSF("};\n");
 }
 
@@ -606,6 +609,22 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       float depth = tc_z - bias;
       float radius_uv = sp.params.y * radius_texels * 1.6;
       float max_rp_shift = min(bias * 2.5, 0.0015);
+      if (u_r18_params.x > 0.5) {
+        int vtaps = clamp(int(u_r18_params.y + 0.5), 5, 9);
+        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float angle0 = ign * 6.2831853 + u_r18_params.w;
+        float acc = 0.0;
+        for (int i = 0; i < 9; i++) {
+          if (i >= vtaps) break;
+          float rr = sqrt((float(i) + 0.5) / float(vtaps));
+          float th = float(i) * 2.3999632 + angle0;
+          vec2 off = vec2(cos(th), sin(th)) * (rr * radius_uv);
+          vec2 tap_uv = clamp(uv + off, uv_min, uv_max);
+          float tap_z = depth + clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, max_rp_shift * 0.5);
+          acc += shadow_compare_depth(layer, tap_uv, tap_z);
+        }
+        return acc / float(vtaps);
+      }
       mat2 scaled_rot = rot * radius_uv;
       float result = 0.0;
       for (int i = 0; i < tap_count; i++) {
@@ -1856,6 +1875,46 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "  vec3 F = pbr_f_schlick(vdh, f0);\n"
          "  return (D * Vis) * F * k_ms * ndl;\n"
          "}\n"
+         "vec3 pbr_rain_ripple_normal(vec3 world_pos, vec3 N, vec3 ng, float wet_mask, float t) {\n"
+         "  float up_mask = smoothstep(0.55, 0.90, ng.z) * wet_mask;\n"
+         "  if (up_mask <= 0.01) return N;\n"
+         "  vec2 p = world_pos.xy * 0.055;\n"
+         "  vec2 cell = floor(p);\n"
+         "  vec2 f = fract(p) - vec2(0.5);\n"
+         "  float h1 = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);\n"
+         "  float phase = fract(t * 0.85 + h1);\n"
+         "  float d = length(f);\n"
+         "  float ring = sin((d - phase * 0.65) * 28.0) * exp(-abs(d - phase * 0.65) * 9.0) * (1.0 - phase);\n"
+         "  vec2 grad = (d > 1e-3 ? f / d : vec2(0.0)) * (ring * 0.14 * up_mask);\n"
+         "  return normalize(N + vec3(grad.x, grad.y, 0.0));\n"
+         "}\n"
+         "vec3 pbr_eval_sss(vec3 N, vec3 V, vec3 L, vec3 albedo, float metal, float sss_str, vec3 sss_col) {\n"
+         "  float s = clamp(sss_str, 0.0, 1.0) * (1.0 - metal);\n"
+         "  if (s <= 0.001) return vec3(0.0);\n"
+         "  float ndl = dot(N, L);\n"
+         "  float wrap = 0.45 * s;\n"
+         "  float ndl_w = max((ndl + wrap) / (1.0 + wrap), 0.0);\n"
+         "  float wrap_extra = max(ndl_w / (1.0 + wrap) - max(ndl, 0.0), 0.0);\n"
+         "  vec3 hb = normalize(-L + N * 0.35);\n"
+         "  float back = pow(clamp(dot(V, hb), 0.0, 1.0), 3.0) * clamp(0.35 - ndl * 0.5, 0.0, 1.0);\n"
+         "  return albedo * sss_col * (s * (wrap_extra + back * 0.45));\n"
+         "}\n"
+         "float pbr_eval_clearcoat_spec(vec3 N, vec3 V, vec3 L, float cc_str, float cc_rough, out float fc_out) {\n"
+         "  fc_out = 0.0;\n"
+         "  float ndl = max(dot(N, L), 0.0);\n"
+         "  float ndv = max(dot(N, V), 1e-4);\n"
+         "  if (cc_str <= 0.001 || ndl <= 0.0) return 0.0;\n"
+         "  vec3 H = normalize(V + L);\n"
+         "  float ndh = max(dot(N, H), 0.0);\n"
+         "  float vdh = max(dot(V, H), 0.0);\n"
+         "  float a = max(cc_rough * cc_rough, 0.0025);\n"
+         "  float D = pbr_d_ggx(ndh, a);\n"
+         "  float Vis = pbr_v_smith(ndv, ndl, a);\n"
+         "  float schlick = pow(clamp(1.0 - vdh, 0.0, 1.0), 5.0);\n"
+         "  float F = 0.04 + 0.96 * schlick;\n"
+         "  fc_out = cc_str * F;\n"
+         "  return cc_str * (D * Vis) * F * ndl;\n"
+         "}\n"
          "vec3 pbr_sample_sky_ibl(vec3 dir, float rough) {\n"
          "  vec3 d = normalize(dir);\n"
          "  float u = atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5;\n"
@@ -2383,6 +2442,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
     GLSL(
             postfx_color = max(postfx_color * postfx_exposure_value(), vec3(0.0));
+            if (u_r18_params2.z > 0.001) {
+              float sc_str = clamp(u_r18_params2.z, 0.0, 1.0);
+              float exp_v = max(postfx_exposure_value(), 0.05);
+              float adapt_luma = clamp(0.18 / exp_v, 0.005, 4.0);
+              float pix_luma = postfx_luma(postfx_color);
+              float rod_luma = max(dot(postfx_color, vec3(0.058, 0.562, 0.380)), 0.0);
+              float adapt_dark = 1.0 - clamp((adapt_luma - 0.02) / 0.24, 0.0, 1.0);
+              float pix_dark = 1.0 - clamp((pix_luma - 0.01) / 0.16, 0.0, 1.0);
+              float mix_w = clamp(sc_str * adapt_dark * pix_dark * 0.72, 0.0, 0.85);
+              float bn_n = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(u_r18_params.w * 17.0), vec2(0.06711056, 0.00583715))));
+              float grain = (bn_n - 0.5) * (0.018 * sc_str * adapt_dark);
+              postfx_color = max(mix(postfx_color, vec3(rod_luma) * vec3(0.78, 0.90, 1.14), mix_w) + vec3(grain), vec3(0.0));
+            }
             postfx_color = postfx_tonemap_apply(postfx_color, u_postfx_hdr2.x,
                                                 u_postfx_hdr.y, u_postfx_hdr2.y);
             postfx_color = postfx_linear_to_display(postfx_color, u_postfx_hdr.z,
@@ -2507,6 +2579,71 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           float ao = 1.0 - clamp((occ / max(total_w, 1.0)) * strength * 1.25, 0.0, 0.78);
           float dist_fade = smoothstep(2400.0, 600.0, p_c.z);
           return mix(1.0, ao, dist_fade);
+        } float postfx_eval_contact_shadow(vec2 uv) {
+          if (u_r14_contact.x < 0.5 || u_r14_ssr.w <= 0.001)
+            return 1.0;
+          float raw_c = texture(u_scene_depth, uv).r;
+          if (raw_c <= 0.305 || raw_c >= 0.9998)
+            return 1.0;
+          float z_near = max(u_present_fx3.w, 0.5);
+          float z_far = max(u_dof_screen.w, z_near + 16.0);
+          float aspect = max(u_dof_screen.x, 1.0) / max(u_dof_screen.y, 1.0);
+          float tan_hy = max(u_r11_ssao.w, 0.25);
+          vec2 px_step = max(u_crt_texel.xy, vec2(1.0 / 4096.0));
+          vec3 p_c = postfx_ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
+          float max_d = clamp(u_r14_contact.y, 8.0, 96.0);
+          float dist_fade = smoothstep(max_d * 10.0, max_d * 5.0, p_c.z) * smoothstep(4.0, 20.0, p_c.z);
+          if (dist_fade <= 0.01)
+            return 1.0;
+          vec3 p_r = postfx_ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+          vec3 p_l = postfx_ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+          vec3 p_u = postfx_ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+          vec3 p_d = postfx_ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+          vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
+          vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
+          vec3 nrm = cross(ddx, ddy);
+          float n2 = dot(nrm, nrm);
+          if (n2 <= 1e-10) return 1.0;
+          nrm *= inversesqrt(n2);
+          if (nrm.z > 0.0) nrm = -nrm;
+          vec3 ldir = normalize(vec3(u_r11_sun_dir.x, u_r11_sun_dir.y, max(abs(u_r11_sun_dir.z), 0.35)));
+          float ndl = dot(-nrm, ldir);
+          if (ndl <= 0.04) return 1.0;
+          float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          float step_len = max_d * (1.0 / 7.0);
+          float hit = 0.0;
+          for (int s = 0; s < 7; ++s) {
+            float t = (float(s) + 0.35 + jitter * 0.65) * step_len;
+            vec3 sp = p_c + ldir * t;
+            if (sp.z <= z_near + 0.5) break;
+            vec2 suv = vec2(sp.x / (sp.z * aspect * tan_hy), sp.y / (sp.z * tan_hy)) * 0.5 + 0.5;
+            if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998) break;
+            float sraw = texture(u_scene_depth, suv).r;
+            if (sraw <= 0.305 || sraw >= 0.9998) continue;
+            float sz = linearize_depth(z_near, z_far, sraw) * z_far;
+            float dz = sp.z - sz;
+            float thick = clamp(2.5 + p_c.z * 0.018, 2.5, 16.0);
+            if (dz > 0.35 && dz < thick) {
+              hit = max(hit, 1.0 - float(s) * (1.0 / 7.0));
+            }
+          }
+          float gate = smoothstep(0.04, 0.24, ndl) * dist_fade * clamp(u_r14_ssr.w, 0.0, 1.0);
+          return 1.0 - hit * gate * 0.65;
+        } vec3 postfx_eval_cas(vec2 uv, vec3 center_rgb, float sharpness) {
+          if (sharpness <= 0.001) return center_rgb;
+          vec2 tx = max(u_crt_texel.xy, vec2(1.0 / 4096.0));
+          vec3 a = texture(u_texture, clamp(uv + vec2(-tx.x,  0.0), vec2(0.001), vec2(0.999))).rgb;
+          vec3 b = texture(u_texture, clamp(uv + vec2( tx.x,  0.0), vec2(0.001), vec2(0.999))).rgb;
+          vec3 c = texture(u_texture, clamp(uv + vec2( 0.0, -tx.y), vec2(0.001), vec2(0.999))).rgb;
+          vec3 d = texture(u_texture, clamp(uv + vec2( 0.0,  tx.y), vec2(0.001), vec2(0.999))).rgb;
+          vec3 mn = min(center_rgb, min(min(a, b), min(c, d)));
+          vec3 mx = max(center_rgb, max(max(a, b), max(c, d)));
+          vec3 rcp_mx = vec3(1.0) / max(mx, vec3(1e-4));
+          vec3 amp = clamp(min(mn, vec3(2.0) - mx) * rcp_mx, vec3(0.0), vec3(1.0));
+          amp = sqrt(amp);
+          float peak = -1.0 / mix(8.0, 5.0, clamp(sharpness, 0.0, 1.0));
+          vec3 w = amp * peak;
+          return clamp((center_rgb + (a + b + c + d) * w) / (vec3(1.0) + 4.0 * w), vec3(0.0), vec3(65000.0));
         })
     GLSL(vec3 postfx_apply_volumetrics(vec3 src_rgb, vec2 uv, out bool vol_debug_override) {
           vol_debug_override = false;
@@ -3133,6 +3270,20 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         vec3 albedo_lin = scene_lin ? max(diffuse.rgb, vec3(0.0)) : pbr_srgb_to_lin(diffuse.rgb);
         vec3 lm_lin = max((lightmap.rgb + u_add) * u_modulate, vec3(0.0));
         if (!scene_lin) lm_lin = pbr_srgb_to_lin(lm_lin);
+        float pbr_sss_s = (u_r16_pbr_ext.x > 0.5) ? clamp(u_r16_mat_ext.x, 0.0, 1.0) : 0.0;
+        vec3  pbr_sss_c = clamp(u_r16_mat_sss.rgb, vec3(0.0), vec3(1.0));
+        float pbr_cc_s  = (u_r16_pbr_ext.y > 0.5) ? clamp(u_r16_mat_ext.y, 0.0, 1.0) : 0.0;
+        float pbr_cc_r  = clamp(u_r16_mat_ext.z, 0.04, 1.0);
+        float pbr_wet = 0.0;
+        if (u_r16_pbr_ext.z > 0.001 && lightmap.a > 0.02 && u_r16_mat_ext.w > 0.001) {
+          float sky_t = smoothstep(0.02, 0.40, lightmap.a);
+          pbr_wet = clamp(sky_t * u_r16_pbr_ext.z * u_r16_mat_ext.w, 0.0, 1.0);
+          albedo_lin *= mix(1.0, mix(0.58, 0.85, pbr_metal), pbr_wet);
+          pbr_rough = mix(pbr_rough, min(pbr_rough, 0.14), pbr_wet);
+          pbr_cc_s = max(pbr_cc_s, pbr_wet * 0.72 * (1.0 - pbr_metal * 0.5));
+          pbr_cc_r = mix(pbr_cc_r, 0.06, pbr_wet);
+          pbr_N = pbr_rain_ripple_normal(v_world_pos, pbr_N, pbr_ng, pbr_wet, u_r16_pbr_ext.w);
+        }
         float ndv = clamp(dot(pbr_N, pbr_v), 1e-4, 1.0);
         vec3 f0 = mix(vec3(pbr_f0_dielectric), albedo_lin, pbr_metal);
         vec3 diff_col = albedo_lin * (1.0 - pbr_metal);
@@ -3177,7 +3328,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         vec3 env_spec = mix(sky_env * clamp(lm_luma * 1.15, 0.08, 2.0), probe_env, pw * 0.75);
         vec3 ibl_spec = env_spec * (f0 * dfg.x + vec3(dfg.y) + f_ms * e_ms) *
                         (u_r10_pbr.z * spec_ao * horiz);
-        vec3 lit_lin = indirect_diff + dom_spec + direct_spec + ibl_spec;
+        vec3 sss_add = (pbr_sss_s > 0.001)
+                           ? (lm_lin * pbr_eval_sss(pbr_N, pbr_v, dom_L, albedo_lin, pbr_metal, pbr_sss_s, pbr_sss_c) * ao_mb)
+                           : vec3(0.0);
+        vec3 lit_lin = indirect_diff + sss_add + dom_spec + direct_spec + ibl_spec;
+        if (pbr_cc_s > 0.001) {
+          float fc_dom = 0.0;
+          float cc_dom = pbr_eval_clearcoat_spec(pbr_N, pbr_v, dom_L, pbr_cc_s, pbr_cc_r, fc_dom);
+          vec2 dfg_cc = texture(u_brdf_lut, vec2(ndv, pbr_cc_r)).rg;
+          float fc_ibl = pbr_cc_s * (0.04 + 0.96 * pow(1.0 - ndv, 5.0));
+          vec3 cc_env = mix(pbr_sample_sky_ibl(R, pbr_cc_r) * clamp(lm_luma * 1.15, 0.08, 2.0), probe_env, pw * 0.65);
+          vec3 cc_ibl = cc_env * (0.04 * dfg_cc.x + dfg_cc.y) * (pbr_cc_s * u_r10_pbr.z * spec_ao * horiz);
+          lit_lin = lit_lin * (1.0 - max(fc_dom, fc_ibl)) + lm_lin * (cc_dom * spec_ao) + cc_ibl;
+        }
         int dbg = int(u_r10_pbr2.w + 0.5);
         if (dbg == 1)      lit_lin = albedo_lin;
         else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
@@ -3273,6 +3436,20 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           bool scene_lin = (u_hdr_out_params.x > 0.5);
           vec3 albedo_lin = scene_lin ? max(diffuse.rgb, vec3(0.0)) : pbr_srgb_to_lin(diffuse.rgb);
           vec3 irr_lin = scene_lin ? max(color.rgb, vec3(0.0)) : pbr_srgb_to_lin(max(color.rgb, vec3(0.0)));
+          float pbr_sss_s = (u_r16_pbr_ext.x > 0.5) ? clamp(u_r16_mat_ext.x, 0.0, 1.0) : 0.0;
+          vec3  pbr_sss_c = clamp(u_r16_mat_sss.rgb, vec3(0.0), vec3(1.0));
+          float pbr_cc_s  = (u_r16_pbr_ext.y > 0.5) ? clamp(u_r16_mat_ext.y, 0.0, 1.0) : 0.0;
+          float pbr_cc_r  = clamp(u_r16_mat_ext.z, 0.04, 1.0);
+          if (u_r16_pbr_ext.z > 0.001 && u_r16_mat_ext.w > 0.001) {
+            float ent_sky_w = clamp(r11_sample_gi_grid(v_world_pos).a, 0.0, 1.0);
+            if (ent_sky_w > 0.02) {
+              float pw_e = clamp(smoothstep(0.02, 0.40, ent_sky_w) * u_r16_pbr_ext.z * u_r16_mat_ext.w, 0.0, 1.0);
+              albedo_lin *= mix(1.0, mix(0.62, 0.88, pbr_metal), pw_e);
+              pbr_rough = mix(pbr_rough, min(pbr_rough, 0.16), pw_e);
+              pbr_cc_s = max(pbr_cc_s, pw_e * 0.65 * (1.0 - pbr_metal * 0.5));
+              pbr_cc_r = mix(pbr_cc_r, 0.07, pw_e);
+            }
+          }
           float ndv = clamp(dot(pbr_N, pbr_v), 1e-4, 1.0);
           vec3 f0 = mix(vec3(pbr_f0_dielectric), albedo_lin, pbr_metal);
           vec3 diff_col = albedo_lin * (1.0 - pbr_metal);
@@ -3300,7 +3477,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           vec3 env_spec = mix(sky_env * clamp(irr_luma * 1.1, 0.1, 2.0), probe_env, pw * 0.70);
           vec3 ibl_spec = env_spec * (f0 * dfg.x + vec3(dfg.y) + f_ms * e_ms) *
                           (u_r10_pbr.z * spec_ao * horiz);
-          vec3 lit_lin = diff_col * irr_lin * ao_mb * relief + direct_spec + ibl_spec;
+          vec3 sss_add = (pbr_sss_s > 0.001)
+                             ? (irr_lin * pbr_eval_sss(pbr_N, pbr_v, key_L, albedo_lin, pbr_metal, pbr_sss_s, pbr_sss_c) * ao_mb)
+                             : vec3(0.0);
+          vec3 lit_lin = diff_col * irr_lin * ao_mb * relief + sss_add + direct_spec + ibl_spec;
+          if (pbr_cc_s > 0.001) {
+            float fc_k = 0.0;
+            float cc_k = pbr_eval_clearcoat_spec(pbr_N, pbr_v, key_L, pbr_cc_s, pbr_cc_r, fc_k);
+            vec2 dfg_cc = texture(u_brdf_lut, vec2(ndv, pbr_cc_r)).rg;
+            float fc_ibl = pbr_cc_s * (0.04 + 0.96 * pow(1.0 - ndv, 5.0));
+            vec3 cc_env = mix(pbr_sample_sky_ibl(R, pbr_cc_r) * clamp(irr_luma * 1.1, 0.1, 2.0), probe_env, pw * 0.65);
+            vec3 cc_ibl = cc_env * (0.04 * dfg_cc.x + dfg_cc.y) * (pbr_cc_s * u_r10_pbr.z * spec_ao * horiz);
+            lit_lin = lit_lin * (1.0 - max(fc_k, fc_ibl)) + irr_lin * (cc_k * spec_ao) + cc_ibl;
+          }
           int dbg = int(u_r10_pbr2.w + 0.5);
           if (dbg == 1)      lit_lin = albedo_lin;
           else if (dbg == 2) lit_lin = pbr_N * 0.5 + 0.5;
@@ -3594,8 +3783,14 @@ if (bits & GLS_POSTFX) {
                           mix(src_rgb.b, uw_bch, 0.75 * uw_b));
            src_rgb *= mix(vec3(1.0), u_present_fx2.rgb, uw_b);
          }
+         if (u_r18_params2.w > 0.001) {
+           src_rgb = postfx_eval_cas(tc, src_rgb, u_r18_params2.w);
+         }
          if (u_r11_ssao.x > 0.5) {
            src_rgb *= postfx_eval_ssao(tc);
+         }
+         if (u_r14_contact.x > 0.5) {
+           src_rgb *= postfx_eval_contact_shadow(tc);
          }
          bool vol_debug_override = false;
          if (u_r12_vol.x > 0.5) {

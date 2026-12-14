@@ -605,6 +605,41 @@ static void parse_skin_block(const char **pp, kmq2_skin_script_t *skin)
                 Q_strlcpy(skin->height_image, arg, sizeof(skin->height_image));
                 skin->has_pbr = true;
             }
+        } else if (!Q_stricmp(tok, "subsurface") || !Q_stricmp(tok, "subsurfacestrength")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->subsurface_strength = Q_clipf((float)atof(arg), 0.0f, 1.0f);
+                skin->has_subsurface_strength = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "subsurfacecolor")) {
+            char c0[32], c1[32], c2[32];
+            if (next_token_on_line(pp, c0, sizeof(c0)) &&
+                next_token_on_line(pp, c1, sizeof(c1)) &&
+                next_token_on_line(pp, c2, sizeof(c2))) {
+                skin->subsurface_color[0] = Q_clipf((float)atof(c0), 0.0f, 1.0f);
+                skin->subsurface_color[1] = Q_clipf((float)atof(c1), 0.0f, 1.0f);
+                skin->subsurface_color[2] = Q_clipf((float)atof(c2), 0.0f, 1.0f);
+                skin->has_subsurface_color = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "clearcoat") || !Q_stricmp(tok, "clearcoatstrength")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->clearcoat_strength = Q_clipf((float)atof(arg), 0.0f, 1.0f);
+                skin->has_clearcoat_strength = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "clearcoatroughness")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->clearcoat_roughness = Q_clipf((float)atof(arg), 0.04f, 1.0f);
+                skin->has_clearcoat_roughness = true;
+                skin->has_pbr = true;
+            }
+        } else if (!Q_stricmp(tok, "wetnessscale")) {
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                skin->wetness_scale = Q_clipf((float)atof(arg), 0.0f, 2.0f);
+                skin->has_wetness_scale = true;
+                skin->has_pbr = true;
+            }
         }
 
         /* Drain any remaining tokens on the current line */

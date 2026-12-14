@@ -20,6 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
 enum {
     R_RESCALE_FILTER_LINEAR  = 0,
     R_RESCALE_FILTER_NEAREST = 1,
+    R_RESCALE_FILTER_CAS     = 2,
 };
 
 static inline float R_ResolutionScale_Clamp(float scale)
@@ -43,7 +44,11 @@ static inline float R_ResolutionScale_ClampAdaptive(float scale)
 
 static inline int R_ResolutionScale_ClampFilter(int filter_mode)
 {
-    return filter_mode != 0 ? R_RESCALE_FILTER_NEAREST : R_RESCALE_FILTER_LINEAR;
+    if (filter_mode <= R_RESCALE_FILTER_LINEAR)
+        return R_RESCALE_FILTER_LINEAR;
+    if (filter_mode == R_RESCALE_FILTER_NEAREST)
+        return R_RESCALE_FILTER_NEAREST;
+    return R_RESCALE_FILTER_CAS;
 }
 
 static inline void R_ResolutionScale_CalcExtent(uint32_t output_w,
@@ -104,6 +109,19 @@ static inline bool R_ResolutionScale_UseNearestUpscale(int filter_mode,
     if (R_ResolutionScale_ClampFilter(filter_mode) != R_RESCALE_FILTER_NEAREST)
         return false;
     return render_w < output_w || render_h < output_h;
+}
+
+static inline bool R_ResolutionScale_UseCasUpscale(int filter_mode,
+                                                   uint32_t render_w,
+                                                   uint32_t render_h,
+                                                   uint32_t output_w,
+                                                   uint32_t output_h)
+{
+    (void)render_w;
+    (void)render_h;
+    (void)output_w;
+    (void)output_h;
+    return R_ResolutionScale_ClampFilter(filter_mode) == R_RESCALE_FILTER_CAS;
 }
 
 static inline int R_Msaa_SanitizeSamples(int requested, int max_supported)

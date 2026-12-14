@@ -1383,6 +1383,17 @@ typedef struct {
     vec4_t      r10_pbr;         // x = pbr_mode (0/1/2), y = normal_scale, z = ibl_strength, w = parallax_mode
     vec4_t      r10_pbr2;        // x = parallax_scale, y = spec_aa, z = probes_enabled, w = debug_mode
     vec4_t      r10_mat;         // x = mat_roughness, y = mat_metallic, z = mat_mask, w = mat_f0
+    /* REND-16: Extended PBR (SSS, Clearcoat, Dynamic Outdoor Weather Wetness) */
+    vec4_t      r16_pbr_ext;     // x = sss_on, y = clearcoat_on, z = wetness_eff, w = time_sec
+    vec4_t      r16_mat_ext;     // x = sss_strength, y = cc_strength, z = cc_roughness, w = wetness_scale
+    vec4_t      r16_mat_sss;     // xyz = sss_color, w = decal_kind_override
+    /* REND-18: Blue-noise Vogel PCF, cutout dithering, lit smoke, reactive decals, scotopic & CAS */
+    vec4_t      r18_params;      // x = vogel_pcf, y = vogel_taps, z = cutout_density, w = frame_phase
+    vec4_t      r18_params2;     // x = smoke_lighting, y = reactive_decals, z = scotopic, w = cas_sharpness
+    /* REND-14 / REND-15 / REND-19: SSR, Contact Shadows, Cookies & TAA */
+    vec4_t      r14_ssr;         // x = ssr_mode, y = max_rough, z = thickness, w = contact_strength
+    vec4_t      r14_contact;     // x = contact_on, y = contact_dist, z = taa_on, w = taa_sharpness
+    vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
 } glUniformBlock_t;
 
 typedef struct {

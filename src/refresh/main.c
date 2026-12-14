@@ -27,15 +27,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "common/relight.h"
 #include "q1/q1_client.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/dof_params.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/light_cookies.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/portals.h"
 #include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/cvar_sync.h"
 #include "system/system.h"
 
@@ -461,6 +467,41 @@ static float gl_color_lut_inv_height = 0.0f;
 static GLuint gl_color_lut_texnum = 0;
 static qhandle_t gl_color_lut_handle = 0;
 static bool gl_color_lut_valid = false;
+static GLuint gl_r18_lut_texnum = 0;
+static uint32_t gl_r18_lut_gen = 0;
+static bool gl_r18_lut_valid = false;
+static float gl_r18_lut_size = 0.0f;
+static float gl_r18_lut_inv_w = 0.0f;
+static float gl_r18_lut_inv_h = 0.0f;
+
+static void GL_SyncR18ColorLut(void) {
+  const r_color_lut_t *lut = R_ColorLut_GetActive();
+  if (!lut || !lut->rgba || lut->dim < 2) {
+    gl_r18_lut_valid = false;
+    return;
+  }
+  if (!gl_r18_lut_texnum && qglGenTextures) {
+    qglGenTextures(1, &gl_r18_lut_texnum);
+  }
+  if (!gl_r18_lut_texnum) {
+    gl_r18_lut_valid = false;
+    return;
+  }
+  if (!gl_r18_lut_valid || gl_r18_lut_gen != lut->generation) {
+    GL_ForceTexture(TMU_LUT, gl_r18_lut_texnum);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, lut->width, lut->height, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, lut->rgba);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl_r18_lut_gen = lut->generation;
+    gl_r18_lut_size = (float)lut->dim;
+    gl_r18_lut_inv_w = 1.0f / (float)lut->width;
+    gl_r18_lut_inv_h = 1.0f / (float)lut->height;
+    gl_r18_lut_valid = true;
+  }
+}
 static GLuint gl_retro_palette_lut_texnum = 0;
 static uint64_t gl_retro_palette_lut_hash = 0;
 static bool gl_retro_palette_lut_active = false;
@@ -1739,6 +1780,42 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
       gl_color_lut_valid ? gl_color_lut_inv_width : 0.0f;
   gls.u_block.postfx_lut[3] =
       gl_color_lut_valid ? gl_color_lut_inv_height : 0.0f;
+  {
+    r_rend18_params_t r18;
+    R_BlueNoise_GetParams(&r18);
+    GL_SyncR18ColorLut();
+    if (r18.color_lut_active && gl_r18_lut_valid) {
+      gls.u_block.postfx_lut[0] = r18.color_lut_strength;
+      gls.u_block.postfx_lut[1] = gl_r18_lut_size;
+      gls.u_block.postfx_lut[2] = gl_r18_lut_inv_w;
+      gls.u_block.postfx_lut[3] = gl_r18_lut_inv_h;
+    }
+    const int filter_mode =
+        r_resolutionscale_filter ? R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) : 0;
+    const bool cas_on = allow_world_postfx && (filter_mode == R_RESCALE_FILTER_CAS);
+    cvar_t *cv_cas = Cvar_FindVar("r_resolutionscale_sharpness");
+    const float cas_sharp = cas_on ? (cv_cas ? Q_clipf(cv_cas->value, 0.0f, 1.0f) : 0.5f) : 0.0f;
+    gls.u_block.r18_params[0] = r18.vogel_pcf ? 1.0f : 0.0f;
+    gls.u_block.r18_params[1] = (float)r18.vogel_taps;
+    gls.u_block.r18_params[2] = r18.cutout_density;
+    gls.u_block.r18_params[3] = fmodf((float)r18.frame_index * 1.61803399f, 6.2831853f);
+    gls.u_block.r18_params2[0] = r18.smoke_lighting ? 1.0f : 0.0f;
+    gls.u_block.r18_params2[1] = r18.reactive_decals ? 1.0f : 0.0f;
+    gls.u_block.r18_params2[2] = allow_world_postfx ? r18.scotopic_strength : 0.0f;
+    gls.u_block.r18_params2[3] = cas_sharp;
+
+    r_ssr_frame_params_t ssr_p;
+    R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_p);
+    const bool cs_on = allow_world_postfx && gl_static.postfx_dof && ssr_p.contact_shadows;
+    gls.u_block.r14_ssr[0] = allow_world_postfx ? (float)ssr_p.ssr_effective : 0.0f;
+    gls.u_block.r14_ssr[1] = ssr_p.ssr_max_roughness;
+    gls.u_block.r14_ssr[2] = ssr_p.ssr_thickness;
+    gls.u_block.r14_ssr[3] = cs_on ? ssr_p.contact_shadows_strength : 0.0f;
+    gls.u_block.r14_contact[0] = cs_on ? 1.0f : 0.0f;
+    gls.u_block.r14_contact[1] = ssr_p.contact_shadows_distance;
+    gls.u_block.r14_contact[2] = 0.0f;
+    gls.u_block.r14_contact[3] = 0.0f;
+  }
 
   r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
       allow_world_postfx,
@@ -1900,7 +1977,9 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
       GLuint lut_tex =
           (gl_retro_palette_lut_active && gl_retro_palette_lut_texnum)
               ? gl_retro_palette_lut_texnum
-              : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE);
+              : (gl_r18_lut_valid
+                     ? gl_r18_lut_texnum
+                     : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE));
       GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
       GL_ForceTexture(TMU_LUT, lut_tex);
       GL_ForceTexture(TMU_REFLECT,
@@ -2154,6 +2233,19 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (R_Volumetrics_IsEnabled())
       postfx_enabled = true;
+    {
+      r_rend18_params_t r18_chk;
+      R_BlueNoise_GetParams(&r18_chk);
+      if (r18_chk.color_lut_active || r18_chk.scotopic_strength > 0.001f)
+        postfx_enabled = true;
+      r_ssr_frame_params_t ssr_chk;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_chk);
+      if (ssr_chk.contact_shadows || ssr_chk.ssr_effective > 0)
+        postfx_enabled = true;
+      if (r_resolutionscale_filter &&
+          R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) == R_RESCALE_FILTER_CAS)
+        postfx_enabled = true;
+    }
     if (r_motionBlur && r_motionBlur->integer > 0)
       postfx_enabled = true;
     if (r_underwater && r_underwater->integer > 0 &&
@@ -2183,6 +2275,12 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
       (allow_world_postfx && R_MapLights_GetSsaoMode() > 0) ||
       (allow_world_postfx && R_Volumetrics_IsEnabled());
+  if (!dof_fb_needed && allow_world_postfx) {
+    r_ssr_frame_params_t ssr_fb;
+    R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_fb);
+    if (ssr_fb.contact_shadows || ssr_fb.ssr_effective > 0)
+      dof_fb_needed = true;
+  }
   const bool hdr_changed =
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
       (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
@@ -2659,10 +2757,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   memset(&ml_info, 0, sizeof(ml_info));
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
-    if (world_view) {
-      R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
-      GL_GiGrid_Update();
-    }
+  if (world_view) {
+    R_BlueNoise_AdvanceFrame();
+    R_Material_TickWeather(glr.fd.frametime);
+    R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
+    GL_GiGrid_Update();
+  }
     R_MapLights_ResolveFrameState(
         world_view ? gl_static.world.cache : NULL,
         shadow_policy.sun_direction,

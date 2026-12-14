@@ -19,6 +19,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_ui.h"
 
 #include "common/files.h"
+#include "system/system.h"
+#include "renderer/blue_noise.h"
 #include "renderer/image_codec.h"
 #include "renderer/material.h"
 
@@ -27,8 +29,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include <string.h>
 
 typedef struct {
-    float             header[4]; /* x = probe_count, y = has_deluxemap, z/w = pad */
-    r_pbr_probe_gpu_t probes[R_PBR_MAX_PROBES];
+    float               header[4]; /* x = probe_count, y = has_deluxemap, z = ext_mat_count, w = pad */
+    r_pbr_probe_gpu_t   probes[R_PBR_MAX_PROBES];
+    r_pbr_ext_mat_gpu_t ext_mats[R_PBR_MAX_EXT_MATS];
 } vk_pbr_probes_ssbo_t;
 
 typedef struct {
@@ -38,6 +41,7 @@ typedef struct {
     bool          active_resources_ready;
     int           last_mode;
     uint32_t      probes_gen;
+    uint32_t      ext_mats_gen;
     uint32_t      resource_generation;
     char          sky_name[MAX_QPATH];
 
@@ -538,6 +542,7 @@ static void vk_pbr_ensure_brdf_lut(void)
     uint16_t *half_lut = (uint16_t *)malloc((size_t)sz * (size_t)sz * 4u * sizeof(uint16_t));
     if (lut && half_lut) {
         R_IBL_GenerateBrdfLut(sz, lut);
+        R_BlueNoise_PackIntoBrdfLut(lut, sz);
         for (int i = 0; i < sz * sz * 4; ++i) {
             half_lut[i] = vk_pbr_float_to_half(lut[i]);
         }
@@ -750,6 +755,17 @@ void VK_PBR_BeginFrame(void)
     r_pbr_frame_params_t p;
     R_Material_GetFrameParams(&p);
 
+    r_rend18_params_t r18p;
+    R_BlueNoise_GetParams(&r18p);
+    const float r18_frame_phase =
+        fmodf((float)(r18p.frame_index & 1023u) * 0.61803398875f, 1.0f);
+    const float r18_shadow_fx[4] = {
+        r18p.vogel_pcf ? (float)r18p.vogel_taps : 0.0f,
+        r18_frame_phase,
+        (vk_pbr.brdf_view != VK_NULL_HANDLE) ? 1.0f : 0.0f,
+        r18p.cutout_density
+    };
+
     if (p.pbr_mode <= R_PBR_MODE_OFF) {
         if (vk_pbr.last_mode > R_PBR_MODE_OFF) {
             vk_pbr_release_active_resources();
@@ -757,7 +773,11 @@ void VK_PBR_BeginFrame(void)
         }
         vk_pbr.last_mode = R_PBR_MODE_OFF;
         const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        const float r18_no_pbr[4] = {
+            r18_shadow_fx[0], r18_shadow_fx[1], 0.0f, r18_shadow_fx[3]
+        };
         VK_Shadow_SetPbrParams(zero, zero);
+        VK_Shadow_SetPbrExtParams(zero, r18_no_pbr, NULL, NULL);
         return;
     }
 
@@ -783,17 +803,24 @@ void VK_PBR_BeginFrame(void)
     }
 
     const r_pbr_probe_set_t *probes = R_Material_GetProbes();
-    if (vk_pbr.probes_mapped && probes && probes->generation != vk_pbr.probes_gen) {
-        vk_pbr_probes_ssbo_t ssbo;
-        memset(&ssbo, 0, sizeof(ssbo));
-        ssbo.header[0] = (float)probes->count;
-        ssbo.header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
+    const r_pbr_ext_mat_table_t *ext_tab = R_Material_GetExtTable();
+    if (vk_pbr.probes_mapped && probes && ext_tab &&
+        (probes->generation != vk_pbr.probes_gen || ext_tab->generation != vk_pbr.ext_mats_gen)) {
+        vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped;
+        memset(dst, 0, sizeof(*dst));
+        dst->header[0] = (float)probes->count;
+        dst->header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
+        dst->header[2] = (float)ext_tab->count;
         if (probes->count > 0) {
-            memcpy(ssbo.probes, probes->probes,
+            memcpy(dst->probes, probes->probes,
                    (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
         }
-        memcpy(vk_pbr.probes_mapped, &ssbo, sizeof(ssbo));
+        if (ext_tab->count > 0) {
+            memcpy(dst->ext_mats, ext_tab->entries,
+                   (size_t)ext_tab->count * sizeof(r_pbr_ext_mat_gpu_t));
+        }
         vk_pbr.probes_gen = probes->generation;
+        vk_pbr.ext_mats_gen = ext_tab->generation;
     }
 
     const float r10_pbr[4] = {
@@ -808,7 +835,20 @@ void VK_PBR_BeginFrame(void)
         p.probes_enabled ? 1.0f : 0.0f,
         (float)p.debug_mode
     };
+    const float r16_pbr_ext[4] = {
+        p.sss_enabled ? 1.0f : 0.0f,
+        p.clearcoat_enabled ? 1.0f : 0.0f,
+        p.wetness_effective,
+        (float)Sys_Milliseconds() * 0.001f
+    };
+    const float r18_pbr_on[4] = {
+        r18_shadow_fx[0],
+        r18_shadow_fx[1],
+        (vk_pbr.brdf_view != VK_NULL_HANDLE) ? 1.0f : 0.0f,
+        r18_shadow_fx[3]
+    };
     VK_Shadow_SetPbrParams(r10_pbr, r10_pbr2);
+    VK_Shadow_SetPbrExtParams(r16_pbr_ext, r18_pbr_on, NULL, NULL);
 }
 
 VkImageView VK_PBR_GetFlatNormalView(void)    { return vk_pbr.flat_normal_view; }

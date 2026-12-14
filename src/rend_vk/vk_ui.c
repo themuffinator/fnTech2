@@ -6631,12 +6631,24 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
     float mat_rough = 0.85f;
     float mat_metal = 0.0f;
     float mat_ior   = 1.5f;
+    float mat_sss_s = 0.0f;
+    vec3_t mat_sss_c = { 1.0f, 0.35f, 0.22f };
+    float mat_cc_s  = 0.0f;
+    float mat_cc_r  = 0.12f;
+    float mat_wet_s = 1.0f;
+    float mat_pom_s = 0.0f;
     uint32_t flags  = 0u;
     if (has_mat && mat) {
         R_Material_ApplyOverride(mat, &ovr, R_MAT_SRC_MAT_FILE);
         mat_rough = mat->roughness;
         mat_metal = mat->metallic;
         mat_ior   = mat->ior;
+        mat_sss_s = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, mat_sss_c);
+        mat_cc_s  = mat->clearcoat_strength;
+        mat_cc_r  = mat->clearcoat_roughness;
+        mat_wet_s = mat->wetness_scale;
+        mat_pom_s = mat->parallax_scale;
         flags    |= mat->flags;
     }
 
@@ -6767,10 +6779,18 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
                     orm_h = dh;
                     flags |= R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
                              R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_SYNTH_PBR;
+                    R_Material_HeuristicExtendedParams(image->name, surf_flags, step_id, cls,
+                                                       &mat_sss_s, mat_sss_c,
+                                                       &mat_cc_s, &mat_cc_r, &mat_wet_s);
                     vram += (uint32_t)((size_t)dw * (size_t)dh * 4u * 4u / 3u);
                     if (mat) {
                         mat->heuristic_class = cls;
                         mat->source = R_MAT_SRC_HEURISTIC;
+                        mat->subsurface_strength = mat_sss_s;
+                        VectorCopy(mat_sss_c, mat->subsurface_color);
+                        mat->clearcoat_strength = mat_cc_s;
+                        mat->clearcoat_roughness = mat_cc_r;
+                        mat->wetness_scale = mat_wet_s;
                     }
                 } else {
                     free(orm_upload);
@@ -6798,15 +6818,26 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
     }
 
     if (orm_upload && orm_w > 0 && orm_h > 0) {
-        /* Pack per-material flags + dielectric F0 into constant ORM alpha channel */
+        /* Pack compact deduplicated extended-material slot index [1..255] into
+         * constant ORM alpha channel (zero push-constant expansion; slot 0 = legacy). */
         uint32_t mask4 = 0u;
         if (image->pbr_normal_view)     mask4 |= 1u;
         if (flags & R_MAT_FLAG_HAS_ORM) mask4 |= 2u;
         if (flags & R_MAT_FLAG_HAS_HEIGHT) mask4 |= 4u;
         if (mat_pbr)                    mask4 |= 8u;
-        float f0 = R_PBR_IorToF0(mat_ior);
-        int f0_code = Q_clip((int)lroundf((f0 - 0.012f) / 0.014f), 0, 15);
-        byte packed_a = (byte)((f0_code << 4) | (int)mask4);
+        r_pbr_ext_mat_gpu_t ext_entry;
+        memset(&ext_entry, 0, sizeof(ext_entry));
+        ext_entry.p0[0] = R_PBR_IorToF0(mat_ior);
+        ext_entry.p0[1] = mat_sss_s;
+        ext_entry.p0[2] = mat_cc_s;
+        ext_entry.p0[3] = mat_cc_r;
+        ext_entry.p1[0] = mat_sss_c[0];
+        ext_entry.p1[1] = mat_sss_c[1];
+        ext_entry.p1[2] = mat_sss_c[2];
+        ext_entry.p1[3] = mat_wet_s;
+        ext_entry.p2[0] = (float)mask4;
+        ext_entry.p2[1] = mat_pom_s;
+        byte packed_a = R_Material_AllocExtSlot(&ext_entry);
         size_t cnt = (size_t)orm_w * (size_t)orm_h;
         for (size_t p = 0; p < cnt; ++p) {
             orm_upload[p * 4u + 3u] = packed_a;

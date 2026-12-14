@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/files.h"
 #include "q1/q1_bsp.h"
+#include "renderer/blue_noise.h"
 #include "renderer/image_codec.h"
 #include "renderer/material.h"
 
@@ -106,6 +107,7 @@ static void gl_pbr_ensure_defaults(void)
         float *lut = (float *)malloc((size_t)sz * (size_t)sz * 4u * sizeof(float));
         if (lut) {
             R_IBL_GenerateBrdfLut(sz, lut);
+            R_BlueNoise_PackIntoBrdfLut(lut, sz);
             GL_ForceTexture(TMU_BRDF_LUT, TEXNUM_PBR_BRDF_LUT);
             if (!gl_config.ver_es || gl_config.ver_es >= QGL_VER(3, 0)) {
                 qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, sz, sz, 0,
@@ -403,19 +405,29 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
     image->pbr_metallic       = 0.0f;
     image->pbr_normal_scale   = 1.0f;
     image->pbr_parallax_scale = 0.0f;
-    image->pbr_ior            = 1.5f;
-    image->pbr_emissive_scale = 1.0f;
-    image->pbr_flags          = 0;
+    image->pbr_ior                 = 1.5f;
+    image->pbr_emissive_scale      = 1.0f;
+    image->pbr_sss_strength        = 0.0f;
+    VectorSet(image->pbr_sss_color, 1.0f, 0.35f, 0.22f);
+    image->pbr_clearcoat_strength  = 0.0f;
+    image->pbr_clearcoat_roughness = 0.12f;
+    image->pbr_wetness_scale       = 1.0f;
+    image->pbr_flags               = 0;
 
     if (has_mat && mat) {
         R_Material_ApplyOverride(mat, &ovr, R_MAT_SRC_MAT_FILE);
-        image->pbr_roughness      = mat->roughness;
-        image->pbr_metallic       = mat->metallic;
-        image->pbr_normal_scale   = mat->normal_scale;
-        image->pbr_parallax_scale = mat->parallax_scale;
-        image->pbr_ior            = mat->ior;
-        image->pbr_emissive_scale = mat->emissive_scale;
-        image->pbr_flags         |= mat->flags;
+        image->pbr_roughness           = mat->roughness;
+        image->pbr_metallic            = mat->metallic;
+        image->pbr_normal_scale        = mat->normal_scale;
+        image->pbr_parallax_scale      = mat->parallax_scale;
+        image->pbr_ior                 = mat->ior;
+        image->pbr_emissive_scale      = mat->emissive_scale;
+        image->pbr_sss_strength        = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, image->pbr_sss_color);
+        image->pbr_clearcoat_strength  = mat->clearcoat_strength;
+        image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
+        image->pbr_wetness_scale       = mat->wetness_scale;
+        image->pbr_flags              |= mat->flags;
     }
 
     uint32_t vram = 0;
@@ -512,10 +524,21 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                     image->pbr_roughness = 1.0f;
                     image->pbr_metallic = 1.0f;
                     image->pbr_parallax_scale = 0.015f;
+                    R_Material_HeuristicExtendedParams(image->name, surf_flags, step_id, cls,
+                                                       &image->pbr_sss_strength,
+                                                       image->pbr_sss_color,
+                                                       &image->pbr_clearcoat_strength,
+                                                       &image->pbr_clearcoat_roughness,
+                                                       &image->pbr_wetness_scale);
                     vram += (uint32_t)((size_t)dw * (size_t)dh * 8u * 4u / 3u);
                     if (mat) {
                         mat->heuristic_class = cls;
                         mat->source = R_MAT_SRC_HEURISTIC;
+                        mat->subsurface_strength = image->pbr_sss_strength;
+                        VectorCopy(image->pbr_sss_color, mat->subsurface_color);
+                        mat->clearcoat_strength = image->pbr_clearcoat_strength;
+                        mat->clearcoat_roughness = image->pbr_clearcoat_roughness;
+                        mat->wetness_scale = image->pbr_wetness_scale;
                     }
                 } else {
                     GL_PBR_ReleaseImageTextures(image);
@@ -560,6 +583,9 @@ void GL_PBR_BeginFrame(void)
         Vector4Clear(gls.u_block.r10_pbr);
         Vector4Clear(gls.u_block.r10_pbr2);
         Vector4Clear(gls.u_block.r10_mat);
+        Vector4Clear(gls.u_block.r16_pbr_ext);
+        Vector4Clear(gls.u_block.r16_mat_ext);
+        Vector4Clear(gls.u_block.r16_mat_sss);
         gls.u_block_dirty = true;
         return;
     }
@@ -608,6 +634,12 @@ void GL_PBR_BeginFrame(void)
     gls.u_block.r10_pbr2[2] = p.probes_enabled ? 1.0f : 0.0f;
     gls.u_block.r10_pbr2[3] = (float)p.debug_mode;
     Vector4Set(gls.u_block.r10_mat, 0.85f, 0.0f, 0.0f, 0.04f);
+    gls.u_block.r16_pbr_ext[0] = p.sss_enabled ? 1.0f : 0.0f;
+    gls.u_block.r16_pbr_ext[1] = p.clearcoat_enabled ? 1.0f : 0.0f;
+    gls.u_block.r16_pbr_ext[2] = p.wetness_effective;
+    gls.u_block.r16_pbr_ext[3] = glr.fd.time;
+    Vector4Set(gls.u_block.r16_mat_ext, 0.0f, 0.0f, 0.12f, 1.0f);
+    Vector4Set(gls.u_block.r16_mat_sss, 1.0f, 0.35f, 0.22f, 0.0f);
     gls.u_block_dirty = true;
 
     GL_BindTexture(TMU_BRDF_LUT, TEXNUM_PBR_BRDF_LUT);
@@ -631,12 +663,27 @@ void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
     float rough = image ? image->pbr_roughness : 0.85f;
     float metal = image ? image->pbr_metallic  : 0.0f;
     float ior   = image ? image->pbr_ior       : 1.5f;
+    float sss_s = image ? image->pbr_sss_strength : 0.0f;
+    float cc_s  = image ? image->pbr_clearcoat_strength : 0.0f;
+    float cc_r  = image ? image->pbr_clearcoat_roughness : 0.12f;
+    float wet_s = image ? image->pbr_wetness_scale : 1.0f;
+    vec3_t sss_c;
+    if (image) {
+        VectorCopy(image->pbr_sss_color, sss_c);
+    } else {
+        VectorSet(sss_c, 1.0f, 0.35f, 0.22f);
+    }
     uint32_t flags = image ? image->pbr_flags  : 0u;
 
     if (script && script->has_pbr) {
         if (script->has_roughness) rough = script->roughness;
         if (script->has_metallic)  metal = script->metallic;
         if (script->has_ior)       ior   = script->ior;
+        if (script->has_subsurface_strength) sss_s = script->subsurface_strength;
+        if (script->has_subsurface_color)    VectorCopy(script->subsurface_color, sss_c);
+        if (script->has_clearcoat_strength)  cc_s  = script->clearcoat_strength;
+        if (script->has_clearcoat_roughness) cc_r  = script->clearcoat_roughness;
+        if (script->has_wetness_scale)       wet_s = script->wetness_scale;
         flags |= R_MAT_FLAG_AUTHORED_PBR;
     }
 
@@ -652,11 +699,17 @@ void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
     if (gls.u_block.r10_mat[0] != rough ||
         gls.u_block.r10_mat[1] != metal ||
         gls.u_block.r10_mat[2] != (float)mask ||
-        gls.u_block.r10_mat[3] != f0) {
+        gls.u_block.r10_mat[3] != f0 ||
+        gls.u_block.r16_mat_ext[0] != sss_s ||
+        gls.u_block.r16_mat_ext[1] != cc_s ||
+        gls.u_block.r16_mat_ext[2] != cc_r ||
+        gls.u_block.r16_mat_ext[3] != wet_s) {
         gls.u_block.r10_mat[0] = rough;
         gls.u_block.r10_mat[1] = metal;
         gls.u_block.r10_mat[2] = (float)mask;
         gls.u_block.r10_mat[3] = f0;
+        Vector4Set(gls.u_block.r16_mat_ext, sss_s, cc_s, cc_r, wet_s);
+        Vector4Set(gls.u_block.r16_mat_sss, sss_c[0], sss_c[1], sss_c[2], 0.0f);
         gls.u_block_dirty = true;
     }
 

@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/daikatana.h"
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
+#include "renderer/blue_noise.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
@@ -6490,7 +6491,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool final_postprocess = ctx->presentation_load_render_pass &&
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
-        VK_PostProcess_UsesSsao();
+        (VK_PostProcess_UsesSsao() || VK_PostProcess_UsesContactShadows());
     const bool depth_vol = !entity_overlay && final_postprocess &&
         VK_PostProcess_UsesVolumetrics();
     const bool scaled_scene_blit = linear_scene &&
@@ -8127,6 +8128,8 @@ static void VK_FinishPendingThreadedFrame(void)
 static void VK_R_RenderFrame(const refdef_t *fd)
 {
     VK_FinishPendingThreadedFrame();
+    R_BlueNoise_AdvanceFrame();
+    R_Material_TickWeather(fd ? fd->frametime : 0.0f);
     VK_PBR_BeginFrame();
 
     VK_Debug_SetRefdef(fd);

@@ -16,6 +16,7 @@ Copyright (C) 2026
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "format/heretic2.h"
+#include "renderer/blue_noise.h"
 #include "renderer/light_cluster.h"
 #include "renderer/view_setup.h"
 
@@ -91,6 +92,8 @@ typedef struct {
     float evsm_exponent;
     float depth_near;
     float depth_inv_range;
+    float cutout_density;
+    float pad[3];
 } vk_shadow_push_t;
 
 _Static_assert(sizeof(vk_shadow_push_t) <= 128,
@@ -193,6 +196,10 @@ typedef struct {
     float r12_vol_depth[4];
     float r10_pbr[4];
     float r10_pbr2[4];
+    float r16_pbr_ext[4];
+    float r18_shadow_fx[4];
+    float r15_cookies[4];
+    float r14_ssr[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -404,6 +411,10 @@ typedef struct {
     vk_shadow_uniform_t uniform;
     float saved_r10_pbr[4];
     float saved_r10_pbr2[4];
+    float saved_r16_pbr_ext[4];
+    float saved_r18_shadow_fx[4];
+    float saved_r15_cookies[4];
+    float saved_r14_ssr[4];
     vk_shadow_uniform_page_t pages_all[VK_SHADOW_MAX_PAGES];
     bool far_cascade_active;
     vk_shadow_uniform_dlight_t dlights_ssbo_cpu[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -1487,6 +1498,10 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
     memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
     memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
+    memcpy(vk_shadow.uniform.r16_pbr_ext, vk_shadow.saved_r16_pbr_ext, sizeof(vk_shadow.uniform.r16_pbr_ext));
+    memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
+    memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
+    memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     vk_shadow.uniform.sun[0] = -1.0f;
     return true;
 }
@@ -4558,6 +4573,10 @@ bool VK_Shadow_Init(vk_context_t *ctx)
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
     memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
     memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
+    memcpy(vk_shadow.uniform.r16_pbr_ext, vk_shadow.saved_r16_pbr_ext, sizeof(vk_shadow.uniform.r16_pbr_ext));
+    memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
+    memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
+    memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     vk_shadow.uniform.sun[0] = -1.0f;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         if (!VK_Shadow_CreateUniformBuffer(&vk_shadow.frame_resources[i])) {
@@ -4964,6 +4983,39 @@ void VK_Shadow_SetPbrParams(const float r10_pbr[4], const float r10_pbr2[4])
     vk_shadow.uniform_dirty = true;
 }
 
+void VK_Shadow_SetPbrExtParams(const float r16_pbr_ext[4],
+                               const float r18_shadow_fx[4],
+                               const float r15_cookies[4],
+                               const float r14_ssr[4])
+{
+    if (r16_pbr_ext) {
+        memcpy(vk_shadow.saved_r16_pbr_ext, r16_pbr_ext, sizeof(vk_shadow.saved_r16_pbr_ext));
+        memcpy(vk_shadow.uniform.r16_pbr_ext, r16_pbr_ext, sizeof(vk_shadow.uniform.r16_pbr_ext));
+    }
+    if (r18_shadow_fx) {
+        memcpy(vk_shadow.saved_r18_shadow_fx, r18_shadow_fx, sizeof(vk_shadow.saved_r18_shadow_fx));
+        memcpy(vk_shadow.uniform.r18_shadow_fx, r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
+    }
+    if (r15_cookies) {
+        memcpy(vk_shadow.saved_r15_cookies, r15_cookies, sizeof(vk_shadow.saved_r15_cookies));
+        memcpy(vk_shadow.uniform.r15_cookies, r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
+    }
+    if (r14_ssr) {
+        memcpy(vk_shadow.saved_r14_ssr, r14_ssr, sizeof(vk_shadow.saved_r14_ssr));
+        memcpy(vk_shadow.uniform.r14_ssr, r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, r16_pbr_ext);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
 void VK_Shadow_ReleaseIdleResources(void)
 {
     if (!vk_shadow.initialized || !vk_shadow.ctx || !vk_shadow.ctx->device) {
@@ -5285,6 +5337,10 @@ void VK_Shadow_BeginFrame(void *userdata,
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
     memcpy(vk_shadow.uniform.r10_pbr, vk_shadow.saved_r10_pbr, sizeof(vk_shadow.uniform.r10_pbr));
     memcpy(vk_shadow.uniform.r10_pbr2, vk_shadow.saved_r10_pbr2, sizeof(vk_shadow.uniform.r10_pbr2));
+    memcpy(vk_shadow.uniform.r16_pbr_ext, vk_shadow.saved_r16_pbr_ext, sizeof(vk_shadow.uniform.r16_pbr_ext));
+    memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
+    memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
+    memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     memset(vk_shadow.pages_all, 0, sizeof(vk_shadow.pages_all));
     vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
     vk_shadow.uniform.sun[0] = -1.0f;
@@ -5562,6 +5618,11 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->push.evsm_exponent = VK_Shadow_EvsmExponent();
     VK_Shadow_ViewLinearDepthParams(view, &job->push.depth_near,
                                     &job->push.depth_inv_range);
+    {
+        r_rend18_params_t r18p;
+        R_BlueNoise_GetParams(&r18p);
+        job->push.cutout_density = r18p.cutout_density;
+    }
 
     const bool use_gpu_casters = VK_Shadow_UseGpuCasters();
     const VkBuffer world_vbuf = use_gpu_casters

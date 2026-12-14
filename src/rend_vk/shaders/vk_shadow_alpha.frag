@@ -6,15 +6,19 @@
 layout(set = 0, binding = 0) uniform sampler2D tex_sampler;
 layout(location = 0) in vec2 in_uv;
 
-#ifdef VK_SHADOW_MOMENT
 layout(push_constant) uniform Push {
     mat4 view_proj;
     float filter_mode;
     float evsm_exponent;
     float depth_near;
     float depth_inv_range;
+    float cutout_density;
+    float pad0;
+    float pad1;
+    float pad2;
 } push_data;
 
+#ifdef VK_SHADOW_MOMENT
 layout(location = 0) out vec4 out_moment;
 #endif
 
@@ -27,7 +31,14 @@ void main() {
     float dx = dFdx(d);
     float dy = dFdy(d);
 #endif
-    if (texture(tex_sampler, in_uv).a <= 0.666) {
+    float tex_a = texture(tex_sampler, in_uv).a;
+    float thresh = 0.666;
+    if (push_data.cutout_density > 0.001) {
+        float ign = fract(52.9829189 *
+                          fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        thresh = mix(0.666, 0.12 + ign * 0.82, clamp(push_data.cutout_density, 0.0, 1.0));
+    }
+    if (tex_a <= thresh) {
         discard;
     }
 

@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/kmq2_script.h"
 #include "common/relight.h"
 #include "format/sof.h"
+#include "renderer/blue_noise.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/decals.h"
 #include "renderer/gpu_driven.h"
@@ -8457,6 +8458,29 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         const uint32_t vflags = has_lm ? VK_WORLD_VERTEX_LIGHTMAPPED : VK_WORLD_VERTEX_FULLBRIGHT;
         color_t col = dp->color;
         col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+        /* REND-18: Physically reactive decals (wet Fresnel blood / matte scorch grime). */
+        r_rend18_params_t r18_dec_p;
+        R_BlueNoise_GetParams(&r18_dec_p);
+        if (r18_dec_p.reactive_decals) {
+            float rough_m = 0.7f, metal_m = 0.0f, cc_m = 0.0f;
+            R_Rend18_ReactiveDecalMaterial((int)dp->kind, alphas[i],
+                                           &rough_m, &metal_m, &cc_m);
+            if (cc_m > 0.10f) {
+                vec3_t vdir;
+                VectorSubtract(vk_world.current_fd->vieworg, dp->verts[0].pos, vdir);
+                VectorNormalize(vdir);
+                float ndv = Q_clipf(DotProduct(dp->normal, vdir), 0.0f, 1.0f);
+                float fres = powf(1.0f - ndv, 4.0f) * cc_m * (1.0f - rough_m);
+                float wet_boost = 1.0f + fres * 0.55f;
+                col.r = (byte)Q_clip((int)(col.r * wet_boost + fres * 28.0f), 0, 255);
+                col.g = (byte)Q_clip((int)(col.g * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+                col.b = (byte)Q_clip((int)(col.b * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+            } else if (rough_m > 0.85f) {
+                col.r = (byte)Q_clip((int)(col.r * 0.85f), 0, 255);
+                col.g = (byte)Q_clip((int)(col.g * 0.85f), 0, 255);
+                col.b = (byte)Q_clip((int)(col.b * 0.85f), 0, 255);
+            }
+        }
 
         vec2_t lm0 = { 0.0f, 0.0f };
         if (has_lm) {

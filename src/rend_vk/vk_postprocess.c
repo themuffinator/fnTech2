@@ -25,11 +25,14 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_world.h"
 
 #include "renderer/bloom_params.h"
+#include "renderer/blue_noise.h"
 #include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/render_scale.h"
 #include "renderer/retro_params.h"
+#include "renderer/ssr.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -135,8 +138,10 @@ typedef struct {
     bool descriptor_bloom_emission_active;
     bool descriptor_dof_active;
     bool descriptor_ssao_active;
+    bool descriptor_contact_active;
     bool descriptor_vol_active;
     uint32_t descriptor_vol_gen;
+    uint32_t descriptor_r18_lut_gen;
     bool descriptor_hdr_auto_active;
     bool descriptor_nearest_upscale;
     uint32_t descriptor_generation;
@@ -185,10 +190,13 @@ typedef struct {
     // REND-12 Volumetrics controls.
     float vol[4];
     float vol2[4];
+    // REND-18 / REND-19 / REND-14 post-process controls.
+    float r18_grade[4];
+    float r14_contact[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 14) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 16) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -322,6 +330,13 @@ typedef struct {
     bool dof_active;
     bool ssao_requested;
     bool ssao_active;
+    bool contact_requested;
+    bool contact_active;
+    bool cas_active;
+    bool scotopic_active;
+    bool r18_lut_active;
+    qhandle_t r18_lut_image;
+    uint32_t r18_lut_gen;
     bool vol_requested;
     bool vol_active;
     float vol_znear;
@@ -377,6 +392,8 @@ typedef struct {
     float ssao_depth_controls[4];
     float vol_controls[4];
     float vol2_controls[4];
+    float r18_grade_controls[4];
+    float r14_contact_controls[4];
     bool present_fx_active;
     r_exposure_guard_t exposure_guard;
     r_underwater_state_t uw_state;
@@ -809,6 +826,10 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->vol));
     memcpy(mapped->vol2, vk_postprocess.vol2_controls,
            sizeof(mapped->vol2));
+    memcpy(mapped->r18_grade, vk_postprocess.r18_grade_controls,
+           sizeof(mapped->r18_grade));
+    memcpy(mapped->r14_contact, vk_postprocess.r14_contact_controls,
+           sizeof(mapped->r14_contact));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -893,8 +914,10 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     frame->descriptor_bloom_passes_active = false;
     frame->descriptor_show_bloom_active = false;
     frame->descriptor_ssao_active = false;
+    frame->descriptor_contact_active = false;
     frame->descriptor_vol_active = false;
     frame->descriptor_vol_gen = 0;
+    frame->descriptor_r18_lut_gen = 0;
     frame->descriptor_bloom_emission_active = false;
     frame->descriptor_dof_active = false;
     frame->descriptor_hdr_auto_active = false;
@@ -1014,8 +1037,11 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             vk_postprocess.bloom_authored_emission &&
         frame->descriptor_dof_active == vk_postprocess.dof_active &&
         frame->descriptor_ssao_active == vk_postprocess.ssao_active &&
+        frame->descriptor_contact_active == vk_postprocess.contact_active &&
         frame->descriptor_vol_active == vk_postprocess.vol_active &&
         frame->descriptor_vol_gen == VK_Volumetrics_GetResourceGeneration() &&
+        frame->descriptor_r18_lut_gen ==
+            (vk_postprocess.r18_lut_active ? vk_postprocess.r18_lut_gen : 0u) &&
         frame->descriptor_hdr_auto_active == vk_postprocess.hdr_auto_active &&
         frame->descriptor_nearest_upscale == nearest_upscale) {
         return;
@@ -1030,7 +1056,9 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     // samplers even when disabled, so keep every frame-slot kernel descriptor valid.
     if (frame->blur_kernel_descriptor_set &&
         vk_postprocess.auto_exposure_sampler) {
-        VkImageView depth_view = (vk_postprocess.ssao_active || vk_postprocess.vol_active)
+        VkImageView depth_view = (vk_postprocess.ssao_active ||
+                                  vk_postprocess.contact_active ||
+                                  vk_postprocess.vol_active)
             ? VK_PostProcess_CurrentDepthView() : VK_NULL_HANDLE;
         VkDescriptorImageInfo image_info = {
             .sampler = vk_postprocess.auto_exposure_sampler,
@@ -1158,10 +1186,16 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             lut_view = source_scene_view;
         }
     } else if (vk_postprocess.lut_active) {
-        lut_view = VK_UI_GetImageView(vk_postprocess.lut_image);
+        qhandle_t active_lut_h = vk_postprocess.r18_lut_active
+            ? vk_postprocess.r18_lut_image : vk_postprocess.lut_image;
+        lut_view = VK_UI_GetImageView(active_lut_h);
         if (!lut_view) {
             Com_WPrintf("Vulkan color LUT image is unavailable\n");
-            vk_postprocess.lut_valid = false;
+            if (vk_postprocess.r18_lut_active) {
+                vk_postprocess.r18_lut_active = false;
+            } else {
+                vk_postprocess.lut_valid = false;
+            }
             vk_postprocess.lut_active = false;
             lut_view = source_scene_view;
         }
@@ -1329,8 +1363,11 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         vk_postprocess.bloom_authored_emission;
     frame->descriptor_dof_active = vk_postprocess.dof_active;
     frame->descriptor_ssao_active = vk_postprocess.ssao_active;
+    frame->descriptor_contact_active = vk_postprocess.contact_active;
     frame->descriptor_vol_active = vk_postprocess.vol_active;
     frame->descriptor_vol_gen = VK_Volumetrics_GetResourceGeneration();
+    frame->descriptor_r18_lut_gen =
+        vk_postprocess.r18_lut_active ? vk_postprocess.r18_lut_gen : 0u;
     frame->descriptor_hdr_auto_active = vk_postprocess.hdr_auto_active;
     frame->descriptor_nearest_upscale = nearest_upscale;
     frame->descriptor_generation = vk_postprocess.descriptor_generation;
@@ -2673,6 +2710,11 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
         VK_UI_UnregisterImage(vk_postprocess.retro_palette_lut_image);
         vk_postprocess.retro_palette_lut_image = 0;
     }
+    if (vk_postprocess.r18_lut_image) {
+        VK_UI_UnregisterImage(vk_postprocess.r18_lut_image);
+        vk_postprocess.r18_lut_image = 0;
+        vk_postprocess.r18_lut_gen = 0;
+    }
     if (ctx && ctx->device && vk_postprocess.crt_pipeline_layout) {
         vkDestroyPipelineLayout(ctx->device, vk_postprocess.crt_pipeline_layout, NULL);
     }
@@ -2922,6 +2964,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
           fabsf(vk_postprocess.push.split_highlight[1] - 1.0f) > 0.0001f ||
           fabsf(vk_postprocess.push.split_highlight[2] - 1.0f) > 0.0001f));
 
+    vk_postprocess.r18_lut_active = false;
     vk_postprocess.push.lut_params[0] = vk_postprocess.lut_valid
         ? Cvar_ClampValue(vk_postprocess.color_lut_intensity, 0.0f, 1.0f)
         : 0.0f;
@@ -2931,6 +2974,38 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.push.lut_params[3] = vk_postprocess.lut_height > 0
         ? 1.0f / (float)vk_postprocess.lut_height : 0.0f;
     vk_postprocess.lut_active = vk_postprocess.push.lut_params[0] > 0.0001f;
+    if (!vk_postprocess.lut_active) {
+        r_rend18_params_t r18_lut_p;
+        R_BlueNoise_GetParams(&r18_lut_p);
+        const r_color_lut_t *r18_lut = R_ColorLut_GetActive();
+        if (r18_lut_p.color_lut_active && r18_lut && r18_lut->rgba && r18_lut->dim >= 2) {
+            if (vk_postprocess.r18_lut_gen != r18_lut->generation ||
+                !vk_postprocess.r18_lut_image ||
+                !VK_UI_GetImageView(vk_postprocess.r18_lut_image)) {
+                qhandle_t h = VK_UI_RegisterRawImage(
+                    "**r18_color_lut**", r18_lut->width, r18_lut->height,
+                    r18_lut->rgba, IT_PIC,
+                    IF_PERMANENT | IF_EXACT | IF_NO_COLOR_ADJUST);
+                if (h && VK_UI_GetImageView(h)) {
+                    vk_postprocess.r18_lut_image = h;
+                    vk_postprocess.r18_lut_gen = r18_lut->generation;
+                    vk_postprocess.descriptor_generation++;
+                    if (!vk_postprocess.descriptor_generation) {
+                        vk_postprocess.descriptor_generation = 1;
+                    }
+                }
+            }
+            if (vk_postprocess.r18_lut_image &&
+                VK_UI_GetImageView(vk_postprocess.r18_lut_image)) {
+                vk_postprocess.push.lut_params[0] = r18_lut_p.color_lut_strength;
+                vk_postprocess.push.lut_params[1] = (float)r18_lut->dim;
+                vk_postprocess.push.lut_params[2] = 1.0f / (float)r18_lut->width;
+                vk_postprocess.push.lut_params[3] = 1.0f / (float)r18_lut->height;
+                vk_postprocess.lut_active = true;
+                vk_postprocess.r18_lut_active = true;
+            }
+        }
+    }
 
     // Match OpenGL's static controls and let native float-scene mip reduction
     // replace exposure only when the explicitly requested temporal path is
@@ -3109,12 +3184,36 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         ? Cvar_ClampValue(vk_postprocess.ssao_radius, 4.0f, 64.0f) : 18.0f;
     const bool ssao_want = (ssao_mode > 0 && ssao_strength > 0.001f);
     const bool vol_want = allow_world_postfx && R_Volumetrics_IsEnabled();
+
+    /* REND-14 Contact Shadows, REND-18 Scotopic, REND-19 CAS Upscale */
+    r_ssr_frame_params_t ssr_p;
+    r_rend18_params_t r18_p;
+    R_SSR_GetFrameParams(vk_postprocess.ctx ? vk_postprocess.ctx->hw_caps.effective_tier
+                                            : R_TIER_MODERN, &ssr_p);
+    R_BlueNoise_GetParams(&r18_p);
+    const bool contact_want = allow_world_postfx && ssr_p.contact_shadows &&
+                              ssr_p.contact_shadows_strength > 0.001f;
+    const float scotopic_amt = (allow_world_postfx && vk_postprocess.hdr_active)
+        ? r18_p.scotopic_strength : 0.0f;
+    const cvar_t *cv_rs_filt = Cvar_FindVar("r_resolutionscale_filter");
+    const cvar_t *cv_rs_sharp = Cvar_FindVar("r_resolutionscale_sharpness");
+    const int rs_filt = cv_rs_filt ? cv_rs_filt->integer : 0;
+    const uint32_t out_w = (uint32_t)max(vk_postprocess.push.output_size[0], 1.0f);
+    const uint32_t out_h = (uint32_t)max(vk_postprocess.push.output_size[1], 1.0f);
+    const bool cas_want = allow_world_postfx &&
+        R_ResolutionScale_UseCasUpscale(rs_filt, ssao_scene_w, ssao_scene_h, out_w, out_h);
+    const float cas_sharp = cas_want
+        ? Q_clipf(cv_rs_sharp ? cv_rs_sharp->value : 0.5f, 0.0f, 1.0f) : 0.0f;
+
     vk_postprocess.ssao_requested = ssao_want;
+    vk_postprocess.contact_requested = contact_want;
+    vk_postprocess.cas_active = cas_want && (cas_sharp > 0.001f);
+    vk_postprocess.scotopic_active = (scotopic_amt > 0.001f);
     vk_postprocess.vol_requested = vol_want;
 
     float depth_znear = max(VK_GetZNear(), 0.5f);
     float depth_zfar = 8192.0f;
-    if (ssao_want || vol_want) {
+    if (ssao_want || contact_want || vol_want || vk_postprocess.cas_active) {
         const bsp_t *bsp = VK_World_GetBsp();
         if (bsp && bsp->numnodes > 0) {
             vec3_t extents;
@@ -3129,14 +3228,49 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     } else {
         memset(vk_postprocess.ssao_depth_controls, 0, sizeof(vk_postprocess.ssao_depth_controls));
     }
+    const float fov_y = (fd && fd->fov_y > 1.0f) ? Q_clipf(fd->fov_y, 20.0f, 150.0f) : 75.0f;
     if (ssao_want) {
-        const float fov_y = (fd && fd->fov_y > 1.0f) ? Q_clipf(fd->fov_y, 20.0f, 150.0f) : 75.0f;
         vk_postprocess.ssao_controls[0] = (float)ssao_mode;
         vk_postprocess.ssao_controls[1] = ssao_strength;
         vk_postprocess.ssao_controls[2] = ssao_radius;
         vk_postprocess.ssao_controls[3] = tanf(DEG2RAD(fov_y * 0.5f));
     } else {
         memset(vk_postprocess.ssao_controls, 0, sizeof(vk_postprocess.ssao_controls));
+        if (contact_want) {
+            vk_postprocess.ssao_controls[3] = tanf(DEG2RAD(fov_y * 0.5f));
+        }
+    }
+    vk_postprocess.r18_grade_controls[0] = scotopic_amt;
+    vk_postprocess.r18_grade_controls[1] = cas_sharp;
+    vk_postprocess.r18_grade_controls[2] = contact_want ? ssr_p.contact_shadows_strength : 0.0f;
+    vk_postprocess.r18_grade_controls[3] = contact_want ? ssr_p.contact_shadows_distance : 0.0f;
+    if (contact_want && fd) {
+        vec3_t vf, vr, vu, wdir = { 0.35f, 0.25f, 0.90f };
+        const r_map_lighting_info_t *mli = R_MapLights_GetLastInfo();
+        if (mli && mli->sun_active) {
+            VectorNegate(mli->sun_dir, wdir);
+        } else if (fd->num_dlights > 0 && fd->dlights) {
+            float best_score = 0.0f;
+            for (int di = 0; di < fd->num_dlights; ++di) {
+                vec3_t dv;
+                VectorSubtract(fd->dlights[di].origin, fd->vieworg, dv);
+                float d2 = DotProduct(dv, dv) + 1.0f;
+                float score = (fd->dlights[di].radius * fd->dlights[di].intensity) / d2;
+                if (score > best_score) {
+                    best_score = score;
+                    VectorCopy(dv, wdir);
+                }
+            }
+        }
+        VectorNormalize(wdir);
+        AngleVectors(fd->viewangles, vf, vr, vu);
+        vk_postprocess.r14_contact_controls[0] = DotProduct(wdir, vr);
+        vk_postprocess.r14_contact_controls[1] = DotProduct(wdir, vu);
+        vk_postprocess.r14_contact_controls[2] = DotProduct(wdir, vf);
+        vk_postprocess.r14_contact_controls[3] = 1.0f;
+    } else {
+        memset(vk_postprocess.r14_contact_controls, 0,
+               sizeof(vk_postprocess.r14_contact_controls));
     }
     vk_postprocess.vol_znear = depth_znear;
     vk_postprocess.vol_zfar = depth_zfar;
@@ -3446,6 +3580,8 @@ void VK_PostProcess_PrepareFrame(void)
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     vk_postprocess.ssao_active = vk_postprocess.ssao_requested &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
+    vk_postprocess.contact_active = vk_postprocess.contact_requested &&
+        VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     vk_postprocess.vol_active = vk_postprocess.vol_requested &&
         VK_Volumetrics_IsActive() &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
@@ -3463,6 +3599,9 @@ void VK_PostProcess_PrepareFrame(void)
         vk_postprocess_blur_kernel_t *km = frame->blur_kernel_mapped;
         if (!vk_postprocess.ssao_active) {
             km->ssao[0] = 0.0f;
+        }
+        if (!vk_postprocess.contact_active) {
+            km->r14_contact[3] = 0.0f;
         }
         memcpy(km->vol, vk_postprocess.vol_controls, sizeof(km->vol));
         memcpy(km->vol2, vk_postprocess.vol2_controls, sizeof(km->vol2));
@@ -4077,7 +4216,9 @@ bool VK_PostProcess_UsesCompositePass(void)
          vk_postprocess.split_active || vk_postprocess.lut_active ||
          vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
          vk_postprocess.bloom_active || vk_postprocess.dof_active ||
-         vk_postprocess.ssao_active || vk_postprocess.vol_active ||
+         vk_postprocess.ssao_active || vk_postprocess.contact_active ||
+         vk_postprocess.cas_active || vk_postprocess.scotopic_active ||
+         vk_postprocess.vol_active ||
          vk_postprocess.voodoo_active || vk_postprocess.present_fx_active) &&
         vk_postprocess.final_pipeline;
 }
@@ -4095,7 +4236,9 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
         !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
         !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
-        !vk_postprocess.ssao_active && !vk_postprocess.vol_active &&
+        !vk_postprocess.ssao_active && !vk_postprocess.contact_active &&
+        !vk_postprocess.cas_active && !vk_postprocess.scotopic_active &&
+        !vk_postprocess.vol_active &&
         !vk_postprocess.voodoo_active && !vk_postprocess.present_fx_active;
 }
 
@@ -4163,6 +4306,12 @@ bool VK_PostProcess_UsesSsao(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
         vk_postprocess.ssao_active && vk_postprocess.final_pipeline;
+}
+
+bool VK_PostProcess_UsesContactShadows(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
+        vk_postprocess.contact_active && vk_postprocess.final_pipeline;
 }
 
 bool VK_PostProcess_UsesVolumetrics(void)

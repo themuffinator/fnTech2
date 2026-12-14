@@ -18,6 +18,7 @@ Copyright (C) 2026
 #include "common/relight.h"
 #define JSMN_HEADER
 #include "common/jsmn.h"
+#include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
@@ -7391,6 +7392,19 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
                                    0.0f, 255.0f);
         if (!color.a) {
             continue;
+        }
+        /* REND-18: Environment-aware lit/absorbing smoke (fire/sparks stay emissive). */
+        r_rend18_params_t r18_part_p;
+        R_BlueNoise_GetParams(&r18_part_p);
+        if (r18_part_p.smoke_lighting &&
+            !(p->flags & (PART_FLAG_DECAL | PART_FLAG_ADDITIVE)) &&
+            R_Rend18_IsSmokeParticle(p->color, pstyle)) {
+            vec3_t env_light;
+            VK_World_LightPoint(p->origin, env_light);
+            for (int c = 0; c < 3; ++c) {
+                float lum = Q_clipf(0.22f + env_light[c] * 0.95f, 0.15f, 1.15f);
+                color.u8[c] = (uint8_t)Q_clip((int)((float)color.u8[c] * lum + 0.5f), 0, 255);
+            }
         }
 
         if (p->image || p->flags) {

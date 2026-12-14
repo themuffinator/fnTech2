@@ -75,6 +75,10 @@ typedef struct {
     float   spot_cone_cos;
     bool    cast_shadow;
     bool    from_sidecar;
+    uint8_t cookie_index;
+    float   cookie_rotation;
+    char    cookie_path[MAX_QPATH];
+    bool    cookie_is_ies;
 } r_map_static_light_t;
 
 typedef struct {
@@ -84,6 +88,7 @@ typedef struct {
     vec3_t               sun_dir;
     vec3_t               sun_color;
     float                sun_intensity;
+    float                weather_wetness;
 } r_map_light_set_t;
 
 void R_PresentationFX_Init(void);

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "format/heretic2.h"
+#include "renderer/blue_noise.h"
 #include "renderer/map_lights.h"
 
 #include <float.h>
@@ -105,6 +106,8 @@ typedef struct {
   GLint moment_params_loc;
   GLint alpha_diffuse_loc;
   GLint alpha_moment_diffuse_loc;
+  GLint alpha_cutout_loc;
+  GLint alpha_moment_cutout_loc;
   GLint alpha_moment_filter_loc;
   GLint alpha_moment_params_loc;
   GLint md2_moment_filter_loc;
@@ -731,6 +734,7 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
         "uniform sampler2D u_diffuse;\n"
         "uniform int u_shadow_filter;\n"
         "uniform vec4 u_shadow_moment_params;\n"
+        "uniform vec4 u_cutout_density;\n"
         "in vec2 v_tc;\n"
         "out vec4 o_moment;\n"
         "void main() {\n"
@@ -740,7 +744,13 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
         "      : clamp(gl_FragCoord.z, 0.0, 1.0);\n"
         "  float dx = dFdx(d);\n"
         "  float dy = dFdy(d);\n"
-        "  if (texture(u_diffuse, v_tc).a <= 0.666) discard;\n"
+        "  float sa = texture(u_diffuse, v_tc).a;\n"
+        "  float thresh = 0.666;\n"
+        "  if (u_cutout_density.x > 0.001) {\n"
+        "    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+        "    thresh = mix(0.666, 0.12 + ign * 0.82, clamp(u_cutout_density.x, 0.0, 1.0));\n"
+        "  }\n"
+        "  if (sa <= thresh) discard;\n"
         "  float dslope2 = dx * dx + dy * dy;\n"
         "  if (u_shadow_filter == %d) {\n"
         "    float e = u_shadow_moment_params.x;\n"
@@ -760,9 +770,16 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
     Q_snprintf(fragment_source, sizeof(fragment_source),
                "%s"
                "uniform sampler2D u_diffuse;\n"
+               "uniform vec4 u_cutout_density;\n"
                "in vec2 v_tc;\n"
                "void main() {\n"
-               "  if (texture(u_diffuse, v_tc).a <= 0.666) discard;\n"
+               "  float sa = texture(u_diffuse, v_tc).a;\n"
+               "  float thresh = 0.666;\n"
+               "  if (u_cutout_density.x > 0.001) {\n"
+               "    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+               "    thresh = mix(0.666, 0.12 + ign * 0.82, clamp(u_cutout_density.x, 0.0, 1.0));\n"
+               "  }\n"
+               "  if (sa <= thresh) discard;\n"
                "}\n",
                GL_Shadow_Header(true));
   }
@@ -816,8 +833,12 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
         qglGetUniformLocation(program, "u_shadow_filter");
     gl_shadow.alpha_moment_params_loc =
         qglGetUniformLocation(program, "u_shadow_moment_params");
+    gl_shadow.alpha_moment_cutout_loc =
+        qglGetUniformLocation(program, "u_cutout_density");
   } else {
     gl_shadow.alpha_diffuse_loc = qglGetUniformLocation(program, "u_diffuse");
+    gl_shadow.alpha_cutout_loc =
+        qglGetUniformLocation(program, "u_cutout_density");
   }
   return true;
 }
@@ -1701,6 +1722,13 @@ static bool GL_Shadow_UseAlphaProgram(const shadow_view_desc_t *view) {
                                : gl_shadow.alpha_diffuse_loc;
     if (diffuse_loc >= 0) {
       qglUniform1i(diffuse_loc, TMU_TEXTURE);
+    }
+    GLint cutout_loc = moment ? gl_shadow.alpha_moment_cutout_loc
+                              : gl_shadow.alpha_cutout_loc;
+    if (cutout_loc >= 0) {
+      r_rend18_params_t r18;
+      R_BlueNoise_GetParams(&r18);
+      qglUniform4f(cutout_loc, r18.cutout_density, 0.0f, 0.0f, 0.0f);
     }
   }
   return true;

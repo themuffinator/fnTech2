@@ -17,8 +17,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/map_lights.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -324,6 +326,9 @@ void GL_DrawParticles(void)
         if (pstyle >= R_PARTICLES_ENHANCED && !(gl_showtris->integer & SHOWTRIS_FX)) {
             GL_EnsureParticleAtlas();
             const bool cam_underwater = (glr.fd.rdflags & RDF_UNDERWATER) != 0;
+            r_rend18_params_t r18_p;
+            R_BlueNoise_GetParams(&r18_p);
+            const r_gi_grid_t *smoke_gi = r18_p.smoke_lighting ? R_MapLights_GetGiGrid() : NULL;
             for (int pass = 0; pass < 2; pass++) {
                 const bool want_add = (pass == 1);
                 const glStateBits_t pbits =
@@ -386,6 +391,22 @@ void GL_DrawParticles(void)
                     const float u0 = (float)tile * 0.25f + (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
                     const float u1 = (float)(tile + 1) * 0.25f - (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
                     color.a = (byte)Q_clip((int)(color.a * p->alpha), 0, 255);
+                    if (r18_p.smoke_lighting && !is_add &&
+                        R_Rend18_IsSmokeParticle(p->color, (tile == R_PART_TILE_SMOKE) ? 1 : 0)) {
+                        vec3_t env_l = { 0.45f, 0.45f, 0.48f };
+                        if (smoke_gi && smoke_gi->valid) {
+                            GL_LightPoint(p->origin, env_l);
+                            for (int k = 0; k < 3; ++k) {
+                                env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
+                            }
+                        }
+                        float env_lum = 0.2126f * env_l[0] + 0.7152f * env_l[1] + 0.0722f * env_l[2];
+                        float absorb = Q_clipf(0.35f + env_lum * 0.75f, 0.20f, 1.0f);
+                        color.u8[0] = (byte)Q_clip((int)lroundf((float)color.u8[0] * env_l[0]), 0, 255);
+                        color.u8[1] = (byte)Q_clip((int)lroundf((float)color.u8[1] * env_l[1]), 0, 255);
+                        color.u8[2] = (byte)Q_clip((int)lroundf((float)color.u8[2] * env_l[2]), 0, 255);
+                        color.a = (byte)Q_clip((int)lroundf((float)color.a * absorb), 0, 255);
+                    }
 
                     vec3_t q0, q1, q2, q3;
                     for (int k = 0; k < 3; k++) {
@@ -2166,6 +2187,8 @@ void GL_DrawDecals(void)
     qglPolygonOffset(-1.0f, -2.0f);
 
     const bsp_t *bsp = gl_static.world.cache;
+    r_rend18_params_t r18_d;
+    R_BlueNoise_GetParams(&r18_d);
     GLuint cur_lm = 0;
     bool cur_has_lm = false;
     int numverts = 0;
@@ -2202,6 +2225,30 @@ void GL_DrawDecals(void)
 
         color_t col = dp->color;
         col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+        if (r18_d.reactive_decals) {
+            float r_mod = 0.75f, m_mod = 0.2f, cc_mod = 0.0f;
+            R_Rend18_ReactiveDecalMaterial((int)dp->kind, (float)col.a / 255.0f, &r_mod, &m_mod, &cc_mod);
+            if (dp->kind == R_DECAL_BLOOD && dp->num_verts > 0) {
+                /* Wet glossy Fresnel sheen on blood relative to camera angle */
+                vec3_t to_cam;
+                VectorSubtract(glr.fd.vieworg, dp->verts[0].pos, to_cam);
+                if (VectorLength(to_cam) > 1e-4f) {
+                    VectorNormalize(to_cam);
+                    float ndv = Q_clipf(DotProduct(dp->normal, to_cam), 0.0f, 1.0f);
+                    float fres = 0.04f + 0.96f * powf(1.0f - ndv, 4.0f);
+                    float boost = 1.0f + fres * cc_mod * 0.85f;
+                    col.u8[0] = (byte)Q_clip((int)lroundf((float)col.u8[0] * boost), 0, 255);
+                    col.u8[1] = (byte)Q_clip((int)lroundf((float)col.u8[1] * (0.82f + fres * 0.65f)), 0, 255);
+                    col.u8[2] = (byte)Q_clip((int)lroundf((float)col.u8[2] * (0.82f + fres * 0.65f)), 0, 255);
+                }
+            } else {
+                /* Matte rough carbon grime masks specular metalness */
+                float grime = Q_clipf(1.0f - (r_mod - 0.75f) * 0.65f, 0.72f, 1.0f);
+                col.u8[0] = (byte)Q_clip((int)lroundf((float)col.u8[0] * grime), 0, 255);
+                col.u8[1] = (byte)Q_clip((int)lroundf((float)col.u8[1] * grime), 0, 255);
+                col.u8[2] = (byte)Q_clip((int)lroundf((float)col.u8[2] * grime), 0, 255);
+            }
+        }
 
         const r_decal_vert_t *v0 = &dp->verts[0];
         const float lm_s0 = has_lm ? (face->light_s + v0->lm_local[0]) * lm.scale : 0.0f;
