@@ -18,7 +18,14 @@ Copyright (C) 2026
 #include "common/relight.h"
 #define JSMN_HEADER
 #include "common/jsmn.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/gltf_loader.h"
+#include "renderer/light_cookies.h"
+#include "renderer/map_lights.h"
+#include "renderer/material.h"
+#include "renderer/model_subdiv.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
@@ -489,6 +496,12 @@ typedef struct {
 
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_opaque;
+    VkPipeline pipeline_reflect_opaque;
+    VkPipeline pipeline_reflect_gpu_md2;
+    VkPipeline pipeline_reflect_gpu_bmodel;
+#if USE_MD5
+    VkPipeline pipeline_reflect_gpu_md5;
+#endif
     VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_gpu_bmodel_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_gpu_md2_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
@@ -894,6 +907,7 @@ static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md
 static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md5);
 static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const bsp_t *bsp,
                                   bool depth_hack, bool weapon_model);
+static bool VK_Entity_AddCoronas(const refdef_t *fd, const vec3_t view_axis[3]);
 static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]);
 static void VK_Entity_DestroyParticleTexture(void);
 static void VK_Entity_InitParticleTexture(void);
@@ -1260,6 +1274,7 @@ static bool VK_MD5_ComputeNormals(vk_md5_mesh_t *mesh,
 
     for (uint32_t i = 0; i < mesh->num_verts; i++) {
         vk_md5_vertex_t *vert = &mesh->vertices[i];
+        VectorClear(vert->normal);
         vec3_t *normal = HashMap_Lookup(vec3_t, position_normals,
                                         &final_vertices[i]);
         if (!normal) {
@@ -1529,6 +1544,144 @@ static bool VK_MD5_ParseMesh(vk_md5_t *out_md5, const char *source)
         }
         if (!VK_MD5_ComputeNormals(mesh, base_joints)) {
             VK_MD5_ParseError("could not compute MD5 vertex normals");
+        }
+
+        /* REND-20: Shape-preserving load-time Phong subdivision for MD5 skeletal meshes */
+        {
+            int req_level = R_ModelSubdiv_GetLevel();
+            if (req_level > 0 && mesh->num_verts >= 3u && mesh->num_indices >= 3u &&
+                (mesh->num_indices % 3u) == 0u && parsed.num_joints > 0u) {
+                int level = req_level;
+                while (level > 0) {
+                    uint64_t est_tris = (uint64_t)(mesh->num_indices / 3u) << (2 * level);
+                    uint64_t est_verts = (uint64_t)mesh->num_verts + est_tris * 3ULL;
+                    uint64_t est_weights = (uint64_t)mesh->num_weights +
+                                           (est_verts - (uint64_t)mesh->num_verts) * 4ULL;
+                    if (est_verts <= UINT16_MAX &&
+                        est_tris * 3ULL <= VK_MD5_MAX_INDICES &&
+                        est_weights <= VK_MD5_MAX_WEIGHTS && est_weights <= UINT16_MAX) {
+                        break;
+                    }
+                    level--;
+                }
+                if (level > 0) {
+                    r_subdiv_vertex_t *in_v = calloc((size_t)mesh->num_verts, sizeof(*in_v));
+                    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
+                    if (in_v && in_i) {
+                        for (uint32_t ii = 0; ii < mesh->num_indices; ii++)
+                            in_i[ii] = (uint32_t)mesh->indices[ii];
+                        for (uint32_t vi = 0; vi < mesh->num_verts; vi++) {
+                            const vk_md5_vertex_t *mv = &mesh->vertices[vi];
+                            vec3_t bp = { 0, 0, 0 };
+                            uint16_t top_j[4] = { 0, 0, 0, 0 };
+                            float top_w[4] = { 0, 0, 0, 0 };
+                            for (uint32_t wi = 0; wi < mv->count; wi++) {
+                                uint32_t widx = (uint32_t)mv->start + wi;
+                                const vk_md5_weight_t *wt = &mesh->weights[widx];
+                                uint8_t jn = mesh->jointnums[widx];
+                                const vk_md5_base_joint_t *jt = &base_joints[jn];
+                                vec3_t wv;
+                                Quat_RotatePoint(jt->orient, wt->pos, wv);
+                                VectorAdd(jt->pos, wv, wv);
+                                VectorMA(bp, wt->bias, wv, bp);
+                                int min_k = 0;
+                                for (int k = 1; k < 4; k++)
+                                    if (top_w[k] < top_w[min_k]) min_k = k;
+                                if (wt->bias > top_w[min_k]) {
+                                    top_w[min_k] = wt->bias;
+                                    top_j[min_k] = (uint16_t)jn;
+                                }
+                            }
+                            float wsum = top_w[0] + top_w[1] + top_w[2] + top_w[3];
+                            if (wsum > 1e-6f) {
+                                for (int k = 0; k < 4; k++) top_w[k] /= wsum;
+                            } else {
+                                top_w[0] = 1.0f;
+                            }
+                            VectorCopy(bp, in_v[vi].pos);
+                            in_v[vi].uv[0] = mesh->tcoords[vi].st[0];
+                            in_v[vi].uv[1] = mesh->tcoords[vi].st[1];
+                            for (int k = 0; k < 4; k++) {
+                                in_v[vi].joints[k] = top_j[k];
+                                in_v[vi].weights[k] = top_w[k];
+                            }
+                        }
+                        r_subdiv_mesh_t sm;
+                        if (R_ModelSubdiv_Apply(in_v, mesh->num_verts, in_i,
+                                                mesh->num_indices, level,
+                                                R_ModelSubdiv_GetCreaseDegrees(), true, &sm) &&
+                            sm.num_vertices <= UINT16_MAX && sm.num_indices <= VK_MD5_MAX_INDICES) {
+                            uint32_t extra_weights = 0;
+                            for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
+                                for (int k = 0; k < 4; k++)
+                                    if (sm.vertices[vi].weights[k] > 1e-5f) extra_weights++;
+                            }
+                            uint32_t total_weights = mesh->num_weights + extra_weights;
+                            if (total_weights <= VK_MD5_MAX_WEIGHTS && total_weights <= UINT16_MAX) {
+                                vk_md5_vertex_t *nv = calloc(sm.num_vertices, sizeof(*nv));
+                                vk_md5_tc_t     *nt = calloc(sm.num_vertices, sizeof(*nt));
+                                uint16_t        *ni = calloc(sm.num_indices, sizeof(*ni));
+                                vk_md5_weight_t *nw = calloc(total_weights, sizeof(*nw));
+                                uint8_t         *nj = calloc(total_weights, sizeof(*nj));
+                                if (nv && nt && ni && nw && nj) {
+                                    memcpy(nv, mesh->vertices, (size_t)mesh->num_verts * sizeof(*nv));
+                                    memcpy(nw, mesh->weights, (size_t)mesh->num_weights * sizeof(*nw));
+                                    memcpy(nj, mesh->jointnums, (size_t)mesh->num_weights * sizeof(*nj));
+                                    for (uint32_t vi = 0; vi < sm.num_vertices; vi++) {
+                                        nt[vi].st[0] = sm.vertices[vi].uv[0];
+                                        nt[vi].st[1] = sm.vertices[vi].uv[1];
+                                    }
+                                    for (uint32_t ii = 0; ii < sm.num_indices; ii++)
+                                        ni[ii] = (uint16_t)sm.indices[ii];
+                                    uint32_t wcur = mesh->num_weights;
+                                    for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
+                                        const r_subdiv_vertex_t *sv = &sm.vertices[vi];
+                                        nv[vi].start = (uint16_t)wcur;
+                                        uint16_t wcnt = 0;
+                                        for (int k = 0; k < 4; k++) {
+                                            if (sv->weights[k] <= 1e-5f)
+                                                continue;
+                                            uint16_t jn = (sv->joints[k] < (uint16_t)parsed.num_joints)
+                                                ? sv->joints[k] : 0;
+                                            const vk_md5_base_joint_t *jt = &base_joints[jn];
+                                            vec3_t rel, jpos;
+                                            quat_t invq;
+                                            VectorSubtract(sv->pos, jt->pos, rel);
+                                            Quat_Conjugate(jt->orient, invq);
+                                            Quat_RotatePoint(invq, rel, jpos);
+                                            nw[wcur].bias = sv->weights[k];
+                                            VectorCopy(jpos, nw[wcur].pos);
+                                            nj[wcur] = (uint8_t)jn;
+                                            wcur++;
+                                            wcnt++;
+                                        }
+                                        nv[vi].count = wcnt;
+                                    }
+                                    free(mesh->vertices);
+                                    free(mesh->tcoords);
+                                    free(mesh->indices);
+                                    free(mesh->weights);
+                                    free(mesh->jointnums);
+                                    mesh->vertices = nv;
+                                    mesh->tcoords = nt;
+                                    mesh->indices = ni;
+                                    mesh->weights = nw;
+                                    mesh->jointnums = nj;
+                                    mesh->num_verts = sm.num_vertices;
+                                    mesh->num_indices = sm.num_indices;
+                                    mesh->num_weights = wcur;
+                                    VK_MD5_ComputeNormals(mesh, base_joints);
+                                } else {
+                                    free(nv); free(nt); free(ni); free(nw); free(nj);
+                                }
+                            }
+                        }
+                        R_ModelSubdiv_Free(&sm);
+                    }
+                    free(in_v);
+                    free(in_i);
+                }
+            }
         }
     }
 
@@ -3699,6 +3852,9 @@ static bool VK_Entity_EnsureBatchCapacity(uint32_t needed)
 
 static VkDescriptorSet VK_Entity_SetForImage(qhandle_t handle)
 {
+    if (handle > 0) {
+        VK_UI_TouchImageForStreaming(handle, 128.0f);
+    }
     VkDescriptorSet set = VK_UI_GetDescriptorSetForImage(handle);
     return set ? set : vk_entity.white_set;
 }
@@ -7336,6 +7492,57 @@ static void VK_Entity_InitBeamTexture(void)
     }
 }
 
+static bool VK_Entity_AddCoronas(const refdef_t *fd, const vec3_t view_axis[3])
+{
+    if (!fd || (fd->rdflags & RDF_NOWORLDMODEL)) {
+        return true;
+    }
+    VkDescriptorSet set = vk_entity.particle_set ? vk_entity.particle_set : vk_entity.white_set;
+    if (!set) {
+        return true;
+    }
+    uint32_t ml_count = 0;
+    const r_map_light_t *mls = R_MapLights_GetExtractedLights(&ml_count);
+    r_corona_draw_t coronas[R_CORONA_MAX_DRAW];
+    uint32_t count = R_Coronas_Collect(fd, mls, ml_count, coronas, R_CORONA_MAX_DRAW);
+    if (count == 0) {
+        return true;
+    }
+
+    uint32_t qflags = VK_ENTITY_VERTEX_FULLBRIGHT |
+                      VK_ENTITY_VERTEX_NO_SHADOW |
+                      VK_ENTITY_VERTEX_NO_DLIGHT;
+    for (uint32_t i = 0; i < count; ++i) {
+        const r_corona_draw_t *co = &coronas[i];
+        color_t col;
+        col.r = (uint8_t)Q_clip((int)lroundf(co->color[0] * 255.0f), 0, 255);
+        col.g = (uint8_t)Q_clip((int)lroundf(co->color[1] * 255.0f), 0, 255);
+        col.b = (uint8_t)Q_clip((int)lroundf(co->color[2] * 255.0f), 0, 255);
+        col.a = (uint8_t)Q_clip((int)lroundf(Q_clipf(co->intensity * 0.42f, 0.0f, 1.0f) * 255.0f), 0, 255);
+        if (!col.a) {
+            continue;
+        }
+        vec3_t right, up;
+        VectorScale(view_axis[1], co->radius, right);
+        VectorScale(view_axis[2], co->radius, up);
+        vk_vertex_t q0 = { .uv = { 0.0f, 1.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q1 = { .uv = { 1.0f, 1.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q2 = { .uv = { 1.0f, 0.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        vk_vertex_t q3 = { .uv = { 0.0f, 0.0f }, .color = col.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+        for (int k = 0; k < 3; ++k) {
+            q0.pos[k] = co->origin[k] - right[k] - up[k];
+            q1.pos[k] = co->origin[k] + right[k] - up[k];
+            q2.pos[k] = co->origin[k] + right[k] + up[k];
+            q3.pos[k] = co->origin[k] - right[k] + up[k];
+        }
+        if (!VK_Entity_EmitTriBlend(&q0, &q1, &q2, set, true, true, false, false) ||
+            !VK_Entity_EmitTriBlend(&q0, &q2, &q3, set, true, true, false, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3])
 {
     if (!fd || !fd->particles || fd->num_particles <= 0) {
@@ -7391,6 +7598,19 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
                                    0.0f, 255.0f);
         if (!color.a) {
             continue;
+        }
+        /* REND-18: Environment-aware lit/absorbing smoke (fire/sparks stay emissive). */
+        r_rend18_params_t r18_part_p;
+        R_BlueNoise_GetParams(&r18_part_p);
+        if (r18_part_p.smoke_lighting &&
+            !(p->flags & (PART_FLAG_DECAL | PART_FLAG_ADDITIVE)) &&
+            R_Rend18_IsSmokeParticle(p->color, pstyle)) {
+            vec3_t env_light;
+            VK_World_LightPoint(p->origin, env_light);
+            for (int c = 0; c < 3; ++c) {
+                float lum = Q_clipf(0.22f + env_light[c] * 0.95f, 0.15f, 1.15f);
+                color.u8[c] = (uint8_t)Q_clip((int)((float)color.u8[c] * lum + 0.5f), 0, 255);
+            }
         }
 
         if (p->image || p->flags) {
@@ -9890,6 +10110,342 @@ fail:
     return false;
 }
 
+static void VK_Entity_ResolveGltfUriPath(const char *gltf_path, const char *uri,
+                                         char *out_path, size_t out_size)
+{
+    if (!out_path || !out_size) {
+        return;
+    }
+    out_path[0] = '\0';
+    if (!uri || !uri[0]) {
+        return;
+    }
+    char rel_path[MAX_QPATH] = { 0 };
+    if (R_Gltf_ResolveUriPath(gltf_path, uri, rel_path, sizeof(rel_path))) {
+        if (FS_FileExists(rel_path)) {
+            Q_strlcpy(out_path, rel_path, out_size);
+            return;
+        }
+    }
+    if ((strchr(uri, '/') || strchr(uri, '\\')) && strncmp(uri, "data:", 5) != 0 &&
+        strchr(uri, ':') == NULL) {
+        char vfs_path[MAX_QPATH] = { 0 };
+        FS_NormalizePathBuffer(vfs_path, uri, sizeof(vfs_path));
+        if (vfs_path[0] && FS_FileExists(vfs_path)) {
+            Q_strlcpy(out_path, vfs_path, out_size);
+            return;
+        }
+    }
+    if (rel_path[0]) {
+        Q_strlcpy(out_path, rel_path, out_size);
+    }
+}
+
+static uint32_t VK_Entity_GltfSourceHash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+            h ^= (uint32_t)*p;
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
+{
+    if (!model || !gm || !gm->num_primitives || !gm->primitives) {
+        return false;
+    }
+    uint32_t num_frames = 1u;
+    float anim_duration = 0.0f;
+    if (gm->num_joints > 0 && gm->num_animations > 0 && gm->animations[0].duration > 0.01f) {
+        anim_duration = gm->animations[0].duration;
+        num_frames = (uint32_t)Q_clip((int)ceilf(anim_duration * 20.0f) + 1, 2, 64);
+    }
+
+    const uint32_t num_meshes = gm->num_primitives;
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "glTF meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "glTF model bounds");
+    float *joint_mats = (gm->num_joints > 0)
+        ? calloc((size_t)gm->num_joints * 16u, sizeof(float)) : NULL;
+    if (!meshes || !model_bounds) {
+        free(joint_mats);
+        free(meshes);
+        free(model_bounds);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        ClearBounds(model_bounds[f].mins, model_bounds[f].maxs);
+    }
+
+    for (uint32_t p = 0; p < num_meshes; p++) {
+        const r_gltf_primitive_t *gp = &gm->primitives[p];
+        vk_md2_t *mesh = &meshes[p];
+        const uint32_t num_verts = gp->num_vertices;
+        const uint32_t num_indices = gp->num_indices;
+        size_t frame_vertices = 0, vec_comps = 0, uv_comps = 0;
+        if (!num_verts || num_indices < 3u || (num_indices % 3u) != 0u || num_verts > UINT16_MAX ||
+            !VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "glTF frame verts") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vec_comps, "glTF vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_comps, "glTF UVs")) {
+            goto fail;
+        }
+        mesh->positions = VK_Entity_CallocArray(vec_comps, sizeof(float), "glTF pos");
+        mesh->normals = VK_Entity_CallocArray(vec_comps, sizeof(float), "glTF nrm");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "glTF radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "glTF bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_comps, sizeof(float), "glTF uv");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "glTF idx");
+        mesh->skins = VK_Entity_CallocArray(1u, sizeof(qhandle_t), "glTF skin");
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices || !mesh->skins) {
+            goto fail;
+        }
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = 1u;
+
+        const r_gltf_material_t *gmat = (gp->material_index >= 0 &&
+            (uint32_t)gp->material_index < gm->num_materials)
+            ? &gm->materials[gp->material_index] : NULL;
+        qhandle_t skin_h = 0;
+        char skin_path[MAX_QPATH] = { 0 };
+        if (gmat && gmat->base_color_uri[0]) {
+            VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->base_color_uri, skin_path, sizeof(skin_path));
+            skin_h = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
+        }
+        if (skin_h <= 0) {
+            byte solid[4 * 4 * 4];
+            const float r_lin = gmat ? Q_clipf(gmat->base_color_factor[0], 0.0f, 1.0f) : 1.0f;
+            const float g_lin = gmat ? Q_clipf(gmat->base_color_factor[1], 0.0f, 1.0f) : 1.0f;
+            const float b_lin = gmat ? Q_clipf(gmat->base_color_factor[2], 0.0f, 1.0f) : 1.0f;
+            const float a_lin = gmat ? Q_clipf(gmat->base_color_factor[3], 0.0f, 1.0f) : 1.0f;
+            const byte cr = (byte)Q_clip((int)(powf(r_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte cg = (byte)Q_clip((int)(powf(g_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte cb = (byte)Q_clip((int)(powf(b_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
+            const byte ca = (byte)Q_clip((int)(a_lin * 255.0f + 0.5f), 0, 255);
+            for (int px = 0; px < 16; px++) {
+                solid[px * 4 + 0] = cr;
+                solid[px * 4 + 1] = cg;
+                solid[px * 4 + 2] = cb;
+                solid[px * 4 + 3] = ca;
+            }
+            const uint32_t shash = VK_Entity_GltfSourceHash(gm->source_path);
+            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%08x_%02x%02x%02x%02x_%u**",
+                       shash, cr, cg, cb, ca, p);
+            skin_h = VK_UI_RegisterRawImage(skin_path, 4, 4, solid, IT_SKIN, IF_REPEAT);
+            if (skin_h <= 0) {
+                skin_h = vk_entity.white_image;
+            }
+        }
+        mesh->skins[0] = skin_h;
+        if (gmat && skin_h > 0) {
+            char norm_path[MAX_QPATH] = { 0 };
+            char orm_path[MAX_QPATH] = { 0 };
+            if (gmat->normal_uri[0]) {
+                VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
+            }
+            if (gmat->mr_uri[0]) {
+                VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
+            }
+            VK_UI_ApplyAuthoredPbr(skin_h, gmat->roughness_factor,
+                                   gmat->metallic_factor,
+                                   norm_path[0] ? norm_path : NULL,
+                                   orm_path[0] ? orm_path : NULL);
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2u + 0u] = gp->vertices[v].uv[0];
+            mesh->uv[v * 2u + 1u] = gp->vertices[v].uv[1];
+        }
+        /* glTF 2.0 specifies CCW front-facing triangles; Quake II alias models use CW */
+        for (uint32_t i = 0; i + 2u < num_indices; i += 3u) {
+            mesh->indices[i + 0u] = (uint16_t)gp->indices[i + 0u];
+            mesh->indices[i + 1u] = (uint16_t)gp->indices[i + 2u];
+            mesh->indices[i + 2u] = (uint16_t)gp->indices[i + 1u];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            if (joint_mats && gm->num_joints > 0) {
+                float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
+                R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+            }
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                const r_gltf_vertex_t *gv = &gp->vertices[v];
+                float *dp = &mesh->positions[(base + v) * 3u];
+                float *dn = &mesh->normals[(base + v) * 3u];
+                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                    VectorClear(dp);
+                    VectorClear(dn);
+                    for (int k = 0; k < 4; k++) {
+                        float w = gv->weights[k];
+                        if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
+                            continue;
+                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        dp[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
+                        dp[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
+                        dp[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
+                        dn[0] += w * (m[0] * gv->normal[0] + m[4] * gv->normal[1] + m[8]  * gv->normal[2]);
+                        dn[1] += w * (m[1] * gv->normal[0] + m[5] * gv->normal[1] + m[9]  * gv->normal[2]);
+                        dn[2] += w * (m[2] * gv->normal[0] + m[6] * gv->normal[1] + m[10] * gv->normal[2]);
+                    }
+                    if (VectorNormalize(dn) < 1e-5f)
+                        VectorSet(dn, 0.0f, 0.0f, 1.0f);
+                } else {
+                    VectorCopy(gv->pos, dp);
+                    VectorCopy(gv->normal, dn);
+                }
+                AddPointToBounds(dp, mins, maxs);
+                AddPointToBounds(dp, model_bounds[f].mins, model_bounds[f].maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    free(joint_mats);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    free(joint_mats);
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    return false;
+}
+
+static void VK_Entity_SubdivideMd2Mesh(vk_md2_t *mesh)
+{
+    int req_level = R_ModelSubdiv_GetLevel();
+    if (!mesh || req_level <= 0 || !mesh->positions || !mesh->normals ||
+        !mesh->uv || !mesh->indices || mesh->num_frames == 0 ||
+        mesh->num_vertices < 3 || mesh->num_indices < 3 || (mesh->num_indices % 3u) != 0u) {
+        return;
+    }
+
+    int level = req_level;
+    while (level > 0) {
+        uint64_t est_tris = (uint64_t)(mesh->num_indices / 3u) << (2 * level);
+        uint64_t est_verts = (uint64_t)mesh->num_vertices + est_tris * 3ULL;
+        if (est_verts <= UINT16_MAX && est_tris * 3ULL <= (1ULL << 20)) {
+            break;
+        }
+        level--;
+    }
+    if (level <= 0) {
+        return;
+    }
+
+    const float crease_deg = R_ModelSubdiv_GetCreaseDegrees();
+    const size_t total_in_verts = (size_t)mesh->num_frames * (size_t)mesh->num_vertices;
+    r_subdiv_vertex_t *in_frames = malloc(total_in_verts * sizeof(*in_frames));
+    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
+    if (!in_frames || !in_i) {
+        free(in_frames);
+        free(in_i);
+        return;
+    }
+    for (uint32_t i = 0; i < mesh->num_indices; i++) {
+        in_i[i] = (uint32_t)mesh->indices[i];
+    }
+    for (uint32_t f = 0; f < mesh->num_frames; f++) {
+        size_t base = (size_t)f * (size_t)mesh->num_vertices;
+        for (uint32_t v = 0; v < mesh->num_vertices; v++) {
+            r_subdiv_vertex_t *dv = &in_frames[base + v];
+            memset(dv, 0, sizeof(*dv));
+            VectorCopy(&mesh->positions[(base + v) * 3u], dv->pos);
+            VectorCopy(&mesh->normals[(base + v) * 3u], dv->normal);
+            dv->uv[0] = mesh->uv[v * 2u + 0u];
+            dv->uv[1] = mesh->uv[v * 2u + 1u];
+        }
+    }
+
+    r_subdiv_vertex_t *out_frames = NULL;
+    uint32_t *out_idx = NULL;
+    uint32_t out_nv = 0, out_ni = 0;
+    if (!R_ModelSubdiv_ApplyMultiFrame(in_frames, mesh->num_frames, mesh->num_vertices,
+                                       in_i, mesh->num_indices, level, crease_deg, false,
+                                       &out_frames, &out_nv, &out_idx, &out_ni) ||
+        out_nv > UINT16_MAX) {
+        free(out_frames);
+        free(out_idx);
+        free(in_frames);
+        free(in_i);
+        return;
+    }
+
+    size_t frame_verts = 0, vec_comps = 0, uv_comps = 0;
+    if (!VK_Entity_ArrayBytes(mesh->num_frames, out_nv, &frame_verts, "subdiv frame verts") ||
+        !VK_Entity_ArrayBytes(frame_verts, 3, &vec_comps, "subdiv vectors") ||
+        !VK_Entity_ArrayBytes(out_nv, 2, &uv_comps, "subdiv UVs")) {
+        free(out_frames);
+        free(out_idx);
+        free(in_frames);
+        free(in_i);
+        return;
+    }
+
+    float *new_pos = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv pos");
+    float *new_nrm = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv nrm");
+    float *new_uv  = VK_Entity_CallocArray(uv_comps, sizeof(float), "subdiv uv");
+    uint16_t *new_idx = VK_Entity_CallocArray(out_ni, sizeof(uint16_t), "subdiv idx");
+    if (!new_pos || !new_nrm || !new_uv || !new_idx) {
+        free(new_pos); free(new_nrm); free(new_uv); free(new_idx);
+        free(out_frames); free(out_idx);
+        free(in_frames); free(in_i);
+        return;
+    }
+
+    for (uint32_t v = 0; v < out_nv; v++) {
+        new_uv[v * 2u + 0u] = out_frames[v].uv[0];
+        new_uv[v * 2u + 1u] = out_frames[v].uv[1];
+    }
+    for (uint32_t i = 0; i < out_ni; i++) {
+        new_idx[i] = (uint16_t)out_idx[i];
+    }
+
+    /* Note: mesh->frame_bounds and frame_radii remain UNTOUCHED (base-vertex bounds isolation) */
+    for (uint32_t f = 0; f < mesh->num_frames; f++) {
+        size_t dst_base = (size_t)f * (size_t)out_nv;
+        for (uint32_t v = 0; v < out_nv; v++) {
+            VectorCopy(out_frames[dst_base + v].pos, &new_pos[(dst_base + v) * 3u]);
+            VectorCopy(out_frames[dst_base + v].normal, &new_nrm[(dst_base + v) * 3u]);
+        }
+    }
+
+    free(mesh->positions);
+    free(mesh->normals);
+    free(mesh->uv);
+    free(mesh->indices);
+    mesh->positions = new_pos;
+    mesh->normals = new_nrm;
+    mesh->uv = new_uv;
+    mesh->indices = new_idx;
+    mesh->num_vertices = out_nv;
+    mesh->num_indices = out_ni;
+
+    free(out_frames);
+    free(out_idx);
+    free(in_frames);
+    free(in_i);
+}
+
 static bool VK_Entity_LoadMDX(vk_model_t *model, const byte *raw, size_t len)
 {
     mdx_baked_t baked;
@@ -10827,6 +11383,7 @@ static bool VK_Entity_LoadQ1SPR(vk_model_t *model, const byte *raw, size_t len)
 
 typedef enum {
     VK_ENTITY_BLEND_OPAQUE,
+    VK_ENTITY_BLEND_REFLECT_OPAQUE,
     VK_ENTITY_BLEND_OPAQUE_ALPHATEST,
     VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
     VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT,
@@ -10899,6 +11456,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          vk_bmodel_texture_replace_specialization->integer);
     bool gpu_bmodel_opaque_special =
         gpu_bmodel_fast_lit || gpu_bmodel_texture_replace;
+    bool reflect_opaque = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE;
     bool opaque_alphatest = blend_mode == VK_ENTITY_BLEND_OPAQUE_ALPHATEST;
     bool opaque_no_depth_write =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE;
@@ -10909,6 +11467,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
     bool cutout = blend_mode == VK_ENTITY_BLEND_CUTOUT;
     bool alpha = blend_mode != VK_ENTITY_BLEND_OPAQUE &&
+                 !reflect_opaque &&
                  !opaque_alphatest && !opaque_no_depth_write &&
                  !gpu_bmodel_opaque_special && !occlusion && !cutout;
     bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
@@ -10969,7 +11528,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         return false;
     }
 
-    const bool mrt = !bloom_extract && !bloom_depth_sample &&
+    const bool mrt = !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_bloom_mrt_active;
     const bool use_unlit_fx_no_discard =
         planar_shadow && !bloom_extract && !bloom_depth_sample;
@@ -10980,7 +11539,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          flare) &&
         !bloom_extract && !bloom_depth_sample && !celshading && !outline;
     const bool pure_opaque_shader =
-        (blend_mode == VK_ENTITY_BLEND_OPAQUE || opaque_no_depth_write) &&
+        (blend_mode == VK_ENTITY_BLEND_OPAQUE || reflect_opaque || opaque_no_depth_write) &&
         !bloom_extract && !bloom_depth_sample && !outline && !planar_shadow;
     const uint32_t *frag_code = celshading
         ? (mrt ? vk_entity_celshading_mrt_frag_spv
@@ -11355,7 +11914,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     };
     const bool opaque_cullable =
         ctx->opaque_cull_enabled && !depth_hack && !bloom_extract &&
-        !bloom_depth_sample && !celshading && !outline && !planar_shadow &&
+        !bloom_depth_sample && !reflect_opaque && !celshading && !outline && !planar_shadow &&
         !alpha && !cutout && !opaque_alphatest && !opaque_no_depth_write &&
         !flare && !occlusion &&
         vertex_layout != VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE &&
@@ -11382,13 +11941,13 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .lineWidth = 1.0f,
     };
     const cvar_t *cv_a2c = Cvar_FindVar("r_ext_alpha_to_coverage");
-    const bool enable_a2c = (!bloom_extract && !bloom_depth_sample &&
+    const bool enable_a2c = (!bloom_extract && !bloom_depth_sample && !reflect_opaque &&
                              ctx->scene_samples > VK_SAMPLE_COUNT_1_BIT &&
                              (cutout || opaque_alphatest) && !alpha && !celshading &&
                              cv_a2c && cv_a2c->integer > 0);
     VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = (bloom_extract || bloom_depth_sample)
+        .rasterizationSamples = (bloom_extract || bloom_depth_sample || reflect_opaque)
             ? VK_SAMPLE_COUNT_1_BIT : ctx->scene_samples,
         .alphaToCoverageEnable = enable_a2c ? VK_TRUE : VK_FALSE,
     };
@@ -11492,13 +12051,15 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .pColorBlendState = &blend,
         .pDynamicState = &dynamic,
         .layout = vk_entity.pipeline_layout,
-        .renderPass = bloom_depth_sample ? ctx->bloom_rim_extract_render_pass
+        .renderPass = reflect_opaque ? ctx->reflect_render_pass
+                    : bloom_depth_sample ? ctx->bloom_rim_extract_render_pass
                     : bloom_extract ? ctx->bloom_extract_render_pass
                                     : ctx->scene_render_pass,
         .subpass = 0,
     };
 
     const char *pipe_name =
+        reflect_opaque ? "vkCreateGraphicsPipelines(entity reflect opaque)" :
         bloom_depth_sample ? "vkCreateGraphicsPipelines(entity rim bloom depth sample)" :
         bloom_extract ? "vkCreateGraphicsPipelines(entity bloom extract)" :
         outline_mask ? "vkCreateGraphicsPipelines(entity outline mask)" :
@@ -11523,7 +12084,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     // Build a compatible one-sample version for the native DOF scene pass.
     // Bloom extraction already has its own single-sample render pass and is
     // deliberately excluded from this mapping.
-    if (ok && !bloom_extract && !bloom_depth_sample &&
+    if (ok && !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_single_sample_render_pass) {
         VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -12076,7 +12637,23 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
     VK_Entity_DestroyGpuBeamPipelines();
 #if USE_MD5
     VK_Entity_DestroyGpuMd5Pipelines();
+    if (vk_entity.pipeline_reflect_gpu_md5) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_md5, NULL);
+        vk_entity.pipeline_reflect_gpu_md5 = VK_NULL_HANDLE;
+    }
 #endif
+    if (vk_entity.pipeline_reflect_opaque) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_opaque, NULL);
+        vk_entity.pipeline_reflect_opaque = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_reflect_gpu_md2) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_md2, NULL);
+        vk_entity.pipeline_reflect_gpu_md2 = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_reflect_gpu_bmodel) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_reflect_gpu_bmodel, NULL);
+        vk_entity.pipeline_reflect_gpu_bmodel = VK_NULL_HANDLE;
+    }
     if (vk_entity.pipeline_planar_shadow) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_planar_shadow, NULL);
         vk_entity.pipeline_planar_shadow = VK_NULL_HANDLE;
@@ -13471,6 +14048,37 @@ void VK_Entity_EndRegistration(void)
             }
         }
     }
+
+    {
+        uint64_t ram_b = 0, vram_b = 0;
+        uint32_t mcnt = 0;
+        for (int i = 0; i < vk_entity.num_models; i++) {
+            const vk_model_t *m = &vk_entity.models[i];
+            if (!m->type) {
+                continue;
+            }
+            mcnt++;
+            if (m->type == VK_MODEL_MD2) {
+                uint64_t fbytes = (uint64_t)m->md2.num_frames * (uint64_t)m->md2.num_vertices * 24ULL;
+                uint64_t ubytes = (uint64_t)m->md2.num_vertices * 8ULL + (uint64_t)m->md2.num_indices * 2ULL;
+                ram_b += fbytes + ubytes;
+                if (m->md2.gpu_ready) {
+                    vram_b += fbytes + ubytes;
+                }
+            } else if (m->type == VK_MODEL_MD3 && m->md3.meshes) {
+                for (uint32_t mi = 0; mi < m->md3.num_meshes; ++mi) {
+                    const vk_md2_t *sub = &m->md3.meshes[mi];
+                    uint64_t fbytes = (uint64_t)sub->num_frames * (uint64_t)sub->num_vertices * 24ULL;
+                    uint64_t ubytes = (uint64_t)sub->num_vertices * 8ULL + (uint64_t)sub->num_indices * 2ULL;
+                    ram_b += fbytes + ubytes;
+                    if (sub->gpu_ready) {
+                        vram_b += fbytes + ubytes;
+                    }
+                }
+            }
+        }
+        R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, ram_b, vram_b, mcnt, 0, 0);
+    }
 }
 
 qhandle_t VK_Entity_RegisterModel(const char *name)
@@ -13503,6 +14111,55 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 
     char load_path[MAX_QPATH];
     Q_strlcpy(load_path, normalized, sizeof(load_path));
+
+    /* REND-20: direct .glb/.gltf load or drop-in replacement probe */
+    {
+        char gltf_path[MAX_QPATH] = { 0 };
+        const char *gext = COM_FileExtension(normalized);
+        bool try_gltf = (gext && (!Q_stricmp(gext, ".glb") || !Q_stricmp(gext, ".gltf")));
+        if (try_gltf) {
+            Q_strlcpy(gltf_path, normalized, sizeof(gltf_path));
+        } else if (R_Gltf_FindReplacementPath(normalized, gltf_path, sizeof(gltf_path))) {
+            try_gltf = true;
+        }
+        if (try_gltf) {
+            r_gltf_model_t gm;
+            if (R_Gltf_LoadFromVfs(gltf_path, &gm)) {
+                vk_model_t *gslot = NULL;
+                for (int i = 0; i < vk_entity.num_models; i++) {
+                    if (!vk_entity.models[i].type) {
+                        gslot = &vk_entity.models[i];
+                        break;
+                    }
+                }
+                if (!gslot && vk_entity.num_models < MAX_MODELS) {
+                    gslot = &vk_entity.models[vk_entity.num_models++];
+                }
+                if (gslot) {
+                    memset(gslot, 0, sizeof(*gslot));
+                    Q_strlcpy(gslot->name, normalized, sizeof(gslot->name));
+                    gslot->registration_sequence = vk_entity.registration_sequence;
+                    bool gok = VK_Entity_LoadGLTF(gslot, &gm);
+                    R_Gltf_Free(&gm);
+                    if (gok) {
+                        for (uint32_t m = 0; m < gslot->md3.num_meshes; m++) {
+                            VK_Entity_SubdivideMd2Mesh(&gslot->md3.meshes[m]);
+                            if (gslot->md3.meshes[m].num_indices >= 3) {
+                                VK_Entity_CreateMd2GpuResources(&gslot->md3.meshes[m]);
+                            }
+                        }
+                        return (qhandle_t)((gslot - vk_entity.models) + 1);
+                    }
+                    VK_Entity_FreeModel(gslot);
+                } else {
+                    R_Gltf_Free(&gm);
+                }
+            } else if (gext && (!Q_stricmp(gext, ".glb") || !Q_stricmp(gext, ".gltf"))) {
+                return 0;
+            }
+        }
+    }
+
     byte *raw = NULL;
     int filelen = Q_ERR(ENOENT);
     if (Com_GameIsPaintball2()) {
@@ -13601,6 +14258,14 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
     if (!loaded) {
         VK_Entity_FreeModel(slot);
         return 0;
+    }
+
+    if (slot->type == VK_MODEL_MD2) {
+        VK_Entity_SubdivideMd2Mesh(&slot->md2);
+    } else if (slot->type == VK_MODEL_MD3) {
+        for (uint32_t m = 0; m < slot->md3.num_meshes; m++) {
+            VK_Entity_SubdivideMd2Mesh(&slot->md3.meshes[m]);
+        }
     }
 
     if (slot->type == VK_MODEL_MD2 &&
@@ -13932,6 +14597,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
     vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_POST_LIQUID;
     vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_FX;
     if (!VK_Entity_AddParticles(fd, view_axis)) {
+        return;
+    }
+    if (!VK_Entity_AddCoronas(fd, view_axis)) {
         return;
     }
     if (!VK_Entity_AddFlares(fd, view_axis, world_bsp)) {
@@ -15464,6 +16132,201 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 void VK_Entity_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_ALL);
+}
+
+static bool VK_Entity_EnsureReflectPipelines(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->reflect_render_pass || !vk_entity.pipeline_layout) {
+        return false;
+    }
+    if (!vk_entity.pipeline_reflect_opaque) {
+        if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                      VK_ENTITY_STENCIL_NONE,
+                                      VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                      &vk_entity.pipeline_reflect_opaque)) {
+            return false;
+        }
+    }
+    if (!vk_entity.pipeline_reflect_gpu_md2) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
+                                       &vk_entity.pipeline_reflect_gpu_md2);
+    }
+    if (!vk_entity.pipeline_reflect_gpu_bmodel) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
+                                       &vk_entity.pipeline_reflect_gpu_bmodel);
+    }
+#if USE_MD5
+    if (!vk_entity.pipeline_reflect_gpu_md5 && vk_entity.pipeline_gpu_md5_opaque) {
+        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
+                                       VK_ENTITY_STENCIL_NONE,
+                                       VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
+                                       &vk_entity.pipeline_reflect_gpu_md5);
+    }
+#endif
+    return vk_entity.pipeline_reflect_opaque != VK_NULL_HANDLE;
+}
+
+void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                const float reflect_vp[16])
+{
+    vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
+    if (!vk_entity.initialized || !vk_entity.swapchain_ready || !vk_entity.frame_active ||
+        !vk_entity.batch_count || !frame || !extent || !reflect_vp ||
+        !VK_Entity_EnsureReflectPipelines(vk_entity.ctx)) {
+        return;
+    }
+
+    VkDescriptorSet lightmap_set = VK_World_GetLightmapDescriptorSet();
+    if (!lightmap_set) {
+        lightmap_set = vk_entity.white_set;
+    }
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!lightmap_set || !shadow_set) {
+        return;
+    }
+
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = (float)extent->height,
+        .width = (float)extent->width,
+        .height = -(float)extent->height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .offset = { 0, 0 },
+        .extent = *extent,
+    };
+
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    renderer_particle_push_t refl_push = vk_entity.frame_push;
+    memcpy(refl_push.view_proj, reflect_vp, sizeof(refl_push.view_proj));
+    vkCmdPushConstants(cmd, vk_entity.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
+                       0, sizeof(refl_push), &refl_push);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_entity.pipeline_layout, 1, 1, &lightmap_set, 0, NULL);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_entity.pipeline_layout, 2, 1, &shadow_set, 0, NULL);
+
+    bool dynamic_buffers_bound = false;
+    bool bmodel_buffers_bound = false;
+    const vk_md2_t *bound_md2_model = NULL;
+    uint32_t bound_md2_frame = UINT32_MAX;
+    uint32_t bound_md2_oldframe = UINT32_MAX;
+#if USE_MD5
+    bool md5_set_bound = false;
+    const vk_md5_mesh_t *bound_md5_mesh = NULL;
+#endif
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkDescriptorSet last_set = VK_NULL_HANDLE;
+
+    for (uint32_t i = 0; i < vk_entity.batch_count; ++i) {
+        const vk_batch_t *batch = &vk_entity.batches[i];
+        if (!batch->vertex_count || !batch->set || batch->alpha || batch->depth_hack ||
+            batch->weapon_model ||
+            batch->flare || batch->occlusion || batch->planar_shadow ||
+            batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
+            batch->gpu_particle || batch->gpu_beam) {
+            continue;
+        }
+
+        VkPipeline target_pipeline = VK_NULL_HANDLE;
+        if (batch->gpu_md2) {
+            if (!vk_entity.pipeline_reflect_gpu_md2) {
+                continue;
+            }
+            if (bound_md2_model != batch->gpu_md2_model ||
+                bound_md2_frame != batch->gpu_md2_frame ||
+                bound_md2_oldframe != batch->gpu_md2_oldframe) {
+                if (!VK_Entity_BindGpuMd2Batch(cmd, frame, batch)) {
+                    continue;
+                }
+                bound_md2_model = batch->gpu_md2_model;
+                bound_md2_frame = batch->gpu_md2_frame;
+                bound_md2_oldframe = batch->gpu_md2_oldframe;
+            } else if (batch->first_instance > vk_entity.md2_instance_count ||
+                       batch->instance_count >
+                           vk_entity.md2_instance_count - batch->first_instance) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
+#if USE_MD5
+            bound_md5_mesh = NULL;
+#endif
+            target_pipeline = vk_entity.pipeline_reflect_gpu_md2;
+        } else if (batch->gpu_bmodel) {
+            if (!vk_entity.pipeline_reflect_gpu_bmodel) {
+                continue;
+            }
+            if (!bmodel_buffers_bound) {
+                if (!VK_Entity_BindGpuBmodelBatch(cmd, frame, batch)) {
+                    continue;
+                }
+                bmodel_buffers_bound = true;
+            }
+            dynamic_buffers_bound = false;
+            bound_md2_model = NULL;
+#if USE_MD5
+            bound_md5_mesh = NULL;
+#endif
+            target_pipeline = vk_entity.pipeline_reflect_gpu_bmodel;
+#if USE_MD5
+        } else if (batch->gpu_md5) {
+            if (!vk_entity.pipeline_reflect_gpu_md5) {
+                continue;
+            }
+            if (bound_md5_mesh != batch->gpu_md5_mesh || !md5_set_bound) {
+                if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
+                    continue;
+                }
+                bound_md5_mesh = batch->gpu_md5_mesh;
+            } else if (batch->first_instance > vk_entity.md5_instance_count ||
+                       batch->instance_count >
+                           vk_entity.md5_instance_count - batch->first_instance) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
+            bound_md2_model = NULL;
+            target_pipeline = vk_entity.pipeline_reflect_gpu_md5;
+#endif
+        } else {
+            if (!frame->geometry_buffer) {
+                continue;
+            }
+            if (!dynamic_buffers_bound) {
+                VK_Entity_BindDynamicBuffers(cmd, frame);
+                dynamic_buffers_bound = true;
+                bmodel_buffers_bound = false;
+                bound_md2_model = NULL;
+#if USE_MD5
+                bound_md5_mesh = NULL;
+#endif
+            }
+            target_pipeline = vk_entity.pipeline_reflect_opaque;
+        }
+
+        if (bound_pipeline != target_pipeline) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipeline);
+            bound_pipeline = target_pipeline;
+            last_set = VK_NULL_HANDLE;
+        }
+        if (batch->gpu_bmodel) {
+            vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+        }
+        if (batch->set != last_set) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    vk_entity.pipeline_layout, 0, 1, &batch->set, 0, NULL);
+            last_set = batch->set;
+        }
+        VK_Entity_DrawBatch(cmd, batch);
+    }
 }
 
 static bool VK_Entity_BatchHasDirectBloomEmission(

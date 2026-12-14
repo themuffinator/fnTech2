@@ -1,4 +1,5 @@
 {
+  "record": "2026-12-14-rend10-pbr-materials-and-ibl",
   "date": "2026-12-14",
   "gate": "REND-10",
   "title": "Unified legacy + PBR material system, tangent frames, and IBL/indirect lighting",

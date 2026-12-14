@@ -92,7 +92,17 @@ layout(std140, set = 1, binding = 1) uniform ShadowPages {
     vec4 r11_gi_mins;
     vec4 r11_gi_inv_size;
     vec4 r11_view_dir;
+    vec4 r12_vol;
+    vec4 r12_vol2;
+    vec4 r12_vol_depth;
+    vec4 r10_pbr;
+    vec4 r10_pbr2;
+    vec4 r16_pbr_ext;
+    vec4 r18_shadow_fx;
+    vec4 r15_cookies;
+    vec4 r14_ssr;
 };
+layout(set = 1, binding = 12) uniform sampler2DArray light_cookie_atlas;
 layout(std430, set = 1, binding = 5) readonly buffer LightTable {
     shadow_dlight_t lights[];
 } light_table;
@@ -101,6 +111,39 @@ layout(std430, set = 1, binding = 6) readonly buffer ShadowPageTable {
 } shadow_page_table;
 
 layout(location = 0) out vec4 o_color;
+
+vec3 vol_eval_cookie(shadow_dlight_t lt, vec3 light_to_pos) {
+    if (r15_cookies.x < 0.5) return vec3(1.0);
+    int pkd = int(floor(lt.shadow_pages1.w + 0.5));
+    int cidx = (pkd >> 1) & 31;
+    if (cidx <= 0 || float(cidx) >= r15_cookies.y) return vec3(1.0);
+    float d = length(light_to_pos);
+    if (d <= 1e-4) return vec3(1.0);
+    vec3 dir = light_to_pos / d;
+    float rot = float((pkd >> 6) & 63) * (6.28318530718 / 64.0);
+    if (cidx == 4) rot += r15_cookies.z * 1.8;
+    vec2 uv;
+    if (lt.cone.w != 0.0 && cidx != 3 && cidx != 4 && cidx != 7) {
+        vec3 fwd = normalize(lt.cone.xyz);
+        vec3 up_ref = (abs(fwd.z) < 0.92) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 right = normalize(cross(fwd, up_ref));
+        vec3 up = cross(right, fwd);
+        float z = max(dot(dir, fwd), 0.05);
+        float tan_h = sqrt(max(1.0 - lt.cone.w * lt.cone.w, 0.01)) / max(lt.cone.w, 0.08);
+        vec2 p = vec2(dot(dir, right), dot(dir, up)) / (z * tan_h);
+        float c = cos(rot), s = sin(rot);
+        p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+        uv = clamp(p * 0.5 + vec2(0.5), vec2(0.01), vec2(0.99));
+    } else {
+        float c = cos(rot), s = sin(rot);
+        vec3 rdir = vec3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z);
+        vec3 a = abs(rdir);
+        vec2 oct = rdir.xy / max(a.x + a.y + a.z, 1e-5);
+        if (rdir.z < 0.0) oct = (vec2(1.0) - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0, oct.y >= 0.0 ? 1.0 : -1.0);
+        uv = clamp(oct * 0.5 + vec2(0.5), vec2(0.004), vec2(0.996));
+    }
+    return textureLod(light_cookie_atlas, vec3(uv, float(cidx)), 0.0).rgb;
+}
 
 float vol_hash31(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -237,8 +280,13 @@ float vol_sample_shadow_page(int page, vec3 wpos) {
     vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;
     int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
-    float layer = max(sp.location.x, 0.0);
+    int packed_l = max(int(sp.location.x + 0.5), 0);
+    float layer = float(packed_l & 511);
     float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
+    int dyn_l = (packed_l >> 9) - 1;
+    if (dyn_l >= 0) {
+        d_map = min(d_map, vol_sample_pool_depth(pool, float(dyn_l), clamp(tc.xy, vec2(0.0005), vec2(0.9995))));
+    }
     float bias = vol_page_bias(sp, clip.w);
     return (tc.z - bias <= d_map) ? 1.0 : 0.0;
 }
@@ -257,7 +305,8 @@ float vol_sun_shadow(vec3 wpos) {
         vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
         if (any(lessThan(tc, vec3(0.01))) || any(greaterThan(tc, vec3(0.99)))) continue;
         int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
-        float layer = max(sp.location.x, 0.0);
+        int packed_l = max(int(sp.location.x + 0.5), 0);
+        float layer = float(packed_l & 511);
         float d_map = vol_sample_pool_depth(pool, layer, clamp(tc.xy, vec2(0.0005), vec2(0.9995)));
         float bias = vol_page_bias(sp, clip.w);
         return (tc.z - bias <= d_map) ? 1.0 : 0.0;
@@ -357,7 +406,8 @@ void main() {
                 float phase = vol_hg_phase(dot(vdir, ldir), g) * 4.0;
                 bool is_shadowed = (lt.shadow_pages1.z > 0.5);
                 float vis = (is_shadowed && !ignore_shadows) ? vol_light_shadow(lt, wpos) : 1.0;
-                vec3 contrib = max(lt.color_intensity.rgb, vec3(0.0)) * (max(lt.color_intensity.a, 0.0) * atten * phase * vis);
+                vec3 cookie_c = vol_eval_cookie(lt, wpos - lt.position_radius.xyz);
+                vec3 contrib = max(lt.color_intensity.rgb, vec3(0.0)) * cookie_c * (max(lt.color_intensity.a, 0.0) * atten * phase * vis);
                 if (is_shadowed) hero_sum += contrib;
                 else             fill_sum += contrib * 0.45;
             }

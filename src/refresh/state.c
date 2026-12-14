@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "renderer/render_scale.h"
+#include "renderer/taa.h"
 
 glState_t gls;
 
@@ -277,6 +278,13 @@ void GL_Frustum(GLfloat fov_x, GLfloat fov_y, GLfloat reflect_x)
         zfar = gl_static.world.size * 2;
 
     Matrix_Frustum(fov_x, fov_y, reflect_x, znear, zfar, matrix);
+    if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && reflect_x > 0.0f && !glr.in_reflection_pass) {
+        float jx = 0.0f, jy = 0.0f;
+        R_TAA_GetActiveJitter(&jx, &jy);
+        if (jx != 0.0f || jy != 0.0f) {
+            R_TAA_ApplyProjectionJitter(matrix, jx, jy);
+        }
+    }
     gl_backend->load_matrix(GL_PROJECTION, matrix, gl_identity);
 }
 

@@ -20,11 +20,15 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "renderer/cvar_sync.h"
 #include "common/game_profile.h"
+#include "common/jobs.h"
 #include "common/mem_budget.h"
 #include "common/prompt.h"
 #include "renderer/decals.h"
+#include "renderer/asset_residency.h"
 #include "renderer/dof_params.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/image_codec.h"
+#include "renderer/material.h"
 #include "renderer/render_scale.h"
 
 static int gl_filter_min;
@@ -1074,6 +1078,49 @@ static bool GL_UploadCubemap(image_t *image, byte *pic)
     return true;
 }
 
+static byte *GL_MipStreamDownsampleToCeiling(const byte *src, int src_w, int src_h,
+                                             int ceil_dim, int *out_w, int *out_h)
+{
+    int w = src_w;
+    int h = src_h;
+    byte *buf = malloc((size_t)w * (size_t)h * 4u);
+    if (!buf)
+        return NULL;
+    memcpy(buf, src, (size_t)w * (size_t)h * 4u);
+    while ((w > ceil_dim || h > ceil_dim) && (w > 1 || h > 1)) {
+        int nw = max(w >> 1, 1);
+        int nh = max(h >> 1, 1);
+        byte *next = malloc((size_t)nw * (size_t)nh * 4u);
+        if (!next) {
+            free(buf);
+            return NULL;
+        }
+        for (int y = 0; y < nh; y++) {
+            int sy0 = min(y * 2, h - 1);
+            int sy1 = min(sy0 + 1, h - 1);
+            for (int x = 0; x < nw; x++) {
+                int sx0 = min(x * 2, w - 1);
+                int sx1 = min(sx0 + 1, w - 1);
+                const byte *p00 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p10 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx1) * 4u;
+                const byte *p01 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p11 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx1) * 4u;
+                byte *dst = next + ((size_t)y * (size_t)nw + (size_t)x) * 4u;
+                for (int c = 0; c < 4; c++) {
+                    dst[c] = (byte)(((unsigned)p00[c] + p10[c] + p01[c] + p11[c] + 2u) >> 2);
+                }
+            }
+        }
+        free(buf);
+        buf = next;
+        w = nw;
+        h = nh;
+    }
+    *out_w = w;
+    *out_h = h;
+    return buf;
+}
+
 /*
 ================
 IMG_Load
@@ -1123,11 +1170,42 @@ void IMG_Load(image_t *image, byte *pic)
         GL_ForceTexture(TMU_TEXTURE, image->texnum);
 
         maxlevel = GL_UpscaleLevel(width, height, image->type, image->flags);
-        if (maxlevel) {
-            GL_Upscale32(pic, width, height, maxlevel, image->type, image->flags, image);
-            image->flags |= IF_UPSCALED;
-        } else {
-            GL_Upload32(pic, width, height, maxlevel, image->type, image->flags, image);
+        const bool is_slot = (image >= &r_images[R_NUM_AUTO_IMG] &&
+                              image < &r_images[MAX_RIMAGES]);
+        const bool stream_eligible =
+            R_MipStream_IsEnabled() && is_slot && !maxlevel &&
+            (image->type == IT_WALL || image->type == IT_SKIN) &&
+            !(image->flags & (IF_CUBEMAP | IF_PERMANENT | IF_SCRAP | IF_SPECIAL | IF_CLASSIC_SKY));
+        const int ceil_dim = R_MipStream_EntryCeiling();
+        bool loaded_tail_only = false;
+
+        if (stream_eligible && (width > ceil_dim || height > ceil_dim)) {
+            int tw = 0, th = 0;
+            byte *tail_pic = GL_MipStreamDownsampleToCeiling(pic, width, height, ceil_dim, &tw, &th);
+            if (tail_pic) {
+                GL_Upload32(tail_pic, tw, th, 0, image->type, image->flags, image);
+                free(tail_pic);
+                loaded_tail_only = true;
+                uint32_t full_b = (uint32_t)min((uint64_t)width * (uint64_t)height * 16ULL / 3ULL,
+                                                (uint64_t)UINT32_MAX);
+                R_MipStream_RegisterTexture((qhandle_t)(image - r_images), image->name,
+                                            width, height, upload_width, upload_height,
+                                            upload_bytes, full_b, false);
+            }
+        }
+        if (!loaded_tail_only) {
+            if (maxlevel) {
+                GL_Upscale32(pic, width, height, maxlevel, image->type, image->flags, image);
+                image->flags |= IF_UPSCALED;
+            } else {
+                GL_Upload32(pic, width, height, maxlevel, image->type, image->flags, image);
+            }
+            if (stream_eligible) {
+                R_MipStream_RegisterTexture((qhandle_t)(image - r_images), image->name,
+                                            width, height, upload_width << maxlevel,
+                                            upload_height << maxlevel, upload_bytes,
+                                            upload_bytes, true);
+            }
         }
 
         GL_SetFilterAndRepeat(image->type, image->flags);
@@ -1141,6 +1219,210 @@ void IMG_Load(image_t *image, byte *pic)
         image->sh = 1;
         image->tl = 0;
         image->th = 1;
+    }
+}
+
+#define GL_MIP_ASYNC_SLOTS 2
+
+typedef struct {
+    bool              in_flight;
+    qhandle_t         handle;
+    char              name[MAX_QPATH];
+    char              ext[16];
+    void             *raw;
+    size_t            raw_len;
+    byte             *rgba;
+    int               w;
+    int               h;
+    bool              ok;
+    job_list_handle_t job;
+} gl_mip_async_slot_t;
+
+static gl_mip_async_slot_t gl_mip_async[GL_MIP_ASYNC_SLOTS];
+
+static bool GL_MipStream_ExtIsWorkerSafe(const char *ext)
+{
+    if (!ext || !*ext)
+        return false;
+    return !Q_stricmp(ext, ".png") || !Q_stricmp(ext, ".tga") ||
+           !Q_stricmp(ext, ".jpg") || !Q_stricmp(ext, ".jpeg") ||
+           !Q_stricmp(ext, ".webp") || !Q_stricmp(ext, ".qoi");
+}
+
+static void GL_MipStream_WorkerDecode(void *user, uint32_t item_index, job_exec_ctx_t *ctx)
+{
+    gl_mip_async_slot_t *slot = (gl_mip_async_slot_t *)user;
+    (void)item_index;
+    (void)ctx;
+    slot->ok = R_ImageCodec_DecodeMemoryMalloc(
+        (const byte *)slot->raw, slot->raw_len, slot->ext,
+        &slot->w, &slot->h, &slot->rgba, NULL);
+}
+
+void IMG_DrainMipStreaming(void)
+{
+    for (int i = 0; i < GL_MIP_ASYNC_SLOTS; i++) {
+        gl_mip_async_slot_t *slot = &gl_mip_async[i];
+        if (!slot->in_flight)
+            continue;
+        Jobs_WaitList(slot->job);
+        if (slot->raw)
+            FS_FreeFile(slot->raw);
+        if (slot->rgba)
+            free(slot->rgba);
+        R_MipStream_CancelUpgrade(slot->handle);
+        memset(slot, 0, sizeof(*slot));
+    }
+}
+
+void IMG_TickMipStreaming(uint64_t frame_num)
+{
+    if (!R_MipStream_IsEnabled()) {
+        IMG_DrainMipStreaming();
+        return;
+    }
+
+    bool changed = false;
+
+    /* 1. Retire completed PERF-12 async worker decodes on main thread */
+    int active_async = 0;
+    for (int i = 0; i < GL_MIP_ASYNC_SLOTS; i++) {
+        gl_mip_async_slot_t *slot = &gl_mip_async[i];
+        if (!slot->in_flight)
+            continue;
+        if (!Jobs_IsListComplete(slot->job)) {
+            active_async++;
+            continue;
+        }
+        Jobs_WaitList(slot->job);
+        if (slot->raw)
+            FS_FreeFile(slot->raw);
+        if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
+            slot->handle >= R_NUM_AUTO_IMG && slot->handle < r_numImages) {
+            image_t *img = &r_images[slot->handle];
+            if (img->name[0] && img->texnum && !img->bindless_locked &&
+                !(img->flags & IF_SCRAP) && !Q_stricmp(img->name, slot->name)) {
+                GL_ForceTexture(TMU_TEXTURE, img->texnum);
+                GL_Upload32(slot->rgba, slot->w, slot->h, 0, img->type, img->flags, img);
+                GL_SetFilterAndRepeat(img->type, img->flags);
+                img->upload_width = upload_width;
+                img->upload_height = upload_height;
+                img->gpu_bytes = upload_bytes;
+                changed = true;
+            }
+        }
+        if (slot->rgba)
+            free(slot->rgba);
+        R_MipStream_MarkFullResident(slot->handle, frame_num);
+        memset(slot, 0, sizeof(*slot));
+    }
+
+    /* 2. Dispatch up to GL_MIP_ASYNC_SLOTS budget-gated upgrades per frame */
+    const uint64_t budget = R_MipStream_GetBudgetBytes();
+    for (int step = active_async; step < GL_MIP_ASYNC_SLOTS; step++) {
+        qhandle_t h = 0;
+        char name[MAX_QPATH];
+        if (!R_MipStream_PopNextUpgradeBudgeted(budget, frame_num, &h, name, sizeof(name))) {
+            break;
+        }
+        if (h < R_NUM_AUTO_IMG || h >= r_numImages) {
+            R_MipStream_CancelUpgrade(h);
+            continue;
+        }
+        image_t *img = &r_images[h];
+        if (!img->name[0] || !img->texnum || img->bindless_locked || (img->flags & IF_SCRAP)) {
+            R_MipStream_MarkFullResident(h, frame_num);
+            continue;
+        }
+
+        const char *ext = COM_FileExtension(img->name);
+        if (Jobs_IsThreaded() && GL_MipStream_ExtIsWorkerSafe(ext)) {
+            gl_mip_async_slot_t *free_slot = NULL;
+            for (int s = 0; s < GL_MIP_ASYNC_SLOTS; s++) {
+                if (!gl_mip_async[s].in_flight) {
+                    free_slot = &gl_mip_async[s];
+                    break;
+                }
+            }
+            if (free_slot) {
+                void *raw = NULL;
+                int raw_len = FS_LoadFile(img->name, &raw);
+                if (raw && raw_len > 0) {
+                    memset(free_slot, 0, sizeof(*free_slot));
+                    free_slot->handle = h;
+                    Q_strlcpy(free_slot->name, img->name, sizeof(free_slot->name));
+                    Q_strlcpy(free_slot->ext, ext, sizeof(free_slot->ext));
+                    free_slot->raw = raw;
+                    free_slot->raw_len = (size_t)raw_len;
+                    job_item_desc_t item = {
+                        .fn = GL_MipStream_WorkerDecode,
+                        .user = free_slot,
+                    };
+                    job_list_desc_t desc = {
+                        .name = "gl_mip_decode",
+                        .priority = JOB_PRIORITY_LOW,
+                        .items = &item,
+                        .item_count = 1u,
+                    };
+                    if (Jobs_SubmitList(&desc, &free_slot->job) == JOB_SUBMIT_OK) {
+                        free_slot->in_flight = true;
+                        continue;
+                    }
+                    FS_FreeFile(raw);
+                    memset(free_slot, 0, sizeof(*free_slot));
+                } else if (raw) {
+                    FS_FreeFile(raw);
+                }
+            }
+        }
+
+        /* Synchronous fallback for legacy formats (.wal/.pcx/.lmp) or single-threaded mode */
+        byte *full_pic = NULL;
+        int fw = 0, fh = 0;
+        if (IMG_DecodeImageForStreaming(img, &full_pic, &fw, &fh)) {
+            GL_ForceTexture(TMU_TEXTURE, img->texnum);
+            GL_Upload32(full_pic, fw, fh, 0, img->type, img->flags, img);
+            GL_SetFilterAndRepeat(img->type, img->flags);
+            img->upload_width = upload_width;
+            img->upload_height = upload_height;
+            img->gpu_bytes = upload_bytes;
+            IMG_FreePixels(full_pic);
+            changed = true;
+        }
+        R_MipStream_MarkFullResident(h, frame_num);
+    }
+
+    /* 3. Enforce r_textureMemoryLimit via LRU demotion to tail mips */
+    qhandle_t demoted[8];
+    uint32_t dcnt = R_MipStream_EnforceBudget(budget, frame_num, demoted, 8u);
+    const int ceil_dim = R_MipStream_EntryCeiling();
+    for (uint32_t i = 0; i < dcnt; i++) {
+        qhandle_t h = demoted[i];
+        if (h < R_NUM_AUTO_IMG || h >= r_numImages)
+            continue;
+        image_t *img = &r_images[h];
+        if (!img->name[0] || !img->texnum || img->bindless_locked || (img->flags & IF_SCRAP))
+            continue;
+        byte *full_pic = NULL;
+        int fw = 0, fh = 0;
+        if (IMG_DecodeImageForStreaming(img, &full_pic, &fw, &fh)) {
+            int tw = 0, th = 0;
+            byte *tail_pic = GL_MipStreamDownsampleToCeiling(full_pic, fw, fh, ceil_dim, &tw, &th);
+            IMG_FreePixels(full_pic);
+            if (tail_pic) {
+                GL_ForceTexture(TMU_TEXTURE, img->texnum);
+                GL_Upload32(tail_pic, tw, th, 0, img->type, img->flags, img);
+                GL_SetFilterAndRepeat(img->type, img->flags);
+                img->upload_width = upload_width;
+                img->upload_height = upload_height;
+                img->gpu_bytes = upload_bytes;
+                free(tail_pic);
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        IMG_UpdateAssetResidency(0);
     }
 }
 
@@ -1311,6 +1593,9 @@ void IMG_Unload(image_t *image)
 {
     GL_PBR_ReleaseImageTextures(image);
     R_Material_UnregisterHandle((qhandle_t)(image - r_images));
+    if (image >= &r_images[R_NUM_AUTO_IMG] && image < &r_images[MAX_RIMAGES]) {
+        R_MipStream_UnregisterTexture((qhandle_t)(image - r_images));
+    }
 
     if (image->texnum && !(image->flags & IF_SCRAP)) {
         GLuint tex[2] = { image->texnum, image->texnum2 };
@@ -2797,13 +3082,18 @@ bool GL_EnsureReflectTarget(int w, int h)
 {
     if (!gl_static.use_shaders || !FBO_REFLECT || !TEXNUM_PP_REFLECT || w <= 0 || h <= 0)
         return false;
+    const bool want_hdr = gl_static.hdr_active;
     if (gl_static.reflect_width == w && gl_static.reflect_height == h &&
-        gl_static.reflect_depth_rbo) {
+        gl_static.reflect_hdr == want_hdr && gl_static.reflect_depth_rbo) {
         return true;
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFLECT);
-    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (want_hdr) {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+    } else {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2826,11 +3116,13 @@ bool GL_EnsureReflectTarget(int w, int h)
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         gl_static.reflect_width = 0;
         gl_static.reflect_height = 0;
+        gl_static.reflect_hdr = false;
         return false;
     }
 
     gl_static.reflect_width = w;
     gl_static.reflect_height = h;
+    gl_static.reflect_hdr = want_hdr;
     return true;
 }
 
@@ -3041,6 +3333,7 @@ void GL_ShutdownImages(void)
     }
     gl_static.reflect_width = 0;
     gl_static.reflect_height = 0;
+    gl_static.reflect_hdr = false;
     gl_static.decal_atlas_uploaded = false;
     gl_static.particle_atlas_uploaded = false;
     if (gl_static.lm_nearest_sampler) {

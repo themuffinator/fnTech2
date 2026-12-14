@@ -25,10 +25,17 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
+#include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/model_subdiv.h"
+#include "renderer/portals.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/volumetrics.h"
 #include "renderer/renderer_backend.h"
 
@@ -151,6 +158,16 @@ bool R_Init(bool total)
         R_Volumetrics_Init();
         R_Material_RegisterCvars();
         R_Material_Init();
+        R_BlueNoise_RegisterCvars();
+        R_BlueNoise_Init();
+        R_SSR_RegisterCvars();
+        R_LightCookies_RegisterCvars();
+        R_LightCookies_Init();
+        R_AssetResidency_RegisterCvars();
+        R_AssetResidency_Init();
+        R_TAA_RegisterCvars();
+        R_Portals_RegisterCvars();
+        R_ModelSubdiv_RegisterCvars();
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
         if (!r_render_queue_cmd_registered) {
             Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
@@ -178,6 +195,9 @@ void R_Shutdown(bool total)
             r_render_queue_cmd_registered = false;
         }
         R_RenderQueue_Shutdown();
+        R_AssetResidency_Shutdown();
+        R_LightCookies_Shutdown();
+        R_BlueNoise_Shutdown();
         R_Material_Shutdown();
         R_Volumetrics_Shutdown();
         R_MapLights_Shutdown();

@@ -28,9 +28,12 @@ void VK_World_RecordLightmapCompute(VkCommandBuffer cmd);
 void VK_World_RecordCullCompute(VkCommandBuffer cmd);
 void VK_World_EnsureShadowSpecPipelines(int filter_spec);
 void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
-void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
+                           VkDescriptorSet scene_descriptor_set);
 void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent);
 bool VK_World_HasPlanarReflection(VkExtent2D *out_extent);
+bool VK_World_GetReflectViewProj(float out_vp[16]);
+bool VK_World_GetReflectViewOrigin(vec3_t out_org);
 void VK_World_RecordReflectionOpaque(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_World_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent);
 bool VK_World_HasBloomEmission(void);

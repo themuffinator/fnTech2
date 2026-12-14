@@ -89,6 +89,8 @@ bool VK_Entity_IsNoWorldSubview(void);
 void VK_Entity_RecordUploads(VkCommandBuffer cmd);
 void VK_Entity_ResetFlareQueries(VkCommandBuffer cmd);
 void VK_Entity_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                const float reflect_vp[16]);
 void VK_Entity_RecordBeforeLiquid(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordAfterLiquid(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent,

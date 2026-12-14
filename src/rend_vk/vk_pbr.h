@@ -21,6 +21,7 @@ VkImageView VK_PBR_GetDefaultOrmView(void);
 VkImageView VK_PBR_GetDefaultDeluxeView(void);
 VkImageView VK_PBR_GetBrdfLutView(void);
 VkImageView VK_PBR_GetIblEnvView(void);
+VkImageView VK_PBR_GetCookieAtlasView(void);
 
 VkSampler   VK_PBR_GetLinearRepeatSampler(void);
 VkSampler   VK_PBR_GetLinearClampSampler(void);

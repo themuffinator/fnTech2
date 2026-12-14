@@ -205,6 +205,7 @@ typedef struct {
     GLuint          reflect_depth_rbo;
     int             reflect_width;
     int             reflect_height;
+    bool            reflect_hdr;
     bool            decal_atlas_uploaded;
     bool            particle_atlas_uploaded;
     GLuint          mdi_cull_program;
@@ -324,6 +325,9 @@ typedef struct {
     float           render_scale_w;
     float           render_scale_h;
     bool            in_reflection_pass;
+    bool            in_reflection_flip_cull;
+    bool            use_reflect_pvs_org;
+    vec3_t          reflect_pvs_org;
     bool            reflect_valid;
     bool            reflect_is_mirror;
     float           reflect_plane_z;
@@ -1206,8 +1210,10 @@ typedef enum {
     MAX_TMUS,
 
     // REND-10 IBL aliases (postfx-only TMU_EXPOSURE/TMU_LUT never overlap world/entity)
-    TMU_BRDF_LUT = TMU_EXPOSURE,
-    TMU_IBL_ENV  = TMU_LUT,
+    TMU_BRDF_LUT      = TMU_EXPOSURE,
+    TMU_IBL_ENV       = TMU_LUT,
+    // REND-15 single-TMU cookie/gobo/IES alias (TMU_VOLUMETRIC_2D is postfx-only; keeps <= 16 TMUs)
+    TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D,
 
     // MD5
     TMU_SKEL_WEIGHTS,
@@ -1383,6 +1389,20 @@ typedef struct {
     vec4_t      r10_pbr;         // x = pbr_mode (0/1/2), y = normal_scale, z = ibl_strength, w = parallax_mode
     vec4_t      r10_pbr2;        // x = parallax_scale, y = spec_aa, z = probes_enabled, w = debug_mode
     vec4_t      r10_mat;         // x = mat_roughness, y = mat_metallic, z = mat_mask, w = mat_f0
+    /* REND-16: Extended PBR (SSS, Clearcoat, Dynamic Outdoor Weather Wetness) */
+    vec4_t      r16_pbr_ext;     // x = sss_on, y = clearcoat_on, z = wetness_eff, w = time_sec
+    vec4_t      r16_mat_ext;     // x = sss_strength, y = cc_strength, z = cc_roughness, w = wetness_scale
+    vec4_t      r16_mat_sss;     // xyz = sss_color, w = decal_kind_override
+    /* REND-18: Blue-noise Vogel PCF, cutout dithering, lit smoke, reactive decals, scotopic & CAS */
+    vec4_t      r18_params;      // x = vogel_pcf, y = vogel_taps, z = cutout_density, w = frame_phase
+    vec4_t      r18_params2;     // x = smoke_lighting, y = reactive_decals, z = scotopic, w = cas_sharpness
+    /* REND-14 / REND-15 / REND-19: SSR, Contact Shadows, Cookies & TAA */
+    vec4_t      r14_ssr;         // x = ssr_mode, y = max_rough, z = thickness, w = contact_strength
+    vec4_t      r14_contact;     // x = contact_on, y = contact_dist, z = taa_on, w = taa_sharpness
+    vec4_t      r14_contact_dir; // xyz = view-space primary light dir, w = contact_on
+    vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
+    vec4_t      r19_taa;         // x = taa_active, y = hist_valid, z = taa_sharpness, w = ssr_hist_valid
+    mat4_t      r19_reproj;      // prev_vp * inv(cur_vp)
 } glUniformBlock_t;
 
 typedef struct {
@@ -1763,7 +1783,12 @@ void GL_PBR_OnSkyChanged(const char *sky_name);
 void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         int opt_w, int opt_h,
                         surfflags_t surf_flags, int step_id);
+void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
+                                  const char *normal_path, const char *mr_path);
 void GL_PBR_BeginFrame(void);
+void GL_LightCookies_BeginFrame(void);
+void GL_LightCookies_Bind(void);
+void GL_LightCookies_Shutdown(void);
 void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
                          surfflags_t surf_flags, int step_id,
                          const kmq2_skin_script_t *script);
@@ -1804,6 +1829,7 @@ extern tesselator_t tess;
 
 void GL_Flush2D(void);
 void GL_DrawParticles(void);
+void GL_DrawCoronas(void);
 void GL_DrawBeams(void);
 void GL_DrawFlares(void);
 

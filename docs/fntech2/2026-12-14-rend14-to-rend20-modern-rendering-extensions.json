@@ -1,0 +1,89 @@
+{
+  "record": "2026-12-14-rend14-to-rend20-modern-rendering-extensions",
+  "date": "2026-12-14",
+  "gates_closed": [
+    "REND-14",
+    "REND-15",
+    "REND-16",
+    "REND-17",
+    "REND-18",
+    "REND-19",
+    "REND-20"
+  ],
+  "gates_remaining_open": [
+    "REND-05"
+  ],
+  "status": "passed",
+  "commit": "feat/rend-perf-gates",
+  "host": {
+    "os": "Windows 11",
+    "architectures": ["win64-x86_64", "win32-x86", "linux64-gcc-unit"],
+    "gpus": ["NVIDIA GeForce RTX 4060 Laptop GPU", "Intel(R) Iris(R) Xe Graphics (Vulkan 1.3.284)"],
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "automated_tests": {
+    "win64_meson_tests": "33/33 passed (-Dwerror=true)",
+    "win32_meson_tests": "33/33 passed (-Dwerror=true)",
+    "linux64_gcc_renderer_and_presets_tests": "passed (-Wall -Werror, GCC 13.3.0)",
+    "renderer_source_tests_py": "18/18 passed",
+    "vulkan_spirv_modules_validated": 93
+  },
+  "live_verification": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "total_cases": 36,
+    "passed_cases": 36,
+    "failures": 0,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "shader_errors": 0,
+    "rollback_opengl": {
+      "static_wall_mean_abs_diff": 0.0,
+      "static_wall_max_diff": 0,
+      "unchanged_pixel_pct": 99.68,
+      "vram_after_bytes": { "ssr": 0, "taa": 0, "portals": 0 }
+    },
+    "rollback_vulkan": {
+      "static_wall_mean_abs_diff": 0.0,
+      "static_wall_max_diff": 0,
+      "unchanged_pixel_pct": 99.68,
+      "vram_after_bytes": { "ssr": 0, "taa": 0, "portals": 0 }
+    },
+    "adversarial_followup_cases": {
+      "gl_es3_2_base1": { "gl_errors": 0, "models_vram_mb": 38.61, "filter_label": "cas" },
+      "intel_iris_xe_vk_q1": { "vk_validation_vuids": 0, "perface_reused": 27, "perface_dirty": 2, "dual_cube_copyfree": 2 },
+      "rend17_visible_floor_mirror_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0, "world_sky_entity_parity": true, "vk_cluster_seam_eliminated": true },
+      "rend17_pitchdown_mirror_skybox_gl_vk": { "subviews": 1, "gl_vs_vk_rms": 11.939, "gl_errors": 0, "vk_validation_vuids": 0, "skybox_parity": true },
+      "rend17_off_pvs_cull_gl_vk": { "subviews": 0, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend17_camera_monitor_gl_vk": { "subviews": 1, "off_vs_on_rms_gl": 5.551, "off_vs_on_rms_vk": 10.552, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend17_linked_portal_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend20_animated_skeletal_gltf_external_pbr_gl_vk": { "idle_vs_fire_rms_gl": 27.892, "idle_vs_fire_rms_vk": 26.833, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "rend20_world_entity_subdir_gltf_mirror_ssr_gl_vk": { "subviews": 1, "gl_errors": 0, "vk_validation_vuids": 0 },
+      "intel_iris_xe_vk_floor_mirror_and_cam": { "vk_validation_vuids": 0, "seam_lr_red_diff_y600": 6.5 }
+    },
+    "perf01_summary_ms": {
+      "rend14_ssr_cs_opengl": { "cpu_ms": 3.865, "gpu_ms": 1.619, "ssr_vram_bytes": 7372800 },
+      "rend14_ssr_cs_vulkan": { "cpu_ms": 1.101, "gpu_ms": 1.528, "ssr_vram_bytes": 7372800 },
+      "rend15_cookies_gi_opengl": { "cpu_ms": 3.816, "gpu_ms": 2.284 },
+      "rend15_cookies_gi_vulkan": { "cpu_ms": 1.23, "gpu_ms": 1.16 },
+      "rend16_pbr_wet_opengl": { "cpu_ms": 4.022, "gpu_ms": 1.27 },
+      "rend16_pbr_wet_vulkan": { "cpu_ms": 1.76, "gpu_ms": 1.054 },
+      "q1_e1m1_modern_opengl": { "cpu_ms": 0.406, "gpu_ms": 0.691 },
+      "q1_e1m1_modern_vulkan": { "cpu_ms": 0.577, "gpu_ms": 0.738 },
+      "rend17_live_portal_opengl": { "cpu_ms": 2.884, "gpu_ms": 0.681, "portal_vram_bytes": 1843200 },
+      "rend17_live_portal_vulkan": { "cpu_ms": 2.453, "gpu_ms": 0.717, "portal_vram_bytes": 1843200 },
+      "rend18_vogel_lut_opengl": { "cpu_ms": 1.385, "gpu_ms": 0.623 },
+      "rend18_vogel_lut_vulkan": { "cpu_ms": 0.952, "gpu_ms": 0.713 },
+      "rend19_cas_opengl": { "cpu_ms": 1.417, "gpu_ms": 0.613 },
+      "rend19_taa_opengl": { "cpu_ms": 1.353, "gpu_ms": 0.709, "taa_vram_bytes": 7372800 },
+      "rend19_cas_vulkan": { "cpu_ms": 0.996, "gpu_ms": 0.759 },
+      "rend19_taa_vulkan": { "cpu_ms": 1.014, "gpu_ms": 0.796, "taa_vram_bytes": 7372800 },
+      "rend20_subdiv2_opengl": { "cpu_ms": 1.497, "gpu_ms": 0.584 },
+      "rend20_gltf_glb_opengl": { "cpu_ms": 3.464, "gpu_ms": 1.18 },
+      "rend20_subdiv2_vulkan": { "cpu_ms": 1.279, "gpu_ms": 0.727 },
+      "rend20_gltf_glb_vulkan": { "cpu_ms": 0.947, "gpu_ms": 1.048 },
+      "win32_q2_classic_all_opengl": { "cpu_ms": 0.77, "gpu_ms": 0.486 },
+      "win32_q2_classic_all_vulkan": { "cpu_ms": 0.535, "gpu_ms": 0.658 }
+    }
+  }
+}

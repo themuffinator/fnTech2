@@ -27,15 +27,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "common/relight.h"
 #include "q1/q1_client.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/dof_params.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/light_cookies.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/portals.h"
 #include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/cvar_sync.h"
 #include "system/system.h"
 
@@ -461,6 +467,41 @@ static float gl_color_lut_inv_height = 0.0f;
 static GLuint gl_color_lut_texnum = 0;
 static qhandle_t gl_color_lut_handle = 0;
 static bool gl_color_lut_valid = false;
+static GLuint gl_r18_lut_texnum = 0;
+static uint32_t gl_r18_lut_gen = 0;
+static bool gl_r18_lut_valid = false;
+static float gl_r18_lut_size = 0.0f;
+static float gl_r18_lut_inv_w = 0.0f;
+static float gl_r18_lut_inv_h = 0.0f;
+
+static void GL_SyncR18ColorLut(void) {
+  const r_color_lut_t *lut = R_ColorLut_GetActive();
+  if (!lut || !lut->rgba || lut->dim < 2) {
+    gl_r18_lut_valid = false;
+    return;
+  }
+  if (!gl_r18_lut_texnum && qglGenTextures) {
+    qglGenTextures(1, &gl_r18_lut_texnum);
+  }
+  if (!gl_r18_lut_texnum) {
+    gl_r18_lut_valid = false;
+    return;
+  }
+  if (!gl_r18_lut_valid || gl_r18_lut_gen != lut->generation) {
+    GL_ForceTexture(TMU_LUT, gl_r18_lut_texnum);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, lut->width, lut->height, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, lut->rgba);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl_r18_lut_gen = lut->generation;
+    gl_r18_lut_size = (float)lut->dim;
+    gl_r18_lut_inv_w = 1.0f / (float)lut->width;
+    gl_r18_lut_inv_h = 1.0f / (float)lut->height;
+    gl_r18_lut_valid = true;
+  }
+}
 static GLuint gl_retro_palette_lut_texnum = 0;
 static uint64_t gl_retro_palette_lut_hash = 0;
 static bool gl_retro_palette_lut_active = false;
@@ -1200,6 +1241,8 @@ static void GL_DrawEntity(entity_t *ent) {
 
   if (ent->flags & RF_VIEWERMODEL)
     return;
+  if (glr.in_reflection_pass && (ent->flags & RF_WEAPONMODEL))
+    return;
 
   // convert angles to axis
   GL_SetEntityAxis();
@@ -1602,6 +1645,67 @@ void GL_UpdateRetro3DUniforms(bool enable_3d) {
   gls.u_block_dirty = true;
 }
 
+static r_taa_history_state_t gl_taa_state;
+static r_taa_frame_params_t gl_taa_params;
+static GLuint gl_temporal_hist_tex;
+static GLuint gl_temporal_hist_fbo;
+static int gl_temporal_hist_w;
+static int gl_temporal_hist_h;
+static bool gl_temporal_hist_valid;
+static mat4_t gl_cur_unjittered_vp;
+static bool gl_cur_unjittered_vp_valid;
+
+static void GL_DestroyTemporalHistoryTarget(void) {
+  if (gl_temporal_hist_fbo && qglDeleteFramebuffers) {
+    qglDeleteFramebuffers(1, &gl_temporal_hist_fbo);
+  }
+  if (gl_temporal_hist_tex && qglDeleteTextures) {
+    qglDeleteTextures(1, &gl_temporal_hist_tex);
+  }
+  gl_temporal_hist_fbo = 0;
+  gl_temporal_hist_tex = 0;
+  gl_temporal_hist_w = 0;
+  gl_temporal_hist_h = 0;
+  gl_temporal_hist_valid = false;
+}
+
+static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h) {
+  if (!need_hist || w <= 0 || h <= 0 || !gl_static.use_shaders || !qglGenFramebuffers) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  if (gl_temporal_hist_tex && gl_temporal_hist_fbo &&
+      gl_temporal_hist_w == w && gl_temporal_hist_h == h) {
+    return true;
+  }
+  GL_DestroyTemporalHistoryTarget();
+  qglGenTextures(1, &gl_temporal_hist_tex);
+  qglGenFramebuffers(1, &gl_temporal_hist_fbo);
+  if (!gl_temporal_hist_tex || !gl_temporal_hist_fbo) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  GL_ForceTexture(TMU_REFRACT, gl_temporal_hist_tex);
+  qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  qglBindFramebuffer(GL_FRAMEBUFFER, gl_temporal_hist_fbo);
+  qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                          GL_TEXTURE_2D, gl_temporal_hist_tex, 0);
+  bool ok = (qglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (!ok) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  gl_temporal_hist_w = w;
+  gl_temporal_hist_h = h;
+  gl_temporal_hist_valid = false;
+  return true;
+}
+
 static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float bloom_threshold = Cvar_ClampValue(gl_bloom_threshold, 0.0f, 10.0f);
   float bloom_knee = Cvar_ClampValue(gl_bloom_knee, 0.0f, 1.0f);
@@ -1749,6 +1853,119 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
       gl_color_lut_valid ? gl_color_lut_inv_width : 0.0f;
   gls.u_block.postfx_lut[3] =
       gl_color_lut_valid ? gl_color_lut_inv_height : 0.0f;
+  {
+    r_rend18_params_t r18;
+    R_BlueNoise_GetParams(&r18);
+    GL_SyncR18ColorLut();
+    if (r18.color_lut_active && gl_r18_lut_valid) {
+      gls.u_block.postfx_lut[0] = r18.color_lut_strength;
+      gls.u_block.postfx_lut[1] = gl_r18_lut_size;
+      gls.u_block.postfx_lut[2] = gl_r18_lut_inv_w;
+      gls.u_block.postfx_lut[3] = gl_r18_lut_inv_h;
+    }
+    const int filter_mode =
+        r_resolutionscale_filter ? R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) : 0;
+    const bool cas_on = allow_world_postfx && (filter_mode == R_RESCALE_FILTER_CAS);
+    cvar_t *cv_cas = Cvar_FindVar("r_resolutionscale_sharpness");
+    const float cas_sharp = cas_on ? (cv_cas ? Q_clipf(cv_cas->value, 0.0f, 1.0f) : 0.5f) : 0.0f;
+    gls.u_block.r18_params[0] = r18.vogel_pcf ? 1.0f : 0.0f;
+    gls.u_block.r18_params[1] = (float)r18.vogel_taps;
+    gls.u_block.r18_params[2] = r18.cutout_density;
+    gls.u_block.r18_params[3] = fmodf((float)r18.frame_index * 1.61803399f, 6.2831853f);
+    gls.u_block.r18_params2[0] = r18.smoke_lighting ? 1.0f : 0.0f;
+    gls.u_block.r18_params2[1] = r18.reactive_decals ? 1.0f : 0.0f;
+    gls.u_block.r18_params2[2] = allow_world_postfx ? r18.scotopic_strength : 0.0f;
+    gls.u_block.r18_params2[3] = cas_sharp;
+
+    r_ssr_frame_params_t ssr_p;
+    R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_p);
+    const bool cs_on = allow_world_postfx && gl_static.postfx_dof && ssr_p.contact_shadows;
+    const bool ssr_on = allow_world_postfx && gl_static.postfx_dof && (ssr_p.ssr_effective > 0);
+    const bool taa_on = allow_world_postfx && gl_static.postfx_dof && gl_taa_params.taa_effective;
+    const bool need_hist = taa_on || (ssr_on && ssr_p.ssr_effective >= 2);
+    const int hist_w = max(glr.framebuffer_width ? glr.framebuffer_width : glr.render_width, 1);
+    const int hist_h = max(glr.framebuffer_height ? glr.framebuffer_height : glr.render_height, 1);
+    const bool hist_ready = GL_SyncTemporalHistoryTarget(need_hist, hist_w, hist_h);
+    const bool hist_usable = hist_ready && gl_temporal_hist_valid && !gl_taa_params.reset_history;
+
+    gls.u_block.r14_ssr[0] = ssr_on ? (float)ssr_p.ssr_effective : 0.0f;
+    gls.u_block.r14_ssr[1] = ssr_p.ssr_max_roughness;
+    gls.u_block.r14_ssr[2] = ssr_p.ssr_thickness;
+    gls.u_block.r14_ssr[3] = cs_on ? ssr_p.contact_shadows_strength : 0.0f;
+    gls.u_block.r14_contact[0] = cs_on ? 1.0f : 0.0f;
+    gls.u_block.r14_contact[1] = ssr_p.contact_shadows_distance;
+    gls.u_block.r14_contact[2] = taa_on ? 1.0f : 0.0f;
+    gls.u_block.r14_contact[3] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
+    if (cs_on) {
+      vec3_t vf, vr, vu, wdir = { 0.35f, 0.25f, 0.90f };
+      const r_map_lighting_info_t *mli = R_MapLights_GetLastInfo();
+      if (mli && mli->sun_active) {
+        VectorNegate(mli->sun_dir, wdir);
+      } else if (glr.fd.num_dlights > 0 && glr.fd.dlights) {
+        const dlight_t *best = NULL;
+        float best_score = 0.0f;
+        for (int i = 0; i < glr.fd.num_dlights; ++i) {
+          const dlight_t *dl = &glr.fd.dlights[i];
+          if (dl->radius <= 1.0f)
+            continue;
+          float d = Distance(dl->origin, glr.fd.vieworg);
+          float sc = dl->radius / max(d, 32.0f);
+          if (sc > best_score) {
+            best_score = sc;
+            best = dl;
+          }
+        }
+        if (best) {
+          VectorSubtract(best->origin, glr.fd.vieworg, wdir);
+          if (VectorNormalize(wdir) < 1e-4f) {
+            VectorSet(wdir, 0.35f, 0.25f, 0.90f);
+          }
+        }
+      }
+      VectorNormalize(wdir);
+      AngleVectors(glr.fd.viewangles, vf, vr, vu);
+      gls.u_block.r14_contact_dir[0] = DotProduct(wdir, vr);
+      gls.u_block.r14_contact_dir[1] = DotProduct(wdir, vu);
+      gls.u_block.r14_contact_dir[2] = DotProduct(wdir, vf);
+      gls.u_block.r14_contact_dir[3] = 1.0f;
+    } else {
+      Vector4Clear(gls.u_block.r14_contact_dir);
+    }
+    gls.u_block.r19_taa[0] = taa_on ? 1.0f : 0.0f;
+    gls.u_block.r19_taa[1] = (taa_on && hist_usable) ? 1.0f : 0.0f;
+    gls.u_block.r19_taa[2] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
+    gls.u_block.r19_taa[3] = (ssr_on && ssr_p.ssr_effective >= 2 && hist_usable) ? 1.0f : 0.0f;
+    if (hist_usable && gl_cur_unjittered_vp_valid && gl_taa_state.valid) {
+      R_TAA_ComputeReprojMatrix(gl_cur_unjittered_vp, gl_taa_state.prev_view_proj,
+                                gls.u_block.r19_reproj);
+    } else {
+      memset(gls.u_block.r19_reproj, 0, sizeof(gls.u_block.r19_reproj));
+      gls.u_block.r19_reproj[0] = gls.u_block.r19_reproj[5] =
+          gls.u_block.r19_reproj[10] = gls.u_block.r19_reproj[15] = 1.0f;
+    }
+
+    const uint64_t hist_vram = (hist_ready && gl_temporal_hist_tex)
+        ? (uint64_t)hist_w * (uint64_t)hist_h * 8ULL : 0ULL;
+    r_ssr_stats_t ssr_st = {
+      .ssr_mode = ssr_on ? ssr_p.ssr_effective : 0,
+      .contact_shadows = cs_on,
+      .target_width = ssr_on ? (uint32_t)hist_w : 0u,
+      .target_height = ssr_on ? (uint32_t)hist_h : 0u,
+      .vram_bytes = (ssr_on && ssr_p.ssr_effective >= 2 && !taa_on) ? hist_vram : 0ULL,
+      .gpu_ms = 0.0f,
+    };
+    R_SSR_SetRuntimeStats(&ssr_st);
+    r_taa_stats_t taa_st = {
+      .active = taa_on,
+      .cas_active = cas_on,
+      .scene_w = taa_on ? (uint32_t)hist_w : 0u,
+      .scene_h = taa_on ? (uint32_t)hist_h : 0u,
+      .vram_bytes = taa_on ? hist_vram : 0ULL,
+      .resets = gl_taa_state.reset_count,
+      .gpu_ms = 0.0f,
+    };
+    R_TAA_SetRuntimeStats(&taa_st);
+  }
 
   r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
       allow_world_postfx,
@@ -1910,11 +2127,16 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
       GLuint lut_tex =
           (gl_retro_palette_lut_active && gl_retro_palette_lut_texnum)
               ? gl_retro_palette_lut_texnum
-              : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE);
+              : (gl_r18_lut_valid
+                     ? gl_r18_lut_texnum
+                     : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE));
       GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
       GL_ForceTexture(TMU_LUT, lut_tex);
       GL_ForceTexture(TMU_REFLECT,
                       gl_static.postfx_dof ? TEXNUM_PP_DEPTH : TEXNUM_WHITE);
+      GL_ForceTexture(TMU_REFRACT,
+                      (gl_temporal_hist_tex && gl_temporal_hist_valid)
+                          ? gl_temporal_hist_tex : base_tex);
       GL_Volumetrics_BindForPostFx();
     }
   }
@@ -2164,6 +2386,21 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (R_Volumetrics_IsEnabled())
       postfx_enabled = true;
+    {
+      r_rend18_params_t r18_chk;
+      R_BlueNoise_GetParams(&r18_chk);
+      if (r18_chk.color_lut_active || r18_chk.scotopic_strength > 0.001f)
+        postfx_enabled = true;
+      r_ssr_frame_params_t ssr_chk;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_chk);
+      if (ssr_chk.contact_shadows || ssr_chk.ssr_effective > 0)
+        postfx_enabled = true;
+      if (gl_taa_params.taa_effective)
+        postfx_enabled = true;
+      if (r_resolutionscale_filter &&
+          R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) == R_RESCALE_FILTER_CAS)
+        postfx_enabled = true;
+    }
     if (r_motionBlur && r_motionBlur->integer > 0)
       postfx_enabled = true;
     if (r_underwater && r_underwater->integer > 0 &&
@@ -2193,6 +2430,12 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
       (allow_world_postfx && R_MapLights_GetSsaoMode() > 0) ||
       (allow_world_postfx && R_Volumetrics_IsEnabled());
+  if (!dof_fb_needed && allow_world_postfx) {
+    r_ssr_frame_params_t ssr_fb;
+    R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_fb);
+    if (ssr_fb.contact_shadows || ssr_fb.ssr_effective > 0 || gl_taa_params.taa_effective)
+      dof_fb_needed = true;
+  }
   const bool hdr_changed =
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
       (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
@@ -2298,24 +2541,66 @@ static pp_flags_t GL_BindFramebuffer(void) {
   return flags;
 }
 
+static r_portal_lru_pool_t gl_portal_lru;
+static bool gl_portal_lru_init = false;
+
 static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
-                                      bool *out_is_mirror) {
+                                      bool *out_is_mirror,
+                                      r_portal_desc_t *out_portal,
+                                      int *out_face_idx) {
   const bsp_t *bsp = gl_static.world.cache;
   if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices)
     return false;
 
   const bool want_water = r_reflectivewater && r_reflectivewater->integer > 0;
+  const bool want_portals = R_Portals_IsEnabled();
+  const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
   float best_dist2 = 2048.0f * 2048.0f;
   bool found = false;
   bool best_mirror = false;
+
+  vec3_t view_fwd;
+  AngleVectors(glr.fd.viewangles, view_fwd, NULL, NULL);
+  visrow_t pvs_buf;
+  const byte *pvs = NULL;
+  if (bsp->nodes && bsp->vis) {
+    const mleaf_t *cam_leaf = BSP_PointLeaf(bsp->nodes, glr.fd.vieworg);
+    if (cam_leaf && cam_leaf->cluster >= 0) {
+      BSP_ClusterVis(bsp, &pvs_buf, cam_leaf->cluster, DVIS_PVS);
+      pvs = pvs_buf.b;
+    }
+  }
+
+  if (out_portal)
+    memset(out_portal, 0, sizeof(*out_portal));
+  if (out_face_idx)
+    *out_face_idx = -1;
 
   for (int i = 0; i < bsp->numfaces; i++) {
     const mface_t *face = &bsp->faces[i];
     if (!face->plane || face->numsurfedges < 3)
       continue;
-    const bool is_mirror = (face->drawflags & DSURF_REFLECT) != 0;
+    const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
+        ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+    const char *tname = face->texinfo ? face->texinfo->name : "";
+    const r_material_t *mat = (face->texinfo && face->texinfo->image)
+        ? R_Material_FindByHandle((qhandle_t)(face->texinfo->image - r_images)) : NULL;
+    if (!mat && tname[0])
+      mat = R_Material_FindByName(tname, IT_WALL);
+    const bool is_mirror = ((fsc && fsc->mirror) ||
+                            (tname[0] && (Q_stristr(tname, "mirror") != NULL ||
+                                          Q_stristr(tname, "reflect") != NULL)));
+    const bool is_portal = want_portals &&
+        ((fsc && fsc->portal) || (mat && mat->portal) ||
+         (tname[0] && Q_stristr(tname, "portal") != NULL));
+    const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
+        : ((mat && mat->camera_target[0]) ? mat->camera_target : NULL);
+    const bool is_camera = want_portals && has_map_cams &&
+        (cam_tgt != NULL ||
+         (tname[0] && (Q_stristr(tname, "camera") != NULL ||
+                       Q_stristr(tname, "monitor") != NULL)));
     const bool is_water = want_water && (face->drawflags & SURF_WARP) != 0;
-    if (!is_mirror && !is_water)
+    if (!is_mirror && !is_portal && !is_camera && !is_water)
       continue;
 
     vec3_t fn;
@@ -2328,7 +2613,7 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
       fd = face->plane->dist;
     }
 
-    if (is_water && !is_mirror && fn[2] < 0.85f)
+    if (is_water && !is_mirror && !is_portal && !is_camera && fn[2] < 0.85f)
       continue;
 
     const float cam_side = DotProduct(glr.fd.vieworg, fn) - fd;
@@ -2337,29 +2622,81 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
 
     vec3_t center = {0.0f, 0.0f, 0.0f};
     int vcnt = 0;
+    bool any_in_front = false;
     for (int k = 0; k < face->numsurfedges; k++) {
       const msurfedge_t *se = &face->firstsurfedge[k];
       if ((int)se->edge < bsp->numedges) {
         uint32_t vidx = bsp->edges[se->edge].v[se->vert];
         if ((int)vidx < bsp->numvertices) {
-          VectorAdd(center, bsp->vertices[vidx].point, center);
+          const float *vp = bsp->vertices[vidx].point;
+          VectorAdd(center, vp, center);
           vcnt++;
+          vec3_t to_v;
+          VectorSubtract(vp, glr.fd.vieworg, to_v);
+          if (DotProduct(to_v, view_fwd) > 0.0f)
+            any_in_front = true;
         }
       }
     }
-    if (vcnt == 0)
+    if (vcnt == 0 || !any_in_front)
       continue;
     VectorScale(center, 1.0f / (float)vcnt, center);
+    if (pvs && bsp->nodes) {
+      vec3_t probe;
+      VectorMA(center, 2.0f, fn, probe);
+      const mleaf_t *fleaf = BSP_PointLeaf(bsp->nodes, probe);
+      if (fleaf && fleaf->cluster >= 0 && !Q_IsBitSet(pvs, fleaf->cluster))
+        continue;
+    }
 
+    const bool is_planar_special = is_mirror || is_portal || is_camera;
     const float d2 = DistanceSquared(center, glr.fd.vieworg);
-    if (!found || (is_mirror && !best_mirror) ||
-        (is_mirror == best_mirror && d2 < best_dist2)) {
+    if (d2 > 2048.0f * 2048.0f)
+      continue;
+    if (!found || (is_planar_special && !best_mirror) ||
+        (is_planar_special == best_mirror && d2 < best_dist2)) {
       VectorCopy(fn, out_normal);
       *out_dist = fd;
-      *out_is_mirror = is_mirror;
+      *out_is_mirror = is_planar_special;
       best_dist2 = d2;
-      best_mirror = is_mirror;
+      best_mirror = is_planar_special;
       found = true;
+      if (out_face_idx)
+        *out_face_idx = i;
+      if (out_portal) {
+        memset(out_portal, 0, sizeof(*out_portal));
+        out_portal->active = true;
+        out_portal->surface_key = (uint32_t)(i + 1);
+        VectorCopy(center, out_portal->src_origin);
+        VectorCopy(fn, out_portal->src_normal);
+        out_portal->src_dist = fd;
+        if (is_camera || is_portal) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 75.0f;
+          bool dst_is_portal = false;
+          if (R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)) {
+            if (is_portal && dst_is_portal) {
+              out_portal->kind = R_PORTAL_KIND_PORTAL;
+              VectorCopy(dst_o, out_portal->dst_origin);
+              VectorCopy(dst_a, out_portal->dst_angles);
+              vec3_t fwd;
+              AngleVectors(dst_a, fwd, NULL, NULL);
+              VectorCopy(fwd, out_portal->dst_normal);
+              out_portal->dst_dist = DotProduct(fwd, dst_o);
+            } else {
+              out_portal->kind = R_PORTAL_KIND_CAMERA;
+              VectorCopy(dst_o, out_portal->dst_origin);
+              VectorCopy(dst_a, out_portal->dst_angles);
+              out_portal->fov_x = dst_fov;
+              out_portal->fov_y = dst_fov * 0.75f;
+            }
+          } else {
+            out_portal->kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else {
+          out_portal->kind = R_PORTAL_KIND_MIRROR;
+        }
+      }
     }
   }
   return found;
@@ -2367,114 +2704,285 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
 
 static void GL_RenderPlanarReflection(void) {
   glr.reflect_valid = false;
+  r_portal_stats_t pstats = { 0 };
   if (glr.in_reflection_pass || !gl_static.use_shaders ||
       (glr.fd.rdflags & RDF_NOWORLDMODEL) || !gl_drawworld->integer) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
   }
 
   vec3_t plane_n = {0.0f, 0.0f, 1.0f};
   float plane_d = 0.0f;
   bool is_mirror = false;
-  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror))
+  int portal_face_idx = -1;
+  r_portal_desc_t pdesc;
+  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror, &pdesc, &portal_face_idx)) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
+  }
 
-  const float scale = R_PlanarReflect_ClampScale(
-      r_reflectivewater_scale ? r_reflectivewater_scale->value
-                              : R_REFLECT_SCALE_DEFAULT);
+  r_portal_params_t pparams;
+  R_Portals_GetParams(&pparams);
+  const float scale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
+      ? pparams.res_scale
+      : R_PlanarReflect_ClampScale(r_reflectivewater_scale ? r_reflectivewater_scale->value
+                                                           : R_REFLECT_SCALE_DEFAULT);
   const int base_w = glr.framebuffer_bound ? glr.render_width : glr.fd.width;
   const int base_h = glr.framebuffer_bound ? glr.render_height : glr.fd.height;
   const int rw = max(16, (int)((float)max(base_w, 1) * scale + 0.5f));
   const int rh = max(16, (int)((float)max(base_h, 1) * scale + 0.5f));
-  if (!GL_EnsureReflectTarget(rw, rh))
+  if (!GL_EnsureReflectTarget(rw, rh)) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
+  }
+
+  if (!gl_portal_lru_init) {
+    R_Portals_LruInit(&gl_portal_lru, pparams.max_subviews);
+    gl_portal_lru_init = true;
+  }
+  r_portal_subview_t subview;
+  const bool use_portal_subview =
+      pparams.enabled &&
+      (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA) &&
+      R_Portals_BuildSubview(&pdesc, glr.fd.vieworg, glr.fd.viewangles,
+                             glr.fd.fov_x, glr.fd.fov_y,
+                             (uint32_t)max(base_w, 1), (uint32_t)max(base_h, 1),
+                             scale, 0u, &subview);
+  if (pparams.enabled) {
+    bool lru_reused = false;
+    R_Portals_LruAcquire(&gl_portal_lru, pdesc.surface_key, (uint32_t)rw,
+                         (uint32_t)rh, glr.drawframe, &lru_reused);
+  }
 
   const bool saved_fb_bound = glr.framebuffer_bound;
   const int saved_rw = glr.render_width;
   const int saved_rh = glr.render_height;
   const refdef_t saved_fd = glr.fd;
+  const bool saved_clustered = glr.clustered_lights_active;
+  const glStateBits_t saved_ppl_bits = glr.ppl_bits;
+  const bool saved_pbr_active = gls.pbr_active;
+  const bool saved_scissor = draw.scissor;
+  const float saved_ssr_mode = gls.u_block.r14_ssr[0];
 
-  vec3_t orig_axis[3];
-  AnglesToAxis(glr.fd.viewangles, orig_axis);
-  vec3_t mirror_org, mirror_fwd, mirror_up;
-  R_PlanarReflect_MirrorPoint(glr.fd.vieworg, plane_n, plane_d, mirror_org);
-  R_PlanarReflect_MirrorDirection(orig_axis[0], plane_n, mirror_fwd);
-  R_PlanarReflect_MirrorDirection(orig_axis[2], plane_n, mirror_up);
-  VectorNormalize(mirror_fwd);
-  VectorNormalize(mirror_up);
+  mat4_t proj, view_mat;
+  vec3_t sub_axis[3];
+  bool flip_cull = true;
+  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+  const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
 
-  vec3_t mirror_left;
-  CrossProduct(mirror_up, mirror_fwd, mirror_left);
-  VectorNormalize(mirror_left);
-  CrossProduct(mirror_fwd, mirror_left, mirror_up);
+  if (use_portal_subview) {
+    flip_cull = subview.flip_cull;
+    AnglesToAxis(subview.viewangles, sub_axis);
+    Matrix_Frustum(subview.fov_x, subview.fov_y, 1.0f, znear, zfar, proj);
+    Matrix_FromOriginAxis(subview.vieworg, sub_axis, view_mat);
+    if (subview.use_oblique_clip) {
+      vec3_t cam_right;
+      VectorNegate(sub_axis[1], cam_right);
+      vec4_t clip_plane_cam;
+      R_Portals_WorldPlaneToCameraSpace(subview.clip_plane_normal, subview.clip_plane_dist,
+                                        subview.vieworg, cam_right, sub_axis[2], sub_axis[0],
+                                        clip_plane_cam);
+      R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+    }
+    VectorCopy(subview.vieworg, glr.fd.vieworg);
+    VectorCopy(subview.viewangles, glr.fd.viewangles);
+    glr.fd.fov_x = subview.fov_x;
+    glr.fd.fov_y = subview.fov_y;
+    if (pdesc.kind == R_PORTAL_KIND_PORTAL) {
+      VectorMA(pdesc.dst_origin, 2.0f, pdesc.dst_normal, glr.reflect_pvs_org);
+      glr.use_reflect_pvs_org = true;
+    } else {
+      glr.use_reflect_pvs_org = false;
+    }
+  } else {
+    vec3_t orig_axis[3];
+    AnglesToAxis(glr.fd.viewangles, orig_axis);
+    vec3_t mirror_org, mirror_fwd, mirror_up, mirror_left;
+    R_PlanarReflect_MirrorPoint(glr.fd.vieworg, plane_n, plane_d, mirror_org);
+    R_PlanarReflect_MirrorDirection(orig_axis[0], plane_n, mirror_fwd);
+    R_PlanarReflect_MirrorDirection(orig_axis[2], plane_n, mirror_up);
+    VectorNormalize(mirror_fwd);
+    VectorNormalize(mirror_up);
+    CrossProduct(mirror_up, mirror_fwd, mirror_left);
+    VectorNormalize(mirror_left);
+    CrossProduct(mirror_fwd, mirror_left, mirror_up);
+    VectorCopy(mirror_fwd, sub_axis[0]);
+    VectorCopy(mirror_left, sub_axis[1]);
+    VectorCopy(mirror_up, sub_axis[2]);
 
-  vec3_t mirror_axis[3];
-  VectorCopy(mirror_fwd, mirror_axis[0]);
-  VectorCopy(mirror_left, mirror_axis[1]);
-  VectorCopy(mirror_up, mirror_axis[2]);
+    mat4_t view, refl_mat;
+    Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, proj);
+    Matrix_FromOriginAxis(saved_fd.vieworg, orig_axis, view);
+    R_PlanarReflect_BuildMatrix(plane_n, plane_d, refl_mat);
+    GL_MultMatrix(view_mat, view, refl_mat);
+
+    vec3_t p_on_plane;
+    VectorScale(plane_n, plane_d, p_on_plane);
+    vec3_t cam_n, cam_p;
+    cam_n[0] = view_mat[0] * plane_n[0] + view_mat[4] * plane_n[1] + view_mat[8] * plane_n[2];
+    cam_n[1] = view_mat[1] * plane_n[0] + view_mat[5] * plane_n[1] + view_mat[9] * plane_n[2];
+    cam_n[2] = view_mat[2] * plane_n[0] + view_mat[6] * plane_n[1] + view_mat[10] * plane_n[2];
+    cam_p[0] = view_mat[0] * p_on_plane[0] + view_mat[4] * p_on_plane[1] + view_mat[8] * p_on_plane[2] + view_mat[12];
+    cam_p[1] = view_mat[1] * p_on_plane[0] + view_mat[5] * p_on_plane[1] + view_mat[9] * p_on_plane[2] + view_mat[13];
+    cam_p[2] = view_mat[2] * p_on_plane[0] + view_mat[6] * p_on_plane[1] + view_mat[10] * p_on_plane[2] + view_mat[14];
+    vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+    if (clip_plane_cam[3] > 0.0f) {
+      clip_plane_cam[0] = -clip_plane_cam[0];
+      clip_plane_cam[1] = -clip_plane_cam[1];
+      clip_plane_cam[2] = -clip_plane_cam[2];
+      clip_plane_cam[3] = -clip_plane_cam[3];
+    }
+    R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+    VectorCopy(mirror_org, glr.fd.vieworg);
+    vectoangles2(mirror_fwd, glr.fd.viewangles);
+    VectorCopy(saved_fd.vieworg, glr.reflect_pvs_org);
+    glr.use_reflect_pvs_org = true;
+  }
 
   glr.in_reflection_pass = true;
+  glr.in_reflection_flip_cull = flip_cull;
   glr.framebuffer_bound = true;
   glr.render_width = rw;
   glr.render_height = rh;
   glr.viewcluster1 = -2;
   glr.viewcluster2 = -2;
-  VectorCopy(mirror_org, glr.fd.vieworg);
-  vectoangles2(mirror_fwd, glr.fd.viewangles);
+  glr.clustered_lights_active = false;
+  glr.ppl_bits &= ~GLS_CLUSTERED_LIGHTS;
 
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_REFLECT);
+  if (draw.scissor) {
+    qglDisable(GL_SCISSOR_TEST);
+    draw.scissor = false;
+  }
   qglViewport(0, 0, rw, rh);
   GL_StateBits(GLS_DEFAULT);
   qglClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-  mat4_t proj, view, refl_mat, view_reflected;
-  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
-  const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
-  Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, proj);
-  Matrix_FromOriginAxis(saved_fd.vieworg, orig_axis, view);
-  R_PlanarReflect_BuildMatrix(plane_n, plane_d, refl_mat);
-  GL_MultMatrix(view_reflected, view, refl_mat);
-
-  vec3_t p_on_plane;
-  VectorScale(plane_n, plane_d, p_on_plane);
-  vec3_t cam_n, cam_p;
-  cam_n[0] = view_reflected[0] * plane_n[0] + view_reflected[4] * plane_n[1] + view_reflected[8] * plane_n[2];
-  cam_n[1] = view_reflected[1] * plane_n[0] + view_reflected[5] * plane_n[1] + view_reflected[9] * plane_n[2];
-  cam_n[2] = view_reflected[2] * plane_n[0] + view_reflected[6] * plane_n[1] + view_reflected[10] * plane_n[2];
-  cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
-  cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
-  cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
-  vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
-  if (clip_plane_cam[2] < 0.0f) {
-    clip_plane_cam[0] = -clip_plane_cam[0];
-    clip_plane_cam[1] = -clip_plane_cam[1];
-    clip_plane_cam[2] = -clip_plane_cam[2];
-    clip_plane_cam[3] = -clip_plane_cam[3];
-  }
-  R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+  if (gl_backend->setup_3d)
+    gl_backend->setup_3d();
+  GL_PBR_BeginFrame();
+  gls.dlight_bits = 0;
+  gls.dlight_receiver_key = ~0ULL;
+  gls.u_block.fx_params[1] = 0.0f;
+  gls.u_block.r14_ssr[0] = 0.0f;
+  gls.u_block_dirty = true;
 
   gl_backend->load_matrix(GL_PROJECTION, proj, gl_identity);
-  memcpy(glr.viewmatrix, view_reflected, sizeof(glr.viewmatrix));
-  memcpy(glr.viewaxis, mirror_axis, sizeof(glr.viewaxis));
+  memcpy(glr.viewmatrix, view_mat, sizeof(glr.viewmatrix));
+  memcpy(glr.viewaxis, sub_axis, sizeof(glr.viewaxis));
   GL_ForceMatrix(glr.entmatrix, glr.viewmatrix);
-  GL_MultMatrix(glr.reflect_vp, proj, view_reflected);
+  GL_MultMatrix(glr.reflect_vp, proj, view_mat);
+  if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+    /* Linked walk-through portal: project source portal surface with main camera VP. */
+    vec3_t main_axis[3];
+    mat4_t main_proj, main_view;
+    AnglesToAxis(saved_fd.viewangles, main_axis);
+    Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, main_proj);
+    Matrix_FromOriginAxis(saved_fd.vieworg, main_axis, main_view);
+    GL_MultMatrix(glr.reflect_vp, main_proj, main_view);
+  } else if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
+      portal_face_idx >= 0 && gl_static.world.cache &&
+      portal_face_idx < gl_static.world.cache->numfaces) {
+    const bsp_t *bsp = gl_static.world.cache;
+    const mface_t *mface = &bsp->faces[portal_face_idx];
+    const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
+    vec3_t pts[256];
+    int npts = 0;
+    for (int k = 0; k < mface->numsurfedges && npts < 256; ++k) {
+      const msurfedge_t *se = &mface->firstsurfedge[k];
+      if ((int)se->edge < bsp->numedges) {
+        uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+        if ((int)vidx < bsp->numvertices) {
+          VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+          npts++;
+        }
+      }
+    }
+    /* Merge coplanar BSP-split sibling faces of the same monitor panel */
+    if (mtex && npts > 0) {
+      for (int fi = 0; fi < bsp->numfaces && npts < 256; ++fi) {
+        if (fi == portal_face_idx)
+          continue;
+        const mface_t *sf = &bsp->faces[fi];
+        if (!sf->plane || !sf->texinfo || sf->numsurfedges < 3 ||
+            Q_stricmp(sf->texinfo->name, mtex) != 0)
+          continue;
+        vec3_t sfn;
+        float sfd;
+        if (sf->drawflags & DSURF_PLANEBACK) {
+          VectorNegate(sf->plane->normal, sfn);
+          sfd = -sf->plane->dist;
+        } else {
+          VectorCopy(sf->plane->normal, sfn);
+          sfd = sf->plane->dist;
+        }
+        if (DotProduct(sfn, plane_n) < 0.99f || fabsf(sfd - plane_d) > 1.0f)
+          continue;
+        vec3_t sc = { 0.0f, 0.0f, 0.0f };
+        int sv = 0;
+        for (int k = 0; k < sf->numsurfedges; ++k) {
+          const msurfedge_t *se = &sf->firstsurfedge[k];
+          if ((int)se->edge < bsp->numedges) {
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx < bsp->numvertices) {
+              VectorAdd(sc, bsp->vertices[vidx].point, sc);
+              sv++;
+            }
+          }
+        }
+        if (sv == 0)
+          continue;
+        VectorScale(sc, 1.0f / (float)sv, sc);
+        if (DistanceSquared(sc, pdesc.src_origin) > 192.0f * 192.0f)
+          continue;
+        for (int k = 0; k < sf->numsurfedges && npts < 256; ++k) {
+          const msurfedge_t *se = &sf->firstsurfedge[k];
+          if ((int)se->edge < bsp->numedges) {
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx < bsp->numvertices) {
+              VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+              npts++;
+            }
+          }
+        }
+      }
+    }
+    R_Portals_BuildMonitorProjection(pts, npts, plane_n, glr.reflect_vp);
+  }
 
-  qglFrontFace(GL_CCW);
+  if (flip_cull) {
+    qglFrontFace(GL_CCW);
+  }
   GL_SetupFrustum();
   GL_DrawWorld();
   GL_DrawEntities(glr.ents.bmodels);
   GL_DrawOpaqueEntities(glr.ents.opaque);
   GL_Flush3D();
-  qglFrontFace(GL_CW);
+  if (flip_cull) {
+    qglFrontFace(GL_CW);
+  }
 
   glr.in_reflection_pass = false;
+  glr.in_reflection_flip_cull = false;
+  glr.use_reflect_pvs_org = false;
   glr.framebuffer_bound = saved_fb_bound;
   glr.render_width = saved_rw;
   glr.render_height = saved_rh;
+  glr.clustered_lights_active = saved_clustered;
+  glr.ppl_bits = saved_ppl_bits;
+  gls.pbr_active = saved_pbr_active;
+  gls.u_block.r14_ssr[0] = saved_ssr_mode;
+  gls.u_block_dirty = true;
   glr.viewcluster1 = -2;
   glr.viewcluster2 = -2;
   glr.drawframe++;
   glr.fd = saved_fd;
+  qglClearColor(Vector4Unpack(gl_static.clearcolor));
+  if (saved_scissor) {
+    qglEnable(GL_SCISSOR_TEST);
+    draw.scissor = true;
+  }
   qglBindFramebuffer(GL_FRAMEBUFFER, saved_fb_bound ? FBO_SCENE : 0);
 
   VectorCopy(plane_n, glr.reflect_plane_normal);
@@ -2482,6 +2990,12 @@ static void GL_RenderPlanarReflection(void) {
   glr.reflect_plane_z = plane_d;
   glr.reflect_is_mirror = is_mirror;
   glr.reflect_valid = true;
+
+  pstats.active = pparams.enabled;
+  pstats.subviews_rendered = pparams.enabled ? 1u : 0u;
+  pstats.lru_slots_allocated = pparams.enabled ? 1u : 0u;
+  pstats.vram_bytes = pparams.enabled ? (uint64_t)rw * (uint64_t)rh * 8ULL : 0ULL;
+  R_Portals_SetRuntimeStats(&pstats);
 }
 
 void GL_R_RenderFrame(const refdef_t *fd) {
@@ -2669,10 +3183,22 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   memset(&ml_info, 0, sizeof(ml_info));
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
-    if (world_view) {
-      R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
-      GL_GiGrid_Update();
-    }
+  if (world_view) {
+    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
+    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    R_TAA_BeginFrame(&gl_taa_state, gl_config.hw_caps.effective_tier,
+                     glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
+                     &gl_taa_params);
+    R_BlueNoise_AdvanceFrame();
+    R_Material_TickWeather(glr.fd.frametime);
+    R_MapLights_UpdateDynamicGiEx(gl_static.world.cache, glr.fd.dlights,
+                                  glr.fd.num_dlights,
+                                  gl_config.hw_caps.effective_tier);
+    GL_GiGrid_Update();
+  } else {
+    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
+  }
     R_MapLights_ResolveFrameState(
         world_view ? gl_static.world.cache : NULL,
         shadow_policy.sun_direction,
@@ -2714,6 +3240,16 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.r11_ssao[1] = ml_info.ssao_strength;
     gls.u_block.r11_ssao[2] = ml_info.ssao_radius;
     gls.u_block.r11_ssao[3] = tanf(DEG2RAD(fov_y * 0.5f));
+    {
+      r_ssr_frame_params_t ssr_3d;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_3d);
+      const bool ssr_3d_on = world_view && gl_static.postfx_dof &&
+                             !glr.in_reflection_pass && (ssr_3d.ssr_effective > 0);
+      gls.u_block.r14_ssr[0] = ssr_3d_on ? (float)ssr_3d.ssr_effective : 0.0f;
+      gls.u_block.r14_ssr[1] = ssr_3d.ssr_max_roughness;
+      gls.u_block.r14_ssr[2] = ssr_3d.ssr_thickness;
+      gls.u_block.r14_ssr[3] = ssr_3d.contact_shadows ? ssr_3d.contact_shadows_strength : 0.0f;
+    }
     gls.u_block_dirty = true;
   }
 
@@ -2847,7 +3383,19 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   memcpy(gls.u_block.m_reflect_vp, glr.reflect_vp, sizeof(gls.u_block.m_reflect_vp));
   gls.u_block_dirty = true;
 
+  R_TAA_SetActiveJitter(gl_taa_params.jitter_ndc_x, gl_taa_params.jitter_ndc_y);
   GL_Setup3D();
+  R_TAA_SetActiveJitter(0.0f, 0.0f);
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL)) {
+    mat4_t unjit_proj;
+    float zn = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+    float zf = max(gl_static.world.size * 2.0f, 4096.0f);
+    Matrix_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f, zn, zf, unjit_proj);
+    GL_MultMatrix(gl_cur_unjittered_vp, unjit_proj, glr.viewmatrix);
+    gl_cur_unjittered_vp_valid = true;
+  } else {
+    gl_cur_unjittered_vp_valid = false;
+  }
 
   const int orig_dlights = glr.fd.num_dlights;
   static dlight_t gl_stress_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -2925,6 +3473,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawBeams();
 
     GL_DrawParticles();
+    GL_DrawCoronas();
     GL_ProfileGpuEnd(&gpu);
     GL_DebugGroupEnd(&group);
   }
@@ -2953,11 +3502,16 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   if (glr.framebuffer_bound) {
     if (gl_static.postfx_msaa_samples > 0) {
+      r_ssr_frame_params_t ssr_msaa;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_msaa);
       const bool need_depth_resolve =
           (pp_flags & PP_DOF) != 0 ||
           (r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
           R_MapLights_GetSsaoMode() > 0 ||
-          GL_Volumetrics_IsActive();
+          GL_Volumetrics_IsActive() ||
+          ssr_msaa.contact_shadows ||
+          (ssr_msaa.ssr_effective > 0) ||
+          gl_taa_params.taa_effective;
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
@@ -3013,6 +3567,26 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
                   PP_POSTFX))
     GL_DrawPostProcess(pp_flags, base_tex, 0, bloom_built);
+
+  /* REND-14 / REND-19: Capture resolved linear scene into lazy temporal history when active. */
+  if (gl_temporal_hist_fbo && gl_temporal_hist_tex &&
+      !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_static.postfx_dof) {
+    qglBindFramebuffer(GL_READ_FRAMEBUFFER,
+                       gl_static.postfx_msaa_samples > 0 ? FBO_SCENE_RESOLVE : FBO_SCENE);
+    qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl_temporal_hist_fbo);
+    qglBlitFramebuffer(0, 0, gl_temporal_hist_w, gl_temporal_hist_h,
+                       0, 0, gl_temporal_hist_w, gl_temporal_hist_h,
+                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl_temporal_hist_valid = true;
+    if (gl_cur_unjittered_vp_valid) {
+      R_TAA_CommitFrame(&gl_taa_state, glr.fd.vieworg, glr.fd.viewangles,
+                        (uint32_t)gl_temporal_hist_w, (uint32_t)gl_temporal_hist_h,
+                        gl_cur_unjittered_vp);
+    }
+  } else if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && !gl_temporal_hist_tex) {
+    gl_temporal_hist_valid = false;
+  }
 
   if (r_polyblend->integer)
     GL_Blend();
@@ -3084,6 +3658,16 @@ void GL_R_EndFrame(void) {
     GL_DrawTearing();
 
   GL_DrawCrtEndFrame();
+
+  /* PERF-13: progressive mip streaming tick & device VRAM pressure accounting */
+  IMG_TickMipStreaming(glr.drawframe);
+  if (gl_config.hw_caps.vram_budget_mib > 0) {
+    r_asset_residency_snapshot_t snap;
+    R_AssetResidency_GetSnapshot(&snap);
+    R_AssetResidency_SetDeviceVramPressure(
+        snap.total_vram_bytes,
+        (uint64_t)gl_config.hw_caps.vram_budget_mib * 1024ULL * 1024ULL);
+  }
 
   if (gl_showerrors->integer > 1)
     GL_ShowErrors(__func__);
@@ -3236,8 +3820,10 @@ static void GL_GfxInfo_f(void) {
              gl_static.postfx_dof ? "yes" : "no",
              gl_static.postfx_msaa_samples,
              glr.render_scale_w, glr.render_scale_h,
-             (r_resolutionscale_filter && r_resolutionscale_filter->integer)
-                 ? "nearest" : "linear");
+             (!r_resolutionscale_filter || r_resolutionscale_filter->integer <= 0)
+                 ? "linear"
+                 : (r_resolutionscale_filter->integer == R_RESCALE_FILTER_NEAREST
+                        ? "nearest" : "cas"));
 
   Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=sdr "
              "(backend=%s paper_white=%.0f max_nits=%.0f dither=%d)\n",
@@ -3290,6 +3876,23 @@ static void GL_GfxInfo_f(void) {
                  (double)vt->vram_bytes / (1024.0 * 1024.0));
     }
     R_Material_PrintInfo();
+    {
+      r_ssr_stats_t ssr_st;
+      r_taa_stats_t taa_st;
+      r_portal_stats_t portal_st;
+      r_asset_residency_snapshot_t res_st;
+      R_SSR_GetRuntimeStats(&ssr_st);
+      R_TAA_GetRuntimeStats(&taa_st);
+      R_Portals_GetRuntimeStats(&portal_st);
+      R_AssetResidency_GetSnapshot(&res_st);
+      Com_Printf("ModernFX(REND-14..20/PERF-13): ssr=%d contact=%d taa=%d cas=%d portals=%d(%u) subdiv=%d mipStream=%d vram=%.1fMiB\n",
+                 ssr_st.ssr_mode, ssr_st.contact_shadows ? 1 : 0,
+                 taa_st.active ? 1 : 0, taa_st.cas_active ? 1 : 0,
+                 portal_st.active ? 1 : 0, portal_st.subviews_rendered,
+                 Cvar_VariableInteger("r_model_subdivision"),
+                 R_MipStream_IsEnabled() ? 1 : 0,
+                 (double)res_st.total_vram_bytes / (1024.0 * 1024.0));
+    }
   }
 
   if (Cmd_Argc() > 1) {
@@ -4457,6 +5060,8 @@ void GL_R_Shutdown(bool total) {
     free(gl_shadow_frontend);
     gl_shadow_frontend = NULL;
   }
+  GL_DestroyTemporalHistoryTarget();
+  R_TAA_ResetHistory(&gl_taa_state);
   GL_PBR_Shutdown();
   GL_Volumetrics_Shutdown();
   GL_Shadow_Shutdown();

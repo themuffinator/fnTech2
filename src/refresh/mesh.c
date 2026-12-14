@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
+#include "renderer/asset_residency.h"
 
 typedef enum {
     SHADOW_NO,
@@ -924,7 +925,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (glow_texnum)
         state |= GLS_GLOWMAP_ENABLE;
 
-    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
+    if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
         state |= GLS_BLOOM_GENERATE;
         if (glr.ent->flags & (RF_SHELL_MASK | RF_RIMLIGHT))
             state |= GLS_BLOOM_SHELL;
@@ -985,6 +986,13 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
 
     if (glow_texnum)
         GL_BindTexture(TMU_GLOWMAP, glow_texnum);
@@ -1095,6 +1103,13 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
                 if (overlay_bits & GLS_GLOWMAP_ENABLE)
                     GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
 
@@ -1604,7 +1619,7 @@ void GL_DrawAliasModel(const model_t *model)
     if (ent->flags & RF_WEAPONMODEL)
         setup_weaponmodel();
     else if (ent->flags & RF_MIRRORMODEL)
-        qglFrontFace(GL_CCW);
+        qglFrontFace((glr.in_reflection_pass && glr.in_reflection_flip_cull) ? GL_CW : GL_CCW);
 
     if (ent->flags & RF_DEPTHHACK)
         GL_DepthRange(0, 0.25f);
@@ -1657,7 +1672,7 @@ void GL_DrawAliasModel(const model_t *model)
         GL_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f);
         qglFrontFace(GL_CW);
     } else if (ent->flags & RF_MIRRORMODEL) {
-        qglFrontFace(GL_CW);
+        qglFrontFace((glr.in_reflection_pass && glr.in_reflection_flip_cull) ? GL_CCW : GL_CW);
     }
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
@@ -1865,7 +1880,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
         glStateBits_t state = GLS_INTENSITY_ENABLE | glr.fog_bits | meshbits;
         if (skin->texnum2)
             state |= GLS_GLOWMAP_ENABLE;
-        if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+        if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt)
             state |= GLS_BLOOM_GENERATE;
         if (union_dlight_bits || GL_Lighting_HasActivePass() || gls.pbr_active)
             state |= glr.ppl_bits;
@@ -1881,6 +1896,13 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     }
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+        draw_skin < &r_images[MAX_RIMAGES]) {
+        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                         ? 16.0f
+                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+    }
         if (skin->texnum2)
             GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
         if (gls.pbr_active) {

@@ -13,8 +13,10 @@ GNU General Public License for more details.
 */
 
 #include "renderer/presentation_fx.h"
+#include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/portals.h"
 #include "renderer/volumetrics.h"
 #include "common/common.h"
 #include "common/cvar.h"
@@ -375,6 +377,10 @@ bool R_MapLights_ParseJson(const char *json_text, r_map_light_set_t *out)
         }
     }
 
+    if (json_find_key_in_object(root, root_end, "weather_wetness", &val)) {
+        out->weather_wetness = Q_clipf(strtof(val, NULL), 0.0f, 1.0f);
+    }
+
     if (json_find_key_in_object(root, root_end, "lights", &val) && *val == '[') {
         const char *p = val + 1;
         while (*p && *p != ']' && out->count < R_MAP_STATIC_LIGHTS_MAX) {
@@ -413,6 +419,28 @@ bool R_MapLights_ParseJson(const char *json_text, r_map_light_set_t *out)
                 if (lt.is_spot && json_find_key_in_object(p, end, "cone", &lv)) {
                     float deg = Q_clipf(strtof(lv, NULL), 10.0f, 170.0f);
                     lt.spot_cone_cos = cosf(DEG2RAD(deg * 0.5f));
+                }
+                if (json_find_key_in_object(p, end, "cookie", &lv) && *lv == '"') {
+                    const char *cs = lv + 1;
+                    const char *ce = strchr(cs, '"');
+                    if (ce && ce < end) {
+                        size_t cl = min((size_t)(ce - cs), sizeof(lt.cookie_path) - 1u);
+                        memcpy(lt.cookie_path, cs, cl);
+                        lt.cookie_path[cl] = '\0';
+                        lt.cookie_is_ies = false;
+                    }
+                } else if (json_find_key_in_object(p, end, "ies", &lv) && *lv == '"') {
+                    const char *cs = lv + 1;
+                    const char *ce = strchr(cs, '"');
+                    if (ce && ce < end) {
+                        size_t cl = min((size_t)(ce - cs), sizeof(lt.cookie_path) - 1u);
+                        memcpy(lt.cookie_path, cs, cl);
+                        lt.cookie_path[cl] = '\0';
+                        lt.cookie_is_ies = true;
+                    }
+                }
+                if (json_find_key_in_object(p, end, "cookie_rotation", &lv)) {
+                    lt.cookie_rotation = strtof(lv, NULL);
                 }
 
                 if (has_origin) {
@@ -520,6 +548,9 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
     if (bsp) {
         R_MapLights_ExtractSurfaceProxies(bsp, &r_map_lights, 24u);
     }
+    R_LightCookies_ResetForMap();
+    R_Portals_ParseMapEntities(bsp ? bsp->entitystring : NULL);
+    R_Material_SetMapWeatherWetness(r_map_lights.weather_wetness);
     R_MapLights_BuildForBsp(bsp, map_name);
     R_Volumetrics_BuildForBsp(bsp, map_name);
     R_Material_BuildProbesForBsp(bsp);

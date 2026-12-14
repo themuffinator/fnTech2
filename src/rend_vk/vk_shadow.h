@@ -29,6 +29,8 @@ void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
                            float cam_underwater, float reflect_strength,
                            const float reflect_vp[16]);
+void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
+                                     bool restore_main);
 void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      float cel_steps, bool liquid_enable,
                                      float depth_fade_inv_dist, float znear,
@@ -39,6 +41,10 @@ void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],
                               float znear, float zfar,
                               uint32_t scene_w, uint32_t scene_h);
 void VK_Shadow_SetPbrParams(const float r10_pbr[4], const float r10_pbr2[4]);
+void VK_Shadow_SetPbrExtParams(const float r16_pbr_ext[4],
+                               const float r18_shadow_fx[4],
+                               const float r15_cookies[4],
+                               const float r14_ssr[4]);
 void VK_Shadow_ReleaseIdleResources(void);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);

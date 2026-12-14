@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "renderer/volumetrics.h"
+#include "renderer/asset_residency.h"
 #include "common/common.h"
 #include "common/cvar.h"
 
@@ -926,6 +927,10 @@ void R_Volumetrics_UpdateBackendStats(const r_vol_lru_pool_t *lru_pool,
         g_vol.telemetry.lru_hits = 0;
         g_vol.telemetry.lru_evictions = 0;
     }
+    R_AssetResidency_SetCategory(
+        R_ASSET_CAT_VOLUMETRICS, 0, vram_bytes,
+        vram_bytes > 0 ? max(g_vol.telemetry.lru_slots_used, 1u) : 0u,
+        g_vol.telemetry.lru_evictions, 0);
 }
 
 const r_volumetric_telemetry_t *R_Volumetrics_GetTelemetry(void)

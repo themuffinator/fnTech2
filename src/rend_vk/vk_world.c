@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/kmq2_script.h"
 #include "common/relight.h"
 #include "format/sof.h"
+#include "renderer/blue_noise.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/decals.h"
 #include "renderer/gpu_driven.h"
@@ -33,6 +34,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/portals.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -48,6 +50,10 @@ typedef struct {
     VkDeviceMemory index_memory;
     uint32_t *index_mapped;
     uint32_t index_capacity;
+    VkBuffer reflect_index_buffer;
+    VkDeviceMemory reflect_index_memory;
+    uint32_t *reflect_index_mapped;
+    uint32_t reflect_index_capacity;
 } vk_world_frame_buffer_t;
 
 typedef struct {
@@ -216,6 +222,9 @@ typedef struct {
     vk_world_draw_run_t *opaque_runs;
     uint32_t opaque_run_count;
     uint32_t opaque_run_capacity;
+    vk_world_draw_run_t *reflect_runs;
+    uint32_t reflect_run_count;
+    uint32_t reflect_run_capacity;
     vk_world_draw_run_t *alpha_runs;
     uint32_t alpha_run_count;
     uint32_t alpha_run_capacity;
@@ -260,11 +269,16 @@ typedef struct {
     } decal_buffers[VK_MAX_FRAMES_IN_FLIGHT];
     /* REND-06: Single-bounce planar reflection state (zero cost when inactive). */
     bool has_reflect_faces;
+    bool has_portal_faces;
     bool reflect_active;
     bool reflect_is_mirror;
     VkExtent2D reflect_extent;
     renderer_world_push_t reflect_push;
+    vec3_t reflect_vieworg;
+    uint32_t reflect_sky_first_index;
+    uint32_t reflect_sky_index_count;
     VkPipeline pipeline_reflect_opaque;
+    VkPipeline pipeline_reflect_sky;
     VkPipeline pipeline_script_add;
     VkPipeline pipeline_script_mod2x;
     /* Q2CL-03: Generalized KMQuake2 world .script material state (lazy, zero-cost when unused). */
@@ -770,6 +784,74 @@ static void VK_World_DestroyFrameIndexBuffer(vk_world_frame_buffer_t *frame)
     }
     frame->index_memory = VK_NULL_HANDLE;
     frame->index_capacity = 0;
+
+    frame->reflect_index_mapped = NULL;
+    if (frame->reflect_index_buffer) {
+        VkBuffer rbuf = frame->reflect_index_buffer;
+        vkDestroyBuffer(device, rbuf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, rbuf);
+        frame->reflect_index_buffer = VK_NULL_HANDLE;
+    }
+    frame->reflect_index_memory = VK_NULL_HANDLE;
+    frame->reflect_index_capacity = 0;
+}
+
+static bool VK_World_EnsureReflectIndexBuffers(uint32_t needed_indices)
+{
+    if (!vk_world.ctx || !vk_world.ctx->device) {
+        return false;
+    }
+    uint32_t cap = max(needed_indices, 1024u);
+    VkDevice device = vk_world.ctx->device;
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_world_frame_buffer_t *frame = &vk_world.frame_buffers[i];
+        if (frame->reflect_index_buffer && frame->reflect_index_mapped &&
+            frame->reflect_index_capacity >= cap) {
+            continue;
+        }
+        frame->reflect_index_mapped = NULL;
+        if (frame->reflect_index_buffer) {
+            VkBuffer rbuf = frame->reflect_index_buffer;
+            vkDestroyBuffer(device, rbuf, NULL);
+            VK_Alloc_FreeBuffer(vk_world.ctx, rbuf);
+            frame->reflect_index_buffer = VK_NULL_HANDLE;
+        }
+        frame->reflect_index_memory = VK_NULL_HANDLE;
+        frame->reflect_index_capacity = 0;
+
+        size_t bytes = 0;
+        if (!VK_World_ArrayBytes((size_t)cap, sizeof(uint32_t), &bytes,
+                                 "world reflection indices")) {
+            return false;
+        }
+        VkBufferCreateInfo buffer_info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = bytes,
+            .usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (!VK_World_Check(vkCreateBuffer(device, &buffer_info, NULL,
+                                            &frame->reflect_index_buffer),
+                            "vkCreateBuffer(world reflection indices)")) {
+            return false;
+        }
+        void *mapped = NULL;
+        if (!VK_Alloc_BindBufferTracked(
+                vk_world.ctx, frame->reflect_index_buffer,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                &frame->reflect_index_memory, &mapped, "world reflection indices")) {
+            VkBuffer rbuf = frame->reflect_index_buffer;
+            vkDestroyBuffer(device, rbuf, NULL);
+            VK_Alloc_FreeBuffer(vk_world.ctx, rbuf);
+            frame->reflect_index_buffer = VK_NULL_HANDLE;
+            frame->reflect_index_memory = VK_NULL_HANDLE;
+            return false;
+        }
+        frame->reflect_index_mapped = (uint32_t *)mapped;
+        frame->reflect_index_capacity = cap;
+    }
+    return true;
 }
 
 static bool VK_World_EnsureFrameIndexBuffers(uint32_t needed_indices)
@@ -1381,6 +1463,12 @@ static void VK_World_ClearBatches(void)
     vk_world.opaque_runs = NULL;
     vk_world.opaque_run_count = 0;
     vk_world.opaque_run_capacity = 0;
+    free(vk_world.reflect_runs);
+    vk_world.reflect_runs = NULL;
+    vk_world.reflect_run_count = 0;
+    vk_world.reflect_sky_first_index = 0;
+    vk_world.reflect_sky_index_count = 0;
+    vk_world.reflect_run_capacity = 0;
     free(vk_world.alpha_runs);
     vk_world.alpha_runs = NULL;
     vk_world.alpha_run_count = 0;
@@ -2665,7 +2753,8 @@ static bool VK_World_BuildMdiMapData(void)
             continue;
         }
         if (info->vertex_flags & (VK_WORLD_VERTEX_ALPHATEST | VK_WORLD_VERTEX_WARP |
-                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY)) {
+                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY |
+                                  VK_WORLD_VERTEX_REFLECT)) {
             continue;
         }
         eligible++;
@@ -2703,7 +2792,8 @@ static bool VK_World_BuildMdiMapData(void)
             continue;
         }
         if (info->vertex_flags & (VK_WORLD_VERTEX_ALPHATEST | VK_WORLD_VERTEX_WARP |
-                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY)) {
+                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY |
+                                  VK_WORLD_VERTEX_REFLECT)) {
             continue;
         }
 
@@ -2870,6 +2960,7 @@ static bool VK_World_ShouldUseMdi(void)
         return false;
     }
     if (vk_world.has_reflect_faces ||
+        (vk_world.has_portal_faces && R_Portals_IsEnabled()) ||
         (vk_r_reflectivewater && vk_r_reflectivewater->integer > 0)) {
         return false;
     }
@@ -4613,11 +4704,33 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
             vertex_flags |= VK_WORLD_VERTEX_INTENSITY;
         }
+        const r_material_t *face_mat = texture_handle > 0
+            ? R_Material_FindByHandle(texture_handle)
+            : ((face->texinfo && face->texinfo->name[0])
+                   ? R_Material_FindByName(face->texinfo->name, IT_WALL)
+                   : NULL);
+        if (!face_mat && face->texinfo && face->texinfo->name[0]) {
+            r_mat_override_t mat_ovr;
+            char mat_probe[MAX_QPATH];
+            Q_snprintf(mat_probe, sizeof(mat_probe), "textures/%s.wal", face->texinfo->name);
+            if (R_Material_LoadMatFile(mat_probe, &mat_ovr) &&
+                (mat_ovr.portal || mat_ovr.camera_target[0])) {
+                r_material_t *reg = R_Material_Register(mat_probe, IT_WALL, 0, -1, texture_handle);
+                if (reg) {
+                    R_Material_ApplyOverride(reg, &mat_ovr, R_MAT_SRC_MAT_FILE);
+                    face_mat = reg;
+                }
+            }
+        }
         if (face->texinfo && (Q_stristr(face->texinfo->name, "mirror") ||
                               Q_stristr(face->texinfo->name, "reflect") ||
-                              (face_sc && face_sc->mirror))) {
+                              Q_stristr(face->texinfo->name, "portal") ||
+                              Q_stristr(face->texinfo->name, "camera") ||
+                              Q_stristr(face->texinfo->name, "monitor") ||
+                              (face_sc && (face_sc->mirror || face_sc->portal || face_sc->camera_target[0])) ||
+                              (face_mat && (face_mat->portal || face_mat->camera_target[0])))) {
             vertex_flags |= VK_WORLD_VERTEX_REFLECT;
-            batch_flags |= VK_WORLD_BATCH_ALPHA;
+            vk_world.has_portal_faces = true;
         }
         /* Tag submerged solid world faces for single-pass analytical caustics (REND-06). */
         if (bsp->nodes && !(surf_flags & (SURF_SKY | SURF_NODRAW | SURF_WARP))) {
@@ -4950,6 +5063,9 @@ static void VK_World_ClearFrame(void)
     vk_world.current_fd = NULL;
     memset(&vk_world.frame_push, 0, sizeof(vk_world.frame_push));
     vk_world.frame_active = false;
+    vk_world.reflect_run_count = 0;
+    vk_world.reflect_sky_first_index = 0;
+    vk_world.reflect_sky_index_count = 0;
 }
 
 static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
@@ -5394,25 +5510,6 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
         lightmap_debug, shadow_filter_spec, out_pipeline, NULL, false);
 }
 
-static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
-                                           bool cutout, bool depth_test,
-                                           VkCullModeFlags cull_mode,
-                                           bool sky_array, bool bloom_extract,
-                                           bool fast_lit, bool fast_lit_glowmap,
-                                           bool fast_lit_no_fog,
-                                           bool fast_lit_glowmap_no_fog,
-                                           bool texture_replace,
-                                           bool texture_replace_no_fog,
-                                           bool lightmap_debug,
-                                           VkPipeline *out_pipeline)
-{
-    return VK_World_CreatePipelineVariantEx(
-        ctx, alpha_blend, cutout, depth_test, cull_mode, sky_array,
-        bloom_extract, fast_lit, fast_lit_glowmap, fast_lit_no_fog,
-        fast_lit_glowmap_no_fog, texture_replace, texture_replace_no_fog,
-        lightmap_debug, -1, out_pipeline);
-}
-
 static bool VK_World_CreateDepthPrepassPipelineCached(vk_context_t *ctx,
                                                       VkPipelineCache pipeline_cache,
                                                       VkCullModeFlags cull_mode,
@@ -5807,6 +5904,10 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_world.pipeline_reflect_opaque) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_reflect_opaque, NULL);
         vk_world.pipeline_reflect_opaque = VK_NULL_HANDLE;
+    }
+    if (vk_world.pipeline_reflect_sky) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_reflect_sky, NULL);
+        vk_world.pipeline_reflect_sky = VK_NULL_HANDLE;
     }
     if (vk_world.pipeline_script_add) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_script_add, NULL);
@@ -6349,6 +6450,7 @@ void VK_World_BeginRegistration(const char *map)
     R_Decals_SetWorld(loaded);
     R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
+    vk_world.has_portal_faces = false;
     for (int f = 0; f < loaded->numfaces; ++f) {
         const mface_t *face = &loaded->faces[f];
         const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
@@ -7485,11 +7587,16 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
         if (mat->unlit_head == -1) {
             continue;
         }
+        const int32_t first_face = mat->unlit_head;
         uint32_t start = idx_out;
         idx_out = VK_World_EmitFaceListIndices(mat->unlit_head, dst, idx_out, cap);
         uint32_t count = idx_out - start;
         mat->unlit_head = -1;
         mat->unlit_tail = -1;
+        if (count > 0 && mat->texture_handle > 0 && first_face >= 0) {
+            float dist = Distance(fd->vieworg, vk_world.face_infos[first_face].center);
+            VK_UI_TouchImageForStreaming(mat->texture_handle, dist);
+        }
         if (count > 0 && vk_world.opaque_runs &&
             vk_world.opaque_run_count < vk_world.opaque_run_capacity) {
             vk_world.opaque_runs[vk_world.opaque_run_count++] = (vk_world_draw_run_t){
@@ -7509,11 +7616,16 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
         if (mat->lit_head == -1) {
             continue;
         }
+        const int32_t first_face = mat->lit_head;
         uint32_t start = idx_out;
         idx_out = VK_World_EmitFaceListIndices(mat->lit_head, dst, idx_out, cap);
         uint32_t count = idx_out - start;
         mat->lit_head = -1;
         mat->lit_tail = -1;
+        if (count > 0 && mat->texture_handle > 0 && first_face >= 0) {
+            float dist = Distance(fd->vieworg, vk_world.face_infos[first_face].center);
+            VK_UI_TouchImageForStreaming(mat->texture_handle, dist);
+        }
         if (count > 0 && vk_world.opaque_runs &&
             vk_world.opaque_run_count < vk_world.opaque_run_capacity) {
             vk_world.opaque_runs[vk_world.opaque_run_count++] = (vk_world_draw_run_t){
@@ -7578,6 +7690,160 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
     return true;
 }
 
+static bool VK_World_BuildReflectionLists(const vec3_t pvs_org)
+{
+    vk_world.reflect_run_count = 0;
+    vk_world.reflect_sky_first_index = 0;
+    vk_world.reflect_sky_index_count = 0;
+    if (!vk_world.bsp || !vk_world.bsp->nodes || !vk_world.face_infos ||
+        !vk_world.materials || !vk_world.total_world_indices) {
+        return false;
+    }
+    if (!VK_World_EnsureReflectIndexBuffers(vk_world.total_world_indices)) {
+        return false;
+    }
+    const uint32_t need_cap = max(vk_world.opaque_run_capacity, vk_world.material_count);
+    if (vk_world.reflect_run_capacity < need_cap) {
+        vk_world_draw_run_t *runs = malloc((size_t)need_cap * sizeof(*runs));
+        if (!runs) {
+            return false;
+        }
+        free(vk_world.reflect_runs);
+        vk_world.reflect_runs = runs;
+        vk_world.reflect_run_capacity = need_cap;
+    }
+
+    vk_world_frame_buffer_t *frame = VK_World_CurrentFrameBuffer();
+    if (!frame || !frame->reflect_index_mapped || !frame->reflect_index_capacity) {
+        return false;
+    }
+
+    const bsp_t *bsp = vk_world.bsp;
+    if (!++vk_world.drawframe) {
+        vk_world.drawframe = 1;
+    }
+    const unsigned mark = vk_world.drawframe;
+
+    const bool novis = (vk_gl_novis && vk_gl_novis->integer) ||
+                       Q1_BSP_ShouldBypassPVSForUnvisedWater(bsp);
+    const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, pvs_org);
+    int cluster1 = leaf ? leaf->cluster : -1;
+    int cluster2 = cluster1;
+    if (leaf) {
+        vec3_t tmp;
+        VectorCopy(pvs_org, tmp);
+        tmp[2] += leaf->contents[0] ? 16.0f : -16.0f;
+        const mleaf_t *leaf2 = BSP_PointLeaf(bsp->nodes, tmp);
+        if (leaf2 && !(leaf2->contents[0] & CONTENTS_SOLID)) {
+            cluster2 = leaf2->cluster;
+        }
+    }
+
+    if (!bsp->vis || novis || cluster1 == -1) {
+        for (int i = 0; i < bsp->numleafs; ++i) {
+            const mleaf_t *l = &bsp->leafs[i];
+            if (l->contents[0] == CONTENTS_SOLID) {
+                continue;
+            }
+            for (int k = 0; k < l->numleaffaces; ++k) {
+                l->firstleafface[k]->drawframe = mark;
+            }
+        }
+    } else {
+        visrow_t vis1, vis2;
+        BSP_ClusterVis(bsp, &vis1, cluster1, DVIS_PVS);
+        if (cluster1 != cluster2 && cluster2 >= 0) {
+            BSP_ClusterVis(bsp, &vis2, cluster2, DVIS_PVS);
+            int longs = VIS_FAST_LONGS(bsp->visrowsize);
+            for (int i = 0; i < longs; ++i) {
+                vis1.l[i] |= vis2.l[i];
+            }
+        }
+        for (int i = 0; i < bsp->numleafs; ++i) {
+            const mleaf_t *l = &bsp->leafs[i];
+            if (l->contents[0] == CONTENTS_SOLID) {
+                continue;
+            }
+            int c = l->cluster;
+            if (c < 0 || !Q_IsBitSet(vis1.b, c)) {
+                continue;
+            }
+            for (int k = 0; k < l->numleaffaces; ++k) {
+                l->firstleafface[k]->drawframe = mark;
+            }
+        }
+    }
+
+    int32_t sky_head = -1;
+    int32_t sky_tail = -1;
+    for (uint32_t fi = 0; fi < vk_world.face_info_count; ++fi) {
+        if (bsp->faces[fi].drawframe != mark) {
+            continue;
+        }
+        vk_world_face_info_t *info = &vk_world.face_infos[fi];
+        if (info->num_indices == 0) {
+            continue;
+        }
+        if (info->flags & VK_WORLD_BATCH_SKY) {
+            info->next_visible = -1;
+            if (sky_head == -1) {
+                sky_head = (int32_t)fi;
+            } else {
+                vk_world.face_infos[sky_tail].next_visible = (int32_t)fi;
+            }
+            sky_tail = (int32_t)fi;
+            continue;
+        }
+        if (info->material_id == UINT32_MAX || (info->flags & VK_WORLD_BATCH_ALPHA)) {
+            continue;
+        }
+        if (info->vertex_flags & VK_WORLD_VERTEX_REFLECT) {
+            continue;
+        }
+        vk_world_material_t *mat = &vk_world.materials[info->material_id];
+        info->next_visible = -1;
+        if (mat->unlit_head == -1) {
+            mat->unlit_head = (int32_t)fi;
+        } else {
+            vk_world.face_infos[mat->unlit_tail].next_visible = (int32_t)fi;
+        }
+        mat->unlit_tail = (int32_t)fi;
+    }
+
+    uint32_t *dst = frame->reflect_index_mapped;
+    const uint32_t cap = frame->reflect_index_capacity;
+    uint32_t idx_out = 0;
+    for (uint32_t m = 0; m < vk_world.material_count; ++m) {
+        vk_world_material_t *mat = &vk_world.materials[m];
+        if (mat->unlit_head == -1) {
+            continue;
+        }
+        uint32_t start = idx_out;
+        idx_out = VK_World_EmitFaceListIndices(mat->unlit_head, dst, idx_out, cap);
+        uint32_t count = idx_out - start;
+        mat->unlit_head = -1;
+        mat->unlit_tail = -1;
+        if (count > 0 && vk_world.reflect_runs &&
+            vk_world.reflect_run_count < vk_world.reflect_run_capacity) {
+            vk_world.reflect_runs[vk_world.reflect_run_count++] = (vk_world_draw_run_t){
+                .first_index = start,
+                .index_count = count,
+                .descriptor_set = mat->descriptor_set,
+                .flags = mat->flags,
+                .vertex_flags = mat->vertex_flags,
+                .has_dlights = true,
+            };
+        }
+    }
+    if (sky_head != -1) {
+        uint32_t sky_start = idx_out;
+        idx_out = VK_World_EmitFaceListIndices(sky_head, dst, idx_out, cap);
+        vk_world.reflect_sky_first_index = sky_start;
+        vk_world.reflect_sky_index_count = idx_out - sky_start;
+    }
+    return vk_world.reflect_run_count > 0 || vk_world.reflect_sky_index_count > 0;
+}
+
 void VK_World_RenderFrame(const refdef_t *fd) {
   VK_World_ClearFrame();
 
@@ -7618,7 +7884,8 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   float reflect_vp_mat[16];
   memset(reflect_vp_mat, 0, sizeof(reflect_vp_mat));
   const bool want_water_reflect = vk_r_reflectivewater && vk_r_reflectivewater->integer > 0;
-  if ((want_water_reflect || vk_world.has_reflect_faces) &&
+  const bool want_portals_global = R_Portals_IsEnabled();
+  if ((want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
       vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->edges && vk_world.bsp->vertices &&
       vk_world.ctx && vk_world.ctx->scene_extent.width > 0 && vk_world.ctx->scene_extent.height > 0) {
     vec3_t best_n = { 0.0f, 0.0f, 1.0f };
@@ -7626,18 +7893,41 @@ void VK_World_RenderFrame(const refdef_t *fd) {
     bool best_mirror = false;
     bool found = false;
     float best_dist2 = 2048.0f * 2048.0f;
+    int best_face_idx = -1;
     const bsp_t *bsp = vk_world.bsp;
+    const bool want_portals = R_Portals_IsEnabled();
+    const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
+    vec3_t view_fwd;
+    AngleVectors(fd->viewangles, view_fwd, NULL, NULL);
+    visrow_t pvs_buf;
+    const byte *pvs = NULL;
+    if (bsp->nodes && bsp->vis) {
+      const mleaf_t *cam_leaf = BSP_PointLeaf(bsp->nodes, fd->vieworg);
+      if (cam_leaf && cam_leaf->cluster >= 0) {
+        BSP_ClusterVis(bsp, &pvs_buf, cam_leaf->cluster, DVIS_PVS);
+        pvs = pvs_buf.b;
+      }
+    }
+    r_portal_desc_t pdesc = { 0 };
     for (int i = 0; i < bsp->numfaces; ++i) {
       const mface_t *face = &bsp->faces[i];
       if (!face->plane || !face->texinfo || face->numsurfedges < 3)
         continue;
       const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
           ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-      const bool is_mirror = Q_stristr(face->texinfo->name, "mirror") ||
-                             Q_stristr(face->texinfo->name, "reflect") ||
+      const char *tname = face->texinfo->name;
+      const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+      const bool is_mirror = Q_stristr(tname, "mirror") ||
+                             Q_stristr(tname, "reflect") ||
                              (fsc && fsc->mirror);
+      const bool is_portal = want_portals &&
+          ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal") != NULL);
+      const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
+          : ((fmat && fmat->camera_target[0]) ? fmat->camera_target : NULL);
+      const bool is_camera = want_portals && has_map_cams &&
+          (cam_tgt != NULL || Q_stristr(tname, "camera") != NULL || Q_stristr(tname, "monitor") != NULL);
       const bool is_water = want_water_reflect && (face->texinfo->draw_flags & SURF_WARP) != 0;
-      if (!is_mirror && !is_water)
+      if (!is_mirror && !is_portal && !is_camera && !is_water)
         continue;
       vec3_t fn;
       float fd_dist;
@@ -7648,39 +7938,92 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorCopy(face->plane->normal, fn);
         fd_dist = face->plane->dist;
       }
-      if (is_water && !is_mirror && fn[2] < 0.85f)
+      if (is_water && !is_mirror && !is_portal && !is_camera && fn[2] < 0.85f)
         continue;
       if (DotProduct(fd->vieworg, fn) - fd_dist <= 1.0f)
         continue;
       vec3_t center = { 0.0f, 0.0f, 0.0f };
       int vcnt = 0;
+      bool any_in_front = false;
       for (int k = 0; k < face->numsurfedges; ++k) {
         const msurfedge_t *se = &face->firstsurfedge[k];
         if ((int)se->edge < bsp->numedges) {
           uint32_t vidx = bsp->edges[se->edge].v[se->vert];
           if ((int)vidx < bsp->numvertices) {
-            VectorAdd(center, bsp->vertices[vidx].point, center);
+            const float *vp = bsp->vertices[vidx].point;
+            VectorAdd(center, vp, center);
             vcnt++;
+            vec3_t to_v;
+            VectorSubtract(vp, fd->vieworg, to_v);
+            if (DotProduct(to_v, view_fwd) > 0.0f)
+              any_in_front = true;
           }
         }
       }
-      if (vcnt == 0)
+      if (vcnt == 0 || !any_in_front)
         continue;
       VectorScale(center, 1.0f / (float)vcnt, center);
+      if (pvs && bsp->nodes) {
+        vec3_t probe;
+        VectorMA(center, 2.0f, fn, probe);
+        const mleaf_t *fleaf = BSP_PointLeaf(bsp->nodes, probe);
+        if (fleaf && fleaf->cluster >= 0 && !Q_IsBitSet(pvs, fleaf->cluster))
+          continue;
+      }
+      const bool is_special = is_mirror || is_portal || is_camera;
       const float d2 = DistanceSquared(center, fd->vieworg);
-      if (!found || (is_mirror && !best_mirror) ||
-          (is_mirror == best_mirror && d2 < best_dist2)) {
+      if (d2 > 2048.0f * 2048.0f)
+        continue;
+      if (!found || (is_special && !best_mirror) ||
+          (is_special == best_mirror && d2 < best_dist2)) {
         VectorCopy(fn, best_n);
         best_d = fd_dist;
-        best_mirror = is_mirror;
+        best_mirror = is_special;
         best_dist2 = d2;
+        best_face_idx = i;
         found = true;
+        memset(&pdesc, 0, sizeof(pdesc));
+        pdesc.active = true;
+        pdesc.surface_key = (uint32_t)(i + 1);
+        VectorCopy(center, pdesc.src_origin);
+        VectorCopy(fn, pdesc.src_normal);
+        pdesc.src_dist = fd_dist;
+        if (is_camera || is_portal) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 75.0f;
+          bool dst_is_portal = false;
+          if (R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)) {
+            if (is_portal && dst_is_portal) {
+              pdesc.kind = R_PORTAL_KIND_PORTAL;
+              VectorCopy(dst_o, pdesc.dst_origin);
+              VectorCopy(dst_a, pdesc.dst_angles);
+              vec3_t fwd;
+              AngleVectors(dst_a, fwd, NULL, NULL);
+              VectorCopy(fwd, pdesc.dst_normal);
+              pdesc.dst_dist = DotProduct(fwd, dst_o);
+            } else {
+              pdesc.kind = R_PORTAL_KIND_CAMERA;
+              VectorCopy(dst_o, pdesc.dst_origin);
+              VectorCopy(dst_a, pdesc.dst_angles);
+              pdesc.fov_x = dst_fov;
+              pdesc.fov_y = dst_fov * 0.75f;
+            }
+          } else {
+            pdesc.kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else {
+          pdesc.kind = R_PORTAL_KIND_MIRROR;
+        }
       }
     }
+    r_portal_stats_t vk_pstats = { 0 };
     if (found) {
-      const float rscale = R_PlanarReflect_ClampScale(
-          vk_r_reflectivewater_scale ? vk_r_reflectivewater_scale->value
-                                     : R_REFLECT_SCALE_DEFAULT);
+      r_portal_params_t pparams;
+      R_Portals_GetParams(&pparams);
+      const float rscale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
+          ? pparams.res_scale
+          : R_PlanarReflect_ClampScale(vk_r_reflectivewater_scale ? vk_r_reflectivewater_scale->value
+                                                                  : R_REFLECT_SCALE_DEFAULT);
       vk_world.reflect_extent.width = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.width * rscale + 0.5f));
       vk_world.reflect_extent.height = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.height * rscale + 0.5f));
 
@@ -7691,54 +8034,201 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorSubtract(bsp->nodes[0].maxs, bsp->nodes[0].mins, extents);
         zfar = max(2048.0f, VectorLength(extents) * 4.0f);
       }
-      renderer_view_push_t orig_vp;
-      R_BuildViewPush(fd, znear, zfar, &orig_vp);
 
-      float refl_mat[16], view_reflected[16], proj_oblique[16];
-      R_PlanarReflect_BuildMatrix(best_n, best_d, refl_mat);
-      /* Multiply column-major view * refl_mat */
-      for (int col = 0; col < 4; ++col) {
-        for (int row = 0; row < 4; ++row) {
-          view_reflected[col * 4 + row] =
-              orig_vp.view[0 * 4 + row] * refl_mat[col * 4 + 0] +
-              orig_vp.view[1 * 4 + row] * refl_mat[col * 4 + 1] +
-              orig_vp.view[2 * 4 + row] * refl_mat[col * 4 + 2] +
-              orig_vp.view[3 * 4 + row] * refl_mat[col * 4 + 3];
+      r_portal_subview_t subview;
+      const bool use_portal_subview =
+          pparams.enabled &&
+          (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA) &&
+          R_Portals_BuildSubview(&pdesc, fd->vieworg, fd->viewangles,
+                                 fd->fov_x, fd->fov_y,
+                                 vk_world.ctx->scene_extent.width,
+                                 vk_world.ctx->scene_extent.height,
+                                 rscale, 0u, &subview);
+      if (use_portal_subview) {
+        refdef_t sub_fd = *fd;
+        VectorCopy(subview.vieworg, sub_fd.vieworg);
+        VectorCopy(subview.viewangles, sub_fd.viewangles);
+        sub_fd.fov_x = subview.fov_x;
+        sub_fd.fov_y = subview.fov_y;
+        renderer_view_push_t sub_vp;
+        R_BuildViewPush(&sub_fd, znear, zfar, &sub_vp);
+        float proj_oblique[16];
+        memcpy(proj_oblique, sub_vp.proj, sizeof(proj_oblique));
+        if (subview.use_oblique_clip) {
+          vec3_t sub_axis[3], cam_right;
+          AnglesToAxis(subview.viewangles, sub_axis);
+          VectorNegate(sub_axis[1], cam_right);
+          vec4_t clip_plane_cam;
+          R_Portals_WorldPlaneToCameraSpace(subview.clip_plane_normal, subview.clip_plane_dist,
+                                            subview.vieworg, cam_right, sub_axis[2], sub_axis[0],
+                                            clip_plane_cam);
+          /* vk_world.vert maps GL [-1, 1] clip.z to Vulkan [0, 1] via (z + w) * 0.5 */
+          R_PlanarReflect_ObliqueProjectionGL(proj_oblique, clip_plane_cam);
         }
-      }
-      memcpy(proj_oblique, orig_vp.proj, sizeof(proj_oblique));
-      vec3_t p_on_plane;
-      VectorScale(best_n, best_d, p_on_plane);
-      vec3_t cam_n, cam_p;
-      cam_n[0] = view_reflected[0] * best_n[0] + view_reflected[4] * best_n[1] + view_reflected[8] * best_n[2];
-      cam_n[1] = view_reflected[1] * best_n[0] + view_reflected[5] * best_n[1] + view_reflected[9] * best_n[2];
-      cam_n[2] = view_reflected[2] * best_n[0] + view_reflected[6] * best_n[1] + view_reflected[10] * best_n[2];
-      cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
-      cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
-      cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
-      vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
-      if (clip_plane_cam[2] < 0.0f) {
-        clip_plane_cam[0] = -clip_plane_cam[0];
-        clip_plane_cam[1] = -clip_plane_cam[1];
-        clip_plane_cam[2] = -clip_plane_cam[2];
-        clip_plane_cam[3] = -clip_plane_cam[3];
-      }
-      R_PlanarReflect_ObliqueProjectionVK(proj_oblique, clip_plane_cam);
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            reflect_vp_mat[col * 4 + row] =
+                proj_oblique[0 * 4 + row] * sub_vp.view[col * 4 + 0] +
+                proj_oblique[1 * 4 + row] * sub_vp.view[col * 4 + 1] +
+                proj_oblique[2 * 4 + row] * sub_vp.view[col * 4 + 2] +
+                proj_oblique[3 * 4 + row] * sub_vp.view[col * 4 + 3];
+          }
+        }
+      } else {
+        renderer_view_push_t orig_vp;
+        R_BuildViewPush(fd, znear, zfar, &orig_vp);
 
-      for (int col = 0; col < 4; ++col) {
-        for (int row = 0; row < 4; ++row) {
-          reflect_vp_mat[col * 4 + row] =
-              proj_oblique[0 * 4 + row] * view_reflected[col * 4 + 0] +
-              proj_oblique[1 * 4 + row] * view_reflected[col * 4 + 1] +
-              proj_oblique[2 * 4 + row] * view_reflected[col * 4 + 2] +
-              proj_oblique[3 * 4 + row] * view_reflected[col * 4 + 3];
+        float refl_mat[16], view_reflected[16], proj_oblique[16];
+        R_PlanarReflect_BuildMatrix(best_n, best_d, refl_mat);
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            view_reflected[col * 4 + row] =
+                orig_vp.view[0 * 4 + row] * refl_mat[col * 4 + 0] +
+                orig_vp.view[1 * 4 + row] * refl_mat[col * 4 + 1] +
+                orig_vp.view[2 * 4 + row] * refl_mat[col * 4 + 2] +
+                orig_vp.view[3 * 4 + row] * refl_mat[col * 4 + 3];
+          }
+        }
+        memcpy(proj_oblique, orig_vp.proj, sizeof(proj_oblique));
+        vec3_t p_on_plane;
+        VectorScale(best_n, best_d, p_on_plane);
+        vec3_t cam_n, cam_p;
+        cam_n[0] = view_reflected[0] * best_n[0] + view_reflected[4] * best_n[1] + view_reflected[8] * best_n[2];
+        cam_n[1] = view_reflected[1] * best_n[0] + view_reflected[5] * best_n[1] + view_reflected[9] * best_n[2];
+        cam_n[2] = view_reflected[2] * best_n[0] + view_reflected[6] * best_n[1] + view_reflected[10] * best_n[2];
+        cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
+        cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
+        cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
+        vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+        if (clip_plane_cam[3] > 0.0f) {
+          clip_plane_cam[0] = -clip_plane_cam[0];
+          clip_plane_cam[1] = -clip_plane_cam[1];
+          clip_plane_cam[2] = -clip_plane_cam[2];
+          clip_plane_cam[3] = -clip_plane_cam[3];
+        }
+        /* vk_world.vert maps GL [-1, 1] clip.z to Vulkan [0, 1] via (z + w) * 0.5 */
+        R_PlanarReflect_ObliqueProjectionGL(proj_oblique, clip_plane_cam);
+
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            reflect_vp_mat[col * 4 + row] =
+                proj_oblique[0 * 4 + row] * view_reflected[col * 4 + 0] +
+                proj_oblique[1 * 4 + row] * view_reflected[col * 4 + 1] +
+                proj_oblique[2 * 4 + row] * view_reflected[col * 4 + 2] +
+                proj_oblique[3 * 4 + row] * view_reflected[col * 4 + 3];
+          }
         }
       }
       memcpy(vk_world.reflect_push.view_proj, reflect_vp_mat, sizeof(vk_world.reflect_push.view_proj));
+      if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+        /* Linked walk-through portal: source face projects with main camera VP
+         * because subview_vp * T_src_to_dst * p_src == main_vp * p_src. */
+        memcpy(reflect_vp_mat, vk_world.frame_push.view_proj, sizeof(reflect_vp_mat));
+      } else if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
+          best_face_idx >= 0 && best_face_idx < bsp->numfaces) {
+        const mface_t *mface = &bsp->faces[best_face_idx];
+        const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
+        vec3_t pts[256];
+        int npts = 0;
+        for (int k = 0; k < mface->numsurfedges && npts < 256; ++k) {
+          const msurfedge_t *se = &mface->firstsurfedge[k];
+          if ((int)se->edge < bsp->numedges) {
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx < bsp->numvertices) {
+              VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+              npts++;
+            }
+          }
+        }
+        /* Merge coplanar BSP-split sibling faces of the same monitor panel */
+        if (mtex && npts > 0) {
+          for (int fi = 0; fi < bsp->numfaces && npts < 256; ++fi) {
+            if (fi == best_face_idx)
+              continue;
+            const mface_t *sf = &bsp->faces[fi];
+            if (!sf->plane || !sf->texinfo || sf->numsurfedges < 3 ||
+                Q_stricmp(sf->texinfo->name, mtex) != 0)
+              continue;
+            vec3_t sfn;
+            float sfd;
+            if (sf->drawflags & DSURF_PLANEBACK) {
+              VectorNegate(sf->plane->normal, sfn);
+              sfd = -sf->plane->dist;
+            } else {
+              VectorCopy(sf->plane->normal, sfn);
+              sfd = sf->plane->dist;
+            }
+            if (DotProduct(sfn, best_n) < 0.99f || fabsf(sfd - best_d) > 1.0f)
+              continue;
+            vec3_t sc = { 0.0f, 0.0f, 0.0f };
+            int sv = 0;
+            for (int k = 0; k < sf->numsurfedges; ++k) {
+              const msurfedge_t *se = &sf->firstsurfedge[k];
+              if ((int)se->edge < bsp->numedges) {
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx < bsp->numvertices) {
+                  VectorAdd(sc, bsp->vertices[vidx].point, sc);
+                  sv++;
+                }
+              }
+            }
+            if (sv == 0)
+              continue;
+            VectorScale(sc, 1.0f / (float)sv, sc);
+            if (DistanceSquared(sc, pdesc.src_origin) > 192.0f * 192.0f)
+              continue;
+            for (int k = 0; k < sf->numsurfedges && npts < 256; ++k) {
+              const msurfedge_t *se = &sf->firstsurfedge[k];
+              if ((int)se->edge < bsp->numedges) {
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx < bsp->numvertices) {
+                  VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+                  npts++;
+                }
+              }
+            }
+          }
+        }
+        R_Portals_BuildMonitorProjection(pts, npts, best_n, reflect_vp_mat);
+      }
       vk_world.reflect_is_mirror = best_mirror;
       vk_world.reflect_active = true;
+      if (use_portal_subview) {
+        VectorCopy(subview.vieworg, vk_world.reflect_vieworg);
+      } else {
+        R_PlanarReflect_MirrorPoint(fd->vieworg, best_n, best_d, vk_world.reflect_vieworg);
+      }
+      vec3_t pvs_root;
+      if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+        VectorMA(pdesc.dst_origin, 2.0f, pdesc.dst_normal, pvs_root);
+      } else if (use_portal_subview) {
+        VectorCopy(subview.vieworg, pvs_root);
+      } else {
+        VectorCopy(fd->vieworg, pvs_root);
+      }
+      VK_World_BuildReflectionLists(pvs_root);
       reflect_strength = best_mirror ? -0.88f : 1.0f;
+      if (pparams.enabled) {
+        static r_portal_lru_pool_t vk_portal_lru;
+        static bool vk_portal_lru_init = false;
+        static uint64_t vk_portal_frame = 0;
+        if (!vk_portal_lru_init) {
+          R_Portals_LruInit(&vk_portal_lru, pparams.max_subviews);
+          vk_portal_lru_init = true;
+        }
+        bool lru_reused = false;
+        R_Portals_LruAcquire(&vk_portal_lru, pdesc.surface_key,
+                             vk_world.reflect_extent.width,
+                             vk_world.reflect_extent.height,
+                             ++vk_portal_frame, &lru_reused);
+        vk_pstats.active = true;
+        vk_pstats.subviews_rendered = 1u;
+        vk_pstats.lru_slots_allocated = 1u;
+        vk_pstats.vram_bytes = (uint64_t)vk_world.reflect_extent.width *
+                               (uint64_t)vk_world.reflect_extent.height * 8ULL;
+      }
     }
+    R_Portals_SetRuntimeStats(&vk_pstats);
   }
   const float caustics_str = (vk_r_caustics && vk_r_caustics->value > 0.0f)
       ? Q_clipf(vk_r_caustics->value, 0.0f, 3.0f) : 0.0f;
@@ -8018,7 +8508,8 @@ static bool VK_World_BindFrame(VkCommandBuffer cmd, const VkExtent2D *extent,
 static void VK_World_RecordScripted(VkCommandBuffer cmd, const VkExtent2D *extent,
                                     VkDescriptorSet scene_descriptor_set, bool alpha_pass);
 
-void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
+void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
+                           VkDescriptorSet scene_descriptor_set)
 {
     if (!VK_World_CanRecord(extent)) {
         return;
@@ -8029,7 +8520,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
                                     vk_world.showtris_position_count);
 
     VkBuffer world_buffers[2];
-    if (!VK_World_BindFrame(cmd, extent, VK_NULL_HANDLE, world_buffers)) {
+    if (!VK_World_BindFrame(cmd, extent, scene_descriptor_set, world_buffers)) {
         return;
     }
 
@@ -8145,7 +8636,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
 
             /* Rebind standard pipeline layout state for remaining runs/sky portals */
             if (vk_world.opaque_run_count > 0 || render_sky_portals) {
-                VK_World_BindFrame(cmd, extent, VK_NULL_HANDLE, world_buffers);
+                VK_World_BindFrame(cmd, extent, scene_descriptor_set, world_buffers);
             }
         }
     }
@@ -8346,7 +8837,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
     }
 
     if (vk_world.script_face_count > 0) {
-        VK_World_RecordScripted(cmd, extent, VK_NULL_HANDLE, false);
+        VK_World_RecordScripted(cmd, extent, scene_descriptor_set, false);
     }
 
     if (!vk_world.first_draw_logged) {
@@ -8457,6 +8948,29 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         const uint32_t vflags = has_lm ? VK_WORLD_VERTEX_LIGHTMAPPED : VK_WORLD_VERTEX_FULLBRIGHT;
         color_t col = dp->color;
         col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+        /* REND-18: Physically reactive decals (wet Fresnel blood / matte scorch grime). */
+        r_rend18_params_t r18_dec_p;
+        R_BlueNoise_GetParams(&r18_dec_p);
+        if (r18_dec_p.reactive_decals) {
+            float rough_m = 0.7f, metal_m = 0.0f, cc_m = 0.0f;
+            R_Rend18_ReactiveDecalMaterial((int)dp->kind, alphas[i],
+                                           &rough_m, &metal_m, &cc_m);
+            if (cc_m > 0.10f) {
+                vec3_t vdir;
+                VectorSubtract(vk_world.current_fd->vieworg, dp->verts[0].pos, vdir);
+                VectorNormalize(vdir);
+                float ndv = Q_clipf(DotProduct(dp->normal, vdir), 0.0f, 1.0f);
+                float fres = powf(1.0f - ndv, 4.0f) * cc_m * (1.0f - rough_m);
+                float wet_boost = 1.0f + fres * 0.55f;
+                col.r = (byte)Q_clip((int)(col.r * wet_boost + fres * 28.0f), 0, 255);
+                col.g = (byte)Q_clip((int)(col.g * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+                col.b = (byte)Q_clip((int)(col.b * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+            } else if (rough_m > 0.85f) {
+                col.r = (byte)Q_clip((int)(col.r * 0.85f), 0, 255);
+                col.g = (byte)Q_clip((int)(col.g * 0.85f), 0, 255);
+                col.b = (byte)Q_clip((int)(col.b * 0.85f), 0, 255);
+            }
+        }
 
         vec2_t lm0 = { 0.0f, 0.0f };
         if (has_lm) {
@@ -8525,6 +9039,24 @@ bool VK_World_HasPlanarReflection(VkExtent2D *out_extent)
     if (out_extent) {
         *out_extent = vk_world.reflect_extent;
     }
+    return true;
+}
+
+bool VK_World_GetReflectViewProj(float out_vp[16])
+{
+    if (!vk_world.initialized || !vk_world.frame_active || !vk_world.reflect_active || !out_vp) {
+        return false;
+    }
+    memcpy(out_vp, vk_world.reflect_push.view_proj, sizeof(vk_world.reflect_push.view_proj));
+    return true;
+}
+
+bool VK_World_GetReflectViewOrigin(vec3_t out_org)
+{
+    if (!vk_world.initialized || !vk_world.frame_active || !vk_world.reflect_active || !out_org) {
+        return false;
+    }
+    VectorCopy(vk_world.reflect_vieworg, out_org);
     return true;
 }
 
@@ -8638,6 +9170,21 @@ static bool VK_World_EnsureReflectPipeline(vk_context_t *ctx)
     VkResult res = vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                              &pinfo, NULL, &vk_world.pipeline_reflect_opaque);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+    if (res == VK_SUCCESS && !vk_world.pipeline_reflect_sky) {
+        VkShaderModule sky_frag = VK_NULL_HANDLE;
+        VkShaderModuleCreateInfo sfinfo = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = vk_world_sky_frag_spv_size,
+            .pCode = vk_world_sky_frag_spv,
+        };
+        if (vkCreateShaderModule(ctx->device, &sfinfo, NULL, &sky_frag) == VK_SUCCESS) {
+            stages[1].module = sky_frag;
+            ds.depthWriteEnable = VK_FALSE;
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                      &pinfo, NULL, &vk_world.pipeline_reflect_sky);
+            vkDestroyShaderModule(ctx->device, sky_frag, NULL);
+        }
+    }
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     return res == VK_SUCCESS && vk_world.pipeline_reflect_opaque != VK_NULL_HANDLE;
 }
@@ -8647,7 +9194,7 @@ static uint32_t VK_World_PrepareScripted(bool alpha_pass);
 void VK_World_RecordReflectionOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     if (!VK_World_CanRecord(extent) || !vk_world.reflect_active ||
-        (!vk_world.opaque_run_count && !vk_world.script_face_count)) {
+        (!vk_world.reflect_run_count && !vk_world.opaque_run_count && !vk_world.script_face_count)) {
         return;
     }
     if (!VK_World_EnsureReflectPipeline(vk_world.ctx)) {
@@ -8657,13 +9204,21 @@ void VK_World_RecordReflectionOpaque(VkCommandBuffer cmd, const VkExtent2D *exte
     if (!VK_World_BindFrame(cmd, extent, VK_NULL_HANDLE, world_buffers)) {
         return;
     }
+    vk_world_frame_buffer_t *fb_refl = VK_World_CurrentFrameBuffer();
+    const bool use_refl_runs = (vk_world.reflect_run_count > 0 && fb_refl && fb_refl->reflect_index_buffer);
+    if (use_refl_runs) {
+        vkCmdBindIndexBuffer(cmd, fb_refl->reflect_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+    }
     vkCmdPushConstants(cmd, vk_world.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
                        0, sizeof(vk_world.reflect_push), &vk_world.reflect_push);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_world.pipeline_reflect_opaque);
     VkDescriptorSet last_set = VK_NULL_HANDLE;
-    for (uint32_t i = 0; i < vk_world.opaque_run_count; ++i) {
-        const vk_world_draw_run_t *run = &vk_world.opaque_runs[i];
-        if (!run->index_count || !run->descriptor_set) {
+    const vk_world_draw_run_t *runs = use_refl_runs ? vk_world.reflect_runs : vk_world.opaque_runs;
+    const uint32_t run_count = use_refl_runs ? vk_world.reflect_run_count : vk_world.opaque_run_count;
+    for (uint32_t i = 0; i < run_count; ++i) {
+        const vk_world_draw_run_t *run = &runs[i];
+        if (!run->index_count || !run->descriptor_set ||
+            (run->vertex_flags & VK_WORLD_VERTEX_REFLECT) != 0u) {
             continue;
         }
         if (run->descriptor_set != last_set) {
@@ -8673,6 +9228,29 @@ void VK_World_RecordReflectionOpaque(VkCommandBuffer cmd, const VkExtent2D *exte
             last_set = run->descriptor_set;
         }
         vkCmdDrawIndexed(cmd, run->index_count, 1, run->first_index, 0, 0);
+    }
+
+    if (use_refl_runs && vk_world.reflect_sky_index_count > 0 &&
+        vk_world.sky_enabled && vk_world.sky_array_descriptor_set &&
+        vk_world.pipeline_reflect_sky &&
+        (!vk_drawsky || vk_drawsky->integer != 0) &&
+        (!vk_fastsky || vk_fastsky->integer == 0)) {
+        VkDescriptorSet sky_lm_set = vk_world.sky_lightmap_white_set
+            ? vk_world.sky_lightmap_white_set : vk_world.lightmap_descriptor_set;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_world.pipeline_reflect_sky);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 0, 1,
+                                &vk_world.sky_array_descriptor_set, 0, NULL);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 1, 1,
+                                &sky_lm_set, 0, NULL);
+        vkCmdDrawIndexed(cmd, vk_world.reflect_sky_index_count, 1,
+                         vk_world.reflect_sky_first_index, 0, 0);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 1, 1,
+                                &vk_world.lightmap_descriptor_set, 0, NULL);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_world.pipeline_reflect_opaque);
+        last_set = VK_NULL_HANDLE;
     }
 
     const uint32_t script_draws = VK_World_PrepareScripted(false);
@@ -9563,7 +10141,7 @@ bool VK_World_UsesRefraction(void)
 
 void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
-    VK_World_RecordOpaque(cmd, extent);
+    VK_World_RecordOpaque(cmd, extent, VK_NULL_HANDLE);
     VK_World_RecordAlpha(cmd, extent, VK_NULL_HANDLE);
 }
 

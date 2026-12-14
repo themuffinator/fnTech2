@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/intreadwrite.h"
 #include "common/jobs.h"
 #include "common/sizebuf.h"
+#include "renderer/asset_residency.h"
 #include "system/system.h"
 #include "format/heretic2.h"
 #include "format/daikatana.h"
@@ -2615,6 +2616,18 @@ static image_t *find_or_load_image(const char *name, size_t len,
             check_for_glow_map(image);
     }
 
+    const int pic_w = image->upload_width;
+    const int pic_h = image->upload_height;
+    const bool pbr_want = R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+                          !(flags & IF_SPECIAL);
+    const bool pbr_pre = pbr_want && !image->texnum && pic && pic_w > 0 && pic_h > 0;
+    if (pbr_pre) {
+        /* Synthesize/load PBR maps from the clean pre-upload RGBA buffer using its
+         * true decoded dimensions (upload_width x upload_height), before IMG_Load
+         * can mutate pic in-place during lightscale/mipmap generation. */
+        GL_PBR_EnsureImage(image, pic, pic_w, pic_h, 0, 0);
+    }
+
     if (image->texnum) {
         // Already uploaded directly on GPU via IMG_LoadCompressed (PERF-08).
     } else if (type == IT_SKY && flags & IF_CLASSIC_SKY) {
@@ -2641,9 +2654,8 @@ static image_t *find_or_load_image(const char *name, size_t len,
         IMG_Load(image, pic);
     }
 
-    if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
-        !(flags & IF_SPECIAL)) {
-        GL_PBR_EnsureImage(image, pic, image->width, image->height, 0, 0);
+    if (pbr_want && !pbr_pre) {
+        GL_PBR_EnsureImage(image, NULL, 0, 0, 0, 0);
     }
 
     // don't need pics in memory after GL upload
@@ -3205,7 +3217,9 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
         IMG_Load(image, copy);
         if ((type == IT_WALL || type == IT_SKIN) &&
             !(name[0] == '*' && name[1] == '*') && R_Material_IsActive()) {
-            GL_PBR_EnsureImage(image, copy, width, height, 0, 0);
+            /* Pass the unmodified caller pic rather than copy, which IMG_Load
+             * may have modified in-place during mipmap generation. */
+            GL_PBR_EnsureImage(image, pic, width, height, 0, 0);
         }
     }
     Z_Free(copy);
@@ -3340,6 +3354,8 @@ void IMG_FreeUnused(void)
     int i, count = 0;
     const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
 
+    IMG_DrainMipStreaming();
+
     uint64_t lru_budget = 0;
     if (r_texture_lru_mb) {
         if (r_texture_lru_mb->integer < 0) {
@@ -3403,12 +3419,86 @@ void IMG_FreeUnused(void)
     if (count || retained)
         Com_DPrintf("%s: %i images freed, %u retained in cross-map LRU\n",
                     __func__, count, retained);
+    IMG_UpdateAssetResidency((uint32_t)count);
+}
+
+bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w, int *out_h)
+{
+    if (!img || !img->name[0] || !out_pic || !out_w || !out_h)
+        return false;
+    *out_pic = NULL;
+    *out_w = 0;
+    *out_h = 0;
+
+    void *raw = NULL;
+    int len = FS_LoadFile(img->name, &raw);
+    if (!raw || len <= 0) {
+        if (raw)
+            FS_FreeFile(raw);
+        return false;
+    }
+
+    const char *ext = COM_FileExtension(img->name);
+    if (ext && *ext == '.')
+        ext++;
+    int fmt = IM_MAX;
+    if (ext && *ext) {
+        for (int i = 0; i < IM_MAX; i++) {
+            if (img_loaders[i].ext[0] && !Q_stricmp(ext, img_loaders[i].ext)) {
+                fmt = i;
+                break;
+            }
+        }
+    }
+    if (fmt >= IM_MAX || !img_loaders[fmt].load) {
+        FS_FreeFile(raw);
+        return false;
+    }
+
+    image_t tmp = *img;
+    byte *pic = NULL;
+    int ret = img_loaders[fmt].load((const byte *)raw, (size_t)len, &tmp, &pic);
+    FS_FreeFile(raw);
+    if (ret < 0 || !pic || tmp.upload_width <= 0 || tmp.upload_height <= 0) {
+        if (pic)
+            IMG_FreePixels(pic);
+        return false;
+    }
+
+    *out_pic = pic;
+    *out_w = tmp.upload_width;
+    *out_h = tmp.upload_height;
+    return true;
+}
+
+void IMG_UpdateAssetResidency(uint32_t evictions)
+{
+    static uint32_t gl_tex_evictions_total = 0;
+    gl_tex_evictions_total += evictions;
+    uint64_t vram = 0;
+    uint32_t cnt = 0;
+    for (int i = R_NUM_AUTO_IMG; i < r_numImages; i++) {
+        const image_t *img = &r_images[i];
+        if (!img->name[0] || !img->texnum)
+            continue;
+        cnt++;
+        vram += img->gpu_bytes
+            ? (uint64_t)img->gpu_bytes
+            : (uint64_t)max(img->upload_width, 1) * (uint64_t)max(img->upload_height, 1) * 4ULL;
+    }
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, vram, cnt,
+                                 gl_tex_evictions_total + ms.demotion_count,
+                                 R_MipStream_GetBudgetBytes());
 }
 
 void IMG_FreeAll(void)
 {
     image_t *image;
     int i, count = 0;
+
+    IMG_DrainMipStreaming();
 
     for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
         if (!image->name[0])
@@ -3428,6 +3518,8 @@ void IMG_FreeAll(void)
 
     // &r_images[0] == R_NOTEXTURE
     r_numImages = R_NUM_AUTO_IMG;
+    R_MipStream_Reset();
+    IMG_UpdateAssetResidency((uint32_t)count);
 }
 
 /*

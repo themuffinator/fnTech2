@@ -81,6 +81,11 @@ typedef struct image_s {
     float           pbr_parallax_scale;
     float           pbr_ior;
     float           pbr_emissive_scale;
+    float           pbr_sss_strength;
+    vec3_t          pbr_sss_color;
+    float           pbr_clearcoat_strength;
+    float           pbr_clearcoat_roughness;
+    float           pbr_wetness_scale;
     uint32_t        gpu_bytes; // estimated VRAM footprint (PERF-08/PERF-11)
     uint64_t        fs_generation; // FS_Restart generation for LRU validity (PERF-11)
     float           sl, sh, tl, th;
@@ -142,3 +147,9 @@ void GL_R_AttachRawGlowmap(image_t *base, int width, int height, const byte *glo
 void GL_R_AttachGlowmapFile(image_t *base, const char *path);
 void GL_R_UnregisterImage(qhandle_t handle);
 bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic);
+
+/* PERF-13: progressive mip streaming & unified asset residency hooks */
+bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w, int *out_h);
+void IMG_TickMipStreaming(uint64_t frame_num);
+void IMG_DrainMipStreaming(void);
+void IMG_UpdateAssetResidency(uint32_t evictions);

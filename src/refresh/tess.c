@@ -17,8 +17,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
 #include "renderer/decals.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/light_cookies.h"
+#include "renderer/map_lights.h"
+#include "renderer/material.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -324,6 +329,9 @@ void GL_DrawParticles(void)
         if (pstyle >= R_PARTICLES_ENHANCED && !(gl_showtris->integer & SHOWTRIS_FX)) {
             GL_EnsureParticleAtlas();
             const bool cam_underwater = (glr.fd.rdflags & RDF_UNDERWATER) != 0;
+            r_rend18_params_t r18_p;
+            R_BlueNoise_GetParams(&r18_p);
+            const r_gi_grid_t *smoke_gi = r18_p.smoke_lighting ? R_MapLights_GetGiGrid() : NULL;
             for (int pass = 0; pass < 2; pass++) {
                 const bool want_add = (pass == 1);
                 const glStateBits_t pbits =
@@ -386,6 +394,22 @@ void GL_DrawParticles(void)
                     const float u0 = (float)tile * 0.25f + (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
                     const float u1 = (float)(tile + 1) * 0.25f - (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
                     color.a = (byte)Q_clip((int)(color.a * p->alpha), 0, 255);
+                    if (r18_p.smoke_lighting && !is_add &&
+                        R_Rend18_IsSmokeParticle(p->color, (tile == R_PART_TILE_SMOKE) ? 1 : 0)) {
+                        vec3_t env_l = { 0.45f, 0.45f, 0.48f };
+                        if (smoke_gi && smoke_gi->valid) {
+                            GL_LightPoint(p->origin, env_l);
+                            for (int k = 0; k < 3; ++k) {
+                                env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
+                            }
+                        }
+                        float env_lum = 0.2126f * env_l[0] + 0.7152f * env_l[1] + 0.0722f * env_l[2];
+                        float absorb = Q_clipf(0.35f + env_lum * 0.75f, 0.20f, 1.0f);
+                        color.u8[0] = (byte)Q_clip((int)lroundf((float)color.u8[0] * env_l[0]), 0, 255);
+                        color.u8[1] = (byte)Q_clip((int)lroundf((float)color.u8[1] * env_l[1]), 0, 255);
+                        color.u8[2] = (byte)Q_clip((int)lroundf((float)color.u8[2] * env_l[2]), 0, 255);
+                        color.a = (byte)Q_clip((int)lroundf((float)color.a * absorb), 0, 255);
+                    }
 
                     vec3_t q0, q1, q2, q3;
                     for (int k = 0; k < 3; k++) {
@@ -549,6 +573,89 @@ draw_custom:
 
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
+}
+
+/* REND-15: Depth-occluded HDR light coronas (soft additive billboards with GPU depth-fade). */
+void GL_DrawCoronas(void)
+{
+    if ((glr.fd.rdflags & RDF_NOWORLDMODEL) || !gl_static.use_shaders) {
+        return;
+    }
+    uint32_t ml_count = 0;
+    const r_map_light_t *mls = R_MapLights_GetExtractedLights(&ml_count);
+    r_corona_draw_t coronas[R_CORONA_MAX_DRAW];
+    uint32_t count = R_Coronas_Collect(&glr.fd, mls, ml_count, coronas, R_CORONA_MAX_DRAW);
+    if (count == 0) {
+        return;
+    }
+
+    glDebugGroup_t dbg = GL_DebugGroupBegin("REND-15 HDR Coronas");
+    GL_LoadMatrix(gl_identity, glr.viewmatrix);
+    GL_LoadUniforms();
+    GL_BindArrays(VA_EFFECT);
+    const bool depth_fade = gl_static.use_shaders && glr.framebuffer_bound &&
+                            gl_static.postfx_dof && !(gl_showtris->integer & SHOWTRIS_FX) &&
+                            GL_CopySceneDepthForFX();
+    if (depth_fade) {
+        GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+            ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+        GL_BindTexture(TMU_REFLECT, depth_tex);
+        GL_ExtBits(GLSEXT_DEPTH_FADE);
+    }
+
+    GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
+    glStateBits_t state = GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE | glr.fog_bits;
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
+        state |= GLS_BLOOM_GENERATE | GLS_BLOOM_SHELL;
+    }
+    GL_StateBits(state);
+    GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
+
+    vec_t *dst_vert = tess.vertices;
+    uint32_t emitted = 0;
+    for (uint32_t i = 0; i < count && emitted < R_CORONA_MAX_DRAW; ++i) {
+        const r_corona_draw_t *co = &coronas[i];
+        float r = co->radius;
+        color_t c;
+        c.r = (byte)Q_clip((int)lroundf(co->color[0] * 255.0f), 0, 255);
+        c.g = (byte)Q_clip((int)lroundf(co->color[1] * 255.0f), 0, 255);
+        c.b = (byte)Q_clip((int)lroundf(co->color[2] * 255.0f), 0, 255);
+        c.a = (byte)Q_clip((int)lroundf(Q_clipf(co->intensity * 0.42f, 0.0f, 1.0f) * 255.0f), 0, 255);
+        if (c.a == 0) {
+            continue;
+        }
+        vec3_t right, up;
+        VectorScale(glr.viewaxis[1], r, right);
+        VectorScale(glr.viewaxis[2], r, up);
+        vec3_t q0, q1, q2, q3;
+        for (int k = 0; k < 3; ++k) {
+            q0[k] = co->origin[k] - right[k] - up[k];
+            q1[k] = co->origin[k] + right[k] - up[k];
+            q2[k] = co->origin[k] + right[k] + up[k];
+            q3[k] = co->origin[k] - right[k] + up[k];
+        }
+        VectorCopy(q0, dst_vert +  0); dst_vert[ 3] = 0.0f; dst_vert[ 4] = 1.0f; WN32(dst_vert +  5, c.u32);
+        VectorCopy(q1, dst_vert +  6); dst_vert[ 9] = 1.0f; dst_vert[10] = 1.0f; WN32(dst_vert + 11, c.u32);
+        VectorCopy(q2, dst_vert + 12); dst_vert[15] = 1.0f; dst_vert[16] = 0.0f; WN32(dst_vert + 17, c.u32);
+        VectorCopy(q0, dst_vert + 18); dst_vert[21] = 0.0f; dst_vert[22] = 1.0f; WN32(dst_vert + 23, c.u32);
+        VectorCopy(q2, dst_vert + 24); dst_vert[27] = 1.0f; dst_vert[28] = 0.0f; WN32(dst_vert + 29, c.u32);
+        VectorCopy(q3, dst_vert + 30); dst_vert[33] = 0.0f; dst_vert[34] = 0.0f; WN32(dst_vert + 35, c.u32);
+        dst_vert += 36;
+        emitted++;
+    }
+
+    if (emitted > 0) {
+        GL_LockArrays((int)(emitted * 6u));
+        qglDrawArrays(GL_TRIANGLES, 0, (GLsizei)(emitted * 6u));
+        GL_UnlockArrays();
+        c.trisDrawn += emitted * 2u;
+        c.batchesDrawn++;
+    }
+
+    if (depth_fade) {
+        GL_ExtBits(GLSEXT_NONE);
+    }
+    GL_DebugGroupEnd(&dbg);
 }
 
 static void GL_FlushBeamSegments(void)
@@ -1372,7 +1479,7 @@ void GL_Flush3D(void)
         array |= GLA_NORMAL;
     }
 
-    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+    if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
 
     if (!(state & GLS_TEXTURE_REPLACE)) {
@@ -1726,6 +1833,9 @@ static void GL_DrawScriptedFace(const mface_t *surf, const gl_world_mat_script_t
 
 static void GL_DrawFace(const mface_t *surf)
 {
+    if (glr.in_reflection_pass && (surf->drawflags & DSURF_REFLECT))
+        return;
+
     const int numtris = surf->numsurfedges - 2;
     const int numindices = numtris * 3;
     glIndex_t *dst_indices;
@@ -1865,6 +1975,20 @@ static void GL_DrawFace(const mface_t *surf)
     tess_const_color = want_const_color;
     tess_const_alpha = want_const_alpha;
     tess_pbr_image = (image_t *)image;
+    if (R_MipStream_IsEnabled() && image >= &r_images[R_NUM_AUTO_IMG] &&
+        image < &r_images[MAX_RIMAGES]) {
+        float dist = 256.0f;
+        const bsp_t *bsp = gl_static.world.cache;
+        if (bsp && bsp->edges && bsp->vertices && surf->firstsurfedge && surf->numsurfedges > 0) {
+            const msurfedge_t *se = surf->firstsurfedge;
+            if ((int)se->edge < bsp->numedges) {
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx < bsp->numvertices)
+                    dist = Distance(glr.fd.vieworg, bsp->vertices[vidx].point);
+            }
+        }
+        R_MipStream_Touch((qhandle_t)(image - r_images), dist, glr.drawframe);
+    }
     tess_pbr_surf_flags = surf->drawflags;
     tess_pbr_step_id = surf->texinfo ? surf->texinfo->step_id : 0;
     tess_deluxe_tex = want_deluxe_tex;
@@ -1942,7 +2066,8 @@ void GL_DrawSolidFaces(void)
         }
         if (use_mdi) {
             for (const mface_t *face = head; face; face = face->next) {
-                int32_t mdi_idx = GL_WorldMdi_FaceIndex(face);
+                int32_t mdi_idx = (face->drawflags & DSURF_REFLECT)
+                    ? -1 : GL_WorldMdi_FaceIndex(face);
                 if (mdi_idx >= 0)
                     GL_WorldMdi_AddFace(face, mdi_idx);
                 else
@@ -2166,6 +2291,8 @@ void GL_DrawDecals(void)
     qglPolygonOffset(-1.0f, -2.0f);
 
     const bsp_t *bsp = gl_static.world.cache;
+    r_rend18_params_t r18_d;
+    R_BlueNoise_GetParams(&r18_d);
     GLuint cur_lm = 0;
     bool cur_has_lm = false;
     int numverts = 0;
@@ -2202,6 +2329,30 @@ void GL_DrawDecals(void)
 
         color_t col = dp->color;
         col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+        if (r18_d.reactive_decals) {
+            float r_mod = 0.75f, m_mod = 0.2f, cc_mod = 0.0f;
+            R_Rend18_ReactiveDecalMaterial((int)dp->kind, (float)col.a / 255.0f, &r_mod, &m_mod, &cc_mod);
+            if (dp->kind == R_DECAL_BLOOD && dp->num_verts > 0) {
+                /* Wet glossy Fresnel sheen on blood relative to camera angle */
+                vec3_t to_cam;
+                VectorSubtract(glr.fd.vieworg, dp->verts[0].pos, to_cam);
+                if (VectorLength(to_cam) > 1e-4f) {
+                    VectorNormalize(to_cam);
+                    float ndv = Q_clipf(DotProduct(dp->normal, to_cam), 0.0f, 1.0f);
+                    float fres = 0.04f + 0.96f * powf(1.0f - ndv, 4.0f);
+                    float boost = 1.0f + fres * cc_mod * 0.85f;
+                    col.u8[0] = (byte)Q_clip((int)lroundf((float)col.u8[0] * boost), 0, 255);
+                    col.u8[1] = (byte)Q_clip((int)lroundf((float)col.u8[1] * (0.82f + fres * 0.65f)), 0, 255);
+                    col.u8[2] = (byte)Q_clip((int)lroundf((float)col.u8[2] * (0.82f + fres * 0.65f)), 0, 255);
+                }
+            } else {
+                /* Matte rough carbon grime masks specular metalness */
+                float grime = Q_clipf(1.0f - (r_mod - 0.75f) * 0.65f, 0.72f, 1.0f);
+                col.u8[0] = (byte)Q_clip((int)lroundf((float)col.u8[0] * grime), 0, 255);
+                col.u8[1] = (byte)Q_clip((int)lroundf((float)col.u8[1] * grime), 0, 255);
+                col.u8[2] = (byte)Q_clip((int)lroundf((float)col.u8[2] * grime), 0, 255);
+            }
+        }
 
         const r_decal_vert_t *v0 = &dp->verts[0];
         const float lm_s0 = has_lm ? (face->light_s + v0->lm_local[0]) * lm.scale : 0.0f;

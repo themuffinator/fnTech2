@@ -24,7 +24,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/files.h"
 #include "q1/q1_bsp.h"
+#include "renderer/blue_noise.h"
 #include "renderer/image_codec.h"
+#include "renderer/light_cookies.h"
 #include "renderer/material.h"
 
 #include <math.h>
@@ -45,6 +47,10 @@ typedef struct {
     GLuint   probes_ubo;
     uint32_t probes_gen;
     int      last_mode;
+    GLuint   cookie_atlas_tex;
+    GLuint   cookie_dummy_tex;
+    uint32_t cookie_atlas_gen;
+    int      cookie_atlas_layers;
 } gl_pbr_state_t;
 
 static gl_pbr_state_t gl_pbr;
@@ -106,6 +112,7 @@ static void gl_pbr_ensure_defaults(void)
         float *lut = (float *)malloc((size_t)sz * (size_t)sz * 4u * sizeof(float));
         if (lut) {
             R_IBL_GenerateBrdfLut(sz, lut);
+            R_BlueNoise_PackIntoBrdfLut(lut, sz);
             GL_ForceTexture(TMU_BRDF_LUT, TEXNUM_PBR_BRDF_LUT);
             if (!gl_config.ver_es || gl_config.ver_es >= QGL_VER(3, 0)) {
                 qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, sz, sz, 0,
@@ -289,8 +296,119 @@ void GL_PBR_ReleaseAllResources(void)
     R_Material_SetSkyIblValid(false);
 }
 
+void GL_LightCookies_Shutdown(void)
+{
+    if (gl_pbr.cookie_atlas_tex) {
+        if (qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
+        }
+        gl_pbr.cookie_atlas_tex = 0;
+    }
+    if (gl_pbr.cookie_dummy_tex) {
+        if (qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_dummy_tex);
+        }
+        gl_pbr.cookie_dummy_tex = 0;
+    }
+    gl_pbr.cookie_atlas_gen = 0;
+    gl_pbr.cookie_atlas_layers = 0;
+}
+
+void GL_LightCookies_BeginFrame(void)
+{
+    if (!gl_static.use_shaders || !qglTexImage3D) {
+        Vector4Clear(gls.u_block.r15_cookies);
+        return;
+    }
+
+    r_light_cookies_params_t cp;
+    R_LightCookies_GetParams(&cp);
+    const bool want = R_LightCookies_IsAtlasActive();
+    if (!want) {
+        if (gl_pbr.cookie_atlas_tex && qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
+            gl_pbr.cookie_atlas_tex = 0;
+            gl_pbr.cookie_atlas_gen = 0;
+            gl_pbr.cookie_atlas_layers = 0;
+        }
+        Vector4Set(gls.u_block.r15_cookies, 0.0f, 0.0f, glr.fd.time,
+                   cp.coronas_enabled ? 1.0f : 0.0f);
+        gls.u_block_dirty = true;
+        return;
+    }
+
+    int dim = 0, layers = 0;
+    uint32_t gen = 0;
+    const byte *rgba = R_LightCookies_GetAtlasRgba(&dim, &layers, &gen);
+    if (!rgba || dim <= 0 || layers <= 0) {
+        Vector4Set(gls.u_block.r15_cookies, 0.0f, 0.0f, glr.fd.time,
+                   cp.coronas_enabled ? 1.0f : 0.0f);
+        gls.u_block_dirty = true;
+        return;
+    }
+
+    if (!gl_pbr.cookie_atlas_tex || gl_pbr.cookie_atlas_gen != gen ||
+        gl_pbr.cookie_atlas_layers != layers) {
+        if (!gl_pbr.cookie_atlas_tex) {
+            qglGenTextures(1, &gl_pbr.cookie_atlas_tex);
+        }
+        if (gl_pbr.cookie_atlas_tex) {
+            GL_ActiveTexture(TMU_LIGHT_COOKIES);
+            qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_atlas_tex);
+            qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
+                          dim, dim, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gls.texnums[TMU_LIGHT_COOKIES] = 0;
+            gl_pbr.cookie_atlas_gen = gen;
+            gl_pbr.cookie_atlas_layers = layers;
+        }
+    }
+
+    Vector4Set(gls.u_block.r15_cookies,
+               gl_pbr.cookie_atlas_tex ? 1.0f : 0.0f,
+               (float)gl_pbr.cookie_atlas_layers,
+               glr.fd.time,
+               cp.coronas_enabled ? 1.0f : 0.0f);
+    gls.u_block_dirty = true;
+}
+
+void GL_LightCookies_Bind(void)
+{
+    if (!gl_static.use_shaders || !qglTexImage3D) {
+        return;
+    }
+    GLuint tex = gl_pbr.cookie_atlas_tex;
+    if (!tex) {
+        if (!gl_pbr.cookie_dummy_tex) {
+            static const byte white[4] = { 255, 255, 255, 255 };
+            qglGenTextures(1, &gl_pbr.cookie_dummy_tex);
+            if (gl_pbr.cookie_dummy_tex) {
+                GL_ActiveTexture(TMU_LIGHT_COOKIES);
+                qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_dummy_tex);
+                qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 1, 1, 1, 0,
+                              GL_RGBA, GL_UNSIGNED_BYTE, white);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+        }
+        tex = gl_pbr.cookie_dummy_tex;
+    }
+    if (tex) {
+        GL_ActiveTexture(TMU_LIGHT_COOKIES);
+        qglBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+        GL_BindSampler(TMU_LIGHT_COOKIES, 0);
+        gls.texnums[TMU_LIGHT_COOKIES] = 0;
+    }
+}
+
 void GL_PBR_Shutdown(void)
 {
+    GL_LightCookies_Shutdown();
     GL_PBR_ReleaseAllResources();
     memset(&gl_pbr, 0, sizeof(gl_pbr));
 }
@@ -370,7 +488,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         int opt_w, int opt_h,
                         surfflags_t surf_flags, int step_id)
 {
-    if (!image || !image->name[0] || !image->texnum) {
+    if (!image || !image->name[0] || (!image->texnum && (!opt_diffuse_rgba || opt_w <= 0 || opt_h <= 0))) {
         return;
     }
     if (image->type != IT_WALL && image->type != IT_SKIN) {
@@ -403,19 +521,40 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
     image->pbr_metallic       = 0.0f;
     image->pbr_normal_scale   = 1.0f;
     image->pbr_parallax_scale = 0.0f;
-    image->pbr_ior            = 1.5f;
-    image->pbr_emissive_scale = 1.0f;
-    image->pbr_flags          = 0;
+    image->pbr_ior                 = 1.5f;
+    image->pbr_emissive_scale      = 1.0f;
+    image->pbr_sss_strength        = 0.0f;
+    VectorSet(image->pbr_sss_color, 1.0f, 0.35f, 0.22f);
+    image->pbr_clearcoat_strength  = 0.0f;
+    image->pbr_clearcoat_roughness = 0.12f;
+    image->pbr_wetness_scale       = 1.0f;
+    image->pbr_flags               = 0;
 
     if (has_mat && mat) {
         R_Material_ApplyOverride(mat, &ovr, R_MAT_SRC_MAT_FILE);
-        image->pbr_roughness      = mat->roughness;
-        image->pbr_metallic       = mat->metallic;
-        image->pbr_normal_scale   = mat->normal_scale;
-        image->pbr_parallax_scale = mat->parallax_scale;
-        image->pbr_ior            = mat->ior;
-        image->pbr_emissive_scale = mat->emissive_scale;
-        image->pbr_flags         |= mat->flags;
+        image->pbr_roughness           = mat->roughness;
+        image->pbr_metallic            = mat->metallic;
+        image->pbr_normal_scale        = mat->normal_scale;
+        image->pbr_parallax_scale      = mat->parallax_scale;
+        image->pbr_ior                 = mat->ior;
+        image->pbr_emissive_scale      = mat->emissive_scale;
+        image->pbr_sss_strength        = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, image->pbr_sss_color);
+        image->pbr_clearcoat_strength  = mat->clearcoat_strength;
+        image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
+        image->pbr_wetness_scale       = mat->wetness_scale;
+        image->pbr_flags              |= mat->flags;
+    } else if (mat && (mat->flags & R_MAT_FLAG_AUTHORED_PBR)) {
+        image->pbr_roughness           = mat->roughness;
+        image->pbr_metallic            = mat->metallic;
+        image->pbr_normal_scale        = mat->normal_scale;
+        image->pbr_ior                 = mat->ior;
+        image->pbr_sss_strength        = mat->subsurface_strength;
+        VectorCopy(mat->subsurface_color, image->pbr_sss_color);
+        image->pbr_clearcoat_strength  = mat->clearcoat_strength;
+        image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
+        image->pbr_wetness_scale       = mat->wetness_scale;
+        image->pbr_flags              |= mat->flags;
     }
 
     uint32_t vram = 0;
@@ -485,7 +624,8 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         free(s_raw);
         free(g_raw);
         free(orm_packed);
-    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat) {
+    } else if (mode >= R_PBR_MODE_HEURISTIC && !has_mat &&
+               !(image->pbr_flags & R_MAT_FLAG_AUTHORED_PBR)) {
         /* Bounded stock PBR synthesis (r_pbr 2) */
         byte *readback = NULL;
         const byte *src_rgba = opt_diffuse_rgba;
@@ -512,10 +652,21 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                     image->pbr_roughness = 1.0f;
                     image->pbr_metallic = 1.0f;
                     image->pbr_parallax_scale = 0.015f;
+                    R_Material_HeuristicExtendedParams(image->name, surf_flags, step_id, cls,
+                                                       &image->pbr_sss_strength,
+                                                       image->pbr_sss_color,
+                                                       &image->pbr_clearcoat_strength,
+                                                       &image->pbr_clearcoat_roughness,
+                                                       &image->pbr_wetness_scale);
                     vram += (uint32_t)((size_t)dw * (size_t)dh * 8u * 4u / 3u);
                     if (mat) {
                         mat->heuristic_class = cls;
                         mat->source = R_MAT_SRC_HEURISTIC;
+                        mat->subsurface_strength = image->pbr_sss_strength;
+                        VectorCopy(image->pbr_sss_color, mat->subsurface_color);
+                        mat->clearcoat_strength = image->pbr_clearcoat_strength;
+                        mat->clearcoat_roughness = image->pbr_clearcoat_roughness;
+                        mat->wetness_scale = image->pbr_wetness_scale;
                     }
                 } else {
                     GL_PBR_ReleaseImageTextures(image);
@@ -543,6 +694,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
 
 void GL_PBR_BeginFrame(void)
 {
+    GL_LightCookies_BeginFrame();
     r_pbr_frame_params_t p;
     R_Material_GetFrameParams(&p);
 
@@ -560,6 +712,9 @@ void GL_PBR_BeginFrame(void)
         Vector4Clear(gls.u_block.r10_pbr);
         Vector4Clear(gls.u_block.r10_pbr2);
         Vector4Clear(gls.u_block.r10_mat);
+        Vector4Clear(gls.u_block.r16_pbr_ext);
+        Vector4Clear(gls.u_block.r16_mat_ext);
+        Vector4Clear(gls.u_block.r16_mat_sss);
         gls.u_block_dirty = true;
         return;
     }
@@ -608,6 +763,12 @@ void GL_PBR_BeginFrame(void)
     gls.u_block.r10_pbr2[2] = p.probes_enabled ? 1.0f : 0.0f;
     gls.u_block.r10_pbr2[3] = (float)p.debug_mode;
     Vector4Set(gls.u_block.r10_mat, 0.85f, 0.0f, 0.0f, 0.04f);
+    gls.u_block.r16_pbr_ext[0] = p.sss_enabled ? 1.0f : 0.0f;
+    gls.u_block.r16_pbr_ext[1] = p.clearcoat_enabled ? 1.0f : 0.0f;
+    gls.u_block.r16_pbr_ext[2] = p.wetness_effective;
+    gls.u_block.r16_pbr_ext[3] = glr.fd.time;
+    Vector4Set(gls.u_block.r16_mat_ext, 0.0f, 0.0f, 0.12f, 1.0f);
+    Vector4Set(gls.u_block.r16_mat_sss, 1.0f, 0.35f, 0.22f, 0.0f);
     gls.u_block_dirty = true;
 
     GL_BindTexture(TMU_BRDF_LUT, TEXNUM_PBR_BRDF_LUT);
@@ -615,6 +776,95 @@ void GL_PBR_BeginFrame(void)
     GL_BindTexture(TMU_NORMALMAP, TEXNUM_PBR_FLAT_NORMAL);
     GL_BindTexture(TMU_ORMMAP, TEXNUM_PBR_DEFAULT_ORM);
     GL_BindTexture(TMU_DELUXEMAP, TEXNUM_PBR_DELUXE_DEFAULT);
+}
+
+void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
+                                  const char *normal_path, const char *mr_path)
+{
+    if (!image || !image->name[0]) {
+        return;
+    }
+    const float r = Q_clipf(roughness, 0.04f, 1.0f);
+    const float m = Q_clipf(metallic, 0.0f, 1.0f);
+    const qhandle_t handle = (qhandle_t)(image - r_images);
+    r_material_t *mat = R_Material_Register(image->name, (imagetype_t)image->type, 0, -1, handle);
+    if (mat) {
+        mat->roughness = r;
+        mat->metallic = m;
+        mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
+        mat->source = R_MAT_SRC_MAT_FILE;
+    }
+
+    GL_PBR_ReleaseImageTextures(image);
+    image->pbr_roughness           = r;
+    image->pbr_metallic            = m;
+    image->pbr_normal_scale        = 1.0f;
+    image->pbr_parallax_scale      = 0.0f;
+    image->pbr_ior                 = 1.5f;
+    image->pbr_emissive_scale      = 1.0f;
+    image->pbr_sss_strength        = 0.0f;
+    VectorSet(image->pbr_sss_color, 1.0f, 0.35f, 0.22f);
+    image->pbr_clearcoat_strength  = 0.0f;
+    image->pbr_clearcoat_roughness = 0.12f;
+    image->pbr_wetness_scale       = 1.0f;
+    image->pbr_flags               = R_MAT_FLAG_AUTHORED_PBR;
+
+    const int mode = R_Material_GetMode();
+    if (mode <= R_PBR_MODE_OFF) {
+        image->pbr_built_mode = 0;
+        return;
+    }
+
+    gl_pbr_ensure_defaults();
+    uint32_t vram = 0;
+
+    if (normal_path && normal_path[0]) {
+        byte *norm_raw = NULL, *norm_packed = NULL;
+        int nw = 0, nh = 0, out_w = 0, out_h = 0;
+        bool has_h = false;
+        if (gl_pbr_decode_vfs_rgba(normal_path, &nw, &nh, &norm_raw) &&
+            R_Material_BuildNormalHeightRgba(norm_raw, nw, nh, false, false,
+                                             NULL, 0, 0, &out_w, &out_h,
+                                             &norm_packed, &has_h)) {
+            qglGenTextures(1, &image->texnum_normal);
+            if (image->texnum_normal) {
+                gl_pbr_upload_linear_rgba8(image->texnum_normal, norm_packed, out_w, out_h, true, true);
+                image->pbr_flags |= R_MAT_FLAG_HAS_NORMAL;
+                vram += (uint32_t)((size_t)out_w * (size_t)out_h * 4u * 4u / 3u);
+            }
+        }
+        free(norm_raw);
+        free(norm_packed);
+    }
+
+    if (mr_path && mr_path[0]) {
+        byte *mr_raw = NULL;
+        int mw = 0, mh = 0;
+        if (gl_pbr_decode_vfs_rgba(mr_path, &mw, &mh, &mr_raw) && mr_raw && mw > 0 && mh > 0) {
+            /* glTF metallicRoughnessTexture stores G = roughness, B = metallic; ensure R (AO) = 255 */
+            const size_t cnt = (size_t)mw * (size_t)mh;
+            for (size_t p = 0; p < cnt; ++p) {
+                mr_raw[p * 4u + 0u] = 255;
+                mr_raw[p * 4u + 3u] = 255;
+            }
+            qglGenTextures(1, &image->texnum_orm);
+            if (image->texnum_orm) {
+                gl_pbr_upload_linear_rgba8(image->texnum_orm, mr_raw, mw, mh, true, true);
+                image->pbr_flags |= R_MAT_FLAG_HAS_ORM;
+                vram += (uint32_t)((size_t)mw * (size_t)mh * 4u * 4u / 3u);
+            }
+        }
+        free(mr_raw);
+    }
+
+    image->pbr_vram_bytes = vram;
+    image->pbr_built_mode = mode;
+    if (mat) {
+        mat->flags = image->pbr_flags;
+        mat->pbr_vram_bytes = vram;
+        if (image->texnum_normal) mat->normal_handle = handle;
+        if (image->texnum_orm)    mat->orm_handle    = handle;
+    }
 }
 
 void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
@@ -631,12 +881,27 @@ void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
     float rough = image ? image->pbr_roughness : 0.85f;
     float metal = image ? image->pbr_metallic  : 0.0f;
     float ior   = image ? image->pbr_ior       : 1.5f;
+    float sss_s = image ? image->pbr_sss_strength : 0.0f;
+    float cc_s  = image ? image->pbr_clearcoat_strength : 0.0f;
+    float cc_r  = image ? image->pbr_clearcoat_roughness : 0.12f;
+    float wet_s = image ? image->pbr_wetness_scale : 1.0f;
+    vec3_t sss_c;
+    if (image) {
+        VectorCopy(image->pbr_sss_color, sss_c);
+    } else {
+        VectorSet(sss_c, 1.0f, 0.35f, 0.22f);
+    }
     uint32_t flags = image ? image->pbr_flags  : 0u;
 
     if (script && script->has_pbr) {
         if (script->has_roughness) rough = script->roughness;
         if (script->has_metallic)  metal = script->metallic;
         if (script->has_ior)       ior   = script->ior;
+        if (script->has_subsurface_strength) sss_s = script->subsurface_strength;
+        if (script->has_subsurface_color)    VectorCopy(script->subsurface_color, sss_c);
+        if (script->has_clearcoat_strength)  cc_s  = script->clearcoat_strength;
+        if (script->has_clearcoat_roughness) cc_r  = script->clearcoat_roughness;
+        if (script->has_wetness_scale)       wet_s = script->wetness_scale;
         flags |= R_MAT_FLAG_AUTHORED_PBR;
     }
 
@@ -652,11 +917,17 @@ void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
     if (gls.u_block.r10_mat[0] != rough ||
         gls.u_block.r10_mat[1] != metal ||
         gls.u_block.r10_mat[2] != (float)mask ||
-        gls.u_block.r10_mat[3] != f0) {
+        gls.u_block.r10_mat[3] != f0 ||
+        gls.u_block.r16_mat_ext[0] != sss_s ||
+        gls.u_block.r16_mat_ext[1] != cc_s ||
+        gls.u_block.r16_mat_ext[2] != cc_r ||
+        gls.u_block.r16_mat_ext[3] != wet_s) {
         gls.u_block.r10_mat[0] = rough;
         gls.u_block.r10_mat[1] = metal;
         gls.u_block.r10_mat[2] = (float)mask;
         gls.u_block.r10_mat[3] = f0;
+        Vector4Set(gls.u_block.r16_mat_ext, sss_s, cc_s, cc_r, wet_s);
+        Vector4Set(gls.u_block.r16_mat_sss, sss_c[0], sss_c[1], sss_c[2], 0.0f);
         gls.u_block_dirty = true;
     }
 

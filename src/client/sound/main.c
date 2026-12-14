@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
 #include "q1/q1_client.h"
+#include "renderer/asset_residency.h"
 
 // =======================================================================
 // Internal sound data & structures
@@ -791,6 +792,19 @@ void S_EndRegistration(void)
 
     S_Subtitles_OnRegistrationEnd();
     S_EnforceAudioBudget(false);
+
+    {
+        uint64_t total_audio = 0;
+        uint32_t loaded_audio = 0;
+        for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
+            if (sfx->name[0] && sfx->cache) {
+                total_audio += (uint64_t)sfx->cache->size;
+                loaded_audio++;
+            }
+        }
+        R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, total_audio, 0,
+                                     loaded_audio, 0, 0);
+    }
     s_registering = false;
 }
 

@@ -798,6 +798,10 @@ void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
     vars->lod = Cvar_Get("r_shadow_lod", "1", CVAR_ARCHIVE);
     vars->update_budget = Cvar_Get("r_shadow_update_budget", "12", CVAR_ARCHIVE);
     vars->cull = Cvar_Get("r_shadow_cull", "1", CVAR_ARCHIVE);
+    vars->adaptive_res = Cvar_Get("r_shadow_adaptive_res", "0", CVAR_ARCHIVE);
+    vars->auto_budget = Cvar_Get("r_shadow_auto_budget", "0", CVAR_ARCHIVE);
+    vars->perface_cache = Cvar_Get("r_shadow_perface_cache", "0", CVAR_ARCHIVE);
+    vars->dual_cube = Cvar_Get("r_shadow_dual_cube", "0", CVAR_ARCHIVE);
     vars->cached_sun_dir_modified = -1;
     vars->cached_exclusion_modified = -1;
     vars->cached_exclusion_generation = 1;
@@ -895,6 +899,10 @@ void ShadowFrontend_PolicyFromCvars(shadow_frontend_cvars_t *vars,
     policy->csm_far_map = !vars->csm_far_map || vars->csm_far_map->integer != 0;
     policy->fairness_aging = !vars->fairness_aging || vars->fairness_aging->integer != 0;
     policy->offscreen_cull = !vars->offscreen_cull || vars->offscreen_cull->integer != 0;
+    policy->adaptive_res = vars->adaptive_res && vars->adaptive_res->integer != 0;
+    policy->auto_budget = vars->auto_budget && vars->auto_budget->integer != 0;
+    policy->perface_cache = vars->perface_cache && vars->perface_cache->integer != 0;
+    policy->dual_cube = vars->dual_cube && vars->dual_cube->integer != 0;
     policy->max_lights =
         Q_clip(ShadowFrontend_CvarInteger(vars->lights, vars->alias_lights),
                0, SHADOW_FRONTEND_MAX_LIGHTS);
@@ -1501,12 +1509,6 @@ static int ShadowFrontend_FindPrevSelectedIndex(const shadow_frontend_state_t *s
     return -1;
 }
 
-static bool ShadowFrontend_WasSelectedLastFrame(const shadow_frontend_state_t *state,
-                                                uint32_t stable_id)
-{
-    return ShadowFrontend_FindPrevSelectedIndex(state, stable_id) >= 0;
-}
-
 static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
 {
     int count = 0;
@@ -1519,6 +1521,7 @@ static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
         state->prev_selected_ids[count] =
             ShadowFrontend_LightStableId(&state->lights[light_index]);
         state->prev_selected_lod_res[count] = state->lights[light_index].resolution;
+        state->prev_selected_lod_frames[count] = state->lights[light_index].lod_frames_held;
         count++;
     }
     state->prev_selected_id_count = count;
@@ -1810,8 +1813,22 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
         uint32_t stable_id = ShadowFrontend_LightStableId(desc);
         int prev_idx = ShadowFrontend_FindPrevSelectedIndex(state, stable_id);
         int prev_lod_res = prev_idx >= 0 ? state->prev_selected_lod_res[prev_idx] : 0;
-        desc->resolution = ShadowFrontend_ApplyDistanceLod(
-            fd, policy, desc->origin, desc->radius, base_res, prev_lod_res);
+        uint32_t prev_lod_frames = prev_idx >= 0 ? state->prev_selected_lod_frames[prev_idx] : 0u;
+        if (policy->adaptive_res || state->vram_budget_state.pressure_tier_step > 0) {
+            const float view_dist = VectorDistance(fd->vieworg, desc->origin);
+            uint32_t next_frames = 0u;
+            const int hi_res = min(base_res, policy->max_resolution);
+            const int lo_res = max(policy->min_resolution, 128);
+            desc->resolution = R_ShadowBudget_SelectAdaptiveTier(
+                desc->radius, view_dist, prev_lod_res, prev_lod_frames,
+                lo_res, max(hi_res, lo_res),
+                state->vram_budget_state.pressure_tier_step, &next_frames);
+            desc->lod_frames_held = next_frames;
+        } else {
+            desc->resolution = ShadowFrontend_ApplyDistanceLod(
+                fd, policy, desc->origin, desc->radius, base_res, prev_lod_res);
+            desc->lod_frames_held = 0u;
+        }
         desc->lightstyle = dl->shadow_lightstyle;
         desc->strict_pvs2 = dl->shadow_strict_pvs;
         desc->influence_clusters_valid = false;
@@ -3591,8 +3608,17 @@ static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
         !policy->freeze_dirtying &&
         policy->cache_mode == SHADOW_CACHE_STATIC_REUSE &&
         slot->consecutive_light_moves >= 2u;
+    view->dual_cube_split =
+        policy->dual_cube &&
+        view->view_type == SHADOW_VIEW_POINT_FACE &&
+        view->storage_family == SHADOW_STORAGE_DEPTH_COMPARE &&
+        policy->cache_mode == SHADOW_CACHE_STATIC_REUSE &&
+        !view->skip_static_save;
     if (view->dynamic_only) {
         state->stats.dynamic_only_views++;
+        if (view->dual_cube_split) {
+            state->stats.dual_cube_copyfree_views++;
+        }
     }
 }
 
@@ -4097,8 +4123,14 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
         ShadowFrontend_AssignPage(state, view, w->has_animated, policy, backend);
         if (view->dirty_reasons) {
             state->stats.dirtied_views++;
+            if (view->view_type == SHADOW_VIEW_POINT_FACE) {
+                state->stats.perface_dirty_faces++;
+            }
         } else {
             state->stats.reused_views++;
+            if (view->view_type == SHADOW_VIEW_POINT_FACE) {
+                state->stats.perface_reused_faces++;
+            }
         }
         if (view->is_far_cascade &&
             (!view->dirty_reasons || view->dynamic_only)) {
@@ -4339,6 +4371,20 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
     }
     state->world_bsp = world_bsp;
     state->world_revision = new_world_rev;
+    {
+        r_asset_residency_snapshot_t snap;
+        R_AssetResidency_GetSnapshot(&snap);
+        float vram_ratio = 0.0f;
+        if (snap.vram_device_budget_bytes > 0) {
+            vram_ratio = (float)((double)snap.vram_device_usage_bytes /
+                                 (double)snap.vram_device_budget_bytes);
+        } else if (policy->atlas_budget_texels > 0 && state->stats.atlas_used_texels > 0) {
+            vram_ratio = (float)((double)state->stats.atlas_used_texels /
+                                 (double)policy->atlas_budget_texels);
+        }
+        R_ShadowBudget_UpdateVramWatermark(&state->vram_budget_state,
+                                           vram_ratio, policy->auto_budget);
+    }
     state->light_count = 0;
     state->selected_light_count = 0;
     state->caster_count = 0;
@@ -4347,6 +4393,8 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
     memset(state->selected_light_indices, 0, sizeof(state->selected_light_indices));
     memset(&state->stats, 0, sizeof(state->stats));
     state->stats.idle_vram_releases = (int)state->idle_vram_release_count;
+    state->stats.vram_pressure_step = state->vram_budget_state.pressure_tier_step;
+    state->stats.vram_budget_transitions = (int)state->vram_budget_state.transitions;
 
     if (!policy->enabled || !fd || (fd->rdflags & RDF_NOWORLDMODEL)) {
         if (ShadowFrontend_IsIdleForRelease(state, policy) && !state->idle_vram_released) {
@@ -4354,6 +4402,8 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
             state->idle_vram_released = true;
             state->idle_vram_release_count++;
             state->stats.idle_vram_releases = (int)state->idle_vram_release_count;
+    state->stats.vram_pressure_step = state->vram_budget_state.pressure_tier_step;
+    state->stats.vram_budget_transitions = (int)state->vram_budget_state.transitions;
         }
         ShadowFrontend_RunBackend(state, policy, backend);
         return;
@@ -4826,5 +4876,14 @@ void ShadowFrontend_Report(const shadow_frontend_state_t *state,
     Com_Printf("culling pvs2=%d area=%d cube_faces=%d offscreen_shadow_vol=%d fairness_promo=%d\n",
                s->pvs2_rejects, s->area_rejects, s->culled_cube_faces,
                s->offscreen_shadow_vol_culled, s->fairness_promotions);
+    Com_Printf("perf13 adaptive=%d auto_budget=%d(step=%d trans=%u) perface=%d(reused=%d dirty=%d) dual_cube=%d(copyfree=%d)\n",
+               (policy && policy->adaptive_res) ? 1 : 0,
+               (policy && policy->auto_budget) ? 1 : 0,
+               state->vram_budget_state.pressure_tier_step,
+               state->vram_budget_state.transitions,
+               (policy && policy->perface_cache) ? 1 : 0,
+               s->perface_reused_faces, s->perface_dirty_faces,
+               (policy && policy->dual_cube) ? 1 : 0,
+               s->dual_cube_copyfree_views);
     Com_Printf("==========================================\n");
 }

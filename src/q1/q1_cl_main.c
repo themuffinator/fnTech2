@@ -22,6 +22,7 @@ version.
 #include "q1/q1_model.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
+#include "renderer/material.h"
 #include "client/client.h"
 #include "client/gamepad.h"
 #include "client/sound/sound.h"
@@ -1118,6 +1119,9 @@ void Q1_CL_ParticleRain(const vec3_t mins, const vec3_t maxs, const vec3_t dir,
         return;
     }
     if (count <= 0) return;
+    if (!snow) {
+        R_Material_NotifyRainActivity(1.0f);
+    }
     if (count > 256) count = 256;
     for (int i = 0; i < count; i++) {
         q1_particle_t *p = Q1_AllocParticle();

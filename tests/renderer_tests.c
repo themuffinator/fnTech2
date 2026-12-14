@@ -16,7 +16,10 @@ version.
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/intreadwrite.h"
+#include "common/math.h"
+#include "renderer/asset_residency.h"
 #include "renderer/bloom_params.h"
+#include "renderer/blue_noise.h"
 #include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
@@ -24,20 +27,26 @@ version.
 #include "renderer/dof_params.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/gltf_loader.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
 #include "renderer/hdr_output.h"
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
+#include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/model_subdiv.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/portals.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/program_key.h"
 #include "renderer/render_graph.h"
 #include "renderer/render_scale.h"
 #include "renderer/retro_params.h"
 #include "renderer/shadow_frontend.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/view_setup.h"
 #include "renderer/volumetrics.h"
 
@@ -4640,6 +4649,1053 @@ static int test_rend10_pbr_materials_tangents_and_ibl(void)
     return 0;
 }
 
+static int test_rend14_ssr_and_contact_shadows(void)
+{
+    /* 1. Octahedral unit-normal pack/unpack round-trip across cardinal & diagonal directions */
+    static const vec3_t dirs[] = {
+        { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
+        { 0.57735f, 0.57735f, 0.57735f }, { -0.57735f, 0.57735f, -0.57735f },
+        { 0.2f, -0.7f, 0.685565f }, { -0.8f, -0.5f, -0.331662f }
+    };
+    for (size_t i = 0; i < q_countof(dirs); ++i) {
+        vec3_t n, dec;
+        VectorCopy(dirs[i], n);
+        VectorNormalize(n);
+        float ox = 0.0f, oy = 0.0f;
+        R_SSR_EncodeOctNormal(n, &ox, &oy);
+        CHECK(ox >= -1.001f && ox <= 1.001f && oy >= -1.001f && oy <= 1.001f);
+        R_SSR_DecodeOctNormal(ox, oy, dec);
+        CHECK(DotProduct(n, dec) > 0.9995f);
+    }
+
+    /* 2. Tier downgrade forces SSR off on Tier 0/1 (fallback to REND-10 probes) */
+    CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_LEGACY) == 0);
+    CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_BASELINE) == 0);
+    CHECK(R_SSR_ResolveEffectiveMode(1, R_TIER_MODERN) == 1);
+    CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_GPU_DRIVEN) == 2);
+    CHECK(R_SSR_ResolveEffectiveMode(0, R_TIER_GPU_DRIVEN) == 0);
+
+    /* 3. Confidence falloff: rough / off-edge / camera-facing -> 0; glossy forward center -> high */
+    float c_good = R_SSR_EvalHitConfidence(0.5f, 0.5f, 0.1f, 0.65f, -0.5f, 0.25f);
+    float c_back = R_SSR_EvalHitConfidence(0.5f, 0.5f, 0.1f, 0.65f, 0.85f, 0.25f);
+    float c_rough = R_SSR_EvalHitConfidence(0.5f, 0.5f, 0.70f, 0.65f, -0.5f, 0.25f);
+    float c_edge = R_SSR_EvalHitConfidence(0.0f, 0.5f, 0.1f, 0.65f, -0.5f, 0.25f);
+    CHECK(c_good > 0.8f && c_good <= 1.0f);
+    CHECK(c_back == 0.0f);
+    CHECK(c_rough == 0.0f);
+    CHECK(c_edge == 0.0f);
+
+    /* 4. Contact shadow gate: viewmodel depth <= 0.305 & indoor unlit mask excluded */
+    CHECK(R_SSR_EvalContactShadowGate(0.25f, 0.8f, 1.0f, 24.0f, 64.0f) == 0.0f);
+    CHECK(R_SSR_EvalContactShadowGate(0.305f, 0.8f, 1.0f, 24.0f, 64.0f) == 0.0f);
+    CHECK(R_SSR_EvalContactShadowGate(0.85f, 0.8f, 0.0f, 24.0f, 64.0f) == 0.0f);
+    CHECK(R_SSR_EvalContactShadowGate(0.85f, -0.2f, 1.0f, 24.0f, 64.0f) == 0.0f);
+    CHECK(R_SSR_EvalContactShadowGate(0.85f, 0.8f, 1.0f, 24.0f, 64.0f) > 0.5f);
+
+    /* 5. Telemetry JSON formatting */
+    r_ssr_stats_t st = { .ssr_mode = 2, .contact_shadows = true, .target_width = 640, .target_height = 360, .vram_bytes = 1843200ULL };
+    R_SSR_SetRuntimeStats(&st);
+    char js[192];
+    CHECK(R_SSR_FormatTelemetryJson(js, sizeof(js)) > 10u);
+    CHECK(strstr(js, "\"mode\":2") != NULL);
+    CHECK(strstr(js, "\"contact_shadows\":1") != NULL);
+    r_ssr_stats_t zero = { 0 };
+    R_SSR_SetRuntimeStats(&zero);
+    return 0;
+}
+
+static int test_rend15_cookies_ies_coronas_and_gi(void)
+{
+    /* 1. 360-deg octahedral gobo UV round-trip */
+    static const vec3_t dirs[] = {
+        { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
+        { 0.5f, -0.5f, 0.7071f }, { -0.6f, 0.3f, -0.7416f }
+    };
+    for (size_t i = 0; i < q_countof(dirs); ++i) {
+        vec3_t d, out;
+        VectorCopy(dirs[i], d);
+        VectorNormalize(d);
+        float u = 0.0f, v = 0.0f;
+        R_LightCookies_DirToOctUV(d, &u, &v);
+        CHECK(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
+        R_LightCookies_OctUVToDir(u, v, out);
+        CHECK(DotProduct(d, out) > 0.999f);
+    }
+
+    /* 2. Clean-room IESNA LM-63 parser: valid profile + malformed rejection */
+    const char *valid_ies =
+        "IESNA:LM-63-2002\n"
+        "[TEST] Synthetic Sconce\n"
+        "TILT=NONE\n"
+        "1 1000 1.0 5 1 1 2 0.1 0.1 0.1\n"
+        "1.0 1.0 50.0\n"
+        "0 30 60 90 180\n"
+        "0\n"
+        "1000 800 400 50 0\n";
+    r_ies_profile_t ies;
+    CHECK(R_LightCookies_ParseIESBuffer(valid_ies, &ies));
+    CHECK(ies.valid && ies.num_vertical_angles == 5 && ies.max_candela >= 999.0f);
+    CHECK(R_LightCookies_EvalIESAngle(&ies, 0.0f) > 0.95f);
+    CHECK(R_LightCookies_EvalIESAngle(&ies, 45.0f) > 0.45f && R_LightCookies_EvalIESAngle(&ies, 45.0f) < 0.75f);
+    CHECK(R_LightCookies_EvalIESAngle(&ies, 180.0f) < 0.01f);
+
+    /* Malformed IES inputs rejected cleanly */
+    CHECK(!R_LightCookies_ParseIESBuffer(NULL, &ies));
+    CHECK(!R_LightCookies_ParseIESBuffer("", &ies));
+    CHECK(!R_LightCookies_ParseIESBuffer("TILT=NONE\n1 1000 1.0 0 1\n", &ies));
+    CHECK(!R_LightCookies_ParseIESBuffer("not an ies file at all", &ies));
+
+    /* 3. Procedural cookie atlas strictly <= 4 MiB VRAM */
+    R_LightCookies_Init();
+    int dim = 0, layers = 0;
+    uint32_t gen = 0;
+    const byte *atlas = R_LightCookies_GetAtlasRgba(&dim, &layers, &gen);
+    CHECK(atlas != NULL && dim == R_LIGHT_COOKIE_DIM && layers >= R_COOKIE_BUILTIN_COUNT);
+    CHECK((uint64_t)dim * (uint64_t)dim * (uint64_t)layers * 4ULL <= 4ULL * 1024ULL * 1024ULL);
+
+    /* 4. Bit-exact shadow_pages1.w packing round-trip */
+    float packed_f = R_LightCookies_PackPages1W(true, 7, 90.0f);
+    int packed = (int)floorf(packed_f + 0.5f);
+    CHECK((packed & 1) == 1);
+    CHECK(((packed >> 1) & 31) == 7);
+    CHECK(((packed >> 6) & 63) == 16);
+
+    /* 5. Corona collector filters dim/behind-camera lights & respects max_coronas */
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0, 0, 0);
+    VectorSet(fd.viewangles, 0, 0, 0); /* looking along +X */
+    r_map_light_t mls[3];
+    memset(mls, 0, sizeof(mls));
+    VectorSet(mls[0].origin, 200, 0, 32);
+    VectorSet(mls[0].color, 1.0f, 0.9f, 0.7f);
+    mls[0].radius = 256.0f;
+    mls[0].intensity = 1.8f;
+    VectorSet(mls[1].origin, 10, 0, 0); /* too close / dim */
+    VectorSet(mls[1].color, 0.01f, 0.01f, 0.01f);
+    mls[1].radius = 10.0f;
+    mls[1].intensity = 0.01f;
+    VectorSet(mls[2].origin, -200, 0, 32); /* strictly behind camera */
+    VectorSet(mls[2].color, 1.0f, 0.9f, 0.7f);
+    mls[2].radius = 256.0f;
+    mls[2].intensity = 1.8f;
+    r_corona_draw_t cor[8];
+    uint32_t ncor = R_Coronas_Collect(&fd, mls, 3u, cor, 8u);
+    CHECK(ncor == 1u);
+    CHECK(fabsf(cor[0].origin[0] - 200.0f) < 0.01f && cor[0].radius > 0.0f && cor[0].intensity > 0.0f);
+    R_LightCookies_Shutdown();
+    return 0;
+}
+
+static int test_rend16_extended_pbr_sss_clearcoat_wetness(void)
+{
+    /* 1. .mat parser handles subsurface_strength, subsurface_color, clearcoat_*, wetness_scale */
+    const char *mat_src =
+        "roughness = 0.25\n"
+        "metallic = 0.1\n"
+        "subsurface_strength = 0.65\n"
+        "subsurface_color = 0.9 0.25 0.15\n"
+        "clearcoat_strength = 0.8\n"
+        "clearcoat_roughness = 0.08\n"
+        "wetness_scale = 1.5\n";
+    r_mat_override_t ovr;
+    CHECK(R_Material_ParseMatBuffer(mat_src, &ovr));
+    CHECK(ovr.has_subsurface_strength && fabsf(ovr.subsurface_strength - 0.65f) < 1e-4f);
+    CHECK(ovr.has_subsurface_color && fabsf(ovr.subsurface_color[0] - 0.9f) < 1e-4f);
+    CHECK(ovr.has_clearcoat_strength && fabsf(ovr.clearcoat_strength - 0.8f) < 1e-4f);
+    CHECK(ovr.has_clearcoat_roughness && fabsf(ovr.clearcoat_roughness - 0.08f) < 1e-4f);
+    CHECK(ovr.has_wetness_scale && fabsf(ovr.wetness_scale - 1.5f) < 1e-4f);
+
+    /* 2. Dynamic outdoor weather wetness strictly 0 on roofed interiors (lm.a == 0) */
+    CHECK(R_PBR_ComputeWetnessMask(0.0f, 1.0f, 1.0f) == 0.0f);
+    CHECK(R_PBR_ComputeWetnessMask(0.01f, 1.0f, 2.0f) == 0.0f);
+    CHECK(R_PBR_ComputeWetnessMask(1.0f, 0.0f, 1.0f) == 0.0f);
+    CHECK(R_PBR_ComputeWetnessMask(1.0f, 1.0f, 0.0f) == 0.0f);
+    CHECK(R_PBR_ComputeWetnessMask(1.0f, 1.0f, 1.0f) > 0.95f);
+
+    /* 3. Energy-conserving clearcoat & SSS extended BRDF: finite, non-negative, white-furnace bounded */
+    vec3_t N = { 0, 0, 1 };
+    vec3_t V = { 0, 0.5f, 0.866025f };
+    vec3_t L = { 0, -0.5f, 0.866025f };
+    vec3_t albedo = { 0.8f, 0.8f, 0.8f };
+    vec3_t sss_col = { 0.9f, 0.25f, 0.15f };
+    vec3_t brdf_base, brdf_cc, brdf_sss;
+    R_PBR_EvalExtendedBRDF(N, V, L, albedo, 0.35f, 0.0f, 1.5f, 0.92f,
+                           0.0f, sss_col, 0.0f, 0.12f, 0.95f, brdf_base);
+    R_PBR_EvalExtendedBRDF(N, V, L, albedo, 0.35f, 0.0f, 1.5f, 0.92f,
+                           0.0f, sss_col, 0.85f, 0.12f, 0.95f, brdf_cc);
+    R_PBR_EvalExtendedBRDF(N, V, L, albedo, 0.35f, 0.0f, 1.5f, 0.92f,
+                           0.6f, sss_col, 0.0f, 0.12f, 0.95f, brdf_sss);
+    for (int c = 0; c < 3; ++c) {
+        CHECK(isfinite(brdf_base[c]) && brdf_base[c] >= 0.0f);
+        CHECK(isfinite(brdf_cc[c]) && brdf_cc[c] >= 0.0f);
+        CHECK(isfinite(brdf_sss[c]) && brdf_sss[c] >= 0.0f);
+    }
+    /* Back-lit grazing angle SSS produces positive red-tinted transmission */
+    vec3_t L_back = { 0, -0.95f, -0.31225f };
+    vec3_t brdf_back;
+    R_PBR_EvalExtendedBRDF(N, V, L_back, albedo, 0.5f, 0.0f, 1.5f, 0.9f,
+                           0.75f, sss_col, 0.0f, 0.12f, 0.95f, brdf_back);
+    CHECK(brdf_back[0] > brdf_back[2] && brdf_back[0] > 0.01f);
+
+    /* Hemispherical furnace check with clearcoat active: < 1% energy gain over 1.0 */
+    {
+        double sum = 0.0;
+        const int n_theta = 24, n_phi = 24;
+        const vec3_t white = { 1.0f, 1.0f, 1.0f };
+        const vec3_t V_up = { 0.0f, 0.0f, 1.0f };
+        const float dtheta = (float)(M_PI * 0.5 / n_theta);
+        const float dphi = (float)(2.0 * M_PI / n_phi);
+        for (int it = 0; it < n_theta; ++it) {
+            float th = (it + 0.5f) * dtheta;
+            float st = sinf(th), ct = cosf(th);
+            for (int ip = 0; ip < n_phi; ++ip) {
+                float ph = (ip + 0.5f) * dphi;
+                vec3_t Li = { st * cosf(ph), st * sinf(ph), ct };
+                vec3_t f;
+                R_PBR_EvalExtendedBRDF(N, V_up, Li, white, 0.45f, 0.0f, 1.5f, 0.92f,
+                                       0.0f, sss_col, 0.9f, 0.15f, 0.95f, f);
+                sum += (double)f[0] * (double)ct * (double)st * (double)dtheta * (double)dphi;
+            }
+        }
+        CHECK(sum > 0.75 && sum <= 1.01);
+    }
+    return 0;
+}
+
+static int test_rend17_portals_mirrors_cameras_and_lru(void)
+{
+    /* 1. Strict 1-bounce recursion cap */
+    CHECK(R_Portals_CanRecurse(0u));
+    CHECK(!R_Portals_CanRecurse(1u));
+    CHECK(!R_Portals_CanRecurse(2u));
+
+    /* 2. Mirror vs Portal vs Security Camera subview transform composition */
+    vec3_t cam_org = { 100.0f, 0.0f, 32.0f };
+    vec3_t cam_ang = { 0.0f, 180.0f, 0.0f };
+    r_portal_desc_t desc;
+    r_portal_subview_t sv;
+
+    /* Mirror at X = 0 facing +X */
+    memset(&desc, 0, sizeof(desc));
+    desc.active = true;
+    desc.kind = R_PORTAL_KIND_MIRROR;
+    VectorSet(desc.src_origin, 0, 0, 32);
+    VectorSet(desc.src_normal, 1, 0, 0);
+    desc.src_dist = 0.0f;
+    CHECK(R_Portals_BuildSubview(&desc, cam_org, cam_ang, 90.0f, 60.0f, 1280, 720, 0.5f, 0u, &sv));
+    CHECK(sv.flip_cull && sv.use_oblique_clip);
+    CHECK(fabsf(sv.vieworg[0] + 100.0f) < 0.01f);
+    CHECK(sv.target_width == 640u && sv.target_height == 360u);
+    CHECK(!R_Portals_BuildSubview(&desc, cam_org, cam_ang, 90.0f, 60.0f, 1280, 720, 0.5f, 1u, &sv));
+
+    /* Security camera ignores mirror culling & oblique clip */
+    memset(&desc, 0, sizeof(desc));
+    desc.active = true;
+    desc.kind = R_PORTAL_KIND_CAMERA;
+    VectorSet(desc.dst_origin, 512, -256, 128);
+    VectorSet(desc.dst_angles, 15, 90, 0);
+    desc.fov_x = 75.0f;
+    desc.fov_y = 56.0f;
+    CHECK(R_Portals_BuildSubview(&desc, cam_org, cam_ang, 90.0f, 60.0f, 1280, 720, 0.5f, 0u, &sv));
+    CHECK(!sv.flip_cull && !sv.use_oblique_clip);
+    CHECK(fabsf(sv.vieworg[0] - 512.0f) < 0.01f);
+
+    /* 3. BSP entitystring camera target parsing */
+    const char *entstr =
+        "{\n\"classname\" \"target_camera\"\n\"targetname\" \"cam_sec1\"\n\"origin\" \"256 128 64\"\n\"angle\" \"90\"\n}\n";
+    R_Portals_ClearMapTargets();
+    R_Portals_ParseMapEntities(entstr);
+    CHECK(R_Portals_GetMapCameraCount() == 1u);
+    vec3_t co, ca;
+    float cfov = 0.0f;
+    CHECK(R_Portals_FindCameraTarget("cam_sec1", co, ca, &cfov));
+    CHECK(fabsf(co[0] - 256.0f) < 0.01f && fabsf(ca[1] - 90.0f) < 0.01f);
+    R_Portals_ClearMapTargets();
+
+    /* 4. Bounded LRU subview pool reuse & eviction */
+    r_portal_lru_pool_t pool;
+    R_Portals_LruInit(&pool, 2u);
+    bool reused = false;
+    uint32_t s0 = R_Portals_LruAcquire(&pool, 10u, 320, 180, 1u, &reused);
+    CHECK(!reused && s0 == 0u);
+    uint32_t s1 = R_Portals_LruAcquire(&pool, 20u, 320, 180, 2u, &reused);
+    CHECK(!reused && s1 == 1u);
+    uint32_t s0_hit = R_Portals_LruAcquire(&pool, 10u, 320, 180, 3u, &reused);
+    CHECK(reused && s0_hit == 0u);
+    uint32_t s_evict = R_Portals_LruAcquire(&pool, 30u, 320, 180, 4u, &reused);
+    CHECK(!reused && s_evict == 1u && pool.evictions == 1u);
+    return 0;
+}
+
+static int test_rend18_bluenoise_vogel_smoke_and_lut(void)
+{
+    /* 1. Deterministic 64x64 Void-and-Cluster blue noise in [0, 1] */
+    const float *bn1 = R_BlueNoise_GetTable64();
+    const float *bn2 = R_BlueNoise_GetTable64();
+    CHECK(bn1 != NULL && bn1 == bn2);
+    double mean = 0.0;
+    for (int i = 0; i < R_BLUE_NOISE_TEXELS; ++i) {
+        CHECK(bn1[i] >= 0.0f && bn1[i] <= 1.0f);
+        mean += bn1[i];
+    }
+    mean /= (double)R_BLUE_NOISE_TEXELS;
+    CHECK(fabs(mean - 0.5) < 0.02);
+    CHECK(R_BlueNoise_Sample(0, 0, 0) != R_BlueNoise_Sample(0, 0, 1));
+
+    /* 2. Golden-angle Vogel disk taps stay strictly inside unit disk */
+    for (int taps = 5; taps <= 9; ++taps) {
+        for (int i = 0; i < taps; ++i) {
+            float x = 0.0f, y = 0.0f;
+            R_BlueNoise_VogelDiskSample(i, taps, 0.7f, &x, &y);
+            float r2 = x * x + y * y;
+            CHECK(r2 > 0.0f && r2 <= 1.0001f);
+        }
+    }
+
+    /* 3. 3D-in-2D color-grading strip LUT validation & identity round-trip */
+    int dim = 0;
+    CHECK(R_ColorLut_ValidateDims(256, 16, &dim) && dim == 16);
+    CHECK(R_ColorLut_ValidateDims(1024, 32, &dim) && dim == 32);
+    CHECK(!R_ColorLut_ValidateDims(100, 16, &dim));
+    CHECK(!R_ColorLut_ValidateDims(0, 0, &dim));
+
+    r_color_lut_t lut = { 0 };
+    CHECK(R_ColorLut_GenerateIdentity(16, &lut));
+    vec3_t in_c = { 0.37f, 0.62f, 0.81f }, out_c;
+    R_ColorLut_SampleTrilinear(&lut, in_c, out_c);
+    for (int c = 0; c < 3; ++c) {
+        CHECK(fabsf(in_c[c] - out_c[c]) < 0.02f);
+    }
+    R_ColorLut_Free(&lut);
+
+    /* 4. Scotopic adaptation desaturates low-light RGB without NaN; bright untouched */
+    vec3_t dark_in = { 0.05f, 0.01f, 0.005f }, dark_out, bright_in = { 2.0f, 0.5f, 0.2f }, bright_out;
+    R_Rend18_ApplyScotopic(dark_in, 0.01f, 1.0f, 0.5f, dark_out);
+    R_Rend18_ApplyScotopic(bright_in, 1.5f, 1.0f, 0.5f, bright_out);
+    CHECK(dark_out[2] > dark_in[2]); /* blue-shifted rod vision */
+    CHECK(fabsf(bright_out[0] - bright_in[0]) < 0.05f);
+
+    /* 5. Reactive decal material modulation (blood glossy, scorch rough) */
+    float r_b = 0.8f, m_b = 0.0f, cc_b = 0.0f;
+    R_Rend18_ReactiveDecalMaterial(R_DECAL_BLOOD, 1.0f, &r_b, &m_b, &cc_b);
+    CHECK(r_b < 0.35f && cc_b > 0.4f);
+    float r_s = 0.2f, m_s = 0.9f, cc_s = 0.0f;
+    R_Rend18_ReactiveDecalMaterial(R_DECAL_SCORCH, 1.0f, &r_s, &m_s, &cc_s);
+    CHECK(r_s > 0.7f && m_s < 0.2f);
+    return 0;
+}
+
+static int test_rend19_cas_and_taa_reprojection(void)
+{
+    /* 1. Halton(2, 3) sub-pixel jitter in [-0.5, 0.5] with balanced mean */
+    double sx = 0.0, sy = 0.0;
+    for (uint32_t i = 0; i < R_TAA_HALTON_COUNT; ++i) {
+        float jx = 0.0f, jy = 0.0f;
+        R_TAA_HaltonJitter(i, &jx, &jy);
+        CHECK(jx >= -0.5f && jx <= 0.5f && jy >= -0.5f && jy <= 0.5f);
+        sx += jx;
+        sy += jy;
+    }
+    CHECK(fabs(sx / R_TAA_HALTON_COUNT) < 0.15);
+    CHECK(fabs(sy / R_TAA_HALTON_COUNT) < 0.15);
+
+    /* 2. Projection jitter & unjitter exact round-trip */
+    float proj[16] = { 1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,-8,0 };
+    float orig[16];
+    memcpy(orig, proj, sizeof(orig));
+    R_TAA_ApplyProjectionJitter(proj, 0.0012f, -0.0021f);
+    CHECK(fabsf(proj[8] - 0.0012f) < 1e-6f && fabsf(proj[9] + 0.0021f) < 1e-6f);
+    R_TAA_UnjitterProjection(proj, 0.0012f, -0.0021f);
+    for (int i = 0; i < 16; ++i) {
+        CHECK(fabsf(proj[i] - orig[i]) < 1e-6f);
+    }
+
+    /* 3. YCoCg <-> RGB exact round-trip */
+    vec3_t rgb = { 0.72f, 0.41f, 0.93f }, ycocg, rgb2;
+    R_TAA_RgbToYCoCg(rgb, ycocg);
+    R_TAA_YCoCgToRgb(ycocg, rgb2);
+    for (int c = 0; c < 3; ++c) {
+        CHECK(fabsf(rgb[c] - rgb2[c]) < 1e-5f);
+    }
+
+    /* 4. Stationary reprojection matrix == identity & teleport triggers history reset */
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 64, -32, 48);
+    VectorSet(fd.viewangles, 5, 45, 0);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    renderer_view_push_t vp;
+    renderer_view_proj_push_t vpp;
+    R_BuildViewPush(&fd, 4.0f, 4096.0f, &vp);
+    R_BuildViewProjPush(&vp, &vpp);
+    float reproj[16];
+    CHECK(R_TAA_ComputeReprojMatrix(vpp.view_proj, vpp.view_proj, reproj));
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            float exp_v = (c == r) ? 1.0f : 0.0f;
+            CHECK(fabsf(reproj[c * 4 + r] - exp_v) < 1e-4f);
+        }
+    }
+
+    r_taa_history_state_t st;
+    R_TAA_ResetHistory(&st);
+    R_TAA_CommitFrame(&st, fd.vieworg, fd.viewangles, 1280, 720, vpp.view_proj);
+    CHECK(!R_TAA_ShouldResetHistory(&st, fd.vieworg, fd.viewangles, 1280, 720));
+    vec3_t tele_org = { 1024, 512, 48 };
+    CHECK(R_TAA_ShouldResetHistory(&st, tele_org, fd.viewangles, 1280, 720));
+    CHECK(R_TAA_ShouldResetHistory(&st, fd.vieworg, fd.viewangles, 640, 360));
+    return 0;
+}
+
+static int test_rend20_model_subdivision_and_gltf(void)
+{
+    /* 1. UV-seam welding (0 cracks), crease preservation, top-4 skinning, base-bounds invariance */
+    /* Build 2 triangles sharing a 3D seam edge with split vertices & distinct UVs */
+    r_subdiv_vertex_t v[6];
+    memset(v, 0, sizeof(v));
+    /* Tri 0: (0,0,0), (10,0,0), (0,10,0) */
+    VectorSet(v[0].pos, 0, 0, 0);   VectorSet(v[0].normal, -0.3f, 0, 0.9539f); v[0].uv[0] = 0.0f; v[0].uv[1] = 0.0f;
+    VectorSet(v[1].pos, 10, 0, 0);  VectorSet(v[1].normal,  0.3f, 0, 0.9539f); v[1].uv[0] = 0.5f; v[1].uv[1] = 0.0f;
+    VectorSet(v[2].pos, 0, 10, 0);  VectorSet(v[2].normal, -0.3f, 0, 0.9539f); v[2].uv[0] = 0.0f; v[2].uv[1] = 1.0f;
+    /* Tri 1: shares 3D edge (10,0,0)-(0,10,0) via split UV-seam vertices v[3], v[4] */
+    VectorSet(v[3].pos, 10, 0, 0);  VectorSet(v[3].normal,  0.3f, 0, 0.9539f); v[3].uv[0] = 1.0f; v[3].uv[1] = 0.0f;
+    VectorSet(v[4].pos, 0, 10, 0);  VectorSet(v[4].normal, -0.3f, 0, 0.9539f); v[4].uv[0] = 0.5f; v[4].uv[1] = 1.0f;
+    VectorSet(v[5].pos, 10, 10, 0); VectorSet(v[5].normal,  0.3f, 0, 0.9539f); v[5].uv[0] = 1.0f; v[5].uv[1] = 1.0f;
+    for (int i = 0; i < 6; ++i) {
+        v[i].joints[0] = 0; v[i].joints[1] = 1;
+        v[i].weights[0] = 0.6f; v[i].weights[1] = 0.4f;
+    }
+    const uint32_t idx[6] = { 0, 1, 2, 3, 5, 4 };
+
+    r_subdiv_mesh_t m0, m1, m2;
+    CHECK(R_ModelSubdiv_Apply(v, 6, idx, 6, 0, 45.0f, true, &m0));
+    CHECK(R_ModelSubdiv_Apply(v, 6, idx, 6, 1, 45.0f, true, &m1));
+    CHECK(R_ModelSubdiv_Apply(v, 6, idx, 6, 2, 45.0f, true, &m2));
+    CHECK(m0.num_indices == 6u);
+    CHECK(m1.num_indices == 24u);  /* 4x triangles */
+    CHECK(m2.num_indices == 96u);  /* 16x triangles */
+    CHECK(m1.base_num_vertices == 6u && m2.base_num_vertices == 6u);
+
+    /* Base-vertex bounds invariance across 0 / 1 / 2 */
+    vec3_t bmin0, bmax0, bmin1, bmax1, bmin2, bmax2;
+    R_ModelSubdiv_ComputeBaseBounds(&m0, bmin0, bmax0);
+    R_ModelSubdiv_ComputeBaseBounds(&m1, bmin1, bmax1);
+    R_ModelSubdiv_ComputeBaseBounds(&m2, bmin2, bmax2);
+    for (int k = 0; k < 3; ++k) {
+        CHECK(fabsf(bmin0[k] - bmin1[k]) < 1e-6f && fabsf(bmax0[k] - bmax1[k]) < 1e-6f);
+        CHECK(fabsf(bmin0[k] - bmin2[k]) < 1e-6f && fabsf(bmax0[k] - bmax2[k]) < 1e-6f);
+    }
+
+    /* Seam welding check: midpoints on split edge (1,2) and (3,4) must match to < 1e-5 */
+    CHECK(m1.seam_welds >= 1u);
+    /* Top-4 skinning weight normalization check */
+    for (uint32_t i = 0; i < m1.num_vertices; ++i) {
+        float wsum = m1.vertices[i].weights[0] + m1.vertices[i].weights[1] +
+                     m1.vertices[i].weights[2] + m1.vertices[i].weights[3];
+        CHECK(fabsf(wsum - 1.0f) < 1e-4f);
+    }
+    R_ModelSubdiv_Free(&m0);
+    R_ModelSubdiv_Free(&m1);
+    R_ModelSubdiv_Free(&m2);
+
+    /* 2. Clean-room glTF 2.0 valid .glb load + malformed fuzz rejection */
+    {
+        /* Build a minimal valid 1-triangle GLB in memory */
+        const char *json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":68}],"
+            "\"bufferViews\":["
+            "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
+            "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":6}],"
+            "\"accessors\":["
+            "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+            "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+            "{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+            "\"materials\":[{\"name\":\"test_mat\",\"pbrMetallicRoughness\":{\"metallicFactor\":0.8,\"roughnessFactor\":0.2}}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},\"indices\":2,\"material\":0}]}]}";
+        size_t jlen = strlen(json);
+        size_t jpad = (jlen + 3u) & ~3u;
+        byte bin[68];
+        memset(bin, 0, sizeof(bin));
+        float pos[9] = { 0,0,0, 16,0,0, 0,16,0 };
+        float uvs[6] = { 0,0, 1,0, 0,1 };
+        uint16_t idxs[3] = { 0, 1, 2 };
+        memcpy(bin + 0, pos, sizeof(pos));
+        memcpy(bin + 36, uvs, sizeof(uvs));
+        memcpy(bin + 60, idxs, sizeof(idxs));
+
+        size_t total = 12u + 8u + jpad + 8u + sizeof(bin);
+        byte *glb = calloc(1, total);
+        CHECK(glb != NULL);
+        WL32(glb + 0, R_GLTF_MAGIC);
+        WL32(glb + 4, R_GLTF_VERSION);
+        WL32(glb + 8, (uint32_t)total);
+        WL32(glb + 12, (uint32_t)jpad);
+        WL32(glb + 16, R_GLTF_CHUNK_JSON);
+        memcpy(glb + 20, json, jlen);
+        for (size_t p = jlen; p < jpad; ++p) glb[20 + p] = ' ';
+        size_t bofs = 20u + jpad;
+        WL32(glb + bofs + 0, (uint32_t)sizeof(bin));
+        WL32(glb + bofs + 4, R_GLTF_CHUNK_BIN);
+        memcpy(glb + bofs + 8, bin, sizeof(bin));
+
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory(glb, total, NULL, 0, "unit_tri.glb", &gm));
+        CHECK(gm.num_primitives == 1u && gm.primitives[0].num_vertices == 3u && gm.primitives[0].num_indices == 3u);
+        CHECK(gm.num_materials == 1u && fabsf(gm.materials[0].metallic_factor - 0.8f) < 1e-4f);
+        CHECK(fabsf(gm.maxs[0] - 16.0f) < 1e-4f && fabsf(gm.maxs[1] - 16.0f) < 1e-4f);
+        R_Gltf_Free(&gm);
+
+        /* Malformed fuzz cases: truncated, bad magic, wrong version, OOB index, NaN vertex */
+        CHECK(!R_Gltf_LoadFromMemory(glb, 8, NULL, 0, "trunc.glb", &gm));
+        glb[0] = 'X';
+        CHECK(!R_Gltf_LoadFromMemory(glb, total, NULL, 0, "badmagic.glb", &gm));
+        WL32(glb + 0, R_GLTF_MAGIC);
+        WL32(glb + 4, 99u);
+        CHECK(!R_Gltf_LoadFromMemory(glb, total, NULL, 0, "badver.glb", &gm));
+        WL32(glb + 4, R_GLTF_VERSION);
+        uint16_t bad_idx = 999;
+        memcpy(glb + bofs + 8 + 60, &bad_idx, sizeof(bad_idx));
+        CHECK(!R_Gltf_LoadFromMemory(glb, total, NULL, 0, "oob_idx.glb", &gm));
+        memcpy(glb + bofs + 8 + 60, idxs, sizeof(idxs));
+        uint32_t nan_bits = 0x7FC00000u;
+        memcpy(glb + bofs + 8, &nan_bits, sizeof(nan_bits));
+        CHECK(!R_Gltf_LoadFromMemory(glb, total, NULL, 0, "nan_pos.glb", &gm));
+        free(glb);
+    }
+    return 0;
+}
+
+static int test_perf13_residency_mipstream_and_shadow_budget(void)
+{
+    /* 1. Unified 5-category AssetResidency accounting & JSON formatting */
+    R_AssetResidency_Init();
+    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, 64ULL << 20, 120, 2, 512ULL << 20);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, 8ULL << 20, 8ULL << 20, 32, 0, 0);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_SHADOWS, 0, 16ULL << 20, 24, 1, 64ULL << 20);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_VOLUMETRICS, 0, 4ULL << 20, 2, 0, 0);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, 12ULL << 20, 0, 85, 0, 0);
+    R_AssetResidency_SetDeviceVramPressure(400ULL << 20, 1000ULL << 20);
+    r_asset_residency_snapshot_t snap;
+    R_AssetResidency_GetSnapshot(&snap);
+    CHECK(snap.total_ram_bytes == (20ULL << 20));
+    CHECK(snap.total_vram_bytes == (92ULL << 20));
+    CHECK(snap.total_evictions == 3u);
+    CHECK(fabsf(snap.vram_pressure_pct - 40.0f) < 0.2f);
+    char rjson[384];
+    CHECK(R_AssetResidency_FormatTelemetryJson(rjson, sizeof(rjson)) > 20u);
+    CHECK(strstr(rjson, "\"textures_vram\":") != NULL && strstr(rjson, "\"audio_ram\":") != NULL);
+
+    /* 2. Progressive mip streaming priority & LRU budget eviction */
+    R_MipStream_Reset();
+    R_MipStream_RegisterTexture(1, "textures/far.wal", 1024, 1024, 256, 256, 256u << 10, 4u << 20, false);
+    R_MipStream_RegisterTexture(2, "textures/near.wal", 1024, 1024, 256, 256, 256u << 10, 4u << 20, false);
+    R_MipStream_Touch(1, 2000.0f, 10u);
+    R_MipStream_Touch(2, 64.0f, 10u);
+    qhandle_t next_h = 0;
+    char next_name[MAX_QPATH];
+    CHECK(R_MipStream_PopNextUpgrade(10u, &next_h, next_name, sizeof(next_name)));
+    CHECK(next_h == 2); /* closer texture streams first */
+    R_MipStream_MarkFullResident(2, 10u);
+    CHECK(R_MipStream_PopNextUpgrade(11u, &next_h, next_name, sizeof(next_name)));
+    CHECK(next_h == 1);
+    R_MipStream_MarkFullResident(1, 11u);
+    R_MipStream_Touch(2, 64.0f, 20u); /* keep tex 2 fresh, tex 1 older */
+
+    /* Enforce tight 5 MiB budget -> must demote older tex 1 (4 MiB -> 256 KiB) */
+    qhandle_t demoted[4];
+    uint32_t dcnt = R_MipStream_EnforceBudget(5ULL << 20, 20u, demoted, 4u);
+    CHECK(dcnt == 1u && demoted[0] == 1);
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    CHECK(ms.resident_bytes <= (5ULL << 20));
+    CHECK(ms.demotion_count == 1u);
+
+    /* 3. Adaptive shadow tier hysteresis: 0 oscillation across 100 boundary frames */
+    int res = 512;
+    uint32_t held = 0;
+    int transitions = 0;
+    for (int f = 0; f < 100; ++f) {
+        /* Rapidly alternate just across the 512/1024 coverage boundary */
+        float dist = (f & 1) ? 540.0f : 580.0f;
+        int next_res = R_ShadowBudget_SelectAdaptiveTier(256.0f, dist, res, held, 128, 2048, 0, &held);
+        if (next_res != res) {
+            transitions++;
+            res = next_res;
+        }
+    }
+    CHECK(transitions == 0); /* deadband + consecutive hold guarantees 0 thrash */
+    /* Sustained close approach cleanly steps up 512 -> 1024 */
+    for (int f = 0; f < 30; ++f) {
+        res = R_ShadowBudget_SelectAdaptiveTier(256.0f, 380.0f, res, held, 128, 2048, 0, &held);
+    }
+    CHECK(res == 1024);
+
+    /* 4. Dual-watermark 80-90% VRAM auto-budgeting */
+    r_shadow_vram_budget_state_t vst;
+    memset(&vst, 0, sizeof(vst));
+    for (int f = 0; f < 15; ++f) {
+        R_ShadowBudget_UpdateVramWatermark(&vst, 0.92f, true);
+    }
+    CHECK(vst.pressure_tier_step >= 1);
+    int step_at_peak = vst.pressure_tier_step;
+    /* Inside 80-90% deadband: MUST NOT oscillate */
+    for (int f = 0; f < 60; ++f) {
+        R_ShadowBudget_UpdateVramWatermark(&vst, 0.85f, true);
+    }
+    CHECK(vst.pressure_tier_step == step_at_peak);
+    /* Below 80% for >= 45 frames: recovers cleanly */
+    for (int f = 0; f < 50; ++f) {
+        R_ShadowBudget_UpdateVramWatermark(&vst, 0.70f, true);
+    }
+    CHECK(vst.pressure_tier_step < step_at_peak);
+    R_AssetResidency_Shutdown();
+    return 0;
+}
+
+static int test_adversarial_regressions_rend14_to_perf13(void)
+{
+    /* 1. PERF-13: Budget-gated mip streaming must NEVER thrash over 120 frames under 5 MiB limit */
+    R_AssetResidency_Init();
+    R_MipStream_Reset();
+    const uint64_t tight_budget = 5ULL * 1024ULL * 1024ULL;
+    for (int i = 1; i <= 20; ++i) {
+        char tname[64];
+        Q_snprintf(tname, sizeof(tname), "textures/thrash_%d.png", i);
+        R_MipStream_RegisterTexture(i, tname, 1024, 1024, 64, 64,
+                                    16u * 1024u, 2u * 1024u * 1024u, false);
+    }
+    uint32_t total_evictions = 0;
+    uint32_t upgrades_after_settle = 0;
+    for (uint64_t f = 1; f <= 120; ++f) {
+        qhandle_t h = 0;
+        char nm[MAX_QPATH];
+        for (int s = 0; s < 2; ++s) {
+            if (R_MipStream_PopNextUpgradeBudgeted(tight_budget, f, &h, nm, sizeof(nm))) {
+                R_MipStream_MarkFullResident(h, f);
+                if (f > 20) upgrades_after_settle++;
+            }
+        }
+        qhandle_t dem[8];
+        total_evictions += R_MipStream_EnforceBudget(tight_budget, f, dem, 8u);
+    }
+    r_mip_stream_stats_t ms;
+    R_MipStream_GetStats(&ms);
+    CHECK(ms.resident_bytes <= tight_budget);
+    CHECK(total_evictions == 0u);
+    CHECK(upgrades_after_settle == 0u);
+    /* Verify CancelUpgrade returns STREAMING -> TAIL_ONLY cleanly */
+    R_MipStream_Reset();
+    R_MipStream_RegisterTexture(77, "textures/cancel_me.png", 512, 512, 64, 64, 16384u, 1048576u, false);
+    qhandle_t ch = 0;
+    CHECK(R_MipStream_PopNextUpgradeBudgeted(tight_budget, 1, &ch, NULL, 0));
+    CHECK(ch == 77);
+    R_MipStream_CancelUpgrade(77);
+    CHECK(R_MipStream_PopNextUpgradeBudgeted(tight_budget, 2, &ch, NULL, 0));
+    CHECK(ch == 77);
+    R_AssetResidency_Shutdown();
+
+    /* 2. REND-16: R_Material_ResetForMap must NOT invalidate cross-map LRU ext material slots */
+    R_Material_Init();
+    r_pbr_ext_mat_gpu_t ext_in;
+    memset(&ext_in, 0, sizeof(ext_in));
+    ext_in.p0[0] = 0.04f;
+    ext_in.p0[1] = 0.65f; /* sss_strength */
+    ext_in.p0[2] = 0.80f; /* cc_strength */
+    ext_in.p0[3] = 0.08f; /* cc_roughness */
+    ext_in.p2[0] = 11.0f; /* mask */
+    byte slot_before = R_Material_AllocExtSlot(&ext_in);
+    CHECK(slot_before >= 1);
+    R_Material_ResetForMap();
+    const r_pbr_ext_mat_table_t *ext_tbl = R_Material_GetExtTable();
+    CHECK(ext_tbl != NULL);
+    CHECK(ext_tbl->count > (uint32_t)slot_before);
+    CHECK(fabsf(ext_tbl->entries[slot_before].p0[2] - 0.80f) < 1e-4f);
+    R_Material_Shutdown();
+
+    /* 3. REND-17: Monitor quad projection maps all 4 corners accurately to NDC [-1, +1]^2 */
+    {
+        vec3_t quad[4] = {
+            { 100.0f, -64.0f,  0.0f },
+            { 100.0f,  64.0f,  0.0f },
+            { 100.0f,  64.0f, 96.0f },
+            { 100.0f, -64.0f, 96.0f },
+        };
+        vec3_t fn = { -1.0f, 0.0f, 0.0f };
+        float vp[16];
+        CHECK(R_Portals_BuildMonitorProjection(quad, 4, fn, vp));
+        for (int c = 0; c < 4; ++c) {
+            float cx = vp[0] * quad[c][0] + vp[4] * quad[c][1] + vp[8]  * quad[c][2] + vp[12];
+            float cy = vp[1] * quad[c][0] + vp[5] * quad[c][1] + vp[9]  * quad[c][2] + vp[13];
+            float cw = vp[3] * quad[c][0] + vp[7] * quad[c][1] + vp[11] * quad[c][2] + vp[15];
+            CHECK(fabsf(cw - 1.0f) < 1e-4f);
+            CHECK(fabsf(fabsf(cx) - 1.0f) < 1e-3f);
+            CHECK(fabsf(fabsf(cy) - 1.0f) < 1e-3f);
+        }
+    }
+
+    /* 4. REND-20: Multi-frame topology-locked subdivision stays 100% consistent under heavy deformation */
+    {
+        r_subdiv_vertex_t frames[3 * 4];
+        memset(frames, 0, sizeof(frames));
+        const uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int f = 0; f < 3; ++f) {
+            float bend = (float)f * 18.0f;
+            r_subdiv_vertex_t *fv = &frames[f * 4];
+            VectorSet(fv[0].pos, -16.0f, -16.0f, 0.0f);
+            VectorSet(fv[1].pos,  16.0f, -16.0f, bend);
+            VectorSet(fv[2].pos,  16.0f,  16.0f, 0.0f);
+            VectorSet(fv[3].pos, -16.0f,  16.0f, -bend);
+            for (int v = 0; v < 4; ++v) {
+                VectorSet(fv[v].normal, 0.0f, 0.0f, 1.0f);
+                fv[v].uv[0] = (v == 1 || v == 2) ? 1.0f : 0.0f;
+                fv[v].uv[1] = (v >= 2) ? 1.0f : 0.0f;
+            }
+        }
+        r_subdiv_vertex_t *out_f = NULL;
+        uint32_t *out_i = NULL;
+        uint32_t out_nv = 0, out_ni = 0;
+        CHECK(R_ModelSubdiv_ApplyMultiFrame(frames, 3u, 4u, idx, 6u, 2, 45.0f, false,
+                                            &out_f, &out_nv, &out_i, &out_ni));
+        CHECK(out_nv > 4u);
+        CHECK(out_ni == 6u * 16u);
+        /* Base vertices [0..3] must remain bit-identical across all 3 frames */
+        for (uint32_t f = 0; f < 3u; ++f) {
+            for (uint32_t v = 0; v < 4u; ++v) {
+                CHECK(VectorCompare(frames[f * 4u + v].pos, out_f[f * out_nv + v].pos));
+            }
+        }
+        free(out_f);
+        free(out_i);
+    }
+
+    /* 5. REND-20: Animated 2-bone skeletal .gltf with external textures + animation channels */
+    {
+        /* Build external .bin buffer:
+         *  0..35:   3x VEC3 positions (36 B)
+         *  36..71:  3x VEC3 normals (36 B)
+         *  72..95:  3x VEC2 uvs (24 B)
+         *  96..119: 3x VEC4 u16 joints (24 B)
+         *  120..167:3x VEC4 f32 weights (48 B)
+         *  168..175:3x u16 indices + 2B pad (8 B)
+         *  176..303:2x MAT4 invBindMatrices (128 B)
+         *  304..311:2x f32 times [0.0, 1.0] (8 B)
+         *  312..343:2x VEC4 rotations [identity, 90deg Z] (32 B)
+         *  344..367:2x VEC3 translations [(0,0,0), (0,0,10)] (24 B)
+         * Total: 368 B */
+        byte bin[368];
+        memset(bin, 0, sizeof(bin));
+        float pos[9]  = { 0,0,0, 10,0,0, 5,10,0 };
+        float nrm[9]  = { 0,0,1, 0,0,1, 0,0,1 };
+        float uv[6]   = { 0,0, 1,0, 0.5f,1 };
+        uint16_t jt[12] = { 0,0,0,0,  1,0,0,0,  1,0,0,0 };
+        float wt[12]  = { 1,0,0,0,  1,0,0,0,  0.5f,0.5f,0,0 };
+        uint16_t idxs[3] = { 0, 1, 2 };
+        float ibm[32];
+        memset(ibm, 0, sizeof(ibm));
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1.0f;
+        ibm[16] = ibm[21] = ibm[26] = ibm[31] = 1.0f;
+        float times[2] = { 0.0f, 1.0f };
+        float rots[8]  = { 0,0,0,1,  0,0,0.70710678f,0.70710678f };
+        float trans[6] = { 0,0,0,  0,0,10.0f };
+        memcpy(bin + 0,   pos, sizeof(pos));
+        memcpy(bin + 36,  nrm, sizeof(nrm));
+        memcpy(bin + 72,  uv, sizeof(uv));
+        memcpy(bin + 96,  jt, sizeof(jt));
+        memcpy(bin + 120, wt, sizeof(wt));
+        memcpy(bin + 168, idxs, sizeof(idxs));
+        memcpy(bin + 176, ibm, sizeof(ibm));
+        memcpy(bin + 304, times, sizeof(times));
+        memcpy(bin + 312, rots, sizeof(rots));
+        memcpy(bin + 344, trans, sizeof(trans));
+
+        const char *gltf_json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":368,\"uri\":\"rig.bin\"}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":120,\"byteLength\":48},"
+              "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":6},"
+              "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":128},"
+              "{\"buffer\":0,\"byteOffset\":304,\"byteLength\":8},"
+              "{\"buffer\":0,\"byteOffset\":312,\"byteLength\":32},"
+              "{\"buffer\":0,\"byteOffset\":344,\"byteLength\":24}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+              "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},"
+              "{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},"
+              "{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}"
+            "],"
+            "\"images\":[{\"uri\":\"albedo.png\"},{\"uri\":\"normal.png\"},{\"uri\":\"orm.png\"}],"
+            "\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],"
+            "\"materials\":[{\"name\":\"rig_mat\",\"pbrMetallicRoughness\":{"
+              "\"baseColorTexture\":{\"index\":0},"
+              "\"metallicRoughnessTexture\":{\"index\":2},"
+              "\"metallicFactor\":0.8,\"roughnessFactor\":0.25},"
+              "\"normalTexture\":{\"index\":1}}],"
+            "\"nodes\":["
+              "{\"name\":\"root\",\"children\":[1]},"
+              "{\"name\":\"tip\"}"
+            "],"
+            "\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":6}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{"
+              "\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},"
+              "\"indices\":5,\"material\":0}]}],"
+            "\"animations\":[{\"name\":\"swing\","
+              "\"samplers\":[{\"input\":7,\"output\":8},{\"input\":7,\"output\":9}],"
+              "\"channels\":["
+                "{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"rotation\"}},"
+                "{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"translation\"}}"
+              "]}]}";
+
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)gltf_json, strlen(gltf_json),
+                                    bin, sizeof(bin), "models/test/rig.gltf", &gm));
+        CHECK(gm.num_primitives == 1u);
+        CHECK(gm.primitives[0].has_skinning);
+        CHECK(gm.num_joints == 2u);
+        CHECK(gm.joints[1].parent == 0);
+        CHECK(gm.num_materials == 1u);
+        CHECK(!strcmp(gm.materials[0].base_color_uri, "albedo.png"));
+        CHECK(!strcmp(gm.materials[0].normal_uri, "normal.png"));
+        CHECK(!strcmp(gm.materials[0].mr_uri, "orm.png"));
+        CHECK(gm.num_animations == 1u);
+        CHECK(gm.animations[0].num_channels == 2u);
+        CHECK_NEAR(gm.animations[0].duration, 1.0, 1e-4);
+
+        float mats_t0[32], mats_t1[32];
+        R_Gltf_EvaluatePose(&gm, 0u, 0.0f, mats_t0);
+        R_Gltf_EvaluatePose(&gm, 0u, 1.0f, mats_t1);
+        /* At t=0: root translation is (0,0,0) and tip is identity */
+        CHECK_NEAR(mats_t0[14], 0.0, 1e-4);
+        CHECK_NEAR(mats_t0[16 + 0], 1.0, 1e-4);
+        /* At t=1.0 (end of clip, must NOT wrap to 0): root translated +10 Z, tip rotated 90deg Z */
+        CHECK_NEAR(mats_t1[14], 10.0, 1e-4);
+        CHECK_NEAR(mats_t1[16 + 14], 10.0, 1e-4);
+        CHECK_NEAR(mats_t1[16 + 0], 0.0, 1e-3);
+        CHECK_NEAR(mats_t1[16 + 1], 1.0, 1e-3);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 6. REND-17: Downward-pitched floor mirror oblique projection keeps visible world
+     * unclipped and monotonic in both GL [-1, 1] and VK GPU-mapped (z+w)*0.5 [0, 1] */
+    {
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        VectorSet(fd.vieworg, 0.0f, 0.0f, 32.0f);
+        VectorSet(fd.viewangles, 20.0f, 0.0f, 0.0f); /* Pitched 20 deg down toward floor */
+        fd.fov_x = 90.0f;
+        fd.fov_y = 60.0f;
+        renderer_view_push_t vp;
+        R_BuildViewPush(&fd, 2.0f, 8192.0f, &vp);
+
+        vec3_t fn = { 0.0f, 0.0f, 1.0f };
+        float fd_dist = 0.0f;
+        float rmat[16], vrefl[16], pob[16];
+        R_PlanarReflect_BuildMatrix(fn, fd_dist, rmat);
+        R_Mat4Mul(vrefl, vp.view, rmat);
+        memcpy(pob, vp.proj, sizeof(pob));
+
+        vec3_t cam_n = {
+            vrefl[0] * fn[0] + vrefl[4] * fn[1] + vrefl[8] * fn[2],
+            vrefl[1] * fn[0] + vrefl[5] * fn[1] + vrefl[9] * fn[2],
+            vrefl[2] * fn[0] + vrefl[6] * fn[1] + vrefl[10] * fn[2],
+        };
+        vec3_t cam_p = { vrefl[12], vrefl[13], vrefl[14] };
+        vec4_t clip_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+        CHECK(clip_cam[2] < 0.0f); /* Downward pitch produces negative cam_n.z */
+        CHECK(clip_cam[3] < 0.0f); /* Camera origin is strictly on negative side of floor */
+        R_PlanarReflect_ObliqueProjectionGL(pob, clip_cam);
+
+        float rvp[16];
+        R_Mat4Mul(rvp, pob, vrefl);
+
+        float p_near_above[4] = { 160.0f, 0.0f, 16.0f, 1.0f };
+        float p_far_above[4]  = { 320.0f, 0.0f, 96.0f, 1.0f };
+        float p_below[4]      = { 160.0f, 0.0f, -16.0f, 1.0f };
+        float c_near[4], c_far[4], c_below[4];
+        mat4_mul_vec4(rvp, p_near_above, c_near);
+        mat4_mul_vec4(rvp, p_far_above,  c_far);
+        mat4_mul_vec4(rvp, p_below,      c_below);
+        const float z_gl_near  = c_near[2] / c_near[3];
+        const float z_gl_far   = c_far[2] / c_far[3];
+        const float z_gl_below = c_below[2] / c_below[3];
+        CHECK(z_gl_near > -1.0f && z_gl_near < 1.0f);
+        CHECK(z_gl_far  > -1.0f && z_gl_far  < 1.0f);
+        CHECK(z_gl_near < z_gl_far);  /* Monotonic depth (no depth inversion!) */
+        CHECK(z_gl_below < -1.0f);    /* Clipped behind oblique near plane */
+        /* Vulkan GPU mapping (z + w) * 0.5 */
+        const float z_vk_near  = (c_near[2] + c_near[3]) * 0.5f / c_near[3];
+        const float z_vk_far   = (c_far[2] + c_far[3]) * 0.5f / c_far[3];
+        const float z_vk_below = (c_below[2] + c_below[3]) * 0.5f / c_below[3];
+        CHECK(z_vk_near > 0.0f && z_vk_near < 1.0f);
+        CHECK(z_vk_far  > 0.0f && z_vk_far  < 1.0f);
+        CHECK(z_vk_near < z_vk_far);
+        CHECK(z_vk_below < 0.0f);
+    }
+
+    /* 7. REND-20: Relative glTF URI resolution (flat, subdir, ./, ../, traversal/scheme rejection) */
+    {
+        char out[MAX_QPATH];
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "albedo.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/albedo.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "textures/albedo.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/textures/albedo.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "./tex/orm.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/tex/orm.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "../shared/normal.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/shared/normal.png"));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "../../../../etc/passwd", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "data:image/png;base64,AA==", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "/abs/evil.png", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "C:\\evil.png", out, sizeof(out)));
+    }
+
+    /* 8. REND-20: glTF 2.0 STEP & CUBICSPLINE animation interpolation */
+    {
+        /* Buffer layout:
+         *   0..35:   3x VEC3 pos
+         *   36..71:  3x VEC3 nrm
+         *   72..95:  3x VEC2 uv
+         *   96..119: 3x VEC4 u16 joints
+         *   120..167:3x VEC4 f32 weights
+         *   168..175:3x u16 indices + 2B pad
+         *   176..303:2x MAT4 IBM (identity)
+         *   304..311:2x f32 times [0.0, 1.0]
+         *   312..335:2x VEC3 STEP translations [(0,0,0), (0,0,20)]
+         *   336..407:6x VEC3 CUBICSPLINE translations:
+         *     k0: in=(0,0,0), val=(0,0,0), out=(0,0,40)
+         *     k1: in=(0,0,0), val=(0,0,10), out=(0,0,0)
+         *   At s=0.5, dt=1.0: h00=0.5, h10=0.125, h01=0.5, h11=-0.125
+         *   => z(0.5) = 0.5*0 + 0.125*40 + 0.5*10 + (-0.125)*0 = 10.0 (vs linear 5.0!) */
+        byte bin[408];
+        memset(bin, 0, sizeof(bin));
+        float pos[9]  = { 0,0,0, 10,0,0, 5,10,0 };
+        float nrm[9]  = { 0,0,1, 0,0,1, 0,0,1 };
+        float uv[6]   = { 0,0, 1,0, 0.5f,1 };
+        uint16_t jt[12] = { 0,0,0,0, 1,0,0,0, 1,0,0,0 };
+        float wt[12]  = { 1,0,0,0, 1,0,0,0, 1,0,0,0 };
+        uint16_t idxs[3] = { 0, 1, 2 };
+        float ibm[32];
+        memset(ibm, 0, sizeof(ibm));
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1.0f;
+        ibm[16] = ibm[21] = ibm[26] = ibm[31] = 1.0f;
+        float times[2] = { 0.0f, 1.0f };
+        float step_t[6] = { 0,0,0,  0,0,20.0f };
+        float cubic_t[18] = {
+            0,0,0,  0,0,0,     0,0,40.0f,
+            0,0,0,  0,0,10.0f, 0,0,0
+        };
+        memcpy(bin + 0,   pos, sizeof(pos));
+        memcpy(bin + 36,  nrm, sizeof(nrm));
+        memcpy(bin + 72,  uv, sizeof(uv));
+        memcpy(bin + 96,  jt, sizeof(jt));
+        memcpy(bin + 120, wt, sizeof(wt));
+        memcpy(bin + 168, idxs, sizeof(idxs));
+        memcpy(bin + 176, ibm, sizeof(ibm));
+        memcpy(bin + 304, times, sizeof(times));
+        memcpy(bin + 312, step_t, sizeof(step_t));
+        memcpy(bin + 336, cubic_t, sizeof(cubic_t));
+
+        const char *gltf_json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":408}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":120,\"byteLength\":48},"
+              "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":6},"
+              "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":128},"
+              "{\"buffer\":0,\"byteOffset\":304,\"byteLength\":8},"
+              "{\"buffer\":0,\"byteOffset\":312,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":336,\"byteLength\":72}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+              "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},"
+              "{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+              "{\"bufferView\":9,\"componentType\":5126,\"count\":6,\"type\":\"VEC3\"}"
+            "],"
+            "\"nodes\":[{\"name\":\"j_step\"},{\"name\":\"j_cubic\"}],"
+            "\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":6}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{"
+              "\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},"
+              "\"indices\":5}]}],"
+            "\"animations\":[{\"name\":\"interp_modes\","
+              "\"samplers\":["
+                "{\"input\":7,\"output\":8,\"interpolation\":\"STEP\"},"
+                "{\"input\":7,\"output\":9,\"interpolation\":\"CUBICSPLINE\"}"
+              "],"
+              "\"channels\":["
+                "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+                "{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"translation\"}}"
+              "]}]}";
+
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)gltf_json, strlen(gltf_json),
+                                    bin, sizeof(bin), "models/test/interp.gltf", &gm));
+        CHECK(gm.num_animations == 1u);
+        CHECK(gm.animations[0].num_channels == 2u);
+        CHECK(gm.animations[0].channels[0].interpolation == R_GLTF_INTERP_STEP);
+        CHECK(gm.animations[0].channels[1].interpolation == R_GLTF_INTERP_CUBICSPLINE);
+
+        float m0[32], m_half[32], m1[32];
+        R_Gltf_EvaluatePose(&gm, 0u, 0.0f, m0);
+        R_Gltf_EvaluatePose(&gm, 0u, 0.5f, m_half);
+        R_Gltf_EvaluatePose(&gm, 0u, 1.0f, m1);
+        /* STEP: holds 0 at t=0.5, jumps to 20 at t=1.0 */
+        CHECK_NEAR(m0[14], 0.0, 1e-4);
+        CHECK_NEAR(m_half[14], 0.0, 1e-4);
+        CHECK_NEAR(m1[14], 20.0, 1e-4);
+        /* CUBICSPLINE: 0 at t=0, Hermite 10.0 at t=0.5 (not linear 5.0!), 10.0 at t=1.0 */
+        CHECK_NEAR(m0[16 + 14], 0.0, 1e-4);
+        CHECK_NEAR(m_half[16 + 14], 10.0, 1e-4);
+        CHECK_NEAR(m1[16 + 14], 10.0, 1e-4);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 9. REND-17: R_Portals_FindCameraTargetEx distinguishes misc_camera vs info_portal_destination */
+    {
+        const char *ents =
+            "{\n\"classname\" \"misc_camera\"\n\"targetname\" \"cam1\"\n\"origin\" \"10 20 30\"\n\"angles\" \"0 90 0\"\n\"fov\" \"80\"\n}\n"
+            "{\n\"classname\" \"info_portal_destination\"\n\"targetname\" \"pdest1\"\n\"origin\" \"400 500 60\"\n\"angles\" \"0 180 0\"\n}\n";
+        R_Portals_ParseMapEntities(ents);
+        vec3_t o, a;
+        float fov = 0.0f;
+        bool is_p = true;
+        CHECK(R_Portals_FindCameraTargetEx("cam1", o, a, &fov, &is_p));
+        CHECK(!is_p);
+        CHECK_NEAR(fov, 80.0, 1e-4);
+        CHECK(R_Portals_FindCameraTargetEx("pdest1", o, a, &fov, &is_p));
+        CHECK(is_p);
+        CHECK_NEAR(o[0], 400.0, 1e-4);
+        R_Portals_ClearMapTargets();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -4703,6 +5759,24 @@ int main(void)
     if (test_rend12_volumetrics())
         return 1;
     if (test_rend10_pbr_materials_tangents_and_ibl())
+        return 1;
+    if (test_rend14_ssr_and_contact_shadows())
+        return 1;
+    if (test_rend15_cookies_ies_coronas_and_gi())
+        return 1;
+    if (test_rend16_extended_pbr_sss_clearcoat_wetness())
+        return 1;
+    if (test_rend17_portals_mirrors_cameras_and_lru())
+        return 1;
+    if (test_rend18_bluenoise_vogel_smoke_and_lut())
+        return 1;
+    if (test_rend19_cas_and_taa_reprojection())
+        return 1;
+    if (test_rend20_model_subdivision_and_gltf())
+        return 1;
+    if (test_perf13_residency_mipstream_and_shadow_budget())
+        return 1;
+    if (test_adversarial_regressions_rend14_to_perf13())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

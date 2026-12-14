@@ -45,6 +45,7 @@ extern "C" {
 #define R_PBR_IBL_ENV_HEIGHT    64
 #define R_PBR_IBL_MIP_COUNT     5
 #define R_PBR_MAX_PROBES        32u
+#define R_PBR_MAX_EXT_MATS      256u
 
 typedef enum {
     R_PBR_MODE_OFF       = 0, /* Pure legacy shading, 0 companion probes, 0 extra VRAM */
@@ -105,8 +106,15 @@ typedef struct {
     bool  has_parallax_scale;
     bool  has_ior;
     bool  has_alpha_cutoff;
+    bool  has_subsurface_strength;
+    bool  has_subsurface_color;
+    bool  has_clearcoat_strength;
+    bool  has_clearcoat_roughness;
+    bool  has_wetness_scale;
     bool  two_sided;
     bool  dx_normal_y;
+    bool  portal;
+    char  camera_target[64];
     float roughness;
     float metallic;
     float normal_scale;
@@ -115,6 +123,11 @@ typedef struct {
     float parallax_scale;
     float ior;
     float alpha_cutoff;
+    float subsurface_strength;
+    vec3_t subsurface_color;
+    float clearcoat_strength;
+    float clearcoat_roughness;
+    float wetness_scale;
     char  albedo_path[MAX_QPATH];
     char  normal_path[MAX_QPATH];
     char  height_path[MAX_QPATH];
@@ -165,6 +178,13 @@ typedef struct {
     float                   parallax_scale;
     float                   ior;
     float                   alpha_cutoff;
+    float                   subsurface_strength;
+    vec3_t                  subsurface_color;
+    float                   clearcoat_strength;
+    float                   clearcoat_roughness;
+    float                   wetness_scale;
+    bool                    portal;
+    char                    camera_target[64];
 
     uint32_t                pbr_vram_bytes;
 } r_material_t;
@@ -179,7 +199,25 @@ typedef struct {
     bool  probes_enabled;  /* local box-parallax reflection probes */
     bool  deluxemap;       /* BSPX DELUXEMAP/LIGHTINGDIR */
     int   debug_mode;      /* 0=off, 1=albedo, 2=normal, 3=rough, 4=metal, 5=ao, 6=ibl */
+    /* REND-16 extended PBR surface shading */
+    bool  sss_enabled;       /* r_pbr_sss 0|1 */
+    bool  clearcoat_enabled; /* r_pbr_clearcoat 0|1 */
+    int   wetness_mode;      /* r_weather_wetness 0=off, 1=auto(rain/map), 2=force outdoors */
+    float wetness_effective; /* effective outdoor wetness [0..1] */
 } r_pbr_frame_params_t;
+
+/* Compact GPU-uploadable extended material table entry (std430, 48 B) */
+typedef struct {
+    float p0[4]; /* x = f0_dielectric, y = sss_strength, z = clearcoat_strength, w = clearcoat_roughness */
+    float p1[4]; /* xyz = sss_color, w = wetness_scale */
+    float p2[4]; /* x = mask4 (bit0=norm,1=orm,2=height,3=mat_pbr), y = parallax_scale, z/w = pad */
+} r_pbr_ext_mat_gpu_t;
+
+typedef struct {
+    uint32_t            count;
+    uint32_t            generation;
+    r_pbr_ext_mat_gpu_t entries[R_PBR_MAX_EXT_MATS];
+} r_pbr_ext_mat_table_t;
 
 /* Compact GPU-uploadable box-parallax reflection & irradiance probe (std140/std430). */
 typedef struct {
@@ -220,6 +258,7 @@ void R_Material_ResetForMap(void);
 int  R_Material_GetMode(void);
 void R_Material_GetFrameParams(r_pbr_frame_params_t *out);
 bool R_Material_IsActive(void);
+bool R_Material_UseDeluxemap(void);
 int  R_Material_MaxSynthDim(void);
 
 /* --- Unified Registry --- */
@@ -290,6 +329,31 @@ float R_PBR_HorizonOcclusion(const vec3_t R, const vec3_t N_geom);
 void  R_PBR_EvalDirectBRDF(const vec3_t N, const vec3_t V, const vec3_t L,
                            const vec3_t albedo, float roughness, float metallic,
                            float ior, float Ess, vec3_t out_brdf);
+
+/* REND-16 extended PBR: SSS, energy-conserving clearcoat, outdoor weather wetness */
+void R_Material_HeuristicExtendedParams(const char *tex_name,
+                                        surfflags_t surf_flags,
+                                        int step_id,
+                                        r_mat_heuristic_class_t cls,
+                                        float *out_sss_strength,
+                                        vec3_t out_sss_color,
+                                        float *out_cc_strength,
+                                        float *out_cc_roughness,
+                                        float *out_wetness_scale);
+uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry);
+void    R_Material_ResetExtTable(void);
+const r_pbr_ext_mat_table_t *R_Material_GetExtTable(void);
+void    R_Material_NotifyRainActivity(float intensity);
+void    R_Material_SetMapWeatherWetness(float wetness);
+void    R_Material_TickWeather(float dt_sec);
+float   R_PBR_ComputeWetnessMask(float sky_exposure, float weather_wetness,
+                                 float mat_wetness_scale);
+void    R_PBR_EvalExtendedBRDF(const vec3_t N, const vec3_t V, const vec3_t L,
+                               const vec3_t albedo, float roughness, float metallic,
+                               float ior, float Ess,
+                               float sss_strength, const vec3_t sss_color,
+                               float cc_strength, float cc_roughness, float Ess_cc,
+                               vec3_t out_brdf);
 
 /* --- Job-Parallelized Tangent-Space Generation --- */
 void     R_Tangent_ComputeBspVertex(const vec3_t normal,

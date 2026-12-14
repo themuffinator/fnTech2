@@ -112,7 +112,7 @@ static inline void R_PlanarReflect_ObliqueProjectionGL(float proj[16],
 
     float dot_pq = clip_plane_cam[0] * qx + clip_plane_cam[1] * qy +
                    clip_plane_cam[2] * qz + clip_plane_cam[3] * qw;
-    if (fabsf(dot_pq) < 1e-6f)
+    if (dot_pq <= 1e-4f)
         return;
 
     float scale = 2.0f / dot_pq;
@@ -133,11 +133,11 @@ static inline void R_PlanarReflect_ObliqueProjectionVK(float proj[16],
     float qx = (R_PlanarReflect_Sign(clip_plane_cam[0]) + proj[8]) / proj[0];
     float qy = (R_PlanarReflect_Sign(clip_plane_cam[1]) + proj[9]) / proj[5];
     float qz = -1.0f;
-    float qw = proj[10] / proj[14];
+    float qw = (1.0f + proj[10]) / proj[14];
 
     float dot_pq = clip_plane_cam[0] * qx + clip_plane_cam[1] * qy +
                    clip_plane_cam[2] * qz + clip_plane_cam[3] * qw;
-    if (fabsf(dot_pq) < 1e-6f)
+    if (dot_pq <= 1e-4f)
         return;
 
     float scale = 1.0f / dot_pq;

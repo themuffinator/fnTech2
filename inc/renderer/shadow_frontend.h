@@ -18,6 +18,7 @@ GNU General Public License for more details.
 #include "common/bsp.h"
 #include "common/cvar.h"
 #include "refresh/refresh.h"
+#include "renderer/asset_residency.h"
 #include "renderer/light_cluster.h"
 
 #ifdef __cplusplus
@@ -150,6 +151,7 @@ typedef struct {
     float fade_end;
     float cone_angle;
     int resolution;
+    uint32_t lod_frames_held;
     int lightstyle;
     int owner_entity;
     int source_configstring;
@@ -211,6 +213,7 @@ typedef struct {
     uint32_t content_hash;
     bool static_dirty;
     bool dynamic_only;
+    bool dual_cube_split;
     bool skip_static_save;
     bool is_far_cascade;
     float far_hold_margin;
@@ -230,6 +233,10 @@ typedef struct {
     bool csm_far_map;
     bool fairness_aging;
     bool offscreen_cull;
+    bool adaptive_res;
+    bool auto_budget;
+    bool perface_cache;
+    bool dual_cube;
     int max_lights;
     int default_resolution;
     int min_resolution;
@@ -297,6 +304,10 @@ typedef struct {
     cvar_t *lod;
     cvar_t *update_budget;
     cvar_t *cull;
+    cvar_t *adaptive_res;
+    cvar_t *auto_budget;
+    cvar_t *perface_cache;
+    cvar_t *dual_cube;
 
     cvar_t *alias_enabled;
     cvar_t *alias_size;
@@ -362,6 +373,11 @@ typedef struct {
     int fairness_promotions;
     int far_cascade_cached;
     int idle_vram_releases;
+    int vram_pressure_step;
+    int vram_budget_transitions;
+    int perface_reused_faces;
+    int perface_dirty_faces;
+    int dual_cube_copyfree_views;
     uint64_t atlas_used_texels;
     uint64_t atlas_budget_texels;
 } shadow_frontend_stats_t;
@@ -477,7 +493,9 @@ typedef struct {
     // camera moves across the score boundary.
     uint32_t prev_selected_ids[SHADOW_FRONTEND_MAX_LIGHTS];
     int prev_selected_lod_res[SHADOW_FRONTEND_MAX_LIGHTS];
+    uint32_t prev_selected_lod_frames[SHADOW_FRONTEND_MAX_LIGHTS];
     int prev_selected_id_count;
+    r_shadow_vram_budget_state_t vram_budget_state;
 
     shadow_resident_view_t resident[SHADOW_FRONTEND_MAX_RESIDENT_PAGES];
     uint32_t next_page_generation;

@@ -42,6 +42,32 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+static volatile long r_pbr_ext_spinlock = 0;
+static inline void r_pbr_ext_lock(void)
+{
+    while (_InterlockedExchange(&r_pbr_ext_spinlock, 1L) != 0L) {
+        _mm_pause();
+    }
+}
+static inline void r_pbr_ext_unlock(void)
+{
+    _InterlockedExchange(&r_pbr_ext_spinlock, 0L);
+}
+#else
+static volatile int r_pbr_ext_spinlock = 0;
+static inline void r_pbr_ext_lock(void)
+{
+    while (__atomic_test_and_set(&r_pbr_ext_spinlock, __ATOMIC_ACQUIRE)) {
+    }
+}
+static inline void r_pbr_ext_unlock(void)
+{
+    __atomic_clear(&r_pbr_ext_spinlock, __ATOMIC_RELEASE);
+}
+#endif
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -54,11 +80,14 @@ typedef struct {
     bool     occupied;
 } r_mat_miss_entry_t;
 
-static r_material_t       r_materials[R_MATERIAL_MAX_ENTRIES];
-static uint32_t           r_material_count;
-static r_pbr_probe_set_t  r_pbr_probes;
-static bool               r_pbr_sky_ibl_valid;
-static bool               r_material_initialized;
+static r_material_t          r_materials[R_MATERIAL_MAX_ENTRIES];
+static uint32_t              r_material_count;
+static r_pbr_probe_set_t     r_pbr_probes;
+static r_pbr_ext_mat_table_t r_pbr_ext_table;
+static float                 r_pbr_rain_wetness;
+static float                 r_pbr_map_wetness;
+static bool                  r_pbr_sky_ibl_valid;
+static bool                  r_material_initialized;
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
 static cvar_t *r_pbr;
@@ -70,12 +99,17 @@ static cvar_t *r_parallax_scale;
 static cvar_t *r_pbr_probes_cvar;
 static cvar_t *r_pbr_deluxemap_cvar;
 static cvar_t *r_pbr_debug;
+static cvar_t *r_pbr_sss;
+static cvar_t *r_pbr_clearcoat;
+static cvar_t *r_weather_wetness;
+static cvar_t *r_weather_wetness_amount;
 static bool    r_material_cvars_registered;
 
 static r_mat_miss_entry_t r_mat_miss_cache[R_MAT_MISS_SLOTS];
 static uint64_t           r_mat_miss_fs_gen;
 #endif
 
+#ifndef FNTECH2_JOBS_TEST_ONLY
 static uint64_t r_mat_fnv1a(const char *s)
 {
     uint64_t h = 14695981039346656037ULL;
@@ -92,6 +126,7 @@ static uint64_t r_mat_fnv1a(const char *s)
     }
     return h;
 }
+#endif
 
 static void r_mat_normalize_stem(const char *in_path, char *out_stem, size_t out_size)
 {
@@ -177,9 +212,13 @@ void R_Material_RegisterCvars(void)
     r_pbr_spec_aa        = Cvar_Get("r_pbr_spec_aa", "1", CVAR_ARCHIVE);
     r_parallax           = Cvar_Get("r_parallax", "0", CVAR_ARCHIVE);
     r_parallax_scale     = Cvar_Get("r_parallax_scale", "0.03", CVAR_ARCHIVE);
-    r_pbr_probes_cvar    = Cvar_Get("r_pbr_probes", "1", CVAR_ARCHIVE);
-    r_pbr_deluxemap_cvar = Cvar_Get("r_pbr_deluxemap", "1", CVAR_ARCHIVE);
-    r_pbr_debug          = Cvar_Get("r_pbr_debug", "0", 0);
+    r_pbr_probes_cvar        = Cvar_Get("r_pbr_probes", "1", CVAR_ARCHIVE);
+    r_pbr_deluxemap_cvar     = Cvar_Get("r_pbr_deluxemap", "1", CVAR_ARCHIVE);
+    r_pbr_debug              = Cvar_Get("r_pbr_debug", "0", 0);
+    r_pbr_sss                = Cvar_Get("r_pbr_sss", "0", CVAR_ARCHIVE);
+    r_pbr_clearcoat          = Cvar_Get("r_pbr_clearcoat", "0", CVAR_ARCHIVE);
+    r_weather_wetness        = Cvar_Get("r_weather_wetness", "0", CVAR_ARCHIVE);
+    r_weather_wetness_amount = Cvar_Get("r_weather_wetness_amount", "1.0", CVAR_ARCHIVE);
     Cmd_AddCommand("r_material_info", R_MaterialInfo_f);
     r_material_cvars_registered = true;
 #endif
@@ -194,6 +233,9 @@ void R_Material_Init(void)
     memset(r_materials, 0, sizeof(r_materials));
     r_material_count = 0;
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
+    R_Material_ResetExtTable();
+    r_pbr_rain_wetness = 0.0f;
+    r_pbr_map_wetness = 0.0f;
     r_pbr_sky_ibl_valid = false;
     r_material_initialized = true;
 }
@@ -203,6 +245,9 @@ void R_Material_Shutdown(void)
     memset(r_materials, 0, sizeof(r_materials));
     r_material_count = 0;
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
+    R_Material_ResetExtTable();
+    r_pbr_rain_wetness = 0.0f;
+    r_pbr_map_wetness = 0.0f;
     r_pbr_sky_ibl_valid = false;
     r_material_initialized = false;
 }
@@ -210,6 +255,11 @@ void R_Material_Shutdown(void)
 void R_Material_ResetForMap(void)
 {
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
+    /* Do NOT reset r_pbr_ext_table across map transitions: PERF-11 cross-map
+     * texture LRU retains ORM textures whose alpha channel carries deduplicated
+     * slot indices into r_pbr_ext_table. Table resets only on full shutdown. */
+    r_pbr_rain_wetness = 0.0f;
+    r_pbr_map_wetness = 0.0f;
     r_pbr_sky_ibl_valid = false;
 }
 
@@ -280,6 +330,26 @@ void R_Material_GetFrameParams(r_pbr_frame_params_t *out)
     if (r_pbr_debug) {
         out->debug_mode = Q_clip(r_pbr_debug->integer, 0, 6);
     }
+    if (r_pbr_sss) {
+        out->sss_enabled = (r_pbr_sss->integer != 0);
+    }
+    if (r_pbr_clearcoat) {
+        out->clearcoat_enabled = (r_pbr_clearcoat->integer != 0);
+    }
+    if (r_weather_wetness) {
+        out->wetness_mode = Q_clip(r_weather_wetness->integer, 0, 2);
+    }
+    {
+        float amt = r_weather_wetness_amount ? Q_clipf(r_weather_wetness_amount->value, 0.0f, 1.0f) : 1.0f;
+        if (out->wetness_mode >= 2) {
+            out->wetness_effective = amt;
+        } else if (out->wetness_mode == 1) {
+            float drv = max(r_pbr_rain_wetness, r_pbr_map_wetness);
+            out->wetness_effective = Q_clipf(drv * amt, 0.0f, 1.0f);
+        } else {
+            out->wetness_effective = 0.0f;
+        }
+    }
 #endif
 }
 
@@ -316,8 +386,13 @@ static void r_material_init_defaults(r_material_t *mat, const char *name,
     mat->normal_scale   = 1.0f;
     mat->emissive_scale = 1.0f;
     mat->parallax_scale = 0.0f;
-    mat->ior            = 1.5f;
-    mat->alpha_cutoff   = 0.666f;
+    mat->ior                 = 1.5f;
+    mat->alpha_cutoff        = 0.666f;
+    mat->subsurface_strength = 0.0f;
+    VectorSet(mat->subsurface_color, 1.0f, 0.35f, 0.22f);
+    mat->clearcoat_strength  = 0.0f;
+    mat->clearcoat_roughness = 0.12f;
+    mat->wetness_scale       = 1.0f;
     if (name && name[0]) {
         Q_strlcpy(mat->name, name, sizeof(mat->name));
     }
@@ -336,6 +411,34 @@ r_material_t *R_Material_FindByHandle(qhandle_t base_handle)
     return NULL;
 }
 
+static void r_material_strip_stem(const char *src, char *out, size_t out_size)
+{
+    if (!src || !out || out_size == 0) {
+        if (out && out_size) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    const char *p = src;
+    while (*p == '/' || *p == '\\') {
+        p++;
+    }
+    if (!Q_strncasecmp(p, "textures/", 9) || !Q_strncasecmp(p, "textures\\", 9)) {
+        p += 9;
+    }
+    Q_strlcpy(out, p, out_size);
+    for (char *q = out; *q; ++q) {
+        if (*q == '\\') {
+            *q = '/';
+        }
+    }
+    char *dot = strrchr(out, '.');
+    char *slash = strrchr(out, '/');
+    if (dot && (!slash || dot > slash)) {
+        *dot = '\0';
+    }
+}
+
 r_material_t *R_Material_FindByName(const char *name, imagetype_t type)
 {
     if (!name || !name[0]) {
@@ -344,6 +447,21 @@ r_material_t *R_Material_FindByName(const char *name, imagetype_t type)
     for (uint32_t i = 0; i < r_material_count; ++i) {
         if (r_materials[i].in_use && r_materials[i].type == type &&
             !Q_stricmp(r_materials[i].name, name)) {
+            return &r_materials[i];
+        }
+    }
+    char query_stem[MAX_QPATH];
+    r_material_strip_stem(name, query_stem, sizeof(query_stem));
+    if (!query_stem[0]) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < r_material_count; ++i) {
+        if (!r_materials[i].in_use || r_materials[i].type != type) {
+            continue;
+        }
+        char cand_stem[MAX_QPATH];
+        r_material_strip_stem(r_materials[i].name, cand_stem, sizeof(cand_stem));
+        if (cand_stem[0] && !Q_stricmp(cand_stem, query_stem)) {
             return &r_materials[i];
         }
     }
@@ -450,6 +568,27 @@ void R_Material_ApplyScript(r_material_t *mat, const kmq2_skin_script_t *script)
     if (script->dx_normal_y) {
         mat->flags |= R_MAT_FLAG_DX_NORMAL_Y;
     }
+    if (script->has_subsurface_strength) {
+        mat->subsurface_strength = Q_clipf(script->subsurface_strength, 0.0f, 1.0f);
+    }
+    if (script->has_subsurface_color) {
+        VectorCopy(script->subsurface_color, mat->subsurface_color);
+    }
+    if (script->has_clearcoat_strength) {
+        mat->clearcoat_strength = Q_clipf(script->clearcoat_strength, 0.0f, 1.0f);
+    }
+    if (script->has_clearcoat_roughness) {
+        mat->clearcoat_roughness = Q_clipf(script->clearcoat_roughness, 0.04f, 1.0f);
+    }
+    if (script->has_wetness_scale) {
+        mat->wetness_scale = Q_clipf(script->wetness_scale, 0.0f, 2.0f);
+    }
+    if (script->portal) {
+        mat->portal = true;
+    }
+    if (script->camera_target[0]) {
+        Q_strlcpy(mat->camera_target, script->camera_target, sizeof(mat->camera_target));
+    }
     mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
     mat->source = R_MAT_SRC_SCRIPT;
 }
@@ -484,6 +623,27 @@ void R_Material_ApplyOverride(r_material_t *mat, const r_mat_override_t *ovr,
     if (ovr->has_alpha_cutoff) {
         mat->alpha_cutoff = Q_clipf(ovr->alpha_cutoff, 0.0f, 1.0f);
     }
+    if (ovr->has_subsurface_strength) {
+        mat->subsurface_strength = Q_clipf(ovr->subsurface_strength, 0.0f, 1.0f);
+    }
+    if (ovr->has_subsurface_color) {
+        VectorCopy(ovr->subsurface_color, mat->subsurface_color);
+    }
+    if (ovr->has_clearcoat_strength) {
+        mat->clearcoat_strength = Q_clipf(ovr->clearcoat_strength, 0.0f, 1.0f);
+    }
+    if (ovr->has_clearcoat_roughness) {
+        mat->clearcoat_roughness = Q_clipf(ovr->clearcoat_roughness, 0.04f, 1.0f);
+    }
+    if (ovr->has_wetness_scale) {
+        mat->wetness_scale = Q_clipf(ovr->wetness_scale, 0.0f, 2.0f);
+    }
+    if (ovr->portal) {
+        mat->portal = true;
+    }
+    if (ovr->camera_target[0]) {
+        Q_strlcpy(mat->camera_target, ovr->camera_target, sizeof(mat->camera_target));
+    }
     if (ovr->two_sided) {
         mat->flags |= R_MAT_FLAG_TWO_SIDED;
     }
@@ -502,8 +662,8 @@ static bool r_mat_next_tok(const char **pp, char *out, size_t out_size)
 {
     const char *p = *pp;
     while (*p) {
-        while (*p && ((unsigned char)*p <= ' ' || *p == ',' || *p == ':' ||
-                      *p == '{' || *p == '}')) {
+        while (*p && ((unsigned char)*p <= ' ' || *p == ',' || *p == ':' || *p == '=' ||
+                      *p == '{' || *p == '}' || *p == '[' || *p == ']')) {
             p++;
         }
         if (p[0] == '/' && p[1] == '/') {
@@ -552,8 +712,8 @@ static bool r_mat_next_tok(const char **pp, char *out, size_t out_size)
             p++;
         }
     } else {
-        while (*p && (unsigned char)*p > ' ' && *p != ',' && *p != ':' &&
-               *p != '{' && *p != '}' && *p != '"') {
+        while (*p && (unsigned char)*p > ' ' && *p != ',' && *p != ':' && *p != '=' &&
+               *p != '{' && *p != '}' && *p != '[' && *p != ']' && *p != '"') {
             if (len + 1 < out_size) {
                 out[len++] = *p;
             }
@@ -582,8 +742,13 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
     out->ao_strength    = 1.0f;
     out->emissive_scale = 1.0f;
     out->parallax_scale = 0.0f;
-    out->ior            = 1.5f;
-    out->alpha_cutoff   = 0.666f;
+    out->ior                 = 1.5f;
+    out->alpha_cutoff        = 0.666f;
+    out->subsurface_strength = 0.0f;
+    VectorSet(out->subsurface_color, 1.0f, 0.35f, 0.22f);
+    out->clearcoat_strength  = 0.0f;
+    out->clearcoat_roughness = 0.12f;
+    out->wetness_scale       = 1.0f;
     if (!text || !text[0]) {
         return false;
     }
@@ -656,6 +821,48 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
             out->has_override = true;
         } else if (!Q_stricmp(key, "emissive") || !Q_stricmp(key, "glow") || !Q_stricmp(key, "emissiveMap")) {
             Q_strlcpy(out->glow_path, val, sizeof(out->glow_path));
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "subsurface") || !Q_stricmp(key, "subsurface_strength") ||
+                   !Q_stricmp(key, "subsurfaceStrength")) {
+            out->subsurface_strength = Q_clipf((float)atof(val), 0.0f, 1.0f);
+            out->has_subsurface_strength = true;
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "subsurface_color") || !Q_stricmp(key, "subsurfaceColor")) {
+            float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f;
+            if (sscanf(val, "%f %f %f", &c0, &c1, &c2) == 3) {
+                out->subsurface_color[0] = Q_clipf(c0, 0.0f, 1.0f);
+                out->subsurface_color[1] = Q_clipf(c1, 0.0f, 1.0f);
+                out->subsurface_color[2] = Q_clipf(c2, 0.0f, 1.0f);
+                out->has_subsurface_color = true;
+                out->has_override = true;
+            } else {
+                char v1[32], v2[32];
+                out->subsurface_color[0] = Q_clipf((float)atof(val), 0.0f, 1.0f);
+                if (r_mat_next_tok(&p, v1, sizeof(v1)) && r_mat_next_tok(&p, v2, sizeof(v2))) {
+                    out->subsurface_color[1] = Q_clipf((float)atof(v1), 0.0f, 1.0f);
+                    out->subsurface_color[2] = Q_clipf((float)atof(v2), 0.0f, 1.0f);
+                    out->has_subsurface_color = true;
+                    out->has_override = true;
+                }
+            }
+        } else if (!Q_stricmp(key, "clearcoat") || !Q_stricmp(key, "clearcoat_strength") ||
+                   !Q_stricmp(key, "clearcoatStrength")) {
+            out->clearcoat_strength = Q_clipf((float)atof(val), 0.0f, 1.0f);
+            out->has_clearcoat_strength = true;
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "clearcoat_roughness") || !Q_stricmp(key, "clearcoatRoughness")) {
+            out->clearcoat_roughness = Q_clipf((float)atof(val), 0.04f, 1.0f);
+            out->has_clearcoat_roughness = true;
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "wetness_scale") || !Q_stricmp(key, "wetnessScale")) {
+            out->wetness_scale = Q_clipf((float)atof(val), 0.0f, 2.0f);
+            out->has_wetness_scale = true;
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "portal")) {
+            out->portal = (!Q_stricmp(val, "true") || atoi(val) != 0);
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "camera") || !Q_stricmp(key, "camera_target")) {
+            Q_strlcpy(out->camera_target, val, sizeof(out->camera_target));
             out->has_override = true;
         }
     }
@@ -1657,6 +1864,261 @@ void R_PBR_EvalDirectBRDF(const vec3_t N, const vec3_t V, const vec3_t L,
         float kd = (1.0f - F[i]) * (1.0f - m);
         float diff = kd * Q_clipf(albedo[i], 0.0f, 1.0f) * inv_pi;
         out_brdf[i] = max(diff + spec, 0.0f);
+    }
+}
+
+/* =========================================================================
+ * REND-16: Extended PBR (SSS, Energy-Conserving Clearcoat, Outdoor Wetness)
+ * ========================================================================= */
+
+void R_Material_HeuristicExtendedParams(const char *tex_name,
+                                        surfflags_t surf_flags,
+                                        int step_id,
+                                        r_mat_heuristic_class_t cls,
+                                        float *out_sss_strength,
+                                        vec3_t out_sss_color,
+                                        float *out_cc_strength,
+                                        float *out_cc_roughness,
+                                        float *out_wetness_scale)
+{
+    (void)step_id;
+    float sss = 0.0f;
+    vec3_t sss_col = { 1.0f, 0.35f, 0.22f };
+    float cc = 0.0f;
+    float cc_r = 0.12f;
+    float wet = 1.0f;
+
+    char lower[MAX_QPATH];
+    r_mat_normalize_stem(tex_name ? tex_name : "", lower, sizeof(lower));
+
+    static const char *const tok_foliage[] = { "leaf", "leaves", "vine", "foliage", "plant", "moss", "bush", "fern", "grass" };
+    static const char *const tok_banner[]  = { "banner", "flag", "cloth", "curtain", "tent", "fabric", "carpet" };
+    static const char *const tok_slime[]   = { "slime", "acid", "ooze", "goo", "bio", "sludge" };
+    static const char *const tok_crystal[] = { "crystal", "gem", "amber", "jade", "ice", "wax" };
+    static const char *const tok_visor[]   = { "visor", "helmet", "paint", "armor", "armour", "car", "enamel", "lacquer" };
+
+    if (cls == R_MAT_CLASS_FLESH) {
+        sss = 0.45f;
+        VectorSet(sss_col, 0.95f, 0.28f, 0.18f);
+        wet = 0.85f;
+    } else if (r_name_has_any(lower, tok_foliage, q_countof(tok_foliage))) {
+        sss = 0.48f;
+        VectorSet(sss_col, 0.48f, 0.88f, 0.25f);
+        wet = 1.15f;
+    } else if (r_name_has_any(lower, tok_slime, q_countof(tok_slime))) {
+        sss = 0.55f;
+        VectorSet(sss_col, 0.35f, 0.95f, 0.22f);
+        cc = 0.65f;
+        cc_r = 0.08f;
+    } else if (r_name_has_any(lower, tok_crystal, q_countof(tok_crystal))) {
+        sss = 0.40f;
+        VectorSet(sss_col, 0.72f, 0.90f, 1.0f);
+        cc = 0.70f;
+        cc_r = 0.07f;
+    } else if (r_name_has_any(lower, tok_banner, q_countof(tok_banner))) {
+        sss = 0.30f;
+        VectorSet(sss_col, 0.92f, 0.85f, 0.76f);
+        wet = 0.55f;
+    }
+
+    if (cls == R_MAT_CLASS_GLASS || cls == R_MAT_CLASS_SLICK) {
+        cc = max(cc, 0.75f);
+        cc_r = 0.06f;
+    } else if (r_name_has_any(lower, tok_visor, q_countof(tok_visor))) {
+        cc = max(cc, 0.55f);
+        cc_r = 0.12f;
+    } else if (cls == R_MAT_CLASS_TECH) {
+        cc = max(cc, 0.25f);
+        cc_r = 0.18f;
+    }
+
+    if (cls == R_MAT_CLASS_EMISSIVE || (surf_flags & SURF_LIGHT)) {
+        wet = 0.15f;
+    }
+
+    if (out_sss_strength)  *out_sss_strength = sss;
+    if (out_sss_color)     VectorCopy(sss_col, out_sss_color);
+    if (out_cc_strength)   *out_cc_strength = cc;
+    if (out_cc_roughness)  *out_cc_roughness = cc_r;
+    if (out_wetness_scale) *out_wetness_scale = wet;
+}
+
+static void r_material_reset_ext_table_locked(void)
+{
+    memset(&r_pbr_ext_table, 0, sizeof(r_pbr_ext_table));
+    /* Slot 0 is always neutral legacy/non-PBR fallback */
+    r_pbr_ext_table.entries[0].p0[0] = 0.04f;
+    r_pbr_ext_table.entries[0].p0[3] = 0.12f;
+    r_pbr_ext_table.entries[0].p1[3] = 1.0f;
+    r_pbr_ext_table.count = 1u;
+    r_pbr_ext_table.generation++;
+}
+
+void R_Material_ResetExtTable(void)
+{
+    r_pbr_ext_lock();
+    r_material_reset_ext_table_locked();
+    r_pbr_ext_unlock();
+}
+
+static bool r_ext_mat_equal(const r_pbr_ext_mat_gpu_t *a, const r_pbr_ext_mat_gpu_t *b)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (fabsf(a->p0[i] - b->p0[i]) > 0.005f ||
+            fabsf(a->p1[i] - b->p1[i]) > 0.005f ||
+            fabsf(a->p2[i] - b->p2[i]) > 0.005f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry)
+{
+    if (!entry) {
+        return 0;
+    }
+    r_pbr_ext_lock();
+    if (r_pbr_ext_table.count == 0) {
+        r_material_reset_ext_table_locked();
+    }
+    for (uint32_t i = 1; i < r_pbr_ext_table.count; ++i) {
+        if (r_ext_mat_equal(&r_pbr_ext_table.entries[i], entry)) {
+            r_pbr_ext_unlock();
+            return (uint8_t)i;
+        }
+    }
+    if (r_pbr_ext_table.count < R_PBR_MAX_EXT_MATS) {
+        uint32_t slot = r_pbr_ext_table.count++;
+        r_pbr_ext_table.entries[slot] = *entry;
+        r_pbr_ext_table.generation++;
+        r_pbr_ext_unlock();
+        return (uint8_t)slot;
+    }
+    /* Table full: match closest mask4 entry */
+    for (uint32_t i = 1; i < r_pbr_ext_table.count; ++i) {
+        if (fabsf(r_pbr_ext_table.entries[i].p2[0] - entry->p2[0]) < 0.5f) {
+            r_pbr_ext_unlock();
+            return (uint8_t)i;
+        }
+    }
+    r_pbr_ext_unlock();
+    return 1;
+}
+
+const r_pbr_ext_mat_table_t *R_Material_GetExtTable(void)
+{
+    if (r_pbr_ext_table.count == 0) {
+        R_Material_ResetExtTable();
+    }
+    return &r_pbr_ext_table;
+}
+
+void R_Material_NotifyRainActivity(float intensity)
+{
+    float v = Q_clipf(intensity, 0.0f, 1.0f);
+    if (v > r_pbr_rain_wetness) {
+        r_pbr_rain_wetness = v;
+    }
+}
+
+void R_Material_SetMapWeatherWetness(float wetness)
+{
+    r_pbr_map_wetness = Q_clipf(wetness, 0.0f, 1.0f);
+}
+
+void R_Material_TickWeather(float dt_sec)
+{
+    if (r_pbr_rain_wetness > 0.0f && dt_sec > 0.0f) {
+        /* Gentle 12-second drying decay once rain particles cease */
+        r_pbr_rain_wetness = max(r_pbr_rain_wetness - dt_sec * (1.0f / 12.0f), 0.0f);
+    }
+}
+
+float R_PBR_ComputeWetnessMask(float sky_exposure, float weather_wetness,
+                               float mat_wetness_scale)
+{
+    /* Strictly 0 on roofed indoor surfaces (sky_exposure <= 0.02) */
+    if (sky_exposure <= 0.02f || weather_wetness <= 0.001f || mat_wetness_scale <= 0.001f) {
+        return 0.0f;
+    }
+    float sky_t = Q_clipf((sky_exposure - 0.02f) / 0.38f, 0.0f, 1.0f);
+    sky_t = sky_t * sky_t * (3.0f - 2.0f * sky_t);
+    return Q_clipf(sky_t * weather_wetness * mat_wetness_scale, 0.0f, 1.0f);
+}
+
+void R_PBR_EvalExtendedBRDF(const vec3_t N, const vec3_t V, const vec3_t L,
+                            const vec3_t albedo, float roughness, float metallic,
+                            float ior, float Ess,
+                            float sss_strength, const vec3_t sss_color,
+                            float cc_strength, float cc_roughness, float Ess_cc,
+                            vec3_t out_brdf)
+{
+    float NdotL = DotProduct(N, L);
+    float NdotV = DotProduct(N, V);
+    if (NdotV <= 0.0f) {
+        VectorClear(out_brdf);
+        return;
+    }
+
+    const float m = Q_clipf(metallic, 0.0f, 1.0f);
+    const float sss = Q_clipf(sss_strength, 0.0f, 1.0f) * (1.0f - m);
+    const float cc = Q_clipf(cc_strength, 0.0f, 1.0f);
+    const float inv_pi = (float)(1.0 / M_PI);
+
+    vec3_t base = { 0.0f, 0.0f, 0.0f };
+    float Fc_atten = 1.0f;
+    float spec_cc = 0.0f;
+
+    if (NdotL > 0.0f) {
+        R_PBR_EvalDirectBRDF(N, V, L, albedo, roughness, metallic, ior, Ess, base);
+        if (cc > 1e-4f) {
+            vec3_t H;
+            VectorAdd(V, L, H);
+            float hlen = VectorLength(H);
+            if (hlen > 1e-6f) {
+                VectorScale(H, 1.0f / hlen, H);
+                float NdotH = max(DotProduct(N, H), 0.0f);
+                float VdotH = max(DotProduct(V, H), 0.0f);
+                float r_cc = Q_clipf(cc_roughness, 0.04f, 1.0f);
+                float a_cc = r_cc * r_cc;
+                float D_cc = R_PBR_GGX_NDF(NdotH, a_cc);
+                float Vis_cc = R_PBR_SmithGGX_Vis(NdotV, NdotL, a_cc);
+                float schlick = powf(Q_clipf(1.0f - VdotH, 0.0f, 1.0f), 5.0f);
+                float F_cc = 0.04f + 0.96f * schlick;
+                float ms_cc = 1.0f + 0.04f * (1.0f / max(Ess_cc, 0.05f) - 1.0f);
+                Fc_atten = 1.0f - cc * F_cc;
+                spec_cc = cc * D_cc * Vis_cc * F_cc * ms_cc;
+            }
+        }
+    }
+
+    vec3_t sss_term = { 0.0f, 0.0f, 0.0f };
+    if (sss > 1e-4f && sss_color) {
+        /* Energy-conserving wrap-diffuse terminator bleed + back-lit transmission */
+        const float wrap = 0.45f * sss;
+        const float ndl_wrap = max((NdotL + wrap) / (1.0f + wrap), 0.0f);
+        const float wrap_extra = max(ndl_wrap / (1.0f + wrap) - max(NdotL, 0.0f), 0.0f);
+        vec3_t back_h;
+        for (int i = 0; i < 3; ++i) {
+            back_h[i] = -L[i] + N[i] * 0.35f;
+        }
+        float bh_len = VectorLength(back_h);
+        float back_lit = 0.0f;
+        if (bh_len > 1e-5f) {
+            VectorScale(back_h, 1.0f / bh_len, back_h);
+            back_lit = powf(Q_clipf(DotProduct(V, back_h), 0.0f, 1.0f), 3.0f) *
+                       Q_clipf(0.35f - NdotL * 0.5f, 0.0f, 1.0f);
+        }
+        for (int i = 0; i < 3; ++i) {
+            float sc = Q_clipf(sss_color[i], 0.0f, 1.0f);
+            float alb = Q_clipf(albedo[i], 0.0f, 1.0f);
+            sss_term[i] = sss * sc * alb * inv_pi * (wrap_extra + back_lit * 0.45f);
+        }
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        out_brdf[i] = max((base[i] + sss_term[i]) * Fc_atten + spec_cc, 0.0f);
     }
 }
 

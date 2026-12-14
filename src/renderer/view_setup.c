@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "renderer/view_setup.h"
+#include "renderer/taa.h"
 
 #include <math.h>
 
@@ -50,6 +51,15 @@ void R_BuildViewPushEx(const refdef_t *fd,
     out_push->proj[7] = 0.0f;
     out_push->proj[11] = -1.0f;
     out_push->proj[15] = 0.0f;
+
+    /* REND-19: Opt-in 3D-only Halton sub-pixel jitter (never applied to 2D/HUD or reflections). */
+    if (!(fd->rdflags & RDF_NOWORLDMODEL) && reflect_x > 0.0f) {
+        float jx = 0.0f, jy = 0.0f;
+        R_TAA_GetActiveJitter(&jx, &jy);
+        if (jx != 0.0f || jy != 0.0f) {
+            R_TAA_ApplyProjectionJitter(out_push->proj, jx, jy);
+        }
+    }
 
     out_push->view[0] = -view_axis[1][0];
     out_push->view[4] = -view_axis[1][1];

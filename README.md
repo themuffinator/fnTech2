@@ -77,7 +77,7 @@ fnTech2 spans the complete player spectrum out of the box:
 | **Strict Purists & Retro Hardware Fans** | Authentic **Vanilla / Purist** preset, GPU-emulated **Software (1997)** 256-color palette & Bayer dithering, era-authentic **3dfx Voodoo2** (RGB565 + 4×1 DAC filter), **PlayStation 1** (GTE snap & affine UVs), **Nintendo 64** (3-point filtering & VI AA), and **Retro CRT** display modes; classic menus (`fntech2.menu` / Q1 `gfx/*.lmp`) with `0.00 ms` modern-UI cost, classic HUD, `sv_map_fixes 0`, and authentic retail simulation timing (`72 Hz` Quake 1, stock Quake II `10 Hz`/`40 Hz`), saves, demos, and peer interop. |
 | **Older, 32-Bit & Handheld Systems** | **Low Power / Minimum** preset, truthful 4-tier hardware capability ladder (`r_renderTier`), dynamic pool growth, automatic OpenGL fallback when Vulkan is unavailable, Win32 `/LARGEADDRESSAWARE` + graceful 4-stage OOM fallback, and first-class Linux, Steam Deck / Gamescope, and macOS Apple Silicon portability. |
 | **Competitive & Speedrun Players** | **Performance / Competitive** preset, decoupled high-refresh sub-millisecond frame pacing (zero busy-spin), raw mouse + CPI/power acceleration, exact retail wire & demo parity, multi-master filtered Server Browser, interactive `.dm2`/`.dem` scrubbing (`demo_pause`/`seek`/`rewind`/`speed`), MVD/GTV relay, `libcurl` HTTP fast downloads, and zero visual or UI clutter. |
-| **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-12`), shadowmaps, clustered dynamic lighting, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
+| **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-13`, `REND-01`–`REND-20`), unified legacy + PBR materials (SSS, clearcoat, outdoor rain wetness), Forward+ Hi-Z SSR & contact shadows, shadowmaps (adaptive tiers, per-face & copy-free dual-cube split, blue-noise Vogel-disk PCF), clustered dynamic lighting, projected cookies/gobos/IES & coronas, compute-froxel volumetrics, CAS upscale & opt-in TAA, crease-preserving model subdivision & `glTF 2.0` replacement models, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
 | **Modders, Mappers, Admins & Preservationists** | Lifted mega-map limits (`QBSP`, `BSPX`, `BSP2`, `LIT2`, SlopStudio `slopmap2` `RLIT` `.relight` non-destructive HDR/indirect/lightgrid/atmosphere relighting, `32768` Q1 edicts, FTE v7 QuakeC + `EXT_CSQC`, `effectinfo.txt`), live `mod_switch` / `game <mod>`, in-game Mods & Maps Browsers, zero-authoring **Recast/Detour** bots (`addbot`), lean server-only `fntech2.ded`, demos back to Oct 1997 Protocol `25`, and strictly clean-room `GPL-2.0-or-later` engine-only packaging. |
 
 ### Games and status
@@ -134,34 +134,48 @@ reads them without modifying them.
   local folders read-only, offering inline Mod/Map/Skill pickers, and
   auto-dispatching `win64` vs. `win32` engine builds from a unified Windows
   package).
-- **Dual OpenGL & Vulkan GPU-driven renderers (`PERF-01`–`PERF-12`)** —
+- **Dual OpenGL & Vulkan GPU-driven renderers (`PERF-01`–`PERF-13`, `REND-01`–`REND-20`)** —
   in-process `refexport_t` dispatch (`r_renderer` = `opengl` or `vulkan`,
   live-switchable with zero leaks and automatic OpenGL fallback; dynamic
   `VK_NO_PROTOTYPES` Vulkan loading on x64 and x86). Both backends share a
   bounded parallel job system, truthful 4-tier hardware capability ladder
-  (`r_renderTier`), `16×8×24` compute clustered dynamic lighting, GPU compute
-  lightstyles, GPU-resident shadowmaps (128-page SSBO scaling up to 4096 px,
-  turn-steady + cached far Sun CSM, bilinear `textureGather` PCSS,
-  `r_shadow_report`) + classic planar `gl_shadows`, gateable `r_lighting_mode`
-  (`classic` / `hybrid` / `realtime`) with automatic BSP light/emissive/Sun-sky/
-  indirect-GI extraction, indoor sky-exposure roof masking, & opt-in SSAO/GTAO,
-  gateable `r_volumetrics` (`0` off / `1` Tier 1 LRU-pooled raymarch / `2`
-  Tier 2/3 compute 3D froxels) with shadowed light shafts & unified
-  global/height/underwater/noise/local fog media, native GPU BC1–BC7 `.dds` +
-  `.ktx2` textures, bindless Multi-Draw Indirect & compute
-  frustum/backface/Hi-Z culling, double-buffered immutable render-thread frame
-  snapshots, `O(1)` loose-dir VFS indexing, cross-map texture LRU, parallel
-  archive I/O & Vulkan pipeline warming, gateable scene-referred linear HDR
-  (`r_colorPipeline`) + OS HDR output (`r_hdrDisplay`) + HDR calibration +
-  `.pfm` export, bloom, HDR tone mapping, optical bokeh DOF, LUTs, optional
-  lit BSP decals/caustics/planar reflections/soft particles/MSAA A2C/liquid
-  ripples/cinematic underwater/camera motion blur/full cel shading/player
-  highlights, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`) external
-  HDR/indirect/deluxemap/lightgrid/atmosphere relighting (`r_relight*`,
+  (`r_renderTier`), progressive texture mip streaming (`r_mipStreaming`) &
+  unified 5-category `listAssetResidency`, `16×8×24` compute clustered dynamic
+  lighting, GPU compute lightstyles, GPU-resident shadowmaps (128-page SSBO
+  scaling up to 4096 px, adaptive `128..2048 px` tiers with `80–90%` VRAM
+  auto-budgeting, per-face cube invalidation & copy-free dual-cube split,
+  turn-steady + cached far Sun CSM, blue-noise Vogel-disk PCF & perforated
+  cutout shadow dithering, bilinear `textureGather` PCSS, `r_shadow_report`) +
+  classic planar `gl_shadows`, gateable `r_lighting_mode` (`classic` / `hybrid` /
+  `realtime`) with automatic BSP light/emissive/Sun-sky/indirect-GI extraction
+  & opt-in dynamic multi-bounce GI (`r_realtime_gi 3`), projected spotlight
+  cookies / 360° octahedral gobos / IESNA LM-63 photometric atlas & depth-occluded
+  HDR coronas, indoor sky-exposure roof masking, & opt-in SSAO/GTAO +
+  screen-space contact shadows, unified legacy + PBR materials (`r_pbr 0|1|2`,
+  SSS, clearcoat, sky-gated outdoor weather wetness, POM, IBL probes, BSPX
+  deluxemaps), Forward+ Hi-Z SSR (`r_ssr`, continuous `4×` MSAA), gateable
+  `r_volumetrics` (`0` off / `1` Tier 1 LRU-pooled raymarch / `2` Tier 2/3
+  compute 3D froxels) with shadowed cookie-projected light shafts & unified
+  global/height/underwater/noise/local fog media, optional 1-bounce portals &
+  security cameras (`r_portals`), native GPU BC1–BC7 `.dds` + `.ktx2` textures,
+  bindless Multi-Draw Indirect & compute frustum/backface/Hi-Z culling,
+  double-buffered immutable render-thread frame snapshots, `O(1)` loose-dir VFS
+  indexing, cross-map texture LRU, parallel archive I/O & Vulkan pipeline
+  warming, gateable scene-referred linear HDR (`r_colorPipeline`) + OS HDR
+  output (`r_hdrDisplay`) + scotopic adaptation + 3D-in-2D color-grading strip
+  LUTs (`r_colorLut`) + HDR calibration + `.pfm` export, CAS sharpening upscale
+  (`r_resolutionscale_filter 2`) & strictly opt-in Halton-jittered TAA/TAAU
+  (`r_taa`), bloom, optical bokeh DOF, optional lit & reactive BSP decals,
+  environment-aware lit smoke, caustics, planar reflections, soft particles,
+  MSAA A2C, liquid ripples, cinematic underwater, camera motion blur, full cel
+  shading, player highlights, crease-preserving load-time Phong model
+  subdivision (`r_model_subdivision`), clean-room `glTF 2.0` (`.gltf`/`.glb`)
+  replacement models, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`)
+  external HDR/indirect/deluxemap/lightgrid/atmosphere relighting (`r_relight*`,
   `relightinfo`, `relightcheck`), and unified support for `.bsp`
   (`BSP29`/`2PSB`/`BSP2`/`IBSP` v38/v41/v46/`RBSP` v1/`QBSP`/`BSPX`/BSP v78),
-  `.mdl`/`RAPO`, `.md2` (incl. v15/`MDA1`), `.md3`, `.md5mesh`, `.mdx`,
-  `.sbm`/`.sam`, `.fm`, `.dkm`, `.ghb`, and `.skm`/`.skp` models.
+  `.mdl`/`RAPO`, `.md2` (incl. v15/`MDA1`), `.md3`, `.md5mesh`, `.gltf`/`.glb`,
+  `.mdx`, `.sbm`/`.sam`, `.fm`, `.dkm`, `.ghb`, and `.skm`/`.skp` models.
 - **14-tier vanilla-to-modern & era-authentic retro preset spectrum (`REND-13`)** —
   one-click presets from **Vanilla / Purist**, **Retro CRT**, **Software
   (1997)** (GPU-emulated 256-color palette/Bayer dithering), **Rendition

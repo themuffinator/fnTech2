@@ -58,6 +58,8 @@ typedef struct kmq2_skin_script_s {
     bool        nodiffuse;
     bool        lightmap;       /* keep lightmap on translucent surfaces (glass) */
     bool        mirror;         /* planar reflection / func_reflect mirror surface */
+    bool        portal;         /* REND-17: linked teleport / window portal surface */
+    char        camera_target[64]; /* REND-17: targetname of security camera entity */
     bool        blend_alpha;
     bool        blend_add;
     float       alpha;
@@ -98,6 +100,17 @@ typedef struct kmq2_skin_script_s {
     float       parallax_scale;
     float       ior;
     float       alpha_cutoff;
+    /* REND-16: Extended PBR .script directives */
+    bool        has_subsurface_strength;
+    bool        has_subsurface_color;
+    bool        has_clearcoat_strength;
+    bool        has_clearcoat_roughness;
+    bool        has_wetness_scale;
+    float       subsurface_strength;
+    float       subsurface_color[3];
+    float       clearcoat_strength;
+    float       clearcoat_roughness;
+    float       wetness_scale;
     char        normal_image[MAX_QPATH];
     char        orm_image[MAX_QPATH];
     char        roughness_image[MAX_QPATH];

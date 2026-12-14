@@ -8,8 +8,12 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "gl.h"
+#include "renderer/asset_residency.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/portals.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/volumetrics.h"
 #include "system/system.h"
 
@@ -247,12 +251,17 @@ static void GL_ProfileEmitJson(void)
     const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
     char pbr_json[384];
     R_Material_FormatTelemetryJson(pbr_json, sizeof(pbr_json));
+    char ssr_json[192], taa_json[192], res_json[384], portal_json[160];
+    R_SSR_FormatTelemetryJson(ssr_json, sizeof(ssr_json));
+    R_TAA_FormatTelemetryJson(taa_json, sizeof(taa_json));
+    R_AssetResidency_FormatTelemetryJson(res_json, sizeof(res_json));
+    R_Portals_FormatTelemetryJson(portal_json, sizeof(portal_json));
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"opengl\",\"device\":\"%s\",\"frame\":%u,"
         "\"width\":%d,\"height\":%d,"
         "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
-        "%s,"
+        "%s,\"ssr\":%s,\"taa\":%s,\"residency\":%s,\"portals\":%s,"
         "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
         "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
         "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
@@ -274,6 +283,10 @@ static void GL_ProfileEmitJson(void)
         ml ? ml->ssao_mode : 0,
         ml ? ml->injected_light_count : 0u,
         pbr_json,
+        ssr_json,
+        taa_json,
+        res_json,
+        portal_json,
         vt ? vt->effective_mode : 0,
         vt ? vt->quality : 0,
         vt ? vt->grid_w : 0u,

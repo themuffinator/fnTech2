@@ -35,6 +35,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/daikatana.h"
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
+#include "renderer/asset_residency.h"
+#include "renderer/blue_noise.h"
+#include "renderer/portals.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
@@ -2769,6 +2774,8 @@ static void VK_DestroyReflectResources(vk_context_t *ctx, bool destroy_render_pa
         vk_frame_context_t *frame = &ctx->frames[i];
         VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
         frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
+        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
         if (frame->reflect_framebuffer) {
             vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
             frame->reflect_framebuffer = VK_NULL_HANDLE;
@@ -2878,13 +2885,16 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
     if (frame->reflect_framebuffer &&
         frame->reflect_extent.width == extent.width &&
         frame->reflect_extent.height == extent.height &&
-        frame->reflect_scene_descriptor_set) {
+        frame->reflect_scene_descriptor_set &&
+        frame->reflect_opaque_descriptor_set) {
         return true;
     }
 
     if (frame->reflect_framebuffer) {
         VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
         frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
+        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
         vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
         frame->reflect_framebuffer = VK_NULL_HANDLE;
         vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
@@ -2973,6 +2983,12 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!frame->reflect_scene_descriptor_set) {
+        return false;
+    }
+    frame->reflect_opaque_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
+        frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!frame->reflect_opaque_descriptor_set) {
         return false;
     }
 
@@ -3254,8 +3270,8 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
     };
     VkImageCreateInfo copy_info = scene_info;
     copy_info.mipLevels = copy_mip_levels;
-    copy_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-        (copy_mip_levels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    copy_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_SAMPLED_BIT;
     VkImageViewCreateInfo view_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
@@ -3745,7 +3761,8 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                 VK_IMAGE_USAGE_SAMPLED_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -6504,7 +6521,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool final_postprocess = ctx->presentation_load_render_pass &&
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
-        VK_PostProcess_UsesSsao();
+        (VK_PostProcess_UsesSsao() || VK_PostProcess_UsesContactShadows() ||
+         VK_PostProcess_UsesSsr() || VK_PostProcess_UsesTaa());
     const bool depth_vol = !entity_overlay && final_postprocess &&
         VK_PostProcess_UsesVolumetrics();
     const bool scaled_scene_blit = linear_scene &&
@@ -6619,11 +6637,17 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     VkExtent2D reflect_extent = { 0, 0 };
     VkDescriptorSet reflect_scene_set = VK_NULL_HANDLE;
+    VkDescriptorSet reflect_opaque_set = VK_NULL_HANDLE;
     if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
         VkImageView refract_view = linear_scene
             ? frame->linear_scene_copy_view
             : frame->liquid_scene_view;
         if (VK_EnsureReflectResources(ctx, frame, reflect_extent, refract_view)) {
+            vec3_t reflect_org;
+            const bool override_vieworg = VK_World_GetReflectViewOrigin(reflect_org);
+            if (override_vieworg) {
+                VK_Shadow_CmdOverrideViewOrigin(cmd, reflect_org, false);
+            }
             VkClearValue reflect_clears[2] = {
                 { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } },
                 { .depthStencil = { 1.0f, 0 } },
@@ -6638,14 +6662,24 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             };
             vkCmdBeginRenderPass(cmd, &rpass_info, VK_SUBPASS_CONTENTS_INLINE);
             VK_World_RecordReflectionOpaque(cmd, &reflect_extent);
+            if (draw_entities) {
+                float reflect_vp[16];
+                if (VK_World_GetReflectViewProj(reflect_vp)) {
+                    VK_Entity_RecordReflection(cmd, &reflect_extent, reflect_vp);
+                }
+            }
             vkCmdEndRenderPass(cmd);
+            if (override_vieworg) {
+                VK_Shadow_CmdOverrideViewOrigin(cmd, NULL, true);
+            }
             reflect_scene_set = frame->reflect_scene_descriptor_set;
+            reflect_opaque_set = frame->reflect_opaque_descriptor_set;
         }
     }
 
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
     if (draw_world) {
-        VK_World_RecordOpaque(cmd, &ctx->scene_extent);
+        VK_World_RecordOpaque(cmd, &ctx->scene_extent, reflect_opaque_set);
         VK_World_RecordDecals(cmd, &ctx->scene_extent);
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
@@ -6808,6 +6842,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             }
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
+            if (!entity_overlay && VK_PostProcess_UsesTemporalHistory()) {
+                VkImage hist_src = direct_linear_presentation
+                    ? frame->linear_scene_image
+                    : (linear_scene ? frame->linear_scene_copy_image : frame->liquid_scene_image);
+                VkExtent2D hist_ext = linear_scene ? ctx->scene_extent : ctx->swapchain.extent;
+                VK_PostProcess_RecordTemporalHistoryCopy(cmd, hist_src, hist_ext);
+            }
         }
         if (depth_for_post) {
             VK_DepthToAttachment(cmd, frame);
@@ -7406,6 +7447,23 @@ static void VK_GfxInfo_f(void)
                        (double)vt->vram_bytes / (1024.0 * 1024.0));
         }
         R_Material_PrintInfo();
+        {
+            r_ssr_stats_t ssr_st;
+            r_taa_stats_t taa_st;
+            r_portal_stats_t portal_st;
+            r_asset_residency_snapshot_t res_st;
+            R_SSR_GetRuntimeStats(&ssr_st);
+            R_TAA_GetRuntimeStats(&taa_st);
+            R_Portals_GetRuntimeStats(&portal_st);
+            R_AssetResidency_GetSnapshot(&res_st);
+            Com_Printf("ModernFX(REND-14..20/PERF-13): ssr=%d contact=%d taa=%d cas=%d portals=%d(%u) subdiv=%d mipStream=%d vram=%.1fMiB\n",
+                       ssr_st.ssr_mode, ssr_st.contact_shadows ? 1 : 0,
+                       taa_st.active ? 1 : 0, taa_st.cas_active ? 1 : 0,
+                       portal_st.active ? 1 : 0, portal_st.subviews_rendered,
+                       Cvar_VariableInteger("r_model_subdivision"),
+                       R_MipStream_IsEnabled() ? 1 : 0,
+                       (double)res_st.total_vram_bytes / (1024.0 * 1024.0));
+        }
     }
 }
 
@@ -7934,6 +7992,7 @@ static void VK_UpdateMemoryBudgetStats(void)
     }
 
     Com_MemBudget_UpdateGPU(budget, usage);
+    R_AssetResidency_SetDeviceVramPressure(usage, budget);
 }
 
 static void VK_R_BeginRegistration(const char *map)
@@ -8141,6 +8200,8 @@ static void VK_FinishPendingThreadedFrame(void)
 static void VK_R_RenderFrame(const refdef_t *fd)
 {
     VK_FinishPendingThreadedFrame();
+    R_BlueNoise_AdvanceFrame();
+    R_Material_TickWeather(fd ? fd->frametime : 0.0f);
     VK_PBR_BeginFrame();
 
     VK_Debug_SetRefdef(fd);
@@ -8231,7 +8292,9 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     }
     r_map_lighting_info_t ml_info;
     if (world_view) {
-        R_MapLights_UpdateDynamicGi(shadow_fd.dlights, shadow_fd.num_dlights);
+        R_MapLights_UpdateDynamicGiEx(VK_World_GetBsp(),
+                                      shadow_fd.dlights, shadow_fd.num_dlights,
+                                      vk_state.ctx.hw_caps.effective_tier);
     }
     R_MapLights_ResolveFrameState(
         world_view ? VK_World_GetBsp() : NULL,
@@ -8265,11 +8328,28 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     VK_Debug_SetSceneCounts((uint32_t)max(shadow_fd.num_entities, 0),
                             (uint32_t)max(shadow_fd.num_dlights, 0),
                             (uint32_t)max(shadow_fd.num_particles, 0));
+    if (world_view) {
+        r_taa_frame_params_t vk_taa_j;
+        static uint32_t vk_taa_j_frame = 0;
+        const int rs_filt = vk_resolutionscale_filter ? vk_resolutionscale_filter->integer : 0;
+        const uint32_t sw = max(vk_state.ctx.scene_extent.width, (uint32_t)max(shadow_fd.width, 1));
+        const uint32_t sh = max(vk_state.ctx.scene_extent.height, (uint32_t)max(shadow_fd.height, 1));
+        r_taa_history_state_t tmp_st;
+        memset(&tmp_st, 0, sizeof(tmp_st));
+        tmp_st.frame_index = vk_taa_j_frame++;
+        R_TAA_BeginFrame(&tmp_st, vk_state.ctx.hw_caps.effective_tier,
+                         shadow_fd.vieworg, shadow_fd.viewangles, sw, sh, rs_filt,
+                         &vk_taa_j);
+        R_TAA_SetActiveJitter(vk_taa_j.jitter_ndc_x, vk_taa_j.jitter_ndc_y);
+    } else {
+        R_TAA_SetActiveJitter(0.0f, 0.0f);
+    }
     VK_World_RenderFrame(&shadow_fd);
     const uint64_t t2 = VK_HighResMicroseconds();
 
     VK_PostProcess_RenderFrame(src_fd);
     VK_Entity_RenderFrame(&shadow_fd);
+    R_TAA_SetActiveJitter(0.0f, 0.0f);
     const uint64_t t3 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(
@@ -8639,6 +8719,16 @@ static void VK_R_EndFrame(void)
                       (float)(frame_total_us - frame_sync_wait_us) / 1000.0f,
                       (float)frame_sync_wait_us / 1000.0f);
     VK_RecordResolutionScaleTime();
+
+    /* PERF-13: progressive mip streaming tick & periodic VRAM budget refresh */
+    {
+        static uint64_t vk_mip_frame = 0;
+        vk_mip_frame++;
+        VK_UI_TickMipStreaming(vk_mip_frame);
+        if ((vk_mip_frame & 31ULL) == 0ULL) {
+            VK_UpdateMemoryBudgetStats();
+        }
+    }
 
     /* Periodic 30-second idle reclamation for empty Vulkan slabs & RG pool slots */
     uint64_t now_ms = Sys_Milliseconds();
