@@ -34,6 +34,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/portals.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -7619,7 +7620,8 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   float reflect_vp_mat[16];
   memset(reflect_vp_mat, 0, sizeof(reflect_vp_mat));
   const bool want_water_reflect = vk_r_reflectivewater && vk_r_reflectivewater->integer > 0;
-  if ((want_water_reflect || vk_world.has_reflect_faces) &&
+  const bool want_portals_global = R_Portals_IsEnabled();
+  if ((want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
       vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->edges && vk_world.bsp->vertices &&
       vk_world.ctx && vk_world.ctx->scene_extent.width > 0 && vk_world.ctx->scene_extent.height > 0) {
     vec3_t best_n = { 0.0f, 0.0f, 1.0f };
@@ -7628,17 +7630,26 @@ void VK_World_RenderFrame(const refdef_t *fd) {
     bool found = false;
     float best_dist2 = 2048.0f * 2048.0f;
     const bsp_t *bsp = vk_world.bsp;
+    const bool want_portals = R_Portals_IsEnabled();
+    const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
+    r_portal_desc_t pdesc = { 0 };
     for (int i = 0; i < bsp->numfaces; ++i) {
       const mface_t *face = &bsp->faces[i];
       if (!face->plane || !face->texinfo || face->numsurfedges < 3)
         continue;
       const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
           ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-      const bool is_mirror = Q_stristr(face->texinfo->name, "mirror") ||
-                             Q_stristr(face->texinfo->name, "reflect") ||
+      const char *tname = face->texinfo->name ? face->texinfo->name : "";
+      const bool is_mirror = Q_stristr(tname, "mirror") ||
+                             Q_stristr(tname, "reflect") ||
                              (fsc && fsc->mirror);
+      const bool is_portal = want_portals &&
+          ((fsc && fsc->portal) || Q_stristr(tname, "portal") != NULL);
+      const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target : NULL;
+      const bool is_camera = want_portals && has_map_cams &&
+          (cam_tgt != NULL || Q_stristr(tname, "camera") != NULL || Q_stristr(tname, "monitor") != NULL);
       const bool is_water = want_water_reflect && (face->texinfo->draw_flags & SURF_WARP) != 0;
-      if (!is_mirror && !is_water)
+      if (!is_mirror && !is_portal && !is_camera && !is_water)
         continue;
       vec3_t fn;
       float fd_dist;
@@ -7649,7 +7660,7 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorCopy(face->plane->normal, fn);
         fd_dist = face->plane->dist;
       }
-      if (is_water && !is_mirror && fn[2] < 0.85f)
+      if (is_water && !is_mirror && !is_portal && !is_camera && fn[2] < 0.85f)
         continue;
       if (DotProduct(fd->vieworg, fn) - fd_dist <= 1.0f)
         continue;
@@ -7668,20 +7679,60 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       if (vcnt == 0)
         continue;
       VectorScale(center, 1.0f / (float)vcnt, center);
+      const bool is_special = is_mirror || is_portal || is_camera;
       const float d2 = DistanceSquared(center, fd->vieworg);
-      if (!found || (is_mirror && !best_mirror) ||
-          (is_mirror == best_mirror && d2 < best_dist2)) {
+      if (!found || (is_special && !best_mirror) ||
+          (is_special == best_mirror && d2 < best_dist2)) {
         VectorCopy(fn, best_n);
         best_d = fd_dist;
-        best_mirror = is_mirror;
+        best_mirror = is_special;
         best_dist2 = d2;
         found = true;
+        memset(&pdesc, 0, sizeof(pdesc));
+        pdesc.active = true;
+        pdesc.surface_key = (uint32_t)(i + 1);
+        VectorCopy(center, pdesc.src_origin);
+        VectorCopy(fn, pdesc.src_normal);
+        pdesc.src_dist = fd_dist;
+        if (is_camera) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 75.0f;
+          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
+            pdesc.kind = R_PORTAL_KIND_CAMERA;
+            VectorCopy(dst_o, pdesc.dst_origin);
+            VectorCopy(dst_a, pdesc.dst_angles);
+            pdesc.fov_x = dst_fov;
+            pdesc.fov_y = dst_fov * 0.75f;
+          } else {
+            pdesc.kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else if (is_portal) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 0.0f;
+          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
+            pdesc.kind = R_PORTAL_KIND_PORTAL;
+            VectorCopy(dst_o, pdesc.dst_origin);
+            VectorCopy(dst_a, pdesc.dst_angles);
+            vec3_t fwd;
+            AngleVectors(dst_a, fwd, NULL, NULL);
+            VectorCopy(fwd, pdesc.dst_normal);
+            pdesc.dst_dist = DotProduct(fwd, dst_o);
+          } else {
+            pdesc.kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else {
+          pdesc.kind = R_PORTAL_KIND_MIRROR;
+        }
       }
     }
+    r_portal_stats_t vk_pstats = { 0 };
     if (found) {
-      const float rscale = R_PlanarReflect_ClampScale(
-          vk_r_reflectivewater_scale ? vk_r_reflectivewater_scale->value
-                                     : R_REFLECT_SCALE_DEFAULT);
+      r_portal_params_t pparams;
+      R_Portals_GetParams(&pparams);
+      const float rscale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
+          ? pparams.res_scale
+          : R_PlanarReflect_ClampScale(vk_r_reflectivewater_scale ? vk_r_reflectivewater_scale->value
+                                                                  : R_REFLECT_SCALE_DEFAULT);
       vk_world.reflect_extent.width = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.width * rscale + 0.5f));
       vk_world.reflect_extent.height = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.height * rscale + 0.5f));
 
@@ -7692,54 +7743,114 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorSubtract(bsp->nodes[0].maxs, bsp->nodes[0].mins, extents);
         zfar = max(2048.0f, VectorLength(extents) * 4.0f);
       }
-      renderer_view_push_t orig_vp;
-      R_BuildViewPush(fd, znear, zfar, &orig_vp);
 
-      float refl_mat[16], view_reflected[16], proj_oblique[16];
-      R_PlanarReflect_BuildMatrix(best_n, best_d, refl_mat);
-      /* Multiply column-major view * refl_mat */
-      for (int col = 0; col < 4; ++col) {
-        for (int row = 0; row < 4; ++row) {
-          view_reflected[col * 4 + row] =
-              orig_vp.view[0 * 4 + row] * refl_mat[col * 4 + 0] +
-              orig_vp.view[1 * 4 + row] * refl_mat[col * 4 + 1] +
-              orig_vp.view[2 * 4 + row] * refl_mat[col * 4 + 2] +
-              orig_vp.view[3 * 4 + row] * refl_mat[col * 4 + 3];
+      r_portal_subview_t subview;
+      const bool use_portal_subview =
+          pparams.enabled &&
+          (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA) &&
+          R_Portals_BuildSubview(&pdesc, fd->vieworg, fd->viewangles,
+                                 fd->fov_x, fd->fov_y,
+                                 vk_world.ctx->scene_extent.width,
+                                 vk_world.ctx->scene_extent.height,
+                                 rscale, 0u, &subview);
+      if (use_portal_subview) {
+        refdef_t sub_fd = *fd;
+        VectorCopy(subview.vieworg, sub_fd.vieworg);
+        VectorCopy(subview.viewangles, sub_fd.viewangles);
+        sub_fd.fov_x = subview.fov_x;
+        sub_fd.fov_y = subview.fov_y;
+        renderer_view_push_t sub_vp;
+        R_BuildViewPush(&sub_fd, znear, zfar, &sub_vp);
+        float proj_oblique[16];
+        memcpy(proj_oblique, sub_vp.proj, sizeof(proj_oblique));
+        if (subview.use_oblique_clip) {
+          vec3_t sub_axis[3], cam_right;
+          AnglesToAxis(subview.viewangles, sub_axis);
+          VectorNegate(sub_axis[1], cam_right);
+          vec4_t clip_plane_cam;
+          R_Portals_WorldPlaneToCameraSpace(subview.clip_plane_normal, subview.clip_plane_dist,
+                                            subview.vieworg, cam_right, sub_axis[2], sub_axis[0],
+                                            clip_plane_cam);
+          R_PlanarReflect_ObliqueProjectionVK(proj_oblique, clip_plane_cam);
         }
-      }
-      memcpy(proj_oblique, orig_vp.proj, sizeof(proj_oblique));
-      vec3_t p_on_plane;
-      VectorScale(best_n, best_d, p_on_plane);
-      vec3_t cam_n, cam_p;
-      cam_n[0] = view_reflected[0] * best_n[0] + view_reflected[4] * best_n[1] + view_reflected[8] * best_n[2];
-      cam_n[1] = view_reflected[1] * best_n[0] + view_reflected[5] * best_n[1] + view_reflected[9] * best_n[2];
-      cam_n[2] = view_reflected[2] * best_n[0] + view_reflected[6] * best_n[1] + view_reflected[10] * best_n[2];
-      cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
-      cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
-      cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
-      vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
-      if (clip_plane_cam[2] < 0.0f) {
-        clip_plane_cam[0] = -clip_plane_cam[0];
-        clip_plane_cam[1] = -clip_plane_cam[1];
-        clip_plane_cam[2] = -clip_plane_cam[2];
-        clip_plane_cam[3] = -clip_plane_cam[3];
-      }
-      R_PlanarReflect_ObliqueProjectionVK(proj_oblique, clip_plane_cam);
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            reflect_vp_mat[col * 4 + row] =
+                proj_oblique[0 * 4 + row] * sub_vp.view[col * 4 + 0] +
+                proj_oblique[1 * 4 + row] * sub_vp.view[col * 4 + 1] +
+                proj_oblique[2 * 4 + row] * sub_vp.view[col * 4 + 2] +
+                proj_oblique[3 * 4 + row] * sub_vp.view[col * 4 + 3];
+          }
+        }
+      } else {
+        renderer_view_push_t orig_vp;
+        R_BuildViewPush(fd, znear, zfar, &orig_vp);
 
-      for (int col = 0; col < 4; ++col) {
-        for (int row = 0; row < 4; ++row) {
-          reflect_vp_mat[col * 4 + row] =
-              proj_oblique[0 * 4 + row] * view_reflected[col * 4 + 0] +
-              proj_oblique[1 * 4 + row] * view_reflected[col * 4 + 1] +
-              proj_oblique[2 * 4 + row] * view_reflected[col * 4 + 2] +
-              proj_oblique[3 * 4 + row] * view_reflected[col * 4 + 3];
+        float refl_mat[16], view_reflected[16], proj_oblique[16];
+        R_PlanarReflect_BuildMatrix(best_n, best_d, refl_mat);
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            view_reflected[col * 4 + row] =
+                orig_vp.view[0 * 4 + row] * refl_mat[col * 4 + 0] +
+                orig_vp.view[1 * 4 + row] * refl_mat[col * 4 + 1] +
+                orig_vp.view[2 * 4 + row] * refl_mat[col * 4 + 2] +
+                orig_vp.view[3 * 4 + row] * refl_mat[col * 4 + 3];
+          }
+        }
+        memcpy(proj_oblique, orig_vp.proj, sizeof(proj_oblique));
+        vec3_t p_on_plane;
+        VectorScale(best_n, best_d, p_on_plane);
+        vec3_t cam_n, cam_p;
+        cam_n[0] = view_reflected[0] * best_n[0] + view_reflected[4] * best_n[1] + view_reflected[8] * best_n[2];
+        cam_n[1] = view_reflected[1] * best_n[0] + view_reflected[5] * best_n[1] + view_reflected[9] * best_n[2];
+        cam_n[2] = view_reflected[2] * best_n[0] + view_reflected[6] * best_n[1] + view_reflected[10] * best_n[2];
+        cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
+        cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
+        cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
+        vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+        if (clip_plane_cam[2] < 0.0f) {
+          clip_plane_cam[0] = -clip_plane_cam[0];
+          clip_plane_cam[1] = -clip_plane_cam[1];
+          clip_plane_cam[2] = -clip_plane_cam[2];
+          clip_plane_cam[3] = -clip_plane_cam[3];
+        }
+        R_PlanarReflect_ObliqueProjectionVK(proj_oblique, clip_plane_cam);
+
+        for (int col = 0; col < 4; ++col) {
+          for (int row = 0; row < 4; ++row) {
+            reflect_vp_mat[col * 4 + row] =
+                proj_oblique[0 * 4 + row] * view_reflected[col * 4 + 0] +
+                proj_oblique[1 * 4 + row] * view_reflected[col * 4 + 1] +
+                proj_oblique[2 * 4 + row] * view_reflected[col * 4 + 2] +
+                proj_oblique[3 * 4 + row] * view_reflected[col * 4 + 3];
+          }
         }
       }
       memcpy(vk_world.reflect_push.view_proj, reflect_vp_mat, sizeof(vk_world.reflect_push.view_proj));
       vk_world.reflect_is_mirror = best_mirror;
       vk_world.reflect_active = true;
       reflect_strength = best_mirror ? -0.88f : 1.0f;
+      if (pparams.enabled) {
+        static r_portal_lru_pool_t vk_portal_lru;
+        static bool vk_portal_lru_init = false;
+        static uint64_t vk_portal_frame = 0;
+        if (!vk_portal_lru_init) {
+          R_Portals_LruInit(&vk_portal_lru, pparams.max_subviews);
+          vk_portal_lru_init = true;
+        }
+        bool lru_reused = false;
+        R_Portals_LruAcquire(&vk_portal_lru, pdesc.surface_key,
+                             vk_world.reflect_extent.width,
+                             vk_world.reflect_extent.height,
+                             ++vk_portal_frame, &lru_reused);
+        vk_pstats.active = true;
+        vk_pstats.subviews_rendered = 1u;
+        vk_pstats.lru_slots_allocated = 1u;
+        vk_pstats.vram_bytes = (uint64_t)vk_world.reflect_extent.width *
+                               (uint64_t)vk_world.reflect_extent.height * 8ULL;
+      }
     }
+    R_Portals_SetRuntimeStats(&vk_pstats);
   }
   const float caustics_str = (vk_r_caustics && vk_r_caustics->value > 0.0f)
       ? Q_clipf(vk_r_caustics->value, 0.0f, 3.0f) : 0.0f;

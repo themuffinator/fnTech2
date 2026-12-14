@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "renderer/map_lights.h"
+#include "renderer/portals.h"
 #include "renderer/light_cookies.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
@@ -2161,7 +2162,9 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
     }
 
     /* 3. Extract BSP entitystring lights & worldspawn sun keys */
+    R_Portals_ClearMapTargets();
     if (bsp->entitystring && bsp->entitystring[0]) {
+        R_Portals_ParseMapEntities(bsp->entitystring);
         const bool is_q1 = (bsp->q1_data != NULL);
         uint32_t avail = R_MAP_LIGHTS_MAX_EXTRACTED - g_ml.light_count;
         uint32_t added = R_MapLights_ParseEntityString(

@@ -363,6 +363,13 @@ static void parse_skin_block(const char **pp, kmq2_skin_script_t *skin)
             skin->lightmap = true;
         } else if (!Q_stricmp(tok, "mirror") || !Q_stricmp(tok, "reflect")) {
             skin->mirror = true;
+        } else if (!Q_stricmp(tok, "portal")) {
+            skin->portal = true;
+        } else if (!Q_stricmp(tok, "camera") || !Q_stricmp(tok, "camera_target")) {
+            char arg[64];
+            if (next_token_on_line(pp, arg, sizeof(arg))) {
+                Q_strlcpy(skin->camera_target, arg, sizeof(skin->camera_target));
+            }
         } else if (!Q_stricmp(tok, "warp")) {
             skin->has_tcmod_turb = true;
             skin->tcmod_turb[0] = 0.0f;

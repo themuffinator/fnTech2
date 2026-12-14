@@ -34,6 +34,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
 #include "renderer/asset_residency.h"
+#include "renderer/gltf_loader.h"
+#include "renderer/material.h"
+#include "renderer/model_subdiv.h"
 #include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 
@@ -378,7 +381,7 @@ static void MOD_HunkBeginSized(model_t *model, size_t estimated_bytes)
             temp_hunk[1].cursize = 0;
     } else {
         size_t max_reserve = MOD_MAXSIZE_CPU;
-        if (sizeof(void *) == 4 && estimated_bytes > 0) {
+        if (sizeof(void *) == 4 && estimated_bytes > 0 && R_ModelSubdiv_GetLevel() == 0) {
             // Avoid reserving 4 MiB of Win32 virtual address space per tiny model.
             size_t scaled = estimated_bytes * 6u + (256u * 1024u);
             if (scaled < 256u * 1024u)
@@ -992,6 +995,369 @@ static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
 
     SKM_FreeBaked(&baked);
     return Q_ERR_SUCCESS;
+}
+
+static void MOD_ResolveGltfUriPath(const char *gltf_path, const char *uri,
+                                   char *out_path, size_t out_size)
+{
+    if (!out_path || !out_size)
+        return;
+    out_path[0] = '\0';
+    if (!uri || !uri[0])
+        return;
+    if (strchr(uri, '/') || strchr(uri, '\\')) {
+        FS_NormalizePathBuffer(out_path, uri, out_size);
+        return;
+    }
+    const char *slash = gltf_path ? strrchr(gltf_path, '/') : NULL;
+    if (slash) {
+        size_t dir_len = (size_t)(slash - gltf_path) + 1u;
+        if (dir_len < out_size) {
+            memcpy(out_path, gltf_path, dir_len);
+            out_path[dir_len] = '\0';
+            Q_strlcat(out_path, uri, out_size);
+            return;
+        }
+    }
+    Q_strlcpy(out_path, uri, out_size);
+}
+
+static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
+{
+    if (!model || !gm || !gm->num_primitives || !gm->primitives)
+        return Q_ERR_INVALID_FORMAT;
+
+    uint32_t num_frames = 1u;
+    float anim_duration = 0.0f;
+    if (gm->num_joints > 0 && gm->num_animations > 0 && gm->animations[0].duration > 0.01f) {
+        anim_duration = gm->animations[0].duration;
+        num_frames = (uint32_t)Q_clip((int)ceilf(anim_duration * 20.0f) + 1, 2, 64);
+    }
+
+    MOD_HunkBeginSized(model, 0);
+    model->type = MOD_ALIAS;
+    model->numframes = (int)num_frames;
+    model->nummeshes = (int)gm->num_primitives;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * gm->num_primitives);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * num_frames);
+    if (!model->meshes || !model->frames)
+        return Q_ERR(ENOMEM);
+
+    float *joint_mats = (gm->num_joints > 0)
+        ? calloc((size_t)gm->num_joints * 16u, sizeof(float)) : NULL;
+
+    /* Compute frame bounds across all primitives (strictly over base vertices) */
+    for (uint32_t f = 0; f < num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        vec3_t mins, maxs;
+        ClearBounds(mins, maxs);
+        if (joint_mats && gm->num_joints > 0) {
+            float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
+            R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+        }
+        for (uint32_t p = 0; p < gm->num_primitives; p++) {
+            const r_gltf_primitive_t *gp = &gm->primitives[p];
+            for (uint32_t v = 0; v < gp->num_vertices; v++) {
+                const r_gltf_vertex_t *gv = &gp->vertices[v];
+                vec3_t pos;
+                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                    VectorClear(pos);
+                    for (int k = 0; k < 4; k++) {
+                        float w = gv->weights[k];
+                        if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
+                            continue;
+                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
+                        pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
+                        pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
+                    }
+                } else {
+                    VectorCopy(gv->pos, pos);
+                }
+                AddPointToBounds(pos, mins, maxs);
+            }
+        }
+        for (int k = 0; k < 3; k++) {
+            float lo = mins[k], hi = maxs[k];
+            float mid = 0.5f * (lo + hi);
+            float sc = (hi - lo) / 65530.0f;
+            if (sc < (1.0f / 64.0f))
+                sc = 1.0f / 64.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = RadiusFromBounds(mins, maxs);
+    }
+
+    for (uint32_t p = 0; p < gm->num_primitives; p++) {
+        const r_gltf_primitive_t *gp = &gm->primitives[p];
+        maliasmesh_t *dm = &model->meshes[p];
+        if (gp->num_vertices > TESS_MAX_VERTICES || gp->num_indices > TESS_MAX_INDICES ||
+            gp->num_indices < 3u || (gp->num_indices % 3u) != 0u) {
+            free(joint_mats);
+            return Q_ERR_INVALID_FORMAT;
+        }
+        dm->numtris = (int)(gp->num_indices / 3u);
+        dm->numindices = (int)gp->num_indices;
+        dm->numverts = (int)gp->num_vertices;
+        dm->numskins = 1;
+        if (!MOD_AllocMesh(model, dm)) {
+            free(joint_mats);
+            return Q_ERR(ENOMEM);
+        }
+
+        const r_gltf_material_t *gmat = (gp->material_index >= 0 &&
+            (uint32_t)gp->material_index < gm->num_materials)
+            ? &gm->materials[gp->material_index] : NULL;
+        image_t *skin_img = R_NOTEXTURE;
+        char skin_path[MAX_QPATH] = { 0 };
+        if (gmat && gmat->base_color_uri[0]) {
+            MOD_ResolveGltfUriPath(gm->source_path, gmat->base_color_uri, skin_path, sizeof(skin_path));
+            skin_img = IMG_Find(skin_path, IT_SKIN, IF_NONE);
+        }
+        dm->skins[0] = skin_img ? skin_img : R_NOTEXTURE;
+#if USE_MD5
+        Q_strlcpy(dm->skinnames[0], skin_path[0] ? skin_path : model->name, sizeof(dm->skinnames[0]));
+#endif
+        if (gmat && skin_img && skin_img >= &r_images[R_NUM_AUTO_IMG] &&
+            skin_img < &r_images[MAX_RIMAGES]) {
+            r_material_t *mat = R_Material_Register(skin_img->name, IT_SKIN, 0, -1,
+                                                    (qhandle_t)(skin_img - r_images));
+            if (mat) {
+                mat->roughness = Q_clipf(gmat->roughness_factor, 0.04f, 1.0f);
+                mat->metallic = Q_clipf(gmat->metallic_factor, 0.0f, 1.0f);
+                mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
+                mat->source = R_MAT_SRC_MAT_FILE;
+                if (gmat->normal_uri[0]) {
+                    char norm_path[MAX_QPATH];
+                    MOD_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
+                    image_t *ni = IMG_Find(norm_path, IT_SKIN, IF_NONE);
+                    if (ni && ni != R_NOTEXTURE) {
+                        mat->normal_handle = (qhandle_t)(ni - r_images);
+                        mat->flags |= R_MAT_FLAG_HAS_NORMAL;
+                    }
+                }
+                if (gmat->mr_uri[0]) {
+                    char orm_path[MAX_QPATH];
+                    MOD_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
+                    image_t *oi = IMG_Find(orm_path, IT_SKIN, IF_NONE);
+                    if (oi && oi != R_NOTEXTURE) {
+                        mat->orm_handle = (qhandle_t)(oi - r_images);
+                        mat->flags |= R_MAT_FLAG_HAS_ORM;
+                    }
+                }
+            }
+        }
+
+        for (uint32_t v = 0; v < gp->num_vertices; v++) {
+            dm->tcoords[v].st[0] = gp->vertices[v].uv[0];
+            dm->tcoords[v].st[1] = gp->vertices[v].uv[1];
+        }
+        for (uint32_t i = 0; i < gp->num_indices; i++) {
+            dm->indices[i] = (uint16_t)gp->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = { 1.0f / df->scale[0], 1.0f / df->scale[1], 1.0f / df->scale[2] };
+            if (joint_mats && gm->num_joints > 0) {
+                float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
+                R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+            }
+            size_t base = (size_t)f * (size_t)gp->num_vertices;
+            for (uint32_t v = 0; v < gp->num_vertices; v++) {
+                const r_gltf_vertex_t *gv = &gp->vertices[v];
+                vec3_t pos, nrm;
+                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                    VectorClear(pos);
+                    VectorClear(nrm);
+                    for (int k = 0; k < 4; k++) {
+                        float w = gv->weights[k];
+                        if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
+                            continue;
+                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
+                        pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
+                        pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
+                        nrm[0] += w * (m[0] * gv->normal[0] + m[4] * gv->normal[1] + m[8]  * gv->normal[2]);
+                        nrm[1] += w * (m[1] * gv->normal[0] + m[5] * gv->normal[1] + m[9]  * gv->normal[2]);
+                        nrm[2] += w * (m[2] * gv->normal[0] + m[6] * gv->normal[1] + m[10] * gv->normal[2]);
+                    }
+                    if (VectorNormalize(nrm) < 1e-5f)
+                        VectorSet(nrm, 0.0f, 0.0f, 1.0f);
+                } else {
+                    VectorCopy(gv->pos, pos);
+                    VectorCopy(gv->normal, nrm);
+                }
+                maliasvert_t *dv = &dm->verts[base + v];
+                for (int k = 0; k < 3; k++) {
+                    float q = Q_clipf((pos[k] - df->translate[k]) * inv_scale[k], -32767.0f, 32767.0f);
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(nrm[2], -1.0f, 1.0f));
+                float lng = atan2f(nrm[1], nrm[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+        }
+    }
+
+    free(joint_mats);
+    return Q_ERR_SUCCESS;
+}
+
+static void MOD_ApplyLoadTimeSubdivision(model_t *model)
+{
+    int req_level = R_ModelSubdiv_GetLevel();
+    if (!model || model->type != MOD_ALIAS || req_level <= 0 ||
+        model->numframes <= 0 || model->nummeshes <= 0) {
+        return;
+    }
+    const float crease_deg = R_ModelSubdiv_GetCreaseDegrees();
+
+    for (int m = 0; m < model->nummeshes; m++) {
+        maliasmesh_t *mesh = &model->meshes[m];
+        if (!mesh->verts || !mesh->tcoords || !mesh->indices ||
+            mesh->numverts < 3 || mesh->numindices < 3 || (mesh->numindices % 3) != 0) {
+            continue;
+        }
+        int level = req_level;
+        while (level > 0) {
+            uint64_t est_tris = (uint64_t)(mesh->numindices / 3) << (2 * level);
+            uint64_t est_verts = (uint64_t)mesh->numverts + est_tris * 3ULL;
+            if (est_tris * 3ULL <= TESS_MAX_INDICES && est_verts <= TESS_MAX_VERTICES &&
+                est_verts <= UINT16_MAX) {
+                break;
+            }
+            level--;
+        }
+        if (level <= 0)
+            continue;
+
+        r_subdiv_vertex_t *in_v = malloc((size_t)mesh->numverts * sizeof(*in_v));
+        uint32_t *in_i = malloc((size_t)mesh->numindices * sizeof(*in_i));
+        if (!in_v || !in_i) {
+            free(in_v);
+            free(in_i);
+            continue;
+        }
+        for (int i = 0; i < mesh->numindices; i++) {
+            in_i[i] = (uint32_t)mesh->indices[i];
+        }
+
+        /* Subdivide frame 0 first to determine exact output vertex/index counts */
+        const maliasframe_t *f0 = &model->frames[0];
+        for (int v = 0; v < mesh->numverts; v++) {
+            const maliasvert_t *sv = &mesh->verts[v];
+            memset(&in_v[v], 0, sizeof(in_v[v]));
+            for (int k = 0; k < 3; k++) {
+                in_v[v].pos[k] = f0->translate[k] + (float)sv->pos[k] * f0->scale[k];
+            }
+            float lat = (float)sv->norm[0] * (2.0f * M_PIf / 255.0f);
+            float lng = (float)sv->norm[1] * (2.0f * M_PIf / 255.0f);
+            in_v[v].normal[0] = sinf(lat) * cosf(lng);
+            in_v[v].normal[1] = sinf(lat) * sinf(lng);
+            in_v[v].normal[2] = cosf(lat);
+            in_v[v].uv[0] = mesh->tcoords[v].st[0];
+            in_v[v].uv[1] = mesh->tcoords[v].st[1];
+        }
+
+        r_subdiv_mesh_t sm0;
+        if (!R_ModelSubdiv_Apply(in_v, (uint32_t)mesh->numverts, in_i,
+                                 (uint32_t)mesh->numindices, level, crease_deg,
+                                 false, &sm0) ||
+            sm0.num_vertices > TESS_MAX_VERTICES || sm0.num_indices > TESS_MAX_INDICES ||
+            sm0.num_vertices > UINT16_MAX) {
+            R_ModelSubdiv_Free(&sm0);
+            free(in_v);
+            free(in_i);
+            continue;
+        }
+
+        maliasvert_t *new_verts = MOD_GpuMalloc(sizeof(maliasvert_t) * sm0.num_vertices * (size_t)model->numframes);
+        maliastc_t *new_tcoords = MOD_GpuMalloc(sizeof(maliastc_t) * sm0.num_vertices);
+        uint16_t *new_indices = MOD_GpuMallocIndices(sizeof(uint16_t) * sm0.num_indices);
+        if (!new_verts || !new_tcoords || !new_indices) {
+            R_ModelSubdiv_Free(&sm0);
+            free(in_v);
+            free(in_i);
+            continue;
+        }
+
+        for (uint32_t v = 0; v < sm0.num_vertices; v++) {
+            new_tcoords[v].st[0] = sm0.vertices[v].uv[0];
+            new_tcoords[v].st[1] = sm0.vertices[v].uv[1];
+        }
+        for (uint32_t i = 0; i < sm0.num_indices; i++) {
+            new_indices[i] = (uint16_t)sm0.indices[i];
+        }
+
+        /* Note: model->frames[f].bounds and radius remain untouched (base-vertex bounds isolation) */
+        bool ok_all = true;
+        for (int f = 0; f < model->numframes; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                df->scale[0] > 1e-8f ? (1.0f / df->scale[0]) : 1.0f,
+                df->scale[1] > 1e-8f ? (1.0f / df->scale[1]) : 1.0f,
+                df->scale[2] > 1e-8f ? (1.0f / df->scale[2]) : 1.0f
+            };
+            r_subdiv_mesh_t smf;
+            const r_subdiv_mesh_t *src_sm = &sm0;
+            if (f > 0) {
+                size_t src_base = (size_t)f * (size_t)mesh->numverts;
+                for (int v = 0; v < mesh->numverts; v++) {
+                    const maliasvert_t *sv = &mesh->verts[src_base + (size_t)v];
+                    for (int k = 0; k < 3; k++) {
+                        in_v[v].pos[k] = df->translate[k] + (float)sv->pos[k] * df->scale[k];
+                    }
+                    float lat = (float)sv->norm[0] * (2.0f * M_PIf / 255.0f);
+                    float lng = (float)sv->norm[1] * (2.0f * M_PIf / 255.0f);
+                    in_v[v].normal[0] = sinf(lat) * cosf(lng);
+                    in_v[v].normal[1] = sinf(lat) * sinf(lng);
+                    in_v[v].normal[2] = cosf(lat);
+                }
+                if (!R_ModelSubdiv_Apply(in_v, (uint32_t)mesh->numverts, in_i,
+                                         (uint32_t)mesh->numindices, level, crease_deg,
+                                         false, &smf) ||
+                    smf.num_vertices != sm0.num_vertices) {
+                    R_ModelSubdiv_Free(&smf);
+                    ok_all = false;
+                    break;
+                }
+                src_sm = &smf;
+            }
+            size_t dst_base = (size_t)f * (size_t)sm0.num_vertices;
+            for (uint32_t v = 0; v < sm0.num_vertices; v++) {
+                maliasvert_t *dv = &new_verts[dst_base + v];
+                const r_subdiv_vertex_t *sv = &src_sm->vertices[v];
+                for (int k = 0; k < 3; k++) {
+                    float q = Q_clipf((sv->pos[k] - df->translate[k]) * inv_scale[k], -32767.0f, 32767.0f);
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(sv->normal[2], -1.0f, 1.0f));
+                float lng = atan2f(sv->normal[1], sv->normal[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+            if (f > 0) {
+                R_ModelSubdiv_Free(&smf);
+            }
+        }
+
+        if (ok_all) {
+            mesh->verts = new_verts;
+            mesh->tcoords = new_tcoords;
+            mesh->indices = new_indices;
+            mesh->numverts = (int)sm0.num_vertices;
+            mesh->numindices = (int)sm0.num_indices;
+            mesh->numtris = (int)(sm0.num_indices / 3u);
+        }
+        R_ModelSubdiv_Free(&sm0);
+        free(in_v);
+        free(in_i);
+    }
 }
 
 static int MOD_LoadMDX(model_t *model, const void *rawdata, size_t length)
@@ -2806,6 +3172,51 @@ qhandle_t GL_R_RegisterModel(const char *name)
         goto done;
     }
 
+    /* REND-20: direct .glb/.gltf load or drop-in replacement probe */
+    {
+        char gltf_path[MAX_QPATH] = { 0 };
+        const char *ext = COM_FileExtension(normalized);
+        bool try_gltf = (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf")));
+        if (try_gltf) {
+            Q_strlcpy(gltf_path, normalized, sizeof(gltf_path));
+        } else if (R_Gltf_FindReplacementPath(normalized, gltf_path, sizeof(gltf_path))) {
+            try_gltf = true;
+        }
+        if (try_gltf) {
+            r_gltf_model_t gm;
+            if (R_Gltf_LoadFromVfs(gltf_path, &gm)) {
+                model = MOD_Alloc();
+                if (model) {
+                    memcpy(model->name, normalized, namelen + 1);
+                    model->registration_sequence = r_registration_sequence;
+                    ret = MOD_LoadGLTF(model, &gm);
+                    R_Gltf_Free(&gm);
+                    if (ret >= 0) {
+                        MOD_ApplyLoadTimeSubdivision(model);
+                        Hunk_End(&model->hunk);
+                        if (model->type == MOD_ALIAS && gl_static.use_gpu_lerp) {
+                            qglGenBuffers(2, model->buffers);
+                            if (!MOD_UploadVertexBuffer(model, &temp_hunk[0]) ||
+                                !MOD_UploadIndexBuffer(model, &temp_hunk[1])) {
+                                MOD_Free(model);
+                                ret = Q_ERR_LIBRARY_ERROR;
+                                goto fail1;
+                            }
+                        }
+                        MOD_HashInsert(model);
+                        goto done;
+                    }
+                    MOD_Free(model);
+                } else {
+                    R_Gltf_Free(&gm);
+                }
+            } else if (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf"))) {
+                ret = Q_ERR_INVALID_FORMAT;
+                goto fail1;
+            }
+        }
+    }
+
     Q_strlcpy(s_skm_load_path, normalized, sizeof(s_skm_load_path));
     rawdata = NULL;
     if (Com_GameIsPaintball2()) {
@@ -2924,6 +3335,10 @@ qhandle_t GL_R_RegisterModel(const char *name)
     if (model->type == MOD_ALIAS && gl_md5_load->integer)
         MOD_LoadMD5(model);
 #endif
+
+    if (model->type == MOD_ALIAS) {
+        MOD_ApplyLoadTimeSubdivision(model);
+    }
 
     Hunk_End(&model->hunk);
 

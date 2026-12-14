@@ -21,8 +21,11 @@ Copyright (C) 2026
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
+#include "renderer/gltf_loader.h"
 #include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
+#include "renderer/material.h"
+#include "renderer/model_subdiv.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
@@ -9959,6 +9962,330 @@ fail:
     return false;
 }
 
+static void VK_Entity_ResolveGltfUriPath(const char *gltf_path, const char *uri,
+                                         char *out_path, size_t out_size)
+{
+    if (!out_path || !out_size) {
+        return;
+    }
+    out_path[0] = '\0';
+    if (!uri || !uri[0]) {
+        return;
+    }
+    if (strchr(uri, '/') || strchr(uri, '\\')) {
+        FS_NormalizePathBuffer(out_path, uri, out_size);
+        return;
+    }
+    const char *slash = gltf_path ? strrchr(gltf_path, '/') : NULL;
+    if (slash) {
+        size_t dir_len = (size_t)(slash - gltf_path) + 1u;
+        if (dir_len < out_size) {
+            memcpy(out_path, gltf_path, dir_len);
+            out_path[dir_len] = '\0';
+            Q_strlcat(out_path, uri, out_size);
+            return;
+        }
+    }
+    Q_strlcpy(out_path, uri, out_size);
+}
+
+static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
+{
+    if (!model || !gm || !gm->num_primitives || !gm->primitives) {
+        return false;
+    }
+    uint32_t num_frames = 1u;
+    float anim_duration = 0.0f;
+    if (gm->num_joints > 0 && gm->num_animations > 0 && gm->animations[0].duration > 0.01f) {
+        anim_duration = gm->animations[0].duration;
+        num_frames = (uint32_t)Q_clip((int)ceilf(anim_duration * 20.0f) + 1, 2, 64);
+    }
+
+    const uint32_t num_meshes = gm->num_primitives;
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "glTF meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "glTF model bounds");
+    float *joint_mats = (gm->num_joints > 0)
+        ? calloc((size_t)gm->num_joints * 16u, sizeof(float)) : NULL;
+    if (!meshes || !model_bounds) {
+        free(joint_mats);
+        free(meshes);
+        free(model_bounds);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        ClearBounds(model_bounds[f].mins, model_bounds[f].maxs);
+    }
+
+    for (uint32_t p = 0; p < num_meshes; p++) {
+        const r_gltf_primitive_t *gp = &gm->primitives[p];
+        vk_md2_t *mesh = &meshes[p];
+        const uint32_t num_verts = gp->num_vertices;
+        const uint32_t num_indices = gp->num_indices;
+        size_t frame_vertices = 0, vec_comps = 0, uv_comps = 0;
+        if (!num_verts || num_indices < 3u || (num_indices % 3u) != 0u || num_verts > UINT16_MAX ||
+            !VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "glTF frame verts") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vec_comps, "glTF vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_comps, "glTF UVs")) {
+            goto fail;
+        }
+        mesh->positions = VK_Entity_CallocArray(vec_comps, sizeof(float), "glTF pos");
+        mesh->normals = VK_Entity_CallocArray(vec_comps, sizeof(float), "glTF nrm");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "glTF radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "glTF bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_comps, sizeof(float), "glTF uv");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "glTF idx");
+        mesh->skins = VK_Entity_CallocArray(1u, sizeof(qhandle_t), "glTF skin");
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices || !mesh->skins) {
+            goto fail;
+        }
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = 1u;
+
+        const r_gltf_material_t *gmat = (gp->material_index >= 0 &&
+            (uint32_t)gp->material_index < gm->num_materials)
+            ? &gm->materials[gp->material_index] : NULL;
+        qhandle_t skin_h = vk_entity.white_image;
+        char skin_path[MAX_QPATH] = { 0 };
+        if (gmat && gmat->base_color_uri[0]) {
+            VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->base_color_uri, skin_path, sizeof(skin_path));
+            qhandle_t reg = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
+            if (reg > 0) {
+                skin_h = reg;
+            }
+        }
+        mesh->skins[0] = skin_h;
+        if (gmat && skin_h > 0) {
+            r_material_t *mat = R_Material_Register(skin_path[0] ? skin_path : model->name,
+                                                    IT_SKIN, 0, -1, skin_h);
+            if (mat) {
+                mat->roughness = Q_clipf(gmat->roughness_factor, 0.04f, 1.0f);
+                mat->metallic = Q_clipf(gmat->metallic_factor, 0.0f, 1.0f);
+                mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
+                mat->source = R_MAT_SRC_MAT_FILE;
+                if (gmat->normal_uri[0]) {
+                    char norm_path[MAX_QPATH];
+                    VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
+                    qhandle_t nh = VK_UI_RegisterImage(norm_path, IT_SKIN, IF_NONE);
+                    if (nh > 0) {
+                        mat->normal_handle = nh;
+                        mat->flags |= R_MAT_FLAG_HAS_NORMAL;
+                    }
+                }
+                if (gmat->mr_uri[0]) {
+                    char orm_path[MAX_QPATH];
+                    VK_Entity_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
+                    qhandle_t oh = VK_UI_RegisterImage(orm_path, IT_SKIN, IF_NONE);
+                    if (oh > 0) {
+                        mat->orm_handle = oh;
+                        mat->flags |= R_MAT_FLAG_HAS_ORM;
+                    }
+                }
+            }
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2u + 0u] = gp->vertices[v].uv[0];
+            mesh->uv[v * 2u + 1u] = gp->vertices[v].uv[1];
+        }
+        for (uint32_t i = 0; i < num_indices; i++) {
+            mesh->indices[i] = (uint16_t)gp->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            if (joint_mats && gm->num_joints > 0) {
+                float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
+                R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+            }
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                const r_gltf_vertex_t *gv = &gp->vertices[v];
+                float *dp = &mesh->positions[(base + v) * 3u];
+                float *dn = &mesh->normals[(base + v) * 3u];
+                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                    VectorClear(dp);
+                    VectorClear(dn);
+                    for (int k = 0; k < 4; k++) {
+                        float w = gv->weights[k];
+                        if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
+                            continue;
+                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        dp[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
+                        dp[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
+                        dp[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
+                        dn[0] += w * (m[0] * gv->normal[0] + m[4] * gv->normal[1] + m[8]  * gv->normal[2]);
+                        dn[1] += w * (m[1] * gv->normal[0] + m[5] * gv->normal[1] + m[9]  * gv->normal[2]);
+                        dn[2] += w * (m[2] * gv->normal[0] + m[6] * gv->normal[1] + m[10] * gv->normal[2]);
+                    }
+                    if (VectorNormalize(dn) < 1e-5f)
+                        VectorSet(dn, 0.0f, 0.0f, 1.0f);
+                } else {
+                    VectorCopy(gv->pos, dp);
+                    VectorCopy(gv->normal, dn);
+                }
+                AddPointToBounds(dp, mins, maxs);
+                AddPointToBounds(dp, model_bounds[f].mins, model_bounds[f].maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    free(joint_mats);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    free(joint_mats);
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    return false;
+}
+
+static void VK_Entity_SubdivideMd2Mesh(vk_md2_t *mesh)
+{
+    int req_level = R_ModelSubdiv_GetLevel();
+    if (!mesh || req_level <= 0 || !mesh->positions || !mesh->normals ||
+        !mesh->uv || !mesh->indices || mesh->num_frames == 0 ||
+        mesh->num_vertices < 3 || mesh->num_indices < 3 || (mesh->num_indices % 3u) != 0u) {
+        return;
+    }
+
+    int level = req_level;
+    while (level > 0) {
+        uint64_t est_tris = (uint64_t)(mesh->num_indices / 3u) << (2 * level);
+        uint64_t est_verts = (uint64_t)mesh->num_vertices + est_tris * 3ULL;
+        if (est_verts <= UINT16_MAX && est_tris * 3ULL <= (1ULL << 20)) {
+            break;
+        }
+        level--;
+    }
+    if (level <= 0) {
+        return;
+    }
+
+    const float crease_deg = R_ModelSubdiv_GetCreaseDegrees();
+    r_subdiv_vertex_t *in_v = malloc((size_t)mesh->num_vertices * sizeof(*in_v));
+    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
+    if (!in_v || !in_i) {
+        free(in_v);
+        free(in_i);
+        return;
+    }
+    for (uint32_t i = 0; i < mesh->num_indices; i++) {
+        in_i[i] = (uint32_t)mesh->indices[i];
+    }
+    for (uint32_t v = 0; v < mesh->num_vertices; v++) {
+        memset(&in_v[v], 0, sizeof(in_v[v]));
+        VectorCopy(&mesh->positions[v * 3u], in_v[v].pos);
+        VectorCopy(&mesh->normals[v * 3u], in_v[v].normal);
+        in_v[v].uv[0] = mesh->uv[v * 2u + 0u];
+        in_v[v].uv[1] = mesh->uv[v * 2u + 1u];
+    }
+
+    r_subdiv_mesh_t sm0;
+    if (!R_ModelSubdiv_Apply(in_v, mesh->num_vertices, in_i, mesh->num_indices,
+                             level, crease_deg, false, &sm0) ||
+        sm0.num_vertices > UINT16_MAX) {
+        R_ModelSubdiv_Free(&sm0);
+        free(in_v);
+        free(in_i);
+        return;
+    }
+
+    size_t frame_verts = 0, vec_comps = 0, uv_comps = 0;
+    if (!VK_Entity_ArrayBytes(mesh->num_frames, sm0.num_vertices, &frame_verts, "subdiv frame verts") ||
+        !VK_Entity_ArrayBytes(frame_verts, 3, &vec_comps, "subdiv vectors") ||
+        !VK_Entity_ArrayBytes(sm0.num_vertices, 2, &uv_comps, "subdiv UVs")) {
+        R_ModelSubdiv_Free(&sm0);
+        free(in_v);
+        free(in_i);
+        return;
+    }
+
+    float *new_pos = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv pos");
+    float *new_nrm = VK_Entity_CallocArray(vec_comps, sizeof(float), "subdiv nrm");
+    float *new_uv  = VK_Entity_CallocArray(uv_comps, sizeof(float), "subdiv uv");
+    uint16_t *new_idx = VK_Entity_CallocArray(sm0.num_indices, sizeof(uint16_t), "subdiv idx");
+    if (!new_pos || !new_nrm || !new_uv || !new_idx) {
+        free(new_pos); free(new_nrm); free(new_uv); free(new_idx);
+        R_ModelSubdiv_Free(&sm0);
+        free(in_v);
+        free(in_i);
+        return;
+    }
+
+    for (uint32_t v = 0; v < sm0.num_vertices; v++) {
+        new_uv[v * 2u + 0u] = sm0.vertices[v].uv[0];
+        new_uv[v * 2u + 1u] = sm0.vertices[v].uv[1];
+    }
+    for (uint32_t i = 0; i < sm0.num_indices; i++) {
+        new_idx[i] = (uint16_t)sm0.indices[i];
+    }
+
+    /* Note: mesh->frame_bounds and frame_radii remain UNTOUCHED (base-vertex bounds isolation) */
+    bool ok_all = true;
+    for (uint32_t f = 0; f < mesh->num_frames; f++) {
+        r_subdiv_mesh_t smf;
+        const r_subdiv_mesh_t *src_sm = &sm0;
+        if (f > 0) {
+            size_t src_base = (size_t)f * (size_t)mesh->num_vertices;
+            for (uint32_t v = 0; v < mesh->num_vertices; v++) {
+                VectorCopy(&mesh->positions[(src_base + v) * 3u], in_v[v].pos);
+                VectorCopy(&mesh->normals[(src_base + v) * 3u], in_v[v].normal);
+            }
+            if (!R_ModelSubdiv_Apply(in_v, mesh->num_vertices, in_i, mesh->num_indices,
+                                     level, crease_deg, false, &smf) ||
+                smf.num_vertices != sm0.num_vertices) {
+                R_ModelSubdiv_Free(&smf);
+                ok_all = false;
+                break;
+            }
+            src_sm = &smf;
+        }
+        size_t dst_base = (size_t)f * (size_t)sm0.num_vertices;
+        for (uint32_t v = 0; v < sm0.num_vertices; v++) {
+            VectorCopy(src_sm->vertices[v].pos, &new_pos[(dst_base + v) * 3u]);
+            VectorCopy(src_sm->vertices[v].normal, &new_nrm[(dst_base + v) * 3u]);
+        }
+        if (f > 0) {
+            R_ModelSubdiv_Free(&smf);
+        }
+    }
+
+    if (ok_all) {
+        free(mesh->positions);
+        free(mesh->normals);
+        free(mesh->uv);
+        free(mesh->indices);
+        mesh->positions = new_pos;
+        mesh->normals = new_nrm;
+        mesh->uv = new_uv;
+        mesh->indices = new_idx;
+        mesh->num_vertices = sm0.num_vertices;
+        mesh->num_indices = sm0.num_indices;
+    } else {
+        free(new_pos); free(new_nrm); free(new_uv); free(new_idx);
+    }
+    R_ModelSubdiv_Free(&sm0);
+    free(in_v);
+    free(in_i);
+}
+
 static bool VK_Entity_LoadMDX(vk_model_t *model, const byte *raw, size_t len)
 {
     mdx_baked_t baked;
@@ -13603,6 +13930,55 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 
     char load_path[MAX_QPATH];
     Q_strlcpy(load_path, normalized, sizeof(load_path));
+
+    /* REND-20: direct .glb/.gltf load or drop-in replacement probe */
+    {
+        char gltf_path[MAX_QPATH] = { 0 };
+        const char *gext = COM_FileExtension(normalized);
+        bool try_gltf = (gext && (!Q_stricmp(gext, ".glb") || !Q_stricmp(gext, ".gltf")));
+        if (try_gltf) {
+            Q_strlcpy(gltf_path, normalized, sizeof(gltf_path));
+        } else if (R_Gltf_FindReplacementPath(normalized, gltf_path, sizeof(gltf_path))) {
+            try_gltf = true;
+        }
+        if (try_gltf) {
+            r_gltf_model_t gm;
+            if (R_Gltf_LoadFromVfs(gltf_path, &gm)) {
+                vk_model_t *gslot = NULL;
+                for (int i = 0; i < vk_entity.num_models; i++) {
+                    if (!vk_entity.models[i].type) {
+                        gslot = &vk_entity.models[i];
+                        break;
+                    }
+                }
+                if (!gslot && vk_entity.num_models < MAX_MODELS) {
+                    gslot = &vk_entity.models[vk_entity.num_models++];
+                }
+                if (gslot) {
+                    memset(gslot, 0, sizeof(*gslot));
+                    Q_strlcpy(gslot->name, normalized, sizeof(gslot->name));
+                    gslot->registration_sequence = vk_entity.registration_sequence;
+                    bool gok = VK_Entity_LoadGLTF(gslot, &gm);
+                    R_Gltf_Free(&gm);
+                    if (gok) {
+                        for (uint32_t m = 0; m < gslot->md3.num_meshes; m++) {
+                            VK_Entity_SubdivideMd2Mesh(&gslot->md3.meshes[m]);
+                            if (gslot->md3.meshes[m].num_indices >= 3) {
+                                VK_Entity_CreateMd2GpuResources(&gslot->md3.meshes[m]);
+                            }
+                        }
+                        return (qhandle_t)((gslot - vk_entity.models) + 1);
+                    }
+                    VK_Entity_FreeModel(gslot);
+                } else {
+                    R_Gltf_Free(&gm);
+                }
+            } else if (gext && (!Q_stricmp(gext, ".glb") || !Q_stricmp(gext, ".gltf"))) {
+                return 0;
+            }
+        }
+    }
+
     byte *raw = NULL;
     int filelen = Q_ERR(ENOENT);
     if (Com_GameIsPaintball2()) {
@@ -13701,6 +14077,14 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
     if (!loaded) {
         VK_Entity_FreeModel(slot);
         return 0;
+    }
+
+    if (slot->type == VK_MODEL_MD2) {
+        VK_Entity_SubdivideMd2Mesh(&slot->md2);
+    } else if (slot->type == VK_MODEL_MD3) {
+        for (uint32_t m = 0; m < slot->md3.num_meshes; m++) {
+            VK_Entity_SubdivideMd2Mesh(&slot->md3.meshes[m]);
+        }
     }
 
     if (slot->type == VK_MODEL_MD2 &&

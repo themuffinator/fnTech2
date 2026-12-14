@@ -113,6 +113,8 @@ typedef struct {
     bool  has_wetness_scale;
     bool  two_sided;
     bool  dx_normal_y;
+    bool  portal;
+    char  camera_target[64];
     float roughness;
     float metallic;
     float normal_scale;
@@ -181,6 +183,8 @@ typedef struct {
     float                   clearcoat_strength;
     float                   clearcoat_roughness;
     float                   wetness_scale;
+    bool                    portal;
+    char                    camera_target[64];
 
     uint32_t                pbr_vram_bytes;
 } r_material_t;

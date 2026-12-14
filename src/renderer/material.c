@@ -510,6 +510,12 @@ void R_Material_ApplyScript(r_material_t *mat, const kmq2_skin_script_t *script)
     if (script->has_wetness_scale) {
         mat->wetness_scale = Q_clipf(script->wetness_scale, 0.0f, 2.0f);
     }
+    if (script->portal) {
+        mat->portal = true;
+    }
+    if (script->camera_target[0]) {
+        Q_strlcpy(mat->camera_target, script->camera_target, sizeof(mat->camera_target));
+    }
     mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
     mat->source = R_MAT_SRC_SCRIPT;
 }
@@ -558,6 +564,12 @@ void R_Material_ApplyOverride(r_material_t *mat, const r_mat_override_t *ovr,
     }
     if (ovr->has_wetness_scale) {
         mat->wetness_scale = Q_clipf(ovr->wetness_scale, 0.0f, 2.0f);
+    }
+    if (ovr->portal) {
+        mat->portal = true;
+    }
+    if (ovr->camera_target[0]) {
+        Q_strlcpy(mat->camera_target, ovr->camera_target, sizeof(mat->camera_target));
     }
     if (ovr->two_sided) {
         mat->flags |= R_MAT_FLAG_TWO_SIDED;
@@ -772,6 +784,12 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
         } else if (!Q_stricmp(key, "wetness_scale") || !Q_stricmp(key, "wetnessScale")) {
             out->wetness_scale = Q_clipf((float)atof(val), 0.0f, 2.0f);
             out->has_wetness_scale = true;
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "portal")) {
+            out->portal = (!Q_stricmp(val, "true") || atoi(val) != 0);
+            out->has_override = true;
+        } else if (!Q_stricmp(key, "camera") || !Q_stricmp(key, "camera_target")) {
+            Q_strlcpy(out->camera_target, val, sizeof(out->camera_target));
             out->has_override = true;
         }
     }

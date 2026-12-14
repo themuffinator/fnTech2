@@ -2494,24 +2494,47 @@ static pp_flags_t GL_BindFramebuffer(void) {
   return flags;
 }
 
+static r_portal_lru_pool_t gl_portal_lru;
+static bool gl_portal_lru_init = false;
+
 static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
-                                      bool *out_is_mirror) {
+                                      bool *out_is_mirror,
+                                      r_portal_desc_t *out_portal) {
   const bsp_t *bsp = gl_static.world.cache;
   if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices)
     return false;
 
   const bool want_water = r_reflectivewater && r_reflectivewater->integer > 0;
+  const bool want_portals = R_Portals_IsEnabled();
+  const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
   float best_dist2 = 2048.0f * 2048.0f;
   bool found = false;
   bool best_mirror = false;
+
+  if (out_portal)
+    memset(out_portal, 0, sizeof(*out_portal));
 
   for (int i = 0; i < bsp->numfaces; i++) {
     const mface_t *face = &bsp->faces[i];
     if (!face->plane || face->numsurfedges < 3)
       continue;
+    const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
+        ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+    const r_material_t *mat = (face->texinfo && face->texinfo->image)
+        ? R_Material_FindByHandle((qhandle_t)(face->texinfo->image - r_images)) : NULL;
+    const char *tname = face->texinfo ? face->texinfo->name : "";
     const bool is_mirror = (face->drawflags & DSURF_REFLECT) != 0;
+    const bool is_portal = want_portals &&
+        ((fsc && fsc->portal) || (mat && mat->portal) ||
+         (tname[0] && Q_stristr(tname, "portal") != NULL));
+    const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
+        : ((mat && mat->camera_target[0]) ? mat->camera_target : NULL);
+    const bool is_camera = want_portals && has_map_cams &&
+        (cam_tgt != NULL ||
+         (tname[0] && (Q_stristr(tname, "camera") != NULL ||
+                       Q_stristr(tname, "monitor") != NULL)));
     const bool is_water = want_water && (face->drawflags & SURF_WARP) != 0;
-    if (!is_mirror && !is_water)
+    if (!is_mirror && !is_portal && !is_camera && !is_water)
       continue;
 
     vec3_t fn;
@@ -2524,7 +2547,7 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
       fd = face->plane->dist;
     }
 
-    if (is_water && !is_mirror && fn[2] < 0.85f)
+    if (is_water && !is_mirror && !is_portal && !is_camera && fn[2] < 0.85f)
       continue;
 
     const float cam_side = DotProduct(glr.fd.vieworg, fn) - fd;
@@ -2547,15 +2570,53 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
       continue;
     VectorScale(center, 1.0f / (float)vcnt, center);
 
+    const bool is_planar_special = is_mirror || is_portal || is_camera;
     const float d2 = DistanceSquared(center, glr.fd.vieworg);
-    if (!found || (is_mirror && !best_mirror) ||
-        (is_mirror == best_mirror && d2 < best_dist2)) {
+    if (!found || (is_planar_special && !best_mirror) ||
+        (is_planar_special == best_mirror && d2 < best_dist2)) {
       VectorCopy(fn, out_normal);
       *out_dist = fd;
-      *out_is_mirror = is_mirror;
+      *out_is_mirror = is_planar_special;
       best_dist2 = d2;
-      best_mirror = is_mirror;
+      best_mirror = is_planar_special;
       found = true;
+      if (out_portal) {
+        memset(out_portal, 0, sizeof(*out_portal));
+        out_portal->active = true;
+        out_portal->surface_key = (uint32_t)(i + 1);
+        VectorCopy(center, out_portal->src_origin);
+        VectorCopy(fn, out_portal->src_normal);
+        out_portal->src_dist = fd;
+        if (is_camera) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 75.0f;
+          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
+            out_portal->kind = R_PORTAL_KIND_CAMERA;
+            VectorCopy(dst_o, out_portal->dst_origin);
+            VectorCopy(dst_a, out_portal->dst_angles);
+            out_portal->fov_x = dst_fov;
+            out_portal->fov_y = dst_fov * 0.75f;
+          } else {
+            out_portal->kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else if (is_portal) {
+          vec3_t dst_o, dst_a;
+          float dst_fov = 0.0f;
+          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
+            out_portal->kind = R_PORTAL_KIND_PORTAL;
+            VectorCopy(dst_o, out_portal->dst_origin);
+            VectorCopy(dst_a, out_portal->dst_angles);
+            vec3_t fwd;
+            AngleVectors(dst_a, fwd, NULL, NULL);
+            VectorCopy(fwd, out_portal->dst_normal);
+            out_portal->dst_dist = DotProduct(fwd, dst_o);
+          } else {
+            out_portal->kind = R_PORTAL_KIND_MIRROR;
+          }
+        } else {
+          out_portal->kind = R_PORTAL_KIND_MIRROR;
+        }
+      }
     }
   }
   return found;
@@ -2563,50 +2624,124 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
 
 static void GL_RenderPlanarReflection(void) {
   glr.reflect_valid = false;
+  r_portal_stats_t pstats = { 0 };
   if (glr.in_reflection_pass || !gl_static.use_shaders ||
       (glr.fd.rdflags & RDF_NOWORLDMODEL) || !gl_drawworld->integer) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
   }
 
   vec3_t plane_n = {0.0f, 0.0f, 1.0f};
   float plane_d = 0.0f;
   bool is_mirror = false;
-  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror))
+  r_portal_desc_t pdesc;
+  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror, &pdesc)) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
+  }
 
-  const float scale = R_PlanarReflect_ClampScale(
-      r_reflectivewater_scale ? r_reflectivewater_scale->value
-                              : R_REFLECT_SCALE_DEFAULT);
+  r_portal_params_t pparams;
+  R_Portals_GetParams(&pparams);
+  const float scale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
+      ? pparams.res_scale
+      : R_PlanarReflect_ClampScale(r_reflectivewater_scale ? r_reflectivewater_scale->value
+                                                           : R_REFLECT_SCALE_DEFAULT);
   const int base_w = glr.framebuffer_bound ? glr.render_width : glr.fd.width;
   const int base_h = glr.framebuffer_bound ? glr.render_height : glr.fd.height;
   const int rw = max(16, (int)((float)max(base_w, 1) * scale + 0.5f));
   const int rh = max(16, (int)((float)max(base_h, 1) * scale + 0.5f));
-  if (!GL_EnsureReflectTarget(rw, rh))
+  if (!GL_EnsureReflectTarget(rw, rh)) {
+    R_Portals_SetRuntimeStats(&pstats);
     return;
+  }
+
+  if (!gl_portal_lru_init) {
+    R_Portals_LruInit(&gl_portal_lru, pparams.max_subviews);
+    gl_portal_lru_init = true;
+  }
+  r_portal_subview_t subview;
+  const bool use_portal_subview =
+      pparams.enabled &&
+      (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA) &&
+      R_Portals_BuildSubview(&pdesc, glr.fd.vieworg, glr.fd.viewangles,
+                             glr.fd.fov_x, glr.fd.fov_y,
+                             (uint32_t)max(base_w, 1), (uint32_t)max(base_h, 1),
+                             scale, 0u, &subview);
+  if (pparams.enabled) {
+    bool lru_reused = false;
+    R_Portals_LruAcquire(&gl_portal_lru, pdesc.surface_key, (uint32_t)rw,
+                         (uint32_t)rh, glr.drawframe, &lru_reused);
+  }
 
   const bool saved_fb_bound = glr.framebuffer_bound;
   const int saved_rw = glr.render_width;
   const int saved_rh = glr.render_height;
   const refdef_t saved_fd = glr.fd;
 
-  vec3_t orig_axis[3];
-  AnglesToAxis(glr.fd.viewangles, orig_axis);
-  vec3_t mirror_org, mirror_fwd, mirror_up;
-  R_PlanarReflect_MirrorPoint(glr.fd.vieworg, plane_n, plane_d, mirror_org);
-  R_PlanarReflect_MirrorDirection(orig_axis[0], plane_n, mirror_fwd);
-  R_PlanarReflect_MirrorDirection(orig_axis[2], plane_n, mirror_up);
-  VectorNormalize(mirror_fwd);
-  VectorNormalize(mirror_up);
+  mat4_t proj, view_mat;
+  vec3_t sub_axis[3];
+  bool flip_cull = true;
+  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+  const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
 
-  vec3_t mirror_left;
-  CrossProduct(mirror_up, mirror_fwd, mirror_left);
-  VectorNormalize(mirror_left);
-  CrossProduct(mirror_fwd, mirror_left, mirror_up);
+  if (use_portal_subview) {
+    flip_cull = subview.flip_cull;
+    AnglesToAxis(subview.viewangles, sub_axis);
+    Matrix_Frustum(subview.fov_x, subview.fov_y, 1.0f, znear, zfar, proj);
+    Matrix_FromOriginAxis(subview.vieworg, sub_axis, view_mat);
+    if (subview.use_oblique_clip) {
+      vec3_t cam_right;
+      VectorNegate(sub_axis[1], cam_right);
+      vec4_t clip_plane_cam;
+      R_Portals_WorldPlaneToCameraSpace(subview.clip_plane_normal, subview.clip_plane_dist,
+                                        subview.vieworg, cam_right, sub_axis[2], sub_axis[0],
+                                        clip_plane_cam);
+      R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+    }
+    VectorCopy(subview.vieworg, glr.fd.vieworg);
+    VectorCopy(subview.viewangles, glr.fd.viewangles);
+  } else {
+    vec3_t orig_axis[3];
+    AnglesToAxis(glr.fd.viewangles, orig_axis);
+    vec3_t mirror_org, mirror_fwd, mirror_up, mirror_left;
+    R_PlanarReflect_MirrorPoint(glr.fd.vieworg, plane_n, plane_d, mirror_org);
+    R_PlanarReflect_MirrorDirection(orig_axis[0], plane_n, mirror_fwd);
+    R_PlanarReflect_MirrorDirection(orig_axis[2], plane_n, mirror_up);
+    VectorNormalize(mirror_fwd);
+    VectorNormalize(mirror_up);
+    CrossProduct(mirror_up, mirror_fwd, mirror_left);
+    VectorNormalize(mirror_left);
+    CrossProduct(mirror_fwd, mirror_left, mirror_up);
+    VectorCopy(mirror_fwd, sub_axis[0]);
+    VectorCopy(mirror_left, sub_axis[1]);
+    VectorCopy(mirror_up, sub_axis[2]);
 
-  vec3_t mirror_axis[3];
-  VectorCopy(mirror_fwd, mirror_axis[0]);
-  VectorCopy(mirror_left, mirror_axis[1]);
-  VectorCopy(mirror_up, mirror_axis[2]);
+    mat4_t view, refl_mat;
+    Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, proj);
+    Matrix_FromOriginAxis(saved_fd.vieworg, orig_axis, view);
+    R_PlanarReflect_BuildMatrix(plane_n, plane_d, refl_mat);
+    GL_MultMatrix(view_mat, view, refl_mat);
+
+    vec3_t p_on_plane;
+    VectorScale(plane_n, plane_d, p_on_plane);
+    vec3_t cam_n, cam_p;
+    cam_n[0] = view_mat[0] * plane_n[0] + view_mat[4] * plane_n[1] + view_mat[8] * plane_n[2];
+    cam_n[1] = view_mat[1] * plane_n[0] + view_mat[5] * plane_n[1] + view_mat[9] * plane_n[2];
+    cam_n[2] = view_mat[2] * plane_n[0] + view_mat[6] * plane_n[1] + view_mat[10] * plane_n[2];
+    cam_p[0] = view_mat[0] * p_on_plane[0] + view_mat[4] * p_on_plane[1] + view_mat[8] * p_on_plane[2] + view_mat[12];
+    cam_p[1] = view_mat[1] * p_on_plane[0] + view_mat[5] * p_on_plane[1] + view_mat[9] * p_on_plane[2] + view_mat[13];
+    cam_p[2] = view_mat[2] * p_on_plane[0] + view_mat[6] * p_on_plane[1] + view_mat[10] * p_on_plane[2] + view_mat[14];
+    vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+    if (clip_plane_cam[2] < 0.0f) {
+      clip_plane_cam[0] = -clip_plane_cam[0];
+      clip_plane_cam[1] = -clip_plane_cam[1];
+      clip_plane_cam[2] = -clip_plane_cam[2];
+      clip_plane_cam[3] = -clip_plane_cam[3];
+    }
+    R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+    VectorCopy(mirror_org, glr.fd.vieworg);
+    vectoangles2(mirror_fwd, glr.fd.viewangles);
+  }
 
   glr.in_reflection_pass = true;
   glr.framebuffer_bound = true;
@@ -2614,8 +2749,6 @@ static void GL_RenderPlanarReflection(void) {
   glr.render_height = rh;
   glr.viewcluster1 = -2;
   glr.viewcluster2 = -2;
-  VectorCopy(mirror_org, glr.fd.vieworg);
-  vectoangles2(mirror_fwd, glr.fd.viewangles);
 
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_REFLECT);
   qglViewport(0, 0, rw, rh);
@@ -2623,45 +2756,23 @@ static void GL_RenderPlanarReflection(void) {
   qglClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-  mat4_t proj, view, refl_mat, view_reflected;
-  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
-  const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
-  Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, proj);
-  Matrix_FromOriginAxis(saved_fd.vieworg, orig_axis, view);
-  R_PlanarReflect_BuildMatrix(plane_n, plane_d, refl_mat);
-  GL_MultMatrix(view_reflected, view, refl_mat);
-
-  vec3_t p_on_plane;
-  VectorScale(plane_n, plane_d, p_on_plane);
-  vec3_t cam_n, cam_p;
-  cam_n[0] = view_reflected[0] * plane_n[0] + view_reflected[4] * plane_n[1] + view_reflected[8] * plane_n[2];
-  cam_n[1] = view_reflected[1] * plane_n[0] + view_reflected[5] * plane_n[1] + view_reflected[9] * plane_n[2];
-  cam_n[2] = view_reflected[2] * plane_n[0] + view_reflected[6] * plane_n[1] + view_reflected[10] * plane_n[2];
-  cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
-  cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
-  cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
-  vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
-  if (clip_plane_cam[2] < 0.0f) {
-    clip_plane_cam[0] = -clip_plane_cam[0];
-    clip_plane_cam[1] = -clip_plane_cam[1];
-    clip_plane_cam[2] = -clip_plane_cam[2];
-    clip_plane_cam[3] = -clip_plane_cam[3];
-  }
-  R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
-
   gl_backend->load_matrix(GL_PROJECTION, proj, gl_identity);
-  memcpy(glr.viewmatrix, view_reflected, sizeof(glr.viewmatrix));
-  memcpy(glr.viewaxis, mirror_axis, sizeof(glr.viewaxis));
+  memcpy(glr.viewmatrix, view_mat, sizeof(glr.viewmatrix));
+  memcpy(glr.viewaxis, sub_axis, sizeof(glr.viewaxis));
   GL_ForceMatrix(glr.entmatrix, glr.viewmatrix);
-  GL_MultMatrix(glr.reflect_vp, proj, view_reflected);
+  GL_MultMatrix(glr.reflect_vp, proj, view_mat);
 
-  qglFrontFace(GL_CCW);
+  if (flip_cull) {
+    qglFrontFace(GL_CCW);
+  }
   GL_SetupFrustum();
   GL_DrawWorld();
   GL_DrawEntities(glr.ents.bmodels);
   GL_DrawOpaqueEntities(glr.ents.opaque);
   GL_Flush3D();
-  qglFrontFace(GL_CW);
+  if (flip_cull) {
+    qglFrontFace(GL_CW);
+  }
 
   glr.in_reflection_pass = false;
   glr.framebuffer_bound = saved_fb_bound;
@@ -2678,6 +2789,12 @@ static void GL_RenderPlanarReflection(void) {
   glr.reflect_plane_z = plane_d;
   glr.reflect_is_mirror = is_mirror;
   glr.reflect_valid = true;
+
+  pstats.active = pparams.enabled;
+  pstats.subviews_rendered = pparams.enabled ? 1u : 0u;
+  pstats.lru_slots_allocated = pparams.enabled ? 1u : 0u;
+  pstats.vram_bytes = pparams.enabled ? (uint64_t)rw * (uint64_t)rh * 8ULL : 0ULL;
+  R_Portals_SetRuntimeStats(&pstats);
 }
 
 void GL_R_RenderFrame(const refdef_t *fd) {

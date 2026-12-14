@@ -58,6 +58,8 @@ typedef struct kmq2_skin_script_s {
     bool        nodiffuse;
     bool        lightmap;       /* keep lightmap on translucent surfaces (glass) */
     bool        mirror;         /* planar reflection / func_reflect mirror surface */
+    bool        portal;         /* REND-17: linked teleport / window portal surface */
+    char        camera_target[64]; /* REND-17: targetname of security camera entity */
     bool        blend_alpha;
     bool        blend_add;
     float       alpha;
