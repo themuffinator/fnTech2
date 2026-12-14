@@ -4738,16 +4738,38 @@ void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
     if (!frame || !frame->uniform_buffer) {
         return;
     }
-    float v[4];
-    if (restore_main || !vieworg) {
-        memcpy(v, vk_shadow.uniform.view_origin, sizeof(v));
-    } else {
-        v[0] = vieworg[0];
-        v[1] = vieworg[1];
-        v[2] = vieworg[2];
-        v[3] = vk_shadow.uniform.view_origin[3];
+    float v_org[4];
+    float v_cluster_org[4];
+    float v_fx[4];
+    float v_vol[4];
+    float v_ssr[4];
+    memcpy(v_org, vk_shadow.uniform.view_origin, sizeof(v_org));
+    memcpy(v_cluster_org, vk_shadow.uniform.cluster.view_origin, sizeof(v_cluster_org));
+    memcpy(v_fx, vk_shadow.uniform.fx_params, sizeof(v_fx));
+    memcpy(v_vol, vk_shadow.uniform.r12_vol, sizeof(v_vol));
+    memcpy(v_ssr, vk_shadow.uniform.r14_ssr, sizeof(v_ssr));
+    if (!restore_main) {
+        if (vieworg) {
+            v_org[0] = vieworg[0];
+            v_org[1] = vieworg[1];
+            v_org[2] = vieworg[2];
+        }
+        /* Subview renders at different resolution/camera than main frustum:
+         * bypass main-camera froxel cluster grid, volumetric froxels, SSR IBL
+         * suppression, and recursive reflect sampling during subview pass. */
+        v_cluster_org[3] = 0.0f;
+        v_fx[3] = 0.0f;
+        v_vol[0] = 0.0f;
+        v_ssr[0] = 0.0f;
     }
-    const VkDeviceSize ofs = (VkDeviceSize)offsetof(vk_shadow_uniform_t, view_origin);
+
+    const VkPipelineStageFlags compute_stage =
+        (vk_shadow.ctx && vk_shadow.ctx->compute_supported)
+            ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0;
+    const VkPipelineStageFlags shader_stages =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        compute_stage;
     VkBufferMemoryBarrier pre_barrier = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT,
@@ -4755,15 +4777,29 @@ void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .buffer = frame->uniform_buffer,
-        .offset = ofs,
-        .size = sizeof(v),
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
     };
     vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_HOST_BIT | shader_stages,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                          0, NULL, 1, &pre_barrier, 0, NULL);
-    vkCmdUpdateBuffer(cmd, frame->uniform_buffer, ofs, sizeof(v), v);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer,
+                      (VkDeviceSize)offsetof(vk_shadow_uniform_t, view_origin),
+                      sizeof(v_org), v_org);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer,
+                      (VkDeviceSize)(offsetof(vk_shadow_uniform_t, cluster) +
+                                     offsetof(renderer_light_cluster_uniform_t, view_origin)),
+                      sizeof(v_cluster_org), v_cluster_org);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer,
+                      (VkDeviceSize)offsetof(vk_shadow_uniform_t, fx_params),
+                      sizeof(v_fx), v_fx);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer,
+                      (VkDeviceSize)offsetof(vk_shadow_uniform_t, r12_vol),
+                      sizeof(v_vol), v_vol);
+    vkCmdUpdateBuffer(cmd, frame->uniform_buffer,
+                      (VkDeviceSize)offsetof(vk_shadow_uniform_t, r14_ssr),
+                      sizeof(v_ssr), v_ssr);
     VkBufferMemoryBarrier post_barrier = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -4771,12 +4807,11 @@ void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .buffer = frame->uniform_buffer,
-        .offset = ofs,
-        .size = sizeof(v),
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         shader_stages, 0,
                          0, NULL, 1, &post_barrier, 0, NULL);
 }
 

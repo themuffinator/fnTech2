@@ -31,6 +31,7 @@ typedef struct {
     vec3_t origin;
     vec3_t angles;
     float  fov;
+    bool   is_portal_dest;
 } r_portal_map_camera_t;
 
 static r_portal_map_camera_t r_portal_cameras[R_PORTAL_MAX_MAP_CAMERAS];
@@ -396,27 +397,31 @@ void R_Portals_ParseMapEntities(const char *entitystring)
             }
         }
 
+        const bool is_portal_ent =
+            !Q_stricmp(classname, "misc_portal_camera") ||
+            !Q_stricmp(classname, "info_portal_destination");
         if (r_portal_camera_count < R_PORTAL_MAX_MAP_CAMERAS &&
             targetname[0] &&
-            (!Q_stricmp(classname, "misc_camera") ||
+            (is_portal_ent ||
+             !Q_stricmp(classname, "misc_camera") ||
              !Q_stricmp(classname, "info_camera") ||
              !Q_stricmp(classname, "target_camera") ||
-             !Q_stricmp(classname, "func_monitor_camera") ||
-             !Q_stricmp(classname, "misc_portal_camera") ||
-             !Q_stricmp(classname, "info_portal_destination"))) {
+             !Q_stricmp(classname, "func_monitor_camera"))) {
             r_portal_map_camera_t *c = &r_portal_cameras[r_portal_camera_count++];
             Q_strlcpy(c->targetname, targetname, sizeof(c->targetname));
             VectorCopy(origin, c->origin);
             VectorCopy(angles, c->angles);
             c->fov = fov;
+            c->is_portal_dest = is_portal_ent;
         }
     }
 }
 
-bool R_Portals_FindCameraTarget(const char *targetname,
-                                vec3_t out_origin,
-                                vec3_t out_angles,
-                                float *out_fov)
+bool R_Portals_FindCameraTargetEx(const char *targetname,
+                                  vec3_t out_origin,
+                                  vec3_t out_angles,
+                                  float *out_fov,
+                                  bool *out_is_portal_dest)
 {
     if (!targetname || !targetname[0]) {
         return false;
@@ -426,10 +431,19 @@ bool R_Portals_FindCameraTarget(const char *targetname,
             if (out_origin) VectorCopy(r_portal_cameras[i].origin, out_origin);
             if (out_angles) VectorCopy(r_portal_cameras[i].angles, out_angles);
             if (out_fov)    *out_fov = r_portal_cameras[i].fov;
+            if (out_is_portal_dest) *out_is_portal_dest = r_portal_cameras[i].is_portal_dest;
             return true;
         }
     }
     return false;
+}
+
+bool R_Portals_FindCameraTarget(const char *targetname,
+                                vec3_t out_origin,
+                                vec3_t out_angles,
+                                float *out_fov)
+{
+    return R_Portals_FindCameraTargetEx(targetname, out_origin, out_angles, out_fov, NULL);
 }
 
 uint32_t R_Portals_GetMapCameraCount(void)

@@ -145,6 +145,11 @@ bool     R_Portals_FindCameraTarget(const char *targetname,
                                     vec3_t out_origin,
                                     vec3_t out_angles,
                                     float *out_fov);
+bool     R_Portals_FindCameraTargetEx(const char *targetname,
+                                      vec3_t out_origin,
+                                      vec3_t out_angles,
+                                      float *out_fov,
+                                      bool *out_is_portal_dest);
 uint32_t R_Portals_GetMapCameraCount(void);
 
 /* Telemetry */

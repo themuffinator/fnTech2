@@ -80,13 +80,26 @@ typedef struct {
     float  inv_bind_mat[16]; /* column-major 4x4 */
 } r_gltf_joint_t;
 
+typedef enum {
+    R_GLTF_INTERP_LINEAR = 0,
+    R_GLTF_INTERP_STEP = 1,
+    R_GLTF_INTERP_CUBICSPLINE = 2
+} r_gltf_interp_t;
+
 typedef struct {
     int      joint_index;
     uint32_t key_count;
+    uint8_t  interpolation; /* r_gltf_interp_t */
     float   *times;
     vec3_t  *translations;
+    vec3_t  *translations_in;
+    vec3_t  *translations_out;
     vec4_t  *rotations;
+    vec4_t  *rotations_in;
+    vec4_t  *rotations_out;
     vec3_t  *scales;
+    vec3_t  *scales_in;
+    vec3_t  *scales_out;
 } r_gltf_anim_channel_t;
 
 typedef struct {
@@ -121,6 +134,11 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                            const byte *opt_bin, size_t opt_bin_size,
                            const char *source_name,
                            r_gltf_model_t *out_model);
+
+/* Resolve a glTF relative URI (flat, subdirectory, ./, ../) relative to gltf_path's
+ * directory with strict VFS containment (rejects data:, schemes, absolute paths, traversal). */
+bool R_Gltf_ResolveUriPath(const char *gltf_path, const char *uri,
+                           char *out_path, size_t out_size);
 
 /* VFS loader: resolves .glb or .gltf + companion .bin via FS_LoadFile */
 bool R_Gltf_LoadFromVfs(const char *path, r_gltf_model_t *out_model);

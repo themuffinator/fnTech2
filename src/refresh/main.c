@@ -2660,29 +2660,26 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
         VectorCopy(center, out_portal->src_origin);
         VectorCopy(fn, out_portal->src_normal);
         out_portal->src_dist = fd;
-        if (is_camera) {
+        if (is_camera || is_portal) {
           vec3_t dst_o, dst_a;
           float dst_fov = 75.0f;
-          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
-            out_portal->kind = R_PORTAL_KIND_CAMERA;
-            VectorCopy(dst_o, out_portal->dst_origin);
-            VectorCopy(dst_a, out_portal->dst_angles);
-            out_portal->fov_x = dst_fov;
-            out_portal->fov_y = dst_fov * 0.75f;
-          } else {
-            out_portal->kind = R_PORTAL_KIND_MIRROR;
-          }
-        } else if (is_portal) {
-          vec3_t dst_o, dst_a;
-          float dst_fov = 0.0f;
-          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
-            out_portal->kind = R_PORTAL_KIND_PORTAL;
-            VectorCopy(dst_o, out_portal->dst_origin);
-            VectorCopy(dst_a, out_portal->dst_angles);
-            vec3_t fwd;
-            AngleVectors(dst_a, fwd, NULL, NULL);
-            VectorCopy(fwd, out_portal->dst_normal);
-            out_portal->dst_dist = DotProduct(fwd, dst_o);
+          bool dst_is_portal = false;
+          if (R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)) {
+            if (is_portal && dst_is_portal) {
+              out_portal->kind = R_PORTAL_KIND_PORTAL;
+              VectorCopy(dst_o, out_portal->dst_origin);
+              VectorCopy(dst_a, out_portal->dst_angles);
+              vec3_t fwd;
+              AngleVectors(dst_a, fwd, NULL, NULL);
+              VectorCopy(fwd, out_portal->dst_normal);
+              out_portal->dst_dist = DotProduct(fwd, dst_o);
+            } else {
+              out_portal->kind = R_PORTAL_KIND_CAMERA;
+              VectorCopy(dst_o, out_portal->dst_origin);
+              VectorCopy(dst_a, out_portal->dst_angles);
+              out_portal->fov_x = dst_fov;
+              out_portal->fov_y = dst_fov * 0.75f;
+            }
           } else {
             out_portal->kind = R_PORTAL_KIND_MIRROR;
           }
@@ -2781,7 +2778,12 @@ static void GL_RenderPlanarReflection(void) {
     VectorCopy(subview.viewangles, glr.fd.viewangles);
     glr.fd.fov_x = subview.fov_x;
     glr.fd.fov_y = subview.fov_y;
-    glr.use_reflect_pvs_org = false;
+    if (pdesc.kind == R_PORTAL_KIND_PORTAL) {
+      VectorMA(pdesc.dst_origin, 2.0f, pdesc.dst_normal, glr.reflect_pvs_org);
+      glr.use_reflect_pvs_org = true;
+    } else {
+      glr.use_reflect_pvs_org = false;
+    }
   } else {
     vec3_t orig_axis[3];
     AnglesToAxis(glr.fd.viewangles, orig_axis);
@@ -2861,7 +2863,15 @@ static void GL_RenderPlanarReflection(void) {
   memcpy(glr.viewaxis, sub_axis, sizeof(glr.viewaxis));
   GL_ForceMatrix(glr.entmatrix, glr.viewmatrix);
   GL_MultMatrix(glr.reflect_vp, proj, view_mat);
-  if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
+  if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+    /* Linked walk-through portal: project source portal surface with main camera VP. */
+    vec3_t main_axis[3];
+    mat4_t main_proj, main_view;
+    AnglesToAxis(saved_fd.viewangles, main_axis);
+    Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, main_proj);
+    Matrix_FromOriginAxis(saved_fd.vieworg, main_axis, main_view);
+    GL_MultMatrix(glr.reflect_vp, main_proj, main_view);
+  } else if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
       portal_face_idx >= 0 && gl_static.world.cache &&
       portal_face_idx < gl_static.world.cache->numfaces) {
     const bsp_t *bsp = gl_static.world.cache;

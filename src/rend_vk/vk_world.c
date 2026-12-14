@@ -7988,29 +7988,26 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorCopy(center, pdesc.src_origin);
         VectorCopy(fn, pdesc.src_normal);
         pdesc.src_dist = fd_dist;
-        if (is_camera) {
+        if (is_camera || is_portal) {
           vec3_t dst_o, dst_a;
           float dst_fov = 75.0f;
-          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
-            pdesc.kind = R_PORTAL_KIND_CAMERA;
-            VectorCopy(dst_o, pdesc.dst_origin);
-            VectorCopy(dst_a, pdesc.dst_angles);
-            pdesc.fov_x = dst_fov;
-            pdesc.fov_y = dst_fov * 0.75f;
-          } else {
-            pdesc.kind = R_PORTAL_KIND_MIRROR;
-          }
-        } else if (is_portal) {
-          vec3_t dst_o, dst_a;
-          float dst_fov = 0.0f;
-          if (R_Portals_FindCameraTarget(cam_tgt, dst_o, dst_a, &dst_fov)) {
-            pdesc.kind = R_PORTAL_KIND_PORTAL;
-            VectorCopy(dst_o, pdesc.dst_origin);
-            VectorCopy(dst_a, pdesc.dst_angles);
-            vec3_t fwd;
-            AngleVectors(dst_a, fwd, NULL, NULL);
-            VectorCopy(fwd, pdesc.dst_normal);
-            pdesc.dst_dist = DotProduct(fwd, dst_o);
+          bool dst_is_portal = false;
+          if (R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)) {
+            if (is_portal && dst_is_portal) {
+              pdesc.kind = R_PORTAL_KIND_PORTAL;
+              VectorCopy(dst_o, pdesc.dst_origin);
+              VectorCopy(dst_a, pdesc.dst_angles);
+              vec3_t fwd;
+              AngleVectors(dst_a, fwd, NULL, NULL);
+              VectorCopy(fwd, pdesc.dst_normal);
+              pdesc.dst_dist = DotProduct(fwd, dst_o);
+            } else {
+              pdesc.kind = R_PORTAL_KIND_CAMERA;
+              VectorCopy(dst_o, pdesc.dst_origin);
+              VectorCopy(dst_a, pdesc.dst_angles);
+              pdesc.fov_x = dst_fov;
+              pdesc.fov_y = dst_fov * 0.75f;
+            }
           } else {
             pdesc.kind = R_PORTAL_KIND_MIRROR;
           }
@@ -8123,7 +8120,11 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         }
       }
       memcpy(vk_world.reflect_push.view_proj, reflect_vp_mat, sizeof(vk_world.reflect_push.view_proj));
-      if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
+      if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+        /* Linked walk-through portal: source face projects with main camera VP
+         * because subview_vp * T_src_to_dst * p_src == main_vp * p_src. */
+        memcpy(reflect_vp_mat, vk_world.frame_push.view_proj, sizeof(reflect_vp_mat));
+      } else if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
           best_face_idx >= 0 && best_face_idx < bsp->numfaces) {
         const mface_t *mface = &bsp->faces[best_face_idx];
         const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
@@ -8197,7 +8198,15 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       } else {
         R_PlanarReflect_MirrorPoint(fd->vieworg, best_n, best_d, vk_world.reflect_vieworg);
       }
-      VK_World_BuildReflectionLists(use_portal_subview ? subview.vieworg : fd->vieworg);
+      vec3_t pvs_root;
+      if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_PORTAL) {
+        VectorMA(pdesc.dst_origin, 2.0f, pdesc.dst_normal, pvs_root);
+      } else if (use_portal_subview) {
+        VectorCopy(subview.vieworg, pvs_root);
+      } else {
+        VectorCopy(fd->vieworg, pvs_root);
+      }
+      VK_World_BuildReflectionLists(pvs_root);
       reflect_strength = best_mirror ? -0.88f : 1.0f;
       if (pparams.enabled) {
         static r_portal_lru_pool_t vk_portal_lru;
@@ -8627,7 +8636,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
 
             /* Rebind standard pipeline layout state for remaining runs/sky portals */
             if (vk_world.opaque_run_count > 0 || render_sky_portals) {
-                VK_World_BindFrame(cmd, extent, VK_NULL_HANDLE, world_buffers);
+                VK_World_BindFrame(cmd, extent, scene_descriptor_set, world_buffers);
             }
         }
     }

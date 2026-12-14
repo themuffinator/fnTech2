@@ -1016,21 +1016,37 @@ static void MOD_ResolveGltfUriPath(const char *gltf_path, const char *uri,
     out_path[0] = '\0';
     if (!uri || !uri[0])
         return;
-    if (strchr(uri, '/') || strchr(uri, '\\')) {
-        FS_NormalizePathBuffer(out_path, uri, out_size);
-        return;
-    }
-    const char *slash = gltf_path ? strrchr(gltf_path, '/') : NULL;
-    if (slash) {
-        size_t dir_len = (size_t)(slash - gltf_path) + 1u;
-        if (dir_len < out_size) {
-            memcpy(out_path, gltf_path, dir_len);
-            out_path[dir_len] = '\0';
-            Q_strlcat(out_path, uri, out_size);
+    char rel_path[MAX_QPATH] = { 0 };
+    if (R_Gltf_ResolveUriPath(gltf_path, uri, rel_path, sizeof(rel_path))) {
+        if (FS_FileExists(rel_path)) {
+            Q_strlcpy(out_path, rel_path, out_size);
             return;
         }
     }
-    Q_strlcpy(out_path, uri, out_size);
+    if ((strchr(uri, '/') || strchr(uri, '\\')) && strncmp(uri, "data:", 5) != 0 &&
+        strchr(uri, ':') == NULL) {
+        char vfs_path[MAX_QPATH] = { 0 };
+        FS_NormalizePathBuffer(vfs_path, uri, sizeof(vfs_path));
+        if (vfs_path[0] && FS_FileExists(vfs_path)) {
+            Q_strlcpy(out_path, vfs_path, out_size);
+            return;
+        }
+    }
+    if (rel_path[0]) {
+        Q_strlcpy(out_path, rel_path, out_size);
+    }
+}
+
+static uint32_t MOD_GltfSourceHash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+            h ^= (uint32_t)*p;
+            h *= 16777619u;
+        }
+    }
+    return h;
 }
 
 static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
@@ -1144,8 +1160,9 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
                 solid[px * 4 + 2] = cb;
                 solid[px * 4 + 3] = ca;
             }
-            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%02x%02x%02x%02x_%u**",
-                       cr, cg, cb, ca, p);
+            const uint32_t shash = MOD_GltfSourceHash(gm->source_path);
+            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%08x_%02x%02x%02x%02x_%u**",
+                       shash, cr, cg, cb, ca, p);
             qhandle_t raw_h = GL_R_RegisterRawImage(skin_path, 4, 4, solid, IT_SKIN, IF_REPEAT);
             if (raw_h > 0 && raw_h < MAX_RIMAGES) {
                 skin_img = &r_images[raw_h];

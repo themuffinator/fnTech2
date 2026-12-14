@@ -1101,7 +1101,17 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
             }
             out_model->num_animations = (uint32_t)nanims;
 
-            typedef struct { int input; int output; } r_gltf_sampler_t;
+            enum { R_GLTF_MAX_ANIM_ENTRIES = 768 };
+            typedef struct { int input; int output; uint8_t interp; } r_gltf_sampler_t;
+            r_jslice_t *samp_arr = (r_jslice_t *)malloc(R_GLTF_MAX_ANIM_ENTRIES * sizeof(*samp_arr));
+            r_gltf_sampler_t *samps = (r_gltf_sampler_t *)malloc(R_GLTF_MAX_ANIM_ENTRIES * sizeof(*samps));
+            r_jslice_t *ch_arr = (r_jslice_t *)malloc(R_GLTF_MAX_ANIM_ENTRIES * sizeof(*ch_arr));
+            if (!samp_arr || !samps || !ch_arr) {
+                free(samp_arr);
+                free(samps);
+                free(ch_arr);
+                goto cleanup;
+            }
             for (int ai = 0; ai < nanims; ++ai) {
                 r_gltf_animation_t *anim = &out_model->animations[ai];
                 const char *a0 = anims_arr[ai].start, *a1 = a0 + anims_arr[ai].len;
@@ -1113,28 +1123,39 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     !r_j_find_key(a0, a1, "channels", &ch_sl)) {
                     continue;
                 }
-                r_jslice_t samp_arr[256];
-                int nsamps = r_j_iter_array(samp_sl, samp_arr, 256);
+                int nsamps = r_j_iter_array(samp_sl, samp_arr, R_GLTF_MAX_ANIM_ENTRIES);
                 if (nsamps <= 0) {
                     continue;
                 }
-                r_gltf_sampler_t samps[256];
                 for (int si = 0; si < nsamps; ++si) {
                     samps[si].input = -1;
                     samps[si].output = -1;
+                    samps[si].interp = R_GLTF_INTERP_LINEAR;
                     const char *s0 = samp_arr[si].start, *s1 = s0 + samp_arr[si].len;
                     r_jslice_t sf;
                     if (r_j_find_key(s0, s1, "input", &sf))  r_j_slice_to_int(sf, &samps[si].input);
                     if (r_j_find_key(s0, s1, "output", &sf)) r_j_slice_to_int(sf, &samps[si].output);
+                    if (r_j_find_key(s0, s1, "interpolation", &sf)) {
+                        char istr[24] = { 0 };
+                        if (r_j_slice_to_string(sf, istr, sizeof(istr))) {
+                            if (!Q_stricmp(istr, "STEP")) {
+                                samps[si].interp = R_GLTF_INTERP_STEP;
+                            } else if (!Q_stricmp(istr, "CUBICSPLINE")) {
+                                samps[si].interp = R_GLTF_INTERP_CUBICSPLINE;
+                            }
+                        }
+                    }
                 }
 
-                r_jslice_t ch_arr[256];
-                int nchs = r_j_iter_array(ch_sl, ch_arr, 256);
+                int nchs = r_j_iter_array(ch_sl, ch_arr, R_GLTF_MAX_ANIM_ENTRIES);
                 if (nchs <= 0) {
                     continue;
                 }
                 anim->channels = (r_gltf_anim_channel_t *)calloc((size_t)nchs, sizeof(r_gltf_anim_channel_t));
                 if (!anim->channels) {
+                    free(samp_arr);
+                    free(samps);
+                    free(ch_arr);
                     goto cleanup;
                 }
                 for (int ci = 0; ci < nchs; ++ci) {
@@ -1167,12 +1188,15 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     }
                     const int in_acc = samps[samp_idx].input;
                     const int out_acc = samps[samp_idx].output;
+                    const uint8_t interp = samps[samp_idx].interp;
+                    const bool is_cubic = (interp == R_GLTF_INTERP_CUBICSPLINE);
                     const uint32_t want_comps = is_r ? 4u : 3u;
+                    const uint32_t out_mult = is_cubic ? 3u : 1u;
                     if (in_acc < 0 || in_acc >= num_accs || out_acc < 0 || out_acc >= num_accs ||
                         accs[in_acc].component_type != 5126 || accs[in_acc].num_comps != 1u ||
                         accs[out_acc].component_type != 5126 || accs[out_acc].num_comps != want_comps ||
                         accs[in_acc].count == 0u || accs[in_acc].count > 4096u ||
-                        accs[out_acc].count < accs[in_acc].count) {
+                        accs[out_acc].count < accs[in_acc].count * out_mult) {
                         continue;
                     }
                     const byte *in_p = NULL, *out_p = NULL;
@@ -1186,16 +1210,45 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     r_gltf_anim_channel_t *ch = &anim->channels[anim->num_channels];
                     ch->joint_index = node_to_joint[tgt_node];
                     ch->key_count = kc;
+                    ch->interpolation = interp;
                     ch->times = (float *)malloc((size_t)kc * sizeof(float));
-                    if (is_t)      ch->translations = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
-                    else if (is_r) ch->rotations    = (vec4_t *)malloc((size_t)kc * sizeof(vec4_t));
-                    else           ch->scales       = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
-                    if (!ch->times || (is_t && !ch->translations) ||
-                        (is_r && !ch->rotations) || (is_s && !ch->scales)) {
-                        free(ch->times); ch->times = NULL;
-                        free(ch->translations); ch->translations = NULL;
-                        free(ch->rotations); ch->rotations = NULL;
-                        free(ch->scales); ch->scales = NULL;
+                    if (is_t) {
+                        ch->translations = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                        if (is_cubic) {
+                            ch->translations_in  = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                            ch->translations_out = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                        }
+                    } else if (is_r) {
+                        ch->rotations = (vec4_t *)malloc((size_t)kc * sizeof(vec4_t));
+                        if (is_cubic) {
+                            ch->rotations_in  = (vec4_t *)malloc((size_t)kc * sizeof(vec4_t));
+                            ch->rotations_out = (vec4_t *)malloc((size_t)kc * sizeof(vec4_t));
+                        }
+                    } else {
+                        ch->scales = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                        if (is_cubic) {
+                            ch->scales_in  = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                            ch->scales_out = (vec3_t *)malloc((size_t)kc * sizeof(vec3_t));
+                        }
+                    }
+                    const bool alloc_ok = ch->times &&
+                        (!is_t || (ch->translations && (!is_cubic || (ch->translations_in && ch->translations_out)))) &&
+                        (!is_r || (ch->rotations    && (!is_cubic || (ch->rotations_in    && ch->rotations_out)))) &&
+                        (!is_s || (ch->scales       && (!is_cubic || (ch->scales_in       && ch->scales_out))));
+                    if (!alloc_ok) {
+                        free(ch->times);            ch->times = NULL;
+                        free(ch->translations);     ch->translations = NULL;
+                        free(ch->translations_in);  ch->translations_in = NULL;
+                        free(ch->translations_out); ch->translations_out = NULL;
+                        free(ch->rotations);        ch->rotations = NULL;
+                        free(ch->rotations_in);     ch->rotations_in = NULL;
+                        free(ch->rotations_out);    ch->rotations_out = NULL;
+                        free(ch->scales);           ch->scales = NULL;
+                        free(ch->scales_in);        ch->scales_in = NULL;
+                        free(ch->scales_out);       ch->scales_out = NULL;
+                        free(samp_arr);
+                        free(samps);
+                        free(ch_arr);
                         goto cleanup;
                     }
 
@@ -1211,13 +1264,24 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                         if (kt > ch_max_t) {
                             ch_max_t = kt;
                         }
-                        const byte *op = out_p + (size_t)k * out_s;
+                        const size_t val_idx = is_cubic ? ((size_t)k * 3u + 1u) : (size_t)k;
+                        const byte *op = out_p + val_idx * out_s;
+                        const byte *op_in  = is_cubic ? (out_p + ((size_t)k * 3u + 0u) * out_s) : NULL;
+                        const byte *op_out = is_cubic ? (out_p + ((size_t)k * 3u + 2u) * out_s) : NULL;
                         if (is_t) {
                             float x = r_gltf_read_f32_le(op + 0);
                             float y = r_gltf_read_f32_le(op + 4);
                             float z = r_gltf_read_f32_le(op + 8);
                             if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { ch_valid = false; break; }
                             VectorSet(ch->translations[k], x, y, z);
+                            if (is_cubic) {
+                                float ix = r_gltf_read_f32_le(op_in + 0), iy = r_gltf_read_f32_le(op_in + 4), iz = r_gltf_read_f32_le(op_in + 8);
+                                float ox = r_gltf_read_f32_le(op_out + 0), oy = r_gltf_read_f32_le(op_out + 4), oz = r_gltf_read_f32_le(op_out + 8);
+                                if (!isfinite(ix) || !isfinite(iy) || !isfinite(iz) ||
+                                    !isfinite(ox) || !isfinite(oy) || !isfinite(oz)) { ch_valid = false; break; }
+                                VectorSet(ch->translations_in[k], ix, iy, iz);
+                                VectorSet(ch->translations_out[k], ox, oy, oz);
+                            }
                         } else if (is_r) {
                             float x = r_gltf_read_f32_le(op + 0);
                             float y = r_gltf_read_f32_le(op + 4);
@@ -1230,19 +1294,41 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                             } else {
                                 Vector4Set(ch->rotations[k], 0.0f, 0.0f, 0.0f, 1.0f);
                             }
+                            if (is_cubic) {
+                                float ix = r_gltf_read_f32_le(op_in + 0), iy = r_gltf_read_f32_le(op_in + 4), iz = r_gltf_read_f32_le(op_in + 8), iw = r_gltf_read_f32_le(op_in + 12);
+                                float ox = r_gltf_read_f32_le(op_out + 0), oy = r_gltf_read_f32_le(op_out + 4), oz = r_gltf_read_f32_le(op_out + 8), ow = r_gltf_read_f32_le(op_out + 12);
+                                if (!isfinite(ix) || !isfinite(iy) || !isfinite(iz) || !isfinite(iw) ||
+                                    !isfinite(ox) || !isfinite(oy) || !isfinite(oz) || !isfinite(ow)) { ch_valid = false; break; }
+                                Vector4Set(ch->rotations_in[k], ix, iy, iz, iw);
+                                Vector4Set(ch->rotations_out[k], ox, oy, oz, ow);
+                            }
                         } else {
                             float x = r_gltf_read_f32_le(op + 0);
                             float y = r_gltf_read_f32_le(op + 4);
                             float z = r_gltf_read_f32_le(op + 8);
                             if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { ch_valid = false; break; }
                             VectorSet(ch->scales[k], x, y, z);
+                            if (is_cubic) {
+                                float ix = r_gltf_read_f32_le(op_in + 0), iy = r_gltf_read_f32_le(op_in + 4), iz = r_gltf_read_f32_le(op_in + 8);
+                                float ox = r_gltf_read_f32_le(op_out + 0), oy = r_gltf_read_f32_le(op_out + 4), oz = r_gltf_read_f32_le(op_out + 8);
+                                if (!isfinite(ix) || !isfinite(iy) || !isfinite(iz) ||
+                                    !isfinite(ox) || !isfinite(oy) || !isfinite(oz)) { ch_valid = false; break; }
+                                VectorSet(ch->scales_in[k], ix, iy, iz);
+                                VectorSet(ch->scales_out[k], ox, oy, oz);
+                            }
                         }
                     }
                     if (!ch_valid) {
-                        free(ch->times); ch->times = NULL;
-                        free(ch->translations); ch->translations = NULL;
-                        free(ch->rotations); ch->rotations = NULL;
-                        free(ch->scales); ch->scales = NULL;
+                        free(ch->times);            ch->times = NULL;
+                        free(ch->translations);     ch->translations = NULL;
+                        free(ch->translations_in);  ch->translations_in = NULL;
+                        free(ch->translations_out); ch->translations_out = NULL;
+                        free(ch->rotations);        ch->rotations = NULL;
+                        free(ch->rotations_in);     ch->rotations_in = NULL;
+                        free(ch->rotations_out);    ch->rotations_out = NULL;
+                        free(ch->scales);           ch->scales = NULL;
+                        free(ch->scales_in);        ch->scales_in = NULL;
+                        free(ch->scales_out);       ch->scales_out = NULL;
                         ch->key_count = 0;
                         continue;
                     }
@@ -1252,6 +1338,9 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     anim->num_channels++;
                 }
             }
+            free(samp_arr);
+            free(samps);
+            free(ch_arr);
         }
     }
 
@@ -1273,6 +1362,101 @@ cleanup:
         R_Gltf_Free(out_model);
     }
     return ok;
+}
+
+bool R_Gltf_ResolveUriPath(const char *gltf_path, const char *uri,
+                           char *out_path, size_t out_size)
+{
+    if (!out_path || !out_size) {
+        return false;
+    }
+    out_path[0] = '\0';
+    if (!uri || !uri[0]) {
+        return false;
+    }
+    /* Reject data: URIs, URL/drive schemes, and leading root slashes */
+    if (!strncmp(uri, "data:", 5) || strchr(uri, ':') != NULL ||
+        uri[0] == '/' || uri[0] == '\\') {
+        return false;
+    }
+
+    char combined[MAX_QPATH * 2];
+    combined[0] = '\0';
+    if (gltf_path && gltf_path[0]) {
+        const char *slash_f = strrchr(gltf_path, '/');
+        const char *slash_b = strrchr(gltf_path, '\\');
+        const char *slash = (slash_f && slash_b)
+            ? (slash_f > slash_b ? slash_f : slash_b)
+            : (slash_f ? slash_f : slash_b);
+        if (slash) {
+            size_t dir_len = (size_t)(slash - gltf_path) + 1u;
+            if (dir_len >= sizeof(combined)) {
+                return false;
+            }
+            memcpy(combined, gltf_path, dir_len);
+            combined[dir_len] = '\0';
+        }
+    }
+    if (Q_strlcat(combined, uri, sizeof(combined)) >= sizeof(combined)) {
+        return false;
+    }
+
+    /* Normalize POSIX path segments with strict VFS containment (no .. escaping root) */
+    const char *segs[64];
+    size_t seg_lens[64];
+    int nsegs = 0;
+    const char *p = combined;
+    while (*p) {
+        while (*p == '/' || *p == '\\') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        const char *start = p;
+        while (*p && *p != '/' && *p != '\\') {
+            p++;
+        }
+        size_t slen = (size_t)(p - start);
+        if (slen == 1u && start[0] == '.') {
+            continue;
+        }
+        if (slen == 2u && start[0] == '.' && start[1] == '.') {
+            if (nsegs <= 0) {
+                return false;
+            }
+            nsegs--;
+            continue;
+        }
+        if (nsegs >= 64) {
+            return false;
+        }
+        segs[nsegs] = start;
+        seg_lens[nsegs] = slen;
+        nsegs++;
+    }
+    if (nsegs <= 0) {
+        return false;
+    }
+
+    size_t pos = 0;
+    for (int i = 0; i < nsegs; ++i) {
+        if (i > 0) {
+            if (pos + 1u >= out_size) {
+                out_path[0] = '\0';
+                return false;
+            }
+            out_path[pos++] = '/';
+        }
+        if (pos + seg_lens[i] >= out_size) {
+            out_path[0] = '\0';
+            return false;
+        }
+        memcpy(out_path + pos, segs[i], seg_lens[i]);
+        pos += seg_lens[i];
+    }
+    out_path[pos] = '\0';
+    return true;
 }
 
 bool R_Gltf_LoadFromVfs(const char *path, r_gltf_model_t *out_model)
@@ -1305,17 +1489,7 @@ bool R_Gltf_LoadFromVfs(const char *path, r_gltf_model_t *out_model)
                 if (r_j_find_key(b0.start, b0.start + b0.len, "uri", &uri_sl) &&
                     r_j_slice_to_string(uri_sl, uri_buf, sizeof(uri_buf)) &&
                     uri_buf[0] && strncmp(uri_buf, "data:", 5) != 0) {
-                    const char *slash = strrchr(path, '/');
-                    if (slash && !strchr(uri_buf, ':') && uri_buf[0] != '/') {
-                        size_t dir_len = (size_t)(slash - path) + 1u;
-                        if (dir_len < sizeof(bin_path)) {
-                            memcpy(bin_path, path, dir_len);
-                            bin_path[dir_len] = '\0';
-                            Q_strlcat(bin_path, uri_buf, sizeof(bin_path));
-                        }
-                    } else {
-                        Q_strlcpy(bin_path, uri_buf, sizeof(bin_path));
-                    }
+                    (void)R_Gltf_ResolveUriPath(path, uri_buf, bin_path, sizeof(bin_path));
                 }
             }
         }
@@ -1498,6 +1672,7 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
                 }
                 uint32_t k0 = 0, k1 = 0;
                 float frac = 0.0f;
+                float seg_dt = 0.0f;
                 if (ch->key_count == 1u || lt <= ch->times[0]) {
                     k0 = k1 = 0;
                 } else if (lt >= ch->times[ch->key_count - 1u]) {
@@ -1507,22 +1682,67 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
                         if (lt >= ch->times[k] && lt <= ch->times[k + 1u]) {
                             k0 = k;
                             k1 = k + 1u;
-                            float dt = max(ch->times[k1] - ch->times[k0], 1e-5f);
-                            frac = Q_clipf((lt - ch->times[k0]) / dt, 0.0f, 1.0f);
+                            seg_dt = max(ch->times[k1] - ch->times[k0], 1e-5f);
+                            frac = Q_clipf((lt - ch->times[k0]) / seg_dt, 0.0f, 1.0f);
                             break;
                         }
                     }
                 }
+                if (ch->interpolation == R_GLTF_INTERP_STEP && k0 != k1) {
+                    frac = 0.0f;
+                }
+                const bool use_cubic =
+                    (ch->interpolation == R_GLTF_INTERP_CUBICSPLINE) && (k0 != k1);
+                const float s2 = frac * frac;
+                const float s3 = s2 * frac;
+                const float h00 = 2.0f * s3 - 3.0f * s2 + 1.0f;
+                const float h10 = (s3 - 2.0f * s2 + frac) * seg_dt;
+                const float h01 = -2.0f * s3 + 3.0f * s2;
+                const float h11 = (s3 - s2) * seg_dt;
+
                 if (ch->translations) {
-                    for (int a = 0; a < 3; ++a)
-                        t[a] = ch->translations[k0][a] * (1.0f - frac) + ch->translations[k1][a] * frac;
+                    if (use_cubic && ch->translations_out && ch->translations_in) {
+                        for (int a = 0; a < 3; ++a) {
+                            t[a] = h00 * ch->translations[k0][a] +
+                                   h10 * ch->translations_out[k0][a] +
+                                   h01 * ch->translations[k1][a] +
+                                   h11 * ch->translations_in[k1][a];
+                        }
+                    } else {
+                        for (int a = 0; a < 3; ++a)
+                            t[a] = ch->translations[k0][a] * (1.0f - frac) + ch->translations[k1][a] * frac;
+                    }
                 }
                 if (ch->rotations) {
-                    r_gltf_quat_slerp(ch->rotations[k0], ch->rotations[k1], frac, r);
+                    if (use_cubic && ch->rotations_out && ch->rotations_in) {
+                        for (int a = 0; a < 4; ++a) {
+                            r[a] = h00 * ch->rotations[k0][a] +
+                                   h10 * ch->rotations_out[k0][a] +
+                                   h01 * ch->rotations[k1][a] +
+                                   h11 * ch->rotations_in[k1][a];
+                        }
+                        float ql = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+                        if (ql > 1e-6f) {
+                            r[0] /= ql; r[1] /= ql; r[2] /= ql; r[3] /= ql;
+                        } else {
+                            Vector4Set(r, 0.0f, 0.0f, 0.0f, 1.0f);
+                        }
+                    } else {
+                        r_gltf_quat_slerp(ch->rotations[k0], ch->rotations[k1], frac, r);
+                    }
                 }
                 if (ch->scales) {
-                    for (int a = 0; a < 3; ++a)
-                        s[a] = ch->scales[k0][a] * (1.0f - frac) + ch->scales[k1][a] * frac;
+                    if (use_cubic && ch->scales_out && ch->scales_in) {
+                        for (int a = 0; a < 3; ++a) {
+                            s[a] = h00 * ch->scales[k0][a] +
+                                   h10 * ch->scales_out[k0][a] +
+                                   h01 * ch->scales[k1][a] +
+                                   h11 * ch->scales_in[k1][a];
+                        }
+                    } else {
+                        for (int a = 0; a < 3; ++a)
+                            s[a] = ch->scales[k0][a] * (1.0f - frac) + ch->scales[k1][a] * frac;
+                    }
                 }
             }
         }
@@ -1589,8 +1809,14 @@ void R_Gltf_Free(r_gltf_model_t *model)
                 for (uint32_t c = 0; c < model->animations[i].num_channels; ++c) {
                     free(model->animations[i].channels[c].times);
                     free(model->animations[i].channels[c].translations);
+                    free(model->animations[i].channels[c].translations_in);
+                    free(model->animations[i].channels[c].translations_out);
                     free(model->animations[i].channels[c].rotations);
+                    free(model->animations[i].channels[c].rotations_in);
+                    free(model->animations[i].channels[c].rotations_out);
                     free(model->animations[i].channels[c].scales);
+                    free(model->animations[i].channels[c].scales_in);
+                    free(model->animations[i].channels[c].scales_out);
                 }
                 free(model->animations[i].channels);
             }

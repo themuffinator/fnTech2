@@ -5547,6 +5547,152 @@ static int test_adversarial_regressions_rend14_to_perf13(void)
         CHECK(z_vk_below < 0.0f);
     }
 
+    /* 7. REND-20: Relative glTF URI resolution (flat, subdir, ./, ../, traversal/scheme rejection) */
+    {
+        char out[MAX_QPATH];
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "albedo.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/albedo.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "textures/albedo.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/textures/albedo.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "./tex/orm.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/v_blast/tex/orm.png"));
+        CHECK(R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "../shared/normal.png", out, sizeof(out)));
+        CHECK(!strcmp(out, "models/weapons/shared/normal.png"));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "../../../../etc/passwd", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "data:image/png;base64,AA==", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "/abs/evil.png", out, sizeof(out)));
+        CHECK(!R_Gltf_ResolveUriPath("models/weapons/v_blast/tris.gltf", "C:\\evil.png", out, sizeof(out)));
+    }
+
+    /* 8. REND-20: glTF 2.0 STEP & CUBICSPLINE animation interpolation */
+    {
+        /* Buffer layout:
+         *   0..35:   3x VEC3 pos
+         *   36..71:  3x VEC3 nrm
+         *   72..95:  3x VEC2 uv
+         *   96..119: 3x VEC4 u16 joints
+         *   120..167:3x VEC4 f32 weights
+         *   168..175:3x u16 indices + 2B pad
+         *   176..303:2x MAT4 IBM (identity)
+         *   304..311:2x f32 times [0.0, 1.0]
+         *   312..335:2x VEC3 STEP translations [(0,0,0), (0,0,20)]
+         *   336..407:6x VEC3 CUBICSPLINE translations:
+         *     k0: in=(0,0,0), val=(0,0,0), out=(0,0,40)
+         *     k1: in=(0,0,0), val=(0,0,10), out=(0,0,0)
+         *   At s=0.5, dt=1.0: h00=0.5, h10=0.125, h01=0.5, h11=-0.125
+         *   => z(0.5) = 0.5*0 + 0.125*40 + 0.5*10 + (-0.125)*0 = 10.0 (vs linear 5.0!) */
+        byte bin[408];
+        memset(bin, 0, sizeof(bin));
+        float pos[9]  = { 0,0,0, 10,0,0, 5,10,0 };
+        float nrm[9]  = { 0,0,1, 0,0,1, 0,0,1 };
+        float uv[6]   = { 0,0, 1,0, 0.5f,1 };
+        uint16_t jt[12] = { 0,0,0,0, 1,0,0,0, 1,0,0,0 };
+        float wt[12]  = { 1,0,0,0, 1,0,0,0, 1,0,0,0 };
+        uint16_t idxs[3] = { 0, 1, 2 };
+        float ibm[32];
+        memset(ibm, 0, sizeof(ibm));
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1.0f;
+        ibm[16] = ibm[21] = ibm[26] = ibm[31] = 1.0f;
+        float times[2] = { 0.0f, 1.0f };
+        float step_t[6] = { 0,0,0,  0,0,20.0f };
+        float cubic_t[18] = {
+            0,0,0,  0,0,0,     0,0,40.0f,
+            0,0,0,  0,0,10.0f, 0,0,0
+        };
+        memcpy(bin + 0,   pos, sizeof(pos));
+        memcpy(bin + 36,  nrm, sizeof(nrm));
+        memcpy(bin + 72,  uv, sizeof(uv));
+        memcpy(bin + 96,  jt, sizeof(jt));
+        memcpy(bin + 120, wt, sizeof(wt));
+        memcpy(bin + 168, idxs, sizeof(idxs));
+        memcpy(bin + 176, ibm, sizeof(ibm));
+        memcpy(bin + 304, times, sizeof(times));
+        memcpy(bin + 312, step_t, sizeof(step_t));
+        memcpy(bin + 336, cubic_t, sizeof(cubic_t));
+
+        const char *gltf_json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":408}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":120,\"byteLength\":48},"
+              "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":6},"
+              "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":128},"
+              "{\"buffer\":0,\"byteOffset\":304,\"byteLength\":8},"
+              "{\"buffer\":0,\"byteOffset\":312,\"byteLength\":24},"
+              "{\"buffer\":0,\"byteOffset\":336,\"byteLength\":72}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+              "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},"
+              "{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+              "{\"bufferView\":9,\"componentType\":5126,\"count\":6,\"type\":\"VEC3\"}"
+            "],"
+            "\"nodes\":[{\"name\":\"j_step\"},{\"name\":\"j_cubic\"}],"
+            "\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":6}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{"
+              "\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},"
+              "\"indices\":5}]}],"
+            "\"animations\":[{\"name\":\"interp_modes\","
+              "\"samplers\":["
+                "{\"input\":7,\"output\":8,\"interpolation\":\"STEP\"},"
+                "{\"input\":7,\"output\":9,\"interpolation\":\"CUBICSPLINE\"}"
+              "],"
+              "\"channels\":["
+                "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+                "{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"translation\"}}"
+              "]}]}";
+
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)gltf_json, strlen(gltf_json),
+                                    bin, sizeof(bin), "models/test/interp.gltf", &gm));
+        CHECK(gm.num_animations == 1u);
+        CHECK(gm.animations[0].num_channels == 2u);
+        CHECK(gm.animations[0].channels[0].interpolation == R_GLTF_INTERP_STEP);
+        CHECK(gm.animations[0].channels[1].interpolation == R_GLTF_INTERP_CUBICSPLINE);
+
+        float m0[32], m_half[32], m1[32];
+        R_Gltf_EvaluatePose(&gm, 0u, 0.0f, m0);
+        R_Gltf_EvaluatePose(&gm, 0u, 0.5f, m_half);
+        R_Gltf_EvaluatePose(&gm, 0u, 1.0f, m1);
+        /* STEP: holds 0 at t=0.5, jumps to 20 at t=1.0 */
+        CHECK_NEAR(m0[14], 0.0, 1e-4);
+        CHECK_NEAR(m_half[14], 0.0, 1e-4);
+        CHECK_NEAR(m1[14], 20.0, 1e-4);
+        /* CUBICSPLINE: 0 at t=0, Hermite 10.0 at t=0.5 (not linear 5.0!), 10.0 at t=1.0 */
+        CHECK_NEAR(m0[16 + 14], 0.0, 1e-4);
+        CHECK_NEAR(m_half[16 + 14], 10.0, 1e-4);
+        CHECK_NEAR(m1[16 + 14], 10.0, 1e-4);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 9. REND-17: R_Portals_FindCameraTargetEx distinguishes misc_camera vs info_portal_destination */
+    {
+        const char *ents =
+            "{\n\"classname\" \"misc_camera\"\n\"targetname\" \"cam1\"\n\"origin\" \"10 20 30\"\n\"angles\" \"0 90 0\"\n\"fov\" \"80\"\n}\n"
+            "{\n\"classname\" \"info_portal_destination\"\n\"targetname\" \"pdest1\"\n\"origin\" \"400 500 60\"\n\"angles\" \"0 180 0\"\n}\n";
+        R_Portals_ParseMapEntities(ents);
+        vec3_t o, a;
+        float fov = 0.0f;
+        bool is_p = true;
+        CHECK(R_Portals_FindCameraTargetEx("cam1", o, a, &fov, &is_p));
+        CHECK(!is_p);
+        CHECK_NEAR(fov, 80.0, 1e-4);
+        CHECK(R_Portals_FindCameraTargetEx("pdest1", o, a, &fov, &is_p));
+        CHECK(is_p);
+        CHECK_NEAR(o[0], 400.0, 1e-4);
+        R_Portals_ClearMapTargets();
+    }
+
     return 0;
 }
 

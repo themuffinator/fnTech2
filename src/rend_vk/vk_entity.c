@@ -10120,21 +10120,37 @@ static void VK_Entity_ResolveGltfUriPath(const char *gltf_path, const char *uri,
     if (!uri || !uri[0]) {
         return;
     }
-    if (strchr(uri, '/') || strchr(uri, '\\')) {
-        FS_NormalizePathBuffer(out_path, uri, out_size);
-        return;
-    }
-    const char *slash = gltf_path ? strrchr(gltf_path, '/') : NULL;
-    if (slash) {
-        size_t dir_len = (size_t)(slash - gltf_path) + 1u;
-        if (dir_len < out_size) {
-            memcpy(out_path, gltf_path, dir_len);
-            out_path[dir_len] = '\0';
-            Q_strlcat(out_path, uri, out_size);
+    char rel_path[MAX_QPATH] = { 0 };
+    if (R_Gltf_ResolveUriPath(gltf_path, uri, rel_path, sizeof(rel_path))) {
+        if (FS_FileExists(rel_path)) {
+            Q_strlcpy(out_path, rel_path, out_size);
             return;
         }
     }
-    Q_strlcpy(out_path, uri, out_size);
+    if ((strchr(uri, '/') || strchr(uri, '\\')) && strncmp(uri, "data:", 5) != 0 &&
+        strchr(uri, ':') == NULL) {
+        char vfs_path[MAX_QPATH] = { 0 };
+        FS_NormalizePathBuffer(vfs_path, uri, sizeof(vfs_path));
+        if (vfs_path[0] && FS_FileExists(vfs_path)) {
+            Q_strlcpy(out_path, vfs_path, out_size);
+            return;
+        }
+    }
+    if (rel_path[0]) {
+        Q_strlcpy(out_path, rel_path, out_size);
+    }
+}
+
+static uint32_t VK_Entity_GltfSourceHash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+            h ^= (uint32_t)*p;
+            h *= 16777619u;
+        }
+    }
+    return h;
 }
 
 static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
@@ -10219,8 +10235,9 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
                 solid[px * 4 + 2] = cb;
                 solid[px * 4 + 3] = ca;
             }
-            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%02x%02x%02x%02x_%u**",
-                       cr, cg, cb, ca, p);
+            const uint32_t shash = VK_Entity_GltfSourceHash(gm->source_path);
+            Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%08x_%02x%02x%02x%02x_%u**",
+                       shash, cr, cg, cb, ca, p);
             skin_h = VK_UI_RegisterRawImage(skin_path, 4, 4, solid, IT_SKIN, IF_REPEAT);
             if (skin_h <= 0) {
                 skin_h = vk_entity.white_image;
@@ -16187,8 +16204,10 @@ void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
 
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
+    renderer_particle_push_t refl_push = vk_entity.frame_push;
+    memcpy(refl_push.view_proj, reflect_vp, sizeof(refl_push.view_proj));
     vkCmdPushConstants(cmd, vk_entity.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
-                       0, 16u * sizeof(float), reflect_vp);
+                       0, sizeof(refl_push), &refl_push);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             vk_entity.pipeline_layout, 1, 1, &lightmap_set, 0, NULL);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -16209,6 +16228,7 @@ void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
     for (uint32_t i = 0; i < vk_entity.batch_count; ++i) {
         const vk_batch_t *batch = &vk_entity.batches[i];
         if (!batch->vertex_count || !batch->set || batch->alpha || batch->depth_hack ||
+            batch->weapon_model ||
             batch->flare || batch->occlusion || batch->planar_shadow ||
             batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
             batch->gpu_particle || batch->gpu_beam) {
