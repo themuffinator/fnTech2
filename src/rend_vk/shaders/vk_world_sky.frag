@@ -5,7 +5,9 @@
 // first ten vec4 values deliberately retain the ShadowPages UBO prefix so the
 // set=2 binding remains ABI-compatible with vk_shadow.c.
 #define VK_WORLD_VERTEX_SKY 128u
+#define VK_FOG_GLOBAL 1u
 #define VK_FOG_SKY 4u
+#define VK_FOG_RADIAL 8u
 
 layout(set = 0, binding = 0) uniform sampler2DArray tex_sampler;
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
@@ -96,6 +98,17 @@ void main() {
         : sample_portal_sky(in_world_pos);
     color *= in_color;
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    // Q2RE fog model: in-place sky brush faces receive the same Euclidean
+    // distance fog as other world surfaces before any sky_factor blend. The
+    // camera-relative fallback cube has no real surface distance.
+    if ((in_flags & VK_WORLD_VERTEX_SKY) == 0u &&
+        (fog_flags & (VK_FOG_GLOBAL | VK_FOG_RADIAL)) ==
+            (VK_FOG_GLOBAL | VK_FOG_RADIAL)) {
+        float d = shadow_fog_color_density.a *
+                  length(in_world_pos - view_origin.xyz);
+        color.rgb = mix(color.rgb, shadow_fog_color_density.rgb,
+                        1.0 - exp(-(d * d)));
+    }
     if ((fog_flags & VK_FOG_SKY) != 0u) {
         color.rgb = mix(color.rgb, shadow_fog_color_density.rgb,
                         shadow_fog_params.z);

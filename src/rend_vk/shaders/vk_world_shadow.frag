@@ -13,6 +13,8 @@
 #define VK_WORLD_VERTEX_REFLECT 512u
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
+// Q2RE fog model: distance fog uses the Euclidean eye distance.
+#define VK_FOG_RADIAL 8u
 #define VK_FOG_SKY 4u
 #define SHADOW_VISIBILITY_EXPONENT 2.0
 #define VK_SHADOW_MAX_PAGES 64
@@ -745,7 +747,9 @@ float apply_fog(inout vec3 diffuse, bool sky) {
         return 1.0;
     }
     float fog_atten = 1.0;
-    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+    float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
+        ? length(in_world_pos - view_origin.xyz)
+        : gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
     if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
         float d = shadow_fog_color_density.a * frag_depth;
         float exp_d2 = exp(-(d * d));
@@ -799,7 +803,9 @@ float apply_fog(inout vec3 diffuse, bool sky) {
 
 void apply_fog_attenuation(inout vec3 emission) {
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
-    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+    float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
+        ? length(in_world_pos - view_origin.xyz)
+        : gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
     if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
         float d = shadow_fog_color_density.a * frag_depth;
         emission *= exp(-(d * d));

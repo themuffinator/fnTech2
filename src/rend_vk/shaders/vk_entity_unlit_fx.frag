@@ -11,6 +11,8 @@
 #define VK_ENTITY_VERTEX_BLOOM_SHELL 4096u
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
+// Q2RE fog model: distance fog uses the Euclidean eye distance.
+#define VK_FOG_RADIAL 8u
 
 layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
 layout(constant_id = 2) const int VOL_BLEND_SPEC = 0;
@@ -89,7 +91,9 @@ float apply_fog(inout vec3 diffuse, bool no_fog) {
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
     float fog_atten = 1.0;
     if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0u) {
-        float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+        float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
+            ? length(in_world_pos - view_origin.xyz)
+            : gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
         if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
             float d = shadow_fog_color_density.a * frag_depth;
             float exp_d2 = exp(-(d * d));

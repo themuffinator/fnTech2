@@ -1,0 +1,66 @@
+{
+  "date": "2026-12-14",
+  "record": "2026-12-14-q2re-fog-model-parity",
+  "version": "0.1.0",
+  "base_commit": "a59b06ce0cd8f9cf6d1e89aea14b62a9a228cadc",
+  "profile": "q2re",
+  "evidence_kind": "black-box screenshot comparison",
+  "reference": {
+    "engine": "Q2REX 0.18.0-dev (quake2rex_steam.exe, build a56255b0247d 2026-12-11)",
+    "sha256": "0AC8B6C137681C369146FCE0BE46FC1FAF6FC9061EE253E9AF489D9A39E15396",
+    "backend": "vulkan (default)",
+    "game_module": "MMREX 0.85.15-rex.2 baseq2/game_x64.dll",
+    "game_module_sha256": "1EA8E7A8F76CEEEC2D72BFFDFC190EA9A92EF11441D394BA877A1C47636BE34C",
+    "entity_override": "baseq2/maps/q2dm1.ent (intermission angles 0 72 0)",
+    "entity_override_sha256": "7F02AD562F4559B12FC528D2961690E0297EA8F07DCC63A3ACD26C5BB09ACD88",
+    "command_line": "quake2rex_steam.exe -window -userpath <.tmp>/q2rex-user +set v_windowmode 0 +set g_showintromovie 0 +set snd_mastervolume 0 +exec rexshot.cfg"
+  },
+  "host": {
+    "platform": "Windows",
+    "arch": "x86_64",
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "capture": {
+    "map": "q2dm1",
+    "view": "info_player_intermission (MMREX pre-join spectator)",
+    "resolution": "1024x768 windowed",
+    "settings": "defaults (Q2REX fresh -userpath; fnTech2 fresh homedir, balanced preset)",
+    "cvars": ["deathmatch 1", "g_dm_do_warmup 0", "g_map_pick 0", "putaway"]
+  },
+  "observations": {
+    "q2rex_bloom_toggle_mae": 0.0,
+    "fog_off_region_luma_ratio_range": [0.999, 1.027],
+    "fog_fraction_fit": {
+      "planar_exp2_median_err": -0.0130,
+      "planar_exp2_mae": 0.0156,
+      "radial_exp2_median_err": -0.0002,
+      "radial_exp2_mae": 0.0042,
+      "radial_exp2_best_scale": 1.0
+    },
+    "q2rex_sky_fog_fraction_range": [0.05, 0.175],
+    "worldspawn_fog": {"color": [1.0, 0.666667, 0.0], "density": 0.02, "sky_factor": 0.0}
+  },
+  "results_region_luma_ratio": {
+    "before_opengl": {"global": 0.947, "sky": 0.821, "upper_wall": 0.994, "right_wall": 0.980, "floor": 0.971, "stairs": 0.996, "doorway": 0.792},
+    "after_opengl": {"global": 1.008, "sky": 1.026, "upper_wall": 1.010, "right_wall": 1.007, "floor": 0.999, "stairs": 1.005, "doorway": 1.002},
+    "after_vulkan": {"global": 1.008, "sky": 1.025, "upper_wall": 1.009, "right_wall": 1.007, "floor": 1.000, "stairs": 1.005, "doorway": 1.002},
+    "vulkan_radial_forced_off": {"global": 0.947, "sky": 0.820, "doorway": 0.792}
+  },
+  "builds": [
+    {
+      "build_dir": "isolated worktree meson/build/win64-dev (HEAD + this change only)",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "vulkan": true,
+      "tests": ["tests/renderer_source_tests.py: 16 passed (includes SPIR-V header check)"],
+      "status": "pass"
+    }
+  ],
+  "scope": {
+    "changed_profiles": ["q2re"],
+    "unchanged_profiles": "all others keep planar-depth fog (refdef_t::fog_radial false)"
+  },
+  "open_issues": [
+    "Q2RE native game modules are not run with the install directory as CWD; MMREX CWD-relative baseq2/maps/<map>.ent overrides are skipped when fntech2.exe is outside the install."
+  ]
+}

@@ -70,6 +70,20 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-14 (`q2re` fog model parity — q2dm1 intermission vs Q2REX)**:
+  Black-box screenshot comparison of `q2dm1` at the deathmatch intermission
+  point (default settings, 1024×768) against Q2REX 0.18.0-dev. Baked lighting
+  matched once fog was off in both engines (0.999–1.027× luminance per
+  region). The fog-on difference came from the fog model: Q2RE attenuates fog
+  by Euclidean eye distance (fit MAE 0.0042, scale exactly 1.0) and also fogs
+  in-place sky brush faces when `skyfactor` is 0. Both behaviours are now
+  implemented for `q2re` only (`refdef_t::fog_radial`, OpenGL
+  `GLS_FOG_RADIAL`, Vulkan `VK_FOG_RADIAL`). Every other profile keeps
+  planar-depth fog. OpenGL after the fix: region luminance 0.999–1.026×.
+  Open issue found: Q2RE native modules do not run with the install directory
+  as the working directory, so MMREX `.ent` overrides are skipped when
+  `fntech2.exe` lives outside the install
+  ([record](2026-12-14-q2re-fog-model-parity.md)).
 - **2026-12-13 (Gravity Bone full entity, temp-entity, decal, and OpenGL/Vulkan effect parity)**:
   Completed an exhaustive audit and implementation of every Gravity Bone
   entity, `TE_*`, `EF_*`, `RF_*`, `EV_*`, `MZ_*`/`MZ2_*`, `SVF_*`/`RDF_*`,

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/aspect.h"
+#include "common/game_profile.h"
 #include "common/relight.h"
 
 //=============
@@ -1067,6 +1068,12 @@ void V_RenderView(void)
 
 #undef Q_FP
         }
+
+        // Q2RE fog is attenuated by Euclidean eye distance and also covers
+        // in-place sky brush faces (black-box observation of the Q2RE/Q2REX
+        // renderer, docs/fntech2/2026-12-14-q2re-fog-model-parity.md). Other
+        // profiles keep the classic q2repro planar-depth fog.
+        cl.refdef.fog_radial = Com_GameIsQ2RE();
 
         // Apply SlopStudio RLIT submerged liquid_fog when camera is inside water/slime/lava
         if (RLIT_AtmosphereEnabled() && cl.bsp && cl.bsp->relight &&

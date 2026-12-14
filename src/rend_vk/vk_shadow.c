@@ -59,6 +59,7 @@ enum {
     VK_FOG_GLOBAL = BIT(0),
     VK_FOG_HEIGHT = BIT(1),
     VK_FOG_SKY = BIT(2),
+    VK_FOG_RADIAL = BIT(3),     // Q2RE: Euclidean eye distance + fogged sky brushes
 };
 
 typedef struct {
@@ -4673,6 +4674,9 @@ static void VK_Shadow_UpdateFog(const refdef_t *fd)
     if (fd->fog.sky_factor > 0.0f) {
         vk_shadow.uniform.fog_params[2] = fd->fog.sky_factor;
         flags |= VK_FOG_SKY;
+    }
+    if (fd->fog_radial && (flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT))) {
+        flags |= VK_FOG_RADIAL;
     }
     vk_shadow.uniform.fog_params[3] = (float)flags;
 }

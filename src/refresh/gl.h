@@ -308,7 +308,7 @@ typedef struct {
         entity_t    *alpha_back;
         entity_t    *alpha_front;
     } ents;
-    glStateBits_t   fog_bits, fog_bits_sky;
+    glStateBits_t   fog_bits, fog_bits_sky, fog_bits_sky_brush;
     glStateBits_t   ppl_bits;
     uint64_t        ppl_dlight_bits;
     uint64_t        ppl_dlight_receiver_key;
@@ -1033,6 +1033,10 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_FOG_GLOBAL          BIT_ULL(26)
 #define GLS_FOG_HEIGHT          BIT_ULL(27)
 #define GLS_FOG_SKY             BIT_ULL(28)
+// Q2RE fog model: global/height fog attenuate by Euclidean eye distance
+// (length(world_pos - vieworg)) instead of planar view depth. Selected per
+// frame from refdef_t::fog_radial (see GL_SetupFrame fog bits in main.c).
+#define GLS_FOG_RADIAL          BIT_ULL(58)
 
 #define GLS_BLOOM_GENERATE      BIT_ULL(29)
 #define GLS_BLOOM_OUTPUT        BIT_ULL(30)
@@ -1079,7 +1083,9 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE | GLS_BLEND_PREMUL)
 #define GLS_COMMON_MASK         (GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE | GLS_BLEND_MASK)
 #define GLS_SKY_MASK            (GLS_CLASSIC_SKY | GLS_DEFAULT_SKY)
-#define GLS_FOG_MASK            (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT | GLS_FOG_SKY)
+#define GLS_FOG_MASK            (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT | GLS_FOG_SKY | GLS_FOG_RADIAL)
+// Fog bits that require the per-fragment world position varying.
+#define GLS_FOG_WORLDPOS        (GLS_FOG_HEIGHT | GLS_FOG_RADIAL)
 #define GLS_MESH_ANY            (GLS_MESH_MD2 | GLS_MESH_MD5)
 #define GLS_MESH_MASK           (GLS_MESH_ANY | GLS_MESH_LERP | GLS_MESH_SHELL | GLS_MESH_SHADE)
 #define GLS_BLOOM_MASK          (GLS_BLOOM_GENERATE | GLS_BLOOM_OUTPUT | GLS_BLOOM_SHELL)

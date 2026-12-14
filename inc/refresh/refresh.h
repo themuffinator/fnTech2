@@ -174,6 +174,7 @@ typedef struct {
     vec4_t      damage_blend;       // rgba 0-1 damage blend
     player_fog_t        fog;
     player_heightfog_t  heightfog;
+    bool        fog_radial;         // Q2RE fog model: Euclidean eye distance, fogged sky brushes
     float       frametime;          // seconds since last video frame
     float       time;               // time is used to auto animate
     float       dof_strength;       // wheel/slow-time DoF caller intensity [0..1]

@@ -1380,7 +1380,7 @@ void GL_Flush3D(void)
     }
 
     if (state & GLS_SKY_MASK)
-        state |= glr.fog_bits_sky;
+        state |= glr.fog_bits_sky_brush;
     else
         state |= glr.fog_bits;
 

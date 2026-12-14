@@ -1022,7 +1022,7 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_world_pos;)
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_norm;)
@@ -1069,7 +1069,7 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   if (bits & GLS_MESH_SHELL)
     GLSL(out_pos += out_norm * u_shellscale;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
+  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
     GLSL(vec4 world_pos = m_model * vec4(out_pos, 1.0);
          v_world_pos = world_pos.xyz;)
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
@@ -1161,7 +1161,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_world_pos;)
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_norm;)
@@ -1267,7 +1267,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
 
     GLSL(vec4 world_pos = inst.m_model * vec4(pos, 1.0);)
-    if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
       GLSL(v_world_pos = world_pos.xyz;)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
     if (retro_3d) {
@@ -1350,7 +1350,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
          v_tc = vec2(rx / max(m, 1e-4) + 0.5, 0.5 - ry / max(m, 1e-4));)
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
+  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
     GLSL(vec4 world_pos = m_model * vec4(pos, 1.0);
          v_world_pos = world_pos.xyz;
          vec4 clip_pos = m_view_proj * world_pos;)
@@ -1395,7 +1395,7 @@ static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits, 
     else
       GLSL(noperspective out vec2 v_tc_affine;)
   }
-  if (bits & GLS_FOG_HEIGHT)
+  if (bits & GLS_FOG_WORLDPOS)
     GLSL(out vec3 v_world_pos;)
 
   GLSF("void main() {\n");
@@ -1421,7 +1421,7 @@ static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits, 
        }
        v_tc = tc;
        v_color = p.color;)
-  if (bits & GLS_FOG_HEIGHT)
+  if (bits & GLS_FOG_WORLDPOS)
     GLSL(v_world_pos = pos;)
   GLSL(vec4 clip_pos = m_view_proj * vec4(pos, 1.0);)
   if (retro_3d) {
@@ -1486,7 +1486,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   const bool warp_world =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
-  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+  if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
       warp_world)
     GLSL(out vec3 v_world_pos;)
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
@@ -1514,7 +1514,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   if (!(bits & GLS_TEXTURE_REPLACE))
     GLSL(v_color = a_color;)
 
-  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+  if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
       warp_world) {
     GLSL(vec4 world_pos = m_model * a_pos;
          v_world_pos = world_pos.xyz;)
@@ -1714,7 +1714,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool warp_world_fs =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
-  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+  if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
       warp_world_fs)
     GLSL(in vec3 v_world_pos;)
 
@@ -2984,8 +2984,14 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(bloom.a = diffuse.a;)
   }
 
-  if (bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT))
-    GLSL(float frag_depth = gl_FragCoord.z / gl_FragCoord.w;)
+  if (bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT)) {
+    // Q2RE (GLS_FOG_RADIAL) attenuates by Euclidean eye distance; the
+    // classic q2repro path keeps planar view depth.
+    if (bits & GLS_FOG_RADIAL)
+      GLSL(float frag_depth = length(v_world_pos - u_vieworg.xyz);)
+    else
+      GLSL(float frag_depth = gl_FragCoord.z / gl_FragCoord.w;)
+  }
 
   if (bits & GLS_FOG_GLOBAL) {
     GLSL({

@@ -157,6 +157,58 @@ def test_q2re_dlight_and_shadowmapping_contracts():
     assert "dist2 >= light_radius * light_radius" in vk_world_frag
 
 
+def test_q2re_fog_model_parity_contracts():
+    """Q2RE fog uses Euclidean eye distance and fogs in-place sky brushes.
+
+    Evidence: docs/fntech2/2026-12-14-q2re-fog-model-parity.md (Q2REX q2dm1
+    intermission black-box fit). Other profiles keep planar-depth fog.
+    """
+    rd = REPO_ROOT / "src"
+    refresh_h = (REPO_ROOT / "inc" / "refresh" / "refresh.h").read_text(encoding="utf-8")
+    cl_view = (rd / "client" / "view.c").read_text(encoding="utf-8")
+    gl_h = (rd / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (rd / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_tess = (rd / "refresh" / "tess.c").read_text(encoding="utf-8")
+    gl_sky = (rd / "refresh" / "sky.c").read_text(encoding="utf-8")
+    gl_shader = (rd / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_shadow = (rd / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    shaders = rd / "rend_vk" / "shaders"
+
+    # Profile-scoped selection: only Q2RE enables the radial model.
+    assert "bool        fog_radial;" in refresh_h
+    assert "cl.refdef.fog_radial = Com_GameIsQ2RE();" in cl_view
+
+    # OpenGL: dedicated state bit, world-position varying, radial distance,
+    # and distance fog for sky brushes only (the projected skybox keeps the
+    # sky_factor-only path).
+    assert "#define GLS_FOG_RADIAL          BIT_ULL(58)" in gl_h
+    assert "GLS_FOG_WORLDPOS        (GLS_FOG_HEIGHT | GLS_FOG_RADIAL)" in gl_h
+    assert "glr.fd.fog_radial" in gl_main
+    assert "glr.fog_bits_sky_brush |= GLS_FOG_GLOBAL | GLS_FOG_RADIAL;" in gl_main
+    assert "state |= glr.fog_bits_sky_brush;" in gl_tess
+    assert "glr.fog_bits_sky;" in gl_sky
+    assert "float frag_depth = length(v_world_pos - u_vieworg.xyz);" in gl_shader
+    assert "float frag_depth = gl_FragCoord.z / gl_FragCoord.w;" in gl_shader
+    assert "(bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS" not in gl_shader
+
+    # Vulkan parity: same flag in the fog UBO and every fog site.
+    assert "VK_FOG_RADIAL = BIT(3)" in vk_shadow
+    assert "fd->fog_radial" in vk_shadow
+    for name in (
+        "vk_entity.frag",
+        "vk_entity_unlit_fx.frag",
+        "vk_entity_gpu_bmodel_texture_replace.frag",
+        "vk_world_shadow.frag",
+        "vk_world_texture_replace.frag",
+        "vk_world_sky.frag",
+    ):
+        src = (shaders / name).read_text(encoding="utf-8")
+        assert "#define VK_FOG_RADIAL 8u" in src, name
+        assert "length(in_world_pos - view_origin.xyz)" in src, name
+    sky_frag = (shaders / "vk_world_sky.frag").read_text(encoding="utf-8")
+    assert "(in_flags & VK_WORLD_VERTEX_SKY) == 0u" in sky_frag
+
+
 def test_bloom_pyramid_and_parity_contracts():
     bloom_h = (REPO_ROOT / "inc" / "renderer" / "bloom_params.h").read_text(encoding="utf-8")
     gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")

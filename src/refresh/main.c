@@ -2509,7 +2509,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glr.fd.num_dlights = 0;
   }
 
-  glr.fog_bits = glr.fog_bits_sky = 0;
+  glr.fog_bits = glr.fog_bits_sky = glr.fog_bits_sky_brush = 0;
 
   if (gl_static.use_shaders) {
     const bool vol_replaces_fog =
@@ -2521,6 +2521,17 @@ void GL_R_RenderFrame(const refdef_t *fd) {
         glr.fog_bits |= GLS_FOG_HEIGHT;
       if (glr.fd.fog.sky_factor > 0)
         glr.fog_bits_sky |= GLS_FOG_SKY;
+      glr.fog_bits_sky_brush = glr.fog_bits_sky;
+      // Q2RE fog model (refdef_t::fog_radial): distance fog uses the
+      // Euclidean eye distance, and sky brush faces drawn in place receive the
+      // same global distance fog before any sky_factor blend. The projected
+      // classic skybox (sky.c) has no real surface distance and keeps the
+      // sky_factor-only path.
+      if (glr.fd.fog_radial && (glr.fog_bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT))) {
+        glr.fog_bits |= GLS_FOG_RADIAL;
+        if (glr.fog_bits & GLS_FOG_GLOBAL)
+          glr.fog_bits_sky_brush |= GLS_FOG_GLOBAL | GLS_FOG_RADIAL;
+      }
     }
 
     bool use_ppl = gl_per_pixel_lighting->integer > 0 ||
