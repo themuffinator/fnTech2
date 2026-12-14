@@ -1,0 +1,55 @@
+{
+  "record": "2026-12-14-peer-renderer-enhancements-review",
+  "date": "2026-12-14",
+  "commit": "2cd6e974",
+  "version": "0.1.0",
+  "evidence_level": "Source",
+  "status": "planned",
+  "peers_reviewed": [
+    "Quake2XP",
+    "Quetoo",
+    "Warfork (QFusion)",
+    "Alien Arena (CRX)",
+    "DarkPlaces (Nexuiz / Xonotic)"
+  ],
+  "scope_note": "Graphical rendering and visual authoring capabilities only; game-title compatibility for peer standalone engines excluded.",
+  "roadmap_tasks_added": [
+    {
+      "id": "REND-14",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Hi-Z Screen-Space Reflections (r_ssr) and Screen-Space Contact Shadows (r_contact_shadows)"
+    },
+    {
+      "id": "REND-15",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Projected Light Cookies / Octahedral Gobo Atlas, Depth-Occluded Coronas, and Dynamic Visibility-Aware Multi-Bounce GI (r_realtime_gi 3)"
+    },
+    {
+      "id": "REND-16",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Extended PBR Shading (Sub-Surface Scattering, Clearcoat, and Dynamic Outdoor Weather Wetness)"
+    },
+    {
+      "id": "REND-17",
+      "priority": "P3",
+      "placement": "After 1.0",
+      "title": "Generalized 1-Bounce Render-to-Texture Portals, Mirrors, and Security Cameras (r_portals)"
+    }
+  ],
+  "roadmap_tasks_expanded": [
+    {
+      "id": "UXLN-09",
+      "addition": "Integrated Live Lookdev / Lighting, Fog Volume, and PBR Material Authoring mode (maps/<map>.lights.json, fog_volume boxes, live .mat overrides)"
+    }
+  ],
+  "rejected_features": [
+    "Legacy Deferred Lighting Pass (breaks Forward+ MSAA & A2C)",
+    "Client-Side ODE Ragdoll Physics (breaks frozen game-DLL ABIs & determinism)",
+    "User-Editable Raw External GLSL Shaders (breaks OpenGL/Vulkan SPIR-V lockstep)",
+    "Third Native Graphics Backend (DX12/Metal churn unnecessary unless MoltenVK blocks PLAT-02)",
+    "Quake III Curved Bezier Patches (unneeded outside OPT-02 Q3-BSP titles)"
+  ]
+}

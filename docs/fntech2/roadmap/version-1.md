@@ -72,7 +72,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 
 - **Quake II ecosystem, KMQuake2/Lazarus mods, and multiplayer:** `Q2CL-02`, `Q2CL-03`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
-- **Rendering (legacy+PBR/IBL, zero-tweak realtime lighting/CSM, and volumetrics):** `REND-10`, `REND-11`, `REND-12`.
+- **Rendering (SSR/contact shadows, light cookies/coronas/dynamic GI, extended PBR SSS/clearcoat/wetness, and optional 1-bounce portals/cameras):** `REND-14`, `REND-15`, `REND-16`, `REND-17`.
 - **Bots and navigation:** `BOT-01`.
 - **Audio, motion input, UX, KFont, RmlUi modern UI, Entity Editor, console/capture tools, and launcher:** `AUD-02`, `AUD-03`, `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.
 - **Optional online services (`q1re` / `q2re`):** `ONL-02`.
