@@ -1135,8 +1135,9 @@ void Q1_Sbar_DrawPause(void)
 
 void Q1_Sbar_DrawLoading(void)
 {
-    cvar_t *show_loading = q1_sbar_cvar(&q1_sbar_cvars.showloading, "scr_showloading");
-    if (show_loading && !show_loading->integer) return;
+    if (!q1_sbar_cvars.showloading)
+        q1_sbar_cvars.showloading = Cvar_FindVar("scr_showloading");
+    if (q1_sbar_cvars.showloading && !q1_sbar_cvars.showloading->integer) return;
     if (!pic_loading) return;
     float scale = Q1_Sbar_Scale();
     int w = 0, h = 0;

@@ -1058,6 +1058,42 @@ static int test_full_runtime_lumps_and_lightgrids(void)
     buf_free(&q1_rl);
     buf_free(&raw_q1);
 
+    /* Verify cyclic lightgrid octree (0 -> 1 -> 0) terminates cleanly without infinite loop */
+    {
+        buf_t cyc_lg;
+        memset(&cyc_lg, 0, sizeof(cyc_lg));
+        buf_u32(&cyc_lg, 1u); /* 1 subgrid */
+        buf_f32(&cyc_lg, 16.0f); buf_f32(&cyc_lg, 16.0f); buf_f32(&cyc_lg, 16.0f);
+        buf_i32(&cyc_lg, 4); buf_i32(&cyc_lg, 4); buf_i32(&cyc_lg, 4);
+        buf_f32(&cyc_lg, 0.0f); buf_f32(&cyc_lg, 0.0f); buf_f32(&cyc_lg, 0.0f);
+        buf_u8(&cyc_lg, 1u);   /* numstyles */
+        buf_u32(&cyc_lg, 0u);  /* rootnode = internal node 0 */
+        buf_u32(&cyc_lg, 2u);  /* numnodes = 2 */
+        /* Node 0: mid (2,2,2), all 8 children -> node 1 */
+        buf_u32(&cyc_lg, 2u); buf_u32(&cyc_lg, 2u); buf_u32(&cyc_lg, 2u);
+        for (int c = 0; c < 8; c++) buf_u32(&cyc_lg, 1u);
+        /* Node 1: mid (2,2,2), all 8 children -> node 0 (cycle!) */
+        buf_u32(&cyc_lg, 2u); buf_u32(&cyc_lg, 2u); buf_u32(&cyc_lg, 2u);
+        for (int c = 0; c < 8; c++) buf_u32(&cyc_lg, 0u);
+        buf_u32(&cyc_lg, 0u);  /* numleafs = 0 */
+
+        rlit_build_lump_t cyc_lumps[] = {
+            { "LIGHTGRIDS_HDR", cyc_lg.data, cyc_lg.len, 0, 1, 1, false },
+        };
+        buf_t cyc_rl;
+        CHECK(build_rlit_file(&cyc_rl, &q2_info, cyc_lumps, 1, NULL));
+        rlit_parsed_file_t cyc_parsed;
+        CHECK(RLIT_ParseBytes(cyc_rl.data, cyc_rl.len, &cyc_parsed, err, sizeof(err)));
+        CHECK(RLIT_VerifyAgainstBsp(&cyc_parsed, &q2_info, RLIT_VERIFY_STRICT, err, sizeof(err)));
+        CHECK(RLIT_ApplyToBsp(bsp, &cyc_parsed, &q2_info, "maps/cyc.relight", RLIT_VERIFY_STRICT, err, sizeof(err)) != NULL);
+        vec3_t cyc_pt = { 16.0f, 16.0f, 16.0f };
+        vec3_t cyc_amb = { 0 }, cyc_dir = { 0 };
+        CHECK(!RLIT_SampleLightgrid(bsp->relight, cyc_pt, NULL, 0, cyc_amb, cyc_dir, NULL));
+        RLIT_FreeParsed(&cyc_parsed);
+        buf_free(&cyc_rl);
+        buf_free(&cyc_lg);
+    }
+
     /* Cleanup */
     RLIT_Free(bsp->relight);
     Z_Free(bsp->normals.normals);

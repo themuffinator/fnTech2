@@ -473,6 +473,16 @@ int TestWeaponScoringAndDodge() {
     CHECK(threat.active);
     CHECK(std::fabs(threat.dodgeDir.y) > 0.5f);
 
+    /* Self-owned freshly fired rocket flying away must NOT trigger self-dodge,
+     * while a bounced own explosive flying back toward the bot MUST still be dodged. */
+    projCache.all[0].owner_num = bot.entnum;
+    const auto bouncedSelfThreat = BotCombat::ScanProjectileThreats(br, bot, projCache);
+    CHECK(bouncedSelfThreat.active);
+    projCache.all[0].origin[0] = 24.0f;
+    projCache.all[0].velocity[0] = 650.0f; /* flying away */
+    const auto ownOutgoingThreat = BotCombat::ScanProjectileThreats(br, bot, projCache);
+    CHECK(!ownOutgoingThreat.active);
+
     return 0;
 }
 

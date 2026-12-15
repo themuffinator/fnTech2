@@ -6100,6 +6100,256 @@ static int test_enhanced_liquids_and_refraction(void)
     return 0;
 }
 
+static int test_round2_renderer_regressions(void)
+{
+    /* 1. TAA negative & multi-turn angle wrap must NOT trigger spurious history resets;
+     *    large turn or NaN angle MUST trigger reset. */
+    {
+        r_taa_history_state_t st;
+        R_TAA_ResetHistory(&st);
+        vec3_t org = { 10.0f, 20.0f, 30.0f };
+        vec3_t ang0 = { 0.0f, 0.0f, 0.0f };
+        float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        R_TAA_CommitFrame(&st, org, ang0, 1280, 720, ident);
+
+        vec3_t ang_neg720 = { 0.0f, -720.0f, 0.0f };
+        vec3_t ang_pos359 = { 0.0f, 359.5f, 0.0f };
+        vec3_t ang_neg359 = { 0.0f, -359.5f, 0.0f };
+        vec3_t ang_turn90 = { 0.0f, 90.0f, 0.0f };
+        vec3_t ang_nan    = { 0.0f, NAN, 0.0f };
+        CHECK(!R_TAA_ShouldResetHistory(&st, org, ang_neg720, 1280, 720));
+        CHECK(!R_TAA_ShouldResetHistory(&st, org, ang_pos359, 1280, 720));
+        CHECK(!R_TAA_ShouldResetHistory(&st, org, ang_neg359, 1280, 720));
+        CHECK(R_TAA_ShouldResetHistory(&st, org, ang_turn90, 1280, 720));
+        CHECK(R_TAA_ShouldResetHistory(&st, org, ang_nan, 1280, 720));
+
+        vec3_t ang_180 = { 0.0f, 180.0f, 0.0f };
+        vec3_t ang_m180 = { 0.0f, -180.0f, 0.0f };
+        R_TAA_CommitFrame(&st, org, ang_180, 1280, 720, ident);
+        CHECK(!R_TAA_ShouldResetHistory(&st, org, ang_m180, 1280, 720));
+    }
+
+    /* 2. R_BuildViewPushEx clamps NaN/degenerate FOV and near/far to produce finite matrices. */
+    {
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        fd.fov_x = NAN;
+        fd.fov_y = 0.0f;
+        renderer_view_push_t push;
+        R_BuildViewPushEx(&fd, NAN, 200.0f, 1.0f, 0.0f, -10.0f, &push);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(isfinite(push.proj[i]));
+            CHECK(isfinite(push.view[i]));
+        }
+        R_BuildViewPushEx(&fd, -5.0f, INFINITY, 1.0f, NAN, NAN, &push);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(isfinite(push.proj[i]));
+            CHECK(isfinite(push.view[i]));
+        }
+    }
+
+    /* 3. R_MotionBlur_Update handles huge multi-turn and NaN angles safely with finite velocity. */
+    {
+        r_motion_blur_state_t mb;
+        R_MotionBlur_Reset(&mb);
+        vec3_t org = { 0.0f, 0.0f, 0.0f };
+        vec3_t a0 = { 0.0f, 0.0f, 0.0f };
+        vec3_t a_huge = { 0.0f, -72000.0f + 5.0f, 0.0f };
+        vec3_t a_nan = { NAN, 0.0f, 0.0f };
+        vec2_t vel = { 0.0f, 0.0f };
+        R_MotionBlur_Update(&mb, 1u, org, a0, 0.016f, 0.8f, vel);
+        R_MotionBlur_Update(&mb, 1u, org, a_huge, 0.016f, 0.8f, vel);
+        CHECK(isfinite(vel[0]) && isfinite(vel[1]));
+        CHECK(fabsf(vel[0]) > 0.0005f && fabsf(vel[0]) <= 0.035f + 1e-5f);
+        R_MotionBlur_Update(&mb, 1u, org, a_nan, 0.016f, 0.8f, vel);
+        CHECK(isfinite(vel[0]) && isfinite(vel[1]));
+    }
+
+    /* 4. Light-cluster inverted per-light solver exact bit-for-bit parity vs brute-force reference
+     *    for both 64-light and 256-light paths across GL and VK projections. */
+    {
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        VectorSet(fd.vieworg, 32.0f, -48.0f, 16.0f);
+        VectorSet(fd.viewangles, -10.0f, 25.0f, 0.0f);
+        fd.fov_x = 95.0f;
+        fd.fov_y = 65.0f;
+
+        float lights[200][4];
+        for (int i = 0; i < 200; ++i) {
+            float d = -120.0f + (float)(i % 40) * 110.0f;
+            float r = ((float)((i * 37) % 100) / 50.0f - 1.0f) * max(fabsf(d), 80.0f);
+            float u = ((float)((i * 53) % 100) / 50.0f - 1.0f) * max(fabsf(d) * 0.7f, 60.0f);
+            lights[i][0] = fd.vieworg[0] + d;
+            lights[i][1] = fd.vieworg[1] + r;
+            lights[i][2] = fd.vieworg[2] + u;
+            lights[i][3] = (i % 19 == 0) ? 0.0f : (24.0f + (float)(i % 9) * 38.0f);
+        }
+
+        for (int flip = 0; flip < 2; ++flip) {
+            renderer_light_cluster_uniform_t u;
+            R_BuildLightClusterUniform(&fd, 4.0f, 4096.0f, 0.0f, 0.0f,
+                                       1280.0f, 720.0f, 1.0f, flip != 0, true, &u);
+
+            uint32_t got64[R_LIGHT_CLUSTER_COUNT][2];
+            uint32_t got256[R_LIGHT_CLUSTER_COUNT][8];
+            R_LightClusterComputeCpu(&u, lights, 64, got64);
+            R_LightClusterComputeCpu256(&u, lights, 200, got256);
+
+            /* Reference brute-force per-cluster sphere-AABB check */
+            uint32_t ref256[R_LIGHT_CLUSTER_COUNT][8];
+            memset(ref256, 0, sizeof(ref256));
+            const float z_near = u.depth_params[0];
+            const float z_far = u.depth_params[1];
+            const float ratio = z_far / max(z_near, 1e-4f);
+            const float tan_x = u.view_right[3];
+            const float tan_y = u.view_up[3];
+            const bool y_flip = u.view_forward[3] > 0.5f;
+
+            for (uint32_t tz = 0; tz < R_LIGHT_CLUSTER_Z; ++tz) {
+                const float d_min = (tz == 0u) ? 0.0f : z_near * powf(ratio, (float)tz / (float)R_LIGHT_CLUSTER_Z);
+                const float d_max = (tz + 1u == R_LIGHT_CLUSTER_Z) ? max(z_far * 4.0f, 65536.0f)
+                                                                   : z_near * powf(ratio, (float)(tz + 1u) / (float)R_LIGHT_CLUSTER_Z);
+                for (uint32_t ty = 0; ty < R_LIGHT_CLUSTER_Y; ++ty) {
+                    const float ny0 = y_flip ? (1.0f - ((float)(ty + 1u) / (float)R_LIGHT_CLUSTER_Y) * 2.0f) * tan_y
+                                             : (((float)ty / (float)R_LIGHT_CLUSTER_Y) * 2.0f - 1.0f) * tan_y;
+                    const float ny1 = y_flip ? (1.0f - ((float)ty / (float)R_LIGHT_CLUSTER_Y) * 2.0f) * tan_y
+                                             : (((float)(ty + 1u) / (float)R_LIGHT_CLUSTER_Y) * 2.0f - 1.0f) * tan_y;
+                    const float ymin = min(ny0 * d_min, ny0 * d_max) - 1.0f;
+                    const float ymax = max(ny1 * d_min, ny1 * d_max) + 1.0f;
+                    for (uint32_t tx = 0; tx < R_LIGHT_CLUSTER_X; ++tx) {
+                        const float nx0 = (((float)tx / (float)R_LIGHT_CLUSTER_X) * 2.0f - 1.0f) * tan_x;
+                        const float nx1 = (((float)(tx + 1u) / (float)R_LIGHT_CLUSTER_X) * 2.0f - 1.0f) * tan_x;
+                        const float xmin = min(nx0 * d_min, nx0 * d_max) - 1.0f;
+                        const float xmax = max(nx1 * d_min, nx1 * d_max) + 1.0f;
+                        const float zmin = d_min - 1.0f;
+                        const float zmax = d_max + 1.0f;
+                        const uint32_t cidx = tx + ty * R_LIGHT_CLUSTER_X + tz * (R_LIGHT_CLUSTER_X * R_LIGHT_CLUSTER_Y);
+
+                        for (int li = 0; li < 200; ++li) {
+                            const float radius = lights[li][3];
+                            if (radius <= 0.0f) continue;
+                            const float rel0 = lights[li][0] - u.view_origin[0];
+                            const float rel1 = lights[li][1] - u.view_origin[1];
+                            const float rel2 = lights[li][2] - u.view_origin[2];
+                            const float lx = rel0 * u.view_right[0] + rel1 * u.view_right[1] + rel2 * u.view_right[2];
+                            const float ly = rel0 * u.view_up[0] + rel1 * u.view_up[1] + rel2 * u.view_up[2];
+                            const float lz = rel0 * u.view_forward[0] + rel1 * u.view_forward[1] + rel2 * u.view_forward[2];
+                            const float cx = Q_clipf(lx, xmin, xmax);
+                            const float cy = Q_clipf(ly, ymin, ymax);
+                            const float cz = Q_clipf(lz, zmin, zmax);
+                            const float dx = lx - cx, dy = ly - cy, dz = lz - cz;
+                            if (dx * dx + dy * dy + dz * dz <= radius * radius) {
+                                ref256[cidx][li >> 5] |= (1u << (li & 31));
+                            }
+                        }
+                    }
+                }
+            }
+
+            CHECK(memcmp(got256, ref256, sizeof(ref256)) == 0);
+            for (uint32_t c = 0; c < R_LIGHT_CLUSTER_COUNT; ++c) {
+                CHECK(got64[c][0] == ref256[c][0]);
+                CHECK(got64[c][1] == ref256[c][1]);
+            }
+        }
+    }
+
+    /* 5. R_ParseDDS scans ALL valid mips for BC1 transparent blocks, and R_DecodeDDS
+     *    propagates the exact R_ParseDDS error on truncated BC6H data. */
+    {
+        /* 8x8 DXT1 with 2 mips: mip 0 (4 blocks = 32B) opaque, mip 1 (1 block = 8B) transparent */
+        byte dds_mip[128 + 32 + 8];
+        memset(dds_mip, 0, sizeof(dds_mip));
+        memcpy(dds_mip, "DDS ", 4);
+        write_u32_le(dds_mip + 4, 124);
+        write_u32_le(dds_mip + 8, 0x21007); /* CAPS | HEIGHT | WIDTH | PIXELFORMAT | MIPMAPCOUNT */
+        write_u32_le(dds_mip + 12, 8);
+        write_u32_le(dds_mip + 16, 8);
+        write_u32_le(dds_mip + 28, 2);      /* dwMipMapCount = 2 */
+        write_u32_le(dds_mip + 76, 32);
+        write_u32_le(dds_mip + 80, 0x4);    /* DDPF_FOURCC */
+        memcpy(dds_mip + 84, "DXT1", 4);
+        /* Mip 0: 4 opaque blocks (c0=0xFFFF > c1=0x0000) */
+        for (int b = 0; b < 4; ++b) {
+            dds_mip[128 + b * 8 + 0] = 0xFF;
+            dds_mip[128 + b * 8 + 1] = 0xFF;
+        }
+        /* Mip 1 (offset 160): transparent block (c0=0x0000 <= c1=0xFFFF, index 3 = 0xFF) */
+        dds_mip[160 + 2] = 0xFF;
+        dds_mip[160 + 3] = 0xFF;
+        dds_mip[160 + 4] = 0xFF; /* pixel 0..3 index = 3 (transparent) */
+
+        r_compressed_image_t parsed;
+        CHECK(R_ParseDDS(dds_mip, sizeof(dds_mip), &parsed, malloc, free) == Q_ERR_SUCCESS);
+        CHECK(parsed.mip_count == 2u);
+        CHECK(parsed.has_alpha);
+        R_FreeCompressedImage(&parsed, free);
+
+        /* Truncated BC6H DX10 image returns Q_ERR_FILE_TOO_SMALL (propagated from R_ParseDDS) */
+        byte bc6h_trunc[148 + 4];
+        memset(bc6h_trunc, 0, sizeof(bc6h_trunc));
+        memcpy(bc6h_trunc, "DDS ", 4);
+        write_u32_le(bc6h_trunc + 4, 124);
+        write_u32_le(bc6h_trunc + 8, 0x1007);
+        write_u32_le(bc6h_trunc + 12, 4);
+        write_u32_le(bc6h_trunc + 16, 4);
+        write_u32_le(bc6h_trunc + 76, 32);
+        write_u32_le(bc6h_trunc + 80, 0x4);
+        memcpy(bc6h_trunc + 84, "DX10", 4);
+        write_u32_le(bc6h_trunc + 128, 95); /* DXGI_FORMAT_BC6H_UF16 */
+        write_u32_le(bc6h_trunc + 132, 3);
+        write_u32_le(bc6h_trunc + 140, 1);
+
+        int dw = 0, dh = 0;
+        byte *rgba = NULL;
+        bool ha = false;
+        int rc = R_DecodeDDS(bc6h_trunc, sizeof(bc6h_trunc), &dw, &dh, &rgba, &ha, malloc);
+        CHECK(rc == Q_ERR_FILE_TOO_SMALL && rgba == NULL);
+    }
+
+    /* 6. Volumetrics temporal history resets on quality change and handles NaN FOV cleanly. */
+    {
+        R_Volumetrics_Init();
+        cvar_t *cv_vol = Cvar_FindVar("r_volumetrics");
+        cvar_t *cv_qual = Cvar_FindVar("r_volumetric_quality");
+        CHECK(cv_vol && cv_qual);
+        Cvar_SetByVar(cv_vol, "2", FROM_CONSOLE);
+        Cvar_SetByVar(cv_qual, "1", FROM_CONSOLE);
+
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        fd.width = 1280; fd.height = 720;
+        fd.fov_x = 90.0f; fd.fov_y = 60.0f;
+        r_volumetric_ubo_t ubo;
+
+        R_Volumetrics_ResetHistory();
+        CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+        fd.time += 0.016f;
+        CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+        CHECK(ubo.prev_forward[3] > 0.5f); /* history active */
+
+        /* Changing quality invalidates temporal history immediately */
+        Cvar_SetByVar(cv_qual, "2", FROM_CONSOLE);
+        fd.time += 0.016f;
+        CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+        CHECK_NEAR(ubo.prev_forward[3], 0.0f, 1e-6);
+
+        /* NaN FOV produces finite frustum vectors */
+        fd.fov_x = NAN;
+        fd.fov_y = NAN;
+        fd.time += 0.016f;
+        CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo));
+        CHECK(isfinite(ubo.view_right[3]) && isfinite(ubo.view_up[3]));
+
+        Cvar_SetByVar(cv_vol, "0", FROM_CONSOLE);
+        Cvar_SetByVar(cv_qual, "1", FROM_CONSOLE);
+        R_Volumetrics_Shutdown();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -6185,6 +6435,8 @@ int main(void)
     if (test_player_visibility_outlines_and_rimlights())
         return 1;
     if (test_enhanced_liquids_and_refraction())
+        return 1;
+    if (test_round2_renderer_regressions())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

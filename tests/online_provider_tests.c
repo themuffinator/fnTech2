@@ -401,6 +401,15 @@ static int test_discord_ipc_framing(void)
     CHECK(Online_DiscordBuildIpcFrame(1u, json, frame, 4u) == 0u);
     CHECK(Online_DiscordBuildIpcFrame(1u, json, frame, 8u + jlen - 1u) == 0u);
 
+    /* Undersized JSON buffer must fail cleanly (return 0) instead of emitting truncated JSON */
+    char tiny_json[32];
+    memset(tiny_json, 'X', sizeof(tiny_json));
+    CHECK(Online_DiscordFormatActivityJson(
+        4242, "Quake II", "q2dm1", 1700000000LL, 1u, tiny_json, sizeof(tiny_json)) == 0u);
+    CHECK(tiny_json[0] == '\0');
+    CHECK(Online_DiscordFormatActivityJson(
+        4242, "Quake II", "q2dm1", 1700000000LL, 1u, tiny_json, 0u) == 0u);
+
     /* Presence setter and fail-silent shutdown work safely without Discord running */
     Online_DiscordSetPresence("Quake II", "q2dm1", 2, 8);
     Online_DiscordShutdown();
