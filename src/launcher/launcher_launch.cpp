@@ -243,6 +243,13 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
     if (request.centerWindow >= 0 && request.displayMode <= 0) {
         arguments.insert(arguments.end(), { "+set", "r_centerWindow", std::to_string(request.centerWindow) });
     }
+    if (request.hdr < -1 || request.hdr > 2) {
+        arguments.clear();
+        return Fail(error, "The chosen HDR display option is out of range (expected 0 to 2).");
+    }
+    if (request.hdr >= 0) {
+        arguments.insert(arguments.end(), { "+set", "r_hdrDisplay", std::to_string(request.hdr) });
+    }
     if (!request.map.empty()) {
         if (HasControl(request.map) || request.map.find_first_of("\"\\:; \t\r\n") != std::string::npos ||
             request.map[0] == '/' || request.map.find("..") != std::string::npos) {
@@ -395,6 +402,16 @@ const char *DisplayCenterName(int centerWindow)
     switch (centerWindow) {
     case 0: return "Remember position";
     case 1: return "Center on screen";
+    default: return "Engine default";
+    }
+}
+
+const char *DisplayHdrName(int hdr)
+{
+    switch (hdr) {
+    case 0: return "Off (SDR)";
+    case 1: return "Force HDR";
+    case 2: return "Auto (OS HDR)";
     default: return "Engine default";
     }
 }

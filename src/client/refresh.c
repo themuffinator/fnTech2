@@ -41,6 +41,8 @@ cvar_t      *r_displayRefresh;
 cvar_t      *r_centerWindow;
 cvar_t      *r_inhibitScreenSaver;
 cvar_t      *r_minimizeOnFocusLoss;
+cvar_t      *cl_flashWindow;
+cvar_t      *vid_maximized;
 
 const vid_driver_t  *vid;
 
@@ -54,6 +56,7 @@ const vid_driver_t  *vid;
 static int  mode_changed;
 static bool vid_cmds_registered;
 static bool vid_display_move_pending;
+static bool vid_window_occluded;
 static vid_resize_scheduler_t vid_resize_scheduler;
 
 /*
@@ -322,6 +325,88 @@ void VID_SyncDisplayIndexFromWindow(int display_index)
     UI_OnDisplaysChanged();
 }
 
+void VID_SyncMaximizedState(bool maximized)
+{
+    if (!vid_maximized)
+        return;
+    int val = maximized ? 1 : 0;
+    if (vid_maximized->integer == val)
+        return;
+    Cvar_SetInteger(vid_maximized, val, FROM_CODE);
+}
+
+void VID_NotifyWindowOccluded(bool occluded)
+{
+    if (vid_window_occluded == occluded)
+        return;
+    vid_window_occluded = occluded;
+    CL_UpdateFrameTimes();
+}
+
+bool VID_IsWindowOccluded(void)
+{
+    return vid_window_occluded;
+}
+
+void VID_FlashWindow(bool urgent)
+{
+    if (Com_IsHeadless() || !cls.ref_initialized || !vid || !vid->flash_window)
+        return;
+    if (cls.active == ACT_ACTIVATED)
+        return;
+    if (cl_flashWindow && !cl_flashWindow->integer)
+        return;
+    vid->flash_window(urgent);
+}
+
+bool VID_GetActiveDisplayHdrState(bool *hdr_enabled, float *sdr_white_nits,
+                                  float *hdr_headroom)
+{
+    bool enabled = false;
+    float white = 0.0f;
+    float headroom = 1.0f;
+    bool ok = false;
+
+    if (vid && vid->get_window_hdr_state &&
+        vid->get_window_hdr_state(&enabled, &white, &headroom)) {
+        ok = true;
+    }
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count > 0) {
+        int idx = VID_GetDisplayIndex();
+        if (idx < 0 || idx >= count)
+            idx = 0;
+        const vid_display_info_t *d = &displays[idx];
+        if (!ok && (d->hdr_supported || d->hdr_enabled || d->sdr_white_nits > 0.0f)) {
+            enabled = d->hdr_enabled;
+            ok = true;
+        }
+        if (white <= 0.0f && d->sdr_white_nits > 0.0f)
+            white = d->sdr_white_nits;
+        if (headroom <= 1.0f && d->hdr_headroom > 1.0f)
+            headroom = d->hdr_headroom;
+    }
+
+    if (hdr_enabled)
+        *hdr_enabled = enabled;
+    if (sdr_white_nits)
+        *sdr_white_nits = white;
+    if (hdr_headroom)
+        *hdr_headroom = headroom;
+    return ok;
+}
+
+float VID_GetEffectivePaperWhiteNits(float cvar_value)
+{
+    float os_white = 0.0f;
+    if (cvar_value <= 0.0f) {
+        VID_GetActiveDisplayHdrState(NULL, &os_white, NULL);
+    }
+    return VID_ResolvePaperWhiteNits(cvar_value, os_white);
+}
+
 bool VID_TryFastRestart(void)
 {
     if (!cls.ref_initialized || !vid || !vid->set_mode)
@@ -336,11 +421,17 @@ bool VID_TryFastRestart(void)
     if (cvar_modified & CVAR_REFRESH)
         return false;
 
+    bool restore_maximized = (VID_GetDisplayMode() == VID_MODE_WINDOWED) &&
+                             ((vid->is_maximized && vid->is_maximized()) ||
+                              (vid_maximized && vid_maximized->integer != 0));
+
     if (mode_changed & MODE_DISPLAY)
         VID_RefreshModelistForDisplay();
 
     VID_CancelWindowResize();
     vid->set_mode();
+    if (restore_maximized && VID_GetDisplayMode() == VID_MODE_WINDOWED && vid->set_maximized)
+        vid->set_maximized(true);
     if (vid_fullscreen && vid_fullscreen->integer)
         Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
 
@@ -388,29 +479,85 @@ static void VID_NextDisplay_f(void)
     Cvar_SetInteger(vid_display, next, FROM_CONSOLE);
 }
 
+static void VID_PrevDisplay_f(void)
+{
+    if (Com_IsHeadless() || !cls.ref_initialized || !vid_display)
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count <= 1) {
+        Com_Printf("vid_prevDisplay: only 1 display detected.\n");
+        return;
+    }
+
+    int cur = VID_GetDisplayIndex();
+    int prev = VID_PrevDisplayIndex(cur, count);
+    Com_Printf("Switching target display: %d -> %d (%s).\n",
+               cur, prev, displays[prev].name[0] ? displays[prev].name : "Display");
+    Cvar_SetInteger(vid_display, prev, FROM_CONSOLE);
+}
+
+static void VID_Center_f(void)
+{
+    if (Com_IsHeadless() || !cls.ref_initialized || !vid)
+        return;
+    if (VID_GetDisplayMode() != VID_MODE_WINDOWED) {
+        Com_Printf("vid_center: only applies in windowed mode.\n");
+        return;
+    }
+    if (vid->center_window) {
+        vid->center_window();
+    } else if (vid->set_mode && r_centerWindow) {
+        int prev = r_centerWindow->integer;
+        xchanged_t saved = r_centerWindow->changed;
+        r_centerWindow->changed = NULL;
+        Cvar_SetInteger(r_centerWindow, 1, FROM_CODE);
+        vid->set_mode();
+        Cvar_SetInteger(r_centerWindow, prev, FROM_CODE);
+        r_centerWindow->changed = saved;
+    }
+}
+
 static void VID_Displays_f(void)
 {
     vid_display_info_t displays[VID_MAX_DISPLAYS];
     int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
     int policy = r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1;
     const char *min_desc = policy < 0 ? "auto" : (policy > 0 ? "always" : "never");
-    Com_Printf("Detected %d display(s) (active vid_display=%d, dpi=%.2fx, sleep_inhibit=%d, focus_minimize=%s):\n",
+    bool win_hdr = false;
+    float win_white = 0.0f;
+    float win_headroom = 1.0f;
+    VID_GetActiveDisplayHdrState(&win_hdr, &win_white, &win_headroom);
+    Com_Printf("Detected %d display(s) (active vid_display=%d, dpi=%.2fx, sleep_inhibit=%d, focus_minimize=%s, hdr=%s):\n",
                count, VID_GetDisplayIndex(), (double)VID_GetDpiScaleFloat(),
-               r_inhibitScreenSaver ? r_inhibitScreenSaver->integer : 1, min_desc);
+               r_inhibitScreenSaver ? r_inhibitScreenSaver->integer : 1, min_desc,
+               win_hdr ? "on" : "off");
     for (int i = 0; i < count; i++) {
         const vid_display_info_t *d = &displays[i];
+        char hdr_tag[48] = "";
+        if (d->hdr_enabled) {
+            if (d->sdr_white_nits > 0.0f) {
+                Q_snprintf(hdr_tag, sizeof(hdr_tag), " [HDR white=%.0fnits]",
+                           (double)d->sdr_white_nits);
+            } else {
+                Q_strlcpy(hdr_tag, " [HDR]", sizeof(hdr_tag));
+            }
+        } else if (d->hdr_supported) {
+            Q_strlcpy(hdr_tag, " [HDR-capable]", sizeof(hdr_tag));
+        }
         if (d->refresh_rate > 0) {
-            Com_Printf("  [%d] %s%s: bounds=%dx%d@%dHz%+d%+d work=%dx%d%+d%+d\n",
+            Com_Printf("  [%d] %s%s: bounds=%dx%d@%dHz%+d%+d work=%dx%d%+d%+d%s\n",
                        d->index, d->name[0] ? d->name : "Display",
                        d->primary ? " (primary)" : "",
                        d->width, d->height, d->refresh_rate, d->x, d->y,
-                       d->work_width, d->work_height, d->work_x, d->work_y);
+                       d->work_width, d->work_height, d->work_x, d->work_y, hdr_tag);
         } else {
-            Com_Printf("  [%d] %s%s: bounds=%dx%d%+d%+d work=%dx%d%+d%+d\n",
+            Com_Printf("  [%d] %s%s: bounds=%dx%d%+d%+d work=%dx%d%+d%+d%s\n",
                        d->index, d->name[0] ? d->name : "Display",
                        d->primary ? " (primary)" : "",
                        d->width, d->height, d->x, d->y,
-                       d->work_width, d->work_height, d->work_x, d->work_y);
+                       d->work_width, d->work_height, d->work_x, d->work_y, hdr_tag);
         }
     }
 }
@@ -771,10 +918,16 @@ void CL_InitRefresh(void)
     Cvar_ClampInteger(r_inhibitScreenSaver, 0, 1);
     r_minimizeOnFocusLoss = Cvar_Get("r_minimizeOnFocusLoss", "-1", CVAR_ARCHIVE);
     Cvar_ClampInteger(r_minimizeOnFocusLoss, -1, 1);
+    cl_flashWindow = Cvar_Get("cl_flashWindow", "1", CVAR_ARCHIVE);
+    Cvar_ClampInteger(cl_flashWindow, 0, 1);
+    vid_maximized = Cvar_Get("vid_maximized", "0", CVAR_ARCHIVE);
+    Cvar_ClampInteger(vid_maximized, 0, 1);
 
     if (!vid_cmds_registered) {
         Cmd_AddCommand("vid_displays", VID_Displays_f);
         Cmd_AddCommand("vid_nextDisplay", VID_NextDisplay_f);
+        Cmd_AddCommand("vid_prevDisplay", VID_PrevDisplay_f);
+        Cmd_AddCommand("vid_center", VID_Center_f);
         Cmd_AddCommand("minimize", VID_Minimize_f);
         vid_cmds_registered = true;
     }
@@ -799,6 +952,20 @@ void CL_InitRefresh(void)
         ok = CL_TryInitVideoDrivers(vid_driver);
     }
 
+    if (!ok && (vid_fullscreen->integer != 0 || vid_display->integer != 0 ||
+                r_displayRefresh->integer != 0 || strcmp(vid_geometry->string, VID_GEOMETRY) != 0)) {
+        Com_WPrintf("Display initialization failed (%s); retrying with safe primary windowed defaults (%s).\n",
+                    Com_GetLastError(), VID_GEOMETRY);
+        Cvar_SetByVar(vid_fullscreen, "0", FROM_CODE);
+        Cvar_SetByVar(vid_display, "0", FROM_CODE);
+        Cvar_SetByVar(r_displayRefresh, "0", FROM_CODE);
+        Cvar_SetByVar(vid_geometry, VID_GEOMETRY, FROM_CODE);
+        Cvar_SetByVar(vid_maximized, "0", FROM_CODE);
+        R_CvarSync_ClearAll();
+        Com_SetLastError("No available video driver");
+        ok = CL_TryInitVideoDrivers(vid_driver);
+    }
+
     if (!ok)
         Com_Error(ERR_FATAL, "Couldn't initialize refresh: %s", Com_GetLastError());
 
@@ -810,6 +977,10 @@ void CL_InitRefresh(void)
     Z_Free(modelist);
 
     vid->set_mode();
+    if (VID_GetDisplayMode() == VID_MODE_WINDOWED &&
+        vid_maximized && vid_maximized->integer != 0 && vid->set_maximized) {
+        vid->set_maximized(true);
+    }
     VID_UpdateIcon();
 
     cls.ref_initialized = true;
@@ -828,6 +999,7 @@ void CL_InitRefresh(void)
 
     mode_changed = 0;
     vid_display_move_pending = false;
+    vid_window_occluded = false;
     VID_CancelWindowResize();
 
     // Initialize the rest of graphics subsystems
@@ -885,6 +1057,7 @@ void CL_ShutdownRefresh(void)
         vid->set_screensaver_inhibit(false);
 
     vid_display_move_pending = false;
+    vid_window_occluded = false;
     VID_CancelWindowResize();
 
     R_Shutdown(true);

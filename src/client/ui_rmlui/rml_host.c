@@ -501,15 +501,17 @@ static void Host_EnumDisplays(void (*sink)(int index, const char *label, void *c
         if (strncmp(name, "\\\\.\\", 4) == 0 && name[4]) {
             name += 4;
         }
+        const char *hdr = displays[i].hdr_enabled ? " [HDR]" : "";
+        const char *pri = displays[i].primary ? " [Primary]" : "";
         if (w > 0 && h > 0 && hz > 0) {
-            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d@%dHz)%s",
-                       i + 1, name, w, h, hz, displays[i].primary ? " [Primary]" : "");
+            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d@%dHz)%s%s",
+                       i + 1, name, w, h, hz, hdr, pri);
         } else if (w > 0 && h > 0) {
-            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d)%s",
-                       i + 1, name, w, h, displays[i].primary ? " [Primary]" : "");
+            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d)%s%s",
+                       i + 1, name, w, h, hdr, pri);
         } else {
-            Q_snprintf(label, sizeof(label), "%d: %s%s",
-                       i + 1, name, displays[i].primary ? " [Primary]" : "");
+            Q_snprintf(label, sizeof(label), "%d: %s%s%s",
+                       i + 1, name, hdr, pri);
         }
         sink(i, label, ctx);
     }

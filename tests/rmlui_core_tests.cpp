@@ -1091,7 +1091,11 @@ int TestDisplayResolutionGatingAndHotplug()
     host.cvars["cl_maxfps_unfocused"] = "60";
     host.cvars["r_inhibitScreenSaver"] = "1";
     host.cvars["r_minimizeOnFocusLoss"] = "-1";
+    host.cvars["cl_flashWindow"] = "1";
     host.cvars["r_vk_present_wait"] = "0";
+    host.cvars["r_vk_exclusive_fullscreen"] = "0";
+    host.cvars["r_hdrDisplay"] = "2";
+    host.cvars["r_hdrOutputPaperWhite"] = "0";
 
     std::vector<std::pair<int, std::string>> live_displays = {
         { 0, "1: Primary OLED (2560x1440@240Hz) [Primary]" },
@@ -1124,7 +1128,11 @@ int TestDisplayResolutionGatingAndHotplug()
     CHECK(find_row("cl_maxfps_unfocused").value_label == "60 FPS");
     CHECK(find_row("r_inhibitScreenSaver").key == "r_inhibitScreenSaver");
     CHECK(find_row("r_minimizeOnFocusLoss").key == "r_minimizeOnFocusLoss");
+    CHECK(find_row("cl_flashWindow").key == "cl_flashWindow");
+    CHECK(find_row("cl_flashWindow").value_label == "On");
     CHECK(find_row("r_vk_present_wait").key == "r_vk_present_wait");
+    CHECK(find_row("r_vk_exclusive_fullscreen").key == "r_vk_exclusive_fullscreen");
+    CHECK(find_row("r_vk_exclusive_fullscreen").value_label == "Off (Flip Model)");
     CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Auto (Single Monitor)");
     rt.StepSettingForTest("r_minimizeOnFocusLoss", 1);
     CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Never");
@@ -1132,8 +1140,19 @@ int TestDisplayResolutionGatingAndHotplug()
     CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Always");
     rt.StepSettingForTest("r_inhibitScreenSaver", 1);
     CHECK(host.cvars["r_inhibitScreenSaver"] == "0");
+    rt.StepSettingForTest("cl_flashWindow", 1);
+    CHECK(host.cvars["cl_flashWindow"] == "0");
     rt.StepSettingForTest("r_vk_present_wait", 1);
     CHECK(host.cvars["r_vk_present_wait"] == "1");
+
+    auto find_gfx_row = [&](const char *key) -> SettingRowView {
+        for (const auto &r : rt.SettingsRowsForTabForTest(2)) {
+            if (r.key == key) return r;
+        }
+        return {};
+    };
+    CHECK(find_gfx_row("r_hdrDisplay").value_label == "HDR (Auto OS)");
+    CHECK(find_gfx_row("r_hdrOutputPaperWhite").value_label == "Auto (OS Slider)");
 
     /* Stepping vid_resolution in Windowed mode stages vid_geometry preserving +100+50 offset */
     rt.StepSettingForTest("vid_resolution", 1);

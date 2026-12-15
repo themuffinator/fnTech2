@@ -99,18 +99,22 @@ typedef struct {
 } vid_resize_scheduler_t;
 
 typedef struct {
-    int  index;
-    int  x;
-    int  y;
-    int  width;
-    int  height;
-    int  work_x;
-    int  work_y;
-    int  work_width;
-    int  work_height;
-    int  refresh_rate;
-    bool primary;
-    char name[64];
+    int   index;
+    int   x;
+    int   y;
+    int   width;
+    int   height;
+    int   work_x;
+    int   work_y;
+    int   work_width;
+    int   work_height;
+    int   refresh_rate;
+    bool  primary;
+    bool  hdr_supported;
+    bool  hdr_enabled;
+    float sdr_white_nits;
+    float hdr_headroom;
+    char  name[64];
 } vid_display_info_t;
 
 typedef struct {
@@ -132,6 +136,12 @@ typedef struct {
     void (*update_icon)(void);
     void (*set_screensaver_inhibit)(bool inhibit);
     void (*set_minimize_on_focus_loss)(bool minimize);
+    void (*flash_window)(bool urgent);
+    void (*center_window)(void);
+    void (*set_maximized)(bool maximized);
+    bool (*is_maximized)(void);
+    bool (*get_window_hdr_state)(bool *hdr_enabled, float *sdr_white_nits,
+                                 float *hdr_headroom);
 
     void *(*get_proc_addr)(const char *sym);
     void (*swap_buffers)(void);
@@ -169,6 +179,8 @@ extern cvar_t       *r_displayRefresh;
 extern cvar_t       *r_centerWindow;
 extern cvar_t       *r_inhibitScreenSaver;
 extern cvar_t       *r_minimizeOnFocusLoss;
+extern cvar_t       *cl_flashWindow;
+extern cvar_t       *vid_maximized;
 
 extern const vid_driver_t   *vid;
 
@@ -190,6 +202,10 @@ bool VID_ShouldInhibitScreenSaver(int inhibit_cvar, bool focused, bool minimized
 bool VID_ShouldMinimizeOnFocusLoss(int policy_cvar, int display_count,
                                    bool exclusive_fullscreen);
 int  VID_NextDisplayIndex(int current_display, int display_count);
+int  VID_PrevDisplayIndex(int current_display, int display_count);
+bool VID_ShouldEnableHdrOutput(int hdr_cvar, bool os_hdr_enabled);
+float VID_ResolvePaperWhiteNits(float paper_white_cvar, float os_sdr_white_nits);
+bool VID_ShouldThrottleOccluded(bool occluded, bool minimized, bool focused);
 bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
                               int x, int y, char *out, size_t out_size);
 vid_window_pos_t VID_OuterOriginFromClient(vid_window_pos_t client_origin,
@@ -242,6 +258,13 @@ void VID_CancelWindowResize(void);
 void VID_NotifyDisplayTopologyChanged(void);
 void VID_UpdatePowerAndFocusPolicies(void);
 void VID_SyncDisplayIndexFromWindow(int display_index);
+void VID_SyncMaximizedState(bool maximized);
+void VID_NotifyWindowOccluded(bool occluded);
+bool VID_IsWindowOccluded(void);
+void VID_FlashWindow(bool urgent);
+bool VID_GetActiveDisplayHdrState(bool *hdr_enabled, float *sdr_white_nits,
+                                  float *hdr_headroom);
+float VID_GetEffectivePaperWhiteNits(float cvar_value);
 
 void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
                                     const vid_display_info_t *displays,

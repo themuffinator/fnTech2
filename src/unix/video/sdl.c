@@ -281,6 +281,15 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         if (desktop && desktop->refresh_rate > 0.0f)
             d->refresh_rate = (int)(desktop->refresh_rate + 0.5f);
 
+#ifdef SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN
+        SDL_PropertiesID dprops = SDL_GetDisplayProperties(ids[i]);
+        if (dprops) {
+            bool hdr_on = SDL_GetBooleanProperty(dprops, SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN, false);
+            d->hdr_enabled = hdr_on;
+            d->hdr_supported = hdr_on;
+        }
+#endif
+
         const char *name = SDL_GetDisplayName(ids[i]);
         if (name && name[0])
             Q_strlcpy(d->name, name, sizeof(d->name));
@@ -682,6 +691,95 @@ static void set_screensaver_inhibit(bool inhibit)
 static void set_minimize_on_focus_loss(bool minimize)
 {
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, minimize ? "1" : "0");
+}
+
+static void flash_window(bool urgent)
+{
+    if (!sdl.window || sdl.headless || Com_IsHeadless())
+        return;
+    SDL_FlashWindow(sdl.window, urgent ? SDL_FLASH_UNTIL_FOCUSED : SDL_FLASH_BRIEFLY);
+}
+
+static void center_window(void)
+{
+    if (!sdl.window || sdl.headless || Com_IsHeadless() || !sdl_can_position_top_level_windows())
+        return;
+    SDL_WindowFlags flags = SDL_GetWindowFlags(sdl.window);
+    if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))
+        return;
+    if (flags & SDL_WINDOW_MAXIMIZED)
+        SDL_RestoreWindow(sdl.window);
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = get_displays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0)
+        return;
+
+    int w = 0, h = 0;
+    if (!SDL_GetWindowSize(sdl.window, &w, &h) || w < 4 || h < 4)
+        return;
+
+    int target_idx = VID_GetDisplayIndex();
+    if (target_idx < 0 || target_idx >= count)
+        target_idx = 0;
+
+    vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
+    vid_window_pos_t pos = VID_CenterWindowOnDisplay(w, h, insets, displays, count, target_idx, NULL);
+    SDL_SetWindowPosition(sdl.window, pos.x, pos.y);
+}
+
+static void set_maximized(bool maximized)
+{
+    if (!sdl.window || sdl.headless || Com_IsHeadless())
+        return;
+    if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN)
+        return;
+    if (maximized)
+        SDL_MaximizeWindow(sdl.window);
+    else
+        SDL_RestoreWindow(sdl.window);
+    VID_SyncMaximizedState(maximized);
+}
+
+static bool is_maximized(void)
+{
+    if (!sdl.window)
+        return false;
+    SDL_WindowFlags flags = SDL_GetWindowFlags(sdl.window);
+    return (flags & SDL_WINDOW_MAXIMIZED) != 0 && !(flags & SDL_WINDOW_FULLSCREEN);
+}
+
+static bool get_window_hdr_state(bool *hdr_enabled, float *sdr_white_nits, float *hdr_headroom)
+{
+    if (!sdl.window)
+        return false;
+    SDL_PropertiesID props = SDL_GetWindowProperties(sdl.window);
+    if (!props)
+        return false;
+
+    bool enabled = false;
+    float white = 0.0f;
+    float headroom = 1.0f;
+#ifdef SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN
+    enabled = SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+#endif
+#ifdef SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT
+    float sdr_mult = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 0.0f);
+    if (sdr_mult > 0.0f)
+        white = sdr_mult * 80.0f;
+#endif
+#ifdef SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT
+    float hr = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
+    if (hr > 1.0f)
+        headroom = hr;
+#endif
+    if (hdr_enabled)
+        *hdr_enabled = enabled;
+    if (sdr_white_nits)
+        *sdr_white_nits = white;
+    if (hdr_headroom)
+        *hdr_headroom = headroom;
+    return enabled || white > 0.0f || headroom > 1.0f;
 }
 
 static void sdl_sync_active_display(void)
@@ -1098,6 +1196,7 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_OCCLUDED:
+        VID_NotifyWindowOccluded(true);
         if (flags & SDL_WINDOW_FULLSCREEN) {
             sdl_release_temp_capture();
             sdl_reset_wheel_accumulator();
@@ -1113,6 +1212,14 @@ static void window_event(SDL_WindowEvent *event)
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
     case SDL_EVENT_WINDOW_SHOWN:
+        if (event->type == SDL_EVENT_WINDOW_EXPOSED ||
+            event->type == SDL_EVENT_WINDOW_SHOWN ||
+            event->type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+            VID_NotifyWindowOccluded(false);
+        }
+        if (event->type == SDL_EVENT_WINDOW_RESTORED && !(flags & SDL_WINDOW_FULLSCREEN)) {
+            VID_SyncMaximizedState((flags & SDL_WINDOW_MAXIMIZED) != 0);
+        }
         if (flags & SDL_WINDOW_INPUT_FOCUS) {
             active = ACT_ACTIVATED;
         } else if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
@@ -1159,9 +1266,21 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_MAXIMIZED:
+        if (!(flags & SDL_WINDOW_FULLSCREEN))
+            VID_SyncMaximizedState(true);
+        schedule_mode_changed();
+        break;
+
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         schedule_mode_changed();
         break;
+
+#ifdef SDL_EVENT_WINDOW_HDR_STATE_CHANGED
+    case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+        R_OnDisplayTopologyChanged();
+        UI_OnDisplaysChanged();
+        break;
+#endif
 
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
         update_icon();
@@ -1716,6 +1835,11 @@ const vid_driver_t vid_sdl = {
     .update_icon = update_icon,
     .set_screensaver_inhibit = set_screensaver_inhibit,
     .set_minimize_on_focus_loss = set_minimize_on_focus_loss,
+    .flash_window = flash_window,
+    .center_window = center_window,
+    .set_maximized = set_maximized,
+    .is_maximized = is_maximized,
+    .get_window_hdr_state = get_window_hdr_state,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

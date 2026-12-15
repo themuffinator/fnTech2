@@ -2169,8 +2169,12 @@ void SCR_EndLoadingPlaque(void)
     if (!cls.state) {
         return;
     }
+    bool was_loading = (cls.disable_screen != 0);
     cls.disable_screen = 0;
     Con_ClearNotify_f();
+    if (was_loading) {
+        VID_FlashWindow(false);
+    }
 }
 
 // Clear any parts of the tiled background that were drawn on last frame

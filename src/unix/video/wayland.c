@@ -58,6 +58,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #if USE_WAYLAND_CONTENT_TYPE
 #include "content-type-v1.h"
 #endif
+#if USE_WAYLAND_XDG_ACTIVATION
+#include "xdg-activation-v1.h"
+#endif
 
 #include <linux/input-event-codes.h>
 
@@ -122,6 +125,12 @@ static struct {
     struct wp_content_type_manager_v1 *content_type_manager;
     struct wp_content_type_v1 *content_type;
 #endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    struct xdg_activation_v1 *xdg_activation;
+    struct xdg_activation_token_v1 *activation_token;
+#endif
+    int preferred_buffer_scale;
+    bool maximized;
     struct wl_data_device_manager *data_device_manager;
     struct wl_data_device *data_device;
     struct wl_data_offer *data_offer;
@@ -612,6 +621,9 @@ static void update_scale(void)
         return;
     }
 
+    if (wl.preferred_buffer_scale > 0)
+        return;
+
     struct output *output;
     int scale = 1;
 
@@ -689,9 +701,45 @@ static void surface_handle_leave(void *data, struct wl_surface *wl_surface,
     update_scale();
 }
 
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+static void surface_handle_preferred_buffer_scale(void *data,
+                                                  struct wl_surface *wl_surface,
+                                                  int32_t factor)
+{
+    (void)data;
+    (void)wl_surface;
+    if (factor < 1)
+        return;
+    wl.preferred_buffer_scale = factor;
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl.fractional_scale_120 > 0u)
+        return;
+#endif
+    if (wl.scale_factor != factor) {
+        wl.scale_factor = factor;
+        wl_apply_surface_scale();
+        reload_cursor();
+        mode_changed();
+    }
+}
+
+static void surface_handle_preferred_buffer_transform(void *data,
+                                                      struct wl_surface *wl_surface,
+                                                      uint32_t transform)
+{
+    (void)data;
+    (void)wl_surface;
+    (void)transform;
+}
+#endif
+
 static const struct wl_surface_listener surface_listener = {
-    surface_handle_enter,
-    surface_handle_leave,
+    .enter = surface_handle_enter,
+    .leave = surface_handle_leave,
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+    .preferred_buffer_scale = surface_handle_preferred_buffer_scale,
+    .preferred_buffer_transform = surface_handle_preferred_buffer_transform,
+#endif
 };
 
 
@@ -742,6 +790,9 @@ static void frame_configure(struct libdecor_frame *frame,
     libdecor_state_free(state);
 
     wl.configured = true;
+    wl.maximized = maximized;
+    if (!(wl.flags & QVF_FULLSCREEN))
+        VID_SyncMaximizedState(maximized);
 
     if (libdecor_frame_is_floating(wl.frame) && !maximized && !(wl.flags & QVF_FULLSCREEN))
         Cvar_SetByVar(vid_geometry, va("%dx%d", width, height), FROM_CODE);
@@ -848,7 +899,12 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
                             uint32_t name, const char *interface, uint32_t version)
 {
     if (!strcmp(interface, wl_compositor_interface.name)) {
-        wl.compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, 3);
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+        uint32_t bind_ver = version >= 6 ? 6 : (version >= 3 ? version : 3);
+#else
+        uint32_t bind_ver = 3;
+#endif
+        wl.compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, bind_ver);
         return;
     }
 
@@ -928,6 +984,12 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
 #if USE_WAYLAND_CONTENT_TYPE
     if (!strcmp(interface, wp_content_type_manager_v1_interface.name)) {
         wl.content_type_manager = wl_registry_bind(wl_registry, name, &wp_content_type_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    if (!strcmp(interface, xdg_activation_v1_interface.name)) {
+        wl.xdg_activation = wl_registry_bind(wl_registry, name, &xdg_activation_v1_interface, 1);
         return;
     }
 #endif
@@ -1017,6 +1079,10 @@ static void shutdown(void)
 #if USE_WAYLAND_CONTENT_TYPE
     DESTROY(wl.content_type, wp_content_type_v1_destroy);
     DESTROY(wl.content_type_manager, wp_content_type_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    DESTROY(wl.activation_token, xdg_activation_token_v1_destroy);
+    DESTROY(wl.xdg_activation, xdg_activation_v1_destroy);
 #endif
     DESTROY(wl.surface, wl_surface_destroy);
     DESTROY(wl.cursor_surface, wl_surface_destroy);
@@ -1777,6 +1843,64 @@ ENTRY POINT
 ===============================================================================
 */
 
+#if USE_WAYLAND_XDG_ACTIVATION
+static void activation_token_done(void *data,
+                                  struct xdg_activation_token_v1 *token,
+                                  const char *token_str)
+{
+    (void)data;
+    if (wl.xdg_activation && wl.surface && token_str && token_str[0]) {
+        xdg_activation_v1_activate(wl.xdg_activation, token_str, wl.surface);
+        wl_display_flush(wl.display);
+    }
+    if (wl.activation_token == token)
+        wl.activation_token = NULL;
+    xdg_activation_token_v1_destroy(token);
+}
+
+static const struct xdg_activation_token_v1_listener activation_token_listener = {
+    .done = activation_token_done,
+};
+#endif
+
+static void flash_window(bool urgent)
+{
+    (void)urgent;
+#if USE_WAYLAND_XDG_ACTIVATION
+    if (!wl.display || !wl.surface || !wl.xdg_activation)
+        return;
+    if (wl.activation_token) {
+        xdg_activation_token_v1_destroy(wl.activation_token);
+        wl.activation_token = NULL;
+    }
+    wl.activation_token = xdg_activation_v1_get_activation_token(wl.xdg_activation);
+    if (!wl.activation_token)
+        return;
+    xdg_activation_token_v1_add_listener(wl.activation_token, &activation_token_listener, NULL);
+    xdg_activation_token_v1_set_app_id(wl.activation_token, APPLICATION);
+    xdg_activation_token_v1_set_surface(wl.activation_token, wl.surface);
+    xdg_activation_token_v1_commit(wl.activation_token);
+    wl_display_flush(wl.display);
+#endif
+}
+
+static void set_maximized(bool maximized)
+{
+    if (!wl.frame || (wl.flags & QVF_FULLSCREEN))
+        return;
+    if (maximized)
+        libdecor_frame_set_maximized(wl.frame);
+    else
+        libdecor_frame_unset_maximized(wl.frame);
+    wl.maximized = maximized;
+    VID_SyncMaximizedState(maximized);
+}
+
+static bool is_maximized(void)
+{
+    return wl.maximized && !(wl.flags & QVF_FULLSCREEN);
+}
+
 static bool probe(void)
 {
     struct wl_display *dpy = wl_display_connect(NULL);
@@ -1806,6 +1930,9 @@ const vid_driver_t vid_wayland = {
     .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
     .set_screensaver_inhibit = set_screensaver_inhibit,
+    .flash_window = flash_window,
+    .set_maximized = set_maximized,
+    .is_maximized = is_maximized,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

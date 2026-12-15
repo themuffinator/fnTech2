@@ -367,6 +367,45 @@ static int test_screensaver_focus_loss_display_cycle_and_geometry(void)
     return 0;
 }
 
+static int test_hdr_occlusion_and_prev_display(void)
+{
+    /* Reverse monitor cycling helper */
+    CHECK(VID_PrevDisplayIndex(0, 0) == 0);
+    CHECK(VID_PrevDisplayIndex(0, 1) == 0);
+    CHECK(VID_PrevDisplayIndex(0, 3) == 2);
+    CHECK(VID_PrevDisplayIndex(2, 3) == 1);
+    CHECK(VID_PrevDisplayIndex(1, 3) == 0);
+    CHECK(VID_PrevDisplayIndex(-3, 3) == 0);
+    CHECK(VID_PrevDisplayIndex(99, 3) == 0);
+
+    /* HDR Auto / Force / Off policy */
+    CHECK(!VID_ShouldEnableHdrOutput(0, true));
+    CHECK(!VID_ShouldEnableHdrOutput(0, false));
+    CHECK(VID_ShouldEnableHdrOutput(1, false));
+    CHECK(VID_ShouldEnableHdrOutput(1, true));
+    CHECK(!VID_ShouldEnableHdrOutput(2, false)); /* Auto stays SDR on SDR monitor */
+    CHECK(VID_ShouldEnableHdrOutput(2, true));   /* Auto enables HDR on OS-HDR monitor */
+
+    /* HDR Paper-White Auto-Sync (0 = OS slider with [80, 500] safety clamp; fallback 200) */
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 240.0f) == 240.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 40.0f) == 80.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 900.0f) == 500.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 0.0f) == 200.0f);
+    CHECK(VID_ResolvePaperWhiteNits(-5.0f, 0.0f) == 200.0f);
+    CHECK(VID_ResolvePaperWhiteNits(180.0f, 320.0f) == 180.0f);
+    CHECK(VID_ResolvePaperWhiteNits(50.0f, 320.0f) == 80.0f);
+    CHECK(VID_ResolvePaperWhiteNits(1200.0f, 320.0f) == 500.0f);
+
+    /* Windowed occlusion throttling (only when fully occluded and NOT focused, or minimized) */
+    CHECK(!VID_ShouldThrottleOccluded(false, false, true));
+    CHECK(!VID_ShouldThrottleOccluded(false, false, false));
+    CHECK(!VID_ShouldThrottleOccluded(true, false, true));   /* focused window never throttled */
+    CHECK(VID_ShouldThrottleOccluded(true, false, false));   /* occluded + unfocused -> throttle */
+    CHECK(VID_ShouldThrottleOccluded(false, true, false));   /* minimized -> throttle */
+
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -378,6 +417,7 @@ int main(void)
     failures += test_resize_scheduler();
     failures += test_dpi_centering_and_unfocused_cap();
     failures += test_screensaver_focus_loss_display_cycle_and_geometry();
+    failures += test_hdr_occlusion_and_prev_display();
 
     if (failures) {
         fprintf(stderr, "window_management_tests: %d failure(s)\n", failures);

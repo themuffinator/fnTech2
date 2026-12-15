@@ -90,6 +90,7 @@ begin video
     pairs "unfocused fps cap" cl_maxfps_unfocused Unlimited 0 "15 FPS" 15 "30 FPS" 30 "60 FPS" 60 "120 FPS" 120
     toggle "keep screen awake" r_inhibitScreenSaver
     pairs "focus minimize" r_minimizeOnFocusLoss Auto -1 Never 0 Always 1
+    toggle "flash taskbar" cl_flashWindow
     pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
     toggle "classic map fixes" sv_map_fixes
     range "texture quality" gl_picmip 3 0 -1
@@ -289,7 +290,7 @@ begin effects
     toggle "world cel outlines" r_celShadingWorld
     toggle "surface light proxies" r_surfaceLightProxies
     strings "color pipeline" r_colorPipeline legacy linear
-    toggle "hdr display output" r_hdrDisplay
+    values "hdr display output" r_hdrDisplay "off" "force on" "auto (OS)"
     toggle "output dithering" r_outputDither
     values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
     values "player highlights" cl_playerHighlight "off" "rim" "outline" "both"

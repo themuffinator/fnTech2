@@ -184,6 +184,96 @@ static BOOL CALLBACK win_enum_monitor_proc(HMONITOR mon, HDC hdc, LPRECT rc, LPA
     return TRUE;
 }
 
+static void Win_PopulateDisplayHdrInfo(vid_display_info_t *displays, int count)
+{
+#if defined(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO) && defined(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL)
+    if (!displays || count <= 0)
+        return;
+
+    typedef LONG (WINAPI *pfnGetDisplayConfigBufferSizes)(UINT32, UINT32 *, UINT32 *);
+    typedef LONG (WINAPI *pfnQueryDisplayConfig)(UINT32, UINT32 *, DISPLAYCONFIG_PATH_INFO *,
+                                                 UINT32 *, DISPLAYCONFIG_MODE_INFO *,
+                                                 DISPLAYCONFIG_TOPOLOGY_ID *);
+    typedef LONG (WINAPI *pfnDisplayConfigGetDeviceInfo)(DISPLAYCONFIG_DEVICE_INFO_HEADER *);
+
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    if (!user32)
+        return;
+
+    pfnGetDisplayConfigBufferSizes fn_sizes =
+        (pfnGetDisplayConfigBufferSizes)(uintptr_t)GetProcAddress(user32, "GetDisplayConfigBufferSizes");
+    pfnQueryDisplayConfig fn_query =
+        (pfnQueryDisplayConfig)(uintptr_t)GetProcAddress(user32, "QueryDisplayConfig");
+    pfnDisplayConfigGetDeviceInfo fn_info =
+        (pfnDisplayConfigGetDeviceInfo)(uintptr_t)GetProcAddress(user32, "DisplayConfigGetDeviceInfo");
+    if (!fn_sizes || !fn_query || !fn_info)
+        return;
+
+    UINT32 path_count = 0, mode_count = 0;
+    if (fn_sizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS ||
+        path_count == 0 || mode_count == 0 || path_count > 128 || mode_count > 512)
+        return;
+
+    DISPLAYCONFIG_PATH_INFO *paths = Z_Mallocz(sizeof(*paths) * path_count);
+    DISPLAYCONFIG_MODE_INFO *modes = Z_Mallocz(sizeof(*modes) * mode_count);
+    if (fn_query(QDC_ONLY_ACTIVE_PATHS, &path_count, paths, &mode_count, modes, NULL) == ERROR_SUCCESS) {
+        for (UINT32 p = 0; p < path_count; p++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name;
+            memset(&src_name, 0, sizeof(src_name));
+            src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src_name.header.size = sizeof(src_name);
+            src_name.header.adapterId = paths[p].sourceInfo.adapterId;
+            src_name.header.id = paths[p].sourceInfo.id;
+            if (fn_info(&src_name.header) != ERROR_SUCCESS)
+                continue;
+
+            char gdi_name[64];
+            int n = WideCharToMultiByte(CP_ACP, 0, src_name.viewGdiDeviceName, -1,
+                                        gdi_name, (int)sizeof(gdi_name), NULL, NULL);
+            if (n <= 0)
+                continue;
+            gdi_name[sizeof(gdi_name) - 1] = '\0';
+
+            int match = -1;
+            for (int k = 0; k < count; k++) {
+                if (!Q_stricmp(displays[k].name, gdi_name)) {
+                    match = k;
+                    break;
+                }
+            }
+            if (match < 0)
+                continue;
+
+            DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO adv;
+            memset(&adv, 0, sizeof(adv));
+            adv.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+            adv.header.size = sizeof(adv);
+            adv.header.adapterId = paths[p].targetInfo.adapterId;
+            adv.header.id = paths[p].targetInfo.id;
+            if (fn_info(&adv.header) == ERROR_SUCCESS) {
+                displays[match].hdr_supported = (adv.advancedColorSupported != 0);
+                displays[match].hdr_enabled = (adv.advancedColorEnabled != 0);
+            }
+
+            DISPLAYCONFIG_SDR_WHITE_LEVEL sdr;
+            memset(&sdr, 0, sizeof(sdr));
+            sdr.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+            sdr.header.size = sizeof(sdr);
+            sdr.header.adapterId = paths[p].targetInfo.adapterId;
+            sdr.header.id = paths[p].targetInfo.id;
+            if (fn_info(&sdr.header) == ERROR_SUCCESS && sdr.SDRWhiteLevel > 0) {
+                displays[match].sdr_white_nits = (float)sdr.SDRWhiteLevel * 80.0f / 1000.0f;
+            }
+        }
+    }
+    Z_Free(modes);
+    Z_Free(paths);
+#else
+    (void)displays;
+    (void)count;
+#endif
+}
+
 int Win_GetDisplays(vid_display_info_t *out, int max_displays)
 {
     if (!out || max_displays <= 0)
@@ -198,6 +288,7 @@ int Win_GetDisplays(vid_display_info_t *out, int max_displays)
 
     // Put primary display at index 0 for predictable vid_display 0 behavior.
     VID_SortDisplaysPrimaryFirst(out, ctx.count);
+    Win_PopulateDisplayHdrInfo(out, ctx.count);
 
     return ctx.count;
 }
@@ -1784,6 +1875,8 @@ static void pos_changed_event(HWND wnd, const WINDOWPOS *pos)
     if (win.flags & QVF_FULLSCREEN)
         return;
 
+    VID_SyncMaximizedState(IsZoomed(wnd) != FALSE);
+
     if (!pos) {
         win.mode_changed |= MODE_STYLE;
         return;
@@ -2022,6 +2115,22 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         }
         break;
 
+    case WM_POWERBROADCAST:
+        if (wParam == PBT_APMSUSPEND) {
+            Win_SetScreenSaverInhibit(false);
+            if (win.active != ACT_MINIMIZED) {
+                win.active = ACT_MINIMIZED;
+                CL_Activate(ACT_MINIMIZED);
+            }
+            return TRUE;
+        }
+        if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+            win.display_topology_dirty = true;
+            VID_UpdatePowerAndFocusPolicies();
+            return TRUE;
+        }
+        break;
+
     case WM_DESTROY:
         KillTimer(hWnd, WIN_TIMER_TOPMOST);
         KillTimer(hWnd, WIN_TIMER_GAMMA);
@@ -2249,6 +2358,91 @@ void Win_SetScreenSaverInhibit(bool inhibit)
         SetThreadExecutionState(ES_CONTINUOUS);
         win.screensaver_inhibited = false;
     }
+}
+
+void Win_FlashWindow(bool urgent)
+{
+    if (win.headless || Com_IsHeadless() || !win.wnd)
+        return;
+
+    FLASHWINFO fi;
+    memset(&fi, 0, sizeof(fi));
+    fi.cbSize = sizeof(fi);
+    fi.hwnd = win.wnd;
+    fi.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+    fi.uCount = urgent ? 3u : 1u;
+    fi.dwTimeout = 0;
+    FlashWindowEx(&fi);
+}
+
+void Win_CenterWindow(void)
+{
+    if (win.headless || Com_IsHeadless() || !win.wnd || (win.flags & QVF_FULLSCREEN))
+        return;
+    if (IsIconic(win.wnd))
+        return;
+    if (IsZoomed(win.wnd))
+        ShowWindow(win.wnd, SW_RESTORE);
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0)
+        return;
+
+    RECT wr;
+    if (!GetWindowRect(win.wnd, &wr))
+        return;
+    int outer_w = wr.right - wr.left;
+    int outer_h = wr.bottom - wr.top;
+    if (outer_w <= 0 || outer_h <= 0)
+        return;
+
+    int target_idx = VID_GetDisplayIndex();
+    if (target_idx < 0 || target_idx >= count)
+        target_idx = 0;
+
+    vid_window_pos_t pos = VID_CenterWindowOnDisplay(
+        outer_w, outer_h, (vid_window_insets_t){ 0, 0, 0, 0 },
+        displays, count, target_idx, NULL);
+    SetWindowPos(win.wnd, NULL, pos.x, pos.y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void Win_SetMaximized(bool maximized)
+{
+    if (win.headless || Com_IsHeadless() || !win.wnd || (win.flags & QVF_FULLSCREEN))
+        return;
+    ShowWindow(win.wnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
+    VID_SyncMaximizedState(maximized);
+}
+
+bool Win_IsMaximized(void)
+{
+    if (!win.wnd || (win.flags & QVF_FULLSCREEN))
+        return false;
+    return IsZoomed(win.wnd) != FALSE;
+}
+
+bool Win_GetWindowHdrState(bool *hdr_enabled, float *sdr_white_nits, float *hdr_headroom)
+{
+    char dev[CCHDEVICENAME];
+    if (!Win_GetWindowMonitorDevice(win.wnd, dev, sizeof(dev)))
+        return false;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+    for (int i = 0; i < count; i++) {
+        if (!Q_stricmp(displays[i].name, dev)) {
+            if (hdr_enabled)
+                *hdr_enabled = displays[i].hdr_enabled;
+            if (sdr_white_nits)
+                *sdr_white_nits = displays[i].sdr_white_nits;
+            if (hdr_headroom)
+                *hdr_headroom = displays[i].hdr_headroom > 1.0f ? displays[i].hdr_headroom : 1.0f;
+            return displays[i].hdr_supported || displays[i].hdr_enabled || displays[i].sdr_white_nits > 0.0f;
+        }
+    }
+    return false;
 }
 
 /*

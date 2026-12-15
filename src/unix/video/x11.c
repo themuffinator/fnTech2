@@ -221,6 +221,8 @@ static struct {
         Atom    current_desktop;
         Atom    motif_hints;
         Atom    bypass_compositor;
+        Atom    demands_attention;
+        Atom    moveresize;
     } atom;
 
     struct {
@@ -566,7 +568,8 @@ static bool init(void)
         .colormap = XCreateColormap(x11.dpy, x11.root, visual, AllocNone),
         .event_mask = StructureNotifyMask | ExposureMask | FocusChangeMask |
             KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-            PointerMotionMask | PropertyChangeMask | EnterWindowMask | LeaveWindowMask,
+            PointerMotionMask | PropertyChangeMask | EnterWindowMask | LeaveWindowMask |
+            VisibilityChangeMask,
     };
 
     VID_GetGeometry(&x11.rc);
@@ -613,6 +616,8 @@ static bool init(void)
     x11.atom.current_desktop = XA(_NET_CURRENT_DESKTOP);
     x11.atom.motif_hints = XA(_MOTIF_WM_HINTS);
     x11.atom.bypass_compositor = XA(_NET_WM_BYPASS_COMPOSITOR);
+    x11.atom.demands_attention = XA(_NET_WM_STATE_DEMANDS_ATTENTION);
+    x11.atom.moveresize = XA(_NET_WM_MOVERESIZE);
 
     int nitems;
     Atom *list = get_prop_list(x11.root, XA(_NET_SUPPORTED), XA_ATOM, 32, &nitems);
@@ -1785,6 +1790,33 @@ static void button_event(XButtonEvent *event)
         return;
     }
 
+    // Alt + Left-click starts a native EWMH window move on borderless windows
+    if (event->type == ButtonPress && event->button == Button1 &&
+        (event->state & Mod1Mask) && !(x11.flags & QVF_FULLSCREEN) &&
+        r_noborder && r_noborder->integer != 0 && !x11.mouse.mode.relative_motion &&
+        !Com_IsHeadless() && x11.atom.moveresize) {
+        XUngrabPointer(x11.dpy, CurrentTime);
+        XEvent ev = {
+            .xclient = {
+                .type = ClientMessage,
+                .window = x11.win,
+                .message_type = x11.atom.moveresize,
+                .format = 32,
+                .data.l = {
+                    event->x_root,
+                    event->y_root,
+                    8, /* _NET_WM_MOVERESIZE_MOVE */
+                    Button1,
+                    1, /* normal application */
+                }
+            }
+        };
+        XSendEvent(x11.dpy, x11.root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+        XFlush(x11.dpy);
+        return;
+    }
+
     int key = buttontab[event->button - 1];
     if (IN_GetPointerMode().report_absolute) {
         in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
@@ -1849,6 +1881,8 @@ static void property_event(XPropertyEvent *event)
 
     x11.maximized = maximized;
     x11.hidden = hidden;
+    if (!fs)
+        VID_SyncMaximizedState(maximized);
 
     bool was_fs = x11.flags & QVF_FULLSCREEN;
     if (fs)
@@ -2075,8 +2109,12 @@ static void pump_events(void)
                 x11_ensure_window_on_screen();
             break;
         case Expose:
+            VID_NotifyWindowOccluded(false);
             if (event.xexpose.count == 0 && x11.placement_pending)
                 x11_ensure_window_on_screen();
+            break;
+        case VisibilityNotify:
+            VID_NotifyWindowOccluded(event.xvisibility.state == VisibilityFullyObscured);
             break;
         case FocusIn:
         case FocusOut:
@@ -2327,6 +2365,87 @@ static void set_clipboard_data(const char *data)
         x11.clipboard_data = Z_CopyString(data);
 }
 
+static void flash_window(bool urgent)
+{
+    (void)urgent;
+    if (!x11.dpy || !x11.win || !x11.atom.wm_state || !x11.atom.demands_attention || Com_IsHeadless())
+        return;
+
+    XEvent ev = {
+        .xclient = {
+            .type = ClientMessage,
+            .window = x11.win,
+            .message_type = x11.atom.wm_state,
+            .format = 32,
+            .data.l = {
+                1, /* _NET_WM_STATE_ADD */
+                (long)x11.atom.demands_attention,
+                0,
+                1,
+                0,
+            }
+        }
+    };
+    XSendEvent(x11.dpy, x11.root, False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(x11.dpy);
+}
+
+static void center_window(void)
+{
+    if (!x11.dpy || !x11.win || (x11.flags & QVF_FULLSCREEN) || Com_IsHeadless())
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = get_displays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0)
+        return;
+
+    int target_idx = VID_GetDisplayIndex();
+    if (target_idx < 0 || target_idx >= count)
+        target_idx = 0;
+
+    vid_window_insets_t insets = x11_get_frame_insets();
+    vid_window_pos_t placed = VID_CenterWindowOnDisplay(
+        x11.rc.width, x11.rc.height, insets, displays, count, target_idx, NULL);
+    vid_window_pos_t outer = VID_OuterOriginFromClient(placed, insets);
+    XMoveWindow(x11.dpy, x11.win, outer.x, outer.y);
+    XFlush(x11.dpy);
+}
+
+static void set_maximized(bool maximized)
+{
+    if (!x11.dpy || !x11.win || (x11.flags & QVF_FULLSCREEN) || Com_IsHeadless())
+        return;
+    if (!x11.atom.wm_state || !x11.atom.max_horz || !x11.atom.max_vert)
+        return;
+
+    XEvent ev = {
+        .xclient = {
+            .type = ClientMessage,
+            .window = x11.win,
+            .message_type = x11.atom.wm_state,
+            .format = 32,
+            .data.l = {
+                maximized ? 1 : 0,
+                (long)x11.atom.max_horz,
+                (long)x11.atom.max_vert,
+                1,
+                0,
+            }
+        }
+    };
+    XSendEvent(x11.dpy, x11.root, False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(x11.dpy);
+    VID_SyncMaximizedState(maximized);
+}
+
+static bool is_maximized(void)
+{
+    return x11.maximized && !(x11.flags & QVF_FULLSCREEN);
+}
+
 static bool probe(void)
 {
     Display *dpy = XOpenDisplay(NULL);
@@ -2356,6 +2475,10 @@ const vid_driver_t vid_x11 = {
     .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
     .set_screensaver_inhibit = set_screensaver_inhibit,
+    .flash_window = flash_window,
+    .center_window = center_window,
+    .set_maximized = set_maximized,
+    .is_maximized = is_maximized,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

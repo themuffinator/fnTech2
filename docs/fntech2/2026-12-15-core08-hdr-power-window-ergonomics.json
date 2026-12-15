@@ -1,0 +1,118 @@
+{
+  "record": "2026-12-15-core08-hdr-power-window-ergonomics",
+  "record_date": "2026-12-15",
+  "roadmap_tasks_closed": [
+    "CORE-08"
+  ],
+  "verdict": "PASS",
+  "automated_tests": [
+    {
+      "platform": "windows-x64",
+      "build_dir": "meson/build/win64-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "core_features_tests",
+        "renderer_tests",
+        "launcher_core_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "linux-x64-wsl2",
+      "build_dir": "/tmp/core08-linux64",
+      "targets_built": 1012,
+      "wayland_fractional_scale": true,
+      "wayland_idle_inhibit": true,
+      "wayland_tearing_control": true,
+      "wayland_content_type": true,
+      "wayland_xdg_activation": true,
+      "x11_moveresize_and_visibility": true,
+      "vulkan": true,
+      "modified_c_werror_count": 13,
+      "suites": [
+        "presets_tests",
+        "window_management_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "python-contracts",
+      "suites": [
+        "window_management_source_tests.py",
+        "roadmap_contract_tests.py",
+        "docs_links_tests.py",
+        "generate_docs_tests.py"
+      ],
+      "result": "PASS"
+    }
+  ],
+  "live_probes": {
+    "win64_vulkan_hdr_auto_and_fse": {
+      "rc": 0,
+      "profile": "q2re",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "maint1": 1,
+      "compat_modes": 3,
+      "present_wait_supported": true,
+      "fse_supported": true,
+      "fse_active_default": false,
+      "os_hdr_enabled": false,
+      "r_hdrDisplay_auto_effective": "sdr",
+      "paper_white_auto_nits": 200,
+      "screenshot_bytes": 91981
+    },
+    "win64_classic_video_gl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "os_hdr_enabled": false,
+      "screenshot_bytes": 22936
+    },
+    "win64_sdl3": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "sdl",
+      "sdl_version": "3.4.22",
+      "dpi_scale": 1.5,
+      "os_hdr_enabled": false
+    },
+    "win32_q2_gl": {
+      "rc": 0,
+      "profile": "q2",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "dpi_scale": 1.5,
+      "os_hdr_enabled": false
+    },
+    "launcher_cards": {
+      "rc": 0,
+      "tool": "fntech2-launcher",
+      "badges": ["Vulkan", "Windowed", "Display 1", "HDR Auto"],
+      "screenshot_bytes": 83176
+    },
+    "launcher_edit_dialog": {
+      "rc": 0,
+      "tool": "fntech2-launcher",
+      "preview": "edit",
+      "reset_button_visible": true,
+      "hdr_override": 2,
+      "screenshot_bytes": 145465
+    }
+  }
+}

@@ -53,6 +53,7 @@ struct LaunchRequest {
     std::string renderer;    // "" = default, "opengl" or "vulkan" (+set r_renderer)
     std::string resolution;  // "" = default, "WxH" windowed size (+set vid_geometry)
     int centerWindow = -1;   // -1 = default, 0 = remember position, 1 = centered (+set r_centerWindow)
+    int hdr = -1;            // -1 = default, 0 = Off (SDR), 1 = Force HDR, 2 = Auto OS HDR (+set r_hdrDisplay)
     std::string arguments;   // the player's extra command line
 };
 
@@ -75,6 +76,7 @@ const char *DisplayModeName(int mode);
 const char *DisplayBorderName(int noborder);
 const char *DisplayRendererName(const std::string &renderer);
 const char *DisplayCenterName(int centerWindow);
+const char *DisplayHdrName(int hdr);
 bool IsValidRendererOverride(const std::string &renderer);
 bool IsValidDisplayResolution(const std::string &resolution);
 

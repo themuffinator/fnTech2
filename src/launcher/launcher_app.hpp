@@ -106,6 +106,7 @@ private:
 		std::string renderer;
 		std::string resolution;
 		int centerWindow = -1;
+		int hdr = -1;
 		int mode = 0;
 		bool useCompanionModule = false;
 		std::string companionModuleDir;

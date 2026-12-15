@@ -37,6 +37,7 @@ struct ModLaunchPreset {
 	std::string renderer;  // "" = engine default, "opengl" or "vulkan" (+set r_renderer)
 	std::string resolution;// "" = engine default, "WxH" windowed size (+set vid_geometry)
 	int centerWindow = -1; // -1 = engine default, 0 = remember position, 1 = centered (+set r_centerWindow)
+	int hdr = -1;          // -1 = engine default, 0 = Off (SDR), 1 = Force HDR, 2 = Auto OS HDR (+set r_hdrDisplay)
 	std::string arguments;
 	bool useCompanionModule = false;
 	std::string companionModuleDir;
@@ -54,6 +55,7 @@ struct InstallationPrefs {
 	std::string renderer;  // "" = default, "opengl" or "vulkan" (+set r_renderer)
 	std::string resolution;// "" = default, "WxH" windowed size (+set vid_geometry)
 	int centerWindow = -1; // -1 = default, 0 = remember position, 1 = centered (+set r_centerWindow)
+	int hdr = -1;          // -1 = default, 0 = Off (SDR), 1 = Force HDR, 2 = Auto OS HDR (+set r_hdrDisplay)
 	std::string arguments; // extra engine command line
 	bool useCompanionModule = false;
 	std::string companionModuleDir; // user-supplied GPL companion game-module directory (+set sys_gamelibpath)

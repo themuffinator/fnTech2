@@ -198,6 +198,11 @@ const vid_driver_t vid_win32egl = {
     .update_gamma = Win_UpdateGamma,
     .update_icon = Win_UpdateIcon,
     .set_screensaver_inhibit = Win_SetScreenSaverInhibit,
+    .flash_window = Win_FlashWindow,
+    .center_window = Win_CenterWindow,
+    .set_maximized = Win_SetMaximized,
+    .is_maximized = Win_IsMaximized,
+    .get_window_hdr_state = Win_GetWindowHdrState,
 
     .get_proc_addr = egl_get_proc_addr,
     .swap_buffers = egl_swap_buffers,

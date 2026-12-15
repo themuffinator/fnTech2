@@ -92,6 +92,11 @@ if wl_fs.exists(wl_content_type_xml)
   wayland_protocols += ['staging/content-type/content-type-v1.xml']
   config.set10('USE_WAYLAND_CONTENT_TYPE', true)
 endif
+wl_xdg_activation_xml = wl_protocols_dir / 'staging/xdg-activation/xdg-activation-v1.xml'
+if wl_fs.exists(wl_xdg_activation_xml)
+  wayland_protocols += ['staging/xdg-activation/xdg-activation-v1.xml']
+  config.set10('USE_WAYLAND_XDG_ACTIVATION', true)
+endif
 wl_protocols_source = []
 wl_protocols_headers = []
 

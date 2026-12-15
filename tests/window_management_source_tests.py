@@ -484,3 +484,169 @@ def test_core07_sleep_inhibit_linux_hints_vulkan_maint1_classic_parity_and_launc
         "SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN",
     ):
         assert tok in l_app_cpp, f"Missing {tok} in src/launcher/launcher_app.cpp"
+
+
+def test_core08_hdr_power_occlusion_flash_fse_and_launcher_contracts() -> None:
+    # 1. Shared video contracts: HDR/paper-white auto-sync, occlusion, flash, prevDisplay, center, maximized, F11, safe recovery
+    video_h = _read("inc/client/video.h")
+    refresh_c = _read("src/client/refresh.c")
+    keys_c = _read("src/client/keys.c")
+    client_main = _read("src/client/main.c")
+    screen_c = _read("src/client/screen.c")
+
+    for tok in (
+        "hdr_supported",
+        "hdr_enabled",
+        "sdr_white_nits",
+        "hdr_headroom",
+        "flash_window",
+        "center_window",
+        "set_maximized",
+        "is_maximized",
+        "get_window_hdr_state",
+        "VID_PrevDisplayIndex(",
+        "VID_ShouldEnableHdrOutput(",
+        "VID_ResolvePaperWhiteNits(",
+        "VID_ShouldThrottleOccluded(",
+        "VID_FlashWindow(",
+        "VID_GetActiveDisplayHdrState(",
+        "VID_GetEffectivePaperWhiteNits(",
+    ):
+        assert tok in video_h, f"Missing {tok} in inc/client/video.h"
+
+    for tok in (
+        'Cvar_Get("cl_flashWindow"',
+        'Cvar_Get("vid_maximized"',
+        'Cmd_AddCommand("vid_prevDisplay"',
+        'Cmd_AddCommand("vid_center"',
+        "VID_SyncMaximizedState(",
+        "VID_NotifyWindowOccluded(",
+        "VID_FlashWindow(",
+        "VID_GetActiveDisplayHdrState(",
+        "VID_GetEffectivePaperWhiteNits(",
+        "retrying with safe primary windowed defaults",
+    ):
+        assert tok in refresh_c, f"Missing {tok} in src/client/refresh.c"
+
+    assert "K_F11" in keys_c and "VID_ToggleFullscreen" in keys_c
+    assert "VID_ShouldThrottleOccluded(" in client_main
+    assert "VID_FlashWindow(false)" in screen_c
+
+    # 2. Win32 DISPLAYCONFIG HDR, WM_POWERBROADCAST, FlashWindowEx, center/maximize hooks
+    win_c = _read("src/windows/client.c")
+    wgl_c = _read("src/windows/wgl.c")
+    egl_c = _read("src/windows/egl.c")
+    for tok in (
+        "DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO",
+        "DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL",
+        "WM_POWERBROADCAST",
+        "PBT_APMSUSPEND",
+        "PBT_APMRESUMEAUTOMATIC",
+        "FlashWindowEx(",
+        "Win_FlashWindow(",
+        "Win_CenterWindow(",
+        "Win_SetMaximized(",
+        "Win_IsMaximized(",
+        "Win_GetWindowHdrState(",
+    ):
+        assert tok in win_c, f"Missing {tok} in src/windows/client.c"
+    for drv_name, drv_src in (("wgl.c", wgl_c), ("egl.c", egl_c)):
+        for tok in (
+            ".flash_window = Win_FlashWindow",
+            ".center_window = Win_CenterWindow",
+            ".set_maximized = Win_SetMaximized",
+            ".is_maximized = Win_IsMaximized",
+            ".get_window_hdr_state = Win_GetWindowHdrState",
+        ):
+            assert tok in drv_src, f"Missing {tok} in src/windows/{drv_name}"
+
+    # 3. SDL3 HDR state, occlusion, flash, center/maximize hooks
+    sdl_c = _read("src/unix/video/sdl.c")
+    for tok in (
+        "SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN",
+        "SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN",
+        "SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT",
+        "SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT",
+        "SDL_EVENT_WINDOW_HDR_STATE_CHANGED",
+        "SDL_FlashWindow(",
+        "VID_NotifyWindowOccluded(",
+        "VID_SyncMaximizedState(",
+        ".flash_window = flash_window",
+        ".center_window = center_window",
+        ".set_maximized = set_maximized",
+        ".is_maximized = is_maximized",
+        ".get_window_hdr_state = get_window_hdr_state",
+    ):
+        assert tok in sdl_c, f"Missing {tok} in src/unix/video/sdl.c"
+
+    # 4. Native Linux X11 (_NET_WM_MOVERESIZE, VisibilityNotify, DEMANDS_ATTENTION) & Wayland (xdg_activation_v1, v6 preferred_buffer_scale)
+    x11_c = _read("src/unix/video/x11.c")
+    wl_c = _read("src/unix/video/wayland.c")
+    unix_vid_meson = _read("src/unix/video/meson.build")
+    for tok in (
+        "_NET_WM_STATE_DEMANDS_ATTENTION",
+        "_NET_WM_MOVERESIZE",
+        "VisibilityChangeMask",
+        "VisibilityNotify",
+        "VID_NotifyWindowOccluded(",
+        "VID_SyncMaximizedState(",
+        ".flash_window = flash_window",
+        ".center_window = center_window",
+        ".set_maximized = set_maximized",
+        ".is_maximized = is_maximized",
+    ):
+        assert tok in x11_c, f"Missing {tok} in src/unix/video/x11.c"
+
+    assert "USE_WAYLAND_XDG_ACTIVATION" in unix_vid_meson and "USE_WAYLAND_XDG_ACTIVATION" in wl_c
+    for tok in (
+        "xdg_activation_v1",
+        "WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION",
+        "preferred_buffer_scale",
+        "VID_SyncMaximizedState(",
+        ".flash_window = flash_window",
+        ".set_maximized = set_maximized",
+        ".is_maximized = is_maximized",
+    ):
+        assert tok in wl_c, f"Missing {tok} in src/unix/video/wayland.c"
+
+    # 5. Vulkan VK_EXT_full_screen_exclusive + HDR Auto-Sync in GL & Vulkan
+    vk_h = _read("src/rend_vk/vk_local.h")
+    vk_main = _read("src/rend_vk/vk_main.c")
+    vk_pp = _read("src/rend_vk/vk_postprocess.c")
+    gl_main = _read("src/refresh/main.c")
+    for tok in (
+        "VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME",
+        "VkSurfaceFullScreenExclusiveWin32InfoEXT",
+        "VkSurfaceFullScreenExclusiveInfoEXT",
+        "VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT",
+        "r_vk_exclusive_fullscreen",
+        "VID_GetActiveDisplayHdrState(",
+        "VID_ShouldEnableHdrOutput(",
+        "VID_GetEffectivePaperWhiteNits(",
+    ):
+        assert tok in vk_main, f"Missing {tok} in src/rend_vk/vk_main.c"
+    assert "full_screen_exclusive_supported" in vk_h and "full_screen_exclusive_active" in vk_h
+    assert "VID_GetEffectivePaperWhiteNits(" in vk_pp
+    assert "VID_GetEffectivePaperWhiteNits(" in gl_main
+
+    # 6. Classic UI, Modern UI, Launcher & CVARS.md
+    menu_c = _read("src/client/ui/menu.c")
+    q2pro_menu = _read("src/client/ui/q2pro.menu")
+    rml_host_c = _read("src/client/ui_rmlui/rml_host.c")
+    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    l_settings_h = _read("src/launcher/launcher_settings.hpp")
+    l_launch_cpp = _read("src/launcher/launcher_launch.cpp")
+    l_app_cpp = _read("src/launcher/launcher_app.cpp")
+    cvars_md = _read("docs/CVARS.md")
+
+    assert " [HDR]" in menu_c and " [HDR]" in rml_host_c
+    assert 'toggle "flash taskbar" cl_flashWindow' in q2pro_menu
+    assert '"cl_flashWindow"' in rml_cpp
+    assert '"r_vk_exclusive_fullscreen"' in rml_cpp
+    assert '"HDR (Auto OS)"' in rml_cpp
+    assert '"r_hdrOutputPaperWhite"' in rml_cpp
+    assert "int hdr = -1;" in l_settings_h
+    assert '"r_hdrDisplay"' in l_launch_cpp and "DisplayHdrName(" in l_launch_cpp
+    assert "Reset display overrides" in l_app_cpp and '"HDR Auto"' in l_app_cpp
+    for tok in ("`cl_flashWindow`", "`vid_maximized`", "`r_vk_exclusive_fullscreen`", "`r_hdrOutputPaperWhite`"):
+        assert tok in cvars_md, f"Missing {tok} in docs/CVARS.md"

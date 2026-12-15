@@ -2132,17 +2132,18 @@ static void DisplayDevice_Push(menuSpinControl_t *s)
     vid_display_info_t displays[VID_MAX_DISPLAYS];
     int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
     for (int i = 0; i < count; i++) {
-        char label[64];
+        char label[80];
         char val[16];
+        const char *hdr = displays[i].hdr_enabled ? " [HDR]" : "";
+        const char *pri = displays[i].primary ? "*" : "";
         if (displays[i].refresh_rate > 0) {
-            Q_snprintf(label, sizeof(label), "%d: %dx%d@%dHz%s",
+            Q_snprintf(label, sizeof(label), "%d: %dx%d@%dHz%s%s",
                        i + 1, displays[i].width, displays[i].height,
-                       displays[i].refresh_rate,
-                       displays[i].primary ? "*" : "");
+                       displays[i].refresh_rate, hdr, pri);
         } else {
-            Q_snprintf(label, sizeof(label), "%d: %dx%d%s",
+            Q_snprintf(label, sizeof(label), "%d: %dx%d%s%s",
                        i + 1, displays[i].width, displays[i].height,
-                       displays[i].primary ? "*" : "");
+                       hdr, pri);
         }
         Q_snprintf(val, sizeof(val), "%d", i);
         AudioDevice_AddEntry(&ctx, label, val);

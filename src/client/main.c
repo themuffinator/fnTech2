@@ -3792,8 +3792,11 @@ void CL_UpdateFrameTimes(void)
     if (com_timedemo->integer) {
         // timedemo just runs at full speed
         sync_mode = SYNC_TIMEDEMO;
-    } else if (cls.active == ACT_MINIMIZED && !Com_IsHeadless()) {
-        // run at 10 fps if minimized
+    } else if ((cls.active == ACT_MINIMIZED ||
+                VID_ShouldThrottleOccluded(VID_IsWindowOccluded(), false,
+                                           cls.active == ACT_ACTIVATED)) &&
+               !Com_IsHeadless()) {
+        // run at 10 fps if minimized or fully occluded while unfocused
         main_msec = fps_to_msec(10);
         main_usec = fps_to_usec(10);
         sync_mode = SYNC_SLEEP_10;

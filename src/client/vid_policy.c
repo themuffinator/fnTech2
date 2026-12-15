@@ -526,6 +526,46 @@ int VID_NextDisplayIndex(int current_display, int display_count)
     return (current_display + 1) % display_count;
 }
 
+int VID_PrevDisplayIndex(int current_display, int display_count)
+{
+    if (display_count <= 1)
+        return 0;
+    if (current_display < 0 || current_display >= display_count)
+        return 0;
+    return (current_display + display_count - 1) % display_count;
+}
+
+bool VID_ShouldEnableHdrOutput(int hdr_cvar, bool os_hdr_enabled)
+{
+    if (hdr_cvar == 1)
+        return true;
+    if (hdr_cvar >= 2)
+        return os_hdr_enabled;
+    return false;
+}
+
+float VID_ResolvePaperWhiteNits(float paper_white_cvar, float os_sdr_white_nits)
+{
+    float chosen = 200.0f;
+    if (isfinite(paper_white_cvar) && paper_white_cvar > 0.0f) {
+        chosen = paper_white_cvar;
+    } else if (isfinite(os_sdr_white_nits) && os_sdr_white_nits > 0.0f) {
+        chosen = os_sdr_white_nits;
+    }
+    if (chosen < 80.0f)
+        chosen = 80.0f;
+    if (chosen > 500.0f)
+        chosen = 500.0f;
+    return chosen;
+}
+
+bool VID_ShouldThrottleOccluded(bool occluded, bool minimized, bool focused)
+{
+    if (minimized)
+        return true;
+    return occluded && !focused;
+}
+
 bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
                               int x, int y, char *out, size_t out_size)
 {

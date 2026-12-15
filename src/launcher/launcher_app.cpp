@@ -603,6 +603,7 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 			request.renderer = prefs->renderer;
 			request.resolution = prefs->resolution;
 			request.centerWindow = prefs->centerWindow;
+			request.hdr = prefs->hdr;
 		}
 		request.arguments = prefs->arguments;
 		if ( prefs->useCompanionModule && !prefs->companionModuleDir.empty() ) {
@@ -1587,6 +1588,20 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	if ( prefs && mode && mode->supports_mods && !prefs->mod.empty() ) tags.push_back( { "Mod: " + ModDisplayName( prefs->mod, mode ), palette.textSecondary, false } );
 	if ( prefs && !prefs->map.empty() ) tags.push_back( { "Map: " + prefs->map, palette.textSecondary, false } );
 	if ( prefs && prefs->skill >= 0 && prefs->skill <= 3 ) tags.push_back( { SkillDisplayName( prefs->skill ), palette.textSecondary, false } );
+	if ( prefs && !prefs->renderer.empty() ) {
+		tags.push_back( { DisplayRendererName( prefs->renderer ), palette.accent, false } );
+	}
+	if ( prefs && prefs->displayMode >= 0 && prefs->displayMode <= 2 ) {
+		static const char *const kShortMode[] = { "Windowed", "Borderless", "Exclusive" };
+		tags.push_back( { kShortMode[prefs->displayMode], palette.textSecondary, false } );
+	}
+	if ( prefs && prefs->displayIndex >= 0 ) {
+		tags.push_back( { "Display " + std::to_string( prefs->displayIndex + 1 ), palette.textSecondary, false } );
+	}
+	if ( prefs && prefs->hdr >= 0 && prefs->hdr <= 2 ) {
+		static const char *const kShortHdr[] = { "SDR", "HDR", "HDR Auto" };
+		tags.push_back( { kShortHdr[prefs->hdr], prefs->hdr >= 1 ? palette.accent : palette.textSecondary, false } );
+	}
 	const float tagHeight = ui_.S( 21.0f );
 	const float tagGap = ui_.S( 6.0f );
 	auto tagsWidth = [&]() {
@@ -2101,6 +2116,7 @@ void App::DrawEditDialog()
 			edit_.renderer = prefs ? prefs->renderer : "";
 			edit_.resolution = prefs ? prefs->resolution : "";
 			edit_.centerWindow = prefs ? prefs->centerWindow : -1;
+			edit_.hdr = prefs ? prefs->hdr : -1;
 			edit_.displayLabels = EnumerateLauncherDisplays();
 			edit_.useCompanionModule = prefs ? prefs->useCompanionModule : false;
 			edit_.companionModuleDir = prefs ? prefs->companionModuleDir : "";
@@ -2267,7 +2283,34 @@ void App::DrawEditDialog()
 		const float modeWidth = width * 0.34f - gap * 0.67f;
 		const float monWidth = width * 0.36f - gap * 0.67f;
 		const float borderWidth = width - modeWidth - monWidth - gap * 2.0f;
-		label( "Display mode, monitor, and window frame" );
+		const bool hasDisplayOverrides = ( edit_.displayMode >= 0 || edit_.displayIndex >= 0 ||
+			edit_.noborder >= 0 || !edit_.renderer.empty() || !edit_.resolution.empty() ||
+			edit_.centerWindow >= 0 || edit_.hdr >= 0 );
+		ImGui::Dummy( ImVec2( 0.0f, ui_.S( 4.0f ) ) );
+		const ImVec2 headingAt = ImGui::GetCursorScreenPos();
+		const gui::Typeface headingFace = ui_.Medium( 13.0f );
+		const char *headingText = "Display mode, monitor, and window frame";
+		const float headingH = ui_.Measure( headingFace, headingText ).y;
+		const float resetH = ui_.S( 24.0f );
+		const float rowHeadH = hasDisplayOverrides ? std::max( headingH, resetH ) : headingH;
+		ui_.Text( draw, headingFace, ImVec2( headingAt.x, headingAt.y + ( rowHeadH - headingH ) * 0.5f ),
+			palette.textSecondary, headingText );
+		if ( hasDisplayOverrides ) {
+			const float resetW = ui_.ButtonWidth( "Reset display overrides", resetH, true );
+			ImGui::SetCursorScreenPos( ImVec2( headingAt.x + width - resetW,
+				headingAt.y + ( rowHeadH - resetH ) * 0.5f ) );
+			if ( ui_.Button( "##reset-display-overrides", "Reset display overrides", ButtonKind::Subtle,
+					resetH, resetW, true, Icon::Refresh, true ) ) {
+				edit_.displayMode = -1;
+				edit_.displayIndex = -1;
+				edit_.noborder = -1;
+				edit_.renderer.clear();
+				edit_.resolution.clear();
+				edit_.centerWindow = -1;
+				edit_.hdr = -1;
+			}
+		}
+		ImGui::SetCursorScreenPos( ImVec2( headingAt.x, headingAt.y + rowHeadH + ui_.S( 4.0f ) ) );
 		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
 		if ( BeginComboField( "##edit-display-mode",
 				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayModeName( edit_.displayMode ), modeWidth - ui_.S( 28.0f ) ),
@@ -2317,11 +2360,13 @@ void App::DrawEditDialog()
 	}
 	{
 		const float gap = ui_.S( 10.0f );
-		const float rendWidth = width * 0.34f - gap * 0.67f;
-		const float resWidth = width * 0.36f - gap * 0.67f;
-		const float centerWidth = width - rendWidth - resWidth - gap * 2.0f;
+		const float usable = width - gap * 3.0f;
+		const float rendWidth = usable * 0.23f;
+		const float resWidth = usable * 0.24f;
+		const float centerWidth = usable * 0.27f;
+		const float hdrWidth = usable - rendWidth - resWidth - centerWidth;
 		const bool fullscreenSelected = ( edit_.displayMode > 0 );
-		label( "Renderer, window size, and centering" );
+		label( "Renderer, window size, centering, and HDR" );
 		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
 		if ( BeginComboField( "##edit-renderer",
 				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayRendererName( edit_.renderer ), rendWidth - ui_.S( 28.0f ) ),
@@ -2365,6 +2410,15 @@ void App::DrawEditDialog()
 			ImGui::EndCombo();
 		}
 		ImGui::EndDisabled();
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + rendWidth + resWidth + centerWidth + gap * 3.0f, rowPos.y ) );
+		if ( BeginComboField( "##edit-hdr",
+				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayHdrName( edit_.hdr ), hdrWidth - ui_.S( 28.0f ) ),
+				hdrWidth ) ) {
+			for ( int h = -1; h <= 2; ++h ) {
+				if ( ImGui::Selectable( DisplayHdrName( h ), edit_.hdr == h ) ) edit_.hdr = h;
+			}
+			ImGui::EndCombo();
+		}
 	}
 	label( "Extra command line" );
 	ImGui::SetNextItemWidth( width );
@@ -2390,6 +2444,7 @@ void App::DrawEditDialog()
 	request.renderer = edit_.renderer;
 	request.resolution = edit_.resolution;
 	request.centerWindow = edit_.centerWindow;
+	request.hdr = edit_.hdr;
 	request.arguments = edit_.arguments;
 	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
 		request.gameLibPath = edit_.companionModuleDir;
@@ -2469,6 +2524,7 @@ void App::DrawEditDialog()
 		prefs.renderer = edit_.renderer;
 		prefs.resolution = edit_.resolution;
 		prefs.centerWindow = edit_.centerWindow;
+		prefs.hdr = edit_.hdr;
 		prefs.arguments = edit_.arguments;
 		prefs.useCompanionModule = edit_.useCompanionModule;
 		prefs.companionModuleDir = edit_.companionModuleDir;
