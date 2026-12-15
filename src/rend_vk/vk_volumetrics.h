@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 bool VK_Volumetrics_Init(vk_context_t *ctx);
 void VK_Volumetrics_Shutdown(vk_context_t *ctx);
+void VK_Volumetrics_OnSwapchainRecreated(void);
 
 bool VK_Volumetrics_NeedsSafeResourceUpdate(void);
 void VK_Volumetrics_SyncResources(vk_context_t *ctx);

@@ -96,7 +96,20 @@ typedef struct {
     uint32_t vertex_flags;
     vec3_t center;
     int32_t next_visible;
+    uint32_t reflect_drawframe;
 } vk_world_face_info_t;
+
+enum {
+    VK_REFLECT_CAND_MIRROR = 1u << 0,
+    VK_REFLECT_CAND_PORTAL = 1u << 1,
+    VK_REFLECT_CAND_CAMERA = 1u << 2,
+    VK_REFLECT_CAND_WATER  = 1u << 3,
+};
+
+typedef struct {
+    int32_t face_index;
+    uint8_t kind_mask;
+} vk_world_reflect_cand_t;
 
 typedef struct {
     uint32_t first_index;
@@ -272,7 +285,15 @@ typedef struct {
     bool has_portal_faces;
     bool reflect_active;
     bool reflect_is_mirror;
+    uint32_t reflect_drawframe;
+    vk_world_reflect_cand_t *reflect_candidates;
+    uint32_t reflect_candidate_count;
     VkExtent2D reflect_extent;
+    cvar_t *cv_cel_steps;
+    cvar_t *cv_liquid;
+    cvar_t *cv_liquid_ripples;
+    cvar_t *cv_depth_fade;
+    cvar_t *cv_depth_fade_scale;
     renderer_world_push_t reflect_push;
     vec3_t reflect_vieworg;
     uint32_t reflect_sky_first_index;
@@ -1050,10 +1071,12 @@ static bool VK_World_CreateStagingBuffer(size_t size, VkBuffer *out_buffer,
     return true;
 }
 
-static bool VK_World_CopyBufferRegions(VkBuffer source, VkBuffer destination,
-                                       const VkBufferCopy *copies,
-                                       uint32_t copy_count, VkDeviceSize size,
-                                       const char *label)
+static bool VK_World_CopyBufferRegionsEx(VkBuffer source, VkBuffer destination,
+                                         const VkBufferCopy *copies,
+                                         uint32_t copy_count, VkDeviceSize size,
+                                         VkAccessFlags dst_access,
+                                         VkPipelineStageFlags dst_stage,
+                                         const char *label)
 {
     vk_context_t *ctx = vk_world.ctx;
     if (!ctx || !source || !destination || !copies || !copy_count || !size) {
@@ -1086,14 +1109,14 @@ static bool VK_World_CopyBufferRegions(VkBuffer source, VkBuffer destination,
     const VkBufferMemoryBarrier barrier = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+        .dstAccessMask = dst_access,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .buffer = destination,
         .size = size,
     };
     vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 0, NULL, 1,
+                         dst_stage, 0, 0, NULL, 1,
                          &barrier, 0, NULL);
 
     if (!VK_World_Check(vkEndCommandBuffer(command_buffer),
@@ -1116,12 +1139,32 @@ static bool VK_World_CopyBufferRegions(VkBuffer source, VkBuffer destination,
     return completed;
 }
 
+static bool VK_World_CopyBufferRegions(VkBuffer source, VkBuffer destination,
+                                       const VkBufferCopy *copies,
+                                       uint32_t copy_count, VkDeviceSize size,
+                                       const char *label)
+{
+    return VK_World_CopyBufferRegionsEx(source, destination, copies, copy_count, size,
+                                        VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+                                        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, label);
+}
+
 static bool VK_World_CopyStagingToVertexBuffer(VkBuffer staging, VkBuffer destination,
                                                size_t size, const char *label)
 {
     const VkBufferCopy copy = { .size = size };
     return VK_World_CopyBufferRegions(staging, destination, &copy, 1, size,
                                       label);
+}
+
+static bool VK_World_CopyStagingToBuffer(VkBuffer staging, VkBuffer destination,
+                                         size_t size, VkAccessFlags dst_access,
+                                         VkPipelineStageFlags dst_stage,
+                                         const char *label)
+{
+    const VkBufferCopy copy = { .size = size };
+    return VK_World_CopyBufferRegionsEx(staging, destination, &copy, 1, size,
+                                        dst_access, dst_stage, label);
 }
 
 static bool VK_World_CreateFrameVertexBuffer(vk_world_frame_buffer_t *frame)
@@ -1463,6 +1506,9 @@ static void VK_World_ClearBatches(void)
     vk_world.opaque_runs = NULL;
     vk_world.opaque_run_count = 0;
     vk_world.opaque_run_capacity = 0;
+    free(vk_world.reflect_candidates);
+    vk_world.reflect_candidates = NULL;
+    vk_world.reflect_candidate_count = 0;
     free(vk_world.reflect_runs);
     vk_world.reflect_runs = NULL;
     vk_world.reflect_run_count = 0;
@@ -1861,7 +1907,10 @@ static bool VK_World_UploadStorageBuffer(const void *data, size_t bytes,
         return false;
     }
     memcpy(staging_mapped, data, bytes);
-    bool ok = VK_World_CopyStagingToVertexBuffer(staging, *out_buf, bytes, label);
+    bool ok = VK_World_CopyStagingToBuffer(
+        staging, *out_buf, bytes, VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        label);
     VK_World_DestroyStagingBuffer(&staging, &staging_mem, &staging_mapped);
     if (!ok) {
         VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
@@ -2112,7 +2161,9 @@ static bool VK_World_UploadIndexBuffer(const uint32_t *indices, size_t bytes,
         return false;
     }
     memcpy(staging_mapped, indices, bytes);
-    bool ok = VK_World_CopyStagingToVertexBuffer(staging, *out_buf, bytes, label);
+    bool ok = VK_World_CopyStagingToBuffer(
+        staging, *out_buf, bytes, VK_ACCESS_INDEX_READ_BIT,
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, label);
     VK_World_DestroyStagingBuffer(&staging, &staging_mem, &staging_mapped);
     if (!ok) {
         VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
@@ -3767,6 +3818,9 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
             relight_indirect_changed = true;
             vk_world.style_cache_valid = false;
             if (vk_world.gpu_lm.map_ready) {
+                if (vk_world.ctx && vk_world.ctx->device) {
+                    vkDeviceWaitIdle(vk_world.ctx->device);
+                }
                 VK_World_BuildGpuLightmapMapData();
             }
         }
@@ -3895,10 +3949,14 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
         vk_world.style_cache_valid = false;
     }
 
+    const int cur_shift = VK_World_LightmapShift();
+    const int cur_cap = VK_World_LightmapCap();
+    const float cur_sat = VK_World_LightmapSaturation();
     const bool gains_changed =
         relight_indirect_changed ||
-        vk_world.lightmap_built_shift != VK_World_LightmapShift() ||
-        vk_world.lightmap_built_cap != VK_World_LightmapCap();
+        vk_world.lightmap_built_shift != cur_shift ||
+        vk_world.lightmap_built_cap != cur_cap ||
+        fabsf(vk_world.lightmap_built_sat - cur_sat) > 0.0001f;
     const float style0_white = VK_World_LightStyleWhiteForRefdef(fd, 0);
     const bool style0_changed = !vk_world.style_cache_valid ||
         fabsf(style0_white - vk_world.style_cache[0]) > 0.0001f;
@@ -4012,8 +4070,9 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
     }
 
     VK_World_CacheLightStyles(fd);
-    vk_world.lightmap_built_shift = VK_World_LightmapShift();
-    vk_world.lightmap_built_cap = VK_World_LightmapCap();
+    vk_world.lightmap_built_shift = cur_shift;
+    vk_world.lightmap_built_cap = cur_cap;
+    vk_world.lightmap_built_sat = cur_sat;
     return true;
 }
 
@@ -4359,11 +4418,7 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
     return handle;
 }
 
-#if INTPTR_MAX == INT64_MAX
-#define VK_WORLD_DS_KEY(h) ((uint64_t)(uintptr_t)(h))
-#else
-#define VK_WORLD_DS_KEY(h) ((uint64_t)(h))
-#endif
+#define VK_WORLD_DS_KEY(h) VK_HandleU64(h)
 
 typedef struct {
     vk_world_material_t mat;
@@ -6320,19 +6375,21 @@ void VK_World_Shutdown(vk_context_t *ctx)
     VK_World_UnregisterIntensityCvars();
     VK_World_UnregisterLightmapBrightnessCvars();
     VK_World_UnregisterLightmapSaturationCvars();
-    if (!vk_world.initialized) {
-        return;
+    if (vk_r_lightmap_nearest) {
+        vk_r_lightmap_nearest->changed = NULL;
     }
 
     if (!ctx)
         ctx = vk_world.ctx;
 
+    if (!vk_world.initialized && !ctx && !vk_world.pipeline_layout &&
+        !vk_world.sky_lightmap_white_image && !vk_world.bsp) {
+        return;
+    }
+
     if (ctx && ctx->device)
         vkDeviceWaitIdle(ctx->device);
 
-    if (vk_r_lightmap_nearest) {
-        vk_r_lightmap_nearest->changed = NULL;
-    }
     VK_World_DestroySwapchainResources(ctx);
     VK_World_DestroyVertexBuffer();
     VK_World_ClearMdiMapData();
@@ -6539,7 +6596,7 @@ void VK_World_BeginRegistration(const char *map)
                         }
                     }
                 }
-                VK_UI_AttachRawGlowmap(lightmap_handle, atlas_size, atlas_size, deluxe_rgba);
+                VK_UI_AttachLightmapCompanion(lightmap_handle, atlas_size, atlas_size, deluxe_rgba);
                 free(deluxe_rgba);
             }
         }
@@ -6643,6 +6700,56 @@ void VK_World_BeginRegistration(const char *map)
     vk_world.visible_bloom_emission = false;
     vk_world.viewcluster1 = -2;
     vk_world.viewcluster2 = -2;
+
+    // Pre-index mirror/portal/camera/water faces once at map registration so
+    // per-frame planar reflection/portal selection skips non-candidate faces.
+    if (vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->numfaces > 0) {
+        uint32_t cand_cap = 0;
+        uint32_t cand_count = 0;
+        vk_world_reflect_cand_t *cands = NULL;
+        for (int i = 0; i < vk_world.bsp->numfaces; ++i) {
+            const mface_t *face = &vk_world.bsp->faces[i];
+            if (!face->plane || !face->texinfo || face->numsurfedges < 3) {
+                continue;
+            }
+            const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+                ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+            const char *tname = face->texinfo->name;
+            const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+            uint8_t mask = 0;
+            if (Q_stristr(tname, "mirror") || Q_stristr(tname, "reflect") || (fsc && fsc->mirror)) {
+                mask |= VK_REFLECT_CAND_MIRROR;
+            }
+            if ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal")) {
+                mask |= VK_REFLECT_CAND_PORTAL;
+            }
+            if ((fsc && fsc->camera_target[0]) || (fmat && fmat->camera_target[0]) ||
+                Q_stristr(tname, "camera") || Q_stristr(tname, "monitor")) {
+                mask |= VK_REFLECT_CAND_CAMERA;
+            }
+            if ((face->texinfo->draw_flags & SURF_WARP) != 0) {
+                mask |= VK_REFLECT_CAND_WATER;
+            }
+            if (!mask) {
+                continue;
+            }
+            if (cand_count >= cand_cap) {
+                uint32_t next_cap = cand_cap ? cand_cap * 2u : 32u;
+                vk_world_reflect_cand_t *next = realloc(cands, (size_t)next_cap * sizeof(*next));
+                if (!next) {
+                    break;
+                }
+                cands = next;
+                cand_cap = next_cap;
+            }
+            cands[cand_count++] = (vk_world_reflect_cand_t){
+                .face_index = i,
+                .kind_mask = mask,
+            };
+        }
+        vk_world.reflect_candidates = cands;
+        vk_world.reflect_candidate_count = cand_count;
+    }
     vk_world.visframe = 0;
     vk_world.drawframe = 0;
     vk_world.dlightframe = 0;
@@ -7719,10 +7826,10 @@ static bool VK_World_BuildReflectionLists(const vec3_t pvs_org)
     }
 
     const bsp_t *bsp = vk_world.bsp;
-    if (!++vk_world.drawframe) {
-        vk_world.drawframe = 1;
+    if (!++vk_world.reflect_drawframe) {
+        vk_world.reflect_drawframe = 1;
     }
-    const unsigned mark = vk_world.drawframe;
+    const uint32_t mark = vk_world.reflect_drawframe;
 
     const bool novis = (vk_gl_novis && vk_gl_novis->integer) ||
                        Q1_BSP_ShouldBypassPVSForUnvisedWater(bsp);
@@ -7746,7 +7853,10 @@ static bool VK_World_BuildReflectionLists(const vec3_t pvs_org)
                 continue;
             }
             for (int k = 0; k < l->numleaffaces; ++k) {
-                l->firstleafface[k]->drawframe = mark;
+                ptrdiff_t fi = l->firstleafface[k] - bsp->faces;
+                if (fi >= 0 && (uint32_t)fi < vk_world.face_info_count) {
+                    vk_world.face_infos[fi].reflect_drawframe = mark;
+                }
             }
         }
     } else {
@@ -7769,7 +7879,10 @@ static bool VK_World_BuildReflectionLists(const vec3_t pvs_org)
                 continue;
             }
             for (int k = 0; k < l->numleaffaces; ++k) {
-                l->firstleafface[k]->drawframe = mark;
+                ptrdiff_t fi = l->firstleafface[k] - bsp->faces;
+                if (fi >= 0 && (uint32_t)fi < vk_world.face_info_count) {
+                    vk_world.face_infos[fi].reflect_drawframe = mark;
+                }
             }
         }
     }
@@ -7777,7 +7890,7 @@ static bool VK_World_BuildReflectionLists(const vec3_t pvs_org)
     int32_t sky_head = -1;
     int32_t sky_tail = -1;
     for (uint32_t fi = 0; fi < vk_world.face_info_count; ++fi) {
-        if (bsp->faces[fi].drawframe != mark) {
+        if (vk_world.face_infos[fi].reflect_drawframe != mark) {
             continue;
         }
         vk_world_face_info_t *info = &vk_world.face_infos[fi];
@@ -7884,8 +7997,9 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   float reflect_vp_mat[16];
   memset(reflect_vp_mat, 0, sizeof(reflect_vp_mat));
   const bool want_water_reflect = vk_r_reflectivewater && vk_r_reflectivewater->integer > 0;
-  const bool want_portals_global = R_Portals_IsEnabled();
+  const bool want_portals_global = R_Portals_IsEnabled() && vk_world.has_portal_faces;
   if ((want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
+      vk_world.reflect_candidate_count > 0 && vk_world.reflect_candidates &&
       vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->edges && vk_world.bsp->vertices &&
       vk_world.ctx && vk_world.ctx->scene_extent.width > 0 && vk_world.ctx->scene_extent.height > 0) {
     vec3_t best_n = { 0.0f, 0.0f, 1.0f };
@@ -7895,7 +8009,7 @@ void VK_World_RenderFrame(const refdef_t *fd) {
     float best_dist2 = 2048.0f * 2048.0f;
     int best_face_idx = -1;
     const bsp_t *bsp = vk_world.bsp;
-    const bool want_portals = R_Portals_IsEnabled();
+    const bool want_portals = want_portals_global;
     const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
     vec3_t view_fwd;
     AngleVectors(fd->viewangles, view_fwd, NULL, NULL);
@@ -7909,26 +8023,28 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       }
     }
     r_portal_desc_t pdesc = { 0 };
-    for (int i = 0; i < bsp->numfaces; ++i) {
+    for (uint32_t ci = 0; ci < vk_world.reflect_candidate_count; ++ci) {
+      const vk_world_reflect_cand_t cand = vk_world.reflect_candidates[ci];
+      const bool is_mirror = (cand.kind_mask & VK_REFLECT_CAND_MIRROR) != 0;
+      const bool is_portal = want_portals && (cand.kind_mask & VK_REFLECT_CAND_PORTAL) != 0;
+      const bool is_camera = want_portals && has_map_cams &&
+          (cand.kind_mask & VK_REFLECT_CAND_CAMERA) != 0;
+      const bool is_water = want_water_reflect && (cand.kind_mask & VK_REFLECT_CAND_WATER) != 0;
+      if (!is_mirror && !is_portal && !is_camera && !is_water)
+        continue;
+      const int i = cand.face_index;
       const mface_t *face = &bsp->faces[i];
       if (!face->plane || !face->texinfo || face->numsurfedges < 3)
         continue;
-      const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
-          ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-      const char *tname = face->texinfo->name;
-      const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
-      const bool is_mirror = Q_stristr(tname, "mirror") ||
-                             Q_stristr(tname, "reflect") ||
-                             (fsc && fsc->mirror);
-      const bool is_portal = want_portals &&
-          ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal") != NULL);
-      const char *cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
-          : ((fmat && fmat->camera_target[0]) ? fmat->camera_target : NULL);
-      const bool is_camera = want_portals && has_map_cams &&
-          (cam_tgt != NULL || Q_stristr(tname, "camera") != NULL || Q_stristr(tname, "monitor") != NULL);
-      const bool is_water = want_water_reflect && (face->texinfo->draw_flags & SURF_WARP) != 0;
-      if (!is_mirror && !is_portal && !is_camera && !is_water)
-        continue;
+      const char *cam_tgt = NULL;
+      if (is_portal || is_camera) {
+        const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+            ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+        const char *tname = face->texinfo->name;
+        const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+        cam_tgt = (fsc && fsc->camera_target[0]) ? fsc->camera_target
+            : ((fmat && fmat->camera_target[0]) ? fmat->camera_target : NULL);
+      }
       vec3_t fn;
       float fd_dist;
       if (face->drawflags & DSURF_PLANEBACK) {
@@ -8236,11 +8352,26 @@ void VK_World_RenderFrame(const refdef_t *fd) {
                         (fd->rdflags & RDF_UNDERWATER) ? 1.0f : 0.0f,
                         reflect_strength, reflect_vp_mat);
   {
-    const cvar_t *cv_cel = Cvar_FindVar("r_celShadingSteps");
-    const cvar_t *cv_liq = Cvar_FindVar("r_liquid");
-    const cvar_t *cv_rip = Cvar_FindVar("r_liquidRipples");
-    const cvar_t *cv_df  = Cvar_FindVar("r_depthFade");
-    const cvar_t *cv_dfs = Cvar_FindVar("r_depthFadeScale");
+    if (!vk_world.cv_cel_steps) {
+      vk_world.cv_cel_steps = Cvar_FindVar("r_celShadingSteps");
+    }
+    if (!vk_world.cv_liquid) {
+      vk_world.cv_liquid = Cvar_FindVar("r_liquid");
+    }
+    if (!vk_world.cv_liquid_ripples) {
+      vk_world.cv_liquid_ripples = Cvar_FindVar("r_liquidRipples");
+    }
+    if (!vk_world.cv_depth_fade) {
+      vk_world.cv_depth_fade = Cvar_FindVar("r_depthFade");
+    }
+    if (!vk_world.cv_depth_fade_scale) {
+      vk_world.cv_depth_fade_scale = Cvar_FindVar("r_depthFadeScale");
+    }
+    const cvar_t *cv_cel = vk_world.cv_cel_steps;
+    const cvar_t *cv_liq = vk_world.cv_liquid;
+    const cvar_t *cv_rip = vk_world.cv_liquid_ripples;
+    const cvar_t *cv_df  = vk_world.cv_depth_fade;
+    const cvar_t *cv_dfs = vk_world.cv_depth_fade_scale;
     const bool liq_on = cv_liq && cv_liq->integer > 0;
     const float cel_steps = (cv_cel && cv_cel->integer >= 2)
         ? (float)Q_clip(cv_cel->integer, 2, 8) : 0.0f;
@@ -8939,9 +9070,14 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         return;
     }
     const bool world_fullbright = VK_World_Fullbright();
+    r_rend18_params_t r18_dec_p;
+    R_BlueNoise_GetParams(&r18_dec_p);
     uint32_t out_v = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const r_decal_poly_t *dp = polys[i];
+        if (dp->face_index >= (uint32_t)vk_world.bsp->numfaces) {
+            continue;
+        }
         const mface_t *face = &vk_world.bsp->faces[dp->face_index];
         const bool has_lm = !world_fullbright && vk_world.face_lms &&
                             vk_world.face_lms[dp->face_index].has_lightmap;
@@ -8949,8 +9085,6 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         color_t col = dp->color;
         col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
         /* REND-18: Physically reactive decals (wet Fresnel blood / matte scorch grime). */
-        r_rend18_params_t r18_dec_p;
-        R_BlueNoise_GetParams(&r18_dec_p);
         if (r18_dec_p.reactive_decals) {
             float rough_m = 0.7f, metal_m = 0.0f, cc_m = 0.0f;
             R_Rend18_ReactiveDecalMaterial((int)dp->kind, alphas[i],

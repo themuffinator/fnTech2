@@ -21,8 +21,9 @@ bool VK_Mesh3D_CreateSwapchainResources(vk_context_t *ctx);
 void VK_Mesh3D_DestroySwapchainResources(vk_context_t *ctx);
 void VK_Mesh3D_BeginFrame(void);
 void VK_Mesh3D_RecordUploads(VkCommandBuffer cmd);
+void VK_Mesh3D_InvalidateBindState(void);
 void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
-                         bool multisampled_scene, uint32_t cmd_index);
+                         bool in_scene_pass, uint32_t cmd_index);
 
 void VK_Mesh3D_BeginView(const r_mesh3d_view_t *view);
 r_mesh3d_geom_t VK_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,

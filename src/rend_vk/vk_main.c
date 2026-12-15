@@ -253,7 +253,7 @@ static void VK_ClearColorChanged(cvar_t *self)
 
 static inline uint32_t VK_HashPipelineHandle(VkPipeline pipeline)
 {
-    uint64_t x = (uint64_t)(uintptr_t)pipeline;
+    uint64_t x = VK_HandleU64(pipeline);
     x ^= x >> 33;
     x *= UINT64_C(0xff51afd7ed558ccd);
     x ^= x >> 33;
@@ -2765,45 +2765,53 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
     return true;
 }
 
+static void VK_DestroyFrameReflectResources(vk_context_t *ctx, vk_frame_context_t *frame)
+{
+    if (!ctx || !ctx->device || !frame) {
+        return;
+    }
+    VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
+    frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+    VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
+    frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
+    frame->reflect_bound_refract_view = VK_NULL_HANDLE;
+    if (frame->reflect_framebuffer) {
+        vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
+        frame->reflect_framebuffer = VK_NULL_HANDLE;
+    }
+    if (frame->reflect_view) {
+        vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
+        frame->reflect_view = VK_NULL_HANDLE;
+    }
+    if (frame->reflect_image) {
+        VkImage img = frame->reflect_image;
+        vkDestroyImage(ctx->device, img, NULL);
+        VK_Alloc_FreeImage(ctx, img);
+        frame->reflect_image = VK_NULL_HANDLE;
+    }
+    frame->reflect_memory = VK_NULL_HANDLE;
+    if (frame->reflect_depth_view) {
+        vkDestroyImageView(ctx->device, frame->reflect_depth_view, NULL);
+        frame->reflect_depth_view = VK_NULL_HANDLE;
+    }
+    if (frame->reflect_depth_image) {
+        VkImage img = frame->reflect_depth_image;
+        vkDestroyImage(ctx->device, img, NULL);
+        VK_Alloc_FreeImage(ctx, img);
+        frame->reflect_depth_image = VK_NULL_HANDLE;
+    }
+    frame->reflect_depth_memory = VK_NULL_HANDLE;
+    frame->reflect_extent.width = 0;
+    frame->reflect_extent.height = 0;
+}
+
 static void VK_DestroyReflectResources(vk_context_t *ctx, bool destroy_render_pass)
 {
     if (!ctx || !ctx->device) {
         return;
     }
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
-        vk_frame_context_t *frame = &ctx->frames[i];
-        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
-        frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
-        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
-        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
-        if (frame->reflect_framebuffer) {
-            vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
-            frame->reflect_framebuffer = VK_NULL_HANDLE;
-        }
-        if (frame->reflect_view) {
-            vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
-            frame->reflect_view = VK_NULL_HANDLE;
-        }
-        if (frame->reflect_image) {
-            VkImage img = frame->reflect_image;
-            vkDestroyImage(ctx->device, img, NULL);
-            VK_Alloc_FreeImage(ctx, img);
-            frame->reflect_image = VK_NULL_HANDLE;
-        }
-        frame->reflect_memory = VK_NULL_HANDLE;
-        if (frame->reflect_depth_view) {
-            vkDestroyImageView(ctx->device, frame->reflect_depth_view, NULL);
-            frame->reflect_depth_view = VK_NULL_HANDLE;
-        }
-        if (frame->reflect_depth_image) {
-            VkImage img = frame->reflect_depth_image;
-            vkDestroyImage(ctx->device, img, NULL);
-            VK_Alloc_FreeImage(ctx, img);
-            frame->reflect_depth_image = VK_NULL_HANDLE;
-        }
-        frame->reflect_depth_memory = VK_NULL_HANDLE;
-        frame->reflect_extent.width = 0;
-        frame->reflect_extent.height = 0;
+        VK_DestroyFrameReflectResources(ctx, &ctx->frames[i]);
     }
     if (destroy_render_pass && ctx->reflect_render_pass) {
         vkDestroyRenderPass(ctx->device, ctx->reflect_render_pass, NULL);
@@ -2885,29 +2893,26 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
     if (frame->reflect_framebuffer &&
         frame->reflect_extent.width == extent.width &&
         frame->reflect_extent.height == extent.height &&
-        frame->reflect_scene_descriptor_set &&
         frame->reflect_opaque_descriptor_set) {
+        if (frame->reflect_scene_descriptor_set &&
+            frame->reflect_bound_refract_view == refract_view) {
+            return true;
+        }
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
+        frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        VkImageView first_view = refract_view ? refract_view : frame->reflect_view;
+        frame->reflect_scene_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
+            first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!frame->reflect_scene_descriptor_set) {
+            frame->reflect_bound_refract_view = VK_NULL_HANDLE;
+            return false;
+        }
+        frame->reflect_bound_refract_view = refract_view;
         return true;
     }
 
-    if (frame->reflect_framebuffer) {
-        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
-        frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
-        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
-        frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
-        vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
-        frame->reflect_framebuffer = VK_NULL_HANDLE;
-        vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
-        frame->reflect_view = VK_NULL_HANDLE;
-        vkDestroyImage(ctx->device, frame->reflect_image, NULL);
-        VK_Alloc_FreeImage(ctx, frame->reflect_image);
-        frame->reflect_image = VK_NULL_HANDLE;
-        vkDestroyImageView(ctx->device, frame->reflect_depth_view, NULL);
-        frame->reflect_depth_view = VK_NULL_HANDLE;
-        vkDestroyImage(ctx->device, frame->reflect_depth_image, NULL);
-        VK_Alloc_FreeImage(ctx, frame->reflect_depth_image);
-        frame->reflect_depth_image = VK_NULL_HANDLE;
-    }
+    VK_DestroyFrameReflectResources(ctx, frame);
 
     VkImageCreateInfo color_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -2926,7 +2931,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         !VK_Alloc_BindImageTracked(ctx, frame->reflect_image,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                    &frame->reflect_memory, "planar reflect color")) {
-        return false;
+        goto fail;
     }
     VkImageViewCreateInfo cview = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -2936,7 +2941,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
     };
     if (vkCreateImageView(ctx->device, &cview, NULL, &frame->reflect_view) != VK_SUCCESS) {
-        return false;
+        goto fail;
     }
 
     VkImageCreateInfo depth_info = color_info;
@@ -2946,7 +2951,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         !VK_Alloc_BindImageTracked(ctx, frame->reflect_depth_image,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                    &frame->reflect_depth_memory, "planar reflect depth")) {
-        return false;
+        goto fail;
     }
     VkImageAspectFlags refl_depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
@@ -2961,7 +2966,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         .subresourceRange = { refl_depth_aspect, 0, 1, 0, 1 },
     };
     if (vkCreateImageView(ctx->device, &dview, NULL, &frame->reflect_depth_view) != VK_SUCCESS) {
-        return false;
+        goto fail;
     }
 
     VkImageView fb_views[2] = { frame->reflect_view, frame->reflect_depth_view };
@@ -2975,7 +2980,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         .layers = 1,
     };
     if (vkCreateFramebuffer(ctx->device, &fb_info, NULL, &frame->reflect_framebuffer) != VK_SUCCESS) {
-        return false;
+        goto fail;
     }
 
     VkImageView first_view = refract_view ? refract_view : frame->reflect_view;
@@ -2983,17 +2988,22 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
         first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!frame->reflect_scene_descriptor_set) {
-        return false;
+        goto fail;
     }
     frame->reflect_opaque_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
         frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!frame->reflect_opaque_descriptor_set) {
-        return false;
+        goto fail;
     }
 
+    frame->reflect_bound_refract_view = refract_view;
     frame->reflect_extent = extent;
     return true;
+
+fail:
+    VK_DestroyFrameReflectResources(ctx, frame);
+    return false;
 }
 
 static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
@@ -3726,6 +3736,14 @@ static bool VK_CreateBloomEmissionResources(vk_context_t *ctx)
             if (result != VK_SUCCESS) {
                 Com_WPrintf("Vulkan: sampled-depth rim bloom framebuffer unavailable (%s).\n",
                             VK_ResultString(result));
+                for (uint32_t j = 0; j <= i; ++j) {
+                    if (ctx->frames[j].bloom_rim_emission_framebuffer) {
+                        vkDestroyFramebuffer(ctx->device,
+                                             ctx->frames[j].bloom_rim_emission_framebuffer, NULL);
+                        ctx->frames[j].bloom_rim_emission_framebuffer = VK_NULL_HANDLE;
+                    }
+                }
+                vkDestroyRenderPass(ctx->device, ctx->bloom_rim_extract_render_pass, NULL);
                 ctx->bloom_rim_extract_render_pass = VK_NULL_HANDLE;
             }
         }
@@ -3890,6 +3908,7 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
 
     VK_DestroyReflectResources(ctx, true);
     VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_Volumetrics_OnSwapchainRecreated();
 
     if (ctx->swapchain.render_finished) {
         for (uint32_t i = 0; i < ctx->swapchain.image_count; ++i) {
@@ -6639,9 +6658,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VkDescriptorSet reflect_scene_set = VK_NULL_HANDLE;
     VkDescriptorSet reflect_opaque_set = VK_NULL_HANDLE;
     if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
-        VkImageView refract_view = linear_scene
-            ? frame->linear_scene_copy_view
-            : frame->liquid_scene_view;
+        VkImageView refract_view = liquid_refraction
+            ? (linear_scene ? frame->linear_scene_copy_view : frame->liquid_scene_view)
+            : VK_NULL_HANDLE;
         if (VK_EnsureReflectResources(ctx, frame, reflect_extent, refract_view)) {
             vec3_t reflect_org;
             const bool override_vieworg = VK_World_GetReflectViewOrigin(reflect_org);
@@ -6766,10 +6785,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     bool ui_recorded = false;
     bool vol_raymarch_marked = false;
+    bool presentation_prepared = !linear_scene;
     if ((scaled_scene_blit || (linear_scene && !final_postprocess && ctx->scaled_scene_blit_supported)) &&
         VK_BlitScaledSceneToPresentation(cmd, image_index)) {
         // The native transfer path already prepared presentation for the
         // standard full-swapchain UI overlay render pass below.
+        presentation_prepared = true;
     } else if (final_postprocess) {
         // Sample the completed 3D scene directly when possible (avoiding a
         // full-res copy), run bloom/DOF, and overwrite the swapchain through
@@ -6840,13 +6861,14 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             if (!vk_draw_ui || vk_draw_ui->integer) {
                 VK_UI_Record(cmd, &ctx->swapchain.extent);
             }
+            presentation_prepared = true;
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
             if (!entity_overlay && VK_PostProcess_UsesTemporalHistory()) {
                 VkImage hist_src = direct_linear_presentation
                     ? frame->linear_scene_image
                     : (linear_scene ? frame->linear_scene_copy_image : frame->liquid_scene_image);
-                VkExtent2D hist_ext = linear_scene ? ctx->scene_extent : ctx->swapchain.extent;
+                VkExtent2D hist_ext = linear_scene ? ctx->scene_extent : VK_ActiveExtent(ctx);
                 VK_PostProcess_RecordTemporalHistoryCopy(cmd, hist_src, hist_ext);
             }
         }
@@ -6858,7 +6880,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if ((final_postprocess || linear_scene) && !ui_recorded) {
         VkRenderPassBeginInfo ui_overlay_info = {
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-            .renderPass = ctx->presentation_overlay_render_pass,
+            .renderPass = presentation_prepared
+                ? ctx->presentation_overlay_render_pass
+                : ctx->presentation_render_pass,
             .framebuffer = frame->framebuffers[image_index],
             .renderArea = {
                 .offset = { 0, 0 },
@@ -7121,6 +7145,26 @@ static void VK_UpdateDisplayHistoryResources(vk_context_t *ctx)
     }
 }
 
+static void VK_ResetAcquiredSemaphore(vk_context_t *ctx, vk_frame_context_t *frame)
+{
+    if (!ctx || !ctx->device || !frame) {
+        vk_state.swapchain_dirty = true;
+        return;
+    }
+    vkDeviceWaitIdle(ctx->device);
+    if (frame->image_available) {
+        vkDestroySemaphore(ctx->device, frame->image_available, NULL);
+        frame->image_available = VK_NULL_HANDLE;
+    }
+    VkSemaphoreCreateInfo sem_info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+    };
+    if (vkCreateSemaphore(ctx->device, &sem_info, NULL, &frame->image_available) != VK_SUCCESS) {
+        frame->image_available = VK_NULL_HANDLE;
+        vk_state.swapchain_dirty = true;
+    }
+}
+
 static bool VK_DrawFrame(void)
 {
     vk_context_t *ctx = &vk_state.ctx;
@@ -7177,6 +7221,7 @@ static bool VK_DrawFrame(void)
     if (image_index >= ctx->swapchain.image_count ||
         !ctx->swapchain.image_frame_slots) {
         Com_SetLastError("Vulkan: acquired image has no frame ownership state");
+        VK_ResetAcquiredSemaphore(ctx, frame);
         return false;
     }
     uint32_t image_frame = ctx->swapchain.image_frame_slots[image_index];
@@ -7186,6 +7231,7 @@ static bool VK_DrawFrame(void)
             ctx, image_frame, "vkWaitForFences(acquired swapchain image)");
         VK_AccumulateFrameSyncWait(sync_begin_us);
         if (!image_frame_ready) {
+            VK_ResetAcquiredSemaphore(ctx, frame);
             return false;
         }
     }
@@ -7210,8 +7256,10 @@ static bool VK_DrawFrame(void)
     VkSemaphore render_finished = ctx->swapchain.render_finished[image_index];
     vkResetCommandBuffer(cmd, 0);
     const uint64_t rec_start = VK_HighResMicroseconds();
-    if (!VK_RecordCommandBuffer(cmd, image_index))
+    if (!VK_RecordCommandBuffer(cmd, image_index)) {
+        VK_ResetAcquiredSemaphore(ctx, frame);
         return false;
+    }
     const uint64_t rec_end = VK_HighResMicroseconds();
     VK_Debug_AddCpuPhaseMs(0.0f, 0.0f, 0.0f,
                            (float)(rec_end >= rec_start ? rec_end - rec_start : 0) / 1000.0f);
@@ -7234,6 +7282,7 @@ static bool VK_DrawFrame(void)
     result = vkResetFences(ctx->device, 1, &frame->in_flight_fence);
     if (result != VK_SUCCESS) {
         frame->submitted = false;
+        VK_ResetAcquiredSemaphore(ctx, frame);
         return VK_Check(result, "vkResetFences");
     }
 
@@ -7241,6 +7290,7 @@ static bool VK_DrawFrame(void)
                            frame->in_flight_fence);
     if (result != VK_SUCCESS) {
         frame->submitted = false;
+        VK_ResetAcquiredSemaphore(ctx, frame);
         return VK_Check(result, "vkQueueSubmit");
     }
     frame->submitted = true;
@@ -7898,14 +7948,16 @@ static void VK_R_Shutdown(bool total)
     if (vk_state.ctx.device) {
         vkDeviceWaitIdle(vk_state.ctx.device);
     }
-    if (!vk_state.media_shutdown) {
-        VK_Shadow_Shutdown(&vk_state.ctx);
-    }
+    /* VK_Shadow_Shutdown is idempotent; invoke unconditionally on full shutdown
+     * so a failed media reinit cannot leak shadow resources. */
+    VK_Shadow_Shutdown(&vk_state.ctx);
     vk_state.media_shutdown = false;
     VK_UnregisterVSyncCvars();
     VK_UnregisterMultisampleCvars();
     if (vk_clearcolor && vk_clearcolor->changed == VK_ClearColorChanged)
         vk_clearcolor->changed = NULL;
+    if (vk_render_tier && vk_render_tier->changed == VK_RenderTierChanged)
+        vk_render_tier->changed = NULL;
     if (vk_r_colorPipeline && vk_r_colorPipeline->changed == VK_HdrDisplayChanged)
         vk_r_colorPipeline->changed = NULL;
     if (vk_r_outputBackend && vk_r_outputBackend->changed == VK_HdrDisplayChanged)
@@ -7952,31 +8004,22 @@ static void VK_UpdateMemoryBudgetStats(void)
 
     bool got_ext = false;
 #if defined(VK_EXT_memory_budget)
-    if (VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
-        PFN_vkGetPhysicalDeviceMemoryProperties2 fn =
-            (PFN_vkGetPhysicalDeviceMemoryProperties2)vkGetInstanceProcAddr(
-                vk_state.ctx.instance, "vkGetPhysicalDeviceMemoryProperties2");
-        if (!fn) {
-            fn = (PFN_vkGetPhysicalDeviceMemoryProperties2)vkGetInstanceProcAddr(
-                vk_state.ctx.instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
-        }
-        if (fn) {
-            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget_props = {
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
-            };
-            VkPhysicalDeviceMemoryProperties2 props2 = {
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
-                .pNext = &budget_props,
-            };
-            fn(vk_state.ctx.physical_device, &props2);
-            for (uint32_t h = 0; h < props2.memoryProperties.memoryHeapCount; ++h) {
-                if (props2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-                    budget += (uint64_t)budget_props.heapBudget[h];
-                    usage  += (uint64_t)budget_props.heapUsage[h];
-                }
+    if (vk_state.ctx.memory_budget_supported && vk_state.ctx.get_phys_mem_props2) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget_props = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+        };
+        VkPhysicalDeviceMemoryProperties2 props2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+            .pNext = &budget_props,
+        };
+        vk_state.ctx.get_phys_mem_props2(vk_state.ctx.physical_device, &props2);
+        for (uint32_t h = 0; h < props2.memoryProperties.memoryHeapCount; ++h) {
+            if (props2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                budget += (uint64_t)budget_props.heapBudget[h];
+                usage  += (uint64_t)budget_props.heapUsage[h];
             }
-            got_ext = (budget > 0);
         }
+        got_ext = (budget > 0);
     }
 #endif
 
@@ -8090,6 +8133,26 @@ static void VK_DiscardPendingThreadedFrame(void)
     vk_rt_frame.snap = NULL;
 }
 
+static void VK_ApplyFrameTaaJitter(bool world_view, const refdef_t *fd)
+{
+    if (world_view && fd) {
+        r_taa_frame_params_t vk_taa_j;
+        static uint32_t vk_taa_j_frame = 0;
+        const int rs_filt = vk_resolutionscale_filter ? vk_resolutionscale_filter->integer : 0;
+        const uint32_t sw = max(vk_state.ctx.scene_extent.width, (uint32_t)max(fd->width, 1));
+        const uint32_t sh = max(vk_state.ctx.scene_extent.height, (uint32_t)max(fd->height, 1));
+        r_taa_history_state_t tmp_st;
+        memset(&tmp_st, 0, sizeof(tmp_st));
+        tmp_st.frame_index = vk_taa_j_frame++;
+        R_TAA_BeginFrame(&tmp_st, vk_state.ctx.hw_caps.effective_tier,
+                         fd->vieworg, fd->viewangles, sw, sh, rs_filt,
+                         &vk_taa_j);
+        R_TAA_SetActiveJitter(vk_taa_j.jitter_ndc_x, vk_taa_j.jitter_ndc_y);
+    } else {
+        R_TAA_SetActiveJitter(0.0f, 0.0f);
+    }
+}
+
 static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata)
 {
     vk_threaded_frame_t *rt = (vk_threaded_frame_t *)userdata;
@@ -8123,7 +8186,9 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
 
     r_map_lighting_info_t ml_info;
     if (world_view) {
-        R_MapLights_UpdateDynamicGi(rt->shadow_fd.dlights, rt->shadow_fd.num_dlights);
+        R_MapLights_UpdateDynamicGiEx(VK_World_GetBsp(),
+                                      rt->shadow_fd.dlights, rt->shadow_fd.num_dlights,
+                                      vk_state.ctx.hw_caps.effective_tier);
     }
     R_MapLights_ResolveFrameState(
         world_view ? VK_World_GetBsp() : NULL,
@@ -8185,6 +8250,7 @@ static void VK_FinishPendingThreadedFrame(void)
                             (uint32_t)max(vk_rt_frame.shadow_fd.num_particles, 0));
     VK_PostProcess_RenderFrame(&snap->fd);
     VK_Entity_RenderFrame(&vk_rt_frame.shadow_fd);
+    R_TAA_SetActiveJitter(0.0f, 0.0f);
     const uint64_t t_ent1 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(
@@ -8242,6 +8308,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
 
     if (R_RenderQueue_IsThreaded() && !(fd->rdflags & RDF_NOWORLDMODEL) &&
         VK_World_CanPrepAsync()) {
+        VK_ApplyFrameTaaJitter(true, fd);
         vk_rt_frame.shadow_policy = shadow_policy;
         vk_rt_frame.preserve_world_shadows = preserve_world_shadows;
         vk_rt_frame.gl_dynamic_enabled = gl_dynamic_enabled;
@@ -8250,6 +8317,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
                                                           &vk_rt_frame);
         if (!vk_rt_frame.snap) {
             vk_rt_frame.pending_finish = false;
+            R_TAA_SetActiveJitter(0.0f, 0.0f);
         } else {
             // Queue screen blend on main thread while worker runs shadow + world prep
             if (!vk_r_polyblend || vk_r_polyblend->integer) {
@@ -8328,22 +8396,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     VK_Debug_SetSceneCounts((uint32_t)max(shadow_fd.num_entities, 0),
                             (uint32_t)max(shadow_fd.num_dlights, 0),
                             (uint32_t)max(shadow_fd.num_particles, 0));
-    if (world_view) {
-        r_taa_frame_params_t vk_taa_j;
-        static uint32_t vk_taa_j_frame = 0;
-        const int rs_filt = vk_resolutionscale_filter ? vk_resolutionscale_filter->integer : 0;
-        const uint32_t sw = max(vk_state.ctx.scene_extent.width, (uint32_t)max(shadow_fd.width, 1));
-        const uint32_t sh = max(vk_state.ctx.scene_extent.height, (uint32_t)max(shadow_fd.height, 1));
-        r_taa_history_state_t tmp_st;
-        memset(&tmp_st, 0, sizeof(tmp_st));
-        tmp_st.frame_index = vk_taa_j_frame++;
-        R_TAA_BeginFrame(&tmp_st, vk_state.ctx.hw_caps.effective_tier,
-                         shadow_fd.vieworg, shadow_fd.viewangles, sw, sh, rs_filt,
-                         &vk_taa_j);
-        R_TAA_SetActiveJitter(vk_taa_j.jitter_ndc_x, vk_taa_j.jitter_ndc_y);
-    } else {
-        R_TAA_SetActiveJitter(0.0f, 0.0f);
-    }
+    VK_ApplyFrameTaaJitter(world_view, &shadow_fd);
     VK_World_RenderFrame(&shadow_fd);
     const uint64_t t2 = VK_HighResMicroseconds();
 
@@ -8763,6 +8816,7 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     VK_DestroySwapchain(&vk_state.ctx);
 
     VK_DestroySurfaceHandle(&vk_state.ctx);
+    vk_state.surface_lost = true;
 
     vid_native_window_t native;
     if (!VK_QueryNativeWindow(&native)) {
@@ -8776,6 +8830,7 @@ static void VK_R_ModeChanged(int width, int height, int flags)
         vk_state.swapchain_dirty = true;
         return;
     }
+    vk_state.surface_lost = false;
 
     if (!VK_CreateSwapchain(width, height)) {
         vk_state.swapchain_dirty = true;

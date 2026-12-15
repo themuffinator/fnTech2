@@ -775,11 +775,6 @@ bool VK_Debug_Init(vk_context_t *ctx)
 
 void VK_Debug_Shutdown(vk_context_t *ctx)
 {
-    if (!ctx || !ctx->device) {
-        memset(&vk_debug, 0, sizeof(vk_debug));
-        return;
-    }
-    VK_Debug_DestroySwapchainResources(ctx);
     if (vk_debug.stats_registered) {
         SCR_UnregisterStat("renderer");
     }
@@ -788,23 +783,26 @@ void VK_Debug_Shutdown(vk_context_t *ctx)
         Cmd_RemoveCommand("vk_stats");
         Cmd_RemoveCommand("vk_debug_test");
     }
-    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
-        vk_debug_frame_buffer_t *frame = &vk_debug.frame_buffers[i];
-        VK_Debug_DestroyShowTrisVertexBuffer(frame);
-        if (frame->vertex_buffer) {
-            VkBuffer buf = frame->vertex_buffer;
-            vkDestroyBuffer(ctx->device, buf, NULL);
-            VK_Alloc_FreeBuffer(ctx, buf);
-            frame->vertex_buffer = VK_NULL_HANDLE;
+    if (ctx && ctx->device) {
+        VK_Debug_DestroySwapchainResources(ctx);
+        for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+            vk_debug_frame_buffer_t *frame = &vk_debug.frame_buffers[i];
+            VK_Debug_DestroyShowTrisVertexBuffer(frame);
+            if (frame->vertex_buffer) {
+                VkBuffer buf = frame->vertex_buffer;
+                vkDestroyBuffer(ctx->device, buf, NULL);
+                VK_Alloc_FreeBuffer(ctx, buf);
+                frame->vertex_buffer = VK_NULL_HANDLE;
+            }
+            frame->vertex_memory = VK_NULL_HANDLE;
+            frame->vertex_mapped = NULL;
         }
-        frame->vertex_memory = VK_NULL_HANDLE;
-        frame->vertex_mapped = NULL;
+        if (vk_debug.pipeline_layout) {
+            vkDestroyPipelineLayout(ctx->device, vk_debug.pipeline_layout, NULL);
+        }
     }
     free(vk_debug.showtris_vertices);
     free(vk_debug.showtris_no_depth_vertices);
-    if (vk_debug.pipeline_layout) {
-        vkDestroyPipelineLayout(ctx->device, vk_debug.pipeline_layout, NULL);
-    }
     memset(&vk_debug, 0, sizeof(vk_debug));
 }
 
@@ -1459,11 +1457,15 @@ void VK_Debug_RecordShowTris(VkCommandBuffer cmd, const VkExtent2D *extent)
         return;
     }
 
-    memcpy(frame->showtris_vertex_mapped, vk_debug.showtris_vertices,
-           (size_t)depth_count * sizeof(*vk_debug.showtris_vertices));
-    memcpy(frame->showtris_vertex_mapped + depth_count,
-           vk_debug.showtris_no_depth_vertices,
-           (size_t)no_depth_count * sizeof(*vk_debug.showtris_no_depth_vertices));
+    if (depth_count) {
+        memcpy(frame->showtris_vertex_mapped, vk_debug.showtris_vertices,
+               (size_t)depth_count * sizeof(*vk_debug.showtris_vertices));
+    }
+    if (no_depth_count) {
+        memcpy(frame->showtris_vertex_mapped + depth_count,
+               vk_debug.showtris_no_depth_vertices,
+               (size_t)no_depth_count * sizeof(*vk_debug.showtris_no_depth_vertices));
+    }
     VK_Debug_RecordUpload(VK_DEBUG_DOMAIN_DEBUG,
                           (size_t)count * sizeof(*vk_debug.showtris_vertices));
 

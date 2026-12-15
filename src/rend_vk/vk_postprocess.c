@@ -377,8 +377,34 @@ typedef struct {
     bool bloom_resources_dirty;
     bool bloom_supported;
     bool bloom_scratch_allocated;
+    bool bloom_alloc_failed;
+    uint32_t bloom_failed_w;
+    uint32_t bloom_failed_h;
+    uint32_t bloom_failed_levels;
+    bool bloom_scratch_failed;
     bool dof_resources_dirty;
     bool dof_supported;
+    bool dof_alloc_failed;
+    uint32_t dof_failed_w;
+    uint32_t dof_failed_h;
+    uint32_t dof_failed_sw;
+    uint32_t dof_failed_sh;
+    bool temporal_hist_alloc_failed;
+    uint32_t temporal_hist_failed_w;
+    uint32_t temporal_hist_failed_h;
+    VkFormat temporal_hist_failed_fmt;
+    cvar_t *cv_retro_software_colormap;
+    cvar_t *cv_output_dither;
+    cvar_t *cv_hdr_cal;
+    cvar_t *cv_hdr_paper_white;
+    cvar_t *cv_hdr_max_nits;
+    cvar_t *cv_gamma_ui;
+    cvar_t *cv_cel_world;
+    cvar_t *cv_motion_blur;
+    cvar_t *cv_motion_blur_strength;
+    cvar_t *cv_underwater;
+    cvar_t *cv_rs_filter;
+    cvar_t *cv_rs_sharpness;
     bool lut_valid;
     uint32_t descriptor_generation;
     qhandle_t lut_image;
@@ -446,6 +472,40 @@ static vk_postprocess_frame_resources_t *VK_PostProcess_CurrentFrameResources(vo
         return NULL;
     }
     return &vk_postprocess.frame_resources[vk_postprocess.ctx->current_frame];
+}
+
+static void VK_PostProcess_TemporalHistTarget(VkFormat *out_fmt,
+                                            uint32_t *out_w, uint32_t *out_h)
+{
+    const vk_context_t *ctx = vk_postprocess.ctx;
+    const bool has_linear = (ctx && ctx->frame_count > 0 &&
+                             ctx->frames[0].linear_scene_image != VK_NULL_HANDLE);
+    if (out_fmt) {
+        *out_fmt = ctx ? (has_linear ? ctx->scene_format : ctx->swapchain.format)
+                       : VK_FORMAT_UNDEFINED;
+    }
+    uint32_t w = 1u;
+    uint32_t h = 1u;
+    if (ctx) {
+        if (has_linear) {
+            w = max(ctx->scene_extent.width, 1u);
+            h = max(ctx->scene_extent.height, 1u);
+        } else {
+            uint32_t sw = max(ctx->swapchain.extent.width, 1u);
+            uint32_t sh = max(ctx->swapchain.extent.height, 1u);
+            if (R_CropActive() && r_config.width > 0 && r_config.height > 0) {
+                w = min((uint32_t)r_config.width, sw);
+                h = min((uint32_t)r_config.height, sh);
+            } else {
+                w = sw;
+                h = sh;
+            }
+            if (!w) w = 1u;
+            if (!h) h = 1u;
+        }
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
 }
 
 static VkImageView VK_PostProcess_CurrentSceneView(void)
@@ -1041,7 +1101,10 @@ static void VK_PostProcess_ColorLutChanged(cvar_t *self)
 static bool VK_PostProcess_EnsureRetroPaletteLut(void)
 {
     extern uint32_t d_8to24table[256];
-    cvar_t *use_cm = Cvar_FindVar("r_retro_software_colormap");
+    if (!vk_postprocess.cv_retro_software_colormap) {
+        vk_postprocess.cv_retro_software_colormap = Cvar_FindVar("r_retro_software_colormap");
+    }
+    const cvar_t *use_cm = vk_postprocess.cv_retro_software_colormap;
     const uint8_t *cm = (Com_GameUsesQ1Runtime() && (!use_cm || use_cm->integer) &&
                          Q1_Colormap_IsLoaded())
                             ? Q1_Colormap_Data()
@@ -1129,14 +1192,28 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                                   vk_postprocess.taa_active ||
                                   vk_postprocess.vol_active)
             ? VK_PostProcess_CurrentDepthView() : VK_NULL_HANDLE;
+        VkImageView direct_scene_view =
+            (vk_postprocess.ctx &&
+             vk_postprocess.ctx->current_frame < vk_postprocess.ctx->frame_count &&
+             vk_postprocess.ctx->frames[vk_postprocess.ctx->current_frame].linear_scene_view)
+                ? vk_postprocess.ctx->frames[vk_postprocess.ctx->current_frame].linear_scene_view
+                : scene_view;
         VkImageView hist_view = (vk_postprocess.temporal_hist_valid &&
                                  vk_postprocess.temporal_hist.view)
             ? vk_postprocess.temporal_hist.view : scene_view;
+        VkImageView direct_hist_view = (vk_postprocess.temporal_hist_valid &&
+                                        vk_postprocess.temporal_hist.view)
+            ? vk_postprocess.temporal_hist.view : direct_scene_view;
         VkSampler hist_smp = VK_Volumetrics_GetLinearSampler()
             ? VK_Volumetrics_GetLinearSampler() : vk_postprocess.auto_exposure_sampler;
         VkDescriptorImageInfo hist_info = {
             .sampler = hist_smp,
             .imageView = hist_view,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkDescriptorImageInfo direct_hist_info = {
+            .sampler = hist_smp,
+            .imageView = direct_hist_view,
             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
         VkDescriptorImageInfo image_info = {
@@ -1147,6 +1224,13 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         VkDescriptorImageInfo depth_info = {
             .sampler = vk_postprocess.auto_exposure_sampler,
             .imageView = depth_view ? depth_view : scene_view,
+            .imageLayout = depth_view
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkDescriptorImageInfo direct_depth_info = {
+            .sampler = vk_postprocess.auto_exposure_sampler,
+            .imageView = depth_view ? depth_view : direct_scene_view,
             .imageLayout = depth_view
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1182,13 +1266,14 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         };
         for (int k = 0; k < 4; ++k) {
             if (!ksets[k]) continue;
+            const bool is_direct = (k == 1);
             writes[write_count++] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = ksets[k],
                 .dstBinding = 2,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &depth_info,
+                .pImageInfo = is_direct ? &direct_depth_info : &depth_info,
             };
             writes[write_count++] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1196,7 +1281,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                 .dstBinding = 5,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &hist_info,
+                .pImageInfo = is_direct ? &direct_hist_info : &hist_info,
             };
             if (vol_3d && vol_2d && vol_samp) {
                 writes[write_count++] = (VkWriteDescriptorSet){
@@ -2442,6 +2527,10 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
         vk_postprocess.working_render_pass = VK_NULL_HANDLE;
     }
     vk_postprocess.bloom_format = VK_FORMAT_UNDEFINED;
+    vk_postprocess.bloom_alloc_failed = false;
+    vk_postprocess.bloom_scratch_failed = false;
+    vk_postprocess.dof_alloc_failed = false;
+    vk_postprocess.temporal_hist_alloc_failed = false;
     vk_postprocess.descriptor_generation++;
     if (!vk_postprocess.descriptor_generation) {
         vk_postprocess.descriptor_generation = 1;
@@ -2869,6 +2958,18 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
     if (!ctx) {
         ctx = vk_postprocess.ctx;
     }
+    if (vk_postprocess.color_tint) {
+        vk_postprocess.color_tint->changed = NULL;
+    }
+    if (vk_postprocess.color_split_shadows) {
+        vk_postprocess.color_split_shadows->changed = NULL;
+    }
+    if (vk_postprocess.color_split_highlights) {
+        vk_postprocess.color_split_highlights->changed = NULL;
+    }
+    if (vk_postprocess.color_lut) {
+        vk_postprocess.color_lut->changed = NULL;
+    }
     VK_PostProcess_DestroySwapchainResources(ctx);
     if (vk_postprocess.retro_palette_lut_image) {
         VK_UI_UnregisterImage(vk_postprocess.retro_palette_lut_image);
@@ -3256,15 +3357,42 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.auto_exposure_valid = false;
     }
 
-    const cvar_t *cv_dither = Cvar_FindVar("r_outputDither");
-    const cvar_t *cv_cal = Cvar_FindVar("r_hdrOutputCalibration");
-    const cvar_t *cv_pw = Cvar_FindVar("r_hdrOutputPaperWhite");
-    const cvar_t *cv_nits = Cvar_FindVar("r_hdrOutputMaxNits");
-    const cvar_t *cv_gui = Cvar_FindVar("r_gamma_ui");
-    const cvar_t *cv_celw = Cvar_FindVar("r_celShadingWorld");
-    const cvar_t *cv_mb = Cvar_FindVar("r_motionBlur");
-    const cvar_t *cv_mbs = Cvar_FindVar("r_motionBlurStrength");
-    const cvar_t *cv_uw = Cvar_FindVar("r_underwater");
+    if (!vk_postprocess.cv_output_dither) {
+        vk_postprocess.cv_output_dither = Cvar_FindVar("r_outputDither");
+    }
+    if (!vk_postprocess.cv_hdr_cal) {
+        vk_postprocess.cv_hdr_cal = Cvar_FindVar("r_hdrOutputCalibration");
+    }
+    if (!vk_postprocess.cv_hdr_paper_white) {
+        vk_postprocess.cv_hdr_paper_white = Cvar_FindVar("r_hdrOutputPaperWhite");
+    }
+    if (!vk_postprocess.cv_hdr_max_nits) {
+        vk_postprocess.cv_hdr_max_nits = Cvar_FindVar("r_hdrOutputMaxNits");
+    }
+    if (!vk_postprocess.cv_gamma_ui) {
+        vk_postprocess.cv_gamma_ui = Cvar_FindVar("r_gamma_ui");
+    }
+    if (!vk_postprocess.cv_cel_world) {
+        vk_postprocess.cv_cel_world = Cvar_FindVar("r_celShadingWorld");
+    }
+    if (!vk_postprocess.cv_motion_blur) {
+        vk_postprocess.cv_motion_blur = Cvar_FindVar("r_motionBlur");
+    }
+    if (!vk_postprocess.cv_motion_blur_strength) {
+        vk_postprocess.cv_motion_blur_strength = Cvar_FindVar("r_motionBlurStrength");
+    }
+    if (!vk_postprocess.cv_underwater) {
+        vk_postprocess.cv_underwater = Cvar_FindVar("r_underwater");
+    }
+    const cvar_t *cv_dither = vk_postprocess.cv_output_dither;
+    const cvar_t *cv_cal = vk_postprocess.cv_hdr_cal;
+    const cvar_t *cv_pw = vk_postprocess.cv_hdr_paper_white;
+    const cvar_t *cv_nits = vk_postprocess.cv_hdr_max_nits;
+    const cvar_t *cv_gui = vk_postprocess.cv_gamma_ui;
+    const cvar_t *cv_celw = vk_postprocess.cv_cel_world;
+    const cvar_t *cv_mb = vk_postprocess.cv_motion_blur;
+    const cvar_t *cv_mbs = vk_postprocess.cv_motion_blur_strength;
+    const cvar_t *cv_uw = vk_postprocess.cv_underwater;
 
     const int cal_mode = (allow_world_postfx && cv_cal)
         ? R_HdrOutput_ClampCalibration(cv_cal->integer) : 0;
@@ -3361,8 +3489,14 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     const bool ssr_want = allow_world_postfx && (ssr_p.ssr_effective > 0);
     const float scotopic_amt = (allow_world_postfx && vk_postprocess.hdr_active)
         ? r18_p.scotopic_strength : 0.0f;
-    const cvar_t *cv_rs_filt = Cvar_FindVar("r_resolutionscale_filter");
-    const cvar_t *cv_rs_sharp = Cvar_FindVar("r_resolutionscale_sharpness");
+    if (!vk_postprocess.cv_rs_filter) {
+        vk_postprocess.cv_rs_filter = Cvar_FindVar("r_resolutionscale_filter");
+    }
+    if (!vk_postprocess.cv_rs_sharpness) {
+        vk_postprocess.cv_rs_sharpness = Cvar_FindVar("r_resolutionscale_sharpness");
+    }
+    const cvar_t *cv_rs_filt = vk_postprocess.cv_rs_filter;
+    const cvar_t *cv_rs_sharp = vk_postprocess.cv_rs_sharpness;
     const int rs_filt = cv_rs_filt ? cv_rs_filt->integer : 0;
     const uint32_t out_w = (uint32_t)max(vk_postprocess.push.output_size[0], 1.0f);
     const uint32_t out_h = (uint32_t)max(vk_postprocess.push.output_size[1], 1.0f);
@@ -3668,32 +3802,55 @@ bool VK_PostProcess_NeedsSafeResourceUpdate(void)
                              vk_postprocess.ctx->scene_extent.height,
                              downscale, R_BLOOM_MAX_LEVELS, &alloc_chain);
         const bool needs_scratch = VK_PostProcess_BloomNeedsScratch(&alloc_chain);
-        bloom_resources_need_rebuild = !frame || vk_postprocess.bloom_resources_dirty ||
-            !frame->bloom_chain.image ||
-            vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
-            vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
-            vk_postprocess.bloom_chain.level_count != alloc_chain.level_count ||
-            (needs_scratch && !vk_postprocess.bloom_scratch_allocated);
+        const bool bloom_latched = vk_postprocess.bloom_alloc_failed &&
+            !vk_postprocess.bloom_resources_dirty &&
+            vk_postprocess.bloom_failed_w == alloc_chain.width[0] &&
+            vk_postprocess.bloom_failed_h == alloc_chain.height[0] &&
+            vk_postprocess.bloom_failed_levels == alloc_chain.level_count;
+        const bool need_chain = !bloom_latched &&
+            (!frame || vk_postprocess.bloom_resources_dirty ||
+             !frame->bloom_chain.image ||
+             vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
+             vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
+             vk_postprocess.bloom_chain.level_count != alloc_chain.level_count);
+        const bool need_scratch_only = !need_chain && !bloom_latched &&
+            needs_scratch && !vk_postprocess.bloom_scratch_allocated &&
+            !vk_postprocess.bloom_scratch_failed;
+        bloom_resources_need_rebuild = need_chain || need_scratch_only;
     }
     if (vk_postprocess.dof_requested) {
         uint32_t width = 1u, height = 1u;
         R_CalcDofDownsampleExtent(vk_postprocess.ctx->scene_extent.width,
                                   vk_postprocess.ctx->scene_extent.height,
                                   NULL, &width, &height);
-        dof_resources_need_rebuild = !frame || vk_postprocess.dof_resources_dirty ||
-            !frame->dof_coc.image || !frame->dof_ping.image ||
-            !frame->dof_pong.image || !frame->dof_scene.image ||
-            vk_postprocess.dof_width != width ||
-            vk_postprocess.dof_height != height ||
-            vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
-            vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height;
+        const bool dof_latched = vk_postprocess.dof_alloc_failed &&
+            !vk_postprocess.dof_resources_dirty &&
+            vk_postprocess.dof_failed_w == width &&
+            vk_postprocess.dof_failed_h == height &&
+            vk_postprocess.dof_failed_sw == vk_postprocess.ctx->scene_extent.width &&
+            vk_postprocess.dof_failed_sh == vk_postprocess.ctx->scene_extent.height;
+        dof_resources_need_rebuild = !dof_latched &&
+            (!frame || vk_postprocess.dof_resources_dirty ||
+             !frame->dof_coc.image || !frame->dof_ping.image ||
+             !frame->dof_pong.image || !frame->dof_scene.image ||
+             vk_postprocess.dof_width != width ||
+             vk_postprocess.dof_height != height ||
+             vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
+             vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height);
     }
-    const uint32_t th_w = vk_postprocess.ctx->scene_extent.width;
-    const uint32_t th_h = vk_postprocess.ctx->scene_extent.height;
+    VkFormat th_fmt = VK_FORMAT_UNDEFINED;
+    uint32_t th_w = 1u, th_h = 1u;
+    VK_PostProcess_TemporalHistTarget(&th_fmt, &th_w, &th_h);
+    const bool th_latched = vk_postprocess.temporal_hist_alloc_failed &&
+        vk_postprocess.temporal_hist_failed_w == th_w &&
+        vk_postprocess.temporal_hist_failed_h == th_h &&
+        vk_postprocess.temporal_hist_failed_fmt == th_fmt;
     const bool temporal_hist_needs_update = vk_postprocess.temporal_hist_requested
-        ? (!vk_postprocess.temporal_hist.image ||
-           vk_postprocess.temporal_hist_width != th_w ||
-           vk_postprocess.temporal_hist_height != th_h)
+        ? (!th_latched &&
+           (!vk_postprocess.temporal_hist.image ||
+            vk_postprocess.temporal_hist_width != th_w ||
+            vk_postprocess.temporal_hist_height != th_h ||
+            vk_postprocess.temporal_hist_format != th_fmt))
         : (vk_postprocess.temporal_hist.image != VK_NULL_HANDLE);
     return bloom_resources_need_rebuild || dof_resources_need_rebuild ||
            temporal_hist_needs_update;
@@ -3721,20 +3878,38 @@ void VK_PostProcess_PrepareFrame(void)
                              vk_postprocess.ctx->scene_extent.height,
                              downscale, R_BLOOM_MAX_LEVELS, &alloc_chain);
         const bool needs_scratch = VK_PostProcess_BloomNeedsScratch(&alloc_chain);
-        if (vk_postprocess.bloom_resources_dirty || !frame->bloom_chain.image ||
-            vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
-            vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
-            vk_postprocess.bloom_chain.level_count != alloc_chain.level_count) {
+        const bool bloom_latched = vk_postprocess.bloom_alloc_failed &&
+            !vk_postprocess.bloom_resources_dirty &&
+            vk_postprocess.bloom_failed_w == alloc_chain.width[0] &&
+            vk_postprocess.bloom_failed_h == alloc_chain.height[0] &&
+            vk_postprocess.bloom_failed_levels == alloc_chain.level_count;
+        if (!bloom_latched &&
+            (vk_postprocess.bloom_resources_dirty || !frame->bloom_chain.image ||
+             vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
+             vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
+             vk_postprocess.bloom_chain.level_count != alloc_chain.level_count)) {
             VK_PostProcess_DestroyAllExternalDescriptors();
-            VK_PostProcess_CreateBloomImages(&alloc_chain, needs_scratch);
+            vk_postprocess.bloom_scratch_failed = false;
+            if (VK_PostProcess_CreateBloomImages(&alloc_chain, needs_scratch)) {
+                vk_postprocess.bloom_alloc_failed = false;
+            } else {
+                vk_postprocess.bloom_alloc_failed = true;
+                vk_postprocess.bloom_failed_w = alloc_chain.width[0];
+                vk_postprocess.bloom_failed_h = alloc_chain.height[0];
+                vk_postprocess.bloom_failed_levels = alloc_chain.level_count;
+            }
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
             }
             vk_postprocess.bloom_resources_dirty = false;
-        } else if (needs_scratch && !vk_postprocess.bloom_scratch_allocated) {
+        } else if (!bloom_latched && needs_scratch &&
+                   !vk_postprocess.bloom_scratch_allocated &&
+                   !vk_postprocess.bloom_scratch_failed) {
             VK_PostProcess_DestroyAllExternalDescriptors();
-            VK_PostProcess_EnsureBloomScratch();
+            if (!VK_PostProcess_EnsureBloomScratch()) {
+                vk_postprocess.bloom_scratch_failed = true;
+            }
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
@@ -3747,16 +3922,32 @@ void VK_PostProcess_PrepareFrame(void)
         R_CalcDofDownsampleExtent(vk_postprocess.ctx->scene_extent.width,
                                   vk_postprocess.ctx->scene_extent.height,
                                   NULL, &width, &height);
-        if (vk_postprocess.dof_resources_dirty || !frame->dof_coc.image ||
-            !frame->dof_ping.image || !frame->dof_pong.image ||
-            !frame->dof_scene.image ||
-            vk_postprocess.dof_width != width ||
-            vk_postprocess.dof_height != height ||
-            vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
-            vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height) {
+        const bool dof_latched = vk_postprocess.dof_alloc_failed &&
+            !vk_postprocess.dof_resources_dirty &&
+            vk_postprocess.dof_failed_w == width &&
+            vk_postprocess.dof_failed_h == height &&
+            vk_postprocess.dof_failed_sw == vk_postprocess.ctx->scene_extent.width &&
+            vk_postprocess.dof_failed_sh == vk_postprocess.ctx->scene_extent.height;
+        if (!dof_latched &&
+            (vk_postprocess.dof_resources_dirty || !frame->dof_coc.image ||
+             !frame->dof_ping.image || !frame->dof_pong.image ||
+             !frame->dof_scene.image ||
+             vk_postprocess.dof_width != width ||
+             vk_postprocess.dof_height != height ||
+             vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
+             vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height)) {
             VK_PostProcess_DestroyAllExternalDescriptors();
             vk_postprocess.dof_supported =
                 VK_PostProcess_CreateDofImages(width, height);
+            if (vk_postprocess.dof_supported) {
+                vk_postprocess.dof_alloc_failed = false;
+            } else {
+                vk_postprocess.dof_alloc_failed = true;
+                vk_postprocess.dof_failed_w = width;
+                vk_postprocess.dof_failed_h = height;
+                vk_postprocess.dof_failed_sw = vk_postprocess.ctx->scene_extent.width;
+                vk_postprocess.dof_failed_sh = vk_postprocess.ctx->scene_extent.height;
+            }
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
@@ -3802,35 +3993,42 @@ void VK_PostProcess_PrepareFrame(void)
         frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     if (vk_postprocess.temporal_hist_requested) {
-        const bool has_linear = (vk_postprocess.ctx->frame_count > 0 &&
-                                 vk_postprocess.ctx->frames[0].linear_scene_image != VK_NULL_HANDLE);
-        const VkFormat th_fmt = has_linear
-            ? vk_postprocess.ctx->scene_format
-            : vk_postprocess.ctx->swapchain.format;
-        const uint32_t th_w = has_linear
-            ? vk_postprocess.ctx->scene_extent.width
-            : vk_postprocess.ctx->swapchain.extent.width;
-        const uint32_t th_h = has_linear
-            ? vk_postprocess.ctx->scene_extent.height
-            : vk_postprocess.ctx->swapchain.extent.height;
-        if (!vk_postprocess.temporal_hist.image ||
-            vk_postprocess.temporal_hist_width != th_w ||
-            vk_postprocess.temporal_hist_height != th_h ||
-            vk_postprocess.temporal_hist_format != th_fmt) {
+        VkFormat th_fmt = VK_FORMAT_UNDEFINED;
+        uint32_t th_w = 1u, th_h = 1u;
+        VK_PostProcess_TemporalHistTarget(&th_fmt, &th_w, &th_h);
+        const bool th_latched = vk_postprocess.temporal_hist_alloc_failed &&
+            vk_postprocess.temporal_hist_failed_w == th_w &&
+            vk_postprocess.temporal_hist_failed_h == th_h &&
+            vk_postprocess.temporal_hist_failed_fmt == th_fmt;
+        if (!th_latched &&
+            (!vk_postprocess.temporal_hist.image ||
+             vk_postprocess.temporal_hist_width != th_w ||
+             vk_postprocess.temporal_hist_height != th_h ||
+             vk_postprocess.temporal_hist_format != th_fmt)) {
             VK_PostProcess_DestroyAllExternalDescriptors();
-            (void)VK_PostProcess_CreateTemporalHistImage(th_w, th_h, th_fmt);
+            if (VK_PostProcess_CreateTemporalHistImage(th_w, th_h, th_fmt)) {
+                vk_postprocess.temporal_hist_alloc_failed = false;
+            } else {
+                vk_postprocess.temporal_hist_alloc_failed = true;
+                vk_postprocess.temporal_hist_failed_w = th_w;
+                vk_postprocess.temporal_hist_failed_h = th_h;
+                vk_postprocess.temporal_hist_failed_fmt = th_fmt;
+            }
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
             }
         }
-    } else if (vk_postprocess.temporal_hist.image) {
-        VK_PostProcess_DestroyAllExternalDescriptors();
-        VK_PostProcess_DestroyTemporalHistImage();
-        R_TAA_ResetHistory(&vk_postprocess.taa_state);
-        vk_postprocess.descriptor_generation++;
-        if (!vk_postprocess.descriptor_generation) {
-            vk_postprocess.descriptor_generation = 1;
+    } else {
+        vk_postprocess.temporal_hist_alloc_failed = false;
+        if (vk_postprocess.temporal_hist.image) {
+            VK_PostProcess_DestroyAllExternalDescriptors();
+            VK_PostProcess_DestroyTemporalHistImage();
+            R_TAA_ResetHistory(&vk_postprocess.taa_state);
+            vk_postprocess.descriptor_generation++;
+            if (!vk_postprocess.descriptor_generation) {
+                vk_postprocess.descriptor_generation = 1;
+            }
         }
     }
 

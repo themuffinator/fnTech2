@@ -4020,13 +4020,13 @@ static bool VK_Shadow_AddWorldAlphaDepth(uint32_t *range_count,
     int *alpha_faces = vk_shadow_world_cache.alpha_faces;
     for (int i = 1; i < vk_shadow_world_cache.alpha_face_count; i++) {
         int key = alpha_faces[i];
-        uintptr_t key_ds = (key >= 0 && key < bsp->numfaces)
-            ? (uintptr_t)bounds[key].alpha_descriptor_set : 0;
+        uint64_t key_ds = (key >= 0 && key < bsp->numfaces)
+            ? VK_HandleU64(bounds[key].alpha_descriptor_set) : 0;
         int j = i;
         while (j > 0) {
             int prev = alpha_faces[j - 1];
-            uintptr_t prev_ds = (prev >= 0 && prev < bsp->numfaces)
-                ? (uintptr_t)bounds[prev].alpha_descriptor_set : 0;
+            uint64_t prev_ds = (prev >= 0 && prev < bsp->numfaces)
+                ? VK_HandleU64(bounds[prev].alpha_descriptor_set) : 0;
             if (prev_ds <= key_ds) {
                 break;
             }
@@ -5327,6 +5327,9 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         return;
     }
 
+    r_light_cookies_params_t rcp;
+    R_LightCookies_GetParams(&rcp);
+
     for (int i = 0; i < count; i++) {
         const dlight_t *dl = &dlights_src[i];
         vk_shadow_uniform_dlight_t *out = &vk_shadow.dlights_ssbo_cpu[i];
@@ -5348,8 +5351,6 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
             local_weapon_owner > 0 && dl->light_type == DLIGHT_SPOT &&
             dl->shadow_owner_entity == local_weapon_owner;
         {
-            r_light_cookies_params_t rcp;
-            R_LightCookies_GetParams(&rcp);
             int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
             out->shadow_pages1[3] =
                 R_LightCookies_PackPages1W(owner_weapon_spot, cidx, dl->cookie_rotation);
@@ -5615,18 +5616,18 @@ static int VK_Shadow_CompareDraws(const void *lhs, const void *rhs)
     if (a->two_sided != b->two_sided) {
         return a->two_sided ? 1 : -1;
     }
-    uintptr_t da = (uintptr_t)a->descriptor_set;
-    uintptr_t db = (uintptr_t)b->descriptor_set;
+    uint64_t da = VK_HandleU64(a->descriptor_set);
+    uint64_t db = VK_HandleU64(b->descriptor_set);
     if (da != db) {
         return da < db ? -1 : 1;
     }
-    uintptr_t va = (uintptr_t)a->vertex_buffer;
-    uintptr_t vb = (uintptr_t)b->vertex_buffer;
+    uint64_t va = VK_HandleU64(a->vertex_buffer);
+    uint64_t vb = VK_HandleU64(b->vertex_buffer);
     if (va != vb) {
         return va < vb ? -1 : 1;
     }
-    uintptr_t ia = (uintptr_t)a->index_buffer;
-    uintptr_t ib = (uintptr_t)b->index_buffer;
+    uint64_t ia = VK_HandleU64(a->index_buffer);
+    uint64_t ib = VK_HandleU64(b->index_buffer);
     if (ia != ib) {
         return ia < ib ? -1 : 1;
     }
@@ -6447,7 +6448,8 @@ static void VK_Shadow_InitializeMomentLayouts(VkCommandBuffer cmd,
         },
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                          0, NULL, 0, NULL, 1, &barrier);
     slot->moment_layout_initialized = true;
 }
@@ -6694,7 +6696,8 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         return;
     }
 
@@ -6730,7 +6733,8 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
     vkCmdPipelineBarrier(
         cmd,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
         barrier_count, barriers);
 
@@ -6811,7 +6815,8 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
     }
     vkCmdPipelineBarrier(
         cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL,
         barrier_count, barriers);
 }
 
@@ -7168,7 +7173,8 @@ static void VK_Shadow_RecordResolutionPool(
                           VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                           0, VK_ACCESS_SHADER_READ_BIT,
                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         slot->layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         slot->layout_initialized = true;
     }
@@ -7218,7 +7224,9 @@ static void VK_Shadow_RecordResolutionPool(
             }
         }
         vkCmdPipelineBarrier(
-            cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            cmd,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                 (moment ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0),
             0, 0, NULL, 0, NULL, pre_count, pre_barriers);
@@ -7492,7 +7500,8 @@ static void VK_Shadow_RecordResolutionPool(
         VK_ACCESS_SHADER_READ_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     if (moment) {
         VK_Shadow_GenerateMomentMips(cmd, slot->moment_image,
                                      dirty_pages, dirty_page_count);
