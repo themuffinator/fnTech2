@@ -238,12 +238,13 @@ begin effects_post
     values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
     toggle "output dithering" r_outputDither
     toggle "scotopic dark adapt" r_hdr_scotopic
-    blank
     section "Post-Processing & Camera"
     toggle "bloom glow" gl_bloom
     range "glowmap intensity" gl_glowmap_intensity 0.0 2.0 0.1
     toggle "HDR light coronas" r_coronas
-    toggle "camera motion blur" r_motionBlur
+    values "camera motion blur" r_motionBlur "off" "low" "medium" "high"
+    range "motion blur strength" r_motionBlurStrength 0.1 2.0 0.05
+    range "motion blur velocity cap" r_motionBlurMax 0.01 0.08 0.005
     toggle "depth of field" r_dof
     toggle "screen blending" gl_polyblend
     range "damage tint scale" gl_damageblend_frac 0.0 1.0 0.1

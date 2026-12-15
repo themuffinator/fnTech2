@@ -284,6 +284,7 @@ cvar_t *r_liquidRipples;
 cvar_t *r_underwater;
 cvar_t *r_motionBlur;
 cvar_t *r_motionBlurStrength;
+cvar_t *r_motionBlurMax;
 cvar_t *r_celShadingSteps;
 cvar_t *r_celShadingWeaponScale;
 cvar_t *r_celShadingWorld;
@@ -2166,13 +2167,60 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     gls.u_block.r19_taa[1] = (taa_on && hist_usable) ? 1.0f : 0.0f;
     gls.u_block.r19_taa[2] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
     gls.u_block.r19_taa[3] = (ssr_on && ssr_p.ssr_effective >= 2 && hist_usable) ? 1.0f : 0.0f;
+    bool reproj_populated = false;
     if (hist_usable && gl_cur_unjittered_vp_valid && gl_taa_state.valid) {
       R_TAA_ComputeReprojMatrix(gl_cur_unjittered_vp, gl_taa_state.prev_view_proj,
                                 gls.u_block.r19_reproj);
+      reproj_populated = true;
     } else {
       memset(gls.u_block.r19_reproj, 0, sizeof(gls.u_block.r19_reproj));
       gls.u_block.r19_reproj[0] = gls.u_block.r19_reproj[5] =
           gls.u_block.r19_reproj[10] = gls.u_block.r19_reproj[15] = 1.0f;
+    }
+
+    r_motion_blur_config_t mb_cfg;
+    R_MotionBlur_GetConfig(&mb_cfg);
+    if (!mb_cfg.enabled) {
+      R_MotionBlur_Reset(&gl_mb_state);
+      gls.u_block.present_fx[0] = 0.0f;
+      gls.u_block.present_fx[1] = 0.0f;
+      Vector4Clear(gls.u_block.motion_blur);
+    } else if (allow_world_postfx) {
+      r_motion_blur_frame_input_t mb_in;
+      memset(&mb_in, 0, sizeof(mb_in));
+      mb_in.map_gen = r_registration_sequence;
+      mb_in.width = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+      mb_in.height = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+      VectorCopy(glr.fd.vieworg, mb_in.vieworg);
+      VectorCopy(glr.fd.viewangles, mb_in.viewangles);
+      mb_in.fov_x = glr.fd.fov_x > 1.0f ? glr.fd.fov_x : 90.0f;
+      mb_in.fov_y = glr.fd.fov_y > 1.0f ? glr.fd.fov_y : 60.0f;
+      mb_in.dt = glr.fd.frametime;
+      mb_in.cur_view_proj = gl_cur_unjittered_vp_valid ? gl_cur_unjittered_vp : NULL;
+      mb_in.depth_available = gl_static.postfx_dof;
+
+      r_motion_blur_frame_output_t mb_out;
+      R_MotionBlur_EvaluateFrame(&gl_mb_state, &mb_cfg, &mb_in, &mb_out);
+      if (mb_out.active) {
+        gls.u_block.present_fx[0] = mb_out.fallback_vel[0];
+        gls.u_block.present_fx[1] = mb_out.fallback_vel[1];
+        gls.u_block.motion_blur[0] = mb_out.shutter_scale;
+        gls.u_block.motion_blur[1] = mb_out.max_radius;
+        gls.u_block.motion_blur[2] = (float)mb_out.sample_count;
+        gls.u_block.motion_blur[3] = mb_out.depth_reproj ? 1.0f : 0.0f;
+        if (mb_out.depth_reproj && !reproj_populated) {
+          memcpy(gls.u_block.r19_reproj, mb_out.reproj_matrix,
+                 sizeof(gls.u_block.r19_reproj));
+        }
+      } else {
+        gls.u_block.present_fx[0] = 0.0f;
+        gls.u_block.present_fx[1] = 0.0f;
+        Vector4Clear(gls.u_block.motion_blur);
+      }
+    } else {
+      gls.u_block.present_fx[0] = 0.0f;
+      gls.u_block.present_fx[1] = 0.0f;
+      Vector4Clear(gls.u_block.motion_blur);
     }
 
     const uint64_t hist_vram = (hist_ready && gl_temporal_hist_tex)
@@ -2637,7 +2685,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
           R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) == R_RESCALE_FILTER_CAS)
         postfx_enabled = true;
     }
-    if (r_motionBlur && r_motionBlur->integer > 0)
+    if (R_MotionBlur_IsRequested())
       postfx_enabled = true;
     if (R_Liquids_WantsUnderwaterFX() &&
         ((glr.fd.rdflags & RDF_UNDERWATER) || gl_uw_state.blend > 0.001f))
@@ -2667,7 +2715,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
       (allow_world_postfx && R_MapLights_GetSsaoMode() > 0) ||
-      (allow_world_postfx && R_Volumetrics_IsEnabled());
+      (allow_world_postfx && R_Volumetrics_IsEnabled()) ||
+      (allow_world_postfx && R_MotionBlur_IsRequested());
   if (!dof_fb_needed && allow_world_postfx) {
     r_ssr_frame_params_t ssr_fb;
     R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_fb);
@@ -3549,15 +3598,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.hdr_out_params2[3] = (r_celShadingSteps && r_celShadingSteps->integer >= 2)
         ? (float)Q_clip(r_celShadingSteps->integer, 2, 8) : 0.0f;
 
-    vec2_t mb_vel = { 0.0f, 0.0f };
-    if (world_view && r_motionBlur && r_motionBlur->integer > 0) {
-      float strength = r_motionBlurStrength ? r_motionBlurStrength->value : 0.65f;
-      R_MotionBlur_Update(&gl_mb_state, r_registration_sequence,
-                          glr.fd.vieworg, glr.fd.viewangles,
-                          glr.fd.frametime, strength, mb_vel);
-    } else {
+    if (!R_MotionBlur_IsRequested()) {
       R_MotionBlur_Reset(&gl_mb_state);
     }
+    gls.u_block.present_fx[0] = 0.0f;
+    gls.u_block.present_fx[1] = 0.0f;
+    Vector4Clear(gls.u_block.motion_blur);
 
     r_liquid_type_t uw_type = R_LIQUID_TYPE_NONE;
     const bool submerged = world_view && ((glr.fd.rdflags & RDF_UNDERWATER) != 0);
@@ -3584,8 +3630,6 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     const float df_scale = (r_depthFade && r_depthFade->integer > 0)
         ? (1.0f / max(r_depthFadeScale ? r_depthFadeScale->value : 18.0f, 1.0f))
         : 0.0f;
-    gls.u_block.present_fx[0] = mb_vel[0];
-    gls.u_block.present_fx[1] = mb_vel[1];
     gls.u_block.present_fx[2] = (world_view && r_celShadingWorld && r_celShadingWorld->value > 0.0f)
         ? Q_clipf(r_celShadingWorld->value, 0.0f, 1.0f) : 0.0f;
     gls.u_block.present_fx[3] = df_scale;
@@ -3841,7 +3885,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
           GL_Volumetrics_IsActive() ||
           ssr_msaa.contact_shadows ||
           (ssr_msaa.ssr_effective > 0) ||
-          gl_taa_params.taa_effective;
+          gl_taa_params.taa_effective ||
+          R_MotionBlur_IsRequested();
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
@@ -4675,8 +4720,10 @@ static void GL_Register(void) {
   r_liquid = Cvar_Get("r_liquid", "0", CVAR_NOARCHIVE);
   r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_NOARCHIVE);
   r_underwater = Cvar_Get("r_underwater", "0", CVAR_NOARCHIVE);
+  R_MotionBlur_RegisterCvars();
   r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
   r_motionBlurStrength = Cvar_Get("r_motionBlurStrength", "0.65", CVAR_ARCHIVE);
+  r_motionBlurMax = Cvar_Get("r_motionBlurMax", "0.035", CVAR_ARCHIVE);
   r_celShadingSteps = Cvar_Get("r_celShadingSteps", "0", CVAR_ARCHIVE);
   r_celShadingWeaponScale = Cvar_Get("r_celShadingWeaponScale", "0.5", CVAR_ARCHIVE);
   r_celShadingWorld = Cvar_Get("r_celShadingWorld", "0", CVAR_ARCHIVE);

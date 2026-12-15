@@ -41,7 +41,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         12u
+#define GL_SHADER_CACHE_VERSION         13u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -460,7 +460,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        mat4 m_inv_view_proj;
        vec4 u_liquid_vol_min[8]; vec4 u_liquid_vol_max[8];
        vec4 u_liquid_vol_info;
-       vec4 u_liquid_haze_grid; vec4 u_liquid_haze_params;)
+       vec4 u_liquid_haze_grid; vec4 u_liquid_haze_params;
+       vec4 u_motion_blur;)
   GLSF("};\n");
 }
 
@@ -3498,6 +3499,50 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "    resolved = postfx_eval_cas(uv, resolved, u_r19_taa.z * 0.6, tx);\n"
          "  }\n"
          "  return resolved;\n"
+         "}\n"
+         "vec3 postfx_eval_motion_blur(vec2 uv, vec3 cur_rgb) {\n"
+         "  float mb_scale = u_motion_blur.x;\n"
+         "  float mb_max = u_motion_blur.y;\n"
+         "  int mb_taps = int(u_motion_blur.z + 0.5);\n"
+         "  bool mb_depth = (u_motion_blur.w > 0.5);\n"
+         "  if (mb_taps <= 0 || mb_scale <= 1e-6 || mb_max <= 1e-6) return cur_rgb;\n"
+         "  vec2 vel = vec2(0.0);\n"
+         "  if (mb_depth) {\n"
+         "    float raw_c = texture(u_scene_depth, uv).r;\n"
+         "    if (raw_c <= 0.305) return cur_rgb;\n"
+         "    vec4 clip_c = vec4(uv * 2.0 - 1.0, raw_c * 2.0 - 1.0, 1.0);\n"
+         "    vec4 clip_p = u_r19_reproj * clip_c;\n"
+         "    if (clip_p.w > 1e-4) {\n"
+         "      vec2 pndc = clip_p.xy / clip_p.w;\n"
+         "      vec2 prev_uv = pndc * 0.5 + 0.5;\n"
+         "      vel = (uv - prev_uv) * mb_scale;\n"
+         "    } else {\n"
+         "      vel = u_present_fx.xy;\n"
+         "    }\n"
+         "  } else {\n"
+         "    vel = u_present_fx.xy;\n"
+         "  }\n"
+         "  if (any(isnan(vel)) || any(isinf(vel))) return cur_rgb;\n"
+         "  float vlen = length(vel);\n"
+         "  if (vlen < 0.00025) return cur_rgb;\n"
+         "  if (vlen > mb_max) vel *= (mb_max / vlen);\n"
+         "  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;\n"
+         "  float inv_n = 1.0 / float(mb_taps);\n"
+         "  vec3 acc = postfx_sanitize(cur_rgb);\n"
+         "  float wsum = 1.0;\n"
+         "  for (int i = 0; i < 16; ++i) {\n"
+         "    if (i >= mb_taps) break;\n"
+         "    float t = ((float(i) + 0.5 + ign) * inv_n) * 2.0 - 1.0;\n"
+         "    vec2 suv = clamp(uv + vel * t, vec2(0.001), vec2(0.999));\n"
+         "    if (mb_depth) {\n"
+         "      float sraw = texture(u_scene_depth, suv).r;\n"
+         "      if (sraw <= 0.305) continue;\n"
+         "    }\n"
+         "    float w = 1.0 - 0.4 * abs(t);\n"
+         "    acc += postfx_sanitize(texture(u_texture, suv).rgb) * w;\n"
+         "    wsum += w;\n"
+         "  }\n"
+         "  return acc / max(wsum, 1e-4);\n"
          "}\n");
     GLSL(vec3 postfx_apply_volumetrics(vec3 src_rgb, vec2 uv, out bool vol_debug_override) {
           vol_debug_override = false;
@@ -5203,16 +5248,8 @@ if (bits & GLS_POSTFX) {
          postfx_color = retro_col;
        } else {
          vec3 src_rgb = diffuse.rgb;
-         if (dot(u_present_fx.xy, u_present_fx.xy) > 1e-8) {
-           vec2 mb_v = u_present_fx.xy;
-           vec3 mb_sum = src_rgb;
-           for (int mi = -3; mi <= 3; ++mi) {
-             if (mi != 0) {
-               vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
-               mb_sum += texture(u_texture, mtc).rgb;
-             }
-           }
-           src_rgb = mb_sum * (1.0 / 7.0);
+         if (u_motion_blur.z > 0.5 && u_motion_blur.x > 1e-6) {
+           src_rgb = postfx_eval_motion_blur(tc, src_rgb);
          }
          if (u_present_fx2.a > 0.001) {
            float uw_b = clamp(u_present_fx2.a, 0.0, 1.0);

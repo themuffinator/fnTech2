@@ -143,6 +143,7 @@ typedef struct {
     bool descriptor_contact_active;
     bool descriptor_ssr_active;
     bool descriptor_taa_active;
+    bool descriptor_motion_blur_active;
     bool descriptor_temporal_hist_valid;
     uint32_t descriptor_temporal_hist_gen;
     bool descriptor_vol_active;
@@ -203,10 +204,12 @@ typedef struct {
     float r19_taa[4];
     float r19_reproj[16];
     float uw_warp[4];
+    // Depth-reprojected camera motion blur controls.
+    float motion_blur[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 23) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 24) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -347,6 +350,8 @@ typedef struct {
     int ssr_effective_mode;
     bool taa_requested;
     bool taa_active;
+    bool motion_blur_requested;
+    bool motion_blur_depth_active;
     bool temporal_hist_requested;
     bool temporal_hist_valid;
     uint32_t temporal_hist_width;
@@ -452,6 +457,7 @@ typedef struct {
     float r19_taa_controls[4];
     float r19_reproj_controls[16];
     float uw_warp_controls[4];
+    float motion_blur_controls[4];
     bool present_fx_active;
     r_exposure_guard_t exposure_guard;
     r_underwater_state_t uw_state;
@@ -910,6 +916,8 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->r19_reproj));
     memcpy(mapped->uw_warp, vk_postprocess.uw_warp_controls,
            sizeof(mapped->uw_warp));
+    memcpy(mapped->motion_blur, vk_postprocess.motion_blur_controls,
+           sizeof(mapped->motion_blur));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -997,6 +1005,7 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     frame->descriptor_contact_active = false;
     frame->descriptor_ssr_active = false;
     frame->descriptor_taa_active = false;
+    frame->descriptor_motion_blur_active = false;
     frame->descriptor_temporal_hist_valid = false;
     frame->descriptor_temporal_hist_gen = 0;
     frame->descriptor_vol_active = false;
@@ -1137,6 +1146,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         frame->descriptor_contact_active == vk_postprocess.contact_active &&
         frame->descriptor_ssr_active == vk_postprocess.ssr_active &&
         frame->descriptor_taa_active == vk_postprocess.taa_active &&
+        frame->descriptor_motion_blur_active ==
+            vk_postprocess.motion_blur_depth_active &&
         frame->descriptor_temporal_hist_valid == vk_postprocess.temporal_hist_valid &&
         frame->descriptor_temporal_hist_gen == vk_postprocess.temporal_hist_gen &&
         frame->descriptor_vol_active == vk_postprocess.vol_active &&
@@ -1161,7 +1172,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                                   vk_postprocess.contact_active ||
                                   vk_postprocess.ssr_active ||
                                   vk_postprocess.taa_active ||
-                                  vk_postprocess.vol_active)
+                                  vk_postprocess.vol_active ||
+                                  vk_postprocess.motion_blur_depth_active)
             ? VK_PostProcess_CurrentDepthView() : VK_NULL_HANDLE;
         VkImageView direct_scene_view =
             (vk_postprocess.ctx &&
@@ -1509,6 +1521,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     frame->descriptor_contact_active = vk_postprocess.contact_active;
     frame->descriptor_ssr_active = vk_postprocess.ssr_active;
     frame->descriptor_taa_active = vk_postprocess.taa_active;
+    frame->descriptor_motion_blur_active =
+        vk_postprocess.motion_blur_depth_active;
     frame->descriptor_temporal_hist_valid = vk_postprocess.temporal_hist_valid;
     frame->descriptor_temporal_hist_gen = vk_postprocess.temporal_hist_gen;
     frame->descriptor_vol_active = vk_postprocess.vol_active;
@@ -3360,33 +3374,23 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     if (!vk_postprocess.cv_cel_world) {
         vk_postprocess.cv_cel_world = Cvar_FindVar("r_celShadingWorld");
     }
-    if (!vk_postprocess.cv_motion_blur) {
-        vk_postprocess.cv_motion_blur = Cvar_FindVar("r_motionBlur");
-    }
-    if (!vk_postprocess.cv_motion_blur_strength) {
-        vk_postprocess.cv_motion_blur_strength = Cvar_FindVar("r_motionBlurStrength");
-    }
     const cvar_t *cv_dither = vk_postprocess.cv_output_dither;
     const cvar_t *cv_cal = vk_postprocess.cv_hdr_cal;
     const cvar_t *cv_pw = vk_postprocess.cv_hdr_paper_white;
     const cvar_t *cv_nits = vk_postprocess.cv_hdr_max_nits;
     const cvar_t *cv_gui = vk_postprocess.cv_gamma_ui;
     const cvar_t *cv_celw = vk_postprocess.cv_cel_world;
-    const cvar_t *cv_mb = vk_postprocess.cv_motion_blur;
-    const cvar_t *cv_mbs = vk_postprocess.cv_motion_blur_strength;
+
+    r_motion_blur_config_t mb_cfg;
+    R_MotionBlur_GetConfig(&mb_cfg);
+    const bool mb_want = allow_world_postfx && mb_cfg.enabled;
 
     const int cal_mode = (allow_world_postfx && cv_cal)
         ? R_HdrOutput_ClampCalibration(cv_cal->integer) : 0;
     const float cel_world = (allow_world_postfx && cv_celw && cv_celw->value > 0.0f)
         ? Q_clipf(cv_celw->value, 0.0f, 1.0f) : 0.0f;
 
-    vec2_t mb_vel = { 0.0f, 0.0f };
-    if (allow_world_postfx && fd && cv_mb && cv_mb->integer > 0) {
-        const float strength = cv_mbs ? cv_mbs->value : 0.65f;
-        R_MotionBlur_Update(&vk_postprocess.mb_state, map_gen,
-                            fd->vieworg, fd->viewangles,
-                            fd->frametime, strength, mb_vel);
-    } else {
+    if (!mb_cfg.enabled) {
         R_MotionBlur_Reset(&vk_postprocess.mb_state);
     }
 
@@ -3425,10 +3429,12 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.hdr_out2_controls[2] = (cv_gui && cv_gui->integer) ? 1.0f : 0.0f;
     vk_postprocess.hdr_out2_controls[3] = 0.0f;
 
-    vk_postprocess.present_fx_controls[0] = mb_vel[0];
-    vk_postprocess.present_fx_controls[1] = mb_vel[1];
+    vk_postprocess.present_fx_controls[0] = 0.0f;
+    vk_postprocess.present_fx_controls[1] = 0.0f;
     vk_postprocess.present_fx_controls[2] = cel_world;
     vk_postprocess.present_fx_controls[3] = vk_postprocess.uw_state.blend;
+    memset(vk_postprocess.motion_blur_controls, 0,
+           sizeof(vk_postprocess.motion_blur_controls));
 
     vk_postprocess.present_fx2_controls[0] = vk_postprocess.uw_state.absorption_rgb[0];
     vk_postprocess.present_fx2_controls[1] = vk_postprocess.uw_state.absorption_rgb[1];
@@ -3504,6 +3510,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.ssr_requested = ssr_want;
     vk_postprocess.ssr_effective_mode = ssr_want ? ssr_p.ssr_effective : 0;
     vk_postprocess.taa_requested = taa_want;
+    vk_postprocess.motion_blur_requested = mb_want;
     vk_postprocess.temporal_hist_requested = hist_want;
     vk_postprocess.cas_active = cas_want && (cas_sharp > 0.001f);
     vk_postprocess.scotopic_active = (scotopic_amt > 0.001f);
@@ -3511,7 +3518,8 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
 
     float depth_znear = max(VK_GetZNear(), 0.5f);
     float depth_zfar = 8192.0f;
-    if (ssao_want || contact_want || ssr_want || taa_want || vol_want || vk_postprocess.cas_active) {
+    if (ssao_want || contact_want || ssr_want || taa_want || vol_want ||
+        mb_want || vk_postprocess.cas_active) {
         const bsp_t *bsp = VK_World_GetBsp();
         if (bsp && bsp->numnodes > 0) {
             vec3_t extents;
@@ -3539,7 +3547,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         }
     }
     vk_postprocess.cur_unjittered_vp_valid = false;
-    if (hist_want && fd) {
+    if ((hist_want || mb_want) && fd) {
         float saved_jx = 0.0f, saved_jy = 0.0f;
         R_TAA_GetActiveJitter(&saved_jx, &saved_jy);
         R_TAA_SetActiveJitter(0.0f, 0.0f);
@@ -3560,15 +3568,47 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.r19_taa_controls[1] = 0.0f;
     vk_postprocess.r19_taa_controls[2] = taa_want ? vk_postprocess.taa_params.taa_sharpness : 0.0f;
     vk_postprocess.r19_taa_controls[3] = 0.0f;
+    bool reproj_populated = false;
     if (hist_want && vk_postprocess.cur_unjittered_vp_valid &&
         vk_postprocess.taa_state.valid && !vk_postprocess.taa_params.reset_history) {
-        R_TAA_ComputeReprojMatrix(vk_postprocess.cur_unjittered_vp,
-                                  vk_postprocess.taa_state.prev_view_proj,
-                                  vk_postprocess.r19_reproj_controls);
+        reproj_populated = R_TAA_ComputeReprojMatrix(vk_postprocess.cur_unjittered_vp,
+                                                     vk_postprocess.taa_state.prev_view_proj,
+                                                     vk_postprocess.r19_reproj_controls);
     } else {
         memset(vk_postprocess.r19_reproj_controls, 0, sizeof(vk_postprocess.r19_reproj_controls));
         vk_postprocess.r19_reproj_controls[0] = vk_postprocess.r19_reproj_controls[5] =
             vk_postprocess.r19_reproj_controls[10] = vk_postprocess.r19_reproj_controls[15] = 1.0f;
+    }
+    if (mb_want && fd) {
+        r_motion_blur_frame_input_t mb_in;
+        memset(&mb_in, 0, sizeof(mb_in));
+        mb_in.map_gen = map_gen;
+        mb_in.width = ssao_scene_w;
+        mb_in.height = ssao_scene_h;
+        VectorCopy(fd->vieworg, mb_in.vieworg);
+        VectorCopy(fd->viewangles, mb_in.viewangles);
+        mb_in.fov_x = fd->fov_x > 1.0f ? fd->fov_x : 90.0f;
+        mb_in.fov_y = fov_y;
+        mb_in.dt = fd->frametime;
+        mb_in.cur_view_proj = vk_postprocess.cur_unjittered_vp_valid
+            ? vk_postprocess.cur_unjittered_vp : NULL;
+        mb_in.depth_available = true;
+
+        r_motion_blur_frame_output_t mb_out;
+        R_MotionBlur_EvaluateFrame(&vk_postprocess.mb_state, &mb_cfg, &mb_in, &mb_out);
+        if (mb_out.active) {
+            vk_postprocess.present_fx_controls[0] = mb_out.fallback_vel[0];
+            /* Vulkan post-process UVs are top-down (+Y down), opposite OpenGL. */
+            vk_postprocess.present_fx_controls[1] = -mb_out.fallback_vel[1];
+            vk_postprocess.motion_blur_controls[0] = mb_out.shutter_scale;
+            vk_postprocess.motion_blur_controls[1] = mb_out.max_radius;
+            vk_postprocess.motion_blur_controls[2] = (float)mb_out.sample_count;
+            vk_postprocess.motion_blur_controls[3] = mb_out.depth_reproj ? 1.0f : 0.0f;
+            if (mb_out.depth_reproj && !reproj_populated) {
+                memcpy(vk_postprocess.r19_reproj_controls, mb_out.reproj_matrix,
+                       sizeof(vk_postprocess.r19_reproj_controls));
+            }
+        }
     }
     vk_postprocess.r18_grade_controls[0] = scotopic_amt;
     vk_postprocess.r18_grade_controls[1] = cas_sharp;
@@ -3623,7 +3663,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         hdr_out_mode != R_HDR_OUT_SDR ||
         cal_mode > 0 ||
         cel_world > 0.001f ||
-        (cv_mb && cv_mb->integer > 0) ||
+        mb_want ||
         vk_postprocess.uw_state.blend > 0.001f);
 
     const int retro_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
@@ -4042,14 +4082,17 @@ void VK_PostProcess_PrepareFrame(void)
         }
     }
 
-    vk_postprocess.ssao_active = vk_postprocess.ssao_requested &&
+    const bool has_depth_view =
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    vk_postprocess.contact_active = vk_postprocess.contact_requested &&
-        VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    vk_postprocess.ssr_active = vk_postprocess.ssr_requested &&
-        VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    vk_postprocess.taa_active = vk_postprocess.taa_requested &&
-        VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
+    vk_postprocess.ssao_active = vk_postprocess.ssao_requested && has_depth_view;
+    vk_postprocess.contact_active = vk_postprocess.contact_requested && has_depth_view;
+    vk_postprocess.ssr_active = vk_postprocess.ssr_requested && has_depth_view;
+    vk_postprocess.taa_active = vk_postprocess.taa_requested && has_depth_view;
+    vk_postprocess.motion_blur_depth_active =
+        vk_postprocess.motion_blur_requested && has_depth_view;
+    if (!has_depth_view) {
+        vk_postprocess.motion_blur_controls[3] = 0.0f;
+    }
     const bool hist_usable = vk_postprocess.temporal_hist_valid &&
                              vk_postprocess.temporal_hist.view != VK_NULL_HANDLE &&
                              !vk_postprocess.taa_params.reset_history;
@@ -4109,6 +4152,7 @@ void VK_PostProcess_PrepareFrame(void)
         memcpy(km->r14_ssr, vk_postprocess.r14_ssr_controls, sizeof(km->r14_ssr));
         memcpy(km->r19_taa, vk_postprocess.r19_taa_controls, sizeof(km->r19_taa));
         memcpy(km->r19_reproj, vk_postprocess.r19_reproj_controls, sizeof(km->r19_reproj));
+        memcpy(km->motion_blur, vk_postprocess.motion_blur_controls, sizeof(km->motion_blur));
         memcpy(km->vol, vk_postprocess.vol_controls, sizeof(km->vol));
         memcpy(km->vol2, vk_postprocess.vol2_controls, sizeof(km->vol2));
     }
@@ -4845,6 +4889,12 @@ void VK_PostProcess_GetActiveTaaJitter(float *out_x, float *out_y)
     }
     if (out_x) *out_x = vk_postprocess.taa_params.jitter_ndc_x;
     if (out_y) *out_y = vk_postprocess.taa_params.jitter_ndc_y;
+}
+
+bool VK_PostProcess_UsesMotionBlur(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
+        vk_postprocess.motion_blur_depth_active && vk_postprocess.final_pipeline;
 }
 
 bool VK_PostProcess_UsesTemporalHistory(void)

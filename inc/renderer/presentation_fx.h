@@ -18,6 +18,7 @@ GNU General Public License for more details.
 #include "shared/shared.h"
 #include "common/bsp.h"
 #include "refresh/refresh.h"
+#include "renderer/motion_blur.h"
 
 /* REND-08 Interactive Liquid Ripples */
 #define R_LIQUID_MAX_RIPPLES        16
@@ -54,15 +55,6 @@ typedef struct {
     float           dispersion;  /* subtle chromatic offset */
     float           vignette;
 } r_underwater_state_t;
-
-/* REND-08 Camera-Only Motion Blur State */
-typedef struct {
-    bool     valid;
-    uint32_t map_gen;
-    vec3_t   prev_origin;
-    vec3_t   prev_angles;
-    vec2_t   screen_velocity; /* clamped NDC-scaled blur vector */
-} r_motion_blur_state_t;
 
 /* REND-08 Classic-Map Static Light Sidecar + SURF_LIGHT Proxies */
 #define R_MAP_STATIC_LIGHTS_MAX     64
@@ -106,12 +98,6 @@ void R_LiquidRipples_PackUniforms(const vec3_t vieworg, float now_time,
 void R_Underwater_Reset(void);
 void R_Underwater_Update(bool submerged, r_liquid_type_t type, float dt,
                          r_underwater_state_t *out);
-
-/* Camera-only motion blur velocity (teleport & fast-turn clamped) */
-void R_MotionBlur_Reset(r_motion_blur_state_t *state);
-void R_MotionBlur_Update(r_motion_blur_state_t *state, uint32_t map_gen,
-                         const vec3_t vieworg, const vec3_t viewangles,
-                         float dt, float strength, vec2_t out_vel);
 
 /* Classic-map static light sidecars (maps/<map>.lights.json) & SURF_LIGHT proxies */
 bool R_MapLights_ParseJson(const char *json_text, r_map_light_set_t *out);

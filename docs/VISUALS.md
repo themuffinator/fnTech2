@@ -44,6 +44,10 @@ cost nothing when disabled:
 - **PBR materials and volumetrics:** Opt in to `r_pbr 1`, `r_parallax 1`, and
   `r_volumetrics 1` (raymarched) or `2` (compute froxels) for volumetric light
   shafts and local fog volumes.
+- **Camera motion blur (`r_motionBlur`, `r_motionBlurStrength`, `r_motionBlurMax`):**
+  Opt-in depth-reprojected camera motion blur (`1` Low 8-tap, `2` Medium 12-tap,
+  `3` High 16-tap) with framerate-independent shutter scaling, IGN-jittered soft
+  filtering, viewmodel & HUD exclusion, and automatic teleport/cut resets.
 - **Stylized cel shading:** Enable `gl_celshading` / `vk_celshading` alongside
   quantized light bands (`r_celShadingSteps`) and optional world depth outlines
   (`r_celShadingWorld`).
@@ -58,8 +62,9 @@ cost nothing when disabled:
 - **Colored pickups and held weapons:** Optional tinting for weapons, armor, and
   powerups across `q1`, `q1re`, `q2`, and `q2re` so items remain legible in dark
   arenas.
-- **Motion comfort:** Set `bobskip 1` to disable camera walk bobbing and scale
-  screen shake down with `cl_viewShake` (`0.0` to `1.0`).
+- **Motion comfort:** Camera motion blur defaults to off (`r_motionBlur 0`),
+  `bobskip 1` disables camera walk bobbing, and `cl_viewShake` (`0.0` to `1.0`)
+  scales screen shake down.
 
 ## Resolution-independent vector crosshairs
 

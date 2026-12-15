@@ -661,6 +661,7 @@ extern cvar_t *r_liquidRipples;
 extern cvar_t *r_underwater;
 extern cvar_t *r_motionBlur;
 extern cvar_t *r_motionBlurStrength;
+extern cvar_t *r_motionBlurMax;
 extern cvar_t *r_celShadingSteps;
 extern cvar_t *r_celShadingWeaponScale;
 extern cvar_t *r_celShadingWorld;
@@ -1451,6 +1452,8 @@ typedef struct {
     vec4_t      liquid_vol_info;   // x = vol_count, y = strength, z = z_near, w = z_far
     vec4_t      liquid_haze_grid;  // xy = grid_min_xy, zw = inv_world_size_xy
     vec4_t      liquid_haze_params;// x = z_min, y = z_span, z = max_height, w = strength
+    /* Depth-reprojected camera motion blur controls */
+    vec4_t      motion_blur;       // x = shutter_scale, y = max_radius, z = sample_count, w = depth_reproj (0/1)
 } glUniformBlock_t;
 
 typedef struct {

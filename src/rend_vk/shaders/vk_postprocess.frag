@@ -34,6 +34,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 r19_taa;      // x = taa_on, y = hist_valid, z = taa_sharpness, w = pad
     mat4 r19_reproj;   // prev_vp * inv(cur_vp)
     vec4 uw_warp;      // xy = amp_x/amp_y, zw = phase_x/phase_y
+    vec4 motion_blur;  // x = shutter_scale, y = max_radius, z = sample_count, w = depth_reproj (0/1)
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -613,6 +614,68 @@ vec3 eval_taa(vec2 uv, vec3 cur_rgb) {
     return resolved;
 }
 
+// Depth-reprojected camera-only motion blur with viewmodel exclusion,
+// soft tent weighting, and IGN-stratified jitter.
+vec3 eval_motion_blur(vec2 uv, vec3 cur_rgb, vec2 frag_px) {
+    float mb_scale = post_controls.motion_blur.x;
+    float mb_max = post_controls.motion_blur.y;
+    int mb_taps = int(post_controls.motion_blur.z + 0.5);
+    bool mb_depth = (post_controls.motion_blur.w > 0.5);
+    if (mb_taps <= 0 || mb_scale <= 1e-6 || mb_max <= 1e-6) {
+        return cur_rgb;
+    }
+    vec2 vel = vec2(0.0);
+    if (mb_depth) {
+        float raw_c = texture(scene_depth_sampler, uv).r;
+        if (raw_c <= 0.305) {
+            return cur_rgb;
+        }
+        vec4 clip_c = vec4(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0,
+                           raw_c * 2.0 - 1.0, 1.0);
+        vec4 clip_p = post_controls.r19_reproj * clip_c;
+        if (clip_p.w > 1e-4) {
+            vec2 pndc = clip_p.xy / clip_p.w;
+            vec2 prev_uv = vec2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
+            vel = (uv - prev_uv) * mb_scale;
+        } else {
+            vel = post_controls.present_fx.xy;
+        }
+    } else {
+        vel = post_controls.present_fx.xy;
+    }
+    if (any(isnan(vel)) || any(isinf(vel))) {
+        return cur_rgb;
+    }
+    float vlen = length(vel);
+    if (vlen < 0.00025) {
+        return cur_rgb;
+    }
+    if (vlen > mb_max) {
+        vel *= (mb_max / vlen);
+    }
+    float ign = fract(52.9829189 * fract(dot(frag_px, vec2(0.06711056, 0.00583715)))) - 0.5;
+    float inv_n = 1.0 / float(mb_taps);
+    vec3 acc = sanitize_hdr(cur_rgb);
+    float wsum = 1.0;
+    for (int i = 0; i < 16; ++i) {
+        if (i >= mb_taps) {
+            break;
+        }
+        float t = ((float(i) + 0.5 + ign) * inv_n) * 2.0 - 1.0;
+        vec2 suv = clamp(uv + vel * t, vec2(0.001), vec2(0.999));
+        if (mb_depth) {
+            float sraw = texture(scene_depth_sampler, suv).r;
+            if (sraw <= 0.305) {
+                continue;
+            }
+        }
+        float w = 1.0 - 0.4 * abs(t);
+        acc += sanitize_hdr(texture(scene_sampler, suv).rgb) * w;
+        wsum += w;
+    }
+    return acc / max(wsum, 1e-4);
+}
+
 vec3 apply_volumetrics(vec3 src_rgb, vec2 uv) {
     float vmode = post_controls.vol.x;
     if (vmode < 0.5) {
@@ -982,6 +1045,9 @@ void main() {
     } else {
         vec2 tc = postfx_warp_tc(base_tc);
         vec4 raw_c = texture(scene_sampler, tc);
+        if (post_controls.motion_blur.z > 0.5 && post_controls.motion_blur.x > 1e-6) {
+            raw_c.rgb = eval_motion_blur(tc, raw_c.rgb, frag_local);
+        }
         if (post_controls.r19_taa.x > 0.5) {
             raw_c.rgb = eval_taa(tc, sanitize_hdr(raw_c.rgb));
         } else if (post_controls.r18_grade.y > 0.001) {
@@ -1018,17 +1084,6 @@ void main() {
                 out_color = vec4(clamp(sanitize_hdr(raw_c.rgb), 0.0, 1.0), 1.0);
                 return;
             }
-        }
-        if (dot(post_controls.present_fx.xy, post_controls.present_fx.xy) > 1e-8) {
-            vec2 mb_v = post_controls.present_fx.xy;
-            vec3 mb_sum = raw_c.rgb;
-            for (int mi = -3; mi <= 3; ++mi) {
-                if (mi != 0) {
-                    vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
-                    mb_sum += texture(scene_sampler, mtc).rgb;
-                }
-            }
-            raw_c.rgb = mb_sum * (1.0 / 7.0);
         }
         color = grade_sample_color(tc, raw_c);
         if (post_controls.present_fx.w > 0.001 && post_controls.present_fx3.x > 0.001) {

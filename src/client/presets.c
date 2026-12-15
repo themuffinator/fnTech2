@@ -1539,6 +1539,12 @@ bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
         if (!ok && out_reason) *out_reason = "Borderless Fullscreen uses native desktop resolution";
         return ok;
     }
+    case SETTINGS_DEP_MOTION_BLUR: {
+        const char *v = host->get_cvar("r_motionBlur", host->user);
+        bool ok = v && atoi(v) > 0;
+        if (!ok && out_reason) *out_reason = "Requires Camera Motion Blur enabled";
+        return ok;
+    }
     default:
         return true;
     }

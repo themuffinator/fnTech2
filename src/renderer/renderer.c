@@ -34,6 +34,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
+#include "renderer/motion_blur.h"
 #include "renderer/portals.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
@@ -167,6 +168,7 @@ bool R_Init(bool total)
         R_AssetResidency_RegisterCvars();
         R_AssetResidency_Init();
         R_TAA_RegisterCvars();
+        R_MotionBlur_RegisterCvars();
         R_Portals_RegisterCvars();
         R_ModelSubdiv_RegisterCvars();
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);

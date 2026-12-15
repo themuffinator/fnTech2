@@ -49,6 +49,7 @@ bool VK_PostProcess_UsesContactShadows(void);
 bool VK_PostProcess_UsesSsr(void);
 bool VK_PostProcess_UsesTaa(void);
 void VK_PostProcess_GetActiveTaaJitter(float *out_x, float *out_y);
+bool VK_PostProcess_UsesMotionBlur(void);
 bool VK_PostProcess_UsesTemporalHistory(void);
 bool VK_PostProcess_UsesVolumetrics(void);
 bool VK_PostProcess_CanCompositeVolOpaque(void);
