@@ -450,7 +450,10 @@ static void anox_builder_free(anox_mesh_builder_t *b)
 
 static uint32_t anox_quantize_uv(float v)
 {
-    int32_t q = (int32_t)floorf(v * 65536.0f + 0.5f);
+    if (!isfinite(v))
+        return 0u;
+    float scaled = Q_clipf(v * 65536.0f + 0.5f, -2147483520.0f, 2147483520.0f);
+    int32_t q = (int32_t)floorf(scaled);
     return (uint32_t)q;
 }
 
@@ -709,7 +712,7 @@ int Anox_LoadMD2Baked(const char *model_path, const void *raw, size_t len,
                 break;
 
             bool is_fan = (cmd < 0);
-            uint32_t count = (uint32_t)(is_fan ? -cmd : cmd);
+            uint32_t count = is_fan ? (uint32_t)(-(int64_t)cmd) : (uint32_t)cmd;
             if (count < 3u || count > 4096u || pos + (size_t)count * 12u > gl_end) {
                 ret = Q_ERR_INVALID_FORMAT;
                 goto fail_builders;
@@ -839,9 +842,20 @@ int Anox_LoadMD2Baked(const char *model_path, const void *raw, size_t len,
         dm->num_verts = b->num_verts;
         dm->num_tris = b->num_indices / 3u;
         dm->num_skins = 1u;
+        uint64_t frame_vert_count = (uint64_t)num_frames * (uint64_t)dm->num_verts;
+        uint64_t frame_vert_bytes = frame_vert_count * (uint64_t)sizeof(vec3_t);
+        if (frame_vert_count > (UINT64_MAX / sizeof(vec3_t)) ||
+            frame_vert_bytes > (256ull * 1024ull * 1024ull) ||
+            frame_vert_bytes > SIZE_MAX) {
+            free(frame_xyz);
+            free(frame_nrm);
+            Anox_FreeBakedModel(out);
+            ret = Q_ERR_INVALID_FORMAT;
+            goto fail_builders;
+        }
         dm->skin_names = (char (*)[MAX_QPATH])calloc(1, MAX_QPATH);
-        dm->positions = (vec3_t *)malloc((size_t)num_frames * (size_t)dm->num_verts * sizeof(vec3_t));
-        dm->normals = (vec3_t *)malloc((size_t)num_frames * (size_t)dm->num_verts * sizeof(vec3_t));
+        dm->positions = (vec3_t *)malloc((size_t)frame_vert_bytes);
+        dm->normals = (vec3_t *)malloc((size_t)frame_vert_bytes);
         dm->tcoords = (vec2_t *)malloc((size_t)dm->num_verts * sizeof(vec2_t));
         dm->indices = (uint32_t *)malloc((size_t)b->num_indices * sizeof(uint32_t));
         if (!dm->skin_names || !dm->positions || !dm->normals || !dm->tcoords || !dm->indices) {
@@ -963,8 +977,11 @@ int Anox_LoadMDABaked(const char *mda_path, const void *raw, size_t len,
 
     void *md2_raw = NULL;
     int md2_len = FS_LoadFile(md2_path, &md2_raw);
-    if (md2_len <= 0 || !md2_raw)
+    if (md2_len <= 0 || !md2_raw) {
+        if (md2_raw)
+            FS_FreeFile(md2_raw);
         return md2_len < 0 ? md2_len : Q_ERR(ENOENT);
+    }
 
     int ret = Anox_LoadMD2Baked(md2_path, md2_raw, (size_t)md2_len, out);
     FS_FreeFile(md2_raw);

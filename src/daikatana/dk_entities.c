@@ -126,11 +126,28 @@ static void DK_StepAnim(dk_edict_t *ent, bool loop)
     }
 }
 
+static bool DK_IsSafeMapName(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    for (const char *p = name; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '/'))
+            return false;
+        if (p[0] == '.' && p[1] == '.')
+            return false;
+    }
+    return true;
+}
+
+static int dk_use_targets_depth;
+
 void DK_UseTargets(dk_edict_t *ent, dk_edict_t *activator)
 {
-    if (!ent || !ent->target[0])
+    if (!ent || !ent->target[0] || dk_use_targets_depth >= 16)
         return;
 
+    dk_use_targets_depth++;
     for (uint32_t i = 1; i < dk_ge.num_edicts; i++) {
         dk_edict_t *t = &dk_game.edicts[i];
         if (!t->e.inuse || t == ent)
@@ -140,6 +157,7 @@ void DK_UseTargets(dk_edict_t *ent, dk_edict_t *activator)
                 t->use(t, ent, activator);
         }
     }
+    dk_use_targets_depth--;
 }
 
 /* ---------- Damage & Explosions ---------- */
@@ -552,6 +570,8 @@ static void DK_TriggerChangelevelTouch(dk_edict_t *self, dk_edict_t *other)
     if (dk_level.intermission)
         return;
 
+    if (!DK_IsSafeMapName(self->map_target))
+        return;
     char bsp_path[MAX_QPATH];
     Q_snprintf(bsp_path, sizeof(bsp_path), "maps/%s.bsp", self->map_target);
     if (!FS_FileExists(bsp_path)) {
@@ -1810,9 +1830,11 @@ void DK_RunEntities(void)
 
     if (dk_level.intermission && dk_level.nextmap[0] &&
         dk_level.time >= dk_level.changelevel_time) {
-        char cmd[128];
-        Q_snprintf(cmd, sizeof(cmd), "gamemap \"%s\"\n", dk_level.nextmap);
+        if (DK_IsSafeMapName(dk_level.nextmap)) {
+            char cmd[128];
+            Q_snprintf(cmd, sizeof(cmd), "gamemap \"%s\"\n", dk_level.nextmap);
+            dk_gi.AddCommandString(cmd);
+        }
         dk_level.nextmap[0] = '\0';
-        dk_gi.AddCommandString(cmd);
     }
 }

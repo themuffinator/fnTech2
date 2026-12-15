@@ -397,7 +397,7 @@ typedef struct {
 
     void        (*local_sound)(game3_edict_t *target, const vec3_t origin, game3_edict_t *ent, int channel, int soundindex, float volume, float attenuation, float timeofs);
     const char  *(*get_configstring)(int index);
-    trace_t     (*q_gameabi clip)(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, game3_edict_t *clip, int contentmask);
+    game3_trace_t (*q_gameabi clip)(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, game3_edict_t *clip, int contentmask);
     qboolean    (*inVIS)(const vec3_t p1, const vec3_t p2, vis_t vis);
 
     void        *(*GetExtension)(const char *name);

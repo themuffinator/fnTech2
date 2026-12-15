@@ -874,9 +874,19 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         Z_Free(back_remap);
     }
 
-    // Build baked positions, normals, frame bounds
-    vec3_t *positions = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames * (size_t)out_num_verts);
-    vec3_t *normals   = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames * (size_t)out_num_verts);
+    // Build baked positions, normals, frame bounds (overflow-checked for 32-bit hosts)
+    const uint64_t fv_count = (uint64_t)total_frames * (uint64_t)out_num_verts;
+    const uint64_t fv_bytes = fv_count * (uint64_t)sizeof(vec3_t);
+    if (fv_count > (UINT64_MAX / sizeof(vec3_t)) ||
+        fv_bytes > (256ull * 1024ull * 1024ull) ||
+        fv_bytes > SIZE_MAX) {
+        Z_Free(src_vert);
+        Z_Free(tcoords);
+        Z_Free(indices);
+        goto fail_frames;
+    }
+    vec3_t *positions = Z_Malloc((size_t)fv_bytes);
+    vec3_t *normals   = Z_Malloc((size_t)fv_bytes);
     vec3_t *fmins     = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames);
     vec3_t *fmaxs     = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames);
     float  *fradius   = Z_Malloc(sizeof(float)  * (size_t)total_frames);
@@ -1101,14 +1111,17 @@ int Q1_LoadBakedBSPItem(const char *path, const byte *raw, size_t len, q1_baked_
         mesh->indices = Z_Malloc(sizeof(uint32_t) * mesh->num_tris * 3);
         mesh->skins = Z_Mallocz(sizeof(q1_baked_skin_t));
 
-        const size_t px_bytes = (size_t)mt->width * (size_t)mt->height * 4;
+        const uint64_t px_bytes64 = (uint64_t)mt->width * (uint64_t)mt->height * 4ull;
+        const size_t px_bytes = (px_bytes64 <= SIZE_MAX) ? (size_t)px_bytes64 : 0;
         mesh->skins[0].width = mt->width;
         mesh->skins[0].height = mt->height;
-        mesh->skins[0].rgba = Z_Malloc(px_bytes);
-        memcpy(mesh->skins[0].rgba, mt->rgba, px_bytes);
-        if (mt->glow_rgba) {
-            mesh->skins[0].glow_rgba = Z_Malloc(px_bytes);
-            memcpy(mesh->skins[0].glow_rgba, mt->glow_rgba, px_bytes);
+        if (px_bytes > 0 && mt->rgba) {
+            mesh->skins[0].rgba = Z_Malloc(px_bytes);
+            memcpy(mesh->skins[0].rgba, mt->rgba, px_bytes);
+            if (mt->glow_rgba) {
+                mesh->skins[0].glow_rgba = Z_Malloc(px_bytes);
+                memcpy(mesh->skins[0].glow_rgba, mt->glow_rgba, px_bytes);
+            }
         }
 
         const float inv_w = (mt->width > 0) ? (1.0f / (float)mt->width) : (1.0f / 64.0f);

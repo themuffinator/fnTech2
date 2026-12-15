@@ -295,7 +295,7 @@ int MDX_BakeFromBuffer(const char *model_name,
         pos++;
 
         bool is_fan = (count < 0);
-        uint32_t nverts = is_fan ? (uint32_t)(-count) : (uint32_t)count;
+        uint32_t nverts = is_fan ? (uint32_t)(-(int64_t)count) : (uint32_t)count;
         if (nverts < 3u || nverts > MDX_MAX_VERTS) {
             Com_SetLastError("MDX invalid glcmd vertex count");
             ret = Q_ERR_INVALID_FORMAT;

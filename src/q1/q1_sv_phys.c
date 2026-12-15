@@ -268,14 +268,24 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
         AngleVectors(amove, forward, right, up);
     }
 
-    // Reusable static scratch buffers eliminate 3 heap malloc/free pairs per moving door/plat tick.
+    // Reusable static scratch buffers eliminate heap traffic on the common non-reentrant
+    // push path while falling back to heap storage if a blocked() callback recurses.
+    static int         s_push_depth;
     static q1_edict_t *s_moved_edict[Q1_MAX_EDICTS];
     static vec3_t      s_moved_from[Q1_MAX_EDICTS];
     static vec3_t      s_moved_angles[Q1_MAX_EDICTS];
     int max_moved = q1_sv.num_edicts < Q1_MAX_EDICTS ? q1_sv.num_edicts : Q1_MAX_EDICTS;
-    q1_edict_t **moved_edict = s_moved_edict;
-    vec3_t *moved_from = s_moved_from;
-    vec3_t *moved_angles = s_moved_angles;
+    bool heap_scratch = (s_push_depth > 0);
+    s_push_depth++;
+    q1_edict_t **moved_edict = heap_scratch
+        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_edict))
+        : s_moved_edict;
+    vec3_t *moved_from = heap_scratch
+        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_from))
+        : s_moved_from;
+    vec3_t *moved_angles = heap_scratch
+        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_angles))
+        : s_moved_angles;
     int num_moved = 0;
     const int32_t pusher_prog = Q1_EDICT_TO_PROG(pusher);
 
@@ -327,9 +337,10 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
         }
 
         // Temporarily make pusher non-solid so pushed entity can slide cleanly
+        float saved_solid = pusher->v.solid;
         pusher->v.solid = Q1_SOLID_NOT;
         Q1_SV_PushEntity(check, delta);
-        pusher->v.solid = Q1_SOLID_BSP;
+        pusher->v.solid = saved_solid;
 
         q1_edict_t *block = Q1_SV_TestEntityPosition(check);
         if (block) {
@@ -357,13 +368,27 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
             }
 
             for (int i = 0; i < num_moved; i++) {
+                if (moved_edict[i]->free)
+                    continue;
                 VectorCopy(moved_from[i], moved_edict[i]->v.origin);
                 VectorCopy(moved_angles[i], moved_edict[i]->v.angles);
                 Q1_SV_LinkEdict(moved_edict[i], false);
             }
+            if (heap_scratch) {
+                Z_Free(moved_edict);
+                Z_Free(moved_from);
+                Z_Free(moved_angles);
+            }
+            s_push_depth--;
             return;
         }
     }
+    if (heap_scratch) {
+        Z_Free(moved_edict);
+        Z_Free(moved_from);
+        Z_Free(moved_angles);
+    }
+    s_push_depth--;
 }
 
 static void Q1_SV_Physics_Pusher(q1_edict_t *ent)

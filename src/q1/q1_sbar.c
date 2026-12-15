@@ -67,9 +67,38 @@ static qhandle_t pic_finale;
 static qhandle_t pic_ranking;
 static kfont_t   q1_kfont;
 
+static struct {
+    cvar_t *sbarscale;
+    cvar_t *sbaralpha;
+    cvar_t *usekfont;
+    cvar_t *skill;
+    cvar_t *hud_aspect;
+    cvar_t *showfps;
+    cvar_t *showframetime;
+    cvar_t *showtimer;
+    cvar_t *showspeed;
+    cvar_t *showkills;
+    cvar_t *showstats;
+    cvar_t *showmapname;
+    cvar_t *r_speeds;
+    cvar_t *demobar;
+    cvar_t *viewsize;
+    cvar_t *sbarstyle;
+    cvar_t *intermission_mapname;
+    cvar_t *showloading;
+} q1_sbar_cvars;
+
+static inline cvar_t *q1_sbar_cvar(cvar_t **slot, const char *name)
+{
+    if (!*slot)
+        *slot = Cvar_FindVar(name);
+    return *slot;
+}
+
 void Q1_Sbar_Init(void)
 {
     /* Registration occurs via Q1_Sbar_RegisterMedia once renderer is ready */
+    memset(&q1_sbar_cvars, 0, sizeof(q1_sbar_cvars));
 }
 
 void Q1_Sbar_RegisterMedia(void)
@@ -197,7 +226,7 @@ static float Q1_Sbar_Scale(void)
         max_fit = 0.5f;
     }
 
-    cvar_t *sc = Cvar_FindVar("scr_sbarscale");
+    cvar_t *sc = q1_sbar_cvar(&q1_sbar_cvars.sbarscale, "scr_sbarscale");
     if (sc && sc->value > 0.0f) {
         return Q_clipf(sc->value, 0.5f, min(6.0f, max(max_fit, 0.5f)));
     }
@@ -215,7 +244,7 @@ static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, float scale, 
     R_GetPicSize(&w, &h, pic);
     if (w <= 0 || h <= 0) return;
     color_t col = COLOR_WHITE;
-    cvar_t *sba = Cvar_FindVar("scr_sbaralpha");
+    cvar_t *sba = q1_sbar_cvar(&q1_sbar_cvars.sbaralpha, "scr_sbaralpha");
     if (sba && sba->value < 0.999f) {
         col.a = (byte)Q_clipf(sba->value * 255.0f + 0.5f, 0.0f, 255.0f);
     }
@@ -231,7 +260,7 @@ static bool Q1_Sbar_UseKFont(bool alt)
     if (alt || !q1_kfont.pic || q1_kfont.line_height == 0) {
         return false;
     }
-    cvar_t *uk = Cvar_FindVar("scr_usekfont");
+    cvar_t *uk = q1_sbar_cvar(&q1_sbar_cvars.usekfont, "scr_usekfont");
     return uk && uk->integer != 0;
 }
 
@@ -428,7 +457,7 @@ static void Q1_DrawSoloScoreboard(int base_x, int base_y, float scale)
 
     /* Named skill level strip directly above solo scoreboard (#98) */
     {
-        cvar_t *sk = Cvar_FindVar("skill");
+        cvar_t *sk = q1_sbar_cvar(&q1_sbar_cvars.skill, "skill");
         int skill_val = sk ? sk->integer : 1;
         char skill_str[32];
         Q_snprintf(skill_str, sizeof(skill_str), "Skill: %s", Q1_SkillName(skill_val));
@@ -616,19 +645,19 @@ static void Q1_Sbar_DrawCenteredWrappedLine(int y, float scale, const char *s, i
 void Q1_Sbar_DrawSpeedrunOverlays(void)
 {
     float scale = Q1_Sbar_Scale();
-    cvar_t *hud_aspect   = Cvar_FindVar("scr_hud_aspect");
+    cvar_t *hud_aspect   = q1_sbar_cvar(&q1_sbar_cvars.hud_aspect, "scr_hud_aspect");
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
         r_config.width, r_config.height, hud_aspect ? hud_aspect->string : "auto");
     int right_edge = hr.x + hr.width;
 
-    cvar_t *show_fps     = Cvar_FindVar("scr_showfps");
-    cvar_t *show_ft      = Cvar_FindVar("scr_showframetime");
-    cvar_t *show_timer   = Cvar_FindVar("scr_showtimer");
-    cvar_t *show_speed   = Cvar_FindVar("scr_showspeed");
-    cvar_t *show_kills   = Cvar_FindVar("scr_showkills");
-    cvar_t *show_stats   = Cvar_FindVar("scr_showstats");
-    cvar_t *show_mapname = Cvar_FindVar("scr_showmapname");
-    cvar_t *r_speeds_cv  = Cvar_FindVar("r_speeds");
+    cvar_t *show_fps     = q1_sbar_cvar(&q1_sbar_cvars.showfps, "scr_showfps");
+    cvar_t *show_ft      = q1_sbar_cvar(&q1_sbar_cvars.showframetime, "scr_showframetime");
+    cvar_t *show_timer   = q1_sbar_cvar(&q1_sbar_cvars.showtimer, "scr_showtimer");
+    cvar_t *show_speed   = q1_sbar_cvar(&q1_sbar_cvars.showspeed, "scr_showspeed");
+    cvar_t *show_kills   = q1_sbar_cvar(&q1_sbar_cvars.showkills, "scr_showkills");
+    cvar_t *show_stats   = q1_sbar_cvar(&q1_sbar_cvars.showstats, "scr_showstats");
+    cvar_t *show_mapname = q1_sbar_cvar(&q1_sbar_cvars.showmapname, "scr_showmapname");
+    cvar_t *r_speeds_cv  = q1_sbar_cvar(&q1_sbar_cvars.r_speeds, "r_speeds");
     int top_y = Q1_Sbar_Px(8.0f, scale);
     int line_step = max(1, Q1_Sbar_Px(10.0f, scale));
 
@@ -713,7 +742,7 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
                                         q1_cl.levelname, (int)strlen(q1_cl.levelname));
     }
 
-    cvar_t *demobar = Cvar_FindVar("scr_demobar");
+    cvar_t *demobar = q1_sbar_cvar(&q1_sbar_cvars.demobar, "scr_demobar");
     if (q1_cls.demoplayback && !(demobar && demobar->integer) &&
         (q1_cls.demo_paused || fabsf((float)q1_cls.demo_speed - 1.0f) > 0.01f)) {
         char dbuf[32];
@@ -729,7 +758,7 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
 
 static void Q1_Sbar_DrawModernWidescreen(float scale)
 {
-    cvar_t *hud_aspect = Cvar_FindVar("scr_hud_aspect");
+    cvar_t *hud_aspect = q1_sbar_cvar(&q1_sbar_cvars.hud_aspect, "scr_hud_aspect");
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
         r_config.width, r_config.height, hud_aspect ? hud_aspect->string : "auto");
     int pad = Q1_Sbar_Px(12.0f, scale);
@@ -785,11 +814,11 @@ void Q1_Sbar_Draw(void)
     }
     float scale = Q1_Sbar_Scale();
 
-    cvar_t *vs = Cvar_FindVar("viewsize");
+    cvar_t *vs = q1_sbar_cvar(&q1_sbar_cvars.viewsize, "viewsize");
     int viewsize = vs ? vs->integer : 100;
     if (viewsize >= 120) return;
 
-    cvar_t *style = Cvar_FindVar("scr_sbarstyle");
+    cvar_t *style = q1_sbar_cvar(&q1_sbar_cvars.sbarstyle, "scr_sbarstyle");
     if (style && style->integer == 1 && !q1_cl.showscores && q1_cl.stats[Q1_STAT_HEALTH] > 0) {
         Q1_Sbar_DrawModernWidescreen(scale);
         return;
@@ -1024,7 +1053,7 @@ void Q1_Sbar_DrawIntermission(void)
     int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
     int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 
-    cvar_t *inter_title = Cvar_FindVar("scr_intermission_mapname");
+    cvar_t *inter_title = q1_sbar_cvar(&q1_sbar_cvars.intermission_mapname, "scr_intermission_mapname");
     if (inter_title && inter_title->integer && q1_cl.levelname[0]) {
         Q1_Sbar_DrawCenteredWrappedLine(base_y + Q1_Sbar_Px(8.0f, scale), scale,
                                         q1_cl.levelname, (int)strlen(q1_cl.levelname));
@@ -1106,7 +1135,7 @@ void Q1_Sbar_DrawPause(void)
 
 void Q1_Sbar_DrawLoading(void)
 {
-    cvar_t *show_loading = Cvar_FindVar("scr_showloading");
+    cvar_t *show_loading = q1_sbar_cvar(&q1_sbar_cvars.showloading, "scr_showloading");
     if (show_loading && !show_loading->integer) return;
     if (!pic_loading) return;
     float scale = Q1_Sbar_Scale();

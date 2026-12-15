@@ -88,7 +88,7 @@ static inline game3_pmtype_t pmtype_to_game3(pmtype_t pmtype)
 //KEX
 
 #if !defined(GAME3_INCLUDE)
-static inline pmflags_t pmflags_from_game3(byte pmflags, bool extended)
+static inline pmflags_t pmflags_from_game3(uint16_t pmflags, bool extended)
 {
     pmflags_t new_pmflags = 0;
     if(pmflags & G3PMF_DUCKED)
@@ -117,9 +117,9 @@ static inline pmflags_t pmflags_from_game3(byte pmflags, bool extended)
     return new_pmflags;
 }
 
-static inline byte pmflags_to_game3(pmflags_t pmflags, bool extended)
+static inline uint16_t pmflags_to_game3(pmflags_t pmflags, bool extended)
 {
-    byte new_pmflags = 0;
+    uint16_t new_pmflags = 0;
     if(pmflags & PMF_DUCKED)
         new_pmflags |= G3PMF_DUCKED;
     if(pmflags & PMF_JUMP_HELD)

@@ -276,7 +276,12 @@ static game3_edict_t* translate_edict_to_game(edict_t* ent)
 
 static void wrap_multicast(const vec3_t origin, multicast_t to)
 {
-    game_import.multicast(origin, to, false);
+    int raw = (int)to;
+    bool reliable = (raw >= 3);
+    multicast_t target = (multicast_t)(raw % 3);
+    if (target < MULTICAST_ALL || target > MULTICAST_PVS)
+        target = MULTICAST_ALL;
+    game_import.multicast(origin, target, reliable);
 }
 
 static void wrap_unicast(game3_edict_t *gent, qboolean reliable)
@@ -451,12 +456,25 @@ static void wrap_linkentity(game3_edict_t *ent)
 
 static int wrap_BoxEdicts(const vec3_t mins, const vec3_t maxs, game3_edict_t **glist, int maxcount, int areatype)
 {
-    edict_t **list = alloca(maxcount * sizeof(edict_t *));
-    size_t num_edicts = game_import.BoxEdicts(mins, maxs, list, maxcount, areatype, NULL, NULL);
-    for (size_t i = 0; i < min(num_edicts, maxcount); i++) {
+    if (!glist || maxcount <= 0)
+        return 0;
+    int max_edicts = game3_max_edicts_val();
+    size_t cap = (size_t)maxcount;
+    if (max_edicts > 0 && cap > (size_t)max_edicts)
+        cap = (size_t)max_edicts;
+    if (cap > MAX_EDICTS)
+        cap = MAX_EDICTS;
+
+    edict_t *stack_list[256];
+    edict_t **list = (cap <= q_countof(stack_list)) ? stack_list : Z_Malloc(cap * sizeof(edict_t *));
+    size_t num_edicts = game_import.BoxEdicts(mins, maxs, list, cap, areatype, NULL, NULL);
+    size_t count = min(num_edicts, cap);
+    for (size_t i = 0; i < count; i++) {
         glist[i] = translate_edict_to_game(list[i]);
     }
-    return (int)min(num_edicts, maxcount);
+    if (list != stack_list)
+        Z_Free(list);
+    return (int)count;
 }
 
 static void server_trace_to_game(game3_trace_t *tr, const trace_t *str)
@@ -466,7 +484,7 @@ static void server_trace_to_game(game3_trace_t *tr, const trace_t *str)
     tr->fraction = str->fraction;
     VectorCopy(str->endpos, tr->endpos);
     tr->plane = str->plane;
-    tr->surface = &str->surface->surface_v3;
+    tr->surface = str->surface ? &str->surface->surface_v3 : NULL;
     tr->contents = str->contents;
     tr->ent = translate_edict_to_game(str->ent);
 }
@@ -501,9 +519,12 @@ static const char *wrap_get_configstring(int index)
     return game_import.get_configstring(index);
 }
 
-static trace_t wrap_clip(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, game3_edict_t *clip, int contentmask)
+static q_gameabi game3_trace_t wrap_clip(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, game3_edict_t *clip, int contentmask)
 {
-    return game_import.clip(translate_edict_from_game(clip), start, mins, maxs, end, contentmask);
+    trace_t str = game_import.clip(translate_edict_from_game(clip), start, mins, maxs, end, contentmask);
+    game3_trace_t tr;
+    server_trace_to_game(&tr, &str);
+    return tr;
 }
 
 static qboolean wrap_inVIS(const vec3_t p1, const vec3_t p2, vis_t vis)
@@ -733,6 +754,11 @@ static void sync_fog(edict_t *server_edict, const game3_player_state_new_t *ps)
         fog_bits |= FOG_BIT_B;
     if (proxy_edict->fog.linear.density != ps->fog.density || proxy_edict->fog.linear.sky_factor != ps->fog.sky_factor)
         fog_bits |= FOG_BIT_DENSITY;
+
+    if (proxy_edict->fog.height.density != ps->heightfog.density)
+        fog_bits |= FOG_BIT_HEIGHTFOG_DENSITY;
+    if (proxy_edict->fog.height.falloff != ps->heightfog.falloff)
+        fog_bits |= FOG_BIT_HEIGHTFOG_FALLOFF;
 
     if (proxy_edict->fog.height.start.color[0] != ps->heightfog.start.color[0])
         fog_bits |= FOG_BIT_HEIGHTFOG_START_R;

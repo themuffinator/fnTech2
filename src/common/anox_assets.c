@@ -631,6 +631,8 @@ bool Anox_DecodeBMP(const byte *raw, size_t raw_len,
     uint32_t comp     = RL32(raw + 30);
 
     bool top_down = h_signed < 0;
+    if (h_signed == INT32_MIN)
+        return false;
     int32_t h = top_down ? -h_signed : h_signed;
 
     if (hdr_size < 40 || planes != 1 || comp != 0)

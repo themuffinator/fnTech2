@@ -192,6 +192,7 @@ typedef struct sof_client_s {
     int         view_model_index;
     sof_wanim_kind_t wanim_kind;
     int64_t     wanim_start_ms;
+    bool        level_loaded;
 } sof_client_t;
 
 typedef struct sof_edict_s {
@@ -415,8 +416,24 @@ static void sof_precache_weapon_anims(void)
     }
 }
 
+static bool sof_is_safe_map_name(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    for (const char *p = name; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '/'))
+            return false;
+        if (p[0] == '.' && p[1] == '.')
+            return false;
+    }
+    return true;
+}
+
 static void sof_set_weapon_anim(sof_client_t *cl, sof_wanim_kind_t kind)
 {
+    if (!cl || cl->weapon < SOF_WEAP_NONE || cl->weapon >= SOF_WEAP_COUNT)
+        return;
     cl->wanim_kind = kind;
     cl->wanim_start_ms = g_sof.time_ms;
     const sof_weapon_anims_t *a = &g_sof_weapon_anims[cl->weapon];
@@ -731,9 +748,9 @@ static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
     }
 }
 
-static void sof_activate_targets(const char *target_name, sof_edict_t *activator)
+static void sof_activate_targets_r(const char *target_name, sof_edict_t *activator, int depth)
 {
-    if (!target_name || !target_name[0])
+    if (!target_name || !target_name[0] || depth >= 16)
         return;
     for (int i = g_sof.max_clients + 1; i < g_sof.ge.num_edicts; i++) {
         sof_edict_t *t = &g_sof.edicts[i];
@@ -749,12 +766,18 @@ static void sof_activate_targets(const char *target_name, sof_edict_t *activator
             sof_free_edict(t);
         } else if (t->kind == SOF_ENT_TRIGGER_RELAY) {
             if (t->target[0])
-                sof_activate_targets(t->target, activator);
+                sof_activate_targets_r(t->target, activator, depth + 1);
         } else if (t->kind == SOF_ENT_CHANGELEVEL && t->map[0]) {
-            g_sof.gi.AddCommandString(va("map \"%s\"\n", t->map));
+            if (sof_is_safe_map_name(t->map))
+                g_sof.gi.AddCommandString(va("map \"%s\"\n", t->map));
             return;
         }
     }
+}
+
+static void sof_activate_targets(const char *target_name, sof_edict_t *activator)
+{
+    sof_activate_targets_r(target_name, activator, 0);
 }
 
 /* -------------------------------------------------------------------------
@@ -1296,11 +1319,13 @@ static void sof_sync_player_stats(sof_edict_t *player, sof_client_t *cl)
 
     ps->stats[SOF_STAT_HEALTH]        = (int16_t)cl->health;
     ps->stats[SOF_STAT_ARMOR]         = (int16_t)cl->armor;
-    ps->stats[SOF_STAT_WEAPON]        = (int16_t)cl->weapon;
-    ps->stats[SOF_STAT_CLIP]          = (int16_t)cl->clip[cl->weapon];
-    ps->stats[SOF_STAT_RESERVE]       = (int16_t)cl->reserve[cl->weapon];
-    ps->stats[SOF_STAT_ITEM]          = (int16_t)cl->active_item;
-    ps->stats[SOF_STAT_ITEM_COUNT]    = (int16_t)cl->item_counts[cl->active_item];
+    int weap_idx = (cl->weapon >= SOF_WEAP_NONE && cl->weapon < SOF_WEAP_COUNT) ? (int)cl->weapon : 0;
+    int item_idx = (cl->active_item >= 0 && cl->active_item < SOF_ITEM_COUNT) ? (int)cl->active_item : 0;
+    ps->stats[SOF_STAT_WEAPON]        = (int16_t)weap_idx;
+    ps->stats[SOF_STAT_CLIP]          = (int16_t)cl->clip[weap_idx];
+    ps->stats[SOF_STAT_RESERVE]       = (int16_t)cl->reserve[weap_idx];
+    ps->stats[SOF_STAT_ITEM]          = (int16_t)item_idx;
+    ps->stats[SOF_STAT_ITEM_COUNT]    = (int16_t)cl->item_counts[item_idx];
     ps->stats[SOF_STAT_NOISE]         = (int16_t)cl->noise_level;
     ps->stats[SOF_STAT_KILLS]         = (int16_t)g_sof.kills;
     ps->stats[SOF_STAT_TOTAL_ENEMIES] = (int16_t)g_sof.total_enemies;
@@ -1428,7 +1453,8 @@ static void sof_touch_pickups_and_triggers(sof_edict_t *player, sof_client_t *cl
         } else if (ent->kind == SOF_ENT_TRIGGER_PUSH) {
             VectorScale(ent->movedir, ent->speed > 0 ? ent->speed : 400.0f, cl->velocity);
         } else if (ent->kind == SOF_ENT_CHANGELEVEL && ent->map[0]) {
-            g_sof.gi.AddCommandString(va("map \"%s\"\n", ent->map));
+            if (sof_is_safe_map_name(ent->map))
+                g_sof.gi.AddCommandString(va("map \"%s\"\n", ent->map));
             return;
         }
     }
@@ -1591,32 +1617,35 @@ static void SoF_ClientBegin(edict_t *ent)
     VectorSet(player->e.mins, -16, -16, -24);
     VectorSet(player->e.maxs,  16,  16,  32);
 
-    /* Find appropriate spawn point (DM spawn for DM maps or SP start) */
-    sof_edict_t *chosen = NULL;
-    sof_ent_kind_t want = g_sof.is_deathmatch ? SOF_ENT_SPAWN_DM : SOF_ENT_SPAWN_SP;
-    int dm_pick = idx;
-    for (int pass = 0; pass < 2 && !chosen; pass++) {
-        for (int i = g_sof.max_clients + 1; i < g_sof.ge.num_edicts; i++) {
-            sof_edict_t *sp = &g_sof.edicts[i];
-            if (!sp->e.inuse)
-                continue;
-            if ((pass == 0 && sp->kind == want) ||
-                (pass == 1 && (sp->kind == SOF_ENT_SPAWN_SP || sp->kind == SOF_ENT_SPAWN_DM))) {
-                chosen = sp;
-                if (want != SOF_ENT_SPAWN_DM || dm_pick-- <= 0)
-                    break;
+    if (!cl->level_loaded) {
+        /* Find appropriate spawn point (DM spawn for DM maps or SP start) */
+        sof_edict_t *chosen = NULL;
+        sof_ent_kind_t want = g_sof.is_deathmatch ? SOF_ENT_SPAWN_DM : SOF_ENT_SPAWN_SP;
+        int dm_pick = idx;
+        for (int pass = 0; pass < 2 && !chosen; pass++) {
+            for (int i = g_sof.max_clients + 1; i < g_sof.ge.num_edicts; i++) {
+                sof_edict_t *sp = &g_sof.edicts[i];
+                if (!sp->e.inuse)
+                    continue;
+                if ((pass == 0 && sp->kind == want) ||
+                    (pass == 1 && (sp->kind == SOF_ENT_SPAWN_SP || sp->kind == SOF_ENT_SPAWN_DM))) {
+                    chosen = sp;
+                    if (want != SOF_ENT_SPAWN_DM || dm_pick-- <= 0)
+                        break;
+                }
             }
         }
-    }
 
-    if (chosen) {
-        VectorCopy(chosen->e.s.origin, player->e.s.origin);
-        player->e.s.origin[2] += 8.0f;
-        VectorCopy(chosen->e.s.angles, cl->viewangles);
-    } else {
-        VectorSet(player->e.s.origin, 0, 0, 32);
-        VectorClear(cl->viewangles);
+        if (chosen) {
+            VectorCopy(chosen->e.s.origin, player->e.s.origin);
+            player->e.s.origin[2] += 8.0f;
+            VectorCopy(chosen->e.s.angles, cl->viewangles);
+        } else {
+            VectorSet(player->e.s.origin, 0, 0, 32);
+            VectorClear(cl->viewangles);
+        }
     }
+    cl->level_loaded = false;
 
     VectorClear(cl->velocity);
     VectorCopy(player->e.s.origin, cl->gc.ps.pmove.origin);
@@ -1668,15 +1697,7 @@ static void SoF_ClientThink(edict_t *ent, usercmd_t *ucmd)
     if (cl->noise_level > 10)
         cl->noise_level = max(10, cl->noise_level - (int)(dt * 60.0f));
 
-    /* Update view angles */
-    for (int i = 0; i < 3; i++) {
-        float ang = SHORT2ANGLE(ucmd->angles[i]) + cl->gc.ps.pmove.delta_angles[i];
-        cl->viewangles[i] = ang;
-    }
-    if (cl->viewangles[0] > 89.0f && cl->viewangles[0] < 180.0f) cl->viewangles[0] = 89.0f;
-    if (cl->viewangles[0] < 271.0f && cl->viewangles[0] >= 180.0f) cl->viewangles[0] = 271.0f;
-
-    /* Movement via engine Pmove */
+    /* Movement via engine Pmove (ucmd->angles are already degrees in vec3_t) */
     pmove_t pm;
     memset(&pm, 0, sizeof(pm));
     pm.s = cl->gc.ps.pmove;
@@ -1699,7 +1720,8 @@ static void SoF_ClientThink(edict_t *ent, usercmd_t *ucmd)
     VectorCopy(pm.s.velocity, cl->velocity);
     VectorCopy(pm.mins, player->e.mins);
     VectorCopy(pm.maxs, player->e.maxs);
-    VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
+    VectorCopy(pm.viewangles, cl->viewangles);
+    VectorCopy(pm.viewangles, cl->gc.ps.viewangles);
     VectorSet(cl->gc.ps.viewoffset, 0, 0, pm.s.viewheight ? (float)pm.s.viewheight : 22.0f);
 
     player->e.s.angles[0] = 0.0f;
@@ -2075,13 +2097,13 @@ static char *SoF_WriteGameJson(bool autosave, size_t *out_size)
     char *buf = g_sof.gi.TagMalloc(512, 765);
     if (!buf)
         return NULL;
-    int len = Q_snprintf(buf, 512,
-                         "{\"format\":\"fntech2-sof-game-v1\",\"health\":%d,\"armor\":%d,"
-                         "\"weapon\":%d,\"owned_weapons\":%u,\"active_item\":%d,\"frags\":%d}",
-                         cl->health, cl->armor, (int)cl->weapon, cl->owned_weapons,
-                         (int)cl->active_item, cl->frags);
+    size_t len = Q_scnprintf(buf, 512,
+                             "{\"format\":\"fntech2-sof-game-v1\",\"health\":%d,\"armor\":%d,"
+                             "\"weapon\":%d,\"owned_weapons\":%u,\"active_item\":%d,\"frags\":%d}",
+                             cl->health, cl->armor, (int)cl->weapon, cl->owned_weapons,
+                             (int)cl->active_item, cl->frags);
     if (out_size)
-        *out_size = (size_t)max(0, len);
+        *out_size = len;
     return buf;
 }
 
@@ -2117,15 +2139,15 @@ static char *SoF_WriteLevelJson(bool transition, size_t *out_size)
     char *buf = g_sof.gi.TagMalloc(512, 765);
     if (!buf)
         return NULL;
-    int len = Q_snprintf(buf, 512,
-                         "{\"format\":\"fntech2-sof-level-v1\",\"map\":\"%s\","
-                         "\"kills\":%d,\"hostages_lost\":%d,"
-                         "\"origin\":[%.3f,%.3f,%.3f],\"angles\":[%.3f,%.3f,%.3f]}",
-                         g_sof.mapname, g_sof.kills, g_sof.hostages_lost,
-                         player->e.s.origin[0], player->e.s.origin[1], player->e.s.origin[2],
-                         cl->viewangles[0], cl->viewangles[1], cl->viewangles[2]);
+    size_t len = Q_scnprintf(buf, 512,
+                             "{\"format\":\"fntech2-sof-level-v1\",\"map\":\"%s\","
+                             "\"kills\":%d,\"hostages_lost\":%d,"
+                             "\"origin\":[%.3f,%.3f,%.3f],\"angles\":[%.3f,%.3f,%.3f]}",
+                             g_sof.mapname, g_sof.kills, g_sof.hostages_lost,
+                             player->e.s.origin[0], player->e.s.origin[1], player->e.s.origin[2],
+                             cl->viewangles[0], cl->viewangles[1], cl->viewangles[2]);
     if (out_size)
-        *out_size = (size_t)max(0, len);
+        *out_size = len;
     return buf;
 }
 
@@ -2143,13 +2165,16 @@ static void SoF_ReadLevelJson(const char *json)
     if ((p = strstr(json, "\"hostages_lost\":")) != NULL && sscanf(p + 16, "%d", &v) == 1)
         g_sof.hostages_lost = max(0, v);
     if ((p = strstr(json, "\"origin\":")) != NULL &&
-        sscanf(p + 9, " [%f , %f , %f]", &a, &b, &c) == 3) {
+        sscanf(p + 9, " [%f , %f , %f]", &a, &b, &c) == 3 &&
+        isfinite(a) && isfinite(b) && isfinite(c)) {
         VectorSet(player->e.s.origin, a, b, c);
         VectorCopy(player->e.s.origin, cl->gc.ps.pmove.origin);
+        cl->level_loaded = true;
         g_sof.gi.linkentity(&player->e);
     }
     if ((p = strstr(json, "\"angles\":")) != NULL &&
-        sscanf(p + 9, " [%f , %f , %f]", &a, &b, &c) == 3) {
+        sscanf(p + 9, " [%f , %f , %f]", &a, &b, &c) == 3 &&
+        isfinite(a) && isfinite(b) && isfinite(c)) {
         VectorSet(cl->viewangles, a, b, c);
         VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
         VectorCopy(cl->viewangles, cl->gc.ps.pmove.delta_angles);

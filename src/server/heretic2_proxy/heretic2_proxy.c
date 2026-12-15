@@ -1084,8 +1084,13 @@ static int h2_pf_BoxEdicts(vec3_t mins, vec3_t maxs, h2_edict_t **list,
 
 static void h2_pf_multicast(vec3_t origin, int to)
 {
-    if (h2_flush_staged_ops())
-        engine_import.multicast(origin, (multicast_t)to, false);
+    if (h2_flush_staged_ops()) {
+        bool reliable = (to >= 3);
+        multicast_t target = (multicast_t)(to % 3);
+        if (target < MULTICAST_ALL || target > MULTICAST_PVS)
+            target = MULTICAST_ALL;
+        engine_import.multicast(origin, target, reliable);
+    }
 }
 
 static void h2_pf_unicast(h2_edict_t *ent, int reliable)

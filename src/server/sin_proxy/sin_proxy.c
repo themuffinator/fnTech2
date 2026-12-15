@@ -283,9 +283,15 @@ static sin_cvar_t *wrap_cvar_forceset(const char *var_name, const char *value)
 
 static edict_t *translate_edict_from_game(sin_edict_t *ent)
 {
-    if (!ent || !sin_export || !server_edicts)
+    if (!ent || !sin_export || !server_edicts || !sin_export->edicts ||
+        sin_export->edict_size <= 0 || sin_export->max_edicts <= 0)
         return NULL;
-    int idx = NUM_FOR_SIN_EDICT(ent);
+    const byte *base = (const byte *)sin_export->edicts;
+    const byte *ptr = (const byte *)ent;
+    size_t sz = (size_t)sin_export->edict_size;
+    if (ptr < base || ptr >= base + sz * (size_t)sin_export->max_edicts)
+        return NULL;
+    int idx = (int)((size_t)(ptr - base) / sz);
     if (idx < 0 || idx >= sin_export->max_edicts)
         return NULL;
     return &server_edicts[idx];
@@ -845,24 +851,24 @@ static int wrap_itemindex(const char *name)
 
 static void wrap_setmodel(sin_edict_t *gent, const char *name)
 {
-    if (!gent || !name)
+    if (!gent || !name || !sin_export)
         return;
 
-    game_export.num_edicts = sin_export->num_edicts;
+    game_export.num_edicts = Q_clip(sin_export->num_edicts, 0, sin_export->max_edicts);
+    edict_t *sent = translate_edict_from_game(gent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_SIN_EDICT(gent);
     sync_single_edict_game_to_server(ent_idx);
 
     int midx = wrap_modelindex(name);
-    edict_t *sent = translate_edict_from_game(gent);
-    if (sent) {
-        sent->s.modelindex = midx;
-        if (name[0] == '*') {
-            const mmodel_t *mod = CM_InlineModel(&sv.cm, name);
-            if (mod) {
-                VectorCopy(mod->mins, sent->mins);
-                VectorCopy(mod->maxs, sent->maxs);
-                game_import.linkentity(sent);
-            }
+    sent->s.modelindex = midx;
+    if (name[0] == '*') {
+        const mmodel_t *mod = CM_InlineModel(&sv.cm, name);
+        if (mod) {
+            VectorCopy(mod->mins, sent->mins);
+            VectorCopy(mod->maxs, sent->maxs);
+            game_import.linkentity(sent);
         }
     }
 
@@ -1088,10 +1094,13 @@ static void wrap_linkentity(sin_edict_t *ent)
 {
     if (!ent || !sin_export)
         return;
-    game_export.num_edicts = sin_export->num_edicts;
+    game_export.num_edicts = Q_clip(sin_export->num_edicts, 0, sin_export->max_edicts);
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_SIN_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.linkentity(translate_edict_from_game(ent));
+    game_import.linkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -1099,9 +1108,12 @@ static void wrap_unlinkentity(sin_edict_t *ent)
 {
     if (!ent || !sin_export)
         return;
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_SIN_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.unlinkentity(translate_edict_from_game(ent));
+    game_import.unlinkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -1109,11 +1121,20 @@ static int wrap_BoxEdicts(vec3_t mins, vec3_t maxs, sin_edict_t **glist, int max
 {
     if (maxcount <= 0 || !glist)
         return 0;
-    edict_t **list = alloca((size_t)maxcount * sizeof(edict_t *));
-    size_t num = game_import.BoxEdicts(mins, maxs, list, (size_t)maxcount, areatype, NULL, NULL);
-    size_t count = min(num, (size_t)maxcount);
+    size_t cap = (size_t)maxcount;
+    if (sin_export && sin_export->max_edicts > 0 && cap > (size_t)sin_export->max_edicts)
+        cap = (size_t)sin_export->max_edicts;
+    if (cap > MAX_EDICTS)
+        cap = MAX_EDICTS;
+
+    edict_t *stack_list[256];
+    edict_t **list = (cap <= q_countof(stack_list)) ? stack_list : Z_Malloc(cap * sizeof(edict_t *));
+    size_t num = game_import.BoxEdicts(mins, maxs, list, cap, areatype, NULL, NULL);
+    size_t count = min(num, cap);
     for (size_t i = 0; i < count; i++)
         glist[i] = translate_edict_to_game(list[i]);
+    if (list != stack_list)
+        Z_Free(list);
     return (int)count;
 }
 
@@ -1242,13 +1263,17 @@ static float wrap_SoundLength(const char *path)
         size_t pos = 12;
         while (pos + 8 <= (size_t)len) {
             uint32_t csz = RL32(b + pos + 4);
-            if (pos + 8 + csz > (size_t)len)
+            size_t rem = (size_t)len - (pos + 8);
+            if ((size_t)csz > rem)
                 break;
             if (!memcmp(b + pos, "fmt ", 4) && csz >= 16)
                 byte_rate = RL32(b + pos + 8 + 8);
             else if (!memcmp(b + pos, "data", 4))
                 data_size = csz;
-            pos += 8 + csz + (csz & 1u);
+            size_t step = (size_t)csz + (size_t)(csz & 1u);
+            if (step > rem)
+                break;
+            pos += 8 + step;
         }
         if (byte_rate > 0 && data_size > 0)
             duration = (float)data_size / (float)byte_rate;
@@ -2091,6 +2116,8 @@ static char *wrap_WriteGameJson(bool autosave, size_t *json_size)
     return result;
 }
 
+static bool sin_loadgame_pending;
+
 static void wrap_ReadGameJson(const char *json)
 {
     sync_all_cvars_to_sin();
@@ -2104,6 +2131,7 @@ static void wrap_ReadGameJson(const char *json)
     sin_write_as_base85(game_fn, json);
 
     sin_export->ReadGame(game_fn);
+    sin_loadgame_pending = true;
 
     os_unlink(game_fn);
     os_rmdir(save_dir);
@@ -2147,6 +2175,7 @@ static void wrap_ReadLevelJson(const char *json)
     in_read_level = true;
     sin_export->ReadLevel(level_fn);
     in_read_level = false;
+    sin_loadgame_pending = true;
 
     os_unlink(level_fn);
     os_rmdir(save_dir);
@@ -2277,7 +2306,8 @@ static void wrap_ClientBegin(edict_t *ent)
     sync_all_cvars_to_sin();
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
-    sin_export->ClientBegin(translate_edict_to_game(ent), in_read_level ? 1 : 0);
+    sin_export->ClientBegin(translate_edict_to_game(ent), sin_loadgame_pending ? 1 : 0);
+    sin_loadgame_pending = false;
     sync_edicts_game_to_server();
 }
 
@@ -2312,11 +2342,14 @@ static void wrap_ClientCommand(edict_t *ent)
 static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 {
     sync_all_cvars_to_sin();
-    sync_edicts_server_to_game();
+    sin_edict_t *gent = translate_edict_to_game(ent);
+    if (!gent || !cmd)
+        return;
+    sync_single_edict_server_to_game(NUM_FOR_EDICT(ent));
 
     sin_usercmd_t game_cmd;
     convert_to_sin_usercmd(&game_cmd, cmd);
-    sin_export->ClientThink(translate_edict_to_game(ent), &game_cmd);
+    sin_export->ClientThink(gent, &game_cmd);
 
     sync_edicts_game_to_server();
 }

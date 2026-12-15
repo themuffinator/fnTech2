@@ -45,10 +45,12 @@ typedef struct {
     char        *name_buf;
     char        *string_buf;
     char        *latched_buf;
+    int         last_modified_count;
 } h2_shadow_cvar_entry_t;
 
 static h2_shadow_cvar_entry_t   h2_shadow_cvars[H2_MAX_SHADOW_CVARS];
 static int                      h2_num_shadow_cvars;
+static h2_shadow_cvar_entry_t   h2_overflow_shadow_cvar;
 
 #if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
 static HMODULE                  h2_shim_module;
@@ -94,7 +96,10 @@ static void h2_sync_shadow_entry(h2_shadow_cvar_entry_t *e)
     }
 
     e->h2.flags = e->engine_var->flags;
-    e->h2.modified = e->engine_var->modified_count ? 1 : 0;
+    if (e->engine_var->modified_count != e->last_modified_count) {
+        e->h2.modified = 1;
+        e->last_modified_count = e->engine_var->modified_count;
+    }
     e->h2.value = e->engine_var->value;
 }
 
@@ -112,14 +117,22 @@ static h2_shadow_cvar_entry_t *h2_find_or_alloc_shadow(const char *name, cvar_t 
         }
     }
 
-    if (h2_num_shadow_cvars >= H2_MAX_SHADOW_CVARS)
-        return &h2_shadow_cvars[0];
+    if (h2_num_shadow_cvars >= H2_MAX_SHADOW_CVARS) {
+        Com_WPrintf("Heretic II shadow cvar table full (%d); returning fallback for '%s'\n",
+                    H2_MAX_SHADOW_CVARS, name);
+        h2_overflow_shadow_cvar.engine_var = engine_var;
+        h2_overflow_shadow_cvar.h2.name = (char *)"";
+        h2_sync_shadow_entry(&h2_overflow_shadow_cvar);
+        return &h2_overflow_shadow_cvar;
+    }
 
     h2_shadow_cvar_entry_t *e = &h2_shadow_cvars[h2_num_shadow_cvars++];
     memset(e, 0, sizeof(*e));
     e->name_buf = h2_dup_str(name);
     e->h2.name = e->name_buf;
     e->engine_var = engine_var;
+    if (engine_var)
+        e->last_modified_count = engine_var->modified_count;
     if (h2_num_shadow_cvars > 1)
         h2_shadow_cvars[h2_num_shadow_cvars - 2].h2.next = &e->h2;
     h2_sync_shadow_entry(e);
@@ -174,6 +187,10 @@ void H2_ShadowCvar_Shutdown(void)
         Z_Free(h2_shadow_cvars[i].string_buf);
         Z_Free(h2_shadow_cvars[i].latched_buf);
     }
+    Z_Free(h2_overflow_shadow_cvar.name_buf);
+    Z_Free(h2_overflow_shadow_cvar.string_buf);
+    Z_Free(h2_overflow_shadow_cvar.latched_buf);
+    memset(&h2_overflow_shadow_cvar, 0, sizeof(h2_overflow_shadow_cvar));
     memset(h2_shadow_cvars, 0, sizeof(h2_shadow_cvars));
     h2_num_shadow_cvars = 0;
 }
@@ -230,7 +247,7 @@ typedef struct {
     char  path[MAX_PATH];
 } h2_temp_file_t;
 
-static h2_temp_file_t h2_temp_files[32];
+static h2_temp_file_t h2_temp_files[128];
 
 static void h2_ensure_msvcrt_io(void)
 {
@@ -254,8 +271,11 @@ static int h2_shim_fs_fopen_file(const char *filename, FILE **out_file)
 
     void *data = NULL;
     int len = FS_LoadFile(filename, &data);
-    if (len < 0 || !data)
+    if (len < 0 || !data) {
+        if (data)
+            FS_FreeFile(data);
         return -1;
+    }
 
     if (!out_file) {
         FS_FreeFile(data);
@@ -302,12 +322,22 @@ static int h2_shim_fs_fopen_file(const char *filename, FILE **out_file)
         return -1;
     }
 
+    bool tracked = false;
     for (int i = 0; i < (int)q_countof(h2_temp_files); i++) {
         if (!h2_temp_files[i].fp) {
             h2_temp_files[i].fp = fp;
             Q_strlcpy(h2_temp_files[i].path, tmp_path, sizeof(h2_temp_files[i].path));
+            tracked = true;
             break;
         }
+    }
+    if (!tracked) {
+        if (h2_msvcrt_fclose)
+            h2_msvcrt_fclose(fp);
+        else
+            fclose(fp);
+        DeleteFileA(tmp_path);
+        return -1;
     }
 
     *out_file = fp;

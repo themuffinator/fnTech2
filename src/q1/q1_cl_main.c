@@ -338,8 +338,63 @@ float Q1_CL_RenderScale(void)
 static cmdbuf_t     q1_stuff_cmdbuf;
 static char         q1_stuff_cmdbuf_text[4096];
 
+static bool Q1_StuffCmdAllowed(const char *cmd, bool is_local_server)
+{
+    if (!cmd || !cmd[0])
+        return false;
+
+    /* Never allow remote or stuffed config/filesystem/bind/lifecycle tampering. */
+    static const char *const k_denied[] = {
+        "exec", "writeconfig", "condump", "quit", "exit",
+        "bind", "unbind", "unbindall", "alias", "unalias", "unaliasall",
+        "set", "seta", "sets", "setu", "unset", "reset",
+        "rcon", "rcon_password", "rcon_address",
+        "fs_restart", "vid_restart", "snd_restart",
+        "screenshot", "screenshotpng", "screenshotjpg", "screenshottga",
+        "logfile", "logfile_name", "record", "download",
+    };
+    for (size_t i = 0; i < q_countof(k_denied); i++) {
+        if (!Q_stricmp(cmd, k_denied[i]))
+            return false;
+    }
+    if (!Q_strncasecmp(cmd, "online_", 7) || !Q_strncasecmp(cmd, "sys_", 4))
+        return false;
+
+    if (is_local_server)
+        return true;
+
+    /* On remote servers, strictly allowlist benign Quake/QW/Hexen II stufftext commands. */
+    static const char *const k_remote_allowed[] = {
+        "bf", "wf", "v_cshift", "fog", "sky", "r_skybox",
+        "cd", "music", "midi", "play", "play2", "playvol",
+        "echo", "cmd", "reconnect", "retry", "disconnect",
+        "prespawn", "spawn", "begin", "changing", "skins",
+        "fullserverinfo", "setinfo", "packet", "packets",
+        "impulse", "wait", "fov", "crosshair",
+        "r_wateralpha", "r_lavaalpha", "r_slimealpha", "r_telealpha",
+        "v_idlescale", "v_iyaw_cycle", "v_iroll_cycle", "v_ipitch_cycle",
+        "v_iyaw_level", "v_iroll_level", "v_ipitch_level",
+        "scr_ofsx", "scr_ofsy", "scr_ofsz",
+        "+showscores", "-showscores", "color", "topcolor", "bottomcolor",
+    };
+    for (size_t i = 0; i < q_countof(k_remote_allowed); i++) {
+        if (!Q_stricmp(cmd, k_remote_allowed[i]))
+            return true;
+    }
+    return false;
+}
+
 static void Q1_StuffExec(cmdbuf_t *buf, const char *text)
 {
+    Cmd_TokenizeString(text, false);
+    if (!Cmd_Argc())
+        return;
+
+    const char *cmd = Cmd_Argv(0);
+    if (!Q1_StuffCmdAllowed(cmd, q1_sv.active)) {
+        Com_DPrintf("Q1_StuffExec: blocked server stufftext command '%s'\n", cmd);
+        return;
+    }
     Cmd_ExecuteString(buf, text);
 }
 
@@ -1044,6 +1099,10 @@ void Q1_CL_RocketTrail(const vec3_t start, const vec3_t end, int type)
     vec3_t vec;
     VectorSubtract(end, start, vec);
     float len = VectorNormalize(vec);
+    if (!isfinite(len) || len <= 0.0f)
+        return;
+    if (len > 4096.0f)
+        len = 4096.0f;
     float dec = (type < 128) ? 3.0f : 6.0f;
     if (type >= 128) type -= 128;
 

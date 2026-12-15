@@ -1136,24 +1136,29 @@ static void rlit_json_free(rlit_json_doc_t *doc)
     }
 }
 
-static int rlit_json_skip(const rlit_json_doc_t *doc, int idx)
+static int rlit_json_skip_r(const rlit_json_doc_t *doc, int idx, int depth)
 {
-    if (idx < 0 || idx >= doc->count) {
+    if (idx < 0 || idx >= doc->count || depth >= 64) {
         return doc->count;
     }
     const jsmntok_t *t = &doc->tokens[idx];
     int next = idx + 1;
     if (t->type == JSMN_OBJECT) {
         for (int i = 0; i < t->size && next < doc->count; i++) {
-            next = rlit_json_skip(doc, next); /* key */
-            next = rlit_json_skip(doc, next); /* value */
+            next = rlit_json_skip_r(doc, next, depth + 1); /* key */
+            next = rlit_json_skip_r(doc, next, depth + 1); /* value */
         }
     } else if (t->type == JSMN_ARRAY) {
         for (int i = 0; i < t->size && next < doc->count; i++) {
-            next = rlit_json_skip(doc, next);
+            next = rlit_json_skip_r(doc, next, depth + 1);
         }
     }
     return next;
+}
+
+static int rlit_json_skip(const rlit_json_doc_t *doc, int idx)
+{
+    return rlit_json_skip_r(doc, idx, 0);
 }
 
 static bool rlit_json_tok_eq(const rlit_json_doc_t *doc, int idx, const char *s)
@@ -1510,6 +1515,15 @@ static bool rlit_parse_lg_subgrid(rlit_reader_t *r, bool is_hdr, bool is_directi
     out_sg->numcells = (uint32_t)total_cells;
     out_sg->numsamples = (uint32_t)total_samples;
     out_sg->max_styles = numstyles ? numstyles : 4u;
+
+    if ((uint64_t)numnodes * 8ull * sizeof(uint32_t) > SIZE_MAX ||
+        (uint64_t)numleafs * sizeof(rlit_lg_leaf_t) > SIZE_MAX ||
+        total_cells * sizeof(rlit_lg_cell_t) > SIZE_MAX ||
+        total_samples > (UINT64_MAX / sizeof(rlit_lg_sample_t)) ||
+        total_samples * sizeof(rlit_lg_sample_t) > (256ull * 1024ull * 1024ull) ||
+        total_samples * sizeof(rlit_lg_sample_t) > SIZE_MAX) {
+        return false;
+    }
 
     if (numnodes > 0) {
         out_sg->node_points   = Z_Malloc((size_t)numnodes * 3u * sizeof(uint32_t));
@@ -2679,7 +2693,7 @@ bsp_relight_t *RLIT_ApplyToBsp(bsp_t *bsp,
             if (styles_per_face > 0) {
                 fi->first_style = style_cursor;
                 uint16_t count = 0;
-                for (size_t s = 0; s < styles_per_face; s++) {
+                for (size_t s = 0; s < styles_per_face && count < UINT16_MAX; s++) {
                     uint16_t st = styles_16
                         ? RL16(l_st16->data + ((size_t)i * styles_per_face + s) * 2u)
                         : (uint16_t)l_st8->data[(size_t)i * styles_per_face + s];
@@ -2784,6 +2798,7 @@ bsp_relight_t *RLIT_ApplyToBsp(bsp_t *bsp,
             if (!has_luxel_ofs || check_w == 0 || check_h == 0 || fi->num_styles == 0) {
                 face->lightmap = NULL;
                 face->lightmap_hdr = NULL;
+                face->deluxemap = NULL;
                 continue;
             }
 
@@ -2791,6 +2806,7 @@ bsp_relight_t *RLIT_ApplyToBsp(bsp_t *bsp,
             if (need_luxels == 0 || luxel_ofs > total_rgb_luxels || need_luxels > total_rgb_luxels - luxel_ofs) {
                 face->lightmap = NULL;
                 face->lightmap_hdr = NULL;
+                face->deluxemap = NULL;
                 continue;
             }
 
@@ -2802,12 +2818,50 @@ bsp_relight_t *RLIT_ApplyToBsp(bsp_t *bsp,
             } else {
                 face->lightmap_hdr = NULL;
             }
+            if (rl->deluxemap && luxel_ofs <= rl->deluxemap_bytes / 3u &&
+                need_luxels <= (rl->deluxemap_bytes / 3u) - luxel_ofs) {
+                face->deluxemap = rl->deluxemap + (size_t)luxel_ofs * 3u;
+            } else {
+                face->deluxemap = NULL;
+            }
         }
         rl->total_face_styles = style_cursor;
     }
 #endif
 
     if (bsp->relight) {
+#if USE_REF
+        if (bsp->relight->has_surface_lightmaps && !rl->has_surface_lightmaps) {
+            /* Prevent dangling lightmap pointers into the freed old relight buffers
+             * while preserving any original BSP lightmap pointers untouched. */
+            const bsp_relight_t *old = bsp->relight;
+            if (bsp->lightmap == old->direct_rgb) {
+                bsp->lightmap = NULL;
+                bsp->numlightmapbytes = 0;
+            }
+            if (bsp->lightmap_hdr == old->direct_hdr) {
+                bsp->lightmap_hdr = NULL;
+                bsp->numlightmap_hdr_luxels = 0;
+            }
+            const uintptr_t old_rgb_lo = (uintptr_t)old->direct_rgb;
+            const uintptr_t old_rgb_hi = old->direct_rgb ? (old_rgb_lo + old->direct_rgb_bytes) : 0;
+            const uintptr_t old_hdr_lo = (uintptr_t)old->direct_hdr;
+            const uintptr_t old_hdr_hi = old->direct_hdr ? (old_hdr_lo + old->direct_hdr_luxels * sizeof(uint32_t)) : 0;
+            const uintptr_t old_dlx_lo = (uintptr_t)old->deluxemap;
+            const uintptr_t old_dlx_hi = old->deluxemap ? (old_dlx_lo + old->deluxemap_bytes) : 0;
+            for (int i = 0; i < bsp->numfaces; i++) {
+                uintptr_t p_lm = (uintptr_t)bsp->faces[i].lightmap;
+                if (old_rgb_hi && p_lm >= old_rgb_lo && p_lm < old_rgb_hi)
+                    bsp->faces[i].lightmap = NULL;
+                uintptr_t p_hdr = (uintptr_t)bsp->faces[i].lightmap_hdr;
+                if (old_hdr_hi && p_hdr >= old_hdr_lo && p_hdr < old_hdr_hi)
+                    bsp->faces[i].lightmap_hdr = NULL;
+                uintptr_t p_dlx = (uintptr_t)bsp->faces[i].deluxemap;
+                if (old_dlx_hi && p_dlx >= old_dlx_lo && p_dlx < old_dlx_hi)
+                    bsp->faces[i].deluxemap = NULL;
+            }
+        }
+#endif
         RLIT_Free(bsp->relight);
     }
     bsp->relight = rl;
@@ -2947,7 +3001,8 @@ int RLIT_FaceStyleAt(const bsp_t *bsp, int face_index, int slot)
 static const rlit_lg_cell_t *rlit_lg_lookup_cell(const rlit_lg_subgrid_t *sg, const uint32_t pt[3])
 {
     uint32_t node = sg->rootnode;
-    while (node != 0xFFFFFFFFu) {
+    uint32_t steps = 0;
+    while (node != 0xFFFFFFFFu && steps++ <= sg->numnodes) {
         if (node & (1u << 31)) {
             uint32_t lidx = node & ~(1u << 31);
             if (lidx >= sg->numleafs) return NULL;
@@ -3432,6 +3487,8 @@ bool RLIT_CheckFiles(const char *bsp_path, const char *relight_path,
     byte *bsp_buf = NULL;
     int bsp_len = FS_LoadFile(bsp_path, (void **)&bsp_buf);
     if (bsp_len <= 0 || !bsp_buf) {
+        if (bsp_buf)
+            FS_FreeFile(bsp_buf);
         rlit_set_err(report, report_sz, "could not load BSP '%s'", bsp_path);
         return false;
     }
@@ -3439,6 +3496,8 @@ bool RLIT_CheckFiles(const char *bsp_path, const char *relight_path,
     byte *rl_buf = NULL;
     int rl_len = FS_LoadFile(relight_path, (void **)&rl_buf);
     if (rl_len <= 0 || !rl_buf) {
+        if (rl_buf)
+            FS_FreeFile(rl_buf);
         FS_FreeFile(bsp_buf);
         rlit_set_err(report, report_sz, "could not load RLIT '%s'", relight_path);
         return false;

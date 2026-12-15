@@ -751,6 +751,8 @@ bool H2_Hub_SaveCurrentLevel(void)
     for (int i = 0; i < q1_sv.num_edicts; i++) {
         q1_edict_t *ent = Q1_EDICT_NUM(i);
         if (!ent->free && ((int)ent->v.flags & H2_FL_HUBSAVERESET)) {
+            /* Emit an empty edict placeholder so all subsequent edict indices stay intact. */
+            FS_FPrintf(f, "{\n}\n");
             continue;
         }
         Q1_ED_Write(f, ent);

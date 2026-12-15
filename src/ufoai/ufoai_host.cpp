@@ -340,10 +340,10 @@ void Sys_ListFilteredFiles(const char* basedir, const char* subdirs, const char*
             : std::string(d->d_name);
         std::string full = search + "/" + d->d_name;
         struct stat st;
-        if (stat(full.c_str(), &st) != 0) continue;
+        if (lstat(full.c_str(), &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
             Sys_ListFilteredFiles(basedir, rel.c_str(), filter, list);
-        } else if (!filter || !*filter || Com_Filter(filter, rel.c_str())) {
+        } else if (S_ISREG(st.st_mode) && (!filter || !*filter || Com_Filter(filter, rel.c_str()))) {
             LIST_AddString(list, rel.c_str());
         }
     }
@@ -596,49 +596,75 @@ bool UFOAI_Frame(int /*msec*/) {
         ufoai::Qcommon_FrameStep();
     } catch (const ufoai::comDrop_t&) {
         /* Recoverable drop (disconnect / map error) */
+    } catch (...) {
+        ::Com_LPrintf(4, "UFO:AI frame exception caught.\n");
     }
     return !ufoai::g_quit_requested;
 }
 
 void UFOAI_RenderFrame(void) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_RenderFrame();
+    try {
+        ufoai::CL_Bridge_RenderFrame();
+    } catch (...) {
+    }
 }
 
 void UFOAI_OnVideoModeChanged(int width, int height) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_OnVideoModeChanged(width, height);
+    try {
+        ufoai::CL_Bridge_OnVideoModeChanged(width, height);
+    } catch (...) {
+    }
 }
 
 void UFOAI_OnRendererRestart(bool shutdown_only) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_OnRendererRestart(shutdown_only);
+    try {
+        ufoai::CL_Bridge_OnRendererRestart(shutdown_only);
+    } catch (...) {
+    }
 }
 
 void UFOAI_KeyEvent(int fntech2_key, bool down, unsigned time_ms) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_KeyEvent(fntech2_key, down, time_ms);
+    try {
+        ufoai::CL_Bridge_KeyEvent(fntech2_key, down, time_ms);
+    } catch (...) {
+    }
 }
 
 void UFOAI_CharEvent(int unicode_char) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_CharEvent(unicode_char);
+    try {
+        ufoai::CL_Bridge_CharEvent(unicode_char);
+    } catch (...) {
+    }
 }
 
 void UFOAI_MouseMove(int abs_x, int abs_y, int rel_x, int rel_y) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_MouseMove(abs_x, abs_y, rel_x, rel_y);
+    try {
+        ufoai::CL_Bridge_MouseMove(abs_x, abs_y, rel_x, rel_y);
+    } catch (...) {
+    }
 }
 
 void UFOAI_MouseWheel(int dx, int dy) {
     if (!ufoai::g_initialized || ufoai::g_dedicated) return;
-    ufoai::CL_Bridge_MouseWheel(dx, dy);
+    try {
+        ufoai::CL_Bridge_MouseWheel(dx, dy);
+    } catch (...) {
+    }
 }
 
 void UFOAI_ExecuteCommand(const char *cmd) {
     if (!ufoai::g_initialized || !cmd || !*cmd) return;
-    ufoai::Cbuf_AddText("%s\n", cmd);
-    ufoai::Cbuf_Execute();
+    try {
+        ufoai::Cbuf_AddText("%s\n", cmd);
+        ufoai::Cbuf_Execute();
+    } catch (...) {
+    }
 }
 
 bool UFOAI_WantsCursorVisible(void) {

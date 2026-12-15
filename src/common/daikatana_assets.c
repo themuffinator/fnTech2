@@ -381,6 +381,7 @@ bool DK_DecodeBMP(const byte *raw, size_t raw_len,
         return false;
 
     bool has_alpha = false;
+    bool any_nonzero_alpha = false;
     for (uint32_t y = 0; y < height; y++) {
         uint32_t dst_y = top_down ? y : (height - 1u - y);
         const byte *src_row = raw + data_ofs + (size_t)y * (size_t)row_bytes;
@@ -411,7 +412,6 @@ bool DK_DecodeBMP(const byte *raw, size_t raw_len,
                 dst_row[x * 4u + 3] = 255;
             }
         } else { /* 32-bit BGRA */
-            bool any_nonzero_alpha = false;
             for (uint32_t x = 0; x < width; x++) {
                 dst_row[x * 4u + 0] = src_row[x * 4u + 2];
                 dst_row[x * 4u + 1] = src_row[x * 4u + 1];
@@ -422,12 +422,14 @@ bool DK_DecodeBMP(const byte *raw, size_t raw_len,
                 if (src_row[x * 4u + 3] < 255)
                     has_alpha = true;
             }
-            if (!any_nonzero_alpha) {
-                for (uint32_t x = 0; x < width; x++)
-                    dst_row[x * 4u + 3] = 255;
-                has_alpha = false;
-            }
         }
+    }
+
+    if (bpp == 32 && !any_nonzero_alpha) {
+        size_t total_px = (size_t)width * (size_t)height;
+        for (size_t i = 0; i < total_px; i++)
+            rgba[i * 4u + 3] = 255;
+        has_alpha = false;
     }
 
     if (has_alpha && bpp == 8)

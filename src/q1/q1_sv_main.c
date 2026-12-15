@@ -398,6 +398,9 @@ void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
         return;
     }
 
+    if (!entity) {
+        return;
+    }
     int ent = Q1_NUM_FOR_EDICT(entity);
     vec3_t origin;
     for (int i = 0; i < 3; i++) {
@@ -2431,6 +2434,14 @@ bool Q1_SV_SpawnServer(const char *mapname)
         q1_svs.clients = Z_Mallocz(sizeof(q1_client_t) * (size_t)q1_svs.maxclientslimit);
     }
 
+    // Mark inactive and detach client edict pointers before freeing edicts so
+    // any map/progs load failure never leaves dangling edict pointers.
+    q1_sv.active = false;
+    if (q1_svs.clients) {
+        for (int i = 0; i < q1_svs.maxclientslimit; i++) {
+            q1_svs.clients[i].edict = NULL;
+        }
+    }
     // Free previous map, edicts & chunked signon buffers
     Q1_SV_FreeModels();
     Q1_SV_ResetSignon();
@@ -2702,7 +2713,6 @@ unsigned Q1_SV_Frame(unsigned msec)
 
     if (q1_sv_accum < fixed_step) {
         Q1_SV_CheckForNewClients();
-        Q1_SV_RunClients();
         unsigned wait_ms = (unsigned)((fixed_step - q1_sv_accum) * 1000.0);
         return wait_ms > 0 ? wait_ms : 1;
     }
