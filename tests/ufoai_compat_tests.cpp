@@ -276,9 +276,12 @@ static void test_net_and_shared_utilities() {
     CHECK(std::strcmp(Info_ValueForKey(info, "team"), "1") == 0);
 
     /* AABB sanity */
-    AABB box(vec3_t{ -10, -20, -30 }, vec3_t{ 10, 20, 30 });
-    AABB inside(vec3_t{ -1, -1, -1 }, vec3_t{ 1, 1, 1 });
-    AABB outside(vec3_t{ 50, 50, 50 }, vec3_t{ 60, 60, 60 });
+    vec3_t bmin = { -10, -20, -30 }, bmax = { 10, 20, 30 };
+    vec3_t imin = { -1, -1, -1 }, imax = { 1, 1, 1 };
+    vec3_t omin = { 50, 50, 50 }, omax = { 60, 60, 60 };
+    AABB box(bmin, bmax);
+    AABB inside(imin, imax);
+    AABB outside(omin, omax);
     CHECK(box.doesIntersect(inside));
     CHECK(!box.doesIntersect(outside));
 

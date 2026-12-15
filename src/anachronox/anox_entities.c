@@ -50,7 +50,7 @@ void Anox_LoadStaticTables(void)
         FS_FreeFile(data);
     }
 
-    /* Load canonical RPG database files from OBJECTS.dat (objects/*.gdb). */
+    /* Load canonical RPG database files from OBJECTS.dat (objects/<name>.gdb). */
     static const char *const core_gdbs[] = {
         "objects/playerparty.gdb",
         "objects/weapon.gdb",
@@ -61,7 +61,7 @@ void Anox_LoadStaticTables(void)
     for (size_t i = 0; i < q_countof(core_gdbs); i++)
         anox_load_gdb_file(core_gdbs[i]);
 
-    /* Also scan objects/monsters/*.gdb and objects/*.gdb dynamically. */
+    /* Also scan objects/monsters/<name>.gdb and objects/<name>.gdb dynamically. */
     int num_files = 0;
     void **files = FS_ListFiles("objects", ".gdb", FS_SEARCH_RECURSIVE | FS_SEARCH_BYFILTER, &num_files);
     if (files) {

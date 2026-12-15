@@ -212,7 +212,7 @@ static bool mda_next_token(const char **pp, const char *end, char *tok, size_t t
                 p++;
             continue;
         }
-        /* Skip /* block comments * / */
+        /* Skip C-style block comments */
         if (p + 1 < end && p[0] == '/' && p[1] == '*') {
             p += 2;
             while (p + 1 < end && !(p[0] == '*' && p[1] == '/'))

@@ -816,6 +816,8 @@ typedef struct {
 
 typedef kp_game_export_t *(*kp_get_game_api_t)(kp_game_import_t *import);
 
+void Kingpin_Pmove(kp_pmove_t *pmove, float airaccelerate);
+
 #if !defined(__cplusplus)
 _Static_assert(sizeof(kp_cplane_t) == 32u, "kp_cplane_t must be 32 bytes");
 _Static_assert(sizeof(kp_csurface_t) == 24u, "kp_csurface_t must be 24 bytes");

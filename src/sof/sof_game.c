@@ -265,7 +265,7 @@ static sof_game_state_t g_sof;
 /* -------------------------------------------------------------------------
  * Helpers
  * ------------------------------------------------------------------------- */
-static sof_edict_t *sof_edict(int num)
+static q_unused sof_edict_t *sof_edict(int num)
 {
     if (num < 0 || num >= SOF_MAX_EDICTS || !g_sof.edicts)
         return NULL;

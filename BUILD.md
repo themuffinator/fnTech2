@@ -90,21 +90,32 @@ legitimate retail assets:
 
 - **Auto-discovered library roots**: `GameDll_Load()` checks `homedir`,
   `+set sys_gamelibpath <dirs>`, `FNTECH2_GAMELIB_DIR` (`:`-separated on POSIX,
-  `;`-separated on Windows), `libdir`, the executable directory (plus macOS
-  `.app` `../Frameworks`, `../PlugIns`, `../Resources`), `basedir`, XDG data
-  dirs (`$XDG_DATA_HOME/fntech2`, `$XDG_DATA_DIRS/fntech2`),
-  `/usr/local/lib/fntech2`, `/usr/lib/fntech2`, `/opt/homebrew/lib/fntech2`,
-  and — for classic `q2` (`FNTECH2_MODULE_ABI_CLASSIC_V3`) only — distribution
-  Yamagi Quake II directories (`/usr/lib/<multiarch>/yamagi-quake2`,
-  `/usr/lib/yamagi-quake2`, `/usr/lib64/yamagi-quake2`).
+  `;`-separated on Windows), `libdir`, the executable directory (plus
+  `<exe_dir>/modules/` and macOS `.app` `../Frameworks`, `../PlugIns`,
+  `../Resources`, `../Resources/modules`), `basedir`, user module directories
+  (`$XDG_DATA_HOME/fntech2/modules`, `~/.local/share/fntech2/modules`,
+  `~/Library/Application Support/fnTech2/modules`,
+  `%LOCALAPPDATA%\fnTech2\modules`, `$XDG_DATA_DIRS/fntech2`), Flatpak
+  `/app/lib/fntech2`, `/usr/local/lib/fntech2`, `/usr/lib/fntech2`,
+  `/opt/homebrew/lib/fntech2`, and — for classic `q2`
+  (`FNTECH2_MODULE_ABI_CLASSIC_V3`) only — distribution Yamagi Quake II
+  directories (`/app/lib/yamagi-quake2`, `/usr/lib/<multiarch>/yamagi-quake2`,
+  `/usr/lib/yamagi-quake2`, `/usr/lib64/yamagi-quake2`,
+  `/opt/homebrew/lib/yamagi-quake2`).
 - **Readable `0644` permissions & suffixless fallback**: fnTech2 checks `R_OK`
   (not `X_OK`) on POSIX and supports both arch-tagged names (`gamex86_64.so`,
-  `gameaarch64.so`, `game_arm64.dylib`) and Yamagi/macOS suffixless
-  `game.so`/`game.dylib` with ELF/Mach-O architecture validation before
-  `dlopen`.
+  `gameaarch64.so`, `game_x86_64.so`, `game_arm64.dylib`) and Yamagi/macOS
+  suffixless `game.so`/`game.dylib` with ELF/Mach-O architecture validation
+  before `dlopen`.
 - **Building optional companion libraries locally**:
+  - One-command helper (stages into `~/.local/share/fntech2/modules/baseq2/`):
+    `python3 scripts/build_companion_games.py --all` (or `--classic` / `--rerelease`)
   - Classic Q2 (`q2`): `meson configure <builddir> -Dbuild-game=true && meson compile -C <builddir>`
   - Quake II Rerelease (`q2re`): `git submodule update --init subprojects/rerelease-game`, then `meson configure <builddir> -Dbuild-rerelease-game=true && meson compile -C <builddir>`
+
+See [`docs/PLATFORMS.md`](docs/PLATFORMS.md) for the full Tier 1 / Tier 2
+platform support matrix, Steam Deck / Gamescope notes, and Linux ARM64
+cross-compilation instructions (`.ci/aarch64-linux-gnu.txt`).
 
 ## Quick start on macOS (Apple Silicon)
 

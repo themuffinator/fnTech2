@@ -14,8 +14,8 @@ version.
 /*
  * Native Soldier of Fortune (2000) tactical HUD.
  *
- * Uses authentic retail/demo pics/interface2/*.m32 and
- * pics/menus/weapons/w_*.m32 graphics rendered cleanly on both OpenGL and
+ * Uses authentic retail/demo pics/interface2/<name>.m32 and
+ * pics/menus/weapons/w_<name>.m32 graphics rendered cleanly on both OpenGL and
  * Vulkan via the shared 2D renderer interface.
  */
 

@@ -348,7 +348,8 @@ static int HW_PM_FlyMove(hw_playermove_t *pm, float frametime)
             break;
         }
 
-        VectorCopy(trace.plane.normal, planes[numplanes++]);
+        VectorCopy(trace.plane.normal, planes[numplanes]);
+        numplanes++;
 
         int i, j;
         for (i = 0; i < numplanes; i++) {

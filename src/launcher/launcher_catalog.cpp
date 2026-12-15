@@ -1645,13 +1645,32 @@ std::vector<CompanionGplModule> DiscoverCompanionGplModules(
         if (!d.empty()) roots.push_back({ d, "User folder" });
     }
     if (const char *envDir = std::getenv("FNTECH2_GAMELIB_DIR"); envDir && envDir[0]) {
-        roots.push_back({ fs::FromUtf8(envDir), "FNTECH2_GAMELIB_DIR" });
+#ifdef _WIN32
+        const char sep = ';';
+#else
+        const char sep = ':';
+#endif
+        std::string listStr(envDir);
+        std::size_t start = 0;
+        while (start < listStr.size()) {
+            std::size_t end = listStr.find(sep, start);
+            if (end == std::string::npos) end = listStr.size();
+            if (end > start) {
+                roots.push_back({ fs::FromUtf8(listStr.substr(start, end - start)), "FNTECH2_GAMELIB_DIR" });
+            }
+            start = end + 1;
+        }
     }
     if (!launcherDir.empty()) {
         roots.push_back({ launcherDir / "modules", "Launcher modules/" });
         if (profile->base_game) {
             roots.push_back({ launcherDir / "modules" / profile->base_game, "Launcher modules/" });
         }
+#ifdef __APPLE__
+        roots.push_back({ launcherDir.parent_path() / "Frameworks", "App Bundle Frameworks" });
+        roots.push_back({ launcherDir.parent_path() / "PlugIns", "App Bundle PlugIns" });
+        roots.push_back({ launcherDir.parent_path() / "Resources" / "modules", "App Bundle Resources" });
+#endif
     }
 #ifdef _WIN32
     if (const char *localApp = std::getenv("LOCALAPPDATA"); localApp && localApp[0]) {
@@ -1660,15 +1679,44 @@ std::vector<CompanionGplModule> DiscoverCompanionGplModules(
         if (profile->base_game) roots.push_back({ base / profile->base_game, "User AppData modules" });
     }
 #else
+    if (const char *xdgData = std::getenv("XDG_DATA_HOME"); xdgData && xdgData[0]) {
+        const stdfs::path base = fs::FromUtf8(xdgData) / "fntech2" / "modules";
+        roots.push_back({ base, "XDG local modules" });
+        if (profile->base_game) roots.push_back({ base / profile->base_game, "XDG local modules" });
+    }
     if (const char *home = std::getenv("HOME"); home && home[0]) {
+#ifdef __APPLE__
+        const stdfs::path macBase = fs::FromUtf8(home) / "Library" / "Application Support" / "fnTech2" / "modules";
+        roots.push_back({ macBase, "Application Support modules" });
+        if (profile->base_game) roots.push_back({ macBase / profile->base_game, "Application Support modules" });
+#endif
         const stdfs::path base = fs::FromUtf8(home) / ".local" / "share" / "fntech2" / "modules";
         roots.push_back({ base, "User local modules" });
         if (profile->base_game) roots.push_back({ base / profile->base_game, "User local modules" });
     }
-    roots.push_back({ "/usr/lib/yamagi-quake2", "System Yamagi GPL" });
-    roots.push_back({ "/usr/lib64/yamagi-quake2", "System Yamagi GPL" });
-    roots.push_back({ "/usr/local/lib/yamagi-quake2", "System Yamagi GPL" });
-    roots.push_back({ "/opt/homebrew/lib/yamagi-quake2", "Homebrew Yamagi GPL" });
+#ifdef __APPLE__
+    roots.push_back({ "/opt/homebrew/lib/fntech2", "Homebrew fnTech2" });
+    roots.push_back({ "/usr/local/lib/fntech2", "System fnTech2" });
+    if (profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3) {
+        roots.push_back({ "/opt/homebrew/lib/yamagi-quake2", "Homebrew Yamagi GPL" });
+        roots.push_back({ "/usr/local/lib/yamagi-quake2", "System Yamagi GPL" });
+    }
+#else
+    roots.push_back({ "/app/lib/fntech2", "Flatpak fnTech2" });
+    roots.push_back({ "/usr/local/lib/fntech2", "System fnTech2" });
+    roots.push_back({ "/usr/lib/fntech2", "System fnTech2" });
+    roots.push_back({ "/usr/lib64/fntech2", "System fnTech2" });
+    roots.push_back({ "/usr/lib/x86_64-linux-gnu/fntech2", "System fnTech2" });
+    roots.push_back({ "/usr/lib/aarch64-linux-gnu/fntech2", "System fnTech2" });
+    if (profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3) {
+        roots.push_back({ "/app/lib/yamagi-quake2", "Flatpak Yamagi GPL" });
+        roots.push_back({ "/usr/lib/x86_64-linux-gnu/yamagi-quake2", "System Yamagi GPL" });
+        roots.push_back({ "/usr/lib/aarch64-linux-gnu/yamagi-quake2", "System Yamagi GPL" });
+        roots.push_back({ "/usr/lib/yamagi-quake2", "System Yamagi GPL" });
+        roots.push_back({ "/usr/lib64/yamagi-quake2", "System Yamagi GPL" });
+        roots.push_back({ "/usr/local/lib/yamagi-quake2", "System Yamagi GPL" });
+    }
+#endif
 #endif
 
     std::set<std::string> seen;

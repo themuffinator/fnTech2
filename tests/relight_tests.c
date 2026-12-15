@@ -185,7 +185,7 @@ static void buf_u8(buf_t *b, uint8_t v) { buf_append(b, &v, 1); }
 static void buf_u16(buf_t *b, uint16_t v) { byte t[2]; WL16(t, v); buf_append(b, t, 2); }
 static void buf_u32(buf_t *b, uint32_t v) { byte t[4]; WL32(t, v); buf_append(b, t, 4); }
 static void buf_i32(buf_t *b, int32_t v) { buf_u32(b, (uint32_t)v); }
-static void buf_u64(buf_t *b, uint64_t v) { buf_u32(b, (uint32_t)(v & 0xFFFFFFFFu)); buf_u32(b, (uint32_t)(v >> 32)); }
+static q_unused void buf_u64(buf_t *b, uint64_t v) { buf_u32(b, (uint32_t)(v & 0xFFFFFFFFu)); buf_u32(b, (uint32_t)(v >> 32)); }
 static uint32_t f32_bits(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
 static void buf_f32(buf_t *b, float v) { buf_u32(b, f32_bits(v)); }
 
@@ -667,6 +667,9 @@ static int test_container_and_forward_compat(void)
     CHECK(RLIT_FindLump(&parsed, "FUTURE_OPT") == NULL); /* cleanly skipped */
     CHECK(parsed.lumps[1].skipped);
     CHECK(RLIT_VerifyAgainstBsp(&parsed, &info, RLIT_VERIFY_STRICT, err, sizeof(err)));
+    const size_t meta_offset = (size_t)parsed.lumps[0].offset;
+    const size_t meta_stored = (size_t)parsed.lumps[0].stored_length;
+    CHECK(meta_stored > 0 && meta_offset + meta_stored <= rl.len);
     RLIT_FreeParsed(&parsed);
 
     /* Negative: trailing byte */
@@ -685,7 +688,7 @@ static int test_container_and_forward_compat(void)
 
     /* Negative: corrupted payload byte */
     buf_append(&bad, rl.data, rl.len);
-    bad.data[bad.len - 17] ^= 0xFF; /* flip byte inside METADATA payload */
+    bad.data[meta_offset + meta_stored / 2] ^= 0xFF; /* flip byte inside METADATA payload */
     CHECK(!RLIT_ParseBytes(bad.data, bad.len, &parsed, err, sizeof(err)));
     buf_free(&bad);
 

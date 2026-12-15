@@ -331,17 +331,21 @@ def locate_sdk_tool(name: str, explicit_path: str | None = None) -> str | None:
     if explicit_path:
         candidates.append(Path(explicit_path))
     sdk = os.environ.get("VULKAN_SDK")
-    if sdk:
-        candidates.append(Path(sdk) / "Bin" / f"{name}.exe")
-        candidates.append(Path(sdk) / "bin" / name)
-    candidates.extend(
-        Path(p) / f"{name}.exe"
-        for p in sorted(glob.glob(r"C:\VulkanSDK\*\Bin"), reverse=True)
-    )
+    if os.name == "nt":
+        if sdk:
+            candidates.append(Path(sdk) / "Bin" / f"{name}.exe")
+            candidates.append(Path(sdk) / "bin" / name)
+        candidates.extend(
+            Path(p) / f"{name}.exe"
+            for p in sorted(glob.glob(r"C:\VulkanSDK\*\Bin"), reverse=True)
+        )
+    else:
+        if sdk:
+            candidates.append(Path(sdk) / "bin" / name)
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
-    discovered = shutil.which(f"{name}.exe") or shutil.which(name)
+    discovered = (shutil.which(f"{name}.exe") or shutil.which(name)) if os.name == "nt" else shutil.which(name)
     if discovered:
         candidate = Path(discovered)
         if candidate.is_file():

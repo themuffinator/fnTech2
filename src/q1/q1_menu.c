@@ -24,6 +24,7 @@ version.
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "server/server.h"
 #include "system/system.h"
 
 #include <ctype.h>

@@ -5619,28 +5619,40 @@ static void shader_init(void) {
   shader_update_blur();
   shader_cluster_init();
 
-  // precache common shader permutations (hits disk binary cache on warm starts)
-  static const glStateBits_t warmup_keys[] = {
-      GLS_LIGHTMAP_ENABLE,
-      GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-      GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-      GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-      GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS,
-      GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER,
-      GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE,
-      GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE,
-      GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT,
-      GLS_TEXTURE_REPLACE | GLS_POSTFX,
-  };
-  for (size_t i = 0; i < q_countof(warmup_keys); i++) {
-    shader_use_program(warmup_keys[i] & GLS_SHADER_MASK);
-  }
+  // precache common shader permutations (hits disk binary cache on warm starts).
+  // Skip eager warmup on software/virtualized or D3D12-layered Mesa drivers
+  // where synchronously linking all heavy uber-shader permutations at startup
+  // can stall for tens of seconds; programs still compile lazily on first use.
+  const bool skip_prewarm =
+      gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_SOFTWARE ||
+      gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_VIRTUAL ||
+      Q_stristr(gl_config.renderer, "d3d12") != NULL ||
+      Q_stristr(gl_config.renderer, "llvmpipe") != NULL ||
+      Q_stristr(gl_config.renderer, "softpipe") != NULL ||
+      Q_stristr(gl_config.renderer, "swrast") != NULL;
+  if (!skip_prewarm) {
+    static const glStateBits_t warmup_keys[] = {
+        GLS_LIGHTMAP_ENABLE,
+        GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
+        GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
+        GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
+        GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS,
+        GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER,
+        GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE,
+        GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE,
+        GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT,
+        GLS_TEXTURE_REPLACE | GLS_POSTFX,
+    };
+    for (size_t i = 0; i < q_countof(warmup_keys); i++) {
+      shader_use_program(warmup_keys[i] & GLS_SHADER_MASK);
+    }
 #if USE_MD5
-  if (gl_config.caps & QGL_CAP_SKELETON_MASK) {
-    shader_use_program((GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF) &
-                       GLS_SHADER_MASK);
-  }
+    if (gl_config.caps & QGL_CAP_SKELETON_MASK) {
+      shader_use_program((GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF) &
+                         GLS_SHADER_MASK);
+    }
 #endif
+  }
   shader_use_program(GLS_DEFAULT);
 
   gl_per_pixel_lighting = Cvar_Get("gl_per_pixel_lighting", "1", 0);

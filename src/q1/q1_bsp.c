@@ -1991,7 +1991,8 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 uint32_t edge_i = (se_idx < 0) ? (uint32_t)(-se_idx) : (uint32_t)se_idx;
                 uint32_t v_which = (se_idx < 0) ? 1u : 0u;
                 if (edge_i >= num_edges) {
-                    VectorClear(q1->ded_verts[v_cursor++]);
+                    VectorClear(q1->ded_verts[v_cursor]);
+                    v_cursor++;
                     continue;
                 }
                 uint32_t vi;
@@ -2001,7 +2002,8 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                     vi = RL32(e_base + edge_i * 8 + v_which * 4);
                 }
                 if (vi >= num_verts) {
-                    VectorClear(q1->ded_verts[v_cursor++]);
+                    VectorClear(q1->ded_verts[v_cursor]);
+                    v_cursor++;
                     continue;
                 }
                 const byte *vp = v_base + vi * 12;

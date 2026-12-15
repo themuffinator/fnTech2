@@ -186,7 +186,7 @@ public:
 		return *_pointer < *other;
 	}
 
-	inline bool operator< (const ReferenceType other) const
+	inline bool operator< (const T &other) const
 	{
 		return *_pointer < other;
 	}

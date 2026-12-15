@@ -453,11 +453,15 @@ static void CollectGameLibRoots(const fntech2_game_profile_t *profile, gamelib_r
     char exe_dir[MAX_OSPATH];
     if (Sys_GetExecutableDir(exe_dir, sizeof(exe_dir))) {
         AddGameLibRoot(roots, exe_dir);
+        char mod_dir[MAX_OSPATH];
+        if (Q_concat(mod_dir, sizeof(mod_dir), exe_dir, PATH_SEP_STRING, "modules") < sizeof(mod_dir))
+            AddGameLibRoot(roots, mod_dir);
 #if defined(__APPLE__)
         static const char *const bundle_subdirs[] = {
             "../Frameworks",
             "../PlugIns",
             "../Resources",
+            "../Resources/modules",
         };
         for (size_t i = 0; i < q_countof(bundle_subdirs); i++) {
             char joined[MAX_OSPATH];
@@ -470,16 +474,33 @@ static void CollectGameLibRoots(const fntech2_game_profile_t *profile, gamelib_r
     if (sys_basedir && sys_basedir->string[0])
         AddGameLibRoot(roots, sys_basedir->string);
 
-#ifndef _WIN32
+#ifdef _WIN32
+    const char *local_app = getenv("LOCALAPPDATA");
+    if (local_app && local_app[0]) {
+        char joined[MAX_OSPATH];
+        if (Q_concat(joined, sizeof(joined), local_app, "\\fnTech2\\modules") < sizeof(joined))
+            AddGameLibRoot(roots, joined);
+    }
+#else
     const char *xdg_data_home = getenv("XDG_DATA_HOME");
     if (xdg_data_home && xdg_data_home[0]) {
         char joined[MAX_OSPATH];
+        if (Q_concat(joined, sizeof(joined), xdg_data_home, "/fntech2/modules") < sizeof(joined))
+            AddGameLibRoot(roots, joined);
         if (Q_concat(joined, sizeof(joined), xdg_data_home, "/fntech2") < sizeof(joined))
             AddGameLibRoot(roots, joined);
     } else {
         const char *home = getenv("HOME");
         if (home && home[0]) {
             char joined[MAX_OSPATH];
+#if defined(__APPLE__)
+            if (Q_concat(joined, sizeof(joined), home, "/Library/Application Support/fnTech2/modules") < sizeof(joined))
+                AddGameLibRoot(roots, joined);
+            if (Q_concat(joined, sizeof(joined), home, "/Library/Application Support/fnTech2") < sizeof(joined))
+                AddGameLibRoot(roots, joined);
+#endif
+            if (Q_concat(joined, sizeof(joined), home, "/.local/share/fntech2/modules") < sizeof(joined))
+                AddGameLibRoot(roots, joined);
             if (Q_concat(joined, sizeof(joined), home, "/.local/share/fntech2") < sizeof(joined))
                 AddGameLibRoot(roots, joined);
         }
@@ -490,7 +511,12 @@ static void CollectGameLibRoots(const fntech2_game_profile_t *profile, gamelib_r
 #if defined(__APPLE__)
     AddGameLibRoot(roots, "/opt/homebrew/lib/fntech2");
     AddGameLibRoot(roots, "/usr/local/lib/fntech2");
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3) {
+        AddGameLibRoot(roots, "/opt/homebrew/lib/yamagi-quake2");
+        AddGameLibRoot(roots, "/usr/local/lib/yamagi-quake2");
+    }
 #else
+    AddGameLibRoot(roots, "/app/lib/fntech2");
     AddGameLibRoot(roots, "/usr/local/lib/fntech2");
     AddGameLibRoot(roots, "/usr/lib/fntech2");
     AddGameLibRoot(roots, "/usr/lib64/fntech2");
@@ -507,6 +533,7 @@ static void CollectGameLibRoots(const fntech2_game_profile_t *profile, gamelib_r
     // Limit this fallback strictly to classic Q2 profiles so cross-profile
     // module confusion cannot occur.
     if (profile && profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3) {
+        AddGameLibRoot(roots, "/app/lib/yamagi-quake2");
 #if defined(__x86_64__)
         AddGameLibRoot(roots, "/usr/lib/x86_64-linux-gnu/yamagi-quake2");
 #elif defined(__aarch64__)

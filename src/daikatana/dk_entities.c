@@ -1514,7 +1514,7 @@ static void DK_SpawnSingleEntity(const dk_kv_t *kvs, int nkv)
         ent->fruit_count = ent->max_fruit;
         ent->recharge_rate = DK_KvFloat(kvs, nkv, "recharge_rate", 15.0f);
         ent->use = DK_HealthTreeUse;
-        ent->touch = DK_HealthTreeUse ? NULL : NULL;
+        ent->touch = NULL;
         ent->think = DK_HealthTreeThink;
         ent->nextthink = dk_level.time + 1.0f;
         dk_gi.linkentity(&ent->e);

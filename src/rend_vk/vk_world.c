@@ -5257,6 +5257,14 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
 
     const int32_t vol_blend_spec =
         (alpha_blend && !bloom_extract && !lightmap_debug && !sky_array) ? 1 : 0;
+    // On CPU software Vulkan drivers (e.g. Mesa lavapipe), specialize base
+    // pipelines to 1-tap hard shadows (SHADOW_FILTER_SPEC=0) so NIR/LLVM
+    // dead-code-eliminates the large multi-pool 12/16-tap PCF/PCSS/EVSM switch
+    // blocks that otherwise take tens of seconds and hundreds of MB per variant.
+    if (shadow_filter_spec < 0 && ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        shadow_filter_spec = 0;
+    }
+
     const int32_t spec_vals[3] = {
         shadow_filter_spec,
         ctx->retro_3d_pipelines_active ? 1 : 0,
@@ -6238,6 +6246,7 @@ static bool VK_World_RunPipelineBatch(vk_context_t *ctx, vk_world_pipe_job_t *jo
 void VK_World_EnsureShadowSpecPipelines(int filter_spec)
 {
     if (!vk_world.initialized || !vk_world.swapchain_ready || !vk_world.ctx ||
+        vk_world.ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU ||
         filter_spec < 0 || filter_spec >= VK_SHADOW_FILTER_SPEC_COUNT ||
         vk_world.shadow_spec_attempted[filter_spec]) {
         return;
@@ -6297,6 +6306,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     VK_World_DestroySwapchainResources(ctx);
 
     const uint64_t t_pipe = R_LoadPerf_BeginStage();
+    const bool cpu_driver = (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU);
     const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
         ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
 
@@ -6308,73 +6318,79 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
         .depth_test = true, .cull_mode = opaque_cull, .required = true,
         .target = &vk_world.pipeline_opaque
     };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
-        .warn_msg = "Vulkan: dedicated opaque liquid pipeline unavailable; using regular opaque pipeline\n",
-        .target = &vk_world.pipeline_liquid_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .alpha_blend = true, .cutout = true, .depth_test = true,
-        .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
-        .warn_msg = "Vulkan: dedicated translucent liquid pipeline unavailable; using regular alpha pipeline\n",
-        .target = &vk_world.pipeline_liquid_alpha
-    };
+    if (!cpu_driver) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
+            .warn_msg = "Vulkan: dedicated opaque liquid pipeline unavailable; using regular opaque pipeline\n",
+            .target = &vk_world.pipeline_liquid_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .alpha_blend = true, .cutout = true, .depth_test = true,
+            .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
+            .warn_msg = "Vulkan: dedicated translucent liquid pipeline unavailable; using regular alpha pipeline\n",
+            .target = &vk_world.pipeline_liquid_alpha
+        };
+    }
     jobs[n++] = (vk_world_pipe_job_t){
         .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE, .required = true,
         .target = &vk_world.pipeline_cutout
     };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_prepass = true, .cull_mode = opaque_cull,
-        .warn_msg = "Vulkan: optional world depth pre-pass pipeline unavailable\n",
-        .target = &vk_world.pipeline_depth_prepass
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
-        .lightmap_debug = true,
-        .warn_msg = "Vulkan: native r_lightmap opaque pipeline unavailable; using the regular world pipeline\n",
-        .target = &vk_world.pipeline_lightmap_debug_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .fast_lit = true,
-        .warn_msg = "Vulkan: static world fast-light pipeline unavailable; using the general opaque pipeline\n",
-        .target = &vk_world.pipeline_fast_lit_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_no_fog = true,
-        .warn_msg = "Vulkan: static world no-fog fast-light pipeline unavailable; using the fog-aware static pipeline\n",
-        .target = &vk_world.pipeline_fast_lit_no_fog_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap = true,
-        .warn_msg = "Vulkan: static world fast-light glow-map pipeline unavailable; using the general opaque pipeline\n",
-        .target = &vk_world.pipeline_fast_lit_glowmap_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap_no_fog = true,
-        .warn_msg = "Vulkan: static world no-fog glow-map pipeline unavailable; using the fog-aware static pipeline\n",
-        .target = &vk_world.pipeline_fast_lit_glowmap_no_fog_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .texture_replace = true,
-        .warn_msg = "Vulkan: texture-replace world pipeline unavailable; using the general opaque pipeline\n",
-        .target = &vk_world.pipeline_texture_replace_opaque
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .texture_replace_no_fog = true,
-        .warn_msg = "Vulkan: no-fog texture-replace world pipeline unavailable; using the fog-aware texture-replace pipeline\n",
-        .target = &vk_world.pipeline_texture_replace_no_fog_opaque
-    };
+    if (!cpu_driver) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_prepass = true, .cull_mode = opaque_cull,
+            .warn_msg = "Vulkan: optional world depth pre-pass pipeline unavailable\n",
+            .target = &vk_world.pipeline_depth_prepass
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
+            .lightmap_debug = true,
+            .warn_msg = "Vulkan: native r_lightmap opaque pipeline unavailable; using the regular world pipeline\n",
+            .target = &vk_world.pipeline_lightmap_debug_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .fast_lit = true,
+            .warn_msg = "Vulkan: static world fast-light pipeline unavailable; using the general opaque pipeline\n",
+            .target = &vk_world.pipeline_fast_lit_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .fast_lit_no_fog = true,
+            .warn_msg = "Vulkan: static world no-fog fast-light pipeline unavailable; using the fog-aware static pipeline\n",
+            .target = &vk_world.pipeline_fast_lit_no_fog_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap = true,
+            .warn_msg = "Vulkan: static world fast-light glow-map pipeline unavailable; using the general opaque pipeline\n",
+            .target = &vk_world.pipeline_fast_lit_glowmap_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap_no_fog = true,
+            .warn_msg = "Vulkan: static world no-fog glow-map pipeline unavailable; using the fog-aware static pipeline\n",
+            .target = &vk_world.pipeline_fast_lit_glowmap_no_fog_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .texture_replace = true,
+            .warn_msg = "Vulkan: texture-replace world pipeline unavailable; using the general opaque pipeline\n",
+            .target = &vk_world.pipeline_texture_replace_opaque
+        };
+        jobs[n++] = (vk_world_pipe_job_t){
+            .depth_test = true, .cull_mode = opaque_cull, .texture_replace_no_fog = true,
+            .warn_msg = "Vulkan: no-fog texture-replace world pipeline unavailable; using the fog-aware texture-replace pipeline\n",
+            .target = &vk_world.pipeline_texture_replace_no_fog_opaque
+        };
+    }
     jobs[n++] = (vk_world_pipe_job_t){
         .alpha_blend = true, .cutout = true, .depth_test = true,
         .cull_mode = VK_CULL_MODE_NONE, .required = true,
         .target = &vk_world.pipeline_alpha
     };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .alpha_blend = true, .cutout = true, .depth_test = true,
-        .cull_mode = VK_CULL_MODE_NONE, .lightmap_debug = true,
-        .warn_msg = "Vulkan: native r_lightmap alpha pipeline unavailable; using the regular alpha pipeline\n",
-        .target = &vk_world.pipeline_lightmap_debug_alpha
-    };
+    if (!cpu_driver) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .alpha_blend = true, .cutout = true, .depth_test = true,
+            .cull_mode = VK_CULL_MODE_NONE, .lightmap_debug = true,
+            .warn_msg = "Vulkan: native r_lightmap alpha pipeline unavailable; using the regular alpha pipeline\n",
+            .target = &vk_world.pipeline_lightmap_debug_alpha
+        };
+    }
     jobs[n++] = (vk_world_pipe_job_t){
         .cull_mode = VK_CULL_MODE_FRONT_BIT, .required = true,
         .target = &vk_world.pipeline_sky
@@ -6387,7 +6403,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
         .depth_test = true, .cull_mode = opaque_cull, .sky_array = true, .required = true,
         .target = &vk_world.pipeline_sky_portal
     };
-    if (ctx->bloom_extract_render_pass) {
+    if (!cpu_driver && ctx->bloom_extract_render_pass) {
         jobs[n++] = (vk_world_pipe_job_t){
             .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
             .bloom_extract = true,
@@ -6395,7 +6411,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
             .target = &vk_world.pipeline_bloom_extract
         };
     }
-    if (vk_world.mdi.infra_ready) {
+    if (!cpu_driver && vk_world.mdi.infra_ready) {
         jobs[n++] = (vk_world_pipe_job_t){
             .is_mdi = true,
             .target = &vk_world.mdi.pipeline

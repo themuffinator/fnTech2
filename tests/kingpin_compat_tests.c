@@ -630,7 +630,7 @@ static kp_edict_t g_test_world_ent;
 static bool g_test_wall_enabled = false;
 static float g_test_wall_x = 20.0f;
 
-static kp_trace_t test_pm_trace(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end)
+static kp_trace_t test_pm_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 {
     kp_trace_t tr;
     memset(&tr, 0, sizeof(tr));
@@ -686,7 +686,7 @@ static kp_trace_t test_pm_trace(const vec3_t start, const vec3_t mins, const vec
     return tr;
 }
 
-static int32_t test_pm_pointcontents(const vec3_t point)
+static int32_t test_pm_pointcontents(vec3_t point)
 {
     (void)point;
     return 0;

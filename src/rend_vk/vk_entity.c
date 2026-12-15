@@ -11791,7 +11791,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     const bool mrt = !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_bloom_mrt_active;
     const bool use_unlit_fx_no_discard =
-        planar_shadow && !bloom_extract && !bloom_depth_sample;
+        (planar_shadow || occlusion) && !bloom_extract && !bloom_depth_sample;
     const bool use_unlit_fx =
         !use_unlit_fx_no_discard && !ctx->retro_3d_pipelines_active &&
         (vertex_layout == VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE ||
@@ -11870,6 +11870,14 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         (!bloom_extract && !bloom_depth_sample && !outline && !planar_shadow && alpha)
             ? (additive ? 2 : 1)
             : 0;
+    // On CPU software Vulkan drivers (e.g. Mesa lavapipe), specialize base
+    // pipelines to 1-tap hard shadows (SHADOW_FILTER_SPEC=0) so NIR/LLVM
+    // dead-code-eliminates the large multi-pool 12/16-tap PCF/PCSS/EVSM switch
+    // blocks that otherwise take tens of seconds and hundreds of MB per variant.
+    if (shadow_filter_spec < 0 && ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        shadow_filter_spec = 0;
+    }
+
     const int32_t spec_vals[3] = {
         shadow_filter_spec,
         ctx->retro_3d_pipelines_active ? 1 : 0,
@@ -13554,6 +13562,8 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         return true;
     }
 
+    const bool cpu_driver = (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU);
+
     if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
@@ -13568,28 +13578,28 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
                                   &vk_entity.pipeline_opaque_no_depth_write)) {
         return false;
     }
-    if (ctx->bloom_extract_render_pass &&
+    if (!cpu_driver && ctx->bloom_extract_render_pass &&
         !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
                                     VK_ENTITY_STENCIL_NONE,
                                     VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
                                     &vk_entity.pipeline_bloom_extract)) {
         Com_WPrintf("Vulkan entity: dynamic bloom extraction unavailable.\n");
     }
-    if (ctx->bloom_extract_render_pass &&
+    if (!cpu_driver && ctx->bloom_extract_render_pass &&
         !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ALPHA, false,
                                     VK_ENTITY_STENCIL_NONE,
                                     VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
                                     &vk_entity.pipeline_bloom_extract_alpha)) {
         Com_WPrintf("Vulkan entity: dynamic shell bloom extraction unavailable.\n");
     }
-    if (ctx->bloom_extract_render_pass &&
+    if (!cpu_driver && ctx->bloom_extract_render_pass &&
         !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
                                     VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
                                     VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
                                     &vk_entity.pipeline_bloom_extract_additive)) {
         Com_WPrintf("Vulkan entity: dynamic rim bloom extraction unavailable.\n");
     }
-    if (ctx->bloom_rim_extract_render_pass &&
+    if (!cpu_driver && ctx->bloom_rim_extract_render_pass &&
         ctx->frames[0].bloom_depth_descriptor_set &&
         !VK_Entity_CreatePipelineEx(
             ctx, VK_ENTITY_BLEND_ADDITIVE, false,
@@ -13624,7 +13634,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
     }
-    if (ctx->celshading_supported &&
+    if (!cpu_driver && ctx->celshading_supported &&
         !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CELSHADING, false,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
@@ -13687,6 +13697,17 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
                                   &vk_entity.pipeline_depthhack_mod2x)) {
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
+    }
+
+    // On CPU software Vulkan drivers (e.g. Mesa lavapipe), skip compiling
+    // dozens of optional GPU-accelerated specialization, bloom-extract, and
+    // stencil-outline pipelines during swapchain init; CPU expansion and
+    // skinning paths handle particles, beams, MD2, inline BSP, and MD5 cleanly.
+    if (cpu_driver) {
+        vk_entity.stencil_available = false;
+        R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+        vk_entity.swapchain_ready = true;
+        return true;
     }
 
     {
@@ -14009,6 +14030,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
 void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
 {
     if (!vk_entity.initialized || !vk_entity.swapchain_ready || !vk_entity.ctx ||
+        vk_entity.ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU ||
         filter_spec < 0 || filter_spec >= VK_SHADOW_FILTER_SPEC_COUNT ||
         vk_entity.shadow_spec_attempted[filter_spec]) {
         return;

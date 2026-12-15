@@ -2475,7 +2475,7 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
 
         /* Evaluate live lightstyle from fd->lightstyles[] */
         float style_w = 1.0f;
-        if (fd->lightstyles && ml->lightstyle < MAX_LIGHTSTYLES) {
+        if (fd->lightstyles && (unsigned)ml->lightstyle < MAX_LIGHTSTYLES) {
             style_w = fd->lightstyles[ml->lightstyle].white;
             if (!isfinite(style_w)) {
                 style_w = 1.0f;

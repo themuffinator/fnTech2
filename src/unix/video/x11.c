@@ -889,7 +889,11 @@ static void update_icon(void)
 
 static bool is_headless(void)
 {
-    return Com_IsWindowless();
+    // X11 is never driver-inherently headless (unlike SDL dummy/offscreen);
+    // com_headless/com_runtime_headless are checked in Com_HeadlessMode()
+    // before consulting vid->is_headless(), so calling Com_IsWindowless()
+    // here would infinitely recurse.
+    return false;
 }
 
 static void set_mode(void)

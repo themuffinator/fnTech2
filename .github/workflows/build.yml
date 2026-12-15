@@ -23,6 +23,10 @@ env:
     -Dopenal-soft:werror=false
     -Dsdl3:default_library=static
     -Dsdl3:werror=false
+    -Drmlui:werror=false
+    -Dfreetype2:werror=false
+    -Dimgui:werror=false
+    -Drecastnavigation:werror=false
     -Dsoftware-sound=enabled
     -Dzlib=enabled
 
@@ -33,16 +37,20 @@ env:
 
   MESON_ARGS_LINUX: >-
     -Dwrap_mode=nofallback
-    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui,rmlui,freetype2
     -Dlauncher=enabled
+    -Drmlui=enabled
+    -Dvulkan=enabled
     -Dsdl3=enabled
     -Dwayland=enabled
     -Dx11=enabled
 
   MESON_ARGS_MACOS: >-
     -Dwrap_mode=nofallback
-    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui,rmlui,freetype2
     -Dlauncher=enabled
+    -Drmlui=enabled
+    -Dvulkan=enabled
     -Dsdl3=enabled
     -Dwayland=disabled
     -Dx11=disabled
@@ -173,6 +181,7 @@ jobs:
           libcurl4-gnutls-dev libx11-dev libxi-dev \
           libwayland-dev wayland-protocols libdecor-0-dev \
           libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+          libasound2-dev libpulse-dev \
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 
@@ -220,6 +229,7 @@ jobs:
           libcurl4-gnutls-dev libx11-dev libxi-dev \
           libwayland-dev wayland-protocols libdecor-0-dev \
           libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+          libasound2-dev libpulse-dev \
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 

@@ -413,7 +413,7 @@ def test_round3_q1_client_ui_save_protocol_guards() -> None:
     assert "q1_md5 && q1_md5->integer >= 2" in gl_models
     assert "q1_md5 && q1_md5->integer >= 2" in vk_ent
     assert "model->skeleton->num_frames < (uint32_t)model->numframes" in gl_models
-    assert "parsed.num_frames < model->md2.num_frames" in vk_ent
+    assert "parsed.num_frames < base_mesh->num_frames" in vk_ent
 
     # #59 & #60: Subdirectory maps and homedir+basedir Q1 mods browser
     q1_menu = (ROOT / "src/q1/q1_menu.c").read_text(encoding="utf-8")
@@ -422,8 +422,8 @@ def test_round3_q1_client_ui_save_protocol_guards() -> None:
     assert "FS_SEARCH_RECURSIVE" in q1_menu
     assert "FS_SEARCH_RECURSIVE" in q1_sv
     assert "Q1_SV_IsValidSaveMapName(" in q1_save
-    assert "Q1_Menu_ScanModsDir(base)" in q1_menu
-    assert "Q1_Menu_ScanModsDir(hd->string)" in q1_menu
+    assert 'Q1_Menu_ScanModsDirDepth(base, "", 0)' in q1_menu
+    assert 'Q1_Menu_ScanModsDirDepth(hd->string, "", 0)' in q1_menu
 
     # #61, #62, #66: 4+ digit HUD, long centerprint/finale wrapping, scr_usekfont
     q1_sbar = (ROOT / "src/q1/q1_sbar.c").read_text(encoding="utf-8")
@@ -566,8 +566,8 @@ def test_round5_github_issue_source_contracts() -> None:
     assert "Q1_ImpulseQueue_Push(&q1_impulse_queue" in input_c
     assert "Q1_ImpulseQueue_Pop(&q1_impulse_queue)" in input_c
     assert "Q1_ImpulseQueue_Clear(&q1_impulse_queue)" in input_c
-    assert 'Com_GameIsQuake1Family() ? "350" : default_move_speed' in input_c
-    assert "Com_GameIsQuake1Family() ? 700.0f : 400.0f" in input_c
+    assert 'Com_GameUsesQ1Runtime() ? "350" : default_move_speed' in input_c
+    assert "Com_GameUsesQ1Runtime() ? 700.0f : 400.0f" in input_c
 
     # #96: scr_showloading plaque toggle and con_version Q1 conback.lmp overlap avoidance
     screen_c = (ROOT / "src/client/screen.c").read_text(encoding="utf-8")
@@ -577,7 +577,7 @@ def test_round5_github_issue_source_contracts() -> None:
     assert "if (scr_showloading && !scr_showloading->integer)" in screen_c
     assert 'Cvar_FindVar("scr_showloading")' in q1_sbar_c
     assert 'Cvar_Get("con_version", "1", CVAR_ARCHIVE)' in console_c
-    assert "(ver_mode == 1 && Com_GameIsQuake1())" in console_c
+    assert "(ver_mode == 1 && (Com_GameIsQ1() || Com_GameIsQW() || Com_GameIsQ1RE() || Com_GameIsHexenWorld()))" in console_c
 
     # #111 & #127: Q1 latched current_skill, SaveSpawnparms context save/restore, restartless sv_cheats
     q1_sv_c = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")

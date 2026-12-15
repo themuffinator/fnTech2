@@ -25,6 +25,7 @@ USER_FACING_DOCS = [
     ROOT / "docs" / "GETTING_STARTED.md",
     ROOT / "docs" / "LAUNCHER.md",
     ROOT / "docs" / "MIGRATION.md",
+    ROOT / "docs" / "PLATFORMS.md",
     ROOT / "docs" / "CVARS.md",
     ROOT / "docs" / "DISPLAY.md",
     ROOT / "docs" / "VISUALS.md",

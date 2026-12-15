@@ -25,6 +25,9 @@ version.
 #include <stdio.h>
 #include <string.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static void t_strlcpy(char *dst, const char *src, size_t cap)
 {
     if (!dst || cap == 0u) return;
@@ -114,7 +117,7 @@ static fntech2_online_result_t FNTECH2_ONLINE_CALL tp_get_status(
     t_strlcpy(out->persona_name, "TestRanger", sizeof(out->persona_name));
     t_strlcpy(out->social_id, "PLATFORM-76561198000000042", sizeof(out->social_id));
     t_strlcpy(out->country, "US", sizeof(out->country));
-    snprintf(out->detail, sizeof(out->detail), "ach=%s;rp=%s;stores=%u;title=%u;app=%u",
+    snprintf(out->detail, sizeof(out->detail), "ach=%.120s;rp=%.120s;stores=%u;title=%u;app=%u",
              g_last_ach, g_last_rp_status, g_store_calls,
              g_startup.title_id, g_startup.steam_app_id);
     return FNTECH2_ONLINE_RESULT_OK;
@@ -436,7 +439,7 @@ static fntech2_online_result_t FNTECH2_ONLINE_CALL to_get_status(
         t_strlcpy(out->active_lobby_id, g_active_lobby.lobby_id, sizeof(out->active_lobby_id));
         t_strlcpy(out->active_room_code, g_active_lobby.room_code, sizeof(out->active_room_code));
     }
-    snprintf(out->detail, sizeof(out->detail), "ticket=%s;chat=%s;reports=%u;bytes=%u",
+    snprintf(out->detail, sizeof(out->detail), "ticket=%.120s;chat=%.120s;reports=%u;bytes=%u",
              g_ticket_copy, g_last_chat, g_match_reports, g_last_match_bytes);
     return FNTECH2_ONLINE_RESULT_OK;
 }

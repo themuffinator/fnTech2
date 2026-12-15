@@ -478,6 +478,17 @@ void GatherPosix( CandidateList &list, std::set<std::string> &libraries, const D
 			AddSteamRoot( list, libraries, home / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
 				Store::SteamSnap );
 		}
+		// Steam Deck / SteamOS removable microSD Steam libraries (/run/media/mmcblk0p1 and /run/media/deck/<label>).
+		AddSteamRoot( list, libraries, "/run/media/mmcblk0p1", Store::Steam );
+		for ( const stdfs::path &mount : fs::Subdirectories( "/run/media/deck", 32 ) ) {
+			AddSteamRoot( list, libraries, mount, Store::Steam );
+		}
+		const std::string runUser = fs::Environment( "USER" );
+		if ( !runUser.empty() && runUser != "deck" ) {
+			for ( const stdfs::path &mount : fs::Subdirectories( stdfs::path( "/run/media" ) / runUser, 32 ) ) {
+				AddSteamRoot( list, libraries, mount, Store::Steam );
+			}
+		}
 
 		// Heroic Games Launcher (GOG) keeps a list of what it installed.
 		std::vector<stdfs::path> heroicConfigs;

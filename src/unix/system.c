@@ -223,13 +223,19 @@ bool Sys_IsSteamDeck(void)
         return true;
 
 #if defined(__linux__)
-    FILE *fp = fopen("/sys/devices/virtual/dmi/id/product_name", "r");
-    if (fp) {
+    static const char *const dmi_paths[] = {
+        "/sys/devices/virtual/dmi/id/product_name",
+        "/sys/devices/virtual/dmi/id/board_name",
+    };
+    for (size_t i = 0; i < q_countof(dmi_paths); i++) {
+        FILE *fp = fopen(dmi_paths[i], "r");
+        if (!fp)
+            continue;
         char buf[64];
         size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
         fclose(fp);
         buf[n] = '\0';
-        if (strstr(buf, "Jupiter") || strstr(buf, "Galileo"))
+        if (strstr(buf, "Jupiter") || strstr(buf, "Galileo") || strstr(buf, "Steam Deck"))
             return true;
     }
 #endif
@@ -932,12 +938,15 @@ GAME PATH DETECTION
 #if defined(DEFAULT_PREFIX)
 
 static const char* check_paths_classic[] = {
+    DEFAULT_PREFIX "/share/fntech2",
+    "/app/share/fntech2",
     DEFAULT_PREFIX "/share/q2pro",
     // TODO: consider other default data locations
     NULL
     };
 static const char* check_paths_rr[] = {
     DEFAULT_PREFIX "/share/fntech2",
+    "/app/share/fntech2",
     DEFAULT_PREFIX "/share/q2repro",
     NULL
     };

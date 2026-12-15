@@ -144,7 +144,10 @@ private:
 	const fntech2_game_profile_t *SelectedMode( const Installation &installation ) const;
 	bool Playable( const Installation &installation ) const;
 	bool ResolveFor( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated,
-		ResolvedEngine *out = nullptr, std::string *reason = nullptr ) const;
+		ResolvedEngine *out = nullptr, std::string *reason = nullptr,
+		std::filesystem::path *resolvedCompanionDir = nullptr ) const;
+	std::filesystem::path AutoCompanionDir( const fntech2_game_profile_t *profile, bool dedicated ) const;
+	void InvalidateResolveCache() const;
 	const std::vector<std::string> &CachedMods( const Installation &installation, const fntech2_game_profile_t *profile );
 	const std::vector<std::string> &CachedMaps( const Installation &installation, const fntech2_game_profile_t *profile,
 		const std::string &mod );
@@ -233,6 +236,14 @@ private:
 	SDL_Texture *appIcon_ = nullptr;
 	std::map<std::string, std::vector<std::string>> modsCache_;
 	std::map<std::string, std::vector<std::string>> mapsCache_;
+	struct ResolveCacheEntry {
+		bool ok = false;
+		ResolvedEngine engine;
+		std::string reason;
+		std::filesystem::path companionDir;
+	};
+	mutable std::map<std::string, std::vector<CompanionGplModule>> companionModulesCache_;
+	mutable std::map<std::string, ResolveCacheEntry> resolveCache_;
 
 	EngineBinaries binaries_;
 	std::filesystem::path enginePath_;

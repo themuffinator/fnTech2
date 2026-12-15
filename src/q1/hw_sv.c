@@ -375,7 +375,7 @@ static void HW_SV_RefreshServerInfo(void)
     }
 }
 
-static bool HW_SV_HasSiegeProgs(void)
+static q_unused bool HW_SV_HasSiegeProgs(void)
 {
     return q1_pr.h2_g.dmMode >= 0 && q1_pr.h2_f.siege_team >= 0;
 }

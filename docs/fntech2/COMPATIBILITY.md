@@ -73,6 +73,33 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-15 (Cross-platform qualification, Linux x64/ARM64 & native POSIX companion modules — `PLAT-01`, `PLAT-02`)**:
+  Verified clean `-Dwerror=true` builds and full automated test suites across
+  **five configurations**: Windows x64 MSVC (`40 / 40`), Windows x86 MSVC
+  (`40 / 40`), Linux x64 GCC 13 (`39 / 39`, all features enabled), Linux x64
+  Clang 18 (`36 / 36`), and Linux ARM64 `aarch64-linux-gnu-gcc 13` cross-build
+  (`.ci/aarch64-linux-gnu.txt`, `285 / 285` targets, `35 / 35` unit tests +
+  live `q2re` `fntech2.ded` under `qemu-aarch64`), plus `163 / 163` `pytest`
+  and Linux `/usr/bin/spirv-val` across all `99` embedded SPIR-V modules (`10`
+  headers). Fixed four real Linux/cross-platform defects uncovered during live
+  qualification: native X11 & Wayland `is_headless()` mutual infinite recursion
+  with `Com_HeadlessMode()`, Mesa GL/Vulkan CPU-driver startup stalls
+  (`lavapipe` RSS `>11.4 GB` → `1.26 GB`), `fntech2-launcher` per-frame disk
+  scan stutter & missing automatic POSIX Companion GPL fallback, and
+  `hw_pmove.c` `VectorCopy(..., planes[numplanes++])` macro UB (`127 / 127`
+  `MALLOC_PERTURB_` clean). Shipped opt-in `scripts/build_companion_games.py`,
+  aligned engine+launcher XDG/Flatpak/macOS/multiarch/strict-classic-only
+  Yamagi discovery, Steam Deck microSD discovery & DMI checks, hardened
+  `.github/workflows/build.yml`, and published `docs/PLATFORMS.md`. Live-verified
+  native Linux 64-bit `gamex86_64.so` (`q2`) and `game_x86_64.so` (`q2re`)
+  without Windows DLLs across `fntech2.ded`, graphical `1280×720` OpenGL &
+  Vulkan (`x11`, `wayland`, `sdl`), `fntech2-launcher` (`x64 GPL` ready), and
+  SteamOS Gaming Mode fail-closed guards; `PLAT-01` and `PLAT-02` stay
+  `Partial` honestly awaiting hosted GitHub Actions CI green runs and physical
+  bare-metal Linux GPU, Steam Deck, macOS Apple Silicon, and Linux ARM64
+  hardware verification
+  ([record](2026-12-15-plat01-plat02-cross-platform-qualification.md),
+  [JSON](2026-12-15-plat01-plat02-cross-platform-qualification.json)).
 - **2026-12-14 (Audio gates closure — `AUD-01`, `AUD-02`, `AUD-03`, `AUD-04`)**:
   Closed all four audio roadmap gates across Windows x64 (`36 / 36` Meson
   tests), Windows x86 (`36 / 36`, `-Dwerror=true`), and WSL2 Linux x64 (GCC 13,

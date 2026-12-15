@@ -56,7 +56,9 @@ static int              q1_sl_count;
 static bool             q1_sl_searching;
 static unsigned         q1_sl_query_start_ms;
 static bool             q1_sl_print_on_finish;
+#ifdef _WIN32
 static bool             q1_sl_wsa_started;
+#endif
 
 static inline uint32_t q1_sl_rb32(const byte *p)
 {

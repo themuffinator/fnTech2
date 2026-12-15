@@ -14,7 +14,7 @@ version.
 /*
  * Clean-room unit tests for Soldier of Fortune (2000) asset codecs,
  * IBSP v46 surface flag normalization, GHOUL .ghb baking, Raven .m32 v4,
- * .adp IMA ADPCM, .ifl, pics/sky/*.txt, .fnt, .rof, and .sp Strip packages.
+ * .adp IMA ADPCM, .ifl, pics/sky/<name>.txt, .fnt, .rof, and .sp Strip packages.
  */
 
 #include "format/sof.h"

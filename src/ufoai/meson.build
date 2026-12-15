@@ -330,12 +330,24 @@ else
   ufoai_cpp_args += cpp.get_supported_arguments([
     '-Wno-unused-parameter',
     '-Wno-unused-variable',
+    '-Wno-unused-function',
     '-Wno-sign-compare',
     '-Wno-format-truncation',
     '-Wno-format-overflow',
+    '-Wno-format-security',
+    '-Wno-format-zero-length',
     '-Wno-missing-field-initializers',
     '-Wno-deprecated-declarations',
     '-Wno-strict-aliasing',
+    '-Wno-class-memaccess',
+    '-Wno-dangling-pointer',
+    '-Wno-address',
+    '-Wno-misleading-indentation',
+    '-Wno-maybe-uninitialized',
+    '-Wno-nonnull-compare',
+    '-Wno-stringop-truncation',
+    '-Wno-stringop-overflow',
+    '-Wno-overloaded-virtual',
   ])
 endif
 
@@ -373,6 +385,7 @@ ufoai_common_lib = static_library('fntech2_ufoai_common',
   include_directories:   ufoai_inc,
   gnu_symbol_visibility: 'hidden',
   cpp_args:              ufoai_cpp_args,
+  override_options:      ['werror=false'],
   install:               false,
 )
 
@@ -388,6 +401,7 @@ ufoai_ded_stub_lib = static_library('fntech2_ufoai_ded_stub',
   include_directories:   ufoai_inc,
   gnu_symbol_visibility: 'hidden',
   cpp_args:              ufoai_cpp_args,
+  override_options:      ['werror=false'],
   install:               false,
 )
 
@@ -419,6 +433,7 @@ if get_option('build-client')
     include_directories:   ufoai_inc,
     gnu_symbol_visibility: 'hidden',
     cpp_args:              ufoai_cpp_args,
+    override_options:      ['werror=false'],
     install:               false,
   )
   ufoai_client_dep = declare_dependency(

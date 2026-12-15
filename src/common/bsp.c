@@ -141,6 +141,7 @@ static int BSP_LoadTexinfoSiN(bsp_t *const bsp, const byte *in, const size_t cou
         texname[tlen] = '\0';
 
         int32_t next = (int32_t)RL32(in + 100);
+        (void)next;
 
         sin_out->raw_flags    = raw_flags;
         sin_out->trans_mag    = LongToFloat(RL32(in + 104));

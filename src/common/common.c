@@ -179,8 +179,14 @@ int Com_HeadlessMode(void)
     if (com_runtime_headless)
         return 1;
 #if USE_CLIENT
-    if (vid && vid->is_headless && vid->is_headless())
-        return 1;
+    static bool checking_vid_headless;
+    if (!checking_vid_headless && vid && vid->is_headless) {
+        checking_vid_headless = true;
+        bool driver_headless = vid->is_headless();
+        checking_vid_headless = false;
+        if (driver_headless)
+            return 1;
+    }
 #endif
     return 0;
 }
