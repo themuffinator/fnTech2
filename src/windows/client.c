@@ -1396,13 +1396,9 @@ static void mouse_wheel_event(int delta)
     if (count > 16)
         count = 16;
 
-    UINT lines = 1;
-    if (Key_GetDest() & KEY_CONSOLE) {
-        SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-        lines = Q_clip(lines, 1, 9);
-    }
-
-    int total = min(count * (int)lines, 32);
+    /* Console scrollback (Key_Console / OnConsoleMouseWheel) already applies
+     * con_scrollLines per wheel notch; do not pre-multiply by SPI_GETWHEELSCROLLLINES. */
+    int total = min(count, 32);
     for (int i = 0; i < total; i++) {
         Key_Event(key, true, win.lastMsgTime);
         Key_Event(key, false, win.lastMsgTime);

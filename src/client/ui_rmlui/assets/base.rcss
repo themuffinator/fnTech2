@@ -214,7 +214,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     align-items: center;
     justify-content: space-between;
     padding: 9dp 14dp;
-    border-radius: 6dp;
+    border-radius: 3dp;
     background-color: rgba(24, 34, 44, 210);
     border: 1dp rgba(255, 255, 255, 28);
     color: #e2e8f0;
@@ -231,7 +231,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     display: inline-block;
     text-align: center;
     padding: 9dp 14dp;
-    border-radius: 6dp;
+    border-radius: 3dp;
     background-color: rgba(24, 34, 44, 210);
     border: 1dp rgba(255, 255, 255, 28);
     color: #e2e8f0;
@@ -318,7 +318,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex-direction: column;
     gap: 5dp;
     padding: 12dp 14dp;
-    border-radius: 6dp;
+    border-radius: 3dp;
     background-color: rgba(20, 30, 40, 224);
     border: 1dp rgba(255, 255, 255, 30);
     tab-index: auto;
@@ -359,7 +359,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     align-items: center;
     justify-content: space-between;
     padding: 9dp 14dp;
-    border-radius: 6dp;
+    border-radius: 3dp;
     background-color: rgba(16, 24, 32, 224);
     border: 1dp rgba(255, 255, 255, 22);
     gap: 12dp;

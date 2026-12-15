@@ -263,6 +263,7 @@ struct HostCallbacks {
     std::function<bool(int index_from_oldest, ConsoleRawLine &out)> con_get_raw_line;
     std::function<std::vector<ConsoleRawLine>(int max_lines)> con_get_notify_lines;
     std::function<void(const std::string &text, int cursor_pos, int sel_anchor)> con_set_edit;
+    std::function<void(int cursor_pos, int sel_anchor)> con_set_caret;
     std::function<void()> con_submit;
     std::function<void()> con_close;
     std::function<void(int dir)> con_history_step;
@@ -274,6 +275,7 @@ struct HostCallbacks {
     std::function<void()> con_paste;
     std::function<std::vector<std::string>()> con_enum_commands;
     std::function<std::vector<ConsoleCvarEntry>()> con_enum_cvars;
+    std::function<bool(const std::string &name, ConsoleCvarEntry &out)> con_find_cvar;
     std::function<std::vector<std::string>()> con_enum_aliases;
     std::function<std::vector<std::string>(const std::string &cmd_line, int cursor_offset)> con_enum_arg_completions;
 };

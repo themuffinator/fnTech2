@@ -1451,8 +1451,11 @@ void Key_ClearMouseStates(uint32_t aux_mask)
         }
     }
 
-    if (mouse1_was_down && (cls.key_dest & KEY_MENU)) {
-        UI_KeyEvent(K_MOUSE1, false);
+    if (mouse1_was_down) {
+        if (cls.key_dest & KEY_MENU)
+            UI_KeyEvent(K_MOUSE1, false);
+        if (cls.key_dest & KEY_CONSOLE)
+            Con_MouseButtonEvent(K_MOUSE1, false);
     }
 }
 
@@ -1503,8 +1506,11 @@ void Key_ClearStates(void)
 
     CL_ClearKeyCommandInputState();
 
-    if (mouse1_was_down && (cls.key_dest & KEY_MENU)) {
-        UI_KeyEvent(K_MOUSE1, false);
+    if (mouse1_was_down) {
+        if (cls.key_dest & KEY_MENU)
+            UI_KeyEvent(K_MOUSE1, false);
+        if (cls.key_dest & KEY_CONSOLE)
+            Con_MouseButtonEvent(K_MOUSE1, false);
     }
 }
 

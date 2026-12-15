@@ -38,63 +38,63 @@
                 <!-- TAB 0: PRESETS -->
                 <div class="card" data-if="settings_tab == 0">
                     <div class="card-title">Experience Preset Ladder</div>
-                    <div class="card-meta">Choose from authentic 1996-1998 vanilla presentation through competitive and modern remastered rendering. Keybinds and window mode are never altered.</div>
+                    <div class="card-meta">Choose from authentic 1996-1998 presentation through modern remastered rendering. Keybinds are never altered.</div>
                     <div class="preset-grid">
                         <div class="preset-card" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">
                             <div class="preset-name">Vanilla / Purist</div>
-                            <div class="preset-desc">Nearest-mipmap crispness, classic HUD, no bloom, DOF, or shadowmaps.</div>
+                            <div class="preset-desc">Crisp nearest-mipmaps, classic HUD, no post-FX.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">
                             <div class="preset-name">Retro CRT</div>
-                            <div class="preset-desc">Purist visual baseline paired with full-screen CRT display filtering.</div>
+                            <div class="preset-desc">Purist baseline with CRT scanline filtering.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">
                             <div class="preset-name">Software (1997)</div>
-                            <div class="preset-desc">Active-game 256-color palette LUT, ordered dither, nearest mipmaps, monochrome lightmaps.</div>
+                            <div class="preset-desc">256-color palette LUT, dither, nearest mips.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'verite'" data-event-click="apply_preset('verite')">
                             <div class="preset-name">Rendition Verite (1996)</div>
-                            <div class="preset-desc">1996 vQuake crisp 480p bilinear textures, 16-bit RGB565 dither without DAC blur, 1.05 contrast.</div>
+                            <div class="preset-desc">480p bilinear textures, crisp RGB565 dither.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'mystique'" data-event-click="apply_preset('mystique')">
                             <div class="preset-name">Matrox Mystique (1996)</div>
-                            <div class="preset-desc">Sharp point-sampled nearest textures paired with smooth Gouraud lightmaps and crisp 480p RGB565.</div>
+                            <div class="preset-desc">Nearest textures, Gouraud lightmaps, 480p.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'powervr'" data-event-click="apply_preset('powervr')">
                             <div class="preset-name">PowerVR PCX2 (1997)</div>
-                            <div class="preset-desc">Tile-deferred 480p bilinear mipmaps, 2x2 RGB565 dither without analog blur, clean 1.12 gamma.</div>
+                            <div class="preset-desc">480p bilinear mips, 2x2 RGB565, clean gamma.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">
                             <div class="preset-name">3dfx Voodoo2</div>
-                            <div class="preset-desc">1998 bilinear textures, 16-bit RGB565 dither, 22-bit 4x1 DAC filter, and 3dfx gamma.</div>
+                            <div class="preset-desc">Bilinear, RGB565 dither, 4x1 DAC, 3dfx gamma.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">
                             <div class="preset-name">PlayStation 1 (PSX)</div>
-                            <div class="preset-desc">240p GTE vertex snap, affine UV swim, nearest textures, RGB555 dither, stepped keyframes.</div>
+                            <div class="preset-desc">240p GTE snap, affine UVs, RGB555 dither.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">
                             <div class="preset-name">Nintendo 64 (N64)</div>
-                            <div class="preset-desc">3-point barycentric texture filtering, 240p Magic Square dither, and VI anti-alias blur.</div>
+                            <div class="preset-desc">3-point texture filter, 240p, VI AA blur.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">
                             <div class="preset-name">Low Power</div>
-                            <div class="preset-desc">Low VRAM &amp; battery footprint for older integrated GPUs and handhelds.</div>
+                            <div class="preset-desc">Low VRAM &amp; power for integrated GPUs/handhelds.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'competitive'" data-event-click="apply_preset('competitive')">
                             <div class="preset-name">Competitive</div>
-                            <div class="preset-desc">Zero clutter: bloom/DOF/warp/polyblend off, competitive HUD, instant UI.</div>
+                            <div class="preset-desc">Zero clutter, post-FX off, instant UI &amp; HUD.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'balanced'" data-event-click="apply_preset('balanced')">
                             <div class="preset-name">Balanced (Default)</div>
-                            <div class="preset-desc">GPU shadowmaps, clustered lights, 8x AF, 2x MSAA, OpenAL EFX reverb.</div>
+                            <div class="preset-desc">Shadows, clustered lights, 8x AF, 2x MSAA, EFX.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'quality'" data-event-click="apply_preset('quality')">
                             <div class="preset-name">Quality</div>
-                            <div class="preset-desc">2048px shadows, 16x AF, 4x MSAA, full bloom &amp; color grading.</div>
+                            <div class="preset-desc">2048px shadows, 16x AF, 4x MSAA, bloom &amp; grade.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'ultra'" data-event-click="apply_preset('ultra')">
                             <div class="preset-name">Ultra / Remastered</div>
-                            <div class="preset-desc">PCSS shadows, 16x AF, 4x MSAA, optical bokeh DOF, full effects.</div>
+                            <div class="preset-desc">PCSS shadows, 16x AF, 4x MSAA, bokeh DOF &amp; FX.</div>
                         </div>
                     </div>
                 </div>
@@ -135,6 +135,13 @@
 
                 <!-- Dynamic filtered settings rows for active tab (1..6) or search results -->
                 <div class="settings-list" data-if="settings_tab > 0 || settings_filter != ''">
+                    <div class="header" style="padding-bottom: 6dp; margin-bottom: 4dp;" data-if="settings_has_pages">
+                        <div class="card-meta">{{settings_window_label}}</div>
+                        <div class="toolbar">
+                            <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                            <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        </div>
+                    </div>
                     <div data-for="row : visible_settings">
                         <div class="setting-row" data-class-disabled="!row.enabled">
                             <div class="setting-info">

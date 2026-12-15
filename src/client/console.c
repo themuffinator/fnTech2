@@ -357,6 +357,10 @@ void Con_ClearNotify_f(void)
 
     for (i = 0; i < CON_TIMES; i++)
         con.times[i] = 0;
+    for (i = 0; i < CON_RAW_LINES; i++) {
+        con.raw[i].skip_notify = true;
+        con.raw[i].time_ms = 0;
+    }
 }
 
 /*
@@ -647,10 +651,11 @@ void Con_Shutdown(void)
     if (con_retained) {
         con_retained->changed = NULL;
     }
-    if (con_history->integer > 0) {
+    if (con_history && con_history->integer > 0) {
         Prompt_SaveHistory(&con.prompt, COM_HISTORYFILE_NAME, con_history->integer);
     }
     Prompt_Clear(&con.prompt);
+    Z_Freep((void *)&con.remotePassword);
 }
 
 static void Con_CarriageRet(void)
@@ -1023,13 +1028,34 @@ Con_DrawNotify
 Draws the last few lines of output transparently over the game top
 ================
 */
+static void Con_DrawChatPrompt(int v)
+{
+    const char *text;
+    int skip;
+
+    if (!(cls.key_dest & KEY_MESSAGE))
+        return;
+
+    if (con.chat == CHAT_TEAM) {
+        text = "say_team:";
+        skip = 11;
+    } else {
+        text = "say:";
+        skip = 5;
+    }
+
+    R_DrawString(CONCHAR_WIDTH, v, 0, MAX_STRING_CHARS, text,
+                 COLOR_WHITE, con.charsetImage);
+    con.chatPrompt.inputLine.visibleChars = con.linewidth - skip + 1;
+    IF_Draw(&con.chatPrompt.inputLine, skip * CONCHAR_WIDTH, v,
+            UI_DRAWCURSOR, con.charsetImage);
+}
+
 static void Con_DrawNotify(void)
 {
     int     v;
-    const char  *text;
     int     i, j;
     unsigned    time;
-    int     skip;
     float   alpha;
 
     // only draw notify in game
@@ -1039,10 +1065,11 @@ static void Con_DrawNotify(void)
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) {
         return;
     }
-    if (con_noPrint && con_noPrint->integer) {
+    if (con.currentHeight) {
         return;
     }
-    if (con.currentHeight) {
+    if (con_noPrint && con_noPrint->integer) {
+        Con_DrawChatPrompt(0);
         return;
     }
 
@@ -1071,21 +1098,7 @@ static void Con_DrawNotify(void)
         v += CONCHAR_HEIGHT;
     }
 
-    if (cls.key_dest & KEY_MESSAGE) {
-        if (con.chat == CHAT_TEAM) {
-            text = "say_team:";
-            skip = 11;
-        } else {
-            text = "say:";
-            skip = 5;
-        }
-
-        R_DrawString(CONCHAR_WIDTH, v, 0, MAX_STRING_CHARS, text,
-                     COLOR_WHITE, con.charsetImage);
-        con.chatPrompt.inputLine.visibleChars = con.linewidth - skip + 1;
-        IF_Draw(&con.chatPrompt.inputLine, skip * CONCHAR_WIDTH, v,
-                UI_DRAWCURSOR, con.charsetImage);
-    }
+    Con_DrawChatPrompt(v);
 }
 
 /*
@@ -1388,6 +1401,12 @@ void Con_DrawConsole(void)
         return;
     }
     if (Con_IsRetainedWanted() && UI_Modern_ConsoleDraw(cls.realtime)) {
+        if ((cls.key_dest & KEY_MESSAGE) && cls.state == ca_active &&
+            !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !con.currentHeight) {
+            R_SetScale(con.scale);
+            Con_DrawChatPrompt(0);
+            R_SetScale(1.0f);
+        }
         return;
     }
     R_SetScale(con.scale);
@@ -1813,14 +1832,23 @@ static void Con_Paste(char *(*func)(void))
 
     s = cbd;
     while (*s) {
-        int c = *s++;
+        unsigned char c = (unsigned char)*s++;
         switch (c) {
+        case '\r':
+            if (*s == '\n') {
+                s++;
+                if (*s) {
+                    Con_Action();
+                }
+            } else {
+                IF_CharEvent(&con.prompt.inputLine, ' ');
+            }
+            break;
         case '\n':
             if (*s) {
                 Con_Action();
             }
             break;
-        case '\r':
         case '\t':
             IF_CharEvent(&con.prompt.inputLine, ' ');
             break;
@@ -1872,6 +1900,8 @@ static void Con_SearchUp(void)
         Con_ClearLine(buf, row);
         if (Q_stristr(buf, s)) {
             con.display = row;
+            con.scrollBack = Q_clip(con.current - row, 0, max(0, con.rawCount - 1));
+            con.smoothScrollBack = (float)con.scrollBack;
             break;
         }
     }
@@ -1889,6 +1919,8 @@ static void Con_SearchDown(void)
         Con_ClearLine(buf, row);
         if (Q_stristr(buf, s)) {
             con.display = row;
+            con.scrollBack = Q_clip(con.current - row, 0, max(0, con.rawCount - 1));
+            con.smoothScrollBack = (float)con.scrollBack;
             break;
         }
     }
@@ -2016,6 +2048,13 @@ void Key_Console(int key)
 
     if (key == K_END && Key_IsDown(K_CTRL)) {
         Con_ScrollToEdge(true);
+        return;
+    }
+
+    // Pressing modifier keys alone must not disturb an active edit-line selection.
+    if (key == K_ALT || key == K_LALT || key == K_RALT ||
+        key == K_CTRL || key == K_LCTRL || key == K_RCTRL ||
+        key == K_SHIFT || key == K_LSHIFT || key == K_RSHIFT) {
         return;
     }
 

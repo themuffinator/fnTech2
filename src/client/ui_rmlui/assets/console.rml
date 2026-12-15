@@ -8,10 +8,10 @@
 <div id="con-root" class="con-root">
     <!-- Top-of-screen translucent notify bands when console is closed -->
     <div id="con-notify-wrap" class="con-notify-wrap hidden">
-        <div id="con-notify-0" class="con-notify-band hidden"></div>
-        <div id="con-notify-1" class="con-notify-band hidden"></div>
-        <div id="con-notify-2" class="con-notify-band hidden"></div>
-        <div id="con-notify-3" class="con-notify-band hidden"></div>
+        <div id="con-notify-0" class="con-notify-band hidden"><span id="con-n0s0" class="con-seg"></span><span id="con-n0s1" class="con-seg"></span><span id="con-n0s2" class="con-seg"></span><span id="con-n0s3" class="con-seg"></span></div>
+        <div id="con-notify-1" class="con-notify-band hidden"><span id="con-n1s0" class="con-seg"></span><span id="con-n1s1" class="con-seg"></span><span id="con-n1s2" class="con-seg"></span><span id="con-n1s3" class="con-seg"></span></div>
+        <div id="con-notify-2" class="con-notify-band hidden"><span id="con-n2s0" class="con-seg"></span><span id="con-n2s1" class="con-seg"></span><span id="con-n2s2" class="con-seg"></span><span id="con-n2s3" class="con-seg"></span></div>
+        <div id="con-notify-3" class="con-notify-band hidden"><span id="con-n3s0" class="con-seg"></span><span id="con-n3s1" class="con-seg"></span><span id="con-n3s2" class="con-seg"></span><span id="con-n3s3" class="con-seg"></span></div>
     </div>
 
     <!-- Pull-down retained console panel -->

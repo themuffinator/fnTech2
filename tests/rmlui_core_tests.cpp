@@ -1034,6 +1034,49 @@ int TestRetainedOskIntegration()
     return 0;
 }
 
+int TestOptimizationRoundRegressions()
+{
+    MockHost host;
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(1920, 1080, 1.0f));
+
+    /* 1. Retained Console must safely render literal {{...}} text without
+     *    RmlUi data-binding expression errors. */
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    host.con_state.dest_height = 0.5f;
+    host.PushConLine("echo {{not_a_binding}} {{1 + 2}} [{{ok}}]", 7, "12:00:00");
+    host.PushConLine("json: {\"a\": {{nested}}}", 2, "12:00:01");
+    rt.Tick(host.now_sec);
+    rt.RenderConsole();
+    CHECK(host.errors == 0);
+    host.con_state.open = false;
+
+    /* 2. Settings screen stays within 8192-vertex budget across every tab
+     *    and paginates cleanly with 0 errors and 0 leaks. */
+    CHECK(rt.OpenScreen("settings"));
+    rt.Tick(host.now_sec + 0.016);
+    rt.RenderMenu();
+    CHECK(rt.Stats().vertices <= 8192);
+    CHECK(rt.Stats().coalesced_draw_calls <= 48);
+
+    double t = host.now_sec + 0.032;
+    for (int tab = 0; tab < 7; ++tab) {
+        rt.SetSettingsTab(tab);
+        t += 0.016;
+        rt.Tick(t);
+        rt.RenderMenu();
+        CHECK(rt.Stats().vertices <= 8192);
+        CHECK(rt.Stats().coalesced_draw_calls <= 48);
+    }
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1047,6 +1090,7 @@ int main()
     if (TestConsoleModelAndCompletion() != 0) return 1;
     if (TestRetainedConsoleIntegration() != 0) return 1;
     if (TestRetainedOskIntegration() != 0) return 1;
+    if (TestOptimizationRoundRegressions() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

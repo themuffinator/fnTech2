@@ -47,7 +47,20 @@ namespace fntech2::ui {
 namespace {
 
 constexpr size_t kMaxVisibleRows = 14;
+constexpr size_t kMaxVisibleSettings = 12;
 constexpr double kPrefetchIdleDelaySec = 0.25;
+
+std::string SanitizeCmdArg(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if (c < 0x20 || c == '"' || c == ';' || c == '\n' || c == '\r')
+            continue;
+        out.push_back((char)c);
+    }
+    return out;
+}
 
 inline unsigned char AsciiLower(unsigned char c)
 {
@@ -695,11 +708,18 @@ const std::vector<SettingDef> &GetSettingDefs()
 
 std::string LookupSettingDesc(const std::string &key)
 {
-    for (const auto &def : GetSettingDefs()) {
-        if (EqualsIcase(key, def.key))
-            return def.desc ? std::string(def.desc) : std::string();
-    }
-    return {};
+    static const std::unordered_map<std::string, std::string> kMap = []() {
+        std::unordered_map<std::string, std::string> m;
+        const auto &defs = GetSettingDefs();
+        m.reserve(defs.size() * 2);
+        for (const auto &def : defs) {
+            if (def.key && def.desc)
+                m.emplace(ToLowerAscii(def.key), std::string(def.desc));
+        }
+        return m;
+    }();
+    auto it = kMap.find(ToLowerAscii(key));
+    return (it != kMap.end()) ? it->second : std::string();
 }
 
 class FnSystemInterface final : public Rml::SystemInterface {
@@ -755,7 +775,7 @@ public:
         std::string resolved = norm;
         if (resolved == "ui/theme.rcss") {
             std::string prof = host_.get_profile_key ? host_.get_profile_key() : "q2";
-            if (prof == "q1" || prof == "q1re") resolved = "ui/theme_q1.rcss";
+            if (prof == "q1" || prof == "q1re" || prof == "qw") resolved = "ui/theme_q1.rcss";
             else if (prof == "q2" || prof == "q2-demo" || prof == "q2-test" || prof == "q2re")
                 resolved = "ui/theme_q2.rcss";
             else
@@ -871,6 +891,7 @@ public:
         : host_(host), stats_(stats)
     {
         queued_draws_.reserve(256);
+        tex_slots_.reserve(32);
     }
 
     void BeginFrame()
@@ -884,6 +905,10 @@ public:
         scissor_enabled_ = false;
         has_transform_ = false;
         queued_draws_.clear();
+        head_ = -1;
+        tail_ = -1;
+        run_scissor_valid_ = false;
+        tex_slots_.clear();
     }
 
     void EndFrame()
@@ -977,34 +1002,71 @@ public:
         }
 
         QueuedDraw qd{ g, tex, translation.x, translation.y,
-                       min_x, min_y, max_x, max_y, cur_sc, scissor_enabled_ };
+                       min_x, min_y, max_x, max_y, cur_sc, scissor_enabled_,
+                       -1, -1 };
 
-        // Overlap-safe texture batching: coalesce consecutive non-overlapping draws
-        // sharing identical (texture, scissor) without ever altering painter's order
-        // for any pair of overlapping bounding boxes.
-        size_t insert_pos = queued_draws_.size();
-        for (size_t k = queued_draws_.size(); k > 0; --k) {
-            const QueuedDraw &prev = queued_draws_[k - 1];
-            if (prev.scissor_enabled != qd.scissor_enabled ||
-                prev.sc.left != qd.sc.left || prev.sc.top != qd.sc.top ||
-                prev.sc.right != qd.sc.right || prev.sc.bottom != qd.sc.bottom) {
-                break;
-            }
-            if (prev.tex == qd.tex) {
-                insert_pos = k;
-                break;
-            }
-            const bool overlaps = !(qd.max_x <= prev.min_x || prev.max_x <= qd.min_x ||
-                                    qd.max_y <= prev.min_y || prev.max_y <= qd.min_y);
-            if (overlaps) {
+        // Overlap-safe O(1)-splice texture batching: coalesce consecutive
+        // non-overlapping draws sharing identical (texture, scissor) without
+        // altering painter's order or shifting vector elements.
+        const int new_idx = static_cast<int>(queued_draws_.size());
+        queued_draws_.push_back(qd);
+
+        if (!run_scissor_valid_ ||
+            run_scissor_enabled_ != qd.scissor_enabled ||
+            run_scissor_.left != qd.sc.left || run_scissor_.top != qd.sc.top ||
+            run_scissor_.right != qd.sc.right || run_scissor_.bottom != qd.sc.bottom) {
+            run_scissor_valid_ = true;
+            run_scissor_enabled_ = qd.scissor_enabled;
+            run_scissor_ = qd.sc;
+            tex_slots_.clear();
+        }
+
+        int slot_idx = -1;
+        for (size_t i = 0; i < tex_slots_.size(); ++i) {
+            if (tex_slots_[i].tex == tex) {
+                slot_idx = static_cast<int>(i);
                 break;
             }
         }
 
-        if (insert_pos == queued_draws_.size()) {
-            queued_draws_.push_back(qd);
+        int insert_after = tail_;
+        if (slot_idx >= 0) {
+            const int target_idx = tex_slots_[static_cast<size_t>(slot_idx)].last_idx;
+            if (target_idx != tail_) {
+                int cur = tail_;
+                bool blocked = false;
+                while (cur != -1 && cur != target_idx) {
+                    const QueuedDraw &prev = queued_draws_[static_cast<size_t>(cur)];
+                    if (!(qd.max_x <= prev.min_x || prev.max_x <= qd.min_x ||
+                          qd.max_y <= prev.min_y || prev.max_y <= qd.min_y)) {
+                        blocked = true;
+                        break;
+                    }
+                    cur = prev.prev;
+                }
+                if (!blocked && cur == target_idx) {
+                    insert_after = target_idx;
+                }
+            }
+            tex_slots_[static_cast<size_t>(slot_idx)].last_idx = new_idx;
         } else {
-            queued_draws_.insert(queued_draws_.begin() + (ptrdiff_t)insert_pos, qd);
+            tex_slots_.push_back(TexSlot{ tex, new_idx });
+        }
+
+        if (head_ == -1) {
+            head_ = tail_ = new_idx;
+        } else if (insert_after == tail_) {
+            queued_draws_[static_cast<size_t>(tail_)].next = new_idx;
+            queued_draws_[static_cast<size_t>(new_idx)].prev = tail_;
+            tail_ = new_idx;
+        } else {
+            const int nxt = queued_draws_[static_cast<size_t>(insert_after)].next;
+            queued_draws_[static_cast<size_t>(new_idx)].prev = insert_after;
+            queued_draws_[static_cast<size_t>(new_idx)].next = nxt;
+            queued_draws_[static_cast<size_t>(insert_after)].next = new_idx;
+            if (nxt != -1) {
+                queued_draws_[static_cast<size_t>(nxt)].prev = new_idx;
+            }
         }
     }
 
@@ -1103,6 +1165,13 @@ private:
         float min_x, min_y, max_x, max_y;
         RectPx sc;
         bool scissor_enabled;
+        int prev;
+        int next;
+    };
+
+    struct TexSlot {
+        uint32_t tex;
+        int last_idx;
     };
 
     void EmitDraw(uint32_t g, float tx, float ty, const float *mat,
@@ -1127,10 +1196,15 @@ private:
 
     void FlushQueuedDraws()
     {
-        for (const QueuedDraw &qd : queued_draws_) {
+        for (int cur = head_; cur != -1; cur = queued_draws_[static_cast<size_t>(cur)].next) {
+            const QueuedDraw &qd = queued_draws_[static_cast<size_t>(cur)];
             EmitDraw(qd.geom, qd.tx, qd.ty, nullptr, qd.tex, qd.scissor_enabled, qd.sc);
         }
         queued_draws_.clear();
+        head_ = -1;
+        tail_ = -1;
+        run_scissor_valid_ = false;
+        tex_slots_.clear();
     }
 
     const HostCallbacks &host_;
@@ -1145,10 +1219,16 @@ private:
     uint32_t next_dummy_geom_ = 1;
     uint32_t next_dummy_tex_ = 1;
     uint32_t active_geoms_ = 0;
+    int head_ = -1;
+    int tail_ = -1;
+    bool run_scissor_valid_ = false;
+    bool run_scissor_enabled_ = false;
+    RectPx run_scissor_;
     std::vector<GeomMeta> geom_meta_;
     std::vector<Vertex2D> vbuf_;
     std::vector<uint32_t> ibuf_;
     std::vector<QueuedDraw> queued_draws_;
+    std::vector<TexSlot> tex_slots_;
     std::unordered_set<uint32_t> textures_;
 };
 
@@ -1231,10 +1311,14 @@ struct RmlRuntime::Impl {
     std::string prompt_tabs = "1-7";
     std::string prompt_device = "Keyboard / Mouse";
 
-    /* Settings state & transaction */
+    /* Settings state & transaction (virtualized to kMaxVisibleSettings rows) */
     int settings_tab = 0;
     std::string settings_filter;
     std::string prev_settings_filter;
+    std::vector<size_t> filtered_settings;
+    int settings_offset = 0;
+    bool settings_has_pages = false;
+    std::string settings_window_label;
     std::vector<SettingRowView> visible_settings;
     std::vector<std::string> audio_devices;
     std::vector<std::pair<int, std::string>> displays;
@@ -1682,19 +1766,33 @@ struct RmlRuntime::Impl {
             return;
         }
 
-        presets_host_t ph = MakePresetsHost();
-        experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
-        if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
-
-        std::vector<SettingRowView> next;
-        next.reserve(visible_settings.size() ? visible_settings.size() : 32);
-        for (const auto &def : GetSettingDefs()) {
+        const auto &defs = GetSettingDefs();
+        filtered_settings.clear();
+        filtered_settings.reserve(defs.size());
+        for (size_t idx = 0; idx < defs.size(); ++idx) {
+            const auto &def = defs[idx];
             if (!searching && def.tab != settings_tab) continue;
             if (searching && !ContainsIcase(def.label, settings_filter) &&
                 !ContainsIcase(def.desc, settings_filter) &&
                 !ContainsIcase(def.key, settings_filter)) {
                 continue;
             }
+            filtered_settings.push_back(idx);
+        }
+
+        const int total = static_cast<int>(filtered_settings.size());
+        const int max_off = std::max(0, total - static_cast<int>(kMaxVisibleSettings));
+        settings_offset = std::clamp(settings_offset, 0, max_off);
+
+        presets_host_t ph = MakePresetsHost();
+        experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
+        if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
+
+        std::vector<SettingRowView> next;
+        next.reserve(kMaxVisibleSettings);
+        const int end_i = std::min(total, settings_offset + static_cast<int>(kMaxVisibleSettings));
+        for (int wi = settings_offset; wi < end_i; ++wi) {
+            const auto &def = defs[filtered_settings[static_cast<size_t>(wi)]];
             SettingRowView row;
             row.key = def.key;
             row.label = def.label;
@@ -1758,6 +1856,13 @@ struct RmlRuntime::Impl {
             }
             next.push_back(std::move(row));
         }
+
+        SetBound(settings_has_pages, total > static_cast<int>(kMaxVisibleSettings), "settings_has_pages");
+        char wbuf[64];
+        std::snprintf(wbuf, sizeof(wbuf), "Showing %d-%d of %d settings (scroll / Page Up-Down)",
+                      total ? settings_offset + 1 : 0,
+                      settings_offset + static_cast<int>(next.size()), total);
+        SetBound(settings_window_label, std::string(wbuf), "settings_window_label");
 
         bool changed = (next.size() != visible_settings.size());
         if (!changed) {
@@ -2096,16 +2201,19 @@ struct RmlRuntime::Impl {
             std::string modal_slot = save_modal_slot;
             SetBound(save_modal_open, false, "save_modal_open");
             if (!modal_slot.empty() && host.exec_cmd) {
-                if (modal_act == "delete") {
-                    std::string cmd = "deletesave \"" + modal_slot + "\"\n";
-                    host.exec_cmd(cmd.c_str());
-                    SetBound(status_notice, "Deleted save slot '" + modal_slot + "'.", "status_notice");
-                    RefreshScreenData("saves");
-                } else if (modal_act == "overwrite") {
-                    std::string cmd = "save \"" + modal_slot + "\"\n";
-                    host.exec_cmd(cmd.c_str());
-                    SetBound(status_notice, "Saved to slot '" + modal_slot + "'.", "status_notice");
-                    if (host.on_close_menu) host.on_close_menu();
+                std::string safe_slot = SanitizeCmdArg(modal_slot);
+                if (!safe_slot.empty()) {
+                    if (modal_act == "delete") {
+                        std::string cmd = "deletesave \"" + safe_slot + "\"\n";
+                        host.exec_cmd(cmd.c_str());
+                        SetBound(status_notice, "Deleted save slot '" + safe_slot + "'.", "status_notice");
+                        RefreshScreenData("saves");
+                    } else if (modal_act == "overwrite") {
+                        std::string cmd = "save \"" + safe_slot + "\"\n";
+                        host.exec_cmd(cmd.c_str());
+                        SetBound(status_notice, "Saved to slot '" + safe_slot + "'.", "status_notice");
+                        if (host.on_close_menu) host.on_close_menu();
+                    }
                 }
             }
         } else if (act == "disconnect") {
@@ -2208,25 +2316,26 @@ struct RmlRuntime::Impl {
             if (host.request_server_refresh) host.request_server_refresh();
             SetBound(status_notice, std::string("Refreshing server list..."), "status_notice");
         } else if (act == "direct_connect") {
-            if (!direct_connect_addr.empty() && host.exec_cmd) {
-                std::string cmd = "connect \"" + direct_connect_addr + "\"\n";
+            std::string safe_addr = SanitizeCmdArg(direct_connect_addr);
+            if (!safe_addr.empty() && host.exec_cmd) {
+                std::string cmd = "connect \"" + safe_addr + "\"\n";
                 host.exec_cmd(cmd.c_str());
                 if (host.on_close_menu) host.on_close_menu();
             }
         } else if (act == "start_server") {
-            if (host.exec_cmd && !host_map.empty()) {
+            std::string safe_map = SanitizeCmdArg(host_map);
+            if (host.exec_cmd && !safe_map.empty()) {
                 static const char *const kRuleKeys[] = { "dm", "tdm", "ctf", "coop" };
                 const char *rk = kRuleKeys[std::clamp(host_rules, 0, 3)];
                 const int needed = std::max(host_maxclients, std::max(host_bots + 1, host_bot_autofill));
-                char buf[384];
-                std::snprintf(buf, sizeof(buf),
-                              "set _ui_nextserver \"%s\"; set _ui_start_rules \"%s\"; "
-                              "set maxclients %d; set bot_startCount %d; "
-                              "set bot_skill %d; set bot_minClients %d; "
-                              "bot_startmatch\n",
-                              host_map.c_str(), rk, needed, host_bots,
-                              host_bot_skill, host_bot_autofill);
-                host.exec_cmd(buf);
+                std::string cmd = "set _ui_nextserver \"" + safe_map +
+                    "\"; set _ui_start_rules \"" + rk +
+                    "\"; set maxclients " + std::to_string(needed) +
+                    "; set bot_startCount " + std::to_string(host_bots) +
+                    "; set bot_skill " + std::to_string(host_bot_skill) +
+                    "; set bot_minClients " + std::to_string(host_bot_autofill) +
+                    "; bot_startmatch\n";
+                host.exec_cmd(cmd.c_str());
                 if (host.on_close_menu) host.on_close_menu();
             }
         }
@@ -2418,6 +2527,8 @@ struct RmlRuntime::Impl {
 
         ctor.Bind("settings_tab", &settings_tab);
         ctor.Bind("settings_filter", &settings_filter);
+        ctor.Bind("settings_has_pages", &settings_has_pages);
+        ctor.Bind("settings_window_label", &settings_window_label);
         ctor.Bind("visible_settings", &visible_settings);
         ctor.Bind("now_playing_label", &now_playing_label);
         ctor.Bind("now_playing_paused", &now_playing_paused);
@@ -2501,7 +2612,9 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) {
-                SetBound(settings_tab, args[0].Get<int>(), "settings_tab");
+                int next_tab = std::clamp(args[0].Get<int>(), 0, 6);
+                if (next_tab != settings_tab) settings_offset = 0;
+                SetBound(settings_tab, next_tab, "settings_tab");
                 if (settings_tab == 1) RefreshDisplayList();
                 if (settings_tab == 3) RefreshAudioStatus();
                 if (settings_tab == 4) RefreshGamepadStatus(true);
@@ -2527,10 +2640,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("launch_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string bsp = args[0].Get<Rml::String>();
-                std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string bsp = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!bsp.empty()) {
+                    std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("preview_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -2543,9 +2658,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("connect_server", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "connect \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_addr = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_addr.empty()) {
+                    std::string cmd = "connect \"" + safe_addr + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -2578,9 +2696,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("load_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "load \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_slot = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_slot.empty()) {
+                    std::string cmd = "load \"" + safe_slot + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("write_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -2607,9 +2728,12 @@ struct RmlRuntime::Impl {
                 SetBound(save_modal_open, true, "save_modal_open");
                 return;
             }
-            std::string cmd = "save \"" + slot + "\"\n";
-            host.exec_cmd(cmd.c_str());
-            if (host.on_close_menu) host.on_close_menu();
+            std::string safe_slot = SanitizeCmdArg(slot);
+            if (!safe_slot.empty()) {
+                std::string cmd = "save \"" + safe_slot + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
         });
         ctor.BindEventCallback("delete_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (args.empty()) return;
@@ -2633,16 +2757,22 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("play_demo", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "demo \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_demo = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_demo.empty()) {
+                    std::string cmd = "demo \"" + safe_demo + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("load_mod", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "mod_switch \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                RefreshCoreState();
+                std::string safe_mod = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_mod.empty()) {
+                    std::string cmd = "mod_switch \"" + safe_mod + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    RefreshCoreState();
+                }
             }
         });
         ctor.BindEventCallback("step_player", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -2655,6 +2785,7 @@ struct RmlRuntime::Impl {
             if (which == "maps") { maps_offset += delta; RebuildMapsWindow(); }
             else if (which == "servers") { servers_offset += delta; RebuildServersWindow(); }
             else if (which == "demos") { demos_offset += delta; RebuildDemosWindow(); }
+            else if (which == "settings") { settings_offset += delta; RebuildSettingsRows(); }
         });
 
         model_handle = ctor.GetModelHandle();
@@ -2820,6 +2951,9 @@ void RmlRuntime::Shutdown()
         Rml::Shutdown();
         impl_->rml_global_init = false;
     }
+    Rml::SetRenderInterface(nullptr);
+    Rml::SetFileInterface(nullptr);
+    Rml::SetSystemInterface(nullptr);
     impl_->render_iface.reset();
     impl_->file_iface.reset();
     impl_->sys_iface.reset();
@@ -2917,6 +3051,7 @@ void RmlRuntime::Tick(double now_sec)
     /* Sync live text inputs (search filters, player name) when changed by typing */
     if (impl_->settings_filter != impl_->prev_settings_filter) {
         impl_->prev_settings_filter = impl_->settings_filter;
+        impl_->settings_offset = 0;
         impl_->RebuildSettingsRows();
     }
     if (impl_->maps_filter != impl_->prev_maps_filter) {
@@ -3054,7 +3189,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 void RmlRuntime::OnMouseMove(int x, int y)
 {
     if (!impl_->initialized || !impl_->context) return;
-    if (impl_->con_osk) impl_->con_osk->OnOskMouseMove(x, y);
+    if (impl_->con_osk && impl_->con_osk->OnOskMouseMove(x, y)) return;
     if (!impl_->menu_open) return;
     if (impl_->using_gamepad) {
         impl_->using_gamepad = false;
@@ -3077,6 +3212,31 @@ void RmlRuntime::OnMouseButton(int button, bool down)
 void RmlRuntime::OnMouseWheel(float delta_y)
 {
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (delta_y != 0.0f) {
+        const int step = (delta_y > 0.0f) ? 3 : -3;
+        if (impl_->active_screen == "settings" && impl_->settings_has_pages &&
+            (impl_->settings_tab > 0 || !impl_->settings_filter.empty())) {
+            impl_->settings_offset += step;
+            impl_->RebuildSettingsRows();
+            return;
+        }
+        if (impl_->active_screen == "campaigns" && impl_->filtered_maps.size() > kMaxVisibleRows) {
+            impl_->maps_offset += step;
+            impl_->RebuildMapsWindow();
+            return;
+        }
+        if (impl_->active_screen == "multiplayer" && impl_->mp_tab == 0 &&
+            impl_->filtered_servers.size() > kMaxVisibleRows) {
+            impl_->servers_offset += step;
+            impl_->RebuildServersWindow();
+            return;
+        }
+        if (impl_->active_screen == "demos" && impl_->filtered_demos.size() > kMaxVisibleRows) {
+            impl_->demos_offset += step;
+            impl_->RebuildDemosWindow();
+            return;
+        }
+    }
     impl_->context->ProcessMouseWheel(Rml::Vector2f(0.0f, delta_y), 0);
     impl_->dirty_layout = true;
 }
@@ -3106,7 +3266,10 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
         bool in_text_input = (foc && foc->GetTagName() == "input");
         if (!in_text_input) {
             if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_7) {
-                impl_->SetBound(impl_->settings_tab, rml_key - Rml::Input::KI_1, "settings_tab");
+                int next_tab = rml_key - Rml::Input::KI_1;
+                if (next_tab != impl_->settings_tab) impl_->settings_offset = 0;
+                impl_->SetBound(impl_->settings_tab, next_tab, "settings_tab");
+                if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
                 if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
                 if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
                 impl_->RebuildSettingsRows();
@@ -3115,7 +3278,9 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
             if (rml_key == Rml::Input::KI_PRIOR || rml_key == Rml::Input::KI_NEXT) {
                 int delta = (rml_key == Rml::Input::KI_NEXT) ? 1 : -1;
                 int next_tab = (impl_->settings_tab + delta + 7) % 7;
+                if (next_tab != impl_->settings_tab) impl_->settings_offset = 0;
                 impl_->SetBound(impl_->settings_tab, next_tab, "settings_tab");
+                if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
                 if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
                 if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
                 impl_->RebuildSettingsRows();
@@ -3190,12 +3355,16 @@ void RmlRuntime::SetSettingsFilter(const std::string &filter)
 {
     impl_->SetBound(impl_->settings_filter, filter, "settings_filter");
     impl_->prev_settings_filter = filter;
+    impl_->settings_offset = 0;
     impl_->RebuildSettingsRows();
 }
 
 void RmlRuntime::SetSettingsTab(int tab)
 {
-    impl_->SetBound(impl_->settings_tab, std::clamp(tab, 0, 6), "settings_tab");
+    int clamped = std::clamp(tab, 0, 6);
+    if (clamped != impl_->settings_tab) impl_->settings_offset = 0;
+    impl_->SetBound(impl_->settings_tab, clamped, "settings_tab");
+    if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
     if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
     if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
     impl_->RebuildSettingsRows();
@@ -3206,6 +3375,7 @@ void RmlRuntime::ScrollList(const std::string &which, int delta)
     if (which == "maps") { impl_->maps_offset += delta; impl_->RebuildMapsWindow(); }
     else if (which == "servers") { impl_->servers_offset += delta; impl_->RebuildServersWindow(); }
     else if (which == "demos") { impl_->demos_offset += delta; impl_->RebuildDemosWindow(); }
+    else if (which == "settings") { impl_->settings_offset += delta; impl_->RebuildSettingsRows(); }
 }
 
 void RmlRuntime::MarkDirty()
