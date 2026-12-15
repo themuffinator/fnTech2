@@ -906,22 +906,34 @@ static void vk_pbr_ensure_brdf_lut(void)
 static void vk_pbr_rebuild_sky_ibl(void)
 {
     static const char *const suf[6] = { "rt", "bk", "lf", "ft", "up", "dn" };
-    static const char *const exts[5] = { "ktx2", "dds", "png", "tga", "pcx" };
+    static const struct { const char *ext; uint32_t bit; } exts[5] = {
+        { "ktx2", FS_EXT_BIT_KTX2 },
+        { "dds",  FS_EXT_BIT_DDS  },
+        { "png",  FS_EXT_BIT_PNG  },
+        { "tga",  FS_EXT_BIT_TGA  },
+        { "pcx",  FS_EXT_BIT_PCX  },
+    };
     byte *faces[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
     int fw[6] = { 0, 0, 0, 0, 0, 0 };
     int fh[6] = { 0, 0, 0, 0, 0, 0 };
     bool any_face = false;
 
     if (vk_pbr.sky_name[0] && Q_stricmp(vk_pbr.sky_name, "classic")) {
+        char stem[MAX_QPATH];
         char path[MAX_QPATH];
         for (int i = 0; i < 6; ++i) {
+            if (Q_snprintf(stem, sizeof(stem), "env/%s%s", vk_pbr.sky_name, suf[i]) >= sizeof(stem)) {
+                continue;
+            }
+            uint32_t mask = FS_QueryStemExts(stem, FS_TYPE_ANY);
             for (size_t e = 0; e < q_countof(exts); ++e) {
-                if (Q_snprintf(path, sizeof(path), "env/%s%s.%s",
-                               vk_pbr.sky_name, suf[i], exts[e]) >= sizeof(path)) {
+                if (!(mask & exts[e].bit)) {
                     continue;
                 }
-                if (FS_FileExistsEx(path, FS_TYPE_ANY) &&
-                    vk_pbr_decode_vfs_rgba(path, &fw[i], &fh[i], &faces[i])) {
+                if (Q_snprintf(path, sizeof(path), "%s.%s", stem, exts[e].ext) >= sizeof(path)) {
+                    continue;
+                }
+                if (vk_pbr_decode_vfs_rgba(path, &fw[i], &fh[i], &faces[i])) {
                     any_face = true;
                     break;
                 }
@@ -991,6 +1003,13 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
     static const byte def_orm[4]      = { 255, 217, 0, 0 }; /* A=0 -> pbr_mat_mask=0 */
     static const byte def_deluxe[4]   = { 128, 128, 255, 0 };
     static const byte white_cookie[4] = { 255, 255, 255, 255 };
+    static const byte dummy_liq_atlas[R_LIQUID_ATLAS_LAYERS * 4] = {
+        128, 128, 255, 128,
+        0,   128, 128, 255,
+        0,   0,   128, 128,
+        128, 128, 128, 128,
+    };
+    static const byte dummy_ripple[4] = { 128, 128, 128, 128 };
     uint16_t dummy_half[4] = {
         vk_pbr_float_to_half(0.5f), vk_pbr_float_to_half(0.0f),
         vk_pbr_float_to_half(0.0f), vk_pbr_float_to_half(1.0f)
@@ -998,7 +1017,8 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
 
     typedef struct {
         const void     *pixels;
-        uint32_t        bpp;
+        uint32_t        bytes;
+        uint32_t        layers;
         VkFormat        format;
         VkImageViewType view_type;
         VkImage        *img;
@@ -1007,22 +1027,24 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
         const char     *tag;
     } dummy_spec_t;
 
-    const dummy_spec_t specs[6] = {
-        { flat_norm,    4u, VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.flat_normal_img,    &vk_pbr.flat_normal_mem,    &vk_pbr.flat_normal_view,    "pbr_dummy_normal" },
-        { def_orm,      4u, VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.default_orm_img,    &vk_pbr.default_orm_mem,    &vk_pbr.default_orm_view,    "pbr_dummy_orm" },
-        { def_deluxe,   4u, VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.default_deluxe_img, &vk_pbr.default_deluxe_mem, &vk_pbr.default_deluxe_view, "pbr_dummy_deluxe" },
-        { dummy_half,   8u, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.dummy_brdf_img,     &vk_pbr.dummy_brdf_mem,     &vk_pbr.dummy_brdf_view,     "pbr_dummy_brdf" },
-        { dummy_half,   8u, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.dummy_ibl_img,      &vk_pbr.dummy_ibl_mem,      &vk_pbr.dummy_ibl_view,      "pbr_dummy_ibl" },
-        { white_cookie, 4u, VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D_ARRAY, &vk_pbr.dummy_cookie_img,   &vk_pbr.dummy_cookie_mem,   &vk_pbr.dummy_cookie_view,   "pbr_dummy_cookie" },
+    const dummy_spec_t specs[8] = {
+        { flat_norm,       4u,                          1u,                    VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.flat_normal_img,        &vk_pbr.flat_normal_mem,        &vk_pbr.flat_normal_view,        "pbr_dummy_normal" },
+        { def_orm,         4u,                          1u,                    VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.default_orm_img,        &vk_pbr.default_orm_mem,        &vk_pbr.default_orm_view,        "pbr_dummy_orm" },
+        { def_deluxe,      4u,                          1u,                    VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.default_deluxe_img,     &vk_pbr.default_deluxe_mem,     &vk_pbr.default_deluxe_view,     "pbr_dummy_deluxe" },
+        { dummy_half,      8u,                          1u,                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.dummy_brdf_img,         &vk_pbr.dummy_brdf_mem,         &vk_pbr.dummy_brdf_view,         "pbr_dummy_brdf" },
+        { dummy_half,      8u,                          1u,                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.dummy_ibl_img,          &vk_pbr.dummy_ibl_mem,          &vk_pbr.dummy_ibl_view,          "pbr_dummy_ibl" },
+        { white_cookie,    4u,                          1u,                    VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D_ARRAY, &vk_pbr.dummy_cookie_img,       &vk_pbr.dummy_cookie_mem,       &vk_pbr.dummy_cookie_view,       "pbr_dummy_cookie" },
+        { dummy_liq_atlas, R_LIQUID_ATLAS_LAYERS * 4u,  R_LIQUID_ATLAS_LAYERS, VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D_ARRAY, &vk_pbr.dummy_liquid_atlas_img, &vk_pbr.dummy_liquid_atlas_mem, &vk_pbr.dummy_liquid_atlas_view, "pbr_dummy_liquid_atlas" },
+        { dummy_ripple,    4u,                          1u,                    VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_VIEW_TYPE_2D,       &vk_pbr.dummy_ripple_img,       &vk_pbr.dummy_ripple_mem,       &vk_pbr.dummy_ripple_view,       "pbr_dummy_ripple" },
     };
 
-    /* Single 128-byte staging buffer (16-byte aligned per dummy) + single submit for all 6 dummies. */
+    /* Single staging buffer (32-byte stride per entry) + single submit for all 8 dummies. */
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_mem = VK_NULL_HANDLE;
     void *staging_map = NULL;
     VkBufferCreateInfo bci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = 6u * 16u,
+        .size = q_countof(specs) * 32u,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
@@ -1041,7 +1063,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
 
     for (size_t i = 0; i < q_countof(specs); ++i) {
         const dummy_spec_t *s = &specs[i];
-        memcpy((byte *)staging_map + i * 16u, s->pixels, s->bpp);
+        memcpy((byte *)staging_map + i * 32u, s->pixels, s->bytes);
 
         VkImageCreateInfo img_info = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -1049,7 +1071,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
             .format = s->format,
             .extent = { 1u, 1u, 1u },
             .mipLevels = 1u,
-            .arrayLayers = 1u,
+            .arrayLayers = s->layers,
             .samples = VK_SAMPLE_COUNT_1_BIT,
             .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1068,7 +1090,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
             .image = *s->img,
             .viewType = s->view_type,
             .format = s->format,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, s->layers },
         };
         if (vkCreateImageView(ctx->device, &view_info, NULL, s->view) != VK_SUCCESS) {
             vkDestroyBuffer(ctx->device, staging, NULL);
@@ -1084,8 +1106,8 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
         return false;
     }
 
-    VkImageMemoryBarrier pre[6];
-    VkImageMemoryBarrier post[6];
+    VkImageMemoryBarrier pre[8];
+    VkImageMemoryBarrier post[8];
     for (size_t i = 0; i < q_countof(specs); ++i) {
         pre[i] = (VkImageMemoryBarrier){
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1096,7 +1118,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = *specs[i].img,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, specs[i].layers },
         };
         post[i] = (VkImageMemoryBarrier){
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1107,7 +1129,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = *specs[i].img,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, specs[i].layers },
         };
     }
 
@@ -1115,8 +1137,8 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
                          0, 0, NULL, 0, NULL, q_countof(pre), pre);
     for (size_t i = 0; i < q_countof(specs); ++i) {
         VkBufferImageCopy reg = {
-            .bufferOffset = (VkDeviceSize)(i * 16u),
-            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u },
+            .bufferOffset = (VkDeviceSize)(i * 32u),
+            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, specs[i].layers },
             .imageExtent = { 1u, 1u, 1u },
         };
         vkCmdCopyBufferToImage(cmd, staging, *specs[i].img,
@@ -1168,20 +1190,7 @@ bool VK_PBR_Init(vk_context_t *ctx)
         goto fail;
     }
 
-    static const byte dummy_liq_atlas[R_LIQUID_ATLAS_LAYERS * 4] = {
-        128, 128, 255, 128,
-        0,   128, 128, 255,
-        0,   0,   128, 128,
-        128, 128, 128, 128,
-    };
-    static const byte dummy_ripple[4] = { 128, 128, 128, 128 };
-    if (!vk_pbr_init_dummy_textures(ctx) ||
-        !vk_pbr_upload_image_2d_array(dummy_liq_atlas, 1, 1, R_LIQUID_ATLAS_LAYERS,
-                                      VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
-                                      &vk_pbr.dummy_liquid_atlas_img, &vk_pbr.dummy_liquid_atlas_mem,
-                                      &vk_pbr.dummy_liquid_atlas_view) ||
-        !VK_PBR_UploadImage2D(dummy_ripple, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
-                              &vk_pbr.dummy_ripple_img, &vk_pbr.dummy_ripple_mem, &vk_pbr.dummy_ripple_view)) {
+    if (!vk_pbr_init_dummy_textures(ctx)) {
         goto fail;
     }
 

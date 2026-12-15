@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "shared/shared.h"
 #include "system/system.h"
+#include "system/pthread.h"
 #include "common/cvar.h"
 #include "common/common.h"
 #include "common/files.h"
@@ -228,6 +229,9 @@ static cvar_t   *s_alOutputLimiter;
 static void *handle;
 static ALCdevice *device;
 static ALCcontext *context;
+static pthread_t qal_preopen_thread;
+static bool qal_preopen_running;
+static ALCdevice *qal_preopen_device;
 static bool qal_has_output_limiter;
 static int qal_max_aux_sends;
 
@@ -272,6 +276,48 @@ static void ALC_APIENTRY qal_system_event_cb(ALCenum eventType, ALCenum deviceTy
         break;
     default:
         break;
+    }
+}
+
+static void *qal_preopen_worker(void *arg)
+{
+    (void)arg;
+    return alcOpenDevice(NULL);
+}
+
+static ALCdevice *qal_take_preopened_device(void)
+{
+    if (qal_preopen_running) {
+        void *res = NULL;
+        pthread_join(qal_preopen_thread, &res);
+        qal_preopen_running = false;
+        qal_preopen_device = (ALCdevice *)res;
+    }
+    ALCdevice *dev = qal_preopen_device;
+    qal_preopen_device = NULL;
+    return dev;
+}
+
+void QAL_StartAsyncPreopen(void)
+{
+    if (qal_preopen_running || qal_preopen_device || device || handle)
+        return;
+
+    al_driver = Cvar_Get("al_driver", "", 0);
+    al_device = Cvar_Get("al_device", "", CVAR_ARCHIVE);
+    if (al_driver->string[0] || al_device->string[0])
+        return;
+
+    if (pthread_create(&qal_preopen_thread, NULL, qal_preopen_worker, NULL) == 0) {
+        qal_preopen_running = true;
+    }
+}
+
+void QAL_CancelAsyncPreopen(void)
+{
+    ALCdevice *dev = qal_take_preopened_device();
+    if (dev) {
+        alcCloseDevice(dev);
     }
 }
 
@@ -517,6 +563,8 @@ void QAL_Shutdown(void)
         handle = NULL;
     }
 
+    QAL_CancelAsyncPreopen();
+
     if (al_driver)
         al_driver->flags &= ~CVAR_SOUND;
 }
@@ -670,6 +718,7 @@ int QAL_Init(void)
     }
 
     if (al_device->string[0]) {
+        QAL_CancelAsyncPreopen();
         device = qalcOpenDevice(al_device->string);
         if (!device) {
             Com_WPrintf("OpenAL device '%s' unavailable; falling back to system default.\n",
@@ -679,7 +728,13 @@ int QAL_Init(void)
                 qal_hotplug.fallback_to_default = true;
             }
         }
+    } else if (!handle) {
+        device = qal_take_preopened_device();
+        if (!device) {
+            device = qalcOpenDevice(NULL);
+        }
     } else {
+        QAL_CancelAsyncPreopen();
         device = qalcOpenDevice(NULL);
     }
 

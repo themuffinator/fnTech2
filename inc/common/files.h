@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/cmd.h"
 #include "common/error.h"
+#include "common/fs_index.h"
 #include "common/zone.h"
 #include "shared/files.h"
 #include "common/natsort.h"
@@ -56,8 +57,16 @@ void    FS_AddConfigFiles(bool init);
 int FS_RenameFile(const char *from, const char *to);
 int FS_RemoveFile(const char *path);
 void FS_InvalidateGameDirIndex(void);
+void FS_RefreshDirtyDirIndices(void);
 int FS_WriteFileAtomic(const char *path, const void *data, size_t len);
 bool FS_IsModActive(void);
+
+// O(1) unified VFS stem -> fs_ext_bit_t mask across packs and indexed loose dirs (thread-safe).
+// Returns UINT32_MAX if any matching searchpath is unindexed (caller falls back to probing).
+uint32_t FS_QueryStemExts(const char *stem, unsigned flags);
+
+// O(searchpaths) presence test: true if any file matching ext_mask may exist in matching searchpaths.
+bool FS_HasAnyFileWithExt(uint32_t ext_mask, unsigned flags);
 
 int FS_CreatePath(char *path);
 
@@ -106,8 +115,16 @@ bool FS_ExtCmp(const char *extension, const char *string);
 
 const char *FS_NextPath(const char *path);
 
+static inline void **fs_realloc_list_grow(void **list, int new_count)
+{
+    if (!list || ((new_count - 1) & (MIN_LISTED_FILES - 1)) == 0) {
+        return Z_Realloc(list, Q_ALIGN((size_t)new_count, MIN_LISTED_FILES) * sizeof(void *));
+    }
+    return list;
+}
+
 #define FS_ReallocList(list, count) \
-    Z_Realloc(list, Q_ALIGN(count, MIN_LISTED_FILES) * sizeof(void *))
+    fs_realloc_list_grow((list), (count))
 
 void    **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *count_p);
 void    **FS_CopyList(void **list, int count);

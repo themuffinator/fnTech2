@@ -29,6 +29,9 @@ typedef struct refexport_s {
     void (*Shutdown)(bool total);
 
     void (*BeginRegistration)(const char *map);
+    void (*PrefetchModels)(const char *const *names, int count);
+    void (*PrefetchImages)(const char *const *names, const imagetype_t *types,
+                           const imageflags_t *flags, int count);
     qhandle_t (*RegisterModel)(const char *name);
     qhandle_t (*RegisterImage)(const char *name, imagetype_t type, imageflags_t flags);
     qhandle_t (*RegisterRawImage)(const char *name, int width, int height, byte *pic,

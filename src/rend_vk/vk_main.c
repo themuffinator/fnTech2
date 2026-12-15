@@ -610,6 +610,7 @@ static shadow_backend_ops_t vk_shadow_backend_ops = {
     .max_resolution = VK_SHADOW_MAX_RESOLUTION,
     .userdata = NULL,
     .begin_frame = VK_Shadow_BeginFrame,
+    .prepare_pools = VK_Shadow_PreparePools,
     .resolve_caster_bounds = VK_ShadowResolveCasterBounds,
     .model_name = VK_ShadowModelName,
     .ensure_page = VK_Shadow_EnsurePage,
@@ -1974,9 +1975,23 @@ static bool VK_CreateDevice(void)
     return true;
 }
 
+static const char *VK_PipelineCacheFilename(void)
+{
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return "vk_pipeline_cache_arm64.bin";
+#elif defined(_M_X64) || defined(__x86_64__)
+    return "vk_pipeline_cache_x64.bin";
+#elif defined(_M_IX86) || defined(__i386__)
+    return "vk_pipeline_cache_x86.bin";
+#else
+    return (sizeof(void *) <= 4) ? "vk_pipeline_cache_32.bin" : "vk_pipeline_cache_64.bin";
+#endif
+}
+
 static bool VK_BuildPipelineCachePath(char *out, size_t out_size)
 {
-    if (FS_Storage_BuildCacheFilePath("vk_pipeline_cache.bin", out, out_size)) {
+    const char *fname = VK_PipelineCacheFilename();
+    if (FS_Storage_BuildCacheFilePath(fname, out, out_size)) {
         return true;
     }
     const char *dir = (*fs_gamedir) ? fs_gamedir : NULL;
@@ -1989,7 +2004,7 @@ static bool VK_BuildPipelineCachePath(char *out, size_t out_size)
     if (!dir || !*dir) {
         return false;
     }
-    return Q_snprintf(out, out_size, "%s/vk_pipeline_cache.bin", dir) < out_size;
+    return Q_snprintf(out, out_size, "%s/%s", dir, fname) < out_size;
 }
 
 static void VK_InitPipelineCache(vk_context_t *ctx)
@@ -9103,6 +9118,17 @@ static void VK_R_BeginRegistration(const char *map)
     VK_World_BeginRegistration(map);
 }
 
+static void VK_R_PrefetchModels(const char *const *names, int count)
+{
+    VK_Entity_PrefetchModels(names, count);
+}
+
+static void VK_R_PrefetchImages(const char *const *names, const imagetype_t *types,
+                                const imageflags_t *flags, int count)
+{
+    VK_UI_PrefetchImages(names, types, flags, count);
+}
+
 static qhandle_t VK_R_RegisterModel(const char *name)
 {
     return VK_Entity_RegisterModel(name);
@@ -10117,6 +10143,8 @@ static const refexport_t vk_ref_export = {
     .Init = VK_R_Init,
     .Shutdown = VK_R_Shutdown,
     .BeginRegistration = VK_R_BeginRegistration,
+    .PrefetchModels = VK_R_PrefetchModels,
+    .PrefetchImages = VK_R_PrefetchImages,
     .RegisterModel = VK_R_RegisterModel,
     .RegisterImage = VK_R_RegisterImage,
     .RegisterRawImage = VK_R_RegisterRawImage,

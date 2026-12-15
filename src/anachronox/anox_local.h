@@ -130,6 +130,7 @@ typedef struct {
     vec3_t              saved_origin;
     vec3_t              saved_angles;
     int                 companion_ents[2];
+    bool                companion_model_missing[2];
     int                 defeated_count;
     int                 opened_count;
 } anox_client_t;

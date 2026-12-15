@@ -1661,34 +1661,45 @@ static bool AL_Init(void)
     s_reverb_last_pan_time = 0;
 
     if (qalGenEffects && qalGetEnumValue("AL_EFFECT_EAXREVERB")) {
+        bool want_dual = (QAL_GetMaxAuxSends() >= 2 && qalAuxiliaryEffectSlotf != NULL);
         qalGetError();
-        qalGenEffects(1, &s_reverb_effects[0]);
-        qalGenAuxiliaryEffectSlots(1, &s_reverb_slots[0]);
-        qalEffecti(s_reverb_effects[0], AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
-        s_reverb_effect = s_reverb_effects[0];
-        s_reverb_slot = s_reverb_slots[0];
-
-        if (QAL_GetMaxAuxSends() >= 2 && qalAuxiliaryEffectSlotf) {
-            qalGetError();
-            qalGenEffects(1, &s_reverb_effects[1]);
-            qalGenAuxiliaryEffectSlots(1, &s_reverb_slots[1]);
-            if (qalGetError() == AL_NO_ERROR && s_reverb_effects[1] && s_reverb_slots[1]) {
+        if (want_dual) {
+            /* Batch both reverb effects and auxiliary slots in a single call each
+             * to avoid paying two OpenAL mixer round-trips during startup. */
+            qalGenEffects(2, s_reverb_effects);
+            qalGenAuxiliaryEffectSlots(2, s_reverb_slots);
+            if (qalGetError() == AL_NO_ERROR &&
+                s_reverb_effects[0] && s_reverb_effects[1] &&
+                s_reverb_slots[0] && s_reverb_slots[1]) {
+                qalEffecti(s_reverb_effects[0], AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
                 qalEffecti(s_reverb_effects[1], AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
                 if (qalGetError() == AL_NO_ERROR) {
+                    s_reverb_effect = s_reverb_effects[0];
+                    s_reverb_slot = s_reverb_slots[0];
                     s_reverb_dual_slot = true;
                     AL_SetReverbSlotGains(1.0f, 0.0f);
                 }
             }
             if (!s_reverb_dual_slot) {
-                if (s_reverb_effects[1]) {
-                    qalDeleteEffects(1, &s_reverb_effects[1]);
-                    s_reverb_effects[1] = 0;
-                }
-                if (s_reverb_slots[1]) {
-                    qalDeleteAuxiliaryEffectSlots(1, &s_reverb_slots[1]);
-                    s_reverb_slots[1] = 0;
+                for (int i = 0; i < 2; i++) {
+                    if (s_reverb_effects[i]) {
+                        qalDeleteEffects(1, &s_reverb_effects[i]);
+                        s_reverb_effects[i] = 0;
+                    }
+                    if (s_reverb_slots[i]) {
+                        qalDeleteAuxiliaryEffectSlots(1, &s_reverb_slots[i]);
+                        s_reverb_slots[i] = 0;
+                    }
                 }
             }
+        }
+        if (!s_reverb_dual_slot) {
+            qalGetError();
+            qalGenEffects(1, &s_reverb_effects[0]);
+            qalGenAuxiliaryEffectSlots(1, &s_reverb_slots[0]);
+            qalEffecti(s_reverb_effects[0], AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
+            s_reverb_effect = s_reverb_effects[0];
+            s_reverb_slot = s_reverb_slots[0];
         }
     }
 

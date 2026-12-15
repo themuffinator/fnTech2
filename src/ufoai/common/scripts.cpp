@@ -3697,6 +3697,7 @@ void Com_ParseScripts (bool onlyServer)
 	}
 
 	Com_AddObjectLinks();	/* Add ammo<->weapon links to items.*/
+	FS_ClearScriptCache();
 
 	/* parse ui node script */
 	if (!onlyServer) {

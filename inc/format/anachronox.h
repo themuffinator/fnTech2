@@ -176,6 +176,8 @@ typedef struct {
     anox_entity_def_t *defs;
     size_t             count;
     size_t             capacity;
+    uint32_t          *hash_slots;
+    size_t             hash_cap;
 } anox_entity_table_t;
 
 bool Anox_ParseEntityTable(const char *text, size_t len, anox_entity_table_t *out);
@@ -213,6 +215,9 @@ typedef struct {
     anox_gdb_object_t *items;
     size_t             count;
     size_t             capacity;
+    uint32_t          *class_slots;
+    uint32_t          *name_slots;
+    size_t             hash_cap;
 } anox_gdb_table_t;
 
 bool Anox_ParseGdb(const char *text, size_t len, anox_gdb_table_t *out);

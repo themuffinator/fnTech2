@@ -167,7 +167,8 @@ void R_LoadPerf_FormatJson(const r_load_perf_report_t *r, char *out, size_t out_
         "\"gpu_upload\":%.3f,"
         "\"model_load\":%.3f,"
         "\"audio_decode\":%.3f,"
-        "\"pipeline_warm\":%.3f"
+        "\"pipeline_warm\":%.3f,"
+        "\"map_lights\":%.3f"
         "},"
         "\"counts\":{"
         "\"archive_io\":%u,"
@@ -178,6 +179,7 @@ void R_LoadPerf_FormatJson(const r_load_perf_report_t *r, char *out, size_t out_
         "\"model_load\":%u,"
         "\"audio_decode\":%u,"
         "\"pipeline_warm\":%u,"
+        "\"map_lights\":%u,"
         "\"vfs_index_hits\":%u,"
         "\"vfs_index_misses\":%u,"
         "\"bsp_cache_hits\":%u,"
@@ -198,6 +200,7 @@ void R_LoadPerf_FormatJson(const r_load_perf_report_t *r, char *out, size_t out_
         (double)r->stage_us[LOAD_STAGE_MODEL_LOAD] / 1000.0,
         (double)r->stage_us[LOAD_STAGE_AUDIO_DECODE] / 1000.0,
         (double)r->stage_us[LOAD_STAGE_PIPELINE_WARM] / 1000.0,
+        (double)r->stage_us[LOAD_STAGE_MAP_LIGHTS] / 1000.0,
         r->stage_calls[LOAD_STAGE_ARCHIVE_IO],
         r->stage_calls[LOAD_STAGE_BSP_LOAD],
         r->stage_calls[LOAD_STAGE_IMAGE_DECODE],
@@ -206,6 +209,7 @@ void R_LoadPerf_FormatJson(const r_load_perf_report_t *r, char *out, size_t out_
         r->stage_calls[LOAD_STAGE_MODEL_LOAD],
         r->stage_calls[LOAD_STAGE_AUDIO_DECODE],
         r->stage_calls[LOAD_STAGE_PIPELINE_WARM],
+        r->stage_calls[LOAD_STAGE_MAP_LIGHTS],
         r->vfs_index_hits,
         r->vfs_index_misses,
         r->bsp_cache_hits,
@@ -245,7 +249,7 @@ void R_LoadPerf_EndMap(void)
     pthread_mutex_unlock(&g_load_perf_lock);
 
     if (r_load_perf_log && r_load_perf_log->integer) {
-        char json_buf[1024];
+        char json_buf[1280];
         R_LoadPerf_FormatJson(&snap, json_buf, sizeof(json_buf));
         Com_Printf("%s\n", json_buf);
     }

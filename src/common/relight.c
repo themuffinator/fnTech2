@@ -3389,23 +3389,9 @@ bool RLIT_TryLoadForBsp(bsp_t *bsp, const char *bsp_name,
         return false;
     }
 
-    /* Fast per-FS-generation check: skip probing when no .relight files exist in VFS. */
-    {
-        static uint64_t rlit_fs_gen = UINT64_MAX;
-        static bool rlit_any_in_vfs = false;
-        const uint64_t gen = FS_GetGeneration();
-        if (rlit_fs_gen != gen) {
-            int count = 0;
-            void **list = FS_ListFiles("maps", ".relight", FS_SEARCH_RECURSIVE, &count);
-            rlit_any_in_vfs = (list != NULL && count > 0);
-            if (list) {
-                FS_FreeList(list);
-            }
-            rlit_fs_gen = gen;
-        }
-        if (!rlit_any_in_vfs) {
-            return false;
-        }
+    /* Fast O(searchpaths) check: skip probing when no .relight files exist in VFS. */
+    if (!FS_HasAnyFileWithExt(FS_EXT_BIT_RELIGHT, 0)) {
+        return false;
     }
 
     char stem[MAX_QPATH];

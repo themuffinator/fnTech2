@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #pragma once
 
+void S_PreopenAudioAsync(void);
+void S_CancelAudioPreopen(void);
 void S_Init(void);
 void S_Shutdown(void);
 

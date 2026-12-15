@@ -129,6 +129,9 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
     return Q_ERR(ENOENT);
 }
 uint64_t FS_GetGeneration(void) { return 1; }
+bool FS_HasAnyFileWithExt(uint32_t ext_mask, unsigned flags) { (void)flags; return ext_mask != 0u; }
+uint32_t FS_QueryStemExts(const char *stem, unsigned flags) { (void)stem; (void)flags; return UINT32_MAX; }
+void FS_RefreshDirtyDirIndices(void) {}
 void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *count_p)
 {
     (void)path; (void)filter; (void)flags;

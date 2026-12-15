@@ -865,9 +865,16 @@ bool Kmq2Script_LoadForModel(const char *model_name, const char *mesh_name, kmq2
     if (!model_name || !model_name[0])
         return false;
 
+    if (!FS_HasAnyFileWithExt(FS_EXT_BIT_SCRIPT, 0))
+        return false;
+
+    char stem[MAX_QPATH];
+    COM_StripExtension(stem, model_name, sizeof(stem));
+    if (!(FS_QueryStemExts(stem, 0) & FS_EXT_BIT_SCRIPT))
+        return false;
+
     char script_path[MAX_QPATH];
-    COM_StripExtension(script_path, model_name, sizeof(script_path));
-    if (Q_strlcat(script_path, ".script", sizeof(script_path)) >= sizeof(script_path))
+    if (Q_snprintf(script_path, sizeof(script_path), "%s.script", stem) >= sizeof(script_path))
         return false;
 
     void *raw = NULL;
@@ -979,6 +986,9 @@ static void kmq2_scan_tex_scripts(void)
     kmq2_free_tex_script_index();
     g_tex_script_scanned = true;
 
+    if (!FS_HasAnyFileWithExt(FS_EXT_BIT_SCRIPT, 0))
+        return;
+
     int count = 0;
     void **files = FS_ListFiles("textures", ".script",
                                 FS_SEARCH_RECURSIVE | FS_SEARCH_SAVEPATH, &count);
@@ -1016,6 +1026,9 @@ static bool kmq2_tex_script_exists(const char *sidecar)
 
 static void load_world_scripts_pass(unsigned flags)
 {
+    if (!FS_HasAnyFileWithExt(FS_EXT_BIT_SCRIPT, flags & (FS_TYPE_REAL | FS_TYPE_PAK)))
+        return;
+
     int count = 0;
     void **files = FS_ListFiles("scripts", ".script", flags, &count);
     if (!files || count <= 0) {

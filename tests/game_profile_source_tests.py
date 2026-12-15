@@ -413,12 +413,16 @@ def test_round3_q1_client_ui_save_protocol_guards() -> None:
     # #58: Q1RE MD5 mod precedence and frame-count mismatch fallback
     gl_models = (ROOT / "src/refresh/models.c").read_text(encoding="utf-8")
     vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
-    assert "FS_FileExistsEx(model->name, FS_PATH_GAME)" in gl_models
-    assert "FS_FileExistsEx(model->name, FS_PATH_GAME)" in vk_ent
+    assert ("FS_FileExistsEx(model->name, FS_PATH_GAME)" in gl_models or
+            "FS_FileExistsEx(model_name_full, FS_PATH_GAME)" in gl_models)
+    assert ("FS_FileExistsEx(model->name, FS_PATH_GAME)" in vk_ent or
+            "FS_FileExistsEx(model_name_full, FS_PATH_GAME)" in vk_ent)
     assert "q1_md5 && q1_md5->integer >= 2" in gl_models
     assert "q1_md5 && q1_md5->integer >= 2" in vk_ent
-    assert "model->skeleton->num_frames < (uint32_t)model->numframes" in gl_models
-    assert "parsed.num_frames < base_mesh->num_frames" in vk_ent
+    assert ("model->skeleton->num_frames < (uint32_t)model->numframes" in gl_models or
+            "parsed->num_frames < (uint32_t)model->numframes" in gl_models)
+    assert ("parsed.num_frames < base_mesh->num_frames" in vk_ent or
+            "parsed_in->num_frames < base_mesh->num_frames" in vk_ent)
 
     # #59 & #60: Subdirectory maps and homedir+basedir Q1 mods browser
     q1_menu = (ROOT / "src/q1/q1_menu.c").read_text(encoding="utf-8")
@@ -505,7 +509,7 @@ def test_gravitybone_waiter_and_briefcase_renderer_guards() -> None:
     assert "else if (m_script && m_script->blend_alpha)" in gl_mesh
     assert "VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE" in vk_ent
     assert "pipeline_alpha_depth_write" in vk_ent
-    assert "pipeline_depthhack_alpha_depth_write" in vk_ent
+    assert "blend_mode == VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE" in vk_ent
     assert "const bool emit_backfaces = twosided && !alpha;" in vk_ent
 
     # Briefcase / wineglass / platter: Vulkan MD2 loader must not reject high-res

@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "common/aspect.h"
 #include "common/files.h"
+#include "common/fs_index.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "renderer/cvar_sync.h"
@@ -318,9 +319,12 @@ static cvar_t *vk_bilerp_skies;
 static cvar_t *r_gpu_compressed_textures;
 static cvar_t *r_gpu_mipmaps;
 static cvar_t *vk_r_texture_lru_mb;
+static cvar_t *vk_r_override_textures;
+static cvar_t *vk_r_texture_overrides;
 
-/* PERF-08: Negative glowmap lookup cache (cleared on FS_Restart / VK_UI_Shutdown) */
+/* PERF-08: Negative glowmap and missing-image lookup caches (cleared on FS_Restart / VK_UI_Shutdown) */
 #define VK_GLOW_MISS_SLOTS 2048u
+#define VK_IMG_MISS_SLOTS  2048u
 typedef struct {
     uint64_t hash;
     uint8_t  type;
@@ -329,6 +333,8 @@ typedef struct {
 
 static vk_glow_miss_entry_t vk_glow_miss_cache[VK_GLOW_MISS_SLOTS];
 static uint64_t             vk_glow_miss_fs_gen;
+static vk_glow_miss_entry_t vk_img_miss_cache[VK_IMG_MISS_SLOTS];
+static uint64_t             vk_img_miss_fs_gen;
 static uint32_t             vk_tex_evictions_total;
 
 static uint64_t VK_UI_GlowMissHash(const char *path, imagetype_t type)
@@ -387,6 +393,51 @@ static void VK_UI_GlowMissRecord(const char *path, imagetype_t type)
     vk_glow_miss_cache[slot].hash = h;
     vk_glow_miss_cache[slot].type = (uint8_t)type;
     vk_glow_miss_cache[slot].occupied = true;
+}
+
+static bool VK_UI_ImgMissCheck(const char *path, imagetype_t type)
+{
+    uint64_t gen = R_TexLru_GetFsGeneration();
+    if (gen != vk_img_miss_fs_gen) {
+        memset(vk_img_miss_cache, 0, sizeof(vk_img_miss_cache));
+        vk_img_miss_fs_gen = gen;
+        return false;
+    }
+    uint64_t h = VK_UI_GlowMissHash(path, type);
+    uint32_t mask = VK_IMG_MISS_SLOTS - 1u;
+    for (uint32_t probe = 0; probe < 16u; ++probe) {
+        uint32_t idx = ((uint32_t)h + probe) & mask;
+        if (!vk_img_miss_cache[idx].occupied)
+            return false;
+        if (vk_img_miss_cache[idx].hash == h &&
+            vk_img_miss_cache[idx].type == (uint8_t)type)
+            return true;
+    }
+    return false;
+}
+
+static void VK_UI_ImgMissRecord(const char *path, imagetype_t type)
+{
+    uint64_t gen = R_TexLru_GetFsGeneration();
+    if (gen != vk_img_miss_fs_gen) {
+        memset(vk_img_miss_cache, 0, sizeof(vk_img_miss_cache));
+        vk_img_miss_fs_gen = gen;
+    }
+    uint64_t h = VK_UI_GlowMissHash(path, type);
+    uint32_t mask = VK_IMG_MISS_SLOTS - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probe = 0; probe < 16u; ++probe) {
+        uint32_t idx = ((uint32_t)h + probe) & mask;
+        if (!vk_img_miss_cache[idx].occupied ||
+            (vk_img_miss_cache[idx].hash == h &&
+             vk_img_miss_cache[idx].type == (uint8_t)type)) {
+            slot = idx;
+            break;
+        }
+    }
+    vk_img_miss_cache[slot].hash = h;
+    vk_img_miss_cache[slot].type = (uint8_t)type;
+    vk_img_miss_cache[slot].occupied = true;
 }
 extern uint32_t d_8to24table[256];
 
@@ -1535,6 +1586,7 @@ static bool VK_UI_SupportsStorageFormat(VkFormat format)
 
 static bool vk_ui_srgb_lut_ready = false;
 static float vk_ui_srgb_to_lin_lut[256];
+static byte  vk_ui_lin_to_srgb_lut[4097];
 
 static void VK_UI_EnsureSrgbLut(void)
 {
@@ -1542,6 +1594,11 @@ static void VK_UI_EnsureSrgbLut(void)
         return;
     for (int i = 0; i < 256; ++i)
         vk_ui_srgb_to_lin_lut[i] = R_Hdr_SrgbToLinear((float)i * (1.0f / 255.0f));
+    for (int i = 0; i <= 4096; ++i) {
+        float lin = (float)i * (1.0f / 4096.0f);
+        int enc = (int)(R_Hdr_LinearToSrgb(lin) * 255.0f + 0.5f);
+        vk_ui_lin_to_srgb_lut[i] = (byte)Q_clip(enc, 0, 255);
+    }
     vk_ui_srgb_lut_ready = true;
 }
 
@@ -1576,8 +1633,8 @@ static void VK_UI_BoxDownsampleSrgbRGBA(const byte *src, int src_w, int src_h,
                                      vk_ui_srgb_to_lin_lut[p10[c]] +
                                      vk_ui_srgb_to_lin_lut[p01[c]] +
                                      vk_ui_srgb_to_lin_lut[p11[c]]);
-                int enc = (int)(R_Hdr_LinearToSrgb(avg) * 255.0f + 0.5f);
-                out[c] = (byte)Q_clip(enc, 0, 255);
+                int idx = (int)(avg * 4096.0f + 0.5f);
+                out[c] = vk_ui_lin_to_srgb_lut[Q_clip(idx, 0, 4096)];
             }
             out[3] = (byte)((p00[3] + p10[3] + p01[3] + p11[3] + 2) >> 2);
         }
@@ -2425,7 +2482,11 @@ static void VK_UI_TransitionImageMipRange(
                          1, &barrier);
 }
 
+#if UINTPTR_MAX > 0xffffffffu
+#define VK_UI_UPLOAD_BATCH_CAPACITY (48u * 1024u * 1024u)
+#else
 #define VK_UI_UPLOAD_BATCH_CAPACITY (16u * 1024u * 1024u)
+#endif
 
 void VK_UI_BeginUploadBatch(void)
 {
@@ -4595,8 +4656,10 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
 
 static bool VK_UI_NeedOverrideImage(imagetype_t type, bool paletted)
 {
-    cvar_t *override_textures = Cvar_Get("r_override_textures", "1", CVAR_FILES);
-    cvar_t *texture_overrides = Cvar_Get("r_texture_overrides", "-1", CVAR_FILES);
+    cvar_t *override_textures = vk_r_override_textures ? vk_r_override_textures
+                                                       : Cvar_Get("r_override_textures", "1", CVAR_FILES);
+    cvar_t *texture_overrides = vk_r_texture_overrides ? vk_r_texture_overrides
+                                                       : Cvar_Get("r_texture_overrides", "-1", CVAR_FILES);
     if (!override_textures || override_textures->integer < 1) {
         return false;
     }
@@ -4625,9 +4688,14 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
         memset(out_compressed, 0, sizeof(*out_compressed));
     }
 
+    if (!parallel_io) {
+        FS_RefreshDirtyDirIndices();
+    }
+
     const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
+    const int start_pass = FS_IsModActive() ? 0 : 1;
     if (req_flags & IF_KEEP_EXTENSION) {
-        for (int p = 0; p < 2; ++p) {
+        for (int p = start_pass; p < 2; ++p) {
             if (VK_UI_LoadRgbaFromFileEx(normalized_name, type, alpha_key_zero, out_w, out_h,
                                          out_rgba, out_flags, out_compressed,
                                          path_passes[p], parallel_io)) {
@@ -4645,14 +4713,29 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
     bool is_wal = ext && !Q_stricmp(ext, ".wal");
     bool is_swl = ext && !Q_stricmp(ext, ".swl");
     bool paletted = VK_UI_ExtensionIsPaletted(ext);
+    uint32_t orig_ext_bit = ext ? FS_DirIndex_ExtBit(ext) : FS_EXT_BIT_NONE;
     char candidate[MAX_QPATH];
+    char stem_buf[MAX_QPATH];
+    COM_StripExtension(stem_buf, normalized_name, sizeof(stem_buf));
 
     if (Com_GameIsPaintball2()) {
         char hr4_base[MAX_QPATH];
         if (Paintball2_BuildHr4Path(normalized_name, hr4_base, sizeof(hr4_base))) {
             static const char *const hr4_exts[] = { ".png", ".tga", ".jpg", ".dds", ".ktx2" };
-            for (int p = 0; p < 2; ++p) {
+            static const uint32_t hr4_bits[] = {
+                FS_EXT_BIT_PNG, FS_EXT_BIT_TGA, FS_EXT_BIT_JPG, FS_EXT_BIT_DDS, FS_EXT_BIT_KTX2
+            };
+            char hr4_stem[MAX_QPATH];
+            COM_StripExtension(hr4_stem, hr4_base, sizeof(hr4_stem));
+            for (int p = start_pass; p < 2; ++p) {
+                uint32_t hr4_mask = hr4_stem[0] ? FS_QueryStemExts(hr4_stem, path_passes[p]) : UINT32_MAX;
+                if (hr4_mask == FS_EXT_BIT_NONE) {
+                    continue;
+                }
                 for (size_t i = 0; i < q_countof(hr4_exts); ++i) {
+                    if (!(hr4_mask & hr4_bits[i])) {
+                        continue;
+                    }
                     Q_strlcpy(candidate, hr4_base, sizeof(candidate));
                     if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
                         continue;
@@ -4676,8 +4759,19 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
 
     if (Com_GameIsAnachronox()) {
         static const char *const anox_exts[] = { ".atd", ".tga", ".png", ".pcx", ".bmp", ".jpg", ".dds", ".ktx2" };
-        for (int p = 0; p < 2; ++p) {
+        static const uint32_t anox_bits[] = {
+            FS_EXT_BIT_OTHER, FS_EXT_BIT_TGA, FS_EXT_BIT_PNG, FS_EXT_BIT_PCX,
+            FS_EXT_BIT_BMP, FS_EXT_BIT_JPG, FS_EXT_BIT_DDS, FS_EXT_BIT_KTX2
+        };
+        for (int p = start_pass; p < 2; ++p) {
+            uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, path_passes[p]) : UINT32_MAX;
+            if (stem_exts == FS_EXT_BIT_NONE) {
+                continue;
+            }
             for (size_t i = 0; i < q_countof(anox_exts); ++i) {
+                if (!(stem_exts & anox_bits[i])) {
+                    continue;
+                }
                 Q_strlcpy(candidate, normalized_name, sizeof(candidate));
                 if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), anox_exts[i])) {
                     continue;
@@ -4699,15 +4793,41 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
     // r_texture_overrides behavior: search active mod paths (FS_PATH_GAME) across
     // overrides and original formats before falling back to base paths (FS_PATH_BASE).
     static const char *const override_exts[] = { ".png", ".jpg", ".tga", ".dds", ".ktx2" };
-    static const char *const fallback_exts[] = {
-        ".m32", ".m8", ".wal", ".swl", ".lmp", ".bmp", ".atd", ".dds", ".ktx2", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+    static const uint32_t override_bits[] = {
+        FS_EXT_BIT_PNG, FS_EXT_BIT_JPG, FS_EXT_BIT_TGA, FS_EXT_BIT_DDS, FS_EXT_BIT_KTX2
+    };
+    static const struct {
+        const char *ext;
+        uint32_t    bit;
+    } fallback_exts[] = {
+        { ".m32",  FS_EXT_BIT_M32 },
+        { ".m8",   FS_EXT_BIT_M8 },
+        { ".wal",  FS_EXT_BIT_WAL },
+        { ".swl",  FS_EXT_BIT_OTHER },
+        { ".lmp",  FS_EXT_BIT_LMP },
+        { ".bmp",  FS_EXT_BIT_BMP },
+        { ".atd",  FS_EXT_BIT_OTHER },
+        { ".dds",  FS_EXT_BIT_DDS },
+        { ".ktx2", FS_EXT_BIT_KTX2 },
+        { ".png",  FS_EXT_BIT_PNG },
+        { ".tga",  FS_EXT_BIT_TGA },
+        { ".jpg",  FS_EXT_BIT_JPG },
+        { ".jpeg", FS_EXT_BIT_JPG },
+        { ".pcx",  FS_EXT_BIT_PCX },
     };
 
-    for (int p = 0; p < 2; ++p) {
+    for (int p = start_pass; p < 2; ++p) {
         const unsigned pflag = path_passes[p];
+        const uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, pflag) : UINT32_MAX;
+        if (stem_exts == FS_EXT_BIT_NONE) {
+            continue;
+        }
 
         if (use_overrides) {
             for (size_t i = 0; i < q_countof(override_exts); ++i) {
+                if (!(stem_exts & override_bits[i])) {
+                    continue;
+                }
                 Q_strlcpy(candidate, normalized_name, sizeof(candidate));
                 if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
                     continue;
@@ -4719,8 +4839,14 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
                     int lw = *out_w;
                     int lh = *out_h;
                     if (paletted) {
-                        VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl,
-                                                     &lw, &lh, pflag, parallel_io);
+                        uint32_t dim_exts = stem_exts;
+                        if (pflag != FS_PATH_BASE && stem_buf[0]) {
+                            dim_exts |= FS_QueryStemExts(stem_buf, FS_PATH_BASE);
+                        }
+                        if (!orig_ext_bit || (dim_exts & orig_ext_bit)) {
+                            VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl,
+                                                         &lw, &lh, pflag, parallel_io);
+                        }
                     }
                     if (Com_GameIsPaintball2())
                         Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
@@ -4733,7 +4859,8 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
             }
         }
 
-        if (VK_UI_LoadRgbaFromFileEx(normalized_name, type, alpha_key_zero, out_w, out_h,
+        if ((!orig_ext_bit || (stem_exts & orig_ext_bit)) &&
+            VK_UI_LoadRgbaFromFileEx(normalized_name, type, alpha_key_zero, out_w, out_h,
                                      out_rgba, out_flags, out_compressed,
                                      pflag, parallel_io)) {
             int lw = *out_w;
@@ -4747,7 +4874,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
             return true;
         }
 
-        if (Com_GameIsSoF()) {
+        if (Com_GameIsSoF() && (stem_exts & FS_EXT_BIT_M32)) {
             Q_strlcpy(candidate, normalized_name, sizeof(candidate));
             if (VK_UI_ReplaceExtension(candidate, sizeof(candidate), ".m32") &&
                 VK_UI_LoadRgbaFromFileEx(candidate, type, alpha_key_zero, out_w, out_h,
@@ -4762,20 +4889,40 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
         }
 
         for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
-            if (!Com_GameIsHeretic2() && !Q_stricmp(fallback_exts[i], ".m32")) {
+            const char *fext = fallback_exts[i].ext;
+            const uint32_t fbit = fallback_exts[i].bit;
+            if (!(stem_exts & fbit)) {
                 continue;
             }
-            if (!Com_GameIsHeretic2() && !Q_stricmp(fallback_exts[i], ".m8")) {
+            if (ext && !Q_stricmp(ext, fext)) {
                 continue;
             }
-            if (!Com_GameIsSiN() && !Q_stricmp(fallback_exts[i], ".swl")) {
+            if (use_overrides &&
+                (fbit == FS_EXT_BIT_PNG || fbit == FS_EXT_BIT_TGA ||
+                 fbit == FS_EXT_BIT_DDS || fbit == FS_EXT_BIT_KTX2 ||
+                 (fbit == FS_EXT_BIT_JPG && !Q_stricmp(fext, ".jpg")))) {
                 continue;
             }
-            if (!Com_GameIsAnachronox() && !Q_stricmp(fallback_exts[i], ".atd")) {
+            if (!Com_GameIsHeretic2() && (fbit == FS_EXT_BIT_M32 || fbit == FS_EXT_BIT_M8)) {
+                continue;
+            }
+            if (!Com_GameIsSiN() && !Q_stricmp(fext, ".swl")) {
+                continue;
+            }
+            if (!Com_GameIsAnachronox() && !Q_stricmp(fext, ".atd")) {
+                continue;
+            }
+            if (fbit == FS_EXT_BIT_LMP && !Com_GameUsesQ1Runtime()) {
+                continue;
+            }
+            if (fbit == FS_EXT_BIT_BMP && !Com_GameIsDaikatana() && !Com_GameIsAnachronox()) {
+                continue;
+            }
+            if (fbit == FS_EXT_BIT_WAL && type != IT_WALL && !Com_GameIsDaikatana()) {
                 continue;
             }
             Q_strlcpy(candidate, normalized_name, sizeof(candidate));
-            if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), fallback_exts[i])) {
+            if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), fext)) {
                 continue;
             }
 
@@ -4784,9 +4931,15 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
                                          pflag, parallel_io)) {
                 int lw = *out_w;
                 int lh = *out_h;
-                if (paletted && !VK_UI_ExtensionIsPaletted(fallback_exts[i])) {
-                    VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl,
-                                                 &lw, &lh, pflag, parallel_io);
+                if (paletted && !VK_UI_ExtensionIsPaletted(fext)) {
+                    uint32_t dim_exts = stem_exts;
+                    if (pflag != FS_PATH_BASE && stem_buf[0]) {
+                        dim_exts |= FS_QueryStemExts(stem_buf, FS_PATH_BASE);
+                    }
+                    if (!orig_ext_bit || (dim_exts & orig_ext_bit)) {
+                        VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl,
+                                                     &lw, &lh, pflag, parallel_io);
+                    }
                 }
                 if (Com_GameIsPaintball2())
                     Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
@@ -4806,30 +4959,49 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
 // replacement preference and mod-before-base precedence without using the
 // generic image fallback list: a same-stem WAL is base wall data, never glow.
 static bool VK_UI_LoadGlowmapData(const char *canonical_name, imagetype_t type,
-                                  int *out_w, int *out_h, byte **out_rgba)
+                                  int *out_w, int *out_h, byte **out_rgba,
+                                  bool parallel_io)
 {
     static const char *const override_exts[] = { ".png", ".tga", ".dds", ".ktx2" };
+    static const uint32_t override_bits[] = {
+        FS_EXT_BIT_PNG, FS_EXT_BIT_TGA, FS_EXT_BIT_DDS, FS_EXT_BIT_KTX2
+    };
     const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
+    const int start_pass = FS_IsModActive() ? 0 : 1;
     const bool use_overrides = VK_UI_NeedOverrideImage(type, true);
     char candidate[MAX_QPATH];
+    char stem_buf[MAX_QPATH];
+    COM_StripExtension(stem_buf, canonical_name, sizeof(stem_buf));
 
-    for (int p = 0; p < 2; ++p) {
+    if (!parallel_io) {
+        FS_RefreshDirtyDirIndices();
+    }
+
+    for (int p = start_pass; p < 2; ++p) {
         const unsigned pflag = path_passes[p];
+        const uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, pflag) : UINT32_MAX;
+        if (stem_exts == FS_EXT_BIT_NONE) {
+            continue;
+        }
         if (use_overrides) {
             for (size_t i = 0; i < q_countof(override_exts); ++i) {
+                if (!(stem_exts & override_bits[i])) {
+                    continue;
+                }
                 Q_strlcpy(candidate, canonical_name, sizeof(candidate));
                 if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
                     continue;
                 }
                 if (VK_UI_LoadRgbaFromFileEx(candidate, type, false, out_w, out_h, out_rgba,
-                                             NULL, NULL, pflag, false)) {
+                                             NULL, NULL, pflag, parallel_io)) {
                     return true;
                 }
             }
         }
 
-        if (VK_UI_LoadRgbaFromFileEx(canonical_name, type, false, out_w, out_h, out_rgba,
-                                     NULL, NULL, pflag, false)) {
+        if ((stem_exts & FS_EXT_BIT_PCX) &&
+            VK_UI_LoadRgbaFromFileEx(canonical_name, type, false, out_w, out_h, out_rgba,
+                                     NULL, NULL, pflag, parallel_io)) {
             return true;
         }
     }
@@ -5119,7 +5291,7 @@ static void VK_UI_AssociateGlowmap(qhandle_t base_handle)
     // Glow companions preserve the default truecolour sibling preference,
     // then use the exact *_glow.pcx file. This is native Vulkan texture
     // registration and never uses a same-stem base WAL as glow data.
-    if (!VK_UI_LoadGlowmapData(glow_name, base->type, &width, &height, &rgba)) {
+    if (!VK_UI_LoadGlowmapData(glow_name, base->type, &width, &height, &rgba, false)) {
         VK_UI_GlowMissRecord(glow_name, base->type);
         return;
     }
@@ -5286,6 +5458,7 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -5371,6 +5544,7 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
     };
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(vk_ui.white_image);
     if (!image || !image->descriptor_set) {
@@ -5487,6 +5661,7 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -5611,6 +5786,8 @@ bool VK_UI_Init(vk_context_t *ctx)
     // This is shared renderer material policy, not an OpenGL route. Mark it
     // CVAR_FILES like OpenGL so image registrations refresh after a toggle.
     vk_r_glowmaps = Cvar_Get("r_glowmaps", "1", CVAR_FILES);
+    vk_r_override_textures = Cvar_Get("r_override_textures", "1", CVAR_FILES);
+    vk_r_texture_overrides = Cvar_Get("r_texture_overrides", "-1", CVAR_FILES);
     // The shared preference drives native samplers; vk_anisotropy remains a
     // Vulkan-specific compatibility alias for existing configs and scripts.
     VK_UI_RegisterAnisotropyCvars(ctx);
@@ -6419,6 +6596,7 @@ void VK_UI_BeginFrame(void)
 
     VK_UI_RefreshVirtualMetrics();
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     vk_ui.draw_count = 0;
     vk_ui.sdf_cmd_count = 0;
@@ -7152,6 +7330,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     char normalized[MAX_QPATH];
     const bool optional_or_2d = (flags & IF_OPTIONAL) || type == IT_PIC || type == IT_FONT;
@@ -7170,6 +7349,9 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
             VK_UI_TouchImage(existing->glow_image);
         }
         return (qhandle_t)(existing - vk_ui.images);
+    }
+    if (!(flags & IF_PERMANENT) && VK_UI_ImgMissCheck(normalized, type)) {
+        return optional_or_2d ? 0 : vk_ui.missing_image;
     }
     R_LoadPerf_RecordLruHit(false);
 
@@ -7192,6 +7374,9 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags, &compressed, false)) {
         R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
+        if (!(flags & IF_PERMANENT)) {
+            VK_UI_ImgMissRecord(normalized, type);
+        }
         if (optional_or_2d) {
             return 0;
         }
@@ -7250,10 +7435,41 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     return handle;
 }
 
+static void VK_UI_AttachPrefetchedGlowmap(qhandle_t base_handle, const char *glow_name,
+                                          int width, int height, const byte *rgba)
+{
+    vk_ui_image_t *base = VK_UI_ImageForHandle(base_handle);
+    if (!base || base->internal_glowmap || base->glow_image || !rgba || width <= 0 || height <= 0) {
+        return;
+    }
+
+    const imagetype_t type = base->type;
+    const imageflags_t flags = base->flags | IF_TURBULENT;
+    qhandle_t glow_handle = VK_UI_CreateImage(glow_name, type, flags, width, height, rgba);
+    if (!glow_handle) {
+        return;
+    }
+
+    vk_ui_image_t *glow = VK_UI_ImageForHandle(glow_handle);
+    base = VK_UI_ImageForHandle(base_handle);
+    if (!base || !glow) {
+        return;
+    }
+
+    glow->internal_glowmap = true;
+    base->glow_image = glow_handle;
+    if (!base->freshly_created) {
+        VK_Debug_RecordWaitIdle(true);
+        vkDeviceWaitIdle(vk_ui.ctx->device);
+    }
+    VK_UI_UpdateDescriptorSet(base);
+}
+
 typedef struct {
     char                 normalized[MAX_QPATH];
     imagetype_t          type;
     bool                 use_overrides;
+    bool                 want_glow;
     imageflags_t         flags;
     int                  width;
     int                  height;
@@ -7263,6 +7479,13 @@ typedef struct {
     imageflags_t         loaded_flags;
     r_compressed_image_t compressed;
     bool                 ok;
+    /* Parallel glowmap companion */
+    char                 glow_name[MAX_QPATH];
+    int                  glow_width;
+    int                  glow_height;
+    byte                *glow_rgba;
+    bool                 glow_ok;
+    bool                 glow_missing;
 } vk_ui_prefetch_item_t;
 
 typedef struct {
@@ -7284,12 +7507,41 @@ static void VK_UI_PrefetchWorkerFn(void *user, uint32_t begin, uint32_t end,
                                      &it->logical_width, &it->logical_height,
                                      &it->rgba, &it->loaded_flags,
                                      &it->compressed, true);
+        if (it->ok && it->want_glow) {
+            Q_strlcpy(it->glow_name, it->normalized, sizeof(it->glow_name));
+            if (VK_UI_ReplaceExtension(it->glow_name, sizeof(it->glow_name), "_glow.pcx")) {
+                if (VK_UI_LoadGlowmapData(it->glow_name, it->type,
+                                          &it->glow_width, &it->glow_height,
+                                          &it->glow_rgba, true) &&
+                    it->glow_rgba && it->glow_width > 0 && it->glow_height > 0) {
+                    if (it->type == IT_SKIN) {
+                        size_t pixel_count = 0;
+                        if (VK_UI_TexturePixelCount(it->glow_width, it->glow_height, &pixel_count)) {
+                            for (size_t k = 0; k < pixel_count; ++k) {
+                                byte *px = &it->glow_rgba[k * 4u];
+                                const float alpha = px[3] * (1.0f / 255.0f);
+                                px[0] = (byte)(px[0] * alpha);
+                                px[1] = (byte)(px[1] * alpha);
+                                px[2] = (byte)(px[2] * alpha);
+                            }
+                        }
+                    }
+                    it->glow_ok = true;
+                } else {
+                    free(it->glow_rgba);
+                    it->glow_rgba = NULL;
+                    it->glow_missing = true;
+                }
+            }
+        }
     }
 }
 
-void VK_UI_PrefetchMapImages(const char *const *paths,
-                             const imageflags_t *flags_arr,
-                             uint32_t count, imagetype_t type)
+static void VK_UI_PrefetchBatchInternal(const char *const *paths,
+                                        const imagetype_t *types_arr,
+                                        imagetype_t default_type,
+                                        const imageflags_t *flags_arr,
+                                        uint32_t count)
 {
     if (!vk_ui.initialized || !paths || count < 2u ||
         !FS_ParallelIoEnabled() || !Jobs_IsThreaded()) {
@@ -7297,11 +7549,14 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     vk_ui_prefetch_item_t *items = calloc(count, sizeof(*items));
     if (!items) {
         return;
     }
+
+    const bool glow_enabled = vk_r_glowmaps && vk_r_glowmaps->integer;
 
     uint32_t dedup_cap = 64u;
     while (dedup_cap < count * 2u && dedup_cap < (1u << 20)) {
@@ -7318,6 +7573,14 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         if (!paths[i] || !*paths[i]) {
             continue;
         }
+        const imagetype_t type = types_arr ? types_arr[i] : default_type;
+        if (type == IT_SKY) {
+            continue;
+        }
+        const imageflags_t fl = flags_arr ? flags_arr[i] : ((type == IT_WALL) ? IF_REPEAT : IF_NONE);
+        if (fl & IF_SPECIAL) {
+            continue;
+        }
         char normalized[MAX_QPATH];
         if (!VK_UI_NormalizeImagePath(normalized, sizeof(normalized), paths[i], type)) {
             continue;
@@ -7325,9 +7588,12 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         if (VK_UI_FindImageByName(normalized, type)) {
             continue;
         }
+        if (!(fl & IF_PERMANENT) && VK_UI_ImgMissCheck(normalized, type)) {
+            continue;
+        }
         bool dup = false;
         if (dedup_ht) {
-            uint32_t h = 2166136261u;
+            uint32_t h = 2166136261u ^ ((uint32_t)type * 16777619u);
             for (const unsigned char *s = (const unsigned char *)normalized; *s; ++s) {
                 unsigned char c = *s;
                 if (c >= 'A' && c <= 'Z') {
@@ -7337,7 +7603,8 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
             }
             uint32_t slot = h & dedup_mask;
             while (dedup_ht[slot] >= 0) {
-                if (!Q_stricmp(items[dedup_ht[slot]].normalized, normalized)) {
+                const vk_ui_prefetch_item_t *cand = &items[dedup_ht[slot]];
+                if (cand->type == type && !Q_stricmp(cand->normalized, normalized)) {
                     dup = true;
                     break;
                 }
@@ -7348,7 +7615,7 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
             }
         } else {
             for (uint32_t k = 0; k < unique; ++k) {
-                if (!Q_stricmp(items[k].normalized, normalized)) {
+                if (items[k].type == type && !Q_stricmp(items[k].normalized, normalized)) {
                     dup = true;
                     break;
                 }
@@ -7362,7 +7629,8 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         const bool ppal = VK_UI_ExtensionIsPaletted(pext);
         items[unique].type = type;
         items[unique].use_overrides = VK_UI_NeedOverrideImage(type, ppal);
-        items[unique].flags = flags_arr ? flags_arr[i] : IF_REPEAT;
+        items[unique].flags = fl;
+        items[unique].want_glow = glow_enabled && (type == IT_WALL || type == IT_SKIN);
         unique++;
     }
     free(dedup_ht);
@@ -7378,20 +7646,25 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         for (uint32_t i = 0; i < unique; ++i) {
             vk_ui_prefetch_item_t *it = &items[i];
             if (!it->ok) {
+                if (!(it->flags & IF_PERMANENT)) {
+                    VK_UI_ImgMissRecord(it->normalized, it->type);
+                }
                 R_FreeCompressedImage(&it->compressed, free);
                 free(it->rgba);
+                free(it->glow_rgba);
                 continue;
             }
-            if (VK_UI_FindImageByName(it->normalized, type)) {
+            if (VK_UI_FindImageByName(it->normalized, it->type)) {
                 R_FreeCompressedImage(&it->compressed, free);
                 free(it->rgba);
+                free(it->glow_rgba);
                 continue;
             }
             R_LoadPerf_RecordLruHit(false);
             qhandle_t handle = 0;
             uint64_t t_up = R_LoadPerf_BeginStage();
             if (it->compressed.data) {
-                handle = VK_UI_CreateCompressedImage(it->normalized, type,
+                handle = VK_UI_CreateCompressedImage(it->normalized, it->type,
                                                      it->flags | it->loaded_flags,
                                                      &it->compressed);
                 if (handle) {
@@ -7402,7 +7675,7 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                     if (R_DecodeCompressedToRGBA(&it->compressed, &fallback_rgba,
                                                  &has_alpha, malloc) == Q_ERR_SUCCESS &&
                         fallback_rgba) {
-                        handle = VK_UI_CreateImage(it->normalized, type,
+                        handle = VK_UI_CreateImage(it->normalized, it->type,
                                                    it->flags | it->loaded_flags,
                                                    (int)it->compressed.width,
                                                    (int)it->compressed.height,
@@ -7412,15 +7685,14 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                 }
                 R_FreeCompressedImage(&it->compressed, free);
             } else if (it->rgba) {
-                handle = VK_UI_CreateImage(it->normalized, type,
+                handle = VK_UI_CreateImage(it->normalized, it->type,
                                            it->flags | it->loaded_flags,
                                            it->width, it->height, it->rgba);
-                if (handle && R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN)) {
+                if (handle && R_Material_IsActive() && (it->type == IT_WALL || it->type == IT_SKIN)) {
                     VK_UI_EnsureImagePbr(handle, it->rgba, it->width, it->height, 0, 0);
                 }
                 free(it->rgba);
             }
-            R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
 
             if (handle) {
                 vk_ui_image_t *created = VK_UI_ImageForHandle(handle);
@@ -7428,18 +7700,52 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                     created->logical_width = it->logical_width;
                     created->logical_height = it->logical_height;
                 }
-                VK_UI_AssociateGlowmap(handle);
-                // VK_UI_AssociateGlowmap may grow vk_ui.images via realloc; re-fetch before dereferencing.
+                if (it->glow_ok && it->glow_rgba) {
+                    VK_UI_AttachPrefetchedGlowmap(handle, it->glow_name,
+                                                  it->glow_width, it->glow_height,
+                                                  it->glow_rgba);
+                    free(it->glow_rgba);
+                    it->glow_rgba = NULL;
+                } else {
+                    free(it->glow_rgba);
+                    it->glow_rgba = NULL;
+                    if (it->glow_missing && it->glow_name[0]) {
+                        VK_UI_GlowMissRecord(it->glow_name, it->type);
+                    } else if (it->want_glow) {
+                        VK_UI_AssociateGlowmap(handle);
+                    }
+                }
                 created = VK_UI_ImageForHandle(handle);
-                if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+                if (R_Material_IsActive() && (it->type == IT_WALL || it->type == IT_SKIN) &&
                     created && !created->pbr_built_mode) {
                     VK_UI_EnsureImagePbr(handle, NULL, 0, 0, 0, 0);
                 }
+            } else {
+                free(it->glow_rgba);
             }
+            R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
         }
     }
 
     free(items);
+}
+
+void VK_UI_PrefetchMapImages(const char *const *paths,
+                             const imageflags_t *flags_arr,
+                             uint32_t count, imagetype_t type)
+{
+    VK_UI_PrefetchBatchInternal(paths, NULL, type, flags_arr, count);
+}
+
+void VK_UI_PrefetchImages(const char *const *paths,
+                          const imagetype_t *types,
+                          const imageflags_t *flags_arr,
+                          int count)
+{
+    if (!paths || count < 2) {
+        return;
+    }
+    VK_UI_PrefetchBatchInternal(paths, types, IT_PIC, flags_arr, (uint32_t)count);
 }
 
 qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *pic,
@@ -7450,6 +7756,7 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**raw**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
@@ -8098,6 +8405,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**raw_hdr**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
@@ -8167,6 +8475,7 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**lightmap**";
     const VkFormat target_fmt = is_rgba16f ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
@@ -8501,6 +8810,7 @@ VkDescriptorSet VK_UI_GetDescriptorSetForImage(qhandle_t pic)
     }
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -8560,6 +8870,7 @@ bool VK_UI_GetMaterialImageInfos(qhandle_t pic,
         return false;
     }
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -8947,6 +9258,7 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
         return;
 
     VK_UI_EnsureDefaultImages();
+    FS_RefreshDirtyDirIndices();
     qhandle_t pic = texture;
     VK_UI_ResolvePic(&pic);
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);

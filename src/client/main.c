@@ -4271,6 +4271,7 @@ void CL_Init(void)
     cls.key_dest = KEY_CONSOLE;
 
     CL_InitLocal();
+    S_PreopenAudioAsync();
     CL_InitRefresh();
     CL_SyncModUserinfo();
 
@@ -4337,6 +4338,8 @@ void CL_Shutdown(void)
     isdown = true;
 
     if (!cl_running || !cl_running->integer) {
+        S_CancelAudioPreopen();
+        isdown = false;
         return;
     }
 

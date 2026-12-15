@@ -273,6 +273,7 @@ typedef struct {
     bool                        csqc_consumed[6];
 
     // Frame timing & raw telemetry
+    bool                        deferred_start;
     unsigned                    last_frame_ms;
     uint64_t                    last_frame_us;
     cvar_t                      *in_synthetic_cvar;
@@ -1662,6 +1663,8 @@ static void IN_Gamepad_RefreshDevices(void)
 
 static void IN_Gamepad_StartSubsystem(void)
 {
+    gp.deferred_start = false;
+
     if (Com_IsHeadless())
         return;
 
@@ -1682,6 +1685,7 @@ static void IN_Gamepad_StartSubsystem(void)
 
 static void IN_Gamepad_StopSubsystem(void)
 {
+    gp.deferred_start = false;
     IN_Gamepad_CloseAllSlots();
     IN_Gamepad_ResetState();
 
@@ -2128,7 +2132,12 @@ void IN_Gamepad_Init(void)
     in_gamepadIndex->changed = in_gamepad_index_changed;
 
     if (in_gamepad->integer) {
-        IN_Gamepad_StartSubsystem();
+        /* Defer SDL joystick/gamepad HID & XInput enumeration out of CL_Init
+         * until the first live IN_Gamepad_Frame() tick so startup and initial
+         * map loads do not block on OS device probing. */
+        if (!Com_IsHeadless()) {
+            gp.deferred_start = true;
+        }
     } else {
         IN_Gamepad_StopSubsystem();
     }
@@ -2178,6 +2187,10 @@ void IN_Gamepad_Frame(void)
         in_haptic_params_t hp = IN_Gamepad_BuildHapticParams();
         IN_Haptic_Step(&gp.haptics, dt_sec, IN_Gamepad_IsGyroAimingActive(), gp.gyro.last_active_dps, &hp);
         return;
+    }
+
+    if (gp.deferred_start && in_gamepad && in_gamepad->integer) {
+        IN_Gamepad_StartSubsystem();
     }
 
     if (gp.sdl_subsystem_active) {

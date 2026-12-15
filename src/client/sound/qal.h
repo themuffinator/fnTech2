@@ -104,6 +104,8 @@ typedef const ALchar *(AL_APIENTRY *LPALGETSTRINGISOFT)(ALenum pname, ALsizei in
 #endif
 QALAPI LPALGETSTRINGISOFT qalGetStringiSOFT;
 
+void QAL_StartAsyncPreopen(void);
+void QAL_CancelAsyncPreopen(void);
 int QAL_Init(void);
 void QAL_Shutdown(void);
 int QAL_GetSampleRate(void);

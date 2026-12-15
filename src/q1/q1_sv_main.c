@@ -268,24 +268,80 @@ void Q1_NET_GetPlayerInfoCallback(int active_index, char *name_out, size_t name_
  * Precache index helpers
  * ========================================================================= */
 
+#define Q1_PRECACHE_HASH_BITS 13u
+#define Q1_PRECACHE_HASH_SIZE (1u << Q1_PRECACHE_HASH_BITS) /* 8192 (> 2x Q1_MAX_MODELS/SOUNDS) */
+#define Q1_PRECACHE_HASH_MASK (Q1_PRECACHE_HASH_SIZE - 1u)
+
+typedef struct {
+    int16_t slots[Q1_PRECACHE_HASH_SIZE];
+    int     indexed_count;
+    char    first_entry[MAX_QPATH];
+} q1_precache_index_t;
+
+static q1_precache_index_t q1_model_idx_cache;
+static q1_precache_index_t q1_sound_idx_cache;
+
+static uint32_t q1_precache_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        h ^= (unsigned char)*s;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void q1_precache_sync(q1_precache_index_t *cache,
+                             const char table[][MAX_QPATH], int max_items)
+{
+    /* Detect map reset whenever slot 1 changes or shrinks */
+    if (cache->indexed_count <= 0 ||
+        strcmp(cache->first_entry, table[1]) != 0 ||
+        (cache->indexed_count < max_items && !table[cache->indexed_count][0])) {
+        memset(cache->slots, 0, sizeof(cache->slots));
+        cache->indexed_count = 0;
+        Q_strlcpy(cache->first_entry, table[1], sizeof(cache->first_entry));
+    }
+
+    int start = (cache->indexed_count > 0) ? (cache->indexed_count + 1) : 1;
+    for (int i = start; i < max_items && table[i][0]; i++) {
+        uint32_t pos = q1_precache_hash(table[i]) & Q1_PRECACHE_HASH_MASK;
+        while (cache->slots[pos] != 0) {
+            int existing = cache->slots[pos];
+            if (!strcmp(table[existing], table[i]))
+                goto next_item;
+            pos = (pos + 1u) & Q1_PRECACHE_HASH_MASK;
+        }
+        cache->slots[pos] = (int16_t)i;
+    next_item:
+        cache->indexed_count = i;
+    }
+}
+
 int Q1_SV_ModelIndex(const char *name)
 {
-    if (!name || !name[0]) return 0;
-    for (int i = 1; i < Q1_MAX_MODELS && q1_sv.model_precache[i][0]; i++) {
-        if (!strcmp(q1_sv.model_precache[i], name)) {
-            return i;
-        }
+    if (!name || !name[0] || !q1_sv.model_precache[1][0]) return 0;
+    q1_precache_sync(&q1_model_idx_cache, q1_sv.model_precache, Q1_MAX_MODELS);
+    uint32_t pos = q1_precache_hash(name) & Q1_PRECACHE_HASH_MASK;
+    while (q1_model_idx_cache.slots[pos] != 0) {
+        int idx = q1_model_idx_cache.slots[pos];
+        if (!strcmp(q1_sv.model_precache[idx], name))
+            return idx;
+        pos = (pos + 1u) & Q1_PRECACHE_HASH_MASK;
     }
     return 0;
 }
 
 int Q1_SV_SoundIndex(const char *name)
 {
-    if (!name || !name[0]) return 0;
-    for (int i = 1; i < Q1_MAX_SOUNDS && q1_sv.sound_precache[i][0]; i++) {
-        if (!strcmp(q1_sv.sound_precache[i], name)) {
-            return i;
-        }
+    if (!name || !name[0] || !q1_sv.sound_precache[1][0]) return 0;
+    q1_precache_sync(&q1_sound_idx_cache, q1_sv.sound_precache, Q1_MAX_SOUNDS);
+    uint32_t pos = q1_precache_hash(name) & Q1_PRECACHE_HASH_MASK;
+    while (q1_sound_idx_cache.slots[pos] != 0) {
+        int idx = q1_sound_idx_cache.slots[pos];
+        if (!strcmp(q1_sv.sound_precache[idx], name))
+            return idx;
+        pos = (pos + 1u) & Q1_PRECACHE_HASH_MASK;
     }
     return 0;
 }

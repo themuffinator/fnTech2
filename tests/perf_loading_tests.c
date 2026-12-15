@@ -15,7 +15,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/blue_noise.h"
 #include "renderer/ktx2.h"
 #include "renderer/load_profiler.h"
+#include "renderer/md5_loader.h"
 #include "renderer/tex_lru.h"
+#include "format/md2.h"
 #include "system/system.h"
 
 #include <math.h>
@@ -404,14 +406,282 @@ static void test_blue_noise_baked_table(void)
           "channel 1 (0,0) matches toroidal offset (23,41)");
 }
 
+typedef struct {
+    uint32_t count;
+    uint32_t stop_at;
+} walk_counter_t;
+
+static bool test_walk_cb(const char *rel_path, size_t len, void *user)
+{
+    walk_counter_t *wc = (walk_counter_t *)user;
+    if (!rel_path || len == 0)
+        return false;
+    wc->count++;
+    if (wc->stop_at > 0 && wc->count >= wc->stop_at)
+        return false;
+    return true;
+}
+
+static void test_vfs_dir_index_r2(void)
+{
+    fs_dir_index_t *idx = FS_DirIndex_Create(16);
+    CHECK(idx != NULL, "FS_DirIndex_Create r2 succeeds");
+    CHECK(FS_DirIndex_AllExtMask(idx) == 0u, "empty index AllExtMask is 0");
+
+    CHECK(FS_DirIndex_Insert(idx, "models/props/crate.glb"), "insert GLB");
+    CHECK(FS_DirIndex_Insert(idx, "gfx/palette.lmp"), "insert LMP");
+    CHECK(FS_DirIndex_Insert(idx, "textures/ui/btn.bmp"), "insert BMP");
+    CHECK(FS_DirIndex_Insert(idx, "textures/h2/wall.m8"), "insert M8");
+    CHECK(FS_DirIndex_Insert(idx, "textures/h2/wall.m32"), "insert M32");
+    CHECK(FS_DirIndex_Insert(idx, "models/monsters/soldier/tris.md5mesh"), "insert MD5MESH");
+    CHECK(FS_DirIndex_Insert(idx, "models/monsters/soldier/tris.md5anim"), "insert MD5ANIM");
+    CHECK(FS_DirIndex_Insert(idx, "models/monsters/soldier/tris.md5scale"), "insert MD5SCALE");
+
+    uint32_t all = FS_DirIndex_AllExtMask(idx);
+    uint32_t expected_all = FS_EXT_BIT_GLB | FS_EXT_BIT_LMP | FS_EXT_BIT_BMP |
+                            FS_EXT_BIT_M8 | FS_EXT_BIT_M32 | FS_EXT_BIT_MD5 |
+                            FS_EXT_BIT_MD5ANIM | FS_EXT_BIT_MD5SCALE;
+    CHECK((all & expected_all) == expected_all, "AllExtMask contains all Round 2 extension bits");
+    CHECK((all & FS_EXT_BIT_KTX2) == 0u, "AllExtMask excludes absent extensions");
+
+    char norm[MAX_QPATH];
+    uint64_t h = 0;
+    size_t nlen = FS_DirIndex_NormalizeAndHash("Models\\Monsters\\Soldier\\Tris.MD5ANIM", norm, sizeof(norm), &h);
+    CHECK(nlen > 0 && FS_DirIndex_ContainsPrehashed(idx, norm, nlen, h),
+          "ContainsPrehashed matches normalized uppercase path");
+
+    size_t slen = FS_DirIndex_NormalizeAndHash("models/monsters/soldier/tris", norm, sizeof(norm), &h);
+    uint32_t stem_mask = FS_DirIndex_QueryStemExtsPrehashed(idx, norm, slen, h);
+    CHECK(stem_mask == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM | FS_EXT_BIT_MD5SCALE),
+          "QueryStemExtsPrehashed returns exact MD5 trio mask");
+    CHECK(stem_mask == FS_DirIndex_QueryStemExts(idx, "models/monsters/soldier/tris"),
+          "QueryStemExtsPrehashed matches QueryStemExts");
+
+    walk_counter_t wc_all = { 0, 0 };
+    FS_DirIndex_Walk(idx, test_walk_cb, &wc_all);
+    CHECK(wc_all.count == 8u, "FS_DirIndex_Walk visits all 8 inserted entries");
+
+    walk_counter_t wc_stop = { 0, 3 };
+    FS_DirIndex_Walk(idx, test_walk_cb, &wc_stop);
+    CHECK(wc_stop.count == 3u, "FS_DirIndex_Walk honors early-stop callback");
+
+    FS_DirIndex_Destroy(idx);
+}
+
+static void test_md5_fast_parsers_and_loader(void)
+{
+    /* Fast float parser parity */
+    const char *s = "  -0.125 42.5 +1.5e-3 -2.25E+2 0 .75  ";
+    const float expected[6] = { -0.125f, 42.5f, 1.5e-3f, -225.0f, 0.0f, 0.75f };
+    for (int i = 0; i < 6; i++) {
+        float v = 0.0f;
+        CHECK(R_MD5_ParseFloatFast(&s, &v), "R_MD5_ParseFloatFast parses valid float");
+        CHECK(fabsf(v - expected[i]) <= 1e-5f * (1.0f + fabsf(expected[i])),
+              "R_MD5_ParseFloatFast matches expected float value");
+    }
+    const char *bad_f = "notanumber";
+    float fv = 0.0f;
+    CHECK(!R_MD5_ParseFloatFast(&bad_f, &fv), "R_MD5_ParseFloatFast rejects non-number");
+
+    /* Fast uint / int parsers with bounds */
+    const char *su = " 0 123 999 ";
+    uint32_t uv = 0;
+    CHECK(R_MD5_ParseUintFast(&su, 0, 1000, &uv) && uv == 0u, "ParseUintFast 0");
+    CHECK(R_MD5_ParseUintFast(&su, 0, 1000, &uv) && uv == 123u, "ParseUintFast 123");
+    CHECK(!R_MD5_ParseUintFast(&su, 0, 500, &uv), "ParseUintFast rejects > max");
+
+    const char *si = " -1 7 ";
+    int32_t iv = 0;
+    CHECK(R_MD5_ParseIntFast(&si, -1, 10, &iv) && iv == -1, "ParseIntFast -1");
+    CHECK(R_MD5_ParseIntFast(&si, -1, 10, &iv) && iv == 7, "ParseIntFast 7");
+
+    /* Minimal valid MD5 mesh + anim + optional .md5scale */
+    static const char *const kTestMesh =
+        "MD5Version 10\n"
+        "commandline \"\"\n"
+        "numJoints 2\n"
+        "numMeshes 1\n"
+        "joints {\n"
+        "  \"root\" -1 ( 0 0 0 ) ( 0 0 0 )\n"
+        "  \"tip\" 0 ( 0 0 10 ) ( 0 0 0 )\n"
+        "}\n"
+        "mesh {\n"
+        "  shader \"models/test/skin\"\n"
+        "  numverts 3\n"
+        "  vert 0 ( 0.0 0.0 ) 0 1\n"
+        "  vert 1 ( 1.0 0.0 ) 1 1\n"
+        "  vert 2 ( 0.0 1.0 ) 2 1\n"
+        "  numtris 1\n"
+        "  tri 0 0 1 2\n"
+        "  numweights 3\n"
+        "  weight 0 0 1.0 ( 0 0 0 )\n"
+        "  weight 1 0 1.0 ( 16 0 0 )\n"
+        "  weight 2 1 1.0 ( 0 16 0 )\n"
+        "}\n";
+
+    static const char *const kTestAnim =
+        "MD5Version 10\n"
+        "commandline \"\"\n"
+        "numFrames 2\n"
+        "numJoints 2\n"
+        "frameRate 24\n"
+        "numAnimatedComponents 1\n"
+        "hierarchy {\n"
+        "  \"root\" -1 0 0\n"
+        "  \"tip\" 0 4 0\n"
+        "}\n"
+        "bounds {\n"
+        "  ( 0 0 0 ) ( 16 16 10 )\n"
+        "  ( 0 0 0 ) ( 16 16 12 )\n"
+        "}\n"
+        "baseframe {\n"
+        "  ( 0 0 0 ) ( 0 0 0 )\n"
+        "  ( 0 0 10 ) ( 0 0 0 )\n"
+        "}\n"
+        "frame 0 {\n"
+        "  10.0\n"
+        "}\n"
+        "frame 1 {\n"
+        "  12.0\n"
+        "}\n";
+
+    static const char *const kTestScale =
+        "{\"tip\":{\"0\":1.5,\"1\":1.5}}\n";
+
+    r_md5_parse_opts_t opts = {
+        .max_verts = 65535u,
+        .max_indices = 65535u * 3u,
+        .max_weights = 8192u,
+        .max_frames = 1024u,
+        .subdiv_level = 0,
+        .subdiv_crease_deg = 0.0f,
+        .q1_split_player_weapons = false,
+    };
+    r_md5_parsed_t parsed;
+    char err[256] = { 0 };
+    CHECK(R_MD5_Parse(kTestMesh, kTestAnim, kTestScale, strlen(kTestScale), &opts, &parsed, err, sizeof(err)),
+          "R_MD5_Parse succeeds on synthetic mesh+anim+scale");
+    CHECK(parsed.num_meshes == 1u && parsed.num_joints == 2u && parsed.num_frames == 2u,
+          "R_MD5_Parse counts match 1 mesh, 2 joints, 2 frames");
+    if (parsed.num_meshes == 1u && parsed.meshes && parsed.skeleton_frames) {
+        const r_md5_mesh_t *m = &parsed.meshes[0];
+        CHECK(m->num_verts == 3u && m->num_indices == 3u && m->num_weights == 3u,
+              "R_MD5_Parse mesh counts match");
+        float nlen0 = VectorLength(m->vertices[0].normal);
+        CHECK(fabsf(nlen0 - 1.0f) < 1e-3f, "R_MD5_Parse computed unit bind-pose normal");
+        /* Frame 1 tip joint z animated to 12.0 and scaled to 1.5 by .md5scale */
+        const r_md5_joint_t *tip_f1 = &parsed.skeleton_frames[1 * parsed.num_joints + 1];
+        CHECK(fabsf(tip_f1->pos[2] - 12.0f) < 1e-4f, "R_MD5_Parse animated joint z component");
+        CHECK(fabsf(tip_f1->scale - 1.5f) < 1e-4f, "R_MD5_Parse applied .md5scale override");
+    }
+    R_MD5_FreeParsed(&parsed);
+
+    /* Corrupt MD5 rejection */
+    CHECK(!R_MD5_Parse("MD5Version 99\n", kTestAnim, NULL, 0, &opts, &parsed, err, sizeof(err)),
+          "R_MD5_Parse rejects unsupported MD5Version");
+}
+
+static void test_md2_meta_and_bounds(void)
+{
+    /* Construct minimal valid IDP2 v8 binary with 2 skins, 2 frames, 3 verts */
+    const uint32_t num_skins = 2;
+    const uint32_t num_verts = 3;
+    const uint32_t num_frames = 2;
+    const uint32_t ofs_skins = (uint32_t)sizeof(dmd2header_t);
+    const uint32_t framesize = (uint32_t)(offsetof(dmd2frame_t, verts) + num_verts * sizeof(dmd2trivertx_t));
+    const uint32_t ofs_frames = ofs_skins + num_skins * MD2_MAX_SKINNAME;
+    const uint32_t ofs_end = ofs_frames + num_frames * framesize;
+
+    byte *buf = (byte *)calloc(1, ofs_end);
+    CHECK(buf != NULL, "alloc synthetic MD2 buffer");
+
+    dmd2header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.ident = LittleLong(MD2_IDENT);
+    hdr.version = LittleLong(MD2_VERSION);
+    hdr.skinwidth = LittleLong(64);
+    hdr.skinheight = LittleLong(64);
+    hdr.framesize = LittleLong(framesize);
+    hdr.num_skins = LittleLong(num_skins);
+    hdr.num_xyz = LittleLong(num_verts);
+    hdr.num_st = LittleLong(3);
+    hdr.num_tris = LittleLong(1);
+    hdr.num_frames = LittleLong(num_frames);
+    hdr.ofs_skins = LittleLong(ofs_skins);
+    hdr.ofs_st = LittleLong(ofs_frames);
+    hdr.ofs_tris = LittleLong(ofs_frames);
+    hdr.ofs_frames = LittleLong(ofs_frames);
+    hdr.ofs_end = LittleLong(ofs_end);
+    memcpy(buf, &hdr, sizeof(hdr));
+
+    memcpy(buf + ofs_skins, "models/test/skin0.pcx", 22);
+    memcpy(buf + ofs_skins + MD2_MAX_SKINNAME, "models/test/skin1.pcx", 22);
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        dmd2frame_t *fr = (dmd2frame_t *)(buf + ofs_frames + f * framesize);
+        fr->scale[0] = LittleFloat(0.5f);
+        fr->scale[1] = LittleFloat(0.5f);
+        fr->scale[2] = LittleFloat(1.0f);
+        fr->translate[0] = LittleFloat(-10.0f);
+        fr->translate[1] = LittleFloat(-10.0f);
+        fr->translate[2] = LittleFloat((float)f * 2.0f);
+        fr->verts[0].v[0] = 0;  fr->verts[0].v[1] = 0;  fr->verts[0].v[2] = 0;
+        fr->verts[1].v[0] = 40; fr->verts[1].v[1] = 0;  fr->verts[1].v[2] = 0;
+        fr->verts[2].v[0] = 0;  fr->verts[2].v[1] = 40; fr->verts[2].v[2] = 20;
+    }
+
+    r_md2_meta_t meta;
+    CHECK(R_MD2_ParseMetaAndBounds(buf, ofs_end, &meta), "R_MD2_ParseMetaAndBounds parses valid MD2");
+    CHECK(meta.num_skins == 2u && meta.num_frames == 2u, "MD2 meta skin/frame counts match");
+    if (meta.skin_names && meta.frames && meta.num_skins == 2u && meta.num_frames == 2u) {
+        CHECK(strcmp(meta.skin_names[0], "models/test/skin0.pcx") == 0 &&
+              strcmp(meta.skin_names[1], "models/test/skin1.pcx") == 0,
+              "MD2 meta skin names match");
+        CHECK(fabsf(meta.frames[0].bounds[0][0] - (-10.0f)) < 1e-4f &&
+              fabsf(meta.frames[0].bounds[1][0] - 10.0f) < 1e-4f &&
+              fabsf(meta.frames[1].bounds[1][2] - 22.0f) < 1e-4f &&
+              meta.frames[0].radius > 10.0f,
+              "MD2 meta bounds and radius match");
+    }
+    R_MD2_FreeMeta(&meta);
+
+    /* Reject truncated / bad magic */
+    CHECK(!R_MD2_ParseMetaAndBounds(buf, 16, &meta), "R_MD2_ParseMetaAndBounds rejects truncated header");
+    buf[0] ^= 0xffu;
+    CHECK(!R_MD2_ParseMetaAndBounds(buf, ofs_end, &meta), "R_MD2_ParseMetaAndBounds rejects bad ident");
+    free(buf);
+}
+
+static void test_load_profiler_map_lights(void)
+{
+    R_LoadPerf_BeginMap("ml_test", "gl");
+    R_LoadPerf_AddStageUsec(LOAD_STAGE_MAP_LIGHTS, 1234ULL);
+    R_LoadPerf_EndMap();
+
+    r_load_perf_report_t rep;
+    R_LoadPerf_GetLastReport(&rep);
+    CHECK(rep.stage_calls[LOAD_STAGE_MAP_LIGHTS] == 1u &&
+          rep.stage_us[LOAD_STAGE_MAP_LIGHTS] == 1234ULL,
+          "LOAD_STAGE_MAP_LIGHTS counter and duration recorded");
+
+    char json[1024];
+    R_LoadPerf_FormatJson(&rep, json, sizeof(json));
+    CHECK(strstr(json, "\"map_lights\":") != NULL,
+          "R_LoadPerf_FormatJson includes map_lights stage");
+}
+
 int main(void)
 {
     test_vfs_dir_index();
+    test_vfs_dir_index_r2();
     test_ktx2_valid_and_corrupt();
     test_cross_map_lru_retention();
     test_concurrent_decompression_determinism();
     test_load_profiler_lockfree_atomics();
+    test_load_profiler_map_lights();
     test_blue_noise_baked_table();
+    test_md5_fast_parsers_and_loader();
+    test_md2_meta_and_bounds();
 
     if (g_failures) {
         fprintf(stderr, "perf_loading_tests: %d failure(s)\n", g_failures);

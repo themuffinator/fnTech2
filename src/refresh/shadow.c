@@ -2402,7 +2402,12 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
                                          float backlerp,
                                          float frontlerp,
                                          uint16_t hidden_mesh_mask) {
-  if (!model->buffers[0] || !model->buffers[1]) {
+  if (model->md2_deferred) {
+    MOD_EnsureMD2Loaded((model_t *)model);
+  }
+  GLuint vb = model->md2_buffers[0] ? model->md2_buffers[0] : model->buffers[0];
+  GLuint ib = model->md2_buffers[1] ? model->md2_buffers[1] : model->buffers[1];
+  if (!vb || !ib) {
     return false;
   }
 
@@ -2438,8 +2443,8 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
   GL_LoadUniforms();
 
   GL_BindArrays(VA_NONE);
-  GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
-  GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+  GL_BindBuffer(GL_ARRAY_BUFFER, vb);
+  GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
   GL_ArrayBits(BIT(VERT_ATTR_MESH_NEW_POS) | BIT(VERT_ATTR_MESH_OLD_POS));
 
   if (gl_shadow.active_program != prog) {
@@ -2452,6 +2457,9 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
   }
   GL_Shadow_SetCullState(true, view, transform->reflected);
 
+  if (model->md2_deferred) {
+    MOD_EnsureMD2Loaded((model_t *)model);
+  }
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
     if (mesh_index < 16 && (hidden_mesh_mask & (1u << mesh_index))) {
       continue;
@@ -2530,6 +2538,9 @@ static bool GL_Shadow_DrawAliasCaster(int caster_index,
   }
 #endif
 
+  if (model->md2_deferred) {
+    MOD_EnsureMD2Loaded((model_t *)model);
+  }
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
     if ((mesh_index < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(mesh_index))) ||
         (mesh_index < 16 && (ent->hidden_mesh_mask & (1u << mesh_index)))) {

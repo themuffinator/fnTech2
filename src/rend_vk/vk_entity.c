@@ -26,6 +26,7 @@ Copyright (C) 2026
 #include "renderer/light_cookies.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/md5_loader.h"
 #include "renderer/model_subdiv.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
@@ -255,6 +256,7 @@ typedef struct {
 #if USE_MD5
     vk_md5_t md5;
 #endif
+    bool md2_deferred;
 } vk_model_t;
 
 typedef struct {
@@ -501,6 +503,102 @@ typedef struct {
     VkPipelineStageFlags destination_stage;
 } vk_entity_static_upload_t;
 
+typedef enum {
+    VK_ENTITY_BLEND_OPAQUE,
+    VK_ENTITY_BLEND_REFLECT_OPAQUE,
+    VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP,
+    VK_ENTITY_BLEND_OPAQUE_ALPHATEST,
+    VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
+    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT,
+    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG,
+    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE,
+    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
+    VK_ENTITY_BLEND_CUTOUT,
+    VK_ENTITY_BLEND_ALPHA,
+    VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE,
+    VK_ENTITY_BLEND_ADDITIVE,
+    VK_ENTITY_BLEND_MOD2X,
+    VK_ENTITY_BLEND_CELSHADING,
+    VK_ENTITY_BLEND_FLARE,
+    VK_ENTITY_BLEND_OCCLUSION,
+} vk_entity_blend_t;
+
+typedef enum {
+    VK_ENTITY_STENCIL_NONE = 0,
+    // The dedicated bloom attachment cannot replay equal alias depth values
+    // reliably on every Vulkan depth format, so additive rim emission is
+    // extracted in its own depth-disabled pipeline.
+    VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+    VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
+    VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
+    VK_ENTITY_STENCIL_PLANAR_SHADOW,
+} vk_entity_stencil_t;
+
+typedef enum {
+    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC = 0,
+    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
+    VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
+    VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE,
+    VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM,
+#if USE_MD5
+    VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
+#endif
+} vk_entity_vertex_layout_t;
+
+#define VK_ENTITY_MAX_CACHED_SHADER_MODULES 48u
+
+typedef struct {
+    const uint32_t *code;
+    size_t          size;
+    VkShaderModule  module;
+} vk_entity_shader_cache_entry_t;
+
+typedef enum {
+    VK_ENT_LAZY_OPAQUE_NO_DEPTH_WRITE = 0,
+    VK_ENT_LAZY_CUTOUT,
+    VK_ENT_LAZY_ALPHA_DEPTH_WRITE,
+    VK_ENT_LAZY_MOD2X,
+    VK_ENT_LAZY_FLARE,
+    VK_ENT_LAZY_OCCLUSION,
+    VK_ENT_LAZY_CELSHADING,
+    VK_ENT_LAZY_PLANAR_SHADOW,
+    VK_ENT_LAZY_OUTLINE_LOS_MASK,
+    VK_ENT_LAZY_OUTLINE_LOS_SHELL,
+    VK_ENT_LAZY_OUTLINE_XRAY_MASK,
+    VK_ENT_LAZY_OUTLINE_XRAY_SHELL_VIS,
+    VK_ENT_LAZY_OUTLINE_XRAY_SHELL_OCC,
+    VK_ENT_LAZY_GPU_MD2_ALPHA,
+    VK_ENT_LAZY_GPU_MD2_ADDITIVE,
+    VK_ENT_LAZY_GPU_MD2_CELSHADING,
+    VK_ENT_LAZY_GPU_MD2_PLANAR_SHADOW,
+    VK_ENT_LAZY_GPU_BMODEL_ALPHATEST,
+    VK_ENT_LAZY_GPU_BMODEL_ALPHA,
+    VK_ENT_LAZY_GPU_BMODEL_ADDITIVE,
+    VK_ENT_LAZY_GPU_BMODEL_TEXTURE_REPLACE,
+    VK_ENT_LAZY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
+    VK_ENT_LAZY_GPU_MD5_ALPHA,
+    VK_ENT_LAZY_GPU_MD5_ADDITIVE,
+    VK_ENT_LAZY_GPU_MD5_CELSHADING,
+    VK_ENT_LAZY_GPU_MD5_PLANAR_SHADOW,
+    VK_ENT_LAZY_BLOOM_DYN_OPAQUE,
+    VK_ENT_LAZY_BLOOM_DYN_ALPHA,
+    VK_ENT_LAZY_BLOOM_DYN_ADDITIVE,
+    VK_ENT_LAZY_BLOOM_DYN_ADDITIVE_DEPTH,
+    VK_ENT_LAZY_BLOOM_BEAM_ALPHA,
+    VK_ENT_LAZY_BLOOM_MD2_OPAQUE,
+    VK_ENT_LAZY_BLOOM_MD2_ALPHA,
+    VK_ENT_LAZY_BLOOM_MD2_ADDITIVE,
+    VK_ENT_LAZY_BLOOM_MD2_ADDITIVE_DEPTH,
+    VK_ENT_LAZY_BLOOM_BMODEL_OPAQUE,
+    VK_ENT_LAZY_BLOOM_MD5_OPAQUE,
+    VK_ENT_LAZY_BLOOM_MD5_ALPHA,
+    VK_ENT_LAZY_BLOOM_MD5_ADDITIVE,
+    VK_ENT_LAZY_BLOOM_MD5_ADDITIVE_DEPTH,
+} vk_entity_lazy_pipe_t;
+
 typedef struct {
     vk_context_t *ctx;
     bool initialized;
@@ -541,13 +639,6 @@ typedef struct {
     VkPipeline pipeline_mod2x;
     VkPipeline pipeline_celshading;
     VkPipeline pipeline_depthhack_opaque;
-    VkPipeline pipeline_depthhack_opaque_alphatest;
-    VkPipeline pipeline_depthhack_opaque_no_depth_write;
-    VkPipeline pipeline_depthhack_cutout;
-    VkPipeline pipeline_depthhack_alpha;
-    VkPipeline pipeline_depthhack_alpha_depth_write;
-    VkPipeline pipeline_depthhack_additive;
-    VkPipeline pipeline_depthhack_mod2x;
     VkPipeline pipeline_gpu_md2_opaque;
     VkPipeline pipeline_gpu_md2_bloom_extract;
     VkPipeline pipeline_gpu_md2_bloom_extract_alpha;
@@ -557,8 +648,6 @@ typedef struct {
     VkPipeline pipeline_gpu_md2_additive;
     VkPipeline pipeline_gpu_md2_celshading;
     VkPipeline pipeline_gpu_md2_depthhack_opaque;
-    VkPipeline pipeline_gpu_md2_depthhack_alpha;
-    VkPipeline pipeline_gpu_md2_depthhack_additive;
     VkPipeline pipeline_gpu_md2_planar_shadow;
     VkPipeline pipeline_gpu_bmodel_opaque;
     VkPipeline pipeline_gpu_bmodel_alphatest;
@@ -572,7 +661,6 @@ typedef struct {
     VkPipeline pipeline_gpu_particle_alpha;
     VkPipeline pipeline_gpu_particle_additive;
     VkPipeline pipeline_gpu_beam_alpha;
-    VkPipeline pipeline_gpu_beam_depthhack_alpha;
     VkPipeline pipeline_gpu_beam_bloom_extract_alpha;
 #if USE_MD5
     VkPipeline pipeline_gpu_md5_opaque;
@@ -584,8 +672,6 @@ typedef struct {
     VkPipeline pipeline_gpu_md5_additive;
     VkPipeline pipeline_gpu_md5_celshading;
     VkPipeline pipeline_gpu_md5_depthhack_opaque;
-    VkPipeline pipeline_gpu_md5_depthhack_alpha;
-    VkPipeline pipeline_gpu_md5_depthhack_additive;
     VkPipeline pipeline_gpu_md5_planar_shadow;
     VkDescriptorSetLayout gpu_md5_set_layout;
     VkDescriptorPool gpu_md5_descriptor_pool;
@@ -602,6 +688,9 @@ typedef struct {
     VkPipeline pipeline_outline_xray_shell_vis;
     VkPipeline pipeline_outline_xray_shell_occ;
     VkPipeline pipeline_planar_shadow;
+    uint64_t lazy_pipe_attempted_mask;
+    vk_entity_shader_cache_entry_t shader_modules[VK_ENTITY_MAX_CACHED_SHADER_MODULES];
+    uint32_t shader_module_count;
     float player_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
     float player_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
     uint32_t player_rim_count;
@@ -609,6 +698,7 @@ typedef struct {
     VkQueryPool flare_query_pools[VK_MAX_FRAMES_IN_FLIGHT];
     bool stencil_available;
     bool gpu_md2_available;
+    bool md2_pipelines_attempted;
     bool gpu_bmodel_available;
     bool gpu_particle_available;
     bool gpu_beam_available;
@@ -702,8 +792,11 @@ typedef struct {
     vk_entity_submit_phase_t current_submit_phase;
     uint32_t showtris_category;
 
+#define VK_ENTITY_MODEL_HASH_BUCKETS 256u
     vk_model_t models[MAX_MODELS];
     int num_models;
+    int model_hash_head[VK_ENTITY_MODEL_HASH_BUCKETS]; // 1-based index (0 = empty)
+    int model_hash_next[MAX_MODELS];                   // 1-based index (0 = end)
     int registration_sequence;
 
     qhandle_t white_image;
@@ -787,7 +880,6 @@ static cvar_t *vk_md5_load;
 static cvar_t *vk_md5_use;
 static cvar_t *vk_md5_distance;
 static cvar_t *vk_md5_gpu_skinning;
-static jmp_buf vk_md5_jmpbuf;
 #endif
 
 static void VK_Entity_MarkCurrentSubmitPhase(void)
@@ -1286,201 +1378,6 @@ static inline color_t VK_Entity_ApplyDotShading(color_t base,
 }
 
 #if USE_MD5
-typedef struct {
-    int parent;
-    uint32_t flags;
-    uint32_t start_index;
-    char name[VK_MD5_MAX_JOINTNAME];
-    bool scale_pos;
-} vk_md5_joint_info_t;
-
-typedef struct {
-    vec3_t pos;
-    quat_t orient;
-} vk_md5_base_joint_t;
-
-static bool VK_MD5_ComputeNormals(vk_md5_mesh_t *mesh,
-                                  const vk_md5_base_joint_t *base_skeleton)
-{
-    if (!mesh || !base_skeleton || !mesh->num_verts || !mesh->vertices ||
-        !mesh->weights || !mesh->jointnums) {
-        return true;
-    }
-
-    vec3_t *final_vertices = VK_Entity_CallocArray(mesh->num_verts,
-                                                    sizeof(*final_vertices),
-                                                    "MD5 bind-pose vertices");
-    if (!final_vertices) {
-        return false;
-    }
-
-    hash_map_t *position_normals = HashMap_Create(vec3_t, vec3_t, &HashVec3, NULL);
-    HashMap_Reserve(position_normals, mesh->num_verts);
-
-    for (uint32_t i = 0; i < mesh->num_verts; i++) {
-        const vk_md5_vertex_t *vert = &mesh->vertices[i];
-        for (uint32_t j = 0; j < vert->count; j++) {
-            uint32_t weight_index = (uint32_t)vert->start + j;
-            const vk_md5_weight_t *weight = &mesh->weights[weight_index];
-            const vk_md5_base_joint_t *joint =
-                &base_skeleton[mesh->jointnums[weight_index]];
-
-            vec3_t weighted_position;
-            Quat_RotatePoint(joint->orient, weight->pos, weighted_position);
-            VectorAdd(joint->pos, weighted_position, weighted_position);
-            VectorMA(final_vertices[i], weight->bias, weighted_position,
-                     final_vertices[i]);
-        }
-    }
-
-    for (uint32_t i = 0; i + 2 < mesh->num_indices; i += 3) {
-        vec3_t d1, d2, normal;
-        const vec3_t *p0 = &final_vertices[mesh->indices[i + 0]];
-        const vec3_t *p1 = &final_vertices[mesh->indices[i + 1]];
-        const vec3_t *p2 = &final_vertices[mesh->indices[i + 2]];
-
-        VectorSubtract(*p2, *p0, d1);
-        VectorSubtract(*p1, *p0, d2);
-        VectorNormalize(d1);
-        VectorNormalize(d2);
-        CrossProduct(d1, d2, normal);
-        VectorNormalize(normal);
-        VectorScale(normal, acosf(Q_clipf(DotProduct(d1, d2), -1.0f, 1.0f)), normal);
-
-        for (uint32_t j = 0; j < 3; j++) {
-            vec3_t *position = &final_vertices[mesh->indices[i + j]];
-            vec3_t *accumulated = HashMap_Lookup(vec3_t, position_normals,
-                                                  position);
-            if (accumulated) {
-                VectorAdd(*accumulated, normal, *accumulated);
-            } else {
-                HashMap_Insert(position_normals, position, &normal);
-            }
-        }
-    }
-
-    uint32_t normal_count = HashMap_Size(position_normals);
-    for (uint32_t i = 0; i < normal_count; i++) {
-        vec3_t *normal = HashMap_GetValue(vec3_t, position_normals, i);
-        VectorNormalize(*normal);
-    }
-
-    for (uint32_t i = 0; i < mesh->num_verts; i++) {
-        vk_md5_vertex_t *vert = &mesh->vertices[i];
-        VectorClear(vert->normal);
-        vec3_t *normal = HashMap_Lookup(vec3_t, position_normals,
-                                        &final_vertices[i]);
-        if (!normal) {
-            continue;
-        }
-
-        for (uint32_t j = 0; j < vert->count; j++) {
-            uint32_t weight_index = (uint32_t)vert->start + j;
-            const vk_md5_weight_t *weight = &mesh->weights[weight_index];
-            const vk_md5_base_joint_t *joint =
-                &base_skeleton[mesh->jointnums[weight_index]];
-            quat_t inverse;
-            vec3_t joint_normal;
-            Quat_Conjugate(joint->orient, inverse);
-            Quat_RotatePoint(inverse, *normal, joint_normal);
-            VectorMA(vert->normal, weight->bias, joint_normal, vert->normal);
-        }
-    }
-
-    HashMap_Destroy(position_normals);
-    free(final_vertices);
-    return true;
-}
-
-q_noreturn static void VK_MD5_ParseError(const char *text)
-{
-    Com_SetLastError(va("MD5 parse line %u: %s", com_linenum, text));
-    longjmp(vk_md5_jmpbuf, -1);
-}
-
-q_noreturn static void VK_MD5_AllocationError(const char *what, bool overflow)
-{
-    char message[128];
-    Q_snprintf(message, sizeof(message), overflow ?
-               "%s allocation size overflow" :
-               "out of memory allocating %s", what);
-    VK_MD5_ParseError(message);
-}
-
-static void *VK_MD5_CallocArray(size_t count, size_t item_size, const char *what)
-{
-    size_t bytes = 0;
-    if (!count || !item_size ||
-        !VK_Entity_ArrayBytes(count, item_size, &bytes, what)) {
-        VK_MD5_AllocationError(what, true);
-    }
-
-    void *memory = calloc(1, bytes);
-    if (!memory) {
-        VK_MD5_AllocationError(what, false);
-    }
-
-    return memory;
-}
-
-static void VK_MD5_ParseExpect(const char **buffer, const char *expect)
-{
-    char *token = COM_Parse(buffer);
-    if (strcmp(token, expect)) {
-        VK_MD5_ParseError(va("expected \"%s\", got \"%s\"", expect, Com_MakePrintable(token)));
-    }
-}
-
-static float VK_MD5_ParseFloat(const char **buffer)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr = NULL;
-
-    float v = strtof(token, &endptr);
-    if (!endptr || endptr == token || *endptr) {
-        VK_MD5_ParseError(va("expected float, got \"%s\"", Com_MakePrintable(token)));
-    }
-    return v;
-}
-
-static uint32_t VK_MD5_ParseUint(const char **buffer, uint32_t min_v, uint32_t max_v)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr = NULL;
-
-    unsigned long v = strtoul(token, &endptr, 10);
-    if (!endptr || endptr == token || *endptr) {
-        VK_MD5_ParseError(va("expected uint, got \"%s\"", Com_MakePrintable(token)));
-    }
-    if (v < min_v || v > max_v) {
-        VK_MD5_ParseError(va("value out of range: %lu", v));
-    }
-    return (uint32_t)v;
-}
-
-static int32_t VK_MD5_ParseInt(const char **buffer, int32_t min_v, int32_t max_v)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr = NULL;
-
-    long v = strtol(token, &endptr, 10);
-    if (!endptr || endptr == token || *endptr) {
-        VK_MD5_ParseError(va("expected int, got \"%s\"", Com_MakePrintable(token)));
-    }
-    if (v < min_v || v > max_v) {
-        VK_MD5_ParseError(va("value out of range: %ld", v));
-    }
-    return (int32_t)v;
-}
-
-static void VK_MD5_ParseVector(const char **buffer, vec3_t out_vec)
-{
-    VK_MD5_ParseExpect(buffer, "(");
-    out_vec[0] = VK_MD5_ParseFloat(buffer);
-    out_vec[1] = VK_MD5_ParseFloat(buffer);
-    out_vec[2] = VK_MD5_ParseFloat(buffer);
-    VK_MD5_ParseExpect(buffer, ")");
-}
 
 static void VK_MD5_Free(vk_md5_t *md5)
 {
@@ -1507,683 +1404,6 @@ static void VK_MD5_Free(vk_md5_t *md5)
     memset(md5, 0, sizeof(*md5));
 }
 
-static bool VK_MD5_ParseMesh(vk_md5_t *out_md5, const char *source)
-{
-    if (!out_md5 || !source) {
-        return false;
-    }
-
-    vk_md5_base_joint_t base_joints[VK_MD5_MAX_JOINTS];
-    memset(base_joints, 0, sizeof(base_joints));
-
-    vk_md5_t parsed = { 0 };
-    const char *s = source;
-    com_linenum = 1;
-
-    if (setjmp(vk_md5_jmpbuf)) {
-        VK_MD5_Free(&parsed);
-        return false;
-    }
-
-    VK_MD5_ParseExpect(&s, "MD5Version");
-    VK_MD5_ParseExpect(&s, "10");
-
-    VK_MD5_ParseExpect(&s, "commandline");
-    COM_SkipToken(&s);
-
-    VK_MD5_ParseExpect(&s, "numJoints");
-    parsed.num_joints = VK_MD5_ParseUint(&s, 1, VK_MD5_MAX_JOINTS);
-
-    VK_MD5_ParseExpect(&s, "numMeshes");
-    parsed.num_meshes = VK_MD5_ParseUint(&s, 1, VK_MD5_MAX_MESHES);
-
-    VK_MD5_ParseExpect(&s, "joints");
-    VK_MD5_ParseExpect(&s, "{");
-    int q1_gun_joint = -1;
-    int q1_axe_joint = -1;
-    for (uint32_t i = 0; i < parsed.num_joints; i++) {
-        const char *joint_name = COM_Parse(&s); // name
-        if (joint_name) {
-            if (!Q_stricmp(joint_name, "Gun")) {
-                q1_gun_joint = (int)i;
-            } else if (!Q_stricmp(joint_name, "Axe")) {
-                q1_axe_joint = (int)i;
-            }
-        }
-        COM_SkipToken(&s); // parent
-        VK_MD5_ParseVector(&s, base_joints[i].pos);
-        VK_MD5_ParseVector(&s, base_joints[i].orient);
-        Quat_ComputeW(base_joints[i].orient);
-    }
-    VK_MD5_ParseExpect(&s, "}");
-
-    parsed.meshes = VK_MD5_CallocArray(parsed.num_meshes, sizeof(*parsed.meshes),
-                                       "MD5 meshes");
-
-    for (uint32_t i = 0; i < parsed.num_meshes; i++) {
-        vk_md5_mesh_t *mesh = &parsed.meshes[i];
-
-        VK_MD5_ParseExpect(&s, "mesh");
-        VK_MD5_ParseExpect(&s, "{");
-
-        VK_MD5_ParseExpect(&s, "shader");
-        const char *shader_token = COM_Parse(&s);
-        if (shader_token && *shader_token) {
-            char shader_name[MAX_QPATH];
-            Q_strlcpy(shader_name, shader_token, sizeof(shader_name));
-            FS_NormalizePath(shader_name);
-            mesh->shader_image = VK_UI_RegisterImage(shader_name, IT_SKIN, IF_NONE);
-        }
-
-        VK_MD5_ParseExpect(&s, "numverts");
-        mesh->num_verts = VK_MD5_ParseUint(&s, 0, VK_MD5_MAX_VERTICES);
-        if (mesh->num_verts) {
-            mesh->vertices = VK_MD5_CallocArray(mesh->num_verts,
-                                                sizeof(*mesh->vertices),
-                                                "MD5 vertices");
-            mesh->tcoords = VK_MD5_CallocArray(mesh->num_verts,
-                                               sizeof(*mesh->tcoords),
-                                               "MD5 texture coordinates");
-        }
-
-        for (uint32_t v = 0; v < mesh->num_verts; v++) {
-            VK_MD5_ParseExpect(&s, "vert");
-            uint32_t vert_index = VK_MD5_ParseUint(&s, 0, mesh->num_verts - 1);
-
-            VK_MD5_ParseExpect(&s, "(");
-            mesh->tcoords[vert_index].st[0] = VK_MD5_ParseFloat(&s);
-            mesh->tcoords[vert_index].st[1] = VK_MD5_ParseFloat(&s);
-            VK_MD5_ParseExpect(&s, ")");
-
-            mesh->vertices[vert_index].start = (uint16_t)VK_MD5_ParseUint(&s, 0, UINT16_MAX);
-            mesh->vertices[vert_index].count = (uint16_t)VK_MD5_ParseUint(&s, 0, UINT16_MAX);
-        }
-
-        VK_MD5_ParseExpect(&s, "numtris");
-        uint32_t num_tris = VK_MD5_ParseUint(&s, 0, VK_MD5_MAX_INDICES / 3);
-        if (num_tris && !mesh->num_verts) {
-            VK_MD5_ParseError("mesh has triangles but no vertices");
-        }
-        mesh->num_indices = num_tris * 3;
-        if (mesh->num_indices) {
-            mesh->indices = VK_MD5_CallocArray(mesh->num_indices,
-                                               sizeof(*mesh->indices),
-                                               "MD5 indices");
-        }
-        for (uint32_t t = 0; t < num_tris; t++) {
-            VK_MD5_ParseExpect(&s, "tri");
-            uint32_t tri_index = VK_MD5_ParseUint(&s, 0, num_tris - 1);
-            for (int k = 0; k < 3; k++) {
-                mesh->indices[tri_index * 3 + k] = (uint16_t)VK_MD5_ParseUint(&s, 0, mesh->num_verts ? mesh->num_verts - 1 : 0);
-            }
-        }
-
-        VK_MD5_ParseExpect(&s, "numweights");
-        mesh->num_weights = VK_MD5_ParseUint(&s, 0, VK_MD5_MAX_WEIGHTS);
-        if (mesh->num_weights) {
-            mesh->weights = VK_MD5_CallocArray(mesh->num_weights,
-                                               sizeof(*mesh->weights),
-                                               "MD5 weights");
-            mesh->jointnums = VK_MD5_CallocArray(mesh->num_weights,
-                                                 sizeof(*mesh->jointnums),
-                                                 "MD5 weight joints");
-        }
-        for (uint32_t w = 0; w < mesh->num_weights; w++) {
-            VK_MD5_ParseExpect(&s, "weight");
-            uint32_t weight_index = VK_MD5_ParseUint(&s, 0, mesh->num_weights - 1);
-            mesh->jointnums[weight_index] = (uint8_t)VK_MD5_ParseUint(&s, 0, parsed.num_joints - 1);
-            mesh->weights[weight_index].bias = VK_MD5_ParseFloat(&s);
-            VK_MD5_ParseVector(&s, mesh->weights[weight_index].pos);
-        }
-
-        VK_MD5_ParseExpect(&s, "}");
-
-        for (uint32_t v = 0; v < mesh->num_verts; v++) {
-            const vk_md5_vertex_t *vert = &mesh->vertices[v];
-            if ((uint32_t)vert->start + (uint32_t)vert->count > mesh->num_weights) {
-                VK_MD5_ParseError("invalid MD5 vertex weight span");
-            }
-        }
-        if (!VK_MD5_ComputeNormals(mesh, base_joints)) {
-            VK_MD5_ParseError("could not compute MD5 vertex normals");
-        }
-
-        /* REND-20: Shape-preserving load-time Phong subdivision for MD5 skeletal meshes */
-        {
-            int req_level = R_ModelSubdiv_GetLevel();
-            if (req_level > 0 && mesh->num_verts >= 3u && mesh->num_indices >= 3u &&
-                (mesh->num_indices % 3u) == 0u &&
-                parsed.num_joints > 0u && parsed.num_joints <= 256u) {
-                int level = req_level;
-                while (level > 0) {
-                    uint64_t est_tris = (uint64_t)(mesh->num_indices / 3u) << (2 * level);
-                    uint64_t est_verts = (uint64_t)mesh->num_verts + est_tris * 3ULL;
-                    uint64_t est_weights = (uint64_t)mesh->num_weights +
-                                           (est_verts - (uint64_t)mesh->num_verts) * 4ULL;
-                    if (est_verts <= UINT16_MAX &&
-                        est_tris * 3ULL <= VK_MD5_MAX_INDICES &&
-                        est_weights <= VK_MD5_MAX_WEIGHTS && est_weights <= UINT16_MAX) {
-                        break;
-                    }
-                    level--;
-                }
-                if (level > 0) {
-                    r_subdiv_vertex_t *in_v = calloc((size_t)mesh->num_verts, sizeof(*in_v));
-                    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
-                    if (in_v && in_i) {
-                        for (uint32_t ii = 0; ii < mesh->num_indices; ii++)
-                            in_i[ii] = (uint32_t)mesh->indices[ii];
-                        for (uint32_t vi = 0; vi < mesh->num_verts; vi++) {
-                            const vk_md5_vertex_t *mv = &mesh->vertices[vi];
-                            vec3_t bp = { 0, 0, 0 };
-                            uint16_t top_j[4] = { 0, 0, 0, 0 };
-                            float top_w[4] = { 0, 0, 0, 0 };
-                            for (uint32_t wi = 0; wi < mv->count; wi++) {
-                                uint32_t widx = (uint32_t)mv->start + wi;
-                                const vk_md5_weight_t *wt = &mesh->weights[widx];
-                                uint8_t jn = mesh->jointnums[widx];
-                                const vk_md5_base_joint_t *jt = &base_joints[jn];
-                                vec3_t wv;
-                                Quat_RotatePoint(jt->orient, wt->pos, wv);
-                                VectorAdd(jt->pos, wv, wv);
-                                VectorMA(bp, wt->bias, wv, bp);
-                                int min_k = 0;
-                                for (int k = 1; k < 4; k++)
-                                    if (top_w[k] < top_w[min_k]) min_k = k;
-                                if (wt->bias > top_w[min_k]) {
-                                    top_w[min_k] = wt->bias;
-                                    top_j[min_k] = (uint16_t)jn;
-                                }
-                            }
-                            float wsum = top_w[0] + top_w[1] + top_w[2] + top_w[3];
-                            if (wsum > 1e-6f) {
-                                for (int k = 0; k < 4; k++) top_w[k] /= wsum;
-                            } else {
-                                top_w[0] = 1.0f;
-                            }
-                            VectorCopy(bp, in_v[vi].pos);
-                            in_v[vi].uv[0] = mesh->tcoords[vi].st[0];
-                            in_v[vi].uv[1] = mesh->tcoords[vi].st[1];
-                            for (int k = 0; k < 4; k++) {
-                                in_v[vi].joints[k] = top_j[k];
-                                in_v[vi].weights[k] = top_w[k];
-                            }
-                        }
-                        r_subdiv_mesh_t sm;
-                        if (R_ModelSubdiv_Apply(in_v, mesh->num_verts, in_i,
-                                                mesh->num_indices, level,
-                                                R_ModelSubdiv_GetCreaseDegrees(), true, &sm) &&
-                            sm.num_vertices <= UINT16_MAX && sm.num_indices <= VK_MD5_MAX_INDICES) {
-                            uint32_t extra_weights = 0;
-                            for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
-                                uint32_t vw = 0;
-                                for (int k = 0; k < 4; k++)
-                                    if (sm.vertices[vi].weights[k] > 1e-5f) vw++;
-                                extra_weights += (vw > 0u) ? vw : 1u;
-                            }
-                            uint32_t total_weights = mesh->num_weights + extra_weights;
-                            if (total_weights <= VK_MD5_MAX_WEIGHTS && total_weights <= UINT16_MAX) {
-                                vk_md5_vertex_t *nv = calloc(sm.num_vertices, sizeof(*nv));
-                                vk_md5_tc_t     *nt = calloc(sm.num_vertices, sizeof(*nt));
-                                uint16_t        *ni = calloc(sm.num_indices, sizeof(*ni));
-                                vk_md5_weight_t *nw = calloc(total_weights, sizeof(*nw));
-                                uint8_t         *nj = calloc(total_weights, sizeof(*nj));
-                                if (nv && nt && ni && nw && nj) {
-                                    memcpy(nv, mesh->vertices, (size_t)mesh->num_verts * sizeof(*nv));
-                                    memcpy(nw, mesh->weights, (size_t)mesh->num_weights * sizeof(*nw));
-                                    memcpy(nj, mesh->jointnums, (size_t)mesh->num_weights * sizeof(*nj));
-                                    for (uint32_t vi = 0; vi < sm.num_vertices; vi++) {
-                                        nt[vi].st[0] = sm.vertices[vi].uv[0];
-                                        nt[vi].st[1] = sm.vertices[vi].uv[1];
-                                    }
-                                    for (uint32_t ii = 0; ii < sm.num_indices; ii++)
-                                        ni[ii] = (uint16_t)sm.indices[ii];
-                                    uint32_t wcur = mesh->num_weights;
-                                    for (uint32_t vi = mesh->num_verts; vi < sm.num_vertices; vi++) {
-                                        const r_subdiv_vertex_t *sv = &sm.vertices[vi];
-                                        nv[vi].start = (uint16_t)wcur;
-                                        uint16_t wcnt = 0;
-                                        for (int k = 0; k < 4; k++) {
-                                            if (sv->weights[k] <= 1e-5f)
-                                                continue;
-                                            uint16_t jn = (sv->joints[k] < (uint16_t)parsed.num_joints)
-                                                ? sv->joints[k] : 0;
-                                            const vk_md5_base_joint_t *jt = &base_joints[jn];
-                                            vec3_t rel, jpos;
-                                            quat_t invq;
-                                            VectorSubtract(sv->pos, jt->pos, rel);
-                                            Quat_Conjugate(jt->orient, invq);
-                                            Quat_RotatePoint(invq, rel, jpos);
-                                            nw[wcur].bias = sv->weights[k];
-                                            VectorCopy(jpos, nw[wcur].pos);
-                                            nj[wcur] = (uint8_t)jn;
-                                            wcur++;
-                                            wcnt++;
-                                        }
-                                        if (wcnt == 0u) {
-                                            uint16_t jn = (sv->joints[0] < (uint16_t)parsed.num_joints)
-                                                ? sv->joints[0] : 0;
-                                            const vk_md5_base_joint_t *jt = &base_joints[jn];
-                                            vec3_t rel, jpos;
-                                            quat_t invq;
-                                            VectorSubtract(sv->pos, jt->pos, rel);
-                                            Quat_Conjugate(jt->orient, invq);
-                                            Quat_RotatePoint(invq, rel, jpos);
-                                            nw[wcur].bias = 1.0f;
-                                            VectorCopy(jpos, nw[wcur].pos);
-                                            nj[wcur] = (uint8_t)jn;
-                                            wcur++;
-                                            wcnt = 1u;
-                                        }
-                                        nv[vi].count = wcnt;
-                                    }
-                                    free(mesh->vertices);
-                                    free(mesh->tcoords);
-                                    free(mesh->indices);
-                                    free(mesh->weights);
-                                    free(mesh->jointnums);
-                                    mesh->vertices = nv;
-                                    mesh->tcoords = nt;
-                                    mesh->indices = ni;
-                                    mesh->weights = nw;
-                                    mesh->jointnums = nj;
-                                    mesh->num_verts = sm.num_vertices;
-                                    mesh->num_indices = sm.num_indices;
-                                    mesh->num_weights = wcur;
-                                    VK_MD5_ComputeNormals(mesh, base_joints);
-                                } else {
-                                    free(nv); free(nt); free(ni); free(nw); free(nj);
-                                }
-                            }
-                        }
-                        R_ModelSubdiv_Free(&sm);
-                    }
-                    free(in_v);
-                    free(in_i);
-                }
-            }
-        }
-    }
-
-    /* Split Q1RE progs/player.md5mesh into Body (0), Gun (1), and Axe (2) submeshes
-     * by dominant joint weight (>0.5 on "Gun"/"Axe") to match classic player.mdl submeshes. */
-    if (Com_GameUsesQ1Runtime() && parsed.num_meshes == 1u &&
-        (q1_gun_joint >= 0 || q1_axe_joint >= 0) && 3u <= VK_MD5_MAX_MESHES) {
-        vk_md5_mesh_t *src = &parsed.meshes[0];
-        if (src->num_verts > 0u && src->num_indices >= 3u && (src->num_indices % 3u) == 0u) {
-            uint8_t *vcat = calloc((size_t)src->num_verts, 1);
-            if (vcat) {
-                for (uint32_t vi = 0; vi < src->num_verts; vi++) {
-                    const vk_md5_vertex_t *mv = &src->vertices[vi];
-                    float w_gun = 0.0f;
-                    float w_axe = 0.0f;
-                    for (uint32_t wi = 0; wi < mv->count; wi++) {
-                        uint32_t idx = (uint32_t)mv->start + wi;
-                        if (idx >= src->num_weights) {
-                            break;
-                        }
-                        int jn = (int)src->jointnums[idx];
-                        if (jn == q1_gun_joint) {
-                            w_gun += src->weights[idx].bias;
-                        } else if (jn == q1_axe_joint) {
-                            w_axe += src->weights[idx].bias;
-                        }
-                    }
-                    if (w_gun > 0.5f) {
-                        vcat[vi] = 1;
-                    } else if (w_axe > 0.5f) {
-                        vcat[vi] = 2;
-                    }
-                }
-
-                uint32_t tri_counts[3] = { 0, 0, 0 };
-                uint32_t num_tris = src->num_indices / 3u;
-                for (uint32_t ti = 0; ti < num_tris; ti++) {
-                    uint8_t c0 = vcat[src->indices[ti * 3u + 0u]];
-                    uint8_t c1 = vcat[src->indices[ti * 3u + 1u]];
-                    uint8_t c2 = vcat[src->indices[ti * 3u + 2u]];
-                    uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
-                                (c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
-                    tri_counts[b]++;
-                }
-
-                if (tri_counts[0] > 0u && tri_counts[1] > 0u) {
-                    uint32_t num_out = (tri_counts[2] > 0u) ? 3u : 2u;
-                    vk_md5_mesh_t *split = VK_MD5_CallocArray(num_out, sizeof(*split),
-                                                              "MD5 split weapon meshes");
-                    uint32_t cur[3] = { 0, 0, 0 };
-
-                    for (uint32_t m = 0; m < num_out; m++) {
-                        vk_md5_mesh_t *dm = &split[m];
-                        dm->shader_image = src->shader_image;
-                        dm->num_verts = src->num_verts;
-                        dm->num_weights = src->num_weights;
-                        dm->num_indices = tri_counts[m] * 3u;
-
-                        dm->vertices = VK_MD5_CallocArray(dm->num_verts, sizeof(*dm->vertices),
-                                                          "MD5 split vertices");
-                        memcpy(dm->vertices, src->vertices, (size_t)dm->num_verts * sizeof(*dm->vertices));
-                        dm->tcoords = VK_MD5_CallocArray(dm->num_verts, sizeof(*dm->tcoords),
-                                                         "MD5 split tcoords");
-                        memcpy(dm->tcoords, src->tcoords, (size_t)dm->num_verts * sizeof(*dm->tcoords));
-                        dm->weights = VK_MD5_CallocArray(dm->num_weights, sizeof(*dm->weights),
-                                                         "MD5 split weights");
-                        memcpy(dm->weights, src->weights, (size_t)dm->num_weights * sizeof(*dm->weights));
-                        dm->jointnums = VK_MD5_CallocArray(dm->num_weights, sizeof(*dm->jointnums),
-                                                           "MD5 split jointnums");
-                        memcpy(dm->jointnums, src->jointnums, (size_t)dm->num_weights * sizeof(*dm->jointnums));
-                        dm->indices = VK_MD5_CallocArray(dm->num_indices, sizeof(*dm->indices),
-                                                         "MD5 split indices");
-                    }
-
-                    for (uint32_t ti = 0; ti < num_tris; ti++) {
-                        uint16_t i0 = src->indices[ti * 3u + 0u];
-                        uint16_t i1 = src->indices[ti * 3u + 1u];
-                        uint16_t i2 = src->indices[ti * 3u + 2u];
-                        uint8_t c0 = vcat[i0], c1 = vcat[i1], c2 = vcat[i2];
-                        uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
-                                    (num_out > 2u && c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
-                        split[b].indices[cur[b]++] = i0;
-                        split[b].indices[cur[b]++] = i1;
-                        split[b].indices[cur[b]++] = i2;
-                    }
-
-                    free(src->vertices);
-                    free(src->tcoords);
-                    free(src->indices);
-                    free(src->weights);
-                    free(src->jointnums);
-                    free(parsed.meshes);
-                    parsed.meshes = split;
-                    parsed.num_meshes = num_out;
-                }
-                free(vcat);
-            }
-        }
-    }
-
-    parsed.loaded = true;
-    *out_md5 = parsed;
-    return true;
-}
-
-static void VK_MD5_BuildFrameSkeleton(const vk_md5_joint_info_t *joint_infos,
-                                      const vk_md5_base_joint_t *base_frame,
-                                      const float *frame_data,
-                                      vk_md5_joint_t *out_skeleton,
-                                      uint32_t num_joints)
-{
-    for (uint32_t i = 0; i < num_joints; i++) {
-        vec3_t animated_pos;
-        quat_t animated_orient;
-        VectorCopy(base_frame[i].pos, animated_pos);
-        Vector4Copy(base_frame[i].orient, animated_orient);
-
-        int component_index = 0;
-        uint32_t flags = joint_infos[i].flags;
-        uint32_t start = joint_infos[i].start_index;
-
-        if (flags & BIT(0))
-            animated_pos[0] = frame_data[start + component_index++];
-        if (flags & BIT(1))
-            animated_pos[1] = frame_data[start + component_index++];
-        if (flags & BIT(2))
-            animated_pos[2] = frame_data[start + component_index++];
-        if (flags & BIT(3))
-            animated_orient[0] = frame_data[start + component_index++];
-        if (flags & BIT(4))
-            animated_orient[1] = frame_data[start + component_index++];
-        if (flags & BIT(5))
-            animated_orient[2] = frame_data[start + component_index++];
-
-        Quat_ComputeW(animated_orient);
-
-        vk_md5_joint_t *joint = &out_skeleton[i];
-        if (joint_infos[i].scale_pos) {
-            VectorScale(animated_pos, joint->scale, animated_pos);
-        }
-
-        if (joint_infos[i].parent < 0) {
-            VectorCopy(animated_pos, joint->pos);
-            Vector4Copy(animated_orient, joint->orient);
-            Quat_ToAxis(joint->orient, joint->axis);
-            continue;
-        }
-
-        const vk_md5_joint_t *parent = &out_skeleton[joint_infos[i].parent];
-        vec3_t rotated_pos;
-        Quat_RotatePoint(parent->orient, animated_pos, rotated_pos);
-        VectorAdd(parent->pos, rotated_pos, joint->pos);
-
-        Quat_MultiplyQuat(parent->orient, animated_orient, joint->orient);
-        Quat_Normalize(joint->orient);
-        Quat_ToAxis(joint->orient, joint->axis);
-    }
-}
-
-static void VK_MD5_LoadScales(vk_md5_t *md5, const char *path, vk_md5_joint_info_t *joint_infos)
-{
-    if (!md5 || !path || !joint_infos) {
-        return;
-    }
-
-    jsmn_parser parser;
-    jsmntok_t tokens[4096];
-    char *data = NULL;
-    int len = FS_LoadFile(path, (void **)&data);
-    if (!data) {
-        if (len != Q_ERR(ENOENT)) {
-            Com_EPrintf("Couldn't load %s: %s\n", path, Q_ErrorString(len));
-        }
-        return;
-    }
-
-    jsmn_init(&parser);
-    int ret = jsmn_parse(&parser, data, (size_t)len, tokens, q_countof(tokens));
-    if (ret < 0) {
-        goto fail;
-    }
-    if (ret == 0) {
-        goto skip;
-    }
-
-    const jsmntok_t *tok = &tokens[0];
-    if (tok->type != JSMN_OBJECT) {
-        goto fail;
-    }
-
-    const jsmntok_t *end = tokens + ret;
-    tok++;
-
-    while (tok < end) {
-        if (tok->type != JSMN_STRING) {
-            goto fail;
-        }
-
-        int joint_id = -1;
-        const char *joint_name = data + tok->start;
-        data[tok->end] = 0;
-        for (uint32_t i = 0; i < md5->num_joints; i++) {
-            if (!strcmp(joint_name, joint_infos[i].name)) {
-                joint_id = (int)i;
-                break;
-            }
-        }
-
-        if (joint_id == -1) {
-            Com_WPrintf("No such joint \"%s\" in %s\n", Com_MakePrintable(joint_name), path);
-        }
-
-        if (++tok == end || tok->type != JSMN_OBJECT) {
-            goto fail;
-        }
-
-        int num_keys = tok->size;
-        if (end - ++tok < num_keys * 2) {
-            goto fail;
-        }
-
-        for (int i = 0; i < num_keys; i++) {
-            const jsmntok_t *key = tok++;
-            const jsmntok_t *val = tok++;
-            if (key->type != JSMN_STRING || val->type != JSMN_PRIMITIVE) {
-                goto fail;
-            }
-
-            if (joint_id == -1) {
-                continue;
-            }
-
-            data[key->end] = 0;
-            const char *key_text = data + key->start;
-            if (!strcmp(key_text, "scale_positions")) {
-                joint_infos[joint_id].scale_pos = data[val->start] == 't';
-            } else {
-                unsigned frame_id = Q_atoi(key_text);
-                if (frame_id < md5->num_frames) {
-                    md5->skeleton_frames[(size_t)frame_id * md5->num_joints + (uint32_t)joint_id].scale =
-                        Q_atof(data + val->start);
-                } else {
-                    Com_WPrintf("No such frame %u in %s\n", frame_id, path);
-                }
-            }
-        }
-    }
-
-skip:
-    FS_FreeFile(data);
-    return;
-
-fail:
-    Com_EPrintf("Couldn't load %s: Invalid JSON data\n", path);
-    FS_FreeFile(data);
-}
-
-static bool VK_MD5_ParseAnim(vk_md5_t *md5, const char *source, const char *path)
-{
-    if (!md5 || !source) {
-        return false;
-    }
-
-    vk_md5_joint_info_t joint_infos[VK_MD5_MAX_JOINTS];
-    vk_md5_base_joint_t base_frame[VK_MD5_MAX_JOINTS];
-    float anim_frame_data[VK_MD5_MAX_JOINTS * 6];
-    memset(joint_infos, 0, sizeof(joint_infos));
-    memset(base_frame, 0, sizeof(base_frame));
-    memset(anim_frame_data, 0, sizeof(anim_frame_data));
-
-    const char *s = source;
-    com_linenum = 1;
-
-    if (setjmp(vk_md5_jmpbuf)) {
-        return false;
-    }
-
-    VK_MD5_ParseExpect(&s, "MD5Version");
-    VK_MD5_ParseExpect(&s, "10");
-
-    VK_MD5_ParseExpect(&s, "commandline");
-    COM_SkipToken(&s);
-
-    VK_MD5_ParseExpect(&s, "numFrames");
-    md5->num_frames = VK_MD5_ParseUint(&s, 1, VK_MD5_MAX_FRAMES);
-
-    VK_MD5_ParseExpect(&s, "numJoints");
-    uint32_t num_joints = VK_MD5_ParseUint(&s, 1, VK_MD5_MAX_JOINTS);
-    if (num_joints != md5->num_joints) {
-        VK_MD5_ParseError("numJoints mismatch between mesh and animation");
-    }
-
-    VK_MD5_ParseExpect(&s, "frameRate");
-    COM_SkipToken(&s);
-
-    VK_MD5_ParseExpect(&s, "numAnimatedComponents");
-    uint32_t num_animated_components = VK_MD5_ParseUint(&s, 0, md5->num_joints * 6);
-
-    VK_MD5_ParseExpect(&s, "hierarchy");
-    VK_MD5_ParseExpect(&s, "{");
-    for (uint32_t i = 0; i < md5->num_joints; i++) {
-        COM_ParseToken(&s, joint_infos[i].name, sizeof(joint_infos[i].name), PARSE_FLAG_NONE);
-        joint_infos[i].parent = VK_MD5_ParseInt(&s, -1, (int32_t)md5->num_joints - 1);
-        joint_infos[i].flags = VK_MD5_ParseUint(&s, 0, UINT32_MAX);
-        joint_infos[i].start_index = VK_MD5_ParseUint(&s, 0, num_animated_components);
-        joint_infos[i].scale_pos = false;
-
-        int num_components = 0;
-        for (int c = 0; c < 6; c++) {
-            if (joint_infos[i].flags & BIT(c)) {
-                num_components++;
-            }
-        }
-
-        if (joint_infos[i].start_index + (uint32_t)num_components > num_animated_components) {
-            VK_MD5_ParseError("invalid hierarchy animated component span");
-        }
-        if (joint_infos[i].parent >= (int)i) {
-            VK_MD5_ParseError("invalid hierarchy parent ordering");
-        }
-    }
-    VK_MD5_ParseExpect(&s, "}");
-
-    VK_MD5_ParseExpect(&s, "bounds");
-    VK_MD5_ParseExpect(&s, "{");
-    for (uint32_t i = 0; i < md5->num_frames; i++) {
-        vec3_t ignore_min;
-        vec3_t ignore_max;
-        VK_MD5_ParseVector(&s, ignore_min);
-        VK_MD5_ParseVector(&s, ignore_max);
-    }
-    VK_MD5_ParseExpect(&s, "}");
-
-    VK_MD5_ParseExpect(&s, "baseframe");
-    VK_MD5_ParseExpect(&s, "{");
-    for (uint32_t i = 0; i < md5->num_joints; i++) {
-        VK_MD5_ParseVector(&s, base_frame[i].pos);
-        VK_MD5_ParseVector(&s, base_frame[i].orient);
-        Quat_ComputeW(base_frame[i].orient);
-    }
-    VK_MD5_ParseExpect(&s, "}");
-
-    size_t skeleton_count = 0;
-    if (!VK_Entity_ArrayBytes((size_t)md5->num_frames, (size_t)md5->num_joints,
-                              &skeleton_count, "MD5 skeleton frames")) {
-        VK_MD5_AllocationError("MD5 skeleton frames", true);
-    }
-
-    md5->skeleton_frames = VK_MD5_CallocArray(skeleton_count,
-                                              sizeof(*md5->skeleton_frames),
-                                              "MD5 skeleton frames");
-
-    for (size_t i = 0; i < skeleton_count; i++) {
-        md5->skeleton_frames[i].scale = 1.0f;
-    }
-
-    if (path && *path) {
-        char scale_path[MAX_QPATH];
-        if (COM_StripExtension(scale_path, path, sizeof(scale_path)) < sizeof(scale_path) &&
-            Q_strlcat(scale_path, ".md5scale", sizeof(scale_path)) < sizeof(scale_path)) {
-            VK_MD5_LoadScales(md5, scale_path, joint_infos);
-        } else {
-            Com_WPrintf("MD5 scale path too long: %s\n", scale_path);
-        }
-    }
-
-    for (uint32_t frame = 0; frame < md5->num_frames; frame++) {
-        VK_MD5_ParseExpect(&s, "frame");
-        uint32_t frame_index = VK_MD5_ParseUint(&s, 0, md5->num_frames - 1);
-        VK_MD5_ParseExpect(&s, "{");
-        for (uint32_t i = 0; i < num_animated_components; i++) {
-            anim_frame_data[i] = VK_MD5_ParseFloat(&s);
-        }
-        VK_MD5_ParseExpect(&s, "}");
-
-        VK_MD5_BuildFrameSkeleton(joint_infos, base_frame, anim_frame_data,
-                                  &md5->skeleton_frames[(size_t)frame_index * md5->num_joints],
-                                  md5->num_joints);
-    }
-    return true;
-}
-
 static const vk_md2_t *VK_Entity_PrimaryAliasMesh(const vk_model_t *model)
 {
     if (!model) {
@@ -2204,116 +1424,125 @@ static bool VK_Entity_VfsHasMd5Meshes(void)
     static bool cached_has_md5 = false;
     const uint64_t gen = FS_GetGeneration();
     if (cached_gen != gen) {
-        int count = 0;
-        void **list = FS_ListFiles("models", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
-        bool has_any = (list != NULL && count > 0);
-        if (list) {
-            FS_FreeList(list);
-        }
-        if (!has_any) {
-            count = 0;
-            list = FS_ListFiles("progs", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
-            has_any = (list != NULL && count > 0);
-            if (list) {
-                FS_FreeList(list);
-            }
-        }
-        cached_has_md5 = has_any;
+        cached_has_md5 = FS_HasAnyFileWithExt(FS_EXT_BIT_MD5, 0);
         cached_gen = gen;
     }
     return cached_has_md5;
 }
 
-static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
+static bool VK_Entity_CheckMd5FilesExist(const char *model_name_full,
+                                         char *mesh_path, size_t mesh_cap,
+                                         char *anim_path, size_t anim_cap,
+                                         char *base_path, size_t base_cap,
+                                         char *model_name, size_t name_cap,
+                                         unsigned *out_fs_flags,
+                                         bool *out_q1_adjacent)
 {
-    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
-    if (!base_mesh || !vk_md5_load || !vk_md5_load->integer) {
-        return false;
-    }
     if (!VK_Entity_VfsHasMd5Meshes()) {
         return false;
     }
 
-    char model_name[MAX_QPATH];
-    char base_path[MAX_QPATH];
-    char mesh_path[MAX_QPATH];
-    char anim_path[MAX_QPATH];
-    bool q1_adjacent = false;
-
-    /* Respect mod-vs-base searchpath precedence (#58): when the active mod ships
-     * its own .mdl (e.g. Copper 1.17+), only allow MD5 replacement from FS_PATH_GAME
-     * unless r_q1_md5 >= 2 explicitly forces base MD5s (with frame-count fallback). */
     unsigned md5_fs_flags = FS_PATH_ANY;
     if (Com_GameUsesQ1Runtime()) {
         cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
         bool force_md5 = (q1_md5 && q1_md5->integer >= 2);
-        if (!force_md5 && FS_FileExistsEx(model->name, FS_PATH_GAME)) {
+        if (!force_md5 && FS_FileExistsEx(model_name_full, FS_PATH_GAME)) {
             md5_fs_flags = FS_PATH_GAME;
         }
     }
 
-    COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
-    if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
-        Q_concat(anim_path, sizeof(anim_path), base_path, "md5/", model_name, ".md5anim") >= sizeof(anim_path)) {
+    COM_SplitPath(model_name_full, model_name, name_cap, base_path, base_cap, true);
+
+    char stem[MAX_QPATH];
+    if (Q_concat(stem, sizeof(stem), base_path, "md5/", model_name) < sizeof(stem)) {
+        uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+        if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) {
+            if (Q_concat(mesh_path, mesh_cap, stem, ".md5mesh") < mesh_cap &&
+                Q_concat(anim_path, anim_cap, stem, ".md5anim") < anim_cap &&
+                (exts != UINT32_MAX ||
+                 (FS_FileExistsEx(mesh_path, md5_fs_flags) && FS_FileExistsEx(anim_path, md5_fs_flags)))) {
+                *out_fs_flags = md5_fs_flags;
+                *out_q1_adjacent = false;
+                return true;
+            }
+        }
+    }
+
+    if (!Com_GameUsesQ1Runtime()) {
         return false;
     }
 
-    if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
-        if (!Com_GameUsesQ1Runtime()) {
-            return false;
+    if (Q_concat(stem, sizeof(stem), base_path, model_name) < sizeof(stem)) {
+        uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+        if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) {
+            if (Q_concat(mesh_path, mesh_cap, stem, ".md5mesh") < mesh_cap &&
+                Q_concat(anim_path, anim_cap, stem, ".md5anim") < anim_cap &&
+                (exts != UINT32_MAX ||
+                 (FS_FileExistsEx(mesh_path, md5_fs_flags) && FS_FileExistsEx(anim_path, md5_fs_flags)))) {
+                *out_fs_flags = md5_fs_flags;
+                *out_q1_adjacent = true;
+                return true;
+            }
         }
-        if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
-            Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path)) {
-            return false;
-        }
-        if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
-            return false;
-        }
-        q1_adjacent = true;
     }
 
-    char *mesh_data = NULL;
-    char *anim_data = NULL;
-    int mesh_len = FS_LoadFileEx(mesh_path, (void **)&mesh_data, md5_fs_flags, TAG_FILESYSTEM);
-    if (!mesh_data || mesh_len < 0) {
-        if (mesh_data) {
-            FS_FreeFile(mesh_data);
-        }
+    return false;
+}
+
+static bool VK_Entity_AttachParsedMD5(vk_model_t *model, r_md5_parsed_t *parsed_in,
+                                      bool q1_adjacent, const char *base_path,
+                                      const char *model_name)
+{
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    if (!base_mesh || !parsed_in || !parsed_in->num_meshes || !parsed_in->num_joints ||
+        !parsed_in->num_frames) {
         return false;
     }
 
-    int anim_len = FS_LoadFileEx(anim_path, (void **)&anim_data, md5_fs_flags, TAG_FILESYSTEM);
-    if (!anim_data || anim_len < 0) {
-        FS_FreeFile(mesh_data);
-        if (anim_data) {
-            FS_FreeFile(anim_data);
-        }
+    if (base_mesh->num_frames && parsed_in->num_frames < base_mesh->num_frames) {
+        Com_WPrintf("MD5 for %s has fewer frames (%u < %u); keeping original model\n",
+                    model->name, parsed_in->num_frames, base_mesh->num_frames);
         return false;
     }
+
+    _Static_assert(sizeof(vk_md5_vertex_t) == sizeof(r_md5_vertex_t), "vk_md5_vertex_t layout");
+    _Static_assert(sizeof(vk_md5_tc_t) == sizeof(r_md5_tc_t), "vk_md5_tc_t layout");
+    _Static_assert(sizeof(vk_md5_weight_t) == sizeof(r_md5_weight_t), "vk_md5_weight_t layout");
+    _Static_assert(sizeof(vk_md5_joint_t) == sizeof(r_md5_joint_t), "vk_md5_joint_t layout");
 
     vk_md5_t parsed = { 0 };
-    bool ok = VK_MD5_ParseMesh(&parsed, mesh_data) && VK_MD5_ParseAnim(&parsed, anim_data, anim_path);
-    FS_FreeFile(mesh_data);
-    FS_FreeFile(anim_data);
-
-    if (!ok) {
-        VK_MD5_Free(&parsed);
+    parsed.num_meshes = parsed_in->num_meshes;
+    parsed.num_joints = parsed_in->num_joints;
+    parsed.num_frames = parsed_in->num_frames;
+    parsed.meshes = VK_Entity_CallocArray(parsed.num_meshes, sizeof(*parsed.meshes), "MD5 meshes");
+    if (!parsed.meshes) {
         return false;
     }
 
-    if (base_mesh->num_frames && parsed.num_frames < base_mesh->num_frames) {
-        Com_WPrintf("%s has fewer frames than %s (%u < %u); keeping original model\n",
-                    anim_path, model->name, parsed.num_frames, base_mesh->num_frames);
-        VK_MD5_Free(&parsed);
-        return false;
+    /* Zero-copy ownership transfer of malloc'd mesh & skeleton buffers from shared parser */
+    for (uint32_t m = 0; m < parsed.num_meshes; m++) {
+        r_md5_mesh_t *src = &parsed_in->meshes[m];
+        vk_md5_mesh_t *dst = &parsed.meshes[m];
+        dst->num_verts = src->num_verts;
+        dst->num_indices = src->num_indices;
+        dst->num_weights = src->num_weights;
+        dst->vertices = (vk_md5_vertex_t *)src->vertices;
+        dst->tcoords = (vk_md5_tc_t *)src->tcoords;
+        dst->indices = src->indices;
+        dst->weights = (vk_md5_weight_t *)src->weights;
+        dst->jointnums = src->jointnums;
+        src->vertices = NULL;
+        src->tcoords = NULL;
+        src->indices = NULL;
+        src->weights = NULL;
+        src->jointnums = NULL;
     }
+    parsed.skeleton_frames = (vk_md5_joint_t *)parsed_in->skeleton_frames;
+    parsed_in->skeleton_frames = NULL;
 
     qhandle_t *replacement_skins = NULL;
     uint32_t replacement_skin_count = 0;
 
-    // Mirrors the GL renderer's MD5_LoadSkins: replacement skins live in an
-    // "md5/" subdirectory next to the MD2 skin files they replace, or as
-    // adjacent "<model>_<skin:02d>_00.lmp" files for Quake 1 Remaster MD5s.
     if (q1_adjacent && base_mesh->num_skins) {
         replacement_skins = VK_Entity_CallocArray(base_mesh->num_skins,
                                                   sizeof(*replacement_skins),
@@ -2322,7 +1551,6 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             VK_MD5_Free(&parsed);
             return false;
         }
-
         replacement_skin_count = base_mesh->num_skins;
         for (uint32_t i = 0; i < replacement_skin_count; i++) {
             char lmp_path[MAX_QPATH];
@@ -2360,12 +1588,10 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             VK_MD5_Free(&parsed);
             return false;
         }
-
         replacement_skin_count = base_mesh->num_skins;
         for (uint32_t i = 0; i < replacement_skin_count; i++) {
             char skin_name[MAX_QPATH];
             char skin_path[MAX_QPATH];
-
             COM_SplitPath(base_mesh->skin_names[i], skin_name, sizeof(skin_name),
                           skin_path, sizeof(skin_path), false);
             if (Q_strlcat(skin_path, "md5/", sizeof(skin_path)) < sizeof(skin_path) &&
@@ -2383,6 +1609,125 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
 
     Com_DPrintf("Vulkan MD5 replacement loaded for %s (%u meshes, %u joints, %u frames)\n",
                 model->name, model->md5.num_meshes, model->md5.num_joints, model->md5.num_frames);
+    return true;
+}
+
+static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
+{
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    if (!base_mesh || !vk_md5_load || !vk_md5_load->integer) {
+        return false;
+    }
+
+    char model_name[MAX_QPATH];
+    char base_path[MAX_QPATH];
+    char mesh_path[MAX_QPATH];
+    char anim_path[MAX_QPATH];
+    unsigned md5_fs_flags = FS_PATH_ANY;
+    bool q1_adjacent = false;
+
+    if (!VK_Entity_CheckMd5FilesExist(model->name,
+                                      mesh_path, sizeof(mesh_path),
+                                      anim_path, sizeof(anim_path),
+                                      base_path, sizeof(base_path),
+                                      model_name, sizeof(model_name),
+                                      &md5_fs_flags, &q1_adjacent)) {
+        return false;
+    }
+
+    char *mesh_data = NULL;
+    char *anim_data = NULL;
+    char *scale_data = NULL;
+    int scale_len = 0;
+
+    int mesh_len = FS_LoadFileEx(mesh_path, (void **)&mesh_data, md5_fs_flags, TAG_FILESYSTEM);
+    if (!mesh_data || mesh_len <= 0) {
+        if (mesh_data) FS_FreeFile(mesh_data);
+        return false;
+    }
+
+    int anim_len = FS_LoadFileEx(anim_path, (void **)&anim_data, md5_fs_flags, TAG_FILESYSTEM);
+    if (!anim_data || anim_len <= 0) {
+        FS_FreeFile(mesh_data);
+        if (anim_data) FS_FreeFile(anim_data);
+        return false;
+    }
+
+    char scale_stem[MAX_QPATH], scale_path[MAX_QPATH];
+    COM_StripExtension(scale_stem, anim_path, sizeof(scale_stem));
+    if ((FS_QueryStemExts(scale_stem, md5_fs_flags) & FS_EXT_BIT_MD5SCALE) &&
+        Q_concat(scale_path, sizeof(scale_path), scale_stem, ".md5scale") < sizeof(scale_path)) {
+        scale_len = FS_LoadFileEx(scale_path, (void **)&scale_data, md5_fs_flags, TAG_FILESYSTEM);
+        if (scale_len <= 0 && scale_data) {
+            FS_FreeFile(scale_data);
+            scale_data = NULL;
+            scale_len = 0;
+        }
+    }
+
+    r_md5_parse_opts_t opts = {
+        .max_verts = VK_MD5_MAX_VERTICES,
+        .max_indices = VK_MD5_MAX_INDICES,
+        .max_weights = VK_MD5_MAX_WEIGHTS,
+        .max_frames = VK_MD5_MAX_FRAMES,
+        .subdiv_level = R_ModelSubdiv_GetLevel(),
+        .subdiv_crease_deg = R_ModelSubdiv_GetCreaseDegrees(),
+        .q1_split_player_weapons = Com_GameUsesQ1Runtime(),
+    };
+    r_md5_parsed_t parsed;
+    char err_buf[128] = { 0 };
+    bool ok = R_MD5_Parse(mesh_data, anim_data, scale_data, (size_t)scale_len,
+                          &opts, &parsed, err_buf, sizeof(err_buf));
+    FS_FreeFile(mesh_data);
+    FS_FreeFile(anim_data);
+    if (scale_data) {
+        FS_FreeFile(scale_data);
+    }
+
+    if (!ok) {
+        if (err_buf[0]) {
+            Com_DPrintf("Vulkan MD5 parse failed for %s: %s\n", mesh_path, err_buf);
+        }
+        return false;
+    }
+
+    bool attached = VK_Entity_AttachParsedMD5(model, &parsed, q1_adjacent, base_path, model_name);
+    R_MD5_FreeParsed(&parsed);
+    return attached;
+}
+
+static void VK_Entity_FreeMd2Mesh(vk_md2_t *md2);
+
+static bool VK_Entity_LoadMD2DeferredMeta(vk_model_t *model, const byte *raw, size_t len)
+{
+    r_md2_meta_t meta;
+    if (!R_MD2_ParseMetaAndBounds(raw, len, &meta)) {
+        return false;
+    }
+
+    vk_md2_t *md2 = &model->md2;
+    memset(md2, 0, sizeof(*md2));
+    md2->num_frames = meta.num_frames;
+    md2->num_skins = meta.num_skins;
+    md2->frame_radii = VK_Entity_CallocArray(meta.num_frames, sizeof(*md2->frame_radii), "MD2 meta radii");
+    md2->frame_bounds = VK_Entity_CallocArray(meta.num_frames, sizeof(*md2->frame_bounds), "MD2 meta bounds");
+    if (!md2->frame_radii || !md2->frame_bounds) {
+        VK_Entity_FreeMd2Mesh(md2);
+        R_MD2_FreeMeta(&meta);
+        return false;
+    }
+    for (uint32_t f = 0; f < meta.num_frames; f++) {
+        md2->frame_radii[f] = meta.frames[f].radius;
+        VectorCopy(meta.frames[f].bounds[0], md2->frame_bounds[f].mins);
+        VectorCopy(meta.frames[f].bounds[1], md2->frame_bounds[f].maxs);
+    }
+    if (meta.num_skins > 0) {
+        md2->skin_names = meta.skin_names;
+        meta.skin_names = NULL;
+    }
+
+    R_MD2_FreeMeta(&meta);
+    model->type = VK_MODEL_MD2;
     return true;
 }
 
@@ -2993,11 +2338,56 @@ static void VK_Entity_FreeMd2Mesh(vk_md2_t *md2)
     md2->script_assets = NULL;
 }
 
+static void VK_Entity_ModelHashInsert(vk_model_t *model)
+{
+    int idx = (int)(model - vk_entity.models);
+    if (idx < 0 || idx >= MAX_MODELS || !model->name[0]) {
+        return;
+    }
+    unsigned b = FS_HashPath(model->name, VK_ENTITY_MODEL_HASH_BUCKETS);
+    vk_entity.model_hash_next[idx] = vk_entity.model_hash_head[b];
+    vk_entity.model_hash_head[b] = idx + 1;
+}
+
+static void VK_Entity_ModelHashRemove(vk_model_t *model)
+{
+    int idx = (int)(model - vk_entity.models);
+    if (idx < 0 || idx >= MAX_MODELS || !model->name[0]) {
+        return;
+    }
+    unsigned b = FS_HashPath(model->name, VK_ENTITY_MODEL_HASH_BUCKETS);
+    int *pp = &vk_entity.model_hash_head[b];
+    while (*pp) {
+        int cur = *pp - 1;
+        if (cur == idx) {
+            *pp = vk_entity.model_hash_next[cur];
+            vk_entity.model_hash_next[cur] = 0;
+            return;
+        }
+        pp = &vk_entity.model_hash_next[cur];
+    }
+}
+
+static vk_model_t *VK_Entity_ModelHashFind(const char *normalized)
+{
+    unsigned b = FS_HashPath(normalized, VK_ENTITY_MODEL_HASH_BUCKETS);
+    for (int h = vk_entity.model_hash_head[b]; h; h = vk_entity.model_hash_next[h - 1]) {
+        vk_model_t *m = &vk_entity.models[h - 1];
+        if (m->type && !FS_pathcmp(m->name, normalized)) {
+            return m;
+        }
+    }
+    return NULL;
+}
+
+static void VK_Entity_EnsureMD2Loaded(vk_model_t *model);
+
 static void VK_Entity_FreeModel(vk_model_t *model)
 {
     if (!model) {
         return;
     }
+    VK_Entity_ModelHashRemove(model);
     if (model->type == VK_MODEL_SPRITE) {
         free(model->sprite.frames);
     } else if (model->type == VK_MODEL_MD2) {
@@ -3024,6 +2414,8 @@ static void VK_Entity_FreeAllModels(void)
         VK_Entity_FreeModel(&vk_entity.models[i]);
     }
     vk_entity.num_models = 0;
+    memset(vk_entity.model_hash_head, 0, sizeof(vk_entity.model_hash_head));
+    memset(vk_entity.model_hash_next, 0, sizeof(vk_entity.model_hash_next));
 }
 
 #define VK_ENTITY_STREAM_BUFFER_MIN_BYTES (64u * 1024u)
@@ -8462,10 +7854,23 @@ static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md
     return 0;
 }
 
+static void VK_Entity_DestroyGpuMd2Pipelines(void);
+
+static void VK_Entity_EnsureMd2Pipelines(vk_context_t *ctx);
+static VkPipeline VK_Entity_EnsureLazyPipeline(
+    vk_entity_lazy_pipe_t id, VkPipeline *slot,
+    vk_entity_blend_t blend_mode, bool depth_hack,
+    vk_entity_stencil_t stencil_mode, vk_entity_vertex_layout_t vertex_layout,
+    bool bloom_extract, bool bloom_depth_sample, int shadow_filter_spec);
+
 static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
                                             const vk_md2_t *md2,
                                             int subobj_index)
 {
+    if (!vk_entity.gpu_md2_available && !vk_entity.md2_pipelines_attempted &&
+        vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer) {
+        VK_Entity_EnsureMd2Pipelines(vk_entity.ctx);
+    }
     if (md2 && !md2->gpu_ready && md2->gpu_deferred &&
         vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer &&
         vk_entity.gpu_md2_available) {
@@ -9412,6 +8817,9 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
         }
 #endif
         if (model->type == VK_MODEL_MD2) {
+            if (model->md2_deferred) {
+                VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+            }
             return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2, emit, userdata);
         }
     }
@@ -9676,6 +9084,9 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
         }
 #endif
         if (model->type == VK_MODEL_MD2) {
+            if (model->md2_deferred) {
+                VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+            }
             vk_shadow_gpu_mesh_t gm = {0};
             if (!VK_Entity_ResolveGpuMd2Mesh(ent, fd, &model->md2, &gm,
                                              &out_desc->frontlerp)) {
@@ -9953,6 +9364,14 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
 #if USE_MD5
             if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
                 const vk_md5_t *md5 = &model->md5;
+                if (vk_entity.gpu_md5_available && !vk_entity.pipeline_gpu_md5_planar_shadow) {
+                    (void)VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD5_PLANAR_SHADOW,
+                        &vk_entity.pipeline_gpu_md5_planar_shadow,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_PLANAR_SHADOW,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, 0);
+                }
                 bool can_gpu_md5 = vk_entity.gpu_md5_available &&
                     vk_entity.pipeline_gpu_md5_planar_shadow &&
                     vk_entity.gpu_md5_weight_buffer &&
@@ -10038,6 +9457,23 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                 }
             } else
 #endif
+            if (model->type == VK_MODEL_MD2 && model->md2_deferred) {
+                VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+            }
+            if ((model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) &&
+                !vk_entity.gpu_md2_available && !vk_entity.md2_pipelines_attempted &&
+                vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer) {
+                VK_Entity_EnsureMd2Pipelines(vk_entity.ctx);
+            }
+            if ((model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) &&
+                vk_entity.gpu_md2_available && !vk_entity.pipeline_gpu_md2_planar_shadow) {
+                (void)VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_GPU_MD2_PLANAR_SHADOW,
+                    &vk_entity.pipeline_gpu_md2_planar_shadow,
+                    VK_ENTITY_BLEND_ALPHA, false,
+                    VK_ENTITY_STENCIL_PLANAR_SHADOW,
+                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, 0);
+            }
             if (model->type == VK_MODEL_MD2 &&
                 vk_entity.gpu_md2_available &&
                 vk_entity.pipeline_gpu_md2_planar_shadow &&
@@ -10093,6 +9529,9 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         }
 #endif
         if (model->type == VK_MODEL_MD2) {
+            if (model->md2_deferred) {
+                VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+            }
             return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2,
                                                  VK_Entity_EmitPlanarShadowTri, &ctx);
         }
@@ -12214,111 +11653,104 @@ static bool VK_Entity_LoadQ1SPR(vk_model_t *model, const byte *raw, size_t len)
     return true;
 }
 
-typedef enum {
-    VK_ENTITY_BLEND_OPAQUE,
-    VK_ENTITY_BLEND_REFLECT_OPAQUE,
-    VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP,
-    VK_ENTITY_BLEND_OPAQUE_ALPHATEST,
-    VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
-    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT,
-    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG,
-    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE,
-    VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
-    VK_ENTITY_BLEND_CUTOUT,
-    VK_ENTITY_BLEND_ALPHA,
-    VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE,
-    VK_ENTITY_BLEND_ADDITIVE,
-    VK_ENTITY_BLEND_MOD2X,
-    VK_ENTITY_BLEND_CELSHADING,
-    VK_ENTITY_BLEND_FLARE,
-    VK_ENTITY_BLEND_OCCLUSION,
-} vk_entity_blend_t;
-
-typedef enum {
-    VK_ENTITY_STENCIL_NONE = 0,
-    // The dedicated bloom attachment cannot replay equal alias depth values
-    // reliably on every Vulkan depth format, so additive rim emission is
-    // extracted in its own depth-disabled pipeline.
-    VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-    VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
-    VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
-    VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
-    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
-    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
-    VK_ENTITY_STENCIL_PLANAR_SHADOW,
-} vk_entity_stencil_t;
-
-typedef enum {
-    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC = 0,
-    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-    VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-    VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE,
-    VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM,
-#if USE_MD5
-    VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-#endif
-} vk_entity_vertex_layout_t;
-
-static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
-                                               VkPipelineCache pipeline_cache,
-                                               vk_entity_blend_t blend_mode,
-                                               bool depth_hack,
-                                               vk_entity_stencil_t stencil_mode,
-                                               vk_entity_vertex_layout_t vertex_layout,
-                                               bool bloom_extract,
-                                               bool bloom_depth_sample,
-                                               int shadow_filter_spec,
-                                               VkPipeline *out_pipeline,
-                                               VkPipeline *out_single_sample,
-                                               bool deferred_register)
+static VkShaderModule VK_Entity_FindCachedShaderModule(const uint32_t *code, size_t size)
 {
-    if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
-    if (out_single_sample) *out_single_sample = VK_NULL_HANDLE;
-    bool gpu_bmodel_fast_lit_no_fog =
+    for (uint32_t i = 0; i < vk_entity.shader_module_count; ++i) {
+        if (vk_entity.shader_modules[i].code == code &&
+            vk_entity.shader_modules[i].size == size) {
+            return vk_entity.shader_modules[i].module;
+        }
+    }
+    return VK_NULL_HANDLE;
+}
+
+static VkShaderModule VK_Entity_GetOrCreateShaderModule(vk_context_t *ctx,
+                                                        const uint32_t *code,
+                                                        size_t size,
+                                                        bool *out_owned)
+{
+    if (out_owned) {
+        *out_owned = false;
+    }
+    VkShaderModule cached = VK_Entity_FindCachedShaderModule(code, size);
+    if (cached != VK_NULL_HANDLE) {
+        return cached;
+    }
+    VkShaderModuleCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = size,
+        .pCode = code,
+    };
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(ctx->device, &info, NULL, &mod) != VK_SUCCESS) {
+        return VK_NULL_HANDLE;
+    }
+    if (vk_entity.shader_module_count < VK_ENTITY_MAX_CACHED_SHADER_MODULES) {
+        vk_entity.shader_modules[vk_entity.shader_module_count++] =
+            (vk_entity_shader_cache_entry_t){
+                .code = code,
+                .size = size,
+                .module = mod,
+            };
+    } else if (out_owned) {
+        *out_owned = true;
+    }
+    return mod;
+}
+
+static void VK_Entity_DestroyCachedShaderModules(vk_context_t *ctx)
+{
+    if (ctx && ctx->device) {
+        for (uint32_t i = 0; i < vk_entity.shader_module_count; ++i) {
+            if (vk_entity.shader_modules[i].module != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(ctx->device, vk_entity.shader_modules[i].module, NULL);
+            }
+        }
+    }
+    vk_entity.shader_module_count = 0;
+}
+
+static void VK_Entity_ResolvePipelineShaderCode(
+    const vk_context_t *ctx,
+    vk_entity_blend_t blend_mode,
+    vk_entity_stencil_t stencil_mode,
+    vk_entity_vertex_layout_t vertex_layout,
+    bool bloom_extract,
+    bool bloom_depth_sample,
+    const uint32_t **out_vert_code,
+    size_t *out_vert_size,
+    const uint32_t **out_frag_code,
+    size_t *out_frag_size)
+{
+    const bool gpu_bmodel_fast_lit_no_fog =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG;
-    bool gpu_bmodel_fast_lit =
+    const bool gpu_bmodel_fast_lit =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT ||
         gpu_bmodel_fast_lit_no_fog;
-    bool gpu_bmodel_texture_replace_no_fog =
+    const bool gpu_bmodel_texture_replace_no_fog =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG;
-    bool gpu_bmodel_texture_replace =
+    const bool gpu_bmodel_texture_replace =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE ||
         gpu_bmodel_texture_replace_no_fog;
     const bool gpu_bmodel_texture_replace_specialized =
         gpu_bmodel_texture_replace &&
         (!vk_bmodel_texture_replace_specialization ||
          vk_bmodel_texture_replace_specialization->integer);
-    bool gpu_bmodel_opaque_special =
-        gpu_bmodel_fast_lit || gpu_bmodel_texture_replace;
-    bool reflect_opaque_flip = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP;
-    bool reflect_opaque = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE ||
-                          reflect_opaque_flip;
-    bool opaque_alphatest = blend_mode == VK_ENTITY_BLEND_OPAQUE_ALPHATEST;
-    bool opaque_no_depth_write =
+    const bool reflect_opaque_flip = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP;
+    const bool reflect_opaque = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE ||
+                                reflect_opaque_flip;
+    const bool opaque_no_depth_write =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE;
-    bool alpha_depth_write =
-        blend_mode == VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE;
-    bool celshading = blend_mode == VK_ENTITY_BLEND_CELSHADING;
-    bool flare = blend_mode == VK_ENTITY_BLEND_FLARE;
-    bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
-    bool cutout = blend_mode == VK_ENTITY_BLEND_CUTOUT;
-    bool alpha = blend_mode != VK_ENTITY_BLEND_OPAQUE &&
-                 !reflect_opaque &&
-                 !opaque_alphatest && !opaque_no_depth_write &&
-                 !gpu_bmodel_opaque_special && !occlusion && !cutout;
-    bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
-    bool mod2x = blend_mode == VK_ENTITY_BLEND_MOD2X;
-    bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_MASK ||
-                        stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK;
-    bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL ||
-                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS ||
-                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC;
-    bool outline = outline_mask || outline_shell;
-    bool planar_shadow = stencil_mode == VK_ENTITY_STENCIL_PLANAR_SHADOW;
-    bool no_depth = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK ||
-                    stencil_mode == VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH;
-    VkShaderModule vert = VK_NULL_HANDLE;
-    VkShaderModule frag = VK_NULL_HANDLE;
+    const bool celshading = blend_mode == VK_ENTITY_BLEND_CELSHADING;
+    const bool flare = blend_mode == VK_ENTITY_BLEND_FLARE;
+    const bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
+    const bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_MASK ||
+                              stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK;
+    const bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL ||
+                               stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS ||
+                               stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC;
+    const bool outline = outline_mask || outline_shell;
+    const bool planar_shadow = stencil_mode == VK_ENTITY_STENCIL_PLANAR_SHADOW;
 
     const uint32_t *vert_code = vk_entity_vert_spv;
     size_t vert_code_size = vk_entity_vert_spv_size;
@@ -12351,16 +11783,6 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         vert_code_size = vk_entity_gpu_md5_vert_spv_size;
     }
 #endif
-    VkShaderModuleCreateInfo vert_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = vert_code_size,
-        .pCode = vert_code,
-    };
-    VkResult vres = vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert);
-    if (deferred_register ? (vres != VK_SUCCESS)
-                          : !VK_Entity_Check(vres, "vkCreateShaderModule(entity vert)")) {
-        return false;
-    }
 
     const bool mrt = !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
         ctx->scene_bloom_mrt_active;
@@ -12428,16 +11850,123 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         ? (mrt ? vk_entity_opaque_mrt_frag_spv_size
                : vk_entity_opaque_frag_spv_size)
         : (mrt ? vk_entity_mrt_frag_spv_size : vk_entity_frag_spv_size);
-    VkShaderModuleCreateInfo frag_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = frag_code_size,
-        .pCode = frag_code,
-    };
-    VkResult fres = vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag);
-    if (deferred_register ? (fres != VK_SUCCESS)
-                          : !VK_Entity_Check(fres, "vkCreateShaderModule(entity frag)")) {
-        vkDestroyShaderModule(ctx->device, vert, NULL);
-        return false;
+
+    *out_vert_code = vert_code;
+    *out_vert_size = vert_code_size;
+    *out_frag_code = frag_code;
+    *out_frag_size = frag_code_size;
+}
+
+static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
+                                               VkPipelineCache pipeline_cache,
+                                               vk_entity_blend_t blend_mode,
+                                               bool depth_hack,
+                                               vk_entity_stencil_t stencil_mode,
+                                               vk_entity_vertex_layout_t vertex_layout,
+                                               bool bloom_extract,
+                                               bool bloom_depth_sample,
+                                               int shadow_filter_spec,
+                                               VkPipeline *out_pipeline,
+                                               VkPipeline *out_single_sample,
+                                               bool deferred_register)
+{
+    if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
+    if (out_single_sample) *out_single_sample = VK_NULL_HANDLE;
+    bool gpu_bmodel_fast_lit_no_fog =
+        blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG;
+    bool gpu_bmodel_fast_lit =
+        blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT ||
+        gpu_bmodel_fast_lit_no_fog;
+    bool gpu_bmodel_texture_replace_no_fog =
+        blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG;
+    bool gpu_bmodel_texture_replace =
+        blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE ||
+        gpu_bmodel_texture_replace_no_fog;
+    bool gpu_bmodel_opaque_special =
+        gpu_bmodel_fast_lit || gpu_bmodel_texture_replace;
+    bool reflect_opaque_flip = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP;
+    bool reflect_opaque = blend_mode == VK_ENTITY_BLEND_REFLECT_OPAQUE ||
+                          reflect_opaque_flip;
+    bool opaque_alphatest = blend_mode == VK_ENTITY_BLEND_OPAQUE_ALPHATEST;
+    bool opaque_no_depth_write =
+        blend_mode == VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE;
+    bool alpha_depth_write =
+        blend_mode == VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE;
+    bool celshading = blend_mode == VK_ENTITY_BLEND_CELSHADING;
+    bool flare = blend_mode == VK_ENTITY_BLEND_FLARE;
+    bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
+    bool cutout = blend_mode == VK_ENTITY_BLEND_CUTOUT;
+    bool alpha = blend_mode != VK_ENTITY_BLEND_OPAQUE &&
+                 !reflect_opaque &&
+                 !opaque_alphatest && !opaque_no_depth_write &&
+                 !gpu_bmodel_opaque_special && !occlusion && !cutout;
+    bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
+    bool mod2x = blend_mode == VK_ENTITY_BLEND_MOD2X;
+    bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_MASK ||
+                        stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK;
+    bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL ||
+                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS ||
+                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC;
+    bool outline = outline_mask || outline_shell;
+    bool planar_shadow = stencil_mode == VK_ENTITY_STENCIL_PLANAR_SHADOW;
+    bool no_depth = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK ||
+                    stencil_mode == VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH;
+    const bool mrt = !bloom_extract && !bloom_depth_sample && !reflect_opaque &&
+        ctx->scene_bloom_mrt_active;
+
+    const uint32_t *vert_code = NULL;
+    size_t vert_code_size = 0;
+    const uint32_t *frag_code = NULL;
+    size_t frag_code_size = 0;
+    VK_Entity_ResolvePipelineShaderCode(ctx, blend_mode, stencil_mode, vertex_layout,
+                                        bloom_extract, bloom_depth_sample,
+                                        &vert_code, &vert_code_size,
+                                        &frag_code, &frag_code_size);
+
+    VkShaderModule vert = VK_Entity_FindCachedShaderModule(vert_code, vert_code_size);
+    bool vert_temp = false;
+    if (vert == VK_NULL_HANDLE) {
+        if (!deferred_register) {
+            vert = VK_Entity_GetOrCreateShaderModule(ctx, vert_code, vert_code_size, &vert_temp);
+            if (vert == VK_NULL_HANDLE) {
+                Com_WPrintf("Vulkan entity: vkCreateShaderModule(entity vert) failed\n");
+                return false;
+            }
+        } else {
+            VkShaderModuleCreateInfo vert_info = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .codeSize = vert_code_size,
+                .pCode = vert_code,
+            };
+            if (vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert) != VK_SUCCESS) {
+                return false;
+            }
+            vert_temp = true;
+        }
+    }
+
+    VkShaderModule frag = VK_Entity_FindCachedShaderModule(frag_code, frag_code_size);
+    bool frag_temp = false;
+    if (frag == VK_NULL_HANDLE) {
+        if (!deferred_register) {
+            frag = VK_Entity_GetOrCreateShaderModule(ctx, frag_code, frag_code_size, &frag_temp);
+            if (frag == VK_NULL_HANDLE) {
+                if (vert_temp) vkDestroyShaderModule(ctx->device, vert, NULL);
+                Com_WPrintf("Vulkan entity: vkCreateShaderModule(entity frag) failed\n");
+                return false;
+            }
+        } else {
+            VkShaderModuleCreateInfo frag_info = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .codeSize = frag_code_size,
+                .pCode = frag_code,
+            };
+            if (vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag) != VK_SUCCESS) {
+                if (vert_temp) vkDestroyShaderModule(ctx->device, vert, NULL);
+                return false;
+            }
+            frag_temp = true;
+        }
     }
 
     const int32_t vol_blend_spec =
@@ -12988,8 +12517,12 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         }
     }
 
-    vkDestroyShaderModule(ctx->device, vert, NULL);
-    vkDestroyShaderModule(ctx->device, frag, NULL);
+    if (vert_temp) {
+        vkDestroyShaderModule(ctx->device, vert, NULL);
+    }
+    if (frag_temp) {
+        vkDestroyShaderModule(ctx->device, frag, NULL);
+    }
     return ok;
 }
 
@@ -13040,6 +12573,80 @@ static bool VK_Entity_CreatePipeline(vk_context_t *ctx, vk_entity_blend_t blend_
 {
     return VK_Entity_CreatePipelineEx(ctx, blend_mode, depth_hack, stencil_mode,
                                       vertex_layout, false, false, out_pipeline);
+}
+
+static VkPipeline VK_Entity_EnsureLazyPipeline(
+    vk_entity_lazy_pipe_t id, VkPipeline *slot,
+    vk_entity_blend_t blend_mode, bool depth_hack,
+    vk_entity_stencil_t stencil_mode, vk_entity_vertex_layout_t vertex_layout,
+    bool bloom_extract, bool bloom_depth_sample, int shadow_filter_spec)
+{
+    if (*slot) {
+        return *slot;
+    }
+    const uint64_t bit = UINT64_C(1) << (uint32_t)id;
+    if (!vk_entity.initialized || !vk_entity.swapchain_ready || !vk_entity.ctx ||
+        (vk_entity.lazy_pipe_attempted_mask & bit) != 0) {
+        return VK_NULL_HANDLE;
+    }
+    vk_entity.lazy_pipe_attempted_mask |= bit;
+    vk_context_t *ctx = vk_entity.ctx;
+    if ((bloom_extract && !bloom_depth_sample && !ctx->bloom_extract_render_pass) ||
+        (bloom_depth_sample && (!ctx->bloom_rim_extract_render_pass ||
+                                !ctx->frames[0].bloom_depth_descriptor_set))) {
+        return VK_NULL_HANDLE;
+    }
+    if (blend_mode == VK_ENTITY_BLEND_CELSHADING && !ctx->celshading_supported) {
+        return VK_NULL_HANDLE;
+    }
+    if (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU &&
+        (bloom_extract || bloom_depth_sample ||
+         blend_mode == VK_ENTITY_BLEND_CELSHADING ||
+         vertex_layout != VK_ENTITY_VERTEX_LAYOUT_DYNAMIC ||
+         stencil_mode != VK_ENTITY_STENCIL_NONE)) {
+        return VK_NULL_HANDLE;
+    }
+    int spec = shadow_filter_spec;
+    if (spec < 0) {
+        spec = (vk_entity.base_shadow_filter_spec >= 0)
+            ? vk_entity.base_shadow_filter_spec
+            : VK_Shadow_ConfiguredFilterSpec();
+    }
+    (void)VK_Entity_CreatePipelineSpec(ctx, blend_mode, depth_hack, stencil_mode,
+                                       vertex_layout, bloom_extract,
+                                       bloom_depth_sample, spec, slot);
+    return *slot;
+}
+
+static void VK_Entity_DestroyGpuMd2Pipelines(void);
+
+static void VK_Entity_EnsureMd2Pipelines(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !vk_entity.initialized || !vk_entity.swapchain_ready ||
+        vk_entity.gpu_md2_available || vk_entity.md2_pipelines_attempted ||
+        ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU ||
+        !vk_md2_gpu_lerp || !vk_md2_gpu_lerp->integer) {
+        return;
+    }
+    vk_entity.md2_pipelines_attempted = true;
+    const int spec = (vk_entity.base_shadow_filter_spec >= 0)
+        ? vk_entity.base_shadow_filter_spec
+        : VK_Shadow_ConfiguredFilterSpec();
+    bool ok = VK_Entity_CreatePipelineSpec(
+        ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+        VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, spec,
+        &vk_entity.pipeline_gpu_md2_opaque);
+    if (ok && ctx->opaque_cull_enabled) {
+        ok = VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, spec,
+            &vk_entity.pipeline_gpu_md2_depthhack_opaque);
+    }
+    if (!ok) {
+        VK_Entity_DestroyGpuMd2Pipelines();
+        return;
+    }
+    vk_entity.gpu_md2_available = true;
 }
 
 static void VK_Entity_ShutdownInternal(vk_context_t *ctx);
@@ -13406,8 +13013,6 @@ static void VK_Entity_DestroyGpuMd2Pipelines(void)
         &vk_entity.pipeline_gpu_md2_bloom_extract_alpha,
         &vk_entity.pipeline_gpu_md2_bloom_extract,
         &vk_entity.pipeline_gpu_md2_celshading,
-        &vk_entity.pipeline_gpu_md2_depthhack_additive,
-        &vk_entity.pipeline_gpu_md2_depthhack_alpha,
         &vk_entity.pipeline_gpu_md2_depthhack_opaque,
         &vk_entity.pipeline_gpu_md2_additive,
         &vk_entity.pipeline_gpu_md2_alpha,
@@ -13475,7 +13080,6 @@ static void VK_Entity_DestroyGpuBeamPipelines(void)
     VkDevice device = vk_entity.ctx->device;
     VkPipeline *pipelines[] = {
         &vk_entity.pipeline_gpu_beam_bloom_extract_alpha,
-        &vk_entity.pipeline_gpu_beam_depthhack_alpha,
         &vk_entity.pipeline_gpu_beam_alpha,
     };
     for (uint32_t i = 0; i < q_countof(pipelines); i++) {
@@ -13501,8 +13105,6 @@ static void VK_Entity_DestroyGpuMd5Pipelines(void)
         &vk_entity.pipeline_gpu_md5_bloom_extract_alpha,
         &vk_entity.pipeline_gpu_md5_bloom_extract,
         &vk_entity.pipeline_gpu_md5_celshading,
-        &vk_entity.pipeline_gpu_md5_depthhack_additive,
-        &vk_entity.pipeline_gpu_md5_depthhack_alpha,
         &vk_entity.pipeline_gpu_md5_depthhack_opaque,
         &vk_entity.pipeline_gpu_md5_additive,
         &vk_entity.pipeline_gpu_md5_alpha,
@@ -13621,41 +13223,9 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_occlusion, NULL);
         vk_entity.pipeline_occlusion = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_depthhack_alpha) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_alpha, NULL);
-        vk_entity.pipeline_depthhack_alpha = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_alpha_depth_write) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_alpha_depth_write, NULL);
-        vk_entity.pipeline_depthhack_alpha_depth_write = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_cutout) {
-        vkDestroyPipeline(vk_entity.ctx->device,
-                          vk_entity.pipeline_depthhack_cutout, NULL);
-        vk_entity.pipeline_depthhack_cutout = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_additive) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_additive, NULL);
-        vk_entity.pipeline_depthhack_additive = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_mod2x) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_mod2x, NULL);
-        vk_entity.pipeline_depthhack_mod2x = VK_NULL_HANDLE;
-    }
     if (vk_entity.pipeline_depthhack_opaque) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_opaque, NULL);
         vk_entity.pipeline_depthhack_opaque = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_opaque_alphatest) {
-        vkDestroyPipeline(vk_entity.ctx->device,
-                          vk_entity.pipeline_depthhack_opaque_alphatest, NULL);
-        vk_entity.pipeline_depthhack_opaque_alphatest = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_depthhack_opaque_no_depth_write) {
-        vkDestroyPipeline(vk_entity.ctx->device,
-                          vk_entity.pipeline_depthhack_opaque_no_depth_write,
-                          NULL);
-        vk_entity.pipeline_depthhack_opaque_no_depth_write = VK_NULL_HANDLE;
     }
     for (int s = 0; s < VK_SHADOW_FILTER_SPEC_COUNT; ++s) {
         if (vk_entity.pipeline_opaque_spec[s]) {
@@ -13731,6 +13301,8 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
                           NULL);
         vk_entity.pipeline_bloom_extract_additive_depth_sample = VK_NULL_HANDLE;
     }
+    vk_entity.md2_pipelines_attempted = false;
+    vk_entity.lazy_pipe_attempted_mask = 0;
     vk_entity.stencil_available = false;
     vk_entity.reflect_pipelines_attempted = false;
     vk_entity.swapchain_ready = false;
@@ -13838,6 +13410,30 @@ static void VK_Entity_DiscardJob(vk_context_t *ctx, vk_entity_pipe_job_t *j)
     }
 }
 
+static void VK_Entity_PrewarmJobShaderModules(vk_context_t *ctx,
+                                              const vk_entity_pipe_job_t *jobs,
+                                              uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t *vert_code = NULL, *frag_code = NULL;
+        size_t vert_size = 0, frag_size = 0;
+        VK_Entity_ResolvePipelineShaderCode(
+            ctx, jobs[i].blend_mode, jobs[i].stencil_mode, jobs[i].vertex_layout,
+            jobs[i].bloom_extract, jobs[i].bloom_depth_sample,
+            &vert_code, &vert_size, &frag_code, &frag_size);
+        bool owned = false;
+        VkShaderModule vm = VK_Entity_GetOrCreateShaderModule(ctx, vert_code, vert_size, &owned);
+        if (owned && vm != VK_NULL_HANDLE) {
+            vkDestroyShaderModule(ctx->device, vm, NULL);
+        }
+        owned = false;
+        VkShaderModule fm = VK_Entity_GetOrCreateShaderModule(ctx, frag_code, frag_size, &owned);
+        if (owned && fm != VK_NULL_HANDLE) {
+            vkDestroyShaderModule(ctx->device, fm, NULL);
+        }
+    }
+}
+
 bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
 {
     if (!vk_entity.initialized || !ctx || !ctx->scene_render_pass) {
@@ -13847,158 +13443,100 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
 
     const uint64_t t_pipe = R_LoadPerf_BeginStage();
     VK_Entity_RefreshA2cSetting();
-    const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
+    const bool cpu_driver = (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU);
+    const bool use_parallel = !cpu_driver && VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
     const int init_spec = VK_Shadow_ConfiguredFilterSpec();
     vk_entity.base_shadow_filter_spec = init_spec;
 
-    if (use_parallel) {
-        vk_entity_pipe_job_t jobs[104];
-        memset(jobs, 0, sizeof(jobs));
-        uint32_t n = 0;
+    vk_entity.stencil_available = !cpu_driver &&
+        (ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT ||
+         ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+    if (!cpu_driver && !vk_entity.stencil_available) {
+        Com_WPrintf("Vulkan: stencil-capable depth format unavailable; alias-model outlines disabled\n");
+    }
+
+    vk_entity_pipe_job_t jobs[24];
+    memset(jobs, 0, sizeof(jobs));
+    uint32_t n = 0;
 
 #define ADD_JOB(bm, dh, sm, vl, be, bds, grp, msg, tgt) \
-        jobs[n++] = (vk_entity_pipe_job_t){ \
-            .blend_mode = (bm), .depth_hack = (dh), .stencil_mode = (sm), \
-            .vertex_layout = (vl), .bloom_extract = (be), .bloom_depth_sample = (bds), \
-            .shadow_filter_spec = ((sm) != VK_ENTITY_STENCIL_NONE && \
-                                   (sm) != VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH) \
-                                  ? 0 : init_spec, \
-            .group = (grp), .warn_msg = (msg), .target = (tgt) \
-        }
+    jobs[n++] = (vk_entity_pipe_job_t){ \
+        .blend_mode = (bm), .depth_hack = (dh), .stencil_mode = (sm), \
+        .vertex_layout = (vl), .bloom_extract = (be), .bloom_depth_sample = (bds), \
+        .shadow_filter_spec = ((sm) != VK_ENTITY_STENCIL_NONE && \
+                               (sm) != VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH) \
+                              ? 0 : init_spec, \
+        .group = (grp), .warn_msg = (msg), .target = (tgt) \
+    }
 
-        const bool has_bloom = ctx->bloom_extract_render_pass != VK_NULL_HANDLE;
-        const bool has_rim_bloom = ctx->bloom_rim_extract_render_pass != VK_NULL_HANDLE &&
-                                   ctx->frames[0].bloom_depth_descriptor_set != VK_NULL_HANDLE;
-        const bool want_md2 = vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer;
+    /* Core dynamic entity pipelines needed on Frame 1. Rare/optional modes
+     * (opaque_no_depth_write, cutout, alpha_depth_write, mod2x, flare,
+     * occlusion, celshading, planar shadows, stencil outlines, and non-MRT
+     * bloom extraction) compile lazily on first use; non-opaque depthhack
+     * pipelines are identical to base pipelines and share them directly. */
+    ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque);
+    ADD_JOB(VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque_alphatest);
+    ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha);
+    ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_additive);
+    if (ctx->opaque_cull_enabled) {
+        ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque);
+    }
+
+    bool want_md2 = false;
 #if USE_MD5
-        const bool want_md5 = vk_md5_gpu_skinning && vk_md5_gpu_skinning->integer &&
-                              VK_Entity_VfsHasMd5Meshes();
+    bool want_md5 = false;
+#endif
+    if (!cpu_driver) {
+#if USE_MD5
+        want_md5 = vk_md5_gpu_skinning && vk_md5_gpu_skinning->integer &&
+                   VK_Entity_VfsHasMd5Meshes();
         if (want_md5) {
             vk_entity.md5_pipelines_attempted = true;
         }
 #endif
-        vk_entity.stencil_available =
-            ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT ||
-            ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT;
-
-        /* Required dynamic entity pipelines */
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque_alphatest);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque_no_depth_write);
-        ADD_JOB(VK_ENTITY_BLEND_CUTOUT, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_cutout);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha_depth_write);
-        ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_additive);
-        ADD_JOB(VK_ENTITY_BLEND_MOD2X, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_mod2x);
-        ADD_JOB(VK_ENTITY_BLEND_FLARE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_flare);
-        ADD_JOB(VK_ENTITY_BLEND_OCCLUSION, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_occlusion);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_ALPHATEST, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque_alphatest);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque_no_depth_write);
-        ADD_JOB(VK_ENTITY_BLEND_CUTOUT, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_cutout);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha_depth_write);
-        ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_additive);
-        ADD_JOB(VK_ENTITY_BLEND_MOD2X, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_mod2x);
-
-        /* Optional dynamic pipelines */
-        if (has_bloom) {
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, VK_ENT_GRP_OPTIONAL, "Vulkan entity: dynamic bloom extraction unavailable.\n", &vk_entity.pipeline_bloom_extract);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, VK_ENT_GRP_OPTIONAL, "Vulkan entity: dynamic shell bloom extraction unavailable.\n", &vk_entity.pipeline_bloom_extract_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, VK_ENT_GRP_OPTIONAL, "Vulkan entity: dynamic rim bloom extraction unavailable.\n", &vk_entity.pipeline_bloom_extract_additive);
-        }
-        if (has_rim_bloom) {
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, true, VK_ENT_GRP_OPTIONAL, "Vulkan entity: sampled-depth rim bloom extraction unavailable.\n", &vk_entity.pipeline_bloom_extract_additive_depth_sample);
-        }
-        if (ctx->celshading_supported) {
-            ADD_JOB(VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_OPTIONAL, "Vulkan entity: cel-shading pipeline unavailable.\n", &vk_entity.pipeline_celshading);
+        /* When MD5 is active (e.g. Q2RE), defer GPU MD2 pipelines until an
+         * MD2/MD3 mesh is actually drawn (e.g. vk_md5_use 0). */
+        want_md2 = vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer
+#if USE_MD5
+                   && !want_md5
+#endif
+                   ;
+        if (want_md2) {
+            vk_entity.md2_pipelines_attempted = true;
         }
 
-        /* GPU particle */
+        /* GPU particle & beam (lightweight unlit_fx shader) */
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE, false, false, VK_ENT_GRP_PARTICLE, NULL, &vk_entity.pipeline_gpu_particle_alpha);
         ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE, false, false, VK_ENT_GRP_PARTICLE, NULL, &vk_entity.pipeline_gpu_particle_additive);
-
-        /* GPU beam */
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, false, false, VK_ENT_GRP_BEAM_CORE, NULL, &vk_entity.pipeline_gpu_beam_alpha);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, false, false, VK_ENT_GRP_BEAM_CORE, NULL, &vk_entity.pipeline_gpu_beam_depthhack_alpha);
-        if (has_bloom) {
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, true, false, VK_ENT_GRP_BEAM_BLOOM, "Vulkan entity: GPU beam bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_beam_bloom_extract_alpha);
-        }
 
-        /* GPU MD2 */
-        if (want_md2) {
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_additive);
-            if (ctx->celshading_supported) {
-                ADD_JOB(VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_celshading);
-            }
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_depthhack_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_depthhack_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_depthhack_additive);
-            if (has_bloom) {
-                ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, VK_ENT_GRP_MD2_BLOOM, "Vulkan entity: GPU MD2 bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md2_bloom_extract);
-                ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, VK_ENT_GRP_MD2_BLOOM, "Vulkan entity: GPU MD2 shell bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md2_bloom_extract_alpha);
-                ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, VK_ENT_GRP_MD2_BLOOM, "Vulkan entity: GPU MD2 rim bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md2_bloom_extract_additive);
-            }
-            if (has_rim_bloom) {
-                ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, true, VK_ENT_GRP_MD2_BLOOM, "Vulkan entity: GPU MD2 sampled-depth rim bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample);
-            }
-            if (vk_entity.stencil_available) {
-                ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_PLANAR_SHADOW, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_BLOOM, NULL, &vk_entity.pipeline_gpu_md2_planar_shadow);
-            }
-        }
-
-        /* GPU bmodel */
+        /* GPU bmodel core + fast-lit (alphatest/alpha/additive/texture_replace lazy) */
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_CORE, NULL, &vk_entity.pipeline_gpu_bmodel_opaque);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_CORE, NULL, &vk_entity.pipeline_gpu_bmodel_alphatest);
-        ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_CORE, NULL, &vk_entity.pipeline_gpu_bmodel_alpha);
-        ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_CORE, NULL, &vk_entity.pipeline_gpu_bmodel_additive);
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_FAST, "Vulkan entity: GPU inline-BSP fast-light pipeline unavailable; using the general opaque pipeline\n", &vk_entity.pipeline_gpu_bmodel_fast_lit_opaque);
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_FAST_NOFOG, "Vulkan entity: GPU inline-BSP no-fog fast-light pipeline unavailable; using the fog-aware static pipeline\n", &vk_entity.pipeline_gpu_bmodel_fast_lit_no_fog_opaque);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_TREP, "Vulkan entity: GPU inline-BSP texture-replace pipeline unavailable; using the general opaque pipeline\n", &vk_entity.pipeline_gpu_bmodel_texture_replace_opaque);
-        ADD_JOB(VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, VK_ENT_GRP_BMODEL_TREP_NOFOG, "Vulkan entity: GPU inline-BSP no-fog texture-replace pipeline unavailable; using the fog-aware static pipeline\n", &vk_entity.pipeline_gpu_bmodel_texture_replace_no_fog_opaque);
-        if (has_bloom) {
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, true, false, VK_ENT_GRP_BMODEL_BLOOM, "Vulkan entity: GPU inline-BSP bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_bmodel_bloom_extract);
-        }
 
+        /* GPU MD2 opaque core (alpha/additive/celshading/planar/bloom lazy) */
+        if (want_md2) {
+            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_opaque);
+            if (ctx->opaque_cull_enabled) {
+                ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, VK_ENT_GRP_MD2_CORE, NULL, &vk_entity.pipeline_gpu_md2_depthhack_opaque);
+            }
+        }
 #if USE_MD5
+        /* GPU MD5 opaque core (alpha/additive/celshading/planar/bloom lazy) */
         if (want_md5) {
             ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_additive);
-            if (ctx->celshading_supported) {
-                ADD_JOB(VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_celshading);
-            }
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_depthhack_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_depthhack_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_depthhack_additive);
-            if (has_bloom) {
-                ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, VK_ENT_GRP_MD5_BLOOM, "Vulkan entity: GPU MD5 bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md5_bloom_extract);
-                ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, VK_ENT_GRP_MD5_BLOOM, "Vulkan entity: GPU MD5 shell bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md5_bloom_extract_alpha);
-                ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, VK_ENT_GRP_MD5_BLOOM, "Vulkan entity: GPU MD5 rim bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md5_bloom_extract_additive);
-            }
-            if (has_rim_bloom) {
-                ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, true, VK_ENT_GRP_MD5_BLOOM, "Vulkan entity: GPU MD5 sampled-depth rim bloom extraction unavailable.\n", &vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample);
-            }
-            if (vk_entity.stencil_available) {
-                ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_PLANAR_SHADOW, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_BLOOM, NULL, &vk_entity.pipeline_gpu_md5_planar_shadow);
+            if (ctx->opaque_cull_enabled) {
+                ADD_JOB(VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, VK_ENT_GRP_MD5_CORE, NULL, &vk_entity.pipeline_gpu_md5_depthhack_opaque);
             }
         }
 #endif
-
-        if (vk_entity.stencil_available) {
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_LOS_MASK, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_los_mask);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_los_shell);
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_mask);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_shell_vis);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_shell_occ);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_PLANAR_SHADOW, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_planar_shadow);
-        } else {
-            Com_WPrintf("Vulkan: stencil-capable depth format unavailable; alias-model outlines disabled\n");
-        }
+    }
 #undef ADD_JOB
 
+    VK_Entity_PrewarmJobShaderModules(ctx, jobs, n);
+
+    if (use_parallel) {
         /* On a cold cache, pre-compile one opaque and one discard-enabled entity
          * pipeline into ctx->pipeline_cache before cloning per-worker caches so
          * worker threads inherit the compiled fragment shader binaries instead of
@@ -14030,149 +13568,112 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         R_LoadPerf_RecordParallelJob();
 
         VK_MergeAndDestroyWorkerPipelineCaches(ctx, caches, cache_count);
-
-        bool required_ok = true;
-        bool particle_ok = true, beam_ok = true, md2_ok = want_md2, bmodel_ok = true;
-#if USE_MD5
-        bool md5_ok = want_md5;
-#endif
+    } else {
         for (uint32_t i = 0; i < n; ++i) {
             vk_entity_pipe_job_t *j = &jobs[i];
-            if (j->group == VK_ENT_GRP_REQUIRED && (!j->ok || !j->out_main)) required_ok = false;
-            else if (j->group == VK_ENT_GRP_PARTICLE && (!j->ok || !j->out_main)) particle_ok = false;
-            else if (j->group == VK_ENT_GRP_BEAM_CORE && (!j->ok || !j->out_main)) beam_ok = false;
-            else if (j->group == VK_ENT_GRP_MD2_CORE && (!j->ok || !j->out_main)) md2_ok = false;
-            else if (j->group == VK_ENT_GRP_BMODEL_CORE && (!j->ok || !j->out_main)) bmodel_ok = false;
-#if USE_MD5
-            else if (j->group == VK_ENT_GRP_MD5_CORE && (!j->ok || !j->out_main)) md5_ok = false;
-#endif
+            j->ok = VK_Entity_CreatePipelineSpecCached(
+                ctx, ctx->pipeline_cache, j->blend_mode, j->depth_hack,
+                j->stencil_mode, j->vertex_layout, j->bloom_extract,
+                j->bloom_depth_sample, j->shadow_filter_spec,
+                &j->out_main, &j->out_single, true);
         }
+    }
 
-        if (!required_ok) {
-            for (uint32_t i = 0; i < n; ++i) VK_Entity_DiscardJob(ctx, &jobs[i]);
-            VK_Entity_DestroySwapchainResources(ctx);
-            R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-            return false;
-        }
-
-        bool bmodel_fast_ok = false;
-        bool bmodel_trep_ok = false;
-        for (uint32_t i = 0; i < n; ++i) {
-            vk_entity_pipe_job_t *j = &jobs[i];
-            switch (j->group) {
-            case VK_ENT_GRP_REQUIRED:
-                if (!VK_Entity_CommitJob(ctx, j)) {
-                    for (uint32_t k = i + 1u; k < n; ++k) VK_Entity_DiscardJob(ctx, &jobs[k]);
-                    VK_Entity_DestroySwapchainResources(ctx);
-                    R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-                    return false;
-                }
-                break;
-            case VK_ENT_GRP_OPTIONAL:
-                if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                break;
-            case VK_ENT_GRP_PARTICLE:
-                if (particle_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j)) particle_ok = false;
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BEAM_CORE:
-                if (beam_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j)) beam_ok = false;
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BEAM_BLOOM:
-                if (beam_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_MD2_CORE:
-                if (md2_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j)) md2_ok = false;
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_MD2_BLOOM:
-                if (md2_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_CORE:
-                if (bmodel_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j)) bmodel_ok = false;
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_FAST:
-                if (bmodel_ok) {
-                    bmodel_fast_ok = VK_Entity_CommitJob(ctx, j);
-                    if (!bmodel_fast_ok && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_FAST_NOFOG:
-                if (bmodel_ok && bmodel_fast_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_TREP:
-                if (bmodel_ok) {
-                    bmodel_trep_ok = VK_Entity_CommitJob(ctx, j);
-                    if (!bmodel_trep_ok && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_TREP_NOFOG:
-                if (bmodel_ok && bmodel_trep_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_BMODEL_BLOOM:
-                if (bmodel_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
+    bool required_ok = true;
+    bool particle_ok = !cpu_driver, beam_ok = !cpu_driver, md2_ok = want_md2, bmodel_ok = !cpu_driver;
 #if USE_MD5
-            case VK_ENT_GRP_MD5_CORE:
-                if (md5_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j)) md5_ok = false;
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-            case VK_ENT_GRP_MD5_BLOOM:
-                if (md5_ok) {
-                    if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
-                } else {
-                    VK_Entity_DiscardJob(ctx, j);
-                }
-                break;
-#else
-            default:
-                VK_Entity_DiscardJob(ctx, j);
-                break;
+    bool md5_ok = want_md5;
 #endif
+    for (uint32_t i = 0; i < n; ++i) {
+        vk_entity_pipe_job_t *j = &jobs[i];
+        if (j->group == VK_ENT_GRP_REQUIRED && (!j->ok || !j->out_main)) required_ok = false;
+        else if (j->group == VK_ENT_GRP_PARTICLE && (!j->ok || !j->out_main)) particle_ok = false;
+        else if (j->group == VK_ENT_GRP_BEAM_CORE && (!j->ok || !j->out_main)) beam_ok = false;
+        else if (j->group == VK_ENT_GRP_MD2_CORE && (!j->ok || !j->out_main)) md2_ok = false;
+        else if (j->group == VK_ENT_GRP_BMODEL_CORE && (!j->ok || !j->out_main)) bmodel_ok = false;
+#if USE_MD5
+        else if (j->group == VK_ENT_GRP_MD5_CORE && (!j->ok || !j->out_main)) md5_ok = false;
+#endif
+    }
+
+    if (!required_ok) {
+        for (uint32_t i = 0; i < n; ++i) VK_Entity_DiscardJob(ctx, &jobs[i]);
+        VK_Entity_DestroySwapchainResources(ctx);
+        R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+        return false;
+    }
+
+    bool bmodel_fast_ok = false;
+    for (uint32_t i = 0; i < n; ++i) {
+        vk_entity_pipe_job_t *j = &jobs[i];
+        switch (j->group) {
+        case VK_ENT_GRP_REQUIRED:
+            if (!VK_Entity_CommitJob(ctx, j)) {
+                for (uint32_t k = i + 1u; k < n; ++k) VK_Entity_DiscardJob(ctx, &jobs[k]);
+                VK_Entity_DestroySwapchainResources(ctx);
+                R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+                return false;
             }
+            break;
+        case VK_ENT_GRP_PARTICLE:
+            if (particle_ok) {
+                if (!VK_Entity_CommitJob(ctx, j)) particle_ok = false;
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+        case VK_ENT_GRP_BEAM_CORE:
+            if (beam_ok) {
+                if (!VK_Entity_CommitJob(ctx, j)) beam_ok = false;
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+        case VK_ENT_GRP_MD2_CORE:
+            if (md2_ok) {
+                if (!VK_Entity_CommitJob(ctx, j)) md2_ok = false;
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+        case VK_ENT_GRP_BMODEL_CORE:
+            if (bmodel_ok) {
+                if (!VK_Entity_CommitJob(ctx, j)) bmodel_ok = false;
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+        case VK_ENT_GRP_BMODEL_FAST:
+            if (bmodel_ok) {
+                bmodel_fast_ok = VK_Entity_CommitJob(ctx, j);
+                if (!bmodel_fast_ok && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+        case VK_ENT_GRP_BMODEL_FAST_NOFOG:
+            if (bmodel_ok && bmodel_fast_ok) {
+                if (!VK_Entity_CommitJob(ctx, j) && j->warn_msg) Com_WPrintf("%s", j->warn_msg);
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+#if USE_MD5
+        case VK_ENT_GRP_MD5_CORE:
+            if (md5_ok) {
+                if (!VK_Entity_CommitJob(ctx, j)) md5_ok = false;
+            } else {
+                VK_Entity_DiscardJob(ctx, j);
+            }
+            break;
+#endif
+        default:
+            VK_Entity_DiscardJob(ctx, j);
+            break;
         }
+    }
 
+    if (!cpu_driver) {
         if (particle_ok) {
             vk_entity.gpu_particle_available = true;
         } else {
@@ -14209,473 +13710,8 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
             }
         }
 #endif
-        R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-        vk_entity.swapchain_ready = true;
-        return true;
     }
 
-    const bool cpu_driver = (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU);
-
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_opaque) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_opaque_alphatest) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
-                                  false, VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_opaque_no_depth_write)) {
-        return false;
-    }
-    if (!cpu_driver && ctx->bloom_extract_render_pass &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
-                                    &vk_entity.pipeline_bloom_extract)) {
-        Com_WPrintf("Vulkan entity: dynamic bloom extraction unavailable.\n");
-    }
-    if (!cpu_driver && ctx->bloom_extract_render_pass &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
-                                    &vk_entity.pipeline_bloom_extract_alpha)) {
-        Com_WPrintf("Vulkan entity: dynamic shell bloom extraction unavailable.\n");
-    }
-    if (!cpu_driver && ctx->bloom_extract_render_pass &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                    VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-                                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false,
-                                    &vk_entity.pipeline_bloom_extract_additive)) {
-        Com_WPrintf("Vulkan entity: dynamic rim bloom extraction unavailable.\n");
-    }
-    if (!cpu_driver && ctx->bloom_rim_extract_render_pass &&
-        ctx->frames[0].bloom_depth_descriptor_set &&
-        !VK_Entity_CreatePipelineEx(
-            ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, true,
-            &vk_entity.pipeline_bloom_extract_additive_depth_sample)) {
-        Com_WPrintf("Vulkan entity: sampled-depth rim bloom extraction unavailable.\n");
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CUTOUT, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_cutout) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_alpha) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_alpha_depth_write)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_additive) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_MOD2X, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_mod2x)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!cpu_driver && ctx->celshading_supported &&
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CELSHADING, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_celshading)) {
-        // Normal model rendering stays usable when an optional line-mode
-        // pipeline is rejected. The cvar then remains a harmless no-op.
-        Com_WPrintf("Vulkan entity: cel-shading pipeline unavailable.\n");
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_FLARE, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_flare)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OCCLUSION, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_occlusion)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_opaque) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE_ALPHATEST, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_opaque_alphatest) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE,
-                                  true, VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_opaque_no_depth_write)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CUTOUT, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_cutout) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_alpha) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_alpha_depth_write)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-    if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_additive) ||
-        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_MOD2X, true,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_mod2x)) {
-        VK_Entity_DestroySwapchainResources(ctx);
-        return false;
-    }
-
-    // On CPU software Vulkan drivers (e.g. Mesa lavapipe), skip compiling
-    // dozens of optional GPU-accelerated specialization, bloom-extract, and
-    // stencil-outline pipelines during swapchain init; CPU expansion and
-    // skinning paths handle particles, beams, MD2, inline BSP, and MD5 cleanly.
-    if (cpu_driver) {
-        vk_entity.stencil_available = false;
-        R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-        vk_entity.swapchain_ready = true;
-        return true;
-    }
-
-    {
-        const bool gpu_pipelines_ok =
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE,
-                                     &vk_entity.pipeline_gpu_particle_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_PARTICLE,
-                                     &vk_entity.pipeline_gpu_particle_additive);
-        if (gpu_pipelines_ok) {
-            vk_entity.gpu_particle_available = true;
-        } else {
-            Com_WPrintf("Vulkan entity: GPU particle pipelines unavailable; "
-                        "using CPU expansion\n");
-            VK_Entity_DestroyGpuParticlePipelines();
-        }
-    }
-
-    {
-        const bool gpu_pipelines_ok =
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM,
-                                     &vk_entity.pipeline_gpu_beam_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM,
-                                     &vk_entity.pipeline_gpu_beam_depthhack_alpha);
-        if (gpu_pipelines_ok) {
-            vk_entity.gpu_beam_available = true;
-            if (ctx->bloom_extract_render_pass &&
-                !VK_Entity_CreatePipelineEx(
-                    ctx, VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
-                    VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, true, false,
-                    &vk_entity.pipeline_gpu_beam_bloom_extract_alpha)) {
-                Com_WPrintf("Vulkan entity: GPU beam bloom extraction unavailable.\n");
-            }
-        } else {
-            Com_WPrintf("Vulkan entity: GPU beam pipelines unavailable; "
-                        "using CPU expansion\n");
-            VK_Entity_DestroyGpuBeamPipelines();
-        }
-    }
-
-    if (vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer) {
-        const bool gpu_pipelines_ok =
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_opaque) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_additive) &&
-            (!ctx->celshading_supported ||
-             VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CELSHADING, false,
-                                      VK_ENTITY_STENCIL_NONE,
-                                      VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                      &vk_entity.pipeline_gpu_md2_celshading)) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_depthhack_opaque) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_depthhack_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                                     &vk_entity.pipeline_gpu_md2_depthhack_additive);
-        if (gpu_pipelines_ok) {
-            vk_entity.gpu_md2_available = true;
-        } else {
-            Com_WPrintf("Vulkan entity: GPU MD2 pipelines unavailable; "
-                        "using CPU interpolation\n");
-            VK_Entity_DestroyGpuMd2Pipelines();
-        }
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md2_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false,
-                                    &vk_entity.pipeline_gpu_md2_bloom_extract)) {
-        Com_WPrintf("Vulkan entity: GPU MD2 bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md2_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false,
-                                    &vk_entity.pipeline_gpu_md2_bloom_extract_alpha)) {
-        Com_WPrintf("Vulkan entity: GPU MD2 shell bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md2_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                    VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false,
-                                    &vk_entity.pipeline_gpu_md2_bloom_extract_additive)) {
-        Com_WPrintf("Vulkan entity: GPU MD2 rim bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_rim_extract_render_pass && vk_entity.gpu_md2_available &&
-        ctx->frames[0].bloom_depth_descriptor_set &&
-        !VK_Entity_CreatePipelineEx(
-            ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, true,
-            &vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample)) {
-        Com_WPrintf("Vulkan entity: GPU MD2 sampled-depth rim bloom extraction unavailable.\n");
-    }
-
-    {
-        const bool gpu_pipelines_ok =
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                                     &vk_entity.pipeline_gpu_bmodel_opaque) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                                     &vk_entity.pipeline_gpu_bmodel_alphatest) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                                     &vk_entity.pipeline_gpu_bmodel_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                                     &vk_entity.pipeline_gpu_bmodel_additive);
-        if (gpu_pipelines_ok) {
-            vk_entity.gpu_bmodel_available = true;
-            if (!VK_Entity_CreatePipeline(
-                    ctx, VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT, false,
-                    VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                    &vk_entity.pipeline_gpu_bmodel_fast_lit_opaque)) {
-                // The general opaque pipeline remains a complete native
-                // fallback when this optional specialization cannot compile.
-                Com_WPrintf("Vulkan entity: GPU inline-BSP fast-light pipeline "
-                            "unavailable; using the general opaque pipeline\n");
-            } else if (!VK_Entity_CreatePipeline(
-                           ctx, VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG,
-                           false, VK_ENTITY_STENCIL_NONE,
-                           VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                           &vk_entity.pipeline_gpu_bmodel_fast_lit_no_fog_opaque)) {
-                // Retain the fog-aware native fast pipeline if an optional
-                // no-fog fragment module is rejected by the driver.
-                Com_WPrintf("Vulkan entity: GPU inline-BSP no-fog fast-light pipeline "
-                            "unavailable; using the fog-aware static pipeline\n");
-            }
-            if (!VK_Entity_CreatePipeline(
-                    ctx, VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE,
-                    false, VK_ENTITY_STENCIL_NONE,
-                    VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                    &vk_entity.pipeline_gpu_bmodel_texture_replace_opaque)) {
-                Com_WPrintf("Vulkan entity: GPU inline-BSP texture-replace pipeline "
-                            "unavailable; using the general opaque pipeline\n");
-            } else if (!VK_Entity_CreatePipeline(
-                           ctx,
-                           VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
-                           false, VK_ENTITY_STENCIL_NONE,
-                           VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL,
-                           &vk_entity.pipeline_gpu_bmodel_texture_replace_no_fog_opaque)) {
-                Com_WPrintf("Vulkan entity: GPU inline-BSP no-fog texture-replace "
-                            "pipeline unavailable; using the fog-aware static pipeline\n");
-            }
-        } else {
-            Com_WPrintf("Vulkan entity: GPU inline-BSP pipelines unavailable; "
-                        "using CPU expansion\n");
-            VK_Entity_DestroyGpuBmodelPipelines();
-        }
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_bmodel_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, true, false,
-                                    &vk_entity.pipeline_gpu_bmodel_bloom_extract)) {
-        Com_WPrintf("Vulkan entity: GPU inline-BSP bloom extraction unavailable.\n");
-    }
-
-#if USE_MD5
-    if (vk_md5_gpu_skinning && vk_md5_gpu_skinning->integer &&
-        VK_Entity_VfsHasMd5Meshes()) {
-        vk_entity.md5_pipelines_attempted = true;
-        const bool gpu_pipelines_ok =
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_opaque) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_additive) &&
-            (!ctx->celshading_supported ||
-             VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CELSHADING, false,
-                                      VK_ENTITY_STENCIL_NONE,
-                                      VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                      &vk_entity.pipeline_gpu_md5_celshading)) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_depthhack_opaque) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_depthhack_alpha) &&
-            VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, true,
-                                     VK_ENTITY_STENCIL_NONE,
-                                     VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                     &vk_entity.pipeline_gpu_md5_depthhack_additive);
-        if (gpu_pipelines_ok) {
-            vk_entity.gpu_md5_available = true;
-        } else {
-            Com_WPrintf("Vulkan entity: GPU MD5 pipelines unavailable; "
-                        "using CPU skinning\n");
-            VK_Entity_DestroyGpuMd5Pipelines();
-        }
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md5_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                    &vk_entity.pipeline_gpu_md5_bloom_extract)) {
-        Com_WPrintf("Vulkan entity: GPU MD5 bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md5_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                    VK_ENTITY_STENCIL_NONE,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                    &vk_entity.pipeline_gpu_md5_bloom_extract_alpha)) {
-        Com_WPrintf("Vulkan entity: GPU MD5 shell bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_extract_render_pass && vk_entity.gpu_md5_available &&
-        !VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                    VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-                                    VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                    &vk_entity.pipeline_gpu_md5_bloom_extract_additive)) {
-        Com_WPrintf("Vulkan entity: GPU MD5 rim bloom extraction unavailable.\n");
-    }
-    if (ctx->bloom_rim_extract_render_pass && vk_entity.gpu_md5_available &&
-        ctx->frames[0].bloom_depth_descriptor_set &&
-        !VK_Entity_CreatePipelineEx(
-            ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, true,
-            &vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample)) {
-        Com_WPrintf("Vulkan entity: GPU MD5 sampled-depth rim bloom extraction unavailable.\n");
-    }
-#endif
-
-    vk_entity.stencil_available =
-        ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT ||
-        ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT;
-    if (vk_entity.stencil_available) {
-        if (!VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_los_mask) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_los_shell) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_xray_mask) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_xray_shell_vis) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_xray_shell_occ) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_PLANAR_SHADOW,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_planar_shadow)) {
-            VK_Entity_DestroySwapchainResources(ctx);
-            return false;
-        }
-        if (vk_entity.gpu_md2_available) {
-            (void)VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_PLANAR_SHADOW,
-                VK_ENTITY_VERTEX_LAYOUT_GPU_MD2,
-                &vk_entity.pipeline_gpu_md2_planar_shadow);
-        }
-#if USE_MD5
-        if (vk_entity.gpu_md5_available) {
-            (void)VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_PLANAR_SHADOW,
-                VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                &vk_entity.pipeline_gpu_md5_planar_shadow);
-        }
-#endif
-    } else {
-        Com_WPrintf("Vulkan: stencil-capable depth format unavailable; "
-                    "alias-model outlines disabled\n");
-    }
     R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     vk_entity.swapchain_ready = true;
     return true;
@@ -14698,39 +13734,43 @@ void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
     vk_context_t *ctx = vk_entity.ctx;
     VK_Entity_RefreshA2cSetting();
 
-    const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
-    if (use_parallel) {
-        vk_entity_pipe_job_t jobs[8];
-        memset(jobs, 0, sizeof(jobs));
-        uint32_t n = 0;
+    vk_entity_pipe_job_t jobs[8];
+    memset(jobs, 0, sizeof(jobs));
+    uint32_t n = 0;
 
 #define ADD_SPEC_JOB(dh, vl, tgt) \
-        jobs[n++] = (vk_entity_pipe_job_t){ \
-            .blend_mode = VK_ENTITY_BLEND_OPAQUE, .depth_hack = (dh), \
-            .stencil_mode = VK_ENTITY_STENCIL_NONE, .vertex_layout = (vl), \
-            .bloom_extract = false, .bloom_depth_sample = false, \
-            .shadow_filter_spec = filter_spec, \
-            .group = VK_ENT_GRP_OPTIONAL, .target = (tgt) \
-        }
+    jobs[n++] = (vk_entity_pipe_job_t){ \
+        .blend_mode = VK_ENTITY_BLEND_OPAQUE, .depth_hack = (dh), \
+        .stencil_mode = VK_ENTITY_STENCIL_NONE, .vertex_layout = (vl), \
+        .bloom_extract = false, .bloom_depth_sample = false, \
+        .shadow_filter_spec = filter_spec, \
+        .group = VK_ENT_GRP_OPTIONAL, .target = (tgt) \
+    }
 
-        ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, &vk_entity.pipeline_opaque_spec[filter_spec]);
-        if (vk_entity.gpu_bmodel_available) {
-            ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, &vk_entity.pipeline_gpu_bmodel_opaque_spec[filter_spec]);
-        }
-        if (vk_entity.gpu_md2_available) {
-            ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, &vk_entity.pipeline_gpu_md2_opaque_spec[filter_spec]);
+    ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, &vk_entity.pipeline_opaque_spec[filter_spec]);
+    if (vk_entity.gpu_bmodel_available) {
+        ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, &vk_entity.pipeline_gpu_bmodel_opaque_spec[filter_spec]);
+    }
+    if (vk_entity.gpu_md2_available) {
+        ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, &vk_entity.pipeline_gpu_md2_opaque_spec[filter_spec]);
+        if (ctx->opaque_cull_enabled) {
             ADD_SPEC_JOB(true, VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, &vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[filter_spec]);
         }
+    }
 #if USE_MD5
-        if (vk_entity.gpu_md5_available) {
-            ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, &vk_entity.pipeline_gpu_md5_opaque_spec[filter_spec]);
+    if (vk_entity.gpu_md5_available) {
+        ADD_SPEC_JOB(false, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, &vk_entity.pipeline_gpu_md5_opaque_spec[filter_spec]);
+        if (ctx->opaque_cull_enabled) {
             ADD_SPEC_JOB(true, VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, &vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[filter_spec]);
         }
+    }
 #endif
 #undef ADD_SPEC_JOB
 
-        /* Pre-warm one opaque specialized pipeline into ctx->pipeline_cache so
-         * worker caches inherit the compiled fragment binary for the new filter. */
+    VK_Entity_PrewarmJobShaderModules(ctx, jobs, n);
+
+    const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
+    if (use_parallel) {
         if (ctx->pipeline_cache && n >= 1u) {
             vk_entity_pipe_job_t *sj = &jobs[0];
             sj->ok = VK_Entity_CreatePipelineSpecCached(
@@ -14753,44 +13793,19 @@ void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
         Jobs_ParallelFor("vk_entity_shadow_spec_pipelines", n, 1u, JOB_PRIORITY_HIGH,
                          VK_Entity_PipelineWorkerFn, &batch, NULL);
         VK_MergeAndDestroyWorkerPipelineCaches(ctx, caches, cache_count);
+    } else {
         for (uint32_t i = 0; i < n; ++i) {
-            (void)VK_Entity_CommitJob(ctx, &jobs[i]);
+            vk_entity_pipe_job_t *j = &jobs[i];
+            j->ok = VK_Entity_CreatePipelineSpecCached(
+                ctx, ctx->pipeline_cache, j->blend_mode, j->depth_hack,
+                j->stencil_mode, j->vertex_layout, j->bloom_extract,
+                j->bloom_depth_sample, j->shadow_filter_spec,
+                &j->out_main, &j->out_single, true);
         }
-        return;
     }
-
-    VK_Entity_CreatePipelineSpec(
-        ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
-        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, filter_spec,
-        &vk_entity.pipeline_opaque_spec[filter_spec]);
-    if (vk_entity.gpu_bmodel_available) {
-        VK_Entity_CreatePipelineSpec(
-            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, filter_spec,
-            &vk_entity.pipeline_gpu_bmodel_opaque_spec[filter_spec]);
+    for (uint32_t i = 0; i < n; ++i) {
+        (void)VK_Entity_CommitJob(ctx, &jobs[i]);
     }
-    if (vk_entity.gpu_md2_available) {
-        VK_Entity_CreatePipelineSpec(
-            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, filter_spec,
-            &vk_entity.pipeline_gpu_md2_opaque_spec[filter_spec]);
-        VK_Entity_CreatePipelineSpec(
-            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, filter_spec,
-            &vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[filter_spec]);
-    }
-#if USE_MD5
-    if (vk_entity.gpu_md5_available) {
-        VK_Entity_CreatePipelineSpec(
-            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, filter_spec,
-            &vk_entity.pipeline_gpu_md5_opaque_spec[filter_spec]);
-        VK_Entity_CreatePipelineSpec(
-            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, filter_spec,
-            &vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[filter_spec]);
-    }
-#endif
 }
 
 static void VK_Entity_ShutdownInternal(vk_context_t *ctx)
@@ -14822,6 +13837,7 @@ static void VK_Entity_ShutdownInternal(vk_context_t *ctx)
     }
 
     VK_Entity_DestroySwapchainResources(ctx);
+    VK_Entity_DestroyCachedShaderModules(ctx);
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         VK_Entity_DestroyGeometryBuffer(&vk_entity.frame_buffers[i]);
         VK_Entity_DestroyInstanceBuffer(&vk_entity.frame_buffers[i]);
@@ -14994,68 +14010,24 @@ static void VK_Entity_EnsureMd5Pipelines(vk_context_t *ctx)
         return;
     }
     vk_entity.md5_pipelines_attempted = true;
-    const bool gpu_pipelines_ok =
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_opaque) &&
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_alpha) &&
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_additive) &&
-        (!ctx->celshading_supported ||
-         VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_CELSHADING, false,
-                                  VK_ENTITY_STENCIL_NONE,
-                                  VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                  &vk_entity.pipeline_gpu_md5_celshading)) &&
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_OPAQUE, true,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_depthhack_opaque) &&
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_depthhack_alpha) &&
-        VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ADDITIVE, true,
-                                 VK_ENTITY_STENCIL_NONE,
-                                 VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                 &vk_entity.pipeline_gpu_md5_depthhack_additive);
+    const int spec = (vk_entity.base_shadow_filter_spec >= 0)
+        ? vk_entity.base_shadow_filter_spec
+        : VK_Shadow_ConfiguredFilterSpec();
+    bool gpu_pipelines_ok = VK_Entity_CreatePipelineSpec(
+        ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+        VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, spec,
+        &vk_entity.pipeline_gpu_md5_opaque);
+    if (gpu_pipelines_ok && ctx->opaque_cull_enabled) {
+        gpu_pipelines_ok = VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, spec,
+            &vk_entity.pipeline_gpu_md5_depthhack_opaque);
+    }
     if (!gpu_pipelines_ok) {
         VK_Entity_DestroyGpuMd5Pipelines();
         return;
     }
     vk_entity.gpu_md5_available = true;
-    if (ctx->bloom_extract_render_pass) {
-        (void)VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                                         VK_ENTITY_STENCIL_NONE,
-                                         VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                         &vk_entity.pipeline_gpu_md5_bloom_extract);
-        (void)VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                         VK_ENTITY_STENCIL_NONE,
-                                         VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                         &vk_entity.pipeline_gpu_md5_bloom_extract_alpha);
-        (void)VK_Entity_CreatePipelineEx(ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-                                         VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-                                         VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false,
-                                         &vk_entity.pipeline_gpu_md5_bloom_extract_additive);
-    }
-    if (ctx->bloom_rim_extract_render_pass && ctx->frames[0].bloom_depth_descriptor_set) {
-        (void)VK_Entity_CreatePipelineEx(
-            ctx, VK_ENTITY_BLEND_ADDITIVE, false,
-            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, true,
-            &vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample);
-    }
-    if (vk_entity.stencil_available) {
-        (void)VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
-                                       VK_ENTITY_STENCIL_PLANAR_SHADOW,
-                                       VK_ENTITY_VERTEX_LAYOUT_GPU_MD5,
-                                       &vk_entity.pipeline_gpu_md5_planar_shadow);
-    }
 }
 #endif
 
@@ -15294,6 +14266,387 @@ void VK_Entity_EndRegistration(void)
     }
 }
 
+typedef struct {
+    char           name[MAX_QPATH];
+    size_t         namelen;
+    byte          *raw;
+    size_t         raw_len;
+    bool           meta_ok;
+    r_md2_meta_t   meta;
+#if USE_MD5
+    bool           md5_ok;
+    bool           q1_adjacent;
+    char           base_path[MAX_QPATH];
+    char           model_name[MAX_QPATH];
+    r_md5_parsed_t md5;
+#endif
+} vk_mod_prefetch_item_t;
+
+typedef struct {
+    vk_mod_prefetch_item_t *items;
+#if USE_MD5
+    bool                    want_md5;
+    bool                    is_q1;
+    bool                    q1_force_md5;
+    r_md5_parse_opts_t      md5_opts;
+#endif
+} vk_mod_prefetch_ctx_t;
+
+static void VK_Entity_PrefetchModelWorkerFn(void *user, uint32_t begin, uint32_t end,
+                                            job_exec_ctx_t *jctx)
+{
+    vk_mod_prefetch_ctx_t *p = (vk_mod_prefetch_ctx_t *)user;
+    (void)jctx;
+    for (uint32_t i = begin; i < end; ++i) {
+        vk_mod_prefetch_item_t *it = &p->items[i];
+        byte *raw = NULL;
+        size_t raw_len = 0;
+        if (FS_LoadFileMallocParallel(it->name, &raw, &raw_len) < 0 || !raw) {
+            free(raw);
+            continue;
+        }
+        if (raw_len < sizeof(dmd2header_t)) {
+            free(raw);
+            continue;
+        }
+        uint32_t ident = LittleLong(*(const uint32_t *)raw);
+        if (ident != MD2_IDENT ||
+            (LittleLong(((const uint32_t *)raw)[1]) & 0xFFFFu) == ANOX_MD2_VERSION) {
+            free(raw);
+            continue;
+        }
+        if (!R_MD2_ParseMetaAndBounds(raw, raw_len, &it->meta)) {
+            free(raw);
+            continue;
+        }
+        it->meta_ok = true;
+
+#if USE_MD5
+        if (p->want_md5) {
+            unsigned md5_fs_flags = FS_PATH_ANY;
+            if (p->is_q1 && !p->q1_force_md5) {
+                if (FS_FileExistsEx(it->name, FS_PATH_GAME)) {
+                    md5_fs_flags = FS_PATH_GAME;
+                }
+            }
+            COM_SplitPath(it->name, it->model_name, sizeof(it->model_name),
+                          it->base_path, sizeof(it->base_path), true);
+
+            char mesh_path[MAX_QPATH], anim_path[MAX_QPATH], stem[MAX_QPATH];
+            bool have_md5_paths = false;
+            bool q1_adj = false;
+
+            if (Q_concat(stem, sizeof(stem), it->base_path, "md5/", it->model_name) < sizeof(stem)) {
+                uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+                if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM) &&
+                    Q_concat(mesh_path, sizeof(mesh_path), stem, ".md5mesh") < sizeof(mesh_path) &&
+                    Q_concat(anim_path, sizeof(anim_path), stem, ".md5anim") < sizeof(anim_path)) {
+                    have_md5_paths = true;
+                    q1_adj = false;
+                }
+            }
+            if (!have_md5_paths && p->is_q1 &&
+                Q_concat(stem, sizeof(stem), it->base_path, it->model_name) < sizeof(stem)) {
+                uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+                if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM) &&
+                    Q_concat(mesh_path, sizeof(mesh_path), stem, ".md5mesh") < sizeof(mesh_path) &&
+                    Q_concat(anim_path, sizeof(anim_path), stem, ".md5anim") < sizeof(anim_path)) {
+                    have_md5_paths = true;
+                    q1_adj = true;
+                }
+            }
+
+            if (have_md5_paths) {
+                byte *mesh_data = NULL, *anim_data = NULL, *scale_data = NULL;
+                size_t mesh_len = 0, anim_len = 0, scale_len = 0;
+                if (FS_LoadFileMallocParallelEx(mesh_path, md5_fs_flags, &mesh_data, &mesh_len) >= 0 &&
+                    mesh_data && mesh_len > 0 &&
+                    FS_LoadFileMallocParallelEx(anim_path, md5_fs_flags, &anim_data, &anim_len) >= 0 &&
+                    anim_data && anim_len > 0) {
+                    char scale_stem[MAX_QPATH], scale_path[MAX_QPATH];
+                    COM_StripExtension(scale_stem, anim_path, sizeof(scale_stem));
+                    if ((FS_QueryStemExts(scale_stem, md5_fs_flags) & FS_EXT_BIT_MD5SCALE) &&
+                        Q_concat(scale_path, sizeof(scale_path), scale_stem, ".md5scale") < sizeof(scale_path)) {
+                        if (FS_LoadFileMallocParallelEx(scale_path, md5_fs_flags, &scale_data, &scale_len) < 0) {
+                            free(scale_data);
+                            scale_data = NULL;
+                            scale_len = 0;
+                        }
+                    }
+                    if (R_MD5_Parse((const char *)mesh_data, (const char *)anim_data,
+                                    (const char *)scale_data, scale_len,
+                                    &p->md5_opts, &it->md5, NULL, 0)) {
+                        if (it->md5.num_frames >= it->meta.num_frames) {
+                            it->md5_ok = true;
+                            it->q1_adjacent = q1_adj;
+                        } else {
+                            R_MD5_FreeParsed(&it->md5);
+                        }
+                    }
+                }
+                free(mesh_data);
+                free(anim_data);
+                free(scale_data);
+            }
+        }
+        if (it->md5_ok) {
+            free(raw);
+            raw = NULL;
+            raw_len = 0;
+        }
+#endif
+        it->raw = raw;
+        it->raw_len = raw_len;
+    }
+}
+
+void VK_Entity_PrefetchModels(const char *const *names, int count)
+{
+    if (!vk_entity.initialized || !names || count < 2 ||
+        !FS_ParallelIoEnabled() || !Jobs_IsThreaded() ||
+        Com_GameIsPaintball2() || Com_GameIsSiN()) {
+        return;
+    }
+
+    FS_RefreshDirtyDirIndices();
+    const uint64_t cur_fs_gen = FS_GetGeneration();
+
+    vk_mod_prefetch_item_t *items = calloc((size_t)count, sizeof(*items));
+    if (!items) {
+        return;
+    }
+
+    uint32_t unique = 0;
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        if (!name || !*name || *name == '*') {
+            continue;
+        }
+        char normalized[MAX_QPATH];
+        size_t namelen = FS_NormalizePathBuffer(normalized, name, sizeof(normalized));
+        if (namelen == 0 || namelen >= sizeof(normalized)) {
+            continue;
+        }
+        vk_model_t *existing = VK_Entity_ModelHashFind(normalized);
+        if (existing && existing->fs_generation == cur_fs_gen) {
+            continue;
+        }
+        const char *ext = COM_FileExtension(normalized);
+        if (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf"))) {
+            continue;
+        }
+        char gltf_probe[MAX_QPATH];
+        if (R_Gltf_FindReplacementPath(normalized, gltf_probe, sizeof(gltf_probe))) {
+            continue;
+        }
+        bool dup = false;
+        for (uint32_t k = 0; k < unique; k++) {
+            if (items[k].namelen == namelen && !FS_pathcmp(items[k].name, normalized)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        memcpy(items[unique].name, normalized, namelen + 1u);
+        items[unique].namelen = namelen;
+        unique++;
+    }
+
+    if (unique < 2u) {
+        free(items);
+        return;
+    }
+
+    uint64_t t_mod = R_LoadPerf_BeginStage();
+
+    vk_mod_prefetch_ctx_t pctx;
+    memset(&pctx, 0, sizeof(pctx));
+    pctx.items = items;
+#if USE_MD5
+    pctx.want_md5 = vk_md5_load && vk_md5_load->integer &&
+                    vk_md5_use && vk_md5_use->integer &&
+                    VK_Entity_VfsHasMd5Meshes();
+    pctx.is_q1 = Com_GameUsesQ1Runtime();
+    if (pctx.is_q1) {
+        cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
+        pctx.q1_force_md5 = (q1_md5 && q1_md5->integer >= 2);
+    }
+    pctx.md5_opts = (r_md5_parse_opts_t){
+        .max_verts = VK_MD5_MAX_VERTICES,
+        .max_indices = VK_MD5_MAX_INDICES,
+        .max_weights = VK_MD5_MAX_WEIGHTS,
+        .max_frames = VK_MD5_MAX_FRAMES,
+        .subdiv_level = R_ModelSubdiv_GetLevel(),
+        .subdiv_crease_deg = R_ModelSubdiv_GetCreaseDegrees(),
+        .q1_split_player_weapons = pctx.is_q1,
+    };
+#endif
+
+    Jobs_ParallelFor("vk_model_prefetch", unique, 1u, JOB_PRIORITY_HIGH,
+                     VK_Entity_PrefetchModelWorkerFn, &pctx, NULL);
+    R_LoadPerf_RecordParallelJob();
+    R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod);
+
+    /* Stage B: parallel decode & batched upload of all unique MD5/MD2 skins + glowmaps */
+    uint32_t total_skins = 0;
+    for (uint32_t i = 0; i < unique; i++) {
+        if (items[i].meta_ok && items[i].meta.num_skins > 0) {
+            total_skins += items[i].meta.num_skins;
+        }
+    }
+    if (total_skins >= 2u) {
+        char (*skin_bufs)[MAX_QPATH] = malloc((size_t)total_skins * sizeof(*skin_bufs));
+        const char **skin_ptrs = malloc((size_t)total_skins * sizeof(*skin_ptrs));
+        imagetype_t *skin_types = malloc((size_t)total_skins * sizeof(*skin_types));
+        imageflags_t *skin_flags = malloc((size_t)total_skins * sizeof(*skin_flags));
+        if (skin_bufs && skin_ptrs && skin_types && skin_flags) {
+            uint32_t sc = 0;
+            for (uint32_t i = 0; i < unique; i++) {
+                const vk_mod_prefetch_item_t *it = &items[i];
+                if (!it->meta_ok || !it->meta.skin_names) {
+                    continue;
+                }
+#if USE_MD5
+                if (it->md5_ok && !it->q1_adjacent) {
+                    for (uint32_t s = 0; s < it->meta.num_skins && sc < total_skins; s++) {
+                        char sname[MAX_QPATH], spath[MAX_QPATH];
+                        COM_SplitPath(it->meta.skin_names[s], sname, sizeof(sname),
+                                      spath, sizeof(spath), false);
+                        if (Q_strlcat(spath, "md5/", sizeof(spath)) < sizeof(spath) &&
+                            Q_strlcat(spath, sname, sizeof(spath)) < sizeof(spath)) {
+                            Q_strlcpy(skin_bufs[sc], spath, MAX_QPATH);
+                            skin_ptrs[sc] = skin_bufs[sc];
+                            skin_types[sc] = IT_SKIN;
+                            skin_flags[sc] = IF_NONE;
+                            sc++;
+                        }
+                    }
+                    continue;
+                }
+#endif
+                if (it->raw) {
+                    for (uint32_t s = 0; s < it->meta.num_skins && sc < total_skins; s++) {
+                        if (it->meta.skin_names[s][0]) {
+                            Q_strlcpy(skin_bufs[sc], it->meta.skin_names[s], MAX_QPATH);
+                            skin_ptrs[sc] = skin_bufs[sc];
+                            skin_types[sc] = IT_SKIN;
+                            skin_flags[sc] = IF_NONE;
+                            sc++;
+                        }
+                    }
+                }
+            }
+            if (sc >= 2u) {
+                VK_UI_PrefetchImages(skin_ptrs, skin_types, skin_flags, (int)sc);
+            }
+        }
+        free(skin_bufs);
+        free(skin_ptrs);
+        free(skin_types);
+        free(skin_flags);
+    }
+
+    /* Stage C: deterministic main-thread model commit & GPU residency upload */
+    t_mod = R_LoadPerf_BeginStage();
+    for (uint32_t i = 0; i < unique; i++) {
+        vk_mod_prefetch_item_t *it = &items[i];
+#if USE_MD5
+        const bool has_work = it->md5_ok || (it->raw != NULL);
+#else
+        const bool has_work = (it->raw != NULL);
+#endif
+        if (!has_work) {
+            goto cleanup_item;
+        }
+        vk_model_t *existing = VK_Entity_ModelHashFind(it->name);
+        if (existing) {
+            if (existing->fs_generation == cur_fs_gen) {
+                goto cleanup_item;
+            }
+            VK_Entity_FreeModel(existing);
+        }
+
+        vk_model_t *slot = NULL;
+        for (int s = 0; s < vk_entity.num_models; s++) {
+            if (!vk_entity.models[s].type) {
+                slot = &vk_entity.models[s];
+                break;
+            }
+        }
+        if (!slot) {
+            if (vk_entity.num_models >= MAX_MODELS) {
+                goto cleanup_item;
+            }
+            slot = &vk_entity.models[vk_entity.num_models++];
+        }
+
+        memset(slot, 0, sizeof(*slot));
+        Q_strlcpy(slot->name, it->name, sizeof(slot->name));
+        slot->registration_sequence = vk_entity.registration_sequence;
+        slot->fs_generation = cur_fs_gen;
+
+        bool loaded = false;
+#if USE_MD5
+        if (it->md5_ok) {
+            vk_md2_t *md2 = &slot->md2;
+            md2->num_frames = it->meta.num_frames;
+            md2->num_skins = it->meta.num_skins;
+            md2->frame_radii = VK_Entity_CallocArray(it->meta.num_frames, sizeof(*md2->frame_radii), "MD2 meta radii");
+            md2->frame_bounds = VK_Entity_CallocArray(it->meta.num_frames, sizeof(*md2->frame_bounds), "MD2 meta bounds");
+            if (md2->frame_radii && md2->frame_bounds) {
+                for (uint32_t f = 0; f < it->meta.num_frames; f++) {
+                    md2->frame_radii[f] = it->meta.frames[f].radius;
+                    VectorCopy(it->meta.frames[f].bounds[0], md2->frame_bounds[f].mins);
+                    VectorCopy(it->meta.frames[f].bounds[1], md2->frame_bounds[f].maxs);
+                }
+                if (it->meta.num_skins > 0) {
+                    md2->skin_names = it->meta.skin_names;
+                    it->meta.skin_names = NULL;
+                }
+                slot->type = VK_MODEL_MD2;
+                if (VK_Entity_AttachParsedMD5(slot, &it->md5, it->q1_adjacent,
+                                              it->base_path, it->model_name)) {
+                    slot->md2_deferred = true;
+                    slot->md2.gpu_deferred = true;
+                    VK_Entity_EnsureMd5Pipelines(vk_entity.ctx);
+                    if (!VK_Entity_CreateMd5GpuResources(&slot->md5)) {
+                        const char *error = Com_GetLastError();
+                        Com_WPrintf("Vulkan entity: GPU MD5 residency unavailable for %s "
+                                    "(%s); using CPU skinning\n", slot->name,
+                                    error && *error ? error : "unknown failure");
+                    }
+                    loaded = true;
+                }
+            }
+        } else
+#endif
+        if (it->raw) {
+            if (VK_Entity_LoadMD2(slot, it->raw, it->raw_len)) {
+                VK_Entity_SubdivideMd2Mesh(&slot->md2);
+                (void)VK_Entity_CreateMd2GpuResources(&slot->md2);
+                loaded = true;
+            }
+        }
+
+        if (loaded) {
+            VK_Entity_ModelHashInsert(slot);
+        } else {
+            VK_Entity_FreeModel(slot);
+        }
+
+cleanup_item:
+        free(it->raw);
+        R_MD2_FreeMeta(&it->meta);
+#if USE_MD5
+        R_MD5_FreeParsed(&it->md5);
+#endif
+    }
+    R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod);
+    free(items);
+}
+
 qhandle_t VK_Entity_RegisterModel(const char *name)
 {
     if (!vk_entity.initialized || !name || !*name) {
@@ -15304,31 +14657,24 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         return ~Q_atoi(name + 1);
     }
 
-    const uint64_t t_mod_load = R_LoadPerf_BeginStage();
     char normalized[MAX_QPATH];
     size_t namelen = FS_NormalizePathBuffer(normalized, name, sizeof(normalized));
     if (namelen == 0 || namelen >= sizeof(normalized)) {
-        R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
         return 0;
     }
 
     const uint64_t cur_fs_gen = FS_GetGeneration();
-    for (int i = 0; i < vk_entity.num_models; i++) {
-        vk_model_t *model = &vk_entity.models[i];
-        if (!model->type) {
-            continue;
+    vk_model_t *existing = VK_Entity_ModelHashFind(normalized);
+    if (existing) {
+        if (existing->fs_generation == cur_fs_gen) {
+            existing->registration_sequence = vk_entity.registration_sequence;
+            VK_Entity_TouchModelImages(existing);
+            return (qhandle_t)((existing - vk_entity.models) + 1);
         }
-        if (!FS_pathcmp(model->name, normalized)) {
-            if (model->fs_generation == cur_fs_gen) {
-                model->registration_sequence = vk_entity.registration_sequence;
-                VK_Entity_TouchModelImages(model);
-                R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
-                return (qhandle_t)(i + 1);
-            }
-            VK_Entity_FreeModel(model);
-            break;
-        }
+        VK_Entity_FreeModel(existing);
     }
+
+    const uint64_t t_mod_load = R_LoadPerf_BeginStage();
 
     char load_path[MAX_QPATH];
     Q_strlcpy(load_path, normalized, sizeof(load_path));
@@ -15370,6 +14716,7 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
                                 VK_Entity_CreateMd2GpuResources(&gslot->md3.meshes[m]);
                             }
                         }
+                        VK_Entity_ModelHashInsert(gslot);
                         R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
                         return (qhandle_t)((gslot - vk_entity.models) + 1);
                     }
@@ -15442,6 +14789,7 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
     slot->fs_generation = cur_fs_gen;
 
     bool loaded = false;
+    bool used_deferred_md2 = false;
     if (filelen >= 4) {
         uint32_t ident = LittleLong(*(uint32_t *)raw);
         if (ident == SP2_IDENT) {
@@ -15450,7 +14798,32 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
             if (filelen >= 8 && (LittleLong(((const uint32_t *)raw)[1]) & 0xFFFFu) == ANOX_MD2_VERSION) {
                 loaded = VK_Entity_LoadAnoxMD2(slot, load_path, raw, (size_t)filelen);
             } else {
-                loaded = VK_Entity_LoadMD2(slot, raw, (size_t)filelen);
+#if USE_MD5
+                if (vk_md5_load && vk_md5_load->integer &&
+                    vk_md5_use && vk_md5_use->integer &&
+                    VK_Entity_VfsHasMd5Meshes()) {
+                    char mname[MAX_QPATH], bpath[MAX_QPATH], mp[MAX_QPATH], ap[MAX_QPATH];
+                    unsigned mflags = FS_PATH_ANY;
+                    bool q1adj = false;
+                    if (VK_Entity_CheckMd5FilesExist(normalized, mp, sizeof(mp), ap, sizeof(ap),
+                                                     bpath, sizeof(bpath), mname, sizeof(mname),
+                                                     &mflags, &q1adj) &&
+                        VK_Entity_LoadMD2DeferredMeta(slot, raw, (size_t)filelen)) {
+                        if (VK_Entity_LoadMD5Replacement(slot)) {
+                            slot->md2_deferred = true;
+                            used_deferred_md2 = true;
+                            loaded = true;
+                        } else {
+                            VK_Entity_FreeMd2Mesh(&slot->md2);
+                            memset(&slot->md2, 0, sizeof(slot->md2));
+                            slot->type = VK_MODEL_FREE;
+                        }
+                    }
+                }
+#endif
+                if (!used_deferred_md2) {
+                    loaded = VK_Entity_LoadMD2(slot, raw, (size_t)filelen);
+                }
             }
         } else if (ident == ANOX_MDA_IDENT) {
             loaded = VK_Entity_LoadAnoxMDA(slot, load_path, raw, (size_t)filelen);
@@ -15488,11 +14861,13 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         return 0;
     }
 
-    bool defer_md2_gpu = false;
+    bool defer_md2_gpu = used_deferred_md2;
 #if USE_MD5
     if (slot->type == VK_MODEL_MD2 ||
         (slot->type == VK_MODEL_MD3 && slot->md3.num_meshes > 0)) {
-        VK_Entity_LoadMD5Replacement(slot);
+        if (!used_deferred_md2) {
+            VK_Entity_LoadMD5Replacement(slot);
+        }
         if (slot->md5.loaded) {
             VK_Entity_EnsureMd5Pipelines(vk_entity.ctx);
             if (!VK_Entity_CreateMd5GpuResources(&slot->md5)) {
@@ -15551,8 +14926,42 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         }
     }
 
+    VK_Entity_ModelHashInsert(slot);
     R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
     return (qhandle_t)((slot - vk_entity.models) + 1);
+}
+
+static void VK_Entity_EnsureMD2Loaded(vk_model_t *model)
+{
+    if (!model || !model->md2_deferred || model->type != VK_MODEL_MD2) {
+        return;
+    }
+    model->md2_deferred = false;
+
+    byte *raw = NULL;
+    int filelen = FS_LoadFile(model->name, (void **)&raw);
+    if (!raw || filelen < (int)sizeof(dmd2header_t)) {
+        if (raw) {
+            FS_FreeFile(raw);
+        }
+        return;
+    }
+
+    vk_model_t tmp = { 0 };
+    Q_strlcpy(tmp.name, model->name, sizeof(tmp.name));
+    bool ok = VK_Entity_LoadMD2(&tmp, raw, (size_t)filelen);
+    FS_FreeFile(raw);
+    if (!ok) {
+        VK_Entity_FreeMd2Mesh(&tmp.md2);
+        return;
+    }
+
+    VK_Entity_FreeMd2Mesh(&model->md2);
+    model->md2 = tmp.md2;
+    VK_Entity_SubdivideMd2Mesh(&model->md2);
+    if (!VK_Entity_CreateMd2GpuResources(&model->md2)) {
+        Com_DPrintf("Vulkan entity: deferred GPU MD2 residency unavailable for %s\n", model->name);
+    }
 }
 
 void VK_Entity_RenderFrame(const refdef_t *fd)
@@ -15847,6 +15256,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             }
 #endif
             if (model->type == VK_MODEL_MD2) {
+                if (model->md2_deferred) {
+                    VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+                }
                 if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2, 0)) {
                     if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
                                                    weapon_model, 0)) {
@@ -16700,11 +16112,24 @@ static void VK_Entity_RecordCelShadingPass(
         }
 
         VkPipeline target_pipeline = batch->gpu_md2
-            ? vk_entity.pipeline_gpu_md2_celshading
+            ? VK_Entity_EnsureLazyPipeline(
+                  VK_ENT_LAZY_GPU_MD2_CELSHADING,
+                  &vk_entity.pipeline_gpu_md2_celshading,
+                  VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE,
+                  VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, -1)
 #if USE_MD5
-            : batch->gpu_md5 ? vk_entity.pipeline_gpu_md5_celshading
+            : batch->gpu_md5
+            ? VK_Entity_EnsureLazyPipeline(
+                  VK_ENT_LAZY_GPU_MD5_CELSHADING,
+                  &vk_entity.pipeline_gpu_md5_celshading,
+                  VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE,
+                  VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, -1)
 #endif
-            : vk_entity.pipeline_celshading;
+            : VK_Entity_EnsureLazyPipeline(
+                  VK_ENT_LAZY_CELSHADING,
+                  &vk_entity.pipeline_celshading,
+                  VK_ENTITY_BLEND_CELSHADING, false, VK_ENTITY_STENCIL_NONE,
+                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
         target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
                                                  target_pipeline);
         if (!target_pipeline) {
@@ -16746,21 +16171,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 
     vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
     if (!vk_entity.initialized || !vk_entity.swapchain_ready ||
-        !vk_entity.pipeline_opaque || !vk_entity.pipeline_opaque_no_depth_write ||
-        !vk_entity.pipeline_alpha || !vk_entity.pipeline_alpha_depth_write ||
-        !vk_entity.pipeline_additive || !vk_entity.pipeline_flare ||
-        !vk_entity.pipeline_occlusion || !VK_Entity_CurrentFlareQueryPool(NULL) ||
-        !vk_entity.pipeline_depthhack_opaque ||
-        !vk_entity.pipeline_depthhack_opaque_no_depth_write ||
-        !vk_entity.pipeline_depthhack_alpha ||
-        !vk_entity.pipeline_depthhack_alpha_depth_write ||
-        !vk_entity.pipeline_depthhack_additive ||
-        (vk_entity.stencil_available &&
-         (!vk_entity.pipeline_outline_los_mask ||
-          !vk_entity.pipeline_outline_los_shell ||
-          !vk_entity.pipeline_outline_xray_mask ||
-          !vk_entity.pipeline_outline_xray_shell_vis ||
-          !vk_entity.pipeline_outline_xray_shell_occ)) ||
+        !vk_entity.pipeline_opaque || !vk_entity.pipeline_alpha ||
+        !vk_entity.pipeline_additive || !VK_Entity_CurrentFlareQueryPool(NULL) ||
         !vk_entity.frame_active || !vk_entity.batch_count ||
         (!vk_entity.vertex_count && !vk_entity.md2_instance_count &&
          !vk_entity.bmodel_instance_count && !vk_entity.particle_instance_count &&
@@ -17095,14 +16507,30 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                      vk_entity.pipeline_gpu_md2_opaque_spec[shadow_spec])
                     ? vk_entity.pipeline_gpu_md2_opaque_spec[shadow_spec]
                     : vk_entity.pipeline_gpu_md2_opaque;
-                target_pipeline = (batch->planar_shadow &&
-                                   vk_entity.stencil_available &&
-                                   vk_entity.pipeline_gpu_md2_planar_shadow)
-                    ? vk_entity.pipeline_gpu_md2_planar_shadow
-                    : batch->additive
-                    ? vk_entity.pipeline_gpu_md2_additive
-                    : alpha ? vk_entity.pipeline_gpu_md2_alpha
-                            : md2_opaque;
+                if (batch->planar_shadow && vk_entity.stencil_available) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD2_PLANAR_SHADOW,
+                        &vk_entity.pipeline_gpu_md2_planar_shadow,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_PLANAR_SHADOW,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, 0);
+                } else if (batch->additive) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD2_ADDITIVE,
+                        &vk_entity.pipeline_gpu_md2_additive,
+                        VK_ENTITY_BLEND_ADDITIVE, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, -1);
+                } else if (alpha) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD2_ALPHA,
+                        &vk_entity.pipeline_gpu_md2_alpha,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, -1);
+                } else {
+                    target_pipeline = md2_opaque;
+                }
             } else if (batch->gpu_bmodel) {
                 const VkPipeline bmodel_opaque =
                     (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
@@ -17115,29 +16543,62 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 const bool fast_lit_no_fog = fast_lit &&
                     bmodel_fast_lit_no_fog_enabled &&
                     vk_entity.pipeline_gpu_bmodel_fast_lit_no_fog_opaque;
-                const bool texture_replace =
-                    (vertex_flags & VK_ENTITY_VERTEX_GPU_BMODEL_TEXTURE_REPLACE) != 0 &&
-                    bmodel_texture_replace_enabled &&
-                    vk_entity.pipeline_gpu_bmodel_texture_replace_opaque;
-                const bool texture_replace_no_fog = texture_replace &&
-                    bmodel_texture_replace_no_fog_enabled &&
-                    vk_entity.pipeline_gpu_bmodel_texture_replace_no_fog_opaque;
-                const bool bmodel_alphatest =
-                    !alpha && (vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
-                    vk_entity.pipeline_gpu_bmodel_alphatest != VK_NULL_HANDLE;
+                VkPipeline trep_pipe = VK_NULL_HANDLE;
+                VkPipeline trep_nofog_pipe = VK_NULL_HANDLE;
+                if ((vertex_flags & VK_ENTITY_VERTEX_GPU_BMODEL_TEXTURE_REPLACE) != 0 &&
+                    bmodel_texture_replace_enabled) {
+                    trep_pipe = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_BMODEL_TEXTURE_REPLACE,
+                        &vk_entity.pipeline_gpu_bmodel_texture_replace_opaque,
+                        VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, -1);
+                    if (trep_pipe && bmodel_texture_replace_no_fog_enabled) {
+                        trep_nofog_pipe = VK_Entity_EnsureLazyPipeline(
+                            VK_ENT_LAZY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
+                            &vk_entity.pipeline_gpu_bmodel_texture_replace_no_fog_opaque,
+                            VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG, false,
+                            VK_ENTITY_STENCIL_NONE,
+                            VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, -1);
+                    }
+                }
+                const bool texture_replace = (trep_pipe != VK_NULL_HANDLE);
+                const bool texture_replace_no_fog = (trep_nofog_pipe != VK_NULL_HANDLE);
+                VkPipeline bmodel_at_pipe = VK_NULL_HANDLE;
+                if (!alpha && (vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0) {
+                    bmodel_at_pipe = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_BMODEL_ALPHATEST,
+                        &vk_entity.pipeline_gpu_bmodel_alphatest,
+                        VK_ENTITY_BLEND_OPAQUE_ALPHATEST, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, -1);
+                }
+                const bool bmodel_alphatest = (bmodel_at_pipe != VK_NULL_HANDLE);
                 target_pipeline = bmodel_alphatest
-                    ? vk_entity.pipeline_gpu_bmodel_alphatest
+                    ? bmodel_at_pipe
                     : fast_lit_no_fog
                     ? vk_entity.pipeline_gpu_bmodel_fast_lit_no_fog_opaque
                     : fast_lit
                     ? vk_entity.pipeline_gpu_bmodel_fast_lit_opaque
                     : texture_replace_no_fog
-                    ? vk_entity.pipeline_gpu_bmodel_texture_replace_no_fog_opaque
+                    ? trep_nofog_pipe
                     : texture_replace
-                    ? vk_entity.pipeline_gpu_bmodel_texture_replace_opaque
-                    : batch->additive ? vk_entity.pipeline_gpu_bmodel_additive
-                    : alpha ? vk_entity.pipeline_gpu_bmodel_alpha
-                            : bmodel_opaque;
+                    ? trep_pipe
+                    : batch->additive
+                    ? VK_Entity_EnsureLazyPipeline(
+                          VK_ENT_LAZY_GPU_BMODEL_ADDITIVE,
+                          &vk_entity.pipeline_gpu_bmodel_additive,
+                          VK_ENTITY_BLEND_ADDITIVE, false,
+                          VK_ENTITY_STENCIL_NONE,
+                          VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, -1)
+                    : alpha
+                    ? VK_Entity_EnsureLazyPipeline(
+                          VK_ENT_LAZY_GPU_BMODEL_ALPHA,
+                          &vk_entity.pipeline_gpu_bmodel_alpha,
+                          VK_ENTITY_BLEND_ALPHA, false,
+                          VK_ENTITY_STENCIL_NONE,
+                          VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, -1)
+                    : bmodel_opaque;
                 if (fast_lit) {
                     VK_Debug_RecordFastLitDraw(VK_DEBUG_DOMAIN_ENTITY);
                 }
@@ -17161,14 +16622,30 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                      vk_entity.pipeline_gpu_md5_opaque_spec[shadow_spec])
                     ? vk_entity.pipeline_gpu_md5_opaque_spec[shadow_spec]
                     : vk_entity.pipeline_gpu_md5_opaque;
-                target_pipeline = (batch->planar_shadow &&
-                                   vk_entity.stencil_available &&
-                                   vk_entity.pipeline_gpu_md5_planar_shadow)
-                    ? vk_entity.pipeline_gpu_md5_planar_shadow
-                    : batch->additive
-                    ? vk_entity.pipeline_gpu_md5_additive
-                    : alpha ? vk_entity.pipeline_gpu_md5_alpha
-                            : md5_opaque;
+                if (batch->planar_shadow && vk_entity.stencil_available) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD5_PLANAR_SHADOW,
+                        &vk_entity.pipeline_gpu_md5_planar_shadow,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_PLANAR_SHADOW,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, 0);
+                } else if (batch->additive) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD5_ADDITIVE,
+                        &vk_entity.pipeline_gpu_md5_additive,
+                        VK_ENTITY_BLEND_ADDITIVE, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, -1);
+                } else if (alpha) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_GPU_MD5_ALPHA,
+                        &vk_entity.pipeline_gpu_md5_alpha,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, -1);
+                } else {
+                    target_pipeline = md5_opaque;
+                }
 #endif
             } else {
                 const VkPipeline dyn_opaque =
@@ -17176,22 +16653,47 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                      vk_entity.pipeline_opaque_spec[shadow_spec])
                     ? vk_entity.pipeline_opaque_spec[shadow_spec]
                     : vk_entity.pipeline_opaque;
-                target_pipeline = (batch->planar_shadow &&
-                                   vk_entity.stencil_available &&
-                                   vk_entity.pipeline_planar_shadow)
-                    ? vk_entity.pipeline_planar_shadow
-                    : batch->additive ? vk_entity.pipeline_additive
-                    : batch->mod2x ? vk_entity.pipeline_mod2x
-                    : batch->cutout ? vk_entity.pipeline_cutout
-                    : batch->no_depth_write
-                        ? vk_entity.pipeline_opaque_no_depth_write
-                    : batch->alpha_depth_write
-                        ? vk_entity.pipeline_alpha_depth_write
-                    : alpha ? vk_entity.pipeline_alpha
-                    : ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
-                       vk_entity.pipeline_opaque_alphatest)
-                        ? vk_entity.pipeline_opaque_alphatest
-                            : dyn_opaque;
+                if (batch->planar_shadow && vk_entity.stencil_available) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_PLANAR_SHADOW,
+                        &vk_entity.pipeline_planar_shadow,
+                        VK_ENTITY_BLEND_ALPHA, false,
+                        VK_ENTITY_STENCIL_PLANAR_SHADOW,
+                        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
+                } else if (batch->additive) {
+                    target_pipeline = vk_entity.pipeline_additive;
+                } else if (batch->mod2x) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_MOD2X, &vk_entity.pipeline_mod2x,
+                        VK_ENTITY_BLEND_MOD2X, false, VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                } else if (batch->cutout) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_CUTOUT, &vk_entity.pipeline_cutout,
+                        VK_ENTITY_BLEND_CUTOUT, false, VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                } else if (batch->no_depth_write) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_OPAQUE_NO_DEPTH_WRITE,
+                        &vk_entity.pipeline_opaque_no_depth_write,
+                        VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                } else if (batch->alpha_depth_write) {
+                    target_pipeline = VK_Entity_EnsureLazyPipeline(
+                        VK_ENT_LAZY_ALPHA_DEPTH_WRITE,
+                        &vk_entity.pipeline_alpha_depth_write,
+                        VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false,
+                        VK_ENTITY_STENCIL_NONE,
+                        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                } else if (alpha) {
+                    target_pipeline = vk_entity.pipeline_alpha;
+                } else if ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
+                           vk_entity.pipeline_opaque_alphatest) {
+                    target_pipeline = vk_entity.pipeline_opaque_alphatest;
+                } else {
+                    target_pipeline = dyn_opaque;
+                }
             }
             target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
                                                      target_pipeline);
@@ -17346,50 +16848,110 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 
                 VkPipeline target_pipeline;
                 if (batch->gpu_md2) {
-                    const VkPipeline md2_dh_opaque =
+                    const VkPipeline md2_dh_base =
+                        vk_entity.pipeline_gpu_md2_depthhack_opaque
+                        ? vk_entity.pipeline_gpu_md2_depthhack_opaque
+                        : vk_entity.pipeline_gpu_md2_opaque;
+                    const VkPipeline md2_dh_spec =
                         (shadow_spec >= 0 &&
-                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
-                         vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec])
-                        ? vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec]
-                        : vk_entity.pipeline_gpu_md2_depthhack_opaque;
+                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT)
+                        ? (vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec]
+                           ? vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec]
+                           : (!vk_entity.ctx->opaque_cull_enabled
+                              ? vk_entity.pipeline_gpu_md2_opaque_spec[shadow_spec]
+                              : VK_NULL_HANDLE))
+                        : VK_NULL_HANDLE;
+                    const VkPipeline md2_dh_opaque =
+                        md2_dh_spec ? md2_dh_spec : md2_dh_base;
                     target_pipeline = batch->additive
-                        ? vk_entity.pipeline_gpu_md2_depthhack_additive
+                        ? VK_Entity_EnsureLazyPipeline(
+                              VK_ENT_LAZY_GPU_MD2_ADDITIVE,
+                              &vk_entity.pipeline_gpu_md2_additive,
+                              VK_ENTITY_BLEND_ADDITIVE, false,
+                              VK_ENTITY_STENCIL_NONE,
+                              VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, -1)
                         : batch->alpha
-                            ? vk_entity.pipeline_gpu_md2_depthhack_alpha
+                            ? VK_Entity_EnsureLazyPipeline(
+                                  VK_ENT_LAZY_GPU_MD2_ALPHA,
+                                  &vk_entity.pipeline_gpu_md2_alpha,
+                                  VK_ENTITY_BLEND_ALPHA, false,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, -1)
                             : md2_dh_opaque;
                 } else if (batch->gpu_beam) {
-                    target_pipeline = vk_entity.pipeline_gpu_beam_depthhack_alpha;
+                    target_pipeline = vk_entity.pipeline_gpu_beam_alpha;
 #if USE_MD5
                 } else if (batch->gpu_md5) {
-                    const VkPipeline md5_dh_opaque =
+                    const VkPipeline md5_dh_base =
+                        vk_entity.pipeline_gpu_md5_depthhack_opaque
+                        ? vk_entity.pipeline_gpu_md5_depthhack_opaque
+                        : vk_entity.pipeline_gpu_md5_opaque;
+                    const VkPipeline md5_dh_spec =
                         (shadow_spec >= 0 &&
-                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
-                         vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec])
-                        ? vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec]
-                        : vk_entity.pipeline_gpu_md5_depthhack_opaque;
+                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT)
+                        ? (vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec]
+                           ? vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec]
+                           : (!vk_entity.ctx->opaque_cull_enabled
+                              ? vk_entity.pipeline_gpu_md5_opaque_spec[shadow_spec]
+                              : VK_NULL_HANDLE))
+                        : VK_NULL_HANDLE;
+                    const VkPipeline md5_dh_opaque =
+                        md5_dh_spec ? md5_dh_spec : md5_dh_base;
                     target_pipeline = batch->additive
-                        ? vk_entity.pipeline_gpu_md5_depthhack_additive
+                        ? VK_Entity_EnsureLazyPipeline(
+                              VK_ENT_LAZY_GPU_MD5_ADDITIVE,
+                              &vk_entity.pipeline_gpu_md5_additive,
+                              VK_ENTITY_BLEND_ADDITIVE, false,
+                              VK_ENTITY_STENCIL_NONE,
+                              VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, -1)
                         : batch->alpha
-                            ? vk_entity.pipeline_gpu_md5_depthhack_alpha
+                            ? VK_Entity_EnsureLazyPipeline(
+                                  VK_ENT_LAZY_GPU_MD5_ALPHA,
+                                  &vk_entity.pipeline_gpu_md5_alpha,
+                                  VK_ENTITY_BLEND_ALPHA, false,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, -1)
                             : md5_dh_opaque;
 #endif
                 } else {
-                    target_pipeline = batch->additive
-                        ? vk_entity.pipeline_depthhack_additive
-                        : batch->mod2x
-                            ? vk_entity.pipeline_depthhack_mod2x
-                        : batch->cutout
-                            ? vk_entity.pipeline_depthhack_cutout
-                        : batch->no_depth_write
-                            ? vk_entity.pipeline_depthhack_opaque_no_depth_write
-                        : batch->alpha_depth_write
-                            ? vk_entity.pipeline_depthhack_alpha_depth_write
-                        : batch->alpha
-                            ? vk_entity.pipeline_depthhack_alpha
-                        : ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
-                           vk_entity.pipeline_depthhack_opaque_alphatest)
-                            ? vk_entity.pipeline_depthhack_opaque_alphatest
-                            : vk_entity.pipeline_depthhack_opaque;
+                    const VkPipeline dyn_dh_opaque =
+                        vk_entity.pipeline_depthhack_opaque
+                        ? vk_entity.pipeline_depthhack_opaque
+                        : vk_entity.pipeline_opaque;
+                    if (batch->additive) {
+                        target_pipeline = vk_entity.pipeline_additive;
+                    } else if (batch->mod2x) {
+                        target_pipeline = VK_Entity_EnsureLazyPipeline(
+                            VK_ENT_LAZY_MOD2X, &vk_entity.pipeline_mod2x,
+                            VK_ENTITY_BLEND_MOD2X, false, VK_ENTITY_STENCIL_NONE,
+                            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                    } else if (batch->cutout) {
+                        target_pipeline = VK_Entity_EnsureLazyPipeline(
+                            VK_ENT_LAZY_CUTOUT, &vk_entity.pipeline_cutout,
+                            VK_ENTITY_BLEND_CUTOUT, false, VK_ENTITY_STENCIL_NONE,
+                            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                    } else if (batch->no_depth_write) {
+                        target_pipeline = VK_Entity_EnsureLazyPipeline(
+                            VK_ENT_LAZY_OPAQUE_NO_DEPTH_WRITE,
+                            &vk_entity.pipeline_opaque_no_depth_write,
+                            VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, false,
+                            VK_ENTITY_STENCIL_NONE,
+                            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                    } else if (batch->alpha_depth_write) {
+                        target_pipeline = VK_Entity_EnsureLazyPipeline(
+                            VK_ENT_LAZY_ALPHA_DEPTH_WRITE,
+                            &vk_entity.pipeline_alpha_depth_write,
+                            VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false,
+                            VK_ENTITY_STENCIL_NONE,
+                            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1);
+                    } else if (batch->alpha) {
+                        target_pipeline = vk_entity.pipeline_alpha;
+                    } else if ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
+                               vk_entity.pipeline_opaque_alphatest) {
+                        target_pipeline = vk_entity.pipeline_opaque_alphatest;
+                    } else {
+                        target_pipeline = dyn_dh_opaque;
+                    }
                 }
                 target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
                                                          target_pipeline);
@@ -17468,19 +17030,44 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
             VkPipeline stage_pipeline = VK_NULL_HANDLE;
             switch (wanted_stage) {
             case VK_ENTITY_OUTLINE_LOS_MASK:
-                stage_pipeline = vk_entity.pipeline_outline_los_mask;
+                stage_pipeline = VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_OUTLINE_LOS_MASK,
+                    &vk_entity.pipeline_outline_los_mask,
+                    VK_ENTITY_BLEND_OPAQUE, false,
+                    VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
+                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
                 break;
             case VK_ENTITY_OUTLINE_LOS_SHELL:
-                stage_pipeline = vk_entity.pipeline_outline_los_shell;
+                stage_pipeline = VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_OUTLINE_LOS_SHELL,
+                    &vk_entity.pipeline_outline_los_shell,
+                    VK_ENTITY_BLEND_ALPHA, false,
+                    VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
+                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
                 break;
             case VK_ENTITY_OUTLINE_XRAY_MASK:
-                stage_pipeline = vk_entity.pipeline_outline_xray_mask;
+                stage_pipeline = VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_OUTLINE_XRAY_MASK,
+                    &vk_entity.pipeline_outline_xray_mask,
+                    VK_ENTITY_BLEND_OPAQUE, false,
+                    VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
+                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
                 break;
             case VK_ENTITY_OUTLINE_XRAY_SHELL_VIS:
-                stage_pipeline = vk_entity.pipeline_outline_xray_shell_vis;
+                stage_pipeline = VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_OUTLINE_XRAY_SHELL_VIS,
+                    &vk_entity.pipeline_outline_xray_shell_vis,
+                    VK_ENTITY_BLEND_ALPHA, false,
+                    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
+                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
                 break;
             case VK_ENTITY_OUTLINE_XRAY_SHELL_OCC:
-                stage_pipeline = vk_entity.pipeline_outline_xray_shell_occ;
+                stage_pipeline = VK_Entity_EnsureLazyPipeline(
+                    VK_ENT_LAZY_OUTLINE_XRAY_SHELL_OCC,
+                    &vk_entity.pipeline_outline_xray_shell_occ,
+                    VK_ENTITY_BLEND_ALPHA, false,
+                    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
+                    VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, 0);
                 break;
             default:
                 break;
@@ -17547,39 +17134,51 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 
     VkQueryPool flare_pool = VK_Entity_CurrentFlareQueryPool(NULL);
     if (bkt_head[VK_ENT_BKT_OCC] >= 0 && flare_pool) {
-        VkDescriptorSet last_set = VK_NULL_HANDLE;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          VK_SelectScenePipeline(vk_entity.ctx,
-                                                 vk_entity.pipeline_occlusion));
-        for (int32_t bi = bkt_head[VK_ENT_BKT_OCC]; bi >= 0; bi = next_idx[bi]) {
-            const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
-            if (batch->set != last_set) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                        vk_entity.pipeline_layout,
-                                        0, 1, &batch->set, 0, NULL);
-                last_set = batch->set;
+        VkPipeline occ_pipe = VK_SelectScenePipeline(
+            vk_entity.ctx,
+            VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_OCCLUSION, &vk_entity.pipeline_occlusion,
+                VK_ENTITY_BLEND_OCCLUSION, false, VK_ENTITY_STENCIL_NONE,
+                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1));
+        if (occ_pipe) {
+            VkDescriptorSet last_set = VK_NULL_HANDLE;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, occ_pipe);
+            for (int32_t bi = bkt_head[VK_ENT_BKT_OCC]; bi >= 0; bi = next_idx[bi]) {
+                const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
+                if (batch->set != last_set) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            vk_entity.pipeline_layout,
+                                            0, 1, &batch->set, 0, NULL);
+                    last_set = batch->set;
+                }
+                vkCmdBeginQuery(cmd, flare_pool, batch->query_index, 0);
+                VK_Entity_DrawBatch(cmd, batch);
+                VK_Debug_RecordQuery(1);
+                vkCmdEndQuery(cmd, flare_pool, batch->query_index);
             }
-            vkCmdBeginQuery(cmd, flare_pool, batch->query_index, 0);
-            VK_Entity_DrawBatch(cmd, batch);
-            VK_Debug_RecordQuery(1);
-            vkCmdEndQuery(cmd, flare_pool, batch->query_index);
         }
     }
 
     if (bkt_head[VK_ENT_BKT_FLARE] >= 0) {
-        VkDescriptorSet last_set = VK_NULL_HANDLE;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          VK_SelectScenePipeline(vk_entity.ctx,
-                                                 vk_entity.pipeline_flare));
-        for (int32_t bi = bkt_head[VK_ENT_BKT_FLARE]; bi >= 0; bi = next_idx[bi]) {
-            const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
-            if (batch->set != last_set) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                        vk_entity.pipeline_layout,
-                                        0, 1, &batch->set, 0, NULL);
-                last_set = batch->set;
+        VkPipeline flare_pipe = VK_SelectScenePipeline(
+            vk_entity.ctx,
+            VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_FLARE, &vk_entity.pipeline_flare,
+                VK_ENTITY_BLEND_FLARE, false, VK_ENTITY_STENCIL_NONE,
+                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, -1));
+        if (flare_pipe) {
+            VkDescriptorSet last_set = VK_NULL_HANDLE;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, flare_pipe);
+            for (int32_t bi = bkt_head[VK_ENT_BKT_FLARE]; bi >= 0; bi = next_idx[bi]) {
+                const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
+                if (batch->set != last_set) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            vk_entity.pipeline_layout,
+                                            0, 1, &batch->set, 0, NULL);
+                    last_set = batch->set;
+                }
+                VK_Entity_DrawBatch(cmd, batch);
             }
-            VK_Entity_DrawBatch(cmd, batch);
         }
     }
 
@@ -17860,26 +17459,116 @@ static VkPipeline VK_Entity_GetBloomPipeline(const vk_batch_t *batch,
                                               bool bloom_rim)
 {
     if (batch->gpu_md2) {
-        return bloom_rim ? vk_entity.pipeline_gpu_md2_bloom_extract_additive
-            : bloom_shell ? vk_entity.pipeline_gpu_md2_bloom_extract_alpha
-                          : vk_entity.pipeline_gpu_md2_bloom_extract;
+        if (bloom_rim) {
+            return VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_BLOOM_MD2_ADDITIVE,
+                &vk_entity.pipeline_gpu_md2_bloom_extract_additive,
+                VK_ENTITY_BLEND_ADDITIVE, false,
+                VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+                VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, -1);
+        }
+        if (bloom_shell) {
+            return VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_BLOOM_MD2_ALPHA,
+                &vk_entity.pipeline_gpu_md2_bloom_extract_alpha,
+                VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
+                VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, -1);
+        }
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_MD2_OPAQUE,
+            &vk_entity.pipeline_gpu_md2_bloom_extract,
+            VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, false, -1);
     }
     if (batch->gpu_bmodel) {
-        return vk_entity.pipeline_gpu_bmodel_bloom_extract;
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_BMODEL_OPAQUE,
+            &vk_entity.pipeline_gpu_bmodel_bloom_extract,
+            VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, true, false, -1);
     }
     if (batch->gpu_beam) {
-        return vk_entity.pipeline_gpu_beam_bloom_extract_alpha;
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_BEAM_ALPHA,
+            &vk_entity.pipeline_gpu_beam_bloom_extract_alpha,
+            VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, true, false, -1);
     }
 #if USE_MD5
     if (batch->gpu_md5) {
-        return bloom_rim ? vk_entity.pipeline_gpu_md5_bloom_extract_additive
-            : bloom_shell ? vk_entity.pipeline_gpu_md5_bloom_extract_alpha
-                          : vk_entity.pipeline_gpu_md5_bloom_extract;
+        if (bloom_rim) {
+            return VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_BLOOM_MD5_ADDITIVE,
+                &vk_entity.pipeline_gpu_md5_bloom_extract_additive,
+                VK_ENTITY_BLEND_ADDITIVE, false,
+                VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+                VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, -1);
+        }
+        if (bloom_shell) {
+            return VK_Entity_EnsureLazyPipeline(
+                VK_ENT_LAZY_BLOOM_MD5_ALPHA,
+                &vk_entity.pipeline_gpu_md5_bloom_extract_alpha,
+                VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
+                VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, -1);
+        }
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_MD5_OPAQUE,
+            &vk_entity.pipeline_gpu_md5_bloom_extract,
+            VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, false, -1);
     }
 #endif
-    return bloom_rim ? vk_entity.pipeline_bloom_extract_additive
-        : bloom_shell ? vk_entity.pipeline_bloom_extract_alpha
-                      : vk_entity.pipeline_bloom_extract;
+    if (bloom_rim) {
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_DYN_ADDITIVE,
+            &vk_entity.pipeline_bloom_extract_additive,
+            VK_ENTITY_BLEND_ADDITIVE, false,
+            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, -1);
+    }
+    if (bloom_shell) {
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_DYN_ALPHA,
+            &vk_entity.pipeline_bloom_extract_alpha,
+            VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, -1);
+    }
+    return VK_Entity_EnsureLazyPipeline(
+        VK_ENT_LAZY_BLOOM_DYN_OPAQUE,
+        &vk_entity.pipeline_bloom_extract,
+        VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, false, -1);
+}
+
+static VkPipeline VK_Entity_GetBloomRimDepthSamplePipeline(const vk_batch_t *batch)
+{
+    if (batch->gpu_md2) {
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_MD2_ADDITIVE_DEPTH,
+            &vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample,
+            VK_ENTITY_BLEND_ADDITIVE, false,
+            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, true, true, -1);
+    }
+#if USE_MD5
+    if (batch->gpu_md5) {
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_MD5_ADDITIVE_DEPTH,
+            &vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample,
+            VK_ENTITY_BLEND_ADDITIVE, false,
+            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, true, true, -1);
+    }
+#endif
+    if (!batch->gpu_bmodel && !batch->gpu_beam) {
+        return VK_Entity_EnsureLazyPipeline(
+            VK_ENT_LAZY_BLOOM_DYN_ADDITIVE_DEPTH,
+            &vk_entity.pipeline_bloom_extract_additive_depth_sample,
+            VK_ENTITY_BLEND_ADDITIVE, false,
+            VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
+            VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, true, true, -1);
+    }
+    return VK_NULL_HANDLE;
 }
 
 static void VK_Entity_RecordDepthHackBloomEmissionPhase(
@@ -18098,19 +17787,8 @@ bool VK_Entity_HasBloomRimDepthSampling(bool before_liquid)
              VK_ENTITY_VERTEX_BLOOM_RIM) == 0) {
             continue;
         }
-        if (batch->gpu_md2) {
-            return vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample !=
-                VK_NULL_HANDLE;
-        }
-#if USE_MD5
-        if (batch->gpu_md5) {
-            return vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample !=
-                VK_NULL_HANDLE;
-        }
-#endif
-        if (!batch->gpu_bmodel) {
-            return vk_entity.pipeline_bloom_extract_additive_depth_sample !=
-                VK_NULL_HANDLE;
+        if (VK_Entity_GetBloomRimDepthSamplePipeline(batch) != VK_NULL_HANDLE) {
+            return true;
         }
     }
     return false;
@@ -18121,10 +17799,9 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
 {
     vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
     if (!cmd || !extent || !vk_entity.initialized || !vk_entity.swapchain_ready ||
-        (!vk_entity.pipeline_bloom_extract &&
-         !vk_entity.pipeline_bloom_extract_alpha &&
-         !vk_entity.pipeline_bloom_extract_additive &&
-         !vk_entity.pipeline_bloom_extract_additive_depth_sample) ||
+        !vk_entity.ctx ||
+        (!vk_entity.ctx->bloom_extract_render_pass &&
+         !vk_entity.ctx->bloom_rim_extract_render_pass) ||
         !vk_entity.frame_active ||
         !vk_entity.batch_count || !frame) {
         return;
@@ -18203,43 +17880,17 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
             continue;
         }
 
-        VkPipeline target_pipeline = bloom_rim
-            ? vk_entity.pipeline_bloom_extract_additive
-            : bloom_shell ? vk_entity.pipeline_bloom_extract_alpha
-                          : vk_entity.pipeline_bloom_extract;
-        VkPipeline sampled_rim_pipeline = VK_NULL_HANDLE;
-        if (batch->gpu_md2) {
-            target_pipeline = bloom_rim
-                ? vk_entity.pipeline_gpu_md2_bloom_extract_additive
-                : bloom_shell ? vk_entity.pipeline_gpu_md2_bloom_extract_alpha
-                              : vk_entity.pipeline_gpu_md2_bloom_extract;
-            sampled_rim_pipeline =
-                vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample;
-        } else if (batch->gpu_bmodel) {
-            target_pipeline = vk_entity.pipeline_gpu_bmodel_bloom_extract;
-        } else if (batch->gpu_beam) {
-            target_pipeline = vk_entity.pipeline_gpu_beam_bloom_extract_alpha;
-#if USE_MD5
-        } else if (batch->gpu_md5) {
-            target_pipeline = bloom_rim
-                ? vk_entity.pipeline_gpu_md5_bloom_extract_additive
-                : bloom_shell ? vk_entity.pipeline_gpu_md5_bloom_extract_alpha
-                              : vk_entity.pipeline_gpu_md5_bloom_extract;
-            sampled_rim_pipeline =
-                vk_entity.pipeline_gpu_md5_bloom_extract_additive_depth_sample;
-#endif
-        } else {
-            sampled_rim_pipeline =
-                vk_entity.pipeline_bloom_extract_additive_depth_sample;
-        }
+        VkPipeline sampled_rim_pipeline = (bloom_rim && depth_set)
+            ? VK_Entity_GetBloomRimDepthSamplePipeline(batch)
+            : VK_NULL_HANDLE;
         const bool use_sampled_rim = bloom_rim && depth_set &&
             sampled_rim_pipeline != VK_NULL_HANDLE;
         if (sampled_depth_rim != use_sampled_rim) {
             continue;
         }
-        if (use_sampled_rim) {
-            target_pipeline = sampled_rim_pipeline;
-        }
+        VkPipeline target_pipeline = use_sampled_rim
+            ? sampled_rim_pipeline
+            : VK_Entity_GetBloomPipeline(batch, bloom_shell, bloom_rim);
         if (!target_pipeline) {
             continue;
         }

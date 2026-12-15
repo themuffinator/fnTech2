@@ -51,6 +51,48 @@ static bool dk_music_file_exists(const char *stem)
     return false;
 }
 
+static char    *dk_vsc_cached_text;
+static uint64_t dk_vsc_cached_fs_gen;
+static bool     dk_vsc_cached_valid;
+
+static void dk_free_vsc_cache(void)
+{
+    free(dk_vsc_cached_text);
+    dk_vsc_cached_text = NULL;
+    dk_vsc_cached_valid = false;
+    dk_vsc_cached_fs_gen = 0;
+}
+
+static const char *dk_get_vsc_text(void)
+{
+    uint64_t fs_gen = FS_GetGeneration();
+    if (dk_vsc_cached_valid && dk_vsc_cached_fs_gen == fs_gen)
+        return dk_vsc_cached_text;
+
+    dk_free_vsc_cache();
+    dk_vsc_cached_fs_gen = fs_gen;
+    dk_vsc_cached_valid = true;
+
+    void *raw = NULL;
+    int raw_len = FS_LoadFile("music/music.vsc", &raw);
+    if (raw_len <= 0 || !raw) {
+        if (raw) FS_FreeFile(raw);
+        raw = NULL;
+        raw_len = FS_LoadFile("music.vsc", &raw);
+    }
+    if (raw_len > 0 && raw) {
+        char *text = NULL;
+        size_t text_len = 0;
+        if (DK_DecodeVSC((const byte *)raw, (size_t)raw_len, &text, &text_len) && text) {
+            dk_vsc_cached_text = text;
+        } else {
+            free(text);
+        }
+        FS_FreeFile(raw);
+    }
+    return dk_vsc_cached_text;
+}
+
 void DK_SetWorldMusic(int episode, bool dm)
 {
     static const char *const ep_tracks[4][3] = {
@@ -63,29 +105,14 @@ void DK_SetWorldMusic(int episode, bool dm)
         "DM1_modern_muck", "DM2_titans", "DM3_death"
     };
 
-    /* 1. Authoritative retail/demo music/music.vsc lookup by mapname */
+    /* 1. Authoritative retail/demo music/music.vsc lookup by mapname (cached across maps) */
     char vsc_track[MAX_QPATH] = { 0 };
-    void *raw = NULL;
-    int raw_len = FS_LoadFile("music/music.vsc", &raw);
-    if (raw_len <= 0 || !raw) {
-        if (raw) FS_FreeFile(raw);
-        raw = NULL;
-        raw_len = FS_LoadFile("music.vsc", &raw);
-    }
-    if (raw_len > 0 && raw) {
-        char *text = NULL;
-        size_t text_len = 0;
-        if (DK_DecodeVSC((const byte *)raw, (size_t)raw_len, &text, &text_len) && text) {
-            if (DK_LookupMapMusicFromVsc(text, dk_level.mapname, vsc_track, sizeof(vsc_track)) &&
-                dk_music_file_exists(vsc_track)) {
-                free(text);
-                FS_FreeFile(raw);
-                dk_gi.configstring(CS_CDTRACK, vsc_track);
-                return;
-            }
-            free(text);
-        }
-        FS_FreeFile(raw);
+    const char *vsc_text = dk_get_vsc_text();
+    if (vsc_text &&
+        DK_LookupMapMusicFromVsc(vsc_text, dk_level.mapname, vsc_track, sizeof(vsc_track)) &&
+        dk_music_file_exists(vsc_track)) {
+        dk_gi.configstring(CS_CDTRACK, vsc_track);
+        return;
     }
 
     /* 2. Fallback to installed episode / DM tracks (e.g. demo subset) */
@@ -369,6 +396,7 @@ static void DK_Init(void)
 
 static void DK_Shutdown(void)
 {
+    dk_free_vsc_cache();
     DK_FreeTables();
     dk_gi.FreeTags(DK_TAG_GAME);
     memset(&dk_game, 0, sizeof(dk_game));

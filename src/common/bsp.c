@@ -855,9 +855,11 @@ int BSP_LoadMaterials(bsp_t *bsp)
         }
         name_ht[slot] = i;
 
-        // load material file (only open when metadata check confirms existence)
-        Q_concat(path, sizeof(path), "textures/", out->name, ".mat");
-        if (FS_FileExists(path)) {
+        // load material file (gated by O(1) VFS stem index to avoid miss/double probes)
+        char stem[MAX_QPATH];
+        Q_concat(stem, sizeof(stem), "textures/", out->name);
+        if (FS_QueryStemExts(stem, 0) & FS_EXT_BIT_MAT) {
+            Q_concat(path, sizeof(path), stem, ".mat");
             char matbuf[512];
             int rlen = 0;
             FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
@@ -1497,38 +1499,31 @@ static void bsp_build_pvs_range(void *user, uint32_t begin, uint32_t end, job_ex
     }
 }
 
-static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+static void bsp_build_pvs2_row(const byte *pvs_matrix, byte *dst, size_t rowsize,
+                               uint32_t numclusters, uint32_t cluster)
 {
-    bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
-    const size_t rowsize = job->rowsize;
-    const uint32_t numclusters = job->numclusters;
-    (void)ctx;
+    const byte *src = pvs_matrix + rowsize * cluster;
+    memcpy(dst, src, rowsize);
 
-    for (uint32_t cluster = begin; cluster < end; cluster++) {
-        const byte *src = job->pvs_matrix + rowsize * cluster;
-        byte *dst = job->pvs2_matrix + rowsize * cluster;
-        memcpy(dst, src, rowsize);
-
-        for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-            uint32_t bits = src[byte_idx];
-            while (bits) {
-                unsigned bit = bsp_ctz32(bits);
-                bits &= bits - 1u;
-                uint32_t other = (uint32_t)(byte_idx * 8u + bit);
-                if (other >= numclusters || other == cluster)
-                    continue;
-                const byte *other_row = job->pvs_matrix + rowsize * other;
-                size_t j = 0;
-                for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
-                    uint64_t a, b;
-                    memcpy(&a, dst + j, sizeof(a));
-                    memcpy(&b, other_row + j, sizeof(b));
-                    a |= b;
-                    memcpy(dst + j, &a, sizeof(a));
-                }
-                for (; j < rowsize; j++)
-                    dst[j] |= other_row[j];
+    for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+        uint32_t bits = src[byte_idx];
+        while (bits) {
+            unsigned bit = bsp_ctz32(bits);
+            bits &= bits - 1u;
+            uint32_t other = (uint32_t)(byte_idx * 8u + bit);
+            if (other >= numclusters || other == cluster)
+                continue;
+            const byte *other_row = pvs_matrix + rowsize * other;
+            size_t j = 0;
+            for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
+                uint64_t a, b;
+                memcpy(&a, dst + j, sizeof(a));
+                memcpy(&b, other_row + j, sizeof(b));
+                a |= b;
+                memcpy(dst + j, &a, sizeof(a));
             }
+            for (; j < rowsize; j++)
+                dst[j] |= other_row[j];
         }
     }
 }
@@ -1839,18 +1834,23 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     Hunk_End(&bsp->hunk);
 
+#if USE_REF
     // Optional SlopStudio slopmap2 external relight (.relight / RLIT v1.0)
     // Loaded strictly after bsp->checksum so multiplayer/demo checksums never change.
-    if (!sin_rbsp && !is_dk_bsp && !is_sof_bsp && !bsp->is_anox_bsp) {
+    // Dedicated servers do not render lightmaps, so skip relight loading when headless/dedicated.
+    if ((!dedicated || !dedicated->integer) &&
+        !sin_rbsp && !is_dk_bsp && !is_sof_bsp && !bsp->is_anox_bsp) {
         RLIT_TryLoadForBsp(bsp, name, buf, filelen, false);
     }
+#endif
 
     if (bsp->vis && bsp->visrowsize > 0 && bsp->vis->numclusters > 0 &&
         bsp->vis->numclusters <= MAX_MAP_CLUSTERS) {
         size_t rowsize = (size_t)bsp->visrowsize;
         size_t numclusters = (size_t)bsp->vis->numclusters;
         // Mirror Q1 BSP bounded-memory discipline: cap eager dense PVS at 16 MiB
-        // and PVS2 at 4096 clusters so giant QBSP maps never blow 32-bit VA space.
+        // so giant QBSP maps never blow 32-bit VA space. 2-hop PVS2 rows are
+        // materialized lazily on first BSP_GetPvs2() query per cluster.
         const size_t max_dense_bytes = 16u * 1024u * 1024u;
         if (rowsize <= SIZE_MAX / numclusters && rowsize * numclusters <= max_dense_bytes) {
             size_t matrix_size = rowsize * numclusters;
@@ -1875,23 +1875,6 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 }
             }
             bsp->pvs_matrix = pvs_matrix;
-
-            if (numclusters <= 4096u) {
-                byte *pvs2_matrix = Z_Malloc(matrix_size);
-                // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
-                // Parallelized across PERF-12 workers for large maps; byte-identical to serial.
-                bsp_pvs2_job_t pvs2_job = {
-                    .bsp = bsp,
-                    .pvs_matrix = pvs_matrix,
-                    .pvs2_matrix = pvs2_matrix,
-                    .rowsize = rowsize,
-                    .numclusters = bsp->vis->numclusters,
-                };
-                Jobs_ParallelFor("bsp_pvs2", bsp->vis->numclusters, 32u,
-                                 JOB_PRIORITY_HIGH, bsp_build_pvs2_range,
-                                 &pvs2_job, NULL);
-                bsp->pvs2_matrix = pvs2_matrix;
-            }
         }
     }
 
@@ -2058,13 +2041,37 @@ byte *BSP_GetPvs(bsp_t *bsp, int cluster)
 
 byte *BSP_GetPvs2(bsp_t *bsp, int cluster)
 {
-    if (!bsp || !bsp->vis || !bsp->pvs2_matrix)
+    if (!bsp || !bsp->vis || !bsp->pvs_matrix || bsp->visrowsize <= 0)
         return NULL;
 
-    if (cluster < 0 || cluster >= (int)bsp->vis->numclusters)
+    uint32_t numclusters = bsp->vis->numclusters;
+    if (cluster < 0 || (uint32_t)cluster >= numclusters || numclusters > 4096u)
         return NULL;
 
-    return bsp->pvs2_matrix + (size_t)bsp->visrowsize * (size_t)cluster;
+    size_t rowsize = (size_t)bsp->visrowsize;
+    if (rowsize > SIZE_MAX / (size_t)numclusters)
+        return NULL;
+
+    size_t matrix_size = rowsize * (size_t)numclusters;
+    if (matrix_size > 16u * 1024u * 1024u)
+        return NULL;
+
+    if (!bsp->pvs2_matrix) {
+        /* Pack the per-cluster built bitset right after the row table so a
+         * single Z_Free(bsp->pvs2_matrix) frees both without altering bsp_t. */
+        size_t built_bytes = ((size_t)numclusters + 7u) >> 3;
+        bsp->pvs2_matrix = Z_Mallocz(matrix_size + built_bytes);
+    }
+
+    byte *built = bsp->pvs2_matrix + matrix_size;
+    byte *row = bsp->pvs2_matrix + rowsize * (size_t)cluster;
+    uint32_t c = (uint32_t)cluster;
+    if (!(built[c >> 3] & (byte)(1u << (c & 7u)))) {
+        bsp_build_pvs2_row(bsp->pvs_matrix, row, rowsize, numclusters, c);
+        built[c >> 3] |= (byte)(1u << (c & 7u));
+    }
+
+    return row;
 }
 
 void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)

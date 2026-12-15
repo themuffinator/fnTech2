@@ -397,6 +397,10 @@ typedef struct {
     // resources before individual ensure_page calls without a mid-frame grow.
     void (*begin_frame)(void *userdata, const shadow_frontend_policy_t *policy,
                         uint32_t required_page_count);
+    // Optional: pre-size per-resolution backend pools in one shot before Pass 1
+    // ensure_page calls, avoiding stepped 1->2->4->8->16 pool reallocations.
+    void (*prepare_pools)(void *userdata, const shadow_view_desc_t *views,
+                          int view_count);
     bool (*resolve_caster_bounds)(void *userdata, const entity_t *ent,
                                   const bsp_t *world_bsp,
                                   vec3_t local_mins, vec3_t local_maxs);

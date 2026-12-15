@@ -1474,9 +1474,21 @@ void GL_DrawAliasModel(const model_t *model)
     if (ent->flags & RF_SHELL_MASK)
         shellscale = (ent->flags & RF_WEAPONMODEL) ? WEAPONSHELL_SCALE : POWERSUIT_SCALE;
 
-    buffer = model->buffers[0];
-    GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
-    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+#if USE_MD5
+    const bool use_md5_draw = model->skeleton && gl_md5_use->integer &&
+        (ent->flags & RF_NO_LOD || gl_md5_distance->value <= 0 ||
+         Distance(origin, glr.fd.vieworg) <= gl_md5_distance->value);
+#else
+    const bool use_md5_draw = false;
+#endif
+    if (!use_md5_draw && model->md2_deferred)
+        MOD_EnsureMD2Loaded((model_t *)model);
+
+    GLuint vb = (!use_md5_draw && model->md2_buffers[0]) ? model->md2_buffers[0] : model->buffers[0];
+    GLuint ib = (!use_md5_draw && model->md2_buffers[1]) ? model->md2_buffers[1] : model->buffers[1];
+    buffer = vb;
+    GL_BindBuffer(GL_ARRAY_BUFFER, vb);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
 
     if (gl_static.use_gpu_lerp) {
         Q_assert(buffer);
@@ -1538,9 +1550,7 @@ void GL_DrawAliasModel(const model_t *model)
 
     // draw all the meshes
 #if USE_MD5
-    if (model->skeleton && gl_md5_use->integer &&
-        (ent->flags & RF_NO_LOD || gl_md5_distance->value <= 0 ||
-         Distance(origin, glr.fd.vieworg) <= gl_md5_distance->value))
+    if (use_md5_draw)
         draw_alias_skeleton(model->skeleton);
     else
 #endif
@@ -1634,6 +1644,8 @@ static bool entity_instancing_eligible(const entity_t *ent, const model_t *model
          Distance(ent->origin, glr.fd.vieworg) <= gl_md5_distance->value))
         return false;
 #endif
+    if (model->md2_deferred)
+        return false;
     for (int i = 0; i < model->nummeshes; i++) {
         if (Kmq2Script_ForSkin(&model->meshes[i].script, ent->skinnum))
             return false;
@@ -1767,9 +1779,11 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     glr.ppl_dlight_bits = union_dlight_bits;
     glr.ppl_dlight_receiver_key = 0;
 
-    buffer = model->buffers[0];
-    GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
-    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+    GLuint inst_vb = model->md2_buffers[0] ? model->md2_buffers[0] : model->buffers[0];
+    GLuint inst_ib = model->md2_buffers[1] ? model->md2_buffers[1] : model->buffers[1];
+    buffer = inst_vb;
+    GL_BindBuffer(GL_ARRAY_BUFFER, inst_vb);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, inst_ib);
     GL_BindArrays(VA_NONE);
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
     GL_LoadUniforms();
@@ -1905,17 +1919,24 @@ static void draw_outline_entity_pass(const entity_t *ent, bool is_shell,
     if (ent->flags & RF_DEPTHHACK)
         GL_DepthRange(0, 0.25f);
 
-    buffer = model->buffers[0];
-    GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
-    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
-    GL_BindTexture(TMU_TEXTURE, TEXNUM_WHITE);
-
-    const bool use_gpu = gl_static.use_gpu_lerp && gl_static.use_shaders && buffer;
 #if USE_MD5
     const bool use_md5 = model->skeleton && gl_md5_use->integer &&
         (ent->flags & RF_NO_LOD || gl_md5_distance->value <= 0 ||
          Distance(origin, glr.fd.vieworg) <= gl_md5_distance->value);
+#else
+    const bool use_md5 = false;
 #endif
+    if (!use_md5 && model->md2_deferred)
+        MOD_EnsureMD2Loaded((model_t *)model);
+
+    GLuint ol_vb = (!use_md5 && model->md2_buffers[0]) ? model->md2_buffers[0] : model->buffers[0];
+    GLuint ol_ib = (!use_md5 && model->md2_buffers[1]) ? model->md2_buffers[1] : model->buffers[1];
+    buffer = ol_vb;
+    GL_BindBuffer(GL_ARRAY_BUFFER, ol_vb);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ol_ib);
+    GL_BindTexture(TMU_TEXTURE, TEXNUM_WHITE);
+
+    const bool use_gpu = gl_static.use_gpu_lerp && gl_static.use_shaders && buffer;
 
     if (use_gpu) {
         GL_BindArrays(VA_NONE);

@@ -27,6 +27,10 @@ uint32_t VK_UI_GetActiveImageCount(void);
 void VK_UI_PrefetchMapImages(const char *const *paths,
                              const imageflags_t *flags_arr,
                              uint32_t count, imagetype_t type);
+void VK_UI_PrefetchImages(const char *const *paths,
+                          const imagetype_t *types,
+                          const imageflags_t *flags_arr,
+                          int count);
 void VK_UI_RecordUploads(VkCommandBuffer cmd);
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent);

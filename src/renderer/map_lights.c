@@ -27,6 +27,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/jobs.h"
 #include "common/math.h"
 #include "common/relight.h"
+#ifndef FNTECH2_JOBS_TEST_ONLY
+#include "renderer/load_profiler.h"
+#endif
 #include "system/system.h"
 
 #include <ctype.h>
@@ -46,6 +49,7 @@ static cvar_t *r_ssao;
 static cvar_t *r_ssao_strength;
 static cvar_t *r_ssao_radius;
 static cvar_t *r_map_lights_max;
+static cvar_t *r_map_lights_cache;
 static cvar_t *r_relight_atmosphere;
 
 /* Persistent per-map extracted lighting state */
@@ -83,6 +87,7 @@ typedef struct {
     uint32_t             *luxel_sky_ofs;
     uint16_t             *luxel_sky_w;
     uint16_t             *luxel_sky_h;
+    uint32_t              luxel_sky_total_bytes;
     bool                  luxel_sky_built;
     bool                  heavy_built;
     uint32_t              sky_data_gen;
@@ -122,6 +127,7 @@ void R_MapLights_RegisterCvars(void)
     r_ssao_strength         = Cvar_Get("r_ssao_strength", "0.75", CVAR_ARCHIVE);
     r_ssao_radius           = Cvar_Get("r_ssao_radius", "24.0", CVAR_ARCHIVE);
     r_map_lights_max        = Cvar_Get("r_map_lights_max", "192", CVAR_ARCHIVE);
+    r_map_lights_cache      = Cvar_Get("r_map_lights_cache", "1", CVAR_ARCHIVE);
 }
 
 r_lighting_mode_t R_LightingMode_Parse(const char *str)
@@ -953,10 +959,118 @@ typedef struct {
     vec3_t         p2;
 } ml_ray_stack_t;
 
-bool R_MapLights_RayHitsSky(const bsp_t *bsp,
-                            const vec3_t start,
-                            const vec3_t dir,
-                            float max_dist)
+typedef struct {
+    vec3_t mins;
+    vec3_t maxs;
+    vec3_t center;
+    vec3_t normal;
+    float  area;
+    bool   valid;
+} ml_face_geom_t;
+
+typedef struct {
+    const bsp_t    *bsp;
+    ml_face_geom_t *geoms;
+} ml_geom_job_ctx_t;
+
+static void ml_build_face_geom_job(void *user, uint32_t begin, uint32_t end,
+                                   job_exec_ctx_t *ctx)
+{
+    ml_geom_job_ctx_t *j = (ml_geom_job_ctx_t *)user;
+    const bsp_t *bsp = j->bsp;
+    (void)ctx;
+
+    for (uint32_t fi = begin; fi < end; ++fi) {
+        ml_face_geom_t *fg = &j->geoms[fi];
+        fg->valid = false;
+        const mface_t *face = &bsp->faces[fi];
+        if (!face->plane || !face->firstsurfedge || face->numsurfedges < 3 ||
+            !bsp->edges || !bsp->vertices) {
+            continue;
+        }
+        vec3_t mins = {  FLT_MAX,  FLT_MAX,  FLT_MAX };
+        vec3_t maxs = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+        vec3_t center = { 0.0f, 0.0f, 0.0f };
+        vec3_t v0 = { 0.0f, 0.0f, 0.0f };
+        vec3_t prev = { 0.0f, 0.0f, 0.0f };
+        float area = 0.0f;
+        int vcnt = 0;
+        bool bad = false;
+
+        for (int k = 0; k < face->numsurfedges; ++k) {
+            const msurfedge_t *se = &face->firstsurfedge[k];
+            if ((int)se->edge >= bsp->numedges) {
+                bad = true;
+                break;
+            }
+            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+            if ((int)vidx >= bsp->numvertices) {
+                bad = true;
+                break;
+            }
+            const vec_t *pt = bsp->vertices[vidx].point;
+            if (pt[0] < mins[0]) mins[0] = pt[0];
+            if (pt[1] < mins[1]) mins[1] = pt[1];
+            if (pt[2] < mins[2]) mins[2] = pt[2];
+            if (pt[0] > maxs[0]) maxs[0] = pt[0];
+            if (pt[1] > maxs[1]) maxs[1] = pt[1];
+            if (pt[2] > maxs[2]) maxs[2] = pt[2];
+            VectorAdd(center, pt, center);
+            if (vcnt == 0) {
+                VectorCopy(pt, v0);
+            } else if (vcnt >= 2) {
+                vec3_t e1, e2, cr;
+                VectorSubtract(prev, v0, e1);
+                VectorSubtract(pt, v0, e2);
+                CrossProduct(e1, e2, cr);
+                area += 0.5f * VectorLength(cr);
+            }
+            VectorCopy(pt, prev);
+            vcnt++;
+        }
+        if (bad || vcnt < 3) {
+            continue;
+        }
+        VectorCopy(mins, fg->mins);
+        VectorCopy(maxs, fg->maxs);
+        VectorScale(center, 1.0f / (float)vcnt, fg->center);
+        if (face->drawflags & DSURF_PLANEBACK) {
+            VectorNegate(face->plane->normal, fg->normal);
+        } else {
+            VectorCopy(face->plane->normal, fg->normal);
+        }
+        if (VectorNormalize(fg->normal) < 1e-4f) {
+            VectorSet(fg->normal, 0.0f, 0.0f, 1.0f);
+        }
+        fg->area = area;
+        fg->valid = (area >= 1.0f);
+    }
+}
+
+static ml_face_geom_t *ml_build_face_geoms_parallel(const bsp_t *bsp)
+{
+    if (!bsp || !bsp->faces || bsp->numfaces <= 0) {
+        return NULL;
+    }
+    ml_face_geom_t *geoms = (ml_face_geom_t *)calloc((size_t)bsp->numfaces, sizeof(*geoms));
+    if (!geoms) {
+        return NULL;
+    }
+    ml_geom_job_ctx_t job = { .bsp = bsp, .geoms = geoms };
+    if (Jobs_IsThreaded() && bsp->numfaces >= 256) {
+        Jobs_ParallelFor("map_face_geom", (uint32_t)bsp->numfaces, 256u,
+                         JOB_PRIORITY_HIGH, ml_build_face_geom_job, &job, NULL);
+    } else {
+        ml_build_face_geom_job(&job, 0u, (uint32_t)bsp->numfaces, NULL);
+    }
+    return geoms;
+}
+
+static bool ml_ray_hits_sky_fast(const bsp_t *bsp,
+                                 const ml_face_geom_t *geoms,
+                                 const vec3_t start,
+                                 const vec3_t dir,
+                                 float max_dist)
 {
     if (!bsp || !bsp->nodes || !start || !dir || max_dist <= 1.0f) {
         return false;
@@ -1004,18 +1118,24 @@ bool R_MapLights_RayHitsSky(const bsp_t *bsp,
                 if (flags & SURF_NODRAW) {
                     continue;
                 }
-                if (flags & SURF_SKY) {
-                    if (ml_point_in_face(bsp, f, cur.p1)) {
-                        return true; /* Unobstructed line of sight to sky! */
-                    }
+                const bool is_sky = (flags & SURF_SKY) != 0;
+                /* Translucent windows / alpha-tested grates allow light through */
+                if (!is_sky && (flags & (SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHATEST | SURF_WARP))) {
                     continue;
                 }
-                /* Translucent windows / alpha-tested grates allow light through */
-                if (flags & (SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHATEST | SURF_WARP)) {
-                    continue;
+                if (geoms && bsp->faces) {
+                    const ptrdiff_t fi = f - bsp->faces;
+                    if (fi >= 0 && fi < bsp->numfaces) {
+                        const ml_face_geom_t *fg = &geoms[fi];
+                        if (cur.p1[0] < fg->mins[0] - 0.6f || cur.p1[0] > fg->maxs[0] + 0.6f ||
+                            cur.p1[1] < fg->mins[1] - 0.6f || cur.p1[1] > fg->maxs[1] + 0.6f ||
+                            cur.p1[2] < fg->mins[2] - 0.6f || cur.p1[2] > fg->maxs[2] + 0.6f) {
+                            continue;
+                        }
+                    }
                 }
                 if (ml_point_in_face(bsp, f, cur.p1)) {
-                    return false; /* Blocked by opaque ceiling/wall/roof */
+                    return is_sky;
                 }
             }
             continue;
@@ -1080,6 +1200,14 @@ bool R_MapLights_RayHitsSky(const bsp_t *bsp,
         }
     }
     return false;
+}
+
+bool R_MapLights_RayHitsSky(const bsp_t *bsp,
+                            const vec3_t start,
+                            const vec3_t dir,
+                            float max_dist)
+{
+    return ml_ray_hits_sky_fast(bsp, NULL, start, dir, max_dist);
 }
 
 /* =========================================================================
@@ -1409,9 +1537,10 @@ static const float k_sky_dome_rays[9][4] = {
     { -0.5792f, -0.5792f, 0.5736f, 0.08f }, /* -X-Y (35 deg) */
 };
 
-static float ml_eval_sky_dome_point(const bsp_t *bsp,
-                                    const vec3_t point,
-                                    const vec3_t normal)
+static float ml_eval_sky_dome_point_fast(const bsp_t *bsp,
+                                         const ml_face_geom_t *geoms,
+                                         const vec3_t point,
+                                         const vec3_t normal)
 {
     if (!bsp || !bsp->nodes || !point) {
         return 0.0f;
@@ -1446,11 +1575,18 @@ static float ml_eval_sky_dome_point(const bsp_t *bsp,
         }
         const float w = k_sky_dome_rays[k][3];
         total_w += w;
-        if (R_MapLights_RayHitsSky(bsp, start, ray, 8192.0f)) {
+        if (ml_ray_hits_sky_fast(bsp, geoms, start, ray, 8192.0f)) {
             hit_w += w;
         }
     }
     return (total_w > 1e-4f) ? Q_clipf(hit_w / total_w, 0.0f, 1.0f) : 0.0f;
+}
+
+static float ml_eval_sky_dome_point(const bsp_t *bsp,
+                                    const vec3_t point,
+                                    const vec3_t normal)
+{
+    return ml_eval_sky_dome_point_fast(bsp, NULL, point, normal);
 }
 
 float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,
@@ -1464,9 +1600,10 @@ float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,
 }
 
 typedef struct {
-    const bsp_t *bsp;
-    uint8_t     *face_sky;
-    uint8_t     *face_mixed;
+    const bsp_t          *bsp;
+    const ml_face_geom_t *geoms;
+    uint8_t              *face_sky;
+    uint8_t              *face_mixed;
 } ml_sky_job_ctx_t;
 
 static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
@@ -1493,9 +1630,17 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
         }
 
         vec3_t center, normal;
-        float area = 0.0f;
-        if (!ml_compute_face_geom(j->bsp, face, center, normal, &area)) {
-            continue;
+        if (j->geoms) {
+            if (!j->geoms[fi].valid) {
+                continue;
+            }
+            VectorCopy(j->geoms[fi].center, center);
+            VectorCopy(j->geoms[fi].normal, normal);
+        } else {
+            float area = 0.0f;
+            if (!ml_compute_face_geom(j->bsp, face, center, normal, &area)) {
+                continue;
+            }
         }
         if (normal[2] < -0.70f) {
             continue;
@@ -1527,7 +1672,7 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
         float max_exp = 0.0f;
         float sum_exp = 0.0f;
         for (int s = 0; s < sample_count; ++s) {
-            float e_val = ml_eval_sky_dome_point(j->bsp, samples[s], normal);
+            float e_val = ml_eval_sky_dome_point_fast(j->bsp, j->geoms, samples[s], normal);
             min_exp = min(min_exp, e_val);
             max_exp = max(max_exp, e_val);
             sum_exp += e_val;
@@ -1535,7 +1680,10 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
 
         float avg = (sample_count > 0) ? (sum_exp / (float)sample_count) : 0.0f;
         j->face_sky[fi] = (uint8_t)Q_clipf(avg * 255.0f + 0.5f, 0.0f, 255.0f);
-        if ((max_exp - min_exp >= 0.12f) || (avg > 0.04f && avg < 0.96f)) {
+        /* Only mark faces with an actual spatial sky-openness gradient across
+         * the polygon as mixed; uniformly half-open vertical walls do not need
+         * per-luxel sky raytracing. */
+        if (max_exp - min_exp >= 0.12f) {
             j->face_mixed[fi] = 1;
         }
     }
@@ -2103,24 +2251,27 @@ static void ml_free_sky_caches(void)
     g_ml.luxel_sky_w = NULL;
     g_ml.luxel_sky_h = NULL;
     g_ml.face_sky_count = 0;
+    g_ml.luxel_sky_total_bytes = 0;
     g_ml.luxel_sky_built = false;
 }
 
-static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
-                                          int face_index,
-                                          const mface_t *surf,
-                                          uint8_t *out_sky,
-                                          int width,
-                                          int height);
+static bool ml_compute_face_luxel_sky_raw_ex(const bsp_t *bsp,
+                                             const ml_face_geom_t *geoms,
+                                             int face_index,
+                                             const mface_t *surf,
+                                             uint8_t *out_sky,
+                                             int width,
+                                             int height);
 
 typedef struct {
-    const bsp_t *bsp;
-    const int   *mixed_indices;
-    uint32_t     mixed_count;
-    const uint32_t *ofs;
-    const uint16_t *w;
-    const uint16_t *h;
-    uint8_t     *data;
+    const bsp_t          *bsp;
+    const ml_face_geom_t *geoms;
+    const int            *mixed_indices;
+    uint32_t              mixed_count;
+    const uint32_t       *ofs;
+    const uint16_t       *w;
+    const uint16_t       *h;
+    uint8_t              *data;
 } ml_luxel_sky_job_ctx_t;
 
 static void ml_luxel_sky_job(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
@@ -2134,12 +2285,14 @@ static void ml_luxel_sky_job(void *user, uint32_t begin, uint32_t end, job_exec_
         uint16_t fw = j->w[fi];
         uint16_t fh = j->h[fi];
         if (o != UINT32_MAX && fw > 0 && fh > 0) {
-            ml_compute_face_luxel_sky_raw(j->bsp, fi, surf, j->data + o, (int)fw, (int)fh);
+            ml_compute_face_luxel_sky_raw_ex(j->bsp, j->geoms, fi, surf,
+                                             j->data + o, (int)fw, (int)fh);
         }
     }
 }
 
-static void ml_precompute_luxel_sky_parallel(const bsp_t *bsp)
+static void ml_precompute_luxel_sky_parallel(const bsp_t *bsp,
+                                             const ml_face_geom_t *geoms)
 {
     if (!bsp || !bsp->faces || bsp->numfaces <= 0 || !g_ml.has_sky || !g_ml.face_sky_mixed) {
         return;
@@ -2201,6 +2354,7 @@ static void ml_precompute_luxel_sky_parallel(const bsp_t *bsp)
 
     ml_luxel_sky_job_ctx_t job = {
         .bsp = bsp,
+        .geoms = geoms,
         .mixed_indices = mixed_indices,
         .mixed_count = mixed_count,
         .ofs = ofs,
@@ -2220,8 +2374,258 @@ static void ml_precompute_luxel_sky_parallel(const bsp_t *bsp)
     g_ml.luxel_sky_ofs = ofs;
     g_ml.luxel_sky_w = ws;
     g_ml.luxel_sky_h = hs;
+    g_ml.luxel_sky_total_bytes = (uint32_t)total_bytes;
     g_ml.luxel_sky_built = true;
 }
+
+#if USE_CLIENT && !defined(FNTECH2_JOBS_TEST_ONLY)
+#define ML_CACHE_MAGIC   0x32434C4Du /* 'MLC2' */
+#define ML_CACHE_VERSION 2u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t bsp_checksum;
+    uint32_t numfaces;
+    uint32_t sky_face_count;
+    uint32_t key_hash;
+    uint32_t gi_cell_count;
+    uint32_t luxel_total_bytes;
+    uint8_t  has_sky;
+    uint8_t  has_baked_sun;
+    uint8_t  lm_decoupled;
+    uint8_t  has_luxel_data;
+    float    baked_sun_dir[3];
+    float    baked_sun_color[3];
+    float    baked_sky_ambient[3];
+    float    baked_shadow_floor;
+    float    baked_ref_luma;
+    float    gi_mins[3];
+    float    gi_maxs[3];
+    float    gi_inv_size[3];
+} ml_heavy_cache_hdr_t;
+
+static uint32_t ml_compute_cache_key_hash(const bsp_t *bsp, const vec3_t amb_hint)
+{
+    uint32_t h = 2166136261u;
+    h = ml_hash_u32(h, (uint32_t)bsp->numfaces);
+    h = ml_hash_u32(h, (uint32_t)bsp->numnodes);
+    h = ml_hash_u32(h, (uint32_t)bsp->numvertices);
+    h = ml_hash_u32(h, bsp->lm_decoupled ? 1u : 0u);
+    h = ml_hash_u32(h, bsp->relight ? 1u : 0u);
+    if (bsp->relight && bsp->relight->atmosphere.present) {
+        h = ml_hash_vec3(h, bsp->relight->atmosphere.sun_direction);
+        h = ml_hash_vec3(h, bsp->relight->atmosphere.sun_color);
+    }
+    h = ml_hash_vec3(h, amb_hint);
+    h = ml_hash_u32(h, (uint32_t)llroundf(g_ml.worldspawn_sun.minlight * 100.0f));
+    return h;
+}
+
+static bool ml_build_cache_path(const bsp_t *bsp, char *out, size_t out_size)
+{
+    char rel[128];
+    if (Q_snprintf(rel, sizeof(rel), "maplights/ml_%08x_%d.bin",
+                   bsp->checksum, bsp->numfaces) >= sizeof(rel)) {
+        return false;
+    }
+    return FS_Storage_BuildCacheFilePath(rel, out, out_size);
+}
+
+static bool ml_try_load_heavy_cache(const bsp_t *bsp, uint32_t key_hash)
+{
+    if (!bsp || !bsp->faces || bsp->numfaces <= 0 ||
+        (r_map_lights_cache && !r_map_lights_cache->integer)) {
+        return false;
+    }
+    char path[MAX_OSPATH];
+    if (!ml_build_cache_path(bsp, path, sizeof(path))) {
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return false;
+    }
+
+    ml_heavy_cache_hdr_t hdr;
+    bool ok = false;
+    uint8_t *face_sky = NULL;
+    uint8_t *face_mixed = NULL;
+    uint32_t *lux_ofs = NULL;
+    uint16_t *lux_w = NULL;
+    uint16_t *lux_h = NULL;
+    uint8_t *lux_data = NULL;
+
+    if (fread(&hdr, sizeof(hdr), 1, fp) != 1) {
+        goto fail;
+    }
+    if (hdr.magic != ML_CACHE_MAGIC ||
+        hdr.version != ML_CACHE_VERSION ||
+        hdr.bsp_checksum != bsp->checksum ||
+        hdr.numfaces != (uint32_t)bsp->numfaces ||
+        hdr.sky_face_count != g_ml.sky_face_count ||
+        hdr.key_hash != key_hash ||
+        hdr.gi_cell_count != R_GI_GRID_CELLS ||
+        hdr.has_sky != (g_ml.has_sky ? 1u : 0u) ||
+        hdr.lm_decoupled != (bsp->lm_decoupled ? 1u : 0u) ||
+        hdr.luxel_total_bytes > 64u * 1024u * 1024u) {
+        goto fail;
+    }
+
+    const size_t nf = (size_t)bsp->numfaces;
+    face_sky = (uint8_t *)malloc(nf);
+    face_mixed = (uint8_t *)malloc(nf);
+    if (!face_sky || !face_mixed) {
+        goto fail;
+    }
+    if (fread(face_sky, 1, nf, fp) != nf ||
+        fread(face_mixed, 1, nf, fp) != nf) {
+        goto fail;
+    }
+
+    if (hdr.has_luxel_data && hdr.luxel_total_bytes > 0) {
+        lux_ofs = (uint32_t *)malloc(nf * sizeof(uint32_t));
+        lux_w = (uint16_t *)malloc(nf * sizeof(uint16_t));
+        lux_h = (uint16_t *)malloc(nf * sizeof(uint16_t));
+        lux_data = (uint8_t *)malloc(hdr.luxel_total_bytes);
+        if (!lux_ofs || !lux_w || !lux_h || !lux_data) {
+            goto fail;
+        }
+        if (fread(lux_ofs, sizeof(uint32_t), nf, fp) != nf ||
+            fread(lux_w, sizeof(uint16_t), nf, fp) != nf ||
+            fread(lux_h, sizeof(uint16_t), nf, fp) != nf ||
+            fread(lux_data, 1, hdr.luxel_total_bytes, fp) != hdr.luxel_total_bytes) {
+            goto fail;
+        }
+        /* Validate every cached luxel range against buffer bounds */
+        for (size_t i = 0; i < nf; ++i) {
+            if (lux_ofs[i] != UINT32_MAX) {
+                uint64_t end = (uint64_t)lux_ofs[i] + (uint64_t)lux_w[i] * (uint64_t)lux_h[i];
+                if (end > (uint64_t)hdr.luxel_total_bytes) {
+                    goto fail;
+                }
+            }
+        }
+    }
+
+    r_gi_grid_t *g = &g_ml.gi_grid;
+    if (fread(g->base_cells, sizeof(g->base_cells), 1, fp) != 1) {
+        goto fail;
+    }
+
+    g_ml.face_sky_exposure = face_sky;
+    g_ml.face_sky_mixed = face_mixed;
+    g_ml.face_sky_count = bsp->numfaces;
+    g_ml.has_baked_sun = (hdr.has_baked_sun != 0);
+    VectorCopy(hdr.baked_sun_dir, g_ml.baked_sun_dir);
+    VectorCopy(hdr.baked_sun_color, g_ml.baked_sun_color);
+    VectorCopy(hdr.baked_sky_ambient, g_ml.baked_sky_ambient);
+    g_ml.baked_shadow_floor = hdr.baked_shadow_floor;
+    g_ml.baked_ref_luma = hdr.baked_ref_luma;
+
+    g_ml.luxel_sky_ofs = lux_ofs;
+    g_ml.luxel_sky_w = lux_w;
+    g_ml.luxel_sky_h = lux_h;
+    g_ml.luxel_sky_data = lux_data;
+    g_ml.luxel_sky_total_bytes = hdr.luxel_total_bytes;
+    g_ml.luxel_sky_built = true;
+
+    VectorCopy(hdr.gi_mins, g->mins);
+    VectorCopy(hdr.gi_maxs, g->maxs);
+    VectorCopy(hdr.gi_inv_size, g->inv_size);
+    memcpy(g->dynamic_cells, g->base_cells, sizeof(g->dynamic_cells));
+    g->valid = true;
+    g->generation++;
+    if (g->generation == 0) {
+        g->generation = 1;
+    }
+
+    ok = true;
+    fclose(fp);
+    return ok;
+
+fail:
+    fclose(fp);
+    free(face_sky);
+    free(face_mixed);
+    free(lux_ofs);
+    free(lux_w);
+    free(lux_h);
+    free(lux_data);
+    return false;
+}
+
+static void ml_save_heavy_cache(const bsp_t *bsp, uint32_t key_hash)
+{
+    if (!bsp || !bsp->faces || bsp->numfaces <= 0 ||
+        !g_ml.face_sky_exposure || !g_ml.face_sky_mixed || !g_ml.gi_grid.valid ||
+        (r_map_lights_cache && !r_map_lights_cache->integer)) {
+        return;
+    }
+    char path[MAX_OSPATH];
+    char tmp_path[MAX_OSPATH];
+    if (!ml_build_cache_path(bsp, path, sizeof(path)) ||
+        Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= sizeof(tmp_path)) {
+        return;
+    }
+    FS_CreatePath(path);
+    FILE *fp = fopen(tmp_path, "wb");
+    if (!fp) {
+        return;
+    }
+
+    const bool has_lux = g_ml.luxel_sky_data && g_ml.luxel_sky_ofs &&
+                         g_ml.luxel_sky_w && g_ml.luxel_sky_h &&
+                         g_ml.luxel_sky_total_bytes > 0;
+    ml_heavy_cache_hdr_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = ML_CACHE_MAGIC;
+    hdr.version = ML_CACHE_VERSION;
+    hdr.bsp_checksum = bsp->checksum;
+    hdr.numfaces = (uint32_t)bsp->numfaces;
+    hdr.sky_face_count = g_ml.sky_face_count;
+    hdr.key_hash = key_hash;
+    hdr.gi_cell_count = R_GI_GRID_CELLS;
+    hdr.luxel_total_bytes = has_lux ? g_ml.luxel_sky_total_bytes : 0u;
+    hdr.has_sky = g_ml.has_sky ? 1u : 0u;
+    hdr.has_baked_sun = g_ml.has_baked_sun ? 1u : 0u;
+    hdr.lm_decoupled = bsp->lm_decoupled ? 1u : 0u;
+    hdr.has_luxel_data = has_lux ? 1u : 0u;
+    VectorCopy(g_ml.baked_sun_dir, hdr.baked_sun_dir);
+    VectorCopy(g_ml.baked_sun_color, hdr.baked_sun_color);
+    VectorCopy(g_ml.baked_sky_ambient, hdr.baked_sky_ambient);
+    hdr.baked_shadow_floor = g_ml.baked_shadow_floor;
+    hdr.baked_ref_luma = g_ml.baked_ref_luma;
+    VectorCopy(g_ml.gi_grid.mins, hdr.gi_mins);
+    VectorCopy(g_ml.gi_grid.maxs, hdr.gi_maxs);
+    VectorCopy(g_ml.gi_grid.inv_size, hdr.gi_inv_size);
+
+    const size_t nf = (size_t)bsp->numfaces;
+    bool ok = (fwrite(&hdr, sizeof(hdr), 1, fp) == 1) &&
+              (fwrite(g_ml.face_sky_exposure, 1, nf, fp) == nf) &&
+              (fwrite(g_ml.face_sky_mixed, 1, nf, fp) == nf);
+    if (ok && has_lux) {
+        ok = (fwrite(g_ml.luxel_sky_ofs, sizeof(uint32_t), nf, fp) == nf) &&
+             (fwrite(g_ml.luxel_sky_w, sizeof(uint16_t), nf, fp) == nf) &&
+             (fwrite(g_ml.luxel_sky_h, sizeof(uint16_t), nf, fp) == nf) &&
+             (fwrite(g_ml.luxel_sky_data, 1, hdr.luxel_total_bytes, fp) == hdr.luxel_total_bytes);
+    }
+    if (ok) {
+        ok = (fwrite(g_ml.gi_grid.base_cells, sizeof(g_ml.gi_grid.base_cells), 1, fp) == 1);
+    }
+    if (fclose(fp) != 0) {
+        ok = false;
+    }
+    if (ok) {
+        (void)remove(path);
+        if (rename(tmp_path, path) != 0) {
+            (void)remove(tmp_path);
+        }
+    } else {
+        (void)remove(tmp_path);
+    }
+}
+#endif
 
 static bool ml_needs_heavy_lighting(void)
 {
@@ -2241,6 +2645,9 @@ static void ml_build_heavy_lighting(const bsp_t *bsp)
         return;
     }
     const uint64_t t0 = Sys_Microseconds();
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    const uint64_t t_perf = R_LoadPerf_BeginStage();
+#endif
     g_ml.heavy_built = true;
 
     /* 2. Pull any sidecar lights already parsed by R_PresentationFX_ResetMap */
@@ -2311,50 +2718,72 @@ static void ml_build_heavy_lighting(const bsp_t *bsp)
         }
     }
 
-    /* 7. Compute sun-independent per-face sky-dome openness in parallel via Jobs_ParallelFor */
-    if (bsp->faces && bsp->numfaces > 0) {
-        g_ml.face_sky_exposure = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
-        g_ml.face_sky_mixed = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
-        if (g_ml.face_sky_exposure && g_ml.face_sky_mixed) {
-            g_ml.face_sky_count = bsp->numfaces;
-            if (g_ml.has_sky) {
-                ml_sky_job_ctx_t job;
-                job.bsp = bsp;
-                job.face_sky = g_ml.face_sky_exposure;
-                job.face_mixed = g_ml.face_sky_mixed;
+    vec3_t pre_amb_hint = { 0.24f, 0.28f, 0.36f };
+    if (g_ml.has_skybox_sun) {
+        VectorCopy(g_ml.skybox_ambient, pre_amb_hint);
+    } else if (g_ml.worldspawn_sun.has_sun) {
+        VectorCopy(g_ml.worldspawn_sun.sky_ambient, pre_amb_hint);
+    }
 
-                if (Jobs_IsThreaded() && bsp->numfaces >= 128) {
-                    Jobs_ParallelFor("map_sky_exposure", (uint32_t)bsp->numfaces, 64u,
-                                     JOB_PRIORITY_HIGH, ml_sky_exposure_job, &job, NULL);
-                } else {
-                    ml_sky_exposure_job(&job, 0u, (uint32_t)bsp->numfaces, NULL);
+    bool cache_hit = false;
+#if USE_CLIENT && !defined(FNTECH2_JOBS_TEST_ONLY)
+    const uint32_t cache_key_hash = ml_compute_cache_key_hash(bsp, pre_amb_hint);
+    cache_hit = ml_try_load_heavy_cache(bsp, cache_key_hash);
+#endif
+
+    if (!cache_hit) {
+        /* 7. Compute sun-independent per-face sky-dome openness in parallel via Jobs_ParallelFor */
+        ml_face_geom_t *geoms = (g_ml.has_sky && bsp->faces && bsp->numfaces > 0)
+            ? ml_build_face_geoms_parallel(bsp) : NULL;
+
+        if (bsp->faces && bsp->numfaces > 0) {
+            g_ml.face_sky_exposure = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
+            g_ml.face_sky_mixed = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
+            if (g_ml.face_sky_exposure && g_ml.face_sky_mixed) {
+                g_ml.face_sky_count = bsp->numfaces;
+                if (g_ml.has_sky) {
+                    ml_sky_job_ctx_t job;
+                    job.bsp = bsp;
+                    job.geoms = geoms;
+                    job.face_sky = g_ml.face_sky_exposure;
+                    job.face_mixed = g_ml.face_sky_mixed;
+
+                    if (Jobs_IsThreaded() && bsp->numfaces >= 128) {
+                        Jobs_ParallelFor("map_sky_exposure", (uint32_t)bsp->numfaces, 64u,
+                                         JOB_PRIORITY_HIGH, ml_sky_exposure_job, &job, NULL);
+                    } else {
+                        ml_sky_exposure_job(&job, 0u, (uint32_t)bsp->numfaces, NULL);
+                    }
+
+                    /* 7b. Extract natural sun direction, color, ambient bounce, and
+                     * baked shadow floor directly from sky-exposed baked lightmaps. */
+                    g_ml.has_baked_sun = R_MapLights_AnalyzeBakedSun(
+                        bsp, g_ml.face_sky_exposure, g_ml.face_sky_count,
+                        g_ml.baked_sun_dir, g_ml.baked_sun_color,
+                        g_ml.baked_sky_ambient,
+                        &g_ml.baked_shadow_floor, &g_ml.baked_ref_luma);
+
+                    /* 7c. Precompute per-luxel sky masks for mixed faces ONCE in parallel
+                     * so CPU + GPU lightmap uploaders never trace them serially twice. */
+                    ml_precompute_luxel_sky_parallel(bsp, geoms);
                 }
-
-                /* 7b. Extract natural sun direction, color, ambient bounce, and
-                 * baked shadow floor directly from sky-exposed baked lightmaps. */
-                g_ml.has_baked_sun = R_MapLights_AnalyzeBakedSun(
-                    bsp, g_ml.face_sky_exposure, g_ml.face_sky_count,
-                    g_ml.baked_sun_dir, g_ml.baked_sun_color,
-                    g_ml.baked_sky_ambient,
-                    &g_ml.baked_shadow_floor, &g_ml.baked_ref_luma);
-
-                /* 7c. Precompute per-luxel sky masks for mixed faces ONCE in parallel
-                 * so CPU + GPU lightmap uploaders never trace them serially twice. */
-                ml_precompute_luxel_sky_parallel(bsp);
             }
         }
-    }
+        free(geoms);
 
-    /* 8. Synthesize automatic indirect GI bounce grid from baked lightmaps / LIGHTGRID_OCTREE */
-    vec3_t amb_hint = { 0.24f, 0.28f, 0.36f };
-    if (g_ml.has_baked_sun) {
-        VectorCopy(g_ml.baked_sky_ambient, amb_hint);
-    } else if (g_ml.has_skybox_sun) {
-        VectorCopy(g_ml.skybox_ambient, amb_hint);
-    } else if (g_ml.worldspawn_sun.has_sun) {
-        VectorCopy(g_ml.worldspawn_sun.sky_ambient, amb_hint);
+        /* 8. Synthesize automatic indirect GI bounce grid from baked lightmaps / LIGHTGRID_OCTREE */
+        vec3_t amb_hint = { 0.24f, 0.28f, 0.36f };
+        if (g_ml.has_baked_sun) {
+            VectorCopy(g_ml.baked_sky_ambient, amb_hint);
+        } else {
+            VectorCopy(pre_amb_hint, amb_hint);
+        }
+        ml_build_gi_grid(bsp, amb_hint);
+
+#if USE_CLIENT && !defined(FNTECH2_JOBS_TEST_ONLY)
+        ml_save_heavy_cache(bsp, cache_key_hash);
+#endif
     }
-    ml_build_gi_grid(bsp, amb_hint);
 
     g_ml.sky_data_gen++;
     if (g_ml.sky_data_gen == 0) {
@@ -2363,6 +2792,9 @@ static void ml_build_heavy_lighting(const bsp_t *bsp)
 
     const uint64_t t1 = Sys_Microseconds();
     g_ml.build_ms += (float)(t1 >= t0 ? (t1 - t0) : 0ULL) * 0.001f;
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    R_LoadPerf_EndStage(LOAD_STAGE_MAP_LIGHTS, t_perf);
+#endif
 }
 
 void R_MapLights_Init(void)
@@ -3262,12 +3694,13 @@ void R_MapLights_SampleGiGridCpu(const r_gi_grid_t *grid,
     }
 }
 
-static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
-                                          int face_index,
-                                          const mface_t *surf,
-                                          uint8_t *out_sky,
-                                          int width,
-                                          int height)
+static bool ml_compute_face_luxel_sky_raw_ex(const bsp_t *bsp,
+                                             const ml_face_geom_t *geoms,
+                                             int face_index,
+                                             const mface_t *surf,
+                                             uint8_t *out_sky,
+                                             int width,
+                                             int height)
 {
     const float face_sky = R_MapLights_GetFaceSkyExposure(face_index);
     const uint8_t face_u8 = (uint8_t)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
@@ -3304,7 +3737,7 @@ static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
 
     const int total = width * height;
     int stride = 1;
-    while ((width + stride - 1) / stride * ((height + stride - 1) / stride) > 256) {
+    while ((width + stride - 1) / stride * ((height + stride - 1) / stride) > 64) {
         stride <<= 1;
     }
 
@@ -3315,7 +3748,7 @@ static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
             for (int s = 0; s < width; ++s) {
                 vec3_t p;
                 VectorMA(row_pos, (float)s, step_s, p);
-                float e = R_MapLights_EvalPointSkyExposure(bsp, p, face_normal);
+                float e = ml_eval_sky_dome_point_fast(bsp, geoms, p, face_normal);
                 out_sky[t * width + s] = (uint8_t)Q_clip((int)(e * 255.0f + 0.5f), 0, 255);
             }
         }
@@ -3337,7 +3770,7 @@ static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
             const float fs = (float)min(gx * stride, width - 1);
             vec3_t p;
             VectorMA(row_pos, fs, step_s, p);
-            coarse[gy * gw + gx] = R_MapLights_EvalPointSkyExposure(bsp, p, face_normal);
+            coarse[gy * gw + gx] = ml_eval_sky_dome_point_fast(bsp, geoms, p, face_normal);
         }
     }
     const float inv_stride = 1.0f / (float)stride;
@@ -3384,5 +3817,5 @@ bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
         }
     }
 
-    return ml_compute_face_luxel_sky_raw(bsp, face_index, surf, out_sky, width, height);
+    return ml_compute_face_luxel_sky_raw_ex(bsp, NULL, face_index, surf, out_sky, width, height);
 }

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/game_profile.h"
+#include "common/jobs.h"
 #include "format/heretic2.h"
 #include "format/dkm.h"
 #include "format/md2.h"
@@ -38,6 +39,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/image_codec.h"
 #include "renderer/load_profiler.h"
 #include "renderer/material.h"
+#include "renderer/md5_loader.h"
 #include "renderer/model_subdiv.h"
 #include "renderer/tex_lru.h"
 #include "q1/h2_defs.h"
@@ -193,8 +195,11 @@ static void MD5_Free(md5_model_t *mdl);
 static void MOD_FreeAlias(model_t *model)
 {
     Hunk_Free(&model->hunk);
+    Hunk_Free(&model->md2_hunk);
 
     GL_DeleteBuffers(2, model->buffers);
+    if (model->md2_buffers[0] || model->md2_buffers[1])
+        GL_DeleteBuffers(2, model->md2_buffers);
 
     // all memory is allocated on hunk if not using GPU lerp
     if (!gl_static.use_gpu_lerp)
@@ -246,6 +251,8 @@ static bool MOD_HasAllSkinsResident(const model_t *model)
     case MOD_ALIAS:
         for (int i = 0; i < model->nummeshes; i++) {
             const maliasmesh_t *mesh = &model->meshes[i];
+            if (!mesh->skins)
+                continue;
             for (int j = 0; j < mesh->numskins; j++) {
                 const image_t *img = mesh->skins[j];
                 if (!img || (img != R_NOTEXTURE && !img->name[0]))
@@ -286,6 +293,8 @@ void MOD_EvictUnusedReferencingImage(const image_t *img)
         if (model->type == MOD_ALIAS) {
             for (int m = 0; m < model->nummeshes && !refs; m++) {
                 const maliasmesh_t *mesh = &model->meshes[m];
+                if (!mesh->skins)
+                    continue;
                 for (int j = 0; j < mesh->numskins; j++) {
                     if (mesh->skins[j] == img) {
                         refs = true;
@@ -2596,873 +2605,22 @@ static void MOD_PrintError(const char *path, int err)
 
 #if USE_MD5
 
-#include <setjmp.h>
-
-#include "common/json.h"
-
-static jmp_buf md5_jmpbuf;
-
-q_noreturn
-static void MD5_ParseError(const char *text)
-{
-    Com_SetLastError(va("Line %u: %s", com_linenum, text));
-    longjmp(md5_jmpbuf, -1);
-}
-
-static void *MD5_HunkAlloc(memhunk_t *hunk, size_t size)
+static void *MD5_HunkAllocTry(memhunk_t *hunk, size_t size)
 {
     void *ptr = Hunk_TryAlloc(hunk, size, gl_static.hunk_align);
-    if (!ptr) {
-        Com_SetLastError("Out of memory");
-        longjmp(md5_jmpbuf, -1);
-    }
-    memset(ptr, 0, size);
+    if (ptr)
+        memset(ptr, 0, size);
     return ptr;
 }
 
 #define MD5_GpuMalloc(size) \
-    MD5_HunkAlloc(gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk, size)
+    MD5_HunkAllocTry(gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk, size)
 
 #define MD5_GpuMallocIndices(size) \
-    MD5_HunkAlloc(gl_static.use_gpu_lerp ? &temp_hunk[1] : &model->hunk, size)
+    MD5_HunkAllocTry(gl_static.use_gpu_lerp ? &temp_hunk[1] : &model->hunk, size)
 
 #define MD5_CpuMalloc(size) \
-    (gl_static.use_gpu_lerp ? R_Mallocz(size) : MD5_HunkAlloc(&model->hunk, size))
-
-static void MD5_ParseExpect(const char **buffer, const char *expect)
-{
-    char *token = COM_Parse(buffer);
-
-    if (strcmp(token, expect))
-        MD5_ParseError(va("Expected \"%s\", got \"%s\"", expect, Com_MakePrintable(token)));
-}
-
-static float MD5_ParseFloat(const char **buffer)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr;
-
-    float v = strtof(token, &endptr);
-    if (endptr == token || *endptr)
-        MD5_ParseError(va("Expected float, got \"%s\"", Com_MakePrintable(token)));
-
-    return v;
-}
-
-static uint32_t MD5_ParseUint(const char **buffer, uint32_t min_v, uint32_t max_v)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr;
-
-    unsigned long v = strtoul(token, &endptr, 10);
-    if (endptr == token || *endptr)
-        MD5_ParseError(va("Expected uint, got \"%s\"", Com_MakePrintable(token)));
-    if (v < min_v || v > max_v)
-        MD5_ParseError(va("Value out of range: %lu", v));
-
-    return v;
-}
-
-static int32_t MD5_ParseInt(const char **buffer, int32_t min_v, int32_t max_v)
-{
-    char *token = COM_Parse(buffer);
-    char *endptr;
-
-    long v = strtol(token, &endptr, 10);
-    if (endptr == token || *endptr)
-        MD5_ParseError(va("Expected int, got \"%s\"", Com_MakePrintable(token)));
-    if (v < min_v || v > max_v)
-        MD5_ParseError(va("Value out of range: %ld", v));
-
-    return v;
-}
-
-static void MD5_ParseVector(const char **buffer, vec3_t output)
-{
-    MD5_ParseExpect(buffer, "(");
-    output[0] = MD5_ParseFloat(buffer);
-    output[1] = MD5_ParseFloat(buffer);
-    output[2] = MD5_ParseFloat(buffer);
-    MD5_ParseExpect(buffer, ")");
-}
-
-typedef struct {
-    vec3_t pos;
-    quat_t orient;
-} baseframe_joint_t;
-
-static void MD5_ComputeNormals(md5_mesh_t *mesh, const baseframe_joint_t *base_skeleton)
-{
-    vec3_t finalVerts[TESS_MAX_VERTICES];
-    md5_vertex_t *vert;
-    int i, j;
-
-    hash_map_t *pos_to_normal_map = HashMap_Create(vec3_t, vec3_t, &HashVec3, NULL);
-    HashMap_Reserve(pos_to_normal_map, mesh->num_verts);
-
-    for (i = 0, vert = mesh->vertices; i < mesh->num_verts; i++, vert++) {
-        /* Calculate final vertex to draw with weights */
-        VectorClear(finalVerts[i]);
-
-        for (j = 0; j < vert->count; j++) {
-            const md5_weight_t *weight = &mesh->weights[vert->start + j];
-            const baseframe_joint_t *joint = &base_skeleton[mesh->jointnums[vert->start + j]];
-
-            /* Calculate transformed vertex for this weight */
-            vec3_t wv;
-            Quat_RotatePoint(joint->orient, weight->pos, wv);
-
-            /* The sum of all weight->bias should be 1.0 */
-            VectorAdd(joint->pos, wv, wv);
-            VectorMA(finalVerts[i], weight->bias, wv, finalVerts[i]);
-        }
-    }
-
-    for (i = 0; i < mesh->num_indices; i += 3) {
-        vec3_t xyz[3];
-
-        for (j = 0; j < 3; j++)
-            VectorCopy(finalVerts[mesh->indices[i + j]], xyz[j]);
-
-        vec3_t d1, d2;
-        VectorSubtract(xyz[2], xyz[0], d1);
-        VectorSubtract(xyz[1], xyz[0], d2);
-        VectorNormalize(d1);
-        VectorNormalize(d2);
-
-        vec3_t norm;
-        CrossProduct(d1, d2, norm);
-        VectorNormalize(norm);
-
-        float angle = acosf(Q_clipf(DotProduct(d1, d2), -1.0f, 1.0f));
-        VectorScale(norm, angle, norm);
-
-        for (j = 0; j < 3; j++) {
-            vec3_t *found_normal;
-            if ((found_normal = HashMap_Lookup(vec3_t, pos_to_normal_map, &xyz[j])))
-                VectorAdd(*found_normal, norm, *found_normal);
-            else
-                HashMap_Insert(pos_to_normal_map, &xyz[j], &norm);
-        }
-    }
-
-    uint32_t map_size = HashMap_Size(pos_to_normal_map);
-    for (i = 0; i < map_size; i++) {
-        vec3_t *norm = HashMap_GetValue(vec3_t, pos_to_normal_map, i);
-        VectorNormalize(*norm);
-    }
-
-    for (i = 0, vert = mesh->vertices; i < mesh->num_verts; i++, vert++) {
-        VectorClear(vert->normal);
-        vec3_t *norm = HashMap_Lookup(vec3_t, pos_to_normal_map, &finalVerts[i]);
-        if (norm) {
-            // Put the bind-pose normal into joint-local space
-            // so the animated normal can be computed faster later.
-            // Done by transforming the vertex normal by the inverse
-            // joint's orientation quaternion of the weight.
-            for (j = 0; j < vert->count; j++) {
-                const md5_weight_t *weight = &mesh->weights[vert->start + j];
-                const baseframe_joint_t *joint = &base_skeleton[mesh->jointnums[vert->start + j]];
-                vec3_t wv;
-                quat_t orient_inv;
-                Quat_Conjugate(joint->orient, orient_inv);
-                Quat_RotatePoint(orient_inv, *norm, wv);
-                VectorMA(vert->normal, weight->bias, wv, vert->normal);
-            }
-        }
-    }
-
-    HashMap_Destroy(pos_to_normal_map);
-}
-
-static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
-{
-    baseframe_joint_t base_skeleton[MD5_MAX_JOINTS];
-    md5_model_t *mdl;
-    int i, j, k;
-    uint8_t *volatile split_vcat = NULL;
-
-    if (setjmp(md5_jmpbuf)) {
-        free(split_vcat);
-        return false;
-    }
-
-    com_linenum = 1;
-
-    // parse header
-    MD5_ParseExpect(&s, "MD5Version");
-    MD5_ParseExpect(&s, "10");
-
-    model->skeleton = mdl = MD5_CpuMalloc(sizeof(*mdl));
-
-    MD5_ParseExpect(&s, "commandline");
-    COM_SkipToken(&s);
-
-    MD5_ParseExpect(&s, "numJoints");
-    mdl->num_joints = MD5_ParseUint(&s, 1, MD5_MAX_JOINTS);
-
-    MD5_ParseExpect(&s, "numMeshes");
-    mdl->num_meshes = MD5_ParseUint(&s, 1, MD5_MAX_MESHES);
-
-    MD5_ParseExpect(&s, "joints");
-    MD5_ParseExpect(&s, "{");
-
-    int q1_gun_joint = -1;
-    int q1_axe_joint = -1;
-    for (i = 0; i < mdl->num_joints; i++) {
-        baseframe_joint_t *joint = &base_skeleton[i];
-        char joint_name[MD5_MAX_JOINTNAME];
-
-        COM_ParseToken(&s, joint_name, sizeof(joint_name), PARSE_FLAG_NONE);
-        if (!Q_stricmp(joint_name, "Gun"))
-            q1_gun_joint = (int)i;
-        else if (!Q_stricmp(joint_name, "Axe"))
-            q1_axe_joint = (int)i;
-
-        // skip parent
-        COM_SkipToken(&s);
-
-        MD5_ParseVector(&s, joint->pos);
-        MD5_ParseVector(&s, joint->orient);
-
-        Quat_ComputeW(joint->orient);
-    }
-
-    MD5_ParseExpect(&s, "}");
-
-    mdl->meshes = MD5_CpuMalloc(mdl->num_meshes * sizeof(mdl->meshes[0]));
-    for (i = 0; i < mdl->num_meshes; i++) {
-        md5_mesh_t *mesh = &mdl->meshes[i];
-
-        MD5_ParseExpect(&s, "mesh");
-        MD5_ParseExpect(&s, "{");
-
-        MD5_ParseExpect(&s, "shader");
-        COM_SkipToken(&s);
-
-        MD5_ParseExpect(&s, "numverts");
-        mesh->num_verts = MD5_ParseUint(&s, 0, TESS_MAX_VERTICES);
-        mesh->vertices  = MD5_GpuMalloc(mesh->num_verts * sizeof(mesh->vertices[0]));
-        mesh->tcoords   = MD5_GpuMalloc(mesh->num_verts * sizeof(mesh->tcoords [0]));
-
-        for (j = 0; j < mesh->num_verts; j++) {
-            MD5_ParseExpect(&s, "vert");
-
-            uint32_t vert_index = MD5_ParseUint(&s, 0, mesh->num_verts - 1);
-
-            maliastc_t *tc = &mesh->tcoords[vert_index];
-            MD5_ParseExpect(&s, "(");
-            tc->st[0] = MD5_ParseFloat(&s);
-            tc->st[1] = MD5_ParseFloat(&s);
-            MD5_ParseExpect(&s, ")");
-
-            md5_vertex_t *vert = &mesh->vertices[vert_index];
-            vert->start = MD5_ParseUint(&s, 0, UINT16_MAX);
-            vert->count = MD5_ParseUint(&s, 0, UINT16_MAX);
-        }
-
-        MD5_ParseExpect(&s, "numtris");
-        uint32_t num_tris = MD5_ParseUint(&s, 0, TESS_MAX_INDICES / 3);
-        mesh->indices = MD5_GpuMallocIndices(num_tris * 3 * sizeof(mesh->indices[0]));
-        mesh->num_indices = num_tris * 3;
-
-        for (j = 0; j < num_tris; j++) {
-            MD5_ParseExpect(&s, "tri");
-            uint32_t tri_index = MD5_ParseUint(&s, 0, num_tris - 1);
-            for (k = 0; k < 3; k++)
-                mesh->indices[tri_index * 3 + k] = MD5_ParseUint(&s, 0, mesh->num_verts - 1);
-            }
-
-        MD5_ParseExpect(&s, "numweights");
-        mesh->num_weights = MD5_ParseUint(&s, 0, MD5_MAX_WEIGHTS);
-        mesh->weights     = MD5_GpuMalloc(mesh->num_weights * sizeof(mesh->weights  [0]));
-        mesh->jointnums   = MD5_GpuMalloc(mesh->num_weights * sizeof(mesh->jointnums[0]));
-
-        for (j = 0; j < mesh->num_weights; j++) {
-            MD5_ParseExpect(&s, "weight");
-
-            uint32_t weight_index = MD5_ParseUint(&s, 0, mesh->num_weights - 1);
-            mesh->jointnums[weight_index] = MD5_ParseUint(&s, 0, mdl->num_joints - 1);
-
-            md5_weight_t *weight = &mesh->weights[weight_index];
-            weight->bias = MD5_ParseFloat(&s);
-            MD5_ParseVector(&s, weight->pos);
-        }
-
-        MD5_ParseExpect(&s, "}");
-
-        // check integrity of data; this has to be done last
-        // because of circular data dependencies
-        for (j = 0; j < mesh->num_verts; j++) {
-            md5_vertex_t *vert = &mesh->vertices[j];
-            if (vert->start + vert->count > mesh->num_weights)
-                MD5_ParseError("Bad vert start/count");
-        }
-
-        MD5_ComputeNormals(mesh, base_skeleton);
-
-        /* REND-20: Shape-preserving load-time Phong subdivision for MD5 skeletal meshes */
-        {
-            int req_level = R_ModelSubdiv_GetLevel();
-            if (req_level > 0 && mesh->num_verts >= 3 && mesh->num_indices >= 3 &&
-                (mesh->num_indices % 3) == 0 && mdl->num_joints > 0 &&
-                mdl->num_joints <= MD5_MAX_JOINTS) {
-                int level = req_level;
-                while (level > 0) {
-                    uint64_t est_tris = (uint64_t)(mesh->num_indices / 3) << (2 * level);
-                    uint64_t est_verts = (uint64_t)mesh->num_verts + est_tris * 3ULL;
-                    uint64_t est_weights = (uint64_t)mesh->num_weights +
-                                           (est_verts - (uint64_t)mesh->num_verts) * 4ULL;
-                    if (est_verts <= TESS_MAX_VERTICES && est_verts <= UINT16_MAX &&
-                        est_tris * 3ULL <= TESS_MAX_INDICES &&
-                        est_weights <= MD5_MAX_WEIGHTS && est_weights <= UINT16_MAX) {
-                        break;
-                    }
-                    level--;
-                }
-                if (level > 0) {
-                    r_subdiv_vertex_t *in_v = calloc((size_t)mesh->num_verts, sizeof(*in_v));
-                    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
-                    if (in_v && in_i) {
-                        for (int ii = 0; ii < mesh->num_indices; ii++)
-                            in_i[ii] = (uint32_t)mesh->indices[ii];
-                        for (int vi = 0; vi < mesh->num_verts; vi++) {
-                            const md5_vertex_t *mv = &mesh->vertices[vi];
-                            vec3_t bp = { 0, 0, 0 };
-                            uint16_t top_j[4] = { 0, 0, 0, 0 };
-                            float top_w[4] = { 0, 0, 0, 0 };
-                            for (int wi = 0; wi < mv->count; wi++) {
-                                const md5_weight_t *wt = &mesh->weights[mv->start + wi];
-                                uint8_t jn = mesh->jointnums[mv->start + wi];
-                                const baseframe_joint_t *jt = &base_skeleton[jn];
-                                vec3_t wv;
-                                Quat_RotatePoint(jt->orient, wt->pos, wv);
-                                VectorAdd(jt->pos, wv, wv);
-                                VectorMA(bp, wt->bias, wv, bp);
-                                /* Track top-4 weights */
-                                int min_k = 0;
-                                for (int k = 1; k < 4; k++)
-                                    if (top_w[k] < top_w[min_k]) min_k = k;
-                                if (wt->bias > top_w[min_k]) {
-                                    top_w[min_k] = wt->bias;
-                                    top_j[min_k] = (uint16_t)jn;
-                                }
-                            }
-                            float wsum = top_w[0] + top_w[1] + top_w[2] + top_w[3];
-                            if (wsum > 1e-6f) {
-                                for (int k = 0; k < 4; k++) top_w[k] /= wsum;
-                            } else {
-                                top_w[0] = 1.0f;
-                            }
-                            VectorCopy(bp, in_v[vi].pos);
-                            in_v[vi].uv[0] = mesh->tcoords[vi].st[0];
-                            in_v[vi].uv[1] = mesh->tcoords[vi].st[1];
-                            for (int k = 0; k < 4; k++) {
-                                in_v[vi].joints[k] = top_j[k];
-                                in_v[vi].weights[k] = top_w[k];
-                            }
-                        }
-                        r_subdiv_mesh_t sm;
-                        if (R_ModelSubdiv_Apply(in_v, (uint32_t)mesh->num_verts, in_i,
-                                                (uint32_t)mesh->num_indices, level,
-                                                R_ModelSubdiv_GetCreaseDegrees(), true, &sm) &&
-                            sm.num_vertices <= TESS_MAX_VERTICES && sm.num_vertices <= UINT16_MAX &&
-                            sm.num_indices <= TESS_MAX_INDICES) {
-                            uint32_t extra_weights = 0;
-                            for (uint32_t vi = (uint32_t)mesh->num_verts; vi < sm.num_vertices; vi++) {
-                                uint32_t vw = 0;
-                                for (int k = 0; k < 4; k++)
-                                    if (sm.vertices[vi].weights[k] > 1e-5f) vw++;
-                                extra_weights += (vw > 0u) ? vw : 1u;
-                            }
-                            uint32_t total_weights = (uint32_t)mesh->num_weights + extra_weights;
-                            if (total_weights <= MD5_MAX_WEIGHTS && total_weights <= UINT16_MAX) {
-                                memhunk_t *vhunk = gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk;
-                                memhunk_t *ihunk = gl_static.use_gpu_lerp ? &temp_hunk[1] : &model->hunk;
-                                size_t vmark = vhunk->cursize;
-                                size_t imark = ihunk->cursize;
-                                md5_vertex_t *nv = Hunk_TryAlloc(vhunk, sm.num_vertices * sizeof(*nv), gl_static.hunk_align);
-                                maliastc_t   *nt = Hunk_TryAlloc(vhunk, sm.num_vertices * sizeof(*nt), gl_static.hunk_align);
-                                uint16_t     *ni = Hunk_TryAlloc(ihunk, sm.num_indices * sizeof(*ni), gl_static.hunk_align);
-                                md5_weight_t *nw = Hunk_TryAlloc(vhunk, total_weights * sizeof(*nw), gl_static.hunk_align);
-                                uint8_t      *nj = Hunk_TryAlloc(vhunk, total_weights * sizeof(*nj), gl_static.hunk_align);
-                                if (nv && nt && ni && nw && nj) {
-                                    memset(nv, 0, sm.num_vertices * sizeof(*nv));
-                                    memset(nt, 0, sm.num_vertices * sizeof(*nt));
-                                    memset(ni, 0, sm.num_indices * sizeof(*ni));
-                                    memset(nw, 0, total_weights * sizeof(*nw));
-                                    memset(nj, 0, total_weights * sizeof(*nj));
-                                    memcpy(nv, mesh->vertices, (size_t)mesh->num_verts * sizeof(*nv));
-                                    memcpy(nw, mesh->weights, (size_t)mesh->num_weights * sizeof(*nw));
-                                    memcpy(nj, mesh->jointnums, (size_t)mesh->num_weights * sizeof(*nj));
-                                    for (uint32_t vi = 0; vi < sm.num_vertices; vi++) {
-                                        nt[vi].st[0] = sm.vertices[vi].uv[0];
-                                        nt[vi].st[1] = sm.vertices[vi].uv[1];
-                                    }
-                                    for (uint32_t ii = 0; ii < sm.num_indices; ii++)
-                                        ni[ii] = (uint16_t)sm.indices[ii];
-                                    uint32_t wcur = (uint32_t)mesh->num_weights;
-                                    for (uint32_t vi = (uint32_t)mesh->num_verts; vi < sm.num_vertices; vi++) {
-                                        const r_subdiv_vertex_t *sv = &sm.vertices[vi];
-                                        nv[vi].start = (uint16_t)wcur;
-                                        uint16_t wcnt = 0;
-                                        for (int k = 0; k < 4; k++) {
-                                            if (sv->weights[k] <= 1e-5f)
-                                                continue;
-                                            uint16_t jn = (sv->joints[k] < (uint16_t)mdl->num_joints)
-                                                ? sv->joints[k] : 0;
-                                            const baseframe_joint_t *jt = &base_skeleton[jn];
-                                            vec3_t rel, jpos;
-                                            quat_t invq;
-                                            VectorSubtract(sv->pos, jt->pos, rel);
-                                            Quat_Conjugate(jt->orient, invq);
-                                            Quat_RotatePoint(invq, rel, jpos);
-                                            nw[wcur].bias = sv->weights[k];
-                                            VectorCopy(jpos, nw[wcur].pos);
-                                            nj[wcur] = (uint8_t)jn;
-                                            wcur++;
-                                            wcnt++;
-                                        }
-                                        if (wcnt == 0) {
-                                            uint16_t jn = (sv->joints[0] < (uint16_t)mdl->num_joints)
-                                                ? sv->joints[0] : 0;
-                                            const baseframe_joint_t *jt = &base_skeleton[jn];
-                                            vec3_t rel, jpos;
-                                            quat_t invq;
-                                            VectorSubtract(sv->pos, jt->pos, rel);
-                                            Quat_Conjugate(jt->orient, invq);
-                                            Quat_RotatePoint(invq, rel, jpos);
-                                            nw[wcur].bias = 1.0f;
-                                            VectorCopy(jpos, nw[wcur].pos);
-                                            nj[wcur] = (uint8_t)jn;
-                                            wcur++;
-                                            wcnt = 1;
-                                        }
-                                        nv[vi].count = wcnt;
-                                    }
-                                    mesh->vertices = nv;
-                                    mesh->tcoords = nt;
-                                    mesh->indices = ni;
-                                    mesh->weights = nw;
-                                    mesh->jointnums = nj;
-                                    mesh->num_verts = (int)sm.num_vertices;
-                                    mesh->num_indices = (int)sm.num_indices;
-                                    mesh->num_weights = (int)wcur;
-                                    MD5_ComputeNormals(mesh, base_skeleton);
-                                } else {
-                                    vhunk->cursize = vmark;
-                                    ihunk->cursize = imark;
-                                }
-                            }
-                        }
-                        R_ModelSubdiv_Free(&sm);
-                    }
-                    free(in_v);
-                    free(in_i);
-                }
-            }
-        }
-    }
-
-    /* Split Q1RE progs/player.md5mesh into Body (0), Gun (1), and Axe (2) submeshes
-     * by dominant joint weight (>0.5 on "Gun"/"Axe") to match classic player.mdl submeshes. */
-    if (Com_GameUsesQ1Runtime() && mdl->num_meshes == 1 &&
-        (q1_gun_joint >= 0 || q1_axe_joint >= 0) && 3 <= MD5_MAX_MESHES) {
-        md5_mesh_t *src = &mdl->meshes[0];
-        if (src->num_verts > 0 && src->num_indices >= 3 && (src->num_indices % 3) == 0) {
-            uint8_t *vcat = calloc((size_t)src->num_verts, 1);
-            split_vcat = vcat;
-            if (vcat) {
-                for (uint32_t vi = 0; vi < src->num_verts; vi++) {
-                    const md5_vertex_t *mv = &src->vertices[vi];
-                    float w_gun = 0.0f;
-                    float w_axe = 0.0f;
-                    for (uint32_t wi = 0; wi < mv->count; wi++) {
-                        uint32_t idx = mv->start + wi;
-                        if (idx >= src->num_weights)
-                            break;
-                        int jn = (int)src->jointnums[idx];
-                        if (jn == q1_gun_joint)
-                            w_gun += src->weights[idx].bias;
-                        else if (jn == q1_axe_joint)
-                            w_axe += src->weights[idx].bias;
-                    }
-                    if (w_gun > 0.5f)
-                        vcat[vi] = 1;
-                    else if (w_axe > 0.5f)
-                        vcat[vi] = 2;
-                }
-
-                uint32_t tri_counts[3] = { 0, 0, 0 };
-                uint32_t num_tris = src->num_indices / 3;
-                for (uint32_t ti = 0; ti < num_tris; ti++) {
-                    uint8_t c0 = vcat[src->indices[ti * 3 + 0]];
-                    uint8_t c1 = vcat[src->indices[ti * 3 + 1]];
-                    uint8_t c2 = vcat[src->indices[ti * 3 + 2]];
-                    uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
-                                (c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
-                    tri_counts[b]++;
-                }
-
-                if (tri_counts[0] > 0 && tri_counts[1] > 0) {
-                    uint32_t num_out = (tri_counts[2] > 0) ? 3u : 2u;
-                    md5_mesh_t *old_meshes = mdl->meshes;
-                    md5_mesh_t *split = MD5_CpuMalloc(num_out * sizeof(mdl->meshes[0]));
-                    uint32_t cur[3] = { 0, 0, 0 };
-
-                    for (uint32_t m = 0; m < num_out; m++) {
-                        split[m] = *src;
-                        split[m].num_indices = tri_counts[m] * 3u;
-                        split[m].indices = MD5_GpuMallocIndices(split[m].num_indices * sizeof(split[m].indices[0]));
-                    }
-                    for (uint32_t ti = 0; ti < num_tris; ti++) {
-                        uint16_t i0 = src->indices[ti * 3 + 0];
-                        uint16_t i1 = src->indices[ti * 3 + 1];
-                        uint16_t i2 = src->indices[ti * 3 + 2];
-                        uint8_t c0 = vcat[i0], c1 = vcat[i1], c2 = vcat[i2];
-                        uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
-                                    (num_out > 2u && c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
-                        split[b].indices[cur[b]++] = i0;
-                        split[b].indices[cur[b]++] = i1;
-                        split[b].indices[cur[b]++] = i2;
-                    }
-
-                    mdl->meshes = split;
-                    mdl->num_meshes = num_out;
-                    if (gl_static.use_gpu_lerp)
-                        Z_Free(old_meshes);
-                }
-                split_vcat = NULL;
-                free(vcat);
-            }
-        }
-    }
-
-    return true;
-}
-
-typedef struct {
-    char name[MD5_MAX_JOINTNAME];
-    int parent, flags, start_index;
-    bool scale_pos;
-} joint_info_t;
-
-#define MD5_NUM_ANIMATED_COMPONENT_BITS 6
-
-/**
- * Build skeleton for a given frame data.
- */
-static void MD5_BuildFrameSkeleton(const joint_info_t *joint_infos,
-                                   const baseframe_joint_t *base_frame,
-                                   const float *anim_frame_data,
-                                   md5_joint_t *skeleton_frame,
-                                   int num_joints)
-{
-    for (int i = 0; i < num_joints; i++) {
-        const baseframe_joint_t *baseJoint = &base_frame[i];
-        float components[7];
-
-        float *animated_position = components + 0;
-        float *animated_quat = components + 3;
-
-        VectorCopy(baseJoint->pos, animated_position);
-        VectorCopy(baseJoint->orient, animated_quat); // W will be re-calculated below
-
-        for (int c = 0, j = 0; c < MD5_NUM_ANIMATED_COMPONENT_BITS; c++)
-            if (joint_infos[i].flags & BIT(c))
-                components[c] = anim_frame_data[joint_infos[i].start_index + j++];
-
-        Quat_ComputeW(animated_quat);
-
-        md5_joint_t *thisJoint = &skeleton_frame[i];
-
-        if (joint_infos[i].scale_pos)
-            VectorScale(animated_position, thisJoint->scale, animated_position);
-
-        int parent = joint_infos[i].parent;
-        if (parent < 0) {
-            VectorCopy(animated_position, thisJoint->pos);
-            Vector4Copy(animated_quat, thisJoint->orient);
-            Quat_ToAxis(thisJoint->orient, thisJoint->axis);
-            continue;
-        }
-
-        // parent should already be calculated
-        Q_assert(parent < i);
-        const md5_joint_t *parentJoint = &skeleton_frame[parent];
-
-        // add positions
-        vec3_t rotated_pos;
-        Quat_RotatePoint(parentJoint->orient, animated_position, rotated_pos);
-        VectorAdd(rotated_pos, parentJoint->pos, thisJoint->pos);
-
-        // concat rotations
-        Quat_MultiplyQuat(parentJoint->orient, animated_quat, thisJoint->orient);
-        Quat_Normalize(thisJoint->orient);
-
-        Quat_ToAxis(thisJoint->orient, thisJoint->axis);
-    }
-}
-
-/**
- * Parse some JSON vomit. Don't ask.
- */
-static void MD5_LoadScales(const md5_model_t *model, const char *path, joint_info_t *joint_infos)
-{
-    const jsmntok_t *tok, *end;
-    jsmn_parser parser;
-    jsmntok_t tokens[4096];
-    char *data;
-    int len, ret;
-
-    len = FS_LoadFile(path, (void **)&data);
-    if (!data) {
-        if (len != Q_ERR(ENOENT))
-            MOD_PrintError(path, len);
-        return;
-    }
-
-    jsmn_init(&parser);
-    ret = jsmn_parse(&parser, data, len, tokens, q_countof(tokens));
-    if (ret < 0)
-        goto fail;
-    if (ret == 0)
-        goto skip;
-
-    tok = &tokens[0];
-    if (tok->type != JSMN_OBJECT)
-        goto fail;
-
-    end = tokens + ret;
-    tok++;
-
-    while (tok < end) {
-        if (tok->type != JSMN_STRING)
-            goto fail;
-
-        int joint_id = -1;
-        const char *joint_name = data + tok->start;
-
-        data[tok->end] = 0;
-        for (int i = 0; i < model->num_joints; i++) {
-            if (!strcmp(joint_name, joint_infos[i].name)) {
-                joint_id = i;
-                break;
-            }
-        }
-
-        if (joint_id == -1)
-            Com_WPrintf("No such joint \"%s\" in %s\n", Com_MakePrintable(joint_name), path);
-
-        if (++tok == end || tok->type != JSMN_OBJECT)
-            goto fail;
-
-        int num_keys = tok->size;
-        if (end - ++tok < num_keys * 2)
-            goto fail;
-
-        for (int i = 0; i < num_keys; i++) {
-            const jsmntok_t *key = tok++;
-            const jsmntok_t *val = tok++;
-            if (key->type != JSMN_STRING || val->type != JSMN_PRIMITIVE)
-                goto fail;
-
-            if (joint_id == -1)
-                continue;
-
-            data[key->end] = 0;
-            if (!strcmp(data + key->start, "scale_positions")) {
-                joint_infos[joint_id].scale_pos = data[val->start] == 't';
-            } else {
-                unsigned frame_id = Q_atoi(data + key->start);
-                if (frame_id < model->num_frames)
-                    model->skeleton_frames[frame_id * model->num_joints + joint_id].scale = Q_atof(data + val->start);
-                else
-                    Com_WPrintf("No such frame %d in %s\n", frame_id, path);
-            }
-        }
-    }
-
-skip:
-    FS_FreeFile(data);
-    return;
-
-fail:
-    Com_EPrintf("Couldn't load %s: Invalid JSON data\n", path);
-    FS_FreeFile(data);
-}
-
-/**
- * Load an MD5 animation from file.
- */
-static bool MD5_ParseAnim(model_t *model, const char *s, const char *path)
-{
-    joint_info_t joint_infos[MD5_MAX_JOINTS];
-    baseframe_joint_t base_frame[MD5_MAX_JOINTS];
-    float anim_frame_data[MD5_MAX_JOINTS * MD5_NUM_ANIMATED_COMPONENT_BITS];
-    int num_joints, num_animated_components;
-    md5_model_t *mdl = model->skeleton;
-    int i, j;
-
-    if (setjmp(md5_jmpbuf))
-        return false;
-
-    com_linenum = 1;
-
-    // parse header
-    MD5_ParseExpect(&s, "MD5Version");
-    MD5_ParseExpect(&s, "10");
-
-    MD5_ParseExpect(&s, "commandline");
-    COM_SkipToken(&s);
-
-    MD5_ParseExpect(&s, "numFrames");
-    // MD5 replacements need at least 1 frame, because the
-    // pose frame isn't used
-    mdl->num_frames = MD5_ParseUint(&s, 1, MD5_MAX_FRAMES);
-
-    // warn on mismatched frame counts (not fatal)
-    if (mdl->num_frames < model->numframes)
-        Com_WPrintf("%s has less frames than %s (%i < %i)\n", path,
-                    model->name, mdl->num_frames, model->numframes);
-
-    MD5_ParseExpect(&s, "numJoints");
-    num_joints = MD5_ParseUint(&s, 1, MD5_MAX_JOINTS);
-    if (num_joints != mdl->num_joints)
-        MD5_ParseError("Bad numJoints");
-
-    MD5_ParseExpect(&s, "frameRate");
-    COM_SkipToken(&s);
-
-    MD5_ParseExpect(&s, "numAnimatedComponents");
-    num_animated_components = MD5_ParseUint(&s, 0, q_countof(anim_frame_data));
-
-    MD5_ParseExpect(&s, "hierarchy");
-    MD5_ParseExpect(&s, "{");
-
-    for (i = 0; i < mdl->num_joints; i++) {
-        joint_info_t *joint_info = &joint_infos[i];
-
-        COM_ParseToken(&s, joint_info->name, sizeof(joint_info->name), PARSE_FLAG_NONE);
-
-        joint_info->parent      = MD5_ParseInt (&s, -1, mdl->num_joints - 1);
-        joint_info->flags       = MD5_ParseUint(&s,  0, UINT32_MAX);
-        joint_info->start_index = MD5_ParseUint(&s,  0, num_animated_components);
-        joint_info->scale_pos = false;
-
-        // validate animated components
-        int num_components = 0;
-
-        for (j = 0; j < MD5_NUM_ANIMATED_COMPONENT_BITS; j++)
-            if (joint_info->flags & BIT(j))
-                num_components++;
-
-        if (joint_info->start_index + num_components > num_animated_components)
-            MD5_ParseError("Bad joint info");
-
-        // parent must be -1 or already processed joint
-        if (joint_info->parent >= i)
-            MD5_ParseError("Bad parent joint");
-    }
-
-    MD5_ParseExpect(&s, "}");
-
-    // bounds are ignored and are apparently usually wrong anyways
-    // so we'll just rely on them being "replacement" MD2s/MD3s.
-    // the MD2/MD3 ones are used instead.
-    MD5_ParseExpect(&s, "bounds");
-    MD5_ParseExpect(&s, "{");
-
-    // Scan directly to the closing '}' instead of tokenizing 10 tokens per frame.
-    while (*s && *s != '}') {
-        if (*s == '\n') {
-            com_linenum++;
-            s++;
-        } else if (s[0] == '/' && s[1] == '/') {
-            s += 2;
-            while (*s && *s != '\n')
-                s++;
-        } else if (*s == '"') {
-            s++;
-            while (*s && *s != '"') {
-                if (*s == '\n')
-                    com_linenum++;
-                s++;
-            }
-            if (*s == '"')
-                s++;
-        } else {
-            s++;
-        }
-    }
-
-    MD5_ParseExpect(&s, "}");
-
-    MD5_ParseExpect(&s, "baseframe");
-    MD5_ParseExpect(&s, "{");
-
-    for (i = 0; i < mdl->num_joints; i++) {
-        baseframe_joint_t *base_joint = &base_frame[i];
-
-        MD5_ParseVector(&s, base_joint->pos);
-        MD5_ParseVector(&s, base_joint->orient);
-
-        Quat_ComputeW(base_joint->orient);
-    }
-
-    MD5_ParseExpect(&s, "}");
-
-    mdl->skeleton_frames = MD5_CpuMalloc(sizeof(mdl->skeleton_frames[0]) * mdl->num_frames * mdl->num_joints);
-
-    // initialize scales
-    for (i = 0; i < mdl->num_frames * mdl->num_joints; i++)
-        mdl->skeleton_frames[i].scale = 1.0f;
-
-    // load scales
-    char scale_path[MAX_QPATH];
-    if (COM_StripExtension(scale_path, path, sizeof(scale_path)) < sizeof(scale_path) &&
-        Q_strlcat(scale_path, ".md5scale", sizeof(scale_path)) < sizeof(scale_path))
-        MD5_LoadScales(model->skeleton, scale_path, joint_infos);
-    else
-        Com_WPrintf("MD5 scale path too long: %s\n", scale_path);
-
-    for (i = 0; i < mdl->num_frames; i++) {
-        MD5_ParseExpect(&s, "frame");
-
-        uint32_t frame_index = MD5_ParseUint(&s, 0, mdl->num_frames - 1);
-
-        MD5_ParseExpect(&s, "{");
-        for (j = 0; j < num_animated_components; j++)
-            anim_frame_data[j] = MD5_ParseFloat(&s);
-        MD5_ParseExpect(&s, "}");
-
-        /* Build frame skeleton from the collected data */
-        MD5_BuildFrameSkeleton(joint_infos, base_frame, anim_frame_data,
-                               &mdl->skeleton_frames[frame_index * mdl->num_joints], mdl->num_joints);
-    }
-
-    return true;
-}
-
-static bool MD5_LoadFile(model_t *model, const char *path, unsigned fs_flags,
-                         bool (*parse)(model_t *, const char *, const char *))
-{
-    void *data;
-    int ret = FS_LoadFileEx(path, &data, fs_flags, TAG_FILESYSTEM);
-    if (!data) {
-        MOD_PrintError(path, ret);
-        return false;
-    }
-
-    ret = parse(model, data, path);
-    FS_FreeFile(data);
-    if (!ret) {
-        MOD_PrintError(path, Q_ERR_INVALID_FORMAT);
-        return false;
-    }
-
-    return true;
-}
+    (gl_static.use_gpu_lerp ? R_Mallocz(size) : MD5_HunkAllocTry(&model->hunk, size))
 
 static bool MD5_LoadSkins(model_t *model, bool q1_adjacent,
                           const char *base_path, const char *model_name)
@@ -3474,7 +2632,7 @@ static bool MD5_LoadSkins(model_t *model, bool q1_adjacent,
         return true;
 
     mdl->num_skins = mesh->numskins;
-    mdl->skins = MOD_CpuMalloc(sizeof(mdl->skins[0]) * mdl->num_skins);
+    mdl->skins = MD5_CpuMalloc(sizeof(mdl->skins[0]) * mdl->num_skins);
     if (!mdl->skins) {
         Com_EPrintf("Out of memory for MD5 skins\n");
         return false;
@@ -3508,7 +2666,7 @@ static bool MD5_LoadSkins(model_t *model, bool q1_adjacent,
             }
             if (raw)
                 FS_FreeFile(raw);
-            mdl->skins[i] = loaded_img ? loaded_img : mesh->skins[i];
+            mdl->skins[i] = loaded_img ? loaded_img : (mesh->skins ? mesh->skins[i] : R_NOTEXTURE);
             continue;
         }
 
@@ -3552,78 +2710,142 @@ static bool MOD_VfsHasAnyMd5(void)
         return r_md5_vfs_has_any;
     r_md5_vfs_scanned = true;
     r_md5_vfs_gen = gen;
-    int count = 0;
-    void **files = FS_ListFiles("models", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
-    bool has_any = (files != NULL && count > 0);
-    if (files)
-        FS_FreeList(files);
-    if (!has_any) {
-        count = 0;
-        files = FS_ListFiles("progs", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
-        has_any = (files != NULL && count > 0);
-        if (files)
-            FS_FreeList(files);
-    }
-    r_md5_vfs_has_any = has_any;
+    r_md5_vfs_has_any = FS_HasAnyFileWithExt(FS_EXT_BIT_MD5, 0);
     return r_md5_vfs_has_any;
 }
 
-static void MOD_LoadMD5(model_t *model)
+static bool MOD_CheckMd5FilesExist(const char *model_name_full,
+                                   char *mesh_path, size_t mesh_cap,
+                                   char *anim_path, size_t anim_cap,
+                                   char *base_path, size_t base_cap,
+                                   char *model_name, size_t name_cap,
+                                   unsigned *out_fs_flags,
+                                   bool *out_q1_adjacent)
 {
-    char model_name[MAX_QPATH], base_path[MAX_QPATH];
-    char mesh_path[MAX_QPATH], anim_path[MAX_QPATH];
-    bool q1_adjacent = false;
-
     if (!MOD_VfsHasAnyMd5())
-        return;
+        return false;
 
-    /* Respect mod-vs-base searchpath precedence (#58): when the active mod ships
-     * its own .mdl/.md2 (e.g. Copper 1.17+), only allow MD5 replacement from the
-     * mod tier (FS_PATH_GAME) unless r_q1_md5 >= 2 explicitly forces base MD5s. */
     unsigned md5_fs_flags = FS_PATH_ANY;
     if (Com_GameUsesQ1Runtime()) {
         cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
         bool force_md5 = (q1_md5 && q1_md5->integer >= 2);
-        if (!force_md5 && FS_FileExistsEx(model->name, FS_PATH_GAME)) {
+        if (!force_md5 && FS_FileExistsEx(model_name_full, FS_PATH_GAME)) {
             md5_fs_flags = FS_PATH_GAME;
         }
     }
 
-    COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
+    COM_SplitPath(model_name_full, model_name, name_cap, base_path, base_cap, true);
 
-    if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
-        Q_concat(anim_path, sizeof(anim_path), base_path, "md5/", model_name, ".md5anim") >= sizeof(anim_path))
-        return;
+    char stem[MAX_QPATH];
+    if (Q_concat(stem, sizeof(stem), base_path, "md5/", model_name) < sizeof(stem)) {
+        uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+        if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) {
+            if (Q_concat(mesh_path, mesh_cap, stem, ".md5mesh") < mesh_cap &&
+                Q_concat(anim_path, anim_cap, stem, ".md5anim") < anim_cap &&
+                (exts != UINT32_MAX ||
+                 (FS_FileExistsEx(mesh_path, md5_fs_flags) && FS_FileExistsEx(anim_path, md5_fs_flags)))) {
+                *out_fs_flags = md5_fs_flags;
+                *out_q1_adjacent = false;
+                return true;
+            }
+        }
+    }
 
-    // don't bother if we don't have both in the allowed searchpath tier
-    if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
-        if (!Com_GameUsesQ1Runtime())
-            return;
-        if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
-            Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path))
-            return;
-        if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags))
-            return;
-        q1_adjacent = true;
+    if (!Com_GameUsesQ1Runtime())
+        return false;
+
+    if (Q_concat(stem, sizeof(stem), base_path, model_name) < sizeof(stem)) {
+        uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+        if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) {
+            if (Q_concat(mesh_path, mesh_cap, stem, ".md5mesh") < mesh_cap &&
+                Q_concat(anim_path, anim_cap, stem, ".md5anim") < anim_cap &&
+                (exts != UINT32_MAX ||
+                 (FS_FileExistsEx(mesh_path, md5_fs_flags) && FS_FileExistsEx(anim_path, md5_fs_flags)))) {
+                *out_fs_flags = md5_fs_flags;
+                *out_q1_adjacent = true;
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static bool MOD_AttachParsedMD5(model_t *model, const r_md5_parsed_t *parsed,
+                                bool q1_adjacent, const char *base_path,
+                                const char *model_name)
+{
+    if (!model || !parsed || !parsed->num_meshes || !parsed->num_joints || !parsed->num_frames)
+        return false;
+
+    if (model->numframes && parsed->num_frames < (uint32_t)model->numframes) {
+        Com_WPrintf("MD5 for %s has fewer frames (%u < %d); keeping original model\n",
+                    model->name, parsed->num_frames, model->numframes);
+        return false;
     }
 
     size_t watermark = model->hunk.cursize;
     size_t gpu_watermark0 = temp_hunk[0].cursize;
     size_t gpu_watermark1 = temp_hunk[1].cursize;
 
-    if (!MD5_LoadFile(model, mesh_path, md5_fs_flags, MD5_ParseMesh))
+    md5_model_t *mdl = MD5_CpuMalloc(sizeof(*mdl));
+    if (!mdl)
         goto fail;
-    if (!MD5_LoadFile(model, anim_path, md5_fs_flags, MD5_ParseAnim))
+    model->skeleton = mdl;
+    mdl->num_meshes = (int)parsed->num_meshes;
+    mdl->num_joints = (int)parsed->num_joints;
+    mdl->num_frames = (int)parsed->num_frames;
+
+    mdl->meshes = MD5_CpuMalloc((size_t)mdl->num_meshes * sizeof(mdl->meshes[0]));
+    if (!mdl->meshes)
         goto fail;
-    if (model->numframes && model->skeleton && model->skeleton->num_frames < (uint32_t)model->numframes) {
-        Com_WPrintf("%s has fewer frames than %s (%u < %d); keeping original model\n",
-                    anim_path, model->name, model->skeleton->num_frames, model->numframes);
-        goto fail;
+
+    _Static_assert(sizeof(md5_vertex_t) == sizeof(r_md5_vertex_t), "md5_vertex_t layout");
+    _Static_assert(sizeof(maliastc_t) == sizeof(r_md5_tc_t), "maliastc_t layout");
+    _Static_assert(sizeof(md5_weight_t) == sizeof(r_md5_weight_t), "md5_weight_t layout");
+    _Static_assert(sizeof(md5_joint_t) == sizeof(r_md5_joint_t), "md5_joint_t layout");
+
+    for (uint32_t i = 0; i < parsed->num_meshes; i++) {
+        const r_md5_mesh_t *src = &parsed->meshes[i];
+        md5_mesh_t *dst = &mdl->meshes[i];
+        dst->num_verts = (int)src->num_verts;
+        dst->num_indices = (int)src->num_indices;
+        dst->num_weights = (int)src->num_weights;
+
+        if (src->num_verts) {
+            dst->vertices = MD5_GpuMalloc((size_t)src->num_verts * sizeof(dst->vertices[0]));
+            dst->tcoords  = MD5_GpuMalloc((size_t)src->num_verts * sizeof(dst->tcoords[0]));
+            if (!dst->vertices || !dst->tcoords)
+                goto fail;
+            memcpy(dst->vertices, src->vertices, (size_t)src->num_verts * sizeof(dst->vertices[0]));
+            memcpy(dst->tcoords, src->tcoords, (size_t)src->num_verts * sizeof(dst->tcoords[0]));
+        }
+        if (src->num_indices) {
+            dst->indices = MD5_GpuMallocIndices((size_t)src->num_indices * sizeof(dst->indices[0]));
+            if (!dst->indices)
+                goto fail;
+            memcpy(dst->indices, src->indices, (size_t)src->num_indices * sizeof(dst->indices[0]));
+        }
+        if (src->num_weights) {
+            dst->weights   = MD5_GpuMalloc((size_t)src->num_weights * sizeof(dst->weights[0]));
+            dst->jointnums = MD5_GpuMalloc((size_t)src->num_weights * sizeof(dst->jointnums[0]));
+            if (!dst->weights || !dst->jointnums)
+                goto fail;
+            memcpy(dst->weights, src->weights, (size_t)src->num_weights * sizeof(dst->weights[0]));
+            memcpy(dst->jointnums, src->jointnums, (size_t)src->num_weights * sizeof(dst->jointnums[0]));
+        }
     }
+
+    size_t skel_bytes = (size_t)parsed->num_frames * (size_t)parsed->num_joints * sizeof(mdl->skeleton_frames[0]);
+    mdl->skeleton_frames = MD5_CpuMalloc(skel_bytes);
+    if (!mdl->skeleton_frames)
+        goto fail;
+    memcpy(mdl->skeleton_frames, parsed->skeleton_frames, skel_bytes);
+
     if (!MD5_LoadSkins(model, q1_adjacent, base_path, model_name))
         goto fail;
 
-    return;
+    return true;
 
 fail:
     MD5_Free(model->skeleton);
@@ -3633,6 +2855,125 @@ fail:
         temp_hunk[0].cursize = gpu_watermark0;
         temp_hunk[1].cursize = gpu_watermark1;
     }
+    return false;
+}
+
+static bool MOD_LoadMD5(model_t *model)
+{
+    char model_name[MAX_QPATH], base_path[MAX_QPATH];
+    char mesh_path[MAX_QPATH], anim_path[MAX_QPATH];
+    unsigned md5_fs_flags = FS_PATH_ANY;
+    bool q1_adjacent = false;
+
+    if (!MOD_CheckMd5FilesExist(model->name,
+                                mesh_path, sizeof(mesh_path),
+                                anim_path, sizeof(anim_path),
+                                base_path, sizeof(base_path),
+                                model_name, sizeof(model_name),
+                                &md5_fs_flags, &q1_adjacent))
+        return false;
+
+    void *mesh_data = NULL;
+    void *anim_data = NULL;
+    void *scale_data = NULL;
+    int scale_len = 0;
+
+    int mesh_len = FS_LoadFileEx(mesh_path, &mesh_data, md5_fs_flags, TAG_FILESYSTEM);
+    if (!mesh_data || mesh_len <= 0) {
+        if (mesh_data) FS_FreeFile(mesh_data);
+        MOD_PrintError(mesh_path, mesh_len);
+        return false;
+    }
+    int anim_len = FS_LoadFileEx(anim_path, &anim_data, md5_fs_flags, TAG_FILESYSTEM);
+    if (!anim_data || anim_len <= 0) {
+        FS_FreeFile(mesh_data);
+        if (anim_data) FS_FreeFile(anim_data);
+        MOD_PrintError(anim_path, anim_len);
+        return false;
+    }
+
+    char scale_stem[MAX_QPATH], scale_path[MAX_QPATH];
+    COM_StripExtension(scale_stem, anim_path, sizeof(scale_stem));
+    if ((FS_QueryStemExts(scale_stem, md5_fs_flags) & FS_EXT_BIT_MD5SCALE) &&
+        Q_concat(scale_path, sizeof(scale_path), scale_stem, ".md5scale") < sizeof(scale_path)) {
+        scale_len = FS_LoadFileEx(scale_path, &scale_data, md5_fs_flags, TAG_FILESYSTEM);
+        if (scale_len <= 0 && scale_data) {
+            FS_FreeFile(scale_data);
+            scale_data = NULL;
+            scale_len = 0;
+        }
+    }
+
+    r_md5_parse_opts_t opts = {
+        .max_verts = TESS_MAX_VERTICES,
+        .max_indices = TESS_MAX_INDICES,
+        .max_weights = MD5_MAX_WEIGHTS,
+        .max_frames = MD5_MAX_FRAMES,
+        .subdiv_level = R_ModelSubdiv_GetLevel(),
+        .subdiv_crease_deg = R_ModelSubdiv_GetCreaseDegrees(),
+        .q1_split_player_weapons = Com_GameUsesQ1Runtime(),
+    };
+    r_md5_parsed_t parsed;
+    char err_buf[128] = { 0 };
+    bool parsed_ok = R_MD5_Parse((const char *)mesh_data, (const char *)anim_data,
+                                 (const char *)scale_data, (size_t)scale_len,
+                                 &opts, &parsed, err_buf, sizeof(err_buf));
+    FS_FreeFile(mesh_data);
+    FS_FreeFile(anim_data);
+    if (scale_data)
+        FS_FreeFile(scale_data);
+
+    if (!parsed_ok) {
+        if (err_buf[0])
+            Com_SetLastError(err_buf);
+        MOD_PrintError(mesh_path, Q_ERR_INVALID_FORMAT);
+        return false;
+    }
+
+    bool attached = MOD_AttachParsedMD5(model, &parsed, q1_adjacent, base_path, model_name);
+    R_MD5_FreeParsed(&parsed);
+    return attached;
+}
+
+static int MOD_LoadMD2DeferredMeta(model_t *model, const void *rawdata, size_t length)
+{
+    r_md2_meta_t meta;
+    if (!R_MD2_ParseMetaAndBounds((const byte *)rawdata, length, &meta))
+        return Q_ERR_INVALID_FORMAT;
+
+    MOD_HunkBeginSized(model, sizeof(maliasmesh_t) + meta.num_frames * sizeof(maliasframe_t) +
+                               meta.num_skins * sizeof(maliasskinname_t) + 65536u);
+
+    model->type = MOD_ALIAS;
+    model->nummeshes = 1;
+    model->numframes = (int)meta.num_frames;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]));
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * meta.num_frames);
+    if (!model->meshes || !model->frames) {
+        R_MD2_FreeMeta(&meta);
+        return Q_ERR(ENOMEM);
+    }
+
+    maliasmesh_t *mesh = &model->meshes[0];
+    mesh->numskins = (int)meta.num_skins;
+    if (meta.num_skins > 0) {
+        mesh->skinnames = MOD_CpuMalloc(sizeof(mesh->skinnames[0]) * meta.num_skins);
+        if (!mesh->skinnames) {
+            R_MD2_FreeMeta(&meta);
+            return Q_ERR(ENOMEM);
+        }
+        memcpy(mesh->skinnames, meta.skin_names, (size_t)meta.num_skins * sizeof(mesh->skinnames[0]));
+    }
+    for (uint32_t f = 0; f < meta.num_frames; f++) {
+        VectorCopy(meta.frames[f].scale, model->frames[f].scale);
+        VectorCopy(meta.frames[f].translate, model->frames[f].translate);
+        VectorCopy(meta.frames[f].bounds[0], model->frames[f].bounds[0]);
+        VectorCopy(meta.frames[f].bounds[1], model->frames[f].bounds[1]);
+        model->frames[f].radius = meta.frames[f].radius;
+    }
+
+    R_MD2_FreeMeta(&meta);
+    return Q_ERR_SUCCESS;
 }
 
 #endif  // USE_MD5
@@ -3646,8 +2987,12 @@ static void MOD_Reference(model_t *model)
     case MOD_ALIAS:
         for (i = 0; i < model->nummeshes; i++) {
             maliasmesh_t *mesh = &model->meshes[i];
-            for (j = 0; j < mesh->numskins; j++)
-                mesh->skins[j]->registration_sequence = r_registration_sequence;
+            if (!mesh->skins)
+                continue;
+            for (j = 0; j < mesh->numskins; j++) {
+                if (mesh->skins[j])
+                    mesh->skins[j]->registration_sequence = r_registration_sequence;
+            }
         }
 #if USE_MD5
         if (model->skeleton)
@@ -3748,6 +3093,383 @@ static bool MOD_UploadIndexBuffer(model_t *model, memhunk_t *hunk)
         Hunk_Free(hunk);
 
     return true;
+}
+
+typedef struct {
+    char             name[MAX_QPATH];
+    size_t           namelen;
+    byte            *raw;
+    size_t           raw_len;
+    bool             meta_ok;
+    r_md2_meta_t     meta;
+#if USE_MD5
+    bool             md5_ok;
+    bool             q1_adjacent;
+    char             base_path[MAX_QPATH];
+    char             model_name[MAX_QPATH];
+    r_md5_parsed_t   md5;
+#endif
+} gl_mod_prefetch_item_t;
+
+typedef struct {
+    gl_mod_prefetch_item_t *items;
+#if USE_MD5
+    bool                    want_md5;
+    bool                    is_q1;
+    bool                    q1_force_md5;
+    r_md5_parse_opts_t      md5_opts;
+#endif
+} gl_mod_prefetch_ctx_t;
+
+static void gl_mod_prefetch_worker_fn(void *user, uint32_t begin, uint32_t end,
+                                      job_exec_ctx_t *jctx)
+{
+    gl_mod_prefetch_ctx_t *p = (gl_mod_prefetch_ctx_t *)user;
+    (void)jctx;
+    for (uint32_t i = begin; i < end; ++i) {
+        gl_mod_prefetch_item_t *it = &p->items[i];
+        byte *raw = NULL;
+        size_t raw_len = 0;
+        if (FS_LoadFileMallocParallel(it->name, &raw, &raw_len) < 0 || !raw) {
+            free(raw);
+            continue;
+        }
+        if (raw_len < sizeof(dmd2header_t)) {
+            free(raw);
+            continue;
+        }
+        uint32_t ident = LittleLong(*(const uint32_t *)raw);
+        if (ident != MD2_IDENT ||
+            (LittleLong(((const uint32_t *)raw)[1]) & 0xFFFFu) == ANOX_MD2_VERSION) {
+            free(raw);
+            continue;
+        }
+        if (!R_MD2_ParseMetaAndBounds(raw, raw_len, &it->meta)) {
+            free(raw);
+            continue;
+        }
+        it->meta_ok = true;
+
+#if USE_MD5
+        if (p->want_md5) {
+            unsigned md5_fs_flags = FS_PATH_ANY;
+            if (p->is_q1 && !p->q1_force_md5) {
+                if (FS_FileExistsEx(it->name, FS_PATH_GAME)) {
+                    md5_fs_flags = FS_PATH_GAME;
+                }
+            }
+            COM_SplitPath(it->name, it->model_name, sizeof(it->model_name),
+                          it->base_path, sizeof(it->base_path), true);
+
+            char mesh_path[MAX_QPATH], anim_path[MAX_QPATH], stem[MAX_QPATH];
+            bool have_md5_paths = false;
+            bool q1_adj = false;
+
+            if (Q_concat(stem, sizeof(stem), it->base_path, "md5/", it->model_name) < sizeof(stem)) {
+                uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+                if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM) &&
+                    Q_concat(mesh_path, sizeof(mesh_path), stem, ".md5mesh") < sizeof(mesh_path) &&
+                    Q_concat(anim_path, sizeof(anim_path), stem, ".md5anim") < sizeof(anim_path)) {
+                    have_md5_paths = true;
+                    q1_adj = false;
+                }
+            }
+            if (!have_md5_paths && p->is_q1 &&
+                Q_concat(stem, sizeof(stem), it->base_path, it->model_name) < sizeof(stem)) {
+                uint32_t exts = FS_QueryStemExts(stem, md5_fs_flags);
+                if ((exts & (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM)) == (FS_EXT_BIT_MD5 | FS_EXT_BIT_MD5ANIM) &&
+                    Q_concat(mesh_path, sizeof(mesh_path), stem, ".md5mesh") < sizeof(mesh_path) &&
+                    Q_concat(anim_path, sizeof(anim_path), stem, ".md5anim") < sizeof(anim_path)) {
+                    have_md5_paths = true;
+                    q1_adj = true;
+                }
+            }
+
+            if (have_md5_paths) {
+                byte *mesh_data = NULL, *anim_data = NULL, *scale_data = NULL;
+                size_t mesh_len = 0, anim_len = 0, scale_len = 0;
+                if (FS_LoadFileMallocParallelEx(mesh_path, md5_fs_flags, &mesh_data, &mesh_len) >= 0 &&
+                    mesh_data && mesh_len > 0 &&
+                    FS_LoadFileMallocParallelEx(anim_path, md5_fs_flags, &anim_data, &anim_len) >= 0 &&
+                    anim_data && anim_len > 0) {
+                    char scale_stem[MAX_QPATH], scale_path[MAX_QPATH];
+                    COM_StripExtension(scale_stem, anim_path, sizeof(scale_stem));
+                    if ((FS_QueryStemExts(scale_stem, md5_fs_flags) & FS_EXT_BIT_MD5SCALE) &&
+                        Q_concat(scale_path, sizeof(scale_path), scale_stem, ".md5scale") < sizeof(scale_path)) {
+                        if (FS_LoadFileMallocParallelEx(scale_path, md5_fs_flags, &scale_data, &scale_len) < 0) {
+                            free(scale_data);
+                            scale_data = NULL;
+                            scale_len = 0;
+                        }
+                    }
+                    if (R_MD5_Parse((const char *)mesh_data, (const char *)anim_data,
+                                    (const char *)scale_data, scale_len,
+                                    &p->md5_opts, &it->md5, NULL, 0)) {
+                        if (it->md5.num_frames >= it->meta.num_frames) {
+                            it->md5_ok = true;
+                            it->q1_adjacent = q1_adj;
+                        } else {
+                            R_MD5_FreeParsed(&it->md5);
+                        }
+                    }
+                }
+                free(mesh_data);
+                free(anim_data);
+                free(scale_data);
+            }
+        }
+        if (it->md5_ok) {
+            /* MD2 vertex/index/skin data is deferred until fallback draw */
+            free(raw);
+            raw = NULL;
+            raw_len = 0;
+        }
+#endif
+        it->raw = raw;
+        it->raw_len = raw_len;
+    }
+}
+
+void GL_R_PrefetchModels(const char *const *names, int count)
+{
+    if (!names || count < 2 || !FS_ParallelIoEnabled() || !Jobs_IsThreaded() ||
+        Com_GameIsPaintball2() || Com_GameIsSiN()) {
+        return;
+    }
+
+    FS_RefreshDirtyDirIndices();
+
+    gl_mod_prefetch_item_t *items = calloc((size_t)count, sizeof(*items));
+    if (!items)
+        return;
+
+    uint32_t unique = 0;
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        if (!name || !*name || *name == '*')
+            continue;
+        char normalized[MAX_QPATH];
+        size_t namelen = FS_NormalizePathBuffer(normalized, name, sizeof(normalized));
+        if (namelen == 0 || namelen >= sizeof(normalized))
+            continue;
+        if (MOD_Find(normalized) != NULL)
+            continue;
+        const char *ext = COM_FileExtension(normalized);
+        if (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf")))
+            continue;
+        char gltf_probe[MAX_QPATH];
+        if (R_Gltf_FindReplacementPath(normalized, gltf_probe, sizeof(gltf_probe)))
+            continue;
+        bool dup = false;
+        for (uint32_t k = 0; k < unique; k++) {
+            if (items[k].namelen == namelen && !FS_pathcmp(items[k].name, normalized)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        memcpy(items[unique].name, normalized, namelen + 1u);
+        items[unique].namelen = namelen;
+        unique++;
+    }
+
+    if (unique < 2u) {
+        free(items);
+        return;
+    }
+
+    uint64_t t_mod = R_LoadPerf_BeginStage();
+
+    gl_mod_prefetch_ctx_t pctx;
+    memset(&pctx, 0, sizeof(pctx));
+    pctx.items = items;
+#if USE_MD5
+    pctx.want_md5 = gl_md5_load && gl_md5_load->integer &&
+                    gl_md5_use && gl_md5_use->integer &&
+                    MOD_VfsHasAnyMd5();
+    pctx.is_q1 = Com_GameUsesQ1Runtime();
+    if (pctx.is_q1) {
+        cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
+        pctx.q1_force_md5 = (q1_md5 && q1_md5->integer >= 2);
+    }
+    pctx.md5_opts = (r_md5_parse_opts_t){
+        .max_verts = TESS_MAX_VERTICES,
+        .max_indices = TESS_MAX_INDICES,
+        .max_weights = MD5_MAX_WEIGHTS,
+        .max_frames = MD5_MAX_FRAMES,
+        .subdiv_level = R_ModelSubdiv_GetLevel(),
+        .subdiv_crease_deg = R_ModelSubdiv_GetCreaseDegrees(),
+        .q1_split_player_weapons = pctx.is_q1,
+    };
+#endif
+
+    Jobs_ParallelFor("gl_model_prefetch", unique, 1u, JOB_PRIORITY_HIGH,
+                     gl_mod_prefetch_worker_fn, &pctx, NULL);
+    R_LoadPerf_RecordParallelJob();
+    R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod);
+
+    /* Stage B: parallel decode & upload all unique MD5/MD2 skins + glowmaps */
+    uint32_t total_skins = 0;
+    for (uint32_t i = 0; i < unique; i++) {
+        if (items[i].meta_ok && items[i].meta.num_skins > 0) {
+            total_skins += items[i].meta.num_skins;
+        }
+    }
+    if (total_skins >= 2u) {
+        char (*skin_bufs)[MAX_QPATH] = malloc((size_t)total_skins * sizeof(*skin_bufs));
+        const char **skin_ptrs = malloc((size_t)total_skins * sizeof(*skin_ptrs));
+        imagetype_t *skin_types = malloc((size_t)total_skins * sizeof(*skin_types));
+        imageflags_t *skin_flags = malloc((size_t)total_skins * sizeof(*skin_flags));
+        if (skin_bufs && skin_ptrs && skin_types && skin_flags) {
+            uint32_t sc = 0;
+            for (uint32_t i = 0; i < unique; i++) {
+                const gl_mod_prefetch_item_t *it = &items[i];
+                if (!it->meta_ok || !it->meta.skin_names)
+                    continue;
+#if USE_MD5
+                if (it->md5_ok && !it->q1_adjacent) {
+                    for (uint32_t s = 0; s < it->meta.num_skins && sc < total_skins; s++) {
+                        char sname[MAX_QPATH], spath[MAX_QPATH];
+                        COM_SplitPath(it->meta.skin_names[s], sname, sizeof(sname),
+                                      spath, sizeof(spath), false);
+                        if (Q_strlcat(spath, "md5/", sizeof(spath)) < sizeof(spath) &&
+                            Q_strlcat(spath, sname, sizeof(spath)) < sizeof(spath)) {
+                            Q_strlcpy(skin_bufs[sc], spath, MAX_QPATH);
+                            skin_ptrs[sc] = skin_bufs[sc];
+                            skin_types[sc] = IT_SKIN;
+                            skin_flags[sc] = IF_NONE;
+                            sc++;
+                        }
+                    }
+                    continue;
+                }
+#endif
+                if (it->raw) {
+                    for (uint32_t s = 0; s < it->meta.num_skins && sc < total_skins; s++) {
+                        if (it->meta.skin_names[s][0]) {
+                            Q_strlcpy(skin_bufs[sc], it->meta.skin_names[s], MAX_QPATH);
+                            skin_ptrs[sc] = skin_bufs[sc];
+                            skin_types[sc] = IT_SKIN;
+                            skin_flags[sc] = IF_NONE;
+                            sc++;
+                        }
+                    }
+                }
+            }
+            if (sc >= 2u) {
+                GL_R_PrefetchImages(skin_ptrs, skin_types, skin_flags, (int)sc);
+            }
+        }
+        free(skin_bufs);
+        free(skin_ptrs);
+        free(skin_types);
+        free(skin_flags);
+    }
+
+    /* Stage C: deterministic main-thread model commit & GPU buffer upload */
+    t_mod = R_LoadPerf_BeginStage();
+    const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
+    for (uint32_t i = 0; i < unique; i++) {
+        gl_mod_prefetch_item_t *it = &items[i];
+#if USE_MD5
+        const bool has_work = it->md5_ok || (it->raw != NULL);
+#else
+        const bool has_work = (it->raw != NULL);
+#endif
+        if (!has_work || MOD_Find(it->name) != NULL)
+            goto cleanup_item;
+
+        model_t *model = MOD_Alloc();
+        if (!model)
+            goto cleanup_item;
+
+        memcpy(model->name, it->name, it->namelen + 1u);
+        model->registration_sequence = r_registration_sequence;
+        model->fs_generation = cur_fs_gen;
+
+        int ret = Q_ERR_INVALID_FORMAT;
+#if USE_MD5
+        if (it->md5_ok) {
+            MOD_HunkBeginSized(model, sizeof(maliasmesh_t) +
+                               it->meta.num_frames * sizeof(maliasframe_t) +
+                               it->meta.num_skins * sizeof(maliasskinname_t) + 65536u);
+            model->type = MOD_ALIAS;
+            model->nummeshes = 1;
+            model->numframes = (int)it->meta.num_frames;
+            model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]));
+            model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * it->meta.num_frames);
+            if (model->meshes && model->frames) {
+                maliasmesh_t *mesh = &model->meshes[0];
+                mesh->numskins = (int)it->meta.num_skins;
+                bool skins_ok = true;
+                if (it->meta.num_skins > 0) {
+                    mesh->skinnames = MOD_CpuMalloc(sizeof(mesh->skinnames[0]) * it->meta.num_skins);
+                    if (mesh->skinnames) {
+                        memcpy(mesh->skinnames, it->meta.skin_names,
+                               (size_t)it->meta.num_skins * sizeof(mesh->skinnames[0]));
+                    } else {
+                        skins_ok = false;
+                    }
+                }
+                if (skins_ok) {
+                    for (uint32_t f = 0; f < it->meta.num_frames; f++) {
+                        VectorCopy(it->meta.frames[f].scale, model->frames[f].scale);
+                        VectorCopy(it->meta.frames[f].translate, model->frames[f].translate);
+                        VectorCopy(it->meta.frames[f].bounds[0], model->frames[f].bounds[0]);
+                        VectorCopy(it->meta.frames[f].bounds[1], model->frames[f].bounds[1]);
+                        model->frames[f].radius = it->meta.frames[f].radius;
+                    }
+                    if (MOD_AttachParsedMD5(model, &it->md5, it->q1_adjacent,
+                                            it->base_path, it->model_name)) {
+                        model->md2_deferred = true;
+                        ret = Q_ERR_SUCCESS;
+                    }
+                }
+            }
+        } else
+#endif
+        if (it->raw) {
+            ret = MOD_LoadMD2(model, it->raw, it->raw_len);
+            if (ret >= 0) {
+                MOD_ApplyLoadTimeSubdivision(model);
+            }
+        }
+
+        if (ret < 0) {
+            MOD_Free(model);
+            if (gl_static.use_gpu_lerp) {
+                if (gl_static.registering) {
+                    temp_hunk[0].cursize = 0;
+                    temp_hunk[1].cursize = 0;
+                } else {
+                    Hunk_Free(&temp_hunk[0]);
+                    Hunk_Free(&temp_hunk[1]);
+                }
+            }
+            goto cleanup_item;
+        }
+
+        Hunk_End(&model->hunk);
+        if (model->type == MOD_ALIAS && gl_static.use_gpu_lerp) {
+            qglGenBuffers(2, model->buffers);
+            if (!MOD_UploadVertexBuffer(model, &temp_hunk[0]) ||
+                !MOD_UploadIndexBuffer(model, &temp_hunk[1])) {
+                MOD_Free(model);
+                goto cleanup_item;
+            }
+        }
+        MOD_HashInsert(model);
+
+cleanup_item:
+        free(it->raw);
+        R_MD2_FreeMeta(&it->meta);
+#if USE_MD5
+        R_MD5_FreeParsed(&it->md5);
+#endif
+    }
+    R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod);
+    free(items);
 }
 
 qhandle_t GL_R_RegisterModel(const char *name)
@@ -3948,7 +3670,50 @@ qhandle_t GL_R_RegisterModel(const char *name)
     model->registration_sequence = r_registration_sequence;
     model->fs_generation = R_TexLru_GetFsGeneration();
 
-    ret = load(model, rawdata, ret);
+    bool used_deferred_md2 = false;
+#if USE_MD5
+    if (load == MOD_LoadMD2 && gl_md5_load && gl_md5_load->integer &&
+        gl_md5_use && gl_md5_use->integer && MOD_VfsHasAnyMd5()) {
+        char mname[MAX_QPATH], bpath[MAX_QPATH], mp[MAX_QPATH], ap[MAX_QPATH];
+        unsigned mflags = FS_PATH_ANY;
+        bool q1adj = false;
+        if (MOD_CheckMd5FilesExist(normalized, mp, sizeof(mp), ap, sizeof(ap),
+                                   bpath, sizeof(bpath), mname, sizeof(mname),
+                                   &mflags, &q1adj)) {
+            int dret = MOD_LoadMD2DeferredMeta(model, rawdata, (size_t)ret);
+            if (dret >= 0 && MOD_LoadMD5(model)) {
+                model->md2_deferred = true;
+                used_deferred_md2 = true;
+                ret = Q_ERR_SUCCESS;
+            } else {
+                Hunk_Free(&model->hunk);
+                if (gl_static.use_gpu_lerp) {
+                    if (model->meshes) {
+                        for (int mi = 0; mi < model->nummeshes; mi++) {
+                            Z_Free(model->meshes[mi].skins);
+                            Z_Free(model->meshes[mi].skinnames);
+                        }
+                    }
+                    Z_Free(model->meshes);
+                    Z_Free(model->frames);
+                }
+                model->meshes = NULL;
+                model->frames = NULL;
+                model->nummeshes = 0;
+                model->numframes = 0;
+                model->type = MOD_FREE;
+                if (gl_static.use_gpu_lerp) {
+                    temp_hunk[0].cursize = 0;
+                    temp_hunk[1].cursize = 0;
+                }
+            }
+        }
+    }
+#endif
+
+    if (!used_deferred_md2) {
+        ret = load(model, rawdata, ret);
+    }
 
     FS_FreeFile(rawdata);
 
@@ -3960,7 +3725,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
 #if USE_MD5
     // check for an MD5; this requires the MD2/MD3
     // to have loaded first, since we need it for skin names
-    if (model->type == MOD_ALIAS && gl_md5_load->integer)
+    if (!used_deferred_md2 && model->type == MOD_ALIAS && gl_md5_load->integer)
         MOD_LoadMD5(model);
 #endif
 
@@ -4012,6 +3777,91 @@ fail1:
         }
     }
     return 0;
+}
+
+void MOD_EnsureMD2Loaded(model_t *model)
+{
+    if (!model || !model->md2_deferred || model->type != MOD_ALIAS)
+        return;
+
+    model->md2_deferred = false;
+
+    byte *rawdata = NULL;
+    int len = FS_LoadFile(model->name, (void **)&rawdata);
+    if (!rawdata || len < (int)sizeof(dmd2header_t)) {
+        if (rawdata)
+            FS_FreeFile(rawdata);
+        return;
+    }
+
+    model_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    Q_strlcpy(tmp.name, model->name, sizeof(tmp.name));
+    tmp.registration_sequence = model->registration_sequence;
+    tmp.fs_generation = model->fs_generation;
+
+    bool own_temp = false;
+    if (gl_static.use_gpu_lerp && !temp_hunk[0].base) {
+        Hunk_Begin(&temp_hunk[0], MOD_MAXSIZE_GPU);
+        Hunk_Begin(&temp_hunk[1], MOD_MAXSIZE_GPU);
+        own_temp = true;
+    }
+    size_t saved_cur0 = temp_hunk[0].cursize;
+    size_t saved_cur1 = temp_hunk[1].cursize;
+    temp_hunk[0].cursize = 0;
+    temp_hunk[1].cursize = 0;
+
+    int ret = MOD_LoadMD2(&tmp, rawdata, (size_t)len);
+    FS_FreeFile(rawdata);
+
+    if (ret >= 0) {
+        MOD_ApplyLoadTimeSubdivision(&tmp);
+        Hunk_End(&tmp.hunk);
+        if (gl_static.use_gpu_lerp) {
+            qglGenBuffers(2, tmp.buffers);
+            if (!MOD_UploadVertexBuffer(&tmp, &temp_hunk[0]) ||
+                !MOD_UploadIndexBuffer(&tmp, &temp_hunk[1])) {
+                GL_DeleteBuffers(2, tmp.buffers);
+                tmp.buffers[0] = tmp.buffers[1] = 0;
+                ret = Q_ERR_LIBRARY_ERROR;
+            }
+        }
+    }
+
+    if (own_temp) {
+        Hunk_Free(&temp_hunk[0]);
+        Hunk_Free(&temp_hunk[1]);
+    } else if (gl_static.use_gpu_lerp) {
+        temp_hunk[0].cursize = saved_cur0;
+        temp_hunk[1].cursize = saved_cur1;
+    }
+
+    if (ret < 0) {
+        MOD_FreeAlias(&tmp);
+        return;
+    }
+
+    if (gl_static.use_gpu_lerp) {
+        if (model->meshes) {
+            for (int i = 0; i < model->nummeshes; i++) {
+                Z_Free(model->meshes[i].skins);
+#if USE_MD5
+                Z_Free(model->meshes[i].skinnames);
+#endif
+            }
+            Z_Free(model->meshes);
+        }
+        Z_Free(model->frames);
+        model->md2_buffers[0] = tmp.buffers[0];
+        model->md2_buffers[1] = tmp.buffers[1];
+    } else {
+        model->md2_hunk = tmp.hunk;
+    }
+    model->meshes = tmp.meshes;
+    model->nummeshes = tmp.nummeshes;
+    model->frames = tmp.frames;
+    model->numframes = tmp.numframes;
+    model->hunk.mapped += tmp.hunk.mapped;
 }
 
 model_t *MOD_ForHandle(qhandle_t h)

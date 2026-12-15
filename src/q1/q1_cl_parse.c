@@ -95,6 +95,16 @@ void Q1_CL_ReloadMapMedia(void)
     R_BeginRegistration(bare_map);
 
     q1_cl.model_precache[1] = 0; /* World is rendered via R_BeginRegistration */
+    {
+        const char *pf_names[Q1_MAX_MODELS];
+        int pf_count = 0;
+        for (int i = 2; i < Q1_MAX_MODELS && q1_cl.model_names[i][0]; i++) {
+            if (q1_cl.model_names[i][0] != '*')
+                pf_names[pf_count++] = q1_cl.model_names[i];
+        }
+        if (pf_count > 1)
+            R_PrefetchModels(pf_names, pf_count);
+    }
     for (int i = 2; i < Q1_MAX_MODELS && q1_cl.model_names[i][0]; i++) {
         q1_cl.model_precache[i] = R_RegisterModel(q1_cl.model_names[i]);
     }

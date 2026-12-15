@@ -94,6 +94,16 @@ void GameDll_ReleaseClassicPreferredBases(void)
 #endif
 }
 
+static struct {
+    int  profile_id;
+    char fs_game[MAX_QPATH];
+    char basedir[MAX_OSPATH];
+    char homedir[MAX_OSPATH];
+    char gamelibpath[MAX_OSPATH];
+    char resolved_path[MAX_OSPATH];
+    bool valid;
+} gamelib_cache;
+
 static void *LoadGameLibraryFrom(const char *path)
 {
     void *gamelib;
@@ -112,6 +122,7 @@ static void *LoadGameLibraryFrom(const char *path)
     else {
         Com_Printf("Loaded game library from %s\n", path);
         Com_DPrintf("Game library base address: %p\n", gamelib);
+        Q_strlcpy(gamelib_cache.resolved_path, path, sizeof(gamelib_cache.resolved_path));
     }
 
     return gamelib;
@@ -566,6 +577,29 @@ void *GameDll_Load(void)
         profile = Com_GameProfileById(FNTECH2_PROFILE_Q2RE);
     }
 
+    const char *cur_game = (fs_game && fs_game->string[0]) ? fs_game->string : "";
+    const char *cur_base = (sys_basedir && sys_basedir->string[0]) ? sys_basedir->string : "";
+    const char *cur_home = (sys_homedir && sys_homedir->string[0]) ? sys_homedir->string : "";
+    const char *cur_lib  = (sys_gamelibpath && sys_gamelibpath->string[0]) ? sys_gamelibpath->string : "";
+
+    /* Fast path on repeat map/game reloads: reuse the last verified module path
+     * for the exact same (profile, fs_game, search roots) tuple. */
+    if (gamelib_cache.valid &&
+        gamelib_cache.profile_id == (int)profile->id &&
+        !strcmp(gamelib_cache.fs_game, cur_game) &&
+        !strcmp(gamelib_cache.basedir, cur_base) &&
+        !strcmp(gamelib_cache.homedir, cur_home) &&
+        !strcmp(gamelib_cache.gamelibpath, cur_lib) &&
+        gamelib_cache.resolved_path[0]) {
+        gamelib = TryLoadGameLibraryPath(gamelib_cache.resolved_path);
+        if (gamelib)
+            return gamelib;
+        gamelib_cache.valid = false;
+    }
+
+    gamelib_cache.valid = false;
+    gamelib_cache.resolved_path[0] = '\0';
+
     gamelib_roots_t roots;
     CollectGameLibRoots(profile, &roots);
 
@@ -609,6 +643,13 @@ void *GameDll_Load(void)
                        CPUSTRING, LIBSUFFIX, search_dir);
         }
 #endif
+    } else if (gamelib_cache.resolved_path[0]) {
+        gamelib_cache.profile_id = (int)profile->id;
+        Q_strlcpy(gamelib_cache.fs_game, cur_game, sizeof(gamelib_cache.fs_game));
+        Q_strlcpy(gamelib_cache.basedir, cur_base, sizeof(gamelib_cache.basedir));
+        Q_strlcpy(gamelib_cache.homedir, cur_home, sizeof(gamelib_cache.homedir));
+        Q_strlcpy(gamelib_cache.gamelibpath, cur_lib, sizeof(gamelib_cache.gamelibpath));
+        gamelib_cache.valid = true;
     }
 
     return gamelib;

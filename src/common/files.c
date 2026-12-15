@@ -102,7 +102,7 @@ static const builtin_file_t builtin_files[] = {
 #define MAX_FILE_HANDLES    1024
 
 #if USE_ZLIB
-#define ZIP_BUFSIZE     (1 << 16)   // inflate in blocks of 64k
+#define ZIP_BUFSIZE     (1 << 18)   // inflate in blocks of 256k
 #define ZIP_MAXFILES    (1 << 20)   // 1 million files
 
 #define ZIP_SIZELOCALHEADER         30
@@ -185,6 +185,14 @@ typedef struct packfile_s {
 #define FS_PARALLEL_POOL_SLOTS 16
 
 typedef struct {
+    uint32_t    hash;
+    uint32_t    nameofs;
+    uint32_t    ext_mask;
+    uint16_t    stem_len;
+    uint8_t     occupied;
+} pack_stem_slot_t;
+
+typedef struct {
     filetype_t  type;       // FS_PAK, FS_ZIP or FS_BUILTIN
     unsigned    refcount;   // for tracking pack users
     FILE        *fp;
@@ -192,6 +200,9 @@ typedef struct {
     unsigned    hash_size;
     packfile_t  *files;
     packfile_t  **file_hash;
+    pack_stem_slot_t *stem_slots;
+    unsigned    stem_cap;
+    uint32_t    all_ext_mask;
     char        *names;
     FILE        *worker_fps[FS_PARALLEL_POOL_SLOTS];
     volatile long worker_fp_busy[FS_PARALLEL_POOL_SLOTS];
@@ -202,6 +213,7 @@ typedef struct searchpath_s {
     struct searchpath_s *next;
     pack_t      *pack;        // only one of filename / pack will be used
     fs_dir_index_t *dir_index; // PERF-11: O(1) loose-directory lookup index
+    bool        dir_index_dirty;
     unsigned    mode;
     char        filename[];
 } searchpath_t;
@@ -1123,7 +1135,8 @@ static int64_t open_file_write(file_t *file, const char *name)
 
     // PERF-11: Keep loose-directory searchpath indices coherent with writes
     for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
-        if (!sp->pack && sp->dir_index && FS_DirIndex_IsValid(sp->dir_index) &&
+        if (!sp->pack && sp->dir_index && !sp->dir_index_dirty &&
+            FS_DirIndex_IsValid(sp->dir_index) &&
             !FS_pathcmp(sp->filename, target_dir)) {
             FS_DirIndex_Insert(sp->dir_index, normalized);
         }
@@ -1280,7 +1293,7 @@ static int read_zip_file(file_t *file, void *buf, size_t len)
             z->avail_in = result;
         }
 
-        ret = inflate(z, Z_SYNC_FLUSH);
+        ret = inflate(z, Z_NO_FLUSH);
         if (ret == Z_STREAM_END) {
             break;
         }
@@ -1542,6 +1555,19 @@ fail:
     return ret;
 }
 
+static void fs_ensure_dir_index_fresh(searchpath_t *sp)
+{
+    if (!sp || sp->pack || !sp->dir_index || !sp->dir_index_dirty) {
+        return;
+    }
+    sp->dir_index_dirty = false;
+    if (!fs_dir_index || fs_dir_index->integer) {
+        FS_DirIndex_ScanDirectory(sp->dir_index, sp->filename, 12);
+    } else {
+        FS_DirIndex_Invalidate(sp->dir_index);
+    }
+}
+
 // Finds the file in the search path.
 // Fills file_t and returns file length.
 // Used for streaming data out of either a pak file or a separate file.
@@ -1549,9 +1575,7 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
 {
     char            fullpath[MAX_OSPATH];
     char            lower_norm[MAX_OSPATH];
-    char            idx_norm[MAX_OSPATH];
     uint64_t        idx_hash = 0;
-    size_t          idx_len = 0;
     bool            idx_prepared = false;
     searchpath_t    *search;
     pack_t          *pak;
@@ -1617,21 +1641,25 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
                 continue;
             }
             // PERF-11: O(1) loose-directory index check eliminates OS fopen() miss storms
-            if (fs_dir_index && fs_dir_index->integer &&
-                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
-                if (!idx_prepared) {
-                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
-                    idx_prepared = true;
+            if (fs_dir_index && fs_dir_index->integer && search->dir_index) {
+                if (search->dir_index_dirty) {
+                    fs_ensure_dir_index_fresh(search);
                 }
-                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
+                if (FS_DirIndex_IsValid(search->dir_index) && namelen < sizeof(lower_norm)) {
+                    if (!idx_prepared) {
+                        idx_hash = FS_DirIndex_HashPreNormalized(lower_norm, namelen);
+                        idx_prepared = true;
+                    }
+                    if (!FS_DirIndex_ContainsPrehashed(search->dir_index, lower_norm, namelen, idx_hash)) {
 #if USE_REF
-                    R_LoadPerf_RecordVfsHit(false);
+                        R_LoadPerf_RecordVfsHit(false);
 #endif
-                    continue;
+                        continue;
+                    }
+#if USE_REF
+                    R_LoadPerf_RecordVfsHit(true);
+#endif
                 }
-#if USE_REF
-                R_LoadPerf_RecordVfsHit(true);
-#endif
             }
             // check a file in the directory tree
             if (Q_concat(fullpath, sizeof(fullpath), search->filename,
@@ -1679,9 +1707,7 @@ static int64_t stat_file_read(unsigned mode, const char *normalized, size_t name
 {
     char            fullpath[MAX_OSPATH];
     char            lower_norm[MAX_OSPATH];
-    char            idx_norm[MAX_OSPATH];
     uint64_t        idx_hash = 0;
-    size_t          idx_len = 0;
     bool            idx_prepared = false;
     searchpath_t    *search;
     pack_t          *pak;
@@ -1732,21 +1758,25 @@ static int64_t stat_file_read(unsigned mode, const char *normalized, size_t name
                 valid = FS_ValidatePath(normalized);
             if (valid == PATH_INVALID)
                 continue;
-            if (fs_dir_index && fs_dir_index->integer &&
-                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
-                if (!idx_prepared) {
-                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
-                    idx_prepared = true;
+            if (fs_dir_index && fs_dir_index->integer && search->dir_index) {
+                if (search->dir_index_dirty) {
+                    fs_ensure_dir_index_fresh(search);
                 }
-                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
+                if (FS_DirIndex_IsValid(search->dir_index) && namelen < sizeof(lower_norm)) {
+                    if (!idx_prepared) {
+                        idx_hash = FS_DirIndex_HashPreNormalized(lower_norm, namelen);
+                        idx_prepared = true;
+                    }
+                    if (!FS_DirIndex_ContainsPrehashed(search->dir_index, lower_norm, namelen, idx_hash)) {
 #if USE_REF
-                    R_LoadPerf_RecordVfsHit(false);
+                        R_LoadPerf_RecordVfsHit(false);
 #endif
-                    continue;
+                        continue;
+                    }
+#if USE_REF
+                    R_LoadPerf_RecordVfsHit(true);
+#endif
                 }
-#if USE_REF
-                R_LoadPerf_RecordVfsHit(true);
-#endif
             }
             if (Q_concat(fullpath, sizeof(fullpath), search->filename,
                          "/", normalized) >= sizeof(fullpath)) {
@@ -2690,9 +2720,133 @@ void FS_InvalidateGameDirIndex(void)
 {
     for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
         if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
-            FS_DirIndex_Invalidate(sp->dir_index);
+            sp->dir_index_dirty = true;
         }
     }
+}
+
+void FS_RefreshDirtyDirIndices(void)
+{
+    for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
+        if (!sp->pack && sp->dir_index && sp->dir_index_dirty) {
+            fs_ensure_dir_index_fresh(sp);
+        }
+    }
+}
+
+static uint32_t pack_query_stem_exts(const pack_t *pak, const char *lower_stem,
+                                     size_t stem_len, uint32_t hash)
+{
+    if (!pak || !pak->stem_slots || !pak->stem_cap || !lower_stem || !stem_len) {
+        return FS_EXT_BIT_NONE;
+    }
+    unsigned mask = pak->stem_cap - 1u;
+    unsigned pos = hash & mask;
+    for (unsigned probe = 0; probe < pak->stem_cap; probe++) {
+        const pack_stem_slot_t *slot = &pak->stem_slots[pos];
+        if (!slot->occupied) {
+            return FS_EXT_BIT_NONE;
+        }
+        if (slot->hash == hash && slot->stem_len == (uint16_t)stem_len &&
+            !memcmp(pak->names + slot->nameofs, lower_stem, stem_len)) {
+            return slot->ext_mask;
+        }
+        pos = (pos + 1u) & mask;
+    }
+    return FS_EXT_BIT_NONE;
+}
+
+uint32_t FS_QueryStemExts(const char *stem, unsigned flags)
+{
+    if (!stem || !*stem || !fs_searchpaths) {
+        return UINT32_MAX;
+    }
+    if (!LIST_EMPTY(&fs_hard_links) || !LIST_EMPTY(&fs_soft_links)) {
+        return UINT32_MAX;
+    }
+
+    char normalized[MAX_OSPATH];
+    size_t stem_len = FS_NormalizePathBuffer(normalized, stem, sizeof(normalized));
+    if (!stem_len || stem_len >= sizeof(normalized)) {
+        return UINT32_MAX;
+    }
+    for (size_t i = 0; i < stem_len; i++) {
+        normalized[i] = (char)Q_tolower(normalized[i]);
+    }
+
+    flags = default_lookup_flags(flags);
+    const uint32_t pak_hash = Com_HashStringLen(normalized, stem_len, 0);
+    uint64_t idx_hash = 0;
+    bool idx_hash_ready = false;
+    uint32_t mask = FS_EXT_BIT_NONE;
+
+    for (const searchpath_t *search = fs_searchpaths; search; search = search->next) {
+        if ((flags & search->mode & FS_PATH_MASK) == 0 ||
+            (flags & search->mode & FS_DIR_MASK) == 0) {
+            continue;
+        }
+        if (search->pack) {
+            if ((flags & FS_TYPE_MASK) == FS_TYPE_REAL) {
+                continue;
+            }
+            mask |= pack_query_stem_exts(search->pack, normalized, stem_len, pak_hash);
+        } else {
+            if ((flags & FS_TYPE_MASK) == FS_TYPE_PAK) {
+                continue;
+            }
+            if (!fs_dir_index || !fs_dir_index->integer ||
+                !search->dir_index || search->dir_index_dirty ||
+                !FS_DirIndex_IsValid(search->dir_index)) {
+                return UINT32_MAX;
+            }
+            if (!idx_hash_ready) {
+                idx_hash = FS_DirIndex_HashPreNormalized(normalized, stem_len);
+                idx_hash_ready = true;
+            }
+            mask |= FS_DirIndex_QueryStemExtsPrehashed(search->dir_index, normalized, stem_len, idx_hash);
+        }
+    }
+    return mask;
+}
+
+bool FS_HasAnyFileWithExt(uint32_t ext_mask, unsigned flags)
+{
+    if (!ext_mask) {
+        return false;
+    }
+    if (!fs_searchpaths || !LIST_EMPTY(&fs_hard_links) || !LIST_EMPTY(&fs_soft_links)) {
+        return true;
+    }
+    FS_RefreshDirtyDirIndices();
+    flags = default_lookup_flags(flags);
+
+    for (const searchpath_t *search = fs_searchpaths; search; search = search->next) {
+        if ((flags & search->mode & FS_PATH_MASK) == 0 ||
+            (flags & search->mode & FS_DIR_MASK) == 0) {
+            continue;
+        }
+        if (search->pack) {
+            if ((flags & FS_TYPE_MASK) == FS_TYPE_REAL) {
+                continue;
+            }
+            if ((search->pack->all_ext_mask & ext_mask) != 0) {
+                return true;
+            }
+        } else {
+            if ((flags & FS_TYPE_MASK) == FS_TYPE_PAK) {
+                continue;
+            }
+            if (!fs_dir_index || !fs_dir_index->integer ||
+                !search->dir_index || search->dir_index_dirty ||
+                !FS_DirIndex_IsValid(search->dir_index)) {
+                return true;
+            }
+            if ((FS_DirIndex_AllExtMask(search->dir_index) & ext_mask) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /*
@@ -2778,9 +2932,7 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
             lower_norm[i] = (char)Q_tolower(normalized[i]);
         lower_norm[namelen] = '\0';
     }
-    char idx_norm[MAX_OSPATH];
     uint64_t idx_hash = 0;
-    size_t idx_len = 0;
     bool idx_prepared = false;
     path_valid_t valid = PATH_NOT_CHECKED;
 
@@ -3022,13 +3174,21 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
             if (valid == PATH_INVALID)
                 continue;
             if (fs_dir_index && fs_dir_index->integer &&
-                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
+                search->dir_index && !search->dir_index_dirty &&
+                FS_DirIndex_IsValid(search->dir_index) && namelen < sizeof(lower_norm)) {
                 if (!idx_prepared) {
-                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
+                    idx_hash = FS_DirIndex_HashPreNormalized(lower_norm, namelen);
                     idx_prepared = true;
                 }
-                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash))
+                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, lower_norm, namelen, idx_hash)) {
+#if USE_REF
+                    R_LoadPerf_RecordVfsHit(false);
+#endif
                     continue;
+                }
+#if USE_REF
+                R_LoadPerf_RecordVfsHit(true);
+#endif
             }
             char fullpath[MAX_OSPATH];
             if (Q_concat(fullpath, sizeof(fullpath), search->filename, "/", normalized) >= sizeof(fullpath))
@@ -3115,6 +3275,7 @@ static void pack_free(pack_t *pack)
     }
     if (pack->fp)
         fclose(pack->fp);
+    Z_Free(pack->stem_slots);
     Z_Free(pack->names);
     Z_Free(pack->file_hash);
     Z_Free(pack->files);
@@ -3157,6 +3318,9 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     pack->files = FS_Mallocz(num_files * sizeof(pack->files[0]));
     pack->hash_size = 0;
     pack->file_hash = NULL;
+    pack->stem_slots = NULL;
+    pack->stem_cap = 0;
+    pack->all_ext_mask = FS_EXT_BIT_NONE;
     pack->names = FS_Malloc(names_len);
     memset(pack->worker_fps, 0, sizeof(pack->worker_fps));
     memset((void *)pack->worker_fp_busy, 0, sizeof(pack->worker_fp_busy));
@@ -3165,7 +3329,7 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     return pack;
 }
 
-// allocates hash table and inserts all filenames into it
+// allocates hash table + stem->ext_mask table and inserts all filenames in a single pass
 static void pack_calc_hashes(pack_t *pack)
 {
     packfile_t *file;
@@ -3175,18 +3339,68 @@ static void pack_calc_hashes(pack_t *pack)
     pack->file_hash = FS_Mallocz(pack->hash_size * sizeof(pack->file_hash[0]));
     unsigned hash_mask = pack->hash_size - 1u;
 
+    unsigned stem_cap = pack->hash_size;
+    if (stem_cap < 16u) {
+        stem_cap = 16u;
+    } else if ((uint64_t)pack->num_files * 10u >= (uint64_t)stem_cap * 7u && stem_cap < (1u << 26)) {
+        stem_cap <<= 1;
+    }
+    pack->stem_cap = stem_cap;
+    pack->stem_slots = FS_Mallocz(stem_cap * sizeof(pack->stem_slots[0]));
+    pack->all_ext_mask = FS_EXT_BIT_NONE;
+    unsigned stem_mask = stem_cap - 1u;
+
     for (i = 0, file = pack->files; i < pack->num_files; i++, file++) {
         char *name = pack->names + file->nameofs;
-        uint32_t full_hash;
+        unsigned namelen = file->namelen;
+        int last_slash = -1;
+        int last_dot = -1;
 
-        // force conversion to lower case. mixed case paths are annoying.
-        Q_strlwr(name);
+        for (unsigned j = 0; j < namelen; j++) {
+            unsigned char c = (unsigned char)name[j];
+            if (c >= 'A' && c <= 'Z') {
+                c = (unsigned char)(c - 'A' + 'a');
+                name[j] = (char)c;
+            }
+            if (c == '/') {
+                last_slash = (int)j;
+            } else if (c == '.') {
+                last_dot = (int)j;
+            }
+        }
 
-        full_hash = Com_HashStringLen(name, file->namelen, 0);
+        uint32_t full_hash = Com_HashStringLen(name, namelen, 0);
         file->namehash = full_hash;
         unsigned bucket = full_hash & hash_mask;
         file->hash_next = pack->file_hash[bucket];
         pack->file_hash[bucket] = file;
+
+        if (last_dot > 0 && last_dot > last_slash) {
+            uint32_t ext_bit = FS_DirIndex_ExtBit(name + last_dot + 1);
+            if (ext_bit != FS_EXT_BIT_NONE) {
+                pack->all_ext_mask |= ext_bit;
+                size_t stem_len = (size_t)last_dot;
+                uint32_t sh = Com_HashStringLen(name, stem_len, 0);
+                unsigned spos = sh & stem_mask;
+                for (unsigned probe = 0; probe < stem_cap; probe++) {
+                    pack_stem_slot_t *ss = &pack->stem_slots[spos];
+                    if (!ss->occupied) {
+                        ss->hash = sh;
+                        ss->nameofs = file->nameofs;
+                        ss->stem_len = (uint16_t)stem_len;
+                        ss->ext_mask = ext_bit;
+                        ss->occupied = 1u;
+                        break;
+                    }
+                    if (ss->hash == sh && ss->stem_len == (uint16_t)stem_len &&
+                        !memcmp(pack->names + ss->nameofs, name, stem_len)) {
+                        ss->ext_mask |= ext_bit;
+                        break;
+                    }
+                    spos = (spos + 1u) & stem_mask;
+                }
+            }
+        }
     }
 }
 
@@ -4266,10 +4480,11 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     search->mode = mode;
     search->pack = NULL;
     search->dir_index = NULL;
+    search->dir_index_dirty = false;
     if (!fs_dir_index || fs_dir_index->integer) {
         search->dir_index = FS_DirIndex_Create(256u);
         if (search->dir_index) {
-            FS_DirIndex_ScanDirectory(search->dir_index, fs_gamedir, MAX_LISTED_DEPTH);
+            FS_DirIndex_ScanDirectory(search->dir_index, fs_gamedir, 12);
         }
     }
     memcpy(search->filename, fs_gamedir, len + 1);
@@ -4468,6 +4683,92 @@ static int alphacmp(const void *p1, const void *p2)
     return strnatcasecmp(s1, s2);
 }
 
+typedef struct {
+    listfiles_t *list;
+    const char  *path;
+    size_t       pathlen;
+    const char  *filter;
+    unsigned     flags;
+} fs_list_dir_walk_ctx_t;
+
+static uint32_t fs_ext_filter_to_mask(const char *filter)
+{
+    if (!filter || !*filter) {
+        return UINT32_MAX;
+    }
+    uint32_t mask = FS_EXT_BIT_NONE;
+    const char *p = filter;
+    while (*p) {
+        const char *semi = strchr(p, ';');
+        size_t tlen = semi ? (size_t)(semi - p) : strlen(p);
+        if (tlen == 0 || tlen >= 32) {
+            return UINT32_MAX;
+        }
+        char tok[32];
+        memcpy(tok, p, tlen);
+        tok[tlen] = '\0';
+        uint32_t bit = FS_DirIndex_ExtBit(tok);
+        if (bit == FS_EXT_BIT_NONE || bit == FS_EXT_BIT_OTHER) {
+            return UINT32_MAX;
+        }
+        mask |= bit;
+        if (!semi) {
+            break;
+        }
+        p = semi + 1;
+    }
+    return mask ? mask : UINT32_MAX;
+}
+
+static bool fs_list_from_dir_index_cb(const char *rel_path, size_t rel_len, void *user)
+{
+    fs_list_dir_walk_ctx_t *ctx = (fs_list_dir_walk_ctx_t *)user;
+    if (ctx->list->count >= MAX_LISTED_FILES) {
+        return false;
+    }
+    const char *s = rel_path;
+    if (ctx->pathlen) {
+        if (rel_len <= ctx->pathlen || FS_pathcmpn(s, ctx->path, ctx->pathlen) || s[ctx->pathlen] != '/') {
+            return true;
+        }
+        if (!(ctx->flags & FS_SEARCH_SAVEPATH)) {
+            s += ctx->pathlen + 1;
+        }
+    }
+    if (!(ctx->flags & (FS_SEARCH_BYFILTER | FS_SEARCH_RECURSIVE))) {
+        const char *p = s;
+        if ((ctx->flags & FS_SEARCH_SAVEPATH) && ctx->pathlen) {
+            p += ctx->pathlen + 1;
+        }
+        if (strchr(p, '/')) {
+            return true;
+        }
+    }
+    if (ctx->filter) {
+        if (ctx->flags & FS_SEARCH_BYFILTER) {
+            if (!FS_WildCmp(ctx->filter, s)) {
+                return true;
+            }
+        } else {
+            if (!FS_ExtCmp(ctx->filter, s)) {
+                return true;
+            }
+        }
+    }
+    char buffer[MAX_OSPATH];
+    if (ctx->flags & FS_SEARCH_STRIPEXT) {
+        Q_strlcpy(buffer, s, sizeof(buffer));
+        *COM_FileExtension(buffer) = 0;
+        s = buffer;
+    }
+    if (!*s) {
+        return true;
+    }
+    ctx->list->files = FS_ReallocList(ctx->list->files, ctx->list->count + 1);
+    ctx->list->files[ctx->list->count++] = FS_CopyString(s);
+    return ctx->list->count < MAX_LISTED_FILES;
+}
+
 /*
 =================
 FS_ListFiles
@@ -4512,6 +4813,9 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 
     listfiles_t list = { .filter = filter, .flags = flags };
     path_valid_t valid = PATH_NOT_CHECKED;
+    const uint32_t filter_ext_mask = (filter && !(flags & FS_SEARCH_BYFILTER))
+        ? fs_ext_filter_to_mask(filter)
+        : UINT32_MAX;
 
     flags = default_lookup_flags(flags);
 
@@ -4526,6 +4830,10 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
             }
 
             pack = search->pack;
+            if (filter_ext_mask != UINT32_MAX && !(flags & FS_SEARCH_DIRSONLY) &&
+                (pack->all_ext_mask & filter_ext_mask) == 0) {
+                continue;
+            }
             for (i = 0; i < pack->num_files; i++) {
                 file = &pack->files[i];
                 s = pack->names + file->nameofs;
@@ -4625,8 +4933,6 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                 continue; // don't search in filesystem
             }
 
-            len = strlen(search->filename) + 1;
-
             if (pathlen) {
                 if (valid == PATH_NOT_CHECKED) {
                     valid = FS_ValidatePath(path);
@@ -4634,6 +4940,33 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                 if (valid == PATH_INVALID) {
                     continue;
                 }
+            }
+
+            // PERF-11: Use in-memory dir_index when valid instead of walking OS filesystem
+            if (fs_dir_index && fs_dir_index->integer && search->dir_index &&
+                !(flags & (FS_SEARCH_EXTRAINFO | FS_SEARCH_DIRSONLY))) {
+                if (search->dir_index_dirty) {
+                    fs_ensure_dir_index_fresh(search);
+                }
+                if (FS_DirIndex_IsValid(search->dir_index)) {
+                    if (filter_ext_mask == UINT32_MAX ||
+                        (FS_DirIndex_AllExtMask(search->dir_index) & filter_ext_mask) != 0) {
+                        fs_list_dir_walk_ctx_t wctx = {
+                            .list = &list,
+                            .path = path,
+                            .pathlen = pathlen,
+                            .filter = filter,
+                            .flags = flags,
+                        };
+                        FS_DirIndex_Walk(search->dir_index, fs_list_from_dir_index_cb, &wctx);
+                    }
+                    continue;
+                }
+            }
+
+            len = strlen(search->filename) + 1;
+
+            if (pathlen) {
 #ifndef _WIN32
                 /* On POSIX case-sensitive filesystems, scan all case-variant
                  * sibling subdirectories (e.g., both maps/ and MAPS/). */
@@ -4700,7 +5033,7 @@ void **FS_FinalizeList(listfiles_t *list)
     }
 
     // NULL terminate
-    list->files = FS_ReallocList(list->files, total + 1);
+    list->files = Z_Realloc(list->files, Q_ALIGN((size_t)(total + 1), MIN_LISTED_FILES) * sizeof(void *));
     list->files[total] = NULL;
 
     return list->files;

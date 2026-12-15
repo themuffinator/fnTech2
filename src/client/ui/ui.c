@@ -34,6 +34,41 @@ cvar_t    *ui_debug;
 static cvar_t    *ui_open;
 static cvar_t    *ui_scale;
 static cvar_t    *ui_mouse;
+static bool      ui_classic_loaded;
+static bool      ui_classic_loading;
+
+static void UI_EnsureClassicLoaded(void)
+{
+    if (ui_classic_loaded || ui_classic_loading || !uis.initialized) {
+        return;
+    }
+    if (Com_GameIsUfoAI() || Com_GameUsesQ1Runtime()) {
+        return;
+    }
+
+    ui_classic_loading = true;
+
+    if (!Com_GameIsSoF()) {
+        for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {
+            uis.bitmapCursors[i] = R_RegisterPic(va("m_cursor%d", i));
+        }
+    }
+
+    // load custom menus
+    UI_LoadScript();
+
+    // load built-in menus
+    M_Menu_PlayerConfig();
+    M_Menu_Servers();
+    M_Menu_Demos();
+    M_Menu_Mods();
+    M_Menu_Maps();
+
+    Com_DPrintf("Registered %d menus.\n", List_Count(&ui_menus));
+
+    ui_classic_loading = false;
+    ui_classic_loaded = true;
+}
 
 // ===========================================================================
 
@@ -219,6 +254,8 @@ bool UI_IsTransparent(void)
 menuFrameWork_t *UI_FindMenu(const char *name)
 {
     menuFrameWork_t *menu;
+
+    UI_EnsureClassicLoaded();
 
     LIST_FOR_EACH(menuFrameWork_t, menu, &ui_menus, entry) {
         if (!strcmp(menu->name, name)) {
@@ -763,6 +800,8 @@ static void UI_Menu_g(genctx_t *ctx)
 {
     menuFrameWork_t *menu;
 
+    UI_EnsureClassicLoaded();
+
     LIST_FOR_EACH(menuFrameWork_t, menu, &ui_menus, entry)
         Prompt_AddMatch(ctx, menu->name);
 }
@@ -818,7 +857,15 @@ static void UI_OpenModernOrClassic(const char *modern_screen, const char *classi
 }
 
 static void UI_MenuMain_f(void)     { UI_OpenModernOrClassic("title", "main"); }
-static void UI_MenuGame_f(void)     { UI_OpenModernOrClassic("campaigns", UI_FindMenu("singleplayer") ? "singleplayer" : "game"); }
+static void UI_MenuGame_f(void)
+{
+    if (UI_Modern_Enabled() && UI_Modern_OpenScreen("campaigns")) {
+        Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
+        Con_Close(true);
+        return;
+    }
+    UI_OpenNamedMenu(UI_FindMenu("singleplayer") ? "singleplayer" : "game");
+}
 static void UI_MenuLoadGame_f(void) { UI_OpenModernOrClassic("saves", "loadgame"); }
 static void UI_MenuSaveGame_f(void) { UI_OpenModernOrClassic("saves", "savegame"); }
 static void UI_MenuOptions_f(void)  { UI_OpenModernOrClassic("settings", "options"); }
@@ -934,10 +981,7 @@ void UI_Init(void)
             ? R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL)
             : R_RegisterPic("ch1");
         R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
-
-        for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {
-            uis.bitmapCursors[i] = R_RegisterPic(va("m_cursor%d", i));
-        }
+        memset(uis.bitmapCursors, 0, sizeof(uis.bitmapCursors));
     }
 
     uis.color.background    = COLOR_RGBA(0,   0,   0,   255);
@@ -948,22 +992,18 @@ void UI_Init(void)
 
     strcpy(uis.weaponModel, "w_railgun.md2");
 
-    // load mapdb
+    // register mapdb command/cvars (does not parse mapdb.json until queried)
     UI_MapDB_Init();
 
-    // load custom menus
-    UI_LoadScript();
-
-    // load built-in menus
-    M_Menu_PlayerConfig();
-    M_Menu_Servers();
-    M_Menu_Demos();
-    M_Menu_Mods();
-    M_Menu_Maps();
-
-    Com_DPrintf("Registered %d menus.\n", List_Count(&ui_menus));
-
+    ui_classic_loaded = false;
+    ui_classic_loading = false;
     uis.initialized = true;
+
+    /* When modern RmlUi is active at boot, defer classic cursor pics, menu
+     * scripts, and built-in classic menus until a classic menu is requested. */
+    if (!UI_Modern_Enabled()) {
+        UI_EnsureClassicLoaded();
+    }
 }
 
 /*
@@ -995,6 +1035,8 @@ void UI_Shutdown(void)
     PlayerModel_Free();
 
     UI_FreeMenus();
+    ui_classic_loaded = false;
+    ui_classic_loading = false;
 
     Cmd_Deregister(c_ui);
 

@@ -22,6 +22,7 @@ version.
 #ifndef FNTECH2_SKM_NO_VFS
 #include "common/common.h"
 #include "common/files.h"
+#include "common/jobs.h"
 #else
 void Com_SetLastError(const char *msg);
 #endif
@@ -116,6 +117,114 @@ static float skm_read_f32(const byte *p)
     memcpy(&v, p, sizeof(v));
     return LittleFloat(v);
 }
+
+#ifndef FNTECH2_SKM_NO_VFS
+typedef struct {
+    const byte        *skm;
+    const byte        *skp;
+    const skm_bone_t  *bones;
+    uint32_t           pose_nbones;
+    uint32_t           pose_ofsframes;
+    uint32_t           skm_nmeshes;
+    uint32_t           skm_ofsmesh;
+    skm_baked_t       *out;
+} skm_bake_job_t;
+
+static void skm_bake_frame_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    const skm_bake_job_t *j = (const skm_bake_job_t *)user;
+    (void)ctx;
+    skm_bonepose_t *local_poses = (skm_bonepose_t *)malloc((size_t)j->pose_nbones * sizeof(*local_poses));
+    skm_bonepose_t *world_poses = (skm_bonepose_t *)malloc((size_t)j->pose_nbones * sizeof(*world_poses));
+    if (!local_poses || !world_poses) {
+        free(local_poses);
+        free(world_poses);
+        return;
+    }
+
+    for (uint32_t f = begin; f < end; f++) {
+        const byte *fp = j->skp + j->pose_ofsframes + (size_t)f * sizeof(dskpframe_t);
+        uint32_t ofs_bp = skm_read_u32(fp + SKM_MAX_NAME);
+
+        for (uint32_t b = 0; b < j->pose_nbones; b++) {
+            const byte *bp = j->skp + ofs_bp + (size_t)b * sizeof(dskpbonepose_t);
+            for (int k = 0; k < 4; k++)
+                local_poses[b].quat[k] = skm_read_f32(bp + (size_t)k * 4u);
+            for (int k = 0; k < 3; k++)
+                local_poses[b].origin[k] = skm_read_f32(bp + 16u + (size_t)k * 4u);
+
+            int32_t parent = j->bones[b].parent;
+            if (parent < 0) {
+                world_poses[b] = local_poses[b];
+            } else {
+                skm_concat_transforms(world_poses[parent].quat, world_poses[parent].origin,
+                                      local_poses[b].quat, local_poses[b].origin,
+                                      world_poses[b].quat, world_poses[b].origin);
+            }
+        }
+
+        ClearBounds(j->out->frame_mins[f], j->out->frame_maxs[f]);
+
+        for (uint32_t m = 0; m < j->skm_nmeshes; m++) {
+            const byte *mp = j->skm + j->skm_ofsmesh + (size_t)m * sizeof(dskmmesh_t);
+            skm_baked_mesh_t *dst = &j->out->meshes[m];
+            uint32_t ofs_verts = skm_read_u32(mp + 140);
+            size_t cursor = ofs_verts;
+            size_t base_v = (size_t)f * (size_t)dst->num_verts;
+
+            for (uint32_t v = 0; v < dst->num_verts; v++) {
+                uint32_t vbones = skm_read_u32(j->skm + cursor);
+                cursor += sizeof(uint32_t);
+
+                vec3_t pos = { 0.0f, 0.0f, 0.0f };
+                vec3_t nrm = { 0.0f, 0.0f, 0.0f };
+
+                for (uint32_t l = 0; l < vbones; l++) {
+                    const byte *bvp = j->skm + cursor;
+                    vec3_t b_org, b_nrm, x_org, x_nrm;
+                    b_org[0] = skm_read_f32(bvp + 0);
+                    b_org[1] = skm_read_f32(bvp + 4);
+                    b_org[2] = skm_read_f32(bvp + 8);
+                    float influence = skm_read_f32(bvp + 12);
+                    b_nrm[0] = skm_read_f32(bvp + 16);
+                    b_nrm[1] = skm_read_f32(bvp + 20);
+                    b_nrm[2] = skm_read_f32(bvp + 24);
+                    uint32_t bonenum = skm_read_u32(bvp + 28);
+                    cursor += sizeof(dskmbonevert_t);
+
+                    const skm_bonepose_t *pose = &world_poses[bonenum];
+                    skm_quat_transform(pose->quat, b_org, x_org);
+                    skm_quat_transform(pose->quat, b_nrm, x_nrm);
+
+                    pos[0] += x_org[0] + influence * pose->origin[0];
+                    pos[1] += x_org[1] + influence * pose->origin[1];
+                    pos[2] += x_org[2] + influence * pose->origin[2];
+                    nrm[0] += x_nrm[0];
+                    nrm[1] += x_nrm[1];
+                    nrm[2] += x_nrm[2];
+                }
+
+                float nlen = VectorLength(nrm);
+                if (nlen > 1e-6f) {
+                    float inv = 1.0f / nlen;
+                    VectorScale(nrm, inv, nrm);
+                } else {
+                    VectorSet(nrm, 0.0f, 0.0f, 1.0f);
+                }
+
+                VectorCopy(pos, dst->positions[base_v + v]);
+                VectorCopy(nrm, dst->normals[base_v + v]);
+                AddPointToBounds(pos, j->out->frame_mins[f], j->out->frame_maxs[f]);
+            }
+        }
+
+        j->out->frame_radius[f] = RadiusFromBounds(j->out->frame_mins[f], j->out->frame_maxs[f]);
+    }
+
+    free(local_poses);
+    free(world_poses);
+}
+#endif
 
 void SKM_FreeBaked(skm_baked_t *baked)
 {
@@ -315,7 +424,7 @@ int SKM_BakeFromBuffers(const char *model_name,
         }
     }
 
-    /* Evaluate hierarchical bone poses and skin every frame into local model space. */
+    /* Validate frame bone-pose offsets upfront so baking can run in parallel. */
     for (uint32_t f = 0; f < pose_nframes; f++) {
         const byte *fp = skp + pose_ofsframes + (size_t)f * sizeof(dskpframe_t);
         uint32_t ofs_bp = skm_read_u32(fp + SKM_MAX_NAME);
@@ -323,6 +432,33 @@ int SKM_BakeFromBuffers(const char *model_name,
             Com_SetLastError("SKP frame bone poses out of bounds");
             goto fail;
         }
+    }
+
+#ifndef FNTECH2_SKM_NO_VFS
+    if (pose_nframes >= 8u && Jobs_IsThreaded()) {
+        skm_bake_job_t pjob = {
+            .skm = skm,
+            .skp = skp,
+            .bones = bones,
+            .pose_nbones = pose_nbones,
+            .pose_ofsframes = pose_ofsframes,
+            .skm_nmeshes = skm_nmeshes,
+            .skm_ofsmesh = skm_ofsmesh,
+            .out = out,
+        };
+        Jobs_ParallelFor("skm_bake_frames", pose_nframes, 4u, JOB_PRIORITY_HIGH,
+                         skm_bake_frame_range, &pjob, NULL);
+        free(bones);
+        free(local_poses);
+        free(world_poses);
+        (void)model_name;
+        return Q_ERR_SUCCESS;
+    }
+#endif
+    /* Evaluate hierarchical bone poses and skin every frame into local model space. */
+    for (uint32_t f = 0; f < pose_nframes; f++) {
+        const byte *fp = skp + pose_ofsframes + (size_t)f * sizeof(dskpframe_t);
+        uint32_t ofs_bp = skm_read_u32(fp + SKM_MAX_NAME);
 
         for (uint32_t b = 0; b < pose_nbones; b++) {
             const byte *bp = skp + ofs_bp + (size_t)b * sizeof(dskpbonepose_t);

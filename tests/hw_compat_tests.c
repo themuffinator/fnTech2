@@ -314,6 +314,9 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 }
 void FS_FreeList(void **list) { (void)list; }
 uint64_t FS_GetGeneration(void) { return 1; }
+bool FS_HasAnyFileWithExt(uint32_t ext_mask, unsigned flags) { (void)flags; return ext_mask != 0u; }
+uint32_t FS_QueryStemExts(const char *stem, unsigned flags) { (void)stem; (void)flags; return UINT32_MAX; }
+void FS_RefreshDirtyDirIndices(void) {}
 const char *FS_ServerGameDir(void) { return "hw"; }
 
 /* Server hook stubs for hw_pr_cmds.c */

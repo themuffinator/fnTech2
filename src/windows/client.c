@@ -274,23 +274,35 @@ static void Win_PopulateDisplayHdrInfo(vid_display_info_t *displays, int count)
 #endif
 }
 
+static vid_display_info_t win_cached_displays[VID_MAX_DISPLAYS];
+static int                win_cached_display_count;
+static bool               win_cached_displays_valid;
+
 int Win_GetDisplays(vid_display_info_t *out, int max_displays)
 {
     if (!out || max_displays <= 0)
         return 0;
 
-    win_enum_displays_ctx_t ctx = {
-        .out = out,
-        .count = 0,
-        .max_count = max_displays,
-    };
-    EnumDisplayMonitors(NULL, NULL, win_enum_monitor_proc, (LPARAM)&ctx);
+    if (!win_cached_displays_valid) {
+        win_enum_displays_ctx_t ctx = {
+            .out = win_cached_displays,
+            .count = 0,
+            .max_count = VID_MAX_DISPLAYS,
+        };
+        EnumDisplayMonitors(NULL, NULL, win_enum_monitor_proc, (LPARAM)&ctx);
 
-    // Put primary display at index 0 for predictable vid_display 0 behavior.
-    VID_SortDisplaysPrimaryFirst(out, ctx.count);
-    Win_PopulateDisplayHdrInfo(out, ctx.count);
+        // Put primary display at index 0 for predictable vid_display 0 behavior.
+        VID_SortDisplaysPrimaryFirst(win_cached_displays, ctx.count);
+        Win_PopulateDisplayHdrInfo(win_cached_displays, ctx.count);
 
-    return ctx.count;
+        win_cached_display_count = ctx.count;
+        win_cached_displays_valid = true;
+    }
+
+    int n = min(win_cached_display_count, max_displays);
+    if (n > 0)
+        memcpy(out, win_cached_displays, (size_t)n * sizeof(*out));
+    return n;
 }
 
 static bool Win_GetSelectedDisplay(vid_display_info_t *out)
@@ -542,6 +554,38 @@ static HICON Win_CreateHIconFromRGBA(const uint8_t *rgba, int size)
     return icon;
 }
 
+static void Win_DownsampleIconRGBA(const uint8_t *src, int src_size,
+                                   uint8_t *dst, int dst_size)
+{
+    for (int y = 0; y < dst_size; y++) {
+        int y0 = (y * src_size) / dst_size;
+        int y1 = ((y + 1) * src_size) / dst_size;
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y1 > src_size) y1 = src_size;
+        for (int x = 0; x < dst_size; x++) {
+            int x0 = (x * src_size) / dst_size;
+            int x1 = ((x + 1) * src_size) / dst_size;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (x1 > src_size) x1 = src_size;
+
+            uint32_t sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+            for (int sy = y0; sy < y1; sy++) {
+                const uint8_t *row = src + (size_t)sy * (size_t)src_size * 4u;
+                for (int sx = x0; sx < x1; sx++) {
+                    const uint8_t *p = row + (size_t)sx * 4u;
+                    sr += p[0]; sg += p[1]; sb += p[2]; sa += p[3];
+                    cnt++;
+                }
+            }
+            uint8_t *o = dst + ((size_t)y * (size_t)dst_size + (size_t)x) * 4u;
+            o[0] = (uint8_t)((sr + (cnt >> 1)) / cnt);
+            o[1] = (uint8_t)((sg + (cnt >> 1)) / cnt);
+            o[2] = (uint8_t)((sb + (cnt >> 1)) / cnt);
+            o[3] = (uint8_t)((sa + (cnt >> 1)) / cnt);
+        }
+    }
+}
+
 void Win_UpdateIcon(void)
 {
     if (!win.wnd)
@@ -561,7 +605,8 @@ void Win_UpdateIcon(void)
     uint8_t *rgba_big = Z_Malloc((size_t)big_size * (size_t)big_size * 4u);
     uint8_t *rgba_sm  = Z_Malloc((size_t)small_size * (size_t)small_size * 4u);
 
-    if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, big_size, rgba_big)) {
+    bool big_ok = Com_GameIcon_RenderRGBA(profile, mode, install_dir, big_size, rgba_big);
+    if (big_ok) {
         HICON hbig = Win_CreateHIconFromRGBA(rgba_big, big_size);
         if (hbig) {
             HICON old_big = win.icon_big;
@@ -570,9 +615,11 @@ void Win_UpdateIcon(void)
             if (old_big)
                 DestroyIcon(old_big);
         }
+        /* Derive small icon directly from big icon instead of decoding/rendering twice. */
+        Win_DownsampleIconRGBA(rgba_big, big_size, rgba_sm, small_size);
     }
 
-    if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, small_size, rgba_sm)) {
+    if (big_ok || Com_GameIcon_RenderRGBA(profile, mode, install_dir, small_size, rgba_sm)) {
         HICON hsm = Win_CreateHIconFromRGBA(rgba_sm, small_size);
         if (hsm) {
             HICON old_sm = win.icon_small;
@@ -2224,6 +2271,7 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         break;
 
     case WM_DISPLAYCHANGE:
+        win_cached_displays_valid = false;
         win.display_topology_dirty = true;
         if (!(win.flags & QVF_FULLSCREEN))
             win.mode_changed |= MODE_RECOVER;
@@ -2475,6 +2523,7 @@ void Win_Init(void)
 {
     WNDCLASSEXA wc;
 
+    win_cached_displays_valid = false;
     win.headless = Com_IsHeadless();
 
     // register variables
@@ -2586,6 +2635,7 @@ Win_Shutdown
 */
 void Win_Shutdown(void)
 {
+    win_cached_displays_valid = false;
     Win_SetScreenSaverInhibit(false);
     Win_RestoreHardwareGamma();
     Win_EnableAltTab();

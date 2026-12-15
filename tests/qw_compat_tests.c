@@ -256,6 +256,9 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 }
 void FS_FreeList(void **list) { (void)list; }
 uint64_t FS_GetGeneration(void) { return 1; }
+bool FS_HasAnyFileWithExt(uint32_t ext_mask, unsigned flags) { (void)flags; return ext_mask != 0u; }
+uint32_t FS_QueryStemExts(const char *stem, unsigned flags) { (void)stem; (void)flags; return UINT32_MAX; }
+void FS_RefreshDirtyDirIndices(void) {}
 
 void *Z_Malloc(size_t size) { return malloc(size ? size : 1); }
 void *Z_Mallocz(size_t size) { return calloc(1, size ? size : 1); }

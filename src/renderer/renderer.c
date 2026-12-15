@@ -218,6 +218,29 @@ void R_BeginRegistration(const char *map)
     }
 }
 
+void R_PrefetchModels(const char *const *names, int count)
+{
+    if (!names || count <= 0) {
+        return;
+    }
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->PrefetchModels) {
+        re->PrefetchModels(names, count);
+    }
+}
+
+void R_PrefetchImages(const char *const *names, const imagetype_t *types,
+                      const imageflags_t *flags, int count)
+{
+    if (!names || count <= 0) {
+        return;
+    }
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->PrefetchImages) {
+        re->PrefetchImages(names, types, flags, count);
+    }
+}
+
 qhandle_t R_RegisterModel(const char *name)
 {
     const refexport_t *re = R_EnsureBackend();

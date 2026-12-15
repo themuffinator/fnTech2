@@ -4192,6 +4192,9 @@ static void ShadowFrontend_RunBackend(shadow_frontend_state_t *state,
     if (backend->begin_frame) {
         backend->begin_frame(backend->userdata, policy, required_page_count);
     }
+    if (backend->prepare_pools && state->view_count > 0) {
+        backend->prepare_pools(backend->userdata, state->views, state->view_count);
+    }
 
     // Pass 1: ensure/allocate backend storage and register uniforms for all
     // supported views before rendering any view, so a mid-frame resolution or

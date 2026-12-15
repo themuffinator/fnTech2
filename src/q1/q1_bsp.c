@@ -2471,41 +2471,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 Q_SetBit(row, c);
             }
             bsp->pvs_matrix = pvs_matrix;
-
-            // 2-hop PVS2 union with 64-bit word ORs (only when cluster count is modest)
-            if (num_clusters <= 4096) {
-                byte *pvs2_matrix = Z_Mallocz(matrix_size);
-                for (uint32_t c = 0; c < num_clusters; c++) {
-                    const byte *src = pvs_matrix + rowsize * c;
-                    byte *dst = pvs2_matrix + rowsize * c;
-                    memcpy(dst, src, rowsize);
-
-                    for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                        uint32_t bits = src[byte_idx];
-                        while (bits) {
-                            unsigned bit = 0;
-                            uint32_t low = bits & (0u - bits);
-                            while ((low >> bit) > 1u) bit++;
-                            bits &= bits - 1u;
-                            uint32_t other = (uint32_t)(byte_idx * 8u + bit);
-                            if (other >= num_clusters || other == c) continue;
-                            const byte *other_row = pvs_matrix + rowsize * other;
-                            size_t j = 0;
-                            for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
-                                uint64_t a, b;
-                                memcpy(&a, dst + j, sizeof(a));
-                                memcpy(&b, other_row + j, sizeof(b));
-                                a |= b;
-                                memcpy(dst + j, &a, sizeof(a));
-                            }
-                            for (; j < rowsize; j++) {
-                                dst[j] |= other_row[j];
-                            }
-                        }
-                    }
-                }
-                bsp->pvs2_matrix = pvs2_matrix;
-            }
+            /* 2-hop PVS2 rows are built lazily on demand inside BSP_GetPvs2(). */
         }
     }
 
@@ -2532,9 +2498,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 
     Hunk_End(&bsp->hunk);
 
+#if USE_REF
     // Optional SlopStudio slopmap2 external relight (.relight / RLIT v1.0)
     // Loaded strictly after bsp->checksum so multiplayer/demo checksums never change.
     RLIT_TryLoadForBsp(bsp, name, buf, filelen, is_hexen2_bsp);
+#endif
 
     *bsp_p = bsp;
     return Q_ERR_SUCCESS;

@@ -1217,6 +1217,9 @@ static void Toggle_Pop(menuSpinControl_t *s)
 
 static void Episode_Push(menuEpisodeSelector_t *s)
 {
+    if (!s->spin.itemnames) {
+        UI_MapDB_FetchEpisodes(&s->spin.itemnames, &s->spin.numItems);
+    }
     s->spin.curvalue = 0;
 }
 
@@ -1236,6 +1239,9 @@ static void Unit_Free(menuUnitSelector_t *s)
 
 static void Unit_Push(menuUnitSelector_t *s)
 {
+    if (!s->spin.itemnames) {
+        UI_MapDB_FetchUnits(&s->spin.itemnames, &s->itemindices, &s->spin.numItems);
+    }
     s->spin.curvalue = 0;
 }
 

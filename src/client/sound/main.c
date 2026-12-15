@@ -428,6 +428,31 @@ static void s_auto_focus_changed(cvar_t *self)
 
 /*
 ================
+S_PreopenAudioAsync
+
+Begin opening the default OpenAL Soft output device on a helper thread so
+WASAPI/OS backend enumeration overlaps video and renderer initialization.
+================
+*/
+void S_PreopenAudioAsync(void)
+{
+    s_enable = Cvar_Get("s_enable", "2", CVAR_SOUND | CVAR_ARCHIVE);
+#if USE_OPENAL
+    if (s_enable->integer >= SS_OAL) {
+        QAL_StartAsyncPreopen();
+    }
+#endif
+}
+
+void S_CancelAudioPreopen(void)
+{
+#if USE_OPENAL
+    QAL_CancelAsyncPreopen();
+#endif
+}
+
+/*
+================
 S_Init
 ================
 */
@@ -435,6 +460,7 @@ void S_Init(void)
 {
     s_enable = Cvar_Get("s_enable", "2", CVAR_SOUND | CVAR_ARCHIVE);
     if (s_enable->integer <= SS_NOT) {
+        S_CancelAudioPreopen();
         Com_Printf("Sound initialization disabled.\n");
         return;
     }
@@ -489,6 +515,7 @@ void S_Init(void)
 #endif
 
     if (s_started == SS_NOT) {
+        S_CancelAudioPreopen();
         S_Subtitles_Shutdown();
         Z_Free(s_channels);
         s_channels = NULL;
@@ -562,6 +589,8 @@ void S_FreeAllSounds(void)
 
 void S_Shutdown(void)
 {
+    S_CancelAudioPreopen();
+
     if (!s_started)
         return;
 

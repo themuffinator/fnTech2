@@ -79,6 +79,8 @@ void Anox_InitDefaultParty(anox_client_t *cl)
     cl->dialogue_open = false;
     cl->companion_ents[0] = 0;
     cl->companion_ents[1] = 0;
+    cl->companion_model_missing[0] = false;
+    cl->companion_model_missing[1] = false;
 }
 
 static void anox_wrap_two_lines(const char *text, char *line1, size_t sz1, char *line2, size_t sz2)
@@ -180,45 +182,51 @@ void Anox_SyncPartyCompanions(anox_edict_t *player, float dt)
             anox_edicts[ent_num].base.inuse &&
             anox_edicts[ent_num].kind == ANOX_ENT_COMPANION) {
             comp = &anox_edicts[ent_num];
-        } else if (FS_FileExists(member->model_path)) {
-            int midx = anox_gi.modelindex(member->model_path);
-            if (midx > 0) {
-                comp = Anox_SpawnEdict();
-                if (comp) {
-                    comp->kind = ANOX_ENT_COMPANION;
-                    Q_strlcpy(comp->classname, "anox_companion", sizeof(comp->classname));
-                    Q_strlcpy(comp->display_name, member->name, sizeof(comp->display_name));
-                    Q_strlcpy(comp->model_path, member->model_path, sizeof(comp->model_path));
-                    comp->base.s.modelindex = midx;
-                    comp->base.solid = SOLID_NOT;
-                    VectorSet(comp->base.mins, -14.0f, -14.0f, 0.0f);
-                    VectorSet(comp->base.maxs, 14.0f, 14.0f, 64.0f);
+        } else if (!cl->companion_model_missing[slot_idx]) {
+            if (FS_FileExists(member->model_path)) {
+                int midx = anox_gi.modelindex(member->model_path);
+                if (midx > 0) {
+                    comp = Anox_SpawnEdict();
+                    if (comp) {
+                        comp->kind = ANOX_ENT_COMPANION;
+                        Q_strlcpy(comp->classname, "anox_companion", sizeof(comp->classname));
+                        Q_strlcpy(comp->display_name, member->name, sizeof(comp->display_name));
+                        Q_strlcpy(comp->model_path, member->model_path, sizeof(comp->model_path));
+                        comp->base.s.modelindex = midx;
+                        comp->base.solid = SOLID_NOT;
+                        VectorSet(comp->base.mins, -14.0f, -14.0f, 0.0f);
+                        VectorSet(comp->base.maxs, 14.0f, 14.0f, 64.0f);
 
-                    /* Place beside/slightly ahead-side initially so companions are immediately visible */
-                    float side = (slot_idx == 0) ? -52.0f : 52.0f;
-                    VectorMA(player->base.s.origin, -48.0f, fwd, comp->base.s.origin);
-                    VectorMA(comp->base.s.origin, side, right, comp->base.s.origin);
-                    comp->base.s.origin[2] -= 24.0f;
-                    comp->base.s.angles[YAW] = cl->view_angles[YAW];
+                        /* Place beside/slightly ahead-side initially so companions are immediately visible */
+                        float side = (slot_idx == 0) ? -52.0f : 52.0f;
+                        VectorMA(player->base.s.origin, -48.0f, fwd, comp->base.s.origin);
+                        VectorMA(comp->base.s.origin, side, right, comp->base.s.origin);
+                        comp->base.s.origin[2] -= 24.0f;
+                        comp->base.s.angles[YAW] = cl->view_angles[YAW];
 
-                    /* Scan animation ranges from basemodel */
-                    void *raw = NULL;
-                    int len = FS_LoadFile(member->model_path, &raw);
-                    if (len > 4 && raw) {
-                        anox_mda_desc_t desc;
-                        if (Anox_ParseMDA((const char *)raw, (size_t)len, &desc) && desc.basemodel[0]) {
-                            void *mraw = NULL;
-                            int mlen = FS_LoadFile(desc.basemodel, &mraw);
-                            if (mlen > 0 && mraw) {
-                                Anox_ScanMD2AnimRanges(mraw, (size_t)mlen, &comp->anim);
-                                FS_FreeFile(mraw);
+                        /* Scan animation ranges from basemodel */
+                        void *raw = NULL;
+                        int len = FS_LoadFile(member->model_path, &raw);
+                        if (len > 4 && raw) {
+                            anox_mda_desc_t desc;
+                            if (Anox_ParseMDA((const char *)raw, (size_t)len, &desc) && desc.basemodel[0]) {
+                                void *mraw = NULL;
+                                int mlen = FS_LoadFile(desc.basemodel, &mraw);
+                                if (mlen > 0 && mraw) {
+                                    Anox_ScanMD2AnimRanges(mraw, (size_t)mlen, &comp->anim);
+                                    FS_FreeFile(mraw);
+                                }
                             }
+                            FS_FreeFile(raw);
                         }
-                        FS_FreeFile(raw);
+                        cl->companion_ents[slot_idx] = comp->base.s.number;
+                        anox_gi.linkentity(&comp->base);
                     }
-                    cl->companion_ents[slot_idx] = comp->base.s.number;
-                    anox_gi.linkentity(&comp->base);
+                } else {
+                    cl->companion_model_missing[slot_idx] = true;
                 }
+            } else {
+                cl->companion_model_missing[slot_idx] = true;
             }
         }
 

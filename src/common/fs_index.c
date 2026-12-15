@@ -31,7 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <sys/stat.h>
 #endif
 
-#define FS_INDEX_MAX_PATH 256u
+#define FS_INDEX_MAX_PATH 512u
 
 typedef struct {
     uint64_t hash;
@@ -61,6 +61,7 @@ struct fs_dir_index_s {
     size_t          str_used;
     size_t          str_cap;
 
+    uint32_t        all_ext_mask;
     bool            valid;
     bool            incomplete;
 };
@@ -104,12 +105,15 @@ static size_t fs_idx_normalize(const char *in, char *out, size_t out_size)
     return n;
 }
 
+static inline unsigned char fs_idx_ascii_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c - 'A' + 'a') : c;
+}
+
 static bool fs_idx_str_eq_ci(const char *a, const char *b)
 {
     while (*a && *b) {
-        int ca = tolower((unsigned char)*a++);
-        int cb = tolower((unsigned char)*b++);
-        if (ca != cb) {
+        if (fs_idx_ascii_lower((unsigned char)*a++) != fs_idx_ascii_lower((unsigned char)*b++)) {
             return false;
         }
     }
@@ -124,27 +128,67 @@ uint32_t FS_DirIndex_ExtBit(const char *ext)
     if (*ext == '.') {
         ext++;
     }
-    if (fs_idx_str_eq_ci(ext, "pcx"))    return FS_EXT_BIT_PCX;
-    if (fs_idx_str_eq_ci(ext, "wal"))    return FS_EXT_BIT_WAL;
-    if (fs_idx_str_eq_ci(ext, "tga"))    return FS_EXT_BIT_TGA;
-    if (fs_idx_str_eq_ci(ext, "png"))    return FS_EXT_BIT_PNG;
-    if (fs_idx_str_eq_ci(ext, "jpg") || fs_idx_str_eq_ci(ext, "jpeg")) return FS_EXT_BIT_JPG;
-    if (fs_idx_str_eq_ci(ext, "dds"))    return FS_EXT_BIT_DDS;
-    if (fs_idx_str_eq_ci(ext, "ktx2"))   return FS_EXT_BIT_KTX2;
-    if (fs_idx_str_eq_ci(ext, "wav"))    return FS_EXT_BIT_WAV;
-    if (fs_idx_str_eq_ci(ext, "ogg"))    return FS_EXT_BIT_OGG;
-    if (fs_idx_str_eq_ci(ext, "md2"))    return FS_EXT_BIT_MD2;
-    if (fs_idx_str_eq_ci(ext, "md3"))    return FS_EXT_BIT_MD3;
-    if (fs_idx_str_eq_ci(ext, "md5mesh") || fs_idx_str_eq_ci(ext, "md5")) return FS_EXT_BIT_MD5;
-    if (fs_idx_str_eq_ci(ext, "sp2"))    return FS_EXT_BIT_SP2;
-    if (fs_idx_str_eq_ci(ext, "bsp"))    return FS_EXT_BIT_BSP;
-    if (fs_idx_str_eq_ci(ext, "script")) return FS_EXT_BIT_SCRIPT;
-    if (fs_idx_str_eq_ci(ext, "ent"))    return FS_EXT_BIT_ENT;
-    if (fs_idx_str_eq_ci(ext, "lit"))    return FS_EXT_BIT_LIT;
-    if (fs_idx_str_eq_ci(ext, "lit2"))   return FS_EXT_BIT_LIT2;
-    if (fs_idx_str_eq_ci(ext, "json"))    return FS_EXT_BIT_JSON;
-    if (fs_idx_str_eq_ci(ext, "mat"))     return FS_EXT_BIT_MAT;
-    if (fs_idx_str_eq_ci(ext, "relight")) return FS_EXT_BIT_RELIGHT;
+    unsigned char c0 = fs_idx_ascii_lower((unsigned char)ext[0]);
+    switch (c0) {
+    case 'p':
+        if (fs_idx_str_eq_ci(ext, "png")) return FS_EXT_BIT_PNG;
+        if (fs_idx_str_eq_ci(ext, "pcx")) return FS_EXT_BIT_PCX;
+        break;
+    case 'w':
+        if (fs_idx_str_eq_ci(ext, "wal")) return FS_EXT_BIT_WAL;
+        if (fs_idx_str_eq_ci(ext, "wav")) return FS_EXT_BIT_WAV;
+        break;
+    case 't':
+        if (fs_idx_str_eq_ci(ext, "tga")) return FS_EXT_BIT_TGA;
+        break;
+    case 'j':
+        if (fs_idx_str_eq_ci(ext, "jpg") || fs_idx_str_eq_ci(ext, "jpeg")) return FS_EXT_BIT_JPG;
+        if (fs_idx_str_eq_ci(ext, "json")) return FS_EXT_BIT_JSON;
+        break;
+    case 'd':
+        if (fs_idx_str_eq_ci(ext, "dds")) return FS_EXT_BIT_DDS;
+        break;
+    case 'k':
+        if (fs_idx_str_eq_ci(ext, "ktx2")) return FS_EXT_BIT_KTX2;
+        break;
+    case 'o':
+        if (fs_idx_str_eq_ci(ext, "ogg")) return FS_EXT_BIT_OGG;
+        break;
+    case 'm':
+        if (fs_idx_str_eq_ci(ext, "mat")) return FS_EXT_BIT_MAT;
+        if (fs_idx_str_eq_ci(ext, "md2")) return FS_EXT_BIT_MD2;
+        if (fs_idx_str_eq_ci(ext, "md3")) return FS_EXT_BIT_MD3;
+        if (fs_idx_str_eq_ci(ext, "md5mesh") || fs_idx_str_eq_ci(ext, "md5")) return FS_EXT_BIT_MD5;
+        if (fs_idx_str_eq_ci(ext, "md5anim")) return FS_EXT_BIT_MD5ANIM;
+        if (fs_idx_str_eq_ci(ext, "md5scale")) return FS_EXT_BIT_MD5SCALE;
+        if (fs_idx_str_eq_ci(ext, "m8")) return FS_EXT_BIT_M8;
+        if (fs_idx_str_eq_ci(ext, "m32")) return FS_EXT_BIT_M32;
+        break;
+    case 's':
+        if (fs_idx_str_eq_ci(ext, "sp2")) return FS_EXT_BIT_SP2;
+        if (fs_idx_str_eq_ci(ext, "script")) return FS_EXT_BIT_SCRIPT;
+        break;
+    case 'b':
+        if (fs_idx_str_eq_ci(ext, "bsp")) return FS_EXT_BIT_BSP;
+        if (fs_idx_str_eq_ci(ext, "bmp")) return FS_EXT_BIT_BMP;
+        break;
+    case 'e':
+        if (fs_idx_str_eq_ci(ext, "ent")) return FS_EXT_BIT_ENT;
+        break;
+    case 'l':
+        if (fs_idx_str_eq_ci(ext, "lit")) return FS_EXT_BIT_LIT;
+        if (fs_idx_str_eq_ci(ext, "lit2")) return FS_EXT_BIT_LIT2;
+        if (fs_idx_str_eq_ci(ext, "lmp")) return FS_EXT_BIT_LMP;
+        break;
+    case 'r':
+        if (fs_idx_str_eq_ci(ext, "relight")) return FS_EXT_BIT_RELIGHT;
+        break;
+    case 'g':
+        if (fs_idx_str_eq_ci(ext, "glb") || fs_idx_str_eq_ci(ext, "gltf")) return FS_EXT_BIT_GLB;
+        break;
+    default:
+        break;
+    }
     return FS_EXT_BIT_OTHER;
 }
 
@@ -264,6 +308,7 @@ void FS_DirIndex_Clear(fs_dir_index_t *idx)
     idx->path_count = 0;
     idx->stem_count = 0;
     idx->str_used = 0;
+    idx->all_ext_mask = FS_EXT_BIT_NONE;
     idx->valid = true;
     idx->incomplete = false;
 }
@@ -320,6 +365,7 @@ bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
         size_t stem_len = (size_t)(dot - norm);
         uint32_t ext_bit = FS_DirIndex_ExtBit(dot + 1);
         if (ext_bit != FS_EXT_BIT_NONE) {
+            idx->all_ext_mask |= ext_bit;
             if ((idx->stem_count + 1u) * 10u >= idx->stem_cap * 7u) {
                 if (!fs_idx_rehash_stems(idx, idx->stem_cap * 2u)) {
                     return inserted_new;
@@ -365,6 +411,14 @@ size_t FS_DirIndex_NormalizeAndHash(const char *rel_path, char *out_norm, size_t
     return len;
 }
 
+uint64_t FS_DirIndex_HashPreNormalized(const char *norm, size_t len)
+{
+    if (!norm || len == 0) {
+        return 0;
+    }
+    return fs_idx_hash_bytes(norm, len);
+}
+
 bool FS_DirIndex_ContainsPrehashed(const fs_dir_index_t *idx, const char *norm, size_t len, uint64_t hash)
 {
     if (!idx || !idx->valid || !idx->path_count || !norm || len == 0) {
@@ -400,6 +454,27 @@ bool FS_DirIndex_Contains(const fs_dir_index_t *idx, const char *rel_path)
     return FS_DirIndex_ContainsPrehashed(idx, norm, len, h);
 }
 
+uint32_t FS_DirIndex_QueryStemExtsPrehashed(const fs_dir_index_t *idx, const char *norm_stem, size_t len, uint64_t sh)
+{
+    if (!idx || !idx->valid || !idx->stem_count || !norm_stem || len == 0) {
+        return FS_EXT_BIT_NONE;
+    }
+    uint32_t smask = idx->stem_cap - 1u;
+    uint32_t spos = (uint32_t)sh & smask;
+    for (uint32_t probe = 0; probe < idx->stem_cap; probe++) {
+        const fs_stem_slot_t *ss = &idx->stem_slots[spos];
+        if (!ss->occupied) {
+            return FS_EXT_BIT_NONE;
+        }
+        if (ss->hash == sh && ss->str_len == (uint16_t)len &&
+            memcmp(idx->str_pool + ss->str_offset, norm_stem, len) == 0) {
+            return ss->ext_mask;
+        }
+        spos = (spos + 1u) & smask;
+    }
+    return FS_EXT_BIT_NONE;
+}
+
 uint32_t FS_DirIndex_QueryStemExts(const fs_dir_index_t *idx, const char *stem)
 {
     if (!idx || !idx->valid || !idx->stem_count || !stem || !*stem) {
@@ -411,20 +486,31 @@ uint32_t FS_DirIndex_QueryStemExts(const fs_dir_index_t *idx, const char *stem)
         return FS_EXT_BIT_NONE;
     }
     uint64_t sh = fs_idx_hash_bytes(norm, len);
-    uint32_t smask = idx->stem_cap - 1u;
-    uint32_t spos = (uint32_t)sh & smask;
-    for (uint32_t probe = 0; probe < idx->stem_cap; probe++) {
-        const fs_stem_slot_t *ss = &idx->stem_slots[spos];
-        if (!ss->occupied) {
-            return FS_EXT_BIT_NONE;
-        }
-        if (ss->hash == sh && ss->str_len == (uint16_t)len &&
-            memcmp(idx->str_pool + ss->str_offset, norm, len) == 0) {
-            return ss->ext_mask;
-        }
-        spos = (spos + 1u) & smask;
+    return FS_DirIndex_QueryStemExtsPrehashed(idx, norm, len, sh);
+}
+
+uint32_t FS_DirIndex_AllExtMask(const fs_dir_index_t *idx)
+{
+    if (!idx || !idx->valid) {
+        return UINT32_MAX;
     }
-    return FS_EXT_BIT_NONE;
+    return idx->all_ext_mask;
+}
+
+void FS_DirIndex_Walk(const fs_dir_index_t *idx, fs_dir_index_walk_cb_t cb, void *user)
+{
+    if (!idx || !idx->valid || !idx->path_count || !cb) {
+        return;
+    }
+    for (uint32_t i = 0; i < idx->path_cap; i++) {
+        const fs_path_slot_t *slot = &idx->path_slots[i];
+        if (!slot->occupied) {
+            continue;
+        }
+        if (!cb(idx->str_pool + slot->str_offset, slot->str_len, user)) {
+            return;
+        }
+    }
 }
 
 static void fs_idx_scan_recursive(fs_dir_index_t *idx,
@@ -469,6 +555,9 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
             }
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (strcmp(fd.cFileName, ".git") == 0) {
+                continue;
+            }
             if (depth_remaining > 0) {
                 char child_abs[1024];
                 int an = snprintf(child_abs, sizeof(child_abs), "%s\\%s", abs_dir, fd.cFileName);
@@ -566,7 +655,7 @@ bool FS_DirIndex_ScanDirectory(fs_dir_index_t *idx, const char *root_dir, int ma
     }
     FS_DirIndex_Clear(idx);
     if (max_depth < 0) {
-        max_depth = 8;
+        max_depth = 12;
     }
     fs_idx_scan_recursive(idx, root_dir, "", max_depth);
     idx->valid = !idx->incomplete;

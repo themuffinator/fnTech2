@@ -1247,53 +1247,140 @@ static void wrap_CreatePath(const char *path)
     FS_CreatePath(buf);
 }
 
+#define SIN_SNDLEN_CACHE_SIZE 512u /* power of two */
+typedef struct {
+    char  path[MAX_QPATH];
+    float duration;
+    bool  used;
+} sin_sndlen_cache_entry_t;
+
+static sin_sndlen_cache_entry_t sin_sndlen_cache[SIN_SNDLEN_CACHE_SIZE];
+static uint64_t                 sin_sndlen_cache_fs_gen;
+
+static uint32_t sin_sndlen_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z')
+            c = (unsigned char)(c + ('a' - 'A'));
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static float sin_read_wav_duration_stream(qhandle_t f, int64_t file_len)
+{
+    /* Fast path: read the leading 512 bytes (covers RIFF + fmt + data header on
+     * almost all retail WAV files without touching the PCM sample payload). */
+    byte hdr[512];
+    int64_t to_read = (file_len < (int64_t)sizeof(hdr)) ? file_len : (int64_t)sizeof(hdr);
+    if (to_read < 44)
+        return 0.0f;
+    if (FS_Read(hdr, (size_t)to_read, f) != (int)to_read)
+        return 0.0f;
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0)
+        return 0.0f;
+
+    uint32_t byte_rate = 0;
+    uint32_t data_size = 0;
+    int64_t pos = 12;
+
+    while (pos + 8 <= file_len) {
+        byte chdr[8];
+        if (pos + 8 <= to_read) {
+            memcpy(chdr, hdr + pos, 8);
+        } else {
+            if (FS_Seek(f, pos, SEEK_SET) != Q_ERR_SUCCESS)
+                break;
+            if (FS_Read(chdr, 8, f) != 8)
+                break;
+        }
+        uint32_t csz = RL32(chdr + 4);
+        int64_t rem = file_len - (pos + 8);
+        if ((int64_t)csz > rem)
+            break;
+
+        if (!memcmp(chdr, "fmt ", 4) && csz >= 16) {
+            byte fmt_body[16];
+            if (pos + 24 <= to_read) {
+                memcpy(fmt_body, hdr + pos + 8, 16);
+                byte_rate = RL32(fmt_body + 8);
+            } else {
+                if (FS_Seek(f, pos + 8, SEEK_SET) != Q_ERR_SUCCESS)
+                    break;
+                if (FS_Read(fmt_body, 16, f) != 16)
+                    break;
+                byte_rate = RL32(fmt_body + 8);
+            }
+        } else if (!memcmp(chdr, "data", 4)) {
+            data_size = csz;
+        }
+
+        if (byte_rate > 0 && data_size > 0)
+            return (float)data_size / (float)byte_rate;
+
+        int64_t step = (int64_t)csz + (int64_t)(csz & 1u);
+        if (step > rem)
+            break;
+        pos += 8 + step;
+    }
+
+    return (byte_rate > 0 && data_size > 0) ? ((float)data_size / (float)byte_rate) : 0.0f;
+}
+
 static float wrap_SoundLength(const char *path)
 {
     if (!path || !path[0])
         return 0.0f;
 
-    void *raw = NULL;
-    int len = FS_LoadFile(path, &raw);
-    if (len < 44 || !raw) {
-        if (raw) {
-            FS_FreeFile(raw);
-            raw = NULL;
+    uint64_t fs_gen = FS_GetGeneration();
+    if (sin_sndlen_cache_fs_gen != fs_gen) {
+        memset(sin_sndlen_cache, 0, sizeof(sin_sndlen_cache));
+        sin_sndlen_cache_fs_gen = fs_gen;
+    }
+
+    const uint32_t mask = SIN_SNDLEN_CACHE_SIZE - 1u;
+    uint32_t slot = sin_sndlen_hash(path) & mask;
+    uint32_t free_slot = UINT32_MAX;
+    for (uint32_t probe = 0; probe < SIN_SNDLEN_CACHE_SIZE; probe++) {
+        uint32_t idx = (slot + probe) & mask;
+        if (!sin_sndlen_cache[idx].used) {
+            free_slot = idx;
+            break;
+        }
+        if (!Q_stricmp(sin_sndlen_cache[idx].path, path)) {
+            return sin_sndlen_cache[idx].duration;
+        }
+    }
+
+    qhandle_t f = 0;
+    int64_t len = FS_OpenFile(path, &f, FS_MODE_READ);
+    if (len < 44 || !f) {
+        if (f) {
+            FS_CloseFile(f);
+            f = 0;
         }
         char full[MAX_QPATH];
         if (Q_snprintf(full, sizeof(full), "sound/%s", path) < sizeof(full))
-            len = FS_LoadFile(full, &raw);
-    }
-    if (len < 44 || !raw) {
-        if (raw)
-            FS_FreeFile(raw);
-        return 0.0f;
+            len = FS_OpenFile(full, &f, FS_MODE_READ);
     }
 
-    const byte *b = (const byte *)raw;
     float duration = 0.0f;
-    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) {
-        uint32_t byte_rate = 0;
-        uint32_t data_size = 0;
-        size_t pos = 12;
-        while (pos + 8 <= (size_t)len) {
-            uint32_t csz = RL32(b + pos + 4);
-            size_t rem = (size_t)len - (pos + 8);
-            if ((size_t)csz > rem)
-                break;
-            if (!memcmp(b + pos, "fmt ", 4) && csz >= 16)
-                byte_rate = RL32(b + pos + 8 + 8);
-            else if (!memcmp(b + pos, "data", 4))
-                data_size = csz;
-            size_t step = (size_t)csz + (size_t)(csz & 1u);
-            if (step > rem)
-                break;
-            pos += 8 + step;
-        }
-        if (byte_rate > 0 && data_size > 0)
-            duration = (float)data_size / (float)byte_rate;
+    if (len >= 44 && f) {
+        duration = sin_read_wav_duration_stream(f, len);
+    }
+    if (f) {
+        FS_CloseFile(f);
     }
 
-    FS_FreeFile(raw);
+    if (free_slot != UINT32_MAX) {
+        Q_strlcpy(sin_sndlen_cache[free_slot].path, path, sizeof(sin_sndlen_cache[free_slot].path));
+        sin_sndlen_cache[free_slot].duration = duration;
+        sin_sndlen_cache[free_slot].used = true;
+    }
+
     return duration;
 }
 

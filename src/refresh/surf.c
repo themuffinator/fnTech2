@@ -3576,6 +3576,9 @@ void GL_LoadWorld(const char *name)
     if (!name || !*name)
         return;
 
+    if (gl_static.use_shaders)
+        GL_Shader_WarmMapShaders();
+
     Q_concat(buffer, sizeof(buffer), "maps/", name, ".bsp");
     ret = BSP_Load(buffer, &bsp);
     if (!bsp)
@@ -3622,6 +3625,56 @@ void GL_LoadWorld(const char *name)
     GL_InitQueries();
 
     gl_static.world.cache = bsp;
+
+    // Populate legacy non-decoupled BSP lightmap extents before
+    // R_PresentationFX_ResetMap so hybrid lighting (AnalyzeBakedSun and
+    // per-luxel sky visibility) sees valid lm_width/lm_height/lm_axis/lm_offset
+    // on classic Q2/Q1/Hexen II maps.
+    if (!bsp->lm_decoupled && bsp->faces && bsp->edges && bsp->vertices) {
+        for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+            const mtexinfo_t *ti = surf->texinfo;
+            if (!ti || !surf->firstsurfedge || surf->numsurfedges < 3 ||
+                (!surf->lightmap && !surf->lightmap_hdr)) {
+                continue;
+            }
+            double mins[2] = { 99999.0, 99999.0 };
+            double maxs[2] = { -99999.0, -99999.0 };
+            for (int e = 0; e < surf->numsurfedges; e++) {
+                const msurfedge_t *se = &surf->firstsurfedge[e];
+                if ((int)se->edge >= bsp->numedges) {
+                    continue;
+                }
+                uint32_t vi = bsp->edges[se->edge].v[se->vert];
+                if ((int)vi >= bsp->numvertices) {
+                    continue;
+                }
+                const vec_t *pt = bsp->vertices[vi].point;
+                for (int axis = 0; axis < 2; axis++) {
+                    double tc = (double)pt[0] * ti->axis[axis][0] +
+                                (double)pt[1] * ti->axis[axis][1] +
+                                (double)pt[2] * ti->axis[axis][2] +
+                                ti->offset[axis];
+                    if (tc < mins[axis]) mins[axis] = tc;
+                    if (tc > maxs[axis]) maxs[axis] = tc;
+                }
+            }
+            int bmins0 = (int)floor(mins[0] / 16.0);
+            int bmins1 = (int)floor(mins[1] / 16.0);
+            int bmaxs0 = (int)ceil(maxs[0] / 16.0);
+            int bmaxs1 = (int)ceil(maxs[1] / 16.0);
+            if (bmaxs0 >= bmins0 && bmaxs1 >= bmins1) {
+                VectorScale(ti->axis[0], 1.0f / 16.0f, surf->lm_axis[0]);
+                VectorScale(ti->axis[1], 1.0f / 16.0f, surf->lm_axis[1]);
+                surf->lm_offset[0] = (float)((double)ti->offset[0] / 16.0 - (double)bmins0);
+                surf->lm_offset[1] = (float)((double)ti->offset[1] / 16.0 - (double)bmins1);
+                surf->lm_width  = bmaxs0 - bmins0 + 1;
+                surf->lm_height = bmaxs1 - bmins1 + 1;
+                surf->lm_scale[0] = 16;
+                surf->lm_scale[1] = 16;
+            }
+        }
+    }
+
     R_Decals_SetWorld(bsp);
     R_PresentationFX_ResetMap(bsp, name);
 

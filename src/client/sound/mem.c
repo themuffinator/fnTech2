@@ -815,6 +815,9 @@ typedef struct {
     byte                    *raw_data;
     int                     raw_len;
     bool                    raw_is_temp;
+    bool                    raw_is_malloc;
+    bool                    load_in_worker;
+    int                     load_err;
     int                     target_sample_rate;
     /* Worker outputs */
     wavinfo_t               info;
@@ -829,7 +832,25 @@ static void sfx_preload_worker_fn(void *user, uint32_t item_index, job_exec_ctx_
     (void)item_index;
     (void)ctx;
     sfx_preload_job_t *job = (sfx_preload_job_t *)user;
-    if (!job || !job->raw_data || job->raw_len <= 0)
+    if (!job)
+        return;
+
+    if (job->load_in_worker) {
+        byte *raw = NULL;
+        size_t raw_len = 0;
+        int ret = FS_LoadFileMallocParallel(job->name, &raw, &raw_len);
+        if (ret < 0 || !raw || raw_len == 0) {
+            free(raw);
+            job->load_err = (ret < 0) ? ret : Q_ERR(ENOENT);
+            job->ok = false;
+            return;
+        }
+        job->raw_data = raw;
+        job->raw_len = (int)raw_len;
+        job->raw_is_malloc = true;
+    }
+
+    if (!job->raw_data || job->raw_len <= 0)
         return;
 
     sizebuf_t sz;
@@ -871,6 +892,11 @@ void S_PreloadRegisteredSounds(sfx_t *const *list, int count)
         return;
     }
 
+    const bool parallel_io = FS_ParallelIoEnabled() && !Com_GameIsSoF() && !Com_GameUsesQ1Runtime();
+    if (parallel_io) {
+        FS_RefreshDirtyDirIndices();
+    }
+
     int target_rate = S_GetSampleRate();
     sfx_preload_job_t batch[SFX_PRELOAD_BATCH_SIZE];
     job_item_desc_t items[SFX_PRELOAD_BATCH_SIZE];
@@ -890,6 +916,21 @@ void S_PreloadRegisteredSounds(sfx_t *const *list, int count)
             if (Com_GameIsSoF() && ext && !Q_stricmp(ext, ".adp")) {
                 S_LoadSound(s);
                 decoded_total++;
+                continue;
+            }
+
+            if (parallel_io) {
+                sfx_preload_job_t *j = &batch[nbatch];
+                memset(j, 0, sizeof(*j));
+                j->sfx = s;
+                Q_strlcpy(j->name, name, sizeof(j->name));
+                j->load_in_worker = true;
+                j->target_sample_rate = target_rate;
+
+                items[nbatch].fn = sfx_preload_worker_fn;
+                items[nbatch].user = j;
+                items[nbatch].item_index = (uint32_t)nbatch;
+                nbatch++;
                 continue;
             }
 
@@ -970,15 +1011,21 @@ void S_PreloadRegisteredSounds(sfx_t *const *list, int count)
                 } else {
                     Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(j->name), Com_GetLastError());
                 }
+            } else if (j->load_in_worker && j->load_err != 0) {
+                if (j->load_err != Q_ERR(ENOENT))
+                    Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(j->name), Q_ErrorString(j->load_err));
+                s->error = j->load_err;
             } else {
                 s->error = Q_ERR_INVALID_FORMAT;
                 Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(j->name),
                             j->err_msg[0] ? j->err_msg : "invalid audio format");
             }
             free(j->owned_pcm);
-            if (j->raw_is_temp)
+            if (j->raw_is_malloc)
+                free(j->raw_data);
+            else if (j->raw_is_temp)
                 FS_FreeTempMem(j->raw_data);
-            else
+            else if (j->raw_data)
                 FS_FreeFile(j->raw_data);
         }
     }

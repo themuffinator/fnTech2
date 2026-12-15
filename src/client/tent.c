@@ -420,6 +420,35 @@ void CL_RegisterTEntModels(void)
         return;
     }
 
+    {
+        char muzzle_paths[MFLASH_TOTAL][MAX_QPATH];
+        const char *tent_prefetch[16 + MFLASH_TOTAL];
+        int np = 0;
+        const bool is_tfol_fan = Com_ActiveGameProfile() &&
+            !Q_stricmp(Com_ActiveGameProfile()->key, "tfol") &&
+            FS_FileExists("models/objects/fan/tris.md2");
+        const bool is_blendo_chain = Com_GameIsBlendo() &&
+            FS_FileExists("models/objects/chain/tris.md2");
+        tent_prefetch[np++] = is_tfol_fan ? "models/objects/fan/tris.md2" : "models/objects/explode/tris.md2";
+        tent_prefetch[np++] = "models/objects/smoke/tris.md2";
+        tent_prefetch[np++] = "models/objects/flash/tris.md2";
+        tent_prefetch[np++] = is_blendo_chain ? "models/objects/chain/tris.md2" : "models/monsters/parasite/segment/tris.md2";
+        tent_prefetch[np++] = "models/ctf/segment/tris.md2";
+        tent_prefetch[np++] = "models/objects/r_explode/tris.md2";
+        tent_prefetch[np++] = "models/items/armor/effect/tris.md2";
+        tent_prefetch[np++] = "models/objects/laser/tris.md2";
+        tent_prefetch[np++] = "models/objects/dmspot/tris.md2";
+        tent_prefetch[np++] = "models/proj/lightning/tris.md2";
+        tent_prefetch[np++] = "models/proj/beam/tris.md2";
+        for (int i = 0; i < MFLASH_TOTAL; i++) {
+            Q_snprintf(muzzle_paths[i], sizeof(muzzle_paths[i]),
+                       "models/weapons/%s/flash/tris.md2", muzzlenames[i]);
+            tent_prefetch[np++] = muzzle_paths[i];
+        }
+        tent_prefetch[np++] = "models/objects/pointer/tris.md2";
+        R_PrefetchModels(tent_prefetch, np);
+    }
+
     cl_mod_explode = R_RegisterModel("models/objects/explode/tris.md2");
     if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol") &&
         FS_FileExists("models/objects/fan/tris.md2"))

@@ -612,7 +612,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
     const VkDeviceSize default_block = host_visible
         ? alloc->host_block_size : alloc->device_block_size;
     const VkDeviceSize align = max(requirements->alignment, (VkDeviceSize)256);
-    const bool dedicated = requirements->size > (default_block / 2u);
+    const bool dedicated = requirements->size > ((default_block * 3u) / 4u);
 
     if (!dedicated && VK_Alloc_TryExistingBlocks(alloc, mem_type, is_image, host_visible,
                                                  requirements->size, align, out_alloc)) {

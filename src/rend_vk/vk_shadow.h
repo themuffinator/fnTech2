@@ -74,6 +74,8 @@ bool VK_Shadow_WorldRenderedThisFrame(void);
 void VK_Shadow_BeginFrame(void *userdata,
                           const shadow_frontend_policy_t *policy,
                           uint32_t required_page_count);
+void VK_Shadow_PreparePools(void *userdata, const shadow_view_desc_t *views,
+                            int view_count);
 bool VK_Shadow_EnsurePage(void *userdata, const shadow_view_desc_t *view);
 bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                           const shadow_caster_t *casters,

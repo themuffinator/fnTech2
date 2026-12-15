@@ -578,19 +578,25 @@ static void **list_save_dir(const char *dir, int *count)
 static int wipe_save_dir(const char *dir)
 {
     void **list;
-    int i, count, ret = 0;
+    int i, count = 0, ret = 0;
     char dirpath[MAX_OSPATH];
+    bool modified = false;
 
     if ((list = list_save_dir(dir, &count)) != NULL) {
         for (i = 0; i < count; i++)
             ret |= remove_file(dir, list[i]);
         FS_FreeList(list);
+        if (count > 0)
+            modified = true;
     }
 
-    if (Q_snprintf(dirpath, sizeof(dirpath), "%s/save/%s", fs_gamedir, dir) < sizeof(dirpath))
-        sv_rmdir(dirpath);
+    if (Q_snprintf(dirpath, sizeof(dirpath), "%s/save/%s", fs_gamedir, dir) < sizeof(dirpath)) {
+        if (sv_rmdir(dirpath) == 0)
+            modified = true;
+    }
 
-    FS_InvalidateGameDirIndex();
+    if (modified)
+        FS_InvalidateGameDirIndex();
     return ret;
 }
 

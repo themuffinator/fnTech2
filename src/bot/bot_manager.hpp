@@ -88,6 +88,7 @@ public:
     const WeaponCatalog &Weapons() const { return weapons_; }
 
 private:
+    void EnsureFsAssetsLoaded(const bot_world_bridge_t &bridge);
     BotAgent *FindBotByClient(int32_t clientNum);
     BotAgent *FindBotByEnt(int32_t entnum);
     const BotAgent *FindBotByEnt(int32_t entnum) const;

@@ -102,7 +102,7 @@ def test_perf03_vram_allocator_caches_and_loading_contract() -> None:
 
     vk_main_c = (ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
     assert 'Cvar_Get("r_vk_pipeline_cache"' in vk_main_c
-    assert "vk_pipeline_cache.bin" in vk_main_c
+    assert ("vk_pipeline_cache.bin" in vk_main_c or "vk_pipeline_cache_x64.bin" in vk_main_c)
     assert "VK_UI_BeginUploadBatch" in vk_main_c
     assert "VK_UI_FlushUploadBatch" in vk_main_c
 

@@ -40,7 +40,8 @@ typedef enum {
     LOAD_STAGE_MODEL_LOAD       = 5,
     LOAD_STAGE_AUDIO_DECODE     = 6,
     LOAD_STAGE_PIPELINE_WARM    = 7,
-    LOAD_STAGE_COUNT            = 8
+    LOAD_STAGE_MAP_LIGHTS       = 8,
+    LOAD_STAGE_COUNT            = 9
 } r_load_stage_t;
 
 typedef struct {

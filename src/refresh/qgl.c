@@ -766,6 +766,54 @@ static bool extension_blacklisted(const char *search)
     return var && !strcmp(var->string, "0");
 }
 
+static const char **qgl_cached_exts;
+static int          qgl_cached_ext_count;
+
+static int qgl_ext_cmp(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static void qgl_cache_extensions_begin(void)
+{
+    free(qgl_cached_exts);
+    qgl_cached_exts = NULL;
+    qgl_cached_ext_count = 0;
+
+    if (!qglGetStringi || !qglGetIntegerv)
+        return;
+
+    GLint count = 0;
+    qglGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    if (count <= 0 || count > 16384)
+        return;
+
+    const char **list = malloc((size_t)count * sizeof(*list));
+    if (!list)
+        return;
+
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        const char *s = (const char *)qglGetStringi(GL_EXTENSIONS, i);
+        if (s && *s)
+            list[n++] = s;
+    }
+    if (n > 1)
+        qsort(list, (size_t)n, sizeof(*list), qgl_ext_cmp);
+
+    qgl_cached_exts = list;
+    qgl_cached_ext_count = n;
+}
+
+static void qgl_cache_extensions_end(void)
+{
+    free(qgl_cached_exts);
+    qgl_cached_exts = NULL;
+    qgl_cached_ext_count = 0;
+}
+
 static bool extension_present(const char *search)
 {
     const char *s, *p;
@@ -773,6 +821,11 @@ static bool extension_present(const char *search)
 
     if (!search || !*search)
         return false;
+
+    if (qgl_cached_exts && qgl_cached_ext_count > 0) {
+        return bsearch(&search, qgl_cached_exts, (size_t)qgl_cached_ext_count,
+                       sizeof(*qgl_cached_exts), qgl_ext_cmp) != NULL;
+    }
 
     if (qglGetStringi) {
         GLint count = 0;
@@ -835,6 +888,7 @@ bool QGL_Init(void)
             Com_EPrintf("Required OpenGL entry points not found\n");
             return false;
         }
+        qgl_cache_extensions_begin();
     }
 
     int non_compat_ver = 0;
@@ -920,6 +974,7 @@ bool QGL_Init(void)
 
             if (func->name) {
                 if (core) {
+                    qgl_cache_extensions_end();
                     Com_EPrintf("Required OpenGL entry points not found\n");
                     return false;
                 }
@@ -938,6 +993,8 @@ bool QGL_Init(void)
 
         gl_config.caps |= sec->caps;
     }
+
+    qgl_cache_extensions_end();
 
     if (gl_config.ver_es) {
         // don't ever attempt to use shaders with GL ES < 3.0, or GLSL ES < 3.0

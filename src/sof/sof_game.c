@@ -233,6 +233,7 @@ typedef struct {
     sof_edict_t     *edicts;
     sof_client_t    *clients;
     int             max_clients;
+    int             edict_alloc_hint;
     int64_t         time_ms;
     int             frame_num;
 
@@ -278,15 +279,25 @@ static q_unused sof_edict_t *sof_edict(int num)
 
 static sof_edict_t *sof_alloc_edict(void)
 {
-    for (int i = g_sof.max_clients + 1; i < SOF_MAX_EDICTS; i++) {
-        sof_edict_t *ent = &g_sof.edicts[i];
-        if (!ent->e.inuse) {
-            memset(ent, 0, sizeof(*ent));
-            ent->e.inuse = true;
-            ent->e.s.number = i;
-            if (i >= g_sof.ge.num_edicts)
-                g_sof.ge.num_edicts = i + 1;
-            return ent;
+    int first = g_sof.max_clients + 1;
+    int start = g_sof.edict_alloc_hint;
+    if (start < first || start >= SOF_MAX_EDICTS)
+        start = first;
+
+    for (int pass = 0; pass < 2; pass++) {
+        int lo = (pass == 0) ? start : first;
+        int hi = (pass == 0) ? SOF_MAX_EDICTS : start;
+        for (int i = lo; i < hi; i++) {
+            sof_edict_t *ent = &g_sof.edicts[i];
+            if (!ent->e.inuse) {
+                memset(ent, 0, sizeof(*ent));
+                ent->e.inuse = true;
+                ent->e.s.number = i;
+                if (i >= g_sof.ge.num_edicts)
+                    g_sof.ge.num_edicts = i + 1;
+                g_sof.edict_alloc_hint = (i + 1 < SOF_MAX_EDICTS) ? (i + 1) : first;
+                return ent;
+            }
         }
     }
     return NULL;
@@ -301,6 +312,8 @@ static void sof_free_edict(sof_edict_t *ent)
     memset(ent, 0, sizeof(*ent));
     ent->e.s.number = num;
     ent->e.inuse = false;
+    if (num > g_sof.max_clients && num < g_sof.edict_alloc_hint)
+        g_sof.edict_alloc_hint = num;
 }
 
 static int sof_try_modelindex(const char *path)
@@ -390,6 +403,9 @@ static bool sof_find_first_seq(const void *raw, size_t len,
     return false;
 }
 
+static bool     g_sof_weapon_anims_cached;
+static uint64_t g_sof_weapon_anims_fs_gen;
+
 static void sof_precache_weapon_anims(void)
 {
     static const char *const kIdle[]   = { "IDLE_B", "IDLE_A", "IDLE", NULL };
@@ -397,12 +413,20 @@ static void sof_precache_weapon_anims(void)
     static const char *const kReload[] = { "RELOAD_B", "RELOAD_A", "RELOAD", "RELOAD_1", NULL };
     static const char *const kReady[]  = { "READY_A", "READY", NULL };
 
-    memset(g_sof_weapon_anims, 0, sizeof(g_sof_weapon_anims));
+    uint64_t fs_gen = FS_GetGeneration();
+    bool need_parse = !g_sof_weapon_anims_cached || (g_sof_weapon_anims_fs_gen != fs_gen);
+    if (need_parse) {
+        memset(g_sof_weapon_anims, 0, sizeof(g_sof_weapon_anims));
+    }
+
     for (int w = 1; w < SOF_WEAP_COUNT; w++) {
         const char *path = g_sof_weapons[w].view_model;
         if (!path || !path[0])
             continue;
         sof_try_modelindex(path);
+
+        if (!need_parse)
+            continue;
 
         void *raw = NULL;
         int len = FS_LoadFile(path, &raw);
@@ -417,6 +441,9 @@ static void sof_precache_weapon_anims(void)
         sof_find_first_seq(raw, (size_t)len, kReady,  &a->ready_first,  &a->ready_count);
         FS_FreeFile(raw);
     }
+
+    g_sof_weapon_anims_cached = true;
+    g_sof_weapon_anims_fs_gen = fs_gen;
 }
 
 static bool sof_is_safe_map_name(const char *name)
@@ -1538,6 +1565,7 @@ static void SoF_SpawnEntities(const char *mapname, const char *entstring, const 
         g_sof.edicts[i].e.s.number = i;
     }
     g_sof.ge.num_edicts = g_sof.max_clients + 1;
+    g_sof.edict_alloc_hint = g_sof.max_clients + 1;
     g_sof.edicts[0].e.inuse = true;
     g_sof.edicts[0].kind = SOF_ENT_WORLD;
     g_sof.edicts[0].e.solid = SOLID_BSP;

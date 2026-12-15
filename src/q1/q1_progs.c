@@ -356,26 +356,53 @@ void Q1_ED_ClearEdict(q1_edict_t *e)
     e->sendinterval = false;
 }
 
+static int         q1_ed_first_free = INT_MAX;
+static int         q1_ed_last_num;
+static const void *q1_ed_last_base;
+
 q1_edict_t *Q1_ED_Alloc(void)
 {
     int i;
     q1_edict_t *e;
 
-    for (i = q1_svs.maxclients + 1; i < q1_sv.num_edicts; i++) {
-        e = Q1_EDICT_NUM(i);
-        // Retail Q1 rule: wait 2 seconds before reusing a freed edict slot
-        if (e->free && (e->freetime < 2.0f || q1_sv.time - e->freetime > 0.5)) {
-            Q1_ED_ClearEdict(e);
-            return e;
-        }
+    if (q1_sv.edicts != q1_ed_last_base || q1_sv.num_edicts < q1_ed_last_num) {
+        q1_ed_first_free = INT_MAX;
+        q1_ed_last_base = q1_sv.edicts;
     }
 
+    int start = q1_svs.maxclients + 1;
+    if (q1_ed_first_free > start)
+        start = q1_ed_first_free;
+
+    bool saw_delayed_free = false;
+    for (i = start; i < q1_sv.num_edicts; i++) {
+        e = Q1_EDICT_NUM(i);
+        // Retail Q1 rule: wait 2 seconds before reusing a freed edict slot
+        if (e->free) {
+            if (e->freetime < 2.0f || q1_sv.time - e->freetime > 0.5) {
+                if (!saw_delayed_free)
+                    q1_ed_first_free = i + 1;
+                Q1_ED_ClearEdict(e);
+                q1_ed_last_num = q1_sv.num_edicts;
+                return e;
+            }
+            if (!saw_delayed_free) {
+                q1_ed_first_free = i;
+                saw_delayed_free = true;
+            }
+        }
+    }
+    if (!saw_delayed_free)
+        q1_ed_first_free = q1_sv.num_edicts;
+
+    i = q1_sv.num_edicts;
     if (i >= q1_sv.max_edicts) {
         // Fallback: reuse any free slot even if recently freed
         for (i = q1_svs.maxclients + 1; i < q1_sv.num_edicts; i++) {
             e = Q1_EDICT_NUM(i);
             if (e->free) {
                 Q1_ED_ClearEdict(e);
+                q1_ed_last_num = q1_sv.num_edicts;
                 return e;
             }
         }
@@ -383,6 +410,7 @@ q1_edict_t *Q1_ED_Alloc(void)
     }
 
     q1_sv.num_edicts++;
+    q1_ed_last_num = q1_sv.num_edicts;
     e = Q1_EDICT_NUM(i);
     memset(e, 0, (size_t)q1_pr.edict_size);
     Q1_ED_ClearEdict(e);
@@ -394,6 +422,9 @@ void Q1_ED_Free(q1_edict_t *ed)
     if (!ed) {
         return;
     }
+    int idx = Q1_NUM_FOR_EDICT(ed);
+    if (idx > q1_svs.maxclients && idx < q1_ed_first_free)
+        q1_ed_first_free = idx;
     Q1_SV_UnlinkEdict(ed);
     ed->free = true;
     ed->v.model = 0;

@@ -1120,61 +1120,18 @@ static void r_mat_miss_record(const char *key, uint8_t kind)
     r_mat_miss_cache[slot].occupied = true;
 }
 
-/* O(1) VFS presence + Bloom filter pre-index for .mat files and PBR/glow
- * companion textures so textures without companions skip up to 126 VFS probes
- * per texture even when a pack contains some companion assets. */
-#define R_MAT_BLOOM_PBR_WORDS   256u /* 16384 bits */
-#define R_MAT_BLOOM_AUX_WORDS    64u /*  4096 bits */
+/* O(1) VFS presence check backed by unified pack + loose-dir stem/ext indices. */
 static uint64_t r_mat_vfs_gen;
 static bool     r_mat_vfs_scanned;
 static bool     r_mat_vfs_any_mat;
-static bool     r_mat_vfs_any_pbr_companion;
-static bool     r_mat_vfs_any_glow_companion;
-static uint64_t r_mat_file_bloom[R_MAT_BLOOM_AUX_WORDS];
-static uint64_t r_mat_pbr_bloom[R_MAT_BLOOM_PBR_WORDS];
-static uint64_t r_mat_glow_bloom[R_MAT_BLOOM_AUX_WORDS];
+static bool     r_mat_vfs_any_pbr_img;
 
 static void r_mat_reset_vfs_presence(void)
 {
     r_mat_vfs_scanned = false;
     r_mat_vfs_gen = 0;
     r_mat_vfs_any_mat = false;
-    r_mat_vfs_any_pbr_companion = false;
-    r_mat_vfs_any_glow_companion = false;
-    memset(r_mat_file_bloom, 0, sizeof(r_mat_file_bloom));
-    memset(r_mat_pbr_bloom, 0, sizeof(r_mat_pbr_bloom));
-    memset(r_mat_glow_bloom, 0, sizeof(r_mat_glow_bloom));
-}
-
-static inline void r_mat_bloom_set(uint64_t *bits, uint32_t num_words, uint64_t h)
-{
-    uint32_t mask = (num_words * 64u) - 1u;
-    uint32_t b1 = (uint32_t)h & mask;
-    uint32_t b2 = (uint32_t)((h >> 32) ^ (h >> 17)) & mask;
-    bits[b1 >> 6] |= (1ULL << (b1 & 63u));
-    bits[b2 >> 6] |= (1ULL << (b2 & 63u));
-}
-
-static inline bool r_mat_bloom_test(const uint64_t *bits, uint32_t num_words, uint64_t h)
-{
-    uint32_t mask = (num_words * 64u) - 1u;
-    uint32_t b1 = (uint32_t)h & mask;
-    uint32_t b2 = (uint32_t)((h >> 32) ^ (h >> 17)) & mask;
-    return ((bits[b1 >> 6] & (1ULL << (b1 & 63u))) != 0ULL) &&
-           ((bits[b2 >> 6] & (1ULL << (b2 & 63u))) != 0ULL);
-}
-
-static bool r_mat_name_has_suffix_ci(const char *stem, size_t stem_len, const char *suf, size_t *out_slen)
-{
-    size_t slen = strlen(suf);
-    if (stem_len <= slen)
-        return false;
-    if (Q_stricmpn(stem + stem_len - slen, suf, slen) == 0) {
-        if (out_slen)
-            *out_slen = slen;
-        return true;
-    }
-    return false;
+    r_mat_vfs_any_pbr_img = false;
 }
 
 static void r_mat_ensure_vfs_presence(void)
@@ -1186,74 +1143,10 @@ static void r_mat_ensure_vfs_presence(void)
     r_mat_reset_vfs_presence();
     r_mat_vfs_scanned = true;
     r_mat_vfs_gen = gen;
-
-    int count = 0;
-    void **files = FS_ListFiles("", ".mat",
-                                FS_SEARCH_SAVEPATH | FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT,
-                                &count);
-    if (files) {
-        char norm[MAX_QPATH];
-        for (int i = 0; i < count; ++i) {
-            const char *s = (const char *)files[i];
-            if (!s || !s[0])
-                continue;
-            r_mat_normalize_stem(s, norm, sizeof(norm));
-            if (norm[0]) {
-                r_mat_vfs_any_mat = true;
-                r_mat_bloom_set(r_mat_file_bloom, R_MAT_BLOOM_AUX_WORDS, r_mat_fnv1a(norm));
-            }
-        }
-        FS_FreeList(files);
-    }
-
-    static const char *const pbr_sufs[] = {
-        "_nh", "_n", "_norm", "_normal", "_bump",
-        "_h", "_height", "_disp",
-        "_orm", "_arm", "_rmo", "_mrao",
-        "_ao", "_occ", "_rough", "_roughness",
-        "_metal", "_metallic", "_spec", "_specular",
-        "_gloss", "_glossiness"
-    };
-    static const char *const glow_sufs[] = { "_emissive", "_glow", "_luma" };
-
-    count = 0;
-    files = FS_ListFiles("", ".ktx2;.dds;.png;.tga;.jpg",
-                         FS_SEARCH_SAVEPATH | FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT,
-                         &count);
-    if (files) {
-        char norm[MAX_QPATH];
-        for (int i = 0; i < count; ++i) {
-            const char *s = (const char *)files[i];
-            if (!s || !s[0])
-                continue;
-            if (!strrchr(s, '_'))
-                continue;
-            r_mat_normalize_stem(s, norm, sizeof(norm));
-            size_t len = strlen(norm);
-            if (!len)
-                continue;
-            size_t slen = 0;
-            for (size_t k = 0; k < q_countof(pbr_sufs); ++k) {
-                if (r_mat_name_has_suffix_ci(norm, len, pbr_sufs[k], &slen)) {
-                    norm[len - slen] = '\0';
-                    r_mat_vfs_any_pbr_companion = true;
-                    r_mat_bloom_set(r_mat_pbr_bloom, R_MAT_BLOOM_PBR_WORDS, r_mat_fnv1a(norm));
-                    goto next_companion_file;
-                }
-            }
-            for (size_t k = 0; k < q_countof(glow_sufs); ++k) {
-                if (r_mat_name_has_suffix_ci(norm, len, glow_sufs[k], &slen)) {
-                    norm[len - slen] = '\0';
-                    r_mat_vfs_any_glow_companion = true;
-                    r_mat_bloom_set(r_mat_glow_bloom, R_MAT_BLOOM_AUX_WORDS, r_mat_fnv1a(norm));
-                    break;
-                }
-            }
-next_companion_file:
-            ;
-        }
-        FS_FreeList(files);
-    }
+    r_mat_vfs_any_mat = FS_HasAnyFileWithExt(FS_EXT_BIT_MAT, FS_TYPE_ANY);
+    r_mat_vfs_any_pbr_img = FS_HasAnyFileWithExt(
+        FS_EXT_BIT_KTX2 | FS_EXT_BIT_DDS | FS_EXT_BIT_PNG | FS_EXT_BIT_TGA | FS_EXT_BIT_JPG,
+        FS_TYPE_ANY);
 }
 
 static bool r_mat_probe_image_stem(const char *stem, char *out_path, size_t out_size)
@@ -1261,10 +1154,24 @@ static bool r_mat_probe_image_stem(const char *stem, char *out_path, size_t out_
     if (!stem || !stem[0] || strchr(stem, '*') || strchr(stem, '?')) {
         return false;
     }
-    static const char *const exts[] = { "ktx2", "dds", "png", "tga", "jpg" };
+    static const struct { const char *ext; uint32_t bit; } exts[] = {
+        { "ktx2", FS_EXT_BIT_KTX2 },
+        { "dds",  FS_EXT_BIT_DDS  },
+        { "png",  FS_EXT_BIT_PNG  },
+        { "tga",  FS_EXT_BIT_TGA  },
+        { "jpg",  FS_EXT_BIT_JPG  },
+    };
+    const uint32_t stem_exts = FS_QueryStemExts(stem, FS_TYPE_ANY);
+    if ((stem_exts & (FS_EXT_BIT_KTX2 | FS_EXT_BIT_DDS | FS_EXT_BIT_PNG |
+                      FS_EXT_BIT_TGA | FS_EXT_BIT_JPG)) == 0u) {
+        return false;
+    }
     char candidate[MAX_QPATH];
     for (size_t i = 0; i < q_countof(exts); ++i) {
-        if (Q_snprintf(candidate, sizeof(candidate), "%s.%s", stem, exts[i]) >= sizeof(candidate)) {
+        if (!(stem_exts & exts[i].bit)) {
+            continue;
+        }
+        if (Q_snprintf(candidate, sizeof(candidate), "%s.%s", stem, exts[i].ext) >= sizeof(candidate)) {
             continue;
         }
         if (FS_FileExistsEx(candidate, FS_TYPE_ANY)) {
@@ -1293,7 +1200,7 @@ bool R_Material_LoadMatFile(const char *base_name, r_mat_override_t *out)
     char stem[MAX_QPATH];
     r_mat_normalize_stem(base_name, stem, sizeof(stem));
     if (!stem[0] || strchr(stem, '*') || strchr(stem, '?') ||
-        !r_mat_bloom_test(r_mat_file_bloom, R_MAT_BLOOM_AUX_WORDS, r_mat_fnv1a(stem)) ||
+        !(FS_QueryStemExts(stem, FS_TYPE_ANY) & FS_EXT_BIT_MAT) ||
         r_mat_miss_check(stem, 1)) {
         return false;
     }
@@ -1376,11 +1283,8 @@ bool R_Material_DiscoverCompanions(const char *base_name, imagetype_t type,
     }
 
     r_mat_ensure_vfs_presence();
-    const uint64_t stem_hash = r_mat_fnv1a(stem);
-    const bool may_have_pbr = r_mat_vfs_any_pbr_companion &&
-                              r_mat_bloom_test(r_mat_pbr_bloom, R_MAT_BLOOM_PBR_WORDS, stem_hash);
-    const bool may_have_glow = r_mat_vfs_any_glow_companion &&
-                               r_mat_bloom_test(r_mat_glow_bloom, R_MAT_BLOOM_AUX_WORDS, stem_hash);
+    const bool may_have_pbr = r_mat_vfs_any_pbr_img;
+    const bool may_have_glow = r_mat_vfs_any_pbr_img;
     if (!may_have_pbr && !may_have_glow) {
         if (!out->any_pbr_found) {
             r_mat_miss_record(stem, 2);

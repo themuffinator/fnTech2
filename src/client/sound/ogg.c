@@ -200,6 +200,9 @@ static void ogg_open_cancel_and_wait(void)
 static bool ogg_can_async_open(void);
 static bool ogg_use_async_decode(void);
 static void ogg_async_kick(void);
+static void ogg_ensure_decoder_init(void);
+static void ogg_ensure_tracks_loaded(void);
+static bool ogg_formats_inited;
 static bool ogg_tracks_loaded;
 
 static float ogg_effective_volume(void)
@@ -372,6 +375,41 @@ static void init_formats(void)
     Q_strlcat(extensions, ".mid;.midi", sizeof(extensions));
 
     Com_DPrintf("Supported music formats: %s\n", extensions);
+}
+
+static void ogg_ensure_decoder_init(void)
+{
+    if (!ogg_formats_inited) {
+        init_formats();
+        ogg_formats_inited = true;
+    }
+    if (!ogg_async_ring) {
+        ogg_async_ring = S_AsyncStream_Create(S_ASYNC_STREAM_LOOKAHEAD_BLOCKS);
+    }
+    if (!ogg_pkt) {
+        Q_assert(ogg_pkt = av_packet_alloc());
+    }
+    if (!ogg_frame_in) {
+        Q_assert(ogg_frame_in = av_frame_alloc());
+    }
+    if (!ogg_frame_out) {
+        Q_assert(ogg_frame_out = av_frame_alloc());
+    }
+    if (!ogg_swr_ctx) {
+        Q_assert(ogg_swr_ctx = swr_alloc());
+    }
+}
+
+static void ogg_ensure_tracks_loaded(void)
+{
+    if (!ogg_formats_inited) {
+        init_formats();
+        ogg_formats_inited = true;
+    }
+    if (!ogg_tracks_loaded) {
+        OGG_LoadTrackList();
+        ogg_tracks_loaded = true;
+    }
 }
 
 static const avformat_t *find_format(const char *ext)
@@ -891,6 +929,8 @@ static bool ogg_play_vfs(const char *vfs_path)
     if (ogg_is_midi_ext(COM_FileExtension(vfs_path)))
         return ogg_play_midi_vfs(vfs_path);
 
+    ogg_ensure_decoder_init();
+
     avf = find_format(COM_FileExtension(vfs_path));
     if (!avf)
         return false;
@@ -1218,6 +1258,8 @@ static bool ogg_play(const char *path)
     if (ogg_is_midi_ext(COM_FileExtension(path)))
         return ogg_play_midi_os(path);
 
+    ogg_ensure_decoder_init();
+
     avf = find_format(COM_FileExtension(path));
     if (!avf) {
         Com_EPrintf("Bad filename: %s\n", path);
@@ -1412,7 +1454,10 @@ static const char *lookup_numeric_track(int track)
 
 static const char *lookup_track_path(const char *name)
 {
-    if (!trackcount || !name || !name[0])
+    if (!name || !name[0])
+        return NULL;
+    ogg_ensure_tracks_loaded();
+    if (!trackcount)
         return NULL;
 
     /* Heretic II game modules may supply "<track> <mode>" in H2_CS_CDTRACK. */
@@ -1664,6 +1709,7 @@ static const char *ogg_resolve_menu_track(void)
 
 static bool ogg_play_shuffled(void)
 {
+    ogg_ensure_tracks_loaded();
     if (!trackcount || !tracklist)
         return false;
     for (int i = 0; i < trackcount; i++) {
@@ -1697,12 +1743,15 @@ void OGG_Play(void)
             return;
 
         if (!ogg_is_active() && !ogg_open_job_active) {
-            if (ogg_shuffle && ogg_shuffle->integer && trackcount > 0 && ogg_external_active) {
-                ogg.loops_remaining = -1;
-                ogg.track_volume = 1.0f;
-                if (ogg_play_shuffled() && s_api)
-                    s_api->drop_raw_samples();
-                return;
+            if (ogg_shuffle && ogg_shuffle->integer && ogg_external_active) {
+                ogg_ensure_tracks_loaded();
+                if (trackcount > 0) {
+                    ogg.loops_remaining = -1;
+                    ogg.track_volume = 1.0f;
+                    if (ogg_play_shuffled() && s_api)
+                        s_api->drop_raw_samples();
+                    return;
+                }
             }
             if (ogg_external_active && ogg_external_track[0]) {
                 char saved_track[MAX_QPATH];
@@ -1729,7 +1778,10 @@ void OGG_Play(void)
         if (!force && ogg_ignoretrack0 && ogg_ignoretrack0->integer) {
             if (ogg_is_active() || ogg_open_job_active)
                 return;
-            if (!ogg_enable->integer || !ogg_shuffle->integer || !trackcount)
+            if (!ogg_enable->integer || !ogg_shuffle->integer)
+                return;
+            ogg_ensure_tracks_loaded();
+            if (!trackcount)
                 return;
         } else {
             OGG_Stop();
@@ -1764,8 +1816,16 @@ void OGG_Play(void)
         }
     }
 
-    if (!force && ogg_shuffle->integer && trackcount) {
-        (void)ogg_play_shuffled();
+    if (!force && ogg_shuffle->integer) {
+        ogg_ensure_tracks_loaded();
+        if (trackcount) {
+            (void)ogg_play_shuffled();
+        } else {
+            bool opener_set_loop = false;
+            if (!ogg_open_track_any(s, ogg_profile_allows_vfs_music(), &opener_set_loop)) {
+                Com_DPrintf("No such track: %s\n", s);
+            }
+        }
     } else {
         bool opener_set_loop = false;
         if (!ogg_open_track_any(s, ogg_profile_allows_vfs_music(), &opener_set_loop)) {
@@ -1858,8 +1918,10 @@ static bool ogg_play_named_internal(const char *track_name,
 
     if (ogg_is_active() || ogg_open_job_active) {
         ogg_close();
-        av_frame_unref(ogg_frame_in);
-        av_frame_unref(ogg_frame_out);
+        if (ogg_frame_in)
+            av_frame_unref(ogg_frame_in);
+        if (ogg_frame_out)
+            av_frame_unref(ogg_frame_out);
         if (ogg_swr_ctx)
             swr_close(ogg_swr_ctx);
         ogg_swr_draining = false;
@@ -2853,6 +2915,10 @@ static int tracklist_cmp(const void *a, const void *b)
 
 void OGG_LoadTrackList(void)
 {
+    if (!ogg_formats_inited) {
+        init_formats();
+        ogg_formats_inited = true;
+    }
     if (!*extensions)
         return;
 
@@ -2883,6 +2949,7 @@ void OGG_LoadTrackList(void)
     if (trackcount > 1)
         qsort(tracklist, trackcount, sizeof(tracklist[0]), tracklist_cmp);
 
+    ogg_tracks_loaded = true;
     Com_DPrintf("Found %d music tracks.\n", trackcount);
 }
 
@@ -2954,6 +3021,7 @@ static void OGG_Info_f(void)
 
 static void OGG_List_f(void)
 {
+    ogg_ensure_tracks_loaded();
     if (!trackcount || !tracklist) {
         Com_Printf("No music tracks found.\n");
         return;
@@ -2985,6 +3053,7 @@ static void OGG_Cmd_c(genctx_t *ctx, int argnum)
     }
 
     if (argnum == 2 && !strcmp(Cmd_Argv(1), "play")) {
+        ogg_ensure_tracks_loaded();
         ctx->ignorecase = true;
         for (int i = 0; i < trackcount; i++)
             Prompt_AddMatch(ctx, *HashMap_GetKey(const char *, trackmap, i));
@@ -3003,6 +3072,7 @@ static void OGG_StepTrack(int delta)
         return;
     }
 
+    ogg_ensure_tracks_loaded();
     if (trackcount <= 0 || !tracklist) {
         ogg_manual_play = false;
         ogg.autotrack[0] = 0;
@@ -3358,21 +3428,11 @@ void OGG_Init(void)
 
     Cmd_Register(c_ogg);
 
-    init_formats();
-
+    /* Defer FFmpeg probing, decoder allocation, and recursive music directory
+     * enumeration until music playback or track browsing is actually requested. */
+    ogg_formats_inited = false;
     ogg_tracks_loaded = false;
-    if (ogg_enable->integer) {
-        OGG_LoadTrackList();
-        ogg_tracks_loaded = true;
-    }
-
-    ogg_async_ring = S_AsyncStream_Create(S_ASYNC_STREAM_LOOKAHEAD_BLOCKS);
     ogg.track_volume = 1.0f;
-
-    Q_assert(ogg_pkt = av_packet_alloc());
-    Q_assert(ogg_frame_in = av_frame_alloc());
-    Q_assert(ogg_frame_out = av_frame_alloc());
-    Q_assert(ogg_swr_ctx = swr_alloc());
 }
 
 void OGG_Shutdown(void)
@@ -3406,4 +3466,5 @@ void OGG_Shutdown(void)
 
     free_track_list();
     ogg_tracks_loaded = false;
+    ogg_formats_inited = false;
 }

@@ -21,6 +21,7 @@ Copyright (C) 2026
 #include "renderer/fog_params.h"
 #include "renderer/light_cookies.h"
 #include "renderer/light_cluster.h"
+#include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
 
 #include <stdlib.h>
@@ -416,6 +417,31 @@ typedef struct {
 } vk_shadow_caster_gpu_cache_t;
 
 typedef struct {
+    bool                    in_use;
+    shadow_storage_family_t storage_family;
+    VkFormat                depth_format;
+    VkFormat                moment_format;
+    VkRenderPass            render_pass;
+    VkRenderPass            render_pass_load;
+    bool                    pipelines_built;
+    VkPipeline              pipeline;
+    VkPipeline              pipeline_cull;
+    VkPipeline              alpha_pipeline;
+    VkPipeline              world_pipeline;
+    VkPipeline              world_pipeline_cull;
+    VkPipeline              world_alpha_pipeline;
+    VkPipeline              bmodel_pipeline;
+    VkPipeline              bmodel_pipeline_cull;
+    VkPipeline              bmodel_alpha_pipeline;
+    VkPipeline              md2_pipeline;
+    VkPipeline              md2_pipeline_cull;
+    VkPipeline              md5_pipeline;
+    VkPipeline              md5_pipeline_cull;
+} vk_shadow_pipe_cache_entry_t;
+
+#define VK_SHADOW_PIPE_CACHE_SLOTS 4
+
+typedef struct {
     vk_context_t *ctx;
     const refdef_t *current_fd;
     shadow_frontend_policy_t policy;
@@ -430,6 +456,16 @@ typedef struct {
     bool world_rendered_this_frame;
     bool uniform_dirty;
     uint32_t sun_cascade_mask;
+
+    /* Device-lifetime shared samplers, layouts, render passes, and pipelines.
+     * Resolution pools borrow handles from this cache so pool grow/shrink never
+     * recompiles shadow pipelines or destroys active layouts/render passes. */
+    VkSampler shared_sampler;
+    VkSampler shared_compare_sampler;
+    VkPipelineLayout shared_pipeline_layout;
+    VkPipelineLayout shared_md5_pipeline_layout;
+    vk_shadow_pipe_cache_entry_t pipe_cache[VK_SHADOW_PIPE_CACHE_SLOTS];
+    bool cluster_pipeline_attempted;
 
     VkFormat depth_format;
     VkFormat moment_format;
@@ -2651,6 +2687,61 @@ static void VK_Shadow_DestroySlot(VkDevice device, vk_shadow_pool_slot_t *slot,
     slot->layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
+static void VK_Shadow_DestroySharedPipeCache(void)
+{
+    if (!vk_shadow.ctx || !vk_shadow.ctx->device) {
+        memset(vk_shadow.pipe_cache, 0, sizeof(vk_shadow.pipe_cache));
+        vk_shadow.shared_sampler = VK_NULL_HANDLE;
+        vk_shadow.shared_compare_sampler = VK_NULL_HANDLE;
+        vk_shadow.shared_pipeline_layout = VK_NULL_HANDLE;
+        vk_shadow.shared_md5_pipeline_layout = VK_NULL_HANDLE;
+        return;
+    }
+    VkDevice device = vk_shadow.ctx->device;
+    for (uint32_t i = 0; i < VK_SHADOW_PIPE_CACHE_SLOTS; ++i) {
+        vk_shadow_pipe_cache_entry_t *e = &vk_shadow.pipe_cache[i];
+        if (!e->in_use) {
+            continue;
+        }
+        VkPipeline *pipes[] = {
+            &e->pipeline, &e->pipeline_cull, &e->alpha_pipeline,
+            &e->world_pipeline, &e->world_pipeline_cull, &e->world_alpha_pipeline,
+            &e->bmodel_pipeline, &e->bmodel_pipeline_cull, &e->bmodel_alpha_pipeline,
+            &e->md2_pipeline, &e->md2_pipeline_cull,
+            &e->md5_pipeline, &e->md5_pipeline_cull,
+        };
+        for (size_t k = 0; k < q_countof(pipes); ++k) {
+            if (*pipes[k]) {
+                vkDestroyPipeline(device, *pipes[k], NULL);
+                *pipes[k] = VK_NULL_HANDLE;
+            }
+        }
+        if (e->render_pass_load) {
+            vkDestroyRenderPass(device, e->render_pass_load, NULL);
+        }
+        if (e->render_pass) {
+            vkDestroyRenderPass(device, e->render_pass, NULL);
+        }
+        memset(e, 0, sizeof(*e));
+    }
+    if (vk_shadow.shared_md5_pipeline_layout) {
+        vkDestroyPipelineLayout(device, vk_shadow.shared_md5_pipeline_layout, NULL);
+        vk_shadow.shared_md5_pipeline_layout = VK_NULL_HANDLE;
+    }
+    if (vk_shadow.shared_pipeline_layout) {
+        vkDestroyPipelineLayout(device, vk_shadow.shared_pipeline_layout, NULL);
+        vk_shadow.shared_pipeline_layout = VK_NULL_HANDLE;
+    }
+    if (vk_shadow.shared_compare_sampler) {
+        vkDestroySampler(device, vk_shadow.shared_compare_sampler, NULL);
+        vk_shadow.shared_compare_sampler = VK_NULL_HANDLE;
+    }
+    if (vk_shadow.shared_sampler) {
+        vkDestroySampler(device, vk_shadow.shared_sampler, NULL);
+        vk_shadow.shared_sampler = VK_NULL_HANDLE;
+    }
+}
+
 static void VK_Shadow_DestroyResourceBundle(vk_shadow_resources_t *res)
 {
     if (!res || !vk_shadow.ctx || !vk_shadow.ctx->device) {
@@ -2664,37 +2755,9 @@ static void VK_Shadow_DestroyResourceBundle(vk_shadow_resources_t *res)
     for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT; s++) {
         VK_Shadow_DestroySlot(device, &res->slots[s], res->page_capacity);
     }
-    VkPipeline *pipelines[] = {
-        &res->pipeline, &res->pipeline_cull, &res->alpha_pipeline,
-        &res->world_pipeline, &res->world_pipeline_cull, &res->world_alpha_pipeline,
-        &res->bmodel_pipeline, &res->bmodel_pipeline_cull, &res->bmodel_alpha_pipeline,
-        &res->md2_pipeline, &res->md2_pipeline_cull,
-        &res->md5_pipeline, &res->md5_pipeline_cull,
-    };
-    for (size_t i = 0; i < q_countof(pipelines); i++) {
-        if (*pipelines[i]) {
-            vkDestroyPipeline(device, *pipelines[i], NULL);
-            *pipelines[i] = VK_NULL_HANDLE;
-        }
-    }
-    if (res->md5_pipeline_layout) {
-        vkDestroyPipelineLayout(device, res->md5_pipeline_layout, NULL);
-    }
-    if (res->pipeline_layout) {
-        vkDestroyPipelineLayout(device, res->pipeline_layout, NULL);
-    }
-    if (res->render_pass_load) {
-        vkDestroyRenderPass(device, res->render_pass_load, NULL);
-    }
-    if (res->render_pass) {
-        vkDestroyRenderPass(device, res->render_pass, NULL);
-    }
-    if (res->sampler) {
-        vkDestroySampler(device, res->sampler, NULL);
-    }
-    if (res->compare_sampler) {
-        vkDestroySampler(device, res->compare_sampler, NULL);
-    }
+    /* Pipelines, layouts, render passes, and depth/compare samplers are owned
+     * by vk_shadow's device-lifetime shared cache; only per-pool moment_sampler
+     * (whose maxLod depends on resolution mip_levels) is owned by the bundle. */
     if (res->moment_sampler) {
         vkDestroySampler(device, res->moment_sampler, NULL);
     }
@@ -2732,9 +2795,7 @@ static bool VK_Shadow_RetireResourceBundle(vk_shadow_resources_t *retired)
     if (!retired) {
         return true;
     }
-    bool has_any = retired->pipeline || retired->render_pass ||
-                   retired->render_pass_load || retired->sampler ||
-                   retired->pipeline_layout;
+    bool has_any = retired->moment_sampler != VK_NULL_HANDLE;
     for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT && !has_any; s++) {
         if (retired->slots[s].image || retired->slots[s].moment_image ||
             retired->slots[s].static_image || retired->slots[s].static_moment_image) {
@@ -2898,156 +2959,180 @@ static bool VK_Shadow_CreateRenderPassOne(VkDevice device,
                            "vkCreateRenderPass(shadow)");
 }
 
-static bool VK_Shadow_CreateOnePipeline(
-    VkDevice device, VkPipelineLayout layout,
-    VkShaderModule vert_mod, VkShaderModule frag_mod,
-    const VkVertexInputBindingDescription *bindings, uint32_t binding_count,
-    const VkVertexInputAttributeDescription *attrs, uint32_t attr_count,
-    VkCullModeFlags cull_mode, VkPipeline *out_pipeline, const char *label)
+static bool VK_Shadow_EnsureSharedSamplersAndLayouts(VkDevice device)
 {
-    VkPipelineShaderStageCreateInfo stages[2] = {
-        {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .stage = VK_SHADER_STAGE_VERTEX_BIT,
-            .module = vert_mod,
-            .pName = "main",
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-            .module = frag_mod,
-            .pName = "main",
-        },
-    };
-    const uint32_t stage_count = frag_mod ? 2u : 1u;
-    VkPipelineVertexInputStateCreateInfo vertex_input = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = binding_count,
-        .pVertexBindingDescriptions = bindings,
-        .vertexAttributeDescriptionCount = attr_count,
-        .pVertexAttributeDescriptions = attrs,
-    };
-    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-    };
-    VkPipelineViewportStateCreateInfo viewport_state = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-        .viewportCount = 1,
-        .scissorCount = 1,
-    };
-    VkPipelineRasterizationStateCreateInfo raster = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-        .polygonMode = VK_POLYGON_MODE_FILL,
-        .cullMode = cull_mode,
-        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        .depthBiasEnable = VK_TRUE,
-        .lineWidth = 1.0f,
-    };
-    VkPipelineMultisampleStateCreateInfo multisample = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
-    };
-    VkPipelineDepthStencilStateCreateInfo depth = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-        .depthTestEnable = VK_TRUE,
-        .depthWriteEnable = VK_TRUE,
-        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
-    };
-    VkPipelineColorBlendAttachmentState blend_attachment = {
-        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
-                          VK_COLOR_COMPONENT_G_BIT |
-                          VK_COLOR_COMPONENT_B_BIT |
-                          VK_COLOR_COMPONENT_A_BIT,
-    };
-    const bool moment = vk_shadow.storage_family == SHADOW_STORAGE_MOMENT;
-    VkPipelineColorBlendStateCreateInfo blend = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = moment ? 1u : 0u,
-        .pAttachments = moment ? &blend_attachment : NULL,
-    };
-    VkDynamicState states[] = {
-        VK_DYNAMIC_STATE_VIEWPORT,
-        VK_DYNAMIC_STATE_SCISSOR,
-        VK_DYNAMIC_STATE_DEPTH_BIAS,
-    };
-    VkPipelineDynamicStateCreateInfo dynamic = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = q_countof(states),
-        .pDynamicStates = states,
-    };
-    VkGraphicsPipelineCreateInfo info = {
-        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount = stage_count,
-        .pStages = stages,
-        .pVertexInputState = &vertex_input,
-        .pInputAssemblyState = &input_assembly,
-        .pViewportState = &viewport_state,
-        .pRasterizationState = &raster,
-        .pMultisampleState = &multisample,
-        .pDepthStencilState = &depth,
-        .pColorBlendState = &blend,
-        .pDynamicState = &dynamic,
-        .layout = layout,
-        .renderPass = vk_shadow.render_pass,
-        .subpass = 0,
-    };
-    return VK_Shadow_Check(vkCreateGraphicsPipelines(
-                               device, vk_shadow.ctx->pipeline_cache, 1, &info,
-                               NULL, out_pipeline),
-                           label);
+    if (!vk_shadow.shared_sampler) {
+        VkSamplerCreateInfo sampler_info = {
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = VK_FILTER_NEAREST,
+            .minFilter = VK_FILTER_NEAREST,
+            .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .compareEnable = VK_FALSE,
+            .minLod = 0.0f,
+            .maxLod = 0.0f,
+            .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+        };
+        if (!VK_Shadow_Check(vkCreateSampler(device, &sampler_info, NULL,
+                                             &vk_shadow.shared_sampler),
+                             "vkCreateSampler(shadow depth sampler)")) {
+            return false;
+        }
+    }
+    if (!vk_shadow.shared_compare_sampler) {
+        const VkFilter depth_filter = vk_shadow.depth_linear_filtering
+            ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        VkSamplerCreateInfo compare_sampler_info = {
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = depth_filter,
+            .minFilter = depth_filter,
+            .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .compareEnable = VK_TRUE,
+            .compareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+            .minLod = 0.0f,
+            .maxLod = 0.0f,
+            .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+        };
+        if (!VK_Shadow_Check(vkCreateSampler(device, &compare_sampler_info, NULL,
+                                             &vk_shadow.shared_compare_sampler),
+                             "vkCreateSampler(shadow compare sampler)")) {
+            return false;
+        }
+    }
+    if (!vk_shadow.shared_pipeline_layout) {
+        VkPushConstantRange push = {
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            .offset = 0,
+            .size = sizeof(vk_shadow_push_t),
+        };
+        VkPipelineLayoutCreateInfo layout_info = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 1,
+            .pSetLayouts = &vk_shadow.material_descriptor_set_layout,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &push,
+        };
+        if (!VK_Shadow_Check(vkCreatePipelineLayout(device, &layout_info, NULL,
+                                                    &vk_shadow.shared_pipeline_layout),
+                             "vkCreatePipelineLayout(shadow)")) {
+            return false;
+        }
+    }
+    if (!vk_shadow.shared_md5_pipeline_layout) {
+        VkPushConstantRange push = {
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            .offset = 0,
+            .size = sizeof(vk_shadow_push_t),
+        };
+        VkDescriptorSetLayout md5_set_layouts[2] = {
+            vk_shadow.material_descriptor_set_layout,
+            vk_shadow.md5_descriptor_set_layout,
+        };
+        VkPipelineLayoutCreateInfo md5_layout_info = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = q_countof(md5_set_layouts),
+            .pSetLayouts = md5_set_layouts,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &push,
+        };
+        if (!VK_Shadow_Check(vkCreatePipelineLayout(device, &md5_layout_info, NULL,
+                                                    &vk_shadow.shared_md5_pipeline_layout),
+                             "vkCreatePipelineLayout(shadow md5)")) {
+            return false;
+        }
+    }
+    return true;
 }
 
-static bool VK_Shadow_CreateShaderModule(VkDevice device, const uint32_t *code,
-                                         size_t size, VkShaderModule *out_mod,
+static vk_shadow_pipe_cache_entry_t *VK_Shadow_GetOrCreatePipeCacheEntry(
+    VkDevice device, shadow_storage_family_t storage,
+    VkFormat depth_format, VkFormat moment_format)
+{
+    const VkFormat key_moment = (storage == SHADOW_STORAGE_MOMENT)
+        ? moment_format : VK_FORMAT_UNDEFINED;
+    for (uint32_t i = 0; i < VK_SHADOW_PIPE_CACHE_SLOTS; ++i) {
+        vk_shadow_pipe_cache_entry_t *e = &vk_shadow.pipe_cache[i];
+        if (e->in_use && e->storage_family == storage &&
+            e->depth_format == depth_format && e->moment_format == key_moment) {
+            return e;
+        }
+    }
+    vk_shadow_pipe_cache_entry_t *slot = NULL;
+    for (uint32_t i = 0; i < VK_SHADOW_PIPE_CACHE_SLOTS; ++i) {
+        if (!vk_shadow.pipe_cache[i].in_use) {
+            slot = &vk_shadow.pipe_cache[i];
+            break;
+        }
+    }
+    if (!slot) {
+        return NULL;
+    }
+
+    const shadow_storage_family_t saved_storage = vk_shadow.storage_family;
+    const VkFormat saved_depth = vk_shadow.depth_format;
+    const VkFormat saved_moment = vk_shadow.moment_format;
+    vk_shadow.storage_family = storage;
+    vk_shadow.depth_format = depth_format;
+    vk_shadow.moment_format = moment_format;
+
+    VkRenderPass rp_clear = VK_NULL_HANDLE;
+    VkRenderPass rp_load = VK_NULL_HANDLE;
+    bool ok = VK_Shadow_CreateRenderPassOne(device, VK_ATTACHMENT_LOAD_OP_CLEAR, &rp_clear) &&
+              VK_Shadow_CreateRenderPassOne(device, VK_ATTACHMENT_LOAD_OP_LOAD, &rp_load);
+
+    vk_shadow.storage_family = saved_storage;
+    vk_shadow.depth_format = saved_depth;
+    vk_shadow.moment_format = saved_moment;
+
+    if (!ok) {
+        if (rp_load) vkDestroyRenderPass(device, rp_load, NULL);
+        if (rp_clear) vkDestroyRenderPass(device, rp_clear, NULL);
+        return NULL;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    slot->in_use = true;
+    slot->storage_family = storage;
+    slot->depth_format = depth_format;
+    slot->moment_format = key_moment;
+    slot->render_pass = rp_clear;
+    slot->render_pass_load = rp_load;
+    return slot;
+}
+
+static bool VK_Shadow_CreateShaderModule(VkDevice device,
+                                         const uint32_t *code,
+                                         size_t code_size,
+                                         VkShaderModule *out_module,
                                          const char *label)
 {
-    VkShaderModuleCreateInfo info = {
+    VkShaderModuleCreateInfo ci = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = size,
+        .codeSize = code_size,
         .pCode = code,
     };
-    return VK_Shadow_Check(vkCreateShaderModule(device, &info, NULL, out_mod),
-                           label);
+    return VK_Shadow_Check(vkCreateShaderModule(device, &ci, NULL, out_module), label);
 }
 
-static bool VK_Shadow_CreatePipelines(VkDevice device)
+static bool VK_Shadow_BuildPipeCacheEntryPipelines(VkDevice device,
+                                                  vk_shadow_pipe_cache_entry_t *entry)
 {
-    VkPushConstantRange push = {
-        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        .offset = 0,
-        .size = sizeof(vk_shadow_push_t),
-    };
-    VkPipelineLayoutCreateInfo layout_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1,
-        .pSetLayouts = &vk_shadow.material_descriptor_set_layout,
-        .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &push,
-    };
-    if (!VK_Shadow_Check(vkCreatePipelineLayout(device, &layout_info, NULL,
-                                                &vk_shadow.pipeline_layout),
-                         "vkCreatePipelineLayout(shadow)")) {
+    if (!entry || !entry->in_use) {
+        return false;
+    }
+    if (entry->pipelines_built) {
+        return true;
+    }
+    if (!VK_Shadow_EnsureSharedSamplersAndLayouts(device)) {
         return false;
     }
 
-    VkDescriptorSetLayout md5_set_layouts[2] = {
-        vk_shadow.material_descriptor_set_layout,
-        vk_shadow.md5_descriptor_set_layout,
-    };
-    VkPipelineLayoutCreateInfo md5_layout_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = q_countof(md5_set_layouts),
-        .pSetLayouts = md5_set_layouts,
-        .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &push,
-    };
-    if (!VK_Shadow_Check(vkCreatePipelineLayout(device, &md5_layout_info, NULL,
-                                                &vk_shadow.md5_pipeline_layout),
-                         "vkCreatePipelineLayout(shadow md5)")) {
-        return false;
-    }
-
+    const uint64_t t_pipe = R_LoadPerf_BeginStage();
     VkShaderModule vert = VK_NULL_HANDLE;
     VkShaderModule bmodel_vert = VK_NULL_HANDLE;
     VkShaderModule md2_vert = VK_NULL_HANDLE;
@@ -3074,7 +3159,7 @@ static bool VK_Shadow_CreatePipelines(VkDevice device)
         goto done;
     }
 
-    const bool moment = vk_shadow.storage_family == SHADOW_STORAGE_MOMENT;
+    const bool moment = (entry->storage_family == SHADOW_STORAGE_MOMENT);
     if (moment && !VK_Shadow_CreateShaderModule(
                       device, vk_shadow_moment_frag_spv,
                       vk_shadow_moment_frag_spv_size, &frag,
@@ -3090,61 +3175,21 @@ static bool VK_Shadow_CreatePipelines(VkDevice device)
         goto done;
     }
 
-    // 1. CPU-streamed fallback & bounds box pipelines (stride 20 B)
+    /* Vertex input templates for all 5 shadow draw layouts */
     VkVertexInputBindingDescription cpu_binding = {
-        .binding = 0,
-        .stride = sizeof(vk_shadow_vertex_t),
+        .binding = 0, .stride = sizeof(vk_shadow_vertex_t),
         .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
     VkVertexInputAttributeDescription pos_uv_attrs[2] = {
         { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = 0 },
         { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 12 },
     };
-    if (!VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, frag, &cpu_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_NONE, &vk_shadow.pipeline,
-                                     "shadow cpu") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, frag, &cpu_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_BACK_BIT, &vk_shadow.pipeline_cull,
-                                     "shadow cpu cull") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, alpha_frag, &cpu_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_NONE, &vk_shadow.alpha_pipeline,
-                                     "shadow cpu alpha")) {
-        goto done;
-    }
-
-    // 2. GPU static BSP world pipelines (vk_world.vertex_buffer, stride 52 B)
     uint32_t world_stride = 52;
     VK_World_GetStaticVertexBuffer(&world_stride);
     VkVertexInputBindingDescription world_binding = {
-        .binding = 0,
-        .stride = world_stride,
+        .binding = 0, .stride = world_stride,
         .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
-    if (!VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, frag, &world_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_NONE, &vk_shadow.world_pipeline,
-                                     "shadow world") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, frag, &world_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_BACK_BIT, &vk_shadow.world_pipeline_cull,
-                                     "shadow world cull") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     vert, alpha_frag, &world_binding, 1,
-                                     pos_uv_attrs, q_countof(pos_uv_attrs),
-                                     VK_CULL_MODE_NONE, &vk_shadow.world_alpha_pipeline,
-                                     "shadow world alpha")) {
-        goto done;
-    }
-
-    // 3. GPU inline brush model pipelines (stride 48 B + 64 B instance)
     VkVertexInputBindingDescription bmodel_bindings[2] = {
         { .binding = 0, .stride = 48, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX },
         { .binding = 1, .stride = sizeof(vk_shadow_gpu_instance_t), .inputRate = VK_VERTEX_INPUT_RATE_INSTANCE },
@@ -3157,25 +3202,6 @@ static bool VK_Shadow_CreatePipelines(VkDevice device)
         { .location = 4, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 32 },
         { .location = 5, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 48 },
     };
-    if (!VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     bmodel_vert, frag, bmodel_bindings,
-                                     q_countof(bmodel_bindings), bmodel_attrs,
-                                     q_countof(bmodel_attrs), VK_CULL_MODE_NONE,
-                                     &vk_shadow.bmodel_pipeline, "shadow bmodel") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     bmodel_vert, frag, bmodel_bindings,
-                                     q_countof(bmodel_bindings), bmodel_attrs,
-                                     q_countof(bmodel_attrs), VK_CULL_MODE_BACK_BIT,
-                                     &vk_shadow.bmodel_pipeline_cull, "shadow bmodel cull") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     bmodel_vert, alpha_frag, bmodel_bindings,
-                                     q_countof(bmodel_bindings), bmodel_attrs,
-                                     q_countof(bmodel_attrs), VK_CULL_MODE_NONE,
-                                     &vk_shadow.bmodel_alpha_pipeline, "shadow bmodel alpha")) {
-        goto done;
-    }
-
-    // 4. GPU MD2/MD3 pipelines (two frame offsets @ stride 24 B + 64 B instance)
     VkVertexInputBindingDescription md2_bindings[3] = {
         { .binding = 0, .stride = 24, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX },
         { .binding = 1, .stride = 24, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX },
@@ -3189,20 +3215,6 @@ static bool VK_Shadow_CreatePipelines(VkDevice device)
         { .location = 4, .binding = 2, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 32 },
         { .location = 5, .binding = 2, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 48 },
     };
-    if (!VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     md2_vert, frag, md2_bindings,
-                                     q_countof(md2_bindings), md2_attrs,
-                                     q_countof(md2_attrs), VK_CULL_MODE_NONE,
-                                     &vk_shadow.md2_pipeline, "shadow md2") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.pipeline_layout,
-                                     md2_vert, frag, md2_bindings,
-                                     q_countof(md2_bindings), md2_attrs,
-                                     q_countof(md2_attrs), VK_CULL_MODE_BACK_BIT,
-                                     &vk_shadow.md2_pipeline_cull, "shadow md2 cull")) {
-        goto done;
-    }
-
-    // 5. GPU MD5 skeletal pipelines (stride 28 B + 64 B instance + SSBO set 1)
     VkVertexInputBindingDescription md5_bindings[2] = {
         { .binding = 0, .stride = 28, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX },
         { .binding = 1, .stride = sizeof(vk_shadow_gpu_instance_t), .inputRate = VK_VERTEX_INPUT_RATE_INSTANCE },
@@ -3216,41 +3228,208 @@ static bool VK_Shadow_CreatePipelines(VkDevice device)
         { .location = 5, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 48 },
         { .location = 6, .binding = 1, .format = VK_FORMAT_R32_UINT, .offset = 12 },
     };
-    if (!VK_Shadow_CreateOnePipeline(device, vk_shadow.md5_pipeline_layout,
-                                     md5_vert, frag, md5_bindings,
-                                     q_countof(md5_bindings), md5_attrs,
-                                     q_countof(md5_attrs), VK_CULL_MODE_NONE,
-                                     &vk_shadow.md5_pipeline, "shadow md5") ||
-        !VK_Shadow_CreateOnePipeline(device, vk_shadow.md5_pipeline_layout,
-                                     md5_vert, frag, md5_bindings,
-                                     q_countof(md5_bindings), md5_attrs,
-                                     q_countof(md5_attrs), VK_CULL_MODE_BACK_BIT,
-                                     &vk_shadow.md5_pipeline_cull, "shadow md5 cull")) {
+
+    VkPipelineVertexInputStateCreateInfo vi_cpu = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &cpu_binding,
+        .vertexAttributeDescriptionCount = q_countof(pos_uv_attrs), .pVertexAttributeDescriptions = pos_uv_attrs,
+    };
+    VkPipelineVertexInputStateCreateInfo vi_world = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &world_binding,
+        .vertexAttributeDescriptionCount = q_countof(pos_uv_attrs), .pVertexAttributeDescriptions = pos_uv_attrs,
+    };
+    VkPipelineVertexInputStateCreateInfo vi_bmodel = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = q_countof(bmodel_bindings), .pVertexBindingDescriptions = bmodel_bindings,
+        .vertexAttributeDescriptionCount = q_countof(bmodel_attrs), .pVertexAttributeDescriptions = bmodel_attrs,
+    };
+    VkPipelineVertexInputStateCreateInfo vi_md2 = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = q_countof(md2_bindings), .pVertexBindingDescriptions = md2_bindings,
+        .vertexAttributeDescriptionCount = q_countof(md2_attrs), .pVertexAttributeDescriptions = md2_attrs,
+    };
+    VkPipelineVertexInputStateCreateInfo vi_md5 = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = q_countof(md5_bindings), .pVertexBindingDescriptions = md5_bindings,
+        .vertexAttributeDescriptionCount = q_countof(md5_attrs), .pVertexAttributeDescriptions = md5_attrs,
+    };
+
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo viewport_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1, .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo raster_none = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .depthBiasEnable = VK_TRUE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineRasterizationStateCreateInfo raster_back = raster_none;
+    raster_back.cullMode = VK_CULL_MODE_BACK_BIT;
+    VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineDepthStencilStateCreateInfo depth = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE,
+        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+    };
+    VkPipelineColorBlendAttachmentState blend_attachment = {
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = moment ? 1u : 0u,
+        .pAttachments = moment ? &blend_attachment : NULL,
+    };
+    VkDynamicState dyn_states[] = {
+        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = q_countof(dyn_states), .pDynamicStates = dyn_states,
+    };
+
+    VkPipelineShaderStageCreateInfo stages[13][2];
+    VkGraphicsPipelineCreateInfo infos[13];
+    VkPipeline out_pipes[13];
+    memset(stages, 0, sizeof(stages));
+    memset(infos, 0, sizeof(infos));
+    memset(out_pipes, 0, sizeof(out_pipes));
+
+    struct {
+        VkPipelineLayout layout;
+        VkShaderModule   vs;
+        VkShaderModule   fs;
+        const VkPipelineVertexInputStateCreateInfo *vi;
+        const VkPipelineRasterizationStateCreateInfo *rs;
+        VkPipeline      *dst;
+    } specs[13] = {
+        { vk_shadow.shared_pipeline_layout,     vert,        frag,       &vi_cpu,    &raster_none, &entry->pipeline },
+        { vk_shadow.shared_pipeline_layout,     vert,        frag,       &vi_cpu,    &raster_back, &entry->pipeline_cull },
+        { vk_shadow.shared_pipeline_layout,     vert,        alpha_frag, &vi_cpu,    &raster_none, &entry->alpha_pipeline },
+        { vk_shadow.shared_pipeline_layout,     vert,        frag,       &vi_world,  &raster_none, &entry->world_pipeline },
+        { vk_shadow.shared_pipeline_layout,     vert,        frag,       &vi_world,  &raster_back, &entry->world_pipeline_cull },
+        { vk_shadow.shared_pipeline_layout,     vert,        alpha_frag, &vi_world,  &raster_none, &entry->world_alpha_pipeline },
+        { vk_shadow.shared_pipeline_layout,     bmodel_vert, frag,       &vi_bmodel, &raster_none, &entry->bmodel_pipeline },
+        { vk_shadow.shared_pipeline_layout,     bmodel_vert, frag,       &vi_bmodel, &raster_back, &entry->bmodel_pipeline_cull },
+        { vk_shadow.shared_pipeline_layout,     bmodel_vert, alpha_frag, &vi_bmodel, &raster_none, &entry->bmodel_alpha_pipeline },
+        { vk_shadow.shared_pipeline_layout,     md2_vert,    frag,       &vi_md2,    &raster_none, &entry->md2_pipeline },
+        { vk_shadow.shared_pipeline_layout,     md2_vert,    frag,       &vi_md2,    &raster_back, &entry->md2_pipeline_cull },
+        { vk_shadow.shared_md5_pipeline_layout, md5_vert,    frag,       &vi_md5,    &raster_none, &entry->md5_pipeline },
+        { vk_shadow.shared_md5_pipeline_layout, md5_vert,    frag,       &vi_md5,    &raster_back, &entry->md5_pipeline_cull },
+    };
+
+    /* Single batched vkCreateGraphicsPipelines call compiles all 13 shadow
+     * pipelines once per device/storage-family, eliminating Frame-1 storms. */
+    for (uint32_t i = 0; i < 13u; ++i) {
+        stages[i][0] = (VkPipelineShaderStageCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = specs[i].vs,
+            .pName = "main",
+        };
+        stages[i][1] = (VkPipelineShaderStageCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = specs[i].fs,
+            .pName = "main",
+        };
+        infos[i] = (VkGraphicsPipelineCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .stageCount = specs[i].fs ? 2u : 1u,
+            .pStages = stages[i],
+            .pVertexInputState = specs[i].vi,
+            .pInputAssemblyState = &input_assembly,
+            .pViewportState = &viewport_state,
+            .pRasterizationState = specs[i].rs,
+            .pMultisampleState = &multisample,
+            .pDepthStencilState = &depth,
+            .pColorBlendState = &blend,
+            .pDynamicState = &dynamic,
+            .layout = specs[i].layout,
+            .renderPass = entry->render_pass,
+            .subpass = 0,
+        };
+    }
+
+    if (!VK_Shadow_Check(vkCreateGraphicsPipelines(device, vk_shadow.ctx->pipeline_cache,
+                                                   13u, infos, NULL, out_pipes),
+                         "vkCreateGraphicsPipelines(shadow batch)")) {
+        for (uint32_t i = 0; i < 13u; ++i) {
+            if (out_pipes[i]) {
+                vkDestroyPipeline(device, out_pipes[i], NULL);
+            }
+        }
         goto done;
     }
 
+    for (uint32_t i = 0; i < 13u; ++i) {
+        *specs[i].dst = out_pipes[i];
+    }
+    entry->pipelines_built = true;
     ok = true;
 
 done:
-    if (alpha_frag) {
-        vkDestroyShaderModule(device, alpha_frag, NULL);
-    }
-    if (frag) {
-        vkDestroyShaderModule(device, frag, NULL);
-    }
-    if (md5_vert) {
-        vkDestroyShaderModule(device, md5_vert, NULL);
-    }
-    if (md2_vert) {
-        vkDestroyShaderModule(device, md2_vert, NULL);
-    }
-    if (bmodel_vert) {
-        vkDestroyShaderModule(device, bmodel_vert, NULL);
-    }
-    if (vert) {
-        vkDestroyShaderModule(device, vert, NULL);
-    }
+    if (alpha_frag) vkDestroyShaderModule(device, alpha_frag, NULL);
+    if (frag) vkDestroyShaderModule(device, frag, NULL);
+    if (md5_vert) vkDestroyShaderModule(device, md5_vert, NULL);
+    if (md2_vert) vkDestroyShaderModule(device, md2_vert, NULL);
+    if (bmodel_vert) vkDestroyShaderModule(device, bmodel_vert, NULL);
+    if (vert) vkDestroyShaderModule(device, vert, NULL);
+    R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     return ok;
+}
+
+static void VK_Shadow_BindSharedHandlesFromEntry(const vk_shadow_pipe_cache_entry_t *entry)
+{
+    vk_shadow.sampler = vk_shadow.shared_sampler;
+    vk_shadow.compare_sampler = vk_shadow.shared_compare_sampler;
+    vk_shadow.pipeline_layout = vk_shadow.shared_pipeline_layout;
+    vk_shadow.md5_pipeline_layout = vk_shadow.shared_md5_pipeline_layout;
+    if (!entry) {
+        return;
+    }
+    vk_shadow.render_pass = entry->render_pass;
+    vk_shadow.render_pass_load = entry->render_pass_load;
+    vk_shadow.pipeline = entry->pipeline;
+    vk_shadow.pipeline_cull = entry->pipeline_cull;
+    vk_shadow.alpha_pipeline = entry->alpha_pipeline;
+    vk_shadow.world_pipeline = entry->world_pipeline;
+    vk_shadow.world_pipeline_cull = entry->world_pipeline_cull;
+    vk_shadow.world_alpha_pipeline = entry->world_alpha_pipeline;
+    vk_shadow.bmodel_pipeline = entry->bmodel_pipeline;
+    vk_shadow.bmodel_pipeline_cull = entry->bmodel_pipeline_cull;
+    vk_shadow.bmodel_alpha_pipeline = entry->bmodel_alpha_pipeline;
+    vk_shadow.md2_pipeline = entry->md2_pipeline;
+    vk_shadow.md2_pipeline_cull = entry->md2_pipeline_cull;
+    vk_shadow.md5_pipeline = entry->md5_pipeline;
+    vk_shadow.md5_pipeline_cull = entry->md5_pipeline_cull;
+}
+
+static bool VK_Shadow_EnsureActivePoolPipelines(void)
+{
+    if (!vk_shadow.ctx || !vk_shadow.ctx->device) {
+        return false;
+    }
+    if (vk_shadow.pipeline && vk_shadow.world_pipeline) {
+        return true;
+    }
+    vk_shadow_pipe_cache_entry_t *entry = VK_Shadow_GetOrCreatePipeCacheEntry(
+        vk_shadow.ctx->device, vk_shadow.storage_family,
+        vk_shadow.depth_format, vk_shadow.moment_format);
+    if (!entry || !VK_Shadow_BuildPipeCacheEntryPipelines(vk_shadow.ctx->device, entry)) {
+        return false;
+    }
+    VK_Shadow_BindSharedHandlesFromEntry(entry);
+    return true;
 }
 
 static bool VK_Shadow_CreateSlotResources(VkDevice device,
@@ -3527,68 +3706,42 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
     vk_shadow.slot_count = desired_slots;
     vk_shadow.has_static_cache = want_static_cache;
 
-    const VkFilter depth_filter = vk_shadow.depth_linear_filtering
-        ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    // Raw depth sampler is used for PCSS blocker search; interpolating raw
-    // depths across silhouette edges produces invalid midpoint blocker depths,
-    // so raw depth sampling must always use VK_FILTER_NEAREST.
-    VkSamplerCreateInfo sampler_info = {
-        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-        .magFilter = VK_FILTER_NEAREST,
-        .minFilter = VK_FILTER_NEAREST,
-        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .compareEnable = VK_FALSE,
-        .minLod = 0.0f,
-        .maxLod = 0.0f,
-        .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
-    };
-    if (!VK_Shadow_Check(vkCreateSampler(device, &sampler_info, NULL,
-                                         &vk_shadow.sampler),
-                         "vkCreateSampler(shadow depth sampler)")) {
+    if (!VK_Shadow_EnsureSharedSamplersAndLayouts(device)) {
         VK_Shadow_DestroyResources();
         return false;
     }
-
-    VkSamplerCreateInfo compare_sampler_info = sampler_info;
-    compare_sampler_info.magFilter = depth_filter;
-    compare_sampler_info.minFilter = depth_filter;
-    compare_sampler_info.compareEnable = VK_TRUE;
-    compare_sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-    if (!VK_Shadow_Check(vkCreateSampler(device, &compare_sampler_info, NULL,
-                                         &vk_shadow.compare_sampler),
-                         "vkCreateSampler(shadow compare sampler)")) {
+    vk_shadow_pipe_cache_entry_t *cache_entry = VK_Shadow_GetOrCreatePipeCacheEntry(
+        device, storage, depth_format, moment_format);
+    if (!cache_entry) {
         VK_Shadow_DestroyResources();
         return false;
     }
+    VK_Shadow_BindSharedHandlesFromEntry(cache_entry);
 
     if (storage == SHADOW_STORAGE_MOMENT) {
-        VkSamplerCreateInfo moment_sampler_info = sampler_info;
         const VkFilter moment_filter = vk_shadow.moment_linear_filtering
             ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-        moment_sampler_info.magFilter = moment_filter;
-        moment_sampler_info.minFilter = moment_filter;
-        moment_sampler_info.mipmapMode = vk_shadow.moment_mips_supported
-            ? VK_SAMPLER_MIPMAP_MODE_LINEAR
-            : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        moment_sampler_info.maxLod = (float)(vk_shadow.mip_levels - 1);
+        VkSamplerCreateInfo moment_sampler_info = {
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = moment_filter,
+            .minFilter = moment_filter,
+            .mipmapMode = vk_shadow.moment_mips_supported
+                ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                : VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .compareEnable = VK_FALSE,
+            .minLod = 0.0f,
+            .maxLod = (float)(vk_shadow.mip_levels - 1),
+            .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+        };
         if (!VK_Shadow_Check(vkCreateSampler(device, &moment_sampler_info,
                                              NULL, &vk_shadow.moment_sampler),
                              "vkCreateSampler(shadow moment sampler)")) {
             VK_Shadow_DestroyResources();
             return false;
         }
-    }
-
-    if (!VK_Shadow_CreateRenderPassOne(device, VK_ATTACHMENT_LOAD_OP_CLEAR,
-                                       &vk_shadow.render_pass) ||
-        !VK_Shadow_CreateRenderPassOne(device, VK_ATTACHMENT_LOAD_OP_LOAD,
-                                       &vk_shadow.render_pass_load) ||
-        !VK_Shadow_CreatePipelines(device)) {
-        VK_Shadow_DestroyResources();
-        return false;
     }
 
     for (uint32_t s = 0; s < desired_slots; s++) {
@@ -4928,7 +5081,8 @@ bool VK_Shadow_Init(vk_context_t *ctx)
         memset(&vk_shadow, 0, sizeof(vk_shadow));
         return false;
     }
-    VK_Shadow_CreateClusterPipeline();
+    /* Shadow graphics pipelines & light-cluster compute pipeline are compiled
+     * lazily on first shadowed view / first clustered dlight frame. */
     VK_Shadow_UpdateDescriptorSet();
     return true;
 }
@@ -4945,6 +5099,7 @@ void VK_Shadow_Shutdown(vk_context_t *ctx)
     VK_Shadow_FreeWorldCache();
     VK_Shadow_ReapRetiredResources(true);
     VK_Shadow_DestroyResolutionPools();
+    VK_Shadow_DestroySharedPipeCache();
     VK_Shadow_DestroyClusterPipeline();
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         VK_Shadow_DestroyFrameGpuBuffers(&vk_shadow.frame_resources[i]);
@@ -5762,11 +5917,20 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         return;
     }
 
-    const bool tier_ssbo_lights = vk_shadow.ctx &&
+    const bool want_cluster_ssbo = vk_shadow.ctx &&
         vk_shadow.ctx->hw_caps.effective_tier >= R_TIER_MODERN &&
         vk_shadow.ctx->compute_supported &&
-        vk_shadow.cluster_pipeline && vk_clustered_lights &&
-        vk_clustered_lights->integer != 0;
+        vk_clustered_lights && vk_clustered_lights->integer != 0;
+    const bool has_any_dlights =
+        (fd->dlights && fd->num_dlights > 0) ||
+        (vk_dlight_stress && !(fd->rdflags & RDF_NOWORLDMODEL) &&
+         vk_dlight_stress->integer > 0);
+    if (want_cluster_ssbo && has_any_dlights &&
+        !vk_shadow.cluster_pipeline && !vk_shadow.cluster_pipeline_attempted) {
+        vk_shadow.cluster_pipeline_attempted = true;
+        VK_Shadow_CreateClusterPipeline();
+    }
+    const bool tier_ssbo_lights = want_cluster_ssbo && vk_shadow.cluster_pipeline;
     const int max_lights = tier_ssbo_lights
         ? (int)min(vk_shadow.ctx->hw_caps.max_lights
                        ? vk_shadow.ctx->hw_caps.max_lights
@@ -6031,6 +6195,85 @@ void VK_Shadow_BeginFrame(void *userdata,
         }
         vk_shadow.lights[i].page_count = 0;
         vk_shadow.lights[i].view_type = SHADOW_VIEW_POINT_FACE;
+    }
+}
+
+void VK_Shadow_PreparePools(void *userdata, const shadow_view_desc_t *views,
+                            int view_count)
+{
+    (void)userdata;
+    if (!vk_shadow.frame_active || !views || view_count <= 0) {
+        return;
+    }
+
+    uint32_t needed_pages[VK_SHADOW_RESOLUTION_POOL_COUNT] = { 0 };
+    uint32_t existing_used[VK_SHADOW_RESOLUTION_POOL_COUNT] = { 0 };
+    uint32_t new_views[VK_SHADOW_RESOLUTION_POOL_COUNT] = { 0 };
+    int pool_res[VK_SHADOW_RESOLUTION_POOL_COUNT] = { 0 };
+    shadow_storage_family_t pool_storage[VK_SHADOW_RESOLUTION_POOL_COUNT];
+    for (uint32_t p = 0; p < VK_SHADOW_RESOLUTION_POOL_COUNT; ++p) {
+        pool_storage[p] = SHADOW_STORAGE_DEPTH_COMPARE;
+    }
+
+    bool replaced_slot[VK_SHADOW_MAX_PAGES] = { false };
+    for (int i = 0; i < view_count; ++i) {
+        const shadow_view_desc_t *v = &views[i];
+        if (!VK_Shadow_ValidView(v)) {
+            continue;
+        }
+        const uint32_t pidx = VK_Shadow_ResolutionPoolIndex(v->resolution);
+        const vk_shadow_page_mapping_t *m = &vk_shadow_page_mappings[v->page.index];
+        if (!m->valid || m->generation != v->page.generation || m->pool_index != pidx) {
+            replaced_slot[v->page.index] = true;
+            new_views[pidx]++;
+        } else if (m->pool_layer + 1u > needed_pages[pidx]) {
+            needed_pages[pidx] = m->pool_layer + 1u;
+        }
+        pool_res[pidx] = v->resolution;
+        pool_storage[pidx] = v->storage_family;
+    }
+
+    for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; ++i) {
+        if (replaced_slot[i]) {
+            continue;
+        }
+        const vk_shadow_page_mapping_t *m = &vk_shadow_page_mappings[i];
+        if (m->valid && m->pool_index < VK_SHADOW_RESOLUTION_POOL_COUNT) {
+            existing_used[m->pool_index]++;
+            if (m->pool_layer + 1u > needed_pages[m->pool_index]) {
+                needed_pages[m->pool_index] = m->pool_layer + 1u;
+            }
+            if (m->dyn_layer_plus1 > 0 && m->dyn_layer_plus1 > needed_pages[m->pool_index]) {
+                needed_pages[m->pool_index] = m->dyn_layer_plus1;
+            }
+        }
+    }
+
+    for (uint32_t p = 0; p < VK_SHADOW_RESOLUTION_POOL_COUNT; ++p) {
+        if (pool_res[p] <= 0) {
+            continue;
+        }
+        uint32_t est = existing_used[p] + new_views[p];
+        if (est > needed_pages[p]) {
+            needed_pages[p] = est;
+        }
+        if (needed_pages[p] > VK_SHADOW_MAX_PAGES) {
+            needed_pages[p] = VK_SHADOW_MAX_PAGES;
+        }
+        if (needed_pages[p] == 0) {
+            continue;
+        }
+        if (!VK_Shadow_SelectResolutionPool(p)) {
+            continue;
+        }
+        bool allocated = false;
+        if (VK_Shadow_EnsureResources(pool_res[p], pool_storage[p],
+                                      needed_pages[p], false, &allocated) &&
+            allocated) {
+            VK_Shadow_ResetPoolMappingVersions(p);
+            vk_shadow_pool_shrink_target_capacity[p] = 0;
+            vk_shadow_pool_shrink_stable_frames[p] = 0;
+        }
     }
 }
 
@@ -7983,6 +8226,9 @@ static void VK_Shadow_RecordResolutionPool(
     uint32_t dirty_page_count =
         VK_Shadow_CollectMomentPages(pool_index, slot, dirty_pages);
     if (!dirty_page_count) {
+        return;
+    }
+    if (!VK_Shadow_EnsureActivePoolPipelines()) {
         return;
     }
 

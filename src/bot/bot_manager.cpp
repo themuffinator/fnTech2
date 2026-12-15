@@ -226,6 +226,14 @@ void BotManager::OnMapUnload() {
     }
 }
 
+void BotManager::EnsureFsAssetsLoaded(const bot_world_bridge_t &bridge) {
+    if (!fsAssetsLoaded_) {
+        traitsDb_.LoadOptionalFromFs(bridge, weapons_);
+        chat_.LoadOptionalFromFs(bridge);
+        fsAssetsLoaded_ = true;
+    }
+}
+
 void BotManager::OnMapLoad(const bot_world_bridge_t &bridge, const bot_config_t &cfg) {
     bot_gamemode_info_t mode{};
     if (bridge.get_gamemode) {
@@ -233,10 +241,10 @@ void BotManager::OnMapLoad(const bot_world_bridge_t &bridge, const bot_config_t 
     }
     weapons_.Bind(bridge, mode.is_rerelease);
 
-    if (!fsAssetsLoaded_) {
-        traitsDb_.LoadOptionalFromFs(bridge, weapons_);
-        chat_.LoadOptionalFromFs(bridge);
-        fsAssetsLoaded_ = true;
+    /* Defer optional bot VFS JSON/chat probing until at least one bot is active
+     * or auto-fill (bot_minClients) is configured, avoiding wasted I/O in SP. */
+    if (activeCount_ > 0 || cfg.min_clients > 0) {
+        EnsureFsAssetsLoaded(bridge);
     }
 
     visCache_.Clear();
@@ -351,6 +359,8 @@ int32_t BotManager::AddBot(const bot_world_bridge_t &bridge,
     if (!bridge.alloc_bot_slot || activeCount_ >= kMaxActiveBots) {
         return -1;
     }
+
+    EnsureFsAssetsLoaded(bridge);
 
     /* Find a free internal BotAgent slot */
     BotAgent *slot = nullptr;

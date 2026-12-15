@@ -725,33 +725,59 @@ CL_RegisterImage
 Hack to handle RF_CUSTOMSKIN for remaster
 =================
 */
-static qhandle_t CL_RegisterImage(const char *s)
+static void CL_ClassifyImageConfigstring(const char *s, imagetype_t *out_type, imageflags_t *out_flags)
 {
     if (Com_GameIsHeretic2()) {
         if (*s != '/' && *s != '\\') {
-            if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/")))
-                return R_RegisterSprite(s);
+            if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/"))) {
+                *out_type = IT_SPRITE;
+                *out_flags = IF_NONE;
+                return;
+            }
             if (!FS_pathcmpn(s, CONST_STR_LEN("models/")) ||
-                !FS_pathcmpn(s, CONST_STR_LEN("players/")))
-                return R_RegisterSkin(s);
+                !FS_pathcmpn(s, CONST_STR_LEN("players/"))) {
+                *out_type = IT_SKIN;
+                *out_flags = IF_NONE;
+                return;
+            }
         }
-        return R_RegisterPic(s);
+        *out_type = IT_PIC;
+        *out_flags = IF_PERMANENT;
+        return;
     }
 
     // if it's in a subdir and has an extension, it's either a sprite or a skin
     // allow /some/pic.pcx escape syntax
     if (cl.csr.extended && *s != '/' && *s != '\\' && *COM_FileExtension(s)) {
-        if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/psx_flare")))
-            return R_RegisterImage(s, IT_SPRITE, IF_DEFAULT_FLARE);
+        if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/psx_flare"))) {
+            *out_type = IT_SPRITE;
+            *out_flags = IF_DEFAULT_FLARE;
+            return;
+        }
 
-        if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/")))
-            return R_RegisterSprite(s);
+        if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/"))) {
+            *out_type = IT_SPRITE;
+            *out_flags = IF_NONE;
+            return;
+        }
 
-        if (strchr(s, '/'))
-            return R_RegisterSkin(s);
+        if (strchr(s, '/')) {
+            *out_type = IT_SKIN;
+            *out_flags = IF_NONE;
+            return;
+        }
     }
 
-    return R_RegisterTempPic(s);
+    *out_type = IT_PIC;
+    *out_flags = IF_NONE;
+}
+
+static qhandle_t CL_RegisterImage(const char *s)
+{
+    imagetype_t type;
+    imageflags_t flags;
+    CL_ClassifyImageConfigstring(s, &type, &flags);
+    return R_RegisterImage(s, type, flags);
 }
 
 #define MAX_WHEEL_VALUES 8
@@ -1116,6 +1142,27 @@ void CL_PrepRefresh(void)
         CL_RegisterTEntModels();
     }
 
+    if (cl.csr.max_models > 2) {
+        const char **prefetch_models = malloc((size_t)cl.csr.max_models * sizeof(*prefetch_models));
+        if (prefetch_models) {
+            int np = 0;
+            for (i = 2; i < cl.csr.max_models; i++) {
+                name = cl.configstrings[cl.csr.models + i];
+                if (!name[0] && i != MODELINDEX_PLAYER) {
+                    break;
+                }
+                if (!name[0] || name[0] == '#' || name[0] == '*') {
+                    continue;
+                }
+                prefetch_models[np++] = name;
+            }
+            if (np >= 2) {
+                R_PrefetchModels(prefetch_models, np);
+            }
+            free(prefetch_models);
+        }
+    }
+
     for (i = 2; i < cl.csr.max_models; i++) {
         name = cl.configstrings[cl.csr.models + i];
         if (!name[0] && i != MODELINDEX_PLAYER) {
@@ -1129,6 +1176,29 @@ void CL_PrepRefresh(void)
     CL_RefreshPickupVisibilityCaches();
 
     CL_LoadState(LOAD_IMAGES);
+    if (cl.csr.max_images > 1) {
+        const char **pnames = malloc((size_t)cl.csr.max_images * sizeof(*pnames));
+        imagetype_t *ptypes = malloc((size_t)cl.csr.max_images * sizeof(*ptypes));
+        imageflags_t *pflags = malloc((size_t)cl.csr.max_images * sizeof(*pflags));
+        if (pnames && ptypes && pflags) {
+            int np = 0;
+            for (i = 1; i < cl.csr.max_images; i++) {
+                name = cl.configstrings[cl.csr.images + i];
+                if (!name[0]) {
+                    break;
+                }
+                pnames[np] = name;
+                CL_ClassifyImageConfigstring(name, &ptypes[np], &pflags[np]);
+                np++;
+            }
+            if (np >= 2) {
+                R_PrefetchImages(pnames, ptypes, pflags, np);
+            }
+        }
+        free(pnames);
+        free(ptypes);
+        free(pflags);
+    }
     for (i = 1; i < cl.csr.max_images; i++) {
         name = cl.configstrings[cl.csr.images + i];
         if (!name[0]) {

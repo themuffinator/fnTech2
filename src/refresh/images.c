@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/fs_index.h"
 #include "common/storage.h"
 #include "common/game_profile.h"
 #include <time.h>
@@ -1632,28 +1633,29 @@ IMG_LOAD(ATD)
 }
 
 static const struct {
-    char    ext[5];
-    int     (*load)(const byte *, size_t, image_t *, byte **);
+    char     ext[5];
+    int      (*load)(const byte *, size_t, image_t *, byte **);
+    uint32_t ext_bit;
 } img_loaders[IM_MAX] = {
-    { "pcx", IMG_LoadPCX },
-    { "wal", IMG_LoadWAL },
-    { "swl", IMG_LoadSWL },
-    { "lmp", IMG_LoadLMP },
-    { "m8",  IMG_LoadM8 },
-    { "m32", IMG_LoadM32 },
-    { "bmp", IMG_LoadBMP },
+    { "pcx",  IMG_LoadPCX,  FS_EXT_BIT_PCX },
+    { "wal",  IMG_LoadWAL,  FS_EXT_BIT_WAL },
+    { "swl",  IMG_LoadSWL,  FS_EXT_BIT_OTHER },
+    { "lmp",  IMG_LoadLMP,  FS_EXT_BIT_LMP },
+    { "m8",   IMG_LoadM8,   FS_EXT_BIT_M8 },
+    { "m32",  IMG_LoadM32,  FS_EXT_BIT_M32 },
+    { "bmp",  IMG_LoadBMP,  FS_EXT_BIT_BMP },
 #if USE_TGA
-    { "tga", IMG_LoadTGA },
+    { "tga",  IMG_LoadTGA,  FS_EXT_BIT_TGA },
 #endif
 #if USE_JPG
-    { "jpg", IMG_LoadJPG },
+    { "jpg",  IMG_LoadJPG,  FS_EXT_BIT_JPG },
 #endif
 #if USE_PNG
-    { "png", IMG_LoadPNG },
+    { "png",  IMG_LoadPNG,  FS_EXT_BIT_PNG },
 #endif
-    { "dds", IMG_LoadDDS },
-    { "ktx2", IMG_LoadKTX2 },
-    { "atd", IMG_LoadATD },
+    { "dds",  IMG_LoadDDS,  FS_EXT_BIT_DDS },
+    { "ktx2", IMG_LoadKTX2, FS_EXT_BIT_KTX2 },
+    { "atd",  IMG_LoadATD,  FS_EXT_BIT_OTHER },
 };
 
 /* PERF-08: Negative glowmap lookup cache to avoid repeated FS misses per load */
@@ -2038,15 +2040,19 @@ static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic, unsign
 
 // tries to load the image with a different extension
 static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
-                             unsigned fs_flags, bool allow_compressed)
+                             unsigned fs_flags, bool allow_compressed,
+                             uint32_t stem_exts)
 {
     imageformat_t   fmt;
     int             i, ret;
     int             last_err = Q_ERR(ENOENT);
 
+    if (stem_exts == FS_EXT_BIT_NONE)
+        return Q_ERR(ENOENT);
+
     // For Anachronox, prefer procedural/animated .atd definitions before static
     // fallbacks when resolving extensionless/WAL wall/skin references.
-    if (Com_GameIsAnachronox() && orig != IM_ATD) {
+    if (Com_GameIsAnachronox() && orig != IM_ATD && (stem_exts & img_loaders[IM_ATD].ext_bit)) {
         ret = try_replace_ext(IM_ATD, image, pic, fs_flags);
         if (ret >= 0)
             return ret;
@@ -2055,7 +2061,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
     }
 
     // Soldier of Fortune stores wall, HUD, and sky textures as .m32
-    if (Com_GameIsSoF() && orig != IM_M32) {
+    if (Com_GameIsSoF() && orig != IM_M32 && (stem_exts & img_loaders[IM_M32].ext_bit)) {
         ret = try_replace_ext(IM_M32, image, pic, fs_flags);
         if (ret >= 0)
             return ret;
@@ -2075,6 +2081,8 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
         if (fmt == IM_TGA)
             tried_tga = true;
 #endif
+        if (!(stem_exts & img_loaders[fmt].ext_bit))
+            continue;
 
         ret = try_replace_ext_ex(fmt, image, pic, fs_flags, allow_compressed);
         if (ret >= 0)
@@ -2086,7 +2094,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
 #if USE_TGA
     // Kingpin assets ship primarily as .tga; always fall back to .tga even if
     // r_textureformats was customized to omit it.
-    if (!tried_tga && Com_GameIsKingpin()) {
+    if (!tried_tga && Com_GameIsKingpin() && (stem_exts & img_loaders[IM_TGA].ext_bit)) {
         ret = try_replace_ext(IM_TGA, image, pic, fs_flags);
         if (ret >= 0)
             return ret;
@@ -2099,7 +2107,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
         static const imageformat_t h2_fmts[] = { IM_M32, IM_M8 };
         for (i = 0; i < (int)q_countof(h2_fmts); i++) {
             fmt = h2_fmts[i];
-            if (fmt == orig)
+            if (fmt == orig || !(stem_exts & img_loaders[fmt].ext_bit))
                 continue;
             ret = try_replace_ext(fmt, image, pic, fs_flags);
             if (ret >= 0)
@@ -2109,7 +2117,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
         }
     }
 
-    if (Com_GameIsAnachronox() && orig != IM_BMP) {
+    if (Com_GameIsAnachronox() && orig != IM_BMP && (stem_exts & img_loaders[IM_BMP].ext_bit)) {
         ret = try_replace_ext(IM_BMP, image, pic, fs_flags);
         if (ret >= 0)
             return ret;
@@ -2122,7 +2130,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
         fmt = Com_GameIsSiN() ? IM_SWL : IM_WAL;
     else
         fmt = IM_PCX;
-    if (fmt != orig) {
+    if (fmt != orig && (stem_exts & img_loaders[fmt].ext_bit)) {
         ret = try_replace_ext(fmt, image, pic, fs_flags);
         if (ret >= 0)
             return ret;
@@ -2131,14 +2139,14 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
     }
 
     if (Com_GameIsDaikatana()) {
-        if (orig != IM_BMP) {
+        if (orig != IM_BMP && (stem_exts & img_loaders[IM_BMP].ext_bit)) {
             ret = try_replace_ext(IM_BMP, image, pic, fs_flags);
             if (ret >= 0)
                 return ret;
             if (ret != Q_ERR(ENOENT))
                 last_err = ret;
         }
-        if (orig != IM_WAL && fmt != IM_WAL) {
+        if (orig != IM_WAL && fmt != IM_WAL && (stem_exts & img_loaders[IM_WAL].ext_bit)) {
             ret = try_replace_ext(IM_WAL, image, pic, fs_flags);
             if (ret >= 0)
                 return ret;
@@ -2379,34 +2387,51 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
     // before falling back to base-game paths (FS_PATH_BASE) so base hi-res packs
     // never shadow custom mod textures or UI pics. Skip the mod pass when no mod
     // is active to avoid redundant miss probes on every texture load.
+    FS_RefreshDirtyDirIndices();
+    char stem_buf[MAX_QPATH];
+    if (image->baselen < sizeof(stem_buf)) {
+        memcpy(stem_buf, orig_name, image->baselen);
+        stem_buf[image->baselen] = '\0';
+    } else {
+        stem_buf[0] = '\0';
+    }
+
+    uint32_t winning_stem_exts = UINT32_MAX;
     const int start_pass = FS_IsModActive() ? 0 : 1;
     for (int p = start_pass; p < 2; p++) {
         unsigned pflag = path_passes[p];
+        uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, pflag) : UINT32_MAX;
+        if (stem_exts == FS_EXT_BIT_NONE) {
+            continue;
+        }
         Q_strlcpy(image->name, orig_name, sizeof(image->name));
 
         if (fmt == IM_MAX) {
             // unknown extension, but give it a chance to load anyway
-            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed);
+            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed, stem_exts);
         } else if (need_override_image(image->type, fmt)) {
             // forcibly replace the extension within this search-path tier; fall back
             // to the original format if no override or generic 8-bit fallback matched
             // (e.g. .lmp, non-wall .swl, .bmp)
-            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed);
-            if (ret == Q_ERR(ENOENT)) {
+            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed, stem_exts);
+            if (ret == Q_ERR(ENOENT) && (stem_exts & img_loaders[fmt].ext_bit)) {
                 Q_strlcpy(image->name, orig_name, sizeof(image->name));
                 ret = try_image_format_ex(fmt, image, pic, pflag, allow_compressed);
             }
         } else {
             // first try with original extension
-            ret = try_image_format_ex(fmt, image, pic, pflag, allow_compressed);
+            ret = (stem_exts & img_loaders[fmt].ext_bit)
+                ? try_image_format_ex(fmt, image, pic, pflag, allow_compressed)
+                : Q_ERR(ENOENT);
             if (ret == Q_ERR(ENOENT)) {
                 // retry with remaining extensions within this search-path tier
-                ret = try_other_formats(fmt, image, pic, pflag, allow_compressed);
+                ret = try_other_formats(fmt, image, pic, pflag, allow_compressed, stem_exts);
             }
         }
 
         if (ret != Q_ERR(ENOENT)) {
             winning_path = pflag;
+            winning_stem_exts = stem_exts;
             break;
         }
     }
@@ -2418,8 +2443,15 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
     // if we are replacing 8-bit texture with a higher resolution 32-bit
     // texture, we need to recover original image dimensions from the winning tier
-    if (need_dimensions && fmt <= IM_BMP && ret > IM_BMP)
-        get_image_dimensions(fmt, image, winning_path);
+    if (need_dimensions && fmt <= IM_BMP && ret > IM_BMP) {
+        uint32_t dim_exts = winning_stem_exts;
+        if (winning_path != FS_PATH_BASE && stem_buf[0]) {
+            dim_exts |= FS_QueryStemExts(stem_buf, FS_PATH_BASE);
+        }
+        if (dim_exts & img_loaders[fmt].ext_bit) {
+            get_image_dimensions(fmt, image, winning_path);
+        }
+    }
 #else
     if (fmt == IM_MAX)
         ret = Q_ERR_INVALID_PATH;
@@ -2448,18 +2480,33 @@ static int load_glow_image_data(image_t *image, byte **pic)
 {
     const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
     char canonical_name[MAX_QPATH];
+    char stem_buf[MAX_QPATH];
     int ret = Q_ERR(ENOENT);
 
     Q_strlcpy(canonical_name, image->name, sizeof(canonical_name));
+    if (image->baselen < sizeof(stem_buf)) {
+        memcpy(stem_buf, canonical_name, image->baselen);
+        stem_buf[image->baselen] = '\0';
+    } else {
+        stem_buf[0] = '\0';
+    }
 
+    FS_RefreshDirtyDirIndices();
     const int start_pass = FS_IsModActive() ? 0 : 1;
     for (int p = start_pass; p < 2; p++) {
         unsigned pflag = path_passes[p];
+        uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, pflag) : UINT32_MAX;
+        if (stem_exts == FS_EXT_BIT_NONE) {
+            continue;
+        }
         Q_strlcpy(image->name, canonical_name, sizeof(image->name));
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
         if (need_override_image(image->type, IM_PCX)) {
             for (int i = 0; i < img_total; i++) {
+                if (!(stem_exts & img_loaders[img_search[i]].ext_bit)) {
+                    continue;
+                }
                 ret = try_replace_ext(img_search[i], image, pic, pflag);
                 if (ret != Q_ERR(ENOENT)) {
                     return ret;
@@ -2469,9 +2516,11 @@ static int load_glow_image_data(image_t *image, byte **pic)
         }
 #endif
 
-        ret = try_image_format(IM_PCX, image, pic, pflag);
-        if (ret != Q_ERR(ENOENT)) {
-            return ret;
+        if (stem_exts & img_loaders[IM_PCX].ext_bit) {
+            ret = try_image_format(IM_PCX, image, pic, pflag);
+            if (ret != Q_ERR(ENOENT)) {
+                return ret;
+            }
         }
     }
 
@@ -2851,7 +2900,11 @@ bool IMG_DecodeRgbaForPbr(const image_t *image, int *out_w, int *out_h, byte **o
 typedef struct {
     char                 name[MAX_QPATH];
     size_t               baselen;
+    imagetype_t          type;
     imageflags_t         flags;
+    imageformat_t        orig_fmt;
+    bool                 override_allowed;
+    bool                 want_glow;
     uint16_t             width;
     uint16_t             height;
     uint16_t             upload_width;
@@ -2861,13 +2914,106 @@ typedef struct {
     byte                *rgba;
     r_compressed_image_t cimg;
     bool                 ok;
+    /* Parallel glowmap companion */
+    char                 glow_name[MAX_QPATH];
+    uint16_t             glow_width;
+    uint16_t             glow_height;
+    byte                *glow_rgba;
+    bool                 glow_ok;
+    bool                 glow_missing;
 } img_prefetch_item_t;
 
 typedef struct {
     img_prefetch_item_t *items;
-    bool                 override_walls;
+    bool                 override_glow[IT_MAX];
     bool                 has_mod;
 } img_prefetch_ctx_t;
+
+static bool img_prefetch_decode_pcx_malloc(const byte *rawdata, size_t rawlen,
+                                           imagetype_t type,
+                                           int *out_w, int *out_h,
+                                           byte **out_rgba,
+                                           imageflags_t *out_flags)
+{
+    if (rawlen < sizeof(dpcx_t))
+        return false;
+
+    const dpcx_t *pcx = (const dpcx_t *)rawdata;
+    if (pcx->manufacturer != 10 || pcx->version != 5 ||
+        pcx->encoding != 1 || pcx->bits_per_pixel != 8)
+        return false;
+
+    int w = (LittleShort(pcx->xmax) - LittleShort(pcx->xmin)) + 1;
+    int h = (LittleShort(pcx->ymax) - LittleShort(pcx->ymin)) + 1;
+    if (check_image_size((uint32_t)w, (uint32_t)h))
+        return false;
+
+    if (pcx->color_planes != 1 && pcx->color_planes != 3)
+        return false;
+
+    int bytes_per_line = LittleShort(pcx->bytes_per_line);
+    if (bytes_per_line < w)
+        return false;
+
+    int bytes_per_scanline = bytes_per_line * pcx->color_planes;
+    bool is_pal = (pcx->color_planes == 1);
+    byte *pixels = malloc((size_t)w * (size_t)h * (is_pal ? 1u : 4u));
+    byte *scanline = malloc((size_t)bytes_per_scanline);
+    if (!pixels || !scanline) {
+        free(pixels);
+        free(scanline);
+        return false;
+    }
+
+    sizebuf_t s;
+    SZ_InitRead(&s, rawdata, rawlen);
+    s.readcount = offsetof(dpcx_t, data);
+
+    byte *out = pixels;
+    int ret = Q_ERR_SUCCESS;
+    for (int y = 0; y < h; y++) {
+        ret = uncompress_pcx(&s, bytes_per_scanline, scanline);
+        if (ret < 0)
+            break;
+        if (is_pal) {
+            memcpy(out, scanline, (size_t)w);
+            out += w;
+        } else {
+            for (int x = 0; x < w; x++, out += 4) {
+                out[0] = scanline[x];
+                out[1] = scanline[x + bytes_per_line];
+                out[2] = scanline[x + bytes_per_line * 2];
+                out[3] = 255;
+            }
+        }
+    }
+    free(scanline);
+    if (ret < 0) {
+        free(pixels);
+        return false;
+    }
+
+    if (is_pal) {
+        if (type == IT_SKIN)
+            IMG_FloodFill(pixels, w, h);
+        byte *rgba = malloc((size_t)w * (size_t)h * 4u);
+        if (!rgba) {
+            free(pixels);
+            return false;
+        }
+        imageflags_t fl = IMG_Unpack8((uint32_t *)rgba, pixels, w, h);
+        free(pixels);
+        *out_rgba = rgba;
+        *out_flags = fl;
+    } else {
+        *out_rgba = pixels;
+        *out_flags = IF_OPAQUE;
+    }
+
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
 
 static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt,
                                  unsigned fs_flags)
@@ -2884,7 +3030,8 @@ static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt,
     if (FS_LoadFileMallocParallelEx(candidate, fs_flags, &raw, &rawlen) < 0 || !raw)
         return false;
 
-    if (fmt == IM_DDS || fmt == IM_KTX2) {
+    const bool allow_compressed = !(it->flags & (IF_CUBEMAP | IF_CLASSIC_SKY));
+    if (allow_compressed && (fmt == IM_DDS || fmt == IM_KTX2)) {
         r_compressed_image_t cimg;
         memset(&cimg, 0, sizeof(cimg));
         int pret = (fmt == IM_DDS)
@@ -2936,6 +3083,25 @@ static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt,
         return false;
     }
 
+    if (fmt == IM_PCX) {
+        int w = 0, h = 0;
+        byte *rgba = NULL;
+        imageflags_t fl = IF_NONE;
+        bool ok = img_prefetch_decode_pcx_malloc(raw, rawlen, it->type, &w, &h, &rgba, &fl);
+        free(raw);
+        if (!ok || !rgba) {
+            free(rgba);
+            return false;
+        }
+        it->rgba = rgba;
+        it->width = it->upload_width = (uint16_t)w;
+        it->height = it->upload_height = (uint16_t)h;
+        it->loaded_flags = fl;
+        it->loaded_fmt = IM_PCX;
+        Q_strlcpy(it->name, candidate, sizeof(it->name));
+        return true;
+    }
+
     int w = 0, h = 0;
     byte *rgba = NULL;
     bool has_alpha = false;
@@ -2957,6 +3123,54 @@ static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt,
     return true;
 }
 
+static bool img_prefetch_try_glow_fmt(img_prefetch_item_t *it, const char *glow_stem,
+                                      imageformat_t fmt, unsigned fs_flags)
+{
+    char candidate[MAX_QPATH];
+    if (Q_concat(candidate, sizeof(candidate), glow_stem, ".", img_loaders[fmt].ext) >= sizeof(candidate))
+        return false;
+
+    byte *raw = NULL;
+    size_t rawlen = 0;
+    if (FS_LoadFileMallocParallelEx(candidate, fs_flags, &raw, &rawlen) < 0 || !raw)
+        return false;
+
+    int w = 0, h = 0;
+    byte *rgba = NULL;
+    bool ok = false;
+    if (fmt == IM_PCX) {
+        imageflags_t fl = IF_NONE;
+        ok = img_prefetch_decode_pcx_malloc(raw, rawlen, it->type, &w, &h, &rgba, &fl);
+    } else {
+        bool has_alpha = false;
+        char ext_dot[16];
+        Q_snprintf(ext_dot, sizeof(ext_dot), ".%s", img_loaders[fmt].ext);
+        ok = R_ImageCodec_DecodeMemoryMalloc(raw, rawlen, ext_dot, &w, &h, &rgba, &has_alpha);
+    }
+    free(raw);
+    if (!ok || !rgba || check_image_size((uint32_t)w, (uint32_t)h)) {
+        free(rgba);
+        return false;
+    }
+
+    if (it->type == IT_SKIN) {
+        size_t npix = (size_t)w * (size_t)h;
+        byte *dst = rgba;
+        for (size_t k = 0; k < npix; k++, dst += 4) {
+            float alpha = dst[3] * (1.0f / 255.0f);
+            dst[0] = (byte)(dst[0] * alpha);
+            dst[1] = (byte)(dst[1] * alpha);
+            dst[2] = (byte)(dst[2] * alpha);
+        }
+    }
+
+    it->glow_rgba = rgba;
+    it->glow_width = (uint16_t)w;
+    it->glow_height = (uint16_t)h;
+    it->glow_ok = true;
+    return true;
+}
+
 static void img_prefetch_worker_fn(void *user, uint32_t begin, uint32_t end,
                                    job_exec_ctx_t *ctx)
 {
@@ -2971,49 +3185,120 @@ static void img_prefetch_worker_fn(void *user, uint32_t begin, uint32_t end,
         img_prefetch_item_t *it = &p->items[i];
         bool found = false;
         unsigned found_pflag = 0u;
+        uint32_t found_stem_exts = UINT32_MAX;
+        char stem_buf[MAX_QPATH];
+        if (it->baselen < sizeof(stem_buf)) {
+            memcpy(stem_buf, it->name, it->baselen);
+            stem_buf[it->baselen] = '\0';
+        } else {
+            stem_buf[0] = '\0';
+        }
+        const imageformat_t orig_fmt = it->orig_fmt;
+        const bool keep_ext = (it->flags & IF_KEEP_EXTENSION) != 0;
+        const bool orig_is_pal = (orig_fmt == IM_PCX || orig_fmt == IM_WAL);
         for (int pass = 0; pass < num_passes && !found; ++pass) {
             unsigned pflag = path_passes[pass];
-            if (!p->override_walls) {
-                found = img_prefetch_try_fmt(it, IM_WAL, pflag);
+            uint32_t stem_exts = stem_buf[0] ? FS_QueryStemExts(stem_buf, pflag) : UINT32_MAX;
+            if (stem_exts == FS_EXT_BIT_NONE) {
+                continue;
             }
-            if (!found) {
+            if (!it->override_allowed && orig_fmt < IM_MAX &&
+                (stem_exts & img_loaders[orig_fmt].ext_bit)) {
+                found = img_prefetch_try_fmt(it, orig_fmt, pflag);
+            }
+            if (!found && !keep_ext) {
                 for (int k = 0; k < img_total; ++k) {
-                    if (img_prefetch_try_fmt(it, img_search[k], pflag)) {
+                    imageformat_t sf = img_search[k];
+                    if (sf == orig_fmt && !it->override_allowed) {
+                        continue;
+                    }
+                    if (!(stem_exts & img_loaders[sf].ext_bit)) {
+                        continue;
+                    }
+                    if (img_prefetch_try_fmt(it, sf, pflag)) {
                         found = true;
                         break;
                     }
                 }
             }
-            if (!found && p->override_walls) {
-                found = img_prefetch_try_fmt(it, IM_WAL, pflag);
+            if (!found && it->override_allowed && orig_fmt < IM_MAX &&
+                (stem_exts & img_loaders[orig_fmt].ext_bit)) {
+                found = img_prefetch_try_fmt(it, orig_fmt, pflag);
             }
             if (found) {
                 found_pflag = pflag;
+                found_stem_exts = stem_exts;
             }
         }
-        if (found && it->loaded_fmt > IM_WAL) {
-            /* Recover original .wal logical dimensions for BSP UV scaling */
-            char wal_path[MAX_QPATH];
-            if (it->baselen + 5u < sizeof(wal_path)) {
-                memcpy(wal_path, it->name, it->baselen + 1u);
-                memcpy(wal_path + it->baselen + 1u, "wal", 4u);
-                byte *wbuf = NULL;
-                size_t wlen = 0;
-                int wret = FS_LoadFileMallocParallelEx(wal_path, found_pflag, &wbuf, &wlen);
-                if ((wret < 0 || !wbuf) && found_pflag != 0u) {
-                    wret = FS_LoadFileMallocParallel(wal_path, &wbuf, &wlen);
+        if (found && orig_is_pal && it->loaded_fmt > IM_WAL) {
+            /* Recover original .wal / .pcx logical dimensions */
+            uint32_t dim_exts = found_stem_exts;
+            if (found_pflag != FS_PATH_BASE && stem_buf[0]) {
+                dim_exts |= FS_QueryStemExts(stem_buf, FS_PATH_BASE);
+            }
+            char orig_path[MAX_QPATH];
+            if ((dim_exts & img_loaders[orig_fmt].ext_bit) &&
+                Q_concat(orig_path, sizeof(orig_path), stem_buf, ".", img_loaders[orig_fmt].ext) < sizeof(orig_path)) {
+                byte *obuf = NULL;
+                size_t olen = 0;
+                int oret = FS_LoadFileMallocParallelEx(orig_path, found_pflag, &obuf, &olen);
+                if ((oret < 0 || !obuf) && found_pflag != 0u) {
+                    oret = FS_LoadFileMallocParallel(orig_path, &obuf, &olen);
                 }
-                if (wret >= 0 && wbuf) {
-                    if (wlen >= sizeof(miptex_t)) {
-                        const miptex_t *mt = (const miptex_t *)wbuf;
+                if (oret >= 0 && obuf) {
+                    if (orig_fmt == IM_WAL && olen >= sizeof(miptex_t)) {
+                        const miptex_t *mt = (const miptex_t *)obuf;
                         uint32_t w = LittleLong(mt->width);
                         uint32_t h = LittleLong(mt->height);
                         if (!check_image_size(w, h)) {
                             it->width = (uint16_t)w;
                             it->height = (uint16_t)h;
                         }
+                    } else if (orig_fmt == IM_PCX && olen >= sizeof(dpcx_t)) {
+                        const dpcx_t *pcx = (const dpcx_t *)obuf;
+                        if (pcx->manufacturer == 10 && pcx->version == 5) {
+                            uint32_t w = (uint32_t)((LittleShort(pcx->xmax) - LittleShort(pcx->xmin)) + 1);
+                            uint32_t h = (uint32_t)((LittleShort(pcx->ymax) - LittleShort(pcx->ymin)) + 1);
+                            if (!check_image_size(w, h)) {
+                                it->width = (uint16_t)w;
+                                it->height = (uint16_t)h;
+                            }
+                        }
                     }
-                    free(wbuf);
+                    free(obuf);
+                }
+            }
+        }
+        if (found && it->want_glow && stem_buf[0]) {
+            char glow_stem[MAX_QPATH];
+            if (Q_concat(glow_stem, sizeof(glow_stem), stem_buf, "_glow") < sizeof(glow_stem) &&
+                Q_concat(it->glow_name, sizeof(it->glow_name), glow_stem, ".pcx") < sizeof(it->glow_name)) {
+                const bool ov_glow = p->override_glow[it->type];
+                bool glow_found = false;
+                for (int pass = 0; pass < num_passes && !glow_found; ++pass) {
+                    unsigned pflag = path_passes[pass];
+                    uint32_t gexts = FS_QueryStemExts(glow_stem, pflag);
+                    if (gexts == FS_EXT_BIT_NONE) {
+                        continue;
+                    }
+                    if (ov_glow) {
+                        for (int k = 0; k < img_total; ++k) {
+                            imageformat_t gf = img_search[k];
+                            if (!(gexts & img_loaders[gf].ext_bit)) {
+                                continue;
+                            }
+                            if (img_prefetch_try_glow_fmt(it, glow_stem, gf, pflag)) {
+                                glow_found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!glow_found && (gexts & img_loaders[IM_PCX].ext_bit)) {
+                        glow_found = img_prefetch_try_glow_fmt(it, glow_stem, IM_PCX, pflag);
+                    }
+                }
+                if (!glow_found) {
+                    it->glow_missing = true;
                 }
             }
         }
@@ -3021,19 +3306,81 @@ static void img_prefetch_worker_fn(void *user, uint32_t begin, uint32_t end,
     }
 }
 
-void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
-                       uint32_t count)
+static size_t gl_format_register_image_path(char *fullname, size_t cap,
+                                            const char *name, imagetype_t type)
 {
-    if (!paths || count < 2u || !FS_ParallelIoEnabled() || !Jobs_IsThreaded() ||
+    size_t len;
+    if (type == IT_SKIN || type == IT_SPRITE || type == IT_WALL) {
+        len = FS_NormalizePathBuffer(fullname, name, cap);
+    } else if (*name == '/' || *name == '\\') {
+        len = FS_NormalizePathBuffer(fullname, name + 1, cap);
+        if (type == IT_PIC && len < cap) {
+            len = COM_DefaultExtension(fullname, Com_GameIsHeretic2() ? ".m8" : ".pcx", cap);
+        }
+    } else if (type == IT_FONT && (strchr(name, '/') || strchr(name, '\\'))) {
+        if (Com_GameIsHeretic2() &&
+            Q_strncasecmp(name, "pics/", 5) != 0 &&
+            Q_strncasecmp(name, "fonts/", 6) != 0) {
+            len = Q_concat(fullname, cap, "pics/", name);
+            if (len < cap) {
+                FS_NormalizePath(fullname);
+                len = COM_DefaultExtension(fullname, ".m32", cap);
+            }
+        } else {
+            len = FS_NormalizePathBuffer(fullname, name, cap);
+            if (Com_GameIsHeretic2() && len < cap) {
+                len = COM_DefaultExtension(fullname, ".m32", cap);
+            } else if (Com_GameIsAnachronox() && len < cap) {
+                len = COM_DefaultExtension(fullname, ".tga", cap);
+            }
+        }
+    } else if (Com_GameIsAnachronox() && (type == IT_PIC || type == IT_FONT)) {
+        if (!Q_stricmp(name, "conchars") || !Q_stricmp(name, "conchars.pcx")) {
+            len = Q_strlcpy(fullname, "graphics/fonts/conchars.pcx", cap);
+        } else if (!Q_stricmpn(name, "graphics/", 9) || !Q_stricmpn(name, "pics/", 5) ||
+                   !Q_stricmpn(name, "textures/", 9) || !Q_stricmpn(name, "models/", 7)) {
+            len = FS_NormalizePathBuffer(fullname, name, cap);
+            if (len < cap)
+                len = COM_DefaultExtension(fullname, ".tga", cap);
+        } else {
+            len = Q_concat(fullname, cap, "graphics/", name);
+            if (len < cap) {
+                FS_NormalizePath(fullname);
+                len = COM_DefaultExtension(fullname, ".tga", cap);
+            }
+        }
+    } else {
+        len = Q_concat(fullname, cap, "pics/", name);
+        if (len < cap) {
+            FS_NormalizePath(fullname);
+            len = COM_DefaultExtension(fullname, Com_GameIsHeretic2() ? ".m8" : ".pcx", cap);
+        }
+    }
+    return len;
+}
+
+static void img_prefetch_batch_internal(const char *const *paths,
+                                        const imagetype_t *types_arr,
+                                        imagetype_t default_type,
+                                        const imageflags_t *flags_arr,
+                                        uint32_t count)
+{
+    extern cvar_t *gl_shaders;
+    if (!paths || count < 2u || !r_numImages || !FS_ParallelIoEnabled() || !Jobs_IsThreaded() ||
         Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsHeretic2() ||
         Com_GameIsDaikatana() || Com_GameIsAnachronox() || Com_GameIsSoF() ||
         Com_GameIsKingpin()) {
         return;
     }
 
+    FS_RefreshDirtyDirIndices();
+
     img_prefetch_item_t *items = calloc(count, sizeof(*items));
     if (!items)
         return;
+
+    const bool glow_enabled = (r_glowmaps && r_glowmaps->integer &&
+                               gl_shaders && gl_shaders->integer);
 
     uint32_t unique = 0;
     int32_t prefetch_head[RIMAGES_HASH];
@@ -3043,8 +3390,14 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
     for (uint32_t i = 0; i < count; ++i) {
         if (!paths[i] || !*paths[i])
             continue;
+        imagetype_t type = types_arr ? types_arr[i] : default_type;
+        if (type == IT_SKY)
+            continue;
+        imageflags_t fl = flags_arr ? flags_arr[i] : IF_NONE;
+        if (fl & IF_SPECIAL)
+            continue;
         char norm[MAX_QPATH];
-        size_t len = FS_NormalizePathBuffer(norm, paths[i], sizeof(norm));
+        size_t len = gl_format_register_image_path(norm, sizeof(norm), paths[i], type);
         if (len == 0 || len >= sizeof(norm))
             continue;
         if (img_path_has_invalid_chars(norm, len))
@@ -3053,19 +3406,21 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
         if (baselen < 1 || norm[baselen] != '.')
             continue;
         unsigned hash = FS_HashPathLen(norm, baselen, RIMAGES_HASH);
-        if (lookup_image(norm, IT_WALL, hash, baselen) != NULL)
+        if (lookup_image(norm, type, hash, baselen) != NULL)
             continue;
         bool dup = false;
         if (prefetch_next) {
             for (int32_t k = prefetch_head[hash]; k >= 0; k = prefetch_next[k]) {
-                if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
+                if (items[k].type == type && items[k].baselen == baselen &&
+                    !FS_pathcmpn(items[k].name, norm, baselen)) {
                     dup = true;
                     break;
                 }
             }
         } else {
             for (uint32_t k = 0; k < unique; ++k) {
-                if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
+                if (items[k].type == type && items[k].baselen == baselen &&
+                    !FS_pathcmpn(items[k].name, norm, baselen)) {
                     dup = true;
                     break;
                 }
@@ -3073,9 +3428,27 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
         }
         if (dup)
             continue;
+        imageformat_t orig_fmt = IM_MAX;
+        for (imageformat_t f = 0; f < IM_MAX; f++) {
+            if (!Q_stricmp(norm + baselen + 1, img_loaders[f].ext)) {
+                orig_fmt = f;
+                break;
+            }
+        }
+        /* Only prefetch standard supported formats (skip SWL/M8/M32/BMP/LMP) */
+        if (orig_fmt < IM_MAX &&
+            orig_fmt != IM_PCX && orig_fmt != IM_WAL &&
+            orig_fmt != IM_TGA && orig_fmt != IM_JPG &&
+            orig_fmt != IM_PNG && orig_fmt != IM_DDS && orig_fmt != IM_KTX2) {
+            continue;
+        }
         memcpy(items[unique].name, norm, len + 1u);
         items[unique].baselen = baselen;
-        items[unique].flags = flags_arr ? flags_arr[i] : IF_NONE;
+        items[unique].type = type;
+        items[unique].flags = fl;
+        items[unique].orig_fmt = orig_fmt;
+        items[unique].override_allowed = (orig_fmt < IM_MAX) ? need_override_image(type, orig_fmt) : true;
+        items[unique].want_glow = glow_enabled && (type == IT_WALL || type == IT_SKIN);
         if (prefetch_next) {
             prefetch_next[unique] = prefetch_head[hash];
             prefetch_head[hash] = (int32_t)unique;
@@ -3086,12 +3459,14 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
 
     if (unique >= 2u) {
         uint64_t t_dec = R_LoadPerf_BeginStage();
-        img_prefetch_ctx_t pctx = {
-            .items = items,
-            .override_walls = need_override_image(IT_WALL, IM_WAL),
-            .has_mod = fs_game && fs_game->string[0] != '\0',
-        };
-        Jobs_ParallelFor("gl_wall_tex_prefetch", unique, 2u, JOB_PRIORITY_HIGH,
+        img_prefetch_ctx_t pctx;
+        memset(&pctx, 0, sizeof(pctx));
+        pctx.items = items;
+        pctx.has_mod = fs_game && fs_game->string[0] != '\0';
+        for (int t = 0; t < IT_MAX; t++) {
+            pctx.override_glow[t] = need_override_image((imagetype_t)t, IM_PCX);
+        }
+        Jobs_ParallelFor("gl_img_prefetch", unique, 2u, JOB_PRIORITY_HIGH,
                          img_prefetch_worker_fn, &pctx, NULL);
         R_LoadPerf_RecordParallelJob();
         R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
@@ -3102,24 +3477,27 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
             if (!it->ok) {
                 R_FreeCompressedImage(&it->cimg, free);
                 free(it->rgba);
+                free(it->glow_rgba);
                 continue;
             }
             unsigned hash = FS_HashPathLen(it->name, it->baselen, RIMAGES_HASH);
-            if (lookup_image(it->name, IT_WALL, hash, it->baselen) != NULL) {
+            if (lookup_image(it->name, it->type, hash, it->baselen) != NULL) {
                 R_FreeCompressedImage(&it->cimg, free);
                 free(it->rgba);
+                free(it->glow_rgba);
                 continue;
             }
             image_t *image = alloc_image();
             if (!image) {
                 R_FreeCompressedImage(&it->cimg, free);
                 free(it->rgba);
+                free(it->glow_rgba);
                 continue;
             }
             R_LoadPerf_RecordLruHit(false);
             Q_strlcpy(image->name, it->name, sizeof(image->name));
             image->baselen = it->baselen;
-            image->type = IT_WALL;
+            image->type = it->type;
             image->flags = it->flags | it->loaded_flags;
             image->width = it->width;
             image->height = it->height;
@@ -3130,12 +3508,33 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
             image->fs_generation = cur_fs_gen;
             List_Append(&r_imageHash[hash], &image->entry);
 
-            if (r_glowmaps->integer) {
-                check_for_glow_map(image);
+            uint64_t t_up = R_LoadPerf_BeginStage();
+            if (it->glow_ok && it->glow_rgba) {
+                image_t temporary = {
+                    .type = it->type,
+                    .flags = IF_TURBULENT,
+                    .width = it->glow_width,
+                    .height = it->glow_height,
+                    .upload_width = it->glow_width,
+                    .upload_height = it->glow_height,
+                };
+                Q_strlcpy(temporary.name, it->glow_name, sizeof(temporary.name));
+                IMG_Load(&temporary, it->glow_rgba);
+                image->texnum2 = temporary.texnum;
+                free(it->glow_rgba);
+                it->glow_rgba = NULL;
+            } else {
+                free(it->glow_rgba);
+                it->glow_rgba = NULL;
+                if (it->glow_missing && it->glow_name[0]) {
+                    gl_glow_miss_record(it->glow_name, it->type);
+                } else if (glow_enabled && (it->type == IT_WALL || it->type == IT_SKIN)) {
+                    check_for_glow_map(image);
+                }
             }
 
-            const bool pbr_want = R_Material_IsActive();
-            uint64_t t_up = R_LoadPerf_BeginStage();
+            const bool pbr_want = R_Material_IsActive() &&
+                                  (it->type == IT_WALL || it->type == IT_SKIN);
             if (it->cimg.data) {
                 if (IMG_LoadCompressed(image, &it->cimg)) {
                     R_LoadPerf_RecordBcnUpload();
@@ -3177,6 +3576,20 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
     }
 
     free(items);
+}
+
+void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
+                       uint32_t count)
+{
+    img_prefetch_batch_internal(paths, NULL, IT_WALL, flags_arr, count);
+}
+
+void GL_R_PrefetchImages(const char *const *names, const imagetype_t *types,
+                         const imageflags_t *flags, int count)
+{
+    if (!names || count < 2)
+        return;
+    img_prefetch_batch_internal(names, types, IT_PIC, flags, (uint32_t)count);
 }
 
 /*

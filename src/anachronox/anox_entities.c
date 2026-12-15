@@ -260,6 +260,27 @@ void Anox_FormatDisplayName(const char *classname, const char *desc, char *out, 
     out[j] = '\0';
 }
 
+#define ANOX_ANIM_CACHE_SIZE 512u /* power of two */
+typedef struct {
+    char               path[MAX_QPATH];
+    anox_anim_ranges_t anim;
+    bool               used;
+} anox_anim_cache_entry_t;
+
+static anox_anim_cache_entry_t anox_anim_cache[ANOX_ANIM_CACHE_SIZE];
+static uint64_t                anox_anim_cache_fs_gen;
+static uint32_t                anox_alloc_hint;
+
+static uint32_t anox_anim_hash_path(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        h ^= (unsigned char)tolower((unsigned char)*s);
+        h *= 16777619u;
+    }
+    return h;
+}
+
 static void anox_scan_model_anim(const char *mpath, anox_anim_ranges_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -272,50 +293,86 @@ static void anox_scan_model_anim(const char *mpath, anox_anim_ranges_t *out)
     if (!mpath || !*mpath)
         return;
 
-    void *raw = NULL;
-    int len = FS_LoadFile(mpath, &raw);
-    if (len < 4 || !raw) {
-        if (raw) FS_FreeFile(raw);
-        return;
+    uint64_t fs_gen = FS_GetGeneration();
+    if (anox_anim_cache_fs_gen != fs_gen) {
+        memset(anox_anim_cache, 0, sizeof(anox_anim_cache));
+        anox_anim_cache_fs_gen = fs_gen;
     }
 
-    uint32_t ident = LittleLong(*(const uint32_t *)raw);
-    if (ident == ANOX_MDA_IDENT) {
-        anox_mda_desc_t desc;
-        bool parsed = Anox_ParseMDA((const char *)raw, (size_t)len, &desc);
-        FS_FreeFile(raw);
-        if (parsed && desc.basemodel[0]) {
-            char md2p[MAX_QPATH];
-            Q_strlcpy(md2p, desc.basemodel, sizeof(md2p));
-            if (!FS_FileExists(md2p) && Q_stricmpn(md2p, "models/", 7) != 0) {
-                Q_snprintf(md2p, sizeof(md2p), "models/%s", desc.basemodel);
-            }
-            void *md2_raw = NULL;
-            int md2_len = FS_LoadFile(md2p, &md2_raw);
-            if (md2_len > 0 && md2_raw) {
-                Anox_ScanMD2AnimRanges(md2_raw, (size_t)md2_len, out);
-                FS_FreeFile(md2_raw);
-            }
+    const uint32_t mask = ANOX_ANIM_CACHE_SIZE - 1u;
+    uint32_t slot = anox_anim_hash_path(mpath) & mask;
+    uint32_t free_slot = UINT32_MAX;
+    for (uint32_t probe = 0; probe < ANOX_ANIM_CACHE_SIZE; probe++) {
+        uint32_t idx = (slot + probe) & mask;
+        if (!anox_anim_cache[idx].used) {
+            free_slot = idx;
+            break;
         }
-    } else {
-        Anox_ScanMD2AnimRanges(raw, (size_t)len, out);
+        if (!Q_stricmp(anox_anim_cache[idx].path, mpath)) {
+            *out = anox_anim_cache[idx].anim;
+            return;
+        }
+    }
+
+    void *raw = NULL;
+    int len = FS_LoadFile(mpath, &raw);
+    if (len >= 4 && raw) {
+        uint32_t ident = LittleLong(*(const uint32_t *)raw);
+        if (ident == ANOX_MDA_IDENT) {
+            anox_mda_desc_t desc;
+            bool parsed = Anox_ParseMDA((const char *)raw, (size_t)len, &desc);
+            FS_FreeFile(raw);
+            if (parsed && desc.basemodel[0]) {
+                char md2p[MAX_QPATH];
+                Q_strlcpy(md2p, desc.basemodel, sizeof(md2p));
+                if (!FS_FileExists(md2p) && Q_stricmpn(md2p, "models/", 7) != 0) {
+                    Q_snprintf(md2p, sizeof(md2p), "models/%s", desc.basemodel);
+                }
+                void *md2_raw = NULL;
+                int md2_len = FS_LoadFile(md2p, &md2_raw);
+                if (md2_len > 0 && md2_raw) {
+                    Anox_ScanMD2AnimRanges(md2_raw, (size_t)md2_len, out);
+                    FS_FreeFile(md2_raw);
+                }
+            }
+        } else {
+            Anox_ScanMD2AnimRanges(raw, (size_t)len, out);
+            FS_FreeFile(raw);
+        }
+    } else if (raw) {
         FS_FreeFile(raw);
+    }
+
+    if (free_slot != UINT32_MAX) {
+        Q_strlcpy(anox_anim_cache[free_slot].path, mpath, sizeof(anox_anim_cache[free_slot].path));
+        anox_anim_cache[free_slot].anim = *out;
+        anox_anim_cache[free_slot].used = true;
     }
 }
 
 anox_edict_t *Anox_SpawnEdict(void)
 {
-    for (uint32_t i = (uint32_t)anox_maxclients + 1u; i < anox_ge.max_edicts; i++) {
-        if (!anox_edicts[i].base.inuse) {
-            anox_edict_t *ent = &anox_edicts[i];
-            memset(ent, 0, sizeof(*ent));
-            ent->base.inuse = true;
-            ent->base.s.number = (int)i;
-            ent->scale = 1.0f;
-            ent->patrol_idx = -1;
-            if (i + 1u > anox_ge.num_edicts)
-                anox_ge.num_edicts = i + 1u;
-            return ent;
+    uint32_t first = (uint32_t)anox_maxclients + 1u;
+    uint32_t start = anox_alloc_hint;
+    if (start < first || start >= anox_ge.max_edicts)
+        start = first;
+
+    for (uint32_t pass = 0; pass < 2u; pass++) {
+        uint32_t lo = (pass == 0u) ? start : first;
+        uint32_t hi = (pass == 0u) ? anox_ge.max_edicts : start;
+        for (uint32_t i = lo; i < hi; i++) {
+            if (!anox_edicts[i].base.inuse) {
+                anox_edict_t *ent = &anox_edicts[i];
+                memset(ent, 0, sizeof(*ent));
+                ent->base.inuse = true;
+                ent->base.s.number = (int)i;
+                ent->scale = 1.0f;
+                ent->patrol_idx = -1;
+                if (i + 1u > anox_ge.num_edicts)
+                    anox_ge.num_edicts = i + 1u;
+                anox_alloc_hint = (i + 1u < anox_ge.max_edicts) ? (i + 1u) : first;
+                return ent;
+            }
         }
     }
     return NULL;
@@ -329,6 +386,8 @@ void Anox_FreeEdict(anox_edict_t *ent)
     int num = ent->base.s.number;
     memset(ent, 0, sizeof(*ent));
     ent->base.s.number = num;
+    if (num > anox_maxclients && (uint32_t)num < anox_alloc_hint)
+        anox_alloc_hint = (uint32_t)num;
 }
 
 static bool anox_music_track_exists(const char *stem)
@@ -854,6 +913,8 @@ void Anox_SpawnMapEntities(const char *mapname, const char *entstring, const cha
                 anox_client_t *acl = (anox_client_t *)saved_cl;
                 acl->companion_ents[0] = 0;
                 acl->companion_ents[1] = 0;
+                acl->companion_model_missing[0] = false;
+                acl->companion_model_missing[1] = false;
             }
         } else {
             if (anox_edicts[i].base.inuse)
@@ -863,6 +924,7 @@ void Anox_SpawnMapEntities(const char *mapname, const char *entstring, const cha
         }
     }
     anox_ge.num_edicts = (uint32_t)anox_maxclients + 1u;
+    anox_alloc_hint = anox_ge.num_edicts;
 
     anox_level.framenum = 0;
     anox_level.time = 0.0f;

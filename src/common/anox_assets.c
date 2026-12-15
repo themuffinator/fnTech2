@@ -22,6 +22,111 @@ version.
 #include <zlib.h>
 #endif
 
+static uint32_t anox_hash_istr(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)tolower((unsigned char)*s);
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static size_t anox_next_pow2(size_t n)
+{
+    size_t cap = 64;
+    while (cap < n)
+        cap <<= 1;
+    return cap;
+}
+
+static void anox_entity_table_build_index(anox_entity_table_t *tbl)
+{
+    free(tbl->hash_slots);
+    tbl->hash_slots = NULL;
+    tbl->hash_cap = 0;
+    if (tbl->count == 0)
+        return;
+
+    size_t cap = anox_next_pow2(tbl->count * 2u);
+    uint32_t *slots = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    if (!slots)
+        return;
+    memset(slots, 0xFF, cap * sizeof(uint32_t));
+    size_t mask = cap - 1u;
+    for (size_t i = 0; i < tbl->count; i++) {
+        const char *cls = tbl->defs[i].classname;
+        if (!cls[0])
+            continue;
+        size_t pos = anox_hash_istr(cls) & mask;
+        while (slots[pos] != UINT32_MAX) {
+            /* Preserve first-match semantics on duplicate classnames */
+            if (!Q_stricmp(tbl->defs[slots[pos]].classname, cls))
+                goto next_def;
+            pos = (pos + 1u) & mask;
+        }
+        slots[pos] = (uint32_t)i;
+    next_def:;
+    }
+    tbl->hash_slots = slots;
+    tbl->hash_cap = cap;
+}
+
+static void anox_gdb_table_build_index(anox_gdb_table_t *tbl)
+{
+    free(tbl->class_slots);
+    free(tbl->name_slots);
+    tbl->class_slots = NULL;
+    tbl->name_slots = NULL;
+    tbl->hash_cap = 0;
+    if (tbl->count == 0)
+        return;
+
+    size_t cap = anox_next_pow2(tbl->count * 2u);
+    uint32_t *cslots = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    uint32_t *nslots = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    if (!cslots || !nslots) {
+        free(cslots);
+        free(nslots);
+        return;
+    }
+    memset(cslots, 0xFF, cap * sizeof(uint32_t));
+    memset(nslots, 0xFF, cap * sizeof(uint32_t));
+    size_t mask = cap - 1u;
+    for (size_t i = 0; i < tbl->count; i++) {
+        if (tbl->items[i].classname[0]) {
+            size_t pos = anox_hash_istr(tbl->items[i].classname) & mask;
+            bool dup = false;
+            while (cslots[pos] != UINT32_MAX) {
+                if (!Q_stricmp(tbl->items[cslots[pos]].classname, tbl->items[i].classname)) {
+                    dup = true;
+                    break;
+                }
+                pos = (pos + 1u) & mask;
+            }
+            if (!dup)
+                cslots[pos] = (uint32_t)i;
+        }
+        if (tbl->items[i].name[0]) {
+            size_t pos = anox_hash_istr(tbl->items[i].name) & mask;
+            bool dup = false;
+            while (nslots[pos] != UINT32_MAX) {
+                if (!Q_stricmp(tbl->items[nslots[pos]].name, tbl->items[i].name)) {
+                    dup = true;
+                    break;
+                }
+                pos = (pos + 1u) & mask;
+            }
+            if (!dup)
+                nslots[pos] = (uint32_t)i;
+        }
+    }
+    tbl->class_slots = cslots;
+    tbl->name_slots = nslots;
+    tbl->hash_cap = cap;
+}
+
 static void anox_trim_inplace(char *s)
 {
     if (!s)
@@ -800,6 +905,9 @@ bool Anox_ParseEntityTable(const char *text, size_t len, anox_entity_table_t *ou
             p++;
     }
 
+    if (out->count > 0)
+        anox_entity_table_build_index(out);
+
     return out->count > 0;
 }
 
@@ -808,6 +916,7 @@ void Anox_FreeEntityTable(anox_entity_table_t *tbl)
     if (!tbl)
         return;
     free(tbl->defs);
+    free(tbl->hash_slots);
     memset(tbl, 0, sizeof(*tbl));
 }
 
@@ -815,6 +924,17 @@ const anox_entity_def_t *Anox_FindEntityDef(const anox_entity_table_t *tbl, cons
 {
     if (!tbl || !classname || !classname[0])
         return NULL;
+    if (tbl->hash_slots && tbl->hash_cap > 0) {
+        size_t mask = tbl->hash_cap - 1u;
+        size_t pos = anox_hash_istr(classname) & mask;
+        while (tbl->hash_slots[pos] != UINT32_MAX) {
+            uint32_t idx = tbl->hash_slots[pos];
+            if (idx < tbl->count && !Q_stricmp(tbl->defs[idx].classname, classname))
+                return &tbl->defs[idx];
+            pos = (pos + 1u) & mask;
+        }
+        return NULL;
+    }
     for (size_t i = 0; i < tbl->count; i++) {
         if (!Q_stricmp(tbl->defs[i].classname, classname))
             return &tbl->defs[i];
@@ -933,6 +1053,9 @@ next_line:
             p++;
     }
 
+    if (added > 0)
+        anox_gdb_table_build_index(out);
+
     return added > 0;
 }
 
@@ -941,6 +1064,8 @@ void Anox_FreeGdb(anox_gdb_table_t *tbl)
     if (!tbl)
         return;
     free(tbl->items);
+    free(tbl->class_slots);
+    free(tbl->name_slots);
     memset(tbl, 0, sizeof(*tbl));
 }
 
@@ -948,6 +1073,17 @@ const anox_gdb_object_t *Anox_FindGdbByClass(const anox_gdb_table_t *tbl, const 
 {
     if (!tbl || !classname || !classname[0])
         return NULL;
+    if (tbl->class_slots && tbl->hash_cap > 0) {
+        size_t mask = tbl->hash_cap - 1u;
+        size_t pos = anox_hash_istr(classname) & mask;
+        while (tbl->class_slots[pos] != UINT32_MAX) {
+            uint32_t idx = tbl->class_slots[pos];
+            if (idx < tbl->count && !Q_stricmp(tbl->items[idx].classname, classname))
+                return &tbl->items[idx];
+            pos = (pos + 1u) & mask;
+        }
+        return NULL;
+    }
     for (size_t i = 0; i < tbl->count; i++) {
         if (tbl->items[i].classname[0] && !Q_stricmp(tbl->items[i].classname, classname))
             return &tbl->items[i];
@@ -959,6 +1095,17 @@ const anox_gdb_object_t *Anox_FindGdbByName(const anox_gdb_table_t *tbl, const c
 {
     if (!tbl || !name || !name[0])
         return NULL;
+    if (tbl->name_slots && tbl->hash_cap > 0) {
+        size_t mask = tbl->hash_cap - 1u;
+        size_t pos = anox_hash_istr(name) & mask;
+        while (tbl->name_slots[pos] != UINT32_MAX) {
+            uint32_t idx = tbl->name_slots[pos];
+            if (idx < tbl->count && !Q_stricmp(tbl->items[idx].name, name))
+                return &tbl->items[idx];
+            pos = (pos + 1u) & mask;
+        }
+        return NULL;
+    }
     for (size_t i = 0; i < tbl->count; i++) {
         if (tbl->items[i].name[0] && !Q_stricmp(tbl->items[i].name, name))
             return &tbl->items[i];

@@ -969,6 +969,9 @@ typedef struct {
     };
 
     GLuint buffers[2];
+    GLuint md2_buffers[2];
+    memhunk_t md2_hunk;
+    bool md2_deferred;
 } model_t;
 
 // 2d:         xy[2]  | st[2]    | color[1]
@@ -987,6 +990,7 @@ void MOD_Shutdown(void);
 
 model_t *MOD_ForHandle(qhandle_t h);
 qhandle_t GL_R_RegisterModel(const char *name);
+void MOD_EnsureMD2Loaded(model_t *model);
 
 /*
  * gl_surf.c
@@ -1737,6 +1741,7 @@ void GL_ClearState(void);
 void GL_InitState(void);
 void GL_ShutdownState(void);
 void GL_Shader_FlushCacheIfDirty(void);
+void GL_Shader_WarmMapShaders(void);
 GLuint GL_Shader_CacheLoadAux(uint64_t aux_id, const char *src, size_t src_len,
                               uint64_t *out_source_hash);
 void GL_Shader_CacheStoreAux(uint64_t aux_id, uint64_t source_hash,
@@ -1980,6 +1985,9 @@ void GL_R_AddDebugText(const vec3_t origin, const vec3_t angles, const char *tex
 bool GL_R_Init(bool total);
 void GL_R_Shutdown(bool total);
 void GL_R_BeginRegistration(const char *map);
+void GL_R_PrefetchModels(const char *const *names, int count);
+void GL_R_PrefetchImages(const char *const *names, const imagetype_t *types,
+                         const imageflags_t *flags, int count);
 qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags);
 qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *pic,
                                 imagetype_t type, imageflags_t flags);

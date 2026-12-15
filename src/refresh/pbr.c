@@ -161,22 +161,34 @@ static void gl_pbr_rebuild_sky_ibl(void)
     }
 
     static const char *const suf[6] = { "rt", "bk", "lf", "ft", "up", "dn" };
-    static const char *const exts[5] = { "ktx2", "dds", "png", "tga", "pcx" };
+    static const struct { const char *ext; uint32_t bit; } exts[5] = {
+        { "ktx2", FS_EXT_BIT_KTX2 },
+        { "dds",  FS_EXT_BIT_DDS  },
+        { "png",  FS_EXT_BIT_PNG  },
+        { "tga",  FS_EXT_BIT_TGA  },
+        { "pcx",  FS_EXT_BIT_PCX  },
+    };
     byte *faces[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
     int fw[6] = { 0, 0, 0, 0, 0, 0 };
     int fh[6] = { 0, 0, 0, 0, 0, 0 };
     bool any_face = false;
 
     if (gl_pbr.sky_name[0] && Q_stricmp(gl_pbr.sky_name, "classic")) {
+        char stem[MAX_QPATH];
         char path[MAX_QPATH];
         for (int i = 0; i < 6; ++i) {
+            if (Q_snprintf(stem, sizeof(stem), "env/%s%s", gl_pbr.sky_name, suf[i]) >= sizeof(stem)) {
+                continue;
+            }
+            uint32_t mask = FS_QueryStemExts(stem, FS_TYPE_ANY);
             for (size_t e = 0; e < q_countof(exts); ++e) {
-                if (Q_snprintf(path, sizeof(path), "env/%s%s.%s",
-                               gl_pbr.sky_name, suf[i], exts[e]) >= sizeof(path)) {
+                if (!(mask & exts[e].bit)) {
                     continue;
                 }
-                if (FS_FileExistsEx(path, FS_TYPE_ANY) &&
-                    gl_pbr_decode_vfs_rgba(path, &fw[i], &fh[i], &faces[i])) {
+                if (Q_snprintf(path, sizeof(path), "%s.%s", stem, exts[e].ext) >= sizeof(path)) {
+                    continue;
+                }
+                if (gl_pbr_decode_vfs_rgba(path, &fw[i], &fh[i], &faces[i])) {
                     any_face = true;
                     break;
                 }

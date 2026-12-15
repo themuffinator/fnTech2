@@ -974,9 +974,30 @@ static const cmdreg_t c_subtitles[] = {
     { NULL }
 };
 
+static bool sub_is_needed(void)
+{
+    if (cl_subtitles && cl_subtitles->integer > 0)
+        return true;
+    if (Com_GameSupportsDialogueDucking()) {
+        cvar_t *duck = Cvar_FindVar("s_dialogueDucking");
+        if (!duck || duck->value > 0.0f)
+            return true;
+    }
+    return false;
+}
+
+static void cl_subtitles_changed(cvar_t *self)
+{
+    (void)self;
+    if (!g_captions_loaded && sub_is_needed()) {
+        S_Subtitles_Reload();
+    }
+}
+
 void S_Subtitles_Init(void)
 {
     cl_subtitles = Cvar_Get("cl_subtitles", "0", CVAR_ARCHIVE);
+    cl_subtitles->changed = cl_subtitles_changed;
     cl_subtitles_hold = Cvar_Get("cl_subtitles_hold", "1.5", CVAR_ARCHIVE);
     cl_subtitles_scale = Cvar_Get("cl_subtitles_scale", "1.0", CVAR_ARCHIVE);
     cl_subtitles_directional = Cvar_Get("cl_subtitles_directional", "1", CVAR_ARCHIVE);
@@ -985,11 +1006,16 @@ void S_Subtitles_Init(void)
         Cmd_Register(c_subtitles);
         g_subtitles_inited = true;
     }
-    S_Subtitles_Reload();
+    g_captions_loaded = false;
+    if (sub_is_needed()) {
+        S_Subtitles_Reload();
+    }
 }
 
 void S_Subtitles_Shutdown(void)
 {
+    if (cl_subtitles)
+        cl_subtitles->changed = NULL;
     S_CaptionPack_Free(&g_caption_pack);
     S_SubtitleQueue_Clear(&g_subtitle_queue);
     g_captions_loaded = false;
@@ -1004,6 +1030,16 @@ void S_Subtitles_Shutdown(void)
 void S_Subtitles_OnRegistrationEnd(void)
 {
     S_SubtitleQueue_Clear(&g_subtitle_queue);
+
+    if (!sub_is_needed()) {
+        if (g_captions_loaded) {
+            S_CaptionPack_Free(&g_caption_pack);
+            g_captions_loaded = false;
+            g_loaded_profile_key[0] = '\0';
+            g_loaded_gamedir[0] = '\0';
+        }
+        return;
+    }
 
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const char *key = (prof && prof->key) ? prof->key : "q2";
@@ -1058,6 +1094,11 @@ bool S_Subtitles_OnSoundPlayedEx(const char *sfx_name, float duration_sec,
         *out_is_dialogue = false;
     if (!sfx_name || !*sfx_name)
         return false;
+    if (!g_captions_loaded) {
+        if (!sub_is_needed())
+            return false;
+        S_Subtitles_Reload();
+    }
 
     const s_caption_entry_t *e = S_CaptionPack_Lookup(&g_caption_pack, sfx_name);
     if (!e)

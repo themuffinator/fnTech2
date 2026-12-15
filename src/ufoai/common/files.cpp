@@ -36,6 +36,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../ports/system.h"
 #include "../shared/defines.h"
 #include "../shared/parse.h"
+#include <algorithm>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #ifndef _WIN32
 #include <unistd.h>
 
@@ -987,27 +991,33 @@ typedef struct listBlock_s {
 } listBlock_t;
 
 static listBlock_t* fs_blocklist = nullptr;
+static std::unordered_map<std::string, byte*> fs_script_cache;
+static bool fs_script_cache_enabled = false;
+static byte* fs_next_script_lbuffer = nullptr;
+static bool fs_next_script_lbuffer_owned = false;
 
-/**
- * @brief Add one name to the filelist
- * @note also checks for duplicates
- * @sa FS_BuildFileList
- */
-static void _AddToListBlock (linkedList_t** fl, const char* name, bool stripPath)
+void FS_ClearScriptCache (void)
 {
-	const char* f;
+	if (fs_next_script_lbuffer && fs_next_script_lbuffer_owned) {
+		FS_FreeFile(fs_next_script_lbuffer);
+	}
+	fs_next_script_lbuffer = nullptr;
+	fs_next_script_lbuffer_owned = false;
 
-	/* strip path */
-	if (stripPath)
-		f = Com_SkipPath(name);
-	else
-		f = name;
+	for (auto& kv : fs_script_cache) {
+		if (kv.second) {
+			FS_FreeFile(kv.second);
+		}
+	}
+	fs_script_cache.clear();
+	fs_script_cache_enabled = false;
+}
 
-	if (LIST_ContainsString(*fl, f))
-		return;
-
-	/* add the new file */
-	LIST_AddStringSorted(fl, f);
+static void _CollectListName (std::vector<std::string>& out, const char* name, bool stripPath)
+{
+	const char* f = stripPath ? Com_SkipPath(name) : name;
+	if (f && *f)
+		out.emplace_back(f);
 }
 
 /**
@@ -1050,6 +1060,11 @@ int FS_BuildFileList (const char* fileList)
 	/* search for the files */
 	LIST_Delete(&block->files);
 
+	/* Collect into a contiguous vector, then sort + deduplicate in O(N log N)
+	 * instead of O(N^2) LIST_ContainsString + LIST_AddStringSorted per entry. */
+	std::vector<std::string> collected;
+	collected.reserve(256);
+
 	/* search through the path, one element at a time */
 	for (search = fs_searchpaths; search; search = search->next) {
 		/* is the element a pak file? */
@@ -1064,6 +1079,11 @@ int FS_BuildFileList (const char* fileList)
 			l -= (strlen(ext) + 1);
 			findname[l] = '\0';
 
+			const bool matchSubdirs = (strstr(findname, "**") != nullptr);
+			char pathName[MAX_QPATH];
+			if (!matchSubdirs)
+				Com_FilePath(findname, pathName, sizeof(pathName));
+
 			/* look through all the pak file elements */
 			for (i = 0; i < pak->numfiles; i++) {
 				/* found it! */
@@ -1072,19 +1092,17 @@ int FS_BuildFileList (const char* fileList)
 						 && (ext[0] == '*' || strstr(fileNameEntry, ext));
 				if (matchAlsoInSubDirs) {
 					bool add = false;
-					if (strstr(findname, "**"))
+					if (matchSubdirs)
 						add = true;
 					else {
-						char pathName[MAX_QPATH];
 						char pathNameEntry[MAX_QPATH];
-						Com_FilePath(findname, pathName, sizeof(pathName));
 						Com_FilePath(fileNameEntry, pathNameEntry, sizeof(pathNameEntry));
 						if (Q_streq(pathNameEntry, pathName))
 							add = true;
 					}
 
 					if (add)
-						_AddToListBlock(&block->files, pak->files[i].name, true);
+						_CollectListName(collected, pak->files[i].name, true);
 				}
 			}
 		} else if (strstr(files, "**")) {
@@ -1101,7 +1119,7 @@ int FS_BuildFileList (const char* fileList)
 			Sys_ListFilteredFiles(search->filename, findname, &findname[l + 1], &list);
 
 			LIST_Foreach(list, const char, name) {
-				_AddToListBlock(&block->files, name, false);
+				_CollectListName(collected, name, false);
 			}
 
 			LIST_Delete(&list);
@@ -1115,7 +1133,7 @@ int FS_BuildFileList (const char* fileList)
 			filenames = FS_ListFiles(findname, &nfiles, 0, SFF_HIDDEN | SFF_SYSTEM);
 			if (filenames != nullptr) {
 				for (i = 0; i < nfiles - 1; i++) {
-					_AddToListBlock(&block->files, filenames[i], true);
+					_CollectListName(collected, filenames[i], true);
 					Mem_Free(filenames[i]);
 				}
 				Mem_Free(filenames);
@@ -1123,7 +1141,19 @@ int FS_BuildFileList (const char* fileList)
 		}
 	}
 
-	return LIST_Count(block->files);
+	if (!collected.empty()) {
+		std::sort(collected.begin(), collected.end(),
+			[](const std::string& a, const std::string& b) {
+				return Q_StringSort(a.c_str(), b.c_str()) < 0;
+			});
+		collected.erase(std::unique(collected.begin(), collected.end()), collected.end());
+		/* Prepend in reverse so block->files preserves exact ascending Q_StringSort order. */
+		for (size_t idx = collected.size(); idx > 0; idx--) {
+			LIST_PrependString(&block->files, collected[idx - 1].c_str());
+		}
+	}
+
+	return (int)collected.size();
 }
 
 /**
@@ -1256,7 +1286,6 @@ char* FS_NextScriptHeader (const char* files, const char** name, const char** te
 	static char lastList[MAX_QPATH];
 	static listBlock_t* lBlock;
 	static linkedList_t* lFile;
-	static byte* lBuffer;
 
 	static char headerType[MAX_VAR];
 	static char headerName[512];
@@ -1266,11 +1295,12 @@ char* FS_NextScriptHeader (const char* files, const char** name, const char** te
 	if (!text) {
 		*lastList = 0;
 
-		/* free the old file */
-		if (lBuffer) {
-			FS_FreeFile(lBuffer);
-			lBuffer = nullptr;
+		/* free the old file if not owned by the multi-pass script cache */
+		if (fs_next_script_lbuffer && fs_next_script_lbuffer_owned) {
+			FS_FreeFile(fs_next_script_lbuffer);
 		}
+		fs_next_script_lbuffer = nullptr;
+		fs_next_script_lbuffer_owned = false;
 
 		return nullptr;
 	}
@@ -1290,10 +1320,12 @@ char* FS_NextScriptHeader (const char* files, const char** name, const char** te
 
 		lBlock = block;
 		lFile = block->files;
+		/* Cache ufos/*.ufo buffers across the 3 Com_ParseScripts passes. */
+		fs_script_cache_enabled = Q_streq(files, "ufos/*.ufo");
 	}
 
 	while (lBlock) {
-		if (lBuffer) {
+		if (fs_next_script_lbuffer) {
 			/* continue reading the current file */
 			if (*text) {
 				token = Com_Parse(text);
@@ -1328,32 +1360,50 @@ char* FS_NextScriptHeader (const char* files, const char** name, const char** te
 		if (lFile) {
 			char filename[MAX_QPATH];
 
-			/* free the old file */
-			if (lBuffer) {
-				FS_FreeFile(lBuffer);
-				lBuffer = nullptr;
+			/* free the old file if uncached */
+			if (fs_next_script_lbuffer && fs_next_script_lbuffer_owned) {
+				FS_FreeFile(fs_next_script_lbuffer);
 			}
+			fs_next_script_lbuffer = nullptr;
+			fs_next_script_lbuffer_owned = false;
 
-			/* load a new file */
+			/* load a new file (reusing cached buffer across multi-pass parsing) */
 			Q_strncpyz(filename, lBlock->path, sizeof(filename));
 			strcpy(strrchr(filename, '/') + 1, (const char*)lFile->data);
 
-			FS_LoadFile(filename, &lBuffer);
+			if (fs_script_cache_enabled) {
+				std::string key(filename);
+				auto it = fs_script_cache.find(key);
+				if (it != fs_script_cache.end()) {
+					fs_next_script_lbuffer = it->second;
+					fs_next_script_lbuffer_owned = false;
+				} else {
+					byte* loaded = nullptr;
+					FS_LoadFile(filename, &loaded);
+					fs_script_cache.emplace(std::move(key), loaded);
+					fs_next_script_lbuffer = loaded;
+					fs_next_script_lbuffer_owned = false;
+				}
+			} else {
+				FS_LoadFile(filename, &fs_next_script_lbuffer);
+				fs_next_script_lbuffer_owned = true;
+			}
 			/* skip a file that couldn't get loaded */
-			if (!lBuffer) {
+			if (!fs_next_script_lbuffer) {
 				lFile = lFile->next;
 				continue;
 			}
-			*text = (char*)lBuffer;
-		} else if (!lBuffer)
+			*text = (char*)fs_next_script_lbuffer;
+		} else if (!fs_next_script_lbuffer)
 			break;
 	}
 
-	/* free the old file */
-	if (lBuffer) {
-		FS_FreeFile(lBuffer);
-		lBuffer = nullptr;
+	/* free the old file if uncached */
+	if (fs_next_script_lbuffer && fs_next_script_lbuffer_owned) {
+		FS_FreeFile(fs_next_script_lbuffer);
 	}
+	fs_next_script_lbuffer = nullptr;
+	fs_next_script_lbuffer_owned = false;
 
 	/* finished */
 	return nullptr;
@@ -1659,6 +1709,8 @@ bool FS_FileExists (const char* filename, ...)
 void FS_Shutdown (void)
 {
 	searchpath_t* p, *next;
+
+	FS_ClearScriptCache();
 
 	if (fs_openedFiles != 0) {
 		Com_Printf("There are still %i opened files\n", fs_openedFiles);

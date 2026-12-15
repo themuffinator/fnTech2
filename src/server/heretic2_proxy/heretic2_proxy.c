@@ -228,6 +228,9 @@ void Heretic2_ClearRawConfigstrings(void)
  * Localization helpers (gamemsg.txt & levelmsg.txt)
  * ------------------------------------------------------------------------- */
 
+static uint64_t h2_msg_tables_fs_gen;
+static bool     h2_msg_tables_loaded;
+
 static void h2_free_msg_tables(void)
 {
     if (h2_gamemsg_buf) {
@@ -240,10 +243,16 @@ static void h2_free_msg_tables(void)
         h2_levelmsg_buf = NULL;
         h2_levelmsg_len = 0;
     }
+    h2_msg_tables_loaded = false;
+    h2_msg_tables_fs_gen = 0;
 }
 
 static void h2_load_msg_tables(void)
 {
+    uint64_t fs_gen = FS_GetGeneration();
+    if (h2_msg_tables_loaded && h2_msg_tables_fs_gen == fs_gen)
+        return;
+
     h2_free_msg_tables();
     void *buf = NULL;
     int len = FS_LoadFile("gamemsg.txt", &buf);
@@ -257,6 +266,8 @@ static void h2_load_msg_tables(void)
         h2_levelmsg_buf = (char *)buf;
         h2_levelmsg_len = (size_t)len;
     }
+    h2_msg_tables_fs_gen = fs_gen;
+    h2_msg_tables_loaded = true;
 }
 
 static void h2_get_player_name(int client_ent_num, char *out, size_t out_sz)

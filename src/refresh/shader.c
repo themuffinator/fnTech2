@@ -179,34 +179,68 @@ static void shader_cache_init(void) {
   if (!fp)
     return;
 
-  glShaderCacheHeader_t hdr;
-  if (fread(&hdr, sizeof(hdr), 1, fp) != 1 ||
-      hdr.magic != GL_SHADER_CACHE_MAGIC ||
-      hdr.version != GL_SHADER_CACHE_VERSION ||
-      hdr.env_fingerprint != gl_program_cache.env_fingerprint ||
-      hdr.entry_count > GL_SHADER_CACHE_MAX_ENTRIES) {
+  /* Read the entire cache file in one bulk I/O instead of two fread() calls per entry. */
+  long file_len = 0;
+  if (fseek(fp, 0, SEEK_END) != 0 || (file_len = ftell(fp)) < (long)sizeof(glShaderCacheHeader_t) ||
+      fseek(fp, 0, SEEK_SET) != 0) {
+    fclose(fp);
+    return;
+  }
+  const size_t max_file_bytes =
+      sizeof(glShaderCacheHeader_t) +
+      (size_t)GL_SHADER_CACHE_MAX_ENTRIES * sizeof(glShaderCacheEntryHeader_t) +
+      (size_t)GL_SHADER_CACHE_MAX_TOTAL_BYTES;
+  if ((size_t)file_len > max_file_bytes) {
     fclose(fp);
     return;
   }
 
+  byte *file_buf = malloc((size_t)file_len);
+  if (!file_buf) {
+    fclose(fp);
+    return;
+  }
+  bool read_ok = (fread(file_buf, 1, (size_t)file_len, fp) == (size_t)file_len);
+  fclose(fp);
+  if (!read_ok) {
+    free(file_buf);
+    return;
+  }
+
+  glShaderCacheHeader_t hdr;
+  memcpy(&hdr, file_buf, sizeof(hdr));
+  if (hdr.magic != GL_SHADER_CACHE_MAGIC ||
+      hdr.version != GL_SHADER_CACHE_VERSION ||
+      hdr.env_fingerprint != gl_program_cache.env_fingerprint ||
+      hdr.entry_count > GL_SHADER_CACHE_MAX_ENTRIES) {
+    free(file_buf);
+    return;
+  }
+
+  size_t pos = sizeof(hdr);
+  const size_t total_len = (size_t)file_len;
   for (uint32_t i = 0; i < hdr.entry_count; i++) {
-    glShaderCacheEntryHeader_t eh;
-    if (fread(&eh, sizeof(eh), 1, fp) != 1)
+    if (pos + sizeof(glShaderCacheEntryHeader_t) > total_len)
       break;
+    glShaderCacheEntryHeader_t eh;
+    memcpy(&eh, file_buf + pos, sizeof(eh));
+    pos += sizeof(eh);
+
     if (eh.binary_size == 0 || eh.binary_size > GL_SHADER_CACHE_MAX_ENTRY_BYTES ||
+        pos + eh.binary_size > total_len ||
         gl_program_cache.total_bytes + eh.binary_size >
             GL_SHADER_CACHE_MAX_TOTAL_BYTES) {
       break;
     }
-    byte *data = R_Malloc(eh.binary_size);
-    if (fread(data, 1, eh.binary_size, fp) != eh.binary_size) {
-      Z_Free(data);
-      break;
-    }
+    const byte *bin_src = file_buf + pos;
+    pos += eh.binary_size;
+
     if (!shader_cache_format_valid(eh.binary_format)) {
-      Z_Free(data);
       continue;
     }
+    byte *data = R_Malloc(eh.binary_size);
+    memcpy(data, bin_src, eh.binary_size);
+
     glShaderCacheEntry_t *existing =
         HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &eh.key);
     if (existing) {
@@ -231,7 +265,7 @@ static void shader_cache_init(void) {
     gl_program_cache.total_bytes += eh.binary_size;
   }
 
-  fclose(fp);
+  free(file_buf);
   if (gl_program_cache.loaded_count > 0) {
     Com_DPrintf("GL shader cache: loaded %u programs (%u bytes)\n",
                 gl_program_cache.loaded_count, gl_program_cache.total_bytes);
@@ -6333,9 +6367,22 @@ void GL_RestoreShaderProgram(void) {
   }
 }
 
+static bool gl_cluster_inited;
+static bool gl_map_shaders_warmed;
+
 void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   glr.clustered_lights_active = false;
   glr.ppl_bits &= ~GLS_CLUSTERED_LIGHTS;
+
+  if (!gl_cluster_inited && gl_static.use_shaders &&
+      gl_config.hw_caps.effective_tier >= R_TIER_MODERN &&
+      gl_clustered_lights && gl_clustered_lights->integer &&
+      (glr.ppl_bits & GLS_DYNAMIC_LIGHTS) &&
+      !(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
+      glr.fd.dlights && glr.fd.num_dlights > 0) {
+    shader_cluster_init();
+    gl_cluster_inited = true;
+  }
 
   const unsigned ring = glr.drawframe % GL_RING_FRAMES;
   const GLuint cluster_buf = gl_static.cluster_buffer[ring];
@@ -6720,6 +6767,14 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
   if (!keys || !count || count > 16)
     return;
 
+  typedef struct {
+    glProgramKey_t pkey;
+    uint64_t       source_hash;
+    GLuint         program;
+  } gl_warmup_bin_t;
+
+  gl_warmup_bin_t bin_pending[16];
+  size_t num_bin_pending = 0;
   gl_warmup_pending_t pending[16];
   size_t num_pending = 0;
   const uint64_t ext_bits = GL_EffectiveExtBits();
@@ -6732,6 +6787,17 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
     if (existing && *existing)
       continue;
 
+    /* Avoid duplicate submissions within the same batch */
+    bool dup = false;
+    for (size_t b = 0; b < num_bin_pending; b++) {
+      if (GL_ProgramKey_Equal(&bin_pending[b].pkey, &pkey)) { dup = true; break; }
+    }
+    for (size_t p = 0; !dup && p < num_pending; p++) {
+      if (GL_ProgramKey_Equal(&pending[p].pkey, &pkey)) { dup = true; break; }
+    }
+    if (dup)
+      continue;
+
     SZ_Init(&sb_v, gl_shader_vs_buf, sizeof(gl_shader_vs_buf), "GLSL_VS");
     write_vertex_shader(&sb_v, pkey.core_bits, pkey.ext_bits);
     SZ_Init(&sb_f, gl_shader_fs_buf, sizeof(gl_shader_fs_buf), "GLSL_FS");
@@ -6742,7 +6808,8 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
     source_hash = shader_fnv1a_update(source_hash, sb_v.data, sb_v.cursize);
     source_hash = shader_fnv1a_update(source_hash, sb_f.data, sb_f.cursize);
 
-    /* Fast path: load directly from program binary cache without compiling */
+    /* Fast path: submit all program binaries up front before querying link status
+     * so drivers with async binary deserialization can pipeline them. */
     if (shader_cache_supported() && gl_program_cache.entries) {
       glShaderCacheEntry_t *entry =
           HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &pkey);
@@ -6752,17 +6819,12 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
         GLuint prog = qglCreateProgram();
         if (prog) {
           qglProgramBinary(prog, entry->format, entry->data, (GLsizei)entry->size);
-          GLint status = 0;
-          qglGetProgramiv(prog, GL_LINK_STATUS, &status);
-          if (status && shader_bind_program_resources(prog, pkey)) {
-            gl_program_cache.hits++;
-            if (existing)
-              *existing = prog;
-            else
-              HashMap_Insert(gl_static.programs, &pkey, &prog);
-            continue;
-          }
-          qglDeleteProgram(prog);
+          bin_pending[num_bin_pending++] = (gl_warmup_bin_t){
+              .pkey = pkey,
+              .source_hash = source_hash,
+              .program = prog,
+          };
+          continue;
         }
       }
     }
@@ -6803,6 +6865,64 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
     };
   }
 
+  /* Collect pipelined binary cache hits; fall back to source compile if any binary was rejected. */
+  for (size_t i = 0; i < num_bin_pending; i++) {
+    gl_warmup_bin_t *b = &bin_pending[i];
+    GLint status = 0;
+    qglGetProgramiv(b->program, GL_LINK_STATUS, &status);
+    if (status && shader_bind_program_resources(b->program, b->pkey)) {
+      gl_program_cache.hits++;
+      GLuint *existing = HashMap_Lookup(GLuint, gl_static.programs, &b->pkey);
+      if (existing)
+        *existing = b->program;
+      else
+        HashMap_Insert(gl_static.programs, &b->pkey, &b->program);
+      continue;
+    }
+    qglDeleteProgram(b->program);
+
+    if (num_pending < q_countof(pending)) {
+      SZ_Init(&sb_v, gl_shader_vs_buf, sizeof(gl_shader_vs_buf), "GLSL_VS");
+      write_vertex_shader(&sb_v, b->pkey.core_bits, b->pkey.ext_bits);
+      SZ_Init(&sb_f, gl_shader_fs_buf, sizeof(gl_shader_fs_buf), "GLSL_FS");
+      write_fragment_shader(&sb_f, b->pkey.core_bits, b->pkey.ext_bits);
+
+      GLuint prog = qglCreateProgram();
+      GLuint sv = qglCreateShader(GL_VERTEX_SHADER);
+      GLuint sf = qglCreateShader(GL_FRAGMENT_SHADER);
+      if (prog && sv && sf) {
+        const GLchar *vd = (const GLchar *)sb_v.data;
+        GLint vs = sb_v.cursize;
+        qglShaderSource(sv, 1, &vd, &vs);
+        qglCompileShader(sv);
+
+        const GLchar *fd = (const GLchar *)sb_f.data;
+        GLint fs = sb_f.cursize;
+        qglShaderSource(sf, 1, &fd, &fs);
+        qglCompileShader(sf);
+
+        qglAttachShader(prog, sv);
+        qglAttachShader(prog, sf);
+        shader_bind_attrib_locations(prog, b->pkey.core_bits, b->pkey.ext_bits);
+        if (shader_cache_supported())
+          qglProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        qglLinkProgram(prog);
+
+        pending[num_pending++] = (gl_warmup_pending_t){
+            .pkey = b->pkey,
+            .source_hash = b->source_hash,
+            .program = prog,
+            .shader_v = sv,
+            .shader_f = sf,
+        };
+      } else {
+        if (sv) qglDeleteShader(sv);
+        if (sf) qglDeleteShader(sf);
+        if (prog) qglDeleteProgram(prog);
+      }
+    }
+  }
+
   /* Collect all concurrently linked programs */
   for (size_t i = 0; i < num_pending; i++) {
     gl_warmup_pending_t *p = &pending[i];
@@ -6829,6 +6949,53 @@ static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
     else
       HashMap_Insert(gl_static.programs, &p->pkey, &p->program);
   }
+}
+
+static bool shader_should_skip_prewarm(void) {
+  return gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_SOFTWARE ||
+         gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_VIRTUAL ||
+         Q_stristr(gl_config.renderer, "d3d12") != NULL ||
+         Q_stristr(gl_config.renderer, "llvmpipe") != NULL ||
+         Q_stristr(gl_config.renderer, "softpipe") != NULL ||
+         Q_stristr(gl_config.renderer, "swrast") != NULL;
+}
+
+void GL_Shader_WarmMapShaders(void) {
+  if (!gl_static.use_shaders || !gl_static.programs || gl_map_shaders_warmed)
+    return;
+  gl_map_shaders_warmed = true;
+
+  if (!gl_cluster_inited) {
+    shader_cluster_init();
+    gl_cluster_inited = true;
+  }
+
+  if (shader_should_skip_prewarm())
+    return;
+
+  glStateBits_t warmup_keys[12];
+  size_t num_warmup = 0;
+  warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE;
+  warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+  warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+  warmup_keys[num_warmup++] = GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+  if (gl_bloom && gl_bloom->integer) {
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS;
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER;
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE;
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE;
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT;
+  }
+  if ((gl_bloom && gl_bloom->integer) || (gl_hdr && gl_hdr->integer)) {
+    warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX;
+  }
+#if USE_MD5
+  if ((gl_config.caps & QGL_CAP_SKELETON_MASK) && (!gl_md5_load || gl_md5_load->integer)) {
+    warmup_keys[num_warmup++] = GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+  }
+#endif
+  shader_prewarm_batch(warmup_keys, num_warmup);
+  shader_use_program(gls.state_bits & GLS_SHADER_MASK);
 }
 
 static void shader_init(void) {
@@ -6899,43 +7066,15 @@ static void shader_init(void) {
                 GL_DYNAMIC_DRAW);
   gl_static.bloom_sigma = -1.0f;
   shader_update_blur();
-  shader_cluster_init();
+  gl_cluster_inited = false;
+  gl_map_shaders_warmed = false;
 
-  // precache common shader permutations (hits disk binary cache on warm starts).
-  // Skip eager warmup on software/virtualized or D3D12-layered Mesa drivers
-  // where synchronously linking all heavy uber-shader permutations at startup
-  // can stall for tens of seconds; programs still compile lazily on first use.
-  const bool skip_prewarm =
-      gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_SOFTWARE ||
-      gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_VIRTUAL ||
-      Q_stristr(gl_config.renderer, "d3d12") != NULL ||
-      Q_stristr(gl_config.renderer, "llvmpipe") != NULL ||
-      Q_stristr(gl_config.renderer, "softpipe") != NULL ||
-      Q_stristr(gl_config.renderer, "swrast") != NULL;
-  if (!skip_prewarm) {
-    glStateBits_t warmup_keys[12];
-    size_t num_warmup = 0;
-    warmup_keys[num_warmup++] = GLS_DEFAULT;
-    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE;
-    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
-    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
-    warmup_keys[num_warmup++] = GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
-    if (gl_bloom && gl_bloom->integer) {
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS;
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER;
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE;
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE;
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT;
-    }
-    if ((gl_bloom && gl_bloom->integer) || (gl_hdr && gl_hdr->integer)) {
-      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX;
-    }
-#if USE_MD5
-    if ((gl_config.caps & QGL_CAP_SKELETON_MASK) && (!gl_md5_load || gl_md5_load->integer)) {
-      warmup_keys[num_warmup++] = GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
-    }
-#endif
-    shader_prewarm_batch(warmup_keys, num_warmup);
+  /* Only warm the base 2D UI/console program at boot; defer the clustered
+   * compute shader and 3D world/model/bloom permutations to GL_Shader_WarmMapShaders()
+   * on first world load so initial client startup reaches the menu faster. */
+  if (!shader_should_skip_prewarm()) {
+    const glStateBits_t boot_key = GLS_DEFAULT;
+    shader_prewarm_batch(&boot_key, 1);
   }
   shader_use_program(GLS_DEFAULT);
 
@@ -6943,6 +7082,8 @@ static void shader_init(void) {
 }
 
 static void shader_shutdown(void) {
+  gl_cluster_inited = false;
+  gl_map_shaders_warmed = false;
   shader_disable_state();
   qglUseProgram(0);
 

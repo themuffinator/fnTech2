@@ -325,6 +325,9 @@ void    R_Shutdown(bool total);
 // an implicit "pics/" prepended to the name. (a pic name that starts with a
 // slash will not use the "pics/" prefix or the ".pcx" postfix)
 void    R_BeginRegistration(const char *map);
+void    R_PrefetchModels(const char *const *names, int count);
+void    R_PrefetchImages(const char *const *names, const imagetype_t *types,
+                         const imageflags_t *flags, int count);
 qhandle_t R_RegisterModel(const char *name);
 qhandle_t R_RegisterImage(const char *name, imagetype_t type,
                           imageflags_t flags);

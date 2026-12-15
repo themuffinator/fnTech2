@@ -496,10 +496,14 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
         const char *slash = strrchr(bare, '/');
         const char *short_name = slash ? (slash + 1) : bare;
 
+        char sidecar_stem[MAX_QPATH];
         char sidecar_path[MAX_QPATH];
-        Q_snprintf(sidecar_path, sizeof(sidecar_path), "maps/%s.lights.json", short_name);
+        Q_snprintf(sidecar_stem, sizeof(sidecar_stem), "maps/%s.lights", short_name);
+        Q_snprintf(sidecar_path, sizeof(sidecar_path), "%s.json", sidecar_stem);
         void *buf = NULL;
-        int len = FS_LoadFile(sidecar_path, &buf);
+        int len = (FS_QueryStemExts(sidecar_stem, 0) & FS_EXT_BIT_JSON)
+            ? FS_LoadFile(sidecar_path, &buf)
+            : Q_ERR(ENOENT);
         if (len > 0 && buf) {
             R_MapLights_ParseJson((const char *)buf, &r_map_lights);
             FS_FreeFile(buf);

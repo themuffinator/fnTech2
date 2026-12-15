@@ -1899,19 +1899,7 @@ static bool r_gltf_vfs_any_present(void)
     }
     r_gltf_vfs_scanned = true;
     r_gltf_vfs_gen = gen;
-    static const char *const dirs[] = { "models", "progs" };
-    bool found = false;
-    for (size_t i = 0; i < q_countof(dirs) && !found; i++) {
-        int count = 0;
-        void **files = FS_ListFiles(dirs[i], ".glb;.gltf", FS_SEARCH_RECURSIVE, &count);
-        if (files) {
-            if (count > 0) {
-                found = true;
-            }
-            FS_FreeList(files);
-        }
-    }
-    r_gltf_vfs_has_any = found;
+    r_gltf_vfs_has_any = FS_HasAnyFileWithExt(FS_EXT_BIT_GLB, 0);
     return r_gltf_vfs_has_any;
 }
 #endif
