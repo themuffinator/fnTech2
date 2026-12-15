@@ -1112,6 +1112,78 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
         assert f'"{retired}"' not in rml_cpp
 
 
+def test_fog_heightfog_and_volumetric_replacement_contracts():
+    fog_h = (REPO_ROOT / "inc" / "renderer" / "fog_params.h").read_text(encoding="utf-8")
+    vol_h = (REPO_ROOT / "inc" / "renderer" / "volumetrics.h").read_text(encoding="utf-8")
+    vol_c = (REPO_ROOT / "src" / "renderer" / "volumetrics.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_tess = (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    gl_vol = (REPO_ROOT / "src" / "refresh" / "volumetrics.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_vol_comp = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_composite.frag").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_ent_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    vk_lava_haze = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_lava_haze.frag").read_text(encoding="utf-8")
+    q1_bsp = (REPO_ROOT / "src" / "q1" / "q1_bsp.c").read_text(encoding="utf-8")
+    q1_cl_main = (REPO_ROOT / "src" / "q1" / "q1_cl_main.c").read_text(encoding="utf-8")
+    q1_cl_parse = (REPO_ROOT / "src" / "q1" / "q1_cl_parse.c").read_text(encoding="utf-8")
+    game3_proxy = (REPO_ROOT / "src" / "server" / "game3_proxy" / "game3_proxy.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    cvars_md = (REPO_ROOT / "docs" / "CVARS.md").read_text(encoding="utf-8")
+
+    # 1. Shared overflow-free, pipeline-linearized fog math & Q1RE worldspawn metadata.
+    for sym in ("R_Fog_SrgbToLinear", "R_Fog_ColorToPipeline", "R_Fog_NormalizeRgb", "R_Fog_EvalHeightFog"):
+        assert sym in fog_h
+    assert "R_Fog_ColorToPipeline" in gl_shader
+    assert "R_Fog_ColorToPipeline" in vk_shadow
+    assert "R_Fog_ColorToPipeline" in vol_c
+
+    # 2. Height-fog single-start.w fraction (no double subtraction) & exp clamp in GL & VK.
+    assert "float hf_span = u_heightfog_end.w - u_heightfog_start.w;" in gl_shader
+    assert "clamp(-hf_k * min(eye, pos), -80.0, 40.0)" in gl_shader
+    assert "float hf_span = shadow_heightfog_end.w - shadow_heightfog_start.w;" in vk_world_frag
+    assert "float hf_span = shadow_heightfog_end.w - shadow_heightfog_start.w;" in vk_ent_frag
+    assert "clamp(-hf_k * min(eye, pos), -80.0, 40.0)" in vk_world_frag
+    assert "clamp(-hf_k * min(eye, pos), -80.0, 40.0)" in vk_ent_frag
+
+    # 3. Q1RE full global + height fog + _fog/_skyfog support.
+    assert '"_fog"' in q1_bsp
+    assert '"_skyfog"' in q1_bsp
+    assert '"heightfog_density"' in q1_bsp
+    assert "Q1_CL_SetHeightFog" in q1_cl_main
+    assert "Q1_CL_EvalHeightFog" in q1_cl_main
+    assert "Q1_HeightFog_f" in q1_cl_main
+    assert "ws->has_heightfog" in q1_cl_parse
+
+    # 4. game3_proxy heightfog wire sync & sky_factor byte scaling.
+    assert "FOG_BIT_HEIGHTFOG_FALLOFF" in game3_proxy
+    assert "FOG_BIT_HEIGHTFOG_DENSITY" in game3_proxy
+    assert "Q_clip_uint8(ps->fog.sky_factor * 255)" in game3_proxy
+
+    # 5. Pre-transparent opaque volumetric composite & optional fog replacement across GL & VK.
+    assert "R_Volumetrics_ReplacesMapFog" in vol_h and "R_Volumetrics_ReplacesMapFog" in vol_c
+    assert "R_Volumetrics_SetFrameContext" in vol_h and "R_Volumetrics_SetFrameContext" in vol_c
+    assert '"r_volumetric_fog_replace"' in vol_c
+    assert "GLSEXT_VOLUMETRIC_OPAQUE" in gl_shader and "GLSEXT_VOLUMETRIC_OPAQUE" in gl_tess
+    assert "GL_Volumetrics_CompositeOpaque" in gl_main and "GL_Volumetrics_CompositeOpaque" in gl_tess
+    assert "VK_World_RecordVolComposite" in vk_world and "VK_World_RecordVolComposite" in vk_main
+    assert "VK_PostProcess_SetVolOpaqueComposited" in vk_post and "VK_PostProcess_SetVolOpaqueComposited" in vk_main
+    assert "VK_Entity_RecordOpaqueOnly" in vk_entity and "VK_Entity_RecordAlphaBack" in vk_entity
+    assert "vol_froxel_sampler" in vk_vol_comp
+    assert "VK_FOG_SKY_BRUSH" in vk_shadow and "VK_FOG_SKY_BRUSH" in vk_world_frag
+    assert "shadow_fog_color_density" in vk_lava_haze
+    assert "r_volumetric_fog_replace" in q2pro_menu
+    assert '"r_volumetric_fog_replace"' in rml_cpp
+    assert "`r_volumetric_fog_replace`" in cvars_md
+
+
+
 
 
 

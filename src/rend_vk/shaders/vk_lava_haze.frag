@@ -2,6 +2,9 @@
 
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
     layout(offset = 80)    vec4 view_origin;
+    layout(offset = 96)    vec4 shadow_fog_color_density;
+    layout(offset = 112)   vec4 shadow_heightfog_start;
+    layout(offset = 144)   vec4 shadow_fog_params;
     layout(offset = 11520) vec4 fx_params;
     layout(offset = 11600) vec4 present_world;
     layout(offset = 12288) vec4 liquid_optics;
@@ -135,11 +138,28 @@ void main() {
     }
 
     vec3 scene_col = textureLod(refract_sampler, uv_s, 0.0).rgb;
+    float haze_fog_t = 1.0;
+    uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    if ((fog_flags & 1u) != 0u && shadow_fog_color_density.a > 1e-6) {
+        float fd = shadow_fog_color_density.a * t_first_hit;
+        haze_fog_t *= exp(-(fd * fd));
+    }
+    if ((fog_flags & 2u) != 0u && shadow_fog_params.x > 1e-6 && shadow_fog_params.y > 1e-6) {
+        vec3 p_hit = cam_pos + ray_dir * t_first_hit;
+        float h_eye = cam_pos.z - shadow_heightfog_start.w;
+        float h_pos = p_hit.z - shadow_heightfog_start.w;
+        float h_k = shadow_fog_params.y;
+        float h_m = clamp(-h_k * min(h_eye, h_pos), -80.0, 40.0);
+        float h_u = h_k * abs(p_hit.z - cam_pos.z);
+        float h_rat = (h_u > 1e-3) ? ((1.0 - exp(-h_u)) / h_u) : (1.0 - h_u * (0.5 - h_u * (1.0 / 6.0)));
+        float h_ext = 1.0 - exp(-max(t_first_hit * exp(h_m) * h_rat, 0.0));
+        haze_fog_t *= 1.0 - (1.0 - exp(-(shadow_fog_params.x * t_first_hit))) * h_ext;
+    }
     bool is_lin = (present_world.x > 0.5);
-    float glow_amt = clamp(1.0 - exp(-accum_glow * 0.48 * str), 0.0, 0.20);
+    float glow_amt = clamp(1.0 - exp(-accum_glow * 0.48 * str), 0.0, 0.20) * haze_fog_t;
     vec3 heat_tint = is_lin ? vec3(0.48, 0.068, 0.006) : vec3(0.65, 0.20, 0.038);
     vec3 out_rgb = scene_col + heat_tint * glow_amt;
-    float haze_a = clamp(smoothstep(0.003, 0.035, accum_dens), 0.0, 1.0);
+    float haze_a = clamp(smoothstep(0.003, 0.035, accum_dens), 0.0, 1.0) * mix(0.35, 1.0, haze_fog_t);
     out_color = vec4(out_rgb, haze_a);
 #ifdef VK_WORLD_BLOOM_MRT
     // SRC_ALPHA, ONE_MINUS_SRC_ALPHA with alpha=0 leaves lava bloom MRT untouched.

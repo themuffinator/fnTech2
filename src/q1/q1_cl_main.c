@@ -22,6 +22,7 @@ version.
 #include "q1/q1_model.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
+#include "renderer/fog_params.h"
 #include "renderer/material.h"
 #include "renderer/player_visibility.h"
 #include "client/client.h"
@@ -173,24 +174,7 @@ q1_static_sound_t *Q1_CL_AllocStaticSound(void)
     return &q1_cl.static_sounds[q1_cl.num_static_sounds++];
 }
 
-void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time)
-{
-    q1_cl.fog.old_density = q1_cl.fog.density;
-    VectorCopy(q1_cl.fog.color, q1_cl.fog.old_color);
-    q1_cl.fog.density = max(density, 0.0f);
-    q1_cl.fog.color[0] = Q_clipf(r, 0.0f, 1.0f);
-    q1_cl.fog.color[1] = Q_clipf(g, 0.0f, 1.0f);
-    q1_cl.fog.color[2] = Q_clipf(b, 0.0f, 1.0f);
-    if (fade_time > 0.0f) {
-        q1_cl.fog.fade_time = (double)fade_time;
-        q1_cl.fog.fade_done = q1_cl.time + (double)fade_time;
-    } else {
-        q1_cl.fog.fade_time = 0.0;
-        q1_cl.fog.fade_done = 0.0;
-    }
-}
-
-static void Q1_CL_EvalFog(float *out_density, vec3_t out_color, float *out_skyfog)
+static void Q1_CL_EvalFogCore(float *out_density, vec3_t out_color)
 {
     float d = q1_cl.fog.density;
     VectorCopy(q1_cl.fog.color, out_color);
@@ -204,15 +188,103 @@ static void Q1_CL_EvalFog(float *out_density, vec3_t out_color, float *out_skyfo
         }
     }
 
+    *out_density = d;
+}
+
+void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time)
+{
+    float cur_density = 0.0f;
+    vec3_t cur_color;
+    Q1_CL_EvalFogCore(&cur_density, cur_color);
+    q1_cl.fog.old_density = cur_density;
+    VectorCopy(cur_color, q1_cl.fog.old_color);
+
+    q1_cl.fog.density = isfinite(density) ? max(density, 0.0f) : 0.0f;
+    R_Fog_NormalizeRgb(r, g, b, q1_cl.fog.color);
+    q1_cl.fog.has_color = true;
+    if (isfinite(fade_time) && fade_time > 0.0f) {
+        q1_cl.fog.fade_time = (double)fade_time;
+        q1_cl.fog.fade_done = q1_cl.time + (double)fade_time;
+    } else {
+        q1_cl.fog.fade_time = 0.0;
+        q1_cl.fog.fade_done = 0.0;
+    }
+}
+
+static void Q1_CL_EvalHeightFog(player_heightfog_t *out)
+{
+    if (!out) {
+        return;
+    }
+    *out = q1_cl.heightfog.cur;
+    if (q1_cl.heightfog.fade_time > 0.0 && q1_cl.heightfog.fade_done > q1_cl.time) {
+        float back = (float)((q1_cl.heightfog.fade_done - q1_cl.time) / q1_cl.heightfog.fade_time);
+        back = Q_clipf(back, 0.0f, 1.0f);
+        float front = 1.0f - back;
+        out->density = q1_cl.heightfog.old.density * back + q1_cl.heightfog.cur.density * front;
+        out->falloff = q1_cl.heightfog.old.falloff * back + q1_cl.heightfog.cur.falloff * front;
+        out->start.dist = q1_cl.heightfog.old.start.dist * back + q1_cl.heightfog.cur.start.dist * front;
+        out->end.dist = q1_cl.heightfog.old.end.dist * back + q1_cl.heightfog.cur.end.dist * front;
+        for (int i = 0; i < 3; i++) {
+            out->start.color[i] = q1_cl.heightfog.old.start.color[i] * back +
+                                  q1_cl.heightfog.cur.start.color[i] * front;
+            out->end.color[i] = q1_cl.heightfog.old.end.color[i] * back +
+                                q1_cl.heightfog.cur.end.color[i] * front;
+        }
+    }
+}
+
+void Q1_CL_SetHeightFog(const player_heightfog_t *hf, float fade_time)
+{
+    player_heightfog_t cur;
+    Q1_CL_EvalHeightFog(&cur);
+    q1_cl.heightfog.old = cur;
+
+    if (hf) {
+        q1_cl.heightfog.cur = *hf;
+        q1_cl.heightfog.cur.density = isfinite(hf->density) ? max(hf->density, 0.0f) : 0.0f;
+        q1_cl.heightfog.cur.falloff = isfinite(hf->falloff) ? max(hf->falloff, 0.0f) : 0.0f;
+        R_Fog_NormalizeRgb(hf->start.color[0], hf->start.color[1], hf->start.color[2],
+                           q1_cl.heightfog.cur.start.color);
+        R_Fog_NormalizeRgb(hf->end.color[0], hf->end.color[1], hf->end.color[2],
+                           q1_cl.heightfog.cur.end.color);
+        if (!isfinite(q1_cl.heightfog.cur.start.dist))
+            q1_cl.heightfog.cur.start.dist = 0.0f;
+        if (!isfinite(q1_cl.heightfog.cur.end.dist))
+            q1_cl.heightfog.cur.end.dist = 0.0f;
+    } else {
+        memset(&q1_cl.heightfog.cur, 0, sizeof(q1_cl.heightfog.cur));
+    }
+
+    if (isfinite(fade_time) && fade_time > 0.0f) {
+        q1_cl.heightfog.fade_time = (double)fade_time;
+        q1_cl.heightfog.fade_done = q1_cl.time + (double)fade_time;
+    } else {
+        q1_cl.heightfog.fade_time = 0.0;
+        q1_cl.heightfog.fade_done = 0.0;
+    }
+}
+
+static void Q1_CL_EvalFog(float *out_density, vec3_t out_color, float *out_skyfog)
+{
+    float d = 0.0f;
+    Q1_CL_EvalFogCore(&d, out_color);
+
+    const q1_worldspawn_meta_t *ws = (q1_cl.worldmodel && q1_cl.worldmodel->q1_data)
+        ? &q1_cl.worldmodel->q1_data->worldspawn : NULL;
     float sf = q1_r_skyfog ? Q_clipf(q1_r_skyfog->value, 0.0f, 1.0f) : 0.5f;
-    if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
-        q1_cl.worldmodel->q1_data->worldspawn.has_skyfog &&
-        (!q1_r_skyfog || !(q1_r_skyfog->flags & CVAR_MODIFIED))) {
-        sf = q1_cl.worldmodel->q1_data->worldspawn.skyfog;
+    if (ws && ws->has_skyfog && (!q1_r_skyfog || !(q1_r_skyfog->flags & CVAR_MODIFIED))) {
+        sf = ws->skyfog;
+    }
+
+    const bool sky_only_fog = (d <= 0.0f && ws && ws->has_skyfog && sf > 0.0f &&
+                               (q1_cl.fog.has_color || ws->has_fog_color));
+    if (sky_only_fog && !q1_cl.fog.has_color) {
+        VectorCopy(ws->fog_color, out_color);
     }
 
     *out_density = d;
-    *out_skyfog = (d > 0.0f) ? sf : 0.0f;
+    *out_skyfog = (d > 0.0f || sky_only_fog) ? sf : 0.0f;
 }
 
 void Q1_CL_SetSkybox(const char *name)
@@ -2888,8 +2960,11 @@ void Q1_CL_RenderScene(void)
     fd.particles = q1_render_parts;
     fd.extended = true;
 
-    /* Global exponential fog (FitzQuake/QuakeSpasm/Ironwail EXP2 fog on OpenGL & Vulkan) */
+    /* Global exponential fog + height fog (FitzQuake/QuakeSpasm/Ironwail/Q1RE) */
     Q1_CL_EvalFog(&fd.fog.density, fd.fog.color, &fd.fog.sky_factor);
+    Q1_CL_EvalHeightFog(&fd.heightfog);
+    fd.fog_radial = Com_GameIsQ1RE();
+    fd.fog_sky_brush = false;
 
     /* SlopStudio RLIT atmosphere: height fog, sky fog factor, and submerged liquid fog */
     if (RLIT_AtmosphereEnabled() && q1_cl.worldmodel && q1_cl.worldmodel->relight &&
@@ -3488,24 +3563,81 @@ static void Q1_Fog_f(void)
 {
     int argc = Cmd_Argc();
     if (argc == 1) {
-        Com_Printf("fog: density=%.4f rgb=(%.3f %.3f %.3f)\n",
-                   q1_cl.fog.density, q1_cl.fog.color[0], q1_cl.fog.color[1], q1_cl.fog.color[2]);
+        float d = 0.0f, sf = 0.0f;
+        vec3_t col;
+        player_heightfog_t hf;
+        Q1_CL_EvalFog(&d, col, &sf);
+        Q1_CL_EvalHeightFog(&hf);
+        Com_Printf("fog: density=%.4f rgb=(%.3f %.3f %.3f) sky_factor=%.3f\n",
+                   d, col[0], col[1], col[2], sf);
+        if (hf.density > 0.0f && hf.falloff > 0.0f) {
+            Com_Printf("heightfog: density=%.4f falloff=%.4f start=(%.3f %.3f %.3f @ %.1f) end=(%.3f %.3f %.3f @ %.1f)\n",
+                       hf.density, hf.falloff,
+                       hf.start.color[0], hf.start.color[1], hf.start.color[2], hf.start.dist,
+                       hf.end.color[0], hf.end.color[1], hf.end.color[2], hf.end.dist);
+        }
         return;
     }
-    float d = (float)atof(Cmd_Argv(1));
+    float d = q1_cl.fog.density;
     float r = q1_cl.fog.color[0];
     float g = q1_cl.fog.color[1];
     float b = q1_cl.fog.color[2];
     float fade = 0.0f;
-    if (argc >= 5) {
-        r = (float)atof(Cmd_Argv(2));
-        g = (float)atof(Cmd_Argv(3));
-        b = (float)atof(Cmd_Argv(4));
-        if (argc >= 6) fade = (float)atof(Cmd_Argv(5));
-    } else if (argc == 3) {
-        fade = (float)atof(Cmd_Argv(2));
+    if (argc == 4) {
+        /* Standard FitzQuake/QuakeSpasm syntax: fog <r> <g> <b> */
+        r = (float)atof(Cmd_Argv(1));
+        g = (float)atof(Cmd_Argv(2));
+        b = (float)atof(Cmd_Argv(3));
+    } else {
+        d = (float)atof(Cmd_Argv(1));
+        if (argc >= 5) {
+            r = (float)atof(Cmd_Argv(2));
+            g = (float)atof(Cmd_Argv(3));
+            b = (float)atof(Cmd_Argv(4));
+            if (argc >= 6) fade = (float)atof(Cmd_Argv(5));
+        } else if (argc == 3) {
+            fade = (float)atof(Cmd_Argv(2));
+        }
     }
     Q1_CL_SetFog(d, r, g, b, fade);
+}
+
+static void Q1_HeightFog_f(void)
+{
+    int argc = Cmd_Argc();
+    if (argc == 1) {
+        player_heightfog_t hf;
+        Q1_CL_EvalHeightFog(&hf);
+        Com_Printf("heightfog: density=%.4f falloff=%.4f start=(%.3f %.3f %.3f @ %.1f) end=(%.3f %.3f %.3f @ %.1f)\n",
+                   hf.density, hf.falloff,
+                   hf.start.color[0], hf.start.color[1], hf.start.color[2], hf.start.dist,
+                   hf.end.color[0], hf.end.color[1], hf.end.color[2], hf.end.dist);
+        Com_Printf("Usage: heightfog <density> <falloff> <sr> <sg> <sb> <sdist> <er> <eg> <eb> <edist> [fade]\n");
+        return;
+    }
+    float d = (float)atof(Cmd_Argv(1));
+    if (argc == 2 && d <= 0.0f) {
+        Q1_CL_SetHeightFog(NULL, 0.0f);
+        return;
+    }
+    if (argc < 11) {
+        Com_Printf("Usage: heightfog <density> <falloff> <sr> <sg> <sb> <sdist> <er> <eg> <eb> <edist> [fade]\n");
+        return;
+    }
+    player_heightfog_t hf;
+    memset(&hf, 0, sizeof(hf));
+    hf.density = d;
+    hf.falloff = (float)atof(Cmd_Argv(2));
+    hf.start.color[0] = (float)atof(Cmd_Argv(3));
+    hf.start.color[1] = (float)atof(Cmd_Argv(4));
+    hf.start.color[2] = (float)atof(Cmd_Argv(5));
+    hf.start.dist = (float)atof(Cmd_Argv(6));
+    hf.end.color[0] = (float)atof(Cmd_Argv(7));
+    hf.end.color[1] = (float)atof(Cmd_Argv(8));
+    hf.end.color[2] = (float)atof(Cmd_Argv(9));
+    hf.end.dist = (float)atof(Cmd_Argv(10));
+    float fade = (argc >= 12) ? (float)atof(Cmd_Argv(11)) : 0.0f;
+    Q1_CL_SetHeightFog(&hf, fade);
 }
 
 static void Q1_Sky_f(void)
@@ -3990,12 +4122,14 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("+showscores", Q1_ShowScoresDown_f);
     Cmd_AddCommand("-showscores", Q1_ShowScoresUp_f);
     Cmd_RemoveCommand("fog");
+    Cmd_RemoveCommand("heightfog");
     Cmd_RemoveCommand("sky");
     Cmd_RemoveCommand("cd");
     Cmd_RemoveCommand("music");
     Cmd_AddCommand("entities", Q1_Entities_f);
     Cmd_AddCommand("stuffcmds", Q1_StuffCmds_f);
     Cmd_AddCommand("fog", Q1_Fog_f);
+    Cmd_AddCommand("heightfog", Q1_HeightFog_f);
     Cmd_AddCommand("sky", Q1_Sky_f);
     Cmd_AddCommand("cd", Q1_CD_f);
     Cmd_AddCommand("music", Q1_Music_f);

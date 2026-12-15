@@ -170,6 +170,8 @@ static GLuint GL_Vol_LinkCompute(const char *src, const char *label)
     "  vec4 v_media_global;\n" \
     "  vec4 v_media_height;\n" \
     "  vec4 v_media_height2;\n" \
+    "  vec4 v_media_height_end;\n" \
+    "  vec4 v_map_fog_params;\n" \
     "  vec4 v_media_underwater;\n" \
     "  vec4 v_media_underwater2;\n" \
     "  vec4 v_sun_dir_int;\n" \
@@ -210,20 +212,31 @@ static GLuint GL_Vol_LinkCompute(const char *src, const char *label)
     "  float noise_str = v_media_height2.z;\n" \
     "  float noise_mod = 1.0;\n" \
     "  if (noise_str > 0.001) {\n" \
-    "    vec3 np = world_pos * v_media_height2.w + vec3(time_s * 0.14, time_s * 0.09, -time_s * 0.06);\n" \
-    "    float n = vol_noise3(np) * 0.65 + vol_noise3(np * 2.13 + vec3(11.7)) * 0.35;\n" \
-    "    noise_mod = mix(1.0, 0.45 + 1.15 * n, noise_str);\n" \
+    "    vec3 np = world_pos * v_media_height2.w + vec3(time_s * 0.10, time_s * 0.06, -time_s * 0.05);\n" \
+    "    float n = vol_noise3(np) * 0.65 + vol_noise3(np * 2.07 + vec3(7.3, 1.9, 4.1)) * 0.35;\n" \
+    "    noise_mod = mix(1.0, 0.50 + 1.00 * n, noise_str);\n" \
     "  }\n" \
-    "  float sigma_t = v_media_global.w * noise_mod;\n" \
+    "  bool fog_replace = (v_map_fog_params.x > 0.5);\n" \
+    "  float map_noise = fog_replace ? mix(1.0, noise_mod, 0.45) : noise_mod;\n" \
+    "  float sigma_t = v_media_global.w * map_noise;\n" \
     "  vec3 scatter_coeff = v_media_global.rgb * sigma_t;\n" \
     "  if (v_media_height.w > 0.00001 && v_media_height2.y > 0.00001) {\n" \
     "    float dz = max(world_pos.z - v_media_height2.x, 0.0);\n" \
-    "    float h_dens = v_media_height.w * exp(-v_media_height2.y * dz) * noise_mod;\n" \
+    "    float h_dens = v_media_height.w * exp(-min(v_media_height2.y * dz, 80.0)) * map_noise;\n" \
+    "    float h_span = v_media_height_end.w - v_media_height2.x;\n" \
+    "    float h_frac = (abs(h_span) > 1e-4)\n" \
+    "        ? clamp((world_pos.z - v_media_height2.x) / h_span, 0.0, 1.0)\n" \
+    "        : 0.0;\n" \
+    "    vec3 h_col = mix(v_media_height.rgb, v_media_height_end.rgb, h_frac);\n" \
+    "    if (v_map_fog_params.w > 1.5) {\n" \
+    "      vec3 hc = max(h_col, vec3(0.0));\n" \
+    "      h_col = mix(hc * (1.0 / 12.92), pow((hc + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), step(vec3(0.04045), hc));\n" \
+    "    }\n" \
     "    sigma_t += h_dens;\n" \
-    "    scatter_coeff += v_media_height.rgb * h_dens;\n" \
+    "    scatter_coeff += h_col * h_dens;\n" \
     "  }\n" \
     "  if (v_media_underwater.w > 0.004) {\n" \
-    "    float uw_d = v_media_underwater2.x * v_media_underwater.w * mix(1.0, noise_mod, 0.5);\n" \
+    "    float uw_d = v_media_underwater2.x * v_media_underwater.w * mix(1.0, noise_mod, 0.55);\n" \
     "    sigma_t += uw_d;\n" \
     "    scatter_coeff += v_media_underwater.rgb * uw_d;\n" \
     "  }\n" \
@@ -551,7 +564,10 @@ static const char k_gl_vol_scatter_comp[] =
     "  }\n"
     "  vec3 lit = vol_soft_ceiling(hero_sum * intensity, v_limits_debug.x)\n"
     "           + vol_soft_ceiling(fill_sum * intensity, v_limits_debug.y);\n"
-    "  vec4 cur = vec4(sigma_s * lit * ramp, sigma_t * ramp);\n"
+    "  bool fog_replace = (v_map_fog_params.x > 0.5) && (debug_mode == 0);\n"
+    "  vec4 cur = fog_replace\n"
+    "      ? vec4(sigma_s * (vec3(1.0) + lit * ramp), sigma_t)\n"
+    "      : vec4(sigma_s * lit * ramp, sigma_t * ramp);\n"
     "  if (v_prev_forward.w > 0.01 && v_jitter_params.w > 0.5) {\n"
     "    vec3 unjit_cell = (vec3(id) + vec3(0.5)) / vec3(dims);\n"
     "    vec3 uwpos = vol_world_from_uv_z(unjit_cell.xy, vol_slice_depth(unjit_cell.z));\n"
@@ -585,23 +601,30 @@ static const char k_gl_vol_integrate_comp[] =
     "  ivec2 xy = ivec2(gl_GlobalInvocationID.xy);\n"
     "  ivec3 dims = ivec3(v_grid_dims.xyz + 0.5);\n"
     "  if (xy.x >= dims.x || xy.y >= dims.y) return;\n"
+    "  vec2 uv = (vec2(xy) + vec2(0.5)) / vec2(dims.xy);\n"
+    "  vec2 ndc = uv * 2.0 - 1.0;\n"
+    "  vec3 ray = v_view_forward.xyz\n"
+    "           + v_view_right.xyz * (ndc.x * v_view_right.w)\n"
+    "           + v_view_up.xyz * (ndc.y * v_prev_origin.w * v_view_up.w);\n"
+    "  float ray_len = length(ray);\n"
+    "  bool fog_replace = (v_map_fog_params.x > 0.5) && (v_limits_debug.w < 0.5);\n"
     "  vec3 accum_scatter = vec3(0.0);\n"
     "  float accum_tau = 0.0;\n"
     "  float prev_z = v_depth_params.x;\n"
-    "  float total_lim = v_limits_debug.z;\n"
+    "  float total_lim = fog_replace ? max(v_limits_debug.z, 3.0) : v_limits_debug.z;\n"
     "  for (int z = 0; z < dims.z; ++z) {\n"
     "    float next_z = vol_slice_depth(float(z + 1) / float(dims.z));\n"
-    "    float ds = max(next_z - prev_z, 0.01);\n"
+    "    float ds = max((next_z - prev_z) * ray_len, 0.01);\n"
     "    prev_z = next_z;\n"
     "    vec4 sc = imageLoad(u_scatter_in, ivec3(xy, z));\n"
     "    float sigma_t = max(sc.a, 0.0);\n"
     "    float seg_tau = sigma_t * ds;\n"
     "    float seg_trans = exp(-seg_tau);\n"
     "    float integ_w = (sigma_t > 1e-5) ? ((1.0 - seg_trans) / sigma_t) : ds;\n"
-    "    float trans_before = vol_multi_transmittance(accum_tau);\n"
+    "    float trans_before = fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau);\n"
     "    accum_scatter += trans_before * sc.rgb * integ_w;\n"
     "    accum_tau += seg_tau;\n"
-    "    float trans_after = vol_multi_transmittance(accum_tau);\n"
+    "    float trans_after = fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau);\n"
     "    vec3 capped = vol_soft_ceiling(accum_scatter, total_lim);\n"
     "    imageStore(u_integrated_out, ivec3(xy, z), vec4(capped, clamp(trans_after, 0.0, 1.0)));\n"
     "  }\n"
@@ -771,7 +794,8 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "    return;\n"
     "  }\n"
     "  bool is_sky = (raw_d >= 0.9998);\n"
-    "  float scene_z = is_sky ? v_depth_params.y : min(vol_lin_depth(raw_d), v_depth_params.y);\n"
+    "  float scene_z_raw = is_sky ? v_depth_params.y : vol_lin_depth(raw_d);\n"
+    "  float scene_z = min(scene_z_raw, v_depth_params.y);\n"
     "  float t_start = v_depth_params.x;\n"
     "  float t_end = max(scene_z, t_start + 1.0);\n"
     "  vec2 ndc = v_tc * 2.0 - 1.0;\n"
@@ -783,6 +807,11 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "  int steps = clamp(int(v_counts_params.z + 0.5), 8, 16);\n"
     "  int debug_mode = int(v_limits_debug.w + 0.5);\n"
     "  bool ignore_shadows = (debug_mode == 2);\n"
+    "  bool fog_replace = (v_map_fog_params.x > 0.5) && (debug_mode == 0);\n"
+    "  if (is_sky && fog_replace) {\n"
+    "    o_color = vec4(0.0, 0.0, 0.0, 1.0);\n"
+    "    return;\n"
+    "  }\n"
     "  float ign = (debug_mode > 0)\n"
     "      ? 0.5\n"
     "      : fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(v_grid_dims.w * 5.588238), vec2(0.06711056, 0.00583715))));\n"
@@ -800,8 +829,8 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "    float dist = tz * ray_len;\n"
     "    float ramp = vol_near_ramp(dist);\n"
     "    vec4 media = vol_eval_media(wpos);\n"
-    "    vec3 sigma_s = media.rgb * ramp;\n"
-    "    float sigma_t = media.a * ramp;\n"
+    "    vec3 sigma_s = fog_replace ? media.rgb : (media.rgb * ramp);\n"
+    "    float sigma_t = fog_replace ? media.a : (media.a * ramp);\n"
     "    vec3 hero_sum = vec3(0.0);\n"
     "    vec3 fill_sum = vec3(0.0);\n"
     "    if (dot(sigma_s, sigma_s) > 1e-12) {\n"
@@ -844,12 +873,21 @@ static const char k_gl_vol_raymarch_frag_body[] =
     "    float seg_tau = sigma_t * ds;\n"
     "    float seg_trans = exp(-seg_tau);\n"
     "    float integ_w = (sigma_t > 1e-5) ? ((1.0 - seg_trans) / sigma_t) : ds;\n"
-    "    accum_scatter += vol_multi_transmittance(accum_tau) * (sigma_s * lit) * integ_w;\n"
+    "    float trans_before = fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau);\n"
+    "    vec3 seg_src = fog_replace ? (sigma_s * (vec3(1.0) + lit * ramp)) : (sigma_s * lit);\n"
+    "    accum_scatter += trans_before * seg_src * integ_w;\n"
     "    accum_tau += seg_tau;\n"
     "  }\n"
-    "  vec3 capped = vol_soft_ceiling(accum_scatter, v_limits_debug.z);\n"
-    "  float trans = clamp(vol_multi_transmittance(accum_tau), 0.0, 1.0);\n"
-    "  if (is_sky && debug_mode == 0) {\n"
+    "  float total_lim = fog_replace ? max(v_limits_debug.z, 3.0) : v_limits_debug.z;\n"
+    "  vec3 capped = vol_soft_ceiling(accum_scatter, total_lim);\n"
+    "  float trans = clamp(fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau), 0.0, 1.0);\n"
+    "  if (fog_replace && !is_sky && v_map_fog_params.y > 1e-6 && scene_z_raw > v_depth_params.y) {\n"
+    "    float extra_d = (scene_z_raw - v_depth_params.y) * ray_len;\n"
+    "    float extra_t = exp(-v_map_fog_params.y * extra_d);\n"
+    "    capped += trans * (1.0 - extra_t) * v_media_global.rgb;\n"
+    "    trans *= extra_t;\n"
+    "  }\n"
+    "  if (is_sky && debug_mode == 0 && !fog_replace) {\n"
     "    trans = mix(1.0, trans, 0.35);\n"
     "    capped *= 0.65;\n"
     "  }\n"
@@ -1547,8 +1585,10 @@ void GL_Volumetrics_FillUniforms(vec4_t out_vol, vec4_t out_vol2)
 
     out_vol2[0] = gl_vol.frame_ubo.depth_params[2];
     out_vol2[1] = gl_vol.frame_ubo.depth_params[3];
-    out_vol2[2] = gl_vol.frame_ubo.limits_debug[2];
-    out_vol2[3] = 0.35f; /* skybox clarity preservation weight */
+    const bool replace_active = gl_vol.frame_ubo.map_fog_params[0] > 0.5f;
+    out_vol2[2] = replace_active ? gl_vol.frame_ubo.map_fog_params[1] : gl_vol.frame_ubo.limits_debug[2];
+    /* Negative w signals volumetric map-fog replacement mode (sky handled by GLS_FOG_SKY) */
+    out_vol2[3] = replace_active ? -0.35f : 0.35f;
 }
 
 void GL_Volumetrics_Report_f(void)

@@ -368,6 +368,8 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0.0", "Off" }, { "0.25", "Subtle" }, { "0.5", "Moderate" }, { "0.85", "Dramatic" } } },
         { "r_volumetric_temporal", "Volumetric Temporal Reprojection", "Temporally stabilize 3D froxels with disocclusion and velocity clamping", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On (Default)" } } },
+        { "r_volumetric_fog_replace", "Volumetric Fog Replacement", "Keep faithful Q1RE/Q2RE analytical fog with layered volumetric shafts (0), or replace map global/height fog with true 3D volumetric media (1)", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Layered (Faithful Map Fog)" }, { "1", "Replace Q1RE/Q2RE Fog" } } },
         { "r_pbr", "PBR Materials", "Off (legacy byte-identical), Authored PBR packs/.mat/.script only, or Authored + bounded stock synthesis", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off (Legacy)" }, { "1", "Authored Packs" }, { "2", "Authored + Stock PBR" } } },
         { "r_parallax", "Parallax Occlusion Mapping", "Distance-faded heightmap relief depth on PBR surfaces", 2, false, false, SETTINGS_DEP_ALWAYS,

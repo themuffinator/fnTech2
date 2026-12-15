@@ -190,7 +190,12 @@ def test_sprite_additive_blend_parity() -> None:
     vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
     vk_sprite = vk_ent.split("static bool VK_Entity_AddSprite(", 1)[1].split("static vk_vertex_t VK_Entity_BeamVertex(", 1)[0]
     assert "RF_TRANS_ADDITIVE" in vk_sprite and "VK_Entity_EmitTriBlend" in vk_sprite
-    assert "VK_ENTITY_VERTEX_NO_FOG" in vk_sprite
+    # Additive sprites attenuate by fog transmittance in both GL and VK shaders
+    # (instead of suppressing fog or adding fog in-scatter glow).
+    gl_shader = (ROOT / "src/refresh/shader.c").read_text(encoding="utf-8")
+    vk_ent_frag = (ROOT / "src/rend_vk/shaders/vk_entity.frag").read_text(encoding="utf-8")
+    assert "diffuse.rgb *= 1.0 - fog;" in gl_shader
+    assert "VOL_BLEND_SPEC == 2" in vk_ent_frag
 
 
 def test_sof_profile_runtime_and_renderers_wired() -> None:

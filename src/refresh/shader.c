@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/storage.h"
 #include "gl.h"
+#include "renderer/fog_params.h"
 #include "renderer/light_cookies.h"
 #include "renderer/liquids.h"
 #include "renderer/material.h"
@@ -1607,7 +1608,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     return;
   }
 
-  if (ext_bits & (GLSEXT_DEFERRED_CAUSTICS | GLSEXT_LAVA_HEAT_HAZE)) {
+  if (ext_bits & (GLSEXT_DEFERRED_CAUSTICS | GLSEXT_LAVA_HEAT_HAZE | GLSEXT_VOLUMETRIC_OPAQUE)) {
     GLSL(out vec2 v_tc;)
     GLSF("void main() {\n"
          "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
@@ -1772,26 +1773,53 @@ static void write_box_blur(sizebuf_t *buf) {
   })
 }
 
-// XXX: this is very broken. but that's how it is in re-release.
-static void write_height_fog(sizebuf_t *buf, glStateBits_t bits) {
+/* Overflow-free, NaN-free, division-by-zero-free, horizon-seam-free height fog
+ * matching the Q2RE/Q2REX single-start_dist height fraction and exponential
+ * density integral across all blend modes, outlines, and enhanced liquids. */
+static void write_height_fog(sizebuf_t *buf, glStateBits_t bits,
+                             bool warp_world_fs, bool player_outline) {
   GLSL({
-    float dir_z = normalize(v_world_pos - u_vieworg.xyz).z;
-    float s = sign(dir_z);
-    dir_z += 0.00001 * (1.0 - s * s);
+    vec3 hf_delta = v_world_pos - u_vieworg.xyz;
+    float hf_dist = length(hf_delta);
     float eye = u_vieworg.z - u_heightfog_start.w;
     float pos = v_world_pos.z - u_heightfog_start.w;
-    float density =
-        (exp(-u_heightfog_falloff * eye) - exp(-u_heightfog_falloff * pos)) /
-        (u_heightfog_falloff * dir_z);
-    float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
-    float fraction = clamp((pos - u_heightfog_start.w) /
-                               (u_heightfog_end.w - u_heightfog_start.w),
-                           0.0, 1.0);
+    float hf_k = u_heightfog_falloff;
+    float hf_m = clamp(-hf_k * min(eye, pos), -80.0, 40.0);
+    float hf_u = hf_k * abs(hf_delta.z);
+    float hf_ratio = (hf_u > 1e-3)
+        ? ((1.0 - exp(-hf_u)) / hf_u)
+        : (1.0 - hf_u * (0.5 - hf_u * (1.0 / 6.0)));
+    float density = hf_dist * exp(hf_m) * hf_ratio;
+    float extinction = 1.0 - exp(-max(density, 0.0));
+    float hf_span = u_heightfog_end.w - u_heightfog_start.w;
+    float fraction = (abs(hf_span) > 1e-4)
+        ? clamp(pos / hf_span, 0.0, 1.0)
+        : 0.0;
     vec3 fog_color =
         mix(u_heightfog_start.rgb, u_heightfog_end.rgb, fraction) * extinction;
+    if (u_hdr_out_params.x > 0.5) {
+      vec3 hf_c = max(fog_color, vec3(0.0));
+      fog_color = mix(hf_c * (1.0 / 12.92),
+                      pow((hf_c + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+                      step(vec3(0.04045), hf_c));
+    }
     float fog = (1.0 - exp(-(u_heightfog_density * frag_depth))) * extinction;
-    diffuse.rgb = mix(diffuse.rgb, fog_color.rgb, fog);
     )
+
+    if (player_outline) {
+      GLSL(diffuse.a *= 1.0 - fog;)
+    } else if (bits & GLS_BLEND_ADD) {
+      GLSL(diffuse.rgb *= 1.0 - fog;)
+    } else if (bits & GLS_BLEND_PREMUL) {
+      GLSL(diffuse.rgb = diffuse.rgb * (1.0 - fog) + fog_color * (fog * diffuse.a);)
+    } else {
+      GLSL(diffuse.rgb = mix(diffuse.rgb, fog_color, fog);)
+    }
+
+    if (warp_world_fs) {
+      GLSL(liq_fog_inscatter = liq_fog_inscatter * (1.0 - fog) + fog_color * fog;
+           liq_fog_atten *= (1.0 - fog);)
+    }
 
     if (bits & GLS_BLOOM_GENERATE)
         GLSL(bloom.rgb *= 1.0 - fog;)
@@ -1814,6 +1842,77 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool player_outline =
       ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0) &&
       ((bits & GLS_MESH_ANY) != 0);
+
+  if (ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
+    write_header(buf, bits, ext_bits);
+    write_block(buf, bits);
+    GLSL(uniform sampler2D u_liquid_depth;)
+    if (qglTexImage3D)
+      GLSL(uniform sampler3D u_volumetric_3d;)
+    GLSL(in vec2 v_tc;)
+    if (gl_config.ver_es)
+      GLSL(layout(location = 0))
+    GLSL(out vec4 o_color;)
+    if (bits & GLS_BLOOM_GENERATE) {
+      if (gl_config.ver_es)
+        GLSL(layout(location = 1))
+      GLSL(out vec4 o_bloom;)
+    }
+    GLSF("float vol_lin_depth(float zn, float zf, float raw_d) {\n"
+         "  float ndc = raw_d * 2.0 - 1.0;\n"
+         "  return (2.0 * zn * zf) / max(zf + zn - ndc * (zf - zn), 1e-5);\n"
+         "}\n"
+         "void main() {\n"
+         "  if (u_r12_vol.x < 1.5 || u_r12_vol.y > 0.5) discard;\n"
+         "  float raw_c = texture(u_liquid_depth, v_tc).r;\n"
+         "  if (raw_c <= 0.305) discard;\n"
+         "  bool is_sky = (raw_c >= 0.9998);\n"
+         "  bool fog_replace = (u_r12_vol2.w < 0.0);\n"
+         "  if (is_sky && fog_replace) discard;\n"
+         "  float z_near = max(u_present_fx3.w, 0.5);\n"
+         "  float z_far = max(u_dof_screen.w, z_near + 16.0);\n"
+         "  float lin_c = is_sky ? u_r12_vol.w : vol_lin_depth(z_near, z_far, raw_c);\n"
+         "  float sigma_z = max(lin_c * 0.14, 16.0);\n"
+         "  vec2 px = max(u_crt_texel.xy, vec2(1.0 / 4096.0));\n"
+         "  vec4 vol = vec4(0.0, 0.0, 0.0, 1.0);\n");
+    if (qglTexImage3D) {
+      GLSF("  float slice_c = clamp(log2(max(lin_c, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);\n"
+           "  vec4 acc = texture(u_volumetric_3d, vec3(v_tc, slice_c));\n"
+           "  float wsum = 1.0;\n"
+           "  vec2 step_uv = px * 1.5;\n"
+           "  vec2 offs[4] = vec2[4](vec2(step_uv.x, 0.0), vec2(-step_uv.x, 0.0),\n"
+           "                         vec2(0.0, step_uv.y), vec2(0.0, -step_uv.y));\n"
+           "  for (int ti = 0; ti < 4; ++ti) {\n"
+           "    vec2 tuv = clamp(v_tc + offs[ti], vec2(0.001), vec2(0.999));\n"
+           "    float raw_t = texture(u_liquid_depth, tuv).r;\n"
+           "    if (raw_t <= 0.305) continue;\n"
+           "    bool t_sky = (raw_t >= 0.9998);\n"
+           "    if (t_sky != is_sky) continue;\n"
+           "    float lin_t = t_sky ? u_r12_vol.w : vol_lin_depth(z_near, z_far, raw_t);\n"
+           "    float st = clamp(log2(max(lin_t, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);\n"
+           "    float wz = 0.5 * exp(-abs(lin_t - lin_c) / sigma_z);\n"
+           "    acc += texture(u_volumetric_3d, vec3(tuv, st)) * wz;\n"
+           "    wsum += wz;\n"
+           "  }\n"
+           "  vol = acc / max(wsum, 1e-4);\n"
+           "  if (is_sky) {\n"
+           "    vol.a = mix(1.0, vol.a, abs(u_r12_vol2.w));\n"
+           "    vol.rgb *= 0.65;\n"
+           "  } else if (fog_replace && u_r12_vol2.z > 1e-6 && lin_c > u_r12_vol.w) {\n"
+           "    float extra_d = lin_c - u_r12_vol.w;\n"
+           "    float extra_t = exp(-u_r12_vol2.z * extra_d);\n"
+           "    vol.rgb += clamp(vol.a, 0.0, 1.0) * (1.0 - extra_t) * u_fog_color.rgb;\n"
+           "    vol.a = clamp(vol.a, 0.0, 1.0) * extra_t;\n"
+           "  }\n");
+    }
+    GLSF("  float inv_t = 1.0 - clamp(vol.a, 0.0, 1.0);\n"
+         "  o_color = vec4(max(vol.rgb, vec3(0.0)), inv_t);\n");
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSF("  o_bloom = vec4(0.0, 0.0, 0.0, inv_t);\n");
+    }
+    GLSF("}\n");
+    return;
+  }
 
   if (ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
     write_header(buf, bits, ext_bits);
@@ -1918,11 +2017,27 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "    }\n"
          "  }\n"
          "  vec3 scene_col = textureLod(u_refract, uv_s, 0.0).rgb;\n"
+         "  float haze_fog_t = 1.0;\n"
+         "  if (u_fog_color.a > 1e-6) {\n"
+         "    float fd = u_fog_color.a * t_first_hit;\n"
+         "    haze_fog_t *= exp(-(fd * fd));\n"
+         "  }\n"
+         "  if (u_heightfog_density > 1e-6 && u_heightfog_falloff > 1e-6) {\n"
+         "    vec3 p_hit = cam_pos + ray_dir * t_first_hit;\n"
+         "    float h_eye = cam_pos.z - u_heightfog_start.w;\n"
+         "    float h_pos = p_hit.z - u_heightfog_start.w;\n"
+         "    float h_k = u_heightfog_falloff;\n"
+         "    float h_m = clamp(-h_k * min(h_eye, h_pos), -80.0, 40.0);\n"
+         "    float h_u = h_k * abs(p_hit.z - cam_pos.z);\n"
+         "    float h_rat = (h_u > 1e-3) ? ((1.0 - exp(-h_u)) / h_u) : (1.0 - h_u * (0.5 - h_u * (1.0 / 6.0)));\n"
+         "    float h_ext = 1.0 - exp(-max(t_first_hit * exp(h_m) * h_rat, 0.0));\n"
+         "    haze_fog_t *= 1.0 - (1.0 - exp(-(u_heightfog_density * t_first_hit))) * h_ext;\n"
+         "  }\n"
          "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
-         "  float glow_amt = clamp(1.0 - exp(-accum_glow * 0.48 * str), 0.0, 0.20);\n"
+         "  float glow_amt = clamp(1.0 - exp(-accum_glow * 0.48 * str), 0.0, 0.20) * haze_fog_t;\n"
          "  vec3 heat_tint = is_lin ? vec3(0.48, 0.068, 0.006) : vec3(0.65, 0.20, 0.038);\n"
          "  vec3 out_rgb = scene_col + heat_tint * glow_amt;\n"
-         "  float haze_a = clamp(smoothstep(0.003, 0.035, accum_dens), 0.0, 1.0);\n"
+         "  float haze_a = clamp(smoothstep(0.003, 0.035, accum_dens), 0.0, 1.0) * mix(0.35, 1.0, haze_fog_t);\n"
          "  o_color = vec4(out_rgb, haze_a);\n"
          "}\n");
     return;
@@ -3424,9 +3539,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
               wsum += wz;
             }
             vol = acc / max(wsum, 1e-4);
+            bool fog_replace = (u_r12_vol2.w < 0.0);
             if (is_sky && vdbg < 0.5) {
-              vol.a = mix(1.0, vol.a, u_r12_vol2.w);
-              vol.rgb *= 0.65;
+              if (fog_replace) {
+                vol = vec4(0.0, 0.0, 0.0, 1.0);
+              } else {
+                vol.a = mix(1.0, vol.a, u_r12_vol2.w);
+                vol.rgb *= 0.65;
+              }
+            } else if (fog_replace && vdbg < 0.5 && u_r12_vol2.z > 1e-6 && lin_c > u_r12_vol.w) {
+              float extra_d = lin_c - u_r12_vol.w;
+              float extra_t = exp(-u_r12_vol2.z * extra_d);
+              vol.rgb += clamp(vol.a, 0.0, 1.0) * (1.0 - extra_t) * u_fog_color.rgb;
+              vol.a = clamp(vol.a, 0.0, 1.0) * extra_t;
             }
           } else {)
     } else {
@@ -4699,28 +4824,39 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(float frag_depth = gl_FragCoord.z / gl_FragCoord.w;)
   }
 
-  if (warp_world_fs)
-    GLSL(float liq_fog_atten = 1.0;)
+  if (warp_world_fs) {
+    GLSL(float liq_fog_atten = 1.0;
+         vec3 liq_fog_inscatter = vec3(0.0);)
+  }
 
   if (bits & GLS_FOG_GLOBAL) {
     GLSL({
       float d = u_fog_color.a * frag_depth;
-      float fog = 1.0 - exp(-(d * d));
-      diffuse.rgb = mix(diffuse.rgb, u_fog_color.rgb, fog);
-        )
+      float fog = 1.0 - exp(-(d * d));)
+    if (player_outline) {
+      GLSL(diffuse.a *= 1.0 - fog;)
+    } else if (bits & GLS_BLEND_ADD) {
+      GLSL(diffuse.rgb *= 1.0 - fog;)
+    } else if (bits & GLS_BLEND_PREMUL) {
+      GLSL(diffuse.rgb = diffuse.rgb * (1.0 - fog) + u_fog_color.rgb * (fog * diffuse.a);)
+    } else {
+      GLSL(diffuse.rgb = mix(diffuse.rgb, u_fog_color.rgb, fog);)
+    }
 
-        if (warp_world_fs)
-            GLSL(liq_fog_atten *= (1.0 - fog);)
+    if (warp_world_fs) {
+      GLSL(liq_fog_inscatter = liq_fog_inscatter * (1.0 - fog) + u_fog_color.rgb * fog;
+           liq_fog_atten *= (1.0 - fog);)
+    }
 
-        if (bits & GLS_BLOOM_GENERATE)
-            GLSL(bloom.rgb *= 1.0 - fog;)
+    if (bits & GLS_BLOOM_GENERATE)
+      GLSL(bloom.rgb *= 1.0 - fog;)
 
-        GLSL(
+    GLSL(
     })
   }
 
   if (bits & GLS_FOG_HEIGHT)
-    write_height_fog(buf, bits);
+    write_height_fog(buf, bits, warp_world_fs, player_outline);
 
   if (bits & GLS_FOG_SKY)
     GLSL(diffuse.rgb = mix(diffuse.rgb, u_fog_color.rgb, u_fog_sky_factor);)
@@ -4732,14 +4868,30 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       float v_zf = max(u_dof_screen.w, v_zn + 16.0);
       float v_lin = linearize_depth(v_zn, v_zf, gl_FragCoord.z) * v_zf;
       float v_slice = clamp(log2(max(v_lin, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);
-      vec4 vol = texture(u_volumetric_3d, vec3(v_uv, v_slice));)
-    if (bits & GLS_BLEND_ADD) {
+      vec4 vol = texture(u_volumetric_3d, vec3(v_uv, v_slice));
+      float vol_t = clamp(vol.a, 0.0, 1.0);
+      vec3 vol_s = max(vol.rgb, vec3(0.0));
+      if (u_r12_vol2.w < 0.0 && u_r12_vol2.z > 1e-6 && v_lin > u_r12_vol.w) {
+        float extra_t = exp(-u_r12_vol2.z * (v_lin - u_r12_vol.w));
+        vol_s += vol_t * (1.0 - extra_t) * u_fog_color.rgb;
+        vol_t *= extra_t;
+      })
+    if (player_outline) {
+      GLSL(diffuse.a *= vol_t;)
+    } else if (bits & GLS_BLEND_ADD) {
       /* Additive effects scale by transmittance only so they never brighten in fog */
-      GLSL(diffuse.rgb *= clamp(vol.a, 0.0, 1.0);)
+      GLSL(diffuse.rgb *= vol_t;)
     } else if (bits & GLS_BLEND_PREMUL) {
-      GLSL(diffuse.rgb = diffuse.rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0)) * diffuse.a;)
+      GLSL(diffuse.rgb = diffuse.rgb * vol_t + vol_s * diffuse.a;)
     } else {
-      GLSL(diffuse.rgb = diffuse.rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0));)
+      GLSL(diffuse.rgb = diffuse.rgb * vol_t + vol_s;)
+    }
+    if (warp_world_fs) {
+      GLSL(liq_fog_inscatter = liq_fog_inscatter * vol_t + vol_s;
+           liq_fog_atten *= vol_t;)
+    }
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSL(bloom.rgb *= vol_t;)
     }
     GLSL(})
   }
@@ -4760,14 +4912,15 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
 
     if (liq_kind == 2) {
       /* Volcanic Lava: basalt crust vs molten fissures + QC depth-based fiery stonework shoreline glow */
-      vec3 desired = liq_lava_color + liq_surf_add * liq_fog_atten;
+      vec3 desired = liq_lava_color + liq_surf_add;
       if (u_liquid_flags.x > 0.5 && base_thick < 16.0) {
         float shore_e = 1.0 - clamp(base_thick / 12.0, 0.0, 1.0);
         float shore_glow = shore_e * shore_e;
         vec3 edge_col = liq_is_lin ? vec3(1.35, 0.18, 0.012) : vec3(0.95, 0.28, 0.035);
-        desired += edge_col * (shore_glow * 0.65 * liq_fog_atten);
+        desired += edge_col * (shore_glow * 0.65);
         liq_bloom_emit += edge_col * (shore_glow * 0.48);
       }
+      desired = desired * liq_fog_atten + liq_fog_inscatter;
       diffuse = vec4(desired, 1.0);)
   if (bits & GLS_BLOOM_GENERATE) {
     GLSL(bloom.rgb = max(liq_bloom_emit, vec3(0.0)) * liq_fog_atten;
@@ -4833,9 +4986,10 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
           /* Step 1: Beer-Lambert spectral absorption */
           vec3 trans = exp(-abs_thick * sigma * u_liquid_optics.z);
           under = under * trans;
-          /* Step 2: Volume fog scaled by local room lighting (emissive for Slime/Acid) */
+          /* Step 2: Volume fog scaled by local room lighting (emissive for Slime/Acid) + surface atmospheric fog */
           float fog_t = exp(-abs_thick * fog_dens * u_liquid_optics.z);
-          under = mix(vol_fog * fog_lit, under, fog_t);
+          vec3 vol_fog_fogged = (vol_fog * fog_lit) * liq_fog_atten + liq_fog_inscatter;
+          under = mix(vol_fog_fogged, under, fog_t);
 
           /* Slime/Acid subsurface glowing parallax caustic mud (1 layer Medium/High, 2 layers Ultra) */
           if (liq_kind == 1 && liq_qual >= 1.5) {)
@@ -4854,7 +5008,7 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
               }
               float mud_mask = smoothstep(2.0, 22.0, abs_thick) * (0.45 + 0.55 * (1.0 - fog_t));
               vec3 acid_glow = (liq_is_lin ? vec3(0.14, 0.95, 0.08) : vec3(0.32, 0.98, 0.20)) * (pow(clamp(mud_val, 0.0, 1.4), 1.35) * mud_mask);
-              under += acid_glow * 0.72;
+              under += acid_glow * (0.72 * liq_fog_atten);
               liq_bloom_emit += acid_glow * 0.42;)
   }
   GLSL(     }
@@ -4872,7 +5026,8 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
                     : ((liq_kind == 3) ? vec3(0.08, 0.01, 0.01)
                                        : vec3(0.02, 0.10, 0.14));
         if (liq_is_lin) uw_tir = pow(uw_tir, vec3(2.2));
-        under = mix(under, uw_tir * max(liq_luma, 0.22), tir);
+        vec3 uw_tir_fogged = (uw_tir * max(liq_luma, 0.22)) * liq_fog_atten + liq_fog_inscatter;
+        under = mix(under, uw_tir_fogged, tir);
       }
 
       /* Hybrid reflection hierarchy: Planar (primary plane) -> Forward+ Liquid SSR -> Box-Parallax Probes + Sky IBL */
@@ -4885,10 +5040,11 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
       if (liq_planar_w > 0.001) {
         refl_final = mix(refl_final, liq_planar_col, liq_planar_w);
       }
+      vec3 refl_fogged = refl_final * liq_fog_atten + liq_fog_inscatter;
 
       /* Energy-conserving Fresnel reflection + GGX direct glints (softZ feathered at waterline) */
-      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel * soft_z * liq_fog_atten, 0.0, 0.96);
-      vec3 desired = under * (1.0 - eff_fres) + refl_final * eff_fres;
+      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel * soft_z, 0.0, 0.96);
+      vec3 desired = under * (1.0 - eff_fres) + refl_fogged * eff_fres;
       desired += liq_surf_add * (soft_z * liq_fog_atten);
 
       /* Cellular textured animated shoreline & steep wave-crest foam (Medium+, 4-cell + normals High+) */
@@ -4905,7 +5061,7 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
         if (foam_env > 0.005) {
           vec4 fm = liq_sample_foam(liq_uv * 2.45, u_liquid_wave.x, u_ripple_params[1].w > 0.5);
           float lacy = smoothstep(0.34, 0.78, fm.r * 0.80 + fm.g * 0.30);
-          float foam_w = clamp(foam_env * lacy * soft_z * u_liquid_surface.x * 0.72 * liq_fog_atten, 0.0, 0.75);
+          float foam_w = clamp(foam_env * lacy * soft_z * u_liquid_surface.x * 0.72, 0.0, 0.75);
           vec3 foam_base = (liq_kind == 1) ? vec3(0.46, 0.94, 0.28)
                          : ((liq_kind == 3) ? vec3(0.42, 0.09, 0.08)
                                             : vec3(0.86, 0.92, 0.95));
@@ -4920,7 +5076,8 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
             vec3 fL = (u_r11_sun_color.a > 0.001) ? normalize(-u_r11_sun_dir.xyz) : vec3(0.0, 0.0, 1.0);
             foam_illum *= (0.78 + 0.32 * max(dot(fN, fL), 0.0));
           }
-          desired = mix(desired, foam_base * foam_illum, foam_w);
+          vec3 foam_fogged = (foam_base * foam_illum) * liq_fog_atten + liq_fog_inscatter;
+          desired = mix(desired, foam_fogged, foam_w);
           if (liq_kind == 1) {
             liq_bloom_emit += foam_base * (foam_w * 0.35);
           }
@@ -4940,10 +5097,11 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
   GLSL(}
   } else if (liq_qual > 0.5) {
     if (liq_kind == 2) {
-      diffuse.rgb = liq_lava_color + liq_surf_add * liq_fog_atten;
+      diffuse.rgb = (liq_lava_color + liq_surf_add) * liq_fog_atten + liq_fog_inscatter;
     } else {
-      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel * liq_fog_atten, 0.0, 0.92);
-      vec3 refl_c = (liq_planar_w > 0.001) ? mix(liq_env_col, liq_planar_col, liq_planar_w) : liq_env_col;
+      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel, 0.0, 0.92);
+      vec3 refl_c = ((liq_planar_w > 0.001) ? mix(liq_env_col, liq_planar_col, liq_planar_w) : liq_env_col)
+                    * liq_fog_atten + liq_fog_inscatter;
       diffuse.rgb = diffuse.rgb * (1.0 - eff_fres) + refl_c * eff_fres + liq_surf_add * liq_fog_atten;
     })
   if (bits & GLS_BLOOM_GENERATE) {
@@ -5372,6 +5530,14 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     return program;
   }
 
+  if (ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
+    qglUseProgram(program);
+    bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
+    if (qglTexImage3D)
+      bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
+    return program;
+  }
+
   if (bits & GLS_BLUR_GAUSS) {
     if (!bind_uniform_block(program, "BlurKernel", sizeof(gls.u_blur),
                             UBO_BLUR))
@@ -5541,6 +5707,9 @@ static void shader_use_program_key(glProgramKey_t pkey) {
   } else if (pkey.ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
     pkey.core_bits = GLS_DEFAULT;
     pkey.ext_bits = GLSEXT_LAVA_HEAT_HAZE;
+  } else if (pkey.ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
+    pkey.core_bits &= GLS_BLOOM_GENERATE;
+    pkey.ext_bits = GLSEXT_VOLUMETRIC_OPAQUE;
   }
   if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL)) {
     glStateBits_t non_3d_mask =
@@ -6148,21 +6317,33 @@ static void shader_setup_2d(void) {
 }
 
 static void shader_setup_fog(void) {
-  if (!(glr.fog_bits | glr.fog_bits_sky))
+  const bool linear_pipe = GL_IsLinearPipeline();
+  const bool fog_enabled = gl_fog && gl_fog->integer > 0;
+  const bool vol_replace_fog = fog_enabled && R_Volumetrics_ReplacesMapFog() &&
+                               !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+  if (!(glr.fog_bits | glr.fog_bits_sky) && !vol_replace_fog) {
+    Vector4Clear(gls.u_block.fog_color);
+    gls.u_block.fog_sky_factor = 0.0f;
+    gls.u_block.heightfog_density = 0.0f;
+    gls.u_block.heightfog_falloff = 0.0f;
     return;
+  }
 
-  VectorCopy(glr.fd.fog.color, gls.u_block.fog_color);
-  gls.u_block.fog_color[3] = glr.fd.fog.density / 64;
-  gls.u_block.fog_sky_factor = glr.fd.fog.sky_factor;
+  R_Fog_ColorToPipeline(glr.fd.fog.color, linear_pipe, gls.u_block.fog_color);
+  gls.u_block.fog_color[3] = (glr.fog_bits & GLS_FOG_GLOBAL) ? (glr.fd.fog.density / 64.0f) : 0.0f;
+  gls.u_block.fog_sky_factor = (glr.fog_bits_sky & GLS_FOG_SKY) ? glr.fd.fog.sky_factor : 0.0f;
 
-  VectorCopy(glr.fd.heightfog.start.color, gls.u_block.heightfog_start);
+  /* Keep heightfog gradient endpoints in authored sRGB so the height gradient
+   * and extinction multiply preserve exact retail Q2RE hues before linearizing
+   * in write_height_fog() when the linear HDR pipeline is active. */
+  R_Fog_ColorToPipeline(glr.fd.heightfog.start.color, false, gls.u_block.heightfog_start);
   gls.u_block.heightfog_start[3] = glr.fd.heightfog.start.dist;
 
-  VectorCopy(glr.fd.heightfog.end.color, gls.u_block.heightfog_end);
+  R_Fog_ColorToPipeline(glr.fd.heightfog.end.color, false, gls.u_block.heightfog_end);
   gls.u_block.heightfog_end[3] = glr.fd.heightfog.end.dist;
 
-  gls.u_block.heightfog_density = glr.fd.heightfog.density;
-  gls.u_block.heightfog_falloff = glr.fd.heightfog.falloff;
+  gls.u_block.heightfog_density = (glr.fog_bits & GLS_FOG_HEIGHT) ? glr.fd.heightfog.density : 0.0f;
+  gls.u_block.heightfog_falloff = (glr.fog_bits & GLS_FOG_HEIGHT) ? glr.fd.heightfog.falloff : 0.0f;
 }
 
 static void shader_setup_3d(void) {

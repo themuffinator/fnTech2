@@ -18,6 +18,7 @@ Copyright (C) 2026
 #include "format/heretic2.h"
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
+#include "renderer/fog_params.h"
 #include "renderer/light_cookies.h"
 #include "renderer/light_cluster.h"
 #include "renderer/view_setup.h"
@@ -64,7 +65,9 @@ enum {
     VK_FOG_GLOBAL = BIT(0),
     VK_FOG_HEIGHT = BIT(1),
     VK_FOG_SKY = BIT(2),
-    VK_FOG_RADIAL = BIT(3),     // Q2RE: Euclidean eye distance + fogged sky brushes
+    VK_FOG_RADIAL = BIT(3),     // Q2RE/Q1RE: Euclidean eye distance
+    VK_FOG_SKY_BRUSH = BIT(4),  // Q2RE: apply global fog to sky brushes
+    VK_FOG_LINEAR = BIT(5),     // Linear HDR pipeline active: linearize mixed heightfog color
 };
 
 typedef struct {
@@ -228,6 +231,14 @@ _Static_assert(offsetof(vk_shadow_uniform_t, glowmap_tuning) == 48,
                "vk_world.vert ShadowPages glowmap_tuning offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, view_origin) == 80,
                "vk_liquid_caustics.frag ShadowPages view_origin offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, fog_color_density) == 96,
+               "vk_lava_haze.frag/vk_vol_composite.frag fog_color_density offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, heightfog_start) == 112,
+               "vk_lava_haze.frag ShadowPages heightfog_start offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, heightfog_end) == 128,
+               "vk_lava_haze.frag ShadowPages heightfog_end offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, fog_params) == 144,
+               "vk_lava_haze.frag ShadowPages fog_params offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, fx_params) == 11520,
                "vk_liquid_caustics.frag ShadowPages fx_params offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, present_world) == 11600,
@@ -238,6 +249,12 @@ _Static_assert(offsetof(vk_shadow_uniform_t, r11_sun_dir) == 11776,
                "vk_liquid_caustics.frag ShadowPages r11_sun_dir offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, r11_sun_color) == 11792,
                "vk_liquid_caustics.frag ShadowPages r11_sun_color offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, r12_vol) == 11872,
+               "vk_vol_composite.frag ShadowPages r12_vol offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, r12_vol2) == 11888,
+               "vk_vol_composite.frag ShadowPages r12_vol2 offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, r12_vol_depth) == 11904,
+               "vk_vol_composite.frag ShadowPages r12_vol_depth offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_wave) == 12272,
                "vk_world.vert ShadowPages liquid_wave offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_optics) == 12288,
@@ -5079,14 +5096,21 @@ bool VK_Shadow_HasActiveSurfaceFog(void)
     return (flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0;
 }
 
+bool VK_Shadow_FogEnabled(void)
+{
+    if (!vk_fog) {
+        vk_fog = Cvar_Get("vk_fog", "1", 0);
+    }
+    return vk_fog && vk_fog->integer > 0;
+}
+
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color)
 {
     if (!out_color) {
         return false;
     }
     const uint32_t flags = (uint32_t)(vk_shadow.uniform.fog_params[3] + 0.5f);
-    if ((flags & (VK_FOG_GLOBAL | VK_FOG_SKY)) !=
-        (VK_FOG_GLOBAL | VK_FOG_SKY)) {
+    if ((flags & VK_FOG_SKY) == 0) {
         return false;
     }
     const float clear_scale = 250.0f / 255.0f;
@@ -5137,31 +5161,53 @@ static void VK_Shadow_UpdateFog(const refdef_t *fd)
     if (!fd || !vk_fog || vk_fog->integer <= 0) {
         return;
     }
-    if (!(fd->rdflags & RDF_NOWORLDMODEL) && R_Volumetrics_IsEnabled()) {
-        return;
+
+    const bool linear_pipe = VK_IsLinearPipeline();
+    const bool has_map_surface_fog = (fd->fog.density > 0.0f) ||
+        (fd->heightfog.density > 0.0f && fd->heightfog.falloff > 0.0f);
+    const bool vol_replaces_fog = !(fd->rdflags & RDF_NOWORLDMODEL) &&
+        R_Volumetrics_IsEnabled() && R_Volumetrics_ReplacesMapFog() &&
+        has_map_surface_fog;
+
+    // Always upload global fog color (converted to pipeline space) whenever
+    // global fog, sky fog, or volumetric fog replacement far-tail needs it.
+    if (fd->fog.density > 0.0f || fd->fog.sky_factor > 0.0f || vol_replaces_fog) {
+        R_Fog_ColorToPipeline(fd->fog.color, linear_pipe,
+                              vk_shadow.uniform.fog_color_density);
     }
 
     uint32_t flags = 0;
-    if (fd->fog.density > 0.0f) {
-        VectorCopy(fd->fog.color, vk_shadow.uniform.fog_color_density);
-        vk_shadow.uniform.fog_color_density[3] = fd->fog.density * (1.0f / 64.0f);
-        flags |= VK_FOG_GLOBAL;
-    }
-    if (fd->heightfog.density > 0.0f && fd->heightfog.falloff > 0.0f) {
-        VectorCopy(fd->heightfog.start.color, vk_shadow.uniform.heightfog_start);
-        vk_shadow.uniform.heightfog_start[3] = fd->heightfog.start.dist;
-        VectorCopy(fd->heightfog.end.color, vk_shadow.uniform.heightfog_end);
-        vk_shadow.uniform.heightfog_end[3] = fd->heightfog.end.dist;
-        vk_shadow.uniform.fog_params[0] = fd->heightfog.density;
-        vk_shadow.uniform.fog_params[1] = fd->heightfog.falloff;
-        flags |= VK_FOG_HEIGHT;
-    }
     if (fd->fog.sky_factor > 0.0f) {
         vk_shadow.uniform.fog_params[2] = fd->fog.sky_factor;
         flags |= VK_FOG_SKY;
     }
-    if (fd->fog_radial && (flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT))) {
-        flags |= VK_FOG_RADIAL;
+    if (!vol_replaces_fog) {
+        if (fd->fog.density > 0.0f) {
+            vk_shadow.uniform.fog_color_density[3] = fd->fog.density * (1.0f / 64.0f);
+            flags |= VK_FOG_GLOBAL;
+        }
+        if (fd->heightfog.density > 0.0f && fd->heightfog.falloff > 0.0f) {
+            /* Keep heightfog gradient endpoints in authored sRGB so the shader
+             * mixes in sRGB space and linearizes afterward when VK_FOG_LINEAR is set. */
+            R_Fog_ColorToPipeline(fd->heightfog.start.color, false,
+                                  vk_shadow.uniform.heightfog_start);
+            vk_shadow.uniform.heightfog_start[3] = fd->heightfog.start.dist;
+            R_Fog_ColorToPipeline(fd->heightfog.end.color, false,
+                                  vk_shadow.uniform.heightfog_end);
+            vk_shadow.uniform.heightfog_end[3] = fd->heightfog.end.dist;
+            vk_shadow.uniform.fog_params[0] = fd->heightfog.density;
+            vk_shadow.uniform.fog_params[1] = fd->heightfog.falloff;
+            flags |= VK_FOG_HEIGHT;
+            if (linear_pipe) {
+                flags |= VK_FOG_LINEAR;
+            }
+        }
+        if (fd->fog_radial && (flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT))) {
+            flags |= VK_FOG_RADIAL;
+        }
+        if (fd->fog_radial && fd->fog_sky_brush && (flags & VK_FOG_GLOBAL)) {
+            flags |= VK_FOG_SKY_BRUSH;
+        }
     }
     vk_shadow.uniform.fog_params[3] = (float)flags;
 }

@@ -2126,7 +2126,8 @@ void GL_DrawPlayerOutlines(void)
             if (!(ent->flags & RF_OUTLINE) || (ent->flags & (RF_OUTLINE_NODEPTH | RF_VIEWERMODEL | RF_WEAPONMODEL)))
                 continue;
             draw_outline_entity_pass(ent, true, 1.0f, inv_vp2_x, inv_vp2_y,
-                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE |
+                                     GLS_CULL_DISABLE | glr.fog_bits);
         }
     }
 

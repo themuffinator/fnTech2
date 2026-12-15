@@ -52,22 +52,30 @@ void apply_fog(inout vec3 diffuse) {
         diffuse = mix(diffuse, shadow_fog_color_density.rgb, fog);
     }
     if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
-        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
-        float s = sign(dir_z);
-        dir_z += 0.00001 * (1.0 - s * s);
+        vec3 hf_delta = in_world_pos - view_origin.xyz;
+        float hf_dist = length(hf_delta);
         float eye = view_origin.z - shadow_heightfog_start.w;
         float pos = in_world_pos.z - shadow_heightfog_start.w;
-        float density =
-            (exp(-shadow_fog_params.y * eye) -
-             exp(-shadow_fog_params.y * pos)) /
-            (shadow_fog_params.y * dir_z);
-        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
-        float fraction = clamp((pos - shadow_heightfog_start.w) /
-                                   (shadow_heightfog_end.w -
-                                    shadow_heightfog_start.w),
-                               0.0, 1.0);
+        float hf_k = shadow_fog_params.y;
+        float hf_m = clamp(-hf_k * min(eye, pos), -80.0, 40.0);
+        float hf_u = hf_k * abs(hf_delta.z);
+        float hf_ratio = (hf_u > 1e-3)
+            ? ((1.0 - exp(-hf_u)) / hf_u)
+            : (1.0 - hf_u * (0.5 - hf_u * (1.0 / 6.0)));
+        float density = hf_dist * exp(hf_m) * hf_ratio;
+        float extinction = 1.0 - exp(-max(density, 0.0));
+        float hf_span = shadow_heightfog_end.w - shadow_heightfog_start.w;
+        float fraction = (abs(hf_span) > 1e-4)
+            ? clamp(pos / hf_span, 0.0, 1.0)
+            : 0.0;
         vec3 fog_color = mix(shadow_heightfog_start.rgb,
                              shadow_heightfog_end.rgb, fraction) * extinction;
+        if ((fog_flags & 32u) != 0u) {
+            vec3 hf_c = max(fog_color, vec3(0.0));
+            fog_color = mix(hf_c * (1.0 / 12.92),
+                            pow((hf_c + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+                            step(vec3(0.04045), hf_c));
+        }
         float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
         diffuse = mix(diffuse, fog_color, fog);
     }

@@ -144,16 +144,30 @@ void Q1_CL_ReloadMapMedia(void)
         }
     }
 
-    /* Apply custom skybox and worldspawn fog (and re-apply after live GL <-> VK switch) */
+    /* Apply custom skybox and worldspawn fog/heightfog (and re-apply after live GL <-> VK switch) */
     if (q1_cl.skybox_active && q1_cl.skybox_name[0]) {
         Q1_CL_SetSkybox(q1_cl.skybox_name);
-    } else if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
+    } else if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
+               q1_cl.worldmodel->q1_data->worldspawn.sky[0]) {
+        Q1_CL_SetSkybox(q1_cl.worldmodel->q1_data->worldspawn.sky);
+    }
+    if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
         const q1_worldspawn_meta_t *ws = &q1_cl.worldmodel->q1_data->worldspawn;
-        if (ws->sky[0]) {
-            Q1_CL_SetSkybox(ws->sky);
-        }
         if (ws->has_fog && q1_cl.fog.density <= 0.0f) {
             Q1_CL_SetFog(ws->fog_density, ws->fog_color[0], ws->fog_color[1], ws->fog_color[2], 0.0f);
+        } else if (ws->has_fog_color && !q1_cl.fog.has_color) {
+            Q1_CL_SetFog(0.0f, ws->fog_color[0], ws->fog_color[1], ws->fog_color[2], 0.0f);
+        }
+        if (ws->has_heightfog && q1_cl.heightfog.cur.density <= 0.0f) {
+            player_heightfog_t hf;
+            memset(&hf, 0, sizeof(hf));
+            hf.density = ws->heightfog_density;
+            hf.falloff = ws->heightfog_falloff;
+            VectorCopy(ws->heightfog_start_color, hf.start.color);
+            hf.start.dist = ws->heightfog_start_dist;
+            VectorCopy(ws->heightfog_end_color, hf.end.color);
+            hf.end.dist = ws->heightfog_end_dist;
+            Q1_CL_SetHeightFog(&hf, 0.0f);
         }
     }
 

@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
+#include "renderer/fog_params.h"
 #include "renderer/player_visibility.h"
 
 //=============
@@ -812,11 +813,53 @@ V_RenderView
 
 ==================
 */
+static void V_EvalFogAtTime(int time_ms, cl_fog_params_t *out)
+{
+    if (cl.fog.lerp_time <= 0 || time_ms >= cl.fog.lerp_time_start + cl.fog.lerp_time) {
+        *out = cl.fog.end;
+        return;
+    }
+    if (time_ms <= cl.fog.lerp_time_start) {
+        *out = cl.fog.start;
+        return;
+    }
+
+    float fog_frontlerp = Q_clipf((time_ms - cl.fog.lerp_time_start) / (float)cl.fog.lerp_time, 0.0f, 1.0f);
+    float fog_backlerp = 1.0f - fog_frontlerp;
+
+#define Q_FP(p) \
+    out->linear.p = LERP2(cl.fog.start.linear.p, cl.fog.end.linear.p, fog_backlerp, fog_frontlerp)
+#define Q_HFP(p) \
+    out->height.p = LERP2(cl.fog.start.height.p, cl.fog.end.height.p, fog_backlerp, fog_frontlerp)
+
+    Q_FP(color[0]);
+    Q_FP(color[1]);
+    Q_FP(color[2]);
+    Q_FP(density);
+    Q_FP(sky_factor);
+
+    Q_HFP(start.color[0]);
+    Q_HFP(start.color[1]);
+    Q_HFP(start.color[2]);
+    Q_HFP(start.dist);
+
+    Q_HFP(end.color[0]);
+    Q_HFP(end.color[1]);
+    Q_HFP(end.color[2]);
+    Q_HFP(end.dist);
+
+    Q_HFP(density);
+    Q_HFP(falloff);
+
+#undef Q_FP
+#undef Q_HFP
+}
+
 void V_FogParamsChanged(unsigned bits, unsigned color_bits, unsigned hf_start_color_bits, unsigned hf_end_color_bits, const cl_fog_params_t *params, int time)
 {
     if (time != 0) {
-        // shift the current fog values back to start
-        cl.fog.start = cl.fog.end;
+        // Capture current interpolated fog values so re-triggering mid-fade never snaps
+        V_EvalFogAtTime(cl.time, &cl.fog.start);
         cl.fog.lerp_time = time;
         cl.fog.lerp_time_start = cl.time;
     } else {
@@ -1041,38 +1084,11 @@ void V_RenderView(void)
             cl.refdef.entities = r_entities_sorted;
         }
 
-        if (cl.fog.lerp_time == 0 || cl.time > cl.fog.lerp_time_start + cl.fog.lerp_time) {
-            cl.refdef.fog = cl.fog.end.linear;
-            cl.refdef.heightfog = cl.fog.end.height;
-        } else {
-            float fog_frontlerp = (cl.time - cl.fog.lerp_time_start) / (float) cl.fog.lerp_time;
-            float fog_backlerp = 1.0f - fog_frontlerp;
-            
-#define Q_FP(p) \
-                cl.refdef.fog.p = LERP2(cl.fog.start.linear.p, cl.fog.end.linear.p, fog_backlerp, fog_frontlerp)
-#define Q_HFP(p) \
-                cl.refdef.heightfog.p = LERP2(cl.fog.start.height.p, cl.fog.end.height.p, fog_backlerp, fog_frontlerp)
-
-            Q_FP(color[0]);
-            Q_FP(color[1]);
-            Q_FP(color[2]);
-            Q_FP(density);
-            Q_FP(sky_factor);
-
-            Q_HFP(start.color[0]);
-            Q_HFP(start.color[1]);
-            Q_HFP(start.color[2]);
-            Q_HFP(start.dist);
-
-            Q_HFP(end.color[0]);
-            Q_HFP(end.color[1]);
-            Q_HFP(end.color[2]);
-            Q_HFP(end.dist);
-            
-            Q_HFP(density);
-            Q_HFP(falloff);
-
-#undef Q_FP
+        {
+            cl_fog_params_t eval_fog;
+            V_EvalFogAtTime(cl.time, &eval_fog);
+            cl.refdef.fog = eval_fog.linear;
+            cl.refdef.heightfog = eval_fog.height;
         }
 
         // Q2RE fog is attenuated by Euclidean eye distance and also covers
@@ -1080,6 +1096,7 @@ void V_RenderView(void)
         // renderer, docs/fntech2/2026-12-14-q2re-fog-model-parity.md). Other
         // profiles keep the classic q2repro planar-depth fog.
         cl.refdef.fog_radial = Com_GameIsQ2RE();
+        cl.refdef.fog_sky_brush = Com_GameIsQ2RE();
 
         // Apply SlopStudio RLIT submerged liquid_fog when camera is inside water/slime/lava
         if (RLIT_AtmosphereEnabled() && cl.bsp && cl.bsp->relight &&
@@ -1158,15 +1175,78 @@ static void V_Viewpos_f(void)
 
 static void V_Fog_f(void)
 {
+    int argc = Cmd_Argc();
+    if (argc < 2) {
+        cl_fog_params_t cur;
+        V_EvalFogAtTime(cl.time, &cur);
+        Com_Printf("fog: rgb=(%.3f %.3f %.3f) density=%.4f sky_factor=%.3f\n",
+                   cur.linear.color[0], cur.linear.color[1], cur.linear.color[2],
+                   cur.linear.density, cur.linear.sky_factor);
+        Com_Printf("heightfog: density=%.4f falloff=%.4f start=(%.3f %.3f %.3f @ %.1f) end=(%.3f %.3f %.3f @ %.1f)\n",
+                   cur.height.density, cur.height.falloff,
+                   cur.height.start.color[0], cur.height.start.color[1], cur.height.start.color[2], cur.height.start.dist,
+                   cur.height.end.color[0], cur.height.end.color[1], cur.height.end.color[2], cur.height.end.dist);
+        Com_Printf("Usage: fog <r> <g> <b> <density> [sky_factor] [time_ms]  |  fog 0\n");
+        return;
+    }
+
     cl_fog_params_t p;
-    p.linear.color[0] = atof(Cmd_Argv(1));
-    p.linear.color[1] = atof(Cmd_Argv(2));
-    p.linear.color[2] = atof(Cmd_Argv(3));
-    p.linear.density = atof(Cmd_Argv(4));
-    p.linear.sky_factor = atof(Cmd_Argv(5));
-    int time = atoi(Cmd_Argv(6));
+    memset(&p, 0, sizeof(p));
+    if (argc == 2) {
+        p.linear.density = max((float)atof(Cmd_Argv(1)), 0.0f);
+        p.linear.sky_factor = 0.0f;
+        V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, 0, 0, 0, &p, 0);
+        return;
+    }
+
+    R_Fog_NormalizeRgb((float)atof(Cmd_Argv(1)), (float)atof(Cmd_Argv(2)),
+                       (float)atof(Cmd_Argv(3)), p.linear.color);
+    p.linear.density = max((float)atof(Cmd_Argv(4)), 0.0f);
+    p.linear.sky_factor = (argc >= 6) ? Q_clipf((float)atof(Cmd_Argv(5)), 0.0f, 1.0f) : 0.0f;
+    int time = (argc >= 7) ? max(atoi(Cmd_Argv(6)), 0) : 0;
 
     V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, BIT(0) | BIT(1) | BIT(2), 0, 0, &p, time);
+}
+
+static void V_HeightFog_f(void)
+{
+    int argc = Cmd_Argc();
+    if (argc < 2) {
+        cl_fog_params_t cur;
+        V_EvalFogAtTime(cl.time, &cur);
+        Com_Printf("heightfog: density=%.4f falloff=%.4f start=(%.3f %.3f %.3f @ %.1f) end=(%.3f %.3f %.3f @ %.1f)\n",
+                   cur.height.density, cur.height.falloff,
+                   cur.height.start.color[0], cur.height.start.color[1], cur.height.start.color[2], cur.height.start.dist,
+                   cur.height.end.color[0], cur.height.end.color[1], cur.height.end.color[2], cur.height.end.dist);
+        Com_Printf("Usage: heightfog <density> <falloff> <sr> <sg> <sb> <sdist> <er> <eg> <eb> <edist> [time_ms]  |  heightfog 0\n");
+        return;
+    }
+
+    cl_fog_params_t p;
+    memset(&p, 0, sizeof(p));
+    float d = max((float)atof(Cmd_Argv(1)), 0.0f);
+    if (argc == 2 && d <= 0.0f) {
+        V_FogParamsChanged(Q2P_HEIGHTFOG_DENSITY | Q2P_HEIGHTFOG_FALLOFF, 0, 0, 0, &p, 0);
+        return;
+    }
+    if (argc < 11) {
+        Com_Printf("Usage: heightfog <density> <falloff> <sr> <sg> <sb> <sdist> <er> <eg> <eb> <edist> [time_ms]\n");
+        return;
+    }
+
+    p.height.density = d;
+    p.height.falloff = max((float)atof(Cmd_Argv(2)), 0.0f);
+    R_Fog_NormalizeRgb((float)atof(Cmd_Argv(3)), (float)atof(Cmd_Argv(4)),
+                       (float)atof(Cmd_Argv(5)), p.height.start.color);
+    p.height.start.dist = (float)atof(Cmd_Argv(6));
+    R_Fog_NormalizeRgb((float)atof(Cmd_Argv(7)), (float)atof(Cmd_Argv(8)),
+                       (float)atof(Cmd_Argv(9)), p.height.end.color);
+    p.height.end.dist = (float)atof(Cmd_Argv(10));
+    int time = (argc >= 12) ? max(atoi(Cmd_Argv(11)), 0) : 0;
+
+    V_FogParamsChanged(Q2P_HEIGHTFOG_DENSITY | Q2P_HEIGHTFOG_FALLOFF |
+                       Q2P_HEIGHTFOG_START_DIST | Q2P_HEIGHTFOG_END_DIST,
+                       0, BIT(0) | BIT(1) | BIT(2), BIT(0) | BIT(1) | BIT(2), &p, time);
 }
 
 static const cmdreg_t v_cmds[] = {
@@ -1175,6 +1255,7 @@ static const cmdreg_t v_cmds[] = {
     { "gun_model", V_Gun_Model_f },
     { "viewpos", V_Viewpos_f },
     { "fog", V_Fog_f },
+    { "heightfog", V_HeightFog_f },
     { NULL }
 };
 

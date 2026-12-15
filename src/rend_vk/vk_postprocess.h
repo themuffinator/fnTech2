@@ -50,6 +50,8 @@ bool VK_PostProcess_UsesSsr(void);
 bool VK_PostProcess_UsesTaa(void);
 bool VK_PostProcess_UsesTemporalHistory(void);
 bool VK_PostProcess_UsesVolumetrics(void);
+bool VK_PostProcess_CanCompositeVolOpaque(void);
+void VK_PostProcess_SetVolOpaqueComposited(bool composited);
 void VK_PostProcess_RecordTemporalHistoryCopy(VkCommandBuffer cmd,
                                               VkImage src_image,
                                               VkExtent2D src_extent);

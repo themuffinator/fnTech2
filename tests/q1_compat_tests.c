@@ -1188,6 +1188,34 @@ static int test_megamap_bspx_lit2_and_visual_meta(void)
     CHECK(ws.has_fog && fabsf(ws.fog_density - 0.05f) < 1e-4f);
     CHECK(fabsf(ws.fog_color[2] - 0.3f) < 1e-4f);
 
+    /* Q1RE worldspawn "_fog", "_skyfog", 0..255 RGB auto-normalization, and heightfog_* keys */
+    const char *q1re_ws =
+        "{\n"
+        "\"classname\" \"worldspawn\"\n"
+        "\"_fog\" \"0.04 128 64 255\"\n"
+        "\"_skyfog\" \"0.65\"\n"
+        "\"heightfog_density\" \"0.0025\"\n"
+        "\"heightfog_falloff\" \"0.015\"\n"
+        "\"heightfog_start_color\" \"0 200 255\"\n"
+        "\"heightfog_start_dist\" \"400\"\n"
+        "\"heightfog_end_color\" \"0.4 0.1 0.05\"\n"
+        "\"heightfog_end_dist\" \"-300\"\n"
+        "}\n";
+    Q1_BSP_ParseWorldspawnMeta(q1re_ws, &ws);
+    CHECK(ws.has_fog && fabsf(ws.fog_density - 0.04f) < 1e-4f);
+    CHECK(fabsf(ws.fog_color[0] - (128.0f / 255.0f)) < 2e-3f &&
+          fabsf(ws.fog_color[1] - (64.0f / 255.0f)) < 2e-3f &&
+          fabsf(ws.fog_color[2] - 1.0f) < 1e-4f);
+    CHECK(ws.has_skyfog && fabsf(ws.skyfog - 0.65f) < 1e-4f);
+    CHECK(ws.has_heightfog);
+    CHECK(fabsf(ws.heightfog_density - 0.0025f) < 1e-5f);
+    CHECK(fabsf(ws.heightfog_falloff - 0.015f) < 1e-5f);
+    CHECK(fabsf(ws.heightfog_start_color[1] - (200.0f / 255.0f)) < 2e-3f);
+    CHECK(fabsf(ws.heightfog_start_color[2] - 1.0f) < 1e-4f);
+    CHECK(fabsf(ws.heightfog_start_dist - 400.0f) < 1e-3f);
+    CHECK(fabsf(ws.heightfog_end_color[0] - 0.4f) < 1e-4f);
+    CHECK(fabsf(ws.heightfog_end_dist - (-300.0f)) < 1e-3f);
+
     /* Liquid texture classification */
     CHECK(Q1_BSP_ClassifyLiquid("*water1") == Q1_LIQUID_WATER);
     CHECK(Q1_BSP_ClassifyLiquid("!water0") == Q1_LIQUID_WATER);

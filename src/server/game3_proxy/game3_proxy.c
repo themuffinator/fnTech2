@@ -734,6 +734,11 @@ static void sync_fog(edict_t *server_edict, const game3_player_state_new_t *ps)
     if (proxy_edict->fog.linear.density != ps->fog.density || proxy_edict->fog.linear.sky_factor != ps->fog.sky_factor)
         fog_bits |= FOG_BIT_DENSITY;
 
+    if (proxy_edict->fog.height.falloff != ps->heightfog.falloff)
+        fog_bits |= FOG_BIT_HEIGHTFOG_FALLOFF;
+    if (proxy_edict->fog.height.density != ps->heightfog.density)
+        fog_bits |= FOG_BIT_HEIGHTFOG_DENSITY;
+
     if (proxy_edict->fog.height.start.color[0] != ps->heightfog.start.color[0])
         fog_bits |= FOG_BIT_HEIGHTFOG_START_R;
     if (proxy_edict->fog.height.start.color[1] != ps->heightfog.start.color[1])
@@ -770,7 +775,7 @@ static void sync_fog(edict_t *server_edict, const game3_player_state_new_t *ps)
 
     if (fog_bits & FOG_BIT_DENSITY) {
         game_import.WriteFloat(ps->fog.density);
-        game_import.WriteByte(ps->fog.sky_factor);
+        game_import.WriteByte(Q_clip_uint8(ps->fog.sky_factor * 255));
     }
     if (fog_bits & FOG_BIT_R)
         game_import.WriteByte(Q_clip_uint8(ps->fog.color[0] * 255));

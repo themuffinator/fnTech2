@@ -46,6 +46,8 @@ layout(std140, set = 0, binding = 0) uniform VolumetricsBlock {
     vec4 v_media_global;
     vec4 v_media_height;
     vec4 v_media_height2;
+    vec4 v_media_height_end;
+    vec4 v_map_fog_params;
     vec4 v_media_underwater;
     vec4 v_media_underwater2;
     vec4 v_sun_dir_int;
@@ -175,23 +177,36 @@ float vol_noise3(vec3 p) {
 vec4 vol_eval_media(vec3 wpos) {
     float noise_mod = 1.0;
     if (v_media_height2.z > 0.001) {
-        vec3 np = wpos * v_media_height2.w + vec3(v_view_origin.w * 0.08, v_view_origin.w * 0.05, -v_view_origin.w * 0.04);
+        vec3 np = wpos * v_media_height2.w + vec3(v_view_origin.w * 0.10, v_view_origin.w * 0.06, -v_view_origin.w * 0.05);
         float n = vol_noise3(np) * 0.65 + vol_noise3(np * 2.07 + vec3(7.3, 1.9, 4.1)) * 0.35;
-        noise_mod = mix(1.0, 0.55 + n * 0.90, v_media_height2.z);
+        noise_mod = mix(1.0, 0.50 + n * 1.00, v_media_height2.z);
     }
 
-    float sigma_t = v_media_global.a * noise_mod;
+    bool fog_replace = (v_map_fog_params.x > 0.5);
+    float map_noise = fog_replace ? mix(1.0, noise_mod, 0.45) : noise_mod;
+    float sigma_t = v_media_global.a * map_noise;
     vec3 sigma_s = v_media_global.rgb * sigma_t;
 
     if (v_media_height.a > 0.00001 && v_media_height2.y > 0.00001) {
         float h = max(wpos.z - v_media_height2.x, 0.0);
-        float hd = v_media_height.a * exp(-v_media_height2.y * h) * noise_mod;
+        float hd = v_media_height.a * exp(-min(v_media_height2.y * h, 80.0)) * map_noise;
+        float h_span = v_media_height_end.w - v_media_height2.x;
+        float h_frac = (abs(h_span) > 1e-4)
+            ? clamp((wpos.z - v_media_height2.x) / h_span, 0.0, 1.0)
+            : 0.0;
+        vec3 h_col = mix(v_media_height.rgb, v_media_height_end.rgb, h_frac);
+        if (v_map_fog_params.w > 1.5) {
+            vec3 hc = max(h_col, vec3(0.0));
+            h_col = mix(hc * (1.0 / 12.92),
+                        pow((hc + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+                        step(vec3(0.04045), hc));
+        }
         sigma_t += hd;
-        sigma_s += v_media_height.rgb * hd;
+        sigma_s += h_col * hd;
     }
 
-    if (v_media_underwater.a > 0.001) {
-        float uw_d = v_media_underwater2.x * v_media_underwater.a * mix(1.0, noise_mod, 0.65);
+    if (v_media_underwater.a > 0.004) {
+        float uw_d = v_media_underwater2.x * v_media_underwater.a * mix(1.0, noise_mod, 0.55);
         sigma_t += uw_d;
         sigma_s += v_media_underwater.rgb * uw_d;
     }
@@ -206,13 +221,12 @@ vec4 vol_eval_media(vec3 wpos) {
             dot(delta, v_volumes[i].axis_x_density.xyz),
             dot(delta, v_volumes[i].axis_y_flags.xyz),
             dot(delta, v_volumes[i].axis_z_aniso.xyz));
-        vec3 he = v_volumes[i].half_extents_pad.xyz;
-        vec3 ad = abs(local_p) - he;
-        if (ad.x >= 0.0 || ad.y >= 0.0 || ad.z >= 0.0) continue;
-        float feather = max(v_volumes[i].half_extents_pad.w, 1.0);
-        vec3 edge = clamp(-ad / feather, vec3(0.0), vec3(1.0));
-        float mask = edge.x * edge.y * edge.z;
-        mask = mask * mask * (3.0 - 2.0 * mask);
+        vec3 he = max(v_volumes[i].half_extents_pad.xyz, vec3(1.0));
+        vec3 q = abs(local_p) / he;
+        float m = max(q.x, max(q.y, q.z));
+        if (m >= 1.0) continue;
+        float feather = clamp(v_volumes[i].half_extents_pad.w, 0.05, 1.0);
+        float mask = smoothstep(1.0, max(1.0 - feather, 0.0), m);
         float ld = v_volumes[i].axis_x_density.w * mask * noise_mod;
         sigma_t += ld;
         sigma_s += v_volumes[i].color_scatter.rgb * (ld * v_volumes[i].color_scatter.w);
@@ -339,7 +353,8 @@ void main() {
         return;
     }
     bool is_sky = (raw_d >= 0.9998);
-    float scene_z = is_sky ? v_depth_params.y : min(vol_lin_depth(raw_d), v_depth_params.y);
+    float scene_z_raw = is_sky ? v_depth_params.y : vol_lin_depth(raw_d);
+    float scene_z = min(scene_z_raw, v_depth_params.y);
     float t_start = v_depth_params.x;
     float t_end = max(scene_z, t_start + 1.0);
     vec2 ndc = v_tc * 2.0 - 1.0;
@@ -352,6 +367,11 @@ void main() {
     int steps = clamp(int(v_counts_params.z + 0.5), 8, 16);
     int debug_mode = int(v_limits_debug.w + 0.5);
     bool ignore_shadows = (debug_mode == 2);
+    bool fog_replace = (v_map_fog_params.x > 0.5) && (debug_mode == 0);
+    if (is_sky && fog_replace) {
+        o_color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     float ign = (debug_mode > 0)
         ? 0.5
         : fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(v_grid_dims.w * 5.588238), vec2(0.06711056, 0.00583715))));
@@ -372,8 +392,8 @@ void main() {
         float dist = tz * ray_len;
         float ramp = vol_near_ramp(dist);
         vec4 media = vol_eval_media(wpos);
-        vec3 sigma_s = media.rgb * ramp;
-        float sigma_t = media.a * ramp;
+        vec3 sigma_s = fog_replace ? media.rgb : (media.rgb * ramp);
+        float sigma_t = fog_replace ? media.a : (media.a * ramp);
         vec3 hero_sum = vec3(0.0);
         vec3 fill_sum = vec3(0.0);
         if (dot(sigma_s, sigma_s) > 1e-12) {
@@ -417,13 +437,22 @@ void main() {
         float seg_tau = sigma_t * ds;
         float seg_trans = exp(-seg_tau);
         float integ_w = (sigma_t > 1e-5) ? ((1.0 - seg_trans) / sigma_t) : ds;
-        accum_scatter += vol_multi_transmittance(accum_tau) * (sigma_s * lit) * integ_w;
+        float trans_before = fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau);
+        vec3 seg_src = fog_replace ? (sigma_s * (vec3(1.0) + lit * ramp)) : (sigma_s * lit);
+        accum_scatter += trans_before * seg_src * integ_w;
         accum_tau += seg_tau;
     }
 
-    vec3 capped = vol_soft_ceiling(accum_scatter, v_limits_debug.z);
-    float trans = clamp(vol_multi_transmittance(accum_tau), 0.0, 1.0);
-    if (is_sky && debug_mode == 0) {
+    float total_lim = fog_replace ? max(v_limits_debug.z, 3.0) : v_limits_debug.z;
+    vec3 capped = vol_soft_ceiling(accum_scatter, total_lim);
+    float trans = clamp(fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau), 0.0, 1.0);
+    if (fog_replace && !is_sky && v_map_fog_params.y > 1e-6 && scene_z_raw > v_depth_params.y) {
+        float extra_d = (scene_z_raw - v_depth_params.y) * ray_len;
+        float extra_t = exp(-v_map_fog_params.y * extra_d);
+        capped += trans * (1.0 - extra_t) * v_media_global.rgb;
+        trans *= extra_t;
+    }
+    if (is_sky && debug_mode == 0 && !fog_replace) {
         trans = mix(1.0, trans, 0.35);
         capped *= 0.65;
     }

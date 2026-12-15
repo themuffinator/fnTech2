@@ -891,7 +891,8 @@ static void GL_FlushFlares(void)
         return;
 
     GL_BindTexture(TMU_TEXTURE, tess.texnum[TMU_TEXTURE]);
-    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE | GLS_BLEND_ADD | tess.flags);
+    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE | GLS_BLEND_ADD |
+                 glr.fog_bits | tess.flags);
     GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
     GL_DrawIndexed(SHOWTRIS_FX);
 
@@ -2296,6 +2297,46 @@ void GL_DrawDeferredCaustics(void)
     GL_ExtBits(GLSEXT_NONE);
     GL_BindArrays(VA_3D);
     GL_DebugGroupEnd(&dbg);
+}
+
+bool GL_Volumetrics_CompositeOpaque(void)
+{
+    if (!gl_static.use_shaders || !glr.framebuffer_bound || glr.in_reflection_pass ||
+        (glr.fd.rdflags & RDF_NOWORLDMODEL) || !qglTexImage3D ||
+        !GL_Volumetrics_IsActive() ||
+        GL_Volumetrics_EffectiveMode() != R_VOL_MODE_FROXELS ||
+        R_Volumetrics_GetDebugMode() != R_VOL_DEBUG_OFF ||
+        gls.u_block.r12_vol[0] <= 1.5f) {
+        return false;
+    }
+
+    if (!glr.refract_depth_valid) {
+        glr.refract_depth_valid = GL_CopySceneDepthForFX();
+    }
+    if (!glr.refract_depth_valid) {
+        return false;
+    }
+
+    GL_Flush3D();
+
+    GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+        ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+    GL_BindTexture(TMU_LIQUID_DEPTH, depth_tex);
+    GL_BindSampler(TMU_LIQUID_DEPTH, 0);
+    GL_Volumetrics_BindForScene();
+
+    glDebugGroup_t dbg = GL_DebugGroupBegin("REND-12 opaque volumetric composite");
+    GL_ExtBits(GLSEXT_VOLUMETRIC_OPAQUE);
+    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE |
+                 GLS_CULL_DISABLE | GLS_BLEND_PREMUL |
+                 (gl_static.postfx_bloom_mrt ? GLS_BLOOM_GENERATE : 0));
+    GL_ArrayBits(GLA_NONE);
+    GL_LoadUniforms();
+    qglDrawArrays(GL_TRIANGLES, 0, 3);
+    GL_ExtBits(GLSEXT_NONE);
+    GL_BindArrays(VA_3D);
+    GL_DebugGroupEnd(&dbg);
+    return true;
 }
 
 void GL_DrawLavaHeatHaze(void)

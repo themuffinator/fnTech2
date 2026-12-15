@@ -684,8 +684,12 @@ vec3 apply_volumetrics(vec3 src_rgb, vec2 uv) {
         }
         vol = acc / max(wsum, 1e-4);
         if (is_sky && vdbg < 0.5) {
-            vol.a = mix(1.0, vol.a, post_controls.vol2.w);
-            vol.rgb *= 0.65;
+            if (post_controls.vol2.w < 0.0) {
+                vol = vec4(0.0, 0.0, 0.0, 1.0);
+            } else {
+                vol.a = mix(1.0, vol.a, post_controls.vol2.w);
+                vol.rgb *= 0.65;
+            }
         }
     } else {
         vec4 acc = vec4(0.0);

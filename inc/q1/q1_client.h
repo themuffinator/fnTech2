@@ -171,7 +171,15 @@ typedef struct {
     vec3_t              old_color;
     double              fade_time;
     double              fade_done;
+    bool                has_color;
 } q1_fog_state_t;
+
+typedef struct {
+    player_heightfog_t  cur;
+    player_heightfog_t  old;
+    double              fade_time;
+    double              fade_done;
+} q1_heightfog_state_t;
 
 typedef struct {
     int64_t             file_offset;
@@ -294,10 +302,11 @@ typedef struct {
     int                 static_sounds_cap;
     int                 num_static_sounds;
 
-    /* Global fog & custom skybox state */
-    q1_fog_state_t      fog;
-    char                skybox_name[64];
-    bool                skybox_active;
+    /* Global fog, height fog & custom skybox state */
+    q1_fog_state_t          fog;
+    q1_heightfog_state_t    heightfog;
+    char                    skybox_name[64];
+    bool                    skybox_active;
 
     /* Leaf ambient loop channels (water, sky/wind, slime, lava) */
     qhandle_t           ambient_sfx[Q1_NUM_AMBIENTS];
@@ -416,6 +425,7 @@ q1_cl_entity_t *Q1_CL_EnsureEntity(int num);
 q1_cl_entity_t *Q1_CL_AllocStaticEntity(void);
 q1_static_sound_t *Q1_CL_AllocStaticSound(void);
 void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time);
+void Q1_CL_SetHeightFog(const player_heightfog_t *hf, float fade_time);
 void Q1_CL_SetSkybox(const char *name);
 void Q1_CL_PlayCDTrack(int track, bool looping);
 void Q1_CL_PlayCDTrackLoop(int track, int looptrack);

@@ -116,8 +116,10 @@ typedef struct {
     vec4_t   prev_up;           /* xyz=prev_up, w=prev_tan_half_fov_y */
     vec4_t   jitter_params;     /* xyz=Halton 3D jitter [0..1), w=temporal_enabled (0/1) */
     vec4_t   media_global;      /* rgb=global haze color, w=global density */
-    vec4_t   media_height;      /* rgb=height fog color, w=height base density */
-    vec4_t   media_height2;     /* x=base_z, y=falloff, z=noise_strength, w=noise_scale */
+    vec4_t   media_height;      /* rgb=height fog start color, w=height base density */
+    vec4_t   media_height2;     /* x=start_dist (base_z), y=falloff, z=noise_strength, w=noise_scale */
+    vec4_t   media_height_end;  /* rgb=height fog end color, w=end_dist */
+    vec4_t   map_fog_params;    /* x=replace_active (0/1), y=map_global_sigma_t, z=sky_factor, w=map_fog_enabled (0/1) */
     vec4_t   media_underwater;  /* rgb=underwater scatter/tint, w=underwater blend */
     vec4_t   media_underwater2; /* x=uw_density, y=liquid_type (0..3), z=intensity, w=anisotropy g */
     vec4_t   sun_dir_int;       /* xyz=sun_dir (toward ground), w=sun_vol_intensity */
@@ -165,6 +167,7 @@ typedef struct {
     bool     temporal_active;
     bool     sun_active;
     bool     underwater_active;
+    bool     fog_replace_active;
     uint32_t lru_slots_used;
     uint64_t lru_allocations;
     uint64_t lru_hits;
@@ -186,6 +189,8 @@ r_vol_quality_t   R_Volumetrics_GetQuality(void);
 r_vol_debug_t     R_Volumetrics_GetDebugMode(void);
 r_vol_grid_spec_t R_Volumetrics_GetGridSpec(r_vol_quality_t quality);
 bool              R_Volumetrics_IsEnabled(void);
+bool              R_Volumetrics_ReplacesMapFog(void);
+void              R_Volumetrics_SetFrameContext(bool linear_pipeline, bool map_fog_enabled);
 const char       *R_Volumetrics_ModeName(r_vol_mode_t mode);
 
 /* Entity parser (exported for unit tests) */

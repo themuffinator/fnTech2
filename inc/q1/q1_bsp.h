@@ -81,10 +81,18 @@ typedef enum {
 typedef struct {
     char        sky[64];
     bool        has_fog;
+    bool        has_fog_color;
     float       fog_density;
     vec3_t      fog_color;
     bool        has_skyfog;
     float       skyfog;
+    bool        has_heightfog;
+    float       heightfog_density;
+    float       heightfog_falloff;
+    vec3_t      heightfog_start_color;
+    float       heightfog_start_dist;
+    vec3_t      heightfog_end_color;
+    float       heightfog_end_dist;
     bool        has_wateralpha;
     float       wateralpha;
     bool        has_lavaalpha;

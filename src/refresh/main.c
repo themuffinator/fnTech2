@@ -938,7 +938,7 @@ static void GL_DrawSpriteModel(const model_t *model) {
                           ? e->alpha
                           : ((additive && e->alpha > 0.0f) ? e->alpha : 1.0f);
   const float scale = e->scale[0] ? e->scale[0] : 1.0f;
-  glStateBits_t bits = GLS_DEPTHMASK_FALSE | (additive ? 0 : glr.fog_bits);
+  glStateBits_t bits = GLS_DEPTHMASK_FALSE | glr.fog_bits;
   vec3_t up, down, left, right;
 
   if (additive) {
@@ -1020,7 +1020,7 @@ static void GL_DrawSimpleSprite(const entity_t *e, float depth_bias) {
   /* Camera-aligned simple item billboard: depth-tested and depth-writing on
    * solid/cutout pixels so overlapping sprites, water/glass, particles, and
    * viewmodels sort accurately in the view. */
-  glStateBits_t bits = GLS_CULL_DISABLE | (additive ? 0 : glr.fog_bits);
+  glStateBits_t bits = GLS_CULL_DISABLE | glr.fog_bits;
   if (additive) {
     bits |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
   } else if (alpha < 1.0f) {
@@ -3253,25 +3253,31 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   glr.fog_bits = glr.fog_bits_sky = glr.fog_bits_sky_brush = 0;
 
   if (gl_static.use_shaders) {
+    const bool has_map_surface_fog =
+        (glr.fd.fog.density > 0.0f) ||
+        (glr.fd.heightfog.density > 0.0f && glr.fd.heightfog.falloff > 0.0f);
     const bool vol_replaces_fog =
-        !(glr.fd.rdflags & RDF_NOWORLDMODEL) && R_Volumetrics_IsEnabled();
-    if (gl_fog->integer > 0 && !vol_replaces_fog) {
-      if (glr.fd.fog.density > 0)
-        glr.fog_bits |= GLS_FOG_GLOBAL;
-      if (glr.fd.heightfog.density > 0 && glr.fd.heightfog.falloff > 0)
-        glr.fog_bits |= GLS_FOG_HEIGHT;
+        !(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
+        R_Volumetrics_IsEnabled() &&
+        R_Volumetrics_ReplacesMapFog() &&
+        has_map_surface_fog;
+    if (gl_fog->integer > 0) {
       if (glr.fd.fog.sky_factor > 0)
         glr.fog_bits_sky |= GLS_FOG_SKY;
       glr.fog_bits_sky_brush = glr.fog_bits_sky;
-      // Q2RE fog model (refdef_t::fog_radial): distance fog uses the
-      // Euclidean eye distance, and sky brush faces drawn in place receive the
-      // same global distance fog before any sky_factor blend. The projected
-      // classic skybox (sky.c) has no real surface distance and keeps the
-      // sky_factor-only path.
-      if (glr.fd.fog_radial && (glr.fog_bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT))) {
-        glr.fog_bits |= GLS_FOG_RADIAL;
-        if (glr.fog_bits & GLS_FOG_GLOBAL)
-          glr.fog_bits_sky_brush |= GLS_FOG_GLOBAL | GLS_FOG_RADIAL;
+      if (!vol_replaces_fog) {
+        if (glr.fd.fog.density > 0)
+          glr.fog_bits |= GLS_FOG_GLOBAL;
+        if (glr.fd.heightfog.density > 0 && glr.fd.heightfog.falloff > 0)
+          glr.fog_bits |= GLS_FOG_HEIGHT;
+        // Q2RE/Q1RE fog model (refdef_t::fog_radial): distance fog uses the
+        // Euclidean eye distance; Q2RE (fog_sky_brush) also applies global
+        // distance fog to in-place sky brush faces before any sky_factor blend.
+        if (glr.fd.fog_radial && (glr.fog_bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT))) {
+          glr.fog_bits |= GLS_FOG_RADIAL;
+          if ((glr.fog_bits & GLS_FOG_GLOBAL) && glr.fd.fog_sky_brush)
+            glr.fog_bits_sky_brush |= GLS_FOG_GLOBAL | GLS_FOG_RADIAL;
+        }
       }
     }
 
@@ -3680,6 +3686,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     const float vol_zfar = max(gl_static.world.size * 2.0f, 4096.0f);
     const uint32_t vol_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
     const uint32_t vol_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    R_Volumetrics_SetFrameContext(GL_IsLinearPipeline(),
+                                  gl_fog && gl_fog->integer > 0);
     GL_Volumetrics_PrepareFrame(&glr.fd, &ml_info, &gl_uw_state,
                                 vol_w, vol_h, vol_znear, vol_zfar);
     GL_Volumetrics_DispatchCompute();
@@ -3709,10 +3717,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_DrawDeferredCaustics();
 
-  gls.volumetric_fog_active =
-      GL_Volumetrics_IsActive() &&
-      GL_Volumetrics_EffectiveMode() == R_VOL_MODE_FROXELS &&
-      !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+  const bool vol_opaque_composited = GL_Volumetrics_CompositeOpaque();
+  gls.volumetric_fog_active = vol_opaque_composited;
 
   {
     glDebugGroup_t group = GL_DebugGroupBegin("transparent surfaces");
@@ -3752,6 +3758,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
 
   gls.volumetric_fog_active = false;
+  if (vol_opaque_composited) {
+    /* Opaque and transparent passes already applied Tier 2 froxels once each;
+     * prevent GLS_POSTFX from applying volumetrics a second time. */
+    gls.u_block.r12_vol[0] = 0.0f;
+    gls.u_block_dirty = true;
+  }
 
   {
     glDebugGroup_t group = GL_DebugGroupBegin("debug draw");

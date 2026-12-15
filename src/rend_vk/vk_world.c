@@ -205,6 +205,7 @@ typedef struct {
     VkPipeline pipeline_liquid_alpha;
     VkPipeline pipeline_deferred_caustics;
     VkPipeline pipeline_lava_haze;
+    VkPipeline pipeline_vol_composite;
     VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_cutout_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_alpha_spec[VK_SHADOW_FILTER_SPEC_COUNT];
@@ -6186,6 +6187,10 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_lava_haze, NULL);
         vk_world.pipeline_lava_haze = VK_NULL_HANDLE;
     }
+    if (vk_world.pipeline_vol_composite) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_vol_composite, NULL);
+        vk_world.pipeline_vol_composite = VK_NULL_HANDLE;
+    }
     if (vk_world.pipeline_reflect_opaque) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_reflect_opaque, NULL);
         vk_world.pipeline_reflect_opaque = VK_NULL_HANDLE;
@@ -6747,6 +6752,144 @@ static bool VK_World_CreateLavaHeatHazePipeline(vk_context_t *ctx)
     return ok;
 }
 
+static bool VK_World_CreateVolCompositePipeline(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->scene_render_pass || !vk_world.pipeline_layout) {
+        return false;
+    }
+    VkShaderModule vert_shader = VK_NULL_HANDLE;
+    VkShaderModule frag_shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vinfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_liquid_caustics_vert_spv_size,
+        .pCode = vk_liquid_caustics_vert_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &vinfo, NULL, &vert_shader) != VK_SUCCESS) {
+        return false;
+    }
+    const bool mrt = ctx->scene_bloom_mrt_active;
+    VkShaderModuleCreateInfo finfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = mrt ? vk_vol_composite_mrt_frag_spv_size
+                        : vk_vol_composite_frag_spv_size,
+        .pCode = mrt ? vk_vol_composite_mrt_frag_spv
+                     : vk_vol_composite_frag_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &finfo, NULL, &frag_shader) != VK_SUCCESS) {
+        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = vert_shader,
+            .pName = "main",
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = frag_shader,
+            .pName = "main",
+        },
+    };
+    VkPipelineVertexInputStateCreateInfo vertex_input = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    };
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo viewport_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo raster = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = ctx->scene_samples,
+    };
+    VkPipelineDepthStencilStateCreateInfo depth_stencil = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_FALSE,
+        .depthWriteEnable = VK_FALSE,
+        .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+    };
+    // Premultiplied blend identical on both attachments:
+    // out_color = (inscatter, 1 - T) -> dst = inscatter + T * dst
+    // out_bloom = (0, 0, 0, 1 - T)   -> dst_bloom = T * dst_bloom
+    VkPipelineColorBlendAttachmentState att = {
+        .blendEnable = VK_TRUE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    VkPipelineColorBlendAttachmentState atts[2] = { att, att };
+    VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = mrt ? 2u : 1u,
+        .pAttachments = atts,
+    };
+    VkDynamicState dyn_states[2] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = q_countof(dyn_states),
+        .pDynamicStates = dyn_states,
+    };
+    VkGraphicsPipelineCreateInfo pinfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = q_countof(stages),
+        .pStages = stages,
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
+        .layout = vk_world.pipeline_layout,
+        .renderPass = ctx->scene_render_pass,
+        .subpass = 0,
+    };
+    VkPipeline main_pipe = VK_NULL_HANDLE;
+    bool ok = vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                        &pinfo, NULL, &main_pipe) == VK_SUCCESS;
+    if (ok && ctx->scene_single_sample_render_pass) {
+        VkPipeline single_pipe = VK_NULL_HANDLE;
+        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        pinfo.renderPass = ctx->scene_single_sample_render_pass;
+        if (vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                      &pinfo, NULL, &single_pipe) == VK_SUCCESS) {
+            if (!VK_RegisterScenePipelineVariant(ctx, main_pipe, single_pipe)) {
+                vkDestroyPipeline(ctx->device, single_pipe, NULL);
+            }
+        }
+    }
+    vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+    vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+    if (ok) {
+        vk_world.pipeline_vol_composite = main_pipe;
+    }
+    return ok;
+}
+
 bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
 {
     if (!vk_world.initialized || !ctx || !ctx->scene_render_pass) {
@@ -6883,6 +7026,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
 
     (void)VK_World_CreateDeferredCausticsPipeline(ctx);
     (void)VK_World_CreateLavaHeatHazePipeline(ctx);
+    (void)VK_World_CreateVolCompositePipeline(ctx);
 
     R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     vk_world.swapchain_ready = true;
@@ -10060,7 +10204,7 @@ static bool VK_World_CreateScriptBlendPipeline(vk_context_t *ctx, bool mod2x,
     const int32_t spec_vals[3] = {
         -1,
         ctx->retro_3d_pipelines_active ? 1 : 0,
-        1,
+        mod2x ? 0 : 2,
     };
     const VkSpecializationMapEntry spec_entries[3] = {
         { .constantID = 0, .offset = 0, .size = sizeof(int32_t) },
@@ -10921,6 +11065,49 @@ void VK_World_RecordLavaHeatHaze(VkCommandBuffer cmd, const VkExtent2D *extent,
     }
     VkPipeline target_pipe = VK_SelectScenePipeline(
         vk_world.ctx, vk_world.pipeline_lava_haze);
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!target_pipe || !shadow_set) {
+        return;
+    }
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = 0.0f,
+        .width = (float)extent->width,
+        .height = (float)extent->height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .offset = { 0, 0 },
+        .extent = *extent,
+    };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipe);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_world.pipeline_layout, 2, 1, &shadow_set, 0, NULL);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_world.pipeline_layout, 3, 1, &scene_descriptor_set, 0, NULL);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+
+bool VK_World_HasVolComposite(void)
+{
+    return vk_world.initialized && vk_world.swapchain_ready &&
+           vk_world.frame_active &&
+           vk_world.pipeline_vol_composite != VK_NULL_HANDLE;
+}
+
+void VK_World_RecordVolComposite(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                 VkDescriptorSet scene_descriptor_set)
+{
+    if (!cmd || !extent || !extent->width || !extent->height ||
+        !vk_world.initialized || !vk_world.swapchain_ready ||
+        !vk_world.pipeline_vol_composite || !scene_descriptor_set) {
+        return;
+    }
+    VkPipeline target_pipe = VK_SelectScenePipeline(
+        vk_world.ctx, vk_world.pipeline_vol_composite);
     VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
     if (!target_pipe || !shadow_set) {
         return;

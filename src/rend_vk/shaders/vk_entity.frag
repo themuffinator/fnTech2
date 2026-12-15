@@ -935,40 +935,56 @@ float apply_fog(inout vec3 diffuse, bool no_fog) {
         return 1.0;
     }
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
-    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) == 0u) {
-        return 1.0;
-    }
     float fog_atten = 1.0;
-    float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
-        ? length(in_world_pos - view_origin.xyz)
-        : gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
-    if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
-        float d = shadow_fog_color_density.a * frag_depth;
-        float exp_d2 = exp(-(d * d));
-        float fog = 1.0 - exp_d2;
-        diffuse = mix(diffuse, shadow_fog_color_density.rgb, fog);
-        fog_atten *= exp_d2;
-    }
-    if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
-        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
-        float s = sign(dir_z);
-        dir_z += 0.00001 * (1.0 - s * s);
-        float eye = view_origin.z - shadow_heightfog_start.w;
-        float pos = in_world_pos.z - shadow_heightfog_start.w;
-        float density =
-            (exp(-shadow_fog_params.y * eye) -
-             exp(-shadow_fog_params.y * pos)) /
-            (shadow_fog_params.y * dir_z);
-        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
-        float fraction = clamp((pos - shadow_heightfog_start.w) /
-                                   (shadow_heightfog_end.w -
-                                    shadow_heightfog_start.w),
-                               0.0, 1.0);
-        vec3 fog_color = mix(shadow_heightfog_start.rgb,
-                             shadow_heightfog_end.rgb, fraction) * extinction;
-        float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
-        diffuse = mix(diffuse, fog_color, fog);
-        fog_atten *= 1.0 - fog;
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0u) {
+        float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
+            ? length(in_world_pos - view_origin.xyz)
+            : gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+        if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
+            float d = shadow_fog_color_density.a * frag_depth;
+            float exp_d2 = exp(-(d * d));
+            float fog = 1.0 - exp_d2;
+            if (VOL_BLEND_SPEC == 2) {
+                diffuse *= exp_d2;
+            } else {
+                diffuse = mix(diffuse, shadow_fog_color_density.rgb, fog);
+            }
+            fog_atten *= exp_d2;
+        }
+        if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
+            vec3 hf_delta = in_world_pos - view_origin.xyz;
+            float hf_dist = length(hf_delta);
+            float eye = view_origin.z - shadow_heightfog_start.w;
+            float pos = in_world_pos.z - shadow_heightfog_start.w;
+            float hf_k = shadow_fog_params.y;
+            float hf_m = clamp(-hf_k * min(eye, pos), -80.0, 40.0);
+            float hf_u = hf_k * abs(hf_delta.z);
+            float hf_ratio = (hf_u > 1e-3)
+                ? ((1.0 - exp(-hf_u)) / hf_u)
+                : (1.0 - hf_u * (0.5 - hf_u * (1.0 / 6.0)));
+            float density = hf_dist * exp(hf_m) * hf_ratio;
+            float extinction = 1.0 - exp(-max(density, 0.0));
+            float hf_span = shadow_heightfog_end.w - shadow_heightfog_start.w;
+            float fraction = (abs(hf_span) > 1e-4)
+                ? clamp(pos / hf_span, 0.0, 1.0)
+                : 0.0;
+            vec3 fog_color = mix(shadow_heightfog_start.rgb,
+                                 shadow_heightfog_end.rgb, fraction) * extinction;
+            if ((fog_flags & 32u) != 0u) {
+                vec3 hf_c = max(fog_color, vec3(0.0));
+                fog_color = mix(hf_c * (1.0 / 12.92),
+                                pow((hf_c + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+                                step(vec3(0.04045), hf_c));
+            }
+            float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
+            float t_hf = 1.0 - fog;
+            if (VOL_BLEND_SPEC == 2) {
+                diffuse *= t_hf;
+            } else {
+                diffuse = mix(diffuse, fog_color, fog);
+            }
+            fog_atten *= t_hf;
+        }
     }
 #if !defined(VK_ENTITY_OPAQUE) && !defined(VK_ENTITY_FAST_LIT) && !defined(VK_ENTITY_CELSHADING) && !defined(VK_ENTITY_BLOOM_EXTRACT)
     if (VOL_BLEND_SPEC != 0 && r12_vol.x > 1.5 && r12_vol.y < 0.5) {
@@ -980,10 +996,16 @@ float apply_fog(inout vec3 diffuse, bool no_fog) {
         float v_slice = clamp(log2(max(v_lin, r12_vol.z)) * r12_vol2.x + r12_vol2.y, 0.0, 1.0);
         vec4 vol = texture(vol_froxel_sampler, vec3(v_uv, v_slice));
         float t = clamp(vol.a, 0.0, 1.0);
+        vec3 s_vol = max(vol.rgb, vec3(0.0));
+        if (r12_vol2.w < 0.0 && r12_vol2.z > 1e-6 && v_lin > r12_vol.w) {
+            float extra_t = exp(-r12_vol2.z * (v_lin - r12_vol.w));
+            s_vol += t * (1.0 - extra_t) * shadow_fog_color_density.rgb;
+            t *= extra_t;
+        }
         if (VOL_BLEND_SPEC == 2) {
             diffuse *= t;
         } else {
-            diffuse = diffuse * t + max(vol.rgb, vec3(0.0));
+            diffuse = diffuse * t + s_vol;
         }
         fog_atten *= t;
     }
@@ -1199,14 +1221,19 @@ void main() {
 #ifndef VK_ENTITY_BLOOM_EXTRACT
     if ((in_flags & VK_ENTITY_VERTEX_OUTLINE_SHELL) != 0u) {
         vec3 ol_col = in_color.rgb;
+        float ol_alpha = in_color.a;
         if (present_world.x > 0.5) {
             vec3 ol_s = max(ol_col, vec3(0.0));
             bvec3 ol_lo = lessThanEqual(ol_s, vec3(0.04045));
             ol_col = mix(pow((ol_s + vec3(0.055)) / 1.055, vec3(2.4)), ol_s / 12.92, ol_lo);
         }
-        out_color = vec4(ol_col, in_color.a);
+        if ((in_flags & VK_ENTITY_VERTEX_NO_FOG) == 0u) {
+            vec3 ol_dummy = ol_col;
+            ol_alpha *= apply_fog(ol_dummy, false);
+        }
+        out_color = vec4(ol_col, ol_alpha);
 #ifdef VK_ENTITY_BLOOM_MRT
-        out_bloom = vec4(0.0, 0.0, 0.0, in_color.a);
+        out_bloom = vec4(0.0, 0.0, 0.0, ol_alpha);
 #endif
         return;
     }
@@ -1328,16 +1355,18 @@ void main() {
             emission *= exp(-(d * d));
         }
         if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
-            float dir_z = normalize(in_world_pos - view_origin.xyz).z;
-            float s = sign(dir_z);
-            dir_z += 0.00001 * (1.0 - s * s);
+            vec3 hf_delta = in_world_pos - view_origin.xyz;
+            float hf_dist = length(hf_delta);
             float eye = view_origin.z - shadow_heightfog_start.w;
             float pos = in_world_pos.z - shadow_heightfog_start.w;
-            float density =
-                (exp(-shadow_fog_params.y * eye) -
-                 exp(-shadow_fog_params.y * pos)) /
-                (shadow_fog_params.y * dir_z);
-            float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
+            float hf_k = shadow_fog_params.y;
+            float hf_m = clamp(-hf_k * min(eye, pos), -80.0, 40.0);
+            float hf_u = hf_k * abs(hf_delta.z);
+            float hf_ratio = (hf_u > 1e-3)
+                ? ((1.0 - exp(-hf_u)) / hf_u)
+                : (1.0 - hf_u * (0.5 - hf_u * (1.0 / 6.0)));
+            float density = hf_dist * exp(hf_m) * hf_ratio;
+            float extinction = 1.0 - exp(-max(density, 0.0));
             float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) *
                 extinction;
             emission *= 1.0 - fog;

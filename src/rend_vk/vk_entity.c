@@ -354,6 +354,8 @@ typedef enum {
 
 typedef enum {
     VK_ENTITY_RECORD_ALL,
+    VK_ENTITY_RECORD_OPAQUE_ONLY,
+    VK_ENTITY_RECORD_ALPHA_BACK,
     VK_ENTITY_RECORD_BEFORE_LIQUID,
     VK_ENTITY_RECORD_POST_LIQUID,
     VK_ENTITY_RECORD_ALPHA_FRONT,
@@ -765,6 +767,10 @@ static bool VK_Entity_HasRecordPhase(vk_entity_record_phase_t phase)
     switch (phase) {
     case VK_ENTITY_RECORD_ALL:
         return phases != 0;
+    case VK_ENTITY_RECORD_OPAQUE_ONLY:
+        return (phases & BIT(VK_ENTITY_SUBMIT_OPAQUE)) != 0;
+    case VK_ENTITY_RECORD_ALPHA_BACK:
+        return (phases & BIT(VK_ENTITY_SUBMIT_ALPHA_BACK)) != 0;
     case VK_ENTITY_RECORD_BEFORE_LIQUID:
         return (phases & (BIT(VK_ENTITY_SUBMIT_OPAQUE) |
                           BIT(VK_ENTITY_SUBMIT_ALPHA_BACK))) != 0;
@@ -785,6 +791,10 @@ static uint8_t VK_Entity_RecordPassMask(vk_entity_record_phase_t phase)
                masks[VK_ENTITY_SUBMIT_ALPHA_BACK] |
                masks[VK_ENTITY_SUBMIT_POST_LIQUID] |
                masks[VK_ENTITY_SUBMIT_ALPHA_FRONT];
+    case VK_ENTITY_RECORD_OPAQUE_ONLY:
+        return masks[VK_ENTITY_SUBMIT_OPAQUE];
+    case VK_ENTITY_RECORD_ALPHA_BACK:
+        return masks[VK_ENTITY_SUBMIT_ALPHA_BACK];
     case VK_ENTITY_RECORD_BEFORE_LIQUID:
         return masks[VK_ENTITY_SUBMIT_OPAQUE] |
                masks[VK_ENTITY_SUBMIT_ALPHA_BACK];
@@ -5185,7 +5195,8 @@ static bool VK_Entity_EmitOutline(uint32_t first_vertex,
         vertex.lm_uv[0] = inv_vp2_x;
         vertex.lm_uv[1] = inv_vp2_y;
         vertex.color = outline_color.u32;
-        vertex.flags = VK_ENTITY_VERTEX_OUTLINE_SHELL;
+        vertex.flags = VK_ENTITY_VERTEX_OUTLINE_SHELL |
+                       (no_depth ? VK_ENTITY_VERTEX_NO_FOG : 0u);
         vk_entity.vertices[vk_entity.vertex_count++] = vertex;
     }
 
@@ -5857,9 +5868,6 @@ static bool VK_Entity_AddSprite(const entity_t *ent, const vec3_t view_axis[3], 
     if (cutout) {
         flags |= VK_ENTITY_VERTEX_ALPHATEST;
     }
-    if (additive) {
-        flags |= VK_ENTITY_VERTEX_NO_FOG;
-    }
 
     vk_vertex_t v0 = { .uv = { 0, 1 }, .color = color.u32, .flags = flags, .normal = { 0, 0, 1 } };
     vk_vertex_t v1 = { .uv = { 0, 0 }, .color = color.u32, .flags = flags, .normal = { 0, 0, 1 } };
@@ -5973,9 +5981,6 @@ static bool VK_Entity_AddSimpleSprite(const entity_t *ent, const vec3_t view_axi
     const imageflags_t image_flags = VK_UI_GetImageFlags(ent->skin);
     const bool has_tex_alpha = (image_flags & IF_TRANSPARENT) != 0;
     uint32_t flags = VK_Entity_LightingFlags(ent, true);
-    if (additive) {
-        flags |= VK_ENTITY_VERTEX_NO_FOG;
-    }
 
     vec3_t left, right, down, up;
     VectorScale(view_axis[1], half_w, left);
@@ -6445,8 +6450,7 @@ static bool VK_Entity_AddFlareVisual(const entity_t *ent, const refdef_t *fd,
 
     uint32_t flags = VK_ENTITY_VERTEX_FULLBRIGHT |
                      VK_ENTITY_VERTEX_NO_SHADOW |
-                     VK_ENTITY_VERTEX_NO_DLIGHT |
-                     VK_ENTITY_VERTEX_NO_FOG;
+                     VK_ENTITY_VERTEX_NO_DLIGHT;
     if (default_flare) {
         flags |= VK_ENTITY_VERTEX_DEFAULT_FLARE;
     }
@@ -15456,6 +15460,12 @@ static bool VK_Entity_BatchMatchesRecordPhase(const vk_batch_t *batch,
     if (!batch || phase == VK_ENTITY_RECORD_ALL) {
         return batch != NULL;
     }
+    if (phase == VK_ENTITY_RECORD_OPAQUE_ONLY) {
+        return batch->submit_phase == VK_ENTITY_SUBMIT_OPAQUE;
+    }
+    if (phase == VK_ENTITY_RECORD_ALPHA_BACK) {
+        return batch->submit_phase == VK_ENTITY_SUBMIT_ALPHA_BACK;
+    }
     if (phase == VK_ENTITY_RECORD_BEFORE_LIQUID) {
         return batch->submit_phase == VK_ENTITY_SUBMIT_OPAQUE ||
                batch->submit_phase == VK_ENTITY_SUBMIT_ALPHA_BACK;
@@ -17329,6 +17339,16 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
     if (!sampled_depth_rim) {
         VK_Entity_RecordDepthHackBloomEmissionPhase(cmd, extent, phase);
     }
+}
+
+void VK_Entity_RecordOpaqueOnly(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_OPAQUE_ONLY);
+}
+
+void VK_Entity_RecordAlphaBack(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_ALPHA_BACK);
 }
 
 void VK_Entity_RecordBeforeLiquid(VkCommandBuffer cmd, const VkExtent2D *extent)

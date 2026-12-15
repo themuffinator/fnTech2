@@ -26,6 +26,7 @@ version.
 #include "common/relight.h"
 #include "common/utils.h"
 #include "common/zone.h"
+#include "renderer/fog_params.h"
 #include "system/hunk.h"
 
 #include <ctype.h>
@@ -282,6 +283,12 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
     bool have_fog_colour = false;
     float ad_fog_density = 0.0f;
     vec3_t ad_fog_colour = { 0.3f, 0.3f, 0.3f };
+    bool have_hf_density = false;
+    bool have_hf_falloff = false;
+    bool have_hf_start_col = false;
+    bool have_hf_end_col = false;
+    VectorSet(out->heightfog_start_color, 0.3f, 0.3f, 0.3f);
+    VectorSet(out->heightfog_end_color, 0.3f, 0.3f, 0.3f);
 
     while ((p = Q1_WS_NextToken(p, tok, sizeof(tok))) != NULL) {
         if (tok[0] == '}') break;
@@ -297,38 +304,75 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
 
         if (!Q_stricmp(key, "sky") || !Q_stricmp(key, "skyname")) {
             Q_strlcpy(out->sky, val, sizeof(out->sky));
-        } else if (!Q_stricmp(key, "fog")) {
+        } else if (!Q_stricmp(key, "fog") || !Q_stricmp(key, "_fog")) {
             float d = 0.0f, r = 0.3f, g = 0.3f, b = 0.3f;
             int n = sscanf(val, "%f %f %f %f", &d, &r, &g, &b);
-            if (n >= 1 && d >= 0.0f) {
+            if (n >= 1 && isfinite(d) && d >= 0.0f) {
                 out->has_fog = true;
                 have_fog_key = true;
                 out->fog_density = d;
                 if (n >= 4) {
-                    out->fog_color[0] = Q_clipf(r, 0.0f, 1.0f);
-                    out->fog_color[1] = Q_clipf(g, 0.0f, 1.0f);
-                    out->fog_color[2] = Q_clipf(b, 0.0f, 1.0f);
+                    R_Fog_NormalizeRgb(r, g, b, out->fog_color);
+                    out->has_fog_color = true;
                 } else {
                     VectorSet(out->fog_color, 0.3f, 0.3f, 0.3f);
                 }
             }
         } else if (!Q_stricmp(key, "fog_density")) {
             float d = (float)atof(val);
-            if (d >= 0.0f) {
+            if (isfinite(d) && d >= 0.0f) {
                 ad_fog_density = d;
                 have_fog_density = true;
             }
         } else if (!Q_stricmp(key, "fog_colour") || !Q_stricmp(key, "fog_color")) {
             float r = 0.3f, g = 0.3f, b = 0.3f;
             if (sscanf(val, "%f %f %f", &r, &g, &b) == 3) {
-                ad_fog_colour[0] = Q_clipf(r, 0.0f, 1.0f);
-                ad_fog_colour[1] = Q_clipf(g, 0.0f, 1.0f);
-                ad_fog_colour[2] = Q_clipf(b, 0.0f, 1.0f);
+                R_Fog_NormalizeRgb(r, g, b, ad_fog_colour);
                 have_fog_colour = true;
             }
-        } else if (!Q_stricmp(key, "skyfog") || !Q_stricmp(key, "skyfog_density")) {
-            out->has_skyfog = true;
-            out->skyfog = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "skyfog") || !Q_stricmp(key, "_skyfog") ||
+                   !Q_stricmp(key, "skyfog_density") || !Q_stricmp(key, "fog_sky_factor")) {
+            float sf = (float)atof(val);
+            if (isfinite(sf)) {
+                out->has_skyfog = true;
+                out->skyfog = Q_clipf(sf, 0.0f, 1.0f);
+            }
+        } else if (!Q_stricmp(key, "heightfog_density")) {
+            float d = (float)atof(val);
+            if (isfinite(d) && d >= 0.0f) {
+                out->heightfog_density = d;
+                have_hf_density = true;
+            }
+        } else if (!Q_stricmp(key, "heightfog_falloff")) {
+            float f = (float)atof(val);
+            if (isfinite(f) && f >= 0.0f) {
+                out->heightfog_falloff = f;
+                have_hf_falloff = true;
+            }
+        } else if (!Q_stricmp(key, "heightfog_start_color") ||
+                   !Q_stricmp(key, "heightfog_start_colour")) {
+            float r = 0.3f, g = 0.3f, b = 0.3f;
+            if (sscanf(val, "%f %f %f", &r, &g, &b) == 3) {
+                R_Fog_NormalizeRgb(r, g, b, out->heightfog_start_color);
+                have_hf_start_col = true;
+            }
+        } else if (!Q_stricmp(key, "heightfog_start_dist")) {
+            float dist = (float)atof(val);
+            if (isfinite(dist)) {
+                out->heightfog_start_dist = dist;
+            }
+        } else if (!Q_stricmp(key, "heightfog_end_color") ||
+                   !Q_stricmp(key, "heightfog_end_colour")) {
+            float r = 0.3f, g = 0.3f, b = 0.3f;
+            if (sscanf(val, "%f %f %f", &r, &g, &b) == 3) {
+                R_Fog_NormalizeRgb(r, g, b, out->heightfog_end_color);
+                have_hf_end_col = true;
+            }
+        } else if (!Q_stricmp(key, "heightfog_end_dist")) {
+            float dist = (float)atof(val);
+            if (isfinite(dist)) {
+                out->heightfog_end_dist = dist;
+            }
         } else if (!Q_stricmp(key, "wateralpha") || !Q_stricmp(key, "water_alpha")) {
             out->has_wateralpha = true;
             out->wateralpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
@@ -352,13 +396,29 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
         }
     }
 
-    if (!have_fog_key && have_fog_density) {
-        out->has_fog = true;
-        out->fog_density = ad_fog_density;
-        if (have_fog_colour) {
+    if (!have_fog_key) {
+        if (have_fog_density) {
+            out->has_fog = true;
+            out->fog_density = ad_fog_density;
+            if (have_fog_colour) {
+                VectorCopy(ad_fog_colour, out->fog_color);
+                out->has_fog_color = true;
+            } else {
+                VectorSet(out->fog_color, 0.3f, 0.3f, 0.3f);
+            }
+        } else if (have_fog_colour) {
             VectorCopy(ad_fog_colour, out->fog_color);
-        } else {
-            VectorSet(out->fog_color, 0.3f, 0.3f, 0.3f);
+            out->has_fog_color = true;
+        }
+    }
+
+    if (have_hf_density && have_hf_falloff &&
+        out->heightfog_density > 0.0f && out->heightfog_falloff > 0.0f) {
+        out->has_heightfog = true;
+        if (have_hf_start_col && !have_hf_end_col) {
+            VectorCopy(out->heightfog_start_color, out->heightfog_end_color);
+        } else if (!have_hf_start_col && have_hf_end_col) {
+            VectorCopy(out->heightfog_end_color, out->heightfog_start_color);
         }
     }
 }

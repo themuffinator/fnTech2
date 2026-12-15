@@ -122,7 +122,7 @@ void Anox_HandleConfigString(int index, const char *val)
             cl_fog_params_t params;
             memset(&params, 0, sizeof(params));
             params.linear.density = Q_clipf(d, 0.0f, 1.0f);
-            params.linear.sky_factor = 0.25f;
+            params.linear.sky_factor = (params.linear.density > 0.0f) ? 0.25f : 0.0f;
             params.linear.color[0] = Q_clipf(r, 0.0f, 1.0f);
             params.linear.color[1] = Q_clipf(g, 0.0f, 1.0f);
             params.linear.color[2] = Q_clipf(b, 0.0f, 1.0f);

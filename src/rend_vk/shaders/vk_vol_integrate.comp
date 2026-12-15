@@ -26,6 +26,8 @@ layout(std140, set = 0, binding = 0) uniform VolumetricsBlock {
     vec4 v_media_global;
     vec4 v_media_height;
     vec4 v_media_height2;
+    vec4 v_media_height_end;
+    vec4 v_map_fog_params;
     vec4 v_media_underwater;
     vec4 v_media_underwater2;
     vec4 v_sun_dir_int;
@@ -70,10 +72,12 @@ void main() {
     float accum_tau = 0.0;
     float prev_z = v_depth_params.x;
     float inv_d = 1.0 / float(dims.z);
+    bool fog_replace = (v_map_fog_params.x > 0.5) && (v_limits_debug.w < 0.5);
+    float total_lim = fog_replace ? max(v_limits_debug.z, 3.0) : v_limits_debug.z;
 
     for (int z = 0; z < dims.z; ++z) {
         float next_z = vol_slice_depth(float(z + 1) * inv_d);
-        float ds = max((next_z - prev_z) * ray_len, 0.0);
+        float ds = max((next_z - prev_z) * ray_len, 0.01);
         prev_z = next_z;
 
         vec4 s = imageLoad(u_scatter_in, ivec3(xy, z));
@@ -82,11 +86,12 @@ void main() {
         float seg_trans = exp(-seg_tau);
         float integ_w = (sigma_t > 1e-5) ? ((1.0 - seg_trans) / sigma_t) : ds;
 
-        accum_scatter += vol_multi_transmittance(accum_tau) * max(s.rgb, vec3(0.0)) * integ_w;
+        float trans_before = fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau);
+        accum_scatter += trans_before * max(s.rgb, vec3(0.0)) * integ_w;
         accum_tau += seg_tau;
 
-        vec3 capped = vol_soft_ceiling(accum_scatter, v_limits_debug.z);
-        float trans = clamp(vol_multi_transmittance(accum_tau), 0.0, 1.0);
+        vec3 capped = vol_soft_ceiling(accum_scatter, total_lim);
+        float trans = clamp(fog_replace ? exp(-accum_tau) : vol_multi_transmittance(accum_tau), 0.0, 1.0);
         imageStore(u_integrated_out, ivec3(xy, z), vec4(capped, trans));
     }
 }

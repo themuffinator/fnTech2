@@ -44,6 +44,8 @@ layout(std140, set = 0, binding = 0) uniform VolumetricsBlock {
     vec4 v_media_global;
     vec4 v_media_height;
     vec4 v_media_height2;
+    vec4 v_media_height_end;
+    vec4 v_map_fog_params;
     vec4 v_media_underwater;
     vec4 v_media_underwater2;
     vec4 v_sun_dir_int;
@@ -372,7 +374,10 @@ void main() {
 
     vec3 lit = vol_soft_ceiling(hero_sum * intensity, v_limits_debug.x)
              + vol_soft_ceiling(fill_sum * intensity, v_limits_debug.y);
-    vec4 cur = vec4(sigma_s * lit * ramp, sigma_t * ramp);
+    bool fog_replace = (v_map_fog_params.x > 0.5) && (debug_mode == 0);
+    vec4 cur = fog_replace
+        ? vec4(sigma_s * (vec3(1.0) + lit * ramp), sigma_t)
+        : vec4(sigma_s * lit * ramp, sigma_t * ramp);
 
     if (v_prev_forward.w > 0.01 && v_jitter_params.w > 0.5) {
         vec3 unjit_cell = (vec3(id) + vec3(0.5)) / vec3(dims);

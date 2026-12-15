@@ -25,6 +25,7 @@ version.
 #include "renderer/dds.h"
 #include "renderer/decals.h"
 #include "renderer/dof_params.h"
+#include "renderer/fog_params.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/gltf_loader.h"
@@ -4376,6 +4377,180 @@ static int test_rend12_volumetrics(void)
     return 0;
 }
 
+static int test_fog_heightfog_and_volumetric_replacement(void)
+{
+    /* 1. Exact IEC 61966-2-1 sRGB -> linear fog color pipeline conversion. */
+    const vec3_t srgb_col = { 0.5f, 0.25f, 1.0f };
+    vec3_t out_leg = { 0 }, out_lin = { 0 };
+    R_Fog_ColorToPipeline(srgb_col, false, out_leg);
+    R_Fog_ColorToPipeline(srgb_col, true, out_lin);
+    CHECK_NEAR(out_leg[0], 0.5f, 1e-6);
+    CHECK_NEAR(out_leg[1], 0.25f, 1e-6);
+    CHECK_NEAR(out_leg[2], 1.0f, 1e-6);
+    CHECK_NEAR(out_lin[0], 0.214041f, 2e-4);
+    CHECK_NEAR(out_lin[1], 0.050876f, 2e-4);
+    CHECK_NEAR(out_lin[2], 1.0f, 1e-6);
+    /* Malformed/NaN fog channels sanitize safely. */
+    const vec3_t bad_col = { -2.0f, NAN, INFINITY };
+    R_Fog_ColorToPipeline(bad_col, true, out_lin);
+    CHECK(isfinite(out_lin[0]) && out_lin[0] >= 0.0f);
+    CHECK(isfinite(out_lin[1]) && out_lin[1] >= 0.0f);
+    CHECK(isfinite(out_lin[2]) && out_lin[2] >= 0.0f);
+
+    /* 2. Auto-normalization of 0..255 vs 0..1 RGB fog inputs. */
+    vec3_t norm_rgb = { 0 };
+    R_Fog_NormalizeRgb(128.0f, 64.0f, 255.0f, norm_rgb);
+    CHECK_NEAR(norm_rgb[0], 128.0f / 255.0f, 1e-5);
+    CHECK_NEAR(norm_rgb[1], 64.0f / 255.0f, 1e-5);
+    CHECK_NEAR(norm_rgb[2], 1.0f, 1e-5);
+    vec3_t unit_rgb = { 0 };
+    R_Fog_NormalizeRgb(0.3f, 0.6f, 0.9f, unit_rgb);
+    CHECK_NEAR(unit_rgb[0], 0.3f, 1e-6);
+    CHECK_NEAR(unit_rgb[1], 0.6f, 1e-6);
+    CHECK_NEAR(unit_rgb[2], 0.9f, 1e-6);
+
+    /* 3. Height fog: overflow-free, NaN-free, single-start.w color gradient
+     *    matching retail Q2RE mgu5trial (start_dist=2000 cyan, end_dist=-1500
+     *    red, falloff=0.06, density=0.002 -> exp(0.06 * 1816) = exp(108.96)
+     *    would overflow float32 without clamping!). */
+    player_heightfog_t hf_mgu5;
+    memset(&hf_mgu5, 0, sizeof(hf_mgu5));
+    VectorSet(hf_mgu5.start.color, 0.0f, 0.773f, 1.0f);
+    hf_mgu5.start.dist = 2000.0f;
+    VectorSet(hf_mgu5.end.color, 0.388f, 0.067f, 0.0f);
+    hf_mgu5.end.dist = -1500.0f;
+    hf_mgu5.density = 0.002f;
+    hf_mgu5.falloff = 0.06f;
+
+    const vec3_t view_mgu5  = { 0.0f, 0.0f, 184.0f };
+    const vec3_t frag_mgu5  = { 512.0f, 0.0f, 184.0f };
+    vec3_t hf_rgb = { 0 }, hf_mgu5_rgb = { 0 };
+    float hf_fac = 0.0f;
+    R_Fog_EvalHeightFog(view_mgu5, frag_mgu5, 512.0f, &hf_mgu5, false, hf_mgu5_rgb, &hf_fac);
+    VectorCopy(hf_mgu5_rgb, hf_rgb);
+    CHECK(isfinite(hf_fac) && hf_fac > 0.1f && hf_fac <= 1.0f);
+    CHECK(isfinite(hf_rgb[0]) && isfinite(hf_rgb[1]) && isfinite(hf_rgb[2]));
+    /* Fraction at z=184 between 2000 and -1500 is (184-2000)/(-3500) = 0.5189
+     * -> cyan-teal (~0.201, 0.407, 0.481), NOT solid red (0.388, 0.067, 0)! */
+    CHECK_NEAR(hf_rgb[0], 0.201f, 0.01f);
+    CHECK_NEAR(hf_rgb[1], 0.407f, 0.01f);
+    CHECK_NEAR(hf_rgb[2], 0.481f, 0.01f);
+
+    /* Horizontal ray (dir_z == 0) vs tiny slant (dir_z = 1e-7) continuity,
+     * plus degenerate start_dist == end_dist and zero distance safety. */
+    player_heightfog_t hf_simple = hf_mgu5;
+    hf_simple.start.dist = 0.0f;
+    hf_simple.end.dist = 200.0f;
+    hf_simple.density = 0.003f;
+    hf_simple.falloff = 0.01f;
+    const vec3_t v0 = { 0.0f, 0.0f, 100.0f };
+    const vec3_t f_horiz = { 300.0f, 0.0f, 100.0f };
+    const vec3_t f_slant = { 300.0f, 0.0f, 100.0001f };
+    float f0 = 0.0f, f1 = 0.0f, f_degen = 0.0f, f_zero = 1.0f;
+    R_Fog_EvalHeightFog(v0, f_horiz, 300.0f, &hf_simple, false, hf_rgb, &f0);
+    R_Fog_EvalHeightFog(v0, f_slant, 300.0f, &hf_simple, false, hf_rgb, &f1);
+    CHECK(isfinite(f0) && isfinite(f1) && fabsf(f0 - f1) < 1e-3f);
+    player_heightfog_t hf_degen = hf_simple;
+    hf_degen.start.dist = 100.0f;
+    hf_degen.end.dist = 100.0f;
+    R_Fog_EvalHeightFog(v0, f_horiz, 300.0f, &hf_degen, false, hf_rgb, &f_degen);
+    CHECK(isfinite(f_degen) && isfinite(hf_rgb[0]));
+    R_Fog_EvalHeightFog(v0, v0, 0.0f, &hf_simple, false, hf_rgb, &f_zero);
+    CHECK_NEAR(f_zero, 0.0f, 1e-6);
+
+    /* 4. Volumetric fog entity parsing: gameplay trigger_fog without bounds is
+     *    skipped; explicit fog_density "0" is skipped; 0..255 RGB auto-scales. */
+    R_Volumetrics_Init();
+    cvar_t *cv_vol = Cvar_FindVar("r_volumetrics");
+    cvar_t *cv_rep = Cvar_FindVar("r_volumetric_fog_replace");
+    CHECK(cv_vol != NULL && cv_rep != NULL);
+
+    const char *ent_str =
+        "{\n\"classname\" \"worldspawn\"\n}\n"
+        "{\n\"classname\" \"trigger_fog\"\n\"origin\" \"0 0 0\"\n\"fog_density\" \"0.02\"\n}\n"
+        "{\n\"classname\" \"fog_volume\"\n\"origin\" \"0 0 0\"\n\"extents\" \"64 64 64\"\n\"fog_density\" \"0\"\n}\n"
+        "{\n\"classname\" \"fog_volume\"\n\"origin\" \"10 20 30\"\n\"extents\" \"128 128 64\"\n\"fog_density\" \"0.004\"\n\"fog_color\" \"255 128 0\"\n}\n";
+    r_vol_local_volume_t parsed_vols[4];
+    uint32_t parsed_count = R_Volumetrics_ParseEntities(ent_str, parsed_vols, 4);
+    CHECK(parsed_count == 1u);
+    CHECK_NEAR(parsed_vols[0].color[0], 1.0f, 1e-4);
+    CHECK_NEAR(parsed_vols[0].color[1], 128.0f / 255.0f, 2e-3);
+    CHECK_NEAR(parsed_vols[0].color[2], 0.0f, 1e-4);
+
+    /* Build frame UBOs for Layered (replace=0) vs Volumetric Replacement (replace=1)
+     * and verify calibrated extinction, height-graded end color, linear conversion,
+     * and gl_fog/vk_fog 0 suppression. */
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 64.0f);
+    fd.fov_x = 90.0f; fd.fov_y = 60.0f;
+    fd.fog.density = 0.032f; /* sigma_t = 0.032 / 64 = 0.0005 */
+    VectorSet(fd.fog.color, 0.8f, 0.4f, 0.2f);
+    fd.fog.sky_factor = 0.75f;
+    fd.heightfog.density = 0.002f;
+    fd.heightfog.falloff = 0.02f;
+    VectorSet(fd.heightfog.start.color, 0.0f, 0.8f, 1.0f);
+    fd.heightfog.start.dist = 500.0f;
+    VectorSet(fd.heightfog.end.color, 0.4f, 0.1f, 0.0f);
+    fd.heightfog.end.dist = -200.0f;
+
+    Cvar_SetByVar(cv_vol, "2", FROM_CONSOLE);
+    Cvar_SetByVar(cv_rep, "0", FROM_CONSOLE);
+    R_Volumetrics_SetFrameContext(false, true);
+    r_volumetric_ubo_t ubo_layered;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo_layered));
+    CHECK_NEAR(ubo_layered.map_fog_params[0], 0.0f, 1e-6);
+
+    /* Replacement mode (replace=1): exact global sigma = d/64, exact heightfog
+     * start/end/density/falloff, sky_factor preserved, linear conversion honored. */
+    Cvar_SetByVar(cv_rep, "1", FROM_CONSOLE);
+    R_Volumetrics_SetFrameContext(true, true);
+    r_volumetric_ubo_t ubo_rep;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo_rep));
+    CHECK_NEAR(ubo_rep.map_fog_params[0], 1.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.map_fog_params[1], 0.032f / 64.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.map_fog_params[2], 0.75f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_global[3], 0.032f / 64.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_height[3], 0.002f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_height2[0], 500.0f, 1e-5);
+    CHECK_NEAR(ubo_rep.media_height2[1], 0.02f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_height_end[3], -200.0f, 1e-5);
+    /* Linearized global color must be strictly darker than sRGB 0.8;
+     * heightfog endpoints remain in authored sRGB with map_fog_params[3]=2.0
+     * so shaders mix the height gradient in sRGB before IEC linearizing. */
+    CHECK_NEAR(ubo_rep.media_global[0], R_Fog_SrgbToLinear(0.8f), 1e-4);
+    CHECK_NEAR(ubo_rep.media_height[1], 0.8f, 1e-4);
+    CHECK_NEAR(ubo_rep.media_height_end[0], 0.4f, 1e-4);
+    CHECK_NEAR(ubo_rep.map_fog_params[3], 2.0f, 1e-5);
+    /* Verify post-gradient sRGB->linear CPU mirror on mgu5trial */
+    vec3_t hf_rgb_lin = { 0 };
+    float hf_fac_lin = 0.0f;
+    R_Fog_EvalHeightFog(view_mgu5, frag_mgu5, 512.0f, &hf_mgu5, true, hf_rgb_lin, &hf_fac_lin);
+    CHECK_NEAR(hf_rgb_lin[0], R_Fog_SrgbToLinear(hf_mgu5_rgb[0]), 2e-3);
+    CHECK_NEAR(hf_rgb_lin[1], R_Fog_SrgbToLinear(hf_mgu5_rgb[1]), 2e-3);
+    CHECK_NEAR(hf_rgb_lin[2], R_Fog_SrgbToLinear(hf_mgu5_rgb[2]), 2e-3);
+
+    /* Heightfog-only map (global density = 0) must NOT inject spurious base_density! */
+    fd.fog.density = 0.0f;
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo_rep));
+    CHECK_NEAR(ubo_rep.map_fog_params[0], 1.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_global[3], 0.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_height[3], 0.002f, 1e-6);
+
+    /* gl_fog 0 / vk_fog 0 suppresses map fog replacement cleanly. */
+    R_Volumetrics_SetFrameContext(false, false);
+    CHECK(R_Volumetrics_BuildFrameUniforms(&fd, NULL, NULL, 1280, 720, 4.0f, 4096.0f, 1.0f, true, &ubo_rep));
+    CHECK_NEAR(ubo_rep.map_fog_params[0], 0.0f, 1e-6);
+    CHECK_NEAR(ubo_rep.media_height[3], 0.0f, 1e-6);
+
+    /* Clean restore to default 0. */
+    Cvar_SetByVar(cv_rep, "0", FROM_CONSOLE);
+    Cvar_SetByVar(cv_vol, "0", FROM_CONSOLE);
+    R_Volumetrics_SetFrameContext(false, true);
+    R_Volumetrics_Shutdown();
+    return 0;
+}
+
 static int test_rend10_pbr_materials_tangents_and_ibl(void)
 {
     /* 1. BRDF math: GGX NDF, Height-Correlated Smith-GGX, Schlick Fresnel, IOR->F0 */
@@ -6479,6 +6654,8 @@ int main(void)
     if (test_rend11_realtime_lighting_and_shadows())
         return 1;
     if (test_rend12_volumetrics())
+        return 1;
+    if (test_fog_heightfog_and_volumetric_replacement())
         return 1;
     if (test_rend10_pbr_materials_tangents_and_ibl())
         return 1;

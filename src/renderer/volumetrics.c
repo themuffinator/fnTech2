@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "renderer/volumetrics.h"
 #include "renderer/asset_residency.h"
+#include "renderer/fog_params.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #ifndef FNTECH2_JOBS_TEST_ONLY
@@ -56,9 +57,12 @@ static cvar_t *r_volumetric_light_limit;
 static cvar_t *r_volumetric_fill_limit;
 static cvar_t *r_volumetric_total_limit;
 static cvar_t *r_volumetric_debug;
+static cvar_t *r_volumetric_fog_replace;
 
 typedef struct {
     bool                    initialized;
+    bool                    frame_linear_pipeline;
+    bool                    frame_map_fog_enabled;
     uint32_t                map_generation;
     uint32_t                frame_index;
     bool                    prev_valid;
@@ -136,12 +140,16 @@ void R_Volumetrics_RegisterCvars(void)
     if (!r_volumetric_debug) {
         r_volumetric_debug = Cvar_Get("r_volumetric_debug", "0", 0);
     }
+    if (!r_volumetric_fog_replace) {
+        r_volumetric_fog_replace = Cvar_Get("r_volumetric_fog_replace", "0", CVAR_ARCHIVE);
+    }
 }
 
 void R_Volumetrics_Init(void)
 {
     memset(&g_vol, 0, sizeof(g_vol));
     g_vol.initialized = true;
+    g_vol.frame_map_fog_enabled = true;
     R_Volumetrics_RegisterCvars();
 }
 
@@ -210,6 +218,18 @@ r_vol_grid_spec_t R_Volumetrics_GetGridSpec(r_vol_quality_t quality)
 bool R_Volumetrics_IsEnabled(void)
 {
     return R_Volumetrics_GetRequestedMode() != R_VOL_MODE_OFF;
+}
+
+bool R_Volumetrics_ReplacesMapFog(void)
+{
+    return R_Volumetrics_IsEnabled() &&
+           r_volumetric_fog_replace && r_volumetric_fog_replace->integer > 0;
+}
+
+void R_Volumetrics_SetFrameContext(bool linear_pipeline, bool map_fog_enabled)
+{
+    g_vol.frame_linear_pipeline = linear_pipeline;
+    g_vol.frame_map_fog_enabled = map_fog_enabled;
 }
 
 const char *R_Volumetrics_ModeName(r_vol_mode_t mode)
@@ -302,6 +322,8 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
         float aniso = -2.0f;
         bool has_origin = false;
         bool has_color = false;
+        bool has_explicit_extents = false;
+        bool has_explicit_density = false;
         bool explicit_dark = false;
 
         while (*p) {
@@ -338,6 +360,7 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
                     extents[0] = Q_clipf(fabsf(v[0]), 16.0f, 4096.0f);
                     extents[1] = Q_clipf(fabsf(v[1]), 16.0f, 4096.0f);
                     extents[2] = Q_clipf(fabsf(v[2]), 16.0f, 4096.0f);
+                    has_explicit_extents = true;
                 }
             } else if (!Q_strcasecmp(key, "size")) {
                 vec3_t v;
@@ -345,6 +368,7 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
                     extents[0] = Q_clipf(0.5f * fabsf(v[0]), 16.0f, 4096.0f);
                     extents[1] = Q_clipf(0.5f * fabsf(v[1]), 16.0f, 4096.0f);
                     extents[2] = Q_clipf(0.5f * fabsf(v[2]), 16.0f, 4096.0f);
+                    has_explicit_extents = true;
                 }
             } else if (!Q_strcasecmp(key, "mins")) {
                 has_mins = vol_parse_vec3(val, mins);
@@ -358,18 +382,14 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
                        !Q_strcasecmp(key, "fog_color")) {
                 vec3_t c;
                 if (vol_parse_vec3(val, c)) {
-                    if (c[0] > 1.5f || c[1] > 1.5f || c[2] > 1.5f) {
-                        VectorScale(c, 1.0f / 255.0f, c);
-                    }
-                    color[0] = Q_clipf(c[0], 0.0f, 1.0f);
-                    color[1] = Q_clipf(c[1], 0.0f, 1.0f);
-                    color[2] = Q_clipf(c[2], 0.0f, 1.0f);
+                    R_Fog_NormalizeRgb(c[0], c[1], c[2], color);
                     has_color = true;
                 }
             } else if (!Q_strcasecmp(key, "density") || !Q_strcasecmp(key, "fog_density")) {
                 float d = (float)atof(val);
-                if (isfinite(d) && d > 0.0f) {
-                    density = Q_clipf(d, 0.00005f, 0.08f);
+                if (isfinite(d)) {
+                    has_explicit_density = true;
+                    density = (d > 0.0f) ? Q_clipf(d, 0.00005f, 0.08f) : 0.0f;
                 }
             } else if (!Q_strcasecmp(key, "feather") || !Q_strcasecmp(key, "fog_feather")) {
                 float f = (float)atof(val);
@@ -386,9 +406,10 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
             }
         }
 
+        const bool is_trigger_fog = !Q_strcasecmp(classname, "trigger_fog");
         const bool is_fog_ent =
             !Q_strcasecmp(classname, "func_fog") ||
-            !Q_strcasecmp(classname, "trigger_fog") ||
+            is_trigger_fog ||
             !Q_strcasecmp(classname, "fog_volume") ||
             !Q_strcasecmp(classname, "info_fog_volume");
         if (!is_fog_ent || !has_origin) {
@@ -398,6 +419,16 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
             for (int a = 0; a < 3; ++a) {
                 extents[a] = Q_clipf(0.5f * fabsf(maxs[a] - mins[a]), 16.0f, 4096.0f);
             }
+            has_explicit_extents = true;
+        }
+        /* Gameplay trigger_fog brush entities in Q1RE/Q2RE change player fog state
+         * rather than defining a point volumetric fog box unless explicit bounds
+         * are authored. Explicitly zeroed fog_density also disables the volume. */
+        if (is_trigger_fog && !has_explicit_extents) {
+            continue;
+        }
+        if (has_explicit_density && density <= 0.0f) {
+            continue;
         }
 
         r_vol_local_volume_t *v = &out_volumes[count++];
@@ -871,10 +902,17 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     out_ubo->jitter_params[3] = temporal_ok ? 1.0f : 0.0f;
 
     /* Unified Fog Media:
-     *  (1) Global haze (base cvar density + map refdef fog when active)
-     *  (2) Physically-correct exponential height fog (replacing legacy double-start.w)
-     *  (3) Underwater water / slime / lava optical media
-     *  (4) Optional animated 3D noise turbulence */
+     *  (1) Layered mode (r_volumetric_fog_replace 0): forward analytical global &
+     *      height fog stay 100% faithful to Q1RE/Q2RE maps while volumetrics adds
+     *      physical light shafts, local BSP volumes, and underwater optical beams.
+     *  (2) Volumetric Replacement mode (r_volumetric_fog_replace 1): converts
+     *      Q1RE/Q2RE global fog & height-graded height fog directly into 3D
+     *      volumetric media with calibrated extinction, equilibrium ambient
+     *      in-scattering, shadowed godrays, and seamless far-tail continuation.
+     *  (3) Linear HDR parity: all fog & volumetric colors are converted once per
+     *      frame on the CPU via IEC 61966-2-1 when the linear pipeline is active. */
+    const bool linear_pipe = g_vol.frame_linear_pipeline;
+    const bool map_fog_enabled = g_vol.frame_map_fog_enabled;
     const float base_density = r_volumetric_density
         ? Q_clipf(r_volumetric_density->value, 0.0f, 0.05f) : 0.00055f;
     const float vol_intensity = r_volumetric_intensity
@@ -886,41 +924,83 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     const float vol_noise = r_volumetric_noise
         ? Q_clipf(r_volumetric_noise->value, 0.0f, 1.0f) : 0.35f;
 
-    vec3_t global_col = { 0.85f, 0.88f, 0.92f };
+    const bool has_map_global = map_fog_enabled && (fd->fog.density > 0.0f);
+    const bool has_map_height = map_fog_enabled &&
+                                (fd->heightfog.density > 0.0f && fd->heightfog.falloff > 0.0f);
+    const bool replace_active = R_Volumetrics_ReplacesMapFog() &&
+                                (has_map_global || has_map_height);
+
+    vec3_t global_col_srgb = { 0.85f, 0.88f, 0.92f };
     if (ml_info && ml_info->sun_active) {
-        VectorSet(global_col,
+        VectorSet(global_col_srgb,
                   0.55f * ml_info->sky_ambient[0] + 0.45f * ml_info->sun_color[0],
                   0.55f * ml_info->sky_ambient[1] + 0.45f * ml_info->sun_color[1],
                   0.55f * ml_info->sky_ambient[2] + 0.45f * ml_info->sun_color[2]);
     }
     float global_dens = base_density;
-    if (fd->fog.density > 0.0f) {
-        VectorCopy(fd->fog.color, global_col);
-        /* Blend map global fog smoothly into volume density */
-        global_dens = max(global_dens, Q_clipf(fd->fog.density * 0.018f, 0.0f, 0.03f));
-    } else if (g_vol.has_world_fog_override && g_vol.world_fog_density > 0.0f) {
-        VectorCopy(g_vol.world_fog_color, global_col);
+    float map_global_sigma = 0.0f;
+
+    if (replace_active) {
+        if (has_map_global) {
+            VectorCopy(fd->fog.color, global_col_srgb);
+            /* Exact 1/e visibility range match to EXP2 (d/64 * L = 1 at L = 64/d). */
+            map_global_sigma = Q_clipf(fd->fog.density * (1.0f / 64.0f), 0.0f, 0.06f);
+            global_dens = map_global_sigma;
+        } else {
+            /* Heightfog-only map (e.g., mgu2m2, mgu5trial): do not inject spurious
+             * base global haze on top of the authored heightfog medium. */
+            global_dens = 0.0f;
+            if (fd->fog.sky_factor > 0.0f) {
+                VectorCopy(fd->fog.color, global_col_srgb);
+            }
+        }
+    } else if (has_map_global) {
+        /* Layered mode: keep subtle shaft base density tinted by map atmosphere
+         * while analytical forward fog renders the map's exact global/height fog. */
+        VectorCopy(fd->fog.color, global_col_srgb);
+    } else if (g_vol.has_world_fog_override && g_vol.world_fog_density > 0.0f && map_fog_enabled) {
+        VectorCopy(g_vol.world_fog_color, global_col_srgb);
         global_dens = max(global_dens, g_vol.world_fog_density);
     }
-    VectorCopy(global_col, out_ubo->media_global);
+
+    R_Fog_ColorToPipeline(global_col_srgb, linear_pipe, out_ubo->media_global);
     out_ubo->media_global[3] = global_dens;
 
-    /* Physically-correct exponential height fog: sigma_t(z) = d0 * exp(-falloff * max(z - z0, 0)) */
-    if (fd->heightfog.density > 0.0f && fd->heightfog.falloff > 0.0f) {
-        out_ubo->media_height[0] = 0.5f * (fd->heightfog.start.color[0] + fd->heightfog.end.color[0]);
-        out_ubo->media_height[1] = 0.5f * (fd->heightfog.start.color[1] + fd->heightfog.end.color[1]);
-        out_ubo->media_height[2] = 0.5f * (fd->heightfog.start.color[2] + fd->heightfog.end.color[2]);
-        out_ubo->media_height[3] = Q_clipf(fd->heightfog.density * 0.014f, 0.0f, 0.04f);
+    /* Height-graded exponential height fog (start_color @ start_dist -> end_color @ end_dist).
+     * Keep endpoints in authored sRGB so the height gradient mixes in sRGB space
+     * before IEC linearizing in vol_eval_media() when linear_pipe is active. */
+    if (replace_active && has_map_height) {
+        R_Fog_ColorToPipeline(fd->heightfog.start.color, false, out_ubo->media_height);
+        out_ubo->media_height[3] = Q_clipf(fd->heightfog.density, 0.0f, 0.08f);
         out_ubo->media_height2[0] = fd->heightfog.start.dist;
-        out_ubo->media_height2[1] = Q_clipf(fd->heightfog.falloff, 0.0005f, 0.1f);
+        out_ubo->media_height2[1] = Q_clipf(fd->heightfog.falloff, 0.0001f, 0.25f);
+        R_Fog_ColorToPipeline(fd->heightfog.end.color, false, out_ubo->media_height_end);
+        out_ubo->media_height_end[3] = fd->heightfog.end.dist;
+    } else if (!has_map_height && map_fog_enabled &&
+               g_vol.has_world_fog_override && g_vol.world_fog_density > 0.0f &&
+               g_vol.world_fog_height_z != 0.0f) {
+        /* Honor optional height_z from maps/<map>.fog sidecar files */
+        R_Fog_ColorToPipeline(g_vol.world_fog_color, false, out_ubo->media_height);
+        out_ubo->media_height[3] = Q_clipf(g_vol.world_fog_density, 0.0f, 0.05f);
+        out_ubo->media_height2[0] = g_vol.world_fog_height_z;
+        out_ubo->media_height2[1] = 0.006f;
+        VectorCopy(out_ubo->media_height, out_ubo->media_height_end);
+        out_ubo->media_height_end[3] = g_vol.world_fog_height_z + 256.0f;
     } else {
         VectorSet(out_ubo->media_height, 0.0f, 0.0f, 0.0f);
         out_ubo->media_height[3] = 0.0f;
         out_ubo->media_height2[0] = 0.0f;
         out_ubo->media_height2[1] = 0.0f;
+        VectorSet(out_ubo->media_height_end, 0.0f, 0.0f, 0.0f);
+        out_ubo->media_height_end[3] = 0.0f;
     }
     out_ubo->media_height2[2] = vol_noise;
     out_ubo->media_height2[3] = 0.0045f; /* ~220u world turbulence scale */
+
+    out_ubo->map_fog_params[0] = replace_active ? 1.0f : 0.0f;
+    out_ubo->map_fog_params[1] = map_global_sigma;
+    out_ubo->map_fog_params[2] = map_fog_enabled ? Q_clipf(fd->fog.sky_factor, 0.0f, 1.0f) : 0.0f;
+    out_ubo->map_fog_params[3] = map_fog_enabled ? (linear_pipe ? 2.0f : 1.0f) : 0.0f;
 
     /* Underwater optical profiles: water (cool shafts), slime (green), lava (amber/ember) */
     const bool uw_active = uw_state && uw_state->blend > 0.005f;
@@ -934,7 +1014,7 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
             VectorSet(uw_col, 0.92f, 0.34f, 0.08f);
             uw_dens = 0.0065f;
         }
-        VectorCopy(uw_col, out_ubo->media_underwater);
+        R_Fog_ColorToPipeline(uw_col, linear_pipe, out_ubo->media_underwater);
         out_ubo->media_underwater[3] = Q_clipf(uw_state->blend, 0.0f, 1.0f);
         out_ubo->media_underwater2[0] = uw_dens;
         out_ubo->media_underwater2[1] = (float)uw_state->liquid_type;
@@ -952,16 +1032,18 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     if (sun_active) {
         VectorCopy(ml_info->sun_dir, out_ubo->sun_dir_int);
         out_ubo->sun_dir_int[3] = ml_info->sun_intensity * vol_sun_int;
-        VectorCopy(ml_info->sun_color, out_ubo->sun_color_active);
+        R_Fog_ColorToPipeline(ml_info->sun_color, linear_pipe, out_ubo->sun_color_active);
         out_ubo->sun_color_active[3] = 1.0f;
-        VectorCopy(ml_info->sky_ambient, out_ubo->sky_ambient_pad);
+        R_Fog_ColorToPipeline(ml_info->sky_ambient, linear_pipe, out_ubo->sky_ambient_pad);
         out_ubo->sky_ambient_pad[3] = 0.14f;
     } else {
+        vec3_t def_sun = { 1.0f, 0.95f, 0.86f };
+        vec3_t def_amb = { 0.14f, 0.16f, 0.20f };
         VectorSet(out_ubo->sun_dir_int, 0.26f, 0.43f, -0.86f);
         out_ubo->sun_dir_int[3] = 0.0f;
-        VectorSet(out_ubo->sun_color_active, 1.0f, 0.95f, 0.86f);
+        R_Fog_ColorToPipeline(def_sun, linear_pipe, out_ubo->sun_color_active);
         out_ubo->sun_color_active[3] = 0.0f;
-        VectorSet(out_ubo->sky_ambient_pad, 0.14f, 0.16f, 0.20f);
+        R_Fog_ColorToPipeline(def_amb, linear_pipe, out_ubo->sky_ambient_pad);
         out_ubo->sky_ambient_pad[3] = 0.08f;
     }
 
@@ -1000,7 +1082,7 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
         dst->axis_y_flags[3] = src->absorbing_dark ? 1.0f : 0.0f;
         VectorCopy(src->axis[2], dst->axis_z_aniso);
         dst->axis_z_aniso[3] = src->anisotropy;
-        VectorCopy(src->color, dst->color_scatter);
+        R_Fog_ColorToPipeline(src->color, linear_pipe, dst->color_scatter);
         /* Dark/black absorbing fog contributes extinction only, zero scatter glow */
         dst->color_scatter[3] = src->absorbing_dark ? 0.0f : 1.0f;
     }
@@ -1017,6 +1099,7 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     g_vol.telemetry.temporal_active = temporal_ok;
     g_vol.telemetry.sun_active = sun_active;
     g_vol.telemetry.underwater_active = uw_active;
+    g_vol.telemetry.fog_replace_active = replace_active;
     return true;
 }
 
@@ -1062,10 +1145,11 @@ void R_Volumetrics_PrintReport(const char *backend_name)
                R_Volumetrics_ModeName((r_vol_mode_t)t->requested_mode), t->requested_mode,
                R_Volumetrics_ModeName((r_vol_mode_t)t->effective_mode), t->effective_mode,
                spec.label, t->quality, t->debug_mode);
-    Com_Printf("froxels=%ux%ux%u raymarch_steps=%u temporal=%d sun=%d underwater=%d local_vols=%u\n",
+    Com_Printf("froxels=%ux%ux%u raymarch_steps=%u temporal=%d sun=%d underwater=%d fog_replace=%d local_vols=%u\n",
                t->grid_w, t->grid_h, t->grid_d, t->raymarch_steps,
                t->temporal_active ? 1 : 0, t->sun_active ? 1 : 0,
-               t->underwater_active ? 1 : 0, t->local_volumes);
+               t->underwater_active ? 1 : 0, t->fog_replace_active ? 1 : 0,
+               t->local_volumes);
     Com_Printf("lru_pool slots=%u/%u allocs=%llu hits=%llu evictions=%llu vram=%.2f MiB\n",
                t->lru_slots_used, (unsigned)R_VOL_LRU_POOL_CAPACITY,
                (unsigned long long)t->lru_allocations,

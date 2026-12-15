@@ -6905,7 +6905,14 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         VK_World_HasLavaHeatHaze();
-    const bool split_for_liquids = liquid_refraction || deferred_caustics;
+    const bool vol_opaque_composite = !entity_overlay && draw_world &&
+        VK_PostProcess_CanCompositeVolOpaque() &&
+        ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
+        frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
+        VK_World_HasVolComposite();
+    VK_PostProcess_SetVolOpaqueComposited(vol_opaque_composite);
+    const bool split_for_liquids = liquid_refraction || deferred_caustics ||
+                                   vol_opaque_composite;
     const bool direct_linear_presentation = linear_scene &&
         (ctx->direct_scene_sample_active ||
          (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
@@ -6942,8 +6949,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool elide_msaa_depth_resolve = scene_multisampled &&
         !ctx->scene_single_sample_active &&
         !liquid_refraction && !depth_dof && !bloom_emission &&
-        !deferred_caustics && !depth_ssao && !depth_vol &&
-        ctx->scene_no_depth_resolve_render_pass;
+        !deferred_caustics && !vol_opaque_composite && !depth_ssao &&
+        !depth_vol && ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
         VK_Debug_RecordMSAADepthResolveElision();
@@ -7081,7 +7088,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
     if (draw_entities) {
-        if (transparent_world) {
+        if (vol_opaque_composite) {
+            VK_Entity_RecordOpaqueOnly(cmd, &ctx->scene_extent);
+        } else if (transparent_world) {
             VK_Entity_RecordBeforeLiquid(cmd, &ctx->scene_extent);
         } else {
             VK_Entity_Record(cmd, &ctx->scene_extent);
@@ -7127,7 +7136,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     if (split_for_liquids) {
         VK_LiquidDepthCopy_Record(cmd, frame);
-        if (deferred_caustics) {
+        if (deferred_caustics || vol_opaque_composite) {
             if (!linear_scene) {
                 VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -7143,14 +7152,23 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 ? ctx->scene_single_sample_load_render_pass
                 : ctx->scene_load_render_pass;
             vkCmdBeginRenderPass(cmd, &caustics_info, VK_SUBPASS_CONTENTS_INLINE);
-            VK_World_RecordDeferredCaustics(cmd, &ctx->scene_extent,
+            if (deferred_caustics) {
+                VK_World_RecordDeferredCaustics(cmd, &ctx->scene_extent,
+                                                liquid_scene_descriptor_set);
+            }
+            if (vol_opaque_composite) {
+                VK_World_RecordVolComposite(cmd, &ctx->scene_extent,
                                             liquid_scene_descriptor_set);
+                if (draw_entities) {
+                    VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
+                }
+            }
             if (!liquid_refraction) {
                 if (transparent_world) {
                     VK_World_RecordAlpha(cmd, &ctx->scene_extent,
                                          reflect_scene_set);
                 }
-                if (draw_entities && transparent_world) {
+                if (draw_entities && (transparent_world || vol_opaque_composite)) {
                     VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
                 }
                 VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);

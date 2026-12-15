@@ -26,6 +26,7 @@ int VK_Shadow_ActiveFilterSpec(void);
 bool VK_Shadow_ClusteredLightsActive(void);
 bool VK_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 bool VK_Shadow_HasActiveSurfaceFog(void);
+bool VK_Shadow_FogEnabled(void);
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color);
 void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,

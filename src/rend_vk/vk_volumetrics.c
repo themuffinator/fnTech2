@@ -1564,10 +1564,13 @@ void VK_Volumetrics_FillUniforms(float out_vol[4], float out_vol2[4])
     out_vol[2] = vk_vol.frame_ubo.depth_params[0];
     out_vol[3] = vk_vol.frame_ubo.depth_params[1];
 
+    const bool replace_active = vk_vol.frame_ubo.map_fog_params[0] > 0.5f;
     out_vol2[0] = vk_vol.frame_ubo.depth_params[2];
     out_vol2[1] = vk_vol.frame_ubo.depth_params[3];
-    out_vol2[2] = vk_vol.frame_ubo.limits_debug[2];
-    out_vol2[3] = 0.35f; /* skybox clarity preservation weight */
+    out_vol2[2] = replace_active
+        ? vk_vol.frame_ubo.map_fog_params[1]
+        : vk_vol.frame_ubo.limits_debug[2];
+    out_vol2[3] = replace_active ? -0.35f : 0.35f; /* negative signals fog_replace */
 }
 
 void VK_Volumetrics_Report_f(void)

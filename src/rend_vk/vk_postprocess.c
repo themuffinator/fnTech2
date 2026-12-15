@@ -3505,6 +3505,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.vol_zfar = depth_zfar;
     vk_postprocess.vol_scene_w = ssao_scene_w;
     vk_postprocess.vol_scene_h = ssao_scene_h;
+    R_Volumetrics_SetFrameContext(linear_pipe, VK_Shadow_FogEnabled());
     VK_Volumetrics_PrepareFrame(fd, R_MapLights_GetLastInfo(),
                                 &vk_postprocess.uw_state,
                                 ssao_scene_w, ssao_scene_h,
@@ -4750,6 +4751,45 @@ bool VK_PostProcess_UsesVolumetrics(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
         vk_postprocess.vol_active && vk_postprocess.final_pipeline;
+}
+
+bool VK_PostProcess_CanCompositeVolOpaque(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
+           vk_postprocess.vol_active &&
+           VK_Volumetrics_EffectiveMode() == R_VOL_MODE_FROXELS &&
+           vk_postprocess.vol_controls[1] < 0.5f;
+}
+
+void VK_PostProcess_SetVolOpaqueComposited(bool composited)
+{
+    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
+        !vk_postprocess.vol_active) {
+        return;
+    }
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (composited) {
+        VK_Shadow_SetVolumetrics(vk_postprocess.vol_controls,
+                                 vk_postprocess.vol2_controls,
+                                 vk_postprocess.vol_znear, vk_postprocess.vol_zfar,
+                                 vk_postprocess.vol_scene_w, vk_postprocess.vol_scene_h);
+        if (frame && frame->blur_kernel_mapped) {
+            vk_postprocess_blur_kernel_t *km = frame->blur_kernel_mapped;
+            km->vol[0] = 0.0f;
+        }
+    } else {
+        float disabled_vol[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        VK_Shadow_SetVolumetrics(disabled_vol,
+                                 vk_postprocess.vol2_controls,
+                                 vk_postprocess.vol_znear, vk_postprocess.vol_zfar,
+                                 vk_postprocess.vol_scene_w, vk_postprocess.vol_scene_h);
+        if (frame && frame->blur_kernel_mapped) {
+            vk_postprocess_blur_kernel_t *km = frame->blur_kernel_mapped;
+            memcpy(km->vol, vk_postprocess.vol_controls, sizeof(km->vol));
+            memcpy(km->vol2, vk_postprocess.vol2_controls, sizeof(km->vol2));
+        }
+    }
 }
 
 void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,

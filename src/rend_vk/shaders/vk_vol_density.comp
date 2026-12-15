@@ -26,6 +26,8 @@ layout(std140, set = 0, binding = 0) uniform VolumetricsBlock {
     vec4 v_media_global;
     vec4 v_media_height;
     vec4 v_media_height2;
+    vec4 v_media_height_end;
+    vec4 v_map_fog_params;
     vec4 v_media_underwater;
     vec4 v_media_underwater2;
     vec4 v_sun_dir_int;
@@ -81,23 +83,36 @@ vec3 vol_world_from_uv_z(vec2 uv, float lin_z) {
 vec4 vol_eval_media(vec3 wpos) {
     float noise_mod = 1.0;
     if (v_media_height2.z > 0.001) {
-        vec3 np = wpos * v_media_height2.w + vec3(v_view_origin.w * 0.08, v_view_origin.w * 0.05, -v_view_origin.w * 0.04);
+        vec3 np = wpos * v_media_height2.w + vec3(v_view_origin.w * 0.10, v_view_origin.w * 0.06, -v_view_origin.w * 0.05);
         float n = vol_noise3(np) * 0.65 + vol_noise3(np * 2.07 + vec3(7.3, 1.9, 4.1)) * 0.35;
-        noise_mod = mix(1.0, 0.55 + n * 0.90, v_media_height2.z);
+        noise_mod = mix(1.0, 0.50 + n * 1.00, v_media_height2.z);
     }
 
-    float sigma_t = v_media_global.a * noise_mod;
+    bool fog_replace = (v_map_fog_params.x > 0.5);
+    float map_noise = fog_replace ? mix(1.0, noise_mod, 0.45) : noise_mod;
+    float sigma_t = v_media_global.a * map_noise;
     vec3 sigma_s = v_media_global.rgb * sigma_t;
 
     if (v_media_height.a > 0.00001 && v_media_height2.y > 0.00001) {
         float h = max(wpos.z - v_media_height2.x, 0.0);
-        float hd = v_media_height.a * exp(-v_media_height2.y * h) * noise_mod;
+        float hd = v_media_height.a * exp(-min(v_media_height2.y * h, 80.0)) * map_noise;
+        float h_span = v_media_height_end.w - v_media_height2.x;
+        float h_frac = (abs(h_span) > 1e-4)
+            ? clamp((wpos.z - v_media_height2.x) / h_span, 0.0, 1.0)
+            : 0.0;
+        vec3 h_col = mix(v_media_height.rgb, v_media_height_end.rgb, h_frac);
+        if (v_map_fog_params.w > 1.5) {
+            vec3 hc = max(h_col, vec3(0.0));
+            h_col = mix(hc * (1.0 / 12.92),
+                        pow((hc + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+                        step(vec3(0.04045), hc));
+        }
         sigma_t += hd;
-        sigma_s += v_media_height.rgb * hd;
+        sigma_s += h_col * hd;
     }
 
-    if (v_media_underwater.a > 0.001) {
-        float uw_d = v_media_underwater2.x * v_media_underwater.a * mix(1.0, noise_mod, 0.65);
+    if (v_media_underwater.a > 0.004) {
+        float uw_d = v_media_underwater2.x * v_media_underwater.a * mix(1.0, noise_mod, 0.55);
         sigma_t += uw_d;
         sigma_s += v_media_underwater.rgb * uw_d;
     }
@@ -112,13 +127,12 @@ vec4 vol_eval_media(vec3 wpos) {
             dot(delta, v_volumes[i].axis_x_density.xyz),
             dot(delta, v_volumes[i].axis_y_flags.xyz),
             dot(delta, v_volumes[i].axis_z_aniso.xyz));
-        vec3 he = v_volumes[i].half_extents_pad.xyz;
-        vec3 ad = abs(local_p) - he;
-        if (ad.x >= 0.0 || ad.y >= 0.0 || ad.z >= 0.0) continue;
-        float feather = max(v_volumes[i].half_extents_pad.w, 1.0);
-        vec3 edge = clamp(-ad / feather, vec3(0.0), vec3(1.0));
-        float mask = edge.x * edge.y * edge.z;
-        mask = mask * mask * (3.0 - 2.0 * mask);
+        vec3 he = max(v_volumes[i].half_extents_pad.xyz, vec3(1.0));
+        vec3 q = abs(local_p) / he;
+        float m = max(q.x, max(q.y, q.z));
+        if (m >= 1.0) continue;
+        float feather = clamp(v_volumes[i].half_extents_pad.w, 0.05, 1.0);
+        float mask = smoothstep(1.0, max(1.0 - feather, 0.0), m);
         float ld = v_volumes[i].axis_x_density.w * mask * noise_mod;
         sigma_t += ld;
         sigma_s += v_volumes[i].color_scatter.rgb * (ld * v_volumes[i].color_scatter.w);
