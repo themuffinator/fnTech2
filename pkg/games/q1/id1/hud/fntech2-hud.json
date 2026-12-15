@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "profile": "q1",
+  "gamedir": "id1",
+  "hud": {
+    "aspect_anchor_default": "full",
+    "recommended_ultrawide_anchor": "16:9",
+    "safe_zone_min": 0.0,
+    "safe_zone_max": 0.1
+  }
+}

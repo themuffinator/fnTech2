@@ -3,7 +3,7 @@
 fnTech2 is a unified, engine-only source port built to appeal to **every id Tech
 2 player — from strict 1996–1998 purists and retro-hardware fans to competitive
 speedrunners and modern high-refresh remaster enthusiasts**. Currently spanning
-twenty profiles across seventeen id Tech 2 titles, it includes no game data,
+twenty-two profiles across nineteen id Tech 2 titles, it includes no game data,
 maps, models, sounds, or retail game modules — point it at your own legitimate
 installations (or run [`fntech2-launcher`](LAUNCHER.md) to discover them
 automatically) and fnTech2 reads them without modifying them.
@@ -30,7 +30,9 @@ pass `auto` for deterministic marker detection):
 | --- | --- | --- | --- |
 | Quake | `q1` | `quake`, `quake1`, `id1` | Retail Quake (`id1`), official mission packs (`hipnotic`, `rogue`), and QuakeC/CSQC mods |
 | Quake | `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | 2021 Quake Rerelease (`QuakeEX.kpf` + `id1/`, `dopa`, `mg1`) |
+| Quake | `qw` | `quakeworld`, `qworld`, `qwcl`, `qwsv` | QuakeWorld (`qw/` over `id1/`, Protocol `28`, `qwprogs.dat`) |
 | Quake | `hexen2` | `hx2`, `hexen-2`, `hexenii`, `hexen-ii` | Hexen II (`data1`), *Portal of Praevus* (`portals`), Hexen II Demo, and HexenC mods |
+| Quake | `hw` | `hexenworld`, `h2w`, `hwcl`, `hwsv` | HexenWorld (`hw/` + optional `portals/` over `data1/`, Protocols `24`–`26`, Siege) |
 | Quake II | `q2` | `quake2`, `q2-retail` | Classic retail Quake II (`3.05`–`3.20`/`3.21`), mission packs (`xatrix`, `rogue`, `ctf`), commercial expansions (*Zaero*, *Juggernaut*), and mods |
 | Quake II | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | Quake II | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |

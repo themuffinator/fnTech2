@@ -39,5 +39,7 @@ modules:
         url: https://github.com/themuffinator/fnTech2.git
         tag: v0.1.0
     post-install:
+      - python3 scripts/build_sidecar_pkg.py --output /app/bin/fntech2-pkg.fnz
+      - python3 scripts/player_manual.py --output /app/share/doc/fntech2/manual
       - install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.desktop /app/share/applications/io.github.themuffinator.fnTech2.desktop
       - install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.metainfo.xml /app/share/metainfo/io.github.themuffinator.fnTech2.metainfo.xml

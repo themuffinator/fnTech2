@@ -34,6 +34,8 @@ cp "$REPO_ROOT/docs/MIGRATION.md" "$APP_BUNDLE/Contents/Resources/MIGRATION.md"
 if [[ -f "$REPO_ROOT/.install/README.html" ]]; then
   cp "$REPO_ROOT/.install/README.html" "$APP_BUNDLE/Contents/Resources/README.html"
 fi
+python3 "$REPO_ROOT/scripts/build_sidecar_pkg.py" --output "$APP_BUNDLE/Contents/MacOS/fntech2-pkg.fnz"
+python3 "$REPO_ROOT/scripts/player_manual.py" --output "$APP_BUNDLE/Contents/Resources/manual"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

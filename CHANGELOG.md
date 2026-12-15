@@ -32,8 +32,8 @@ rules.
   opt-in Meson options (`build-game`, `build-rerelease-game`) for engine-only
   default builds, and add generated documentation, compatibility ledger,
   roadmap, and automated C/C++/Python test suites.
-- Expand the immutable profile catalog to **nineteen registered id Tech 2
-  profiles across seventeen titles**, all available in every build:
+- Expand the immutable profile catalog to **twenty-two registered id Tech 2
+  profiles across nineteen titles**, all available in every build:
   - **Quake & Hexen II family**: retail **Quake** (`q1`, `id1`/`hipnotic`/
     `rogue`, 64-bit-safe QuakeC v6 & FTE v7 + isolated `EXT_CSQC` `csprogs.dat`
     VM, `BSP29`/`2PSB`/`BSP2`/`BSPX`/`LIT2`, `effectinfo.txt`, `32768` dynamic
@@ -45,25 +45,39 @@ rules.
     [ecosystem](docs/fntech2/2026-12-12-q1-ecosystem-complete.md)), **Quake
     Rerelease** (`q1re`, `QuakeEX.kpf`, `$qc_*` localization, `dopa`/`mg1`,
     Nine Inch Nails OGG tracks, live-toggleable `r_q1_md5` GPU-skinned MD5
-    overrides, and quiet offline service boundary), and **Hexen II** (`hexen2`,
-    `data1`/`portals`, 8-hull BSP29, `RAPO` v50, `IDSP` v2, HexenC v6 VM with
-    118 builtins, 6-hull physics & `movechain`, hub persistence, `H2_CE_*`,
-    Protocols `18`/`19`, fixture-verified;
-    [record](docs/fntech2/2026-12-13-hexen2-support.md)).
+    overrides, and fail-closed optional online boundary passing `ONL-02`),
+    **QuakeWorld** (`qw`, `qw/` over `id1/`, `qwprogs.dat` CRC `54730`,
+    Protocol `28` UDP `27500`, `QW_PlayerMove`, `.qwd` demos, and live
+    bidirectional Protocol `28` interop with FTEQW64 and ezQuake), **Hexen II**
+    (`hexen2`, `data1`/`portals`, 8-hull BSP29, `RAPO` v50, `IDSP` v2, HexenC
+    v6 VM with 118 builtins, 6-hull physics & `movechain`, hub persistence,
+    `H2_CE_*`, Protocols `18`/`19`, fixture-verified;
+    [record](docs/fntech2/2026-12-13-hexen2-support.md)), and **HexenWorld**
+    (`hw`, `hw/` + optional `portals/` over `data1/`, `hwprogs.dat` 5 official
+    CRCs / 121 builtins, Raven static Huffman Protocols `24`–`26` UDP `26950`,
+    Siege mode & 6th *Dwarf* class, `.qwd` demos, fixture-verified).
   - **Quake II core & official releases**: classic **Quake II** (`q2`, retail
     `3.20` `baseq2`/`xatrix`/`rogue`/`ctf`, full retail *Zaero* and 1998
     *Juggernaut* commercial expansions with Yamagi `<map>@<crc>.ent` mapfixes
-    and VFS `.cin` streaming, retail classic `137,216 B` `.sv2` saves, demos
-    `26`–`34` + MVD/GTV, bidirectional Protocol `34` interop with retail
-    `quake2.exe`; [classic/demo/test](docs/fntech2/2026-12-12-q2-classic-demo-test-compatibility.md),
-    [Zaero & Juggernaut](docs/fntech2/2026-12-13-zaero-and-juggernaut-support.md)),
+    and VFS `.cin` streaming, exhaustive `109/109` retail map sweep,
+    bidirectional retail `137,216 B` `.sv2` saves on both OpenGL & Vulkan,
+    25+ classic mods + opt-in `fs_allow_pk3` HD packs, demos `26`–`34` +
+    MVD/GTV, bidirectional Protocol `34` interop with retail `quake2.exe`;
+    [classic/demo/test](docs/fntech2/2026-12-12-q2-classic-demo-test-compatibility.md),
+    [Zaero & Juggernaut](docs/fntech2/2026-12-13-zaero-and-juggernaut-support.md),
+    [Q2CL completion](docs/fntech2/2026-12-14-q2cl01-q2cl02-q2cl03-completion.md)),
     **Quake II Demo** (`q2-demo`), **Quake II Test** (`q2-test`, October 1997
     pre-release `4 / 4` gates `PASS` with isolated 42-import API v1 proxy and
-    Protocol `25` demos), and **Quake II Rerelease** (`q2re`, `6 / 8` gates
-    `PASS` with stock `game_x64.dll`, `Q2Game.kpf`, all 5 campaigns up to
-    `35.6 MB` `QBSP`, 20-weapon radial wheel + DOF, `SSV2` saves, KEX
-    `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO`
-    interop; [record](docs/fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)).
+    Protocol `25` demos), **Quake II Rerelease** (`q2re`, `7 / 8` gates `PASS`
+    with stock `game_x64.dll`, `Q2Game.kpf`, all 5 campaigns up to `35.6 MB`
+    `QBSP`, 20-weapon radial wheel + DOF, `SSV2` saves, KEX `2022`/`2023` +
+    `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and fail-closed
+    optional online boundary passing `ONL-02`;
+    [record](docs/fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)),
+    and **KMQuake2 / Lazarus** (`kmq2`, closing `Q2CL-03` with generalized
+    32/64-bit `kmq2_proxy` across `11/11` real DLLs, `.pk3` + `basegame`..
+    `basegame3`, zlib `.savz`, `.arena` + `levelshots/`, and OpenGL/Vulkan
+    world + model `.script` shader parity).
   - **Commercial id Tech 2 licensees**: **SiN / SiN Gold** (`sin`, `SPAK`/`SRPK`
     `.sin`, `RBSP` v1, `.swl`, `SDEF`/`SBM`/`SAM`, `SPRT`, `.mus`, 90-slot
     `GetGameApi` v13/v14 `sin_proxy`; [record](docs/fntech2/2026-12-13-sin-support.md)),
@@ -140,10 +154,47 @@ rules.
   boost, and 12-voice combat/audio-envelope **haptics** with gyro dampening
   ([input rework](docs/fntech2/2026-12-12-input-system-rework.md),
   [INP-02](docs/fntech2/2026-12-13-inp02-gyro-flickstick-haptics.md)).
-- Add clean-room runtime **Recast/Detour navmesh + 3D `VolumeNav` + bot brain**
-  behind `inc/server/bot_api.h`, unified multi-arch `win64`+`win32`
-  **`fntech2-launcher`** auto-dispatch with inline Mod/Map/Skill pickers,
-  multi-master filtered Server Browser, interactive `.dm2` scrubbing, POSIX
-  `0644` `game.so` / Mach-O / Steam Deck / MoltenVK support, audited engine-only
-  `scripts/package_release.py` + `packaging/` manifests, and `docs/MIGRATION.md`
-  ([ecosystem record](docs/fntech2/2026-12-12-q2-defacto-ecosystem-and-distribution.md)).
+- Complete **`PERF-01`–`PERF-13`** (adding progressive texture mip streaming,
+  unified 5-category `listAssetResidency`, adaptive shadow tiers with dual-
+  watermark VRAM auto-budgeting, per-face cube invalidation, and copy-free
+  dual-cube point shadows;
+  [PERF-13](docs/fntech2/2026-12-14-perf13-residency-mip-streaming-and-shadows.md))
+  and **`REND-01`–`REND-04` / `REND-06`–`REND-20`** across OpenGL and Vulkan
+  (linear HDR + OS HDR output, unified legacy + PBR with SSS/clearcoat/rain
+  wetness, realtime lighting & Sun CSM, compute-froxel volumetrics, composable
+  14-tier retro hardware & NTSC/LCD/Monochrome display signals, Forward+ Hi-Z
+  SSR & contact shadows, projected cookies/gobos/IES & coronas, 1-bounce
+  portals/mirrors, blue-noise Vogel-disk PCF & 3D strip-LUT grading, CAS &
+  opt-in TAA, crease-preserving subdivision & `glTF 2.0` replacements, enhanced
+  optical liquids, player outlines/rimlights, and colored pickups/weapons;
+  [REND-14..20](docs/fntech2/2026-12-14-rend14-to-rend20-modern-rendering-extensions.md)).
+- Complete **`AUD-01`–`AUD-04`** (100% of audio gates: ray-traced wall/door/
+  liquid occlusion, air absorption, Doppler, speaker modes & named HRTF sets,
+  UI dry bus, `fntech2-audiozonesc` + `.azb` BSP acoustic zones, bounded LRU
+  audio budgets & async stream decoding, and universal closed captions with
+  `s_dialogueVolume`; [record](docs/fntech2/2026-12-14-audio-gates-closure.md)),
+  **`BOT-01`–`BOT-02`** (100% of bot gates: multi-bot soak & `.fnnav` cache
+  qualification, DM/TDM/CTF/Freeze Tag/Horde/Co-op, classic & mission-pack
+  support, Start Server UI; [BOT-01](docs/fntech2/2026-12-15-bot01-soak-qualification.md),
+  [BOT-02](docs/fntech2/2026-12-14-bot02-gametype-classic-and-menu.md)),
+  **`CORE-05`** (100% of core gates: `fs_cachepath` cache/data separation, OS
+  Pictures/Videos routing, fail-closed `paths`/`open*Folder`/`cache_clear`,
+  and Classic + Modern Files & Storage UI with native SDL3 folder picker;
+  [record](docs/fntech2/2026-12-15-core05-files-and-storage.md)), **`INP-03`**
+  (`1–8 kHz` mouse coalescing, opt-in presentation-only `in_lateLook`,
+  multi-pad auto-handover + virtual-twin guard + SP disconnect pause +
+  low-battery HUD notice, built-in RmlUi OSK, and interactive Controller Test
+  Panel; [record](docs/fntech2/2026-12-15-inp03-input-hygiene-and-controller-ux.md)),
+  **`UXLN-06`** (passing all 288 `rmlui_bench` budgets with zero-reflow stacked
+  Settings tabs, async RML/RCSS prefetch, and symmetric OpenGL/Vulkan GPU 2D
+  SDF rounded-panel shaders + bounded offscreen layer pools;
+  [record](docs/fntech2/2026-12-15-uxln06-rmlui-optimization-budgets.md)),
+  **`UXLN-08`** (`scr_hud_aspect` ultrawide anchoring, 4-digit auto-squeeze &
+  128×128 HD HUD scaling, archived viewmodel cvars + `r_gunfov`, zero-asset GPU
+  SDF vector crosshairs `cl_crosshair_vector 0..5`, SP speedrun telemetry,
+  `^0`–`^9` HUD/console colors, timestamped auto-named screenshots, and launcher
+  drag-and-drop mod install, per-mod presets, and guided Companion GPL
+  Game-Module Manager; [record](docs/fntech2/2026-12-15-uxln08-hud-crosshair-launcher-ux.md)),
+  and **`REL-03`** (deterministic profile-scoped `fntech2-pkg.fnz` engine
+  sidecar archive, plain-language player guides, searchable dark/light offline
+  HTML `manual/`, and PE/ELF/layout release verification tooling).

@@ -32,6 +32,7 @@ common_src = [
   'src/common/heretic2_assets.c',
   'src/common/heretic2_proto.c',
   'src/common/arena.c',
+  'src/common/sidecar_pkg.c',
   'src/common/storage.c',
   'src/common/jobs.c',
   'src/common/kmq2_script.c',
@@ -1985,6 +1986,22 @@ if get_option('unit-tests')
     install: false,
   )
   test('core_features_tests', core_features_tests)
+
+  sidecar_pkg_deps = [cc.find_library('m', required: false)]
+  sidecar_pkg_c_args = common_args + ['-DFNTECH2_SIDECAR_TEST_ONLY=1']
+  if zlib.found()
+    sidecar_pkg_deps += zlib
+    sidecar_pkg_c_args += ['-DUSE_ZLIB=1']
+  endif
+  sidecar_pkg_tests = executable('sidecar_pkg_tests',
+    'tests/sidecar_pkg_tests.c',
+    'src/common/sidecar_pkg.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: sidecar_pkg_c_args,
+    dependencies: sidecar_pkg_deps,
+    install: false,
+  )
+  test('sidecar_pkg_tests', sidecar_pkg_tests)
 
   window_management_tests = executable('window_management_tests',
     'tests/window_management_tests.c',

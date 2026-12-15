@@ -22,6 +22,7 @@ GNU General Public License for more details.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/sidecar_pkg.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -544,6 +545,15 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
         if (len > 0 && buf) {
             R_MapLights_ParseJson((const char *)buf, &r_map_lights);
             FS_FreeFile(buf);
+        } else {
+            if (buf)
+                FS_FreeFile(buf);
+            void *sc_buf = NULL;
+            size_t sc_len = 0;
+            if (FS_SidecarPkg_LoadFile(sidecar_path, &sc_buf, &sc_len) && sc_buf && sc_len > 0) {
+                R_MapLights_ParseJson((const char *)sc_buf, &r_map_lights);
+            }
+            FS_SidecarPkg_Free(sc_buf);
         }
 #endif
     }

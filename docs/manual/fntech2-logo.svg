@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="fnTech2 emblem">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#172029"/>
+      <stop offset="100%" stop-color="#090d12"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)" stroke="#32485c" stroke-width="4"/>
+  <rect x="24" y="22" width="80" height="6" rx="3" fill="url(#amber)" opacity="0.45"/>
+  <!-- Bold F -->
+  <path d="M26 38h36v11H38v12h20v11H38v26H26V38z" fill="#eef5fa"/>
+  <!-- Bold geometric 2 -->
+  <path d="M68 49c0-6.5 5.2-11 13-11h10c7.8 0 13 4.8 13 12.2 0 5.5-2.6 9.8-8.2 13.8L81 74.5V87h23v11H68V70.5l19.2-13.8c3-2.1 4.4-4 4.4-6.3 0-2.5-1.8-4.2-4.7-4.2H80c-3.1 0-4.8 1.6-4.8 4.4H68V49z" fill="url(#amber)"/>
+</svg>

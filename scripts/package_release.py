@@ -10,6 +10,7 @@ under a single root fntech2-launcher.exe.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import os
 import re
@@ -22,6 +23,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import player_manual
+import sidecar_pkg
 
 # Extensions that must never appear in an engine-only fnTech2 release archive.
 FORBIDDEN_EXTENSIONS = {
@@ -250,34 +256,71 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _audit_fnz_bytes(label: str, raw: bytes) -> list[str]:
+    violations: list[str] = []
+    with tempfile.NamedTemporaryFile(suffix=".fnz", delete=False) as tf:
+        tmp_path = Path(tf.name)
+        tf.write(raw)
+    try:
+        sidecar_pkg.validate_sidecar_archive(tmp_path, required_assets=None)
+    except (OSError, zipfile.BadZipFile, ValueError) as exc:
+        violations.append(f"invalid engine sidecar archive {label}: {exc}")
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return violations
+
+
 def audit_directory(root_dir: Path) -> list[str]:
     violations: list[str] = []
     for p in sorted(root_dir.rglob("*")):
         if p.is_file():
             rel = p.relative_to(root_dir).as_posix()
             violations.extend(audit_entry_name(rel))
+            if p.suffix.lower() == ".fnz":
+                try:
+                    sidecar_pkg.validate_sidecar_archive(p, required_assets=None)
+                except (OSError, zipfile.BadZipFile, ValueError) as exc:
+                    violations.append(f"invalid engine sidecar archive {rel}: {exc}")
     return violations
 
 
 def audit_archive(archive_path: Path) -> list[str]:
     violations: list[str] = []
     name_lower = archive_path.name.lower()
+    if name_lower.endswith(".fnz"):
+        try:
+            sidecar_pkg.validate_sidecar_archive(archive_path)
+        except (OSError, zipfile.BadZipFile, ValueError) as exc:
+            violations.append(f"invalid engine sidecar archive {archive_path.name}: {exc}")
+        return violations
     if name_lower.endswith(".zip"):
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
                 if not info.is_dir():
                     violations.extend(audit_entry_name(info.filename))
+                    if info.filename.lower().endswith(".fnz"):
+                        violations.extend(_audit_fnz_bytes(info.filename, zf.read(info)))
     elif name_lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar")):
         with tarfile.open(archive_path, "r:*") as tf:
             for member in tf.getmembers():
                 if member.isfile():
                     violations.extend(audit_entry_name(member.name))
+                    if member.name.lower().endswith(".fnz"):
+                        extracted = tf.extractfile(member)
+                        if extracted is not None:
+                            violations.extend(_audit_fnz_bytes(member.name, extracted.read()))
     else:
         violations.append(f"unsupported archive format for audit: {archive_path}")
     return violations
 
 
-def _copy_doc_files(repo_root: Path, dest_dir: Path) -> None:
+def _copy_doc_files(
+    repo_root: Path,
+    dest_dir: Path,
+    *,
+    include_sidecar: bool = True,
+    include_manual: bool = True,
+) -> None:
     doc_map = [
         (repo_root / ".install" / "README.html", dest_dir / "README.html"),
         (repo_root / "LICENSE", dest_dir / "LICENSE"),
@@ -289,6 +332,18 @@ def _copy_doc_files(repo_root: Path, dest_dir: Path) -> None:
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+
+    pkg_dir = repo_root / "pkg"
+    if include_sidecar and pkg_dir.is_dir():
+        sidecar_pkg.write_sidecar_archive(
+            dest_dir / sidecar_pkg.SIDECAR_ARCHIVE_NAME,
+            package_root=pkg_dir,
+            required_assets=sidecar_pkg.DEFAULT_REQUIRED_ASSETS,
+        )
+
+    manual_theme = repo_root / "docs" / "manual"
+    if include_manual and manual_theme.is_dir():
+        player_manual.build_manual(dest_dir / player_manual.MANUAL_DIR_NAME, root=repo_root)
 
 
 def _should_skip_dev_file(path: Path, include_symbols: bool) -> bool:
@@ -353,6 +408,30 @@ def _copy_runtime_tree(
     return copied
 
 
+def _posix_mode_for_packaged_file(file_path: Path) -> int:
+    """Return deterministic POSIX permission bits (0755 for executables/scripts, 0644 otherwise)."""
+    suffix = file_path.suffix.lower()
+    if suffix in {".sh", ".exe", ".dll", ".so", ".dylib"}:
+        return 0o755
+    try:
+        with file_path.open("rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        head = b""
+    if head == b"\x7fELF" or head.startswith(b"#!") or head in {
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xbe\xba\xfe\xca",
+    }:
+        return 0o755
+    if os.name != "nt" and (file_path.stat().st_mode & 0o111):
+        return 0o755
+    return 0o644
+
+
 def _write_zip_from_dir(stage_dir: Path, output_path: Path, prefix: str = "") -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -363,19 +442,30 @@ def _write_zip_from_dir(stage_dir: Path, output_path: Path, prefix: str = "") ->
             arcname = f"{prefix}/{rel}" if prefix else rel
             zinfo = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
             zinfo.compress_type = zipfile.ZIP_DEFLATED
-            zinfo.external_attr = (file_path.stat().st_mode & 0xFFFF) << 16
+            mode = _posix_mode_for_packaged_file(file_path)
+            zinfo.external_attr = (0o100000 | mode) << 16
             zf.writestr(zinfo, file_path.read_bytes())
 
 
 def _write_targz_from_dir(stage_dir: Path, output_path: Path, prefix: str = "") -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(output_path, "w:gz") as tf:
-        for file_path in sorted(stage_dir.rglob("*")):
-            if not file_path.is_file():
-                continue
-            rel = file_path.relative_to(stage_dir).as_posix()
-            arcname = f"{prefix}/{rel}" if prefix else rel
-            tf.add(file_path, arcname=arcname, recursive=False)
+    with output_path.open("wb") as raw_fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, compresslevel=9, mtime=0) as gz_fh:
+            with tarfile.open(fileobj=gz_fh, mode="w") as tf:
+                for file_path in sorted(stage_dir.rglob("*")):
+                    if not file_path.is_file():
+                        continue
+                    rel = file_path.relative_to(stage_dir).as_posix()
+                    arcname = f"{prefix}/{rel}" if prefix else rel
+                    ti = tf.gettarinfo(file_path, arcname=arcname)
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = ""
+                    ti.gname = ""
+                    ti.mtime = 1767225600
+                    ti.mode = _posix_mode_for_packaged_file(file_path)
+                    with file_path.open("rb") as src_fh:
+                        tf.addfile(ti, src_fh)
 
 
 def build_unified_windows(

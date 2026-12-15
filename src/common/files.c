@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/sidecar_pkg.h"
 #include "common/storage.h"
 #include "common/fs_index.h"
 #include "common/game_manager.h"
@@ -5484,6 +5485,7 @@ void FS_Shutdown(void)
         return;
     }
 
+    FS_SidecarPkg_Shutdown();
     FS_Storage_Shutdown();
 
     // close file handles
@@ -6260,6 +6262,7 @@ void FS_Init(void)
     fs_game_changed(fs_game);
 
     FS_Storage_Init();
+    FS_SidecarPkg_Init();
 
     Com_Printf("-----------------------\n");
 

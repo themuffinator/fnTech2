@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "profile": "q2re",
+  "entries": {
+    "misc/secret": { "speaker": "", "text": "[Secret area discovered]", "category": "sfx" },
+    "misc/pc_up": { "speaker": "Computer", "text": "[Field computer updated]", "category": "dialogue" },
+    "misc/talk": { "speaker": "Comms", "text": "[Incoming transmission chime]", "category": "dialogue" },
+    "items/damage": { "speaker": "", "text": "[Quad Damage activated]", "category": "sfx" },
+    "items/protect": { "speaker": "", "text": "[Invulnerability activated]", "category": "sfx" },
+    "items/pkup": { "speaker": "", "text": "[Item acquired]", "category": "sfx" },
+    "items/n_health": { "speaker": "", "text": "[Health restored]", "category": "sfx" },
+    "doors/dr1_strt": { "speaker": "", "text": "[Mechanical door opens]", "category": "sfx" }
+  }
+}

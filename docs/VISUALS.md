@@ -1,0 +1,93 @@
+# Visuals, Experience Presets, Crosshairs, and HUD
+
+fnTech2 does not force a single visual style. Whether you want strict 1996–1998
+software or 3dfx purism, clean high-visibility competitive clarity, or modern
+lighting, PBR materials, and volumetric fog, you can switch styles live in one
+click or fine-tune each option individually.
+
+## Experience presets
+
+Open **Settings → Presets** (or run `preset <name>` in the [Console](CONSOLE.md))
+to switch cleanly across the full spectrum:
+
+| Preset | Designed for |
+| --- | --- |
+| `vanilla` | Authentic retail presentation, classic lighting and menus, zero modern post-processing |
+| `software` | 1997 256-color palette quantization and ordered Bayer dithering (`r_retro_software 1`) |
+| `voodoo2` | 3dfx Voodoo2 16-bit RGB565 color depth and 4×1 DAC post-filter look |
+| `psx` | PlayStation 1 vertex snap and affine texture warping aesthetic |
+| `n64` | Nintendo 64 3-point texture filtering and VI anti-aliasing aesthetic |
+| `crt` | Composable aperture/shadow-mask CRT curvature, scanlines, and phosphor glow (`r_crt`) |
+| `lowpower` | Older laptops, integrated GPUs, and 32-bit systems prioritizing smooth FPS and low VRAM |
+| `competitive` | High-FPS visibility with bloom, DOF, motion blur, and camera bob disabled |
+| `balanced` | Crisp modern OpenGL/Vulkan defaults suited for most desktop GPUs |
+| `quality` | High-resolution shadowmaps, enhanced liquids, soft particles, and ambient lighting |
+| `ultra` | Full modern visual feature set: PBR materials, SSR, volumetrics, and maximum shadow detail |
+
+Additional composable retro hardware and signal stages — including Rendition
+Verite, Matrox Mystique, PowerVR, NTSC Composite/S-Video chroma (`r_signal_ntsc`),
+1998 TFT LCD subpixels/ghosting (`r_display_lcd`), and Monochrome Amber/Green/White
+CRT (`r_display_mono`) — can also be mixed freely from the Video menus.
+
+## Modern lighting, liquids, and atmosphere
+
+All modern graphics features work symmetrically on both OpenGL and Vulkan and
+cost nothing when disabled:
+
+- **Lighting modes (`r_lighting_mode`):** Choose `classic` (authentic lightmaps
+  plus dynamic lights), `hybrid` (lightmaps enhanced with modern shadow-casting
+  lights and sun shadows), or `realtime`.
+- **Enhanced liquids (`r_liquid`, `r_warp_refraction`, `r_liquid_lightmaps`):**
+  Perspective-correct 3D wave refraction with chromatic dispersion, Beer-Lambert
+  depth absorption, Fresnel reflections, animated shoreline foam, and
+  interactive water wakes and explosion ripples (`r_liquidRipples`).
+- **PBR materials and volumetrics:** Opt in to `r_pbr 1`, `r_parallax 1`, and
+  `r_volumetrics 1` (raymarched) or `2` (compute froxels) for volumetric light
+  shafts and local fog volumes.
+- **Stylized cel shading:** Enable `gl_celshading` / `vk_celshading` alongside
+  quantized light bands (`r_celShadingSteps`) and optional world depth outlines
+  (`r_celShadingWorld`).
+- **Remastered MD5 models:** On `q2re` and `q1re`, toggle Nightdive remastered
+  MD5 models live (`gl_md5_use 1|0` on `q2re`, `r_q1_md5 1|0` on `q1re`).
+
+## Competitive visibility and accessibility
+
+- **Player highlights (`cl_playerHighlight`):** Optional client-only rim-light
+  and/or stencil outlines on multiplayer and co-op players with distinct
+  teammate, enemy, and FFA colors (off in classic/retro presets).
+- **Colored pickups and held weapons:** Optional tinting for weapons, armor, and
+  powerups across `q1`, `q1re`, `q2`, and `q2re` so items remain legible in dark
+  arenas.
+- **Motion comfort:** Set `bobskip 1` to disable camera walk bobbing and scale
+  screen shake down with `cl_viewShake` (`0.0` to `1.0`).
+
+## Resolution-independent vector crosshairs
+
+In addition to classic image crosshairs (`crosshair`, `crosshair_image`),
+fnTech2 renders zero-asset GPU SDF vector crosshairs that stay razor-sharp at
+every resolution from 720p to 4K on both OpenGL and Vulkan:
+
+| Setting | Values | What it controls |
+| --- | --- | --- |
+| `cl_crosshair_vector` | `0`–`5` | `0` off (classic crosshair), `1` classic cross, `2` dot, `3` circle-dot, `4` T-cross, `5` brackets |
+| `cl_crosshair_size` | float | Arm length / radius in logical pixels |
+| `cl_crosshair_thickness` | float | Line stroke width |
+| `cl_crosshair_gap` | float | Center gap between arms |
+| `cl_crosshair_outline` | float | Crisp dark outline thickness for contrast against bright skies |
+| `cl_crosshair_dot` | `0` / `1` | Optional center dot |
+| `cl_crosshair_color` / `cl_crosshair_alpha` | hex / float | Crosshair tint and opacity |
+| `cl_crosshair_dynamic` | `0` / `1` | Subtle movement spread feedback |
+
+## Viewmodel tuning and SP HUD telemetry
+
+- **Viewmodel position & FOV:** Tune `cl_gunfov` (or synced alias `r_gunfov`),
+  `hand` (`0` right, `1` left, `2` center), and fine offsets `cl_gunx`,
+  `cl_guny`, `cl_gunz` directly in **Settings → Gameplay** (saved automatically).
+- **Corner telemetry overlays:** Toggle `scr_showfps 1`, `scr_showframetime 1`,
+  `scr_showspeed 1` (horizontal speed in units/sec), `scr_showtimer 1` (level
+  timer), and `scr_showkills 1` (kills and secrets progress) across profiles,
+  automatically anchored inside `scr_hud_aspect`.
+- **Modern RmlUi menus:** Keep classic menus (`ui_backend classic`, default,
+  zero overhead) or switch live to the HiDPI RmlUi 6.3 interface
+  (`ui_backend modern`) with native controller navigation and an interactive
+  **Controller Test Panel** under **Settings → Controls**.

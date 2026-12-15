@@ -24,11 +24,15 @@ per-mod config isolation).
    need to copy files into your Steam, GOG, or retail game folders).
 2. Double-click **`fntech2-launcher.exe`** in the root folder.
 3. The launcher automatically discovers your read-only Steam, GOG, Xbox, and
-   local installations across all twenty id Tech 2 profiles and dispatches
+   local installations across all twenty-two id Tech 2 profiles and dispatches
    the matching `win64/fntech2.exe` (for 64-bit and architecture-neutral
    titles) or `win32/fntech2.exe` (for 32-bit retail DLL titles) automatically.
-4. Select any card to choose a **Mod**, **Map**, and **Skill** inline before
-   clicking **Launch**.
+4. Select any card to choose a **Mod**, **Map**, and **Skill** inline, drop a
+   `.zip`/`.pk3`/`.pkz` mod archive onto the window to install it safely into
+   your isolated `homedir`, or manage saved per-mod presets and optional
+   user-supplied GPL companion modules before clicking **Launch**.
+5. Open `manual/index.html` (or `README.html`) inside the extracted folder at
+   any time for the searchable offline player manual.
 
 ---
 
@@ -130,13 +134,20 @@ per-mod config isolation).
   while 64-bit `kmq2gamex64.{dll,so,dylib}` runs on x64 builds — with shared
   `.script` materials, `.roq`/`.cin` cinematics, VFS OGG music, and OpenGL &
   Vulkan parity.
-- **General KMQuake2 / Lazarus mods:** Classic `q2` flags KMQuake2-ABI modules
-  honestly as `kmq2 ABI` rather than misloading them; a dedicated general
-  `kmq2` / Lazarus campaign profile (`Q2CL-03`) is tracked on the
-  [Development Roadmap](fntech2/ROADMAP.md).
+- **General KMQuake2 / Lazarus mods:** Use the dedicated `kmq2` profile
+  (`+set com_gameProfile kmq2` or the launcher's KMQuake2 companion card) for
+  KMQuake2 `0.20`–`0.21` and Lazarus campaigns, `.pk3` + `basegame`..`basegame3`
+  layering, zlib `.savz` saves, `.arena` + `levelshots/`, and OpenGL/Vulkan
+  `.script` shaders (`Q2CL-03` closed). Classic `q2` continues to flag
+  KMQuake2-ABI modules honestly as `kmq2 ABI` rather than misloading them.
 
-## Migrating from Hammer of Thyrion (Hexen II) & Commercial / Standalone id Tech 2 Installs
+## Migrating from Hammer of Thyrion (Hexen II / HexenWorld), QuakeWorld & Commercial / Standalone id Tech 2 Installs
 
+- **QuakeWorld (`qw`) & HexenWorld (`hw`):** Both run on fnTech2's
+  architecture-neutral 64-bit-safe QuakeC/HexenC VMs (`qw/` over `id1/` on
+  Protocol `28` UDP `27500`; `hw/` + optional `portals/` over `data1/` on
+  Huffman Protocols `24`–`26` UDP `26950`), with `.qwd` demo support and
+  companion cards in `fntech2-launcher`.
 - **Hexen II (`hexen2`):** Runs on fnTech2's architecture-neutral HexenC VM
   (`data1/`, `-portals` for *Portal of Praevus*, Protocols `18`/`19`, UDP
   `26900`). Currently fixture-verified awaiting user-supplied retail testing;
@@ -181,9 +192,17 @@ per-mod config isolation).
 - **Profile isolation:** Selecting one game profile (`q1`, `q2`, `q2re`,
   `heretic2`, `ufoai`, etc.) never alters another profile's configs, archive
   rules, protocols, or saves.
-- **Read-only installs:** fnTech2 never writes into Steam, GOG, Xbox, or CD
-  install directories.
+- **Read-only installs & separated caches:** fnTech2 never writes into Steam,
+  GOG, Xbox, or CD install directories. Regenerable caches (`fs_cachepath`) stay
+  separate from configs and saves, screenshots/videos route to OS Pictures and
+  Videos by default (`fs_screenshotPath` / `fs_videoPath`), and **Settings →
+  Files & Storage** exposes active paths, folder openers, native folder pickers,
+  and a safe regenerable-cache cleaner.
 - **Portable mode:** Create an empty `portable.txt` next to the binary (or
-  pass `+set fs_portable 1`) to keep all writable files beside the engine.
-- **Engine-only releases:** Every official release archive is automatically
-  audited by `scripts/package_release.py` and shipped with `SHA256SUMS.txt`.
+  pass `+set fs_portable 1`) to keep all writable files, caches, and media
+  beside the engine.
+- **Engine-only releases & offline manual:** Every official release archive is
+  mechanically audited by `scripts/package_release.py` and
+  `scripts/verify_release_layout.py`, bundles the deterministic engine sidecar
+  package (`fntech2-pkg.fnz`) and searchable offline HTML manual (`manual/`),
+  and ships with `SHA256SUMS.txt`.

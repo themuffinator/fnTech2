@@ -1,6 +1,6 @@
 {
   "version": "@VERSION@",
-  "description": "Unified engine-only id Tech 2 source port for purists and modern players alike (19 profiles across 17 titles).",
+  "description": "Unified engine-only id Tech 2 source port for purists and modern players alike (22 profiles across 19 titles).",
   "homepage": "https://github.com/themuffinator/fnTech2",
   "license": "GPL-2.0-or-later",
   "architecture": {

@@ -1,0 +1,106 @@
+{
+  "record": "2026-12-15-rel03-sidecar-manual-and-release-packaging",
+  "record_date": "2026-12-15",
+  "roadmap_tasks_closed": [
+    "REL-03"
+  ],
+  "roadmap_tasks_advanced": [
+    "REL-01",
+    "REL-02"
+  ],
+  "verdict": "PASS",
+  "sidecar_package": {
+    "filename": "fntech2-pkg.fnz",
+    "entries": 7,
+    "sha256_windows": "e4116007e9be22a7013caa88d98dfaee9b7e579ca767bbc1288accab552d4542",
+    "sha256_linux": "e4116007e9be22a7013caa88d98dfaee9b7e579ca767bbc1288accab552d4542",
+    "cross_os_bit_identical": true,
+    "mounted_in_fs_searchpaths": false
+  },
+  "player_manual": {
+    "guides_added": [
+      "docs/DISPLAY.md",
+      "docs/AUDIO.md",
+      "docs/CONSOLE.md",
+      "docs/SCREENSHOTS.md",
+      "docs/VISUALS.md",
+      "docs/ENTITY_EDITOR.md"
+    ],
+    "rendered_files": 17,
+    "broken_links": 0
+  },
+  "automated_tests": [
+    {
+      "platform": "windows-x64",
+      "build_dir": "meson/build/win64-dev",
+      "suites": [
+        "sidecar_pkg_tests",
+        "core_features_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "suites": [
+        "sidecar_pkg_tests",
+        "core_features_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "linux-x64-wsl2",
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "suites": [
+        "sidecar_pkg_tests",
+        "core_features_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-python",
+      "suites": [
+        "tests/sidecar_pkg_tests.py",
+        "tests/player_manual_tests.py",
+        "tests/package_release_tests.py",
+        "tests/online_provider_source_tests.py",
+        "tests/generate_docs_tests.py",
+        "tests/docs_links_tests.py",
+        "tests/roadmap_contract_tests.py"
+      ],
+      "result": "PASS"
+    }
+  ],
+  "release_archives": {
+    "windows_unified_zip": {
+      "file": "fntech2-0.1.0-windows-unified.zip",
+      "sha256": "4325f5c76f62127ad3e84c0b6dcbe980973e99d6604cc7522d637293e2a1b2b1",
+      "files": 41,
+      "audit": "PASS",
+      "layout": "PASS",
+      "pe_runtime_deps": "PASS (8 PEs)",
+      "fresh_extract_win64_q2re_sidecar_entries": "2/7",
+      "fresh_extract_win32_q2_sidecar_entries": "2/7",
+      "fresh_extract_launcher_screenshot": "PASS"
+    },
+    "linux_x86_64_targz": {
+      "file": "fntech2-0.1.0-linux-x86_64.tar.gz",
+      "sha256": "47d04e67fa91c72980e6d70277d8f15b7a3fa2b90805dadd4fa9b3a8d67a7be1",
+      "files": 25,
+      "audit": "PASS",
+      "layout": "PASS",
+      "elf_max_glibc_observed": "2.38",
+      "elf_max_glibc_limit": "2.39",
+      "fresh_extract_linux_q2re_sidecar_entries": "2/7"
+    },
+    "packaging_channels": {
+      "manifests_rendered_and_validated": 4,
+      "appimage_appdir_audit": "PASS",
+      "appimage_apprun_dedicated_q2re": "PASS (2/7 scoped entries)",
+      "desktop_file_validate": "PASS",
+      "flatpak_appstreamcli_validate": "PASS",
+      "macos_app_bundle_layout_and_plist": "PASS"
+    }
+  }
+}

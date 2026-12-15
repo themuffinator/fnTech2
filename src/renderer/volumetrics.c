@@ -20,6 +20,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/asset_residency.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#ifndef FNTECH2_JOBS_TEST_ONLY
+#include "common/files.h"
+#include "common/sidecar_pkg.h"
+#endif
 
 #include <ctype.h>
 #include <math.h>
@@ -415,13 +419,120 @@ uint32_t R_Volumetrics_ParseEntities(const char *entitystring,
     return count;
 }
 
+static bool vol_parse_fog_sidecar(const char *text)
+{
+    if (!text || !*text)
+        return false;
+
+    vec3_t col = { 0.72f, 0.78f, 0.85f };
+    float density = 0.0f;
+    float height_z = 0.0f;
+    bool got_density = false;
+
+    const char *p = text;
+    while (*p) {
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+            p++;
+        if (!*p)
+            break;
+        if (*p == '#' || (*p == '/' && p[1] == '/')) {
+            while (*p && *p != '\n')
+                p++;
+            continue;
+        }
+        char key[32] = { 0 };
+        size_t ki = 0;
+        while (*p && *p != ' ' && *p != '\t' && *p != '=' && *p != ':' && *p != '\r' && *p != '\n') {
+            if (*p != '"' && ki + 1 < sizeof(key))
+                key[ki++] = (char)tolower((unsigned char)*p);
+            p++;
+        }
+        key[ki] = '\0';
+        while (*p && (*p == ' ' || *p == '\t' || *p == '=' || *p == ':'))
+            p++;
+        const char *val_start = p;
+        while (*p && *p != '\r' && *p != '\n' && *p != ',' && *p != '}')
+            p++;
+
+        char val[128] = { 0 };
+        size_t vi = 0;
+        for (const char *q = val_start; q < p && vi + 1 < sizeof(val); q++) {
+            if (*q != '"' && *q != '[' && *q != ']')
+                val[vi++] = *q;
+        }
+        val[vi] = '\0';
+
+        if (strcmp(key, "color") == 0) {
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (sscanf(val, "%f %f %f", &r, &g, &b) == 3 &&
+                isfinite(r) && isfinite(g) && isfinite(b)) {
+                if (r > 1.0f || g > 1.0f || b > 1.0f) {
+                    r /= 255.0f; g /= 255.0f; b /= 255.0f;
+                }
+                col[0] = Q_clipf(r, 0.0f, 1.0f);
+                col[1] = Q_clipf(g, 0.0f, 1.0f);
+                col[2] = Q_clipf(b, 0.0f, 1.0f);
+            }
+        } else if (strcmp(key, "density") == 0) {
+            float d = (float)atof(val);
+            if (isfinite(d) && d > 0.0f) {
+                density = Q_clipf(d, 0.00001f, 0.05f);
+                got_density = true;
+            }
+        } else if (strcmp(key, "height") == 0 || strcmp(key, "height_z") == 0) {
+            float hz = (float)atof(val);
+            if (isfinite(hz))
+                height_z = hz;
+        }
+        if (*p)
+            p++;
+    }
+
+    if (!got_density)
+        return false;
+    VectorCopy(col, g_vol.world_fog_color);
+    g_vol.world_fog_density = density;
+    g_vol.world_fog_height_z = height_z;
+    g_vol.has_world_fog_override = true;
+    return true;
+}
+
 void R_Volumetrics_BuildForBsp(const bsp_t *bsp, const char *map_name)
 {
-    (void)map_name;
     g_vol.map_generation++;
     g_vol.prev_valid = false;
     g_vol.local_volume_count = 0;
     g_vol.has_world_fog_override = false;
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (map_name && *map_name) {
+        char bare[MAX_QPATH];
+        COM_StripExtension(bare, map_name, sizeof(bare));
+        const char *slash = strrchr(bare, '/');
+        const char *short_name = slash ? (slash + 1) : bare;
+        char fog_path[MAX_QPATH];
+        if (Q_snprintf(fog_path, sizeof(fog_path), "maps/%s.fog", short_name) < sizeof(fog_path)) {
+            void *buf = NULL;
+            int len = FS_LoadFile(fog_path, &buf);
+            if (len > 0 && buf) {
+                vol_parse_fog_sidecar((const char *)buf);
+                FS_FreeFile(buf);
+            } else {
+                if (buf)
+                    FS_FreeFile(buf);
+                void *sc_buf = NULL;
+                size_t sc_len = 0;
+                if (FS_SidecarPkg_LoadFile(fog_path, &sc_buf, &sc_len) && sc_buf && sc_len > 0) {
+                    vol_parse_fog_sidecar((const char *)sc_buf);
+                }
+                FS_SidecarPkg_Free(sc_buf);
+            }
+        }
+    }
+#else
+    (void)map_name;
+    (void)vol_parse_fog_sidecar;
+#endif
 
     if (!bsp || !bsp->entitystring || !bsp->entitystring[0]) {
         return;
@@ -787,6 +898,9 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
         VectorCopy(fd->fog.color, global_col);
         /* Blend map global fog smoothly into volume density */
         global_dens = max(global_dens, Q_clipf(fd->fog.density * 0.018f, 0.0f, 0.03f));
+    } else if (g_vol.has_world_fog_override && g_vol.world_fog_density > 0.0f) {
+        VectorCopy(g_vol.world_fog_color, global_col);
+        global_dens = max(global_dens, g_vol.world_fog_density);
     }
     VectorCopy(global_col, out_ubo->media_global);
     out_ubo->media_global[3] = global_dens;

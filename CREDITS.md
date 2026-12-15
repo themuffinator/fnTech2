@@ -76,8 +76,13 @@ remain authoritative.
   speaker output mode mapping, strict UI dry-bus isolation, `FQAZ` v1/v2/v3
   `.azb` binary sidecars, and offline BSP acoustic zone compiler in
   `src/client/sound/acoustics.{h,c}`, `src/client/sound/audio_zones.{h,c}`, and
-  `tools/audiozones/fntech2_audiozonesc.c`) adapt or reference fnTech3's
-  GPL-2.0-or-later architecture and tooling.
+  `tools/audiozones/fntech2_audiozonesc.c`), and the deterministic engine
+  sidecar packaging, offline HTML player manual, and PE/ELF/layout release
+  auditing pipeline (`scripts/sidecar_pkg.py`, `scripts/build_sidecar_pkg.py`,
+  `scripts/player_manual.py`, `docs/manual/{manual.css,manual.js}`,
+  `scripts/verify_release_layout.py`, `scripts/windows_pe.py`,
+  `scripts/check_windows_runtime_deps.py`, and `scripts/check_elf_glibc.py`)
+  adapt or reference fnTech3's GPL-2.0-or-later architecture and tooling.
 - [KMQuake2](https://www.markshan.com/knightmare/) (by Knightmare,
   GPL-2.0-or-later) and Blendo Games' open-source
   [Gravity Bone](https://github.com/blendogames/gravitybone) and

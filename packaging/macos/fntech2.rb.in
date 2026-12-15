@@ -15,9 +15,9 @@ cask "fntech2" do
 
   caveats <<~EOS
     fnTech2 is engine-only and does not ship retail game data or game libraries.
-    Architecture-neutral titles (Quake, Quake Rerelease, Hexen II, Daikatana,
-    Anachronox, Soldier of Fortune) run directly with your legitimate retail
-    assets; native-module titles require matching arm64 .dylib modules
-    (see BUILD.md and MIGRATION.md).
+    Architecture-neutral titles (Quake, Quake Rerelease, QuakeWorld, Hexen II,
+    HexenWorld, Daikatana, Anachronox, Soldier of Fortune) run directly with
+    your legitimate retail assets; native-module titles require matching arm64
+    .dylib modules (see BUILD.md, MIGRATION.md, and the bundled manual/index.html).
   EOS
 end

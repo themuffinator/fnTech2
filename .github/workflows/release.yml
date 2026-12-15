@@ -222,12 +222,32 @@ jobs:
             "dist/fntech2-${V}-linux-arm64.tar.gz" \
             "dist/fntech2-${V}-macos-arm64.tar.gz"
 
+          python3 scripts/verify_release_layout.py \
+            "dist/fntech2-${V}-windows-unified.zip" \
+            "dist/fntech2-${V}-linux-x86_64.tar.gz" \
+            "dist/fntech2-${V}-linux-arm64.tar.gz" \
+            "dist/fntech2-${V}-macos-arm64.tar.gz"
+
+          python3 scripts/check_windows_runtime_deps.py \
+            --require-pe \
+            "dist/fntech2-${V}-windows-unified.zip"
+
+          python3 scripts/check_elf_glibc.py \
+            --require-elf --max-glibc 2.39 \
+            "dist/fntech2-${V}-linux-x86_64.tar.gz" \
+            "dist/fntech2-${V}-linux-arm64.tar.gz"
+
           python3 scripts/package_release.py checksums \
             --output dist/SHA256SUMS.txt \
             "dist/fntech2-${V}-windows-unified.zip" \
             "dist/fntech2-${V}-linux-x86_64.tar.gz" \
             "dist/fntech2-${V}-linux-arm64.tar.gz" \
             "dist/fntech2-${V}-macos-arm64.tar.gz"
+
+          python3 scripts/render_packaging_manifests.py \
+            --version "${V}" \
+            --checksums dist/SHA256SUMS.txt \
+            --output-dir dist/manifests
 
       - name: Upload bundled release artifacts
         uses: actions/upload-artifact@v4

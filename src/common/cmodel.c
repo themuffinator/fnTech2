@@ -25,6 +25,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/crc.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#ifndef FNTECH2_STORAGE_TEST_ONLY
+#include "common/sidecar_pkg.h"
+#endif
 #include "common/game_profile.h"
 #include "common/math.h"
 #include "common/q2_expansions.h"
@@ -573,6 +576,26 @@ static void load_entstring_override(cm_t *cm)
             FS_FreeFile(data);
             data = NULL;
         }
+#ifndef FNTECH2_STORAGE_TEST_ONLY
+        else {
+            void *sc_data = NULL;
+            size_t sc_len = 0;
+            if (FS_SidecarPkg_LoadFile(buffer, &sc_data, &sc_len) && sc_data && sc_len >= 2) {
+                if (CM_ValidateEntityString((const char *)sc_data, sc_len, bsp->nummodels, err, sizeof(err))) {
+                    char *copy = Z_TagMalloc(sc_len + 1, TAG_CMODEL);
+                    memcpy(copy, sc_data, sc_len);
+                    copy[sc_len] = '\0';
+                    FS_SidecarPkg_Free(sc_data);
+                    Com_Printf("Applied CRC-verified map fix from %s:%s\n", FNTECH2_SIDECAR_PKG_NAME, buffer);
+                    cm->entitystring = copy;
+                    cm->override_bits |= OVERRIDE_ENTS;
+                    return;
+                }
+                Com_WPrintf("Rejected malformed sidecar package map fix %s: %s\n", buffer, err);
+            }
+            FS_SidecarPkg_Free(sc_data);
+        }
+#endif
     }
 
     // Clean-room built-in declarative entity delta fixes (classic q2 / q2-demo only).

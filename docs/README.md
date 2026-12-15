@@ -10,41 +10,62 @@ and one native desktop launcher (`fntech2-launcher`) — locks an immutable game
 profile at startup and lets every player choose how each game looks, sounds,
 and controls without compromise.
 
-The active catalog covers **twenty registered profiles across seventeen
-titles**: **Quake** (`q1`), **Quake Rerelease** (`q1re`), **Hexen II**
-(`hexen2`), **Quake II** (`q2`, including `xatrix`, `rogue`, `ctf`, *Zaero*,
-*Juggernaut*, and community mods), **Quake II Demo** (`q2-demo`), **Quake II
-Test** (`q2-test`), **Quake II Rerelease** (`q2re`), **KMQuake2 / Lazarus**
-(`kmq2`), **SiN / SiN Gold**
+The active catalog covers **twenty-two registered profiles across nineteen
+titles**: **Quake** (`q1`), **Quake Rerelease** (`q1re`), **QuakeWorld**
+(`qw`), **Hexen II** (`hexen2`), **HexenWorld** (`hw`), **Quake II** (`q2`,
+including `xatrix`, `rogue`, `ctf`, *Zaero*, *Juggernaut*, and community mods),
+**Quake II Demo** (`q2-demo`), **Quake II Test** (`q2-test`), **Quake II
+Rerelease** (`q2re`), **KMQuake2 / Lazarus** (`kmq2`), **SiN / SiN Gold**
 (`sin`), **Heretic II** (`heretic2`), **Kingpin: Life of Crime** (`kingpin`),
 **Daikatana** (`daikatana`), **Soldier of Fortune** (`sof`), **Anachronox**
 (`anachronox`), **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving**
 (`tfol`), **AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
 Paintball 2** (`paintball2`), and **UFO: Alien Invasion** (`ufoai`). **`q2-test`
 has passed all four of its Windows x86 compatibility gates and `q2re` has
-passed `6 / 8` Windows x64 gates, while unified sign-off across the `1.0` core
-milestone and the full twenty-profile catalog is still in progress.** Check
+passed `7 / 8` Windows x64 gates, while unified sign-off across the `1.0` core
+milestone and the full twenty-two-profile catalog is still in progress.** Check
 the [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and
 open gates.
 
 ## Player guides
 
-- [Launcher Guide](LAUNCHER.md) — discovering local game installations and
-  auto-dispatching 64-bit/32-bit profiles with `fntech2-launcher`.
+- [Launcher Guide](LAUNCHER.md) — discovering local game installations,
+  drag-and-drop mod installation, presets, companion GPL modules, and unified
+  64-bit/32-bit dispatch with `fntech2-launcher`.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   14-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
   dedicated servers.
+- [Games Guide](GAMES.md) — all twenty-two profiles (`q1`, `q1re`, `qw`,
+  `hexen2`, `hw`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`,
+  `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`,
+  `dday`, `paintball2`, and `ufoai`), native-module architecture notes, and
+  current compatibility status.
+- [Display, Windowing, and Renderers](DISPLAY.md) — OpenGL and Vulkan
+  switching, fullscreen/borderless modes, ultrawide HUD anchoring, MSAA,
+  and Linear HDR output.
+- [Visuals, Experience Presets, Crosshairs, and HUD](VISUALS.md) — 14-tier
+  vanilla-to-retro/modern presets, lighting, liquids, vector crosshairs,
+  viewmodel tuning, and SP HUD telemetry.
+- [Audio, Spatial Acoustics, and Subtitles](AUDIO.md) — OpenAL Soft HRTF/EFX,
+  live hotplug, `.azb` acoustic zones, occlusion, soundtracks, memory budgets,
+  and universal closed captions.
+- [Console, Configs, and Storage Commands](CONSOLE.md) — drop-down console,
+  per-profile/mod configs, `fs_cachepath`, `paths`/`open*Folder`, `cache_clear`,
+  and diagnostic commands.
+- [Screenshots, Demos, and Captures](SCREENSHOTS.md) — timestamped screenshots,
+  OS Pictures/Videos routing, demo recording, and timeline scrubbing.
+- [Map Entity Overrides and Planned Entity Editor](ENTITY_EDITOR.md) —
+  CRC-verified `sv_map_fixes`, external `.ent`/map sidecars, and the planned
+  3D editor (`UXLN-09`).
 - [CVar Reference](CVARS.md) — player-facing console variables across profiles,
   renderers, retro modes, audio, HUD, demos, input, saves, and optional presence.
-- [Games Guide](GAMES.md) — all twenty profiles (`q1`, `q1re`, `hexen2`,
-  `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`,
-  `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-  `paintball2`, and `ufoai`), native-module architecture notes, and current
-  compatibility status.
 - [Migration Guide](MIGRATION.md) — switching cleanly from Steam Quake II
   Rerelease (KEX), Yamagi Quake II, Q2PRO, KMQuake2, QuakeSpasm / Ironwail /
   vkQuake / FTEQW / Quake Rerelease, Hammer of Thyrion, or standalone retail
   installs (plus Steam Deck and macOS).
+- [Offline HTML Player Manual](manual/README.md) — how `scripts/player_manual.py`
+  renders all player guides into the searchable offline `manual/` bundled with
+  every release archive.
 
 ## Building, releasing, and maintaining
 
@@ -64,6 +85,8 @@ open gates.
   gate, and category checklists under [`docs/fntech2/roadmap/`](fntech2/roadmap/maintaining.md).
 - [Releasing Guide](fntech2/RELEASING.md) — versioning, changelog rules, and
   ordinary draft releases.
+- [Engine Sidecar Package (`fntech2-pkg.fnz`)](fntech2/PACKAGES.md) —
+  deterministic profile-namespaced engine sidecar contract and audit rules.
 - [Changelog](../CHANGELOG.md) — reviewed user-visible history.
 - [Mission and Contributor Rules](../AGENTS.md) — architecture invariants,
   evidence standards, reference pins, and runtime-test safety.

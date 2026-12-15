@@ -2,7 +2,7 @@
 pkgname=fntech2
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Unified engine-only id Tech 2 source port for purists and modern players alike (19 profiles across 17 titles)'
+pkgdesc='Unified engine-only id Tech 2 source port for purists and modern players alike (22 profiles across 19 titles)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/themuffinator/fnTech2'
 license=('GPL-2.0-or-later')
@@ -29,6 +29,9 @@ build() {
 package() {
   cd "${srcdir}/fnTech2-${pkgver}"
   meson install -C build --destdir "${pkgdir}" --tags runtime
+  python scripts/build_sidecar_pkg.py --output "${pkgdir}/usr/bin/fntech2-pkg.fnz"
+  python scripts/player_manual.py --output "${pkgdir}/usr/share/doc/fntech2/manual"
+  install -Dm644 .install/README.html "${pkgdir}/usr/share/doc/fntech2/README.html"
   install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.desktop \
     "${pkgdir}/usr/share/applications/io.github.themuffinator.fnTech2.desktop"
   install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.metainfo.xml \

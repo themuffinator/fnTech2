@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "profile": "q2",
+  "gamedir": "baseq2",
+  "hud": {
+    "aspect_anchor_default": "full",
+    "recommended_ultrawide_anchor": "16:9",
+    "squeeze_4_digit_counters": true,
+    "hd_icon_logical_px": 24
+  }
+}

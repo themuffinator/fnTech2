@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "qal_hotplug.h"
 #include "audio_zones.h"
 #include "common/game_profile.h"
+#include "common/sidecar_pkg.h"
 #include "common/json.h"
 #include "q1/q1_client.h"
 
@@ -837,6 +838,28 @@ static void AL_LoadAudioZones(void)
         }
         Com_WPrintf("OpenAL: rejected invalid audio zone sidecar %s (%s); falling back to ray probes.\n",
                     candidates[i], err);
+    }
+
+    /* Fallback to strictly profile-scoped engine sidecar package (fntech2-pkg.fnz). */
+    {
+        void *sc_buf = NULL;
+        size_t sc_len = 0;
+        if (FS_SidecarPkg_LoadFile(candidates[0], &sc_buf, &sc_len) && sc_buf && sc_len > 0) {
+            char err[128] = { 0 };
+            bool ok = AZB_ParseBinary((const uint8_t *)sc_buf, sc_len, &s_azb_set, err, sizeof(err));
+            FS_SidecarPkg_Free(sc_buf);
+            if (ok) {
+                s_azb_loaded = true;
+                Q_snprintf(s_azb_path, sizeof(s_azb_path), "%s:%s", FNTECH2_SIDECAR_PKG_NAME, candidates[0]);
+                Com_DPrintf("OpenAL: loaded %u BSP audio zones from %s (v%u)\n",
+                            s_azb_set.num_zones, s_azb_path, s_azb_set.version);
+                return;
+            }
+            Com_WPrintf("OpenAL: rejected invalid sidecar package audio zones %s (%s); falling back to ray probes.\n",
+                        candidates[0], err);
+        } else if (sc_buf) {
+            FS_SidecarPkg_Free(sc_buf);
+        }
     }
 }
 

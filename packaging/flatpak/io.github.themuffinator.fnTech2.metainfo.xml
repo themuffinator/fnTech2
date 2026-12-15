@@ -12,19 +12,21 @@
     <p>
       fnTech2 is a unified, engine-only GPL-2.0-or-later source port for id Tech 2 games,
       built to appeal equally to 1996–1998 purists and modern players alike. Currently
-      supporting nineteen profiles across seventeen titles: Quake, Quake Rerelease, Hexen II,
-      classic Quake II (including official mission packs, Zaero, Juggernaut, demos, and Q2Test),
-      Quake II Rerelease, SiN, Heretic II, Kingpin: Life of Crime, Daikatana, Soldier of Fortune,
-      Anachronox, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy,
+      supporting twenty-two profiles across nineteen titles: Quake, Quake Rerelease,
+      QuakeWorld, Hexen II, HexenWorld, classic Quake II (including official mission packs,
+      Zaero, Juggernaut, demos, and Q2Test), Quake II Rerelease, KMQuake2 / Lazarus,
+      SiN, Heretic II, Kingpin: Life of Crime, Daikatana, Soldier of Fortune, Anachronox,
+      Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy,
       Digital Paint: Paintball 2, and UFO: Alien Invasion.
     </p>
     <p>
-      Featuring live-switchable OpenGL and Vulkan renderers, eleven vanilla-to-modern and
+      Featuring live-switchable OpenGL and Vulkan renderers, fourteen vanilla-to-modern and
       era-authentic retro presets (Software 1997, 3dfx Voodoo2, PSX, N64, CRT through Ultra),
-      spatial OpenAL Soft audio with live device hotplug, SDL3 gamepads with gyro and haptics,
-      opt-in RmlUi modern UI, and zero-authoring bots. Bring your own legitimate game files:
-      fnTech2 discovers read-only Steam, GOG, and local installations without redistributing
-      proprietary assets or game modules.
+      spatial OpenAL Soft audio with live device hotplug and universal subtitles, SDL3 gamepads
+      with gyro and haptics, opt-in RmlUi modern UI, zero-authoring bots, a deterministic
+      engine sidecar package, and a searchable offline player manual. Bring your own legitimate
+      game files: fnTech2 discovers read-only Steam, GOG, and local installations without
+      redistributing proprietary assets or game modules.
     </p>
   </description>
   <launchable type="desktop-id">io.github.themuffinator.fnTech2.desktop</launchable>
@@ -37,9 +39,9 @@
   </supports>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.1.0" date="2026-12-12">
+    <release version="0.1.0" date="2026-12-15">
       <description>
-        <p>Initial engine-only fnTech2 release packaging.</p>
+        <p>Engine-only fnTech2 release packaging with deterministic sidecar archive and offline player manual.</p>
       </description>
     </release>
   </releases>

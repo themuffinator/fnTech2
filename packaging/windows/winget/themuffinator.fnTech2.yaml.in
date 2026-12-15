@@ -7,7 +7,7 @@ PackageName: fnTech2
 PackageUrl: https://github.com/themuffinator/fnTech2
 License: GPL-2.0-or-later
 LicenseUrl: https://github.com/themuffinator/fnTech2/blob/main/LICENSE
-ShortDescription: Unified engine-only id Tech 2 source port for purists and modern players alike (19 profiles across 17 titles).
+ShortDescription: Unified engine-only id Tech 2 source port for purists and modern players alike (22 profiles across 19 titles).
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:

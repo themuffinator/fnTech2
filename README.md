@@ -19,7 +19,7 @@
 > [!IMPORTANT]
 > **fnTech2 is in active development.** Every build ships all twenty-two
 > registered id Tech 2 profiles with zero gating flags: `q2-test` has passed
-> all `4 / 4` Windows x86 gates, `q2re` has passed `6 / 8` Windows x64 gates,
+> all `4 / 4` Windows x86 gates, `q2re` has passed `7 / 8` Windows x64 gates,
 > `q1`, `q1re`, `qw`, `q2`, `q2-demo`, `kmq2` (`Q2CL-03` closed), `gravitybone`, `aqtion`, `dday`, `paintball2`,
 > `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, and
 > `sof` are playable, `sin` assets and v14 ABI are verified, `tfol` is
@@ -97,7 +97,7 @@ documented in the [Games Guide](docs/GAMES.md) and
 | Quake II | Quake II (retail `3.05`–`3.20`/`3.21` + `xatrix`, `rogue`, `ctf`, *Zaero*, *Juggernaut*) | `q2` (`quake2`, `q2-retail`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (20/20 maps) and *Juggernaut* (25/25 maps) on OpenGL & Vulkan, exhaustive `109 / 109` retail map sweep, bidirectional 1998 retail `quake2.exe` saves on **both OpenGL & Vulkan** (`0x20000000` DLL base reservation) & Protocol `34` interop, 25+ classic mods (*Rocket Arena 2*, *JailBreak*, *Eraser Bot*, *WOD Xtreme*, etc.) + opt-in `fs_allow_pk3` HD packs, demos `26`–`34` + MVD/GTV, and Linux `libcurl` HTTP downloads live-verified; standalone `3.05`–`3.19` DLLs & full manual campaign playthroughs open ([guide](docs/GAMES.md#quake-ii-q2)). |
 | Quake II | Quake II Demo (official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`, `quake2-demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
 | Quake II | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`, `quake2-test`) | **Supported (Win32 x86 — 4 / 4 gates `PASS`)** — live-verified against October 1997 retail `q2test` (`demo1`–`demo3` on OpenGL & Vulkan, isolated 42-import API v1 proxy, classic saves + Oct 1997 `save0`, 582-frame Protocol `25` demo) ([guide](docs/GAMES.md#quake-ii-test-q2-test)). |
-| Quake II | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`, `q2-rerelease`, `rerelease`) | **Playable (Win64 x64 — 6 / 8 gates `PASS`)** — stock retail `game_x64.dll`, `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (including *Call of the Machine* `35.6 MB` `QBSP` & *Quake II 64*), 20-weapon radial wheel + DOF, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and quiet offline service boundary verified; physical audio/controller & `ONL-02` sign-off open ([guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+| Quake II | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`, `q2-rerelease`, `rerelease`) | **Playable (Win64 x64 — 7 / 8 gates `PASS`)** — stock retail `game_x64.dll`, `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (including *Call of the Machine* `35.6 MB` `QBSP` & *Quake II 64*), 20-weapon radial wheel + DOF, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and fail-closed optional online services (`ONL-02` closed) verified; physical controller hardware sign-off (`INP-01`) open ([guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
 | Quake II | KMQuake2 / Lazarus (Extended Quake II 0.20–0.21 Campaigns & Mods) | `kmq2` (`kmquake2`, `lazarus`, `kmq2-lazarus`) | **Playable (Win64 / Win32 — `Q2CL-03` closed)** — isolated `kmq2` profile + launcher companion card, generalized 32/64-bit `kmq2_proxy` (`11 / 11` real DLLs live-verified), `.pk3` + `basegame`..`basegame3`, cross-process zlib `.savz` saves, `.arena` + `levelshots/` in Classic & RmlUi menus, and OpenGL/Vulkan world + model `.script` shader parity live-verified ([guide](docs/GAMES.md#kmquake2-lazarus-kmq2)). |
 | Licensee | SiN / SiN Gold (1998 Ritual Entertainment + *Wages of Sin*) | `sin` (`sin1`, `singold`, `sin-gold`, `sin_gold`) | **Assets & ABI verified (Win64 / Win32)** — standalone `base/` (`2015`/`ctf` mods), `SPAK`/`SRPK` `.sin` archives, `RBSP` v1, `.swl` textures, `SDEF`+`SBM`+`SAM` animated models, `SPRT`, `.mus` music, SiN HUD on OpenGL & Vulkan, `.dm2` (`3436`), save/load, and 90-slot `GetGameApi` v13/v14 `sin_proxy` verified against real SiN assets (`silo`, `museum`) + v14 probe DLL; retail 1998/Gold 32-bit `gamex86.dll`, retail `SPAK`, and Protocol `41` interop open ([guide](docs/GAMES.md#sin-sin)). |
 | Licensee | Heretic II (1998 Raven Software / Activision) | `heretic2` (`htic2`, `heretic-ii`, `heretic-2`, `hereticii`) | **Playable (Win32 x86)** — standalone `base/` + `Htic2-*.pak`, retail `gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy, `.m8`/`.m32`/16-node `.fm` (Corvus mesh hiding)/`.sp2`/`.fnt`/`.bk`/`.smk`/OGG on OpenGL & Vulkan, third-person camera, Client Effects, native HUD, `.dm2`, cross-process retail saves + retail `save0`, and UDP `28910` MP verified; retail `Heretic2.exe` Protocol `51` interop, retail `.dm2`, full campaign & custom menus open ([guide](docs/GAMES.md#heretic-ii-heretic2)). |
@@ -288,7 +288,7 @@ isolated writable folder (`homedir`):
 .\fntech2.exe +set com_gameProfile ufoai +set basedir "<UFOAI-2.5 folder>" +set homedir ".\.tmp\ufoai-home" +set vid_fullscreen 0
 ```
 
-Useful console commands once in-game: `gameList` (inspect all 20 profiles),
+Useful console commands once in-game: `gameList` (inspect all 22 profiles),
 `r_renderer vulkan` / `opengl` (switch renderer live), `preset vanilla` /
 `software` / `verite` / `mystique` / `powervr` / `voodoo2` / `psx` / `n64` / `competitive` / `balanced` / `ultra`,
 `ui_backend modern` / `classic`, and `addbot` (zero-authoring Recast/Detour
@@ -311,14 +311,22 @@ record.
 
 ### Player guides
 
-- [Launcher Guide](docs/LAUNCHER.md) — discovering your id Tech 2 library and
-  auto-dispatching 64-bit/32-bit profiles with `fntech2-launcher`.
+- [Launcher Guide](docs/LAUNCHER.md) — discovering your id Tech 2 library,
+  drag-and-drop mod install, presets, companion GPL modules, and unified
+  64-bit/32-bit dispatch with `fntech2-launcher`.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, presets,
   renderers, home folders, console basics, bots, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — all twenty profiles (`q1`, `q1re`, `hexen2`,
-  `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`,
-  `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-  `paintball2`, and `ufoai`), module architecture boundaries, and current status.
+- [Games Guide](docs/GAMES.md) — all twenty-two profiles (`q1`, `q1re`, `qw`,
+  `hexen2`, `hw`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`,
+  `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`,
+  `dday`, `paintball2`, and `ufoai`), module architecture boundaries, and
+  current status.
+- [Display & Renderers](docs/DISPLAY.md), [Visuals & HUD](docs/VISUALS.md),
+  [Audio & Subtitles](docs/AUDIO.md), [Console & Storage](docs/CONSOLE.md),
+  [Screenshots & Demos](docs/SCREENSHOTS.md),
+  [Map Overrides & Editor](docs/ENTITY_EDITOR.md), and
+  [CVar Reference](docs/CVARS.md) — also bundled offline in every release
+  archive as searchable HTML under `manual/index.html` ([Offline Manual](docs/manual/README.md)).
 - [Migration Guide](docs/MIGRATION.md) — switching cleanly from Steam KEX,
   Yamagi Quake II, Q2PRO, KMQuake2, QuakeSpasm / Ironwail / vkQuake / FTEQW,
   Hammer of Thyrion, or retail standalone installs (plus Steam Deck & macOS).
@@ -327,6 +335,8 @@ record.
 
 - [Build Guide](BUILD.md) — compiling fnTech2 with Meson and
   Ninja on Windows (x64 & x86), Linux (x64 & ARM64), and macOS (Apple Silicon).
+- [Engine Sidecar Package](docs/fntech2/PACKAGES.md) — deterministic
+  profile-scoped `fntech2-pkg.fnz` sidecar archive contract and audit rules.
 - [Architecture Overview](docs/fntech2/ARCHITECTURE.md) — profiles, boundaries,
   `q2proto`, filesystem, renderers, bots, audio, input, and verification.
 - [Vanilla-to-Modern Presets & RmlUi Modern UI](docs/fntech2/RMLUI_MODERN_UI.md) —

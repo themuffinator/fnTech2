@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "profile": "q1re",
+  "entries": {
+    "items/r_item1": { "speaker": "", "text": "[Health picked up]", "category": "sfx" },
+    "items/armor1": { "speaker": "", "text": "[Armor equipped]", "category": "sfx" },
+    "items/damage": { "speaker": "", "text": "[Quad Damage activated]", "category": "sfx" },
+    "items/protect": { "speaker": "", "text": "[Pentagram of Protection activated]", "category": "sfx" },
+    "items/inv1": { "speaker": "", "text": "[Ring of Shadows activated]", "category": "sfx" },
+    "misc/secret": { "speaker": "", "text": "[Secret area discovered]", "category": "sfx" },
+    "misc/r_tele1": { "speaker": "", "text": "[Teleporter hums]", "category": "sfx" }
+  }
+}

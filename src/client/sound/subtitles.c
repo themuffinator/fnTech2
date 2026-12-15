@@ -506,6 +506,7 @@ size_t S_SubtitleQueue_GetVisible(s_subtitle_queue_t *q,
 #include "sound.h"
 #include "common/game_profile.h"
 #include "common/loc.h"
+#include "common/sidecar_pkg.h"
 #include "format/heretic2.h"
 
 static cvar_t               *cl_subtitles;
@@ -540,6 +541,33 @@ static void sub_load_json_vfs(const char *vpath)
         Com_WPrintf("Subtitles: failed to parse %s (%s)\n", vpath, err);
     }
     FS_FreeFile(data);
+}
+
+static void sub_load_json_sidecar(const char *qpath)
+{
+    void *data = NULL;
+    size_t len = 0;
+    if (!FS_SidecarPkg_LoadFile(qpath, &data, &len) || !data || len == 0) {
+        FS_SidecarPkg_Free(data);
+        return;
+    }
+    char err[128] = { 0 };
+    s_caption_pack_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    if (S_CaptionPack_ParseJson((const char *)data, len, &tmp, err, sizeof(err))) {
+        for (size_t i = 0; i < tmp.count; i++) {
+            const s_caption_entry_t *e = &tmp.entries[i];
+            S_CaptionPack_Add(&g_caption_pack, e->key, e->speaker, e->text,
+                              e->duration_sec, e->is_dialogue);
+        }
+        Com_DPrintf("Subtitles: loaded %zu caption entries from %s:%s\n",
+                    tmp.count, FNTECH2_SIDECAR_PKG_NAME, qpath);
+        S_CaptionPack_Free(&tmp);
+    } else {
+        Com_WPrintf("Subtitles: failed to parse %s:%s (%s)\n",
+                    FNTECH2_SIDECAR_PKG_NAME, qpath, err);
+    }
+    FS_SidecarPkg_Free(data);
 }
 
 static void sub_index_heretic2_levelmsg(void)
@@ -579,10 +607,14 @@ void S_Subtitles_Reload(void)
     const char *key = (prof && prof->key) ? prof->key : "q2";
     const char *gamedir = fs_gamedir[0] ? fs_gamedir : (prof && prof->base_game ? prof->base_game : "baseq2");
 
-    /* Load default pack first, then profile-specific overrides, then native hooks */
+    /* Load engine sidecar package pack first so user/mod VFS packs override it cleanly */
+    char path[MAX_QPATH];
+    if (Q_snprintf(path, sizeof(path), "captions/%s.json", key) < sizeof(path))
+        sub_load_json_sidecar(path);
+
+    /* Load default pack, then profile-specific VFS overrides, then native hooks */
     sub_load_json_vfs("captions/default.json");
 
-    char path[MAX_QPATH];
     if (Q_snprintf(path, sizeof(path), "games/%s/%s/captions/%s.json", key, gamedir, key) < sizeof(path))
         sub_load_json_vfs(path);
     if (Q_snprintf(path, sizeof(path), "captions/%s.json", key) < sizeof(path))
