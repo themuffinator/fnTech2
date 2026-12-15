@@ -53,6 +53,9 @@ extern "C" {
 #define QAL_ALC_SURROUND_6_1_SOFT           0x1505
 #define QAL_ALC_SURROUND_7_1_SOFT           0x1506
 
+/* ALC_SOFT_output_limiter constant */
+#define QAL_ALC_OUTPUT_LIMITER_SOFT         0x199A
+
 typedef enum {
     QAL_OUT_AUTO = 0,
     QAL_OUT_HEADPHONES,
@@ -109,6 +112,10 @@ size_t QAL_BuildHrtfAttribs(int hrtf_mode, bool has_hrtf_ext, int *out_attribs, 
 size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
                               qal_output_mode_t out_mode, bool has_output_mode_ext,
                               int *out_attribs, size_t max_attribs);
+size_t QAL_BuildDeviceAttribsEx(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
+                                qal_output_mode_t out_mode, bool has_output_mode_ext,
+                                bool output_limiter_enabled, bool has_output_limiter_ext,
+                                int *out_attribs, size_t max_attribs);
 const char *QAL_HrtfStatusToString(int status);
 qal_output_mode_t QAL_ParseOutputMode(const char *str);
 const char *QAL_OutputModeToString(qal_output_mode_t mode);

@@ -567,16 +567,20 @@ void S_SubtitleQueue_Clear(s_subtitle_queue_t *q)
     memset(q, 0, sizeof(*q));
 }
 
-void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
-                          const char *speaker,
-                          const char *text,
-                          float duration_sec,
-                          float hold_sec,
-                          bool is_dialogue,
-                          uint64_t now_ms)
+void S_SubtitleQueue_PushEx(s_subtitle_queue_t *q,
+                            const char *speaker,
+                            const char *text,
+                            float duration_sec,
+                            float hold_sec,
+                            bool is_dialogue,
+                            int8_t dir_hint,
+                            uint64_t now_ms)
 {
     if (!q || !text || !*text)
         return;
+
+    if (dir_hint < -1) dir_hint = -1;
+    if (dir_hint > 1)  dir_hint = 1;
 
     char clean_spk[S_CAPTION_SPEAKER_MAX];
     char clean_txt[S_CAPTION_TEXT_MAX];
@@ -601,13 +605,14 @@ void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
     if (total_ms < 500ULL)
         total_ms = 500ULL;
 
-    /* Deduplicate identical active caption line by refreshing its expiration */
+    /* Deduplicate identical active caption line by refreshing its expiration & direction */
     for (size_t i = 0; i < S_SUBTITLE_MAX_VISIBLE; i++) {
         s_subtitle_slot_t *s = &q->slots[i];
         if (s->active && s->expire_ms > now_ms &&
             strcmp(s->text, clean_txt) == 0 &&
             strcmp(s->speaker, clean_spk) == 0) {
             s->expire_ms = now_ms + total_ms;
+            s->dir_hint = dir_hint;
             return;
         }
     }
@@ -635,7 +640,72 @@ void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
     dst->start_ms = now_ms;
     dst->expire_ms = now_ms + total_ms;
     dst->is_dialogue = is_dialogue;
+    dst->dir_hint = dir_hint;
     dst->active = true;
+}
+
+void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
+                          const char *speaker,
+                          const char *text,
+                          float duration_sec,
+                          float hold_sec,
+                          bool is_dialogue,
+                          uint64_t now_ms)
+{
+    S_SubtitleQueue_PushEx(q, speaker, text, duration_sec, hold_sec, is_dialogue, 0, now_ms);
+}
+
+int8_t S_Subtitle_ComputeDirectionHint(const float src_origin[3],
+                                       const float listener_origin[3],
+                                       const float listener_forward[3],
+                                       const float listener_right[3])
+{
+    if (!src_origin || !listener_origin || !listener_forward || !listener_right)
+        return 0;
+
+    float dx = src_origin[0] - listener_origin[0];
+    float dy = src_origin[1] - listener_origin[1];
+    float dz = src_origin[2] - listener_origin[2];
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (dist < 32.0f)
+        return 0;
+
+    dx /= dist;
+    dy /= dist;
+    dz /= dist;
+
+    float fwd = dx * listener_forward[0] + dy * listener_forward[1] + dz * listener_forward[2];
+    if (fwd > 0.707f)
+        return 0; /* within ~45 deg front cone (on-screen) */
+
+    float right = dx * listener_right[0] + dy * listener_right[1] + dz * listener_right[2];
+    if (right < -0.20f)
+        return -1;
+    if (right > 0.20f)
+        return 1;
+    return 0;
+}
+
+void S_Subtitle_FormatView(const char *speaker,
+                           const char *text,
+                           int8_t dir_hint,
+                           bool show_direction,
+                           char *out_buf,
+                           size_t out_size)
+{
+    if (!out_buf || out_size == 0)
+        return;
+    out_buf[0] = '\0';
+    if (!text || !*text)
+        return;
+
+    const char *prefix = (show_direction && dir_hint < 0) ? "< " : "";
+    const char *suffix = (show_direction && dir_hint > 0) ? " >" : "";
+    if (speaker && speaker[0]) {
+        snprintf(out_buf, out_size, "%s%s: %s%s", prefix, speaker, text, suffix);
+    } else {
+        snprintf(out_buf, out_size, "%s%s%s", prefix, text, suffix);
+    }
 }
 
 size_t S_SubtitleQueue_GetVisible(s_subtitle_queue_t *q,
@@ -681,6 +751,7 @@ size_t S_SubtitleQueue_GetVisible(s_subtitle_queue_t *q,
         snprintf(v->speaker, sizeof(v->speaker), "%s", s->speaker);
         snprintf(v->text, sizeof(v->text), "%s", s->text);
         v->is_dialogue = s->is_dialogue;
+        v->dir_hint = s->dir_hint;
 
         uint64_t rem = s->expire_ms - now_ms;
         float alpha = 1.0f;
@@ -707,6 +778,7 @@ size_t S_SubtitleQueue_GetVisible(s_subtitle_queue_t *q,
 static cvar_t               *cl_subtitles;
 static cvar_t               *cl_subtitles_hold;
 static cvar_t               *cl_subtitles_scale;
+static cvar_t               *cl_subtitles_directional;
 static s_caption_pack_t     g_caption_pack;
 static s_subtitle_queue_t   g_subtitle_queue;
 static bool                 g_subtitles_inited;
@@ -869,11 +941,31 @@ static void S_Subtitles_Reload_f(void)
 
 static void S_Subtitles_Test_f(void)
 {
-    const char *spk = (Cmd_Argc() >= 3) ? Cmd_Argv(1) : "Command";
-    const char *txt = (Cmd_Argc() >= 3) ? Cmd_ArgsFrom(2)
-                    : (Cmd_Argc() == 2 ? Cmd_Argv(1) : "Incoming Strogg transmission — stay alert.");
-    S_Subtitles_Push(spk, txt, 3.0f, true);
-    Com_Printf("Subtitles: queued test caption (%s: %s)\n", spk, txt);
+    int8_t dir_hint = 0;
+    bool is_dialogue = true;
+    int first_arg = 1;
+    if (Cmd_Argc() >= 2) {
+        const char *tag = Cmd_Argv(1);
+        if (!Q_stricmp(tag, "left") || !Q_stricmp(tag, "<")) {
+            dir_hint = -1;
+            is_dialogue = false;
+            first_arg = 2;
+        } else if (!Q_stricmp(tag, "right") || !Q_stricmp(tag, ">")) {
+            dir_hint = 1;
+            is_dialogue = false;
+            first_arg = 2;
+        } else if (!Q_stricmp(tag, "sfx")) {
+            is_dialogue = false;
+            first_arg = 2;
+        }
+    }
+    int rem = Cmd_Argc() - first_arg;
+    const char *spk = (rem >= 2) ? Cmd_Argv(first_arg) : (is_dialogue ? "Command" : "");
+    const char *txt = (rem >= 2) ? Cmd_ArgsFrom(first_arg + 1)
+                    : (rem == 1 ? Cmd_Argv(first_arg) : "Incoming Strogg transmission — stay alert.");
+    S_Subtitles_PushEx(spk, txt, 4.0f, is_dialogue, dir_hint);
+    Com_Printf("Subtitles: queued test caption (%s%s%s, dir=%d)\n",
+               spk, spk[0] ? ": " : "", txt, (int)dir_hint);
 }
 
 static const cmdreg_t c_subtitles[] = {
@@ -887,6 +979,7 @@ void S_Subtitles_Init(void)
     cl_subtitles = Cvar_Get("cl_subtitles", "0", CVAR_ARCHIVE);
     cl_subtitles_hold = Cvar_Get("cl_subtitles_hold", "1.5", CVAR_ARCHIVE);
     cl_subtitles_scale = Cvar_Get("cl_subtitles_scale", "1.0", CVAR_ARCHIVE);
+    cl_subtitles_directional = Cvar_Get("cl_subtitles_directional", "1", CVAR_ARCHIVE);
     S_SubtitleQueue_Clear(&g_subtitle_queue);
     if (!g_subtitles_inited) {
         Cmd_Register(c_subtitles);
@@ -937,7 +1030,8 @@ static void sub_localize_if_token(const char *in, char *out, size_t out_sz)
     Q_strlcpy(out, in, out_sz);
 }
 
-void S_Subtitles_Push(const char *speaker, const char *text, float duration_sec, bool is_dialogue)
+void S_Subtitles_PushEx(const char *speaker, const char *text, float duration_sec,
+                        bool is_dialogue, int8_t dir_hint)
 {
     if (!text || !*text)
         return;
@@ -947,11 +1041,18 @@ void S_Subtitles_Push(const char *speaker, const char *text, float duration_sec,
     sub_localize_if_token(text, loc_txt, sizeof(loc_txt));
 
     float hold = cl_subtitles_hold ? Cvar_ClampValue(cl_subtitles_hold, 0.0f, 5.0f) : 1.5f;
-    S_SubtitleQueue_Push(&g_subtitle_queue, loc_spk, loc_txt, duration_sec,
-                         hold, is_dialogue, Sys_Milliseconds());
+    S_SubtitleQueue_PushEx(&g_subtitle_queue, loc_spk, loc_txt, duration_sec,
+                           hold, is_dialogue, dir_hint, Sys_Milliseconds());
 }
 
-bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *out_is_dialogue)
+void S_Subtitles_Push(const char *speaker, const char *text, float duration_sec, bool is_dialogue)
+{
+    S_Subtitles_PushEx(speaker, text, duration_sec, is_dialogue, 0);
+}
+
+bool S_Subtitles_OnSoundPlayedEx(const char *sfx_name, float duration_sec,
+                                 bool has_origin, const vec3_t src_origin,
+                                 bool *out_is_dialogue)
 {
     if (out_is_dialogue)
         *out_is_dialogue = false;
@@ -968,10 +1069,29 @@ bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *o
     if (cl_subtitles && cl_subtitles->integer > 0) {
         if (cl_subtitles->integer >= 2 || e->is_dialogue) {
             float dur = e->duration_sec > 0.0f ? e->duration_sec : duration_sec;
-            S_Subtitles_Push(e->speaker, e->text, dur, e->is_dialogue);
+            int8_t dir_hint = 0;
+            if (has_origin && src_origin && cl_subtitles->integer >= 2 &&
+                (!cl_subtitles_directional || cl_subtitles_directional->integer != 0)) {
+                dir_hint = S_Subtitle_ComputeDirectionHint(
+                    src_origin, listener_origin, listener_forward, listener_right);
+            }
+            S_Subtitles_PushEx(e->speaker, e->text, dur, e->is_dialogue, dir_hint);
         }
     }
     return true;
+}
+
+bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *out_is_dialogue)
+{
+    return S_Subtitles_OnSoundPlayedEx(sfx_name, duration_sec, false, NULL, out_is_dialogue);
+}
+
+void S_Subtitles_FormatLine(const s_subtitle_line_t *line, char *out_buf, size_t out_size)
+{
+    if (!line || !out_buf || out_size == 0)
+        return;
+    bool show_dir = (!cl_subtitles_directional || cl_subtitles_directional->integer != 0);
+    S_Subtitle_FormatView(line->speaker, line->text, line->dir_hint, show_dir, out_buf, out_size);
 }
 
 size_t S_Subtitles_GetVisible(s_subtitle_line_t *out_lines, size_t max_lines)
@@ -990,6 +1110,7 @@ size_t S_Subtitles_GetVisible(s_subtitle_line_t *out_lines, size_t max_lines)
         Q_strlcpy(out_lines[i].text, views[i].text, sizeof(out_lines[i].text));
         out_lines[i].alpha = views[i].alpha;
         out_lines[i].is_dialogue = views[i].is_dialogue;
+        out_lines[i].dir_hint = views[i].dir_hint;
     }
     return n;
 }

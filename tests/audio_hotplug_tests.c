@@ -684,6 +684,137 @@ static int test_captions_and_subtitles(void)
     return 0;
 }
 
+static int test_aud05_optimizations_mix_and_subtitles(void)
+{
+    /* 1. Audible rolloff skip & trace priority budgeting */
+    CHECK(!S_Acoustics_ShouldSkipAudibleOcclusion(120.0f, 0.0005f, 1.0f));
+    CHECK(S_Acoustics_ShouldSkipAudibleOcclusion(3000.0f, 0.0005f, 1.0f)); /* beyond 2080 u rolloff */
+    CHECK(!S_Acoustics_ShouldSkipAudibleOcclusion(3000.0f, 0.0f, 1.0f));   /* ATTN_NONE never skips */
+    CHECK(S_Acoustics_ShouldSkipAudibleOcclusion(120.0f, 0.0005f, 0.0f));  /* muted skips */
+
+    float prio_fresh = S_Acoustics_ChannelTracePriority(true, 400.0f, 0.8f, 0.0005f, 0u);
+    float prio_near  = S_Acoustics_ChannelTracePriority(false, 120.0f, 1.0f, 0.0005f, 40u);
+    float prio_far   = S_Acoustics_ChannelTracePriority(false, 1500.0f, 0.5f, 0.0005f, 40u);
+    CHECK(prio_fresh > prio_near && prio_near > prio_far);
+
+    /* 2. Continuous-movement occlusion smoothing converges cleanly over 16 ms frames */
+    float occ = 0.0f;
+    for (int f = 0; f < 25; f++) {
+        occ = S_Acoustics_SmoothOcclusion(occ, 1.0f, 0.016f);
+    }
+    CHECK(occ > 0.95f && occ <= 1.0f);
+
+    /* 3. Voice-stealing priority protects UI dry & dialogue over loud world sounds */
+    float sc_ui   = S_Acoustics_VoiceStealScore(SND_BUS_UI_DRY, false, 0.5f, 1.0f, 0.0f, 100);
+    float sc_dlg  = S_Acoustics_VoiceStealScore(SND_BUS_DIALOGUE, false, 0.8f, 1.0f, 0.0f, 500);
+    float sc_near = S_Acoustics_VoiceStealScore(SND_BUS_WORLD, false, 1.0f, 0.9f, 0.0f, 1000);
+    float sc_far  = S_Acoustics_VoiceStealScore(SND_BUS_WORLD, false, 0.3f, 0.2f, 0.8f, 1000);
+    CHECK(sc_ui > sc_dlg && sc_dlg > sc_near && sc_near > sc_far);
+
+    /* 4. Dialogue ducking attack & release curves */
+    float dg = 1.0f;
+    for (int f = 0; f < 30; f++)
+        dg = S_Acoustics_UpdateDuckingGain(dg, true, 0.35f, 0.016f);
+    CHECK(dg >= 0.64f && dg <= 0.68f);
+    for (int f = 0; f < 120; f++)
+        dg = S_Acoustics_UpdateDuckingGain(dg, false, 0.35f, 0.016f);
+    CHECK(dg >= 0.99f && dg <= 1.0f);
+    CHECK(fabsf(S_Acoustics_UpdateDuckingGain(0.7f, true, 0.0f, 0.016f) - 1.0f) < 1e-4f);
+
+    /* 5. Directional early-reflection pan math (OpenAL +X right, +Y up, -Z forward) */
+    float fwd[3] = { 1, 0, 0 }, right[3] = { 0, -1, 0 }, up[3] = { 0, 0, 1 };
+    float open_right[3] = { 0, -200, 0 };
+    float pan[3] = { 0 };
+    S_Acoustics_ComputeReflectionPan(open_right, fwd, right, up, 0.35f, pan);
+    CHECK(pan[0] > 0.30f && fabsf(pan[1]) < 0.01f && fabsf(pan[2]) < 0.01f);
+
+    /* 6. High-FPS EMA Doppler velocity & teleport jump rejection */
+    float p0[3] = { 0, 0, 0 }, p1[3] = { 10, 0, 0 }, p_tele[3] = { 5000, 0, 0 };
+    float vel[3] = { 0 }, vel_hold[3] = { 0 }, vel_tele[3] = { 0 };
+    S_Acoustics_SmoothVelocity(p1, p0, 0.01f, NULL, false, 256.0f, 4000.0f, vel);
+    CHECK(fabsf(vel[0] - 1000.0f) < 1.0f);
+    /* Sub-0.05 ms frame preserves prior velocity instead of zero-flicker */
+    S_Acoustics_SmoothVelocity(p1, p1, 0.00001f, vel, true, 256.0f, 4000.0f, vel_hold);
+    CHECK(fabsf(vel_hold[0] - vel[0]) < 1.0f);
+    /* Teleport jump > 256 u zeroes velocity cleanly */
+    S_Acoustics_SmoothVelocity(p_tele, p1, 0.016f, vel, true, 256.0f, 4000.0f, vel_tele);
+    CHECK(fabsf(vel_tele[0]) < 1e-4f && fabsf(vel_tele[1]) < 1e-4f && fabsf(vel_tele[2]) < 1e-4f);
+
+    /* 7. Vorbis/Opus LOOPSTART / LOOPLENGTH / LOOPEND tags (samples & MM:SS.mmm) */
+    int64_t lstart = -1, lend = -1;
+    CHECK(S_Acoustics_ParseMusicLoopTags("48000", "96000", NULL, 48000, &lstart, &lend));
+    CHECK(lstart == 48000 && lend == 144000);
+    CHECK(S_Acoustics_ParseMusicLoopTags("0:10.500", NULL, "1:30.000", 44100, &lstart, &lend));
+    CHECK(lstart == 463050 && lend == 3969000);
+    CHECK(!S_Acoustics_ParseMusicLoopTags(NULL, NULL, NULL, 48000, &lstart, &lend));
+
+    /* 8. ALC_SOFT_output_limiter device attribute emission */
+    int attrs[12] = { 0 };
+    size_t na = QAL_BuildDeviceAttribsEx(2, true, 0, QAL_OUT_HEADPHONES, true,
+                                         true, true, attrs, 12);
+    bool found_limiter = false;
+    for (size_t i = 0; i + 1 < na; i += 2) {
+        if (attrs[i] == QAL_ALC_OUTPUT_LIMITER_SOFT && attrs[i + 1] == QAL_ALC_TRUE)
+            found_limiter = true;
+    }
+    CHECK(found_limiter);
+
+    /* 9. Zero-copy S_AsyncStream_Peek / Consume handoff */
+    s_async_stream_ring_t *ring = S_AsyncStream_Create(3);
+    CHECK(ring != NULL);
+    uint32_t gen = S_AsyncStream_GetGeneration(ring);
+    int16_t samples[16];
+    for (int i = 0; i < 16; i++) samples[i] = (int16_t)(i * 100 - 800);
+    CHECK(S_AsyncStream_Push(ring, gen, samples, sizeof(samples), 8, 48000, 2, 2));
+    const s_async_pcm_block_t *peeked = S_AsyncStream_Peek(ring);
+    CHECK(peeked != NULL && peeked->pcm != NULL && peeked->samples == 8 && peeked->sample_rate == 48000);
+    CHECK(memcmp(peeked->pcm, samples, sizeof(samples)) == 0);
+    CHECK(S_AsyncStream_BufferedCount(ring) == 1);
+    CHECK(S_AsyncStream_Consume(ring));
+    CHECK(S_AsyncStream_BufferedCount(ring) == 0);
+    CHECK(S_AsyncStream_Peek(ring) == NULL);
+    S_AsyncStream_Destroy(ring);
+
+    /* 10. Directional subtitle hints (< / >) & formatting */
+    float lorg[3] = { 0, 0, 0 };
+    float src_left[3]  = { 0, 128, 0 };  /* listener_right is (0,-1,0), so +Y is left */
+    float src_right[3] = { 0, -128, 0 };
+    float src_front[3] = { 200, 0, 0 };
+    CHECK(S_Subtitle_ComputeDirectionHint(src_left, lorg, fwd, right) == -1);
+    CHECK(S_Subtitle_ComputeDirectionHint(src_right, lorg, fwd, right) == 1);
+    CHECK(S_Subtitle_ComputeDirectionHint(src_front, lorg, fwd, right) == 0);
+
+    char fmt[128];
+    S_Subtitle_FormatView("", "[Explosion]", -1, true, fmt, sizeof(fmt));
+    CHECK(strcmp(fmt, "< [Explosion]") == 0);
+    S_Subtitle_FormatView("", "[Explosion]", 1, true, fmt, sizeof(fmt));
+    CHECK(strcmp(fmt, "[Explosion] >") == 0);
+    S_Subtitle_FormatView("Command", "Hold position.", 1, false, fmt, sizeof(fmt));
+    CHECK(strcmp(fmt, "Command: Hold position.") == 0);
+
+    /* 11. AZB_AuditWithPoints playable-leaf coverage distinct from AABB void corners */
+    azb_zone_t z[2];
+    memset(z, 0, sizeof(z));
+    z[0].mins[0] = 0; z[0].mins[1] = 0; z[0].mins[2] = 0;
+    z[0].maxs[0] = 100; z[0].maxs[1] = 100; z[0].maxs[2] = 100;
+    z[0].preset = AZB_PRESET_ROOM; z[0].reverb_gain = 1.0f; z[0].occlusion_multiplier = 1.0f;
+    z[0].direct_lf = z[0].direct_hf = z[0].wet_lf = z[0].wet_hf = 1.0f;
+    z[1].mins[0] = 400; z[1].mins[1] = 400; z[1].mins[2] = 0;
+    z[1].maxs[0] = 500; z[1].maxs[1] = 500; z[1].maxs[2] = 100;
+    z[1].preset = AZB_PRESET_HALL; z[1].reverb_gain = 1.0f; z[1].occlusion_multiplier = 1.0f;
+    z[1].direct_lf = z[1].direct_hf = z[1].wet_lf = z[1].wet_hf = 1.0f;
+    azb_zone_set_t set = { AZB_VERSION_CURRENT, 2, z };
+    float leaf_pts[3][3] = { { 50, 50, 50 }, { 450, 450, 50 }, { 250, 250, 50 } };
+    azb_audit_report_t rep;
+    AZB_AuditWithPoints(&set, 512, leaf_pts, 3, &rep);
+    CHECK(rep.playable_samples_tested == 3);
+    CHECK(rep.playable_samples_covered == 2);
+    CHECK(rep.playable_coverage_ratio > 0.65f && rep.playable_coverage_ratio < 0.68f);
+    CHECK(rep.coverage_ratio < 0.25f); /* AABB void is mostly empty */
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_device_list_parsing() != 0) return 1;
@@ -698,6 +829,7 @@ int main(void)
     if (test_audio_zones_binary_eval_and_audit() != 0) return 1;
     if (test_audio_budget_and_async_stream() != 0) return 1;
     if (test_captions_and_subtitles() != 0) return 1;
+    if (test_aud05_optimizations_mix_and_subtitles() != 0) return 1;
 
     printf("audio_hotplug_tests: all passed\n");
     return 0;

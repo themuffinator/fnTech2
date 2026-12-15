@@ -82,6 +82,13 @@ bool S_AsyncStream_Pop(s_async_stream_ring_t *ring,
                        int *out_width,
                        int *out_channels);
 
+/* AUD-05: Zero-copy single-consumer handoff.
+ * S_AsyncStream_Peek returns a pointer to the oldest queued block (valid until
+ * S_AsyncStream_Consume, S_AsyncStream_Reset, or S_AsyncStream_Destroy on the
+ * consumer thread; producer never overwrites head while count > 0). */
+const s_async_pcm_block_t *S_AsyncStream_Peek(s_async_stream_ring_t *ring);
+bool S_AsyncStream_Consume(s_async_stream_ring_t *ring);
+
 void S_AsyncStream_SetEof(s_async_stream_ring_t *ring, uint32_t generation, bool eof, bool had_error);
 void S_AsyncStream_GetStatus(s_async_stream_ring_t *ring, bool *out_eof, bool *out_error);
 

@@ -47,6 +47,8 @@ typedef struct {
     const char  *map_label;
     const char  *now_playing;
     const char  *subtitle_line;
+    const char  *subtitle_lines[4];
+    int         subtitle_count;
     bool        show_hud;
 } rml_bridge_hud_t;
 
@@ -192,6 +194,7 @@ typedef struct {
     void        (*enum_player_models)(void (*sink)(const char *model, void *ctx), void *ctx);
     void        (*enum_player_skins)(const char *model, void (*sink)(const char *skin, void *ctx), void *ctx);
     void        (*enum_audio_devices)(void (*sink)(const char *device_name, void *ctx), void *ctx);
+    void        (*enum_hrtf_profiles)(void (*sink)(int index, const char *hrtf_name, void *ctx), void *ctx);
     void        (*enum_displays)(void (*sink)(int index, const char *label, void *ctx), void *ctx);
     bool        (*get_now_playing)(char *out_buf, size_t buf_size, bool *out_paused);
     void        (*enum_gamepads)(void (*sink)(int index, const char *name, void *ctx), void *ctx);

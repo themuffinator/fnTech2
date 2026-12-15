@@ -1,0 +1,152 @@
+{
+  "record": "2026-12-15-aud05-audio-polish-and-optimizations",
+  "date": "2026-12-15",
+  "tasks_closed": ["AUD-05"],
+  "builds_verified": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "build_dir": "meson/build/win64-dev",
+      "compiler": "msvc 19.44.35222",
+      "openal_soft": "1.24.3",
+      "werror": true,
+      "meson_tests": "39/39 passed"
+    },
+    {
+      "platform": "windows",
+      "arch": "x86",
+      "build_dir": "meson/build/win32-dev",
+      "compiler": "msvc 19.44.35222",
+      "openal_soft": "1.24.3",
+      "werror": true,
+      "meson_tests": "39/39 passed"
+    },
+    {
+      "platform": "linux-wsl2",
+      "arch": "x64",
+      "build_dir": "/var/tmp/fntech2-aud05-linux",
+      "compiler": "gcc 13.3.0 (Ubuntu 24.04)",
+      "openal_soft": "1.24.3",
+      "werror_aud05_targets": true,
+      "binaries_linked": ["fntech2", "fntech2.ded", "fntech2-audiozonesc"],
+      "tests_passed": [
+        "audio_hotplug_tests",
+        "audio_dsp_loopback_tests",
+        "rmlui_core_tests",
+        "presets_tests"
+      ],
+      "rmlui_bench": {
+        "budgets_ok": true,
+        "max_cold_open_ms": 5.785,
+        "max_warm_open_ms": 0.768,
+        "max_rest_p50_ms": 0.0526,
+        "max_rest_p95_ms": 0.0859,
+        "max_active_p50_ms": 0.3007,
+        "max_active_p95_ms": 1.0174,
+        "max_coalesced_draws": 14,
+        "max_vertices": 7384
+      }
+    }
+  ],
+  "python_tests": {
+    "openal_source_tests.py": "8/8 passed",
+    "roadmap_contract_tests.py": "4/4 passed",
+    "docs_links_tests.py": "1/1 passed",
+    "generate_docs_tests.py": "3/3 passed"
+  },
+  "dsp_loopback_measurements": {
+    "openal_soft_1_24_3_win64_win32_linux64": {
+      "hrtf_status": "enabled",
+      "left_rms": [0.1429, 0.0646],
+      "right_rms": [0.0653, 0.1430],
+      "distance_near_vs_far_rms": [0.1940, 0.0216],
+      "occlusion_6khz_open_vs_occluded_rms": [0.1191, 0.0102],
+      "air_absorption_6khz_0_vs_8_rms": [0.00665, 0.00062],
+      "efx_reverb_tail_world_vs_ui_dry_rms": [0.14250, 0.00002],
+      "doppler_1khz_approach_vs_recede_hz": [1176.0, 872.0],
+      "dialogue_bus_1_0_vs_0_25_rms": [0.2431, 0.0631],
+      "dialogue_ducking_unducked_vs_ducked_rms": [0.2425, 0.1600],
+      "dialogue_ducking_gain": 0.656,
+      "dual_slot_efx_crossfade_tail_rms": 0.20719,
+      "source_radius_lr_ratio_point_vs_r48": [0.478, 0.917],
+      "output_limiter_active": true,
+      "output_limiter_stacked_4x_clip_pct": 0.07
+    }
+  },
+  "audiozones_playable_leaf_audit": {
+    "q2_base1_ibsp38": {
+      "bytes": 11434,
+      "zones": 73,
+      "portals": 120,
+      "non_reciprocal": 0,
+      "oversized": 0,
+      "aabb_coverage_pct": 31.4,
+      "playable_leaf_coverage_pct": 100.0,
+      "playable_leaves_covered": 2460,
+      "playable_leaves_tested": 2460
+    },
+    "q1_e1m1_bsp29": {
+      "bytes": 14426,
+      "zones": 42,
+      "portals": 244,
+      "non_reciprocal": 0,
+      "oversized": 0,
+      "aabb_coverage_pct": 56.0,
+      "playable_leaf_coverage_pct": 100.0,
+      "playable_leaves_covered": 1530,
+      "playable_leaves_tested": 1530
+    }
+  },
+  "benchmarks": {
+    "q2re_base1_preload_183_sfx_ms": {
+      "sequential": [30, 32],
+      "parallel_workers": [15, 23, 29, 32]
+    },
+    "efx_filter_cache_savings": {
+      "q2re_base1_opengl": {"uploads": 74, "cached_skips": 5490, "reduction_pct": 98.7},
+      "q2re_base1_vulkan": {"uploads": 124, "cached_skips": 9328, "reduction_pct": 98.7},
+      "q2_win32_base1_opengl": {"uploads": 50, "cached_skips": 10378, "reduction_pct": 99.5},
+      "q2re_q2dm1_12client_bots_budget0": {"uploads": 1961, "cached_skips": 44883, "reduction_pct": 95.8},
+      "q2re_q2dm1_12client_bots_budget6": {"uploads": 1099, "cached_skips": 66236, "reduction_pct": 98.4}
+    }
+  },
+  "live_probes": {
+    "windows_x64_q2re": {
+      "renderers": ["opengl", "vulkan"],
+      "output_limiter": "enabled",
+      "source_radius": "enabled",
+      "reverb_slots": "2-slot ping-pong crossfade (max_sends=2)",
+      "hrtf_profiles_listed": ["Built-In HRTF"],
+      "azb_active_zone": "bsp_stone-room_045",
+      "starter_caption_entries": 14,
+      "residency_audio_items": 183,
+      "residency_audio_ram_mb": 8.88,
+      "residency_audio_budget_mb": 64.0,
+      "screenshots_verified": [
+        "aud05_q2re_gl_modern_subtitles_4line.png",
+        "aud05_q2re_vk_modern_subtitles_4line.png",
+        "aud05_q2re_gl_modern_audio_settings.png",
+        "aud05_q2re_gl_classic_sound_menu.png"
+      ]
+    },
+    "windows_x86_q2": {
+      "retail_module": "gamex86.dll",
+      "azb_active_zone": "bsp_stone-room_045",
+      "starter_caption_entries": 14,
+      "residency_audio_items": 128,
+      "residency_audio_ram_mb": 7.44,
+      "residency_audio_budget_mb": 32.0
+    },
+    "windows_x64_q1": {
+      "map": "e1m1",
+      "preload_sfx": 107,
+      "preload_ms": 8,
+      "azb_active_zone": "bsp_stone-room_033",
+      "starter_caption_entries": 12,
+      "residency_audio_items": 107,
+      "residency_audio_ram_mb": 1.31,
+      "residency_audio_budget_mb": 64.0,
+      "screenshots_verified": ["aud05_q1_classic_subtitles.png"]
+    }
+  }
+}

@@ -72,6 +72,10 @@ static inline uint32_t qal_atomic_load(const qal_atomic_u32_t *v)
 #define ALC_STEREO_BASIC_SOFT   0x19AE
 #endif
 
+#ifndef ALC_SOFT_output_limiter
+#define ALC_OUTPUT_LIMITER_SOFT 0x199A
+#endif
+
 #ifndef ALC_EXT_disconnect
 #define ALC_CONNECTED           0x0313
 #endif
@@ -208,6 +212,7 @@ static const alsection_t sections[] = {
             QAL_FN(GenAuxiliaryEffectSlots),
             QAL_FN(DeleteAuxiliaryEffectSlots),
             QAL_FN(AuxiliaryEffectSloti),
+            QAL_FN(AuxiliaryEffectSlotf),
             { NULL }
         }
     },
@@ -218,10 +223,13 @@ static cvar_t   *al_device;
 static cvar_t   *al_hrtf;
 static cvar_t   *s_alHrtfId;
 static cvar_t   *s_alOutputMode;
+static cvar_t   *s_alOutputLimiter;
 
 static void *handle;
 static ALCdevice *device;
 static ALCcontext *context;
+static bool qal_has_output_limiter;
+static int qal_max_aux_sends;
 
 static bool qal_has_hrtf;
 static bool qal_has_output_mode;
@@ -410,9 +418,11 @@ static size_t qal_build_active_attribs(ALCint *attrs, size_t max_attrs)
     int hrtf_mode = al_hrtf ? al_hrtf->integer : 0;
     int hrtf_idx = qal_resolve_hrtf_index();
     qal_output_mode_t out_mode = QAL_ParseOutputMode(s_alOutputMode ? s_alOutputMode->string : "auto");
-    return QAL_BuildDeviceAttribs(hrtf_mode, qal_has_hrtf, hrtf_idx,
-                                  out_mode, qal_has_output_mode,
-                                  (int *)attrs, max_attrs);
+    bool limiter_on = !s_alOutputLimiter || s_alOutputLimiter->integer != 0;
+    return QAL_BuildDeviceAttribsEx(hrtf_mode, qal_has_hrtf, hrtf_idx,
+                                    out_mode, qal_has_output_mode,
+                                    limiter_on, qal_has_output_limiter,
+                                    (int *)attrs, max_attrs);
 }
 
 static int qal_cached_sample_rate;
@@ -461,6 +471,10 @@ void QAL_Shutdown(void)
         s_alOutputMode->changed = NULL;
         s_alOutputMode->flags &= ~CVAR_SOUND;
     }
+    if (s_alOutputLimiter) {
+        s_alOutputLimiter->changed = NULL;
+        s_alOutputLimiter->flags &= ~CVAR_SOUND;
+    }
 
     if (context) {
         qalcMakeContextCurrent(NULL);
@@ -484,7 +498,9 @@ void QAL_Shutdown(void)
     qal_cached_sample_rate = 0;
     qal_has_hrtf = false;
     qal_has_output_mode = false;
+    qal_has_output_limiter = false;
     qal_has_disconnect = false;
+    qal_max_aux_sends = 0;
     QAL_HotplugInitState(&qal_hotplug);
     qal_atomic_exchange(&qal_pending_events, QAL_EV_NONE);
 
@@ -603,6 +619,7 @@ int QAL_Init(void)
     al_hrtf = Cvar_Get("al_hrtf", "0", CVAR_ARCHIVE);
     s_alHrtfId = Cvar_Get("s_alHrtfId", "", CVAR_ARCHIVE);
     s_alOutputMode = Cvar_Get("s_alOutputMode", "auto", CVAR_ARCHIVE);
+    s_alOutputLimiter = Cvar_Get("s_alOutputLimiter", "1", CVAR_ARCHIVE);
 
     QAL_HotplugInitState(&qal_hotplug);
     qal_atomic_exchange(&qal_pending_events, QAL_EV_NONE);
@@ -675,15 +692,22 @@ int QAL_Init(void)
 
     qal_has_hrtf = qalcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_FALSE;
     qal_has_output_mode = qalcIsExtensionPresent(device, "ALC_SOFT_output_mode") != ALC_FALSE;
+    qal_has_output_limiter = qalcIsExtensionPresent(device, "ALC_SOFT_output_limiter") != ALC_FALSE;
     qal_has_disconnect = qalcIsExtensionPresent(device, "ALC_EXT_disconnect") != ALC_FALSE;
+    bool has_efx_ext = qalcIsExtensionPresent(device, "ALC_EXT_EFX") != ALC_FALSE;
     if (qal_has_hrtf && qalcGetProcAddress) {
         qalcGetStringiSOFT = (LPALCGETSTRINGISOFT)qalcGetProcAddress(device, "alcGetStringiSOFT");
         qalcResetDeviceSOFT = (LPALCRESETDEVICESOFT)qalcGetProcAddress(device, "alcResetDeviceSOFT");
     }
 
-    if (qal_has_hrtf || qal_has_output_mode) {
-        ALCint attrs[8] = { 0 };
-        size_t n = qal_build_active_attribs(attrs, q_countof(attrs));
+    if (qal_has_hrtf || qal_has_output_mode || qal_has_output_limiter || has_efx_ext) {
+        ALCint attrs[14] = { 0 };
+        size_t n = qal_build_active_attribs(attrs, q_countof(attrs) - 2);
+        if (has_efx_ext && n + 3 <= q_countof(attrs)) {
+            attrs[n++] = ALC_MAX_AUXILIARY_SENDS;
+            attrs[n++] = 2;
+            attrs[n] = 0;
+        }
         context = qalcCreateContext(device, n > 0 ? attrs : NULL);
     } else {
         context = qalcCreateContext(device, NULL);
@@ -756,6 +780,18 @@ int QAL_Init(void)
         s_alOutputMode->changed = qal_hrtf_changed;
         if (!qalcResetDeviceSOFT && !qalcReopenDeviceSOFT)
             s_alOutputMode->flags |= CVAR_SOUND;
+    }
+    if (qal_has_output_limiter) {
+        s_alOutputLimiter->changed = qal_hrtf_changed;
+        if (!qalcResetDeviceSOFT && !qalcReopenDeviceSOFT)
+            s_alOutputLimiter->flags |= CVAR_SOUND;
+    }
+
+    qal_max_aux_sends = 0;
+    if (has_efx_ext && qalcGetIntegerv) {
+        ALCint max_sends = 0;
+        qalcGetIntegerv(device, ALC_MAX_AUXILIARY_SENDS, 1, &max_sends);
+        qal_max_aux_sends = (int)max_sends;
     }
 
     if (qalIsExtensionPresent && qalGetProcAddress &&
@@ -851,9 +887,9 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         return false;
     }
 
-    ALCint attrs[8] = { 0 };
+    ALCint attrs[12] = { 0 };
     const ALCint *attr_ptr = NULL;
-    if (qal_has_hrtf || qal_has_output_mode) {
+    if (qal_has_hrtf || qal_has_output_mode || qal_has_output_limiter) {
         if (qal_build_active_attribs(attrs, q_countof(attrs)) > 0)
             attr_ptr = attrs;
     }
@@ -960,6 +996,20 @@ const char *QAL_GetOutputModeString(void)
 const char *QAL_GetRequestedOutputModeString(void)
 {
     return QAL_OutputModeToString(QAL_ParseOutputMode(s_alOutputMode ? s_alOutputMode->string : "auto"));
+}
+
+const char *QAL_GetOutputLimiterString(void)
+{
+    if (!device || !qal_has_output_limiter || !qalcGetIntegerv)
+        return "unavailable";
+    ALCint val = ALC_FALSE;
+    qalcGetIntegerv(device, ALC_OUTPUT_LIMITER_SOFT, 1, &val);
+    return val ? "enabled" : "disabled";
+}
+
+int QAL_GetMaxAuxSends(void)
+{
+    return qal_max_aux_sends;
 }
 
 bool QAL_HasHotplugSupport(void)

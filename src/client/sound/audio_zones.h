@@ -161,6 +161,10 @@ typedef struct {
     uint32_t    samples_tested;
     uint32_t    samples_covered;
     float       coverage_ratio;
+    /* AUD-05: Leaf-centric playable-space coverage metrics when BSP leaves are supplied */
+    uint32_t    playable_samples_tested;
+    uint32_t    playable_samples_covered;
+    float       playable_coverage_ratio;
     float       bounds_mins[3];
     float       bounds_maxs[3];
 } azb_audit_report_t;
@@ -194,6 +198,14 @@ bool AZB_Evaluate(const azb_zone_set_t *set,
 void AZB_Audit(const azb_zone_set_t *set,
                int sample_budget,
                azb_audit_report_t *out_report);
+
+/* AUD-05: Extended audit additionally measuring coverage over explicit playable-space
+ * points (e.g. non-solid BSP leaf centers) separate from global AABB sky/void corners. */
+void AZB_AuditWithPoints(const azb_zone_set_t *set,
+                         int sample_budget,
+                         const float (*playable_pts)[3],
+                         size_t num_playable_pts,
+                         azb_audit_report_t *out_report);
 
 #ifdef __cplusplus
 }

@@ -1073,6 +1073,21 @@ int TestPresetCrtParityAndModernHudAspect()
     /* Second resting HUD frame performs 0 layout passes */
     rt.RenderHud(hud);
     CHECK(rt.Stats().layout_passes == 0);
+
+    /* AUD-05: Multi-line stacked Modern HUD subtitles (4 lines + directional cues)
+     * render cleanly and settle to 0 resting layout passes. */
+    hud.subtitle_lines = {
+        "Command: Disable the Big Gun immediately.",
+        "< [Explosion]",
+        "[Heavy door opens] >",
+        "Computer: [Objective terminal update]"
+    };
+    hud.subtitle_line = hud.subtitle_lines.back();
+    rt.RenderHud(hud);
+    CHECK(rt.Stats().raw_draw_calls > 0);
+    rt.RenderHud(hud);
+    CHECK(rt.Stats().layout_passes == 0);
+
     rt.Shutdown();
     CHECK(host.errors == 0);
     return 0;
@@ -1116,6 +1131,30 @@ int TestOptimizationRoundRegressions()
 
     rt.Shutdown();
     CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
+int TestAud05HrtfSelectorAndAudioSettings()
+{
+    MockHost host;
+    host.cvars["s_enable"] = "2";
+    host.cvars["al_hrtf"] = "2";
+    host.cvars["s_alHrtfId"] = "";
+
+    auto cb = host.MakeCallbacks();
+    cb.fetch_hrtf_profiles = []() -> std::vector<std::string> {
+        return { "Built-In HRTF", "KEMAR 48kHz" };
+    };
+
+    RmlRuntime rt(cb);
+    CHECK(rt.Init(1280, 720, 1.0f));
+    CHECK(rt.OpenScreen("settings"));
+    rt.Tick(0.1);
+    rt.RenderMenu();
+    CHECK(host.errors == 0);
+    rt.Shutdown();
     CHECK(host.live_geoms.empty());
     CHECK(host.live_tex.empty());
     return 0;
@@ -1260,6 +1299,7 @@ int main()
     if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;
     if (TestOptimizationRoundRegressions() != 0) return 1;
     if (TestDisplayResolutionGatingAndHotplug() != 0) return 1;
+    if (TestAud05HrtfSelectorAndAudioSettings() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

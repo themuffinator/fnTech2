@@ -21,9 +21,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad_motion.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "common/jobs.h"
 #include "format/daikatana.h"
 #include "format/sof.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 #define FORMAT_PCM          1
 #define FORMAT_IMA_ADPCM    DK_WAV_FORMAT_IMA_ADPCM
@@ -85,7 +87,8 @@ static int64_t sz_seek(void *opaque, int64_t offset, int whence)
     return sz->readcount;
 }
 
-static bool OGG_Load(sizebuf_t *sz)
+static bool OGG_Load_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_rate,
+                          byte **out_owned_pcm, char *err_buf, size_t err_size)
 {
     AVFormatContext *fmt_ctx = NULL;
     AVIOContext *avio_ctx = NULL;
@@ -99,34 +102,38 @@ static bool OGG_Load(sizebuf_t *sz)
     bool res = false;
     int ret, sample_rate;
 
+#define OGG_SET_ERR(msg) do { \
+    if (err_buf && err_size) Q_strlcpy(err_buf, (msg), err_size); \
+} while (0)
+
     const AVInputFormat *fmt = av_find_input_format("ogg");
     if (!fmt) {
-        Com_SetLastError("Ogg input format not found");
+        OGG_SET_ERR("Ogg input format not found");
         return false;
     }
 
     const AVCodec *dec = avcodec_find_decoder(AV_CODEC_ID_VORBIS);
     if (!dec) {
-        Com_SetLastError("Vorbis decoder not found");
+        OGG_SET_ERR("Vorbis decoder not found");
         return false;
     }
 
     fmt_ctx = avformat_alloc_context();
     if (!fmt_ctx) {
-        Com_SetLastError("Failed to allocate format context");
+        OGG_SET_ERR("Failed to allocate format context");
         return false;
     }
 
     avio_ctx_buffer = av_malloc(avio_ctx_buffer_size);
     if (!avio_ctx_buffer) {
-        Com_SetLastError("Failed to allocate avio buffer");
+        OGG_SET_ERR("Failed to allocate avio buffer");
         goto fail;
     }
 
     avio_ctx = avio_alloc_context(avio_ctx_buffer, avio_ctx_buffer_size,
                                   0, sz, sz_read_packet, NULL, sz_seek);
     if (!avio_ctx) {
-        Com_SetLastError("Failed to allocate avio context");
+        OGG_SET_ERR("Failed to allocate avio context");
         goto fail;
     }
 
@@ -134,51 +141,51 @@ static bool OGG_Load(sizebuf_t *sz)
 
     ret = avformat_open_input(&fmt_ctx, NULL, fmt, NULL);
     if (ret < 0) {
-        Com_SetLastError(av_err2str(ret));
+        OGG_SET_ERR(av_err2str(ret));
         goto fail;
     }
 
     if (fmt_ctx->nb_streams != 1) {
-        Com_SetLastError("Multiple Ogg streams are not supported");
+        OGG_SET_ERR("Multiple Ogg streams are not supported");
         goto fail;
     }
 
     st = fmt_ctx->streams[0];
     if (st->codecpar->codec_id != AV_CODEC_ID_VORBIS) {
-        Com_SetLastError("First stream is not Vorbis");
+        OGG_SET_ERR("First stream is not Vorbis");
         goto fail;
     }
 
     if (st->codecpar->ch_layout.nb_channels < 1 || st->codecpar->ch_layout.nb_channels > 2) {
-        Com_SetLastError("Unsupported number of channels");
+        OGG_SET_ERR("Unsupported number of channels");
         goto fail;
     }
 
     if (st->codecpar->sample_rate < 4000 || st->codecpar->sample_rate > 192000) {
-        Com_SetLastError("Unsupported sample rate");
+        OGG_SET_ERR("Unsupported sample rate");
         goto fail;
     }
 
     if (st->duration < 1 || st->duration > MAX_SFX_SAMPLES) {
-        Com_SetLastError("Unsupported duration");
+        OGG_SET_ERR("Unsupported duration");
         goto fail;
     }
 
     dec_ctx = avcodec_alloc_context3(dec);
     if (!dec_ctx) {
-        Com_SetLastError("Failed to allocate codec context");
+        OGG_SET_ERR("Failed to allocate codec context");
         goto fail;
     }
 
     ret = avcodec_parameters_to_context(dec_ctx, st->codecpar);
     if (ret < 0) {
-        Com_SetLastError("Failed to copy codec parameters to decoder context");
+        OGG_SET_ERR("Failed to copy codec parameters to decoder context");
         goto fail;
     }
 
     ret = avcodec_open2(dec_ctx, dec, NULL);
     if (ret < 0) {
-        Com_SetLastError("Failed to open codec");
+        OGG_SET_ERR("Failed to open codec");
         goto fail;
     }
 
@@ -189,17 +196,15 @@ static bool OGG_Load(sizebuf_t *sz)
     out = av_frame_alloc();
     swr_ctx = swr_alloc();
     if (!pkt || !frame || !out || !swr_ctx) {
-        Com_SetLastError("Failed to allocate memory");
+        OGG_SET_ERR("Failed to allocate memory");
         goto fail;
     }
 
-    sample_rate = S_GetSampleRate();
-    if (!sample_rate)
-        sample_rate = dec_ctx->sample_rate;
+    sample_rate = target_sample_rate > 0 ? target_sample_rate : dec_ctx->sample_rate;
 
     ret = av_channel_layout_copy(&out->ch_layout, &dec_ctx->ch_layout);
     if (ret < 0) {
-        Com_SetLastError("Failed to copy channel layout");
+        OGG_SET_ERR("Failed to copy channel layout");
         goto fail;
     }
     out->format = AV_SAMPLE_FMT_S16;
@@ -208,7 +213,7 @@ static bool OGG_Load(sizebuf_t *sz)
 
     ret = av_frame_get_buffer(out, 0);
     if (ret < 0) {
-        Com_SetLastError("Failed to allocate audio buffer");
+        OGG_SET_ERR("Failed to allocate audio buffer");
         goto fail;
     }
 
@@ -221,16 +226,21 @@ static bool OGG_Load(sizebuf_t *sz)
         Com_SetLastError("Resampled duration out of bounds");
         goto fail;
     }
-
     int bufsize = (int)(nb_samples << out->ch_layout.nb_channels);
     int offset = 0;
     bool eof = false;
 
-    s_info.channels = out->ch_layout.nb_channels;
-    s_info.rate = out->sample_rate;
-    s_info.width = 2;
-    s_info.loopstart = -1;
-    s_info.data = FS_AllocTempMem(bufsize);
+    byte *pcm_buf = (byte *)malloc((size_t)bufsize);
+    if (!pcm_buf) {
+        OGG_SET_ERR("Failed to allocate PCM buffer");
+        goto fail;
+    }
+
+    info->channels = out->ch_layout.nb_channels;
+    info->rate = out->sample_rate;
+    info->width = 2;
+    info->loopstart = -1;
+    info->data = pcm_buf;
 
     while (!eof) {
         ret = avcodec_receive_frame(dec_ctx, frame);
@@ -264,17 +274,20 @@ static bool OGG_Load(sizebuf_t *sz)
             eof = true;
         }
 
-        memcpy(s_info.data + offset, out->data[0], size);
+        memcpy(pcm_buf + offset, out->data[0], (size_t)size);
         offset += size;
     }
 
     if (ret < 0) {
-        Com_SetLastError(av_err2str(ret));
-        Z_Freep(&s_info.data);
+        OGG_SET_ERR(av_err2str(ret));
+        free(pcm_buf);
+        info->data = NULL;
         goto fail;
     }
 
-    s_info.samples = offset >> s_info.channels;
+    info->samples = offset >> info->channels;
+    if (out_owned_pcm)
+        *out_owned_pcm = pcm_buf;
     res = true;
 
 fail:
@@ -291,6 +304,7 @@ fail:
     av_frame_free(&out);
     swr_free(&swr_ctx);
 
+#undef OGG_SET_ERR
     return res;
 }
 
@@ -328,28 +342,35 @@ static int FindChunk(sizebuf_t *sz, uint32_t search)
     return 0;
 }
 
-static bool GetWavinfo(sizebuf_t *sz)
+static bool GetWavinfo_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_rate,
+                            byte **out_owned_pcm, char *err_buf, size_t err_size)
 {
     int tag, samples, width, chunk_len, next_chunk;
+
+#define WAV_SET_ERR(msg) do { \
+    if (err_buf && err_size) Q_strlcpy(err_buf, (msg), err_size); \
+} while (0)
 
     tag = SZ_ReadLong(sz);
 
 #if USE_AVCODEC
-    if (tag == MakeLittleLong('O','g','g','S') || !COM_CompareExtension(s_info.name, ".ogg")) {
+    if (tag == MakeLittleLong('O','g','g','S') || !COM_CompareExtension(info->name, ".ogg")) {
         sz->readcount = 0;
-        return OGG_Load(sz);
+        return OGG_Load_Into(sz, info, target_sample_rate, out_owned_pcm, err_buf, err_size);
     }
+#else
+    (void)target_sample_rate;
 #endif
 
 // find "RIFF" chunk
     if (tag != TAG_RIFF) {
-        Com_SetLastError("Missing RIFF chunk");
+        WAV_SET_ERR("Missing RIFF chunk");
         return false;
     }
 
     sz->readcount += 4;
     if (SZ_ReadLong(sz) != TAG_WAVE) {
-        Com_SetLastError("Missing WAVE chunk");
+        WAV_SET_ERR("Missing WAVE chunk");
         return false;
     }
 
@@ -358,46 +379,46 @@ static bool GetWavinfo(sizebuf_t *sz)
 
 // find "fmt " chunk
     if (!FindChunk(sz, TAG_fmt)) {
-        Com_SetLastError("Missing fmt chunk");
+        WAV_SET_ERR("Missing fmt chunk");
         return false;
     }
 
-    s_info.format = SZ_ReadShort(sz);
-    if (s_info.format != FORMAT_PCM && s_info.format != FORMAT_IMA_ADPCM) {
-        Com_SetLastError("Unsupported PCM format");
+    info->format = SZ_ReadShort(sz);
+    if (info->format != FORMAT_PCM && info->format != FORMAT_IMA_ADPCM) {
+        WAV_SET_ERR("Unsupported PCM format");
         return false;
     }
 
-    s_info.channels = SZ_ReadShort(sz);
-    if (s_info.channels < 1 || s_info.channels > 2) {
-        Com_SetLastError("Unsupported number of channels");
+    info->channels = SZ_ReadShort(sz);
+    if (info->channels < 1 || info->channels > 2) {
+        WAV_SET_ERR("Unsupported number of channels");
         return false;
     }
 
-    s_info.rate = SZ_ReadLong(sz);
-    if (s_info.rate < 4000 || s_info.rate > 192000) {
-        Com_SetLastError("Unsupported sample rate");
+    info->rate = SZ_ReadLong(sz);
+    if (info->rate < 4000 || info->rate > 192000) {
+        WAV_SET_ERR("Unsupported sample rate");
         return false;
     }
 
     sz->readcount += 4; /* avgBytesPerSec */
     int block_align = SZ_ReadShort(sz);
     width = SZ_ReadShort(sz);
-    if (s_info.format == FORMAT_IMA_ADPCM) {
-        if (width != 4 || block_align < s_info.channels * 4) {
-            Com_SetLastError("Unsupported IMA ADPCM parameters");
+    if (info->format == FORMAT_IMA_ADPCM) {
+        if (width != 4 || block_align < info->channels * 4) {
+            WAV_SET_ERR("Unsupported IMA ADPCM parameters");
             return false;
         }
-        s_info.width = 2;
+        info->width = 2;
     } else {
         switch (width) {
         case 8:
         case 16:
         case 24:
-            s_info.width = width / 8;
+            info->width = width / 8;
             break;
         default:
-            Com_SetLastError("Unsupported number of bits per sample");
+            WAV_SET_ERR("Unsupported number of bits per sample");
             return false;
         }
     }
@@ -406,48 +427,47 @@ static bool GetWavinfo(sizebuf_t *sz)
     sz->readcount = next_chunk;
     chunk_len = FindChunk(sz, TAG_data);
     if (!chunk_len) {
-        Com_SetLastError("Missing data chunk");
+        WAV_SET_ERR("Missing data chunk");
         return false;
     }
 
-    if (s_info.format == FORMAT_IMA_ADPCM) {
+    if (info->format == FORMAT_IMA_ADPCM) {
         int16_t *pcm = NULL;
         int dec_samples = 0;
         if (!DK_DecodeImaAdpcm(sz->data + sz->readcount, (size_t)chunk_len,
-                               s_info.channels, block_align, &pcm, &dec_samples) ||
+                               info->channels, block_align, &pcm, &dec_samples) ||
             !pcm || dec_samples < 1) {
             free(pcm);
-            Com_SetLastError("Failed to decode IMA ADPCM stream");
+            WAV_SET_ERR("Failed to decode IMA ADPCM stream");
             return false;
         }
         if (dec_samples > MAX_SFX_SAMPLES) {
             free(pcm);
-            Com_SetLastError("Too many samples");
+            WAV_SET_ERR("Too many samples");
             return false;
         }
-        size_t pcm_bytes = (size_t)dec_samples * (size_t)s_info.channels * sizeof(int16_t);
-        s_info.data = FS_AllocTempMem(pcm_bytes);
-        memcpy(s_info.data, pcm, pcm_bytes);
-        free(pcm);
-        s_info.samples = dec_samples;
-        s_info.loopstart = -1;
+        info->data = (byte *)pcm;
+        if (out_owned_pcm)
+            *out_owned_pcm = (byte *)pcm;
+        info->samples = dec_samples;
+        info->loopstart = -1;
         return true;
     }
 
 // calculate length in samples
-    s_info.samples = chunk_len / (s_info.width * s_info.channels);
-    if (s_info.samples < 1) {
-        Com_SetLastError("No samples");
+    info->samples = chunk_len / (info->width * info->channels);
+    if (info->samples < 1) {
+        WAV_SET_ERR("No samples");
         return false;
     }
-    if (s_info.samples > MAX_SFX_SAMPLES) {
-        Com_SetLastError("Too many samples");
+    if (info->samples > MAX_SFX_SAMPLES) {
+        WAV_SET_ERR("Too many samples");
         return false;
     }
 
 // any errors are non-fatal from this point
-    s_info.data = sz->data + sz->readcount;
-    s_info.loopstart = -1;
+    info->data = sz->data + sz->readcount;
+    info->loopstart = -1;
 
 // find "cue " chunk
     sz->readcount = next_chunk;
@@ -461,11 +481,10 @@ static bool GetWavinfo(sizebuf_t *sz)
 
     sz->readcount += 24;
     samples = SZ_ReadLong(sz);
-    if (samples < 0 || samples >= s_info.samples) {
-        Com_DPrintf("%s has bad loop start\n", s_info.name);
+    if (samples < 0 || samples >= info->samples) {
         return true;
     }
-    s_info.loopstart = samples;
+    info->loopstart = samples;
 
 // if the next chunk is a "LIST" chunk, look for a cue length marker
     sz->readcount = next_chunk;
@@ -481,30 +500,30 @@ static bool GetWavinfo(sizebuf_t *sz)
 // this is not a proper parse, but it works with cooledit...
     sz->readcount -= 8;
     samples = SZ_ReadLong(sz);  // samples in loop
-    if (samples < 1 || samples > s_info.samples - s_info.loopstart) {
-        Com_DPrintf("%s has bad loop length\n", s_info.name);
+    if (samples < 1 || samples > info->samples - info->loopstart) {
         return true;
     }
-    s_info.samples = s_info.loopstart + samples;
+    info->samples = info->loopstart + samples;
 
+#undef WAV_SET_ERR
     return true;
 }
 
-static void ConvertSamples(void)
+static void ConvertSamples_Into(wavinfo_t *info)
 {
-    uint16_t *data = (uint16_t *)s_info.data;
-    int count = s_info.samples * s_info.channels;
+    uint16_t *data = (uint16_t *)info->data;
+    int count = info->samples * info->channels;
 
 // sigh. truncate 24 bit to 16
-    if (s_info.width == 3) {
+    if (info->width == 3) {
         for (int i = 0; i < count; i++)
-            data[i] = RL32(&s_info.data[i * 3]) >> 8;
-        s_info.width = 2;
+            data[i] = RL32(&info->data[i * 3]) >> 8;
+        info->width = 2;
         return;
     }
 
 #if USE_BIG_ENDIAN
-    if (s_info.width == 2) {
+    if (info->width == 2) {
         for (int i = 0; i < count; i++)
             data[i] = LittleShort(data[i]);
     }
@@ -668,6 +687,8 @@ sfxcache_t *S_LoadSound(sfx_t *s)
         return NULL;
     }
 
+    byte *owned_pcm = NULL;
+    char err_msg[128] = { 0 };
     memset(&s_info, 0, sizeof(s_info));
     s_info.name = name;
 
@@ -689,13 +710,15 @@ sfxcache_t *S_LoadSound(sfx_t *s)
     } else {
         SZ_InitRead(&sz, data, len);
 
-        if (!GetWavinfo(&sz)) {
+        if (!GetWavinfo_Into(&sz, &s_info, S_GetSampleRate(), &owned_pcm, err_msg, sizeof(err_msg))) {
+            if (err_msg[0])
+                Com_SetLastError(err_msg);
             s->error = Q_ERR_INVALID_FORMAT;
             goto fail;
         }
 
         if (s_info.format == FORMAT_PCM)
-            ConvertSamples();
+            ConvertSamples_Into(&s_info);
     }
 
     {
@@ -712,10 +735,8 @@ sfxcache_t *S_LoadSound(sfx_t *s)
         sc = s->cache;
     }
 
-    if (s_info.format != FORMAT_PCM && s_info.data)
-        FS_FreeTempMem(s_info.data);
-
 fail:
+    free(owned_pcm);
     if (sof_adp_pcm)
         Z_Free(sof_adp_pcm);
     if (!sc)
@@ -725,4 +746,185 @@ fail:
     else
         FS_FreeFile(data);
     return sc;
+}
+
+/* ===============================================================================
+ * AUD-05: Parallel SFX decode preloading across PERF-12 worker threads
+ * =============================================================================== */
+
+#define SFX_PRELOAD_BATCH_SIZE  64
+
+typedef struct {
+    sfx_t                   *sfx;
+    char                    name[MAX_QPATH];
+    byte                    *raw_data;
+    int                     raw_len;
+    bool                    raw_is_temp;
+    int                     target_sample_rate;
+    /* Worker outputs */
+    wavinfo_t               info;
+    byte                    *owned_pcm;
+    in_sfx_haptic_profile_t hprof;
+    bool                    ok;
+    char                    err_msg[128];
+} sfx_preload_job_t;
+
+static void sfx_preload_worker_fn(void *user, uint32_t item_index, job_exec_ctx_t *ctx)
+{
+    (void)item_index;
+    (void)ctx;
+    sfx_preload_job_t *job = (sfx_preload_job_t *)user;
+    if (!job || !job->raw_data || job->raw_len <= 0)
+        return;
+
+    sizebuf_t sz;
+    SZ_InitRead(&sz, job->raw_data, job->raw_len);
+    memset(&job->info, 0, sizeof(job->info));
+    job->info.name = job->name;
+
+    if (!GetWavinfo_Into(&sz, &job->info, job->target_sample_rate,
+                         &job->owned_pcm, job->err_msg, sizeof(job->err_msg))) {
+        job->ok = false;
+        return;
+    }
+
+    if (job->info.format == FORMAT_PCM)
+        ConvertSamples_Into(&job->info);
+
+    job->hprof = IN_AnalyzePcmHaptics(
+        job->info.data, job->info.samples, job->info.rate,
+        job->info.width, job->info.channels);
+    job->ok = true;
+}
+
+void S_PreloadRegisteredSounds(sfx_t *const *list, int count)
+{
+    if (!list || count <= 0 || !s_started)
+        return;
+
+    uint64_t t0 = Sys_Milliseconds();
+    bool use_parallel = s_asyncSfxPreload && s_asyncSfxPreload->integer &&
+                        Jobs_IsThreaded() && count >= 4;
+
+    if (!use_parallel) {
+        for (int i = 0; i < count; i++) {
+            if (list[i])
+                S_LoadSound(list[i]);
+        }
+        Com_DPrintf("Audio preload: %d SFX in %" PRIu64 " ms (sequential)\n",
+                    count, Sys_Milliseconds() - t0);
+        return;
+    }
+
+    int target_rate = S_GetSampleRate();
+    sfx_preload_job_t batch[SFX_PRELOAD_BATCH_SIZE];
+    job_item_desc_t items[SFX_PRELOAD_BATCH_SIZE];
+
+    int pos = 0;
+    int decoded_total = 0;
+    while (pos < count) {
+        int nbatch = 0;
+        while (pos < count && nbatch < SFX_PRELOAD_BATCH_SIZE) {
+            sfx_t *s = list[pos++];
+            if (!s || s->name[0] == '*' || s->cache || s->error)
+                continue;
+
+            const char *name = s->truename ? s->truename : s->name;
+            const char *ext = COM_FileExtension(name);
+            /* SoF .adp decoder uses Zone allocator — keep on main thread. */
+            if (Com_GameIsSoF() && ext && !Q_stricmp(ext, ".adp")) {
+                S_LoadSound(s);
+                decoded_total++;
+                continue;
+            }
+
+            byte *raw = NULL;
+            bool raw_temp = false;
+            int len = S_TryLoadQ1ClassicPakAudio(name, &raw);
+            if (raw && len > 0) {
+                raw_temp = true;
+            } else {
+                len = FS_LoadFile(name, (void **)&raw);
+            }
+            if (!raw && Com_GameIsSoF()) {
+                /* Fallback for mixed SoF .wav/.adp pairs */
+                S_LoadSound(s);
+                decoded_total++;
+                continue;
+            }
+            if (!raw || len <= 0) {
+                if (raw) {
+                    if (raw_temp) FS_FreeTempMem(raw);
+                    else FS_FreeFile(raw);
+                }
+                if (len != Q_ERR(ENOENT))
+                    Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(name), Q_ErrorString(len));
+                s->error = len ? len : Q_ERR(ENOENT);
+                continue;
+            }
+
+            sfx_preload_job_t *j = &batch[nbatch];
+            memset(j, 0, sizeof(*j));
+            j->sfx = s;
+            Q_strlcpy(j->name, name, sizeof(j->name));
+            j->raw_data = raw;
+            j->raw_len = len;
+            j->raw_is_temp = raw_temp;
+            j->target_sample_rate = target_rate;
+
+            items[nbatch].fn = sfx_preload_worker_fn;
+            items[nbatch].user = j;
+            items[nbatch].item_index = (uint32_t)nbatch;
+            nbatch++;
+        }
+
+        if (nbatch == 0)
+            continue;
+
+        job_list_desc_t desc = {
+            .name = "sfx_preload_decode",
+            .priority = JOB_PRIORITY_NORMAL,
+            .items = items,
+            .item_count = (uint32_t)nbatch,
+            .cancel = NULL,
+        };
+        job_list_handle_t handle = JOB_LIST_HANDLE_INVALID;
+        if (Jobs_SubmitList(&desc, &handle) == JOB_SUBMIT_OK) {
+            Jobs_WaitList(handle);
+        } else {
+            for (int i = 0; i < nbatch; i++)
+                sfx_preload_worker_fn(&batch[i], (uint32_t)i, NULL);
+        }
+
+        /* Main-thread OpenAL/DMA buffer upload & cleanup in deterministic order */
+        for (int i = 0; i < nbatch; i++) {
+            sfx_preload_job_t *j = &batch[i];
+            sfx_t *s = j->sfx;
+            if (j->ok) {
+                s_info = j->info;
+                s->haptic_low = j->hprof.low_energy;
+                s->haptic_high = j->hprof.high_energy;
+                s->haptic_duration_ms = j->hprof.duration_ms;
+                sfxcache_t *sc = s_api->upload_sfx(s);
+                if (sc) {
+                    S_OnSfxCached(s);
+                    decoded_total++;
+                } else {
+                    Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(j->name), Com_GetLastError());
+                }
+            } else {
+                s->error = Q_ERR_INVALID_FORMAT;
+                Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(j->name),
+                            j->err_msg[0] ? j->err_msg : "invalid audio format");
+            }
+            free(j->owned_pcm);
+            if (j->raw_is_temp)
+                FS_FreeTempMem(j->raw_data);
+            else
+                FS_FreeFile(j->raw_data);
+        }
+    }
+
+    Com_DPrintf("Audio preload: %d SFX in %" PRIu64 " ms (parallel workers)\n",
+                decoded_total, Sys_Milliseconds() - t0);
 }

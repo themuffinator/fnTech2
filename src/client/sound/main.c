@@ -113,7 +113,9 @@ cvar_t      *s_underwater_gain_hf;
 cvar_t      *s_num_channels;
 cvar_t      *s_bsp_soundpos;
 cvar_t      *s_dialogueVolume;
+cvar_t      *s_dialogueDucking;
 cvar_t      *s_memoryBudgetMB;
+cvar_t      *s_asyncSfxPreload;
 
 static cvar_t   *s_enable;
 static cvar_t   *s_auto_focus;
@@ -124,6 +126,7 @@ static size_t   s_peak_sfx_bytes;
 static unsigned s_evicted_count;
 static unsigned s_trim_count;
 static bool     s_in_local_sound_call;
+static float    s_dialogue_duck_gain = 1.0f;
 
 // =======================================================================
 // Console functions
@@ -273,6 +276,23 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_
     return freed_bytes;
 }
 
+void S_SyncResidencyToRenderer(void)
+{
+    s_residency_stats_t st;
+    S_GetResidencyStats(&st);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO,
+                                 (uint64_t)(st.resident_sfx_bytes + st.stream_ring_bytes),
+                                 0,
+                                 st.resident_sfx_count,
+                                 st.evicted_count,
+                                 (uint64_t)st.budget_bytes);
+}
+
+float S_GetDialogueDuckGain(void)
+{
+    return s_dialogue_duck_gain;
+}
+
 void S_OnSfxCached(sfx_t *sfx)
 {
     if (!sfx)
@@ -286,6 +306,7 @@ void S_OnSfxCached(sfx_t *sfx)
     }
     if (!s_registering)
         S_EnforceAudioBudget(false, sfx);
+    S_SyncResidencyToRenderer();
 }
 
 void S_TrimMemory(bool aggressive)
@@ -293,6 +314,7 @@ void S_TrimMemory(bool aggressive)
     if (!s_started)
         return;
     size_t freed = S_EnforceAudioBudget(aggressive, NULL);
+    S_SyncResidencyToRenderer();
     if (aggressive) {
         Com_Printf("Sound memory trim: freed %.2f MiB of idle samples (active voices preserved).\n",
                    (double)freed / (1024.0 * 1024.0));
@@ -428,9 +450,12 @@ void S_Init(void)
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
     s_bsp_soundpos = Cvar_Get("s_bsp_soundpos", "1", CVAR_ARCHIVE);
     s_dialogueVolume = Cvar_Get("s_dialogueVolume", "1.0", CVAR_ARCHIVE);
+    s_dialogueDucking = Cvar_Get("s_dialogueDucking", "0.35", CVAR_ARCHIVE);
     s_memoryBudgetMB = Cvar_Get("s_memoryBudgetMB",
                                 (sizeof(void *) <= 4) ? "32" : "64",
                                 CVAR_ARCHIVE);
+    s_asyncSfxPreload = Cvar_Get("s_asyncSfxPreload", "1", CVAR_ARCHIVE);
+    s_dialogue_duck_gain = 1.0f;
     s_lru_seq_counter = 0;
     s_resident_sfx_bytes = 0;
     s_peak_sfx_bytes = 0;
@@ -528,6 +553,7 @@ void S_FreeAllSounds(void)
     num_sfx = 0;
     s_resident_sfx_bytes = 0;
     S_SfxHashReset();
+    S_SyncResidencyToRenderer();
 }
 
 void S_Shutdown(void)
@@ -538,6 +564,8 @@ void S_Shutdown(void)
     S_StopAllSounds();
     S_FreeAllSounds();
     OGG_OnSoundShutdown();
+    s_dialogue_duck_gain = 1.0f;
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, 0, 0, 0, s_evicted_count, s_trim_count);
 
     Z_Free(s_channels);
     s_channels = NULL;
@@ -838,31 +866,23 @@ void S_EndRegistration(void)
             s_api->page_in_sfx(sfx);
     }
 
-    // load everything in
+    // load everything in (parallel worker decode + main-thread buffer upload when enabled)
+    sfx_t *to_load[MAX_SFX];
+    int n_to_load = 0;
     for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
-        if (!sfx->name[0])
+        if (!sfx->name[0] || sfx->name[0] == '*' || sfx->cache || sfx->error)
             continue;
-        S_LoadSound(sfx);
+        to_load[n_to_load++] = sfx;
     }
+    if (n_to_load > 0)
+        S_PreloadRegisteredSounds(to_load, n_to_load);
 
     if (s_started && s_api->end_registration)
         s_api->end_registration();
 
     S_Subtitles_OnRegistrationEnd();
     S_EnforceAudioBudget(false, NULL);
-
-    {
-        uint64_t total_audio = 0;
-        uint32_t loaded_audio = 0;
-        for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
-            if (sfx->name[0] && sfx->cache) {
-                total_audio += (uint64_t)sfx->cache->size;
-                loaded_audio++;
-            }
-        }
-        R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, total_audio, 0,
-                                     loaded_audio, 0, 0);
-    }
+    S_SyncResidencyToRenderer();
     s_registering = false;
 }
 
@@ -876,16 +896,15 @@ S_PickChannel
 picks a channel based on priorities, empty slots, number of channels
 =================
 */
-channel_t *S_PickChannel(int entnum, int entchannel)
+channel_t *S_PickChannelForBus(int entnum, int entchannel, s_sound_bus_t incoming_bus)
 {
     int         ch_idx;
-    int         first_to_die;
-    int         life_left;
+    int         first_to_die = -1;
+    int         empty_slot = -1;
+    float       lowest_score = 1e30f;
     channel_t   *ch;
 
-// Check for replacement sound, or find the best one to replace
-    first_to_die = -1;
-    life_left = INT_MAX;
+// Check for replacement sound, empty slot, or lowest-priority active voice
     for (ch_idx = 0; ch_idx < s_numchannels; ch_idx++) {
         ch = &s_channels[ch_idx];
         // channel 0 never overrides unless out of channels
@@ -894,18 +913,59 @@ channel_t *S_PickChannel(int entnum, int entchannel)
                 return NULL;    // channels >255 only allow single sfx on that channel
             // always override sound from same entity
             first_to_die = ch_idx;
+            empty_slot = -1;
             break;
         }
 
-        // don't let monster sounds override player sounds
-        if (ch->entnum == listener_entnum && entnum != listener_entnum && ch->sfx)
+        if (!ch->sfx) {
+            if (empty_slot < 0)
+                empty_slot = ch_idx;
+            continue;
+        }
+
+        /* AUD-05: Strictly protect UI dry bus and dialogue from world-SFX stealing. */
+        s_sound_bus_t cur_bus = (s_sound_bus_t)ch->bus;
+        if (cur_bus == SND_BUS_UI_DRY && incoming_bus != SND_BUS_UI_DRY)
+            continue;
+        if (cur_bus == SND_BUS_DIALOGUE && incoming_bus == SND_BUS_WORLD)
             continue;
 
-        if (ch->end - s_paintedtime < life_left) {
-            life_left = ch->end - s_paintedtime;
+        // don't let monster sounds override player sounds
+        if (ch->entnum == listener_entnum && entnum != listener_entnum &&
+            incoming_bus == SND_BUS_WORLD)
+            continue;
+
+        float atten = 1.0f;
+        if (ch->dist_mult > 0.0f && ch->entnum != listener_entnum && ch->entnum != -1) {
+            vec3_t org;
+            if (ch->fixed_origin) {
+                VectorCopy(ch->origin, org);
+            } else if (!Com_GameUsesQ1Runtime() && (unsigned)ch->entnum < cl.csr.max_edicts) {
+                CL_GetEntitySoundOrigin((unsigned)ch->entnum, org);
+            } else {
+                VectorCopy(ch->origin, org);
+            }
+            float dist = Distance(org, listener_origin);
+            float eff_dist = (dist > SOUND_FULLVOLUME) ? (dist - SOUND_FULLVOLUME) : 0.0f;
+            atten = Q_clipf(1.0f - eff_dist * ch->dist_mult, 0.0f, 1.0f);
+        }
+
+        float occ = 0.0f;
+#if USE_OPENAL
+        occ = ch->occlusion_current;
+#endif
+        int life_left = ch->end - s_paintedtime;
+        float score = S_Acoustics_VoiceStealScore(
+            cur_bus, ch->entnum == listener_entnum, ch->master_vol, atten, occ, life_left);
+
+        if (score < lowest_score) {
+            lowest_score = score;
             first_to_die = ch_idx;
         }
     }
+
+    if (empty_slot >= 0)
+        first_to_die = empty_slot;
 
     if (first_to_die == -1)
         return NULL;
@@ -916,6 +976,11 @@ channel_t *S_PickChannel(int entnum, int entchannel)
     memset(ch, 0, sizeof(*ch));
 
     return ch;
+}
+
+channel_t *S_PickChannel(int entnum, int entchannel)
+{
+    return S_PickChannelForBus(entnum, entchannel, SND_BUS_WORLD);
 }
 
 /*
@@ -968,8 +1033,8 @@ void S_IssuePlaysound(playsound_t *ps)
     if (s_show->integer)
         Com_Printf("Issue %i\n", ps->begin);
 #endif
-    // pick a channel to play on
-    ch = S_PickChannel(ps->entnum, ps->entchannel);
+    // pick a channel to play on (protecting UI dry & dialogue buses)
+    ch = S_PickChannelForBus(ps->entnum, ps->entchannel, (s_sound_bus_t)ps->bus);
     if (!ch) {
         S_FreePlaysound(ps);
         return;
@@ -995,7 +1060,19 @@ void S_IssuePlaysound(playsound_t *ps)
             est_dur = (float)sc->length * 0.001f;
         }
     }
-    S_Subtitles_OnSoundPlayed(ps->sfx->name, est_dur, &caption_dialogue);
+    vec3_t sub_org;
+    bool sub_has_org = false;
+    if (ps->attenuation > 0.0f && ps->entnum != -1 && ps->entnum != listener_entnum &&
+        (s_sound_bus_t)ps->bus != SND_BUS_UI_DRY) {
+        if (ps->fixed_origin) {
+            VectorCopy(ps->origin, sub_org);
+            sub_has_org = true;
+        } else if (!Com_GameUsesQ1Runtime() && (unsigned)ps->entnum < cl.csr.max_edicts) {
+            CL_GetEntitySoundOrigin((unsigned)ps->entnum, sub_org);
+            sub_has_org = true;
+        }
+    }
+    S_Subtitles_OnSoundPlayedEx(ps->sfx->name, est_dur, sub_has_org, sub_org, &caption_dialogue);
 
     s_sound_bus_t bus = (s_sound_bus_t)ps->bus;
     if (caption_dialogue && bus != SND_BUS_UI_DRY)
@@ -1394,6 +1471,23 @@ void S_Update(void)
         listener_entnum = -1;
     } else {
         listener_entnum = cl.frame.clientNum + 1;
+    }
+
+    /* AUD-05: Smoothly update dialogue ducking multiplier when a [VO] voice plays. */
+    {
+        bool dlg_active = false;
+        if (s_channels) {
+            for (int ci = 0; ci < s_numchannels; ci++) {
+                if (s_channels[ci].sfx && s_channels[ci].bus == SND_BUS_DIALOGUE) {
+                    dlg_active = true;
+                    break;
+                }
+            }
+        }
+        float duck_amt = s_dialogueDucking ? Cvar_ClampValue(s_dialogueDucking, 0.0f, 0.85f) : 0.0f;
+        float dt_sec = (cls.frametime > 0.0001f && cls.frametime < 0.5f) ? cls.frametime : 0.016f;
+        s_dialogue_duck_gain = S_Acoustics_UpdateDuckingGain(
+            s_dialogue_duck_gain, dlg_active, duck_amt, dt_sec);
     }
 
     OGG_Update();

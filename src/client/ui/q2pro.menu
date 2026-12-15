@@ -353,12 +353,15 @@ begin sound
     audiodevice "output device" al_device
     strings "speaker mode" s_alOutputMode auto headphones speakers quad 5.1 6.1 7.1
     values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
+    audiohrtf "HRTF profile" s_alHrtfId
     blank
     section "Volumes & Captions"
     range "sound volume" s_volume 0 1
     range "dialogue volume" s_dialogueVolume 0 2 0.1
+    pairs "dialogue ducking" s_dialogueDucking Off 0 Subtle 0.25 Default 0.35 Strong 0.5
     range "music volume" ogg_volume 0 1
     values "subtitles" cl_subtitles "off" "dialogue" "all captions"
+    toggle "directional captions" cl_subtitles_directional
     values "background audio" s_auto_focus "always" "when visible" "when focused"
     blank
     action --align "3D acoustics & OpenAL..." pushmenu sound_acoustics
@@ -367,6 +370,7 @@ end
 
 begin sound_acoustics
     title "3D Acoustics & OpenAL"
+    toggle "output limiter" s_alOutputLimiter
     strings "OpenAL resampler" al_resampler default point linear cubic
     toggle "EFX reverb" al_reverb
     range "reverb fade time" al_reverb_lerp_time 0.0 2.0 0.1
@@ -384,6 +388,7 @@ begin sound_music
     title "Music, Ambient & Engine"
     section "Music Playback"
     toggle "enable music" ogg_enable
+    pairs "music fade time" s_musicFadeMs Instant 0 "150 ms" 150 "250 ms" 250 "400 ms" 400
     toggle "async music stream" s_asyncStreamDecode
     toggle "shuffle tracks" ogg_shuffle
     toggle "ignore track 0" ogg_ignoretrack0
@@ -391,6 +396,7 @@ begin sound_music
     values "now playing HUD" ogg_showtrack "off" "toast" "always"
     blank
     section "Engine & Misc Audio"
+    toggle "parallel SFX preload" s_asyncSfxPreload
     values "ambient sounds" s_ambient "no" "yes" "only player's own"
     values "chat beep" cl_chat_sound "disabled" "default" "alternative"
     pairs "audio mem budget" s_memoryBudgetMB Unlimited 0 "16 MB" 16 "32 MB" 32 "64 MB" 64 "128 MB" 128

@@ -12,7 +12,12 @@
         <div class="hud-chip">{{hud_fps_label}}</div>
     </div>
     <div class="hud-lower">
-        <div class="hud-subtitles" data-if="hud_subtitle_line != ''">{{hud_subtitle_line}}</div>
+        <div class="hud-subtitles" data-if="hud_subtitle_line != ''">
+            <div class="hud-sub-line" data-if="hud_subtitle_line != ''">{{hud_subtitle_line}}</div>
+            <div class="hud-sub-line" data-if="hud_subtitle_line_1 != ''">{{hud_subtitle_line_1}}</div>
+            <div class="hud-sub-line" data-if="hud_subtitle_line_2 != ''">{{hud_subtitle_line_2}}</div>
+            <div class="hud-sub-line" data-if="hud_subtitle_line_3 != ''">{{hud_subtitle_line_3}}</div>
+        </div>
         <div class="hud-bottom">
             <div class="hud-stat">
                 <div class="hud-stat-val">{{hud_health}}</div>

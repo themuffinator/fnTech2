@@ -158,9 +158,9 @@ def test_aud04_memory_budget_async_stream_and_subtitles_contracts() -> None:
     assert "SDL_EVENT_LOW_MEMORY" in sdl_c
     assert "S_TrimMemory(" in sdl_c
 
-    # Worker-thread async Ogg/Vorbis stream decoding
-    for token in ('Cvar_Get("s_asyncStreamDecode"', "S_AsyncStream_Create(", "Jobs_SubmitList(", "S_AsyncStream_Push(", "S_AsyncStream_Pop("):
-        assert token in ogg_c, f"sound/ogg.c missing AUD-04 token: {token}"
+    # Worker-thread async Ogg/Vorbis stream decoding (upgraded to zero-copy Peek/Consume in AUD-05)
+    for token in ('Cvar_Get("s_asyncStreamDecode"', "S_AsyncStream_Create(", "Jobs_SubmitList(", "S_AsyncStream_Push(", "S_AsyncStream_Peek(", "S_AsyncStream_Consume("):
+        assert token in ogg_c, f"sound/ogg.c missing AUD-04/AUD-05 token: {token}"
 
     # Universal playback-driven dialogue subtitles
     for token in ('Cvar_Get("cl_subtitles"', 'Cvar_Get("cl_subtitles_hold"', 'Cvar_Get("cl_subtitles_scale"', "levelmsg.txt", "Loc_Localize("):
@@ -249,3 +249,67 @@ def test_multigame_music_contracts() -> None:
         "'wav_demuxer=enabled'",
     ):
         assert opt in meson_src, f"Missing FFmpeg soundtrack codec option in meson.build: {opt}"
+
+
+def test_aud05_optimizations_mix_quality_and_subtitle_hrtf_contracts() -> None:
+    import json
+
+    qal_c = (ROOT / "src" / "client" / "sound" / "qal.c").read_text(encoding="utf-8")
+    al_c = (ROOT / "src" / "client" / "sound" / "al.c").read_text(encoding="utf-8")
+    ogg_c = (ROOT / "src" / "client" / "sound" / "ogg.c").read_text(encoding="utf-8")
+    mem_c = (ROOT / "src" / "client" / "sound" / "mem.c").read_text(encoding="utf-8")
+    main_c = (ROOT / "src" / "client" / "sound" / "main.c").read_text(encoding="utf-8")
+    sub_c = (ROOT / "src" / "client" / "sound" / "subtitles.c").read_text(encoding="utf-8")
+    az_c = (ROOT / "src" / "client" / "sound" / "audio_zones.c").read_text(encoding="utf-8")
+    compiler_c = (ROOT / "tools" / "audiozones" / "fntech2_audiozonesc.c").read_text(encoding="utf-8")
+    hud_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "hud.rml").read_text(encoding="utf-8")
+    menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    ci_yml = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    build_md = (ROOT / "BUILD.md").read_text(encoding="utf-8")
+
+    # 1. Occlusion smoothing fix, trace budgeting, EFX state cache, merged autosound acoustics
+    for token in (
+        'Cvar_Get("s_alOcclusionBudget"',
+        "AL_PlanOcclusionBudget(",
+        "AL_ApplyCachedEfxAndAir(",
+        "AL_ApplyMergedAutosoundAcoustics(",
+        "AL_BeginReverbTransition(",
+        "AL_EXT_SOURCE_RADIUS",
+        "S_Acoustics_SmoothVelocity(",
+        "Q1_CL_GetEntitySnapshotVelocity(",
+    ):
+        assert token in al_c, f"al.c missing AUD-05 token: {token}"
+
+    # 2. Zero-copy streaming, worker track open, fades, loop tags, parallel SFX preload
+    assert "ogg_async_pop_buf" not in ogg_c, "ogg.c must remove intermediate ogg_async_pop_buf copy"
+    for token in ("ogg_open_worker_fn", 'Cvar_Get("s_musicFadeMs"', "S_Acoustics_ParseMusicLoopTags("):
+        assert token in ogg_c, f"ogg.c missing AUD-05 token: {token}"
+    for token in ("S_PreloadRegisteredSounds(", "sfx_preload_worker_fn"):
+        assert token in mem_c, f"mem.c missing AUD-05 token: {token}"
+
+    # 3. Output limiter, priority stealing, dialogue ducking, live residency sync
+    for token in ("ALC_SOFT_output_limiter", 'Cvar_Get("s_alOutputLimiter"', "ALC_MAX_AUXILIARY_SENDS"):
+        assert token in qal_c, f"qal.c missing AUD-05 token: {token}"
+    for token in ('Cvar_Get("s_dialogueDucking"', 'Cvar_Get("s_asyncSfxPreload"', "S_PickChannelForBus(", "S_SyncResidencyToRenderer("):
+        assert token in main_c, f"main.c missing AUD-05 token: {token}"
+
+    # 4. Multi-line RmlUi subtitles, directional captions, named HRTF UI, playable-leaf AZB audit, Linux deps
+    assert 'Cvar_Get("cl_subtitles_directional"' in sub_c
+    assert "S_Subtitle_ComputeDirectionHint(" in sub_c
+    for slot in ("hud_subtitle_line", "hud_subtitle_line_1", "hud_subtitle_line_2", "hud_subtitle_line_3"):
+        assert slot in hud_rml, f"hud.rml missing multi-line subtitle slot {slot}"
+    assert 'audiohrtf "HRTF profile" s_alHrtfId' in menu
+    for token in ('"s_alHrtfId"', '"s_alOutputLimiter"', '"s_dialogueDucking"', '"cl_subtitles_directional"', '"s_musicFadeMs"', '"s_asyncSfxPreload"'):
+        assert token in rml_cpp, f"Modern RmlUi Settings missing AUD-05 {token}"
+    assert "AZB_AuditWithPoints(" in az_c
+    assert "playable_leaf_coverage" in compiler_c
+    assert "libpulse-dev" in ci_yml and "libasound2-dev" in ci_yml
+    assert "libpulse-dev" in build_md and "libasound2-dev" in build_md
+
+    # Starter clean-room caption templates parse cleanly
+    for fname in ("q2.json", "q1.json"):
+        p = ROOT / "docs" / "fntech2" / "captions" / fname
+        assert p.exists(), f"missing clean-room starter caption pack {p}"
+        parsed = json.loads(p.read_text(encoding="utf-8"))
+        assert isinstance(parsed.get("entries"), dict) and len(parsed["entries"]) >= 10

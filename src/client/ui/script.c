@@ -328,6 +328,36 @@ static void Parse_AudioDevice(menuFrameWork_t *menu)
     Menu_AddItem(menu, s);
 }
 
+static void Parse_AudioHrtf(menuFrameWork_t *menu)
+{
+    menuSpinControl_t *s;
+    int c;
+    char *status = NULL;
+
+    while ((c = Cmd_ParseOptions(o_common)) != -1) {
+        switch (c) {
+        case 's':
+            status = cmd_optarg;
+            break;
+        default:
+            return;
+        }
+    }
+
+    if (Cmd_Argc() - cmd_optind < 2) {
+        Com_Printf("Usage: %s <name> <cvar>\n", Cmd_Argv(0));
+        return;
+    }
+
+    s = UI_Mallocz(sizeof(*s));
+    s->generic.type = MTYPE_AUDIO_HRTF;
+    s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
+    s->generic.status = UI_CopyString(status);
+    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+
+    Menu_AddItem(menu, s);
+}
+
 static void Parse_GamepadDevice(menuFrameWork_t *menu)
 {
     menuSpinControl_t *s;
@@ -935,6 +965,8 @@ static bool Parse_File(const char *path, int depth)
                     Parse_UnitSelector(menu);
                 } else if (!strcmp(cmd, "audiodevice")) {
                     Parse_AudioDevice(menu);
+                } else if (!strcmp(cmd, "audiohrtf")) {
+                    Parse_AudioHrtf(menu);
                 } else if (!strcmp(cmd, "gamepaddevice")) {
                     Parse_GamepadDevice(menu);
                 } else if (!strcmp(cmd, "displaydevice")) {

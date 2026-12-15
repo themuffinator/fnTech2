@@ -3288,11 +3288,7 @@ static void SCR_DrawSubtitles(color_t base_color)
 
     for (int i = (int)count - 1; i >= 0; i--) {
         char formatted[340];
-        if (lines[i].speaker[0]) {
-            Q_snprintf(formatted, sizeof(formatted), "%s: %s", lines[i].speaker, lines[i].text);
-        } else {
-            Q_strlcpy(formatted, lines[i].text, sizeof(formatted));
-        }
+        S_Subtitles_FormatLine(&lines[i], formatted, sizeof(formatted));
 
         int len = (int)strlen(formatted);
         if (len > max_chars) {

@@ -98,9 +98,11 @@ typedef struct {
     unsigned    autoframe;
     unsigned    srcnum;
     vec3_t      last_origin;
+    vec3_t      last_vel;
     unsigned    last_time;
     float       last_pitch;
     bool        has_last_origin;
+    bool        has_last_vel;
     float       occlusion_current;
     float       occlusion_target;
     unsigned    last_occ_time;
@@ -108,14 +110,22 @@ typedef struct {
     vec3_t      last_occ_src;
     vec3_t      last_occ_listener;
     bool        has_occ_sample;
-    float       last_gain;
-    float       last_air_absorption;
-    float       last_direct_gain;
-    float       last_direct_hf;
-    float       last_wet_gain;
-    float       last_wet_hf;
-    int8_t      last_direct_mode;
-    int8_t      last_reverb_mode;
+    /* AUD-05: Per-channel cached OpenAL EFX / source state to avoid redundant uploads */
+    bool        efx_cache_valid;
+    bool        cached_bypass_direct;
+    bool        cached_bypass_wet0;
+    bool        cached_bypass_wet1;
+    float       cached_direct_gain;
+    float       cached_direct_hf;
+    float       cached_wet_gain0;
+    float       cached_wet_hf0;
+    float       cached_wet_gain1;
+    float       cached_wet_hf1;
+    float       cached_air_absorption;
+    float       cached_gain;
+    float       cached_source_radius;
+    unsigned    cached_reverb_slot0;
+    unsigned    cached_reverb_slot1;
 #endif
 } channel_t;
 
@@ -204,15 +214,23 @@ extern cvar_t       *s_underwater_gain_hf;
 extern cvar_t       *s_num_channels;
 extern cvar_t       *s_bsp_soundpos;
 extern cvar_t       *s_dialogueVolume;
+extern cvar_t       *s_dialogueDucking;
 extern cvar_t       *s_memoryBudgetMB;
+extern cvar_t       *s_asyncSfxPreload;
 
 bool S_IsListenerUnderWater(void);
 void S_OnSfxCached(sfx_t *sfx);
 bool S_IsSfxInUse(const sfx_t *sfx);
+float S_GetDialogueDuckGain(void);
+void S_SyncResidencyToRenderer(void);
+void S_PreloadRegisteredSounds(sfx_t *const *list, int count);
 void S_Subtitles_Init(void);
 void S_Subtitles_Shutdown(void);
 void S_Subtitles_OnRegistrationEnd(void);
 bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *out_is_dialogue);
+bool S_Subtitles_OnSoundPlayedEx(const char *sfx_name, float duration_sec,
+                                 bool has_origin, const vec3_t src_origin,
+                                 bool *out_is_dialogue);
 
 #define S_IsFullVolume(ch) \
     ((ch)->entnum == -1 || (ch)->entnum == listener_entnum || (ch)->dist_mult == 0 || (ch)->bus == SND_BUS_UI_DRY)
@@ -229,6 +247,8 @@ bool S_Subtitles_OnSoundPlayed(const char *sfx_name, float duration_sec, bool *o
 sfx_t *S_SfxForHandle(qhandle_t hSfx);
 sfxcache_t *S_LoadSound(sfx_t *s);
 channel_t *S_PickChannel(int entnum, int entchannel);
+channel_t *S_PickChannelForBus(int entnum, int entchannel, s_sound_bus_t incoming_bus);
 void S_IssuePlaysound(playsound_t *ps);
 int S_BuildSoundList(int *sounds);
 void S_SpatializeOrigin(const vec3_t origin, float master_vol, float dist_mult, float *left_vol, float *right_vol, bool stereo);
+float CL_GetEntitySoundRadius(unsigned entnum);

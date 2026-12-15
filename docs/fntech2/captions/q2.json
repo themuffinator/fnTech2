@@ -1,0 +1,78 @@
+{
+  "schema": "fntech2-captions-v1",
+  "profile": "q2",
+  "license": "GPL-2.0-or-later (clean-room engine-owned descriptive cues; zero retail text or assets)",
+  "entries": {
+    "misc/pc_up": {
+      "speaker": "Computer",
+      "text": "[Objective terminal update]",
+      "duration": 2.4,
+      "category": "dialogue"
+    },
+    "misc/secret": {
+      "text": "[Secret area discovered]",
+      "duration": 2.2,
+      "category": "sfx"
+    },
+    "weapons/rocklx1a": {
+      "text": "[Explosion]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "weapons/grenlx1a": {
+      "text": "[Grenade detonation]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "weapons/bfg__x1b": {
+      "text": "[BFG discharge]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "doors/dr1_strt": {
+      "text": "[Heavy door opens]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "plats/pt1_strt": {
+      "text": "[Platform activates]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "switches/butn2": {
+      "text": "[Switch pressed]",
+      "duration": 1.4,
+      "category": "sfx"
+    },
+    "items/quaddamage": {
+      "text": "[Quad Damage active]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "items/protect": {
+      "text": "[Invulnerability active]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "world/klaxon2": {
+      "text": "[Facility alarm siren]",
+      "duration": 2.4,
+      "category": "sfx"
+    },
+    "world/lasoff1": {
+      "text": "[Laser barrier deactivated]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "world/force1": {
+      "text": "[Forcefield hum]",
+      "duration": 1.8,
+      "category": "sfx"
+    },
+    "misc/tele1": {
+      "text": "[Teleporter activated]",
+      "duration": 1.8,
+      "category": "sfx"
+    }
+  }
+}
