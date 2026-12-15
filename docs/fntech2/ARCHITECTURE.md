@@ -404,10 +404,10 @@ engine-only distributions (maintainer details in
   Mods/Maps/Demo/Server browsers) alongside `src/client/wheel.c` (rerelease
   weapon wheel and carousel), `src/q1/q1_menu.c` (`q1`/`q1re`/`hexen2` native
   menus), and `src/ufoai/` declarative UI. When built with `-Drmlui`,
-  `src/client/ui_rmlui/` exposes an opt-in MIT `RmlUi 6.3` + FreeType 2 modern
-  UI alternative behind a narrow `extern "C"` client facade
-  (`inc/client/ui_modern.h`, `ui_backend classic|modern`, defaulting to
-  `classic` with zero overhead when inactive) driven by symmetric OpenGL
+  `src/client/ui_rmlui/` provides the default MIT `RmlUi 6.3` + FreeType 2
+  retained modern UI behind a narrow `extern "C"` client facade
+  (`inc/client/ui_modern.h`, `ui_backend modern|classic`, defaulting to
+  `modern` with zero overhead when switched to `classic`) driven by symmetric OpenGL
   (`src/refresh/draw.c`) and Vulkan (`src/rend_vk/vk_ui.c`) `refexport_t` 2D
   geometry and sub-rect upload hooks ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
   [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).

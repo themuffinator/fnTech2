@@ -1,6 +1,6 @@
 # Vanilla-to-Modern Experience Spectrum and RmlUi Modern UI Plan
 
-> **Development status:** Active `0.1.0` implementation. **`UXLN-04`** (vanilla-to-modern experience presets & transactional settings engine) and **`UXLN-05`** (MIT `RmlUi 6.3` + FreeType 2 runtime, `-Drmlui`, symmetric OpenGL/Vulkan `refexport_t` 2D geometry bridge, and zero-cost `ui_backend classic|modern` gate) are implemented and verified on Windows x64 OpenGL & Vulkan ([2026-12-12 record](2026-12-12-rmlui-modern-ui.md)). **`UXLN-06`** and **`UXLN-07`** have initial implementations verified by `rmlui_core_tests`, `rmlui_bench`, and live OpenGL/Vulkan captures while remaining optimization and breadth items stay open in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md). `ui_backend` remains `"classic"` by default.
+> **Development status:** Active `0.1.0` implementation. **`UXLN-04`** (vanilla-to-modern experience presets & transactional settings engine), **`UXLN-05`** (MIT `RmlUi 6.3` + FreeType 2 runtime, `-Drmlui`, symmetric OpenGL/Vulkan `refexport_t` 2D geometry bridge, and zero-cost `ui_backend modern|classic` gate), and **`UXLN-06`** (optimization budgets, prefetch, virtualization, and GPU SDF panels) are implemented and verified ([2026-12-12 record](2026-12-12-rmlui-modern-ui.md), [2026-12-15 UXLN-06 record](2026-12-15-uxln06-rmlui-optimization-budgets.md)). **`ui_backend`** now defaults to `"modern"` (`ui_rmlui 1`, `con_retained 1`) on RmlUi-enabled builds while `ui_backend classic` remains permanently supported with zero overhead; remaining breadth items stay tracked in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md).
 
 ## 1. Strategic goal: one id Tech 2 port for purists and modern players alike
 
@@ -249,4 +249,4 @@ The work is decomposed into four small, independently testable, contract-verifie
 
 ### Non-regression and graduation rule
 
-`ui_backend` stays defaulted to `classic` until `UXLN-04`, `UXLN-05`, `UXLN-06`, and `UXLN-07` all pass their unit, benchmark, visual-parity, mod-compatibility, and OpenGL/Vulkan live-capture gates. Even after `modern` graduates to the default on desktop/handheld builds, **`ui_backend classic` remains permanently supported, tested in CI, and one click away** for purist and constrained-hardware players.
+`ui_backend` defaults to `modern` (retained RmlUi UI + retained console) on RmlUi-enabled builds, while **`ui_backend classic` remains permanently supported, zero-overhead, tested in CI, and one click away** for purist and constrained-hardware players.

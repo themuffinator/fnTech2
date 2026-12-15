@@ -87,7 +87,8 @@ every resolution from 720p to 4K on both OpenGL and Vulkan:
   `scr_showspeed 1` (horizontal speed in units/sec), `scr_showtimer 1` (level
   timer), and `scr_showkills 1` (kills and secrets progress) across profiles,
   automatically anchored inside `scr_hud_aspect`.
-- **Modern RmlUi menus:** Keep classic menus (`ui_backend classic`, default,
-  zero overhead) or switch live to the HiDPI RmlUi 6.3 interface
-  (`ui_backend modern`) with native controller navigation and an interactive
-  **Controller Test Panel** under **Settings → Controls**.
+- **Modern RmlUi menus:** The HiDPI retained RmlUi 6.3 interface
+  (`ui_backend modern`, default) provides native controller navigation, retained
+  console, and an interactive **Controller Test Panel** under
+  **Settings → Controls**, with instant live rollback to zero-overhead classic
+  menus (`ui_backend classic`).

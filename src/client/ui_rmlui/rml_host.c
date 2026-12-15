@@ -91,6 +91,7 @@ static bool ModernModeWanted(void)
     if (!ui_backend)
         return false;
     return !Q_stricmp(ui_backend->string, "modern") ||
+           !Q_stricmp(ui_backend->string, "retained") ||
            !Q_stricmp(ui_backend->string, "rmlui");
 }
 
@@ -1255,7 +1256,8 @@ static void UI_ModernOpen_f(void)
 static void UI_Profile_f(void)
 {
     if (!g_rml) {
-        Com_Printf("FNTECH2_UI_PERF_JSON {\"backend\":\"classic\",\"initialized\":false}\n");
+        Com_Printf("FNTECH2_UI_PERF_JSON {\"backend\":\"%s\",\"initialized\":false}\n",
+                   ModernModeWanted() ? "modern" : "classic");
         return;
     }
     char buf[512];
@@ -1301,8 +1303,11 @@ void UI_Modern_Init(void)
     if (g_initialized)
         return;
 
-    ui_backend          = Cvar_Get("ui_backend", "classic", CVAR_ARCHIVE);
-    ui_rmlui            = Cvar_Get("ui_rmlui", "0", CVAR_ARCHIVE);
+    bool backend_preset = (Cvar_FindVar("ui_backend") != NULL);
+    bool rmlui_preset   = (Cvar_FindVar("ui_rmlui") != NULL);
+
+    ui_backend          = Cvar_Get("ui_backend", "modern", CVAR_ARCHIVE);
+    ui_rmlui            = Cvar_Get("ui_rmlui", "1", CVAR_ARCHIVE);
     ui_hud_mode         = Cvar_Get("ui_hud_mode", "classic", CVAR_ARCHIVE);
     ui_text_scale       = Cvar_Get("ui_text_scale", "100", CVAR_ARCHIVE);
     ui_reduced_motion   = Cvar_Get("ui_reduced_motion", "0", CVAR_ARCHIVE);
@@ -1313,10 +1318,10 @@ void UI_Modern_Init(void)
     ui_onScreenKeyboard = Cvar_Get("ui_onScreenKeyboard", "1", CVAR_ARCHIVE);
     ui_perf_log         = Cvar_Get("ui_perf_log", "0", 0);
 
-    /* Reconcile startup command-line alias (+set ui_rmlui 1) with ui_backend */
+    /* Reconcile startup command-line alias (+set ui_rmlui 0|1) with ui_backend */
     g_syncing_backend = true;
-    if (ui_rmlui->integer && !ModernModeWanted()) {
-        Cvar_SetByVar(ui_backend, "modern", FROM_CODE);
+    if (rmlui_preset && !backend_preset) {
+        Cvar_SetByVar(ui_backend, ui_rmlui->integer ? "modern" : "classic", FROM_CODE);
     } else {
         Cvar_SetByVar(ui_rmlui, ModernModeWanted() ? "1" : "0", FROM_CODE);
     }

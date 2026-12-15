@@ -131,10 +131,11 @@ limits — every enhancement turns cleanly on or off with zero disabled overhead
   from console with `minimize`, and enjoy decoration-aware multi-monitor
   placement, debounced live resizing, seamless `vid_restart fast` window reuse,
   and Alt+Tab-safe shader gamma (`r_ignorehwgamma 1`).
-- **Classic or Modern UI**: classic menus (`fntech2.menu`, Q1 `.lmp`, Hexen II
-  gothic menus) are active by default (`ui_backend classic`, zero overhead);
-  try the opt-in HiDPI RmlUi 6.3 Modern UI with `ui_backend modern` (display
-  changes use a 15-second Keep-or-Revert safety guard).
+- **Modern or Classic UI**: the HiDPI retained RmlUi 6.3 Modern UI and retained
+  console are active by default (`ui_backend modern`, `con_retained 1`, with a
+  15-second Keep-or-Revert display safety guard); switch anytime to zero-overhead
+  classic menus (`fntech2.menu`, Q1 `.lmp`, Hexen II gothic menus) with
+  `ui_backend classic`.
 - **Audio & input**: select output devices, HRTF, and EFX reverb live in Audio
   Settings (OpenAL Soft recovers automatically when headphones/Bluetooth
   devices reconnect); plug in an SDL3 gamepad anytime for stick, trigger,

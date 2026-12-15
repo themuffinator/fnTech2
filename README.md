@@ -77,7 +77,7 @@ fnTech2 spans the complete player spectrum out of the box:
 | **Strict Purists & Retro Hardware Fans** | Authentic **Vanilla / Purist** preset, GPU-emulated **Software (1997)** 256-color palette & Bayer dithering, era-authentic **3dfx Voodoo2** (RGB565 + 4×1 DAC filter), **PlayStation 1** (GTE snap & affine UVs), **Nintendo 64** (3-point filtering & VI AA), and **Retro CRT** display modes; classic menus (`fntech2.menu` / Q1 `gfx/*.lmp`) with `0.00 ms` modern-UI cost, classic HUD, `sv_map_fixes 0`, and authentic retail simulation timing (`72 Hz` Quake 1, stock Quake II `10 Hz`/`40 Hz`), saves, demos, and peer interop. |
 | **Older, 32-Bit & Handheld Systems** | **Low Power / Minimum** preset, truthful 4-tier hardware capability ladder (`r_renderTier`), dynamic pool growth, automatic OpenGL fallback when Vulkan is unavailable, Win32 `/LARGEADDRESSAWARE` + graceful 4-stage OOM fallback, and first-class Linux, Steam Deck / Gamescope, and macOS Apple Silicon portability. |
 | **Competitive & Speedrun Players** | **Performance / Competitive** preset, decoupled high-refresh sub-millisecond frame pacing (zero busy-spin), raw mouse + CPI/power acceleration, exact retail wire & demo parity, multi-master filtered Server Browser, interactive `.dm2`/`.dem` scrubbing (`demo_pause`/`seek`/`rewind`/`speed`), MVD/GTV relay, `libcurl` HTTP fast downloads, and zero visual or UI clutter. |
-| **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-13`, `REND-01`–`REND-20`), unified legacy + PBR materials (SSS, clearcoat, outdoor rain wetness), Forward+ Hi-Z SSR & contact shadows, shadowmaps (adaptive tiers, per-face & copy-free dual-cube split, blue-noise Vogel-disk PCF), clustered dynamic lighting, projected cookies/gobos/IES & coronas, compute-froxel volumetrics, CAS upscale & opt-in TAA, crease-preserving model subdivision & `glTF 2.0` replacement models, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
+| **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-13`, `REND-01`–`REND-20`), unified legacy + PBR materials (SSS, clearcoat, outdoor rain wetness), Forward+ Hi-Z SSR & contact shadows, shadowmaps (adaptive tiers, per-face & copy-free dual-cube split, blue-noise Vogel-disk PCF), clustered dynamic lighting, projected cookies/gobos/IES & coronas, compute-froxel volumetrics, CAS upscale & opt-in TAA, crease-preserving model subdivision & `glTF 2.0` replacement models, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and the default HiDPI retained **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
 | **Modders, Mappers, Admins & Preservationists** | Lifted mega-map limits (`QBSP`, `BSPX`, `BSP2`, `LIT2`, SlopStudio `slopmap2` `RLIT` `.relight` non-destructive HDR/indirect/lightgrid/atmosphere relighting, `32768` Q1 edicts, FTE v7 QuakeC + `EXT_CSQC`, `effectinfo.txt`), live `mod_switch` / `game <mod>`, in-game Mods & Maps Browsers, zero-authoring **Recast/Detour** bots (`addbot`), lean server-only `fntech2.ded`, demos back to Oct 1997 Protocol `25`, and strictly clean-room `GPL-2.0-or-later` engine-only packaging. |
 
 ### Games and status
@@ -190,13 +190,14 @@ reads them without modifying them.
   CRT phosphor** (with temporal persistence), paired with truthful hardware
   auto-detect, per-row reset marks, dependent-row capability gates, and a
   15-second Keep-or-Revert transactional display guard.
-- **Classic menus & opt-in RmlUi 6.3 Modern UI** — classic `fntech2.menu`,
-  Quake 1 `gfx/*.lmp`, Hexen II gothic menus, and UFO:AI declarative UI remain
-  first-class (`ui_backend classic`, zero overhead, never linked into
-  `fntech2.ded`), alongside an opt-in MIT-licensed **RmlUi 6.3 +
-  FreeType 2** HiDPI Modern UI (`ui_backend modern`) with profile themes, live
-  3D Player Setup, optional Modern HUD, and automatic per-screen fallback
-  ([RmlUi Modern UI Guide](docs/fntech2/RMLUI_MODERN_UI.md)).
+- **Retained RmlUi 6.3 Modern UI & classic menus** — the MIT-licensed
+  **RmlUi 6.3 + FreeType 2** HiDPI retained Modern UI and console are active by
+  default (`ui_backend modern`, `con_retained 1`, never linked into
+  `fntech2.ded`) with profile themes, live 3D Player Setup,
+  optional Modern HUD, and automatic per-screen fallback, while classic
+  `fntech2.menu`, Quake 1 `gfx/*.lmp`, Hexen II gothic menus, and UFO:AI
+  declarative UI remain first-class and one click away (`ui_backend classic`,
+  zero overhead) ([RmlUi Modern UI Guide](docs/fntech2/RMLUI_MODERN_UI.md)).
 - **Modern desktop, save & mod ergonomics (`CORE-01`–`CORE-04`)** — borderless
   windowed fullscreen (`vid_fullscreen 0/1/2`), multi-monitor `vid_display`,
   seamless `vid_restart fast` window reuse, FBO-first Alt+Tab-safe gamma
