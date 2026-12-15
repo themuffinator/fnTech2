@@ -2503,6 +2503,7 @@ void QW_CL_Connect(const char *host)
 void QW_CL_Disconnect(void)
 {
     S_StopAllSounds();
+    Q1_CL_StopCDTrack();
 
     if (qw_cl.demorecording) {
         QW_CL_StopDemo();

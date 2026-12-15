@@ -234,9 +234,42 @@ void Q1_CL_PlayCDTrack(int track, bool looping)
         OGG_Stop();
         return;
     }
+    if (Com_GameIsHexen2Family()) {
+        cvar_t *bt = Cvar_FindVar("bgmtype");
+        if (bt && (!Q_stricmp(bt->string, "none") || !Q_stricmp(bt->string, "off") || !strcmp(bt->string, "0"))) {
+            OGG_Stop();
+            return;
+        }
+    }
     char name[32];
     Q_snprintf(name, sizeof(name), "%d", track);
     OGG_PlayTrackByName(name, looping);
+}
+
+void Q1_CL_PlayCDTrackLoop(int track, int looptrack)
+{
+    if (!q1_cd_enabled || track <= 0 || (q1_bgmvolume && q1_bgmvolume->value <= 0.0f)) {
+        OGG_Stop();
+        return;
+    }
+    if (Com_GameIsHexen2Family()) {
+        cvar_t *bt = Cvar_FindVar("bgmtype");
+        if (bt && (!Q_stricmp(bt->string, "none") || !Q_stricmp(bt->string, "off") || !strcmp(bt->string, "0"))) {
+            OGG_Stop();
+            return;
+        }
+    }
+    char first_name[32];
+    Q_snprintf(first_name, sizeof(first_name), "%d", track);
+    if (looptrack <= 0) {
+        OGG_PlayTrackByName(first_name, false);
+    } else if (looptrack == track) {
+        OGG_PlayTrackByName(first_name, true);
+    } else {
+        char loop_name[32];
+        Q_snprintf(loop_name, sizeof(loop_name), "%d", looptrack);
+        OGG_PlayChainedTrack(first_name, loop_name);
+    }
 }
 
 void Q1_CL_StopCDTrack(void)
@@ -248,11 +281,58 @@ void H2_CL_PlayMidiTrack(const char *midi_name)
 {
     if (!q1_cd_enabled || !midi_name || !midi_name[0] ||
         (q1_bgmvolume && q1_bgmvolume->value <= 0.0f)) {
+        return;
+    }
+    cvar_t *bt = Cvar_FindVar("bgmtype");
+    if (bt && (!Q_stricmp(bt->string, "none") || !Q_stricmp(bt->string, "off") || !strcmp(bt->string, "0"))) {
         OGG_Stop();
         return;
     }
-    /* Route Hexen II MIDI track names (e.g. "casa1") to modern OGG/FLAC/MP3/WAV soundtracks */
-    OGG_PlayTrackByName(midi_name, true);
+    bool prefer_midi = bt && !Q_stricmp(bt->string, "midi");
+    /* In default "cd" mode, keep an already-playing CD/OGG soundtrack intact;
+     * fall back to MIDI (or named OGG/FLAC/MP3) only when no CD track opened.
+     * In "midi" mode, try switching to the MIDI track without killing an active
+     * CD track if the MIDI file is missing. */
+    if (!prefer_midi && OGG_IsPlaying()) {
+        return;
+    }
+    OGG_TryPlayTrackByName(midi_name, true);
+}
+
+void Q1_CL_RefreshLevelMusic(void)
+{
+    if (!q1_cd_enabled || (q1_bgmvolume && q1_bgmvolume->value <= 0.0f)) {
+        OGG_Stop();
+        return;
+    }
+    if (Com_GameIsHexen2Family()) {
+        cvar_t *bt = Cvar_FindVar("bgmtype");
+        if (bt && (!Q_stricmp(bt->string, "none") || !Q_stricmp(bt->string, "off") || !strcmp(bt->string, "0"))) {
+            OGG_Stop();
+            return;
+        }
+        bool prefer_midi = bt && !Q_stricmp(bt->string, "midi");
+        OGG_Stop();
+        if (prefer_midi) {
+            if (q1_cl.h2_midi_name[0] && OGG_TryPlayTrackByName(q1_cl.h2_midi_name, true))
+                return;
+            if (q1_cl.cdtrack > 0)
+                Q1_CL_PlayCDTrack(q1_cl.cdtrack, true);
+        } else {
+            if (q1_cl.cdtrack > 0)
+                Q1_CL_PlayCDTrack(q1_cl.cdtrack, true);
+            if (!OGG_IsPlaying() && q1_cl.h2_midi_name[0])
+                OGG_TryPlayTrackByName(q1_cl.h2_midi_name, true);
+        }
+        return;
+    }
+    int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1) ? q1_cls.forcetrack : q1_cl.cdtrack;
+    int ltrack = (q1_cl.looptrack > 0) ? q1_cl.looptrack : track;
+    if (track > 0) {
+        Q1_CL_PlayCDTrackLoop(track, ltrack);
+    } else {
+        OGG_Stop();
+    }
 }
 
 float Q1_CL_LiquidAlpha(q1_liquid_type_t type)
@@ -2990,6 +3070,7 @@ void Q1_CL_Disconnect(void)
         return;
     }
     S_StopAllSounds();
+    Q1_CL_StopCDTrack();
 
     if (q1_cls.demorecording) {
         Q1_CL_StopDemo();
@@ -3430,12 +3511,14 @@ static void Q1_Sky_f(void)
 static void Q1_CD_f(void)
 {
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: cd <play|loop|stop|pause|resume|on|off> [track]\n");
+        Com_Printf("Usage: cd <play|loop|stop|pause|resume|on|off|reset> [track]\n");
         return;
     }
     const char *sub = Cmd_Argv(1);
     if (!Q_stricmp(sub, "on")) {
         q1_cd_enabled = true;
+        if (q1_cls.state == Q1_CA_CONNECTED)
+            Q1_CL_RefreshLevelMusic();
     } else if (!Q_stricmp(sub, "off")) {
         q1_cd_enabled = false;
         Q1_CL_StopCDTrack();
@@ -3445,6 +3528,10 @@ static void Q1_CD_f(void)
         OGG_SetPaused(true);
     } else if (!Q_stricmp(sub, "resume")) {
         OGG_SetPaused(false);
+    } else if (!Q_stricmp(sub, "reset")) {
+        OGG_LoadTrackList();
+        if (q1_cls.state == Q1_CA_CONNECTED)
+            Q1_CL_RefreshLevelMusic();
     } else if (!Q_stricmp(sub, "loop") && Cmd_Argc() >= 3) {
         Q1_CL_PlayCDTrack(atoi(Cmd_Argv(2)), true);
     } else if (!Q_stricmp(sub, "play") && Cmd_Argc() >= 3) {
@@ -3455,12 +3542,20 @@ static void Q1_CD_f(void)
 static void Q1_Music_f(void)
 {
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: music <trackname|number|stop>\n");
+        Com_Printf("Usage: music <trackname|number|stop|pause|resume>\n");
         return;
     }
     const char *arg = Cmd_Argv(1);
     if (!Q_stricmp(arg, "stop") || !Q_stricmp(arg, "off") || !strcmp(arg, "0")) {
         Q1_CL_StopCDTrack();
+        return;
+    }
+    if (!Q_stricmp(arg, "pause")) {
+        OGG_SetPaused(true);
+        return;
+    }
+    if (!Q_stricmp(arg, "resume")) {
+        OGG_SetPaused(false);
         return;
     }
     OGG_PlayTrackByName(arg, true);
@@ -3470,9 +3565,19 @@ static void Q1_BgmVolume_Changed(cvar_t *self)
 {
     if (!self) return;
     float v = Q_clipf(self->value, 0.0f, 1.0f);
-    Cvar_Set("ogg_volume", va("%.3f", v));
+    OGG_SyncVolumeFromLegacy(v);
     if (v <= 0.0f) {
         Q1_CL_StopCDTrack();
+    } else if (!OGG_IsPlaying() && q1_cls.state == Q1_CA_CONNECTED) {
+        Q1_CL_RefreshLevelMusic();
+    }
+}
+
+static void H2_BgmType_Changed(cvar_t *self)
+{
+    (void)self;
+    if (q1_cls.state == Q1_CA_CONNECTED) {
+        Q1_CL_RefreshLevelMusic();
     }
 }
 
@@ -3741,8 +3846,18 @@ void Q1_CL_Init(void)
     /* Ensure standard Q1 & community mod cvars exist so retail/AD configs run cleanly */
     Cvar_Get("gamma", "1", CVAR_ARCHIVE);
     Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
-    q1_bgmvolume       = Cvar_Get("bgmvolume", "1", CVAR_ARCHIVE);
+    cvar_t *ov = Cvar_FindVar("ogg_volume");
+    q1_bgmvolume       = Cvar_Get("bgmvolume", ov ? va("%.3f", ov->value) : "1", CVAR_ARCHIVE);
     q1_bgmvolume->changed = Q1_BgmVolume_Changed;
+    if ((q1_bgmvolume->flags & CVAR_MODIFIED) && (!ov || !(ov->flags & CVAR_MODIFIED))) {
+        OGG_SyncVolumeFromLegacy(q1_bgmvolume->value);
+    } else if (ov) {
+        Cvar_SetValue(q1_bgmvolume, ov->value, FROM_CODE);
+    }
+    if (Com_GameIsHexen2Family()) {
+        cvar_t *bgmtype = Cvar_Get("bgmtype", "cd", CVAR_ARCHIVE);
+        bgmtype->changed = H2_BgmType_Changed;
+    }
     Cvar_Get("cl_backspeed", "200", CVAR_ARCHIVE);
     Cvar_Get("showram", "1", 0);
     Cvar_Get("showturtle", "0", 0);

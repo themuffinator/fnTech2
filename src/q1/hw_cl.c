@@ -1705,8 +1705,9 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
         case HW_SVC_MIDI_NAME: {
             char midi[64];
             Q1_MSG_ReadString(msg, midi, sizeof(midi));
+            Q_strlcpy(q1_cl.h2_midi_name, midi, sizeof(q1_cl.h2_midi_name));
             if (midi[0]) {
-                H2_CL_PlayMidiTrack(midi);
+                H2_CL_PlayMidiTrack(q1_cl.h2_midi_name);
             }
             break;
         }
@@ -2453,6 +2454,7 @@ void HW_CL_Disconnect(void)
     q1_cls.demoplayback = false;
     CL_Q1_SyncState(false, false, -1);
     S_StopAllSounds();
+    Q1_CL_StopCDTrack();
 }
 
 void HW_CL_Frame(double frametime)

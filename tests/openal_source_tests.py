@@ -172,3 +172,80 @@ def test_aud04_memory_budget_async_stream_and_subtitles_contracts() -> None:
     for token in ("s_dialogueVolume", "cl_subtitles", "s_asyncStreamDecode", "s_memoryBudgetMB"):
         assert token in menu, f"Classic Sound Setup missing AUD-04 {token}"
         assert f'"{token}"' in rml_cpp, f"Modern RmlUi Settings missing AUD-04 {token}"
+
+
+def test_multigame_music_contracts() -> None:
+    ogg_c = (ROOT / "src" / "client" / "sound" / "ogg.c").read_text(encoding="utf-8")
+    al_c = (ROOT / "src" / "client" / "sound" / "al.c").read_text(encoding="utf-8")
+    dma_c = (ROOT / "src" / "client" / "sound" / "dma.c").read_text(encoding="utf-8")
+    cl_main_c = (ROOT / "src" / "client" / "main.c").read_text(encoding="utf-8")
+    q1_cl_c = (ROOT / "src" / "q1" / "q1_cl_main.c").read_text(encoding="utf-8")
+    qw_cl_c = (ROOT / "src" / "q1" / "qw_cl.c").read_text(encoding="utf-8")
+    hw_cl_c = (ROOT / "src" / "q1" / "hw_cl.c").read_text(encoding="utf-8")
+    hw_sv_c = (ROOT / "src" / "q1" / "hw_sv.c").read_text(encoding="utf-8")
+    sof_c = (ROOT / "src" / "sof" / "sof_game.c").read_text(encoding="utf-8")
+    sin_c = (ROOT / "src" / "server" / "sin_proxy" / "sin_proxy.c").read_text(encoding="utf-8")
+    dk_c = (ROOT / "src" / "daikatana" / "dk_game.c").read_text(encoding="utf-8")
+    anox_c = (ROOT / "src" / "anachronox" / "anox_rpg.c").read_text(encoding="utf-8")
+    ufo_cpp = (ROOT / "src" / "ufoai" / "client" / "sound" / "s_fntech2.cpp").read_text(encoding="utf-8")
+
+    # Instant volume control across OpenAL Soft & Software DMA
+    assert "AL_StreamSetVolume" in al_c
+    assert "DMA_SetRawVolume" in dma_c
+    assert "S_SetRawVolume(" in ogg_c
+
+    # Multi-format & multi-game backends in ogg.c
+    for token in (
+        "OGG_BACKEND_MIDI",
+        "OGG_BACKEND_SOF_ADP",
+        "S_MidiSynth_Create(",
+        "SoF_ParseDMS(",
+        "SoF_ADPStream_DecodeStereo(",
+        "ogg_play_sin_mus(",
+        "ogg_play_kmq2_vfs(",
+        "add_rerelease_sibling_music_fallback(",
+        "OGG_TryPlayTrackByName(",
+        "OGG_PlayChainedTrack(",
+        "OGG_OnSoundShutdown(",
+        "OGG_SyncVolumeFromLegacy(",
+        '"cd"',
+        '"music"',
+    ):
+        assert token in ogg_c, f"ogg.c missing multi-game music token: {token}"
+
+    # CL_RestartFilesystem reloads tracklist before starting music
+    fs_restart_pos = cl_main_c.index("FS_Restart(total);")
+    load_tl_pos = cl_main_c.index("OGG_LoadTrackList();", fs_restart_pos)
+    prep_pos = cl_main_c.index("CL_PrepRefresh();", fs_restart_pos)
+    assert load_tl_pos < prep_pos, "OGG_LoadTrackList must run before CL_PrepRefresh after FS_Restart"
+
+    # Q1 / QW / Hexen II / HexenWorld disconnect stop, bgmtype, and worldspawn midi
+    assert "Q1_CL_StopCDTrack();" in q1_cl_c
+    assert "Q1_CL_StopCDTrack();" in qw_cl_c
+    assert "Q1_CL_StopCDTrack();" in hw_cl_c
+    assert "worldspawn.midi" in hw_sv_c
+    assert "H2_BgmType_Changed" in q1_cl_c
+
+    # SoF, SiN, Daikatana, Anachronox, and UFO:AI game integrations
+    assert "g_sof.gi.configstring(CS_CDTRACK, g_sof.musicset)" in sof_c
+    assert "gps->current_music_mood" in sin_c
+    assert "DK_LookupMapMusicFromVsc(" in dk_c
+    assert "anox_level.battle_music" in anox_c
+    assert "OGG_SyncVolumeFromLegacy(" in ufo_cpp
+
+    meson_src = (ROOT / "meson.build").read_text(encoding="utf-8")
+    for opt in (
+        "'flac_decoder=enabled'",
+        "'flac_demuxer=enabled'",
+        "'flac_parser=enabled'",
+        "'mp3_decoder=enabled'",
+        "'mp3float_decoder=enabled'",
+        "'mp3_demuxer=enabled'",
+        "'mpegaudio_parser=enabled'",
+        "'opus_decoder=enabled'",
+        "'opus_parser=enabled'",
+        "'vorbis_decoder=enabled'",
+        "'ogg_demuxer=enabled'",
+        "'wav_demuxer=enabled'",
+    ):
+        assert opt in meson_src, f"Missing FFmpeg soundtrack codec option in meson.build: {opt}"

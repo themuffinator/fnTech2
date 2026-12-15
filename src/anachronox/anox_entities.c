@@ -331,48 +331,81 @@ void Anox_FreeEdict(anox_edict_t *ent)
     ent->base.s.number = num;
 }
 
+static bool anox_music_track_exists(const char *stem)
+{
+    if (!stem || !stem[0])
+        return false;
+    static const char *const exts[] = { ".mp3", ".ogg", ".opus", ".flac", ".wav" };
+    char p[MAX_QPATH];
+    for (size_t i = 0; i < q_countof(exts); i++) {
+        if (Q_snprintf(p, sizeof(p), "music/%s%s", stem, exts[i]) < sizeof(p) && FS_FileExists(p))
+            return true;
+    }
+    return false;
+}
+
+static void anox_strip_music_spec(const char *src, char *out, size_t out_size)
+{
+    if (!out || !out_size)
+        return;
+    out[0] = '\0';
+    if (!src || !src[0])
+        return;
+    char m[MAX_QPATH];
+    Q_strlcpy(m, src, sizeof(m));
+    for (char *p = m; *p; p++) {
+        if (*p == '\\') *p = '/';
+    }
+    if (!Q_stricmpn(m, "music/", 6))
+        memmove(m, m + 6, strlen(m + 6) + 1);
+    COM_StripExtension(out, m, out_size);
+}
+
 static void anox_curate_map_metadata(const char *mapname)
 {
     Q_strlcpy(anox_level.mapname, mapname ? mapname : "", sizeof(anox_level.mapname));
     anox_level.location_title[0] = '\0';
     anox_level.objective[0] = '\0';
     anox_level.music_track[0] = '\0';
+    anox_level.battle_music[0] = '\0';
+    anox_level.battle_music_active = false;
 
     static const struct {
         const char *map;
         const char *title;
         const char *objective;
         const char *music;
+        const char *battle;
     } curated_maps[] = {
-        { "bricksb",        "Anachronox - The Bricks (Boots' Office)", "Explore the Bricks, talk to locals, and check in with Grumpos", "mp3/bricks/bricks" },
-        { "bricksc",        "Anachronox - The Bricks (Central Plaza)", "Investigate leads across the lower Bricks sector",              "mp3/bricks/bricks" },
-        { "bricksd",        "Anachronox - The Bricks (Lower Docks)",   "Explore the industrial lower Bricks walkways",                  "mp3/bricks/bricks" },
-        { "rowdys",         "Anachronox - Rowdy's Bar",                "Speak with patrons and gather intelligence at Rowdy's",         "mp3/bricks/rowdys" },
-        { "slounge",        "Anachronox - S-Lounge",                   "Investigate the underground club in the Bricks",                "mp3/bricks/bricks" },
-        { "redlight",       "Anachronox - Red Light District",         "Navigate the neon alleyways of the Red Light sector",           "mp3/bricks/bricks" },
-        { "tenements",      "Anachronox - The Tenements",              "Search the residential blocks for clues",                       "mp3/bricks/bricks" },
-        { "tours",          "Anachronox - Mystech Tours",              "Visit Mystech Tours and learn about Sunder",                    "mp3/bricks/bricks" },
-        { "museum",         "Anachronox - Anachronox Museum",          "Explore the museum exhibits with Grumpos",                      "mp3/bricks/bricks" },
-        { "starport",       "Anachronox - Starport",                   "Board a shuttle from the Anachronox Starport",                  "mp3/bricks/bricks" },
-        { "senderss",       "Sender Station - Main Concourse",         "Explore Sender Station and meet the travelers",                 "mp3/theme/anoxtheme" },
-        { "whitendon",      "Whitendon Village (Sunder)",              "Explore Whitendon, speak with the villagers, and investigate Sunder", "mp3/whitendon/whitendon" },
-        { "demo_whitendon", "Whitendon Village (Sunder)",              "Explore Whitendon, speak with the villagers, and investigate Sunder", "mp3/whitendon/whitendon" },
-        { "scommons",       "Sunder - Commons",                        "Explore the academic halls of Sunder Commons",                  "mp3/whitendon/whitendon" },
-        { "baltown",        "Democratus - Baltown",                    "Navigate the floating city of Democratus",                      "mp3/theme/anoxtheme" },
-        { "commiteon",      "Democratus - Commiteon Chambers",         "Attend the council assembly of Democratus",                     "mp3/theme/anoxtheme" },
-        { "hephaestus",     "Hephaestus - Magma Overlook",             "Explore the industrial foundry world of Hephaestus",            "mp3/hephaestus/levanttheme" },
-        { "hephfactory",    "Hephaestus - MysTech Factory",            "Traverse the MysTech processing foundry",                       "mp3/hephaestus/levanttheme" },
-        { "hephlava",       "Hephaestus - Lava Fields",                "Cross the volcanic caverns of Hephaestus",                      "mp3/hephaestus/levanttheme" },
-        { "levant",         "Levant Caverns (Hephaestus)",             "Navigate the volcanic lava caverns and defeat the Granite Golems", "mp3/hephaestus/levanttheme" },
-        { "demo_levant",    "Levant Caverns (Hephaestus)",             "Navigate the volcanic lava caverns and defeat the Granite Golems", "mp3/hephaestus/levanttheme" },
-        { "krapton",        "Krapton - Comic Metropolis",              "Join Paco in the streets of Krapton",                           "mp3/theme/anoxtheme" },
-        { "hive",           "The Hive",                                "Infiltrate the alien Hive labyrinth",                           "mp3/theme/anoxtheme" },
-        { "limbus",         "Limbus - Edge of the Universe",           "Confront the anomaly at Limbus",                                "mp3/theme/anoxtheme" },
-        { "warshipbay",     "Warship Docking Bay",                     "Explore the docked orbital warship",                            "mp3/theme/anoxtheme" },
-        { "greattree",      "The Great Tree",                          "Ascend the canopy of the Great Tree",                           "mp3/theme/anoxtheme" },
-        { "fortress1",      "Fortress - Outer Approach",               "Breach the outer fortress defenses",                            "mp3/theme/anoxtheme" },
-        { "demo_flashback", "Anachronox Flashback",                    "Uncover memories of the Anachronox rooftops",                   "mp3/theme/anoxtheme" },
-        { "black",          "Anachronox Title Showcase",               "Use 'map bricksb', 'map whitendon', or 'map demo_whitendon'",   "mp3/theme/anoxtheme" },
+        { "bricksb",        "Anachronox - The Bricks (Boots' Office)", "Explore the Bricks, talk to locals, and check in with Grumpos", "mp3/bricks/bricks_normal_3_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "bricksc",        "Anachronox - The Bricks (Central Plaza)", "Investigate leads across the lower Bricks sector",              "mp3/bricks/bricks_normal_1_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "bricksd",        "Anachronox - The Bricks (Lower Docks)",   "Explore the industrial lower Bricks walkways",                  "mp3/bricks/bricks_normal_1_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "rowdys",         "Anachronox - Rowdy's Bar",                "Speak with patrons and gather intelligence at Rowdy's",         "mp3/rowdys/rowdys",                "mp3/bricks/bricks_combat_1_0" },
+        { "slounge",        "Anachronox - S-Lounge",                   "Investigate the underground club in the Bricks",                "mp3/bricks/bricks_normal_2_0",     "mp3/bricks/bricks_combat_2_0" },
+        { "redlight",       "Anachronox - Red Light District",         "Navigate the neon alleyways of the Red Light sector",           "mp3/bricks/bricks_normal_2_0",     "mp3/bricks/bricks_combat_2_0" },
+        { "tenements",      "Anachronox - The Tenements",              "Search the residential blocks for clues",                       "mp3/bricks/bricks_normal_1_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "tours",          "Anachronox - Mystech Tours",              "Visit Mystech Tours and learn about Sunder",                    "mp3/bricks/bricks_normal_1_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "museum",         "Anachronox - Anachronox Museum",          "Explore the museum exhibits with Grumpos",                      "mp3/bricks/bricks_normal_2_0",     "mp3/bricks/bricks_combat_2_0" },
+        { "starport",       "Anachronox - Starport",                   "Board a shuttle from the Anachronox Starport",                  "mp3/bricks/bricks_normal_1_0",     "mp3/bricks/bricks_combat_1_0" },
+        { "senderss",       "Sender Station - Main Concourse",         "Explore Sender Station and meet the travelers",                 "mp3/sender/sendertheme",           "mp3/sender/routubesbattle" },
+        { "whitendon",      "Whitendon Village (Sunder)",              "Explore Whitendon, speak with the villagers, and investigate Sunder", "mp3/whitendon/whitendon",   "mp3/whitendon/whitendonbattle" },
+        { "demo_whitendon", "Whitendon Village (Sunder)",              "Explore Whitendon, speak with the villagers, and investigate Sunder", "mp3/whitendon/whitendon",   "mp3/hephaestus/levantbattle" },
+        { "scommons",       "Sunder - Commons",                        "Explore the academic halls of Sunder Commons",                  "mp3/sunder/sunderamb",             "mp3/whitendon/whitendonbattle" },
+        { "baltown",        "Democratus - Baltown",                    "Navigate the floating city of Democratus",                      "mp3/democratus/anox_democratus",   "mp3/democratus/democbattleloop" },
+        { "commiteon",      "Democratus - Commiteon Chambers",         "Attend the council assembly of Democratus",                     "mp3/democratus/democdungeonfinal", "mp3/democratus/democbattleloop" },
+        { "hephaestus",     "Hephaestus - Magma Overlook",             "Explore the industrial foundry world of Hephaestus",            "mp3/hephaestus/hephaestus",        "mp3/hephaestus/levantbattle" },
+        { "hephfactory",    "Hephaestus - MysTech Factory",            "Traverse the MysTech processing foundry",                       "mp3/hephaestus/hephpoor",          "mp3/hephaestus/levantbattle" },
+        { "hephlava",       "Hephaestus - Lava Fields",                "Cross the volcanic caverns of Hephaestus",                      "mp3/bricks/bricks_normalug_1_0",   "mp3/hephaestus/levantbattle" },
+        { "levant",         "Levant Caverns (Hephaestus)",             "Navigate the volcanic lava caverns and defeat the Granite Golems", "mp3/hephaestus/levanttheme",    "mp3/hephaestus/levantbattle" },
+        { "demo_levant",    "Levant Caverns (Hephaestus)",             "Navigate the volcanic lava caverns and defeat the Granite Golems", "mp3/hephaestus/levanttheme",    "mp3/hephaestus/levantbattle" },
+        { "krapton",        "Krapton - Comic Metropolis",              "Join Paco in the streets of Krapton",                           "mp3/krapton/kraptontheme",         "mp3/krapton/kraptonrictustheme" },
+        { "hive",           "The Hive",                                "Infiltrate the alien Hive labyrinth",                           "mp3/hive/hive_ambient",            "mp3/hive/hive_battle" },
+        { "limbus",         "Limbus - Edge of the Universe",           "Confront the anomaly at Limbus",                                "mp3/limbus/limbusamb",             "mp3/limbus/darkservantbattle" },
+        { "warshipbay",     "Warship Docking Bay",                     "Explore the docked orbital warship",                            "mp3/theme/anoxtheme",              "mp3/finalscene/finalbattle" },
+        { "greattree",      "The Great Tree",                          "Ascend the canopy of the Great Tree",                           "mp3/democratus/democdungeonfinal", "mp3/bricks/bricks_combat_1_0" },
+        { "fortress1",      "Fortress - Outer Approach",               "Breach the outer fortress defenses",                            "mp3/fortress/fortress",            "mp3/finalscene/finalbattle" },
+        { "demo_flashback", "Anachronox Flashback",                    "Uncover memories of the Anachronox rooftops",                   "mp3/bricks/bricks_bad_place_1_0",  "mp3/hephaestus/levantbattle" },
+        { "black",          "Anachronox Title Showcase",               "Use 'map bricksb', 'map whitendon', or 'map demo_whitendon'",   "mp3/theme/anoxtheme",              "" },
     };
 
     bool matched = false;
@@ -381,6 +414,7 @@ static void anox_curate_map_metadata(const char *mapname)
             Q_strlcpy(anox_level.location_title, curated_maps[i].title, sizeof(anox_level.location_title));
             Q_strlcpy(anox_level.objective, curated_maps[i].objective, sizeof(anox_level.objective));
             Q_strlcpy(anox_level.music_track, curated_maps[i].music, sizeof(anox_level.music_track));
+            Q_strlcpy(anox_level.battle_music, curated_maps[i].battle, sizeof(anox_level.battle_music));
             matched = true;
             break;
         }
@@ -391,14 +425,43 @@ static void anox_curate_map_metadata(const char *mapname)
     }
 
     if (anox_level.ape_data.level_music[0]) {
-        /* Strip optional leading music/ and extension for OGG_Play */
-        char m[MAX_QPATH];
-        Q_strlcpy(m, anox_level.ape_data.level_music, sizeof(m));
-        if (!Q_stricmpn(m, "music/", 6))
-            memmove(m, m + 6, strlen(m + 6) + 1);
         char stripped[MAX_QPATH];
-        COM_StripExtension(stripped, m, sizeof(stripped));
-        Q_strlcpy(anox_level.music_track, stripped, sizeof(anox_level.music_track));
+        anox_strip_music_spec(anox_level.ape_data.level_music, stripped, sizeof(stripped));
+        if (stripped[0])
+            Q_strlcpy(anox_level.music_track, stripped, sizeof(anox_level.music_track));
+    }
+
+    if (anox_level.bed_arena.music[0]) {
+        char stripped[MAX_QPATH];
+        anox_strip_music_spec(anox_level.bed_arena.music, stripped, sizeof(stripped));
+        if (stripped[0])
+            Q_strlcpy(anox_level.battle_music, stripped, sizeof(anox_level.battle_music));
+    }
+
+    /* Verify selected track exists across both retail and demo asset layouts */
+    if (!anox_music_track_exists(anox_level.music_track)) {
+        static const char *const fallbacks[] = {
+            "mp3/sender/sendertheme2",
+            "mp3/bricks/bricks_bad_place_1_0",
+            "mp3/theme/anoxtheme"
+        };
+        for (size_t i = 0; i < q_countof(fallbacks); i++) {
+            if (i == 0 && !Q_stristr(mapname, "sender"))
+                continue;
+            if (i == 1 && !Q_stristr(mapname, "brick") && !Q_stristr(mapname, "flash"))
+                continue;
+            if (anox_music_track_exists(fallbacks[i])) {
+                Q_strlcpy(anox_level.music_track, fallbacks[i], sizeof(anox_level.music_track));
+                break;
+            }
+        }
+    }
+
+    if (anox_level.battle_music[0] && !anox_music_track_exists(anox_level.battle_music)) {
+        if (anox_music_track_exists("mp3/hephaestus/levantbattle"))
+            Q_strlcpy(anox_level.battle_music, "mp3/hephaestus/levantbattle", sizeof(anox_level.battle_music));
+        else
+            anox_level.battle_music[0] = '\0';
     }
 }
 

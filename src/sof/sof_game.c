@@ -238,6 +238,9 @@ typedef struct {
     char            mapname[MAX_QPATH];
     char            sky[64];
     char            musicset[64];
+    bool            music_has_action;
+    bool            music_in_action;
+    int64_t         music_last_combat_ms;
     char            level_title[128];
     int             total_enemies;
     int             kills;
@@ -1523,13 +1526,39 @@ static void SoF_SpawnEntities(const char *mapname, const char *entstring, const 
     Q_strlcpy(g_sof.mapname, mapname ? mapname : "", sizeof(g_sof.mapname));
     Q_strlcpy(g_sof.sky, "ny", sizeof(g_sof.sky));
     g_sof.musicset[0] = '\0';
+    g_sof.music_has_action = false;
+    g_sof.music_in_action = false;
+    g_sof.music_last_combat_ms = 0;
     Q_strlcpy(g_sof.level_title, mapname ? mapname : "Soldier of Fortune", sizeof(g_sof.level_title));
 
     sof_precache_sounds();
     sof_parse_entities_string(entstring);
 
-    /* Configure sky, gravity, airaccel, and map title configstrings */
+    /* Inspect .dms music script so dynamic Tension <-> Action mood transitions
+     * only trigger on single-player maps whose .dms defines an Action track. */
+    if (g_sof.musicset[0]) {
+        char dms_path[MAX_QPATH];
+        Q_snprintf(dms_path, sizeof(dms_path), "sound/music/%s.dms", g_sof.musicset);
+        void *dms_raw = NULL;
+        int dms_len = FS_LoadFile(dms_path, &dms_raw);
+        if (dms_len > 0 && dms_raw) {
+            sof_dms_t dms;
+            if (SoF_ParseDMS(dms_raw, (size_t)dms_len, &dms) == Q_ERR_SUCCESS) {
+                for (uint32_t ti = 0; ti < dms.num_tracks; ti++) {
+                    if (dms.tracks[ti].mood_type == 3 ||
+                        Q_stristr(dms.tracks[ti].left_path, "action") != NULL) {
+                        g_sof.music_has_action = true;
+                        break;
+                    }
+                }
+            }
+            FS_FreeFile(dms_raw);
+        }
+    }
+
+    /* Configure sky, music, gravity, airaccel, and map title configstrings */
     g_sof.gi.configstring(CS_NAME, g_sof.level_title);
+    g_sof.gi.configstring(CS_CDTRACK, g_sof.musicset);
     g_sof.gi.configstring(CS_SKY, g_sof.sky);
     g_sof.gi.configstring(CS_SKYROTATE, "0");
     g_sof.gi.configstring(CS_SKYAXIS, "0 0 1");
@@ -1931,6 +1960,7 @@ static void SoF_RunFrame(bool main_loop)
                         g_sof.gi.linkentity(&ent->e);
 
                         if (dist < 520.0f) {
+                            g_sof.music_last_combat_ms = g_sof.time_ms;
                             sof_play_sound(ent, CHAN_WEAPON, g_sof.snd_pistol, 0.7f);
                             if ((rand() % 100) < 35)
                                 sof_damage_entity(player, ent, 6, player->e.s.origin, false);
@@ -1939,6 +1969,19 @@ static void SoF_RunFrame(bool main_loop)
                     }
                 }
             }
+        }
+    }
+
+    /* Dynamic Soldier of Fortune Tension <-> Action soundtrack transitions */
+    if (g_sof.musicset[0] && g_sof.music_has_action) {
+        if (!g_sof.music_in_action && g_sof.music_last_combat_ms > 0 &&
+            g_sof.time_ms - g_sof.music_last_combat_ms < 2000) {
+            g_sof.music_in_action = true;
+            g_sof.gi.configstring(CS_CDTRACK, va("%s|action", g_sof.musicset));
+        } else if (g_sof.music_in_action &&
+                   g_sof.time_ms - g_sof.music_last_combat_ms >= 10000) {
+            g_sof.music_in_action = false;
+            g_sof.gi.configstring(CS_CDTRACK, va("%s|tension", g_sof.musicset));
         }
     }
 }

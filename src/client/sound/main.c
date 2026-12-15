@@ -479,7 +479,7 @@ void S_Shutdown(void)
 
     S_StopAllSounds();
     S_FreeAllSounds();
-    OGG_Stop();
+    OGG_OnSoundShutdown();
 
     Z_Free(s_channels);
     s_channels = NULL;
@@ -1148,6 +1148,12 @@ void S_PauseRawSamples(bool paused)
 {
     if (s_api && s_api->pause_raw_samples)
         s_api->pause_raw_samples(paused);
+}
+
+void S_SetRawVolume(float volume)
+{
+    if (s_api && s_api->set_raw_volume)
+        s_api->set_raw_volume(volume);
 }
 
 void S_EnumOutputDevices(void (*sink)(const char *device_name, void *ctx), void *ctx)

@@ -178,6 +178,13 @@ bool DK_DecodeVSC(const byte *raw, size_t raw_len, char **out_text, size_t *out_
  */
 int DK_SplitCsvLine(char *line, char **cols, int max_cols);
 
+/*
+ * Look up the map's soundtrack stem from decoded Daikatana music/music.vsc
+ * ("<mapname>,<trackstem>" CSV rows). Returns true if found.
+ */
+bool DK_LookupMapMusicFromVsc(const char *vsc_text, const char *mapname,
+                              char *out_track, size_t out_size);
+
 /* ==========================================================================
  * Microsoft IMA ADPCM (WAV format tag 0x0011, 4-bit mono/stereo) decoder
  * ========================================================================== */

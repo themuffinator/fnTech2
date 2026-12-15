@@ -37,6 +37,20 @@ cvar_t          *dk_skill;
 cvar_t          *dk_gravity;
 cvar_t          *dk_maxclients;
 
+static bool dk_music_file_exists(const char *stem)
+{
+    if (!stem || !stem[0])
+        return false;
+    static const char *const exts[] = { ".mp3", ".ogg", ".opus", ".flac", ".wav" };
+    char p[MAX_QPATH];
+    for (size_t i = 0; i < q_countof(exts); i++) {
+        if (Q_snprintf(p, sizeof(p), "music/%s%s", stem, exts[i]) < sizeof(p) &&
+            FS_FileExists(p))
+            return true;
+    }
+    return false;
+}
+
 void DK_SetWorldMusic(int episode, bool dm)
 {
     static const char *const ep_tracks[4][3] = {
@@ -49,14 +63,38 @@ void DK_SetWorldMusic(int episode, bool dm)
         "DM1_modern_muck", "DM2_titans", "DM3_death"
     };
 
+    /* 1. Authoritative retail/demo music/music.vsc lookup by mapname */
+    char vsc_track[MAX_QPATH] = { 0 };
+    void *raw = NULL;
+    int raw_len = FS_LoadFile("music/music.vsc", &raw);
+    if (raw_len <= 0 || !raw) {
+        if (raw) FS_FreeFile(raw);
+        raw = NULL;
+        raw_len = FS_LoadFile("music.vsc", &raw);
+    }
+    if (raw_len > 0 && raw) {
+        char *text = NULL;
+        size_t text_len = 0;
+        if (DK_DecodeVSC((const byte *)raw, (size_t)raw_len, &text, &text_len) && text) {
+            if (DK_LookupMapMusicFromVsc(text, dk_level.mapname, vsc_track, sizeof(vsc_track)) &&
+                dk_music_file_exists(vsc_track)) {
+                free(text);
+                FS_FreeFile(raw);
+                dk_gi.configstring(CS_CDTRACK, vsc_track);
+                return;
+            }
+            free(text);
+        }
+        FS_FreeFile(raw);
+    }
+
+    /* 2. Fallback to installed episode / DM tracks (e.g. demo subset) */
     const char *chosen = NULL;
     if (dm) {
         int idx = Q_clip(episode - 1, 0, 2);
         for (int n = 0; n < 3; n++) {
             const char *cand = dm_tracks[(idx + n) % 3];
-            char p[MAX_QPATH];
-            Q_snprintf(p, sizeof(p), "music/%s.mp3", cand);
-            if (FS_FileExists(p)) {
+            if (dk_music_file_exists(cand)) {
                 chosen = cand;
                 break;
             }
@@ -65,9 +103,7 @@ void DK_SetWorldMusic(int episode, bool dm)
         int idx = Q_clip(episode, 1, 4) - 1;
         for (int n = 0; n < 3; n++) {
             const char *cand = ep_tracks[idx][n];
-            char p[MAX_QPATH];
-            Q_snprintf(p, sizeof(p), "music/%s.mp3", cand);
-            if (FS_FileExists(p)) {
+            if (dk_music_file_exists(cand)) {
                 chosen = cand;
                 break;
             }

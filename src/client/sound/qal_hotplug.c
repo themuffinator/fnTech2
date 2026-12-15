@@ -596,7 +596,12 @@ void S_FormatMusicDisplayTitle(const char *tag_artist,
             qal_stricmp(dot, ".flac") == 0 ||
             qal_stricmp(dot, ".opus") == 0 ||
             qal_stricmp(dot, ".mp3") == 0 ||
-            qal_stricmp(dot, ".wav") == 0) {
+            qal_stricmp(dot, ".wav") == 0 ||
+            qal_stricmp(dot, ".mid") == 0 ||
+            qal_stricmp(dot, ".midi") == 0 ||
+            qal_stricmp(dot, ".adp") == 0 ||
+            qal_stricmp(dot, ".dms") == 0 ||
+            qal_stricmp(dot, ".mus") == 0) {
             *dot = '\0';
         }
     }

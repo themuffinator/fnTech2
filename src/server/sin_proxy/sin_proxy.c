@@ -111,6 +111,9 @@ static int                  num_debug_lines = 0;
 
 static char                 sin_player_dir_buf[MAX_OSPATH];
 static uint32_t             sin_rng_state = 0x51A7F00Du;
+static char                 sin_soundtrack_name[MAX_QPATH];
+static byte                 sin_last_music_mood;
+static byte                 sin_last_fallback_mood;
 
 #define SIN_EDICT_NUM(n)        ((sin_edict_t *)((byte *)sin_export->edicts + (size_t)sin_export->edict_size * (size_t)(n)))
 #define NUM_FOR_SIN_EDICT(e)    ((int)(((byte *)(e) - (byte *)sin_export->edicts) / sin_export->edict_size))
@@ -794,10 +797,21 @@ static void wrap_positioned_sound(vec3_t origin, sin_edict_t *gent, int channel,
 
 static void wrap_configstring(int num, const char *str)
 {
+    const char *val = str ? str : "";
+    if (num == SIN_CS_SOUNDTRACK) {
+        Q_strlcpy(sin_soundtrack_name, val, sizeof(sin_soundtrack_name));
+        sin_last_music_mood = 0;
+        sin_last_fallback_mood = 0;
+    } else if (num == SIN_CS_CDTRACK && sin_soundtrack_name[0] &&
+               (!val[0] || !strcmp(val, "0"))) {
+        /* Do not let an empty/zero CD track overwrite an active SiN .mus soundtrack. */
+        return;
+    }
+
     int mapped = Sin_RemapConfigstring(num, &svs.csr);
     if (mapped < 0)
         return;
-    game_import.configstring(mapped, str ? str : "");
+    game_import.configstring(mapped, val);
 }
 
 static int wrap_modelindex(const char *name)
@@ -1859,6 +1873,26 @@ static void sin_client_to_server(struct gclient_s *dst_client, const sin_edict_t
 
     dst_client->ping = src_client->ping;
     dst_client->clientNum = 0;
+
+    /* Forward dynamic SiN .mus mood changes from primary player_state_t to CS_CDTRACK */
+    if (sin_soundtrack_name[0] && game_edict == SIN_EDICT_NUM(1) &&
+        gps->current_music_mood > 0 && gps->current_music_mood < SIN_MUSIC_MAX_MOODS &&
+        (gps->current_music_mood != sin_last_music_mood ||
+         gps->fallback_music_mood != sin_last_fallback_mood)) {
+        static const char *const kMoodNames[SIN_MUSIC_MAX_MOODS] = {
+            "none", "normal", "action", "suspense",
+            "mystery", "success", "failure", "surprise",
+            "special", "aux1", "aux2", "aux3",
+            "aux4", "aux5", "aux6", "aux7"
+        };
+        sin_last_music_mood = gps->current_music_mood;
+        sin_last_fallback_mood = gps->fallback_music_mood;
+        const char *cur_name = kMoodNames[sin_last_music_mood];
+        const char *fb_name = (sin_last_fallback_mood > 0 && sin_last_fallback_mood < SIN_MUSIC_MAX_MOODS)
+                              ? kMoodNames[sin_last_fallback_mood]
+                              : "normal";
+        game_import.configstring(CS_CDTRACK, va("%s|%s|%s", sin_soundtrack_name, cur_name, fb_name));
+    }
 }
 
 static void convert_to_sin_usercmd(sin_usercmd_t *out, const usercmd_t *in)
@@ -2204,6 +2238,9 @@ static void wrap_Shutdown(void)
     num_global_aliases = 0;
     num_debug_lines = 0;
     in_read_level = false;
+    sin_soundtrack_name[0] = '\0';
+    sin_last_music_mood = 0;
+    sin_last_fallback_mood = 0;
 
     if (sin_export && sin_export->Shutdown)
         sin_export->Shutdown();
@@ -2222,6 +2259,9 @@ static void wrap_Shutdown(void)
 
 static void wrap_SpawnEntities(const char *mapname, const char *entstring, const char *spawnpoint)
 {
+    sin_soundtrack_name[0] = '\0';
+    sin_last_music_mood = 0;
+    sin_last_fallback_mood = 0;
     sin_clear_model_cache();
     sin_build_map_surfaces();
     sync_all_cvars_to_sin();

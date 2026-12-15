@@ -2366,8 +2366,11 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1)
                             ? q1_cls.forcetrack
                             : q1_cl.cdtrack;
+            int looptrack = (q1_cls.demoplayback && q1_cls.forcetrack != -1)
+                            ? q1_cls.forcetrack
+                            : q1_cl.looptrack;
             if (track > 0) {
-                Q1_CL_PlayCDTrack(track, true);
+                Q1_CL_PlayCDTrackLoop(track, looptrack);
             } else {
                 Q1_CL_StopCDTrack();
             }

@@ -2617,6 +2617,10 @@ void CL_RestartFilesystem(bool total)
         FS_Restart(total);
     }
 
+    // Reload music track index BEFORE OGG_Play() / CL_PrepRefresh() so newly
+    // mounted mods/expansions resolve their own music directories immediately.
+    OGG_LoadTrackList();
+
     if (cls_state == ca_disconnected) {
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
@@ -2637,7 +2641,6 @@ void CL_RestartFilesystem(bool total)
     CL_SyncModUserinfo();
     CL_LoadDownloadIgnores();
     CL_LoadStuffTextWhiteList();
-    OGG_LoadTrackList();
 
     // switch back to original state
     cls.state = cls_state;

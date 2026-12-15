@@ -639,3 +639,246 @@ const char *SoF_LookupStripString(const sof_strip_pkg_t *pkg, const char *refere
     }
     return NULL;
 }
+
+/* -------------------------------------------------------------------------
+ * Raven .dms Dynamic Music Script & Streaming Split-Stereo .adp Decoder
+ * ------------------------------------------------------------------------- */
+static bool sof_dms_validate_path(const char *src, char *dst, size_t dst_size)
+{
+    if (!src || !src[0] || !dst || dst_size < 4)
+        return false;
+
+    size_t len = strlen(src);
+    if (len == 0 || len >= dst_size)
+        return false;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = src[i];
+        if ((unsigned char)c < 0x20 || c == ':')
+            return false;
+        dst[i] = (c == '\\') ? '/' : c;
+    }
+    dst[len] = '\0';
+
+    if (dst[0] == '/' || strstr(dst, ".."))
+        return false;
+    return true;
+}
+
+int SoF_ParseDMS(const void *rawdata, size_t length, sof_dms_t *out)
+{
+    if (!out)
+        return Q_ERR(EINVAL);
+    memset(out, 0, sizeof(*out));
+    if (!rawdata || length < 9u)
+        return Q_ERR_INVALID_FORMAT;
+
+    const byte *p = (const byte *)rawdata;
+    uint8_t ver = p[0];
+    uint32_t count = (uint32_t)p[1] | ((uint32_t)p[2] << 8) | ((uint32_t)p[3] << 16);
+    if (ver == 0 || ver > 32 || count == 0 || count > SOF_DMS_MAX_TRACKS)
+        return Q_ERR_INVALID_FORMAT;
+
+    out->version = ver;
+    memcpy(out->header_params, p + 4, sizeof(out->header_params));
+
+    size_t pos = 9u;
+    for (uint32_t i = 0; i < count; i++) {
+        const byte *z1 = memchr(p + pos, '\0', length - pos);
+        if (!z1)
+            return Q_ERR_INVALID_FORMAT;
+        size_t l1 = (size_t)(z1 - (p + pos));
+        if (l1 == 0 || l1 >= MAX_QPATH)
+            return Q_ERR_INVALID_FORMAT;
+        const char *left_raw = (const char *)(p + pos);
+        pos += l1 + 1u;
+
+        if (pos >= length)
+            return Q_ERR_INVALID_FORMAT;
+        const byte *z2 = memchr(p + pos, '\0', length - pos);
+        if (!z2)
+            return Q_ERR_INVALID_FORMAT;
+        size_t l2 = (size_t)(z2 - (p + pos));
+        if (l2 == 0 || l2 >= MAX_QPATH)
+            return Q_ERR_INVALID_FORMAT;
+        const char *right_raw = (const char *)(p + pos);
+        pos += l2 + 1u;
+
+        if (length - pos < SOF_DMS_META_SIZE)
+            return Q_ERR_INVALID_FORMAT;
+
+        sof_dms_track_t *tr = &out->tracks[i];
+        if (!sof_dms_validate_path(left_raw, tr->left_path, sizeof(tr->left_path)) ||
+            !sof_dms_validate_path(right_raw, tr->right_path, sizeof(tr->right_path))) {
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        tr->mood_type = p[pos + 0];
+        tr->script_id = p[pos + 1];
+        /* Dynamic tension (1) and action (3) moods always loop; scripted tracks
+         * (mood_type == 0) honor meta[2] (0 = one-shot intro/explosion, 1 = loop). */
+        tr->loop = (tr->mood_type != 0) ? true : (p[pos + 2] != 0);
+        tr->volume = p[pos + 3];
+        pos += SOF_DMS_META_SIZE;
+    }
+
+    out->num_tracks = count;
+    return Q_ERR_SUCCESS;
+}
+
+sof_music_mood_t SoF_MusicMoodFromName(const char *name)
+{
+    if (!name || !name[0])
+        return SOF_MUSIC_MOOD_DEFAULT;
+    if (!Q_stricmp(name, "intro"))
+        return SOF_MUSIC_MOOD_INTRO;
+    if (!Q_stricmp(name, "tension") || !Q_stricmp(name, "normal") || !Q_stricmp(name, "calm"))
+        return SOF_MUSIC_MOOD_TENSION;
+    if (!Q_stricmp(name, "action") || !Q_stricmp(name, "combat"))
+        return SOF_MUSIC_MOOD_ACTION;
+    return SOF_MUSIC_MOOD_DEFAULT;
+}
+
+int SoF_DMS_SelectTrack(const sof_dms_t *dms, sof_music_mood_t mood)
+{
+    if (!dms || dms->num_tracks == 0)
+        return -1;
+
+    if (mood == SOF_MUSIC_MOOD_INTRO) {
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            const sof_dms_track_t *tr = &dms->tracks[i];
+            if (tr->mood_type == 0 && !tr->loop &&
+                (tr->script_id == 1 || Q_stristr(tr->left_path, "intro"))) {
+                return (int)i;
+            }
+        }
+        /* Fall through to tension if no dedicated intro track exists */
+        mood = SOF_MUSIC_MOOD_TENSION;
+    }
+
+    if (mood == SOF_MUSIC_MOOD_ACTION) {
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            if (dms->tracks[i].mood_type == 3)
+                return (int)i;
+        }
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            if (Q_stristr(dms->tracks[i].left_path, "action") ||
+                Q_stristr(dms->tracks[i].left_path, "boss")) {
+                return (int)i;
+            }
+        }
+        mood = SOF_MUSIC_MOOD_TENSION;
+    }
+
+    if (mood == SOF_MUSIC_MOOD_TENSION || mood == SOF_MUSIC_MOOD_DEFAULT) {
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            if (dms->tracks[i].mood_type == 1)
+                return (int)i;
+        }
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            if (Q_stristr(dms->tracks[i].left_path, "tension"))
+                return (int)i;
+        }
+        for (uint32_t i = 0; i < dms->num_tracks; i++) {
+            if (dms->tracks[i].loop)
+                return (int)i;
+        }
+    }
+
+    return 0;
+}
+
+int SoF_ADPStream_Init(sof_adp_stream_t *st, const void *rawdata, size_t length)
+{
+    if (!st)
+        return Q_ERR(EINVAL);
+    memset(st, 0, sizeof(*st));
+    if (!rawdata || length <= 4u)
+        return Q_ERR_INVALID_FORMAT;
+
+    const byte *p = (const byte *)rawdata;
+    uint32_t rate = sof_u32(p);
+    if (rate < SOF_ADP_MIN_RATE || rate > SOF_ADP_MAX_RATE)
+        return Q_ERR_INVALID_FORMAT;
+
+    st->data = p;
+    st->length = length;
+    st->rate = (int)rate;
+    st->byte_pos = 4u;
+    st->nibble_pos = 0;
+    st->predictor = 0;
+    st->step_index = 0;
+    return Q_ERR_SUCCESS;
+}
+
+void SoF_ADPStream_Reset(sof_adp_stream_t *st)
+{
+    if (!st)
+        return;
+    st->byte_pos = 4u;
+    st->nibble_pos = 0;
+    st->predictor = 0;
+    st->step_index = 0;
+}
+
+static inline bool sof_adp_next_sample(sof_adp_stream_t *st, int16_t *out_sample)
+{
+    if (!st || !st->data || st->byte_pos >= st->length)
+        return false;
+
+    uint8_t b = st->data[st->byte_pos];
+    uint8_t code = (st->nibble_pos == 0) ? (uint8_t)((b >> 4) & 0x0Fu) : (uint8_t)(b & 0x0Fu);
+    if (st->nibble_pos == 0) {
+        st->nibble_pos = 1;
+    } else {
+        st->nibble_pos = 0;
+        st->byte_pos++;
+    }
+
+    int32_t step = sof_ima_step_table[st->step_index];
+    int32_t diff = step >> 3;
+    if (code & 4u) diff += step;
+    if (code & 2u) diff += step >> 1;
+    if (code & 1u) diff += step >> 2;
+    if (code & 8u)
+        st->predictor -= diff;
+    else
+        st->predictor += diff;
+    if (st->predictor > 32767) st->predictor = 32767;
+    else if (st->predictor < -32768) st->predictor = -32768;
+
+    st->step_index += sof_ima_index_table[code];
+    if (st->step_index < 0) st->step_index = 0;
+    else if (st->step_index > 88) st->step_index = 88;
+
+    *out_sample = (int16_t)st->predictor;
+    return true;
+}
+
+int SoF_ADPStream_DecodeStereo(sof_adp_stream_t *left,
+                               sof_adp_stream_t *right,
+                               int16_t *out_interleaved,
+                               int max_frames)
+{
+    if (!left || !out_interleaved || max_frames <= 0)
+        return 0;
+
+    int frames = 0;
+    while (frames < max_frames) {
+        int16_t ls = 0, rs = 0;
+        bool has_l = sof_adp_next_sample(left, &ls);
+        bool has_r = false;
+        if (right && right->data) {
+            has_r = sof_adp_next_sample(right, &rs);
+        } else if (has_l) {
+            rs = ls;
+            has_r = true;
+        }
+        if (!has_l && !has_r)
+            break;
+        out_interleaved[frames * 2 + 0] = ls;
+        out_interleaved[frames * 2 + 1] = rs;
+        frames++;
+    }
+    return frames;
+}

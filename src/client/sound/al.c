@@ -61,6 +61,7 @@ static int          s_numalsources;
 static ALuint       s_stream;
 static ALuint       s_stream_buffers;
 static bool         s_stream_paused;
+static float        s_stream_volume = 1.0f;
 static bool         s_loop_points;
 static bool         s_source_spatialize;
 static bool         s_source_resampler;
@@ -2053,6 +2054,13 @@ static void AL_StreamPause(bool paused)
         qalSourcePlay(s_stream);
 }
 
+static void AL_StreamSetVolume(float volume)
+{
+    s_stream_volume = Q_clipf(volume, 0.0f, 1.0f);
+    if (s_stream)
+        qalSourcef(s_stream, AL_GAIN, s_stream_volume);
+}
+
 static int AL_NeedRawSamples(void)
 {
     return s_stream_buffers < MAX_STREAM_BUFFERS ? MAX_RAW_SAMPLES : 0;
@@ -2095,7 +2103,8 @@ static bool AL_RawSamples(int samples, int rate, int width, int channels, const 
         s_stream_buffers++;
     }
 
-    qalSourcef(s_stream, AL_GAIN, volume);
+    s_stream_volume = Q_clipf(volume, 0.0f, 1.0f);
+    qalSourcef(s_stream, AL_GAIN, s_stream_volume);
 
     ALint state = AL_PLAYING;
     qalGetSourcei(s_stream, AL_SOURCE_STATE, &state);
@@ -2160,6 +2169,8 @@ static void AL_Update(void)
     if (QAL_PollHotplug(&out_mode_flag)) {
         s_merge_looping_minval = out_mode_flag + 1;
         AL_ApplyDopplerParams();
+        if (s_stream)
+            qalSourcef(s_stream, AL_GAIN, s_stream_volume);
         AL_StreamPause(s_stream_paused);
     }
 
@@ -2292,6 +2303,7 @@ const sndapi_t snd_openal = {
     .have_raw_samples = AL_HaveRawSamples,
     .drop_raw_samples = AL_StreamStop,
     .pause_raw_samples = AL_StreamPause,
+    .set_raw_volume = AL_StreamSetVolume,
     .get_begin_ofs = AL_GetBeginofs,
     .play_channel = AL_PlayChannel,
     .stop_channel = AL_StopChannel,

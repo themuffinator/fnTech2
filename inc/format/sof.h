@@ -272,6 +272,73 @@ int SoF_ParseStripPackage(const char *text, size_t length, sof_strip_pkg_t *out)
 void SoF_FreeStripPackage(sof_strip_pkg_t *pkg);
 const char *SoF_LookupStripString(const sof_strip_pkg_t *pkg, const char *reference);
 
+/* -------------------------------------------------------------------------
+ * Raven .dms Dynamic Music Script & Streaming Split-Stereo .adp Decoder
+ *
+ * Binary layout observed across all 30 retail Soldier of Fortune .dms scripts:
+ *   0x00: uint8_t  version (0x0b = 11)
+ *   0x01: uint24_t track_count (little-endian, 1..SOF_DMS_MAX_TRACKS)
+ *   0x04: uint8_t  header_params[5]
+ *   0x09..: track_count entries:
+ *     - NUL-terminated left .adp VFS path
+ *     - NUL-terminated right .adp VFS path
+ *     - 12 bytes metadata:
+ *         [0] mood_type  (0 = scripted/fixed, 1 = tension, 3 = action)
+ *         [1] script_id  (1..N when mood_type == 0)
+ *         [2] loop_flag  (1 = loop, 0 = play once for scripted tracks)
+ *         [3] volume     (0..255 relative mix level)
+ *         [4..11] reserved
+ * ------------------------------------------------------------------------- */
+#define SOF_DMS_MAX_TRACKS          16u
+#define SOF_DMS_META_SIZE           12u
+
+typedef enum {
+    SOF_MUSIC_MOOD_INTRO = 0,
+    SOF_MUSIC_MOOD_TENSION,
+    SOF_MUSIC_MOOD_ACTION,
+    SOF_MUSIC_MOOD_DEFAULT
+} sof_music_mood_t;
+
+typedef struct {
+    char        left_path[MAX_QPATH];
+    char        right_path[MAX_QPATH];
+    uint8_t     mood_type;
+    uint8_t     script_id;
+    bool        loop;
+    uint8_t     volume;
+} sof_dms_track_t;
+
+typedef struct {
+    uint8_t         version;
+    uint8_t         header_params[5];
+    uint32_t        num_tracks;
+    sof_dms_track_t tracks[SOF_DMS_MAX_TRACKS];
+} sof_dms_t;
+
+int SoF_ParseDMS(const void *rawdata, size_t length, sof_dms_t *out);
+int SoF_DMS_SelectTrack(const sof_dms_t *dms, sof_music_mood_t mood);
+sof_music_mood_t SoF_MusicMoodFromName(const char *name);
+
+typedef struct {
+    const uint8_t   *data;
+    size_t          length;
+    size_t          byte_pos;
+    int             nibble_pos;
+    int             rate;
+    int32_t         predictor;
+    int             step_index;
+} sof_adp_stream_t;
+
+int SoF_ADPStream_Init(sof_adp_stream_t *st, const void *rawdata, size_t length);
+void SoF_ADPStream_Reset(sof_adp_stream_t *st);
+/* Decodes up to max_frames stereo S16 samples from paired left/right .adp streams.
+ * If right is NULL, duplicates left into both stereo channels.
+ * Returns number of stereo frames written (0 at EOF). */
+int SoF_ADPStream_DecodeStereo(sof_adp_stream_t *left,
+                               sof_adp_stream_t *right,
+                               int16_t *out_interleaved,
+                               int max_frames);
+
 #ifdef __cplusplus
 }
 #endif

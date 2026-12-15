@@ -47,6 +47,7 @@ void S_RawSamples(int samples, int rate, int width, int channels, const void *da
 int S_GetSampleRate(void);
 bool S_SupportsFloat(void);
 void S_PauseRawSamples(bool paused);
+void S_SetRawVolume(float volume);
 
 void S_EnumOutputDevices(void (*sink)(const char *device_name, void *ctx), void *ctx);
 const char *S_GetActiveOutputDevice(void);
@@ -87,13 +88,18 @@ void S_Subtitles_Reload(void);
 #if USE_AVCODEC
 void OGG_Play(void);
 void OGG_Stop(void);
+void OGG_OnSoundShutdown(void);
 bool OGG_PlayTrackByName(const char *track_name, bool loop);
+bool OGG_TryPlayTrackByName(const char *track_name, bool loop);
+bool OGG_PlayChainedTrack(const char *first_track, const char *loop_track);
+bool OGG_IsPlaying(void);
 void OGG_SetPaused(bool paused);
 void OGG_Update(void);
 void OGG_LoadTrackList(void);
 void OGG_Init(void);
 void OGG_Shutdown(void);
 void OGG_Restart(void);
+void OGG_SyncVolumeFromLegacy(float value);
 bool OGG_GetNowPlaying(char *out_title, size_t title_size,
                        char *out_format, size_t format_size,
                        bool *out_paused, float *out_toast_alpha);
@@ -101,13 +107,18 @@ size_t OGG_GetStreamRingBytes(void);
 #else
 #define OGG_Play()                      (void)0
 #define OGG_Stop()                      (void)0
+#define OGG_OnSoundShutdown()           (void)0
 #define OGG_PlayTrackByName(name, loop) (false)
+#define OGG_TryPlayTrackByName(name, loop) (false)
+#define OGG_PlayChainedTrack(first, loop) (false)
+#define OGG_IsPlaying()                 (false)
 #define OGG_SetPaused(paused)           (void)0
 #define OGG_Update()                    (void)0
 #define OGG_LoadTrackList()             (void)0
 #define OGG_Init()                      (void)0
 #define OGG_Shutdown()                  (void)0
 #define OGG_Restart()                   (void)0
+#define OGG_SyncVolumeFromLegacy(v)     (void)(v)
 #define OGG_GetNowPlaying(t, ts, f, fs, p, a) (false)
 #define OGG_GetStreamRingBytes()        ((size_t)0)
 #endif

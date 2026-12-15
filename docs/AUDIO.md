@@ -55,16 +55,34 @@ and explosions respond naturally to the room you are standing in:
 
 ## Soundtrack music and streaming
 
-fnTech2 plays external soundtracks in `.ogg`, `.opus`, `.flac`, `.mp3`, and
-`.wav` formats without requiring a CD-ROM drive:
+fnTech2 plays external, VFS/archive-packed, and format-native game soundtracks
+without requiring a CD-ROM drive across all twenty-two registered profiles:
 
-- `ogg_enable 1` and `ogg_volume 0.7` toggle and scale soundtrack playback.
-- `ogg_showtrack 1` displays a brief **Now Playing** HUD notice when tracks
-  change (`0` off, `2` always visible).
-- `s_asyncStreamDecode 1` decodes soundtrack blocks on background worker threads
+- **Audio & music formats**: `.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`,
+  Standard MIDI Files (`.mid`/`.midi`, via built-in clean-room FM synthesizer),
+  *Soldier of Fortune* `.dms` music scripts & streaming split-stereo `.adp`
+  soundtracks, and *SiN* `.mus` interactive mood soundtracks.
+- **Volume & playback controls**: `ogg_enable 1` and `ogg_volume 0.7` toggle
+  and scale soundtrack playback cleanly on both OpenAL Soft and Software DMA
+  backends (with live volume sync across legacy game cvars: `bgmvolume`,
+  `bgmtype`, `cd_nocd`, `s_musicvolume`, `s_musicenabled`, `snd_music_volume`,
+  `cl_ogg_music`, `cl_ogg_volume`).
+- **Console commands**: `ogg` (`play`, `stop`, `pause`, `resume`, `next`,
+  `prev`, `info`, `list`) plus universal `cd`, `music`, `music_stop`,
+  `music_pause`, and `music_resume` aliases.
+- **Steam Rerelease soundtrack fallback**: Classic `q2`, `q2-demo`, `q2-test`,
+  `kmq2`, `q1`, and `qw` profiles automatically discover sibling Steam
+  `rerelease/` OGG music folders when retail CD tracks are not copied into the
+  classic base directory.
+- **Now Playing & async decode**: `ogg_showtrack 1` displays a brief
+  **Now Playing** HUD notice when tracks change (`0` off, `2` always visible);
+  `s_asyncStreamDecode 1` decodes soundtrack blocks on background worker threads
   so large FLAC/Ogg files never hitch frame pacing.
-- On `q1re` (Quake Rerelease), `s_q1_remastered_audio 1` chooses the 2021
-  remastered WAV sound effects while `0` uses classic sibling `id1` sounds.
+- **Quake Rerelease audio**: On `q1re`, `s_q1_remastered_audio 1` chooses the
+  2021 remastered WAV sound effects while `0` uses classic sibling `id1` sounds.
+- **Hexen II / HexenWorld MIDI vs CD**: `bgmtype` (`cd`, `midi`, or `none`)
+  selects external CD rips vs built-in PAK `.mid` playback, with automatic
+  fallback to PAK `.mid` when external tracks are not installed.
 
 ## Audio memory budgets
 

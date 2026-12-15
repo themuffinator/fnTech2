@@ -80,9 +80,10 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `s_asyncStreamDecode` | `1` | All | Decode soundtrack stream blocks asynchronously on `PERF-12` job workers (3-block lookahead; `0` uses synchronous main-thread decoding). |
 | `cl_subtitles` / `cl_subtitles_hold` / `cl_subtitles_scale` | `0` / `1.5` / `1.0` | All | Universal playback-driven closed captions (`0` off, `1` dialogue, `2` dialogue + SFX; loads `captions/<profile>.json` + native *Heretic II* `levelmsg.txt`, with `snd_subtitles_reload` and `subtitle_test`). |
 | `al_timescale` | `1` | All | Scale OpenAL pitch with `timescale` during slow-motion / demo playback. |
-| `ogg_enable` / `ogg_volume` | `1` / `0.7` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`). |
+| `ogg_enable` / `ogg_volume` | `1` / `0.7` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`, `.mid`/`.midi`, *SoF* `.dms`/`.adp`, *SiN* `.mus`); bridged with legacy `bgmvolume`, `cd_nocd`, `s_musicvolume`, `snd_music_volume`, `cl_ogg_music`, `cl_ogg_volume`. |
 | `ogg_ignoretrack0` / `ogg_showtrack` | `0` / `1` | All | Ignore silence track `0` requests and configure the HUD Now Playing toast (`0` off, `1` brief, `2` always). |
-| `ogg_menu_track` / `ogg_remap_tracks` | `""` / `1` | All | Optional main-menu music track and mission-pack track remapping. |
+| `ogg_menu_track` / `ogg_remap_tracks` | `""` / `1` | All | Optional main-menu music track override (defaults per profile: `q2re`, `tfol`, `daikatana`, `anachronox`) and Quake II mission-pack track remapping (`xatrix`/`rogue`). |
+| `bgmtype` / `bgmvolume` | `cd` / `0.7` | `q1`, `q1re`, `qw`, `hexen2`, `hw` | Music source selection on *Hexen II* / *HexenWorld* (`cd`, `midi`, `none`) and bidirectional legacy volume alias synced with `ogg_volume`. |
 | `s_q1_remastered_audio` | `1` | `q1re` | Select 2021 remastered (`1`) vs sibling retail classic `id1` (`0`) WAV sound effects. |
 
 ## Client, HUD, Viewmodel & Demos

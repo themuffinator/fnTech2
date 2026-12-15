@@ -41,6 +41,7 @@ static float    snd_vol;
 
 static int          s_rawend;
 static bool         s_raw_paused;
+static float        s_raw_volume = 1.0f;
 static samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
 
 /*
@@ -126,7 +127,9 @@ static bool DMA_RawSamples(int samples, int rate, int width, int channels, const
     float stepscale = (float)rate / dma.speed;
     int i, j, k, frac, fracstep = stepscale * 256;
     int outcount = samples / stepscale;
-    float vol = snd_vol * volume;
+    float vol = 1.0f;
+
+    s_raw_volume = Q_clipf(volume, 0.0f, 1.0f);
 
     if (s_rawend < s_paintedtime)
         s_rawend = s_paintedtime;
@@ -195,6 +198,11 @@ static void DMA_DropRawSamples(void)
     memset(s_rawsamples, 0, sizeof(s_rawsamples));
     s_rawend = s_paintedtime;
     s_raw_paused = false;
+}
+
+static void DMA_SetRawVolume(float volume)
+{
+    s_raw_volume = Q_clipf(volume, 0.0f, 1.0f);
 }
 
 static void DMA_PauseRawSamples(bool paused)
@@ -521,14 +529,16 @@ static void PaintChannels(int endtime)
                 underwater_filter(paintbuffer, end - s_paintedtime);
         }
 
-        // add from the streaming sound source
+        // add from the streaming sound source (apply snd_vol * s_raw_volume dynamically
+        // so music/master volume changes take effect immediately without buffer lag)
         if (!s_raw_paused) {
             int count = min(end, s_rawend) - s_paintedtime;
+            float raw_gain = snd_vol * s_raw_volume;
 
             for (i = 0; i < count; i++) {
                 int s = (s_paintedtime + i) & (MAX_RAW_SAMPLES - 1);
-                paintbuffer[i].left  += s_rawsamples[s].left;
-                paintbuffer[i].right += s_rawsamples[s].right;
+                paintbuffer[i].left  += s_rawsamples[s].left * raw_gain;
+                paintbuffer[i].right += s_rawsamples[s].right * raw_gain;
             }
         }
 
@@ -914,6 +924,7 @@ const sndapi_t snd_dma = {
     .have_raw_samples = DMA_HaveRawSamples,
     .drop_raw_samples = DMA_DropRawSamples,
     .pause_raw_samples = DMA_PauseRawSamples,
+    .set_raw_volume = DMA_SetRawVolume,
     .get_begin_ofs = DMA_DriftBeginofs,
     .play_channel = DMA_Spatialize,
     .stop_all_sounds = DMA_ClearBuffer,

@@ -554,6 +554,46 @@ int DK_SplitCsvLine(char *line, char **cols, int max_cols)
     return count;
 }
 
+bool DK_LookupMapMusicFromVsc(const char *vsc_text, const char *mapname,
+                              char *out_track, size_t out_size)
+{
+    if (!vsc_text || !mapname || !mapname[0] || !out_track || out_size < 2)
+        return false;
+    out_track[0] = '\0';
+
+    const char *p = vsc_text;
+    while (*p) {
+        while (*p == '\r' || *p == '\n')
+            p++;
+        if (!*p)
+            break;
+
+        const char *eol = p;
+        while (*eol && *eol != '\r' && *eol != '\n')
+            eol++;
+
+        size_t line_len = (size_t)(eol - p);
+        if (line_len > 0 && line_len < 256) {
+            char line[256];
+            memcpy(line, p, line_len);
+            line[line_len] = '\0';
+
+            char *cols[4] = { 0 };
+            int ncols = DK_SplitCsvLine(line, cols, 4);
+            if (ncols >= 2 && cols[0][0] && cols[1][0] &&
+                cols[0][0] != ';' && cols[0][0] != '#' &&
+                !(cols[0][0] == '/' && cols[0][1] == '/') &&
+                !Q_stricmp(cols[0], mapname)) {
+                Q_strlcpy(out_track, cols[1], out_size);
+                return true;
+            }
+        }
+        p = eol;
+    }
+
+    return false;
+}
+
 static const int8_t dk_ima_index_table[16] = {
     -1, -1, -1, -1, 2, 4, 6, 8,
     -1, -1, -1, -1, 2, 4, 6, 8

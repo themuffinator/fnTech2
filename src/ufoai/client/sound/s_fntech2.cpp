@@ -37,6 +37,8 @@ extern "C" {
 #if FNTECH2_USE_AVCODEC
     bool OGG_PlayTrackByName(const char *track_name, bool loop);
     void OGG_Stop(void);
+    bool OGG_IsPlaying(void);
+    void OGG_SyncVolumeFromLegacy(float value);
 #endif
 }
 
@@ -63,6 +65,11 @@ enum {
 static std::vector<std::string> g_music_lists[MUSIC_MAX];
 static std::string g_current_track;
 static int g_current_category = MUSIC_MAIN;
+static size_t g_current_track_idx = 0;
+static bool g_music_started = false;
+static bool g_music_stopped_explicitly = false;
+static bool g_track_active = false;
+static bool g_roq_audio_active = false;
 
 static std::string normalize_sound_path(const char* name) {
     if (!name || !*name) return "";
@@ -237,13 +244,15 @@ void M_ParseMusic(const char* name, const char** text) {
 
 static void M_PlayTrack(const char* track) {
     if (!track || !*track) return;
-    if (g_current_track == track) return;
+    g_music_stopped_explicitly = false;
     g_current_track = track;
 #if FNTECH2_USE_AVCODEC
     std::string path = track;
     if (path.rfind("music/", 0) != 0) path = "music/" + path;
     if (path.find('.') == std::string::npos) path += ".ogg";
-    ::OGG_PlayTrackByName(path.c_str(), true);
+    const bool has_playlist = (g_current_category >= 0 && g_current_category < MUSIC_MAX &&
+                               g_music_lists[g_current_category].size() > 1);
+    g_track_active = ::OGG_PlayTrackByName(path.c_str(), !has_playlist);
 #endif
 }
 
@@ -257,13 +266,16 @@ static void M_Change_f(void) {
     else if (Q_streq(catName, "main")) cat = MUSIC_MAIN;
 
     g_current_category = cat;
+    g_music_stopped_explicitly = false;
     if (!g_music_lists[cat].empty()) {
-        size_t idx = (size_t)(rand() % (int)g_music_lists[cat].size());
-        Cvar_Set("snd_music", "%s", g_music_lists[cat][idx].c_str());
+        g_current_track_idx = (size_t)(rand() % (int)g_music_lists[cat].size());
+        Cvar_Set("snd_music", "%s", g_music_lists[cat][g_current_track_idx].c_str());
+        snd_music->modified = true;
     }
 }
 
 static void M_Stop_f(void) {
+    g_music_stopped_explicitly = true;
     M_Stop();
 }
 
@@ -272,10 +284,19 @@ void M_Init(void) {
     snd_music_volume = Cvar_Get("snd_music_volume", "0.5", CVAR_ARCHIVE, "Music volume");
     Cmd_AddCommand("music_change", M_Change_f, "Change music category");
     Cmd_AddCommand("music_stop", M_Stop_f, "Stop background music");
+    g_music_started = false;
+    g_music_stopped_explicitly = false;
+    g_roq_audio_active = false;
+#if FNTECH2_USE_AVCODEC
+    if (snd_music_volume) {
+        ::OGG_SyncVolumeFromLegacy(snd_music_volume->value);
+    }
+#endif
 }
 
 void M_Stop(void) {
     g_current_track.clear();
+    g_track_active = false;
 #if FNTECH2_USE_AVCODEC
     ::OGG_Stop();
 #endif
@@ -283,29 +304,78 @@ void M_Stop(void) {
 
 void M_Shutdown(void) {
     M_Stop();
+    g_music_started = false;
     for (int i = 0; i < MUSIC_MAX; ++i) g_music_lists[i].clear();
 }
 
 void M_Frame(void) {
     if (!s_env.initialized || !snd_music) return;
+
+#if FNTECH2_USE_AVCODEC
+    if (snd_music_volume && snd_music_volume->modified) {
+        snd_music_volume->modified = false;
+        ::OGG_SyncVolumeFromLegacy(snd_music_volume->value);
+    }
+#endif
+
+    if (g_roq_audio_active)
+        return;
+
+    if (!g_music_started && !g_music_stopped_explicitly) {
+        g_music_started = true;
+        if (Q_strvalid(snd_music->string)) {
+            snd_music->modified = false;
+            M_PlayTrack(snd_music->string);
+            return;
+        }
+    }
+
     if (snd_music->modified) {
         snd_music->modified = false;
         if (Q_strvalid(snd_music->string)) {
             M_PlayTrack(snd_music->string);
         } else {
+            g_music_stopped_explicitly = true;
             M_Stop();
         }
+        return;
     }
+
+#if FNTECH2_USE_AVCODEC
+    /* Rotate to next track in the active UFO:AI category playlist upon EOF */
+    if (g_track_active && !g_music_stopped_explicitly && !g_current_track.empty() && !::OGG_IsPlaying() &&
+        g_current_category >= 0 && g_current_category < MUSIC_MAX &&
+        g_music_lists[g_current_category].size() > 1) {
+        g_track_active = false;
+        const auto& list = g_music_lists[g_current_category];
+        g_current_track_idx = (g_current_track_idx + 1) % list.size();
+        Cvar_Set("snd_music", "%s", list[g_current_track_idx].c_str());
+        snd_music->modified = false;
+        M_PlayTrack(list[g_current_track_idx].c_str());
+    }
+#endif
 }
 
 void M_AddToSampleBuffer(musicStream_t* userdata, int rate, int samples, const byte* data) {
     if (!userdata || !data || samples <= 0 || rate <= 0) return;
+    if (!g_roq_audio_active) {
+        g_roq_audio_active = true;
+#if FNTECH2_USE_AVCODEC
+        ::OGG_Stop();
+#endif
+    }
     userdata->playing = true;
     ::S_RawSamples(samples, rate, 2, 2, data);
 }
 
 void M_StopMusicStream(musicStream_t* userdata) {
     if (userdata) userdata->playing = false;
+    if (g_roq_audio_active) {
+        g_roq_audio_active = false;
+        if (!g_music_stopped_explicitly && !g_current_track.empty()) {
+            M_PlayTrack(g_current_track.c_str());
+        }
+    }
 }
 
 } // namespace ufoai

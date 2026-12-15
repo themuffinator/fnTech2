@@ -139,6 +139,8 @@ typedef struct {
     char                 location_title[64];
     char                 objective[128];
     char                 music_track[MAX_QPATH];
+    char                 battle_music[MAX_QPATH];
+    bool                 battle_music_active;
     char                 sky_name[64];
     bool                 has_fog;
     float                fog_density;

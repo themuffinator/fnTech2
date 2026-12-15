@@ -3069,7 +3069,12 @@ bool HW_SV_SpawnServer(const char *mapname)
     }
     hw_sv.magicmiss_idx = Q1_SV_ModelIndex("models/ball.mdl");
 
-    if (world->v.sounds > 0.0f) {
+    if (q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
+        Q_strlcpy(hw_sv.midi_name, q1_sv.worldmodel->q1_data->worldspawn.midi, sizeof(hw_sv.midi_name));
+        if (q1_sv.worldmodel->q1_data->worldspawn.cd_track > 0)
+            hw_sv.cd_track = q1_sv.worldmodel->q1_data->worldspawn.cd_track;
+    }
+    if (hw_sv.cd_track <= 0 && world->v.sounds > 0.0f) {
         hw_sv.cd_track = (int)world->v.sounds;
     }
 

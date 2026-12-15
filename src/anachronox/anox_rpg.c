@@ -399,6 +399,18 @@ void Anox_UpdateClientHudState(anox_edict_t *player)
     if (strcmp(anox_gi.get_configstring(CS_GENERAL_EX + ANOX_CS_ENEMY_NAME), ename) != 0)
         anox_gi.configstring(CS_GENERAL_EX + ANOX_CS_ENEMY_NAME, ename);
 
+    /* Switch seamlessly between level soundtrack and battle music during active combat */
+    if (anox_level.battle_music[0]) {
+        bool in_battle = (cl->combat_ent != 0 && enemy != NULL);
+        if (in_battle && !anox_level.battle_music_active) {
+            anox_level.battle_music_active = true;
+            anox_gi.configstring(CS_CDTRACK, anox_level.battle_music);
+        } else if (!in_battle && anox_level.battle_music_active) {
+            anox_level.battle_music_active = false;
+            anox_gi.configstring(CS_CDTRACK, anox_level.music_track);
+        }
+    }
+
     /* Pack player_state_t::stats[] */
     player_state_t *ps = &cl->base.ps;
     ps->stats[ANOX_STAT_LEADER_ID]       = (short)cl->party[cl->leader_idx].id;

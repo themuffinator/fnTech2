@@ -1097,6 +1097,7 @@ void Q1_Menu_Draw(void)
         cvar_t *sens  = Cvar_FindVar("sensitivity");
         cvar_t *run   = Cvar_FindVar("cl_run");
         cvar_t *vol   = Cvar_FindVar("s_volume");
+        cvar_t *mvol  = Cvar_FindVar("ogg_volume");
         cvar_t *xh    = Cvar_FindVar("crosshair");
         cvar_t *fs    = Cvar_FindVar("vid_fullscreen");
         cvar_t *sbar  = Cvar_FindVar("scr_sbarscale");
@@ -1108,7 +1109,7 @@ void Q1_Menu_Draw(void)
         cvar_t *pshd  = Cvar_FindVar("r_pickup_style");
         cvar_t *vshd  = Cvar_FindVar("r_vwep_shading");
 
-        const int total_opts = 18;
+        const int total_opts = 19;
         int end = min(total_opts, m_opt_scroll + Q1_OPT_ROWS);
         for (int i = m_opt_scroll; i < end; i++) {
             int y = 32 + (i - m_opt_scroll) * 10;
@@ -1139,42 +1140,46 @@ void Q1_Menu_Draw(void)
                 Q1_Menu_DrawSlider(bx, by, 210, y, sc, vol ? vol->value : 0.7f);
                 break;
             case 7:
+                Q1_Menu_Print(bx, by, 64, y, sc, "Music Volume", w);
+                Q1_Menu_DrawSlider(bx, by, 210, y, sc, mvol ? mvol->value : 1.0f);
+                break;
+            case 8:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Crosshair", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (xh && xh->integer) ? va("%d", xh->integer) : "off", false);
                 break;
-            case 8:
+            case 9:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Renderer", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, R_IsVulkan() ? "Vulkan" : "OpenGL", false);
                 break;
-            case 9:
+            case 10:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Fullscreen", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (fs && fs->integer) ? "on" : "off", false);
                 break;
-            case 10:
+            case 11:
                 Q1_Menu_Print(bx, by, 64, y, sc, "HUD Scale", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (sbar && sbar->value > 0.0f) ? va("%.1f", sbar->value) : "auto", false);
                 break;
-            case 11:
+            case 12:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Menu Scale", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (mscale && mscale->value > 0.0f) ? va("%.1f", mscale->value) : "auto", false);
                 break;
-            case 12:
+            case 13:
                 Q1_Menu_Print(bx, by, 64, y, sc, "OpenAL Reverb", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (rev && rev->integer) ? "on" : "off", false);
                 break;
-            case 13:
+            case 14:
                 Q1_Menu_Print(bx, by, 64, y, sc, "OpenAL HRTF", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (hrtf && hrtf->integer) ? "on" : "off", false);
                 break;
-            case 14:
+            case 15:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Retro Software", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (rsoft && rsoft->integer) ? "on" : "off", false);
                 break;
-            case 15:
+            case 16:
                 Q1_Menu_Print(bx, by, 64, y, sc, "Menu Mouse", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (!um || um->integer) ? "on" : "off", false);
                 break;
-            case 16: {
+            case 17: {
                 int pm = pshd ? pshd->integer : 0;
                 const char *plbl = (pm == 4) ? "simple mp"
                                  : (pm == 3) ? "simple"
@@ -1185,7 +1190,7 @@ void Q1_Menu_Draw(void)
                 Q1_Menu_Print(bx, by, 210, y, sc, plbl, false);
                 break;
             }
-            case 17: {
+            case 18: {
                 int vm = vshd ? vshd->integer : 0;
                 const char *vlbl = (vm == 2) ? "mp only" : (vm ? "always" : "off");
                 Q1_Menu_Print(bx, by, 64, y, sc, "Colored Held Wep", w);
@@ -1676,7 +1681,7 @@ void Q1_Menu_KeyEvent(int key, bool down)
         break;
 
     case Q1_M_OPTIONS: {
-        const int opt_items = 18;
+        const int opt_items = 19;
         if (key == K_ESCAPE) {
             Q1_Menu_Open(Q1_M_MAIN);
         } else if (key == K_UPARROW) {
@@ -1717,38 +1722,41 @@ void Q1_Menu_KeyEvent(int key, bool down)
                 cvar_t *v = Cvar_FindVar("s_volume");
                 if (v) Cvar_SetValue(v, Q_clipf(v->value + dir * 0.1f, 0.0f, 1.0f), FROM_MENU);
             } else if (m_opt_cursor == 7) {
+                cvar_t *v = Cvar_FindVar("ogg_volume");
+                if (v) Cvar_SetValue(v, Q_clipf(floorf((v->value + dir * 0.1f) * 10.0f + 0.5f) * 0.1f, 0.0f, 1.0f), FROM_MENU);
+            } else if (m_opt_cursor == 8) {
                 cvar_t *v = Cvar_FindVar("crosshair");
                 if (v) Cvar_SetInteger(v, (v->integer + 4 + dir) % 4, FROM_MENU);
-            } else if (m_opt_cursor == 8) {
+            } else if (m_opt_cursor == 9) {
                 const char *next = R_IsVulkan() ? "opengl" : "vulkan";
                 Cbuf_AddText(&cmd_buffer, va("set r_renderer %s\nvid_restart force\n", next));
-            } else if (m_opt_cursor == 9) {
-                Cbuf_AddText(&cmd_buffer, "toggle vid_fullscreen\n");
             } else if (m_opt_cursor == 10) {
+                Cbuf_AddText(&cmd_buffer, "toggle vid_fullscreen\n");
+            } else if (m_opt_cursor == 11) {
                 cvar_t *v = Cvar_FindVar("scr_sbarscale");
                 if (v) Cvar_SetValue(v, Q_clipf(v->value + dir * 0.5f, 0.0f, 4.0f), FROM_MENU);
-            } else if (m_opt_cursor == 11) {
+            } else if (m_opt_cursor == 12) {
                 cvar_t *v = Cvar_FindVar("scr_menuscale");
                 if (v) Cvar_SetValue(v, Q_clipf(v->value + dir * 0.5f, 0.0f, 4.0f), FROM_MENU);
-            } else if (m_opt_cursor == 12) {
+            } else if (m_opt_cursor == 13) {
                 cvar_t *v = Cvar_FindVar("al_reverb");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
-            } else if (m_opt_cursor == 13) {
+            } else if (m_opt_cursor == 14) {
                 cvar_t *v = Cvar_FindVar("al_hrtf");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
-            } else if (m_opt_cursor == 14) {
+            } else if (m_opt_cursor == 15) {
                 cvar_t *v = Cvar_FindVar("r_retro_software");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
-            } else if (m_opt_cursor == 15) {
+            } else if (m_opt_cursor == 16) {
                 cvar_t *v = Cvar_FindVar("ui_mouse");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
-            } else if (m_opt_cursor == 16) {
+            } else if (m_opt_cursor == 17) {
                 cvar_t *v = Cvar_FindVar("r_pickup_style");
                 if (v) {
                     int cur = Q_clip(v->integer, 0, 4);
                     Cvar_SetInteger(v, (cur + 5 + dir) % 5, FROM_MENU);
                 }
-            } else if (m_opt_cursor == 17) {
+            } else if (m_opt_cursor == 18) {
                 cvar_t *v = Cvar_FindVar("r_vwep_shading");
                 if (v) {
                     int cur = Q_clip(v->integer, 0, 2);

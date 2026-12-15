@@ -256,6 +256,8 @@ client_src = [
   'src/client/sound/budget.h',
   'src/client/sound/main.c',
   'src/client/sound/mem.c',
+  'src/client/sound/midi_synth.c',
+  'src/client/sound/midi_synth.h',
   'src/client/sound/qal_hotplug.c',
   'src/client/sound/qal_hotplug.h',
   'src/client/sound/qal.h',
@@ -888,14 +890,18 @@ ffmpeg_defaults = [
   'bsfs=disabled',
 
   'parsers=disabled',
+  'flac_parser=enabled',
   'mpegaudio_parser=enabled',
+  'opus_parser=enabled',
   'vp3_parser=enabled',
   'vorbis_parser=enabled',
 
   'decoders=disabled',
+  'flac_decoder=enabled',
   'idcin_decoder=enabled',
   'mp3_decoder=enabled',
   'mp3float_decoder=enabled',
+  'opus_decoder=enabled',
   'roq_decoder=enabled',
   'roq_dpcm_decoder=enabled',
   'smacker_decoder=enabled',
@@ -936,6 +942,7 @@ ffmpeg_defaults = [
   'vp3_decoder=enabled',
 
   'demuxers=disabled',
+  'flac_demuxer=enabled',
   'idcin_demuxer=enabled',
   'mp3_demuxer=enabled',
   'roq_demuxer=enabled',
@@ -1924,6 +1931,21 @@ if get_option('unit-tests')
     install: false,
   )
   test('audio_hotplug_tests', audio_hotplug_tests)
+
+  music_compat_tests = executable('music_compat_tests',
+    'tests/music_compat_tests.c',
+    'src/client/sound/midi_synth.c',
+    'src/client/sound/qal_hotplug.c',
+    'src/common/sof_assets.c',
+    'src/common/daikatana_assets.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('music_compat_tests', music_compat_tests)
 
   if openal.found()
     audio_dsp_loopback_tests = executable('audio_dsp_loopback_tests',
