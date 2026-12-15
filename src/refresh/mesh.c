@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/relight.h"
 #include "renderer/asset_residency.h"
+#include "renderer/player_visibility.h"
 
 typedef enum {
     SHADOW_NO,
@@ -58,11 +59,13 @@ static image_t *const           *m_script_anim;
 static int                       m_script_anim_count;
 
 #define OUTLINE_SCALE 1.02f
-#define OUTLINE_WIDTH_DEFAULT 2.0f
-#define OUTLINE_WIDTH_MIN 0.5f
-#define OUTLINE_WIDTH_MAX 6.0f
 #define OUTLINE_SCALE_MAX 3.0f
-#define OUTLINE_STENCIL_REF 1
+
+static inline bool is_integrated_rimlight(const entity_t *ent)
+{
+    return ent && (ent->flags & RF_RIMLIGHT) && !(ent->flags & RF_TRANSLUCENT) &&
+           ent->rim_strength > 0 && ent->highlight_rgba.u32 != 0;
+}
 
 #if USE_MD5
 static md5_joint_t  temp_skeleton[MD5_MAX_JOINTS];
@@ -78,7 +81,8 @@ static void setup_dotshading(void)
     if (!gl_dotshading->integer || (gl_static.use_shaders && gl_per_pixel_lighting->integer))
         return;
 
-    if (glr.ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_RIMLIGHT | RF_BRIGHTSKIN))
+    if ((glr.ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_BRIGHTSKIN | RF_ITEM_COLORIZE)) ||
+        ((glr.ent->flags & RF_RIMLIGHT) && !is_integrated_rimlight(glr.ent)))
         return;
 
     if (drawshadow == SHADOW_ONLY)
@@ -399,7 +403,7 @@ static void setup_color(bool need_ground_point)
 
     memset(&glr.lightpoint, 0, sizeof(glr.lightpoint));
 
-    if (flags & RF_RIMLIGHT) {
+    if ((flags & RF_RIMLIGHT) && !is_integrated_rimlight(glr.ent)) {
         color_t rim = glr.ent->rgba.u32 ? glr.ent->rgba : COLOR_RED;
         color[0] = rim.r * (1.0f / 255.0f);
         color[1] = rim.g * (1.0f / 255.0f);
@@ -515,32 +519,9 @@ static void build_outline_matrix(mat4_t matrix, float scale)
     matrix[15] = 1;
 }
 
-static float clamp_outline_width(float width)
-{
-    if (width < OUTLINE_WIDTH_MIN)
-        return OUTLINE_WIDTH_MIN;
-    if (width > OUTLINE_WIDTH_MAX)
-        return OUTLINE_WIDTH_MAX;
-    return width;
-}
-
-static float get_outline_width(void)
-{
-    float width = OUTLINE_WIDTH_DEFAULT;
-    static cvar_t *var = NULL;
-    if (!var)
-        var = Cvar_FindVar("cl_player_outline_width");
-
-    if (var)
-        width = var->value;
-
-    return clamp_outline_width(width);
-}
-
-static float outline_scale(void)
+static float outline_scale_for_width(float width_px)
 {
     float scale = OUTLINE_SCALE;
-    float width_px = get_outline_width();
 
     if (width_px <= 0.0f || !m_model || m_model->numframes <= 0)
         return scale;
@@ -793,12 +774,8 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 {
     glStateBits_t state;
     const image_t *skin;
-    const bool outline = (glr.ent->flags & RF_OUTLINE) && gl_config.stencilbits;
-    const bool outline_no_depth = outline && (glr.ent->flags & RF_OUTLINE_NODEPTH);
-    glStateBits_t outline_bits = 0;
-    glStateBits_t outline_meshbits = 0;
-    color_t outline_color = COLOR_RED;
-    float outline_alpha = 1.0f;
+    const bool integrated_rim = is_integrated_rimlight(glr.ent);
+    const bool standalone_rim = (glr.ent->flags & RF_RIMLIGHT) && !integrated_rim;
 
     c.trisDrawn += num_indices / 3;
 
@@ -832,28 +809,6 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     GL_LoadUniforms();
     GL_LoadLights();
 
-    if (outline) {
-        outline_meshbits = meshbits & ~(GLS_MESH_SHADE | GLS_MESH_SHELL | GLS_RIMLIGHT);
-        outline_bits = glr.fog_bits | GLS_DEPTHMASK_FALSE;
-        if (!gls.currentva)
-            outline_bits |= outline_meshbits;
-
-        outline_color = glr.ent->rgba.u32 ? glr.ent->rgba : COLOR_RED;
-        outline_alpha = outline_color.a * (1.0f / 255.0f);
-        if (outline_alpha < 0.999f)
-            outline_bits |= GLS_BLEND_BLEND;
-        if (outline_no_depth)
-            outline_bits |= GLS_DEPTHTEST_DISABLE;
-    }
-
-    if (outline && !outline_no_depth) {
-        qglEnable(GL_STENCIL_TEST);
-        qglStencilMask(0xff);
-        qglStencilFunc(GL_ALWAYS, OUTLINE_STENCIL_REF, 0xff);
-        qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        gl_static.stencil_buffer_bit |= GL_STENCIL_BUFFER_BIT;
-    }
-
     // avoid drawing hidden faces by pre-filling depth buffer, but not for
     // explosions, muzzleflashes, or scripted transparent/two-sided materials
     if ((glr.ent->flags & (RF_FULLBRIGHT | RF_TRANSLUCENT)) == RF_TRANSLUCENT &&
@@ -884,7 +839,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if ((glr.ent->flags & RF_TRANS_ADDITIVE) || (m_script && m_script->blend_add)) {
         state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
     } else if ((glr.ent->flags & RF_TRANSLUCENT) || (m_script && m_script->alpha < 1.0f)) {
-        if (glr.ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN))
+        if (standalone_rim || (glr.ent->flags & RF_BRIGHTSKIN))
             state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
         else
             state |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
@@ -894,7 +849,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
          * (matching retail R_SetBlendModeOn / R_DrawAliasMesh), so solid parts
          * of two-sided mixed-alpha models like Gravity Bone's waiter do not
          * overdraw inside-out. */
-        if (glr.ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN))
+        if (standalone_rim || (glr.ent->flags & RF_BRIGHTSKIN))
             state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
         else
             state |= GLS_BLEND_BLEND;
@@ -927,11 +882,12 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
         state |= GLS_BLOOM_GENERATE;
-        if (glr.ent->flags & (RF_SHELL_MASK | RF_RIMLIGHT))
+        if ((glr.ent->flags & RF_SHELL_MASK) || standalone_rim)
             state |= GLS_BLOOM_SHELL;
     }
 
     bool single_pass_colorize = false;
+    bool single_pass_player_rim = false;
     if (glr.ent->flags & RF_ITEM_COLORIZE) {
         const float strength = glr.ent->rgba.a * (1.0f / 255.0f);
         const float overlay_a = strength * color[3];
@@ -950,10 +906,22 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         } else {
             state |= GLS_ITEM_COLORIZE_BASE;
         }
+    } else if (integrated_rim && gl_static.use_gpu_lerp && gl_static.use_shaders &&
+               (state & GLS_MESH_ANY)) {
+        single_pass_player_rim = true;
+        color_t rc = glr.ent->highlight_rgba;
+        gls.u_block.mesh.pad_0[0] = rc.r * (1.0f / 255.0f);
+        gls.u_block.mesh.pad_0[1] = rc.g * (1.0f / 255.0f);
+        gls.u_block.mesh.pad_0[2] = rc.b * (1.0f / 255.0f);
+        gls.u_block.mesh.pad_0[3] = glr.ent->rim_strength * (1.0f / 255.0f);
+        gls.u_block.mesh.pad_1 = (glr.ent->rim_power > 0.0f) ? glr.ent->rim_power
+                                                             : R_PLAYERVIS_RIMLIGHT_POWER_DEFAULT;
+        gls.u_block.mesh.pad_2 = glr.ent->rim_floor * (1.0f / 255.0f);
+        gls.u_block_dirty = true;
+        GL_ExtBits(GLSEXT_PLAYER_RIMLIGHT);
     }
 
-    if (!single_pass_colorize &&
-        !(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
+    if (!(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
         !(glr.ent->flags & RF_BRIGHTSKIN) &&
         (glr.ppl_dlight_bits || GL_Lighting_HasActivePass() || gls.pbr_active)) {
         state |= glr.ppl_bits;
@@ -967,7 +935,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         !(glr.ent->flags & RF_BRIGHTSKIN)) {
         GL_PBR_BindMaterial((image_t *)skin, 0, 0, 0, m_script);
     }
-    if ((single_pass_colorize || gls.pbr_active) && gls.u_block_dirty)
+    if ((single_pass_colorize || single_pass_player_rim || gls.pbr_active) && gls.u_block_dirty)
         GL_LoadUniforms();
 
     if (m_script && m_script->has_tcmod_scroll) {
@@ -1010,7 +978,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (!(m_script && m_script->nodiffuse))
         qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
 
-    if (single_pass_colorize)
+    if (single_pass_colorize || single_pass_player_rim)
         GL_ExtBits(GLSEXT_NONE);
 
     /* KMQuake2 .script detail texture overlay pass on models */
@@ -1129,78 +1097,10 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         }
     }
 
-    if (outline_no_depth) {
-        if (gls.currentva) {
-            GL_ArrayBits(GLA_VERTEX | GLA_TC);
-            gl_backend->tex_coord_pointer((const GLfloat *)tcoords);
-        }
-
-        GL_StateBits(outline_bits);
-        GL_BindTexture(TMU_TEXTURE, TEXNUM_WHITE);
-        uniform_mesh_color(0.0f, 0.0f, 0.0f, 0.0f);
-        GL_LoadUniforms();
-
-        qglEnable(GL_STENCIL_TEST);
-        qglStencilMask(0xff);
-        qglStencilFunc(GL_ALWAYS, OUTLINE_STENCIL_REF, 0xff);
-        qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        gl_static.stencil_buffer_bit |= GL_STENCIL_BUFFER_BIT;
-
-        qglColorMask(0, 0, 0, 0);
-        qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
-        qglColorMask(1, 1, 1, 1);
-
-        qglDisable(GL_STENCIL_TEST);
-    } else if (outline) {
-        qglDisable(GL_STENCIL_TEST);
-    }
-
     draw_celshading(indices, num_indices);
 
     if (gl_showtris->integer & SHOWTRIS_MESH)
         GL_DrawOutlines(num_indices, GL_UNSIGNED_SHORT, indices);
-
-    if (outline) {
-        mat4_t outline_matrix;
-        float outline_r = outline_color.r * (1.0f / 255.0f);
-        float outline_g = outline_color.g * (1.0f / 255.0f);
-        float outline_b = outline_color.b * (1.0f / 255.0f);
-
-        build_outline_matrix(outline_matrix, outline_scale());
-        GL_LoadMatrix(outline_matrix, glr.viewmatrix);
-        GL_StateBits(outline_bits);
-
-        if (gls.currentva) {
-            GL_ArrayBits(GLA_VERTEX | GLA_TC);
-            gl_backend->tex_coord_pointer((const GLfloat *)tcoords);
-        }
-
-        uniform_mesh_color(outline_r, outline_g, outline_b, outline_alpha);
-        GL_LoadUniforms();
-
-        GL_BindTexture(TMU_TEXTURE, TEXNUM_WHITE);
-
-        // Stencil outline: draw where the model isn't, then clear the stencil mask.
-        qglEnable(GL_STENCIL_TEST);
-        qglStencilMask(0x00);
-        qglStencilFunc(GL_NOTEQUAL, OUTLINE_STENCIL_REF, 0xff);
-        qglStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-
-        qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
-
-        qglStencilMask(0xff);
-        qglStencilFunc(GL_EQUAL, OUTLINE_STENCIL_REF, 0xff);
-        qglStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
-        qglColorMask(0, 0, 0, 0);
-        GL_LoadMatrix(glr.entmatrix, glr.viewmatrix);
-        GL_LoadUniforms();
-        qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
-        qglColorMask(1, 1, 1, 1);
-
-        qglDisable(GL_STENCIL_TEST);
-        GL_LoadMatrix(glr.entmatrix, glr.viewmatrix);
-        GL_LoadUniforms();
-    }
 
     // FIXME: unlock arrays before changing matrix?
     draw_shadow(indices, num_indices);
@@ -1583,7 +1483,7 @@ void GL_DrawAliasModel(const model_t *model)
             meshbits |= GLS_MESH_SHELL;
         else if (dotshading)
             meshbits |= GLS_MESH_SHADE;
-        if (ent->flags & RF_RIMLIGHT)
+        if ((ent->flags & RF_RIMLIGHT) && !is_integrated_rimlight(ent))
             meshbits |= GLS_RIMLIGHT;
 
         VectorCopy(oldscale, gls.u_block.mesh.oldscale);
@@ -1922,4 +1822,366 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
     return end_ent;
+}
+
+static void draw_outline_entity_pass(const entity_t *ent, bool is_shell,
+                                     float alpha_scale,
+                                     float inv_vp2_x, float inv_vp2_y,
+                                     glStateBits_t base_state)
+{
+    if (!ent || ent->model <= 0 || (ent->model & BIT(31)))
+        return;
+
+    const model_t *model = MOD_ForHandle(ent->model);
+    if (!model || model->type != MOD_ALIAS || model->numframes <= 0)
+        return;
+
+    glr.ent = (entity_t *)ent;
+    GL_SetEntityAxis();
+
+    if (glr.fd.extended) {
+        newframenum = ent->frame % model->numframes;
+        oldframenum = ent->oldframe % model->numframes;
+    } else {
+        newframenum = (ent->frame < model->numframes) ? ent->frame : 0;
+        oldframenum = (ent->oldframe < model->numframes) ? ent->oldframe : 0;
+    }
+
+    backlerp = ent->backlerp;
+    if (r_lerpmodels && r_lerpmodels->integer == 0)
+        backlerp = 0.0f;
+    frontlerp = 1.0f - backlerp;
+    if (backlerp == 0.0f)
+        oldframenum = newframenum;
+
+    VectorCopy(ent->origin, origin);
+
+    glCullResult_t cull = (newframenum == oldframenum)
+        ? cull_static_model(model)
+        : cull_lerped_model(model);
+    if (cull == CULL_OUT)
+        return;
+
+    color_t oc = ent->highlight_rgba.u32 ? ent->highlight_rgba
+               : (ent->rgba.u32 ? ent->rgba : COLOR_RED);
+    const float ol_r = oc.r * (1.0f / 255.0f);
+    const float ol_g = oc.g * (1.0f / 255.0f);
+    const float ol_b = oc.b * (1.0f / 255.0f);
+    const float ol_a = Q_clipf((oc.a * (1.0f / 255.0f)) * alpha_scale, 0.0f, 1.0f);
+    if (is_shell && ol_a <= 0.001f)
+        return;
+
+    float width_px = (ent->outline_width > 0.0f) ? ent->outline_width : R_PLAYERVIS_OUTLINE_WIDTH_DEFAULT;
+    width_px = Q_clipf(width_px, R_PLAYERVIS_OUTLINE_WIDTH_MIN, R_PLAYERVIS_OUTLINE_WIDTH_MAX);
+    const float dist_fade = (ent->outline_flags & R_ENTITY_OUTLINE_FLAG_DIST_FADE) ? 1.0f : 0.0f;
+
+    m_model = model;
+    setup_frame_scale(model);
+    GL_RotateForEntity();
+
+    if (ent->flags & RF_DEPTHHACK)
+        GL_DepthRange(0, 0.25f);
+
+    buffer = model->buffers[0];
+    GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+    GL_BindTexture(TMU_TEXTURE, TEXNUM_WHITE);
+
+    const bool use_gpu = gl_static.use_gpu_lerp && gl_static.use_shaders && buffer;
+#if USE_MD5
+    const bool use_md5 = model->skeleton && gl_md5_use->integer &&
+        (ent->flags & RF_NO_LOD || gl_md5_distance->value <= 0 ||
+         Distance(origin, glr.fd.vieworg) <= gl_md5_distance->value);
+#endif
+
+    if (use_gpu) {
+        GL_BindArrays(VA_NONE);
+        VectorCopy(oldscale, gls.u_block.mesh.oldscale);
+        VectorCopy(newscale, gls.u_block.mesh.newscale);
+        VectorCopy(translate, gls.u_block.mesh.translate);
+        gls.u_block.mesh.shellscale = 0.0f;
+        gls.u_block.mesh.backlerp = backlerp;
+        gls.u_block.mesh.frontlerp = frontlerp;
+        if (is_shell) {
+            Vector4Set(gls.u_block.mesh.color, ol_r, ol_g, ol_b, ol_a);
+            gls.u_block.mesh.pad_0[0] = width_px;
+            gls.u_block.mesh.pad_0[1] = dist_fade;
+            gls.u_block.mesh.pad_0[2] = inv_vp2_x;
+            gls.u_block.mesh.pad_0[3] = inv_vp2_y;
+        } else {
+            Vector4Set(gls.u_block.mesh.color, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        gls.u_block_dirty = true;
+        GL_LoadMatrix(glr.entmatrix, glr.viewmatrix);
+
+#if USE_MD5
+        if (use_md5) {
+            const md5_model_t *skel_model = model->skeleton;
+            const md5_joint_t *skel = temp_skeleton;
+            if (newframenum == oldframenum)
+                skel = &skel_model->skeleton_frames[(newframenum % skel_model->num_frames) * skel_model->num_joints];
+            else
+                lerp_alias_skeleton(skel_model);
+
+            glJoint_t joints[MD5_MAX_JOINTS];
+            for (int j = 0; j < skel_model->num_joints; j++) {
+                const md5_joint_t *in = &skel[j];
+                glJoint_t *out = &joints[j];
+                VectorCopy(in->pos, out->pos);
+                out->pos[3] = in->scale;
+                VectorCopy(in->axis[0], out->axis[0]);
+                VectorCopy(in->axis[1], out->axis[1]);
+                VectorCopy(in->axis[2], out->axis[2]);
+            }
+            GL_RingUploadUniform(UBO_SKELETON, gl_static.skeleton_buffer, joints,
+                                 sizeof(joints[0]) * skel_model->num_joints,
+                                 sizeof(joints));
+
+            GL_ExtBits(is_shell ? GLSEXT_PLAYER_OUTLINE : GLSEXT_NONE);
+            GL_StateBits(base_state | GLS_MESH_MD5 | GLS_MESH_LERP);
+            for (int i = 0; i < skel_model->num_meshes; i++) {
+                if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+                    (i < 16 && (ent->hidden_mesh_mask & (1u << i))))
+                    continue;
+                const md5_mesh_t *mesh = &skel_model->meshes[i];
+                if (mesh->num_indices < 3 || mesh->num_verts <= 0)
+                    continue;
+                bind_skel_arrays(mesh);
+                GL_LoadUniforms();
+                qglDrawElements(GL_TRIANGLES, mesh->num_indices, GL_UNSIGNED_SHORT, mesh->indices);
+                c.trisDrawn += mesh->num_indices / 3;
+            }
+            GL_ExtBits(GLSEXT_NONE);
+        } else
+#endif
+        {
+            glStateBits_t m_bits = GLS_MESH_MD2;
+            if (oldframenum != newframenum)
+                m_bits |= GLS_MESH_LERP;
+            GL_ExtBits(is_shell ? GLSEXT_PLAYER_OUTLINE : GLSEXT_NONE);
+            GL_StateBits(base_state | m_bits);
+            GL_LoadUniforms();
+            for (int i = 0; i < model->nummeshes; i++) {
+                if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+                    (i < 16 && (ent->hidden_mesh_mask & (1u << i))))
+                    continue;
+                const maliasmesh_t *mesh = &model->meshes[i];
+                if (mesh->numindices < 3 || mesh->numverts <= 0)
+                    continue;
+                const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
+                if (sc && sc->nodraw)
+                    continue;
+                bind_alias_arrays(mesh);
+                qglDrawElements(GL_TRIANGLES, mesh->numindices, GL_UNSIGNED_SHORT, mesh->indices);
+                c.trisDrawn += mesh->numindices / 3;
+            }
+            GL_ExtBits(GLSEXT_NONE);
+        }
+    } else {
+        /* Legacy CPU tessellation fallback for non-VBO / fixed-function paths. */
+        GL_BindArrays(VA_MESH_FLAT);
+        if (is_shell) {
+            mat4_t om;
+            build_outline_matrix(om, outline_scale_for_width(width_px));
+            GL_LoadMatrix(om, glr.viewmatrix);
+            uniform_mesh_color(ol_r, ol_g, ol_b, ol_a);
+        } else {
+            GL_LoadMatrix(glr.entmatrix, glr.viewmatrix);
+            uniform_mesh_color(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        GL_StateBits(base_state);
+        GL_LoadUniforms();
+        GL_ArrayBits(GLA_VERTEX | GLA_TC);
+
+#if USE_MD5
+        if (use_md5) {
+            const md5_model_t *skel_model = model->skeleton;
+            const md5_joint_t *skel = temp_skeleton;
+            if (newframenum == oldframenum)
+                skel = &skel_model->skeleton_frames[(newframenum % skel_model->num_frames) * skel_model->num_joints];
+            else
+                lerp_alias_skeleton(skel_model);
+            for (int i = 0; i < skel_model->num_meshes; i++) {
+                if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+                    (i < 16 && (ent->hidden_mesh_mask & (1u << i))))
+                    continue;
+                const md5_mesh_t *mesh = &skel_model->meshes[i];
+                if (mesh->num_indices < 3 || mesh->num_verts <= 0)
+                    continue;
+                tess_plain_skel(mesh, skel);
+                gl_backend->tex_coord_pointer((const GLfloat *)mesh->tcoords);
+                GL_LockArrays(mesh->num_verts);
+                qglDrawElements(GL_TRIANGLES, mesh->num_indices, GL_UNSIGNED_SHORT, mesh->indices);
+                GL_UnlockArrays();
+                c.trisDrawn += mesh->num_indices / 3;
+            }
+        } else
+#endif
+        {
+            for (int i = 0; i < model->nummeshes; i++) {
+                if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+                    (i < 16 && (ent->hidden_mesh_mask & (1u << i))))
+                    continue;
+                const maliasmesh_t *mesh = &model->meshes[i];
+                if (mesh->numindices < 3 || mesh->numverts <= 0)
+                    continue;
+                const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
+                if (sc && sc->nodraw)
+                    continue;
+                if (newframenum == oldframenum)
+                    tess_static_plain(mesh);
+                else
+                    tess_lerped_plain(mesh);
+                gl_backend->tex_coord_pointer((const GLfloat *)mesh->tcoords);
+                GL_LockArrays(mesh->numverts);
+                qglDrawElements(GL_TRIANGLES, mesh->numindices, GL_UNSIGNED_SHORT, mesh->indices);
+                GL_UnlockArrays();
+                c.trisDrawn += mesh->numindices / 3;
+            }
+        }
+    }
+
+    if (ent->flags & RF_DEPTHHACK)
+        GL_DepthRange(0, 1);
+}
+
+void GL_DrawPlayerOutlines(void)
+{
+    if (!gl_config.stencilbits || glr.in_reflection_pass || !glr.ents.opaque)
+        return;
+
+    bool has_los = false;
+    bool has_xray = false;
+    bool has_xray_occ = false;
+    for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+        if (!(ent->flags & RF_OUTLINE) || (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
+            continue;
+        if (ent->model <= 0 || (ent->model & BIT(31)))
+            continue;
+        if (ent->flags & RF_OUTLINE_NODEPTH) {
+            has_xray = true;
+            if (ent->outline_occluded_alpha > 0)
+                has_xray_occ = true;
+        } else {
+            has_los = true;
+        }
+    }
+
+    if (!has_los && !has_xray)
+        return;
+
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_ALIAS_MODELS);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("player outlines");
+
+    /* Guarantee clean stencil on the very first frame before GL_Setup3D has
+     * started including GL_STENCIL_BUFFER_BIT in its per-frame clear. */
+    if (!(gl_static.stencil_buffer_bit & GL_STENCIL_BUFFER_BIT)) {
+        qglStencilMask(0xff);
+        qglClearStencil(0);
+        qglClear(GL_STENCIL_BUFFER_BIT);
+        gl_static.stencil_buffer_bit |= GL_STENCIL_BUFFER_BIT;
+    }
+
+    entity_t *saved_ent = glr.ent;
+    const model_t *saved_model = m_model;
+    const float vp_w = (float)max(glr.framebuffer_bound ? glr.render_width : glr.fd.width, 1);
+    const float vp_h = (float)max(glr.framebuffer_bound ? glr.render_height : glr.fd.height, 1);
+    const float inv_vp2_x = 2.0f / vp_w;
+    const float inv_vp2_y = 2.0f / vp_h;
+    const GLuint los_bit = R_PLAYERVIS_STENCIL_LOS_BIT;
+    const GLuint xray_bit = R_PLAYERVIS_STENCIL_XRAY_BIT;
+    const GLuint both_bits = los_bit | xray_bit;
+
+    qglEnable(GL_STENCIL_TEST);
+
+    /* Stage 1: LOS silhouette mask for all outlined players & linked attachments.
+     * Writes both LOS and XRAY bits at LEQUAL depth so bodies never self-outline
+     * and visible enemies always win over behind-wall teammate x-ray. */
+    qglColorMask(0, 0, 0, 0);
+    qglDepthFunc(GL_LEQUAL);
+    qglStencilMask(both_bits);
+    qglStencilFunc(GL_ALWAYS, (GLint)both_bits, 0xff);
+    qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+        if (!(ent->flags & RF_OUTLINE) || (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
+            continue;
+        draw_outline_entity_pass(ent, false, 1.0f, inv_vp2_x, inv_vp2_y,
+                                 GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+    }
+
+    /* Stage 2: Line-of-sight outline shell (enemies / non-xray targets).
+     * Tests LOS bit == 0 and replaces both LOS & XRAY bits so overlapping shell
+     * triangles never double-blend and visible enemy outlines win over x-ray. */
+    if (has_los) {
+        qglColorMask(1, 1, 1, 1);
+        qglDepthFunc(GL_LEQUAL);
+        qglStencilMask(both_bits);
+        qglStencilFunc(GL_NOTEQUAL, (GLint)both_bits, los_bit);
+        qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+            if (!(ent->flags & RF_OUTLINE) || (ent->flags & (RF_OUTLINE_NODEPTH | RF_VIEWERMODEL | RF_WEAPONMODEL)))
+                continue;
+            draw_outline_entity_pass(ent, true, 1.0f, inv_vp2_x, inv_vp2_y,
+                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+        }
+    }
+
+    if (has_xray) {
+        /* Stage 3: Unconditional through-wall silhouette mask for x-ray players. */
+        qglColorMask(0, 0, 0, 0);
+        qglStencilMask(xray_bit);
+        qglStencilFunc(GL_ALWAYS, (GLint)xray_bit, 0xff);
+        qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+            if ((ent->flags & (RF_OUTLINE | RF_OUTLINE_NODEPTH)) != (RF_OUTLINE | RF_OUTLINE_NODEPTH) ||
+                (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
+                continue;
+            draw_outline_entity_pass(ent, false, 1.0f, inv_vp2_x, inv_vp2_y,
+                                     GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE);
+        }
+
+        /* Stage 4: X-ray visible segments (LEQUAL) at full configured alpha. */
+        qglColorMask(1, 1, 1, 1);
+        qglDepthFunc(GL_LEQUAL);
+        qglStencilMask(xray_bit);
+        qglStencilFunc(GL_NOTEQUAL, (GLint)xray_bit, xray_bit);
+        qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+            if ((ent->flags & (RF_OUTLINE | RF_OUTLINE_NODEPTH)) != (RF_OUTLINE | RF_OUTLINE_NODEPTH) ||
+                (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
+                continue;
+            draw_outline_entity_pass(ent, true, 1.0f, inv_vp2_x, inv_vp2_y,
+                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+        }
+
+        /* Stage 5: X-ray occluded segments behind geometry (GREATER) at dimmed alpha. */
+        if (has_xray_occ) {
+            qglDepthFunc(GL_GREATER);
+            qglStencilMask(xray_bit);
+            qglStencilFunc(GL_NOTEQUAL, (GLint)xray_bit, xray_bit);
+            qglStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            for (entity_t *ent = glr.ents.opaque; ent; ent = ent->next) {
+                if ((ent->flags & (RF_OUTLINE | RF_OUTLINE_NODEPTH)) != (RF_OUTLINE | RF_OUTLINE_NODEPTH) ||
+                    (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)) ||
+                    ent->outline_occluded_alpha == 0)
+                    continue;
+                draw_outline_entity_pass(ent, true,
+                                         ent->outline_occluded_alpha * (1.0f / 255.0f),
+                                         inv_vp2_x, inv_vp2_y,
+                                         GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+            }
+        }
+    }
+
+    qglDepthFunc(GL_LEQUAL);
+    qglColorMask(1, 1, 1, 1);
+    qglStencilMask(0xff);
+    qglDisable(GL_STENCIL_TEST);
+    GL_ExtBits(GLSEXT_NONE);
+    GL_StateBits(GLS_DEFAULT);
+
+    glr.ent = saved_ent;
+    m_model = saved_model;
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
 }

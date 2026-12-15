@@ -28,6 +28,7 @@ Copyright (C) 2026
 #include "renderer/model_subdiv.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
+#include "renderer/player_visibility.h"
 #include "renderer/view_setup.h"
 #include "format/heretic2.h"
 #include "format/dkm.h"
@@ -331,9 +332,11 @@ typedef struct {
 
 typedef enum {
     VK_ENTITY_OUTLINE_NONE = 0,
-    VK_ENTITY_OUTLINE_MASK,
-    VK_ENTITY_OUTLINE_SHELL,
-    VK_ENTITY_OUTLINE_CLEAR,
+    VK_ENTITY_OUTLINE_LOS_MASK,
+    VK_ENTITY_OUTLINE_LOS_SHELL,
+    VK_ENTITY_OUTLINE_XRAY_MASK,
+    VK_ENTITY_OUTLINE_XRAY_SHELL_VIS,
+    VK_ENTITY_OUTLINE_XRAY_SHELL_OCC,
 } vk_entity_outline_stage_t;
 
 typedef enum {
@@ -579,14 +582,16 @@ typedef struct {
 #endif
     VkPipeline pipeline_flare;
     VkPipeline pipeline_occlusion;
-    VkPipeline pipeline_outline_mask;
-    VkPipeline pipeline_outline_mask_no_depth;
-    VkPipeline pipeline_outline_shell_opaque;
-    VkPipeline pipeline_outline_shell_alpha;
-    VkPipeline pipeline_outline_shell_no_depth_opaque;
-    VkPipeline pipeline_outline_shell_no_depth_alpha;
-    VkPipeline pipeline_outline_clear;
+    VkPipeline pipeline_outline_los_mask;
+    VkPipeline pipeline_outline_los_shell;
+    VkPipeline pipeline_outline_xray_mask;
+    VkPipeline pipeline_outline_xray_shell_vis;
+    VkPipeline pipeline_outline_xray_shell_occ;
     VkPipeline pipeline_planar_shadow;
+    float player_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    float player_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    uint32_t player_rim_count;
+    bool player_rim_uploaded_nonzero;
     VkQueryPool flare_query_pools[VK_MAX_FRAMES_IN_FLIGHT];
     bool stencil_available;
     bool gpu_md2_available;
@@ -878,7 +883,7 @@ static bool VK_Entity_EmitItemColorizeOverlay(uint32_t first_vertex,
 static bool VK_Entity_EmitOutline(uint32_t first_vertex,
                                   uint32_t vertex_count,
                                   const entity_t *ent,
-                                  float scale,
+                                  const refdef_t *fd,
                                   bool depth_hack,
                                   bool weapon_model);
 static inline float VK_Entity_Alpha(const entity_t *ent);
@@ -891,10 +896,6 @@ static float VK_Entity_CelShadingLineWidth(const entity_t *ent,
                                            const refdef_t *fd);
 static color_t VK_Entity_ShellColor(const entity_t *ent);
 static inline float VK_Entity_ShellScale(const entity_t *ent);
-static float VK_Entity_OutlineScale(const entity_t *ent, const refdef_t *fd,
-                                    const vk_md2_t *md2, uint32_t frame,
-                                    uint32_t oldframe, float backlerp,
-                                    float frontlerp);
 static void VK_Entity_BuildTransform(const entity_t *ent, vk_entity_transform_t *out_transform);
 static void VK_Entity_TransformPointWithTransform(const vk_entity_transform_t *transform,
                                                   const vec3_t local, vec3_t out);
@@ -935,12 +936,6 @@ static bool VK_Entity_ResolveAnimationFrames(const refdef_t *fd, uint32_t num_fr
 #define VK_ENTITY_MIN_LIGHTNING_SEGMENTS 3
 #define VK_ENTITY_MAX_LIGHTNING_SEGMENTS 7
 #define VK_ENTITY_MIN_LIGHTNING_SEGMENT_LENGTH 16.0f
-#define VK_ENTITY_OUTLINE_SCALE 1.02f
-#define VK_ENTITY_OUTLINE_WIDTH_DEFAULT 2.0f
-#define VK_ENTITY_OUTLINE_WIDTH_MIN 0.5f
-#define VK_ENTITY_OUTLINE_WIDTH_MAX 6.0f
-#define VK_ENTITY_OUTLINE_SCALE_MAX 3.0f
-#define VK_ENTITY_OUTLINE_STENCIL_REF 1u
 #define VK_ENTITY_PLANAR_SHADOW_STENCIL_BIT 2u
 
 enum {
@@ -992,7 +987,57 @@ enum {
     VK_ENTITY_VERTEX_WEAPON = BIT(20),
     // PERF-09: GPU vertex-shader dotshading using shadedir packed in shell.yzw.
     VK_ENTITY_VERTEX_DOTSHADING = BIT(21),
+    // Clip-space normal-extruded player outline shell vertex.
+    VK_ENTITY_VERTEX_OUTLINE_SHELL = BIT(22),
+    // Single-pass Fresnel player rimlight shaded directly in the opaque model pass.
+    VK_ENTITY_VERTEX_PLAYER_RIM = BIT(23),
+    VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT = 24u,
+    VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK = 7u,
 };
+
+static inline bool VK_Entity_IsIntegratedRimlight(const entity_t *ent)
+{
+    return ent && (ent->flags & RF_RIMLIGHT) && !(ent->flags & RF_TRANSLUCENT) &&
+           ent->rim_strength > 0 && ent->highlight_rgba.u32 != 0;
+}
+
+static uint32_t VK_Entity_AllocPlayerRimSlot(const entity_t *ent)
+{
+    const float r = ent->highlight_rgba.r * (1.0f / 255.0f);
+    const float g = ent->highlight_rgba.g * (1.0f / 255.0f);
+    const float b = ent->highlight_rgba.b * (1.0f / 255.0f);
+    const float a = ent->rim_strength * (1.0f / 255.0f);
+    const float power = (ent->rim_power > 0.0f) ? ent->rim_power
+                                                : R_PLAYERVIS_RIMLIGHT_POWER_DEFAULT;
+    const float floor_v = ent->rim_floor * (1.0f / 255.0f);
+
+    for (uint32_t i = 0; i < vk_entity.player_rim_count; i++) {
+        if (fabsf(vk_entity.player_rim_color[i][0] - r) < 1e-4f &&
+            fabsf(vk_entity.player_rim_color[i][1] - g) < 1e-4f &&
+            fabsf(vk_entity.player_rim_color[i][2] - b) < 1e-4f &&
+            fabsf(vk_entity.player_rim_color[i][3] - a) < 1e-4f &&
+            fabsf(vk_entity.player_rim_params[i][0] - power) < 1e-4f &&
+            fabsf(vk_entity.player_rim_params[i][1] - floor_v) < 1e-4f) {
+            return i;
+        }
+    }
+
+    uint32_t slot = vk_entity.player_rim_count;
+    if (slot >= VK_SHADOW_MAX_PLAYER_VIS_SLOTS) {
+        slot = VK_SHADOW_MAX_PLAYER_VIS_SLOTS - 1u;
+    } else {
+        vk_entity.player_rim_count++;
+    }
+    vk_entity.player_rim_color[slot][0] = r;
+    vk_entity.player_rim_color[slot][1] = g;
+    vk_entity.player_rim_color[slot][2] = b;
+    vk_entity.player_rim_color[slot][3] = a;
+    vk_entity.player_rim_params[slot][0] = power;
+    vk_entity.player_rim_params[slot][1] = floor_v;
+    vk_entity.player_rim_params[slot][2] = 0.0f;
+    vk_entity.player_rim_params[slot][3] = 0.0f;
+    return slot;
+}
 
 static void VK_Entity_MarkCurrentSubmitPass(bool alpha, uint32_t vertex_flags)
 {
@@ -1147,7 +1192,8 @@ static void VK_Entity_SetupDotShading(const entity_t *ent, bool shell,
     if (!ent || shell || !vk_dotshading || !vk_dotshading->integer) {
         return;
     }
-    if (ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_RIMLIGHT | RF_BRIGHTSKIN)) {
+    if ((ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_BRIGHTSKIN)) ||
+        ((ent->flags & RF_RIMLIGHT) && !VK_Entity_IsIntegratedRimlight(ent))) {
         return;
     }
 
@@ -2300,8 +2346,15 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
     if (shell && depth_hack) {
         flags |= VK_ENTITY_VERTEX_BLOOM_DEPTHHACK;
     }
-    if (!shell && (ent->flags & RF_RIMLIGHT)) {
+    const bool integrated_rim = !shell && VK_Entity_IsIntegratedRimlight(ent);
+    const bool standalone_rim = !shell && (ent->flags & RF_RIMLIGHT) && !integrated_rim;
+    if (standalone_rim) {
         flags |= VK_ENTITY_VERTEX_RIMLIGHT | VK_ENTITY_VERTEX_BLOOM_RIM;
+    } else if (integrated_rim) {
+        const uint32_t rim_slot = VK_Entity_AllocPlayerRimSlot(ent);
+        flags |= VK_ENTITY_VERTEX_PLAYER_RIM |
+                 ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
+                  VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
     if (!shell && (ent->flags & RF_ITEM_COLORIZE)) {
         flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
@@ -2334,7 +2387,7 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
         // brightskin copies commonly use that exact value).
         bool alpha = shell || (ent->flags & RF_TRANSLUCENT) ||
                      VK_Entity_Alpha(ent) < 1.0f;
-        bool additive = alpha && (ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN | RF_TRANS_ADDITIVE));
+        bool additive = alpha && (standalone_rim || (ent->flags & (RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)));
         const uint32_t mesh_flags = flags |
             (has_glowmap ? VK_ENTITY_VERTEX_GLOWMAP : 0);
         uint32_t mesh_first_vertex = vk_entity.vertex_count;
@@ -2461,9 +2514,7 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
         }
         if ((ent->flags & RF_OUTLINE) &&
             !VK_Entity_EmitOutline(
-                mesh_first_vertex, mesh_vertex_count, ent,
-                VK_Entity_OutlineScale(ent, fd, &model->md2, frame, oldframe,
-                                       backlerp, frontlerp),
+                mesh_first_vertex, mesh_vertex_count, ent, fd,
                 depth_hack, weapon_model)) {
             return false;
         }
@@ -2544,10 +2595,12 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
 
     const bool shell = (ent->flags & RF_SHELL_MASK) != 0;
     const float shell_scale = shell ? VK_Entity_ShellScale(ent) : 0.0f;
+    const bool integrated_rim = !shell && VK_Entity_IsIntegratedRimlight(ent);
+    const bool standalone_rim = !shell && (ent->flags & RF_RIMLIGHT) && !integrated_rim;
     const bool alpha = shell || (ent->flags & RF_TRANSLUCENT) ||
                        VK_Entity_Alpha(ent) < 1.0f;
     const bool additive = alpha &&
-        (ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN | RF_TRANS_ADDITIVE));
+        (standalone_rim || (ent->flags & (RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)));
     bool no_static_lighting = false;
     const color_t color = shell ? VK_Entity_ShellColor(ent)
                                 : VK_Entity_LitColor(ent, false, false,
@@ -2564,8 +2617,13 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
     if (shell && depth_hack) {
         flags |= VK_ENTITY_VERTEX_BLOOM_DEPTHHACK;
     }
-    if (!shell && (ent->flags & RF_RIMLIGHT)) {
+    if (standalone_rim) {
         flags |= VK_ENTITY_VERTEX_RIMLIGHT | VK_ENTITY_VERTEX_BLOOM_RIM;
+    } else if (integrated_rim) {
+        const uint32_t rim_slot = VK_Entity_AllocPlayerRimSlot(ent);
+        flags |= VK_ENTITY_VERTEX_PLAYER_RIM |
+                 ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
+                  VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
     const bool item_colorize = !shell && (ent->flags & RF_ITEM_COLORIZE) != 0;
     const float overlay_alpha = item_colorize
@@ -4890,8 +4948,6 @@ static bool VK_Entity_EmitItemColorizeOverlay(uint32_t first_vertex,
 static bool VK_Entity_AppendOutlineBatch(uint32_t first_vertex,
                                          uint32_t vertex_count,
                                          vk_entity_outline_stage_t stage,
-                                         bool alpha,
-                                         bool no_depth,
                                          bool depth_hack,
                                          bool weapon_model)
 {
@@ -4908,12 +4964,16 @@ static bool VK_Entity_AppendOutlineBatch(uint32_t first_vertex,
         .vertex_count = vertex_count,
         .set = vk_entity.white_set,
         .query_index = UINT32_MAX,
-        .alpha = alpha,
+        .alpha = (stage == VK_ENTITY_OUTLINE_LOS_SHELL ||
+                  stage == VK_ENTITY_OUTLINE_XRAY_SHELL_VIS ||
+                  stage == VK_ENTITY_OUTLINE_XRAY_SHELL_OCC),
         .depth_hack = depth_hack,
         .weapon_model = weapon_model,
         .submit_phase = vk_entity.current_submit_phase,
         .outline_stage = stage,
-        .outline_no_depth = no_depth,
+        .outline_no_depth = (stage == VK_ENTITY_OUTLINE_XRAY_MASK ||
+                             stage == VK_ENTITY_OUTLINE_XRAY_SHELL_VIS ||
+                             stage == VK_ENTITY_OUTLINE_XRAY_SHELL_OCC),
     };
     vk_entity.frame_has_outline_batches = true;
     vk_entity.frame_has_depth_hack_batches |= depth_hack;
@@ -4921,13 +4981,13 @@ static bool VK_Entity_AppendOutlineBatch(uint32_t first_vertex,
     return true;
 }
 
-// Reuse the original transformed triangle range for stencil mask/cleanup and
-// allocate only the expanded solid-color shell. This keeps outline cost to one
-// extra vertex copy and three indexed-free draws, with no repeated MD5 skinning.
+// Reuse the original transformed world-space triangle range for grouped
+// stencil masking and copy vertices with clip-space normal extrusion metadata
+// (uv = width/dist_fade, lm_uv = 2/viewport) for the shell passes.
 static bool VK_Entity_EmitOutline(uint32_t first_vertex,
                                   uint32_t vertex_count,
                                   const entity_t *ent,
-                                  float scale,
+                                  const refdef_t *fd,
                                   bool depth_hack,
                                   bool weapon_model)
 {
@@ -4937,43 +4997,83 @@ static bool VK_Entity_EmitOutline(uint32_t first_vertex,
         vertex_count > vk_entity.vertex_count - first_vertex) {
         return true;
     }
-    if (vertex_count > UINT32_MAX - vk_entity.vertex_count ||
-        !VK_Entity_EnsureVertexCapacity(vk_entity.vertex_count + vertex_count)) {
+
+    color_t outline_color = ent->highlight_rgba.u32 ? ent->highlight_rgba
+                          : (ent->rgba.u32 ? ent->rgba : COLOR_RED);
+    const bool no_depth = (ent->flags & RF_OUTLINE_NODEPTH) != 0;
+    const uint8_t occ_scale = no_depth ? ent->outline_occluded_alpha : 0;
+    const uint8_t occ_alpha = (uint8_t)Q_clip(
+        (int)(((uint32_t)outline_color.a * (uint32_t)occ_scale + 127u) / 255u),
+        0, 255);
+    const bool need_occ_copy = no_depth && occ_alpha > 0 && occ_scale < 255;
+    const uint32_t extra_verts = need_occ_copy ? (vertex_count * 2u) : vertex_count;
+    if (extra_verts > UINT32_MAX - vk_entity.vertex_count ||
+        !VK_Entity_EnsureVertexCapacity(vk_entity.vertex_count + extra_verts)) {
         return false;
     }
 
-    color_t outline_color = ent->rgba.u32 ? ent->rgba : COLOR_RED;
-    float outline_alpha = outline_color.a * (1.0f / 255.0f);
-    bool alpha = outline_alpha < 0.999f;
-    bool no_depth = (ent->flags & RF_OUTLINE_NODEPTH) != 0;
-    uint32_t shell_first_vertex = vk_entity.vertex_count;
+    float width_px = (ent->outline_width > 0.0f)
+        ? ent->outline_width
+        : (vk_player_outline_width ? vk_player_outline_width->value
+                                   : R_PLAYERVIS_OUTLINE_WIDTH_DEFAULT);
+    width_px = Q_clipf(width_px, R_PLAYERVIS_OUTLINE_WIDTH_MIN,
+                       R_PLAYERVIS_OUTLINE_WIDTH_MAX);
+    const float dist_fade =
+        (ent->outline_flags & R_ENTITY_OUTLINE_FLAG_DIST_FADE) ? 1.0f : 0.0f;
+    const float vp_w = (float)max(fd ? fd->width : 1, 1);
+    const float vp_h = (float)max(fd ? fd->height : 1, 1);
+    const float inv_vp2_x = 2.0f / vp_w;
+    const float inv_vp2_y = 2.0f / vp_h;
 
+    const uint32_t shell_first_vertex = vk_entity.vertex_count;
     for (uint32_t i = 0; i < vertex_count; i++) {
         vk_vertex_t vertex = vk_entity.vertices[first_vertex + i];
-        for (int axis = 0; axis < 3; axis++) {
-            vertex.pos[axis] = ent->origin[axis] +
-                (vertex.pos[axis] - ent->origin[axis]) * scale;
-        }
-        vertex.uv[0] = 0.0f;
-        vertex.uv[1] = 0.0f;
-        vertex.lm_uv[0] = 0.0f;
-        vertex.lm_uv[1] = 0.0f;
+        vertex.uv[0] = width_px;
+        vertex.uv[1] = dist_fade;
+        vertex.lm_uv[0] = inv_vp2_x;
+        vertex.lm_uv[1] = inv_vp2_y;
         vertex.color = outline_color.u32;
-        vertex.flags = VK_ENTITY_VERTEX_FULLBRIGHT |
-                       VK_ENTITY_VERTEX_NO_SHADOW |
-                       VK_ENTITY_VERTEX_NO_DLIGHT;
+        vertex.flags = VK_ENTITY_VERTEX_OUTLINE_SHELL;
         vk_entity.vertices[vk_entity.vertex_count++] = vertex;
     }
 
-    return VK_Entity_AppendOutlineBatch(
-               first_vertex, vertex_count, VK_ENTITY_OUTLINE_MASK,
-               false, no_depth, depth_hack, weapon_model) &&
-           VK_Entity_AppendOutlineBatch(
-               shell_first_vertex, vertex_count, VK_ENTITY_OUTLINE_SHELL,
-               alpha, no_depth, depth_hack, weapon_model) &&
-           VK_Entity_AppendOutlineBatch(
-               first_vertex, vertex_count, VK_ENTITY_OUTLINE_CLEAR,
-               false, no_depth, depth_hack, weapon_model);
+    uint32_t occ_first_vertex = shell_first_vertex;
+    if (need_occ_copy) {
+        color_t occ_color = outline_color;
+        occ_color.a = occ_alpha;
+        occ_first_vertex = vk_entity.vertex_count;
+        for (uint32_t i = 0; i < vertex_count; i++) {
+            vk_vertex_t vertex = vk_entity.vertices[shell_first_vertex + i];
+            vertex.color = occ_color.u32;
+            vk_entity.vertices[vk_entity.vertex_count++] = vertex;
+        }
+    }
+
+    if (!VK_Entity_AppendOutlineBatch(first_vertex, vertex_count,
+                                      VK_ENTITY_OUTLINE_LOS_MASK,
+                                      depth_hack, weapon_model)) {
+        return false;
+    }
+    if (!no_depth) {
+        return VK_Entity_AppendOutlineBatch(shell_first_vertex, vertex_count,
+                                            VK_ENTITY_OUTLINE_LOS_SHELL,
+                                            depth_hack, weapon_model);
+    }
+
+    if (!VK_Entity_AppendOutlineBatch(first_vertex, vertex_count,
+                                      VK_ENTITY_OUTLINE_XRAY_MASK,
+                                      depth_hack, weapon_model) ||
+        !VK_Entity_AppendOutlineBatch(shell_first_vertex, vertex_count,
+                                      VK_ENTITY_OUTLINE_XRAY_SHELL_VIS,
+                                      depth_hack, weapon_model)) {
+        return false;
+    }
+    if (occ_alpha > 0) {
+        return VK_Entity_AppendOutlineBatch(occ_first_vertex, vertex_count,
+                                            VK_ENTITY_OUTLINE_XRAY_SHELL_OCC,
+                                            depth_hack, weapon_model);
+    }
+    return true;
 }
 
 static bool VK_Entity_EmitTriSpecial(const vk_vertex_t *a, const vk_vertex_t *b,
@@ -5034,7 +5134,7 @@ static color_t VK_Entity_LitColor(const entity_t *ent, bool fullbright,
         *out_no_static_lighting = false;
     }
     float alpha = VK_Entity_Alpha(ent);
-    if (ent->flags & RF_RIMLIGHT) {
+    if ((ent->flags & RF_RIMLIGHT) && !VK_Entity_IsIntegratedRimlight(ent)) {
         // The GL path uses a red fallback only when the packed color is zero;
         // entity alpha, not rgba.a, controls the translucent rim strength.
         color_t rim = ent->rgba.u32 ? ent->rgba : COLOR_RED;
@@ -5093,9 +5193,12 @@ static color_t VK_Entity_LitColor(const entity_t *ent, bool fullbright,
 static uint32_t VK_Entity_LightingFlags(const entity_t *ent, bool fullbright)
 {
     uint32_t flags = 0;
+    const bool standalone_rim = ent && (ent->flags & RF_RIMLIGHT) &&
+                                !VK_Entity_IsIntegratedRimlight(ent);
     if (fullbright ||
         VK_World_Fullbright() ||
-        (ent && (ent->flags & (RF_FULLBRIGHT | RF_RIMLIGHT | RF_BRIGHTSKIN)))) {
+        (ent && (ent->flags & (RF_FULLBRIGHT | RF_BRIGHTSKIN))) ||
+        standalone_rim) {
         flags |= VK_ENTITY_VERTEX_FULLBRIGHT |
                  VK_ENTITY_VERTEX_NO_SHADOW |
                  VK_ENTITY_VERTEX_NO_DLIGHT;
@@ -5146,56 +5249,6 @@ static color_t VK_Entity_ShellColor(const entity_t *ent)
 static inline float VK_Entity_ShellScale(const entity_t *ent)
 {
     return (ent->flags & RF_WEAPONMODEL) ? WEAPONSHELL_SCALE : POWERSUIT_SCALE;
-}
-
-static float VK_Entity_OutlineScale(const entity_t *ent, const refdef_t *fd,
-                                    const vk_md2_t *md2, uint32_t frame,
-                                    uint32_t oldframe, float backlerp,
-                                    float frontlerp)
-{
-    float scale = VK_ENTITY_OUTLINE_SCALE;
-    float width = vk_player_outline_width
-        ? vk_player_outline_width->value
-        : VK_ENTITY_OUTLINE_WIDTH_DEFAULT;
-    width = Q_clipf(width, VK_ENTITY_OUTLINE_WIDTH_MIN,
-                    VK_ENTITY_OUTLINE_WIDTH_MAX);
-
-    if (!ent || !fd || !md2 || !md2->frame_radii ||
-        frame >= md2->num_frames || oldframe >= md2->num_frames) {
-        return scale;
-    }
-
-    float entity_scale = 1.0f;
-    for (int axis = 0; axis < 3; axis++) {
-        float value = isfinite(ent->scale[axis]) && ent->scale[axis] != 0.0f
-            ? fabsf(ent->scale[axis])
-            : 1.0f;
-        entity_scale = max(entity_scale, value);
-    }
-
-    float radius = (md2->frame_radii[frame] * frontlerp +
-                    md2->frame_radii[oldframe] * backlerp) * entity_scale;
-    float distance = Distance(fd->vieworg, ent->origin);
-    if (radius <= 0.0f || distance <= 0.0f ||
-        fd->fov_y <= 0.0f || fd->height <= 0) {
-        return scale;
-    }
-
-    float denominator = 2.0f * tanf(DEG2RAD(fd->fov_y * 0.5f)) * distance;
-    if (denominator <= 0.0f) {
-        return scale;
-    }
-
-    float radius_pixels = radius * ((float)fd->height / denominator);
-    if (radius_pixels <= 0.0f) {
-        return scale;
-    }
-
-    float desired = 1.0f + width / radius_pixels;
-    if (desired > scale) {
-        scale = desired;
-    }
-    return min(scale, VK_ENTITY_OUTLINE_SCALE_MAX);
 }
 
 static void VK_Entity_BuildTransform(const entity_t *ent, vk_entity_transform_t *out_transform)
@@ -7852,10 +7905,12 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
     if (!set) {
         return true;
     }
+    const bool integrated_rim = !shell && VK_Entity_IsIntegratedRimlight(ent);
+    const bool standalone_rim = !shell && (ent->flags & RF_RIMLIGHT) && !integrated_rim;
     const bool has_glowmap = !shell && VK_UI_HasGlowmap(skin);
     const bool alpha = shell || (ent->flags & RF_TRANSLUCENT) ||
                        VK_Entity_Alpha(ent) < 1.0f;
-    const bool additive = alpha && (ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN | RF_TRANS_ADDITIVE));
+    const bool additive = alpha && (standalone_rim || (ent->flags & (RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)));
     bool no_static_lighting = false;
     const color_t color = shell ? VK_Entity_ShellColor(ent)
                                 : VK_Entity_LitColor(ent, false, false,
@@ -7872,8 +7927,13 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
     if (shell && depth_hack) {
         flags |= VK_ENTITY_VERTEX_BLOOM_DEPTHHACK;
     }
-    if (!shell && (ent->flags & RF_RIMLIGHT)) {
+    if (standalone_rim) {
         flags |= VK_ENTITY_VERTEX_RIMLIGHT | VK_ENTITY_VERTEX_BLOOM_RIM;
+    } else if (integrated_rim) {
+        const uint32_t rim_slot = VK_Entity_AllocPlayerRimSlot(ent);
+        flags |= VK_ENTITY_VERTEX_PLAYER_RIM |
+                 ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
+                  VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
     const bool item_colorize = !shell && (ent->flags & RF_ITEM_COLORIZE) != 0;
     const float overlay_alpha = item_colorize
@@ -8050,8 +8110,15 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     if (shell && depth_hack) {
         flags |= VK_ENTITY_VERTEX_BLOOM_DEPTHHACK;
     }
-    if (!shell && (ent->flags & RF_RIMLIGHT)) {
+    const bool integrated_rim = !shell && VK_Entity_IsIntegratedRimlight(ent);
+    const bool standalone_rim = !shell && (ent->flags & RF_RIMLIGHT) && !integrated_rim;
+    if (standalone_rim) {
         flags |= VK_ENTITY_VERTEX_RIMLIGHT | VK_ENTITY_VERTEX_BLOOM_RIM;
+    } else if (integrated_rim) {
+        const uint32_t rim_slot = VK_Entity_AllocPlayerRimSlot(ent);
+        flags |= VK_ENTITY_VERTEX_PLAYER_RIM |
+                 ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
+                  VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
     if (!shell && (ent->flags & RF_ITEM_COLORIZE)) {
         flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
@@ -8066,7 +8133,8 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     }
     vk_entity_transform_t transform;
     VK_Entity_BuildTransform(ent, &transform);
-    bool additive = alpha && ((ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)) ||
+    bool additive = alpha && (standalone_rim ||
+                              (ent->flags & (RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)) ||
                               (sc && sc->blend_add));
     const bool alpha_depth_write =
         alpha && !additive && !shell &&
@@ -8385,9 +8453,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     }
     if ((ent->flags & RF_OUTLINE) &&
         !VK_Entity_EmitOutline(
-            model_first_vertex, model_vertex_count, ent,
-            VK_Entity_OutlineScale(ent, fd, md2, frame, oldframe,
-                                   backlerp, frontlerp),
+            model_first_vertex, model_vertex_count, ent, fd,
             depth_hack, weapon_model)) {
         return false;
     }
@@ -11406,11 +11472,11 @@ typedef enum {
     // reliably on every Vulkan depth format, so additive rim emission is
     // extracted in its own depth-disabled pipeline.
     VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH,
-    VK_ENTITY_STENCIL_OUTLINE_MASK,
-    VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH,
-    VK_ENTITY_STENCIL_OUTLINE_SHELL,
-    VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH,
-    VK_ENTITY_STENCIL_OUTLINE_CLEAR,
+    VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
+    VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
+    VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
     VK_ENTITY_STENCIL_PLANAR_SHADOW,
 } vk_entity_stencil_t;
 
@@ -11472,16 +11538,14 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
                  !gpu_bmodel_opaque_special && !occlusion && !cutout;
     bool additive = blend_mode == VK_ENTITY_BLEND_ADDITIVE || flare;
     bool mod2x = blend_mode == VK_ENTITY_BLEND_MOD2X;
-    bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_MASK ||
-                        stencil_mode == VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH;
-    bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_SHELL ||
-                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH;
-    bool outline_clear = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_CLEAR;
-    bool outline = outline_mask || outline_shell || outline_clear;
+    bool outline_mask = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_MASK ||
+                        stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK;
+    bool outline_shell = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL ||
+                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS ||
+                         stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC;
+    bool outline = outline_mask || outline_shell;
     bool planar_shadow = stencil_mode == VK_ENTITY_STENCIL_PLANAR_SHADOW;
-    bool no_depth = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH ||
-                    stencil_mode == VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH ||
-                    outline_clear ||
+    bool no_depth = stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK ||
                     stencil_mode == VK_ENTITY_STENCIL_RIM_BLOOM_NO_DEPTH;
     VkShaderModule vert = VK_NULL_HANDLE;
     VkShaderModule frag = VK_NULL_HANDLE;
@@ -11951,25 +12015,43 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
             ? VK_SAMPLE_COUNT_1_BIT : ctx->scene_samples,
         .alphaToCoverageEnable = enable_a2c ? VK_TRUE : VK_FALSE,
     };
+    const uint32_t los_bit = R_PLAYERVIS_STENCIL_LOS_BIT;
+    const uint32_t xray_bit = R_PLAYERVIS_STENCIL_XRAY_BIT;
+    const uint32_t both_bits = los_bit | xray_bit;
     VkStencilOpState stencil = {
         .failOp = VK_STENCIL_OP_KEEP,
         .passOp = VK_STENCIL_OP_KEEP,
         .depthFailOp = VK_STENCIL_OP_KEEP,
         .compareOp = VK_COMPARE_OP_ALWAYS,
-        .compareMask = VK_ENTITY_OUTLINE_STENCIL_REF,
-        .writeMask = VK_ENTITY_OUTLINE_STENCIL_REF,
-        .reference = VK_ENTITY_OUTLINE_STENCIL_REF,
+        .compareMask = 0xFFu,
+        .writeMask = 0u,
+        .reference = 0u,
     };
-    if (outline_mask) {
+    if (stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_MASK) {
         stencil.passOp = VK_STENCIL_OP_REPLACE;
-    } else if (outline_shell) {
+        stencil.compareOp = VK_COMPARE_OP_ALWAYS;
+        stencil.compareMask = 0xFFu;
+        stencil.writeMask = both_bits;
+        stencil.reference = both_bits;
+    } else if (stencil_mode == VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL) {
+        stencil.passOp = VK_STENCIL_OP_REPLACE;
         stencil.compareOp = VK_COMPARE_OP_NOT_EQUAL;
-        stencil.writeMask = 0;
-    } else if (outline_clear) {
-        stencil.failOp = VK_STENCIL_OP_ZERO;
-        stencil.passOp = VK_STENCIL_OP_ZERO;
-        stencil.depthFailOp = VK_STENCIL_OP_ZERO;
-        stencil.compareOp = VK_COMPARE_OP_EQUAL;
+        stencil.compareMask = los_bit;
+        stencil.writeMask = both_bits;
+        stencil.reference = both_bits;
+    } else if (stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK) {
+        stencil.passOp = VK_STENCIL_OP_REPLACE;
+        stencil.compareOp = VK_COMPARE_OP_ALWAYS;
+        stencil.compareMask = 0xFFu;
+        stencil.writeMask = xray_bit;
+        stencil.reference = xray_bit;
+    } else if (stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS ||
+               stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC) {
+        stencil.passOp = VK_STENCIL_OP_REPLACE;
+        stencil.compareOp = VK_COMPARE_OP_NOT_EQUAL;
+        stencil.compareMask = xray_bit;
+        stencil.writeMask = xray_bit;
+        stencil.reference = xray_bit;
     } else if (planar_shadow) {
         stencil.compareOp = VK_COMPARE_OP_NOT_EQUAL;
         stencil.compareMask = VK_ENTITY_PLANAR_SHADOW_STENCIL_BIT;
@@ -11984,7 +12066,9 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .depthWriteEnable = (!outline && !planar_shadow && (!alpha || alpha_depth_write) && !cutout &&
                              !opaque_no_depth_write && !occlusion && !bloom_extract)
             ? VK_TRUE : VK_FALSE,
-        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+        .depthCompareOp = (stencil_mode == VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC)
+            ? VK_COMPARE_OP_GREATER
+            : VK_COMPARE_OP_LESS_OR_EQUAL,
         .stencilTestEnable = (outline || planar_shadow) ? VK_TRUE : VK_FALSE,
         .front = stencil,
         .back = stencil,
@@ -12004,7 +12088,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
                                      : additive ? VK_BLEND_FACTOR_ONE
                                                 : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .alphaBlendOp = VK_BLEND_OP_ADD,
-        .colorWriteMask = (occlusion || outline_mask || outline_clear)
+        .colorWriteMask = (occlusion || outline_mask)
             ? 0
             : VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
@@ -12064,7 +12148,6 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         bloom_extract ? "vkCreateGraphicsPipelines(entity bloom extract)" :
         outline_mask ? "vkCreateGraphicsPipelines(entity outline mask)" :
         outline_shell ? "vkCreateGraphicsPipelines(entity outline shell)" :
-        outline_clear ? "vkCreateGraphicsPipelines(entity outline clear)" :
         celshading ? "vkCreateGraphicsPipelines(entity cel shading)" :
         depth_hack ? "vkCreateGraphicsPipelines(entity depthhack)" :
         (occlusion ? "vkCreateGraphicsPipelines(entity flare occlusion)" :
@@ -12658,35 +12741,25 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_planar_shadow, NULL);
         vk_entity.pipeline_planar_shadow = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_outline_clear) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_clear, NULL);
-        vk_entity.pipeline_outline_clear = VK_NULL_HANDLE;
+    if (vk_entity.pipeline_outline_xray_shell_occ) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_xray_shell_occ, NULL);
+        vk_entity.pipeline_outline_xray_shell_occ = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_outline_shell_no_depth_alpha) {
-        vkDestroyPipeline(vk_entity.ctx->device,
-                          vk_entity.pipeline_outline_shell_no_depth_alpha, NULL);
-        vk_entity.pipeline_outline_shell_no_depth_alpha = VK_NULL_HANDLE;
+    if (vk_entity.pipeline_outline_xray_shell_vis) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_xray_shell_vis, NULL);
+        vk_entity.pipeline_outline_xray_shell_vis = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_outline_shell_no_depth_opaque) {
-        vkDestroyPipeline(vk_entity.ctx->device,
-                          vk_entity.pipeline_outline_shell_no_depth_opaque, NULL);
-        vk_entity.pipeline_outline_shell_no_depth_opaque = VK_NULL_HANDLE;
+    if (vk_entity.pipeline_outline_xray_mask) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_xray_mask, NULL);
+        vk_entity.pipeline_outline_xray_mask = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_outline_shell_alpha) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_shell_alpha, NULL);
-        vk_entity.pipeline_outline_shell_alpha = VK_NULL_HANDLE;
+    if (vk_entity.pipeline_outline_los_shell) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_los_shell, NULL);
+        vk_entity.pipeline_outline_los_shell = VK_NULL_HANDLE;
     }
-    if (vk_entity.pipeline_outline_shell_opaque) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_shell_opaque, NULL);
-        vk_entity.pipeline_outline_shell_opaque = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_outline_mask_no_depth) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_mask_no_depth, NULL);
-        vk_entity.pipeline_outline_mask_no_depth = VK_NULL_HANDLE;
-    }
-    if (vk_entity.pipeline_outline_mask) {
-        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_mask, NULL);
-        vk_entity.pipeline_outline_mask = VK_NULL_HANDLE;
+    if (vk_entity.pipeline_outline_los_mask) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_outline_los_mask, NULL);
+        vk_entity.pipeline_outline_los_mask = VK_NULL_HANDLE;
     }
     if (vk_entity.pipeline_alpha) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_alpha, NULL);
@@ -13074,13 +13147,11 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
 #endif
 
         if (vk_entity.stencil_available) {
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_MASK, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_mask);
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_mask_no_depth);
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_SHELL, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_shell_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_SHELL, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_shell_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_shell_no_depth_opaque);
-            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_shell_no_depth_alpha);
-            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_CLEAR, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_clear);
+            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_LOS_MASK, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_los_mask);
+            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_los_shell);
+            ADD_JOB(VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_mask);
+            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_shell_vis);
+            ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_outline_xray_shell_occ);
             ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_PLANAR_SHADOW, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_planar_shadow);
         } else {
             Com_WPrintf("Vulkan: stencil-capable depth format unavailable; alias-model outlines disabled\n");
@@ -13683,39 +13754,29 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
     if (vk_entity.stencil_available) {
         if (!VK_Entity_CreatePipeline(
                 ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_MASK,
+                VK_ENTITY_STENCIL_OUTLINE_LOS_MASK,
                 VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_mask) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_MASK_NO_DEPTH,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_mask_no_depth) ||
-            !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_SHELL,
-                VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_shell_opaque) ||
+                &vk_entity.pipeline_outline_los_mask) ||
             !VK_Entity_CreatePipeline(
                 ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_OUTLINE_SHELL,
+                VK_ENTITY_STENCIL_OUTLINE_LOS_SHELL,
                 VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_shell_alpha) ||
+                &vk_entity.pipeline_outline_los_shell) ||
             !VK_Entity_CreatePipeline(
                 ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH,
+                VK_ENTITY_STENCIL_OUTLINE_XRAY_MASK,
                 VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_shell_no_depth_opaque) ||
+                &vk_entity.pipeline_outline_xray_mask) ||
             !VK_Entity_CreatePipeline(
                 ctx, VK_ENTITY_BLEND_ALPHA, false,
-                VK_ENTITY_STENCIL_OUTLINE_SHELL_NO_DEPTH,
+                VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_VIS,
                 VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_shell_no_depth_alpha) ||
+                &vk_entity.pipeline_outline_xray_shell_vis) ||
             !VK_Entity_CreatePipeline(
-                ctx, VK_ENTITY_BLEND_OPAQUE, false,
-                VK_ENTITY_STENCIL_OUTLINE_CLEAR,
+                ctx, VK_ENTITY_BLEND_ALPHA, false,
+                VK_ENTITY_STENCIL_OUTLINE_XRAY_SHELL_OCC,
                 VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                &vk_entity.pipeline_outline_clear) ||
+                &vk_entity.pipeline_outline_xray_shell_occ) ||
             !VK_Entity_CreatePipeline(
                 ctx, VK_ENTITY_BLEND_ALPHA, false,
                 VK_ENTITY_STENCIL_PLANAR_SHADOW,
@@ -14000,6 +14061,9 @@ void VK_Entity_BeginRegistration(void)
     vk_entity.frame_active = false;
     vk_entity.frame_weapon_active = false;
     vk_entity.batch_count = 0;
+    vk_entity.player_rim_count = 0;
+    memset(vk_entity.player_rim_color, 0, sizeof(vk_entity.player_rim_color));
+    memset(vk_entity.player_rim_params, 0, sizeof(vk_entity.player_rim_params));
     vk_entity.frame_submit_phase_mask = 0;
     vk_entity.registration_sequence++;
     if (vk_entity.registration_sequence <= 0) {
@@ -14351,6 +14415,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
     vk_entity.md5_joint_count = 0;
 #endif
     vk_entity.batch_count = 0;
+    vk_entity.player_rim_count = 0;
+    memset(vk_entity.player_rim_color, 0, sizeof(vk_entity.player_rim_color));
+    memset(vk_entity.player_rim_params, 0, sizeof(vk_entity.player_rim_params));
     memset(vk_entity.flare_queries_scheduled, 0,
            sizeof(vk_entity.flare_queries_scheduled));
     memset(&vk_entity.frame_push, 0, sizeof(vk_entity.frame_push));
@@ -14593,6 +14660,12 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         }
     }
     free(heap_order);
+
+    if (vk_entity.player_rim_count > 0 || vk_entity.player_rim_uploaded_nonzero) {
+        VK_Shadow_SetPlayerVisParams(vk_entity.player_rim_color,
+                                     vk_entity.player_rim_params);
+        vk_entity.player_rim_uploaded_nonzero = (vk_entity.player_rim_count > 0);
+    }
 
     vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_POST_LIQUID;
     vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_FX;
@@ -15331,13 +15404,11 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         !vk_entity.pipeline_depthhack_alpha_depth_write ||
         !vk_entity.pipeline_depthhack_additive ||
         (vk_entity.stencil_available &&
-         (!vk_entity.pipeline_outline_mask ||
-          !vk_entity.pipeline_outline_mask_no_depth ||
-          !vk_entity.pipeline_outline_shell_opaque ||
-          !vk_entity.pipeline_outline_shell_alpha ||
-          !vk_entity.pipeline_outline_shell_no_depth_opaque ||
-          !vk_entity.pipeline_outline_shell_no_depth_alpha ||
-          !vk_entity.pipeline_outline_clear)) ||
+         (!vk_entity.pipeline_outline_los_mask ||
+          !vk_entity.pipeline_outline_los_shell ||
+          !vk_entity.pipeline_outline_xray_mask ||
+          !vk_entity.pipeline_outline_xray_shell_vis ||
+          !vk_entity.pipeline_outline_xray_shell_occ)) ||
         !vk_entity.frame_active || !vk_entity.batch_count ||
         (!vk_entity.vertex_count && !vk_entity.md2_instance_count &&
          !vk_entity.bmodel_instance_count && !vk_entity.particle_instance_count &&
@@ -16004,77 +16075,90 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
     }
 
     if (vk_entity.stencil_available && bkt_head[VK_ENT_BKT_OUTLINE] >= 0) {
+        /* Execute outline stages in strict grouped order across all outlined
+         * players and linked attachments so overlapping silhouettes merge
+         * cleanly and visible enemies always win over behind-wall x-ray. */
+        static const vk_entity_outline_stage_t stage_order[5] = {
+            VK_ENTITY_OUTLINE_LOS_MASK,
+            VK_ENTITY_OUTLINE_LOS_SHELL,
+            VK_ENTITY_OUTLINE_XRAY_MASK,
+            VK_ENTITY_OUTLINE_XRAY_SHELL_VIS,
+            VK_ENTITY_OUTLINE_XRAY_SHELL_OCC,
+        };
         VkPipeline bound_pipeline = VK_NULL_HANDLE;
         VkDescriptorSet last_set = VK_NULL_HANDLE;
         bool using_depthhack_viewport = false;
         bool using_weapon_push = false;
 
-        for (int32_t bi = bkt_head[VK_ENT_BKT_OUTLINE]; bi >= 0; bi = next_idx[bi]) {
-            const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
-
-            if (batch->depth_hack != using_depthhack_viewport) {
-                VkViewport outline_viewport = viewport;
-                if (batch->depth_hack) {
-                    outline_viewport.maxDepth = 0.25f;
-                }
-                vkCmdSetViewport(cmd, 0, 1, &outline_viewport);
-                using_depthhack_viewport = batch->depth_hack;
-            }
-
-            bool use_weapon_push =
-                batch->weapon_model && vk_entity.frame_weapon_active;
-            if (use_weapon_push != using_weapon_push) {
-                const renderer_particle_push_t *push = use_weapon_push
-                    ? &vk_entity.frame_push_weapon
-                    : &vk_entity.frame_push;
-                vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
-                                   VK_SHADER_STAGE_VERTEX_BIT,
-                                   0, sizeof(*push), push);
-                using_weapon_push = use_weapon_push;
-            }
-
-            VkPipeline target_pipeline = VK_NULL_HANDLE;
-            switch (batch->outline_stage) {
-            case VK_ENTITY_OUTLINE_MASK:
-                target_pipeline = batch->outline_no_depth
-                    ? vk_entity.pipeline_outline_mask_no_depth
-                    : vk_entity.pipeline_outline_mask;
+        for (int si = 0; si < 5; ++si) {
+            const vk_entity_outline_stage_t wanted_stage = stage_order[si];
+            VkPipeline stage_pipeline = VK_NULL_HANDLE;
+            switch (wanted_stage) {
+            case VK_ENTITY_OUTLINE_LOS_MASK:
+                stage_pipeline = vk_entity.pipeline_outline_los_mask;
                 break;
-            case VK_ENTITY_OUTLINE_SHELL:
-                if (batch->outline_no_depth) {
-                    target_pipeline = batch->alpha
-                        ? vk_entity.pipeline_outline_shell_no_depth_alpha
-                        : vk_entity.pipeline_outline_shell_no_depth_opaque;
-                } else {
-                    target_pipeline = batch->alpha
-                        ? vk_entity.pipeline_outline_shell_alpha
-                        : vk_entity.pipeline_outline_shell_opaque;
-                }
+            case VK_ENTITY_OUTLINE_LOS_SHELL:
+                stage_pipeline = vk_entity.pipeline_outline_los_shell;
                 break;
-            case VK_ENTITY_OUTLINE_CLEAR:
-                target_pipeline = vk_entity.pipeline_outline_clear;
+            case VK_ENTITY_OUTLINE_XRAY_MASK:
+                stage_pipeline = vk_entity.pipeline_outline_xray_mask;
+                break;
+            case VK_ENTITY_OUTLINE_XRAY_SHELL_VIS:
+                stage_pipeline = vk_entity.pipeline_outline_xray_shell_vis;
+                break;
+            case VK_ENTITY_OUTLINE_XRAY_SHELL_OCC:
+                stage_pipeline = vk_entity.pipeline_outline_xray_shell_occ;
                 break;
             default:
                 break;
             }
-            target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
-                                                     target_pipeline);
+            VkPipeline target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
+                                                                stage_pipeline);
             if (!target_pipeline) {
                 continue;
             }
-            if (target_pipeline != bound_pipeline) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  target_pipeline);
-                bound_pipeline = target_pipeline;
-                last_set = VK_NULL_HANDLE;
+
+            for (int32_t bi = bkt_head[VK_ENT_BKT_OUTLINE]; bi >= 0; bi = next_idx[bi]) {
+                const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
+                if (batch->outline_stage != wanted_stage) {
+                    continue;
+                }
+
+                if (batch->depth_hack != using_depthhack_viewport) {
+                    VkViewport outline_viewport = viewport;
+                    if (batch->depth_hack) {
+                        outline_viewport.maxDepth = 0.25f;
+                    }
+                    vkCmdSetViewport(cmd, 0, 1, &outline_viewport);
+                    using_depthhack_viewport = batch->depth_hack;
+                }
+
+                bool use_weapon_push =
+                    batch->weapon_model && vk_entity.frame_weapon_active;
+                if (use_weapon_push != using_weapon_push) {
+                    const renderer_particle_push_t *push = use_weapon_push
+                        ? &vk_entity.frame_push_weapon
+                        : &vk_entity.frame_push;
+                    vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
+                                       VK_SHADER_STAGE_VERTEX_BIT,
+                                       0, sizeof(*push), push);
+                    using_weapon_push = use_weapon_push;
+                }
+
+                if (target_pipeline != bound_pipeline) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      target_pipeline);
+                    bound_pipeline = target_pipeline;
+                    last_set = VK_NULL_HANDLE;
+                }
+                if (batch->set != last_set) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            vk_entity.pipeline_layout,
+                                            0, 1, &batch->set, 0, NULL);
+                    last_set = batch->set;
+                }
+                VK_Entity_DrawBatch(cmd, batch);
             }
-            if (batch->set != last_set) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                        vk_entity.pipeline_layout,
-                                        0, 1, &batch->set, 0, NULL);
-                last_set = batch->set;
-            }
-            VK_Entity_DrawBatch(cmd, batch);
         }
 
         if (using_depthhack_viewport) {
@@ -16353,7 +16437,8 @@ static bool VK_Entity_BatchHasDirectBloomEmission(
         (batch->additive && !bloom_rim) ||
         (bloom_rim && !batch->additive) ||
         (!bloom_shell && !bloom_rim &&
-         (vertex_flags & VK_ENTITY_VERTEX_GLOWMAP) == 0)) {
+         (vertex_flags & (VK_ENTITY_VERTEX_GLOWMAP |
+                          VK_ENTITY_VERTEX_PLAYER_RIM)) == 0)) {
         return false;
     }
 
@@ -16700,7 +16785,8 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
             batch->flare || batch->occlusion ||
             batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
             (!bloom_shell && !bloom_rim &&
-             (vertex_flags & VK_ENTITY_VERTEX_GLOWMAP) == 0) ||
+             (vertex_flags & (VK_ENTITY_VERTEX_GLOWMAP |
+                              VK_ENTITY_VERTEX_PLAYER_RIM)) == 0) ||
             (vertex_flags & (VK_ENTITY_VERTEX_ITEM_COLORIZE |
                               VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE)) != 0) {
             continue;

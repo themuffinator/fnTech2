@@ -95,6 +95,17 @@ typedef struct entity_s {
     float       bottom_z; // for shadows
     uint16_t    hidden_mesh_mask; // per-mesh hide bitmask (Heretic II .fm nodes 0..15)
 
+    /* Client-only player visibility overlay (single-pass Fresnel rim + grouped
+     * clip-space stencil outline). Zero-initialized by default; only read when
+     * RF_OUTLINE or RF_RIMLIGHT is set. */
+    color_t     highlight_rgba;         // RGB = highlight color, A = outline alpha (0 => rgba)
+    uint8_t     rim_strength;           // 0..255 integrated rim strength (0 => legacy standalone rim)
+    uint8_t     outline_occluded_alpha; // 0..255 behind-wall alpha scale for RF_OUTLINE_NODEPTH
+    uint8_t     outline_flags;          // bit 0: distance-adaptive width taper
+    uint8_t     rim_floor;              // 0..255 minimum Fresnel rim fill
+    float       outline_width;          // screen-space outline thickness in px (<= 0 => cvar)
+    float       rim_power;              // Fresnel sharpness exponent 0..8 (<= 0 => legacy 2.0)
+
     struct entity_s *next;
 } entity_t;
 

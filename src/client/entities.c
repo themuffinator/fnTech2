@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "kingpin_client.h"
 #include "client/heretic2_client.h"
 #include "common/game_profile.h"
+#include "renderer/player_visibility.h"
 #include "shared/kmq2_game.h"
 
 extern qhandle_t cl_mod_powerscreen;
@@ -739,6 +740,108 @@ static void CL_AddEntityLightWithSource(const entity_state_t *state,
 #define CL_AddEntityLight(state, effects, org, intensity, r, g, b) \
     CL_AddEntityLightWithSource(state, effects, __LINE__, org, intensity, r, g, b)
 
+static bool CL_PlayerVis_EntityIsPlayer(const entity_state_t *s, int maxclients)
+{
+    return s && s->modelindex == MODELINDEX_PLAYER &&
+           s->number >= 1 && s->number <= maxclients;
+}
+
+static bool CL_PlayerVis_EntityIsLivePlayer(const entity_state_t *s, int maxclients)
+{
+    if (!CL_PlayerVis_EntityIsPlayer(s, maxclients))
+        return false;
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+        player_skinnum_t unpacked = { .skinnum = s->skinnum };
+        return unpacked.poi_icon != 1;
+    }
+    if (s->effects & EF_GIB)
+        return false;
+    /* Classic Q2 player death frames (FRAME_crdeath1..FRAME_death308 = 173..197)
+     * drop the world weapon (modelindex2 == 0) while the dying player still occupies
+     * client slot 1..maxclients prior to respawning into the body queue. */
+    if (s->modelindex2 == 0 && s->frame >= 173 && s->frame <= 197)
+        return false;
+    return true;
+}
+
+static uint8_t CL_PlayerVis_EntityTeam(const entity_state_t *s)
+{
+    if (!s)
+        return 0u;
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+        player_skinnum_t unpacked = { .skinnum = s->skinnum };
+        return unpacked.team_index;
+    }
+    const int slot = s->skinnum & 0xff;
+    if (slot >= 0 && slot < MAX_CLIENTS) {
+        uint8_t team = 0u;
+        if (R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[slot].skin_name, &team))
+            return team;
+    }
+    return 0u;
+}
+
+static const entity_state_t *CL_PlayerVis_FindFramePlayer(int entnum, int maxclients)
+{
+    if (entnum < 1 || entnum > maxclients)
+        return NULL;
+    for (int pnum = 0; pnum < cl.frame.numEntities; pnum++) {
+        const entity_state_t *s = &cl.entityStates[(cl.frame.firstEntity + pnum) & PARSE_ENTITIES_MASK];
+        if (s->number == entnum && CL_PlayerVis_EntityIsPlayer(s, maxclients))
+            return s;
+    }
+    return NULL;
+}
+
+static const entity_state_t *CL_PlayerVis_FindChaseTarget(int maxclients)
+{
+    if (maxclients <= 0)
+        return NULL;
+    const int chase_cs = cl.frame.ps.stats[STAT_CHASE];
+    const int ps_base = cl.csr.playerskins;
+    if (chase_cs < ps_base || chase_cs >= ps_base + maxclients)
+        return NULL;
+    if (!cl.configstrings[chase_cs][0])
+        return NULL;
+    const int entnum = chase_cs - ps_base + 1;
+    const entity_state_t *s = CL_PlayerVis_FindFramePlayer(entnum, maxclients);
+    return CL_PlayerVis_EntityIsLivePlayer(s, maxclients) ? s : NULL;
+}
+
+static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients)
+{
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+        int style = cl.game_style;
+        if (cl.csr.gamestyle && cl.configstrings[cl.csr.gamestyle][0])
+            style = Q_atoi(cl.configstrings[cl.csr.gamestyle]);
+        if (style == 0)
+            return (maxclients > 1) ? R_PLAYERVIS_MODE_COOP : R_PLAYERVIS_MODE_SP;
+        if (style == 2)
+            return R_PLAYERVIS_MODE_TDM;
+        return R_PLAYERVIS_MODE_FFA;
+    }
+
+    bool any_ctf_skins = false;
+    const int lim = min(maxclients, MAX_CLIENTS);
+    for (int slot = 0; slot < lim; slot++) {
+        uint8_t t = 0u;
+        if (R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[slot].skin_name, &t)) {
+            any_ctf_skins = true;
+            break;
+        }
+    }
+
+    const bool local_host = (Cvar_VariableInteger("sv_running") != 0);
+    const bool local_coop = local_host && (Cvar_VariableInteger("coop") > 0);
+    const bool local_dm = local_host && (Cvar_VariableInteger("deathmatch") > 0);
+    const bool local_team = local_host &&
+        (Cvar_VariableInteger("ctf") > 0 || Cvar_VariableInteger("teamplay") > 0);
+
+    return R_PlayerVis_InferClassicQ2Mode(
+        maxclients, local_coop, local_dm, local_team,
+        cl.configstrings[CS_STATUSBAR], cl.gamedir, any_ctf_skins);
+}
+
 /*
 ===============
 CL_AddPacketEntities
@@ -766,6 +869,34 @@ static void CL_AddPacketEntities(void)
     float                   custom_alpha;
     uint64_t                custom_flags;
 
+    r_player_vis_settings_t pv_settings;
+    R_PlayerVis_ReadSettings(&pv_settings);
+    const int pv_maxclients = Q_clip(cl.maxclients, 0, MAX_CLIENTS);
+    const bool pv_active = (pv_maxclients > 1) && R_PlayerVis_SettingsActive(&pv_settings);
+    r_player_vis_game_mode_t pv_mode = R_PLAYERVIS_MODE_FFA;
+    bool pv_spectating = false;
+    bool pv_free_flight = false;
+    int pv_ref_entity = 0;
+    uint8_t pv_ref_team = 0u;
+
+    if (pv_active) {
+        pv_mode = CL_PlayerVis_DetermineGameMode(pv_maxclients);
+        pv_spectating = (cl.frame.ps.stats[STAT_SPECTATOR] != 0) ||
+                        (cl.frame.ps.pmove.pm_type == PM_SPECTATOR) ||
+                        (cls.demo.playback && cl.frame.ps.stats[STAT_HEALTH] <= 0);
+        const entity_state_t *pv_ref = pv_spectating
+            ? CL_PlayerVis_FindChaseTarget(pv_maxclients)
+            : CL_PlayerVis_FindFramePlayer(cl.frame.clientNum + 1, pv_maxclients);
+        pv_ref_entity = pv_ref ? pv_ref->number : 0;
+        pv_ref_team = CL_PlayerVis_EntityTeam(pv_ref);
+        if (!pv_ref && !pv_spectating && cl.game_api != Q2PROTO_GAME_RERELEASE &&
+            cl.frame.clientNum >= 0 && cl.frame.clientNum < MAX_CLIENTS) {
+            R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[cl.frame.clientNum].skin_name,
+                                            &pv_ref_team);
+        }
+        pv_free_flight = pv_spectating && !pv_ref;
+    }
+
     // bonus items rotate at a fixed rate
     autorotate = anglemod(cl.time * 0.1f);
 
@@ -788,6 +919,7 @@ static void CL_AddPacketEntities(void)
         cent = &cl_entities[s1->number];
         ent.id = s1->number;
         ent.owner_entity = s1->number;
+        R_PlayerVis_ClearEntity(&ent);
 
         has_trail = false;
 
@@ -1237,39 +1369,27 @@ static void CL_AddPacketEntities(void)
                                               (((unsigned)s1->modelindex4 & 0xFFu) << 8));
         }
 
-        // add to refresh list
-        V_AddEntity(&ent);
-
-        /* REND-08: Competitive & accessibility client-only player highlight
-         * (rim-light glow and/or stencil outline on other players). */
-        if (s1->modelindex == MODELINDEX_PLAYER &&
-            s1->number != cl.frame.clientNum + 1) {
-            const cvar_t *hl = Cvar_FindVar("cl_playerHighlight");
-            const int hl_mode = hl ? Q_clip(hl->integer, 0, 3) : 0;
-            if (hl_mode > 0) {
-                const cvar_t *col_var = Cvar_FindVar("cl_playerHighlightEnemy");
-                color_t hl_col = COLOR_RGBA(255, 48, 48, 220);
-                if (col_var && col_var->string[0]) {
-                    SCR_ParseColor(col_var->string, &hl_col);
-                    if (hl_col.a == 0)
-                        hl_col.a = 220;
-                }
-                if (hl_mode & 2) {
-                    entity_t ol = ent;
-                    ol.flags = (ent.flags & ~RF_TRANSLUCENT) | RF_OUTLINE;
-                    ol.rgba = hl_col;
-                    ol.alpha = 1.0f;
-                    V_AddEntity(&ol);
-                }
-                if (hl_mode & 1) {
-                    entity_t rim = ent;
-                    rim.flags = RF_RIMLIGHT | RF_TRANSLUCENT;
-                    rim.rgba = hl_col;
-                    rim.alpha = 0.85f;
-                    V_AddEntity(&rim);
-                }
+        /* MP/Co-op client-only player visibility (single-pass Fresnel rim +
+         * grouped clip-space stencil outline on live players and their opaque
+         * linked weapons/attachments). Never submitted as duplicate entities. */
+        r_player_vis_resolved_t pv_resolved;
+        memset(&pv_resolved, 0, sizeof(pv_resolved));
+        if (pv_active &&
+            s1->number != cl.frame.clientNum + 1 &&
+            s1->number != pv_ref_entity &&
+            !(ent.flags & (RF_VIEWERMODEL | RF_WEAPONMODEL | RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) &&
+            CL_PlayerVis_EntityIsLivePlayer(s1, pv_maxclients)) {
+            const uint8_t target_team = CL_PlayerVis_EntityTeam(s1);
+            const r_player_vis_class_t pv_class = R_PlayerVis_ClassifyTarget(
+                pv_mode, target_team, pv_ref_team, pv_spectating, pv_free_flight);
+            if (R_PlayerVis_Resolve(&pv_settings, pv_class, target_team, &pv_resolved)) {
+                R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
             }
         }
+
+        // add to refresh list
+        V_AddEntity(&ent);
+        R_PlayerVis_ClearEntity(&ent);
 
         // color shells generate a separate entity for the main model
         if (effects & EF_COLOR_SHELL) {
@@ -1345,7 +1465,11 @@ static void CL_AddPacketEntities(void)
             if (renderfx & RF_MIRRORMODEL)
                 ent.flags |= RF_MIRRORMODEL;
 
+            if (pv_resolved.active)
+                R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
+
             V_AddEntity(&ent);
+            R_PlayerVis_ClearEntity(&ent);
 
             //PGM - make sure these get reset.
             ent.flags = custom_flags;
@@ -1356,7 +1480,10 @@ static void CL_AddPacketEntities(void)
             if (renderfx & RF_MIRRORMODEL)
                 ent.flags |= RF_MIRRORMODEL;
             ent.model = cl.model_draw[s1->modelindex3];
+            if (pv_resolved.active)
+                R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
             V_AddEntity(&ent);
+            R_PlayerVis_ClearEntity(&ent);
             ent.flags = custom_flags;
         }
 
@@ -1364,7 +1491,10 @@ static void CL_AddPacketEntities(void)
             if (renderfx & RF_MIRRORMODEL)
                 ent.flags |= RF_MIRRORMODEL;
             ent.model = cl.model_draw[s1->modelindex4];
+            if (pv_resolved.active)
+                R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
             V_AddEntity(&ent);
+            R_PlayerVis_ClearEntity(&ent);
             ent.flags = custom_flags;
         }
 

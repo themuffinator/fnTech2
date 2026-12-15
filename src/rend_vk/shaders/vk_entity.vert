@@ -11,6 +11,8 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 shadow_sun;
     vec4 shadow_moment_tuning;
     vec4 shadow_glowmap_tuning;
+    vec4 shadow_dlight_count;
+    vec4 view_origin;
 };
 
 layout(location = 0) in vec3 in_pos;
@@ -28,8 +30,27 @@ layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
 
+#define VK_ENTITY_VERTEX_OUTLINE_SHELL 4194304u
+
 void main() {
     vec4 clip = push_data.view_proj * vec4(in_pos, 1.0);
+    if ((in_flags & VK_ENTITY_VERTEX_OUTLINE_SHELL) != 0u && clip.w > 0.01) {
+        vec4 dclip = push_data.view_proj * vec4(in_normal, 0.0);
+        vec2 clip_n = dclip.xy * clip.w - clip.xy * dclip.w;
+        vec2 inv_vp2 = max(in_lm_uv, vec2(1e-6));
+        vec2 px_n = clip_n / inv_vp2;
+        float len2 = dot(px_n, px_n);
+        if (len2 > 1e-10) {
+            vec2 dir_px = px_n * inversesqrt(len2);
+            float w_px = in_uv.x;
+            if (in_uv.y > 0.5) {
+                float cam_dist = length(in_pos - view_origin.xyz);
+                float fade = clamp((cam_dist - 320.0) * (1.0 / 1280.0), 0.0, 1.0);
+                w_px = mix(w_px, max(1.0, w_px * 0.45), fade);
+            }
+            clip.xy += dir_px * (w_px * inv_vp2 * clip.w);
+        }
+    }
     if (RETRO_3D_SPEC != 0 && shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
         vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
         clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;

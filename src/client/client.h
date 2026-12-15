@@ -362,6 +362,7 @@ typedef struct {
 
     cs_remap_t      csr;
     q2proto_game_api_t game_api;
+    uint8_t         game_style; // CS_GAME_STYLE (0=PVE/coop, 1=FFA, 2=TDM/CTF)
 
     char        mapname[MAX_QPATH]; // short format - q2dm1, etc
 

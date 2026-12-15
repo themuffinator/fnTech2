@@ -12,6 +12,7 @@ Copyright (C) 2026
 #define VK_SHADOW_MAX_PAGES_UBO 64
 #define VK_SHADOW_MAX_RESOLUTION 4096
 #define VK_SHADOW_FILTER_SPEC_COUNT 4
+#define VK_SHADOW_MAX_PLAYER_VIS_SLOTS 8
 
 bool VK_Shadow_Init(vk_context_t *ctx);
 void VK_Shadow_Shutdown(vk_context_t *ctx);
@@ -45,6 +46,9 @@ void VK_Shadow_SetPbrExtParams(const float r16_pbr_ext[4],
                                const float r18_shadow_fx[4],
                                const float r15_cookies[4],
                                const float r14_ssr[4]);
+void VK_Shadow_SetPlayerVisParams(
+    const float rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4],
+    const float rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4]);
 void VK_Shadow_ReleaseIdleResources(void);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);

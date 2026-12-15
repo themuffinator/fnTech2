@@ -19,6 +19,10 @@
 #define VK_ENTITY_VERTEX_NO_ENTITY_MODULATE 524288u
 #define VK_ENTITY_VERTEX_WEAPON 1048576u
 #define VK_ENTITY_VERTEX_UNDERWATER 2097152u
+#define VK_ENTITY_VERTEX_OUTLINE_SHELL 4194304u
+#define VK_ENTITY_VERTEX_PLAYER_RIM 8388608u
+#define VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT 24u
+#define VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK 7u
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
 // Q2RE fog model: distance fog uses the Euclidean eye distance.
@@ -98,6 +102,8 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 r18_shadow_fx;
     vec4 r15_cookies;
     vec4 r14_ssr;
+    vec4 player_vis_rim_color[8];
+    vec4 player_vis_rim_params[8];
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -1189,6 +1195,21 @@ vec3 pbr_eval_probes(vec3 pos, vec3 R, out float probe_weight) {
 #endif
 void main() {
     float ssr_mat_weight = 0.0;
+#ifndef VK_ENTITY_BLOOM_EXTRACT
+    if ((in_flags & VK_ENTITY_VERTEX_OUTLINE_SHELL) != 0u) {
+        vec3 ol_col = in_color.rgb;
+        if (present_world.x > 0.5) {
+            vec3 ol_s = max(ol_col, vec3(0.0));
+            bvec3 ol_lo = lessThanEqual(ol_s, vec3(0.04045));
+            ol_col = mix(pow((ol_s + vec3(0.055)) / 1.055, vec3(2.4)), ol_s / 12.92, ol_lo);
+        }
+        out_color = vec4(ol_col, in_color.a);
+#ifdef VK_ENTITY_BLOOM_MRT
+        out_bloom = vec4(0.0, 0.0, 0.0, in_color.a);
+#endif
+        return;
+    }
+#endif
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     vec4 base = sample_retro_base(tex_sampler, uv);
 #ifndef VK_ENTITY_OPAQUE_NO_DISCARD
@@ -1273,6 +1294,27 @@ void main() {
             if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
                 emission *= texture_intensity * shadow_glowmap_tuning.x;
             }
+        }
+    }
+    if ((in_flags & VK_ENTITY_VERTEX_PLAYER_RIM) != 0u) {
+        uint rim_slot = (in_flags >> VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT) &
+                        VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK;
+        vec4 rim_c = player_vis_rim_color[rim_slot];
+        vec4 rim_p = player_vis_rim_params[rim_slot];
+        if (rim_c.a > 0.001) {
+            vec3 rim_v = normalize(view_origin.xyz - in_world_pos);
+            float rim_ndv = clamp(abs(dot(safe_normal(in_normal), rim_v)), 0.0, 1.0);
+            float rim_fres = mix(clamp(rim_p.y, 0.0, 1.0), 1.0,
+                                 pow(1.0 - rim_ndv, max(rim_p.x, 0.25)));
+            float rim_w = clamp(rim_fres * rim_c.a, 0.0, 1.0);
+            vec3 rim_rgb = rim_c.rgb;
+            if (present_world.x > 0.5) {
+                vec3 rs = max(rim_rgb, vec3(0.0));
+                bvec3 rlo = lessThanEqual(rs, vec3(0.04045));
+                rim_rgb = mix(pow((rs + vec3(0.055)) / 1.055, vec3(2.4)), rs / 12.92, rlo);
+            }
+            emission += rim_rgb * (0.30 * rim_w);
+            emission_alpha = max(emission_alpha, base.a * in_color.a);
         }
     }
     if ((in_flags & VK_ENTITY_VERTEX_NO_FOG) == 0u) {
@@ -1754,6 +1796,28 @@ void main() {
     // Skin glow maps are premultiplied during registration and are added
     // after the lit base, just as the OpenGL GLS_GLOWMAP_ENABLE path does.
     out_color.rgb += glow_emission;
+    vec3 player_rim_bloom = vec3(0.0);
+    if ((in_flags & VK_ENTITY_VERTEX_PLAYER_RIM) != 0u) {
+        uint rim_slot = (in_flags >> VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT) &
+                        VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK;
+        vec4 rim_c = player_vis_rim_color[rim_slot];
+        vec4 rim_p = player_vis_rim_params[rim_slot];
+        if (rim_c.a > 0.001) {
+            vec3 rim_v = normalize(view_origin.xyz - in_world_pos);
+            float rim_ndv = clamp(abs(dot(safe_normal(in_normal), rim_v)), 0.0, 1.0);
+            float rim_fres = mix(clamp(rim_p.y, 0.0, 1.0), 1.0,
+                                 pow(1.0 - rim_ndv, max(rim_p.x, 0.25)));
+            float rim_w = clamp(rim_fres * rim_c.a, 0.0, 1.0);
+            vec3 rim_rgb = rim_c.rgb;
+            if (present_world.x > 0.5) {
+                vec3 rs = max(rim_rgb, vec3(0.0));
+                bvec3 rlo = lessThanEqual(rs, vec3(0.04045));
+                rim_rgb = mix(pow((rs + vec3(0.055)) / 1.055, vec3(2.4)), rs / 12.92, rlo);
+            }
+            out_color.rgb = mix(out_color.rgb, rim_rgb, 0.72 * rim_w) + rim_rgb * (0.45 * rim_w);
+            player_rim_bloom = rim_rgb * (0.30 * rim_w);
+        }
+    }
     if (fx_params.x > 0.001 && (in_flags & VK_ENTITY_VERTEX_UNDERWATER) != 0u) {
         vec2 cp = in_world_pos.xy * 0.032 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);
         float ct = fx_params.y * 1.15;
@@ -1806,6 +1870,7 @@ void main() {
         }
         mrt_emission *= fog_atten;
     }
+    mrt_emission += player_rim_bloom * fog_atten;
     out_bloom = vec4(mrt_emission, orig_ent_alpha);
 #endif
 }

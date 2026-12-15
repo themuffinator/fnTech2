@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
+#include "renderer/player_visibility.h"
 
 //=============
 //
@@ -1216,10 +1217,7 @@ void V_Init(void)
 
     /* REND-08: Competitive & accessibility player highlights + view shake scale */
     Cvar_Get("cl_viewShake", "1", CVAR_ARCHIVE);
-    Cvar_Get("cl_playerHighlight", "0", CVAR_ARCHIVE);
-    Cvar_Get("cl_playerHighlightEnemy", "red", CVAR_ARCHIVE);
-    Cvar_Get("cl_playerHighlightTeam", "cyan", CVAR_ARCHIVE);
-    Cvar_Get("cl_player_outline_width", "2.0", CVAR_ARCHIVE);
+    R_PlayerVis_RegisterCvars();
 }
 
 void V_Shutdown(void)

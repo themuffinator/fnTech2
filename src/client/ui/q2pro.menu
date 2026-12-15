@@ -263,6 +263,19 @@ begin effects
     toggle "output dithering" r_outputDither
     values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
     values "player highlights" cl_playerHighlight "off" "rim" "outline" "both"
+    range "enemy outline" r_player_outline_enemy 0.0 1.0 0.1
+    range "team/coop outline" r_player_outline_team 0.0 1.0 0.1
+    range "outline width (px)" r_player_outline_width 1.0 6.0 0.5
+    values "outline color mode" r_player_outline_team_colors "relationship" "team colors"
+    values "through-wall outline" r_player_outline_through_walls "off" "team & coop" "spectator only"
+    range "behind-wall opacity" r_player_outline_occluded_alpha 0.0 1.0 0.1
+    toggle "outline distance taper" r_player_outline_distance_fade
+    range "rimlight falloff" r_player_rimlight_power 0.0 6.0 0.25
+    range "rimlight base tint" r_player_rimlight_floor 0.0 0.4 0.04
+    values "colored pickups" r_pickup_shading "off" "always" "multiplayer"
+    range "pickup color strength" r_pickup_shading_strength 0.0 1.0 0.1
+    values "colored held weapons" r_vwep_shading "off" "always" "multiplayer"
+    range "held weapon strength" r_vwep_shading_strength 0.0 1.0 0.1
     range "view shake scale" cl_viewShake 0.0 1.0 0.1
     toggle "nearest lightmaps" r_lightmap_nearest
     toggle "filter 2D pics" gl_bilerp_pics

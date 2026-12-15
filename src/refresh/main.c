@@ -3447,6 +3447,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawEntities(glr.ents.bmodels);
     GL_DrawOpaqueEntities(glr.ents.opaque);
     GL_DrawDecals();
+    GL_DrawPlayerOutlines();
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }

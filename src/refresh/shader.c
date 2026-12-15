@@ -1081,6 +1081,8 @@ static void write_normal_transform(sizebuf_t *buf);
 static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
   const bool shadow = false;
   const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
+  const bool player_rim = (ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0;
+  const bool player_outline = (ext_bits & GLSEXT_PLAYER_OUTLINE) != 0;
 
   GLSL(
       struct Joint {
@@ -1112,15 +1114,15 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_world_pos;)
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_norm;)
 
   if (bits & GLS_MESH_SHADE)
     write_shadedot(buf);
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     write_normal_transform(buf);
 
   GLSF("void main() {\n");
@@ -1159,12 +1161,35 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   if (bits & GLS_MESH_SHELL)
     GLSL(out_pos += out_norm * u_shellscale;)
 
-  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
-    GLSL(vec4 world_pos = m_model * vec4(out_pos, 1.0);
-         v_world_pos = world_pos.xyz;)
-    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
+    GLSL(vec4 world_pos = m_model * vec4(out_pos, 1.0);)
+    if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+      GLSL(v_world_pos = world_pos.xyz;)
+    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
       GLSL(v_norm = transform_normal(out_norm);)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
+    if (player_outline) {
+      GLSL(if (clip_pos.w > 0.01) {
+             float on2 = dot(out_norm, out_norm);
+             vec3 skel_n = (on2 > 1e-12) ? out_norm * inversesqrt(on2) : vec3(0.0, 0.0, 1.0);
+             vec3 w_norm = transform_normal(skel_n);
+             vec4 dclip = m_view_proj * vec4(w_norm, 0.0);
+             vec2 clip_n = dclip.xy * clip_pos.w - clip_pos.xy * dclip.w;
+             vec2 inv_vp2 = max(u_colorize.zw, vec2(1e-6));
+             vec2 px_n = clip_n / inv_vp2;
+             float len2 = dot(px_n, px_n);
+             if (len2 > 1e-10) {
+               vec2 dir_px = px_n * inversesqrt(len2);
+               float w_px = u_colorize.x;
+               if (u_colorize.y > 0.5) {
+                 float cam_dist = length(world_pos.xyz - u_vieworg.xyz);
+                 float fade = clamp((cam_dist - 320.0) * (1.0 / 1280.0), 0.0, 1.0);
+                 w_px = mix(w_px, max(1.0, w_px * 0.45), fade);
+               }
+               clip_pos.xy += dir_px * (w_px * inv_vp2 * clip_pos.w);
+             }
+           })
+    }
   } else {
     GLSL(vec4 clip_pos = m_mvp * vec4(out_pos, 1.0);)
   }
@@ -1221,6 +1246,8 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   const bool instanced = (ext_bits & GLSEXT_INSTANCED_MESH) != 0;
   const bool envmap = !instanced && ((ext_bits & GLSEXT_MESH_ENVMAP) != 0);
   const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
+  const bool player_rim = !instanced && ((ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0);
+  const bool player_outline = !instanced && ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0);
 
   if (instanced) {
     GLSL(struct MeshInstance {
@@ -1251,12 +1278,12 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_world_pos;)
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_norm;)
 
-  if (envmap ||
+  if (envmap || player_rim || player_outline ||
       (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     write_getnormal(buf);
 
@@ -1273,7 +1300,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (envmap || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
+  if (envmap || player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
     if (instanced) {
       GLSL(vec3 transform_normal_mat(vec3 normal, mat4 mat) {
         vec3 axis_x = mat[0].xyz;
@@ -1379,7 +1406,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   }
 
   if (bits & GLS_MESH_LERP) {
-    if (envmap ||
+    if (envmap || player_rim || player_outline ||
         (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 old_norm = get_normal(a_old_pos.w);
            vec3 new_norm = get_normal(a_new_pos.w);
@@ -1401,10 +1428,10 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
         GLSL(v_color = u_color;)
     }
 
-    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(v_norm = transform_normal(norm);)
   } else {
-    if (envmap ||
+    if (envmap || player_rim || player_outline ||
         (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 norm = get_normal(a_new_pos.w);)
 
@@ -1420,7 +1447,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
         GLSL(v_color = u_color;)
     }
 
-    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(v_norm = transform_normal(norm);)
   }
 
@@ -1440,10 +1467,31 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
          v_tc = vec2(rx / max(m, 1e-4) + 0.5, 0.5 - ry / max(m, 1e-4));)
   }
 
-  if (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
-    GLSL(vec4 world_pos = m_model * vec4(pos, 1.0);
-         v_world_pos = world_pos.xyz;
-         vec4 clip_pos = m_view_proj * world_pos;)
+  if (player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))) {
+    GLSL(vec4 world_pos = m_model * vec4(pos, 1.0);)
+    if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
+      GLSL(v_world_pos = world_pos.xyz;)
+    GLSL(vec4 clip_pos = m_view_proj * world_pos;)
+    if (player_outline) {
+      GLSL(if (clip_pos.w > 0.01) {
+             vec3 w_norm = transform_normal(norm);
+             vec4 dclip = m_view_proj * vec4(w_norm, 0.0);
+             vec2 clip_n = dclip.xy * clip_pos.w - clip_pos.xy * dclip.w;
+             vec2 inv_vp2 = max(u_colorize.zw, vec2(1e-6));
+             vec2 px_n = clip_n / inv_vp2;
+             float len2 = dot(px_n, px_n);
+             if (len2 > 1e-10) {
+               vec2 dir_px = px_n * inversesqrt(len2);
+               float w_px = u_colorize.x;
+               if (u_colorize.y > 0.5) {
+                 float cam_dist = length(world_pos.xyz - u_vieworg.xyz);
+                 float fade = clamp((cam_dist - 320.0) * (1.0 / 1280.0), 0.0, 1.0);
+                 w_px = mix(w_px, max(1.0, w_px * 0.45), fade);
+               }
+               clip_pos.xy += dir_px * (w_px * inv_vp2 * clip_pos.w);
+             }
+           })
+    }
   } else {
     GLSL(vec4 clip_pos = m_mvp * vec4(pos, 1.0);)
   }
@@ -1704,6 +1752,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool retro_3d_tex =
       ((ext_bits & GLSEXT_RETRO_3D) != 0) && ((bits & non_3d_tex_mask) == 0);
   const bool bindless_world = (ext_bits & GLSEXT_BINDLESS_WORLD) != 0;
+  const bool player_outline =
+      ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0) &&
+      ((bits & GLS_MESH_ANY) != 0);
 
   write_header(buf, bits, ext_bits);
   if (bindless_world) {
@@ -1738,7 +1789,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(uniform sampler2D u_texture1; uniform sampler2D u_texture2;)
   } else if (bits & GLS_DEFAULT_SKY) {
     GLSL(uniform samplerCube u_texture;)
-  } else {
+  } else if (!player_outline) {
     GLSL(uniform sampler2D u_texture;)
     if (bits & (GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER))
       GLSL(uniform sampler2D u_bloom;)
@@ -1807,11 +1858,14 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool warp_world_fs =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  const bool player_rim =
+      ((ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0) &&
+      ((bits & GLS_MESH_ANY) != 0);
   if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
-      warp_world_fs)
+      warp_world_fs || player_rim)
     GLSL(in vec3 v_world_pos;)
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(in vec3 v_norm;)
 
   const bool pbr_mat =
@@ -3285,7 +3339,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         GLSL(WorldMdiMat mdi_mat = b_world_mats[v_mat_index];
              vec4 diffuse = texture(sampler2D(mdi_mat.tex_handle), tc);)
       }
-    } else if (retro_3d_tex)
+    } else if (player_outline)
+      GLSL(vec4 diffuse = vec4(1.0);)
+    else if (retro_3d_tex)
       GLSL(vec4 diffuse = (u_retro_3d.w > 0.5) ? sample_n64_3point(u_texture, tc)
                                                : texture(u_texture, tc);)
     else
@@ -3314,7 +3370,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_BLOOM_GENERATE)
     GLSL(vec4 bloom = vec4(0.0);)
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(float nlen2 = dot(v_norm, v_norm);
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
@@ -3792,6 +3848,35 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          diffuse = vec4(v_color.rgb * rim, v_color.a * rim);)
   }
 
+  if (player_outline) {
+    GLSL(vec3 ol_col = v_color.rgb;
+         if (u_hdr_out_params.x > 0.5) {
+           vec3 ol_s = max(ol_col, vec3(0.0));
+           bvec3 ol_lo = lessThanEqual(ol_s, vec3(0.04045));
+           ol_col = mix(pow((ol_s + vec3(0.055)) / 1.055, vec3(2.4)), ol_s / 12.92, ol_lo);
+         }
+         diffuse = vec4(ol_col, v_color.a);)
+  } else if (player_rim) {
+    GLSL(if (u_colorize.a > 0.001) {
+           vec3 rim_v = normalize(u_vieworg.xyz - v_world_pos);
+           float rim_ndv = clamp(abs(dot(frag_normal, rim_v)), 0.0, 1.0);
+           float rim_pow = max(pad_1, 0.25);
+           float rim_flr = clamp(pad_2, 0.0, 1.0);
+           float rim_fres = mix(rim_flr, 1.0, pow(1.0 - rim_ndv, rim_pow));
+           float rim_w = clamp(rim_fres * u_colorize.a, 0.0, 1.0);
+           vec3 rim_col = u_colorize.rgb;
+           if (u_hdr_out_params.x > 0.5) {
+             vec3 rim_s = max(rim_col, vec3(0.0));
+             bvec3 rim_lo = lessThanEqual(rim_s, vec3(0.04045));
+             rim_col = mix(pow((rim_s + vec3(0.055)) / 1.055, vec3(2.4)), rim_s / 12.92, rim_lo);
+           }
+           diffuse.rgb = mix(diffuse.rgb, rim_col, 0.72 * rim_w) + rim_col * (0.45 * rim_w);)
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSL(bloom.rgb += rim_col * (0.30 * rim_w);)
+    }
+    GLSL(})
+  }
+
   if (bits & GLS_CAUSTICS_ENABLE) {
     GLSL(if (u_fx_params.x > 0.001) {
       vec2 cp = v_world_pos.xy * 0.032 + vec2(v_world_pos.z * 0.014, -v_world_pos.z * 0.011);
@@ -4186,6 +4271,9 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
   const glStateBits_t bits = pkey.core_bits;
   const uint64_t ext_bits = pkey.ext_bits;
   const bool bindless_world = (ext_bits & GLSEXT_BINDLESS_WORLD) != 0;
+  const bool player_outline =
+      ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0) &&
+      ((bits & GLS_MESH_ANY) != 0);
   sizebuf_t sb_v, sb_f;
 
   GLuint program = qglCreateProgram();
@@ -4352,7 +4440,7 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
   }
 #endif
 
-  if (!bindless_world) {
+  if (!bindless_world && !player_outline) {
     if (bits & GLS_CLASSIC_SKY) {
       bind_texture_unit(program, "u_texture1", TMU_TEXTURE);
       bind_texture_unit(program, "u_texture2", TMU_LIGHTMAP);
@@ -4453,6 +4541,14 @@ static void shader_use_program_key(glProgramKey_t pkey) {
       !(pkey.core_bits & GLS_LIGHTMAP_ENABLE)) {
     pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
   }
+  if (pkey.ext_bits & (GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE)) {
+    if (!(pkey.core_bits & GLS_MESH_ANY)) {
+      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE);
+    } else if (pkey.ext_bits & GLSEXT_PLAYER_OUTLINE) {
+      pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
+      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PBR_MATERIAL);
+    }
+  }
   if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL)) {
     glStateBits_t non_3d_mask =
         GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
@@ -4473,7 +4569,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
           !(pkey.core_bits & (GLS_LIGHTMAP_ENABLE | GLS_MESH_ANY)) ||
           (pkey.core_bits & (GLS_MESH_SHELL | GLS_RIMLIGHT)) ||
           (pkey.ext_bits & (GLSEXT_BINDLESS_WORLD | GLSEXT_INSTANCED_PARTICLE |
-                            GLSEXT_GPU_ITEM_COLORIZE))) {
+                            GLSEXT_GPU_ITEM_COLORIZE | GLSEXT_PLAYER_OUTLINE))) {
         pkey.ext_bits &= ~GLSEXT_PBR_MATERIAL;
       }
     }

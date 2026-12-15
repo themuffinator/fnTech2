@@ -204,6 +204,8 @@ typedef struct {
     float r18_shadow_fx[4];
     float r15_cookies[4];
     float r14_ssr[4];
+    float player_vis_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    float player_vis_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -419,6 +421,8 @@ typedef struct {
     float saved_r18_shadow_fx[4];
     float saved_r15_cookies[4];
     float saved_r14_ssr[4];
+    float saved_player_vis_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    float saved_player_vis_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
     vk_shadow_uniform_page_t pages_all[VK_SHADOW_MAX_PAGES];
     bool far_cascade_active;
     vk_shadow_uniform_dlight_t dlights_ssbo_cpu[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -1562,6 +1566,8 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
     memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
+    memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
+    memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
     vk_shadow.uniform.sun[0] = -1.0f;
     return true;
 }
@@ -4660,6 +4666,8 @@ bool VK_Shadow_Init(vk_context_t *ctx)
     memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
     memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
+    memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
+    memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
     vk_shadow.uniform.sun[0] = -1.0f;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         if (!VK_Shadow_CreateUniformBuffer(&vk_shadow.frame_resources[i])) {
@@ -5186,6 +5194,44 @@ void VK_Shadow_SetPbrExtParams(const float r16_pbr_ext[4],
     vk_shadow.uniform_dirty = true;
 }
 
+void VK_Shadow_SetPlayerVisParams(
+    const float rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4],
+    const float rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4])
+{
+    if (rim_color) {
+        memcpy(vk_shadow.saved_player_vis_rim_color, rim_color,
+               sizeof(vk_shadow.saved_player_vis_rim_color));
+        memcpy(vk_shadow.uniform.player_vis_rim_color, rim_color,
+               sizeof(vk_shadow.uniform.player_vis_rim_color));
+    } else {
+        memset(vk_shadow.saved_player_vis_rim_color, 0,
+               sizeof(vk_shadow.saved_player_vis_rim_color));
+        memset(vk_shadow.uniform.player_vis_rim_color, 0,
+               sizeof(vk_shadow.uniform.player_vis_rim_color));
+    }
+    if (rim_params) {
+        memcpy(vk_shadow.saved_player_vis_rim_params, rim_params,
+               sizeof(vk_shadow.saved_player_vis_rim_params));
+        memcpy(vk_shadow.uniform.player_vis_rim_params, rim_params,
+               sizeof(vk_shadow.uniform.player_vis_rim_params));
+    } else {
+        memset(vk_shadow.saved_player_vis_rim_params, 0,
+               sizeof(vk_shadow.saved_player_vis_rim_params));
+        memset(vk_shadow.uniform.player_vis_rim_params, 0,
+               sizeof(vk_shadow.uniform.player_vis_rim_params));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, player_vis_rim_color);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
 void VK_Shadow_ReleaseIdleResources(void)
 {
     if (!vk_shadow.initialized || !vk_shadow.ctx || !vk_shadow.ctx->device) {
@@ -5517,6 +5563,8 @@ void VK_Shadow_BeginFrame(void *userdata,
     memcpy(vk_shadow.uniform.r18_shadow_fx, vk_shadow.saved_r18_shadow_fx, sizeof(vk_shadow.uniform.r18_shadow_fx));
     memcpy(vk_shadow.uniform.r15_cookies, vk_shadow.saved_r15_cookies, sizeof(vk_shadow.uniform.r15_cookies));
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
+    memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
+    memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
     memset(vk_shadow.pages_all, 0, sizeof(vk_shadow.pages_all));
     vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
     vk_shadow.uniform.sun[0] = -1.0f;

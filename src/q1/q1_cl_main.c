@@ -23,6 +23,7 @@ version.
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
 #include "renderer/material.h"
+#include "renderer/player_visibility.h"
 #include "client/client.h"
 #include "client/gamepad.h"
 #include "client/sound/sound.h"
@@ -1970,8 +1971,110 @@ static entity_t *Q1_AllocRenderEntitySlot(int *out_count, int max_ents)
     return &q1_render_ents[(*out_count)++];
 }
 
+typedef struct {
+    bool                        active;
+    r_player_vis_settings_t     settings;
+    r_player_vis_game_mode_t    mode;
+    bool                        spectating;
+    bool                        free_flight;
+    int                         ref_entity;
+    uint8_t                     ref_team;
+    char                        ref_team_str[16];
+} q1_player_vis_frame_t;
+
+static uint8_t Q1_PlayerVis_SlotTeam(int slot, const char *ref_team_str)
+{
+    if (Com_GameIsQW()) {
+        const qw_player_info_t *pi = QW_CL_GetPlayerInfo(slot);
+        if (!pi || !pi->team[0])
+            return 0u;
+        if (!Q_strcasecmp(pi->team, "red"))
+            return 1u;
+        if (!Q_strcasecmp(pi->team, "blue"))
+            return 2u;
+        if (!Q_strcasecmp(pi->team, "green"))
+            return 3u;
+        if (!Q_strcasecmp(pi->team, "yellow"))
+            return 4u;
+        if (ref_team_str && ref_team_str[0] && !Q_strcasecmp(pi->team, ref_team_str))
+            return 1u;
+        return 2u;
+    }
+    if (Com_GameIsHexenWorld()) {
+        const hw_player_info_t *pi = HW_CL_GetPlayerInfo(slot);
+        if (!pi)
+            return 0u;
+        if (pi->siege_team == 1 || pi->siege_team == 2)
+            return (uint8_t)pi->siege_team;
+        if (!pi->team[0])
+            return 0u;
+        if (!Q_strcasecmp(pi->team, "red"))
+            return 1u;
+        if (!Q_strcasecmp(pi->team, "blue"))
+            return 2u;
+        if (ref_team_str && ref_team_str[0] && !Q_strcasecmp(pi->team, ref_team_str))
+            return 1u;
+        return 2u;
+    }
+    return 0u;
+}
+
+static void Q1_PlayerVis_BeginFrame(q1_player_vis_frame_t *pv)
+{
+    memset(pv, 0, sizeof(*pv));
+    R_PlayerVis_ReadSettings(&pv->settings);
+    if (q1_cl.maxclients <= 1 || !R_PlayerVis_SettingsActive(&pv->settings))
+        return;
+
+    pv->active = true;
+    pv->mode = (q1_cl.gametype == Q1_GAME_COOP) ? R_PLAYERVIS_MODE_COOP : R_PLAYERVIS_MODE_FFA;
+
+    if (Com_GameIsQW()) {
+        const char *coop_s = QW_CL_GetServerInfoValue("coop");
+        const char *tp_s = QW_CL_GetServerInfoValue("teamplay");
+        if (coop_s && atoi(coop_s) > 0)
+            pv->mode = R_PLAYERVIS_MODE_COOP;
+        else if (tp_s && atoi(tp_s) > 0)
+            pv->mode = R_PLAYERVIS_MODE_TDM;
+        pv->spectating = QW_CL_IsSpectator();
+        const int track = pv->spectating ? QW_CL_GetSpectatorTrack() : -1;
+        pv->ref_entity = pv->spectating ? (track >= 0 ? track + 1 : 0) : q1_cl.viewentity;
+        pv->free_flight = pv->spectating && pv->ref_entity <= 0;
+        if (pv->ref_entity >= 1 && pv->ref_entity <= q1_cl.maxclients) {
+            const qw_player_info_t *ref_pi = QW_CL_GetPlayerInfo(pv->ref_entity - 1);
+            if (ref_pi && ref_pi->team[0]) {
+                Q_strlcpy(pv->ref_team_str, ref_pi->team, sizeof(pv->ref_team_str));
+                pv->ref_team = Q1_PlayerVis_SlotTeam(pv->ref_entity - 1, pv->ref_team_str);
+            }
+        }
+    } else if (Com_GameIsHexenWorld()) {
+        const char *coop_s = HW_CL_GetServerInfoValue("coop");
+        const char *tp_s = HW_CL_GetServerInfoValue("teamplay");
+        const hw_siege_state_t *siege = HW_CL_GetSiegeState();
+        if (coop_s && atoi(coop_s) > 0)
+            pv->mode = R_PLAYERVIS_MODE_COOP;
+        else if ((tp_s && atoi(tp_s) > 0) || (siege && siege->active))
+            pv->mode = R_PLAYERVIS_MODE_TDM;
+        pv->spectating = HW_CL_IsSpectator();
+        const int track = pv->spectating ? HW_CL_GetSpectatorTrack() : -1;
+        pv->ref_entity = pv->spectating ? (track >= 0 ? track + 1 : 0) : q1_cl.viewentity;
+        pv->free_flight = pv->spectating && pv->ref_entity <= 0;
+        if (pv->ref_entity >= 1 && pv->ref_entity <= q1_cl.maxclients) {
+            const hw_player_info_t *ref_pi = HW_CL_GetPlayerInfo(pv->ref_entity - 1);
+            if (ref_pi) {
+                if (ref_pi->team[0])
+                    Q_strlcpy(pv->ref_team_str, ref_pi->team, sizeof(pv->ref_team_str));
+                pv->ref_team = Q1_PlayerVis_SlotTeam(pv->ref_entity - 1, pv->ref_team_str);
+            }
+        }
+    } else {
+        pv->ref_entity = q1_cl.viewentity;
+    }
+}
+
 static void Q1_AddRenderEntity(int *out_count, int max_ents,
-                               const q1_cl_entity_t *src, int ent_id, bool is_static)
+                               const q1_cl_entity_t *src, int ent_id, bool is_static,
+                               const q1_player_vis_frame_t *pv)
 {
     if (*out_count >= max_ents) return;
     if (src->modelindex <= 1 || src->modelindex >= Q1_MAX_MODELS) return;
@@ -2086,6 +2189,20 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         re->rgba.u8[2] = (byte)Q_clip((int)src->colormod[2] * 2, 0, 255);
         re->rgba.u8[3] = 255;
     }
+
+    if (pv && pv->active && !is_static && !is_bmodel &&
+        ent_id >= 1 && ent_id <= q1_cl.maxclients &&
+        ent_id != q1_cl.viewentity && ent_id != pv->ref_entity &&
+        !(re->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL | RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) &&
+        !strstr(mname, "h_player") && !strstr(mname, "eyes.mdl") && !strstr(mname, "gib")) {
+        const uint8_t target_team = Q1_PlayerVis_SlotTeam(ent_id - 1, pv->ref_team_str);
+        const r_player_vis_class_t pv_class = R_PlayerVis_ClassifyTarget(
+            pv->mode, target_team, pv->ref_team, pv->spectating, pv->free_flight);
+        r_player_vis_resolved_t resolved;
+        if (R_PlayerVis_Resolve(&pv->settings, pv_class, target_team, &resolved)) {
+            R_PlayerVis_ApplyToEntity(re, &resolved);
+        }
+    }
 }
 
 void Q1_CL_RenderScene(void)
@@ -2131,12 +2248,14 @@ void Q1_CL_RenderScene(void)
     }
 
     /* Dynamic packet entities (submitted before static props so monsters/items are never starved) */
+    q1_player_vis_frame_t pv_frame;
+    Q1_PlayerVis_BeginFrame(&pv_frame);
     bool thirdperson = (q1_chase_active && q1_chase_active->integer != 0);
     for (int i = 1; i < q1_cl.num_entities && i < q1_cl.entities_cap; i++) {
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
         if (i == q1_cl.viewentity && !thirdperson) continue;
-        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, ent, i, false);
+        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, ent, i, false, &pv_frame);
     }
 
     /* Lightning beams */
@@ -2205,7 +2324,7 @@ void Q1_CL_RenderScene(void)
             }
             if (!visible) continue;
         }
-        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, se, 10000 + i, true);
+        Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, se, 10000 + i, true, NULL);
     }
 
     /* First-person viewmodel (always reserved a slot; supports hand/offsets,

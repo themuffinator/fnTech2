@@ -1884,6 +1884,7 @@ bool GL_UploadSoFSkyFace(int com_face_index, const byte *rgba, int width, int he
  *
  */
 void GL_DrawAliasModel(const model_t *model);
+void GL_DrawPlayerOutlines(void);
 
 /*
  * hq2x.c

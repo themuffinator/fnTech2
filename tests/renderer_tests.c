@@ -38,6 +38,7 @@ version.
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/player_visibility.h"
 #include "renderer/portals.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/program_key.h"
@@ -135,7 +136,7 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
         var->changed(var);
 }
 
-static cvar_t stub_cvars[128];
+static cvar_t stub_cvars[256];
 static int stub_cvar_count;
 
 cvar_t *Cvar_FindVar(const char *name)
@@ -5696,6 +5697,213 @@ static int test_adversarial_regressions_rend14_to_perf13(void)
     return 0;
 }
 
+static int test_player_visibility_outlines_and_rimlights(void)
+{
+    /* 1. Color parsing: floats, 0..255, hex (#RGB/#RRGGBB), named, fallback. */
+    const float fallback[3] = { 0.25f, 0.50f, 0.75f };
+    float rgb[3];
+
+    CHECK(R_PlayerVis_ParseColor("0.1 0.5 0.9", fallback, rgb));
+    CHECK_NEAR(rgb[0], 0.1f, 1e-4f);
+    CHECK_NEAR(rgb[1], 0.5f, 1e-4f);
+    CHECK_NEAR(rgb[2], 0.9f, 1e-4f);
+
+    CHECK(R_PlayerVis_ParseColor("255, 128, 0", fallback, rgb));
+    CHECK_NEAR(rgb[0], 1.0f, 1e-4f);
+    CHECK_NEAR(rgb[1], 128.0f / 255.0f, 1e-3f);
+    CHECK_NEAR(rgb[2], 0.0f, 1e-4f);
+
+    CHECK(R_PlayerVis_ParseColor("#0f8", fallback, rgb));
+    CHECK_NEAR(rgb[0], 0.0f, 1e-4f);
+    CHECK_NEAR(rgb[1], 1.0f, 1e-4f);
+    CHECK_NEAR(rgb[2], 0x88 / 255.0f, 1e-3f);
+
+    CHECK(R_PlayerVis_ParseColor("#3366cc", fallback, rgb));
+    CHECK_NEAR(rgb[0], 0x33 / 255.0f, 1e-3f);
+    CHECK_NEAR(rgb[1], 0x66 / 255.0f, 1e-3f);
+    CHECK_NEAR(rgb[2], 0xcc / 255.0f, 1e-3f);
+
+    CHECK(R_PlayerVis_ParseColor("cyan", fallback, rgb));
+    CHECK(rgb[2] > 0.9f && rgb[1] > 0.8f && rgb[0] < 0.2f);
+
+    CHECK(!R_PlayerVis_ParseColor("not_a_color", fallback, rgb));
+    CHECK_NEAR(rgb[0], fallback[0], 1e-4f);
+    CHECK_NEAR(rgb[1], fallback[1], 1e-4f);
+    CHECK_NEAR(rgb[2], fallback[2], 1e-4f);
+
+    /* 2. Cvar registration defaults (zero-regression off) & bidirectional sync. */
+    R_PlayerVis_RegisterCvars();
+    r_player_vis_settings_t s;
+    R_PlayerVis_ReadSettings(&s);
+    CHECK(!R_PlayerVis_SettingsActive(&s));
+    CHECK_NEAR(s.outline_enemy, 0.0f, 1e-4f);
+    CHECK_NEAR(s.outline_team, 0.0f, 1e-4f);
+    CHECK_NEAR(s.outline_width, R_PLAYERVIS_OUTLINE_WIDTH_DEFAULT, 1e-4f);
+    CHECK(s.outline_team_colors);
+    CHECK(s.through_walls == R_PLAYERVIS_XRAY_TEAM_AND_SPEC);
+    CHECK(s.outline_distance_fade);
+
+    cvar_t *hl = Cvar_FindVar("cl_playerHighlight");
+    cvar_t *ol_e = Cvar_FindVar("r_player_outline_enemy");
+    cvar_t *rim_e = Cvar_FindVar("r_player_rimlight_enemy");
+    cvar_t *w_new = Cvar_FindVar("r_player_outline_width");
+    cvar_t *w_old = Cvar_FindVar("cl_player_outline_width");
+    CHECK(hl && ol_e && rim_e && w_new && w_old);
+
+    /* Quick mode 1 = rim only; 2 = outline only; 3 = both; 0 = off. */
+    Cvar_SetByVar(hl, "1", FROM_CONSOLE);
+    R_PlayerVis_ReadSettings(&s);
+    CHECK(R_PlayerVis_SettingsActive(&s));
+    CHECK_NEAR(s.outline_enemy, 0.0f, 1e-4f);
+    CHECK_NEAR(s.rimlight_enemy, 1.0f, 1e-4f);
+
+    Cvar_SetByVar(hl, "2", FROM_CONSOLE);
+    R_PlayerVis_ReadSettings(&s);
+    CHECK_NEAR(s.outline_enemy, 1.0f, 1e-4f);
+    CHECK_NEAR(s.rimlight_enemy, 0.0f, 1e-4f);
+
+    Cvar_SetByVar(hl, "3", FROM_CONSOLE);
+    R_PlayerVis_ReadSettings(&s);
+    CHECK_NEAR(s.outline_enemy, 1.0f, 1e-4f);
+    CHECK_NEAR(s.rimlight_enemy, -1.0f, 1e-4f);
+
+    Cvar_SetByVar(w_old, "4.0", FROM_CONSOLE);
+    CHECK_NEAR(w_new->value, 4.0f, 1e-4f);
+    Cvar_SetByVar(w_new, "2.5", FROM_CONSOLE);
+    CHECK_NEAR(w_old->value, 2.5f, 1e-4f);
+
+    /* 3. Co-op bug fix: Q2RE sets team_index = 1 for co-op allies. Even with
+     * outline_team_colors = true, Co-op allies MUST use team_color (green),
+     * NOT Red Team 1! And free-flight Co-op spectators classify as SPECTATOR_COOP. */
+    R_PlayerVis_DefaultSettings(&s);
+    s.outline_enemy = 0.85f;
+    s.outline_team = 0.75f;
+    s.outline_team_colors = true;
+    s.through_walls = R_PLAYERVIS_XRAY_TEAM_AND_SPEC;
+    s.outline_occluded_alpha = 0.55f;
+
+    r_player_vis_class_t cls_coop =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_COOP, 1, 1, false, false);
+    CHECK(cls_coop == R_PLAYERVIS_CLASS_COOP_ALLY);
+    r_player_vis_class_t cls_coop_spec =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_COOP, 1, 0, true, true);
+    CHECK(cls_coop_spec == R_PLAYERVIS_CLASS_SPECTATOR_COOP);
+
+    r_player_vis_resolved_t res;
+    CHECK(R_PlayerVis_Resolve(&s, cls_coop, 1, &res));
+    CHECK(res.active && res.has_outline && res.has_rimlight && res.through_walls);
+    CHECK_NEAR(res.outline_strength, 0.75f, 1e-4f);
+    CHECK_NEAR(res.rim_strength, 0.75f, 1e-4f);
+    CHECK_NEAR(res.outline_occluded_alpha, 0.55f, 1e-4f);
+    /* Must match green team_color (0.10, 0.85, 0.35), NOT red team1 (1.0, 0.12, 0.05). */
+    CHECK(res.color.g > res.color.r * 3);
+
+    CHECK(R_PlayerVis_Resolve(&s, cls_coop_spec, 1, &res));
+    CHECK(res.active && res.has_outline && res.through_walls);
+    CHECK_NEAR(res.outline_strength, 0.75f, 1e-4f);
+    CHECK(res.color.g > res.color.r * 3);
+
+    /* 4. FFA custom color bug fix: custom enemy_color honored even with team_colors = true. */
+    s.enemy_color[0] = 1.0f; s.enemy_color[1] = 0.0f; s.enemy_color[2] = 1.0f; /* magenta */
+    r_player_vis_class_t cls_ffa =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_FFA, 0, 0, false, false);
+    CHECK(cls_ffa == R_PLAYERVIS_CLASS_ENEMY);
+    CHECK(R_PlayerVis_Resolve(&s, cls_ffa, 0, &res));
+    CHECK(res.has_outline && !res.through_walls);
+    CHECK(res.color.r == 255 && res.color.g == 0 && res.color.b == 255);
+
+    /* 5. TDM/CTF team colors vs relationship colors + through-wall policies. */
+    r_player_vis_class_t cls_tdm_enemy =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_TDM, 2, 1, false, false);
+    r_player_vis_class_t cls_tdm_ally =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_TDM, 1, 1, false, false);
+    r_player_vis_class_t cls_tdm_spec =
+        R_PlayerVis_ClassifyTarget(R_PLAYERVIS_MODE_TDM, 1, 0, true, true);
+    CHECK(cls_tdm_enemy == R_PLAYERVIS_CLASS_ENEMY);
+    CHECK(cls_tdm_ally == R_PLAYERVIS_CLASS_TEAMMATE);
+    CHECK(cls_tdm_spec == R_PLAYERVIS_CLASS_SPECTATOR_TEAMMATE);
+
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_enemy, 2, &res));
+    CHECK(res.has_outline && !res.through_walls); /* enemy is NEVER through walls */
+    CHECK(res.color.b > 230 && res.color.r < 50); /* Team 2 blue */
+
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_ally, 1, &res));
+    CHECK(res.has_outline && res.through_walls); /* teammate gets through walls */
+    CHECK(res.color.r > 230 && res.color.b < 50); /* Team 1 red */
+
+    s.outline_team_colors = false;
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_enemy, 2, &res));
+    CHECK(res.color.r == 255 && res.color.b == 255); /* enemy relationship color (magenta) */
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_ally, 1, &res));
+    CHECK(res.color.g > 200 && res.color.r < 50); /* ally relationship color (green) */
+
+    /* Through-walls policy 0 (never) and 2 (spectator only). */
+    s.through_walls = R_PLAYERVIS_XRAY_NEVER;
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_ally, 1, &res));
+    CHECK(!res.through_walls);
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_spec, 1, &res));
+    CHECK(!res.through_walls);
+
+    s.through_walls = R_PLAYERVIS_XRAY_SPEC_ONLY;
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_ally, 1, &res));
+    CHECK(!res.through_walls);
+    CHECK(R_PlayerVis_Resolve(&s, cls_tdm_spec, 1, &res));
+    CHECK(res.through_walls);
+
+    /* 6. Independent rimlight & rimlight_power == 0 disable. */
+    s.outline_enemy = 0.0f;
+    s.rimlight_enemy = 0.6f;
+    CHECK(R_PlayerVis_Resolve(&s, cls_ffa, 0, &res));
+    CHECK(!res.has_outline && res.has_rimlight);
+    CHECK_NEAR(res.rim_strength, 0.6f, 1e-4f);
+
+    s.rimlight_power = 0.0f;
+    CHECK(!R_PlayerVis_Resolve(&s, cls_ffa, 0, &res));
+
+    /* 7. Entity application & clear + occluded_alpha == 0 clears RF_OUTLINE_NODEPTH. */
+    R_PlayerVis_DefaultSettings(&s);
+    s.outline_team = 0.8f;
+    s.outline_occluded_alpha = 0.5f;
+    s.outline_distance_fade = true;
+    CHECK(R_PlayerVis_Resolve(&s, cls_coop, 1, &res));
+    entity_t ent;
+    memset(&ent, 0, sizeof(ent));
+    R_PlayerVis_ApplyToEntity(&ent, &res);
+    CHECK((ent.flags & (RF_OUTLINE | RF_OUTLINE_NODEPTH | RF_RIMLIGHT)) ==
+          (RF_OUTLINE | RF_OUTLINE_NODEPTH | RF_RIMLIGHT));
+    CHECK(ent.outline_occluded_alpha > 120 && ent.outline_occluded_alpha < 135);
+    CHECK((ent.outline_flags & R_ENTITY_OUTLINE_FLAG_DIST_FADE) != 0);
+    CHECK_NEAR(ent.outline_width, R_PLAYERVIS_OUTLINE_WIDTH_DEFAULT, 1e-4f);
+
+    res.outline_occluded_alpha = 0.0f;
+    R_PlayerVis_ApplyToEntity(&ent, &res);
+    CHECK((ent.flags & RF_OUTLINE) != 0);
+    CHECK((ent.flags & RF_OUTLINE_NODEPTH) == 0);
+
+    R_PlayerVis_ClearEntity(&ent);
+    CHECK((ent.flags & (RF_OUTLINE | RF_OUTLINE_NODEPTH | RF_RIMLIGHT)) == 0);
+    CHECK(ent.highlight_rgba.u32 == 0 && ent.rim_strength == 0);
+
+    /* 8. Classic Q2 team skin & mode inference. */
+    uint8_t team = 0;
+    CHECK(R_PlayerVis_ClassicTeamFromSkin("male/ctf_r", &team) && team == 1);
+    CHECK(R_PlayerVis_ClassicTeamFromSkin("female/ctf_b", &team) && team == 2);
+    CHECK(R_PlayerVis_ClassicTeamFromSkin("cyborg/red_grunt", &team) && team == 1);
+    CHECK(R_PlayerVis_ClassicTeamFromSkin("male/blue", &team) && team == 2);
+    CHECK(!R_PlayerVis_ClassicTeamFromSkin("male/grunt", &team));
+
+    CHECK(R_PlayerVis_InferClassicQ2Mode(4, true, false, false, NULL, "baseq2", false) == R_PLAYERVIS_MODE_COOP);
+    CHECK(R_PlayerVis_InferClassicQ2Mode(8, false, true, true, NULL, "baseq2", false) == R_PLAYERVIS_MODE_TDM);
+    CHECK(R_PlayerVis_InferClassicQ2Mode(8, false, true, false, NULL, "ctf", false) == R_PLAYERVIS_MODE_TDM);
+    CHECK(R_PlayerVis_InferClassicQ2Mode(8, false, true, false, NULL, "baseq2", true) == R_PLAYERVIS_MODE_TDM);
+    CHECK(R_PlayerVis_InferClassicQ2Mode(8, false, true, false, NULL, "baseq2", false) == R_PLAYERVIS_MODE_FFA);
+    CHECK(R_PlayerVis_InferClassicQ2Mode(1, false, false, false, NULL, "baseq2", false) == R_PLAYERVIS_MODE_SP);
+
+    /* Reset cvars back to default 0. */
+    Cvar_SetByVar(hl, "0", FROM_CONSOLE);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -5777,6 +5985,8 @@ int main(void)
     if (test_perf13_residency_mipstream_and_shadow_budget())
         return 1;
     if (test_adversarial_regressions_rend14_to_perf13())
+        return 1;
+    if (test_player_visibility_outlines_and_rimlights())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

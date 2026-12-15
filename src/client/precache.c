@@ -1102,6 +1102,11 @@ static void update_configstring(int index)
         return;
     }
 
+    if (cl.csr.gamestyle && index == cl.csr.gamestyle) {
+        cl.game_style = (uint8_t)Q_clip(Q_atoi(s), 0, 255);
+        return;
+    }
+
     if (index == cl.csr.airaccel) {
         cl.pmp.airaccelerate = cl.pmp.qwmode || Q_atoi(s);
         return;
