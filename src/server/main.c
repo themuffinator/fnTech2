@@ -2598,6 +2598,9 @@ static void SV_FinalMessage(const char *message, error_type_t type)
 
     // free any data dynamically allocated
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot) {
+            SV_Bot_OnClientDisconnect(client->number);
+        }
         if (client->state != cs_zombie) {
             SV_CleanClient(client);
         }

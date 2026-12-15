@@ -477,13 +477,12 @@ static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, 
 #define Q1_LG_FLAG_LEAF     BIT(31)
 #define Q1_LG_HEADER_SIZE   45u
 
-#define Q1_LIGHTGRID_MAX_DEPTH 128
+#define Q1_LIGHTGRID_MAX_DEPTH 64
 
 static bool Q1_ValidateLightgrid_r(lightgrid_t *grid, uint32_t nodenum, int depth)
 {
-    if (depth > Q1_LIGHTGRID_MAX_DEPTH)
+    if (depth >= Q1_LIGHTGRID_MAX_DEPTH)
         return false;
-
     if (nodenum & Q1_LG_FLAG_OCCLUDED)
         return true;
 
@@ -1522,6 +1521,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     const uint32_t vis_row_size = (num_clusters + 7) >> 3;
 #if USE_REF
     const size_t rgb_light_bytes = (size_t)num_luxels * 3;
+    const bool has_hdr_lightmap =
+        (num_luxels > 0) &&
+        ((lit_data && lit_is_hdr) ||
+         (!lit_data && bspx.lighting_e5bgr9.len == (uint64_t)num_luxels * 4ULL));
+    const size_t hdr_light_bytes = has_hdr_lightmap ? ((size_t)num_luxels * sizeof(uint32_t)) : 0;
 #endif
     const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 + (size_t)lump_len[Q1_LUMP_VISIBILITY] + 64;
 #if USE_REF
@@ -1541,6 +1545,9 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     memsize += Q_ALIGN(synth_vis_bytes, Q1_BSP_ALIGN);
 #if USE_REF
     memsize += Q_ALIGN(rgb_light_bytes + 16, Q1_BSP_ALIGN);
+    if (hdr_light_bytes > 0) {
+        memsize += Q_ALIGN(hdr_light_bytes + 16, Q1_BSP_ALIGN);
+    }
     memsize += Q_ALIGN(lightgrid_bytes, Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)max(num_verts, 1u) * sizeof(mvertex_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)max(num_edges, 1u) * sizeof(medge_t), Q1_BSP_ALIGN);
@@ -1767,7 +1774,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             uint32_t edge = (uint32_t)idx;
             if (idx < 0) {
                 vert = 1;
-                edge = (uint32_t)(-idx);
+                edge = (uint32_t)(-(int64_t)idx);
             }
             Q1_ENSURE(edge < num_edges, "Bad surfedge index");
             bsp->surfedges[i].edge = edge;
@@ -1864,22 +1871,28 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 out->lm_offset[j]  = LongToFloat(RL32(in + 8 + j * 16 + 12));
             }
 
+            uint64_t face_luxels = (uint64_t)lm_w * (uint64_t)lm_h *
+                                   (uint64_t)max((int)out->numstyles, 1);
             if (lm_ofs < 0 || lm_w == 0 || lm_h == 0 || !bsp->lightmap ||
                 (out->texinfo->c.flags & SURF_SKY)) {
                 out->lightmap = NULL;
                 out->lightmap_hdr = NULL;
                 out->deluxemap = NULL;
-            } else if ((uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numlightmapbytes) {
+            } else if ((uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numlightmapbytes &&
+                       face_luxels * 3ULL <= (uint64_t)bsp->numlightmapbytes - (uint64_t)lm_ofs * 3ULL) {
                 out->lightmap = bsp->lightmap + (size_t)lm_ofs * 3;
                 out->lightmap_hdr = (bsp->lightmap_hdr &&
-                    (uint64_t)lm_ofs < (uint64_t)bsp->numlightmap_hdr_luxels)
+                    (uint64_t)lm_ofs < (uint64_t)bsp->numlightmap_hdr_luxels &&
+                    face_luxels <= (uint64_t)bsp->numlightmap_hdr_luxels - (uint64_t)lm_ofs)
                     ? (bsp->lightmap_hdr + (size_t)lm_ofs) : NULL;
                 out->deluxemap = (bsp->deluxemap &&
-                    (uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numdeluxemapbytes)
+                    (uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numdeluxemapbytes &&
+                    face_luxels * 3ULL <= (uint64_t)bsp->numdeluxemapbytes - (uint64_t)lm_ofs * 3ULL)
                     ? (bsp->deluxemap + (size_t)lm_ofs * 3) : NULL;
             } else {
                 out->lightmap = NULL;
                 out->lightmap_hdr = NULL;
+                out->deluxemap = NULL;
                 valid_dlm = false;
             }
         }
@@ -2055,7 +2068,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             ds->num_verts = (uint16_t)numedges;
             for (uint32_t k = 0; k < numedges; k++) {
                 int32_t se_idx = (int32_t)RL32(se_base + (firstedge + k) * 4);
-                uint32_t edge_i = (se_idx < 0) ? (uint32_t)(-se_idx) : (uint32_t)se_idx;
+                uint32_t edge_i = (se_idx < 0) ? (uint32_t)(-(int64_t)se_idx) : (uint32_t)se_idx;
                 uint32_t v_which = (se_idx < 0) ? 1u : 0u;
                 if (edge_i >= num_edges) {
                     VectorClear(q1->ded_verts[v_cursor++]);
@@ -2479,6 +2492,11 @@ fail:
         bsp->relight = NULL;
         Q1_BSP_FreeData(bsp->q1_data);
         bsp->q1_data = NULL;
+#if USE_REF
+        Z_Freep(&bsp->deluxemap);
+        Z_Freep(&bsp->normals.normals);
+        Z_Freep(&bsp->normals.normal_indices);
+#endif
         Z_Freep(&bsp->pvs_matrix);
         Z_Freep(&bsp->pvs2_matrix);
         Hunk_Free(&bsp->hunk);

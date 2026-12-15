@@ -93,6 +93,7 @@ typedef struct {
     in_view_angle_filter_t      view_filter;
     in_mouse_coalesce_stats_t   mouse_coalesce;
     in_late_look_t              late_look;
+    uint64_t                    last_late_look_us;
     int                         synth_dx;
     int                         synth_dy;
     bool                        synth_mouse_pending;
@@ -325,6 +326,9 @@ IN_Shutdown
 */
 void IN_Shutdown(void)
 {
+    if (in_enable) {
+        in_enable->changed = NULL;
+    }
     if (in_grab) {
         in_grab->changed = NULL;
     }
@@ -434,6 +438,8 @@ static kbutton_t    in_up, in_down;
 static kbutton_t    in_holster;
 // Kingpin +activate (maps to BUTTON_ACTIVATE == BIT(2) == BUTTON_HOLSTER)
 static kbutton_t    in_activate;
+static kbutton_t    in_gyro_hold;
+static kbutton_t    in_gyro_off;
 
 static kbutton_t *const in_all_buttons[] = {
     &in_klook, &in_mlook,
@@ -441,6 +447,7 @@ static kbutton_t *const in_all_buttons[] = {
     &in_lookup, &in_lookdown, &in_moveleft, &in_moveright,
     &in_strafe, &in_speed, &in_use, &in_attack,
     &in_up, &in_down, &in_holster, &in_activate,
+    &in_gyro_hold, &in_gyro_off,
 };
 
 static int          in_impulse;
@@ -570,6 +577,8 @@ void CL_ClearKeyCommandInputState(void)
     Q1_ImpulseQueue_Clear(&q1_impulse_queue);
     in_crouch_toggled = false;
     in_sprint_toggled = false;
+    IN_Gamepad_SetGyroHold(false);
+    IN_Gamepad_SetGyroRatchet(false);
 
     if (CL_Wheel_IsOpen()) {
         CL_Wheel_Close(false);
@@ -587,6 +596,8 @@ void CL_RemoveKeyCommandInputSource(int key)
             b->state &= ~1;
         }
     }
+    IN_Gamepad_SetGyroHold((in_gyro_hold.state & 1) != 0);
+    IN_Gamepad_SetGyroRatchet((in_gyro_off.state & 1) != 0);
 }
 
 void CL_ResetMouseInputState(uint32_t aux_mask)
@@ -696,11 +707,14 @@ void IN_LateLook_ApplyToView(float viewangles[3], float delta_pitch_offset, bool
         return;
 
     bool enabled = (in_lateLook && in_lateLook->integer != 0);
+    bool mlooking = (in_mlook.state & 1) != 0;
     if (!enabled || !allow_presentation ||
         (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) ||
         CL_Wheel_IsOpen() ||
         (in_strafe.state & 1) ||
-        (lookstrafe && lookstrafe->integer && !(in_mlook.state & 1))) {
+        !(mlooking || (freelook && freelook->integer)) ||
+        (lookstrafe && lookstrafe->integer && !mlooking) ||
+        (Com_GameIsQ1() && Q1_CSQC_IsActive())) {
         return;
     }
 
@@ -721,11 +735,15 @@ void IN_LateLook_ApplyToView(float viewangles[3], float delta_pitch_offset, bool
         got = true;
     }
     if (got && (dx || dy)) {
+        uint64_t now_us = Sys_Microseconds();
+        int elapsed_msec = 8;
+        if (input.last_late_look_us != 0 && now_us > input.last_late_look_us) {
+            uint64_t diff_ms = (now_us - input.last_late_look_us) / 1000ULL;
+            elapsed_msec = (int)Q_clip((int)diff_ms, 1, 100);
+        }
+        input.last_late_look_us = now_us;
         float dyaw = 0.0f, dpitch = 0.0f;
-        bool mlooking = (in_mlook.state & 1) != 0;
-        IN_TransformRawDeltaToAngles(dx, dy, 1, &dyaw, &dpitch, NULL);
-        if (!(mlooking || (freelook && freelook->integer)))
-            dpitch = 0.0f;
+        IN_TransformRawDeltaToAngles(dx, dy, elapsed_msec, &dyaw, &dpitch, NULL);
         IN_LateLook_AccumulateRaw(&input.late_look, dyaw, dpitch);
     }
 
@@ -762,12 +780,11 @@ static void IN_UpUp(void)
 }
 static void IN_DownDown(void)
 {
-    if (cl_crouch_toggle && cl_crouch_toggle->integer) {
-        if (!(in_down.state & 1)) {
-            in_crouch_toggled = !in_crouch_toggled;
-        }
-    }
+    bool was_down = (in_down.state & 1) != 0;
     KeyDown(&in_down);
+    if (!was_down && (in_down.state & 1) && cl_crouch_toggle && cl_crouch_toggle->integer) {
+        in_crouch_toggled = !in_crouch_toggled;
+    }
     CL_CheckInstantPacket();
 }
 static void IN_DownUp(void)
@@ -788,10 +805,10 @@ static void IN_Turn180_f(void)
 {
     IN_Gamepad_QueueSmoothYaw(180.0f, 0.0f);
 }
-static void IN_GyroHoldDown(void) { IN_Gamepad_SetGyroHold(true); }
-static void IN_GyroHoldUp(void) { IN_Gamepad_SetGyroHold(false); }
-static void IN_GyroOffDown(void) { IN_Gamepad_SetGyroRatchet(true); }
-static void IN_GyroOffUp(void) { IN_Gamepad_SetGyroRatchet(false); }
+static void IN_GyroHoldDown(void) { KeyDown(&in_gyro_hold); IN_Gamepad_SetGyroHold((in_gyro_hold.state & 1) != 0); }
+static void IN_GyroHoldUp(void) { KeyUp(&in_gyro_hold); IN_Gamepad_SetGyroHold((in_gyro_hold.state & 1) != 0); }
+static void IN_GyroOffDown(void) { KeyDown(&in_gyro_off); IN_Gamepad_SetGyroRatchet((in_gyro_off.state & 1) != 0); }
+static void IN_GyroOffUp(void) { KeyUp(&in_gyro_off); IN_Gamepad_SetGyroRatchet((in_gyro_off.state & 1) != 0); }
 static void IN_GyroResetHorizon_f(void)
 {
     float pitch = IN_FiniteOr(cl.viewangles[PITCH] + cl.frame.ps.pmove.delta_angles[PITCH], 0.0f);
@@ -815,12 +832,11 @@ static void IN_MoverightDown(void) { KeyDown(&in_moveright); }
 static void IN_MoverightUp(void) { KeyUp(&in_moveright); }
 static void IN_SpeedDown(void)
 {
-    if (cl_sprint_toggle && cl_sprint_toggle->integer) {
-        if (!(in_speed.state & 1)) {
-            in_sprint_toggled = !in_sprint_toggled;
-        }
-    }
+    bool was_down = (in_speed.state & 1) != 0;
     KeyDown(&in_speed);
+    if (!was_down && (in_speed.state & 1) && cl_sprint_toggle && cl_sprint_toggle->integer) {
+        in_sprint_toggled = !in_sprint_toggled;
+    }
 }
 static void IN_SpeedUp(void) { KeyUp(&in_speed); }
 static void IN_StrafeDown(void) { KeyDown(&in_strafe); }
@@ -1300,10 +1316,8 @@ static void CL_ClampPitch(void)
     cl.viewangles[PITCH] = angle - pitch;
 
     if (Com_GameIsBlendo() && cl.frame.ps.stats[KMQ2_STAT_VL_ON] > 0) {
-        float yaw = cl.frame.ps.pmove.delta_angles[YAW];
-        while (yaw >= 360.0f)
-            yaw -= 360.0f;
-        while (yaw < 0.0f)
+        float yaw = fmodf(IN_FiniteOr(cl.frame.ps.pmove.delta_angles[YAW], 0.0f), 360.0f);
+        if (yaw < 0.0f)
             yaw += 360.0f;
 
         float ymin = (float)(cl.frame.ps.stats[KMQ2_STAT_VL_BASE] - cl.frame.ps.stats[KMQ2_STAT_VL_RANGE]);
@@ -1347,14 +1361,12 @@ void CL_UpdateCmd(int msec)
         bool policy_ok = (cl.maxclients <= 1);
         bool onground = (cl.frame.ps.pmove.pm_flags & PMF_ON_GROUND) != 0;
         bool inwater = (cl.refdef.rdflags & RDF_UNDERWATER) != 0;
-        bool emit = IN_AutoHop_ShouldEmitJump(autohop_on, true, policy_ok,
-                                              onground, inwater, cl_autohop_prev_jump_q2);
-        cl_autohop_prev_jump_q2 = emit;
-        if (emit) {
+        /* Preview jump bit for local prediction without mutating cl_autohop_prev_jump_q2
+         * (state transitions happen strictly once per finalized command in CL_FinalizeCmd). */
+        if (IN_AutoHop_ShouldEmitJump(autohop_on, true, policy_ok,
+                                      onground, inwater, cl_autohop_prev_jump_q2)) {
             cl.cmd.buttons |= BUTTON_JUMP;
         }
-    } else {
-        cl_autohop_prev_jump_q2 = false;
     }
     if ((in_down.state & 3) || in_crouch_toggled)
         cl.cmd.buttons |= BUTTON_CROUCH;
@@ -1924,8 +1936,8 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
 
     float upspeed = cl_upspeed ? cl_upspeed->value : 200.0f;
     float up = 0.0f;
-    bool jump_held = ((in_up.state & 3) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
-    bool jump_hold_cont = ((in_up.state & 1) != 0) || ((cmd->buttons & BUTTON_JUMP) != 0);
+    bool jump_held = (in_up.state & 3) != 0;
+    bool jump_hold_cont = (in_up.state & 1) != 0;
     bool smartjump_on = (cl_smartjump && cl_smartjump->integer != 0);
     bool want_jump_btn = false;
     float jump_up_delta = 0.0f;

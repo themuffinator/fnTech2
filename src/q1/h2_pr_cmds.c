@@ -208,18 +208,35 @@ static void H2_PF_setclass(void)
     SZ_WriteByte(&q1_sv.reliable_datagram, new_class);
 }
 
+static bool H2_IsSafeToken(const char *s)
+{
+    if (!s || !s[0])
+        return false;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '/'))
+            return false;
+        if (p[0] == '.' && p[1] == '.')
+            return false;
+    }
+    return true;
+}
+
 /* #70: void(string mapname, optional string startspot) changelevel */
 static void H2_PF_changelevel(void)
 {
     if (q1_svs.changelevel_issued) {
         return;
     }
-    q1_svs.changelevel_issued = true;
 
     const char *mapname = Q1_G_STRING(Q1_OFS_PARM0);
     const char *startspot = (q1_pr.argc >= 2) ? Q1_G_STRING(Q1_OFS_PARM1) : "";
+    if (!H2_IsSafeToken(mapname)) {
+        return;
+    }
+    q1_svs.changelevel_issued = true;
 
-    if (startspot && startspot[0]) {
+    if (startspot && startspot[0] && H2_IsSafeToken(startspot)) {
         Cbuf_AddText(&cmd_buffer, va("changelevel %s %s\n", mapname, startspot));
     } else {
         Cbuf_AddText(&cmd_buffer, va("changelevel %s\n", mapname));
@@ -653,11 +670,12 @@ static void H2_PF_matchangletoslope(void)
 /* #100: void(float idx, float mode) updateinfoplaque */
 static void H2_PF_updateinfoplaque(void)
 {
-    unsigned idx = (unsigned)Q1_G_FLOAT(Q1_OFS_PARM0);
+    float raw_idx = Q1_G_FLOAT(Q1_OFS_PARM0);
     int mode = (int)Q1_G_FLOAT(Q1_OFS_PARM1);
-    if (idx >= 64u) {
+    if (!isfinite(raw_idx) || raw_idx < 0.0f || raw_idx >= 64.0f) {
         return;
     }
+    unsigned idx = (unsigned)raw_idx;
     uint32_t bit = 1u << (idx & 31u);
     if ((mode & 3) == 3) {
         return;

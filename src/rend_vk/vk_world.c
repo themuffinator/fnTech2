@@ -308,6 +308,8 @@ typedef struct {
     /* REND-06: Single-bounce planar reflection state (zero cost when inactive). */
     bool has_reflect_faces;
     bool has_portal_faces;
+    int *reflect_faces;
+    int num_reflect_faces;
     bool reflect_active;
     bool reflect_is_mirror;
     uint32_t reflect_drawframe;
@@ -5283,6 +5285,12 @@ static void VK_World_FreeBSP(void)
     VK_World_ClearWorldFaceMask();
     R_Liquids_ResetMap();
 
+    free(vk_world.reflect_faces);
+    vk_world.reflect_faces = NULL;
+    vk_world.num_reflect_faces = 0;
+    vk_world.has_reflect_faces = false;
+    vk_world.has_portal_faces = false;
+
     if (vk_world.bsp) {
         BSP_Free(vk_world.bsp);
         vk_world.bsp = NULL;
@@ -7226,15 +7234,29 @@ void VK_World_BeginRegistration(const char *map)
     R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
     vk_world.has_portal_faces = false;
-    for (int f = 0; f < loaded->numfaces; ++f) {
-        const mface_t *face = &loaded->faces[f];
-        const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
-            ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-        if (face->texinfo && (Q_stristr(face->texinfo->name, "mirror") ||
-                              Q_stristr(face->texinfo->name, "reflect") ||
-                              (fsc && fsc->mirror))) {
-            vk_world.has_reflect_faces = true;
-            break;
+    {
+        int cand_count = 0;
+        for (int f = 0; f < loaded->numfaces; ++f) {
+            const mface_t *face = &loaded->faces[f];
+            if (!face->plane || !face->texinfo || face->numsurfedges < 3)
+                continue;
+            const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+                ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+            const char *tname = face->texinfo->name;
+            const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+            const bool is_mirror = Q_stristr(tname, "mirror") ||
+                                   Q_stristr(tname, "reflect") ||
+                                   (fsc && fsc->mirror);
+            const bool is_portal = (fsc && (fsc->portal || fsc->camera_target[0])) ||
+                                   (fmat && (fmat->portal || fmat->camera_target[0])) ||
+                                   Q_stristr(tname, "portal") != NULL ||
+                                   Q_stristr(tname, "camera") != NULL ||
+                                   Q_stristr(tname, "monitor") != NULL;
+            const bool is_water = (face->texinfo->draw_flags & SURF_WARP) != 0;
+            if (is_mirror)
+                vk_world.has_reflect_faces = true;
+            if (is_portal)
+                vk_world.has_portal_faces = true;
         }
     }
     if (!VK_World_BuildWorldFaceMask(vk_world.bsp)) {
@@ -9178,8 +9200,18 @@ void VK_World_RenderFrame(const refdef_t *fd) {
                              fd, 1.0f, target_w, target_h,
                              0, 0, target_w, target_h, false,
                              depth_ok, znear_liq, zfar_liq, &liq_u);
+      /* Non-linear swapchain scene copy extracts only the active 4:3 crop rect
+       * into liquid_scene_image; pass crop origin so gl_FragCoord.xy aligns. */
+      float liq_crop_x = 0.0f;
+      float liq_crop_y = 0.0f;
+      if (!VK_IsLinearPipeline() && R_CropActive() && vk_world.ctx) {
+        const int32_t max_cx = max(0, (int32_t)vk_world.ctx->swapchain.extent.width - target_w);
+        const int32_t max_cy = max(0, (int32_t)vk_world.ctx->swapchain.extent.height - target_h);
+        liq_crop_x = (float)max(0, min(r_config.crop_x, max_cx));
+        liq_crop_y = (float)max(0, min(r_config.crop_y, max_cy));
+      }
       VK_Shadow_SetLiquidParams(&liq_u, vk_world.frame_push.view_proj,
-                                reflect_plane_z);
+                                reflect_plane_z, liq_crop_x, liq_crop_y);
 
       R_Liquids_EnsureCameraUnderwaterVolume(vk_world.bsp, fd->vieworg, cam_in_liquid);
       int vol_count = 0;

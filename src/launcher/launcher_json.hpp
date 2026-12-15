@@ -56,6 +56,9 @@ public:
 	const Value *Find( const char *key ) const;
 	// Replaces an existing member or appends a new one. Turns a null into an object.
 	Value &Set( const std::string &key, Value value );
+	// Fast O(1) helpers for parsers that maintain their own key index.
+	std::size_t AppendMember( std::string key, Value value );
+	void SetAt( std::size_t index, Value value );
 
 private:
 	Type type_ = Type::Null;

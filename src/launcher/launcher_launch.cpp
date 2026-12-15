@@ -31,6 +31,9 @@ General Public License, version 2 or (at your option) any later version.
 #include <unistd.h>
 #endif
 
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 #ifndef FNTECH2_LAUNCHER_CLIENT_NAME
 #define FNTECH2_LAUNCHER_CLIENT_NAME "fntech2"
 #endif
@@ -67,6 +70,28 @@ bool HasControl(const std::string &text)
         if (c < 32 || c == 127) return true;
     }
     return false;
+}
+
+bool IsSafeMapName(const std::string &map)
+{
+    if (map.empty() || map.size() > 128) return false;
+    if (map[0] == '+' || map[0] == '-' || map[0] == '/' || map[0] == '.') return false;
+    if (map.find("..") != std::string::npos || map.find("//") != std::string::npos ||
+        map.find("/*") != std::string::npos) {
+        return false;
+    }
+    for (unsigned char c : map) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool IsEarlySetCommand(const std::string &token)
+{
+    return fs::EqualsNoCase(token, "+set") || fs::EqualsNoCase(token, "+seta") ||
+           fs::EqualsNoCase(token, "+sets") || fs::EqualsNoCase(token, "+setu");
 }
 
 std::string ProtectComment(const std::string &token)
@@ -200,8 +225,7 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         arguments.insert(arguments.end(), { "+set", "skill", std::to_string(request.skill) });
     }
     if (!request.map.empty()) {
-        if (HasControl(request.map) || request.map.find_first_of("\"\\:; \t\r\n") != std::string::npos ||
-            request.map[0] == '/' || request.map.find("..") != std::string::npos) {
+        if (!IsSafeMapName(request.map)) {
             arguments.clear();
             return Fail(error, "The map name is not one the engine accepts.");
         }
@@ -212,7 +236,12 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         arguments.clear();
         return false;
     }
-    for (std::string &token : extra) arguments.push_back(ProtectComment(token));
+    for (std::size_t i = 0; i < extra.size(); ++i) {
+        // Com_AddEarlyCommands reads +set/+seta/+sets/+setu values verbatim from argv[],
+        // so wrapping URL values in quotes would corrupt them on POSIX; only protect late commands.
+        const bool isSetValue = (i >= 2 && IsEarlySetCommand(extra[i - 2]));
+        arguments.push_back(isSetValue ? extra[i] : ProtectComment(extra[i]));
+    }
     int commands = 0;
     for (const std::string &argument : arguments) {
         if (!argument.empty() && argument[0] == '+') ++commands;
@@ -236,10 +265,31 @@ std::string JoinCommandLine(const std::vector<std::string> &arguments)
     std::string line;
     for (const std::string &argument : arguments) {
         if (!line.empty()) line += ' ';
-        const bool quote = NeedsQuotes(argument) && argument.find('"') == std::string::npos;
-        if (quote) line += '"';
-        line += argument;
-        if (quote) line += '"';
+        const bool hasQuote = argument.find('"') != std::string::npos;
+        const bool quote = NeedsQuotes(argument) || hasQuote;
+        if (!quote) {
+            line += argument;
+            continue;
+        }
+        line += '"';
+        std::size_t backslashes = 0;
+        for (const char ch : argument) {
+            if (ch == '\\') {
+                ++backslashes;
+            } else if (ch == '"') {
+                line.append(backslashes * 2 + 1, '\\');
+                line += '"';
+                backslashes = 0;
+            } else {
+                if (backslashes) {
+                    line.append(backslashes, '\\');
+                    backslashes = 0;
+                }
+                line += ch;
+            }
+        }
+        if (backslashes) line.append(backslashes * 2, '\\');
+        line += '"';
     }
     return line;
 }
@@ -496,6 +546,7 @@ GameProcess::~GameProcess()
 double GameProcess::Seconds() const
 {
     if (!started_) return 0.0;
+    if (finished_) return finishedSeconds_;
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt_).count();
 }
 
@@ -550,6 +601,7 @@ bool GameProcess::Running()
     if (WaitForSingleObject(static_cast<HANDLE>(process_), 0) == WAIT_TIMEOUT) return true;
     DWORD code = 0;
     if (GetExitCodeProcess(static_cast<HANDLE>(process_), &code)) exitCode_ = int(code);
+    finishedSeconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt_).count();
     finished_ = true;
     Close();
     return false;
@@ -602,8 +654,29 @@ bool GameProcess::Start(const stdfs::path &engine, const std::vector<std::string
         if (!directory.empty() && chdir(directory.c_str()) != 0) {
             code = errno;
         } else {
-            for (int descriptor = 3; descriptor < descriptorLimit; ++descriptor) {
-                if (descriptor != report[1]) fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+            bool closedViaProc = false;
+#if defined(__linux__)
+            DIR *fdDir = opendir("/proc/self/fd");
+            if (fdDir) {
+                const int dirFd = dirfd(fdDir);
+                while (struct dirent *de = readdir(fdDir)) {
+                    if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+                    int fd = 0;
+                    for (const char *p = de->d_name; *p >= '0' && *p <= '9'; ++p) {
+                        fd = fd * 10 + (*p - '0');
+                    }
+                    if (fd >= 3 && fd != report[1] && fd != dirFd) {
+                        fcntl(fd, F_SETFD, FD_CLOEXEC);
+                    }
+                }
+                closedir(fdDir);
+                closedViaProc = true;
+            }
+#endif
+            if (!closedViaProc) {
+                for (int descriptor = 3; descriptor < descriptorLimit; ++descriptor) {
+                    if (descriptor != report[1]) fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+                }
             }
             execv(image.c_str(), argv.data());
             code = errno;
@@ -621,12 +694,13 @@ bool GameProcess::Start(const stdfs::path &engine, const std::vector<std::string
     close(report[0]);
     if (received == ssize_t(sizeof(childError))) {
         int status = 0;
-        waitpid(pid, &status, 0);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         return Fail(error, std::string("Cannot start the engine: ") + std::strerror(childError) + ".");
     }
     pid_ = long(pid);
     started_ = true;
     finished_ = false;
+    finishedSeconds_ = 0.0;
     startedAt_ = std::chrono::steady_clock::now();
     if (error) error->clear();
     return true;
@@ -636,11 +710,15 @@ bool GameProcess::Running()
 {
     if (!started_ || finished_) return false;
     int status = 0;
-    const pid_t result = waitpid(pid_t(pid_), &status, WNOHANG);
+    pid_t result;
+    do {
+        result = waitpid(pid_t(pid_), &status, WNOHANG);
+    } while (result < 0 && errno == EINTR);
     if (result == 0) return true;
     if (result == pid_t(pid_)) {
         exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 0;
     }
+    finishedSeconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt_).count();
     finished_ = true;
     return false;
 }

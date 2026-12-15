@@ -383,6 +383,13 @@ void TestJsonAndVdf()
     const vdf::Node *folders = root.Find("libraryfolders");
     CHECK(folders && folders->block && folders->children.size() == 1);
     CHECK(folders->children[0].Get("path") == "E:\\SteamLibrary");
+
+    // UTF-8 BOM prefix in Steam libraryfolders.vdf must parse cleanly.
+    vdf::Node bomRoot;
+    CHECK(vdf::Parse("\xEF\xBB\xBF\"libraryfolders\"\n{\n \"0\" { \"path\" \"D:\\\\Games\" }\n}\n", bomRoot));
+    const vdf::Node *bomFolders = bomRoot.Find("libraryfolders");
+    CHECK(bomFolders && bomFolders->block && bomFolders->children.size() == 1);
+    CHECK(bomFolders->children[0].Get("path") == "D:\\Games");
 }
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
@@ -792,12 +799,17 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     CHECK(JoinCommandLine(args) ==
           "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +map xswamp");
 
-    // Reject traversal or invalid map names and out-of-range skill levels.
+    // Reject traversal, command injection ('+'), invalid map names, and out-of-range skill levels.
     req.map = "../evil";
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.map = "base1+quit";
     CHECK(!BuildArguments(req, args, &error) && !error.empty());
     req.map = "xswamp";
     req.skill = 9;
     CHECK(!BuildArguments(req, args, &error) && !error.empty());
+
+    // Windows CRT argument quoting doubles trailing backslashes before closing quote.
+    CHECK(JoinCommandLine({ "C:\\My Games\\" }) == "\"C:\\My Games\\\\\"");
 
     Settings s;
     s.theme = Theme::Dark;

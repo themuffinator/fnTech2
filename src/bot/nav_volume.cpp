@@ -284,6 +284,23 @@ int32_t NavVolumeGraph::FindNearestCell(const Vec3 &pos, float maxRadius, bool w
     int32_t best = kInvalidNode;
     float bestDistSq = std::numeric_limits<float>::max();
 
+    const uint64_t side = static_cast<uint64_t>(stepRange) * 2u + 1u;
+    const uint64_t gridProbes = side * side * side;
+    if (cells_.size() <= gridProbes) {
+        for (size_t i = 0; i < cells_.size(); ++i) {
+            const NavVolumeCell &cell = cells_[i];
+            if (waterOnly && !(cell.contents & BOT_CONTENTS_WATER)) {
+                continue;
+            }
+            const float d2 = DistSq(pos, cell.center);
+            if (d2 <= rSq && d2 < bestDistSq) {
+                bestDistSq = d2;
+                best = static_cast<int32_t>(i);
+            }
+        }
+        return best;
+    }
+
     for (int32_t dz = -stepRange; dz <= stepRange; ++dz) {
         for (int32_t dy = -stepRange; dy <= stepRange; ++dy) {
             for (int32_t dx = -stepRange; dx <= stepRange; ++dx) {

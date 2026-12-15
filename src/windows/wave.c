@@ -112,12 +112,20 @@ static sndinitstat_t WAVE_Init(void)
     dma.channels = 2;
     dma.samplebits = 16;
 
-    if (s_khz->integer == 44)
+    switch (s_khz->integer) {
+    case 48:
+        dma.speed = 48000;
+        break;
+    case 44:
         dma.speed = 44100;
-    else if (s_khz->integer == 22)
+        break;
+    case 22:
         dma.speed = 22050;
-    else
+        break;
+    default:
         dma.speed = 11025;
+        break;
+    }
 
     memset(&format, 0, sizeof(format));
     format.wFormatTag = WAVE_FORMAT_PCM;
@@ -138,7 +146,8 @@ static sndinitstat_t WAVE_Init(void)
             return SIS_FAILURE;
         }
 
-        if (MessageBoxA(NULL,
+        if (Com_IsHeadless() ||
+            MessageBoxA(NULL,
                         "The sound hardware is in use by another app.\n\n"
                         "Select Retry to try to start sound again or Cancel to run " PRODUCT " with no sound.",
                         "Sound not available",

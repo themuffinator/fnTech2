@@ -11,9 +11,17 @@ General Public License, version 2 or (at your option) any later version.
 #include "launcher_json.hpp"
 
 #include <cmath>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <locale>
+#include <sstream>
+#include <unordered_map>
+#if defined(_MSC_VER) || (defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L)
+#include <charconv>
+#define LAUNCHER_JSON_HAS_FP_CHARCONV 1
+#endif
 
 namespace fntech2::launcher::json {
 
@@ -108,6 +116,7 @@ private:
 			out = std::move( object );
 			return true;
 		}
+		std::unordered_map<std::string, std::size_t> keyIndex;
 		for ( ;; ) {
 			SkipSpace();
 			if ( pos_ >= text_.size() || text_[pos_] != '"' ) return Fail( "expected a member name" );
@@ -119,7 +128,13 @@ private:
 			SkipSpace();
 			Value member;
 			if ( !ParseValue( member, depth + 1 ) ) return false;
-			object.Set( key, std::move( member ) );
+			auto it = keyIndex.find( key );
+			if ( it != keyIndex.end() ) {
+				object.SetAt( it->second, std::move( member ) );
+			} else {
+				const std::size_t idx = object.AppendMember( std::move( key ), std::move( member ) );
+				keyIndex.emplace( object.Members()[idx].first, idx );
+			}
 			SkipSpace();
 			if ( pos_ >= text_.size() ) return Fail( "unterminated object" );
 			if ( text_[pos_] == ',' ) {
@@ -279,8 +294,18 @@ private:
 			if ( !digit() ) return Fail( "invalid number" );
 			while ( digit() ) ++pos_;
 		}
+		double value = 0.0;
+#ifdef LAUNCHER_JSON_HAS_FP_CHARCONV
+		const char *first = text_.data() + start;
+		const char *last = text_.data() + pos_;
+		const auto res = std::from_chars( first, last, value );
+		if ( res.ec != std::errc() || res.ptr != last ) return Fail( "number out of range" );
+#else
 		const std::string literal = text_.substr( start, pos_ - start );
-		const double value = std::strtod( literal.c_str(), nullptr );
+		std::istringstream iss( literal );
+		iss.imbue( std::locale::classic() );
+		if ( !( iss >> value ) ) return Fail( "number out of range" );
+#endif
 		if ( !std::isfinite( value ) ) return Fail( "number out of range" );
 		out = Value::Number( value );
 		return true;
@@ -325,14 +350,26 @@ void WriteString( std::string &out, const std::string &value )
 
 void WriteNumber( std::string &out, double value )
 {
-	char buffer[40];
-	// Integers within double precision print exactly, without a fraction.
+	char buffer[64];
+	// Integers within exact double range print directly with zero locale dependence.
 	if ( std::fabs( value ) < 9007199254740992.0 && value == std::floor( value ) ) {
-		std::snprintf( buffer, sizeof( buffer ), "%.0f", value );
-	} else {
-		std::snprintf( buffer, sizeof( buffer ), "%.17g", value );
+		const std::int64_t iv = static_cast<std::int64_t>( value );
+		std::snprintf( buffer, sizeof( buffer ), "%" PRId64, iv );
+		out += buffer;
+		return;
 	}
-	out += buffer;
+#ifdef LAUNCHER_JSON_HAS_FP_CHARCONV
+	const auto res = std::to_chars( buffer, buffer + sizeof( buffer ) - 1, value );
+	if ( res.ec == std::errc() ) {
+		out.append( buffer, static_cast<std::size_t>( res.ptr - buffer ) );
+		return;
+	}
+#endif
+	std::ostringstream oss;
+	oss.imbue( std::locale::classic() );
+	oss.precision( 17 );
+	oss << value;
+	out += oss.str();
 }
 
 void Write( std::string &out, const Value &value, bool pretty, int depth )
@@ -477,6 +514,20 @@ Value &Value::Set( const std::string &key, Value value )
 	}
 	members_.emplace_back( key, std::move( value ) );
 	return members_.back().second;
+}
+
+std::size_t Value::AppendMember( std::string key, Value value )
+{
+	if ( type_ == Type::Null ) type_ = Type::Object;
+	members_.emplace_back( std::move( key ), std::move( value ) );
+	return members_.size() - 1;
+}
+
+void Value::SetAt( std::size_t index, Value value )
+{
+	if ( type_ == Type::Object && index < members_.size() ) {
+		members_[index].second = std::move( value );
+	}
 }
 
 bool Parse( const std::string &text, Value &out, std::string *error )

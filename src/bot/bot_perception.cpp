@@ -58,36 +58,36 @@ Vec3 BotEyePos(const bot_entity_snapshot_t &snap) {
 } // namespace
 
 void VisRowCache::Clear() {
-    for (auto &e : entries_) {
-        e.cluster = -1;
-        e.rowBytes = 0;
-        e.stamp = 0;
+    for (auto &t : tags_) {
+        t.cluster = -1;
+        t.rowBytes = 0;
+        t.stamp = 0;
     }
     stampCounter_ = 0;
 }
 
-const VisRowCache::Entry *VisRowCache::FetchRow(const bot_world_bridge_t &bridge,
-                                                int32_t cluster,
-                                                bool phs,
-                                                bot_nav_stats_t *stats) {
+int VisRowCache::FetchRowSlot(const bot_world_bridge_t &bridge,
+                              int32_t cluster,
+                              bool phs,
+                              bot_nav_stats_t *stats) {
     if (cluster < 0 || !bridge.cluster_vis_row) {
-        return nullptr;
+        return -1;
     }
 
     size_t lruSlot = 0;
     uint32_t oldestStamp = 0xFFFFFFFFu;
 
     for (size_t i = 0; i < kSlots; ++i) {
-        Entry &e = entries_[i];
-        if (e.cluster == cluster && e.phs == phs && e.rowBytes > 0) {
-            e.stamp = ++stampCounter_;
+        Tag &t = tags_[i];
+        if (t.cluster == cluster && t.phs == phs && t.rowBytes > 0) {
+            t.stamp = ++stampCounter_;
             if (stats) {
                 ++stats->pvs_cache_hits;
             }
-            return &e;
+            return static_cast<int>(i);
         }
-        if (e.cluster < 0 || e.stamp < oldestStamp) {
-            oldestStamp = e.stamp;
+        if (t.cluster < 0 || t.stamp < oldestStamp) {
+            oldestStamp = t.stamp;
             lruSlot = i;
         }
     }
@@ -96,20 +96,20 @@ const VisRowCache::Entry *VisRowCache::FetchRow(const bot_world_bridge_t &bridge
         ++stats->pvs_cache_misses;
     }
 
-    Entry &slot = entries_[lruSlot];
+    Tag &slot = tags_[lruSlot];
     size_t rowBytes = 0;
     if (!bridge.cluster_vis_row(bridge.user_data, cluster, phs,
-                                slot.bits.data(), slot.bits.size(), &rowBytes) ||
+                                bits_[lruSlot].data(), bits_[lruSlot].size(), &rowBytes) ||
         rowBytes == 0) {
         slot.cluster = -1;
         slot.rowBytes = 0;
-        return nullptr;
+        return -1;
     }
     slot.cluster = cluster;
     slot.phs = phs;
     slot.rowBytes = rowBytes;
     slot.stamp = ++stampCounter_;
-    return &slot;
+    return static_cast<int>(lruSlot);
 }
 
 bool VisRowCache::InVisFromCluster(const bot_world_bridge_t &bridge,
@@ -133,11 +133,11 @@ bool VisRowCache::InVisFromCluster(const bot_world_bridge_t &bridge,
         if (bridge.areas_connected && !bridge.areas_connected(bridge.user_data, area1, area2)) {
             return false;
         }
-        const Entry *row = FetchRow(bridge, c1, phs, stats);
-        if (row) {
+        const int slot = FetchRowSlot(bridge, c1, phs, stats);
+        if (slot >= 0) {
             const size_t byteIdx = static_cast<size_t>(c2 >> 3);
-            if (byteIdx < row->rowBytes) {
-                return (row->bits[byteIdx] & (1u << (c2 & 7))) != 0;
+            if (byteIdx < tags_[static_cast<size_t>(slot)].rowBytes) {
+                return (bits_[static_cast<size_t>(slot)][byteIdx] & (1u << (c2 & 7))) != 0;
             }
         }
     }
@@ -335,6 +335,15 @@ void UpdateBotPerception(BotAgent &bot,
         return &slot;
     };
 
+    auto findEnemy = [&](int32_t entnum) -> EnemyMemorySlot * {
+        for (uint32_t i = 0; i < bot.enemyCount; ++i) {
+            if (bot.enemies[i].entnum == entnum) {
+                return &bot.enemies[i];
+            }
+        }
+        return nullptr;
+    };
+
     /* Mark all existing slots non-fresh before refresh */
     for (uint32_t i = 0; i < bot.enemyCount; ++i) {
         bot.enemies[i].losFresh = false;
@@ -343,53 +352,46 @@ void UpdateBotPerception(BotAgent &bot,
     /* Prioritize current enemy first for LOS trace budget, then round-robin others */
     std::array<int32_t, 64> candidateEnts{};
     uint32_t candCount = 0;
-
-    auto appendCand = [&](int32_t entnum) {
-        if (candCount >= candidateEnts.size()) {
-            return;
-        }
-        for (uint32_t i = 0; i < candCount; ++i) {
-            if (candidateEnts[i] == entnum) {
-                return;
-            }
-        }
-        candidateEnts[candCount++] = entnum;
-    };
+    int32_t prioEnt0 = -1;
+    int32_t prioEnt1 = -1;
 
     if (bot.currentEnemyEnt > 0) {
         if (const bot_entity_snapshot_t *ce = cache.Find(bot.currentEnemyEnt)) {
             if (IsHostile(bot.self, *ce, mode)) {
-                appendCand(ce->entnum);
+                prioEnt0 = ce->entnum;
+                candidateEnts[candCount++] = prioEnt0;
             }
         }
     }
-    if (bot.lastAttackerEnt > 0 && (now - bot.lastDamageTime) < 2.5f) {
+    if (bot.lastAttackerEnt > 0 && bot.lastAttackerEnt != prioEnt0 && (now - bot.lastDamageTime) < 2.5f) {
         if (const bot_entity_snapshot_t *ae = cache.Find(bot.lastAttackerEnt)) {
             if (IsHostile(bot.self, *ae, mode)) {
-                appendCand(ae->entnum);
+                prioEnt1 = ae->entnum;
+                candidateEnts[candCount++] = prioEnt1;
             }
         }
     }
 
     const size_t playerCount = cache.players.size();
-    for (size_t k = 0; k < playerCount; ++k) {
+    for (size_t k = 0; k < playerCount && candCount < candidateEnts.size(); ++k) {
         const size_t idx = (k + bot.losRoundRobin) % playerCount;
         const bot_entity_snapshot_t &p = cache.all[static_cast<size_t>(cache.players[idx])];
-        if (IsHostile(bot.self, p, mode)) {
-            appendCand(p.entnum);
+        if (p.entnum != prioEnt0 && p.entnum != prioEnt1 && IsHostile(bot.self, p, mode)) {
+            candidateEnts[candCount++] = p.entnum;
         }
     }
     const size_t monCount = cache.monsters.size();
-    for (size_t k = 0; k < monCount; ++k) {
+    for (size_t k = 0; k < monCount && candCount < candidateEnts.size(); ++k) {
         const size_t idx = (k + bot.losRoundRobin) % monCount;
         const bot_entity_snapshot_t &m = cache.all[static_cast<size_t>(cache.monsters[idx])];
-        if (IsHostile(bot.self, m, mode)) {
-            appendCand(m.entnum);
+        if (m.entnum != prioEnt0 && m.entnum != prioEnt1 && IsHostile(bot.self, m, mode)) {
+            candidateEnts[candCount++] = m.entnum;
         }
     }
     ++bot.losRoundRobin;
 
     const float refreshInterval = 1.0f / std::max(4.0f, bot.traits.losRefreshHz);
+    const float currentRefreshInterval = std::min(refreshInterval, 0.075f);
     int32_t myArea = 0;
     int32_t myCluster = -1;
     if (bridge.cluster_for_point && bridge.cluster_vis_row) {
@@ -425,37 +427,40 @@ void UpdateBotPerception(BotAgent &bot,
             continue;
         }
 
-        EnemyMemorySlot *mem = upsertEnemy(target->entnum);
-        if (!mem) {
-            continue;
-        }
-
-        const bool needTrace = isCurrent || isRecentAttacker ||
-                               (now - mem->lastLosCheckTime) >= refreshInterval;
+        EnemyMemorySlot *mem = findEnemy(target->entnum);
+        const float minInterval = isCurrent ? currentRefreshInterval : refreshInterval;
+        const bool needTrace = !mem || isRecentAttacker ||
+                               (now - mem->lastLosCheckTime) >= minInterval;
         if (needTrace && losBudgetRemaining > 0) {
             Vec3 aimPt{};
             const bool vis = CheckMultiPointVisibility(bridge, myEye, bot.entnum, *target,
                                                        losBudgetRemaining, stats, aimPt);
-            mem->lastLosCheckTime = now;
             if (vis) {
-                if (!mem->losVisible) {
-                    mem->firstDetectedTime = now;
+                if (!mem) {
+                    mem = upsertEnemy(target->entnum);
                 }
-                mem->losVisible = true;
-                mem->losFresh = true;
-                mem->lastSeenPos = tPos;
-                mem->lastSeenVel = Vec3{target->velocity};
-                mem->visibleAimPoint = aimPt;
-                mem->lastSeenTime = now;
-                mem->lastHealth = static_cast<float>(target->health > 0 ? target->health : 100);
-                mem->hasQuad = target->has_quad;
-                mem->isMonster = (target->categories & BOT_ENTCAT_MONSTER) != 0;
-                mem->onGround = target->on_ground;
-            } else {
+                if (mem) {
+                    mem->lastLosCheckTime = now;
+                    if (!mem->losVisible) {
+                        mem->firstDetectedTime = now;
+                    }
+                    mem->losVisible = true;
+                    mem->losFresh = true;
+                    mem->lastSeenPos = tPos;
+                    mem->lastSeenVel = Vec3{target->velocity};
+                    mem->visibleAimPoint = aimPt;
+                    mem->lastSeenTime = now;
+                    mem->lastHealth = static_cast<float>(target->health > 0 ? target->health : 100);
+                    mem->hasQuad = target->has_quad;
+                    mem->isMonster = (target->categories & BOT_ENTCAT_MONSTER) != 0;
+                    mem->onGround = target->on_ground;
+                }
+            } else if (mem) {
+                mem->lastLosCheckTime = now;
                 mem->losVisible = false;
                 mem->losFresh = false;
             }
-        } else {
+        } else if (mem) {
             /* Cached LOS sustains awareness (<0.65s) but NEVER sets losFresh (no blind fire) */
             if (mem->losVisible && (now - mem->lastSeenTime) > 0.65f) {
                 mem->losVisible = false;
@@ -508,6 +513,9 @@ void UpdateBotPerception(BotAgent &bot,
         const bot_entity_snapshot_t *snap = cache.Find(m.entnum);
         if (!snap || !IsHostile(bot.self, *snap, mode) || (now - m.lastSeenTime) > 6.0f) {
             continue;
+        }
+        if (m.losVisible && (now - m.lastSeenTime) > 0.65f) {
+            m.losVisible = false;
         }
 
         const float dist = std::max(32.0f, Dist(myOrigin, m.lastSeenPos));

@@ -725,19 +725,21 @@ void Sys_ApplyConsoleTheme(void)
         if (Com_GameIcon_RenderRGBA(profile, FNTECH2_ICON_MODE_BUILTIN, install_dir, 64, rgba_big)) {
             HICON hbig = sys_create_hicon_from_rgba(rgba_big, 64);
             if (hbig) {
-                if (sys_console_icon_big)
-                    DestroyIcon(sys_console_icon_big);
+                HICON old_big = sys_console_icon_big;
                 sys_console_icon_big = hbig;
                 SendMessageA(con_wnd, WM_SETICON, ICON_BIG, (LPARAM)hbig);
+                if (old_big)
+                    DestroyIcon(old_big);
             }
         }
         if (Com_GameIcon_RenderRGBA(profile, FNTECH2_ICON_MODE_BUILTIN, install_dir, 32, rgba_sm)) {
             HICON hsm = sys_create_hicon_from_rgba(rgba_sm, 32);
             if (hsm) {
-                if (sys_console_icon_small)
-                    DestroyIcon(sys_console_icon_small);
+                HICON old_sm = sys_console_icon_small;
                 sys_console_icon_small = hsm;
                 SendMessageA(con_wnd, WM_SETICON, ICON_SMALL, (LPARAM)hsm);
+                if (old_sm)
+                    DestroyIcon(old_sm);
             }
         }
         Z_Free(rgba_big);
@@ -877,18 +879,18 @@ static void Sys_InstallService_f(void)
 
     Q_concat(serviceName, sizeof(serviceName), PRODUCT " - ", Cmd_Argv(1));
 
-    length = GetModuleFileNameA(NULL, servicePath, sizeof(servicePath) - 1);
-    if (!length) {
+    char exePath[MAX_PATH];
+    length = GetModuleFileNameA(NULL, exePath, sizeof(exePath));
+    if (!length || length >= sizeof(exePath)) {
         Com_EPrintf("Couldn't get module file name: %s\n", Sys_ErrorString(GetLastError()));
         goto fail;
     }
     commandline = Cmd_RawArgsFrom(2);
-    if (length + strlen(commandline) + 10 > sizeof(servicePath) - 1) {
+    if (Q_snprintf(servicePath, sizeof(servicePath), "\"%s\" -service %s",
+                   exePath, commandline) >= sizeof(servicePath)) {
         Com_Printf("Oversize service command line.\n");
         goto fail;
     }
-    strcpy(servicePath + length, " -service ");
-    strcpy(servicePath + length + 10, commandline);
 
     service = CreateServiceA(scm, serviceName, serviceName, SERVICE_START,
                              SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
@@ -1290,7 +1292,11 @@ unsigned Sys_Milliseconds(void)
 {
     LARGE_INTEGER tm;
     QueryPerformanceCounter(&tm);
-    return (unsigned)(tm.QuadPart * 1000ULL / timer_freq.QuadPart);
+    const uint64_t q = (uint64_t)tm.QuadPart;
+    const uint64_t f = (uint64_t)timer_freq.QuadPart;
+    if (!f)
+        return 0u;
+    return (unsigned)((q / f) * 1000ULL + ((q % f) * 1000ULL) / f);
 }
 
 uint64_t Sys_Microseconds(void)
@@ -1673,7 +1679,7 @@ bool Steam_GetInstallationPath(char *out_dir, size_t out_dir_length)
 
     if (status != ERROR_SUCCESS) {
         if (status != ERROR_FILE_NOT_FOUND) // ERROR_FILE_NOT_FOUND may just mean Steam's not installed
-            Com_WPrintf("Error %lu finding Steam installation.\n", GetLastError());
+            Com_WPrintf("Error %lu finding Steam installation.\n", (unsigned long)status);
         return false;
     }
 
@@ -1693,7 +1699,8 @@ static bool find_gog_installation_path(const char *app_id, char *out_dir, size_t
 #endif
 
     if (status != ERROR_SUCCESS) {
-        Com_WPrintf("Error %lu finding GOG installation.\n", GetLastError());
+        if (status != ERROR_FILE_NOT_FOUND)
+            Com_WPrintf("Error %lu finding GOG installation.\n", (unsigned long)status);
         return result;
     }
 
@@ -1706,43 +1713,48 @@ static bool find_gog_installation_path(const char *app_id, char *out_dir, size_t
 
 static bool find_gog_installation_path_rr(rerelease_mode_t rr_mode, char *out_dir, size_t out_dir_length)
 {
-    if (com_rerelease->integer != RERELEASE_MODE_YES)
+    if (rr_mode != RERELEASE_MODE_YES || com_rerelease->integer != RERELEASE_MODE_YES)
         return false;
     return find_gog_installation_path(QUAKE_II_GOG_RERELEASE_APP_ID, out_dir, out_dir_length);
 }
 
 static bool find_gog_installation_path_classic(rerelease_mode_t rr_mode, char *out_dir, size_t out_dir_length)
 {
-    if (com_rerelease->integer != RERELEASE_MODE_NO)
+    if (rr_mode != RERELEASE_MODE_NO || com_rerelease->integer != RERELEASE_MODE_NO)
         return false;
     return find_gog_installation_path(QUAKE_II_GOG_CLASSIC_APP_ID, out_dir, out_dir_length);
 }
 
 static bool find_xbox_installation_path(rerelease_mode_t rr_mode, char *out_dir, size_t out_dir_length)
 {
-    if (com_rerelease->integer != RERELEASE_MODE_YES)
+    if (rr_mode != RERELEASE_MODE_YES || com_rerelease->integer != RERELEASE_MODE_YES)
         return false;
-    if (!IsWindows8Point1OrGreater())
+    if (!out_dir || out_dir_length == 0 || !IsWindows8Point1OrGreater())
         return false;
 
     const PCWSTR family_name = QUAKE_II_XBOX_FAMILY_NAME;
 
     WCHAR buffer[MAX_PATH];
-    PWSTR packageNames[1];
+    PWSTR packageNames[1] = { NULL };
     uint32_t num_packages = 1, buffer_length = MAX_PATH;
     LONG result = GetPackagesByPackageFamily(family_name, &num_packages, packageNames, &buffer_length, buffer);
 
-    if (result)
+    if (result != ERROR_SUCCESS || num_packages == 0 || !packageNames[0])
         return false;
 
     WCHAR path[MAX_PATH];
     uint32_t pathLength = MAX_PATH;
     result = GetPackagePathByFullName(packageNames[0], &pathLength, path);
     
-    if (result)
+    if (result != ERROR_SUCCESS || pathLength == 0)
         return false;
 
-    WideCharToMultiByte(CP_ACP, 0, path, pathLength, out_dir, out_dir_length, NULL, NULL);
+    path[MAX_PATH - 1] = L'\0';
+    int written = WideCharToMultiByte(CP_UTF8, 0, path, -1, out_dir, (int)out_dir_length, NULL, NULL);
+    if (written <= 0)
+        return false;
+
+    FS_NormalizePath(out_dir);
     return true;
 }
 

@@ -73,7 +73,11 @@ static uint64_t bridge_microseconds(void *ud)
         QueryPerformanceFrequency(&freq);
     }
     QueryPerformanceCounter(&now);
-    return (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)freq.QuadPart);
+    const uint64_t q = (uint64_t)now.QuadPart;
+    const uint64_t f = (uint64_t)freq.QuadPart;
+    if (f == 0)
+        return 0;
+    return (q / f) * 1000000ULL + ((q % f) * 1000000ULL) / f;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -549,7 +553,151 @@ typedef struct {
     bool        valid;
 } classic_model_cache_entry_t;
 
+typedef struct {
+    char        model[MAX_QPATH];
+    int32_t     weapon_id;
+    bool        valid;
+} classic_gun_cache_entry_t;
+
+typedef struct {
+    const char  *ptr;
+    uint32_t    cat;
+} q2re_cls_cache_entry_t;
+
+#define Q2RE_CLS_CACHE_SIZE 128u
+
 static classic_model_cache_entry_t s_classic_model_cache[MAX_MODELS];
+static classic_gun_cache_entry_t   s_classic_gun_cache[MAX_MODELS];
+static q2re_cls_cache_entry_t      s_q2re_cls_cache[Q2RE_CLS_CACHE_SIZE];
+
+/* Cached gamemode cvars & per-frame gamemode snapshot */
+static struct {
+    cvar_t *deathmatch;
+    cvar_t *coop;
+    cvar_t *ctf;
+    cvar_t *teamplay;
+    cvar_t *freezetag;
+    cvar_t *horde;
+    cvar_t *gametype;
+    cvar_t *factory;
+    cvar_t *ft_thaw;
+    cvar_t *horde_wave;
+    cvar_t *dmflags;
+    cvar_t *nofall;
+    cvar_t *wstay;
+    cvar_t *gravity;
+    cvar_t *fraglimit;
+    cvar_t *timelimit;
+    bool    resolved;
+} s_gm_cvars;
+
+static bot_gamemode_info_t s_cached_mode;
+static bool                s_cached_worr_teams;
+static uint32_t            s_cached_mode_frame = UINT32_MAX;
+static int                 s_cached_mode_spawncount = -1;
+
+static void bot_invalidate_frame_caches(void)
+{
+    s_cached_mode_frame = UINT32_MAX;
+    s_cached_mode_spawncount = -1;
+}
+
+static void bot_reset_map_caches(void)
+{
+    memset(s_classic_model_cache, 0, sizeof(s_classic_model_cache));
+    memset(s_classic_gun_cache, 0, sizeof(s_classic_gun_cache));
+    memset(s_q2re_cls_cache, 0, sizeof(s_q2re_cls_cache));
+    memset(&s_gm_cvars, 0, sizeof(s_gm_cvars));
+    bot_invalidate_frame_caches();
+}
+
+static void bot_resolve_gm_cvars(void)
+{
+    if (!s_gm_cvars.resolved) {
+        s_gm_cvars.deathmatch = Cvar_FindVar("deathmatch");
+        s_gm_cvars.coop       = Cvar_FindVar("coop");
+        s_gm_cvars.ctf        = Cvar_FindVar("ctf");
+        s_gm_cvars.teamplay   = Cvar_FindVar("teamplay");
+        s_gm_cvars.freezetag  = Cvar_FindVar("freezetag");
+        s_gm_cvars.horde      = Cvar_FindVar("horde");
+        s_gm_cvars.gametype   = Cvar_FindVar("g_gametype");
+        s_gm_cvars.factory    = Cvar_FindVar("g_factory");
+        s_gm_cvars.ft_thaw    = Cvar_FindVar("g_freezetag_thaw_time");
+        s_gm_cvars.horde_wave = Cvar_FindVar("g_horde_starting_wave");
+        s_gm_cvars.dmflags    = Cvar_FindVar("dmflags");
+        s_gm_cvars.nofall     = Cvar_FindVar("g_dm_no_fall_damage");
+        s_gm_cvars.wstay      = Cvar_FindVar("g_dm_weapons_stay");
+        s_gm_cvars.gravity    = Cvar_FindVar("sv_gravity");
+        s_gm_cvars.fraglimit  = Cvar_FindVar("fraglimit");
+        s_gm_cvars.timelimit  = Cvar_FindVar("timelimit");
+        s_gm_cvars.resolved   = true;
+    }
+}
+
+static int32_t classic_weapon_from_gunindex_cached(int gunindex, const char *model)
+{
+    if (!model || !*model)
+        return 0;
+    if (gunindex >= 0 && gunindex < MAX_MODELS) {
+        classic_gun_cache_entry_t *c = &s_classic_gun_cache[gunindex];
+        if (c->valid && strcmp(c->model, model) == 0)
+            return c->weapon_id;
+        int32_t wid = classic_weapon_from_model(model);
+        Q_strlcpy(c->model, model, sizeof(c->model));
+        c->weapon_id = wid;
+        c->valid = true;
+        return wid;
+    }
+    return classic_weapon_from_model(model);
+}
+
+static uint32_t classify_q2re_classname_cached(const char *cls)
+{
+    if (!cls || !*cls)
+        return BOT_ENTCAT_NONE;
+    uintptr_t h = (uintptr_t)cls;
+    size_t slot = (size_t)((h ^ (h >> 6) ^ (h >> 13)) & (Q2RE_CLS_CACHE_SIZE - 1u));
+    if (s_q2re_cls_cache[slot].ptr == cls)
+        return s_q2re_cls_cache[slot].cat;
+
+    uint32_t cat = BOT_ENTCAT_NONE;
+    if (!Q_strncasecmp(cls, "weapon_", 7))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_WEAPON;
+    else if (!Q_strncasecmp(cls, "item_health", 11))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_HEALTH;
+    else if (!Q_strncasecmp(cls, "item_armor", 10) || !Q_stricmp(cls, "item_power_screen") || !Q_stricmp(cls, "item_power_shield"))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_ARMOR;
+    else if (!Q_strncasecmp(cls, "ammo_", 5))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+    else if (!Q_strncasecmp(cls, "item_quad", 9) || !Q_strncasecmp(cls, "item_invul", 10) ||
+             !Q_strncasecmp(cls, "item_invis", 10) || !Q_strncasecmp(cls, "item_double", 11) ||
+             !Q_strncasecmp(cls, "item_adrenaline", 15) || !Q_strncasecmp(cls, "item_megahealth", 15) ||
+             !Q_strncasecmp(cls, "item_tech", 9) || !Q_strncasecmp(cls, "item_sphere", 11))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
+    else if (!Q_strncasecmp(cls, "item_flag_", 10) || !Q_strncasecmp(cls, "team_CTF_", 9))
+        cat = BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
+    else if (!Q_strncasecmp(cls, "func_door", 9))
+        cat = BOT_ENTCAT_DOOR;
+    else if (!Q_strncasecmp(cls, "func_plat", 9) || !Q_strncasecmp(cls, "func_train", 10))
+        cat = BOT_ENTCAT_PLAT;
+    else if (!Q_strncasecmp(cls, "func_button", 11))
+        cat = BOT_ENTCAT_BUTTON;
+    else if (!Q_strncasecmp(cls, "trigger_teleport", 16) || !Q_strncasecmp(cls, "misc_teleporter", 15))
+        cat = BOT_ENTCAT_TELEPORT;
+    else if (!Q_strncasecmp(cls, "trigger_push", 12))
+        cat = BOT_ENTCAT_PUSHER;
+    else if (!Q_strncasecmp(cls, "trigger_hurt", 12) || !Q_strncasecmp(cls, "target_laser", 12))
+        cat = BOT_ENTCAT_HAZARD;
+    else if (!Q_stricmp(cls, "rocket") || !Q_stricmp(cls, "grenade") || !Q_stricmp(cls, "hgrenade") ||
+             !Q_stricmp(cls, "bfg blast") || !Q_stricmp(cls, "prox") || !Q_stricmp(cls, "plasma"))
+        cat = BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
+    else if (!Q_stricmp(cls, "bolt") || !Q_stricmp(cls, "ionripper") || !Q_stricmp(cls, "flechette"))
+        cat = BOT_ENTCAT_PROJECTILE;
+
+    s_q2re_cls_cache[slot].ptr = cls;
+    s_q2re_cls_cache[slot].cat = cat;
+    return cat;
+}
 
 static const char *classic_classname_from_model_cached(int modelindex, const char *model,
                                                        uint32_t *out_extra_cat, int32_t *out_item_id)
@@ -611,38 +759,7 @@ static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t e
     }
 
     if (cls && *cls) {
-        if (!Q_strncasecmp(cls, "weapon_", 7))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_WEAPON;
-        else if (!Q_strncasecmp(cls, "item_health", 11))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_HEALTH;
-        else if (!Q_strncasecmp(cls, "item_armor", 10) || !Q_stricmp(cls, "item_power_screen") || !Q_stricmp(cls, "item_power_shield"))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_ARMOR;
-        else if (!Q_strncasecmp(cls, "ammo_", 5))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
-        else if (!Q_strncasecmp(cls, "item_quad", 9) || !Q_strncasecmp(cls, "item_invul", 10) ||
-                 !Q_strncasecmp(cls, "item_invis", 10) || !Q_strncasecmp(cls, "item_double", 11) ||
-                 !Q_strncasecmp(cls, "item_adrenaline", 15) || !Q_strncasecmp(cls, "item_megahealth", 15) ||
-                 !Q_strncasecmp(cls, "item_tech", 9) || !Q_strncasecmp(cls, "item_sphere", 11))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
-        else if (!Q_strncasecmp(cls, "item_flag_", 10) || !Q_strncasecmp(cls, "team_CTF_", 9))
-            cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
-        else if (!Q_strncasecmp(cls, "func_door", 9))
-            cat |= BOT_ENTCAT_DOOR;
-        else if (!Q_strncasecmp(cls, "func_plat", 9) || !Q_strncasecmp(cls, "func_train", 10))
-            cat |= BOT_ENTCAT_PLAT;
-        else if (!Q_strncasecmp(cls, "func_button", 11))
-            cat |= BOT_ENTCAT_BUTTON;
-        else if (!Q_strncasecmp(cls, "trigger_teleport", 16) || !Q_strncasecmp(cls, "misc_teleporter", 15))
-            cat |= BOT_ENTCAT_TELEPORT;
-        else if (!Q_strncasecmp(cls, "trigger_push", 12))
-            cat |= BOT_ENTCAT_PUSHER;
-        else if (!Q_strncasecmp(cls, "trigger_hurt", 12) || !Q_strncasecmp(cls, "target_laser", 12))
-            cat |= BOT_ENTCAT_HAZARD;
-        else if (!Q_stricmp(cls, "rocket") || !Q_stricmp(cls, "grenade") || !Q_stricmp(cls, "hgrenade") ||
-                 !Q_stricmp(cls, "bfg blast") || !Q_stricmp(cls, "prox") || !Q_stricmp(cls, "plasma"))
-            cat |= BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
-        else if (!Q_stricmp(cls, "bolt") || !Q_stricmp(cls, "ionripper") || !Q_stricmp(cls, "flechette"))
-            cat |= BOT_ENTCAT_PROJECTILE;
+        cat |= classify_q2re_classname_cached(cls);
     } else if (!is_rerelease) {
         /* Classic Q2 inference from entity_state_t flags & model configstrings */
         if (ent->s.effects & (EF_ROTATE | EF_FLAG1 | EF_FLAG2))
@@ -680,9 +797,10 @@ static bool bridge_uses_worr_team_enum(void)
     /* Pure WORR q2re game DLLs (g_gametype without MMREX g_factory) use:
      * Team::None=0, Spectator=1, Free=2, Red=3, Blue=4.
      * Stock q2re, MMREX (g_factory), and classic Q2 CTF use: 0=None, 1=Red, 2=Blue. */
+    bot_resolve_gm_cvars();
     return (svs.game_api == Q2PROTO_GAME_RERELEASE) &&
-           (Cvar_FindVar("g_gametype") != NULL) &&
-           (Cvar_FindVar("g_factory") == NULL);
+           (s_gm_cvars.gametype != NULL) &&
+           (s_gm_cvars.factory == NULL);
 }
 
 static int32_t bridge_normalize_team_id(int32_t raw_team, bool worr_enum)
@@ -744,6 +862,12 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
     if (!out || !ge || entnum < 0 || entnum >= (int32_t)ge->num_edicts)
         return false;
 
+    const edict_t *ent = EDICT_NUM(entnum);
+    if (!ent->inuse) {
+        out->inuse = false;
+        return false;
+    }
+
     memset(out, 0, sizeof(*out));
     out->entnum = entnum;
     out->client_num = -1;
@@ -751,17 +875,16 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
     out->enemy_num = -1;
     out->ground_num = -1;
 
-    const edict_t *ent = EDICT_NUM(entnum);
-    if (!ent->inuse)
-        return false;
-
     const bool is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
-    const bool worr_teams = bridge_uses_worr_team_enum();
     bot_gamemode_info_t mode_info;
     memset(&mode_info, 0, sizeof(mode_info));
     if (ent->client) {
         bridge_get_gamemode(ud, &mode_info);
     }
+    const bool worr_teams = (s_cached_mode_frame == (uint32_t)sv.framenum &&
+                             s_cached_mode_spawncount == sv.spawncount)
+                                ? s_cached_worr_teams
+                                : bridge_uses_worr_team_enum();
 
     out->inuse = true;
     out->solid = (uint32_t)ent->solid;
@@ -928,7 +1051,7 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         if (ent->client) {
             int gidx = ent->client->ps.gunindex;
             if (gidx > 0 && gidx < svs.csr.max_models) {
-                out->weapon = classic_weapon_from_model(sv.configstrings[svs.csr.models + gidx]);
+                out->weapon = classic_weapon_from_gunindex_cached(gidx, sv.configstrings[svs.csr.models + gidx]);
             }
             if (out->weapon <= 0)
                 out->weapon = 1; /* Blaster fallback */
@@ -980,22 +1103,29 @@ static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
     if (!out)
         return;
 
-    cvar_t *cv_deathmatch = Cvar_FindVar("deathmatch");
-    cvar_t *cv_coop       = Cvar_FindVar("coop");
-    cvar_t *cv_ctf        = Cvar_FindVar("ctf");
-    cvar_t *cv_teamplay   = Cvar_FindVar("teamplay");
-    cvar_t *cv_freezetag  = Cvar_FindVar("freezetag");
-    cvar_t *cv_horde      = Cvar_FindVar("horde");
-    cvar_t *cv_gametype   = Cvar_FindVar("g_gametype");
-    cvar_t *cv_factory    = Cvar_FindVar("g_factory");
-    cvar_t *cv_ft_thaw    = Cvar_FindVar("g_freezetag_thaw_time");
-    cvar_t *cv_horde_wave = Cvar_FindVar("g_horde_starting_wave");
-    cvar_t *cv_dmflags    = Cvar_FindVar("dmflags");
-    cvar_t *cv_nofall     = Cvar_FindVar("g_dm_no_fall_damage");
-    cvar_t *cv_wstay      = Cvar_FindVar("g_dm_weapons_stay");
-    cvar_t *cv_gravity    = Cvar_FindVar("sv_gravity");
-    cvar_t *cv_fraglimit  = Cvar_FindVar("fraglimit");
-    cvar_t *cv_timelimit  = Cvar_FindVar("timelimit");
+    const uint32_t cur_frame = (uint32_t)sv.framenum;
+    if (s_cached_mode_frame == cur_frame && s_cached_mode_spawncount == sv.spawncount) {
+        *out = s_cached_mode;
+        return;
+    }
+
+    bot_resolve_gm_cvars();
+    cvar_t *cv_deathmatch = s_gm_cvars.deathmatch;
+    cvar_t *cv_coop       = s_gm_cvars.coop;
+    cvar_t *cv_ctf        = s_gm_cvars.ctf;
+    cvar_t *cv_teamplay   = s_gm_cvars.teamplay;
+    cvar_t *cv_freezetag  = s_gm_cvars.freezetag;
+    cvar_t *cv_horde      = s_gm_cvars.horde;
+    cvar_t *cv_gametype   = s_gm_cvars.gametype;
+    cvar_t *cv_factory    = s_gm_cvars.factory;
+    cvar_t *cv_ft_thaw    = s_gm_cvars.ft_thaw;
+    cvar_t *cv_horde_wave = s_gm_cvars.horde_wave;
+    cvar_t *cv_dmflags    = s_gm_cvars.dmflags;
+    cvar_t *cv_nofall     = s_gm_cvars.nofall;
+    cvar_t *cv_wstay      = s_gm_cvars.wstay;
+    cvar_t *cv_gravity    = s_gm_cvars.gravity;
+    cvar_t *cv_fraglimit  = s_gm_cvars.fraglimit;
+    cvar_t *cv_timelimit  = s_gm_cvars.timelimit;
 
     memset(out, 0, sizeof(*out));
     out->is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
@@ -1060,9 +1190,10 @@ static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
         out->teamplay = true;
 
     out->maxclients = svs.maxclients;
-    out->server_frame = (uint32_t)sv.framenum;
+    out->server_frame = cur_frame;
     out->frame_time_ms = (uint32_t)SV_FRAMETIME;
-    out->server_time_ms = svs.realtime;
+    /* Use map-relative simulation clock (matches ent->sv.respawntime and preserves float precision) */
+    out->server_time_ms = (uint64_t)sv.framenum * (uint64_t)SV_FRAMETIME;
     float grav = cv_gravity ? cv_gravity->value : 0.0f;
     out->gravity = (grav > 0.0f) ? grav : 800.0f;
     out->air_accelerate = sv_airaccelerate ? sv_airaccelerate->value : 0.0f;
@@ -1082,6 +1213,12 @@ static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
     }
     out->human_clients = humans;
     out->bot_clients = bots;
+
+    s_cached_mode = *out;
+    s_cached_worr_teams = (svs.game_api == Q2PROTO_GAME_RERELEASE) &&
+                          (cv_gametype != NULL) && (cv_factory == NULL);
+    s_cached_mode_frame = cur_frame;
+    s_cached_mode_spawncount = sv.spawncount;
 }
 
 static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *skin,
@@ -1217,6 +1354,7 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
     sv_player = prev_player;
 
     /* Ensure explicit CTF/teamplay/Freeze Tag team join if requested */
+    bot_invalidate_frame_caches();
     bot_gamemode_info_t mode_info;
     bridge_get_gamemode(ud, &mode_info);
     if ((preferred_team == 1 || preferred_team == 2) &&
@@ -1246,17 +1384,24 @@ static void bridge_free_bot_slot(void *ud, int32_t client_num, const char *reaso
     SV_DropClient(cl, reason ? reason : "disconnected");
     SV_RemoveClient(cl);
     cl->is_bot = false;
+    bot_invalidate_frame_caches();
+}
+
+static bool bridge_is_active_bot_client(int32_t client_num)
+{
+    if (!svs.client_pool || client_num < 0 || client_num >= svs.maxclients)
+        return false;
+    const client_t *cl = &svs.client_pool[client_num];
+    return cl->is_bot && cl->state == cs_spawned && cl->edict != NULL;
 }
 
 static void bridge_emit_usercmd(void *ud, int32_t client_num, const bot_usercmd_t *cmd)
 {
     (void)ud;
-    if (!ge || !cmd || client_num < 0 || client_num >= svs.maxclients)
+    if (!ge || !cmd || !bridge_is_active_bot_client(client_num))
         return;
 
     client_t *cl = &svs.client_pool[client_num];
-    if (!cl->is_bot || cl->state != cs_spawned)
-        return;
 
     usercmd_t ucmd;
     memset(&ucmd, 0, sizeof(ucmd));
@@ -1280,12 +1425,10 @@ static void bridge_emit_usercmd(void *ud, int32_t client_num, const bot_usercmd_
 static void bridge_emit_client_cmd(void *ud, int32_t client_num, const char *cmd_text)
 {
     (void)ud;
-    if (!ge || !cmd_text || !*cmd_text || client_num < 0 || client_num >= svs.maxclients)
+    if (!ge || !cmd_text || !*cmd_text || !bridge_is_active_bot_client(client_num))
         return;
 
     client_t *cl = &svs.client_pool[client_num];
-    if (!cl->is_bot || cl->state != cs_spawned)
-        return;
 
     client_t *prev_client = sv_client;
     edict_t *prev_player = sv_player;
@@ -1300,6 +1443,8 @@ static void bridge_emit_client_cmd(void *ud, int32_t client_num, const char *cmd
 static void bridge_set_weapon(void *ud, int32_t entnum, int32_t weapon_id, bool instant)
 {
     if (!ge || entnum < 1 || entnum >= (int32_t)ge->num_edicts)
+        return;
+    if (entnum <= svs.maxclients && !bridge_is_active_bot_client(entnum - 1))
         return;
 
     if (svs.game_api == Q2PROTO_GAME_RERELEASE && ge->Bot_SetWeapon) {
@@ -1319,6 +1464,8 @@ static void bridge_use_item(void *ud, int32_t entnum, int32_t item_id)
     (void)ud;
     if (!ge || !ge->Bot_UseItem || entnum < 1 || entnum >= (int32_t)ge->num_edicts)
         return;
+    if (entnum <= svs.maxclients && !bridge_is_active_bot_client(entnum - 1))
+        return;
     ge->Bot_UseItem(EDICT_NUM(entnum), item_id);
 }
 
@@ -1328,6 +1475,8 @@ static void bridge_trigger_edict(void *ud, int32_t bot_entnum, int32_t target_en
     if (!ge || !ge->Bot_TriggerEdict)
         return;
     if (bot_entnum < 1 || bot_entnum >= (int32_t)ge->num_edicts)
+        return;
+    if (bot_entnum <= svs.maxclients && !bridge_is_active_bot_client(bot_entnum - 1))
         return;
     if (target_entnum < 1 || target_entnum >= (int32_t)ge->num_edicts)
         return;
@@ -1357,19 +1506,17 @@ static bool bridge_picked_up_item(void *ud, int32_t bot_entnum, int32_t item_ent
 static void bridge_send_chat(void *ud, int32_t client_num, bool team_only, const char *text)
 {
     (void)ud;
-    if (!text || !*text || client_num < 0 || client_num >= svs.maxclients)
+    if (!text || !*text || !bridge_is_active_bot_client(client_num))
         return;
 
     client_t *cl = &svs.client_pool[client_num];
-    if (cl->state != cs_spawned)
-        return;
 
     if (svs.game_api == Q2PROTO_GAME_RERELEASE) {
         if (team_only) {
             int my_team = cl->edict->sv.team;
             client_t *other;
             FOR_EACH_CLIENT(other) {
-                if (other->state != cs_spawned || other->is_bot)
+                if (other->state != cs_spawned || other->is_bot || !other->edict)
                     continue;
                 if (my_team != 0 && other->edict->sv.team != my_team)
                     continue;
@@ -1386,13 +1533,15 @@ static void bridge_send_chat(void *ud, int32_t client_num, bool team_only, const
 static void *bridge_read_fs_file(void *ud, const char *vpath, size_t *out_size)
 {
     (void)ud;
+    if (out_size)
+        *out_size = 0;
     if (!vpath || !*vpath)
         return NULL;
     void *buf = NULL;
     int len = FS_LoadFileEx(vpath, &buf, 0, TAG_BOT);
-    if (len < 0 || !buf) {
-        if (out_size)
-            *out_size = 0;
+    if (len <= 0 || !buf) {
+        if (buf)
+            Z_Free(buf);
         return NULL;
     }
     if (out_size)
@@ -1947,6 +2096,7 @@ void SV_Bot_Shutdown(void)
 
 void SV_Bot_LoadMap(const char *map_name)
 {
+    bot_reset_map_caches();
     if (!bot_core)
         return;
     bot_sync_config();
@@ -1955,7 +2105,7 @@ void SV_Bot_LoadMap(const char *map_name)
 
 void SV_Bot_UnloadMap(void)
 {
-    memset(s_classic_model_cache, 0, sizeof(s_classic_model_cache));
+    bot_reset_map_caches();
     if (!bot_core)
         return;
     BotCore_OnMapUnload(bot_core);
@@ -2004,6 +2154,7 @@ void SV_Bot_OnChat(int sender_client, bool team_only, const char *text)
 
 void SV_Bot_OnClientDisconnect(int client_num)
 {
+    bot_invalidate_frame_caches();
     if (!bot_core)
         return;
     BotCore_OnClientDisconnect(bot_core, client_num);

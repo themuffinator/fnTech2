@@ -356,7 +356,7 @@ int DKM_BakeFromBuffer(const char *model_name,
                 break;
 
             bool is_fan = (count < 0);
-            uint32_t nverts = (uint32_t)(is_fan ? -count : count);
+            uint32_t nverts = is_fan ? (uint32_t)(-(int64_t)count) : (uint32_t)count;
             if (nverts < 3 || nverts > 4096u || cmd_pos + 2u + (size_t)nverts * 3u > cmd_count) {
                 dkm_free_builders(builders, num_builders);
                 return Q_ERR_INVALID_FORMAT;
@@ -702,7 +702,9 @@ bool DKM_FindSequenceInBuffer(const void *raw_data, size_t raw_len,
 
     int first = -1, last = -1;
     for (uint32_t f = 0; f < hdr.num_frames; f++) {
-        const char *fname = (const char *)(raw + hdr.ofs_frames + (size_t)f * (size_t)hdr.framesize + 24);
+        char fname[17];
+        memcpy(fname, raw + hdr.ofs_frames + (size_t)f * (size_t)hdr.framesize + 24, 16);
+        fname[16] = '\0';
         if (!Q_strncasecmp(fname, prefix, plen)) {
             if (first < 0)
                 first = (int)f;

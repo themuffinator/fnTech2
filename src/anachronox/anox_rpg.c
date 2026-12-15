@@ -135,8 +135,10 @@ static void anox_award_xp_and_loot(anox_edict_t *player, int xp, int money)
     cl->money += money;
     for (int i = 0; i < ANOX_PARTY_SLOTS; i++) {
         anox_party_member_t *m = &cl->party[i];
+        if (m->level < 1)
+            m->level = 1;
         m->xp += xp;
-        while (m->xp >= 200 * m->level) {
+        while (m->level < 99 && m->xp >= 200 * m->level) {
             m->xp -= 200 * m->level;
             m->level++;
             m->max_hp += 18;

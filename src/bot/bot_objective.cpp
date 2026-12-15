@@ -85,6 +85,8 @@ void InspectCtfFlags(const EntityFrameCache &cache,
 
     redFlag = {};
     blueFlag = {};
+    redFlag.atBase = false;
+    blueFlag.atBase = false;
     if (hadRedHome) {
         redFlag.homePos = prevRedHome;
         redFlag.present = true;
@@ -93,6 +95,9 @@ void InspectCtfFlags(const EntityFrameCache &cache,
         blueFlag.homePos = prevBlueHome;
         blueFlag.present = true;
     }
+
+    bool sawVisibleRed = false;
+    bool sawVisibleBlue = false;
 
     for (int32_t idx : cache.objectives) {
         const bot_entity_snapshot_t &e = cache.all[static_cast<size_t>(idx)];
@@ -108,14 +113,18 @@ void InspectCtfFlags(const EntityFrameCache &cache,
             continue;
         }
         FlagInfo &f = isRed ? redFlag : blueFlag;
-        f.present = true;
-        f.entnum = e.entnum;
-        f.pos = Vec3{e.origin};
-        if (e.spawnflags == 0 && !e.is_hidden && f.homePos.LengthSq() < 1.0f) {
-            f.homePos = f.pos;
-        }
+        bool &sawVisible = isRed ? sawVisibleRed : sawVisibleBlue;
+        const Vec3 ePos{e.origin};
         const bool visibleWorldFlag = !e.is_hidden && e.solid != 0 && e.modelindex > 0;
+
+        f.present = true;
+        if (e.spawnflags == 0 && f.homePos.LengthSq() < 1.0f) {
+            f.homePos = ePos;
+        }
         if (visibleWorldFlag) {
+            sawVisible = true;
+            f.entnum = e.entnum;
+            f.pos = ePos;
             if (f.homePos.LengthSq() > 1.0f && Dist(f.pos, f.homePos) > 48.0f) {
                 f.dropped = true;
                 f.atBase = false;
@@ -124,6 +133,10 @@ void InspectCtfFlags(const EntityFrameCache &cache,
                 f.dropped = false;
                 f.homePos = f.pos;
             }
+        } else if (!sawVisible) {
+            /* Do not overwrite a visible dropped flag with a hidden base stand entity */
+            f.entnum = e.entnum;
+            f.pos = ePos;
         }
     }
 

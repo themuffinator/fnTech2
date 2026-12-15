@@ -564,8 +564,11 @@ static bool skm_apply_skin_file(const char *skin_file_path, uint32_t skin_slot, 
 {
     char *buf = NULL;
     int len = FS_LoadFile(skin_file_path, (void **)&buf);
-    if (len <= 0 || !buf)
+    if (len <= 0 || !buf) {
+        if (buf)
+            FS_FreeFile(buf);
         return false;
+    }
 
     bool matched_any = false;
     const char *p = buf;
@@ -646,8 +649,9 @@ int SKM_LoadBaked(const char *skm_path, const void *skm_data, size_t skm_len,
                     break;
                 }
             }
-            FS_FreeFile(cfg_buf);
         }
+        if (cfg_buf)
+            FS_FreeFile(cfg_buf);
     }
 
     if (!skp_path[0]) {
@@ -658,6 +662,8 @@ int SKM_LoadBaked(const char *skm_path, const void *skm_data, size_t skm_len,
     byte *skp_data = NULL;
     int skp_len = FS_LoadFile(skp_path, (void **)&skp_data);
     if (!skp_data || skp_len <= 0) {
+        if (skp_data)
+            FS_FreeFile(skp_data);
         Com_SetLastError("Could not find companion SKP pose file");
         return skp_len < 0 ? skp_len : Q_ERR(ENOENT);
     }
@@ -722,8 +728,9 @@ int SKM_LoadBaked(const char *skm_path, const void *skm_data, size_t skm_len,
                         mesh->num_skins++;
                     }
                 }
-                FS_FreeFile(list_buf);
             }
+            if (list_buf)
+                FS_FreeFile(list_buf);
         }
 
         if (mesh->num_skins == 0) {

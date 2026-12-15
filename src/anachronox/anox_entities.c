@@ -844,11 +844,20 @@ void Anox_SpawnMapEntities(const char *mapname, const char *entstring, const cha
         if (i >= 1u && i <= (uint32_t)anox_maxclients) {
             gclient_t *saved_cl = anox_edicts[i].base.client;
             bool was_inuse = anox_edicts[i].base.inuse;
+            if (was_inuse)
+                anox_gi.unlinkentity(&anox_edicts[i].base);
             memset(&anox_edicts[i], 0, sizeof(anox_edicts[i]));
             anox_edicts[i].base.s.number = (int)i;
             anox_edicts[i].base.client = saved_cl;
             anox_edicts[i].base.inuse = was_inuse;
+            if (saved_cl) {
+                anox_client_t *acl = (anox_client_t *)saved_cl;
+                acl->companion_ents[0] = 0;
+                acl->companion_ents[1] = 0;
+            }
         } else {
+            if (anox_edicts[i].base.inuse)
+                anox_gi.unlinkentity(&anox_edicts[i].base);
             memset(&anox_edicts[i], 0, sizeof(anox_edicts[i]));
             anox_edicts[i].base.s.number = (int)i;
         }

@@ -881,7 +881,7 @@ void NavGraph::BindLiveEntities(const bot_world_bridge_t &bridge) {
         if (!bridge.read_entity(bridge.user_data, e, &snap) || !snap.inuse) {
             continue;
         }
-        if (snap.categories & (BOT_ENTCAT_DOOR | BOT_ENTCAT_PLAT)) {
+        if (snap.categories & (BOT_ENTCAT_DOOR | BOT_ENTCAT_PLAT | BOT_ENTCAT_BUTTON)) {
             liveEnts.push_back({e, snap.categories,
                                 (Vec3{snap.absmin} + Vec3{snap.absmax}) * 0.5f,
                                 snap.targetname});
@@ -906,6 +906,19 @@ void NavGraph::BindLiveEntities(const bot_world_bridge_t &bridge) {
                 if (Dist2D(pMid, le.mid) < 96.0f) {
                     p.entnum = le.entnum;
                     break;
+                }
+            }
+        }
+        if (p.type == PortalType::Door && (p.flags & kPortalFlagButtonDoor)) {
+            float bestBtnDist = 384.0f;
+            for (const LiveBindEnt &le : liveEnts) {
+                if (!(le.categories & BOT_ENTCAT_BUTTON)) {
+                    continue;
+                }
+                const float d = Dist(p.start, le.mid);
+                if (d < bestBtnDist) {
+                    bestBtnDist = d;
+                    p.triggerEntnum = le.entnum;
                 }
             }
         }
@@ -970,14 +983,15 @@ bool NavGraph::SaveToBytes(std::vector<uint8_t> &outCompressed) const {
 
 bool NavGraph::LoadFromBytes(const uint8_t *data, size_t size, uint64_t expectedHash) {
     Clear();
-    if (!data || size <= 8u) {
+    constexpr size_t kMaxRawBytes = 64u * 1024u * 1024u;
+    if (!data || size <= 8u || size > kMaxRawBytes + 8u) {
         return false;
     }
     uint32_t magic = 0;
     uint32_t rawSize = 0;
     std::memcpy(&magic, data, 4u);
     std::memcpy(&rawSize, data + 4u, 4u);
-    if (magic != kCacheMagic || rawSize == 0 || rawSize > 64u * 1024u * 1024u) {
+    if (magic != kCacheMagic || rawSize == 0 || rawSize > kMaxRawBytes) {
         return false;
     }
 
@@ -988,35 +1002,140 @@ bool NavGraph::LoadFromBytes(const uint8_t *data, size_t size, uint64_t expected
         return false;
     }
 
+    auto isFiniteVec = [](const Vec3 &v) -> bool {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+
     BinReader r{raw.data(), raw.size()};
     uint32_t innerMagic = 0;
     uint32_t version = 0;
+    uint8_t hullRaw = 0;
     if (!r.Read(innerMagic) || innerMagic != kCacheMagic) return false;
     if (!r.Read(version) || version != kCacheVersion) return false;
-    if (!r.Read(hull_) || !r.Read(geometryHash_)) return false;
-    if (expectedHash != 0 && geometryHash_ != expectedHash) return false;
+    if (!r.Read(hullRaw) || hullRaw >= static_cast<uint8_t>(NavHull::Count)) return false;
 
-    if (!r.ReadVec(ground_.polys, 65536u)) return false;
-    if (!r.ReadVec(ground_.neighbors, 262144u)) return false;
-    if (!r.ReadVec(volume_.Cells(), 65536u)) return false;
-    if (!r.ReadVec(volume_.Edges(), 524288u)) return false;
-    if (!r.ReadVec(portals_, 65536u)) return false;
-    if (!r.ReadVec(nodePortalIndices_, 131072u)) return false;
-    if (!r.ReadVec(wccId_, 131072u)) return false;
-    if (!r.ReadVec(sccId_, 131072u)) return false;
-    if (!r.Read(wccCount_) || !r.Read(sccCount_) || !r.Read(sccWordsPerRow_)) return false;
-    if (!r.ReadVec(sccReachBits_, 65536u)) return false;
+    NavGraph tmp;
+    tmp.hull_ = static_cast<NavHull>(hullRaw);
+    if (!r.Read(tmp.geometryHash_)) return false;
+    if (expectedHash != 0 && tmp.geometryHash_ != expectedHash) return false;
 
-    const size_t totalNodes = static_cast<size_t>(TotalNodeCount());
-    if (wccId_.size() != totalNodes || sccId_.size() != totalNodes) {
-        Clear();
+    if (!r.ReadVec(tmp.ground_.polys, 65536u)) return false;
+    if (!r.ReadVec(tmp.ground_.neighbors, 262144u)) return false;
+    if (!r.ReadVec(tmp.volume_.Cells(), 65536u)) return false;
+    if (!r.ReadVec(tmp.volume_.Edges(), 524288u)) return false;
+    if (!r.ReadVec(tmp.portals_, 65536u)) return false;
+    if (!r.ReadVec(tmp.nodePortalIndices_, 131072u)) return false;
+    if (!r.ReadVec(tmp.wccId_, 131072u)) return false;
+    if (!r.ReadVec(tmp.sccId_, 131072u)) return false;
+    if (!r.Read(tmp.wccCount_) || !r.Read(tmp.sccCount_) || !r.Read(tmp.sccWordsPerRow_)) return false;
+    if (!r.ReadVec(tmp.sccReachBits_, 65536u)) return false;
+    if (r.remaining != 0) return false;
+
+    const size_t groundCount = tmp.ground_.polys.size();
+    const size_t volumeCount = tmp.volume_.Cells().size();
+    const size_t totalNodes = groundCount + volumeCount;
+    const size_t neighborCount = tmp.ground_.neighbors.size();
+    const size_t volEdgeCount = tmp.volume_.Edges().size();
+    const size_t portalCount = tmp.portals_.size();
+    const size_t nodePortalCount = tmp.nodePortalIndices_.size();
+
+    if (totalNodes == 0 || tmp.wccId_.size() != totalNodes || tmp.sccId_.size() != totalNodes) {
         return false;
     }
 
-    ground_.hull = hull_;
-    ground_.spatialGrid.Build(ground_.polys, 128.0f);
-    volume_.RebuildLookup();
-    return Ready();
+    for (const NavPoly &p : tmp.ground_.polys) {
+        if (p.vertCount < 3u || p.vertCount > NavPoly::kMaxVerts) return false;
+        if (!isFiniteVec(p.center) || !isFiniteVec(p.mins) || !isFiniteVec(p.maxs) ||
+            !std::isfinite(p.rimPenalty) || p.rimPenalty < 0.0f) {
+            return false;
+        }
+        if (p.mins.x > p.maxs.x || p.mins.y > p.maxs.y || p.mins.z > p.maxs.z) {
+            return false;
+        }
+        for (uint8_t vi = 0; vi < p.vertCount; ++vi) {
+            if (!isFiniteVec(p.verts[vi])) return false;
+        }
+        if (p.firstNeighbor > neighborCount || p.neighborCount > neighborCount - p.firstNeighbor) {
+            return false;
+        }
+        if (p.firstPortal > nodePortalCount || p.portalCount > nodePortalCount - p.firstPortal) {
+            return false;
+        }
+    }
+
+    for (const NavPolyNeighbor &e : tmp.ground_.neighbors) {
+        if (e.targetPoly < 0 || static_cast<size_t>(e.targetPoly) >= groundCount) return false;
+        if (!isFiniteVec(e.edgeLeft) || !isFiniteVec(e.edgeRight) || !isFiniteVec(e.portalMid) ||
+            !std::isfinite(e.cost) || e.cost < 0.0f) {
+            return false;
+        }
+    }
+
+    for (const NavVolumeCell &c : tmp.volume_.Cells()) {
+        if (!isFiniteVec(c.center) || !std::isfinite(c.halfSize) || c.halfSize <= 0.0f) return false;
+        if (c.firstNeighbor > volEdgeCount || c.neighborCount > volEdgeCount - c.firstNeighbor) {
+            return false;
+        }
+        if (c.firstPortal > nodePortalCount || c.portalCount > nodePortalCount - c.firstPortal) {
+            return false;
+        }
+    }
+
+    for (const NavVolumeEdge &e : tmp.volume_.Edges()) {
+        if (e.targetNode < 0 || static_cast<size_t>(e.targetNode) >= totalNodes) return false;
+        if (!std::isfinite(e.cost) || e.cost < 0.0f) return false;
+    }
+
+    for (NavPortal &p : tmp.portals_) {
+        if (p.fromNode < 0 || static_cast<size_t>(p.fromNode) >= totalNodes) return false;
+        if (p.toNode < 0 || static_cast<size_t>(p.toNode) >= totalNodes) return false;
+        if (static_cast<uint8_t>(p.type) > static_cast<uint8_t>(PortalType::WaterExit)) return false;
+        if (!isFiniteVec(p.start) || !isFiniteVec(p.apex) || !isFiniteVec(p.end) ||
+            !isFiniteVec(p.normal) || !isFiniteVec(p.entityMins) || !isFiniteVec(p.entityMaxs)) {
+            return false;
+        }
+        if (!std::isfinite(p.cost) || p.cost < 0.0f ||
+            !std::isfinite(p.dropHeight) || p.dropHeight < 0.0f ||
+            !std::isfinite(p.jumpHeight) || p.jumpHeight < 0.0f) {
+            return false;
+        }
+        p.targetName[sizeof(p.targetName) - 1] = '\0';
+        p.entnum = -1;
+        p.triggerEntnum = -1;
+    }
+
+    for (uint32_t pi : tmp.nodePortalIndices_) {
+        if (pi >= portalCount) return false;
+    }
+
+    if (tmp.wccCount_ == 0 || tmp.sccCount_ == 0) {
+        return false;
+    }
+    for (uint32_t cid : tmp.wccId_) {
+        if (cid >= tmp.wccCount_) return false;
+    }
+    for (uint32_t sid : tmp.sccId_) {
+        if (sid >= tmp.sccCount_) return false;
+    }
+    if (tmp.sccWordsPerRow_ > 0) {
+        if (tmp.sccCount_ > kMaxExactSccBitset) return false;
+        const uint32_t expectedWords = (tmp.sccCount_ + 63u) / 64u;
+        if (tmp.sccWordsPerRow_ != expectedWords) return false;
+        if (tmp.sccReachBits_.size() != static_cast<size_t>(tmp.sccCount_) * tmp.sccWordsPerRow_) {
+            return false;
+        }
+    } else if (!tmp.sccReachBits_.empty()) {
+        return false;
+    }
+
+    tmp.ground_.hull = tmp.hull_;
+    tmp.ground_.spatialGrid.Build(tmp.ground_.polys, 128.0f);
+    tmp.volume_.RebuildLookup();
+    if (!tmp.Ready()) {
+        return false;
+    }
+    *this = std::move(tmp);
+    return true;
 }
 
 } // namespace fntech2::bot

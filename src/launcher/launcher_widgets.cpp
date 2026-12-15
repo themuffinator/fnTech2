@@ -623,6 +623,7 @@ float Ui::SegmentedWidth( const std::vector<std::string> &labels, float height )
 bool Ui::Segmented( const char *id, const std::vector<std::string> &labels, int &selected, float height,
 	const std::vector<bool> *enabled, const std::vector<std::string> *tooltips )
 {
+	if ( labels.empty() ) return false;
 	ImDrawList *draw = ImGui::GetWindowDrawList();
 	const ImVec2 origin = ImGui::GetCursorScreenPos();
 	const float inset = S( 3.0f );

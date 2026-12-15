@@ -827,32 +827,37 @@ stdfs::path ResolveCaseInsensitiveEntry(const stdfs::path &parent, const char *n
     if (!name || !name[0]) {
         return {};
     }
-    const stdfs::path exact = parent / name;
+    const stdfs::path exact = parent / PathFromUtf8(name);
     if (want_dir ? IsDirectory(exact) : IsRegularFile(exact)) {
         return exact;
     }
+#ifdef _WIN32
+    // Standard Windows filesystems are case-insensitive; avoid scanning the entire
+    // parent directory on every negative marker probe during launcher discovery.
+    return {};
+#else
     if (!IsDirectory(parent)) {
         return {};
     }
     std::error_code ec;
     stdfs::path matched;
-    for (const auto &entry : stdfs::directory_iterator(parent, ec)) {
-        if (ec) {
-            break;
-        }
-        const std::string entry_name = entry.path().filename().u8string();
+    stdfs::directory_iterator it(parent, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string entry_name = it->path().filename().u8string();
         if (!EqualsIgnoreCase(entry_name.c_str(), name)) {
             continue;
         }
-        if (!(want_dir ? IsDirectory(entry.path()) : IsRegularFile(entry.path()))) {
+        if (!(want_dir ? IsDirectory(it->path()) : IsRegularFile(it->path()))) {
             continue;
         }
         if (!matched.empty()) {
             return {};
         }
-        matched = entry.path();
+        matched = it->path();
     }
     return matched;
+#endif
 }
 
 uint16_t LE16(const unsigned char *p)
@@ -2121,7 +2126,7 @@ unsigned ClassifyHeretic2Dir(const stdfs::path &root, const stdfs::path &base_di
         if (!it->is_regular_file(f_ec) || f_ec) {
             continue;
         }
-        const std::string leaf = NormalizeLowerAscii(it->path().filename().string());
+        const std::string leaf = NormalizeLowerAscii(it->path().filename().u8string());
         std::vector<ArchiveEntryInfo> entries;
         if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
             saw_archive = true;
@@ -2515,6 +2520,178 @@ unsigned ClassifySoFDir(const stdfs::path &base_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+unsigned ClassifyBaseDirCombined(const stdfs::path &root, const stdfs::path &base_dir)
+{
+    if (base_dir.empty() || !IsDirectory(base_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    unsigned known = FNTECH2_MARKER_NONE;
+    bool saw_archive = false;
+
+    // 1. Fast named/loose marker checks for all four base/-using titles before scanning archives.
+    for (const char *pak_name : { "Htic2-0.pak", "Htic2-1.pak" }) {
+        const stdfs::path pak_path = ResolveCaseInsensitiveEntry(base_dir, pak_name, false);
+        if (!pak_path.empty()) {
+            saw_archive = true;
+            std::vector<ArchiveEntryInfo> entries;
+            if (ReadPakDirectory(pak_path, entries) && EntriesHaveHeretic2Markers(entries)) {
+                known |= FNTECH2_MARKER_HERETIC2;
+                break;
+            }
+        }
+    }
+    if (!(known & FNTECH2_MARKER_HERETIC2)) {
+        const stdfs::path h2common = ResolveCaseInsensitiveEntry(root, "H2Common.dll", false);
+        const stdfs::path player_dll = ResolveCaseInsensitiveEntry(base_dir, "Player.dll", false);
+        const stdfs::path fx_dll = ResolveCaseInsensitiveEntry(base_dir, "Client Effects.dll", false);
+        if (!h2common.empty() && (!player_dll.empty() || !fx_dll.empty())) {
+            known |= FNTECH2_MARKER_HERETIC2;
+        }
+    }
+
+    // Loose SoF markers
+    const stdfs::path ghoul_dir = ResolveCaseInsensitiveEntry(base_dir, "ghoul", true);
+    if (!ghoul_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(ghoul_dir, "pmodels", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "weapon", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "enemy", true).empty())) {
+        known |= FNTECH2_MARKER_SOF;
+    }
+    if (!(known & FNTECH2_MARKER_SOF)) {
+        const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(base_dir, "pics", true);
+        if (!pics_dir.empty()) {
+            const stdfs::path console_dir = ResolveCaseInsensitiveEntry(pics_dir, "console", true);
+            const stdfs::path iface2_dir = ResolveCaseInsensitiveEntry(pics_dir, "interface2", true);
+            if ((!console_dir.empty() && !ResolveCaseInsensitiveEntry(console_dir, "logo_sof.m32", false).empty()) ||
+                (!iface2_dir.empty() && !ResolveCaseInsensitiveEntry(iface2_dir, "frame_health.m32", false).empty())) {
+                known |= FNTECH2_MARKER_SOF;
+            }
+        }
+    }
+
+    // Loose maps/ checks (shared by SoF and SiN)
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(base_dir, "maps", true);
+    if (!maps_dir.empty()) {
+        if (!(known & FNTECH2_MARKER_SOF) &&
+            (!ResolveCaseInsensitiveEntry(maps_dir, "tsr1.bsp", false).empty() ||
+             !ResolveCaseInsensitiveEntry(maps_dir, "trn1.bsp", false).empty() ||
+             !ResolveCaseInsensitiveEntry(maps_dir, "tut1.bsp", false).empty() ||
+             !ResolveCaseInsensitiveEntry(maps_dir, "kos1.bsp", false).empty())) {
+            known |= FNTECH2_MARKER_SOF;
+        }
+        if (!(known & FNTECH2_MARKER_SIN)) {
+            std::error_code mec;
+            stdfs::directory_iterator mit(maps_dir, stdfs::directory_options::skip_permission_denied, mec);
+            const stdfs::directory_iterator mend;
+            for (unsigned seen = 0; !mec && mit != mend && seen < 64u; mit.increment(mec), ++seen) {
+                if (!IsRegularFile(mit->path())) continue;
+                const std::string leaf = mit->path().filename().u8string();
+                if (EndsWithIgnoreCase(leaf.c_str(), ".bsp") && FileHasMagic(mit->path(), "RBSP")) {
+                    known |= FNTECH2_MARKER_SIN;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!(known & FNTECH2_MARKER_SIN)) {
+        const stdfs::path models_dir = ResolveCaseInsensitiveEntry(base_dir, "models", true);
+        if (!models_dir.empty()) {
+            std::error_code mec;
+            stdfs::directory_iterator mit(models_dir, stdfs::directory_options::skip_permission_denied, mec);
+            const stdfs::directory_iterator mend;
+            for (unsigned seen = 0; !mec && mit != mend && seen < 64u; mit.increment(mec), ++seen) {
+                if (!IsRegularFile(mit->path())) continue;
+                const std::string leaf = mit->path().filename().u8string();
+                if (EndsWithIgnoreCase(leaf.c_str(), ".def") && FileHasMagic(mit->path(), "SDEF")) {
+                    known |= FNTECH2_MARKER_SIN;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Loose UFO:AI markers
+    if (!ResolveCaseInsensitiveEntry(base_dir, "0ufos.pk3", false).empty() ||
+        !ResolveCaseInsensitiveEntry(base_dir, "0base.pk3", false).empty()) {
+        known |= FNTECH2_MARKER_UFOAI;
+    } else {
+        const stdfs::path ufos_dir = ResolveCaseInsensitiveEntry(base_dir, "ufos", true);
+        if (!ufos_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(ufos_dir, "weapons.ufo", false).empty() ||
+             !ResolveCaseInsensitiveEntry(ufos_dir, "research.ufo", false).empty() ||
+             !ResolveCaseInsensitiveEntry(ufos_dir, "campaign.ufo", false).empty())) {
+            known |= FNTECH2_MARKER_UFOAI;
+        }
+    }
+
+    // 2. Single-pass archive scan over base/ so each .pak/.pkz/.sin/.pk3 is parsed at most once.
+    const bool need_sin = !(known & FNTECH2_MARKER_SIN);
+    const bool need_h2 = !(known & FNTECH2_MARKER_HERETIC2);
+    const bool need_ufo = !(known & FNTECH2_MARKER_UFOAI);
+    const bool need_sof = !(known & FNTECH2_MARKER_SOF);
+    if (need_sin || need_h2 || need_ufo || need_sof) {
+        std::error_code ec;
+        stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !ec && it != end && seen < 512u; it.increment(ec), ++seen) {
+            std::error_code f_ec;
+            if (!it->is_regular_file(f_ec) || f_ec) {
+                continue;
+            }
+            const std::string leaf = it->path().filename().u8string();
+            if (EndsWithIgnoreCase(leaf.c_str(), ".sin")) {
+                saw_archive = true;
+                if (!(known & FNTECH2_MARKER_SIN)) {
+                    std::vector<ArchiveEntryInfo> entries;
+                    if (ReadSinArchiveDirectory(it->path(), entries) && EntriesHaveSiNMarkers(entries)) {
+                        known |= FNTECH2_MARKER_SIN;
+                    }
+                }
+            } else if (EndsWithIgnoreCase(leaf.c_str(), ".pk3")) {
+                if (!(known & FNTECH2_MARKER_UFOAI)) {
+                    std::vector<ArchiveEntryInfo> entries;
+                    if (ReadZipDirectory(it->path(), entries) && EntriesHaveUfoAIMarkers(entries)) {
+                        known |= FNTECH2_MARKER_UFOAI;
+                    }
+                }
+            } else if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+                saw_archive = true;
+                if (!(known & FNTECH2_MARKER_HERETIC2) || !(known & FNTECH2_MARKER_SOF)) {
+                    std::vector<ArchiveEntryInfo> entries;
+                    if (ReadPakDirectory(it->path(), entries)) {
+                        if (!(known & FNTECH2_MARKER_HERETIC2) && EntriesHaveHeretic2Markers(entries)) {
+                            known |= FNTECH2_MARKER_HERETIC2;
+                        }
+                        if (!(known & FNTECH2_MARKER_SOF) && EntriesHaveSoFMarkers(entries)) {
+                            known |= FNTECH2_MARKER_SOF;
+                        }
+                    }
+                }
+            } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+                saw_archive = true;
+                if (!(known & FNTECH2_MARKER_HERETIC2) || !(known & FNTECH2_MARKER_SOF)) {
+                    std::vector<ArchiveEntryInfo> entries;
+                    if (ReadZipDirectory(it->path(), entries)) {
+                        if (!(known & FNTECH2_MARKER_HERETIC2) && EntriesHaveHeretic2Markers(entries)) {
+                            known |= FNTECH2_MARKER_HERETIC2;
+                        }
+                        if (!(known & FNTECH2_MARKER_SOF) && EntriesHaveSoFMarkers(entries)) {
+                            known |= FNTECH2_MARKER_SOF;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (known != FNTECH2_MARKER_NONE) {
+        return known;
+    }
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -2630,6 +2807,27 @@ int SinArchiveGroup(const char *filename, unsigned long &out_num)
         return 3; // named *.pak
     }
     return 4; // *.pkz overrides (highest priority)
+}
+
+int DefaultArchiveGroup(const char *filename, unsigned long &out_num)
+{
+    out_num = 0;
+    if (ParseNumberedPak(filename, ".pak", out_num)) {
+        return 0; // pak0..99.pak (lowest priority)
+    }
+    if (EndsWithIgnoreCase(filename, ".pak")) {
+        return 1; // named *.pak
+    }
+    if (ParseNumberedPak(filename, ".pkz", out_num)) {
+        return 2; // pak0..99.pkz
+    }
+    if (EndsWithIgnoreCase(filename, ".pkz")) {
+        return 3; // named *.pkz
+    }
+    if (ParseNumberedPak(filename, ".pk3", out_num)) {
+        return 4; // pak0..99.pk3
+    }
+    return 5; // other archives (e.g. named *.pk3 / *.kpf)
 }
 
 bool CopyName(const std::string &src, char *dst, size_t capacity)
@@ -2838,26 +3036,14 @@ int Com_GameManagerComparePaks(const fntech2_game_profile_t *profile,
         return CompareStringsIgnoreCase(left, right);
     }
 
-    const bool lpak = (std::strlen(left) > 3 &&
-                       AsciiLower(static_cast<unsigned char>(left[0])) == 'p' &&
-                       AsciiLower(static_cast<unsigned char>(left[1])) == 'a' &&
-                       AsciiLower(static_cast<unsigned char>(left[2])) == 'k');
-    const bool rpak = (std::strlen(right) > 3 &&
-                       AsciiLower(static_cast<unsigned char>(right[0])) == 'p' &&
-                       AsciiLower(static_cast<unsigned char>(right[1])) == 'a' &&
-                       AsciiLower(static_cast<unsigned char>(right[2])) == 'k');
-    if (lpak && rpak) {
-        char *lend = nullptr;
-        char *rend = nullptr;
-        const unsigned long n1 = std::strtoul(left + 3, &lend, 10);
-        const unsigned long n2 = std::strtoul(right + 3, &rend, 10);
-        if (n1 != n2) {
-            return n1 < n2 ? -1 : 1;
-        }
-        return CompareStringsIgnoreCase(lend ? lend : left, rend ? rend : right);
+    unsigned long lnum = 0, rnum = 0;
+    const int lgrp = DefaultArchiveGroup(left, lnum);
+    const int rgrp = DefaultArchiveGroup(right, rnum);
+    if (lgrp != rgrp) {
+        return lgrp < rgrp ? -1 : 1;
     }
-    if (lpak != rpak) {
-        return lpak ? -1 : 1;
+    if ((lgrp == 0 || lgrp == 2 || lgrp == 4) && lnum != rnum) {
+        return lnum < rnum ? -1 : 1;
     }
     return CompareStringsIgnoreCase(left, right);
 }
@@ -3285,7 +3471,11 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
                     !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex86.dll", false).empty() ||
                     !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex64.so", false).empty() ||
                     !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex86_64.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex86.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamearm64.so", false).empty() ||
                     !ResolveCaseInsensitiveEntry(baseq2, "kmq2game.so", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamex64.dylib", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(baseq2, "kmq2gamearm64.dylib", false).empty() ||
                     !ResolveCaseInsensitiveEntry(baseq2, "kmq2game.dylib", false).empty() ||
                     !ResolveCaseInsensitiveEntry(baseq2, "kmquake2.pk3", false).empty();
                 if (has_kmq2_mod) {
@@ -3333,17 +3523,11 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             markers |= ClassifyKingpinDir(main_dir);
         }
 
-        // SiN, Heretic II, UFO: Alien Invasion, and Soldier of Fortune all use base/,
-        // so probe all four classifiers and only retain UNRECOGNIZED_PAK if none recognized
-        // a known game in base/.
+        // SiN, Heretic II, UFO: Alien Invasion, and Soldier of Fortune all use base/.
+        // Classify in one combined pass so .pak/.pkz archives are parsed at most once.
         const stdfs::path base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
         if (!base_dir.empty()) {
-            const unsigned sin_m   = ClassifySiNDir(base_dir);
-            const unsigned h2_m    = ClassifyHeretic2Dir(root, base_dir);
-            const unsigned ufoai_m = ClassifyUfoAIDir(base_dir);
-            const unsigned sof_m   = ClassifySoFDir(base_dir);
-            const unsigned known_base = (sin_m | h2_m | ufoai_m | sof_m) & ~FNTECH2_MARKER_UNRECOGNIZED_PAK;
-            markers |= known_base ? known_base : (sin_m | h2_m | ufoai_m | sof_m);
+            markers |= ClassifyBaseDirCombined(root, base_dir);
         }
 
         // Daikatana uses data/, which never collides with Quake I/II mods;
@@ -3484,7 +3668,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, qw, hexen2, q2, q2-demo, q2-test, q2re, kmq2, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, qw, hexen2, hw, q2, q2-demo, q2-test, q2re, kmq2, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
                           requested);
         }
         return false;

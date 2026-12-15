@@ -50,20 +50,21 @@ public:
                           bot_nav_stats_t *stats);
 
 private:
-    struct Entry {
+    struct Tag {
         int32_t     cluster = -1;
         bool        phs = false;
         uint32_t    stamp = 0;
         size_t      rowBytes = 0;
-        std::array<uint8_t, BOT_VIS_MAX_BYTES> bits{};
     };
 
-    const Entry *FetchRow(const bot_world_bridge_t &bridge,
-                          int32_t cluster,
-                          bool phs,
-                          bot_nav_stats_t *stats);
+    int FetchRowSlot(const bot_world_bridge_t &bridge,
+                     int32_t cluster,
+                     bool phs,
+                     bot_nav_stats_t *stats);
 
-    std::array<Entry, kSlots> entries_{};
+    /* SoA layout keeps the 64-entry tag scan contiguous in L1 instead of striding 8 KiB */
+    std::array<Tag, kSlots> tags_{};
+    std::array<std::array<uint8_t, BOT_VIS_MAX_BYTES>, kSlots> bits_{};
     uint32_t stampCounter_ = 0;
 };
 

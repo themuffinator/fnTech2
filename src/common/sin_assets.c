@@ -471,8 +471,11 @@ bool Sin_LoadMusicScript(const char *soundtrack_name, sin_music_script_t *out_sc
 
     char *buf = NULL;
     int len = FS_LoadFile(path, (void **)&buf);
-    if (len <= 0 || !buf)
+    if (len <= 0 || !buf) {
+        if (buf)
+            FS_FreeFile(buf);
         return false;
+    }
 
     bool ok = Sin_ParseMusicScript(buf, (size_t)len, out_script);
     FS_FreeFile(buf);

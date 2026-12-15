@@ -377,8 +377,8 @@ static void *wgl_get_proc_addr(const char *sym)
         return NULL;
 
     void *entry = wglGetProcAddress(sym);
-
-    if (entry)
+    uintptr_t raw = (uintptr_t)entry;
+    if (entry && raw != 1 && raw != 2 && raw != 3 && raw != (uintptr_t)-1)
         return entry;
 
     return GetProcAddress(wgl.handle, sym);

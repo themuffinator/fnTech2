@@ -754,33 +754,33 @@ static char *DK_WriteGameJson(bool autosave, size_t *out_size)
     (void)autosave;
     const dk_client_t *cl = (dk_game.clients && dk_game.maxclients > 0) ? &dk_game.clients[0] : NULL;
     char buf[4096];
-    int pos = Q_snprintf(buf, sizeof(buf),
-                         "{\"format\":\"fntech2_daikatana_game_v1\",\"maxclients\":%d",
-                         dk_game.maxclients);
+    size_t pos = Q_scnprintf(buf, sizeof(buf),
+                             "{\"format\":\"fntech2_daikatana_game_v1\",\"maxclients\":%d",
+                             dk_game.maxclients);
     if (cl) {
-        pos += Q_snprintf(buf + pos, sizeof(buf) - (size_t)pos,
-                          ",\"health\":%d,\"max_health\":%d,\"armor\":%d,\"max_armor\":%d"
-                          ",\"savegems\":%d,\"xp\":%d,\"xp_level\":%d,\"boost_points\":%d"
-                          ",\"boost_power\":%d,\"boost_attack\":%d,\"boost_speed\":%d"
-                          ",\"boost_acro\":%d,\"boost_vitality\":%d"
-                          ",\"owned_weapons\":%u,\"weapon\":%d,\"ammo\":[",
-                          cl->health, cl->max_health, cl->armor, cl->max_armor,
-                          cl->savegems, cl->xp, cl->xp_level, cl->boost_points,
-                          cl->boost_power, cl->boost_attack, cl->boost_speed,
-                          cl->boost_acro, cl->boost_vitality,
-                          cl->owned_weapons, cl->weapon);
+        pos += Q_scnprintf(buf + pos, sizeof(buf) - pos,
+                           ",\"health\":%d,\"max_health\":%d,\"armor\":%d,\"max_armor\":%d"
+                           ",\"savegems\":%d,\"xp\":%d,\"xp_level\":%d,\"boost_points\":%d"
+                           ",\"boost_power\":%d,\"boost_attack\":%d,\"boost_speed\":%d"
+                           ",\"boost_acro\":%d,\"boost_vitality\":%d"
+                           ",\"owned_weapons\":%u,\"weapon\":%d,\"ammo\":[",
+                           cl->health, cl->max_health, cl->armor, cl->max_armor,
+                           cl->savegems, cl->xp, cl->xp_level, cl->boost_points,
+                           cl->boost_power, cl->boost_attack, cl->boost_speed,
+                           cl->boost_acro, cl->boost_vitality,
+                           cl->owned_weapons, cl->weapon);
         for (int i = 0; i < DK_WEAP_COUNT; i++) {
-            pos += Q_snprintf(buf + pos, sizeof(buf) - (size_t)pos,
-                              "%s%d", i ? "," : "", cl->ammo[i]);
+            pos += Q_scnprintf(buf + pos, sizeof(buf) - pos,
+                               "%s%d", i ? "," : "", cl->ammo[i]);
         }
-        pos += Q_snprintf(buf + pos, sizeof(buf) - (size_t)pos, "]");
+        pos += Q_scnprintf(buf + pos, sizeof(buf) - pos, "]");
     }
-    pos += Q_snprintf(buf + pos, sizeof(buf) - (size_t)pos, "}");
+    pos += Q_scnprintf(buf + pos, sizeof(buf) - pos, "}");
 
-    char *out = dk_gi.TagMalloc((size_t)pos + 1, DK_TAG_GAME);
-    memcpy(out, buf, (size_t)pos + 1);
+    char *out = dk_gi.TagMalloc(pos + 1, DK_TAG_GAME);
+    memcpy(out, buf, pos + 1);
     if (out_size)
-        *out_size = (size_t)pos;
+        *out_size = pos;
     return out;
 }
 
@@ -866,18 +866,18 @@ static char *DK_WriteLevelJson(bool transition, size_t *out_size)
         VectorCopy(cl->v_angle, ang);
 
     char buf[2048];
-    int pos = Q_snprintf(buf, sizeof(buf),
-                         "{\"format\":\"fntech2_daikatana_level_v1\","
-                         "\"episode\":%d,\"time\":%.3f,\"secrets_found\":%d,\"monsters_killed\":%d,"
-                         "\"player_org\":[%.3f,%.3f,%.3f],\"player_ang\":[%.3f,%.3f,%.3f]}",
-                         dk_level.episode, dk_level.time,
-                         dk_level.secrets_found, dk_level.monsters_killed,
-                         org[0], org[1], org[2], ang[0], ang[1], ang[2]);
+    size_t pos = Q_scnprintf(buf, sizeof(buf),
+                             "{\"format\":\"fntech2_daikatana_level_v1\","
+                             "\"episode\":%d,\"time\":%.3f,\"secrets_found\":%d,\"monsters_killed\":%d,"
+                             "\"player_org\":[%.3f,%.3f,%.3f],\"player_ang\":[%.3f,%.3f,%.3f]}",
+                             dk_level.episode, dk_level.time,
+                             dk_level.secrets_found, dk_level.monsters_killed,
+                             org[0], org[1], org[2], ang[0], ang[1], ang[2]);
 
-    char *out = dk_gi.TagMalloc((size_t)pos + 1, DK_TAG_GAME);
-    memcpy(out, buf, (size_t)pos + 1);
+    char *out = dk_gi.TagMalloc(pos + 1, DK_TAG_GAME);
+    memcpy(out, buf, pos + 1);
     if (out_size)
-        *out_size = (size_t)pos;
+        *out_size = pos;
     return out;
 }
 

@@ -2282,7 +2282,8 @@ void main() {
         if (in_refraction_enabled != 0u && liquid_wave.y > 0.0) {
             did_refract = true;
             vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
-            vec2 base_tc = clamp(gl_FragCoord.xy * inv_sz, liquid_bounds.xy, liquid_bounds.zw);
+            vec2 base_tc = clamp((gl_FragCoord.xy - ripple_pos[1].yz) * inv_sz,
+                                 liquid_bounds.xy, liquid_bounds.zw);
             float z_near = max(ripple_params[0].x, 0.5);
             float z_far = max(liquid_flags.z, z_near + 16.0);
             float water_d = liquid_linearize_depth(z_near, z_far, gl_FragCoord.z);

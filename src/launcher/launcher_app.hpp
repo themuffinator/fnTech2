@@ -75,7 +75,13 @@ private:
 	struct IconSet {
 		SDL_Texture *frame64 = nullptr;
 		SDL_Texture *frame128 = nullptr;
-		bool loaded = false;
+		bool loaded64 = false;
+		bool loaded128 = false;
+	};
+	struct CachedResolve {
+		bool ok = false;
+		ResolvedEngine engine;
+		std::string reason;
 	};
 	struct RunningGame {
 		std::unique_ptr<GameProcess> process;
@@ -107,6 +113,7 @@ private:
 		std::vector<std::string> mods;
 		std::vector<std::string> maps;
 		std::string mapsForMod;
+		const fntech2_game_profile_t *loadedForProfile = nullptr;
 	};
 	struct AddState {
 		std::string path;
@@ -233,6 +240,15 @@ private:
 	SDL_Texture *appIcon_ = nullptr;
 	std::map<std::string, std::vector<std::string>> modsCache_;
 	std::map<std::string, std::vector<std::string>> mapsCache_;
+	mutable std::map<std::string, CachedResolve> resolveCache_;
+	mutable View cachedView_;
+	mutable std::uint64_t viewGen_ = 1;
+	mutable std::uint64_t cachedViewGen_ = 0;
+	mutable std::string cachedViewSearch_;
+	mutable SortOrder cachedViewSort_ = SortOrder::Name;
+	mutable bool cachedViewShowUnavailable_ = true;
+	mutable bool cachedViewUnavailableCollapsed_ = false;
+	mutable bool cachedViewShowHidden_ = false;
 
 	EngineBinaries binaries_;
 	std::filesystem::path enginePath_;

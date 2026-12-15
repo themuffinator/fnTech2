@@ -1351,6 +1351,10 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
         vec3_t delta;
         VectorSubtract(end, start, delta);
         float len = VectorNormalize(delta);
+        if (!isfinite(len) || len <= 0.0f)
+            return true;
+        if (len > 4096.0f)
+            len = 4096.0f;
         for (float d = 0.0f; d < len; d += 12.0f) {
             vec3_t p;
             VectorMA(start, d, delta, p);

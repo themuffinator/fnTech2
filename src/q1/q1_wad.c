@@ -616,6 +616,8 @@ bool Q1_Wad_InitDefault(void)
     byte *data = NULL;
     int len = FS_LoadFile("gfx.wad", (void **)&data);
     if (!data || len <= 0) {
+        if (data)
+            FS_FreeFile(data);
         if (!Com_GameIsHexen2Family()) {
             Com_WPrintf("Q1_Wad_InitDefault: couldn't load gfx.wad (%s)\n", Q_ErrorString(len));
         }

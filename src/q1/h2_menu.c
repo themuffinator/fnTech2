@@ -507,8 +507,8 @@ void H2_Menu_KeyEvent(int key, bool down)
     case H2_M_LOAD:
     case H2_M_SAVE:
         if (key == K_ESCAPE) {
-            h2_m_page = H2_M_SINGLEPLAYER;
             h2_m_cursor = (h2_m_page == H2_M_SAVE) ? 2 : 1;
+            h2_m_page = H2_M_SINGLEPLAYER;
         } else if (key == K_UPARROW) {
             S_StartLocalSound("raven/menu1.wav");
             h2_m_cursor = (h2_m_cursor + H2_MAX_SAVES - 1) % H2_MAX_SAVES;

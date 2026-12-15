@@ -205,6 +205,7 @@ App::App( SDL_Window *window, SDL_Renderer *renderer, AppOptions options, Settin
 	: window_( window ), renderer_( renderer ), options_( std::move( options ) ), settings_( std::move( settings ) )
 {
 	wakeEvent_ = SDL_RegisterEvents( 1 );
+	if ( wakeEvent_ == static_cast<Uint32>( -1 ) ) wakeEvent_ = 0;
 	pickWakeEvent = wakeEvent_;
 	installations_ = settings_.cache;
 	ResolveEngine();
@@ -275,10 +276,12 @@ void App::StartScan()
 			scanResult_ = std::move( result );
 		}
 		scanRunning_ = false;
-		SDL_Event event;
-		SDL_zero( event );
-		event.type = wake;
-		SDL_PushEvent( &event );
+		if ( wake != 0 && wake != static_cast<Uint32>( -1 ) ) {
+			SDL_Event event;
+			SDL_zero( event );
+			event.type = wake;
+			SDL_PushEvent( &event );
+		}
 	} );
 }
 
@@ -320,6 +323,8 @@ void App::ApplyInstallations( std::vector<Installation> installations )
 	fontsChecked_ = false;
 	modsCache_.clear();
 	mapsCache_.clear();
+	resolveCache_.clear();
+	++viewGen_;
 	if ( !FindInstallation( selectedId_ ) ) {
 		selectedId_.clear();
 		const View view = BuildView();
@@ -615,6 +620,8 @@ void App::ResolveEngine()
 	}
 	engineFound_ = binaries_.HasClient();
 	dedicatedFound_ = binaries_.HasDedicated();
+	resolveCache_.clear();
+	++viewGen_;
 }
 
 void App::ShowFolderPicker()
@@ -656,6 +663,8 @@ void App::Notify( const std::string &text, int kind )
 
 void App::MarkDirty()
 {
+	resolveCache_.clear();
+	++viewGen_;
 	if ( options_.readOnlySettings ) return;
 	if ( !dirty_ ) dirtySince_ = SDL_GetTicks();
 	dirty_ = true;
@@ -699,9 +708,20 @@ bool App::ResolveFor( const Installation &installation, const fntech2_game_profi
 {
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
 	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
-	const stdfs::path companionDir = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
-		? fs::FromUtf8( prefs->companionModuleDir ) : stdfs::path();
-	return ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, out, reason, companionDir );
+	const std::string companionUtf8 = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
+		? prefs->companionModuleDir : std::string();
+	const std::string key = installation.id + "|" + ( profile && profile->key ? profile->key : "" )
+		+ ( dedicated ? "|1|" : "|0|" ) + mod + "|" + companionUtf8;
+	auto it = resolveCache_.find( key );
+	if ( it == resolveCache_.end() ) {
+		CachedResolve cached;
+		const stdfs::path companionDir = companionUtf8.empty() ? stdfs::path() : fs::FromUtf8( companionUtf8 );
+		cached.ok = ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &cached.engine, &cached.reason, companionDir );
+		it = resolveCache_.emplace( key, std::move( cached ) ).first;
+	}
+	if ( out ) *out = it->second.engine;
+	if ( reason ) *reason = it->second.reason;
+	return it->second.ok;
 }
 
 const std::vector<std::string> &App::CachedMods( const Installation &installation, const fntech2_game_profile_t *profile )
@@ -801,30 +821,49 @@ bool App::Matches( const Installation &installation, const std::string &query ) 
 
 App::View App::BuildView() const
 {
-	View view;
-	std::vector<const Installation *> all;
-	for ( const Installation &installation : installations_ ) {
-		if ( Matches( installation, search_ ) ) all.push_back( &installation );
+	if ( cachedViewGen_ == viewGen_ &&
+	     cachedViewSearch_ == search_ &&
+	     cachedViewSort_ == settings_.sort &&
+	     cachedViewShowUnavailable_ == settings_.showUnavailable &&
+	     cachedViewUnavailableCollapsed_ == settings_.unavailableCollapsed &&
+	     cachedViewShowHidden_ == settings_.showHidden ) {
+		return cachedView_;
 	}
-	auto name = [this]( const Installation *installation ) { return fs::Lower( DisplayName( *installation ) ); };
-	auto played = [this]( const Installation *installation ) {
-		const InstallationPrefs *prefs = FindPrefs( installation->id );
-		return prefs ? prefs->lastPlayed : std::int64_t( 0 );
+
+	View view;
+	struct SortRow {
+		const Installation *inst = nullptr;
+		std::int64_t lastPlayed = 0;
+		const char *storeName = "";
+		std::string lowerName;
+		std::string lowerRoot;
 	};
-	std::stable_sort( all.begin(), all.end(), [&]( const Installation *a, const Installation *b ) {
+	std::vector<SortRow> all;
+	all.reserve( installations_.size() );
+	for ( const Installation &installation : installations_ ) {
+		if ( !Matches( installation, search_ ) ) continue;
+		const InstallationPrefs *prefs = FindPrefs( installation.id );
+		SortRow row;
+		row.inst = &installation;
+		row.lastPlayed = prefs ? prefs->lastPlayed : std::int64_t( 0 );
+		row.storeName = StoreName( installation.store );
+		row.lowerName = fs::Lower( DisplayName( installation ) );
+		row.lowerRoot = fs::Lower( installation.rootUtf8 );
+		all.push_back( std::move( row ) );
+	}
+	std::stable_sort( all.begin(), all.end(), [&]( const SortRow &a, const SortRow &b ) {
 		if ( settings_.sort == SortOrder::RecentlyPlayed ) {
-			const std::int64_t left = played( a ), right = played( b );
-			if ( left != right ) return left > right;
+			if ( a.lastPlayed != b.lastPlayed ) return a.lastPlayed > b.lastPlayed;
 		} else if ( settings_.sort == SortOrder::Location ) {
-			const std::string left = StoreName( a->store ), right = StoreName( b->store );
-			if ( left != right ) return left < right;
+			const int cmp = std::strcmp( a.storeName, b.storeName );
+			if ( cmp != 0 ) return cmp < 0;
 		}
-		const std::string left = name( a ), right = name( b );
-		if ( left != right ) return left < right;
-		if ( a->store != b->store ) return StoreRank( a->store ) > StoreRank( b->store );
-		return fs::Lower( a->rootUtf8 ) < fs::Lower( b->rootUtf8 );
+		if ( a.lowerName != b.lowerName ) return a.lowerName < b.lowerName;
+		if ( a.inst->store != b.inst->store ) return StoreRank( a.inst->store ) > StoreRank( b.inst->store );
+		return a.lowerRoot < b.lowerRoot;
 	} );
-	for ( const Installation *installation : all ) {
+	for ( const SortRow &row : all ) {
+		const Installation *installation = row.inst;
 		const InstallationPrefs *prefs = FindPrefs( installation->id );
 		if ( prefs && prefs->hidden ) {
 			if ( settings_.showHidden ) view.hidden.push_back( installation );
@@ -839,6 +878,13 @@ App::View App::BuildView() const
 		view.order.insert( view.order.end(), view.unavailable.begin(), view.unavailable.end() );
 	}
 	view.order.insert( view.order.end(), view.hidden.begin(), view.hidden.end() );
+	cachedView_ = view;
+	cachedViewGen_ = viewGen_;
+	cachedViewSearch_ = search_;
+	cachedViewSort_ = settings_.sort;
+	cachedViewShowUnavailable_ = settings_.showUnavailable;
+	cachedViewUnavailableCollapsed_ = settings_.unavailableCollapsed;
+	cachedViewShowHidden_ = settings_.showHidden;
 	return view;
 }
 
@@ -846,14 +892,19 @@ SDL_Texture *App::IconTexture( const fntech2_game_profile_t *profile, float pixe
 {
 	if ( !profile ) return nullptr;
 	IconSet &set = icons_[profile->key];
-	if ( !set.loaded ) {
-		set.loaded = true;
-		const IconImage img64 = RenderProfileIcon( profile, 64 );
+	if ( pixels <= 64.0f ) {
+		if ( !set.loaded64 ) {
+			set.loaded64 = true;
+			const IconImage img64 = RenderProfileIcon( profile, 64 );
+			set.frame64 = gui::CreateImageTexture( renderer_, img64.rgba.data(), img64.width, img64.height );
+		}
+		if ( set.frame64 ) return set.frame64;
+	}
+	if ( !set.loaded128 ) {
+		set.loaded128 = true;
 		const IconImage img128 = RenderProfileIcon( profile, 128 );
-		set.frame64 = gui::CreateImageTexture( renderer_, img64.rgba.data(), img64.width, img64.height );
 		set.frame128 = gui::CreateImageTexture( renderer_, img128.rgba.data(), img128.width, img128.height );
 	}
-	if ( pixels <= 64.0f && set.frame64 ) return set.frame64;
 	return set.frame128 ? set.frame128 : set.frame64;
 }
 
@@ -1421,6 +1472,7 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	const ImVec2 moreMin( right - moreSize, a.y + ( topHeight - moreSize ) * 0.5f );
 	right = moreMin.x - ui_.S( 8.0f );
 
+	const bool isHidden = prefs && prefs->hidden;
 	std::string playLabel;
 	ButtonKind playKind = ButtonKind::Primary;
 	bool playEnabled = true, playIcon = true;
@@ -1431,6 +1483,12 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		playEnabled = false;
 		playIcon = false;
 		playTip = "This folder is no longer there. Reconnect its drive, or remove it from the list.";
+	} else if ( isHidden && !running ) {
+		playLabel = playable ? "Hidden" : ( ( mode && mode->retail_win_arch ) ? std::string( "Needs " ) + mode->retail_win_arch : "Hidden" );
+		playKind = ButtonKind::Subtle;
+		playEnabled = playable;
+		playIcon = playable;
+		playTip = playable ? "This game is hidden. Click to play or use the menu to show it in the list again." : unavailableReason;
 	} else if ( unavailable && !playable ) {
 		playLabel = ( mode && mode->retail_win_arch ) ? std::string( "Needs " ) + mode->retail_win_arch : "Unavailable";
 		playKind = ButtonKind::Subtle;
@@ -1442,11 +1500,6 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		playKind = ButtonKind::Subtle;
 		playIcon = false;
 		playTip = "Already running. Use the menu to start another copy.";
-	} else if ( !playable ) {
-		playLabel = "Hidden";
-		playKind = ButtonKind::Subtle;
-		playEnabled = false;
-		playIcon = false;
 	} else {
 		playLabel = "Play";
 	}
@@ -1807,8 +1860,9 @@ void App::DrawFooter( float width, float y )
 		summary = "Scanned " + std::to_string( progress_.probed.load() ) + " places in " + seconds + " s";
 	}
 	std::size_t hidden = 0;
-	for ( const auto &[id, prefs] : settings_.installations ) {
-		if ( prefs.hidden && FindInstallation( id ) ) ++hidden;
+	for ( const Installation &installation : installations_ ) {
+		const InstallationPrefs *prefs = FindPrefs( installation.id );
+		if ( prefs && prefs->hidden ) ++hidden;
 	}
 	float right = width - pad;
 	if ( hidden ) {
@@ -2022,6 +2076,7 @@ void App::DrawEditDialog()
 			edit_.maps = FindMaps( *found, mode, edit_.mod, 512, UserModsHomeDir( mode ) );
 			edit_.companionModules = DiscoverCompanionGplModules( mode, CompanionSearchDirs(), options_.launcherDirectory );
 			edit_.mapsForMod = edit_.mod;
+			edit_.loadedForProfile = mode;
 			ImGui::OpenPopup( "##edit" );
 		}
 	}
@@ -2085,6 +2140,17 @@ void App::DrawEditDialog()
 		}
 		ui_.Segmented( "##edit-mode", labels, edit_.mode, ui_.S( 34.0f ), &enabled, &tips );
 		editProfile = installation.modes[std::size_t( std::clamp( edit_.mode, 0, int( installation.modes.size() ) - 1 ) )];
+	}
+	if ( edit_.loadedForProfile != editProfile ) {
+		edit_.loadedForProfile = editProfile;
+		edit_.mods = FindMods( installation, editProfile, 64, UserModsHomeDir( editProfile ) );
+		if ( !edit_.mod.empty() &&
+		     std::find( edit_.mods.begin(), edit_.mods.end(), edit_.mod ) == edit_.mods.end() ) {
+			edit_.mod.clear();
+		}
+		edit_.maps = FindMaps( installation, editProfile, edit_.mod, 512, UserModsHomeDir( editProfile ) );
+		edit_.mapsForMod = edit_.mod;
+		edit_.companionModules = DiscoverCompanionGplModules( editProfile, CompanionSearchDirs(), options_.launcherDirectory );
 	}
 	if ( editProfile && editProfile->supports_mods ) {
 		label( "Mod" );
@@ -2190,9 +2256,14 @@ void App::DrawEditDialog()
 	request.map = edit_.map;
 	request.skill = edit_.skill;
 	request.arguments = edit_.arguments;
+	const stdfs::path previewUserHome = UserModsHomeDir( editProfile );
 	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
 		request.gameLibPath = edit_.companionModuleDir;
-		request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( UserModsHomeDir( editProfile ), editProfile, edit_.mod ) );
+		request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( previewUserHome, editProfile, edit_.mod ) );
+	} else if ( !edit_.mod.empty() && !previewUserHome.empty() &&
+	            fs::IsDirectory( previewUserHome / fs::FromUtf8( edit_.mod ) ) &&
+	            fs::FindChild( installation.root, edit_.mod.c_str() ).empty() ) {
+		request.homePath = fs::ToUtf8( previewUserHome );
 	}
 	std::vector<std::string> arguments;
 	std::string error;
@@ -2259,7 +2330,9 @@ void App::DrawEditDialog()
 		prefs.name = edit_.name;
 		while ( !prefs.name.empty() && prefs.name.back() == ' ' ) prefs.name.pop_back();
 		if ( prefs.name == GroupName( installation.group ) ) prefs.name.clear();
-		prefs.mod = edit_.mod;
+		if ( prefs.mod != edit_.mod ) {
+			SwitchModPreset( prefs, edit_.mod );
+		}
 		prefs.map = edit_.map;
 		prefs.skill = edit_.skill;
 		prefs.arguments = edit_.arguments;
@@ -2604,6 +2677,7 @@ void App::DrawDropOverlay( ImVec2 size )
 	const float offset = std::fmod( time_ * ui_.S( 24.0f ), dash + space );
 	auto dashed = [&]( ImVec2 from, ImVec2 to ) {
 		const float length = std::hypot( to.x - from.x, to.y - from.y );
+		if ( length <= 1e-3f ) return;
 		const ImVec2 direction( ( to.x - from.x ) / length, ( to.y - from.y ) / length );
 		for ( float t = -offset; t < length; t += dash + space ) {
 			const float start = std::max( t, 0.0f ), end = std::min( t + dash, length );

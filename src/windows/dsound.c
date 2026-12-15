@@ -246,6 +246,7 @@ static sndinitstat_t DS_Init(void)
                          GetProcAddress(hInstDS, "DirectSoundCreate");
     if (!pDirectSoundCreate) {
         Com_DPrintf("...couldn't get DS proc addr\n");
+        DS_Shutdown();
         return SIS_FAILURE;
     }
 
@@ -253,15 +254,18 @@ static sndinitstat_t DS_Init(void)
     while ((hresult = pDirectSoundCreate(NULL, &pDS, NULL)) != DS_OK) {
         if (hresult != DSERR_ALLOCATED) {
             Com_DPrintf("failed\n");
+            DS_Shutdown();
             return SIS_FAILURE;
         }
 
-        if (MessageBoxA(NULL,
+        if (Com_IsHeadless() ||
+            MessageBoxA(NULL,
                         "The sound hardware is in use by another app.\n\n"
                         "Select Retry to try to start sound again or Cancel to run " PRODUCT " with no sound.",
                         "Sound not available",
                         MB_RETRYCANCEL | MB_SETFOREGROUND | MB_ICONEXCLAMATION) != IDRETRY) {
             Com_DPrintf("failed, hardware already in use\n");
+            DS_Shutdown();
             return SIS_NOTAVAIL;
         }
     }
@@ -364,7 +368,7 @@ Also unlocks the dsound buffer
 */
 static void DS_Submit(void)
 {
-    if (!pDSBuf)
+    if (!pDSBuf || !dma.buffer)
         return;
 
     // unlock the dsound buffer

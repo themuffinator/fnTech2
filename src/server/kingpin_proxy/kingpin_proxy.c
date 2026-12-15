@@ -546,6 +546,9 @@ static void wrap_GetObjectBounds(const char *mdx_filename, kp_model_part_t *mode
     void *raw = NULL;
     int filelen = FS_LoadFile(mdx_filename, &raw);
     if (!raw || filelen <= 0) {
+        if (raw) {
+            FS_FreeFile(raw);
+        }
         Com_DPrintf("Kingpin GetObjectBounds: couldn't load %s\n", mdx_filename);
         return;
     }
@@ -1292,11 +1295,11 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
     memset(&kcmd, 0, sizeof(kcmd));
     kcmd.msec = cmd->msec;
     kcmd.buttons = cmd->buttons & ~(BUTTON_JUMP | BUTTON_CROUCH);
-    kcmd.angles[0] = cmd->angles[0];
-    kcmd.angles[1] = cmd->angles[1];
-    kcmd.angles[2] = cmd->angles[2];
-    kcmd.forwardmove = cmd->forwardmove;
-    kcmd.sidemove = cmd->sidemove;
+    kcmd.angles[0] = (int16_t)ANGLE2SHORT(cmd->angles[0]);
+    kcmd.angles[1] = (int16_t)ANGLE2SHORT(cmd->angles[1]);
+    kcmd.angles[2] = (int16_t)ANGLE2SHORT(cmd->angles[2]);
+    kcmd.forwardmove = (int16_t)Q_clipf(cmd->forwardmove, -32768.0f, 32767.0f);
+    kcmd.sidemove = (int16_t)Q_clipf(cmd->sidemove, -32768.0f, 32767.0f);
     kcmd.upmove = 0;
     if (cmd->buttons & BUTTON_JUMP) {
         kcmd.upmove += 200;

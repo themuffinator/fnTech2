@@ -2634,35 +2634,39 @@ static void VK_DestroySceneDepthAndMsaaResources(vk_context_t *ctx)
     }
 }
 
+static void VK_SyncFrameLiquidDepthBinding(vk_frame_context_t *frame)
+{
+    if (!frame || !frame->liquid_depth_view) {
+        return;
+    }
+    if (frame->liquid_scene_descriptor_set) {
+        VK_UI_UpdateExternalImageBinding(
+            frame->liquid_scene_descriptor_set, 2u,
+            frame->liquid_depth_view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+    }
+    if (frame->linear_scene_copy_base_descriptor_set) {
+        VK_UI_UpdateExternalImageBinding(
+            frame->linear_scene_copy_base_descriptor_set, 2u,
+            frame->liquid_depth_view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+    }
+    if (frame->reflect_scene_descriptor_set) {
+        VK_UI_UpdateExternalImageBinding(
+            frame->reflect_scene_descriptor_set, 2u,
+            frame->liquid_depth_view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+    }
+    frame->bound_lava_haze_view = VK_NULL_HANDLE;
+}
+
 static void VK_SyncLiquidDepthBindings(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device) {
         return;
     }
     for (uint32_t i = 0; i < ctx->frame_count; ++i) {
-        vk_frame_context_t *frame = &ctx->frames[i];
-        if (!frame->liquid_depth_view) {
-            continue;
-        }
-        if (frame->liquid_scene_descriptor_set) {
-            VK_UI_UpdateExternalImageBinding(
-                frame->liquid_scene_descriptor_set, 2u,
-                frame->liquid_depth_view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
-        }
-        if (frame->linear_scene_copy_base_descriptor_set) {
-            VK_UI_UpdateExternalImageBinding(
-                frame->linear_scene_copy_base_descriptor_set, 2u,
-                frame->liquid_depth_view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
-        }
-        if (frame->reflect_scene_descriptor_set) {
-            VK_UI_UpdateExternalImageBinding(
-                frame->reflect_scene_descriptor_set, 2u,
-                frame->liquid_depth_view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
-        }
-        frame->bound_lava_haze_view = VK_NULL_HANDLE;
+        VK_SyncFrameLiquidDepthBinding(&ctx->frames[i]);
     }
 }
 
@@ -3082,7 +3086,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
 
     frame->reflect_bound_refract_view = refract_view;
     frame->reflect_extent = extent;
-    VK_SyncLiquidDepthBindings(ctx);
+    VK_SyncFrameLiquidDepthBinding(frame);
     return true;
 
 fail:

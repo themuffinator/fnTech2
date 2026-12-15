@@ -40,7 +40,9 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      const r_liquid_ripple_uniforms_t *ripples);
 void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids,
                                const float view_proj[16],
-                               float reflect_plane_z);
+                               float reflect_plane_z,
+                               float crop_x,
+                               float crop_y);
 void VK_Shadow_SetDeferredCausticVolumes(const r_liquid_volume_t *vols,
                                          int count,
                                          const float inv_vp[16],

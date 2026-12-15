@@ -2340,8 +2340,9 @@ void CL_CalcViewValues(void)
 
     // Opt-in presentation-only late look (in_lateLook 1, default 0): updates drawn
     // camera and viewmodel without modifying authoritative cl.viewangles or usercmd_t.
+    // cl.refdef.viewangles is already in world space (delta_angles included), so pass 0.0f.
     IN_LateLook_ApplyToView(cl.refdef.viewangles,
-                            ps->pmove.delta_angles[PITCH],
+                            0.0f,
                             !cls.demo.playback && !sv_paused->integer && ps->pmove.pm_type < PM_DEAD);
 
     if (cl.csr.extended) {

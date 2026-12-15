@@ -38,6 +38,35 @@ the Free Software Foundation; either version 2 of the License, or
 #endif
 #endif
 
+#ifdef _WIN32
+static bool storage_utf8_to_wide(const char *utf8, wchar_t *out, int out_chars)
+{
+    if (!utf8 || !utf8[0] || !out || out_chars <= 0)
+        return false;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, out, out_chars);
+    if (n <= 0) {
+        n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, out_chars);
+    }
+    return n > 0 && n <= out_chars;
+}
+
+static bool storage_wide_to_utf8(const wchar_t *wide, char *out, int out_bytes)
+{
+    if (!wide || !out || out_bytes <= 0)
+        return false;
+    int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, out_bytes, NULL, NULL);
+    return n > 0 && n <= out_bytes;
+}
+
+static bool storage_is_win32_drive_relative(const char *norm)
+{
+    if (!norm || !norm[0])
+        return false;
+    /* Single leading '/' (not UNC '//' and not 'X:/') is drive-relative on Win32 */
+    return norm[0] == '/' && norm[1] != '/';
+}
+#endif
+
 static void storage_norm_copy(char *dst, size_t dst_size, const char *src)
 {
     if (!dst || dst_size == 0)
@@ -46,31 +75,69 @@ static void storage_norm_copy(char *dst, size_t dst_size, const char *src)
     if (!src || !src[0])
         return;
 
-    size_t len = Q_strlcpy(dst, src, dst_size);
-    if (len >= dst_size)
-        len = dst_size - 1;
+    char tmp[MAX_OSPATH];
+    size_t len = Q_strlcpy(tmp, src, sizeof(tmp));
+    if (len >= sizeof(tmp))
+        len = sizeof(tmp) - 1;
 
     for (size_t i = 0; i < len; ++i) {
-        if (dst[i] == '\\')
-            dst[i] = '/';
+        if (tmp[i] == '\\')
+            tmp[i] = '/';
     }
 
-    /* Collapse duplicate interior slashes (keep leading // for UNC if present) */
-    size_t w = 0;
-    for (size_t r = 0; r < len; ++r) {
-        if (dst[r] == '/' && w > 0 && dst[w - 1] == '/' && !(r == 1 && dst[0] == '/'))
-            continue;
-        dst[w++] = dst[r];
+    /* Extract absolute prefix (UNC '//', drive 'X:/', or root '/') */
+    char prefix[4] = { 0 };
+    size_t pos = 0;
+    if (len >= 2 && tmp[0] == '/' && tmp[1] == '/') {
+        prefix[0] = '/';
+        prefix[1] = '/';
+        pos = 2;
+    } else if (len >= 3 && isalpha((unsigned char)tmp[0]) && tmp[1] == ':' && tmp[2] == '/') {
+        prefix[0] = tmp[0];
+        prefix[1] = ':';
+        prefix[2] = '/';
+        pos = 3;
+    } else if (len >= 1 && tmp[0] == '/') {
+        prefix[0] = '/';
+        pos = 1;
     }
-    dst[w] = '\0';
-    len = w;
 
-    /* Strip trailing slashes except root '/' or 'X:/' */
-    while (len > 1 && dst[len - 1] == '/') {
-        if (len == 3 && isalpha((unsigned char)dst[0]) && dst[1] == ':')
+    /* Rebuild path collapsing empty and '.' segments while preserving '..' */
+    char out[MAX_OSPATH];
+    size_t w = Q_strlcpy(out, prefix, sizeof(out));
+    bool has_seg = false;
+    bool saw_dot = false;
+
+    while (pos < len) {
+        while (pos < len && tmp[pos] == '/')
+            pos++;
+        if (pos >= len)
             break;
-        dst[--len] = '\0';
+        size_t seg_start = pos;
+        while (pos < len && tmp[pos] != '/')
+            pos++;
+        size_t seg_len = pos - seg_start;
+        if (seg_len == 1 && tmp[seg_start] == '.') {
+            saw_dot = true;
+            continue;
+        }
+        if (has_seg && w + 1 < sizeof(out))
+            out[w++] = '/';
+        if (w + seg_len >= sizeof(out))
+            seg_len = (sizeof(out) - 1 > w) ? (sizeof(out) - 1 - w) : 0;
+        if (seg_len > 0) {
+            memcpy(out + w, tmp + seg_start, seg_len);
+            w += seg_len;
+            has_seg = true;
+        }
     }
+
+    if (!prefix[0] && !has_seg && saw_dot && w + 1 < sizeof(out)) {
+        out[w++] = '.';
+    }
+    out[w] = '\0';
+
+    Q_strlcpy(dst, out, dst_size);
 }
 
 static bool storage_path_equals(const char *a, const char *b)
@@ -115,30 +182,38 @@ static bool storage_is_same_or_ancestor(const char *parent, const char *child)
     return nc[plen] == '/';
 }
 
-static void storage_join(char *out, size_t out_size, const char *base, const char *sub)
+static bool storage_join(char *out, size_t out_size, const char *base, const char *sub)
 {
+    if (!out || out_size == 0)
+        return false;
+    out[0] = '\0';
+
     char nb[MAX_OSPATH];
     storage_norm_copy(nb, sizeof(nb), base);
     if (!nb[0]) {
         storage_norm_copy(out, out_size, sub ? sub : "");
-        return;
+        return out[0] != '\0';
     }
     if (!sub || !sub[0]) {
-        Q_strlcpy(out, nb, out_size);
-        return;
+        return Q_strlcpy(out, nb, out_size) < out_size;
     }
     while (*sub == '/' || *sub == '\\')
         sub++;
     if (!*sub) {
-        Q_strlcpy(out, nb, out_size);
-        return;
+        return Q_strlcpy(out, nb, out_size) < out_size;
     }
     char joined[MAX_OSPATH];
+    size_t n;
     if (nb[strlen(nb) - 1] == '/')
-        Q_snprintf(joined, sizeof(joined), "%s%s", nb, sub);
+        n = Q_snprintf(joined, sizeof(joined), "%s%s", nb, sub);
     else
-        Q_snprintf(joined, sizeof(joined), "%s/%s", nb, sub);
+        n = Q_snprintf(joined, sizeof(joined), "%s/%s", nb, sub);
+    if (n >= sizeof(joined)) {
+        out[0] = '\0';
+        return false;
+    }
     storage_norm_copy(out, out_size, joined);
+    return strlen(out) + 1 <= out_size && out[0] != '\0';
 }
 
 bool FS_Storage_ValidateCustomPath(const char *path)
@@ -156,7 +231,7 @@ bool FS_Storage_ValidateCustomPath(const char *path)
             return false;
     }
 
-    /* Check path segments for traversal '..' */
+    /* Check path segments for traversal '..' or relative '.' */
     const char *p = path;
     while (*p) {
         while (*p == '/' || *p == '\\')
@@ -165,11 +240,13 @@ bool FS_Storage_ValidateCustomPath(const char *path)
         while (*p && *p != '/' && *p != '\\')
             p++;
         size_t slen = (size_t)(p - seg);
+        if (slen == 1 && seg[0] == '.')
+            return false;
         if (slen == 2 && seg[0] == '.' && seg[1] == '.')
             return false;
     }
 
-    /* Must be an absolute path on the host OS */
+    /* Must be an absolute path (POSIX root, UNC, or drive-qualified X:/) */
     bool is_abs = false;
     if (path[0] == '/' || path[0] == '\\') {
         is_abs = true;
@@ -180,13 +257,29 @@ bool FS_Storage_ValidateCustomPath(const char *path)
     if (!is_abs)
         return false;
 
-    /* Reject bare filesystem root ('/' or 'C:/') as custom cache/media path */
+    /* Reject bare filesystem roots ('/', 'C:/') and bare UNC roots ('//', '//host', '//host/share') */
     char norm[MAX_OSPATH];
     storage_norm_copy(norm, sizeof(norm), path);
     if (strcmp(norm, "/") == 0)
         return false;
     if (strlen(norm) == 3 && isalpha((unsigned char)norm[0]) && norm[1] == ':' && norm[2] == '/')
         return false;
+    if (norm[0] == '/' && norm[1] == '/') {
+        /* Require at least //host/share/subdir (3 non-empty segments after //) */
+        const char *u = norm + 2;
+        int segs = 0;
+        while (*u) {
+            while (*u == '/')
+                u++;
+            if (!*u)
+                break;
+            segs++;
+            while (*u && *u != '/')
+                u++;
+        }
+        if (segs < 3)
+            return false;
+    }
 
     return true;
 }
@@ -344,17 +437,23 @@ static void storage_measure_r(const char *dir_path, fs_dir_usage_t *out, int dep
         if (*p == '/')
             *p = '\\';
     }
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
+    wchar_t wpattern[MAX_OSPATH];
+    if (!storage_utf8_to_wide(pattern, wpattern, (int)q_countof(wpattern)))
+        return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wpattern, &fd);
     if (h == INVALID_HANDLE_VALUE)
         return;
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             continue;
+        char entry_utf8[MAX_OSPATH];
+        if (!storage_wide_to_utf8(fd.cFileName, entry_utf8, (int)sizeof(entry_utf8)))
+            continue;
         char child[MAX_OSPATH];
-        if (Q_snprintf(child, sizeof(child), "%s/%s", dir_path, fd.cFileName) >= sizeof(child))
+        if (Q_snprintf(child, sizeof(child), "%s/%s", dir_path, entry_utf8) >= sizeof(child))
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             storage_measure_r(child, out, depth + 1, max_depth);
@@ -363,7 +462,7 @@ static void storage_measure_r(const char *dir_path, fs_dir_usage_t *out, int dep
             out->bytes += sz;
             out->files++;
         }
-    } while (FindNextFileA(h, &fd));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
 #else
     DIR *dir = opendir(dir_path);
@@ -422,29 +521,38 @@ static void storage_clean_r(const char *dir_path, int depth, int max_depth,
         if (*p == '/')
             *p = '\\';
     }
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
+    wchar_t wpattern[MAX_OSPATH];
+    if (!storage_utf8_to_wide(pattern, wpattern, (int)q_countof(wpattern)))
+        return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wpattern, &fd);
     if (h == INVALID_HANDLE_VALUE)
         return;
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             continue;
+        char entry_utf8[MAX_OSPATH];
+        if (!storage_wide_to_utf8(fd.cFileName, entry_utf8, (int)sizeof(entry_utf8)))
+            continue;
         char child[MAX_OSPATH];
-        if (Q_snprintf(child, sizeof(child), "%s/%s", dir_path, fd.cFileName) >= sizeof(child))
+        if (Q_snprintf(child, sizeof(child), "%s/%s", dir_path, entry_utf8) >= sizeof(child))
+            continue;
+        wchar_t wchild[MAX_OSPATH];
+        if (!storage_utf8_to_wide(child, wchild, (int)q_countof(wchild)))
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             storage_clean_r(child, depth + 1, max_depth, files_removed, bytes_freed);
-            _rmdir(child); /* removes only if now empty */
-        } else if (FS_Storage_IsSafeCacheFile(fd.cFileName)) {
+            RemoveDirectoryW(wchild); /* removes only if now empty */
+        } else if (FS_Storage_IsSafeCacheFile(entry_utf8)) {
             uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
-            if (remove(child) == 0) {
+            if (DeleteFileW(wchild)) {
                 if (files_removed) (*files_removed)++;
                 if (bytes_freed) (*bytes_freed) += sz;
             }
         }
-    } while (FindNextFileA(h, &fd));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
 #else
     DIR *dir = opendir(dir_path);
@@ -484,7 +592,15 @@ bool FS_Storage_CleanCacheDir(const fs_storage_paths_t *paths, const char *based
     if (!FS_Storage_CanCleanCacheRoot(paths, basedir))
         return false;
 
-    storage_clean_r(paths->folders[FS_FOLDER_CACHE], 0, 6, files_removed, bytes_freed);
+    char norm_cache[MAX_OSPATH];
+    storage_norm_copy(norm_cache, sizeof(norm_cache), paths->folders[FS_FOLDER_CACHE]);
+#ifdef _WIN32
+    /* Refuse drive-relative paths like '/foo' on Win32 before touching the filesystem */
+    if (storage_is_win32_drive_relative(norm_cache))
+        return false;
+#endif
+
+    storage_clean_r(norm_cache, 0, 6, files_removed, bytes_freed);
     return true;
 }
 
@@ -607,14 +723,56 @@ static cvar_t *fs_screenshotPath;
 static cvar_t *fs_videoPath;
 static bool storage_initialized;
 static fs_storage_paths_t storage_active;
+static bool storage_os_roots_cached;
+static char storage_cached_exe_dir[MAX_OSPATH];
+static char storage_cached_os_cache[MAX_OSPATH];
+static char storage_cached_os_pictures[MAX_OSPATH];
+static char storage_cached_os_videos[MAX_OSPATH];
+static bool storage_cached_portable_marker;
 
 #if USE_SDL && USE_CLIENT
 static SDL_Mutex *picker_mutex;
 static bool picker_pending;
 static bool picker_has_result;
+static bool picker_shutting_down;
 static char picker_target_cvar[64];
 static char picker_result_path[MAX_OSPATH];
 #endif
+
+static bool storage_file_exists_utf8(const char *path)
+{
+    if (!path || !path[0])
+        return false;
+#ifdef _WIN32
+    wchar_t wpath[MAX_OSPATH];
+    if (!storage_utf8_to_wide(path, wpath, (int)q_countof(wpath)))
+        return false;
+    DWORD attrs = GetFileAttributesW(wpath);
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+static void storage_cache_os_roots(void)
+{
+    if (storage_os_roots_cached)
+        return;
+    Sys_GetExecutableDir(storage_cached_exe_dir, sizeof(storage_cached_exe_dir));
+    Sys_GetCacheDir(storage_cached_os_cache, sizeof(storage_cached_os_cache));
+    Sys_GetPicturesDir(storage_cached_os_pictures, sizeof(storage_cached_os_pictures));
+    Sys_GetVideosDir(storage_cached_os_videos, sizeof(storage_cached_os_videos));
+
+    char portable_path[MAX_OSPATH];
+    if (storage_cached_exe_dir[0] &&
+        storage_join(portable_path, sizeof(portable_path), storage_cached_exe_dir, "portable.txt")) {
+        storage_cached_portable_marker = storage_file_exists_utf8(portable_path);
+    } else {
+        storage_cached_portable_marker = storage_file_exists_utf8("./portable.txt");
+    }
+    storage_os_roots_cached = true;
+}
 
 static bool storage_mkdir_p(const char *dir_path)
 {
@@ -631,12 +789,8 @@ static bool storage_is_portable(void)
     cvar_t *p = Cvar_FindVar("fs_portable");
     if (p && p->integer != 0)
         return true;
-    FILE *fp = fopen("./portable.txt", "rb");
-    if (fp) {
-        fclose(fp);
-        return true;
-    }
-    return false;
+    storage_cache_os_roots();
+    return storage_cached_portable_marker;
 }
 
 static bool storage_is_explicit_homedir(void)
@@ -648,10 +802,12 @@ static bool storage_is_explicit_homedir(void)
 
 void FS_Storage_Refresh(void)
 {
+    storage_cache_os_roots();
+
     fs_storage_inputs_t in;
     memset(&in, 0, sizeof(in));
 
-    Sys_GetExecutableDir(in.exe_dir, sizeof(in.exe_dir));
+    Q_strlcpy(in.exe_dir, storage_cached_exe_dir, sizeof(in.exe_dir));
     if (sys_homedir && sys_homedir->string[0])
         Q_strlcpy(in.homedir, sys_homedir->string, sizeof(in.homedir));
     if (fs_gamedir[0])
@@ -665,9 +821,9 @@ void FS_Storage_Refresh(void)
     else
         Q_strlcpy(in.profile_key, "q2", sizeof(in.profile_key));
 
-    Sys_GetCacheDir(in.os_cache_root, sizeof(in.os_cache_root));
-    Sys_GetPicturesDir(in.os_pictures_root, sizeof(in.os_pictures_root));
-    Sys_GetVideosDir(in.os_videos_root, sizeof(in.os_videos_root));
+    Q_strlcpy(in.os_cache_root, storage_cached_os_cache, sizeof(in.os_cache_root));
+    Q_strlcpy(in.os_pictures_root, storage_cached_os_pictures, sizeof(in.os_pictures_root));
+    Q_strlcpy(in.os_videos_root, storage_cached_os_videos, sizeof(in.os_videos_root));
 
     if (fs_cachepath && fs_cachepath->string[0])
         Q_strlcpy(in.fs_cachepath, fs_cachepath->string, sizeof(in.fs_cachepath));
@@ -696,11 +852,44 @@ void FS_Storage_GetActivePaths(fs_storage_paths_t *out)
     *out = storage_active;
 }
 
+static bool storage_validate_cache_subpath(const char *subpath)
+{
+    if (!subpath || !subpath[0])
+        return false;
+    if (subpath[0] == '/' || subpath[0] == '\\')
+        return false;
+
+    const char *p = subpath;
+    while (*p) {
+        if (*p == '/' || *p == '\\')
+            return false; /* empty segment */
+        const char *seg = p;
+        while (*p && *p != '/' && *p != '\\') {
+            unsigned char c = (unsigned char)*p;
+            if (c < 32 || c == ':' || c == '"' || c == '*' || c == '?' ||
+                c == '<' || c == '>' || c == '|')
+                return false;
+            p++;
+        }
+        size_t slen = (size_t)(p - seg);
+        if (slen == 0)
+            return false;
+        if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return false;
+        if (*p == '/' || *p == '\\') {
+            p++;
+            if (!*p)
+                return false; /* trailing slash */
+        }
+    }
+    return true;
+}
+
 bool FS_Storage_BuildCacheFilePath(const char *subpath, char *out, size_t out_size)
 {
     if (!subpath || !subpath[0] || !out || out_size == 0)
         return false;
-    if (strstr(subpath, ".."))
+    if (!storage_validate_cache_subpath(subpath))
         return false;
 
     FS_Storage_Refresh();
@@ -821,7 +1010,7 @@ static void SDLCALL storage_folder_dialog_cb(void *userdata, const char *const *
         return;
     SDL_LockMutex(picker_mutex);
     picker_pending = false;
-    if (filelist && filelist[0] && filelist[0][0]) {
+    if (!picker_shutting_down && filelist && filelist[0] && filelist[0][0]) {
         storage_norm_copy(picker_result_path, sizeof(picker_result_path), filelist[0]);
         picker_has_result = true;
     }
@@ -1003,7 +1192,16 @@ static const cmdreg_t c_storage[] = {
 
 void FS_Storage_Init(void)
 {
+#if USE_SDL && USE_CLIENT
+    if (picker_mutex) {
+        SDL_LockMutex(picker_mutex);
+        picker_shutting_down = false;
+        SDL_UnlockMutex(picker_mutex);
+    }
+#endif
     if (!storage_initialized) {
+        storage_os_roots_cached = false;
+        storage_cache_os_roots();
         fs_cachepath = Cvar_Get("fs_cachepath", "", CVAR_ARCHIVE);
         fs_screenshotPath = Cvar_Get("fs_screenshotPath", "system", CVAR_ARCHIVE);
         fs_videoPath = Cvar_Get("fs_videoPath", "system", CVAR_ARCHIVE);
@@ -1019,16 +1217,29 @@ void FS_Storage_Init(void)
 void FS_Storage_Shutdown(void)
 {
     if (storage_initialized) {
+        if (fs_cachepath && fs_cachepath->changed == fs_storage_cvar_changed)
+            fs_cachepath->changed = NULL;
+        if (fs_screenshotPath && fs_screenshotPath->changed == fs_storage_cvar_changed)
+            fs_screenshotPath->changed = NULL;
+        if (fs_videoPath && fs_videoPath->changed == fs_storage_cvar_changed)
+            fs_videoPath->changed = NULL;
         Cmd_Deregister(c_storage);
         storage_initialized = false;
     }
+    storage_os_roots_cached = false;
 #if USE_SDL && USE_CLIENT
     if (picker_mutex) {
-        SDL_DestroyMutex(picker_mutex);
-        picker_mutex = NULL;
+        bool can_destroy = false;
+        SDL_LockMutex(picker_mutex);
+        picker_shutting_down = true;
+        picker_has_result = false;
+        can_destroy = !picker_pending;
+        SDL_UnlockMutex(picker_mutex);
+        if (can_destroy) {
+            SDL_DestroyMutex(picker_mutex);
+            picker_mutex = NULL;
+        }
     }
-    picker_pending = false;
-    picker_has_result = false;
 #endif
 }
 

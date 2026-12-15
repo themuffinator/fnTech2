@@ -128,7 +128,8 @@ private:
     bool IsNodePassable(const NavGraph &graph, int32_t node, const NavQueryFilter &filter) const;
     bool IsShortcutSafe(const bot_world_bridge_t &bridge,
                         const Vec3 &fromGround,
-                        const Vec3 &toGround) const;
+                        const Vec3 &toGround,
+                        float sampleSpacing = 24.0f) const;
 
     /* Preallocated search workspace — zero heap allocations during queries */
     std::vector<uint32_t>   visitedStamp_;

@@ -63,7 +63,9 @@ static int                       m_script_anim_count;
 
 static inline bool is_integrated_rimlight(const entity_t *ent)
 {
-    return ent && (ent->flags & RF_RIMLIGHT) && !(ent->flags & RF_TRANSLUCENT) &&
+    return gl_static.use_gpu_lerp && gl_static.use_shaders &&
+           ent && (ent->flags & RF_RIMLIGHT) &&
+           !(ent->flags & (RF_TRANSLUCENT | RF_ITEM_COLORIZE)) &&
            ent->rim_strength > 0 && ent->highlight_rgba.u32 != 0;
 }
 
@@ -1831,10 +1833,24 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     return end_ent;
 }
 
+#if USE_MD5
+typedef struct {
+    const md5_model_t *skel_model;
+    int                newframenum;
+    int                oldframenum;
+    float              backlerp;
+    bool               valid;
+} gl_outline_skel_cache_t;
+#endif
+
 static void draw_outline_entity_pass(const entity_t *ent, bool is_shell,
                                      float alpha_scale,
                                      float inv_vp2_x, float inv_vp2_y,
-                                     glStateBits_t base_state)
+                                     glStateBits_t base_state
+#if USE_MD5
+                                     , gl_outline_skel_cache_t *skel_cache
+#endif
+                                     )
 {
     if (!ent || ent->model <= 0 || (ent->model & BIT(31)))
         return;
@@ -1924,25 +1940,39 @@ static void draw_outline_entity_pass(const entity_t *ent, bool is_shell,
 #if USE_MD5
         if (use_md5) {
             const md5_model_t *skel_model = model->skeleton;
-            const md5_joint_t *skel = temp_skeleton;
-            if (newframenum == oldframenum)
-                skel = &skel_model->skeleton_frames[(newframenum % skel_model->num_frames) * skel_model->num_joints];
-            else
-                lerp_alias_skeleton(skel_model);
+            const bool cache_hit = skel_cache && skel_cache->valid &&
+                                   skel_cache->skel_model == skel_model &&
+                                   skel_cache->newframenum == newframenum &&
+                                   skel_cache->oldframenum == oldframenum &&
+                                   skel_cache->backlerp == backlerp;
+            if (!cache_hit) {
+                const md5_joint_t *skel = temp_skeleton;
+                if (newframenum == oldframenum)
+                    skel = &skel_model->skeleton_frames[(newframenum % skel_model->num_frames) * skel_model->num_joints];
+                else
+                    lerp_alias_skeleton(skel_model);
 
-            glJoint_t joints[MD5_MAX_JOINTS];
-            for (int j = 0; j < skel_model->num_joints; j++) {
-                const md5_joint_t *in = &skel[j];
-                glJoint_t *out = &joints[j];
-                VectorCopy(in->pos, out->pos);
-                out->pos[3] = in->scale;
-                VectorCopy(in->axis[0], out->axis[0]);
-                VectorCopy(in->axis[1], out->axis[1]);
-                VectorCopy(in->axis[2], out->axis[2]);
+                glJoint_t joints[MD5_MAX_JOINTS];
+                for (int j = 0; j < skel_model->num_joints; j++) {
+                    const md5_joint_t *in = &skel[j];
+                    glJoint_t *out = &joints[j];
+                    VectorCopy(in->pos, out->pos);
+                    out->pos[3] = in->scale;
+                    VectorCopy(in->axis[0], out->axis[0]);
+                    VectorCopy(in->axis[1], out->axis[1]);
+                    VectorCopy(in->axis[2], out->axis[2]);
+                }
+                GL_RingUploadUniform(UBO_SKELETON, gl_static.skeleton_buffer, joints,
+                                     sizeof(joints[0]) * skel_model->num_joints,
+                                     sizeof(joints));
+                if (skel_cache) {
+                    skel_cache->skel_model = skel_model;
+                    skel_cache->newframenum = newframenum;
+                    skel_cache->oldframenum = oldframenum;
+                    skel_cache->backlerp = backlerp;
+                    skel_cache->valid = true;
+                }
             }
-            GL_RingUploadUniform(UBO_SKELETON, gl_static.skeleton_buffer, joints,
-                                 sizeof(joints[0]) * skel_model->num_joints,
-                                 sizeof(joints));
 
             GL_ExtBits(is_shell ? GLSEXT_PLAYER_OUTLINE : GLSEXT_NONE);
             GL_StateBits(base_state | GLS_MESH_MD5 | GLS_MESH_LERP);
@@ -2098,6 +2128,12 @@ void GL_DrawPlayerOutlines(void)
     const GLuint los_bit = R_PLAYERVIS_STENCIL_LOS_BIT;
     const GLuint xray_bit = R_PLAYERVIS_STENCIL_XRAY_BIT;
     const GLuint both_bits = los_bit | xray_bit;
+#if USE_MD5
+    gl_outline_skel_cache_t skel_cache = { 0 };
+#define OUTLINE_SKEL_ARG , &skel_cache
+#else
+#define OUTLINE_SKEL_ARG
+#endif
 
     qglEnable(GL_STENCIL_TEST);
 
@@ -2113,7 +2149,7 @@ void GL_DrawPlayerOutlines(void)
         if (!(ent->flags & RF_OUTLINE) || (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
             continue;
         draw_outline_entity_pass(ent, false, 1.0f, inv_vp2_x, inv_vp2_y,
-                                 GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+                                 GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE OUTLINE_SKEL_ARG);
     }
 
     /* Stage 2: Line-of-sight outline shell (enemies / non-xray targets).
@@ -2130,7 +2166,7 @@ void GL_DrawPlayerOutlines(void)
                 continue;
             draw_outline_entity_pass(ent, true, 1.0f, inv_vp2_x, inv_vp2_y,
                                      GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE |
-                                     GLS_CULL_DISABLE | glr.fog_bits);
+                                     GLS_CULL_DISABLE | glr.fog_bits OUTLINE_SKEL_ARG);
         }
     }
 
@@ -2145,7 +2181,7 @@ void GL_DrawPlayerOutlines(void)
                 (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
                 continue;
             draw_outline_entity_pass(ent, false, 1.0f, inv_vp2_x, inv_vp2_y,
-                                     GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE);
+                                     GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE OUTLINE_SKEL_ARG);
         }
 
         /* Stage 4: X-ray visible segments (LEQUAL) at full configured alpha. */
@@ -2159,7 +2195,7 @@ void GL_DrawPlayerOutlines(void)
                 (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL)))
                 continue;
             draw_outline_entity_pass(ent, true, 1.0f, inv_vp2_x, inv_vp2_y,
-                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE OUTLINE_SKEL_ARG);
         }
 
         /* Stage 5: X-ray occluded segments behind geometry (GREATER) at dimmed alpha. */
@@ -2176,10 +2212,11 @@ void GL_DrawPlayerOutlines(void)
                 draw_outline_entity_pass(ent, true,
                                          ent->outline_occluded_alpha * (1.0f / 255.0f),
                                          inv_vp2_x, inv_vp2_y,
-                                         GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
+                                         GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE OUTLINE_SKEL_ARG);
             }
         }
     }
+#undef OUTLINE_SKEL_ARG
 
     qglDepthFunc(GL_LEQUAL);
     qglColorMask(1, 1, 1, 1);

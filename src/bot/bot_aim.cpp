@@ -207,6 +207,7 @@ AimOutput UpdateBotAim(BotAgent &bot,
         aimPoint = muzzle + bot.lastDamageDir * 256.0f;
         goalAngles = VectorToAngles(bot.lastDamageDir);
         bot.hasTargetBelief = false;
+        bot.watchTargetValid = false;
     } else if ((now - bot.heardTime) < 1.35f && bot.heardPriority >= 1.5f) {
         /* Hearing orientation: look toward approximate sound origin (never grants blind fire) */
         const Vec3 dir = (bot.heardOrigin + Vec3{0.0f, 0.0f, 16.0f} - muzzle);
@@ -215,6 +216,7 @@ AimOutput UpdateBotAim(BotAgent &bot,
             goalAngles = VectorToAngles(dir);
         }
         bot.hasTargetBelief = false;
+        bot.watchTargetValid = false;
     } else if (hasRouteLook) {
         /* Eye-height route look-ahead */
         const Vec3 eyeTarget{routeLookPoint.x, routeLookPoint.y, routeLookPoint.z + kEyeHeightStand};
@@ -225,14 +227,17 @@ AimOutput UpdateBotAim(BotAgent &bot,
             goalAngles.x = Clamp(goalAngles.x, -45.0f, 45.0f);
         }
         bot.hasTargetBelief = false;
+        bot.watchTargetValid = false;
     } else {
-        /* Idle / waiting watch-sweeping */
-        if (now >= bot.nextWatchSweepTime) {
+        /* Idle / waiting watch-sweeping: pick an absolute sweep target yaw and hold it */
+        if (!bot.watchTargetValid || now >= bot.nextWatchSweepTime) {
             bot.watchSweepOffset = bot.rng.Range(-55.0f, 55.0f);
+            bot.watchTargetYaw = AngleNormalize180(bot.viewAngles.y + bot.watchSweepOffset);
+            bot.watchTargetValid = true;
             bot.nextWatchSweepTime = now + bot.rng.Range(1.2f, 2.6f);
         }
         goalAngles.x = 0.0f;
-        goalAngles.y = AngleNormalize180(bot.viewAngles.y + bot.watchSweepOffset * 0.35f);
+        goalAngles.y = bot.watchTargetYaw;
         bot.hasTargetBelief = false;
     }
 

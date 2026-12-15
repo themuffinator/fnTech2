@@ -129,7 +129,10 @@ bool ReadCacheEntry( const json::Value &entry, Installation &installation )
 	if ( const json::Value *modes = entry.Find( "modes" ) ) {
 		for ( const fntech2_game_profile_t *profile : profiles ) {
 			for ( const json::Value &mode : modes->Items() ) {
-				if ( mode.AsString() == profile->key ) installation.modes.push_back( profile );
+				if ( mode.AsString() == profile->key ) {
+					installation.modes.push_back( profile );
+					break;
+				}
 			}
 		}
 	}
@@ -318,7 +321,8 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			if ( const json::Value *mpObj = item.Find( "modPresets" ) ) {
 				if ( mpObj->IsObject() ) {
 					for ( const auto &[mkey, pVal] : mpObj->Members() ) {
-						if ( prefs.modPresets.size() >= 64 || !pVal.IsObject() ) break;
+						if ( prefs.modPresets.size() >= 64 ) break;
+						if ( !pVal.IsObject() ) continue;
 						ModLaunchPreset preset;
 						ReadString( pVal, "map", preset.map );
 						int pskill = -1;
@@ -422,6 +426,8 @@ void SwitchModPreset( InstallationPrefs &prefs, const std::string &newMod )
 		prefs.map.clear();
 		prefs.skill = -1;
 		prefs.arguments.clear();
+		prefs.useCompanionModule = false;
+		prefs.companionModuleDir.clear();
 	}
 }
 

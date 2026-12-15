@@ -1885,7 +1885,7 @@ if get_option('unit-tests')
   if win32
     online_test_deps += cc.find_library('ws2_32')
   else
-    online_test_deps += cc.find_library('dl', required: false)
+    online_test_deps += [cc.find_library('dl', required: false), dependency('threads')]
   endif
   online_provider_tests = executable('online_provider_tests',
     'tests/online_provider_tests.c',

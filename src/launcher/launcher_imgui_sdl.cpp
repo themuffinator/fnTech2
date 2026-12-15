@@ -298,6 +298,9 @@ bool PlatformProcessEvent( const SDL_Event &event )
 		return true;
 	case SDL_EVENT_WINDOW_FOCUS_GAINED:
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
+		if ( event.type == SDL_EVENT_WINDOW_FOCUS_LOST ) {
+			platform.buttonsDown = 0;
+		}
 		io.AddFocusEvent( event.type == SDL_EVENT_WINDOW_FOCUS_GAINED );
 		return true;
 	case SDL_EVENT_WINDOW_RESIZED:

@@ -2027,7 +2027,7 @@ static void GL_DrawFace(const mface_t *surf)
     }
 
     const float want_liquid_kind = (surf->drawflags & SURF_WARP)
-        ? R_Liquids_KindToShaderFloat(R_Liquids_ClassifySurface(gl_static.world.cache, surf))
+        ? R_Liquids_KindToShaderFloat((r_liquid_type_t)surf->liquid_kind)
         : 0.0f;
 
     GLuint want_deluxe_tex = 0;

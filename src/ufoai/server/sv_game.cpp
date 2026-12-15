@@ -464,7 +464,7 @@ static void SV_AddEvent (unsigned int mask, int eType, int entnum)
  */
 static void SV_QueueEvent (unsigned int mask, int eType, int entnum)
 {
-	if (sv->eventQueuePos > lengthof(sv->eventQueue))
+	if (sv->eventQueuePos >= lengthof(sv->eventQueue))
 		Com_Error(ERR_DROP, "overflow in SV_QueueEvent");
 
 	pending_event_t &p = sv->eventQueue[sv->eventQueuePos++];
@@ -484,21 +484,29 @@ static void SV_QueueEvent (unsigned int mask, int eType, int entnum)
 
 static void SV_QueueWriteByte (byte c)
 {
+	if (sv->eventQueuePos == 0 || sv->eventQueuePos > lengthof(sv->eventQueue))
+		return;
 	NET_WriteByte(sv->eventQueue[sv->eventQueuePos - 1].buf, c);
 }
 
 static void SV_QueueWriteString (const char* s)
 {
+	if (sv->eventQueuePos == 0 || sv->eventQueuePos > lengthof(sv->eventQueue))
+		return;
 	NET_WriteString(sv->eventQueue[sv->eventQueuePos - 1].buf, s);
 }
 
 static void SV_QueueWritePos (const vec3_t pos)
 {
+	if (sv->eventQueuePos == 0 || sv->eventQueuePos > lengthof(sv->eventQueue))
+		return;
 	NET_WritePos(sv->eventQueue[sv->eventQueuePos - 1].buf, pos);
 }
 
 static void SV_QueueWriteShort (int c)
 {
+	if (sv->eventQueuePos == 0 || sv->eventQueuePos > lengthof(sv->eventQueue))
+		return;
 	NET_WriteShort(sv->eventQueue[sv->eventQueuePos - 1].buf, c);
 }
 
@@ -520,7 +528,7 @@ static edict_t* SV_GetEventEdict (void)
 	if (!p->pending)
 		return nullptr;
 
-	if (p->entnum == -1)
+	if (p->entnum < 0 || p->entnum >= (int)lengthof(sv->edicts))
 		return nullptr;
 
 	const sv_edict_t &e = sv->edicts[p->entnum];
@@ -607,6 +615,7 @@ static void SV_UnloadGame (void)
 	if (svs.gameLibrary) {
 		Com_Printf("Unload the game library\n");
 		SDL_UnloadObject(svs.gameLibrary);
+		svs.gameLibrary = nullptr;
 	}
 #endif
 }

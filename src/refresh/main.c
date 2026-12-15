@@ -1707,8 +1707,6 @@ static void GL_BuildBloom(void) {
       GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w0, h0);
     }
   }
-
-  GL_Setup2D();
 }
 
 static r_dof_dispatch_t GL_BuildDofParams(void) {
@@ -1780,8 +1778,6 @@ static void GL_DrawDof(GLuint target_fbo) {
   GL_ForceTexture(TMU_GLOWMAP, TEXNUM_PP_DOF_0);
   qglBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
   GL_PostProcess(GLS_DOF, 0, 0, scene_w, scene_h);
-
-  GL_Setup2D();
 }
 
 static void GL_DestroyRetroPaletteLut(void) {
@@ -1794,8 +1790,10 @@ static void GL_DestroyRetroPaletteLut(void) {
 }
 
 static bool GL_EnsureRetroPaletteLut(void) {
-  cvar_t *use_cm = Cvar_FindVar("r_retro_software_colormap");
-  const uint8_t *cm = (Com_GameUsesQ1Runtime() && (!use_cm || use_cm->integer) &&
+  static cvar_t *cv_retro_cm = NULL;
+  if (!cv_retro_cm)
+    cv_retro_cm = Cvar_FindVar("r_retro_software_colormap");
+  const uint8_t *cm = (Com_GameUsesQ1Runtime() && (!cv_retro_cm || cv_retro_cm->integer) &&
                        Q1_Colormap_IsLoaded())
                           ? Q1_Colormap_Data()
                           : NULL;
@@ -2072,7 +2070,9 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     const int filter_mode =
         r_resolutionscale_filter ? R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) : 0;
     const bool cas_on = allow_world_postfx && (filter_mode == R_RESCALE_FILTER_CAS);
-    cvar_t *cv_cas = Cvar_FindVar("r_resolutionscale_sharpness");
+    static cvar_t *cv_cas = NULL;
+    if (!cv_cas)
+      cv_cas = Cvar_FindVar("r_resolutionscale_sharpness");
     const float cas_sharp = cas_on ? (cv_cas ? Q_clipf(cv_cas->value, 0.0f, 1.0f) : 0.5f) : 0.0f;
     gls.u_block.r18_params[0] = r18.vogel_pcf ? 1.0f : 0.0f;
     gls.u_block.r18_params[1] = (float)r18.vogel_taps;
@@ -2792,7 +2792,11 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
   if (out_face_idx)
     *out_face_idx = -1;
 
-  for (int i = 0; i < bsp->numfaces; i++) {
+  if (!gl_static.world.reflect_faces || gl_static.world.num_reflect_faces <= 0)
+    return false;
+
+  for (int ri = 0; ri < gl_static.world.num_reflect_faces; ri++) {
+    const int i = gl_static.world.reflect_faces[ri];
     const mface_t *face = &bsp->faces[i];
     if (!face->plane || face->numsurfedges < 3)
       continue;
@@ -3295,6 +3299,17 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     lm.dirty = false;
   }
 
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL)) {
+    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
+    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    R_TAA_BeginFrame(&gl_taa_state, gl_config.hw_caps.effective_tier,
+                     glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
+                     &gl_taa_params);
+  } else {
+    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
+  }
+
   pp_flags_t pp_flags = GL_BindFramebuffer();
 
   /* Compile lightweight zero-allocation frame render-graph (PERF-12) */
@@ -3406,20 +3421,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (world_view) {
-    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
-    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
-    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
-    R_TAA_BeginFrame(&gl_taa_state, gl_config.hw_caps.effective_tier,
-                     glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
-                     &gl_taa_params);
     R_BlueNoise_AdvanceFrame();
     R_Material_TickWeather(glr.fd.frametime);
     R_MapLights_UpdateDynamicGiEx(gl_static.world.cache, glr.fd.dlights,
                                   glr.fd.num_dlights,
                                   gl_config.hw_caps.effective_tier);
     GL_GiGrid_Update();
-  } else {
-    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
   }
     R_MapLights_ResolveFrameState(
         world_view ? gl_static.world.cache : NULL,
@@ -3842,6 +3849,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   /* REND-14 / REND-19: Capture resolved linear scene into lazy temporal history when active. */
   if (gl_temporal_hist_fbo && gl_temporal_hist_tex &&
       !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_static.postfx_dof) {
+    const bool restore_scissor = draw.scissor;
+    if (restore_scissor)
+      qglDisable(GL_SCISSOR_TEST);
     qglBindFramebuffer(GL_READ_FRAMEBUFFER,
                        gl_static.postfx_msaa_samples > 0 ? FBO_SCENE_RESOLVE : FBO_SCENE);
     qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl_temporal_hist_fbo);
@@ -3849,6 +3859,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
                        0, 0, gl_temporal_hist_w, gl_temporal_hist_h,
                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (restore_scissor)
+      qglEnable(GL_SCISSOR_TEST);
     gl_temporal_hist_valid = true;
     if (gl_cur_unjittered_vp_valid) {
       R_TAA_CommitFrame(&gl_taa_state, glr.fd.vieworg, glr.fd.viewangles,
@@ -5310,6 +5322,15 @@ void GL_R_Shutdown(bool total) {
   GL_DeleteQueries();
   GL_UI_ShutdownGeometry();
   GL_DestroyRetroPaletteLut();
+  if (gl_r18_lut_texnum && qglDeleteTextures) {
+    qglDeleteTextures(1, &gl_r18_lut_texnum);
+  }
+  gl_r18_lut_texnum = 0;
+  gl_r18_lut_gen = 0;
+  gl_r18_lut_valid = false;
+  gl_color_lut_texnum = 0;
+  gl_color_lut_handle = 0;
+  gl_color_lut_valid = false;
   GL_Mesh3D_Shutdown();
   GL_ShutdownImages();
   MOD_Shutdown();

@@ -249,15 +249,18 @@ typedef struct {
     VkPipeline scene_showtris_pipeline;
     VkPipeline scene_sdf_pipeline;
 
-    /* Lazy bounded <= 4 offscreen RGBA8 layer target pool (UXLN-06) */
+    /* Lazy bounded <= 4 offscreen RGBA8 layer targets per frame in flight (UXLN-06) */
     VkRenderPass layer_render_pass;
     VkPipeline layer_pipeline;
     VkPipeline layer_premul_pipeline;
     VkPipeline layer_add_pipeline;
     VkPipeline layer_sdf_pipeline;
-    vk_ui_layer_target_t layers[R_UI_MAX_OFFSCREEN_LAYERS];
+    vk_ui_layer_target_t layers[VK_MAX_FRAMES_IN_FLIGHT][R_UI_MAX_OFFSCREEN_LAYERS];
     uint8_t layer_stack[R_UI_MAX_OFFSCREEN_LAYERS];
+    uint8_t layer_record_order[R_UI_MAX_OFFSCREEN_LAYERS];
     int layer_sp;
+    uint8_t layer_alloc_count;
+    uint8_t layer_record_count;
     uint8_t current_layer_id;
     uint8_t layer_used_mask;
 
@@ -5745,29 +5748,31 @@ static void VK_UI_DestroyLayerPool(void)
     if (!vk_ui.ctx || !vk_ui.ctx->device)
         return;
     VkDevice dev = vk_ui.ctx->device;
-    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
-        vk_ui_layer_target_t *lt = &vk_ui.layers[i];
-        if (lt->descriptor_set) {
-            VK_UI_DestroyExternalImageDescriptor(&lt->descriptor_set);
+    for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
+        for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+            vk_ui_layer_target_t *lt = &vk_ui.layers[f][i];
+            if (lt->descriptor_set) {
+                VK_UI_DestroyExternalImageDescriptor(&lt->descriptor_set);
+            }
+            if (lt->fb) {
+                vkDestroyFramebuffer(dev, lt->fb, NULL);
+                lt->fb = VK_NULL_HANDLE;
+            }
+            if (lt->view) {
+                vkDestroyImageView(dev, lt->view, NULL);
+                lt->view = VK_NULL_HANDLE;
+            }
+            if (lt->image) {
+                VkImage img = lt->image;
+                vkDestroyImage(dev, img, NULL);
+                VK_Alloc_FreeImage(vk_ui.ctx, img);
+                lt->image = VK_NULL_HANDLE;
+                lt->memory = VK_NULL_HANDLE;
+            }
+            lt->width = 0;
+            lt->height = 0;
+            lt->active = false;
         }
-        if (lt->fb) {
-            vkDestroyFramebuffer(dev, lt->fb, NULL);
-            lt->fb = VK_NULL_HANDLE;
-        }
-        if (lt->view) {
-            vkDestroyImageView(dev, lt->view, NULL);
-            lt->view = VK_NULL_HANDLE;
-        }
-        if (lt->image) {
-            VkImage img = lt->image;
-            vkDestroyImage(dev, img, NULL);
-            VK_Alloc_FreeImage(vk_ui.ctx, img);
-            lt->image = VK_NULL_HANDLE;
-            lt->memory = VK_NULL_HANDLE;
-        }
-        lt->width = 0;
-        lt->height = 0;
-        lt->active = false;
     }
     if (vk_ui.layer_pipeline) {
         vkDestroyPipeline(dev, vk_ui.layer_pipeline, NULL);
@@ -5790,6 +5795,8 @@ static void VK_UI_DestroyLayerPool(void)
         vk_ui.layer_render_pass = VK_NULL_HANDLE;
     }
     vk_ui.layer_sp = 0;
+    vk_ui.layer_alloc_count = 0;
+    vk_ui.layer_record_count = 0;
     vk_ui.current_layer_id = 0;
     vk_ui.layer_used_mask = 0;
 }
@@ -6406,10 +6413,14 @@ void VK_UI_BeginFrame(void)
     vk_ui.clip_enabled = false;
     vk_ui.scale = 1.0f;
     vk_ui.layer_sp = 0;
+    vk_ui.layer_alloc_count = 0;
+    vk_ui.layer_record_count = 0;
     vk_ui.current_layer_id = 0;
     vk_ui.layer_used_mask = 0;
+    const uint32_t cur_slot = (vk_ui.ctx && vk_ui.ctx->frame_count)
+        ? (vk_ui.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
     for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i)
-        vk_ui.layers[i].active = false;
+        vk_ui.layers[cur_slot][i].active = false;
     vk_ui.frame_upload_open = true;
     VK_Mesh3D_BeginFrame();
 }
@@ -8978,14 +8989,25 @@ static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
             .colorAttachmentCount = 1,
             .pColorAttachments = &color_ref,
         };
-        VkSubpassDependency dep = {
-            .srcSubpass = 0,
-            .dstSubpass = VK_SUBPASS_EXTERNAL,
-            .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-            .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+        VkSubpassDependency deps[2] = {
+            {
+                .srcSubpass = VK_SUBPASS_EXTERNAL,
+                .dstSubpass = 0,
+                .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+            },
+            {
+                .srcSubpass = 0,
+                .dstSubpass = VK_SUBPASS_EXTERNAL,
+                .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+            },
         };
         VkRenderPassCreateInfo rp_info = {
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
@@ -8993,8 +9015,8 @@ static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
             .pAttachments = &color_att,
             .subpassCount = 1,
             .pSubpasses = &subpass,
-            .dependencyCount = 1,
-            .pDependencies = &dep,
+            .dependencyCount = q_countof(deps),
+            .pDependencies = deps,
         };
         if (!VK_UI_Check(vkCreateRenderPass(ctx->device, &rp_info, NULL, &vk_ui.layer_render_pass),
                          "vkCreateRenderPass(ui layer)")) {
@@ -9133,6 +9155,9 @@ static bool VK_UI_EnsureLayerTarget(vk_ui_layer_target_t *lt, uint32_t w, uint32
     }
 
     VkDevice dev = ctx->device;
+    if (lt->descriptor_set || lt->fb || lt->view || lt->image) {
+        (void)VK_WaitForSubmittedFrames(ctx, "UI layer resize");
+    }
     if (lt->descriptor_set) VK_UI_DestroyExternalImageDescriptor(&lt->descriptor_set);
     if (lt->fb) { vkDestroyFramebuffer(dev, lt->fb, NULL); lt->fb = VK_NULL_HANDLE; }
     if (lt->view) { vkDestroyImageView(dev, lt->view, NULL); lt->view = VK_NULL_HANDLE; }
@@ -9195,13 +9220,49 @@ static bool VK_UI_EnsureLayerTarget(vk_ui_layer_target_t *lt, uint32_t w, uint32
 
 static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
 {
-    if (!cmd || !vk_ui.layer_used_mask || !vk_ui.layer_render_pass)
+    if (!cmd || !vk_ui.layer_used_mask || !vk_ui.layer_render_pass || !vk_ui.ctx)
         return;
 
-    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
-        if (!(vk_ui.layer_used_mask & (1u << i)))
-            continue;
-        vk_ui_layer_target_t *lt = &vk_ui.layers[i];
+    const uint32_t frame_slot = vk_ui.ctx->frame_count
+        ? (vk_ui.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
+
+    /* Record nested layers in strict post-order (children popped before parents)
+     * so any child layer transitions to SHADER_READ_ONLY_OPTIMAL before its
+     * parent composites it. */
+    uint8_t order[R_UI_MAX_OFFSCREEN_LAYERS];
+    uint32_t order_count = 0;
+    uint8_t emitted_mask = 0;
+    for (uint32_t i = 0; i < vk_ui.layer_record_count && i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        uint8_t lid = vk_ui.layer_record_order[i];
+        if (lid >= 1u && lid <= R_UI_MAX_OFFSCREEN_LAYERS) {
+            uint8_t bit = (uint8_t)(1u << (lid - 1u));
+            if ((vk_ui.layer_used_mask & bit) && !(emitted_mask & bit)) {
+                order[order_count++] = lid;
+                emitted_mask |= bit;
+            }
+        }
+    }
+    for (int s = vk_ui.layer_sp - 1; s >= 0 && order_count < R_UI_MAX_OFFSCREEN_LAYERS; --s) {
+        uint8_t lid = vk_ui.layer_stack[s];
+        if (lid >= 1u && lid <= R_UI_MAX_OFFSCREEN_LAYERS) {
+            uint8_t bit = (uint8_t)(1u << (lid - 1u));
+            if ((vk_ui.layer_used_mask & bit) && !(emitted_mask & bit)) {
+                order[order_count++] = lid;
+                emitted_mask |= bit;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS && order_count < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if ((vk_ui.layer_used_mask & bit) && !(emitted_mask & bit)) {
+            order[order_count++] = (uint8_t)(i + 1u);
+            emitted_mask |= bit;
+        }
+    }
+
+    for (uint32_t oi = 0; oi < order_count; ++oi) {
+        const uint32_t slot_idx = (uint32_t)(order[oi] - 1u);
+        vk_ui_layer_target_t *lt = &vk_ui.layers[frame_slot][slot_idx];
         if (!lt->fb || !lt->width || !lt->height)
             continue;
         VkClearValue clear = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } } };
@@ -9215,7 +9276,7 @@ static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
         };
         vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
         VkExtent2D ext = { lt->width, lt->height };
-        VK_UI_RecordWithPipelines(cmd, &ext, false, (uint8_t)(i + 1u),
+        VK_UI_RecordWithPipelines(cmd, &ext, false, order[oi],
                                   vk_ui.layer_pipeline, vk_ui.layer_premul_pipeline,
                                   vk_ui.layer_add_pipeline, vk_ui.layer_sdf_pipeline,
                                   VK_NULL_HANDLE);
@@ -9226,29 +9287,25 @@ static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
 uint32_t VK_UI_PushLayer(const clipRect_t *scissor_px)
 {
     (void)scissor_px;
-    if (!vk_ui.initialized || !vk_ui.swapchain_ready ||
-        vk_ui.layer_sp >= R_UI_MAX_OFFSCREEN_LAYERS) {
+    if (!vk_ui.initialized || !vk_ui.swapchain_ready || !vk_ui.ctx ||
+        vk_ui.layer_sp >= R_UI_MAX_OFFSCREEN_LAYERS ||
+        vk_ui.layer_alloc_count >= R_UI_MAX_OFFSCREEN_LAYERS) {
         return 0u;
     }
 
-    uint32_t slot_idx = R_UI_MAX_OFFSCREEN_LAYERS;
-    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
-        if (!vk_ui.layers[i].active) {
-            slot_idx = i;
-            break;
-        }
-    }
-    if (slot_idx >= R_UI_MAX_OFFSCREEN_LAYERS)
-        return 0u;
+    const uint32_t frame_slot = vk_ui.ctx->frame_count
+        ? (vk_ui.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
+    const uint32_t slot_idx = vk_ui.layer_alloc_count;
 
     const uint32_t w = (uint32_t)max(r_config.width, 1);
     const uint32_t h = (uint32_t)max(r_config.height, 1);
     if (!VK_UI_EnsureLayerRenderPassAndPipelines() ||
-        !VK_UI_EnsureLayerTarget(&vk_ui.layers[slot_idx], w, h)) {
+        !VK_UI_EnsureLayerTarget(&vk_ui.layers[frame_slot][slot_idx], w, h)) {
         return 0u;
     }
 
-    vk_ui.layers[slot_idx].active = true;
+    vk_ui.layer_alloc_count++;
+    vk_ui.layers[frame_slot][slot_idx].active = true;
     vk_ui.layer_used_mask |= (uint8_t)(1u << slot_idx);
     vk_ui.layer_stack[vk_ui.layer_sp++] = (uint8_t)(slot_idx + 1u);
     vk_ui.current_layer_id = (uint8_t)(slot_idx + 1u);
@@ -9259,9 +9316,11 @@ void VK_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
                           r_ui_blend_t blend, float opacity,
                           const clipRect_t *scissor_px)
 {
-    if (!vk_ui.initialized || !src_layer || src_layer > R_UI_MAX_OFFSCREEN_LAYERS)
+    if (!vk_ui.initialized || !vk_ui.ctx || !src_layer || src_layer > R_UI_MAX_OFFSCREEN_LAYERS)
         return;
-    const vk_ui_layer_target_t *src = &vk_ui.layers[src_layer - 1u];
+    const uint32_t frame_slot = vk_ui.ctx->frame_count
+        ? (vk_ui.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
+    const vk_ui_layer_target_t *src = &vk_ui.layers[frame_slot][src_layer - 1u];
     if (!src->descriptor_set)
         return;
 
@@ -9318,7 +9377,12 @@ void VK_UI_PopLayer(void)
     if (vk_ui.layer_sp <= 0)
         return;
     uint8_t popped = vk_ui.layer_stack[--vk_ui.layer_sp];
-    if (popped > 0 && popped <= R_UI_MAX_OFFSCREEN_LAYERS)
-        vk_ui.layers[popped - 1u].active = false;
+    if (popped > 0 && popped <= R_UI_MAX_OFFSCREEN_LAYERS) {
+        const uint32_t frame_slot = (vk_ui.ctx && vk_ui.ctx->frame_count)
+            ? (vk_ui.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
+        vk_ui.layers[frame_slot][popped - 1u].active = false;
+        if (vk_ui.layer_record_count < R_UI_MAX_OFFSCREEN_LAYERS)
+            vk_ui.layer_record_order[vk_ui.layer_record_count++] = popped;
+    }
     vk_ui.current_layer_id = (vk_ui.layer_sp > 0) ? vk_ui.layer_stack[vk_ui.layer_sp - 1] : 0;
 }

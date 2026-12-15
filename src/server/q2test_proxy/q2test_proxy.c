@@ -406,7 +406,12 @@ static void wrap_multicast(const vec3_t origin, multicast_t to)
 {
     if (!flush_staged_ops())
         return;
-    game_import.multicast(origin, to, false);
+    int raw = (int)to;
+    bool reliable = (raw >= 3);
+    multicast_t target = (multicast_t)(raw % 3);
+    if (target < MULTICAST_ALL || target > MULTICAST_PVS)
+        target = MULTICAST_ALL;
+    game_import.multicast(origin, target, reliable);
 }
 
 static void wrap_unicast(q2test_edict_t *ent, qboolean reliable)
@@ -576,11 +581,15 @@ static int wrap_BoxEdicts(const vec3_t mins, const vec3_t maxs,
 {
     if (!glist || maxcount <= 0)
         return 0;
-    edict_t **list = alloca((size_t)maxcount * sizeof(edict_t *));
-    size_t num = game_import.BoxEdicts(mins, maxs, list, (size_t)maxcount, areatype, NULL, NULL);
-    int out = (int)min(num, (size_t)maxcount);
+    size_t cap = (size_t)min(maxcount, Q2TEST_MAX_EDICTS);
+    edict_t *stack_list[256];
+    edict_t **list = (cap <= q_countof(stack_list)) ? stack_list : Z_Malloc(cap * sizeof(edict_t *));
+    size_t num = game_import.BoxEdicts(mins, maxs, list, cap, areatype, NULL, NULL);
+    int out = (int)min(num, cap);
     for (int i = 0; i < out; i++)
         glist[i] = translate_edict_to_game(list[i]);
+    if (list != stack_list)
+        Z_Free(list);
     return out;
 }
 

@@ -104,7 +104,15 @@ void R_TAA_UnjitterProjection(float proj[16], float jitter_ndc_x, float jitter_n
 
 static float r_taa_angle_delta_deg(float a, float b)
 {
-    float d = fmodf(a - b + 540.0f, 360.0f) - 180.0f;
+    if (!isfinite(a) || !isfinite(b)) {
+        return 180.0f;
+    }
+    float d = fmodf(a - b, 360.0f);
+    if (d > 180.0f) {
+        d -= 360.0f;
+    } else if (d < -180.0f) {
+        d += 360.0f;
+    }
     return fabsf(d);
 }
 

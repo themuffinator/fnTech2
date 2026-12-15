@@ -22,7 +22,16 @@ enum class Token { End, Error, String, Open, Close };
 
 class Lexer {
 public:
-	explicit Lexer( const std::string &text ) : text_( text ) {}
+	explicit Lexer( const std::string &text ) : text_( text )
+	{
+		// Skip UTF-8 BOM if present so Steam VDF files with a BOM parse cleanly.
+		if ( text_.size() >= 3 &&
+		     static_cast<unsigned char>( text_[0] ) == 0xEF &&
+		     static_cast<unsigned char>( text_[1] ) == 0xBB &&
+		     static_cast<unsigned char>( text_[2] ) == 0xBF ) {
+			pos_ = 3;
+		}
+	}
 
 	Token Next( std::string &value )
 	{
@@ -99,13 +108,14 @@ bool ParseBlock( Lexer &lexer, std::vector<Node> &entries, int depth, bool topLe
 	std::string token;
 	for ( ;; ) {
 		Token type = lexer.Next( token );
-		if ( type == Token::String && Lexer::IsConditional( token ) ) type = lexer.Next( token );
+		while ( type == Token::String && Lexer::IsConditional( token ) ) type = lexer.Next( token );
 		if ( type == Token::End ) return topLevel;
 		if ( type == Token::Close ) return !topLevel;
 		if ( type != Token::String ) return false;
 		Node node;
 		node.key = token;
 		type = lexer.Next( token );
+		while ( type == Token::String && Lexer::IsConditional( token ) ) type = lexer.Next( token );
 		if ( type == Token::String ) {
 			node.value = token;
 		} else if ( type == Token::Open ) {

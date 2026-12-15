@@ -1314,10 +1314,11 @@ int SoF_BakeGHB(const void *rawdata, size_t length,
             uint32_t mg_mat   = ghb_u32(s2_geom + g * 12 + 0);
             uint32_t mg_first = ghb_u32(s2_geom + g * 12 + 4);
             uint32_t mg_count = ghb_u32(s2_geom + g * 12 + 8);
-            for (uint32_t k = 0; k < mg_count; k++) {
-                uint32_t sm = mg_first + k;
-                if (sm < sub_count)
-                    sub_mat[sm] = mg_mat;
+            if (mg_first >= sub_count)
+                continue;
+            uint32_t limit = min(mg_count, sub_count - mg_first);
+            for (uint32_t k = 0; k < limit; k++) {
+                sub_mat[mg_first + k] = mg_mat;
             }
         }
     }

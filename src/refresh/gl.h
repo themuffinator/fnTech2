@@ -206,6 +206,8 @@ typedef struct {
         int         num_mat_scripts;
         void        *liquid_meshes;
         int         num_liquid_meshes;
+        int         *reflect_faces;
+        int         num_reflect_faces;
     } world;
     GLuint          lm_nearest_sampler;
     GLuint          reflect_depth_rbo;

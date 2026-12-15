@@ -125,6 +125,8 @@ void GL_DeleteBuffers(GLsizei n, const GLuint *buffers)
                 gls.currentbuffer[j] = 0;
 }
 
+static bool gl_alpha_to_coverage_enabled;
+
 void GL_CommonStateBits(glStateBits_t bits)
 {
     glStateBits_t diff = bits ^ gls.state_bits;
@@ -168,11 +170,14 @@ void GL_CommonStateBits(glStateBits_t bits)
             qglEnable(GL_CULL_FACE);
     }
 
-    if (r_ext_alpha_to_coverage && r_ext_alpha_to_coverage->integer &&
-        gl_static.postfx_msaa_samples >= 2 && (bits & GLS_ALPHATEST_ENABLE)) {
-        qglEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    } else if (diff & GLS_ALPHATEST_ENABLE) {
-        qglDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    const bool want_a2c = r_ext_alpha_to_coverage && r_ext_alpha_to_coverage->integer &&
+                          gl_static.postfx_msaa_samples >= 2 && (bits & GLS_ALPHATEST_ENABLE);
+    if (want_a2c != gl_alpha_to_coverage_enabled) {
+        if (want_a2c)
+            qglEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        else
+            qglDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        gl_alpha_to_coverage_enabled = want_a2c;
     }
 }
 
@@ -420,6 +425,7 @@ void GL_ClearState(void)
     qglCullFace(GL_BACK);
     qglEnable(GL_CULL_FACE);
     qglDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    gl_alpha_to_coverage_enabled = false;
 
     // unbind buffers
     if (qglBindBuffer) {

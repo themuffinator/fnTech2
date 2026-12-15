@@ -4011,7 +4011,7 @@ unsigned CL_Frame(unsigned msec)
         }
 
         Q1_CL_Frame((double)main_extra * 0.001);
-        Presets_Frame(cls.realtime);
+        Presets_Frame(Sys_Microseconds() / 1000ULL);
         UI_Frame(main_extra);
 
         if (ref_frame) {
@@ -4083,7 +4083,7 @@ unsigned CL_Frame(unsigned msec)
     // Update hit marker status from cgame
     CL_UpdateHitMarkers();
 
-    Presets_Frame(cls.realtime);
+    Presets_Frame(Sys_Microseconds() / 1000ULL);
     UI_Frame(main_extra);
 
     if (ref_frame) {

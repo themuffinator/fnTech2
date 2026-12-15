@@ -73,7 +73,7 @@ bool PlanPathTo(BotAgent &bot,
 
     const NavQueryFilter filter = BuildBotFilter(bot, allowHazards);
     const bool ok = query.FindPath(graph, bridge, Vec3{bot.self.origin}, goal, filter,
-                                   160.0f, -64.0f, 128.0f, arriveDist, stats, bot.path);
+                                   160.0f, 64.0f, 128.0f, arriveDist, stats, bot.path);
     if (ok && bot.path.Valid()) {
         bot.waypointIdx = 0;
         return true;
@@ -193,7 +193,7 @@ void UpdateBotTactics(BotAgent &bot,
     if (inHazard || drowning) {
         bot.goalType = BotGoalType::EmergencyEscape;
         if (!bot.path.Valid() || now >= bot.nextReplanTime) {
-            const int32_t safePoly = graph.FindNearestNode(origin, 560.0f, -64.0f, 256.0f, BOT_PFLAG_WALK, false);
+            const int32_t safePoly = graph.FindNearestNode(origin, 560.0f, 64.0f, 256.0f, BOT_PFLAG_WALK, false);
             if (safePoly >= 0) {
                 bot.goalPos = graph.NodePosition(safePoly);
                 bot.goalNode = safePoly;
@@ -297,7 +297,7 @@ void UpdateBotTactics(BotAgent &bot,
         return;
     }
 
-    const int32_t startNode = graph.FindNearestNode(origin, 144.0f, -64.0f, 128.0f,
+    const int32_t startNode = graph.FindNearestNode(origin, 144.0f, 64.0f, 128.0f,
                                                     BOT_PFLAG_WALK | BOT_PFLAG_WATER, false);
     if (startNode < 0) {
         bot.replanCooldownUntil = now + 0.50f;
@@ -362,13 +362,14 @@ void UpdateBotTactics(BotAgent &bot,
 
         int32_t node = -1;
         if (item.entnum >= 0 && item.entnum < BOT_MAX_EDICTS) {
-            int32_t &cached = itemTracker.cachedNodeByEnt[static_cast<size_t>(item.entnum)];
-            if (cached == -2) {
-                cached = graph.FindNearestNode(iPos, 96.0f, -48.0f, 96.0f, BOT_PFLAG_WALK, false);
+            CachedItemNode &cached = itemTracker.cachedNodeByEnt[static_cast<size_t>(item.entnum)];
+            if (cached.node == -2 || DistSq(cached.pos, iPos) > 16.0f * 16.0f) {
+                cached.pos = iPos;
+                cached.node = graph.FindNearestNode(iPos, 96.0f, 48.0f, 96.0f, BOT_PFLAG_WALK, false);
             }
-            node = cached;
+            node = cached.node;
         } else {
-            node = graph.FindNearestNode(iPos, 96.0f, -48.0f, 96.0f, BOT_PFLAG_WALK, false);
+            node = graph.FindNearestNode(iPos, 96.0f, 48.0f, 96.0f, BOT_PFLAG_WALK, false);
         }
         if (node < 0) {
             continue;
@@ -445,7 +446,7 @@ void UpdateBotTactics(BotAgent &bot,
             /* Back off toward a reachable nearby poly farther from enemy */
             const Vec3 away = (origin - enemy->lastSeenPos).Normalized2D();
             const Vec3 retreatTarget = origin + away * 240.0f;
-            const int32_t retreatPoly = graph.FindNearestNode(retreatTarget, 160.0f, -64.0f, 96.0f, BOT_PFLAG_WALK, false);
+            const int32_t retreatPoly = graph.FindNearestNode(retreatTarget, 160.0f, 64.0f, 96.0f, BOT_PFLAG_WALK, false);
             if (retreatPoly >= 0 && graph.CanPossiblyReach(startNode, retreatPoly)) {
                 bot.goalType = BotGoalType::CombatPosition;
                 bot.goalPos = graph.NodePosition(retreatPoly);
@@ -478,7 +479,7 @@ void UpdateBotTactics(BotAgent &bot,
             }
         }
         if (nearestMonEnt > 0 && nearestDistSq < 2200.0f * 2200.0f) {
-            const int32_t monNode = graph.FindNearestNode(nearestMonPos, 160.0f, -64.0f, 128.0f, BOT_PFLAG_WALK, false);
+            const int32_t monNode = graph.FindNearestNode(nearestMonPos, 160.0f, 64.0f, 128.0f, BOT_PFLAG_WALK, false);
             if (monNode >= 0 && graph.CanPossiblyReach(startNode, monNode)) {
                 bot.goalType = BotGoalType::CombatPosition;
                 bot.goalPos = graph.NodePosition(monNode);
@@ -496,7 +497,7 @@ void UpdateBotTactics(BotAgent &bot,
     /* ========== Priority 7: Investigate Recent Heard Sound ========== */
     if ((now - bot.heardTime) < 2.2f && bot.heardPriority >= 2.0f &&
         Dist2D(origin, bot.heardOrigin) > 120.0f) {
-        const int32_t heardNode = graph.FindNearestNode(bot.heardOrigin, 128.0f, -64.0f, 96.0f, BOT_PFLAG_WALK, false);
+        const int32_t heardNode = graph.FindNearestNode(bot.heardOrigin, 128.0f, 64.0f, 96.0f, BOT_PFLAG_WALK, false);
         if (heardNode >= 0 && graph.CanPossiblyReach(startNode, heardNode)) {
             bot.goalType = BotGoalType::Roam;
             bot.goalPos = graph.NodePosition(heardNode);

@@ -21,6 +21,17 @@ void R_BuildViewPushEx(const refdef_t *fd,
         return;
     }
 
+    if (!isfinite(fov_x))
+        fov_x = 90.0f;
+    if (!isfinite(fov_y))
+        fov_y = 60.0f;
+    fov_x = Q_clipf(fov_x, 1.0f, 179.0f);
+    fov_y = Q_clipf(fov_y, 1.0f, 179.0f);
+    if (!isfinite(znear) || znear < 0.01f)
+        znear = 0.01f;
+    if (!isfinite(zfar) || zfar < znear + 1e-4f)
+        zfar = znear + 1e-4f;
+
     vec3_t view_axis[3];
     AnglesToAxis(fd->viewangles, view_axis);
 
@@ -28,9 +39,9 @@ void R_BuildViewPushEx(const refdef_t *fd,
     float xmin = -xmax;
     float ymax = znear * tanf(fov_y * (M_PIf / 360.0f));
     float ymin = -ymax;
-    float width = xmax - xmin;
-    float height = ymax - ymin;
-    float depth = zfar - znear;
+    float width = max(xmax - xmin, 1e-6f);
+    float height = max(ymax - ymin, 1e-6f);
+    float depth = max(zfar - znear, 1e-4f);
 
     out_push->proj[0] = reflect_x * 2.0f * znear / width;
     out_push->proj[4] = 0.0f;

@@ -390,10 +390,25 @@ static void TestBspNavMeshPortalsWccSccAndCache() {
     CHECK(stats2.nav_ground_polys == stats.nav_ground_polys);
     CHECK(stats2.nav_portals == stats.nav_portals);
 
-    /* Corrupted cache bytes must fail cleanly without crashing */
+    /* Corrupted, oversized, truncated, and hash-mismatched cache bytes must fail cleanly */
     NavGraph corruptTest;
     const uint8_t garbage[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     CHECK(!corruptTest.LoadFromBytes(garbage, sizeof(garbage), 0));
+
+    const auto &goodBlob = w.cacheFiles.begin()->second;
+    CHECK(goodBlob.size() > 16u);
+    /* Truncated compressed stream */
+    CHECK(!corruptTest.LoadFromBytes(goodBlob.data(), 8u, 0));
+    CHECK(!corruptTest.LoadFromBytes(goodBlob.data(), goodBlob.size() / 2u, 0));
+    CHECK(!corruptTest.LoadFromBytes(goodBlob.data(), goodBlob.size() - 1u, 0));
+    /* Valid magic with >64 MiB claimed rawSize or 0 rawSize */
+    std::vector<uint8_t> badRawSize = goodBlob;
+    badRawSize[4] = 0xFF; badRawSize[5] = 0xFF; badRawSize[6] = 0xFF; badRawSize[7] = 0x7F;
+    CHECK(!corruptTest.LoadFromBytes(badRawSize.data(), badRawSize.size(), 0));
+    badRawSize[4] = 0; badRawSize[5] = 0; badRawSize[6] = 0; badRawSize[7] = 0;
+    CHECK(!corruptTest.LoadFromBytes(badRawSize.data(), badRawSize.size(), 0));
+    /* Wrong expected geometry hash */
+    CHECK(!corruptTest.LoadFromBytes(goodBlob.data(), goodBlob.size(), 0xDEADBEEF12345678ULL));
 }
 
 static void TestCostFieldEarlyExitAndSafeStringPull() {

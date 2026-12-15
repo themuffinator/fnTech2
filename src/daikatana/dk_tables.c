@@ -399,8 +399,11 @@ static char *DK_LoadDecodedVscOrText(const char *path)
 {
     void *raw = NULL;
     int len = FS_LoadFile(path, &raw);
-    if (!raw || len <= 0)
+    if (!raw || len <= 0) {
+        if (raw)
+            FS_FreeFile(raw);
         return NULL;
+    }
 
     char *text = NULL;
     size_t text_len = 0;

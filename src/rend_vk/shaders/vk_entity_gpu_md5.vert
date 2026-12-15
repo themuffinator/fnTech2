@@ -122,7 +122,7 @@ void main() {
     out_uv_affine = in_uv;
     out_lm_uv = vec2(0.0);
     out_color = vert_color;
-    out_flags = in_flags;
+    out_flags = in_flags & ~VK_ENTITY_VERTEX_DOTSHADING;
     out_world_pos = world_pos;
     out_normal = world_normal;
     out_colorize = single_pass_colorize ? in_shell : vec4(0.0);

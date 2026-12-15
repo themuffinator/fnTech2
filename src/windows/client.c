@@ -467,20 +467,22 @@ void Win_UpdateIcon(void)
     if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, big_size, rgba_big)) {
         HICON hbig = Win_CreateHIconFromRGBA(rgba_big, big_size);
         if (hbig) {
-            if (win.icon_big)
-                DestroyIcon(win.icon_big);
+            HICON old_big = win.icon_big;
             win.icon_big = hbig;
             SendMessageA(win.wnd, WM_SETICON, ICON_BIG, (LPARAM)hbig);
+            if (old_big)
+                DestroyIcon(old_big);
         }
     }
 
     if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, small_size, rgba_sm)) {
         HICON hsm = Win_CreateHIconFromRGBA(rgba_sm, small_size);
         if (hsm) {
-            if (win.icon_small)
-                DestroyIcon(win.icon_small);
+            HICON old_sm = win.icon_small;
             win.icon_small = hsm;
             SendMessageA(win.wnd, WM_SETICON, ICON_SMALL, (LPARAM)hsm);
+            if (old_sm)
+                DestroyIcon(old_sm);
         }
     }
 
@@ -1119,6 +1121,8 @@ static void win_noalttab_changed(cvar_t *self)
     }
 }
 
+static void Win_ArmMouseLeaveTracking(HWND hWnd);
+
 static void Win_Activate(WPARAM wParam)
 {
     active_t active;
@@ -1210,6 +1214,9 @@ static void Win_Activate(WPARAM wParam)
                 in_bounds = IN_PointerInBounds(pt.x, pt.y, win.rc.width, win.rc.height);
             }
             win.mouse.in_window = in_bounds;
+            if (in_bounds) {
+                Win_ArmMouseLeaveTracking(win.wnd);
+            }
             IN_NotifyPointerWindowState(in_bounds);
         }
         Key_SyncModifiers(
@@ -1242,7 +1249,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     PKBDLLHOOKSTRUCT kb = (PKBDLLHOOKSTRUCT)lParam;
     unsigned key;
 
-    if (nCode != HC_ACTION) {
+    if (nCode != HC_ACTION || win.active != ACT_ACTIVATED || !win.wnd ||
+        GetForegroundWindow() != win.wnd) {
         goto ignore;
     }
 
@@ -1283,10 +1291,12 @@ static void win_disablewinkey_changed(cvar_t *self)
     }
 
     if (self->integer) {
-        win.kbdHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, hGlobalInstance, 0);
         if (!win.kbdHook) {
-            Com_EPrintf("Couldn't set low-level keyboard hook, error %#lX\n", GetLastError());
-            Cvar_Set("win_disablewinkey", "0");
+            win.kbdHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, hGlobalInstance, 0);
+            if (!win.kbdHook) {
+                Com_EPrintf("Couldn't set low-level keyboard hook, error %#lX\n", GetLastError());
+                Cvar_Set("win_disablewinkey", "0");
+            }
         }
     } else {
         if (win.kbdHook) {
@@ -1472,10 +1482,14 @@ static void Win_UpdateTemporaryMouseCapture(HWND hWnd, WPARAM wParam)
 
 static void Win_DispatchAbsolutePointer(LPARAM lParam)
 {
+    int phys_w = R_PhysicalWidth();
+    int phys_h = R_PhysicalHeight();
+    if (phys_w <= 0) phys_w = win.rc.width;
+    if (phys_h <= 0) phys_h = win.rc.height;
     in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
         (short)LOWORD(lParam), (short)HIWORD(lParam),
         win.rc.width, win.rc.height,
-        r_config.width, r_config.height);
+        phys_w, phys_h);
     UI_MouseEvent(pos.x, pos.y);
 }
 
@@ -1484,7 +1498,8 @@ static void Win_HandleLegacyMouseButton(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
     if (Com_IsHeadless())
         return;
 
-    if (win.mouse.raw_registered && win.mouse.raw_no_legacy)
+    if (win.mouse.raw_registered &&
+        (win.mouse.raw_no_legacy || win.mouse.mode.relative_motion))
         return;
 
     in_pointer_mode_t mode = IN_GetPointerMode();
@@ -1610,18 +1625,21 @@ static void raw_input_event_coalesced(HRAWINPUT handle,
                                       uint32_t *raw_reports,
                                       uint32_t *coalesced_batches)
 {
-    BYTE buffer[64];
+    union {
+        RAWINPUT ri;
+        BYTE raw[64];
+    } buffer;
     UINT len, ret;
     PRAWINPUT ri;
 
     len = sizeof(buffer);
-    ret = GetRawInputData(handle, RID_INPUT, buffer, &len, sizeof(RAWINPUTHEADER));
+    ret = GetRawInputData(handle, RID_INPUT, &buffer, &len, sizeof(RAWINPUTHEADER));
     if (ret == (UINT)-1) {
         Com_EPrintf("GetRawInputData failed with error %#lx\n", GetLastError());
         return;
     }
 
-    ri = (PRAWINPUT)buffer;
+    ri = &buffer.ri;
     if (ri->header.dwType != RIM_TYPEMOUSE)
         return;
 
@@ -1646,18 +1664,21 @@ static void raw_input_event_coalesced(HRAWINPUT handle,
 
 static void raw_input_event(HRAWINPUT handle)
 {
-    BYTE buffer[64];
+    union {
+        RAWINPUT ri;
+        BYTE raw[64];
+    } buffer;
     UINT len, ret;
     PRAWINPUT ri;
 
     len = sizeof(buffer);
-    ret = GetRawInputData(handle, RID_INPUT, buffer, &len, sizeof(RAWINPUTHEADER));
+    ret = GetRawInputData(handle, RID_INPUT, &buffer, &len, sizeof(RAWINPUTHEADER));
     if (ret == (UINT)-1) {
         Com_EPrintf("GetRawInputData failed with error %#lx\n", GetLastError());
         return;
     }
 
-    ri = (PRAWINPUT)buffer;
+    ri = &buffer.ri;
     if (ri->header.dwType == RIM_TYPEMOUSE) {
         raw_mouse_event(&ri->data.mouse);
     }
@@ -1847,14 +1868,18 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         break;
 
     case WM_MOUSEWHEEL:
-        if (win.mouse.initialized && !(win.mouse.raw_registered && win.mouse.raw_no_legacy)) {
+        if (win.mouse.initialized &&
+            !(win.mouse.raw_registered &&
+              (win.mouse.raw_no_legacy || win.mouse.mode.relative_motion))) {
             mouse_wheel_event(GET_WHEEL_DELTA_WPARAM(wParam));
             return 0;
         }
         break;
 
     case WM_MOUSEHWHEEL:
-        if (win.mouse.initialized && !(win.mouse.raw_registered && win.mouse.raw_no_legacy)) {
+        if (win.mouse.initialized &&
+            !(win.mouse.raw_registered &&
+              (win.mouse.raw_no_legacy || win.mouse.mode.relative_motion))) {
             mouse_hwheel_event(GET_WHEEL_DELTA_WPARAM(wParam));
             return 0;
         }
@@ -2243,9 +2268,9 @@ void Win_Init(void)
     wc.lpfnWndProc = Win_MainWndProc;
     wc.hInstance = hGlobalInstance;
     wc.hIcon = LoadImage(hGlobalInstance, MAKEINTRESOURCE(IDI_APP),
-                         IMAGE_ICON, 32, 32, LR_CREATEDIBSECTION);
+                         IMAGE_ICON, 32, 32, LR_SHARED);
     wc.hIconSm = LoadImage(hGlobalInstance, MAKEINTRESOURCE(IDI_APP),
-                           IMAGE_ICON, 16, 16, LR_CREATEDIBSECTION);
+                           IMAGE_ICON, 16, 16, LR_SHARED);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = WINDOW_CLASS_NAME;
@@ -2308,15 +2333,7 @@ Win_Shutdown
 void Win_Shutdown(void)
 {
     Win_RestoreHardwareGamma();
-
-    if (win.icon_big) {
-        DestroyIcon(win.icon_big);
-        win.icon_big = NULL;
-    }
-    if (win.icon_small) {
-        DestroyIcon(win.icon_small);
-        win.icon_small = NULL;
-    }
+    Win_EnableAltTab();
 
     if (win_noalttab)
         win_noalttab->changed = NULL;
@@ -2342,6 +2359,15 @@ void Win_Shutdown(void)
 
     if (win.wnd) {
         DestroyWindow(win.wnd);
+    }
+
+    if (win.icon_big) {
+        DestroyIcon(win.icon_big);
+        win.icon_big = NULL;
+    }
+    if (win.icon_small) {
+        DestroyIcon(win.icon_small);
+        win.icon_small = NULL;
     }
 
     UnregisterClassA(WINDOW_CLASS_NAME, hGlobalInstance);

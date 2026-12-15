@@ -149,8 +149,14 @@ static void GL_DrawDebugLines(void)
     GL_BindArrays(VA_NULLMODEL);
     GL_ArrayBits(GLA_VERTEX | GLA_COLOR);
 
-    if (qglLineWidth)
-        qglLineWidth(gl_debug_linewidth->value);
+    if (qglLineWidth) {
+        float lw = gl_debug_linewidth ? gl_debug_linewidth->value : 1.0f;
+        if (!isfinite(lw) || lw < 1.0f)
+            lw = 1.0f;
+        if (!(gl_config.caps & QGL_CAP_LEGACY) && lw > 1.0f)
+            lw = 1.0f;
+        qglLineWidth(lw);
+    }
 
     if (gl_config.caps & QGL_CAP_LINE_SMOOTH)
         qglEnable(GL_LINE_SMOOTH);
@@ -303,8 +309,13 @@ static void GL_DrawDebugTexts(void)
         const char *s, *p;
 
         VectorSubtract(text->origin, glr.fd.vieworg, pos);
-        if (text->size < DotProduct(pos, glr.viewaxis[0]) * gl_debug_distfrac->value)
+        if (text->size < DotProduct(pos, glr.viewaxis[0]) * gl_debug_distfrac->value) {
+            if (!text->time) {
+                List_Remove(&text->entry);
+                List_Insert(&debug_texts_free, &text->entry);
+            }
             continue;
+        }
 
         if (text->bits & GLS_CULL_DISABLE) { // oriented
             vec3_t up;

@@ -69,8 +69,8 @@ cvar_t  *sys_homedir;
 extern cvar_t   *console_prefix;
 #endif
 
-static int terminate;
-static bool flush_logs;
+static volatile sig_atomic_t terminate;
+static volatile sig_atomic_t flush_logs;
 
 /*
 ===============================================================================
@@ -94,11 +94,21 @@ bool Sys_IsMainThread(void)
 
 bool Sys_IsHeadlessSession(void)
 {
+#if defined(__APPLE__)
+    const char *ssh = getenv("SSH_CONNECTION");
+    if (ssh && ssh[0]) {
+        const char *disp = getenv("DISPLAY");
+        if (!disp || !disp[0])
+            return true;
+    }
+    return false;
+#else
     const char *disp = getenv("DISPLAY");
     const char *wl   = getenv("WAYLAND_DISPLAY");
     if ((!disp || !disp[0]) && (!wl || !wl[0]))
         return true;
     return false;
+#endif
 }
 
 bool Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va)
@@ -212,29 +222,41 @@ static bool env_flag_enabled(const char *name)
 
 bool Sys_IsSteamDeck(void)
 {
-    if (env_flag_enabled("SteamDeck") || env_flag_enabled("STEAM_GAMEPADUI"))
-        return true;
+    static int cached = -1;
+    if (cached >= 0)
+        return cached != 0;
 
-    const char *gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY");
-    if (gamescope && gamescope[0])
-        return true;
-    gamescope = getenv("GAMESCOPE_XWAYLAND_DISPLAY");
-    if (gamescope && gamescope[0])
-        return true;
+    bool is_deck = false;
+    if (env_flag_enabled("SteamDeck") || env_flag_enabled("STEAM_GAMEPADUI"))
+        is_deck = true;
+
+    if (!is_deck) {
+        const char *gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY");
+        if (gamescope && gamescope[0])
+            is_deck = true;
+    }
+    if (!is_deck) {
+        const char *gamescope = getenv("GAMESCOPE_XWAYLAND_DISPLAY");
+        if (gamescope && gamescope[0])
+            is_deck = true;
+    }
 
 #if defined(__linux__)
-    FILE *fp = fopen("/sys/devices/virtual/dmi/id/product_name", "r");
-    if (fp) {
-        char buf[64];
-        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
-        fclose(fp);
-        buf[n] = '\0';
-        if (strstr(buf, "Jupiter") || strstr(buf, "Galileo"))
-            return true;
+    if (!is_deck) {
+        FILE *fp = fopen("/sys/devices/virtual/dmi/id/product_name", "r");
+        if (fp) {
+            char buf[64];
+            size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+            fclose(fp);
+            buf[n] = '\0';
+            if (strstr(buf, "Jupiter") || strstr(buf, "Galileo"))
+                is_deck = true;
+        }
     }
 #endif
 
-    return false;
+    cached = is_deck ? 1 : 0;
+    return is_deck;
 }
 
 bool Sys_IsSteamOSGamingMode(void)
@@ -417,6 +439,15 @@ bool Sys_OpenFolderInFileManager(const char *path, char *err_buf, size_t err_siz
         return false;
     }
     if (pid == 0) {
+        /* Double-fork so the launcher helper is reparented to PID 1 and never leaves zombies. */
+        pid_t gpid = fork();
+        if (gpid != 0)
+            _exit(0);
+        long max_fd = sysconf(_SC_OPEN_MAX);
+        if (max_fd < 0 || max_fd > 4096)
+            max_fd = 1024;
+        for (int fd = 3; fd < (int)max_fd; fd++)
+            close(fd);
 #if defined(__APPLE__)
         execlp("open", "open", path, (char *)NULL);
 #else
@@ -424,6 +455,8 @@ bool Sys_OpenFolderInFileManager(const char *path, char *err_buf, size_t err_siz
 #endif
         _exit(127);
     }
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+        ;
     return true;
 #endif
 }
@@ -722,11 +755,17 @@ void *Sys_GetProcAddress(void *handle, const char *sym)
 void Sys_BackTrace(void **output, size_t count, size_t offset)
 {
 #if HAVE_BACKTRACE
-    int num_entries = backtrace(output, count);
+    if (!output || count == 0)
+        return;
+    int num_entries = backtrace(output, (int)min(count, (size_t)INT_MAX));
+    if (num_entries <= 0)
+        return;
     if (offset > 0) {
-        int move_entries = num_entries - min(offset, num_entries);
-        memmove(output, output + offset, move_entries);
-        memset(output + move_entries, 0, sizeof(void *) * (num_entries - move_entries));
+        size_t clamped_offset = min(offset, (size_t)num_entries);
+        size_t move_entries = (size_t)num_entries - clamped_offset;
+        if (move_entries > 0)
+            memmove(output, output + clamped_offset, sizeof(void *) * move_entries);
+        memset(output + move_entries, 0, sizeof(void *) * ((size_t)num_entries - move_entries));
     }
 #endif
 }

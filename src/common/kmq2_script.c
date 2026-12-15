@@ -184,8 +184,10 @@ static int parse_section_skin(const char *header, const char *mesh_name)
     return -1;
 }
 
-static void parse_stage_block(const char **pp, kmq2_skin_script_t *skin)
+static void parse_stage_block_r(const char **pp, kmq2_skin_script_t *skin, int depth)
 {
+    if (depth >= 16)
+        return;
     char tok[MAX_QPATH];
     char arg[MAX_QPATH];
     char stage_map[MAX_QPATH] = "";
@@ -197,7 +199,7 @@ static void parse_stage_block(const char **pp, kmq2_skin_script_t *skin)
         if (!strcmp(tok, "}"))
             break;
         if (!strcmp(tok, "{")) {
-            parse_stage_block(pp, NULL);
+            parse_stage_block_r(pp, NULL, depth + 1);
             continue;
         }
         if (!skin) {
@@ -318,6 +320,11 @@ finish_stage:
             Q_strlcpy(skin->glow_image, stage_map, sizeof(skin->glow_image));
         }
     }
+}
+
+static void parse_stage_block(const char **pp, kmq2_skin_script_t *skin)
+{
+    parse_stage_block_r(pp, skin, 0);
 }
 
 static void parse_skin_block(const char **pp, kmq2_skin_script_t *skin)

@@ -602,6 +602,8 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
             b.currentEnemyEnt = -1;
             b.path.Clear();
             b.waypointIdx = 0;
+            b.waitingForPlat = false;
+            b.ridingPlat = false;
             if (b.reservedPortalIdx >= 0) {
                 reservations_.Release(b.reservedPortalIdx, b.clientNum);
                 b.reservedPortalIdx = -1;
@@ -613,8 +615,11 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
             b.lastProgressPos = Vec3{b.self.origin};
             b.lastProgressTime = simTime_;
             b.aimAnglesInitialized = false;
+            b.watchTargetValid = false;
             b.stuckTime = 0.0f;
             b.stuckRecoveryStep = 0;
+            b.waitingForPlat = false;
+            b.ridingPlat = false;
             b.inAirUnexpected = false;
             b.submergedSince = simTime_;
             b.classicOwnedWeapons = (1u << static_cast<size_t>(WeaponKind::Blaster));
@@ -887,34 +892,39 @@ void BotManager::TickSingleBot(BotAgent &bot,
                                      activeSpec.isExplosive &&
                                      bot.traits.aggression > 0.55f;
         if (aimOut.losFresh || doorwaySuppress) {
-            const Vec3 muzzle = EyePosOf(bot.self);
-            const BotCombat::ShotSafetyResult safety = BotCombat::EvaluateShotSafety(
-                bridge, bot.self, activeSpec, muzzle, aimOut.aimDirection,
-                enemy->entnum, enemy->visibleAimPoint, entityCache_, mode, doorwaySuppress);
+            /* Check trigger cadence readiness BEFORE running expensive shot-safety traces */
+            bool cadenceReady = false;
+            bool startNewBurst = false;
+            switch (bot.desiredCadence) {
+            case TriggerCadence::Hold:
+                cadenceReady = true;
+                break;
+            case TriggerCadence::Burst:
+                if (now < bot.burstUntilTime) {
+                    cadenceReady = true;
+                } else if (now >= bot.nextBurstTime) {
+                    cadenceReady = true;
+                    startNewBurst = true;
+                }
+                break;
+            case TriggerCadence::TapWhenSettled:
+                if ((now - bot.lastFireTime) >= activeSpec.fireInterval * 0.85f) {
+                    cadenceReady = true;
+                }
+                break;
+            }
 
-            if (safety.safe) {
-                bool pullTrigger = false;
-                switch (bot.desiredCadence) {
-                case TriggerCadence::Hold:
-                    pullTrigger = true;
-                    break;
-                case TriggerCadence::Burst:
-                    if (now < bot.burstUntilTime) {
-                        pullTrigger = true;
-                    } else if (now >= bot.nextBurstTime) {
+            if (cadenceReady) {
+                const Vec3 muzzle = EyePosOf(bot.self);
+                const BotCombat::ShotSafetyResult safety = BotCombat::EvaluateShotSafety(
+                    bridge, bot.self, activeSpec, muzzle, aimOut.aimDirection,
+                    enemy->entnum, enemy->visibleAimPoint, entityCache_, mode, doorwaySuppress);
+
+                if (safety.safe) {
+                    if (startNewBurst) {
                         bot.burstUntilTime = now + bot.rng.Range(0.28f, 0.55f);
                         bot.nextBurstTime = bot.burstUntilTime + bot.rng.Range(0.08f, 0.18f);
-                        pullTrigger = true;
                     }
-                    break;
-                case TriggerCadence::TapWhenSettled:
-                    if ((now - bot.lastFireTime) >= activeSpec.fireInterval * 0.85f) {
-                        pullTrigger = true;
-                    }
-                    break;
-                }
-
-                if (pullTrigger) {
                     buttons |= BOT_BUTTON_ATTACK;
                     if ((now - bot.lastFireTime) >= activeSpec.fireInterval * 0.75f) {
                         ApplyAimRecoilImpulse(bot, activeSpec);

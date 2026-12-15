@@ -299,8 +299,13 @@ static bool sin_append_sam_frames(const byte *raw, size_t len, sin_baked_model_t
         uint32_t overts = RL32(fh + 40);
         /* In SiN SAM v1, each frame's ofs_verts is relative to that frame header's offset. */
         uint64_t vabs = fh_ofs + (uint64_t)overts;
-        if (vabs + vbytes > oend)
+        if (vabs + vbytes > oend) {
+            for (uint32_t k = 0; k < fi; k++) {
+                Z_Free(model->frames[start_frame + (int)k].packed_verts);
+                model->frames[start_frame + (int)k].packed_verts = NULL;
+            }
             return false;
+        }
 
         sin_baked_frame_t *df = &model->frames[start_frame + (int)fi];
         df->delta[0]     = LongToFloat(RL32(fh + 0));

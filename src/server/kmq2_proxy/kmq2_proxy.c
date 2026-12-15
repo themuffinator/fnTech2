@@ -201,9 +201,15 @@ static kmq2_cvar_t *wrap_cvar_forceset(const char *var_name, const char *value)
 
 static edict_t *translate_edict_from_game(kmq2_edict_t *ent)
 {
-    if (!ent || !kmq2_export || !server_edicts)
+    if (!ent || !kmq2_export || !server_edicts || !kmq2_export->edicts ||
+        kmq2_export->edict_size <= 0 || kmq2_export->max_edicts <= 0)
         return NULL;
-    int idx = NUM_FOR_KMQ2_EDICT(ent);
+    const byte *base = (const byte *)kmq2_export->edicts;
+    const byte *ptr = (const byte *)ent;
+    size_t sz = (size_t)kmq2_export->edict_size;
+    if (ptr < base || ptr >= base + sz * (size_t)kmq2_export->max_edicts)
+        return NULL;
+    int idx = (int)((size_t)(ptr - base) / sz);
     if (idx < 0 || idx >= kmq2_export->max_edicts)
         return NULL;
     return &server_edicts[idx];
@@ -683,10 +689,15 @@ static void wrap_configstring(int index, const char *str)
 
 static void wrap_setmodel(kmq2_edict_t *gent, const char *name)
 {
-    game_export.num_edicts = kmq2_export->num_edicts;
+    if (!kmq2_export)
+        return;
+    game_export.num_edicts = Q_clip(kmq2_export->num_edicts, 0, kmq2_export->max_edicts);
+    edict_t *sent = translate_edict_from_game(gent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_KMQ2_EDICT(gent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.setmodel(translate_edict_from_game(gent), name);
+    game_import.setmodel(sent, name);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -741,18 +752,26 @@ static qboolean wrap_AreasConnected(int area1, int area2)
 
 static void wrap_linkentity(kmq2_edict_t *ent)
 {
-    game_export.num_edicts = kmq2_export->num_edicts;
+    if (!kmq2_export)
+        return;
+    game_export.num_edicts = Q_clip(kmq2_export->num_edicts, 0, kmq2_export->max_edicts);
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_KMQ2_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.linkentity(translate_edict_from_game(ent));
+    game_import.linkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 
 static void wrap_unlinkentity(kmq2_edict_t *ent)
 {
+    edict_t *sent = translate_edict_from_game(ent);
+    if (!sent)
+        return;
     int ent_idx = NUM_FOR_KMQ2_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
-    game_import.unlinkentity(translate_edict_from_game(ent));
+    game_import.unlinkentity(sent);
     sync_single_edict_server_to_game(ent_idx);
 }
 
@@ -760,11 +779,20 @@ static int wrap_BoxEdicts(const vec3_t mins, const vec3_t maxs, kmq2_edict_t **g
 {
     if (maxcount <= 0 || !glist)
         return 0;
-    edict_t **list = alloca((size_t)maxcount * sizeof(edict_t *));
-    size_t num_edicts = game_import.BoxEdicts(mins, maxs, list, (size_t)maxcount, areatype, NULL, NULL);
-    size_t count = min(num_edicts, (size_t)maxcount);
+    size_t cap = (size_t)maxcount;
+    if (kmq2_export && kmq2_export->max_edicts > 0 && cap > (size_t)kmq2_export->max_edicts)
+        cap = (size_t)kmq2_export->max_edicts;
+    if (cap > MAX_EDICTS)
+        cap = MAX_EDICTS;
+
+    edict_t *stack_list[256];
+    edict_t **list = (cap <= q_countof(stack_list)) ? stack_list : Z_Malloc(cap * sizeof(edict_t *));
+    size_t num_edicts = game_import.BoxEdicts(mins, maxs, list, cap, areatype, NULL, NULL);
+    size_t count = min(num_edicts, cap);
     for (size_t i = 0; i < count; i++)
         glist[i] = translate_edict_to_game(list[i]);
+    if (list != stack_list)
+        Z_Free(list);
     return (int)count;
 }
 
@@ -979,6 +1007,16 @@ static bool kmq2_resolve_zip_os_path(const char *zipName, char *out, size_t out_
 {
     if (!zipName || !zipName[0] || !out || !out_size)
         return false;
+    for (const char *p = zipName; *p; p++) {
+        if ((unsigned char)*p < 0x20u || *p == 0x7f)
+            return false;
+        if (p[0] == '.' && p[1] == '.') {
+            bool left_sep = (p == zipName) || p[-1] == '/' || p[-1] == '\\';
+            bool right_sep = (p[2] == '\0') || p[2] == '/' || p[2] == '\\';
+            if (left_sep && right_sep)
+                return false;
+        }
+    }
 #if defined(_WIN32)
     bool is_abs = (zipName[0] == '/' || zipName[0] == '\\' ||
                    (zipName[1] == ':' && (zipName[2] == '/' || zipName[2] == '\\')));
@@ -1878,12 +1916,14 @@ static void wrap_ClientCommand(edict_t *ent)
 static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 {
     sync_all_cvars_to_kmq2();
-    sync_edicts_server_to_game();
+    kmq2_edict_t *gent = translate_edict_to_game(ent);
+    if (!gent || !cmd)
+        return;
+    sync_single_edict_server_to_game(NUM_FOR_EDICT(ent));
 
     kmq2_usercmd_t game_cmd;
     convert_to_kmq2_usercmd(&game_cmd, cmd);
 
-    kmq2_edict_t *gent = translate_edict_to_game(ent);
     active_think_edict = gent;
     kmq2_export->ClientThink(gent, &game_cmd);
     active_think_edict = NULL;

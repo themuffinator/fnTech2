@@ -197,12 +197,13 @@ public:
 	{
 		std::vector<std::wstring> names;
 		if ( !key_ ) return names;
-		for ( DWORD index = 0; names.size() < limit; ++index ) {
+		const DWORD maxIndex = static_cast<DWORD>( std::min<std::size_t>( limit * 4, 65536u ) );
+		for ( DWORD index = 0; names.size() < limit && index < maxIndex; ++index ) {
 			wchar_t name[256];
 			DWORD length = 256;
 			const LSTATUS status = RegEnumKeyExW( key_, index, name, &length, nullptr, nullptr, nullptr, nullptr );
-			if ( status == ERROR_NO_MORE_ITEMS ) break;
-			if ( status == ERROR_SUCCESS ) names.emplace_back( name, length );
+			if ( status != ERROR_SUCCESS ) break;
+			names.emplace_back( name, length );
 		}
 		return names;
 	}
@@ -232,12 +233,14 @@ public:
 	{
 		std::vector<NamedString> values;
 		if ( !key_ ) return values;
-		for ( DWORD index = 0; values.size() < limit; ++index ) {
+		const DWORD maxIndex = static_cast<DWORD>( std::min<std::size_t>( limit * 4, 16384u ) );
+		for ( DWORD index = 0; values.size() < limit && index < maxIndex; ++index ) {
 			wchar_t name[512];
 			DWORD nameLength = 512, type = 0, size = 0;
 			const LSTATUS status = RegEnumValueW( key_, index, name, &nameLength, nullptr, &type, nullptr, &size );
-			if ( status == ERROR_NO_MORE_ITEMS ) break;
-			if ( status != ERROR_SUCCESS || ( type != REG_SZ && type != REG_EXPAND_SZ ) ) continue;
+			if ( status == ERROR_MORE_DATA ) continue;
+			if ( status != ERROR_SUCCESS ) break;
+			if ( type != REG_SZ && type != REG_EXPAND_SZ ) continue;
 			NamedString value;
 			value.name.assign( name, nameLength );
 			value.data = String( value.name.c_str() );
@@ -261,8 +264,10 @@ bool InstallValueName( const std::wstring &wide )
 		|| name.find( "folder" ) != std::string::npos || name.find( "location" ) != std::string::npos;
 }
 
-void AddPublisherKeys( CandidateList &list, HKEY root, const std::wstring &path, REGSAM view, int depth )
+void AddPublisherKeys( CandidateList &list, HKEY root, const std::wstring &path, REGSAM view, int depth,
+	const std::atomic<bool> *cancel = nullptr )
 {
+	if ( cancel && cancel->load() ) return;
 	RegistryKey key( root, path, view );
 	if ( !key ) return;
 	for ( const auto &value : key.Strings() ) {
@@ -271,13 +276,16 @@ void AddPublisherKeys( CandidateList &list, HKEY root, const std::wstring &path,
 	}
 	if ( depth <= 0 ) return;
 	for ( const std::wstring &child : key.Subkeys( 256 ) ) {
-		AddPublisherKeys( list, root, path + L"\\" + child, view, depth - 1 );
+		if ( cancel && cancel->load() ) return;
+		AddPublisherKeys( list, root, path + L"\\" + child, view, depth - 1, cancel );
 	}
 }
 
-void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const DiscoveryOptions &options )
+void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const DiscoveryOptions &options,
+	const std::atomic<bool> *cancel = nullptr )
 {
-	if ( options.scanStores ) {
+	auto cancelled = [cancel]() { return cancel && cancel->load(); };
+	if ( options.scanStores && !cancelled() ) {
 		// Steam: the client's own registration, then its usual folders.
 		std::vector<stdfs::path> steamRoots;
 		{
@@ -294,12 +302,14 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 			const std::string folder = fs::Environment( variable );
 			if ( !folder.empty() ) steamRoots.push_back( fs::FromUtf8( folder ) / "Steam" );
 		}
-		for ( const stdfs::path &root : steamRoots ) AddSteamRoot( list, libraries, root, Store::Steam );
+		for ( const stdfs::path &root : steamRoots ) {
+			if ( cancelled() ) return;
+			AddSteamRoot( list, libraries, root, Store::Steam );
+		}
 
-
-		// Microsoft Store / Xbox App (Quake II Rerelease) via dynamic kernel32 lookup
-		// so we require no extra import libraries and stay safe across Windows toolchains.
-		{
+		// Microsoft Store / Xbox App (Quake II Rerelease / Quake Rerelease) via dynamic kernel32 lookup
+		// with proper two-step dynamic sizing so multiple package versions are handled safely.
+		if ( !cancelled() ) {
 			using GetPackagesByFamilyFn = LONG (WINAPI *)(PCWSTR, UINT32 *, PWSTR *, UINT32 *, WCHAR *);
 			using GetPackagePathFn = LONG (WINAPI *)(PCWSTR, UINT32 *, PWSTR);
 			if ( HMODULE kernel = GetModuleHandleW( L"kernel32.dll" ) ) {
@@ -313,14 +323,30 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 						L"BethesdaSoftworks.ProjAthena_3275kfvn8vcwc",
 					};
 					for ( const wchar_t *family : kXboxFamilies ) {
-						UINT32 count = 1, bufLen = 1024;
-						PWSTR names[1] = {};
-						WCHAR buf[1024] = {};
-						if ( getPackages( family, &count, names, &bufLen, buf ) == ERROR_SUCCESS && count > 0 ) {
-							UINT32 pathLen = 1024;
-							WCHAR pkgPath[1024] = {};
-							if ( getPath( names[0], &pathLen, pkgPath ) == ERROR_SUCCESS && pkgPath[0] ) {
-								list.Add( stdfs::path( pkgPath ), Store::Xbox, "Installed from Microsoft Store / Xbox", "Quake II" );
+						if ( cancelled() ) return;
+						UINT32 count = 0, bufLen = 0;
+						const LONG probeRc = getPackages( family, &count, nullptr, &bufLen, nullptr );
+						if ( probeRc != ERROR_INSUFFICIENT_BUFFER || count == 0 || count > 64 || bufLen == 0 || bufLen > 65536 ) {
+							continue;
+						}
+						std::vector<PWSTR> names( count, nullptr );
+						std::vector<WCHAR> buf( bufLen, L'\0' );
+						if ( getPackages( family, &count, names.data(), &bufLen, buf.data() ) != ERROR_SUCCESS ) {
+							continue;
+						}
+						for ( UINT32 i = 0; i < count; ++i ) {
+							if ( !names[i] ) continue;
+							UINT32 pathLen = 0;
+							const LONG lenRc = getPath( names[i], &pathLen, nullptr );
+							if ( lenRc != ERROR_INSUFFICIENT_BUFFER || pathLen == 0 || pathLen > 32768 ) continue;
+							std::vector<WCHAR> pkgPath( pathLen + 1, L'\0' );
+							if ( getPath( names[i], &pathLen, pkgPath.data() ) == ERROR_SUCCESS && pkgPath[0] ) {
+								const stdfs::path rootPath( pkgPath.data() );
+								list.Add( rootPath, Store::Xbox, "Installed from Microsoft Store / Xbox" );
+								const stdfs::path contentDir = rootPath / "Content";
+								if ( fs::IsDirectory( contentDir ) ) {
+									list.Add( contentDir, Store::Xbox, "Installed from Microsoft Store / Xbox" );
+								}
 							}
 						}
 					}
@@ -330,8 +356,10 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 
 		// GOG Galaxy and GOG's offline installers both register here.
 		for ( REGSAM view : kViews ) {
+			if ( cancelled() ) return;
 			RegistryKey games( HKEY_LOCAL_MACHINE, L"SOFTWARE\\GOG.com\\Games", view );
 			for ( const std::wstring &id : games.Subkeys() ) {
+				if ( cancelled() ) return;
 				RegistryKey game( HKEY_LOCAL_MACHINE, L"SOFTWARE\\GOG.com\\Games\\" + id, view );
 				std::wstring path = game.String( L"path" );
 				if ( path.empty() ) path = game.String( L"PATH" );
@@ -351,57 +379,76 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 			L"Bethesda Softworks", L"Blendo Games", L"Nightdive Studios", L"Xatrix", L"Xatrix Entertainment", L"Interplay",
 			L"Ion Storm", L"Eidos", L"Eidos Interactive", L"Square Enix"
 		};
-		for ( HKEY hive : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER } ) {
-			for ( REGSAM view : kViews ) {
-				for ( const wchar_t *publisher : publishers ) {
-					AddPublisherKeys( list, hive, std::wstring( L"SOFTWARE\\" ) + publisher, view, 3 );
-				}
+		for ( REGSAM view : kViews ) {
+			for ( const wchar_t *publisher : publishers ) {
+				if ( cancelled() ) return;
+				AddPublisherKeys( list, HKEY_LOCAL_MACHINE, std::wstring( L"SOFTWARE\\" ) + publisher, view, 3, cancel );
 			}
+		}
+		for ( const wchar_t *publisher : publishers ) {
+			if ( cancelled() ) return;
+			AddPublisherKeys( list, HKEY_CURRENT_USER, std::wstring( L"SOFTWARE\\" ) + publisher, 0, 3, cancel );
 		}
 
 		// Installed-programs entries: retail installers, GOG, the EA app.
 		// Steam's own entries are skipped; its library manifests are authoritative
 		// and its uninstall entries can name a stale library.
 		const std::wstring uninstallPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
-		for ( HKEY hive : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER } ) {
-			for ( REGSAM view : kViews ) {
-				RegistryKey uninstall( hive, uninstallPath, view );
-				for ( const std::wstring &name : uninstall.Subkeys() ) {
-					if ( name.rfind( L"Steam App ", 0 ) == 0 ) continue;
-					RegistryKey entry( hive, uninstallPath + L"\\" + name, view );
-					const std::wstring publisher = entry.String( L"Publisher" );
-					const std::string title = Narrow( entry.String( L"DisplayName" ) );
-					const bool gog = fs::ContainsNoCase( Narrow( publisher ), "gog" );
-					const Store store = gog ? Store::Gog : Store::Retail;
-					const char *detail = gog ? "Registered by GOG" : "Listed in Installed apps";
-					stdfs::path folder = RegistryFolder( entry.String( L"InstallLocation" ) );
-					if ( folder.empty() ) folder = RegistryFolder( entry.String( L"DisplayIcon" ) );
-					if ( folder.empty() ) {
-						const stdfs::path uninstaller = RegistryFolder( entry.String( L"UninstallString" ) );
-						if ( !fs::ContainsNoCase( fs::ToUtf8( uninstaller ), "installshield installation information" ) ) {
-							folder = uninstaller;
-						}
+		auto scanUninstall = [&]( HKEY hive, REGSAM view ) {
+			RegistryKey uninstall( hive, uninstallPath, view );
+			for ( const std::wstring &name : uninstall.Subkeys() ) {
+				if ( cancelled() ) return;
+				if ( name.rfind( L"Steam App ", 0 ) == 0 ) continue;
+				RegistryKey entry( hive, uninstallPath + L"\\" + name, view );
+				const std::wstring publisher = entry.String( L"Publisher" );
+				const std::string title = Narrow( entry.String( L"DisplayName" ) );
+				const bool gog = fs::ContainsNoCase( Narrow( publisher ), "gog" );
+				const Store store = gog ? Store::Gog : Store::Retail;
+				const char *detail = gog ? "Registered by GOG" : "Listed in Installed apps";
+				stdfs::path folder = RegistryFolder( entry.String( L"InstallLocation" ) );
+				if ( folder.empty() ) folder = RegistryFolder( entry.String( L"DisplayIcon" ) );
+				if ( folder.empty() ) {
+					const stdfs::path uninstaller = RegistryFolder( entry.String( L"UninstallString" ) );
+					if ( !fs::ContainsNoCase( fs::ToUtf8( uninstaller ), "installshield installation information" ) ) {
+						folder = uninstaller;
 					}
-					list.Add( folder, store, detail, title );
 				}
+				list.Add( folder, store, detail, title );
 			}
+		};
+		for ( REGSAM view : kViews ) {
+			if ( cancelled() ) return;
+			scanUninstall( HKEY_LOCAL_MACHINE, view );
 		}
+		if ( !cancelled() ) scanUninstall( HKEY_CURRENT_USER, 0 );
 	}
 
-	if ( options.scanCommonFolders ) {
+	if ( options.scanCommonFolders && !cancelled() ) {
 		const DWORD drives = GetLogicalDrives();
 		for ( int letter = 0; letter < 26; ++letter ) {
+			if ( cancelled() ) return;
 			if ( !( drives & ( 1u << letter ) ) ) continue;
 			const wchar_t rootName[] = { wchar_t( L'A' + letter ), L':', L'\\', L'\0' };
 			if ( GetDriveTypeW( rootName ) != DRIVE_FIXED ) continue;
 			const stdfs::path root( rootName );
-			list.AddChildren( root, Store::Local, "Found in a games folder", 1 );
+			// Scan GOG Games with Store::Gog tag first; root children skip GOG Games recursion duplication.
+			list.AddChildren( root / "GOG Games", Store::Gog, "Found in a GOG Games folder", 1 );
+			for ( const stdfs::path &child : fs::Subdirectories( root, 2048 ) ) {
+				if ( cancelled() ) return;
+				const std::string leaf = fs::Lower( fs::ToUtf8( child.filename() ) );
+				if ( leaf == "gog games" ) continue;
+				list.Add( child, Store::Local, "Found in a games folder" );
+				if ( IsContainerFolder( child ) ) {
+					list.AddChildren( child, Store::Local, "Found in a games folder", 0 );
+				}
+			}
 			list.AddChildren( root / "Program Files", Store::Local, "Found in Program Files", 2 );
 			list.AddChildren( root / "Program Files (x86)", Store::Local, "Found in Program Files", 2 );
-			list.AddChildren( root / "GOG Games", Store::Gog, "Found in a GOG Games folder", 1 );
 		}
 		const stdfs::path home = fs::HomeDirectory();
-		if ( !home.empty() ) list.AddChildren( home / "Games", Store::Local, "Found in a games folder", 2 );
+		if ( !home.empty() && !cancelled() ) {
+			list.AddChildren( home / "Games", Store::Local, "Found in a games folder", 2 );
+		}
 	}
 }
 
@@ -450,8 +497,10 @@ void AddLutrisConfigs( CandidateList &list, const stdfs::path &folder )
 }
 #endif
 
-void GatherPosix( CandidateList &list, std::set<std::string> &libraries, const DiscoveryOptions &options )
+void GatherPosix( CandidateList &list, std::set<std::string> &libraries, const DiscoveryOptions &options,
+	const std::atomic<bool> *cancel = nullptr )
 {
+	if ( cancel && cancel->load() ) return;
 	const stdfs::path home = fs::HomeDirectory();
 	const stdfs::path data = DataHome( home );
 	const stdfs::path config = ConfigHome( home );
@@ -665,26 +714,33 @@ std::vector<stdfs::path> WinePrefixGameFolders( const stdfs::path &prefix )
 	return folders;
 }
 
-std::vector<Candidate> GatherCandidates( const DiscoveryOptions &options )
+std::vector<Candidate> GatherCandidatesWithCancel( const DiscoveryOptions &options, const std::atomic<bool> *cancel )
 {
 	CandidateList list;
 	std::set<std::string> libraries;
 #ifdef _WIN32
-	GatherWindows( list, libraries, options );
+	GatherWindows( list, libraries, options, cancel );
 #else
-	GatherPosix( list, libraries, options );
+	GatherPosix( list, libraries, options, cancel );
 #endif
+	if ( cancel && cancel->load() ) return list.Take();
 	for ( const stdfs::path &folder : options.searchFolders ) {
+		if ( cancel && cancel->load() ) break;
 		list.Add( folder, Store::Local, "In a folder you search" );
 		list.AddChildren( folder, Store::Local, "In a folder you search", 2 );
 	}
-	if ( !options.launcherDirectory.empty() ) {
+	if ( !options.launcherDirectory.empty() && !( cancel && cancel->load() ) ) {
 		list.Add( options.launcherDirectory, Store::Portable, "fnTech2 is installed in this folder" );
 		if ( options.launcherDirectory.has_parent_path() ) {
 			list.Add( options.launcherDirectory.parent_path(), Store::Portable, "fnTech2 is installed in this folder" );
 		}
 	}
 	return list.Take();
+}
+
+std::vector<Candidate> GatherCandidates( const DiscoveryOptions &options )
+{
+	return GatherCandidatesWithCancel( options, nullptr );
 }
 
 std::vector<Installation> ProbeManualFolder( const stdfs::path &folder )
@@ -712,9 +768,15 @@ DiscoveryResult Discover( const DiscoveryOptions &options, const std::atomic<boo
 {
 	const auto started = std::chrono::steady_clock::now();
 	DiscoveryResult result;
-	const std::vector<Candidate> candidates = GatherCandidates( options );
+	const std::vector<Candidate> candidates = GatherCandidatesWithCancel( options, cancel );
+	if ( cancel && cancel->load() ) {
+		result.cancelled = true;
+		result.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - started ).count();
+		return result;
+	}
 	if ( progress ) progress->candidates = unsigned( candidates.size() + options.manual.size() );
 	std::unordered_map<std::string, std::vector<ProbedRoot>> probes;
+	std::unordered_map<std::string, std::vector<Installation>> cachedInstalls;
 	std::set<std::string> found;
 	std::vector<Installation> installations;
 	auto collect = [&]( std::vector<Installation> &&batch ) {
@@ -738,7 +800,18 @@ DiscoveryResult Discover( const DiscoveryOptions &options, const std::atomic<boo
 			probe = probes.emplace( key, ProbeFolder( folder ) ).first;
 			++result.foldersProbed;
 		}
-		for ( const ProbedRoot &root : probe->second ) collect( InstallationsFromProbe( root, candidate ) );
+		for ( const ProbedRoot &root : probe->second ) {
+			// Cache per-canonical-root probe results so duplicate candidates pointing at
+			// the same folder don't re-scan companion directories or GOG metadata files.
+			const std::string cacheKey = fs::IdentityKey( root.root ) + "|" + std::to_string( int( candidate.store ) )
+				+ "|" + candidate.storeId + "|" + candidate.storeTitle;
+			auto cached = cachedInstalls.find( cacheKey );
+			if ( cached == cachedInstalls.end() ) {
+				cached = cachedInstalls.emplace( cacheKey, InstallationsFromProbe( root, candidate ) ).first;
+			}
+			std::vector<Installation> copy = cached->second;
+			collect( std::move( copy ) );
+		}
 	}
 	for ( const ManualFolder &manual : options.manual ) {
 		if ( cancel && cancel->load() ) {

@@ -297,7 +297,7 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         const bool landingUnsafe = !landed || (landContents & BOT_MASK_HAZARD) != 0 ||
                                    PredictFallDamage(impactVz, 0, noFalling) >= 25;
         if (landingUnsafe) {
-            const int32_t safePoly = graph.FindNearestNode(origin, 280.0f, -96.0f, 160.0f, BOT_PFLAG_WALK, false);
+            const int32_t safePoly = graph.FindNearestNode(origin, 280.0f, 96.0f, 160.0f, BOT_PFLAG_WALK, false);
             if (safePoly >= 0) {
                 const Vec3 safePt = graph.NodePosition(safePoly);
                 const Vec3 airWish = ComputeAirControlWishDir(origin, vel, safePt,
@@ -315,6 +315,8 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
     bool targetIsVolume = false;
     bool targetRequiresCrouch = false;
     bool intentionalDrop = false;
+    bool bypassFallGuard = false;
+    bool targetPolyInlandSafe = false;
 
     if (bot.path.Valid() && bot.waypointIdx < bot.path.waypoints.size()) {
         const NavWaypoint &wp = bot.path.waypoints[bot.waypointIdx];
@@ -323,12 +325,19 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         if (wp.node >= 0 && wp.node < graph.GroundNodeCount()) {
             const NavPoly &poly = graph.Ground().polys[static_cast<size_t>(wp.node)];
             targetRequiresCrouch = (poly.flags & kPolyFlagCrouch) != 0;
+            targetPolyInlandSafe = (poly.rimPenalty < 0.01f) &&
+                                   ((poly.flags & (kPolyFlagRim | kPolyFlagLava | kPolyFlagSlime | kPolyFlagWater)) == 0);
         }
         if (wp.portalIndex >= 0 && wp.portalIndex < static_cast<int32_t>(graph.Portals().size())) {
             activePortalIdx = wp.portalIndex;
             activePortal = &graph.Portals()[static_cast<size_t>(wp.portalIndex)];
             intentionalDrop = (activePortal->type == PortalType::WalkOffLedge);
         }
+    }
+
+    if (!activePortal || activePortal->type != PortalType::Plat) {
+        bot.waitingForPlat = false;
+        bot.ridingPlat = false;
     }
 
     Vec3 toTarget = targetPos - origin;
@@ -341,13 +350,19 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         switch (activePortal->type) {
         case PortalType::Plat: {
             /* Reserve lift traffic so multiple bots queue instead of jamming the platform */
+            if (bot.reservedPortalIdx >= 0 && bot.reservedPortalIdx != activePortalIdx) {
+                reservations.Release(bot.reservedPortalIdx, bot.clientNum);
+                bot.reservedPortalIdx = -1;
+            }
             if (!reservations.TryReserve(activePortalIdx, bot.clientNum, now, 3.0f)) {
                 /* Wait respectfully off-platform */
+                bot.ridingPlat = false;
                 if (!bot.waitingForPlat) {
                     bot.waitingForPlat = true;
                     bot.platWaitStartTime = now;
                 }
                 if ((now - bot.platWaitStartTime) > 3.5f) {
+                    bot.waitingForPlat = false;
                     out.requestReplan = true;
                 }
                 projectWorldToCmd({}, 0.0f);
@@ -365,10 +380,13 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
                                         (plat->absmax[2] >= activePortal->end.z - 28.0f));
 
             if (onPlat) {
+                bot.waitingForPlat = false;
                 bot.ridingPlat = true;
                 if (!atTop) {
                     /* Hold steady near platform center while riding up */
-                    const Vec3 platCenter = (Vec3{plat->absmin} + Vec3{plat->absmax}) * 0.5f;
+                    const Vec3 platCenter = plat
+                                                ? ((Vec3{plat->absmin} + Vec3{plat->absmax}) * 0.5f)
+                                                : ((activePortal->entityMins + activePortal->entityMaxs) * 0.5f);
                     const float cDist = Dist2D(origin, platCenter);
                     const float brake = ComputeScaledBrakeFactor(cDist, vel.Length2D(), 14.0f);
                     projectWorldToCmd((platCenter - origin).Normalized2D(), brake * 0.5f);
@@ -377,6 +395,7 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
                 /* At top -> walk cleanly off toward activePortal->end */
                 wishDir = (activePortal->end - origin).Normalized2D();
             } else {
+                bot.ridingPlat = false;
                 const float dStart = Dist2D(origin, activePortal->start);
                 if (!atBottom && dStart < 96.0f) {
                     /* Wait near entry until platform lowers */
@@ -387,11 +406,13 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
                     if ((now - bot.platWaitStartTime) > 5.0f) {
                         reservations.Release(activePortalIdx, bot.clientNum);
                         bot.reservedPortalIdx = -1;
+                        bot.waitingForPlat = false;
                         out.requestReplan = true;
                     }
                     projectWorldToCmd({}, 0.0f);
                     return out;
                 }
+                bot.waitingForPlat = false;
                 wishDir = (activePortal->start - origin).Normalized2D();
                 if (dStart < 48.0f) {
                     speedScale = ComputeScaledBrakeFactor(dStart, vel.Length2D(), 16.0f);
@@ -401,12 +422,19 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         }
 
         case PortalType::Pusher: {
-            reservations.TryReserve(activePortalIdx, bot.clientNum, now, 1.5f);
-            bot.reservedPortalIdx = activePortalIdx;
+            if (bot.reservedPortalIdx >= 0 && bot.reservedPortalIdx != activePortalIdx) {
+                reservations.Release(bot.reservedPortalIdx, bot.clientNum);
+                bot.reservedPortalIdx = -1;
+            }
+            if (reservations.TryReserve(activePortalIdx, bot.clientNum, now, 1.5f)) {
+                bot.reservedPortalIdx = activePortalIdx;
+            }
             if (!bot.self.on_ground && origin.z > activePortal->start.z + 24.0f) {
                 /* Airborne off jump pad: guide gently toward landing point */
                 wishDir = ComputeAirControlWishDir(origin, vel, activePortal->end,
                                                    std::max(1.0f, mode.air_accelerate));
+            } else if (Dist2D(origin, activePortal->start) < 96.0f) {
+                bypassFallGuard = true;
             }
             break;
         }
@@ -450,6 +478,10 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         case PortalType::BarrierJump:
         case PortalType::LongJump: {
             const float dTakeoff = Dist2D(origin, activePortal->start);
+            const Vec3 jumpDir = (activePortal->end - activePortal->start).Normalized2D();
+            if (dTakeoff < 72.0f && (jumpDir.Length2DSq() < 0.01f || wishDir.Dot(jumpDir) > 0.5f)) {
+                bypassFallGuard = true;
+            }
             if (bot.self.on_ground && dTakeoff < 42.0f && now >= bot.jumpCooldownUntil) {
                 out.buttons |= BOT_BUTTON_JUMP;
                 bot.jumpCooldownUntil = now + 0.35f;
@@ -465,6 +497,12 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
             }
             break;
         }
+
+        case PortalType::WaterEntry:
+            if (Dist2D(origin, activePortal->start) < 72.0f) {
+                bypassFallGuard = true;
+            }
+            break;
 
         case PortalType::WalkOffLedge:
             intentionalDrop = true;
@@ -566,17 +604,31 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         }
     }
 
-    /* 10. Crouch clearance under low ceilings/ducts */
-    if (targetRequiresCrouch || now < bot.crouchHoldUntil ||
-        NeedsCrouchForClearance(bridge, origin, wishDir, bot.entnum)) {
+    /* 10. Crouch clearance under low ceilings/ducts (throttled when not already crouching) */
+    if (targetRequiresCrouch || now < bot.crouchHoldUntil) {
         out.buttons |= BOT_BUTTON_CROUCH;
+    } else {
+        if (now >= bot.nextClearanceCheckTime) {
+            bot.cachedNeedsCrouch = NeedsCrouchForClearance(bridge, origin, wishDir, bot.entnum);
+            bot.nextClearanceCheckTime = now + (bot.cachedNeedsCrouch ? 0.05f : 0.10f);
+        }
+        if (bot.cachedNeedsCrouch) {
+            out.buttons |= BOT_BUTTON_CROUCH;
+        }
     }
 
     /* 11. Low barrier step-over jump when clipped by minor obstacle */
     if (bot.self.on_ground && !targetRequiresCrouch && now >= bot.jumpCooldownUntil &&
-        wishDir.Length2DSq() > 0.01f && HasLowStepObstacleAhead(bridge, origin, wishDir, bot.entnum)) {
-        out.buttons |= BOT_BUTTON_JUMP;
-        bot.jumpCooldownUntil = now + 0.40f;
+        wishDir.Length2DSq() > 0.01f) {
+        if (now >= bot.nextStepObstacleCheckTime) {
+            bot.cachedLowObstacle = HasLowStepObstacleAhead(bridge, origin, wishDir, bot.entnum);
+            bot.nextStepObstacleCheckTime = now + 0.10f;
+        }
+        if (bot.cachedLowObstacle) {
+            out.buttons |= BOT_BUTTON_JUMP;
+            bot.jumpCooldownUntil = now + 0.40f;
+            bot.cachedLowObstacle = false;
+        }
     }
 
     /* 12. Stuck detection & progressive recovery */
@@ -617,7 +669,27 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
     }
 
     /* 13. Momentum-aware fall-damage & lava/void guard */
+    /* Fast path: when walking cleanly along a validated inland (non-rim) nav corridor
+     * without combat-strafe / dodge / stuck-lateral deviation, skip redundant fall traces. */
+    const bool dodgingOrStrafing = (now < bot.dodgeUntilTime) ||
+                                   (now < bot.stuckLateralUntil) ||
+                                   hasCombatStrafeCenter;
+    bool inlandCorridorSafe = false;
+    if (targetPolyInlandSafe && !dodgingOrStrafing && !activePortal &&
+        bot.path.Valid() && bot.waypointIdx < bot.path.waypoints.size() &&
+        dist2D > 24.0f && vel.Length2D() <= kMaxRunSpeed + 40.0f) {
+        if (bot.waypointIdx > 0) {
+            const int32_t prevNode = bot.path.waypoints[bot.waypointIdx - 1].node;
+            if (prevNode >= 0 && prevNode < graph.GroundNodeCount()) {
+                const NavPoly &prevPoly = graph.Ground().polys[static_cast<size_t>(prevNode)];
+                inlandCorridorSafe = (prevPoly.rimPenalty < 0.01f) &&
+                                     ((prevPoly.flags & (kPolyFlagRim | kPolyFlagLava | kPolyFlagSlime | kPolyFlagWater)) == 0);
+            }
+        }
+    }
+
     if (bot.self.on_ground && wishDir.Length2DSq() > 0.01f &&
+        !bypassFallGuard && !inlandCorridorSafe &&
         bot.goalType != BotGoalType::EmergencyEscape &&
         !IsStepSafeFromFallAndHazard(bridge, bot.self, wishDir, gravity, noFalling, intentionalDrop)) {
         /* Try steering along left/right tangent before actively counter-braking */

@@ -457,6 +457,15 @@ static int test_dependencies_and_transaction_revert(void)
     CHECK(!tx.awaiting_confirm);
     CHECK(strcmp(mock_get("gl_multisamples", &env), "2") == 0);
 
+    /* Staged-only revert (never applied) must NOT clobber unmodified cvars or restart video */
+    int restarts_before = env.vid_restarts;
+    CHECK(SettingsTx_Stage(&tx, "gl_multisamples", "8", true, false, &h));
+    mock_set("gl_multisamples", "4", &env); /* External console edit while staged */
+    SettingsTx_Revert(&tx, &h);
+    CHECK(!tx.active && !tx.awaiting_confirm && tx.count == 0);
+    CHECK(env.vid_restarts == restarts_before);
+    CHECK(strcmp(mock_get("gl_multisamples", &env), "4") == 0);
+
     return 0;
 }
 
