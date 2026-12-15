@@ -32,9 +32,37 @@ typedef enum {
 
 typedef enum {
     PICKUP_VISIBILITY_MODE_OFF = 0,
-    PICKUP_VISIBILITY_MODE_ALWAYS = 1,
-    PICKUP_VISIBILITY_MODE_MULTIPLAYER = 2
+    PICKUP_VISIBILITY_MODE_COLORED_ALWAYS = 1,
+    PICKUP_VISIBILITY_MODE_COLORED_MULTIPLAYER = 2,
+    PICKUP_VISIBILITY_MODE_SIMPLE_ALWAYS = 3,
+    PICKUP_VISIBILITY_MODE_SIMPLE_MULTIPLAYER = 4
 } pickup_visibility_mode_t;
+
+/* Convenience aliases for VWep shading modes (0 = off, 1 = always, 2 = mp). */
+#define PICKUP_VISIBILITY_MODE_ALWAYS      PICKUP_VISIBILITY_MODE_COLORED_ALWAYS
+#define PICKUP_VISIBILITY_MODE_MULTIPLAYER PICKUP_VISIBILITY_MODE_COLORED_MULTIPLAYER
+
+typedef enum {
+    PICKUP_VISIBILITY_EFFECT_NONE = 0,
+    PICKUP_VISIBILITY_EFFECT_COLORED = 1,
+    PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON = 2
+} pickup_visibility_effect_t;
+
+/* Procedural 64x64 RGBA fallback / tier-distinct Q3A-style icon glyphs. */
+typedef enum {
+    PICKUP_SIMPLE_GLYPH_NONE = 0,
+    PICKUP_SIMPLE_GLYPH_HEALTH_CROSS,
+    PICKUP_SIMPLE_GLYPH_HEALTH_MEGA,
+    PICKUP_SIMPLE_GLYPH_ARMOR_SHARD,
+    PICKUP_SIMPLE_GLYPH_ARMOR_VEST,
+    PICKUP_SIMPLE_GLYPH_ARMOR_SHIELD,
+    PICKUP_SIMPLE_GLYPH_WEAPON_BADGE,
+    PICKUP_SIMPLE_GLYPH_AMMO_CRATE,
+    PICKUP_SIMPLE_GLYPH_POWERUP_STAR,
+    PICKUP_SIMPLE_GLYPH_KEY_CARD
+} pickup_simple_glyph_t;
+
+#define PICKUP_SIMPLE_ICON_PROC_SIZE 128
 
 /*
  * Arena-Quake color-coded pickup and held-weapon families for q1, q1re, q2,
@@ -123,6 +151,17 @@ typedef enum {
     PICKUP_VISIBILITY_FAMILY_COUNT
 } pickup_visibility_family_t;
 
+typedef struct {
+    pickup_visibility_family_t family;
+    const char *primary_pic;        /* Optional transparent cutout pic (e.g. pics/wheel/*.png) */
+    const char *fallback_pic;       /* Retail pic path (pics/*.pcx) or Q1 gfx.wad lump name */
+    bool fallback_is_q1_wad;        /* True when fallback_pic is a Q1 gfx.wad lump name */
+    bool prefer_procedural;         /* True when procedural tier icon is clearer than shared pic */
+    pickup_simple_glyph_t procedural_glyph;
+    float base_size;                /* Base billboard world height in Quake units */
+    float offset[3];                /* Local (x, y, z) center offset from entity origin */
+} pickup_simple_icon_spec_t;
+
 /*
  * Returns true when `model_path` is a dual-use Q2 weapon/mine model
  * (g_trap / g_nuke) that is a pickup only when EF_ROTATE is set and a live
@@ -172,10 +211,61 @@ pickup_visibility_family_t PickupVisibilityClassifyQ1WeaponBits(uint32_t weapon_
 pickup_visibility_family_t PickupVisibilityClassifyQ1Sound(const char *sound_path);
 
 /*
- * Resolves whether pickup or vwep shading is active for the configured mode
+ * Resolves whether vwep shading is active for the configured mode
  * (`0` = off, `1` = always, `2` = multiplayer only) and session state.
  */
 bool PickupVisibilityModeActive(int mode, bool is_multiplayer);
+
+/*
+ * Resolves the active pickup display effect for `r_pickup_style`:
+ *   0 = off
+ *   1 = colored 3D models (always)
+ *   2 = colored 3D models (multiplayer only)
+ *   3 = Q3A-style simple item sprite icons (always)
+ *   4 = Q3A-style simple item sprite icons (multiplayer only)
+ */
+pickup_visibility_effect_t PickupVisibilityResolvePickupEffect(int mode,
+                                                               bool is_multiplayer);
+
+/*
+ * Resolves Q3A-style simple item sprite icon metadata (preferred texture paths,
+ * procedural fallback glyph, world height, and bounding-box center offset) for
+ * a classified world pickup model.  Returns false for non-pickup models.
+ */
+bool PickupVisibilityGetSimpleIconSpec(pickup_visibility_game_t game,
+                                       const char *model_path,
+                                       int skinnum,
+                                       bool has_rotate,
+                                       pickup_simple_icon_spec_t *out_spec);
+
+/*
+ * Computes aspect-preserving world-space billboard dimensions `(width, height)`
+ * from a spec's `base_size`, loaded texture dimensions, and `user_scale`
+ * (`r_pickup_icon_scale`, clamped to `0.5..2.0`).
+ */
+void PickupVisibilityComputeSimpleQuadSize(float base_size,
+                                           int tex_w,
+                                           int tex_h,
+                                           float user_scale,
+                                           float out_size[2]);
+
+/*
+ * Generates a deterministic 64x64 RGBA8 procedural Q3A-style simple item icon
+ * for `glyph` colored by `family` (used for tier-distinct health/armor shards
+ * and missing retail icon fallbacks).
+ */
+bool PickupVisibilityGenerateProceduralIconRGBA(pickup_simple_glyph_t glyph,
+                                                pickup_visibility_family_t family,
+                                                uint8_t out_rgba[PICKUP_SIMPLE_ICON_PROC_SIZE *
+                                                                 PICKUP_SIMPLE_ICON_PROC_SIZE * 4]);
+
+/*
+ * Back-to-front view-depth comparator for camera-aligned sprite billboards.
+ * Returns < 0 if A should be drawn before B (A is farther from the camera),
+ * > 0 if B should be drawn before A, or 0 when identical.
+ */
+int PickupVisibilityCompareSpriteDepth(float z_view_a, float dist2_a, int order_a,
+                                       float z_view_b, float dist2_b, int order_b);
 
 /*
  * Writes the sRGB-space tint color (0..1 per channel) for `family` into

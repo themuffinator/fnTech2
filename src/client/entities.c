@@ -882,9 +882,16 @@ static void CL_AddPacketEntities(void)
         ? Q_clipf(r_pickup_shading_strength->value, 0.0f, 1.0f) : 1.0f;
     const float vwep_shade_strength = r_vwep_shading_strength
         ? Q_clipf(r_vwep_shading_strength->value, 0.0f, 1.0f) : 1.0f;
-    const bool pickup_shading_active = pickup_vis_profile && r_pickup_shading &&
-        PickupVisibilityModeActive(r_pickup_shading->integer, pv_is_mp) &&
+    const float pickup_icon_scale = r_pickup_icon_scale
+        ? Q_clipf(r_pickup_icon_scale->value, 0.5f, 2.0f) : 1.0f;
+    const pickup_visibility_effect_t pickup_effect = (pickup_vis_profile && r_pickup_style)
+        ? PickupVisibilityResolvePickupEffect(r_pickup_style->integer, pv_is_mp)
+        : PICKUP_VISIBILITY_EFFECT_NONE;
+    const bool pickup_shading_active =
+        (pickup_effect == PICKUP_VISIBILITY_EFFECT_COLORED) &&
         pickup_shade_strength > 0.0f;
+    const bool pickup_simple_active =
+        (pickup_effect == PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
     const bool vwep_shading_active = pickup_vis_profile && r_vwep_shading &&
         PickupVisibilityModeActive(r_vwep_shading->integer, pv_is_mp) &&
         vwep_shade_strength > 0.0f;
@@ -1402,10 +1409,12 @@ static void CL_AddPacketEntities(void)
             }
         }
 
-        /* Pickup item visibility colorization (Q2/Q2RE): single-pass lit shading on
-         * opaque non-player item pickups, respecting EF_ROTATE on dual-use trap/nuke. */
+        /* Pickup item visibility (Q2/Q2RE): colored single-pass lit shading OR
+         * Q3A-style camera-aligned simple item sprite icons on opaque non-player
+         * pickups, respecting EF_ROTATE on dual-use trap/nuke entities. */
         bool pickup_colorized = false;
-        if (pickup_shading_active &&
+        bool pickup_replaced_simple = false;
+        if ((pickup_shading_active || pickup_simple_active) &&
             s1->number > max(pv_maxclients, 1) &&
             s1->modelindex != MODELINDEX_PLAYER &&
             (unsigned)s1->modelindex < MAX_MODELS &&
@@ -1415,17 +1424,69 @@ static void CL_AddPacketEntities(void)
                 (pickup_visibility_family_t)cl.model_pickup_family[s1->modelindex];
             if (fam != PICKUP_VISIBILITY_FAMILY_NONE &&
                 (!cl.model_pickup_requires_rotate[s1->modelindex] || (effects & EF_ROTATE))) {
-                uint8_t col[4];
-                if (PickupVisibilityColorRGBA8(fam, pickup_shade_strength, col)) {
-                    ent.flags |= RF_ITEM_COLORIZE;
-                    ent.rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
-                    pickup_colorized = true;
+                if (pickup_simple_active) {
+                    const int mi = s1->modelindex;
+                    if (cl.model_simple_icon_state[mi] == 0) {
+                        pickup_simple_icon_spec_t spec;
+                        const char *mname = cl.configstrings[cl.csr.models + mi];
+                        if (PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                              mname, 0, true, &spec)) {
+                            int tw = 0, th = 0;
+                            qhandle_t h = CL_ResolveSimplePickupIcon(&spec, &tw, &th);
+                            if (h) {
+                                cl.model_simple_icon[mi] = h;
+                                cl.model_simple_base_size[mi] = spec.base_size;
+                                VectorCopy(spec.offset, cl.model_simple_offset[mi]);
+                                cl.model_simple_tex_size[mi][0] = tw;
+                                cl.model_simple_tex_size[mi][1] = th;
+                                cl.model_simple_icon_state[mi] = 1;
+                            } else {
+                                cl.model_simple_icon_state[mi] = 2;
+                            }
+                        } else {
+                            cl.model_simple_icon_state[mi] = 2;
+                        }
+                    }
+                    if (cl.model_simple_icon_state[mi] == 1 && cl.model_simple_icon[mi]) {
+                        entity_t simple_ent;
+                        memset(&simple_ent, 0, sizeof(simple_ent));
+                        simple_ent.id = ent.id;
+                        simple_ent.owner_entity = ent.owner_entity;
+                        simple_ent.skin = cl.model_simple_icon[mi];
+                        simple_ent.flags = RF_SPRITE | RF_FULLBRIGHT | RF_NOSHADOW;
+                        simple_ent.rgba = COLOR_WHITE;
+                        simple_ent.alpha = 1.0f;
+                        VectorAdd(ent.origin, cl.model_simple_offset[mi], simple_ent.origin);
+                        if (!(effects & EF_BOB)) {
+                            const float phase = (ent.origin[0] + ent.origin[1]) * 0.03f;
+                            simple_ent.origin[2] += sinf((float)cl.time * 0.0028f + phase) * 2.2f;
+                        }
+                        VectorCopy(simple_ent.origin, simple_ent.oldorigin);
+                        PickupVisibilityComputeSimpleQuadSize(
+                            cl.model_simple_base_size[mi],
+                            cl.model_simple_tex_size[mi][0],
+                            cl.model_simple_tex_size[mi][1],
+                            pickup_icon_scale,
+                            simple_ent.scale);
+                        simple_ent.scale[2] = 1.0f;
+                        V_AddEntity(&simple_ent);
+                        pickup_replaced_simple = true;
+                    }
+                } else {
+                    uint8_t col[4];
+                    if (PickupVisibilityColorRGBA8(fam, pickup_shade_strength, col)) {
+                        ent.flags |= RF_ITEM_COLORIZE;
+                        ent.rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+                        pickup_colorized = true;
+                    }
                 }
             }
         }
 
         // add to refresh list
-        V_AddEntity(&ent);
+        if (!pickup_replaced_simple) {
+            V_AddEntity(&ent);
+        }
         R_PlayerVis_ClearEntity(&ent);
         if (pickup_colorized) {
             ent.flags &= ~RF_ITEM_COLORIZE;

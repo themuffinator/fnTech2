@@ -5898,6 +5898,134 @@ static bool VK_Entity_AddSprite(const entity_t *ent, const vec3_t view_axis[3], 
                              weapon_model);
 }
 
+typedef struct {
+    const entity_t *ent;
+    float           z_view;
+    float           eff_z;
+    float           x_view;
+    float           y_view;
+    float           half_w;
+    float           half_h;
+    float           dist2;
+    uint32_t        order;
+} vk_simple_sprite_sort_t;
+
+static int VK_Entity_CompareSimpleSpritesBackToFront(const void *a, const void *b)
+{
+    const vk_simple_sprite_sort_t *sa = (const vk_simple_sprite_sort_t *)a;
+    const vk_simple_sprite_sort_t *sb = (const vk_simple_sprite_sort_t *)b;
+    if (sa->z_view > sb->z_view)
+        return -1;
+    if (sa->z_view < sb->z_view)
+        return 1;
+    if (sa->dist2 > sb->dist2)
+        return -1;
+    if (sa->dist2 < sb->dist2)
+        return 1;
+    if (sa->order < sb->order)
+        return -1;
+    if (sa->order > sb->order)
+        return 1;
+    return 0;
+}
+
+static bool VK_Entity_AddSimpleSprite(const entity_t *ent, const vec3_t view_axis[3],
+                                      const vk_entity_cull_frustum_t *cull_frustum,
+                                      bool depth_hack, bool weapon_model,
+                                      float depth_bias)
+{
+    if (!ent || ent->skin <= 0) {
+        return true;
+    }
+
+    VkDescriptorSet set = VK_Entity_SetForImage(ent->skin);
+    if (!set) {
+        return true;
+    }
+
+    const float half_w = (ent->scale[0] > 0.0f ? ent->scale[0] : 28.0f) * 0.5f;
+    const float half_h = (ent->scale[1] > 0.0f ? ent->scale[1] : (half_w * 2.0f)) * 0.5f;
+    vec3_t origin;
+    VectorMA(ent->origin, -depth_bias, view_axis[0], origin);
+    if (cull_frustum) {
+        const float radius = sqrtf(half_w * half_w + half_h * half_h);
+        for (int p = 0; p < 4; p++) {
+            if (PlaneDiff(origin, &cull_frustum->planes[p]) < -radius) {
+                VK_Debug_RecordEntityModelCull();
+                return true;
+            }
+        }
+    }
+
+    const bool additive = (ent->flags & RF_TRANS_ADDITIVE) != 0;
+    const float ent_alpha = (ent->flags & RF_TRANSLUCENT)
+        ? Q_clipf(ent->alpha, 0.0f, 1.0f)
+        : ((additive && ent->alpha > 0.0f) ? Q_clipf(ent->alpha, 0.0f, 1.0f) : 1.0f);
+    const color_t base_col = ent->rgba.u32 ? ent->rgba : COLOR_WHITE;
+    const float final_alpha = ent_alpha * ((float)base_col.a * (1.0f / 255.0f));
+    if (final_alpha <= 0.0f) {
+        return true;
+    }
+    const color_t color = COLOR_RGBA(
+        base_col.r, base_col.g, base_col.b,
+        (uint8_t)Q_clipf(final_alpha * 255.0f + 0.5f, 0.0f, 255.0f));
+
+    const imageflags_t image_flags = VK_UI_GetImageFlags(ent->skin);
+    const bool has_tex_alpha = (image_flags & IF_TRANSPARENT) != 0;
+    uint32_t flags = VK_Entity_LightingFlags(ent, true);
+    if (additive) {
+        flags |= VK_ENTITY_VERTEX_NO_FOG;
+    }
+
+    vec3_t left, right, down, up;
+    VectorScale(view_axis[1], half_w, left);
+    VectorScale(view_axis[1], -half_w, right);
+    VectorScale(view_axis[2], -half_h, down);
+    VectorScale(view_axis[2], half_h, up);
+
+    const float nx = -view_axis[0][0];
+    const float ny = -view_axis[0][1];
+    const float nz = -view_axis[0][2];
+
+    if (!additive && final_alpha >= 1.0f && has_tex_alpha) {
+        flags |= VK_ENTITY_VERTEX_ALPHATEST;
+    }
+
+    vk_vertex_t v0 = { .uv = { 0.0f, 1.0f }, .color = color.u32, .flags = flags, .normal = { nx, ny, nz } };
+    vk_vertex_t v1 = { .uv = { 0.0f, 0.0f }, .color = color.u32, .flags = flags, .normal = { nx, ny, nz } };
+    vk_vertex_t v2 = { .uv = { 1.0f, 1.0f }, .color = color.u32, .flags = flags, .normal = { nx, ny, nz } };
+    vk_vertex_t v3 = { .uv = { 1.0f, 0.0f }, .color = color.u32, .flags = flags, .normal = { nx, ny, nz } };
+    VectorAdd3(origin, down, left, v0.pos);
+    VectorAdd3(origin, up, left, v1.pos);
+    VectorAdd3(origin, down, right, v2.pos);
+    VectorAdd3(origin, up, right, v3.pos);
+
+    if (additive) {
+        return VK_Entity_EmitTriBlend(&v0, &v1, &v2, set, true, true, depth_hack,
+                                      weapon_model) &&
+               VK_Entity_EmitTriBlend(&v2, &v1, &v3, set, true, true, depth_hack,
+                                      weapon_model);
+    }
+    if (final_alpha < 1.0f) {
+        return VK_Entity_EmitTri(&v0, &v1, &v2, set, true, depth_hack,
+                                 weapon_model) &&
+               VK_Entity_EmitTri(&v2, &v1, &v3, set, true, depth_hack,
+                                 weapon_model);
+    }
+    if (has_tex_alpha) {
+        /* Alpha-tested cutout + alpha blend + depth write (already sorted back-to-front) */
+        return VK_Entity_EmitTriAlphaDepthWrite(&v0, &v1, &v2, set, depth_hack,
+                                                weapon_model) &&
+               VK_Entity_EmitTriAlphaDepthWrite(&v2, &v1, &v3, set, depth_hack,
+                                                weapon_model);
+    }
+    /* Opaque simple icon: depth test + depth write */
+    return VK_Entity_EmitTri(&v0, &v1, &v2, set, false, depth_hack,
+                             weapon_model) &&
+           VK_Entity_EmitTri(&v2, &v1, &v3, set, false, depth_hack,
+                             weapon_model);
+}
+
 static vk_vertex_t VK_Entity_BeamVertex(const vec3_t position, float u, float v,
                                         color_t color)
 {
@@ -14696,6 +14824,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         if (ent->flags & RF_FLARE) {
             continue;
         }
+        if (ent->flags & RF_SPRITE) {
+            continue;
+        }
         bool depth_hack = (ent->flags & (RF_DEPTHHACK | RF_WEAPONMODEL)) != 0;
         bool weapon_model = (ent->flags & RF_WEAPONMODEL) != 0;
         vk_entity.frame_weapon_active |= weapon_model;
@@ -14858,6 +14989,113 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         }
     }
     free(heap_order);
+
+    /* Submit camera-aligned RF_SPRITE billboards strictly sorted back-to-front
+     * by view-forward depth (always active, independent of r_entity_sort). */
+    {
+        vk_simple_sprite_sort_t stack_sprites[256];
+        vk_simple_sprite_sort_t *simple_sprites = stack_sprites;
+        uint32_t simple_sprite_count = 0;
+        uint32_t simple_sprite_cap = (uint32_t)q_countof(stack_sprites);
+
+        for (int ei = 0; ei < fd->num_entities; ei++) {
+            const entity_t *ent = &fd->entities[ei];
+            if (!(ent->flags & RF_SPRITE) || (ent->flags & RF_VIEWERMODEL) ||
+                ent->skin <= 0) {
+                continue;
+            }
+            if (simple_sprite_count >= simple_sprite_cap) {
+                uint32_t new_cap = simple_sprite_cap * 2u;
+                vk_simple_sprite_sort_t *grown = malloc(
+                    (size_t)new_cap * sizeof(*grown));
+                if (!grown) {
+                    break;
+                }
+                memcpy(grown, simple_sprites,
+                       (size_t)simple_sprite_count * sizeof(*grown));
+                if (simple_sprites != stack_sprites) {
+                    free(simple_sprites);
+                }
+                simple_sprites = grown;
+                simple_sprite_cap = new_cap;
+            }
+            vec3_t delta;
+            VectorSubtract(ent->origin, fd->vieworg, delta);
+            const float hw = (ent->scale[0] > 0.0f ? ent->scale[0] : 28.0f) * 0.5f;
+            const float hh = (ent->scale[1] > 0.0f ? ent->scale[1] : (hw * 2.0f)) * 0.5f;
+            const float zv = DotProduct(delta, view_axis[0]);
+            const uint32_t sidx = simple_sprite_count++;
+            simple_sprites[sidx] = (vk_simple_sprite_sort_t){
+                .ent = ent,
+                .z_view = zv,
+                .eff_z = zv,
+                .x_view = DotProduct(delta, view_axis[1]),
+                .y_view = DotProduct(delta, view_axis[2]),
+                .half_w = hw,
+                .half_h = hh,
+                .dist2 = DotProduct(delta, delta),
+                .order = sidx,
+            };
+        }
+
+        if (simple_sprite_count > 1u) {
+            qsort(simple_sprites, simple_sprite_count, sizeof(*simple_sprites),
+                  VK_Entity_CompareSimpleSpritesBackToFront);
+        }
+        if (simple_sprite_count > 0) {
+            vk_entity.showtris_category = 0;
+            vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_ALPHA_BACK;
+            for (uint32_t si = 0; si < simple_sprite_count; si++) {
+                const float cur_z = simple_sprites[si].z_view;
+                float eff_z = cur_z;
+                const float min_sep = max(0.0625f, fabsf(cur_z) * 0.00075f);
+                for (uint32_t sj = si; sj > 0u; sj--) {
+                    const uint32_t prev = sj - 1u;
+                    if (simple_sprites[prev].z_view - cur_z > min_sep + 2.0f) {
+                        break;
+                    }
+                    if (eff_z > simple_sprites[prev].eff_z - min_sep) {
+                        const float dx = fabsf(simple_sprites[si].x_view -
+                                               simple_sprites[prev].x_view);
+                        const float dy = fabsf(simple_sprites[si].y_view -
+                                               simple_sprites[prev].y_view);
+                        if (dx < (simple_sprites[si].half_w +
+                                  simple_sprites[prev].half_w) &&
+                            dy < (simple_sprites[si].half_h +
+                                  simple_sprites[prev].half_h)) {
+                            eff_z = simple_sprites[prev].eff_z - min_sep;
+                        }
+                    }
+                }
+                float bias = cur_z - eff_z;
+                const float max_bias = min(max(cur_z * 0.05f, 0.25f), 2.0f);
+                if (bias > max_bias) {
+                    bias = max_bias;
+                    eff_z = cur_z - bias;
+                }
+                simple_sprites[si].eff_z = eff_z;
+
+                const entity_t *sent = simple_sprites[si].ent;
+                const bool depth_hack =
+                    (sent->flags & (RF_DEPTHHACK | RF_WEAPONMODEL)) != 0;
+                const bool weapon_model = (sent->flags & RF_WEAPONMODEL) != 0;
+                vk_entity.frame_weapon_active |= weapon_model;
+                vk_entity.frame_has_depth_hack_batches |= depth_hack;
+                if (!VK_Entity_AddSimpleSprite(sent, view_axis,
+                                               active_cull_frustum,
+                                               depth_hack, weapon_model,
+                                               bias)) {
+                    if (simple_sprites != stack_sprites) {
+                        free(simple_sprites);
+                    }
+                    return;
+                }
+            }
+        }
+        if (simple_sprites != stack_sprites) {
+            free(simple_sprites);
+        }
+    }
 
     if (vk_entity.player_rim_count > 0 || vk_entity.player_rim_uploaded_nonzero) {
         VK_Shadow_SetPlayerVisParams(vk_entity.player_rim_color,

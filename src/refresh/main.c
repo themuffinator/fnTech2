@@ -986,6 +986,198 @@ static void GL_DrawSpriteModel(const model_t *model) {
   GL_UnlockArrays();
 }
 
+static void GL_DrawSimpleSprite(const entity_t *e, float depth_bias) {
+  if (!e || e->skin <= 0)
+    return;
+
+  const image_t *image = IMG_ForHandle(e->skin);
+  if (!image || !image->texnum)
+    return;
+
+  const float half_w = (e->scale[0] > 0.0f ? e->scale[0] : 28.0f) * 0.5f;
+  const float half_h = (e->scale[1] > 0.0f ? e->scale[1] : (half_w * 2.0f)) * 0.5f;
+  const float radius = sqrtf(half_w * half_w + half_h * half_h);
+
+  vec3_t origin;
+  VectorMA(e->origin, -depth_bias, glr.viewaxis[0], origin);
+
+  for (int i = 0; i < 4; i++) {
+    if (PlaneDiff(origin, &glr.frustumPlanes[i]) < -radius)
+      return;
+  }
+
+  const bool additive = (e->flags & RF_TRANS_ADDITIVE) != 0;
+  const float ent_alpha = (e->flags & RF_TRANSLUCENT)
+                              ? Q_clipf(e->alpha, 0.0f, 1.0f)
+                              : ((additive && e->alpha > 0.0f)
+                                     ? Q_clipf(e->alpha, 0.0f, 1.0f)
+                                     : 1.0f);
+  const color_t col = e->rgba.u32 ? e->rgba : COLOR_WHITE;
+  const float alpha = ent_alpha * ((float)col.a * (1.0f / 255.0f));
+  if (alpha <= 0.0f)
+    return;
+
+  /* Camera-aligned simple item billboard: depth-tested and depth-writing on
+   * solid/cutout pixels so overlapping sprites, water/glass, particles, and
+   * viewmodels sort accurately in the view. */
+  glStateBits_t bits = GLS_CULL_DISABLE | (additive ? 0 : glr.fog_bits);
+  if (additive) {
+    bits |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+  } else if (alpha < 1.0f) {
+    bits |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
+  } else if (image->flags & IF_TRANSPARENT) {
+    bits |= GLS_ALPHATEST_ENABLE | GLS_BLEND_BLEND;
+  }
+
+  vec3_t up, down, left, right;
+  VectorScale(glr.viewaxis[1], half_w, left);
+  VectorScale(glr.viewaxis[1], -half_w, right);
+  VectorScale(glr.viewaxis[2], -half_h, down);
+  VectorScale(glr.viewaxis[2], half_h, up);
+
+  VectorAdd3(origin, down, left, tess.vertices);
+  VectorAdd3(origin, up, left, tess.vertices + 5);
+  VectorAdd3(origin, down, right, tess.vertices + 10);
+  VectorAdd3(origin, up, right, tess.vertices + 15);
+
+  tess.vertices[3] = 0.0f;
+  tess.vertices[4] = 1.0f;
+  tess.vertices[8] = 0.0f;
+  tess.vertices[9] = 0.0f;
+  tess.vertices[13] = 1.0f;
+  tess.vertices[14] = 1.0f;
+  tess.vertices[18] = 1.0f;
+  tess.vertices[19] = 0.0f;
+
+  GL_LoadMatrix(gl_identity, glr.viewmatrix);
+  GL_LoadUniforms();
+  GL_BindTexture(TMU_TEXTURE, image->texnum);
+  GL_BindArrays(VA_SPRITE);
+  GL_StateBits(bits);
+  GL_ArrayBits(GLA_VERTEX | GLA_TC);
+  GL_Color((float)col.r * (1.0f / 255.0f),
+           (float)col.g * (1.0f / 255.0f),
+           (float)col.b * (1.0f / 255.0f),
+           alpha);
+
+  GL_LockArrays(4);
+  qglDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  GL_UnlockArrays();
+}
+
+typedef struct {
+  entity_t *ent;
+  float     z_view;
+  float     eff_z;
+  float     x_view;
+  float     y_view;
+  float     half_w;
+  float     half_h;
+  float     dist2;
+  uint32_t  order;
+} gl_sprite_sort_t;
+
+static int GL_CompareSimpleSpritesBackToFront(const void *a, const void *b) {
+  const gl_sprite_sort_t *sa = (const gl_sprite_sort_t *)a;
+  const gl_sprite_sort_t *sb = (const gl_sprite_sort_t *)b;
+  if (sa->z_view > sb->z_view)
+    return -1;
+  if (sa->z_view < sb->z_view)
+    return 1;
+  if (sa->dist2 > sb->dist2)
+    return -1;
+  if (sa->dist2 < sb->dist2)
+    return 1;
+  if (sa->order < sb->order)
+    return -1;
+  if (sa->order > sb->order)
+    return 1;
+  return 0;
+}
+
+static void GL_DrawSimpleSprites(entity_t *head) {
+  if (!head)
+    return;
+
+  uint32_t scount = 0;
+  for (entity_t *e = head; e; e = e->next)
+    scount++;
+
+  gl_sprite_sort_t stack_s[256];
+  gl_sprite_sort_t *sarr = (scount <= 256u)
+                               ? stack_s
+                               : malloc((size_t)scount * sizeof(*sarr));
+  if (!sarr) {
+    for (entity_t *e = head; e; e = e->next) {
+      if ((e->flags & RF_VIEWERMODEL) ||
+          (glr.in_reflection_pass && (e->flags & RF_WEAPONMODEL)))
+        continue;
+      glr.ent = e;
+      GL_DrawSimpleSprite(e, 0.0f);
+    }
+    return;
+  }
+
+  uint32_t idx = 0;
+  for (entity_t *e = head; e; e = e->next) {
+    if ((e->flags & RF_VIEWERMODEL) ||
+        (glr.in_reflection_pass && (e->flags & RF_WEAPONMODEL)))
+      continue;
+    vec3_t delta;
+    VectorSubtract(e->origin, glr.fd.vieworg, delta);
+    const float hw = (e->scale[0] > 0.0f ? e->scale[0] : 28.0f) * 0.5f;
+    const float hh = (e->scale[1] > 0.0f ? e->scale[1] : (hw * 2.0f)) * 0.5f;
+    const float zv = DotProduct(delta, glr.viewaxis[0]);
+    sarr[idx].ent = e;
+    sarr[idx].z_view = zv;
+    sarr[idx].eff_z = zv;
+    sarr[idx].x_view = DotProduct(delta, glr.viewaxis[1]);
+    sarr[idx].y_view = DotProduct(delta, glr.viewaxis[2]);
+    sarr[idx].half_w = hw;
+    sarr[idx].half_h = hh;
+    sarr[idx].dist2 = DotProduct(delta, delta);
+    sarr[idx].order = idx;
+    idx++;
+  }
+
+  if (idx > 1u)
+    qsort(sarr, idx, sizeof(*sarr), GL_CompareSimpleSpritesBackToFront);
+
+  /* Emit strictly back-to-front and separate overlapping coplanar sprites by a
+   * minimal view-forward epsilon so co-located pickups never Z-fight. */
+  for (uint32_t i = 0; i < idx; i++) {
+    const float cur_z = sarr[i].z_view;
+    float eff_z = cur_z;
+    const float min_sep = max(0.0625f, fabsf(cur_z) * 0.00075f);
+    for (uint32_t j = i; j > 0u; j--) {
+      const uint32_t prev = j - 1u;
+      if (sarr[prev].z_view - cur_z > min_sep + 2.0f)
+        break;
+      if (eff_z > sarr[prev].eff_z - min_sep) {
+        const float dx = fabsf(sarr[i].x_view - sarr[prev].x_view);
+        const float dy = fabsf(sarr[i].y_view - sarr[prev].y_view);
+        if (dx < (sarr[i].half_w + sarr[prev].half_w) &&
+            dy < (sarr[i].half_h + sarr[prev].half_h)) {
+          eff_z = sarr[prev].eff_z - min_sep;
+        }
+      }
+    }
+    float bias = cur_z - eff_z;
+    const float max_bias = min(max(cur_z * 0.05f, 0.25f), 2.0f);
+    if (bias > max_bias) {
+      bias = max_bias;
+      eff_z = cur_z - bias;
+    }
+    sarr[i].eff_z = eff_z;
+
+    glr.ent = sarr[i].ent;
+    GL_DrawSimpleSprite(sarr[i].ent, bias);
+  }
+
+  if (sarr != stack_s)
+    free(sarr);
+}
+
 static void GL_DrawNullModel(void) {
   const entity_t *e = glr.ent;
 
@@ -1148,6 +1340,14 @@ static void GL_ClassifyEntities(void) {
       continue;
     }
 
+    if (ent->flags & RF_SPRITE) {
+      if (ent->skin > 0) {
+        ent->next = glr.ents.sprites;
+        glr.ents.sprites = ent;
+      }
+      continue;
+    }
+
     if (ent->model & BIT(31)) {
       ent->next = glr.ents.bmodels;
       glr.ents.bmodels = ent;
@@ -1244,6 +1444,11 @@ static void GL_DrawEntity(entity_t *ent) {
     return;
   if (glr.in_reflection_pass && (ent->flags & RF_WEAPONMODEL))
     return;
+
+  if (ent->flags & RF_SPRITE) {
+    GL_DrawSimpleSprite(ent, 0.0f);
+    return;
+  }
 
   // convert angles to axis
   GL_SetEntityAxis();
@@ -2968,6 +3173,7 @@ static void GL_RenderPlanarReflection(void) {
   GL_DrawWorld();
   GL_DrawEntities(glr.ents.bmodels);
   GL_DrawOpaqueEntities(glr.ents.opaque);
+  GL_DrawSimpleSprites(glr.ents.sprites);
   GL_Flush3D();
   if (flip_cull) {
     qglFrontFace(GL_CW);
@@ -3497,6 +3703,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawOpaqueEntities(glr.ents.opaque);
     GL_DrawDecals();
     GL_DrawPlayerOutlines();
+    GL_DrawSimpleSprites(glr.ents.sprites);
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }

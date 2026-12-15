@@ -1105,7 +1105,7 @@ void Q1_Menu_Draw(void)
         cvar_t *hrtf  = Cvar_FindVar("al_hrtf");
         cvar_t *rsoft = Cvar_FindVar("r_retro_software");
         cvar_t *um    = Cvar_FindVar("ui_mouse");
-        cvar_t *pshd  = Cvar_FindVar("r_pickup_shading");
+        cvar_t *pshd  = Cvar_FindVar("r_pickup_style");
         cvar_t *vshd  = Cvar_FindVar("r_vwep_shading");
 
         const int total_opts = 18;
@@ -1176,8 +1176,12 @@ void Q1_Menu_Draw(void)
                 break;
             case 16: {
                 int pm = pshd ? pshd->integer : 0;
-                const char *plbl = (pm == 2) ? "mp only" : (pm ? "always" : "off");
-                Q1_Menu_Print(bx, by, 64, y, sc, "Colored Pickups", w);
+                const char *plbl = (pm == 4) ? "simple mp"
+                                 : (pm == 3) ? "simple"
+                                 : (pm == 2) ? "colored mp"
+                                 : (pm == 1) ? "colored"
+                                             : "off";
+                Q1_Menu_Print(bx, by, 64, y, sc, "Pickup Style", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, plbl, false);
                 break;
             }
@@ -1739,10 +1743,10 @@ void Q1_Menu_KeyEvent(int key, bool down)
                 cvar_t *v = Cvar_FindVar("ui_mouse");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
             } else if (m_opt_cursor == 16) {
-                cvar_t *v = Cvar_FindVar("r_pickup_shading");
+                cvar_t *v = Cvar_FindVar("r_pickup_style");
                 if (v) {
-                    int cur = Q_clip(v->integer, 0, 2);
-                    Cvar_SetInteger(v, (cur + 3 + dir) % 3, FROM_MENU);
+                    int cur = Q_clip(v->integer, 0, 4);
+                    Cvar_SetInteger(v, (cur + 5 + dir) % 5, FROM_MENU);
                 }
             } else if (m_opt_cursor == 17) {
                 cvar_t *v = Cvar_FindVar("r_vwep_shading");

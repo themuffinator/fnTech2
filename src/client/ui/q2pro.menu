@@ -299,8 +299,9 @@ begin effects
     toggle "outline distance taper" r_player_outline_distance_fade
     range "rimlight falloff" r_player_rimlight_power 0.0 6.0 0.25
     range "rimlight base tint" r_player_rimlight_floor 0.0 0.4 0.04
-    values "colored pickups" r_pickup_shading "off" "always" "multiplayer"
+    values "pickup style" r_pickup_style "off" "colored" "colored (mp)" "simple icons" "simple (mp)"
     range "pickup color strength" r_pickup_shading_strength 0.0 1.0 0.1
+    range "simple icon scale" r_pickup_icon_scale 0.5 2.0 0.1
     values "colored held weapons" r_vwep_shading "off" "always" "multiplayer"
     range "held weapon strength" r_vwep_shading_strength 0.0 1.0 0.1
     range "view shake scale" cl_viewShake 0.0 1.0 0.1

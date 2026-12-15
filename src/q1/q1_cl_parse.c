@@ -117,6 +117,7 @@ void Q1_CL_ReloadMapMedia(void)
         Q1_CL_InvalidatePlayerSkin(i);
     }
     Q1_CSQC_InvalidatePics();
+    Q1_CL_ClearSimpleIconCache();
 
     /* Re-register sounds */
     S_BeginRegistration();

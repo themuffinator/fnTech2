@@ -493,6 +493,7 @@ void Q1_CL_RegisterMedia(void)
     }
     Q1_CSQC_InvalidatePics();
     Q1_CL_ClearPlayerSkinCache(-1);
+    Q1_CL_ClearSimpleIconCache();
     if (Com_GameIsQW()) {
         QW_CL_RegisterMedia();
     } else if (Com_GameIsHexenWorld()) {
@@ -2081,6 +2082,27 @@ static void Q1_PlayerVis_BeginFrame(q1_player_vis_frame_t *pv)
     }
 }
 
+void Q1_CL_ClearSimpleIconCache(void)
+{
+    memset(q1_cl.model_simple_icon, 0, sizeof(q1_cl.model_simple_icon));
+    memset(q1_cl.model_simple_icon_state, 0, sizeof(q1_cl.model_simple_icon_state));
+    memset(q1_cl.model_simple_base_size, 0, sizeof(q1_cl.model_simple_base_size));
+    memset(q1_cl.model_simple_offset, 0, sizeof(q1_cl.model_simple_offset));
+    memset(q1_cl.model_simple_tex_size, 0, sizeof(q1_cl.model_simple_tex_size));
+    memset(q1_cl.armor_simple_icon, 0, sizeof(q1_cl.armor_simple_icon));
+    memset(q1_cl.armor_simple_icon_state, 0, sizeof(q1_cl.armor_simple_icon_state));
+    memset(q1_cl.armor_simple_base_size, 0, sizeof(q1_cl.armor_simple_base_size));
+    memset(q1_cl.armor_simple_tex_size, 0, sizeof(q1_cl.armor_simple_tex_size));
+}
+
+static bool Q1_CL_IsArmorModelPath(const char *mname)
+{
+    if (!mname || Q_strncasecmp(mname, "progs/", 6) != 0)
+        return false;
+    const char *base = mname + 6;
+    return Q_strncasecmp(base, "armor.", 6) == 0 || Q_strcasecmp(base, "armor") == 0;
+}
+
 static void Q1_AddRenderEntity(int *out_count, int max_ents,
                                const q1_cl_entity_t *src, int ent_id, bool is_static,
                                const q1_player_vis_frame_t *pv)
@@ -2213,34 +2235,133 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         }
     }
 
-    /* Colored pickups & third-person held weapons (Q1 / Q1RE only) */
+    /* Colored pickups, simple item icons & third-person held weapons (Q1 / Q1RE only) */
     if ((Com_GameIsQ1() || Com_GameIsQ1RE()) && !is_static && !is_bmodel &&
         !(re->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_SHELL_MASK |
                        RF_WEAPONMODEL | RF_VIEWERMODEL))) {
-        static cvar_t *cv_pickup_shading;
+        static cvar_t *cv_pickup_style;
         static cvar_t *cv_vwep_shading;
         static cvar_t *cv_pickup_strength;
         static cvar_t *cv_vwep_strength;
-        if (!cv_pickup_shading)  cv_pickup_shading  = Cvar_FindVar("r_pickup_shading");
-        if (!cv_vwep_shading)    cv_vwep_shading    = Cvar_FindVar("r_vwep_shading");
-        if (!cv_pickup_strength) cv_pickup_strength = Cvar_FindVar("r_pickup_shading_strength");
-        if (!cv_vwep_strength)   cv_vwep_strength   = Cvar_FindVar("r_vwep_shading_strength");
+        static cvar_t *cv_pickup_icon_scale;
+        if (!cv_pickup_style)      cv_pickup_style      = Cvar_FindVar("r_pickup_style");
+        if (!cv_vwep_shading)      cv_vwep_shading      = Cvar_FindVar("r_vwep_shading");
+        if (!cv_pickup_strength)   cv_pickup_strength   = Cvar_FindVar("r_pickup_shading_strength");
+        if (!cv_vwep_strength)     cv_vwep_strength     = Cvar_FindVar("r_vwep_shading_strength");
+        if (!cv_pickup_icon_scale) cv_pickup_icon_scale = Cvar_FindVar("r_pickup_icon_scale");
 
         const bool q1_is_mp = (q1_cl.maxclients > 1) || (q1_cl.gametype == Q1_GAME_DEATHMATCH);
         const float pickup_strength = cv_pickup_strength
             ? Q_clipf(cv_pickup_strength->value, 0.0f, 1.0f) : 1.0f;
         const float vwep_strength = cv_vwep_strength
             ? Q_clipf(cv_vwep_strength->value, 0.0f, 1.0f) : 1.0f;
-        const bool pickup_on = cv_pickup_shading &&
-            PickupVisibilityModeActive(cv_pickup_shading->integer, q1_is_mp) &&
+        const float icon_scale = cv_pickup_icon_scale
+            ? Q_clipf(cv_pickup_icon_scale->value, 0.5f, 2.0f) : 1.0f;
+        const pickup_visibility_effect_t pickup_effect = cv_pickup_style
+            ? PickupVisibilityResolvePickupEffect(cv_pickup_style->integer, q1_is_mp)
+            : PICKUP_VISIBILITY_EFFECT_NONE;
+        const bool pickup_colored_on =
+            (pickup_effect == PICKUP_VISIBILITY_EFFECT_COLORED) &&
             pickup_strength > 0.0f;
+        const bool pickup_simple_on =
+            (pickup_effect == PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
         const bool vwep_on = cv_vwep_shading &&
             PickupVisibilityModeActive(cv_vwep_shading->integer, q1_is_mp) &&
             vwep_strength > 0.0f;
 
         const bool is_live_player_slot = (ent_id >= 1 && ent_id <= q1_cl.maxclients);
 
-        if (pickup_on && !is_live_player_slot) {
+        if (pickup_simple_on && !is_live_player_slot) {
+            qhandle_t icon_h = 0;
+            float base_sz = 28.0f;
+            int tw = 0, th = 0;
+            vec3_t loc_ofs = { 0.0f, 0.0f, 18.0f };
+
+            if (Q1_CL_IsArmorModelPath(mname)) {
+                int aslot = (re->skinnum >= 2) ? 2 : (re->skinnum == 1 ? 1 : 0);
+                if (q1_cl.armor_simple_icon_state[aslot] == 0) {
+                    pickup_simple_icon_spec_t spec;
+                    if (PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                          mname, aslot, true, &spec)) {
+                        int rw = 0, rh = 0;
+                        qhandle_t h = CL_ResolveSimplePickupIcon(&spec, &rw, &rh);
+                        if (h) {
+                            q1_cl.armor_simple_icon[aslot] = h;
+                            q1_cl.armor_simple_base_size[aslot] = spec.base_size;
+                            q1_cl.armor_simple_tex_size[aslot][0] = rw;
+                            q1_cl.armor_simple_tex_size[aslot][1] = rh;
+                            q1_cl.armor_simple_icon_state[aslot] = 1;
+                        } else {
+                            q1_cl.armor_simple_icon_state[aslot] = 2;
+                        }
+                    } else {
+                        q1_cl.armor_simple_icon_state[aslot] = 2;
+                    }
+                }
+                if (q1_cl.armor_simple_icon_state[aslot] == 1) {
+                    icon_h = q1_cl.armor_simple_icon[aslot];
+                    base_sz = q1_cl.armor_simple_base_size[aslot];
+                    tw = q1_cl.armor_simple_tex_size[aslot][0];
+                    th = q1_cl.armor_simple_tex_size[aslot][1];
+                    VectorSet(loc_ofs, 0.0f, 0.0f, 19.0f);
+                }
+            } else {
+                const int mi = src->modelindex;
+                if (q1_cl.model_simple_icon_state[mi] == 0) {
+                    pickup_simple_icon_spec_t spec;
+                    if (PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                          mname, (int)re->skinnum, true, &spec)) {
+                        int rw = 0, rh = 0;
+                        qhandle_t h = CL_ResolveSimplePickupIcon(&spec, &rw, &rh);
+                        if (h) {
+                            q1_cl.model_simple_icon[mi] = h;
+                            q1_cl.model_simple_base_size[mi] = spec.base_size;
+                            VectorCopy(spec.offset, q1_cl.model_simple_offset[mi]);
+                            q1_cl.model_simple_tex_size[mi][0] = rw;
+                            q1_cl.model_simple_tex_size[mi][1] = rh;
+                            q1_cl.model_simple_icon_state[mi] = 1;
+                        } else {
+                            q1_cl.model_simple_icon_state[mi] = 2;
+                        }
+                    } else {
+                        q1_cl.model_simple_icon_state[mi] = 2;
+                    }
+                }
+                if (q1_cl.model_simple_icon_state[mi] == 1) {
+                    icon_h = q1_cl.model_simple_icon[mi];
+                    base_sz = q1_cl.model_simple_base_size[mi];
+                    tw = q1_cl.model_simple_tex_size[mi][0];
+                    th = q1_cl.model_simple_tex_size[mi][1];
+                    VectorCopy(q1_cl.model_simple_offset[mi], loc_ofs);
+                }
+            }
+
+            if (icon_h) {
+                vec3_t world_ofs;
+                if ((loc_ofs[0] != 0.0f || loc_ofs[1] != 0.0f) &&
+                    (src->angles[0] != 0.0f || src->angles[1] != 0.0f || src->angles[2] != 0.0f)) {
+                    vec3_t fwd, right, up;
+                    AngleVectors(src->angles, fwd, right, up);
+                    world_ofs[0] = fwd[0] * loc_ofs[0] - right[0] * loc_ofs[1] + up[0] * loc_ofs[2];
+                    world_ofs[1] = fwd[1] * loc_ofs[0] - right[1] * loc_ofs[1] + up[1] * loc_ofs[2];
+                    world_ofs[2] = fwd[2] * loc_ofs[0] - right[2] * loc_ofs[1] + up[2] * loc_ofs[2];
+                } else {
+                    VectorCopy(loc_ofs, world_ofs);
+                }
+                re->model = 0;
+                re->skin = icon_h;
+                re->flags = RF_SPRITE | RF_FULLBRIGHT | RF_NOSHADOW;
+                re->rgba = COLOR_WHITE;
+                re->alpha = 1.0f;
+                VectorAdd(src->origin, world_ofs, re->origin);
+                const float phase = (re->origin[0] + re->origin[1]) * 0.03f;
+                re->origin[2] += sinf((float)q1_cl.time * 2.8f + phase) * 2.2f;
+                VectorCopy(re->origin, re->oldorigin);
+                PickupVisibilityComputeSimpleQuadSize(base_sz, tw, th, icon_scale, re->scale);
+                re->scale[2] = 1.0f;
+                return;
+            }
+        } else if (pickup_colored_on && !is_live_player_slot) {
             pickup_visibility_family_t fam = PickupVisibilityClassifyModelForGame(
                 PICKUP_VISIBILITY_GAME_Q1, mname, (int)re->skinnum, true);
             uint8_t col[4];

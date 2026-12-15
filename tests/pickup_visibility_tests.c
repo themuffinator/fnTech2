@@ -403,6 +403,175 @@ static void test_palette_and_packing(void)
     check_bool("red armor R > G", red[0] > red[1], true);
 }
 
+static void check_effect(const char *label,
+                         pickup_visibility_effect_t got,
+                         pickup_visibility_effect_t expected)
+{
+    if (got != expected) {
+        fprintf(stderr, "FAIL [%s]: got effect %d, expected %d\n",
+                label, (int)got, (int)expected);
+        g_failures++;
+    }
+}
+
+static void test_simple_item_modes_specs_and_sorting(void)
+{
+    /* Single cvar gate modes 0..4 */
+    check_effect("pickup style 0 SP",
+                 PickupVisibilityResolvePickupEffect(0, false),
+                 PICKUP_VISIBILITY_EFFECT_NONE);
+    check_effect("pickup style 1 SP",
+                 PickupVisibilityResolvePickupEffect(1, false),
+                 PICKUP_VISIBILITY_EFFECT_COLORED);
+    check_effect("pickup style 2 SP",
+                 PickupVisibilityResolvePickupEffect(2, false),
+                 PICKUP_VISIBILITY_EFFECT_NONE);
+    check_effect("pickup style 2 MP",
+                 PickupVisibilityResolvePickupEffect(2, true),
+                 PICKUP_VISIBILITY_EFFECT_COLORED);
+    check_effect("pickup style 3 SP",
+                 PickupVisibilityResolvePickupEffect(3, false),
+                 PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
+    check_effect("pickup style 3 MP",
+                 PickupVisibilityResolvePickupEffect(3, true),
+                 PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
+    check_effect("pickup style 4 SP",
+                 PickupVisibilityResolvePickupEffect(4, false),
+                 PICKUP_VISIBILITY_EFFECT_NONE);
+    check_effect("pickup style 4 MP",
+                 PickupVisibilityResolvePickupEffect(4, true),
+                 PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
+    check_effect("pickup style out-of-range",
+                 PickupVisibilityResolvePickupEffect(9, true),
+                 PICKUP_VISIBILITY_EFFECT_NONE);
+    check_bool("vwep mode ignores simple-only value 3",
+               PickupVisibilityModeActive(3, true), false);
+
+    /* Q2/Q2RE simple item specs */
+    pickup_simple_icon_spec_t spec;
+    check_bool("q2 railgun weapon spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/weapons/g_rail/tris.md2",
+                                                 0, true, &spec), true);
+    check_bool("q2 railgun primary wheel png",
+               spec.primary_pic && strcmp(spec.primary_pic, "pics/wheel/w_railgun.png") == 0, true);
+    check_bool("q2 railgun fallback pcx",
+               spec.fallback_pic && strcmp(spec.fallback_pic, "pics/w_railgun.pcx") == 0, true);
+    check_bool("q2 railgun not wad", spec.fallback_is_q1_wad, false);
+
+    /* Rocket launcher weapon vs rocket ammo must resolve to distinct icons */
+    pickup_simple_icon_spec_t rl_spec, rkt_spec;
+    check_bool("q2 rl spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/weapons/g_rocket/tris.md2",
+                                                 0, true, &rl_spec), true);
+    check_bool("q2 rockets ammo spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/items/ammo/rockets/medium/tris.md2",
+                                                 0, true, &rkt_spec), true);
+    check_bool("q2 rl vs rockets ammo distinct icon",
+               rl_spec.fallback_pic && rkt_spec.fallback_pic &&
+               strcmp(rl_spec.fallback_pic, rkt_spec.fallback_pic) != 0, true);
+
+    /* Dual-use trap/nuke stationary hazard must NOT become a simple icon */
+    check_bool("q2 deployed trap excluded",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/weapons/g_trap/tris.md2",
+                                                 0, false, &spec), false);
+    check_bool("q2 rotating trap pickup allowed",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/weapons/g_trap/tris.md2",
+                                                 0, true, &spec), true);
+
+    /* Health tiers prefer procedural distinct icons with ascending size */
+    pickup_simple_icon_spec_t h_stim, h_mega;
+    check_bool("q2 stimpack spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/items/healing/stimpack/tris.md2",
+                                                 0, true, &h_stim), true);
+    check_bool("q2 mega spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q2,
+                                                 "models/items/mega_h/tris.md2",
+                                                 0, true, &h_mega), true);
+    check_bool("q2 health prefers procedural", h_stim.prefer_procedural && h_mega.prefer_procedural, true);
+    check_bool("q2 mega larger than stimpack", h_mega.base_size > h_stim.base_size, true);
+
+    /* Q1/Q1RE simple item specs: BSP box centering & skinnum-aware armor */
+    pickup_simple_icon_spec_t q1_bh25, q1_rock0, q1_arm0, q1_arm2, q1_lg;
+    check_bool("q1 b_bh25 spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "maps/b_bh25.bsp", 0, true, &q1_bh25), true);
+    check_bool("q1 b_bh25 centered XY (+16,+16)",
+               q1_bh25.offset[0] == 16.0f && q1_bh25.offset[1] == 16.0f && q1_bh25.offset[2] > 10.0f, true);
+    check_bool("q1 b_rock0 spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "maps/b_rock0.bsp", 0, true, &q1_rock0), true);
+    check_bool("q1 b_rock0 wad lump sb_rocket",
+               q1_rock0.fallback_is_q1_wad && q1_rock0.fallback_pic &&
+               strcmp(q1_rock0.fallback_pic, "sb_rocket") == 0, true);
+    check_bool("q1 armor skin 0",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "progs/armor.mdl", 0, true, &q1_arm0), true);
+    check_bool("q1 armor skin 2",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "progs/armor.mdl", 2, true, &q1_arm2), true);
+    check_bool("q1 armor skin 0 vs 2 distinct wad lumps",
+               q1_arm0.fallback_pic && q1_arm2.fallback_pic &&
+               strcmp(q1_arm0.fallback_pic, "sb_armor1") == 0 &&
+               strcmp(q1_arm2.fallback_pic, "sb_armor3") == 0, true);
+    check_bool("q1 g_light spec",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "progs/g_light.mdl", 0, true, &q1_lg), true);
+    check_bool("q1 g_light wad lump inv2_lightng",
+               q1_lg.fallback_is_q1_wad && q1_lg.fallback_pic &&
+               strcmp(q1_lg.fallback_pic, "inv2_lightng") == 0, true);
+    check_bool("q1 exploding barrel excluded",
+               PickupVisibilityGetSimpleIconSpec(PICKUP_VISIBILITY_GAME_Q1,
+                                                 "maps/b_explob.bsp", 0, true, &spec), false);
+
+    /* Quad sizing preserves aspect ratio & clamps wide/narrow/scale extremes */
+    float sz[2];
+    PickupVisibilityComputeSimpleQuadSize(28.0f, 24, 24, 1.0f, sz);
+    check_bool("square icon 28x28", fabsf(sz[0] - 28.0f) < 0.01f && fabsf(sz[1] - 28.0f) < 0.01f, true);
+    PickupVisibilityComputeSimpleQuadSize(22.0f, 48, 16, 1.0f, sz);
+    check_bool("wide 48x16 icon capped <= 48 wide and wider than tall",
+               sz[0] <= 48.01f && sz[0] > sz[1] * 2.0f && sz[1] >= 14.0f, true);
+    PickupVisibilityComputeSimpleQuadSize(28.0f, 24, 24, 5.0f, sz);
+    check_bool("user_scale clamped to 2.0", sz[0] <= 96.01f && sz[1] <= 56.01f, true);
+
+    /* Procedural 128x128 RGBA icons: every glyph has transparent corners and solid silhouette */
+    uint8_t rgba[PICKUP_SIMPLE_ICON_PROC_SIZE * PICKUP_SIMPLE_ICON_PROC_SIZE * 4];
+    const int total_px = PICKUP_SIMPLE_ICON_PROC_SIZE * PICKUP_SIMPLE_ICON_PROC_SIZE;
+    for (int g = PICKUP_SIMPLE_GLYPH_HEALTH_CROSS; g <= PICKUP_SIMPLE_GLYPH_KEY_CARD; g++) {
+        check_bool("procedural icon generates",
+                   PickupVisibilityGenerateProceduralIconRGBA(
+                       (pickup_simple_glyph_t)g,
+                       PICKUP_VISIBILITY_FAMILY_HEALTH_MEGA, rgba), true);
+        int opaque_px = 0;
+        for (int p = 0; p < total_px; p++) {
+            if (rgba[p * 4 + 3] >= 200)
+                opaque_px++;
+        }
+        check_bool("procedural icon corner transparent", rgba[3] == 0, true);
+        check_bool("procedural icon has substantial silhouette",
+                   opaque_px > total_px / 10 && opaque_px < (total_px * 95) / 100, true);
+    }
+
+    /* Back-to-front view-depth comparator */
+    check_bool("farther z_view sorts before nearer",
+               PickupVisibilityCompareSpriteDepth(500.0f, 250000.0f, 1,
+                                                  120.0f, 14400.0f, 0) < 0, true);
+    check_bool("nearer z_view sorts after farther",
+               PickupVisibilityCompareSpriteDepth(120.0f, 14400.0f, 0,
+                                                  500.0f, 250000.0f, 1) > 0, true);
+    check_bool("same z_view breaks tie by dist2 desc",
+               PickupVisibilityCompareSpriteDepth(200.0f, 60000.0f, 0,
+                                                  200.0f, 40000.0f, 1) < 0, true);
+    check_bool("exact depth tie breaks deterministically by order",
+               PickupVisibilityCompareSpriteDepth(200.0f, 40000.0f, 2,
+                                                  200.0f, 40000.0f, 5) < 0, true);
+}
+
 int main(void)
 {
     test_modes();
@@ -410,6 +579,7 @@ int main(void)
     test_q2_vweps();
     test_q1_pickups_and_weapons();
     test_palette_and_packing();
+    test_simple_item_modes_specs_and_sorting();
 
     if (g_failures > 0) {
         fprintf(stderr, "pickup_visibility_tests: %d failure(s)\n", g_failures);

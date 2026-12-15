@@ -49,6 +49,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "client/input.h"
 #include "client/keys.h"
+#include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "client/ui.h"
 #include "client/video.h"
@@ -380,6 +381,11 @@ typedef struct {
     const mmodel_t *model_clip[MAX_MODELS];
     uint8_t model_pickup_family[MAX_MODELS];
     bool    model_pickup_requires_rotate[MAX_MODELS];
+    qhandle_t model_simple_icon[MAX_MODELS];
+    uint8_t model_simple_icon_state[MAX_MODELS]; /* 0=unresolved, 1=ready, 2=none */
+    float   model_simple_base_size[MAX_MODELS];
+    float   model_simple_offset[MAX_MODELS][3];
+    int     model_simple_tex_size[MAX_MODELS][2];
 
     qhandle_t sound_precache[MAX_SOUNDS];
     qhandle_t image_precache[MAX_IMAGES_EX];
@@ -733,10 +739,11 @@ extern cvar_t   *cl_showclamp;
 #endif
 
 extern cvar_t   *cl_vwep;
-extern cvar_t   *r_pickup_shading;
+extern cvar_t   *r_pickup_style;
 extern cvar_t   *r_vwep_shading;
 extern cvar_t   *r_pickup_shading_strength;
 extern cvar_t   *r_vwep_shading_strength;
+extern cvar_t   *r_pickup_icon_scale;
 
 extern cvar_t   *cl_disable_particles;
 extern cvar_t   *cl_disable_explosions;
@@ -836,6 +843,8 @@ void CL_RegisterSounds(void);
 void CL_RegisterBspModels(void);
 void CL_RegisterVWepModels(void);
 void CL_RefreshPickupVisibilityCaches(void);
+qhandle_t CL_ResolveSimplePickupIcon(const pickup_simple_icon_spec_t *spec,
+                                     int *out_w, int *out_h);
 void CL_PrepRefresh(void);
 void CL_UpdateConfigstring(int index);
 

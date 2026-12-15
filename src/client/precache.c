@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/pickup_visibility.h"
+#include "q1/q1_wad.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
@@ -465,6 +466,12 @@ static void CL_UpdateModelPickupVisibility(int model_index, const char *name)
     if (model_index < 0 || model_index >= MAX_MODELS) {
         return;
     }
+    cl.model_simple_icon[model_index] = 0;
+    cl.model_simple_icon_state[model_index] = 0;
+    cl.model_simple_base_size[model_index] = 0.0f;
+    VectorClear(cl.model_simple_offset[model_index]);
+    cl.model_simple_tex_size[model_index][0] = 0;
+    cl.model_simple_tex_size[model_index][1] = 0;
     if (!name || !name[0] || name[0] == '#' || name[0] == '*') {
         cl.model_pickup_family[model_index] = PICKUP_VISIBILITY_FAMILY_NONE;
         cl.model_pickup_requires_rotate[model_index] = false;
@@ -479,6 +486,69 @@ static void CL_UpdateModelPickupVisibility(int model_index, const char *name)
         PICKUP_VISIBILITY_GAME_Q2, name, 0, true);
     cl.model_pickup_requires_rotate[model_index] = PickupVisibilityRequiresRotate(
         PICKUP_VISIBILITY_GAME_Q2, name);
+}
+
+qhandle_t CL_ResolveSimplePickupIcon(const pickup_simple_icon_spec_t *spec,
+                                     int *out_w, int *out_h)
+{
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!spec || spec->family == PICKUP_VISIBILITY_FAMILY_NONE) {
+        return 0;
+    }
+
+    qhandle_t handle = 0;
+
+    if (!spec->prefer_procedural) {
+        if (spec->primary_pic && spec->primary_pic[0]) {
+            handle = R_RegisterImage(spec->primary_pic, IT_SPRITE,
+                                     IF_OPTIONAL | IF_KEEP_EXTENSION | IF_NEAREST | IF_NOSCRAP);
+        }
+        if (!handle && spec->fallback_pic && spec->fallback_pic[0]) {
+            if (spec->fallback_is_q1_wad) {
+                int w = 0, h = 0;
+                byte *rgba = NULL;
+                bool has_alpha = false;
+                if (Q1_Wad_DecodeLumpPic(spec->fallback_pic, &w, &h, &rgba, &has_alpha)) {
+                    char regname[MAX_QPATH];
+                    Q_snprintf(regname, sizeof(regname), "*q1simple/%s", spec->fallback_pic);
+                    imageflags_t flags = (has_alpha ? IF_TRANSPARENT : IF_OPAQUE) |
+                                         IF_NEAREST | IF_SRGB | IF_NOSCRAP;
+                    handle = R_RegisterRawImage(regname, w, h, rgba, IT_SPRITE, flags);
+                    Z_Free(rgba);
+                }
+            } else {
+                handle = R_RegisterImage(spec->fallback_pic, IT_SPRITE,
+                                         IF_OPTIONAL | IF_NEAREST | IF_NOSCRAP);
+            }
+        }
+    }
+
+    if (!handle && spec->procedural_glyph != PICKUP_SIMPLE_GLYPH_NONE) {
+        const size_t buf_size =
+            (size_t)PICKUP_SIMPLE_ICON_PROC_SIZE * (size_t)PICKUP_SIMPLE_ICON_PROC_SIZE * 4u;
+        uint8_t *rgba = Z_Malloc(buf_size);
+        if (PickupVisibilityGenerateProceduralIconRGBA(spec->procedural_glyph,
+                                                       spec->family, rgba)) {
+            char regname[MAX_QPATH];
+            Q_snprintf(regname, sizeof(regname), "*simple_icon/%d_%d",
+                       (int)spec->procedural_glyph, (int)spec->family);
+            handle = R_RegisterRawImage(regname,
+                                        PICKUP_SIMPLE_ICON_PROC_SIZE,
+                                        PICKUP_SIMPLE_ICON_PROC_SIZE,
+                                        rgba, IT_SPRITE,
+                                        IF_TRANSPARENT | IF_SRGB | IF_NOSCRAP);
+        }
+        Z_Free(rgba);
+    }
+
+    if (handle) {
+        int tw = 0, th = 0;
+        R_GetPicSize(&tw, &th, handle);
+        if (out_w) *out_w = tw;
+        if (out_h) *out_h = th;
+    }
+    return handle;
 }
 
 static void CL_RefreshWeaponPickupFamilies(void)
@@ -510,6 +580,11 @@ void CL_RefreshPickupVisibilityCaches(void)
 {
     memset(cl.model_pickup_family, 0, sizeof(cl.model_pickup_family));
     memset(cl.model_pickup_requires_rotate, 0, sizeof(cl.model_pickup_requires_rotate));
+    memset(cl.model_simple_icon, 0, sizeof(cl.model_simple_icon));
+    memset(cl.model_simple_icon_state, 0, sizeof(cl.model_simple_icon_state));
+    memset(cl.model_simple_base_size, 0, sizeof(cl.model_simple_base_size));
+    memset(cl.model_simple_offset, 0, sizeof(cl.model_simple_offset));
+    memset(cl.model_simple_tex_size, 0, sizeof(cl.model_simple_tex_size));
 
     if (Com_GameIsQ2() || Com_GameIsQ2RE()) {
         for (int i = 2; i < cl.csr.max_models && i < MAX_MODELS; i++) {

@@ -265,6 +265,16 @@ typedef struct {
     q1_scoreboard_t     scores[Q1_MAX_SCOREBOARD];
     uint8_t             player_weapon_family[Q1_MAX_SCOREBOARD];
 
+    qhandle_t           model_simple_icon[Q1_MAX_MODELS];
+    uint8_t             model_simple_icon_state[Q1_MAX_MODELS]; /* 0=unresolved, 1=ready, 2=none */
+    float               model_simple_base_size[Q1_MAX_MODELS];
+    float               model_simple_offset[Q1_MAX_MODELS][3];
+    int                 model_simple_tex_size[Q1_MAX_MODELS][2];
+    qhandle_t           armor_simple_icon[3];
+    uint8_t             armor_simple_icon_state[3];
+    float               armor_simple_base_size[3];
+    int                 armor_simple_tex_size[3][2];
+
     q1_cl_entity_t      *entities;
     int                 entities_cap;
     int                 num_entities;
@@ -365,6 +375,7 @@ void Q1_CL_Shutdown(void);
 void Q1_CL_Frame(double frametime);
 void Q1_CL_Rcon_f(void);
 void Q1_CL_RegisterMedia(void);
+void Q1_CL_ClearSimpleIconCache(void);
 void Q1_CL_OnGameChanged(void);
 void Q1_CL_Disconnect(void);
 void Q1_CL_EstablishConnection(const char *host);
