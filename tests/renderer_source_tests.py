@@ -1278,3 +1278,65 @@ def test_rend_perf_polish_parity_and_safety_contracts():
     # Sound asset residency passes (evicted_count, budget_bytes) in parameter order.
     assert "st.evicted_count, (uint64_t)st.budget_bytes" in snd_main
 
+
+def test_rend22_enhanced_effects_parity_contracts():
+    efx_h = (REPO_ROOT / "inc" / "renderer" / "enhanced_fx.h").read_text(encoding="utf-8")
+    efx_c = (REPO_ROOT / "src" / "renderer" / "enhanced_fx.c").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_efx = (REPO_ROOT / "src" / "refresh" / "enhanced_fx_gl.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_profile = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_efx = (REPO_ROOT / "src" / "rend_vk" / "vk_enhanced_fx.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+
+    # 1. Unified tiered cvar + orthogonal toggles + Q2REX bridges
+    assert "r_effects_quality" in efx_c
+    assert "r_effects_gore" in efx_c
+    assert "r_effects_gore_lifetime" in efx_c
+    assert "r_team_weapon_colors" in efx_c
+    assert "r_enhanced_effects" in efx_c
+    assert "sizeof(r_gpu_fx_instance_t) == 80" in efx_h
+    assert "sizeof(r_gpu_fx_distort_instance_t) == 64" in efx_h
+    assert "sizeof(r_blood_decal_vertex_t) == 80" in efx_h
+
+    # 2. OpenGL parity: strict <= 16 TMUs, SSBO + Tier 1 VBO fallback, 0-cost skip, mirror reflection
+    tmu_block = gl_h.split("typedef enum {", 1)[1].split("} glTmu_t;", 1)[0]
+    tmu_before_max = [
+        line.strip() for line in tmu_block.split("MAX_TMUS,", 1)[0].splitlines()
+        if line.strip().startswith("TMU_")
+    ]
+    assert len(tmu_before_max) <= 16, f"OpenGL TMU count exceeded 16: {len(tmu_before_max)}"
+    assert "TMU_FX_ATLAS" in tmu_block.split("MAX_TMUS,", 1)[1]
+    assert "TMU_BLOOD_NORMAL" in tmu_block.split("MAX_TMUS,", 1)[1]
+    assert "write_enhanced_fx_vs" in gl_shader
+    assert "write_fx_distortion_fs" in gl_shader
+    assert "write_blood_decals_fs" in gl_shader
+    assert "GL_DrawBloodDecals();" in gl_main
+    assert "GL_DrawFXDistortion();" in gl_main
+    assert "GL_DrawEnhancedFX();" in gl_main
+    assert "GL_ReleaseEnhancedFXAtlases();" in gl_efx
+    assert "R_EnhancedFX_FormatTelemetryJson" in gl_profile
+
+    # 3. Vulkan parity: embedded SPIR-V header, premultiplied MRT without independentBlend, 0-cost skip
+    assert '#include "vk_enhanced_fx_spv.h"' in vk_efx
+    assert "VK_EnhancedFX_PrepareFrame" in vk_main
+    assert "VK_EnhancedFX_RecordBloodDecals" in vk_main
+    assert "VK_EnhancedFX_RecordDistortion" in vk_main
+    assert "VK_EnhancedFX_RecordFX" in vk_main
+    assert "VK_EnhancedFX_RecordReflection" in vk_main
+    assert "VK_EnhancedFX_GetImpactDecalAtlasSet" in vk_world
+    assert "R_EnhancedFX_FormatTelemetryJson" in vk_debug
+
+    # 4. Menus and all 14 experience presets
+    assert "begin effects_enhanced" in q2pro_menu
+    assert 'values "effects quality" r_effects_quality' in q2pro_menu
+    assert '"r_effects_quality"' in rml_cpp
+    assert presets_c.count('"r_effects_quality"') == 14
+
+

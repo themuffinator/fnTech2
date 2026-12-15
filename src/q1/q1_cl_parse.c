@@ -21,6 +21,7 @@ version.
 #include "q1/q1_online.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
@@ -1406,8 +1407,15 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
-        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        if (R_EnhancedFX_IsEnabled()) {
+            vec3_t up = { 0.0f, 0.0f, 1.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_SPARKS, 0,
+                                      (type == Q1_TE_SUPERSPIKE) ? 20 : 10, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, up, R_IMPACT_DECAL_BULLET, NULL);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
+            Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        }
         int r = rand() % 5;
         if (r == 0 && q1_cl.sfx_tink1) {
             S_StartSound(pos, -1, 0, q1_cl.sfx_tink1, 1.0f, 1.0f, 0.0f);
@@ -1423,16 +1431,28 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
-        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        if (R_EnhancedFX_IsEnabled()) {
+            vec3_t up = { 0.0f, 0.0f, 1.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_GUNSHOT, 0, 20, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, up, R_IMPACT_DECAL_BULLET, NULL);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
+            Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        }
         break;
 
     case Q1_TE_EXPLOSION: {
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_ParticleExplosion(pos);
-        Q1_CL_AddWorldDecal(pos, 30.0f, R_DECAL_SCORCH);
+        if (R_EnhancedFX_IsEnabled()) {
+            static const float eglow[3] = { 1.0f, 0.45f, 0.12f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, eglow);
+        } else {
+            Q1_CL_ParticleExplosion(pos);
+            Q1_CL_AddWorldDecal(pos, 30.0f, R_DECAL_SCORCH);
+        }
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
             Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
@@ -1449,7 +1469,12 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_BlobExplosion(pos);
+        if (R_EnhancedFX_IsEnabled()) {
+            static const float tar_rgb[3] = { 0.65f, 0.22f, 0.95f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.05f, tar_rgb);
+        } else {
+            Q1_CL_BlobExplosion(pos);
+        }
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1470,14 +1495,20 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_LavaSplash(pos);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_LAVASPLASH, 0, 64, 1.0f, 0.0f);
+        else
+            Q1_CL_LavaSplash(pos);
         break;
 
     case Q1_TE_TELEPORT:
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_TeleportSplash(pos);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(pos, CL_FX_TELEPORT_PLAYER);
+        else
+            Q1_CL_TeleportSplash(pos);
         break;
 
     case Q1_TE_EXPLOSION2: {
@@ -1504,7 +1535,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
         int count = SZ_ReadByte(msg);
-        Q1_CL_BloodEffect(pos, dir, count);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, count, 0);
+        else
+            Q1_CL_BloodEffect(pos, dir, count);
         break;
     }
 
@@ -1513,7 +1547,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
         int count = SZ_ReadByte(msg);
-        Q1_CL_SparkEffect(pos, dir, count);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_SPARKS, 0xe0, count, 0);
+        else
+            Q1_CL_SparkEffect(pos, dir, count);
         break;
     }
 
@@ -1534,7 +1571,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
         rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
         rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
-        Q1_CL_ExplosionRGB(pos, rgb);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.05f, rgb);
+        else
+            Q1_CL_ExplosionRGB(pos, rgb);
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
     }

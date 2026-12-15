@@ -225,6 +225,7 @@ client_src = [
   'src/client/demo_q2test.c',
   'src/client/download.c',
   'src/client/effects.c',
+  'src/client/enhanced_effects.c',
   'src/client/entities.c',
   'src/client/gamepad.c',
   'src/client/gamepad_motion.c',
@@ -234,6 +235,7 @@ client_src = [
   'src/client/keys.c',
   'src/client/kingpin_client.c',
   'src/client/kingpin_client.h',
+  'src/client/liquid_splash.c',
   'src/client/locs.c',
   'src/client/main.c',
   'src/client/mod_config.c',
@@ -322,11 +324,13 @@ client_src = [
   'inc/server/server.h',
 
   'inc/client/client.h',
+  'inc/client/enhanced_effects.h',
   'inc/client/gamepad.h',
   'inc/client/heretic2_client.h',
   'inc/client/input.h',
   'inc/client/input_policy.h',
   'inc/client/keys.h',
+  'inc/client/liquid_splash.h',
   'inc/client/pickup_visibility.h',
   'inc/client/presets.h',
   'inc/client/ui.h',
@@ -355,6 +359,8 @@ refresh_src = [
   'src/renderer/dds.c',
   'src/renderer/debug_common.c',
   'src/renderer/decals.c',
+  'src/renderer/enhanced_fx.c',
+  'src/renderer/enhanced_fx_atlas.c',
   'src/renderer/asset_residency.c',
   'src/renderer/blue_noise.c',
   'src/renderer/frame_snapshot.c',
@@ -384,6 +390,7 @@ refresh_src = [
   'src/renderer/tex_lru.c',
   'src/renderer/view_setup.c',
   'src/refresh/draw.c',
+  'src/refresh/enhanced_fx_gl.c',
   'src/refresh/hq2x.c',
   'src/refresh/images.c',
   'src/refresh/legacy.c',
@@ -414,6 +421,7 @@ refresh_src = [
   'inc/refresh/refresh.h',
   'inc/renderer/cvar_sync.h',
   'inc/renderer/dds.h',
+  'inc/renderer/enhanced_fx.h',
   'inc/renderer/frame_snapshot.h',
   'inc/renderer/gpu_driven.h',
   'inc/renderer/hw_caps.h',
@@ -1025,6 +1033,8 @@ if vulkan_found
     'src/rend_vk/vk_pbr.c',
     'src/rend_vk/vk_volumetrics.c',
     'src/rend_vk/vk_volumetrics.h',
+    'src/rend_vk/vk_enhanced_fx.c',
+    'src/rend_vk/vk_enhanced_fx.h',
     'src/rend_vk/vk_world.c',
     'src/rend_vk/vk_world.h',
   ]
@@ -1765,6 +1775,8 @@ if get_option('unit-tests')
     'src/renderer/cvar_sync.c',
     'src/renderer/dds.c',
     'src/renderer/decals.c',
+    'src/renderer/enhanced_fx.c',
+    'src/renderer/enhanced_fx_atlas.c',
     'src/renderer/frame_snapshot.c',
     'src/renderer/fx_atlas.c',
     'src/renderer/gltf_loader.c',
@@ -1805,6 +1817,23 @@ if get_option('unit-tests')
     install: false,
   )
   test('renderer_tests', renderer_tests)
+
+  enhanced_effects_tests = executable('enhanced_effects_tests',
+    'tests/enhanced_effects_tests.c',
+    'src/common/jobs.c',
+    'src/common/math.c',
+    'src/renderer/decals.c',
+    'src/renderer/enhanced_fx.c',
+    'src/renderer/enhanced_fx_atlas.c',
+    'src/client/enhanced_effects.c',
+    'src/client/liquid_splash.c',
+    'src/shared/shared.c',
+    c_args: ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
+    dependencies: renderer_test_deps,
+    include_directories: ['inc', 'q2proto/inc', 'version'],
+    install: false,
+  )
+  test('enhanced_effects_tests', enhanced_effects_tests)
 
   jobs_test_deps = []
   if not win32

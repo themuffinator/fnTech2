@@ -18,6 +18,7 @@ version.
 #include "q1/q1_server.h"
 #include "q1/q1_wad.h"
 #include "client/client.h"
+#include "client/enhanced_effects.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/bsp.h"
@@ -1203,7 +1204,12 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
         if (cnt > 0) {
-            Q1_CL_RunParticleEffect(pos, vec3_origin, 73, 20 * min(cnt, 16));
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 20 * min(cnt, 16), 0);
+            } else {
+                Q1_CL_RunParticleEffect(pos, vec3_origin, 73, 20 * min(cnt, 16));
+            }
         }
         break;
     }
@@ -1212,14 +1218,23 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 225, 50);
+        if (R_EnhancedFX_IsEnabled()) {
+            vec3_t up = { 0.0f, 0.0f, 1.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 50, 0);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 225, 50);
+        }
         break;
 
     case QW_TE_EXPLOSION: {
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_ParticleExplosion(pos);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+        } else {
+            Q1_CL_ParticleExplosion(pos);
+        }
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
             VectorCopy(pos, dl->origin);
@@ -1231,7 +1246,9 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         if (q1_cl.sfx_r_exp3) {
             S_StartSound(pos, 0, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         }
-        QW_CL_SpawnExplosion(pos);
+        if (!R_EnhancedFX_IsEnabled()) {
+            QW_CL_SpawnExplosion(pos);
+        }
         break;
     }
 
@@ -2166,8 +2183,14 @@ void QW_CL_SyncRenderEntities(void)
 
         if (had_prev && st->modelindex > 1 && st->modelindex < QW_MAX_MODELS) {
             int mf = Q1_ModelMeta_Flags(q1_cl.model_names[st->modelindex]);
+            const bool efx_on = R_EnhancedFX_IsEnabled();
             if (mf & Q1_MF_ROCKET) {
-                Q1_CL_RocketTrail(old_org, ent->origin, 0);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_ROCKET, 0, 1.0f, NULL);
+                    CL_EnhancedFX_UpdateEntityEmitter(st->number, ent->origin, CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                } else {
+                    Q1_CL_RocketTrail(old_org, ent->origin, 0);
+                }
                 q1_dlight_t *dl = Q1_CL_AllocDlight(st->number);
                 if (dl) {
                     VectorCopy(ent->origin, dl->origin);
@@ -2176,9 +2199,17 @@ void QW_CL_SyncRenderEntities(void)
                     VectorSet(dl->color, 1.0f, 0.65f, 0.3f);
                 }
             } else if (mf & Q1_MF_GRENADE) {
-                Q1_CL_RocketTrail(old_org, ent->origin, 1);
+                if (efx_on)
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GRENADE, 0, 1.0f, NULL);
+                else
+                    Q1_CL_RocketTrail(old_org, ent->origin, 1);
             } else if (mf & Q1_MF_GIB) {
-                Q1_CL_RocketTrail(old_org, ent->origin, 2);
+                if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                    CL_EnhancedFX_NoteGibEvent(st->number, ent->origin, false);
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+                } else {
+                    Q1_CL_RocketTrail(old_org, ent->origin, 2);
+                }
             }
         }
     }

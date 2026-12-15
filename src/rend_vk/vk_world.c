@@ -10,6 +10,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_world.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
+#include "vk_enhanced_fx.h"
 
 #include "vk_pbr.h"
 #include "vk_shadow.h"
@@ -10074,14 +10075,25 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
     }
 
     uint32_t total_verts = 0;
+    bool any_enhanced = false;
     for (uint32_t i = 0; i < count; ++i) {
         if (polys[i]->num_verts >= 3u) {
-            total_verts += (polys[i]->num_verts - 2u) * 3u;
+            uint32_t pv = (polys[i]->num_verts - 2u) * 3u;
+            total_verts += pv;
+            if (polys[i]->use_enhanced_atlas)
+                any_enhanced = true;
+            if (polys[i]->glow_seconds > 0.0f &&
+                (vk_world.current_fd->time - polys[i]->spawn_time) < polys[i]->glow_seconds) {
+                total_verts += pv;
+            }
         }
     }
     if (total_verts == 0 || !VK_World_EnsureDecalAtlas()) {
         return;
     }
+    VkDescriptorSet enh_decal_set = any_enhanced
+        ? VK_EnhancedFX_GetImpactDecalAtlasSet()
+        : VK_NULL_HANDLE;
 
     const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
     if (total_verts > vk_world.decal_buffers[slot].vertex_capacity) {
@@ -10129,69 +10141,113 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
     r_rend18_params_t r18_dec_p;
     R_BlueNoise_GetParams(&r18_dec_p);
     uint32_t out_v = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const r_decal_poly_t *dp = polys[i];
-        if (!dp || dp->num_verts < 3u || dp->face_index >= (uint32_t)vk_world.bsp->numfaces) {
-            continue;
-        }
-        const mface_t *face = &vk_world.bsp->faces[dp->face_index];
-        const bool has_lm = !world_fullbright && vk_world.face_lms &&
-                            vk_world.face_lms[dp->face_index].has_lightmap;
-        const uint32_t vflags = has_lm ? VK_WORLD_VERTEX_LIGHTMAPPED : VK_WORLD_VERTEX_FULLBRIGHT;
-        color_t col = dp->color;
-        col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
-        /* REND-18: Physically reactive decals (wet Fresnel blood / matte scorch grime). */
-        if (r18_dec_p.reactive_decals) {
-            float rough_m = 0.7f, metal_m = 0.0f, cc_m = 0.0f;
-            R_Rend18_ReactiveDecalMaterial((int)dp->kind, alphas[i],
-                                           &rough_m, &metal_m, &cc_m);
-            if (cc_m > 0.10f) {
-                vec3_t vdir;
-                VectorSubtract(vk_world.current_fd->vieworg, dp->verts[0].pos, vdir);
-                if (VectorNormalize(vdir) < 1e-5f) {
-                    VectorCopy(dp->normal, vdir);
-                }
-                float ndv = Q_clipf(DotProduct(dp->normal, vdir), 0.0f, 1.0f);
-                float fres = powf(1.0f - ndv, 4.0f) * cc_m * (1.0f - rough_m);
-                float wet_boost = 1.0f + fres * 0.55f;
-                col.r = (byte)Q_clip((int)(col.r * wet_boost + fres * 28.0f), 0, 255);
-                col.g = (byte)Q_clip((int)(col.g * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
-                col.b = (byte)Q_clip((int)(col.b * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
-                col.a = (byte)Q_clip((int)(col.a * (1.0f + fres * 0.25f)), 0, 255);
-            } else if (rough_m > 0.85f) {
-                col.r = (byte)Q_clip((int)(col.r * 0.85f), 0, 255);
-                col.g = (byte)Q_clip((int)(col.g * 0.85f), 0, 255);
-                col.b = (byte)Q_clip((int)(col.b * 0.85f), 0, 255);
-            }
-        }
+    uint32_t legacy_count = 0;
+    uint32_t enhanced_start = 0;
+    uint32_t enhanced_count = 0;
+    uint32_t glow_start = 0;
+    uint32_t glow_count = 0;
 
-        vec2_t lm0 = { 0.0f, 0.0f };
-        if (has_lm) {
-            VK_World_GetFaceLightmapUV(face, dp->verts[0].pos, lm0);
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 1) {
+            legacy_count = out_v;
+            enhanced_start = out_v;
+            if (!enh_decal_set)
+                continue;
+        } else if (pass == 2) {
+            enhanced_count = out_v - enhanced_start;
+            glow_start = out_v;
         }
-        for (uint32_t t = 1; t + 1 < dp->num_verts; ++t) {
-            const r_decal_vert_t *tri[3] = { &dp->verts[0], &dp->verts[t], &dp->verts[t + 1] };
-            vec2_t lms[3];
-            Vector2Copy(lm0, lms[0]);
-            if (has_lm) {
-                VK_World_GetFaceLightmapUV(face, tri[1]->pos, lms[1]);
-                VK_World_GetFaceLightmapUV(face, tri[2]->pos, lms[2]);
-            } else {
-                lms[1][0] = lms[1][1] = lms[2][0] = lms[2][1] = 0.0f;
+        for (uint32_t i = 0; i < count; ++i) {
+            const r_decal_poly_t *dp = polys[i];
+            if (!dp || dp->num_verts < 3u || dp->face_index >= (uint32_t)vk_world.bsp->numfaces) {
+                continue;
             }
-            for (int k = 0; k < 3; ++k) {
-                vk_world_vertex_t *v = &dst[out_v++];
-                VectorCopy(tri[k]->pos, v->pos);
-                v->uv[0] = tri[k]->tc[0];
-                v->uv[1] = tri[k]->tc[1];
-                v->lm_uv[0] = lms[k][0];
-                v->lm_uv[1] = lms[k][1];
-                v->color = col.u32;
-                VectorCopy(dp->normal, v->normal);
-                v->flags = vflags;
+            const bool is_enh = dp->use_enhanced_atlas && enh_decal_set != VK_NULL_HANDLE;
+            if (pass == 0 && is_enh)
+                continue;
+            if (pass == 1 && !is_enh)
+                continue;
+
+            const mface_t *face = &vk_world.bsp->faces[dp->face_index];
+            bool has_lm = false;
+            uint32_t vflags = VK_WORLD_VERTEX_FULLBRIGHT;
+            color_t col;
+            if (pass == 2) {
+                if (dp->glow_seconds <= 0.0f)
+                    continue;
+                float age = vk_world.current_fd->time - dp->spawn_time;
+                if (age < 0.0f || age >= dp->glow_seconds)
+                    continue;
+                float heat = 1.0f - age / dp->glow_seconds;
+                heat *= heat;
+                if (heat <= 0.01f)
+                    continue;
+                col.r = (byte)Q_clip((int)(dp->glow_rgb[0] * heat * 255.0f), 0, 255);
+                col.g = (byte)Q_clip((int)(dp->glow_rgb[1] * heat * 255.0f), 0, 255);
+                col.b = (byte)Q_clip((int)(dp->glow_rgb[2] * heat * 255.0f), 0, 255);
+                col.a = (byte)Q_clip((int)(heat * alphas[i] * 220.0f), 0, 255);
+                vflags = VK_WORLD_VERTEX_FULLBRIGHT;
+            } else {
+                has_lm = !world_fullbright && vk_world.face_lms &&
+                         vk_world.face_lms[dp->face_index].has_lightmap;
+                vflags = has_lm ? VK_WORLD_VERTEX_LIGHTMAPPED : VK_WORLD_VERTEX_FULLBRIGHT;
+                col = dp->color;
+                col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+                /* REND-18: Physically reactive decals (wet Fresnel blood / matte scorch grime). */
+                if (r18_dec_p.reactive_decals) {
+                    float rough_m = 0.7f, metal_m = 0.0f, cc_m = 0.0f;
+                    R_Rend18_ReactiveDecalMaterial((int)dp->kind, alphas[i],
+                                                   &rough_m, &metal_m, &cc_m);
+                    if (cc_m > 0.10f) {
+                        vec3_t vdir;
+                        VectorSubtract(vk_world.current_fd->vieworg, dp->verts[0].pos, vdir);
+                        if (VectorNormalize(vdir) < 1e-5f) {
+                            VectorCopy(dp->normal, vdir);
+                        }
+                        float ndv = Q_clipf(DotProduct(dp->normal, vdir), 0.0f, 1.0f);
+                        float fres = powf(1.0f - ndv, 4.0f) * cc_m * (1.0f - rough_m);
+                        float wet_boost = 1.0f + fres * 0.55f;
+                        col.r = (byte)Q_clip((int)(col.r * wet_boost + fres * 28.0f), 0, 255);
+                        col.g = (byte)Q_clip((int)(col.g * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+                        col.b = (byte)Q_clip((int)(col.b * (0.90f + fres * 0.35f) + fres * 18.0f), 0, 255);
+                        col.a = (byte)Q_clip((int)(col.a * (1.0f + fres * 0.25f)), 0, 255);
+                    } else if (rough_m > 0.85f) {
+                        col.r = (byte)Q_clip((int)(col.r * 0.85f), 0, 255);
+                        col.g = (byte)Q_clip((int)(col.g * 0.85f), 0, 255);
+                        col.b = (byte)Q_clip((int)(col.b * 0.85f), 0, 255);
+                    }
+                }
+            }
+
+            vec2_t lm0 = { 0.0f, 0.0f };
+            if (has_lm) {
+                VK_World_GetFaceLightmapUV(face, dp->verts[0].pos, lm0);
+            }
+            for (uint32_t t = 1; t + 1 < dp->num_verts; ++t) {
+                const r_decal_vert_t *tri[3] = { &dp->verts[0], &dp->verts[t], &dp->verts[t + 1] };
+                vec2_t lms[3];
+                Vector2Copy(lm0, lms[0]);
+                if (has_lm) {
+                    VK_World_GetFaceLightmapUV(face, tri[1]->pos, lms[1]);
+                    VK_World_GetFaceLightmapUV(face, tri[2]->pos, lms[2]);
+                } else {
+                    lms[1][0] = lms[1][1] = lms[2][0] = lms[2][1] = 0.0f;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    vk_world_vertex_t *v = &dst[out_v++];
+                    VectorCopy(tri[k]->pos, v->pos);
+                    v->uv[0] = tri[k]->tc[0];
+                    v->uv[1] = tri[k]->tc[1];
+                    v->lm_uv[0] = lms[k][0];
+                    v->lm_uv[1] = lms[k][1];
+                    v->color = col.u32;
+                    VectorCopy(dp->normal, v->normal);
+                    v->flags = vflags;
+                }
             }
         }
     }
+    glow_count = out_v - glow_start;
     if (out_v == 0) {
         return;
     }
@@ -10217,10 +10273,40 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipe);
     vkCmdSetDepthBias(cmd, -2.0f, 0.0f, -1.0f);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            vk_world.pipeline_layout, 0, 1,
-                            &vk_world.decal_atlas_set, 0, NULL);
-    vkCmdDraw(cmd, out_v, 1, 0, 0);
+    if (legacy_count > 0) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 0, 1,
+                                &vk_world.decal_atlas_set, 0, NULL);
+        vkCmdDraw(cmd, legacy_count, 1, 0, 0);
+    }
+    if (enhanced_count > 0 && enh_decal_set) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 0, 1,
+                                &enh_decal_set, 0, NULL);
+        vkCmdDraw(cmd, enhanced_count, 1, enhanced_start, 0);
+    }
+    if (glow_count > 0) {
+        VkDescriptorSet gset = enh_decal_set ? enh_decal_set : vk_world.decal_atlas_set;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 0, 1,
+                                &gset, 0, NULL);
+        vkCmdDraw(cmd, glow_count, 1, glow_start, 0);
+    }
+}
+
+bool VK_World_GetCurrentView(const refdef_t **out_fd,
+                             float out_vp[16],
+                             float *out_zfar)
+{
+    if (!vk_world.initialized || !vk_world.frame_active || !vk_world.current_fd)
+        return false;
+    if (out_fd)
+        *out_fd = vk_world.current_fd;
+    if (out_vp)
+        memcpy(out_vp, vk_world.frame_push.view_proj, sizeof(vk_world.frame_push.view_proj));
+    if (out_zfar)
+        *out_zfar = max(vk_world.sky_world_size * 2.0f, 4096.0f);
+    return true;
 }
 
 bool VK_World_HasPlanarReflection(VkExtent2D *out_extent)

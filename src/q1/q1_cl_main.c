@@ -26,6 +26,7 @@ version.
 #include "renderer/material.h"
 #include "renderer/player_visibility.h"
 #include "client/client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
@@ -1760,12 +1761,32 @@ static void Q1_CL_RelinkEntities(float frac)
                       Q1_MF_ZOMGIB | Q1_MF_TRACER2 | Q1_MF_TRACER3)) {
             if (ent->trail_valid && VectorDistance(ent->trail_origin, ent->origin) < 256.0f &&
                 VectorDistance(ent->trail_origin, ent->origin) > 1.0f) {
-                if (mflags & Q1_MF_GIB)          Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 2);
-                else if (mflags & Q1_MF_ZOMGIB)  Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 4);
-                else if (mflags & Q1_MF_TRACER)  Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 3);
-                else if (mflags & Q1_MF_TRACER2) Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 5);
-                else if (mflags & Q1_MF_ROCKET) {
-                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 0);
+                const bool efx_on = R_EnhancedFX_IsEnabled();
+                if (mflags & Q1_MF_GIB) {
+                    if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                        CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 2);
+                    }
+                } else if (mflags & Q1_MF_ZOMGIB) {
+                    if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                        CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 0.7f, NULL);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 4);
+                    }
+                } else if (mflags & Q1_MF_TRACER) {
+                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 3);
+                } else if (mflags & Q1_MF_TRACER2) {
+                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 5);
+                } else if (mflags & Q1_MF_ROCKET) {
+                    if (efx_on) {
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_ROCKET, 0, 1.0f, NULL);
+                        CL_EnhancedFX_UpdateEntityEmitter(i, ent->origin, CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 0);
+                    }
                     q1_dlight_t *dl = Q1_CL_AllocDlight(i);
                     if (dl) {
                         VectorCopy(ent->origin, dl->origin);
@@ -1774,7 +1795,11 @@ static void Q1_CL_RelinkEntities(float frac)
                         VectorSet(dl->color, 1.0f, 0.65f, 0.25f);
                     }
                 } else if (mflags & Q1_MF_GRENADE) {
-                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 1);
+                    if (efx_on) {
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GRENADE, 0, 1.0f, NULL);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 1);
+                    }
                 } else if (mflags & Q1_MF_TRACER3) {
                     Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 6);
                 }
@@ -3078,6 +3103,7 @@ void Q1_CL_RenderScene(void)
         q1_cl.last_wpoly = wpoly;
     }
 
+    CL_EnhancedFX_Tick((int64_t)(q1_cl.time * 1000.0), q1_cl.paused);
     R_RenderFrame(&fd);
 }
 

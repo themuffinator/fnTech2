@@ -283,6 +283,23 @@ SHADER_GROUPS = (
             ("vk_vol_raymarch.frag", "vk_vol_raymarch_frag_spv"),
         ),
     ),
+    (
+        REPO_ROOT / "src" / "rend_vk" / "vk_enhanced_fx_spv.h",
+        (
+            ("vk_enhanced_fx.vert", "vk_enhanced_fx_vert_spv"),
+            ("vk_enhanced_fx.frag", "vk_enhanced_fx_frag_spv"),
+            ("vk_enhanced_fx.frag", "vk_enhanced_fx_mrt_frag_spv",
+             ("VK_FX_BLOOM_MRT=1",)),
+            ("vk_fx_distortion.vert", "vk_fx_distortion_vert_spv"),
+            ("vk_fx_distortion.frag", "vk_fx_distortion_frag_spv"),
+            ("vk_fx_distortion.frag", "vk_fx_distortion_mrt_frag_spv",
+             ("VK_FX_BLOOM_MRT=1",)),
+            ("vk_blood_decals.vert", "vk_blood_decals_vert_spv"),
+            ("vk_blood_decals.frag", "vk_blood_decals_frag_spv"),
+            ("vk_blood_decals.frag", "vk_blood_decals_mrt_frag_spv",
+             ("VK_FX_BLOOM_MRT=1",)),
+        ),
+    ),
 )
 
 WORDS_PER_LINE = 8

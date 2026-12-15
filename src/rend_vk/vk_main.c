@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
+#include "vk_enhanced_fx.h"
 #include "vk_entity.h"
 #include "vk_mesh3d.h"
 #include "vk_pbr.h"
@@ -4260,6 +4261,7 @@ static VkSwapchainKHR VK_DestroySwapchainDependents(vk_context_t *ctx)
     VK_PostProcess_DestroySwapchainResources(ctx);
     VK_World_DestroySwapchainResources(ctx);
     VK_Entity_DestroySwapchainResources(ctx);
+    VK_EnhancedFX_DestroySwapchainResources(ctx);
     VK_Debug_DestroySwapchainResources(ctx);
     VK_UI_DestroySwapchainResources(ctx);
     VK_DestroyScenePipelineVariants(ctx);
@@ -5531,6 +5533,10 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
     VK_SC_LOG_STEP("World_SwapRes");
 
     if (!VK_Entity_CreateSwapchainResources(ctx)) {
+        VK_DestroySwapchain(ctx);
+        return false;
+    }
+    if (!VK_EnhancedFX_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
         return false;
     }
@@ -7353,6 +7359,20 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             frame->bound_lava_haze_view = haze_view;
         }
     }
+    {
+        const refdef_t *efx_fd = NULL;
+        float efx_vp[16];
+        float efx_zfar = 4096.0f;
+        if (VK_World_GetCurrentView(&efx_fd, efx_vp, &efx_zfar)) {
+            const VkExtent2D efx_ext = linear_scene ? ctx->scene_extent : ctx->swapchain.extent;
+            const bool efx_vol = VK_PostProcess_CanCompositeVolOpaque();
+            VK_EnhancedFX_PrepareFrame(ctx, efx_fd, efx_vp, VK_GetZNear(), efx_zfar,
+                                       &efx_ext, efx_vol);
+        } else {
+            VK_EnhancedFX_PrepareFrame(ctx, NULL, NULL, VK_GetZNear(), 4096.0f,
+                                       &ctx->scene_extent, false);
+        }
+    }
     VK_UI_RecordUploads(cmd);
     VK_World_RecordLightmapCompute(cmd);
     VK_World_RecordCullCompute(cmd);
@@ -7404,6 +7424,17 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         VK_World_HasVolComposite();
+    const bool fx_has_distort = !entity_overlay && draw_world &&
+        ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
+        frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
+        VK_EnhancedFX_HasDistortion();
+    const bool fx_has_particles = !entity_overlay && draw_world &&
+        VK_EnhancedFX_HasParticles();
+    const bool fx_needs_depth_copy = (fx_has_distort || fx_has_particles) &&
+        ctx->scene_load_render_pass && frame->liquid_depth_view &&
+        ctx->depth_transfer_src_supported;
+    const bool fx_post_pass = (fx_has_distort || fx_has_particles) &&
+        ctx->scene_load_render_pass != VK_NULL_HANDLE;
     VK_PostProcess_SetVolOpaqueComposited(vol_opaque_composite);
     const bool split_for_liquids = liquid_refraction || deferred_caustics ||
                                    vol_opaque_composite;
@@ -7445,7 +7476,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         !ctx->scene_single_sample_active &&
         !liquid_refraction && !depth_dof && !bloom_emission &&
         !deferred_caustics && !vol_opaque_composite && !depth_ssao &&
-        !depth_vol && ctx->scene_no_depth_resolve_render_pass;
+        !depth_vol && !fx_needs_depth_copy &&
+        ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
         VK_Debug_RecordMSAADepthResolveElision();
@@ -7565,6 +7597,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 float reflect_vp[16];
                 if (VK_World_GetReflectViewProj(reflect_vp)) {
                     VK_Entity_RecordReflection(cmd, &reflect_extent, reflect_vp);
+                    vec3_t r_org, r_ang;
+                    float r_fx = 90.0f, r_fy = 90.0f;
+                    if (VK_World_GetReflectCamera(r_org, r_ang, &r_fx, &r_fy)) {
+                        VK_EnhancedFX_RecordReflection(cmd, &reflect_extent, reflect_vp,
+                                                       r_org, r_ang, r_fx, r_fy);
+                    }
                 }
             }
             vkCmdEndRenderPass(cmd);
@@ -7585,6 +7623,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if (draw_world) {
         VK_World_RecordOpaque(cmd, &ctx->scene_extent, reflect_opaque_set);
         VK_World_RecordDecals(cmd, &ctx->scene_extent);
+        VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
     if (draw_entities) {
@@ -7609,7 +7648,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
         VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
         VK_Debug_Record(cmd, &ctx->scene_extent);
-        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
+        if (!final_postprocess && !linear_scene && !fx_post_pass &&
+            (!vk_draw_ui || vk_draw_ui->integer)) {
             VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
         }
         if (entity_overlay && !linear_scene && scene_multisampled &&
@@ -7673,7 +7713,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 }
                 VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
                 VK_Debug_Record(cmd, &ctx->scene_extent);
-                if (!final_postprocess && !linear_scene &&
+                if (!final_postprocess && !linear_scene && !fx_post_pass &&
                     (!vk_draw_ui || vk_draw_ui->integer)) {
                     VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
                 }
@@ -7716,11 +7756,57 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             }
             VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
             VK_Debug_Record(cmd, &ctx->scene_extent);
-            if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
+            if (!final_postprocess && !linear_scene && !fx_post_pass &&
+                (!vk_draw_ui || vk_draw_ui->integer)) {
                 VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
             }
             vkCmdEndRenderPass(cmd);
         }
+    }
+
+    if (fx_post_pass) {
+        if (fx_has_distort) {
+            if (linear_scene) {
+                VK_LinearSceneCopy_Record(cmd, 1u);
+            } else {
+                VK_SceneCopy_Record(cmd, image_index, 1u);
+            }
+        } else if (!linear_scene) {
+            VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        }
+        VkImageView fx_depth_view = VK_NULL_HANDLE;
+        if (fx_needs_depth_copy) {
+            VK_LiquidDepthCopy_Record(cmd, frame);
+            VK_DepthAttachmentBarrier(cmd, frame);
+            fx_depth_view = frame->liquid_depth_view;
+        }
+        VkImageView fx_color_view = fx_has_distort
+            ? (linear_scene ? frame->linear_scene_copy_base_view : frame->liquid_scene_view)
+            : VK_NULL_HANDLE;
+        VK_EnhancedFX_BindSceneViews(ctx, ctx->current_frame, fx_color_view, fx_depth_view);
+
+        VkRenderPassBeginInfo fx_info = render_info;
+        fx_info.renderPass = ctx->scene_single_sample_active
+            ? ctx->scene_single_sample_load_render_pass
+            : ctx->scene_load_render_pass;
+        vkCmdBeginRenderPass(cmd, &fx_info, VK_SUBPASS_CONTENTS_INLINE);
+        if (fx_has_distort) {
+            VK_EnhancedFX_RecordDistortion(cmd, &ctx->scene_extent);
+        }
+        if (fx_has_particles) {
+            VK_EnhancedFX_RecordFX(cmd, &ctx->scene_extent);
+        }
+        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
+            VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+        }
+        vkCmdEndRenderPass(cmd);
     }
 
     if (liquid_refraction && bloom_emission && draw_entities &&
@@ -8357,6 +8443,7 @@ static void VK_DestroyContext(void)
     }
 
     VK_Debug_Shutdown(ctx);
+    VK_EnhancedFX_Shutdown(ctx);
     VK_Entity_Shutdown(ctx);
     VK_PostProcess_Shutdown(ctx);
     VK_Volumetrics_Shutdown(ctx);
@@ -8748,6 +8835,7 @@ static bool VK_R_Init(bool total)
                 !VK_PostProcess_Init(ctx) ||
                 !VK_World_Init(ctx) ||
                 !VK_Entity_Init(ctx) ||
+                !VK_EnhancedFX_Init(ctx) ||
                 !VK_Debug_Init(ctx)) {
                 Com_EPrintf("VK_R_Init(false): failed to reinitialize Vulkan media subsystems\n");
                 return false;
@@ -8901,6 +8989,17 @@ static bool VK_R_Init(bool total)
     }
     VK_INIT_LOG_STEP("Entity_Init");
 
+    if (!VK_EnhancedFX_Init(&vk_state.ctx)) {
+        VK_Entity_Shutdown(&vk_state.ctx);
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
+        VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
+        VK_DestroyContext();
+        vid->shutdown();
+        return false;
+    }
+    VK_INIT_LOG_STEP("EnhancedFX_Init");
+
     if (!VK_Debug_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
@@ -8970,6 +9069,7 @@ static void VK_R_Shutdown(bool total)
             }
             VK_Shadow_Shutdown(ctx);
             VK_Debug_Shutdown(ctx);
+            VK_EnhancedFX_Shutdown(ctx);
             VK_Entity_Shutdown(ctx);
             VK_PostProcess_Shutdown(ctx);
             VK_Volumetrics_Shutdown(ctx);

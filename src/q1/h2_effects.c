@@ -15,6 +15,7 @@ version.
 #include "q1/h2_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_net.h"
+#include "client/enhanced_effects.h"
 #include "common/common.h"
 #include "common/math.h"
 #include "common/sizebuf.h"
@@ -253,27 +254,48 @@ void H2_CL_ParseStartEffectMsg(sizebuf_t *msg)
             break;
         case H2_CE_REDSPARK:
         case H2_CE_RED_FLASH:
-            Q1_CL_BloodEffect(org, vec3_origin, 16);
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                CL_EnhancedFX_SpawnImpact(org, up, CL_FX_IMPACT_BLOOD, 0xe8, 24, 0);
+            } else {
+                Q1_CL_BloodEffect(org, vec3_origin, 16);
+            }
             Q1_CL_CustomFlash(org, 160.0f, 0.25f, (vec3_t){ 1.0f, 0.25f, 0.2f });
             break;
         case H2_CE_GREENSPARK:
         case H2_CE_ACID_HIT:
         case H2_CE_ACID_SPLAT:
         case H2_CE_ACID_EXPL:
-            Q1_CL_RunParticleEffect(org, vec3_origin, 272 & 0xff, 24);
+            if (R_EnhancedFX_IsEnabled()) {
+                static const float acid_rgb[3] = { 0.28f, 1.0f, 0.25f };
+                CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_CUSTOM_RGB, 0.85f, acid_rgb);
+            } else {
+                Q1_CL_RunParticleEffect(org, vec3_origin, 272 & 0xff, 24);
+            }
             Q1_CL_CustomFlash(org, 160.0f, 0.3f, (vec3_t){ 0.25f, 1.0f, 0.25f });
             break;
         case H2_CE_TELEPORTERPUFFS:
-            Q1_CL_TeleportSplash(org);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnTeleporter(org, CL_FX_TELEPORT_PLAYER);
+            else
+                Q1_CL_TeleportSplash(org);
             break;
         case H2_CE_BLUE_EXPLOSION:
         case H2_CE_MAGIC_MISSILE_EXPLOSION:
         case H2_CE_LBALL_EXPL:
         case H2_CE_LSHOCK:
-            Q1_CL_ExplosionRGB(org, (vec3_t){ 0.3f, 0.6f, 1.0f });
+            if (R_EnhancedFX_IsEnabled()) {
+                static const float magic_rgb[3] = { 0.30f, 0.60f, 1.0f };
+                CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_CUSTOM_RGB, 1.0f, magic_rgb);
+            } else {
+                Q1_CL_ExplosionRGB(org, (vec3_t){ 0.3f, 0.6f, 1.0f });
+            }
             break;
         default:
-            Q1_CL_ParticleExplosion(org);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_ROCKET, 0.95f, NULL);
+            else
+                Q1_CL_ParticleExplosion(org);
             break;
         }
         break;

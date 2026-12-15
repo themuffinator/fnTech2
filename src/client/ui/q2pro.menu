@@ -156,6 +156,7 @@ begin effects
     action "volumetric lighting & fog..." pushmenu effects_volumetrics
     action "PBR materials & models..." pushmenu effects_materials
     action "water & optical liquids..." pushmenu effects_liquids
+    action "enhanced effects & gore..." pushmenu effects_enhanced
     action "HDR, color & post-process..." pushmenu effects_post
     blank
     section "Style, Visibility & Classic FX"
@@ -227,6 +228,15 @@ begin effects_liquids
     values "liquid quality" r_liquid_quality "classic" "low" "medium" "high" "ultra"
     toggle "liquid lightmaps" r_liquid_lightmaps
     toggle "screen warping" gl_waterwarp
+end
+
+begin effects_enhanced
+    title "Enhanced Effects & Gore"
+    values "effects quality" r_effects_quality "classic" "low" "medium" "high" "ultra"
+    toggle "enhanced gore & wet blood" r_effects_gore
+    range "blood decal lifetime" r_effects_gore_lifetime 5 300 5
+    toggle "impact marks & decals" r_decals
+    toggle "team weapon colors" r_team_weapon_colors
 end
 
 begin effects_post

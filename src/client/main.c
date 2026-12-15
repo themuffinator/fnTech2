@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "client/enhanced_effects.h"
+#include "client/liquid_splash.h"
 #include "client/mod_config.h"
 #include "kingpin_client.h"
 #include "client/heretic2_client.h"
@@ -805,6 +807,8 @@ void CL_ClearState(void)
     S_StopAllSounds();
     SCR_StopCinematic();
     CL_ClearEffects();
+    CL_EnhancedFX_Clear();
+    CL_LiquidSplash_Reset();
     CL_ClearTEnts();
     H2_CL_ClearState();
     LOC_FreeLocations();
@@ -3091,6 +3095,7 @@ static void CL_InitLocal(void)
     LOC_Init();
     CL_InitAscii();
     CL_InitEffects();
+    CL_EnhancedFX_Init();
     CL_InitTEnts();
     CL_InitDownloads();
     CL_Wheel_Init();
@@ -4368,6 +4373,7 @@ void CL_Shutdown(void)
     Con_Shutdown();
     Presets_Shutdown();
     SaveUI_Shutdown();
+    CL_EnhancedFX_Shutdown();
     CL_ShutdownRefresh();
     CL_WriteConfig();
     ModCfg_Shutdown();

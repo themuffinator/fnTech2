@@ -18,8 +18,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_tent.c -- client side temporary entities
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
 #include "client/heretic2_client.h"
+#include "client/liquid_splash.h"
 #include "common/aspect.h"
 #include "common/mdfour.h"
 #include "common/game_profile.h"
@@ -593,6 +595,34 @@ void CL_AddMuzzleFX(const vec3_t origin, const vec3_t angles, cl_muzzlefx_t fx, 
     if (!cl_muzzleflashes->integer)
         return;
 
+    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+        cl_fx_muzzle_style_t style = CL_FX_MUZZLE_BULLET;
+        vec3_t tint = { 1.0f, 0.85f, 0.35f };
+        switch (fx) {
+        case MFLASH_BLAST:    style = CL_FX_MUZZLE_BLASTER; VectorSet(tint, 1.0f, 0.90f, 0.25f); break;
+        case MFLASH_MACHN:    style = CL_FX_MUZZLE_BULLET; break;
+        case MFLASH_SHOTG:    style = CL_FX_MUZZLE_SHOTGUN; break;
+        case MFLASH_SHOTG2:   style = CL_FX_MUZZLE_SUPER_SHOTGUN; break;
+        case MFLASH_RAIL:     style = CL_FX_MUZZLE_RAIL; VectorSet(tint, 0.35f, 0.72f, 1.0f); break;
+        case MFLASH_ROCKET:   style = CL_FX_MUZZLE_ROCKET; VectorSet(tint, 1.0f, 0.55f, 0.20f); break;
+        case MFLASH_LAUNCH:   style = CL_FX_MUZZLE_GRENADE; VectorSet(tint, 1.0f, 0.62f, 0.22f); break;
+        case MFLASH_BFG:      style = CL_FX_MUZZLE_BFG; VectorSet(tint, 0.25f, 1.0f, 0.30f); break;
+        case MFLASH_BOOMER:   style = CL_FX_MUZZLE_RIPPER; VectorSet(tint, 1.0f, 0.50f, 0.42f); break;
+        case MFLASH_ETF_RIFLE:style = CL_FX_MUZZLE_FLECHETTE; VectorSet(tint, 0.95f, 0.75f, 0.20f); break;
+        case MFLASH_BEAMER:   style = CL_FX_MUZZLE_HEATBEAM; VectorSet(tint, 1.0f, 0.92f, 0.40f); break;
+        case MFLASH_DIST:     style = CL_FX_MUZZLE_DISRUPTOR; VectorSet(tint, 0.55f, 0.20f, 0.90f); break;
+        default: break;
+        }
+        if (skin == 1) VectorSet(tint, 0.20f, 1.0f, 0.25f);
+        else if (skin == 2) VectorSet(tint, 0.25f, 0.55f, 1.0f);
+        vec3_t fwd;
+        AngleVectors(angles, fwd, NULL, NULL);
+        CL_EnhancedFX_SpawnMuzzleFlash(mz.entity, 0, origin, fwd, style, tint,
+                                       Q_clipf(scale * 0.085f, 0.65f, 2.5f),
+                                       CL_FX_MUZZLE_THIRD_PERSON);
+        return;
+    }
+
     Q_assert(fx < q_countof(cl_mod_muzzles));
 
     if (!cl_mod_muzzles[fx])
@@ -1050,6 +1080,9 @@ static void CL_AddBeams(void)
         else
             VectorAdd(b->start, b->offset, org);
 
+        if (R_EnhancedFX_IsEnabled() && b->model == cl_mod_lightning) {
+            CL_EnhancedFX_UpdateLightningBeam(i + 1, org, b->end);
+        }
         CL_DrawBeam(org, b->end, b->model_len, b->model);
     }
 }
@@ -1142,8 +1175,15 @@ static void CL_AddPlayerBeams(void)
             vectoangles2(dist, angles);
 
             // if it's the heatbeam, draw the particle effect
-            if (b->model == cl_mod_heatbeam && !sv_paused->integer)
-                CL_Heatbeam(org, dist);
+            if (b->model == cl_mod_heatbeam && !sv_paused->integer) {
+                if (R_EnhancedFX_IsEnabled()) {
+                    vec3_t bend;
+                    VectorAdd(org, dist, bend);
+                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, bend, 0xe0, 1.0f, true);
+                } else {
+                    CL_Heatbeam(org, dist);
+                }
+            }
 
             framenum = 1;
         } else {
@@ -1474,15 +1514,19 @@ void CL_ParseTEnt(void)
     explosion_t *ex;
     int r;
 
+    const bool efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
+
     switch (te.type) {
     case TE_BLOOD:          // bullet hitting flesh
         if (!(cl_disable_particles->integer & NOPART_BLOOD)) {
             if (Com_GameIsBlendo())
                 CL_BlendoBloodHit(te.pos1, te.dir, false, 6);
+            else if (efx_on)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLOOD, 0xe8, 60, 0);
             else
                 CL_ParticleEffect(te.pos1, te.dir, 0xe8, 60);
         }
-        if (!Com_GameIsBlendo()) {
+        if (!Com_GameIsBlendo() && !(efx_on && R_EnhancedFX_GoreEnabled())) {
             vec3_t back_pos;
             VectorMA(te.pos1, -24.0f, te.dir, back_pos);
             CL_AddCombatDecal(back_pos, te.dir, 14.0f + frand() * 6.0f,
@@ -1512,15 +1556,27 @@ void CL_ParseTEnt(void)
             }
             break;
         }
-        if (te.type == TE_GUNSHOT)
-            CL_ParticleEffect(te.pos1, te.dir, 0, 40);
-        else
-            CL_ParticleEffect(te.pos1, te.dir, 0xe0, 6);
+        if (efx_on) {
+            if (te.type == TE_GUNSHOT)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_GUNSHOT, 0, 40, 0);
+            else
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPARKS, 0xe0, 12,
+                                          te.type == TE_BULLET_SPARKS ? 1 : 0);
+        } else {
+            if (te.type == TE_GUNSHOT)
+                CL_ParticleEffect(te.pos1, te.dir, 0, 40);
+            else
+                CL_ParticleEffect(te.pos1, te.dir, 0xe0, 6);
+        }
 
         if (te.type != TE_SPARKS) {
-            CL_SmokeAndFlash(te.pos1);
-            CL_AddCombatDecal(te.pos1, te.dir, 4.5f + frand() * 1.5f,
-                              R_DECAL_BULLET, COLOR_WHITE);
+            if (efx_on) {
+                CL_EnhancedFX_StampImpactDecal(te.pos1, te.dir, R_IMPACT_DECAL_BULLET, NULL);
+            } else {
+                CL_SmokeAndFlash(te.pos1);
+                CL_AddCombatDecal(te.pos1, te.dir, 4.5f + frand() * 1.5f,
+                                  R_DECAL_BULLET, COLOR_WHITE);
+            }
 
             // impact sound
             r = Q_rand() & 15;
@@ -1535,10 +1591,16 @@ void CL_ParseTEnt(void)
 
     case TE_SCREEN_SPARKS:
     case TE_SHIELD_SPARKS:
-        if (te.type == TE_SCREEN_SPARKS)
-            CL_ParticleEffect(te.pos1, te.dir, 0xd0, 40);
-        else
-            CL_ParticleEffect(te.pos1, te.dir, 0xb0, 40);
+        if (efx_on) {
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SHIELD,
+                                      te.type == TE_SCREEN_SPARKS ? 0xd0 : 0xb0, 40,
+                                      te.type == TE_SCREEN_SPARKS ? 0 : 1);
+        } else {
+            if (te.type == TE_SCREEN_SPARKS)
+                CL_ParticleEffect(te.pos1, te.dir, 0xd0, 40);
+            else
+                CL_ParticleEffect(te.pos1, te.dir, 0xb0, 40);
+        }
         //FIXME : replace or remove this sound
         S_StartSound(te.pos1, 0, 257, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
@@ -1550,10 +1612,15 @@ void CL_ParseTEnt(void)
             CL_BlendoSparkParticles(te.pos1, te.dir, 200, 100, 10, 8);
             break;
         }
-        CL_ParticleEffect(te.pos1, te.dir, 0, 20);
-        CL_SmokeAndFlash(te.pos1);
-        CL_AddCombatDecal(te.pos1, te.dir, 4.0f + frand() * 1.5f,
-                          R_DECAL_BULLET, COLOR_WHITE);
+        if (efx_on) {
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SHOTGUN, 0, 20, 0);
+            CL_EnhancedFX_StampImpactDecal(te.pos1, te.dir, R_IMPACT_DECAL_PELLET, NULL);
+        } else {
+            CL_ParticleEffect(te.pos1, te.dir, 0, 20);
+            CL_SmokeAndFlash(te.pos1);
+            CL_AddCombatDecal(te.pos1, te.dir, 4.0f + frand() * 1.5f,
+                              R_DECAL_BULLET, COLOR_WHITE);
+        }
         break;
 
     case TE_SPLASH:         // bullet hitting water
@@ -1625,9 +1692,31 @@ void CL_ParseTEnt(void)
             break;
         }
         if (cl.csr.extended && te.color == SPLASH_ELECTRIC_N64) {
-            CL_ParticleEffect(te.pos1, te.dir, 0x6c, te.count / 2);
-            CL_ParticleEffect(te.pos1, te.dir, 0xb0, (te.count + 1) / 2);
+            if (efx_on) {
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPARKS, 0x6c, te.count, 2);
+            } else {
+                CL_ParticleEffect(te.pos1, te.dir, 0x6c, te.count / 2);
+                CL_ParticleEffect(te.pos1, te.dir, 0xb0, (te.count + 1) / 2);
+            }
             te.color = SPLASH_SPARKS;
+        } else if (efx_on) {
+            if (te.color == SPLASH_BLUE_WATER || te.color == SPLASH_BROWN_WATER ||
+                te.color == SPLASH_SLIME || te.color == SPLASH_LAVA) {
+                int lkind = (te.color == SPLASH_SLIME) ? CL_LIQUID_SLIME :
+                            (te.color == SPLASH_LAVA) ? CL_LIQUID_LAVA : CL_LIQUID_WATER;
+                CL_EnhancedFX_SpawnLiquidSplash(te.pos1, te.dir, vec3_origin, lkind,
+                                                te.color == SPLASH_BROWN_WATER,
+                                                Q_clipf((float)te.count / 24.0f, 0.45f, 1.4f),
+                                                te.color == SPLASH_LAVA, false);
+                CL_LiquidSplash_PlayHitscanSound(te.pos1, te.color, te.count, cl.time * 0.001f);
+            } else if (te.color == SPLASH_BLOOD) {
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLOOD, 0xe8, te.count, 0);
+            } else if (te.color == SPLASH_SPARKS) {
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPARKS, 0xe0, te.count, 0);
+            } else {
+                r = (te.color >= q_countof(splash_color)) ? 0x00 : splash_color[te.color];
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPLASH, r, te.count, te.color);
+            }
         } else {
             if (te.color >= q_countof(splash_color))
                 r = 0x00;
@@ -1652,7 +1741,13 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_LASER_SPARKS:
-        CL_ParticleEffect2(te.pos1, te.dir, te.color, te.count);
+        if (efx_on) {
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir,
+                                      Com_GameIsPaintball2() ? CL_FX_IMPACT_PAINT : CL_FX_IMPACT_SPARKS,
+                                      te.color, te.count, 1);
+        } else {
+            CL_ParticleEffect2(te.pos1, te.dir, te.color, te.count);
+        }
         if (Com_GameIsPaintball2()) {
             if (te.count == 16 || te.count == 15) {
                 int texnum = 1; // blue default
@@ -1692,7 +1787,11 @@ void CL_ParseTEnt(void)
                 S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
             break;
         }
-        CL_BlasterParticles(te.pos1, te.pos2);
+        if (efx_on) {
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.pos2, CL_FX_IMPACT_BLASTER, 0xb0, 32, 2);
+        } else {
+            CL_BlasterParticles(te.pos1, te.pos2);
+        }
         break;
 
     case TE_BLUEHYPERBLASTER_2: // fixed version
@@ -1729,28 +1828,40 @@ void CL_ParseTEnt(void)
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
         dirtoangles(ex->ent.angles);
-        ex->type = ex_misc;
+        ex->type = efx_on ? ex_light : ex_misc;
         ex->ent.flags = RF_FULLBRIGHT | RF_TRANSLUCENT | RF_NOSHADOW;
         ex->light = 150;
         switch (te.type) {
         case TE_BLASTER:
-            CL_BlasterParticles(te.pos1, te.dir);
+            if (efx_on)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLASTER, 0xe0, 40, 0);
+            else
+                CL_BlasterParticles(te.pos1, te.dir);
             ex->lightcolor[0] = 1;
             ex->lightcolor[1] = 1;
             ex->light = 200;
             break;
         case TE_BLASTER2:
-            CL_BlasterParticles2(te.pos1, te.dir, 0xd0);
+            if (efx_on)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLASTER, 0xd0, 40, 1);
+            else
+                CL_BlasterParticles2(te.pos1, te.dir, 0xd0);
             ex->ent.skinnum = 1;
             ex->lightcolor[1] = 1;
             break;
         case TE_FLECHETTE:
-            CL_BlasterParticles2(te.pos1, te.dir, 0x6f);  // 75
+            if (efx_on)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_FLECHETTE, 0x6f, 32, 0);
+            else
+                CL_BlasterParticles2(te.pos1, te.dir, 0x6f);  // 75
             ex->ent.skinnum = 2;
             VectorSet(ex->lightcolor, 0.19f, 0.41f, 0.75f);
             break;
         case TE_BLUEHYPERBLASTER_2:
-            CL_BlasterParticles2(te.pos1, te.dir, 0xb0);
+            if (efx_on)
+                CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLASTER, 0xb0, 40, 2);
+            else
+                CL_BlasterParticles2(te.pos1, te.dir, 0xb0);
             ex->ent.skinnum = 2;
             VectorSet(ex->lightcolor, 0.0f, 0.0f, 1.0f);
             break;
@@ -1758,15 +1869,25 @@ void CL_ParseTEnt(void)
         ex->start = cl.servertime - CL_FRAMETIME;
         ex->ent.model = cl_mod_explode;
         ex->frames = 4;
-        CL_AddCombatDecal(te.pos1, te.dir, 8.5f + frand() * 2.5f,
-                          R_DECAL_BLASTER, COLOR_WHITE);
+        if (efx_on) {
+            r_impact_decal_kind_t dkind = (te.type == TE_FLECHETTE)
+                ? R_IMPACT_DECAL_FLECHETTE : R_IMPACT_DECAL_BLASTER;
+            CL_EnhancedFX_StampImpactDecal(te.pos1, te.dir, dkind, ex->lightcolor);
+        } else {
+            CL_AddCombatDecal(te.pos1, te.dir, 8.5f + frand() * 2.5f,
+                              R_DECAL_BLASTER, COLOR_WHITE);
+        }
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
     case TE_RAILTRAIL:          // railgun effect
     case TE_RAILTRAIL2:
-        CL_RailTrail();
-        {
+        if (efx_on) {
+            CL_EnhancedFX_SpawnRailTrail(te.pos1, te.pos2, te.type == TE_RAILTRAIL2, NULL);
+            CL_LiquidSplash_RailSegment(te.pos1, te.pos2, cl.time * 0.001f);
+            CL_EnhancedFX_StampRailDecal(te.pos1, te.pos2, NULL);
+        } else {
+            CL_RailTrail();
             vec3_t rail_dir;
             VectorSubtract(te.pos1, te.pos2, rail_dir);
             if (VectorNormalize(rail_dir) > 0.01f) {
@@ -1794,11 +1915,18 @@ void CL_ParseTEnt(void)
         ex = CL_PlainExplosion();
         ex->frames = 19;
         ex->baseframe = 30;
-        if (cl_disable_explosions->integer & NOEXP_GRENADE)
+        if (efx_on || (cl_disable_explosions->integer & NOEXP_GRENADE))
             ex->type = ex_light;
 
-        if (!(cl_disable_particles->integer & NOPART_GRENADE_EXPLOSION))
+        if (efx_on) {
+            static const float eglow[3] = { 1.0f, 0.45f, 0.10f };
+            CL_EnhancedFX_SpawnExplosion(te.pos1,
+                                         te.type == TE_GRENADE_EXPLOSION_WATER ? CL_FX_EXPLO_WATER : CL_FX_EXPLO_GRENADE,
+                                         1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_EXPLOSION, eglow);
+        } else if (!(cl_disable_particles->integer & NOPART_GRENADE_EXPLOSION)) {
             CL_ExplosionParticles(te.pos1);
+        }
 
         if (cl_dlight_hacks->integer & DLHACK_SMALLER_EXPLOSION)
             ex->light = 200;
@@ -1824,7 +1952,13 @@ void CL_ParseTEnt(void)
         ex->baseframe = 30;
         if (te.type == TE_EXPLOSION2_NL)
             ex->light = 0;
-        CL_ExplosionParticles(te.pos1);
+        if (efx_on) {
+            ex->type = ex_light;
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_GRENADE, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_EXPLOSION, NULL);
+        } else {
+            CL_ExplosionParticles(te.pos1);
+        }
         S_StartSound(te.pos1, 0, 0, cl_sfx_grenexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.85f);
         break;
@@ -1844,11 +1978,20 @@ void CL_ParseTEnt(void)
             break;
         }
         ex = CL_PlainExplosion();
-        if (cl_disable_explosions->integer & NOEXP_ROCKET)
+        if (efx_on || (cl_disable_explosions->integer & NOEXP_ROCKET))
             ex->type = ex_light;
 
-        if (!(cl_disable_particles->integer & NOPART_ROCKET_EXPLOSION))
-            CL_ExplosionParticles(te.pos1);
+        if (efx_on) {
+            static const float rglow[3] = { 1.0f, 0.42f, 0.08f };
+            CL_EnhancedFX_SpawnExplosion(te.pos1,
+                                         te.type == TE_ROCKET_EXPLOSION_WATER ? CL_FX_EXPLO_WATER : CL_FX_EXPLO_ROCKET,
+                                         1.05f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_EXPLOSION, rglow);
+        } else {
+            if (!(cl_disable_particles->integer & NOPART_ROCKET_EXPLOSION))
+                CL_ExplosionParticles(te.pos1);
+            CL_AddExplosionDecals(te.pos1, 32.0f);
+        }
 
         if (cl_dlight_hacks->integer & DLHACK_SMALLER_EXPLOSION)
             ex->light = 200;
@@ -1857,7 +2000,6 @@ void CL_ParseTEnt(void)
             S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
         else
             S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
-        CL_AddExplosionDecals(te.pos1, 32.0f);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 720.0f, 1.0f);
         break;
 
@@ -1875,8 +2017,15 @@ void CL_ParseTEnt(void)
         ex = CL_PlainExplosion();
         if (te.type == TE_EXPLOSION1_NL)
             ex->light = 0;
-        CL_ExplosionParticles(te.pos1);
-        CL_AddExplosionDecals(te.pos1, 30.0f);
+        if (efx_on) {
+            static const float eglow[3] = { 1.0f, 0.45f, 0.12f };
+            ex->type = ex_light;
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_EXPLOSION, eglow);
+        } else {
+            CL_ExplosionParticles(te.pos1);
+            CL_AddExplosionDecals(te.pos1, 30.0f);
+        }
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 680.0f, 0.92f);
         break;
@@ -1886,7 +2035,11 @@ void CL_ParseTEnt(void)
             CL_BlendoWaterfallParticles(te.pos1);
             break;
         }
-        CL_PlainExplosion();
+        ex = CL_PlainExplosion();
+        if (efx_on) {
+            ex->type = ex_light;
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_PLAIN, 0.95f, NULL);
+        }
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.85f);
         break;
@@ -1900,33 +2053,69 @@ void CL_ParseTEnt(void)
             break;
         }
         ex = CL_PlainExplosion();
-        ex->ent.model = cl_mod_explo4;
-        VectorSet(ex->ent.scale, 2.0f, 2.0f, 2.0f);
+        if (efx_on) {
+            static const float bglow[3] = { 1.0f, 0.48f, 0.10f };
+            ex->type = ex_light;
+            ex->light = 520;
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_BIG, 1.65f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_BIG_EXPLOSION, bglow);
+        } else {
+            ex->ent.model = cl_mod_explo4;
+            VectorSet(ex->ent.scale, 2.0f, 2.0f, 2.0f);
+        }
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 900.0f, 1.0f);
         break;
 
     case TE_BFG_EXPLOSION:
-        CL_BFGExplosion(te.pos1);
+        if (efx_on) {
+            static const float bfgglow[3] = { 0.25f, 1.0f, 0.25f };
+            CL_ColorFlash(te.pos1, 0, 420, 0.15f, 1.0f, 0.20f);
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_BFG, 1.15f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_BFG, bfgglow);
+        } else {
+            CL_BFGExplosion(te.pos1);
+        }
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 760.0f, 0.95f);
         break;
 
     case TE_BFG_BIGEXPLOSION:
-        CL_BFGExplosionParticles(te.pos1);
+        if (efx_on) {
+            static const float bfgglow[3] = { 0.25f, 1.0f, 0.25f };
+            CL_ColorFlash(te.pos1, 0, 560, 0.15f, 1.0f, 0.20f);
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_BFG, 1.60f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(te.pos1, R_IMPACT_DECAL_BFG, bfgglow);
+        } else {
+            CL_BFGExplosionParticles(te.pos1);
+        }
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 960.0f, 1.0f);
         break;
 
     case TE_BFG_LASER:
-        CL_ParseLaser(0xd0d1d2d3);
+        if (efx_on) {
+            static const float bfg_rgb[3] = { 0.28f, 1.0f, 0.35f };
+            CL_EnhancedFX_UpdateColoredLightningBeam(0x4000 + (Q_rand() & 63), te.pos1, te.pos2, bfg_rgb);
+        } else {
+            CL_ParseLaser(0xd0d1d2d3);
+        }
         break;
 
     case TE_BFG_ZAP:
-        CL_ParseLaser(0xd0d1d2d3);
-        CL_BFGExplosion(te.pos2);
+        if (efx_on) {
+            static const float bfg_rgb[3] = { 0.28f, 1.0f, 0.35f };
+            CL_EnhancedFX_UpdateColoredLightningBeam(0x4100 + (Q_rand() & 63), te.pos1, te.pos2, bfg_rgb);
+            CL_EnhancedFX_SpawnExplosion(te.pos2, CL_FX_EXPLO_BFG, 0.85f, NULL);
+        } else {
+            CL_ParseLaser(0xd0d1d2d3);
+            CL_BFGExplosion(te.pos2);
+        }
         break;
 
     case TE_BUBBLETRAIL:
-        CL_BubbleTrail(te.pos1, te.pos2);
+        if (efx_on)
+            CL_EnhancedFX_SpawnBubbleTrail(te.pos1, te.pos2, false);
+        else
+            CL_BubbleTrail(te.pos1, te.pos2);
         break;
 
     case TE_PARASITE_ATTACK:
@@ -1937,7 +2126,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_BOSSTPORT:          // boss teleporting to station
-        CL_BigTeleportParticles(te.pos1);
+        if (efx_on)
+            CL_EnhancedFX_SpawnTeleporter(te.pos1, CL_FX_TELEPORT_BOSS);
+        else
+            CL_BigTeleportParticles(te.pos1);
         S_StartSound(te.pos1, 0, 0, S_RegisterSound("misc/bigtele.wav"), 1, ATTN_NONE, 0);
         break;
 
@@ -1947,11 +2139,14 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_WELDING_SPARKS:
-        CL_ParticleEffect2(te.pos1, te.dir, te.color, te.count);
+        if (efx_on)
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_WELDING, te.color, te.count, 0);
+        else
+            CL_ParticleEffect2(te.pos1, te.dir, te.color, te.count);
 
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
-        ex->type = ex_flash;
+        ex->type = efx_on ? ex_light : ex_flash;
         // note to self
         // we need a better no draw flag
         ex->ent.flags = RF_BEAM | RF_NOSHADOW;
@@ -1965,12 +2160,17 @@ void CL_ParseTEnt(void)
     case TE_GREENBLOOD:
         if (Com_GameIsBlendo())
             CL_BlendoBloodHit(te.pos1, te.dir, true, 5);
+        else if (efx_on)
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_GREENBLOOD, 0xdf, 30, 0);
         else
             CL_ParticleEffect2(te.pos1, te.dir, 0xdf, 30);
         break;
 
     case TE_TUNNEL_SPARKS:
-        CL_ParticleEffect3(te.pos1, te.dir, te.color, te.count);
+        if (efx_on)
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPARKS, te.color, te.count, 1);
+        else
+            CL_ParticleEffect3(te.pos1, te.dir, te.color, te.count);
         break;
 
     case TE_LIGHTNING:
@@ -1993,7 +2193,11 @@ void CL_ParseTEnt(void)
                 S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
             break;
         }
-        CL_PlainExplosion();
+        ex = CL_PlainExplosion();
+        if (efx_on) {
+            ex->type = ex_light;
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_PLAIN, 0.95f, NULL);
+        }
         break;
 
     case TE_FLASHLIGHT:
@@ -2001,7 +2205,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_FORCEWALL:
-        CL_ForceWall(te.pos1, te.pos2, te.color);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, te.pos2, CL_FX_SPECIAL_FORCEWALL, te.color, 16, 1.0f, 0.0f);
+        else
+            CL_ForceWall(te.pos1, te.pos2, te.color);
         break;
 
     case TE_HEATBEAM:
@@ -2015,16 +2222,22 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_HEATBEAM_SPARKS:
-        if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
+        if (Com_GameIsBlendo() && Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
             CL_BlendoHeartParticles(te.pos1, te.dir);
             break;
         }
-        CL_ParticleSteamEffect(te.pos1, te.dir, 0x8, 50, 60);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, te.dir, CL_FX_SPECIAL_STEAM, 0x8, 50, 60.0f, 0.0f);
+        else
+            CL_ParticleSteamEffect(te.pos1, te.dir, 0x8, 50, 60);
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
     case TE_HEATBEAM_STEAM:
-        CL_ParticleSteamEffect(te.pos1, te.dir, 0xE0, 20, 60);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, te.dir, CL_FX_SPECIAL_STEAM, 0xE0, 20, 60.0f, 0.0f);
+        else
+            CL_ParticleSteamEffect(te.pos1, te.dir, 0xE0, 20, 60);
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
@@ -2033,20 +2246,28 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_BUBBLETRAIL2:
-        CL_BubbleTrail2(te.pos1, te.pos2, 8);
+        if (efx_on)
+            CL_EnhancedFX_SpawnBubbleTrail(te.pos1, te.pos2, true);
+        else
+            CL_BubbleTrail2(te.pos1, te.pos2, 8);
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
     case TE_MOREBLOOD:
         if (Com_GameIsBlendo())
             CL_BlendoBloodHit(te.pos1, te.dir, false, 16);
+        else if (efx_on)
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_BLOOD, 0xe8, 200, 1);
         else
             CL_ParticleEffect(te.pos1, te.dir, 0xe8, 250);
         break;
 
     case TE_CHAINFIST_SMOKE:
         VectorSet(te.dir, 0, 0, 1);
-        CL_ParticleSmokeEffect(te.pos1, te.dir, 0, 20, 20);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, te.dir, CL_FX_SPECIAL_CHAINFIST_SMOKE, 0, 20, 20.0f, 0.0f);
+        else
+            CL_ParticleSmokeEffect(te.pos1, te.dir, 0, 20, 20);
         break;
 
     case TE_ELECTRIC_SPARKS:
@@ -2054,44 +2275,63 @@ void CL_ParseTEnt(void)
             CL_BlendoElectricSparks(te.pos1, te.dir);
             break;
         }
-        CL_ParticleEffect(te.pos1, te.dir, 0x75, 40);
+        if (efx_on)
+            CL_EnhancedFX_SpawnImpact(te.pos1, te.dir, CL_FX_IMPACT_SPARKS, 0x75, 40, 2);
+        else
+            CL_ParticleEffect(te.pos1, te.dir, 0x75, 40);
         //FIXME : replace or remove this sound
         S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
     case TE_TRACKER_EXPLOSION:
         CL_ColorFlash(te.pos1, 0, 150, -1, -1, -1);
-        CL_ColorExplosionParticles(te.pos1, 0, 1);
+        if (efx_on)
+            CL_EnhancedFX_SpawnExplosion(te.pos1, CL_FX_EXPLO_TRACKER, 1.0f, NULL);
+        else
+            CL_ColorExplosionParticles(te.pos1, 0, 1);
         S_StartSound(te.pos1, 0, 0, cl_sfx_disrexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.80f);
         break;
 
     case TE_TELEPORT_EFFECT:
     case TE_DBALL_GOAL:
-        CL_TeleportParticles(te.pos1);
+        if (efx_on)
+            CL_EnhancedFX_SpawnTeleporter(te.pos1, CL_FX_TELEPORT_PLAYER);
+        else
+            CL_TeleportParticles(te.pos1);
         break;
 
     case TE_WIDOWBEAMOUT:
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, vec3_origin, CL_FX_SPECIAL_WIDOW_BEAMOUT, 0, 32, 1.0f, 0.0f);
         CL_ParseWidow();
         break;
 
     case TE_NUKEBLAST:
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, vec3_origin, CL_FX_SPECIAL_NUKEBLAST, 0, 64, 2.0f, 0.0f);
         CL_ParseNuke();
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 1400.0f, 1.0f);
         break;
 
     case TE_WIDOWSPLASH:
-        CL_WidowSplash();
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, vec3_origin, CL_FX_SPECIAL_WIDOW_SPLASH, 0, 48, 1.4f, 0.0f);
+        else
+            CL_WidowSplash();
         break;
 
     case TE_BERSERK_SLAM:
-        CL_BerserkSlamParticles(te.pos1, te.dir);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(te.pos1, te.dir, CL_FX_SPECIAL_BERSERK_SLAM, 0, 48, 1.2f, 0.0f);
+        else
+            CL_BerserkSlamParticles(te.pos1, te.dir);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 520.0f, 0.85f);
 
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
         dirtoangles(ex->ent.angles);
-        ex->type = ex_misc;
+        ex->type = efx_on ? ex_light : ex_misc;
         ex->ent.model = cl_mod_explode;
         ex->ent.flags = RF_FULLBRIGHT | RF_TRANSLUCENT | RF_NOSHADOW;
         VectorSet(ex->ent.scale, 3.0f, 3.0f, 3.0f);

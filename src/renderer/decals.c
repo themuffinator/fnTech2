@@ -215,6 +215,123 @@ bool R_Decal_ClipToConvexFace(const vec3_t impact_origin,
     return true;
 }
 
+bool R_Decal_ClipToConvexFaceAniso(const vec3_t impact_origin,
+                                   const vec3_t impact_normal,
+                                   const vec3_t tangent_u,
+                                   const vec3_t bitangent_v,
+                                   float radius_u,
+                                   float radius_v,
+                                   const vec3_t face_normal,
+                                   float face_dist,
+                                   const vec3_t *face_verts,
+                                   int face_num_verts,
+                                   vec3_t *out_verts,
+                                   vec2_t *out_uvs,
+                                   int max_out,
+                                   int *out_count)
+{
+    if (!impact_origin || !impact_normal || !tangent_u || !bitangent_v ||
+        !face_normal || !face_verts || !out_verts || !out_uvs || !out_count ||
+        face_num_verts < 3 || radius_u <= 0.1f || radius_v <= 0.1f || max_out < 3) {
+        return false;
+    }
+
+    *out_count = 0;
+
+    const float align = DotProduct(face_normal, impact_normal);
+    if (align < 0.25f)
+        return false;
+
+    const float max_r = max(radius_u, radius_v);
+    const float plane_delta = DotProduct(impact_origin, face_normal) - face_dist;
+    if (fabsf(plane_delta) > max_r * 0.75f + 2.5f)
+        return false;
+
+    vec3_t center;
+    VectorMA(impact_origin, -plane_delta, face_normal, center);
+
+    /* Project tangent_u onto face plane and orthonormalize bitangent_v */
+    vec3_t right, up;
+    VectorMA(tangent_u, -DotProduct(tangent_u, face_normal), face_normal, right);
+    if (VectorNormalize(right) < 1e-4f) {
+        R_Decal_MakeBasis(face_normal, 0.0f, right, up);
+    } else {
+        VectorMA(bitangent_v, -DotProduct(bitangent_v, face_normal), face_normal, up);
+        VectorMA(up, -DotProduct(up, right), right, up);
+        if (VectorNormalize(up) < 1e-4f) {
+            CrossProduct(face_normal, right, up);
+            VectorNormalize(up);
+        }
+    }
+
+    vec3_t buf_a[R_DECAL_MAX_VERTS_PER_POLY];
+    vec3_t buf_b[R_DECAL_MAX_VERTS_PER_POLY];
+    for (int i = 0; i < 3; i++) {
+        buf_a[0][i] = center[i] - right[i] * radius_u - up[i] * radius_v;
+        buf_a[1][i] = center[i] + right[i] * radius_u - up[i] * radius_v;
+        buf_a[2][i] = center[i] + right[i] * radius_u + up[i] * radius_v;
+        buf_a[3][i] = center[i] - right[i] * radius_u + up[i] * radius_v;
+    }
+    int count = 4;
+
+    vec3_t face_centroid = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < face_num_verts; i++) {
+        VectorAdd(face_centroid, face_verts[i], face_centroid);
+    }
+    VectorScale(face_centroid, 1.0f / (float)face_num_verts, face_centroid);
+
+    vec3_t *src = buf_a;
+    vec3_t *dst = buf_b;
+    for (int i = 0; i < face_num_verts; i++) {
+        const vec3_t *v0 = &face_verts[i];
+        const vec3_t *v1 = &face_verts[(i + 1) % face_num_verts];
+        vec3_t edge, edge_n;
+        VectorSubtract(*v1, *v0, edge);
+        if (VectorLengthSquared(edge) < 1e-6f)
+            continue;
+        CrossProduct(face_normal, edge, edge_n);
+        if (VectorNormalize(edge_n) < 1e-6f)
+            continue;
+        vec3_t to_center;
+        VectorSubtract(face_centroid, *v0, to_center);
+        if (DotProduct(edge_n, to_center) < 0.0f) {
+            VectorNegate(edge_n, edge_n);
+        }
+        const float edge_d = DotProduct(edge_n, *v0);
+        count = R_Decal_ClipPolygonByPlane(src, count, edge_n, edge_d,
+                                           dst, R_DECAL_MAX_VERTS_PER_POLY);
+        if (count < 3)
+            return false;
+        vec3_t *tmp = src;
+        src = dst;
+        dst = tmp;
+    }
+
+    float area2 = 0.0f;
+    for (int i = 1; i + 1 < count; i++) {
+        vec3_t e1, e2, cross;
+        VectorSubtract(src[i], src[0], e1);
+        VectorSubtract(src[i + 1], src[0], e2);
+        CrossProduct(e1, e2, cross);
+        area2 += VectorLength(cross);
+    }
+    if (area2 < 0.05f)
+        return false;
+
+    const int final_count = min(count, max_out);
+    const float inv_2ru = 0.5f / radius_u;
+    const float inv_2rv = 0.5f / radius_v;
+    for (int i = 0; i < final_count; i++) {
+        VectorCopy(src[i], out_verts[i]);
+        vec3_t rel;
+        VectorSubtract(src[i], center, rel);
+        out_uvs[i][0] = DotProduct(rel, right) * inv_2ru + 0.5f;
+        out_uvs[i][1] = DotProduct(rel, up) * inv_2rv + 0.5f;
+    }
+    *out_count = final_count;
+    return true;
+}
+
 void R_Decal_TileUV(r_decal_kind_t kind, float local_u, float local_v,
                     float *out_u, float *out_v)
 {
@@ -230,6 +347,21 @@ void R_Decal_TileUV(r_decal_kind_t kind, float local_u, float local_v,
         *out_u = ((float)col + u) / (float)R_DECAL_ATLAS_COLS;
     if (out_v)
         *out_v = ((float)row + v) / (float)R_DECAL_ATLAS_ROWS;
+}
+
+void R_Decal_Grid4x4TileUV(uint32_t tile, float local_u, float local_v,
+                           float pad_texels, float tile_dim,
+                           float *out_u, float *out_v)
+{
+    uint32_t col = tile & 3u;
+    uint32_t row = (tile >> 2u) & 3u;
+    float pad = tile_dim > 1.0f ? (pad_texels / tile_dim) : 0.004f;
+    float u = pad + Q_clipf(local_u, 0.0f, 1.0f) * (1.0f - 2.0f * pad);
+    float v = pad + Q_clipf(local_v, 0.0f, 1.0f) * (1.0f - 2.0f * pad);
+    if (out_u)
+        *out_u = ((float)col + u) * 0.25f;
+    if (out_v)
+        *out_v = ((float)row + v) * 0.25f;
 }
 
 static float R_Decal_Hash2D(int x, int y, uint32_t seed)
@@ -387,12 +519,14 @@ void R_Decals_Shutdown(void)
 {
     free(r_decal_state.ring);
     memset(&r_decal_state, 0, sizeof(r_decal_state));
+    R_BloodDecals_Clear();
 }
 
 void R_Decals_Clear(void)
 {
     r_decal_state.ring_head = 0;
     r_decal_state.ring_count = 0;
+    R_BloodDecals_Clear();
 }
 
 void R_Decals_SetWorld(const bsp_t *bsp)
@@ -516,7 +650,13 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
             dst->color = color;
             dst->spawn_time = now_time;
             dst->lifetime = lifetime;
+            VectorCopy(origin, dst->origin);
+            dst->radius = radius;
             VectorCopy(fn, dst->normal);
+            VectorClear(dst->glow_rgb);
+            dst->glow_seconds = 0.0f;
+            dst->atlas_tile = 0u;
+            dst->use_enhanced_atlas = false;
             dst->num_verts = (uint32_t)clipped_count;
 
             for (int v = 0; v < clipped_count; v++) {
@@ -628,5 +768,494 @@ uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
         written++;
     }
 
+    return written;
+}
+
+/* =========================================================================
+ * REND-22: Enhanced Multi-Variant Impact Marks + Dedicated PBR Wet-Blood Pool
+ * ========================================================================= */
+
+static uint32_t r_decal_rng = 0x9E3779B9u;
+
+static float R_Decal_Rand01(void)
+{
+    r_decal_rng ^= r_decal_rng << 13u;
+    r_decal_rng ^= r_decal_rng >> 17u;
+    r_decal_rng ^= r_decal_rng << 5u;
+    return (float)(r_decal_rng >> 8u) * (1.0f / 16777216.0f);
+}
+
+typedef struct {
+    uint8_t tile_base;
+    uint8_t variants;
+    float   radius_min;
+    float   radius_max;
+    vec3_t  glow_rgb;
+    float   glow_seconds;
+    r_decal_kind_t legacy_kind;
+} r_impact_style_t;
+
+static const r_impact_style_t k_impact_styles[R_IMPACT_DECAL_KIND_COUNT] = {
+    /* BULLET */        {  0u, 4u,  3.4f,  4.4f, { 0.0f,  0.0f,  0.0f  }, 0.0f, R_DECAL_BULLET  },
+    /* PELLET */        { 13u, 3u,  2.1f,  2.8f, { 0.0f,  0.0f,  0.0f  }, 0.0f, R_DECAL_BULLET  },
+    /* FLECHETTE */     { 13u, 3u,  1.8f,  2.3f, { 0.0f,  0.0f,  0.0f  }, 0.0f, R_DECAL_BULLET  },
+    /* BLASTER */       {  8u, 2u,  5.0f,  6.2f, { 1.0f,  0.72f, 0.22f }, 1.2f, R_DECAL_BLASTER },
+    /* RAIL */          { 10u, 2u,  7.0f,  8.6f, { 0.45f, 0.65f, 1.0f  }, 1.6f, R_DECAL_RAIL    },
+    /* EXPLOSION */     {  4u, 4u, 32.0f, 40.0f, { 1.0f,  0.50f, 0.12f }, 2.0f, R_DECAL_SCORCH  },
+    /* BIG_EXPLOSION */ {  4u, 4u, 62.0f, 74.0f, { 1.0f,  0.50f, 0.12f }, 3.0f, R_DECAL_SCORCH  },
+    /* BFG */           {  4u, 4u, 36.0f, 44.0f, { 0.35f, 1.0f,  0.32f }, 2.5f, R_DECAL_SCORCH  },
+};
+
+static bool R_Decals_TryCoalesceImpact(const vec3_t origin, r_decal_kind_t legacy_kind,
+                                       float radius, const vec3_t glow_rgb,
+                                       float glow_seconds, float now_time)
+{
+    if (!r_decal_state.ring || r_decal_state.ring_count == 0)
+        return false;
+    const uint32_t cap = r_decal_state.ring_capacity;
+    const uint32_t count = r_decal_state.ring_count;
+    const uint32_t start = (r_decal_state.ring_head + cap - count) % cap;
+    const float merge_dist_sq = (radius * 0.45f) * (radius * 0.45f);
+    for (uint32_t i = 0; i < count; i++) {
+        r_decal_poly_t *p = &r_decal_state.ring[(start + i) % cap];
+        if (p->generation != r_decal_state.world_generation || p->kind != legacy_kind)
+            continue;
+        vec3_t d;
+        VectorSubtract(origin, p->origin, d);
+        if (DotProduct(d, d) <= merge_dist_sq) {
+            p->spawn_time = now_time;
+            if (glow_seconds > 0.0f) {
+                VectorCopy(glow_rgb, p->glow_rgb);
+                p->glow_seconds = glow_seconds;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
+                        r_impact_decal_kind_t kind, const float *glow_rgb,
+                        float now_time)
+{
+    if (!r_decal_state.initialized)
+        R_Decals_Init();
+    if (!r_decals || r_decals->integer <= 0 || !origin || !normal ||
+        kind < 0 || kind >= R_IMPACT_DECAL_KIND_COUNT) {
+        return false;
+    }
+
+    const r_impact_style_t *st = &k_impact_styles[kind];
+    const float radius = st->radius_min + R_Decal_Rand01() * (st->radius_max - st->radius_min);
+    vec3_t use_glow;
+    if (glow_rgb) {
+        VectorCopy(glow_rgb, use_glow);
+    } else {
+        VectorCopy(st->glow_rgb, use_glow);
+    }
+
+    /* Refresh an overlapping mark of the same kind instead of piling up quads */
+    if (R_Decals_TryCoalesceImpact(origin, st->legacy_kind, radius, use_glow,
+                                   st->glow_seconds, now_time)) {
+        return true;
+    }
+
+    uint32_t before_head = r_decal_state.ring_head;
+    uint32_t before_count = r_decal_state.ring_count;
+    float angle = R_Decal_Rand01() * (float)(2.0 * M_PI);
+    R_Decals_Add(origin, normal, radius, angle, st->legacy_kind, COLOR_WHITE, now_time);
+
+    uint32_t added = (r_decal_state.ring_head + r_decal_state.ring_capacity - before_head) %
+                     max(r_decal_state.ring_capacity, 1u);
+    if (added == 0 && r_decal_state.ring_count == before_count)
+        return false;
+
+    const bool use_enhanced = R_EnhancedFX_IsEnabled();
+    const uint8_t tile = (uint8_t)(st->tile_base + (uint32_t)(R_Decal_Rand01() * (float)st->variants) % st->variants);
+    for (uint32_t k = 0; k < added && k < r_decal_state.ring_capacity; k++) {
+        uint32_t slot = (before_head + k) % r_decal_state.ring_capacity;
+        r_decal_poly_t *p = &r_decal_state.ring[slot];
+        VectorCopy(use_glow, p->glow_rgb);
+        p->glow_seconds = st->glow_seconds;
+        p->atlas_tile = tile;
+        p->use_enhanced_atlas = use_enhanced;
+        if (use_enhanced) {
+            /* Remap vertex UVs onto the 4x4 multi-variant impact atlas while preserving local coords */
+            vec3_t right, up;
+            R_Decal_MakeBasis(p->normal, angle, right, up);
+            const float inv_2r = 0.5f / max(radius, 0.1f);
+            for (uint32_t v = 0; v < p->num_verts; v++) {
+                vec3_t rel;
+                VectorSubtract(p->verts[v].pos, origin, rel);
+                float lu = DotProduct(rel, right) * inv_2r + 0.5f;
+                float lv = DotProduct(rel, up) * inv_2r + 0.5f;
+                R_Decal_Grid4x4TileUV(tile, lu, lv, 2.0f, 256.0f,
+                                      &p->verts[v].tc[0], &p->verts[v].tc[1]);
+            }
+        }
+    }
+    return true;
+}
+
+/* ---- Dedicated PBR Wet-Blood Decal Ring Buffer ---- */
+
+#define R_BLOOD_DECAL_HARD_CAP 1024u
+
+typedef struct {
+    uint32_t              generation;
+    vec3_t                center;
+    float                 cull_radius;
+    vec3_t                normal;
+    vec3_t                tangent;
+    float                 tangent_sign;
+    vec3_t                baked_light;
+    float                 spawn_time;
+    float                 lifetime;
+    float                 alpha;
+    uint8_t               tile;
+    uint8_t               seed;
+    uint8_t               style;
+    uint8_t               flags;
+    uint32_t              num_verts;
+    vec3_t                pos[R_DECAL_MAX_VERTS_PER_POLY];
+    vec2_t                atlas_uv[R_DECAL_MAX_VERTS_PER_POLY];
+    vec2_t                local_uv[R_DECAL_MAX_VERTS_PER_POLY];
+} r_blood_decal_poly_t;
+
+typedef struct {
+    r_blood_decal_poly_t *ring;
+    uint32_t              capacity;
+    uint32_t              head;
+    uint32_t              count;
+} r_blood_decal_state_t;
+
+static r_blood_decal_state_t r_blood_state;
+
+typedef struct {
+    uint8_t tile_base;
+    uint8_t variants;
+    float   ru_min, ru_max;
+    float   rv_min, rv_max;
+    float   alpha;
+} r_blood_style_def_t;
+
+static const r_blood_style_def_t k_blood_styles[R_BLOOD_DECAL_STYLE_COUNT] = {
+    /* BURST */   {  0u, 4u,  9.5f, 15.5f,  9.5f, 15.5f, 0.90f },
+    /* STREAK */  {  4u, 3u, 13.5f, 22.0f,  7.5f, 12.0f, 0.88f },
+    /* DRIP */    {  7u, 3u,  9.5f, 14.0f, 14.5f, 22.0f, 0.90f },
+    /* POOL */    { 10u, 3u, 17.0f, 27.0f, 17.0f, 27.0f, 0.93f },
+    /* DROPLET */ { 13u, 2u,  5.0f,  9.0f,  5.0f,  9.0f, 0.86f },
+    /* SKID */    { 15u, 1u, 13.0f, 19.5f,  7.0f, 11.0f, 0.86f },
+};
+
+static void R_BloodDecals_EnsureCapacity(uint32_t cap)
+{
+    if (cap > R_BLOOD_DECAL_HARD_CAP)
+        cap = R_BLOOD_DECAL_HARD_CAP;
+    if (cap == r_blood_state.capacity)
+        return;
+    free(r_blood_state.ring);
+    r_blood_state.ring = NULL;
+    r_blood_state.capacity = 0;
+    r_blood_state.head = 0;
+    r_blood_state.count = 0;
+    if (cap > 0) {
+        r_blood_state.ring = (r_blood_decal_poly_t *)calloc(cap, sizeof(*r_blood_state.ring));
+        if (r_blood_state.ring)
+            r_blood_state.capacity = cap;
+    }
+}
+
+void R_BloodDecals_Clear(void)
+{
+    r_blood_state.head = 0;
+    r_blood_state.count = 0;
+    if (!R_EnhancedFX_IsEnabled()) {
+        free(r_blood_state.ring);
+        r_blood_state.ring = NULL;
+        r_blood_state.capacity = 0;
+    }
+}
+
+uint32_t R_BloodDecals_GetActiveCount(void)
+{
+    return r_blood_state.count;
+}
+
+static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
+                                           const vec3_t origin, const vec3_t normal,
+                                           const vec3_t tan_u, const vec3_t bitan_v,
+                                           float ru, float rv, uint8_t tile,
+                                           r_blood_decal_style_t style, uint32_t flags,
+                                           float alpha, float now_time, float lifetime,
+                                           const vec3_t baked_light, int *emitted)
+{
+    if (!node || *emitted >= 6)
+        return;
+
+    const float max_r = max(ru, rv);
+    if (!node->plane) {
+        const mleaf_t *leaf = (const mleaf_t *)node;
+        if (!leaf->firstleafface || leaf->numleaffaces <= 0)
+            return;
+
+        for (int i = 0; i < leaf->numleaffaces && *emitted < 6; i++) {
+            const mface_t *face = leaf->firstleafface[i];
+            if (!R_Decals_FaceEligible(face))
+                continue;
+
+            vec3_t face_verts[64];
+            if (face->numsurfedges > (int)q_countof(face_verts))
+                continue;
+
+            bool ok = true;
+            for (int v = 0; v < face->numsurfedges; v++) {
+                const msurfedge_t *se = &face->firstsurfedge[v];
+                if ((int)se->edge >= bsp->numedges) { ok = false; break; }
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx >= bsp->numvertices) { ok = false; break; }
+                VectorCopy(bsp->vertices[vidx].point, face_verts[v]);
+            }
+            if (!ok)
+                continue;
+
+            vec3_t fn;
+            float fd;
+            if (face->drawflags & DSURF_PLANEBACK) {
+                VectorNegate(face->plane->normal, fn);
+                fd = -face->plane->dist;
+            } else {
+                VectorCopy(face->plane->normal, fn);
+                fd = face->plane->dist;
+            }
+
+            vec3_t clipped_pos[R_DECAL_MAX_VERTS_PER_POLY];
+            vec2_t clipped_uv[R_DECAL_MAX_VERTS_PER_POLY];
+            int clipped_count = 0;
+            if (!R_Decal_ClipToConvexFaceAniso(origin, normal, tan_u, bitan_v, ru, rv,
+                                               fn, fd, face_verts, face->numsurfedges,
+                                               clipped_pos, clipped_uv,
+                                               R_DECAL_MAX_VERTS_PER_POLY,
+                                               &clipped_count)) {
+                continue;
+            }
+
+            r_blood_decal_poly_t *dst = &r_blood_state.ring[r_blood_state.head];
+            r_blood_state.head = (r_blood_state.head + 1u) % r_blood_state.capacity;
+            if (r_blood_state.count < r_blood_state.capacity)
+                r_blood_state.count++;
+
+            /* Orthonormalize tangent against actual BSP face normal */
+            vec3_t face_t, face_b, cross_nt;
+            VectorMA(tan_u, -DotProduct(tan_u, fn), fn, face_t);
+            if (VectorNormalize(face_t) < 1e-4f) {
+                R_Decal_MakeBasis(fn, 0.0f, face_t, face_b);
+            } else {
+                VectorMA(bitan_v, -DotProduct(bitan_v, fn), fn, face_b);
+                VectorMA(face_b, -DotProduct(face_b, face_t), face_t, face_b);
+                if (VectorNormalize(face_b) < 1e-4f) {
+                    CrossProduct(fn, face_t, face_b);
+                    VectorNormalize(face_b);
+                }
+            }
+            CrossProduct(fn, face_t, cross_nt);
+            float sign = (DotProduct(cross_nt, face_b) < 0.0f) ? -1.0f : 1.0f;
+
+            uint32_t out_flags = flags;
+            /* Check if face has outdoor sky exposure (lm.a > 0 proxy via SURF_SKY/upward check) */
+            if (fn[2] > 0.35f)
+                out_flags |= R_BLOOD_FLAG_OUTDOOR;
+
+            dst->generation = r_decal_state.world_generation;
+            VectorCopy(origin, dst->center);
+            dst->cull_radius = max_r + 6.0f;
+            VectorCopy(fn, dst->normal);
+            VectorCopy(face_t, dst->tangent);
+            dst->tangent_sign = sign;
+            if (baked_light) {
+                VectorCopy(baked_light, dst->baked_light);
+            } else {
+                VectorSet(dst->baked_light, 0.55f, 0.55f, 0.55f);
+            }
+            dst->spawn_time = now_time;
+            dst->lifetime = lifetime;
+            dst->alpha = alpha;
+            dst->tile = tile;
+            dst->seed = (uint8_t)(R_Decal_Rand01() * 255.0f);
+            dst->style = (uint8_t)style;
+            dst->flags = (uint8_t)(out_flags & 0xF0u);
+            dst->num_verts = (uint32_t)clipped_count;
+
+            for (int v = 0; v < clipped_count; v++) {
+                VectorMA(clipped_pos[v], 0.10f, fn, dst->pos[v]);
+                dst->local_uv[v][0] = clipped_uv[v][0];
+                dst->local_uv[v][1] = clipped_uv[v][1];
+                R_Decal_Grid4x4TileUV(tile, clipped_uv[v][0], clipped_uv[v][1],
+                                      2.0f, 512.0f,
+                                      &dst->atlas_uv[v][0], &dst->atlas_uv[v][1]);
+            }
+            (*emitted)++;
+        }
+        return;
+    }
+
+    const float dist = DotProduct(origin, node->plane->normal) - node->plane->dist;
+    if (dist > -max_r - 4.0f) {
+        R_BloodDecals_CollectNodeFaces(bsp, node->children[0], origin, normal,
+                                       tan_u, bitan_v, ru, rv, tile, style, flags,
+                                       alpha, now_time, lifetime, baked_light, emitted);
+    }
+    if (dist < max_r + 4.0f) {
+        R_BloodDecals_CollectNodeFaces(bsp, node->children[1], origin, normal,
+                                       tan_u, bitan_v, ru, rv, tile, style, flags,
+                                       alpha, now_time, lifetime, baked_light, emitted);
+    }
+}
+
+bool R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
+                       const vec3_t spray_dir, r_blood_decal_style_t style,
+                       uint32_t flags, float scale, float now_time,
+                       const vec3_t baked_light_rgb)
+{
+    if (!origin || !normal || style < 0 || style >= R_BLOOD_DECAL_STYLE_COUNT)
+        return false;
+    if (!r_decal_state.world || !r_decal_state.world->nodes)
+        return false;
+
+    r_effects_config_t cfg;
+    R_EnhancedFX_GetConfig(&cfg);
+    if (!cfg.gore_enabled && !(flags & R_BLOOD_FLAG_PAINT))
+        return false;
+
+    uint32_t cap = cfg.max_blood_decals > 0 ? cfg.max_blood_decals : 192u;
+    R_BloodDecals_EnsureCapacity(cap);
+    if (!r_blood_state.ring || !r_blood_state.capacity)
+        return false;
+
+    vec3_t n;
+    VectorCopy(normal, n);
+    if (VectorNormalize(n) < 1e-4f)
+        return false;
+
+    const r_blood_style_def_t *st = &k_blood_styles[style];
+    const float sc = Q_clipf(scale, 0.35f, 2.5f);
+    const float ru = (st->ru_min + R_Decal_Rand01() * (st->ru_max - st->ru_min)) * sc;
+    const float rv = (st->rv_min + R_Decal_Rand01() * (st->rv_max - st->rv_min)) * sc;
+
+    vec3_t tan_u, bitan_v;
+    if (style == R_BLOOD_DECAL_DRIP) {
+        /* Align +V strictly downward along projected world gravity (-Z) */
+        vec3_t down = { 0.0f, 0.0f, -1.0f };
+        VectorMA(down, -DotProduct(down, n), n, bitan_v);
+        if (VectorNormalize(bitan_v) < 1e-4f) {
+            R_Decal_MakeBasis(n, R_Decal_Rand01() * (float)(2.0 * M_PI), tan_u, bitan_v);
+        } else {
+            CrossProduct(bitan_v, n, tan_u);
+            VectorNormalize(tan_u);
+        }
+    } else if ((style == R_BLOOD_DECAL_STREAK || style == R_BLOOD_DECAL_SKID) && spray_dir) {
+        /* Align +U along projected velocity direction */
+        VectorMA(spray_dir, -DotProduct(spray_dir, n), n, tan_u);
+        if (VectorNormalize(tan_u) < 1e-4f) {
+            R_Decal_MakeBasis(n, R_Decal_Rand01() * (float)(2.0 * M_PI), tan_u, bitan_v);
+        } else {
+            CrossProduct(n, tan_u, bitan_v);
+            VectorNormalize(bitan_v);
+        }
+    } else {
+        R_Decal_MakeBasis(n, R_Decal_Rand01() * (float)(2.0 * M_PI), tan_u, bitan_v);
+    }
+
+    uint8_t tile = (uint8_t)(st->tile_base + (uint32_t)(R_Decal_Rand01() * (float)st->variants) % st->variants);
+    int emitted = 0;
+    R_BloodDecals_CollectNodeFaces(r_decal_state.world, r_decal_state.world->nodes,
+                                   origin, n, tan_u, bitan_v, ru, rv, tile, style,
+                                   flags, st->alpha, now_time, cfg.gore_lifetime,
+                                   baked_light_rgb, &emitted);
+    return emitted > 0;
+}
+
+uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
+                                        r_blood_decal_vertex_t *out_verts,
+                                        uint32_t max_verts)
+{
+    if (!view || !out_verts || max_verts < 3 || !r_blood_state.ring || r_blood_state.count == 0)
+        return 0;
+
+    uint32_t written = 0;
+    const uint32_t cap = r_blood_state.capacity;
+    const uint32_t count = r_blood_state.count;
+    const uint32_t start = (r_blood_state.head + cap - count) % cap;
+    const float now = view->time_seconds;
+
+    for (uint32_t i = 0; i < count; i++) {
+        const r_blood_decal_poly_t *p = &r_blood_state.ring[(start + i) % cap];
+        if (p->generation != r_decal_state.world_generation || p->num_verts < 3)
+            continue;
+
+        float age = now - p->spawn_time;
+        if (age < 0.0f)
+            age = 0.0f;
+        if (p->lifetime > 0.0f && age >= p->lifetime)
+            continue;
+
+        /* Quick behind-camera & frustum sphere cull */
+        vec3_t rel;
+        VectorSubtract(p->center, view->origin, rel);
+        float z = DotProduct(rel, view->forward);
+        if (z + p->cull_radius < view->near_z || z - p->cull_radius > view->far_z)
+            continue;
+        float x = DotProduct(rel, view->right);
+        float y = DotProduct(rel, view->up);
+        float max_x = max(z, 0.0f) * view->tan_half_fov_x + p->cull_radius * 1.45f;
+        float max_y = max(z, 0.0f) * view->tan_half_fov_y + p->cull_radius * 1.45f;
+        if (fabsf(x) > max_x || fabsf(y) > max_y)
+            continue;
+
+        float fade = 1.0f;
+        if (p->lifetime > 0.0f) {
+            float fade_win = min(6.0f, p->lifetime * 0.2f);
+            float rem = p->lifetime - age;
+            if (fade_win > 0.01f && rem < fade_win)
+                fade = Q_clipf(rem / fade_win, 0.0f, 1.0f);
+        }
+        if (fade <= 0.005f)
+            continue;
+
+        uint32_t tri_verts = (p->num_verts - 2u) * 3u;
+        if (written + tri_verts > max_verts)
+            break;
+
+        uint32_t alpha_byte = (uint32_t)Q_clip((int)(p->alpha * 255.0f + 0.5f), 0, 255);
+        float packed_meta = R_BloodDecals_PackMeta(p->style, p->flags, p->seed, alpha_byte);
+
+        for (uint32_t t = 1u; t + 1u < p->num_verts; t++) {
+            const uint32_t idxs[3] = { 0u, t, t + 1u };
+            for (int k = 0; k < 3; k++) {
+                uint32_t vi = idxs[k];
+                r_blood_decal_vertex_t *dv = &out_verts[written++];
+                dv->pos_weight[0] = p->pos[vi][0];
+                dv->pos_weight[1] = p->pos[vi][1];
+                dv->pos_weight[2] = p->pos[vi][2];
+                dv->pos_weight[3] = fade;
+                dv->uv_local[0] = p->atlas_uv[vi][0];
+                dv->uv_local[1] = p->atlas_uv[vi][1];
+                dv->uv_local[2] = p->local_uv[vi][0];
+                dv->uv_local[3] = p->local_uv[vi][1];
+                dv->normal_age[0] = p->normal[0];
+                dv->normal_age[1] = p->normal[1];
+                dv->normal_age[2] = p->normal[2];
+                dv->normal_age[3] = age;
+                dv->tangent_sign[0] = p->tangent[0];
+                dv->tangent_sign[1] = p->tangent[1];
+                dv->tangent_sign[2] = p->tangent[2];
+                dv->tangent_sign[3] = p->tangent_sign;
+                dv->light_meta[0] = p->baked_light[0];
+                dv->light_meta[1] = p->baked_light[1];
+                dv->light_meta[2] = p->baked_light[2];
+                dv->light_meta[3] = packed_meta;
+            }
+        }
+    }
     return written;
 }

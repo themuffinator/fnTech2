@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_fx.c -- entity effects parsing and management
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
@@ -390,17 +391,26 @@ void CL_MuzzleFlash(void)
     case MZ_LOGIN:
         VectorSet(dl->color, 0, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0xd0);  // green
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGIN);
+        else
+            CL_LogoutEffect(pl->current.origin, 0xd0);  // green
         break;
     case MZ_LOGOUT:
         VectorSet(dl->color, 1, 0, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0x40);  // red
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGOUT);
+        else
+            CL_LogoutEffect(pl->current.origin, 0x40);  // red
         break;
     case MZ_RESPAWN:
         VectorSet(dl->color, 1, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0xe0);  // yellow
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_RESPAWN);
+        else
+            CL_LogoutEffect(pl->current.origin, 0xe0);  // yellow
         break;
     case MZ_PHALANX:
         VectorSet(dl->color, 1, 0.5f, 0.5f);
@@ -495,6 +505,41 @@ void CL_MuzzleFlash(void)
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
         }
         break;
+    }
+
+    if (R_EnhancedFX_IsEnabled()) {
+        cl_fx_muzzle_style_t mstyle = CL_EnhancedFX_MuzzleStyleForPlayerFlash(mz.weapon);
+        if (mstyle != CL_FX_MUZZLE_NONE) {
+            const bool is_local = (mz.entity == cl.frame.clientNum + 1);
+            vec3_t m_org, m_fwd;
+            if (is_local) {
+                vec3_t vf, vr, vu;
+                AngleVectors(cl.refdef.viewangles, vf, vr, vu);
+                const float hs = (info_hand && info_hand->integer == 1) ? -1.0f : 1.0f;
+                VectorCopy(cl.refdef.vieworg, m_org);
+                VectorMA(m_org, 22.0f, vf, m_org);
+                VectorMA(m_org, 6.0f * hs, vr, m_org);
+                VectorMA(m_org, -6.5f, vu, m_org);
+                VectorCopy(vf, m_fwd);
+            } else {
+                VectorCopy(dl->origin, m_org);
+                VectorCopy(fv, m_fwd);
+            }
+            const float mscale = (mz.weapon == MZ_CHAINGUN3 || mz.weapon == MZ_BFG2) ? 1.25f :
+                                 (mz.weapon == MZ_CHAINGUN2 || mz.weapon == MZ_SSHOTGUN) ? 1.12f : 1.0f;
+            CL_EnhancedFX_SpawnMuzzleFlash(mz.entity, is_local ? 1 : 0,
+                                           m_org, m_fwd, mstyle, dl->color, mscale,
+                                           is_local ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON);
+            int bullets = 0;
+            if (mz.weapon == MZ_MACHINEGUN || mz.weapon == MZ_CHAINGUN1) bullets = 1;
+            else if (mz.weapon == MZ_CHAINGUN2) bullets = 2;
+            else if (mz.weapon == MZ_CHAINGUN3) bullets = 3;
+            else if (mz.weapon == MZ_SHOTGUN) bullets = 6;
+            else if (mz.weapon == MZ_SSHOTGUN) bullets = 10;
+            if (bullets > 0) {
+                CL_EnhancedFX_NoteBulletShot(m_org, m_fwd, bullets, 0);
+            }
+        }
     }
 
     if (cl_dlight_hacks->integer & DLHACK_NO_MUZZLEFLASH) {

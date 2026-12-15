@@ -19,7 +19,9 @@ version.
  */
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "client/heretic2_client.h"
+#include "client/liquid_splash.h"
 #include "common/game_profile.h"
 #include "format/heretic2.h"
 
@@ -389,14 +391,27 @@ void H2_CL_ParseEffectBridge(int entity1, int entity2, const vec3_t pos1, const 
 
         /* Immediate burst feedback on transient spawn */
         vec3_t up_dir = { 0.0f, 0.0f, 1.0f };
-        if (fx_type == H2_FX_BLOOD_SPLAT || fx_type == H2_FX_CORPSE_GIB) {
-            CL_ParticleEffect(pos1, up_dir, 0xE8, 28);
-        } else if (fx_type == H2_FX_TELEPORT_IN || fx_type == H2_FX_TELEPORT_OUT) {
-            CL_ParticleEffect(pos1, up_dir, 0xD0, 36);
-        } else if (fx_type == H2_FX_WATER_RIPPLE || fx_type == H2_FX_WATER_DRIP) {
-            CL_ParticleEffect(pos1, up_dir, 0xB0, 12);
+        if (R_EnhancedFX_IsEnabled()) {
+            if (fx_type == H2_FX_BLOOD_SPLAT || fx_type == H2_FX_CORPSE_GIB) {
+                CL_EnhancedFX_SpawnImpact(pos1, up_dir, CL_FX_IMPACT_BLOOD, 0xE8, 32, 0);
+            } else if (fx_type == H2_FX_TELEPORT_IN || fx_type == H2_FX_TELEPORT_OUT) {
+                CL_EnhancedFX_SpawnTeleporter(pos1, CL_FX_TELEPORT_PLAYER);
+            } else if (fx_type == H2_FX_WATER_RIPPLE || fx_type == H2_FX_WATER_DRIP) {
+                CL_EnhancedFX_SpawnLiquidSplash(pos1, up_dir, vec3_origin, CL_LIQUID_WATER,
+                                                false, 0.75f, false, false);
+            } else {
+                CL_EnhancedFX_SpawnImpact(pos1, up_dir, CL_FX_IMPACT_SPARKS, 0xE0, 14, 0);
+            }
         } else {
-            CL_ParticleEffect(pos1, up_dir, 0xE0, 10);
+            if (fx_type == H2_FX_BLOOD_SPLAT || fx_type == H2_FX_CORPSE_GIB) {
+                CL_ParticleEffect(pos1, up_dir, 0xE8, 28);
+            } else if (fx_type == H2_FX_TELEPORT_IN || fx_type == H2_FX_TELEPORT_OUT) {
+                CL_ParticleEffect(pos1, up_dir, 0xD0, 36);
+            } else if (fx_type == H2_FX_WATER_RIPPLE || fx_type == H2_FX_WATER_DRIP) {
+                CL_ParticleEffect(pos1, up_dir, 0xB0, 12);
+            } else {
+                CL_ParticleEffect(pos1, up_dir, 0xE0, 10);
+            }
         }
     }
 }

@@ -188,7 +188,7 @@ static trace_t q_gameabi CL_Clip(const vec3_t start, const vec3_t mins, const ve
     return trace;
 }
 
-static contents_t CL_PointContents(const vec3_t point)
+contents_t CL_PointContents(const vec3_t point)
 {
     const centity_t *ent;
     const mmodel_t  *cmodel;

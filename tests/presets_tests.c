@@ -166,6 +166,7 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_decals", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_particles_style", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "0") == 0);
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_NEAREST") == 0);
     CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
@@ -224,6 +225,7 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
     CHECK(strcmp(mock_get("r_sun_auto", &env), "0") == 0);
@@ -236,6 +238,7 @@ static int test_preset_catalog_and_apply(void)
 
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
     CHECK(strcmp(mock_get("r_sun_auto", &env), "1") == 0);
@@ -251,6 +254,7 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_depthFade", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_ext_alpha_to_coverage", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "3") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "3") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_surfaceLightProxies", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
@@ -263,6 +267,7 @@ static int test_preset_catalog_and_apply(void)
 
     CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "4") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "4") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "realtime") == 0);
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "2") == 0);
@@ -276,6 +281,7 @@ static int test_preset_catalog_and_apply(void)
 
     CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
@@ -302,6 +308,7 @@ static int test_preset_catalog_and_apply(void)
     strcpy(env.profile, "q1");
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_LINEAR") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
@@ -545,6 +552,7 @@ static int test_rend14_20_perf13_preset_contracts(void)
     /* Balanced turns on Medium liquids + light cookies */
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
     CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_effects_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_light_cookies", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_ssr", &env), "0") == 0);

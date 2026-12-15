@@ -20,6 +20,7 @@ version.
 */
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
@@ -723,7 +724,10 @@ static void kp_parse_temp_entity(bool seeking)
         int dmg = MSG_ReadByte();
         if (!seeking) {
             VectorSet(dir, 0.0f, 0.0f, 1.0f);
-            CL_ParticleEffect(pos, dir, 0xe8, Q_clip(dmg * 3, 6, 40));
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, Q_clip(dmg * 3, 6, 40), 0);
+            else
+                CL_ParticleEffect(pos, dir, 0xe8, Q_clip(dmg * 3, 6, 40));
         }
         break;
     }
@@ -740,9 +744,18 @@ static void kp_parse_temp_entity(bool seeking)
         if (!seeking) {
             int pcol = (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE) ? 0x00 : 0xe0;
             int pcnt = (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE) ? 24 : 10;
-            CL_ParticleEffect(pos, dir, pcol, pcnt);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnImpact(pos, dir,
+                    (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE)
+                        ? CL_FX_IMPACT_GUNSHOT : CL_FX_IMPACT_SPARKS, pcol, pcnt, 0);
+                if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION)
+                    CL_EnhancedFX_StampImpactDecal(pos, dir, R_IMPACT_DECAL_BULLET, NULL);
+            } else {
+                CL_ParticleEffect(pos, dir, pcol, pcnt);
+                if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION)
+                    CL_SmokeAndFlash(pos);
+            }
             if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION) {
-                CL_SmokeAndFlash(pos);
                 int roll = Q_rand() & 15;
                 if (roll >= 1 && roll <= 3 && cl_kp.sfx_ric[roll - 1]) {
                     S_StartSound(pos, 0, 0, cl_kp.sfx_ric[roll - 1], 1.0f, ATTN_NORM, 0.0f);
@@ -831,7 +844,12 @@ static void kp_parse_temp_entity(bool seeking)
         int dmg = MSG_ReadByte();
         (void)MSG_ReadByte(); // fxdensity
         if (!seeking) {
-            CL_ExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                CL_ExplosionParticles(pos);
+            }
             cdlight_t *dl = CL_AllocDlight(0);
             VectorCopy(pos, dl->origin);
             dl->radius = 220.0f + (float)dmg * 2.0f;
@@ -852,7 +870,14 @@ static void kp_parse_temp_entity(bool seeking)
     case KP_TE_PLASMA_EXPLOSION:
         kp_read_pos(pos);
         if (!seeking) {
-            CL_ExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnExplosion(pos,
+                    (type == KP_TE_GRENADE_EXPLOSION_WATER || type == KP_TE_ROCKET_EXPLOSION_WATER)
+                        ? CL_FX_EXPLO_WATER : CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                CL_ExplosionParticles(pos);
+            }
             cdlight_t *dl = CL_AllocDlight(0);
             VectorCopy(pos, dl->origin);
             dl->radius = 300.0f;

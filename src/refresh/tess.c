@@ -2601,6 +2601,20 @@ void GL_DrawDecals(void)
     const bsp_t *bsp = gl_static.world.cache;
     r_rend18_params_t r18_d;
     R_BlueNoise_GetParams(&r18_d);
+    bool any_enhanced_decal = false;
+    bool any_glow_decal = false;
+    for (uint32_t i = 0; i < count; i++) {
+        if (polys[i]->use_enhanced_atlas)
+            any_enhanced_decal = true;
+        if (polys[i]->glow_seconds > 0.0f &&
+            (glr.fd.time - polys[i]->spawn_time) < polys[i]->glow_seconds)
+            any_glow_decal = true;
+    }
+    if (any_enhanced_decal) {
+        GL_EnsureEnhancedFXAtlases(false, false, false, true);
+    }
+
+    GLuint cur_tex = TEXNUM_DECAL_ATLAS;
     GLuint cur_lm = 0;
     bool cur_has_lm = false;
     int numverts = 0;
@@ -2613,13 +2627,15 @@ void GL_DrawDecals(void)
         const mface_t *face = &bsp->faces[dp->face_index];
         const bool has_lm = face->light_m != NULL && lm.scale > 0.0f && !gl_fullbright->integer;
         const GLuint lm_tex = has_lm ? lm.texnums[face->light_m - lm.lightmaps] : 0;
+        const GLuint decal_tex = (dp->use_enhanced_atlas && gl_static.efx_atlas_gen[R_FX_ATLAS_DECAL_COLOR])
+            ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
         const int tri_verts = (int)(dp->num_verts - 2u) * 3;
         if (tri_verts <= 0)
             continue;
 
-        if (numverts > 0 && (lm_tex != cur_lm || has_lm != cur_has_lm ||
+        if (numverts > 0 && (decal_tex != cur_tex || lm_tex != cur_lm || has_lm != cur_has_lm ||
                              numverts + tri_verts > TESS_MAX_VERTICES)) {
-            GL_BindTexture(TMU_TEXTURE, TEXNUM_DECAL_ATLAS);
+            GL_BindTexture(TMU_TEXTURE, cur_tex);
             if (cur_has_lm && cur_lm)
                 GL_BindTexture(TMU_LIGHTMAP, cur_lm);
             GL_StateBits(base_state | (cur_has_lm ? GLS_LIGHTMAP_ENABLE : 0));
@@ -2634,6 +2650,7 @@ void GL_DrawDecals(void)
             dst = tess.vertices;
         }
 
+        cur_tex = decal_tex;
         cur_lm = lm_tex;
         cur_has_lm = has_lm;
 
@@ -2697,7 +2714,7 @@ void GL_DrawDecals(void)
     }
 
     if (numverts > 0) {
-        GL_BindTexture(TMU_TEXTURE, TEXNUM_DECAL_ATLAS);
+        GL_BindTexture(TMU_TEXTURE, cur_tex);
         if (cur_has_lm && cur_lm)
             GL_BindTexture(TMU_LIGHTMAP, cur_lm);
         GL_StateBits(base_state | (cur_has_lm ? GLS_LIGHTMAP_ENABLE : 0));
@@ -2708,6 +2725,75 @@ void GL_DrawDecals(void)
         GL_UnlockArrays();
         c.trisDrawn += numverts / 3;
         c.batchesDrawn++;
+    }
+
+    /* REND-22: Additive cooling hot-ember glow overlay on fresh rail/blast/plasma burns */
+    if (any_glow_decal) {
+        const glStateBits_t glow_state =
+            GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE | glr.fog_bits |
+            ((glr.framebuffer_bound && gl_bloom && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+                 ? (GLS_BLOOM_GENERATE | GLS_BLOOM_SHELL) : 0ULL);
+        GLuint gtex = gl_static.efx_atlas_gen[R_FX_ATLAS_DECAL_COLOR]
+            ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
+        numverts = 0;
+        dst = tess.vertices;
+        for (uint32_t i = 0; i < count; i++) {
+            const r_decal_poly_t *dp = polys[i];
+            if (dp->glow_seconds <= 0.0f)
+                continue;
+            float age = glr.fd.time - dp->spawn_time;
+            if (age < 0.0f || age >= dp->glow_seconds)
+                continue;
+            float heat = 1.0f - age / dp->glow_seconds;
+            heat *= heat;
+            if (heat <= 0.01f)
+                continue;
+            const int tri_verts = (int)(dp->num_verts - 2u) * 3;
+            if (tri_verts <= 0)
+                continue;
+            if (numverts + tri_verts > TESS_MAX_VERTICES) {
+                GL_BindTexture(TMU_TEXTURE, gtex);
+                GL_StateBits(glow_state);
+                GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
+                GL_LockArrays(numverts);
+                qglDrawArrays(GL_TRIANGLES, 0, numverts);
+                GL_UnlockArrays();
+                c.trisDrawn += numverts / 3;
+                c.batchesDrawn++;
+                numverts = 0;
+                dst = tess.vertices;
+            }
+            color_t gcol;
+            gcol.u8[0] = (byte)Q_clip((int)(dp->glow_rgb[0] * heat * 255.0f), 0, 255);
+            gcol.u8[1] = (byte)Q_clip((int)(dp->glow_rgb[1] * heat * 255.0f), 0, 255);
+            gcol.u8[2] = (byte)Q_clip((int)(dp->glow_rgb[2] * heat * 255.0f), 0, 255);
+            gcol.u8[3] = (byte)Q_clip((int)(heat * alphas[i] * 220.0f), 0, 255);
+            const r_decal_vert_t *v0 = &dp->verts[0];
+            for (uint32_t t = 1; t + 1 < dp->num_verts; t++) {
+                const r_decal_vert_t *tri[3] = { v0, &dp->verts[t], &dp->verts[t + 1] };
+                for (int k = 0; k < 3; k++) {
+                    VectorCopy(tri[k]->pos, dst);
+                    WN32(dst + 3, gcol.u32);
+                    dst[4] = tri[k]->tc[0];
+                    dst[5] = tri[k]->tc[1];
+                    dst[6] = 0.0f;
+                    dst[7] = 0.0f;
+                    VectorCopy(dp->normal, dst + 8);
+                    dst += VERTEX_SIZE;
+                    numverts++;
+                }
+            }
+        }
+        if (numverts > 0) {
+            GL_BindTexture(TMU_TEXTURE, gtex);
+            GL_StateBits(glow_state);
+            GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
+            GL_LockArrays(numverts);
+            qglDrawArrays(GL_TRIANGLES, 0, numverts);
+            GL_UnlockArrays();
+            c.trisDrawn += numverts / 3;
+            c.batchesDrawn++;
+        }
     }
 
     qglDisable(GL_POLYGON_OFFSET_FILL);

@@ -3258,6 +3258,7 @@ static void GL_RenderPlanarReflection(void) {
   GL_DrawEntities(glr.ents.bmodels);
   GL_DrawOpaqueEntities(glr.ents.opaque);
   GL_DrawSimpleSprites(glr.ents.sprites);
+  GL_DrawEnhancedFX();
   GL_Flush3D();
   if (flip_cull) {
     qglFrontFace(GL_CW);
@@ -3781,6 +3782,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_Volumetrics_BindForScene();
     GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
     GL_PBR_BeginFrame();
+    GL_EnhancedFX_BeginFrame();
     gls.u_block_dirty = true;
   }
 
@@ -3803,6 +3805,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     }
     GL_DrawDecals();
+    GL_DrawBloodDecals();
     if (preserve_ssr_alpha) {
       qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
@@ -3828,6 +3831,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
     GL_DrawAlphaFaces();
     GL_DrawLavaHeatHaze();
+    GL_DrawFXDistortion();
     GL_ProfileGpuEnd(&gpu);
     GL_DebugGroupEnd(&group);
   }
@@ -3838,6 +3842,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawBeams();
 
     GL_DrawParticles();
+    GL_DrawEnhancedFX();
     GL_DrawCoronas();
     GL_ProfileGpuEnd(&gpu);
     GL_DebugGroupEnd(&group);
@@ -5425,6 +5430,7 @@ void GL_R_Shutdown(bool total) {
   gl_color_lut_handle = 0;
   gl_color_lut_valid = false;
   GL_Mesh3D_Shutdown();
+  GL_EnhancedFX_Shutdown();
   GL_ShutdownImages();
   MOD_Shutdown();
 

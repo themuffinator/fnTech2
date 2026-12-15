@@ -37,6 +37,9 @@ bool VK_World_GetReflectViewOrigin(vec3_t out_org);
 bool VK_World_GetReflectFlipCull(void);
 bool VK_World_GetReflectCamera(vec3_t out_org, vec3_t out_angles,
                                float *out_fov_x, float *out_fov_y);
+bool VK_World_GetCurrentView(const refdef_t **out_fd,
+                             float out_vp[16],
+                             float *out_zfar);
 void VK_World_RecordReflectionOpaque(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_World_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent);
 bool VK_World_HasBloomEmission(void);

@@ -37,10 +37,21 @@ cost nothing when disabled:
 - **Lighting modes (`r_lighting_mode`):** Choose `classic` (authentic lightmaps
   plus dynamic lights), `hybrid` (lightmaps enhanced with modern shadow-casting
   lights and sun shadows), or `realtime`.
-- **Enhanced liquids (`r_liquid`, `r_warp_refraction`, `r_liquid_lightmaps`):**
-  Perspective-correct 3D wave refraction with chromatic dispersion, Beer-Lambert
-  depth absorption, Fresnel reflections, animated shoreline foam, and
-  interactive water wakes and explosion ripples (`r_liquidRipples`).
+- **Enhanced liquids (`r_liquid_quality 0..4`, `r_liquid_lightmaps`):**
+  Tiered water, slime, and volcanic lava rendering across OpenGL and Vulkan —
+  perspective-correct 3D wave refraction with chromatic dispersion, Beer-Lambert
+  depth absorption, Fresnel/planar/SSR reflections, animated shoreline foam,
+  caustics, and interactive 2D wave-equation wakes and explosion ripples.
+- **Enhanced effects & gore (`r_effects_quality 0..4`, `r_effects_gore`, `r_decals`):**
+  Tiered GPU-instanced combat VFX mirroring `r_liquid_quality` across OpenGL,
+  Vulkan, and all twenty-two id Tech 2 profiles (`0` Classic zero-cost bypass
+  with `0 B` VRAM; `1`–`4` Low through Ultra): procedural `PERF-12` atlases
+  cached in `fs_cachepath`, BSE organic mushroom-cloud explosions, 13-family 3D
+  weapon and monster muzzle flashes anchored to live `r_gunfov` viewmodels,
+  depth-validated refractive shockwave/heat distortion, PBR wet-blood oozing,
+  dripping, and rain-diluted decals, multi-variant cooling impact marks, and
+  wave-coupled projectile liquid penetration splashes (`r_effects_gore 0`
+  toggles gore independently).
 - **PBR materials and volumetrics:** Opt in to `r_pbr 1`, `r_parallax 1`, and
   `r_volumetrics 1` (raymarched) or `2` (compute froxels) for volumetric light
   shafts and local fog volumes.
