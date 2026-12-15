@@ -49,6 +49,7 @@ begin <menuname>
    savegame <slot>
    loadgame <slot>
    blank
+   section <label>
 
    field [options] <name> <cvar>
 
@@ -66,33 +67,65 @@ color active #0f90ff64
 color selection #0f90eb64
 color disabled #7f7f7f
 
+// ===================================================================
+// VIDEO & DISPLAY
+// ===================================================================
+
 begin video
     //title "Video Setup"
     banner m_banner_video
+    section "Display & Mode"
     pairs "renderer" r_renderer OpenGL opengl Vulkan vulkan
     displaydevice "monitor" vid_display
     values "video mode" vid_fullscreen windowed $$vid_modelist
     toggle "borderless window" r_noborder
     toggle "center window" r_centerWindow
     pairs "fullscreen refresh" r_displayRefresh Auto 0 60Hz 60 75Hz 75 120Hz 120 144Hz 144 165Hz 165 240Hz 240 360Hz 360
-    values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
-    toggle "4:3 screen crop" r_crop_43
-    pairs "pixel aspect" r_pixel_aspect "1.0 (Square)" 1.0 "1.2 (DOS 4:3)" 1.2 "0.75 (Tall)" 0.75
     pairs "vertical sync" gl_swapinterval Off 0 On 1 Adaptive -1
+    blank
+    section "More Video Settings"
+    action --align "quality, scaling & gamma..." pushmenu video_quality
+    action --align "window, focus & aspect..." pushmenu video_window
+    action --align "textures & lightmaps..." pushmenu video_textures
+    action --align "effects & graphics..." pushmenu effects
+end
+
+begin video_quality
+    title "Quality, Scaling & Gamma"
+    section "Anti-Aliasing & Scaling"
     pairs "anti-aliasing" gl_multisamples no 0 "2x MSAA" 2 "4x MSAA" 4 "8x MSAA" 8
+    toggle "msaa alpha-to-coverage" r_ext_alpha_to_coverage
     pairs "resolution scale" gl_resolution_scale "50%" 0.5 "75%" 0.75 "100% (Native)" 1.0 "125%" 1.25 "150% (SSAA)" 1.5 "200% (SSAA)" 2.0
     pairs "upscale filter" r_resolutionscale_filter Linear 0 "Nearest (Crisp)" 1 "CAS Sharpen" 2
     toggle "temporal AA (TAA)" r_taa
+    blank
+    section "Gamma & Backend"
     range "display gamma" vid_gamma 1.3 0.3
     pairs "gamma mode" r_ignorehwgamma "FBO shader" 1 "allow HW" 0
+    values "GL backend" gl_shaders legacy shaders
+    toggle "Vulkan present wait" r_vk_present_wait
+    pairs "Vulkan exclusive mode" r_vk_exclusive_fullscreen "Off (Flip Model)" 0 "On (Exclusive)" 1
+end
+
+begin video_window
+    title "Window, Focus & Aspect"
+    section "Aspect & Framing"
+    values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
+    toggle "4:3 screen crop" r_crop_43
+    pairs "pixel aspect" r_pixel_aspect "1.0 (Square)" 1.0 "1.2 (DOS 4:3)" 1.2 "0.75 (Tall)" 0.75
+    blank
+    section "Window & Power"
     pairs "window icon" cl_gameIcon fnTech2 0 "Game Remake" 1 "Install Icon" 2
     toggle "pause on unfocus" cl_pause_on_unfocus
     pairs "unfocused fps cap" cl_maxfps_unfocused Unlimited 0 "15 FPS" 15 "30 FPS" 30 "60 FPS" 60 "120 FPS" 120
     toggle "keep screen awake" r_inhibitScreenSaver
     pairs "focus minimize" r_minimizeOnFocusLoss Auto -1 Never 0 Always 1
     toggle "flash taskbar" cl_flashWindow
-    pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
-    toggle "classic map fixes" sv_map_fixes
+end
+
+begin video_textures
+    title "Textures & Lightmaps"
+    section "Textures"
     range "texture quality" gl_picmip 3 0 -1
     pairs "texture filter" gl_texturemode \
         nearest GL_NEAREST \
@@ -102,120 +135,177 @@ begin video
     pairs "anisotropic filter" gl_anisotropy no 1 2x 2 4x 4 8x 8 16x 16
     range "texture saturation" gl_saturation 0 1
     pairs "texture intensity" intensity 1x 1 2x 2 3x 3
+    toggle "progressive mip stream" r_mipStreaming
+    blank
+    section "Lightmaps & 2D Filtering"
     range "lightmap saturation" gl_coloredlightmaps 0 1
     range "lightmap brightness" gl_brightness 0 0.3
-    values "GL backend" gl_shaders legacy shaders
+    toggle "nearest lightmaps" r_lightmap_nearest
+    toggle "filter 2D pics" gl_bilerp_pics
+    toggle "filter 2D font" gl_bilerp_chars
 end
 
+// ===================================================================
+// EFFECTS & GRAPHICS
+// ===================================================================
 
-begin weapons
-    title "Weapon Bindings"
-    bind "blaster" "use Blaster"
-    bind "shotgun" "use Shotgun"
-    bind "super shotgun" "use Super Shotgun"
-    bind "machinegun" "use Machinegun"
-    bind "chaingun" "use Chaingun"
-    bind "grenade launcher" "use Grenade Launcher"
-    bind "rocket launcher" "use Rocket Launcher"
-    bind "hyperblaster" "use HyperBlaster"
-    bind "railgun" "use Railgun"
-    bind "bfg10k" "use BFG10K"
-    bind "grenades" "use Grenades"
+begin effects
+    title "Effects & Graphics"
+    section "Modern Pipeline"
+    action "lighting & shadows..." pushmenu effects_lighting
+    action "volumetric lighting & fog..." pushmenu effects_volumetrics
+    action "PBR materials & models..." pushmenu effects_materials
+    action "water & optical liquids..." pushmenu effects_liquids
+    action "HDR, color & post-process..." pushmenu effects_post
     blank
-    bind "grapple/chainfist" "use Grapple"
-    bind "etf rifle" "use ETF Rifle"
-    bind "trap" "use Trap"
-    bind "tesla" "use Tesla"
-    bind "prox launcher" "use Prox Launcher"
-    bind "plasma beam" "use Plasma Beam"
-    blank
-    bind "ionripper" "use Ionripper"
-    bind "phalanx" "use Phalanx"
-    bind "disruptor" "use Disruptor"
-    blank
-    bind "flare gun" "use Flare Gun"
-    bind "sniper rifle" "use Sniper Rifle"
-    bind "sonic cannon" "use Sonic Cannon"
-    bind "push" "use Push"
-    bind "visor" "use Visor"
-    bind "plasma shield" "use Plasma Shield"
-    bind "ired" "use IRED"
-    bind "empnuke" "use EMPNuke"
-    bind "a2k" "use A2K"
+    section "Style, Visibility & Classic FX"
+    action "retro displays & cel-shading..." pushmenu effects_retro
+    action "player & pickup visibility..." pushmenu effects_visibility
+    action "particles, decals & explosions..." pushmenu effects_particles
+    action "railgun trail setup..." pushmenu railtrail
 end
 
-begin storage
-    title "Files & Storage"
-    pairs "screenshots path" fs_screenshotPath "System Pictures" system "Game Homedir" homedir
-    pairs "videos path" fs_videoPath "System Videos" system "Game Homedir" homedir
-    action "choose screenshots folder..." pickScreenshotsFolder
-    action "choose videos folder..." pickVideosFolder
-    action "choose cache folder..." pickCacheFolder
-    blank
-    action "open saves folder" openSaveFolder
-    action "open configs folder" openConfigFolder
-    action "open screenshots folder" openScreenshotsFolder
-    action "open videos folder" openVideosFolder
-    action "open demos folder" openDemosFolder
-    action "open logs folder" openLogsFolder
-    action "open crashes folder" openCrashesFolder
-    action "open cache folder" openCacheFolder
-    blank
-    action "show active paths & sizes" paths
-    action "clear regenerable caches" cache_clear
+begin effects_lighting
+    title "Lighting & Shadows"
+    strings "lighting mode" r_lighting_mode classic hybrid realtime
+    values "dynamic lighting" gl_dynamic "no" "yes" "only switchable"
+    toggle "auto map sun" r_sun_auto
+    values "indirect GI" r_realtime_gi "off" "static" "dynamic" "multi-bounce"
+    values "screen-space AO" r_ssao "off" "fast" "quality"
+    values "screen-space reflections" r_ssr "off" "fast" "quality"
+    values "ground shadows" gl_shadows no yes fade
+    toggle "classic dlight shadows" r_shadowmaps_classic_dlights
+    toggle "contact shadows" r_contact_shadows
+    toggle "Vogel blue-noise PCF" r_shadow_vogel_pcf
+    values "stable sun cascades" r_shadow_csm_stable_cascades "off" "1 near" "2 near" "all"
+    toggle "cached far cascade" r_shadow_csm_far_map
+    toggle "light cookies / gobos" r_light_cookies
+    toggle "IES light profiles" r_light_ies
+    toggle "surface light proxies" r_surfaceLightProxies
 end
 
-begin options
-    //title "Options"
-    banner m_banner_options
-    action "player setup" pushmenu players
-    action "input setup" pushmenu input
-    action "key bindings" pushmenu keys
-    action "weapon bindings" pushmenu weapons
-    action "video setup" pushmenu video
-    action "sound setup" pushmenu sound
-    action "effects setup" pushmenu effects
-    action "screen setup" pushmenu screen
-    action "download options" pushmenu downloads
-    action "files & storage" pushmenu storage
-    action "address book" pushmenu addressbook
+begin effects_volumetrics
+    title "Volumetric Lighting & Fog"
+    values "volumetric lighting" r_volumetrics "off" "raymarch" "froxels"
+    values "volumetric quality" r_volumetric_quality "low" "medium" "high" "ultra"
+    range "volumetric density" r_volumetric_density 0.0 0.02 0.001
+    range "volumetric intensity" r_volumetric_intensity 0.0 2.0 0.1
+    range "volumetric anisotropy" r_volumetric_anisotropy 0.0 0.9 0.05
+    range "volumetric sun shafts" r_volumetric_sun_intensity 0.0 2.0 0.1
+    range "volumetric max distance" r_volumetric_max_distance 512 4096 256
+    range "volumetric max lights" r_volumetric_max_lights 1 32 1
+    range "volumetric turbulence" r_volumetric_noise 0.0 1.0 0.1
+    toggle "volumetric temporal" r_volumetric_temporal
     blank
-    pairs "menu style" ui_backend Classic classic Modern modern
-    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "Rendition Verite" verite "Matrox Mystique" mystique "PowerVR PCX2" powervr "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
+    toggle "fog" gl_fog
 end
 
-begin sound
-    title "Sound Setup"
-    values "sound engine" s_enable "no sound" "software" "OpenAL"
-    audiodevice "output device" al_device
-    strings "speaker mode" s_alOutputMode auto headphones speakers quad 5.1 6.1 7.1
-    values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
-    strings "OpenAL resampler" al_resampler default point linear cubic
-    toggle "EFX reverb" al_reverb
-    range "reverb fade time" al_reverb_lerp_time 0.0 2.0 0.1
-    toggle "wall occlusion" s_alOcclusion
-    range "occlusion strength" s_alOcclusionStrength 0.0 2.0 0.1
-    range "air absorption" s_alAirAbsorption 0.0 4.0 0.5
-    toggle "BSP audio zones" s_alAudioZones
-    toggle "timescale pitch" al_timescale
-    toggle "underwater effect" s_underwater
-    toggle "Doppler effect" s_doppler
-    toggle "BSP nearest sound" s_bsp_soundpos
-    values "background audio" s_auto_focus "always" "when visible" "when focused"
-    range "sound volume" s_volume 0 1
-    range "dialogue volume" s_dialogueVolume 0 2 0.1
-    range "music volume" ogg_volume 0 1
-    values "subtitles" cl_subtitles "off" "dialogue" "all captions"
-    toggle "enable music" ogg_enable
-    toggle "async music stream" s_asyncStreamDecode
-    toggle "shuffle tracks" ogg_shuffle
-    toggle "ignore track 0" ogg_ignoretrack0
-    toggle "remap expansion tracks" ogg_remap_tracks
-    values "now playing HUD" ogg_showtrack "off" "toast" "always"
-    pairs "audio mem budget" s_memoryBudgetMB Unlimited 0 "16 MB" 16 "32 MB" 32 "64 MB" 64 "128 MB" 128
-    values "ambient sounds" s_ambient "no" "yes" "only player's own"
-    values "chat beep" cl_chat_sound "disabled" "default" "alternative"
-    range "sound latency" s_mixahead 0.05 0.2
+begin effects_materials
+    title "PBR Materials & Models"
+    section "PBR & Surfaces"
+    values "pbr materials" r_pbr "off" "authored" "authored + stock"
+    values "parallax mapping" r_parallax "off" "fast" "quality"
+    range "pbr ibl strength" r_pbr_ibl_strength 0.0 2.0 0.1
+    toggle "pbr specular aa" r_pbr_spec_aa
+    toggle "pbr subsurface (SSS)" r_pbr_sss
+    toggle "pbr clearcoat" r_pbr_clearcoat
+    toggle "outdoor rain wetness" r_weather_wetness
+    toggle "reactive PBR decals" r_reactive_decals
+    toggle "portals & security cams" r_portals
+    blank
+    section "Models & Geometry"
+    toggle "remastered MD5 models" gl_md5_use
+    range "MD5 LOD distance" gl_md5_distance 256 4096 256
+    values "model subdivision" r_model_subdivision "off" "4x (level 1)" "16x (level 2)"
+    toggle "coplanar Z-fix" gl_zfix
+    range "near clip (znear)" gl_znear 0.5 8.0 0.5
+end
+
+begin effects_liquids
+    title "Water & Optical Liquids"
+    toggle "reflective water" r_reflectivewater
+    toggle "liquid lightmaps" r_liquid_lightmaps
+    toggle "water refraction" r_warp_refraction
+    range "refraction strength" r_warp_refraction_strength 0.0 2.0 0.1
+    range "refraction dispersion" r_warp_refraction_dispersion 0.0 1.0 0.05
+    toggle "interactive liquids" r_liquid
+    toggle "cinematic underwater" r_underwater
+    values "underwater caustics" r_caustics "off" "subtle" "vivid"
+    toggle "screen warping" gl_waterwarp
+end
+
+begin effects_post
+    title "HDR, Color & Post-Process"
+    section "HDR & Color Pipeline"
+    strings "color pipeline" r_colorPipeline legacy linear
+    values "hdr display output" r_hdrDisplay "off" "force on" "auto (OS)"
+    pairs "hdr paper white" r_hdrOutputPaperWhite "Auto (OS)" 0 "80 nits" 80 "120 nits" 120 "200 nits" 200 "250 nits" 250 "300 nits" 300
+    values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
+    toggle "output dithering" r_outputDither
+    toggle "scotopic dark adapt" r_hdr_scotopic
+    blank
+    section "Post-Processing & Camera"
+    toggle "bloom glow" gl_bloom
+    range "glowmap intensity" gl_glowmap_intensity 0.0 2.0 0.1
+    toggle "HDR light coronas" r_coronas
+    toggle "camera motion blur" r_motionBlur
+    toggle "depth of field" r_dof
+    toggle "screen blending" gl_polyblend
+    range "damage tint scale" gl_damageblend_frac 0.0 1.0 0.1
+    range "view shake scale" cl_viewShake 0.0 1.0 0.1
+end
+
+begin effects_retro
+    title "Retro Displays & Cel-Shading"
+    section "Retro Hardware & CRT"
+    toggle "1997 software mode" r_retro_software
+    toggle "retro CRT filter" r_crt
+    values "analog video signal" r_signal_ntsc "off" "S-Video" "NTSC Composite"
+    toggle "1998 TFT/LCD display" r_display_lcd
+    range "LCD ghosting" r_display_lcd_ghosting 0.0 0.9 0.1
+    values "monochrome phosphor" r_display_mono "off" "amber (P3)" "green (P1)" "white (P4)"
+    range "phosphor persistence" r_display_mono_persistence 0.0 0.9 0.1
+    blank
+    section "Stylized Cel-Shading"
+    values "entity cel-shading" gl_celshading no 1x 2x 3x
+    values "cel-shading bands" r_celShadingSteps "off" "2" "3" "4" "6" "8"
+    toggle "world cel outlines" r_celShadingWorld
+end
+
+begin effects_visibility
+    title "Player & Pickup Visibility"
+    section "Player Highlights & Outlines"
+    values "player highlights" cl_playerHighlight "off" "rim" "outline" "both"
+    range "enemy outline" r_player_outline_enemy 0.0 1.0 0.1
+    range "team/coop outline" r_player_outline_team 0.0 1.0 0.1
+    range "outline width (px)" r_player_outline_width 1.0 6.0 0.5
+    values "outline color mode" r_player_outline_team_colors "relationship" "team colors"
+    values "through-wall outline" r_player_outline_through_walls "off" "team & coop" "spectator only"
+    range "behind-wall opacity" r_player_outline_occluded_alpha 0.0 1.0 0.1
+    toggle "outline distance taper" r_player_outline_distance_fade
+    range "rimlight falloff" r_player_rimlight_power 0.0 6.0 0.25
+    range "rimlight base tint" r_player_rimlight_floor 0.0 0.4 0.04
+    blank
+    section "Pickups & Weapons"
+    values "colored pickups" r_pickup_shading "off" "always" "multiplayer"
+    range "pickup color strength" r_pickup_shading_strength 0.0 1.0 0.1
+    values "colored held weapons" r_vwep_shading "off" "always" "multiplayer"
+    range "held weapon strength" r_vwep_shading_strength 0.0 1.0 0.1
+end
+
+begin effects_particles
+    title "Particles, Decals & Explosions"
+    values "particle style" r_particles_style "classic" "soft" "enhanced"
+    toggle "soft particles" r_depthFade
+    toggle "lit & absorbing smoke" r_smoke_lighting
+    toggle "world decals" r_decals
+    toggle "entity glowing" cl_noglow ~
+    toggle "light flares" cl_flares
+    range "flare fade speed" gl_flarespeed 1 16 1
+    toggle "grenade explosions" cl_disable_explosions ~0
+    toggle "rocket explosions" cl_disable_explosions ~1
+    blank
+    action --align "railgun trail setup..." pushmenu railtrail
 end
 
 begin railtrail
@@ -231,110 +321,137 @@ begin railtrail
         black red green yellow blue cyan magenta white
 end
 
-begin effects
-    title "Effects Setup"
-    values "dynamic lighting" gl_dynamic "no" "yes" "only switchable"
-    values "entity cel-shading" gl_celshading no 1x 2x 3x
-    toggle "entity glowing" cl_noglow ~
-    values "ground shadows" gl_shadows no yes fade
-    toggle "classic dlight shadows" r_shadowmaps_classic_dlights
-    strings "lighting mode" r_lighting_mode classic hybrid realtime
-    toggle "auto map sun" r_sun_auto
-    values "indirect GI" r_realtime_gi "off" "static" "dynamic" "multi-bounce"
-    values "screen-space AO" r_ssao "off" "fast" "quality"
-    values "screen-space reflections" r_ssr "off" "fast" "quality"
-    toggle "contact shadows" r_contact_shadows
-    toggle "light cookies / gobos" r_light_cookies
-    toggle "IES light profiles" r_light_ies
-    toggle "HDR light coronas" r_coronas
-    toggle "Vogel blue-noise PCF" r_shadow_vogel_pcf
-    values "stable sun cascades" r_shadow_csm_stable_cascades "off" "1 near" "2 near" "all"
-    toggle "cached far cascade" r_shadow_csm_far_map
-    values "volumetric lighting" r_volumetrics "off" "raymarch" "froxels"
-    values "volumetric quality" r_volumetric_quality "low" "medium" "high" "ultra"
-    range "volumetric density" r_volumetric_density 0.0 0.02 0.001
-    range "volumetric intensity" r_volumetric_intensity 0.0 2.0 0.1
-    range "volumetric anisotropy" r_volumetric_anisotropy 0.0 0.9 0.05
-    range "volumetric sun shafts" r_volumetric_sun_intensity 0.0 2.0 0.1
-    range "volumetric max distance" r_volumetric_max_distance 512 4096 256
-    range "volumetric max lights" r_volumetric_max_lights 1 32 1
-    range "volumetric turbulence" r_volumetric_noise 0.0 1.0 0.1
-    toggle "volumetric temporal" r_volumetric_temporal
-    values "pbr materials" r_pbr "off" "authored" "authored + stock"
-    values "parallax mapping" r_parallax "off" "fast" "quality"
-    range "pbr ibl strength" r_pbr_ibl_strength 0.0 2.0 0.1
-    toggle "pbr specular aa" r_pbr_spec_aa
-    toggle "pbr subsurface (SSS)" r_pbr_sss
-    toggle "pbr clearcoat" r_pbr_clearcoat
-    toggle "outdoor rain wetness" r_weather_wetness
-    toggle "portals & security cams" r_portals
-    toggle "lit & absorbing smoke" r_smoke_lighting
-    toggle "reactive PBR decals" r_reactive_decals
-    toggle "scotopic dark adapt" r_hdr_scotopic
-    values "model subdivision" r_model_subdivision "off" "4x (level 1)" "16x (level 2)"
-    toggle "progressive mip stream" r_mipStreaming
-    toggle "world decals" r_decals
-    values "particle style" r_particles_style "classic" "soft" "enhanced"
-    values "underwater caustics" r_caustics "off" "subtle" "vivid"
-    toggle "reflective water" r_reflectivewater
-    toggle "liquid lightmaps" r_liquid_lightmaps
-    toggle "water refraction" r_warp_refraction
-    range "refraction strength" r_warp_refraction_strength 0.0 2.0 0.1
-    range "refraction dispersion" r_warp_refraction_dispersion 0.0 1.0 0.05
-    toggle "interactive liquids" r_liquid
-    toggle "cinematic underwater" r_underwater
-    toggle "soft particles" r_depthFade
-    toggle "msaa alpha-to-coverage" r_ext_alpha_to_coverage
-    toggle "camera motion blur" r_motionBlur
-    values "cel-shading bands" r_celShadingSteps "off" "2" "3" "4" "6" "8"
-    toggle "world cel outlines" r_celShadingWorld
-    toggle "surface light proxies" r_surfaceLightProxies
-    strings "color pipeline" r_colorPipeline legacy linear
-    values "hdr display output" r_hdrDisplay "off" "force on" "auto (OS)"
-    toggle "output dithering" r_outputDither
-    values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
-    values "player highlights" cl_playerHighlight "off" "rim" "outline" "both"
-    range "enemy outline" r_player_outline_enemy 0.0 1.0 0.1
-    range "team/coop outline" r_player_outline_team 0.0 1.0 0.1
-    range "outline width (px)" r_player_outline_width 1.0 6.0 0.5
-    values "outline color mode" r_player_outline_team_colors "relationship" "team colors"
-    values "through-wall outline" r_player_outline_through_walls "off" "team & coop" "spectator only"
-    range "behind-wall opacity" r_player_outline_occluded_alpha 0.0 1.0 0.1
-    toggle "outline distance taper" r_player_outline_distance_fade
-    range "rimlight falloff" r_player_rimlight_power 0.0 6.0 0.25
-    range "rimlight base tint" r_player_rimlight_floor 0.0 0.4 0.04
-    values "colored pickups" r_pickup_shading "off" "always" "multiplayer"
-    range "pickup color strength" r_pickup_shading_strength 0.0 1.0 0.1
-    values "colored held weapons" r_vwep_shading "off" "always" "multiplayer"
-    range "held weapon strength" r_vwep_shading_strength 0.0 1.0 0.1
-    range "view shake scale" cl_viewShake 0.0 1.0 0.1
-    toggle "nearest lightmaps" r_lightmap_nearest
-    toggle "filter 2D pics" gl_bilerp_pics
-    toggle "filter 2D font" gl_bilerp_chars
-    toggle "coplanar Z-fix" gl_zfix
-    range "near clip (znear)" gl_znear 0.5 8.0 0.5
-    values "analog video signal" r_signal_ntsc "off" "S-Video" "NTSC Composite"
-    toggle "1998 TFT/LCD display" r_display_lcd
-    range "LCD ghosting" r_display_lcd_ghosting 0.0 0.9 0.1
-    values "monochrome phosphor" r_display_mono "off" "amber (P3)" "green (P1)" "white (P4)"
-    range "phosphor persistence" r_display_mono_persistence 0.0 0.9 0.1
-    toggle "screen blending" gl_polyblend
-    range "damage tint scale" gl_damageblend_frac 0.0 1.0 0.1
-    toggle "bloom glow" gl_bloom
-    toggle "fog" gl_fog
-    range "glowmap intensity" gl_glowmap_intensity 0.0 2.0 0.1
-    toggle "light flares" cl_flares
-    range "flare fade speed" gl_flarespeed 1 16 1
-    toggle "remastered MD5 models" gl_md5_use
-    range "MD5 LOD distance" gl_md5_distance 256 4096 256
-    toggle "1997 software mode" r_retro_software
-    toggle "retro CRT filter" r_crt
-    toggle "screen warping" gl_waterwarp
-    toggle "depth of field" r_dof
-    toggle "grenade explosions" cl_disable_explosions ~0
-    toggle "rocket explosions" cl_disable_explosions ~1
+// ===================================================================
+// OPTIONS HUB
+// ===================================================================
+
+begin options
+    //title "Options"
+    banner m_banner_options
+    action "video setup..." pushmenu video
+    action "effects & graphics..." pushmenu effects
+    action "screen & HUD..." pushmenu screen
+    action "sound setup..." pushmenu sound
     blank
-    action --align "railgun trail setup..." pushmenu railtrail
+    action "input setup..." pushmenu input
+    action "key bindings..." pushmenu keys
+    action "weapon bindings..." pushmenu weapons
+    action "player setup..." pushmenu players
+    blank
+    action "gameplay & network..." pushmenu gameplay
+    action "files & storage..." pushmenu storage
+    action "address book..." pushmenu addressbook
+    blank
+    pairs "menu style" ui_backend Classic classic Modern modern
+    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "Rendition Verite" verite "Matrox Mystique" mystique "PowerVR PCX2" powervr "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
+end
+
+// ===================================================================
+// SOUND & AUDIO
+// ===================================================================
+
+begin sound
+    title "Sound Setup"
+    section "Device & Output"
+    values "sound engine" s_enable "no sound" "software" "OpenAL"
+    audiodevice "output device" al_device
+    strings "speaker mode" s_alOutputMode auto headphones speakers quad 5.1 6.1 7.1
+    values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
+    blank
+    section "Volumes & Captions"
+    range "sound volume" s_volume 0 1
+    range "dialogue volume" s_dialogueVolume 0 2 0.1
+    range "music volume" ogg_volume 0 1
+    values "subtitles" cl_subtitles "off" "dialogue" "all captions"
+    values "background audio" s_auto_focus "always" "when visible" "when focused"
+    blank
+    action --align "3D acoustics & OpenAL..." pushmenu sound_acoustics
+    action --align "music, ambient & engine..." pushmenu sound_music
+end
+
+begin sound_acoustics
+    title "3D Acoustics & OpenAL"
+    strings "OpenAL resampler" al_resampler default point linear cubic
+    toggle "EFX reverb" al_reverb
+    range "reverb fade time" al_reverb_lerp_time 0.0 2.0 0.1
+    toggle "wall occlusion" s_alOcclusion
+    range "occlusion strength" s_alOcclusionStrength 0.0 2.0 0.1
+    range "air absorption" s_alAirAbsorption 0.0 4.0 0.5
+    toggle "BSP audio zones" s_alAudioZones
+    toggle "BSP nearest sound" s_bsp_soundpos
+    toggle "Doppler effect" s_doppler
+    toggle "underwater effect" s_underwater
+    toggle "timescale pitch" al_timescale
+end
+
+begin sound_music
+    title "Music, Ambient & Engine"
+    section "Music Playback"
+    toggle "enable music" ogg_enable
+    toggle "async music stream" s_asyncStreamDecode
+    toggle "shuffle tracks" ogg_shuffle
+    toggle "ignore track 0" ogg_ignoretrack0
+    toggle "remap expansion tracks" ogg_remap_tracks
+    values "now playing HUD" ogg_showtrack "off" "toast" "always"
+    blank
+    section "Engine & Misc Audio"
+    values "ambient sounds" s_ambient "no" "yes" "only player's own"
+    values "chat beep" cl_chat_sound "disabled" "default" "alternative"
+    pairs "audio mem budget" s_memoryBudgetMB Unlimited 0 "16 MB" 16 "32 MB" 32 "64 MB" 64 "128 MB" 128
+    range "sound latency" s_mixahead 0.05 0.2
+end
+
+// ===================================================================
+// SCREEN, HUD & CROSSHAIR
+// ===================================================================
+
+begin screen
+    title "Screen & HUD"
+    section "HUD Layout & Scale"
+    pairs "menu style" ui_backend Classic classic Modern modern
+    pairs "HUD style" ui_hud_mode Classic classic Modern modern Minimal minimal Competitive competitive
+    range "screen size" viewsize 40 100 10
+    range "HUD opacity" scr_alpha 0 1
+    pairs "HUD aspect anchor" scr_hud_aspect "Auto" auto "4:3" "4:3" "16:9" "16:9" "21:9" "21:9" "Full" full
+    range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
+    toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
+    values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
+    pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    blank
+    action --align "weapon viewmodel..." pushmenu screen_weapon
+    action --align "crosshair setup..." pushmenu crosshair
+    action --align "counters, console & overlays..." pushmenu screen_overlays
+    action --align "chat hud..." pushmenu chathud
+end
+
+begin screen_weapon
+    title "Weapon Viewmodel"
+    values "weapon model" cl_gun "hidden" "visible" "always"
+    values "weapon hand" hand "right" "left" "center"
+    range "weapon FOV" cl_gunfov 0 110 5
+    range "weapon offset X" cl_gun_x -4 4 0.5
+    range "weapon offset Y" cl_gun_y -4 4 0.5
+    range "weapon offset Z" cl_gun_z -4 4 0.5
+    range "weapon opacity" cl_gunalpha 0.1 1.0 0.1
+end
+
+begin screen_overlays
+    title "Counters, Console & Overlays"
+    section "HUD Counters & Graphs"
+    toggle "show FPS" scr_showfps
+    toggle "show frame time" scr_showframetime
+    toggle "show speedometer" scr_showspeed
+    toggle "show level timer" scr_showtimer
+    toggle "show kills & secrets" scr_showkills
+    toggle "ping graph" scr_lag_draw
+    values "demo bar" scr_demobar no yes verbose
+    toggle "cgame notifications" cl_cgame_notify
+    blank
+    section "Console & Menu Input"
+    pairs "console scale" con_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    range "console opacity" con_alpha 0 1
+    toggle "menu mouse" ui_mouse
 end
 
 begin crosshair
@@ -348,6 +465,11 @@ begin crosshair
     range "blue channel" ch_blue 0 1
     range "alpha channel" ch_alpha 0 1
     blank
+    action --align "vector crosshair..." pushmenu crosshair_vector
+end
+
+begin crosshair_vector
+    title "Vector Crosshair"
     values "vector crosshair" cl_crosshair_vector "off (classic)" "cross" "dot" "circle" "T-shape" "bracket"
     range "vector size" cl_crosshair_size 2 32 1
     range "vector thickness" cl_crosshair_thickness 1 8 1
@@ -367,42 +489,19 @@ begin chathud
     range "max lines" scr_chathud_lines 4 8 1
 end
 
-begin screen
-    title "Screen Setup"
-    range "screen size" viewsize 40 100 10
-    toggle "ping graph" scr_lag_draw
-    values "demo bar" scr_demobar no yes verbose
+// ===================================================================
+// GAMEPLAY, NETWORK & STORAGE
+// ===================================================================
+
+begin gameplay
+    title "Gameplay & Network"
+    pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
+    toggle "classic map fixes" sv_map_fixes
     toggle "auto-record demos" cl_autorecord
-    range "HUD opacity" scr_alpha 0 1
-    pairs "HUD aspect anchor" scr_hud_aspect "Auto" auto "4:3" "4:3" "16:9" "16:9" "21:9" "21:9" "Full" full
-    toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
-    range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
-    toggle "cgame notifications" cl_cgame_notify
-    values "weapon model" cl_gun "hidden" "visible" "always"
-    values "weapon hand" hand "right" "left" "center"
-    range "weapon FOV" cl_gunfov 0 110 5
-    range "weapon offset X" cl_gun_x -4 4 0.5
-    range "weapon offset Y" cl_gun_y -4 4 0.5
-    range "weapon offset Z" cl_gun_z -4 4 0.5
-    range "weapon opacity" cl_gunalpha 0.1 1.0 0.1
-    toggle "show FPS" scr_showfps
-    toggle "show frame time" scr_showframetime
-    toggle "show speedometer" scr_showspeed
-    toggle "show level timer" scr_showtimer
-    toggle "show kills & secrets" scr_showkills
     toggle "timestamped screenshots" r_screenshot_timestamp
-    toggle "menu mouse" ui_mouse
     toggle "Discord presence" cl_discord_rpc
-    range "console opacity" con_alpha 0 1
-    pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
-    values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
-    pairs "console scale" con_scale auto 0 1x 1 2x 2 3x 3 4x 4
-    pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
-    pairs "menu style" ui_backend Classic classic Modern modern
-    pairs "HUD style" ui_hud_mode Classic classic Modern modern Minimal minimal Competitive competitive
     blank
-    action --align "crosshair setup..." pushmenu crosshair
-    action --align "chat hud..." pushmenu chathud
+    action --align "download options..." pushmenu downloads
 end
 
 begin downloads
@@ -417,6 +516,248 @@ begin downloads
     blank
     toggle "HTTP downloads" cl_http_downloads
 end
+
+begin storage
+    title "Files & Storage"
+    section "Media & Cache Paths"
+    pairs "screenshots path" fs_screenshotPath "System Pictures" system "Game Homedir" homedir
+    pairs "videos path" fs_videoPath "System Videos" system "Game Homedir" homedir
+    action --align "choose screenshots folder..." pickScreenshotsFolder
+    action --align "choose videos folder..." pickVideosFolder
+    action --align "choose cache folder..." pickCacheFolder
+    blank
+    section "Folders & Maintenance"
+    action --align "open data folders..." pushmenu storage_folders
+    action --align "show active paths & sizes" paths
+    action --align "clear regenerable caches" cache_clear
+end
+
+begin storage_folders
+    title "Open Data Folders"
+    action "open saves folder" openSaveFolder
+    action "open configs folder" openConfigFolder
+    action "open screenshots folder" openScreenshotsFolder
+    action "open videos folder" openVideosFolder
+    action "open demos folder" openDemosFolder
+    action "open logs folder" openLogsFolder
+    action "open crashes folder" openCrashesFolder
+    action "open cache folder" openCacheFolder
+end
+
+// ===================================================================
+// INPUT, GAMEPAD, GYRO & BINDINGS
+// ===================================================================
+
+begin input
+    title "Input Setup"
+    section "Mouse & Look"
+    field --numeric --width 8 "mouse sens" sensitivity
+    toggle "invert mouse Y" m_invert_y
+    toggle "auto sens" m_autosens
+    pairs "mouse filter" m_filter off 0 "2-sample" 1 "3-sample" 3 "4-sample" 4
+    toggle "presentation late look" in_lateLook
+    values "mouse grab" in_grab never gameplay "smart demo"
+    toggle "free look" freelook
+    blank
+    section "More Input Settings"
+    action --align "mouse acceleration..." pushmenu input_accel
+    action --align "movement assists..." pushmenu input_movement
+    action --align "gamepad setup..." pushmenu gamepad
+    action --align "gyro & haptics..." pushmenu gyro
+end
+
+begin input_accel
+    title "Mouse Acceleration"
+    values "accel style" cl_mouseAccelStyle classic "rate power" "CPI / QL"
+    field --numeric --width 8 "classic accel" m_accel
+    field --numeric --width 8 "rate accel" cl_mouseAccel
+    field --numeric --width 8 "mouse CPI" m_cpi
+    field --numeric --width 8 "sens cap" cl_mouseSensCap
+end
+
+begin input_movement
+    title "Movement Assists"
+    toggle "always run" cl_run
+    toggle "toggle crouch" cl_crouch_toggle
+    toggle "toggle sprint" cl_sprint_toggle
+    toggle "disable view bob" bobskip
+    toggle "auto-hop (SP/PvE)" cl_autohop
+    toggle "smart water jump" cl_smartjump
+end
+
+begin gamepad
+    title "Gamepad Setup"
+    toggle "enable gamepad" in_gamepad
+    gamepaddevice "active controller" in_gamepadIndex
+    toggle "auto multi-pad handover" in_gamepadAutoHandover
+    toggle "pause SP on disconnect" in_gamepadDisconnectPause
+    values "on-screen keyboard" ui_onScreenKeyboard "off" "auto" "always"
+    values "stick layout" joy_layout "modern" "southpaw" "legacy" "flick stick"
+    toggle "invert look pitch" joy_invert_pitch
+    toggle "aim assist (SP/PvE)" joy_aim_assist
+    blank
+    action --align "stick & trigger tuning..." pushmenu gamepad_sticks
+    action --align "gyro & haptics..." pushmenu gyro
+    action --align "apply default pad binds" joy_bind_defaults
+end
+
+begin gamepad_sticks
+    title "Stick & Trigger Tuning"
+    range "left deadzone" joy_deadzone_left 0.05 0.50 0.05
+    range "right deadzone" joy_deadzone_right 0.05 0.50 0.05
+    range "outer deadzone" joy_outer_deadzone 0.00 0.25 0.01
+    range "axial deadzone" joy_axial_deadzone 0.00 0.30 0.02
+    range "response curve" joy_response_curve 1.0 3.0 0.1
+    range "look yaw speed" joy_yawspeed 60 400 20
+    range "look pitch speed" joy_pitchspeed 60 320 20
+    range "outer turn boost" joy_outer_boost 1.0 3.0 0.1
+    range "flick snap time" joy_flick_time 0.04 0.25 0.01
+    range "trigger threshold" joy_trigger_threshold 0.10 0.80 0.05
+end
+
+begin gyro
+    title "Gyro & Haptics"
+    section "Gyro Aiming"
+    values "gyro aim mode" joy_gyro_mode "off" "always on" "hold enable" "ratchet" "toggle"
+    values "gyro space" joy_gyro_space "player (gravity)" "controller local"
+    range "gyro RWS sens" joy_gyro_sens 0.5 6.0 0.25
+    range "gyro pitch ratio" joy_gyro_pitch_scale 0.25 1.50 0.05
+    range "gyro tightening" joy_gyro_tightening 0 12 1
+    range "gyro accel" joy_gyro_accel 0.0 2.0 0.2
+    toggle "gyro auto-calibrate" joy_gyro_autocal
+    toggle "touchpad gyro" joy_gyro_touchpad
+    blank
+    action --align "rumble, triggers & LED..." pushmenu haptics
+    action --align "calibrate gyro now" joy_gyro_calibrate
+end
+
+begin haptics
+    title "Rumble, Triggers & LED"
+    toggle "rumble / haptics" joy_rumble
+    range "rumble intensity" joy_rumble_scale 0.0 1.5 0.1
+    toggle "impulse triggers" joy_trigger_rumble
+    toggle "PS5 adaptive triggers" joy_adaptive_triggers
+    toggle "audio rumble fallback" joy_rumble_audio
+    range "gyro rumble dampen" joy_rumble_gyro_dampen 0.0 1.0 0.05
+    toggle "controller RGB LED" joy_led
+    blank
+    action --align "test rumble" joy_rumble_test
+end
+
+begin keys
+    title "Key Bindings"
+    section "Combat & Movement"
+    bind "attack" +attack
+    bind "secondary attack" +attack2
+    bind "use / interact" +use
+    bind "next weapon" weapnext
+    bind "previous weapon" weapprev
+    bind "walk forward" +forward
+    bind "backpedal" +back
+    bind "run" +speed
+    bind "step left" +moveleft
+    bind "step right" +moveright
+    bind "up / jump" +moveup
+    bind "down / crouch" +movedown
+    blank
+    action --align "inventory, saves & chat..." pushmenu keys_utility
+    action --align "wheels, gyro & extra..." pushmenu keys_advanced
+    action --align "legacy keys..." pushmenu legacykeys
+end
+
+begin keys_utility
+    title "Inventory, Saves & Chat"
+    bind "inventory" inven
+    bind "use item" invuse
+    bind "drop item" invdrop
+    bind "prev item" invprev
+    bind "next item" invnext
+    bind "help computer" help
+    blank
+    bind "quick save" quicksave
+    bind "quick load" quickload
+    bind "pause game" pause
+    bind "scoreboard" score
+    bind "chat" messagemode
+end
+
+begin keys_advanced
+    title "Wheels, Gyro & Extra Keys"
+    bind "weapon wheel" +wheel
+    bind "item wheel" +wheel2
+    bind "wheel/bar next" cl_weapnext
+    bind "wheel/bar prev" cl_weapprev
+    bind "holster" +holster
+    bind "quick 180 turn" turn180
+    blank
+    bind "gyro aim hold" +gyro
+    bind "gyro ratchet off" +gyro_off
+    bind "gyro reset horizon" joy_gyro_reset_horizon
+end
+
+begin legacykeys
+    title "Legacy Key Bindings"
+    bind "turn left" +left
+    bind "turn right" +right
+    bind "sidestep" +strafe
+    bind "look up" +lookup
+    bind "look down" +lookdown
+    bind "center view" centerview
+    bind "mouse look" +mlook
+    bind "keyboard look" +klook
+end
+
+begin weapons
+    title "Weapon Bindings"
+    section "Base Quake II"
+    bind "blaster" "use Blaster"
+    bind "shotgun" "use Shotgun"
+    bind "super shotgun" "use Super Shotgun"
+    bind "machinegun" "use Machinegun"
+    bind "chaingun" "use Chaingun"
+    bind "grenade launcher" "use Grenade Launcher"
+    bind "rocket launcher" "use Rocket Launcher"
+    bind "hyperblaster" "use HyperBlaster"
+    bind "railgun" "use Railgun"
+    bind "bfg10k" "use BFG10K"
+    bind "grenades" "use Grenades"
+    blank
+    action --align "mission pack weapons..." pushmenu weapons_expansions
+    action --align "zaero & mod weapons..." pushmenu weapons_mods
+end
+
+begin weapons_expansions
+    title "Mission Pack Weapons"
+    section "Ground Zero & CTF"
+    bind "grapple/chainfist" "use Grapple"
+    bind "etf rifle" "use ETF Rifle"
+    bind "trap" "use Trap"
+    bind "tesla" "use Tesla"
+    bind "prox launcher" "use Prox Launcher"
+    bind "plasma beam" "use Plasma Beam"
+    blank
+    section "The Reckoning"
+    bind "ionripper" "use Ionripper"
+    bind "phalanx" "use Phalanx"
+    bind "disruptor" "use Disruptor"
+end
+
+begin weapons_mods
+    title "Zaero & Mod Weapons"
+    bind "flare gun" "use Flare Gun"
+    bind "sniper rifle" "use Sniper Rifle"
+    bind "sonic cannon" "use Sonic Cannon"
+    bind "push" "use Push"
+    bind "visor" "use Visor"
+    bind "plasma shield" "use Plasma Shield"
+    bind "ired" "use IRED"
+    bind "empnuke" "use EMPNuke"
+    bind "a2k" "use A2K"
+end
+
+// ===================================================================
+// GAME, MULTIPLAYER, SAVES & MAIN MENU
+// ===================================================================
 
 begin gameflags
     title "Deathmatch Flags"
@@ -588,126 +929,3 @@ begin addressbook
     field --width 32 --center adr14
     field --width 32 --center adr15
 end
-
-begin input
-    title "Input Setup"
-    field --numeric --width 8 "mouse sens" sensitivity
-    toggle "invert mouse Y" m_invert_y
-    toggle "auto sens" m_autosens
-    pairs "mouse filter" m_filter off 0 "2-sample" 1 "3-sample" 3 "4-sample" 4
-    toggle "presentation late look" in_lateLook
-    values "accel style" cl_mouseAccelStyle classic "rate power" "CPI / QL"
-    field --numeric --width 8 "classic accel" m_accel
-    field --numeric --width 8 "rate accel" cl_mouseAccel
-    field --numeric --width 8 "mouse CPI" m_cpi
-    field --numeric --width 8 "sens cap" cl_mouseSensCap
-    values "mouse grab" in_grab never gameplay "smart demo"
-    toggle "free look" freelook
-    toggle "always run" cl_run
-    toggle "toggle crouch" cl_crouch_toggle
-    toggle "toggle sprint" cl_sprint_toggle
-    toggle "disable view bob" bobskip
-    toggle "auto-hop (SP/PvE)" cl_autohop
-    toggle "smart water jump" cl_smartjump
-    blank
-    action --align "gamepad setup..." pushmenu gamepad
-    action --align "gyro & haptics..." pushmenu gyro
-end
-
-begin gamepad
-    title "Gamepad Setup"
-    toggle "enable gamepad" in_gamepad
-    gamepaddevice "active controller" in_gamepadIndex
-    toggle "auto multi-pad handover" in_gamepadAutoHandover
-    toggle "pause SP on disconnect" in_gamepadDisconnectPause
-    values "on-screen keyboard" ui_onScreenKeyboard "off" "auto" "always"
-    values "stick layout" joy_layout "modern" "southpaw" "legacy" "flick stick"
-    range "left deadzone" joy_deadzone_left 0.05 0.50 0.05
-    range "right deadzone" joy_deadzone_right 0.05 0.50 0.05
-    range "outer deadzone" joy_outer_deadzone 0.00 0.25 0.01
-    range "axial deadzone" joy_axial_deadzone 0.00 0.30 0.02
-    range "response curve" joy_response_curve 1.0 3.0 0.1
-    range "look yaw speed" joy_yawspeed 60 400 20
-    range "look pitch speed" joy_pitchspeed 60 320 20
-    range "outer turn boost" joy_outer_boost 1.0 3.0 0.1
-    range "flick snap time" joy_flick_time 0.04 0.25 0.01
-    toggle "invert look pitch" joy_invert_pitch
-    toggle "aim assist (SP/PvE)" joy_aim_assist
-    range "trigger threshold" joy_trigger_threshold 0.10 0.80 0.05
-    blank
-    action --align "gyro & haptics..." pushmenu gyro
-    action --align "apply default pad binds" joy_bind_defaults
-end
-
-begin gyro
-    title "Gyro & Haptics"
-    values "gyro aim mode" joy_gyro_mode "off" "always on" "hold enable" "ratchet" "toggle"
-    values "gyro space" joy_gyro_space "player (gravity)" "controller local"
-    range "gyro RWS sens" joy_gyro_sens 0.5 6.0 0.25
-    range "gyro pitch ratio" joy_gyro_pitch_scale 0.25 1.50 0.05
-    range "gyro tightening" joy_gyro_tightening 0 12 1
-    range "gyro accel" joy_gyro_accel 0.0 2.0 0.2
-    toggle "gyro auto-calibrate" joy_gyro_autocal
-    toggle "touchpad gyro" joy_gyro_touchpad
-    toggle "rumble / haptics" joy_rumble
-    range "rumble intensity" joy_rumble_scale 0.0 1.5 0.1
-    toggle "impulse triggers" joy_trigger_rumble
-    toggle "PS5 adaptive triggers" joy_adaptive_triggers
-    toggle "audio rumble fallback" joy_rumble_audio
-    range "gyro rumble dampen" joy_rumble_gyro_dampen 0.0 1.0 0.05
-    toggle "controller RGB LED" joy_led
-    blank
-    action --align "calibrate gyro now" joy_gyro_calibrate
-    action --align "test rumble" joy_rumble_test
-end
-
-begin keys
-    title "Key Bindings"
-    bind "attack" +attack
-    bind "secondary attack" +attack2
-    bind "use / interact" +use
-    bind "next weapon" weapnext
-    bind "previous weapon" weapprev
-    bind "walk forward" +forward
-    bind "backpedal" +back
-    bind "run" +speed
-    bind "step left" +moveleft
-    bind "step right" +moveright
-    bind "up / jump" +moveup
-    bind "down / crouch" +movedown
-    bind "inventory" inven
-    bind "use item" invuse
-    bind "drop item" invdrop
-    bind "prev item" invprev
-    bind "next item" invnext
-    bind "help computer" help
-    bind "quick save" quicksave
-    bind "quick load" quickload
-    bind "pause game" pause
-    bind "scoreboard" score
-    bind "chat" messagemode
-    bind "weapon wheel" +wheel
-    bind "item wheel" +wheel2
-    bind "wheel/bar next" cl_weapnext
-    bind "wheel/bar prev" cl_weapprev
-    bind "holster" +holster
-    bind "quick 180 turn" turn180
-    bind "gyro aim hold" +gyro
-    bind "gyro ratchet off" +gyro_off
-    bind "gyro reset horizon" joy_gyro_reset_horizon
-    blank
-    action --align "legacy keys..." pushmenu legacykeys
-end
-
-begin legacykeys
-    title "Legacy Key Bindings"
-    bind "turn left" +left
-    bind "turn right" +right
-    bind "sidestep" +strafe
-    bind "look up" +lookup
-    bind "look down" +lookdown
-    bind "center view" centerview
-    bind "mouse look" +mlook
-    bind "keyboard look" +klook
-end
-

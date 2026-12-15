@@ -510,7 +510,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "r_hdrDisplay", "HDR Display Output", "Native scRGB / HDR10 ST 2084 output (Auto follows active monitor OS HDR state)", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "SDR (Off)" }, { "1", "HDR (Force On)" }, { "2", "HDR (Auto OS)" } } },
         { "r_hdrOutputPaperWhite", "HDR Paper White", "SDR white reference in nits (Auto syncs with OS SDR brightness slider)", 2, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Auto (OS Slider)" }, { "80", "80 nits" }, { "120", "120 nits" }, { "203", "203 nits (ITU)" }, { "250", "250 nits" }, { "300", "300 nits" } } },
+          { { "0", "Auto (OS Slider)" }, { "80", "80 nits" }, { "120", "120 nits" }, { "200", "200 nits (Default)" }, { "250", "250 nits" }, { "300", "300 nits" } } },
         { "r_outputDither", "Output Banding Dither", "1-LSB triangular PDF dithering to eliminate dark-scene banding", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "r_hdrOutputCalibration", "HDR Calibration Screen", "Interactive peak-nits / black-floor and luminance ramp patterns", 2, false, false, SETTINGS_DEP_ALWAYS,

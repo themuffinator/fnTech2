@@ -121,6 +121,13 @@ static void Static_Init(menuStatic_t *s)
                         s->generic.uiFlags, s->generic.name);
 }
 
+static void Static_Free(menuStatic_t *s)
+{
+    Z_Free(s->generic.name);
+    Z_Free(s->generic.status);
+    Z_Free(s);
+}
+
 /*
 =================
 Static_Draw
@@ -2628,12 +2635,19 @@ void Menu_Init(menuFrameWork_t *menu)
         }
     }
 
-    // set focus to the first item by default
+    // set focus to the first selectable item by default
     if (!focus && menu->nitems) {
-        item = menu->items[0];
-        ((menuCommon_t *)item)->flags |= QMF_HASFOCUS;
-        if (((menuCommon_t *)item)->status) {
-            menu->status = ((menuCommon_t *)item)->status;
+        menuCommon_t *first = menu->items[0];
+        for (i = 0; i < menu->nitems; i++) {
+            menuCommon_t *cand = menu->items[i];
+            if (UI_IsItemSelectable(cand)) {
+                first = cand;
+                break;
+            }
+        }
+        first->flags |= QMF_HASFOCUS;
+        if (first->status) {
+            menu->status = first->status;
         }
     }
 
@@ -3641,6 +3655,9 @@ void Menu_Free(menuFrameWork_t *menu)
             break;
         case MTYPE_SEPARATOR:
             Z_Free(item);
+            break;
+        case MTYPE_STATIC:
+            Static_Free(item);
             break;
         case MTYPE_BITMAP:
             Bitmap_Free(item);

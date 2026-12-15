@@ -727,6 +727,25 @@ static void Parse_Blank(menuFrameWork_t *menu)
     Menu_AddItem(menu, s);
 }
 
+static void Parse_Section(menuFrameWork_t *menu)
+{
+    menuStatic_t *s;
+
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: %s <title>\n", Cmd_Argv(0));
+        return;
+    }
+
+    s = UI_Mallocz(sizeof(*s));
+    s->generic.type = MTYPE_STATIC;
+    s->generic.name = UI_CopyString(Cmd_Argv(1));
+    s->generic.uiFlags = UI_CENTER;
+    s->generic.flags = QMF_CUSTOM_COLOR;
+    s->generic.color = COLOR_RGBA(235, 190, 95, 255);
+
+    Menu_AddItem(menu, s);
+}
+
 static void Parse_Background(menuFrameWork_t *menu)
 {
     char *s = Cmd_Argv(1);
@@ -906,6 +925,8 @@ static bool Parse_File(const char *path, int depth)
                     Parse_Field(menu);
                 } else if (!strcmp(cmd, "blank")) {
                     Parse_Blank(menu);
+                } else if (!strcmp(cmd, "section")) {
+                    Parse_Section(menu);
                 } else if (!strcmp(cmd, "imagevalues")) {
                     Parse_ImageSpin(menu, MTYPE_IMAGESPINCONTROL);
                 } else if (!strcmp(cmd, "episode_selector")) {
