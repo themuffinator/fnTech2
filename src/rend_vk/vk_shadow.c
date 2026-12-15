@@ -218,6 +218,8 @@ typedef struct {
     float liquid_vol_min[R_LIQUID_MAX_VOLUMES][4];
     float liquid_vol_max[R_LIQUID_MAX_VOLUMES][4];
     float liquid_vol_info[4];
+    float liquid_haze_grid[4];
+    float liquid_haze_params[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -228,6 +230,8 @@ _Static_assert(offsetof(vk_shadow_uniform_t, view_origin) == 80,
                "vk_liquid_caustics.frag ShadowPages view_origin offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, fx_params) == 11520,
                "vk_liquid_caustics.frag ShadowPages fx_params offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, present_world) == 11600,
+               "vk_lava_haze.frag ShadowPages present_world offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, ripple_pos) == 11632,
                "vk_world.vert ShadowPages ripple_pos offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, r11_sun_dir) == 11776,
@@ -236,6 +240,8 @@ _Static_assert(offsetof(vk_shadow_uniform_t, r11_sun_color) == 11792,
                "vk_liquid_caustics.frag ShadowPages r11_sun_color offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_wave) == 12272,
                "vk_world.vert ShadowPages liquid_wave offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, liquid_optics) == 12288,
+               "vk_lava_haze.frag ShadowPages liquid_optics offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_bounds) == 12320,
                "vk_liquid_caustics.frag ShadowPages liquid_bounds offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_view_right) == 12352,
@@ -250,6 +256,10 @@ _Static_assert(offsetof(vk_shadow_uniform_t, liquid_vol_max) == 12640,
                "vk_liquid_caustics.frag ShadowPages liquid_vol_max offset mismatch");
 _Static_assert(offsetof(vk_shadow_uniform_t, liquid_vol_info) == 12768,
                "vk_liquid_caustics.frag ShadowPages liquid_vol_info offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, liquid_haze_grid) == 12784,
+               "vk_lava_haze.frag ShadowPages liquid_haze_grid offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, liquid_haze_params) == 12800,
+               "vk_lava_haze.frag ShadowPages liquid_haze_params offset mismatch");
 
 typedef struct {
     int pages[SHADOW_FRONTEND_POINT_FACES];
@@ -310,6 +320,15 @@ typedef struct {
     int ripple_size;
     bool ripple_initialized;
     uint32_t ripple_uploaded_gen;
+    VkImage haze_image;
+    VkDeviceMemory haze_memory;
+    VkImageView haze_view;
+    VkBuffer haze_staging_buffer;
+    VkDeviceMemory haze_staging_memory;
+    void *haze_staging_mapped;
+    int haze_size;
+    bool haze_initialized;
+    uint32_t haze_uploaded_gen;
 } vk_shadow_frame_resources_t;
 
 typedef struct {
@@ -1406,11 +1425,42 @@ static void VK_Shadow_DestroyFrameRippleResources(vk_shadow_frame_resources_t *f
     frame->ripple_uploaded_gen = 0;
 }
 
+static void VK_Shadow_DestroyFrameHazeResources(vk_shadow_frame_resources_t *frame)
+{
+    if (!frame || !vk_shadow.ctx || !vk_shadow.ctx->device) {
+        return;
+    }
+    VkDevice device = vk_shadow.ctx->device;
+    if (frame->haze_view) {
+        vkDestroyImageView(device, frame->haze_view, NULL);
+        frame->haze_view = VK_NULL_HANDLE;
+    }
+    if (frame->haze_image) {
+        VkImage img = frame->haze_image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_shadow.ctx, img);
+        frame->haze_image = VK_NULL_HANDLE;
+    }
+    frame->haze_memory = VK_NULL_HANDLE;
+    if (frame->haze_staging_buffer) {
+        VkBuffer buf = frame->haze_staging_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_shadow.ctx, buf);
+        frame->haze_staging_buffer = VK_NULL_HANDLE;
+    }
+    frame->haze_staging_memory = VK_NULL_HANDLE;
+    frame->haze_staging_mapped = NULL;
+    frame->haze_size = 0;
+    frame->haze_initialized = false;
+    frame->haze_uploaded_gen = 0;
+}
+
 static void VK_Shadow_DestroyFrameGpuBuffers(vk_shadow_frame_resources_t *frame)
 {
     if (!frame) {
         return;
     }
+    VK_Shadow_DestroyFrameHazeResources(frame);
     VK_Shadow_DestroyFrameRippleResources(frame);
     VK_Shadow_DestroyVertexBuffer(frame);
     VK_Shadow_DestroyBufferPair(&frame->world_index_buffer,
@@ -5279,6 +5329,40 @@ void VK_Shadow_SetDeferredCausticVolumes(const r_liquid_volume_t *vols,
     }
 }
 
+void VK_Shadow_SetLavaHeatHazeParams(const float grid[4],
+                                     const float params[4],
+                                     const float inv_vp[16])
+{
+    if (inv_vp) {
+        memcpy(vk_shadow.uniform.liquid_inv_view_proj, inv_vp,
+               sizeof(vk_shadow.uniform.liquid_inv_view_proj));
+    }
+    if (grid) {
+        memcpy(vk_shadow.uniform.liquid_haze_grid, grid,
+               sizeof(vk_shadow.uniform.liquid_haze_grid));
+    } else {
+        memset(vk_shadow.uniform.liquid_haze_grid, 0,
+               sizeof(vk_shadow.uniform.liquid_haze_grid));
+    }
+    if (params) {
+        memcpy(vk_shadow.uniform.liquid_haze_params, params,
+               sizeof(vk_shadow.uniform.liquid_haze_params));
+    } else {
+        memset(vk_shadow.uniform.liquid_haze_params, 0,
+               sizeof(vk_shadow.uniform.liquid_haze_params));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t ofs = offsetof(vk_shadow_uniform_t, liquid_inv_view_proj);
+            memcpy((byte *)frame->uniform_mapped + ofs,
+                   (const byte *)&vk_shadow.uniform + ofs,
+                   sizeof(vk_shadow.uniform) - ofs);
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
 void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
                               float sun_angle_deg, const vec3_t view_dir)
 {
@@ -6621,12 +6705,167 @@ static void VK_Shadow_RecordRippleUpload(VkCommandBuffer cmd)
     frame->ripple_uploaded_gen = rip_gen;
 }
 
+static bool VK_Shadow_EnsureFrameHazeResources(uint32_t frame_index, int dim)
+{
+    if (!vk_shadow.ctx || !vk_shadow.ctx->device ||
+        frame_index >= VK_MAX_FRAMES_IN_FLIGHT || dim <= 0) {
+        return false;
+    }
+    vk_shadow_frame_resources_t *frame = &vk_shadow.frame_resources[frame_index];
+    if (frame->haze_size == dim && frame->haze_image &&
+        frame->haze_view && frame->haze_staging_mapped) {
+        return true;
+    }
+    VkDevice device = vk_shadow.ctx->device;
+    if (frame->haze_image) {
+        vkDeviceWaitIdle(device);
+        VK_Shadow_DestroyFrameHazeResources(frame);
+    }
+
+    VkImageCreateInfo img_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = { (uint32_t)dim, (uint32_t)dim, 1u },
+        .mipLevels = 1u,
+        .arrayLayers = 1u,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (vkCreateImage(device, &img_info, NULL, &frame->haze_image) != VK_SUCCESS ||
+        !VK_Alloc_BindImageTracked(vk_shadow.ctx, frame->haze_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &frame->haze_memory, "liquid_lava_haze")) {
+        VK_Shadow_DestroyFrameHazeResources(frame);
+        return false;
+    }
+
+    VkImageViewCreateInfo view_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = frame->haze_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    if (vkCreateImageView(device, &view_info, NULL, &frame->haze_view) != VK_SUCCESS) {
+        VK_Shadow_DestroyFrameHazeResources(frame);
+        return false;
+    }
+
+    const VkDeviceSize byte_size = (VkDeviceSize)dim * (VkDeviceSize)dim * 4u;
+    VkBufferCreateInfo buf_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = byte_size,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(device, &buf_info, NULL, &frame->haze_staging_buffer) != VK_SUCCESS ||
+        !VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->haze_staging_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->haze_staging_memory,
+                                    &frame->haze_staging_mapped,
+                                    "liquid_lava_haze_staging") ||
+        !frame->haze_staging_mapped) {
+        VK_Shadow_DestroyFrameHazeResources(frame);
+        return false;
+    }
+
+    frame->haze_size = dim;
+    frame->haze_initialized = false;
+    frame->haze_uploaded_gen = 0;
+    return true;
+}
+
+VkImageView VK_Shadow_GetLavaHazeView(uint32_t frame_index)
+{
+    if (vk_shadow.initialized && frame_index < VK_MAX_FRAMES_IN_FLIGHT &&
+        vk_shadow.frame_resources[frame_index].haze_view) {
+        return vk_shadow.frame_resources[frame_index].haze_view;
+    }
+    return VK_PBR_GetDummyRippleView();
+}
+
+static void VK_Shadow_RecordHazeUpload(VkCommandBuffer cmd)
+{
+    if (!cmd || !vk_shadow.initialized || !vk_shadow.ctx ||
+        vk_shadow.ctx->current_frame >= VK_MAX_FRAMES_IN_FLIGHT) {
+        return;
+    }
+    int haze_dim = 0;
+    uint32_t haze_gen = 0;
+    const byte *haze_rgba = R_Liquids_GetLavaHeatHazeData(&haze_dim, &haze_gen, NULL, NULL);
+    if (!haze_rgba || haze_dim <= 0) {
+        return;
+    }
+    const uint32_t fi = vk_shadow.ctx->current_frame;
+    if (!VK_Shadow_EnsureFrameHazeResources(fi, haze_dim)) {
+        return;
+    }
+    vk_shadow_frame_resources_t *frame = &vk_shadow.frame_resources[fi];
+    if (frame->haze_initialized && frame->haze_uploaded_gen == haze_gen) {
+        return;
+    }
+    const size_t byte_size = (size_t)haze_dim * (size_t)haze_dim * 4u;
+    memcpy(frame->haze_staging_mapped, haze_rgba, byte_size);
+
+    VkImageMemoryBarrier pre = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = frame->haze_initialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = frame->haze_initialized
+            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            : VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = frame->haze_image,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         frame->haze_initialized
+                             ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                             : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &pre);
+
+    VkBufferImageCopy region = {
+        .bufferOffset = 0,
+        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .imageExtent = { (uint32_t)haze_dim, (uint32_t)haze_dim, 1u },
+    };
+    vkCmdCopyBufferToImage(cmd, frame->haze_staging_buffer, frame->haze_image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    VkImageMemoryBarrier post = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = frame->haze_image,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &post);
+
+    frame->haze_initialized = true;
+    frame->haze_uploaded_gen = haze_gen;
+}
+
 void VK_Shadow_RecordUploads(VkCommandBuffer cmd)
 {
     if (vk_shadow.initialized && vk_shadow.uniform_dirty) {
         VK_Shadow_UploadUniform();
     }
     VK_Shadow_RecordRippleUpload(cmd);
+    VK_Shadow_RecordHazeUpload(cmd);
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     if (!cmd || !vk_shadow.initialized || !frame ||
         !frame->vertex_upload_bytes || !frame->vertex_staging_buffer ||

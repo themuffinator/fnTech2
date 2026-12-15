@@ -40,7 +40,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         11u
+#define GL_SHADER_CACHE_VERSION         12u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -458,7 +458,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_liquid_view_right; vec4 u_liquid_view_up;
        mat4 m_inv_view_proj;
        vec4 u_liquid_vol_min[8]; vec4 u_liquid_vol_max[8];
-       vec4 u_liquid_vol_info;)
+       vec4 u_liquid_vol_info;
+       vec4 u_liquid_haze_grid; vec4 u_liquid_haze_params;)
   GLSF("};\n");
 }
 
@@ -1606,7 +1607,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     return;
   }
 
-  if (ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
+  if (ext_bits & (GLSEXT_DEFERRED_CAUSTICS | GLSEXT_LAVA_HEAT_HAZE)) {
     GLSL(out vec2 v_tc;)
     GLSF("void main() {\n"
          "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
@@ -1813,6 +1814,119 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool player_outline =
       ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0) &&
       ((bits & GLS_MESH_ANY) != 0);
+
+  if (ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
+    write_header(buf, bits, ext_bits);
+    write_block(buf, bits);
+    GLSL(uniform sampler2D u_refract;)
+    GLSL(uniform sampler2D u_liquid_depth;)
+    GLSL(uniform sampler2DArray u_liquid_atlas;)
+    GLSL(uniform sampler2D u_liquid_haze;)
+    GLSL(in vec2 v_tc;)
+    if (gl_config.ver_es)
+      GLSL(layout(location = 0))
+    GLSL(out vec4 o_color;)
+    GLSF("vec3 haze_reconstruct_world(vec2 tc, float raw_d) {\n"
+         "  vec4 clip = vec4(tc * 2.0 - 1.0, raw_d * 2.0 - 1.0, 1.0);\n"
+         "  vec4 w4 = m_inv_view_proj * clip;\n"
+         "  return w4.xyz / max(abs(w4.w), 1e-6) * sign(w4.w >= 0.0 ? 1.0 : -1.0);\n"
+         "}\n"
+         "void main() {\n"
+         "  float str = u_liquid_haze_params.w;\n"
+         "  if (str <= 0.001 || u_liquid_haze_grid.z <= 0.0 || u_liquid_haze_grid.w <= 0.0) discard;\n"
+         "  vec2 uv = clamp(v_tc, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+         "  float raw_d = texture(u_liquid_depth, uv).r;\n"
+         "  vec3 cam_pos = u_vieworg.xyz;\n"
+         "  vec3 wp = haze_reconstruct_world(v_tc, min(raw_d, 0.999));\n"
+         "  vec3 to_p = wp - cam_pos;\n"
+         "  float len_p = length(to_p);\n"
+         "  if (len_p < 1e-4) discard;\n"
+         "  vec3 ray_dir = to_p / len_p;\n"
+         "  float t_scene = (raw_d >= 0.99995) ? 2048.0 : len_p;\n"
+         "  vec3 bmin = vec3(u_liquid_haze_grid.xy, u_liquid_haze_params.x);\n"
+         "  vec3 bmax = vec3(u_liquid_haze_grid.xy + 1.0 / u_liquid_haze_grid.zw,\n"
+         "                   u_liquid_haze_params.x + u_liquid_haze_params.y + u_liquid_haze_params.z);\n"
+         "  vec3 inv_d = 1.0 / mix(ray_dir, vec3(1e-6), lessThan(abs(ray_dir), vec3(1e-6)));\n"
+         "  vec3 t_a = (bmin - cam_pos) * inv_d;\n"
+         "  vec3 t_b = (bmax - cam_pos) * inv_d;\n"
+         "  vec3 t_lo = min(t_a, t_b);\n"
+         "  vec3 t_hi = max(t_a, t_b);\n"
+         "  float t_enter = max(max(t_lo.x, t_lo.y), t_lo.z);\n"
+         "  float t_exit  = min(min(t_hi.x, t_hi.y), t_hi.z);\n"
+         "  float t0 = max(t_enter, 12.0);\n"
+         "  float t1 = min(t_exit, t_scene);\n"
+         "  if (t1 <= t0 + 0.5) discard;\n"
+         "  float t_end = min(t1, t0 + 768.0);\n"
+         "  int steps = (u_liquid_optics.w >= 2.5) ? 14 : 10;\n"
+         "  float dt = (t_end - t0) / float(steps);\n"
+         "  float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+         "  vec2 accum_disp = vec2(0.0);\n"
+         "  float accum_dens = 0.0;\n"
+         "  float accum_glow = 0.0;\n"
+         "  float t_first_hit = t_end;\n"
+         "  float max_h = max(u_liquid_haze_params.z, 1.0);\n"
+         "  float rise1 = u_time * 1.15;\n"
+         "  float rise2 = u_time * 1.85;\n"
+         "  for (int i = 0; i < 14; ++i) {\n"
+         "    if (i >= steps) break;\n"
+         "    float t = t0 + (float(i) + jit) * dt;\n"
+         "    vec3 p = cam_pos + ray_dir * t;\n"
+         "    vec2 guv = (p.xy - u_liquid_haze_grid.xy) * u_liquid_haze_grid.zw;\n"
+         "    if (guv.x <= 0.0 || guv.x >= 1.0 || guv.y <= 0.0 || guv.y >= 1.0) continue;\n"
+         "    vec4 hc = texture(u_liquid_haze, guv);\n"
+         "    float plume_h = hc.g * max_h;\n"
+         "    float base_z = u_liquid_haze_params.x + hc.r * u_liquid_haze_params.y;\n"
+         "    float h = p.z - base_z;\n"
+         "    if (plume_h > 2.0 && h >= 0.5 && h <= plume_h) {\n"
+         "      float v_bot  = smoothstep(0.5, 9.0, h);\n"
+         "      float v_alt  = pow(clamp(1.0 - h / max_h, 0.0, 1.0), 1.35);\n"
+         "      float v_ceil = smoothstep(0.0, 12.0, plume_h - h);\n"
+         "      float dist_a = 1.0 - smoothstep(560.0, 1180.0, t);\n"
+         "      float local_d = hc.b * v_bot * v_alt * v_ceil * dist_a;\n"
+         "      if (local_d > 0.002) {\n"
+         "        t_first_hit = min(t_first_hit, t);\n"
+         "        vec2 t_uv1 = vec2((p.x + p.y) * 0.0085 + sin(p.z * 0.032 - rise1) * 0.14,\n"
+         "                          p.z * 0.0115 - rise1 * 0.34);\n"
+         "        vec2 t_uv2 = vec2((p.x - p.y) * 0.0145 - cos(p.z * 0.048 - rise2) * 0.12,\n"
+         "                          p.z * 0.0210 - rise2 * 0.48);\n"
+         "        vec2 n1 = texture(u_liquid_atlas, vec3(t_uv1, 0.0)).rg * 2.0 - 1.0;\n"
+         "        vec2 n2 = texture(u_liquid_atlas, vec3(t_uv2, 2.0)).ba * 2.0 - 1.0;\n"
+         "        vec2 wave = n1 * 0.65 + n2 * 0.45;\n"
+         "        float step_w = local_d * (dt / 108.0);\n"
+         "        accum_disp += wave * (step_w * clamp(150.0 / max(t, 45.0), 0.38, 1.65));\n"
+         "        accum_dens += step_w;\n"
+         "        float low_heat = clamp(1.0 - h / 78.0, 0.0, 1.0);\n"
+         "        accum_glow += step_w * low_heat * low_heat;\n"
+         "      }\n"
+         "    }\n"
+         "  }\n"
+         "  if (accum_dens <= 0.003) discard;\n"
+         "  float behind_len = clamp((t_scene - t_first_hit) / 26.0, 0.0, 1.0);\n"
+         "  vec2 disp_uv = accum_disp * (0.0145 * str * behind_len);\n"
+         "  float dlen = length(disp_uv);\n"
+         "  float max_disp = 0.0165 * str;\n"
+         "  if (dlen > max_disp && dlen > 1e-6) disp_uv *= max_disp / dlen;\n"
+         "  vec2 uv_s = clamp(uv + disp_uv, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+         "  float tap_d = texture(u_liquid_depth, uv_s).r;\n"
+         "  if (tap_d < 0.99995) {\n"
+         "    float t_tap = length(haze_reconstruct_world(uv_s, tap_d) - cam_pos);\n"
+         "    if (t_tap < t_first_hit - 3.0) {\n"
+         "      vec2 uv_h = clamp(uv + disp_uv * 0.38, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+         "      float tap_hd = texture(u_liquid_depth, uv_h).r;\n"
+         "      float t_htap = (tap_hd >= 0.99995) ? 2048.0 : length(haze_reconstruct_world(uv_h, tap_hd) - cam_pos);\n"
+         "      uv_s = (t_htap < t_first_hit - 3.0) ? uv : uv_h;\n"
+         "    }\n"
+         "  }\n"
+         "  vec3 scene_col = textureLod(u_refract, uv_s, 0.0).rgb;\n"
+         "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
+         "  float glow_amt = clamp(1.0 - exp(-accum_glow * 0.48 * str), 0.0, 0.20);\n"
+         "  vec3 heat_tint = is_lin ? vec3(0.48, 0.068, 0.006) : vec3(0.65, 0.20, 0.038);\n"
+         "  vec3 out_rgb = scene_col + heat_tint * glow_amt;\n"
+         "  float haze_a = clamp(smoothstep(0.003, 0.035, accum_dens), 0.0, 1.0);\n"
+         "  o_color = vec4(out_rgb, haze_a);\n"
+         "}\n");
+    return;
+  }
 
   if (ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
     write_header(buf, bits, ext_bits);
@@ -4326,26 +4440,32 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(    lava_c = vec4(0.5, 0.5, 0.55, 0.5);)
     }
     GLSL(    }
-             vec2 crust_nxy = (lava_c.rg * 2.0 - 1.0) * 0.72;
-             liq_N = normalize(liq_ng + (liq_T * crust_nxy.x + liq_B * crust_nxy.y) + liq_wave_grad * 0.14);
+             vec2 crust_nxy = (lava_c.rg * 2.0 - 1.0) * 0.62;
+             liq_N = normalize(liq_ng + (liq_T * crust_nxy.x + liq_B * crust_nxy.y) + liq_wave_grad * 0.16);
              liq_Nf = (dot(liq_N, liq_V) >= 0.0) ? liq_N : -liq_N;
              liq_ndv = clamp(dot(liq_Nf, liq_V), 0.001, 1.0);
-             float base_heat = clamp(dot(base_lava, vec3(0.55, 0.35, 0.10)) * 1.25, 0.0, 1.0);
+             vec3 base_srgb = liq_is_lin ? pbr_lin_to_srgb(max(base_lava, vec3(0.0))) : clamp(base_lava, vec3(0.0), vec3(1.0));
+             float tex_heat = clamp(dot(base_srgb, vec3(0.64, 0.28, 0.08)) * 1.20, 0.0, 1.0);
              float plate_mask = lava_c.b;
              float heat_noise = lava_c.a;
              float pulse = 0.5 + 0.5 * sin(u_liquid_wave.x * 1.15 + heat_noise * 6.2831853 + liq_wave_h * 2.0);
-             float fissure = clamp((1.0 - plate_mask) * 1.15 + base_heat * 0.58 + (pulse - 0.45) * 0.22 + liq_wave_h * 0.14 - 0.36, 0.0, 1.0);
-             float molten = smoothstep(0.18, 0.78, fissure);
+             float fissure = clamp(tex_heat * 1.04 + (1.0 - plate_mask) * 0.28 + (pulse - 0.5) * 0.16 + liq_wave_h * 0.08 - 0.22, 0.0, 1.0);
+             float molten = smoothstep(0.10, 0.82, fissure);
+             float hot_vein = smoothstep(0.60, 0.96, fissure) * (0.50 + 0.50 * (1.0 - plate_mask));
              liq_lava_crust = 1.0 - molten;
-             vec3 basalt_albedo = liq_is_lin ? vec3(0.012, 0.010, 0.013) : vec3(0.055, 0.048, 0.058);
-             float crust_fres = liq_env_fresnel(0.045, 0.68, liq_ndv);
-             vec3 crust_col = basalt_albedo * (0.45 + 0.55 * max(liq_Nf.z, 0.0)) + liq_env_col * (crust_fres * 0.55);
-             vec3 molten_lo = liq_is_lin ? vec3(0.85, 0.07, 0.004) : vec3(0.95, 0.22, 0.02);
-             vec3 molten_hi = liq_is_lin ? vec3(3.40, 1.05, 0.12)  : vec3(1.65, 0.88, 0.26);
-             vec3 molten_col = mix(molten_lo, molten_hi, pow(molten, 1.55)) * mix(vec3(1.0), max(base_lava * 1.35, vec3(0.45, 0.15, 0.04)), 0.32);
+             vec3 warm_env = liq_env_col * vec3(1.0, 0.45, 0.20);
+             vec3 basalt_albedo = base_lava * (liq_is_lin ? vec3(0.14, 0.042, 0.014) : vec3(0.20, 0.085, 0.042))
+                                + (liq_is_lin ? vec3(0.010, 0.0018, 0.0005) : vec3(0.055, 0.014, 0.006));
+             float crust_fres = liq_env_fresnel(0.035, 0.78, liq_ndv);
+             vec3 crust_col = basalt_albedo * (0.55 + 0.45 * max(liq_Nf.z, 0.0)) + warm_env * (crust_fres * 0.10);
+             vec3 deep_magma = liq_is_lin ? vec3(0.76, 0.052, 0.003) : vec3(0.86, 0.18, 0.024);
+             vec3 bright_magma = liq_is_lin ? vec3(1.70, 0.28, 0.015) : vec3(1.20, 0.46, 0.068);
+             vec3 vein_core = liq_is_lin ? vec3(2.20, 0.50, 0.038) : vec3(1.40, 0.65, 0.13);
+             vec3 base_tint = mix(vec3(1.0), clamp(base_lava * (liq_is_lin ? 1.90 : 1.38), vec3(0.42, 0.10, 0.025), vec3(1.48, 1.15, 0.88)), 0.62);
+             vec3 molten_col = mix(deep_magma, bright_magma, pow(molten, 1.30)) * base_tint + vein_core * (hot_vein * 0.45);
              liq_lava_color = mix(crust_col, molten_col, molten);
-             liq_bloom_emit = molten_col * (smoothstep(0.42, 0.92, molten) * 0.85);
-             liq_rough = mix(0.32, 0.78, liq_lava_crust);
+             liq_bloom_emit = molten_col * (smoothstep(0.48, 0.95, molten) * 0.50 + hot_vein * 0.34);
+             liq_rough = mix(0.32, 0.82, liq_lava_crust);
            }
 
            /* 3. Direct GGX microfacet specular (Medium+): sun (shadowed via CSM) + dynamic lights */
@@ -4641,12 +4761,12 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
     if (liq_kind == 2) {
       /* Volcanic Lava: basalt crust vs molten fissures + QC depth-based fiery stonework shoreline glow */
       vec3 desired = liq_lava_color + liq_surf_add * liq_fog_atten;
-      if (u_liquid_flags.x > 0.5 && base_thick < 22.0) {
-        float shore_e = 1.0 - clamp(base_thick / 16.0, 0.0, 1.0);
+      if (u_liquid_flags.x > 0.5 && base_thick < 16.0) {
+        float shore_e = 1.0 - clamp(base_thick / 12.0, 0.0, 1.0);
         float shore_glow = shore_e * shore_e;
-        vec3 edge_col = liq_is_lin ? vec3(2.80, 0.62, 0.06) : vec3(1.45, 0.56, 0.10);
-        desired += edge_col * (shore_glow * 0.92 * liq_fog_atten);
-        liq_bloom_emit += edge_col * (shore_glow * 0.85);
+        vec3 edge_col = liq_is_lin ? vec3(1.35, 0.18, 0.012) : vec3(0.95, 0.28, 0.035);
+        desired += edge_col * (shore_glow * 0.65 * liq_fog_atten);
+        liq_bloom_emit += edge_col * (shore_glow * 0.48);
       }
       diffuse = vec4(desired, 1.0);)
   if (bits & GLS_BLOOM_GENERATE) {
@@ -5243,6 +5363,15 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     return program;
   }
 
+  if (ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
+    qglUseProgram(program);
+    bind_texture_unit(program, "u_refract", TMU_REFRACT);
+    bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
+    bind_texture_unit(program, "u_liquid_atlas", TMU_LIQUID_ATLAS);
+    bind_texture_unit(program, "u_liquid_haze", TMU_LIQUID_HAZE);
+    return program;
+  }
+
   if (bits & GLS_BLUR_GAUSS) {
     if (!bind_uniform_block(program, "BlurKernel", sizeof(gls.u_blur),
                             UBO_BLUR))
@@ -5409,6 +5538,9 @@ static void shader_use_program_key(glProgramKey_t pkey) {
   if (pkey.ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
     pkey.core_bits = GLS_DEFAULT;
     pkey.ext_bits = GLSEXT_DEFERRED_CAUSTICS;
+  } else if (pkey.ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
+    pkey.core_bits = GLS_DEFAULT;
+    pkey.ext_bits = GLSEXT_LAVA_HEAT_HAZE;
   }
   if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL)) {
     glStateBits_t non_3d_mask =

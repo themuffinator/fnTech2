@@ -73,7 +73,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       40
+#define NUM_AUTO_TEXTURES       41
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -116,6 +116,7 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PBR_DELUXE_DEFAULT AUTO_TEX(37)
 #define TEXNUM_LIQUID_ATLAS     AUTO_TEX(38)
 #define TEXNUM_LIQUID_RIPPLE    AUTO_TEX(39)
+#define TEXNUM_LIQUID_HAZE      AUTO_TEX(40)
 
 // framebuffers
 #define FBO_COUNT       20
@@ -216,6 +217,8 @@ typedef struct {
     bool            liquid_atlas_uploaded;
     int             liquid_ripple_dim;
     uint32_t        liquid_ripple_gen;
+    int             liquid_haze_dim;
+    uint32_t        liquid_haze_gen;
     bool            refract_has_mips;
     GLuint          mdi_cull_program;
     GLuint          hiz_build_program;
@@ -699,6 +702,7 @@ void GL_EnsureDecalAtlas(void);
 void GL_EnsureParticleAtlas(void);
 void GL_EnsureLiquidAtlas(void);
 void GL_EnsureLiquidRippleTexture(void);
+void GL_EnsureLiquidHazeTexture(void);
 bool GL_EnsureReflectTarget(int w, int h);
 void GL_DrawDecals(void);
 void GL_RebuildGammaTables(void);
@@ -1231,6 +1235,7 @@ typedef enum {
     TMU_LIQUID_DEPTH  = TMU_NORMALMAP,
     TMU_LIQUID_ATLAS  = TMU_ORMMAP,
     TMU_LIQUID_RIPPLE = TMU_DELUXEMAP,
+    TMU_LIQUID_HAZE   = TMU_DELUXEMAP,
     // Opaque forward caustics alias (non-warp faces never sample u_refract)
     TMU_CAUSTIC_TILE  = TMU_REFRACT,
 
@@ -1434,6 +1439,8 @@ typedef struct {
     vec4_t      liquid_vol_min[R_LIQUID_MAX_VOLUMES]; // xyz = AABB min, w = pad
     vec4_t      liquid_vol_max[R_LIQUID_MAX_VOLUMES]; // xyz = AABB max (z = surface plane), w = kind
     vec4_t      liquid_vol_info;   // x = vol_count, y = strength, z = z_near, w = z_far
+    vec4_t      liquid_haze_grid;  // xy = grid_min_xy, zw = inv_world_size_xy
+    vec4_t      liquid_haze_params;// x = z_min, y = z_span, z = max_height, w = strength
 } glUniformBlock_t;
 
 typedef struct {
@@ -1885,6 +1892,7 @@ void GL_AddAlphaFace(mface_t *face);
 void GL_AddSolidFace(mface_t *face);
 void GL_DrawAlphaFaces(void);
 void GL_DrawDeferredCaustics(void);
+void GL_DrawLavaHeatHaze(void);
 void GL_DrawSolidFaces(void);
 void GL_ResetFaceBuckets(uint32_t num_buckets);
 void GL_ClearSolidFaces(void);

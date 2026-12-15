@@ -2147,26 +2147,32 @@ void main() {
             } else {
                 lava_c = texture(liquid_atlas_sampler, vec3(luv + fdir2 * (flow_t * 0.25), 3.0));
             }
-            vec2 crust_nxy = (lava_c.rg * 2.0 - 1.0) * 0.72;
-            liq_N = normalize(liq_ng + (liq_T * crust_nxy.x + liq_B * crust_nxy.y) + liq_wave_grad * 0.14);
+            vec2 crust_nxy = (lava_c.rg * 2.0 - 1.0) * 0.62;
+            liq_N = normalize(liq_ng + (liq_T * crust_nxy.x + liq_B * crust_nxy.y) + liq_wave_grad * 0.16);
             liq_Nf = (dot(liq_N, liq_V) >= 0.0) ? liq_N : -liq_N;
             liq_ndv = clamp(dot(liq_Nf, liq_V), 0.001, 1.0);
-            float base_heat = clamp(dot(base_lava, vec3(0.55, 0.35, 0.10)) * 1.25, 0.0, 1.0);
+            vec3 base_srgb = liq_is_lin ? pbr_lin_to_srgb(max(base_lava, vec3(0.0))) : clamp(base_lava, vec3(0.0), vec3(1.0));
+            float tex_heat = clamp(dot(base_srgb, vec3(0.64, 0.28, 0.08)) * 1.20, 0.0, 1.0);
             float plate_mask = lava_c.b;
             float heat_noise = lava_c.a;
             float pulse = 0.5 + 0.5 * sin(liquid_wave.x * 1.15 + heat_noise * 6.2831853 + liq_wave_h * 2.0);
-            float fissure = clamp((1.0 - plate_mask) * 1.15 + base_heat * 0.58 + (pulse - 0.45) * 0.22 + liq_wave_h * 0.14 - 0.36, 0.0, 1.0);
-            float molten = smoothstep(0.18, 0.78, fissure);
+            float fissure = clamp(tex_heat * 1.04 + (1.0 - plate_mask) * 0.28 + (pulse - 0.5) * 0.16 + liq_wave_h * 0.08 - 0.22, 0.0, 1.0);
+            float molten = smoothstep(0.10, 0.82, fissure);
+            float hot_vein = smoothstep(0.60, 0.96, fissure) * (0.50 + 0.50 * (1.0 - plate_mask));
             liq_lava_crust = 1.0 - molten;
-            vec3 basalt_albedo = liq_is_lin ? vec3(0.012, 0.010, 0.013) : vec3(0.055, 0.048, 0.058);
-            float crust_fres = liq_env_fresnel(0.045, 0.68, liq_ndv);
-            vec3 crust_col = basalt_albedo * (0.45 + 0.55 * max(liq_Nf.z, 0.0)) + liq_env_col * (crust_fres * 0.55);
-            vec3 molten_lo = liq_is_lin ? vec3(0.85, 0.07, 0.004) : vec3(0.95, 0.22, 0.02);
-            vec3 molten_hi = liq_is_lin ? vec3(3.40, 1.05, 0.12)  : vec3(1.65, 0.88, 0.26);
-            vec3 molten_col = mix(molten_lo, molten_hi, pow(molten, 1.55)) * mix(vec3(1.0), max(base_lava * 1.35, vec3(0.45, 0.15, 0.04)), 0.32);
+            vec3 warm_env = liq_env_col * vec3(1.0, 0.45, 0.20);
+            vec3 basalt_albedo = base_lava * (liq_is_lin ? vec3(0.14, 0.042, 0.014) : vec3(0.20, 0.085, 0.042))
+                               + (liq_is_lin ? vec3(0.010, 0.0018, 0.0005) : vec3(0.055, 0.014, 0.006));
+            float crust_fres = liq_env_fresnel(0.035, 0.78, liq_ndv);
+            vec3 crust_col = basalt_albedo * (0.55 + 0.45 * max(liq_Nf.z, 0.0)) + warm_env * (crust_fres * 0.10);
+            vec3 deep_magma = liq_is_lin ? vec3(0.76, 0.052, 0.003) : vec3(0.86, 0.18, 0.024);
+            vec3 bright_magma = liq_is_lin ? vec3(1.70, 0.28, 0.015) : vec3(1.20, 0.46, 0.068);
+            vec3 vein_core = liq_is_lin ? vec3(2.20, 0.50, 0.038) : vec3(1.40, 0.65, 0.13);
+            vec3 base_tint = mix(vec3(1.0), clamp(base_lava * (liq_is_lin ? 1.90 : 1.38), vec3(0.42, 0.10, 0.025), vec3(1.48, 1.15, 0.88)), 0.62);
+            vec3 molten_col = mix(deep_magma, bright_magma, pow(molten, 1.30)) * base_tint + vein_core * (hot_vein * 0.45);
             liq_lava_color = mix(crust_col, molten_col, molten);
-            liq_bloom_emit = molten_col * (smoothstep(0.42, 0.92, molten) * 0.85);
-            liq_rough = mix(0.32, 0.78, liq_lava_crust);
+            liq_bloom_emit = molten_col * (smoothstep(0.48, 0.95, molten) * 0.50 + hot_vein * 0.34);
+            liq_rough = mix(0.32, 0.82, liq_lava_crust);
         }
 
         /* 4. Direct GGX Microfacet Specular (Medium+): Sun (CSM shadowed) + Clustered/Direct Dlights */
@@ -2250,12 +2256,12 @@ void main() {
 
             if (liq_kind == 2) {
                 vec3 desired = liq_lava_color + liq_surf_add * fog_atten;
-                if (liquid_flags.x > 0.5 && base_thick < 22.0) {
-                    float shore_e = 1.0 - clamp(base_thick / 16.0, 0.0, 1.0);
+                if (liquid_flags.x > 0.5 && base_thick < 16.0) {
+                    float shore_e = 1.0 - clamp(base_thick / 12.0, 0.0, 1.0);
                     float shore_glow = shore_e * shore_e;
-                    vec3 edge_col = liq_is_lin ? vec3(2.80, 0.62, 0.06) : vec3(1.45, 0.56, 0.10);
-                    desired += edge_col * (shore_glow * 0.92 * fog_atten);
-                    liq_bloom_emit += edge_col * (shore_glow * 0.85);
+                    vec3 edge_col = liq_is_lin ? vec3(1.35, 0.18, 0.012) : vec3(0.95, 0.28, 0.035);
+                    desired += edge_col * (shore_glow * 0.65 * fog_atten);
+                    liq_bloom_emit += edge_col * (shore_glow * 0.48);
                 }
                 color = vec4(desired, 1.0);
                 liq_override_bloom = true;

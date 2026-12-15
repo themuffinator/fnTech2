@@ -2298,6 +2298,91 @@ void GL_DrawDeferredCaustics(void)
     GL_DebugGroupEnd(&dbg);
 }
 
+void GL_DrawLavaHeatHaze(void)
+{
+    if (!gl_static.use_shaders || !glr.framebuffer_bound || glr.in_reflection_pass ||
+        (glr.fd.rdflags & RDF_NOWORLDMODEL) || !R_Liquids_WantsLavaHeatHaze() ||
+        !R_Liquids_HasVisibleLava() || !qglTexImage3D) {
+        return;
+    }
+
+    if (!R_Liquids_UpdateLavaHeatHaze(gl_static.world.cache, glr.fd.vieworg))
+        return;
+
+    vec4_t haze_grid, haze_params;
+    int haze_dim = 0;
+    const byte *haze_rgba = R_Liquids_GetLavaHeatHazeData(&haze_dim, NULL,
+                                                          haze_grid, haze_params);
+    if (!haze_rgba || haze_dim <= 0 || haze_params[3] <= 0.001f)
+        return;
+
+    mat4_t inv_vp;
+    if (!R_Liquids_InvertMat4(gls.u_block.m_view_proj, inv_vp))
+        return;
+
+    const int w = glr.render_width;
+    const int h = glr.render_height;
+    if (w <= 0 || h <= 0)
+        return;
+
+    GL_Flush3D();
+    GL_EnsureLiquidAtlas();
+    GL_EnsureLiquidHazeTexture();
+    if (!TEXNUM_LIQUID_ATLAS || !TEXNUM_LIQUID_HAZE)
+        return;
+
+    /* Copy post-liquid scene color (mip 0 only) and fresh depth (including lava depth) */
+    GL_EnsureRefractionTexture(w, h);
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFRACT);
+    if (gl_static.postfx_msaa_samples > 0) {
+        GL_ResolveSceneFramebuffer(true, false, false);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE_RESOLVE);
+        if (qglReadBuffer)
+            qglReadBuffer(GL_COLOR_ATTACHMENT0);
+        qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE);
+    } else {
+        qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    }
+    if (!GL_CopySceneDepthForFX())
+        return;
+
+    const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+    const float zfar = max(gl_static.world.size * 2.0f, 64.0f);
+    memcpy(gls.u_block.m_inv_view_proj, inv_vp, sizeof(gls.u_block.m_inv_view_proj));
+    Vector4Set(gls.u_block.liquid_vol_info, 0.0f, 0.0f, znear, zfar);
+    Vector4Copy(haze_grid, gls.u_block.liquid_haze_grid);
+    Vector4Copy(haze_params, gls.u_block.liquid_haze_params);
+    gls.u_block_dirty = true;
+
+    GL_BindTexture(TMU_REFRACT, TEXNUM_PP_REFRACT);
+    GL_BindSampler(TMU_REFRACT, 0);
+
+    GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+        ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+    GL_BindTexture(TMU_LIQUID_DEPTH, depth_tex);
+    GL_BindSampler(TMU_LIQUID_DEPTH, 0);
+
+    GL_ActiveTexture(TMU_LIQUID_ATLAS);
+    qglBindTexture(GL_TEXTURE_2D_ARRAY, TEXNUM_LIQUID_ATLAS);
+    GL_BindSampler(TMU_LIQUID_ATLAS, 0);
+    gls.texnums[TMU_LIQUID_ATLAS] = 0;
+
+    GL_BindTexture(TMU_LIQUID_HAZE, TEXNUM_LIQUID_HAZE);
+    GL_BindSampler(TMU_LIQUID_HAZE, 0);
+
+    glDebugGroup_t dbg = GL_DebugGroupBegin("volumetric lava heat haze");
+    GL_ExtBits(GLSEXT_LAVA_HEAT_HAZE);
+    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE |
+                 GLS_CULL_DISABLE | GLS_BLEND_BLEND);
+    GL_ArrayBits(GLA_NONE);
+    GL_LoadUniforms();
+    qglDrawArrays(GL_TRIANGLES, 0, 3);
+    GL_ExtBits(GLSEXT_NONE);
+    GL_BindArrays(VA_3D);
+    GL_DebugGroupEnd(&dbg);
+}
+
 static int GL_CompareAlphaFacesDesc(const void *a, const void *b)
 {
     const gl_alpha_sort_t *ea = (const gl_alpha_sort_t *)a;
@@ -2621,9 +2706,11 @@ void GL_AddAlphaFace(mface_t *face)
             }
             if (mins[0] <= maxs[0]) {
                 r_liquid_type_t ltype = R_Liquids_ClassifySurface(bsp, face);
-                mins[2] = maxs[2] - 512.0f;
-                R_Liquids_AddVisibleVolume(mins, maxs, ltype,
-                                           (face->drawflags & SURF_FLOWING) != 0);
+                if (ltype != R_LIQUID_TYPE_LAVA || fn[2] > 0.70f) {
+                    mins[2] = maxs[2] - 512.0f;
+                    R_Liquids_AddVisibleVolume(mins, maxs, ltype,
+                                               (face->drawflags & SURF_FLOWING) != 0);
+                }
             }
         }
     }

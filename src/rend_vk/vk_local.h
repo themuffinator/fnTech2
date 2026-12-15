@@ -88,6 +88,7 @@ typedef struct vk_frame_context_s {
     VkImage liquid_depth_image;
     VkDeviceMemory liquid_depth_memory;
     VkImageView liquid_depth_view;
+    VkImageView bound_lava_haze_view;
     bool liquid_depth_initialized;
     // Reserved for the native linear-scene path. These are frame-slot owned
     // rather than swapchain-image owned so an acquired presentation image

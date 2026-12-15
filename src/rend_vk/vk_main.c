@@ -2662,6 +2662,7 @@ static void VK_SyncLiquidDepthBindings(vk_context_t *ctx)
                 frame->liquid_depth_view,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
         }
+        frame->bound_lava_haze_view = VK_NULL_HANDLE;
     }
 }
 
@@ -6842,6 +6843,22 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     // storage before any pass can bind them.
     VK_Entity_RecordUploads(cmd);
     VK_Shadow_RecordUploads(cmd);
+    {
+        VkImageView haze_view = VK_Shadow_GetLavaHazeView(ctx->current_frame);
+        if (haze_view && frame->bound_lava_haze_view != haze_view) {
+            if (frame->liquid_scene_descriptor_set) {
+                VK_UI_UpdateExternalImageBinding(
+                    frame->liquid_scene_descriptor_set, 3u,
+                    haze_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+            }
+            if (frame->linear_scene_copy_base_descriptor_set) {
+                VK_UI_UpdateExternalImageBinding(
+                    frame->linear_scene_copy_base_descriptor_set, 3u,
+                    haze_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+            }
+            frame->bound_lava_haze_view = haze_view;
+        }
+    }
     VK_UI_RecordUploads(cmd);
     VK_World_RecordLightmapCompute(cmd);
     VK_World_RecordCullCompute(cmd);
@@ -6884,6 +6901,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         R_Liquids_WantsDeferredCaustics() &&
         VK_World_HasDeferredCausticVolumes();
+    const bool lava_heat_haze = !entity_overlay && draw_world &&
+        ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
+        frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
+        VK_World_HasLavaHeatHaze();
     const bool split_for_liquids = liquid_refraction || deferred_caustics;
     const bool direct_linear_presentation = linear_scene &&
         (ctx->direct_scene_sample_active ||
@@ -7159,6 +7180,19 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_World_RecordAlpha(cmd, &ctx->scene_extent,
                                  reflect_scene_set ? reflect_scene_set
                                                    : liquid_scene_descriptor_set);
+            if (lava_heat_haze) {
+                vkCmdEndRenderPass(cmd);
+                if (linear_scene) {
+                    VK_LinearSceneCopy_Record(cmd, 1u);
+                } else {
+                    VK_SceneCopy_Record(cmd, image_index, 1u);
+                }
+                VK_LiquidDepthCopy_Record(cmd, frame);
+                VK_DepthAttachmentBarrier(cmd, frame);
+                vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
+                VK_World_RecordLavaHeatHaze(cmd, &ctx->scene_extent,
+                                            liquid_scene_descriptor_set);
+            }
             if (!vk_draw_entities || vk_draw_entities->integer) {
                 VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
             }

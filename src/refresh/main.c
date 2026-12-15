@@ -3721,6 +3721,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawEntities(glr.ents.alpha_back);
 
     GL_DrawAlphaFaces();
+    GL_DrawLavaHeatHaze();
     GL_ProfileGpuEnd(&gpu);
     GL_DebugGroupEnd(&group);
   }

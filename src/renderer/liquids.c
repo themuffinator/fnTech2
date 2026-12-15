@@ -91,6 +91,9 @@ static r_liquid_pending_impulse_t r_pending_impulses[R_LIQUID_MAX_PENDING_IMPULS
 static int                        r_pending_impulse_count;
 static r_liquid_volume_t          r_visible_volumes[R_LIQUID_MAX_VOLUMES];
 static int                        r_visible_volume_count;
+static r_liquid_volume_t          r_visible_lava_volumes[R_LIQUID_MAX_LAVA_VOLUMES];
+static int                        r_visible_lava_count;
+static r_liquid_haze_map_t        r_global_lava_haze;
 static byte                      *r_procedural_atlas_cache;
 
 static float r_liquids_clamp_finite(float v, float lo, float hi, float fallback)
@@ -196,6 +199,8 @@ void R_Liquids_Shutdown(void)
     r_procedural_atlas_cache = NULL;
     r_pending_impulse_count = 0;
     r_visible_volume_count = 0;
+    r_visible_lava_count = 0;
+    memset(&r_global_lava_haze, 0, sizeof(r_global_lava_haze));
 }
 
 void R_Liquids_ResetMap(void)
@@ -203,6 +208,9 @@ void R_Liquids_ResetMap(void)
     memset(&r_cam_wake, 0, sizeof(r_cam_wake));
     r_pending_impulse_count = 0;
     r_visible_volume_count = 0;
+    r_visible_lava_count = 0;
+    r_global_lava_haze.valid = false;
+    r_global_lava_haze.cache_hash = 0;
     R_Liquids_RippleSim_Reset(&r_global_ripple_sim);
 }
 
@@ -253,6 +261,7 @@ void R_Liquids_BuildQualityConfig(int quality, bool liquid_lightmaps,
         out->foam_strength = R_LIQUIDS_DEFAULT_FOAM;
         out->lava_dual_flow = true;
         out->lava_bloom = true;
+        out->lava_heat_haze = true;
         out->slime_mud_enabled = true;
         out->forward_caustics = true;
         out->underwater_fx = true;
@@ -489,6 +498,13 @@ bool R_Liquids_WantsDeferredCaustics(void)
     r_liquid_config_t cfg;
     R_Liquids_GetConfig(0.1f, &cfg);
     return cfg.deferred_caustics;
+}
+
+bool R_Liquids_WantsLavaHeatHaze(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.lava_heat_haze;
 }
 
 bool R_Liquids_WantsUnderwaterFX(void)
@@ -1678,6 +1694,7 @@ const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen,
 void R_Liquids_BeginFrameVolumes(void)
 {
     r_visible_volume_count = 0;
+    r_visible_lava_count = 0;
 }
 
 void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
@@ -1685,6 +1702,39 @@ void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
 {
     if (!mins || !maxs)
         return;
+
+    if (type == R_LIQUID_TYPE_LAVA) {
+        const float z_plane = maxs[2];
+        /* Merge coplanar adjacent lava faces to keep the list compact */
+        for (int i = 0; i < r_visible_lava_count; ++i) {
+            r_liquid_volume_t *v = &r_visible_lava_volumes[i];
+            if (fabsf(v->maxs[2] - z_plane) <= 2.0f &&
+                mins[0] <= v->maxs[0] + 8.0f && maxs[0] >= v->mins[0] - 8.0f &&
+                mins[1] <= v->maxs[1] + 8.0f && maxs[1] >= v->mins[1] - 8.0f) {
+                if (mins[0] < v->mins[0]) v->mins[0] = mins[0];
+                if (mins[1] < v->mins[1]) v->mins[1] = mins[1];
+                if (maxs[0] > v->maxs[0]) v->maxs[0] = maxs[0];
+                if (maxs[1] > v->maxs[1]) v->maxs[1] = maxs[1];
+                if (z_plane > v->maxs[2]) v->maxs[2] = z_plane;
+                v->mins[2] = v->maxs[2] - 64.0f;
+                v->flowing = v->flowing || flowing;
+                return;
+            }
+        }
+        if (r_visible_lava_count < R_LIQUID_MAX_LAVA_VOLUMES) {
+            r_liquid_volume_t *v = &r_visible_lava_volumes[r_visible_lava_count++];
+            v->mins[0] = mins[0];
+            v->mins[1] = mins[1];
+            v->mins[2] = z_plane - 64.0f;
+            v->maxs[0] = maxs[0];
+            v->maxs[1] = maxs[1];
+            v->maxs[2] = z_plane;
+            v->type = R_LIQUID_TYPE_LAVA;
+            v->flowing = flowing;
+        }
+        return;
+    }
+
     if (type != R_LIQUID_TYPE_WATER && type != R_LIQUID_TYPE_SLIME &&
         type != R_LIQUID_TYPE_BLOOD)
         return;
@@ -1725,6 +1775,361 @@ const r_liquid_volume_t *R_Liquids_GetVisibleVolumes(int *out_count)
     if (out_count)
         *out_count = r_visible_volume_count;
     return r_visible_volumes;
+}
+
+bool R_Liquids_HasVisibleLava(void)
+{
+    return r_visible_lava_count > 0;
+}
+
+static uint64_t r_liq_fnv1a_u32(uint64_t h, uint32_t v)
+{
+    h ^= (uint64_t)v;
+    h *= UINT64_C(1099511628211);
+    return h;
+}
+
+static uint64_t r_liq_fnv1a_float_q(uint64_t h, float v)
+{
+    int32_t q = (int32_t)floorf(v * 0.5f + 0.5f);
+    return r_liq_fnv1a_u32(h, (uint32_t)q);
+}
+
+bool R_Liquids_BuildLavaHazeMap(const bsp_t *bsp,
+                                const r_liquid_volume_t *lava_vols,
+                                int lava_count,
+                                const vec3_t vieworg,
+                                r_liquid_haze_map_t *out)
+{
+    if (!out || !lava_vols || lava_count <= 0) {
+        if (out)
+            out->valid = false;
+        return false;
+    }
+
+    const int dim = R_LIQUID_HAZE_GRID_DIM;
+    const float max_h = R_LIQUID_HAZE_MAX_HEIGHT;
+    const float cam_range = 1152.0f;
+
+    /* Select visible lava volumes within camera range (falling back to all) */
+    float min_x = 1e30f, min_y = 1e30f, max_x = -1e30f, max_y = -1e30f;
+    int used_indices[R_LIQUID_MAX_LAVA_VOLUMES];
+    int used_count = 0;
+
+    for (int pass = 0; pass < 2 && used_count == 0; ++pass) {
+        const bool filter_cam = (pass == 0 && vieworg != NULL);
+        for (int i = 0; i < lava_count && used_count < R_LIQUID_MAX_LAVA_VOLUMES; ++i) {
+            const r_liquid_volume_t *v = &lava_vols[i];
+            if (v->type != R_LIQUID_TYPE_LAVA)
+                continue;
+            if (filter_cam) {
+                const float cx = Q_clipf(vieworg[0], v->mins[0], v->maxs[0]);
+                const float cy = Q_clipf(vieworg[1], v->mins[1], v->maxs[1]);
+                const float cz = Q_clipf(vieworg[2], v->maxs[2], v->maxs[2] + max_h);
+                const float dx = cx - vieworg[0];
+                const float dy = cy - vieworg[1];
+                const float dz = cz - vieworg[2];
+                if (dx * dx + dy * dy + dz * dz > cam_range * cam_range)
+                    continue;
+            }
+            used_indices[used_count++] = i;
+            if (v->mins[0] < min_x) min_x = v->mins[0];
+            if (v->mins[1] < min_y) min_y = v->mins[1];
+            if (v->maxs[0] > max_x) max_x = v->maxs[0];
+            if (v->maxs[1] > max_y) max_y = v->maxs[1];
+        }
+    }
+
+    if (used_count <= 0) {
+        out->valid = false;
+        return false;
+    }
+
+    /* Pad by 24 world units so soft horizontal falloff stays strictly inside UV [0, 1] */
+    min_x -= 24.0f;
+    min_y -= 24.0f;
+    max_x += 24.0f;
+    max_y += 24.0f;
+
+    float span = max(max_x - min_x, max_y - min_y);
+    if (vieworg && span > 1536.0f) {
+        /* Center high-resolution window around the camera when lava spans huge arenas */
+        const float half_win = 768.0f;
+        min_x = max(min_x, vieworg[0] - half_win);
+        max_x = min(max_x, vieworg[0] + half_win);
+        min_y = max(min_y, vieworg[1] - half_win);
+        max_y = min(max_y, vieworg[1] + half_win);
+        span = max(max_x - min_x, max_y - min_y);
+    }
+    span = Q_clipf(span, 64.0f, 1536.0f);
+
+    float cell = ceilf((span / (float)dim) / 4.0f) * 4.0f;
+    if (cell < 8.0f)
+        cell = 8.0f;
+    const float world_sz = cell * (float)dim;
+    const float grid_min_x = floorf((0.5f * (min_x + max_x) - 0.5f * world_sz) / cell) * cell;
+    const float grid_min_y = floorf((0.5f * (min_y + max_y) - 0.5f * world_sz) / cell) * cell;
+
+    /* Deterministic cache hash so stationary/smooth frames do zero BSP work */
+    uint64_t h = UINT64_C(14695981039346656037);
+    h = r_liq_fnv1a_u32(h, (uint32_t)((uintptr_t)bsp & 0xFFFFFFFFu));
+    h = r_liq_fnv1a_u32(h, (uint32_t)used_count);
+    h = r_liq_fnv1a_float_q(h, grid_min_x);
+    h = r_liq_fnv1a_float_q(h, grid_min_y);
+    h = r_liq_fnv1a_float_q(h, cell);
+    for (int u = 0; u < used_count; ++u) {
+        const r_liquid_volume_t *v = &lava_vols[used_indices[u]];
+        h = r_liq_fnv1a_float_q(h, v->mins[0]);
+        h = r_liq_fnv1a_float_q(h, v->mins[1]);
+        h = r_liq_fnv1a_float_q(h, v->maxs[0]);
+        h = r_liq_fnv1a_float_q(h, v->maxs[1]);
+        h = r_liq_fnv1a_float_q(h, v->maxs[2]);
+    }
+    if (out->valid && out->dim == dim && out->cache_hash == h) {
+        return true;
+    }
+
+    float cell_base_z[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    float cell_height[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    uint8_t cell_active[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    uint8_t cell_has_lava_cont[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    memset(cell_base_z, 0, sizeof(cell_base_z));
+    memset(cell_height, 0, sizeof(cell_height));
+    memset(cell_active, 0, sizeof(cell_active));
+    memset(cell_has_lava_cont, 0, sizeof(cell_has_lava_cont));
+
+    const float inv_cell = 1.0f / cell;
+    for (int u = 0; u < used_count; ++u) {
+        const r_liquid_volume_t *v = &lava_vols[used_indices[u]];
+        const float z_surf = v->maxs[2];
+        bool vol_has_lava_contents = false;
+        if (bsp && bsp->nodes) {
+            vec3_t cp = {
+                0.5f * (v->mins[0] + v->maxs[0]),
+                0.5f * (v->mins[1] + v->maxs[1]),
+                z_surf - 1.5f
+            };
+            const mleaf_t *cl = BSP_PointLeaf(bsp->nodes, cp);
+            if (cl && (cl->contents[0] & CONTENTS_LAVA)) {
+                vol_has_lava_contents = true;
+            }
+        }
+
+        int x0 = (int)floorf((v->mins[0] - grid_min_x) * inv_cell);
+        int x1 = (int)floorf((v->maxs[0] - grid_min_x) * inv_cell);
+        int y0 = (int)floorf((v->mins[1] - grid_min_y) * inv_cell);
+        int y1 = (int)floorf((v->maxs[1] - grid_min_y) * inv_cell);
+        if (x1 < 0 || x0 >= dim || y1 < 0 || y0 >= dim)
+            continue;
+        x0 = Q_clip(x0, 0, dim - 1);
+        x1 = Q_clip(x1, 0, dim - 1);
+        y0 = Q_clip(y0, 0, dim - 1);
+        y1 = Q_clip(y1, 0, dim - 1);
+
+        for (int iy = y0; iy <= y1; ++iy) {
+            const float wy = grid_min_y + ((float)iy + 0.5f) * cell;
+            if (wy < v->mins[1] - 0.5f * cell || wy > v->maxs[1] + 0.5f * cell)
+                continue;
+            for (int ix = x0; ix <= x1; ++ix) {
+                const float wx = grid_min_x + ((float)ix + 0.5f) * cell;
+                if (wx < v->mins[0] - 0.5f * cell || wx > v->maxs[0] + 0.5f * cell)
+                    continue;
+                const int idx = iy * dim + ix;
+                if (!cell_active[idx] || z_surf > cell_base_z[idx]) {
+                    cell_active[idx] = 1u;
+                    cell_base_z[idx] = z_surf;
+                    cell_has_lava_cont[idx] = vol_has_lava_contents ? 1u : 0u;
+                }
+            }
+        }
+    }
+
+    /* Probe BSP solid geometry upward from every lava cell to clamp rising
+     * thermal plumes strictly beneath ceilings, bridges, walls, and pillars. */
+    float z_min = 1e30f;
+    float z_max = -1e30f;
+    int valid_cells = 0;
+
+    for (int iy = 0; iy < dim; ++iy) {
+        const float wy = grid_min_y + ((float)iy + 0.5f) * cell;
+        for (int ix = 0; ix < dim; ++ix) {
+            const int idx = iy * dim + ix;
+            if (!cell_active[idx])
+                continue;
+            const float wx = grid_min_x + ((float)ix + 0.5f) * cell;
+            const float bz = cell_base_z[idx];
+            float plume_h = max_h;
+
+            if (bsp && bsp->nodes) {
+                vec3_t p_above = { wx, wy, bz + 3.0f };
+                const mleaf_t *la = BSP_PointLeaf(bsp->nodes, p_above);
+                if (la && (la->contents[0] & CONTENTS_SOLID)) {
+                    cell_active[idx] = 0u;
+                    continue;
+                }
+                if (cell_has_lava_cont[idx]) {
+                    vec3_t p_below = { wx, wy, bz - 1.5f };
+                    const mleaf_t *lb = BSP_PointLeaf(bsp->nodes, p_below);
+                    if (lb && (lb->contents[0] & CONTENTS_SOLID) &&
+                        !(lb->contents[0] & CONTENTS_LAVA)) {
+                        cell_active[idx] = 0u;
+                        continue;
+                    }
+                }
+
+                for (float dz = 6.0f; dz <= max_h; dz += 6.0f) {
+                    vec3_t p_up = { wx, wy, bz + dz };
+                    const mleaf_t *lu = BSP_PointLeaf(bsp->nodes, p_up);
+                    if (lu && (lu->contents[0] & CONTENTS_SOLID)) {
+                        vec3_t p_mid = { wx, wy, bz + dz - 3.0f };
+                        const mleaf_t *lm = BSP_PointLeaf(bsp->nodes, p_mid);
+                        plume_h = (lm && (lm->contents[0] & CONTENTS_SOLID))
+                            ? max(dz - 4.0f, 0.0f)
+                            : max(dz - 1.0f, 0.0f);
+                        break;
+                    }
+                }
+            }
+
+            if (plume_h < 4.0f) {
+                cell_active[idx] = 0u;
+                continue;
+            }
+
+            cell_height[idx] = plume_h;
+            if (bz < z_min) z_min = bz;
+            if (bz > z_max) z_max = bz;
+            valid_cells++;
+        }
+    }
+
+    if (valid_cells <= 0) {
+        out->valid = false;
+        out->cache_hash = h;
+        return false;
+    }
+
+    const float z_span = max(z_max - z_min, 1.0f);
+    const float inv_z_span = 1.0f / z_span;
+    const float inv_max_h = 1.0f / max_h;
+
+    /* Pack RGBA8:
+     *   R = normalized base_z (flooded into 1-ring inactive neighbors so linear
+     *       filtering never interpolates lava surface Z toward z_min at edges)
+     *   G = normalized BSP-clamped plume height (0 = no lava or solid-blocked)
+     *   B = soft horizontal coverage weight (feathers open-air plume sides)
+     *   A = 255 for active unblocked columns, 0 otherwise
+     */
+    for (int iy = 0; iy < dim; ++iy) {
+        for (int ix = 0; ix < dim; ++ix) {
+            const int idx = iy * dim + ix;
+            byte *px = &out->rgba[idx * 4];
+            if (cell_active[idx]) {
+                int nbr_active = 0;
+                for (int oy = -1; oy <= 1; ++oy) {
+                    const int ny = iy + oy;
+                    if (ny < 0 || ny >= dim)
+                        continue;
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        const int nx = ix + ox;
+                        if (nx < 0 || nx >= dim)
+                            continue;
+                        if (cell_active[ny * dim + nx])
+                            nbr_active++;
+                    }
+                }
+                const float cov = Q_clipf(0.42f + 0.58f * ((float)nbr_active / 9.0f), 0.0f, 1.0f);
+                const float r_n = Q_clipf((cell_base_z[idx] - z_min) * inv_z_span, 0.0f, 1.0f);
+                const float g_n = Q_clipf(cell_height[idx] * inv_max_h, 0.0f, 1.0f);
+                px[0] = (byte)Q_clip((int)lroundf(r_n * 255.0f), 0, 255);
+                px[1] = (byte)Q_clip((int)lroundf(g_n * 255.0f), 0, 255);
+                px[2] = (byte)Q_clip((int)lroundf(cov * 255.0f), 0, 255);
+                px[3] = 255u;
+            } else {
+                float sum_z = 0.0f;
+                int cnt_z = 0;
+                for (int oy = -1; oy <= 1; ++oy) {
+                    const int ny = iy + oy;
+                    if (ny < 0 || ny >= dim)
+                        continue;
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        const int nx = ix + ox;
+                        if (nx < 0 || nx >= dim)
+                            continue;
+                        const int nidx = ny * dim + nx;
+                        if (cell_active[nidx]) {
+                            sum_z += cell_base_z[nidx];
+                            cnt_z++;
+                        }
+                    }
+                }
+                const float r_n = (cnt_z > 0)
+                    ? Q_clipf(((sum_z / (float)cnt_z) - z_min) * inv_z_span, 0.0f, 1.0f)
+                    : 0.0f;
+                px[0] = (byte)Q_clip((int)lroundf(r_n * 255.0f), 0, 255);
+                px[1] = 0u;
+                px[2] = 0u;
+                px[3] = 0u;
+            }
+        }
+    }
+
+    out->dim = dim;
+    out->grid_min_x = grid_min_x;
+    out->grid_min_y = grid_min_y;
+    out->world_size_x = world_sz;
+    out->world_size_y = world_sz;
+    out->z_min = z_min;
+    out->z_span = z_span;
+    out->max_height = max_h;
+    out->cache_hash = h;
+    out->generation++;
+    out->valid = true;
+    return true;
+}
+
+bool R_Liquids_UpdateLavaHeatHaze(const bsp_t *bsp, const vec3_t vieworg)
+{
+    if (!R_Liquids_WantsLavaHeatHaze() || r_visible_lava_count <= 0) {
+        r_global_lava_haze.valid = false;
+        return false;
+    }
+    return R_Liquids_BuildLavaHazeMap(bsp, r_visible_lava_volumes,
+                                      r_visible_lava_count, vieworg,
+                                      &r_global_lava_haze);
+}
+
+const byte *R_Liquids_GetLavaHeatHazeData(int *out_dim, uint32_t *out_gen,
+                                          vec4_t out_grid, vec4_t out_params)
+{
+    const int q = R_Liquids_GetQuality();
+    const bool ok = r_global_lava_haze.valid && q >= R_LIQUID_QUALITY_MEDIUM;
+    if (out_dim)
+        *out_dim = ok ? r_global_lava_haze.dim : 0;
+    if (out_gen)
+        *out_gen = r_global_lava_haze.generation;
+    if (out_grid) {
+        if (ok && r_global_lava_haze.world_size_x > 1.0f &&
+            r_global_lava_haze.world_size_y > 1.0f) {
+            out_grid[0] = r_global_lava_haze.grid_min_x;
+            out_grid[1] = r_global_lava_haze.grid_min_y;
+            out_grid[2] = 1.0f / r_global_lava_haze.world_size_x;
+            out_grid[3] = 1.0f / r_global_lava_haze.world_size_y;
+        } else {
+            Vector4Clear(out_grid);
+        }
+    }
+    if (out_params) {
+        if (ok) {
+            out_params[0] = r_global_lava_haze.z_min;
+            out_params[1] = r_global_lava_haze.z_span;
+            out_params[2] = r_global_lava_haze.max_height;
+            out_params[3] = (q >= R_LIQUID_QUALITY_HIGH) ? 1.0f : 0.72f;
+        } else {
+            Vector4Clear(out_params);
+        }
+    }
+    return ok ? r_global_lava_haze.rgba : NULL;
 }
 
 /* =========================================================================

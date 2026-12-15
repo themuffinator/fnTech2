@@ -1974,6 +1974,48 @@ void GL_EnsureLiquidRippleTexture(void)
     gl_static.liquid_ripple_gen = gen;
 }
 
+void GL_EnsureLiquidHazeTexture(void)
+{
+    if (!TEXNUM_LIQUID_HAZE)
+        return;
+
+    int dim = 0;
+    uint32_t gen = 0;
+    vec4_t grid, params;
+    const byte *rgba = R_Liquids_GetLavaHeatHazeData(&dim, &gen, grid, params);
+
+    if (!rgba || dim <= 0) {
+        if (gl_static.liquid_haze_dim == 1)
+            return;
+        static const byte zero_px[4] = { 0, 0, 0, 0 };
+        GL_ForceTexture(TMU_LIQUID_HAZE, TEXNUM_LIQUID_HAZE);
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero_px);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl_static.liquid_haze_dim = 1;
+        gl_static.liquid_haze_gen = 0;
+        return;
+    }
+
+    if (gl_static.liquid_haze_dim == dim && gl_static.liquid_haze_gen == gen)
+        return;
+
+    GL_ForceTexture(TMU_LIQUID_HAZE, TEXNUM_LIQUID_HAZE);
+    if (gl_static.liquid_haze_dim != dim) {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dim, dim, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl_static.liquid_haze_dim = dim;
+    } else {
+        qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, dim, dim, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+    gl_static.liquid_haze_gen = gen;
+}
+
 static void GL_InitWhiteImage(void)
 {
     uint32_t pixel;

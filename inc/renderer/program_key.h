@@ -57,6 +57,7 @@ extern "C" {
 #define GLSEXT_PLAYER_RIMLIGHT      (1ULL << 14) /* Single-pass Fresnel player rimlight */
 #define GLSEXT_PLAYER_OUTLINE       (1ULL << 15) /* Clip-space normal-extruded player outline */
 #define GLSEXT_DEFERRED_CAUSTICS    (1ULL << 16) /* Ultra deferred screen-space underwater caustics */
+#define GLSEXT_LAVA_HEAT_HAZE       (1ULL << 17) /* Volumetric solid-occluded lava heat haze */
 
 typedef struct {
     uint64_t core_bits;     /* GLS_SHADER_MASK bits (0..63) */

@@ -99,6 +99,11 @@ typedef enum {
 /* Visible liquid volume boxes tracked per-frame for deferred caustics & ripples */
 #define R_LIQUID_MAX_VOLUMES             8
 
+/* BSP-clipped volumetric lava heat haze column map (64x64 RGBA8) */
+#define R_LIQUID_MAX_LAVA_VOLUMES        64
+#define R_LIQUID_HAZE_GRID_DIM           64
+#define R_LIQUID_HAZE_MAX_HEIGHT         176.0f
+
 typedef struct {
     int   quality;                /* 0..4 (Classic..Ultra) */
     bool  refraction_enabled;
@@ -116,6 +121,7 @@ typedef struct {
     bool  foam_4cell_normals;     /* quality >= High */
     bool  lava_dual_flow;         /* quality >= Medium */
     bool  lava_bloom;             /* quality >= Medium */
+    bool  lava_heat_haze;         /* quality >= Medium: volumetric solid-occluded heat haze */
     bool  slime_mud_enabled;      /* quality >= Medium (2-layer parallax at Ultra) */
     bool  slime_mud_2layer;       /* quality >= Ultra */
     bool  ibl_enabled;            /* quality >= Low */
@@ -217,6 +223,21 @@ typedef struct {
     byte     *rgba_out;       /* dim * dim * 4: RG=normal, B=h_curr, A=h_prev */
 } r_liquid_ripple_sim_t;
 
+typedef struct {
+    int      dim;                 /* R_LIQUID_HAZE_GRID_DIM (64) */
+    float    grid_min_x;
+    float    grid_min_y;
+    float    world_size_x;
+    float    world_size_y;
+    float    z_min;
+    float    z_span;
+    float    max_height;
+    uint32_t generation;
+    uint64_t cache_hash;
+    bool     valid;
+    byte     rgba[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM * 4];
+} r_liquid_haze_map_t;
+
 void R_Liquids_Init(void);
 void R_Liquids_Shutdown(void);
 void R_Liquids_ResetMap(void);
@@ -237,6 +258,7 @@ bool R_Liquids_WantsPlanarReflection(void);
 float R_Liquids_GetPlanarReflectionScale(void);
 bool R_Liquids_WantsForwardCaustics(void);
 bool R_Liquids_WantsDeferredCaustics(void);
+bool R_Liquids_WantsLavaHeatHaze(void);
 bool R_Liquids_WantsUnderwaterFX(void);
 uint32_t R_Liquids_RefractionCvarStamp(void);
 
@@ -306,13 +328,22 @@ void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const vec3_t vieworg,
 const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen,
                                            vec4_t out_grid);
 
-/* Per-frame visible liquid volume boxes (deferred caustics & active water Z) */
+/* Per-frame visible liquid volume boxes (deferred caustics, ripples & lava heat haze) */
 void R_Liquids_BeginFrameVolumes(void);
 void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
                                 r_liquid_type_t type, bool flowing);
 void R_Liquids_EnsureCameraUnderwaterVolume(const bsp_t *bsp, const vec3_t vieworg,
                                             bool submerged);
 const r_liquid_volume_t *R_Liquids_GetVisibleVolumes(int *out_count);
+bool R_Liquids_HasVisibleLava(void);
+bool R_Liquids_BuildLavaHazeMap(const bsp_t *bsp,
+                                const r_liquid_volume_t *lava_vols,
+                                int lava_count,
+                                const vec3_t vieworg,
+                                r_liquid_haze_map_t *out);
+bool R_Liquids_UpdateLavaHeatHaze(const bsp_t *bsp, const vec3_t vieworg);
+const byte *R_Liquids_GetLavaHeatHazeData(int *out_dim, uint32_t *out_gen,
+                                          vec4_t out_grid, vec4_t out_params);
 bool R_Liquids_InvertMat4(const float m[16], float out_inv[16]);
 
 /* Q2REX-compatible underwater strip-wave warp parameters */

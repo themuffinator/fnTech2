@@ -172,10 +172,18 @@ cvar_t *Cvar_Get(const char *name, const char *value, int flags)
     return v;
 }
 
+typedef int (*mock_bsp_contents_fn_t)(const vec3_t p);
+static mock_bsp_contents_fn_t mock_bsp_contents_fn = NULL;
+static mleaf_t mock_bsp_leaf;
+
 const mleaf_t *BSP_PointLeaf(const mnode_t *node, const vec3_t p)
 {
     (void)node;
-    (void)p;
+    if (mock_bsp_contents_fn && p) {
+        memset(&mock_bsp_leaf, 0, sizeof(mock_bsp_leaf));
+        mock_bsp_leaf.contents[0] = mock_bsp_contents_fn(p);
+        return &mock_bsp_leaf;
+    }
     return NULL;
 }
 
@@ -5905,6 +5913,20 @@ static int test_player_visibility_outlines_and_rimlights(void)
     return 0;
 }
 
+static int mock_lava_room_contents(const vec3_t p)
+{
+    if (p[2] < 0.0f) {
+        if (p[0] >= 0.0f && p[0] <= 160.0f && p[1] >= 0.0f && p[1] <= 160.0f)
+            return CONTENTS_LAVA;
+        return CONTENTS_SOLID;
+    }
+    if (p[0] >= 24.0f && p[0] <= 56.0f && p[1] >= 24.0f && p[1] <= 56.0f)
+        return CONTENTS_SOLID;
+    if (p[0] >= 96.0f && p[2] >= 44.0f && p[2] <= 64.0f)
+        return CONTENTS_SOLID;
+    return 0;
+}
+
 static int test_enhanced_liquids_and_refraction(void)
 {
     /* 1. Tiered r_liquid_quality (0..4) feature derivation contract */
@@ -5923,7 +5945,7 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK(c0.refract_mip_levels == 0);
     CHECK(!c0.ibl_enabled && !c0.ssr_enabled && !c0.planar_reflect);
     CHECK(!c0.waves_3d_enabled && !c0.ripples_enabled);
-    CHECK(!c0.forward_caustics && !c0.deferred_caustics && !c0.underwater_fx);
+    CHECK(!c0.forward_caustics && !c0.deferred_caustics && !c0.underwater_fx && !c0.lava_heat_haze);
     CHECK(!R_Liquids_ConfigRefractionActive(&c0));
 
     /* Low (1): mip-0 refraction, 2-octave normal-map waves, IBL, no foam/GGX/3D */
@@ -5931,7 +5953,7 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK(c1.refraction_enabled && c1.enhanced_liquid);
     CHECK(c1.refract_mip_levels == 1 && c1.wave_octaves == 2);
     CHECK(c1.ibl_enabled && !c1.ssr_enabled && !c1.planar_reflect);
-    CHECK(!c1.ggx_specular && !c1.foam_enabled && !c1.lava_dual_flow);
+    CHECK(!c1.ggx_specular && !c1.foam_enabled && !c1.lava_dual_flow && !c1.lava_heat_haze);
     CHECK(!c1.waves_3d_enabled && !c1.ripples_enabled);
     CHECK(!c1.forward_caustics && !c1.deferred_caustics);
     CHECK(R_Liquids_ConfigRefractionActive(&c1));
@@ -5942,7 +5964,7 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK(c2.refract_mip_levels == R_LIQUID_REFRACT_MIP_LEVELS);
     CHECK(c2.wave_octaves == 4);
     CHECK(c2.ggx_specular && c2.foam_enabled && !c2.foam_4cell_normals);
-    CHECK(c2.lava_dual_flow && c2.lava_bloom);
+    CHECK(c2.lava_dual_flow && c2.lava_bloom && c2.lava_heat_haze);
     CHECK(c2.slime_mud_enabled && !c2.slime_mud_2layer);
     CHECK(c2.forward_caustics && !c2.deferred_caustics && c2.underwater_fx);
     CHECK(!c2.waves_3d_enabled && !c2.ssr_enabled && !c2.planar_reflect);
@@ -6149,6 +6171,7 @@ static int test_enhanced_liquids_and_refraction(void)
     /* 7. 2D damped wave-equation interactive ripple solver (propagation, stability & wall clamp) */
     {
         r_liquid_ripple_sim_t sim;
+        memset(&sim, 0, sizeof(sim));
         CHECK(R_Liquids_RippleSim_Init(&sim, 64, 256.0f));
         vec3_t center = { 0.0f, 0.0f, 16.0f };
         R_Liquids_RippleSim_Step(&sim, NULL, center, 16.0f, 0.016f, false);
@@ -6329,6 +6352,65 @@ static int test_enhanced_liquids_and_refraction(void)
 
         R_Liquids_ComputeUnderwaterWarp(true, false, 240, 0.0f, 80.0f, 3, 1280, 720, &uw);
         CHECK(!uw.enabled);
+    }
+
+    /* 12. BSP-clipped volumetric lava heat haze plume map & solid-geometry blocking */
+    {
+        /* Mock world (mock_lava_room_contents):
+         *  - Lava pit in [0..160] x [0..160], surface at z = 0 (CONTENTS_LAVA for z < 0)
+         *  - Solid pillar standing in lava at x in [24..56], y in [24..56], z >= 0
+         *  - Solid bridge overhanging right half x >= 96 at z in [44..64]
+         *  - Open air above left half x < 96 (outside pillar) up to full plume height
+         */
+        bsp_t haze_bsp;
+        mnode_t haze_root;
+        memset(&haze_bsp, 0, sizeof(haze_bsp));
+        memset(&haze_root, 0, sizeof(haze_root));
+        haze_bsp.nodes = &haze_root;
+
+        r_liquid_volume_t lava_vol;
+        memset(&lava_vol, 0, sizeof(lava_vol));
+        VectorSet(lava_vol.mins, 0.0f, 0.0f, -64.0f);
+        VectorSet(lava_vol.maxs, 160.0f, 160.0f, 0.0f);
+        lava_vol.type = R_LIQUID_TYPE_LAVA;
+
+        vec3_t cam = { 80.0f, -64.0f, 64.0f };
+        r_liquid_haze_map_t hmap;
+        memset(&hmap, 0, sizeof(hmap));
+
+        mock_bsp_contents_fn = mock_lava_room_contents;
+        CHECK(R_Liquids_BuildLavaHazeMap(&haze_bsp, &lava_vol, 1, cam, &hmap));
+        CHECK(hmap.valid && hmap.dim == R_LIQUID_HAZE_GRID_DIM);
+        CHECK(hmap.generation == 1u);
+
+        /* Identical query hits cache without rebuilding */
+        CHECK(R_Liquids_BuildLavaHazeMap(&haze_bsp, &lava_vol, 1, cam, &hmap));
+        CHECK(hmap.generation == 1u);
+
+        const float inv_wx = 1.0f / hmap.world_size_x;
+        const float inv_wy = 1.0f / hmap.world_size_y;
+        /* Open air cell (x=40, y=120): full unblocked plume height */
+        int ox = Q_clip((int)floorf((40.0f - hmap.grid_min_x) * inv_wx * hmap.dim), 0, hmap.dim - 1);
+        int oy = Q_clip((int)floorf((120.0f - hmap.grid_min_y) * inv_wy * hmap.dim), 0, hmap.dim - 1);
+        const byte *open_px = &hmap.rgba[(oy * hmap.dim + ox) * 4];
+        CHECK(open_px[3] == 255u);
+        CHECK(open_px[1] >= 250u); /* full max_height */
+
+        /* Under-bridge cell (x=128, y=80): plume height clamped strictly below z=44 bridge! */
+        int bx = Q_clip((int)floorf((128.0f - hmap.grid_min_x) * inv_wx * hmap.dim), 0, hmap.dim - 1);
+        int by = Q_clip((int)floorf((80.0f - hmap.grid_min_y) * inv_wy * hmap.dim), 0, hmap.dim - 1);
+        const byte *bridge_px = &hmap.rgba[(by * hmap.dim + bx) * 4];
+        CHECK(bridge_px[3] == 255u);
+        float clamped_h = ((float)bridge_px[1] / 255.0f) * hmap.max_height;
+        CHECK(clamped_h >= 34.0f && clamped_h <= 46.0f);
+
+        /* Inside solid pillar (x=40, y=40): completely blocked (0 height, 0 coverage) */
+        int px_i = Q_clip((int)floorf((40.0f - hmap.grid_min_x) * inv_wx * hmap.dim), 0, hmap.dim - 1);
+        int py_i = Q_clip((int)floorf((40.0f - hmap.grid_min_y) * inv_wy * hmap.dim), 0, hmap.dim - 1);
+        const byte *pillar_px = &hmap.rgba[(py_i * hmap.dim + px_i) * 4];
+        CHECK(pillar_px[1] == 0u && pillar_px[2] == 0u && pillar_px[3] == 0u);
+
+        mock_bsp_contents_fn = NULL;
     }
 
     R_Liquids_ResetMap();

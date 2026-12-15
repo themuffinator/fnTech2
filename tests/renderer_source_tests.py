@@ -1032,6 +1032,7 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     vk_world_vert = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world.vert").read_text(encoding="utf-8")
     vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
     vk_caustics_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_liquid_caustics.frag").read_text(encoding="utf-8")
+    vk_haze_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_lava_haze.frag").read_text(encoding="utf-8")
     cl_tent = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
@@ -1082,9 +1083,13 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "liq_eval_ssr" in gl_shader and "liq_eval_ssr" in vk_world_frag
     assert "liquid_valid_refract_uv" in gl_shader and "liquid_valid_refract_uv" in vk_world_frag
     assert "GLSEXT_DEFERRED_CAUSTICS" in gl_shader
+    assert "GLSEXT_LAVA_HEAT_HAZE" in gl_shader and "GL_DrawLavaHeatHaze" in gl_tess and "GL_DrawLavaHeatHaze" in gl_main
     assert "VK_WORLD_LIQUID" in vk_world_frag
     assert "pipeline_liquid_alpha" in vk_world and "vk_world_liquid_frag_spv" in vk_world
     assert "pipeline_deferred_caustics" in vk_world and "liquid_atlas_sampler" in vk_caustics_frag
+    assert "pipeline_lava_haze" in vk_world and "VK_World_RecordLavaHeatHaze" in vk_main
+    assert "liquid_haze_sampler" in vk_haze_frag and "VK_Shadow_SetLavaHeatHazeParams" in vk_shadow
+    assert "R_Liquids_BuildLavaHazeMap" in liq_h and "R_Liquids_BuildLavaHazeMap" in liq_c
     assert "diffuse = vec4(desired, 1.0);" in gl_shader
     assert "color = vec4(desired, 1.0);" in vk_world_frag
     # Ensure previous non-physical milky/soapy hacks and double-blending hacks stay removed
