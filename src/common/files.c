@@ -244,6 +244,12 @@ static file_t       fs_files[MAX_FILE_HANDLES];
 static int          fs_num_files;
 
 static bool         fs_non_uniq_open;
+static uint64_t     fs_generation = 1;
+
+uint64_t FS_GetGeneration(void)
+{
+    return fs_generation;
+}
 
 #if USE_DEBUG
 static unsigned     fs_count_read;
@@ -2859,6 +2865,9 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                                 free(buf);
                                 return Q_ERR(EOVERFLOW);
                             }
+                            /* Cache immutable local-header offset for subsequent parallel/serial reads */
+                            entry->data_ofs = ofs;
+                            fs_atomic_store_release(&entry->coherent_state, 1);
                             data_pos += (int64_t)ofs;
                         }
                     }
@@ -5462,6 +5471,7 @@ Unless total is true, reloads paks only up to base dir
 void FS_Restart(bool total)
 {
     Com_Printf("----- FS_Restart -----\n");
+    fs_generation++;
 #if USE_REF
     R_TexLru_BumpFsGeneration();
 #endif
@@ -6256,6 +6266,7 @@ FS_Init
 void FS_Init(void)
 {
     Com_Printf("------- FS_Init -------\n");
+    fs_generation++;
 
     List_Init(&fs_hard_links);
     List_Init(&fs_soft_links);

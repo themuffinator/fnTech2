@@ -63,21 +63,38 @@ std::string FirstExisting( const std::vector<std::string> &candidates )
 }
 
 #if !defined( _WIN32 ) && !defined( __APPLE__ )
-// The desktop's own choice, as fontconfig resolves it.
-std::string FontConfigMatch( const char *pattern )
+// Resolve multiple fontconfig patterns in a single shell invocation so startup
+// avoids spawning four sequential fc-match child processes.
+std::vector<std::string> FontConfigMatchBatch( const std::vector<const char *> &patterns )
 {
-	const std::string command = std::string( "fc-match --format=%{file} '" ) + pattern + "' 2>/dev/null";
+	std::vector<std::string> results( patterns.size() );
+	if ( patterns.empty() ) return results;
+	std::string command;
+	for ( const char *pattern : patterns ) {
+		command += "fc-match --format='%{file}\\n' '";
+		command += pattern;
+		command += "' 2>/dev/null || printf '\\n'; ";
+	}
 	FILE *pipe = popen( command.c_str(), "r" );
-	if ( !pipe ) return {};
+	if ( !pipe ) return results;
 	std::string output;
 	char buffer[1024];
 	std::size_t count;
-	while ( ( count = std::fread( buffer, 1, sizeof( buffer ), pipe ) ) > 0 && output.size() < 8192 ) {
+	while ( ( count = std::fread( buffer, 1, sizeof( buffer ), pipe ) ) > 0 && output.size() < 32768 ) {
 		output.append( buffer, count );
 	}
 	pclose( pipe );
-	while ( !output.empty() && ( output.back() == '\n' || output.back() == '\r' || output.back() == ' ' ) ) output.pop_back();
-	return !output.empty() && output[0] == '/' && fs::IsRegularFile( fs::FromUtf8( output ) ) ? output : std::string();
+	std::size_t pos = 0;
+	for ( std::size_t i = 0; i < patterns.size() && pos <= output.size(); ++i ) {
+		std::size_t nl = output.find( '\n', pos );
+		std::string line = ( nl == std::string::npos ) ? output.substr( pos ) : output.substr( pos, nl - pos );
+		pos = ( nl == std::string::npos ) ? output.size() + 1 : nl + 1;
+		while ( !line.empty() && ( line.back() == '\r' || line.back() == ' ' ) ) line.pop_back();
+		if ( !line.empty() && line[0] == '/' && fs::IsRegularFile( fs::FromUtf8( line ) ) ) {
+			results[i] = std::move( line );
+		}
+	}
+	return results;
 }
 #endif
 
@@ -103,10 +120,16 @@ FontFiles SystemFontFiles()
 	files.fallback = FirstExisting( { "/System/Library/Fonts/Hiragino Sans GB.ttc",
 		"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf" } );
 #else
-	files.regular = FontConfigMatch( "sans-serif:style=Regular" );
-	files.medium = FontConfigMatch( "sans-serif:weight=semibold" );
-	files.bold = FontConfigMatch( "sans-serif:weight=bold" );
-	files.fallback = FontConfigMatch( "sans-serif:lang=zh-cn" );
+	const std::vector<std::string> matched = FontConfigMatchBatch( {
+		"sans-serif:style=Regular",
+		"sans-serif:weight=semibold",
+		"sans-serif:weight=bold",
+		"sans-serif:lang=zh-cn"
+	} );
+	files.regular = matched[0];
+	files.medium = matched[1];
+	files.bold = matched[2];
+	files.fallback = matched[3];
 	if ( files.regular.empty() ) {
 		files.regular = FirstExisting( {
 			"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",

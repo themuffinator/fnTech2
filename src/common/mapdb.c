@@ -29,9 +29,16 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define MapDB_Mallocz(size) Z_TagMallocz((size), TAG_MAPDB)
 
 static mapdb_t mapdb;
+static bool    mapdb_initialized;
+static bool    mapdb_populated;
+
+static void MapDB_PopulateNow(void);
 
 const mapdb_t *MapDB_Get(void)
 {
+	if (mapdb_initialized && !mapdb_populated) {
+		MapDB_PopulateNow();
+	}
 	return &mapdb;
 }
 
@@ -268,9 +275,11 @@ static bool MapDB_PopulateZaeroFallback(const char *mod_dir)
 		{ "zdm6",    "The Decay of Num",      6, true  },
 	};
 
+	bool has_map[q_countof(zaero_maps)];
 	size_t available = 0;
 	for (size_t i = 0; i < q_countof(zaero_maps); i++) {
-		if (FS_FileExists(va("maps/%s.bsp", zaero_maps[i].bsp)))
+		has_map[i] = FS_FileExists(va("maps/%s.bsp", zaero_maps[i].bsp));
+		if (has_map[i])
 			available++;
 	}
 	bool filter_by_fs = available > 0;
@@ -293,7 +302,7 @@ static bool MapDB_PopulateZaeroFallback(const char *mod_dir)
 	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
 
 	for (size_t i = 0, dst = 0; i < q_countof(zaero_maps) && dst < out_count; i++) {
-		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", zaero_maps[i].bsp)))
+		if (filter_by_fs && !has_map[i])
 			continue;
 		mapdb_map_t *m = &mapdb.maps[dst++];
 		Q_strlcpy(m->bsp, zaero_maps[i].bsp, sizeof(m->bsp));
@@ -793,9 +802,11 @@ static void MapDB_PopulateDaikatanaFallback(void)
 		{ "dk_dm",  "Daikatana Deathmatch",            "e1dm1", false },
 	};
 
+	bool has_map[q_countof(dk_maps)];
 	size_t available = 0;
 	for (size_t i = 0; i < q_countof(dk_maps); i++) {
-		if (FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp)))
+		has_map[i] = FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp));
+		if (has_map[i])
 			available++;
 	}
 	const bool filter = available > 0;
@@ -808,7 +819,7 @@ static void MapDB_PopulateDaikatanaFallback(void)
 		for (size_t i = 0; i < q_countof(dk_maps); i++) {
 			if (strcmp(dk_maps[i].episode, dk_eps[e].id) != 0)
 				continue;
-			if (!filter || FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp))) {
+			if (!filter || has_map[i]) {
 				first_bsp = dk_maps[i].bsp;
 				break;
 			}
@@ -841,7 +852,7 @@ static void MapDB_PopulateDaikatanaFallback(void)
 	mapdb.num_maps = out_count;
 	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
 	for (size_t i = 0, dst = 0; i < q_countof(dk_maps) && dst < out_count; i++) {
-		if (filter && !FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp)))
+		if (filter && !has_map[i])
 			continue;
 		mapdb_map_t *m = &mapdb.maps[dst++];
 		Q_strlcpy(m->bsp, dk_maps[i].bsp, sizeof(m->bsp));
@@ -926,9 +937,11 @@ static void MapDB_PopulateSoFFallback(void)
 		{ "dm/gerctf1", "Germany Capture (CTF)",     52,  true,  true  },
 	};
 
+	bool has_map[q_countof(sof_maps)];
 	size_t available = 0;
 	for (size_t i = 0; i < q_countof(sof_maps); i++) {
-		if (FS_FileExists(va("maps/%s.bsp", sof_maps[i].bsp)))
+		has_map[i] = FS_FileExists(va("maps/%s.bsp", sof_maps[i].bsp));
+		if (has_map[i])
 			available++;
 	}
 	bool filter_by_fs = available > 0;
@@ -939,7 +952,7 @@ static void MapDB_PopulateSoFFallback(void)
 	Q_strlcpy(mapdb.episodes[0].id, "sof_campaign", sizeof(mapdb.episodes[0].id));
 	Q_strlcpy(mapdb.episodes[0].name, "Soldier of Fortune", sizeof(mapdb.episodes[0].name));
 	Q_strlcpy(mapdb.episodes[0].command,
-	          FS_FileExists("maps/tsr1.bsp") ? "maxclients 1 ; deathmatch 0 ; map tsr1" : "maxclients 1 ; deathmatch 0 ; map tut1",
+	          has_map[1] ? "maxclients 1 ; deathmatch 0 ; map tsr1" : "maxclients 1 ; deathmatch 0 ; map tut1",
 	          sizeof(mapdb.episodes[0].command));
 	mapdb.episodes[0].needsSkillSelect = true;
 
@@ -952,7 +965,7 @@ static void MapDB_PopulateSoFFallback(void)
 	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
 
 	for (size_t i = 0, dst = 0; i < q_countof(sof_maps) && dst < out_count; i++) {
-		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", sof_maps[i].bsp)))
+		if (filter_by_fs && !has_map[i])
 			continue;
 		mapdb_map_t *m = &mapdb.maps[dst++];
 		Q_strlcpy(m->bsp, sof_maps[i].bsp, sizeof(m->bsp));
@@ -1297,9 +1310,13 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 
 	// Keep only maps that actually exist in mounted archives (or all if none detected yet)
+	bool has_entry[32] = { false };
 	size_t available = 0;
 	for (size_t i = 0; i < num_entries; i++) {
-		if (FS_FileExists(va("maps/%s.bsp", entries[i].bsp)))
+		bool exists = FS_FileExists(va("maps/%s.bsp", entries[i].bsp));
+		if (i < q_countof(has_entry))
+			has_entry[i] = exists;
+		if (exists)
 			available++;
 	}
 	bool filter_by_fs = available > 0;
@@ -1316,7 +1333,7 @@ static void MapDB_PopulateClassicFallback(void)
 	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
 
 	for (size_t i = 0, dst = 0; i < num_entries && dst < out_count; i++) {
-		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", entries[i].bsp)))
+		if (filter_by_fs && !(i < q_countof(has_entry) ? has_entry[i] : FS_FileExists(va("maps/%s.bsp", entries[i].bsp))))
 			continue;
 		mapdb_map_t *m = &mapdb.maps[dst++];
 		Q_strlcpy(m->bsp, entries[i].bsp, sizeof(m->bsp));
@@ -1335,8 +1352,10 @@ static void MapDB_PopulateClassicFallback(void)
 	            ep_name, mapdb.num_maps);
 }
 
-void MapDB_Init(void)
+static void MapDB_PopulateNow(void)
 {
+	mapdb_populated = true;
+
 	if (!FS_FileExists("mapdb.json")) {
 		MapDB_PopulateClassicFallback();
 		return;
@@ -1347,6 +1366,8 @@ void MapDB_Init(void)
     if (Json_ErrorHandler(parser)) {
 		Com_WPrintf("Failed to load/parse mapdb.json[%s]: %s\n", parser.error_loc, parser.error);
 		MapDB_Shutdown();
+		mapdb_initialized = true;
+		mapdb_populated = true;
 		MapDB_PopulateClassicFallback();
         return;
     }
@@ -1392,6 +1413,14 @@ void MapDB_Init(void)
 	Json_Free(&parser);
 }
 
+void MapDB_Init(void)
+{
+	/* Defer JSON/BSP map database population until the first MapDB_Get() query
+	 * so FS_Init() and FS_Restart() avoid scanning archives/BSP headers at boot. */
+	mapdb_initialized = true;
+	mapdb_populated = false;
+}
+
 void MapDB_Shutdown(void)
 {
 	for (size_t i = 0; i < mapdb.num_maps; i++)
@@ -1401,6 +1430,8 @@ void MapDB_Shutdown(void)
 	Z_Free(mapdb.maps);
 
 	memset(&mapdb, 0, sizeof(mapdb));
+	mapdb_initialized = false;
+	mapdb_populated = false;
 
     Z_LeakTest(TAG_MAPDB);
 }

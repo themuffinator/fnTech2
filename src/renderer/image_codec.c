@@ -704,7 +704,12 @@ static bool codec_decode_tga(const byte *rawdata, size_t rawlen,
     *out_h = (int)h;
     *out_rgba = pixels;
     if (out_has_alpha) {
-        *out_has_alpha = codec_scan_has_alpha(pixels, (int)w, (int)h);
+        /* 24-bit RGB and non-colormapped 8-bit grayscale TGAs always unpack with alpha=255 */
+        if ((bpp == 3 || (bpp == 1 && !pal))) {
+            *out_has_alpha = false;
+        } else {
+            *out_has_alpha = codec_scan_has_alpha(pixels, (int)w, (int)h);
+        }
     }
     return true;
 }

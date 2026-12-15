@@ -55,6 +55,12 @@ static void set_frame_time(int rate, bool override)
 static void resolve_masters(void)
 {
 #if USE_SERVER
+    /* Singleplayer local games never send master heartbeats; avoid blocking DNS
+     * lookups during singleplayer map load. */
+    if (!dedicated->integer && (!sv_maxclients || sv_maxclients->integer <= 1)) {
+        return;
+    }
+
     time_t now = time(NULL);
 
     for (int i = 0; i < MAX_MASTERS; i++) {

@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/mem_budget.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
+#include "vk_entity.h"
 #include "vk_mesh3d.h"
 #include "vk_pbr.h"
 #include "vk_world.h"
@@ -2553,6 +2554,7 @@ void VK_UI_EndRegistration(void)
             vkDeviceWaitIdle(vk_ui.ctx->device);
         }
         for (uint32_t k = 0; k < evict_count; ++k) {
+            VK_Entity_OnImageEvicted(to_evict[k]);
             VK_UI_UnregisterImage(to_evict[k]);
         }
     }
@@ -2575,6 +2577,11 @@ static bool VK_UI_FlushUploadBatchKeepActive(void)
     vk_ui.upload_batch_count = 0;
     vk_ui.upload_batch_staging_used = 0;
     return ok;
+}
+
+bool VK_UI_DrainUploadBatch(void)
+{
+    return VK_UI_FlushUploadBatchKeepActive();
 }
 
 static bool VK_UI_RecordUploadImageCommands(VkCommandBuffer cmd,
@@ -7296,6 +7303,16 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         return;
     }
 
+    uint32_t dedup_cap = 64u;
+    while (dedup_cap < count * 2u && dedup_cap < (1u << 20)) {
+        dedup_cap <<= 1u;
+    }
+    const uint32_t dedup_mask = dedup_cap - 1u;
+    int32_t *dedup_ht = malloc((size_t)dedup_cap * sizeof(*dedup_ht));
+    if (dedup_ht) {
+        memset(dedup_ht, 0xFF, (size_t)dedup_cap * sizeof(*dedup_ht));
+    }
+
     uint32_t unique = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (!paths[i] || !*paths[i]) {
@@ -7309,10 +7326,32 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
             continue;
         }
         bool dup = false;
-        for (uint32_t k = 0; k < unique; ++k) {
-            if (!Q_stricmp(items[k].normalized, normalized)) {
-                dup = true;
-                break;
+        if (dedup_ht) {
+            uint32_t h = 2166136261u;
+            for (const unsigned char *s = (const unsigned char *)normalized; *s; ++s) {
+                unsigned char c = *s;
+                if (c >= 'A' && c <= 'Z') {
+                    c = (unsigned char)(c - 'A' + 'a');
+                }
+                h = (h ^ c) * 16777619u;
+            }
+            uint32_t slot = h & dedup_mask;
+            while (dedup_ht[slot] >= 0) {
+                if (!Q_stricmp(items[dedup_ht[slot]].normalized, normalized)) {
+                    dup = true;
+                    break;
+                }
+                slot = (slot + 1u) & dedup_mask;
+            }
+            if (!dup) {
+                dedup_ht[slot] = (int32_t)unique;
+            }
+        } else {
+            for (uint32_t k = 0; k < unique; ++k) {
+                if (!Q_stricmp(items[k].normalized, normalized)) {
+                    dup = true;
+                    break;
+                }
             }
         }
         if (dup) {
@@ -7326,6 +7365,7 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
         items[unique].flags = flags_arr ? flags_arr[i] : IF_REPEAT;
         unique++;
     }
+    free(dedup_ht);
 
     if (unique >= 2u) {
         uint64_t t_dec = R_LoadPerf_BeginStage();
@@ -8120,7 +8160,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
 
 qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
                                       const void *pixels, bool is_rgba16f,
-                                      bool request_storage)
+                                      bool request_storage, bool nearest_filter)
 {
     if (!vk_ui.initialized || width <= 0 || height <= 0 || !pixels) {
         return 0;
@@ -8132,10 +8172,14 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
     const VkFormat target_fmt = is_rgba16f ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     const uint32_t target_bpp = is_rgba16f ? 8u : 4u;
     const bool want_storage = request_storage && VK_UI_SupportsStorageFormat(target_fmt);
+    const imageflags_t filter_flag = nearest_filter ? IF_NEAREST : IF_LINEAR;
+    const imageflags_t target_flags = IF_REPEAT | IF_OPAQUE | filter_flag;
 
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, IT_SPRITE);
     if (existing) {
         bool format_recreated = false;
+        const bool filter_changed =
+            ((existing->flags & (IF_NEAREST | IF_LINEAR)) != filter_flag);
         if (VK_UI_ImageFormat(existing) != target_fmt || existing->storage_image != want_storage) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
@@ -8145,6 +8189,7 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
             existing->storage_image = want_storage;
             format_recreated = true;
         }
+        existing->flags = target_flags;
         if (!VK_UI_SetImagePixels(existing, width, height, (const byte *)pixels)) {
             if (format_recreated) {
                 qhandle_t h = (qhandle_t)(existing - vk_ui.images);
@@ -8154,7 +8199,9 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
             }
             return 0;
         }
-        existing->flags = IF_REPEAT | IF_OPAQUE;
+        if (filter_changed && !format_recreated && existing->descriptor_set) {
+            VK_UI_UpdateDescriptorSet(existing);
+        }
         existing->last_reg_seq = vk_ui.registration_sequence;
         existing->transparent = false;
         return (qhandle_t)(existing - vk_ui.images);
@@ -8173,7 +8220,7 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
     image->last_reg_seq = vk_ui.registration_sequence;
     image->fs_generation = R_TexLru_GetFsGeneration();
     image->type = IT_SPRITE;
-    image->flags = IF_REPEAT | IF_OPAQUE;
+    image->flags = target_flags;
     image->width = width;
     image->height = height;
     image->logical_width = width;

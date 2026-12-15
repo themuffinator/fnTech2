@@ -547,12 +547,16 @@ static void load_entstring_override(cm_t *cm)
 
     // Priority 1: Explicit server-admin map_override_path or Yamagi-compatible sv_entfile
     // (supports @crc and unhashed fallback with FS_PATH_GAME mod isolation).
+    char p1_crc_missing[MAX_QPATH] = { 0 };
     if (*path) {
         if (Q_snprintf(buffer, sizeof(buffer), "%s/%s@%04x.ent", path, name, (unsigned)crc) >= sizeof(buffer)) {
             ret = Q_ERR(ENAMETOOLONG);
             goto fail;
         }
         ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        if (ret == Q_ERR(ENOENT)) {
+            Q_strlcpy(p1_crc_missing, buffer, sizeof(p1_crc_missing));
+        }
 
         // Fall back to unhashed `<path>/<mapname>.ent'.
         // When the BSP belongs to the active mod directory (e.g. jugfull/maps/base1.bsp),
@@ -596,7 +600,12 @@ static void load_entstring_override(cm_t *cm)
         return;
 
     if (CM_FormatMapFixEntPath(name, crc, buffer, sizeof(buffer))) {
-        ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        if (p1_crc_missing[0] && !FS_pathcmp(p1_crc_missing, buffer)) {
+            ret = Q_ERR(ENOENT);
+            data = NULL;
+        } else {
+            ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        }
         if (ret >= 2 && data) {
             if (CM_ValidateEntityString(data, (size_t)ret, bsp->nummodels, err, sizeof(err))) {
                 Com_Printf("Applied CRC-verified map fix from %s\n", buffer);

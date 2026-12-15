@@ -5561,6 +5561,7 @@ void GL_R_EndRegistration(void) {
   MOD_FreeUnused();
   Scrap_Upload();
   gl_static.registering = false;
+  GL_Shader_FlushCacheIfDirty();
   Sys_ReleaseFreeHeapMemory();
   R_LoadPerf_EndMap();
 }

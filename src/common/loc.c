@@ -29,7 +29,8 @@ static cvar_t *loc_file;
 #define MAX_LOC_ARGS        8
 
 // must be POT
-#define LOC_HASH_SIZE        256
+#define LOC_HASH_SIZE        1024
+#define LOC_SLAB_BYTES       65536
 
 typedef struct {
     uint8_t     arg_index;
@@ -37,23 +38,40 @@ typedef struct {
 } loc_arg_t;
 
 typedef struct loc_string_s {
-    char    key[MAX_LOC_KEY];
-    char    format[MAX_LOC_FORMAT];
+    const char *key;
+    const char *format;
 
-    size_t      num_arguments;
+    uint8_t     num_arguments;
     loc_arg_t   arguments[MAX_LOC_ARGS];
 
-    struct loc_string_s    *next, *hash_next;
+    struct loc_string_s    *hash_next;
 } loc_string_t;
 
-static loc_string_t *loc_head;
+typedef struct loc_slab_s {
+    struct loc_slab_s *next;
+    size_t             used;
+    size_t             cap;
+    uint64_t           align_pad;
+    byte               data[];
+} loc_slab_t;
+
+static loc_slab_t   *loc_slabs;
 static loc_string_t *loc_hash[LOC_HASH_SIZE];
 
-static int loccmpfnc(const void *_a, const void *_b)
+static void *Loc_SlabAlloc(size_t size)
 {
-    const loc_arg_t *a = (const loc_arg_t *)_a;
-    const loc_arg_t *b = (const loc_arg_t *)_b;
-    return a->start - b->start;
+    size = (size + 7u) & ~(size_t)7u;
+    if (!loc_slabs || loc_slabs->used + size > loc_slabs->cap) {
+        size_t cap = (size > LOC_SLAB_BYTES) ? size : LOC_SLAB_BYTES;
+        loc_slab_t *slab = Z_Malloc(sizeof(*slab) + cap);
+        slab->next = loc_slabs;
+        slab->used = 0;
+        slab->cap = cap;
+        loc_slabs = slab;
+    }
+    void *ptr = loc_slabs->data + loc_slabs->used;
+    loc_slabs->used += size;
+    return ptr;
 }
 
 /*
@@ -61,7 +79,7 @@ static int loccmpfnc(const void *_a, const void *_b)
 Loc_Parse
 ================
 */
-static bool Loc_Parse(loc_string_t *loc)
+static bool Loc_Parse(loc_string_t *loc, const char *format_str)
 {
     // if -1, a positional argument was encountered
     int32_t arg_index = 0;
@@ -69,19 +87,19 @@ static bool Loc_Parse(loc_string_t *loc)
     // parse out arguments
     size_t arg_rover = 0;
 
-    size_t format_len = strlen(loc->format);
+    size_t format_len = strlen(format_str);
 
     while (true) {
-        if (arg_rover >= format_len || !loc->format[arg_rover]) {
+        if (arg_rover >= format_len || !format_str[arg_rover]) {
             break;
         }
 
-        if (loc->format[arg_rover] == '{') {
+        if (format_str[arg_rover] == '{') {
             size_t arg_start = arg_rover;
 
             arg_rover++;
 
-            if (loc->format[arg_rover] && loc->format[arg_rover] == '{') {
+            if (format_str[arg_rover] && format_str[arg_rover] == '{') {
                 continue; // escape sequence
             }
 
@@ -93,13 +111,13 @@ static bool Loc_Parse(loc_string_t *loc)
 
             loc_arg_t *arg = &loc->arguments[loc->num_arguments++];
 
-            arg->start = arg_start;
+            arg->start = (uint16_t)arg_start;
 
             // check if we have a numerical value
             char *end_ptr;
-            arg->arg_index = strtol(&loc->format[arg_rover], &end_ptr, 10);
+            arg->arg_index = (uint8_t)strtol(&format_str[arg_rover], &end_ptr, 10);
 
-            if (end_ptr == &loc->format[arg_rover]) {
+            if (end_ptr == &format_str[arg_rover]) {
 
                 if (arg_index == -1) {
                     Com_SetLastError("encountered sequential argument, but has positional args");
@@ -107,7 +125,7 @@ static bool Loc_Parse(loc_string_t *loc)
                 }
 
                 // sequential
-                arg->arg_index = arg_index++;
+                arg->arg_index = (uint8_t)arg_index++;
             } else {
 
                 // positional
@@ -121,18 +139,18 @@ static bool Loc_Parse(loc_string_t *loc)
             }
 
             // find the end of this argument
-            arg_rover = (end_ptr - loc->format) - 1;
+            arg_rover = (size_t)(end_ptr - format_str) - 1;
 
             while (true) {
 
-                if (arg_rover >= format_len || !loc->format[arg_rover]) {
+                if (arg_rover >= format_len || !format_str[arg_rover]) {
                     Com_SetLastError("EOF before end of argument found");
                     return false;
                 }
 
                 arg_rover++;
                 
-                if (loc->format[arg_rover] != '}') {
+                if (format_str[arg_rover] != '}') {
                     continue;
                 }
 
@@ -140,23 +158,19 @@ static bool Loc_Parse(loc_string_t *loc)
 
                 arg_rover++;
 
-                if (loc->format[arg_rover] && loc->format[arg_rover] == '}') {
+                if (format_str[arg_rover] && format_str[arg_rover] == '}') {
                     continue; // escape sequence
                 }
 
                 // we found it
-                arg->end = arg_end + 1;
+                arg->end = (uint16_t)(arg_end + 1);
                 break;
             }
         } else
             arg_rover++;
     }
 
-    if (loc->num_arguments) {
-        // sort the arguments by start position
-        qsort(loc->arguments, loc->num_arguments, sizeof(loc_arg_t), loccmpfnc);
-    }
-
+    // Arguments are parsed strictly left-to-right so arg->start is already sorted.
     return true;
 }
 
@@ -206,6 +220,7 @@ size_t Loc_Localize(const char *base, bool allow_in_place, const char **argument
     Q_assert(base);
 
     static loc_string_t in_place_loc;
+    static char in_place_fmt[MAX_LOC_FORMAT];
     const loc_string_t *str;
 
     // re-release supports two types of localizations - ones in
@@ -224,9 +239,10 @@ size_t Loc_Localize(const char *base, bool allow_in_place, const char **argument
             str = Loc_Find(base);
         } else if (Loc_HasArguments(base)) {
             in_place_loc.num_arguments = 0;
-            Q_strlcpy(in_place_loc.format, base, sizeof(in_place_loc.format));
+            Q_strlcpy(in_place_fmt, base, sizeof(in_place_fmt));
+            in_place_loc.format = in_place_fmt;
 
-            if (!Loc_Parse(&in_place_loc)) {
+            if (!Loc_Parse(&in_place_loc, in_place_fmt)) {
                 Com_WPrintf("in-place localization of \"%s\" failed: %s\n", base, Com_GetLastError());
                 return Q_strlcpy(output, base, output_length);
             }
@@ -288,17 +304,13 @@ size_t Loc_Localize(const char *base, bool allow_in_place, const char **argument
 
 static void Loc_Unload(void)
 {
-    if (!loc_head) {
-        return;
+    for (loc_slab_t *slab = loc_slabs; slab; ) {
+        loc_slab_t *next = slab->next;
+        Z_Free(slab);
+        slab = next;
     }
 
-    for (loc_string_t *rover = loc_head; rover; ) {
-        loc_string_t *next = rover->next;
-        Z_Free(rover);
-        rover = next;
-    }
-
-    loc_head = NULL;
+    loc_slabs = NULL;
     memset(loc_hash, 0, sizeof(loc_hash));
 }
 
@@ -320,18 +332,20 @@ void Loc_ReloadFile(void)
 	}
 
     size_t num_locs = 0;
-
-    loc_string_t **tail = &loc_head;
-
     const char *parse_buf = buffer;
+    char key_buf[MAX_LOC_KEY];
+    char fmt_buf[MAX_LOC_FORMAT];
 
     while (true) {
-        loc_string_t loc; 
+        loc_string_t loc;
 
-        COM_ParseToken(&parse_buf, loc.key, sizeof(loc.key), PARSE_FLAG_NONE);
+        size_t key_len = COM_ParseToken(&parse_buf, key_buf, sizeof(key_buf), PARSE_FLAG_NONE);
 
-        if (!*loc.key) {
+        if (!*key_buf) {
             break;
+        }
+        if (key_len >= sizeof(key_buf)) {
+            key_len = sizeof(key_buf) - 1;
         }
 
         const char *equals = COM_Parse(&parse_buf);
@@ -356,7 +370,10 @@ void Loc_ReloadFile(void)
             break;
         }
 
-        COM_ParseToken(&parse_buf, loc.format, sizeof(loc.format), PARSE_FLAG_ESCAPE);
+        size_t fmt_len = COM_ParseToken(&parse_buf, fmt_buf, sizeof(fmt_buf), PARSE_FLAG_ESCAPE);
+        if (fmt_len >= sizeof(fmt_buf)) {
+            fmt_len = sizeof(fmt_buf) - 1;
+        }
 
         // skip platform specifiers
         if (has_platform_spec) {
@@ -364,32 +381,33 @@ void Loc_ReloadFile(void)
         }
 
         loc.num_arguments = 0;
-        loc.next = loc.hash_next = NULL;
+        loc.hash_next = NULL;
 
-        if (!Loc_Parse(&loc)) {
+        if (!Loc_Parse(&loc, fmt_buf)) {
             goto line_error;
         }
 
-        // link us in and copy off
-        *tail = Z_Malloc(sizeof(loc_string_t));
-        memcpy(*tail, &loc, sizeof(loc));
+        // Pack entry + exact key + exact format strings contiguously into slab
+        size_t total_sz = sizeof(loc_string_t) + key_len + 1u + fmt_len + 1u;
+        loc_string_t *dst = (loc_string_t *)Loc_SlabAlloc(total_sz);
+        char *dst_key = (char *)(dst + 1);
+        char *dst_fmt = dst_key + key_len + 1u;
+        memcpy(dst_key, key_buf, key_len + 1u);
+        memcpy(dst_fmt, fmt_buf, fmt_len + 1u);
+        *dst = loc;
+        dst->key = dst_key;
+        dst->format = dst_fmt;
 
         // hash
-        uint32_t hash = Com_HashString(loc.key, LOC_HASH_SIZE) & (LOC_HASH_SIZE - 1);
-        if (!loc_hash[hash]) {
-            loc_hash[hash] = *tail;
-        } else {
-            (*tail)->hash_next = loc_hash[hash];
-            loc_hash[hash] = *tail;
-        }
-
-        tail = &((*tail)->next);
+        uint32_t hash = Com_HashString(dst->key, LOC_HASH_SIZE) & (LOC_HASH_SIZE - 1);
+        dst->hash_next = loc_hash[hash];
+        loc_hash[hash] = dst;
 
         num_locs++;
         continue;
 
 line_error:
-        Com_WPrintf("%s (%s): %s\n", loc_file->string, loc.key, Com_GetLastError());
+        Com_WPrintf("%s (%s): %s\n", loc_file->string, key_buf, Com_GetLastError());
     }
 
 	FS_FreeFile(buffer);

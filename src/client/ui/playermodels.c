@@ -27,22 +27,6 @@ PLAYER MODELS
 =============================================================================
 */
 
-static bool IconOfSkinExists(char *skin, char **pcxfiles, int npcxfiles)
-{
-    int i;
-    char scratch[MAX_QPATH];
-
-    COM_StripExtension(scratch, skin, sizeof(scratch));
-    Q_strlcat(scratch, "_i.pcx", sizeof(scratch));
-
-    for (i = 0; i < npcxfiles; i++) {
-        if (Q_stricmp(pcxfiles[i], scratch) == 0)
-            return true;
-    }
-
-    return false;
-}
-
 static int pmicmpfnc(const void *_a, const void *_b)
 {
     const playerModelInfo_t *a = (const playerModelInfo_t *)_a;
@@ -62,6 +46,24 @@ static int pmicmpfnc(const void *_a, const void *_b)
         return 1;
 
     return Q_stricmp(a->directory, b->directory);
+}
+
+static int pcxnamecmp(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return Q_stricmp(sa, sb);
+}
+
+static bool IconOfSkinExistsSorted(const char *skin, char *const *files, int nfiles)
+{
+    char scratch[MAX_QPATH];
+    COM_StripExtension(scratch, skin, sizeof(scratch));
+    if (Q_strlcat(scratch, "_i.pcx", sizeof(scratch)) >= sizeof(scratch)) {
+        return false;
+    }
+    const char *key = scratch;
+    return bsearch(&key, files, (size_t)nfiles, sizeof(char *), pcxnamecmp) != NULL;
 }
 
 void PlayerModel_Load(void)
@@ -99,16 +101,22 @@ void PlayerModel_Load(void)
             continue;
         }
 
-        // count valid skins, which consist of a skin with a matching "_i" icon
+        if (npcxfiles > 1) {
+            qsort(pcxnames, (size_t)npcxfiles, sizeof(char *), pcxnamecmp);
+        }
+
+        int *valid_idx = UI_Malloc(sizeof(int) * (size_t)npcxfiles);
+
+        // count valid skins once in O(N log N)
         for (k = 0; k < npcxfiles; k++) {
-            if (!strstr(pcxnames[k], "_i.pcx")) {
-                if (IconOfSkinExists(pcxnames[k], pcxnames, npcxfiles)) {
-                    nskins++;
-                }
+            if (!strstr(pcxnames[k], "_i.pcx") &&
+                IconOfSkinExistsSorted(pcxnames[k], pcxnames, npcxfiles)) {
+                valid_idx[nskins++] = k;
             }
         }
 
         if (!nskins) {
+            Z_Free(valid_idx);
             FS_FreeList((void **)pcxnames);
             continue;
         }
@@ -117,15 +125,12 @@ void PlayerModel_Load(void)
         skinnames[nskins] = NULL;
 
         // copy the valid skins
-        for (s = 0, k = 0; k < npcxfiles; k++) {
-            if (!strstr(pcxnames[k], "_i.pcx")) {
-                if (IconOfSkinExists(pcxnames[k], pcxnames, npcxfiles)) {
-                    COM_StripExtension(scratch, pcxnames[k], sizeof(scratch));
-                    skinnames[s++] = UI_CopyString(scratch);
-                }
-            }
+        for (s = 0; s < nskins; s++) {
+            COM_StripExtension(scratch, pcxnames[valid_idx[s]], sizeof(scratch));
+            skinnames[s] = UI_CopyString(scratch);
         }
 
+        Z_Free(valid_idx);
         FS_FreeList((void **)pcxnames);
 
         // at this point we have a valid player model

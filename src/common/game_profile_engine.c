@@ -88,7 +88,13 @@ void Com_InitGameProfile(void)
 
         char store_bufs[FNTECH2_PROFILE_COUNT][MAX_OSPATH];
         memset(store_bufs, 0, sizeof(store_bufs));
-        if (!explicit_basedir && (!legacy_explicit || legacy_mode != RERELEASE_MODE_NEVER)) {
+        /* Local app_path markers take strict precedence over store discovery in
+         * Com_DetectGameProfile(); avoid querying Steam/VDF if local data exists. */
+        const bool local_app_has_markers = !explicit_basedir && inputs.app_path &&
+            inputs.app_path[0] &&
+            (Com_ProbeGameProfileMarkers(inputs.app_path) != FNTECH2_MARKER_NONE);
+        if (!explicit_basedir && !local_app_has_markers &&
+            (!legacy_explicit || legacy_mode != RERELEASE_MODE_NEVER)) {
             for (size_t i = 0; i < Com_GameProfileCount(); i++) {
                 const fntech2_game_profile_t *cand = Com_GameProfileByIndex(i);
                 if (!cand || !cand->steam_app_id)

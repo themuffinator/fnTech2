@@ -63,10 +63,13 @@ public:
 private:
     bool BuildOrLoadHull(NavHull hull, bool forceRebuild,
                          const bot_world_bridge_t &bridge, bot_nav_stats_t &stats);
+    bool EnsureGeometryHash(const bot_world_bridge_t &bridge);
     bool EnsureBspExtracted(const bot_world_bridge_t &bridge);
     std::string CachePathFor(NavHull hull, uint64_t hash) const;
 
     std::string mapName_;
+    bool geometryHashValid_ = false;
+    uint64_t geometryHash_ = 0;
     bool bspExtracted_ = false;
     bool bspAttempted_ = false;
     ExtractedBspGeometry bspGeom_;

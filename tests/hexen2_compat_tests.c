@@ -199,6 +199,7 @@ typedef struct {
     size_t len;
 } test_vfile_t;
 static test_vfile_t g_vfiles[TEST_MAX_VFILES];
+static uint64_t     g_vfs_gen = 1;
 
 static void test_vfs_reset(void)
 {
@@ -206,10 +207,12 @@ static void test_vfs_reset(void)
         free(g_vfiles[i].data);
         memset(&g_vfiles[i], 0, sizeof(g_vfiles[i]));
     }
+    g_vfs_gen++;
 }
 
 static void test_vfs_put(const char *path, const void *data, size_t len)
 {
+    g_vfs_gen++;
     for (int i = 0; i < TEST_MAX_VFILES; i++) {
         if (g_vfiles[i].used && !Q_stricmp(g_vfiles[i].path, path)) {
             free(g_vfiles[i].data);
@@ -268,6 +271,7 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
     return NULL;
 }
 void FS_FreeList(void **list) { (void)list; }
+uint64_t FS_GetGeneration(void) { return g_vfs_gen; }
 
 void *Z_Malloc(size_t size) { return malloc(size ? size : 1); }
 void *Z_Mallocz(size_t size) { return calloc(1, size ? size : 1); }

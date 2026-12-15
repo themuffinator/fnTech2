@@ -15,6 +15,9 @@ GNU General Public License for more details.
 #include "renderer/liquids.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#ifndef FNTECH2_JOBS_TEST_ONLY
+#include "common/jobs.h"
+#endif
 #include "q1/q1_bsp.h"
 
 #include <math.h>
@@ -881,260 +884,379 @@ static byte r_liq_pack_u8(float v)
     return (byte)Q_clip((int)floorf(Q_clipf(v, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
 }
 
-bool R_Liquids_BuildProceduralAtlas(byte *out_rgba, int dim, int layers)
-{
-    if (!out_rgba || dim < 16 || dim > 512 || layers < R_LIQUID_ATLAS_LAYERS)
-        return false;
+typedef struct {
+    byte *out_rgba;
+    int   dim;
+} r_liq_atlas_job_t;
 
+static void r_liq_build_layer0(byte *out_rgba, int dim)
+{
     const size_t plane_px = (size_t)dim * (size_t)dim;
-    float *hbuf = malloc(plane_px * sizeof(float));
-    float *aux  = malloc(plane_px * sizeof(float));
-    float *aux2 = malloc(plane_px * sizeof(float));
-    if (!hbuf || !aux || !aux2) {
+    float *hbuf = (float *)malloc(plane_px * sizeof(float));
+    if (!hbuf)
+        return;
+
+    const float inv_dim = 1.0f / (float)dim;
+    const float two_pi = 2.0f * M_PIf;
+
+    static const struct { int kx, ky; float amp, phase; } waves[24] = {
+        {  1,  2, 0.24f, 0.31f }, { -2,  1, 0.22f, 1.47f }, {  3, -1, 0.18f, 2.83f },
+        {  2,  3, 0.16f, 4.12f }, { -3,  2, 0.15f, 0.92f }, {  4,  1, 0.13f, 5.18f },
+        { -1,  4, 0.12f, 2.04f }, {  3,  4, 0.11f, 3.66f }, { -4, -3, 0.10f, 1.15f },
+        {  5, -2, 0.09f, 4.88f }, { -2,  6, 0.085f, 0.57f }, {  6,  3, 0.075f, 2.91f },
+        { -5,  5, 0.070f, 5.44f }, {  7, -3, 0.062f, 1.72f }, { -3, -7, 0.058f, 3.38f },
+        {  8,  4, 0.052f, 0.19f }, { -7,  6, 0.048f, 4.52f }, {  9, -5, 0.044f, 2.27f },
+        { -6, -9, 0.040f, 5.79f }, { 11,  4, 0.036f, 1.03f }, { -9, 10, 0.032f, 3.95f },
+        { 13, -7, 0.028f, 0.64f }, { -12, -9, 0.025f, 4.71f }, { 15, 11, 0.022f, 2.13f },
+    };
+
+    /* Precompute 1D X trig tables: sin(A+B) = sinA*cosB + cosA*sinB (24*dim vs 24*dim^2 trig calls) */
+    float *sin_x = (float *)malloc((size_t)24 * (size_t)dim * sizeof(float));
+    float *cos_x = (float *)malloc((size_t)24 * (size_t)dim * sizeof(float));
+    if (sin_x && cos_x) {
+        for (int w = 0; w < 24; ++w) {
+            const float fkx = (float)waves[w].kx;
+            for (int x = 0; x < dim; ++x) {
+                const float a = ((float)x * inv_dim * two_pi) * fkx;
+                sin_x[(size_t)w * (size_t)dim + (size_t)x] = sinf(a);
+                cos_x[(size_t)w * (size_t)dim + (size_t)x] = cosf(a);
+            }
+        }
+    }
+
+    float hmin = 1e9f, hmax = -1e9f;
+    for (int y = 0; y < dim; ++y) {
+        const float ty = (float)y * inv_dim * two_pi;
+        float sin_y[24], cos_y[24];
+        if (sin_x && cos_x) {
+            for (int w = 0; w < 24; ++w) {
+                const float b = ty * (float)waves[w].ky + waves[w].phase;
+                sin_y[w] = sinf(b) * waves[w].amp;
+                cos_y[w] = cosf(b) * waves[w].amp;
+            }
+        }
+        for (int x = 0; x < dim; ++x) {
+            float h = 0.0f;
+            if (sin_x && cos_x) {
+                for (int w = 0; w < 24; ++w) {
+                    const size_t idx = (size_t)w * (size_t)dim + (size_t)x;
+                    h += sin_x[idx] * cos_y[w] + cos_x[idx] * sin_y[w];
+                }
+            } else {
+                const float tx = (float)x * inv_dim * two_pi;
+                for (int w = 0; w < 24; ++w) {
+                    h += waves[w].amp * sinf(tx * (float)waves[w].kx +
+                                             ty * (float)waves[w].ky + waves[w].phase);
+                }
+            }
+            h += 0.035f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 24, 101u) - 0.5f);
+            h += 0.018f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 48, 202u) - 0.5f);
+            hbuf[y * dim + x] = h;
+            if (h < hmin) hmin = h;
+            if (h > hmax) hmax = h;
+        }
+    }
+    free(sin_x);
+    free(cos_x);
+
+    const float hinv = 1.0f / max(hmax - hmin, 1e-4f);
+    byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_WAVE_NORMAL * plane_px * 4u;
+    const float n_gain = 1.85f * ((float)dim / 256.0f);
+    for (int y = 0; y < dim; ++y) {
+        const int ym = (y + dim - 1) % dim;
+        const int yp = (y + 1) % dim;
+        for (int x = 0; x < dim; ++x) {
+            const int xm = (x + dim - 1) % dim;
+            const int xp = (x + 1) % dim;
+            const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
+            const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
+            vec3_t n = { -dx, -dy, 1.0f };
+            VectorNormalize(n);
+            byte *px = dst + (size_t)(y * dim + x) * 4u;
+            px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+            px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+            px[2] = r_liq_pack_u8(n[2] * 0.5f + 0.5f);
+            px[3] = r_liq_pack_u8((hbuf[y * dim + x] - hmin) * hinv);
+        }
+    }
+    free(hbuf);
+}
+
+static void r_liq_build_layer1(byte *out_rgba, int dim)
+{
+    const size_t plane_px = (size_t)dim * (size_t)dim;
+    float *hbuf = (float *)malloc(plane_px * sizeof(float));
+    float *aux  = (float *)malloc(plane_px * sizeof(float));
+    if (!hbuf || !aux) {
         free(hbuf);
         free(aux);
+        return;
+    }
+
+    const float inv_dim = 1.0f / (float)dim;
+    for (int y = 0; y < dim; ++y) {
+        const float v = (float)y * inv_dim;
+        for (int x = 0; x < dim; ++x) {
+            const float u = (float)x * inv_dim;
+            float e1 = 0.0f, e2 = 0.0f;
+            r_liq_periodic_worley(u, v, 10, 0x13579BDFu, &e1);
+            r_liq_periodic_worley(u + 0.17f, v + 0.31f, 22, 0x2468ACE0u, &e2);
+            const float n_lo = r_liq_periodic_value_noise(u, v, 8, 701u);
+            const float n_hi = r_liq_periodic_value_noise(u, v, 20, 709u);
+            const float patch = n_lo * 0.65f + n_hi * 0.35f;
+
+            const float web1 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.24f, e1), 1.45f);
+            const float web2 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.28f, e2), 1.35f);
+            const float foam_web = Q_clipf((web1 * 0.72f + web2 * 0.45f) * (0.45f + 0.75f * patch), 0.0f, 1.0f);
+            const float soft_froth = Q_clipf(patch * (0.55f + 0.45f * web2), 0.0f, 1.0f);
+            hbuf[y * dim + x] = foam_web;
+            aux[y * dim + x] = soft_froth;
+        }
+    }
+    byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_FOAM * plane_px * 4u;
+    for (int y = 0; y < dim; ++y) {
+        const int ym = (y + dim - 1) % dim;
+        const int yp = (y + 1) % dim;
+        for (int x = 0; x < dim; ++x) {
+            const int xm = (x + dim - 1) % dim;
+            const int xp = (x + 1) % dim;
+            const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * 2.2f;
+            const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * 2.2f;
+            vec3_t n = { -dx, -dy, 1.0f };
+            VectorNormalize(n);
+            byte *px = dst + (size_t)(y * dim + x) * 4u;
+            px[0] = r_liq_pack_u8(hbuf[y * dim + x]);
+            px[1] = r_liq_pack_u8(aux[y * dim + x]);
+            px[2] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+            px[3] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+        }
+    }
+    free(hbuf);
+    free(aux);
+}
+
+static void r_liq_build_layer2(byte *out_rgba, int dim)
+{
+    const size_t plane_px = (size_t)dim * (size_t)dim;
+    float *aux  = (float *)calloc(plane_px, sizeof(float));
+    float *aux2 = (float *)malloc(plane_px * sizeof(float));
+    if (!aux || !aux2) {
+        free(aux);
         free(aux2);
-        return false;
+        return;
     }
 
     const float inv_dim = 1.0f / (float)dim;
     const float two_pi = 2.0f * M_PIf;
 
-    /* -------------------------------------------------------------------
-     * Layer 0: Multi-Scale Seamless Wave Normal + Height Map (RGB=N, A=H)
-     * ------------------------------------------------------------------- */
-    {
-        static const struct { int kx, ky; float amp, phase; } waves[24] = {
-            {  1,  2, 0.24f, 0.31f }, { -2,  1, 0.22f, 1.47f }, {  3, -1, 0.18f, 2.83f },
-            {  2,  3, 0.16f, 4.12f }, { -3,  2, 0.15f, 0.92f }, {  4,  1, 0.13f, 5.18f },
-            { -1,  4, 0.12f, 2.04f }, {  3,  4, 0.11f, 3.66f }, { -4, -3, 0.10f, 1.15f },
-            {  5, -2, 0.09f, 4.88f }, { -2,  6, 0.085f, 0.57f }, {  6,  3, 0.075f, 2.91f },
-            { -5,  5, 0.070f, 5.44f }, {  7, -3, 0.062f, 1.72f }, { -3, -7, 0.058f, 3.38f },
-            {  8,  4, 0.052f, 0.19f }, { -7,  6, 0.048f, 4.52f }, {  9, -5, 0.044f, 2.27f },
-            { -6, -9, 0.040f, 5.79f }, { 11,  4, 0.036f, 1.03f }, { -9, 10, 0.032f, 3.95f },
-            { 13, -7, 0.028f, 0.64f }, { -12, -9, 0.025f, 4.71f }, { 15, 11, 0.022f, 2.13f },
-        };
-        float hmin = 1e9f, hmax = -1e9f;
-        for (int y = 0; y < dim; ++y) {
-            const float ty = (float)y * inv_dim * two_pi;
-            for (int x = 0; x < dim; ++x) {
-                const float tx = (float)x * inv_dim * two_pi;
-                float h = 0.0f;
-                for (int w = 0; w < 24; ++w) {
-                    h += waves[w].amp * sinf(tx * (float)waves[w].kx +
-                                             ty * (float)waves[w].ky + waves[w].phase);
+    static const struct { int kx, ky; float amp, phase; } cw[14] = {
+        {  2,  1, 0.28f, 0.4f }, { -1,  3, 0.24f, 1.9f }, {  3, -2, 0.21f, 3.2f },
+        {  2,  3, 0.18f, 5.1f }, { -4,  1, 0.16f, 0.8f }, {  1, -4, 0.15f, 2.5f },
+        {  4,  3, 0.13f, 4.4f }, { -3, -4, 0.12f, 1.3f }, {  5, -2, 0.10f, 3.7f },
+        { -2,  5, 0.095f, 5.6f }, {  6,  2, 0.08f, 2.1f }, { -5,  4, 0.075f, 0.2f },
+        {  4, -6, 0.065f, 4.9f }, { -6, -3, 0.06f, 3.0f },
+    };
+    const float refract_throw = 7.5f * ((float)dim / 256.0f);
+    const int ss = 2;
+    const int ss_dim = dim * ss;
+    const float inv_ss_dim = 1.0f / (float)ss_dim;
+    const float photon_w = 1.0f / (float)(ss * ss);
+
+    /* Precompute 1D X trig tables: cos(A+B) = cosA*cosB - sinA*sinB (eliminates 3.67M cosf calls) */
+    float *cos_x = (float *)malloc((size_t)14 * (size_t)ss_dim * sizeof(float));
+    float *sin_x = (float *)malloc((size_t)14 * (size_t)ss_dim * sizeof(float));
+    if (cos_x && sin_x) {
+        for (int w = 0; w < 14; ++w) {
+            const float fkx = (float)cw[w].kx;
+            for (int sx = 0; sx < ss_dim; ++sx) {
+                const float a = (((float)sx + 0.5f) * inv_ss_dim * two_pi) * fkx;
+                cos_x[(size_t)w * (size_t)ss_dim + (size_t)sx] = cosf(a);
+                sin_x[(size_t)w * (size_t)ss_dim + (size_t)sx] = sinf(a);
+            }
+        }
+    }
+
+    for (int sy = 0; sy < ss_dim; ++sy) {
+        const float v = ((float)sy + 0.5f) * inv_ss_dim;
+        const float ty = v * two_pi;
+        float cy_c[14], cy_s[14];
+        if (cos_x && sin_x) {
+            for (int w = 0; w < 14; ++w) {
+                const float b = ty * (float)cw[w].ky + cw[w].phase;
+                cy_c[w] = cosf(b) * cw[w].amp;
+                cy_s[w] = sinf(b) * cw[w].amp;
+            }
+        }
+        for (int sx = 0; sx < ss_dim; ++sx) {
+            const float u = ((float)sx + 0.5f) * inv_ss_dim;
+            float gx = 0.0f, gy = 0.0f;
+            if (cos_x && sin_x) {
+                for (int w = 0; w < 14; ++w) {
+                    const size_t idx = (size_t)w * (size_t)ss_dim + (size_t)sx;
+                    const float c = cos_x[idx] * cy_c[w] - sin_x[idx] * cy_s[w];
+                    gx += c * (float)cw[w].kx;
+                    gy += c * (float)cw[w].ky;
                 }
-                /* Subtle capillary micro-ripple harmonics */
-                h += 0.035f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 24, 101u) - 0.5f);
-                h += 0.018f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 48, 202u) - 0.5f);
-                hbuf[y * dim + x] = h;
-                if (h < hmin) hmin = h;
-                if (h > hmax) hmax = h;
-            }
-        }
-        const float hinv = 1.0f / max(hmax - hmin, 1e-4f);
-        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_WAVE_NORMAL * plane_px * 4u;
-        const float n_gain = 1.85f * ((float)dim / 256.0f);
-        for (int y = 0; y < dim; ++y) {
-            const int ym = (y + dim - 1) % dim;
-            const int yp = (y + 1) % dim;
-            for (int x = 0; x < dim; ++x) {
-                const int xm = (x + dim - 1) % dim;
-                const int xp = (x + 1) % dim;
-                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
-                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
-                vec3_t n = { -dx, -dy, 1.0f };
-                VectorNormalize(n);
-                byte *px = dst + (size_t)(y * dim + x) * 4u;
-                px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
-                px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
-                px[2] = r_liq_pack_u8(n[2] * 0.5f + 0.5f);
-                px[3] = r_liq_pack_u8((hbuf[y * dim + x] - hmin) * hinv);
-            }
-        }
-    }
-
-    /* -------------------------------------------------------------------
-     * Layer 1: Cellular Foam Texture + Foam Normal (R=web, G=froth, BA=Nxy)
-     * ------------------------------------------------------------------- */
-    {
-        for (int y = 0; y < dim; ++y) {
-            const float v = (float)y * inv_dim;
-            for (int x = 0; x < dim; ++x) {
-                const float u = (float)x * inv_dim;
-                float e1 = 0.0f, e2 = 0.0f;
-                r_liq_periodic_worley(u, v, 10, 0x13579BDFu, &e1);
-                r_liq_periodic_worley(u + 0.17f, v + 0.31f, 22, 0x2468ACE0u, &e2);
-                const float n_lo = r_liq_periodic_value_noise(u, v, 8, 701u);
-                const float n_hi = r_liq_periodic_value_noise(u, v, 20, 709u);
-                const float patch = n_lo * 0.65f + n_hi * 0.35f;
-
-                /* Frothy lacy web concentrated along bubble boundaries */
-                const float web1 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.24f, e1), 1.45f);
-                const float web2 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.28f, e2), 1.35f);
-                const float foam_web = Q_clipf((web1 * 0.72f + web2 * 0.45f) * (0.45f + 0.75f * patch), 0.0f, 1.0f);
-                const float soft_froth = Q_clipf(patch * (0.55f + 0.45f * web2), 0.0f, 1.0f);
-                hbuf[y * dim + x] = foam_web;
-                aux[y * dim + x] = soft_froth;
-            }
-        }
-        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_FOAM * plane_px * 4u;
-        for (int y = 0; y < dim; ++y) {
-            const int ym = (y + dim - 1) % dim;
-            const int yp = (y + 1) % dim;
-            for (int x = 0; x < dim; ++x) {
-                const int xm = (x + dim - 1) % dim;
-                const int xp = (x + 1) % dim;
-                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * 2.2f;
-                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * 2.2f;
-                vec3_t n = { -dx, -dy, 1.0f };
-                VectorNormalize(n);
-                byte *px = dst + (size_t)(y * dim + x) * 4u;
-                px[0] = r_liq_pack_u8(hbuf[y * dim + x]);
-                px[1] = r_liq_pack_u8(aux[y * dim + x]);
-                px[2] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
-                px[3] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
-            }
-        }
-    }
-
-    /* -------------------------------------------------------------------
-     * Layer 2: Photon-Splatted Optical Caustics + Curl Domain Warp
-     *          (R=sharp caustic web, G=soft halo, BA=domain-warp XY)
-     * ------------------------------------------------------------------- */
-    {
-        static const struct { int kx, ky; float amp, phase; } cw[14] = {
-            {  2,  1, 0.28f, 0.4f }, { -1,  3, 0.24f, 1.9f }, {  3, -2, 0.21f, 3.2f },
-            {  2,  3, 0.18f, 5.1f }, { -4,  1, 0.16f, 0.8f }, {  1, -4, 0.15f, 2.5f },
-            {  4,  3, 0.13f, 4.4f }, { -3, -4, 0.12f, 1.3f }, {  5, -2, 0.10f, 3.7f },
-            { -2,  5, 0.095f, 5.6f }, {  6,  2, 0.08f, 2.1f }, { -5,  4, 0.075f, 0.2f },
-            {  4, -6, 0.065f, 4.9f }, { -6, -3, 0.06f, 3.0f },
-        };
-        memset(aux, 0, plane_px * sizeof(float));
-        const float refract_throw = 7.5f * ((float)dim / 256.0f);
-        const int ss = 2; /* 2x2 supersampled photon trace for silky optical caustics */
-        const float inv_ss_dim = 1.0f / (float)(dim * ss);
-        const float photon_w = 1.0f / (float)(ss * ss);
-
-        for (int sy = 0; sy < dim * ss; ++sy) {
-            const float v = ((float)sy + 0.5f) * inv_ss_dim;
-            const float ty = v * two_pi;
-            for (int sx = 0; sx < dim * ss; ++sx) {
-                const float u = ((float)sx + 0.5f) * inv_ss_dim;
+            } else {
                 const float tx = u * two_pi;
-                float gx = 0.0f, gy = 0.0f;
                 for (int w = 0; w < 14; ++w) {
                     const float c = cosf(tx * (float)cw[w].kx + ty * (float)cw[w].ky + cw[w].phase) * cw[w].amp;
                     gx += c * (float)cw[w].kx;
                     gy += c * (float)cw[w].ky;
                 }
-                float px = fmodf(u * (float)dim + gx * refract_throw, (float)dim);
-                float py = fmodf(v * (float)dim + gy * refract_throw, (float)dim);
-                if (px < 0.0f) px += (float)dim;
-                if (py < 0.0f) py += (float)dim;
-                const int x0 = (int)floorf(px) % dim;
-                const int y0 = (int)floorf(py) % dim;
-                const int x1 = (x0 + 1) % dim;
-                const int y1 = (y0 + 1) % dim;
-                const float fx = px - floorf(px);
-                const float fy = py - floorf(py);
-                aux[y0 * dim + x0] += photon_w * (1.0f - fx) * (1.0f - fy);
-                aux[y0 * dim + x1] += photon_w * fx * (1.0f - fy);
-                aux[y1 * dim + x0] += photon_w * (1.0f - fx) * fy;
-                aux[y1 * dim + x1] += photon_w * fx * fy;
             }
-        }
-        /* Separable 3x3 halo blur into aux2 */
-        for (int y = 0; y < dim; ++y) {
-            const int ym = (y + dim - 1) % dim;
-            const int yp = (y + 1) % dim;
-            for (int x = 0; x < dim; ++x) {
-                const int xm = (x + dim - 1) % dim;
-                const int xp = (x + 1) % dim;
-                float s = aux[ym * dim + xm] + 2.0f * aux[ym * dim + x] + aux[ym * dim + xp]
-                        + 2.0f * aux[y * dim + xm] + 4.0f * aux[y * dim + x] + 2.0f * aux[y * dim + xp]
-                        + aux[yp * dim + xm] + 2.0f * aux[yp * dim + x] + aux[yp * dim + xp];
-                aux2[y * dim + x] = s * (1.0f / 16.0f);
-            }
-        }
-        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_CAUSTIC * plane_px * 4u;
-        for (int y = 0; y < dim; ++y) {
-            const float ty = (float)y * inv_dim * two_pi;
-            for (int x = 0; x < dim; ++x) {
-                const float tx = (float)x * inv_dim * two_pi;
-                const float raw_c = aux[y * dim + x];
-                const float halo_c = aux2[y * dim + x];
-                /* Map converging photon density (>= 1.0) into crisp optical filaments */
-                const float sharp = Q_clipf(powf(Q_clipf((raw_c - 0.55f) * 0.42f, 0.0f, 1.0f), 1.25f), 0.0f, 1.0f);
-                const float soft  = Q_clipf((halo_c - 0.50f) * 0.55f, 0.0f, 1.0f);
-                const float wx = 0.5f + 0.5f * (0.6f * sinf(tx * 2.0f + ty * 3.0f) + 0.4f * cosf(tx * 4.0f - ty * 2.0f));
-                const float wy = 0.5f + 0.5f * (0.6f * cosf(tx * 3.0f - ty * 2.0f) + 0.4f * sinf(-tx * 2.0f + ty * 4.0f));
-                byte *px = dst + (size_t)(y * dim + x) * 4u;
-                px[0] = r_liq_pack_u8(sharp);
-                px[1] = r_liq_pack_u8(soft);
-                px[2] = r_liq_pack_u8(wx);
-                px[3] = r_liq_pack_u8(wy);
-            }
+            float px = fmodf(u * (float)dim + gx * refract_throw, (float)dim);
+            float py = fmodf(v * (float)dim + gy * refract_throw, (float)dim);
+            if (px < 0.0f) px += (float)dim;
+            if (py < 0.0f) py += (float)dim;
+            const int x0 = (int)floorf(px) % dim;
+            const int y0 = (int)floorf(py) % dim;
+            const int x1 = (x0 + 1) % dim;
+            const int y1 = (y0 + 1) % dim;
+            const float fx = px - floorf(px);
+            const float fy = py - floorf(py);
+            aux[y0 * dim + x0] += photon_w * (1.0f - fx) * (1.0f - fy);
+            aux[y0 * dim + x1] += photon_w * fx * (1.0f - fy);
+            aux[y1 * dim + x0] += photon_w * (1.0f - fx) * fy;
+            aux[y1 * dim + x1] += photon_w * fx * fy;
         }
     }
+    free(cos_x);
+    free(sin_x);
 
-    /* -------------------------------------------------------------------
-     * Layer 3: Volcanic Lava Crust Normal + Plate Mask + Heat Noise
-     *          (RG=basalt rock normal XY, B=crust mask, A=heat flow noise)
-     * ------------------------------------------------------------------- */
-    {
-        for (int y = 0; y < dim; ++y) {
-            const float v = (float)y * inv_dim;
-            for (int x = 0; x < dim; ++x) {
-                const float u = (float)x * inv_dim;
-                float edge_big = 0.0f, edge_sub = 0.0f;
-                r_liq_periodic_worley(u, v, 7, 0xCAFEBABEu, &edge_big);
-                r_liq_periodic_worley(u + 0.23f, v + 0.41f, 16, 0xDEADBEEFu, &edge_sub);
-
-                const float rock1 = r_liq_periodic_value_noise(u, v, 12, 911u);
-                const float rock2 = r_liq_periodic_value_noise(u, v, 28, 919u);
-                const float rock3 = r_liq_periodic_value_noise(u, v, 56, 929u);
-                const float rock_fbm = rock1 * 0.52f + rock2 * 0.32f + rock3 * 0.16f;
-
-                /* Tectonic basalt plates separated by incandescent fissures */
-                const float plate_big = r_liquids_smoothstep(0.045f, 0.21f, edge_big + (rock1 - 0.5f) * 0.07f);
-                const float plate_sub = r_liquids_smoothstep(0.025f, 0.14f, edge_sub);
-                const float crust_mask = Q_clipf(plate_big * (0.68f + 0.32f * plate_sub), 0.0f, 1.0f);
-                const float crust_h = crust_mask * (0.45f + 0.55f * rock_fbm);
-                const float heat_noise = Q_clipf(
-                    0.50f * r_liq_periodic_value_noise(u, v, 6, 941u) +
-                    0.32f * r_liq_periodic_value_noise(u, v, 14, 947u) +
-                    0.18f * (1.0f - plate_sub), 0.0f, 1.0f);
-
-                hbuf[y * dim + x] = crust_h;
-                aux[y * dim + x]  = crust_mask;
-                aux2[y * dim + x] = heat_noise;
-            }
-        }
-        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_LAVA_CRUST * plane_px * 4u;
-        const float n_gain = 3.2f * ((float)dim / 256.0f);
-        for (int y = 0; y < dim; ++y) {
-            const int ym = (y + dim - 1) % dim;
-            const int yp = (y + 1) % dim;
-            for (int x = 0; x < dim; ++x) {
-                const int xm = (x + dim - 1) % dim;
-                const int xp = (x + 1) % dim;
-                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
-                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
-                vec3_t n = { -dx, -dy, 1.0f };
-                VectorNormalize(n);
-                byte *px = dst + (size_t)(y * dim + x) * 4u;
-                px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
-                px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
-                px[2] = r_liq_pack_u8(aux[y * dim + x]);
-                px[3] = r_liq_pack_u8(aux2[y * dim + x]);
-            }
+    for (int y = 0; y < dim; ++y) {
+        const int ym = (y + dim - 1) % dim;
+        const int yp = (y + 1) % dim;
+        for (int x = 0; x < dim; ++x) {
+            const int xm = (x + dim - 1) % dim;
+            const int xp = (x + 1) % dim;
+            float s = aux[ym * dim + xm] + 2.0f * aux[ym * dim + x] + aux[ym * dim + xp]
+                    + 2.0f * aux[y * dim + xm] + 4.0f * aux[y * dim + x] + 2.0f * aux[y * dim + xp]
+                    + aux[yp * dim + xm] + 2.0f * aux[yp * dim + x] + aux[yp * dim + xp];
+            aux2[y * dim + x] = s * (1.0f / 16.0f);
         }
     }
+    byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_CAUSTIC * plane_px * 4u;
+    for (int y = 0; y < dim; ++y) {
+        const float ty = (float)y * inv_dim * two_pi;
+        for (int x = 0; x < dim; ++x) {
+            const float tx = (float)x * inv_dim * two_pi;
+            const float raw_c = aux[y * dim + x];
+            const float halo_c = aux2[y * dim + x];
+            const float sharp = Q_clipf(powf(Q_clipf((raw_c - 0.55f) * 0.42f, 0.0f, 1.0f), 1.25f), 0.0f, 1.0f);
+            const float soft  = Q_clipf((halo_c - 0.50f) * 0.55f, 0.0f, 1.0f);
+            const float wx = 0.5f + 0.5f * (0.6f * sinf(tx * 2.0f + ty * 3.0f) + 0.4f * cosf(tx * 4.0f - ty * 2.0f));
+            const float wy = 0.5f + 0.5f * (0.6f * cosf(tx * 3.0f - ty * 2.0f) + 0.4f * sinf(-tx * 2.0f + ty * 4.0f));
+            byte *px = dst + (size_t)(y * dim + x) * 4u;
+            px[0] = r_liq_pack_u8(sharp);
+            px[1] = r_liq_pack_u8(soft);
+            px[2] = r_liq_pack_u8(wx);
+            px[3] = r_liq_pack_u8(wy);
+        }
+    }
+    free(aux);
+    free(aux2);
+}
 
+static void r_liq_build_layer3(byte *out_rgba, int dim)
+{
+    const size_t plane_px = (size_t)dim * (size_t)dim;
+    float *hbuf = (float *)malloc(plane_px * sizeof(float));
+    float *aux  = (float *)malloc(plane_px * sizeof(float));
+    float *aux2 = (float *)malloc(plane_px * sizeof(float));
+    if (!hbuf || !aux || !aux2) {
+        free(hbuf);
+        free(aux);
+        free(aux2);
+        return;
+    }
+
+    const float inv_dim = 1.0f / (float)dim;
+    for (int y = 0; y < dim; ++y) {
+        const float v = (float)y * inv_dim;
+        for (int x = 0; x < dim; ++x) {
+            const float u = (float)x * inv_dim;
+            float edge_big = 0.0f, edge_sub = 0.0f;
+            r_liq_periodic_worley(u, v, 7, 0xCAFEBABEu, &edge_big);
+            r_liq_periodic_worley(u + 0.23f, v + 0.41f, 16, 0xDEADBEEFu, &edge_sub);
+
+            const float rock1 = r_liq_periodic_value_noise(u, v, 12, 911u);
+            const float rock2 = r_liq_periodic_value_noise(u, v, 28, 919u);
+            const float rock3 = r_liq_periodic_value_noise(u, v, 56, 929u);
+            const float rock_fbm = rock1 * 0.52f + rock2 * 0.32f + rock3 * 0.16f;
+
+            const float plate_big = r_liquids_smoothstep(0.045f, 0.21f, edge_big + (rock1 - 0.5f) * 0.07f);
+            const float plate_sub = r_liquids_smoothstep(0.025f, 0.14f, edge_sub);
+            const float crust_mask = Q_clipf(plate_big * (0.68f + 0.32f * plate_sub), 0.0f, 1.0f);
+            const float crust_h = crust_mask * (0.45f + 0.55f * rock_fbm);
+            const float heat_noise = Q_clipf(
+                0.50f * r_liq_periodic_value_noise(u, v, 6, 941u) +
+                0.32f * r_liq_periodic_value_noise(u, v, 14, 947u) +
+                0.18f * (1.0f - plate_sub), 0.0f, 1.0f);
+
+            hbuf[y * dim + x] = crust_h;
+            aux[y * dim + x]  = crust_mask;
+            aux2[y * dim + x] = heat_noise;
+        }
+    }
+    byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_LAVA_CRUST * plane_px * 4u;
+    const float n_gain = 3.2f * ((float)dim / 256.0f);
+    for (int y = 0; y < dim; ++y) {
+        const int ym = (y + dim - 1) % dim;
+        const int yp = (y + 1) % dim;
+        for (int x = 0; x < dim; ++x) {
+            const int xm = (x + dim - 1) % dim;
+            const int xp = (x + 1) % dim;
+            const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
+            const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
+            vec3_t n = { -dx, -dy, 1.0f };
+            VectorNormalize(n);
+            byte *px = dst + (size_t)(y * dim + x) * 4u;
+            px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+            px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+            px[2] = r_liq_pack_u8(aux[y * dim + x]);
+            px[3] = r_liq_pack_u8(aux2[y * dim + x]);
+        }
+    }
     free(hbuf);
     free(aux);
     free(aux2);
+}
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static void r_liq_atlas_layer_job(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    const r_liq_atlas_job_t *j = (const r_liq_atlas_job_t *)user;
+    (void)ctx;
+    for (uint32_t layer = begin; layer < end; ++layer) {
+        switch (layer) {
+        case 0: r_liq_build_layer0(j->out_rgba, j->dim); break;
+        case 1: r_liq_build_layer1(j->out_rgba, j->dim); break;
+        case 2: r_liq_build_layer2(j->out_rgba, j->dim); break;
+        case 3: r_liq_build_layer3(j->out_rgba, j->dim); break;
+        default: break;
+        }
+    }
+}
+#endif
+
+bool R_Liquids_BuildProceduralAtlas(byte *out_rgba, int dim, int layers)
+{
+    if (!out_rgba || dim < 16 || dim > 512 || layers < R_LIQUID_ATLAS_LAYERS)
+        return false;
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (Jobs_IsThreaded() && dim >= 64) {
+        r_liq_atlas_job_t job = { .out_rgba = out_rgba, .dim = dim };
+        Jobs_ParallelFor("liquid_atlas", 4u, 1u, JOB_PRIORITY_HIGH,
+                         r_liq_atlas_layer_job, &job, NULL);
+        return true;
+    }
+#endif
+    r_liq_build_layer0(out_rgba, dim);
+    r_liq_build_layer1(out_rgba, dim);
+    r_liq_build_layer2(out_rgba, dim);
+    r_liq_build_layer3(out_rgba, dim);
     return true;
 }
 
@@ -2389,6 +2511,18 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
     uint32_t vcnt = 0u;
     uint32_t icnt = 0u;
 
+    /* Spatial hash for O(1) vertex deduplication (replaces O(V^2) linear scan).
+     * Cell size 0.125u >= 2*0.0625u so checking 2x2x2 neighboring cells is exact. */
+    enum { R_LIQ_VHASH_BITS = 12, R_LIQ_VHASH_SIZE = (1u << R_LIQ_VHASH_BITS) };
+    int32_t vhash_head[R_LIQ_VHASH_SIZE];
+    memset(vhash_head, -1, sizeof(vhash_head));
+    int32_t *vhash_next = (int32_t *)malloc((size_t)vcap * sizeof(int32_t));
+    if (!vhash_next) {
+        free(verts);
+        free(indices);
+        return false;
+    }
+
     vec3_t buf_a[80];
     vec3_t buf_b[80];
     vec3_t buf_c[80];
@@ -2427,28 +2561,56 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
             uint32_t cell_v[80];
             for (int k = 0; k < n_cell; k++) {
                 uint32_t found = UINT32_MAX;
-                for (uint32_t vi = 0; vi < vcnt; vi++) {
-                    if (fabsf(verts[vi].pos[0] - buf_c[k][0]) <= 0.0625f &&
-                        fabsf(verts[vi].pos[1] - buf_c[k][1]) <= 0.0625f &&
-                        fabsf(verts[vi].pos[2] - buf_c[k][2]) <= 0.0625f) {
-                        found = vi;
-                        break;
+                const int cx = (int)floorf(buf_c[k][0] * 8.0f);
+                const int cy = (int)floorf(buf_c[k][1] * 8.0f);
+                const int cz = (int)floorf(buf_c[k][2] * 8.0f);
+                const int dx_off = ((buf_c[k][0] * 8.0f - (float)cx) < 0.5f) ? -1 : 1;
+                const int dy_off = ((buf_c[k][1] * 8.0f - (float)cy) < 0.5f) ? -1 : 1;
+                const int dz_off = ((buf_c[k][2] * 8.0f - (float)cz) < 0.5f) ? -1 : 1;
+                const int xs[2] = { cx, cx + dx_off };
+                const int ys[2] = { cy, cy + dy_off };
+                const int zs[2] = { cz, cz + dz_off };
+                for (int ox = 0; ox < 2 && found == UINT32_MAX; ox++) {
+                    for (int oy = 0; oy < 2 && found == UINT32_MAX; oy++) {
+                        for (int oz = 0; oz < 2 && found == UINT32_MAX; oz++) {
+                            uint32_t h = ((uint32_t)xs[ox] * 73856093u) ^
+                                         ((uint32_t)ys[oy] * 19349663u) ^
+                                         ((uint32_t)zs[oz] * 83492791u);
+                            uint32_t b = h & (R_LIQ_VHASH_SIZE - 1u);
+                            for (int32_t vi = vhash_head[b]; vi >= 0; vi = vhash_next[vi]) {
+                                if (fabsf(verts[vi].pos[0] - buf_c[k][0]) <= 0.0625f &&
+                                    fabsf(verts[vi].pos[1] - buf_c[k][1]) <= 0.0625f &&
+                                    fabsf(verts[vi].pos[2] - buf_c[k][2]) <= 0.0625f) {
+                                    found = (uint32_t)vi;
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 if (found == UINT32_MAX) {
                     if (vcnt >= vcap) {
                         uint32_t ncap = vcap * 2u;
                         r_liquid_subdiv_vert_t *nv = realloc(verts, (size_t)ncap * sizeof(*nv));
-                        if (!nv) {
-                            free(verts);
+                        int32_t *nn = realloc(vhash_next, (size_t)ncap * sizeof(int32_t));
+                        if (!nv || !nn) {
+                            free(nv ? nv : verts);
+                            free(nn ? nn : vhash_next);
                             free(indices);
                             return false;
                         }
                         verts = nv;
+                        vhash_next = nn;
                         vcap = ncap;
                     }
                     VectorCopy(buf_c[k], verts[vcnt].pos);
                     verts[vcnt].wave_weight = 0.0f;
+                    uint32_t h = ((uint32_t)cx * 73856093u) ^
+                                 ((uint32_t)cy * 19349663u) ^
+                                 ((uint32_t)cz * 83492791u);
+                    uint32_t b = h & (R_LIQ_VHASH_SIZE - 1u);
+                    vhash_next[vcnt] = vhash_head[b];
+                    vhash_head[b] = (int32_t)vcnt;
                     found = vcnt++;
                 }
                 cell_v[k] = found;
@@ -2459,6 +2621,7 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
                 uint32_t ncap = max(icap * 2u, icnt + need_idx);
                 uint32_t *ni = realloc(indices, (size_t)ncap * sizeof(*ni));
                 if (!ni) {
+                    free(vhash_next);
                     free(verts);
                     free(indices);
                     return false;
@@ -2476,6 +2639,8 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
             }
         }
     }
+
+    free(vhash_next);
 
     if (vcnt <= (uint32_t)num_pts || icnt < 3u) {
         free(verts);

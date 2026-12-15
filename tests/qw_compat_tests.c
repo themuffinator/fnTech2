@@ -255,6 +255,7 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
     return NULL;
 }
 void FS_FreeList(void **list) { (void)list; }
+uint64_t FS_GetGeneration(void) { return 1; }
 
 void *Z_Malloc(size_t size) { return malloc(size ? size : 1); }
 void *Z_Mallocz(size_t size) { return calloc(1, size ? size : 1); }

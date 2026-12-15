@@ -7,12 +7,18 @@ the Free Software Foundation; either version 2 of the License, or
 (at your option) any later version.
 */
 
+#include "shared/shared.h"
+#include "common/cvar.h"
 #include "common/error.h"
 #include "common/fs_index.h"
 #include "common/jobs.h"
+#include "renderer/blue_noise.h"
 #include "renderer/ktx2.h"
+#include "renderer/load_profiler.h"
 #include "renderer/tex_lru.h"
+#include "system/system.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +40,22 @@ q_noreturn void Com_Error(error_type_t code, const char *fmt, ...)
     (void)code;
     (void)fmt;
     abort();
+}
+
+static cvar_t g_test_cvar;
+cvar_t *Cvar_Get(const char *var_name, const char *value, int flags)
+{
+    (void)var_name;
+    (void)value;
+    (void)flags;
+    return &g_test_cvar;
+}
+
+static uint64_t g_test_clock_us = 1000000ULL;
+uint64_t Sys_Microseconds(void)
+{
+    g_test_clock_us += 10ULL;
+    return g_test_clock_us;
 }
 
 #define CHECK(cond, msg)                                                       \
@@ -308,12 +330,88 @@ static void test_concurrent_decompression_determinism(void)
     }
 }
 
+static void parallel_loadperf_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    (void)user;
+    (void)ctx;
+    for (uint32_t i = begin; i < end; ++i) {
+        R_LoadPerf_RecordVfsHit((i & 1u) == 0u);
+        R_LoadPerf_RecordLruHit((i & 3u) == 0u);
+        R_LoadPerf_AddStageUsec(LOAD_STAGE_IMAGE_DECODE, 5u);
+        R_LoadPerf_RecordParallelJob();
+    }
+}
+
+static void test_load_profiler_lockfree_atomics(void)
+{
+    /* Inactive fast-path must return 0 and ignore recordings without mutating last report. */
+    CHECK(R_LoadPerf_BeginStage() == 0ULL, "inactive BeginStage returns 0");
+    R_LoadPerf_RecordVfsHit(true);
+    R_LoadPerf_AddStageUsec(LOAD_STAGE_BSP_LOAD, 999u);
+
+    R_LoadPerf_BeginMap("test_map", "vk");
+    uint64_t st = R_LoadPerf_BeginStage();
+    CHECK(st != 0ULL, "active BeginStage returns nonzero timestamp");
+    R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, st);
+
+    job_system_config_t cfg = { .enable = true, .deterministic = false, .worker_threads = 4, .queue_capacity = 32 };
+    CHECK(Jobs_InitEx(&cfg), "init threaded jobs for lock-free load profiler");
+    CHECK(Jobs_ParallelFor("lp_mt", 1024u, 32u, JOB_PRIORITY_NORMAL, parallel_loadperf_range, NULL, NULL),
+          "concurrent atomic load-profiler updates succeed");
+    Jobs_Shutdown();
+
+    R_LoadPerf_EndMap();
+
+    r_load_perf_report_t rep;
+    R_LoadPerf_GetLastReport(&rep);
+    CHECK(strcmp(rep.map_name, "test_map") == 0 && strcmp(rep.backend, "vk") == 0,
+          "load profiler captured map and backend");
+    CHECK(rep.vfs_index_hits == 512u && rep.vfs_index_misses == 512u,
+          "concurrent atomic VFS hit/miss counts are exact");
+    CHECK(rep.lru_texture_hits == 256u && rep.lru_texture_misses == 768u,
+          "concurrent atomic LRU hit/miss counts are exact");
+    CHECK(rep.stage_calls[LOAD_STAGE_IMAGE_DECODE] == 1024u &&
+          rep.stage_us[LOAD_STAGE_IMAGE_DECODE] == 5120ULL,
+          "concurrent atomic stage timing sum is exact");
+    CHECK(rep.parallel_jobs == 1024u, "concurrent atomic parallel job count is exact");
+    CHECK(rep.stage_calls[LOAD_STAGE_BSP_LOAD] == 1u && rep.stage_us[LOAD_STAGE_BSP_LOAD] > 0ULL,
+          "BSP stage timing recorded once");
+
+    char json[1024];
+    R_LoadPerf_FormatJson(&rep, json, sizeof(json));
+    CHECK(strstr(json, "\"map\":\"test_map\"") != NULL && strstr(json, "\"vfs_index_hits\":512") != NULL,
+          "formatted JSON contains exact atomic counters");
+}
+
+static void test_blue_noise_baked_table(void)
+{
+    const float *tbl = R_BlueNoise_GetTable64();
+    CHECK(tbl != NULL, "baked 64x64 blue-noise table is non-NULL");
+    uint8_t seen[R_BLUE_NOISE_TEXELS];
+    memset(seen, 0, sizeof(seen));
+    for (int i = 0; i < R_BLUE_NOISE_TEXELS; ++i) {
+        CHECK(tbl[i] > 0.0f && tbl[i] < 1.0f, "blue-noise value in (0, 1)");
+        int rank = (int)floorf(tbl[i] * (float)R_BLUE_NOISE_TEXELS);
+        CHECK(rank >= 0 && rank < R_BLUE_NOISE_TEXELS && !seen[rank],
+              "baked blue-noise table is a strict permutation of 0..4095");
+        if (rank >= 0 && rank < R_BLUE_NOISE_TEXELS) {
+            seen[rank] = 1;
+        }
+    }
+    /* Secondary channel uses toroidal offset (23, 41) and must match table directly. */
+    CHECK(R_BlueNoise_Sample(0, 0, 0) == tbl[0], "channel 0 (0,0) matches table[0]");
+    CHECK(R_BlueNoise_Sample(0, 0, 1) == tbl[41 * R_BLUE_NOISE_SIZE + 23],
+          "channel 1 (0,0) matches toroidal offset (23,41)");
+}
+
 int main(void)
 {
     test_vfs_dir_index();
     test_ktx2_valid_and_corrupt();
     test_cross_map_lru_retention();
     test_concurrent_decompression_determinism();
+    test_load_profiler_lockfree_atomics();
+    test_blue_noise_baked_table();
 
     if (g_failures) {
         fprintf(stderr, "perf_loading_tests: %d failure(s)\n", g_failures);

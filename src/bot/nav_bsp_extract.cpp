@@ -235,6 +235,48 @@ void ParseBspEntities(const char *entityString, std::vector<MapEntityRecord> &ou
     }
 }
 
+uint64_t ComputeBspGeometryHash(const bot_bsp_world_view_t &world) {
+    if (!world.brushes || !world.sides || world.num_brushes == 0 || world.num_sides == 0) {
+        return 0ULL;
+    }
+    Hash64 hasher;
+    hasher.MixU32(0x464E4E31u); /* "FNN1" schema version */
+    hasher.MixU32(world.checksum);
+    hasher.MixU32(world.num_brushes);
+    hasher.MixU32(world.num_sides);
+    hasher.MixU32(world.num_submodels);
+    if (world.entity_string) {
+        hasher.MixBytes(world.entity_string, std::strlen(world.entity_string));
+    }
+
+    constexpr uint32_t kSolidMask = BOT_CONTENTS_SOLID | BOT_CONTENTS_WINDOW |
+                                    BOT_CONTENTS_PLAYERCLIP | BOT_CONTENTS_MONSTERCLIP;
+    for (uint32_t bi = 0; bi < world.num_brushes; ++bi) {
+        const bot_bsp_brush_t &brush = world.brushes[bi];
+        if (brush.model_index != 0) {
+            continue;
+        }
+        if (brush.num_sides < 4 || brush.first_side > world.num_sides ||
+            brush.num_sides > world.num_sides - brush.first_side) {
+            continue;
+        }
+        if (brush.contents & BOT_CONTENTS_AREAPORTAL) {
+            continue;
+        }
+        const bool isSolid  = (brush.contents & kSolidMask) != 0;
+        const bool isWater  = (brush.contents & BOT_CONTENTS_WATER) != 0;
+        const bool isSlime  = (brush.contents & BOT_CONTENTS_SLIME) != 0;
+        const bool isLava   = (brush.contents & BOT_CONTENTS_LAVA) != 0;
+        const bool isLadder = (brush.contents & BOT_CONTENTS_LADDER) != 0;
+        if (!isSolid && !isWater && !isSlime && !isLava && !isLadder) {
+            continue;
+        }
+        hasher.MixU32(brush.contents);
+        hasher.MixU32(brush.num_sides);
+    }
+    return hasher.value;
+}
+
 bool ExtractBspCollisionGeometry(const bot_bsp_world_view_t &world,
                                  ExtractedBspGeometry &outGeom) {
     outGeom = {};
@@ -251,16 +293,7 @@ bool ExtractBspCollisionGeometry(const bot_bsp_world_view_t &world,
 
     ParseBspEntities(world.entity_string, outGeom.entities);
 
-    /* Hash geometry metadata + brush layout + entity string for cache invalidation */
-    Hash64 hasher;
-    hasher.MixU32(0x464E4E31u); /* "FNN1" schema version */
-    hasher.MixU32(world.checksum);
-    hasher.MixU32(world.num_brushes);
-    hasher.MixU32(world.num_sides);
-    hasher.MixU32(world.num_submodels);
-    if (world.entity_string) {
-        hasher.MixBytes(world.entity_string, std::strlen(world.entity_string));
-    }
+    const uint64_t geomHash = ComputeBspGeometryHash(world);
 
     outGeom.rcVerts.reserve(static_cast<size_t>(world.num_brushes) * 24u);
     outGeom.rcTris.reserve(static_cast<size_t>(world.num_brushes) * 36u);
@@ -294,9 +327,6 @@ bool ExtractBspCollisionGeometry(const bot_bsp_world_view_t &world,
         if (!isSolid && !isWater && !isSlime && !isLava && !isLadder) {
             continue;
         }
-
-        hasher.MixU32(brush.contents);
-        hasher.MixU32(brush.num_sides);
 
         Vec3 bMin{1e30f, 1e30f, 1e30f};
         Vec3 bMax{-1e30f, -1e30f, -1e30f};
@@ -417,7 +447,7 @@ bool ExtractBspCollisionGeometry(const bot_bsp_world_view_t &world,
     outGeom.rcBMax[1] = q2Max.z;
     outGeom.rcBMax[2] = -q2Min.y;
 
-    outGeom.geometryHash = hasher.value;
+    outGeom.geometryHash = geomHash;
     return true;
 }
 

@@ -159,3 +159,4 @@ extern char     fs_gamedir[];
 
 const char      *FS_BaseGame(void);
 const char      *FS_ServerGameDir(void);
+uint64_t        FS_GetGeneration(void);

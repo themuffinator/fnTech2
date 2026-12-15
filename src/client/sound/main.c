@@ -305,9 +305,10 @@ void S_OnSfxCached(sfx_t *sfx)
         if (s_resident_sfx_bytes > s_peak_sfx_bytes)
             s_peak_sfx_bytes = s_resident_sfx_bytes;
     }
-    if (!s_registering)
+    if (!s_registering) {
         S_EnforceAudioBudget(false, sfx);
-    S_SyncResidencyToRenderer();
+        S_SyncResidencyToRenderer();
+    }
 }
 
 void S_TrimMemory(bool aggressive)
@@ -663,10 +664,15 @@ static sfx_t *S_FindName(const char *name, size_t namelen)
         S_SfxHashReset();
 
     // O(1) hash lookup instead of O(N) linear scan over MAX_SFX
+    const uint64_t cur_fs_gen = FS_GetGeneration();
     unsigned b = FS_HashPath(name, SFX_HASH_SIZE);
     for (int16_t idx = sfx_hash_head[b]; idx != -1; idx = sfx_hash_next[idx]) {
         sfx = &known_sfx[idx];
         if (!FS_pathcmp(sfx->name, name)) {
+            if (sfx->fs_generation != cur_fs_gen) {
+                S_EvictSfxCacheOnly(sfx);
+                sfx->fs_generation = cur_fs_gen;
+            }
             sfx->registration_sequence = s_registration_sequence;
             return sfx;
         }
@@ -677,6 +683,7 @@ static sfx_t *S_FindName(const char *name, size_t namelen)
     if (sfx) {
         memcpy(sfx->name, name, namelen + 1);
         sfx->registration_sequence = s_registration_sequence;
+        sfx->fs_generation = cur_fs_gen;
         S_SfxHashInsert((int)(sfx - known_sfx), sfx->name);
     }
     return sfx;
@@ -855,13 +862,21 @@ void S_EndRegistration(void)
     // clear playsound list, so we don't free sfx still present there
     S_StopAllSounds();
 
-    // free any sounds not from this registration sequence
+    const uint64_t cur_fs_gen = FS_GetGeneration();
+    const bool keep_prior_lru =
+        (s_memoryBudgetMB && s_memoryBudgetMB->integer > 0) &&
+        num_sfx < (MAX_SFX * 3) / 4;
+
+    // free stale sounds; when a positive audio memory budget is active, retain
+    // prior-level sounds with matching FS generation for cross-map LRU reuse
+    // (S_EnforceAudioBudget evicts prior_level entries first if over budget).
     for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
         if (!sfx->name[0])
             continue;
         if (sfx->registration_sequence != s_registration_sequence) {
-            // don't need this sound
-            S_FreeSound(sfx);
+            if (!keep_prior_lru || !sfx->cache || sfx->fs_generation != cur_fs_gen) {
+                S_FreeSound(sfx);
+            }
             continue;
         }
         // make sure it is paged in
@@ -874,6 +889,8 @@ void S_EndRegistration(void)
     int n_to_load = 0;
     for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
         if (!sfx->name[0] || sfx->name[0] == '*' || sfx->cache || sfx->error)
+            continue;
+        if (sfx->registration_sequence != s_registration_sequence)
             continue;
         to_load[n_to_load++] = sfx;
     }

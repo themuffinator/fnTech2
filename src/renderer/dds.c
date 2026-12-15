@@ -837,6 +837,43 @@ static int dds_decode_uncompressed(const byte *src, size_t src_len,
     }
 
     bool has_alpha = false;
+    /* Fast path for standard 32-bit RGBA8 / BGRA8 / RGBX8 / BGRX8 */
+    if (bytes_per_pixel == 4u && !desc->alpha_only && !desc->luminance) {
+        const bool is_rgba = (desc->r_mask == 0x000000ffu && desc->g_mask == 0x0000ff00u &&
+                              desc->b_mask == 0x00ff0000u &&
+                              (desc->a_mask == 0xff000000u || desc->a_mask == 0u));
+        const bool is_bgra = (desc->b_mask == 0x000000ffu && desc->g_mask == 0x0000ff00u &&
+                              desc->r_mask == 0x00ff0000u &&
+                              (desc->a_mask == 0xff000000u || desc->a_mask == 0u));
+        if (is_rgba || is_bgra) {
+            const bool force_opaque = desc->force_opaque_alpha || desc->a_mask == 0u;
+            for (uint32_t y = 0; y < height; y++) {
+                const byte *in = src + row_bytes * (size_t)y;
+                byte *out = rgba + ((size_t)y * (size_t)width) * 4u;
+                if (is_rgba && !force_opaque) {
+                    memcpy(out, in, (size_t)width * 4u);
+                    if (!has_alpha) {
+                        for (uint32_t x = 0; x < width; x++) {
+                            if (out[x * 4u + 3u] < 255) { has_alpha = true; break; }
+                        }
+                    }
+                } else {
+                    for (uint32_t x = 0; x < width; x++, in += 4, out += 4) {
+                        out[0] = is_bgra ? in[2] : in[0];
+                        out[1] = in[1];
+                        out[2] = is_bgra ? in[0] : in[2];
+                        byte a = force_opaque ? 255 : in[3];
+                        out[3] = a;
+                        if (a < 255) has_alpha = true;
+                    }
+                }
+            }
+            *out_rgba = rgba;
+            *out_has_alpha = has_alpha;
+            return Q_ERR_SUCCESS;
+        }
+    }
+
     for (uint32_t y = 0; y < height; y++) {
         const byte *row = src + row_bytes * (size_t)y;
         for (uint32_t x = 0; x < width; x++) {

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_mem.c: sound caching
 
 #include "sound.h"
+#include "renderer/load_profiler.h"
 #include "client/gamepad_motion.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
@@ -537,6 +538,90 @@ static void ConvertSamples_Into(wavinfo_t *info)
 S_LoadSound
 ==============
 */
+typedef struct {
+    char     name[57];
+    uint32_t fpos;
+    uint32_t flen;
+    uint8_t  pak_idx;
+} q1_classic_pak_entry_t;
+
+static struct {
+    bool                    loaded;
+    char                    parent[MAX_OSPATH];
+    char                    pak_paths[2][MAX_OSPATH];
+    q1_classic_pak_entry_t *entries;
+    uint32_t                count;
+} s_q1_classic_pak_cache;
+
+static void S_EnsureQ1ClassicPakCache(const char *parent)
+{
+    if (s_q1_classic_pak_cache.loaded && !strcmp(s_q1_classic_pak_cache.parent, parent)) {
+        return;
+    }
+    free(s_q1_classic_pak_cache.entries);
+    memset(&s_q1_classic_pak_cache, 0, sizeof(s_q1_classic_pak_cache));
+    Q_strlcpy(s_q1_classic_pak_cache.parent, parent, sizeof(s_q1_classic_pak_cache.parent));
+    s_q1_classic_pak_cache.loaded = true;
+
+    uint32_t cap = 0;
+    for (int pnum = 1; pnum >= 0; pnum--) {
+        if (Q_snprintf(s_q1_classic_pak_cache.pak_paths[pnum],
+                       sizeof(s_q1_classic_pak_cache.pak_paths[pnum]),
+                       "%s/id1/pak%d.pak", parent, pnum) >=
+            sizeof(s_q1_classic_pak_cache.pak_paths[pnum])) {
+            continue;
+        }
+        FILE *fp = fopen(s_q1_classic_pak_cache.pak_paths[pnum], "rb");
+        if (!fp) {
+            continue;
+        }
+        byte hdr[12];
+        if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "PACK", 4) != 0) {
+            fclose(fp);
+            continue;
+        }
+        uint32_t dirofs = RL32(hdr + 4);
+        uint32_t dirlen = RL32(hdr + 8);
+        if (dirlen == 0 || (dirlen % 64u) != 0 || dirlen > 64u * 16384u ||
+            fseek(fp, (long)dirofs, SEEK_SET) != 0) {
+            fclose(fp);
+            continue;
+        }
+        uint32_t count = dirlen / 64u;
+        byte *dirbuf = malloc(dirlen);
+        if (!dirbuf || fread(dirbuf, 1, dirlen, fp) != dirlen) {
+            free(dirbuf);
+            fclose(fp);
+            continue;
+        }
+        fclose(fp);
+
+        for (uint32_t i = 0; i < count; i++) {
+            const byte *entry = dirbuf + (size_t)i * 64u;
+            if (Q_strncasecmp((const char *)entry, "sound/", 6) != 0) {
+                continue;
+            }
+            if (s_q1_classic_pak_cache.count >= cap) {
+                uint32_t next_cap = cap ? cap * 2u : 256u;
+                q1_classic_pak_entry_t *grown = realloc(s_q1_classic_pak_cache.entries,
+                                                        (size_t)next_cap * sizeof(*grown));
+                if (!grown) {
+                    break;
+                }
+                s_q1_classic_pak_cache.entries = grown;
+                cap = next_cap;
+            }
+            q1_classic_pak_entry_t *dst = &s_q1_classic_pak_cache.entries[s_q1_classic_pak_cache.count++];
+            memcpy(dst->name, entry, 56);
+            dst->name[56] = '\0';
+            dst->fpos = RL32(entry + 56);
+            dst->flen = RL32(entry + 60);
+            dst->pak_idx = (uint8_t)pnum;
+        }
+        free(dirbuf);
+    }
+}
+
 /* Load classic 11 kHz WAV from sibling Steam Quake/id1/pak*.pak when running q1re
  * with s_q1_remastered_audio 0 (#100). Strict read-only path containment. */
 static int S_TryLoadQ1ClassicPakAudio(const char *rel_name, byte **out_data)
@@ -576,57 +661,27 @@ static int S_TryLoadQ1ClassicPakAudio(const char *rel_name, byte **out_data)
     }
     *sep = '\0';
 
-    /* Search pak1.pak then pak0.pak (retail Quake precedence) */
-    for (int pnum = 1; pnum >= 0; pnum--) {
-        char pakpath[MAX_OSPATH];
-        if (Q_snprintf(pakpath, sizeof(pakpath), "%s/id1/pak%d.pak", parent, pnum) >= sizeof(pakpath)) {
-            continue;
-        }
-        FILE *fp = fopen(pakpath, "rb");
-        if (!fp) {
-            continue;
-        }
-        byte hdr[12];
-        if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "PACK", 4) != 0) {
-            fclose(fp);
-            continue;
-        }
-        uint32_t dirofs = RL32(hdr + 4);
-        uint32_t dirlen = RL32(hdr + 8);
-        if (dirlen == 0 || (dirlen % 64u) != 0 || dirlen > 64u * 16384u) {
-            fclose(fp);
-            continue;
-        }
-        if (fseek(fp, (long)dirofs, SEEK_SET) != 0) {
-            fclose(fp);
-            continue;
-        }
-        uint32_t count = dirlen / 64u;
-        byte entry[64];
-        for (uint32_t i = 0; i < count; i++) {
-            if (fread(entry, 1, 64, fp) != 64) {
-                break;
-            }
-            char ename[57];
-            memcpy(ename, entry, 56);
-            ename[56] = '\0';
-            if (!Q_stricmp(ename, rel_name)) {
-                uint32_t fpos = RL32(entry + 56);
-                uint32_t flen = RL32(entry + 60);
-                if (flen > 0 && flen <= 32u * 1024u * 1024u &&
-                    fseek(fp, (long)fpos, SEEK_SET) == 0) {
-                    byte *buf = FS_AllocTempMem(flen);
-                    if (buf && fread(buf, 1, flen, fp) == flen) {
-                        fclose(fp);
-                        *out_data = buf;
-                        return (int)flen;
+    S_EnsureQ1ClassicPakCache(parent);
+    for (uint32_t i = 0; i < s_q1_classic_pak_cache.count; i++) {
+        const q1_classic_pak_entry_t *e = &s_q1_classic_pak_cache.entries[i];
+        if (!Q_stricmp(e->name, rel_name)) {
+            if (e->flen > 0 && e->flen <= 32u * 1024u * 1024u) {
+                FILE *fp = fopen(s_q1_classic_pak_cache.pak_paths[e->pak_idx], "rb");
+                if (fp) {
+                    if (fseek(fp, (long)e->fpos, SEEK_SET) == 0) {
+                        byte *buf = FS_AllocTempMem(e->flen);
+                        if (buf && fread(buf, 1, e->flen, fp) == e->flen) {
+                            fclose(fp);
+                            *out_data = buf;
+                            return (int)e->flen;
+                        }
+                        if (buf) FS_FreeTempMem(buf);
                     }
-                    if (buf) FS_FreeTempMem(buf);
+                    fclose(fp);
                 }
-                break;
             }
+            break;
         }
-        fclose(fp);
     }
     return Q_ERR(ENOENT);
 }
@@ -889,12 +944,15 @@ void S_PreloadRegisteredSounds(sfx_t *const *list, int count)
             .cancel = NULL,
         };
         job_list_handle_t handle = JOB_LIST_HANDLE_INVALID;
+        const uint64_t t_aud = R_LoadPerf_BeginStage();
         if (Jobs_SubmitList(&desc, &handle) == JOB_SUBMIT_OK) {
             Jobs_WaitList(handle);
+            R_LoadPerf_RecordParallelJob();
         } else {
             for (int i = 0; i < nbatch; i++)
                 sfx_preload_worker_fn(&batch[i], (uint32_t)i, NULL);
         }
+        R_LoadPerf_EndStage(LOAD_STAGE_AUDIO_DECODE, t_aud);
 
         /* Main-thread OpenAL/DMA buffer upload & cleanup in deterministic order */
         for (int i = 0; i < nbatch; i++) {

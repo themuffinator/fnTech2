@@ -55,6 +55,7 @@ typedef struct {
     unsigned    haptic_duration_ms;
     uint64_t    last_used_ms;
     uint64_t    last_used_seq;
+    uint64_t    fs_generation;
 } sfx_t;
 
 #define PS_FIRST(list)      LIST_FIRST(playsound_t, list, entry)

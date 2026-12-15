@@ -63,10 +63,12 @@ typedef struct {
 
 static mem_vfs_entry_t vfs_entries[16];
 static int vfs_count = 0;
+static uint64_t vfs_gen = 1;
 
 static void vfs_reset(void)
 {
     vfs_count = 0;
+    vfs_gen++;
 }
 
 static void vfs_add(const char *path, const byte *data, size_t len)
@@ -76,6 +78,7 @@ static void vfs_add(const char *path, const byte *data, size_t len)
         vfs_entries[vfs_count].data = data;
         vfs_entries[vfs_count].len  = len;
         vfs_count++;
+        vfs_gen++;
     }
 }
 
@@ -135,6 +138,46 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
         }
     }
     return Q_ERR(ENOENT);
+}
+
+uint64_t FS_GetGeneration(void)
+{
+    return vfs_gen;
+}
+
+void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *count_p)
+{
+    (void)path;
+    (void)flags;
+    void **list = calloc((size_t)(vfs_count + 1), sizeof(void *));
+    int n = 0;
+    if (list) {
+        size_t flen = filter ? strlen(filter) : 0;
+        for (int i = 0; i < vfs_count; i++) {
+            const char *p = vfs_entries[i].path;
+            if (!p) continue;
+            if (flen > 0) {
+                size_t plen = strlen(p);
+                if (plen < flen || Q_stricmp(p + plen - flen, filter) != 0)
+                    continue;
+            }
+            list[n++] = Z_TagCopyString(p, TAG_GENERAL);
+        }
+        list[n] = NULL;
+    }
+    if (count_p) *count_p = n;
+    if (n == 0) {
+        free(list);
+        return NULL;
+    }
+    return list;
+}
+
+void FS_FreeList(void **list)
+{
+    if (!list) return;
+    for (int i = 0; list[i]; i++) free(list[i]);
+    free(list);
 }
 
 /* =========================================================================

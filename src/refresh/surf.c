@@ -37,6 +37,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 lightmap_builder_t lm;
 static bool gl_lm_cached_relight_indirect;
+static uint32_t gl_lm_cached_sky_gen;
+static bool gl_hiz_programs_attempted;
 #define LM_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
 
 /*
@@ -71,7 +73,8 @@ typedef struct {
     GLuint            program_hdr;
     GLint             loc_tile_base_ldr;
     GLint             loc_tile_base_hdr;
-    bool              programs_attempted;
+    bool              program_ldr_attempted;
+    bool              program_hdr_attempted;
 
     GLuint            face_ssbo;
     GLuint            luxel_ssbo;
@@ -244,6 +247,12 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         "}\n";
 
     const char *src = is_hdr ? src_hdr : src_ldr;
+    const uint64_t aux_id = is_hdr ? UINT64_C(0x4750554C4D484452) : UINT64_C(0x4750554C4D4C4452);
+    uint64_t aux_hash = 0;
+    GLuint cached = GL_Shader_CacheLoadAux(aux_id, src, strlen(src), &aux_hash);
+    if (cached)
+        return cached;
+
     GLuint sh = qglCreateShader(GL_COMPUTE_SHADER);
     if (!sh)
         return 0;
@@ -261,6 +270,8 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
 
     GLuint prog = qglCreateProgram();
     qglAttachShader(prog, sh);
+    if ((gl_config.caps & QGL_CAP_PROGRAM_BINARY) && qglProgramParameteri)
+        qglProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     qglLinkProgram(prog);
     qglDeleteShader(sh);
     qglGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -271,6 +282,7 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         qglDeleteProgram(prog);
         return 0;
     }
+    GL_Shader_CacheStoreAux(aux_id, aux_hash, prog);
     return prog;
 }
 
@@ -364,8 +376,13 @@ static bool GL_WorldMdi_HardwareSupported(void)
            qglDispatchCompute && qglMemoryBarrier;
 }
 
-static GLuint GL_CompileComputeSource(const char *src, const char *label)
+static GLuint GL_CompileComputeSource(uint64_t aux_id, const char *src, const char *label)
 {
+    uint64_t aux_hash = 0;
+    GLuint cached = GL_Shader_CacheLoadAux(aux_id, src, strlen(src), &aux_hash);
+    if (cached)
+        return cached;
+
     GLuint sh = qglCreateShader(GL_COMPUTE_SHADER);
     if (!sh)
         return 0;
@@ -382,6 +399,8 @@ static GLuint GL_CompileComputeSource(const char *src, const char *label)
     }
     GLuint prog = qglCreateProgram();
     qglAttachShader(prog, sh);
+    if ((gl_config.caps & QGL_CAP_PROGRAM_BINARY) && qglProgramParameteri)
+        qglProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     qglLinkProgram(prog);
     qglDeleteShader(sh);
     qglGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -392,6 +411,7 @@ static GLuint GL_CompileComputeSource(const char *src, const char *label)
         qglDeleteProgram(prog);
         return 0;
     }
+    GL_Shader_CacheStoreAux(aux_id, aux_hash, prog);
     return prog;
 }
 
@@ -505,6 +525,25 @@ static void GL_WorldMdi_EnsurePrograms(void)
         "  }\n"
         "}\n";
 
+    gl_static.mdi_cull_program = GL_CompileComputeSource(UINT64_C(0x4D444943554C4C31), cull_src, "MDI cull");
+    if (gl_static.mdi_cull_program) {
+        qglUseProgram(gl_static.mdi_cull_program);
+        GLint loc = qglGetUniformLocation(gl_static.mdi_cull_program, "u_hiz_depth");
+        if (loc != -1)
+            qglUniform1i(loc, 0);
+    }
+    GL_RestoreShaderProgram();
+}
+
+static void GL_WorldMdi_EnsureHiZPrograms(void)
+{
+    if (gl_hiz_programs_attempted)
+        return;
+    gl_hiz_programs_attempted = true;
+
+    if (!((gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE) && qglBindImageTexture))
+        return;
+
     static const char *const hiz_build_src =
         "#version 430 core\n"
         "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;\n"
@@ -604,23 +643,14 @@ static void GL_WorldMdi_EnsurePrograms(void)
         "  }\n"
         "}\n";
 
-    gl_static.mdi_cull_program = GL_CompileComputeSource(cull_src, "MDI cull");
-    if (gl_static.mdi_cull_program) {
-        qglUseProgram(gl_static.mdi_cull_program);
-        GLint loc = qglGetUniformLocation(gl_static.mdi_cull_program, "u_hiz_depth");
+    gl_static.hiz_build_program = GL_CompileComputeSource(UINT64_C(0x48495A4255494C44), hiz_build_src, "Hi-Z build");
+    if (gl_static.hiz_build_program) {
+        qglUseProgram(gl_static.hiz_build_program);
+        GLint loc = qglGetUniformLocation(gl_static.hiz_build_program, "u_src_depth");
         if (loc != -1)
             qglUniform1i(loc, 0);
     }
-    if ((gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE) && qglBindImageTexture) {
-        gl_static.hiz_build_program = GL_CompileComputeSource(hiz_build_src, "Hi-Z build");
-        if (gl_static.hiz_build_program) {
-            qglUseProgram(gl_static.hiz_build_program);
-            GLint loc = qglGetUniformLocation(gl_static.hiz_build_program, "u_src_depth");
-            if (loc != -1)
-                qglUniform1i(loc, 0);
-        }
-        gl_static.hiz_mip_program = GL_CompileComputeSource(hiz_mip_src, "Hi-Z mip");
-    }
+    gl_static.hiz_mip_program = GL_CompileComputeSource(UINT64_C(0x48495A4D49505331), hiz_mip_src, "Hi-Z mip");
     GL_RestoreShaderProgram();
 }
 
@@ -1295,8 +1325,13 @@ void GL_WorldMdi_BuildHiZ(void)
     if (!gl_static.world.mdi_ready || !GL_WorldMdi_WantEnabled() ||
         !r_gpu_cull || r_gpu_cull->integer < 2 ||
         !glr.framebuffer_bound || !gl_static.postfx_dof ||
-        !gl_static.hiz_build_program || !gl_static.hiz_mip_program ||
         !qglBindImageTexture) {
+        gl_static.hiz_valid = false;
+        return;
+    }
+
+    GL_WorldMdi_EnsureHiZPrograms();
+    if (!gl_static.hiz_build_program || !gl_static.hiz_mip_program) {
         gl_static.hiz_valid = false;
         return;
     }
@@ -1409,6 +1444,7 @@ void GL_ShutdownGpuDriven(void)
         memset(gl_static.instance_ssbo_size, 0, sizeof(gl_static.instance_ssbo_size));
     }
     gl_static.mdi_programs_attempted = false;
+    gl_hiz_programs_attempted = false;
     gl_static.hiz_valid = false;
 }
 
@@ -1423,7 +1459,8 @@ void GL_ShutdownGpuLightmaps(void)
         qglDeleteProgram(gl_gpu_lm.program_hdr);
         gl_gpu_lm.program_hdr = 0;
     }
-    gl_gpu_lm.programs_attempted = false;
+    gl_gpu_lm.program_ldr_attempted = false;
+    gl_gpu_lm.program_hdr_attempted = false;
 }
 
 static bool GL_GpuLm_BuildMapData(void)
@@ -1435,14 +1472,20 @@ static bool GL_GpuLm_BuildMapData(void)
         return false;
     }
 
-    if (!gl_gpu_lm.programs_attempted) {
-        gl_gpu_lm.programs_attempted = true;
-        gl_gpu_lm.program_ldr = GL_GpuLm_CompileProgram(false);
-        gl_gpu_lm.program_hdr = GL_GpuLm_CompileProgram(true);
-        gl_gpu_lm.loc_tile_base_ldr = gl_gpu_lm.program_ldr
-            ? qglGetUniformLocation(gl_gpu_lm.program_ldr, "u_tile_base") : -1;
-        gl_gpu_lm.loc_tile_base_hdr = gl_gpu_lm.program_hdr
-            ? qglGetUniformLocation(gl_gpu_lm.program_hdr, "u_tile_base") : -1;
+    if (lm.is_hdr) {
+        if (!gl_gpu_lm.program_hdr_attempted) {
+            gl_gpu_lm.program_hdr_attempted = true;
+            gl_gpu_lm.program_hdr = GL_GpuLm_CompileProgram(true);
+            gl_gpu_lm.loc_tile_base_hdr = gl_gpu_lm.program_hdr
+                ? qglGetUniformLocation(gl_gpu_lm.program_hdr, "u_tile_base") : -1;
+        }
+    } else {
+        if (!gl_gpu_lm.program_ldr_attempted) {
+            gl_gpu_lm.program_ldr_attempted = true;
+            gl_gpu_lm.program_ldr = GL_GpuLm_CompileProgram(false);
+            gl_gpu_lm.loc_tile_base_ldr = gl_gpu_lm.program_ldr
+                ? qglGetUniformLocation(gl_gpu_lm.program_ldr, "u_tile_base") : -1;
+        }
     }
 
     GLuint prog = lm.is_hdr ? gl_gpu_lm.program_hdr : gl_gpu_lm.program_ldr;
@@ -2189,6 +2232,15 @@ void GL_UploadLightmaps(void)
         }
     }
 
+    const uint32_t cur_sky_gen = R_MapLights_GetSkyDataGeneration();
+    if (cur_sky_gen != gl_lm_cached_sky_gen) {
+        gl_lm_cached_sky_gen = cur_sky_gen;
+        if (gl_static.world.cache && lm.nummaps > 0 && !no_lightmaps()) {
+            GL_GpuLm_FreeMapData();
+            LM_RebuildSurfaces();
+        }
+    }
+
     const bool want_gpu = r_gpu_lightstyles && r_gpu_lightstyles->integer &&
                           GL_GpuLm_HardwareSupported() && lm.nummaps > 0 && !no_lightmaps();
     if (want_gpu && !gl_gpu_lm.active) {
@@ -2442,6 +2494,7 @@ static void LM_BeginBuilding(void)
     // they are merely reused; page CPU buffers are allocated on demand and
     // released between maps to avoid pinning 64 MiB of static BSS.
     LM_FreeBuffers();
+    gl_lm_cached_sky_gen = R_MapLights_GetSkyDataGeneration();
 
     if (no_lightmaps())
         return;
@@ -3469,6 +3522,48 @@ static image_t *GL_LoadQ1ExternalClassicSky(const q1_miptex_t *mt, const char *k
     return h ? IMG_ForHandle(h) : NULL;
 }
 
+typedef struct {
+    bsp_t                  *bsp;
+    const int              *face_ids;
+    r_liquid_subdiv_mesh_t *meshes;
+    int                     world_face_end;
+} gl_liquid_subdiv_ctx_t;
+
+static void gl_liquid_subdiv_worker(void *userdata, uint32_t begin, uint32_t end,
+                                    job_exec_ctx_t *jctx)
+{
+    (void)jctx;
+    gl_liquid_subdiv_ctx_t *ctx = (gl_liquid_subdiv_ctx_t *)userdata;
+    bsp_t *bsp = ctx->bsp;
+    for (uint32_t k = begin; k < end; k++) {
+        int fi = ctx->face_ids[k];
+        mface_t *surf = &bsp->faces[fi];
+        vec3_t face_normal;
+        VectorCopy(surf->plane->normal, face_normal);
+        if (surf->drawflags & DSURF_PLANEBACK)
+            VectorInverse(face_normal);
+
+        vec3_t poly_pts[64];
+        const msurfedge_t *se = surf->firstsurfedge;
+        for (int e = 0; e < surf->numsurfedges; e++, se++) {
+            const medge_t *ed = bsp->edges + se->edge;
+            VectorCopy(bsp->vertices[ed->v[se->vert]].point, poly_pts[e]);
+        }
+        const bool is_worldspawn = (fi < ctx->world_face_end);
+        r_liquid_subdiv_mesh_t mesh;
+        if (R_Liquids_SubdividePoly(poly_pts, surf->numsurfedges, face_normal,
+                                    bsp, is_worldspawn, &mesh)) {
+            if (mesh.num_verts <= TESS_MAX_VERTICES && mesh.num_indices <= TESS_MAX_INDICES) {
+                ctx->meshes[fi] = mesh;
+                surf->subdiv_num_verts = mesh.num_verts;
+                surf->subdiv_num_indices = mesh.num_indices;
+            } else {
+                R_Liquids_FreeSubdivMesh(&mesh);
+            }
+        }
+    }
+}
+
 void GL_LoadWorld(const char *name)
 {
     char buffer[MAX_QPATH];
@@ -3883,6 +3978,7 @@ void GL_LoadWorld(const char *name)
         remove_fake_sky_faces(bsp);
 
     // Subdivide horizontal SURF_WARP faces on a world-aligned grid for seamless 3D waves.
+    // Parallelize across worker threads when multiple horizontal warp faces exist.
     r_liquid_subdiv_mesh_t *liquid_meshes = NULL;
     if (gl_static.use_shaders && bsp->numfaces > 0) {
         liquid_meshes = calloc((size_t)bsp->numfaces, sizeof(*liquid_meshes));
@@ -3891,39 +3987,52 @@ void GL_LoadWorld(const char *name)
         ? (int)((bsp->models[0].firstface - bsp->faces) + bsp->models[0].numfaces)
         : bsp->numfaces;
 
-    for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
-        surf->subdiv_num_verts = 0;
-        surf->subdiv_num_indices = 0;
-        if (!liquid_meshes || (surf->drawflags & (SURF_NODRAW | SURF_SKY)) ||
-            !(surf->drawflags & SURF_WARP) || !surf->plane ||
-            surf->numsurfedges < 3 || surf->numsurfedges > 64) {
-            continue;
-        }
-        vec3_t face_normal;
-        VectorCopy(surf->plane->normal, face_normal);
-        if (surf->drawflags & DSURF_PLANEBACK)
-            VectorInverse(face_normal);
-        if (fabsf(face_normal[2]) <= 0.70f)
-            continue;
-
-        vec3_t poly_pts[64];
-        const msurfedge_t *se = surf->firstsurfedge;
-        for (int e = 0; e < surf->numsurfedges; e++, se++) {
-            const medge_t *ed = bsp->edges + se->edge;
-            VectorCopy(bsp->vertices[ed->v[se->vert]].point, poly_pts[e]);
-        }
-        const bool is_worldspawn = (i < world_face_end);
-        r_liquid_subdiv_mesh_t mesh;
-        if (R_Liquids_SubdividePoly(poly_pts, surf->numsurfedges, face_normal,
-                                    bsp, is_worldspawn, &mesh)) {
-            if (mesh.num_verts <= TESS_MAX_VERTICES && mesh.num_indices <= TESS_MAX_INDICES) {
-                liquid_meshes[i] = mesh;
-                surf->subdiv_num_verts = mesh.num_verts;
-                surf->subdiv_num_indices = mesh.num_indices;
-            } else {
-                R_Liquids_FreeSubdivMesh(&mesh);
+    int *warp_face_ids = NULL;
+    uint32_t warp_face_count = 0;
+    if (liquid_meshes) {
+        for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+            surf->subdiv_num_verts = 0;
+            surf->subdiv_num_indices = 0;
+            if ((surf->drawflags & (SURF_NODRAW | SURF_SKY)) ||
+                !(surf->drawflags & SURF_WARP) || !surf->plane ||
+                surf->numsurfedges < 3 || surf->numsurfedges > 64) {
+                continue;
             }
+            if (fabsf(surf->plane->normal[2]) <= 0.70f)
+                continue;
+            warp_face_count++;
         }
+        if (warp_face_count > 0) {
+            warp_face_ids = malloc((size_t)warp_face_count * sizeof(int));
+            uint32_t wi = 0;
+            for (i = 0, surf = bsp->faces; i < bsp->numfaces && wi < warp_face_count; i++, surf++) {
+                if ((surf->drawflags & (SURF_NODRAW | SURF_SKY)) ||
+                    !(surf->drawflags & SURF_WARP) || !surf->plane ||
+                    surf->numsurfedges < 3 || surf->numsurfedges > 64) {
+                    continue;
+                }
+                if (fabsf(surf->plane->normal[2]) <= 0.70f)
+                    continue;
+                warp_face_ids[wi++] = i;
+            }
+            warp_face_count = wi;
+        }
+    }
+
+    if (warp_face_ids && warp_face_count > 0) {
+        gl_liquid_subdiv_ctx_t lctx = {
+            .bsp = bsp,
+            .face_ids = warp_face_ids,
+            .meshes = liquid_meshes,
+            .world_face_end = world_face_end,
+        };
+        if (Jobs_IsThreaded() && warp_face_count >= 4u) {
+            Jobs_ParallelFor("gl_liquid_subdiv", warp_face_count, 2u,
+                             JOB_PRIORITY_HIGH, gl_liquid_subdiv_worker, &lctx, NULL);
+        } else {
+            gl_liquid_subdiv_worker(&lctx, 0u, warp_face_count, NULL);
+        }
+        free(warp_face_ids);
     }
 
     // calculate vertex buffer size in bytes

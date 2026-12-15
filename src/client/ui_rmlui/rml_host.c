@@ -1755,6 +1755,15 @@ bool UI_Modern_ConsoleDraw(unsigned realtime)
     (void)realtime;
     if (!UI_Modern_Enabled() || !Con_IsRetainedWanted())
         return false;
+    if (!g_rml && !(cls.key_dest & KEY_CONSOLE)) {
+        con_retained_state_t st;
+        Con_GetRetainedState(&st);
+        con_raw_line_view_t nline;
+        if (!st.open && st.current_height <= 0.001f && st.dest_height <= 0.001f &&
+            Con_GetNotifyLines(&nline, 1) == 0) {
+            return true;
+        }
+    }
     bool was_uninit = (g_rml == NULL);
     if (!EnsureRuntime())
         return false;

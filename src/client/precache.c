@@ -1234,8 +1234,6 @@ void CL_PrepRefresh(void)
     // clear any lines of console text
     Con_ClearNotify_f();
 
-    SCR_UpdateScreen();
-
     // start the cd track
     OGG_Play();
 }

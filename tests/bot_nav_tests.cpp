@@ -307,6 +307,15 @@ static void TestBspNavMeshPortalsWccSccAndCache() {
     w.FinalizeBsp();
     bot_world_bridge_t bridge = MakeBridge(w);
 
+    /* Lightweight cache-hit geometry hash must match full brush extraction bit-for-bit. */
+    {
+        bot_bsp_world_view_t worldView{};
+        CHECK(SynthGetBspCb(&w, &worldView));
+        ExtractedBspGeometry extracted;
+        CHECK(ExtractBspCollisionGeometry(worldView, extracted));
+        CHECK(ComputeBspGeometryHash(worldView) == extracted.geometryHash);
+    }
+
     NavSystem nav;
     bot_nav_stats_t stats{};
     nav.OnMapLoad("synth_test", false, bridge, stats);

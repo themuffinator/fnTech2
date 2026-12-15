@@ -150,6 +150,10 @@ static unsigned Q1_Loc_Hash(const char *s)
     return h & (Q1_LOC_HASH_SIZE - 1);
 }
 
+static uint64_t q1_loc_loaded_fs_gen = UINT64_MAX;
+static char     q1_loc_loaded_lang[64];
+static bool     q1_loc_loaded_ok = false;
+
 void Q1_Loc_Clear(void)
 {
     for (int i = 0; i < Q1_LOC_HASH_SIZE; i++) {
@@ -164,6 +168,9 @@ void Q1_Loc_Clear(void)
         q1_loc_buckets[i] = NULL;
     }
     q1_loc_count = 0;
+    q1_loc_loaded_fs_gen = UINT64_MAX;
+    q1_loc_loaded_lang[0] = '\0';
+    q1_loc_loaded_ok = false;
 }
 
 static void Q1_Loc_Put(const char *key, const char *val)
@@ -321,7 +328,6 @@ static bool Q1_Loc_LoadFileLayered(const char *relpath)
 bool Q1_Loc_LoadFromVFS(void)
 {
     Q1_Loc_InitCvars();
-    Q1_Loc_Clear();
 
     const char *raw_lang = "english";
     if (q1_cl_language && q1_cl_language->string[0] &&
@@ -333,6 +339,16 @@ bool Q1_Loc_LoadFromVFS(void)
         raw_lang = q1_cl_language->string;
     }
 
+    const uint64_t gen = FS_GetGeneration();
+    if (q1_loc_loaded_fs_gen == gen && !Q_stricmp(q1_loc_loaded_lang, raw_lang)) {
+        return q1_loc_loaded_ok;
+    }
+
+    Q1_Loc_Clear();
+    q1_loc_loaded_fs_gen = gen;
+    Q_strlcpy(q1_loc_loaded_lang, raw_lang, sizeof(q1_loc_loaded_lang));
+    q1_loc_loaded_ok = false;
+
     char files[4][64];
     int file_count = Q1_Loc_BuildFileList(raw_lang, files);
 
@@ -342,6 +358,7 @@ bool Q1_Loc_LoadFromVFS(void)
             any = true;
         }
     }
+    q1_loc_loaded_ok = any;
     if (any) {
         Com_DPrintf("Q1_Loc: loaded %d localization entries (lang=%s)\n",
                     q1_loc_count, raw_lang);

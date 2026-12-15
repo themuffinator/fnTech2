@@ -197,8 +197,10 @@ static void ogg_open_cancel_and_wait(void)
     ogg_open_req_free(&ogg_open_req);
 }
 
+static bool ogg_can_async_open(void);
 static bool ogg_use_async_decode(void);
 static void ogg_async_kick(void);
+static bool ogg_tracks_loaded;
 
 static float ogg_effective_volume(void)
 {
@@ -897,6 +899,58 @@ static bool ogg_play_vfs(const char *vfs_path)
     if (!fmt)
         return false;
 
+    byte *malloc_data = NULL;
+    size_t malloc_len = 0;
+    if (FS_LoadFileMallocParallel(vfs_path, &malloc_data, &malloc_len) >= 0 &&
+        malloc_data && malloc_len > 0) {
+        ogg_vfs_io_t *io = calloc(1, sizeof(*io));
+        if (!io) {
+            free(malloc_data);
+            return false;
+        }
+        io->data = malloc_data;
+        io->size = (int64_t)malloc_len;
+        io->pos = 0;
+        if (ogg_can_async_open()) {
+            return ogg_dispatch_async_open(vfs_path, avf->fmt, io);
+        }
+        unsigned char *avio_buf = av_malloc(32768);
+        if (!avio_buf) {
+            ogg_vfs_io_free(&io);
+            return false;
+        }
+        ogg.vfs_io = io;
+        ogg.avio_ctx = avio_alloc_context(avio_buf, 32768, 0, ogg.vfs_io, ogg_vfs_read, NULL, ogg_vfs_seek);
+        if (!ogg.avio_ctx) {
+            av_free(avio_buf);
+            ogg_vfs_io_free(&ogg.vfs_io);
+            return false;
+        }
+        ogg.fmt_ctx = avformat_alloc_context();
+        if (!ogg.fmt_ctx) {
+            av_freep(&ogg.avio_ctx->buffer);
+            avio_context_free(&ogg.avio_ctx);
+            ogg_vfs_io_free(&ogg.vfs_io);
+            return false;
+        }
+        ogg.fmt_ctx->pb = ogg.avio_ctx;
+        ogg.fmt_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+        ret = avformat_open_input(&ogg.fmt_ctx, vfs_path, fmt, NULL);
+        if (ret < 0) {
+            Com_EPrintf("Couldn't open VFS track %s: %s\n", vfs_path, av_err2str(ret));
+            goto fail;
+        }
+
+        Q_strlcpy(ogg.source_path, vfs_path, sizeof(ogg.source_path));
+        ogg.source_is_vfs = true;
+
+        if (!ogg_open_decoder_from_fmt_ctx(vfs_path))
+            goto fail;
+
+        return true;
+    }
+
     file_len = FS_LoadFile(vfs_path, &file_data);
     if (file_len <= 0 || !file_data) {
         if (file_data)
@@ -921,7 +975,7 @@ static bool ogg_play_vfs(const char *vfs_path)
     FS_FreeFile(file_data);
 
     /* Offload FFmpeg open/probe/codec init onto PERF-12 worker thread when async enabled */
-    if (ogg_use_async_decode()) {
+    if (ogg_can_async_open()) {
         return ogg_dispatch_async_open(vfs_path, avf->fmt, io);
     }
 
@@ -1177,7 +1231,7 @@ static bool ogg_play(const char *path)
     }
 
     /* Offload FFmpeg open/probe/codec init onto PERF-12 worker thread when async enabled */
-    if (ogg_use_async_decode()) {
+    if (ogg_can_async_open()) {
         return ogg_dispatch_async_open(path, avf->fmt, NULL);
     }
 
@@ -2473,11 +2527,15 @@ static void ogg_async_worker_fn(void *user, uint32_t item_index, job_exec_ctx_t 
     ogg_worker_mark_done(1);
 }
 
+static bool ogg_can_async_open(void)
+{
+    return ogg_async_ring && s_asyncStreamDecode && s_asyncStreamDecode->integer &&
+           Jobs_IsThreaded();
+}
+
 static bool ogg_use_async_decode(void)
 {
-    return ogg.backend == OGG_BACKEND_FFMPEG &&
-           ogg_async_ring && s_asyncStreamDecode && s_asyncStreamDecode->integer &&
-           Jobs_IsThreaded();
+    return ogg.backend == OGG_BACKEND_FFMPEG && ogg_can_async_open();
 }
 
 static void ogg_async_kick(void)
@@ -3132,10 +3190,15 @@ static void ogg_enable_changed(cvar_t *self)
         return;
     }
 
-    if (self->integer)
+    if (self->integer) {
+        if (!ogg_tracks_loaded) {
+            OGG_LoadTrackList();
+            ogg_tracks_loaded = true;
+        }
         OGG_Play();
-    else
+    } else {
         OGG_Stop();
+    }
 }
 
 static void ogg_volume_changed(cvar_t *self)
@@ -3297,7 +3360,11 @@ void OGG_Init(void)
 
     init_formats();
 
-    OGG_LoadTrackList();
+    ogg_tracks_loaded = false;
+    if (ogg_enable->integer) {
+        OGG_LoadTrackList();
+        ogg_tracks_loaded = true;
+    }
 
     ogg_async_ring = S_AsyncStream_Create(S_ASYNC_STREAM_LOOKAHEAD_BLOCKS);
     ogg.track_volume = 1.0f;
@@ -3338,4 +3405,5 @@ void OGG_Shutdown(void)
     ogg_paused = false;
 
     free_track_list();
+    ogg_tracks_loaded = false;
 }

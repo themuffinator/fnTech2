@@ -1282,36 +1282,58 @@ static bool VK_CreateSurface(void)
     }
 }
 
+static VkPhysicalDevice vk_ext_cache_device;
+static VkExtensionProperties *vk_ext_cache_props;
+static uint32_t vk_ext_cache_count;
+
+static void VK_ClearDeviceExtensionCache(void)
+{
+    if (vk_ext_cache_props) {
+        Z_Free(vk_ext_cache_props);
+        vk_ext_cache_props = NULL;
+    }
+    vk_ext_cache_count = 0;
+    vk_ext_cache_device = VK_NULL_HANDLE;
+}
+
 static bool VK_DeviceHasExtension(VkPhysicalDevice device, const char *ext)
 {
-    uint32_t count = 0;
-    VkResult result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
-    if (result != VK_SUCCESS || count == 0) {
+    if (!device || !ext) {
         return false;
     }
 
-    VkExtensionProperties *props = VK_AllocArray(count, sizeof(*props),
-                                                 "device extensions");
-    if (!props) {
-        return false;
+    if (device != vk_ext_cache_device || !vk_ext_cache_props) {
+        VK_ClearDeviceExtensionCache();
+        uint32_t count = 0;
+        VkResult result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
+        if (result != VK_SUCCESS || count == 0) {
+            return false;
+        }
+
+        VkExtensionProperties *props = VK_AllocArray(count, sizeof(*props),
+                                                     "device extensions");
+        if (!props) {
+            return false;
+        }
+
+        result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, props);
+        if (result != VK_SUCCESS) {
+            Z_Free(props);
+            return false;
+        }
+
+        vk_ext_cache_device = device;
+        vk_ext_cache_props = props;
+        vk_ext_cache_count = count;
     }
 
-    result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, props);
-    if (result != VK_SUCCESS) {
-        Z_Free(props);
-        return false;
-    }
-
-    bool found = false;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (!strcmp(props[i].extensionName, ext)) {
-            found = true;
-            break;
+    for (uint32_t i = 0; i < vk_ext_cache_count; ++i) {
+        if (!strcmp(vk_ext_cache_props[i].extensionName, ext)) {
+            return true;
         }
     }
 
-    Z_Free(props);
-    return found;
+    return false;
 }
 
 static bool VK_FindQueueFamily(VkPhysicalDevice device, uint32_t *out_index)
@@ -2023,6 +2045,7 @@ static void VK_InitPipelineCache(vk_context_t *ctx)
         // are seeded from disk on warm launch rather than starting empty.
         ctx->pipeline_cache_seed = initial_data;
         ctx->pipeline_cache_seed_size = initial_size;
+        ctx->pipeline_cache_saved_size = initial_size;
     }
 }
 
@@ -2037,6 +2060,19 @@ bool VK_ParallelPipelinesAllowed(const vk_context_t *ctx,
     }
     if (cvar && cvar->integer >= 2) {
         return true;
+    }
+    // 32-bit processes have tight virtual address space; spawning multiple
+    // concurrent driver shader compiler threads risks VA exhaustion or driver
+    // deadlocks under 32-bit Windows Vulkan ICDs.
+    if (sizeof(void *) <= 4) {
+        return false;
+    }
+    // On a warm launch where the on-disk pipeline cache already populated
+    // ctx->pipeline_cache, sequential cache lookups against the single already-
+    // deserialized cache avoid cloning and merging a multi-megabyte cache blob
+    // across every worker thread (which is far slower than direct cache hits).
+    if (ctx->pipeline_cache && ctx->pipeline_cache_seed_size > 0) {
+        return false;
     }
     // CPU/software Vulkan drivers (e.g. Mesa lavapipe / SwiftShader) spin up a
     // full LLVM JIT compiler instance per worker thread under concurrent
@@ -2123,6 +2159,64 @@ void VK_MergeAndDestroyWorkerPipelineCaches(vk_context_t *ctx,
     }
 }
 
+void VK_FlushPipelineCacheIfGrown(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->pipeline_cache) {
+        return;
+    }
+
+    char cache_path[MAX_OSPATH];
+    size_t data_size = 0;
+    if (!VK_BuildPipelineCachePath(cache_path, sizeof(cache_path)) ||
+        vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, NULL) != VK_SUCCESS ||
+        data_size == 0 || data_size > 64u * 1024u * 1024u) {
+        return;
+    }
+    if (data_size == ctx->pipeline_cache_saved_size) {
+        return;
+    }
+
+    void *data = malloc(data_size);
+    if (!data) {
+        return;
+    }
+    if (vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, data) == VK_SUCCESS) {
+        FS_CreatePath(cache_path);
+        char tmp_path[MAX_OSPATH];
+        bool written = false;
+        if (Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", cache_path) < sizeof(tmp_path)) {
+            FILE *fp = fopen(tmp_path, "wb");
+            if (fp) {
+                written = (fwrite(data, 1, data_size, fp) == data_size);
+                if (fclose(fp) != 0) {
+                    written = false;
+                }
+                if (written) {
+                    (void)remove(cache_path);
+                    if (rename(tmp_path, cache_path) != 0) {
+                        (void)remove(tmp_path);
+                        written = false;
+                    }
+                } else {
+                    (void)remove(tmp_path);
+                }
+            }
+        }
+        if (!written) {
+            FILE *fp = fopen(cache_path, "wb");
+            if (fp) {
+                written = (fwrite(data, 1, data_size, fp) == data_size);
+                fclose(fp);
+            }
+        }
+        if (written) {
+            ctx->pipeline_cache_saved_size = data_size;
+            Com_DPrintf("Vulkan: saved pipeline cache (%zu bytes)\n", data_size);
+        }
+    }
+    free(data);
+}
+
 static void VK_SaveAndDestroyPipelineCache(vk_context_t *ctx)
 {
     if (!ctx) {
@@ -2135,28 +2229,11 @@ static void VK_SaveAndDestroyPipelineCache(vk_context_t *ctx)
         return;
     }
 
-    char cache_path[MAX_OSPATH];
-    size_t data_size = 0;
-    if (VK_BuildPipelineCachePath(cache_path, sizeof(cache_path)) &&
-        vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, NULL) == VK_SUCCESS &&
-        data_size > 0 && data_size <= 64u * 1024u * 1024u) {
-        void *data = malloc(data_size);
-        if (data) {
-            if (vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, data) == VK_SUCCESS) {
-                FS_CreatePath(cache_path);
-                FILE *fp = fopen(cache_path, "wb");
-                if (fp) {
-                    (void)fwrite(data, 1, data_size, fp);
-                    fclose(fp);
-                    Com_DPrintf("Vulkan: saved pipeline cache (%zu bytes)\n", data_size);
-                }
-            }
-            free(data);
-        }
-    }
+    VK_FlushPipelineCacheIfGrown(ctx);
 
     vkDestroyPipelineCache(ctx->device, ctx->pipeline_cache, NULL);
     ctx->pipeline_cache = VK_NULL_HANDLE;
+    ctx->pipeline_cache_saved_size = 0;
 }
 
 static bool VK_CreateCommandPool(vk_context_t *ctx)
@@ -5432,20 +5509,32 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
 
     ctx->retro_3d_pipelines_active = VK_PostProcess_Retro3DActive();
 
+    const uint64_t t_sc0 = Sys_Microseconds();
+    uint64_t t_sc_step = t_sc0;
+#define VK_SC_LOG_STEP(lbl) do { \
+    const uint64_t t_now = Sys_Microseconds(); \
+    Com_DDPrintf("VK_Swapchain: %-20s %.1f ms (total %.1f ms)\n", (lbl), \
+                 (double)(t_now - t_sc_step) / 1000.0, (double)(t_now - t_sc0) / 1000.0); \
+    t_sc_step = t_now; \
+} while (0)
+
     if (!VK_CreateSwapchain(width, height, old_swapchain)) {
         vk_state.swapchain_dirty = true;
         return false;
     }
+    VK_SC_LOG_STEP("CreateSwapchain");
 
     if (!VK_World_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
         return false;
     }
+    VK_SC_LOG_STEP("World_SwapRes");
 
     if (!VK_Entity_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
         return false;
     }
+    VK_SC_LOG_STEP("Entity_SwapRes");
 
     // Pre-warm active shadow-filter specialized pipelines during swapchain
     // creation (in parallel using seeded caches) so the first 3D frame never
@@ -5459,6 +5548,7 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
             VK_Entity_EnsureShadowSpecPipelines(prewarm_spec);
         }
     }
+    VK_SC_LOG_STEP("ShadowSpecPrewarm");
 
     if (!VK_Debug_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
@@ -5469,11 +5559,14 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
         VK_DestroySwapchain(ctx);
         return false;
     }
+    VK_SC_LOG_STEP("UI_SwapRes");
 
     if (!VK_PostProcess_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
         return false;
     }
+    VK_SC_LOG_STEP("PostProcess_SwapRes");
+#undef VK_SC_LOG_STEP
 
     VK_Debug_UpdateCapabilities(
         vk_screenshot_supported,
@@ -8680,16 +8773,26 @@ static bool VK_R_Init(bool total)
 
     Com_Printf("------- VK_Init -------\n");
     Com_Printf("Using video driver: %s\n", vid->name);
+    const uint64_t t_vk0 = Sys_Microseconds();
+    uint64_t t_step = t_vk0;
+#define VK_INIT_LOG_STEP(lbl) do { \
+    const uint64_t t_now = Sys_Microseconds(); \
+    Com_DDPrintf("VK_Init: %-18s %.1f ms (total %.1f ms)\n", (lbl), \
+                 (double)(t_now - t_step) / 1000.0, (double)(t_now - t_vk0) / 1000.0); \
+    t_step = t_now; \
+} while (0)
 
     if (!QVK_Init()) {
         Com_EPrintf("Vulkan loader initialization failed: %s\n", Com_GetLastError());
         return false;
     }
+    VK_INIT_LOG_STEP("QVK_Init");
 
     if (!vid->init()) {
         QVK_Shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("vid->init");
 
     vid_native_window_t native;
     if (!VK_QueryNativeWindow(&native)) {
@@ -8705,24 +8808,28 @@ static bool VK_R_Init(bool total)
         QVK_Shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("CreateInstance");
 
     if (!VK_CreateSurface()) {
         VK_DestroyContext();
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("CreateSurface");
 
     if (!VK_SelectPhysicalDevice()) {
         VK_DestroyContext();
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("SelectPhysDev");
 
     if (!VK_CreateDevice()) {
         VK_DestroyContext();
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("CreateDevice");
 
     if (!VK_CreateCommandPool(&vk_state.ctx)) {
         VK_DestroyContext();
@@ -8735,6 +8842,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("PBR_Init");
 
     if (!VK_Shadow_Init(&vk_state.ctx)) {
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -8742,6 +8850,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("Shadow_Init");
 
     if (!VK_Volumetrics_Init(&vk_state.ctx)) {
         VK_Shadow_Shutdown(&vk_state.ctx);
@@ -8750,6 +8859,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("Volumetrics_Init");
 
     if (!VK_UI_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -8759,6 +8869,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("UI_Init");
 
     if (!VK_PostProcess_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -8768,6 +8879,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("PostProcess_Init");
 
     if (!VK_World_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -8777,6 +8889,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("World_Init");
 
     if (!VK_Entity_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -8786,6 +8899,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("Entity_Init");
 
     if (!VK_Debug_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -8795,6 +8909,7 @@ static bool VK_R_Init(bool total)
         vid->shutdown();
         return false;
     }
+    VK_INIT_LOG_STEP("Debug_Init");
 
     R_RegisterSharedCvarSync(true);
 
@@ -8822,11 +8937,11 @@ static bool VK_R_Init(bool total)
     vk_state.initialized = true;
     vk_state.swapchain_dirty = true;
     VK_UpdateHwCaps();
+#undef VK_INIT_LOG_STEP
 
-    if (!VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight())) {
-        vk_state.swapchain_dirty = true;
-    }
-
+    /* Defer initial swapchain & pipeline compilation until vid->set_mode()
+     * triggers VK_R_ModeChanged() (or first VK_R_BeginFrame()), avoiding a
+     * throwaway full swapchain + pipeline compile at the temporary init size. */
     Com_Printf("----------------------\n");
 
     return true;
@@ -8898,6 +9013,7 @@ static void VK_R_Shutdown(bool total)
     if (vk_r_hdrDisplay && vk_r_hdrDisplay->changed == VK_HdrDisplayChanged)
         vk_r_hdrDisplay->changed = NULL;
     R_CvarSync_ClearAll();
+    VK_ClearDeviceExtensionCache();
     VK_DestroyContext();
     if (vk_shadow_frontend) {
         ShadowFrontend_Shutdown(vk_shadow_frontend);
@@ -8982,6 +9098,7 @@ static void VK_R_BeginRegistration(const char *map)
     VK_PostProcess_ResetAutoExposure();
     VK_UI_BeginRegistration();
     VK_UI_BeginUploadBatch();
+    VK_PBR_BeginUploadBatch();
     VK_Entity_BeginRegistration();
     VK_World_BeginRegistration(map);
 }
@@ -9027,6 +9144,7 @@ static void VK_R_SetSky(const char *name, float rotate, bool autorotate, const v
 static void VK_R_EndRegistration(void)
 {
     VK_UI_FlushUploadBatch();
+    VK_PBR_FlushUploadBatch();
     if (vk_state.initialized && vk_state.ctx.device) {
         (void)VK_WaitForSubmittedFrames(&vk_state.ctx,
                                         "vkWaitForFences(end registration)");
@@ -9034,6 +9152,7 @@ static void VK_R_EndRegistration(void)
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
     VK_UI_EndRegistration();
+    VK_FlushPipelineCacheIfGrown(&vk_state.ctx);
     VK_Alloc_Trim(&vk_state.ctx);
     VK_UpdateMemoryBudgetStats();
     Sys_ReleaseFreeHeapMemory();
@@ -9758,6 +9877,7 @@ static void VK_R_EndFrame(void)
 static void VK_R_ModeChanged(int width, int height, int flags)
 {
     VK_DiscardPendingThreadedFrame();
+    const int prev_flags = r_config.flags;
     const bool crop_43 = Cvar_VariableInteger("r_crop_43") != 0;
     const aspect_crop_rect_t crop = Aspect_CalcCrop43(width, height, crop_43);
     r_config.phys_width = width;
@@ -9785,6 +9905,14 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     if (vk_state.ctx.surface == VK_NULL_HANDLE ||
         !VK_NativeWindowsEqual(&vk_state.native_window, &native)) {
         vk_state.surface_lost = true;
+    }
+
+    if (vk_state.ctx.swapchain.handle != VK_NULL_HANDLE &&
+        !vk_state.swapchain_dirty && !vk_state.surface_lost &&
+        vk_state.ctx.swapchain.extent.width == (uint32_t)width &&
+        vk_state.ctx.swapchain.extent.height == (uint32_t)height &&
+        prev_flags == flags) {
+        return;
     }
 
     if (!VK_RecreateSwapchain((uint32_t)width, (uint32_t)height)) {

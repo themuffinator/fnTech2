@@ -22,6 +22,8 @@ General Public License, version 2 or (at your option) any later version.
 #include <map>
 #include <set>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 
 #if defined(FNTECH2_LAUNCHER_HAS_ZLIB)
 #include <zlib.h>
@@ -443,7 +445,7 @@ void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, bool isDkPak, std::m
     }
 }
 
-bool ReadGogInfo(const stdfs::path &folder, std::string &name, std::string &id)
+bool ReadGogInfoUncached(const stdfs::path &folder, std::string &name, std::string &id)
 {
     try {
         std::error_code error;
@@ -464,6 +466,40 @@ bool ReadGogInfo(const stdfs::path &folder, std::string &name, std::string &id)
     } catch (const std::exception &) {
     }
     return false;
+}
+
+bool ReadGogInfo(const stdfs::path &folder, std::string &name, std::string &id, GogInfoCache *cache = nullptr)
+{
+    if (folder.empty()) return false;
+    if (cache) {
+        const std::string key = fs::IdentityKey(folder);
+        auto it = cache->find(key);
+        if (it != cache->end()) {
+            if (!it->second.found) return false;
+            name = it->second.name;
+            id = it->second.id;
+            return true;
+        }
+        GogInfoCacheEntry entry;
+        entry.found = ReadGogInfoUncached(folder, entry.name, entry.id);
+        if (entry.found) {
+            name = entry.name;
+            id = entry.id;
+        }
+        const bool ok = entry.found;
+        cache->emplace(key, std::move(entry));
+        return ok;
+    }
+    return ReadGogInfoUncached(folder, name, id);
+}
+
+const std::unordered_set<std::string> &BaseDirectoryNameSet()
+{
+    static const std::unordered_set<std::string> set = [] {
+        const auto &names = BaseDirectoryNames();
+        return std::unordered_set<std::string>(names.begin(), names.end());
+    }();
+    return set;
 }
 
 } // namespace
@@ -540,14 +576,14 @@ const std::vector<std::string> &BaseDirectoryNames()
 bool MightHoldGame(const stdfs::path &folder)
 {
     if (folder.empty()) return false;
-    const auto &names = BaseDirectoryNames();
+    const auto &names = BaseDirectoryNameSet();
     try {
         std::error_code error;
         stdfs::directory_iterator it(folder, stdfs::directory_options::skip_permission_denied, error);
         const stdfs::directory_iterator end;
         for (unsigned seen = 0; !error && it != end && seen < 4096; it.increment(error), ++seen) {
             const std::string leaf = fs::Lower(fs::ToUtf8(it->path().filename()));
-            if (std::find(names.begin(), names.end(), leaf) == names.end()) continue;
+            if (names.find(leaf) == names.end()) continue;
             std::error_code typeError;
             if (it->is_directory(typeError) && !typeError) return true;
         }
@@ -556,29 +592,57 @@ bool MightHoldGame(const stdfs::path &folder)
     return false;
 }
 
-std::vector<ProbedRoot> ProbeFolder(const stdfs::path &folder)
+std::vector<ProbedRoot> ProbeCanonicalFolder(const stdfs::path &canonicalFolder)
 {
     std::vector<ProbedRoot> result;
-    if (!fs::IsDirectory(folder)) return result;
-    std::vector<stdfs::path> roots = { folder };
-    // Steam's Quake 2 keeps classic Q2 at root and Quake II Rerelease under rerelease/;
-    // Microsoft Store / Xbox packages also place game data under Content/ or Content/rerelease/.
-    for (const char *nested : { "rerelease", "GameData", "game", "Content" }) {
-        const stdfs::path child = fs::FindChild(folder, nested);
-        if (!child.empty() && fs::IsDirectory(child)) {
-            roots.push_back(child);
-            if (fs::EqualsNoCase(nested, "Content")) {
-                const stdfs::path contentRe = fs::FindChild(child, "rerelease");
-                if (!contentRe.empty() && fs::IsDirectory(contentRe)) roots.push_back(contentRe);
+    if (canonicalFolder.empty() || !fs::IsDirectory(canonicalFolder)) return result;
+
+    /* Single directory pass over canonicalFolder simultaneously checks whether
+     * canonicalFolder itself holds any base game directory and discovers nested
+     * container subdirectories (rerelease, GameData, game, Content). */
+    const auto &baseNames = BaseDirectoryNameSet();
+    bool rootMightHoldGame = false;
+    std::vector<stdfs::path> nestedRoots;
+    try {
+        std::error_code error;
+        stdfs::directory_iterator it(canonicalFolder, stdfs::directory_options::skip_permission_denied, error);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !error && it != end && seen < 4096; it.increment(error), ++seen) {
+            const std::string leaf = fs::Lower(fs::ToUtf8(it->path().filename()));
+            const bool isBase = !rootMightHoldGame && (baseNames.find(leaf) != baseNames.end());
+            const bool isNested = (leaf == "rerelease" || leaf == "gamedata" || leaf == "game" || leaf == "content");
+            if (!isBase && !isNested) continue;
+            std::error_code typeError;
+            if (!it->is_directory(typeError) || typeError) continue;
+            if (isBase) rootMightHoldGame = true;
+            if (isNested) {
+                const stdfs::path child = it->path();
+                nestedRoots.push_back(child);
+                if (leaf == "content") {
+                    const stdfs::path contentRe = fs::FindChild(child, "rerelease");
+                    if (!contentRe.empty() && fs::IsDirectory(contentRe)) nestedRoots.push_back(contentRe);
+                }
             }
         }
+    } catch (const std::exception &) {
     }
-    if (fs::EqualsNoCase(fs::ToUtf8(folder.extension()), ".app")) {
-        roots.push_back(folder / "Contents" / "Resources");
-        roots.push_back(folder / "Contents" / "Resources" / "game");
+
+    if (fs::EqualsNoCase(fs::ToUtf8(canonicalFolder.extension()), ".app")) {
+        nestedRoots.push_back(canonicalFolder / "Contents" / "Resources");
+        nestedRoots.push_back(canonicalFolder / "Contents" / "Resources" / "game");
     }
+
     std::vector<std::string> seen;
-    for (const stdfs::path &candidate : roots) {
+    seen.push_back(fs::IdentityKey(canonicalFolder));
+    if (rootMightHoldGame) {
+        const std::string utf8 = fs::ToUtf8(canonicalFolder);
+        if (!utf8.empty()) {
+            const unsigned markers = Com_ProbeGameProfileMarkers(utf8.c_str());
+            if (markers & ~unsigned(FNTECH2_MARKER_UNRECOGNIZED_PAK)) result.push_back({ canonicalFolder, markers });
+        }
+    }
+
+    for (const stdfs::path &candidate : nestedRoots) {
         const stdfs::path root = fs::Canonical(candidate);
         if (root.empty() || !fs::IsDirectory(root)) continue;
         const std::string key = fs::IdentityKey(root);
@@ -593,19 +657,35 @@ std::vector<ProbedRoot> ProbeFolder(const stdfs::path &folder)
     return result;
 }
 
+std::vector<ProbedRoot> ProbeFolder(const stdfs::path &folder)
+{
+    if (!fs::IsDirectory(folder)) return {};
+    const stdfs::path canonical = fs::Canonical(folder);
+    if (canonical.empty()) return {};
+    return ProbeCanonicalFolder(canonical);
+}
+
 bool DirHasKmq2Indicator(const stdfs::path &dir)
 {
     if (dir.empty() || !fs::IsDirectory(dir)) return false;
-    static const char *const kKmq2Files[] = {
+    static const std::unordered_set<std::string> kKmq2Files = {
         "kmq2gamex64.dll", "kmq2gamex86.dll", "kmq2gamex86_64.dll",
         "kmq2gamex64.so", "kmq2gamex86_64.so", "kmq2gamei386.so", "kmq2game.so",
         "kmq2gamearm64.dylib", "kmq2game.dylib",
         "kmquake2.pk3", "kmq2_pak00.pk3", "kmquake2_extras.pk3",
         "kmquake2_missionpack_support.pk3"
     };
-    for (const char *name : kKmq2Files) {
-        const stdfs::path found = fs::FindChild(dir, name);
-        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    try {
+        std::error_code error;
+        stdfs::directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, error);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !error && it != end && seen < 4096; it.increment(error), ++seen) {
+            const std::string leaf = fs::Lower(fs::ToUtf8(it->path().filename()));
+            if (kKmq2Files.find(leaf) == kKmq2Files.end()) continue;
+            std::error_code typeError;
+            if (it->is_regular_file(typeError) && !typeError) return true;
+        }
+    } catch (const std::exception &) {
     }
     return false;
 }
@@ -624,35 +704,56 @@ bool RootHasKmq2CompanionInstall(const stdfs::path &root)
 
 bool RootHasQwCompanionInstall(const stdfs::path &root)
 {
-    const stdfs::path qwDir = fs::FindChild(root, "qw");
-    if (!qwDir.empty() && fs::IsDirectory(qwDir)) return true;
-    static const char *const kQwFiles[] = {
+    static const std::unordered_set<std::string> kQwFiles = {
         "glqwcl.exe", "qwcl.exe", "qwsv.exe", "mvdsv.exe",
         "ezquake.exe", "ezquake-x64.exe", "fteqw.exe", "fteqw64.exe",
         "qwcl", "glqwcl", "qwsv", "mvdsv", "ezquake", "fteqw"
     };
-    for (const char *name : kQwFiles) {
-        const stdfs::path found = fs::FindChild(root, name);
-        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    try {
+        std::error_code error;
+        stdfs::directory_iterator it(root, stdfs::directory_options::skip_permission_denied, error);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !error && it != end && seen < 4096; it.increment(error), ++seen) {
+            const std::string leaf = fs::Lower(fs::ToUtf8(it->path().filename()));
+            if (leaf == "qw") {
+                std::error_code typeError;
+                if (it->is_directory(typeError) && !typeError) return true;
+            } else if (kQwFiles.find(leaf) != kQwFiles.end()) {
+                std::error_code typeError;
+                if (it->is_regular_file(typeError) && !typeError) return true;
+            }
+        }
+    } catch (const std::exception &) {
     }
     return false;
 }
 
 bool RootHasHwCompanionInstall(const stdfs::path &root)
 {
-    const stdfs::path hwDir = fs::FindChild(root, "hw");
-    if (!hwDir.empty() && fs::IsDirectory(hwDir)) return true;
-    static const char *const kHwFiles[] = {
+    static const std::unordered_set<std::string> kHwFiles = {
         "glhwcl.exe", "hwcl.exe", "hwsv.exe", "hwcl", "glhwcl", "hwsv"
     };
-    for (const char *name : kHwFiles) {
-        const stdfs::path found = fs::FindChild(root, name);
-        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    try {
+        std::error_code error;
+        stdfs::directory_iterator it(root, stdfs::directory_options::skip_permission_denied, error);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !error && it != end && seen < 4096; it.increment(error), ++seen) {
+            const std::string leaf = fs::Lower(fs::ToUtf8(it->path().filename()));
+            if (leaf == "hw") {
+                std::error_code typeError;
+                if (it->is_directory(typeError) && !typeError) return true;
+            } else if (kHwFiles.find(leaf) != kHwFiles.end()) {
+                std::error_code typeError;
+                if (it->is_regular_file(typeError) && !typeError) return true;
+            }
+        }
+    } catch (const std::exception &) {
     }
     return false;
 }
 
-std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate)
+std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate,
+    GogInfoCache *gogCache)
 {
     std::vector<Installation> result;
     const std::string rootUtf8 = fs::ToUtf8(probe.root);
@@ -697,7 +798,7 @@ std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const 
         installation.storeId = candidate.storeId;
         installation.manual = candidate.store == Store::Manual;
         installation.portable = candidate.store == Store::Portable;
-        RefineStore(installation, candidate.path);
+        RefineStore(installation, candidate.path, gogCache);
         result.push_back(std::move(installation));
     }
     return result;
@@ -721,7 +822,7 @@ Installation UnverifiedInstallation(const stdfs::path &folder, const std::string
     return installation;
 }
 
-void RefineStore(Installation &installation, const stdfs::path &candidateFolder)
+void RefineStore(Installation &installation, const stdfs::path &candidateFolder, GogInfoCache *gogCache)
 {
     if (installation.store != Store::Local && installation.store != Store::Manual &&
         installation.store != Store::Retail && installation.store != Store::Portable) return;
@@ -730,7 +831,7 @@ void RefineStore(Installation &installation, const stdfs::path &candidateFolder)
     if (installation.root.has_parent_path()) folders.push_back(installation.root.parent_path());
     for (const stdfs::path &folder : folders) {
         std::string name, id;
-        if (ReadGogInfo(folder, name, id)) {
+        if (ReadGogInfo(folder, name, id, gogCache)) {
             installation.store = Store::Gog;
             if (!name.empty()) installation.storeTitle = name;
             if (!id.empty()) installation.storeId = id;

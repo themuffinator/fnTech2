@@ -30,6 +30,8 @@ static int                  q1_eff_cap;
 static q1_effect_stage_t   *q1_eff_stages;
 static int                  q1_eff_stage_count;
 static int                  q1_eff_stage_cap;
+static uint64_t             q1_eff_loaded_fs_gen = UINT64_MAX;
+static bool                 q1_eff_loaded_ok = false;
 
 void Q1_EffectInfo_Clear(void)
 {
@@ -39,6 +41,8 @@ void Q1_EffectInfo_Clear(void)
     q1_eff_cap = 0;
     q1_eff_stage_count = 0;
     q1_eff_stage_cap = 0;
+    q1_eff_loaded_fs_gen = UINT64_MAX;
+    q1_eff_loaded_ok = false;
 }
 
 static const char *Q1_EffectInfo_StripNamespace(const char *name)
@@ -274,7 +278,14 @@ bool Q1_EffectInfo_ParseMemory(const char *text, size_t len)
 
 bool Q1_EffectInfo_LoadFromVFS(void)
 {
+    const uint64_t gen = FS_GetGeneration();
+    if (q1_eff_loaded_fs_gen == gen) {
+        return q1_eff_loaded_ok;
+    }
+
     Q1_EffectInfo_Clear();
+    q1_eff_loaded_fs_gen = gen;
+    q1_eff_loaded_ok = false;
 
     static const char *const candidates[] = { "effectinfo.txt", "effectvanilla.txt" };
     for (size_t i = 0; i < q_countof(candidates); i++) {
@@ -284,6 +295,7 @@ bool Q1_EffectInfo_LoadFromVFS(void)
             bool ok = Q1_EffectInfo_ParseMemory(buf, (size_t)len);
             FS_FreeFile(buf);
             if (ok) {
+                q1_eff_loaded_ok = true;
                 Com_DPrintf("Q1_EffectInfo: loaded %s (%d effects, %d stages)\n",
                             candidates[i], q1_eff_count, q1_eff_stage_count);
                 return true;

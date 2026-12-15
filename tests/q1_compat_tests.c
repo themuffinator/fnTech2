@@ -215,11 +215,13 @@ typedef struct {
 } test_vfile_t;
 static test_vfile_t g_vfiles[TEST_MAX_VFILES];
 static int          g_open_handles[TEST_MAX_VFILES];
+static uint64_t     g_vfs_gen = 1;
 
 static void test_vfs_reset(void)
 {
     memset(g_vfiles, 0, sizeof(g_vfiles));
     memset(g_open_handles, 0, sizeof(g_open_handles));
+    g_vfs_gen++;
 }
 
 static test_vfile_t *test_vfs_find(const char *path)
@@ -251,6 +253,7 @@ int64_t FS_OpenFile(const char *filename, qhandle_t *f, unsigned mode)
             vf->len = 0;
             vf->data[0] = '\0';
         }
+        g_vfs_gen++;
     }
     if (!vf) return Q_ERR(ENOENT);
     int idx = (int)(vf - g_vfiles);
@@ -385,6 +388,46 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
     copy[vf->len] = '\0';
     *buffer = copy;
     return (int)vf->len;
+}
+
+uint64_t FS_GetGeneration(void)
+{
+    return g_vfs_gen;
+}
+
+void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *count_p)
+{
+    (void)flags;
+    void **list = calloc(TEST_MAX_VFILES + 1, sizeof(void *));
+    int n = 0;
+    if (list) {
+        size_t plen_pfx = (path && path[0]) ? strlen(path) : 0;
+        size_t flen = (filter && filter[0]) ? strlen(filter) : 0;
+        for (int i = 0; i < TEST_MAX_VFILES; i++) {
+            if (!g_vfiles[i].used) continue;
+            const char *p = g_vfiles[i].path;
+            if (plen_pfx > 0 && Q_strncasecmp(p, path, plen_pfx) != 0) continue;
+            if (flen > 0) {
+                size_t len = strlen(p);
+                if (len < flen || Q_stricmp(p + len - flen, filter) != 0) continue;
+            }
+            list[n++] = Z_TagCopyString(p, TAG_GENERAL);
+        }
+        list[n] = NULL;
+    }
+    if (count_p) *count_p = n;
+    if (n == 0) {
+        free(list);
+        return NULL;
+    }
+    return list;
+}
+
+void FS_FreeList(void **list)
+{
+    if (!list) return;
+    for (int i = 0; list[i]; i++) free(list[i]);
+    free(list);
 }
 
 int FS_Write(const void *buffer, size_t len, qhandle_t f)

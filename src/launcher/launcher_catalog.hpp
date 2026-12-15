@@ -19,6 +19,7 @@ General Public License, version 2 or (at your option) any later version.
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fntech2::launcher {
@@ -83,10 +84,20 @@ struct ProbedRoot {
     unsigned markers = 0;
 };
 
+struct GogInfoCacheEntry {
+    bool found = false;
+    std::string name;
+    std::string id;
+};
+using GogInfoCache = std::unordered_map<std::string, GogInfoCacheEntry>;
+
 std::vector<ProbedRoot> ProbeFolder(const std::filesystem::path &folder);
-std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate);
+std::vector<ProbedRoot> ProbeCanonicalFolder(const std::filesystem::path &canonicalFolder);
+std::vector<Installation> InstallationsFromProbe(const ProbedRoot &probe, const Candidate &candidate,
+    GogInfoCache *gogCache = nullptr);
 Installation UnverifiedInstallation(const std::filesystem::path &folder, const std::string &group, bool missing);
-void RefineStore(Installation &installation, const std::filesystem::path &candidateFolder);
+void RefineStore(Installation &installation, const std::filesystem::path &candidateFolder,
+    GogInfoCache *gogCache = nullptr);
 void MergeInstallations(std::vector<Installation> &installations);
 std::vector<std::filesystem::path> ManualProbeOrder(const std::filesystem::path &picked);
 

@@ -111,6 +111,16 @@ typedef struct {
     VkDeviceMemory probes_mem[VK_MAX_FRAMES_IN_FLIGHT];
     void          *probes_mapped[VK_MAX_FRAMES_IN_FLIGHT];
     bool           ibl_upload_failed;
+
+    /* Batched staging upload ring for PBR material textures during map registration */
+    bool            batch_active;
+    VkBuffer        batch_staging;
+    VkDeviceMemory  batch_staging_mem;
+    void           *batch_staging_mapped;
+    VkDeviceSize    batch_staging_size;
+    VkDeviceSize    batch_staging_used;
+    VkCommandBuffer batch_cmd;
+    uint32_t        batch_count;
 } vk_pbr_state_t;
 
 static vk_pbr_state_t vk_pbr;
@@ -438,6 +448,69 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
     return true;
 }
 
+#define VK_PBR_UPLOAD_BATCH_STAGING_BYTES (8u * 1024u * 1024u)
+
+static bool vk_pbr_flush_batch_keep_active(void)
+{
+    if (!vk_pbr.batch_cmd || !vk_pbr.batch_count) {
+        return true;
+    }
+    bool ok = vk_pbr_end_oneshot(vk_pbr.batch_cmd);
+    vk_pbr.batch_cmd = VK_NULL_HANDLE;
+    vk_pbr.batch_count = 0;
+    vk_pbr.batch_staging_used = 0;
+    return ok;
+}
+
+void VK_PBR_BeginUploadBatch(void)
+{
+    if (!vk_pbr.ctx || !vk_pbr.ctx->device) {
+        return;
+    }
+    vk_pbr.batch_active = true;
+}
+
+void VK_PBR_FlushUploadBatch(void)
+{
+    (void)vk_pbr_flush_batch_keep_active();
+    vk_pbr.batch_active = false;
+}
+
+static bool vk_pbr_ensure_batch_staging(void)
+{
+    if (vk_pbr.batch_staging && vk_pbr.batch_staging_mapped) {
+        return true;
+    }
+    if (!vk_pbr.ctx || !vk_pbr.ctx->device) {
+        return false;
+    }
+    VkBufferCreateInfo buf_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = VK_PBR_UPLOAD_BATCH_STAGING_BYTES,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(vk_pbr.ctx->device, &buf_info, NULL, &vk_pbr.batch_staging) != VK_SUCCESS ||
+        !VK_Alloc_BindBufferTracked(vk_pbr.ctx, vk_pbr.batch_staging,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &vk_pbr.batch_staging_mem, &vk_pbr.batch_staging_mapped,
+                                    "pbr_batch_staging") ||
+        !vk_pbr.batch_staging_mapped) {
+        if (vk_pbr.batch_staging) {
+            vkDestroyBuffer(vk_pbr.ctx->device, vk_pbr.batch_staging, NULL);
+            VK_Alloc_FreeBuffer(vk_pbr.ctx, vk_pbr.batch_staging);
+            vk_pbr.batch_staging = VK_NULL_HANDLE;
+            vk_pbr.batch_staging_mem = VK_NULL_HANDLE;
+            vk_pbr.batch_staging_mapped = NULL;
+        }
+        return false;
+    }
+    vk_pbr.batch_staging_size = VK_PBR_UPLOAD_BATCH_STAGING_BYTES;
+    vk_pbr.batch_staging_used = 0;
+    return true;
+}
+
 bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,
                           VkFormat format, uint32_t bpp, bool generate_mips,
                           VkImage *out_image, VkDeviceMemory *out_memory,
@@ -490,36 +563,63 @@ bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,
     }
 
     const VkDeviceSize byte_size = (VkDeviceSize)width * (VkDeviceSize)height * (VkDeviceSize)bpp;
+    const VkDeviceSize aligned_size = (byte_size + 15u) & ~(VkDeviceSize)15u;
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_mem = VK_NULL_HANDLE;
     void *mapped = NULL;
-    VkBufferCreateInfo buf_info = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = byte_size,
-        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    };
-    if (vkCreateBuffer(vk_pbr.ctx->device, &buf_info, NULL, &staging) != VK_SUCCESS ||
-        !VK_Alloc_BindBufferTracked(vk_pbr.ctx, staging,
-                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                    &staging_mem, &mapped, "pbr_staging") ||
-        !mapped) {
-        if (staging) {
+    VkDeviceSize staging_offset = 0;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    bool using_batch = false;
+
+    if (vk_pbr.batch_active && aligned_size <= VK_PBR_UPLOAD_BATCH_STAGING_BYTES &&
+        vk_pbr_ensure_batch_staging()) {
+        if (vk_pbr.batch_staging_used + aligned_size > vk_pbr.batch_staging_size) {
+            if (!vk_pbr_flush_batch_keep_active()) {
+                VK_PBR_DestroyImage(&img, &mem, &view);
+                return false;
+            }
+        }
+        if (!vk_pbr.batch_cmd) {
+            if (!vk_pbr_begin_oneshot(&vk_pbr.batch_cmd)) {
+                VK_PBR_DestroyImage(&img, &mem, &view);
+                return false;
+            }
+        }
+        staging = vk_pbr.batch_staging;
+        staging_offset = vk_pbr.batch_staging_used;
+        memcpy((byte *)vk_pbr.batch_staging_mapped + staging_offset, pixels, (size_t)byte_size);
+        vk_pbr.batch_staging_used += aligned_size;
+        vk_pbr.batch_count++;
+        cmd = vk_pbr.batch_cmd;
+        using_batch = true;
+    } else {
+        VkBufferCreateInfo buf_info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = byte_size,
+            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (vkCreateBuffer(vk_pbr.ctx->device, &buf_info, NULL, &staging) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(vk_pbr.ctx, staging,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &staging_mem, &mapped, "pbr_staging") ||
+            !mapped) {
+            if (staging) {
+                vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
+                VK_Alloc_FreeBuffer(vk_pbr.ctx, staging);
+            }
+            VK_PBR_DestroyImage(&img, &mem, &view);
+            return false;
+        }
+        memcpy(mapped, pixels, (size_t)byte_size);
+
+        if (!vk_pbr_begin_oneshot(&cmd)) {
             vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
             VK_Alloc_FreeBuffer(vk_pbr.ctx, staging);
+            VK_PBR_DestroyImage(&img, &mem, &view);
+            return false;
         }
-        VK_PBR_DestroyImage(&img, &mem, &view);
-        return false;
-    }
-    memcpy(mapped, pixels, (size_t)byte_size);
-
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (!vk_pbr_begin_oneshot(&cmd)) {
-        vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
-        VK_Alloc_FreeBuffer(vk_pbr.ctx, staging);
-        VK_PBR_DestroyImage(&img, &mem, &view);
-        return false;
     }
 
     VkImageMemoryBarrier barrier = {
@@ -538,7 +638,7 @@ bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,
                          0, NULL, 0, NULL, 1, &barrier);
 
     VkBufferImageCopy region = {
-        .bufferOffset = 0,
+        .bufferOffset = staging_offset,
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageExtent = { (uint32_t)width, (uint32_t)height, 1u },
     };
@@ -590,12 +690,14 @@ bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                          0, NULL, 0, NULL, 1, &barrier);
 
-    bool ok = vk_pbr_end_oneshot(cmd);
-    vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
-    VK_Alloc_FreeBuffer(vk_pbr.ctx, staging);
-    if (!ok) {
-        VK_PBR_DestroyImage(&img, &mem, &view);
-        return false;
+    if (!using_batch) {
+        bool ok = vk_pbr_end_oneshot(cmd);
+        vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
+        VK_Alloc_FreeBuffer(vk_pbr.ctx, staging);
+        if (!ok) {
+            VK_PBR_DestroyImage(&img, &mem, &view);
+            return false;
+        }
     }
 
     VkImageViewCreateInfo view_info = {
@@ -606,6 +708,9 @@ bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, 1 },
     };
     if (vkCreateImageView(vk_pbr.ctx->device, &view_info, NULL, &view) != VK_SUCCESS) {
+        if (using_batch) {
+            (void)vk_pbr_flush_batch_keep_active();
+        }
         VK_PBR_DestroyImage(&img, &mem, &view);
         return false;
     }
@@ -1110,7 +1215,17 @@ fail:
 void VK_PBR_Shutdown(vk_context_t *ctx)
 {
     vk_context_t *c = ctx ? ctx : vk_pbr.ctx;
+    VK_PBR_FlushUploadBatch();
     if (c && c->device) {
+        if (vk_pbr.batch_staging) {
+            vkDestroyBuffer(c->device, vk_pbr.batch_staging, NULL);
+            VK_Alloc_FreeBuffer(c, vk_pbr.batch_staging);
+            vk_pbr.batch_staging = VK_NULL_HANDLE;
+            vk_pbr.batch_staging_mem = VK_NULL_HANDLE;
+            vk_pbr.batch_staging_mapped = NULL;
+            vk_pbr.batch_staging_size = 0;
+            vk_pbr.batch_staging_used = 0;
+        }
         VK_PBR_DestroyImage(&vk_pbr.brdf_img, &vk_pbr.brdf_mem, &vk_pbr.brdf_view);
         VK_PBR_DestroyImage(&vk_pbr.ibl_img, &vk_pbr.ibl_mem, &vk_pbr.ibl_view);
         VK_PBR_DestroyImage(&vk_pbr.cookie_img, &vk_pbr.cookie_mem, &vk_pbr.cookie_view);

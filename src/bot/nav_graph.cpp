@@ -759,11 +759,15 @@ void NavGraph::ComputeWccAndScc() {
             }
         }
 
-        /* Because Tarjan IDs are in reverse topological order (cu > cv for every edge cu -> cv),
-         * sweeping c from 0 .. sccCount_-1 computes exact transitive closure in ONE pass! */
+        /* Deduplicate condensation edges before transitive closure sweep. */
         for (uint32_t c = 0; c < sccCount_; ++c) {
+            auto &out = dagOut[c];
+            if (out.size() > 1u) {
+                std::sort(out.begin(), out.end());
+                out.erase(std::unique(out.begin(), out.end()), out.end());
+            }
             uint64_t *rowC = &sccReachBits_[static_cast<size_t>(c) * sccWordsPerRow_];
-            for (uint32_t target : dagOut[c]) {
+            for (uint32_t target : out) {
                 const uint64_t *rowT = &sccReachBits_[static_cast<size_t>(target) * sccWordsPerRow_];
                 for (uint32_t w = 0; w < sccWordsPerRow_; ++w) {
                     rowC[w] |= rowT[w];

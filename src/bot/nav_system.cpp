@@ -48,6 +48,8 @@ uint64_t ClockUs(const bot_world_bridge_t &bridge) {
 
 void NavSystem::OnMapUnload() {
     mapName_.clear();
+    geometryHashValid_ = false;
+    geometryHash_ = 0;
     bspExtracted_ = false;
     bspAttempted_ = false;
     bspGeom_ = {};
@@ -75,6 +77,34 @@ std::string NavSystem::CachePathFor(NavHull hull, uint64_t hash) const {
                   static_cast<unsigned>(hull),
                   static_cast<unsigned long long>(hash));
     return std::string(buf);
+}
+
+bool NavSystem::EnsureGeometryHash(const bot_world_bridge_t &bridge) {
+    if (geometryHashValid_) {
+        return true;
+    }
+    if (bspExtracted_) {
+        geometryHash_ = bspGeom_.geometryHash;
+        geometryHashValid_ = true;
+        return true;
+    }
+    if (!bridge.get_bsp_world) {
+        return false;
+    }
+    bot_bsp_world_view_t view{};
+    if (!bridge.get_bsp_world(bridge.user_data, &view)) {
+        return false;
+    }
+    const uint64_t h = ComputeBspGeometryHash(view);
+    if (bridge.release_bsp_world) {
+        bridge.release_bsp_world(bridge.user_data, &view);
+    }
+    if (h == 0ULL) {
+        return false;
+    }
+    geometryHash_ = h;
+    geometryHashValid_ = true;
+    return true;
 }
 
 bool NavSystem::EnsureBspExtracted(const bot_world_bridge_t &bridge) {
@@ -116,18 +146,18 @@ bool NavSystem::BuildOrLoadHull(NavHull hull, bool forceRebuild,
 
     const uint64_t t0 = ClockUs(bridge);
 
-    if (!EnsureBspExtracted(bridge)) {
+    if (!EnsureGeometryHash(bridge)) {
         return false;
     }
 
-    const std::string cachePath = CachePathFor(hull, bspGeom_.geometryHash);
+    const std::string cachePath = CachePathFor(hull, geometryHash_);
     bool loadedFromCache = false;
 
     if (!forceRebuild && bridge.read_cache_file) {
         size_t sz = 0;
         void *buf = bridge.read_cache_file(bridge.user_data, cachePath.c_str(), &sz);
         if (buf) {
-            if (sz > 0 && graphs_[idx].LoadFromBytes(static_cast<const uint8_t *>(buf), sz, bspGeom_.geometryHash)) {
+            if (sz > 0 && graphs_[idx].LoadFromBytes(static_cast<const uint8_t *>(buf), sz, geometryHash_)) {
                 loadedFromCache = true;
             }
             if (bridge.free_fs_file) {
@@ -137,6 +167,9 @@ bool NavSystem::BuildOrLoadHull(NavHull hull, bool forceRebuild,
     }
 
     if (!loadedFromCache) {
+        if (!EnsureBspExtracted(bridge)) {
+            return false;
+        }
         if (!graphs_[idx].Build(bspGeom_, bridge, hull)) {
             return false;
         }

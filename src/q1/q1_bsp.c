@@ -84,13 +84,23 @@ q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname)
     return Q1_LIQUID_WATER;
 }
 
+static const float k_rgb9e5_exp_scales[32] = {
+    1.0f / 16777216.0f, 1.0f / 8388608.0f, 1.0f / 4194304.0f, 1.0f / 2097152.0f,
+    1.0f / 1048576.0f,  1.0f / 524288.0f,  1.0f / 262144.0f,  1.0f / 131072.0f,
+    1.0f / 65536.0f,    1.0f / 32768.0f,   1.0f / 16384.0f,   1.0f / 8192.0f,
+    1.0f / 4096.0f,     1.0f / 2048.0f,    1.0f / 1024.0f,    1.0f / 512.0f,
+    1.0f / 256.0f,      1.0f / 128.0f,     1.0f / 64.0f,      1.0f / 32.0f,
+    1.0f / 16.0f,       1.0f / 8.0f,       1.0f / 4.0f,       1.0f / 2.0f,
+    1.0f,               2.0f,              4.0f,              8.0f,
+    16.0f,              32.0f,             64.0f,             128.0f
+};
+
 void Q1_BSP_DecodeRGB9E5Float(uint32_t packed, float out_rgb[3])
 {
     const uint32_t rm = packed & 0x1ffu;
     const uint32_t gm = (packed >> 9) & 0x1ffu;
     const uint32_t bm = (packed >> 18) & 0x1ffu;
-    const int exp = (int)((packed >> 27) & 0x1fu) - 15 - 9;
-    const float scale = ldexpf(1.0f, exp);
+    const float scale = k_rgb9e5_exp_scales[(packed >> 27) & 0x1fu];
 
     out_rgb[0] = (float)rm * scale;
     out_rgb[1] = (float)gm * scale;
@@ -724,6 +734,23 @@ bool Q1_BSP_AllowExternalTextures(void)
     return true;
 }
 
+static bool Q1_VfsHasExternalTexturesDir(void)
+{
+    static uint64_t cached_gen = UINT64_MAX;
+    static bool cached_has = false;
+    const uint64_t gen = FS_GetGeneration();
+    if (cached_gen != gen) {
+        int count = 0;
+        void **list = FS_ListFiles("textures", NULL, FS_SEARCH_RECURSIVE, &count);
+        cached_has = (list != NULL && count > 0);
+        if (list) {
+            FS_FreeList(list);
+        }
+        cached_gen = gen;
+    }
+    return cached_has;
+}
+
 static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
 {
     if (!mt) {
@@ -734,7 +761,8 @@ static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
     mt->ext_sky_solid_path[0] = '\0';
     mt->ext_sky_alpha_path[0] = '\0';
 
-    if (!fs_gamedir[0] || !mt->name[0] || !Q1_BSP_AllowExternalTextures()) {
+    if (!fs_gamedir[0] || !mt->name[0] || !Q1_BSP_AllowExternalTextures() ||
+        !Q1_VfsHasExternalTexturesDir()) {
         return;
     }
 
@@ -1173,70 +1201,90 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
 static void Q1_BuildTexinfoAnimations(bsp_t *bsp, q1_bsp_data_t *q1)
 {
 #if USE_REF
-    // Build Quake 1 +0..+9 primary and +a..+j alternate texture animation rings.
+    // Collect '+' animated texinfos first so ring construction is O(T + K^2)
+    // instead of O(T^2) across thousands of static texinfos.
+    int anim_count = 0;
     for (int i = 0; i < bsp->numtexinfo; i++) {
-        mtexinfo_t *ti = &bsp->texinfo[i];
-        const char *name = ti->name;
+        const char *name = bsp->texinfo[i].name;
         if (name[0] != '+' || !name[1]) {
             continue;
         }
-
         const char ch = (char)tolower((unsigned char)name[1]);
-        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'j'))) {
-            continue;
+        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'j')) {
+            anim_count++;
         }
+    }
 
-        mtexinfo_t *anims[10] = { 0 };
-        mtexinfo_t *alts[10] = { 0 };
-        int max_anim = 0;
-        int max_alt = 0;
-
-        for (int j = 0; j < bsp->numtexinfo; j++) {
-            mtexinfo_t *tj = &bsp->texinfo[j];
-            if (tj->name[0] != '+' || !tj->name[1]) {
+    if (anim_count > 0) {
+        int *anim_ids = Z_Malloc(sizeof(*anim_ids) * (size_t)anim_count);
+        int out_k = 0;
+        for (int i = 0; i < bsp->numtexinfo && out_k < anim_count; i++) {
+            const char *name = bsp->texinfo[i].name;
+            if (name[0] != '+' || !name[1]) {
                 continue;
             }
-            if (Q_stricmp(name + 2, tj->name + 2) != 0) {
-                continue;
-            }
-            const char cj = (char)tolower((unsigned char)tj->name[1]);
-            if (cj >= '0' && cj <= '9') {
-                int idx = cj - '0';
-                if (!anims[idx]) {
-                    anims[idx] = tj;
-                    if (idx + 1 > max_anim) max_anim = idx + 1;
-                }
-            } else if (cj >= 'a' && cj <= 'j') {
-                int idx = cj - 'a';
-                if (!alts[idx]) {
-                    alts[idx] = tj;
-                    if (idx + 1 > max_alt) max_alt = idx + 1;
-                }
+            const char ch = (char)tolower((unsigned char)name[1]);
+            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'j')) {
+                anim_ids[out_k++] = i;
             }
         }
 
-        // Link primary cycle for this texinfo
-        if (ch >= '0' && ch <= '9' && max_anim > 1) {
-            int cur = ch - '0';
-            int next = (cur + 1) % max_anim;
-            if (anims[next]) {
-                ti->next = anims[next];
-            }
-        } else if (ch >= 'a' && ch <= 'j' && max_alt > 1) {
-            int cur = ch - 'a';
-            int next = (cur + 1) % max_alt;
-            if (alts[next]) {
-                ti->next = alts[next];
-            }
-        }
+        for (int ai = 0; ai < out_k; ai++) {
+            int i = anim_ids[ai];
+            mtexinfo_t *ti = &bsp->texinfo[i];
+            const char *name = ti->name;
+            const char ch = (char)tolower((unsigned char)name[1]);
 
-        if (q1->texinfo_alt) {
-            if (ch >= '0' && ch <= '9' && alts[0]) {
-                q1->texinfo_alt[i] = alts[0];
-            } else if (ch >= 'a' && ch <= 'j' && anims[0]) {
-                q1->texinfo_alt[i] = anims[0];
+            mtexinfo_t *anims[10] = { 0 };
+            mtexinfo_t *alts[10] = { 0 };
+            int max_anim = 0;
+            int max_alt = 0;
+
+            for (int aj = 0; aj < out_k; aj++) {
+                mtexinfo_t *tj = &bsp->texinfo[anim_ids[aj]];
+                if (Q_stricmp(name + 2, tj->name + 2) != 0) {
+                    continue;
+                }
+                const char cj = (char)tolower((unsigned char)tj->name[1]);
+                if (cj >= '0' && cj <= '9') {
+                    int idx = cj - '0';
+                    if (!anims[idx]) {
+                        anims[idx] = tj;
+                        if (idx + 1 > max_anim) max_anim = idx + 1;
+                    }
+                } else if (cj >= 'a' && cj <= 'j') {
+                    int idx = cj - 'a';
+                    if (!alts[idx]) {
+                        alts[idx] = tj;
+                        if (idx + 1 > max_alt) max_alt = idx + 1;
+                    }
+                }
+            }
+
+            // Link primary cycle for this texinfo
+            if (ch >= '0' && ch <= '9' && max_anim > 1) {
+                int cur = ch - '0';
+                int next = (cur + 1) % max_anim;
+                if (anims[next]) {
+                    ti->next = anims[next];
+                }
+            } else if (ch >= 'a' && ch <= 'j' && max_alt > 1) {
+                int cur = ch - 'a';
+                int next = (cur + 1) % max_alt;
+                if (alts[next]) {
+                    ti->next = alts[next];
+                }
+            }
+
+            if (q1->texinfo_alt) {
+                if (ch >= '0' && ch <= '9' && alts[0]) {
+                    q1->texinfo_alt[i] = alts[0];
+                } else if (ch >= 'a' && ch <= 'j' && anims[0]) {
+                    q1->texinfo_alt[i] = anims[0];
+                }
             }
         }
+        Z_Free(anim_ids);
     }
 
     // Compute numframes for each animation chain (same invariant as Q2 BSP_LoadTexinfo)
@@ -2424,7 +2472,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             }
             bsp->pvs_matrix = pvs_matrix;
 
-            // 2-hop PVS2 union only when cluster count is modest (avoids O(N^2 * rowsize) stalls on mega-maps)
+            // 2-hop PVS2 union with 64-bit word ORs (only when cluster count is modest)
             if (num_clusters <= 4096) {
                 byte *pvs2_matrix = Z_Mallocz(matrix_size);
                 for (uint32_t c = 0; c < num_clusters; c++) {
@@ -2433,14 +2481,24 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                     memcpy(dst, src, rowsize);
 
                     for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                        byte bits = src[byte_idx];
-                        if (!bits) continue;
-                        for (int bit = 0; bit < 8; bit++) {
-                            if (!(bits & (1u << bit))) continue;
-                            uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                        uint32_t bits = src[byte_idx];
+                        while (bits) {
+                            unsigned bit = 0;
+                            uint32_t low = bits & (0u - bits);
+                            while ((low >> bit) > 1u) bit++;
+                            bits &= bits - 1u;
+                            uint32_t other = (uint32_t)(byte_idx * 8u + bit);
                             if (other >= num_clusters || other == c) continue;
                             const byte *other_row = pvs_matrix + rowsize * other;
-                            for (size_t j = 0; j < rowsize; j++) {
+                            size_t j = 0;
+                            for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
+                                uint64_t a, b;
+                                memcpy(&a, dst + j, sizeof(a));
+                                memcpy(&b, other_row + j, sizeof(b));
+                                a |= b;
+                                memcpy(dst + j, &a, sizeof(a));
+                            }
+                            for (; j < rowsize; j++) {
                                 dst[j] |= other_row[j];
                             }
                         }

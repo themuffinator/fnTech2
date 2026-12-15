@@ -883,9 +883,136 @@ bool Kmq2Script_LoadForModel(const char *model_name, const char *mesh_name, kmq2
     return out->loaded;
 }
 
+static uint32_t kmq2_hash_ci(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        h ^= (uint32_t)(unsigned char)Q_tolower(*s);
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
 static kmq2_world_script_entry_t *g_world_scripts;
 static size_t                     g_world_script_count;
 static bool                       g_world_scripts_loaded;
+static uint64_t                   g_world_scripts_fs_gen;
+
+/* Power-of-two open-addressed index into g_world_scripts[] (stores index + 1, 0 = empty). */
+#define KMQ2_WORLD_HASH_SIZE 2048u
+static uint16_t                   g_world_script_hash[KMQ2_WORLD_HASH_SIZE];
+
+/* Pre-indexed set of textures/<name>.script files actually present in VFS so
+ * Kmq2Script_FindWorldMaterial() does ZERO VFS probes when no sidecars exist. */
+static char                     **g_tex_script_names;
+static uint32_t                  *g_tex_script_hashes;
+static int                        g_tex_script_count;
+static bool                       g_tex_script_scanned;
+
+static void kmq2_world_hash_clear(void)
+{
+    memset(g_world_script_hash, 0, sizeof(g_world_script_hash));
+}
+
+static void kmq2_world_hash_insert(size_t idx)
+{
+    if (!g_world_scripts || idx >= g_world_script_count)
+        return;
+    const char *name = g_world_scripts[idx].name;
+    uint32_t h = kmq2_hash_ci(name);
+    uint32_t mask = KMQ2_WORLD_HASH_SIZE - 1u;
+    uint32_t pos = h & mask;
+    for (uint32_t probe = 0; probe < KMQ2_WORLD_HASH_SIZE; probe++) {
+        uint16_t cur = g_world_script_hash[pos];
+        if (cur == 0) {
+            g_world_script_hash[pos] = (uint16_t)(idx + 1u);
+            return;
+        }
+        if (!Q_stricmp(g_world_scripts[cur - 1u].name, name)) {
+            g_world_script_hash[pos] = (uint16_t)(idx + 1u);
+            return;
+        }
+        pos = (pos + 1u) & mask;
+    }
+}
+
+static void kmq2_world_hash_rebuild(void)
+{
+    kmq2_world_hash_clear();
+    for (size_t i = 0; i < g_world_script_count; i++) {
+        kmq2_world_hash_insert(i);
+    }
+}
+
+static int kmq2_world_hash_find(const char *norm)
+{
+    if (!g_world_scripts || g_world_script_count == 0)
+        return -1;
+    uint32_t h = kmq2_hash_ci(norm);
+    uint32_t mask = KMQ2_WORLD_HASH_SIZE - 1u;
+    uint32_t pos = h & mask;
+    for (uint32_t probe = 0; probe < KMQ2_WORLD_HASH_SIZE; probe++) {
+        uint16_t cur = g_world_script_hash[pos];
+        if (cur == 0)
+            return -1;
+        if (!Q_stricmp(g_world_scripts[cur - 1u].name, norm))
+            return (int)(cur - 1u);
+        pos = (pos + 1u) & mask;
+    }
+    return -1;
+}
+
+static void kmq2_free_tex_script_index(void)
+{
+    if (g_tex_script_names) {
+        FS_FreeList((void **)g_tex_script_names);
+        g_tex_script_names = NULL;
+    }
+    Z_Free(g_tex_script_hashes);
+    g_tex_script_hashes = NULL;
+    g_tex_script_count = 0;
+    g_tex_script_scanned = false;
+}
+
+static void kmq2_scan_tex_scripts(void)
+{
+    kmq2_free_tex_script_index();
+    g_tex_script_scanned = true;
+
+    int count = 0;
+    void **files = FS_ListFiles("textures", ".script",
+                                FS_SEARCH_RECURSIVE | FS_SEARCH_SAVEPATH, &count);
+    if (!files || count <= 0) {
+        if (files)
+            FS_FreeList(files);
+        return;
+    }
+
+    g_tex_script_names = (char **)files;
+    g_tex_script_count = count;
+    g_tex_script_hashes = Z_Malloc((size_t)count * sizeof(uint32_t));
+    for (int i = 0; i < count; i++) {
+        const char *f = g_tex_script_names[i];
+        g_tex_script_hashes[i] = f ? kmq2_hash_ci(f) : 0u;
+    }
+}
+
+static bool kmq2_tex_script_exists(const char *sidecar)
+{
+    if (!g_tex_script_scanned)
+        kmq2_scan_tex_scripts();
+    if (g_tex_script_count <= 0)
+        return false;
+
+    uint32_t h = kmq2_hash_ci(sidecar);
+    for (int i = 0; i < g_tex_script_count; i++) {
+        if (g_tex_script_hashes[i] == h && g_tex_script_names[i] &&
+            !Q_stricmp(g_tex_script_names[i], sidecar)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static void load_world_scripts_pass(unsigned flags)
 {
@@ -923,53 +1050,69 @@ void Kmq2Script_ShutdownWorldScripts(void)
     g_world_scripts = NULL;
     g_world_script_count = 0;
     g_world_scripts_loaded = false;
+    g_world_scripts_fs_gen = 0;
+    kmq2_world_hash_clear();
+    kmq2_free_tex_script_index();
 }
 
 void Kmq2Script_LoadWorldScripts(void)
 {
+    uint64_t fs_gen = FS_GetGeneration();
+    if (g_world_scripts_loaded && g_world_scripts_fs_gen == fs_gen)
+        return;
+
     if (!g_world_scripts)
         g_world_scripts = Z_Mallocz(sizeof(kmq2_world_script_entry_t) * KMQ2_WORLD_MAX_SCRIPTS);
     g_world_script_count = 0;
 
     load_world_scripts_pass(FS_TYPE_PAK);
     load_world_scripts_pass(FS_TYPE_REAL);
+    kmq2_world_hash_rebuild();
+    kmq2_scan_tex_scripts();
     g_world_scripts_loaded = true;
+    g_world_scripts_fs_gen = fs_gen;
 }
 
 const kmq2_skin_script_t *Kmq2Script_FindWorldMaterial(const char *texname)
 {
     if (!texname || !texname[0])
         return NULL;
-    if (!g_world_scripts_loaded)
+    if (!g_world_scripts_loaded || g_world_scripts_fs_gen != FS_GetGeneration())
         Kmq2Script_LoadWorldScripts();
+
+    if (g_world_script_count == 0 && g_tex_script_count == 0)
+        return NULL;
 
     char norm[MAX_QPATH];
     Kmq2Script_NormalizeTexName(texname, norm, sizeof(norm));
     if (!norm[0])
         return NULL;
 
-    for (size_t i = 0; i < g_world_script_count; i++) {
-        if (!Q_stricmp(g_world_scripts[i].name, norm))
-            return &g_world_scripts[i].material;
-    }
+    int found = kmq2_world_hash_find(norm);
+    if (found >= 0)
+        return &g_world_scripts[found].material;
 
-    /* Optional per-texture sidecar script: textures/<name>.script */
-    char sidecar[MAX_QPATH];
-    if (Q_snprintf(sidecar, sizeof(sidecar), "textures/%s.script", norm) < sizeof(sidecar) &&
-        FS_FileExists(sidecar)) {
-        void *raw = NULL;
-        int len = FS_LoadFile(sidecar, &raw);
-        if (len > 0 && raw) {
-            size_t before = g_world_script_count;
-            Kmq2Script_ParseWorldBuffer((const char *)raw, g_world_scripts,
-                                        KMQ2_WORLD_MAX_SCRIPTS, &g_world_script_count);
-            FS_FreeFile(raw);
-            for (size_t i = before; i < g_world_script_count; i++) {
-                if (!Q_stricmp(g_world_scripts[i].name, norm))
-                    return &g_world_scripts[i].material;
+    /* Optional per-texture sidecar script: textures/<name>.script (O(1) fast-out when absent) */
+    if (g_tex_script_count > 0) {
+        char sidecar[MAX_QPATH];
+        if (Q_snprintf(sidecar, sizeof(sidecar), "textures/%s.script", norm) < sizeof(sidecar) &&
+            kmq2_tex_script_exists(sidecar)) {
+            void *raw = NULL;
+            int len = FS_LoadFile(sidecar, &raw);
+            if (len > 0 && raw) {
+                size_t before = g_world_script_count;
+                Kmq2Script_ParseWorldBuffer((const char *)raw, g_world_scripts,
+                                            KMQ2_WORLD_MAX_SCRIPTS, &g_world_script_count);
+                FS_FreeFile(raw);
+                for (size_t i = before; i < g_world_script_count; i++) {
+                    kmq2_world_hash_insert(i);
+                }
+                found = kmq2_world_hash_find(norm);
+                if (found >= 0)
+                    return &g_world_scripts[found].material;
+            } else if (raw) {
+                FS_FreeFile(raw);
             }
-        } else if (raw) {
-            FS_FreeFile(raw);
         }
     }
 

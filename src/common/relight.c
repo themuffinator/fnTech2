@@ -3389,6 +3389,25 @@ bool RLIT_TryLoadForBsp(bsp_t *bsp, const char *bsp_name,
         return false;
     }
 
+    /* Fast per-FS-generation check: skip probing when no .relight files exist in VFS. */
+    {
+        static uint64_t rlit_fs_gen = UINT64_MAX;
+        static bool rlit_any_in_vfs = false;
+        const uint64_t gen = FS_GetGeneration();
+        if (rlit_fs_gen != gen) {
+            int count = 0;
+            void **list = FS_ListFiles("maps", ".relight", FS_SEARCH_RECURSIVE, &count);
+            rlit_any_in_vfs = (list != NULL && count > 0);
+            if (list) {
+                FS_FreeList(list);
+            }
+            rlit_fs_gen = gen;
+        }
+        if (!rlit_any_in_vfs) {
+            return false;
+        }
+    }
+
     char stem[MAX_QPATH];
     rlit_strip_bsp_ext(bsp_name, stem, sizeof(stem));
     if (!stem[0]) {
@@ -3426,14 +3445,8 @@ bool RLIT_TryLoadForBsp(bsp_t *bsp, const char *bsp_name,
         return false;
     }
 
+    /* Parse and validate .relight before spending SHA-256/CRC32 work hashing the BSP. */
     char err[256] = "";
-    rlit_bsp_info_t bsp_info;
-    if (!RLIT_InspectRawBsp(raw_bsp, raw_bsp_len, is_hexen2, &bsp_info, err, sizeof(err))) {
-        Com_WPrintf("RLIT: cannot inspect BSP '%s' for '%s': %s\n", bsp_name, chosen_path, err);
-        FS_FreeFile(rl_buf);
-        return false;
-    }
-
     rlit_parsed_file_t parsed;
     if (!RLIT_ParseBytes(rl_buf, (size_t)rl_len, &parsed, err, sizeof(err))) {
         Com_WPrintf("RLIT: rejected '%s': %s\n", chosen_path, err);
@@ -3441,6 +3454,13 @@ bool RLIT_TryLoadForBsp(bsp_t *bsp, const char *bsp_name,
         return false;
     }
     FS_FreeFile(rl_buf);
+
+    rlit_bsp_info_t bsp_info;
+    if (!RLIT_InspectRawBsp(raw_bsp, raw_bsp_len, is_hexen2, &bsp_info, err, sizeof(err))) {
+        Com_WPrintf("RLIT: cannot inspect BSP '%s' for '%s': %s\n", bsp_name, chosen_path, err);
+        RLIT_FreeParsed(&parsed);
+        return false;
+    }
 
     if (!RLIT_VerifyAgainstBsp(&parsed, &bsp_info, rlit_cfg.verify_mode, err, sizeof(err))) {
         Com_WPrintf("RLIT: verification failed for '%s' against '%s': %s\n",

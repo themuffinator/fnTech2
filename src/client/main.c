@@ -911,14 +911,13 @@ void CL_Disconnect(error_type_t type)
     cls.userinfo_modified = 0;
 
     // start menu track, or stop music
-    if (type == ERR_DROP || type == ERR_DISCONNECT) {
-        OGG_Play();
-    }
-
     if (type == ERR_DISCONNECT) {
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
     } else {
+        if (type == ERR_DROP) {
+            OGG_Play();
+        }
         UI_OpenMenu(UIMENU_NONE);
         Cbuf_ClearDeferred(&cmd_buffer);
     }
@@ -1320,6 +1319,8 @@ static void CL_Skins_f(void)
 
     CL_RegisterVWepModels();
 
+    uint64_t last_draw_ms = 0;
+    bool drew_any = false;
     for (i = 0; i < MAX_CLIENTS; i++) {
         s = cl.configstrings[cl.csr.playerskins + i];
         if (!s[0])
@@ -1330,6 +1331,14 @@ static void CL_Skins_f(void)
             ci = &cl.baseclientinfo;
         Com_Printf("client %d: %s --> %s/%s\n", i, s,
                    ci->model_name, ci->skin_name);
+        uint64_t now_ms = Sys_Milliseconds();
+        if (!drew_any || (now_ms - last_draw_ms) >= 50u) {
+            SCR_UpdateScreen();
+            last_draw_ms = now_ms;
+            drew_any = true;
+        }
+    }
+    if (drew_any) {
         SCR_UpdateScreen();
     }
 }
@@ -4289,8 +4298,6 @@ void CL_Init(void)
 
     if (!Com_GameIsUfoAI()) {
         UI_OpenMenu(UIMENU_DEFAULT);
-
-        OGG_Play();
 
         Con_PostInit();
         Con_RunConsole();

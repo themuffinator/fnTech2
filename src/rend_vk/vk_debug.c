@@ -136,6 +136,7 @@ typedef struct {
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_depth;
     VkPipeline pipeline_no_depth;
+    bool pipelines_attempted;
     vk_debug_frame_buffer_t frame_buffers[VK_MAX_FRAMES_IN_FLIGHT];
     VkQueryPool timestamp_query_pool;
     uint32_t timestamp_query_count;
@@ -806,6 +807,34 @@ void VK_Debug_Shutdown(vk_context_t *ctx)
     memset(&vk_debug, 0, sizeof(vk_debug));
 }
 
+static bool VK_Debug_EnsurePipelines(void)
+{
+    if (vk_debug.pipeline_depth && vk_debug.pipeline_no_depth) {
+        return true;
+    }
+    if (vk_debug.pipelines_attempted || !vk_debug.initialized ||
+        !vk_debug.swapchain_ready || !vk_debug.ctx || !vk_debug.ctx->scene_render_pass) {
+        return false;
+    }
+    vk_debug.pipelines_attempted = true;
+    if (!VK_Debug_CreatePipeline(true, &vk_debug.pipeline_depth) ||
+        !VK_Debug_CreatePipeline(false, &vk_debug.pipeline_no_depth)) {
+        Com_WPrintf("Vulkan debug: pipeline creation failed: %s\n", Com_GetLastError());
+        if (vk_debug.pipeline_depth) {
+            vkDestroyPipeline(vk_debug.ctx->device, vk_debug.pipeline_depth, NULL);
+            vk_debug.pipeline_depth = VK_NULL_HANDLE;
+        }
+        if (vk_debug.pipeline_no_depth) {
+            vkDestroyPipeline(vk_debug.ctx->device, vk_debug.pipeline_no_depth, NULL);
+            vk_debug.pipeline_no_depth = VK_NULL_HANDLE;
+        }
+        vk_debug.missing_mask |= VK_DEBUG_MISSING_DEBUG_PIPELINE;
+        return false;
+    }
+    vk_debug.missing_mask &= ~VK_DEBUG_MISSING_DEBUG_PIPELINE;
+    return true;
+}
+
 bool VK_Debug_CreateSwapchainResources(vk_context_t *ctx)
 {
     if (!vk_debug.initialized || !ctx || ctx != vk_debug.ctx ||
@@ -814,10 +843,8 @@ bool VK_Debug_CreateSwapchainResources(vk_context_t *ctx)
         return false;
     }
     VK_Debug_DestroySwapchainResources(ctx);
-    if (!VK_Debug_CreatePipeline(true, &vk_debug.pipeline_depth) ||
-        !VK_Debug_CreatePipeline(false, &vk_debug.pipeline_no_depth) ||
-        !VK_Debug_CreateTimestampQueries(ctx)) {
-        Com_WPrintf("Vulkan debug: pipeline creation failed: %s\n", Com_GetLastError());
+    if (!VK_Debug_CreateTimestampQueries(ctx)) {
+        Com_WPrintf("Vulkan debug: timestamp query creation failed: %s\n", Com_GetLastError());
         VK_Debug_DestroySwapchainResources(ctx);
         return false;
     }
@@ -839,6 +866,7 @@ void VK_Debug_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(ctx->device, vk_debug.pipeline_no_depth, NULL);
         vk_debug.pipeline_no_depth = VK_NULL_HANDLE;
     }
+    vk_debug.pipelines_attempted = false;
     if (vk_debug.timestamp_query_pool) {
         vkDestroyQueryPool(ctx->device, vk_debug.timestamp_query_pool, NULL);
         vk_debug.timestamp_query_pool = VK_NULL_HANDLE;
@@ -1445,8 +1473,7 @@ void VK_Debug_RecordShowTris(VkCommandBuffer cmd, const VkExtent2D *extent)
     const uint32_t count = depth_count + no_depth_count;
     if (!vk_debug.initialized || !vk_debug.swapchain_ready || !cmd ||
         !extent || !vk_debug.have_refdef || !count ||
-        !vk_debug.pipeline_depth || !vk_debug.pipeline_no_depth ||
-        !vk_debug.pipeline_layout) {
+        !vk_debug.pipeline_layout || !VK_Debug_EnsurePipelines()) {
         return;
     }
 
@@ -1521,7 +1548,7 @@ void VK_Debug_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
     if (!vk_debug.initialized || !vk_debug.swapchain_ready ||
         !frame->vertex_mapped || !vk_debug.have_refdef || !extent ||
         !cmd || (vk_debug.draw && !vk_debug.draw->integer) ||
-        LIST_EMPTY(&r_debug_lines_active)) {
+        LIST_EMPTY(&r_debug_lines_active) || !VK_Debug_EnsurePipelines()) {
         return;
     }
 

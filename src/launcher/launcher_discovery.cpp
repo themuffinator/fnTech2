@@ -172,7 +172,9 @@ stdfs::path RegistryFolder( std::wstring value )
 	if ( value.size() < 3 || ( value[1] != L':' && value.rfind( L"\\\\", 0 ) != 0 ) ) return {};
 	stdfs::path path( value );
 	const std::string extension = fs::Lower( fs::ToUtf8( path.extension() ) );
-	if ( fs::IsRegularFile( path ) || extension == ".exe" || extension == ".ico" || extension == ".dll" ) {
+	/* Check known executable/resource extensions before touching the disk. */
+	if ( extension == ".exe" || extension == ".ico" || extension == ".dll" || extension == ".msi"
+		|| fs::IsRegularFile( path ) ) {
 		path = path.parent_path();
 	}
 	return path;
@@ -206,6 +208,18 @@ public:
 			names.emplace_back( name, length );
 		}
 		return names;
+	}
+
+	bool Dword( const wchar_t *name, DWORD &out ) const
+	{
+		if ( !key_ ) return false;
+		DWORD type = 0, value = 0, size = sizeof( value );
+		if ( RegQueryValueExW( key_, name, nullptr, &type, reinterpret_cast<BYTE *>( &value ), &size ) != ERROR_SUCCESS
+			|| type != REG_DWORD ) {
+			return false;
+		}
+		out = value;
+		return true;
 	}
 
 	std::wstring String( const wchar_t *name ) const
@@ -394,12 +408,25 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 		// Steam's own entries are skipped; its library manifests are authoritative
 		// and its uninstall entries can name a stale library.
 		const std::wstring uninstallPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+		auto isSystemUninstallFolder = []( const stdfs::path &p ) -> bool {
+			if ( p.empty() ) return true;
+			const std::string lower = fs::Lower( fs::ToUtf8( p ) );
+			return lower.find( "\\windows\\system32" ) != std::string::npos
+				|| lower.find( "\\windows\\syswow64" ) != std::string::npos
+				|| lower.find( "\\windows\\installer" ) != std::string::npos
+				|| lower.find( "\\programdata\\package cache" ) != std::string::npos
+				|| lower.find( "\\common files\\" ) != std::string::npos
+				|| lower.find( "installshield installation information" ) != std::string::npos;
+		};
 		auto scanUninstall = [&]( HKEY hive, REGSAM view ) {
 			RegistryKey uninstall( hive, uninstallPath, view );
 			for ( const std::wstring &name : uninstall.Subkeys() ) {
 				if ( cancelled() ) return;
 				if ( name.rfind( L"Steam App ", 0 ) == 0 ) continue;
 				RegistryKey entry( hive, uninstallPath + L"\\" + name, view );
+				DWORD sysComponent = 0;
+				if ( entry.Dword( L"SystemComponent", sysComponent ) && sysComponent != 0 ) continue;
+				if ( !entry.String( L"ParentKeyName" ).empty() ) continue;
 				const std::wstring publisher = entry.String( L"Publisher" );
 				const std::string title = Narrow( entry.String( L"DisplayName" ) );
 				const bool gog = fs::ContainsNoCase( Narrow( publisher ), "gog" );
@@ -408,11 +435,12 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 				stdfs::path folder = RegistryFolder( entry.String( L"InstallLocation" ) );
 				if ( folder.empty() ) folder = RegistryFolder( entry.String( L"DisplayIcon" ) );
 				if ( folder.empty() ) {
-					const stdfs::path uninstaller = RegistryFolder( entry.String( L"UninstallString" ) );
-					if ( !fs::ContainsNoCase( fs::ToUtf8( uninstaller ), "installshield installation information" ) ) {
-						folder = uninstaller;
+					const std::wstring uninstRaw = entry.String( L"UninstallString" );
+					if ( !fs::ContainsNoCase( Narrow( uninstRaw ), "msiexec" ) ) {
+						folder = RegistryFolder( uninstRaw );
 					}
 				}
+				if ( isSystemUninstallFolder( folder ) ) continue;
 				list.Add( folder, store, detail, title );
 			}
 		};
@@ -786,8 +814,10 @@ DiscoveryResult Discover( const DiscoveryOptions &options, const std::atomic<boo
 		return result;
 	}
 	if ( progress ) progress->candidates = unsigned( candidates.size() + options.manual.size() );
+	std::unordered_map<std::string, stdfs::path> canonicalCache;
 	std::unordered_map<std::string, std::vector<ProbedRoot>> probes;
 	std::unordered_map<std::string, std::vector<Installation>> cachedInstalls;
+	GogInfoCache gogCache;
 	std::set<std::string> found;
 	std::vector<Installation> installations;
 	auto collect = [&]( std::vector<Installation> &&batch ) {
@@ -803,12 +833,17 @@ DiscoveryResult Discover( const DiscoveryOptions &options, const std::atomic<boo
 			break;
 		}
 		if ( progress ) ++progress->probed;
-		const stdfs::path folder = fs::Canonical( candidate.path );
+		const std::string rawKey = fs::IdentityKey( candidate.path );
+		auto canonIt = canonicalCache.find( rawKey );
+		if ( canonIt == canonicalCache.end() ) {
+			canonIt = canonicalCache.emplace( rawKey, fs::Canonical( candidate.path ) ).first;
+		}
+		const stdfs::path &folder = canonIt->second;
 		if ( folder.empty() ) continue;
 		const std::string key = fs::IdentityKey( folder );
 		auto probe = probes.find( key );
 		if ( probe == probes.end() ) {
-			probe = probes.emplace( key, ProbeFolder( folder ) ).first;
+			probe = probes.emplace( key, ProbeCanonicalFolder( folder ) ).first;
 			++result.foldersProbed;
 		}
 		for ( const ProbedRoot &root : probe->second ) {
@@ -818,7 +853,7 @@ DiscoveryResult Discover( const DiscoveryOptions &options, const std::atomic<boo
 				+ "|" + candidate.storeId + "|" + candidate.storeTitle;
 			auto cached = cachedInstalls.find( cacheKey );
 			if ( cached == cachedInstalls.end() ) {
-				cached = cachedInstalls.emplace( cacheKey, InstallationsFromProbe( root, candidate ) ).first;
+				cached = cachedInstalls.emplace( cacheKey, InstallationsFromProbe( root, candidate, &gogCache ) ).first;
 			}
 			std::vector<Installation> copy = cached->second;
 			collect( std::move( copy ) );

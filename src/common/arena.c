@@ -264,9 +264,58 @@ size_t Arena_ParseBuffer(const char *text, arena_info_t *entries, size_t max_ent
 
 #ifndef ARENA_NO_FS
 
+static uint32_t arena_hash_ci(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        h ^= (uint32_t)(unsigned char)Q_tolower(*s);
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+#define ARENA_HASH_SIZE 1024u
+
 static arena_info_t *g_arenas;
 static size_t        g_arena_count;
 static bool          g_arena_loaded;
+static uint64_t      g_arena_fs_gen;
+static uint16_t      g_arena_hash[ARENA_HASH_SIZE];
+
+static char        **g_levelshot_files;
+static uint32_t     *g_levelshot_hashes;
+static int           g_levelshot_count;
+static uint64_t      g_levelshot_fs_gen;
+static bool          g_levelshot_scanned;
+
+static void arena_free_levelshots(void)
+{
+    if (g_levelshot_files) {
+        FS_FreeList((void **)g_levelshot_files);
+        g_levelshot_files = NULL;
+    }
+    Z_Free(g_levelshot_hashes);
+    g_levelshot_hashes = NULL;
+    g_levelshot_count = 0;
+    g_levelshot_scanned = false;
+    g_levelshot_fs_gen = 0;
+}
+
+static void arena_hash_rebuild(void)
+{
+    memset(g_arena_hash, 0, sizeof(g_arena_hash));
+    uint32_t mask = ARENA_HASH_SIZE - 1u;
+    for (size_t i = 0; i < g_arena_count; i++) {
+        uint32_t pos = arena_hash_ci(g_arenas[i].map) & mask;
+        for (uint32_t p = 0; p < ARENA_HASH_SIZE; p++) {
+            if (g_arena_hash[pos] == 0) {
+                g_arena_hash[pos] = (uint16_t)(i + 1u);
+                break;
+            }
+            pos = (pos + 1u) & mask;
+        }
+    }
+}
 
 static void arena_load_pass(unsigned flags)
 {
@@ -305,10 +354,17 @@ void Arena_Shutdown(void)
     g_arenas = NULL;
     g_arena_count = 0;
     g_arena_loaded = false;
+    g_arena_fs_gen = 0;
+    memset(g_arena_hash, 0, sizeof(g_arena_hash));
+    arena_free_levelshots();
 }
 
 void Arena_Reload(void)
 {
+    uint64_t fs_gen = FS_GetGeneration();
+    if (g_arena_loaded && g_arena_fs_gen == fs_gen)
+        return;
+
     if (!g_arenas)
         g_arenas = Z_Mallocz(sizeof(arena_info_t) * ARENA_MAX_ENTRIES);
     g_arena_count = 0;
@@ -316,12 +372,15 @@ void Arena_Reload(void)
     /* Load packaged .arena files first, then loose files so loose overrides win */
     arena_load_pass(FS_TYPE_PAK);
     arena_load_pass(FS_TYPE_REAL);
+    arena_hash_rebuild();
     g_arena_loaded = true;
+    g_arena_fs_gen = fs_gen;
+    arena_free_levelshots();
 }
 
 size_t Arena_Count(void)
 {
-    if (!g_arena_loaded)
+    if (!g_arena_loaded || g_arena_fs_gen != FS_GetGeneration())
         Arena_Reload();
     return g_arena_count;
 }
@@ -330,14 +389,50 @@ const arena_info_t *Arena_FindByMap(const char *mapname)
 {
     if (!mapname || !mapname[0])
         return NULL;
-    if (!g_arena_loaded)
+    if (!g_arena_loaded || g_arena_fs_gen != FS_GetGeneration())
         Arena_Reload();
 
-    for (size_t i = 0; i < g_arena_count; i++) {
-        if (!Q_stricmp(g_arenas[i].map, mapname))
-            return &g_arenas[i];
+    if (g_arena_count == 0)
+        return NULL;
+
+    uint32_t mask = ARENA_HASH_SIZE - 1u;
+    uint32_t pos = arena_hash_ci(mapname) & mask;
+    for (uint32_t p = 0; p < ARENA_HASH_SIZE; p++) {
+        uint16_t cur = g_arena_hash[pos];
+        if (cur == 0)
+            return NULL;
+        if (!Q_stricmp(g_arenas[cur - 1u].map, mapname))
+            return &g_arenas[cur - 1u];
+        pos = (pos + 1u) & mask;
     }
     return NULL;
+}
+
+static void arena_ensure_levelshots(void)
+{
+    uint64_t fs_gen = FS_GetGeneration();
+    if (g_levelshot_scanned && g_levelshot_fs_gen == fs_gen)
+        return;
+
+    arena_free_levelshots();
+    g_levelshot_scanned = true;
+    g_levelshot_fs_gen = fs_gen;
+
+    int count = 0;
+    void **files = FS_ListFiles("levelshots", ".png;.jpg;.tga;.pcx", 0, &count);
+    if (!files || count <= 0) {
+        if (files)
+            FS_FreeList(files);
+        return;
+    }
+
+    g_levelshot_files = (char **)files;
+    g_levelshot_count = count;
+    g_levelshot_hashes = Z_Malloc((size_t)count * sizeof(uint32_t));
+    for (int i = 0; i < count; i++) {
+        const char *f = g_levelshot_files[i];
+        g_levelshot_hashes[i] = f ? arena_hash_ci(f) : 0u;
+    }
 }
 
 bool Arena_FindLevelshot(const char *mapname, char *out_path, size_t out_size)
@@ -347,15 +442,23 @@ bool Arena_FindLevelshot(const char *mapname, char *out_path, size_t out_size)
     if (!mapname || !mapname[0] || !out_path || !out_size)
         return false;
 
-    static const char *const exts[] = { ".png", ".jpg", ".tga", ".pcx" };
-    char candidate[MAX_QPATH];
+    arena_ensure_levelshots();
+    if (g_levelshot_count <= 0)
+        return false;
 
-    for (size_t i = 0; i < q_countof(exts); i++) {
-        if (Q_snprintf(candidate, sizeof(candidate), "levelshots/%s%s", mapname, exts[i]) >= sizeof(candidate))
+    static const char *const exts[] = { ".png", ".jpg", ".tga", ".pcx" };
+    char fname[MAX_QPATH];
+
+    for (size_t e = 0; e < q_countof(exts); e++) {
+        if (Q_snprintf(fname, sizeof(fname), "%s%s", mapname, exts[e]) >= sizeof(fname))
             continue;
-        if (FS_FileExists(candidate)) {
-            Q_strlcpy(out_path, candidate, out_size);
-            return true;
+        uint32_t h = arena_hash_ci(fname);
+        for (int i = 0; i < g_levelshot_count; i++) {
+            if (g_levelshot_hashes[i] == h && g_levelshot_files[i] &&
+                !Q_stricmp(g_levelshot_files[i], fname)) {
+                Q_snprintf(out_path, out_size, "levelshots/%s", g_levelshot_files[i]);
+                return true;
+            }
         }
     }
 

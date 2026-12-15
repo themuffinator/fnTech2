@@ -313,6 +313,7 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
     return NULL;
 }
 void FS_FreeList(void **list) { (void)list; }
+uint64_t FS_GetGeneration(void) { return 1; }
 const char *FS_ServerGameDir(void) { return "hw"; }
 
 /* Server hook stubs for hw_pr_cmds.c */

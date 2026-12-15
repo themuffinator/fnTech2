@@ -54,6 +54,76 @@ void SV_ResetIndexOverflowCounters(void)
     sv_index_overflow_count = 0;
 }
 
+/* Per-level O(1) hash index for PF_FindIndex (models/sounds/images).
+ * Automatically resets on sv.spawncount change and stays coherent with PF_configstring. */
+#define SV_CS_HASH_SIZE 2048u
+#define SV_CS_HASH_MASK (SV_CS_HASH_SIZE - 1u)
+#define SV_CS_MAX_SLOTS 8192
+
+static struct {
+    bool    initialized;
+    int     spawncount;
+    bool    dirty;
+    int16_t head[3][SV_CS_HASH_SIZE];
+    int16_t next[3][SV_CS_MAX_SLOTS];
+    int     next_free[3];
+} sv_cs_idx;
+
+static inline int sv_cs_table_id(int start)
+{
+    if (start == svs.csr.models) return 0;
+    if (start == svs.csr.sounds) return 1;
+    if (start == svs.csr.images) return 2;
+    return -1;
+}
+
+static inline uint32_t sv_cs_hash_str(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        h = (h ^ *p) * 16777619u;
+    }
+    return h & SV_CS_HASH_MASK;
+}
+
+static void sv_cs_index_insert(int tid, int slot, const char *name)
+{
+    if (tid < 0 || slot <= 0 || slot >= SV_CS_MAX_SLOTS || !name || !name[0]) {
+        return;
+    }
+    uint32_t b = sv_cs_hash_str(name);
+    sv_cs_idx.next[tid][slot] = sv_cs_idx.head[tid][b];
+    sv_cs_idx.head[tid][b] = (int16_t)slot;
+}
+
+static void sv_cs_index_reset(void)
+{
+    sv_cs_idx.initialized = true;
+    sv_cs_idx.spawncount = sv.spawncount;
+    sv_cs_idx.dirty = false;
+    memset(sv_cs_idx.head, 0xFF, sizeof(sv_cs_idx.head));
+    memset(sv_cs_idx.next, 0xFF, sizeof(sv_cs_idx.next));
+    sv_cs_idx.next_free[0] = 1;
+    sv_cs_idx.next_free[1] = 1;
+    sv_cs_idx.next_free[2] = 1;
+
+    /* Seed any configstrings already populated prior to first PF_FindIndex
+     * (for example, engine-registered inline models or restored savegames). */
+    const int starts[3] = { svs.csr.models, svs.csr.sounds, svs.csr.images };
+    const int maxes[3] = { svs.csr.max_models, svs.csr.max_sounds, svs.csr.max_images };
+    for (int tid = 0; tid < 3; ++tid) {
+        int lim = maxes[tid];
+        if (lim > SV_CS_MAX_SLOTS) lim = SV_CS_MAX_SLOTS;
+        if (starts[tid] < 0 || starts[tid] + lim > MAX_MAX_CONFIGSTRINGS) continue;
+        for (int slot = 1; slot < lim; ++slot) {
+            const char *s = sv.configstrings[starts[tid] + slot];
+            if (s[0]) {
+                sv_cs_index_insert(tid, slot, s);
+            }
+        }
+    }
+}
+
 /*
 ================
 PF_FindIndex
@@ -68,16 +138,44 @@ static int PF_FindIndex(const char *name, int start, int max, int skip, const ch
     if (!name || !name[0])
         return 0;
 
-    for (i = 1; i < max; i++) {
-        if (i == skip) {
-            continue;
+    if (!sv_cs_idx.initialized || sv_cs_idx.spawncount != sv.spawncount) {
+        sv_cs_index_reset();
+    }
+
+    const int tid = sv_cs_table_id(start);
+    if (tid >= 0 && !sv_cs_idx.dirty && max <= SV_CS_MAX_SLOTS) {
+        uint32_t b = sv_cs_hash_str(name);
+        for (int16_t idx = sv_cs_idx.head[tid][b]; idx != -1; idx = sv_cs_idx.next[tid][idx]) {
+            if (idx == skip || idx >= max) {
+                continue;
+            }
+            if (!strcmp(sv.configstrings[start + idx], name)) {
+                return idx;
+            }
         }
-        string = sv.configstrings[start + i];
-        if (!string[0]) {
-            break;
+        i = sv_cs_idx.next_free[tid];
+        if (i < 1) i = 1;
+        for (; i < max; i++) {
+            if (i == skip) {
+                continue;
+            }
+            if (!sv.configstrings[start + i][0]) {
+                break;
+            }
         }
-        if (!strcmp(string, name)) {
-            return i;
+        sv_cs_idx.next_free[tid] = i;
+    } else {
+        for (i = 1; i < max; i++) {
+            if (i == skip) {
+                continue;
+            }
+            string = sv.configstrings[start + i];
+            if (!string[0]) {
+                break;
+            }
+            if (!strcmp(string, name)) {
+                return i;
+            }
         }
     }
 
@@ -102,6 +200,11 @@ static int PF_FindIndex(const char *name, int start, int max, int skip, const ch
     }
 
     PF_configstring(i + start, name);
+    if (tid >= 0 && !sv_cs_idx.dirty && i < MAX_CONFIGSTRINGS) {
+        if (i >= sv_cs_idx.next_free[tid]) {
+            sv_cs_idx.next_free[tid] = i + 1;
+        }
+    }
 
     return i;
 }
@@ -447,8 +550,31 @@ static void PF_configstring(int index, const char *val)
     }
 
     // change the string in sv
+    const bool had_old = (dst[0] != 0);
     memcpy(dst, val, len);
     dst[len] = 0;
+
+    if (!sv_cs_idx.initialized || sv_cs_idx.spawncount != sv.spawncount) {
+        sv_cs_index_reset();
+    }
+    if (!sv_cs_idx.dirty) {
+        int tid = -1;
+        int slot = 0;
+        if (index > svs.csr.models && index < svs.csr.models + svs.csr.max_models) {
+            tid = 0; slot = index - svs.csr.models;
+        } else if (index > svs.csr.sounds && index < svs.csr.sounds + svs.csr.max_sounds) {
+            tid = 1; slot = index - svs.csr.sounds;
+        } else if (index > svs.csr.images && index < svs.csr.images + svs.csr.max_images) {
+            tid = 2; slot = index - svs.csr.images;
+        }
+        if (tid >= 0) {
+            if (had_old || len == 0) {
+                sv_cs_idx.dirty = true;
+            } else {
+                sv_cs_index_insert(tid, slot, dst);
+            }
+        }
+    }
 
     if (sv.state == ss_loading) {
         return;

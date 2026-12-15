@@ -79,6 +79,13 @@ typedef struct {
     uint8_t              *face_sky_exposure;
     uint8_t              *face_sky_mixed;
     int                   face_sky_count;
+    uint8_t              *luxel_sky_data;
+    uint32_t             *luxel_sky_ofs;
+    uint16_t             *luxel_sky_w;
+    uint16_t             *luxel_sky_h;
+    bool                  luxel_sky_built;
+    bool                  heavy_built;
+    uint32_t              sky_data_gen;
 
     r_gi_grid_t           gi_grid;
     float                 gi_bounce_ema[R_GI_GRID_CELLS][3];
@@ -926,10 +933,15 @@ static bool ml_point_in_face(const bsp_t *bsp, const mface_t *face, const vec3_t
         VectorSubtract(v1, v0, edge_dir);
         CrossProduct(n, edge_dir, edge_inward);
         VectorSubtract(pt, v0, to_pt);
-        /* Small 0.5u tolerance covers edge cracks between adjacent brushes */
-        float len = VectorLength(edge_inward);
-        if (len > 1e-5f && DotProduct(to_pt, edge_inward) < -0.5f * len) {
-            return false;
+        /* Small 0.5u tolerance covers edge cracks between adjacent brushes.
+         * Fast-path: when dot >= 0, point is strictly on the inside side of the edge
+         * so no sqrt/length computation is needed. */
+        float dot = DotProduct(to_pt, edge_inward);
+        if (dot < 0.0f) {
+            float len_sq = VectorLengthSquared(edge_inward);
+            if (len_sq > 1e-10f && (dot * dot) > 0.25f * len_sq) {
+                return false;
+            }
         }
     }
     return true;
@@ -2076,71 +2088,160 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
     }
 }
 
-void R_MapLights_Init(void)
+static void ml_free_sky_caches(void)
 {
     free(g_ml.face_sky_exposure);
     free(g_ml.face_sky_mixed);
-    memset(&g_ml, 0, sizeof(g_ml));
-    R_MapLights_RegisterCvars();
-}
-
-void R_MapLights_Shutdown(void)
-{
-    free(g_ml.face_sky_exposure);
-    free(g_ml.face_sky_mixed);
-    memset(&g_ml, 0, sizeof(g_ml));
-}
-
-void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
-{
-    const uint64_t t0 = Sys_Microseconds();
-    (void)map_name;
-
-    free(g_ml.face_sky_exposure);
-    free(g_ml.face_sky_mixed);
+    free(g_ml.luxel_sky_data);
+    free(g_ml.luxel_sky_ofs);
+    free(g_ml.luxel_sky_w);
+    free(g_ml.luxel_sky_h);
     g_ml.face_sky_exposure = NULL;
     g_ml.face_sky_mixed = NULL;
+    g_ml.luxel_sky_data = NULL;
+    g_ml.luxel_sky_ofs = NULL;
+    g_ml.luxel_sky_w = NULL;
+    g_ml.luxel_sky_h = NULL;
     g_ml.face_sky_count = 0;
-    g_ml.light_count = 0;
-    g_ml.entity_light_count = 0;
-    g_ml.emissive_light_count = 0;
-    g_ml.sidecar_light_count = 0;
-    g_ml.sky_face_count = 0;
-    g_ml.sky_total_area = 0.0f;
-    g_ml.has_sky = false;
-    g_ml.bsp = bsp;
-    g_ml.bsp_checksum = bsp ? bsp->checksum : 0u;
-    g_ml.has_baked_sun = false;
-    g_ml.baked_shadow_floor = 0.42f;
-    g_ml.baked_ref_luma = 0.72f;
-    memset(&g_ml.worldspawn_sun, 0, sizeof(g_ml.worldspawn_sun));
-    memset(&g_ml.gi_grid, 0, sizeof(g_ml.gi_grid));
-    memset(&g_ml.gi_bounce_ema, 0, sizeof(g_ml.gi_bounce_ema));
-    g_ml.gi_bounce_frame = 0;
+    g_ml.luxel_sky_built = false;
+}
 
-    if (!bsp) {
+static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
+                                          int face_index,
+                                          const mface_t *surf,
+                                          uint8_t *out_sky,
+                                          int width,
+                                          int height);
+
+typedef struct {
+    const bsp_t *bsp;
+    const int   *mixed_indices;
+    uint32_t     mixed_count;
+    const uint32_t *ofs;
+    const uint16_t *w;
+    const uint16_t *h;
+    uint8_t     *data;
+} ml_luxel_sky_job_ctx_t;
+
+static void ml_luxel_sky_job(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    ml_luxel_sky_job_ctx_t *j = (ml_luxel_sky_job_ctx_t *)user;
+    (void)ctx;
+    for (uint32_t idx = begin; idx < end; ++idx) {
+        int fi = j->mixed_indices[idx];
+        const mface_t *surf = &j->bsp->faces[fi];
+        uint32_t o = j->ofs[fi];
+        uint16_t fw = j->w[fi];
+        uint16_t fh = j->h[fi];
+        if (o != UINT32_MAX && fw > 0 && fh > 0) {
+            ml_compute_face_luxel_sky_raw(j->bsp, fi, surf, j->data + o, (int)fw, (int)fh);
+        }
+    }
+}
+
+static void ml_precompute_luxel_sky_parallel(const bsp_t *bsp)
+{
+    if (!bsp || !bsp->faces || bsp->numfaces <= 0 || !g_ml.has_sky || !g_ml.face_sky_mixed) {
         return;
     }
 
-    /* 1. Count SURF_SKY faces so purely indoor maps auto-disable Sun CSM */
-    if (bsp->faces && bsp->numfaces > 0) {
-        for (int i = 0; i < bsp->numfaces; ++i) {
-            const mface_t *face = &bsp->faces[i];
-            if (!face->texinfo) {
-                continue;
-            }
-            const int flags = face->texinfo->c.flags | face->drawflags;
-            if (flags & SURF_SKY) {
-                g_ml.sky_face_count++;
-                vec3_t c, n;
-                float area = 0.0f;
-                if (ml_compute_face_geom(bsp, face, c, n, &area)) {
-                    g_ml.sky_total_area += area;
-                }
-            }
-        }
-        g_ml.has_sky = (g_ml.sky_face_count > 0);
+    int *mixed_indices = (int *)malloc((size_t)bsp->numfaces * sizeof(int));
+    uint32_t *ofs = (uint32_t *)malloc((size_t)bsp->numfaces * sizeof(uint32_t));
+    uint16_t *ws = (uint16_t *)calloc((size_t)bsp->numfaces, sizeof(uint16_t));
+    uint16_t *hs = (uint16_t *)calloc((size_t)bsp->numfaces, sizeof(uint16_t));
+    if (!mixed_indices || !ofs || !ws || !hs) {
+        free(mixed_indices);
+        free(ofs);
+        free(ws);
+        free(hs);
+        return;
     }
+
+    uint32_t mixed_count = 0;
+    size_t total_bytes = 0;
+    for (int i = 0; i < bsp->numfaces; ++i) {
+        ofs[i] = UINT32_MAX;
+        if (!g_ml.face_sky_mixed[i]) {
+            continue;
+        }
+        const mface_t *surf = &bsp->faces[i];
+        int w = (int)surf->lm_width;
+        int h = (int)surf->lm_height;
+        if (!surf->plane || w <= 0 || h <= 0 || w > 65535 || h > 65535) {
+            continue;
+        }
+        size_t sz = (size_t)w * (size_t)h;
+        if (total_bytes > UINT32_MAX - sz) {
+            break;
+        }
+        ofs[i] = (uint32_t)total_bytes;
+        ws[i] = (uint16_t)w;
+        hs[i] = (uint16_t)h;
+        total_bytes += sz;
+        mixed_indices[mixed_count++] = i;
+    }
+
+    if (mixed_count == 0 || total_bytes == 0) {
+        free(mixed_indices);
+        free(ofs);
+        free(ws);
+        free(hs);
+        g_ml.luxel_sky_built = true;
+        return;
+    }
+
+    uint8_t *data = (uint8_t *)malloc(total_bytes);
+    if (!data) {
+        free(mixed_indices);
+        free(ofs);
+        free(ws);
+        free(hs);
+        return;
+    }
+
+    ml_luxel_sky_job_ctx_t job = {
+        .bsp = bsp,
+        .mixed_indices = mixed_indices,
+        .mixed_count = mixed_count,
+        .ofs = ofs,
+        .w = ws,
+        .h = hs,
+        .data = data,
+    };
+    if (Jobs_IsThreaded() && mixed_count >= 16u) {
+        Jobs_ParallelFor("map_luxel_sky", mixed_count, 8u, JOB_PRIORITY_HIGH,
+                         ml_luxel_sky_job, &job, NULL);
+    } else {
+        ml_luxel_sky_job(&job, 0u, mixed_count, NULL);
+    }
+
+    free(mixed_indices);
+    g_ml.luxel_sky_data = data;
+    g_ml.luxel_sky_ofs = ofs;
+    g_ml.luxel_sky_w = ws;
+    g_ml.luxel_sky_h = hs;
+    g_ml.luxel_sky_built = true;
+}
+
+static bool ml_needs_heavy_lighting(void)
+{
+    if (R_MapLights_GetMode() != R_LIGHTING_CLASSIC) {
+        return true;
+    }
+    cvar_t *sun_cv = Cvar_FindVar("r_shadow_sun");
+    if (sun_cv && sun_cv->integer != 0) {
+        return true;
+    }
+    return false;
+}
+
+static void ml_build_heavy_lighting(const bsp_t *bsp)
+{
+    if (!bsp || g_ml.heavy_built) {
+        return;
+    }
+    const uint64_t t0 = Sys_Microseconds();
+    g_ml.heavy_built = true;
 
     /* 2. Pull any sidecar lights already parsed by R_PresentationFX_ResetMap */
     const r_map_light_set_t *sidecar = R_MapLights_GetCurrent();
@@ -2176,10 +2277,8 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
         }
     }
 
-    /* 3. Extract BSP entitystring lights & worldspawn sun keys */
-    R_Portals_ClearMapTargets();
+    /* 3b. Extract BSP entitystring lights & worldspawn sun keys */
     if (bsp->entitystring && bsp->entitystring[0]) {
-        R_Portals_ParseMapEntities(bsp->entitystring);
         const bool is_q1 = (bsp->q1_data != NULL);
         uint32_t avail = R_MAP_LIGHTS_MAX_EXTRACTED - g_ml.light_count;
         uint32_t added = R_MapLights_ParseEntityString(
@@ -2238,6 +2337,10 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
                     g_ml.baked_sun_dir, g_ml.baked_sun_color,
                     g_ml.baked_sky_ambient,
                     &g_ml.baked_shadow_floor, &g_ml.baked_ref_luma);
+
+                /* 7c. Precompute per-luxel sky masks for mixed faces ONCE in parallel
+                 * so CPU + GPU lightmap uploaders never trace them serially twice. */
+                ml_precompute_luxel_sky_parallel(bsp);
             }
         }
     }
@@ -2253,8 +2356,101 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
     }
     ml_build_gi_grid(bsp, amb_hint);
 
+    g_ml.sky_data_gen++;
+    if (g_ml.sky_data_gen == 0) {
+        g_ml.sky_data_gen = 1;
+    }
+
+    const uint64_t t1 = Sys_Microseconds();
+    g_ml.build_ms += (float)(t1 >= t0 ? (t1 - t0) : 0ULL) * 0.001f;
+}
+
+void R_MapLights_Init(void)
+{
+    ml_free_sky_caches();
+    memset(&g_ml, 0, sizeof(g_ml));
+    R_MapLights_RegisterCvars();
+}
+
+void R_MapLights_Shutdown(void)
+{
+    ml_free_sky_caches();
+    memset(&g_ml, 0, sizeof(g_ml));
+}
+
+void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
+{
+    const uint64_t t0 = Sys_Microseconds();
+    (void)map_name;
+
+    uint32_t prev_gen = g_ml.sky_data_gen;
+    ml_free_sky_caches();
+    g_ml.light_count = 0;
+    g_ml.entity_light_count = 0;
+    g_ml.emissive_light_count = 0;
+    g_ml.sidecar_light_count = 0;
+    g_ml.sky_face_count = 0;
+    g_ml.sky_total_area = 0.0f;
+    g_ml.has_sky = false;
+    g_ml.bsp = bsp;
+    g_ml.bsp_checksum = bsp ? bsp->checksum : 0u;
+    g_ml.has_baked_sun = false;
+    g_ml.baked_shadow_floor = 0.42f;
+    g_ml.baked_ref_luma = 0.72f;
+    g_ml.heavy_built = false;
+    g_ml.sky_data_gen = prev_gen + 1u;
+    if (g_ml.sky_data_gen == 0) {
+        g_ml.sky_data_gen = 1;
+    }
+    memset(&g_ml.worldspawn_sun, 0, sizeof(g_ml.worldspawn_sun));
+    memset(&g_ml.gi_grid, 0, sizeof(g_ml.gi_grid));
+    memset(&g_ml.gi_bounce_ema, 0, sizeof(g_ml.gi_bounce_ema));
+    g_ml.gi_bounce_frame = 0;
+    g_ml.build_ms = 0.0f;
+
+    if (!bsp) {
+        return;
+    }
+
+    /* 1. Count SURF_SKY faces so purely indoor maps auto-disable Sun CSM */
+    if (bsp->faces && bsp->numfaces > 0) {
+        for (int i = 0; i < bsp->numfaces; ++i) {
+            const mface_t *face = &bsp->faces[i];
+            if (!face->texinfo) {
+                continue;
+            }
+            const int flags = face->texinfo->c.flags | face->drawflags;
+            if (flags & SURF_SKY) {
+                g_ml.sky_face_count++;
+                vec3_t c, n;
+                float area = 0.0f;
+                if (ml_compute_face_geom(bsp, face, c, n, &area)) {
+                    g_ml.sky_total_area += area;
+                }
+            }
+        }
+        g_ml.has_sky = (g_ml.sky_face_count > 0);
+    }
+
+    /* 3a. Always extract portal/camera targets even in classic lighting mode */
+    R_Portals_ClearMapTargets();
+    if (bsp->entitystring && bsp->entitystring[0]) {
+        R_Portals_ParseMapEntities(bsp->entitystring);
+    }
+
     const uint64_t t1 = Sys_Microseconds();
     g_ml.build_ms = (float)(t1 >= t0 ? (t1 - t0) : 0ULL) * 0.001f;
+
+    /* Defer heavy sky-dome raytracing, luxel sky baking, baked-sun analysis,
+     * and GI grid synthesis until hybrid/realtime lighting or sun shadows are active. */
+    if (ml_needs_heavy_lighting()) {
+        ml_build_heavy_lighting(bsp);
+    }
+}
+
+uint32_t R_MapLights_GetSkyDataGeneration(void)
+{
+    return g_ml.sky_data_gen;
 }
 
 float R_MapLights_GetFaceSkyExposure(int face_index)
@@ -2282,6 +2478,10 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
     memset(&info, 0, sizeof(info));
 
     info.mode = R_MapLights_GetMode();
+    if (!g_ml.heavy_built && g_ml.bsp &&
+        (info.mode != R_LIGHTING_CLASSIC || manual_sun_enabled)) {
+        ml_build_heavy_lighting(g_ml.bsp);
+    }
     info.gi_mode = R_MapLights_GetGiMode();
     info.gi_strength = r_realtime_gi_strength
         ? Q_clipf(r_realtime_gi_strength->value, 0.0f, 2.0f) : 1.0f;
@@ -2443,6 +2643,9 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
     }
 
     const r_lighting_mode_t mode = R_MapLights_GetMode();
+    if (mode != R_LIGHTING_CLASSIC && !g_ml.heavy_built && g_ml.bsp) {
+        ml_build_heavy_lighting(g_ml.bsp);
+    }
     if (mode == R_LIGHTING_CLASSIC) {
         /* Preserve exact REND-08 classic behavior & byte-identical zero-cost rollback */
         int total_n = R_MapLights_AppendToDlights(
@@ -2980,6 +3183,9 @@ void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
 
 const r_map_light_t *R_MapLights_GetExtractedLights(uint32_t *out_count)
 {
+    if (!g_ml.heavy_built && g_ml.bsp && ml_needs_heavy_lighting()) {
+        ml_build_heavy_lighting(g_ml.bsp);
+    }
     if (out_count) {
         *out_count = g_ml.light_count;
     }
@@ -2988,6 +3194,9 @@ const r_map_light_t *R_MapLights_GetExtractedLights(uint32_t *out_count)
 
 const r_gi_grid_t *R_MapLights_GetGiGrid(void)
 {
+    if (!g_ml.heavy_built && g_ml.bsp && ml_needs_heavy_lighting()) {
+        ml_build_heavy_lighting(g_ml.bsp);
+    }
     return &g_ml.gi_grid;
 }
 
@@ -3053,17 +3262,13 @@ void R_MapLights_SampleGiGridCpu(const r_gi_grid_t *grid,
     }
 }
 
-bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
-                                   int face_index,
-                                   const mface_t *surf,
-                                   uint8_t *out_sky,
-                                   int width,
-                                   int height)
+static bool ml_compute_face_luxel_sky_raw(const bsp_t *bsp,
+                                          int face_index,
+                                          const mface_t *surf,
+                                          uint8_t *out_sky,
+                                          int width,
+                                          int height)
 {
-    if (!out_sky || width <= 0 || height <= 0) {
-        return false;
-    }
-
     const float face_sky = R_MapLights_GetFaceSkyExposure(face_index);
     const uint8_t face_u8 = (uint8_t)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
 
@@ -3155,4 +3360,29 @@ bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
         }
     }
     return true;
+}
+
+bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
+                                   int face_index,
+                                   const mface_t *surf,
+                                   uint8_t *out_sky,
+                                   int width,
+                                   int height)
+{
+    if (!out_sky || width <= 0 || height <= 0) {
+        return false;
+    }
+
+    if (g_ml.luxel_sky_built && g_ml.luxel_sky_data && g_ml.luxel_sky_ofs &&
+        bsp == g_ml.bsp && face_index >= 0 && face_index < g_ml.face_sky_count) {
+        uint32_t ofs = g_ml.luxel_sky_ofs[face_index];
+        if (ofs != UINT32_MAX &&
+            (int)g_ml.luxel_sky_w[face_index] == width &&
+            (int)g_ml.luxel_sky_h[face_index] == height) {
+            memcpy(out_sky, g_ml.luxel_sky_data + ofs, (size_t)width * (size_t)height);
+            return true;
+        }
+    }
+
+    return ml_compute_face_luxel_sky_raw(bsp, face_index, surf, out_sky, width, height);
 }

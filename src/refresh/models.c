@@ -36,8 +36,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/asset_residency.h"
 #include "renderer/gltf_loader.h"
 #include "renderer/image_codec.h"
+#include "renderer/load_profiler.h"
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
+#include "renderer/tex_lru.h"
 #include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 
@@ -59,8 +61,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 static model_t      r_models[MAX_RMODELS];
 static int          r_numModels;
+static int          r_model_free_hint;
 static int          r_model_hash_head[RMODELS_HASH];
 static int          r_model_hash_next[MAX_RMODELS];
+static cvar_t      *r_model_lru_mb;
 
 static memhunk_t    temp_hunk[2];
 static char         s_skm_load_path[MAX_QPATH];
@@ -90,22 +94,53 @@ static void MOD_HashRemove(model_t *model)
     }
 }
 
+static void MOD_Free(model_t *model);
+
 static model_t *MOD_Alloc(void)
 {
     model_t *model;
     int i;
 
-    for (i = 0, model = r_models; i < r_numModels; i++, model++)
-        if (!model->type)
-            break;
-
-    if (i == r_numModels) {
-        if (r_numModels == MAX_RMODELS)
-            return NULL;
-        r_numModels++;
+    if (r_model_free_hint < 0)
+        r_model_free_hint = 0;
+    if (r_model_free_hint < r_numModels) {
+        for (i = r_model_free_hint, model = r_models + i; i < r_numModels; i++, model++) {
+            if (!model->type) {
+                r_model_free_hint = i + 1;
+                return model;
+            }
+        }
+        r_model_free_hint = r_numModels;
     }
 
-    return model;
+    if (r_numModels < MAX_RMODELS) {
+        model = r_models + r_numModels;
+        r_numModels++;
+        r_model_free_hint = r_numModels;
+        return model;
+    }
+
+    for (i = 0, model = r_models; i < r_numModels; i++, model++) {
+        if (!model->type) {
+            r_model_free_hint = i + 1;
+            return model;
+        }
+    }
+
+    // Evict oldest unused cross-map LRU model if table is completely full
+    model_t *oldest_lru = NULL;
+    for (i = 0, model = r_models; i < r_numModels; i++, model++) {
+        if (!model->type || model->registration_sequence == r_registration_sequence)
+            continue;
+        if (!oldest_lru || model->registration_sequence < oldest_lru->registration_sequence)
+            oldest_lru = model;
+    }
+    if (oldest_lru) {
+        MOD_Free(oldest_lru);
+        return oldest_lru;
+    }
+
+    return NULL;
 }
 
 static model_t *MOD_Find(const char *name)
@@ -199,7 +234,86 @@ static void MOD_Free(model_t *model)
     }
 
     MOD_HashRemove(model);
+    int idx = (int)(model - r_models);
     memset(model, 0, sizeof(*model));
+    if (idx >= 0 && idx < r_model_free_hint)
+        r_model_free_hint = idx;
+}
+
+static bool MOD_HasAllSkinsResident(const model_t *model)
+{
+    switch (model->type) {
+    case MOD_ALIAS:
+        for (int i = 0; i < model->nummeshes; i++) {
+            const maliasmesh_t *mesh = &model->meshes[i];
+            for (int j = 0; j < mesh->numskins; j++) {
+                const image_t *img = mesh->skins[j];
+                if (!img || (img != R_NOTEXTURE && !img->name[0]))
+                    return false;
+            }
+        }
+#if USE_MD5
+        if (model->skeleton) {
+            for (int j = 0; j < model->skeleton->num_skins; j++) {
+                const image_t *img = model->skeleton->skins[j];
+                if (!img || (img != R_NOTEXTURE && !img->name[0]))
+                    return false;
+            }
+        }
+#endif
+        return true;
+    case MOD_SPRITE:
+        for (int i = 0; i < model->numframes; i++) {
+            const image_t *img = model->spriteframes[i].image;
+            if (!img || (img != R_NOTEXTURE && !img->name[0]))
+                return false;
+        }
+        return true;
+    default:
+        return true;
+    }
+}
+
+void MOD_EvictUnusedReferencingImage(const image_t *img)
+{
+    if (!img)
+        return;
+    for (int i = 0; i < r_numModels; i++) {
+        model_t *model = &r_models[i];
+        if (!model->type || model->registration_sequence == r_registration_sequence)
+            continue;
+        bool refs = false;
+        if (model->type == MOD_ALIAS) {
+            for (int m = 0; m < model->nummeshes && !refs; m++) {
+                const maliasmesh_t *mesh = &model->meshes[m];
+                for (int j = 0; j < mesh->numskins; j++) {
+                    if (mesh->skins[j] == img) {
+                        refs = true;
+                        break;
+                    }
+                }
+            }
+#if USE_MD5
+            if (!refs && model->skeleton) {
+                for (int j = 0; j < model->skeleton->num_skins; j++) {
+                    if (model->skeleton->skins[j] == img) {
+                        refs = true;
+                        break;
+                    }
+                }
+            }
+#endif
+        } else if (model->type == MOD_SPRITE) {
+            for (int f = 0; f < model->numframes; f++) {
+                if (model->spriteframes[f].image == img) {
+                    refs = true;
+                    break;
+                }
+            }
+        }
+        if (refs)
+            MOD_Free(model);
+    }
 }
 
 static void MOD_UpdateAssetResidency(uint32_t evictions)
@@ -230,10 +344,26 @@ void MOD_FreeUnused(void)
 {
     model_t *model;
     int i, count = 0;
+    const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
 
     if (gl_static.use_gpu_lerp) {
         Hunk_Free(&temp_hunk[0]);
         Hunk_Free(&temp_hunk[1]);
+    }
+
+    uint64_t lru_budget = 0;
+    if (r_model_lru_mb) {
+        if (r_model_lru_mb->integer < 0) {
+            lru_budget = (sizeof(void *) >= 8) ? (64ULL * 1024ULL * 1024ULL) : 0ULL;
+        } else if (r_model_lru_mb->integer > 0) {
+            lru_budget = (uint64_t)r_model_lru_mb->integer * 1024ULL * 1024ULL;
+        }
+    }
+
+    r_lru_candidate_t *cands = NULL;
+    uint32_t cand_count = 0;
+    if (lru_budget > 0 && r_numModels > 0) {
+        cands = malloc((size_t)r_numModels * sizeof(*cands));
     }
 
     for (i = 0, model = r_models; i < r_numModels; i++, model++) {
@@ -243,15 +373,44 @@ void MOD_FreeUnused(void)
         if (model->registration_sequence == r_registration_sequence) {
             // make sure it is paged in
             Com_PageInMemory(model->hunk.base, model->hunk.cursize);
-        } else {
-            // don't need this model
+        } else if (!cands || model->fs_generation != cur_fs_gen || !MOD_HasAllSkinsResident(model)) {
+            // don't need this model or its skins/FS generation invalidated
             MOD_Free(model);
             count++;
+        } else {
+            uint64_t est = (uint64_t)(model->hunk.mapped ? model->hunk.mapped : model->hunk.cursize);
+#if USE_MD5
+            if (model->skeleton) {
+                est += (uint64_t)model->skeleton->num_joints * sizeof(md5_joint_t) *
+                       (uint64_t)max(model->skeleton->num_frames, 1);
+            }
+#endif
+            if (est < 4096ULL)
+                est = 4096ULL;
+            cands[cand_count++] = (r_lru_candidate_t){
+                .item_index = (uint32_t)i,
+                .last_registration_seq = model->registration_sequence,
+                .estimated_bytes = est,
+                .keep = false,
+            };
         }
     }
 
-    if (count)
-        Com_DPrintf("%s: %i models freed\n", __func__, count);
+    uint32_t retained = 0, evicted = 0;
+    if (cands && cand_count > 0) {
+        R_TexLru_SelectRetained(cands, cand_count, lru_budget, &retained, &evicted);
+        for (uint32_t k = 0; k < cand_count; k++) {
+            if (!cands[k].keep) {
+                MOD_Free(&r_models[cands[k].item_index]);
+                count++;
+            }
+        }
+    }
+    free(cands);
+
+    if (count || retained)
+        Com_DPrintf("%s: %i models freed, %u retained in cross-map LRU\n",
+                    __func__, count, retained);
 
     MOD_UpdateAssetResidency((uint32_t)count);
 }
@@ -278,6 +437,7 @@ void MOD_FreeAll(void)
 
     memset(r_model_hash_head, 0, sizeof(r_model_hash_head));
     memset(r_model_hash_next, 0, sizeof(r_model_hash_next));
+    r_model_free_hint = 0;
     r_numModels = 0;
     R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, 0, 0, 0, (uint32_t)count, 0);
 }
@@ -1120,6 +1280,37 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         }
     }
 
+    /* Evaluate posed vertices & normals once (single pass) so skinned glTF models
+     * do not run full 4-bone vertex skinning twice (bounds pass + quantize pass). */
+    size_t total_prim_verts = 0;
+    bool any_skinned = false;
+    for (uint32_t p = 0; p < gm->num_primitives; p++) {
+        total_prim_verts += gm->primitives[p].num_vertices;
+        if (gm->primitives[p].has_skinning)
+            any_skinned = true;
+    }
+    typedef struct { vec3_t pos; vec3_t nrm; } gl_gltf_baked_vert_t;
+    gl_gltf_baked_vert_t *baked = NULL;
+    size_t *prim_vert_base = NULL;
+    if (any_skinned && gm->num_joints > 0 && total_prim_verts > 0 &&
+        (uint64_t)num_frames * (uint64_t)total_prim_verts <=
+            (uint64_t)(128u * 1024u * 1024u) / sizeof(*baked)) {
+        baked = malloc((size_t)num_frames * total_prim_verts * sizeof(*baked));
+        prim_vert_base = malloc((size_t)gm->num_primitives * sizeof(*prim_vert_base));
+        if (!baked || !prim_vert_base) {
+            free(baked);
+            free(prim_vert_base);
+            baked = NULL;
+            prim_vert_base = NULL;
+        } else {
+            size_t acc = 0;
+            for (uint32_t p = 0; p < gm->num_primitives; p++) {
+                prim_vert_base[p] = acc;
+                acc += gm->primitives[p].num_vertices;
+            }
+        }
+    }
+
     /* Compute frame bounds across all primitives (strictly over base vertices) */
     for (uint32_t f = 0; f < num_frames; f++) {
         maliasframe_t *df = &model->frames[f];
@@ -1130,12 +1321,15 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
             R_Gltf_EvaluatePose(gm, 0u, t, fmats);
         }
+        gl_gltf_baked_vert_t *fbake = baked ? (baked + (size_t)f * total_prim_verts) : NULL;
         for (uint32_t p = 0; p < gm->num_primitives; p++) {
             const r_gltf_primitive_t *gp = &gm->primitives[p];
+            gl_gltf_baked_vert_t *pbake = fbake ? (fbake + prim_vert_base[p]) : NULL;
             for (uint32_t v = 0; v < gp->num_vertices; v++) {
                 const r_gltf_vertex_t *gv = &gp->vertices[v];
-                vec3_t pos;
+                vec3_t pos, nrm;
                 if (gp->has_skinning && fmats && gm->num_joints > 0) {
+                    float m3[9] = { 0 };
                     VectorClear(pos);
                     for (int k = 0; k < 4; k++) {
                         float w = gv->weights[k];
@@ -1145,9 +1339,25 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
                         pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
                         pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
                         pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
+                        if (pbake) {
+                            m3[0] += w * m[0]; m3[1] += w * m[1]; m3[2] += w * m[2];
+                            m3[3] += w * m[4]; m3[4] += w * m[5]; m3[5] += w * m[6];
+                            m3[6] += w * m[8]; m3[7] += w * m[9]; m3[8] += w * m[10];
+                        }
+                    }
+                    if (pbake) {
+                        MOD_SkinNormalCofactor(m3, gv->normal, nrm);
+                        if (VectorNormalize(nrm) < 1e-5f)
+                            VectorSet(nrm, 0.0f, 0.0f, 1.0f);
+                        VectorCopy(pos, pbake[v].pos);
+                        VectorCopy(nrm, pbake[v].nrm);
                     }
                 } else {
                     VectorCopy(gv->pos, pos);
+                    if (pbake) {
+                        VectorCopy(gv->pos, pbake[v].pos);
+                        VectorCopy(gv->normal, pbake[v].nrm);
+                    }
                 }
                 AddPointToBounds(pos, mins, maxs);
             }
@@ -1171,6 +1381,8 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         maliasmesh_t *dm = &model->meshes[p];
         if (gp->num_vertices > TESS_MAX_VERTICES || gp->num_indices > TESS_MAX_INDICES ||
             gp->num_indices < 3u || (gp->num_indices % 3u) != 0u) {
+            free(baked);
+            free(prim_vert_base);
             free(all_joint_mats);
             free(joint_mats);
             return Q_ERR_INVALID_FORMAT;
@@ -1180,6 +1392,8 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         dm->numverts = (int)gp->num_vertices;
         dm->numskins = 1;
         if (!MOD_AllocMesh(model, dm)) {
+            free(baked);
+            free(prim_vert_base);
             free(all_joint_mats);
             free(joint_mats);
             return Q_ERR(ENOMEM);
@@ -1298,10 +1512,13 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         for (uint32_t f = 0; f < num_frames; f++) {
             const maliasframe_t *df = &model->frames[f];
             float inv_scale[3] = { 1.0f / df->scale[0], 1.0f / df->scale[1], 1.0f / df->scale[2] };
+            const gl_gltf_baked_vert_t *pbake = baked
+                ? (baked + (size_t)f * total_prim_verts + prim_vert_base[p])
+                : NULL;
             const float *fmats = all_joint_mats
                 ? (all_joint_mats + (size_t)f * frame_jfloats)
                 : joint_mats;
-            if (!all_joint_mats && joint_mats && gm->num_joints > 0 && gp->has_skinning) {
+            if (!pbake && !all_joint_mats && joint_mats && gm->num_joints > 0 && gp->has_skinning) {
                 float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
                 R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
             }
@@ -1309,7 +1526,10 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             for (uint32_t v = 0; v < gp->num_vertices; v++) {
                 const r_gltf_vertex_t *gv = &gp->vertices[v];
                 vec3_t pos, nrm;
-                if (gp->has_skinning && fmats && gm->num_joints > 0) {
+                if (pbake) {
+                    VectorCopy(pbake[v].pos, pos);
+                    VectorCopy(pbake[v].nrm, nrm);
+                } else if (gp->has_skinning && fmats && gm->num_joints > 0) {
                     float m3[9] = { 0 };
                     VectorClear(pos);
                     for (int k = 0; k < 4; k++) {
@@ -1344,6 +1564,8 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         }
     }
 
+    free(baked);
+    free(prim_vert_base);
     free(all_joint_mats);
     free(joint_mats);
     return Q_ERR_SUCCESS;
@@ -3319,11 +3541,41 @@ static void MD5_Free(md5_model_t *mdl)
     Z_Free(mdl);
 }
 
+static uint64_t r_md5_vfs_gen;
+static bool     r_md5_vfs_scanned;
+static bool     r_md5_vfs_has_any;
+
+static bool MOD_VfsHasAnyMd5(void)
+{
+    uint64_t gen = FS_GetGeneration();
+    if (r_md5_vfs_scanned && r_md5_vfs_gen == gen)
+        return r_md5_vfs_has_any;
+    r_md5_vfs_scanned = true;
+    r_md5_vfs_gen = gen;
+    int count = 0;
+    void **files = FS_ListFiles("models", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
+    bool has_any = (files != NULL && count > 0);
+    if (files)
+        FS_FreeList(files);
+    if (!has_any) {
+        count = 0;
+        files = FS_ListFiles("progs", ".md5mesh", FS_SEARCH_RECURSIVE, &count);
+        has_any = (files != NULL && count > 0);
+        if (files)
+            FS_FreeList(files);
+    }
+    r_md5_vfs_has_any = has_any;
+    return r_md5_vfs_has_any;
+}
+
 static void MOD_LoadMD5(model_t *model)
 {
     char model_name[MAX_QPATH], base_path[MAX_QPATH];
     char mesh_path[MAX_QPATH], anim_path[MAX_QPATH];
     bool q1_adjacent = false;
+
+    if (!MOD_VfsHasAnyMd5())
+        return;
 
     /* Respect mod-vs-base searchpath precedence (#58): when the active mod ships
      * its own .mdl/.md2 (e.g. Copper 1.17+), only allow MD5 replacement from the
@@ -3507,6 +3759,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
     byte *rawdata;
     int (*load)(model_t *, const void *, size_t);
     int ret = 0;
+    uint64_t t_mod_load = 0;
 
     Q_assert(name);
 
@@ -3542,6 +3795,8 @@ qhandle_t GL_R_RegisterModel(const char *name)
         goto done;
     }
 
+    t_mod_load = R_LoadPerf_BeginStage();
+
     /* REND-20: direct .glb/.gltf load or drop-in replacement probe */
     {
         char gltf_path[MAX_QPATH] = { 0 };
@@ -3559,6 +3814,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
                 if (model) {
                     memcpy(model->name, normalized, namelen + 1);
                     model->registration_sequence = r_registration_sequence;
+                    model->fs_generation = R_TexLru_GetFsGeneration();
                     ret = MOD_LoadGLTF(model, &gm);
                     R_Gltf_Free(&gm);
                     if (ret >= 0) {
@@ -3574,6 +3830,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
                             }
                         }
                         MOD_HashInsert(model);
+                        R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
                         goto done;
                     }
                     MOD_Free(model);
@@ -3689,6 +3946,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
 
     memcpy(model->name, normalized, namelen + 1);
     model->registration_sequence = r_registration_sequence;
+    model->fs_generation = R_TexLru_GetFsGeneration();
 
     ret = load(model, rawdata, ret);
 
@@ -3727,6 +3985,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
     }
 
     MOD_HashInsert(model);
+    R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
     if (!gl_static.registering)
         MOD_UpdateAssetResidency(0);
 
@@ -3737,6 +3996,10 @@ done:
 fail2:
     FS_FreeFile(rawdata);
 fail1:
+    if (t_mod_load) {
+        R_LoadPerf_EndStage(LOAD_STAGE_MODEL_LOAD, t_mod_load);
+        t_mod_load = 0;
+    }
     MOD_PrintError(normalized, ret);
 
     if (gl_static.use_gpu_lerp) {
@@ -3769,6 +4032,8 @@ model_t *MOD_ForHandle(qhandle_t h)
 void MOD_Init(void)
 {
     Q_assert(!r_numModels);
+    r_model_free_hint = 0;
+    r_model_lru_mb = Cvar_Get("r_model_lru_mb", "-1", CVAR_ARCHIVE);
 
     // set defaults
     gl_static.use_gpu_lerp = false;

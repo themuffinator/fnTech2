@@ -59,37 +59,11 @@ static bool    r_bn_cvars_registered;
 static char    r_bn_loaded_lut_path[MAX_QPATH];
 #endif
 
-/* Deterministic SplitMix64 PRNG for repeatable initial binary seed pattern */
-static uint64_t r_bn_splitmix64(uint64_t *state)
-{
-    uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-static void r_bn_splat_gaussian(float *energy, const float *kernel,
-                                int cx, int cy, float sign)
-{
-    const int N = R_BLUE_NOISE_SIZE;
-    const int mask = N - 1;
-    const int kdim = R_BN_KERNEL_RAD * 2 + 1;
-    for (int dy = -R_BN_KERNEL_RAD; dy <= R_BN_KERNEL_RAD; ++dy) {
-        const int y = (cy + dy) & mask;
-        const int row = y * N;
-        const int krow = (dy + R_BN_KERNEL_RAD) * kdim;
-        for (int dx = -R_BN_KERNEL_RAD; dx <= R_BN_KERNEL_RAD; ++dx) {
-            const int x = (cx + dx) & mask;
-            energy[row + x] += sign * kernel[krow + (dx + R_BN_KERNEL_RAD)];
-        }
-    }
-}
+#include "blue_noise_table64.h"
 
 /*
- * Clean-room periodic Void-and-Cluster dither array generator (64x64).
- * Uses a fast toroidal 9x9 Gaussian kernel (sigma = 1.5) to incrementally
- * maintain cluster/void energy in O(K^2) per step instead of O(N^4), running
- * deterministically in < 2 ms on CPU with zero external asset files.
+ * Populate the periodic 64x64 Void-and-Cluster blue-noise table from the
+ * precomputed bit-exact rank table (zero startup synthesis cost).
  */
 static void r_bn_generate_64(void)
 {
@@ -97,166 +71,12 @@ static void r_bn_generate_64(void)
         return;
     }
 
-    const int N = R_BLUE_NOISE_SIZE;
     const int total = R_BLUE_NOISE_TEXELS;
-    const int kdim = R_BN_KERNEL_RAD * 2 + 1;
-    float kernel[(R_BN_KERNEL_RAD * 2 + 1) * (R_BN_KERNEL_RAD * 2 + 1)];
-    const float inv_2s2 = 1.0f / (2.0f * R_BN_SIGMA * R_BN_SIGMA);
-
-    for (int dy = -R_BN_KERNEL_RAD; dy <= R_BN_KERNEL_RAD; ++dy) {
-        for (int dx = -R_BN_KERNEL_RAD; dx <= R_BN_KERNEL_RAD; ++dx) {
-            float d2 = (float)(dx * dx + dy * dy);
-            kernel[(dy + R_BN_KERNEL_RAD) * kdim + (dx + R_BN_KERNEL_RAD)] =
-                expf(-d2 * inv_2s2);
-        }
-    }
-
-    uint8_t *pattern = (uint8_t *)calloc((size_t)total, sizeof(uint8_t));
-    uint8_t *proto   = (uint8_t *)calloc((size_t)total, sizeof(uint8_t));
-    int     *rank    = (int *)calloc((size_t)total, sizeof(int));
-    float   *energy  = (float *)calloc((size_t)total, sizeof(float));
-    float   *energy2 = (float *)calloc((size_t)total, sizeof(float));
-
-    if (!pattern || !proto || !rank || !energy || !energy2) {
-        /* Safe deterministic IGN fallback on OOM */
-        for (int y = 0; y < N; ++y) {
-            for (int x = 0; x < N; ++x) {
-                float v = fmodf(52.9829189f * fmodf(0.06711056f * (float)x +
-                                                    0.00583715f * (float)y, 1.0f), 1.0f);
-                r_bn_table[y * N + x] = v;
-            }
-        }
-        free(pattern);
-        free(proto);
-        free(rank);
-        free(energy);
-        free(energy2);
-        r_bn_generated = true;
-        return;
-    }
-
-    /* Step 1: Seed ~10% initial minority pixels (410 / 4096) via stratified shuffle */
-    const int init_ones = total / 10;
-    uint64_t rng = 0x666E546563683255ULL; /* "fnTech2U" */
-    int placed = 0;
-    while (placed < init_ones) {
-        int idx = (int)(r_bn_splitmix64(&rng) % (uint64_t)total);
-        if (!pattern[idx]) {
-            pattern[idx] = 1;
-            r_bn_splat_gaussian(energy, kernel, idx & (N - 1), idx / N, 1.0f);
-            placed++;
-        }
-    }
-
-    /* Relax initial prototype by swapping tightest cluster with largest void */
-    for (int iter = 0; iter < 512; ++iter) {
-        int tight_idx = -1;
-        float tight_e = -1.0f;
-        for (int i = 0; i < total; ++i) {
-            if (pattern[i] && energy[i] > tight_e) {
-                tight_e = energy[i];
-                tight_idx = i;
-            }
-        }
-        if (tight_idx < 0) {
-            break;
-        }
-        pattern[tight_idx] = 0;
-        r_bn_splat_gaussian(energy, kernel, tight_idx & (N - 1), tight_idx / N, -1.0f);
-
-        int void_idx = -1;
-        float void_e = 1e30f;
-        for (int i = 0; i < total; ++i) {
-            if (!pattern[i] && energy[i] < void_e) {
-                void_e = energy[i];
-                void_idx = i;
-            }
-        }
-        if (void_idx < 0 || void_idx == tight_idx) {
-            pattern[tight_idx] = 1;
-            r_bn_splat_gaussian(energy, kernel, tight_idx & (N - 1), tight_idx / N, 1.0f);
-            break;
-        }
-        pattern[void_idx] = 1;
-        r_bn_splat_gaussian(energy, kernel, void_idx & (N - 1), void_idx / N, 1.0f);
-    }
-
-    memcpy(proto, pattern, (size_t)total);
-    memcpy(energy2, energy, (size_t)total * sizeof(float));
-
-    /* Phase 1: Remove initial ones from tightest cluster downward (ranks init_ones-1 .. 0) */
-    for (int r = init_ones - 1; r >= 0; --r) {
-        int best = -1;
-        float best_e = -1.0f;
-        for (int i = 0; i < total; ++i) {
-            if (pattern[i] && energy[i] > best_e) {
-                best_e = energy[i];
-                best = i;
-            }
-        }
-        if (best < 0) {
-            break;
-        }
-        pattern[best] = 0;
-        rank[best] = r;
-        r_bn_splat_gaussian(energy, kernel, best & (N - 1), best / N, -1.0f);
-    }
-
-    /* Phase 2: Insert into largest voids from init_ones up to total/2 */
-    memcpy(pattern, proto, (size_t)total);
-    memcpy(energy, energy2, (size_t)total * sizeof(float));
-    const int half = total / 2;
-    for (int r = init_ones; r < half; ++r) {
-        int best = -1;
-        float best_e = 1e30f;
-        for (int i = 0; i < total; ++i) {
-            if (!pattern[i] && energy[i] < best_e) {
-                best_e = energy[i];
-                best = i;
-            }
-        }
-        if (best < 0) {
-            break;
-        }
-        pattern[best] = 1;
-        rank[best] = r;
-        r_bn_splat_gaussian(energy, kernel, best & (N - 1), best / N, 1.0f);
-    }
-
-    /* Phase 3: Invert energy for remaining majority zeros (ranks half .. total-1) */
-    memset(energy, 0, (size_t)total * sizeof(float));
-    for (int i = 0; i < total; ++i) {
-        if (!pattern[i]) {
-            r_bn_splat_gaussian(energy, kernel, i & (N - 1), i / N, 1.0f);
-        }
-    }
-    for (int r = half; r < total; ++r) {
-        int best = -1;
-        float best_e = -1.0f;
-        for (int i = 0; i < total; ++i) {
-            if (!pattern[i] && energy[i] > best_e) {
-                best_e = energy[i];
-                best = i;
-            }
-        }
-        if (best < 0) {
-            break;
-        }
-        pattern[best] = 1;
-        rank[best] = r;
-        r_bn_splat_gaussian(energy, kernel, best & (N - 1), best / N, -1.0f);
-    }
-
     const float inv_total = 1.0f / (float)total;
     for (int i = 0; i < total; ++i) {
-        r_bn_table[i] = ((float)rank[i] + 0.5f) * inv_total;
+        r_bn_table[i] = ((float)k_bn64_ranks[i] + 0.5f) * inv_total;
     }
 
-    free(pattern);
-    free(proto);
-    free(rank);
-    free(energy);
-    free(energy2);
     r_bn_generated = true;
 }
 

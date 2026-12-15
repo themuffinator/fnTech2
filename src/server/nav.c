@@ -389,8 +389,18 @@ types:
 #define NAV_VERIFY(condition, error) \
     if (!(condition)) { Com_SetLastError(error); goto fail; }
 
+static inline bool nav_buf_read(void *dst, size_t n, const byte *raw, size_t len, size_t *pos)
+{
+    if (*pos > len || n > len - *pos) {
+        return false;
+    }
+    memcpy(dst, raw + *pos, n);
+    *pos += n;
+    return true;
+}
+
 #define NAV_VERIFY_READ(v) \
-    NAV_VERIFY(FS_Read(&v, sizeof(v), f) == sizeof(v), "bad data")
+    NAV_VERIFY(nav_buf_read(&(v), sizeof(v), nav_raw, nav_raw_len, &nav_raw_pos), "bad data")
 
 typedef struct nav_open_s {
     const nav_node_t  *node;
@@ -925,11 +935,15 @@ void Nav_Load(const char *map_name)
 
     Q_snprintf(nav_data.filename, sizeof(nav_data.filename), "bots/navigation/%s.nav", map_name);
 
-    qhandle_t f;
-    int64_t l = FS_OpenFile(nav_data.filename, &f, FS_MODE_READ);
-
-    if (l < 0)
+    byte *nav_raw = NULL;
+    int nav_len = FS_LoadFile(nav_data.filename, (void **)&nav_raw);
+    if (nav_len <= 0 || !nav_raw) {
+        if (nav_raw)
+            FS_FreeFile(nav_raw);
         return;
+    }
+    const size_t nav_raw_len = (size_t)nav_len;
+    size_t nav_raw_pos = 0;
 
     nav_data.loaded = true;
 
@@ -1072,7 +1086,7 @@ fail:
     Com_EPrintf("Couldn't load bot navigation file (%s): %s\n", nav_data.filename, Com_GetLastError());
     Nav_Unload();
 cleanup:
-    FS_CloseFile(f);
+    FS_FreeFile(nav_raw);
 }
 
 void Nav_Unload(void)
@@ -1445,34 +1459,54 @@ static void Nav_UpdateConditionalNode(nav_node_t *node)
 static void Nav_SetupEntities(void)
 {
     nav_data.setup_entities = true;
+    if (nav_data.num_edicts <= 0)
+        return;
+
+    /* Index first in-use map-spawned edict per modelindex in one O(E) pass. */
+    int max_model = 0;
+    for (int i = 0; i < nav_data.num_edicts; i++) {
+        if (nav_data.edicts[i].model > max_model)
+            max_model = nav_data.edicts[i].model;
+    }
+
+    edict_t **by_model = NULL;
+    if (max_model >= 0 && max_model < 16384) {
+        by_model = Z_Mallocz((size_t)(max_model + 1) * sizeof(*by_model));
+        for (int n = 0; n < ge->num_edicts; n++) {
+            edict_t *game_e = EDICT_NUM(n);
+            if (!game_e->inuse || !game_e->sv.classname || !*game_e->sv.classname)
+                continue;
+            int mi = game_e->s.modelindex;
+            if (mi >= 0 && mi <= max_model && !by_model[mi])
+                by_model[mi] = game_e;
+        }
+    }
 
     for (int i = 0; i < nav_data.num_edicts; i++) {
         nav_edict_t *e = &nav_data.edicts[i];
-
-        for (int n = 0; n < ge->num_edicts; n++) {
-            edict_t *game_e = EDICT_NUM(n);
-
-            if (!game_e->inuse)
-                continue;
-
-            if (game_e->s.modelindex != e->model)
-                continue;
-
-            // only map-spawned entities
-            if (!game_e->sv.classname || !*game_e->sv.classname)
-                continue;
-
+        edict_t *game_e = (by_model && e->model >= 0 && e->model <= max_model)
+            ? by_model[e->model] : NULL;
+        if (!game_e && !by_model) {
+            for (int n = 0; n < ge->num_edicts; n++) {
+                edict_t *cand = EDICT_NUM(n);
+                if (!cand->inuse || cand->s.modelindex != e->model ||
+                    !cand->sv.classname || !*cand->sv.classname)
+                    continue;
+                game_e = cand;
+                break;
+            }
+        }
+        if (game_e) {
             if (Q_strncasecmp(game_e->sv.classname, "func_", 5) &&
                 Q_strncasecmp(game_e->sv.classname, "trigger_", 8))
                 Com_WPrintf("Nav entity %i (of type %s) might not be safe as an entity\n", i, game_e->sv.classname);
-
             e->game_edict = game_e;
-            break;
-        }
-
-        if (!e->game_edict)
+        } else {
             Com_WPrintf("Nav entity %i appears to be missing (needs entity with model %i)\n", i, e->model);
+        }
     }
+
+    Z_Free(by_model);
 }
 
 void Nav_Frame(void)

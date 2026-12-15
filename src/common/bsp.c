@@ -1484,6 +1484,19 @@ static inline unsigned bsp_ctz32(uint32_t v)
 #endif
 }
 
+static void bsp_build_pvs_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
+    const size_t rowsize = job->rowsize;
+    visrow_t row;
+    (void)ctx;
+
+    for (uint32_t cluster = begin; cluster < end; cluster++) {
+        BSP_ClusterVis(job->bsp, &row, (int)cluster, DVIS_PVS);
+        memcpy(job->pvs_matrix + rowsize * cluster, row.b, rowsize);
+    }
+}
+
 static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
 {
     bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
@@ -1842,11 +1855,24 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         if (rowsize <= SIZE_MAX / numclusters && rowsize * numclusters <= max_dense_bytes) {
             size_t matrix_size = rowsize * numclusters;
             byte *pvs_matrix = Z_Malloc(matrix_size);
-            visrow_t row;
 
-            for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
-                BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
-                memcpy(pvs_matrix + rowsize * cluster, row.b, rowsize);
+            if (bsp->vis->numclusters >= 256u && Jobs_IsThreaded()) {
+                bsp_pvs2_job_t pvs_job = {
+                    .bsp = bsp,
+                    .pvs_matrix = pvs_matrix,
+                    .pvs2_matrix = NULL,
+                    .rowsize = rowsize,
+                    .numclusters = bsp->vis->numclusters,
+                };
+                Jobs_ParallelFor("bsp_pvs", bsp->vis->numclusters, 32u,
+                                 JOB_PRIORITY_HIGH, bsp_build_pvs_range,
+                                 &pvs_job, NULL);
+            } else {
+                visrow_t row;
+                for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
+                    BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
+                    memcpy(pvs_matrix + rowsize * cluster, row.b, rowsize);
+                }
             }
             bsp->pvs_matrix = pvs_matrix;
 

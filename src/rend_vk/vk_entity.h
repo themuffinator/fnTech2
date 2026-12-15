@@ -19,6 +19,7 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx);
 
 void VK_Entity_BeginRegistration(void);
 void VK_Entity_EndRegistration(void);
+void VK_Entity_OnImageEvicted(qhandle_t handle);
 qhandle_t VK_Entity_RegisterModel(const char *name);
 bool VK_Entity_ModelBounds(qhandle_t handle, const entity_t *ent,
                            vec3_t local_mins, vec3_t local_maxs);

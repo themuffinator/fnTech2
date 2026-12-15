@@ -57,6 +57,9 @@ struct ExtractedBspGeometry {
 /* Parse Quake II BSP entity lump text into structured records */
 void ParseBspEntities(const char *entityString, std::vector<MapEntityRecord> &outEntities);
 
+/* Compute deterministic 64-bit cache hash from BSP metadata without clipping windings. */
+uint64_t ComputeBspGeometryHash(const bot_bsp_world_view_t &world);
+
 /*
  * Convert worldspawn BSP brushes (model_index == 0) into watertight Recast
  * triangles via exact convex half-space clipping, extract water/slime/lava/ladder

@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #ifndef FNTECH2_JOBS_TEST_ONLY
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/jobs.h"
 #endif
 
 #include <math.h>
@@ -726,6 +727,142 @@ bool R_ModelSubdiv_Apply(const r_subdiv_vertex_t *in_verts,
     return true;
 }
 
+typedef struct {
+    uint32_t a, b, mid;
+    bool     is_crease;
+} r_mf_edge_rec_t;
+
+typedef struct {
+    const r_subdiv_vertex_t *in_frames;
+    const uint32_t          *in_indices;
+    const uint32_t          *weld_id;
+    const vec3_t            *smooth_n0;
+    const r_mf_edge_rec_t   *new_edges;
+    r_subdiv_vertex_t       *vframes;
+    uint32_t                 in_num_verts;
+    uint32_t                 vcount;
+    uint32_t                 tri_count;
+    uint32_t                 new_edge_count;
+    float                    crease_cos;
+    bool                     has_skinning;
+} r_mf_subdiv_job_t;
+
+static void r_mf_subdiv_frame_range(void *user, uint32_t begin, uint32_t end)
+{
+    const r_mf_subdiv_job_t *j = (const r_mf_subdiv_job_t *)user;
+    vec3_t *acc_norm = (vec3_t *)malloc((size_t)j->in_num_verts * sizeof(vec3_t));
+    vec3_t *frame_sn = (vec3_t *)malloc((size_t)j->in_num_verts * sizeof(vec3_t));
+    if (!acc_norm || !frame_sn) {
+        free(acc_norm);
+        free(frame_sn);
+        return;
+    }
+
+    for (uint32_t f = begin; f < end; ++f) {
+        const r_subdiv_vertex_t *src = &j->in_frames[(size_t)f * (size_t)j->in_num_verts];
+        r_subdiv_vertex_t *dst = &j->vframes[(size_t)f * (size_t)j->vcount];
+        memcpy(dst, src, (size_t)j->in_num_verts * sizeof(r_subdiv_vertex_t));
+        if (j->has_skinning) {
+            for (uint32_t vi = 0; vi < j->in_num_verts; ++vi) {
+                r_subdiv_sanitize_vertex_skinning(&dst[vi]);
+            }
+        }
+
+        const vec3_t *sn = j->smooth_n0;
+        if (f > 0) {
+            memset(acc_norm, 0, (size_t)j->in_num_verts * sizeof(vec3_t));
+            for (uint32_t t = 0; t < j->tri_count; ++t) {
+                uint32_t i0 = j->in_indices[t * 3u + 0u];
+                uint32_t i1 = j->in_indices[t * 3u + 1u];
+                uint32_t i2 = j->in_indices[t * 3u + 2u];
+                vec3_t e1, e2, fn;
+                VectorSubtract(src[i1].pos, src[i0].pos, e1);
+                VectorSubtract(src[i2].pos, src[i0].pos, e2);
+                CrossProduct(e1, e2, fn);
+                VectorAdd(acc_norm[j->weld_id[i0]], fn, acc_norm[j->weld_id[i0]]);
+                VectorAdd(acc_norm[j->weld_id[i1]], fn, acc_norm[j->weld_id[i1]]);
+                VectorAdd(acc_norm[j->weld_id[i2]], fn, acc_norm[j->weld_id[i2]]);
+            }
+            for (uint32_t i = 0; i < j->in_num_verts; ++i) {
+                if (j->weld_id[i] != i) {
+                    continue;
+                }
+                vec3_t wn;
+                VectorCopy(acc_norm[i], wn);
+                float len = VectorLength(wn);
+                if (isfinite(len) && len > 1e-6f) VectorScale(wn, 1.0f / len, frame_sn[i]);
+                else {
+                    VectorCopy(src[i].normal, wn);
+                    float nl = VectorLength(wn);
+                    if (isfinite(nl) && nl > 1e-6f) VectorScale(wn, 1.0f / nl, frame_sn[i]);
+                    else VectorSet(frame_sn[i], 0.0f, 0.0f, 1.0f);
+                }
+            }
+            for (uint32_t i = 0; i < j->in_num_verts; ++i) {
+                uint32_t w = j->weld_id[i];
+                if (w != i) {
+                    VectorCopy(frame_sn[w], frame_sn[i]);
+                }
+            }
+            sn = frame_sn;
+        }
+
+        for (uint32_t ei = 0; ei < j->new_edge_count; ++ei) {
+            const r_mf_edge_rec_t *er = &j->new_edges[ei];
+            const r_subdiv_vertex_t *va = &src[er->a];
+            const r_subdiv_vertex_t *vb = &src[er->b];
+            const vec3_t *pa = &src[j->weld_id[er->a]].pos;
+            const vec3_t *pb = &src[j->weld_id[er->b]].pos;
+            const vec3_t *na = &sn[er->a];
+            const vec3_t *nb = &sn[er->b];
+
+            vec3_t mid_lin;
+            for (int k = 0; k < 3; ++k) {
+                mid_lin[k] = 0.5f * ((*pa)[k] + (*pb)[k]);
+            }
+            r_subdiv_vertex_t mv;
+            memset(&mv, 0, sizeof(mv));
+            float ndot = DotProduct(*na, *nb);
+            if (er->is_crease || ndot < j->crease_cos || ndot > 0.9995f) {
+                VectorCopy(mid_lin, mv.pos);
+            } else {
+                vec3_t d_a, d_b, p_a, p_b;
+                VectorSubtract(mid_lin, *pa, d_a);
+                VectorSubtract(mid_lin, *pb, d_b);
+                VectorMA(mid_lin, -DotProduct(d_a, *na), *na, p_a);
+                VectorMA(mid_lin, -DotProduct(d_b, *nb), *nb, p_b);
+                for (int k = 0; k < 3; ++k) {
+                    float phong = 0.5f * (p_a[k] + p_b[k]);
+                    mv.pos[k] = mid_lin[k] * (1.0f - R_SUBDIV_PHONG_ALPHA) +
+                                phong * R_SUBDIV_PHONG_ALPHA;
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                mv.normal[k] = va->normal[k] + vb->normal[k];
+            }
+            if (VectorLength(mv.normal) > 1e-6f) VectorNormalize(mv.normal);
+            else VectorCopy(va->normal, mv.normal);
+            mv.uv[0] = 0.5f * (va->uv[0] + vb->uv[0]);
+            mv.uv[1] = 0.5f * (va->uv[1] + vb->uv[1]);
+            if (j->has_skinning) {
+                r_subdiv_blend_skinning(va, vb, mv.joints, mv.weights);
+            }
+            dst[er->mid] = mv;
+        }
+    }
+
+    free(acc_norm);
+    free(frame_sn);
+}
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static void r_mf_subdiv_job_cb(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    (void)ctx;
+    r_mf_subdiv_frame_range(user, begin, end);
+}
+#endif
+
 static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
                                      uint32_t num_frames,
                                      uint32_t in_num_verts,
@@ -811,11 +948,6 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
     }
 
     /* 2. Build deterministic midpoint edge list & subdivided index buffer ONCE */
-    typedef struct {
-        uint32_t a, b, mid;
-        bool     is_crease;
-    } r_mf_edge_rec_t;
-
     const uint32_t max_new_edges = tri_count * 3u;
     size_t edges_bytes = 0, ibuf_bytes = 0;
     if (!r_subdiv_mul_size((size_t)max_new_edges, sizeof(r_mf_edge_rec_t), &edges_bytes) ||
@@ -916,111 +1048,38 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
         return false;
     }
     r_subdiv_vertex_t *vframes = (r_subdiv_vertex_t *)malloc(vframes_bytes);
-    vec3_t *acc_norm = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
-    vec3_t *frame_sn = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
-    if (!vframes || !acc_norm || !frame_sn) {
+    if (!vframes) {
         free(weld_id); free(smooth_n0); free(new_edges); free(ibuf);
-        free(vframes); free(acc_norm); free(frame_sn);
         return false;
     }
 
-    for (uint32_t f = 0; f < num_frames; ++f) {
-        const r_subdiv_vertex_t *src = &in_frames[(size_t)f * (size_t)in_num_verts];
-        r_subdiv_vertex_t *dst = &vframes[(size_t)f * (size_t)vcount];
-        memcpy(dst, src, (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
-        if (has_skinning) {
-            for (uint32_t vi = 0; vi < in_num_verts; ++vi) {
-                r_subdiv_sanitize_vertex_skinning(&dst[vi]);
-            }
-        }
-
-        const vec3_t *sn = smooth_n0;
-        if (f > 0) {
-            memset(acc_norm, 0, (size_t)in_num_verts * sizeof(vec3_t));
-            for (uint32_t t = 0; t < tri_count; ++t) {
-                uint32_t i0 = in_indices[t * 3u + 0u];
-                uint32_t i1 = in_indices[t * 3u + 1u];
-                uint32_t i2 = in_indices[t * 3u + 2u];
-                vec3_t e1, e2, fn;
-                VectorSubtract(src[i1].pos, src[i0].pos, e1);
-                VectorSubtract(src[i2].pos, src[i0].pos, e2);
-                CrossProduct(e1, e2, fn);
-                VectorAdd(acc_norm[weld_id[i0]], fn, acc_norm[weld_id[i0]]);
-                VectorAdd(acc_norm[weld_id[i1]], fn, acc_norm[weld_id[i1]]);
-                VectorAdd(acc_norm[weld_id[i2]], fn, acc_norm[weld_id[i2]]);
-            }
-            for (uint32_t i = 0; i < in_num_verts; ++i) {
-                if (weld_id[i] != i) {
-                    continue;
-                }
-                vec3_t wn;
-                VectorCopy(acc_norm[i], wn);
-                float len = VectorLength(wn);
-                if (isfinite(len) && len > 1e-6f) VectorScale(wn, 1.0f / len, frame_sn[i]);
-                else {
-                    VectorCopy(src[i].normal, wn);
-                    float nl = VectorLength(wn);
-                    if (isfinite(nl) && nl > 1e-6f) VectorScale(wn, 1.0f / nl, frame_sn[i]);
-                    else VectorSet(frame_sn[i], 0.0f, 0.0f, 1.0f);
-                }
-            }
-            for (uint32_t i = 0; i < in_num_verts; ++i) {
-                uint32_t w = weld_id[i];
-                if (w != i) {
-                    VectorCopy(frame_sn[w], frame_sn[i]);
-                }
-            }
-            sn = frame_sn;
-        }
-
-        for (uint32_t ei = 0; ei < new_edge_count; ++ei) {
-            const r_mf_edge_rec_t *er = &new_edges[ei];
-            const r_subdiv_vertex_t *va = &src[er->a];
-            const r_subdiv_vertex_t *vb = &src[er->b];
-            const vec3_t *pa = &src[weld_id[er->a]].pos;
-            const vec3_t *pb = &src[weld_id[er->b]].pos;
-            const vec3_t *na = &sn[er->a];
-            const vec3_t *nb = &sn[er->b];
-
-            vec3_t mid_lin;
-            for (int k = 0; k < 3; ++k) {
-                mid_lin[k] = 0.5f * ((*pa)[k] + (*pb)[k]);
-            }
-            r_subdiv_vertex_t mv;
-            memset(&mv, 0, sizeof(mv));
-            if (er->is_crease || DotProduct(*na, *nb) < crease_cos || DotProduct(*na, *nb) > 0.9995f) {
-                VectorCopy(mid_lin, mv.pos);
-            } else {
-                vec3_t d_a, d_b, p_a, p_b;
-                VectorSubtract(mid_lin, *pa, d_a);
-                VectorSubtract(mid_lin, *pb, d_b);
-                VectorMA(mid_lin, -DotProduct(d_a, *na), *na, p_a);
-                VectorMA(mid_lin, -DotProduct(d_b, *nb), *nb, p_b);
-                for (int k = 0; k < 3; ++k) {
-                    float phong = 0.5f * (p_a[k] + p_b[k]);
-                    mv.pos[k] = mid_lin[k] * (1.0f - R_SUBDIV_PHONG_ALPHA) +
-                                phong * R_SUBDIV_PHONG_ALPHA;
-                }
-            }
-            for (int k = 0; k < 3; ++k) {
-                mv.normal[k] = va->normal[k] + vb->normal[k];
-            }
-            if (VectorLength(mv.normal) > 1e-6f) VectorNormalize(mv.normal);
-            else VectorCopy(va->normal, mv.normal);
-            mv.uv[0] = 0.5f * (va->uv[0] + vb->uv[0]);
-            mv.uv[1] = 0.5f * (va->uv[1] + vb->uv[1]);
-            if (has_skinning) {
-                r_subdiv_blend_skinning(va, vb, mv.joints, mv.weights);
-            }
-            dst[er->mid] = mv;
-        }
+    r_mf_subdiv_job_t mf_job = {
+        .in_frames      = in_frames,
+        .in_indices     = in_indices,
+        .weld_id        = weld_id,
+        .smooth_n0      = smooth_n0,
+        .new_edges      = new_edges,
+        .vframes        = vframes,
+        .in_num_verts   = in_num_verts,
+        .vcount         = vcount,
+        .tri_count      = tri_count,
+        .new_edge_count = new_edge_count,
+        .crease_cos     = crease_cos,
+        .has_skinning   = has_skinning,
+    };
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (Jobs_IsThreaded() && num_frames >= 8u) {
+        Jobs_ParallelFor("model_subdiv_mf", num_frames, 4u, JOB_PRIORITY_NORMAL,
+                         r_mf_subdiv_job_cb, &mf_job, NULL);
+    } else
+#endif
+    {
+        r_mf_subdiv_frame_range(&mf_job, 0u, num_frames);
     }
 
     free(weld_id);
     free(smooth_n0);
     free(new_edges);
-    free(acc_norm);
-    free(frame_sn);
 
     *out_frames = vframes;
     *out_num_verts = vcount;

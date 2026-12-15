@@ -1087,11 +1087,46 @@ static void AL_EnsureDefaultReverbEnvironments(void)
                                   &s_num_default_reverb_environments);
 }
 
+static bool AL_VfsHasExtCached(const char *ext, uint64_t *cached_gen, bool *cached_present)
+{
+    const uint64_t gen = FS_GetGeneration();
+    if (*cached_gen != gen) {
+        static const char *const dirs[] = { "maps", "sound" };
+        bool found = false;
+        for (size_t i = 0; i < q_countof(dirs) && !found; i++) {
+            int count = 0;
+            void **list = FS_ListFiles(dirs[i], ext, FS_SEARCH_RECURSIVE, &count);
+            if (list && count > 0)
+                found = true;
+            if (list)
+                FS_FreeList(list);
+        }
+        *cached_present = found;
+        *cached_gen = gen;
+    }
+    return *cached_present;
+}
+
 static void AL_LoadReverbEnvironments(void)
 {
+    static uint64_t s_env_fs_gen = UINT64_MAX;
+    static bool     s_env_present = false;
+
     AL_FreeReverbEnvironments(s_map_reverb_environments, s_num_map_reverb_environments);
     s_map_reverb_environments = NULL;
     s_num_map_reverb_environments = 0;
+
+    if (al_reverb && !al_reverb->integer) {
+        s_reverb_environments = NULL;
+        s_num_reverb_environments = 0;
+        return;
+    }
+
+    if (!AL_VfsHasExtCached(".environments", &s_env_fs_gen, &s_env_present)) {
+        s_reverb_environments = NULL;
+        s_num_reverb_environments = 0;
+        return;
+    }
 
     AL_EnsureDefaultReverbEnvironments();
 
@@ -1121,6 +1156,9 @@ static void AL_LoadReverbEnvironments(void)
 
 static void AL_LoadAudioZones(void)
 {
+    static uint64_t s_azb_fs_gen = UINT64_MAX;
+    static bool     s_azb_present = false;
+
     AZB_FreeSet(&s_azb_set);
     s_azb_loaded = false;
     s_azb_active = false;
@@ -1129,6 +1167,12 @@ static void AL_LoadAudioZones(void)
     s_azb_last_portal_blend = 0.0f;
     s_azb_pos_valid = false;
     s_azb_path[0] = '\0';
+
+    if (s_alAudioZones && !s_alAudioZones->integer)
+        return;
+
+    if (!AL_VfsHasExtCached(".azb", &s_azb_fs_gen, &s_azb_present))
+        return;
 
     char mapname[MAX_QPATH];
     mapname[0] = '\0';
@@ -1150,8 +1194,6 @@ static void AL_LoadAudioZones(void)
     Q_snprintf(candidates[2], sizeof(candidates[2]), "sound/zones/%s.azb", mapname);
 
     for (size_t i = 0; i < q_countof(candidates); i++) {
-        if (!FS_FileExists(candidates[i]))
-            continue;
         void *buf = NULL;
         int len = FS_LoadFile(candidates[i], &buf);
         if (len <= 0 || !buf) {
@@ -1488,14 +1530,22 @@ static bool AL_Init(void)
         goto fail1;
     }
 
-    s_srcnums = Z_TagMalloc(sizeof(*s_srcnums) * s_maxchannels, TAG_SOUND);
+    s_srcnums = Z_TagMallocz(sizeof(*s_srcnums) * s_maxchannels, TAG_SOUND);
 
-    for (i = 0; i < s_maxchannels; i++) {
-        qalGenSources(1, &s_srcnums[i]);
-        if (qalGetError() != AL_NO_ERROR) {
-            break;
+    qalGetError();
+    qalGenSources(s_maxchannels, s_srcnums);
+    if (qalGetError() == AL_NO_ERROR) {
+        i = s_maxchannels;
+        s_numalsources = s_maxchannels;
+    } else {
+        for (i = 0; i < s_maxchannels; i++) {
+            s_srcnums[i] = 0;
+            qalGenSources(1, &s_srcnums[i]);
+            if (qalGetError() != AL_NO_ERROR) {
+                break;
+            }
+            s_numalsources++;
         }
-        s_numalsources++;
     }
 
     if (s_numalsources != s_maxchannels)

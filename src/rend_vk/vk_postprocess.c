@@ -231,6 +231,10 @@ typedef struct {
     VkPipeline dof_pipeline;
     VkPipeline crt_pipeline;
     VkPipeline auto_exposure_pipeline;
+    bool auto_exposure_pipe_attempted;
+    bool bloom_pipes_attempted;
+    bool dof_pipes_attempted;
+    bool crt_pipe_attempted;
     VkRenderPass working_render_pass;
     VkRenderPass bloom_render_pass;
     VkRenderPass bloom_upsample_render_pass;
@@ -2479,6 +2483,10 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
                           vk_postprocess.auto_exposure_pipeline, NULL);
         vk_postprocess.auto_exposure_pipeline = VK_NULL_HANDLE;
     }
+    vk_postprocess.auto_exposure_pipe_attempted = false;
+    vk_postprocess.bloom_pipes_attempted = false;
+    vk_postprocess.dof_pipes_attempted = false;
+    vk_postprocess.crt_pipe_attempted = false;
     VK_PostProcess_DestroyAllExternalDescriptors();
     VK_PostProcess_DestroyAutoExposureImages();
     VK_PostProcess_DestroyTemporalHistImage();
@@ -2557,27 +2565,16 @@ void VK_PostProcess_RefreshSceneResources(vk_context_t *ctx)
     VK_PostProcess_UpdateDirectSceneKernelDescriptors(ctx);
 }
 
-bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
+static bool VK_PostProcess_CreateFullscreenPipeline(
+    vk_context_t *ctx, const uint32_t *frag_code, size_t frag_size,
+    VkPipelineLayout layout, VkRenderPass render_pass, bool alpha_blend,
+    VkPipeline *out_pipeline, const char *label)
 {
-    if (!vk_postprocess.initialized || !ctx ||
-        !ctx->presentation_load_render_pass) {
+    if (!ctx || !ctx->device || !render_pass || !layout || !out_pipeline) {
         return false;
     }
-    VK_PostProcess_DestroySwapchainResources(ctx);
-
-    enum {
-        VK_BLOOM_SHADER_PREFILTER,
-        VK_BLOOM_SHADER_DOWNSAMPLE,
-        VK_BLOOM_SHADER_UPSAMPLE,
-        VK_BLOOM_SHADER_BLUR_X,
-        VK_BLOOM_SHADER_BLUR_Y,
-        VK_BLOOM_SHADER_COUNT,
-    };
     VkShaderModule vert_shader = VK_NULL_HANDLE;
     VkShaderModule frag_shader = VK_NULL_HANDLE;
-    VkShaderModule bloom_frag_shaders[VK_BLOOM_SHADER_COUNT] = { 0 };
-    VkShaderModule dof_frag_shader = VK_NULL_HANDLE;
-    VkShaderModule crt_frag_shader = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo vert_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = vk_postprocess_vert_spv_size,
@@ -2585,126 +2582,18 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
     };
     if (!VK_PostProcess_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL,
                                                    &vert_shader),
-                              "vkCreateShaderModule(final postprocess vert)")) {
+                              "vkCreateShaderModule(postprocess vert)")) {
         return false;
     }
     VkShaderModuleCreateInfo frag_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = vk_postprocess_frag_spv_size,
-        .pCode = vk_postprocess_frag_spv,
+        .codeSize = frag_size,
+        .pCode = frag_code,
     };
     if (!VK_PostProcess_Check(vkCreateShaderModule(ctx->device, &frag_info, NULL,
                                                    &frag_shader),
-                              "vkCreateShaderModule(final postprocess frag)")) {
+                              "vkCreateShaderModule(postprocess frag)")) {
         vkDestroyShaderModule(ctx->device, vert_shader, NULL);
-        return false;
-    }
-    const size_t bloom_frag_sizes[VK_BLOOM_SHADER_COUNT] = {
-        vk_bloom_prefilter_frag_spv_size,
-        vk_bloom_downsample_frag_spv_size,
-        vk_bloom_upsample_frag_spv_size,
-        vk_bloom_blur_x_frag_spv_size,
-        vk_bloom_blur_y_frag_spv_size,
-    };
-    const uint32_t *const bloom_frag_codes[VK_BLOOM_SHADER_COUNT] = {
-        vk_bloom_prefilter_frag_spv,
-        vk_bloom_downsample_frag_spv,
-        vk_bloom_upsample_frag_spv,
-        vk_bloom_blur_x_frag_spv,
-        vk_bloom_blur_y_frag_spv,
-    };
-    for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
-        VkShaderModuleCreateInfo bloom_frag_info = {
-            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = bloom_frag_sizes[i],
-            .pCode = bloom_frag_codes[i],
-        };
-        if (!VK_PostProcess_Check(
-                vkCreateShaderModule(ctx->device, &bloom_frag_info, NULL,
-                                     &bloom_frag_shaders[i]),
-                "vkCreateShaderModule(bloom stage)")) {
-            for (uint32_t destroy = 0; destroy < VK_BLOOM_SHADER_COUNT;
-                 ++destroy) {
-                if (bloom_frag_shaders[destroy]) {
-                    vkDestroyShaderModule(ctx->device,
-                                          bloom_frag_shaders[destroy], NULL);
-                }
-            }
-            vkDestroyShaderModule(ctx->device, vert_shader, NULL);
-            vkDestroyShaderModule(ctx->device, frag_shader, NULL);
-            return false;
-        }
-    }
-    vk_postprocess.bloom_format = VK_PostProcess_SelectBloomFormat(ctx);
-    vk_postprocess.dof_coc_format = VK_PostProcess_SelectDofCocFormat(ctx);
-    vk_postprocess.dof_half_format = VK_PostProcess_SelectDofHalfFormat(ctx);
-    const bool bloom_render_passes_ok =
-        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED ||
-        (VK_PostProcess_CreateColorRenderPass(
-             ctx, vk_postprocess.bloom_format,
-             VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-             &vk_postprocess.bloom_render_pass,
-             "vkCreateRenderPass(bloom)") &&
-         VK_PostProcess_CreateColorRenderPass(
-             ctx, vk_postprocess.bloom_format,
-             VK_ATTACHMENT_LOAD_OP_LOAD,
-             &vk_postprocess.bloom_upsample_render_pass,
-             "vkCreateRenderPass(bloom upsample)"));
-    if (!VK_PostProcess_CreateColorRenderPass(
-            ctx, VK_PostProcess_WorkingFormat(),
-            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            &vk_postprocess.working_render_pass,
-            "vkCreateRenderPass(working)") ||
-        !bloom_render_passes_ok ||
-        !VK_PostProcess_CreateColorRenderPass(
-            ctx, vk_postprocess.dof_coc_format,
-            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            &vk_postprocess.dof_coc_render_pass,
-            "vkCreateRenderPass(DOF CoC)") ||
-        !VK_PostProcess_CreateColorRenderPass(
-            ctx, vk_postprocess.dof_half_format,
-            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            &vk_postprocess.dof_half_render_pass,
-            "vkCreateRenderPass(DOF half)")) {
-        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
-        vkDestroyShaderModule(ctx->device, frag_shader, NULL);
-        for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
-            vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
-        }
-        VK_PostProcess_DestroySwapchainResources(ctx);
-        return false;
-    }
-    VkShaderModuleCreateInfo dof_frag_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = vk_dof_frag_spv_size,
-        .pCode = vk_dof_frag_spv,
-    };
-    if (!VK_PostProcess_Check(vkCreateShaderModule(ctx->device, &dof_frag_info,
-                                                   NULL, &dof_frag_shader),
-                              "vkCreateShaderModule(DOF frag)")) {
-        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
-        vkDestroyShaderModule(ctx->device, frag_shader, NULL);
-        for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
-            vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
-        }
-        VK_PostProcess_DestroySwapchainResources(ctx);
-        return false;
-    }
-    VkShaderModuleCreateInfo crt_frag_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = vk_crt_frag_spv_size,
-        .pCode = vk_crt_frag_spv,
-    };
-    if (!VK_PostProcess_Check(vkCreateShaderModule(ctx->device, &crt_frag_info,
-                                                   NULL, &crt_frag_shader),
-                              "vkCreateShaderModule(CRT frag)")) {
-        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
-        vkDestroyShaderModule(ctx->device, frag_shader, NULL);
-        for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
-            vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
-        }
-        vkDestroyShaderModule(ctx->device, dof_frag_shader, NULL);
-        VK_PostProcess_DestroySwapchainResources(ctx);
         return false;
     }
 
@@ -2752,7 +2641,13 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         .depthCompareOp = VK_COMPARE_OP_ALWAYS,
     };
     VkPipelineColorBlendAttachmentState blend_attachment = {
-        .blendEnable = VK_FALSE,
+        .blendEnable = alpha_blend ? VK_TRUE : VK_FALSE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
                           VK_COLOR_COMPONENT_G_BIT |
                           VK_COLOR_COMPONENT_B_BIT |
@@ -2784,136 +2679,190 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         .pDepthStencilState = &depth_stencil,
         .pColorBlendState = &blend,
         .pDynamicState = &dynamic,
-        .layout = vk_postprocess.pipeline_layout,
-        .renderPass = ctx->presentation_load_render_pass,
+        .layout = layout,
+        .renderPass = render_pass,
         .subpass = 0,
     };
-    bool created = VK_PostProcess_Check(
+    bool ok = VK_PostProcess_Check(
         vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                  &pipeline_info, NULL,
-                                  &vk_postprocess.final_pipeline),
-        "vkCreateGraphicsPipelines(final postprocess)");
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.working_render_pass;
-        stages[1].module = frag_shader;
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.auto_exposure_pipeline),
-            "vkCreateGraphicsPipelines(auto exposure)");
-    }
-    if (created && vk_postprocess.bloom_render_pass &&
-        vk_postprocess.bloom_upsample_render_pass) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-        stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_PREFILTER];
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.bloom_prefilter_pipeline),
-            "vkCreateGraphicsPipelines(bloom prefilter)");
-        if (created) {
-            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_DOWNSAMPLE];
-            created = VK_PostProcess_Check(
-                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                          &pipeline_info, NULL,
-                                          &vk_postprocess.bloom_downsample_pipeline),
-                "vkCreateGraphicsPipelines(bloom downsample)");
-        }
-        if (created) {
-            VkPipelineColorBlendAttachmentState upsample_blend_attachment = {
-                .blendEnable = VK_TRUE,
-                .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-                .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-                .colorBlendOp = VK_BLEND_OP_ADD,
-                .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-                .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
-                .alphaBlendOp = VK_BLEND_OP_ADD,
-                .colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
-                                  VK_COLOR_COMPONENT_G_BIT |
-                                  VK_COLOR_COMPONENT_B_BIT |
-                                  VK_COLOR_COMPONENT_A_BIT,
-            };
-            VkPipelineColorBlendStateCreateInfo upsample_blend = {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-                .attachmentCount = 1,
-                .pAttachments = &upsample_blend_attachment,
-            };
-            pipeline_info.renderPass = vk_postprocess.bloom_upsample_render_pass;
-            pipeline_info.pColorBlendState = &upsample_blend;
-            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_UPSAMPLE];
-            created = VK_PostProcess_Check(
-                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                          &pipeline_info, NULL,
-                                          &vk_postprocess.bloom_upsample_pipeline),
-                "vkCreateGraphicsPipelines(bloom upsample)");
-            pipeline_info.pColorBlendState = &blend;
-        }
-        if (created) {
-            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_X];
-            created = VK_PostProcess_Check(
-                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                          &pipeline_info, NULL,
-                                          &vk_postprocess.bloom_blur_x_pipeline),
-                "vkCreateGraphicsPipelines(bloom blur X)");
-        }
-        if (created) {
-            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_Y];
-            created = VK_PostProcess_Check(
-                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                          &pipeline_info, NULL,
-                                          &vk_postprocess.bloom_blur_y_pipeline),
-                "vkCreateGraphicsPipelines(bloom blur Y)");
-        }
-    }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.dof_coc_render_pass;
-        stages[1].module = dof_frag_shader;
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.dof_coc_pipeline),
-            "vkCreateGraphicsPipelines(DOF CoC)");
-    }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.dof_half_render_pass;
-        stages[1].module = dof_frag_shader;
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.dof_half_pipeline),
-            "vkCreateGraphicsPipelines(DOF half)");
-    }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.working_render_pass;
-        stages[1].module = dof_frag_shader;
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.dof_pipeline),
-            "vkCreateGraphicsPipelines(DOF combine)");
-    }
-    if (created) {
-        pipeline_info.layout = vk_postprocess.crt_pipeline_layout;
-        pipeline_info.renderPass = ctx->presentation_load_render_pass;
-        stages[1].module = crt_frag_shader;
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.crt_pipeline),
-            "vkCreateGraphicsPipelines(CRT)");
-        pipeline_info.layout = vk_postprocess.pipeline_layout;
-    }
+                                  &pipeline_info, NULL, out_pipeline),
+        label);
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
-    for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
-        vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
+    return ok;
+}
+
+static void VK_PostProcess_EnsureAutoExposurePipeline(void)
+{
+    if (vk_postprocess.auto_exposure_pipeline || vk_postprocess.auto_exposure_pipe_attempted ||
+        !vk_postprocess.swapchain_ready || !vk_postprocess.ctx) {
+        return;
     }
-    vkDestroyShaderModule(ctx->device, dof_frag_shader, NULL);
-    vkDestroyShaderModule(ctx->device, crt_frag_shader, NULL);
-    if (!created) {
+    vk_postprocess.auto_exposure_pipe_attempted = true;
+    (void)VK_PostProcess_CreateFullscreenPipeline(
+        vk_postprocess.ctx, vk_postprocess_frag_spv, vk_postprocess_frag_spv_size,
+        vk_postprocess.pipeline_layout, vk_postprocess.working_render_pass, false,
+        &vk_postprocess.auto_exposure_pipeline,
+        "vkCreateGraphicsPipelines(auto exposure)");
+}
+
+static void VK_PostProcess_EnsureBloomPipelines(void)
+{
+    if (vk_postprocess.bloom_pipes_attempted || !vk_postprocess.swapchain_ready ||
+        !vk_postprocess.ctx || !vk_postprocess.bloom_render_pass ||
+        !vk_postprocess.bloom_upsample_render_pass) {
+        return;
+    }
+    vk_postprocess.bloom_pipes_attempted = true;
+    vk_context_t *ctx = vk_postprocess.ctx;
+    bool ok =
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_bloom_prefilter_frag_spv, vk_bloom_prefilter_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.bloom_render_pass, false,
+            &vk_postprocess.bloom_prefilter_pipeline,
+            "vkCreateGraphicsPipelines(bloom prefilter)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_bloom_downsample_frag_spv, vk_bloom_downsample_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.bloom_render_pass, false,
+            &vk_postprocess.bloom_downsample_pipeline,
+            "vkCreateGraphicsPipelines(bloom downsample)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_bloom_upsample_frag_spv, vk_bloom_upsample_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.bloom_upsample_render_pass, true,
+            &vk_postprocess.bloom_upsample_pipeline,
+            "vkCreateGraphicsPipelines(bloom upsample)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_bloom_blur_x_frag_spv, vk_bloom_blur_x_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.bloom_render_pass, false,
+            &vk_postprocess.bloom_blur_x_pipeline,
+            "vkCreateGraphicsPipelines(bloom blur X)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_bloom_blur_y_frag_spv, vk_bloom_blur_y_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.bloom_render_pass, false,
+            &vk_postprocess.bloom_blur_y_pipeline,
+            "vkCreateGraphicsPipelines(bloom blur Y)");
+    if (!ok) {
+        VkPipeline *pipes[5] = {
+            &vk_postprocess.bloom_prefilter_pipeline,
+            &vk_postprocess.bloom_downsample_pipeline,
+            &vk_postprocess.bloom_upsample_pipeline,
+            &vk_postprocess.bloom_blur_x_pipeline,
+            &vk_postprocess.bloom_blur_y_pipeline,
+        };
+        for (uint32_t i = 0; i < 5u; ++i) {
+            if (*pipes[i]) {
+                vkDestroyPipeline(ctx->device, *pipes[i], NULL);
+                *pipes[i] = VK_NULL_HANDLE;
+            }
+        }
+    }
+}
+
+static void VK_PostProcess_EnsureDofPipelines(void)
+{
+    if (vk_postprocess.dof_pipes_attempted || !vk_postprocess.swapchain_ready ||
+        !vk_postprocess.ctx) {
+        return;
+    }
+    vk_postprocess.dof_pipes_attempted = true;
+    vk_context_t *ctx = vk_postprocess.ctx;
+    bool ok =
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_dof_frag_spv, vk_dof_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.dof_coc_render_pass, false,
+            &vk_postprocess.dof_coc_pipeline,
+            "vkCreateGraphicsPipelines(DOF CoC)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_dof_frag_spv, vk_dof_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.dof_half_render_pass, false,
+            &vk_postprocess.dof_half_pipeline,
+            "vkCreateGraphicsPipelines(DOF half)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_dof_frag_spv, vk_dof_frag_spv_size,
+            vk_postprocess.pipeline_layout, vk_postprocess.working_render_pass, false,
+            &vk_postprocess.dof_pipeline,
+            "vkCreateGraphicsPipelines(DOF combine)");
+    if (!ok) {
+        VkPipeline *pipes[3] = {
+            &vk_postprocess.dof_coc_pipeline,
+            &vk_postprocess.dof_half_pipeline,
+            &vk_postprocess.dof_pipeline,
+        };
+        for (uint32_t i = 0; i < 3u; ++i) {
+            if (*pipes[i]) {
+                vkDestroyPipeline(ctx->device, *pipes[i], NULL);
+                *pipes[i] = VK_NULL_HANDLE;
+            }
+        }
+    }
+}
+
+static void VK_PostProcess_EnsureCrtPipeline(void)
+{
+    if (vk_postprocess.crt_pipeline || vk_postprocess.crt_pipe_attempted ||
+        !vk_postprocess.swapchain_ready || !vk_postprocess.ctx) {
+        return;
+    }
+    vk_postprocess.crt_pipe_attempted = true;
+    (void)VK_PostProcess_CreateFullscreenPipeline(
+        vk_postprocess.ctx, vk_crt_frag_spv, vk_crt_frag_spv_size,
+        vk_postprocess.crt_pipeline_layout,
+        vk_postprocess.ctx->presentation_load_render_pass, false,
+        &vk_postprocess.crt_pipeline,
+        "vkCreateGraphicsPipelines(CRT)");
+}
+
+bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
+{
+    if (!vk_postprocess.initialized || !ctx ||
+        !ctx->presentation_load_render_pass) {
+        return false;
+    }
+    VK_PostProcess_DestroySwapchainResources(ctx);
+
+    vk_postprocess.bloom_format = VK_PostProcess_SelectBloomFormat(ctx);
+    vk_postprocess.dof_coc_format = VK_PostProcess_SelectDofCocFormat(ctx);
+    vk_postprocess.dof_half_format = VK_PostProcess_SelectDofHalfFormat(ctx);
+    const bool bloom_render_passes_ok =
+        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED ||
+        (VK_PostProcess_CreateColorRenderPass(
+             ctx, vk_postprocess.bloom_format,
+             VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+             &vk_postprocess.bloom_render_pass,
+             "vkCreateRenderPass(bloom)") &&
+         VK_PostProcess_CreateColorRenderPass(
+             ctx, vk_postprocess.bloom_format,
+             VK_ATTACHMENT_LOAD_OP_LOAD,
+             &vk_postprocess.bloom_upsample_render_pass,
+             "vkCreateRenderPass(bloom upsample)"));
+    if (!VK_PostProcess_CreateColorRenderPass(
+            ctx, VK_PostProcess_WorkingFormat(),
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.working_render_pass,
+            "vkCreateRenderPass(working)") ||
+        !bloom_render_passes_ok ||
+        !VK_PostProcess_CreateColorRenderPass(
+            ctx, vk_postprocess.dof_coc_format,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.dof_coc_render_pass,
+            "vkCreateRenderPass(DOF CoC)") ||
+        !VK_PostProcess_CreateColorRenderPass(
+            ctx, vk_postprocess.dof_half_format,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.dof_half_render_pass,
+            "vkCreateRenderPass(DOF half)")) {
+        VK_PostProcess_DestroySwapchainResources(ctx);
+        return false;
+    }
+
+    /* Compile only final_pipeline eagerly at swapchain setup; auto-exposure,
+     * bloom (5 stages), DOF (3 stages), and CRT pipelines are built lazily on
+     * first active frame to keep Vulkan startup fast. */
+    if (!VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_postprocess_frag_spv, vk_postprocess_frag_spv_size,
+            vk_postprocess.pipeline_layout, ctx->presentation_load_render_pass,
+            false, &vk_postprocess.final_pipeline,
+            "vkCreateGraphicsPipelines(final postprocess)")) {
         VK_PostProcess_DestroySwapchainResources(ctx);
         return false;
     }
@@ -3073,6 +3022,9 @@ void VK_PostProcess_RefreshCrtState(void)
             ? vk_postprocess.display_mono_persistence->value
             : R_DISPLAY_MONO_DEFAULT_PERSIST);
     vk_postprocess.crt_active = crt.active || sig.active;
+    if (vk_postprocess.crt_active) {
+        VK_PostProcess_EnsureCrtPipeline();
+    }
     vk_postprocess.display_history_active = sig.needs_history;
     vk_postprocess.crt_push.params[0] = crt.active ? crt.amount : 0.0f;
     vk_postprocess.crt_push.params[1] = crt.scanline_strength;
@@ -3322,6 +3274,11 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.hdr_precomputed_controls[1] = display_gamma;
     vk_postprocess.hdr_precomputed_controls[2] = (float)hdr_tonemap;
     vk_postprocess.hdr_precomputed_controls[3] = hdr_white;
+    if (vk_postprocess.hdr_active &&
+        vk_postprocess.hdr_auto && vk_postprocess.hdr_auto->integer != 0 &&
+        vk_postprocess.ctx && vk_postprocess.ctx->scene_is_float) {
+        VK_PostProcess_EnsureAutoExposurePipeline();
+    }
     vk_postprocess.hdr_auto_active = vk_postprocess.hdr_active &&
         vk_postprocess.hdr_auto && vk_postprocess.hdr_auto->integer != 0 &&
         vk_postprocess.ctx && vk_postprocess.ctx->scene_is_float &&
@@ -4022,6 +3979,9 @@ void VK_PostProcess_PrepareFrame(void)
         frame->bloom_chain.level_views[0] != VK_NULL_HANDLE;
     vk_postprocess.bloom_passes_active = vk_postprocess.bloom_active &&
         (bloom_intensity > 0.0f || vk_postprocess.show_bloom_active);
+    if (vk_postprocess.bloom_passes_active) {
+        VK_PostProcess_EnsureBloomPipelines();
+    }
     vk_postprocess.bloom_active_levels = vk_postprocess.bloom_active
         ? VK_PostProcess_ActiveBloomLevels() : 0u;
     vk_postprocess.bloom_push.aux[0] = vk_postprocess.bloom_passes_active &&
@@ -4042,6 +4002,9 @@ void VK_PostProcess_PrepareFrame(void)
         frame->dof_ping.image && frame->dof_pong.image &&
         frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
+    if (vk_postprocess.dof_active) {
+        VK_PostProcess_EnsureDofPipelines();
+    }
     if (vk_postprocess.temporal_hist_requested) {
         uint32_t th_w = 0, th_h = 0;
         VkFormat th_fmt = VK_FORMAT_UNDEFINED;

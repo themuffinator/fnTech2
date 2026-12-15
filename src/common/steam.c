@@ -39,131 +39,157 @@ static void skip_vdf_value(const char **file_contents)
     }
 }
 
-static bool parse_vdf_apps_list(const char **file_contents, const char *app_id)
+#include <stdlib.h>
+
+typedef struct {
+    char    app_id[32];
+    int     lib_index;
+} steam_vdf_app_t;
+
+static bool             steam_vdf_cached;
+static bool             steam_vdf_valid;
+static char            *steam_vdf_libs[64];
+static int              steam_vdf_num_libs;
+static steam_vdf_app_t *steam_vdf_apps;
+static int              steam_vdf_num_apps;
+static int              steam_vdf_cap_apps;
+
+static void steam_vdf_add_app(const char *app_id, int lib_index)
 {
-    if (!COM_ParseExpect(file_contents, "{")) {
-        return false;
+    if (!app_id || !app_id[0] || lib_index < 0)
+        return;
+    if (steam_vdf_num_apps >= steam_vdf_cap_apps) {
+        int new_cap = steam_vdf_cap_apps ? steam_vdf_cap_apps * 2 : 128;
+        steam_vdf_app_t *grown = (steam_vdf_app_t *)realloc(
+            steam_vdf_apps, (size_t)new_cap * sizeof(*grown));
+        if (!grown)
+            return;
+        steam_vdf_apps = grown;
+        steam_vdf_cap_apps = new_cap;
     }
-
-    bool game_found = false;
-
-    while (true) {
-        char *key = COM_Parse(file_contents);
-
-        if (!*key || !strcmp(key, "}")) {
-            return game_found;
-        }
-
-        COM_Parse(file_contents);
-
-        if (!strcmp(key, app_id)) {
-            game_found = true;
-        }
-    }
-
-    return game_found;
+    Q_strlcpy(steam_vdf_apps[steam_vdf_num_apps].app_id, app_id,
+              sizeof(steam_vdf_apps[steam_vdf_num_apps].app_id));
+    steam_vdf_apps[steam_vdf_num_apps].lib_index = lib_index;
+    steam_vdf_num_apps++;
 }
 
-static bool parse_library_vdf(const char **file_contents, const char *app_id, char *out_dir, size_t out_dir_length)
+static void steam_vdf_parse_apps(const char **file_contents, int lib_index)
 {
-    char library_path[MAX_OSPATH];
+    if (!COM_ParseExpect(file_contents, "{")) {
+        return;
+    }
 
     while (true) {
         char *key = COM_Parse(file_contents);
-
         if (!*key || !strcmp(key, "}")) {
-            return false;
+            return;
+        }
+        char key_copy[32];
+        Q_strlcpy(key_copy, key, sizeof(key_copy));
+        COM_Parse(file_contents);
+        steam_vdf_add_app(key_copy, lib_index);
+    }
+}
+
+static void steam_vdf_parse_library(const char **file_contents)
+{
+    char library_path[MAX_OSPATH] = { 0 };
+    int lib_index = -1;
+
+    while (true) {
+        char *key = COM_Parse(file_contents);
+        if (!*key || !strcmp(key, "}")) {
+            return;
         } else if (!strcmp(key, "path")) {
             COM_ParseToken(file_contents, library_path, sizeof(library_path), PARSE_FLAG_ESCAPE);
-        } else if (!strcmp(key, "apps")) {
-            if (parse_vdf_apps_list(file_contents, app_id)) {
-                Q_strlcpy(out_dir, library_path, out_dir_length);
-                return true;
+            if (library_path[0] && steam_vdf_num_libs < (int)q_countof(steam_vdf_libs)) {
+                size_t len = strlen(library_path) + 1;
+                char *copy = (char *)malloc(len);
+                if (copy) {
+                    memcpy(copy, library_path, len);
+                    lib_index = steam_vdf_num_libs;
+                    steam_vdf_libs[steam_vdf_num_libs++] = copy;
+                }
             }
+        } else if (!strcmp(key, "apps")) {
+            steam_vdf_parse_apps(file_contents, lib_index);
         } else {
             skip_vdf_value(file_contents);
         }
     }
-
-    return false;
 }
 
-static bool parse_vdf_libraryfolders(const char **file_contents, const char *app_id, char *out_dir, size_t out_dir_length)
+static void steam_vdf_ensure_loaded(void)
 {
-    // parse library folders VDF
-    if (!COM_ParseExpect(file_contents, "libraryfolders") ||
-        !COM_ParseExpect(file_contents, "{")) {
-        return false;
-    }
+    if (steam_vdf_cached)
+        return;
+    steam_vdf_cached = true;
+    steam_vdf_valid = false;
 
-    while (true) {
-        char *token = COM_Parse(file_contents);
-
-        // done with folders
-        if (!*token || !strcmp(token, "}")) {
-            break;
-        }
-
-        // should be an integer; check the entrance of the folder
-        if (!COM_ParseExpect(file_contents, "{")) {
-            break;
-        }
-
-        if (parse_library_vdf(file_contents, app_id, out_dir, out_dir_length)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static bool find_steam_app_path(const char *app_id, char *out_dir, size_t out_dir_length)
-{
-    bool result = false;
-
-    // grab Steam installation path
     char folder_path[MAX_OSPATH];
-
     if (!Steam_GetInstallationPath(folder_path, sizeof(folder_path)))
-        return false;
+        return;
 
-    // grab library folders file
     Q_strlcat(folder_path, "/steamapps/libraryfolders.vdf", sizeof(folder_path));
 
     FILE *libraryfolders = fopen(folder_path, "rb");
-
     if (!libraryfolders)
-        return result;
+        return;
 
     fseek(libraryfolders, 0, SEEK_END);
     long len = ftell(libraryfolders);
     fseek(libraryfolders, 0, SEEK_SET);
-
     if (len <= 0) {
         fclose(libraryfolders);
-        return false;
+        return;
     }
 
     char *file_contents = Z_Malloc((size_t)len + 1);
     file_contents[len] = '\0';
-
-    size_t file_read = fread((void *) file_contents, 1, (size_t)len, libraryfolders);
-
+    size_t file_read = fread((void *)file_contents, 1, (size_t)len, libraryfolders);
     fclose(libraryfolders);
 
     if (file_read != (size_t)len) {
         Com_EPrintf("Error reading libraryfolders.vdf.\n");
-        result = false;
-        goto exit;
+        Z_Free(file_contents);
+        return;
     }
 
-    char *parse_contents = file_contents;
+    const char *p = file_contents;
+    if (COM_ParseExpect(&p, "libraryfolders") && COM_ParseExpect(&p, "{")) {
+        while (true) {
+            char *token = COM_Parse(&p);
+            if (!*token || !strcmp(token, "}"))
+                break;
+            if (!COM_ParseExpect(&p, "{"))
+                break;
+            steam_vdf_parse_library(&p);
+        }
+        steam_vdf_valid = true;
+    }
 
-    result = parse_vdf_libraryfolders((const char **) &parse_contents, app_id, out_dir, out_dir_length);
-
-exit:
     Z_Free(file_contents);
-    return result;
+}
+
+static bool find_steam_app_path(const char *app_id, char *out_dir, size_t out_dir_length)
+{
+    if (!app_id || !app_id[0] || !out_dir || out_dir_length == 0)
+        return false;
+
+    steam_vdf_ensure_loaded();
+    if (!steam_vdf_valid)
+        return false;
+
+    for (int i = 0; i < steam_vdf_num_apps; i++) {
+        if (!strcmp(steam_vdf_apps[i].app_id, app_id)) {
+            int idx = steam_vdf_apps[i].lib_index;
+            if (idx >= 0 && idx < steam_vdf_num_libs && steam_vdf_libs[idx]) {
+                Q_strlcpy(out_dir, steam_vdf_libs[idx], out_dir_length);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 #define QUAKE_II_STEAM_APP_ID           "2320"

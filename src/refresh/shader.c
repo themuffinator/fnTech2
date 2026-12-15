@@ -289,52 +289,139 @@ static void shader_cache_store(glProgramKey_t key, uint64_t source_hash,
   gl_program_cache.dirty = true;
 }
 
+static void shader_cache_save_file(void) {
+  if (!gl_program_cache.entries || !gl_program_cache.dirty ||
+      !shader_cache_supported())
+    return;
+
+  uint32_t count = HashMap_Size(gl_program_cache.entries);
+  if (count == 0)
+    return;
+
+  char path[MAX_OSPATH];
+  if (!shader_cache_build_path(path, sizeof(path)))
+    return;
+
+  char tmp_path[MAX_OSPATH];
+  if (Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= sizeof(tmp_path))
+    return;
+
+  FS_CreatePath(path);
+  FILE *fp = fopen(tmp_path, "wb");
+  if (!fp)
+    return;
+
+  uint32_t valid_count = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    glShaderCacheEntry_t *e =
+        HashMap_GetValue(glShaderCacheEntry_t, gl_program_cache.entries, i);
+    if (e && e->data && e->size > 0)
+      valid_count++;
+  }
+  glShaderCacheHeader_t hdr = {
+      .magic = GL_SHADER_CACHE_MAGIC,
+      .version = GL_SHADER_CACHE_VERSION,
+      .env_fingerprint = gl_program_cache.env_fingerprint,
+      .entry_count = valid_count,
+      .reserved = 0,
+  };
+  bool write_ok = (fwrite(&hdr, sizeof(hdr), 1, fp) == 1);
+  for (uint32_t i = 0; i < count && write_ok; i++) {
+    glProgramKey_t *pkey =
+        HashMap_GetKey(glProgramKey_t, gl_program_cache.entries, i);
+    glShaderCacheEntry_t *e =
+        HashMap_GetValue(glShaderCacheEntry_t, gl_program_cache.entries, i);
+    if (!pkey || !e || !e->data || !e->size)
+      continue;
+    glShaderCacheEntryHeader_t eh = {
+        .key = *pkey,
+        .source_hash = e->source_hash,
+        .binary_format = e->format,
+        .binary_size = e->size,
+    };
+    if (fwrite(&eh, sizeof(eh), 1, fp) != 1 ||
+        fwrite(e->data, 1, e->size, fp) != e->size) {
+      write_ok = false;
+    }
+  }
+  if (fclose(fp) != 0)
+    write_ok = false;
+
+  if (write_ok) {
+#ifdef _WIN32
+    remove(path);
+#endif
+    if (rename(tmp_path, path) == 0) {
+      gl_program_cache.dirty = false;
+      Com_DPrintf("GL shader cache: saved %u programs (%u bytes, %u hits, %u misses)\n",
+                  valid_count, gl_program_cache.total_bytes,
+                  gl_program_cache.hits, gl_program_cache.misses);
+      return;
+    }
+  }
+  remove(tmp_path);
+}
+
+void GL_Shader_FlushCacheIfDirty(void) {
+  shader_cache_save_file();
+}
+
+static inline glProgramKey_t shader_make_aux_key(uint64_t aux_id) {
+  glProgramKey_t k;
+  k.core_bits = aux_id;
+  k.ext_bits = 0;
+  k.variant_flags = 0;
+  k.key_version = 0x80000000u | GL_PROGRAM_KEY_VERSION;
+  return k;
+}
+
+GLuint GL_Shader_CacheLoadAux(uint64_t aux_id, const char *src, size_t src_len,
+                              uint64_t *out_source_hash) {
+  glProgramKey_t key = shader_make_aux_key(aux_id);
+  uint64_t h = UINT64_C(14695981039346656037);
+  h = shader_fnv1a_update(h, &key, sizeof(key));
+  if (src && src_len)
+    h = shader_fnv1a_update(h, src, src_len);
+  if (out_source_hash)
+    *out_source_hash = h;
+
+  if (!shader_cache_supported() || !gl_program_cache.entries)
+    return 0;
+
+  glShaderCacheEntry_t *entry =
+      HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &key);
+  if (!entry || !entry->data || entry->size == 0 ||
+      entry->source_hash != h || !shader_cache_format_valid(entry->format))
+    return 0;
+
+  GLuint prog = qglCreateProgram();
+  if (!prog)
+    return 0;
+
+  qglProgramBinary(prog, entry->format, entry->data, (GLsizei)entry->size);
+  GLint status = 0;
+  qglGetProgramiv(prog, GL_LINK_STATUS, &status);
+  if (status) {
+    gl_program_cache.hits++;
+    return prog;
+  }
+  qglDeleteProgram(prog);
+  return 0;
+}
+
+void GL_Shader_CacheStoreAux(uint64_t aux_id, uint64_t source_hash,
+                             GLuint program) {
+  if (!program || !shader_cache_supported() || !gl_program_cache.entries)
+    return;
+  gl_program_cache.misses++;
+  shader_cache_store(shader_make_aux_key(aux_id), source_hash, program);
+}
+
 static void shader_cache_shutdown(void) {
   if (gl_program_cache.entries) {
     uint32_t count = HashMap_Size(gl_program_cache.entries);
     if (gl_program_cache.dirty && shader_cache_supported() && count > 0) {
-      char path[MAX_OSPATH];
-      if (shader_cache_build_path(path, sizeof(path))) {
-        FS_CreatePath(path);
-        FILE *fp = fopen(path, "wb");
-        if (fp) {
-          uint32_t valid_count = 0;
-          for (uint32_t i = 0; i < count; i++) {
-            glShaderCacheEntry_t *e =
-                HashMap_GetValue(glShaderCacheEntry_t, gl_program_cache.entries, i);
-            if (e && e->data && e->size > 0)
-              valid_count++;
-          }
-          glShaderCacheHeader_t hdr = {
-              .magic = GL_SHADER_CACHE_MAGIC,
-              .version = GL_SHADER_CACHE_VERSION,
-              .env_fingerprint = gl_program_cache.env_fingerprint,
-              .entry_count = valid_count,
-              .reserved = 0,
-          };
-          (void)fwrite(&hdr, sizeof(hdr), 1, fp);
-          for (uint32_t i = 0; i < count; i++) {
-            glProgramKey_t *pkey =
-                HashMap_GetKey(glProgramKey_t, gl_program_cache.entries, i);
-            glShaderCacheEntry_t *e =
-                HashMap_GetValue(glShaderCacheEntry_t, gl_program_cache.entries, i);
-            if (!pkey || !e || !e->data || !e->size)
-              continue;
-            glShaderCacheEntryHeader_t eh = {
-                .key = *pkey,
-                .source_hash = e->source_hash,
-                .binary_format = e->format,
-                .binary_size = e->size,
-            };
-            (void)fwrite(&eh, sizeof(eh), 1, fp);
-            (void)fwrite(e->data, 1, e->size, fp);
-          }
-          fclose(fp);
-          Com_DPrintf("GL shader cache: saved %u programs (%u bytes, %u hits, %u misses)\n",
-                      valid_count, gl_program_cache.total_bytes,
-                      gl_program_cache.hits, gl_program_cache.misses);
-        }
-      }
+      shader_cache_save_file();
     } else if (gl_program_cache.hits > 0 || gl_program_cache.misses > 0) {
       Com_DPrintf("GL shader cache: %u hits, %u misses (unchanged)\n",
                   gl_program_cache.hits, gl_program_cache.misses);
@@ -5439,140 +5526,55 @@ static void bind_texture_unit(GLuint program, const char *name, GLuint tmu) {
   qglUniform1i(loc, tmu);
 }
 
-static GLuint create_and_use_program(glProgramKey_t pkey) {
+static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
+                                         uint64_t ext_bits) {
+#if USE_MD5
+  if (bits & GLS_MESH_MD5) {
+    qglBindAttribLocation(program, VERT_ATTR_MESH_TC, "a_tc");
+    qglBindAttribLocation(program, VERT_ATTR_MESH_NORM, "a_norm");
+    qglBindAttribLocation(program, VERT_ATTR_MESH_VERT, "a_vert");
+  } else
+#endif
+      if (bits & GLS_MESH_MD2) {
+    qglBindAttribLocation(program, VERT_ATTR_MESH_TC, "a_tc");
+    if (bits & GLS_MESH_LERP)
+      qglBindAttribLocation(program, VERT_ATTR_MESH_OLD_POS, "a_old_pos");
+    qglBindAttribLocation(program, VERT_ATTR_MESH_NEW_POS, "a_new_pos");
+  } else if (!(ext_bits & GLSEXT_INSTANCED_PARTICLE)) {
+    qglBindAttribLocation(program, VERT_ATTR_POS, "a_pos");
+    if (!(bits & GLS_SKY_MASK))
+      qglBindAttribLocation(program, VERT_ATTR_TC, "a_tc");
+    if (bits & GLS_LIGHTMAP_ENABLE)
+      qglBindAttribLocation(program, VERT_ATTR_LMTC, "a_lmtc");
+    if (!(bits & GLS_TEXTURE_REPLACE))
+      qglBindAttribLocation(program, VERT_ATTR_COLOR, "a_color");
+    if (bits & GLS_DYNAMIC_LIGHTS)
+      qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm");
+  }
+
+  if (bits & GLS_BLOOM_GENERATE && !gl_config.ver_es) {
+    qglBindFragDataLocation(program, 0, "o_color");
+    qglBindFragDataLocation(program, 1, "o_bloom");
+  }
+}
+
+static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
   const glStateBits_t bits = pkey.core_bits;
   const uint64_t ext_bits = pkey.ext_bits;
   const bool bindless_world = (ext_bits & GLSEXT_BINDLESS_WORLD) != 0;
   const bool player_outline =
       ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0) &&
       ((bits & GLS_MESH_ANY) != 0);
-  sizebuf_t sb_v, sb_f;
-
-  GLuint program = qglCreateProgram();
-  if (!program) {
-    Com_EPrintf("Couldn't create program\n");
-    return 0;
-  }
-
-  SZ_Init(&sb_v, gl_shader_vs_buf, sizeof(gl_shader_vs_buf), "GLSL_VS");
-  write_vertex_shader(&sb_v, bits, ext_bits);
-
-  SZ_Init(&sb_f, gl_shader_fs_buf, sizeof(gl_shader_fs_buf), "GLSL_FS");
-  write_fragment_shader(&sb_f, bits, ext_bits);
-
-  uint64_t source_hash = UINT64_C(14695981039346656037);
-  source_hash = shader_fnv1a_update(source_hash, &pkey, sizeof(pkey));
-  source_hash = shader_fnv1a_update(source_hash, sb_v.data, sb_v.cursize);
-  source_hash = shader_fnv1a_update(source_hash, sb_f.data, sb_f.cursize);
-
-  GLint status = 0;
-  bool loaded_from_cache = false;
-  if (shader_cache_supported() && gl_program_cache.entries) {
-    glShaderCacheEntry_t *entry =
-        HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &pkey);
-    if (entry && entry->data && entry->size > 0 &&
-        entry->source_hash == source_hash &&
-        shader_cache_format_valid(entry->format)) {
-      qglProgramBinary(program, entry->format, entry->data,
-                       (GLsizei)entry->size);
-      qglGetProgramiv(program, GL_LINK_STATUS, &status);
-      if (status) {
-        loaded_from_cache = true;
-        gl_program_cache.hits++;
-      } else {
-        // Driver rejected cached binary; recreate clean program and recompile.
-        qglDeleteProgram(program);
-        program = qglCreateProgram();
-        if (!program) {
-          Com_EPrintf("Couldn't create program\n");
-          return 0;
-        }
-      }
-    }
-  }
-
-  if (!loaded_from_cache) {
-    GLuint shader_v = create_shader(GL_VERTEX_SHADER, &sb_v);
-    if (!shader_v)
-      goto fail;
-
-    GLuint shader_f = create_shader(GL_FRAGMENT_SHADER, &sb_f);
-    if (!shader_f) {
-      qglDeleteShader(shader_v);
-      goto fail;
-    }
-
-    qglAttachShader(program, shader_v);
-    qglAttachShader(program, shader_f);
-
-#if USE_MD5
-    if (bits & GLS_MESH_MD5) {
-      qglBindAttribLocation(program, VERT_ATTR_MESH_TC, "a_tc");
-      qglBindAttribLocation(program, VERT_ATTR_MESH_NORM, "a_norm");
-      qglBindAttribLocation(program, VERT_ATTR_MESH_VERT, "a_vert");
-    } else
-#endif
-        if (bits & GLS_MESH_MD2) {
-      qglBindAttribLocation(program, VERT_ATTR_MESH_TC, "a_tc");
-      if (bits & GLS_MESH_LERP)
-        qglBindAttribLocation(program, VERT_ATTR_MESH_OLD_POS, "a_old_pos");
-      qglBindAttribLocation(program, VERT_ATTR_MESH_NEW_POS, "a_new_pos");
-    } else if (!(ext_bits & GLSEXT_INSTANCED_PARTICLE)) {
-      qglBindAttribLocation(program, VERT_ATTR_POS, "a_pos");
-      if (!(bits & GLS_SKY_MASK))
-        qglBindAttribLocation(program, VERT_ATTR_TC, "a_tc");
-      if (bits & GLS_LIGHTMAP_ENABLE)
-        qglBindAttribLocation(program, VERT_ATTR_LMTC, "a_lmtc");
-      if (!(bits & GLS_TEXTURE_REPLACE))
-        qglBindAttribLocation(program, VERT_ATTR_COLOR, "a_color");
-      if (bits & GLS_DYNAMIC_LIGHTS)
-        qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm");
-    }
-
-    if (bits & GLS_BLOOM_GENERATE && !gl_config.ver_es) {
-      qglBindFragDataLocation(program, 0, "o_color");
-      qglBindFragDataLocation(program, 1, "o_bloom");
-    }
-
-    if (shader_cache_supported()) {
-      qglProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-    }
-
-    qglLinkProgram(program);
-
-    qglDeleteShader(shader_v);
-    qglDeleteShader(shader_f);
-
-    status = 0;
-    qglGetProgramiv(program, GL_LINK_STATUS, &status);
-    if (!status) {
-      char log_buf[MAX_STRING_CHARS];
-
-      log_buf[0] = 0;
-      qglGetProgramInfoLog(program, sizeof(log_buf), NULL, log_buf);
-
-      if (log_buf[0])
-        Com_Printf("%s", log_buf);
-
-      Com_EPrintf("Error linking program\n");
-      goto fail;
-    }
-
-    if (shader_cache_supported()) {
-      gl_program_cache.misses++;
-      shader_cache_store(pkey, source_hash, program);
-    }
-  }
 
   if (!bind_uniform_block(program, "Uniforms", sizeof(gls.u_block),
                           UBO_UNIFORMS))
-    goto fail;
+    return false;
 
   if (ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
     qglUseProgram(program);
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     bind_texture_unit(program, "u_liquid_atlas", TMU_LIQUID_ATLAS);
-    return program;
+    return true;
   }
 
   if (ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
@@ -5581,7 +5583,7 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     bind_texture_unit(program, "u_liquid_atlas", TMU_LIQUID_ATLAS);
     bind_texture_unit(program, "u_liquid_haze", TMU_LIQUID_HAZE);
-    return program;
+    return true;
   }
 
   if (ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
@@ -5589,29 +5591,29 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     if (qglTexImage3D)
       bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
-    return program;
+    return true;
   }
 
   if (bits & GLS_BLUR_GAUSS) {
     if (!bind_uniform_block(program, "BlurKernel", sizeof(gls.u_blur),
                             UBO_BLUR))
-      goto fail;
+      return false;
   }
 
 #if USE_MD5
   if (bits & GLS_MESH_MD5)
     if (!bind_uniform_block(program, "Skeleton",
                             sizeof(glJoint_t) * MD5_MAX_JOINTS, UBO_SKELETON))
-      goto fail;
+      return false;
 #endif
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
     if (!bind_uniform_block(program, "DynamicLights", sizeof(gls.u_dlights),
                             UBO_DLIGHTS))
-      goto fail;
+      return false;
     if (!bind_uniform_block(program, "ShadowPages", sizeof(gls.u_shadows),
                             UBO_SHADOWS))
-      goto fail;
+      return false;
   }
 
   const bool warp_world_prog =
@@ -5628,7 +5630,7 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
         sizeof(vec4_t) + sizeof(r_pbr_probe_gpu_t) * R_PBR_MAX_PROBES;
     if (!bind_uniform_block(program, "PbrProbes", pbr_probes_ubo_size,
                             UBO_PBR_PROBES))
-      goto fail;
+      return false;
   }
 
   qglUseProgram(program);
@@ -5722,6 +5724,106 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     if (bits & GLS_LIGHTMAP_ENABLE)
       bind_texture_unit(program, "u_deluxemap", TMU_DELUXEMAP);
   }
+
+  return true;
+}
+
+static GLuint create_and_use_program(glProgramKey_t pkey) {
+  const glStateBits_t bits = pkey.core_bits;
+  const uint64_t ext_bits = pkey.ext_bits;
+  sizebuf_t sb_v, sb_f;
+
+  GLuint program = qglCreateProgram();
+  if (!program) {
+    Com_EPrintf("Couldn't create program\n");
+    return 0;
+  }
+
+  SZ_Init(&sb_v, gl_shader_vs_buf, sizeof(gl_shader_vs_buf), "GLSL_VS");
+  write_vertex_shader(&sb_v, bits, ext_bits);
+
+  SZ_Init(&sb_f, gl_shader_fs_buf, sizeof(gl_shader_fs_buf), "GLSL_FS");
+  write_fragment_shader(&sb_f, bits, ext_bits);
+
+  uint64_t source_hash = UINT64_C(14695981039346656037);
+  source_hash = shader_fnv1a_update(source_hash, &pkey, sizeof(pkey));
+  source_hash = shader_fnv1a_update(source_hash, sb_v.data, sb_v.cursize);
+  source_hash = shader_fnv1a_update(source_hash, sb_f.data, sb_f.cursize);
+
+  GLint status = 0;
+  bool loaded_from_cache = false;
+  if (shader_cache_supported() && gl_program_cache.entries) {
+    glShaderCacheEntry_t *entry =
+        HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &pkey);
+    if (entry && entry->data && entry->size > 0 &&
+        entry->source_hash == source_hash &&
+        shader_cache_format_valid(entry->format)) {
+      qglProgramBinary(program, entry->format, entry->data,
+                       (GLsizei)entry->size);
+      qglGetProgramiv(program, GL_LINK_STATUS, &status);
+      if (status) {
+        loaded_from_cache = true;
+        gl_program_cache.hits++;
+      } else {
+        // Driver rejected cached binary; recreate clean program and recompile.
+        qglDeleteProgram(program);
+        program = qglCreateProgram();
+        if (!program) {
+          Com_EPrintf("Couldn't create program\n");
+          return 0;
+        }
+      }
+    }
+  }
+
+  if (!loaded_from_cache) {
+    GLuint shader_v = create_shader(GL_VERTEX_SHADER, &sb_v);
+    if (!shader_v)
+      goto fail;
+
+    GLuint shader_f = create_shader(GL_FRAGMENT_SHADER, &sb_f);
+    if (!shader_f) {
+      qglDeleteShader(shader_v);
+      goto fail;
+    }
+
+    qglAttachShader(program, shader_v);
+    qglAttachShader(program, shader_f);
+
+    shader_bind_attrib_locations(program, bits, ext_bits);
+
+    if (shader_cache_supported()) {
+      qglProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    }
+
+    qglLinkProgram(program);
+
+    qglDeleteShader(shader_v);
+    qglDeleteShader(shader_f);
+
+    status = 0;
+    qglGetProgramiv(program, GL_LINK_STATUS, &status);
+    if (!status) {
+      char log_buf[MAX_STRING_CHARS];
+
+      log_buf[0] = 0;
+      qglGetProgramInfoLog(program, sizeof(log_buf), NULL, log_buf);
+
+      if (log_buf[0])
+        Com_Printf("%s", log_buf);
+
+      Com_EPrintf("Error linking program\n");
+      goto fail;
+    }
+
+    if (shader_cache_supported()) {
+      gl_program_cache.misses++;
+      shader_cache_store(pkey, source_hash, program);
+    }
+  }
+
+  if (!shader_bind_program_resources(program, pkey))
+    goto fail;
 
   return program;
 
@@ -6162,25 +6264,34 @@ static void shader_cluster_init(void) {
       "  b_light_clusters[cluster_idx * 2u + 1u] = uvec4(words[4], words[5], words[6], words[7]);\n"
       "}\n"));
 
-  GLuint shader = create_shader(GL_COMPUTE_SHADER, &sb);
-  if (!shader) {
-    Com_WPrintf("OpenGL: clustered dynamic light compute shader unavailable; using UBO loop\n");
-    return;
-  }
+  uint64_t aux_hash = 0;
+  GLuint prog = GL_Shader_CacheLoadAux(UINT64_C(0x434C555354455231),
+                                       (const char *)sb.data, sb.cursize,
+                                       &aux_hash);
+  if (!prog) {
+    GLuint shader = create_shader(GL_COMPUTE_SHADER, &sb);
+    if (!shader) {
+      Com_WPrintf("OpenGL: clustered dynamic light compute shader unavailable; using UBO loop\n");
+      return;
+    }
 
-  GLuint prog = qglCreateProgram();
-  qglAttachShader(prog, shader);
-  qglLinkProgram(prog);
-  qglDeleteShader(shader);
+    prog = qglCreateProgram();
+    qglAttachShader(prog, shader);
+    if (shader_cache_supported())
+      qglProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    qglLinkProgram(prog);
+    qglDeleteShader(shader);
 
-  GLint status = 0;
-  qglGetProgramiv(prog, GL_LINK_STATUS, &status);
-  if (!status) {
-    char buffer[MAX_STRING_CHARS];
-    qglGetProgramInfoLog(prog, sizeof(buffer), NULL, buffer);
-    Com_WPrintf("OpenGL: clustered dynamic light compute link failed: %s\n", buffer);
-    qglDeleteProgram(prog);
-    return;
+    GLint status = 0;
+    qglGetProgramiv(prog, GL_LINK_STATUS, &status);
+    if (!status) {
+      char buffer[MAX_STRING_CHARS];
+      qglGetProgramInfoLog(prog, sizeof(buffer), NULL, buffer);
+      Com_WPrintf("OpenGL: clustered dynamic light compute link failed: %s\n", buffer);
+      qglDeleteProgram(prog);
+      return;
+    }
+    GL_Shader_CacheStoreAux(UINT64_C(0x434C555354455231), aux_hash, prog);
   }
 
   if (!bind_uniform_block(prog, "DynamicLights", sizeof(gls.u_dlights),
@@ -6570,6 +6681,156 @@ static void gl_bloom_sigma_changed(cvar_t *self) {
     shader_update_blur();
 }
 
+typedef struct {
+  glProgramKey_t pkey;
+  uint64_t       source_hash;
+  GLuint         program;
+  GLuint         shader_v;
+  GLuint         shader_f;
+} gl_warmup_pending_t;
+
+static glProgramKey_t shader_canonicalize_key(glProgramKey_t pkey) {
+  pkey.core_bits = shader_normalize_bits(pkey.core_bits);
+  if (pkey.ext_bits & (GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE)) {
+    if (!(pkey.core_bits & GLS_MESH_ANY)) {
+      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE);
+    } else if (pkey.ext_bits & GLSEXT_PLAYER_OUTLINE) {
+      pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
+      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PBR_MATERIAL);
+    }
+  }
+  if (pkey.ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
+    pkey.core_bits = GLS_DEFAULT;
+    pkey.ext_bits = GLSEXT_DEFERRED_CAUSTICS;
+  } else if (pkey.ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
+    pkey.core_bits = GLS_DEFAULT;
+    pkey.ext_bits = GLSEXT_LAVA_HEAT_HAZE;
+  } else if (pkey.ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
+    pkey.core_bits &= GLS_BLOOM_GENERATE;
+    pkey.ext_bits = GLSEXT_VOLUMETRIC_OPAQUE;
+  }
+  pkey.key_version = GL_PROGRAM_KEY_VERSION;
+  return pkey;
+}
+
+/* Submit all cache-miss warmup shaders/programs back-to-back before querying
+ * GL_COMPILE_STATUS / GL_LINK_STATUS so GL_KHR_parallel_shader_compile can
+ * compile and link them concurrently across driver threads. */
+static void shader_prewarm_batch(const glStateBits_t *keys, size_t count) {
+  if (!keys || !count || count > 16)
+    return;
+
+  gl_warmup_pending_t pending[16];
+  size_t num_pending = 0;
+  const uint64_t ext_bits = GL_EffectiveExtBits();
+  sizebuf_t sb_v, sb_f;
+
+  for (size_t i = 0; i < count; i++) {
+    glProgramKey_t pkey = shader_canonicalize_key(
+        GL_MakeProgramKey(keys[i] & GLS_SHADER_MASK, ext_bits, 0u));
+    GLuint *existing = HashMap_Lookup(GLuint, gl_static.programs, &pkey);
+    if (existing && *existing)
+      continue;
+
+    SZ_Init(&sb_v, gl_shader_vs_buf, sizeof(gl_shader_vs_buf), "GLSL_VS");
+    write_vertex_shader(&sb_v, pkey.core_bits, pkey.ext_bits);
+    SZ_Init(&sb_f, gl_shader_fs_buf, sizeof(gl_shader_fs_buf), "GLSL_FS");
+    write_fragment_shader(&sb_f, pkey.core_bits, pkey.ext_bits);
+
+    uint64_t source_hash = UINT64_C(14695981039346656037);
+    source_hash = shader_fnv1a_update(source_hash, &pkey, sizeof(pkey));
+    source_hash = shader_fnv1a_update(source_hash, sb_v.data, sb_v.cursize);
+    source_hash = shader_fnv1a_update(source_hash, sb_f.data, sb_f.cursize);
+
+    /* Fast path: load directly from program binary cache without compiling */
+    if (shader_cache_supported() && gl_program_cache.entries) {
+      glShaderCacheEntry_t *entry =
+          HashMap_Lookup(glShaderCacheEntry_t, gl_program_cache.entries, &pkey);
+      if (entry && entry->data && entry->size > 0 &&
+          entry->source_hash == source_hash &&
+          shader_cache_format_valid(entry->format)) {
+        GLuint prog = qglCreateProgram();
+        if (prog) {
+          qglProgramBinary(prog, entry->format, entry->data, (GLsizei)entry->size);
+          GLint status = 0;
+          qglGetProgramiv(prog, GL_LINK_STATUS, &status);
+          if (status && shader_bind_program_resources(prog, pkey)) {
+            gl_program_cache.hits++;
+            if (existing)
+              *existing = prog;
+            else
+              HashMap_Insert(gl_static.programs, &pkey, &prog);
+            continue;
+          }
+          qglDeleteProgram(prog);
+        }
+      }
+    }
+
+    GLuint prog = qglCreateProgram();
+    GLuint sv = qglCreateShader(GL_VERTEX_SHADER);
+    GLuint sf = qglCreateShader(GL_FRAGMENT_SHADER);
+    if (!prog || !sv || !sf) {
+      if (sv) qglDeleteShader(sv);
+      if (sf) qglDeleteShader(sf);
+      if (prog) qglDeleteProgram(prog);
+      continue;
+    }
+
+    const GLchar *vd = (const GLchar *)sb_v.data;
+    GLint vs = sb_v.cursize;
+    qglShaderSource(sv, 1, &vd, &vs);
+    qglCompileShader(sv);
+
+    const GLchar *fd = (const GLchar *)sb_f.data;
+    GLint fs = sb_f.cursize;
+    qglShaderSource(sf, 1, &fd, &fs);
+    qglCompileShader(sf);
+
+    qglAttachShader(prog, sv);
+    qglAttachShader(prog, sf);
+    shader_bind_attrib_locations(prog, pkey.core_bits, pkey.ext_bits);
+    if (shader_cache_supported())
+      qglProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    qglLinkProgram(prog);
+
+    pending[num_pending++] = (gl_warmup_pending_t){
+        .pkey = pkey,
+        .source_hash = source_hash,
+        .program = prog,
+        .shader_v = sv,
+        .shader_f = sf,
+    };
+  }
+
+  /* Collect all concurrently linked programs */
+  for (size_t i = 0; i < num_pending; i++) {
+    gl_warmup_pending_t *p = &pending[i];
+    qglDeleteShader(p->shader_v);
+    qglDeleteShader(p->shader_f);
+
+    GLint status = 0;
+    qglGetProgramiv(p->program, GL_LINK_STATUS, &status);
+    if (!status) {
+      qglDeleteProgram(p->program);
+      continue;
+    }
+    if (shader_cache_supported()) {
+      gl_program_cache.misses++;
+      shader_cache_store(p->pkey, p->source_hash, p->program);
+    }
+    if (!shader_bind_program_resources(p->program, p->pkey)) {
+      qglDeleteProgram(p->program);
+      continue;
+    }
+    GLuint *existing = HashMap_Lookup(GLuint, gl_static.programs, &p->pkey);
+    if (existing)
+      *existing = p->program;
+    else
+      HashMap_Insert(gl_static.programs, &p->pkey, &p->program);
+  }
+}
+
 static void shader_init(void) {
   gl_bloom_sigma = Cvar_Get("gl_bloom_sigma", "8.0", CVAR_ARCHIVE);
   gl_bloom_sigma->changed = gl_bloom_sigma_changed;
@@ -6652,27 +6913,29 @@ static void shader_init(void) {
       Q_stristr(gl_config.renderer, "softpipe") != NULL ||
       Q_stristr(gl_config.renderer, "swrast") != NULL;
   if (!skip_prewarm) {
-    static const glStateBits_t warmup_keys[] = {
-        GLS_LIGHTMAP_ENABLE,
-        GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-        GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-        GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF,
-        GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS,
-        GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER,
-        GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE,
-        GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE,
-        GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT,
-        GLS_TEXTURE_REPLACE | GLS_POSTFX,
-    };
-    for (size_t i = 0; i < q_countof(warmup_keys); i++) {
-      shader_use_program(warmup_keys[i] & GLS_SHADER_MASK);
+    glStateBits_t warmup_keys[12];
+    size_t num_warmup = 0;
+    warmup_keys[num_warmup++] = GLS_DEFAULT;
+    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE;
+    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+    warmup_keys[num_warmup++] = GLS_LIGHTMAP_ENABLE | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+    warmup_keys[num_warmup++] = GLS_MESH_MD2 | GLS_MESH_LERP | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
+    if (gl_bloom && gl_bloom->integer) {
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLUR_GAUSS;
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_PREFILTER;
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_DOWNSAMPLE;
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_BLOOM_UPSAMPLE;
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX | GLS_BLOOM_OUTPUT;
+    }
+    if ((gl_bloom && gl_bloom->integer) || (gl_hdr && gl_hdr->integer)) {
+      warmup_keys[num_warmup++] = GLS_TEXTURE_REPLACE | GLS_POSTFX;
     }
 #if USE_MD5
-    if (gl_config.caps & QGL_CAP_SKELETON_MASK) {
-      shader_use_program((GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF) &
-                         GLS_SHADER_MASK);
+    if ((gl_config.caps & QGL_CAP_SKELETON_MASK) && (!gl_md5_load || gl_md5_load->integer)) {
+      warmup_keys[num_warmup++] = GLS_MESH_MD5 | GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_PCF;
     }
 #endif
+    shader_prewarm_batch(warmup_keys, num_warmup);
   }
   shader_use_program(GLS_DEFAULT);
 

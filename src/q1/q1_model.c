@@ -767,6 +767,13 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         uint32_t max_pairs = (uint32_t)numtris * 3;
         uint32_t *pair_v = Z_Malloc(sizeof(uint32_t) * max_pairs);
         uint32_t *pair_t = Z_Malloc(sizeof(uint32_t) * max_pairs);
+        uint32_t ht_cap = 64u;
+        while (ht_cap < max_pairs * 2u && ht_cap < (1u << 20)) {
+            ht_cap <<= 1u;
+        }
+        const uint32_t ht_mask = ht_cap - 1u;
+        int32_t *pair_ht = Z_Malloc(sizeof(int32_t) * ht_cap);
+        memset(pair_ht, 0xFF, sizeof(int32_t) * ht_cap);
 
         for (int t = 0; t < numtris; t++) {
             const byte *tr = tri_raw + (size_t)t * 16;
@@ -775,6 +782,7 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
                 const uint32_t v = RL16(tr + 4 + (size_t)k * 2);
                 uint32_t st_idx = RL16(tr + 10 + (size_t)k * 2);
                 if (v >= (uint32_t)numverts || st_idx >= (uint32_t)num_st) {
+                    Z_Free(pair_ht);
                     Z_Free(pair_v);
                     Z_Free(pair_t);
                     Z_Free(indices);
@@ -784,21 +792,26 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
                 if (onseam && !facesfront) {
                     st_idx += (uint32_t)num_st;
                 }
+                uint32_t slot = ((v * 2654435761u) ^ (st_idx * 2246822519u)) & ht_mask;
                 uint32_t found = out_num_verts;
-                for (uint32_t m = 0; m < out_num_verts; m++) {
+                while (pair_ht[slot] >= 0) {
+                    uint32_t m = (uint32_t)pair_ht[slot];
                     if (pair_v[m] == v && pair_t[m] == st_idx) {
                         found = m;
                         break;
                     }
+                    slot = (slot + 1u) & ht_mask;
                 }
                 if (found == out_num_verts) {
                     pair_v[out_num_verts] = v;
                     pair_t[out_num_verts] = st_idx;
+                    pair_ht[slot] = (int32_t)out_num_verts;
                     out_num_verts++;
                 }
                 indices[t * 3 + k] = found;
             }
         }
+        Z_Free(pair_ht);
 
         if (out_num_verts > UINT16_MAX) {
             Z_Free(pair_v);

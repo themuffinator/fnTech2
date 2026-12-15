@@ -166,23 +166,24 @@ void NavVolumeGraph::Build(const ExtractedBspGeometry &geom,
         return;
     }
 
-    /* 3. Connect 6-axial + verified planar/3D neighbors */
-    static constexpr int32_t kDirs[18][3] = {
-        { 1, 0, 0}, {-1, 0, 0}, {0,  1, 0}, {0, -1, 0}, {0, 0,  1}, {0, 0, -1},
-        { 1, 1, 0}, { 1,-1, 0}, {-1, 1, 0}, {-1,-1, 0},
-        { 1, 0, 1}, {-1, 0, 1}, {0,  1, 1}, {0, -1, 1},
-        { 1, 0,-1}, {-1, 0,-1}, {0,  1,-1}, {0, -1,-1}
+    /* 3. Connect 6-axial + verified planar/3D neighbors using 9 positive half-space
+     *    offsets so each undirected neighbor pair performs only ONE symmetric hull trace. */
+    static constexpr int32_t kHalfDirs[9][3] = {
+        { 1,  0,  0}, { 0,  1,  0}, { 0,  0,  1},
+        { 1,  1,  0}, { 1, -1,  0},
+        { 1,  0,  1}, {-1,  0,  1}, { 0,  1,  1}, { 0, -1,  1}
     };
 
-    edges_.reserve(cells_.size() * 8u);
-    for (int32_t ci = 0; ci < static_cast<int32_t>(cells_.size()); ++ci) {
-        NavVolumeCell &cell = cells_[static_cast<size_t>(ci)];
-        cell.firstNeighbor = static_cast<uint32_t>(edges_.size());
+    const size_t nCells = cells_.size();
+    std::vector<std::vector<NavVolumeEdge>> adj(nCells);
+    size_t totalEdges = 0;
 
+    for (int32_t ci = 0; ci < static_cast<int32_t>(nCells); ++ci) {
+        const NavVolumeCell &cell = cells_[static_cast<size_t>(ci)];
         int32_t gx, gy, gz;
         PosToGrid(cell.center, gx, gy, gz);
 
-        for (const auto &d : kDirs) {
+        for (const auto &d : kHalfDirs) {
             auto it = keyToCell_.find(PackCellKey(gx + d[0], gy + d[1], gz + d[2]));
             if (it == keyToCell_.end()) {
                 continue;
@@ -192,15 +193,22 @@ void NavVolumeGraph::Build(const ExtractedBspGeometry &geom,
             if (!TraceClearHull(bridge, cell.center, nei.center)) {
                 continue;
             }
-            NavVolumeEdge e{};
-            e.targetNode = groundNodeOffset + neiIdx;
             const float dist = Dist(cell.center, nei.center);
             /* Slight extra cost when transitioning water <-> open air */
-            e.cost = (cell.contents != nei.contents) ? (dist * 1.35f) : dist;
-            edges_.push_back(e);
+            const float cost = (cell.contents != nei.contents) ? (dist * 1.35f) : dist;
+            adj[static_cast<size_t>(ci)].push_back(NavVolumeEdge{groundNodeOffset + neiIdx, cost});
+            adj[static_cast<size_t>(neiIdx)].push_back(NavVolumeEdge{groundNodeOffset + ci, cost});
+            totalEdges += 2u;
         }
+    }
 
-        cell.neighborCount = static_cast<uint16_t>(edges_.size() - cell.firstNeighbor);
+    edges_.reserve(totalEdges);
+    for (size_t ci = 0; ci < nCells; ++ci) {
+        NavVolumeCell &cell = cells_[ci];
+        cell.firstNeighbor = static_cast<uint32_t>(edges_.size());
+        const auto &list = adj[ci];
+        edges_.insert(edges_.end(), list.begin(), list.end());
+        cell.neighborCount = static_cast<uint16_t>(list.size());
     }
 
     /* 4. Certify surface water-jump exits (Volume -> Ground) & water entries (Ground -> Volume) */

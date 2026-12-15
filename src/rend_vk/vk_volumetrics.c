@@ -89,6 +89,8 @@ typedef struct {
     VkPipeline integrate_pipeline;
     VkRenderPass raymarch_render_pass;
     VkPipeline raymarch_pipeline;
+    bool froxel_compute_supported;
+    bool pipelines_attempted;
 
     vk_vol_frame_t frames[VK_MAX_FRAMES_IN_FLIGHT];
 
@@ -837,35 +839,9 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
             froxel_compute_supported = false;
         }
     }
-    if (froxel_compute_supported) {
-        if (!VK_Vol_CreateComputePipeline(ctx, vk_vol_density_comp_spv,
-                                          vk_vol_density_comp_spv_size,
-                                          vk_vol.density_pipeline_layout,
-                                          &vk_vol.density_pipeline, "vol_density.comp") ||
-            !VK_Vol_CreateComputePipeline(ctx, vk_vol_scatter_comp_spv,
-                                          vk_vol_scatter_comp_spv_size,
-                                          vk_vol.scatter_pipeline_layout,
-                                          &vk_vol.scatter_pipeline, "vol_scatter.comp") ||
-            !VK_Vol_CreateComputePipeline(ctx, vk_vol_integrate_comp_spv,
-                                          vk_vol_integrate_comp_spv_size,
-                                          vk_vol.integrate_pipeline_layout,
-                                          &vk_vol.integrate_pipeline, "vol_integrate.comp")) {
-            if (vk_vol.density_pipeline) {
-                vkDestroyPipeline(device, vk_vol.density_pipeline, NULL);
-                vk_vol.density_pipeline = VK_NULL_HANDLE;
-            }
-            if (vk_vol.scatter_pipeline) {
-                vkDestroyPipeline(device, vk_vol.scatter_pipeline, NULL);
-                vk_vol.scatter_pipeline = VK_NULL_HANDLE;
-            }
-            if (vk_vol.integrate_pipeline) {
-                vkDestroyPipeline(device, vk_vol.integrate_pipeline, NULL);
-                vk_vol.integrate_pipeline = VK_NULL_HANDLE;
-            }
-        }
-    }
+    vk_vol.froxel_compute_supported = froxel_compute_supported;
 
-    /* Tier 1 Raymarch render pass & graphics pipeline */
+    /* Tier 1 Raymarch render pass (pipelines are compiled lazily on first active frame) */
     {
         VkAttachmentDescription att = {
             .format = VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -914,7 +890,55 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
                           "vkCreateRenderPass(vol raymarch)")) {
             goto fail;
         }
+    }
 
+    R_Vol_LruPool_Reset(&vk_vol.lru_pool);
+    vk_vol.initialized = true;
+    VK_Vol_UpdateVramStats();
+    return true;
+
+fail:
+    VK_Volumetrics_Shutdown(ctx);
+    return false;
+}
+
+static void VK_Vol_EnsurePipelines(vk_context_t *ctx)
+{
+    if (!vk_vol.initialized || vk_vol.pipelines_attempted || !ctx || !ctx->device) {
+        return;
+    }
+    vk_vol.pipelines_attempted = true;
+    VkDevice device = ctx->device;
+
+    if (vk_vol.froxel_compute_supported) {
+        if (!VK_Vol_CreateComputePipeline(ctx, vk_vol_density_comp_spv,
+                                          vk_vol_density_comp_spv_size,
+                                          vk_vol.density_pipeline_layout,
+                                          &vk_vol.density_pipeline, "vol_density.comp") ||
+            !VK_Vol_CreateComputePipeline(ctx, vk_vol_scatter_comp_spv,
+                                          vk_vol_scatter_comp_spv_size,
+                                          vk_vol.scatter_pipeline_layout,
+                                          &vk_vol.scatter_pipeline, "vol_scatter.comp") ||
+            !VK_Vol_CreateComputePipeline(ctx, vk_vol_integrate_comp_spv,
+                                          vk_vol_integrate_comp_spv_size,
+                                          vk_vol.integrate_pipeline_layout,
+                                          &vk_vol.integrate_pipeline, "vol_integrate.comp")) {
+            if (vk_vol.density_pipeline) {
+                vkDestroyPipeline(device, vk_vol.density_pipeline, NULL);
+                vk_vol.density_pipeline = VK_NULL_HANDLE;
+            }
+            if (vk_vol.scatter_pipeline) {
+                vkDestroyPipeline(device, vk_vol.scatter_pipeline, NULL);
+                vk_vol.scatter_pipeline = VK_NULL_HANDLE;
+            }
+            if (vk_vol.integrate_pipeline) {
+                vkDestroyPipeline(device, vk_vol.integrate_pipeline, NULL);
+                vk_vol.integrate_pipeline = VK_NULL_HANDLE;
+            }
+        }
+    }
+
+    if (vk_vol.raymarch_render_pass && vk_vol.raymarch_pipeline_layout) {
         VkShaderModule vs = VK_NULL_HANDLE;
         VkShaderModule fs = VK_NULL_HANDLE;
         VkShaderModuleCreateInfo v_ci = {
@@ -927,100 +951,86 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
             .codeSize = vk_vol_raymarch_frag_spv_size,
             .pCode = vk_vol_raymarch_frag_spv,
         };
-        if (!VK_Vol_Check(vkCreateShaderModule(device, &v_ci, NULL, &vs), "vol raymarch vert") ||
-            !VK_Vol_Check(vkCreateShaderModule(device, &f_ci, NULL, &fs), "vol raymarch frag")) {
-            if (vs) vkDestroyShaderModule(device, vs, NULL);
-            if (fs) vkDestroyShaderModule(device, fs, NULL);
-            goto fail;
+        if (VK_Vol_Check(vkCreateShaderModule(device, &v_ci, NULL, &vs), "vol raymarch vert") &&
+            VK_Vol_Check(vkCreateShaderModule(device, &f_ci, NULL, &fs), "vol raymarch frag")) {
+            VkPipelineShaderStageCreateInfo stages[2] = {
+                {
+                    .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    .stage = VK_SHADER_STAGE_VERTEX_BIT,
+                    .module = vs,
+                    .pName = "main",
+                },
+                {
+                    .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+                    .module = fs,
+                    .pName = "main",
+                },
+            };
+            VkPipelineVertexInputStateCreateInfo vi = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            };
+            VkPipelineInputAssemblyStateCreateInfo ia = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            };
+            VkPipelineViewportStateCreateInfo vp = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                .viewportCount = 1,
+                .scissorCount = 1,
+            };
+            VkPipelineRasterizationStateCreateInfo rs = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                .polygonMode = VK_POLYGON_MODE_FILL,
+                .cullMode = VK_CULL_MODE_NONE,
+                .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                .lineWidth = 1.0f,
+            };
+            VkPipelineMultisampleStateCreateInfo ms = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+            };
+            VkPipelineColorBlendAttachmentState cb_att = {
+                .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+            };
+            VkPipelineColorBlendStateCreateInfo cb = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                .attachmentCount = 1,
+                .pAttachments = &cb_att,
+            };
+            VkDynamicState dyn_states[2] = {
+                VK_DYNAMIC_STATE_VIEWPORT,
+                VK_DYNAMIC_STATE_SCISSOR,
+            };
+            VkPipelineDynamicStateCreateInfo dyn = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                .dynamicStateCount = q_countof(dyn_states),
+                .pDynamicStates = dyn_states,
+            };
+            VkGraphicsPipelineCreateInfo gp_ci = {
+                .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                .stageCount = q_countof(stages),
+                .pStages = stages,
+                .pVertexInputState = &vi,
+                .pInputAssemblyState = &ia,
+                .pViewportState = &vp,
+                .pRasterizationState = &rs,
+                .pMultisampleState = &ms,
+                .pColorBlendState = &cb,
+                .pDynamicState = &dyn,
+                .layout = vk_vol.raymarch_pipeline_layout,
+                .renderPass = vk_vol.raymarch_render_pass,
+                .subpass = 0,
+            };
+            (void)VK_Vol_Check(vkCreateGraphicsPipelines(device, ctx->pipeline_cache,
+                                                         1, &gp_ci, NULL,
+                                                         &vk_vol.raymarch_pipeline),
+                               "vkCreateGraphicsPipelines(vol raymarch)");
         }
-        VkPipelineShaderStageCreateInfo stages[2] = {
-            {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .stage = VK_SHADER_STAGE_VERTEX_BIT,
-                .module = vs,
-                .pName = "main",
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-                .module = fs,
-                .pName = "main",
-            },
-        };
-        VkPipelineVertexInputStateCreateInfo vi = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        };
-        VkPipelineInputAssemblyStateCreateInfo ia = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-        };
-        VkPipelineViewportStateCreateInfo vp = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-            .viewportCount = 1,
-            .scissorCount = 1,
-        };
-        VkPipelineRasterizationStateCreateInfo rs = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-            .polygonMode = VK_POLYGON_MODE_FILL,
-            .cullMode = VK_CULL_MODE_NONE,
-            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-            .lineWidth = 1.0f,
-        };
-        VkPipelineMultisampleStateCreateInfo ms = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
-        };
-        VkPipelineColorBlendAttachmentState cb_att = {
-            .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
-        };
-        VkPipelineColorBlendStateCreateInfo cb = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-            .attachmentCount = 1,
-            .pAttachments = &cb_att,
-        };
-        VkDynamicState dyn_states[2] = {
-            VK_DYNAMIC_STATE_VIEWPORT,
-            VK_DYNAMIC_STATE_SCISSOR,
-        };
-        VkPipelineDynamicStateCreateInfo dyn = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-            .dynamicStateCount = q_countof(dyn_states),
-            .pDynamicStates = dyn_states,
-        };
-        VkGraphicsPipelineCreateInfo gp_ci = {
-            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-            .stageCount = q_countof(stages),
-            .pStages = stages,
-            .pVertexInputState = &vi,
-            .pInputAssemblyState = &ia,
-            .pViewportState = &vp,
-            .pRasterizationState = &rs,
-            .pMultisampleState = &ms,
-            .pColorBlendState = &cb,
-            .pDynamicState = &dyn,
-            .layout = vk_vol.raymarch_pipeline_layout,
-            .renderPass = vk_vol.raymarch_render_pass,
-            .subpass = 0,
-        };
-        VkResult pres = vkCreateGraphicsPipelines(device, ctx->pipeline_cache,
-                                                  1, &gp_ci, NULL,
-                                                  &vk_vol.raymarch_pipeline);
-        vkDestroyShaderModule(device, vs, NULL);
-        vkDestroyShaderModule(device, fs, NULL);
-        if (!VK_Vol_Check(pres, "vkCreateGraphicsPipelines(vol raymarch)")) {
-            goto fail;
-        }
+        if (vs) vkDestroyShaderModule(device, vs, NULL);
+        if (fs) vkDestroyShaderModule(device, fs, NULL);
     }
-
-    R_Vol_LruPool_Reset(&vk_vol.lru_pool);
-    vk_vol.initialized = true;
-    VK_Vol_UpdateVramStats();
-    return true;
-
-fail:
-    VK_Volumetrics_Shutdown(ctx);
-    return false;
 }
 
 void VK_Volumetrics_Shutdown(vk_context_t *ctx)
@@ -1118,6 +1128,9 @@ void VK_Volumetrics_OnSwapchainRecreated(void)
 
 static bool VK_Vol_ComputeAvailable(void)
 {
+    if (!vk_vol.pipelines_attempted) {
+        return vk_vol.froxel_compute_supported;
+    }
     return vk_vol.density_pipeline != VK_NULL_HANDLE &&
            vk_vol.scatter_pipeline != VK_NULL_HANDLE &&
            vk_vol.integrate_pipeline != VK_NULL_HANDLE;
@@ -1169,6 +1182,9 @@ void VK_Volumetrics_SyncResources(vk_context_t *ctx)
         return;
     }
     r_vol_mode_t req = R_Volumetrics_GetRequestedMode();
+    if (req != R_VOL_MODE_OFF) {
+        VK_Vol_EnsurePipelines(ctx);
+    }
     if (req == R_VOL_MODE_FROXELS && !VK_Vol_ComputeAvailable()) {
         req = R_VOL_MODE_RAYMARCH;
     }
@@ -1232,6 +1248,7 @@ void VK_Volumetrics_PrepareFrame(const refdef_t *fd,
         return;
     }
 
+    VK_Vol_EnsurePipelines(vk_vol.ctx);
     const bool compute_ok = vk_vol.density_pipeline != VK_NULL_HANDLE &&
                             vk_vol.scatter_pipeline != VK_NULL_HANDLE &&
                             vk_vol.integrate_pipeline != VK_NULL_HANDLE;

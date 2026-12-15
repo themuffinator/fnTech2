@@ -787,16 +787,22 @@ void App::InvalidateResolveCache() const
 	++viewGen_;
 }
 
-std::filesystem::path App::AutoCompanionDir( const fntech2_game_profile_t *profile, bool dedicated ) const
+const std::vector<CompanionGplModule> &App::CachedCompanionModules( const fntech2_game_profile_t *profile ) const
 {
-	if ( !profile || !profile->key ) return {};
+	static const std::vector<CompanionGplModule> empty;
+	if ( !profile || !profile->key ) return empty;
 	const std::string pkey = profile->key;
 	auto it = companionModulesCache_.find( pkey );
 	if ( it == companionModulesCache_.end() ) {
 		it = companionModulesCache_.emplace(
 			pkey, DiscoverCompanionGplModules( profile, CompanionSearchDirs(), options_.launcherDirectory ) ).first;
 	}
-	for ( const CompanionGplModule &cm : it->second ) {
+	return it->second;
+}
+
+std::filesystem::path App::AutoCompanionDir( const fntech2_game_profile_t *profile, bool dedicated ) const
+{
+	for ( const CompanionGplModule &cm : CachedCompanionModules( profile ) ) {
 		if ( cm.searchDir.empty() ) continue;
 		ResolvedEngine probe;
 		if ( ResolveEngineFor( binaries_, profile, nullptr, {}, dedicated, &probe, nullptr, cm.searchDir ) ) {
@@ -1162,7 +1168,7 @@ void App::Frame()
 			const Installation &installation = *FindInstallation( selectedId_ );
 			edit_ = EditState();
 			edit_.id = installation.id;
-			edit_.mods = FindMods( installation, SelectedMode( installation ) );
+			edit_.mods = CachedMods( installation, SelectedMode( installation ) );
 			openEdit_ = true;
 		} else if ( preview == "add" ) {
 			add_ = AddState();
@@ -1780,9 +1786,16 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		const auto &mods = CachedMods( installation, mode );
 		const bool showModPicker = mode->supports_mods && !mods.empty();
 		const std::string activeMod = ( prefs && mode->supports_mods ) ? prefs->mod : std::string();
-		const auto &maps = CachedMaps( installation, mode, activeMod );
 		const std::string activeMap = prefs ? prefs->map : std::string();
 		const int activeSkill = prefs ? prefs->skill : -1;
+		const std::string mapsKey = installation.id + "|" + mode->key + "|" + activeMod;
+		const std::vector<std::string> *cachedMaps = nullptr;
+		if ( options_.synchronousScan ) {
+			cachedMaps = &CachedMaps( installation, mode, activeMod );
+		} else {
+			auto mapIt = mapsCache_.find( mapsKey );
+			if ( mapIt != mapsCache_.end() ) cachedMaps = &mapIt->second;
+		}
 
 		ImGui::PushFont( fonts_->regular, 13.0f );
 		ImGui::PushStyleVar( ImGuiStyleVar_FramePadding, ui_.S( 8.0f, 4.0f ) );
@@ -1826,10 +1839,11 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 
 		{
 			const std::string mapPreview = activeMap.empty()
-				? ( maps.empty() ? "Map: Menu" : "Map: Default (menu)" )
+				? ( ( cachedMaps && cachedMaps->empty() ) ? "Map: Menu" : "Map: Default (menu)" )
 				: "Map: " + activeMap;
 			ImGui::SetCursorScreenPos( ImVec2( cx, stripY ) );
 			if ( BeginComboField( "##card-map", ui_.FitEnd( ui_.Regular( 13.0f ), mapPreview, mapW - ui_.S( 28.0f ) ), mapW ) ) {
+				const auto &maps = CachedMaps( installation, mode, activeMod );
 				if ( ImGui::Selectable( "Default (start at menu)", activeMap.empty() ) ) {
 					InstallationPrefs &p = Prefs( installation.id );
 					p.map.clear();
@@ -2227,11 +2241,12 @@ void App::DrawEditDialog()
 			for ( std::size_t i = 0; i < found->modes.size(); ++i ) {
 				if ( found->modes[i] == mode ) edit_.mode = int( i );
 			}
-			edit_.mods = FindMods( *found, mode, 64, UserModsHomeDir( mode ) );
-			edit_.maps = FindMaps( *found, mode, edit_.mod, 512, UserModsHomeDir( mode ) );
-			edit_.companionModules = DiscoverCompanionGplModules( mode, CompanionSearchDirs(), options_.launcherDirectory );
+			edit_.mods = CachedMods( *found, mode );
+			edit_.maps = CachedMaps( *found, mode, edit_.mod );
+			edit_.companionModules = CachedCompanionModules( mode );
 			edit_.mapsForMod = edit_.mod;
 			edit_.loadedForProfile = mode;
+			edit_.previewResolveKey.clear();
 			ImGui::OpenPopup( "##edit" );
 		}
 	}
@@ -2298,14 +2313,15 @@ void App::DrawEditDialog()
 	}
 	if ( edit_.loadedForProfile != editProfile ) {
 		edit_.loadedForProfile = editProfile;
-		edit_.mods = FindMods( installation, editProfile, 64, UserModsHomeDir( editProfile ) );
+		edit_.mods = CachedMods( installation, editProfile );
 		if ( !edit_.mod.empty() &&
 		     std::find( edit_.mods.begin(), edit_.mods.end(), edit_.mod ) == edit_.mods.end() ) {
 			edit_.mod.clear();
 		}
-		edit_.maps = FindMaps( installation, editProfile, edit_.mod, 512, UserModsHomeDir( editProfile ) );
+		edit_.maps = CachedMaps( installation, editProfile, edit_.mod );
 		edit_.mapsForMod = edit_.mod;
-		edit_.companionModules = DiscoverCompanionGplModules( editProfile, CompanionSearchDirs(), options_.launcherDirectory );
+		edit_.companionModules = CachedCompanionModules( editProfile );
+		edit_.previewResolveKey.clear();
 	}
 	if ( editProfile && editProfile->supports_mods ) {
 		label( "Mod" );
@@ -2327,7 +2343,7 @@ void App::DrawEditDialog()
 		edit_.mod.clear();
 	}
 	if ( edit_.mapsForMod != edit_.mod ) {
-		edit_.maps = FindMaps( installation, editProfile, edit_.mod, 512, UserModsHomeDir( editProfile ) );
+		edit_.maps = CachedMaps( installation, editProfile, edit_.mod );
 		edit_.mapsForMod = edit_.mod;
 	}
 	if ( editProfile &&
@@ -2540,11 +2556,28 @@ void App::DrawEditDialog()
 		sizeof( edit_.arguments ) );
 
 	// What will run, checked the way the launch itself checks it.
-	ResolvedEngine previewResolved;
-	const stdfs::path previewCompanion = ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() )
-		? fs::FromUtf8( edit_.companionModuleDir ) : stdfs::path();
-	ResolveEngineFor( binaries_, editProfile, &installation, edit_.mod, false, &previewResolved, nullptr, previewCompanion );
-	const stdfs::path previewEngine = !previewResolved.executable.empty() ? previewResolved.executable : enginePath_;
+	// Cache the disk-touching engine & homedir probes across frames so the edit
+	// modal does zero filesystem I/O while idle or while typing command arguments.
+	const std::string resolveKey = std::string( editProfile && editProfile->key ? editProfile->key : "" ) + "|"
+		+ edit_.mod + "|" + ( edit_.useCompanionModule ? "1" : "0" ) + "|" + edit_.companionModuleDir;
+	if ( edit_.previewResolveKey != resolveKey ) {
+		edit_.previewResolveKey = resolveKey;
+		ResolvedEngine previewResolved;
+		const stdfs::path previewCompanion = ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() )
+			? fs::FromUtf8( edit_.companionModuleDir ) : stdfs::path();
+		ResolveEngineFor( binaries_, editProfile, &installation, edit_.mod, false, &previewResolved, nullptr, previewCompanion );
+		edit_.previewEngine = !previewResolved.executable.empty() ? previewResolved.executable : enginePath_;
+		edit_.previewHomePath.clear();
+		const stdfs::path previewUserHome = UserModsHomeDir( editProfile );
+		if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
+			edit_.previewHomePath = fs::ToUtf8( IsolatedCompanionHomeDir( previewUserHome, editProfile, edit_.mod ) );
+		} else if ( !edit_.mod.empty() && !previewUserHome.empty() &&
+		            fs::IsDirectory( previewUserHome / fs::FromUtf8( edit_.mod ) ) &&
+		            fs::FindChild( installation.root, edit_.mod.c_str() ).empty() ) {
+			edit_.previewHomePath = fs::ToUtf8( previewUserHome );
+		}
+	}
+	const stdfs::path &previewEngine = edit_.previewEngine;
 	LaunchRequest request;
 	request.engine = previewEngine;
 	request.profile = editProfile;
@@ -2560,15 +2593,10 @@ void App::DrawEditDialog()
 	request.centerWindow = edit_.centerWindow;
 	request.hdr = edit_.hdr;
 	request.arguments = edit_.arguments;
-	const stdfs::path previewUserHome = UserModsHomeDir( editProfile );
 	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
 		request.gameLibPath = edit_.companionModuleDir;
-		request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( previewUserHome, editProfile, edit_.mod ) );
-	} else if ( !edit_.mod.empty() && !previewUserHome.empty() &&
-	            fs::IsDirectory( previewUserHome / fs::FromUtf8( edit_.mod ) ) &&
-	            fs::FindChild( installation.root, edit_.mod.c_str() ).empty() ) {
-		request.homePath = fs::ToUtf8( previewUserHome );
 	}
+	request.homePath = edit_.previewHomePath;
 	std::vector<std::string> arguments;
 	std::string error;
 	const bool valid = BuildArguments( request, arguments, &error );

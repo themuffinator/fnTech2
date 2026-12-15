@@ -709,7 +709,7 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     } else {
         const bool check_oom = (sizeof(void *) == 4) || (auto_bias > 0) ||
             (gl_showerrors && gl_showerrors->integer > 1) ||
-            ((uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL >= (1024ULL * 1024ULL));
+            (Com_MemBudget_GetLiveState(NULL, NULL) != MEM_PRESSURE_NORMAL);
         if (check_oom) {
             // Clear any stale error, then retry at half resolution on GL_OUT_OF_MEMORY.
             while (qglGetError() != GL_NO_ERROR)
@@ -1584,7 +1584,7 @@ bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
 
     const bool check_err = (sizeof(void *) == 4) ||
         (gl_showerrors && gl_showerrors->integer > 1) ||
-        ((uint64_t)base_w * (uint64_t)base_h >= (1024ULL * 1024ULL));
+        (Com_MemBudget_GetLiveState(NULL, NULL) != MEM_PRESSURE_NORMAL);
     if (check_err)
         GL_ClearErrors();
     qglGenTextures(1, &image->texnum);

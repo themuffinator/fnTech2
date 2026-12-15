@@ -25,12 +25,78 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 static cvar_t *r_load_perf_log;
 static pthread_mutex_t g_load_perf_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_load_perf_lock_init;
 static r_load_perf_report_t g_load_cur;
 static r_load_perf_report_t g_load_last;
+
+/* Lock-free hot-path active flag & atomic counters (zero contention on VFS/job workers
+ * and zero mutex overhead when profiling is inactive during gameplay). */
+static volatile long     g_lp_active;
+static volatile int64_t  g_lp_stage_us[LOAD_STAGE_COUNT];
+static volatile long     g_lp_stage_calls[LOAD_STAGE_COUNT];
+static volatile long     g_lp_vfs_hits;
+static volatile long     g_lp_vfs_misses;
+static volatile long     g_lp_bsp_cache_hits;
+static volatile long     g_lp_lru_hits;
+static volatile long     g_lp_lru_misses;
+static volatile long     g_lp_bcn_uploads;
+static volatile long     g_lp_ktx2_loads;
+static volatile long     g_lp_parallel_jobs;
+
+static inline bool lp_is_active(void)
+{
+#ifdef _WIN32
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange(&g_lp_active, 0, 0) != 0;
+#else
+    return __atomic_load_n(&g_lp_active, __ATOMIC_ACQUIRE) != 0;
+#endif
+#else
+    return __atomic_load_n(&g_lp_active, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
+
+static inline void lp_set_active(bool active)
+{
+#ifdef _WIN32
+    InterlockedExchange(&g_lp_active, active ? 1 : 0);
+#else
+    __atomic_store_n(&g_lp_active, active ? 1 : 0, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline void lp_inc_long(volatile long *p)
+{
+#ifdef _WIN32
+    InterlockedIncrement(p);
+#else
+    __atomic_fetch_add(p, 1, __ATOMIC_RELAXED);
+#endif
+}
+
+static inline void lp_add_i64(volatile int64_t *p, int64_t delta)
+{
+#ifdef _WIN32
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__)
+    InterlockedExchangeAdd64((volatile LONGLONG *)p, (LONGLONG)delta);
+#else
+    LONGLONG oldv;
+    do {
+        oldv = *p;
+    } while (InterlockedCompareExchange64((volatile LONGLONG *)p,
+                                          oldv + (LONGLONG)delta, oldv) != oldv);
+#endif
+#else
+    __atomic_fetch_add(p, delta, __ATOMIC_RELAXED);
+#endif
+}
 
 static void load_perf_ensure_lock(void)
 {
@@ -52,7 +118,20 @@ void R_LoadPerf_BeginMap(const char *map_name, const char *backend)
 {
     R_LoadPerf_Init();
     pthread_mutex_lock(&g_load_perf_lock);
+    lp_set_active(false);
     memset(&g_load_cur, 0, sizeof(g_load_cur));
+    for (int i = 0; i < LOAD_STAGE_COUNT; i++) {
+        g_lp_stage_us[i] = 0;
+        g_lp_stage_calls[i] = 0;
+    }
+    g_lp_vfs_hits = 0;
+    g_lp_vfs_misses = 0;
+    g_lp_bsp_cache_hits = 0;
+    g_lp_lru_hits = 0;
+    g_lp_lru_misses = 0;
+    g_lp_bcn_uploads = 0;
+    g_lp_ktx2_loads = 0;
+    g_lp_parallel_jobs = 0;
     if (map_name) {
         Q_strlcpy(g_load_cur.map_name, map_name, sizeof(g_load_cur.map_name));
     }
@@ -61,6 +140,7 @@ void R_LoadPerf_BeginMap(const char *map_name, const char *backend)
     }
     g_load_cur.active = true;
     g_load_cur.begin_us = Sys_Microseconds();
+    lp_set_active(true);
     pthread_mutex_unlock(&g_load_perf_lock);
 }
 
@@ -144,8 +224,21 @@ void R_LoadPerf_EndMap(void)
         pthread_mutex_unlock(&g_load_perf_lock);
         return;
     }
+    lp_set_active(false);
     uint64_t end_us = Sys_Microseconds();
     g_load_cur.total_us = (end_us >= g_load_cur.begin_us) ? (end_us - g_load_cur.begin_us) : 0;
+    for (int i = 0; i < LOAD_STAGE_COUNT; i++) {
+        g_load_cur.stage_us[i] = (uint64_t)g_lp_stage_us[i];
+        g_load_cur.stage_calls[i] = (uint32_t)g_lp_stage_calls[i];
+    }
+    g_load_cur.vfs_index_hits = (uint32_t)g_lp_vfs_hits;
+    g_load_cur.vfs_index_misses = (uint32_t)g_lp_vfs_misses;
+    g_load_cur.bsp_cache_hits = (uint32_t)g_lp_bsp_cache_hits;
+    g_load_cur.lru_texture_hits = (uint32_t)g_lp_lru_hits;
+    g_load_cur.lru_texture_misses = (uint32_t)g_lp_lru_misses;
+    g_load_cur.bcn_gpu_uploads = (uint32_t)g_lp_bcn_uploads;
+    g_load_cur.ktx2_loads = (uint32_t)g_lp_ktx2_loads;
+    g_load_cur.parallel_jobs = (uint32_t)g_lp_parallel_jobs;
     g_load_cur.active = false;
     g_load_last = g_load_cur;
     r_load_perf_report_t snap = g_load_last;
@@ -160,25 +253,26 @@ void R_LoadPerf_EndMap(void)
 
 uint64_t R_LoadPerf_BeginStage(void)
 {
+    if (!lp_is_active()) {
+        return 0;
+    }
     return Sys_Microseconds();
 }
 
 void R_LoadPerf_AddStageUsec(r_load_stage_t stage, uint64_t elapsed_us)
 {
-    if ((unsigned)stage >= LOAD_STAGE_COUNT) {
+    if ((unsigned)stage >= LOAD_STAGE_COUNT || !lp_is_active()) {
         return;
     }
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        g_load_cur.stage_us[stage] += elapsed_us;
-        g_load_cur.stage_calls[stage]++;
-    }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_add_i64(&g_lp_stage_us[stage], (int64_t)elapsed_us);
+    lp_inc_long(&g_lp_stage_calls[stage]);
 }
 
 void R_LoadPerf_EndStage(r_load_stage_t stage, uint64_t start_us)
 {
+    if (start_us == 0 || !lp_is_active()) {
+        return;
+    }
     uint64_t now = Sys_Microseconds();
     uint64_t elapsed = (now >= start_us) ? (now - start_us) : 0;
     R_LoadPerf_AddStageUsec(stage, elapsed);
@@ -186,64 +280,50 @@ void R_LoadPerf_EndStage(r_load_stage_t stage, uint64_t start_us)
 
 void R_LoadPerf_RecordVfsHit(bool hit)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        if (hit) g_load_cur.vfs_index_hits++;
-        else g_load_cur.vfs_index_misses++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(hit ? &g_lp_vfs_hits : &g_lp_vfs_misses);
 }
 
 void R_LoadPerf_RecordBspCacheHit(void)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        g_load_cur.bsp_cache_hits++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(&g_lp_bsp_cache_hits);
 }
 
 void R_LoadPerf_RecordLruHit(bool hit)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        if (hit) g_load_cur.lru_texture_hits++;
-        else g_load_cur.lru_texture_misses++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(hit ? &g_lp_lru_hits : &g_lp_lru_misses);
 }
 
 void R_LoadPerf_RecordBcnUpload(void)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        g_load_cur.bcn_gpu_uploads++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(&g_lp_bcn_uploads);
 }
 
 void R_LoadPerf_RecordKtx2Load(void)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        g_load_cur.ktx2_loads++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(&g_lp_ktx2_loads);
 }
 
 void R_LoadPerf_RecordParallelJob(void)
 {
-    load_perf_ensure_lock();
-    pthread_mutex_lock(&g_load_perf_lock);
-    if (g_load_cur.active) {
-        g_load_cur.parallel_jobs++;
+    if (!lp_is_active()) {
+        return;
     }
-    pthread_mutex_unlock(&g_load_perf_lock);
+    lp_inc_long(&g_lp_parallel_jobs);
 }
 
 void R_LoadPerf_GetLastReport(r_load_perf_report_t *out)

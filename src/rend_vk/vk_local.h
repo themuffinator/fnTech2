@@ -193,6 +193,7 @@ typedef struct vk_context_s {
     VkPipelineCache pipeline_cache;
     void *pipeline_cache_seed;
     size_t pipeline_cache_seed_size;
+    size_t pipeline_cache_saved_size;
     bool retro_3d_pipelines_active;
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     uint32_t vendor_id;
@@ -369,3 +370,4 @@ bool VK_CreateWorkerPipelineCaches(vk_context_t *ctx,
 void VK_MergeAndDestroyWorkerPipelineCaches(vk_context_t *ctx,
                                             VkPipelineCache *caches,
                                             uint32_t count);
+void VK_FlushPipelineCacheIfGrown(vk_context_t *ctx);

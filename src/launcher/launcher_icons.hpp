@@ -23,6 +23,7 @@ struct IconImage {
 };
 
 IconImage RenderAppIcon(int size);
+IconImage DownsampleIconHalf(const IconImage &src);
 IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size);
 
 } // namespace fntech2::launcher

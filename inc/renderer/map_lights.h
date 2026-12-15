@@ -182,6 +182,7 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name);
 void R_MapLights_OnSkyChanged(const char *sky_name);
 
 /* Sky-exposure queries (per-face & adaptive per-point/luxel) */
+uint32_t R_MapLights_GetSkyDataGeneration(void);
 float R_MapLights_GetFaceSkyExposure(int face_index);
 bool  R_MapLights_IsFaceSkyMixed(int face_index);
 float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,

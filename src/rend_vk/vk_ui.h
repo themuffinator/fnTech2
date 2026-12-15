@@ -18,6 +18,7 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx);
 void VK_UI_BeginFrame(void);
 void VK_UI_EndFrame(void);
 void VK_UI_BeginUploadBatch(void);
+bool VK_UI_DrainUploadBatch(void);
 void VK_UI_FlushUploadBatch(void);
 void VK_UI_BeginRegistration(void);
 void VK_UI_TouchImage(qhandle_t handle);
@@ -43,7 +44,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
                                         imagetype_t type, imageflags_t flags);
 qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
                                       const void *pixels, bool is_rgba16f,
-                                      bool request_storage);
+                                      bool request_storage, bool nearest_filter);
 void VK_UI_SetImageFilterOverride(qhandle_t pic, bool nearest);
 bool VK_UI_ImageHasStorageUsage(qhandle_t pic);
 VkFormat VK_UI_GetImageFormat(qhandle_t pic);

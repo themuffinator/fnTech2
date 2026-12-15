@@ -953,6 +953,7 @@ typedef struct {
 
     char name[MAX_QPATH];
     unsigned registration_sequence;
+    uint64_t fs_generation;
     memhunk_t hunk;
 
     int nummeshes;
@@ -980,6 +981,7 @@ typedef struct {
 
 void MOD_FreeUnused(void);
 void MOD_FreeAll(void);
+void MOD_EvictUnusedReferencingImage(const image_t *img);
 void MOD_Init(void);
 void MOD_Shutdown(void);
 
@@ -1734,6 +1736,11 @@ extern cvar_t *r_lerpmodels;
 void GL_ClearState(void);
 void GL_InitState(void);
 void GL_ShutdownState(void);
+void GL_Shader_FlushCacheIfDirty(void);
+GLuint GL_Shader_CacheLoadAux(uint64_t aux_id, const char *src, size_t src_len,
+                              uint64_t *out_source_hash);
+void GL_Shader_CacheStoreAux(uint64_t aux_id, uint64_t source_hash,
+                             GLuint program);
 
 /*
  * gl_draw.c

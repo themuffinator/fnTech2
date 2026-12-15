@@ -45,12 +45,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_wad.h"
 #include "images.h"
 #include "renderer/hdr_output.h"
+#include "renderer/hw_caps.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/material.h"
 
 extern void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                                int opt_w, int opt_h,
                                surfflags_t surf_flags, int step_id);
+extern void MOD_EvictUnusedReferencingImage(const image_t *img);
 #include "renderer/dds.h"
 #include "renderer/image_codec.h"
 #include "renderer/ktx2.h"
@@ -1476,6 +1478,7 @@ static list_t   r_imageHash[RIMAGES_HASH];
 
 image_t     r_images[MAX_RIMAGES];
 int         r_numImages;
+static int  r_image_free_hint = R_NUM_AUTO_IMG;
 
 // d_8to24table is defined in src/renderer/renderer.c
 
@@ -1844,18 +1847,37 @@ static image_t *alloc_image(void)
     int i;
     image_t *image, *placeholder = NULL;
 
-    // find a free image_t slot
-    for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
-        if (!image->name[0])
-            return image;
-        if (!image->upload_width && !image->upload_height && !placeholder)
-            placeholder = image;
+    // Fast O(1) free-slot probe from hint before scanning earlier slots
+    if (r_image_free_hint < R_NUM_AUTO_IMG)
+        r_image_free_hint = R_NUM_AUTO_IMG;
+    if (r_image_free_hint < r_numImages) {
+        for (i = r_image_free_hint, image = r_images + i; i < r_numImages; i++, image++) {
+            if (!image->name[0]) {
+                r_image_free_hint = i + 1;
+                return image;
+            }
+            if (!image->upload_width && !image->upload_height && !placeholder)
+                placeholder = image;
+        }
+        r_image_free_hint = r_numImages;
     }
 
-    // allocate new slot if possible
+    // allocate new slot if possible without rescanning already-checked prefix
     if (r_numImages < MAX_RIMAGES) {
+        image = r_images + r_numImages;
         r_numImages++;
+        r_image_free_hint = r_numImages;
         return image;
+    }
+
+    // Full table fallback: scan from start for any earlier freed slot or placeholder
+    for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
+        if (!image->name[0]) {
+            r_image_free_hint = i + 1;
+            return image;
+        }
+        if (!image->upload_width && !image->upload_height && !placeholder)
+            placeholder = image;
     }
 
     // reuse placeholder image if available
@@ -1879,6 +1901,7 @@ static image_t *alloc_image(void)
         }
     }
     if (oldest_lru) {
+        MOD_EvictUnusedReferencingImage(oldest_lru);
         List_Remove(&oldest_lru->entry);
         IMG_Unload(oldest_lru);
         memset(oldest_lru, 0, sizeof(*oldest_lru));
@@ -1941,7 +1964,41 @@ static int try_image_format_ex(imageformat_t fmt, image_t *image, byte **pic,
                 return fmt;
             }
         }
-        R_FreeCompressedImage(&cimg, img_free_pixels);
+        // Avoid re-parsing DDS/KTX2 (and re-decompressing KTX2 Zstd) on software fallback
+        if (pret == Q_ERR_SUCCESS) {
+            uint64_t t_sw = R_LoadPerf_BeginStage();
+            bool has_alpha = false;
+            int dret = R_DecodeCompressedToRGBA(&cimg, pic, &has_alpha, img_alloc_pixels);
+            uint32_t cw = cimg.width;
+            uint32_t ch = cimg.height;
+            R_FreeCompressedImage(&cimg, img_free_pixels);
+            R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_sw);
+            if (dret >= 0) {
+                if (check_image_size(cw, ch)) {
+                    IMG_FreePixels(*pic);
+                    *pic = NULL;
+                    FS_FreeFile(data);
+                    return Q_ERR_INVALID_FORMAT;
+                }
+                image->upload_width = image->width = (uint16_t)cw;
+                image->upload_height = image->height = (uint16_t)ch;
+                image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+                if (fmt == IM_KTX2)
+                    R_LoadPerf_RecordKtx2Load();
+                FS_FreeFile(data);
+                return fmt;
+            }
+            if (fmt == IM_KTX2) {
+                FS_FreeFile(data);
+                return dret;
+            }
+        } else {
+            R_FreeCompressedImage(&cimg, img_free_pixels);
+            if (fmt == IM_KTX2) {
+                FS_FreeFile(data);
+                return pret;
+            }
+        }
     }
 
     // decompress the image
@@ -3374,15 +3431,19 @@ void GL_R_AttachGlowmapFile(image_t *base, const char *path)
 
 void GL_R_UnregisterImage(qhandle_t handle)
 {
-    if (!handle)
+    if (handle < R_NUM_AUTO_IMG || handle >= r_numImages)
         return;
 
     image_t *image = r_images + handle;
 
     if (image->name[0]) {
-        image->flags &= ~IF_PERMANENT;
-        image->registration_sequence = -1;
-        IMG_FreeUnused();
+        IMG_DrainMipStreaming();
+        MOD_EvictUnusedReferencingImage(image);
+        List_Remove(&image->entry);
+        IMG_Unload(image);
+        memset(image, 0, sizeof(*image));
+        if ((int)handle < r_image_free_hint)
+            r_image_free_hint = (int)handle;
     }
 }
 
@@ -3422,7 +3483,9 @@ void IMG_FreeUnused(void)
     uint64_t lru_budget = 0;
     if (r_texture_lru_mb) {
         if (r_texture_lru_mb->integer < 0) {
-            lru_budget = R_TexLru_DefaultBudgetBytes(sizeof(void *) == 8, 0u);
+            const r_hw_caps_t *caps = R_GetActiveHwCaps();
+            uint32_t vram_mib = caps ? caps->info.dedicated_vram_mib : 0u;
+            lru_budget = R_TexLru_DefaultBudgetBytes(sizeof(void *) == 8, vram_mib);
         } else if (r_texture_lru_mb->integer > 0) {
             lru_budget = (uint64_t)r_texture_lru_mb->integer * 1024ULL * 1024ULL;
         }
@@ -3450,6 +3513,8 @@ void IMG_FreeUnused(void)
             List_Remove(&image->entry);
             IMG_Unload(image);
             memset(image, 0, sizeof(*image));
+            if (i < r_image_free_hint)
+                r_image_free_hint = i;
             count++;
         } else {
             uint64_t est = image->gpu_bytes
@@ -3473,6 +3538,8 @@ void IMG_FreeUnused(void)
                 List_Remove(&image->entry);
                 IMG_Unload(image);
                 memset(image, 0, sizeof(*image));
+                if ((int)cands[k].item_index < r_image_free_hint)
+                    r_image_free_hint = (int)cands[k].item_index;
                 count++;
             }
         }
@@ -3583,6 +3650,7 @@ void IMG_FreeAll(void)
 
     // &r_images[0] == R_NOTEXTURE
     r_numImages = R_NUM_AUTO_IMG;
+    r_image_free_hint = R_NUM_AUTO_IMG;
     gl_tex_evictions_total = 0;
     R_MipStream_Reset();
     IMG_UpdateAssetResidency(0);

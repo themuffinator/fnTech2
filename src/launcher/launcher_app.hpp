@@ -117,6 +117,10 @@ private:
 		std::vector<std::string> displayLabels;
 		std::string mapsForMod;
 		const fntech2_game_profile_t *loadedForProfile = nullptr;
+		/* Cached disk-resolution preview state (avoids 60 Hz stat/DLL-probe I/O). */
+		std::string previewResolveKey;
+		std::filesystem::path previewEngine;
+		std::string previewHomePath;
 	};
 	struct AddState {
 		std::string path;
@@ -157,6 +161,7 @@ private:
 		ResolvedEngine *out = nullptr, std::string *reason = nullptr,
 		std::filesystem::path *resolvedCompanionDir = nullptr ) const;
 	std::filesystem::path AutoCompanionDir( const fntech2_game_profile_t *profile, bool dedicated ) const;
+	const std::vector<CompanionGplModule> &CachedCompanionModules( const fntech2_game_profile_t *profile ) const;
 	void InvalidateResolveCache() const;
 	const std::vector<std::string> &CachedMods( const Installation &installation, const fntech2_game_profile_t *profile );
 	const std::vector<std::string> &CachedMaps( const Installation &installation, const fntech2_game_profile_t *profile,

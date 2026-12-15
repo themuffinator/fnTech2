@@ -228,6 +228,9 @@ typedef struct {
     bool shadow_spec_attempted[VK_SHADOW_FILTER_SPEC_COUNT];
     int base_shadow_filter_spec;
     bool lightmap_debug_attempted;
+    bool deferred_caustics_attempted;
+    bool lava_haze_attempted;
+    bool vol_composite_attempted;
     VkPipeline pipeline_depth_prepass;
     VkPipeline pipeline_lightmap_debug_opaque;
     VkPipeline pipeline_fast_lit_opaque;
@@ -1357,7 +1360,7 @@ static bool VK_World_CreateSkyTextureArray(void)
     if (!vk_world.ctx || !vk_world.ctx->device) {
         return false;
     }
-    VK_UI_FlushUploadBatch();
+    (void)VK_UI_DrainUploadBatch();
 
     VkImage source_images[VK_WORLD_SKY_FACE_COUNT] = { VK_NULL_HANDLE };
     int width = 0;
@@ -2011,6 +2014,7 @@ struct vk_world_face_lightmap_s {
 
 static bool VK_World_DrawableFace(const mface_t *face);
 static bool vk_world_relight_indirect_cached;
+static uint32_t vk_world_sky_data_gen_cached;
 
 static bool VK_World_BuildGpuLightmapMapData(void)
 {
@@ -3883,6 +3887,19 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
         }
     }
 
+    const uint32_t cur_sky_gen = R_MapLights_GetSkyDataGeneration();
+    if (cur_sky_gen != vk_world_sky_data_gen_cached) {
+        vk_world_sky_data_gen_cached = cur_sky_gen;
+        relight_indirect_changed = true;
+        vk_world.style_cache_valid = false;
+        if (vk_world.gpu_lm.map_ready) {
+            if (vk_world.ctx && vk_world.ctx->device) {
+                vkDeviceWaitIdle(vk_world.ctx->device);
+            }
+            VK_World_BuildGpuLightmapMapData();
+        }
+    }
+
     const bool use_gpu_lm = vk_r_gpu_lightstyles && vk_r_gpu_lightstyles->integer &&
                             vk_world.gpu_lm.map_ready && vk_world.gpu_lm.pipelines_ready;
     if (use_gpu_lm) {
@@ -4344,10 +4361,7 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
         }
 
         int *inuse = calloc(1, inuse_bytes);
-        byte *rgba = calloc(1, atlas_bytes);
-        if (!inuse || !rgba) {
-            free(inuse);
-            free(rgba);
+        if (!inuse) {
             free(face_lms);
             Com_SetLastError("Vulkan world: out of memory building lightmap atlas");
             return false;
@@ -4409,6 +4423,12 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
         free(inuse);
 
         if (!failed) {
+            byte *rgba = calloc(1, atlas_bytes);
+            if (!rgba) {
+                free(face_lms);
+                Com_SetLastError("Vulkan world: out of memory building lightmap atlas");
+                return false;
+            }
             if (VK_World_RebuildLightmapAtlasPixels(bsp, face_lms, atlas_size, fd, rgba, is_hdr)) {
                 *out_faces = face_lms;
                 *out_atlas_size = atlas_size;
@@ -4416,9 +4436,8 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
                 *out_is_hdr = is_hdr;
                 return true;
             }
+            free(rgba);
         }
-
-        free(rgba);
     }
 
     free(face_lms);
@@ -4573,6 +4592,47 @@ static void VK_World_FreeSubdivMeshes(r_liquid_subdiv_mesh_t *meshes, int count)
     free(meshes);
 }
 
+typedef struct {
+    const bsp_t             *bsp;
+    const int               *face_indices;
+    r_liquid_subdiv_mesh_t  *subdiv_meshes;
+} vk_liquid_subdiv_ctx_t;
+
+static void vk_liquid_subdiv_worker(void *ctx_ptr, uint32_t begin, uint32_t end,
+                                    job_exec_ctx_t *jctx)
+{
+    (void)jctx;
+    vk_liquid_subdiv_ctx_t *c = (vk_liquid_subdiv_ctx_t *)ctx_ptr;
+    const bsp_t *bsp = c->bsp;
+    vec3_t stack_pts[64];
+
+    for (uint32_t k = begin; k < end; ++k) {
+        const int i = c->face_indices[k];
+        const mface_t *face = &bsp->faces[i];
+        vec3_t fn;
+        VectorCopy(face->plane->normal, fn);
+        if (face->drawflags & DSURF_PLANEBACK) {
+            VectorInverse(fn);
+        }
+        vec3_t *pts = stack_pts;
+        if (face->numsurfedges > (int)q_countof(stack_pts)) {
+            pts = malloc((size_t)face->numsurfedges * sizeof(*pts));
+        }
+        if (!pts) {
+            continue;
+        }
+        for (int e = 0; e < face->numsurfedges; ++e) {
+            uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &face->firstsurfedge[e]);
+            VectorCopy(bsp->vertices[vi].point, pts[e]);
+        }
+        (void)R_Liquids_SubdividePoly(pts, face->numsurfedges, fn,
+                                      bsp, true, &c->subdiv_meshes[i]);
+        if (pts != stack_pts) {
+            free(pts);
+        }
+    }
+}
+
 static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                                uint32_t *out_vertex_count,
                                uint32_t *out_total_indices,
@@ -4607,6 +4667,53 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     }
 
     r_liquid_subdiv_mesh_t *subdiv_meshes = NULL;
+    int *liquid_faces = NULL;
+    uint32_t liquid_face_count = 0;
+    uint32_t liquid_face_cap = 0;
+    for (int i = 0; i < bsp->numfaces; ++i) {
+        if (!VK_World_IsWorldFaceIndex(bsp, i)) {
+            continue;
+        }
+        const mface_t *face = &bsp->faces[i];
+        if (!VK_World_DrawableFace(face)) {
+            continue;
+        }
+        if (face->texinfo && (face->texinfo->draw_flags & SURF_WARP) &&
+            face->plane && face->numsurfedges >= 3 &&
+            fabsf(face->plane->normal[2]) > 0.70f) {
+            if (liquid_face_count >= liquid_face_cap) {
+                uint32_t next_cap = liquid_face_cap ? liquid_face_cap * 2u : 64u;
+                int *grown = realloc(liquid_faces, (size_t)next_cap * sizeof(*grown));
+                if (grown) {
+                    liquid_faces = grown;
+                    liquid_face_cap = next_cap;
+                }
+            }
+            if (liquid_face_count < liquid_face_cap) {
+                liquid_faces[liquid_face_count++] = i;
+            }
+        }
+    }
+
+    if (liquid_face_count > 0) {
+        subdiv_meshes = calloc((size_t)bsp->numfaces, sizeof(*subdiv_meshes));
+        if (subdiv_meshes) {
+            vk_liquid_subdiv_ctx_t sctx = {
+                .bsp = bsp,
+                .face_indices = liquid_faces,
+                .subdiv_meshes = subdiv_meshes,
+            };
+            if (liquid_face_count >= 2u && Jobs_IsThreaded()) {
+                Jobs_ParallelFor("vk_liquid_subdiv", liquid_face_count, 1u,
+                                 JOB_PRIORITY_HIGH, vk_liquid_subdiv_worker,
+                                 &sctx, NULL);
+            } else {
+                vk_liquid_subdiv_worker(&sctx, 0u, liquid_face_count, NULL);
+            }
+        }
+    }
+    free(liquid_faces);
+
     uint64_t unique_vert_count = 0;
     uint64_t triangle_count = 0;
     uint64_t subdiv_index_total = 0;
@@ -4618,44 +4725,11 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (!VK_World_DrawableFace(face)) {
             continue;
         }
-        if (face->texinfo && (face->texinfo->draw_flags & SURF_WARP) &&
-            face->plane && face->numsurfedges >= 3) {
-            vec3_t fn;
-            VectorCopy(face->plane->normal, fn);
-            if (face->drawflags & DSURF_PLANEBACK) {
-                VectorInverse(fn);
-            }
-            if (fabsf(fn[2]) > 0.70f) {
-                if (!subdiv_meshes) {
-                    subdiv_meshes = calloc((size_t)bsp->numfaces, sizeof(*subdiv_meshes));
-                }
-                if (subdiv_meshes) {
-                    vec3_t stack_pts[64];
-                    vec3_t *pts = stack_pts;
-                    if (face->numsurfedges > (int)q_countof(stack_pts)) {
-                        pts = malloc((size_t)face->numsurfedges * sizeof(*pts));
-                    }
-                    if (pts) {
-                        for (int e = 0; e < face->numsurfedges; ++e) {
-                            uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &face->firstsurfedge[e]);
-                            VectorCopy(bsp->vertices[vi].point, pts[e]);
-                        }
-                        if (R_Liquids_SubdividePoly(pts, face->numsurfedges, fn,
-                                                    bsp, true, &subdiv_meshes[i])) {
-                            unique_vert_count += subdiv_meshes[i].num_verts;
-                            triangle_count += subdiv_meshes[i].num_indices / 3u;
-                            subdiv_index_total += subdiv_meshes[i].num_indices;
-                            if (pts != stack_pts) {
-                                free(pts);
-                            }
-                            continue;
-                        }
-                        if (pts != stack_pts) {
-                            free(pts);
-                        }
-                    }
-                }
-            }
+        if (subdiv_meshes && subdiv_meshes[i].num_indices >= 3u) {
+            unique_vert_count += subdiv_meshes[i].num_verts;
+            triangle_count += subdiv_meshes[i].num_indices / 3u;
+            subdiv_index_total += subdiv_meshes[i].num_indices;
+            continue;
         }
         unique_vert_count += (uint64_t)face->numsurfedges;
         triangle_count += (uint64_t)(face->numsurfedges - 2);
@@ -6257,6 +6331,9 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
     }
     vk_world.base_shadow_filter_spec = -1;
     vk_world.lightmap_debug_attempted = false;
+    vk_world.deferred_caustics_attempted = false;
+    vk_world.lava_haze_attempted = false;
+    vk_world.vol_composite_attempted = false;
 
     if (vk_world.pipeline_alpha) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_alpha, NULL);
@@ -7146,10 +7223,6 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
         return false;
     }
 
-    (void)VK_World_CreateDeferredCausticsPipeline(ctx);
-    (void)VK_World_CreateLavaHeatHazePipeline(ctx);
-    (void)VK_World_CreateVolCompositePipeline(ctx);
-
     R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     vk_world.swapchain_ready = true;
     return true;
@@ -7293,32 +7366,42 @@ void VK_World_BeginRegistration(const char *map)
     R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
     vk_world.has_portal_faces = false;
-    {
-        int cand_count = 0;
-        for (int f = 0; f < loaded->numfaces; ++f) {
-            const mface_t *face = &loaded->faces[f];
-            if (!face->plane || !face->texinfo || face->numsurfedges < 3)
-                continue;
-            const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
-                ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-            const char *tname = face->texinfo->name;
-            const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
-            const bool is_mirror = Q_stristr(tname, "mirror") ||
-                                   Q_stristr(tname, "reflect") ||
-                                   (fsc && fsc->mirror);
-            const bool is_portal = (fsc && (fsc->portal || fsc->camera_target[0])) ||
-                                   (fmat && (fmat->portal || fmat->camera_target[0])) ||
-                                   Q_stristr(tname, "portal") != NULL ||
-                                   Q_stristr(tname, "camera") != NULL ||
-                                   Q_stristr(tname, "monitor") != NULL;
-            const bool is_water = (face->texinfo->draw_flags & SURF_WARP) != 0;
-            if (is_mirror)
-                vk_world.has_reflect_faces = true;
-            if (is_portal)
-                vk_world.has_portal_faces = true;
+    uint8_t *texinfo_reflect_masks = NULL;
+    if (loaded->numtexinfo > 0) {
+        texinfo_reflect_masks = calloc((size_t)loaded->numtexinfo, sizeof(*texinfo_reflect_masks));
+        if (texinfo_reflect_masks) {
+            for (int t = 0; t < loaded->numtexinfo; ++t) {
+                const mtexinfo_t *ti = &loaded->texinfo[t];
+                const kmq2_skin_script_t *fsc = ti->kmq2_script
+                    ? (const kmq2_skin_script_t *)ti->kmq2_script : NULL;
+                const char *tname = ti->name;
+                const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+                uint8_t mask = 0;
+                if (Q_stristr(tname, "mirror") || Q_stristr(tname, "reflect") || (fsc && fsc->mirror)) {
+                    mask |= VK_REFLECT_CAND_MIRROR;
+                }
+                if ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal")) {
+                    mask |= VK_REFLECT_CAND_PORTAL;
+                }
+                if ((fsc && fsc->camera_target[0]) || (fmat && fmat->camera_target[0]) ||
+                    Q_stristr(tname, "camera") || Q_stristr(tname, "monitor")) {
+                    mask |= VK_REFLECT_CAND_CAMERA;
+                }
+                if ((ti->draw_flags & SURF_WARP) != 0) {
+                    mask |= VK_REFLECT_CAND_WATER;
+                }
+                texinfo_reflect_masks[t] = mask;
+                if (mask & VK_REFLECT_CAND_MIRROR) {
+                    vk_world.has_reflect_faces = true;
+                }
+                if (mask & (VK_REFLECT_CAND_PORTAL | VK_REFLECT_CAND_CAMERA)) {
+                    vk_world.has_portal_faces = true;
+                }
+            }
         }
     }
     if (!VK_World_BuildWorldFaceMask(vk_world.bsp)) {
+        free(texinfo_reflect_masks);
         VK_World_FreeBSP();
         Com_Error(ERR_DROP, "VK_World_BeginRegistration: failed to build world face mask for %s", map);
         return;
@@ -7341,6 +7424,7 @@ void VK_World_BeginRegistration(const char *map)
     bool atlas_is_hdr = false;
     if (!VK_World_BuildLightmapAtlas(vk_world.bsp, NULL, &face_lms, &atlas_size,
                                      &atlas_rgba, &atlas_is_hdr)) {
+        free(texinfo_reflect_masks);
         free(face_lms);
         free(atlas_rgba);
         Com_Error(ERR_DROP,
@@ -7349,19 +7433,19 @@ void VK_World_BeginRegistration(const char *map)
                   map);
         return;
     }
+    vk_world_sky_data_gen_cached = R_MapLights_GetSkyDataGeneration();
 
     const bool lm_nearest = vk_r_lightmap_nearest && vk_r_lightmap_nearest->integer != 0;
     const imageflags_t lm_filter_flag = lm_nearest ? IF_NEAREST : IF_LINEAR;
     qhandle_t lightmap_handle = vk_world.gpu_lm.pipelines_ready
         ? VK_UI_RegisterLightmapAtlas("**world_lightmap**", atlas_size, atlas_size,
-                                      atlas_rgba, atlas_is_hdr, true)
+                                      atlas_rgba, atlas_is_hdr, true, lm_nearest)
         : (atlas_is_hdr
            ? VK_UI_RegisterRawImageRGBA16F("**world_lightmap**", atlas_size, atlas_size,
                                            (const uint16_t *)atlas_rgba, IT_PIC, lm_filter_flag)
            : VK_UI_RegisterRawImage("**world_lightmap**", atlas_size, atlas_size,
                                     atlas_rgba, IT_PIC, lm_filter_flag));
     if (lightmap_handle) {
-        VK_UI_SetImageFilterOverride(lightmap_handle, lm_nearest);
         if (vk_world.bsp && vk_world.bsp->deluxemap && face_lms && atlas_size > 0) {
             size_t dbytes = (size_t)atlas_size * (size_t)atlas_size * 4u;
             byte *deluxe_rgba = (byte *)malloc(dbytes);
@@ -7401,6 +7485,7 @@ void VK_World_BeginRegistration(const char *map)
         }
     }
     if (!lightmap_handle) {
+      free(texinfo_reflect_masks);
       free(face_lms);
       free(atlas_rgba);
       Com_Error(ERR_DROP,
@@ -7413,6 +7498,7 @@ void VK_World_BeginRegistration(const char *map)
     VkDescriptorSet lightmap_set = VK_UI_GetDescriptorSetForImage(lightmap_handle);
     if (!lightmap_set) {
         VK_UI_UnregisterImage(lightmap_handle);
+        free(texinfo_reflect_masks);
         free(face_lms);
         free(atlas_rgba);
         Com_Error(ERR_DROP, "VK_World_BeginRegistration: failed to bind world lightmaps for %s", map);
@@ -7438,6 +7524,7 @@ void VK_World_BeginRegistration(const char *map)
                             &alpha_face_total, &has_trans_warp,
                             &has_bloom_emission, face_lms, atlas_size)) {
         VK_UI_UnregisterImage(lightmap_handle);
+        free(texinfo_reflect_masks);
         free(face_lms);
         free(atlas_rgba);
         free(vertices);
@@ -7452,6 +7539,7 @@ void VK_World_BeginRegistration(const char *map)
                                        face_info_count, subdiv_indices,
                                        total_indices)) {
         VK_UI_UnregisterImage(lightmap_handle);
+        free(texinfo_reflect_masks);
         free(face_lms);
         free(atlas_rgba);
         free(vertices);
@@ -7468,6 +7556,7 @@ void VK_World_BeginRegistration(const char *map)
         !VK_World_EnsureFrameIndexBuffers(total_indices)) {
         VK_UI_UnregisterImage(lightmap_handle);
         VK_World_ClearShowTrisPositions();
+        free(texinfo_reflect_masks);
         free(face_lms);
         free(atlas_rgba);
         free(vertices);
@@ -7521,24 +7610,33 @@ void VK_World_BeginRegistration(const char *map)
             if (!face->plane || !face->texinfo || face->numsurfedges < 3) {
                 continue;
             }
-            const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
-                ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-            const char *tname = face->texinfo->name;
-            const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
             uint8_t mask = 0;
-            if (Q_stristr(tname, "mirror") || Q_stristr(tname, "reflect") || (fsc && fsc->mirror)) {
-                mask |= VK_REFLECT_CAND_MIRROR;
-            }
-            if ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal")) {
-                mask |= VK_REFLECT_CAND_PORTAL;
-            }
-            if ((fsc && fsc->camera_target[0]) || (fmat && fmat->camera_target[0]) ||
-                Q_stristr(tname, "camera") || Q_stristr(tname, "monitor")) {
-                mask |= VK_REFLECT_CAND_CAMERA;
-            }
-            if ((face->texinfo->draw_flags & SURF_WARP) != 0 &&
-                R_Liquids_ClassifySurface(vk_world.bsp, face) != R_LIQUID_TYPE_LAVA) {
-                mask |= VK_REFLECT_CAND_WATER;
+            const ptrdiff_t tidx = face->texinfo - vk_world.bsp->texinfo;
+            if (texinfo_reflect_masks && tidx >= 0 && tidx < vk_world.bsp->numtexinfo) {
+                mask = texinfo_reflect_masks[tidx];
+                if ((mask & VK_REFLECT_CAND_WATER) &&
+                    R_Liquids_ClassifySurface(vk_world.bsp, face) == R_LIQUID_TYPE_LAVA) {
+                    mask &= (uint8_t)~VK_REFLECT_CAND_WATER;
+                }
+            } else {
+                const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+                    ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+                const char *tname = face->texinfo->name;
+                const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+                if (Q_stristr(tname, "mirror") || Q_stristr(tname, "reflect") || (fsc && fsc->mirror)) {
+                    mask |= VK_REFLECT_CAND_MIRROR;
+                }
+                if ((fsc && fsc->portal) || (fmat && fmat->portal) || Q_stristr(tname, "portal")) {
+                    mask |= VK_REFLECT_CAND_PORTAL;
+                }
+                if ((fsc && fsc->camera_target[0]) || (fmat && fmat->camera_target[0]) ||
+                    Q_stristr(tname, "camera") || Q_stristr(tname, "monitor")) {
+                    mask |= VK_REFLECT_CAND_CAMERA;
+                }
+                if ((face->texinfo->draw_flags & SURF_WARP) != 0 &&
+                    R_Liquids_ClassifySurface(vk_world.bsp, face) != R_LIQUID_TYPE_LAVA) {
+                    mask |= VK_REFLECT_CAND_WATER;
+                }
             }
             if (!mask) {
                 continue;
@@ -7560,6 +7658,7 @@ void VK_World_BeginRegistration(const char *map)
         vk_world.reflect_candidates = cands;
         vk_world.reflect_candidate_count = cand_count;
     }
+    free(texinfo_reflect_masks);
     vk_world.visframe = 0;
     vk_world.drawframe = 0;
     vk_world.dlightframe = 0;
@@ -11312,10 +11411,17 @@ bool VK_World_UsesRefraction(void)
 
 bool VK_World_HasDeferredCausticVolumes(void)
 {
-    return vk_world.frame_active &&
-           vk_world.pipeline_deferred_caustics != VK_NULL_HANDLE &&
-           vk_world.frame_caustic_volume_count > 0 &&
-           R_Liquids_WantsDeferredCaustics();
+    if (!vk_world.frame_active ||
+        vk_world.frame_caustic_volume_count <= 0 ||
+        !R_Liquids_WantsDeferredCaustics()) {
+        return false;
+    }
+    if (!vk_world.pipeline_deferred_caustics && !vk_world.deferred_caustics_attempted &&
+        vk_world.swapchain_ready && vk_world.ctx) {
+        vk_world.deferred_caustics_attempted = true;
+        (void)VK_World_CreateDeferredCausticsPipeline(vk_world.ctx);
+    }
+    return vk_world.pipeline_deferred_caustics != VK_NULL_HANDLE;
 }
 
 void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *extent,
@@ -11357,10 +11463,17 @@ void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *exte
 
 bool VK_World_HasLavaHeatHaze(void)
 {
-    return vk_world.frame_active &&
-           vk_world.pipeline_lava_haze != VK_NULL_HANDLE &&
-           vk_world.frame_has_lava_haze &&
-           R_Liquids_WantsLavaHeatHaze();
+    if (!vk_world.frame_active ||
+        !vk_world.frame_has_lava_haze ||
+        !R_Liquids_WantsLavaHeatHaze()) {
+        return false;
+    }
+    if (!vk_world.pipeline_lava_haze && !vk_world.lava_haze_attempted &&
+        vk_world.swapchain_ready && vk_world.ctx) {
+        vk_world.lava_haze_attempted = true;
+        (void)VK_World_CreateLavaHeatHazePipeline(vk_world.ctx);
+    }
+    return vk_world.pipeline_lava_haze != VK_NULL_HANDLE;
 }
 
 void VK_World_RecordLavaHeatHaze(VkCommandBuffer cmd, const VkExtent2D *extent,
@@ -11402,9 +11515,14 @@ void VK_World_RecordLavaHeatHaze(VkCommandBuffer cmd, const VkExtent2D *extent,
 
 bool VK_World_HasVolComposite(void)
 {
-    return vk_world.initialized && vk_world.swapchain_ready &&
-           vk_world.frame_active &&
-           vk_world.pipeline_vol_composite != VK_NULL_HANDLE;
+    if (!vk_world.initialized || !vk_world.swapchain_ready || !vk_world.frame_active) {
+        return false;
+    }
+    if (!vk_world.pipeline_vol_composite && !vk_world.vol_composite_attempted && vk_world.ctx) {
+        vk_world.vol_composite_attempted = true;
+        (void)VK_World_CreateVolCompositePipeline(vk_world.ctx);
+    }
+    return vk_world.pipeline_vol_composite != VK_NULL_HANDLE;
 }
 
 void VK_World_RecordVolComposite(VkCommandBuffer cmd, const VkExtent2D *extent,

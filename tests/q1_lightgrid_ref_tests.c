@@ -128,6 +128,14 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
     if (buffer) *buffer = NULL;
     return Q_ERR(ENOENT);
 }
+uint64_t FS_GetGeneration(void) { return 1; }
+void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *count_p)
+{
+    (void)path; (void)filter; (void)flags;
+    if (count_p) *count_p = 0;
+    return NULL;
+}
+void FS_FreeList(void **list) { (void)list; }
 
 cvar_t *Cvar_FindVar(const char *var_name) { (void)var_name; return NULL; }
 cvar_t *Cvar_Get(const char *var_name, const char *value, int flags)

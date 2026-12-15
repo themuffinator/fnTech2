@@ -4585,45 +4585,27 @@ struct RmlRuntime::Impl {
             "<link type=\"text/rcss\" href=\"theme.rcss\" />"
             "<style>"
             "body { font-family: \"fnTech2 UI\"; font-size: 15dp; color: #fff; }"
-            ".s10b { font-size: 10dp; font-weight: bold; }"
-            ".s105 { font-size: 10.5dp; }"
-            ".s105b { font-size: 10.5dp; font-weight: bold; }"
             ".s11b { font-size: 11dp; font-weight: bold; }"
-            ".s115 { font-size: 11.5dp; }"
-            ".s115b { font-size: 11.5dp; font-weight: bold; }"
             ".s12 { font-size: 12dp; }"
             ".s12b { font-size: 12dp; font-weight: bold; }"
             ".s13 { font-size: 13dp; }"
-            ".s13b { font-size: 13dp; font-weight: bold; }"
             ".s14 { font-size: 14dp; }"
             ".s14b { font-size: 14dp; font-weight: bold; }"
             ".s15 { font-size: 15dp; }"
             ".s16b { font-size: 16dp; font-weight: bold; }"
             ".s22b { font-size: 22dp; font-weight: bold; }"
             ".s26b { font-size: 26dp; font-weight: bold; }"
-            ".s28b { font-size: 28dp; font-weight: bold; }"
-            ".m12 { font-family: \"fnTech2 Mono\"; font-size: 12dp; }"
-            ".m13 { font-family: \"fnTech2 Mono\"; font-size: 13dp; }"
             "</style></head><body>"
-            "<div class=\"s10b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s105\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s105b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s115\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s115b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s13b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s14\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s14b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s15\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
-            "<div class=\"s16b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&amp;&lt;&gt;\"#</div>"
+            "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s14\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s14b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s15\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
+            "<div class=\"s16b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]</div>"
             "<div class=\"s22b\">ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 &amp;-:/</div>"
             "<div class=\"s26b\">FNTECH2 QUAKE II HEXEN SIN HERETIC KINGPIN</div>"
-            "<div class=\"s28b\">0123456789</div>"
-            "<div class=\"m12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.:/-_</div>"
-            "<div class=\"m13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.:/-_</div>"
             "</body></rml>";
         if (Rml::ElementDocument *wdoc = context->LoadDocumentFromMemory(kWarmupRml, "ui/_warmup.rml")) {
             wdoc->Show();
@@ -4658,14 +4640,15 @@ struct RmlRuntime::Impl {
         /* Kick off async off-main-thread RML/RCSS I/O prefetch for upcoming screens via Com_QueueAsyncWork */
         if (file_iface && prefetch_cursor < n) {
             std::string next_path = std::string("ui/") + kPrefetchOrder[prefetch_cursor] + ".rml";
-            if (!file_iface->IsPrefetched(next_path)) {
-                file_iface->QueueAsyncPrefetch(next_path);
-            }
             if (prefetch_cursor + 1 < n) {
                 std::string lookahead = std::string("ui/") + kPrefetchOrder[prefetch_cursor + 1] + ".rml";
                 if (!file_iface->IsPrefetched(lookahead)) {
                     file_iface->QueueAsyncPrefetch(lookahead);
                 }
+            }
+            if (!file_iface->IsPrefetched(next_path)) {
+                file_iface->QueueAsyncPrefetch(next_path);
+                return; /* Wait for async worker I/O to finish before parsing on main thread. */
             }
         }
         while (prefetch_cursor < n) {

@@ -229,7 +229,10 @@ int main( int argc, char **argv )
 		SDL_SetWindowPosition( window, settings.window.x, settings.window.y );
 	}
 	{
-		IconImage appIcon = RenderAppIcon( 64 );
+		/* Rasterize the 128px emblem once (cached for App::Initialize) and
+		 * 2x2 downsample to 64px for the SDL window icon. */
+		const IconImage appIcon128 = RenderAppIcon( 128 );
+		IconImage appIcon = DownsampleIconHalf( appIcon128 );
 		if ( SDL_Surface *icon = SDL_CreateSurfaceFrom( appIcon.width, appIcon.height, SDL_PIXELFORMAT_RGBA32,
 				appIcon.rgba.data(), appIcon.width * 4 ) ) {
 			SDL_SetWindowIcon( window, icon );

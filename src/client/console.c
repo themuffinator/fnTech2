@@ -712,8 +712,16 @@ CL_LoadState
 */
 void CL_LoadState(load_state_t state)
 {
+    static uint64_t last_draw_ms;
+    const uint64_t now_ms = Sys_Milliseconds();
+    const bool force_draw = (state == LOAD_NONE || state == LOAD_MAP ||
+                             cls.state < ca_connected ||
+                             con.loadstate == LOAD_NONE);
     con.loadstate = state;
-    SCR_UpdateScreen();
+    if (force_draw || (now_ms - last_draw_ms) >= 50u) {
+        SCR_UpdateScreen();
+        last_draw_ms = Sys_Milliseconds();
+    }
     if (vid)
         vid->pump_events();
     S_Update();

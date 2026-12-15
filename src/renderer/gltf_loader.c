@@ -268,6 +268,96 @@ static bool r_j_find_key(const char *obj_start, const char *obj_end,
     return false;
 }
 
+typedef struct {
+    r_jslice_t asset;
+    r_jslice_t buffers;
+    r_jslice_t buffer_views;
+    r_jslice_t accessors;
+    r_jslice_t images;
+    r_jslice_t textures;
+    r_jslice_t materials;
+    r_jslice_t nodes;
+    r_jslice_t skins;
+    r_jslice_t meshes;
+    r_jslice_t animations;
+} r_gltf_root_keys_t;
+
+/* Single-pass root JSON validator + top-level key indexer: validates the full
+ * root object well-formedness & nesting depth while capturing every top-level
+ * glTF section slice in O(N), replacing the whole-file pre-pass and 11 repeated
+ * root rescans. */
+static bool r_gltf_scan_root_object(const char *obj_start, const char *obj_end,
+                                    r_gltf_root_keys_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    const char *p = obj_start;
+    r_j_skip_ws(&p, obj_end);
+    if (p >= obj_end || *p != '{') {
+        return false;
+    }
+    p++;
+    r_j_skip_ws(&p, obj_end);
+    if (p < obj_end && *p == '}') {
+        return true;
+    }
+    while (p < obj_end) {
+        char key[64];
+        if (!r_j_parse_string(&p, obj_end, key, sizeof(key))) {
+            return false;
+        }
+        r_j_skip_ws(&p, obj_end);
+        if (p >= obj_end || *p != ':') {
+            return false;
+        }
+        p++;
+        r_j_skip_ws(&p, obj_end);
+        const char *vs = p;
+        if (!r_j_skip_value(&p, obj_end, 1)) {
+            return false;
+        }
+        r_jslice_t sl = { vs, (size_t)(p - vs) };
+        switch (key[0]) {
+        case 'a':
+            if (!strcmp(key, "asset") && !out->asset.start) out->asset = sl;
+            else if (!strcmp(key, "accessors") && !out->accessors.start) out->accessors = sl;
+            else if (!strcmp(key, "animations") && !out->animations.start) out->animations = sl;
+            break;
+        case 'b':
+            if (!strcmp(key, "buffers") && !out->buffers.start) out->buffers = sl;
+            else if (!strcmp(key, "bufferViews") && !out->buffer_views.start) out->buffer_views = sl;
+            break;
+        case 'i':
+            if (!strcmp(key, "images") && !out->images.start) out->images = sl;
+            break;
+        case 'm':
+            if (!strcmp(key, "materials") && !out->materials.start) out->materials = sl;
+            else if (!strcmp(key, "meshes") && !out->meshes.start) out->meshes = sl;
+            break;
+        case 'n':
+            if (!strcmp(key, "nodes") && !out->nodes.start) out->nodes = sl;
+            break;
+        case 's':
+            if (!strcmp(key, "skins") && !out->skins.start) out->skins = sl;
+            break;
+        case 't':
+            if (!strcmp(key, "textures") && !out->textures.start) out->textures = sl;
+            break;
+        default:
+            break;
+        }
+        r_j_skip_ws(&p, obj_end);
+        if (p < obj_end && *p == ',') {
+            p++;
+            r_j_skip_ws(&p, obj_end);
+        } else if (p < obj_end && *p == '}') {
+            return true;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 static bool r_j_slice_to_int(r_jslice_t s, int *out)
 {
     if (!s.start || !s.len || s.len >= 32) {
@@ -564,18 +654,16 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     const char *j_end = json_ptr + json_len;
-    /* Validate root JSON object well-formedness & nesting limit */
-    {
-        const char *probe = json_ptr;
-        if (!r_j_skip_value(&probe, j_end, 0)) {
-            return false;
-        }
+    /* Single-pass root JSON object validation & top-level section indexing */
+    r_gltf_root_keys_t root;
+    if (!r_gltf_scan_root_object(json_ptr, j_end, &root)) {
+        return false;
     }
 
     /* Require valid glTF 2.x asset header */
-    r_jslice_t asset_sl, ver_sl;
-    if (!r_j_find_key(json_ptr, j_end, "asset", &asset_sl) ||
-        !r_j_find_key(asset_sl.start, asset_sl.start + asset_sl.len, "version", &ver_sl)) {
+    r_jslice_t ver_sl;
+    if (!root.asset.start ||
+        !r_j_find_key(root.asset.start, root.asset.start + root.asset.len, "version", &ver_sl)) {
         return false;
     }
     char ver_str[16] = { 0 };
@@ -603,9 +691,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     bool ok = false;
 
     /* 1. Buffers */
-    r_jslice_t sl;
-    if (r_j_find_key(json_ptr, j_end, "buffers", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_BUFFERS);
+    if (root.buffers.start) {
+        int n = r_j_iter_array(root.buffers, tmp_arr, R_GLTF_MAX_BUFFERS);
         if (n < 0) goto cleanup;
         num_bufs = n;
         for (int i = 0; i < num_bufs; ++i) {
@@ -657,8 +744,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 2. BufferViews */
-    if (r_j_find_key(json_ptr, j_end, "bufferViews", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_VIEWS);
+    if (root.buffer_views.start) {
+        int n = r_j_iter_array(root.buffer_views, tmp_arr, R_GLTF_MAX_VIEWS);
         if (n < 0) goto cleanup;
         num_views = n;
         for (int i = 0; i < num_views; ++i) {
@@ -684,8 +771,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 3. Accessors */
-    if (r_j_find_key(json_ptr, j_end, "accessors", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_ACCESSORS);
+    if (root.accessors.start) {
+        int n = r_j_iter_array(root.accessors, tmp_arr, R_GLTF_MAX_ACCESSORS);
         if (n < 0) goto cleanup;
         num_accs = n;
         for (int i = 0; i < num_accs; ++i) {
@@ -719,8 +806,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     /* 4. Images & Textures (external URIs + embedded GLB bufferView / data: images) */
     int img_emb_idx[R_GLTF_MAX_IMAGES];
     for (int i = 0; i < R_GLTF_MAX_IMAGES; ++i) img_emb_idx[i] = -1;
-    if (r_j_find_key(json_ptr, j_end, "images", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_IMAGES);
+    if (root.images.start) {
+        int n = r_j_iter_array(root.images, tmp_arr, R_GLTF_MAX_IMAGES);
         if (n < 0) goto cleanup;
         if (n > 0) {
             num_imgs = n;
@@ -796,8 +883,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
             }
         }
     }
-    if (r_j_find_key(json_ptr, j_end, "textures", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_TEXTURES);
+    if (root.textures.start) {
+        int n = r_j_iter_array(root.textures, tmp_arr, R_GLTF_MAX_TEXTURES);
         if (n < 0) goto cleanup;
         if (n > 0) {
             num_texs = n;
@@ -813,8 +900,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 5. Materials */
-    if (r_j_find_key(json_ptr, j_end, "materials", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_MATERIALS);
+    if (root.materials.start) {
+        int n = r_j_iter_array(root.materials, tmp_arr, R_GLTF_MAX_MATERIALS);
         if (n < 0) goto cleanup;
         if (n > 0) {
             out_model->materials = (r_gltf_material_t *)calloc((size_t)n, sizeof(r_gltf_material_t));
@@ -928,8 +1015,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 6. Nodes & Skins (skeletal hierarchy) */
-    if (r_j_find_key(json_ptr, j_end, "nodes", &sl)) {
-        int n = r_j_iter_array(sl, tmp_arr, R_GLTF_MAX_NODES);
+    if (root.nodes.start) {
+        int n = r_j_iter_array(root.nodes, tmp_arr, R_GLTF_MAX_NODES);
         if (n < 0) goto cleanup;
         if (n > 0) {
             num_nodes = n;
@@ -1030,9 +1117,9 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     int node_to_joint[R_GLTF_MAX_NODES];
     for (int i = 0; i < R_GLTF_MAX_NODES; ++i) node_to_joint[i] = -1;
 
-    if (r_j_find_key(json_ptr, j_end, "skins", &sl)) {
+    if (root.skins.start) {
         r_jslice_t skins_arr[4];
-        int nskins = r_j_iter_array(sl, skins_arr, 4);
+        int nskins = r_j_iter_array(root.skins, skins_arr, 4);
         if (nskins > 0) {
             const char *s0 = skins_arr[0].start, *s1 = s0 + skins_arr[0].len;
             r_jslice_t j_sl, ibm_sl;
@@ -1089,11 +1176,11 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 7. Meshes & Primitives */
-    if (!r_j_find_key(json_ptr, j_end, "meshes", &sl)) {
+    if (!root.meshes.start) {
         goto cleanup;
     }
     r_jslice_t meshes_arr[32];
-    int num_meshes = r_j_iter_array(sl, meshes_arr, 32);
+    int num_meshes = r_j_iter_array(root.meshes, meshes_arr, 32);
     if (num_meshes <= 0) {
         goto cleanup;
     }
@@ -1372,9 +1459,9 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     }
 
     /* 8. Skeletal Animations (channels + samplers mapped via node_to_joint) */
-    if (out_model->num_joints > 0 && r_j_find_key(json_ptr, j_end, "animations", &sl)) {
+    if (out_model->num_joints > 0 && root.animations.start) {
         r_jslice_t anims_arr[R_GLTF_MAX_ANIMS];
-        int nanims = r_j_iter_array(sl, anims_arr, (int)R_GLTF_MAX_ANIMS);
+        int nanims = r_j_iter_array(root.animations, anims_arr, (int)R_GLTF_MAX_ANIMS);
         if (nanims > 0) {
             out_model->animations = (r_gltf_animation_t *)calloc((size_t)nanims, sizeof(r_gltf_animation_t));
             if (!out_model->animations) {
@@ -1799,6 +1886,36 @@ bool R_Gltf_LoadFromVfs(const char *path, r_gltf_model_t *out_model)
 #endif
 }
 
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static uint64_t r_gltf_vfs_gen;
+static bool     r_gltf_vfs_scanned;
+static bool     r_gltf_vfs_has_any;
+
+static bool r_gltf_vfs_any_present(void)
+{
+    uint64_t gen = FS_GetGeneration();
+    if (r_gltf_vfs_scanned && r_gltf_vfs_gen == gen) {
+        return r_gltf_vfs_has_any;
+    }
+    r_gltf_vfs_scanned = true;
+    r_gltf_vfs_gen = gen;
+    static const char *const dirs[] = { "models", "progs" };
+    bool found = false;
+    for (size_t i = 0; i < q_countof(dirs) && !found; i++) {
+        int count = 0;
+        void **files = FS_ListFiles(dirs[i], ".glb;.gltf", FS_SEARCH_RECURSIVE, &count);
+        if (files) {
+            if (count > 0) {
+                found = true;
+            }
+            FS_FreeList(files);
+        }
+    }
+    r_gltf_vfs_has_any = found;
+    return r_gltf_vfs_has_any;
+}
+#endif
+
 bool R_Gltf_FindReplacementPath(const char *legacy_model_path,
                                 char *out_path, size_t out_size)
 {
@@ -1807,6 +1924,9 @@ bool R_Gltf_FindReplacementPath(const char *legacy_model_path,
         return false;
     }
     if (legacy_model_path[0] == '*') {
+        return false;
+    }
+    if (!r_gltf_vfs_any_present()) {
         return false;
     }
     const char *ext = COM_FileExtension(legacy_model_path);

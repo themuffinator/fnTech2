@@ -1828,12 +1828,14 @@ if get_option('unit-tests')
     'tests/perf_loading_tests.c',
     'src/common/fs_index.c',
     'src/common/jobs.c',
+    'src/renderer/blue_noise.c',
     'src/renderer/ktx2.c',
+    'src/renderer/load_profiler.c',
     'src/renderer/tex_lru.c',
     'src/shared/shared.c',
     dependencies: perf_loading_test_deps,
     include_directories: ['inc', 'version'],
-    c_args: ['-DFNTECH2_JOBS_TEST_ONLY=1'],
+    c_args: ['-DUSE_CLIENT=1', '-DFNTECH2_JOBS_TEST_ONLY=1'],
     install: false,
   )
   test('perf_loading_tests', perf_loading_tests)
