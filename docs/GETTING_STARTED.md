@@ -121,10 +121,14 @@ limits — every enhancement turns cleanly on or off with zero disabled overhead
   automatically beside maps when `r_relight 1` (supports variant selection via
   `r_relight_variant`, strict/geometry verification via `r_relight_verify`, and
   inspection via `relightinfo` / `relightcheck`).
-- **Windowing & displays**: set `vid_fullscreen 0` (windowed), `1` (exclusive
-  fullscreen), or `2` (borderless windowed fullscreen), pick your monitor with
-  `vid_display`, and enjoy seamless `vid_restart fast` window reuse plus
-  Alt+Tab-safe shader gamma (`r_ignorehwgamma 1`).
+- **Windowing & displays**: set `vid_fullscreen 0` (windowed), `1` (borderless
+  fullscreen), or `>=2` (exclusive fullscreen mode index from `vid_modelist`),
+  toggle borderless windowed mode with `r_noborder 1` (Alt+drag to move),
+  optionally override exclusive refresh with `r_displayRefresh`, pick your
+  monitor with `vid_display` (`vid_displays` lists connected monitors), minimize
+  from console with `minimize`, and enjoy decoration-aware multi-monitor
+  placement, debounced live resizing, seamless `vid_restart fast` window reuse,
+  and Alt+Tab-safe shader gamma (`r_ignorehwgamma 1`).
 - **Classic or Modern UI**: classic menus (`fntech2.menu`, Q1 `.lmp`, Hexen II
   gothic menus) are active by default (`ui_backend classic`, zero overhead);
   try the opt-in HiDPI RmlUi 6.3 Modern UI with `ui_backend modern` (display

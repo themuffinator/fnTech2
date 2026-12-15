@@ -72,6 +72,8 @@ begin video
     pairs "renderer" r_renderer OpenGL opengl Vulkan vulkan
     displaydevice "monitor" vid_display
     values "video mode" vid_fullscreen windowed $$vid_modelist
+    toggle "borderless window" r_noborder
+    pairs "fullscreen refresh" r_displayRefresh Auto 0 60Hz 60 75Hz 75 120Hz 120 144Hz 144 165Hz 165 240Hz 240 360Hz 360
     values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
     toggle "4:3 screen crop" r_crop_43
     pairs "pixel aspect" r_pixel_aspect "1.0 (Square)" 1.0 "1.2 (DOS 4:3)" 1.2 "0.75 (Tall)" 0.75

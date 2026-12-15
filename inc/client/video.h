@@ -57,7 +57,46 @@ typedef enum {
     VID_MODE_EXCLUSIVE = 2,
 } vid_display_mode_t;
 
-#define VID_MAX_DISPLAYS 16
+#define VID_MAX_DISPLAYS        16
+#define VID_RESIZE_DEBOUNCE_MS  100u
+
+typedef struct {
+    int x;
+    int y;
+} vid_window_pos_t;
+
+typedef struct {
+    int x;
+    int y;
+    int width;
+    int height;
+} vid_window_bounds_t;
+
+typedef struct {
+    int left;
+    int top;
+    int right;
+    int bottom;
+} vid_window_insets_t;
+
+typedef struct {
+    int width;
+    int height;
+    int refresh_rate;
+} vid_mode_desc_t;
+
+typedef struct {
+    int  width;
+    int  height;
+    int  flags;
+    bool preserve_window;
+} vid_resize_request_t;
+
+typedef struct {
+    vid_resize_request_t request;
+    uint32_t             deadline;
+    bool                 pending;
+} vid_resize_scheduler_t;
 
 typedef struct {
     int  index;
@@ -69,6 +108,7 @@ typedef struct {
     int  work_y;
     int  work_width;
     int  work_height;
+    int  refresh_rate;
     bool primary;
     char name[64];
 } vid_display_info_t;
@@ -86,6 +126,7 @@ typedef struct {
     int (*get_displays)(vid_display_info_t *out, int max_displays);
     int (*get_dpi_scale)(void);
     void (*set_mode)(void);
+    void (*minimize)(void);
     void (*update_gamma)(const byte *table);
     void (*update_icon)(void);
 
@@ -120,6 +161,8 @@ extern cvar_t       *vid_display;
 extern cvar_t       *cl_gameIcon;
 extern cvar_t       *r_ignorehwgamma;
 extern cvar_t       *r_noFastRestart;
+extern cvar_t       *r_noborder;
+extern cvar_t       *r_displayRefresh;
 
 extern const vid_driver_t   *vid;
 
@@ -129,6 +172,50 @@ bool VID_GetGeometry(vrect_t *rc);
 void VID_SetGeometry(const vrect_t *rc);
 int  VID_GetDisplayIndex(void);
 int  VID_GetDisplays(vid_display_info_t *out, int max_displays);
+int  VID_GetEffectiveRefreshRate(int mode_freq);
+bool VID_IsDisplayMovePending(void);
+
+int  VID_SaturateInt64ToInt(int64_t value);
+vid_window_pos_t VID_OuterOriginFromClient(vid_window_pos_t client_origin,
+                                           vid_window_insets_t decorations);
+vid_window_bounds_t VID_OuterBoundsFromClient(vid_window_pos_t client_origin,
+                                              int client_width, int client_height,
+                                              vid_window_insets_t decorations);
+vid_window_pos_t VID_ConstrainClientOrigin(vid_window_pos_t desired,
+                                           int client_width, int client_height,
+                                           vid_window_bounds_t usable,
+                                           vid_window_insets_t decorations);
+int  VID_SelectDisplayForRect(vid_window_bounds_t rect,
+                              const vid_display_info_t *displays,
+                              int display_count,
+                              int preferred_display);
+vid_window_pos_t VID_ConstrainWindowToDisplays(vid_window_pos_t desired_client_origin,
+                                               int client_width, int client_height,
+                                               vid_window_insets_t decorations,
+                                               const vid_display_info_t *displays,
+                                               int display_count,
+                                               int preferred_display,
+                                               int *selected_display_out);
+void VID_SortDisplaysPrimaryFirst(vid_display_info_t *displays, int count);
+bool VID_ShouldUseExclusiveFullscreen(vid_display_mode_t requested_mode,
+                                      const vid_mode_desc_t *requested_fullscreen,
+                                      const vid_mode_desc_t *desktop_mode,
+                                      int explicit_refresh_rate,
+                                      bool platform_allows_exclusive);
+
+void VID_ResizeScheduler_Reset(vid_resize_scheduler_t *sched);
+bool VID_ResizeScheduler_Notify(vid_resize_scheduler_t *sched, uint32_t now_ms,
+                                int width, int height, int flags, bool preserve_window);
+void VID_ResizeScheduler_Complete(vid_resize_scheduler_t *sched, uint32_t now_ms);
+bool VID_ResizeScheduler_ConsumeIfReady(vid_resize_scheduler_t *sched, uint32_t now_ms,
+                                        vid_resize_request_t *out_request);
+bool VID_ResizeScheduler_Pending(const vid_resize_scheduler_t *sched);
+
+void VID_NotifyWindowResize(int width, int height, int flags, bool preserve_window);
+void VID_CompleteWindowResize(void);
+void VID_CancelWindowResize(void);
+void VID_NotifyDisplayTopologyChanged(void);
+
 void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
                                     const vid_display_info_t *displays,
                                     int display_count,

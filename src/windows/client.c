@@ -88,6 +88,58 @@ typedef struct {
     int max_count;
 } win_enum_displays_ctx_t;
 
+static bool Win_IsBorderlessWindowed(void)
+{
+    return (r_noborder && r_noborder->integer != 0) ||
+           (win_noborder && win_noborder->integer != 0);
+}
+
+static UINT Win_GetDpiForMonitorHandle(HMONITOR mon)
+{
+    if (mon && win.GetDpiForMonitor) {
+        UINT dpi_x = 0, dpi_y = 0;
+        if (SUCCEEDED(win.GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, &dpi_x, &dpi_y)) && dpi_x > 0)
+            return dpi_x;
+    }
+    if (win.wnd && win.GetDpiForWindow) {
+        UINT dpi = win.GetDpiForWindow(win.wnd);
+        if (dpi > 0)
+            return dpi;
+    }
+    return USER_DEFAULT_SCREEN_DPI;
+}
+
+static UINT Win_GetMonitorDpiForRect(const RECT *rect)
+{
+    HMONITOR mon = rect ? MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)
+                        : (win.wnd ? MonitorFromWindow(win.wnd, MONITOR_DEFAULTTONEAREST) : NULL);
+    return Win_GetDpiForMonitorHandle(mon);
+}
+
+static UINT Win_GetWindowDpi(HWND wnd)
+{
+    if (wnd && win.GetDpiForWindow) {
+        UINT dpi = win.GetDpiForWindow(wnd);
+        if (dpi > 0)
+            return dpi;
+    }
+    HMONITOR mon = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) : NULL;
+    return Win_GetDpiForMonitorHandle(mon);
+}
+
+static void Win_AdjustWindowRectForDpi(RECT *rect, DWORD style, DWORD ex_style, UINT dpi)
+{
+    if (!rect)
+        return;
+
+    if (win.AdjustWindowRectExForDpi && dpi > 0) {
+        if (win.AdjustWindowRectExForDpi(rect, style, FALSE, ex_style, dpi))
+            return;
+    }
+
+    AdjustWindowRectEx(rect, style, FALSE, ex_style);
+}
+
 static BOOL CALLBACK win_enum_monitor_proc(HMONITOR mon, HDC hdc, LPRECT rc, LPARAM lParam)
 {
     win_enum_displays_ctx_t *ctx = (win_enum_displays_ctx_t *)lParam;
@@ -114,6 +166,14 @@ static BOOL CALLBACK win_enum_monitor_proc(HMONITOR mon, HDC hdc, LPRECT rc, LPA
     d->primary     = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
     Q_strlcpy(d->name, mi.szDevice, sizeof(d->name));
 
+    DEVMODE dm;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+        (dm.dmFields & DM_DISPLAYFREQUENCY) && dm.dmDisplayFrequency > 1) {
+        d->refresh_rate = (int)dm.dmDisplayFrequency;
+    }
+
     ctx->count++;
     return TRUE;
 }
@@ -131,16 +191,7 @@ int Win_GetDisplays(vid_display_info_t *out, int max_displays)
     EnumDisplayMonitors(NULL, NULL, win_enum_monitor_proc, (LPARAM)&ctx);
 
     // Put primary display at index 0 for predictable vid_display 0 behavior.
-    for (int i = 1; i < ctx.count; i++) {
-        if (out[i].primary) {
-            vid_display_info_t tmp = out[0];
-            out[0] = out[i];
-            out[i] = tmp;
-            break;
-        }
-    }
-    for (int i = 0; i < ctx.count; i++)
-        out[i].index = i;
+    VID_SortDisplaysPrimaryFirst(out, ctx.count);
 
     return ctx.count;
 }
@@ -437,15 +488,50 @@ void Win_UpdateIcon(void)
     Z_Free(rgba_sm);
 }
 
+static void Win_RecoverWindowPlacement(void)
+{
+    if (!win.wnd || Com_IsHeadless() || (win.flags & QVF_FULLSCREEN) ||
+        IsIconic(win.wnd) || IsZoomed(win.wnd))
+        return;
+
+    RECT wr;
+    if (!GetWindowRect(win.wnd, &wr))
+        return;
+
+    int outer_w = wr.right - wr.left;
+    int outer_h = wr.bottom - wr.top;
+    if (outer_w <= 0 || outer_h <= 0)
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (display_count <= 0)
+        return;
+
+    vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
+        (vid_window_pos_t){ wr.left, wr.top },
+        outer_w, outer_h,
+        (vid_window_insets_t){ 0, 0, 0, 0 },
+        displays, display_count, -1, NULL);
+
+    if (constrained.x != wr.left || constrained.y != wr.top) {
+        SetWindowPos(win.wnd, NULL, constrained.x, constrained.y, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 static void Win_SetPosition(void)
 {
     RECT            r;
     LONG            style;
+    DWORD           ex_style;
     int             x, y, w, h;
     HWND            after;
+    bool            noborder = Win_IsBorderlessWindowed();
 
     // get previous window style
     style = GetWindowLong(win.wnd, GWL_STYLE);
+    ex_style = (DWORD)GetWindowLong(win.wnd, GWL_EXSTYLE);
     style &= ~(WS_OVERLAPPEDWINDOW | WS_POPUP | WS_DLGFRAME);
 
     // set new style bits
@@ -459,7 +545,7 @@ static void Win_SetPosition(void)
             after = HWND_NOTOPMOST;
         }
         style |= WS_OVERLAPPED;
-        if (win_noborder->integer) {
+        if (noborder) {
             style |= WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX; // allow minimize and maximize hotkeys.
         } else if (win_notitle->integer) {
             if (win_noresize->integer) {
@@ -475,13 +561,38 @@ static void Win_SetPosition(void)
         }
     }
 
-    // adjust for non-client area
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int display_count = 0;
+    int pref = -1;
+    UINT target_dpi = Win_GetWindowDpi(win.wnd);
+
+    if (!(win.flags & QVF_FULLSCREEN)) {
+        display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+        pref = (VID_IsDisplayMovePending() || (vid_display && vid_display->integer > 0))
+            ? VID_GetDisplayIndex() : -1;
+        if (display_count > 0) {
+            int idx = VID_SelectDisplayForRect(
+                (vid_window_bounds_t){ win.rc.x, win.rc.y, win.rc.width, win.rc.height },
+                displays, display_count, pref);
+            if (idx >= 0) {
+                RECT mon_rc = {
+                    displays[idx].x,
+                    displays[idx].y,
+                    displays[idx].x + max(displays[idx].width, 1),
+                    displays[idx].y + max(displays[idx].height, 1)
+                };
+                target_dpi = Win_GetMonitorDpiForRect(&mon_rc);
+            }
+        }
+    }
+
+    // adjust for non-client area using destination monitor DPI
     r.left = 0;
     r.top = 0;
     r.right = win.rc.width;
     r.bottom = win.rc.height;
 
-    AdjustWindowRect(&r, style, FALSE);
+    Win_AdjustWindowRectForDpi(&r, (DWORD)style, ex_style, target_dpi);
 
     // figure out position
     x = win.rc.x;
@@ -490,25 +601,20 @@ static void Win_SetPosition(void)
     h = r.bottom - r.top;
 
     // clamp windowed rect strictly within reachable monitor work areas
-    if (!(win.flags & QVF_FULLSCREEN)) {
-        vid_display_info_t displays[VID_MAX_DISPLAYS];
-        int display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
-        if (display_count > 0) {
-            vrect_t outer = { .x = x, .y = y, .width = w, .height = h };
-            int pref = (vid_display && vid_display->integer > 0) ? VID_GetDisplayIndex() : -1;
-            VID_ClampWindowRectToWorkAreas(&outer, displays, display_count, pref);
-            x = outer.x;
-            y = outer.y;
-            w = outer.width;
-            h = outer.height;
-        }
+    if (!(win.flags & QVF_FULLSCREEN) && display_count > 0) {
+        vrect_t outer = { .x = x, .y = y, .width = w, .height = h };
+        VID_ClampWindowRectToWorkAreas(&outer, displays, display_count, pref);
+        x = outer.x;
+        y = outer.y;
+        w = outer.width;
+        h = outer.height;
     }
 
     // set new window style and position
     SetWindowLong(win.wnd, GWL_STYLE, style);
     Win_ApplyWindowCornerPreference(
         win.wnd,
-        (win.flags & QVF_FULLSCREEN) || (win_noborder && win_noborder->integer));
+        (win.flags & QVF_FULLSCREEN) || noborder);
     if (Com_IsHeadless()) {
         // Focus-free windowless / headless mode: keep window unshown and unactivated
         // so graphical probes and screenshots never steal OS desktop focus.
@@ -533,8 +639,20 @@ Win_ModeChanged
 */
 static void Win_ModeChanged(void)
 {
+    if (win.rc.width < 4 || win.rc.height < 4)
+        return;
+
+    VID_CancelWindowResize();
     R_ModeChanged(win.rc.width, win.rc.height, win.flags);
     SCR_ModeChanged();
+}
+
+void Win_Minimize(void)
+{
+    if (!win.wnd || Com_IsHeadless())
+        return;
+
+    ShowWindow(win.wnd, SW_MINIMIZE);
 }
 
 static int modecmp(const void *p1, const void *p2)
@@ -613,7 +731,8 @@ char *Win_GetModeList(void)
     memset(&desktop, 0, sizeof(desktop));
     desktop.dmSize = sizeof(desktop);
 
-    if (!EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop))
+    if (!EnumDisplaySettingsA(dev_name, ENUM_CURRENT_SETTINGS, &desktop) &&
+        !EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop))
         return Z_CopyString(VID_MODELIST);
 
     modes = NULL;
@@ -727,7 +846,7 @@ static LONG set_exclusive_fullscreen_mode(void)
 {
     DEVMODE desktop, dm;
     LONG ret;
-    int freq, depth;
+    int freq = 0, depth = 0;
     vid_display_info_t target;
     bool has_target = Win_GetSelectedDisplay(&target);
     const char *dev_name = (has_target && target.name[0]) ? target.name : NULL;
@@ -741,7 +860,8 @@ static LONG set_exclusive_fullscreen_mode(void)
     memset(&desktop, 0, sizeof(desktop));
     desktop.dmSize = sizeof(desktop);
 
-    EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop);
+    if (!EnumDisplaySettingsA(dev_name, ENUM_CURRENT_SETTINGS, &desktop))
+        EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop);
 
     // parse vid_modelist specification
     if (VID_GetFullscreen(&win.rc, &freq, &depth)) {
@@ -763,14 +883,21 @@ static LONG set_exclusive_fullscreen_mode(void)
     dm.dmPelsHeight = win.rc.height;
     dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT;
 
-    if (freq) {
-        dm.dmDisplayFrequency = freq;
+    int req_freq = VID_GetEffectiveRefreshRate(freq);
+    bool inherited_desktop_freq = false;
+    if (req_freq > 0) {
+        dm.dmDisplayFrequency = req_freq;
         dm.dmFields |= DM_DISPLAYFREQUENCY;
-        Com_DPrintf("...using display frequency of %d\n", freq);
-    } else if (modes_are_equal(&desktop, &dm)) {
+        Com_DPrintf("...using display frequency of %dHz\n", req_freq);
+    } else if (mode_is_sane(&desktop) && desktop.dmDisplayFrequency > 1 &&
+               dm.dmPelsWidth <= desktop.dmPelsWidth &&
+               dm.dmPelsHeight <= desktop.dmPelsHeight) {
+        // Keep the monitor's desktop refresh rate when switching to equal or
+        // smaller resolutions so high-refresh displays don't fall back to 60Hz.
         dm.dmDisplayFrequency = desktop.dmDisplayFrequency;
         dm.dmFields |= DM_DISPLAYFREQUENCY;
-        Com_DPrintf("...using desktop display frequency of %lu\n", desktop.dmDisplayFrequency);
+        inherited_desktop_freq = true;
+        Com_DPrintf("...using desktop display frequency of %luHz\n", desktop.dmDisplayFrequency);
     }
 
     if (depth) {
@@ -789,6 +916,15 @@ static LONG set_exclusive_fullscreen_mode(void)
     } else {
         Com_DPrintf("...calling CDSEx: ");
         ret = ChangeDisplaySettingsExA(dev_name, &dm, NULL, CDS_FULLSCREEN, NULL);
+        if (ret != DISP_CHANGE_SUCCESSFUL && inherited_desktop_freq) {
+            // Some monitors do not support their desktop refresh rate at lower
+            // resolutions; retry once letting Windows choose the mode refresh.
+            Com_DPrintf("failed (%ld) with inherited %luHz, retrying without refresh lock: ",
+                        ret, dm.dmDisplayFrequency);
+            dm.dmFields &= ~DM_DISPLAYFREQUENCY;
+            dm.dmDisplayFrequency = 0;
+            ret = ChangeDisplaySettingsExA(dev_name, &dm, NULL, CDS_FULLSCREEN, NULL);
+        }
         if (ret != DISP_CHANGE_SUCCESSFUL) {
             Com_DPrintf("failed with error %ld\n", ret);
             return ret;
@@ -812,6 +948,8 @@ static LONG set_exclusive_fullscreen_mode(void)
     Win_SetPosition();
     Win_ModeChanged();
     Win_HandleMonitorChangeGamma();
+    if (win.flags & QVF_GAMMARAMP)
+        SetTimer(win.wnd, WIN_TIMER_GAMMA, 150, NULL);
     win.mode_changed = 0;
 
     return ret;
@@ -819,12 +957,10 @@ static LONG set_exclusive_fullscreen_mode(void)
 
 int Win_GetDpiScale(void)
 {
-    if (win.GetDpiForWindow) {
-        int dpi = win.GetDpiForWindow(win.wnd);
-        if (dpi) {
-            int scale = (dpi + USER_DEFAULT_SCREEN_DPI / 2) / USER_DEFAULT_SCREEN_DPI;
-            return Q_clip(scale, 1, 10);
-        }
+    UINT dpi = Win_GetWindowDpi(win.wnd);
+    if (dpi > 0) {
+        int scale = ((int)dpi + USER_DEFAULT_SCREEN_DPI / 2) / USER_DEFAULT_SCREEN_DPI;
+        return Q_clip(scale, 1, 10);
     }
     return 1;
 }
@@ -838,6 +974,14 @@ void Win_SetMode(void)
 {
     vid_display_mode_t mode = VID_GetDisplayMode();
 
+    // Keep legacy win_noborder aligned with cross-platform r_noborder.
+    if (r_noborder && win_noborder && win_noborder->integer != r_noborder->integer) {
+        xchanged_t saved = win_noborder->changed;
+        win_noborder->changed = NULL;
+        Cvar_SetByVar(win_noborder, r_noborder->integer ? "1" : "0", FROM_CODE);
+        win_noborder->changed = saved;
+    }
+
     // Never switch display modes or enter fullscreen in headless/windowless runs.
     if (!Com_IsHeadless()) {
         if (mode == VID_MODE_BORDERLESS) {
@@ -850,18 +994,27 @@ void Win_SetMode(void)
             case DISP_CHANGE_SUCCESSFUL:
                 return;
             case DISP_CHANGE_FAILED:
-                Com_EPrintf("Display driver failed the %dx%d video mode.\n", win.rc.width, win.rc.height);
+                Com_WPrintf("Display driver failed the %dx%d exclusive mode; falling back to borderless fullscreen.\n",
+                            win.rc.width, win.rc.height);
                 break;
             case DISP_CHANGE_BADMODE:
-                Com_EPrintf("Video mode %dx%d is not supported.\n", win.rc.width, win.rc.height);
+                Com_WPrintf("Exclusive video mode %dx%d is not supported; falling back to borderless fullscreen.\n",
+                            win.rc.width, win.rc.height);
                 break;
             default:
-                Com_EPrintf("Video mode %dx%d failed with error %ld.\n", win.rc.width, win.rc.height, ret);
+                Com_WPrintf("Exclusive video mode %dx%d failed with error %ld; falling back to borderless fullscreen.\n",
+                            win.rc.width, win.rc.height, ret);
                 break;
             }
 
-            // fall back to windowed mode
-            Cvar_Reset(vid_fullscreen);
+            if (vid_fullscreen) {
+                xchanged_t saved = vid_fullscreen->changed;
+                vid_fullscreen->changed = NULL;
+                Cvar_SetByVar(vid_fullscreen, "1", FROM_CODE);
+                vid_fullscreen->changed = saved;
+            }
+            set_borderless_mode();
+            return;
         }
     }
 
@@ -999,26 +1152,45 @@ static void Win_Activate(WPARAM wParam)
                     win.gamma_applied = true;
                 Win_CloseDisplayDC(dc, del);
             }
+            if (win.wnd)
+                SetTimer(win.wnd, WIN_TIMER_GAMMA, 150, NULL);
         } else {
+            if (win.wnd)
+                KillTimer(win.wnd, WIN_TIMER_GAMMA);
             Win_RestoreHardwareGamma();
         }
     }
 
-    if (win.exclusive_fullscreen) {
-        if (active == ACT_ACTIVATED) {
-            ShowWindow(win.wnd, SW_RESTORE);
-        } else {
-            ShowWindow(win.wnd, SW_MINIMIZE);
-        }
+    if (win.wnd && active != ACT_ACTIVATED)
+        KillTimer(win.wnd, WIN_TIMER_TOPMOST);
 
-        if (vid_flip_on_switch->integer) {
-            const char *dev = win.fullscreen_device[0] ? win.fullscreen_device : NULL;
-            if (active == ACT_ACTIVATED) {
-                if (!mode_is_current_on(dev, &win.dm)) {
-                    ChangeDisplaySettingsExA(dev, &win.dm, NULL, CDS_FULLSCREEN, NULL);
+    if (win.exclusive_fullscreen && win.wnd) {
+        int monitor_count = GetSystemMetrics(SM_CMONITORS);
+        const char *dev = win.fullscreen_device[0] ? win.fullscreen_device : NULL;
+
+        if (active == ACT_ACTIVATED) {
+            if (IsIconic(win.wnd))
+                ShowWindow(win.wnd, SW_RESTORE);
+
+            if (vid_flip_on_switch->integer && !mode_is_current_on(dev, &win.dm)) {
+                ChangeDisplaySettingsExA(dev, &win.dm, NULL, CDS_FULLSCREEN, NULL);
+            }
+
+            // Defer HWND_TOPMOST briefly so the Windows Alt+Tab switcher and
+            // taskbar settle before re-raising exclusive fullscreen.
+            if (!Com_IsHeadless())
+                SetTimer(win.wnd, WIN_TIMER_TOPMOST, 20, NULL);
+        } else {
+            SetWindowPos(win.wnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+            // On multi-monitor setups, keep the exclusive fullscreen window
+            // visible on its monitor unless vid_flip_on_switch is explicitly set.
+            if (monitor_count <= 1 || vid_flip_on_switch->integer) {
+                ShowWindow(win.wnd, SW_MINIMIZE);
+                if (vid_flip_on_switch->integer) {
+                    ChangeDisplaySettingsExA(dev, NULL, NULL, 0, NULL);
                 }
-            } else {
-                ChangeDisplaySettingsExA(dev, NULL, NULL, 0, NULL);
             }
         }
     }
@@ -1441,63 +1613,94 @@ static void raw_input_event(HRAWINPUT handle)
     }
 }
 
-static int get_window_dpi(void)
+static void Win_GetMinimumWindowSize(HWND wnd, int *out_w, int *out_h)
 {
-    if (win.GetDpiForWindow) {
-        int dpi = win.GetDpiForWindow(win.wnd);
-        if (dpi)
-            return dpi;
-    }
-    return USER_DEFAULT_SCREEN_DPI;
+    DWORD style = (DWORD)GetWindowLong(wnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLong(wnd, GWL_EXSTYLE);
+    UINT dpi = Win_GetWindowDpi(wnd);
+
+    RECT rc;
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = MulDiv(320, (int)dpi, USER_DEFAULT_SCREEN_DPI);
+    rc.bottom = MulDiv(240, (int)dpi, USER_DEFAULT_SCREEN_DPI);
+
+    Win_AdjustWindowRectForDpi(&rc, style, ex_style, dpi);
+
+    if (out_w)
+        *out_w = rc.right - rc.left;
+    if (out_h)
+        *out_h = rc.bottom - rc.top;
 }
 
 static void pos_changing_event(HWND wnd, WINDOWPOS *pos)
 {
-    LONG style;
-    RECT rc;
-    int dpi;
-
     if (win.flags & QVF_FULLSCREEN)
         return;
 
-    if (pos->flags & SWP_NOSIZE)
-        return;
+    if (!(pos->flags & SWP_NOSIZE)) {
+        int min_w = 320, min_h = 240;
+        Win_GetMinimumWindowSize(wnd, &min_w, &min_h);
+        pos->cx = max(pos->cx, min_w);
+        pos->cy = max(pos->cy, min_h);
+    }
 
-    style = GetWindowLong(wnd, GWL_STYLE);
-    dpi = get_window_dpi();
+    // Snap borderless windowed drags within 10 pixels of the monitor work area.
+    if (Win_IsBorderlessWindowed() && win.in_sizemove &&
+        !(pos->flags & SWP_NOMOVE) && (pos->flags & SWP_NOSIZE) &&
+        !IsIconic(wnd) && !IsZoomed(wnd)) {
+        RECT wr;
+        if (GetWindowRect(wnd, &wr)) {
+            int w = wr.right - wr.left;
+            int h = wr.bottom - wr.top;
+            RECT proposed = { pos->x, pos->y, pos->x + w, pos->y + h };
+            HMONITOR mon = MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.cbSize = sizeof(mi);
+            if (mon && GetMonitorInfoA(mon, &mi)) {
+                const int snap = 10;
+                if (abs(pos->x - mi.rcWork.left) <= snap)
+                    pos->x = mi.rcWork.left;
+                else if (abs((pos->x + w) - mi.rcWork.right) <= snap)
+                    pos->x = mi.rcWork.right - w;
 
-    // calculate size of non-client area
-    rc.left = 0;
-    rc.top = 0;
-    rc.right = MulDiv(320, dpi, USER_DEFAULT_SCREEN_DPI);
-    rc.bottom = MulDiv(240, dpi, USER_DEFAULT_SCREEN_DPI);
-
-    AdjustWindowRect(&rc, style, FALSE);
-
-    // don't allow too small size
-    pos->cx = max(pos->cx, rc.right - rc.left);
-    pos->cy = max(pos->cy, rc.bottom - rc.top);
+                if (abs(pos->y - mi.rcWork.top) <= snap)
+                    pos->y = mi.rcWork.top;
+                else if (abs((pos->y + h) - mi.rcWork.bottom) <= snap)
+                    pos->y = mi.rcWork.bottom - h;
+            }
+        }
+    }
 }
 
 static void pos_changed_event(HWND wnd, const WINDOWPOS *pos)
 {
-    RECT rc;
+    RECT rc, client_rc;
+
+    if (IsIconic(wnd))
+        return;
 
     // get window position
     GetWindowRect(wnd, &rc);
-    win.rc.x = rc.left;
-    win.rc.y = rc.top;
 
     // get size of client area
-    GetClientRect(wnd, &rc);
-    win.rc.width = rc.right - rc.left;
-    win.rc.height = rc.bottom - rc.top;
+    GetClientRect(wnd, &client_rc);
+    int cw = client_rc.right - client_rc.left;
+    int ch = client_rc.bottom - client_rc.top;
+    if (cw < 4 || ch < 4)
+        return;
+
+    win.rc.x = rc.left;
+    win.rc.y = rc.top;
+    win.rc.width = cw;
+    win.rc.height = ch;
 
     // get rectangle of client area in screen coordinates
-    MapWindowPoints(wnd, NULL, (POINT *)&rc, 2);
-    win.screen_rc = rc;
-    win.center_x = (rc.right + rc.left) / 2;
-    win.center_y = (rc.top + rc.bottom) / 2;
+    MapWindowPoints(wnd, NULL, (POINT *)&client_rc, 2);
+    win.screen_rc = client_rc;
+    win.center_x = (client_rc.right + client_rc.left) / 2;
+    win.center_y = (client_rc.top + client_rc.bottom) / 2;
 
     // set mode_changed flags unless in full screen
     if (win.flags & QVF_FULLSCREEN)
@@ -1671,12 +1874,74 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         case SC_MONITORPOWER:
             return FALSE;
         case SC_MAXIMIZE:
-            if (win_noborder->integer)
+            if (Win_IsBorderlessWindowed())
                 break; // default maximize
             if (!vid_fullscreen->integer)
                 VID_ToggleFullscreen();
             return FALSE;
         }
+        break;
+
+    case WM_GETMINMAXINFO:
+        if (!(win.flags & QVF_FULLSCREEN) && lParam) {
+            MINMAXINFO *mmi = (MINMAXINFO *)lParam;
+            int min_w = 320, min_h = 240;
+            Win_GetMinimumWindowSize(hWnd, &min_w, &min_h);
+            mmi->ptMinTrackSize.x = max(mmi->ptMinTrackSize.x, min_w);
+            mmi->ptMinTrackSize.y = max(mmi->ptMinTrackSize.y, min_h);
+            return 0;
+        }
+        break;
+
+    case WM_ENTERSIZEMOVE:
+        win.in_sizemove = true;
+        break;
+
+    case WM_EXITSIZEMOVE:
+        win.in_sizemove = false;
+        Win_RecoverWindowPlacement();
+        VID_CompleteWindowResize();
+        break;
+
+    case WM_NCHITTEST:
+        if (!(win.flags & QVF_FULLSCREEN) && Win_IsBorderlessWindowed() &&
+            !win.mouse.mode.relative_motion && !Com_IsHeadless()) {
+            LRESULT hit = DefWindowProc(hWnd, uMsg, wParam, lParam);
+            if (hit == HTCLIENT && (GetKeyState(VK_MENU) & 0x8000))
+                return HTCAPTION;
+            return hit;
+        }
+        break;
+
+    case WM_TIMER:
+        if (wParam == WIN_TIMER_TOPMOST) {
+            KillTimer(hWnd, WIN_TIMER_TOPMOST);
+            if (win.exclusive_fullscreen && win.active == ACT_ACTIVATED &&
+                !IsIconic(hWnd) && !Com_IsHeadless()) {
+                SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
+        if (wParam == WIN_TIMER_GAMMA) {
+            KillTimer(hWnd, WIN_TIMER_GAMMA);
+            if ((win.flags & QVF_GAMMARAMP) && win.active == ACT_ACTIVATED &&
+                win.gamma_baseline_valid) {
+                bool del = false;
+                HDC dc = Win_OpenDisplayDC(win.gamma_device, &del);
+                if (dc) {
+                    if (SetDeviceGammaRamp(dc, win.gamma_cust))
+                        win.gamma_applied = true;
+                    Win_CloseDisplayDC(dc, del);
+                }
+            }
+            return 0;
+        }
+        break;
+
+    case WM_DESTROY:
+        KillTimer(hWnd, WIN_TIMER_TOPMOST);
+        KillTimer(hWnd, WIN_TIMER_GAMMA);
         break;
 
     case WM_KEYDOWN:
@@ -1719,14 +1984,38 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         break;
 
     case WM_DPICHANGED:
-        win.mode_changed |= MODE_SIZE | MODE_REPOSITION;
+        if (!(win.flags & QVF_FULLSCREEN) && !Com_IsHeadless() && lParam) {
+            const RECT *suggested = (const RECT *)lParam;
+            int w = suggested->right - suggested->left;
+            int h = suggested->bottom - suggested->top;
+            if (w > 0 && h > 0) {
+                vid_display_info_t displays[VID_MAX_DISPLAYS];
+                int display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+                vid_window_pos_t pos = { suggested->left, suggested->top };
+                if (display_count > 0) {
+                    pos = VID_ConstrainWindowToDisplays(
+                        pos, w, h, (vid_window_insets_t){ 0, 0, 0, 0 },
+                        displays, display_count, -1, NULL);
+                }
+                SetWindowPos(hWnd, NULL, pos.x, pos.y, w, h,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
         Win_UpdateIcon();
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        if (wParam == SPI_SETWORKAREA && !(win.flags & QVF_FULLSCREEN))
+            win.mode_changed |= MODE_RECOVER;
         break;
 
     case WM_DISPLAYCHANGE:
+        win.display_topology_dirty = true;
         if (!(win.flags & QVF_FULLSCREEN))
-            win.mode_changed |= MODE_REPOSITION;
+            win.mode_changed |= MODE_RECOVER;
         Win_HandleMonitorChangeGamma();
+        if (win.flags & QVF_GAMMARAMP)
+            SetTimer(hWnd, WIN_TIMER_GAMMA, 150, NULL);
         break;
 
     default:
@@ -1756,12 +2045,21 @@ void Win_PumpEvents(void)
         DispatchMessage(&msg);
     }
 
+    if (win.display_topology_dirty) {
+        win.display_topology_dirty = false;
+        VID_NotifyDisplayTopologyChanged();
+    }
+
     if (win.mode_changed) {
         if (win.mode_changed & MODE_REPOSITION) {
             Win_SetPosition();
+        } else if (win.mode_changed & MODE_RECOVER) {
+            Win_RecoverWindowPlacement();
         }
         if (win.mode_changed & (MODE_SIZE | MODE_POS | MODE_STYLE)) {
-            VID_SetGeometry(&win.rc);
+            if (win.wnd && !IsIconic(win.wnd) && !IsZoomed(win.wnd)) {
+                VID_SetGeometry(&win.rc);
+            }
             if (!Com_IsHeadless() &&
                 win.mouse.mode.relative_motion &&
                 win.mouse.mode.confine_to_window) {
@@ -1769,7 +2067,7 @@ void Win_PumpEvents(void)
             }
         }
         if (win.mode_changed & MODE_SIZE) {
-            Win_ModeChanged();
+            VID_NotifyWindowResize(win.rc.width, win.rc.height, win.flags, true);
         }
         win.mode_changed = 0;
     }
@@ -1780,6 +2078,18 @@ static void win_style_changed(cvar_t *self)
     if (win.wnd && !(win.flags & QVF_FULLSCREEN)) {
         win.mode_changed |= MODE_REPOSITION;
     }
+}
+
+static void win_noborder_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, 0, 1);
+    if (r_noborder && r_noborder->integer != self->integer) {
+        xchanged_t saved = r_noborder->changed;
+        r_noborder->changed = NULL;
+        Cvar_SetByVar(r_noborder, self->integer ? "1" : "0", FROM_CODE);
+        r_noborder->changed = saved;
+    }
+    win_style_changed(self);
 }
 
 bool Win_IsHeadless(void)
@@ -1812,11 +2122,29 @@ void Win_Init(void)
     win_alwaysontop = Cvar_Get("win_alwaysontop", "0", 0);
     win_alwaysontop->changed = win_style_changed;
     win_noborder = Cvar_Get("win_noborder", "0", 0);
-    win_noborder->changed = win_style_changed;
+    if (r_noborder && r_noborder->integer && !win_noborder->integer) {
+        Cvar_SetByVar(win_noborder, "1", FROM_CODE);
+    } else if (win_noborder->integer && r_noborder && !r_noborder->integer) {
+        Cvar_SetByVar(r_noborder, "1", FROM_CODE);
+    }
+    win_noborder->changed = win_noborder_changed;
 
     win_disablewinkey_changed(win_disablewinkey);
 
-    win.GetDpiForWindow = (PVOID)GetProcAddress(GetModuleHandle("user32"), "GetDpiForWindow");
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    if (user32) {
+        win.GetDpiForWindow =
+            (UINT (WINAPI *)(HWND))(uintptr_t)GetProcAddress(user32, "GetDpiForWindow");
+        win.AdjustWindowRectExForDpi =
+            (BOOL (WINAPI *)(LPRECT, DWORD, BOOL, DWORD, UINT))(uintptr_t)GetProcAddress(
+                user32, "AdjustWindowRectExForDpi");
+    }
+    win.shcore_module = LoadLibraryA("shcore.dll");
+    if (win.shcore_module) {
+        win.GetDpiForMonitor =
+            (HRESULT (WINAPI *)(HMONITOR, int, UINT *, UINT *))(uintptr_t)GetProcAddress(
+                win.shcore_module, "GetDpiForMonitor");
+    }
 
     // register the frame class
     memset(&wc, 0, sizeof(wc));
@@ -1899,6 +2227,24 @@ void Win_Shutdown(void)
         win.icon_small = NULL;
     }
 
+    if (win_noalttab)
+        win_noalttab->changed = NULL;
+    if (win_disablewinkey)
+        win_disablewinkey->changed = NULL;
+    if (win_noresize)
+        win_noresize->changed = NULL;
+    if (win_notitle)
+        win_notitle->changed = NULL;
+    if (win_alwaysontop)
+        win_alwaysontop->changed = NULL;
+    if (win_noborder)
+        win_noborder->changed = NULL;
+
+    if (win.wnd) {
+        KillTimer(win.wnd, WIN_TIMER_TOPMOST);
+        KillTimer(win.wnd, WIN_TIMER_GAMMA);
+    }
+
     if (win.dc) {
         ReleaseDC(win.wnd, win.dc);
     }
@@ -1908,6 +2254,11 @@ void Win_Shutdown(void)
     }
 
     UnregisterClassA(WINDOW_CLASS_NAME, hGlobalInstance);
+
+    if (win.shcore_module) {
+        FreeLibrary(win.shcore_module);
+        win.shcore_module = NULL;
+    }
 
     if (win.kbdHook) {
         UnhookWindowsHookEx(win.kbdHook);

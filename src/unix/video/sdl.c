@@ -40,6 +40,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "system/system.h"
 #include <SDL3/SDL.h>
 
+#if defined(__APPLE__)
+#include "sdl_macos_window.h"
+#endif
+
 static struct {
     SDL_Window          *window;
     SDL_WindowID        window_id;
@@ -66,6 +70,7 @@ static struct {
     bool                mouse_focus;
     bool                outside_capture;
     bool                headless;
+    bool                borderless_windowed;
     in_pointer_mode_t   pointer_mode;
 
     bool                wayland;
@@ -183,31 +188,14 @@ VIDEO
 ===============================================================================
 */
 
-static SDL_DisplayID get_target_display(void)
+static bool sdl_can_position_top_level_windows(void)
 {
-    int count = 0;
-    SDL_DisplayID *ids = SDL_GetDisplays(&count);
-    SDL_DisplayID chosen = 0;
-    if (ids && count > 0) {
-        int idx = VID_GetDisplayIndex();
-        if (idx >= 0 && idx < count)
-            chosen = ids[idx];
-        else
-            chosen = ids[0];
-        SDL_free(ids);
-        if (chosen)
-            return chosen;
-    } else if (ids) {
-        SDL_free(ids);
-    }
-
-    SDL_DisplayID display = sdl.window ? SDL_GetDisplayForWindow(sdl.window) : 0;
-    return display ? display : SDL_GetPrimaryDisplay();
+    return !sdl.wayland;
 }
 
-static int get_displays(vid_display_info_t *out, int max_displays)
+static int sdl_get_sorted_display_ids(SDL_DisplayID *out_ids, int max_displays)
 {
-    if (!out || max_displays <= 0)
+    if (!out_ids || max_displays <= 0)
         return 0;
 
     int count = 0;
@@ -219,7 +207,55 @@ static int get_displays(vid_display_info_t *out, int max_displays)
 
     SDL_DisplayID primary = SDL_GetPrimaryDisplay();
     int written = 0;
+    int primary_pos = -1;
     for (int i = 0; i < count && written < max_displays; i++) {
+        SDL_Rect bounds = { 0 };
+        if (!SDL_GetDisplayBounds(ids[i], &bounds))
+            continue;
+        if (ids[i] == primary && primary_pos < 0)
+            primary_pos = written;
+        out_ids[written++] = ids[i];
+    }
+    SDL_free(ids);
+
+    if (primary_pos > 0) {
+        SDL_DisplayID p = out_ids[primary_pos];
+        memmove(&out_ids[1], &out_ids[0], (size_t)primary_pos * sizeof(out_ids[0]));
+        out_ids[0] = p;
+    }
+
+    return written;
+}
+
+static SDL_DisplayID get_target_display(void)
+{
+    SDL_DisplayID ids[VID_MAX_DISPLAYS];
+    int count = sdl_get_sorted_display_ids(ids, VID_MAX_DISPLAYS);
+    if (count > 0) {
+        int idx = VID_GetDisplayIndex();
+        if (idx >= 0 && idx < count)
+            return ids[idx];
+        return ids[0];
+    }
+
+    SDL_DisplayID display = sdl.window ? SDL_GetDisplayForWindow(sdl.window) : 0;
+    return display ? display : SDL_GetPrimaryDisplay();
+}
+
+static int get_displays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0)
+        return 0;
+
+    SDL_DisplayID ids[VID_MAX_DISPLAYS];
+    int limit = min(max_displays, VID_MAX_DISPLAYS);
+    int count = sdl_get_sorted_display_ids(ids, limit);
+    if (count <= 0)
+        return 0;
+
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    int written = 0;
+    for (int i = 0; i < count; i++) {
         SDL_Rect bounds = { 0 };
         SDL_Rect usable = { 0 };
         if (!SDL_GetDisplayBounds(ids[i], &bounds))
@@ -240,6 +276,10 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         d->work_height = usable.h;
         d->primary     = (ids[i] == primary) || (written == 0 && !primary);
 
+        const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(ids[i]);
+        if (desktop && desktop->refresh_rate > 0.0f)
+            d->refresh_rate = (int)(desktop->refresh_rate + 0.5f);
+
         const char *name = SDL_GetDisplayName(ids[i]);
         if (name && name[0])
             Q_strlcpy(d->name, name, sizeof(d->name));
@@ -248,8 +288,149 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         written++;
     }
 
-    SDL_free(ids);
+    VID_SortDisplaysPrimaryFirst(out, written);
     return written;
+}
+
+static vid_window_insets_t sdl_get_window_insets(SDL_Window *window)
+{
+    vid_window_insets_t insets = { 0, 0, 0, 0 };
+    if (!window)
+        return insets;
+
+    SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS))
+        return insets;
+
+    int top = 0, left = 0, bottom = 0, right = 0;
+    bool got = SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
+#if defined(__APPLE__)
+    if (!got)
+        got = FNTECH2_MacGetWindowBordersSize(window, &top, &left, &bottom, &right);
+#endif
+    if (got) {
+        insets.left   = max(0, left);
+        insets.top    = max(0, top);
+        insets.right  = max(0, right);
+        insets.bottom = max(0, bottom);
+    }
+
+    return insets;
+}
+
+static vid_window_pos_t sdl_constrain_window_position(vid_window_pos_t desired,
+                                                      int client_width, int client_height,
+                                                      vid_window_insets_t insets,
+                                                      int preferred_display)
+{
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+    if (display_count <= 0)
+        return desired;
+
+    return VID_ConstrainWindowToDisplays(desired, client_width, client_height,
+                                         insets, displays, display_count,
+                                         preferred_display, NULL);
+}
+
+static void sdl_ensure_window_on_screen(void)
+{
+    if (!sdl.window || sdl.headless || Com_IsHeadless() || !sdl_can_position_top_level_windows())
+        return;
+
+    SDL_WindowFlags flags = SDL_GetWindowFlags(sdl.window);
+    if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED |
+                 SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))
+        return;
+
+    int cur_x = 0, cur_y = 0, cur_w = 0, cur_h = 0;
+    if (!SDL_GetWindowPosition(sdl.window, &cur_x, &cur_y) ||
+        !SDL_GetWindowSize(sdl.window, &cur_w, &cur_h) ||
+        cur_w <= 0 || cur_h <= 0)
+        return;
+
+    vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
+    vid_window_pos_t constrained = sdl_constrain_window_position(
+        (vid_window_pos_t){ cur_x, cur_y }, cur_w, cur_h, insets, -1);
+
+    if (constrained.x != cur_x || constrained.y != cur_y) {
+        SDL_SetWindowPosition(sdl.window, constrained.x, constrained.y);
+        SDL_SyncWindow(sdl.window);
+        vrect_t rc = { constrained.x, constrained.y, cur_w, cur_h };
+        VID_SetGeometry(&rc);
+    }
+}
+
+static SDL_HitTestResult SDLCALL sdl_window_hit_test(SDL_Window *window,
+                                                     const SDL_Point *area,
+                                                     void *data)
+{
+    (void)area;
+    (void)data;
+
+    if (!window || !sdl.borderless_windowed)
+        return SDL_HITTEST_NORMAL;
+
+    SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if (flags & SDL_WINDOW_FULLSCREEN)
+        return SDL_HITTEST_NORMAL;
+
+    if (sdl.pointer_mode.relative_motion)
+        return SDL_HITTEST_NORMAL;
+
+    if (SDL_GetModState() & SDL_KMOD_ALT)
+        return SDL_HITTEST_DRAGGABLE;
+
+    return SDL_HITTEST_NORMAL;
+}
+
+static void sdl_apply_borderless_windowed(bool noborder)
+{
+    if (!sdl.window)
+        return;
+
+    SDL_SetWindowBordered(sdl.window, !noborder);
+    sdl.borderless_windowed = noborder;
+
+    if (noborder && !sdl.headless && !Com_IsHeadless())
+        SDL_SetWindowHitTest(sdl.window, sdl_window_hit_test, NULL);
+    else
+        SDL_SetWindowHitTest(sdl.window, NULL, NULL);
+}
+
+static bool sdl_enter_fullscreen(const SDL_DisplayMode *mode)
+{
+    if (!SDL_SetWindowFullscreenMode(sdl.window, mode)) {
+        Com_WPrintf("Couldn't set fullscreen mode (%s)%s.\n",
+                    SDL_GetError(), mode ? "; trying borderless desktop fullscreen" : "");
+        if (!mode)
+            return false;
+        SDL_SetWindowFullscreenMode(sdl.window, NULL);
+    }
+
+    if (SDL_SetWindowFullscreen(sdl.window, true))
+        return true;
+
+    Com_WPrintf("Couldn't enter %s fullscreen mode (%s)%s.\n",
+                mode ? "exclusive" : "desktop",
+                SDL_GetError(),
+                mode ? "; falling back to borderless desktop fullscreen" : "");
+
+    if (!mode)
+        return false;
+
+    if (!SDL_SetWindowFullscreenMode(sdl.window, NULL))
+        return false;
+
+    return SDL_SetWindowFullscreen(sdl.window, true);
+}
+
+static void minimize(void)
+{
+    if (!sdl.window || sdl.headless || Com_IsHeadless())
+        return;
+
+    SDL_MinimizeWindow(sdl.window);
 }
 
 static void update_icon(void)
@@ -300,8 +481,11 @@ static void update_icon(void)
     Z_Free(rgba64);
 }
 
-static void mode_changed(void)
+static void update_window_metrics(void)
 {
+    if (!sdl.window)
+        return;
+
     SDL_GetWindowSize(sdl.window, &sdl.win_width, &sdl.win_height);
     SDL_GetWindowSizeInPixels(sdl.window, &sdl.width, &sdl.height);
 
@@ -310,68 +494,162 @@ static void mode_changed(void)
         sdl.flags |= QVF_FULLSCREEN;
     else
         sdl.flags &= ~QVF_FULLSCREEN;
+}
 
+static void mode_changed(void)
+{
+    update_window_metrics();
+    if (sdl.width < 4 || sdl.height < 4)
+        return;
+
+    VID_CancelWindowResize();
     R_ModeChanged(sdl.width, sdl.height, sdl.flags);
     SCR_ModeChanged();
+}
+
+static void schedule_mode_changed(void)
+{
+    update_window_metrics();
+    if (sdl.width < 4 || sdl.height < 4)
+        return;
+
+    VID_NotifyWindowResize(sdl.width, sdl.height, sdl.flags, true);
 }
 
 static void set_mode(void)
 {
     vrect_t rc;
-    int freq;
+    int freq = 0;
     vid_display_mode_t dmode = VID_GetDisplayMode();
     SDL_DisplayID target_display = get_target_display();
+    bool fullscreen = (dmode != VID_MODE_WINDOWED && !sdl.headless && !Com_IsHeadless());
 
-    if (dmode != VID_MODE_WINDOWED && !sdl.headless && !Com_IsHeadless()) {
+    if (fullscreen) {
+        SDL_SetWindowHitTest(sdl.window, NULL, NULL);
+        sdl.borderless_windowed = false;
+
+        SDL_WindowFlags cur_flags = SDL_GetWindowFlags(sdl.window);
+        SDL_DisplayID cur_display = SDL_GetDisplayForWindow(sdl.window);
+        if ((cur_flags & SDL_WINDOW_FULLSCREEN) && target_display && cur_display &&
+            cur_display != target_display) {
+            SDL_SetWindowFullscreen(sdl.window, false);
+            SDL_SyncWindow(sdl.window);
+            cur_flags = SDL_GetWindowFlags(sdl.window);
+        }
+
         // Place window on the target display before entering fullscreen so multi-monitor
         // vid_display selection lands on the intended monitor reliably.
         SDL_Rect target_bounds = { 0 };
-        if (target_display && SDL_GetDisplayBounds(target_display, &target_bounds)) {
-            if (!(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN)) {
+        if (target_display && sdl_can_position_top_level_windows() &&
+            SDL_GetDisplayBounds(target_display, &target_bounds)) {
+            if (!(cur_flags & SDL_WINDOW_FULLSCREEN)) {
                 SDL_SetWindowPosition(sdl.window,
                                       target_bounds.x + max(0, (target_bounds.w - max(sdl.win_width, 640)) / 2),
                                       target_bounds.y + max(0, (target_bounds.h - max(sdl.win_height, 480)) / 2));
+                SDL_SyncWindow(sdl.window);
             }
         }
+
+        const SDL_DisplayMode *desktop_mode = target_display ? SDL_GetDesktopDisplayMode(target_display) : NULL;
+        SDL_DisplayMode chosen_mode;
+        bool use_exclusive = false;
+        bool have_exclusive_mode = false;
+        SDL_zero(chosen_mode);
 
         if (dmode == VID_MODE_EXCLUSIVE && VID_GetFullscreen(&rc, &freq, NULL)) {
-            SDL_DisplayMode mode;
-            if (SDL_GetClosestFullscreenDisplayMode(target_display,
-                                                    rc.width, rc.height,
-                                                    (float)freq, true, &mode)) {
-                if (!SDL_SetWindowFullscreenMode(sdl.window, &mode))
-                    Com_EPrintf("Couldn't set fullscreen mode: %s\n", SDL_GetError());
-            } else {
-                Com_WPrintf("Couldn't find fullscreen mode for %dx%d@%d (%s), using borderless desktop mode.\n",
-                            rc.width, rc.height, freq, SDL_GetError());
-                SDL_SetWindowFullscreenMode(sdl.window, NULL);
+            int effective_refresh = VID_GetEffectiveRefreshRate(freq);
+            vid_mode_desc_t req_desc = { rc.width, rc.height, freq };
+            vid_mode_desc_t desktop_desc = { 0, 0, 0 };
+            if (desktop_mode) {
+                desktop_desc.width = desktop_mode->w;
+                desktop_desc.height = desktop_mode->h;
+                desktop_desc.refresh_rate = (int)(desktop_mode->refresh_rate + 0.5f);
             }
-        } else {
-            // Borderless windowed fullscreen (no display mode switch)
-            SDL_SetWindowFullscreenMode(sdl.window, NULL);
+
+#if defined(__APPLE__)
+            const bool allow_exclusive = false;
+#else
+            const bool allow_exclusive = true;
+#endif
+            use_exclusive = VID_ShouldUseExclusiveFullscreen(
+                dmode, &req_desc, desktop_mode ? &desktop_desc : NULL,
+                effective_refresh, allow_exclusive);
+
+            if (use_exclusive && target_display) {
+                if (SDL_GetClosestFullscreenDisplayMode(target_display,
+                                                        rc.width, rc.height,
+                                                        (float)effective_refresh, false, &chosen_mode) ||
+                    SDL_GetClosestFullscreenDisplayMode(target_display,
+                                                        rc.width, rc.height,
+                                                        (float)effective_refresh, true, &chosen_mode)) {
+                    have_exclusive_mode = (chosen_mode.w > 0 && chosen_mode.h > 0);
+                } else {
+                    Com_WPrintf("Couldn't find fullscreen mode for %dx%d@%d (%s), using borderless desktop mode.\n",
+                                rc.width, rc.height, effective_refresh, SDL_GetError());
+                }
+            }
         }
 
-        if (!SDL_SetWindowFullscreen(sdl.window, true))
+        if (!sdl_enter_fullscreen(have_exclusive_mode ? &chosen_mode : NULL))
             Com_EPrintf("Couldn't enter fullscreen mode: %s\n", SDL_GetError());
     } else {
         if (!SDL_SetWindowFullscreen(sdl.window, false))
             Com_EPrintf("Couldn't leave fullscreen mode: %s\n", SDL_GetError());
 
+        bool noborder = (r_noborder && r_noborder->integer != 0);
+        sdl_apply_borderless_windowed(noborder);
+        SDL_SetWindowResizable(sdl.window, true);
+        SDL_SetWindowMinimumSize(sdl.window, 320, 240);
+
         if (VID_GetGeometry(&rc)) {
             vid_display_info_t displays[VID_MAX_DISPLAYS];
             int display_count = get_displays(displays, VID_MAX_DISPLAYS);
-            if (display_count > 0) {
-                int pref = (vid_display && vid_display->integer > 0) ? VID_GetDisplayIndex() : -1;
+            int pref = (VID_IsDisplayMovePending() || (vid_display && vid_display->integer > 0))
+                ? VID_GetDisplayIndex() : -1;
+            if (display_count > 0)
                 VID_ClampWindowRectToWorkAreas(&rc, displays, display_count, pref);
-            }
+
             SDL_SetWindowSize(sdl.window, rc.width, rc.height);
-            if (!sdl.wayland)
-                SDL_SetWindowPosition(sdl.window, rc.x, rc.y);
+            SDL_SyncWindow(sdl.window);
+
+            vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
+            vid_window_pos_t pos = sdl_constrain_window_position(
+                (vid_window_pos_t){ rc.x, rc.y }, rc.width, rc.height, insets, pref);
+            if (sdl_can_position_top_level_windows())
+                SDL_SetWindowPosition(sdl.window, pos.x, pos.y);
         }
     }
 
+    if ((SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_HIDDEN) &&
+        !sdl.headless && !Com_IsHeadless()) {
+        SDL_ShowWindow(sdl.window);
+        SDL_RaiseWindow(sdl.window);
+        SDL_SyncWindow(sdl.window);
+    }
+
     SDL_SyncWindow(sdl.window);
+
+    if (!fullscreen && !sdl.headless && !Com_IsHeadless())
+        sdl_ensure_window_on_screen();
+
     mode_changed();
+
+    if (fullscreen && (sdl.flags & QVF_FULLSCREEN)) {
+        const SDL_DisplayMode *active_mode = SDL_GetWindowFullscreenMode(sdl.window);
+        int reported_hz = 0;
+        if (active_mode && active_mode->refresh_rate > 0.0f) {
+            reported_hz = (int)(active_mode->refresh_rate + 0.5f);
+        } else {
+            SDL_DisplayID fs_display = SDL_GetDisplayForWindow(sdl.window);
+            const SDL_DisplayMode *cur_mode = fs_display ? SDL_GetCurrentDisplayMode(fs_display) : NULL;
+            if (cur_mode && cur_mode->refresh_rate > 0.0f)
+                reported_hz = (int)(cur_mode->refresh_rate + 0.5f);
+        }
+        Com_Printf("...fullscreen %dx%d@%dHz (%s)\n",
+                   sdl.width, sdl.height, reported_hz,
+                   active_mode ? "exclusive" : "desktop");
+    }
+
     sdl_apply_keyboard_grab();
 }
 
@@ -532,8 +810,10 @@ static bool create_window_and_context(const vrect_t *rc, bool use_vulkan)
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rc->width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rc->height);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+    if (r_noborder && r_noborder->integer != 0)
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
     if (Com_IsHeadless()) {
-        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
     }
     if (use_vulkan)
@@ -570,6 +850,7 @@ static bool init(void)
     bool use_vulkan = VID_IsVulkanRenderer();
 
     SDL_SetAppMetadata(PRODUCT, VERSION, "io.github.themuffinator.fntech2");
+    SDL_SetHint(SDL_HINT_APP_ID, "io.github.themuffinator.fntech2");
 
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         Com_EPrintf("Couldn't initialize SDL video: %s\n", SDL_GetError());
@@ -750,7 +1031,6 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_MINIMIZED:
-    case SDL_EVENT_WINDOW_OCCLUDED:
     case SDL_EVENT_WINDOW_HIDDEN:
         sdl_release_temp_capture();
         sdl_reset_wheel_accumulator();
@@ -760,6 +1040,17 @@ static void window_event(SDL_WindowEvent *event)
         CL_Activate(ACT_MINIMIZED);
         break;
 
+    case SDL_EVENT_WINDOW_OCCLUDED:
+        if (flags & SDL_WINDOW_FULLSCREEN) {
+            sdl_release_temp_capture();
+            sdl_reset_wheel_accumulator();
+            sdl.mouse_focus = false;
+            IN_NotifyPointerWindowState(false);
+            UI_MouseLeave();
+            CL_Activate(ACT_MINIMIZED);
+        }
+        break;
+
     case SDL_EVENT_WINDOW_RESTORED:
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -767,7 +1058,9 @@ static void window_event(SDL_WindowEvent *event)
     case SDL_EVENT_WINDOW_SHOWN:
         if (flags & SDL_WINDOW_INPUT_FOCUS) {
             active = ACT_ACTIVATED;
-        } else if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) {
+        } else if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
+            active = ACT_MINIMIZED;
+        } else if ((flags & SDL_WINDOW_FULLSCREEN) && (flags & SDL_WINDOW_OCCLUDED)) {
             active = ACT_MINIMIZED;
         } else {
             active = ACT_RESTORED;
@@ -790,7 +1083,7 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_MOVED:
-        if (!(flags & SDL_WINDOW_FULLSCREEN)) {
+        if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
             SDL_GetWindowSize(sdl.window, &rc.width, &rc.height);
             rc.x = event->data1;
             rc.y = event->data2;
@@ -799,20 +1092,42 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_RESIZED:
-        if (!(flags & SDL_WINDOW_FULLSCREEN)) {
+        if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
             SDL_GetWindowPosition(sdl.window, &rc.x, &rc.y);
             rc.width = event->data1;
             rc.height = event->data2;
             VID_SetGeometry(&rc);
         }
-        mode_changed();
+        schedule_mode_changed();
         break;
 
+    case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        schedule_mode_changed();
+        break;
+
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        update_icon();
+        sdl_ensure_window_on_screen();
+        schedule_mode_changed();
+        break;
+
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        sdl_ensure_window_on_screen();
+        schedule_mode_changed();
+        break;
+
     case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
-    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        SDL_SetWindowHitTest(sdl.window, NULL, NULL);
+        sdl.borderless_windowed = false;
         mode_changed();
+        sdl_apply_keyboard_grab();
+        break;
+
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        sdl_apply_borderless_windowed(r_noborder && r_noborder->integer != 0);
+        mode_changed();
+        sdl_apply_keyboard_grab();
         break;
 
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -1010,6 +1325,7 @@ static void mouse_wheel_event(SDL_MouseWheelEvent *event)
 static void pump_events(void)
 {
     SDL_Event    event;
+    bool         topology_changed = false;
 
     while (SDL_PollEvent(&event)) {
         if (IN_Gamepad_HandleSDLEvent(&event))
@@ -1021,6 +1337,18 @@ static void pump_events(void)
             break;
         case SDL_EVENT_LOW_MEMORY:
             S_TrimMemory(true);
+            break;
+        case SDL_EVENT_DISPLAY_ORIENTATION:
+        case SDL_EVENT_DISPLAY_ADDED:
+        case SDL_EVENT_DISPLAY_REMOVED:
+        case SDL_EVENT_DISPLAY_MOVED:
+        case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
+        case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+        case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED:
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        case SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED:
+#endif
+            topology_changed = true;
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
@@ -1078,10 +1406,17 @@ static void pump_events(void)
             CL_ResetInputState();
             break;
         default:
-            if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+            if (event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST)
+                topology_changed = true;
+            else if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
                 window_event(&event.window);
             break;
         }
+    }
+
+    if (topology_changed) {
+        VID_NotifyDisplayTopologyChanged();
+        sdl_ensure_window_on_screen();
     }
 }
 
@@ -1276,6 +1611,7 @@ const vid_driver_t vid_sdl = {
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
     .set_mode = set_mode,
+    .minimize = minimize,
     .update_icon = update_icon,
 
     .get_proc_addr = get_proc_addr,

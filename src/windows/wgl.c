@@ -436,6 +436,7 @@ const vid_driver_t vid_win32wgl = {
     .get_displays = Win_GetDisplays,
     .get_dpi_scale = Win_GetDpiScale,
     .set_mode = Win_SetMode,
+    .minimize = Win_Minimize,
     .update_gamma = Win_UpdateGamma,
     .update_icon = Win_UpdateIcon,
 

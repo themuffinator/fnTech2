@@ -91,6 +91,9 @@ typedef const GUID *LPCGUID;
 #define DM_INTERLACED   2
 #endif
 
+#define WIN_TIMER_TOPMOST   1
+#define WIN_TIMER_GAMMA     2
+
 typedef struct {
     HWND    wnd;
     HDC     dc;
@@ -126,6 +129,8 @@ typedef struct {
 
     bool    alttab_disabled;
     bool    headless;
+    bool    in_sizemove;
+    bool    display_topology_dirty;
     active_t active;
 
     enum {
@@ -133,6 +138,7 @@ typedef struct {
         MODE_POS        = BIT(1),
         MODE_STYLE      = BIT(2),
         MODE_REPOSITION = BIT(3),
+        MODE_RECOVER    = BIT(4),
     } mode_changed;
 
     struct {
@@ -156,6 +162,9 @@ typedef struct {
     } mouse;
 
     UINT (WINAPI *GetDpiForWindow)(HWND hwnd);
+    BOOL (WINAPI *AdjustWindowRectExForDpi)(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi);
+    HRESULT (WINAPI *GetDpiForMonitor)(HMONITOR hmonitor, int dpiType, UINT *dpiX, UINT *dpiY);
+    HMODULE shcore_module;
 } win_state_t;
 
 extern win_state_t      win;
@@ -167,6 +176,7 @@ char *Win_GetModeList(void);
 int  Win_GetDisplays(vid_display_info_t *out, int max_displays);
 int  Win_GetDpiScale(void);
 void Win_SetMode(void);
+void Win_Minimize(void);
 void Win_UpdateGamma(const byte *table);
 void Win_UpdateIcon(void);
 void Win_PumpEvents(void);

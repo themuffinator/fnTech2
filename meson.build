@@ -818,6 +818,12 @@ client_deps = [png, curl, sdl3]
 server_deps = []
 game_deps = [zlib]
 
+if sdl3.found() and host_machine.system() == 'darwin'
+  add_languages('objc', native: false, required: true)
+  client_src += 'src/unix/video/sdl_macos_window.m'
+  client_deps += dependency('appleframeworks', modules: ['AppKit'])
+endif
+
 jpeg = dependency('libjpeg',
   required:        get_option('libjpeg'),
   default_options: fallback_opt + [ 'turbojpeg=disabled', 'tests=disabled' ]
@@ -1939,6 +1945,16 @@ if get_option('unit-tests')
     install: false,
   )
   test('core_features_tests', core_features_tests)
+
+  window_management_tests = executable('window_management_tests',
+    'tests/window_management_tests.c',
+    'src/client/vid_policy.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_CLIENT=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('window_management_tests', window_management_tests)
 
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',

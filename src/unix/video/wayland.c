@@ -63,6 +63,8 @@ struct output {
     int y;
     int width;
     int height;
+    int refresh_rate;
+    bool done_once;
     char name[64];
     struct wl_output *wl_output;
 };
@@ -478,6 +480,8 @@ static void mode_changed(void)
 {
     int width = wl.width * wl.scale_factor;
     int height = wl.height * wl.scale_factor;
+    if (width < 4 || height < 4)
+        return;
 
     if (wl.egl_window)
         wl_egl_window_resize(wl.egl_window, width, height, 0, 0);
@@ -485,8 +489,25 @@ static void mode_changed(void)
     if (!wl.ready)
         return;
 
+    VID_CancelWindowResize();
     R_ModeChanged(width, height, wl.flags);
     SCR_ModeChanged();
+}
+
+static void schedule_mode_changed(void)
+{
+    int width = wl.width * wl.scale_factor;
+    int height = wl.height * wl.scale_factor;
+    if (width < 4 || height < 4)
+        return;
+
+    if (wl.egl_window)
+        wl_egl_window_resize(wl.egl_window, width, height, 0, 0);
+
+    if (!wl.ready)
+        return;
+
+    VID_NotifyWindowResize(width, height, wl.flags, true);
 }
 
 static void update_scale(void)
@@ -567,8 +588,13 @@ static void frame_configure(struct libdecor_frame *frame,
 {
     int width, height;
 
-    if (!libdecor_configuration_get_content_size(configuration, frame, &width, &height))
+    if (!libdecor_configuration_get_content_size(configuration, frame, &width, &height) ||
+        width < 4 || height < 4)
         get_default_geometry(&width, &height);
+
+    bool was_configured = wl.configured;
+    bool was_fs = (wl.flags & QVF_FULLSCREEN) != 0;
+    bool maximized = false;
 
     wl.width = width;
     wl.height = height;
@@ -579,6 +605,7 @@ static void frame_configure(struct libdecor_frame *frame,
             wl.flags |= QVF_FULLSCREEN;
         else
             wl.flags &= ~QVF_FULLSCREEN;
+        maximized = (window_state & LIBDECOR_WINDOW_STATE_MAXIMIZED) != 0;
     }
 
     struct libdecor_state *state = libdecor_state_new(width, height);
@@ -587,10 +614,14 @@ static void frame_configure(struct libdecor_frame *frame,
 
     wl.configured = true;
 
-    if (libdecor_frame_is_floating(wl.frame))
+    if (libdecor_frame_is_floating(wl.frame) && !maximized && !(wl.flags & QVF_FULLSCREEN))
         Cvar_SetByVar(vid_geometry, va("%dx%d", width, height), FROM_CODE);
 
-    mode_changed();
+    bool is_fs = (wl.flags & QVF_FULLSCREEN) != 0;
+    if (was_configured && was_fs == is_fs)
+        schedule_mode_changed();
+    else
+        mode_changed();
 }
 
 static void frame_close(struct libdecor_frame *frame, void *user_data)
@@ -647,6 +678,7 @@ static void output_handle_mode(void *data, struct wl_output *wl_output, uint32_t
     if (flags & WL_OUTPUT_MODE_CURRENT) {
         output->width = width;
         output->height = height;
+        output->refresh_rate = refresh > 0 ? (refresh + 500) / 1000 : 0;
     }
 }
 
@@ -655,6 +687,9 @@ static void output_handle_done(void *data, struct wl_output *wl_output)
     struct output *output = data;
     if (!wl_list_empty(&output->surf))
         update_scale();
+    if (wl.ready && output->done_once)
+        VID_NotifyDisplayTopologyChanged();
+    output->done_once = true;
 }
 
 static void output_handle_scale(void *data, struct wl_output *wl_output, int32_t factor)
@@ -707,7 +742,9 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
         wl_list_init(&output->surf);
         wl_proxy_set_tag((struct wl_proxy *)output->wl_output, &proxy_tag);
         wl_output_add_listener(output->wl_output, &output_listener, output);
-        wl_list_insert(&wl.outputs, &output->link);
+        wl_list_insert(wl.outputs.prev, &output->link);
+        if (wl.ready)
+            VID_NotifyDisplayTopologyChanged();
         return;
     }
 
@@ -749,6 +786,8 @@ static void registry_global_remove(void *data, struct wl_registry *wl_registry, 
             wl_list_remove(&output->surf);
             wl_output_destroy(output->wl_output);
             Z_Free(output);
+            if (wl.ready)
+                VID_NotifyDisplayTopologyChanged();
             break;
         }
     }
@@ -1011,6 +1050,7 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         d->work_y      = d->y;
         d->work_width  = d->width;
         d->work_height = d->height;
+        d->refresh_rate = output->refresh_rate;
         d->primary     = (count == 0);
         if (output->name[0])
             Q_strlcpy(d->name, output->name, sizeof(d->name));
@@ -1054,14 +1094,24 @@ static bool is_headless(void)
     return Com_IsWindowless();
 }
 
+static void minimize(void)
+{
+    if (!wl.frame || Com_IsHeadless())
+        return;
+
+    libdecor_frame_set_minimized(wl.frame);
+}
+
 static void set_mode(void)
 {
     wl.ready = true;
 
-    if (VID_GetDisplayMode() != VID_MODE_WINDOWED && !Com_IsHeadless())
+    if (VID_GetDisplayMode() != VID_MODE_WINDOWED && !Com_IsHeadless()) {
         libdecor_frame_set_fullscreen(wl.frame, get_selected_wl_output());
-    else
+    } else {
         libdecor_frame_unset_fullscreen(wl.frame);
+        libdecor_frame_set_visibility(wl.frame, !(r_noborder && r_noborder->integer != 0));
+    }
 
     if (wl.width > 0 && wl.height > 0)
         mode_changed();
@@ -1509,6 +1559,7 @@ const vid_driver_t vid_wayland = {
     .pump_events = pump_events,
 
     .set_mode = set_mode,
+    .minimize = minimize,
     .get_mode_list = get_mode_list,
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,

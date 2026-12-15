@@ -57,15 +57,26 @@ static struct {
     vidFlags_t  flags;
     vrect_t     rc;
     bool        mapped, configured;
+    bool        maximized, hidden;
+    bool        placement_pending;
     bool        evdev;
     char        *clipboard_data;
     int         dpi_scale;
+
+    void        *xrandr_lib;
+    bool        xrandr_probed;
 
     struct {
         Atom    delete;
         Atom    wm_state;
         Atom    fs;
         Atom    hidden;
+        Atom    max_horz;
+        Atom    max_vert;
+        Atom    frame_extents;
+        Atom    workarea;
+        Atom    current_desktop;
+        Atom    motif_hints;
     } atom;
 
     struct {
@@ -164,6 +175,11 @@ static void shutdown(void)
 
         XCloseDisplay(x11.dpy);
     }
+
+    // Close libXrandr only after XCloseDisplay() so Xlib extension close
+    // callbacks registered by libXrandr remain mapped during display teardown.
+    if (x11.xrandr_lib)
+        dlclose(x11.xrandr_lib);
 
     Z_Free(x11.clipboard_data);
 
@@ -359,9 +375,9 @@ static bool init(void)
         .background_pixel = BlackPixel(x11.dpy, x11.screen),
         .border_pixel = 0,
         .colormap = XCreateColormap(x11.dpy, x11.root, visual, AllocNone),
-        .event_mask = StructureNotifyMask | FocusChangeMask | KeyPressMask | KeyReleaseMask |
-            ButtonPressMask | ButtonReleaseMask | PointerMotionMask | PropertyChangeMask |
-            EnterWindowMask | LeaveWindowMask,
+        .event_mask = StructureNotifyMask | ExposureMask | FocusChangeMask |
+            KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
+            PointerMotionMask | PropertyChangeMask | EnterWindowMask | LeaveWindowMask,
     };
 
     VID_GetGeometry(&x11.rc);
@@ -402,20 +418,32 @@ static bool init(void)
     XSetWMProtocols(x11.dpy, x11.win, &x11.atom.delete, 1);
 
     x11.atom.wm_state = XA(_NET_WM_STATE);
+    x11.atom.frame_extents = XA(_NET_FRAME_EXTENTS);
+    x11.atom.workarea = XA(_NET_WORKAREA);
+    x11.atom.current_desktop = XA(_NET_CURRENT_DESKTOP);
+    x11.atom.motif_hints = XA(_MOTIF_WM_HINTS);
 
     int nitems;
     Atom *list = get_prop_list(x11.root, XA(_NET_SUPPORTED), XA_ATOM, 32, &nitems);
     if (list) {
         Atom fs = XA(_NET_WM_STATE_FULLSCREEN);
         Atom hidden = XA(_NET_WM_STATE_HIDDEN);
+        Atom max_horz = XA(_NET_WM_STATE_MAXIMIZED_HORZ);
+        Atom max_vert = XA(_NET_WM_STATE_MAXIMIZED_VERT);
         for (int i = 0; i < nitems; i++) {
             if (list[i] == fs)
                 x11.atom.fs = fs;
             else if (list[i] == hidden)
                 x11.atom.hidden = hidden;
+            else if (list[i] == max_horz)
+                x11.atom.max_horz = max_horz;
+            else if (list[i] == max_vert)
+                x11.atom.max_vert = max_vert;
         }
         XFree(list);
     }
+
+    XSelectInput(x11.dpy, x11.root, PropertyChangeMask);
 
     if (!use_vulkan) {
         if (cfg.profile == QGL_PROFILE_ES && !(x11.extensions & QGLX_EXT_create_context_es_profile)) {
@@ -527,18 +555,62 @@ typedef struct {
     XID *outputs;
 } x11_rr_monitor_info_t;
 
+static bool x11_get_active_workarea(vid_window_bounds_t *out)
+{
+    if (!out || !x11.dpy || !x11.atom.workarea)
+        return false;
+
+    unsigned long desktop = 0;
+    if (x11.atom.current_desktop) {
+        int ncur = 0;
+        unsigned long *cur = get_prop_list(x11.root, x11.atom.current_desktop, XA_CARDINAL, 32, &ncur);
+        if (cur) {
+            if (ncur >= 1)
+                desktop = cur[0];
+            XFree(cur);
+        }
+    }
+
+    int nitems = 0;
+    unsigned long *wa = get_prop_list(x11.root, x11.atom.workarea, XA_CARDINAL, 32, &nitems);
+    if (!wa)
+        return false;
+
+    int num_desktops = nitems / 4;
+    bool ok = false;
+    if (num_desktops > 0) {
+        int idx = ((int)desktop >= 0 && (int)desktop < num_desktops) ? (int)desktop : 0;
+        int wx = (int)wa[idx * 4 + 0];
+        int wy = (int)wa[idx * 4 + 1];
+        int ww = (int)wa[idx * 4 + 2];
+        int wh = (int)wa[idx * 4 + 3];
+        if (ww > 0 && wh > 0) {
+            out->x = wx;
+            out->y = wy;
+            out->width = ww;
+            out->height = wh;
+            ok = true;
+        }
+    }
+    XFree(wa);
+    return ok;
+}
+
 static int get_displays(vid_display_info_t *out, int max_displays)
 {
     if (!out || max_displays <= 0 || !x11.dpy)
         return 0;
 
     int count = 0;
-    void *rr = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
-    if (rr) {
+    if (!x11.xrandr_probed) {
+        x11.xrandr_probed = true;
+        x11.xrandr_lib = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (x11.xrandr_lib) {
         typedef x11_rr_monitor_info_t *(*pfnXRRGetMonitors)(Display *, Window, Bool, int *);
         typedef void (*pfnXRRFreeMonitors)(x11_rr_monitor_info_t *);
-        pfnXRRGetMonitors fn_get = (pfnXRRGetMonitors)dlsym(rr, "XRRGetMonitors");
-        pfnXRRFreeMonitors fn_free = (pfnXRRFreeMonitors)dlsym(rr, "XRRFreeMonitors");
+        pfnXRRGetMonitors fn_get = (pfnXRRGetMonitors)dlsym(x11.xrandr_lib, "XRRGetMonitors");
+        pfnXRRFreeMonitors fn_free = (pfnXRRFreeMonitors)dlsym(x11.xrandr_lib, "XRRFreeMonitors");
         if (fn_get && fn_free) {
             int nmon = 0;
             x11_rr_monitor_info_t *mons = fn_get(x11.dpy, x11.root, True, &nmon);
@@ -568,7 +640,6 @@ static int get_displays(vid_display_info_t *out, int max_displays)
                 fn_free(mons);
             }
         }
-        dlclose(rr);
     }
 
     if (count == 0) {
@@ -584,19 +655,182 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         count = 1;
     }
 
-    // Put primary display at index 0 for predictable vid_display 0 behavior.
-    for (int i = 1; i < count; i++) {
-        if (out[i].primary) {
-            vid_display_info_t tmp = out[0];
-            out[0] = out[i];
-            out[i] = tmp;
-            break;
+    // Intersect each monitor with EWMH _NET_WORKAREA so panels/docks are respected.
+    vid_window_bounds_t workarea;
+    if (x11_get_active_workarea(&workarea)) {
+        const int64_t wa_x1 = workarea.x;
+        const int64_t wa_y1 = workarea.y;
+        const int64_t wa_x2 = wa_x1 + workarea.width;
+        const int64_t wa_y2 = wa_y1 + workarea.height;
+        for (int i = 0; i < count; i++) {
+            vid_display_info_t *d = &out[i];
+            int64_t ix1 = max((int64_t)d->x, wa_x1);
+            int64_t iy1 = max((int64_t)d->y, wa_y1);
+            int64_t ix2 = min((int64_t)d->x + d->width, wa_x2);
+            int64_t iy2 = min((int64_t)d->y + d->height, wa_y2);
+            if (ix2 > ix1 && iy2 > iy1) {
+                d->work_x      = VID_SaturateInt64ToInt(ix1);
+                d->work_y      = VID_SaturateInt64ToInt(iy1);
+                d->work_width  = VID_SaturateInt64ToInt(ix2 - ix1);
+                d->work_height = VID_SaturateInt64ToInt(iy2 - iy1);
+            }
         }
     }
-    for (int i = 0; i < count; i++)
-        out[i].index = i;
+
+    // Put primary display at index 0 for predictable vid_display 0 behavior.
+    VID_SortDisplaysPrimaryFirst(out, count);
 
     return count;
+}
+
+static bool x11_get_client_root_origin(int *out_x, int *out_y)
+{
+    if (!x11.dpy || !x11.win)
+        return false;
+
+    int rx = 0, ry = 0;
+    Window child = None;
+    if (!XTranslateCoordinates(x11.dpy, x11.win, x11.root, 0, 0, &rx, &ry, &child))
+        return false;
+
+    if (out_x)
+        *out_x = rx;
+    if (out_y)
+        *out_y = ry;
+    return true;
+}
+
+static vid_window_insets_t x11_get_frame_insets(void)
+{
+    vid_window_insets_t insets = { 0, 0, 0, 0 };
+    if (!x11.dpy || !x11.win)
+        return insets;
+
+    if ((x11.flags & QVF_FULLSCREEN) || (r_noborder && r_noborder->integer != 0))
+        return insets;
+
+    if (x11.atom.frame_extents) {
+        int nitems = 0;
+        unsigned long *ext = get_prop_list(x11.win, x11.atom.frame_extents, XA_CARDINAL, 32, &nitems);
+        if (ext) {
+            if (nitems >= 4) {
+                insets.left   = (int)ext[0];
+                insets.right  = (int)ext[1];
+                insets.top    = (int)ext[2];
+                insets.bottom = (int)ext[3];
+                XFree(ext);
+                return insets;
+            }
+            XFree(ext);
+        }
+    }
+
+    // Fallback: inspect reparented WM frame via XQueryTree.
+    Window cur = x11.win;
+    Window frame = None;
+    for (int depth = 0; depth < 16; depth++) {
+        Window root = None, parent = None;
+        Window *children = NULL;
+        unsigned int nchildren = 0;
+        if (!XQueryTree(x11.dpy, cur, &root, &parent, &children, &nchildren))
+            break;
+        if (children)
+            XFree(children);
+        if (parent == None || parent == root) {
+            if (cur != x11.win)
+                frame = cur;
+            break;
+        }
+        cur = parent;
+    }
+
+    if (frame != None) {
+        Window root = None;
+        int fx = 0, fy = 0;
+        unsigned int fw = 0, fh = 0, fb = 0, fd = 0;
+        int cx = 0, cy = 0;
+        unsigned int cw = 0, ch = 0, cb = 0, cd = 0;
+        int rel_x = 0, rel_y = 0;
+        Window child = None;
+        if (XGetGeometry(x11.dpy, frame, &root, &fx, &fy, &fw, &fh, &fb, &fd) &&
+            XGetGeometry(x11.dpy, x11.win, &root, &cx, &cy, &cw, &ch, &cb, &cd) &&
+            XTranslateCoordinates(x11.dpy, x11.win, frame, 0, 0, &rel_x, &rel_y, &child)) {
+            int left = max(0, rel_x);
+            int top  = max(0, rel_y);
+            int right = max(0, (int)fw - (rel_x + (int)cw));
+            int bottom = max(0, (int)fh - (rel_y + (int)ch));
+            insets.left = left;
+            insets.top = top;
+            insets.right = right;
+            insets.bottom = bottom;
+        }
+    }
+
+    return insets;
+}
+
+static void x11_apply_motif_decorations(bool noborder)
+{
+    if (!x11.dpy || !x11.win || !x11.atom.motif_hints)
+        return;
+
+    struct {
+        unsigned long flags;
+        unsigned long functions;
+        unsigned long decorations;
+        long input_mode;
+        unsigned long status;
+    } hints = {
+        .flags = 2, /* MWM_HINTS_DECORATIONS */
+        .decorations = noborder ? 0 : 1,
+    };
+
+    XChangeProperty(x11.dpy, x11.win, x11.atom.motif_hints, x11.atom.motif_hints, 32,
+                    PropModeReplace, (unsigned char *)&hints, 5);
+}
+
+static void x11_ensure_window_on_screen(void)
+{
+    if (!x11.dpy || !x11.win || !x11.mapped || Com_IsWindowless() ||
+        (x11.flags & QVF_FULLSCREEN) || x11.maximized || x11.hidden)
+        return;
+
+    int cur_x = x11.rc.x, cur_y = x11.rc.y;
+    if (!x11_get_client_root_origin(&cur_x, &cur_y))
+        return;
+    if (x11.rc.width < 4 || x11.rc.height < 4)
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+    if (display_count <= 0)
+        return;
+
+    vid_window_insets_t insets = x11_get_frame_insets();
+    vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
+        (vid_window_pos_t){ cur_x, cur_y },
+        x11.rc.width, x11.rc.height,
+        insets, displays, display_count, -1, NULL);
+
+    if (constrained.x != cur_x || constrained.y != cur_y) {
+        vid_window_pos_t outer = VID_OuterOriginFromClient(constrained, insets);
+        XMoveWindow(x11.dpy, x11.win, outer.x, outer.y);
+        XFlush(x11.dpy);
+        x11.rc.x = constrained.x;
+        x11.rc.y = constrained.y;
+        VID_SetGeometry(&x11.rc);
+    }
+
+    x11.placement_pending = false;
+}
+
+static void minimize(void)
+{
+    if (!x11.dpy || !x11.win || Com_IsWindowless() || Com_IsHeadless())
+        return;
+
+    XIconifyWindow(x11.dpy, x11.win, x11.screen);
+    XFlush(x11.dpy);
 }
 
 static void update_icon(void)
@@ -667,6 +901,9 @@ static void set_mode(void)
         target_idx = 0;
 
     bool want_fs = (VID_GetDisplayMode() != VID_MODE_WINDOWED) && !Com_IsHeadless();
+    bool noborder = (r_noborder && r_noborder->integer != 0);
+    int pref = (VID_IsDisplayMovePending() || (vid_display && vid_display->integer > 0))
+        ? target_idx : -1;
 
     x11.configured = false;
 
@@ -675,19 +912,27 @@ static void set_mode(void)
         // steals X11 desktop focus while still keeping GLX/Vulkan drawable valid.
         VID_GetGeometry(&x11.rc);
         XResizeWindow(x11.dpy, x11.win, x11.rc.width, x11.rc.height);
+        VID_CancelWindowResize();
         R_ModeChanged(x11.rc.width, x11.rc.height, x11.flags);
         SCR_ModeChanged();
         return;
     }
+
+    x11_apply_motif_decorations(!want_fs && noborder);
 
     if (!x11.mapped) {
         if (want_fs && display_count > 0) {
             XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
         } else if (display_count > 0) {
             VID_GetGeometry(&x11.rc);
-            int pref = (vid_display && vid_display->integer > 0) ? target_idx : -1;
             VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
-            XMoveResizeWindow(x11.dpy, x11.win, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height);
+            vid_window_insets_t insets = x11_get_frame_insets();
+            vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
+                (vid_window_pos_t){ x11.rc.x, x11.rc.y },
+                x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
+            vid_window_pos_t outer = VID_OuterOriginFromClient(constrained, insets);
+            XMoveResizeWindow(x11.dpy, x11.win, outer.x, outer.y, x11.rc.width, x11.rc.height);
+            x11.placement_pending = true;
         }
         if (want_fs && x11.atom.fs) {
             XChangeProperty(x11.dpy, x11.win, x11.atom.wm_state, XA_ATOM, 32,
@@ -696,20 +941,36 @@ static void set_mode(void)
         XMapWindow(x11.dpy, x11.win);
         x11.mapped = true;
     } else if (want_fs) {
-        if (display_count > 0 && !(x11.flags & QVF_FULLSCREEN)) {
-            XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+        if (display_count > 0) {
+            if ((x11.flags & QVF_FULLSCREEN) && VID_IsDisplayMovePending()) {
+                set_fullscreen(false);
+                XSync(x11.dpy, False);
+                XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+                XSync(x11.dpy, False);
+            } else if (!(x11.flags & QVF_FULLSCREEN)) {
+                XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+            }
         }
         set_fullscreen(true);
     } else if (x11.flags & QVF_FULLSCREEN) {
         set_fullscreen(false);
+        x11.placement_pending = true;
     } else {
         VID_GetGeometry(&x11.rc);
         if (display_count > 0) {
-            int pref = (vid_display && vid_display->integer > 0) ? target_idx : -1;
             VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
+            vid_window_insets_t insets = x11_get_frame_insets();
+            vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
+                (vid_window_pos_t){ x11.rc.x, x11.rc.y },
+                x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
+            vid_window_pos_t outer = VID_OuterOriginFromClient(constrained, insets);
+            XMoveResizeWindow(x11.dpy, x11.win, outer.x, outer.y, x11.rc.width, x11.rc.height);
+            x11.placement_pending = true;
+        } else {
+            XMoveResizeWindow(x11.dpy, x11.win, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height);
         }
-        XMoveResizeWindow(x11.dpy, x11.win, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height);
     }
+    XFlush(x11.dpy);
 }
 
 static char *get_mode_list(void)
@@ -724,20 +985,42 @@ static int get_dpi_scale(void)
 
 static void mode_changed(void)
 {
+    if (x11.rc.width < 4 || x11.rc.height < 4)
+        return;
+
+    VID_CancelWindowResize();
     R_ModeChanged(x11.rc.width, x11.rc.height, x11.flags);
     SCR_ModeChanged();
 }
 
 static void configure_event(XConfigureEvent *event)
 {
-    x11.rc.x = event->x;
-    x11.rc.y = event->y;
+    if (event->width < 4 || event->height < 4)
+        return;
+
+    int root_x = event->x;
+    int root_y = event->y;
+    x11_get_client_root_origin(&root_x, &root_y);
+
+    bool size_changed = (x11.rc.width != event->width || x11.rc.height != event->height);
+    x11.rc.x = root_x;
+    x11.rc.y = root_y;
     x11.rc.width = event->width;
     x11.rc.height = event->height;
-    // The fullscreen state property may lag behind the initial ConfigureNotify.
-    if (!(x11.flags & QVF_FULLSCREEN) && !vid_fullscreen->integer)
+
+    // The fullscreen state property may lag behind the initial ConfigureNotify;
+    // never overwrite saved geometry while fullscreen, maximized, or hidden.
+    if (!(x11.flags & QVF_FULLSCREEN) && !vid_fullscreen->integer &&
+        !x11.maximized && !x11.hidden) {
         VID_SetGeometry(&x11.rc);
-    mode_changed();
+    }
+
+    if (!x11.configured) {
+        mode_changed();
+    } else if (size_changed) {
+        VID_NotifyWindowResize(x11.rc.width, x11.rc.height, x11.flags, true);
+    }
+
     x11.configured = true;
     if (x11.mouse.warp_pending) {
         XWarpPointer(x11.dpy, None, x11.win, 0, 0, 0, 0, x11.mouse.warp_x, x11.mouse.warp_y);
@@ -798,6 +1081,23 @@ static void property_event(XPropertyEvent *event)
     int nitems;
 
     Com_DDPrintf("%s\n", XAs(event->atom));
+    if (event->window == x11.root) {
+        if (event->atom == x11.atom.workarea || event->atom == x11.atom.current_desktop) {
+            VID_NotifyDisplayTopologyChanged();
+            x11_ensure_window_on_screen();
+        }
+        return;
+    }
+
+    if (event->window != x11.win)
+        return;
+
+    if (event->atom == x11.atom.frame_extents) {
+        if (x11.placement_pending)
+            x11_ensure_window_on_screen();
+        return;
+    }
+
     if (event->atom != x11.atom.wm_state)
         return;
     if (!(state = get_prop_list(x11.win, event->atom, XA_ATOM, 32, &nitems)))
@@ -805,6 +1105,7 @@ static void property_event(XPropertyEvent *event)
 
     bool fs = false;
     bool hidden = false;
+    bool maximized = false;
     for (int i = 0; i < nitems; i++) {
         if (state[i] == None)
             continue;
@@ -812,9 +1113,15 @@ static void property_event(XPropertyEvent *event)
             fs = true;
         else if (state[i] == x11.atom.hidden)
             hidden = true;
+        else if ((x11.atom.max_horz && state[i] == x11.atom.max_horz) ||
+                 (x11.atom.max_vert && state[i] == x11.atom.max_vert))
+            maximized = true;
         Com_DDPrintf("  %s\n", XAs(state[i]));
     }
     XFree(state);
+
+    x11.maximized = maximized;
+    x11.hidden = hidden;
 
     bool was_fs = x11.flags & QVF_FULLSCREEN;
     if (fs)
@@ -822,8 +1129,11 @@ static void property_event(XPropertyEvent *event)
     else
         x11.flags &= ~QVF_FULLSCREEN;
 
-    if (was_fs != fs)
+    if (was_fs != fs) {
         mode_changed();
+        if (!fs)
+            x11.placement_pending = true;
+    }
 
     if ((bool)vid_fullscreen->integer != fs)
         Cvar_SetInteger(vid_fullscreen, fs, FROM_CODE);
@@ -868,6 +1178,8 @@ static int grab_pointer(bool hide_cursor)
 static void focus_event(XFocusChangeEvent *event)
 {
     if (event->type == FocusOut) {
+        if (event->mode == NotifyGrab || event->mode == NotifyUngrab)
+            return;
         CL_Activate(ACT_RESTORED);
         return;
     }
@@ -997,6 +1309,12 @@ static void pump_events(void)
             break;
         case MapNotify:
             CL_Activate(ACT_RESTORED);
+            if (x11.placement_pending)
+                x11_ensure_window_on_screen();
+            break;
+        case Expose:
+            if (event.xexpose.count == 0 && x11.placement_pending)
+                x11_ensure_window_on_screen();
             break;
         case FocusIn:
         case FocusOut:
@@ -1260,6 +1578,7 @@ const vid_driver_t vid_x11 = {
     .pump_events = pump_events,
 
     .set_mode = set_mode,
+    .minimize = minimize,
     .get_mode_list = get_mode_list,
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,

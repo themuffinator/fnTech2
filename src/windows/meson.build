@@ -16,18 +16,19 @@ rc_inc = [meson.project_build_root(), include_directories('../../version')]
 
 client_src += windows.compile_resources('res/q2pro.rc',
   args:                rc_args,
-  depend_files:        ['res/q2pro.ico', 'res/q2pro.exe.manifest'],
+  depend_files:        ['res/q2pro.ico', 'res/q2pro.exe.manifest', '../../version/fntech2_version.h'],
   include_directories: rc_inc,
 )
 
 server_src += windows.compile_resources('res/q2proded.rc',
   args:                rc_args,
-  depend_files:        ['res/q2proded.ico', 'res/q2proded.exe.manifest'],
+  depend_files:        ['res/q2proded.ico', 'res/q2proded.exe.manifest', '../../version/fntech2_version.h'],
   include_directories: rc_inc,
 )
 
 game_src += windows.compile_resources('res/game.rc',
   args:                rc_args,
+  depend_files:        ['../../version/fntech2_version.h'],
   include_directories: rc_inc,
 )
 

@@ -64,7 +64,12 @@ remain authoritative.
   `src/client/input_policy.c`, reserved command-buffer headroom and generation
   tags, modifier-pair aggregation, multi-style mouse acceleration/CPI/view
   filtering, pointer presentation/projection alignment across Win32/SDL3/X11/
-  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`), the
+  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`),
+  decoration-aware window placement, multi-monitor fullscreen/DPI management,
+  and debounced interactive resize scheduling (`inc/client/video.h`,
+  `src/client/vid_policy.c`, `src/client/refresh.c`,
+  `src/unix/video/sdl_macos_window.{h,m}`, and Win32/SDL3/X11/Wayland backend
+  handling), the
   final-pass CRT emulation (`inc/renderer/crt_params.h`, OpenGL `GLS_CRT` in
   `src/refresh/shader.c`, and Vulkan `src/rend_vk/shaders/vk_crt.frag`), and the
   spatial acoustics design (reference for clean-room C99 ray-traced occlusion,
