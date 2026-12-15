@@ -215,6 +215,7 @@ typedef struct {
     bool        (*con_get_raw_line)(int index_from_oldest, rml_bridge_console_line_t *out);
     int         (*con_get_notify_lines)(rml_bridge_console_line_t *out, int max_lines);
     void        (*con_set_edit)(const char *text, int cursor_pos, int sel_anchor);
+    void        (*con_set_caret)(int cursor_pos, int sel_anchor);
     void        (*con_submit)(void);
     void        (*con_close)(void);
     void        (*con_history_step)(int dir);
@@ -226,6 +227,7 @@ typedef struct {
     void        (*con_paste)(void);
     void        (*con_enum_commands)(void (*sink)(const char *name, void *ctx), void *ctx);
     void        (*con_enum_cvars)(void (*sink)(const rml_bridge_cvar_info_t *info, void *ctx), void *ctx);
+    bool        (*con_find_cvar)(const char *name, rml_bridge_cvar_info_t *out);
     void        (*con_enum_aliases)(void (*sink)(const char *name, void *ctx), void *ctx);
     void        (*con_enum_arg_completions)(const char *cmd_line, int cursor_offset,
                                             void (*sink)(const char *match, void *ctx), void *ctx);

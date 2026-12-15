@@ -64,6 +64,18 @@ constexpr size_t kMaxSaveSlots = 16;
 constexpr uint32_t kMaxOffscreenLayers = 4;
 constexpr double kPrefetchIdleDelaySec = 0.25;
 
+std::string SanitizeCmdArg(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if (c < 0x20 || c == '"' || c == ';' || c == '\n' || c == '\r')
+            continue;
+        out.push_back((char)c);
+    }
+    return out;
+}
+
 inline unsigned char AsciiLower(unsigned char c)
 {
     return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
@@ -796,11 +808,18 @@ const std::vector<SettingDef> &GetSettingDefs()
 
 std::string LookupSettingDesc(const std::string &key)
 {
-    for (const auto &def : GetSettingDefs()) {
-        if (EqualsIcase(key, def.key))
-            return def.desc ? std::string(def.desc) : std::string();
-    }
-    return {};
+    static const std::unordered_map<std::string, std::string> kMap = []() {
+        std::unordered_map<std::string, std::string> m;
+        const auto &defs = GetSettingDefs();
+        m.reserve(defs.size() * 2);
+        for (const auto &def : defs) {
+            if (def.key && def.desc)
+                m.emplace(ToLowerAscii(def.key), std::string(def.desc));
+        }
+        return m;
+    }();
+    auto it = kMap.find(ToLowerAscii(key));
+    return (it != kMap.end()) ? it->second : std::string();
 }
 
 class FnSystemInterface final : public Rml::SystemInterface {
@@ -926,7 +945,7 @@ public:
         std::string resolved = norm;
         if (resolved == "ui/theme.rcss") {
             std::string prof = host_.get_profile_key ? host_.get_profile_key() : "q2";
-            if (prof == "q1" || prof == "q1re") resolved = "ui/theme_q1.rcss";
+            if (prof == "q1" || prof == "q1re" || prof == "qw") resolved = "ui/theme_q1.rcss";
             else if (prof == "q2" || prof == "q2-demo" || prof == "q2-test" || prof == "q2re")
                 resolved = "ui/theme_q2.rcss";
             else
@@ -1043,6 +1062,7 @@ public:
         : host_(host), stats_(stats)
     {
         queued_draws_.reserve(256);
+        tex_slots_.reserve(32);
     }
 
     void BeginFrame()
@@ -1058,6 +1078,10 @@ public:
         has_transform_ = false;
         layer_depth_ = 0;
         queued_draws_.clear();
+        head_ = -1;
+        tail_ = -1;
+        run_scissor_valid_ = false;
+        tex_slots_.clear();
     }
 
     void EmitSdfPanel(float x, float y, float w, float h,
@@ -1349,36 +1373,83 @@ private:
         float min_x = 0.0f, min_y = 0.0f, max_x = 0.0f, max_y = 0.0f;
         RectPx sc;
         bool scissor_enabled = false;
+        int prev = -1;
+        int next = -1;
     };
 
-    // Overlap-safe batching across BOTH SDF panels and textured/glyph geometry:
+    struct TexSlot {
+        bool is_sdf;
+        uint32_t tex;
+        int last_idx;
+    };
+
+    // Overlap-safe O(1)-splice batching across BOTH SDF panels and textured/glyph geometry:
     // coalesces non-overlapping items sharing identical (pipeline/texture, scissor)
     // while strictly preserving painter's order for any overlapping AABBs.
-    void EnqueueDraw(const QueuedDraw &qd)
+    void EnqueueDraw(QueuedDraw qd)
     {
-        size_t insert_pos = queued_draws_.size();
-        for (size_t k = queued_draws_.size(); k > 0; --k) {
-            const QueuedDraw &prev = queued_draws_[k - 1];
-            if (prev.scissor_enabled != qd.scissor_enabled ||
-                prev.sc.left != qd.sc.left || prev.sc.top != qd.sc.top ||
-                prev.sc.right != qd.sc.right || prev.sc.bottom != qd.sc.bottom) {
-                break;
-            }
-            if (prev.is_sdf == qd.is_sdf && (qd.is_sdf || prev.tex == qd.tex)) {
-                insert_pos = k;
-                break;
-            }
-            const bool overlaps = !(qd.max_x <= prev.min_x || prev.max_x <= qd.min_x ||
-                                    qd.max_y <= prev.min_y || prev.max_y <= qd.min_y);
-            if (overlaps) {
+        qd.prev = -1;
+        qd.next = -1;
+        const int new_idx = static_cast<int>(queued_draws_.size());
+        queued_draws_.push_back(qd);
+
+        if (!run_scissor_valid_ ||
+            run_scissor_enabled_ != qd.scissor_enabled ||
+            run_scissor_.left != qd.sc.left || run_scissor_.top != qd.sc.top ||
+            run_scissor_.right != qd.sc.right || run_scissor_.bottom != qd.sc.bottom) {
+            run_scissor_valid_ = true;
+            run_scissor_enabled_ = qd.scissor_enabled;
+            run_scissor_ = qd.sc;
+            tex_slots_.clear();
+        }
+
+        const uint32_t slot_tex = qd.is_sdf ? 0u : qd.tex;
+        int slot_idx = -1;
+        for (size_t i = 0; i < tex_slots_.size(); ++i) {
+            if (tex_slots_[i].is_sdf == qd.is_sdf && tex_slots_[i].tex == slot_tex) {
+                slot_idx = static_cast<int>(i);
                 break;
             }
         }
 
-        if (insert_pos == queued_draws_.size()) {
-            queued_draws_.push_back(qd);
+        int insert_after = tail_;
+        if (slot_idx >= 0) {
+            const int target_idx = tex_slots_[static_cast<size_t>(slot_idx)].last_idx;
+            if (target_idx != tail_) {
+                int cur = tail_;
+                bool blocked = false;
+                while (cur != -1 && cur != target_idx) {
+                    const QueuedDraw &prev = queued_draws_[static_cast<size_t>(cur)];
+                    if (!(qd.max_x <= prev.min_x || prev.max_x <= qd.min_x ||
+                          qd.max_y <= prev.min_y || prev.max_y <= qd.min_y)) {
+                        blocked = true;
+                        break;
+                    }
+                    cur = prev.prev;
+                }
+                if (!blocked && cur == target_idx) {
+                    insert_after = target_idx;
+                }
+            }
+            tex_slots_[static_cast<size_t>(slot_idx)].last_idx = new_idx;
         } else {
-            queued_draws_.insert(queued_draws_.begin() + (ptrdiff_t)insert_pos, qd);
+            tex_slots_.push_back(TexSlot{ qd.is_sdf, slot_tex, new_idx });
+        }
+
+        if (head_ == -1) {
+            head_ = tail_ = new_idx;
+        } else if (insert_after == tail_) {
+            queued_draws_[static_cast<size_t>(tail_)].next = new_idx;
+            queued_draws_[static_cast<size_t>(new_idx)].prev = tail_;
+            tail_ = new_idx;
+        } else {
+            const int nxt = queued_draws_[static_cast<size_t>(insert_after)].next;
+            queued_draws_[static_cast<size_t>(new_idx)].prev = insert_after;
+            queued_draws_[static_cast<size_t>(new_idx)].next = nxt;
+            queued_draws_[static_cast<size_t>(insert_after)].next = new_idx;
+            if (nxt != -1) {
+                queued_draws_[static_cast<size_t>(nxt)].prev = new_idx;
+            }
         }
     }
 
@@ -1427,7 +1498,8 @@ private:
 
     void FlushQueuedDraws()
     {
-        for (const QueuedDraw &qd : queued_draws_) {
+        for (int cur = head_; cur != -1; cur = queued_draws_[static_cast<size_t>(cur)].next) {
+            const QueuedDraw &qd = queued_draws_[static_cast<size_t>(cur)];
             if (qd.is_sdf) {
                 EmitSdfNow(qd.sdf_x, qd.sdf_y, qd.sdf_w, qd.sdf_h,
                            qd.sdf_radius, qd.sdf_border,
@@ -1438,6 +1510,10 @@ private:
             }
         }
         queued_draws_.clear();
+        head_ = -1;
+        tail_ = -1;
+        run_scissor_valid_ = false;
+        tex_slots_.clear();
     }
 
     const HostCallbacks &host_;
@@ -1454,10 +1530,16 @@ private:
     uint32_t next_dummy_geom_ = 1;
     uint32_t next_dummy_tex_ = 1;
     uint32_t active_geoms_ = 0;
+    int head_ = -1;
+    int tail_ = -1;
+    bool run_scissor_valid_ = false;
+    bool run_scissor_enabled_ = false;
+    RectPx run_scissor_;
     std::vector<GeomMeta> geom_meta_;
     std::vector<Vertex2D> vbuf_;
     std::vector<uint32_t> ibuf_;
     std::vector<QueuedDraw> queued_draws_;
+    std::vector<TexSlot> tex_slots_;
     std::unordered_set<uint32_t> textures_;
 };
 
@@ -3382,16 +3464,19 @@ struct RmlRuntime::Impl {
             std::string modal_slot = save_modal_slot;
             SetBound(save_modal_open, false, "save_modal_open");
             if (!modal_slot.empty() && host.exec_cmd) {
-                if (modal_act == "delete") {
-                    std::string cmd = "deletesave \"" + modal_slot + "\"\n";
-                    host.exec_cmd(cmd.c_str());
-                    SetBound(status_notice, "Deleted save slot '" + modal_slot + "'.", "status_notice");
-                    RefreshScreenData("saves");
-                } else if (modal_act == "overwrite") {
-                    std::string cmd = "save \"" + modal_slot + "\"\n";
-                    host.exec_cmd(cmd.c_str());
-                    SetBound(status_notice, "Saved to slot '" + modal_slot + "'.", "status_notice");
-                    if (host.on_close_menu) host.on_close_menu();
+                std::string safe_slot = SanitizeCmdArg(modal_slot);
+                if (!safe_slot.empty()) {
+                    if (modal_act == "delete") {
+                        std::string cmd = "deletesave \"" + safe_slot + "\"\n";
+                        host.exec_cmd(cmd.c_str());
+                        SetBound(status_notice, "Deleted save slot '" + safe_slot + "'.", "status_notice");
+                        RefreshScreenData("saves");
+                    } else if (modal_act == "overwrite") {
+                        std::string cmd = "save \"" + safe_slot + "\"\n";
+                        host.exec_cmd(cmd.c_str());
+                        SetBound(status_notice, "Saved to slot '" + safe_slot + "'.", "status_notice");
+                        if (host.on_close_menu) host.on_close_menu();
+                    }
                 }
             }
         } else if (act == "disconnect") {
@@ -3544,25 +3629,26 @@ struct RmlRuntime::Impl {
             if (host.request_server_refresh) host.request_server_refresh();
             SetBound(status_notice, std::string("Refreshing server list..."), "status_notice");
         } else if (act == "direct_connect") {
-            if (!direct_connect_addr.empty() && host.exec_cmd) {
-                std::string cmd = "connect \"" + direct_connect_addr + "\"\n";
+            std::string safe_addr = SanitizeCmdArg(direct_connect_addr);
+            if (!safe_addr.empty() && host.exec_cmd) {
+                std::string cmd = "connect \"" + safe_addr + "\"\n";
                 host.exec_cmd(cmd.c_str());
                 if (host.on_close_menu) host.on_close_menu();
             }
         } else if (act == "start_server") {
-            if (host.exec_cmd && !host_map.empty()) {
+            std::string safe_map = SanitizeCmdArg(host_map);
+            if (host.exec_cmd && !safe_map.empty()) {
                 static const char *const kRuleKeys[] = { "dm", "tdm", "ctf", "coop" };
                 const char *rk = kRuleKeys[std::clamp(host_rules, 0, 3)];
                 const int needed = std::max(host_maxclients, std::max(host_bots + 1, host_bot_autofill));
-                char buf[384];
-                std::snprintf(buf, sizeof(buf),
-                              "set _ui_nextserver \"%s\"; set _ui_start_rules \"%s\"; "
-                              "set maxclients %d; set bot_startCount %d; "
-                              "set bot_skill %d; set bot_minClients %d; "
-                              "bot_startmatch\n",
-                              host_map.c_str(), rk, needed, host_bots,
-                              host_bot_skill, host_bot_autofill);
-                host.exec_cmd(buf);
+                std::string cmd = "set _ui_nextserver \"" + safe_map +
+                    "\"; set _ui_start_rules \"" + rk +
+                    "\"; set maxclients " + std::to_string(needed) +
+                    "; set bot_startCount " + std::to_string(host_bots) +
+                    "; set bot_skill " + std::to_string(host_bot_skill) +
+                    "; set bot_minClients " + std::to_string(host_bot_autofill) +
+                    "; bot_startmatch\n";
+                host.exec_cmd(cmd.c_str());
                 if (host.on_close_menu) host.on_close_menu();
             }
         }
@@ -4025,10 +4111,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("launch_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string bsp = args[0].Get<Rml::String>();
-                std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string bsp = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!bsp.empty()) {
+                    std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("preview_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -4041,9 +4129,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("connect_server", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "connect \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_addr = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_addr.empty()) {
+                    std::string cmd = "connect \"" + safe_addr + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -4076,9 +4167,12 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("load_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "load \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_slot = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_slot.empty()) {
+                    std::string cmd = "load \"" + safe_slot + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("write_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -4105,9 +4199,12 @@ struct RmlRuntime::Impl {
                 SetBound(save_modal_open, true, "save_modal_open");
                 return;
             }
-            std::string cmd = "save \"" + slot + "\"\n";
-            host.exec_cmd(cmd.c_str());
-            if (host.on_close_menu) host.on_close_menu();
+            std::string safe_slot = SanitizeCmdArg(slot);
+            if (!safe_slot.empty()) {
+                std::string cmd = "save \"" + safe_slot + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
         });
         ctor.BindEventCallback("delete_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (args.empty()) return;
@@ -4131,16 +4228,22 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("play_demo", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "demo \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+                std::string safe_demo = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_demo.empty()) {
+                    std::string cmd = "demo \"" + safe_demo + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
+                }
             }
         });
         ctor.BindEventCallback("load_mod", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "mod_switch \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                RefreshCoreState();
+                std::string safe_mod = SanitizeCmdArg(args[0].Get<Rml::String>());
+                if (!safe_mod.empty()) {
+                    std::string cmd = "mod_switch \"" + safe_mod + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    RefreshCoreState();
+                }
             }
         });
         ctor.BindEventCallback("step_player", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -4408,6 +4511,9 @@ void RmlRuntime::Shutdown()
         impl_->rml_global_init = false;
     }
     impl_->sdf_instancer.reset();
+    Rml::SetRenderInterface(nullptr);
+    Rml::SetFileInterface(nullptr);
+    Rml::SetSystemInterface(nullptr);
     impl_->render_iface.reset();
     impl_->file_iface.reset();
     impl_->sys_iface.reset();
@@ -4506,6 +4612,7 @@ void RmlRuntime::Tick(double now_sec)
     /* Sync live text inputs (search filters, player name) when changed by typing */
     if (impl_->settings_filter != impl_->prev_settings_filter) {
         impl_->prev_settings_filter = impl_->settings_filter;
+        impl_->settings_offset = 0;
         impl_->RebuildSettingsRows();
     }
     if (impl_->maps_filter != impl_->prev_maps_filter) {
@@ -4658,7 +4765,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 void RmlRuntime::OnMouseMove(int x, int y)
 {
     if (!impl_->initialized || !impl_->context) return;
-    if (impl_->con_osk) impl_->con_osk->OnOskMouseMove(x, y);
+    if (impl_->con_osk && impl_->con_osk->OnOskMouseMove(x, y)) return;
     if (!impl_->menu_open) return;
     if (impl_->using_gamepad) {
         impl_->using_gamepad = false;
@@ -4681,6 +4788,36 @@ void RmlRuntime::OnMouseButton(int button, bool down)
 void RmlRuntime::OnMouseWheel(float delta_y)
 {
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (delta_y != 0.0f) {
+        const int step = (delta_y > 0.0f) ? 3 : -3;
+        if (impl_->active_screen == "settings" &&
+            (impl_->settings_tab > 0 || !impl_->settings_filter.empty())) {
+            int group = !impl_->settings_filter.empty() ? 0 : impl_->settings_tab;
+            if (group >= 0 && group < static_cast<int>(kSettingsTabGroups) &&
+                impl_->tab_settings[group].size() > kMaxSettingSlots) {
+                impl_->tab_offsets[group] += step;
+                impl_->SyncSettingsGroupSlots(group);
+                impl_->dirty_layout = true;
+                return;
+            }
+        }
+        if (impl_->active_screen == "campaigns" && impl_->filtered_maps.size() > kMaxVisibleRows) {
+            impl_->maps_offset += step;
+            impl_->RebuildMapsWindow();
+            return;
+        }
+        if (impl_->active_screen == "multiplayer" && impl_->mp_tab == 0 &&
+            impl_->filtered_servers.size() > kMaxVisibleRows) {
+            impl_->servers_offset += step;
+            impl_->RebuildServersWindow();
+            return;
+        }
+        if (impl_->active_screen == "demos" && impl_->filtered_demos.size() > kMaxVisibleRows) {
+            impl_->demos_offset += step;
+            impl_->RebuildDemosWindow();
+            return;
+        }
+    }
     impl_->context->ProcessMouseWheel(Rml::Vector2f(0.0f, delta_y), 0);
     impl_->dirty_layout = true;
 }
@@ -4800,6 +4937,7 @@ void RmlRuntime::SetSettingsFilter(const std::string &filter)
     impl_->tab_offsets[0] = 0;
     impl_->SetBound(impl_->settings_filter, filter, "settings_filter");
     impl_->prev_settings_filter = filter;
+    impl_->settings_offset = 0;
     impl_->RebuildSettingsRows();
 }
 

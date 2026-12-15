@@ -42,6 +42,15 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define VK_WORKER_SECONDARY_CMDS_PER_POOL 16u
 #define VK_INVALID_FRAME_SLOT UINT32_MAX
 
+/* Portable 64-bit key extraction for Vulkan non-dispatchable handles
+ * (uint64_t on 32-bit platforms, pointer on 64-bit platforms). */
+#if defined(_WIN64) || defined(__LP64__) || (defined(__x86_64__) && !defined(__ILP32__)) || \
+    defined(_M_X64) || defined(__aarch64__) || defined(__powerpc64__)
+#define VK_HandleU64(h) ((uint64_t)(uintptr_t)(h))
+#else
+#define VK_HandleU64(h) ((uint64_t)(h))
+#endif
+
 typedef struct vk_frame_context_s {
     VkCommandBuffer command_buffer;
     VkCommandPool worker_cmd_pools[VK_MAX_RECORD_WORKERS];
@@ -130,6 +139,7 @@ typedef struct vk_frame_context_s {
     VkFramebuffer reflect_framebuffer;
     VkDescriptorSet reflect_scene_descriptor_set;
     VkDescriptorSet reflect_opaque_descriptor_set;
+    VkImageView reflect_bound_refract_view;
     VkExtent2D reflect_extent;
     bool submitted;
 } vk_frame_context_t;

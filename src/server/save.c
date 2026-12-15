@@ -1470,7 +1470,7 @@ static void SV_Loadgame_f(void)
     }
 
     dir = Cmd_Argv(1);
-    if (!COM_IsPath(dir)) {
+    if (!COM_IsPath(dir) || dir[0] == '.') {
         Com_Printf("Bad savedir.\n");
         return;
     }
@@ -1568,7 +1568,7 @@ static void SV_Savegame_f(void)
     }
 
     const char *dir = Cmd_Argv(1);
-    if (!COM_IsPath(dir)) {
+    if (!COM_IsPath(dir) || dir[0] == '.') {
         Com_Printf("Bad savedir.\n");
         return;
     }

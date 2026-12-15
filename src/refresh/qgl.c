@@ -323,6 +323,7 @@ static const glsection_t sections[] = {
             QGL_FN(MapBufferRange),
             QGL_FN(RenderbufferStorageMultisample),
             QGL_FN(TexImage3D),
+            QGL_FN(TexSubImage3D),
             QGL_FN(UnmapBuffer),
             QGL_FN(VertexAttribIPointer),
             { NULL }

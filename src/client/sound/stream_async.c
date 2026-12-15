@@ -209,11 +209,19 @@ bool S_AsyncStream_Pop(s_async_stream_ring_t *ring,
     }
 
     s_async_pcm_block_t *blk = &ring->blocks[ring->head];
-    size_t to_copy = blk->bytes <= out_cap ? blk->bytes : out_cap;
-    memcpy(out_pcm, blk->pcm, to_copy);
+    size_t frame_bytes = (blk->width > 0 && blk->channels > 0)
+                             ? (size_t)blk->width * (size_t)blk->channels
+                             : 1u;
+    size_t to_copy = blk->bytes <= out_cap ? blk->bytes : (out_cap - (out_cap % frame_bytes));
+    int copy_samples = (to_copy == blk->bytes)
+                           ? blk->samples
+                           : (int)(to_copy / frame_bytes);
+    if (to_copy > 0) {
+        memcpy(out_pcm, blk->pcm, to_copy);
+    }
 
     if (out_bytes) *out_bytes = to_copy;
-    if (out_samples) *out_samples = blk->samples;
+    if (out_samples) *out_samples = copy_samples;
     if (out_sample_rate) *out_sample_rate = blk->sample_rate;
     if (out_width) *out_width = blk->width;
     if (out_channels) *out_channels = blk->channels;

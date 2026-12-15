@@ -170,6 +170,7 @@ typedef struct {
     uint32_t            in_flight_items;
     uint64_t            dep_ids[JOBS_MAX_DEPS_PER_LIST];
     uint32_t            dep_count;
+    uint32_t            deps_remaining;
     job_cancel_token_t *cancel;
 } job_list_slot_t;
 
@@ -206,6 +207,7 @@ typedef struct {
     uint32_t            active_lists; /* QUEUED or RUNNING */
     uint32_t            pending_dep_lists; /* QUEUED lists with dep_count > 0 */
     uint32_t            running_workers;
+    uint32_t            inline_active; /* inline SubmitList / ParallelFor calls in flight */
     uint64_t            active_slot_mask; /* fast bitset when queue_capacity <= 64 */
     bool                inline_scratch_in_use;
 
@@ -322,6 +324,8 @@ static void jobs_pool_free_locked(uint32_t offset, uint32_t count);
 
 static void jobs_complete_slot_locked(job_list_slot_t *slot, uint32_t slot_idx)
 {
+    const uint64_t completed_id = slot->id;
+
     if (slot->state == JOB_SLOT_QUEUED && slot->dep_count > 0 && g_jobs.pending_dep_lists > 0) {
         g_jobs.pending_dep_lists--;
     }
@@ -339,23 +343,56 @@ static void jobs_complete_slot_locked(job_list_slot_t *slot, uint32_t slot_idx)
     slot->id = 0;
     slot->age = 0;
     slot->dep_count = 0;
+    slot->deps_remaining = 0;
     slot->cancel = NULL;
 
-    /* Always wake waiters; only wake workers if dependent lists are queued */
+    /* Decrement deps_remaining on queued lists waiting on completed_id (O(1) readiness). */
+    bool woke_dependent = false;
+    if (g_jobs.pending_dep_lists > 0 && completed_id != 0) {
+        if (g_jobs.queue_capacity <= 64u) {
+            uint64_t mask = g_jobs.active_slot_mask;
+            while (mask) {
+                uint32_t i = jobs_ctz64(mask);
+                mask &= mask - 1ULL;
+                job_list_slot_t *s = &g_jobs.slots[i];
+                if (s->state == JOB_SLOT_QUEUED && s->deps_remaining > 0) {
+                    for (uint32_t d = 0; d < s->dep_count; d++) {
+                        if (s->dep_ids[d] == completed_id) {
+                            s->deps_remaining--;
+                            if (s->deps_remaining == 0) {
+                                woke_dependent = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
+                job_list_slot_t *s = &g_jobs.slots[i];
+                if (s->state == JOB_SLOT_QUEUED && s->deps_remaining > 0) {
+                    for (uint32_t d = 0; d < s->dep_count; d++) {
+                        if (s->dep_ids[d] == completed_id) {
+                            s->deps_remaining--;
+                            if (s->deps_remaining == 0) {
+                                woke_dependent = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Always wake waiters; only wake workers if a dependent list just became ready */
     jobs_cond_broadcast(&g_jobs.done_cond);
-    if (g_jobs.pending_dep_lists > 0) {
+    if (woke_dependent) {
         jobs_cond_broadcast(&g_jobs.work_cond);
     }
 }
 
-static bool jobs_slot_deps_ready_locked(const job_list_slot_t *slot)
+static inline bool jobs_slot_deps_ready_locked(const job_list_slot_t *slot)
 {
-    for (uint32_t i = 0; i < slot->dep_count; i++) {
-        if (!jobs_is_id_complete_locked(slot->dep_ids[i])) {
-            return false;
-        }
-    }
-    return true;
+    return slot->deps_remaining == 0;
 }
 
 static uint32_t jobs_slot_effective_priority(const job_list_slot_t *slot)
@@ -656,11 +693,12 @@ bool Jobs_InitEx(const job_system_config_t *cfg)
     uint32_t qcap = (cfg && cfg->queue_capacity > 0)
         ? jobs_clamp_u32(cfg->queue_capacity, JOBS_MIN_QUEUE_CAPACITY, JOBS_MAX_QUEUE_CAPACITY)
         : JOBS_DEFAULT_QUEUE_CAPACITY;
+    const uint32_t max_icap = JOBS_MAX_QUEUE_CAPACITY * 256u;
     uint32_t icap = (cfg && cfg->item_pool_capacity > 0)
-        ? cfg->item_pool_capacity
+        ? jobs_clamp_u32(cfg->item_pool_capacity, qcap, max_icap)
         : (qcap * 64u);
-    if (icap < qcap) {
-        icap = qcap;
+    if (icap > max_icap) {
+        icap = max_icap;
     }
     size_t scratch_bytes = (cfg && cfg->scratch_bytes > 0)
         ? cfg->scratch_bytes
@@ -805,10 +843,9 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
     /* Validate chronological-only DAG dependencies:
        every dependency ID must strictly precede the new list's monotonic ID,
        making cycles structurally impossible and rejecting zero/future handles. */
-    const uint64_t new_id = g_jobs.next_list_id;
     for (uint32_t i = 0; i < desc->dep_count; i++) {
         uint64_t dep_id = desc->deps[i].id;
-        if (dep_id == 0 || dep_id >= new_id) {
+        if (dep_id == 0 || dep_id >= g_jobs.next_list_id) {
             g_jobs.invalid_dep_rejects++;
             pthread_mutex_unlock(&g_jobs.lock);
             return JOB_SUBMIT_INVALID_DEP;
@@ -817,13 +854,18 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
 
     /* Inline deterministic mode (or zero-item barrier list): execute inline after waiting deps */
     if (!g_jobs.enabled || g_jobs.deterministic || g_jobs.worker_count == 0 || desc->item_count == 0) {
+        g_jobs.inline_active++;
         /* Wait for any in-flight dependencies first */
         for (uint32_t i = 0; i < desc->dep_count; i++) {
             while (!jobs_is_id_complete_locked(desc->deps[i].id)) {
                 pthread_cond_wait(&g_jobs.done_cond, &g_jobs.lock);
             }
         }
-        g_jobs.next_list_id++;
+        const uint64_t new_id = g_jobs.next_list_id++;
+        bool claimed_scratch = !g_jobs.inline_scratch_in_use;
+        if (claimed_scratch) {
+            g_jobs.inline_scratch_in_use = true;
+        }
         g_jobs.submitted_lists++;
         g_jobs.inline_lists++;
         pthread_mutex_unlock(&g_jobs.lock);
@@ -833,8 +875,8 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
         ctx.worker_index = 0;
         ctx.is_inline = true;
         ctx.cancel = desc->cancel;
-        ctx.scratch_base = g_jobs.inline_scratch;
-        ctx.scratch_capacity = g_jobs.scratch_bytes;
+        ctx.scratch_base = claimed_scratch ? g_jobs.inline_scratch : NULL;
+        ctx.scratch_capacity = claimed_scratch ? g_jobs.scratch_bytes : 0;
 
         uint64_t done_cnt = 0;
         uint64_t cancel_cnt = 0;
@@ -851,6 +893,12 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
         }
 
         pthread_mutex_lock(&g_jobs.lock);
+        if (claimed_scratch) {
+            g_jobs.inline_scratch_in_use = false;
+        }
+        if (g_jobs.inline_active > 0) {
+            g_jobs.inline_active--;
+        }
         g_jobs.completed_lists++;
         g_jobs.completed_items += done_cnt;
         g_jobs.cancelled_items += cancel_cnt;
@@ -862,6 +910,8 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
         }
         return JOB_SUBMIT_OK;
     }
+
+    const uint64_t new_id = g_jobs.next_list_id;
 
     job_list_slot_t *free_slot = NULL;
     uint32_t free_idx = 0;
@@ -913,8 +963,13 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
     free_slot->completed_items = 0;
     free_slot->in_flight_items = 0;
     free_slot->dep_count = desc->dep_count;
+    free_slot->deps_remaining = 0;
     for (uint32_t i = 0; i < desc->dep_count; i++) {
-        free_slot->dep_ids[i] = desc->deps[i].id;
+        uint64_t dep_id = desc->deps[i].id;
+        free_slot->dep_ids[i] = dep_id;
+        if (!jobs_is_id_complete_locked(dep_id)) {
+            free_slot->deps_remaining++;
+        }
     }
     free_slot->cancel = desc->cancel;
 
@@ -1037,7 +1092,7 @@ void Jobs_WaitAll(void)
         return;
     }
     pthread_mutex_lock(&g_jobs.lock);
-    while (g_jobs.active_lists > 0 || g_jobs.running_workers > 0) {
+    while (g_jobs.active_lists > 0 || g_jobs.running_workers > 0 || g_jobs.inline_active > 0) {
         pthread_cond_wait(&g_jobs.done_cond, &g_jobs.lock);
     }
     pthread_mutex_unlock(&g_jobs.lock);
@@ -1064,6 +1119,52 @@ static void jobs_pfor_trampoline(void *user, uint32_t chunk_index, job_exec_ctx_
     p->fn(p->user, begin, end, ctx);
 }
 
+static void jobs_run_pfor_inline(job_range_fn_t fn, void *user, uint32_t count,
+                                 job_cancel_token_t *cancel)
+{
+    bool tracked = false;
+    bool claimed_scratch = false;
+    uint8_t *scratch_base = NULL;
+    size_t scratch_cap = 0;
+
+    if (g_jobs.initialized) {
+        pthread_mutex_lock(&g_jobs.lock);
+        if (!g_jobs.shutting_down) {
+            g_jobs.inline_active++;
+            tracked = true;
+            if (!g_jobs.inline_scratch_in_use) {
+                g_jobs.inline_scratch_in_use = true;
+                claimed_scratch = true;
+                scratch_base = g_jobs.inline_scratch;
+                scratch_cap = g_jobs.scratch_bytes;
+            }
+        }
+        pthread_mutex_unlock(&g_jobs.lock);
+    }
+
+    job_exec_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.is_inline = true;
+    ctx.cancel = cancel;
+    ctx.scratch_base = scratch_base;
+    ctx.scratch_capacity = scratch_cap;
+    if (!Jobs_CancelTokenIsCancelled(cancel)) {
+        fn(user, 0, count, &ctx);
+    }
+
+    if (tracked) {
+        pthread_mutex_lock(&g_jobs.lock);
+        if (claimed_scratch) {
+            g_jobs.inline_scratch_in_use = false;
+        }
+        if (g_jobs.inline_active > 0) {
+            g_jobs.inline_active--;
+        }
+        jobs_cond_broadcast(&g_jobs.done_cond);
+        pthread_mutex_unlock(&g_jobs.lock);
+    }
+}
+
 bool Jobs_ParallelFor(const char *name,
                       uint32_t count,
                       uint32_t grain,
@@ -1083,15 +1184,7 @@ bool Jobs_ParallelFor(const char *name,
     }
 
     if (!Jobs_IsThreaded() || count <= grain) {
-        job_exec_ctx_t ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.is_inline = true;
-        ctx.cancel = cancel;
-        ctx.scratch_base = g_jobs.initialized ? g_jobs.inline_scratch : NULL;
-        ctx.scratch_capacity = g_jobs.initialized ? g_jobs.scratch_bytes : 0;
-        if (!Jobs_CancelTokenIsCancelled(cancel)) {
-            fn(user, 0, count, &ctx);
-        }
+        jobs_run_pfor_inline(fn, user, count, cancel);
         return true;
     }
 
@@ -1104,10 +1197,10 @@ bool Jobs_ParallelFor(const char *name,
     }
 
     uint32_t eff_grain = grain;
-    uint32_t chunks = (count + eff_grain - 1u) / eff_grain;
+    uint32_t chunks = 1u + (count - 1u) / eff_grain;
     if (chunks > max_chunks) {
-        eff_grain = (count + max_chunks - 1u) / max_chunks;
-        chunks = (count + eff_grain - 1u) / eff_grain;
+        eff_grain = 1u + (count - 1u) / max_chunks;
+        chunks = 1u + (count - 1u) / eff_grain;
     }
 
     jobs_pfor_ctx_t pctx = {
@@ -1139,15 +1232,7 @@ bool Jobs_ParallelFor(const char *name,
     }
 
     /* On queue saturation, fall back cleanly to inline execution so caller never stalls */
-    job_exec_ctx_t ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.is_inline = true;
-    ctx.cancel = cancel;
-    ctx.scratch_base = g_jobs.inline_scratch;
-    ctx.scratch_capacity = g_jobs.scratch_bytes;
-    if (!Jobs_CancelTokenIsCancelled(cancel)) {
-        fn(user, 0, count, &ctx);
-    }
+    jobs_run_pfor_inline(fn, user, count, cancel);
     return true;
 }
 
@@ -1358,8 +1443,9 @@ void Jobs_ApplyCvars(void)
     cfg.deterministic = jobs_deterministic ? (jobs_deterministic->integer != 0) : false;
     cfg.worker_threads = (jobs_threads && jobs_threads->integer > 0)
         ? (uint32_t)jobs_threads->integer : 0u;
-    cfg.queue_capacity = (jobs_queue_capacity && jobs_queue_capacity->integer > 0)
+    uint32_t raw_qcap = (jobs_queue_capacity && jobs_queue_capacity->integer > 0)
         ? (uint32_t)jobs_queue_capacity->integer : JOBS_DEFAULT_QUEUE_CAPACITY;
+    cfg.queue_capacity = jobs_clamp_u32(raw_qcap, JOBS_MIN_QUEUE_CAPACITY, JOBS_MAX_QUEUE_CAPACITY);
     cfg.item_pool_capacity = cfg.queue_capacity * 64u;
     cfg.scratch_bytes = JOBS_DEFAULT_SCRATCH_BYTES;
 

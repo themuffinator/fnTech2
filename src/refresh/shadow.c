@@ -1262,6 +1262,9 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
         candidate->dyn_layer < GL_SHADOW_MAX_PAGES) {
       uint32_t layer = (uint32_t)candidate->dyn_layer;
       candidate->dyn_layer = -1;
+      if (candidate->layer < GL_SHADOW_MAX_PAGES) {
+        gl_shadow.static_layer_valid[candidate->layer] = false;
+      }
       mapping->generation = view->page.generation;
       mapping->layer = layer;
       mapping->dyn_layer = -1;
@@ -3876,12 +3879,17 @@ void GL_Shadow_EndFrame(void *userdata,
   if (gl_shadow.max_active_page >= 0 && gl_shadow.resources_ok) {
     /* PERF-13: pack optional copy-free dual-cube dynamic layer into location.x */
     const int page_lim = min(gl_shadow.max_active_page + 1, GL_SHADOW_MAX_PAGES);
+    uint32_t active_dyn_layers = 0;
     for (int p = 0; p < page_lim; ++p) {
       const glShadowPageMapping_t *m = &gl_shadow.page_mappings[p];
       if (!m->valid) {
         continue;
       }
-      const int packed = (m->dyn_layer >= 0 && gl_shadow.policy.dual_cube)
+      const bool has_dyn = (m->dyn_layer >= 0 && gl_shadow.policy.dual_cube);
+      if (has_dyn) {
+        active_dyn_layers++;
+      }
+      const int packed = has_dyn
           ? ((int)m->layer + ((m->dyn_layer + 1) << 9))
           : (int)m->layer;
       gl_shadow.pages_all[p].location[0] = (float)packed;
@@ -3900,9 +3908,10 @@ void GL_Shadow_EndFrame(void *userdata,
 
     int desired_res = GL_Shadow_ClampResolution(gl_shadow.frame_max_resolution);
     uint32_t compact_need =
-        max(gl_shadow.frame_active_views, 1u);
+        max(gl_shadow.frame_active_views + active_dyn_layers, 1u);
     int desired_cap = GL_Shadow_CapacityBucket(
-        min(gl_shadow.frame_max_page_needed, compact_need));
+        min(max(gl_shadow.frame_max_page_needed, compact_need),
+            (uint32_t)GL_SHADOW_MAX_PAGES));
     int policy_max_res = GL_Shadow_ClampResolution(gl_shadow.policy.max_resolution);
     if (policy_max_res < gl_shadow.resolution) {
       gl_shadow.pending_shrink = true;
@@ -4211,14 +4220,20 @@ void GL_GiGrid_Update(void) {
     return;
   }
   GL_ForceTexture(TMU_GI_GRID, gl_static.gi_grid_tex);
-  qglTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F,
-                (GLsizei)R_GI_GRID_X, (GLsizei)R_GI_GRID_Y, (GLsizei)R_GI_GRID_Z,
-                0, GL_RGBA, GL_FLOAT, grid->dynamic_cells);
-  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  if (gl_static.gi_grid_gen != 0 && qglTexSubImage3D) {
+    qglTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0,
+                     (GLsizei)R_GI_GRID_X, (GLsizei)R_GI_GRID_Y, (GLsizei)R_GI_GRID_Z,
+                     GL_RGBA, GL_FLOAT, grid->dynamic_cells);
+  } else {
+    qglTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F,
+                  (GLsizei)R_GI_GRID_X, (GLsizei)R_GI_GRID_Y, (GLsizei)R_GI_GRID_Z,
+                  0, GL_RGBA, GL_FLOAT, grid->dynamic_cells);
+    qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  }
   gl_static.gi_grid_gen = grid->generation;
 }
 

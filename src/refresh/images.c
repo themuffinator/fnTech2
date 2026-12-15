@@ -1286,6 +1286,14 @@ static void make_screenshot(const char *name, const char *ext,
     ret = IMG_ReadPixels(&s);
     if (ret < 0) {
         s.status = ret;
+        if (s.async) {
+            /* s lives on the stack here, so release the heap filename directly
+             * and mark non-async before screenshot_done_cb(&s) avoids Z_Free(&s). */
+            char *heap_name = s.filename;
+            s.filename = buffer;
+            s.async = false;
+            Z_Free(heap_name);
+        }
         screenshot_done_cb(&s);
         return;
     }
@@ -3069,6 +3077,7 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
                 check_for_glow_map(image);
             }
 
+            const bool pbr_want = R_Material_IsActive();
             uint64_t t_up = R_LoadPerf_BeginStage();
             if (it->cimg.data) {
                 if (IMG_LoadCompressed(image, &it->cimg)) {
@@ -3082,9 +3091,15 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
                         fallback_rgba) {
                         image->flags = (image->flags & ~(IF_OPAQUE | IF_TRANSPARENT)) |
                                        (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                        if (pbr_want && image->upload_width > 0 && image->upload_height > 0) {
+                            GL_PBR_EnsureImage(image, fallback_rgba,
+                                               image->upload_width, image->upload_height, 0, 0);
+                        }
                         IMG_Load(image, fallback_rgba);
                         free(fallback_rgba);
                     } else {
+                        if (image->texnum2)
+                            IMG_Unload(image);
                         List_Remove(&image->entry);
                         memset(image, 0, sizeof(*image));
                     }
@@ -3093,6 +3108,10 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
             } else if (it->rgba) {
                 if (it->loaded_fmt == IM_KTX2)
                     R_LoadPerf_RecordKtx2Load();
+                if (pbr_want && image->upload_width > 0 && image->upload_height > 0) {
+                    GL_PBR_EnsureImage(image, it->rgba,
+                                       image->upload_width, image->upload_height, 0, 0);
+                }
                 IMG_Load(image, it->rgba);
                 free(it->rgba);
             }

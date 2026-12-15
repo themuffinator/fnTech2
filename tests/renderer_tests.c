@@ -6593,6 +6593,167 @@ static int test_enhanced_liquids_and_refraction(void)
     return 0;
 }
 
+static int test_optimization_round_regressions(void)
+{
+    /* 1. R_ShadowBudget_SelectAdaptiveTier: VRAM pressure step_down must bypass
+     *    spatial down-deadband hysteresis so VRAM pressure actually downscales. */
+    {
+        uint32_t next_held = 0;
+        /* Light at ratio = 300/500 = 0.60 (0.45 <= 0.60 < 0.70): desired_unshifted
+         * is 1024, VRAM step_down=1 reduces desired to 512, and ratio 0.60 > 0.405
+         * down-deadband would have cancelled it before the fix. */
+        int res = R_ShadowBudget_SelectAdaptiveTier(300.0f, 500.0f,
+                                                    1024, 60u,
+                                                    128, 1024,
+                                                    1, &next_held);
+        CHECK(res == 512);
+        CHECK(next_held == 0u);
+    }
+
+    /* 2. R_GpuCull_EvaluateCpu: Hi-Z comparison maps OpenGL NDC Z [-1..1] -> [0..1]
+     *    and ignores unoccluded clear depth (max_hiz >= 0.99999f). */
+    {
+        r_gpu_cull_uniform_t u;
+        memset(&u, 0, sizeof(u));
+        /* Identity view_proj: clip space == world space (NDC Z in [-1, 1]) */
+        u.view_proj[0] = 1.0f;
+        u.view_proj[5] = 1.0f;
+        u.view_proj[10] = 1.0f;
+        u.view_proj[15] = 1.0f;
+        R_GpuCull_ExtractFrustumPlanes(u.view_proj, u.frustum_planes);
+        u.view_origin[3] = 2.0f; /* frustum + Hi-Z */
+        u.surface_count = 1u;
+        u.hiz_width = 8u;
+        u.hiz_height = 8u;
+        u.hiz_mip_count = 1u;
+
+        /* Box centered at NDC Z = 0.0 -> depth01 = 0.50 */
+        r_gpu_cull_surface_t surf;
+        memset(&surf, 0, sizeof(surf));
+        surf.bounds_min[0] = -0.25f; surf.bounds_min[1] = -0.25f; surf.bounds_min[2] = 0.0f;
+        surf.bounds_max[0] =  0.25f; surf.bounds_max[1] =  0.25f; surf.bounds_max[2] = 0.2f;
+        uint32_t first_idx = 0u, idx_cnt = 6u;
+        memcpy(&surf.bounds_min[3], &first_idx, sizeof(first_idx));
+        memcpy(&surf.bounds_max[3], &idx_cnt, sizeof(idx_cnt));
+
+        float hiz[64];
+        r_draw_indexed_indirect_cmd_t out_cmds[2];
+
+        /* Closer occluder at depth 0.25 (< 0.50) -> MUST cull */
+        for (int i = 0; i < 64; ++i) hiz[i] = 0.25f;
+        CHECK(R_GpuCull_EvaluateCpu(&u, &surf, hiz, out_cmds, 2u) == 0u);
+
+        /* Farther occluder at depth 0.75 (> 0.50) -> MUST pass */
+        for (int i = 0; i < 64; ++i) hiz[i] = 0.75f;
+        CHECK(R_GpuCull_EvaluateCpu(&u, &surf, hiz, out_cmds, 2u) == 1u);
+
+        /* Unwritten clear depth 1.0 -> MUST pass */
+        for (int i = 0; i < 64; ++i) hiz[i] = 1.0f;
+        CHECK(R_GpuCull_EvaluateCpu(&u, &surf, hiz, out_cmds, 2u) == 1u);
+    }
+
+    /* 3. R_Material_ApplyScript: portal & camera_target must be applied even when
+     *    script->has_pbr is false, and hashed FindByName / FindByHandle LUT stay valid. */
+    {
+        R_Material_Init();
+        r_material_t *mat = R_Material_Register("textures/test/portal_cam.wal", IT_WALL, 0, -1, 77);
+        CHECK(mat != NULL);
+        CHECK(R_Material_FindByHandle(77) == mat);
+        CHECK(R_Material_FindByName("textures/test/portal_cam.wal", IT_WALL) == mat);
+        CHECK(R_Material_FindByName("test/portal_cam", IT_WALL) == mat);
+
+        kmq2_skin_script_t sc;
+        memset(&sc, 0, sizeof(sc));
+        sc.has_script = true;
+        sc.has_pbr = false;
+        sc.portal = true;
+        Q_strlcpy(sc.camera_target, "cam_bridge", sizeof(sc.camera_target));
+        R_Material_ApplyScript(mat, &sc);
+        CHECK(mat->portal == true);
+        CHECK(strcmp(mat->camera_target, "cam_bridge") == 0);
+
+        R_Material_UnregisterHandle(77);
+        CHECK(R_Material_FindByHandle(77) == NULL);
+        R_Material_Shutdown();
+    }
+
+    /* 4. R_Gltf_LoadFromMemory: material emissiveFactor / normalTexture.scale /
+     *    alphaCutoff / doubleSided / alphaMode are parsed accurately. */
+    {
+        const float verts[9] = { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+        const uint16_t idxs[3] = { 0, 1, 2 };
+        byte bin[48];
+        memset(bin, 0, sizeof(bin));
+        memcpy(bin, verts, sizeof(verts));
+        memcpy(bin + 36, idxs, sizeof(idxs));
+
+        const char *json =
+            "{"
+            "\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":42}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+            "],"
+            "\"materials\":[{"
+              "\"name\":\"opt_mat\","
+              "\"pbrMetallicRoughness\":{\"roughnessFactor\":0.4,\"metallicFactor\":0.8},"
+              "\"emissiveFactor\":[0.25,0.5,0.75],"
+              "\"normalTexture\":{\"index\":0,\"scale\":1.75},"
+              "\"alphaMode\":\"MASK\","
+              "\"alphaCutoff\":0.35,"
+              "\"doubleSided\":true"
+            "}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}]"
+            "}";
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)json, strlen(json), bin, 42, "opt_mat.gltf", &gm));
+        CHECK(gm.num_materials == 1u);
+        CHECK_NEAR(gm.materials[0].emissive_factor[0], 0.25, 1e-4);
+        CHECK_NEAR(gm.materials[0].emissive_factor[1], 0.50, 1e-4);
+        CHECK_NEAR(gm.materials[0].emissive_factor[2], 0.75, 1e-4);
+        CHECK_NEAR(gm.materials[0].normal_scale, 1.75, 1e-4);
+        CHECK_NEAR(gm.materials[0].alpha_cutoff, 0.35, 1e-4);
+        CHECK(gm.materials[0].double_sided == true);
+        CHECK(gm.materials[0].alpha_mask == true);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 5. R_ModelSubdiv_Apply: sharp 90-degree crease preserves face normals
+     *    without blending the adjacent perpendicular face's normal into the crease. */
+    {
+        /* Two triangles meeting at a 90-degree edge along Y (x=0, z=0 -> x=0, y=1, z=0) */
+        r_subdiv_vertex_t v[6];
+        memset(v, 0, sizeof(v));
+        /* Face 0 in XY plane (normal +Z) */
+        VectorSet(v[0].pos, 0.0f, 0.0f, 0.0f); VectorSet(v[0].normal, 0.0f, 0.0f, 1.0f);
+        VectorSet(v[1].pos, 1.0f, 0.0f, 0.0f); VectorSet(v[1].normal, 0.0f, 0.0f, 1.0f);
+        VectorSet(v[2].pos, 0.0f, 1.0f, 0.0f); VectorSet(v[2].normal, 0.0f, 0.0f, 1.0f);
+        /* Face 1 in YZ plane (normal -X), sharing the 3D seam edge (0,0,0)-(0,1,0) */
+        VectorSet(v[3].pos, 0.0f, 0.0f, 0.0f); VectorSet(v[3].normal, -1.0f, 0.0f, 0.0f);
+        VectorSet(v[4].pos, 0.0f, 1.0f, 0.0f); VectorSet(v[4].normal, -1.0f, 0.0f, 0.0f);
+        VectorSet(v[5].pos, 0.0f, 0.0f, -1.0f); VectorSet(v[5].normal, -1.0f, 0.0f, 0.0f);
+        const uint32_t idx[6] = { 0, 1, 2, 3, 4, 5 };
+
+        r_subdiv_mesh_t out;
+        CHECK(R_ModelSubdiv_Apply(v, 6u, idx, 6u, 1, 45.0f, false, &out));
+        CHECK(out.crease_edges >= 1u);
+        /* Base vertices on Face 0 must retain purely +Z normal (no -X bleed) */
+        CHECK(out.vertices[0].normal[2] > 0.99f);
+        CHECK(fabsf(out.vertices[0].normal[0]) < 0.05f);
+        /* Base vertices on Face 1 must retain purely -X normal (no +Z bleed) */
+        CHECK(out.vertices[3].normal[0] < -0.99f);
+        CHECK(fabsf(out.vertices[3].normal[2]) < 0.05f);
+        R_ModelSubdiv_Free(&out);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -6680,6 +6841,8 @@ int main(void)
     if (test_player_visibility_outlines_and_rimlights())
         return 1;
     if (test_enhanced_liquids_and_refraction())
+        return 1;
+    if (test_optimization_round_regressions())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

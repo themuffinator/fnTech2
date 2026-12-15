@@ -718,6 +718,12 @@ typedef struct {
 #endif
     vec3_t *temp_shadow_vertices;
     uint32_t temp_shadow_vertex_capacity;
+    size_t min_storage_buf_offset_align;
+    cvar_t *cv_cel_weapon_scale;
+    cvar_t *cv_gunfov;
+    cvar_t *cv_adjustfov;
+    cvar_t *cv_gun;
+    cvar_t *cv_hand;
 } vk_entity_state_t;
 
 static vk_entity_state_t vk_entity;
@@ -3683,14 +3689,17 @@ static bool VK_Entity_InstanceArenaAlignment(size_t *alignment)
         return false;
     }
 
-    VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(vk_entity.ctx->physical_device, &properties);
-    if (properties.limits.minStorageBufferOffsetAlignment > SIZE_MAX) {
-        Com_SetLastError("Vulkan entity: storage-buffer alignment is unsupported");
-        return false;
+    if (!vk_entity.min_storage_buf_offset_align) {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(vk_entity.ctx->physical_device, &properties);
+        if (properties.limits.minStorageBufferOffsetAlignment > SIZE_MAX) {
+            Com_SetLastError("Vulkan entity: storage-buffer alignment is unsupported");
+            return false;
+        }
+        vk_entity.min_storage_buf_offset_align = max((size_t)16,
+            (size_t)properties.limits.minStorageBufferOffsetAlignment);
     }
-    *alignment = max((size_t)16,
-                     (size_t)properties.limits.minStorageBufferOffsetAlignment);
+    *alignment = vk_entity.min_storage_buf_offset_align;
     return true;
 }
 
@@ -4421,7 +4430,7 @@ static bool VK_Entity_CanCoalesceGpuBmodelBatches(const vk_batch_t *first,
 
 static uint32_t VK_Entity_BmodelBatchHash(const vk_batch_t *b)
 {
-    uint64_t h = (uint64_t)(uintptr_t)b->set;
+    uint64_t h = VK_HandleU64(b->set);
     h ^= ((uint64_t)b->first_vertex << 32) | (uint64_t)b->vertex_count;
     h ^= ((uint64_t)b->vertex_flags << 16) ^ ((uint64_t)b->submit_phase << 8) ^ (uint64_t)b->outline_stage;
     h ^= h >> 33;
@@ -4486,7 +4495,7 @@ static void VK_Entity_CoalesceGpuBmodelBatches(void)
 static uint32_t VK_Entity_Md2BatchHash(const vk_batch_t *b)
 {
     uint64_t h = (uint64_t)(uintptr_t)b->gpu_md2_model ^
-                 ((uint64_t)(uintptr_t)b->set * UINT64_C(0x9e3779b97f4a7c15));
+                 (VK_HandleU64(b->set) * UINT64_C(0x9e3779b97f4a7c15));
     h ^= ((uint64_t)b->gpu_md2_frame << 40) ^ ((uint64_t)b->gpu_md2_oldframe << 20);
     h ^= ((uint64_t)b->vertex_flags << 8) ^ ((uint64_t)b->submit_phase << 2) ^
          (uint64_t)b->planar_shadow;
@@ -4649,7 +4658,7 @@ static void VK_Entity_CoalesceGpuMd2Batches(void)
 static uint32_t VK_Entity_Md5BatchHash(const vk_batch_t *b)
 {
     uint64_t h = (uint64_t)(uintptr_t)b->gpu_md5_mesh ^
-                 ((uint64_t)(uintptr_t)b->set * UINT64_C(0x9e3779b97f4a7c15));
+                 (VK_HandleU64(b->set) * UINT64_C(0x9e3779b97f4a7c15));
     h ^= ((uint64_t)b->vertex_flags << 8) ^ ((uint64_t)b->submit_phase << 2) ^
          (uint64_t)b->planar_shadow;
     uint32_t clw = 0;
@@ -5274,7 +5283,10 @@ static float VK_Entity_CelShadingLineWidth(const entity_t *ent,
     // 700 world units, then skips visually negligible replays.
     float scale = 1.0f - Distance(ent->origin, fd->vieworg) / 700.0f;
     if (ent->flags & RF_WEAPONMODEL) {
-        const cvar_t *wscale = Cvar_FindVar("r_celShadingWeaponScale");
+        if (!vk_entity.cv_cel_weapon_scale) {
+            vk_entity.cv_cel_weapon_scale = Cvar_FindVar("r_celShadingWeaponScale");
+        }
+        const cvar_t *wscale = vk_entity.cv_cel_weapon_scale;
         if (wscale) {
             scale *= Q_clipf(wscale->value, 0.0f, 4.0f);
         }
@@ -5608,10 +5620,22 @@ static void VK_Entity_BuildWeaponFramePush(const refdef_t *fd, const bsp_t *worl
     float fov_x = fd->fov_x;
     float fov_y = fd->fov_y;
     float reflect_x = 1.0f;
-    float gunfov = Cvar_VariableValue("cl_gunfov");
-    int adjustfov = Cvar_VariableInteger("cl_adjustfov");
-    int gun = Cvar_VariableInteger("cl_gun");
-    int hand = Cvar_VariableInteger("hand");
+    if (!vk_entity.cv_gunfov) {
+        vk_entity.cv_gunfov = Cvar_FindVar("cl_gunfov");
+    }
+    if (!vk_entity.cv_adjustfov) {
+        vk_entity.cv_adjustfov = Cvar_FindVar("cl_adjustfov");
+    }
+    if (!vk_entity.cv_gun) {
+        vk_entity.cv_gun = Cvar_FindVar("cl_gun");
+    }
+    if (!vk_entity.cv_hand) {
+        vk_entity.cv_hand = Cvar_FindVar("hand");
+    }
+    float gunfov = vk_entity.cv_gunfov ? vk_entity.cv_gunfov->value : 0.0f;
+    int adjustfov = vk_entity.cv_adjustfov ? vk_entity.cv_adjustfov->integer : 0;
+    int gun = vk_entity.cv_gun ? vk_entity.cv_gun->integer : 0;
+    int hand = vk_entity.cv_hand ? vk_entity.cv_hand->integer : 0;
 
     if (gunfov > 0.0f) {
         float clamped_gunfov = Q_clipf(gunfov, 30.0f, 160.0f);
@@ -6770,8 +6794,8 @@ static int VK_Entity_CompareBmodelSortFaces(const void *lhs, const void *rhs)
     if (a->alpha != b->alpha) {
         return a->alpha ? 1 : -1;
     }
-    const uintptr_t sa = (uintptr_t)a->set;
-    const uintptr_t sb = (uintptr_t)b->set;
+    const uint64_t sa = VK_HandleU64(a->set);
+    const uint64_t sb = VK_HandleU64(b->set);
     if (sa != sb) {
         return sa < sb ? -1 : 1;
     }
@@ -7904,6 +7928,9 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
     const bool cam_underwater = (fd->rdflags & RDF_UNDERWATER) != 0;
     const bool gpu_particles = !enhanced_particles && vk_particle_gpu_instancing &&
         vk_particle_gpu_instancing->integer && vk_entity.gpu_particle_available;
+    r_rend18_params_t r18_part_p;
+    R_BlueNoise_GetParams(&r18_part_p);
+    const r_gi_grid_t *smoke_gi = r18_part_p.smoke_lighting ? R_MapLights_GetGiGrid() : NULL;
 
     for (int i = 0; i < fd->num_particles; i++) {
         const particle_t *p = &fd->particles[i];
@@ -7937,13 +7964,16 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
             continue;
         }
         /* REND-18: Environment-aware lit/absorbing smoke (fire/sparks stay emissive). */
-        r_rend18_params_t r18_part_p;
-        R_BlueNoise_GetParams(&r18_part_p);
         if (r18_part_p.smoke_lighting &&
             !(p->flags & (PART_FLAG_DECAL | PART_FLAG_ADDITIVE)) &&
             R_Rend18_IsSmokeParticle(p->color, pstyle)) {
             vec3_t env_light;
-            VK_World_LightPoint(p->origin, env_light);
+            if (smoke_gi && smoke_gi->valid) {
+                float sky_w = 0.0f;
+                R_MapLights_SampleGiGridCpu(smoke_gi, p->origin, env_light, &sky_w);
+            } else {
+                VK_World_LightPoint(p->origin, env_light);
+            }
             for (int c = 0; c < 3; ++c) {
                 float lum = Q_clipf(0.22f + env_light[c] * 0.95f, 0.15f, 1.15f);
                 color.u8[c] = (uint8_t)Q_clip((int)((float)color.u8[c] * lum + 0.5f), 0, 255);
@@ -12595,6 +12625,8 @@ bool VK_Entity_Init(vk_context_t *ctx)
     }
     if (!vk_r_particles_style) {
         vk_r_particles_style = Cvar_Get("r_particles_style", "0", CVAR_ARCHIVE);
+    }
+    if (vk_r_particles_style) {
         vk_r_particles_style->changed = VK_Entity_ParticleShapeChanged;
     }
     if (!vk_r_caustics) {
@@ -12602,6 +12634,8 @@ bool VK_Entity_Init(vk_context_t *ctx)
     }
     if (!vk_particle_shape) {
         vk_particle_shape = Cvar_Get("vk_particle_shape", "0", CVAR_ARCHIVE);
+    }
+    if (vk_particle_shape) {
         vk_particle_shape->changed = VK_Entity_ParticleShapeChanged;
     }
     if (!vk_particle_gpu_instancing) {
@@ -14235,6 +14269,14 @@ void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
 
 void VK_Entity_Shutdown(vk_context_t *ctx)
 {
+    if (vk_r_particles_style &&
+        vk_r_particles_style->changed == VK_Entity_ParticleShapeChanged) {
+        vk_r_particles_style->changed = NULL;
+    }
+    if (vk_particle_shape &&
+        vk_particle_shape->changed == VK_Entity_ParticleShapeChanged) {
+        vk_particle_shape->changed = NULL;
+    }
     if (!vk_entity.initialized) {
         return;
     }

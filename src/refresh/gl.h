@@ -296,6 +296,12 @@ typedef struct {
     bool            depth_copy_allocated;
     int             depth_copy_width;
     int             depth_copy_height;
+    GLenum          depth_copy_format;
+    unsigned        depth_copy_frame;
+    bool            depth_copy_msaa;
+    GLenum          scene_depth_internal_format;
+    GLenum          scene_depth_format;
+    GLenum          scene_depth_type;
     bool            hdr_output_supported;
     r_hdr_output_mode_t hdr_output_mode;
 } glStatic_t;

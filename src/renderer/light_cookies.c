@@ -383,7 +383,7 @@ static bool r_lc_ensure_atlas_allocated(void)
         return true;
     }
     const size_t slice_bytes = (size_t)R_LIGHT_COOKIE_DIM * (size_t)R_LIGHT_COOKIE_DIM * 4u;
-    r_cookie_atlas = (byte *)malloc(slice_bytes * R_LIGHT_COOKIE_MAX_LAYERS);
+    r_cookie_atlas = (byte *)calloc(R_LIGHT_COOKIE_MAX_LAYERS, slice_bytes);
     if (!r_cookie_atlas) {
         return false;
     }
@@ -588,7 +588,8 @@ int R_LightCookies_AssignDefaultCookie(const dlight_t *dl, bool cookies_on,
     if (!dl || (!cookies_on && !ies_on)) {
         return R_COOKIE_NONE;
     }
-    if (dl->cookie_index > 0 && dl->cookie_index < R_LIGHT_COOKIE_MAX_LAYERS) {
+    if (dl->cookie_index > 0 && dl->cookie_index < R_LIGHT_COOKIE_MAX_LAYERS &&
+        (dl->cookie_index < R_COOKIE_BUILTIN_COUNT || dl->cookie_index < r_cookie_layers)) {
         return (int)dl->cookie_index;
     }
     if (cookies_on && ((dl->cone[3] > 0.0f && dl->cone[3] < 85.0f) || dl->conecos > 0.087f)) {
@@ -629,13 +630,14 @@ uint32_t R_Coronas_Collect(const refdef_t *fd,
         }
         vec3_t delta;
         VectorSubtract(dl->origin, fd->vieworg, delta);
-        float dist = VectorLength(delta);
-        if (dist < 28.0f || dist > 2048.0f) {
-            continue;
-        }
         if (DotProduct(delta, fwd) <= 16.0f) {
             continue;
         }
+        float dist2 = VectorLengthSquared(delta);
+        if (dist2 < (28.0f * 28.0f) || dist2 > (2048.0f * 2048.0f)) {
+            continue;
+        }
+        float dist = sqrtf(dist2);
         /* Near-camera fade (28..84u) and distance falloff */
         float near_f = Q_clipf((dist - 28.0f) / 56.0f, 0.0f, 1.0f);
         float far_f  = 1.0f - Q_clipf((dist - 1200.0f) / 848.0f, 0.0f, 1.0f);
@@ -654,13 +656,14 @@ uint32_t R_Coronas_Collect(const refdef_t *fd,
         }
         vec3_t delta;
         VectorSubtract(ml->origin, fd->vieworg, delta);
-        float dist = VectorLength(delta);
-        if (dist < 40.0f || dist > 1800.0f) {
-            continue;
-        }
         if (DotProduct(delta, fwd) <= 16.0f) {
             continue;
         }
+        float dist2 = VectorLengthSquared(delta);
+        if (dist2 < (40.0f * 40.0f) || dist2 > (1800.0f * 1800.0f)) {
+            continue;
+        }
+        float dist = sqrtf(dist2);
         /* Deduplicate against already collected nearby dlights */
         bool dup = false;
         for (uint32_t j = 0; j < count; ++j) {

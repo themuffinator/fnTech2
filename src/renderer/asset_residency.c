@@ -30,7 +30,10 @@ static r_asset_cat_stats_t  r_res_cats[R_ASSET_CAT_COUNT];
 static uint64_t             r_res_vram_usage;
 static uint64_t             r_res_vram_budget;
 
+#define R_MIP_HANDLE_LUT_SIZE 8192u
 static r_mip_stream_entry_t r_mip_entries[R_MIP_STREAM_MAX_ENTRIES];
+static int16_t              r_mip_handle_to_slot[R_MIP_HANDLE_LUT_SIZE];
+static bool                 r_mip_lut_ready;
 static uint32_t             r_mip_count;
 static uint32_t             r_mip_demotions;
 
@@ -248,15 +251,37 @@ uint64_t R_MipStream_GetBudgetBytes(void)
     return mb * 1024ULL * 1024ULL;
 }
 
+static void r_mip_ensure_lut(void)
+{
+    if (!r_mip_lut_ready) {
+        memset(r_mip_handle_to_slot, 0xff, sizeof(r_mip_handle_to_slot));
+        r_mip_lut_ready = true;
+    }
+}
+
 void R_MipStream_Reset(void)
 {
     memset(r_mip_entries, 0, sizeof(r_mip_entries));
+    memset(r_mip_handle_to_slot, 0xff, sizeof(r_mip_handle_to_slot));
+    r_mip_lut_ready = true;
     r_mip_count = 0;
     r_mip_demotions = 0;
 }
 
 static r_mip_stream_entry_t *r_mip_find(qhandle_t handle)
 {
+    if (handle <= 0) {
+        return NULL;
+    }
+    r_mip_ensure_lut();
+    if ((uint32_t)handle < R_MIP_HANDLE_LUT_SIZE) {
+        int16_t slot = r_mip_handle_to_slot[(uint32_t)handle];
+        if (slot >= 0 && (uint32_t)slot < r_mip_count &&
+            r_mip_entries[slot].in_use && r_mip_entries[slot].handle == handle) {
+            return &r_mip_entries[slot];
+        }
+        return NULL;
+    }
     for (uint32_t i = 0; i < r_mip_count; ++i) {
         if (r_mip_entries[i].in_use && r_mip_entries[i].handle == handle) {
             return &r_mip_entries[i];
@@ -274,6 +299,7 @@ void R_MipStream_RegisterTexture(qhandle_t handle, const char *name,
     if (handle <= 0) {
         return;
     }
+    r_mip_ensure_lut();
     r_mip_stream_entry_t *e = r_mip_find(handle);
     if (!e) {
         for (uint32_t i = 0; i < r_mip_count; ++i) {
@@ -292,6 +318,9 @@ void R_MipStream_RegisterTexture(qhandle_t handle, const char *name,
     memset(e, 0, sizeof(*e));
     e->in_use = true;
     e->handle = handle;
+    if ((uint32_t)handle < R_MIP_HANDLE_LUT_SIZE) {
+        r_mip_handle_to_slot[(uint32_t)handle] = (int16_t)(e - r_mip_entries);
+    }
     if (name) {
         Q_strlcpy(e->name, name, sizeof(e->name));
     }
@@ -311,6 +340,9 @@ void R_MipStream_UnregisterTexture(qhandle_t handle)
     if (e) {
         e->in_use = false;
     }
+    if (handle > 0 && (uint32_t)handle < R_MIP_HANDLE_LUT_SIZE && r_mip_lut_ready) {
+        r_mip_handle_to_slot[(uint32_t)handle] = -1;
+    }
 }
 
 void R_MipStream_Touch(qhandle_t handle, float distance, uint64_t frame_num)
@@ -319,12 +351,14 @@ void R_MipStream_Touch(qhandle_t handle, float distance, uint64_t frame_num)
     if (!e) {
         return;
     }
-    e->last_used_frame = frame_num;
     float d = max(distance, 16.0f);
     float p = 1024.0f / d;
-    if (p > e->priority) {
+    if (frame_num > e->last_used_frame) {
+        e->priority = p;
+    } else if (p > e->priority) {
         e->priority = p;
     }
+    e->last_used_frame = frame_num;
 }
 
 bool R_MipStream_PopNextUpgradeBudgeted(uint64_t budget_bytes, uint64_t frame_num,
@@ -542,6 +576,8 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
     else if (ratio >= 0.10f) desired = 256;
     else                     desired = 128;
 
+    const int desired_unshifted = r_shadow_clamp_pow2_tier(desired, min_res, max_res);
+
     /* Apply dual-watermark VRAM pressure step-down to distant lights */
     int step = Q_clip(vram_step_down, 0, 3);
     if (step > 0 && ratio < 0.70f) {
@@ -562,7 +598,8 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
         return cur;
     }
 
-    /* Spatial +/-10% deadband around tier boundaries to prevent jitter-induced transitions */
+    /* Spatial +/-10% deadband around tier boundaries to prevent jitter-induced transitions.
+     * Bypass the spatial down-deadband when VRAM pressure itself forces desired < cur. */
     if (desired > cur) {
         float up_thresh = 0.0f;
         if (cur <= 128)      up_thresh = 0.10f * 1.10f;
@@ -573,7 +610,7 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
             if (out_next_frames_held) *out_next_frames_held = 0u;
             return cur;
         }
-    } else {
+    } else if (!(step > 0 && desired < desired_unshifted && desired_unshifted >= cur)) {
         float down_thresh = 1.0f;
         if (cur >= 2048)     down_thresh = 0.85f * 0.90f;
         else if (cur >= 1024) down_thresh = 0.45f * 0.90f;

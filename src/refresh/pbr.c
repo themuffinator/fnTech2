@@ -197,10 +197,12 @@ static void gl_pbr_rebuild_sky_ibl(void)
                                     ew, eh, mips, env_data, NULL);
 
         GL_ForceTexture(TMU_IBL_ENV, TEXNUM_PBR_IBL_ENV);
+        const GLint env_ifmt = (gl_config.ver_es && gl_config.ver_es < QGL_VER(3, 0))
+                                   ? GL_RGBA : GL_RGBA16F;
         const float *cursor = env_data;
         int w = ew, h = eh;
         for (int m = 0; m < mips; ++m) {
-            qglTexImage2D(GL_TEXTURE_2D, m, GL_RGBA16F, w, h, 0,
+            qglTexImage2D(GL_TEXTURE_2D, m, env_ifmt, w, h, 0,
                           GL_RGBA, GL_FLOAT, cursor);
             cursor += (size_t)w * (size_t)h * 4u;
             w = max(w >> 1, 1);
@@ -323,7 +325,7 @@ void GL_LightCookies_BeginFrame(void)
 
     r_light_cookies_params_t cp;
     R_LightCookies_GetParams(&cp);
-    const bool want = R_LightCookies_IsAtlasActive();
+    const bool want = cp.cookies_enabled || cp.ies_enabled;
     if (!want) {
         if (gl_pbr.cookie_atlas_tex && qglDeleteTextures) {
             qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
@@ -548,7 +550,9 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         image->pbr_roughness           = mat->roughness;
         image->pbr_metallic            = mat->metallic;
         image->pbr_normal_scale        = mat->normal_scale;
+        image->pbr_parallax_scale      = mat->parallax_scale;
         image->pbr_ior                 = mat->ior;
+        image->pbr_emissive_scale      = mat->emissive_scale;
         image->pbr_sss_strength        = mat->subsurface_strength;
         VectorCopy(mat->subsurface_color, image->pbr_sss_color);
         image->pbr_clearcoat_strength  = mat->clearcoat_strength;
@@ -841,6 +845,9 @@ void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metalli
     const float r = Q_clipf(roughness, 0.04f, 1.0f);
     const float m = Q_clipf(metallic, 0.0f, 1.0f);
     const qhandle_t handle = (qhandle_t)(image - r_images);
+    /* Release prior textures BEFORE stamping authored flags so ReleaseImageTextures
+     * does not clear R_MAT_FLAG_AUTHORED_PBR / R_MAT_SRC_MAT_FILE on the registry entry. */
+    GL_PBR_ReleaseImageTextures(image);
     r_material_t *mat = R_Material_Register(image->name, (imagetype_t)image->type, 0, -1, handle);
     if (mat) {
         mat->roughness = r;
@@ -849,7 +856,6 @@ void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metalli
         mat->source = R_MAT_SRC_MAT_FILE;
     }
 
-    GL_PBR_ReleaseImageTextures(image);
     image->pbr_roughness           = r;
     image->pbr_metallic            = m;
     image->pbr_normal_scale        = 1.0f;
@@ -975,7 +981,10 @@ void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,
         gls.u_block.r16_mat_ext[0] != sss_s ||
         gls.u_block.r16_mat_ext[1] != cc_s ||
         gls.u_block.r16_mat_ext[2] != cc_r ||
-        gls.u_block.r16_mat_ext[3] != wet_s) {
+        gls.u_block.r16_mat_ext[3] != wet_s ||
+        gls.u_block.r16_mat_sss[0] != sss_c[0] ||
+        gls.u_block.r16_mat_sss[1] != sss_c[1] ||
+        gls.u_block.r16_mat_sss[2] != sss_c[2]) {
         gls.u_block.r10_mat[0] = rough;
         gls.u_block.r10_mat[1] = metal;
         gls.u_block.r10_mat[2] = (float)mask;

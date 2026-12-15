@@ -24,6 +24,9 @@ size_t S_AudioBudget_EffectiveTargetBytes(int budget_mb,
                                           int mem_pressure,
                                           bool aggressive_trim)
 {
+    if (budget_mb > 1024)
+        budget_mb = 1024;
+
     if (aggressive_trim) {
         if (budget_mb <= 0)
             return 8u * 1024u * 1024u;
@@ -39,9 +42,6 @@ size_t S_AudioBudget_EffectiveTargetBytes(int budget_mb,
             return 32u * 1024u * 1024u;
         return 0; /* unlimited */
     }
-
-    if (budget_mb > 1024)
-        budget_mb = 1024;
 
     size_t base = (size_t)budget_mb * 1024u * 1024u;
     if (mem_pressure >= 2)

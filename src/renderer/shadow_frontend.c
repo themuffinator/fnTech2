@@ -1653,13 +1653,14 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
                                          const refdef_t *fd,
                                          const bsp_t *bsp,
                                          const shadow_frontend_policy_t *policy,
-                                         const shadow_cam_frustum_t *cam)
+                                         const shadow_cam_frustum_t *cam,
+                                         bool reserve_sun_slot)
 {
     if (!fd || !fd->dlights || fd->num_dlights <= 0 || policy->max_lights <= 0) {
         return;
     }
 
-    int light_capacity = SHADOW_FRONTEND_MAX_LIGHTS - (policy->sun_enabled ? 1 : 0);
+    int light_capacity = SHADOW_FRONTEND_MAX_LIGHTS - (reserve_sun_slot ? 1 : 0);
     light_capacity = max(light_capacity, 0);
     for (int i = 0; i < fd->num_dlights && state->light_count < light_capacity; i++) {
         const dlight_t *dl = &fd->dlights[i];
@@ -1863,25 +1864,18 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
 
 static void ShadowFrontend_CollectSunLight(shadow_frontend_state_t *state,
                                            const refdef_t *fd,
-                                           const bsp_t *world_bsp,
-                                           const shadow_frontend_policy_t *policy)
+                                           const shadow_frontend_policy_t *policy,
+                                           const r_map_lighting_info_t *ml_info)
 {
-    if (!state || !fd || !policy ||
+    if (!state || !fd || !policy || !ml_info || !ml_info->sun_active ||
         state->light_count >= SHADOW_FRONTEND_MAX_LIGHTS) {
-        return;
-    }
-
-    r_map_lighting_info_t ml_info;
-    R_MapLights_ResolveFrameState(world_bsp, policy->sun_direction,
-                                  policy->sun_enabled, &ml_info);
-    if (!ml_info.sun_active) {
         return;
     }
 
     vec3_t sun_dir;
     vec3_t sun_col;
-    VectorCopy(ml_info.sun_dir, sun_dir);
-    VectorCopy(ml_info.sun_color, sun_col);
+    VectorCopy(ml_info->sun_dir, sun_dir);
+    VectorCopy(ml_info->sun_color, sun_col);
 
     shadow_light_desc_t *desc = &state->lights[state->light_count];
     memset(desc, 0, sizeof(*desc));
@@ -1895,7 +1889,7 @@ static void ShadowFrontend_CollectSunLight(shadow_frontend_state_t *state,
     VectorCopy(desc->origin, desc->influence_sphere);
     desc->influence_sphere[3] = max(policy->sun_size, 1.0f);
     desc->radius = policy->sun_distance;
-    desc->intensity = max(ml_info.sun_intensity, 0.1f);
+    desc->intensity = max(ml_info->sun_intensity, 0.1f);
     desc->resolution = policy->sun_resolution;
     desc->strict_pvs2 = false;
     desc->score = FLT_MAX * 0.5f;
@@ -4034,6 +4028,7 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
                     if (v->view_type == SHADOW_VIEW_SUN_CASCADE) {
                         ShadowFrontend_FitSunCascade(v, fd, state->world_bsp, policy,
                                                      (const vec3_t *)v->axis);
+                        ShadowFrontend_InitViewCull(v, &work[b].cull);
                     }
                     const vec_t *key_origin = (v->view_type == SHADOW_VIEW_SUN_CASCADE)
                         ? v->origin : l->origin;
@@ -4417,8 +4412,12 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
     ShadowFrontend_BuildCameraFrustum(fd, &cam_frustum);
 
     ShadowFrontend_UpdatePVS2(state, fd, world_bsp);
-    ShadowFrontend_CollectLights(state, fd, world_bsp, policy, &cam_frustum);
-    ShadowFrontend_CollectSunLight(state, fd, world_bsp, policy);
+    r_map_lighting_info_t ml_info;
+    R_MapLights_ResolveFrameState(world_bsp, policy->sun_direction,
+                                  policy->sun_enabled, &ml_info);
+    ShadowFrontend_CollectLights(state, fd, world_bsp, policy, &cam_frustum,
+                                 policy->sun_enabled || ml_info.sun_active);
+    ShadowFrontend_CollectSunLight(state, fd, policy, &ml_info);
     ShadowFrontend_FinalizeLightSelection(state, policy, backend);
     if (policy->freeze_selection) {
         ShadowFrontend_ApplyFrozenSelection(state);
@@ -4434,6 +4433,9 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
         state->idle_vram_released = false;
     } else if (ShadowFrontend_IsIdleForRelease(state, policy)) {
         memset(state->resident, 0, sizeof(state->resident));
+        state->idle_vram_released = true;
+        state->idle_vram_release_count++;
+        state->stats.idle_vram_releases = (int)state->idle_vram_release_count;
     }
     ShadowFrontend_DebugDraw(state, policy);
     ShadowFrontend_RunBackend(state, policy, backend);

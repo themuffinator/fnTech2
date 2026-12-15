@@ -104,9 +104,18 @@ typedef struct {
     float       occlusion_current;
     float       occlusion_target;
     unsigned    last_occ_time;
+    unsigned    last_occ_smooth_time;
     vec3_t      last_occ_src;
     vec3_t      last_occ_listener;
     bool        has_occ_sample;
+    float       last_gain;
+    float       last_air_absorption;
+    float       last_direct_gain;
+    float       last_direct_hf;
+    float       last_wet_gain;
+    float       last_wet_hf;
+    int8_t      last_direct_mode;
+    int8_t      last_reverb_mode;
 #endif
 } channel_t;
 

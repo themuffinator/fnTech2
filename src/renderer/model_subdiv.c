@@ -445,8 +445,8 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
                     const r_subdiv_vertex_t *vb = &in_verts[b];
                     const vec3_t *pa = &in_verts[weld_id[a]].pos;
                     const vec3_t *pb = &in_verts[weld_id[b]].pos;
-                    const vec3_t *na = &smooth_n[weld_id[a]];
-                    const vec3_t *nb = &smooth_n[weld_id[b]];
+                    const vec3_t *na = &smooth_n[a];
+                    const vec3_t *nb = &smooth_n[b];
 
                     vec3_t mid_lin;
                     for (int k = 0; k < 3; ++k) {
@@ -499,6 +499,15 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
                     mid = em_tab[s].mid_idx;
                     break;
                 }
+            }
+            if (mid == UINT32_MAX) {
+                free(weld_id);
+                free(smooth_n);
+                free(ce_tab);
+                free(em_tab);
+                free(vbuf);
+                free(ibuf);
+                return false;
             }
             mids[e] = mid;
         }
@@ -725,6 +734,11 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
                     break;
                 }
             }
+            if (mid == UINT32_MAX) {
+                free(weld_id); free(smooth_n0); free(ce_tab); free(em_tab);
+                free(new_edges); free(ibuf);
+                return false;
+            }
             mids[e] = mid;
         }
         uint32_t m01 = mids[0], m12 = mids[1], m20 = mids[2];
@@ -738,6 +752,11 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
     free(em_tab);
 
     /* 3. Evaluate Phong midpoints across all frames using the locked weld & crease topology */
+    if ((uint64_t)num_frames * (uint64_t)vcount >
+        (uint64_t)(SIZE_MAX / sizeof(r_subdiv_vertex_t))) {
+        free(weld_id); free(smooth_n0); free(new_edges); free(ibuf);
+        return false;
+    }
     r_subdiv_vertex_t *vframes = (r_subdiv_vertex_t *)malloc(
         (size_t)num_frames * (size_t)vcount * sizeof(r_subdiv_vertex_t));
     vec3_t *acc_norm = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
@@ -798,8 +817,8 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
             const r_subdiv_vertex_t *vb = &src[er->b];
             const vec3_t *pa = &src[weld_id[er->a]].pos;
             const vec3_t *pb = &src[weld_id[er->b]].pos;
-            const vec3_t *na = &sn[weld_id[er->a]];
-            const vec3_t *nb = &sn[weld_id[er->b]];
+            const vec3_t *na = &sn[er->a];
+            const vec3_t *nb = &sn[er->b];
 
             vec3_t mid_lin;
             for (int k = 0; k < 3; ++k) {
@@ -881,6 +900,10 @@ bool R_ModelSubdiv_ApplyMultiFrame(const r_subdiv_vertex_t *in_frames,
     float crease_rad = Q_clipf(crease_degrees, 5.0f, 175.0f) * ((float)M_PI / 180.0f);
     float crease_cos = cosf(crease_rad);
 
+    if ((uint64_t)num_frames * (uint64_t)in_num_verts >
+        (uint64_t)(SIZE_MAX / sizeof(r_subdiv_vertex_t))) {
+        return false;
+    }
     r_subdiv_vertex_t *cur_v = (r_subdiv_vertex_t *)malloc(
         (size_t)num_frames * (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
     uint32_t *cur_i = (uint32_t *)malloc((size_t)in_num_indices * sizeof(uint32_t));

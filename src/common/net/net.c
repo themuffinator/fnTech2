@@ -898,7 +898,6 @@ bool NET_SendPacket(netsrc_t sock, const void *data,
 #if USE_CLIENT
     case NA_LOOPBACK:
         return NET_SendLoopPacket(sock, data, len, to);
-    case NA_BROADCAST:
 #endif
     case NA_RELAY: {
         if (!Online_HasRelayTransport())
@@ -914,6 +913,9 @@ bool NET_SendPacket(netsrc_t sock, const void *data,
         net_packets_sent++;
         return true;
     }
+#if USE_CLIENT
+    case NA_BROADCAST:
+#endif
     case NA_IP:
         s = udp_sockets[sock];
         break;

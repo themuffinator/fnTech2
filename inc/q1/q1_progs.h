@@ -192,6 +192,16 @@ typedef struct {
     int                 known_free_top;
     int                 num_known_strings;
     int                 max_known_strings;
+    int                 *known_str_hash;
+    uint32_t            known_str_hash_cap;
+
+    /* Open-addressed symbol lookup tables (O(1) Q1_ED_FindField/Global/Function) */
+    int                 *field_hash;
+    uint32_t            field_hash_cap;
+    int                 *global_hash;
+    uint32_t            global_hash_cap;
+    int                 *func_hash;
+    uint32_t            func_hash_cap;
 
     /* Optional mod field offsets (-1 if absent in progs.dat) */
     int                 ofs_alpha;

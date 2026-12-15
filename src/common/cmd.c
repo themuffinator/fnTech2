@@ -289,12 +289,19 @@ void Cbuf_Clear(cmdbuf_t *buf)
 
 /*
 ============
-Cbuf_Clear
+Cbuf_Defer
 ============
 */
 void Cbuf_Defer(cmdbuf_t *buf)
 {
-    Q_strlcpy(buf->defer, buf->text, buf->cursize);
+    size_t copy_len = min(buf->cursize, sizeof(buf->defer) - 1);
+    if (copy_len < buf->cursize) {
+        Com_WPrintf("Cbuf_Defer: deferred command text truncated (%zu -> %zu)\n",
+                    buf->cursize, copy_len);
+    }
+    if (copy_len)
+        memcpy(buf->defer, buf->text, copy_len);
+    buf->defer[copy_len] = '\0';
     Cbuf_Clear(buf);
 }
 

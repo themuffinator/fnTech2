@@ -404,21 +404,9 @@ qal_hotplug_action_t QAL_EvaluateHotplug(qal_hotplug_state_t *state, const qal_h
         return has_configured ? QAL_ACTION_REOPEN_CONFIGURED : QAL_ACTION_REOPEN_DEFAULT;
     }
 
-    /* 2. Explicit user HRTF mode change resets device in-place if supported. */
-    if (in->events & QAL_EV_USER_RESET_HRTF) {
-        if (in->has_reset_ext)
-            return QAL_ACTION_RESET_DEVICE;
-        if (in->has_reopen_ext) {
-            return (has_configured && !state->fallback_to_default)
-                ? QAL_ACTION_REOPEN_CONFIGURED
-                : QAL_ACTION_REOPEN_DEFAULT;
-        }
-        return QAL_ACTION_NEED_RESTART;
-    }
-
-    /* 3. Active device disconnected (ALC_EXT_disconnect). */
-    if (!in->device_connected) {
-        bool fresh_device_event = (in->events & (QAL_EV_DEVICE_ADDED | QAL_EV_DEFAULT_CHANGED)) != 0;
+    /* 2. Active device disconnected (or retrying after a failed reopen). */
+    if (!in->device_connected || state->disconnected) {
+        bool fresh_device_event = (in->events & (QAL_EV_DEVICE_ADDED | QAL_EV_DEFAULT_CHANGED | QAL_EV_USER_RESET_HRTF)) != 0;
         state->disconnected = true;
         if (!fresh_device_event && state->next_retry_ms > 0 && in->now_ms < state->next_retry_ms)
             return QAL_ACTION_NONE;
@@ -430,6 +418,21 @@ qal_hotplug_action_t QAL_EvaluateHotplug(qal_hotplug_state_t *state, const qal_h
         if (configured_present)
             return QAL_ACTION_REOPEN_CONFIGURED;
         return QAL_ACTION_REOPEN_DEFAULT;
+    }
+
+    /* 3. Explicit user HRTF mode change resets device in-place if supported,
+     *    unless a simultaneous default/device change also needs a reopen. */
+    if (in->events & QAL_EV_USER_RESET_HRTF) {
+        bool also_default_changed = (in->events & QAL_EV_DEFAULT_CHANGED) &&
+                                    (!has_configured || state->fallback_to_default);
+        if (!also_default_changed && in->has_reset_ext)
+            return QAL_ACTION_RESET_DEVICE;
+        if (in->has_reopen_ext) {
+            return (has_configured && !state->fallback_to_default && !also_default_changed)
+                ? QAL_ACTION_REOPEN_CONFIGURED
+                : QAL_ACTION_REOPEN_DEFAULT;
+        }
+        return QAL_ACTION_NEED_RESTART;
     }
 
     /* 4. Preferred device was previously unplugged; auto-restore when plugged back in. */

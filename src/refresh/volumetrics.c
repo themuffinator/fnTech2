@@ -1333,11 +1333,11 @@ void GL_Volumetrics_PrepareFrame(const refdef_t *fd,
         gl_vol.frame_ubo.jitter_params[3] = 0.0f;
     }
 
-    qglBindBuffer(GL_UNIFORM_BUFFER, gl_vol.ubo);
+    GL_BindBuffer(GL_UNIFORM_BUFFER, gl_vol.ubo);
     qglBufferData(GL_UNIFORM_BUFFER, sizeof(gl_vol.frame_ubo), NULL, GL_STREAM_DRAW);
     qglBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(gl_vol.frame_ubo), &gl_vol.frame_ubo);
-    qglBindBuffer(GL_UNIFORM_BUFFER, 0);
-    qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
+    GL_BindBuffer(GL_UNIFORM_BUFFER, 0);
+    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
 
     gl_vol.frame_active = true;
     GL_Vol_UpdateVramStats();
@@ -1352,6 +1352,8 @@ static void GL_Vol_UploadFallbackDlights(void)
     if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && glr.fd.dlights && glr.fd.num_dlights > 0) {
         const int ubo_cnt = min(glr.fd.num_dlights, MAX_DLIGHTS);
         gls.u_dlights.num_dlights = ubo_cnt;
+        r_light_cookies_params_t rcp;
+        R_LightCookies_GetParams(&rcp);
         for (int i = 0; i < ubo_cnt; ++i) {
             const dlight_t *dl = &glr.fd.dlights[i];
             glDlight_t *dst = &gls.u_dlights.lights[i];
@@ -1371,8 +1373,6 @@ static void GL_Vol_UploadFallbackDlights(void)
             }
             GL_Shadow_FillDlight(i, dst);
             {
-                r_light_cookies_params_t rcp;
-                R_LightCookies_GetParams(&rcp);
                 int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
                 dst->shadow_pages1[3] =
                     R_LightCookies_PackPages1W(false, cidx, dl->cookie_rotation);
@@ -1407,7 +1407,7 @@ void GL_Volumetrics_DispatchCompute(void)
     const GLuint gz = (gd + 3u) / 4u;
 
     GL_Shadow_BindPageSsbo();
-    qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
+    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
 
     /* Pass 1: Density & media injection */
     qglUseProgram(gl_vol.prog_density);
@@ -1506,13 +1506,18 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
     /* Ensure UBO_DLIGHTS holds full light records even when clustered mode only uploaded header */
     GL_Vol_UploadFallbackDlights();
 
+    const bool scissor_was_enabled = draw.scissor;
+    const GLuint restore_fbo = glr.framebuffer_bound ? FBO_SCENE : 0;
+
     GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE);
     qglBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     qglViewport(0, 0, (GLsizei)half_w, (GLsizei)half_h);
-    qglDisable(GL_SCISSOR_TEST);
+    if (scissor_was_enabled) {
+        qglDisable(GL_SCISSOR_TEST);
+    }
 
     GL_Shadow_BindPageSsbo();
-    qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
+    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
     GL_BindTexture(TMU_REFLECT, TEXNUM_PP_DEPTH);
     GL_BindSampler(TMU_REFLECT, 0);
     GL_BindTexture(TMU_SHADOW, GL_Shadow_DepthTexture());
@@ -1527,7 +1532,13 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
     if (qglBindVertexArray) {
         qglBindVertexArray(gls.currentva ? gl_static.array_object : 0);
     }
-    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    qglBindFramebuffer(GL_FRAMEBUFFER, restore_fbo);
+    if (glr.framebuffer_bound) {
+        qglViewport(0, 0, glr.render_width, glr.render_height);
+    }
+    if (scissor_was_enabled) {
+        qglEnable(GL_SCISSOR_TEST);
+    }
     GL_RestoreShaderProgram();
     gl_vol.active_lru_slot = slot;
     gl_vol.raymarch_ready = true;

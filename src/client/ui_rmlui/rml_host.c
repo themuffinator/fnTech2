@@ -43,6 +43,10 @@ static void     *g_rml;
 static uint32_t g_tex_seq;
 static bool     g_initialized;
 static bool     g_syncing_backend;
+static bool     g_pending_switch_classic;
+static qhandle_t *g_owned_textures;
+static size_t   g_owned_texture_count;
+static size_t   g_owned_texture_cap;
 static uint32_t g_perf_frame_counter;
 static int      g_hud_fps = 60;
 static unsigned g_hud_last_ms;
@@ -230,8 +234,9 @@ static void Host_OnCloseMenu(void)
 
 static void Host_OnSwitchClassic(void)
 {
-    Cvar_Set("ui_backend", "classic");
-    UI_OpenMenu(cls.state == ca_active ? UIMENU_GAME : UIMENU_MAIN);
+    /* Defer switching out of RmlUi until UI_Modern_Frame() so DestroyRuntime()
+     * never runs re-entrantly while RmlUi is still dispatching this click event. */
+    g_pending_switch_classic = true;
 }
 
 static void Host_PlaySound(const char *sound)
@@ -272,6 +277,33 @@ static void Host_ReleaseGeometry(uint32_t geom)
     R_UI_ReleaseGeometry(g);
 }
 
+static void Host_TrackOwnedTexture(qhandle_t handle)
+{
+    if (!handle) return;
+    for (size_t i = 0; i < g_owned_texture_count; ++i) {
+        if (g_owned_textures[i] == handle)
+            return;
+    }
+    if (g_owned_texture_count >= g_owned_texture_cap) {
+        size_t new_cap = g_owned_texture_cap ? g_owned_texture_cap * 2 : 32;
+        qhandle_t *grown = Z_Realloc(g_owned_textures, new_cap * sizeof(*grown));
+        g_owned_textures = grown;
+        g_owned_texture_cap = new_cap;
+    }
+    g_owned_textures[g_owned_texture_count++] = handle;
+}
+
+static bool Host_UntrackOwnedTexture(qhandle_t handle)
+{
+    for (size_t i = 0; i < g_owned_texture_count; ++i) {
+        if (g_owned_textures[i] == handle) {
+            g_owned_textures[i] = g_owned_textures[--g_owned_texture_count];
+            return true;
+        }
+    }
+    return false;
+}
+
 static uint32_t Host_CreateTexture(const uint8_t *rgba, int w, int h)
 {
     if (!rgba || w <= 0 || h <= 0) return 0;
@@ -280,6 +312,7 @@ static uint32_t Host_CreateTexture(const uint8_t *rgba, int w, int h)
     qhandle_t handle = R_RegisterRawImage(
         name, w, h, (byte *)rgba, IT_PIC,
         (imageflags_t)(IF_PERMANENT | IF_NOSCRAP | IF_NO_COLOR_ADJUST | IF_EXACT | IF_LINEAR));
+    Host_TrackOwnedTexture(handle);
     return (uint32_t)handle;
 }
 
@@ -314,7 +347,7 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 
 static void Host_ReleaseTexture(uint32_t tex)
 {
-    if (tex)
+    if (tex && Host_UntrackOwnedTexture((qhandle_t)tex))
         R_UnregisterImage((qhandle_t)tex);
 }
 
@@ -831,6 +864,11 @@ static void Host_ConSetEdit(const char *text, int cursor_pos, int sel_anchor)
     Con_SetEditState(text, cursor_pos, sel_anchor);
 }
 
+static void Host_ConSetCaret(int cursor_pos, int sel_anchor)
+{
+    Con_SetEditState(NULL, cursor_pos, sel_anchor);
+}
+
 static void Host_ConSubmit(void)
 {
     Con_SubmitEditLine();
@@ -919,6 +957,29 @@ static void Host_ConEnumCvars(void (*sink)(const rml_bridge_cvar_info_t *info, v
         }
         sink(&info, ctx);
     }
+}
+
+static bool Host_ConFindCvar(const char *name, rml_bridge_cvar_info_t *out)
+{
+    if (!name || !name[0] || !out)
+        return false;
+    cvar_t *v = Cvar_FindVar(name);
+    if (!v || (v->flags & CVAR_WEAK))
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->name = v->name;
+    out->flags = (uint32_t)v->flags;
+    out->is_private = (v->flags & CVAR_PRIVATE) != 0;
+    if (out->is_private) {
+        out->value = "<redacted>";
+        out->default_value = "";
+        out->modified = false;
+    } else {
+        out->value = v->string ? v->string : "";
+        out->default_value = v->default_string ? v->default_string : "";
+        out->modified = (v->default_string && v->string && strcmp(v->string, v->default_string) != 0);
+    }
+    return true;
 }
 
 static void Host_ConEnumAliases(void (*sink)(const char *name, void *ctx), void *ctx)
@@ -1053,6 +1114,7 @@ static bool EnsureRuntime(void)
     host.con_get_raw_line       = Host_ConGetRawLine;
     host.con_get_notify_lines   = Host_ConGetNotifyLines;
     host.con_set_edit           = Host_ConSetEdit;
+    host.con_set_caret          = Host_ConSetCaret;
     host.con_submit             = Host_ConSubmit;
     host.con_close              = Host_ConClose;
     host.con_history_step       = Host_ConHistoryStep;
@@ -1064,6 +1126,7 @@ static bool EnsureRuntime(void)
     host.con_paste              = Host_ConPaste;
     host.con_enum_commands      = Host_ConEnumCommands;
     host.con_enum_cvars         = Host_ConEnumCvars;
+    host.con_find_cvar          = Host_ConFindCvar;
     host.con_enum_aliases       = Host_ConEnumAliases;
     host.con_enum_arg_completions = Host_ConEnumArgCompletions;
 
@@ -1084,6 +1147,10 @@ static void DestroyRuntime(void)
         RmlBridge_Destroy(g_rml);
         g_rml = NULL;
     }
+    Z_Freep((void *)&g_owned_textures);
+    g_owned_texture_count = 0;
+    g_owned_texture_cap = 0;
+    g_pending_switch_classic = false;
     memset(&g_preview, 0, sizeof(g_preview));
 }
 
@@ -1224,6 +1291,7 @@ static void ui_rmlui_changed(cvar_t *self)
             Key_SetDest(Key_GetDest() & ~KEY_MENU);
         }
     }
+    IN_Activate();
 
     g_syncing_backend = false;
 }
@@ -1444,6 +1512,12 @@ void UI_Modern_ForceMenuOff(void)
 void UI_Modern_Frame(int msec)
 {
     (void)msec;
+    if (g_pending_switch_classic) {
+        g_pending_switch_classic = false;
+        Cvar_Set("ui_backend", "classic");
+        UI_OpenMenu(cls.state == ca_active ? UIMENU_GAME : UIMENU_MAIN);
+        return;
+    }
     if (!g_rml)
         return;
     if (!RmlBridge_IsMenuOpen(g_rml) && !RmlBridge_IsConsoleActive(g_rml) && !RmlBridge_IsOskActive(g_rml))
@@ -1660,10 +1734,15 @@ void UI_Modern_ErrorEvent(const netadr_t *from)
 bool UI_Modern_ConsoleDraw(unsigned realtime)
 {
     (void)realtime;
-    if (!UI_Modern_Enabled())
+    if (!UI_Modern_Enabled() || !Con_IsRetainedWanted())
         return false;
+    bool was_uninit = (g_rml == NULL);
     if (!EnsureRuntime())
         return false;
+    if (was_uninit && (cls.key_dest & KEY_CONSOLE)) {
+        RmlBridge_ConsoleOnOpenStateChanged(g_rml, true);
+        IN_Activate();
+    }
 
     RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
     R_SetScale(1.0f);

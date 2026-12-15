@@ -46,6 +46,7 @@ static cvar_t *r_ssao;
 static cvar_t *r_ssao_strength;
 static cvar_t *r_ssao_radius;
 static cvar_t *r_map_lights_max;
+static cvar_t *r_relight_atmosphere;
 
 /* Persistent per-map extracted lighting state */
 typedef struct {
@@ -82,6 +83,7 @@ typedef struct {
     r_gi_grid_t           gi_grid;
     float                 gi_bounce_ema[R_GI_GRID_CELLS][3];
     uint32_t              gi_bounce_frame;
+    bool                  had_dynamic_gi;
     r_map_lighting_info_t last_info;
     float                 build_ms;
 } r_map_lights_runtime_t;
@@ -1259,7 +1261,7 @@ static bool ml_decode_pcx_rgba(const byte *data, size_t len,
     const byte *pal = data + (len - 768);
     const byte *src = data + 128;
     const byte *src_end = data + (len - 769);
-    byte *row = malloc((size_t)bpl);
+    byte *row = calloc(1, (size_t)bpl);
     if (!row) {
         free(rgba);
         return false;
@@ -1871,7 +1873,8 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
     if (bsp->faces && bsp->numfaces > 0) {
         for (int f = 0; f < bsp->numfaces; ++f) {
             const mface_t *face = &bsp->faces[f];
-            if (!face->lightmap || face->lm_width == 0 || face->lm_height == 0) {
+            if ((!face->lightmap && !face->lightmap_hdr) ||
+                face->lm_width == 0 || face->lm_height == 0) {
                 continue;
             }
             vec3_t center, normal;
@@ -1887,12 +1890,24 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
             const int step = max(n_lux / 16, 1);
             float lr = 0.0f, lg = 0.0f, lb = 0.0f;
             int cnt = 0;
-            for (int l = 0; l < n_lux; l += step) {
-                const byte *rgb = face->lightmap + l * 3;
-                lr += (float)rgb[0] * (1.0f / 255.0f);
-                lg += (float)rgb[1] * (1.0f / 255.0f);
-                lb += (float)rgb[2] * (1.0f / 255.0f);
-                cnt++;
+            if (face->lightmap_hdr) {
+                for (int l = 0; l < n_lux; l += step) {
+                    const uint32_t packed = face->lightmap_hdr[l];
+                    const int exp = (int)((packed >> 27) & 0x1fu) - 15 - 9;
+                    const float scale = ldexpf(1.0f, exp);
+                    lr += (float)(packed & 0x1ffu) * scale;
+                    lg += (float)((packed >> 9) & 0x1ffu) * scale;
+                    lb += (float)((packed >> 18) & 0x1ffu) * scale;
+                    cnt++;
+                }
+            } else {
+                for (int l = 0; l < n_lux; l += step) {
+                    const byte *rgb = face->lightmap + l * 3;
+                    lr += (float)rgb[0] * (1.0f / 255.0f);
+                    lg += (float)rgb[1] * (1.0f / 255.0f);
+                    lb += (float)rgb[2] * (1.0f / 255.0f);
+                    cnt++;
+                }
             }
             if (cnt <= 0) {
                 continue;
@@ -2315,8 +2330,10 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
         bool relight_sun = false;
         if (bsp && bsp->relight && bsp->relight->atmosphere.present &&
             bsp->relight->atmosphere.has_sun) {
-            cvar_t *atm_cv = Cvar_FindVar("r_relight_atmosphere");
-            if (!atm_cv || atm_cv->integer != 0) {
+            if (!r_relight_atmosphere) {
+                r_relight_atmosphere = Cvar_FindVar("r_relight_atmosphere");
+            }
+            if (!r_relight_atmosphere || r_relight_atmosphere->integer != 0) {
                 relight_sun = true;
             }
         }
@@ -2764,6 +2781,14 @@ void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
         gi_mode = 2;
     }
     if (gi_mode < 2 || !dlights || num_dlights <= 0) {
+        if (g_ml.had_dynamic_gi) {
+            memset(g_ml.gi_bounce_ema, 0, sizeof(g_ml.gi_bounce_ema));
+            g_ml.had_dynamic_gi = false;
+            g->generation++;
+            if (g->generation == 0) {
+                g->generation = 1;
+            }
+        }
         return;
     }
 
@@ -2867,6 +2892,7 @@ void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
                         min(g->dynamic_cells[idx][c] + g_ml.gi_bounce_ema[idx][c], 2.5f);
                 }
             }
+            g_ml.had_dynamic_gi = true;
             g->generation++;
             if (g->generation == 0) {
                 g->generation = 1;
@@ -2932,6 +2958,14 @@ void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
     }
 
     if (any_injected) {
+        g_ml.had_dynamic_gi = true;
+        g->generation++;
+        if (g->generation == 0) {
+            g->generation = 1;
+        }
+    } else if (g_ml.had_dynamic_gi) {
+        memset(g_ml.gi_bounce_ema, 0, sizeof(g_ml.gi_bounce_ema));
+        g_ml.had_dynamic_gi = false;
         g->generation++;
         if (g->generation == 0) {
             g->generation = 1;

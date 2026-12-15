@@ -20,7 +20,8 @@ version.
 #include <stdlib.h>
 #include <string.h>
 
-#define VK_M3D_MAX_PIPELINES 64
+#define VK_M3D_PIPELINE_COUNT (3u * 2u * 2u * 2u * 3u * 4u)
+#define VK_M3D_MAX_RETIRED_GEOMS 256u
 
 typedef struct {
     float mvp[16];
@@ -62,9 +63,12 @@ typedef struct {
 } vk_m3d_geom_slot_t;
 
 typedef struct {
-    uint32_t        key;
-    VkPipeline      pipeline;
-} vk_m3d_pipe_entry_t;
+    VkBuffer        vertex_buffer;
+    VkDeviceMemory  vertex_memory;
+    VkBuffer        index_buffer;
+    VkDeviceMemory  index_memory;
+    uint64_t        retire_epoch;
+} vk_m3d_retired_geom_t;
 
 typedef struct {
     VkBuffer        vb;
@@ -97,13 +101,26 @@ static struct {
     VkShaderModule          vert_shader;
     VkShaderModule          frag_shader;
 
-    vk_m3d_pipe_entry_t     pipelines[VK_M3D_MAX_PIPELINES];
-    uint32_t                pipeline_count;
+    VkPipeline              pipelines[VK_M3D_PIPELINE_COUNT];
 
     vk_m3d_frame_t          frames[VK_MAX_FRAMES_IN_FLIGHT];
 
     vk_m3d_geom_slot_t     *geoms;
     uint32_t                geom_capacity;
+
+    vk_m3d_retired_geom_t  *retired_geoms;
+    uint32_t                retired_count;
+    uint32_t                retired_capacity;
+    uint64_t                upload_epoch;
+
+    // Redundant-bind tracking within a single command buffer recording pass
+    VkPipeline              bound_pipeline;
+    VkDescriptorSet         bound_ubo_set;
+    uint32_t                bound_dyn_ofs;
+    VkDescriptorSet         bound_tex0;
+    VkDescriptorSet         bound_tex1;
+    VkBuffer                bound_vb;
+    VkBuffer                bound_ib;
 
     // CPU-side staging arrays for current frame
     r_mesh3d_vertex_t      *verts;
@@ -188,17 +205,77 @@ static void VK_M3D_DestroyHostBuffer(vk_context_t *ctx, VkBuffer *buf,
     if (bytes) *bytes = 0;
 }
 
+static bool VK_M3D_MulSize(size_t count, size_t elem_size, size_t *out)
+{
+    if (elem_size && count > (SIZE_MAX / elem_size))
+        return false;
+    *out = count * elem_size;
+    return true;
+}
+
+static bool VK_M3D_GrowCap(uint32_t cur_cap, uint32_t min_needed, uint32_t initial_cap,
+                           size_t elem_size, uint32_t *out_cap, size_t *out_bytes)
+{
+    uint32_t cap = cur_cap ? cur_cap : initial_cap;
+    while (cap < min_needed) {
+        if (cap > (UINT32_MAX / 2u)) {
+            cap = min_needed;
+            break;
+        }
+        cap *= 2u;
+    }
+    if (cap < min_needed)
+        return false;
+    size_t bytes = 0;
+    if (!VK_M3D_MulSize((size_t)cap, elem_size, &bytes))
+        return false;
+    *out_cap = cap;
+    *out_bytes = bytes;
+    return true;
+}
+
+static void VK_M3D_DrainRetired(vk_context_t *ctx, bool force_all)
+{
+    if (!ctx || !ctx->device || !vk_m3d.retired_count)
+        return;
+
+    uint32_t dst = 0;
+    for (uint32_t i = 0; i < vk_m3d.retired_count; i++) {
+        vk_m3d_retired_geom_t *r = &vk_m3d.retired_geoms[i];
+        if (force_all || vk_m3d.upload_epoch >= r->retire_epoch) {
+            VK_M3D_DestroyHostBuffer(ctx, &r->vertex_buffer, &r->vertex_memory, NULL, NULL);
+            VK_M3D_DestroyHostBuffer(ctx, &r->index_buffer, &r->index_memory, NULL, NULL);
+        } else {
+            if (dst != i)
+                vk_m3d.retired_geoms[dst] = *r;
+            dst++;
+        }
+    }
+    vk_m3d.retired_count = dst;
+}
+
+void VK_Mesh3D_InvalidateBindState(void)
+{
+    vk_m3d.bound_pipeline = VK_NULL_HANDLE;
+    vk_m3d.bound_ubo_set = VK_NULL_HANDLE;
+    vk_m3d.bound_dyn_ofs = UINT32_MAX;
+    vk_m3d.bound_tex0 = VK_NULL_HANDLE;
+    vk_m3d.bound_tex1 = VK_NULL_HANDLE;
+    vk_m3d.bound_vb = VK_NULL_HANDLE;
+    vk_m3d.bound_ib = VK_NULL_HANDLE;
+}
+
 static void VK_M3D_DestroyPipelines(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device)
         return;
-    for (uint32_t i = 0; i < vk_m3d.pipeline_count; i++) {
-        if (vk_m3d.pipelines[i].pipeline) {
-            vkDestroyPipeline(ctx->device, vk_m3d.pipelines[i].pipeline, NULL);
-            vk_m3d.pipelines[i].pipeline = VK_NULL_HANDLE;
+    for (uint32_t i = 0; i < VK_M3D_PIPELINE_COUNT; i++) {
+        if (vk_m3d.pipelines[i]) {
+            vkDestroyPipeline(ctx->device, vk_m3d.pipelines[i], NULL);
+            vk_m3d.pipelines[i] = VK_NULL_HANDLE;
         }
     }
-    vk_m3d.pipeline_count = 0;
+    VK_Mesh3D_InvalidateBindState();
 }
 
 bool VK_Mesh3D_Init(vk_context_t *ctx)
@@ -337,6 +414,7 @@ void VK_Mesh3D_Shutdown(vk_context_t *ctx)
             VK_M3D_DestroyHostBuffer(ctx, &vk_m3d.frames[i].ubo, &vk_m3d.frames[i].ubo_mem,
                                      &vk_m3d.frames[i].ubo_mapped, &vk_m3d.frames[i].ubo_bytes);
         }
+        VK_M3D_DrainRetired(ctx, true);
         if (vk_m3d.geoms) {
             for (uint32_t i = 1; i < vk_m3d.geom_capacity; i++) {
                 if (vk_m3d.geoms[i].in_use) {
@@ -359,6 +437,7 @@ void VK_Mesh3D_Shutdown(vk_context_t *ctx)
             vkDestroyDescriptorSetLayout(ctx->device, vk_m3d.ubo_set_layout, NULL);
     }
 
+    free(vk_m3d.retired_geoms);
     free(vk_m3d.geoms);
     free(vk_m3d.verts);
     free(vk_m3d.indices);
@@ -374,13 +453,20 @@ void VK_Mesh3D_BeginFrame(void)
     vk_m3d.ubo_count = 0;
     vk_m3d.cmd_count = 0;
     vk_m3d.in_view = false;
+    VK_Mesh3D_InvalidateBindState();
 }
 
 static bool VK_M3D_AppendCmd(const vk_m3d_cmd_t *cmd)
 {
+    if (vk_m3d.cmd_count == UINT32_MAX)
+        return false;
     if (vk_m3d.cmd_count >= vk_m3d.cmd_capacity) {
-        uint32_t next_cap = vk_m3d.cmd_capacity ? vk_m3d.cmd_capacity * 2u : 256u;
-        vk_m3d_cmd_t *next = realloc(vk_m3d.cmds, next_cap * sizeof(*next));
+        uint32_t next_cap = 0;
+        size_t next_bytes = 0;
+        if (!VK_M3D_GrowCap(vk_m3d.cmd_capacity, vk_m3d.cmd_count + 1u, 256u,
+                            sizeof(*vk_m3d.cmds), &next_cap, &next_bytes))
+            return false;
+        vk_m3d_cmd_t *next = realloc(vk_m3d.cmds, next_bytes);
         if (!next)
             return false;
         vk_m3d.cmds = next;
@@ -394,9 +480,15 @@ static bool VK_M3D_AppendCmd(const vk_m3d_cmd_t *cmd)
 
 static uint32_t VK_M3D_AppendUbo(const float *model_mat4, uint32_t flags, const float color[4])
 {
+    if (vk_m3d.ubo_count >= (UINT32_MAX - 1u))
+        return UINT32_MAX;
     if (vk_m3d.ubo_count >= vk_m3d.ubo_capacity) {
-        uint32_t next_cap = vk_m3d.ubo_capacity ? vk_m3d.ubo_capacity * 2u : 256u;
-        vk_m3d_ubo_t *next = realloc(vk_m3d.ubos, next_cap * sizeof(*next));
+        uint32_t next_cap = 0;
+        size_t next_bytes = 0;
+        if (!VK_M3D_GrowCap(vk_m3d.ubo_capacity, vk_m3d.ubo_count + 1u, 256u,
+                            sizeof(*vk_m3d.ubos), &next_cap, &next_bytes))
+            return UINT32_MAX;
+        vk_m3d_ubo_t *next = realloc(vk_m3d.ubos, next_bytes);
         if (!next)
             return UINT32_MAX;
         vk_m3d.ubos = next;
@@ -469,6 +561,11 @@ r_mesh3d_geom_t VK_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_v
     if (!vk_m3d.initialized || !vk_m3d.ctx || !verts || !indices || !num_verts || !num_indices)
         return out;
 
+    size_t vbytes = 0, ibytes = 0;
+    if (!VK_M3D_MulSize((size_t)num_verts, sizeof(*verts), &vbytes) ||
+        !VK_M3D_MulSize((size_t)num_indices, sizeof(*indices), &ibytes))
+        return out;
+
     uint32_t handle = 0;
     for (uint32_t i = 1; i < vk_m3d.geom_capacity; i++) {
         if (!vk_m3d.geoms[i].in_use) {
@@ -477,12 +574,19 @@ r_mesh3d_geom_t VK_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_v
         }
     }
     if (!handle) {
-        uint32_t new_cap = vk_m3d.geom_capacity ? vk_m3d.geom_capacity * 2u : 64u;
-        vk_m3d_geom_slot_t *next = realloc(vk_m3d.geoms, new_cap * sizeof(*next));
+        uint32_t min_needed = vk_m3d.geom_capacity ? (vk_m3d.geom_capacity + 1u) : 64u;
+        if (vk_m3d.geom_capacity == UINT32_MAX)
+            return out;
+        uint32_t new_cap = 0;
+        size_t new_bytes = 0;
+        if (!VK_M3D_GrowCap(vk_m3d.geom_capacity, min_needed, 64u,
+                            sizeof(*vk_m3d.geoms), &new_cap, &new_bytes))
+            return out;
+        vk_m3d_geom_slot_t *next = realloc(vk_m3d.geoms, new_bytes);
         if (!next)
             return out;
         memset(next + vk_m3d.geom_capacity, 0,
-               (new_cap - vk_m3d.geom_capacity) * sizeof(*next));
+               (size_t)(new_cap - vk_m3d.geom_capacity) * sizeof(*next));
         vk_m3d.geoms = next;
         handle = vk_m3d.geom_capacity ? vk_m3d.geom_capacity : 1u;
         vk_m3d.geom_capacity = new_cap;
@@ -490,8 +594,6 @@ r_mesh3d_geom_t VK_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_v
 
     vk_m3d_geom_slot_t *slot = &vk_m3d.geoms[handle];
     void *vb_map = NULL, *ib_map = NULL;
-    const size_t vbytes = (size_t)num_verts * sizeof(*verts);
-    const size_t ibytes = (size_t)num_indices * sizeof(*indices);
 
     if (!VK_M3D_CreateHostBuffer(vk_m3d.ctx, vbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                  &slot->vertex_buffer, &slot->vertex_memory, &vb_map,
@@ -547,10 +649,42 @@ void VK_Mesh3D_Release(r_mesh3d_geom_t geom)
     vk_m3d_geom_slot_t *slot = &vk_m3d.geoms[geom.handle];
     if (!slot->in_use)
         return;
-    if (vk_m3d.ctx->device)
-        vkDeviceWaitIdle(vk_m3d.ctx->device);
-    VK_M3D_DestroyHostBuffer(vk_m3d.ctx, &slot->vertex_buffer, &slot->vertex_memory, NULL, NULL);
-    VK_M3D_DestroyHostBuffer(vk_m3d.ctx, &slot->index_buffer, &slot->index_memory, NULL, NULL);
+
+    // Defer GPU destruction until in-flight frames finish so gameplay releases
+    // avoid stalling the pipeline with vkDeviceWaitIdle.
+    bool queued = false;
+    if (vk_m3d.retired_count < VK_M3D_MAX_RETIRED_GEOMS) {
+        if (vk_m3d.retired_count >= vk_m3d.retired_capacity) {
+            uint32_t next_cap = 0;
+            size_t next_bytes = 0;
+            if (VK_M3D_GrowCap(vk_m3d.retired_capacity, vk_m3d.retired_count + 1u, 32u,
+                               sizeof(*vk_m3d.retired_geoms), &next_cap, &next_bytes)) {
+                vk_m3d_retired_geom_t *next = realloc(vk_m3d.retired_geoms, next_bytes);
+                if (next) {
+                    vk_m3d.retired_geoms = next;
+                    vk_m3d.retired_capacity = next_cap;
+                }
+            }
+        }
+        if (vk_m3d.retired_count < vk_m3d.retired_capacity) {
+            vk_m3d.retired_geoms[vk_m3d.retired_count++] = (vk_m3d_retired_geom_t) {
+                .vertex_buffer = slot->vertex_buffer,
+                .vertex_memory = slot->vertex_memory,
+                .index_buffer = slot->index_buffer,
+                .index_memory = slot->index_memory,
+                .retire_epoch = vk_m3d.upload_epoch + VK_MAX_FRAMES_IN_FLIGHT,
+            };
+            queued = true;
+        }
+    }
+
+    if (!queued) {
+        if (vk_m3d.ctx->device)
+            vkDeviceWaitIdle(vk_m3d.ctx->device);
+        VK_M3D_DrainRetired(vk_m3d.ctx, true);
+        VK_M3D_DestroyHostBuffer(vk_m3d.ctx, &slot->vertex_buffer, &slot->vertex_memory, NULL, NULL);
+        VK_M3D_DestroyHostBuffer(vk_m3d.ctx, &slot->index_buffer, &slot->index_memory, NULL, NULL);
+    }
     memset(slot, 0, sizeof(*slot));
 }
 
@@ -564,19 +698,31 @@ void VK_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
         !verts || !indices || !num_verts || !num_indices)
         return;
 
-    if (vk_m3d.vert_count + num_verts > vk_m3d.vert_capacity) {
-        uint32_t next_cap = max(vk_m3d.vert_capacity ? vk_m3d.vert_capacity * 2u : 4096u,
-                                vk_m3d.vert_count + num_verts);
-        r_mesh3d_vertex_t *next = realloc(vk_m3d.verts, next_cap * sizeof(*next));
+    if (num_verts > UINT32_MAX - vk_m3d.vert_count ||
+        num_indices > UINT32_MAX - vk_m3d.index_count)
+        return;
+
+    uint32_t need_verts = vk_m3d.vert_count + num_verts;
+    if (need_verts > vk_m3d.vert_capacity) {
+        uint32_t next_cap = 0;
+        size_t next_bytes = 0;
+        if (!VK_M3D_GrowCap(vk_m3d.vert_capacity, need_verts, 4096u,
+                            sizeof(*vk_m3d.verts), &next_cap, &next_bytes))
+            return;
+        r_mesh3d_vertex_t *next = realloc(vk_m3d.verts, next_bytes);
         if (!next)
             return;
         vk_m3d.verts = next;
         vk_m3d.vert_capacity = next_cap;
     }
-    if (vk_m3d.index_count + num_indices > vk_m3d.index_capacity) {
-        uint32_t next_cap = max(vk_m3d.index_capacity ? vk_m3d.index_capacity * 2u : 8192u,
-                                vk_m3d.index_count + num_indices);
-        uint32_t *next = realloc(vk_m3d.indices, next_cap * sizeof(*next));
+    uint32_t need_indices = vk_m3d.index_count + num_indices;
+    if (need_indices > vk_m3d.index_capacity) {
+        uint32_t next_cap = 0;
+        size_t next_bytes = 0;
+        if (!VK_M3D_GrowCap(vk_m3d.index_capacity, need_indices, 8192u,
+                            sizeof(*vk_m3d.indices), &next_cap, &next_bytes))
+            return;
+        uint32_t *next = realloc(vk_m3d.indices, next_bytes);
         if (!next)
             return;
         vk_m3d.indices = next;
@@ -623,71 +769,85 @@ void VK_Mesh3D_EndView(void)
 void VK_Mesh3D_RecordUploads(VkCommandBuffer cmd)
 {
     (void)cmd;
-    if (!vk_m3d.initialized || !vk_m3d.ctx || !vk_m3d.cmd_count)
+    if (!vk_m3d.initialized || !vk_m3d.ctx)
         return;
 
     vk_context_t *ctx = vk_m3d.ctx;
+    vk_m3d.upload_epoch++;
+    VK_M3D_DrainRetired(ctx, false);
+
+    if (!vk_m3d.cmd_count)
+        return;
+
     uint32_t slot = ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
     vk_m3d_frame_t *f = &vk_m3d.frames[slot];
 
     if (vk_m3d.vert_count) {
-        size_t need = (size_t)vk_m3d.vert_count * sizeof(r_mesh3d_vertex_t);
-        if (need > f->vb_bytes) {
-            size_t cap = max(need, (size_t)131072u);
-            VK_M3D_DestroyHostBuffer(ctx, &f->vb, &f->vb_mem, &f->vb_mapped, &f->vb_bytes);
-            if (!VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                         &f->vb, &f->vb_mem, &f->vb_mapped, "mesh3d frame vb"))
-                return;
-            f->vb_bytes = cap;
+        size_t need = 0;
+        if (VK_M3D_MulSize((size_t)vk_m3d.vert_count, sizeof(r_mesh3d_vertex_t), &need)) {
+            if (need > f->vb_bytes) {
+                size_t cap = max(need, (size_t)131072u);
+                VK_M3D_DestroyHostBuffer(ctx, &f->vb, &f->vb_mem, &f->vb_mapped, &f->vb_bytes);
+                if (VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                            &f->vb, &f->vb_mem, &f->vb_mapped, "mesh3d frame vb"))
+                    f->vb_bytes = cap;
+            }
+            if (f->vb_mapped && f->vb_bytes >= need)
+                memcpy(f->vb_mapped, vk_m3d.verts, need);
         }
-        memcpy(f->vb_mapped, vk_m3d.verts, need);
     }
 
     if (vk_m3d.index_count) {
-        size_t need = (size_t)vk_m3d.index_count * sizeof(uint32_t);
-        if (need > f->ib_bytes) {
-            size_t cap = max(need, (size_t)65536u);
-            VK_M3D_DestroyHostBuffer(ctx, &f->ib, &f->ib_mem, &f->ib_mapped, &f->ib_bytes);
-            if (!VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                         &f->ib, &f->ib_mem, &f->ib_mapped, "mesh3d frame ib"))
-                return;
-            f->ib_bytes = cap;
+        size_t need = 0;
+        if (VK_M3D_MulSize((size_t)vk_m3d.index_count, sizeof(uint32_t), &need)) {
+            if (need > f->ib_bytes) {
+                size_t cap = max(need, (size_t)65536u);
+                VK_M3D_DestroyHostBuffer(ctx, &f->ib, &f->ib_mem, &f->ib_mapped, &f->ib_bytes);
+                if (VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                            &f->ib, &f->ib_mem, &f->ib_mapped, "mesh3d frame ib"))
+                    f->ib_bytes = cap;
+            }
+            if (f->ib_mapped && f->ib_bytes >= need)
+                memcpy(f->ib_mapped, vk_m3d.indices, need);
         }
-        memcpy(f->ib_mapped, vk_m3d.indices, need);
     }
 
     if (vk_m3d.ubo_count) {
-        size_t need = (size_t)vk_m3d.ubo_count * (size_t)vk_m3d.ubo_stride;
-        if (need > f->ubo_bytes) {
-            size_t cap = max(need, (size_t)vk_m3d.ubo_stride * 256u);
-            VK_M3D_DestroyHostBuffer(ctx, &f->ubo, &f->ubo_mem, &f->ubo_mapped, &f->ubo_bytes);
-            if (!VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                         &f->ubo, &f->ubo_mem, &f->ubo_mapped, "mesh3d frame ubo"))
-                return;
-            f->ubo_bytes = cap;
+        size_t need = 0;
+        if (VK_M3D_MulSize((size_t)vk_m3d.ubo_count, (size_t)vk_m3d.ubo_stride, &need)) {
+            if (need > f->ubo_bytes) {
+                size_t cap = max(need, (size_t)vk_m3d.ubo_stride * 256u);
+                VK_M3D_DestroyHostBuffer(ctx, &f->ubo, &f->ubo_mem, &f->ubo_mapped, &f->ubo_bytes);
+                if (VK_M3D_CreateHostBuffer(ctx, cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                            &f->ubo, &f->ubo_mem, &f->ubo_mapped, "mesh3d frame ubo")) {
+                    f->ubo_bytes = cap;
 
-            VkDescriptorBufferInfo bi = {
-                .buffer = f->ubo,
-                .offset = 0,
-                .range = sizeof(vk_m3d_ubo_t),
-            };
-            VkWriteDescriptorSet w = {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = f->ubo_set,
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-                .pBufferInfo = &bi,
-            };
-            vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
+                    VkDescriptorBufferInfo bi = {
+                        .buffer = f->ubo,
+                        .offset = 0,
+                        .range = sizeof(vk_m3d_ubo_t),
+                    };
+                    VkWriteDescriptorSet w = {
+                        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .dstSet = f->ubo_set,
+                        .dstBinding = 0,
+                        .descriptorCount = 1,
+                        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                        .pBufferInfo = &bi,
+                    };
+                    vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
+                }
+            }
+            if (f->ubo_mapped && f->ubo_bytes >= need) {
+                byte *dst = (byte *)f->ubo_mapped;
+                for (uint32_t i = 0; i < vk_m3d.ubo_count; i++)
+                    memcpy(dst + (size_t)i * vk_m3d.ubo_stride, &vk_m3d.ubos[i], sizeof(vk_m3d_ubo_t));
+            }
         }
-        byte *dst = (byte *)f->ubo_mapped;
-        for (uint32_t i = 0; i < vk_m3d.ubo_count; i++)
-            memcpy(dst + (size_t)i * vk_m3d.ubo_stride, &vk_m3d.ubos[i], sizeof(vk_m3d_ubo_t));
     }
 }
 
-static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
+static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool in_scene_pass)
 {
     vk_context_t *ctx = vk_m3d.ctx;
     if (!ctx || !ctx->device || !vk_m3d.swapchain_ready)
@@ -705,16 +865,31 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
     uint32_t dt = (flags & R_M3D_DEPTH_TEST) ? 1u : 0u;
     uint32_t dw = (flags & R_M3D_DEPTH_WRITE) ? 1u : 0u;
     uint32_t lines = (flags & R_M3D_LINES) ? 1u : 0u;
-    uint32_t ms = multisampled_scene ? 1u : 0u;
 
-    uint32_t key = blend | (cull << 2) | (dt << 4) | (dw << 5) | (lines << 6) | (ms << 7);
-
-    for (uint32_t i = 0; i < vk_m3d.pipeline_count; i++) {
-        if (vk_m3d.pipelines[i].key == key)
-            return vk_m3d.pipelines[i].pipeline;
+    uint32_t pass_mode = 0u;
+    VkRenderPass target_pass = ctx->presentation_render_pass;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    uint32_t color_att_count = 1u;
+    if (in_scene_pass) {
+        if (ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
+            ctx->scene_single_sample_active &&
+            ctx->scene_single_sample_render_pass) {
+            pass_mode = 2u;
+            target_pass = ctx->scene_single_sample_render_pass;
+        } else {
+            pass_mode = 1u;
+            target_pass = ctx->scene_render_pass;
+            samples = ctx->scene_samples;
+            if (ctx->scene_bloom_mrt_active)
+                color_att_count = 2u;
+        }
     }
-    if (vk_m3d.pipeline_count >= VK_M3D_MAX_PIPELINES)
+    if (!target_pass)
         return VK_NULL_HANDLE;
+
+    uint32_t idx = (((((pass_mode * 2u + lines) * 2u + dw) * 2u + dt) * 3u + cull) * 4u + blend);
+    if (vk_m3d.pipelines[idx])
+        return vk_m3d.pipelines[idx];
 
     VkPipelineShaderStageCreateInfo stages[2] = {
         {
@@ -777,7 +952,7 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
 
     VkPipelineMultisampleStateCreateInfo ms_state = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = ms ? ctx->scene_samples : VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = samples,
     };
 
     VkPipelineDepthStencilStateCreateInfo ds = {
@@ -787,32 +962,38 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
         .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
     };
 
-    VkPipelineColorBlendAttachmentState cba = {
-        .blendEnable = blend ? VK_TRUE : VK_FALSE,
-        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
-        .colorBlendOp = VK_BLEND_OP_ADD,
-        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-        .alphaBlendOp = VK_BLEND_OP_ADD,
-        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    VkPipelineColorBlendAttachmentState cba[2] = {
+        {
+            .blendEnable = blend ? VK_TRUE : VK_FALSE,
+            .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
+            .colorBlendOp = VK_BLEND_OP_ADD,
+            .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            .alphaBlendOp = VK_BLEND_OP_ADD,
+            .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+        },
+        {
+            .blendEnable = VK_FALSE,
+            .colorWriteMask = 0,
+        },
     };
     if (blend == 1) {
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     } else if (blend == 2) {
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     } else if (blend == 3) {
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cba[0].srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        cba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
     }
 
     VkPipelineColorBlendStateCreateInfo cb = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1,
-        .pAttachments = &cba,
+        .attachmentCount = color_att_count,
+        .pAttachments = cba,
     };
 
     VkDynamicState dyn_states[2] = {
@@ -838,8 +1019,7 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
         .pColorBlendState = &cb,
         .pDynamicState = &dyn,
         .layout = vk_m3d.pipeline_layout,
-        .renderPass = (ms || ctx->scene_bloom_mrt_active) ? ctx->scene_render_pass
-                                                          : ctx->presentation_render_pass,
+        .renderPass = target_pass,
         .subpass = 0,
     };
 
@@ -847,14 +1027,12 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
     if (vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pci, NULL, &pipe) != VK_SUCCESS)
         return VK_NULL_HANDLE;
 
-    vk_m3d.pipelines[vk_m3d.pipeline_count].key = key;
-    vk_m3d.pipelines[vk_m3d.pipeline_count].pipeline = pipe;
-    vk_m3d.pipeline_count++;
+    vk_m3d.pipelines[idx] = pipe;
     return pipe;
 }
 
 void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
-                         bool multisampled_scene, uint32_t cmd_index)
+                         bool in_scene_pass, uint32_t cmd_index)
 {
     if (!vk_m3d.initialized || !vk_m3d.ctx || !extent || cmd_index >= vk_m3d.cmd_count)
         return;
@@ -934,7 +1112,14 @@ void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
     if (!f->ubo || !f->ubo_set || c->ubo_index >= vk_m3d.ubo_count)
         return;
 
-    VkPipeline pipe = VK_M3D_GetPipeline(c->flags, multisampled_scene);
+    size_t dyn_ofs_sz = 0;
+    if (!VK_M3D_MulSize((size_t)c->ubo_index, (size_t)vk_m3d.ubo_stride, &dyn_ofs_sz) ||
+        dyn_ofs_sz > UINT32_MAX ||
+        dyn_ofs_sz + sizeof(vk_m3d_ubo_t) > f->ubo_bytes)
+        return;
+    uint32_t dyn_ofs = (uint32_t)dyn_ofs_sz;
+
+    VkPipeline pipe = VK_M3D_GetPipeline(c->flags, in_scene_pass);
     if (!pipe)
         return;
 
@@ -943,28 +1128,59 @@ void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
     if (!tex0 || !tex1)
         return;
 
-    VkDescriptorSet sets[3] = { f->ubo_set, tex0, tex1 };
-    uint32_t dyn_ofs = c->ubo_index * vk_m3d.ubo_stride;
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            vk_m3d.pipeline_layout, 0, 3, sets, 1, &dyn_ofs);
-
-    VkDeviceSize offset = 0;
+    VkBuffer draw_vb = VK_NULL_HANDLE;
+    VkBuffer draw_ib = VK_NULL_HANDLE;
+    uint32_t draw_index_count = 0;
+    uint32_t draw_first_index = 0;
     if (c->kind == VK_M3D_CMD_DRAW_COMPILED) {
         if (!c->geom_handle || c->geom_handle >= vk_m3d.geom_capacity)
             return;
         const vk_m3d_geom_slot_t *g = &vk_m3d.geoms[c->geom_handle];
         if (!g->in_use || !g->vertex_buffer || !g->index_buffer)
             return;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer, &offset);
-        vkCmdBindIndexBuffer(cmd, g->index_buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, g->num_indices, 1, 0, 0, 0);
+        draw_vb = g->vertex_buffer;
+        draw_ib = g->index_buffer;
+        draw_index_count = g->num_indices;
     } else if (c->kind == VK_M3D_CMD_DRAW_IMMEDIATE) {
-        if (!f->vb || !f->ib)
+        size_t need_vb = 0, need_ib = 0;
+        if (!f->vb || !f->ib ||
+            c->first_index > vk_m3d.index_count ||
+            c->index_count > vk_m3d.index_count - c->first_index ||
+            !VK_M3D_MulSize((size_t)vk_m3d.vert_count, sizeof(r_mesh3d_vertex_t), &need_vb) ||
+            !VK_M3D_MulSize((size_t)(c->first_index + c->index_count), sizeof(uint32_t), &need_ib) ||
+            need_vb > f->vb_bytes || need_ib > f->ib_bytes)
             return;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &f->vb, &offset);
-        vkCmdBindIndexBuffer(cmd, f->ib, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, c->index_count, 1, c->first_index, 0, 0);
+        draw_vb = f->vb;
+        draw_ib = f->ib;
+        draw_index_count = c->index_count;
+        draw_first_index = c->first_index;
+    } else {
+        return;
     }
+
+    if (pipe != vk_m3d.bound_pipeline) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vk_m3d.bound_pipeline = pipe;
+    }
+    if (f->ubo_set != vk_m3d.bound_ubo_set || dyn_ofs != vk_m3d.bound_dyn_ofs ||
+        tex0 != vk_m3d.bound_tex0 || tex1 != vk_m3d.bound_tex1) {
+        VkDescriptorSet sets[3] = { f->ubo_set, tex0, tex1 };
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_m3d.pipeline_layout, 0, 3, sets, 1, &dyn_ofs);
+        vk_m3d.bound_ubo_set = f->ubo_set;
+        vk_m3d.bound_dyn_ofs = dyn_ofs;
+        vk_m3d.bound_tex0 = tex0;
+        vk_m3d.bound_tex1 = tex1;
+    }
+
+    VkDeviceSize offset = 0;
+    if (draw_vb != vk_m3d.bound_vb) {
+        vkCmdBindVertexBuffers(cmd, 0, 1, &draw_vb, &offset);
+        vk_m3d.bound_vb = draw_vb;
+    }
+    if (draw_ib != vk_m3d.bound_ib) {
+        vkCmdBindIndexBuffer(cmd, draw_ib, 0, VK_INDEX_TYPE_UINT32);
+        vk_m3d.bound_ib = draw_ib;
+    }
+    vkCmdDrawIndexed(cmd, draw_index_count, 1, draw_first_index, 0, 0);
 }

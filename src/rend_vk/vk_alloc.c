@@ -15,6 +15,25 @@ the Free Software Foundation; either version 2 of the License, or
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+typedef CRITICAL_SECTION vk_alloc_mutex_t;
+static inline void vk_alloc_mutex_init(vk_alloc_mutex_t *m) { InitializeCriticalSection(m); }
+static inline void vk_alloc_mutex_destroy(vk_alloc_mutex_t *m) { DeleteCriticalSection(m); }
+static inline void vk_alloc_mutex_lock(vk_alloc_mutex_t *m) { EnterCriticalSection(m); }
+static inline void vk_alloc_mutex_unlock(vk_alloc_mutex_t *m) { LeaveCriticalSection(m); }
+#else
+#include <pthread.h>
+typedef pthread_mutex_t vk_alloc_mutex_t;
+static inline void vk_alloc_mutex_init(vk_alloc_mutex_t *m) { pthread_mutex_init(m, NULL); }
+static inline void vk_alloc_mutex_destroy(vk_alloc_mutex_t *m) { pthread_mutex_destroy(m); }
+static inline void vk_alloc_mutex_lock(vk_alloc_mutex_t *m) { pthread_mutex_lock(m); }
+static inline void vk_alloc_mutex_unlock(vk_alloc_mutex_t *m) { pthread_mutex_unlock(m); }
+#endif
+
 #define VK_ALLOC_DEVICE_BLOCK_SIZE_DEFAULT (32ULL * 1024ULL * 1024ULL)
 #define VK_ALLOC_HOST_BLOCK_SIZE_DEFAULT   (16ULL * 1024ULL * 1024ULL)
 #define VK_ALLOC_DEVICE_BLOCK_SIZE_SMALL   (8ULL * 1024ULL * 1024ULL)
@@ -55,6 +74,7 @@ typedef struct vk_alloc_table_s {
 } vk_alloc_table_t;
 
 struct vk_allocator_s {
+    vk_alloc_mutex_t mutex;
     VkPhysicalDeviceMemoryProperties mem_props;
     vk_alloc_block_t *blocks;
     uint32_t block_count;
@@ -406,6 +426,7 @@ bool VK_Alloc_Init(vk_context_t *ctx)
         Com_SetLastError("Vulkan allocator: out of memory");
         return false;
     }
+    vk_alloc_mutex_init(&alloc->mutex);
     vkGetPhysicalDeviceMemoryProperties(ctx->physical_device, &alloc->mem_props);
     const bool constrained =
         (sizeof(void *) <= 4) ||
@@ -435,16 +456,13 @@ void VK_Alloc_Shutdown(vk_context_t *ctx)
     free(alloc->buffer_table.entries);
     free(alloc->image_table.entries);
     free(alloc->blocks);
+    vk_alloc_mutex_destroy(&alloc->mutex);
     free(alloc);
     ctx->allocator = NULL;
 }
 
-uint32_t VK_Alloc_Trim(vk_context_t *ctx)
+static uint32_t VK_Alloc_TrimLocked(vk_context_t *ctx)
 {
-    if (!ctx || !ctx->allocator) {
-        return 0;
-    }
-
     vk_allocator_t *alloc = ctx->allocator;
     uint32_t freed = 0;
     for (uint32_t i = 0; i < alloc->block_count; ++i) {
@@ -463,6 +481,17 @@ uint32_t VK_Alloc_Trim(vk_context_t *ctx)
         VK_Alloc_DestroyBlock(ctx, block);
         freed++;
     }
+    return freed;
+}
+
+uint32_t VK_Alloc_Trim(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->allocator) {
+        return 0;
+    }
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
+    uint32_t freed = VK_Alloc_TrimLocked(ctx);
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
     return freed;
 }
 
@@ -515,7 +544,7 @@ static uint32_t VK_Alloc_CreateBlockWithStepDown(vk_context_t *ctx,
     }
 
     // Step 1: reclaim idle pooled blocks before retrying.
-    if (VK_Alloc_Trim(ctx) > 0) {
+    if (VK_Alloc_TrimLocked(ctx) > 0) {
         block_index = VK_Alloc_CreateBlock(ctx, mem_type, attempt,
                                            is_image, host_visible,
                                            dedicated, what);
@@ -568,9 +597,12 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
     }
 
     vk_allocator_t *alloc = ctx->allocator;
+    vk_alloc_mutex_lock(&alloc->mutex);
+
     uint32_t mem_type = VK_Alloc_FindMemoryType(
         alloc, requirements->memoryTypeBits, properties);
     if (mem_type == UINT32_MAX) {
+        vk_alloc_mutex_unlock(&alloc->mutex);
         Com_SetLastError(va("Vulkan allocator: no memory type for %s",
                             what ? what : "resource"));
         return false;
@@ -584,6 +616,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
 
     if (!dedicated && VK_Alloc_TryExistingBlocks(alloc, mem_type, is_image, host_visible,
                                                  requirements->size, align, out_alloc)) {
+        vk_alloc_mutex_unlock(&alloc->mutex);
         return true;
     }
 
@@ -605,6 +638,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
                                                          fb_host_visible, requirements->size,
                                                          align, out_alloc)) {
                 alloc->oom_fallback_count++;
+                vk_alloc_mutex_unlock(&alloc->mutex);
                 Com_MemBudget_NoteOOMFallback("vulkan-sysram-fallback");
                 return true;
             }
@@ -620,16 +654,23 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
     }
 
     if (block_index == UINT32_MAX) {
+        vk_alloc_mutex_unlock(&alloc->mutex);
         return false;
     }
 
     vk_alloc_block_t *block = &alloc->blocks[block_index];
     VkDeviceSize offset = 0;
     if (!VK_Alloc_TryBlock(block, requirements->size, align, &offset)) {
+        if (alloc->live_allocated_bytes >= (uint64_t)block->size) {
+            alloc->live_allocated_bytes -= (uint64_t)block->size;
+        } else {
+            alloc->live_allocated_bytes = 0;
+        }
         VK_Alloc_DestroyBlock(ctx, block);
         if (alloc->live_vk_blocks) {
             alloc->live_vk_blocks--;
         }
+        vk_alloc_mutex_unlock(&alloc->mutex);
         return false;
     }
 
@@ -639,24 +680,17 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
     out_alloc->mapped = block->mapped ? (byte *)block->mapped + offset : NULL;
     out_alloc->block_index = block_index;
     out_alloc->valid = true;
+    vk_alloc_mutex_unlock(&alloc->mutex);
     return true;
 }
 
-void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
+static void VK_Alloc_FreeLocked(vk_context_t *ctx, vk_allocation_t *allocation)
 {
-    if (!allocation || !allocation->valid) {
-        if (allocation) {
-            memset(allocation, 0, sizeof(*allocation));
-        }
-        return;
-    }
-    if (!ctx || !ctx->allocator ||
-        allocation->block_index >= ctx->allocator->block_count) {
+    vk_allocator_t *alloc = ctx->allocator;
+    if (allocation->block_index >= alloc->block_count) {
         memset(allocation, 0, sizeof(*allocation));
         return;
     }
-
-    vk_allocator_t *alloc = ctx->allocator;
     vk_alloc_block_t *block = &alloc->blocks[allocation->block_index];
     if (!block->in_use || block->memory != allocation->memory) {
         memset(allocation, 0, sizeof(*allocation));
@@ -752,12 +786,32 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
         block->free_spans[insert_pos].offset = start;
         block->free_spans[insert_pos].size = size;
         block->free_span_count++;
+    } else {
+        /* Span was not inserted on OOM; do not advertise an unreachable max_free_span_size. */
+        resulting_span_size = 0;
     }
     if (resulting_span_size > block->max_free_span_size) {
         block->max_free_span_size = resulting_span_size;
     }
 
     memset(allocation, 0, sizeof(*allocation));
+}
+
+void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
+{
+    if (!allocation || !allocation->valid) {
+        if (allocation) {
+            memset(allocation, 0, sizeof(*allocation));
+        }
+        return;
+    }
+    if (!ctx || !ctx->allocator) {
+        memset(allocation, 0, sizeof(*allocation));
+        return;
+    }
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
+    VK_Alloc_FreeLocked(ctx, allocation);
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
 }
 
 bool VK_Alloc_BindBuffer(vk_context_t *ctx,
@@ -814,11 +868,7 @@ bool VK_Alloc_BindImage(vk_context_t *ctx,
     return true;
 }
 
-#if defined(_WIN64) || defined(__LP64__) || (defined(__x86_64__) && !defined(__ILP32__))
-#define VK_HANDLE_KEY(h) ((uint64_t)(uintptr_t)(h))
-#else
-#define VK_HANDLE_KEY(h) ((uint64_t)(h))
-#endif
+#define VK_HANDLE_KEY(h) VK_HandleU64(h)
 
 bool VK_Alloc_BindBufferTracked(vk_context_t *ctx,
                                 VkBuffer buffer,
@@ -836,9 +886,14 @@ bool VK_Alloc_BindBufferTracked(vk_context_t *ctx,
                              out_mapped ? &mapped : NULL, what)) {
         return false;
     }
-    if (!VK_Alloc_TableInsert(&ctx->allocator->buffer_table, VK_HANDLE_KEY(buffer),
-                              &alloc)) {
-        VK_Alloc_Free(ctx, &alloc);
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
+    bool inserted = VK_Alloc_TableInsert(&ctx->allocator->buffer_table,
+                                         VK_HANDLE_KEY(buffer), &alloc);
+    if (!inserted) {
+        VK_Alloc_FreeLocked(ctx, &alloc);
+    }
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
+    if (!inserted) {
         Com_SetLastError("Vulkan allocator: out of memory for buffer tracking table");
         return false;
     }
@@ -856,11 +911,13 @@ void VK_Alloc_FreeBuffer(vk_context_t *ctx, VkBuffer buffer)
     if (!ctx || !ctx->allocator || !buffer) {
         return;
     }
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
     vk_allocation_t alloc;
     if (VK_Alloc_TableRemove(&ctx->allocator->buffer_table,
                              VK_HANDLE_KEY(buffer), &alloc)) {
-        VK_Alloc_Free(ctx, &alloc);
+        VK_Alloc_FreeLocked(ctx, &alloc);
     }
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
 }
 
 bool VK_Alloc_BindImageTracked(vk_context_t *ctx,
@@ -876,9 +933,14 @@ bool VK_Alloc_BindImageTracked(vk_context_t *ctx,
     if (!VK_Alloc_BindImage(ctx, image, properties, &alloc, what)) {
         return false;
     }
-    if (!VK_Alloc_TableInsert(&ctx->allocator->image_table, VK_HANDLE_KEY(image),
-                              &alloc)) {
-        VK_Alloc_Free(ctx, &alloc);
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
+    bool inserted = VK_Alloc_TableInsert(&ctx->allocator->image_table,
+                                         VK_HANDLE_KEY(image), &alloc);
+    if (!inserted) {
+        VK_Alloc_FreeLocked(ctx, &alloc);
+    }
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
+    if (!inserted) {
         Com_SetLastError("Vulkan allocator: out of memory for image tracking table");
         return false;
     }
@@ -893,11 +955,13 @@ void VK_Alloc_FreeImage(vk_context_t *ctx, VkImage image)
     if (!ctx || !ctx->allocator || !image) {
         return;
     }
+    vk_alloc_mutex_lock(&ctx->allocator->mutex);
     vk_allocation_t alloc;
     if (VK_Alloc_TableRemove(&ctx->allocator->image_table,
                              VK_HANDLE_KEY(image), &alloc)) {
-        VK_Alloc_Free(ctx, &alloc);
+        VK_Alloc_FreeLocked(ctx, &alloc);
     }
+    vk_alloc_mutex_unlock(&ctx->allocator->mutex);
 }
 
 uint32_t VK_Alloc_GetTotalVkAllocations(const vk_context_t *ctx)
@@ -926,6 +990,7 @@ uint32_t VK_Alloc_ReclaimIdleBlocks(vk_context_t *ctx, uint64_t now_ms, uint64_t
         return 0;
     }
     vk_allocator_t *alloc = ctx->allocator;
+    vk_alloc_mutex_lock(&alloc->mutex);
     uint32_t reclaimed = 0;
     for (uint32_t i = 0; i < alloc->block_count; ++i) {
         vk_alloc_block_t *block = &alloc->blocks[i];
@@ -946,6 +1011,7 @@ uint32_t VK_Alloc_ReclaimIdleBlocks(vk_context_t *ctx, uint64_t now_ms, uint64_t
             reclaimed++;
         }
     }
+    vk_alloc_mutex_unlock(&alloc->mutex);
     return reclaimed;
 }
 

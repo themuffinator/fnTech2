@@ -565,7 +565,13 @@ static int entpriocmp(const void *p1, const void *p2)
     float dist_b = DistanceSquared(b->s.origin, clientorg);
     if (dist_a > dist_b)
         return 1;
-    return -1;
+    if (dist_a < dist_b)
+        return -1;
+    if (a->s.number > b->s.number)
+        return 1;
+    if (a->s.number < b->s.number)
+        return -1;
+    return 0;
 }
 
 static int entnumcmp(const void *p1, const void *p2)

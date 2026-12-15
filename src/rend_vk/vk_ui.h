@@ -49,6 +49,7 @@ bool VK_UI_ImageHasStorageUsage(qhandle_t pic);
 VkFormat VK_UI_GetImageFormat(qhandle_t pic);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
 void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
+void VK_UI_AttachLightmapCompanion(qhandle_t base_handle, int width, int height, const byte *rgba);
 void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
                           int opt_w, int opt_h,
                           surfflags_t surf_flags, int step_id);

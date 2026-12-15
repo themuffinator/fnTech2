@@ -955,7 +955,8 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
     if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
-        draw_skin < &r_images[MAX_RIMAGES]) {
+        draw_skin < &r_images[MAX_RIMAGES] && draw_skin->mip_touch_frame != glr.drawframe) {
+        ((image_t *)draw_skin)->mip_touch_frame = glr.drawframe;
         float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
                          ? 16.0f
                          : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
@@ -1072,7 +1073,8 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
     if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
-        draw_skin < &r_images[MAX_RIMAGES]) {
+        draw_skin < &r_images[MAX_RIMAGES] && draw_skin->mip_touch_frame != glr.drawframe) {
+        ((image_t *)draw_skin)->mip_touch_frame = glr.drawframe;
         float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
                          ? 16.0f
                          : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
@@ -1801,7 +1803,8 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
 
     GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
     if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
-        draw_skin < &r_images[MAX_RIMAGES]) {
+        draw_skin < &r_images[MAX_RIMAGES] && draw_skin->mip_touch_frame != glr.drawframe) {
+        ((image_t *)draw_skin)->mip_touch_frame = glr.drawframe;
         float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
                          ? 16.0f
                          : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);

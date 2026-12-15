@@ -119,6 +119,7 @@ static cvar_t   *s_enable;
 static cvar_t   *s_auto_focus;
 
 static uint64_t s_lru_seq_counter;
+static size_t   s_resident_sfx_bytes;
 static size_t   s_peak_sfx_bytes;
 static unsigned s_evicted_count;
 static unsigned s_trim_count;
@@ -170,6 +171,11 @@ static void S_EvictSfxCacheOnly(sfx_t *sfx)
 {
     if (!sfx || !sfx->cache)
         return;
+    size_t sz = (size_t)sfx->cache->size;
+    if (s_resident_sfx_bytes >= sz)
+        s_resident_sfx_bytes -= sz;
+    else
+        s_resident_sfx_bytes = 0;
     if (s_started && s_api && s_api->delete_sfx)
         s_api->delete_sfx(sfx);
     Z_Free(sfx->cache);
@@ -177,7 +183,7 @@ static void S_EvictSfxCacheOnly(sfx_t *sfx)
     sfx->error = Q_ERR_SUCCESS;
 }
 
-static size_t S_EnforceAudioBudget(bool aggressive_trim)
+static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_sfx)
 {
     if (!s_started || num_sfx <= 0)
         return 0;
@@ -186,7 +192,41 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim)
     int budget_mb = s_memoryBudgetMB ? s_memoryBudgetMB->integer : 64;
     size_t target = S_AudioBudget_EffectiveTargetBytes(budget_mb, pressure, aggressive_trim);
 
-    s_budget_item_t items[MAX_SFX];
+    if (s_resident_sfx_bytes > s_peak_sfx_bytes)
+        s_peak_sfx_bytes = s_resident_sfx_bytes;
+
+    /* Fast O(1) path: under budget and not forced to trim all idle samples. */
+    bool evict_all_idle = aggressive_trim && target == 0;
+    if (!evict_all_idle && (target == 0 || s_resident_sfx_bytes <= target))
+        return 0;
+
+    /* Mark in-use sfx slots in O(channels + pendingplays) instead of O(sfx * (channels + pending)). */
+    uint8_t in_use_bits[(MAX_SFX + 7) / 8];
+    memset(in_use_bits, 0, sizeof(in_use_bits));
+    if (protected_sfx && protected_sfx >= known_sfx && protected_sfx < known_sfx + num_sfx) {
+        int idx = (int)(protected_sfx - known_sfx);
+        in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+    }
+    if (s_channels) {
+        for (int i = 0; i < s_numchannels; i++) {
+            const sfx_t *cs = s_channels[i].sfx;
+            if (cs && cs >= known_sfx && cs < known_sfx + num_sfx) {
+                int idx = (int)(cs - known_sfx);
+                in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+            }
+        }
+    }
+    playsound_t *ps;
+    LIST_FOR_EACH(playsound_t, ps, &s_pendingplays, entry) {
+        const sfx_t *cs = ps->sfx;
+        if (cs && cs >= known_sfx && cs < known_sfx + num_sfx) {
+            int idx = (int)(cs - known_sfx);
+            in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+        }
+    }
+
+    s_budget_item_t *items = Z_Malloc((size_t)num_sfx * sizeof(*items));
+    int *evict_slots = Z_Malloc((size_t)num_sfx * sizeof(*evict_slots));
     size_t nitems = 0;
     size_t total_resident = 0;
 
@@ -199,35 +239,37 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim)
         items[nitems].slot_index = i;
         items[nitems].bytes = sz;
         items[nitems].last_used_seq = sfx->last_used_seq;
-        items[nitems].in_use = S_IsSfxInUse(sfx);
+        items[nitems].in_use = ((in_use_bits[i >> 3] & (1u << (i & 7))) != 0);
         items[nitems].prior_level = (sfx->registration_sequence != s_registration_sequence);
         nitems++;
     }
 
+    s_resident_sfx_bytes = total_resident;
     if (total_resident > s_peak_sfx_bytes)
         s_peak_sfx_bytes = total_resident;
 
-    if (nitems == 0)
-        return 0;
-
-    int evict_slots[MAX_SFX];
     size_t freed_bytes = 0;
-    size_t n_evict = S_AudioBudget_SelectEvictions(items, nitems, target,
-                                                   aggressive_trim && target == 0,
-                                                   evict_slots, nitems, &freed_bytes);
-    for (size_t k = 0; k < n_evict; k++) {
-        int idx = evict_slots[k];
-        if (idx >= 0 && idx < num_sfx) {
-            S_EvictSfxCacheOnly(&known_sfx[idx]);
-            s_evicted_count++;
+    if (nitems > 0) {
+        size_t n_evict = S_AudioBudget_SelectEvictions(items, nitems, target,
+                                                       evict_all_idle,
+                                                       evict_slots, nitems, &freed_bytes);
+        for (size_t k = 0; k < n_evict; k++) {
+            int idx = evict_slots[k];
+            if (idx >= 0 && idx < num_sfx) {
+                S_EvictSfxCacheOnly(&known_sfx[idx]);
+                s_evicted_count++;
+            }
+        }
+        if (n_evict > 0) {
+            s_trim_count++;
+            Com_DPrintf("Sound budget: evicted %zu idle sample(s) (%.2f MiB freed, budget=%zu MiB)\n",
+                        n_evict, (double)freed_bytes / (1024.0 * 1024.0),
+                        target / (1024u * 1024u));
         }
     }
-    if (n_evict > 0) {
-        s_trim_count++;
-        Com_DPrintf("Sound budget: evicted %zu idle sample(s) (%.2f MiB freed, budget=%zu MiB)\n",
-                    n_evict, (double)freed_bytes / (1024.0 * 1024.0),
-                    target / (1024u * 1024u));
-    }
+
+    Z_Free(evict_slots);
+    Z_Free(items);
     return freed_bytes;
 }
 
@@ -237,14 +279,20 @@ void S_OnSfxCached(sfx_t *sfx)
         return;
     sfx->last_used_ms = Sys_Milliseconds();
     sfx->last_used_seq = ++s_lru_seq_counter;
-    S_EnforceAudioBudget(false);
+    if (sfx->cache) {
+        s_resident_sfx_bytes += (size_t)sfx->cache->size;
+        if (s_resident_sfx_bytes > s_peak_sfx_bytes)
+            s_peak_sfx_bytes = s_resident_sfx_bytes;
+    }
+    if (!s_registering)
+        S_EnforceAudioBudget(false, sfx);
 }
 
 void S_TrimMemory(bool aggressive)
 {
     if (!s_started)
         return;
-    size_t freed = S_EnforceAudioBudget(aggressive);
+    size_t freed = S_EnforceAudioBudget(aggressive, NULL);
     if (aggressive) {
         Com_Printf("Sound memory trim: freed %.2f MiB of idle samples (active voices preserved).\n",
                    (double)freed / (1024.0 * 1024.0));
@@ -384,6 +432,7 @@ void S_Init(void)
                                 (sizeof(void *) <= 4) ? "32" : "64",
                                 CVAR_ARCHIVE);
     s_lru_seq_counter = 0;
+    s_resident_sfx_bytes = 0;
     s_peak_sfx_bytes = 0;
     s_evicted_count = 0;
     s_trim_count = 0;
@@ -411,6 +460,7 @@ void S_Init(void)
 #endif
 
     if (s_started == SS_NOT) {
+        S_Subtitles_Shutdown();
         Z_Free(s_channels);
         s_channels = NULL;
         s_maxchannels = 0;
@@ -449,6 +499,13 @@ fail:
 static void S_FreeSound(sfx_t *sfx)
 {
     S_SfxHashRemove((int)(sfx - known_sfx), sfx->name);
+    if (sfx->cache) {
+        size_t sz = (size_t)sfx->cache->size;
+        if (s_resident_sfx_bytes >= sz)
+            s_resident_sfx_bytes -= sz;
+        else
+            s_resident_sfx_bytes = 0;
+    }
     if (s_started && s_api->delete_sfx)
         s_api->delete_sfx(sfx);
     Z_Free(sfx->cache);
@@ -469,6 +526,7 @@ void S_FreeAllSounds(void)
     }
 
     num_sfx = 0;
+    s_resident_sfx_bytes = 0;
     S_SfxHashReset();
 }
 
@@ -791,7 +849,7 @@ void S_EndRegistration(void)
         s_api->end_registration();
 
     S_Subtitles_OnRegistrationEnd();
-    S_EnforceAudioBudget(false);
+    S_EnforceAudioBudget(false, NULL);
 
     {
         uint64_t total_audio = 0;
@@ -928,7 +986,15 @@ void S_IssuePlaysound(playsound_t *ps)
     ps->sfx->last_used_seq = ++s_lru_seq_counter;
 
     bool caption_dialogue = false;
-    float est_dur = (sc->length > 0) ? ((float)sc->length * 0.001f) : 2.0f;
+    float est_dur = 2.0f;
+    if (sc->length > 0) {
+        if (s_started == SS_DMA) {
+            int sr = S_GetSampleRate();
+            est_dur = (sr > 0) ? ((float)sc->length / (float)sr) : 2.0f;
+        } else {
+            est_dur = (float)sc->length * 0.001f;
+        }
+    }
     S_Subtitles_OnSoundPlayed(ps->sfx->name, est_dur, &caption_dialogue);
 
     s_sound_bus_t bus = (s_sound_bus_t)ps->bus;

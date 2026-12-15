@@ -91,6 +91,7 @@ typedef struct image_s {
     float           sl, sh, tl, th;
     float           aspect;
     uint64_t        last_modified;
+    uint32_t        mip_touch_frame; // per-frame R_MipStream_Touch dedup (PERF-13)
     bool            bindless_locked; // ARB_bindless_texture handle created (PERF-09)
 } image_t;
 

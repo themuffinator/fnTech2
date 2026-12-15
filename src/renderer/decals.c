@@ -492,7 +492,8 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
 
             /* Avoid duplicate projection onto the same face within the same impact call. */
             bool dup = false;
-            for (uint32_t k = 0; k < (uint32_t)(*emitted); k++) {
+            const uint32_t check_n = min((uint32_t)(*emitted), r_decal_state.ring_capacity);
+            for (uint32_t k = 0; k < check_n; k++) {
                 uint32_t prev_slot = (r_decal_state.ring_head + r_decal_state.ring_capacity - 1u - k) %
                                      r_decal_state.ring_capacity;
                 if (r_decal_state.ring[prev_slot].face_index == face_idx &&
@@ -561,6 +562,8 @@ void R_Decals_Add(const vec3_t origin, const vec3_t normal, float radius,
                               : R_DECAL_DEFAULT_MAX;
     if (req_max <= 0)
         return;
+    if (req_max < 8)
+        req_max = 8;
 
     R_Decals_EnsureCapacity((uint32_t)req_max);
     if (!r_decal_state.ring || !r_decal_state.ring_capacity)

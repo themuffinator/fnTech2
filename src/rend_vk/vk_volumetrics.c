@@ -50,7 +50,7 @@ typedef struct {
     void *ubo_mapped;
     VkDescriptorSet density_set;
     VkDescriptorSet scatter_sets[2];
-    VkDescriptorSet integrate_set;
+    VkDescriptorSet integrate_sets[2];
     VkDescriptorSet raymarch_set;
     VkImageView bound_depth_view;
 } vk_vol_frame_t;
@@ -371,36 +371,31 @@ static void VK_Vol_UpdateFroxelDescriptors(vk_context_t *ctx)
             vkUpdateDescriptorSets(ctx->device, q_countof(s_writes), s_writes, 0, NULL);
         }
 
-        /* Integrate set updated dynamically right before dispatch? No, even cleaner:
-         * keep two scatter_in views by writing binding 1 only when ping matches, OR
-         * update binding 1 here to scatter_views[0] and have two integrate sets?
-         * Wait: let's simply keep scatter_views[0] updated or update in RecordCompute
-         * safely? Better: NEVER update a set that could be in flight on another frame!
-         * Note: fr->integrate_set is per-frame-in-flight, and frame_index fence was
-         * already waited on in VK_DrawFrame before VK_RecordCommandBuffer runs! */
-        VkDescriptorImageInfo sc0_info = {
-            .imageView = vk_vol.scatter_views[0],
-            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        };
-        VkWriteDescriptorSet i_writes[2] = {
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = fr->integrate_set,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .pImageInfo = &sc0_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = fr->integrate_set,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .pImageInfo = &integ_info,
-            },
-        };
-        vkUpdateDescriptorSets(ctx->device, q_countof(i_writes), i_writes, 0, NULL);
+        for (int p = 0; p < 2; ++p) {
+            VkDescriptorImageInfo sc_info = {
+                .imageView = vk_vol.scatter_views[p],
+                .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            };
+            VkWriteDescriptorSet i_writes[2] = {
+                {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = fr->integrate_sets[p],
+                    .dstBinding = 1,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    .pImageInfo = &sc_info,
+                },
+                {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = fr->integrate_sets[p],
+                    .dstBinding = 2,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    .pImageInfo = &integ_info,
+                },
+            };
+            vkUpdateDescriptorSets(ctx->device, q_countof(i_writes), i_writes, 0, NULL);
+        }
     }
 }
 
@@ -695,16 +690,16 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
         }
     }
 
-    /* Descriptor pool: per frame -> 1 density + 2 scatter + 1 integrate + 1 raymarch = 5 sets */
+    /* Descriptor pool: per frame -> 1 density + 2 scatter + 2 integrate + 1 raymarch = 6 sets */
     {
         VkDescriptorPoolSize pool_sizes[3] = {
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_MAX_FRAMES_IN_FLIGHT * 5u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 7u },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_MAX_FRAMES_IN_FLIGHT * 6u },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 9u },
             { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_MAX_FRAMES_IN_FLIGHT * 3u },
         };
         VkDescriptorPoolCreateInfo pool_ci = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 5u,
+            .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 6u,
             .poolSizeCount = q_countof(pool_sizes),
             .pPoolSizes = pool_sizes,
         };
@@ -734,14 +729,15 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
         }
         memset(fr->ubo_mapped, 0, sizeof(r_volumetric_ubo_t));
 
-        VkDescriptorSetLayout layouts[5] = {
+        VkDescriptorSetLayout layouts[6] = {
             vk_vol.density_set_layout,
             vk_vol.scatter_set_layout,
             vk_vol.scatter_set_layout,
             vk_vol.integrate_set_layout,
+            vk_vol.integrate_set_layout,
             vk_vol.raymarch_set_layout,
         };
-        VkDescriptorSet sets[5] = { 0 };
+        VkDescriptorSet sets[6] = { 0 };
         VkDescriptorSetAllocateInfo alloc_ci = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = vk_vol.descriptor_pool,
@@ -755,16 +751,17 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
         fr->density_set = sets[0];
         fr->scatter_sets[0] = sets[1];
         fr->scatter_sets[1] = sets[2];
-        fr->integrate_set = sets[3];
-        fr->raymarch_set = sets[4];
+        fr->integrate_sets[0] = sets[3];
+        fr->integrate_sets[1] = sets[4];
+        fr->raymarch_set = sets[5];
 
         VkDescriptorBufferInfo binfo = {
             .buffer = fr->ubo_buffer,
             .offset = 0,
             .range = sizeof(r_volumetric_ubo_t),
         };
-        VkWriteDescriptorSet ubo_writes[5];
-        for (int i = 0; i < 5; ++i) {
+        VkWriteDescriptorSet ubo_writes[6];
+        for (int i = 0; i < 6; ++i) {
             ubo_writes[i] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = sets[i],
@@ -779,6 +776,10 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
 
     /* Pipeline layouts & compute pipelines */
     VkDescriptorSetLayout shadow_set_layout = VK_Shadow_GetDescriptorSetLayout();
+    if (!shadow_set_layout) {
+        Com_WPrintf("VK_Volumetrics: shadow descriptor set layout unavailable\n");
+        goto fail;
+    }
     {
         VkPipelineLayoutCreateInfo pl_ci = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -827,19 +828,41 @@ bool VK_Volumetrics_Init(vk_context_t *ctx)
         }
     }
 
-    if (!VK_Vol_CreateComputePipeline(ctx, vk_vol_density_comp_spv,
-                                      vk_vol_density_comp_spv_size,
-                                      vk_vol.density_pipeline_layout,
-                                      &vk_vol.density_pipeline, "vol_density.comp") ||
-        !VK_Vol_CreateComputePipeline(ctx, vk_vol_scatter_comp_spv,
-                                      vk_vol_scatter_comp_spv_size,
-                                      vk_vol.scatter_pipeline_layout,
-                                      &vk_vol.scatter_pipeline, "vol_scatter.comp") ||
-        !VK_Vol_CreateComputePipeline(ctx, vk_vol_integrate_comp_spv,
-                                      vk_vol_integrate_comp_spv_size,
-                                      vk_vol.integrate_pipeline_layout,
-                                      &vk_vol.integrate_pipeline, "vol_integrate.comp")) {
-        goto fail;
+    bool froxel_compute_supported = ctx->compute_supported;
+    if (froxel_compute_supported && ctx->physical_device) {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(ctx->physical_device,
+                                            VK_FORMAT_R16G16B16A16_SFLOAT, &fp);
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+            froxel_compute_supported = false;
+        }
+    }
+    if (froxel_compute_supported) {
+        if (!VK_Vol_CreateComputePipeline(ctx, vk_vol_density_comp_spv,
+                                          vk_vol_density_comp_spv_size,
+                                          vk_vol.density_pipeline_layout,
+                                          &vk_vol.density_pipeline, "vol_density.comp") ||
+            !VK_Vol_CreateComputePipeline(ctx, vk_vol_scatter_comp_spv,
+                                          vk_vol_scatter_comp_spv_size,
+                                          vk_vol.scatter_pipeline_layout,
+                                          &vk_vol.scatter_pipeline, "vol_scatter.comp") ||
+            !VK_Vol_CreateComputePipeline(ctx, vk_vol_integrate_comp_spv,
+                                          vk_vol_integrate_comp_spv_size,
+                                          vk_vol.integrate_pipeline_layout,
+                                          &vk_vol.integrate_pipeline, "vol_integrate.comp")) {
+            if (vk_vol.density_pipeline) {
+                vkDestroyPipeline(device, vk_vol.density_pipeline, NULL);
+                vk_vol.density_pipeline = VK_NULL_HANDLE;
+            }
+            if (vk_vol.scatter_pipeline) {
+                vkDestroyPipeline(device, vk_vol.scatter_pipeline, NULL);
+                vk_vol.scatter_pipeline = VK_NULL_HANDLE;
+            }
+            if (vk_vol.integrate_pipeline) {
+                vkDestroyPipeline(device, vk_vol.integrate_pipeline, NULL);
+                vk_vol.integrate_pipeline = VK_NULL_HANDLE;
+            }
+        }
     }
 
     /* Tier 1 Raymarch render pass & graphics pipeline */
@@ -1083,12 +1106,32 @@ void VK_Volumetrics_Shutdown(vk_context_t *ctx)
     R_Volumetrics_UpdateBackendStats(NULL, 0);
 }
 
+void VK_Volumetrics_OnSwapchainRecreated(void)
+{
+    if (!vk_vol.initialized) {
+        return;
+    }
+    for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
+        vk_vol.frames[f].bound_depth_view = VK_NULL_HANDLE;
+    }
+}
+
+static bool VK_Vol_ComputeAvailable(void)
+{
+    return vk_vol.density_pipeline != VK_NULL_HANDLE &&
+           vk_vol.scatter_pipeline != VK_NULL_HANDLE &&
+           vk_vol.integrate_pipeline != VK_NULL_HANDLE;
+}
+
 bool VK_Volumetrics_NeedsSafeResourceUpdate(void)
 {
     if (!vk_vol.initialized) {
         return false;
     }
-    const r_vol_mode_t req = R_Volumetrics_GetRequestedMode();
+    r_vol_mode_t req = R_Volumetrics_GetRequestedMode();
+    if (req == R_VOL_MODE_FROXELS && !VK_Vol_ComputeAvailable()) {
+        req = R_VOL_MODE_RAYMARCH;
+    }
     if (req == R_VOL_MODE_OFF) {
         return vk_vol.froxels_allocated || vk_vol.lru_pool.allocations > 0;
     }
@@ -1125,7 +1168,10 @@ void VK_Volumetrics_SyncResources(vk_context_t *ctx)
     if (!vk_vol.initialized || !ctx || !ctx->device) {
         return;
     }
-    const r_vol_mode_t req = R_Volumetrics_GetRequestedMode();
+    r_vol_mode_t req = R_Volumetrics_GetRequestedMode();
+    if (req == R_VOL_MODE_FROXELS && !VK_Vol_ComputeAvailable()) {
+        req = R_VOL_MODE_RAYMARCH;
+    }
     if (req == R_VOL_MODE_OFF) {
         if (vk_vol.froxels_allocated) {
             VK_Vol_DestroyFroxels(ctx);
@@ -1273,7 +1319,13 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
     VK_Volumetrics_EnsureDummiesTransitioned(cmd);
     if (!vk_vol.initialized || !cmd || !vk_vol.frame_active ||
         vk_vol.effective_mode != R_VOL_MODE_FROXELS ||
-        !vk_vol.froxels_allocated || frame_index >= VK_MAX_FRAMES_IN_FLIGHT) {
+        !vk_vol.froxels_allocated || !VK_Vol_ComputeAvailable() ||
+        frame_index >= VK_MAX_FRAMES_IN_FLIGHT) {
+        return;
+    }
+
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!shadow_set) {
         return;
     }
 
@@ -1316,23 +1368,14 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vk_vol.froxels_initialized = true;
-    }
-
-    /* Update per-frame integrate descriptor to read scatter_views[cur] */
-    {
-        VkDescriptorImageInfo sc_in = {
-            .imageView = vk_vol.scatter_views[cur],
-            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        };
-        VkWriteDescriptorSet w = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = fr->integrate_set,
-            .dstBinding = 1,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            .pImageInfo = &sc_in,
-        };
-        vkUpdateDescriptorSets(vk_vol.ctx->device, 1, &w, 0, NULL);
+    } else {
+        /* Cross-frame WAR barrier: previous frame's Pass 2 (scatter compute)
+         * read density_image before this frame's Pass 1 overwrites it. */
+        VK_Vol_ImageBarrier(cmd, vk_vol.density_image,
+                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
 
     /* Ensure scatter[cur] -> GENERAL, scatter[prev] -> SHADER_READ_ONLY_OPTIMAL, integrated -> GENERAL */
@@ -1401,7 +1444,7 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
     /* Pass 2: Shadowed scattering + temporal reprojection */
     VkDescriptorSet scat_sets[2] = {
         fr->scatter_sets[cur],
-        VK_Shadow_GetDescriptorSet(),
+        shadow_set,
     };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_vol.scatter_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1419,7 +1462,7 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_vol.integrate_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                             vk_vol.integrate_pipeline_layout,
-                            0, 1, &fr->integrate_set, 0, NULL);
+                            0, 1, &fr->integrate_sets[cur], 0, NULL);
     vkCmdDispatch(cmd, gx, gy, 1u);
 
     VK_Vol_ImageBarrier(cmd, vk_vol.integrated_image,
@@ -1440,9 +1483,15 @@ void VK_Volumetrics_RecordRaymarch(VkCommandBuffer cmd, uint32_t frame_index,
 {
     if (!vk_vol.initialized || !cmd || !vk_vol.frame_active ||
         vk_vol.effective_mode != R_VOL_MODE_RAYMARCH ||
+        !vk_vol.raymarch_pipeline ||
         vk_vol.active_lru_slot < 0 ||
         vk_vol.active_lru_slot >= R_VOL_LRU_POOL_CAPACITY ||
         !scene_depth_view || frame_index >= VK_MAX_FRAMES_IN_FLIGHT) {
+        return;
+    }
+
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!shadow_set) {
         return;
     }
 
@@ -1497,7 +1546,7 @@ void VK_Volumetrics_RecordRaymarch(VkCommandBuffer cmd, uint32_t frame_index,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_vol.raymarch_pipeline);
     VkDescriptorSet sets[2] = {
         fr->raymarch_set,
-        VK_Shadow_GetDescriptorSet(),
+        shadow_set,
     };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             vk_vol.raymarch_pipeline_layout,

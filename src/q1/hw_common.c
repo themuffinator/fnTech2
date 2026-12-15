@@ -965,7 +965,7 @@ void HW_Netchan_Transmit(hw_netchan_t *chan, int length, const byte *data, doubl
 
     if (send_reliable && chan->reliable_length > 0) {
         SZ_Write(&send, chan->reliable_buf, (size_t)chan->reliable_length);
-        chan->last_reliable_sequence = chan->outgoing_sequence;
+        chan->last_reliable_sequence = chan->outgoing_sequence - 1;
     }
 
     if (length > 0 && data && send.maxsize - send.cursize >= (size_t)length) {

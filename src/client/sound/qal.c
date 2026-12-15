@@ -792,10 +792,9 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
     uint32_t events = qal_atomic_exchange(&qal_pending_events, QAL_EV_NONE);
     bool connected = true;
 
-    bool should_poll_disconnect = (events != QAL_EV_NONE) ||
-        qal_hotplug.disconnected ||
-        (now_ms < qal_hotplug.last_poll_ms) ||
+    bool poll_due = (now_ms < qal_hotplug.last_poll_ms) ||
         (now_ms - qal_hotplug.last_poll_ms >= QAL_HOTPLUG_POLL_INTERVAL_MS);
+    bool should_poll_disconnect = (events != QAL_EV_NONE) || poll_due;
 
     const char *configured = (al_device && al_device->string[0]) ? al_device->string : "";
     const bool configured_is_set = configured[0] != '\0';
@@ -824,10 +823,11 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
         }
     }
 
-    if (events == QAL_EV_NONE && connected && !qal_hotplug.disconnected)
+    if (events == QAL_EV_NONE && connected &&
+        (!qal_hotplug.disconnected || !poll_due))
         return false;
 
-    if (!avail && (events != QAL_EV_NONE || !connected)) {
+    if (!avail && (events != QAL_EV_NONE || !connected || qal_hotplug.disconnected)) {
         avail = get_device_list_active();
     }
 
@@ -921,7 +921,7 @@ const char *QAL_GetDeviceName(void)
     if (!device || !qalcGetString)
         return NULL;
 
-    if (qalcIsExtensionPresent && qalcIsExtensionPresent(device, "ALC_ENUMERATE_ALL_EXT")) {
+    if (qalcIsExtensionPresent && qalcIsExtensionPresent(NULL, "ALC_ENUMERATE_ALL_EXT")) {
         const char *name = qalcGetString(device, ALC_ALL_DEVICES_SPECIFIER);
         if (name && *name)
             return name;

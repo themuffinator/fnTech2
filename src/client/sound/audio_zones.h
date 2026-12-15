@@ -123,9 +123,17 @@ typedef struct {
 } azb_zone_t;
 
 typedef struct {
-    uint32_t    version;
-    uint32_t    num_zones;
-    azb_zone_t  *zones;
+    float       mins[3];
+    float       maxs[3];
+    uint32_t    zone_idx;
+    uint32_t    _pad;
+} azb_accel_box_t;
+
+typedef struct {
+    uint32_t        version;
+    uint32_t        num_zones;
+    azb_zone_t      *zones;
+    azb_accel_box_t *accel_boxes; /* pre-sorted (priority DESC, volume ASC) for cache-compact O(k) early-exit */
 } azb_zone_set_t;
 
 typedef struct {

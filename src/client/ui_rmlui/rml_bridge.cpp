@@ -610,8 +610,15 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.con_get_notify_lines = [h](int max_lines) -> std::vector<ConsoleRawLine> {
         std::vector<ConsoleRawLine> out;
         if (!h.con_get_notify_lines || max_lines <= 0) return out;
-        std::vector<rml_bridge_console_line_t> buf(static_cast<size_t>(max_lines));
-        int n = h.con_get_notify_lines(buf.data(), max_lines);
+        rml_bridge_console_line_t stack_buf[8];
+        std::vector<rml_bridge_console_line_t> heap_buf;
+        rml_bridge_console_line_t *buf = stack_buf;
+        if (max_lines > 8) {
+            heap_buf.resize(static_cast<size_t>(max_lines));
+            buf = heap_buf.data();
+        }
+        int n = h.con_get_notify_lines(buf, max_lines);
+        out.reserve(static_cast<size_t>(n > 0 ? n : 0));
         for (int i = 0; i < n; ++i) {
             ConsoleRawLine rl;
             rl.text = buf[i].text ? buf[i].text : "";
@@ -625,6 +632,10 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     };
     cb.con_set_edit = [h](const std::string &text, int cursor_pos, int sel_anchor) {
         if (h.con_set_edit) h.con_set_edit(text.c_str(), cursor_pos, sel_anchor);
+    };
+    cb.con_set_caret = [h](int cursor_pos, int sel_anchor) {
+        if (h.con_set_caret) h.con_set_caret(cursor_pos, sel_anchor);
+        else if (h.con_set_edit) h.con_set_edit(nullptr, cursor_pos, sel_anchor);
     };
     cb.con_submit = [h]() { if (h.con_submit) h.con_submit(); };
     cb.con_close = [h]() { if (h.con_close) h.con_close(); };
@@ -660,6 +671,18 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
             }, &out);
         }
         return out;
+    };
+    cb.con_find_cvar = [h](const std::string &name, ConsoleCvarEntry &out) -> bool {
+        if (!h.con_find_cvar || name.empty()) return false;
+        rml_bridge_cvar_info_t info{};
+        if (!h.con_find_cvar(name.c_str(), &info)) return false;
+        out.name = info.name ? info.name : name;
+        out.value = info.value ? info.value : "";
+        out.default_value = info.default_value ? info.default_value : "";
+        out.flags = info.flags;
+        out.modified = info.modified;
+        out.is_private = info.is_private;
+        return true;
     };
     cb.con_enum_aliases = [h]() -> std::vector<std::string> {
         std::vector<std::string> out;

@@ -1112,6 +1112,8 @@ static bool VK_UI_BuildShowTris(void)
     return true;
 }
 
+static bool VK_UI_FlushUploadBatchKeepActive(void);
+
 static void VK_UI_DestroyImageStorageOnly(vk_ui_image_t *image)
 {
     if (!image || !vk_ui.ctx || !vk_ui.ctx->device) {
@@ -1127,7 +1129,7 @@ static void VK_UI_DestroyImageStorageOnly(vk_ui_image_t *image)
 
     if (image->image) {
         if (vk_ui.upload_batch_count) {
-            VK_UI_FlushUploadBatch();
+            VK_UI_FlushUploadBatchKeepActive();
         }
         for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
             vk_ui_frame_buffers_t *frame = &vk_ui.frame_buffers[i];
@@ -2716,48 +2718,139 @@ static bool VK_UI_UploadImageDataCpuMips(vk_ui_image_t *image, int width, int he
         h = max(h >> 1, 1);
     }
 
-    if (vk_ui.upload_batch_count) {
-    if (!VK_UI_FlushUploadBatchKeepActive()) {
-      return false;
-    }
-  }
+    const bool srgb_mips = (VK_UI_ImageFormat(image) == VK_FORMAT_R8G8B8A8_SRGB);
+    const size_t base_bytes = (size_t)width * (size_t)height * 4u;
+    const size_t tail_bytes = total_bytes - base_bytes;
 
-  VkBuffer staging_buffer = VK_NULL_HANDLE;
+    // Generate mip chain in cached system RAM rather than reading back from
+    // uncached write-combined staging memory, then copy sequentially.
+    byte *mip_buf = (mip_levels > 1u && tail_bytes) ? malloc(tail_bytes) : NULL;
+    if (mip_buf) {
+        const byte *prev_ptr = rgba;
+        for (uint32_t level = 1; level < mip_levels; ++level) {
+            byte *dst_ptr = mip_buf + (mip_offsets[level] - base_bytes);
+            if (srgb_mips) {
+                VK_UI_BoxDownsampleSrgbRGBA(prev_ptr,
+                                            mip_w[level - 1], mip_h[level - 1],
+                                            dst_ptr, mip_w[level], mip_h[level]);
+            } else {
+                VK_UI_BoxDownsampleRGBA(prev_ptr,
+                                        mip_w[level - 1], mip_h[level - 1],
+                                        dst_ptr, mip_w[level], mip_h[level]);
+            }
+            prev_ptr = dst_ptr;
+        }
+    }
+
+    if (vk_ui.upload_batch_active && old_layout == VK_IMAGE_LAYOUT_UNDEFINED &&
+        total_bytes <= VK_UI_UPLOAD_BATCH_CAPACITY) {
+        if (!vk_ui.upload_batch_staging_buffer) {
+            if (VK_UI_CreateBuffer(VK_UI_UPLOAD_BATCH_CAPACITY,
+                                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                   &vk_ui.upload_batch_staging_buffer,
+                                   &vk_ui.upload_batch_staging_memory,
+                                   &vk_ui.upload_batch_staging_mapped)) {
+                vk_ui.upload_batch_staging_capacity = VK_UI_UPLOAD_BATCH_CAPACITY;
+                vk_ui.upload_batch_staging_used = 0;
+            }
+        }
+        if (vk_ui.upload_batch_staging_buffer && vk_ui.upload_batch_staging_mapped) {
+            size_t aligned = (vk_ui.upload_batch_staging_used + 255u) & ~(size_t)255u;
+            if (aligned + total_bytes > vk_ui.upload_batch_staging_capacity) {
+                if (!VK_UI_FlushUploadBatchKeepActive()) {
+                    free(mip_buf);
+                    return false;
+                }
+                aligned = 0;
+            }
+            if (!vk_ui.upload_batch_cmd) {
+                if (!VK_UI_BeginImmediate(&vk_ui.upload_batch_cmd)) {
+                    free(mip_buf);
+                    return false;
+                }
+            }
+            byte *base = (byte *)vk_ui.upload_batch_staging_mapped + aligned;
+            memcpy(base, rgba, base_bytes);
+            if (mip_levels > 1u) {
+                if (mip_buf) {
+                    memcpy(base + base_bytes, mip_buf, tail_bytes);
+                } else {
+                    for (uint32_t level = 1; level < mip_levels; ++level) {
+                        if (srgb_mips) {
+                            VK_UI_BoxDownsampleSrgbRGBA(base + mip_offsets[level - 1],
+                                                        mip_w[level - 1], mip_h[level - 1],
+                                                        base + mip_offsets[level],
+                                                        mip_w[level], mip_h[level]);
+                        } else {
+                            VK_UI_BoxDownsampleRGBA(base + mip_offsets[level - 1],
+                                                    mip_w[level - 1], mip_h[level - 1],
+                                                    base + mip_offsets[level],
+                                                    mip_w[level], mip_h[level]);
+                        }
+                    }
+                }
+            }
+            free(mip_buf);
+            for (uint32_t level = 0; level < mip_levels; ++level) {
+                regions[level] = (VkBufferImageCopy) {
+                    .bufferOffset = (VkDeviceSize)(aligned + mip_offsets[level]),
+                    .imageSubresource = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .mipLevel = level,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+                    .imageOffset = { 0, 0, 0 },
+                    .imageExtent = { (uint32_t)mip_w[level], (uint32_t)mip_h[level], 1u },
+                };
+            }
+            VK_UI_TransitionImageMipRange(
+                vk_ui.upload_batch_cmd, image->image, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mip_levels,
+                0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdCopyBufferToImage(vk_ui.upload_batch_cmd, vk_ui.upload_batch_staging_buffer,
+                                   image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   mip_levels, regions);
+            VK_UI_TransitionImageMipRange(
+                vk_ui.upload_batch_cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mip_levels,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            vk_ui.upload_batch_staging_used = aligned + total_bytes;
+            vk_ui.upload_batch_count++;
+            image->width = width;
+            image->height = height;
+            image->gpu_bytes = (uint32_t)min(total_bytes, (size_t)UINT32_MAX);
+            return true;
+        }
+    }
+
+    if (vk_ui.upload_batch_count) {
+        if (!VK_UI_FlushUploadBatchKeepActive()) {
+            free(mip_buf);
+            return false;
+        }
+    }
+
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     void *staging_mapped = NULL;
     if (!VK_UI_CreateBuffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                             &staging_buffer, &staging_memory, &staging_mapped)) {
+        free(mip_buf);
         return false;
     }
 
     byte *base = (byte *)staging_mapped;
-    const size_t base_bytes = (size_t)width * (size_t)height * 4u;
     memcpy(base, rgba, base_bytes);
     if (mip_levels > 1u) {
-        // Generate mip chain in cached system RAM rather than reading back from
-        // uncached write-combined staging memory, then copy sequentially.
-        const size_t tail_bytes = total_bytes - base_bytes;
-        byte *mip_buf = tail_bytes ? malloc(tail_bytes) : NULL;
-        const bool srgb_mips = (VK_UI_ImageFormat(image) == VK_FORMAT_R8G8B8A8_SRGB);
         if (mip_buf) {
-            const byte *prev_ptr = rgba;
-            for (uint32_t level = 1; level < mip_levels; ++level) {
-                byte *dst_ptr = mip_buf + (mip_offsets[level] - base_bytes);
-                if (srgb_mips) {
-                    VK_UI_BoxDownsampleSrgbRGBA(prev_ptr,
-                                                mip_w[level - 1], mip_h[level - 1],
-                                                dst_ptr, mip_w[level], mip_h[level]);
-                } else {
-                    VK_UI_BoxDownsampleRGBA(prev_ptr,
-                                            mip_w[level - 1], mip_h[level - 1],
-                                            dst_ptr, mip_w[level], mip_h[level]);
-                }
-                prev_ptr = dst_ptr;
-            }
             memcpy(base + base_bytes, mip_buf, tail_bytes);
-            free(mip_buf);
         } else {
             for (uint32_t level = 1; level < mip_levels; ++level) {
                 if (srgb_mips) {
@@ -2774,6 +2867,7 @@ static bool VK_UI_UploadImageDataCpuMips(vk_ui_image_t *image, int width, int he
             }
         }
     }
+    free(mip_buf);
 
     for (uint32_t level = 0; level < mip_levels; ++level) {
         regions[level] = (VkBufferImageCopy) {
@@ -4845,7 +4939,7 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
     }
 
     const bool stream_eligible =
-        R_MipStream_IsEnabled() && name && *name &&
+        R_MipStream_IsEnabled() && name && *name && name[0] != '*' &&
         (type == IT_WALL || type == IT_SKIN) &&
         !(flags & (IF_CUBEMAP | IF_PERMANENT | IF_SCRAP | IF_SPECIAL | IF_CLASSIC_SKY));
     const int ceil_dim = R_MipStream_EntryCeiling();
@@ -5493,6 +5587,12 @@ bool VK_UI_Init(vk_context_t *ctx)
     vk_ui.initialized = true;
     vk_ui.scale = 1.0f;
     vk_ui.registration_sequence = 1;
+
+    // Pre-populate BC format support cache on the main thread so parallel
+    // texture prefetch workers never race on compressed_fmt_queried_mask.
+    for (int f = (int)R_TEX_FMT_BC1_RGB; f <= (int)R_TEX_FMT_BC7; ++f) {
+        (void)VK_UI_CompressedVkFormat((r_tex_compressed_fmt_t)f);
+    }
     // This is shared renderer material policy, not an OpenGL route. Mark it
     // CVAR_FILES like OpenGL so image registrations refresh after a toggle.
     vk_r_glowmaps = Cvar_Get("r_glowmaps", "1", CVAR_FILES);
@@ -6071,39 +6171,51 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
                          "vkCreateGraphicsPipelines(show-tris)");
     }
 
-    // The scene pass uses native multisampled colour/depth attachments and
-    // resolves them before post-processing/presentation.  A Vulkan graphics
-    // pipeline's rasterization sample count must match its render pass, so UI
-    // recorded directly into that scene needs a matching pipeline pair.
-    if (ok && ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT) {
+    // Always build dedicated scene_render_pass UI pipelines matching its exact
+    // rasterization sample count and color attachment count (1 or 2 for bloom MRT)
+    // so UI recorded inside ctx->scene_render_pass never violates render-pass
+    // compatibility even when scene_samples == 1 or scene_bloom_mrt_active is true.
+    if (ok && ctx->scene_render_pass) {
+        VkPipelineColorBlendAttachmentState scene_blend_attachments[2] = {
+            blend_attachment,
+            {
+                .blendEnable = VK_FALSE,
+                .colorWriteMask = 0,
+            },
+        };
+        VkPipelineColorBlendStateCreateInfo scene_blend = blend;
+        scene_blend.attachmentCount = ctx->scene_bloom_mrt_active ? 2u : 1u;
+        scene_blend.pAttachments = scene_blend_attachments;
+
         multisample.rasterizationSamples = ctx->scene_samples;
         pipeline_info.renderPass = ctx->scene_render_pass;
+        pipeline_info.pColorBlendState = &scene_blend;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
                                                     &vk_ui.scene_pipeline),
                          "vkCreateGraphicsPipelines(scene)");
         if (ok) {
-            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                        1, &pipeline_info, NULL,
                                                        &vk_ui.scene_premul_pipeline),
                              "vkCreateGraphicsPipelines(scene premul)");
         }
         if (ok) {
-            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                        1, &pipeline_info, NULL,
                                                        &vk_ui.scene_add_pipeline),
                              "vkCreateGraphicsPipelines(scene add)");
         }
         if (ok) {
-            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                         1, &pipeline_info, NULL,
@@ -6152,6 +6264,15 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     VK_UI_UnregisterTextureFilterCvars();
     VK_UI_UnregisterTextureSaturationCvars();
     VK_UI_UnregisterGammaCvars();
+    if (vk_bilerp_chars) {
+        vk_bilerp_chars->changed = NULL;
+    }
+    if (vk_bilerp_pics) {
+        vk_bilerp_pics->changed = NULL;
+    }
+    if (vk_bilerp_skies) {
+        vk_bilerp_skies->changed = NULL;
+    }
 
     if (!ctx) {
         ctx = vk_ui.ctx;
@@ -6433,7 +6554,7 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
 
 static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       const VkExtent2D *extent,
-                                      bool multisampled_scene,
+                                      bool in_scene_pass,
                                       uint8_t filter_layer_id,
                                       VkPipeline pipeline,
                                       VkPipeline premul_pipeline,
@@ -6446,6 +6567,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         !extent || !vk_ui.draw_count || !frame) {
         return;
     }
+
+    VK_Mesh3D_InvalidateBindState();
 
     const bool has_2d_buffers = vk_ui.vertex_count > 0 && vk_ui.index_count > 0 &&
         frame->vertex_buffer && frame->index_buffer &&
@@ -6483,7 +6606,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             continue;
         }
         if (draw->mesh3d_cmd_plus1) {
-            VK_Mesh3D_RecordCmd(cmd, extent, multisampled_scene, draw->mesh3d_cmd_plus1 - 1u);
+            VK_Mesh3D_RecordCmd(cmd, extent, in_scene_pass, draw->mesh3d_cmd_plus1 - 1u);
             viewport_bound = false;
             buffers_bound = false;
             scissor_valid = false;
@@ -6500,6 +6623,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                 continue;
             }
             if (!viewport_bound) {
+                VK_Mesh3D_InvalidateBindState();
                 vkCmdSetViewport(cmd, 0, 1, &viewport);
                 viewport_bound = true;
             }
@@ -6545,6 +6669,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             wanted = add_pipeline;
         }
         if (!viewport_bound) {
+            VK_Mesh3D_InvalidateBindState();
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             viewport_bound = true;
         }
@@ -6629,17 +6754,17 @@ void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
-    const bool multisampled_scene = vk_ui.ctx &&
-        vk_ui.ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
-        !vk_ui.ctx->scene_single_sample_active;
+    const bool use_scene_pipelines = vk_ui.ctx &&
+        !vk_ui.ctx->scene_single_sample_active &&
+        vk_ui.scene_pipeline != VK_NULL_HANDLE;
     VK_UI_RecordWithPipelines(cmd, extent,
-                              multisampled_scene, 0,
-                              multisampled_scene ? vk_ui.scene_pipeline : vk_ui.pipeline,
-                              multisampled_scene ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
-                              multisampled_scene ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
-                              multisampled_scene ? vk_ui.scene_sdf_pipeline : vk_ui.sdf_pipeline,
-                              multisampled_scene ? vk_ui.scene_showtris_pipeline :
-                                                   vk_ui.showtris_pipeline);
+                              true, 0,
+                              use_scene_pipelines ? vk_ui.scene_pipeline : vk_ui.pipeline,
+                              use_scene_pipelines ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
+                              use_scene_pipelines ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
+                              use_scene_pipelines ? vk_ui.scene_sdf_pipeline : vk_ui.sdf_pipeline,
+                              use_scene_pipelines ? vk_ui.scene_showtris_pipeline :
+                                                    vk_ui.showtris_pipeline);
 }
 
 float VK_UI_ClampScale(cvar_t *var)
@@ -6773,6 +6898,41 @@ void VK_UI_TouchImageForStreaming(qhandle_t handle, float distance)
     R_MipStream_Touch(handle, distance, vk_ui_mip_frame);
 }
 
+static const byte *VK_UI_ProcessMipStreamPixels(const vk_ui_image_t *img,
+                                                int *w, int *h,
+                                                const byte *src,
+                                                byte **out_sat,
+                                                byte **out_gamma,
+                                                byte **out_picmip)
+{
+    *out_sat = NULL;
+    *out_gamma = NULL;
+    *out_picmip = NULL;
+    if (!VK_UI_ApplyTextureSaturation(img, *w, *h, src, out_sat)) {
+        return NULL;
+    }
+    const byte *cur = *out_sat ? *out_sat : src;
+    if (!VK_UI_ApplyTextureGamma(img, *w, *h, cur, out_gamma)) {
+        free(*out_sat);
+        *out_sat = NULL;
+        return NULL;
+    }
+    if (*out_gamma) {
+        cur = *out_gamma;
+    }
+    if (!VK_UI_ApplyPicmip(img, w, h, cur, out_picmip)) {
+        free(*out_gamma);
+        free(*out_sat);
+        *out_gamma = NULL;
+        *out_sat = NULL;
+        return NULL;
+    }
+    if (*out_picmip) {
+        cur = *out_picmip;
+    }
+    return cur;
+}
+
 void VK_UI_TickMipStreaming(uint64_t frame_num)
 {
     vk_ui_mip_frame = frame_num;
@@ -6795,14 +6955,28 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
         }
         Jobs_WaitList(slot->job);
         vk_ui_image_t *img = VK_UI_ImageForHandle(slot->handle);
+        bool upgraded = false;
         if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
             img && img->in_use && img->name[0] && !Q_stricmp(img->name, slot->name)) {
-            VK_UI_SetImagePixels(img, slot->w, slot->h, slot->rgba);
-            changed = true;
+            int pw = slot->w, ph = slot->h;
+            byte *sat = NULL, *gam = NULL, *pm = NULL;
+            const byte *px = VK_UI_ProcessMipStreamPixels(img, &pw, &ph, slot->rgba,
+                                                          &sat, &gam, &pm);
+            if (px && VK_UI_SetImagePixels(img, pw, ph, px)) {
+                changed = true;
+                upgraded = true;
+            }
+            free(pm);
+            free(gam);
+            free(sat);
         }
         if (slot->rgba)
             free(slot->rgba);
-        R_MipStream_MarkFullResident(slot->handle, frame_num);
+        if (upgraded || !img || !img->in_use || Q_stricmp(img->name, slot->name) != 0) {
+            R_MipStream_MarkFullResident(slot->handle, frame_num);
+        } else {
+            R_MipStream_CancelUpgrade(slot->handle);
+        }
         memset(slot, 0, sizeof(*slot));
     }
 
@@ -6820,7 +6994,8 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
             R_MipStream_MarkFullResident(h, frame_num);
             continue;
         }
-        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
+        const bool paletted = VK_UI_ExtensionIsPaletted(VK_UI_PathExtension(img->name));
+        const bool use_ov = VK_UI_NeedOverrideImage(img->type, paletted);
         if (use_async) {
             vk_mip_async_slot_t *free_slot = NULL;
             for (int s = 0; s < VK_MIP_ASYNC_SLOTS; s++) {
@@ -6856,16 +7031,29 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
 
         int fw = 0, fh = 0;
         byte *rgba = NULL;
+        bool upgraded = false;
         if (VK_UI_LoadImageData(img->name, img->type, img->flags, use_ov, false,
                                 &fw, &fh, NULL, NULL, &rgba, NULL, NULL, false) &&
             rgba && fw > 0 && fh > 0) {
-            VK_UI_SetImagePixels(img, fw, fh, rgba);
+            byte *sat = NULL, *gam = NULL, *pm = NULL;
+            const byte *px = VK_UI_ProcessMipStreamPixels(img, &fw, &fh, rgba,
+                                                          &sat, &gam, &pm);
+            if (px && VK_UI_SetImagePixels(img, fw, fh, px)) {
+                changed = true;
+                upgraded = true;
+            }
+            free(pm);
+            free(gam);
+            free(sat);
             free(rgba);
-            changed = true;
         } else if (rgba) {
             free(rgba);
         }
-        R_MipStream_MarkFullResident(h, frame_num);
+        if (upgraded) {
+            R_MipStream_MarkFullResident(h, frame_num);
+        } else {
+            R_MipStream_CancelUpgrade(h);
+        }
     }
 
     /* 3. Enforce r_textureMemoryLimit via LRU demotion to tail mips */
@@ -6879,12 +7067,19 @@ void VK_UI_TickMipStreaming(uint64_t frame_num)
         }
         int fw = 0, fh = 0;
         byte *rgba = NULL;
-        const bool use_ov = VK_UI_NeedOverrideImage(img->type, (img->flags & IF_KEEP_EXTENSION) != 0);
+        const bool paletted = VK_UI_ExtensionIsPaletted(VK_UI_PathExtension(img->name));
+        const bool use_ov = VK_UI_NeedOverrideImage(img->type, paletted);
         if (VK_UI_LoadImageData(img->name, img->type, img->flags, use_ov, false,
                                 &fw, &fh, NULL, NULL, &rgba, NULL, NULL, false) &&
             rgba && fw > 0 && fh > 0) {
+            byte *sat = NULL, *gam = NULL, *pm = NULL;
+            const byte *px = VK_UI_ProcessMipStreamPixels(img, &fw, &fh, rgba,
+                                                          &sat, &gam, &pm);
             int tw = 0, th = 0;
-            byte *tail = VK_UI_MipStreamDownsample(rgba, fw, fh, ceil_dim, &tw, &th);
+            byte *tail = px ? VK_UI_MipStreamDownsample(px, fw, fh, ceil_dim, &tw, &th) : NULL;
+            free(pm);
+            free(gam);
+            free(sat);
             free(rgba);
             if (tail) {
                 VK_UI_SetImagePixels(img, tw, th, tail);
@@ -6995,6 +7190,8 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     }
 
     VK_UI_AssociateGlowmap(handle);
+    // VK_UI_AssociateGlowmap may grow vk_ui.images via realloc; re-fetch before dereferencing.
+    created = VK_UI_ImageForHandle(handle);
     if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
         created && !created->pbr_built_mode) {
         VK_UI_EnsureImagePbr(handle, NULL, 0, 0, 0, 0);
@@ -7149,6 +7346,8 @@ void VK_UI_PrefetchMapImages(const char *const *paths,
                     created->logical_height = it->logical_height;
                 }
                 VK_UI_AssociateGlowmap(handle);
+                // VK_UI_AssociateGlowmap may grow vk_ui.images via realloc; re-fetch before dereferencing.
+                created = VK_UI_ImageForHandle(handle);
                 if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
                     created && !created->pbr_built_mode) {
                     VK_UI_EnsureImagePbr(handle, NULL, 0, 0, 0, 0);
@@ -7174,14 +7373,22 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     if (existing) {
         const VkFormat want_fmt = VK_UI_UseSrgbFormat(type, flags)
             ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        bool format_recreated = false;
         if (VK_UI_ImageFormat(existing) != want_fmt) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
             VK_UI_DestroyImageResources(existing);
             existing->format = want_fmt;
             existing->bytes_per_pixel = 4u;
+            format_recreated = true;
         }
         if (!VK_UI_SetImagePixels(existing, width, height, pic)) {
+            if (format_recreated) {
+                qhandle_t h = (qhandle_t)(existing - vk_ui.images);
+                VK_UI_NameTableRemove(h, existing->name, existing->type);
+                VK_UI_DestroyImageResources(existing);
+                memset(existing, 0, sizeof(*existing));
+            }
             return 0;
         }
 
@@ -7227,10 +7434,28 @@ static bool VK_UI_DecodeVfsRgbaForPbr(const char *path, int *out_w, int *out_h, 
     return ok;
 }
 
-static void VK_UI_ReleaseImagePbr(vk_ui_image_t *image, qhandle_t handle)
+static void VK_UI_WaitGpuIdleOnce(bool *gpu_synced)
+{
+    if ((gpu_synced && *gpu_synced) || !vk_ui.ctx || !vk_ui.ctx->device) {
+        return;
+    }
+    VK_Debug_RecordWaitIdle(true);
+    vkDeviceWaitIdle(vk_ui.ctx->device);
+    if (gpu_synced) {
+        *gpu_synced = true;
+    }
+}
+
+static void VK_UI_ReleaseImagePbrSynced(vk_ui_image_t *image, qhandle_t handle, bool *gpu_synced)
 {
     if (!image) {
         return;
+    }
+    if (!image->freshly_created &&
+        (image->pbr_normal_image || image->pbr_normal_view ||
+         image->pbr_orm_image || image->pbr_orm_view ||
+         (image->descriptor_set && image->view))) {
+        VK_UI_WaitGpuIdleOnce(gpu_synced);
     }
     if (image->pbr_normal_image || image->pbr_normal_view) {
         VK_PBR_DestroyImage(&image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view);
@@ -7261,17 +7486,19 @@ void VK_UI_ReleaseAllPbrMaterials(void)
     if (!vk_ui.initialized || !vk_ui.images) {
         return;
     }
+    bool gpu_synced = false;
     for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
         vk_ui_image_t *img = &vk_ui.images[i];
         if (img->in_use && (img->pbr_normal_view || img->pbr_orm_view || img->pbr_built_mode)) {
-            VK_UI_ReleaseImagePbr(img, (qhandle_t)i);
+            VK_UI_ReleaseImagePbrSynced(img, (qhandle_t)i, &gpu_synced);
         }
     }
 }
 
-void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
-                          int opt_w, int opt_h,
-                          surfflags_t surf_flags, int step_id)
+static void VK_UI_EnsureImagePbrSynced(qhandle_t handle, const byte *opt_diffuse_rgba,
+                                       int opt_w, int opt_h,
+                                       surfflags_t surf_flags, int step_id,
+                                       bool *gpu_synced)
 {
     vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
     if (!image || image->internal_glowmap || !image->name[0] || !image->view) {
@@ -7289,7 +7516,7 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
         return;
     }
     if (image->pbr_built_mode > 0) {
-        VK_UI_ReleaseImagePbr(image, handle);
+        VK_UI_ReleaseImagePbrSynced(image, handle, gpu_synced);
     }
 
     r_material_t *mat = R_Material_Register(image->name, image->type, surf_flags, step_id, handle);
@@ -7540,6 +7767,9 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
     image->pbr_built_mode = mode;
 
     if (image->descriptor_set && (image->pbr_normal_view || image->pbr_orm_view)) {
+        if (!image->freshly_created) {
+            VK_UI_WaitGpuIdleOnce(gpu_synced);
+        }
         VK_UI_UpdateDescriptorSet(image);
     }
 
@@ -7552,6 +7782,15 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
             mat->source = R_MAT_SRC_COMPANION;
         }
     }
+}
+
+void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
+                          int opt_w, int opt_h,
+                          surfflags_t surf_flags, int step_id)
+{
+    bool gpu_synced = false;
+    VK_UI_EnsureImagePbrSynced(handle, opt_diffuse_rgba, opt_w, opt_h,
+                               surf_flags, step_id, &gpu_synced);
 }
 
 void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
@@ -7576,8 +7815,9 @@ void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
         return;
     }
 
+    bool gpu_synced = false;
     if (image->pbr_built_mode > 0) {
-        VK_UI_ReleaseImagePbr(image, handle);
+        VK_UI_ReleaseImagePbrSynced(image, handle, &gpu_synced);
     }
 
     uint32_t flags = R_MAT_FLAG_AUTHORED_PBR;
@@ -7664,6 +7904,9 @@ void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
     image->pbr_built_mode = mode;
 
     if (image->descriptor_set && (image->pbr_normal_view || image->pbr_orm_view)) {
+        if (!image->freshly_created) {
+            VK_UI_WaitGpuIdleOnce(&gpu_synced);
+        }
         VK_UI_UpdateDescriptorSet(image);
     }
     if (mat) {
@@ -7680,6 +7923,7 @@ void VK_UI_EnsureAllActiveMaterialsPbr(void)
         return;
     }
     const int mode = R_Material_GetMode();
+    bool gpu_synced = false;
     for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
         vk_ui_image_t *img = &vk_ui.images[i];
         if (!img->in_use || img->internal_glowmap || !img->view) {
@@ -7689,7 +7933,7 @@ void VK_UI_EnsureAllActiveMaterialsPbr(void)
             continue;
         }
         if (img->pbr_built_mode != mode) {
-            VK_UI_EnsureImagePbr((qhandle_t)i, NULL, 0, 0, 0, 0);
+            VK_UI_EnsureImagePbrSynced((qhandle_t)i, NULL, 0, 0, 0, 0, &gpu_synced);
         }
     }
 }
@@ -7707,14 +7951,22 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
     const char *resolved_name = name ? name : "**raw_hdr**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
     if (existing) {
+        bool format_recreated = false;
         if (VK_UI_ImageFormat(existing) != VK_FORMAT_R16G16B16A16_SFLOAT) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
             VK_UI_DestroyImageResources(existing);
             existing->format = VK_FORMAT_R16G16B16A16_SFLOAT;
             existing->bytes_per_pixel = 8u;
+            format_recreated = true;
         }
         if (!VK_UI_SetImagePixels(existing, width, height, (const byte *)pic_rgba16f)) {
+            if (format_recreated) {
+                qhandle_t h = (qhandle_t)(existing - vk_ui.images);
+                VK_UI_NameTableRemove(h, existing->name, existing->type);
+                VK_UI_DestroyImageResources(existing);
+                memset(existing, 0, sizeof(*existing));
+            }
             return 0;
         }
         existing->flags = flags | IF_OPAQUE;
@@ -7772,6 +8024,7 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
 
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, IT_SPRITE);
     if (existing) {
+        bool format_recreated = false;
         if (VK_UI_ImageFormat(existing) != target_fmt || existing->storage_image != want_storage) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
@@ -7779,8 +8032,15 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
             existing->format = target_fmt;
             existing->bytes_per_pixel = target_bpp;
             existing->storage_image = want_storage;
+            format_recreated = true;
         }
         if (!VK_UI_SetImagePixels(existing, width, height, (const byte *)pixels)) {
+            if (format_recreated) {
+                qhandle_t h = (qhandle_t)(existing - vk_ui.images);
+                VK_UI_NameTableRemove(h, existing->name, existing->type);
+                VK_UI_DestroyImageResources(existing);
+                memset(existing, 0, sizeof(*existing));
+            }
             return 0;
         }
         existing->flags = IF_REPEAT | IF_OPAQUE;
@@ -7890,6 +8150,60 @@ void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const 
 
     glow->internal_glowmap = true;
     base->glow_image = glow_handle;
+    if (!base->freshly_created) {
+        VK_Debug_RecordWaitIdle(true);
+        vkDeviceWaitIdle(vk_ui.ctx->device);
+    }
+    VK_UI_UpdateDescriptorSet(base);
+}
+
+void VK_UI_AttachLightmapCompanion(qhandle_t base_handle, int width, int height, const byte *rgba)
+{
+    vk_ui_image_t *base = VK_UI_ImageForHandle(base_handle);
+    if (!base || base->internal_glowmap || !rgba || width <= 0 || height <= 0 ||
+        (base->type != IT_SPRITE && base->type != IT_PIC)) {
+        return;
+    }
+
+    if (base->glow_image) {
+        vk_ui_image_t *existing = VK_UI_ImageForHandle(base->glow_image);
+        if (existing && existing->in_use) {
+            if (!VK_UI_SetImagePixels(existing, width, height, rgba)) {
+                return;
+            }
+            base = VK_UI_ImageForHandle(base_handle);
+            if (!base) {
+                return;
+            }
+            if (!base->freshly_created) {
+                VK_Debug_RecordWaitIdle(true);
+                vkDeviceWaitIdle(vk_ui.ctx->device);
+            }
+            VK_UI_UpdateDescriptorSet(base);
+            return;
+        }
+        base->glow_image = 0;
+    }
+
+    char comp_name[MAX_QPATH];
+    Q_snprintf(comp_name, sizeof(comp_name), "%s_deluxe", base->name);
+
+    // Deluxemaps store linear tangent-space XYZ vectors (never sRGB).
+    // IT_PIC with IF_REPEAT | IF_LINEAR | IF_SPECIAL selects R8G8B8A8_UNORM without picmip/gamma.
+    const imageflags_t flags = IF_REPEAT | IF_LINEAR | IF_SPECIAL | IF_OPAQUE;
+    qhandle_t comp_handle = VK_UI_CreateImage(comp_name, IT_PIC, flags, width, height, rgba);
+    if (!comp_handle) {
+        return;
+    }
+
+    vk_ui_image_t *comp = VK_UI_ImageForHandle(comp_handle);
+    base = VK_UI_ImageForHandle(base_handle);
+    if (!base || !comp) {
+        return;
+    }
+
+    comp->internal_glowmap = true;
+    base->glow_image = comp_handle;
     if (!base->freshly_created) {
         VK_Debug_RecordWaitIdle(true);
         vkDeviceWaitIdle(vk_ui.ctx->device);

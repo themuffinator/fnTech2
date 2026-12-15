@@ -1102,8 +1102,13 @@ static size_t BSP_ParseLightgridHeader(bsp_t *bsp, const byte *in, size_t filele
         Q_ALIGN(sizeof(grid->samples[0]) * grid->numsamples * grid->numstyles, BSP_ALIGN);
 }
 
-static bool BSP_ValidateLightgrid_r(const lightgrid_t *grid, uint32_t nodenum)
+#define BSP_LIGHTGRID_MAX_DEPTH 128
+
+static bool BSP_ValidateLightgrid_r(const lightgrid_t *grid, uint32_t nodenum, int depth)
 {
+    if (depth > BSP_LIGHTGRID_MAX_DEPTH)
+        return false;
+
     if (nodenum & FLAG_OCCLUDED)
         return true;
 
@@ -1121,7 +1126,7 @@ static bool BSP_ValidateLightgrid_r(const lightgrid_t *grid, uint32_t nodenum)
     node->point[0] = true;
 
     for (int i = 0; i < 8; i++)
-        if (!BSP_ValidateLightgrid_r(grid, node->children[i]))
+        if (!BSP_ValidateLightgrid_r(grid, node->children[i], depth + 1))
             return false;
 
     return true;
@@ -1162,7 +1167,7 @@ static void BSP_ParseLightgrid(bsp_t *bsp, const byte *in, size_t filelen)
     }
 
     // validate tree
-    if (!BSP_ValidateLightgrid_r(grid, grid->rootnode)) {
+    if (!BSP_ValidateLightgrid_r(grid, grid->rootnode, 0)) {
         Com_WPrintf("Bad LIGHTGRID_OCTREE structure\n");
         memset(grid, 0, sizeof(*grid));
         return;

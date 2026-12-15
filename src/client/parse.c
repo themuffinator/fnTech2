@@ -996,6 +996,8 @@ static void CL_ParseTEntPacket(const q2proto_svc_temp_entity_t *temp_entity)
 
 static void CL_ParseMuzzleFlashPacket(const q2proto_svc_muzzleflash_t *muzzleflash)
 {
+    if (muzzleflash->entity < 0 || muzzleflash->entity >= cl.csr.max_edicts)
+        Com_Error(ERR_DROP, "%s: bad entity: %d", __func__, muzzleflash->entity);
     mz.silenced = muzzleflash->silenced;
     mz.weapon = muzzleflash->weapon;
     mz.entity = muzzleflash->entity;
