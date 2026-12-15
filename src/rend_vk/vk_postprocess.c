@@ -3128,17 +3128,10 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
           fabsf(vk_postprocess.push.split_highlight[1] - 1.0f) > 0.0001f ||
           fabsf(vk_postprocess.push.split_highlight[2] - 1.0f) > 0.0001f));
 
+    /* REND-18 r_colorLut takes precedence over legacy r_color_lut (matching OpenGL) */
     vk_postprocess.r18_lut_active = false;
-    vk_postprocess.push.lut_params[0] = vk_postprocess.lut_valid
-        ? Cvar_ClampValue(vk_postprocess.color_lut_intensity, 0.0f, 1.0f)
-        : 0.0f;
-    vk_postprocess.push.lut_params[1] = vk_postprocess.lut_size;
-    vk_postprocess.push.lut_params[2] = vk_postprocess.lut_width > 0
-        ? 1.0f / (float)vk_postprocess.lut_width : 0.0f;
-    vk_postprocess.push.lut_params[3] = vk_postprocess.lut_height > 0
-        ? 1.0f / (float)vk_postprocess.lut_height : 0.0f;
-    vk_postprocess.lut_active = vk_postprocess.push.lut_params[0] > 0.0001f;
-    if (!vk_postprocess.lut_active) {
+    vk_postprocess.lut_active = false;
+    {
         r_rend18_params_t r18_lut_p;
         R_BlueNoise_GetParams(&r18_lut_p);
         const r_color_lut_t *r18_lut = R_ColorLut_GetActive();
@@ -3169,6 +3162,17 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
                 vk_postprocess.r18_lut_active = true;
             }
         }
+    }
+    if (!vk_postprocess.lut_active) {
+        vk_postprocess.push.lut_params[0] = vk_postprocess.lut_valid
+            ? Cvar_ClampValue(vk_postprocess.color_lut_intensity, 0.0f, 1.0f)
+            : 0.0f;
+        vk_postprocess.push.lut_params[1] = vk_postprocess.lut_size;
+        vk_postprocess.push.lut_params[2] = vk_postprocess.lut_width > 0
+            ? 1.0f / (float)vk_postprocess.lut_width : 0.0f;
+        vk_postprocess.push.lut_params[3] = vk_postprocess.lut_height > 0
+            ? 1.0f / (float)vk_postprocess.lut_height : 0.0f;
+        vk_postprocess.lut_active = vk_postprocess.push.lut_params[0] > 0.0001f;
     }
 
     // Match OpenGL's static controls and let native float-scene mip reduction
@@ -3359,8 +3363,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     const bool contact_want = allow_world_postfx && ssr_p.contact_shadows &&
                               ssr_p.contact_shadows_strength > 0.001f;
     const bool ssr_want = allow_world_postfx && (ssr_p.ssr_effective > 0);
-    const float scotopic_amt = (allow_world_postfx && vk_postprocess.hdr_active)
-        ? r18_p.scotopic_strength : 0.0f;
+    const float scotopic_amt = allow_world_postfx ? r18_p.scotopic_strength : 0.0f;
     const cvar_t *cv_rs_filt = Cvar_FindVar("r_resolutionscale_filter");
     const cvar_t *cv_rs_sharp = Cvar_FindVar("r_resolutionscale_sharpness");
     const int rs_filt = cv_rs_filt ? cv_rs_filt->integer : 0;
@@ -3372,10 +3375,11 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         ? Q_clipf(cv_rs_sharp ? cv_rs_sharp->value : 0.5f, 0.0f, 1.0f) : 0.0f;
 
     if (allow_world_postfx && fd) {
-        R_TAA_BeginFrame(&vk_postprocess.taa_state, active_tier,
-                         fd->vieworg, fd->viewangles,
-                         ssao_scene_w, ssao_scene_h, rs_filt,
-                         &vk_postprocess.taa_params);
+        R_TAA_BeginFrameEx(&vk_postprocess.taa_state, active_tier,
+                           fd->vieworg, fd->viewangles,
+                           ssao_scene_w, ssao_scene_h, rs_filt,
+                           ssr_want && ssr_p.ssr_effective >= 2,
+                           &vk_postprocess.taa_params);
         VectorCopy(fd->vieworg, vk_postprocess.cur_vieworg);
         VectorCopy(fd->viewangles, vk_postprocess.cur_viewangles);
     } else {
@@ -3647,6 +3651,34 @@ static bool VK_PostProcess_BloomNeedsScratch(const r_bloom_mip_chain_t *alloc_ch
     return active_levels <= 1u || iterations > 1;
 }
 
+static void VK_PostProcess_CalcTemporalHistSpec(uint32_t *out_w,
+                                                uint32_t *out_h,
+                                                VkFormat *out_fmt)
+{
+    const vk_context_t *ctx = vk_postprocess.ctx;
+    const bool has_linear = (ctx && ctx->frame_count > 0 &&
+                             ctx->frames[0].linear_scene_image != VK_NULL_HANDLE);
+    if (has_linear) {
+        *out_w = max(ctx->scene_extent.width, 1u);
+        *out_h = max(ctx->scene_extent.height, 1u);
+        *out_fmt = ctx->scene_format;
+    } else if (ctx) {
+        uint32_t w = max(ctx->swapchain.extent.width, 1u);
+        uint32_t h = max(ctx->swapchain.extent.height, 1u);
+        if (R_CropActive() && r_config.width > 0 && r_config.height > 0) {
+            w = max(min((uint32_t)r_config.width, w), 1u);
+            h = max(min((uint32_t)r_config.height, h), 1u);
+        }
+        *out_w = w;
+        *out_h = h;
+        *out_fmt = ctx->swapchain.format;
+    } else {
+        *out_w = 1u;
+        *out_h = 1u;
+        *out_fmt = VK_FORMAT_B8G8R8A8_UNORM;
+    }
+}
+
 bool VK_PostProcess_NeedsSafeResourceUpdate(void)
 {
     if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
@@ -3688,12 +3720,14 @@ bool VK_PostProcess_NeedsSafeResourceUpdate(void)
             vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
             vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height;
     }
-    const uint32_t th_w = vk_postprocess.ctx->scene_extent.width;
-    const uint32_t th_h = vk_postprocess.ctx->scene_extent.height;
+    uint32_t th_w = 0, th_h = 0;
+    VkFormat th_fmt = VK_FORMAT_UNDEFINED;
+    VK_PostProcess_CalcTemporalHistSpec(&th_w, &th_h, &th_fmt);
     const bool temporal_hist_needs_update = vk_postprocess.temporal_hist_requested
         ? (!vk_postprocess.temporal_hist.image ||
            vk_postprocess.temporal_hist_width != th_w ||
-           vk_postprocess.temporal_hist_height != th_h)
+           vk_postprocess.temporal_hist_height != th_h ||
+           vk_postprocess.temporal_hist_format != th_fmt)
         : (vk_postprocess.temporal_hist.image != VK_NULL_HANDLE);
     return bloom_resources_need_rebuild || dof_resources_need_rebuild ||
            temporal_hist_needs_update;
@@ -3802,17 +3836,9 @@ void VK_PostProcess_PrepareFrame(void)
         frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     if (vk_postprocess.temporal_hist_requested) {
-        const bool has_linear = (vk_postprocess.ctx->frame_count > 0 &&
-                                 vk_postprocess.ctx->frames[0].linear_scene_image != VK_NULL_HANDLE);
-        const VkFormat th_fmt = has_linear
-            ? vk_postprocess.ctx->scene_format
-            : vk_postprocess.ctx->swapchain.format;
-        const uint32_t th_w = has_linear
-            ? vk_postprocess.ctx->scene_extent.width
-            : vk_postprocess.ctx->swapchain.extent.width;
-        const uint32_t th_h = has_linear
-            ? vk_postprocess.ctx->scene_extent.height
-            : vk_postprocess.ctx->swapchain.extent.height;
+        uint32_t th_w = 0, th_h = 0;
+        VkFormat th_fmt = VK_FORMAT_UNDEFINED;
+        VK_PostProcess_CalcTemporalHistSpec(&th_w, &th_h, &th_fmt);
         if (!vk_postprocess.temporal_hist.image ||
             vk_postprocess.temporal_hist_width != th_w ||
             vk_postprocess.temporal_hist_height != th_h ||
@@ -3852,9 +3878,11 @@ void VK_PostProcess_PrepareFrame(void)
             ? 1.0f : 0.0f;
     vk_postprocess.r19_taa_controls[0] = vk_postprocess.taa_active ? 1.0f : 0.0f;
     vk_postprocess.r19_taa_controls[1] = (vk_postprocess.taa_active && hist_usable) ? 1.0f : 0.0f;
+    const uint64_t hist_bpp =
+        (vk_postprocess.temporal_hist_format == VK_FORMAT_R16G16B16A16_SFLOAT) ? 8ULL : 4ULL;
     const uint64_t hist_vram = vk_postprocess.temporal_hist.image
         ? (uint64_t)vk_postprocess.temporal_hist_width *
-          (uint64_t)vk_postprocess.temporal_hist_height * 8ULL : 0ULL;
+          (uint64_t)vk_postprocess.temporal_hist_height * hist_bpp : 0ULL;
     r_ssr_stats_t ssr_st = {
         .ssr_mode = vk_postprocess.ssr_active ? vk_postprocess.ssr_effective_mode : 0,
         .contact_shadows = vk_postprocess.contact_active,
@@ -4622,6 +4650,19 @@ bool VK_PostProcess_UsesTaa(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
         vk_postprocess.taa_active && vk_postprocess.final_pipeline;
+}
+
+void VK_PostProcess_GetActiveTaaJitter(float *out_x, float *out_y)
+{
+    if (out_x) *out_x = 0.0f;
+    if (out_y) *out_y = 0.0f;
+    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
+        !vk_postprocess.taa_requested || !vk_postprocess.final_pipeline ||
+        VK_PostProcess_CurrentDepthView() == VK_NULL_HANDLE) {
+        return;
+    }
+    if (out_x) *out_x = vk_postprocess.taa_params.jitter_ndc_x;
+    if (out_y) *out_y = vk_postprocess.taa_params.jitter_ndc_y;
 }
 
 bool VK_PostProcess_UsesTemporalHistory(void)

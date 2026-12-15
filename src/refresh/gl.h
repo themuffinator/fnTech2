@@ -200,6 +200,8 @@ typedef struct {
         bool        mdi_lightmap_nearest;
         struct gl_world_mat_script_s *mat_scripts;
         int         num_mat_scripts;
+        int         *reflect_faces;
+        int         num_reflect_faces;
     } world;
     GLuint          lm_nearest_sampler;
     GLuint          reflect_depth_rbo;
@@ -330,6 +332,7 @@ typedef struct {
     vec3_t          reflect_pvs_org;
     bool            reflect_valid;
     bool            reflect_is_mirror;
+    bool            reflect_is_portal_or_camera;
     float           reflect_plane_z;
     vec3_t          reflect_plane_normal;
     float           reflect_plane_dist;
@@ -1126,7 +1129,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | \
                                  GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
                                  GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | \
-                                 GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
+                                 GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE | GLS_BLEND_MASK)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_BLUR_MASK | \
@@ -1218,9 +1221,9 @@ typedef enum {
     // Enhanced liquids depth copy alias (pbr_mat excludes GLS_WARP_ENABLE; never overlaps)
     TMU_LIQUID_DEPTH  = TMU_NORMALMAP,
 
-    // MD5
-    TMU_SKEL_WEIGHTS,
-    TMU_SKEL_JOINTNUMS,
+    // MD5 (buffer textures; MD5 never uses lightmaps or refraction, avoiding PBR TMU_ORMMAP/TMU_DELUXEMAP collision)
+    TMU_SKEL_WEIGHTS  = TMU_LIGHTMAP,
+    TMU_SKEL_JOINTNUMS = TMU_REFRACT,
 } glTmu_t;
 
 typedef enum {
@@ -1796,6 +1799,12 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         surfflags_t surf_flags, int step_id);
 void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
                                   const char *normal_path, const char *mr_path);
+void GL_PBR_ApplyAuthoredMaterialEx(image_t *image, float roughness, float metallic,
+                                    float normal_scale,
+                                    const char *normal_path,
+                                    const byte *normal_bytes, size_t normal_size, const char *normal_ext,
+                                    const char *mr_path,
+                                    const byte *mr_bytes, size_t mr_size, const char *mr_ext);
 void GL_PBR_BeginFrame(void);
 void GL_LightCookies_BeginFrame(void);
 void GL_LightCookies_Bind(void);

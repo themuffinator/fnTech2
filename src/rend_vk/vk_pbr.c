@@ -42,8 +42,8 @@ typedef struct {
     bool          sky_dirty;
     bool          active_resources_ready;
     int           last_mode;
-    uint32_t      probes_gen;
-    uint32_t      ext_mats_gen;
+    uint32_t      probes_gen[VK_MAX_FRAMES_IN_FLIGHT];
+    uint32_t      ext_mats_gen[VK_MAX_FRAMES_IN_FLIGHT];
     uint32_t      resource_generation;
     char          sky_name[MAX_QPATH];
 
@@ -92,9 +92,9 @@ typedef struct {
     uint32_t       cookie_gen;
     int            cookie_layers;
 
-    VkBuffer       probes_buf;
-    VkDeviceMemory probes_mem;
-    void          *probes_mapped;
+    VkBuffer       probes_buf[VK_MAX_FRAMES_IN_FLIGHT];
+    VkDeviceMemory probes_mem[VK_MAX_FRAMES_IN_FLIGHT];
+    void          *probes_mapped[VK_MAX_FRAMES_IN_FLIGHT];
 } vk_pbr_state_t;
 
 static vk_pbr_state_t vk_pbr;
@@ -767,7 +767,7 @@ static void vk_pbr_release_active_resources(void)
     }
     vk_pbr.active_resources_ready = false;
     vk_pbr.sky_dirty = true;
-    vk_pbr.probes_gen = 0;
+    memset(vk_pbr.probes_gen, 0, sizeof(vk_pbr.probes_gen));
     R_Material_SetSkyIblValid(false);
 }
 
@@ -839,15 +839,18 @@ bool VK_PBR_Init(vk_context_t *ctx)
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
-    if (vkCreateBuffer(ctx->device, &pinfo, NULL, &vk_pbr.probes_buf) != VK_SUCCESS ||
-        !VK_Alloc_BindBufferTracked(ctx, vk_pbr.probes_buf,
-                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                    &vk_pbr.probes_mem, &vk_pbr.probes_mapped, "pbr_probes") ||
-        !vk_pbr.probes_mapped) {
-        goto fail;
+    for (uint32_t fi = 0; fi < VK_MAX_FRAMES_IN_FLIGHT; ++fi) {
+        if (vkCreateBuffer(ctx->device, &pinfo, NULL, &vk_pbr.probes_buf[fi]) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(ctx, vk_pbr.probes_buf[fi],
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &vk_pbr.probes_mem[fi], &vk_pbr.probes_mapped[fi],
+                                        "pbr_probes") ||
+            !vk_pbr.probes_mapped[fi]) {
+            goto fail;
+        }
+        memset(vk_pbr.probes_mapped[fi], 0, sizeof(vk_pbr_probes_ssbo_t));
     }
-    memset(vk_pbr.probes_mapped, 0, sizeof(vk_pbr_probes_ssbo_t));
 
     vk_pbr.initialized = true;
     return true;
@@ -870,12 +873,14 @@ void VK_PBR_Shutdown(vk_context_t *ctx)
         VK_PBR_DestroyImage(&vk_pbr.dummy_brdf_img, &vk_pbr.dummy_brdf_mem, &vk_pbr.dummy_brdf_view);
         VK_PBR_DestroyImage(&vk_pbr.dummy_ibl_img, &vk_pbr.dummy_ibl_mem, &vk_pbr.dummy_ibl_view);
         VK_PBR_DestroyImage(&vk_pbr.dummy_cookie_img, &vk_pbr.dummy_cookie_mem, &vk_pbr.dummy_cookie_view);
-        if (vk_pbr.probes_buf) {
-            vkDestroyBuffer(c->device, vk_pbr.probes_buf, NULL);
-            VK_Alloc_FreeBuffer(c, vk_pbr.probes_buf);
-            vk_pbr.probes_buf = VK_NULL_HANDLE;
-            vk_pbr.probes_mem = VK_NULL_HANDLE;
-            vk_pbr.probes_mapped = NULL;
+        for (uint32_t fi = 0; fi < VK_MAX_FRAMES_IN_FLIGHT; ++fi) {
+            if (vk_pbr.probes_buf[fi]) {
+                vkDestroyBuffer(c->device, vk_pbr.probes_buf[fi], NULL);
+                VK_Alloc_FreeBuffer(c, vk_pbr.probes_buf[fi]);
+                vk_pbr.probes_buf[fi] = VK_NULL_HANDLE;
+                vk_pbr.probes_mem[fi] = VK_NULL_HANDLE;
+                vk_pbr.probes_mapped[fi] = NULL;
+            }
         }
         if (vk_pbr.linear_repeat_sampler) vkDestroySampler(c->device, vk_pbr.linear_repeat_sampler, NULL);
         if (vk_pbr.linear_clamp_sampler)  vkDestroySampler(c->device, vk_pbr.linear_clamp_sampler, NULL);
@@ -895,7 +900,7 @@ void VK_PBR_OnSkyChanged(const char *sky_name)
     }
 }
 
-void VK_PBR_BeginFrame(void)
+void VK_PBR_BeginFrame(float time_sec)
 {
     if (!vk_pbr.initialized) {
         return;
@@ -938,7 +943,10 @@ void VK_PBR_BeginFrame(void)
             if (vk_pbr.ctx && vk_pbr.ctx->device) {
                 vkDeviceWaitIdle(vk_pbr.ctx->device);
             }
+            const bool had_cookie = (vk_pbr.cookie_view != VK_NULL_HANDLE);
             VK_PBR_DestroyImage(&vk_pbr.cookie_img, &vk_pbr.cookie_mem, &vk_pbr.cookie_view);
+            vk_pbr.cookie_gen = 0;
+            vk_pbr.cookie_layers = 0;
             if (vk_pbr_upload_image_2d_array(crgba, cdim, cdim, clayers,
                                              VK_FORMAT_R8G8B8A8_UNORM, 4u,
                                              &vk_pbr.cookie_img, &vk_pbr.cookie_mem,
@@ -947,13 +955,17 @@ void VK_PBR_BeginFrame(void)
                 vk_pbr.cookie_layers = clayers;
                 vk_pbr.resource_generation++;
                 if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
+            } else if (had_cookie) {
+                /* Force descriptors off destroyed cookie_view back onto dummy_cookie_view */
+                vk_pbr.resource_generation++;
+                if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
             }
         }
     }
     const float r15_cookies[4] = {
         vk_pbr.cookie_view ? 1.0f : 0.0f,
         (float)vk_pbr.cookie_layers,
-        (float)Sys_Milliseconds() * 0.001f,
+        time_sec,
         r15_cp.coronas_enabled ? 1.0f : 0.0f
     };
     r_ssr_frame_params_t ssr_p;
@@ -1001,25 +1013,29 @@ void VK_PBR_BeginFrame(void)
         VK_UI_EnsureAllActiveMaterialsPbr();
     }
 
+    const uint32_t pslot = vk_pbr.ctx
+        ? (vk_pbr.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
     const r_pbr_probe_set_t *probes = R_Material_GetProbes();
-    const r_pbr_ext_mat_table_t *ext_tab = R_Material_GetExtTable();
-    if (vk_pbr.probes_mapped && probes && ext_tab &&
-        (probes->generation != vk_pbr.probes_gen || ext_tab->generation != vk_pbr.ext_mats_gen)) {
-        vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped;
+    r_pbr_ext_mat_table_t ext_copy;
+    R_Material_CopyExtTable(&ext_copy);
+    if (vk_pbr.probes_mapped[pslot] && probes &&
+        (probes->generation != vk_pbr.probes_gen[pslot] ||
+         ext_copy.generation != vk_pbr.ext_mats_gen[pslot])) {
+        vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped[pslot];
         memset(dst, 0, sizeof(*dst));
         dst->header[0] = (float)probes->count;
         dst->header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
-        dst->header[2] = (float)ext_tab->count;
+        dst->header[2] = (float)ext_copy.count;
         if (probes->count > 0) {
             memcpy(dst->probes, probes->probes,
                    (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
         }
-        if (ext_tab->count > 0) {
-            memcpy(dst->ext_mats, ext_tab->entries,
-                   (size_t)ext_tab->count * sizeof(r_pbr_ext_mat_gpu_t));
+        if (ext_copy.count > 0) {
+            memcpy(dst->ext_mats, ext_copy.entries,
+                   (size_t)ext_copy.count * sizeof(r_pbr_ext_mat_gpu_t));
         }
-        vk_pbr.probes_gen = probes->generation;
-        vk_pbr.ext_mats_gen = ext_tab->generation;
+        vk_pbr.probes_gen[pslot] = probes->generation;
+        vk_pbr.ext_mats_gen[pslot] = ext_copy.generation;
     }
 
     const float r10_pbr[4] = {
@@ -1038,7 +1054,7 @@ void VK_PBR_BeginFrame(void)
         p.sss_enabled ? 1.0f : 0.0f,
         p.clearcoat_enabled ? 1.0f : 0.0f,
         p.wetness_effective,
-        (float)Sys_Milliseconds() * 0.001f
+        time_sec
     };
     const float r18_pbr_on[4] = {
         r18_shadow_fx[0],
@@ -1061,12 +1077,12 @@ VkSampler VK_PBR_GetLinearRepeatSampler(void) { return vk_pbr.linear_repeat_samp
 VkSampler VK_PBR_GetLinearClampSampler(void)  { return vk_pbr.linear_clamp_sampler; }
 VkSampler VK_PBR_GetIblSampler(void)          { return vk_pbr.ibl_sampler; }
 
-VkBuffer VK_PBR_GetProbesBuffer(VkDeviceSize *out_size)
+VkBuffer VK_PBR_GetProbesBuffer(uint32_t frame_index, VkDeviceSize *out_size)
 {
     if (out_size) {
         *out_size = sizeof(vk_pbr_probes_ssbo_t);
     }
-    return vk_pbr.probes_buf;
+    return vk_pbr.probes_buf[frame_index % VK_MAX_FRAMES_IN_FLIGHT];
 }
 
 uint32_t VK_PBR_GetResourceGeneration(void)

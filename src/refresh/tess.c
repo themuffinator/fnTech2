@@ -333,7 +333,6 @@ void GL_DrawParticles(void)
             const bool cam_underwater = (glr.fd.rdflags & RDF_UNDERWATER) != 0;
             r_rend18_params_t r18_p;
             R_BlueNoise_GetParams(&r18_p);
-            const r_gi_grid_t *smoke_gi = r18_p.smoke_lighting ? R_MapLights_GetGiGrid() : NULL;
             for (int pass = 0; pass < 2; pass++) {
                 const bool want_add = (pass == 1);
                 const glStateBits_t pbits =
@@ -399,11 +398,9 @@ void GL_DrawParticles(void)
                     if (r18_p.smoke_lighting && !is_add &&
                         R_Rend18_IsSmokeParticle(p->color, (tile == R_PART_TILE_SMOKE) ? 1 : 0)) {
                         vec3_t env_l = { 0.45f, 0.45f, 0.48f };
-                        if (smoke_gi && smoke_gi->valid) {
-                            GL_LightPoint(p->origin, env_l);
-                            for (int k = 0; k < 3; ++k) {
-                                env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
-                            }
+                        GL_LightPoint(p->origin, env_l);
+                        for (int k = 0; k < 3; ++k) {
+                            env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
                         }
                         float env_lum = 0.2126f * env_l[0] + 0.7152f * env_l[1] + 0.0722f * env_l[2];
                         float absorb = Q_clipf(0.35f + env_lum * 0.75f, 0.20f, 1.0f);
@@ -1913,8 +1910,9 @@ static void GL_DrawFace(const mface_t *surf)
             }
         }
         if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
-            ((surf->drawflags & DSURF_REFLECT) ||
-             ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+            (((surf->drawflags & DSURF_REFLECT) && glr.reflect_is_mirror) ||
+             ((surf->drawflags & SURF_WARP) && !glr.reflect_is_mirror &&
+              r_reflectivewater && r_reflectivewater->integer > 0))) {
             state |= GLS_REFLECT_ENABLE;
         }
         GL_DrawScriptedFace(surf, wms, image, state, eff_alpha);
@@ -1954,8 +1952,9 @@ static void GL_DrawFace(const mface_t *surf)
         state |= GLS_CAUSTICS_ENABLE;
     }
     if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
-        ((surf->drawflags & DSURF_REFLECT) ||
-         ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+        (((surf->drawflags & DSURF_REFLECT) && glr.reflect_is_mirror) ||
+         ((surf->drawflags & SURF_WARP) && !glr.reflect_is_mirror &&
+          r_reflectivewater && r_reflectivewater->integer > 0))) {
         state |= GLS_REFLECT_ENABLE;
         texnum[TMU_REFLECT] = TEXNUM_PP_REFLECT;
     }

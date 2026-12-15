@@ -3515,20 +3515,22 @@ bool IMG_DecodeImageForStreaming(const image_t *img, byte **out_pic, int *out_w,
     return true;
 }
 
+static uint32_t gl_tex_evictions_total = 0;
+
 void IMG_UpdateAssetResidency(uint32_t evictions)
 {
-    static uint32_t gl_tex_evictions_total = 0;
     gl_tex_evictions_total += evictions;
     uint64_t vram = 0;
     uint32_t cnt = 0;
     for (int i = R_NUM_AUTO_IMG; i < r_numImages; i++) {
         const image_t *img = &r_images[i];
-        if (!img->name[0] || !img->texnum)
+        if (!img->name[0] || !img->texnum || (img->flags & IF_SCRAP))
             continue;
         cnt++;
         vram += img->gpu_bytes
             ? (uint64_t)img->gpu_bytes
             : (uint64_t)max(img->upload_width, 1) * (uint64_t)max(img->upload_height, 1) * 4ULL;
+        vram += (uint64_t)img->pbr_vram_bytes;
     }
     r_mip_stream_stats_t ms;
     R_MipStream_GetStats(&ms);
@@ -3562,8 +3564,9 @@ void IMG_FreeAll(void)
 
     // &r_images[0] == R_NOTEXTURE
     r_numImages = R_NUM_AUTO_IMG;
+    gl_tex_evictions_total = 0;
     R_MipStream_Reset();
-    IMG_UpdateAssetResidency((uint32_t)count);
+    IMG_UpdateAssetResidency(0);
 }
 
 /*

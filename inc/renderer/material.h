@@ -185,6 +185,8 @@ typedef struct {
     float                   wetness_scale;
     bool                    portal;
     char                    camera_target[64];
+    char                    authored_normal_path[MAX_QPATH];
+    char                    authored_mr_path[MAX_QPATH];
 
     uint32_t                pbr_vram_bytes;
 } r_material_t;
@@ -343,6 +345,7 @@ void R_Material_HeuristicExtendedParams(const char *tex_name,
 uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry);
 void    R_Material_ResetExtTable(void);
 const r_pbr_ext_mat_table_t *R_Material_GetExtTable(void);
+void    R_Material_CopyExtTable(r_pbr_ext_mat_table_t *out);
 void    R_Material_NotifyRainActivity(float intensity);
 void    R_Material_SetMapWeatherWetness(float wetness);
 void    R_Material_TickWeather(float dt_sec);

@@ -108,8 +108,13 @@ void R_SSR_EncodeOctNormal(const vec3_t normal, float *out_x, float *out_y)
         return;
     }
     float nx = normal[0], ny = normal[1], nz = normal[2];
+    if (!isfinite(nx) || !isfinite(ny) || !isfinite(nz)) {
+        *out_x = 0.0f;
+        *out_y = 0.0f;
+        return;
+    }
     float len = sqrtf(nx * nx + ny * ny + nz * nz);
-    if (len < 1e-6f) {
+    if (!isfinite(len) || len < 1e-6f) {
         *out_x = 0.0f;
         *out_y = 0.0f;
         return;
@@ -136,6 +141,10 @@ void R_SSR_DecodeOctNormal(float ox, float oy, vec3_t out_normal)
     if (!out_normal) {
         return;
     }
+    if (!isfinite(ox) || !isfinite(oy)) {
+        VectorSet(out_normal, 0.0f, 0.0f, 1.0f);
+        return;
+    }
     float x = Q_clipf(ox, -1.0f, 1.0f);
     float y = Q_clipf(oy, -1.0f, 1.0f);
     float z = 1.0f - fabsf(x) - fabsf(y);
@@ -159,6 +168,10 @@ float R_SSR_EvalHitConfidence(float hit_u, float hit_v,
                               float roughness, float max_roughness,
                               float ray_view_z, float hit_step_frac)
 {
+    if (!isfinite(hit_u) || !isfinite(hit_v) || !isfinite(roughness) ||
+        !isfinite(max_roughness) || !isfinite(ray_view_z) || !isfinite(hit_step_frac)) {
+        return 0.0f;
+    }
     if (hit_u <= 0.0f || hit_u >= 1.0f || hit_v <= 0.0f || hit_v >= 1.0f) {
         return 0.0f;
     }
@@ -194,6 +207,10 @@ float R_SSR_EvalContactShadowGate(float raw_depth, float ndotl,
                                   float dist_from_cam, float max_dist)
 {
     /* Strictly exclude first-person viewmodels (depth range [0, 0.3]) and sky */
+    if (!isfinite(raw_depth) || !isfinite(ndotl) || !isfinite(sky_or_direct_mask) ||
+        !isfinite(dist_from_cam) || !isfinite(max_dist)) {
+        return 0.0f;
+    }
     if (raw_depth <= R_CONTACT_SHADOW_VM_DEPTH_CUTOFF || raw_depth >= 0.9999f) {
         return 0.0f;
     }

@@ -25,8 +25,10 @@ GNU General Public License for more details.
 #include "common/cvar.h"
 #include "common/files.h"
 #include "renderer/image_codec.h"
+#include "renderer/tex_lru.h"
 #endif
 
+#include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -415,14 +417,14 @@ static void r_lut_fetch_slice(const r_color_lut_t *lut, int b_slice,
     const int w = lut->width;
     const int b = Q_clip(b_slice, 0, N - 1);
 
-    const float rx = Q_clipf(r_f, 0.0f, (float)(N - 1));
-    const float gy = Q_clipf(g_f, 0.0f, (float)(N - 1));
-    const int r0 = (int)floorf(rx);
+    const float rx = isfinite(r_f) ? Q_clipf(r_f, 0.0f, (float)(N - 1)) : 0.0f;
+    const float gy = isfinite(g_f) ? Q_clipf(g_f, 0.0f, (float)(N - 1)) : 0.0f;
+    const int r0 = Q_clip((int)floorf(rx), 0, N - 1);
     const int r1 = min(r0 + 1, N - 1);
-    const int g0 = (int)floorf(gy);
+    const int g0 = Q_clip((int)floorf(gy), 0, N - 1);
     const int g1 = min(g0 + 1, N - 1);
-    const float fr = rx - (float)r0;
-    const float fg = gy - (float)g0;
+    const float fr = Q_clipf(rx - (float)r0, 0.0f, 1.0f);
+    const float fg = Q_clipf(gy - (float)g0, 0.0f, 1.0f);
 
     const byte *p00 = lut->rgba + ((size_t)g0 * (size_t)w + (size_t)(b * N + r0)) * 4u;
     const byte *p10 = lut->rgba + ((size_t)g0 * (size_t)w + (size_t)(b * N + r1)) * 4u;
@@ -445,13 +447,13 @@ void R_ColorLut_SampleTrilinear(const r_color_lut_t *lut,
         return;
     }
     const float scale = (float)(lut->dim - 1);
-    const float r = Q_clipf(rgb_in[0], 0.0f, 1.0f) * scale;
-    const float g = Q_clipf(rgb_in[1], 0.0f, 1.0f) * scale;
-    const float b = Q_clipf(rgb_in[2], 0.0f, 1.0f) * scale;
+    const float r = (isfinite(rgb_in[0]) ? Q_clipf(rgb_in[0], 0.0f, 1.0f) : 0.0f) * scale;
+    const float g = (isfinite(rgb_in[1]) ? Q_clipf(rgb_in[1], 0.0f, 1.0f) : 0.0f) * scale;
+    const float b = (isfinite(rgb_in[2]) ? Q_clipf(rgb_in[2], 0.0f, 1.0f) : 0.0f) * scale;
 
-    const int b0 = (int)floorf(b);
+    const int b0 = Q_clip((int)floorf(b), 0, lut->dim - 1);
     const int b1 = min(b0 + 1, lut->dim - 1);
-    const float fb = b - (float)b0;
+    const float fb = Q_clipf(b - (float)b0, 0.0f, 1.0f);
 
     vec3_t s0, s1;
     r_lut_fetch_slice(lut, b0, r, g, s0);
@@ -461,17 +463,112 @@ void R_ColorLut_SampleTrilinear(const r_color_lut_t *lut,
     }
 }
 
+bool R_ColorLut_ParseCubeBuffer(const char *text, r_color_lut_t *out)
+{
+    if (!text || !text[0] || !out) {
+        return false;
+    }
+    int dim = 0;
+    const char *p = text;
+    /* Pass 1: locate LUT_3D_SIZE header */
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        if (*p == '#') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (!Q_strncasecmp(p, "LUT_3D_SIZE", 11) && (p[11] == ' ' || p[11] == '\t')) {
+            int n = atoi(p + 12);
+            if (n < 2 || n > R_COLOR_LUT_MAX_DIM) {
+                return false;
+            }
+            dim = n;
+            break;
+        }
+        while (*p && *p != '\n') p++;
+    }
+    if (dim < 2) {
+        return false;
+    }
+
+    const int w = dim * dim;
+    const int h = dim;
+    byte *rgba = (byte *)calloc((size_t)w * (size_t)h * 4u, 1u);
+    if (!rgba) {
+        return false;
+    }
+
+    /* Pass 2: parse dim^3 RGB triplets (standard .cube order: R fastest, then G, then B) */
+    const int total = dim * dim * dim;
+    int idx = 0;
+    p = text;
+    while (*p && idx < total) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        if (*p == '#' || isalpha((unsigned char)*p)) {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        char *ep = NULL;
+        float rf = strtof(p, &ep);
+        if (!ep || ep == p || !isfinite(rf)) { free(rgba); return false; }
+        p = ep;
+        float gf = strtof(p, &ep);
+        if (!ep || ep == p || !isfinite(gf)) { free(rgba); return false; }
+        p = ep;
+        float bf = strtof(p, &ep);
+        if (!ep || ep == p || !isfinite(bf)) { free(rgba); return false; }
+        p = ep;
+
+        int r_i = idx % dim;
+        int g_i = (idx / dim) % dim;
+        int b_i = idx / (dim * dim);
+        byte *dst = rgba + ((size_t)g_i * (size_t)w + (size_t)(b_i * dim + r_i)) * 4u;
+        dst[0] = (byte)Q_clip((int)lroundf(Q_clipf(rf, 0.0f, 1.0f) * 255.0f), 0, 255);
+        dst[1] = (byte)Q_clip((int)lroundf(Q_clipf(gf, 0.0f, 1.0f) * 255.0f), 0, 255);
+        dst[2] = (byte)Q_clip((int)lroundf(Q_clipf(bf, 0.0f, 1.0f) * 255.0f), 0, 255);
+        dst[3] = 255;
+        idx++;
+    }
+
+    if (idx != total) {
+        free(rgba);
+        return false;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->dim = dim;
+    out->width = w;
+    out->height = h;
+    out->rgba = rgba;
+    out->generation = 1u;
+    return true;
+}
+
 #ifndef FNTECH2_JOBS_TEST_ONLY
+static uint64_t r_bn_loaded_lut_fs_gen = 0;
+
 static void r_bn_refresh_lut_from_cvar(void)
 {
     if (!r_colorLut) {
         return;
     }
     const char *want = r_colorLut->string ? r_colorLut->string : "";
-    if (!strcmp(want, r_bn_loaded_lut_path)) {
+    uint64_t fs_gen = (uint64_t)R_TexLru_GetFsGeneration();
+    if (!strcmp(want, r_bn_loaded_lut_path) && fs_gen == r_bn_loaded_lut_fs_gen) {
         return;
     }
     Q_strlcpy(r_bn_loaded_lut_path, want, sizeof(r_bn_loaded_lut_path));
+    r_bn_loaded_lut_fs_gen = fs_gen;
 
     if (!want[0] || !Q_stricmp(want, "none") || !Q_stricmp(want, "0")) {
         R_ColorLut_Free(&r_bn_active_lut);
@@ -522,14 +619,24 @@ static void r_bn_refresh_lut_from_cvar(void)
     }
 
     char candidate[MAX_QPATH];
+    char loaded_path[MAX_QPATH];
+    loaded_path[0] = '\0';
     byte *raw = NULL;
     int len = FS_LoadFile(want, (void **)&raw);
-    if (len <= 0 && !strchr(want, '/')) {
+    if (len > 0 && raw) {
+        Q_strlcpy(loaded_path, want, sizeof(loaded_path));
+    } else if (!strchr(want, '/')) {
         if (Q_snprintf(candidate, sizeof(candidate), "luts/%s", want) < sizeof(candidate)) {
             len = FS_LoadFile(candidate, (void **)&raw);
+            if (len > 0 && raw) Q_strlcpy(loaded_path, candidate, sizeof(loaded_path));
         }
         if (len <= 0 && Q_snprintf(candidate, sizeof(candidate), "luts/%s.png", want) < sizeof(candidate)) {
             len = FS_LoadFile(candidate, (void **)&raw);
+            if (len > 0 && raw) Q_strlcpy(loaded_path, candidate, sizeof(loaded_path));
+        }
+        if (len <= 0 && Q_snprintf(candidate, sizeof(candidate), "luts/%s.cube", want) < sizeof(candidate)) {
+            len = FS_LoadFile(candidate, (void **)&raw);
+            if (len > 0 && raw) Q_strlcpy(loaded_path, candidate, sizeof(loaded_path));
         }
     }
     if (len <= 0 || !raw) {
@@ -538,12 +645,38 @@ static void r_bn_refresh_lut_from_cvar(void)
         return;
     }
 
-    int w = 0, h = 0;
-    byte *rgba = NULL;
-    const char *ext = COM_FileExtension(want);
+    const char *ext = COM_FileExtension(loaded_path);
+    if (ext && *ext == '.') {
+        ext++;
+    }
     if (!ext || !ext[0]) {
         ext = "png";
     }
+    if (!Q_stricmp(ext, "cube")) {
+        char *txt = (char *)malloc((size_t)len + 1u);
+        r_color_lut_t parsed;
+        bool cube_ok = false;
+        if (txt) {
+            memcpy(txt, raw, (size_t)len);
+            txt[len] = '\0';
+            cube_ok = R_ColorLut_ParseCubeBuffer(txt, &parsed);
+            free(txt);
+        }
+        FS_FreeFile(raw);
+        uint32_t prev_gen = r_bn_active_lut.generation;
+        R_ColorLut_Free(&r_bn_active_lut);
+        if (!cube_ok) {
+            r_bn_active_lut.generation = prev_gen + 1u;
+            return;
+        }
+        r_bn_active_lut = parsed;
+        r_bn_active_lut.generation = prev_gen + 1u;
+        Q_strlcpy(r_bn_active_lut.path, want, sizeof(r_bn_active_lut.path));
+        return;
+    }
+
+    int w = 0, h = 0;
+    byte *rgba = NULL;
     bool ok = R_ImageCodec_DecodeMemoryMalloc(raw, (size_t)len, ext, &w, &h, &rgba, NULL);
     FS_FreeFile(raw);
 

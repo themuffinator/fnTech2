@@ -6100,6 +6100,345 @@ static int test_enhanced_liquids_and_refraction(void)
     return 0;
 }
 
+static int test_rend_perf_polish_regressions(void)
+{
+    /* 1. glTF 2.0 hardening: trailing-comma rejection, U8/U16 WEIGHTS_0, node matrix TRS,
+     *    material metadata (emissiveFactor/normalScale/alphaCutoff/doubleSided/MASK),
+     *    data-URI embedded image parsing, and binary-search pose evaluation. */
+    {
+        static const char bad_trailing_comma[] =
+            "{\"asset\":{\"version\":\"2.0\"},\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\",}]}";
+        r_gltf_model_t gm;
+        CHECK(!R_Gltf_LoadFromMemory((const byte *)bad_trailing_comma,
+                                     sizeof(bad_trailing_comma) - 1,
+                                     NULL, 0, "bad_comma.gltf", &gm));
+    }
+
+    {
+        /* Build compact binary payload:
+         * 3 vec3 positions (36B @ 0), 3 u16 indices (6B @ 36, pad 2B -> 44),
+         * 3 u8x4 JOINTS_0 (12B @ 44), 3 u8x4 WEIGHTS_0 (12B @ 56),
+         * 1 mat4 invBind (64B @ 68), 4 float times (16B @ 132), 4 vec3 trans (48B @ 148).
+         * Total = 196 bytes. */
+        byte bin[200];
+        memset(bin, 0, sizeof(bin));
+        const float pos[9] = { 0,0,0,  10,0,0,  0,10,0 };
+        memcpy(bin + 0, pos, sizeof(pos));
+        const uint16_t idx[3] = { 0, 1, 2 };
+        memcpy(bin + 36, idx, sizeof(idx));
+        const uint8_t joints[12] = { 0,0,0,0,  0,0,0,0,  0,0,0,0 };
+        memcpy(bin + 44, joints, sizeof(joints));
+        const uint8_t weights[12] = { 255,0,0,0,  255,0,0,0,  255,0,0,0 };
+        memcpy(bin + 56, weights, sizeof(weights));
+        const float ibm[16] = {
+            1,0,0,0,  0,1,0,0,  0,0,1,0,  0,0,0,1
+        };
+        memcpy(bin + 68, ibm, sizeof(ibm));
+        const float times[4] = { 0.0f, 1.0f, 2.0f, 3.0f };
+        memcpy(bin + 132, times, sizeof(times));
+        const float trans[12] = {
+            0,0,0,  10,0,0,  20,0,0,  30,0,0
+        };
+        memcpy(bin + 148, trans, sizeof(trans));
+
+        /* Embedded data URI (4-byte dummy PNG header bytes base64 = "iVBORw==") */
+        static const char gltf_json[] =
+            "{"
+            "\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":196}],"
+            "\"bufferViews\":["
+              "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},"
+              "{\"buffer\":0,\"byteOffset\":44,\"byteLength\":12},"
+              "{\"buffer\":0,\"byteOffset\":56,\"byteLength\":12},"
+              "{\"buffer\":0,\"byteOffset\":68,\"byteLength\":64},"
+              "{\"buffer\":0,\"byteOffset\":132,\"byteLength\":16},"
+              "{\"buffer\":0,\"byteOffset\":148,\"byteLength\":48}"
+            "],"
+            "\"accessors\":["
+              "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+              "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":3,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+              "{\"bufferView\":4,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"},"
+              "{\"bufferView\":5,\"componentType\":5126,\"count\":4,\"type\":\"SCALAR\"},"
+              "{\"bufferView\":6,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"}"
+            "],"
+            "\"images\":[{\"uri\":\"data:image/png;base64,iVBORw==\"}],"
+            "\"textures\":[{\"source\":0}],"
+            "\"materials\":[{"
+              "\"name\":\"mat0\","
+              "\"doubleSided\":true,"
+              "\"alphaMode\":\"MASK\","
+              "\"alphaCutoff\":0.35,"
+              "\"emissiveFactor\":[0.2,0.4,0.6],"
+              "\"normalTexture\":{\"index\":0,\"scale\":1.75},"
+              "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"roughnessFactor\":0.4,\"metallicFactor\":0.8}"
+            "}],"
+            "\"meshes\":[{\"primitives\":[{\"mode\":4,\"material\":0,\"indices\":1,"
+              "\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3}}]}],"
+            "\"nodes\":[{\"name\":\"root\",\"matrix\":[2,0,0,0, 0,2,0,0, 0,0,2,0, 5,6,7,1]}],"
+            "\"skins\":[{\"inverseBindMatrices\":4,\"joints\":[0]}],"
+            "\"animations\":[{\"name\":\"slide\","
+              "\"samplers\":[{\"input\":5,\"interpolation\":\"LINEAR\",\"output\":6}],"
+              "\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}]"
+            "}";
+        r_gltf_model_t gm;
+        CHECK(R_Gltf_LoadFromMemory((const byte *)gltf_json, sizeof(gltf_json) - 1,
+                                    bin, 196, "polish_test.gltf", &gm));
+        CHECK(gm.num_primitives == 1u);
+        CHECK(gm.primitives[0].has_skinning);
+        CHECK_NEAR(gm.primitives[0].vertices[0].weights[0], 1.0f, 1e-4f);
+        CHECK(gm.num_embedded_images == 1u);
+        CHECK(gm.embedded_images[0].size == 4u);
+        CHECK(gm.embedded_images[0].data[0] == 0x89u);
+        CHECK(gm.num_materials == 1u);
+        CHECK(gm.materials[0].base_color_img_idx == 0);
+        CHECK(gm.materials[0].normal_img_idx == 0);
+        CHECK(gm.materials[0].double_sided);
+        CHECK(gm.materials[0].alpha_mask);
+        CHECK_NEAR(gm.materials[0].alpha_cutoff, 0.35f, 1e-4f);
+        CHECK_NEAR(gm.materials[0].normal_scale, 1.75f, 1e-4f);
+        CHECK_NEAR(gm.materials[0].emissive_factor[2], 0.6f, 1e-4f);
+        CHECK(gm.num_joints == 1u);
+        CHECK_NEAR(gm.joints[0].scale[0], 2.0f, 1e-4f);
+        CHECK_NEAR(gm.joints[0].translation[0], 5.0f, 1e-4f);
+        /* Pose evaluation via binary search at t = 1.5 -> translation = (15, 0, 0) */
+        float jmat[16];
+        R_Gltf_EvaluatePose(&gm, 0u, 1.5f, jmat);
+        CHECK_NEAR(jmat[12], 15.0f, 1e-3f);
+        CHECK_NEAR(jmat[0], 2.0f, 1e-3f);
+        R_Gltf_Free(&gm);
+    }
+
+    /* 2. Model subdivision hardening: degenerate triangle skip + NaN skinning guard. */
+    {
+        r_subdiv_vertex_t verts[4];
+        memset(verts, 0, sizeof(verts));
+        VectorSet(verts[0].pos, 0.0f, 0.0f, 0.0f);
+        VectorSet(verts[1].pos, 16.0f, 0.0f, 0.0f);
+        VectorSet(verts[2].pos, 0.0f, 16.0f, 0.0f);
+        VectorSet(verts[3].pos, 16.0f, 16.0f, 0.0f);
+        for (int i = 0; i < 4; ++i) {
+            VectorSet(verts[i].normal, 0.0f, 0.0f, 1.0f);
+            verts[i].joints[0] = (uint16_t)i;
+            verts[i].weights[0] = 1.0f;
+        }
+        verts[1].weights[1] = NAN; /* malformed NaN weight must be sanitized */
+        const uint32_t indices[9] = {
+            0, 1, 2,   /* valid */
+            1, 1, 2,   /* degenerate self-edge -> skipped */
+            1, 3, 2    /* valid */
+        };
+        r_subdiv_mesh_t sm;
+        CHECK(R_ModelSubdiv_Apply(verts, 4u, indices, 9u, 1, 60.0f, true, &sm));
+        CHECK(sm.num_indices == 2u * 4u * 3u); /* 2 valid tris * 4 children * 3 */
+        for (uint32_t i = 0; i < sm.num_vertices; ++i) {
+            for (int k = 0; k < 4; ++k) {
+                CHECK(isfinite(sm.vertices[i].weights[k]));
+            }
+            float wsum = sm.vertices[i].weights[0] + sm.vertices[i].weights[1] +
+                         sm.vertices[i].weights[2] + sm.vertices[i].weights[3];
+            CHECK_NEAR(wsum, 1.0f, 1e-3f);
+        }
+        R_ModelSubdiv_Free(&sm);
+    }
+
+    /* 3. Asset residency / mip streaming backoff & adaptive shadow budget fixes. */
+    {
+        R_MipStream_Reset();
+        R_MipStream_RegisterTexture(42, "textures/e1u1/test_backoff", 1024, 1024,
+                                    256, 256, 262144u, 4194304u, false);
+        R_MipStream_Touch(42, 32.0f, 100u);
+        qhandle_t h = 0;
+        char nm[MAX_QPATH];
+        CHECK(R_MipStream_PopNextUpgradeBudgeted(64ULL * 1024ULL * 1024ULL, 100u, &h, nm, sizeof(nm)));
+        CHECK(h == 42);
+        /* Failed upload triggers backoff so next frame does NOT spin-loop retry */
+        R_MipStream_CancelUpgradeWithBackoff(42, 100u);
+        CHECK(!R_MipStream_PopNextUpgradeBudgeted(64ULL * 1024ULL * 1024ULL, 105u, &h, nm, sizeof(nm)));
+        /* Once backoff elapses (frame >= 100 + 60), texture can be retried */
+        R_MipStream_Touch(42, 32.0f, 200u);
+        CHECK(R_MipStream_PopNextUpgradeBudgeted(64ULL * 1024ULL * 1024ULL, 200u, &h, nm, sizeof(nm)));
+        CHECK(h == 42);
+        R_MipStream_Reset();
+
+        /* VRAM pressure step-down for mid/distant lights (ratio=0.50 < 0.70, > down_thresh=0.405)
+         * must NOT be deadlocked by the spatial ratio deadband */
+        uint32_t next_held = 0;
+        int res = R_ShadowBudget_SelectAdaptiveTier(256.0f, 512.0f, 1024, 1u,
+                                                    256, 1024, 1, &next_held);
+        CHECK(res == 1024 && next_held == 2u);
+        res = R_ShadowBudget_SelectAdaptiveTier(256.0f, 512.0f, 1024, 29u,
+                                                256, 1024, 1, &next_held);
+        CHECK(res == 512 && next_held == 0u);
+
+        /* Dual-watermark spike immunity: brief >=90% spike followed by <=80% resets hold counter */
+        r_shadow_vram_budget_state_t vst;
+        memset(&vst, 0, sizeof(vst));
+        for (int f = 0; f < 5; ++f) {
+            CHECK(R_ShadowBudget_UpdateVramWatermark(&vst, 0.95f, true) == 0);
+        }
+        CHECK(vst.last_band == 1);
+        CHECK(R_ShadowBudget_UpdateVramWatermark(&vst, 0.70f, true) == 0);
+        CHECK(vst.last_band == -1);
+        CHECK(vst.frames_in_state == 1u);
+    }
+
+    /* 4. Portals: behind-plane rejection, 3-angle dst_angles, LRU capacity/resize,
+     *    // comment skipping, Quake -1/-2 angle mapping, and default camera target. */
+    {
+        r_portal_desc_t desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.kind = R_PORTAL_KIND_PORTAL;
+        desc.active = true;
+        VectorSet(desc.src_origin, 100.0f, 0.0f, 0.0f);
+        VectorSet(desc.src_normal, -1.0f, 0.0f, 0.0f);
+        desc.src_dist = DotProduct(desc.src_origin, desc.src_normal);
+        VectorSet(desc.dst_origin, 500.0f, 200.0f, 64.0f);
+        VectorSet(desc.dst_angles, 15.0f, 90.0f, 10.0f);
+        AngleVectors(desc.dst_angles, desc.dst_normal, NULL, NULL);
+        desc.dst_dist = DotProduct(desc.dst_origin, desc.dst_normal);
+
+        /* Viewer behind portal plane (x = 120, signed dist < 0) must be rejected */
+        vec3_t behind_org = { 120.0f, 0.0f, 0.0f };
+        vec3_t front_org  = {  60.0f, 0.0f, 0.0f };
+        vec3_t view_ang   = {   0.0f, 0.0f, 0.0f };
+        r_portal_subview_t sv;
+        CHECK(!R_Portals_BuildSubview(&desc, behind_org, view_ang, 90.0f, 60.0f,
+                                      1280u, 720u, 0.5f, 0u, &sv));
+        /* Viewer in front succeeds and inherits full 3-angle dst orientation */
+        CHECK(R_Portals_BuildSubview(&desc, front_org, view_ang, 90.0f, 60.0f,
+                                     1280u, 720u, 0.5f, 0u, &sv));
+        CHECK(!sv.flip_cull);
+        CHECK(sv.use_oblique_clip);
+        CHECK_NEAR(sv.viewangles[0], 15.0f, 1.0f);
+        CHECK_NEAR(sv.viewangles[1], 90.0f, 1.0f);
+
+        /* LRU capacity resize & surface_key-only in-place resize (no duplicate slot) */
+        r_portal_lru_pool_t pool;
+        R_Portals_LruInit(&pool, 2u);
+        bool reused = false;
+        uint32_t s0 = R_Portals_LruAcquire(&pool, 0xABCDu, 512u, 288u, 1u, &reused);
+        CHECK(!reused);
+        uint32_t s1 = R_Portals_LruAcquire(&pool, 0xABCDu, 640u, 360u, 2u, &reused);
+        CHECK(s1 == s0 && !reused); /* resized in place on same slot */
+        CHECK(pool.slots[s0].width == 640u && pool.slots[s0].height == 360u);
+        R_Portals_LruSetCapacity(&pool, 4u);
+        CHECK(pool.capacity == 4u);
+
+        /* Entity parser: // comments, Quake -1/-2 angle, and default target lookup */
+        static const char ent_str[] =
+            "// leading comment with { fake } braces\n"
+            "{\n"
+            "  \"classname\" \"misc_camera\"\n"
+            "  \"targetname\" \"cam_up\"\n"
+            "  \"origin\" \"10 20 30\"\n"
+            "  \"angle\" \"-1\"\n"
+            "}\n";
+        R_Portals_ClearMapTargets();
+        R_Portals_ParseMapEntities(ent_str);
+        CHECK(R_Portals_GetMapCameraCount() == 1u);
+        vec3_t corg, cang;
+        float cfov = 0.0f;
+        bool is_p = true;
+        CHECK(R_Portals_FindDefaultCameraTarget(corg, cang, &cfov, &is_p));
+        CHECK(!is_p);
+        CHECK_NEAR(corg[0], 10.0f, 1e-3f);
+        CHECK_NEAR(cang[0], -90.0f, 1e-3f);
+        R_Portals_ClearMapTargets();
+    }
+
+    /* 5. .cube 3D LUT parser, NaN LUT guard, IES TILT=INCLUDE & 361-angle support,
+     *    and R_TAA_BeginFrameEx temporal reprojection + angle-wrap robustness. */
+    {
+        static const char cube_txt[] =
+            "# 2x2x2 inverted red/blue test LUT\n"
+            "TITLE \"Polish Test\"\n"
+            "LUT_3D_SIZE 2\n"
+            "DOMAIN_MIN 0.0 0.0 0.0\n"
+            "DOMAIN_MAX 1.0 1.0 1.0\n"
+            "0.0 0.0 0.0\n"
+            "0.0 0.0 1.0\n"
+            "0.0 1.0 0.0\n"
+            "0.0 1.0 1.0\n"
+            "1.0 0.0 0.0\n"
+            "1.0 0.0 1.0\n"
+            "1.0 1.0 0.0\n"
+            "1.0 1.0 1.0\n";
+        r_color_lut_t lut;
+        CHECK(R_ColorLut_ParseCubeBuffer(cube_txt, &lut));
+        CHECK(lut.dim == 2 && lut.width == 4 && lut.height == 2);
+        vec3_t in_r = { 1.0f, 0.0f, 0.0f }, out_r;
+        R_ColorLut_SampleTrilinear(&lut, in_r, out_r);
+        CHECK_NEAR(out_r[0], 0.0f, 1e-2f);
+        CHECK_NEAR(out_r[2], 1.0f, 1e-2f);
+        /* NaN input must stay finite and not crash */
+        vec3_t in_nan = { NAN, INFINITY, -INFINITY }, out_nan;
+        R_ColorLut_SampleTrilinear(&lut, in_nan, out_nan);
+        CHECK(isfinite(out_nan[0]) && isfinite(out_nan[1]) && isfinite(out_nan[2]));
+        R_ColorLut_Free(&lut);
+
+        static const char bad_cube[] = "LUT_3D_SIZE 2\n0 0 0\n";
+        CHECK(!R_ColorLut_ParseCubeBuffer(bad_cube, &lut));
+
+        /* IES with TILT= in metadata comment + TILT=INCLUDE block + 361 horizontal angles */
+        char *ies_buf = (char *)malloc(16384u);
+        CHECK(ies_buf != NULL);
+        size_t pos = 0;
+        pos += (size_t)Q_snprintf(ies_buf + pos, 16384u - pos,
+            "IESNA:LM-63-2002\n"
+            "[TEST] note containing TILT=FAKE in metadata\n"
+            "TILT=INCLUDE\n"
+            "1\n2\n0 90\n1.0 1.0\n"
+            "1 1000 1.0 2 361 1 2 0.1 0.1 0.1\n"
+            "1.0 1.0 50.0\n"
+            "0 90\n");
+        for (int h = 0; h < 361; ++h) {
+            pos += (size_t)Q_snprintf(ies_buf + pos, 16384u - pos, "%d ", h);
+        }
+        pos += (size_t)Q_snprintf(ies_buf + pos, 16384u - pos, "\n");
+        for (int h = 0; h < 361; ++h) {
+            pos += (size_t)Q_snprintf(ies_buf + pos, 16384u - pos, "100 50\n");
+        }
+        r_ies_profile_t ies;
+        CHECK(R_LightCookies_ParseIESBuffer(ies_buf, &ies));
+        CHECK(ies.valid && ies.num_horizontal_angles == 361);
+        CHECK_NEAR(R_LightCookies_EvalIESAngle(&ies, 0.0f), 1.0f, 1e-2f);
+        CHECK_NEAR(R_LightCookies_EvalIESAngle(&ies, 90.0f), 0.5f, 1e-2f);
+        free(ies_buf);
+
+        /* TAA: negative angle wrap (-179 -> +179) does NOT reset; roll/NaN DO reset;
+         * R_TAA_BeginFrameEx tracks history when track_temporal_reproj==true even with r_taa 0. */
+        R_TAA_RegisterCvars();
+        cvar_t *cv_taa = Cvar_FindVar("r_taa");
+        if (cv_taa) Cvar_SetByVar(cv_taa, "0", FROM_CONSOLE);
+        r_taa_history_state_t hst;
+        R_TAA_ResetHistory(&hst);
+        vec3_t org0 = { 0, 0, 0 };
+        vec3_t ang_neg = { 0, -179.0f, 0 };
+        vec3_t ang_pos = { 0,  179.0f, 0 };
+        vec3_t ang_roll_small = { 0, 179.0f, 20.0f };
+        vec3_t ang_roll_cut = { 0, 179.0f, 80.0f };
+        vec3_t org_nan = { NAN, 0, 0 };
+        float id_vp[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        r_taa_frame_params_t tp;
+        R_TAA_BeginFrameEx(&hst, R_TIER_MODERN, org0, ang_neg, 1280u, 720u, 0, true, &tp);
+        CHECK(tp.reset_history);
+        R_TAA_CommitFrame(&hst, org0, ang_neg, 1280u, 720u, id_vp);
+        /* 2-degree yaw wrap across -180/+180 seam: must NOT reset! */
+        CHECK(!R_TAA_ShouldResetHistory(&hst, org0, ang_pos, 1280u, 720u));
+        R_TAA_BeginFrameEx(&hst, R_TIER_MODERN, org0, ang_pos, 1280u, 720u, 0, true, &tp);
+        CHECK(!tp.reset_history && !tp.taa_effective);
+        /* Modest roll tilt does not reset; extreme roll cut (>75 deg) and NaN origin MUST reset */
+        CHECK(!R_TAA_ShouldResetHistory(&hst, org0, ang_roll_small, 1280u, 720u));
+        CHECK(R_TAA_ShouldResetHistory(&hst, org0, ang_roll_cut, 1280u, 720u));
+        CHECK(R_TAA_ShouldResetHistory(&hst, org_nan, ang_pos, 1280u, 720u));
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -6185,6 +6524,8 @@ int main(void)
     if (test_player_visibility_outlines_and_rimlights())
         return 1;
     if (test_enhanced_liquids_and_refraction())
+        return 1;
+    if (test_rend_perf_polish_regressions())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

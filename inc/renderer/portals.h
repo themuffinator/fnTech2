@@ -131,6 +131,7 @@ bool R_Portals_BuildMonitorProjection(const vec3_t *pts,
 
 /* Bounded LRU subview pool */
 void     R_Portals_LruInit(r_portal_lru_pool_t *pool, uint32_t max_views);
+void     R_Portals_LruSetCapacity(r_portal_lru_pool_t *pool, uint32_t max_views);
 uint32_t R_Portals_LruAcquire(r_portal_lru_pool_t *pool,
                               uint32_t surface_key,
                               uint32_t width, uint32_t height,
@@ -150,6 +151,10 @@ bool     R_Portals_FindCameraTargetEx(const char *targetname,
                                       vec3_t out_angles,
                                       float *out_fov,
                                       bool *out_is_portal_dest);
+bool     R_Portals_FindDefaultCameraTarget(vec3_t out_origin,
+                                           vec3_t out_angles,
+                                           float *out_fov,
+                                           bool *out_is_portal_dest);
 uint32_t R_Portals_GetMapCameraCount(void);
 
 /* Telemetry */

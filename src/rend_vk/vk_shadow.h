@@ -23,6 +23,7 @@ bool VK_Shadow_HasActiveReceiverLighting(void);
 bool VK_Shadow_HasActiveSunLighting(void);
 bool VK_Shadow_HasActiveR11Lighting(void);
 int VK_Shadow_ActiveFilterSpec(void);
+int VK_Shadow_ConfiguredFilterSpec(void);
 bool VK_Shadow_ClusteredLightsActive(void);
 bool VK_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 bool VK_Shadow_HasActiveSurfaceFog(void);

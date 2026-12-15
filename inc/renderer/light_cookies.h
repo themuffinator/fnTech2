@@ -49,7 +49,7 @@ typedef struct {
     int   num_horizontal_angles;
     float max_candela;
     float vertical_angles[181];    /* degrees [0..180] */
-    float horizontal_angles[181];  /* degrees [0..360] */
+    float horizontal_angles[361];  /* degrees [0..360], supports 1-deg full 360 */
     float normalized_profile[181]; /* azimuthally averaged [0..1] by vertical angle */
 } r_ies_profile_t;
 

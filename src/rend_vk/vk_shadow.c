@@ -290,6 +290,7 @@ typedef struct {
     bool static_layout_initialized;
     bool static_moment_layout_initialized;
     bool static_layer_valid[VK_SHADOW_MAX_PAGES];
+    bool dual_static_valid[VK_SHADOW_MAX_PAGES];
 } vk_shadow_pool_slot_t;
 
 // Resource ownership is separated from per-frame/frontend state so resize and
@@ -856,6 +857,27 @@ static bool VK_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
             *allocated = true;
         }
         return true;
+    }
+
+    /* If all pool layers are occupied only by dual-cube dynamic split layers, reclaim one */
+    for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
+        vk_shadow_page_mapping_t *candidate = &vk_shadow_page_mappings[i];
+        if (candidate->valid && candidate->pool_index == pool_index &&
+            candidate->dyn_layer_plus1 > 0 &&
+            candidate->dyn_layer_plus1 - 1u < VK_SHADOW_MAX_PAGES) {
+            uint32_t layer = candidate->dyn_layer_plus1 - 1u;
+            candidate->dyn_layer_plus1 = 0;
+            memset(mapping, 0, sizeof(*mapping));
+            mapping->generation = view->page.generation;
+            mapping->pool_index = pool_index;
+            mapping->pool_layer = layer;
+            mapping->valid = true;
+            *out_layer = layer;
+            if (allocated) {
+                *allocated = true;
+            }
+            return true;
+        }
     }
 
     Com_EPrintf("Vulkan shadow: no free layer in resolution pool %u\n",
@@ -2072,7 +2094,7 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
     VkSampler pbr_clamp_smp   = VK_PBR_GetLinearClampSampler();
     VkSampler pbr_ibl_smp     = VK_PBR_GetIblSampler();
     VkDeviceSize pbr_probes_sz = 0;
-    VkBuffer pbr_probes_buf   = VK_PBR_GetProbesBuffer(&pbr_probes_sz);
+    VkBuffer pbr_probes_buf   = VK_PBR_GetProbesBuffer(frame_index, &pbr_probes_sz);
     VkDescriptorImageInfo pbr_brdf_info = {
         .sampler = pbr_clamp_smp,
         .imageView = pbr_brdf_view,
@@ -4870,6 +4892,29 @@ int VK_Shadow_ActiveFilterSpec(void)
     }
 }
 
+int VK_Shadow_ConfiguredFilterSpec(void)
+{
+    if (!vk_shadow.initialized ||
+        (vk_shadow_filter_spec && !vk_shadow_filter_spec->integer)) {
+        return -1;
+    }
+    const cvar_t *cv = Cvar_FindVar("r_shadow_filter");
+    const int f = cv ? cv->integer : (int)SHADOW_FILTER_PCF;
+    switch (f) {
+    case SHADOW_FILTER_HARD:
+        return 0;
+    case SHADOW_FILTER_PCF:
+        return 1;
+    case SHADOW_FILTER_VSM:
+    case SHADOW_FILTER_EVSM:
+        return 2;
+    case SHADOW_FILTER_PCSS:
+        return 3;
+    default:
+        return 1;
+    }
+}
+
 bool VK_Shadow_ClusteredLightsActive(void)
 {
     return vk_shadow.initialized && vk_shadow.cluster_active;
@@ -5870,7 +5915,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     }
 
     bool can_reuse_static = false;
-    if (use_dual_cube && s->static_layer_valid[pool_layer] &&
+    if (use_dual_cube && s->dual_static_valid[pool_layer] &&
         !vk_shadow.pool_reallocated_this_frame[pool_index]) {
         if (sync_only) {
             can_reuse_static = static_slot_current;
@@ -5990,6 +6035,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         mapping->slot_version[slot] = mapping->latest_version;
         if (!can_reuse_static && !preserves_static) {
             s->static_layer_valid[pool_layer] = false;
+            s->dual_static_valid[pool_layer] = false;
             mapping->slot_static_version[slot] = 0;
         } else {
             mapping->slot_static_version[slot] = mapping->latest_static_version;
@@ -6013,6 +6059,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                     mapping->latest_static_version;
             } else {
                 s->static_layer_valid[pool_layer] = false;
+                s->dual_static_valid[pool_layer] = false;
                 mapping->slot_static_version[slot] = 0;
             }
         }
@@ -6415,7 +6462,7 @@ static uint32_t VK_Shadow_CollectMomentPages(
             continue;
         }
         if (job->dual_cube_split) {
-            if ((!job->load_static || !slot->static_layer_valid[job->pool_layer]) &&
+            if ((!job->load_static || !slot->dual_static_valid[job->pool_layer]) &&
                 !seen[job->pool_layer]) {
                 seen[job->pool_layer] = true;
                 pages[page_count++] = job->pool_layer;
@@ -7439,7 +7486,7 @@ static void VK_Shadow_RecordResolutionPool(
 
         if (job->dual_cube_split) {
             /* PERF-13: copy-free dual-cube static/dynamic split (0 vkCmdCopyImage) */
-            if (!job->load_static || !slot->static_layer_valid[job->pool_layer]) {
+            if (!job->load_static || !slot->dual_static_valid[job->pool_layer]) {
                 VkRenderPassBeginInfo st_begin = {
                     .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                     .renderPass = vk_shadow.render_pass,
@@ -7456,7 +7503,7 @@ static void VK_Shadow_RecordResolutionPool(
                 VK_Shadow_RecordDrawRange(cmd, frame, job, job->static_first_draw,
                                           job->static_draw_count, NULL);
                 vkCmdEndRenderPass(cmd);
-                slot->static_layer_valid[job->pool_layer] = true;
+                slot->dual_static_valid[job->pool_layer] = true;
             }
             if (job->dyn_layer_plus1 > 0 && job->dynamic_draw_count > 0) {
                 uint32_t dl = job->dyn_layer_plus1 - 1u;
@@ -7514,6 +7561,7 @@ static void VK_Shadow_RecordResolutionPool(
                                               job->dynamic_draw_count, NULL);
                     vkCmdEndRenderPass(cmd);
                 }
+                slot->dual_static_valid[job->pool_layer] = false;
             }
             continue;
         }
@@ -7536,6 +7584,7 @@ static void VK_Shadow_RecordResolutionPool(
             vkCmdExecuteCommands(cmd, 1, &job_sec_cmds[i]);
             vkCmdEndRenderPass(cmd);
             slot->static_layer_valid[job->pool_layer] = false;
+            slot->dual_static_valid[job->pool_layer] = false;
             continue;
         }
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
@@ -7546,6 +7595,7 @@ static void VK_Shadow_RecordResolutionPool(
                                       job->dynamic_draw_count, NULL);
             vkCmdEndRenderPass(cmd);
             slot->static_layer_valid[job->pool_layer] = false;
+            slot->dual_static_valid[job->pool_layer] = false;
             continue;
         }
         vkCmdEndRenderPass(cmd);
@@ -7568,6 +7618,7 @@ static void VK_Shadow_RecordResolutionPool(
             VK_Shadow_RecordDrawRange(cmd, frame, job, job->dynamic_first_draw,
                                       job->dynamic_draw_count, NULL);
             vkCmdEndRenderPass(cmd);
+            slot->dual_static_valid[job->pool_layer] = false;
         }
     }
 

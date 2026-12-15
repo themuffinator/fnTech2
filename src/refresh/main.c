@@ -471,14 +471,31 @@ static bool gl_color_lut_valid = false;
 static GLuint gl_r18_lut_texnum = 0;
 static uint32_t gl_r18_lut_gen = 0;
 static bool gl_r18_lut_valid = false;
+static bool gl_r18_lut_active = false;
 static float gl_r18_lut_size = 0.0f;
 static float gl_r18_lut_inv_w = 0.0f;
 static float gl_r18_lut_inv_h = 0.0f;
 
+static void GL_DestroyR18ColorLut(void) {
+  if (gl_r18_lut_texnum && qglDeleteTextures) {
+    if (gls.texnums[TMU_LUT] == gl_r18_lut_texnum) {
+      gls.texnums[TMU_LUT] = 0;
+    }
+    qglDeleteTextures(1, &gl_r18_lut_texnum);
+  }
+  gl_r18_lut_texnum = 0;
+  gl_r18_lut_gen = 0;
+  gl_r18_lut_valid = false;
+  gl_r18_lut_active = false;
+  gl_r18_lut_size = 0.0f;
+  gl_r18_lut_inv_w = 0.0f;
+  gl_r18_lut_inv_h = 0.0f;
+}
+
 static void GL_SyncR18ColorLut(void) {
   const r_color_lut_t *lut = R_ColorLut_GetActive();
   if (!lut || !lut->rgba || lut->dim < 2) {
-    gl_r18_lut_valid = false;
+    GL_DestroyR18ColorLut();
     return;
   }
   if (!gl_r18_lut_texnum && qglGenTextures) {
@@ -1652,6 +1669,7 @@ static GLuint gl_temporal_hist_tex;
 static GLuint gl_temporal_hist_fbo;
 static int gl_temporal_hist_w;
 static int gl_temporal_hist_h;
+static GLenum gl_temporal_hist_fmt;
 static bool gl_temporal_hist_valid;
 static mat4_t gl_cur_unjittered_vp;
 static bool gl_cur_unjittered_vp_valid;
@@ -1667,16 +1685,20 @@ static void GL_DestroyTemporalHistoryTarget(void) {
   gl_temporal_hist_tex = 0;
   gl_temporal_hist_w = 0;
   gl_temporal_hist_h = 0;
+  gl_temporal_hist_fmt = 0;
   gl_temporal_hist_valid = false;
 }
 
-static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h) {
+static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h, bool want_hdr) {
   if (!need_hist || w <= 0 || h <= 0 || !gl_static.use_shaders || !qglGenFramebuffers) {
     GL_DestroyTemporalHistoryTarget();
     return false;
   }
+  const GLenum want_fmt = want_hdr ? GL_RGBA16F : GL_RGBA8;
+  const GLenum want_type = want_hdr ? GL_FLOAT : GL_UNSIGNED_BYTE;
   if (gl_temporal_hist_tex && gl_temporal_hist_fbo &&
-      gl_temporal_hist_w == w && gl_temporal_hist_h == h) {
+      gl_temporal_hist_w == w && gl_temporal_hist_h == h &&
+      gl_temporal_hist_fmt == want_fmt) {
     return true;
   }
   GL_DestroyTemporalHistoryTarget();
@@ -1687,7 +1709,7 @@ static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h) {
     return false;
   }
   GL_ForceTexture(TMU_REFRACT, gl_temporal_hist_tex);
-  qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
+  qglTexImage2D(GL_TEXTURE_2D, 0, (GLint)want_fmt, w, h, 0, GL_RGBA, want_type, NULL);
   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1703,6 +1725,7 @@ static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h) {
   }
   gl_temporal_hist_w = w;
   gl_temporal_hist_h = h;
+  gl_temporal_hist_fmt = want_fmt;
   gl_temporal_hist_valid = false;
   return true;
 }
@@ -1858,7 +1881,8 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     r_rend18_params_t r18;
     R_BlueNoise_GetParams(&r18);
     GL_SyncR18ColorLut();
-    if (r18.color_lut_active && gl_r18_lut_valid) {
+    gl_r18_lut_active = r18.color_lut_active && gl_r18_lut_valid;
+    if (gl_r18_lut_active) {
       gls.u_block.postfx_lut[0] = r18.color_lut_strength;
       gls.u_block.postfx_lut[1] = gl_r18_lut_size;
       gls.u_block.postfx_lut[2] = gl_r18_lut_inv_w;
@@ -1884,9 +1908,10 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     const bool ssr_on = allow_world_postfx && gl_static.postfx_dof && (ssr_p.ssr_effective > 0);
     const bool taa_on = allow_world_postfx && gl_static.postfx_dof && gl_taa_params.taa_effective;
     const bool need_hist = taa_on || (ssr_on && ssr_p.ssr_effective >= 2);
+    const bool hist_hdr = gl_static.hdr_active;
     const int hist_w = max(glr.framebuffer_width ? glr.framebuffer_width : glr.render_width, 1);
     const int hist_h = max(glr.framebuffer_height ? glr.framebuffer_height : glr.render_height, 1);
-    const bool hist_ready = GL_SyncTemporalHistoryTarget(need_hist, hist_w, hist_h);
+    const bool hist_ready = GL_SyncTemporalHistoryTarget(need_hist, hist_w, hist_h, hist_hdr);
     const bool hist_usable = hist_ready && gl_temporal_hist_valid && !gl_taa_params.reset_history;
 
     gls.u_block.r14_ssr[0] = ssr_on ? (float)ssr_p.ssr_effective : 0.0f;
@@ -1946,7 +1971,7 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     }
 
     const uint64_t hist_vram = (hist_ready && gl_temporal_hist_tex)
-        ? (uint64_t)hist_w * (uint64_t)hist_h * 8ULL : 0ULL;
+        ? (uint64_t)hist_w * (uint64_t)hist_h * (hist_hdr ? 8ULL : 4ULL) : 0ULL;
     r_ssr_stats_t ssr_st = {
       .ssr_mode = ssr_on ? ssr_p.ssr_effective : 0,
       .contact_shadows = cs_on,
@@ -2128,7 +2153,7 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
       GLuint lut_tex =
           (gl_retro_palette_lut_active && gl_retro_palette_lut_texnum)
               ? gl_retro_palette_lut_texnum
-              : (gl_r18_lut_valid
+              : ((gl_r18_lut_active && gl_r18_lut_valid)
                      ? gl_r18_lut_texnum
                      : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE));
       GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
@@ -2581,7 +2606,13 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
   if (out_face_idx)
     *out_face_idx = -1;
 
-  for (int i = 0; i < bsp->numfaces; i++) {
+  if (gl_static.world.num_reflect_faces <= 0 || !gl_static.world.reflect_faces)
+    return false;
+
+  for (int ri = 0; ri < gl_static.world.num_reflect_faces; ri++) {
+    const int i = gl_static.world.reflect_faces[ri];
+    if (i < 0 || i >= bsp->numfaces)
+      continue;
     const mface_t *face = &bsp->faces[i];
     if (!face->plane || face->numsurfedges < 3)
       continue;
@@ -2679,7 +2710,10 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
           vec3_t dst_o, dst_a;
           float dst_fov = 75.0f;
           bool dst_is_portal = false;
-          if (R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)) {
+          bool found_cam = cam_tgt
+              ? R_Portals_FindCameraTargetEx(cam_tgt, dst_o, dst_a, &dst_fov, &dst_is_portal)
+              : R_Portals_FindDefaultCameraTarget(dst_o, dst_a, &dst_fov, &dst_is_portal);
+          if (found_cam) {
             if (is_portal && dst_is_portal) {
               out_portal->kind = R_PORTAL_KIND_PORTAL;
               VectorCopy(dst_o, out_portal->dst_origin);
@@ -2744,6 +2778,8 @@ static void GL_RenderPlanarReflection(void) {
   if (!gl_portal_lru_init) {
     R_Portals_LruInit(&gl_portal_lru, pparams.max_subviews);
     gl_portal_lru_init = true;
+  } else {
+    R_Portals_LruSetCapacity(&gl_portal_lru, pparams.max_subviews);
   }
   r_portal_subview_t subview;
   const bool use_portal_subview =
@@ -2994,6 +3030,8 @@ static void GL_RenderPlanarReflection(void) {
   glr.reflect_plane_dist = plane_d;
   glr.reflect_plane_z = plane_d;
   glr.reflect_is_mirror = is_mirror;
+  glr.reflect_is_portal_or_camera = use_portal_subview &&
+      (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA);
   glr.reflect_valid = true;
 
   pstats.active = pparams.enabled;
@@ -3076,6 +3114,20 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (lm.dirty) {
     GL_RebuildLighting();
     lm.dirty = false;
+  }
+
+  /* Update TAA/temporal reprojection state BEFORE GL_BindFramebuffer so FBO/depth allocation is fresh on frame 0 */
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL)) {
+    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
+    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    r_ssr_frame_params_t ssr_pre;
+    R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_pre);
+    R_TAA_BeginFrameEx(&gl_taa_state, gl_config.hw_caps.effective_tier,
+                       glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
+                       ssr_pre.ssr_effective >= 2, &gl_taa_params);
+  } else {
+    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
   }
 
   pp_flags_t pp_flags = GL_BindFramebuffer();
@@ -3189,20 +3241,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (world_view) {
-    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
-    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
-    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
-    R_TAA_BeginFrame(&gl_taa_state, gl_config.hw_caps.effective_tier,
-                     glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
-                     &gl_taa_params);
     R_BlueNoise_AdvanceFrame();
     R_Material_TickWeather(glr.fd.frametime);
     R_MapLights_UpdateDynamicGiEx(gl_static.world.cache, glr.fd.dlights,
                                   glr.fd.num_dlights,
                                   gl_config.hw_caps.effective_tier);
     GL_GiGrid_Update();
-  } else {
-    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
   }
     R_MapLights_ResolveFrameState(
         world_view ? gl_static.world.cache : NULL,
@@ -3416,7 +3460,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   gls.u_block.fx_params[0] = (r_caustics && r_caustics->value > 0.0f)
       ? Q_clipf(r_caustics->value, 0.0f, 3.0f) : 0.0f;
   gls.u_block.fx_params[1] = glr.reflect_valid
-      ? (glr.reflect_is_mirror ? -0.88f : 1.0f) : 0.0f;
+      ? (glr.reflect_is_portal_or_camera ? -1.0f : (glr.reflect_is_mirror ? -0.88f : 1.0f))
+      : 0.0f;
   gls.u_block.fx_params[2] =
       ((glr.fd.rdflags & RDF_UNDERWATER) != 0 ||
        (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_static.world.cache &&
@@ -3485,12 +3530,22 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_drawworld->integer)
     GL_DrawWorld();
 
+  const bool preserve_ssr_alpha =
+      glr.framebuffer_bound && !glr.in_reflection_pass &&
+      gls.u_block.r14_ssr[0] > 0.5f && qglColorMask != NULL;
+
   {
     glDebugGroup_t group = GL_DebugGroupBegin("opaque entities");
     glGpuProfileGuard_t gpu_ents = GL_ProfileGpuBegin(GL_GPU_PROFILE_ENTITIES);
     GL_DrawEntities(glr.ents.bmodels);
     GL_DrawOpaqueEntities(glr.ents.opaque);
+    if (preserve_ssr_alpha) {
+      qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    }
     GL_DrawDecals();
+    if (preserve_ssr_alpha) {
+      qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
     GL_DrawPlayerOutlines();
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
@@ -3501,6 +3556,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       GL_Volumetrics_EffectiveMode() == R_VOL_MODE_FROXELS &&
       !(glr.fd.rdflags & RDF_NOWORLDMODEL);
 
+  if (preserve_ssr_alpha) {
+    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+  }
   {
     glDebugGroup_t group = GL_DebugGroupBegin("transparent surfaces");
     glGpuProfileGuard_t gpu =
@@ -3535,6 +3593,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glDebugGroup_t group = GL_DebugGroupBegin("front alpha entities");
     GL_DrawEntities(glr.ents.alpha_front);
     GL_DebugGroupEnd(&group);
+  }
+  if (preserve_ssr_alpha) {
+    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   }
 
   gls.volumetric_fog_active = false;
@@ -5084,6 +5145,7 @@ void GL_R_Shutdown(bool total) {
   GL_DeleteQueries();
   GL_UI_ShutdownGeometry();
   GL_DestroyRetroPaletteLut();
+  GL_DestroyR18ColorLut();
   GL_Mesh3D_Shutdown();
   GL_ShutdownImages();
   MOD_Shutdown();
@@ -5195,6 +5257,10 @@ R_BeginRegistration
 */
 void GL_R_BeginRegistration(const char *name) {
   R_LoadPerf_BeginMap(name, "opengl");
+  IMG_DrainMipStreaming();
+  if (gl_portal_lru_init) {
+    R_Portals_LruReset(&gl_portal_lru);
+  }
   gl_static.registering = true;
   r_registration_sequence++;
 

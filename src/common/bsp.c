@@ -140,8 +140,6 @@ static int BSP_LoadTexinfoSiN(bsp_t *const bsp, const byte *in, const size_t cou
         memcpy(texname, in + 36, tlen);
         texname[tlen] = '\0';
 
-        int32_t next = (int32_t)RL32(in + 100);
-
         sin_out->raw_flags    = raw_flags;
         sin_out->trans_mag    = LongToFloat(RL32(in + 104));
         sin_out->trans_angle  = LongToFloat(RL32(in + 108));
@@ -170,6 +168,7 @@ static int BSP_LoadTexinfoSiN(bsp_t *const bsp, const byte *in, const size_t cou
         out->c.surface_v3.value = out->c.value;
 
 #if USE_REF
+        int32_t next = (int32_t)RL32(in + 100);
         out->draw_flags = out->c.flags;
         if (next > 0) {
             BSP_ENSURE((size_t)next < count, "Bad anim chain");
@@ -859,10 +858,70 @@ int BSP_LoadMaterials(bsp_t *bsp)
         // load material file (only open when metadata check confirms existence)
         Q_concat(path, sizeof(path), "textures/", out->name, ".mat");
         if (FS_FileExists(path)) {
+            char matbuf[512];
+            int rlen = 0;
             FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
             if (f) {
-                FS_Read(out->c.material, sizeof(out->c.material) - 1, f);
+                rlen = FS_Read(matbuf, sizeof(matbuf) - 1, f);
                 FS_CloseFile(f);
+            }
+            if (rlen > 0) {
+                matbuf[rlen] = '\0';
+                const char *p = matbuf;
+                while (*p && (unsigned char)*p <= ' ')
+                    p++;
+                /* Single-token retail Q2RE footstep .mat (e.g. "metal"), vs multi-token/JSON
+                 * fnTech2 PBR/portal .mat (which may optionally declare "footstep <name>"). */
+                bool is_kv_or_json = (*p == '{');
+                if (!is_kv_or_json) {
+                    const char *q = p;
+                    while (*q && (unsigned char)*q > ' ')
+                        q++;
+                    while (*q && (unsigned char)*q <= ' ')
+                        q++;
+                    if (*q != '\0')
+                        is_kv_or_json = true;
+                }
+                if (!is_kv_or_json) {
+                    /* Strip trailing whitespace/newlines cleanly */
+                    size_t toklen = 0;
+                    while (p[toklen] && (unsigned char)p[toklen] > ' ' &&
+                           toklen + 1 < sizeof(out->c.material)) {
+                        out->c.material[toklen] = p[toklen];
+                        toklen++;
+                    }
+                    out->c.material[toklen] = '\0';
+                } else {
+                    /* Extract optional "footstep" or "surface" value from PBR/portal .mat without
+                     * emitting spurious "Bad material" warnings. */
+                    const char *scan = p;
+                    while (*scan) {
+                        while (*scan && ((unsigned char)*scan <= ' ' || *scan == '{' ||
+                                         *scan == '}' || *scan == ',' || *scan == ':' || *scan == '"'))
+                            scan++;
+                        if (!*scan)
+                            break;
+                        const char *ks = scan;
+                        while (*scan && (unsigned char)*scan > ' ' &&
+                               *scan != '"' && *scan != ':' && *scan != ',' && *scan != '}')
+                            scan++;
+                        size_t klen = (size_t)(scan - ks);
+                        if ((klen == 8 && !Q_strncasecmp(ks, "footstep", 8)) ||
+                            (klen == 7 && !Q_strncasecmp(ks, "surface", 7))) {
+                            while (*scan && ((unsigned char)*scan <= ' ' || *scan == ':' || *scan == '"'))
+                                scan++;
+                            size_t vlen = 0;
+                            while (scan[vlen] && (unsigned char)scan[vlen] > ' ' &&
+                                   scan[vlen] != '"' && scan[vlen] != ',' && scan[vlen] != '}' &&
+                                   vlen + 1 < sizeof(out->c.material)) {
+                                out->c.material[vlen] = scan[vlen];
+                                vlen++;
+                            }
+                            out->c.material[vlen] = '\0';
+                            break;
+                        }
+                    }
+                }
             }
         }
 

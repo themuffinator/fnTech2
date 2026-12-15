@@ -79,9 +79,10 @@ void R_BlueNoise_VogelDiskSample(int sample_index, int sample_count,
                                  float rotation_radians,
                                  float *out_x, float *out_y);
 
-/* Clean-room 3D-in-2D color-grading strip LUT helpers. */
+/* Clean-room 3D-in-2D color-grading strip LUT helpers (PNG/TGA/KTX2 + .cube). */
 bool R_ColorLut_ValidateDims(int width, int height, int *out_dim);
 bool R_ColorLut_GenerateIdentity(int dim, r_color_lut_t *out);
+bool R_ColorLut_ParseCubeBuffer(const char *text, r_color_lut_t *out);
 void R_ColorLut_Free(r_color_lut_t *lut);
 void R_ColorLut_SampleTrilinear(const r_color_lut_t *lut,
                                 const vec3_t rgb_in, vec3_t rgb_out);

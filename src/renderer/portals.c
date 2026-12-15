@@ -189,13 +189,26 @@ bool R_Portals_BuildSubview(const r_portal_desc_t *desc,
         }
         vec3_t sr, su, dr, du;
         r_portal_make_tangent_frame(sn, sr, su);
-        r_portal_make_tangent_frame(dn, dr, du);
+        if (fabsf(desc->dst_angles[0]) > 1e-4f || fabsf(desc->dst_angles[1]) > 1e-4f ||
+            fabsf(desc->dst_angles[2]) > 1e-4f) {
+            vec3_t df_ang;
+            AngleVectors(desc->dst_angles, df_ang, dr, du);
+            VectorCopy(df_ang, dn);
+            VectorNormalize(dn);
+            VectorNormalize(dr);
+            VectorNormalize(du);
+        } else {
+            r_portal_make_tangent_frame(dn, dr, du);
+        }
 
         vec3_t rel;
         VectorSubtract(cam_org, desc->src_origin, rel);
         float lx = DotProduct(rel, sr);
         float ly = DotProduct(rel, su);
         float lz = DotProduct(rel, sn);
+        if (lz <= 0.25f) {
+            return false; /* viewer behind source portal plane */
+        }
 
         /* Flip horizontal & normal coordinates across linked portal aperture */
         out_view->vieworg[0] = desc->dst_origin[0] - lx * dr[0] + ly * du[0] - lz * dn[0];
@@ -261,6 +274,18 @@ void R_Portals_LruInit(r_portal_lru_pool_t *pool, uint32_t max_views)
     pool->capacity = Q_clip(max_views, 1u, R_PORTAL_MAX_SUBVIEWS);
 }
 
+void R_Portals_LruSetCapacity(r_portal_lru_pool_t *pool, uint32_t max_views)
+{
+    if (!pool) {
+        return;
+    }
+    uint32_t cap = Q_clip(max_views, 1u, R_PORTAL_MAX_SUBVIEWS);
+    for (uint32_t i = cap; i < R_PORTAL_MAX_SUBVIEWS; ++i) {
+        memset(&pool->slots[i], 0, sizeof(pool->slots[i]));
+    }
+    pool->capacity = cap;
+}
+
 void R_Portals_LruReset(r_portal_lru_pool_t *pool)
 {
     if (!pool) {
@@ -281,12 +306,14 @@ uint32_t R_Portals_LruAcquire(r_portal_lru_pool_t *pool,
         if (out_reused) *out_reused = false;
         return 0u;
     }
-    /* 1. Exact key + dimension hit */
+    /* 1. Match by surface_key alone; resize in place rather than leaking duplicate slots */
     for (uint32_t i = 0; i < pool->capacity; ++i) {
-        if (pool->slots[i].occupied && pool->slots[i].surface_key == surface_key &&
-            pool->slots[i].width == width && pool->slots[i].height == height) {
+        if (pool->slots[i].occupied && pool->slots[i].surface_key == surface_key) {
+            bool same_dim = (pool->slots[i].width == width && pool->slots[i].height == height);
+            pool->slots[i].width = width;
+            pool->slots[i].height = height;
             pool->slots[i].last_used_frame = frame_num;
-            if (out_reused) *out_reused = true;
+            if (out_reused) *out_reused = same_dim;
             return i;
         }
     }
@@ -328,9 +355,21 @@ void R_Portals_ClearMapTargets(void)
 
 static bool r_portal_next_ent_tok(const char **pp, char *out, size_t out_size)
 {
+    if (!out || !out_size) {
+        return false;
+    }
     const char *p = *pp;
-    while (*p && (unsigned char)*p <= ' ') {
-        p++;
+    for (;;) {
+        while (*p && (unsigned char)*p <= ' ') {
+            p++;
+        }
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        break;
     }
     if (!*p) {
         *pp = p;
@@ -349,7 +388,10 @@ static bool r_portal_next_ent_tok(const char **pp, char *out, size_t out_size)
             p++;
         }
     } else {
-        out[len++] = *p++;
+        if (len + 1 < out_size) {
+            out[len++] = *p;
+        }
+        p++;
     }
     out[len] = '\0';
     *pp = p;
@@ -387,13 +429,35 @@ void R_Portals_ParseMapEntities(const char *entitystring)
             } else if (!Q_stricmp(key, "targetname")) {
                 Q_strlcpy(targetname, val, sizeof(targetname));
             } else if (!Q_stricmp(key, "origin")) {
-                sscanf(val, "%f %f %f", &origin[0], &origin[1], &origin[2]);
+                vec3_t tmp = { 0, 0, 0 };
+                if (sscanf(val, "%f %f %f", &tmp[0], &tmp[1], &tmp[2]) == 3 &&
+                    isfinite(tmp[0]) && isfinite(tmp[1]) && isfinite(tmp[2])) {
+                    VectorCopy(tmp, origin);
+                }
             } else if (!Q_stricmp(key, "angles")) {
-                sscanf(val, "%f %f %f", &angles[0], &angles[1], &angles[2]);
+                vec3_t tmp = { 0, 0, 0 };
+                if (sscanf(val, "%f %f %f", &tmp[0], &tmp[1], &tmp[2]) == 3 &&
+                    isfinite(tmp[0]) && isfinite(tmp[1]) && isfinite(tmp[2])) {
+                    VectorCopy(tmp, angles);
+                }
             } else if (!Q_stricmp(key, "angle")) {
-                angles[YAW] = (float)atof(val);
+                float a = (float)atof(val);
+                if (isfinite(a)) {
+                    if (fabsf(a + 1.0f) < 1e-3f) {
+                        angles[PITCH] = -90.0f;
+                        angles[YAW] = 0.0f;
+                    } else if (fabsf(a + 2.0f) < 1e-3f) {
+                        angles[PITCH] = 90.0f;
+                        angles[YAW] = 0.0f;
+                    } else {
+                        angles[YAW] = a;
+                    }
+                }
             } else if (!Q_stricmp(key, "fov")) {
-                fov = Q_clipf((float)atof(val), 30.0f, 120.0f);
+                float fv = (float)atof(val);
+                if (isfinite(fv)) {
+                    fov = Q_clipf(fv, 30.0f, 120.0f);
+                }
             }
         }
 
@@ -444,6 +508,23 @@ bool R_Portals_FindCameraTarget(const char *targetname,
                                 float *out_fov)
 {
     return R_Portals_FindCameraTargetEx(targetname, out_origin, out_angles, out_fov, NULL);
+}
+
+bool R_Portals_FindDefaultCameraTarget(vec3_t out_origin,
+                                       vec3_t out_angles,
+                                       float *out_fov,
+                                       bool *out_is_portal_dest)
+{
+    for (uint32_t i = 0; i < r_portal_camera_count; ++i) {
+        if (!r_portal_cameras[i].is_portal_dest) {
+            if (out_origin) VectorCopy(r_portal_cameras[i].origin, out_origin);
+            if (out_angles) VectorCopy(r_portal_cameras[i].angles, out_angles);
+            if (out_fov)    *out_fov = r_portal_cameras[i].fov;
+            if (out_is_portal_dest) *out_is_portal_dest = false;
+            return true;
+        }
+    }
+    return false;
 }
 
 uint32_t R_Portals_GetMapCameraCount(void)

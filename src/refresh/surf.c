@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
+#include "renderer/asset_residency.h"
 #include "renderer/image_codec.h"
 #include "renderer/liquids.h"
 #include "renderer/map_lights.h"
@@ -911,6 +912,9 @@ static void GL_WorldMdi_Build(void)
                 break;
             }
             img->bindless_locked = true;
+            if (img >= &r_images[R_NUM_AUTO_IMG] && img < &r_images[MAX_RIMAGES]) {
+                R_MipStream_UnregisterTexture((qhandle_t)(img - r_images));
+            }
             lm.bindless_locked[lm_idx] = true;
 
             if (mat_count >= mat_cap) {
@@ -3238,6 +3242,7 @@ void GL_FreeWorld(void)
     Z_Free(gl_static.world.vertices);
     Z_Free(gl_static.world.indices);
     Z_Free(gl_static.world.mat_scripts);
+    Z_Free(gl_static.world.reflect_faces);
     GL_ResetFaceBuckets(0);
     GL_DeleteBuffers(1, &gl_static.world.buffer);
     if (gl_static.world.index_buffer) {
@@ -3735,10 +3740,29 @@ void GL_LoadWorld(const char *name)
         !bsp->is_sof_bsp && !Com_GameIsKingpin() && !Com_GameIsHeretic2() && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
-    // calculate vertex buffer size in bytes
-    for (i = size = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++)
-        if (!(surf->drawflags & SURF_NODRAW))
+    // calculate vertex buffer size in bytes and cache planar reflect/portal/water candidates
+    int reflect_cand_count = 0;
+    for (i = size = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+        if (!(surf->drawflags & SURF_NODRAW)) {
             size += surf->numsurfedges * VERTEX_SIZE * sizeof(vec_t);
+            if ((surf->drawflags & (DSURF_REFLECT | SURF_WARP)) &&
+                surf->plane && surf->numsurfedges >= 3) {
+                reflect_cand_count++;
+            }
+        }
+    }
+    if (reflect_cand_count > 0) {
+        gl_static.world.reflect_faces = R_Malloc((size_t)reflect_cand_count * sizeof(int));
+        int rc = 0;
+        for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+            if (!(surf->drawflags & SURF_NODRAW) &&
+                (surf->drawflags & (DSURF_REFLECT | SURF_WARP)) &&
+                surf->plane && surf->numsurfedges >= 3) {
+                gl_static.world.reflect_faces[rc++] = i;
+            }
+        }
+        gl_static.world.num_reflect_faces = rc;
+    }
 
     // try VBO first, then allocate on heap
     if (create_surface_vbo(size)) {

@@ -177,6 +177,16 @@ static void S_EvictSfxCacheOnly(sfx_t *sfx)
     sfx->error = Q_ERR_SUCCESS;
 }
 
+static void S_SyncAssetResidency(void)
+{
+    s_residency_stats_t st;
+    S_GetResidencyStats(&st);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO,
+                                 (uint64_t)st.resident_sfx_bytes + (uint64_t)st.stream_ring_bytes,
+                                 0u, st.resident_sfx_count,
+                                 st.evicted_count, (uint64_t)st.budget_bytes);
+}
+
 static size_t S_EnforceAudioBudget(bool aggressive_trim)
 {
     if (!s_started || num_sfx <= 0)
@@ -207,8 +217,10 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim)
     if (total_resident > s_peak_sfx_bytes)
         s_peak_sfx_bytes = total_resident;
 
-    if (nitems == 0)
+    if (nitems == 0) {
+        S_SyncAssetResidency();
         return 0;
+    }
 
     int evict_slots[MAX_SFX];
     size_t freed_bytes = 0;
@@ -228,6 +240,7 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim)
                     n_evict, (double)freed_bytes / (1024.0 * 1024.0),
                     target / (1024u * 1024u));
     }
+    S_SyncAssetResidency();
     return freed_bytes;
 }
 
@@ -470,6 +483,7 @@ void S_FreeAllSounds(void)
 
     num_sfx = 0;
     S_SfxHashReset();
+    S_SyncAssetResidency();
 }
 
 void S_Shutdown(void)
@@ -496,6 +510,7 @@ void S_Shutdown(void)
 
     S_Subtitles_Shutdown();
     Cmd_Deregister(c_sound);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, 0u, 0u, 0u, 0u, 0u);
 
     Z_LeakTest(TAG_SOUND);
 }
@@ -792,19 +807,7 @@ void S_EndRegistration(void)
 
     S_Subtitles_OnRegistrationEnd();
     S_EnforceAudioBudget(false);
-
-    {
-        uint64_t total_audio = 0;
-        uint32_t loaded_audio = 0;
-        for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
-            if (sfx->name[0] && sfx->cache) {
-                total_audio += (uint64_t)sfx->cache->size;
-                loaded_audio++;
-            }
-        }
-        R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, total_audio, 0,
-                                     loaded_audio, 0, 0);
-    }
+    S_SyncAssetResidency();
     s_registering = false;
 }
 
