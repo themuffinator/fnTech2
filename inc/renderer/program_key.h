@@ -36,7 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 extern "C" {
 #endif
 
-#define GL_PROGRAM_KEY_VERSION 1u
+#define GL_PROGRAM_KEY_VERSION 2u
 
 /* Extended shader flags (ext_bits, 64 fresh bits beyond legacy glStateBits_t) */
 #define GLSEXT_NONE                 0ULL

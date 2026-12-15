@@ -47,6 +47,15 @@ void R_TAA_RegisterCvars(void)
 #endif
 }
 
+bool R_TAA_IsEnabled(void)
+{
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    return r_taa && r_taa->integer > 0;
+#else
+    return false;
+#endif
+}
+
 void R_TAA_ResetHistory(r_taa_history_state_t *st)
 {
     if (!st) {
@@ -105,14 +114,9 @@ void R_TAA_UnjitterProjection(float proj[16], float jitter_ndc_x, float jitter_n
 static float r_taa_angle_delta_deg(float a, float b)
 {
     if (!isfinite(a) || !isfinite(b)) {
-        return 180.0f;
+        return 360.0f;
     }
-    float d = fmodf(a - b, 360.0f);
-    if (d > 180.0f) {
-        d -= 360.0f;
-    } else if (d < -180.0f) {
-        d += 360.0f;
-    }
+    float d = remainderf(a - b, 360.0f);
     return fabsf(d);
 }
 
@@ -125,6 +129,10 @@ bool R_TAA_ShouldResetHistory(const r_taa_history_state_t *st,
     if (!st || !st->valid) {
         return true;
     }
+    if (!isfinite(vieworg[0]) || !isfinite(vieworg[1]) || !isfinite(vieworg[2]) ||
+        !isfinite(viewangles[0]) || !isfinite(viewangles[1]) || !isfinite(viewangles[2])) {
+        return true;
+    }
     if (st->prev_scene_w != scene_w || st->prev_scene_h != scene_h) {
         return true;
     }
@@ -134,22 +142,24 @@ bool R_TAA_ShouldResetHistory(const r_taa_history_state_t *st,
     if (VectorLengthSquared(delta) > 128.0f * 128.0f) {
         return true;
     }
-    /* Extreme instantaneous orientation cut (> 75 deg in a single frame) */
+    /* Extreme instantaneous orientation cut (> 75 deg in a single frame, including roll) */
     if (r_taa_angle_delta_deg(viewangles[0], st->prev_viewangles[0]) > 75.0f ||
-        r_taa_angle_delta_deg(viewangles[1], st->prev_viewangles[1]) > 75.0f) {
+        r_taa_angle_delta_deg(viewangles[1], st->prev_viewangles[1]) > 75.0f ||
+        r_taa_angle_delta_deg(viewangles[2], st->prev_viewangles[2]) > 75.0f) {
         return true;
     }
     return false;
 }
 
-void R_TAA_BeginFrame(r_taa_history_state_t *st,
-                      r_render_tier_t active_tier,
-                      const vec3_t vieworg,
-                      const vec3_t viewangles,
-                      uint32_t scene_w,
-                      uint32_t scene_h,
-                      int upscale_filter_mode,
-                      r_taa_frame_params_t *out_params)
+void R_TAA_BeginFrameEx(r_taa_history_state_t *st,
+                        r_render_tier_t active_tier,
+                        const vec3_t vieworg,
+                        const vec3_t viewangles,
+                        uint32_t scene_w,
+                        uint32_t scene_h,
+                        int upscale_filter_mode,
+                        bool track_temporal_reproj,
+                        r_taa_frame_params_t *out_params)
 {
     if (!out_params) {
         return;
@@ -173,26 +183,44 @@ void R_TAA_BeginFrame(r_taa_history_state_t *st,
 #endif
 
     out_params->taa_effective = out_params->taa_requested && (active_tier >= R_TIER_MODERN);
-    if (!out_params->taa_effective || scene_w == 0 || scene_h == 0) {
+    const bool need_temporal = (out_params->taa_effective || track_temporal_reproj) &&
+                               scene_w > 0 && scene_h > 0;
+    if (!need_temporal) {
         if (st) {
             st->valid = false;
         }
+        out_params->reset_history = true;
         return;
     }
 
     uint32_t frame_idx = st ? st->frame_index : 0u;
     out_params->frame_index = frame_idx;
     out_params->reset_history = R_TAA_ShouldResetHistory(st, vieworg, viewangles, scene_w, scene_h);
-    if (st && out_params->reset_history) {
+    if (st && out_params->reset_history && out_params->taa_effective) {
         st->reset_count++;
     }
 
-    float jx = 0.0f, jy = 0.0f;
-    R_TAA_HaltonJitter(frame_idx, &jx, &jy);
-    out_params->jitter_x = jx;
-    out_params->jitter_y = jy;
-    out_params->jitter_ndc_x = (2.0f * jx) / (float)scene_w;
-    out_params->jitter_ndc_y = (2.0f * jy) / (float)scene_h;
+    if (out_params->taa_effective) {
+        float jx = 0.0f, jy = 0.0f;
+        R_TAA_HaltonJitter(frame_idx, &jx, &jy);
+        out_params->jitter_x = jx;
+        out_params->jitter_y = jy;
+        out_params->jitter_ndc_x = (2.0f * jx) / (float)scene_w;
+        out_params->jitter_ndc_y = (2.0f * jy) / (float)scene_h;
+    }
+}
+
+void R_TAA_BeginFrame(r_taa_history_state_t *st,
+                      r_render_tier_t active_tier,
+                      const vec3_t vieworg,
+                      const vec3_t viewangles,
+                      uint32_t scene_w,
+                      uint32_t scene_h,
+                      int upscale_filter_mode,
+                      r_taa_frame_params_t *out_params)
+{
+    R_TAA_BeginFrameEx(st, active_tier, vieworg, viewangles,
+                       scene_w, scene_h, upscale_filter_mode, false, out_params);
 }
 
 void R_TAA_CommitFrame(r_taa_history_state_t *st,

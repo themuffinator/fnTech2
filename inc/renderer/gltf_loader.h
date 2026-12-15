@@ -59,7 +59,18 @@ typedef struct {
     char  mr_uri[MAX_QPATH];       /* glTF metallicRoughness (G=rough, B=metal) */
     char  occlusion_uri[MAX_QPATH];
     char  emissive_uri[MAX_QPATH];
+    int   base_color_img_idx;      /* index into model->embedded_images, or -1 */
+    int   normal_img_idx;
+    int   mr_img_idx;
+    int   occlusion_img_idx;
+    int   emissive_img_idx;
 } r_gltf_material_t;
+
+typedef struct {
+    byte  *data;
+    size_t size;
+    char   mime_type[32];
+} r_gltf_embedded_image_t;
 
 typedef struct {
     r_gltf_vertex_t *vertices;
@@ -117,11 +128,13 @@ typedef struct {
     uint32_t            num_materials;
     r_gltf_joint_t     *joints;
     uint32_t            num_joints;
-    r_gltf_animation_t *animations;
-    uint32_t            num_animations;
-    vec3_t              mins;
-    vec3_t              maxs;
-    float               radius;
+    r_gltf_animation_t      *animations;
+    uint32_t                 num_animations;
+    r_gltf_embedded_image_t *embedded_images;
+    uint32_t                 num_embedded_images;
+    vec3_t                   mins;
+    vec3_t                   maxs;
+    float                    radius;
 } r_gltf_model_t;
 
 /*

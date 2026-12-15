@@ -599,6 +599,7 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
         R_MapLights_ExtractSurfaceProxies(bsp, &r_map_lights, 24u);
     }
     R_LightCookies_ResetForMap();
+    R_Material_ResetForMap();
     R_Portals_ParseMapEntities(bsp ? bsp->entitystring : NULL);
     R_Material_SetMapWeatherWetness(r_map_lights.weather_wetness);
     R_MapLights_BuildForBsp(bsp, map_name);

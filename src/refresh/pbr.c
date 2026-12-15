@@ -232,7 +232,7 @@ void GL_PBR_Init(void)
     gl_pbr.sky_dirty = true;
 }
 
-void GL_PBR_ReleaseImageTextures(image_t *image)
+static void gl_pbr_release_gpu_textures(image_t *image, bool clear_mat_meta)
 {
     if (!image) {
         return;
@@ -272,11 +272,23 @@ void GL_PBR_ReleaseImageTextures(image_t *image)
         mat->normal_handle = 0;
         mat->orm_handle = 0;
         mat->pbr_vram_bytes = 0;
-        mat->flags &= ~(R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
-                        R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_AUTHORED_PBR |
-                        R_MAT_FLAG_SYNTH_PBR);
-        mat->source = R_MAT_SRC_LEGACY;
+        if (clear_mat_meta) {
+            mat->flags &= ~(R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
+                            R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_AUTHORED_PBR |
+                            R_MAT_FLAG_SYNTH_PBR);
+            mat->source = R_MAT_SRC_LEGACY;
+            mat->authored_normal_path[0] = '\0';
+            mat->authored_mr_path[0] = '\0';
+        } else {
+            mat->flags &= ~(R_MAT_FLAG_HAS_NORMAL | R_MAT_FLAG_HAS_ORM |
+                            R_MAT_FLAG_HAS_HEIGHT | R_MAT_FLAG_SYNTH_PBR);
+        }
     }
+}
+
+void GL_PBR_ReleaseImageTextures(image_t *image)
+{
+    gl_pbr_release_gpu_textures(image, true);
 }
 
 void GL_PBR_ReleaseAllResources(void)
@@ -504,7 +516,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         return;
     }
     if (image->pbr_built_mode > 0) {
-        GL_PBR_ReleaseImageTextures(image);
+        gl_pbr_release_gpu_textures(image, false);
     }
 
     gl_pbr_ensure_defaults();
@@ -559,6 +571,17 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
         image->pbr_clearcoat_roughness = mat->clearcoat_roughness;
         image->pbr_wetness_scale       = mat->wetness_scale;
         image->pbr_flags              |= mat->flags;
+        if (!has_comp) {
+            if (mat->authored_normal_path[0]) {
+                Q_strlcpy(comp.normal_path, mat->authored_normal_path, sizeof(comp.normal_path));
+                has_comp = true;
+            }
+            if (mat->authored_mr_path[0]) {
+                Q_strlcpy(comp.orm_path, mat->authored_mr_path, sizeof(comp.orm_path));
+                comp.orm_layout = R_ORM_LAYOUT_ORM;
+                has_comp = true;
+            }
+        }
     }
 
     uint32_t vram = 0;
@@ -836,29 +859,43 @@ void GL_PBR_BindLiquidIBL(void)
     GL_BindSampler(TMU_IBL_ENV, 0);
 }
 
-void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
-                                  const char *normal_path, const char *mr_path)
+void GL_PBR_ApplyAuthoredMaterialEx(image_t *image, float roughness, float metallic,
+                                    float normal_scale,
+                                    const char *normal_path,
+                                    const byte *normal_bytes, size_t normal_size, const char *normal_ext,
+                                    const char *mr_path,
+                                    const byte *mr_bytes, size_t mr_size, const char *mr_ext)
 {
     if (!image || !image->name[0]) {
         return;
     }
     const float r = Q_clipf(roughness, 0.04f, 1.0f);
     const float m = Q_clipf(metallic, 0.0f, 1.0f);
+    const float ns = Q_clipf(normal_scale > 0.0f ? normal_scale : 1.0f, 0.0f, 4.0f);
     const qhandle_t handle = (qhandle_t)(image - r_images);
-    /* Release prior textures BEFORE stamping authored flags so ReleaseImageTextures
-     * does not clear R_MAT_FLAG_AUTHORED_PBR / R_MAT_SRC_MAT_FILE on the registry entry. */
-    GL_PBR_ReleaseImageTextures(image);
+    gl_pbr_release_gpu_textures(image, false);
     r_material_t *mat = R_Material_Register(image->name, (imagetype_t)image->type, 0, -1, handle);
     if (mat) {
         mat->roughness = r;
         mat->metallic = m;
+        mat->normal_scale = ns;
         mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
         mat->source = R_MAT_SRC_MAT_FILE;
+        if (normal_path && normal_path[0]) {
+            Q_strlcpy(mat->authored_normal_path, normal_path, sizeof(mat->authored_normal_path));
+        } else {
+            mat->authored_normal_path[0] = '\0';
+        }
+        if (mr_path && mr_path[0]) {
+            Q_strlcpy(mat->authored_mr_path, mr_path, sizeof(mat->authored_mr_path));
+        } else {
+            mat->authored_mr_path[0] = '\0';
+        }
     }
 
     image->pbr_roughness           = r;
     image->pbr_metallic            = m;
-    image->pbr_normal_scale        = 1.0f;
+    image->pbr_normal_scale        = ns;
     image->pbr_parallax_scale      = 0.0f;
     image->pbr_ior                 = 1.5f;
     image->pbr_emissive_scale      = 1.0f;
@@ -878,11 +915,18 @@ void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metalli
     gl_pbr_ensure_defaults();
     uint32_t vram = 0;
 
-    if (normal_path && normal_path[0]) {
+    if ((normal_bytes && normal_size > 0) || (normal_path && normal_path[0])) {
         byte *norm_raw = NULL, *norm_packed = NULL;
         int nw = 0, nh = 0, out_w = 0, out_h = 0;
         bool has_h = false;
-        if (gl_pbr_decode_vfs_rgba(normal_path, &nw, &nh, &norm_raw) &&
+        bool dec_ok = false;
+        if (normal_bytes && normal_size > 0) {
+            dec_ok = R_ImageCodec_DecodeMemoryMalloc(normal_bytes, normal_size, normal_ext,
+                                                     &nw, &nh, &norm_raw, NULL);
+        } else {
+            dec_ok = gl_pbr_decode_vfs_rgba(normal_path, &nw, &nh, &norm_raw);
+        }
+        if (dec_ok &&
             R_Material_BuildNormalHeightRgba(norm_raw, nw, nh, false, false,
                                              NULL, 0, 0, &out_w, &out_h,
                                              &norm_packed, &has_h)) {
@@ -897,10 +941,17 @@ void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metalli
         free(norm_packed);
     }
 
-    if (mr_path && mr_path[0]) {
+    if ((mr_bytes && mr_size > 0) || (mr_path && mr_path[0])) {
         byte *mr_raw = NULL;
         int mw = 0, mh = 0;
-        if (gl_pbr_decode_vfs_rgba(mr_path, &mw, &mh, &mr_raw) && mr_raw && mw > 0 && mh > 0) {
+        bool dec_ok = false;
+        if (mr_bytes && mr_size > 0) {
+            dec_ok = R_ImageCodec_DecodeMemoryMalloc(mr_bytes, mr_size, mr_ext,
+                                                     &mw, &mh, &mr_raw, NULL);
+        } else {
+            dec_ok = gl_pbr_decode_vfs_rgba(mr_path, &mw, &mh, &mr_raw);
+        }
+        if (dec_ok && mr_raw && mw > 0 && mh > 0) {
             /* glTF metallicRoughnessTexture stores G = roughness, B = metallic; ensure R (AO) = 255 */
             const size_t cnt = (size_t)mw * (size_t)mh;
             for (size_t p = 0; p < cnt; ++p) {
@@ -925,6 +976,14 @@ void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metalli
         if (image->texnum_normal) mat->normal_handle = handle;
         if (image->texnum_orm)    mat->orm_handle    = handle;
     }
+}
+
+void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
+                                  const char *normal_path, const char *mr_path)
+{
+    GL_PBR_ApplyAuthoredMaterialEx(image, roughness, metallic, 1.0f,
+                                   normal_path, NULL, 0, NULL,
+                                   mr_path, NULL, 0, NULL);
 }
 
 void GL_PBR_BindMaterial(image_t *image, GLuint deluxe_tex,

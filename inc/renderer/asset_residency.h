@@ -98,6 +98,7 @@ typedef struct {
     uint32_t frames_in_state;
     float    last_pressure_ratio;
     uint32_t transitions;
+    int8_t   last_band;          /* -1 = low (<=80%), 0 = deadband, +1 = high (>=90%) */
 } r_shadow_vram_budget_state_t;
 
 /* Lifecycle & cvars */
@@ -136,6 +137,7 @@ bool     R_MipStream_PopNextUpgradeBudgeted(uint64_t budget_bytes, uint64_t fram
                                             qhandle_t *out_handle,
                                             char *out_name, size_t name_size);
 void     R_MipStream_CancelUpgrade(qhandle_t handle);
+void     R_MipStream_CancelUpgradeWithBackoff(qhandle_t handle, uint64_t frame_num);
 void     R_MipStream_MarkFullResident(qhandle_t handle, uint64_t frame_num);
 uint32_t R_MipStream_EnforceBudget(uint64_t budget_bytes, uint64_t frame_num,
                                    qhandle_t *out_demoted, uint32_t max_demoted);

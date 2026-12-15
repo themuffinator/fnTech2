@@ -1184,7 +1184,30 @@ def test_fog_heightfog_and_volumetric_replacement_contracts():
 
 
 
+def test_rend_perf_polish_parity_and_safety_contracts():
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    snd_main = (REPO_ROOT / "src" / "client" / "sound" / "main.c").read_text(encoding="utf-8")
 
+    # GLS_SHADER_MASK must include GLS_BLEND_MASK so translucent 3D passes never
+    # trigger opaque-only SSR alpha writes or lose depth-fade/volumetric-fog blend paths.
+    mask_start = gl_h.index("#define GLS_SHADER_MASK")
+    mask_end = gl_h.index("#define GLS_UNIFORM_MASK", mask_start)
+    assert "GLS_BLEND_MASK" in gl_h[mask_start:mask_end]
+    assert "Canonicalize GLS_BLEND_MASK" in gl_shader
 
+    # Linked portals & cameras (det > 0) vs mirrored reflections (det < 0) use distinct
+    # Vulkan cull pipelines matching OpenGL's GL_CW / GL_CCW split.
+    assert "pipeline_reflect_opaque_flip" in vk_world
+    assert "VK_ENTITY_BLEND_REFLECT_OPAQUE_FLIP" in vk_entity
 
+    # Vulkan cold-startup specialization & lazy lightmap-debug deferral.
+    assert "VK_Shadow_ConfiguredFilterSpec" in vk_shadow
+    assert "VK_World_EnsureLightmapDebugPipelines" in vk_world
+
+    # Sound asset residency passes (evicted_count, budget_bytes) in parameter order.
+    assert "st.evicted_count, (uint64_t)st.budget_bytes" in snd_main
 

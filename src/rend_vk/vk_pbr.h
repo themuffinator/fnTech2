@@ -14,7 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 bool VK_PBR_Init(vk_context_t *ctx);
 void VK_PBR_Shutdown(vk_context_t *ctx);
 void VK_PBR_OnSkyChanged(const char *sky_name);
-void VK_PBR_BeginFrame(void);
+void VK_PBR_BeginFrame(float time_sec);
 
 VkImageView VK_PBR_GetFlatNormalView(void);
 VkImageView VK_PBR_GetDefaultOrmView(void);
@@ -29,7 +29,7 @@ VkSampler   VK_PBR_GetLinearRepeatSampler(void);
 VkSampler   VK_PBR_GetLinearClampSampler(void);
 VkSampler   VK_PBR_GetIblSampler(void);
 
-VkBuffer    VK_PBR_GetProbesBuffer(VkDeviceSize *out_size);
+VkBuffer    VK_PBR_GetProbesBuffer(uint32_t frame_index, VkDeviceSize *out_size);
 uint32_t    VK_PBR_GetResourceGeneration(void);
 
 bool VK_PBR_UploadImage2D(const void *pixels, int width, int height,

@@ -1277,10 +1277,8 @@ static void GL_MipStream_CancelHandleAsync(qhandle_t handle)
         if (!slot->in_flight || slot->handle != handle)
             continue;
         Jobs_WaitList(slot->job);
-        if (slot->raw)
-            FS_FreeFile(slot->raw);
-        if (slot->rgba)
-            free(slot->rgba);
+        free(slot->raw);
+        free(slot->rgba);
         memset(slot, 0, sizeof(*slot));
     }
 }
@@ -1292,10 +1290,8 @@ void IMG_DrainMipStreaming(void)
         if (!slot->in_flight)
             continue;
         Jobs_WaitList(slot->job);
-        if (slot->raw)
-            FS_FreeFile(slot->raw);
-        if (slot->rgba)
-            free(slot->rgba);
+        free(slot->raw);
+        free(slot->rgba);
         R_MipStream_CancelUpgrade(slot->handle);
         memset(slot, 0, sizeof(*slot));
     }
@@ -1321,16 +1317,14 @@ void IMG_TickMipStreaming(uint64_t frame_num)
             continue;
         }
         Jobs_WaitList(slot->job);
-        if (slot->raw)
-            FS_FreeFile(slot->raw);
+        free(slot->raw);
+        bool same_tex = false;
         bool uploaded = false;
-        bool same_image = false;
         if (slot->handle >= R_NUM_AUTO_IMG && slot->handle < r_numImages) {
             image_t *img = &r_images[slot->handle];
-            same_image = img->name[0] && !Q_stricmp(img->name, slot->name);
-            if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
-                same_image && img->texnum && !img->bindless_locked &&
-                !(img->flags & IF_SCRAP)) {
+            same_tex = (img->name[0] != '\0' && !Q_stricmp(img->name, slot->name));
+            if (same_tex && slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
+                img->texnum && !img->bindless_locked && !(img->flags & IF_SCRAP)) {
                 GL_ForceTexture(TMU_TEXTURE, img->texnum);
                 GL_Upload32(slot->rgba, slot->w, slot->h, 0, img->type, img->flags, img);
                 GL_SetFilterAndRepeat(img->type, img->flags);
@@ -1341,17 +1335,15 @@ void IMG_TickMipStreaming(uint64_t frame_num)
                 changed = true;
             }
         }
-        if (slot->rgba)
-            free(slot->rgba);
-        if (uploaded) {
-            R_MipStream_MarkFullResident(slot->handle, frame_num);
-        } else if (same_image) {
-            /* Do not lie about residency when async upload did not occur;
-             * unregister permanently failed/locked entries to avoid retry spin. */
-            if (!slot->ok || r_images[slot->handle].bindless_locked)
+        free(slot->rgba);
+        if (same_tex) {
+            if (uploaded) {
+                R_MipStream_MarkFullResident(slot->handle, frame_num);
+            } else if (!slot->ok || r_images[slot->handle].bindless_locked) {
                 R_MipStream_UnregisterTexture(slot->handle);
-            else
-                R_MipStream_CancelUpgrade(slot->handle);
+            } else {
+                R_MipStream_CancelUpgradeWithBackoff(slot->handle, frame_num);
+            }
         }
         memset(slot, 0, sizeof(*slot));
     }
@@ -1387,28 +1379,36 @@ void IMG_TickMipStreaming(uint64_t frame_num)
                 void *raw = NULL;
                 int raw_len = FS_LoadFile(img->name, &raw);
                 if (raw && raw_len > 0) {
-                    memset(free_slot, 0, sizeof(*free_slot));
-                    free_slot->handle = h;
-                    Q_strlcpy(free_slot->name, img->name, sizeof(free_slot->name));
-                    Q_strlcpy(free_slot->ext, ext, sizeof(free_slot->ext));
-                    free_slot->raw = raw;
-                    free_slot->raw_len = (size_t)raw_len;
-                    job_item_desc_t item = {
-                        .fn = GL_MipStream_WorkerDecode,
-                        .user = free_slot,
-                    };
-                    job_list_desc_t desc = {
-                        .name = "gl_mip_decode",
-                        .priority = JOB_PRIORITY_LOW,
-                        .items = &item,
-                        .item_count = 1u,
-                    };
-                    if (Jobs_SubmitList(&desc, &free_slot->job) == JOB_SUBMIT_OK) {
-                        free_slot->in_flight = true;
-                        continue;
+                    /* Detach from TAG_FILESYSTEM before handing to worker thread (safe across FS_Restart) */
+                    void *raw_copy = malloc((size_t)raw_len);
+                    if (raw_copy) {
+                        memcpy(raw_copy, raw, (size_t)raw_len);
                     }
                     FS_FreeFile(raw);
-                    memset(free_slot, 0, sizeof(*free_slot));
+                    if (raw_copy) {
+                        memset(free_slot, 0, sizeof(*free_slot));
+                        free_slot->handle = h;
+                        Q_strlcpy(free_slot->name, img->name, sizeof(free_slot->name));
+                        Q_strlcpy(free_slot->ext, ext, sizeof(free_slot->ext));
+                        free_slot->raw = raw_copy;
+                        free_slot->raw_len = (size_t)raw_len;
+                        job_item_desc_t item = {
+                            .fn = GL_MipStream_WorkerDecode,
+                            .user = free_slot,
+                        };
+                        job_list_desc_t desc = {
+                            .name = "gl_mip_decode",
+                            .priority = JOB_PRIORITY_LOW,
+                            .items = &item,
+                            .item_count = 1u,
+                        };
+                        if (Jobs_SubmitList(&desc, &free_slot->job) == JOB_SUBMIT_OK) {
+                            free_slot->in_flight = true;
+                            continue;
+                        }
+                        free(raw_copy);
+                        memset(free_slot, 0, sizeof(*free_slot));
+                    }
                 } else if (raw) {
                     FS_FreeFile(raw);
                 }
@@ -1429,7 +1429,7 @@ void IMG_TickMipStreaming(uint64_t frame_num)
             R_MipStream_MarkFullResident(h, frame_num);
             changed = true;
         } else {
-            R_MipStream_UnregisterTexture(h);
+            R_MipStream_CancelUpgradeWithBackoff(h, frame_num);
         }
     }
 

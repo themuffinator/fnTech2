@@ -88,6 +88,7 @@ typedef struct {
   GLuint static_depth_array;
   GLuint static_moment_array;
   bool static_layer_valid[GL_SHADOW_MAX_PAGES];
+  bool dual_static_valid[GL_SHADOW_MAX_PAGES];
   int layer_res[GL_SHADOW_MAX_PAGES];
   uint64_t dirty_moment_layers_mask[2];
   glShadowPageMapping_t page_mappings[GL_SHADOW_MAX_PAGES];
@@ -1104,6 +1105,7 @@ static void GL_Shadow_DestroyStaticCache(void) {
     gl_shadow.static_fbo = 0;
   }
   memset(gl_shadow.static_layer_valid, 0, sizeof(gl_shadow.static_layer_valid));
+  memset(gl_shadow.dual_static_valid, 0, sizeof(gl_shadow.dual_static_valid));
   GL_Shadow_InvalidateTextureBindings();
 }
 
@@ -1220,6 +1222,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
       mapping->dyn_layer = -1;
       if (mapping->layer < GL_SHADOW_MAX_PAGES) {
         gl_shadow.static_layer_valid[mapping->layer] = false;
+        gl_shadow.dual_static_valid[mapping->layer] = false;
       }
     }
     *out_layer = mapping->layer;
@@ -1249,6 +1252,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     mapping->last_used_frame = gl_shadow.frame_counter;
     mapping->valid = true;
     gl_shadow.static_layer_valid[layer] = false;
+    gl_shadow.dual_static_valid[layer] = false;
     *out_layer = layer;
     if (allocated) {
       *allocated = true;
@@ -1272,6 +1276,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
       mapping->last_used_frame = gl_shadow.frame_counter;
       mapping->valid = true;
       gl_shadow.static_layer_valid[layer] = false;
+      gl_shadow.dual_static_valid[layer] = false;
       *out_layer = layer;
       if (allocated) {
         *allocated = true;
@@ -3720,7 +3725,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   const bool dual_static_valid =
       use_dual_cube && view->dynamic_only &&
       !gl_shadow.reallocated_this_frame &&
-      gl_shadow.static_layer_valid[physical_layer] &&
+      gl_shadow.dual_static_valid[physical_layer] &&
       gl_shadow.layer_res[physical_layer] == view_res;
   const bool can_reuse_static =
       has_static_cache && view->dynamic_only &&
@@ -3835,7 +3840,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
 
     if (use_dual_cube) {
       /* Static depth lives permanently in depth_array[physical_layer]: zero copy! */
-      gl_shadow.static_layer_valid[physical_layer] = true;
+      gl_shadow.dual_static_valid[physical_layer] = true;
       gl_shadow.layer_res[physical_layer] = view_res;
       if (has_dyn_casters && dual_dyn_layer >= 0) {
         qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
@@ -3854,6 +3859,10 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   }
 
   if (has_dyn_casters) {
+    if (!use_dual_cube) {
+      /* Dynamic casters drawn directly into depth_array[physical_layer] dirty any dual-cube static cache */
+      gl_shadow.dual_static_valid[physical_layer] = false;
+    }
     GL_Shadow_DrawCasterRange(casters, caster_indices, split, caster_count, view,
                               view_matrix);
     GL_Shadow_FlushPositions();

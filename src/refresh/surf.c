@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
+#include "renderer/asset_residency.h"
 #include "renderer/image_codec.h"
 #include "renderer/liquids.h"
 #include "renderer/map_lights.h"
@@ -911,6 +912,9 @@ static void GL_WorldMdi_Build(void)
                 break;
             }
             img->bindless_locked = true;
+            if (img >= &r_images[R_NUM_AUTO_IMG] && img < &r_images[MAX_RIMAGES]) {
+                R_MipStream_UnregisterTexture((qhandle_t)(img - r_images));
+            }
             lm.bindless_locked[lm_idx] = true;
 
             if (mat_count >= mat_cap) {
@@ -3851,7 +3855,8 @@ void GL_LoadWorld(const char *name)
     {
         int reflect_count = 0;
         for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
-            if (surf->plane && surf->numsurfedges >= 3 &&
+            if (!(surf->drawflags & SURF_NODRAW) &&
+                surf->plane && surf->numsurfedges >= 3 &&
                 (surf->drawflags & (DSURF_REFLECT | SURF_WARP))) {
                 reflect_count++;
             }
@@ -3860,7 +3865,8 @@ void GL_LoadWorld(const char *name)
             gl_static.world.reflect_faces = R_Malloc((size_t)reflect_count * sizeof(int));
             int out_idx = 0;
             for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
-                if (surf->plane && surf->numsurfedges >= 3 &&
+                if (!(surf->drawflags & SURF_NODRAW) &&
+                    surf->plane && surf->numsurfedges >= 3 &&
                     (surf->drawflags & (DSURF_REFLECT | SURF_WARP))) {
                     gl_static.world.reflect_faces[out_idx++] = i;
                 }

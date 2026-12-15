@@ -2861,6 +2861,9 @@ static uint32_t ShadowFrontend_ProjectionHash(const shadow_light_desc_t *light,
     if (view_type == SHADOW_VIEW_POINT_FACE || view_type == SHADOW_VIEW_CONE) {
         hash = ShadowFrontend_HashFloatQ(hash, policy->softness, 65536.0f);
     }
+    if (view_type == SHADOW_VIEW_POINT_FACE) {
+        hash = ShadowFrontend_HashU32(hash, policy->dual_cube ? 1u : 0u);
+    }
     return hash;
 }
 
@@ -4024,7 +4027,11 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
                 if (work[b].view.resolution != res_list[b]) {
                     shadow_view_desc_t *v = &work[b].view;
                     v->resolution = res_list[b];
-                    const shadow_light_desc_t *l = &state->lights[work[b].light_slot];
+                    shadow_light_desc_t *l = &state->lights[work[b].light_slot];
+                    if (v->view_type != SHADOW_VIEW_SUN_CASCADE &&
+                        l->resolution > v->resolution) {
+                        l->resolution = v->resolution;
+                    }
                     if (v->view_type == SHADOW_VIEW_SUN_CASCADE) {
                         ShadowFrontend_FitSunCascade(v, fd, state->world_bsp, policy,
                                                      (const vec3_t *)v->axis);

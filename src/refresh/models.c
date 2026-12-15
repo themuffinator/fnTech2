@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_model.h"
 #include "renderer/asset_residency.h"
 #include "renderer/gltf_loader.h"
+#include "renderer/image_codec.h"
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
 #include "q1/h2_defs.h"
@@ -168,11 +169,13 @@ static void MOD_FreeAlias(model_t *model)
     MD5_Free(model->skeleton);
 #endif
 
-    for (int i = 0; i < model->nummeshes; i++) {
-        Z_Free(model->meshes[i].skins);
+    if (model->meshes) {
+        for (int i = 0; i < model->nummeshes; i++) {
+            Z_Free(model->meshes[i].skins);
 #if USE_MD5
-        Z_Free(model->meshes[i].skinnames);
+            Z_Free(model->meshes[i].skinnames);
 #endif
+        }
     }
 
     Z_Free(model->meshes);
@@ -1049,6 +1052,38 @@ static uint32_t MOD_GltfSourceHash(const char *s)
     return h;
 }
 
+static const char *MOD_GltfMimeToExt(const char *mime)
+{
+    if (!mime || !mime[0])
+        return ".png";
+    if (Q_stristr(mime, "jpeg") || Q_stristr(mime, "jpg"))
+        return ".jpg";
+    if (Q_stristr(mime, "webp"))
+        return ".webp";
+    if (Q_stristr(mime, "tga"))
+        return ".tga";
+    if (Q_stristr(mime, "qoi"))
+        return ".qoi";
+    return ".png";
+}
+
+static void MOD_SkinNormalCofactor(const float m3[9], const vec3_t in_n, vec3_t out_n)
+{
+    /* Column-major 3x3 cofactor/adjugate for accurate normals under non-uniform/mirrored scale */
+    const float c00 = m3[4] * m3[8] - m3[7] * m3[5];
+    const float c10 = -(m3[3] * m3[8] - m3[6] * m3[5]);
+    const float c20 = m3[3] * m3[7] - m3[6] * m3[4];
+    const float c01 = -(m3[1] * m3[8] - m3[7] * m3[2]);
+    const float c11 = m3[0] * m3[8] - m3[6] * m3[2];
+    const float c21 = -(m3[0] * m3[7] - m3[6] * m3[1]);
+    const float c02 = m3[1] * m3[5] - m3[4] * m3[2];
+    const float c12 = -(m3[0] * m3[5] - m3[3] * m3[2]);
+    const float c22 = m3[0] * m3[4] - m3[3] * m3[1];
+    out_n[0] = c00 * in_n[0] + c01 * in_n[1] + c02 * in_n[2];
+    out_n[1] = c10 * in_n[0] + c11 * in_n[1] + c12 * in_n[2];
+    out_n[2] = c20 * in_n[0] + c21 * in_n[1] + c22 * in_n[2];
+}
+
 static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
 {
     if (!model || !gm || !gm->num_primitives || !gm->primitives)
@@ -1064,11 +1099,12 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
     MOD_HunkBeginSized(model, 0);
     model->type = MOD_ALIAS;
     model->numframes = (int)num_frames;
-    model->nummeshes = (int)gm->num_primitives;
+    model->nummeshes = 0;
     model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * gm->num_primitives);
     model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * num_frames);
     if (!model->meshes || !model->frames)
         return Q_ERR(ENOMEM);
+    model->nummeshes = (int)gm->num_primitives;
 
     /* Precompute skinning joint matrices once per frame across all primitives */
     const size_t frame_jfloats = (size_t)gm->num_joints * 16u;
@@ -1154,16 +1190,50 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             ? &gm->materials[gp->material_index] : NULL;
         image_t *skin_img = NULL;
         char skin_path[MAX_QPATH] = { 0 };
-        if (gmat && gmat->base_color_uri[0]) {
+        const uint32_t shash = MOD_GltfSourceHash(gm->source_path);
+        const float r_lin = gmat ? Q_clipf(gmat->base_color_factor[0], 0.0f, 1.0f) : 1.0f;
+        const float g_lin = gmat ? Q_clipf(gmat->base_color_factor[1], 0.0f, 1.0f) : 1.0f;
+        const float b_lin = gmat ? Q_clipf(gmat->base_color_factor[2], 0.0f, 1.0f) : 1.0f;
+        const float a_lin = gmat ? Q_clipf(gmat->base_color_factor[3], 0.0f, 1.0f) : 1.0f;
+
+        if (gmat && gmat->base_color_img_idx >= 0 &&
+            (uint32_t)gmat->base_color_img_idx < gm->num_embedded_images) {
+            const r_gltf_embedded_image_t *ei = &gm->embedded_images[gmat->base_color_img_idx];
+            if (ei->data && ei->size > 0) {
+                byte *dec = NULL;
+                int dw = 0, dh = 0;
+                if (R_ImageCodec_DecodeMemoryMalloc(ei->data, ei->size,
+                                                    MOD_GltfMimeToExt(ei->mime_type),
+                                                    &dw, &dh, &dec, NULL) &&
+                    dec && dw > 0 && dh > 0) {
+                    if (r_lin < 0.999f || g_lin < 0.999f || b_lin < 0.999f || a_lin < 0.999f) {
+                        const float sr = powf(r_lin, 1.0f / 2.2f);
+                        const float sg = powf(g_lin, 1.0f / 2.2f);
+                        const float sb = powf(b_lin, 1.0f / 2.2f);
+                        const size_t px_cnt = (size_t)dw * (size_t)dh;
+                        for (size_t px = 0; px < px_cnt; px++) {
+                            dec[px * 4u + 0u] = (byte)Q_clip((int)((float)dec[px * 4u + 0u] * sr + 0.5f), 0, 255);
+                            dec[px * 4u + 1u] = (byte)Q_clip((int)((float)dec[px * 4u + 1u] * sg + 0.5f), 0, 255);
+                            dec[px * 4u + 2u] = (byte)Q_clip((int)((float)dec[px * 4u + 2u] * sb + 0.5f), 0, 255);
+                            dec[px * 4u + 3u] = (byte)Q_clip((int)((float)dec[px * 4u + 3u] * a_lin + 0.5f), 0, 255);
+                        }
+                    }
+                    Q_snprintf(skin_path, sizeof(skin_path), "**gltf_emb_%08x_%d_%u**",
+                               shash, gmat->base_color_img_idx, p);
+                    qhandle_t raw_h = GL_R_RegisterRawImage(skin_path, dw, dh, dec, IT_SKIN, IF_REPEAT);
+                    if (raw_h > 0 && raw_h < MAX_RIMAGES) {
+                        skin_img = &r_images[raw_h];
+                    }
+                    free(dec);
+                }
+            }
+        }
+        if ((!skin_img || skin_img == R_NOTEXTURE) && gmat && gmat->base_color_uri[0]) {
             MOD_ResolveGltfUriPath(gm->source_path, gmat->base_color_uri, skin_path, sizeof(skin_path));
             skin_img = IMG_Find(skin_path, IT_SKIN, IF_NONE);
         }
         if (!skin_img || skin_img == R_NOTEXTURE) {
             byte solid[4 * 4 * 4];
-            const float r_lin = gmat ? Q_clipf(gmat->base_color_factor[0], 0.0f, 1.0f) : 1.0f;
-            const float g_lin = gmat ? Q_clipf(gmat->base_color_factor[1], 0.0f, 1.0f) : 1.0f;
-            const float b_lin = gmat ? Q_clipf(gmat->base_color_factor[2], 0.0f, 1.0f) : 1.0f;
-            const float a_lin = gmat ? Q_clipf(gmat->base_color_factor[3], 0.0f, 1.0f) : 1.0f;
             const byte cr = (byte)Q_clip((int)(powf(r_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
             const byte cg = (byte)Q_clip((int)(powf(g_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
             const byte cb = (byte)Q_clip((int)(powf(b_lin, 1.0f / 2.2f) * 255.0f + 0.5f), 0, 255);
@@ -1174,7 +1244,6 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
                 solid[px * 4 + 2] = cb;
                 solid[px * 4 + 3] = ca;
             }
-            const uint32_t shash = MOD_GltfSourceHash(gm->source_path);
             Q_snprintf(skin_path, sizeof(skin_path), "**gltf_%08x_%02x%02x%02x%02x_%u**",
                        shash, cr, cg, cb, ca, p);
             qhandle_t raw_h = GL_R_RegisterRawImage(skin_path, 4, 4, solid, IT_SKIN, IF_REPEAT);
@@ -1190,16 +1259,29 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             skin_img < &r_images[MAX_RIMAGES]) {
             char norm_path[MAX_QPATH] = { 0 };
             char orm_path[MAX_QPATH] = { 0 };
-            if (gmat->normal_uri[0]) {
+            const byte *norm_bytes = NULL, *mr_bytes = NULL;
+            size_t norm_size = 0, mr_size = 0;
+            const char *norm_ext = NULL, *mr_ext = NULL;
+            if (gmat->normal_img_idx >= 0 && (uint32_t)gmat->normal_img_idx < gm->num_embedded_images) {
+                norm_bytes = gm->embedded_images[gmat->normal_img_idx].data;
+                norm_size = gm->embedded_images[gmat->normal_img_idx].size;
+                norm_ext = MOD_GltfMimeToExt(gm->embedded_images[gmat->normal_img_idx].mime_type);
+            } else if (gmat->normal_uri[0]) {
                 MOD_ResolveGltfUriPath(gm->source_path, gmat->normal_uri, norm_path, sizeof(norm_path));
             }
-            if (gmat->mr_uri[0]) {
+            if (gmat->mr_img_idx >= 0 && (uint32_t)gmat->mr_img_idx < gm->num_embedded_images) {
+                mr_bytes = gm->embedded_images[gmat->mr_img_idx].data;
+                mr_size = gm->embedded_images[gmat->mr_img_idx].size;
+                mr_ext = MOD_GltfMimeToExt(gm->embedded_images[gmat->mr_img_idx].mime_type);
+            } else if (gmat->mr_uri[0]) {
                 MOD_ResolveGltfUriPath(gm->source_path, gmat->mr_uri, orm_path, sizeof(orm_path));
             }
-            GL_PBR_ApplyAuthoredMaterial(skin_img, gmat->roughness_factor,
-                                         gmat->metallic_factor,
-                                         norm_path[0] ? norm_path : NULL,
-                                         orm_path[0] ? orm_path : NULL);
+            GL_PBR_ApplyAuthoredMaterialEx(skin_img, gmat->roughness_factor,
+                                           gmat->metallic_factor, gmat->normal_scale,
+                                           norm_path[0] ? norm_path : NULL,
+                                           norm_bytes, norm_size, norm_ext,
+                                           orm_path[0] ? orm_path : NULL,
+                                           mr_bytes, mr_size, mr_ext);
         }
 
         for (uint32_t v = 0; v < gp->num_vertices; v++) {
@@ -1228,8 +1310,8 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
                 const r_gltf_vertex_t *gv = &gp->vertices[v];
                 vec3_t pos, nrm;
                 if (gp->has_skinning && fmats && gm->num_joints > 0) {
+                    float m3[9] = { 0 };
                     VectorClear(pos);
-                    VectorClear(nrm);
                     for (int k = 0; k < 4; k++) {
                         float w = gv->weights[k];
                         if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
@@ -1238,10 +1320,11 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
                         pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
                         pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
                         pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
-                        nrm[0] += w * (m[0] * gv->normal[0] + m[4] * gv->normal[1] + m[8]  * gv->normal[2]);
-                        nrm[1] += w * (m[1] * gv->normal[0] + m[5] * gv->normal[1] + m[9]  * gv->normal[2]);
-                        nrm[2] += w * (m[2] * gv->normal[0] + m[6] * gv->normal[1] + m[10] * gv->normal[2]);
+                        m3[0] += w * m[0]; m3[1] += w * m[1]; m3[2] += w * m[2];
+                        m3[3] += w * m[4]; m3[4] += w * m[5]; m3[5] += w * m[6];
+                        m3[6] += w * m[8]; m3[7] += w * m[9]; m3[8] += w * m[10];
                     }
+                    MOD_SkinNormalCofactor(m3, gv->normal, nrm);
                     if (VectorNormalize(nrm) < 1e-5f)
                         VectorSet(nrm, 0.0f, 0.0f, 1.0f);
                 } else {
@@ -1340,10 +1423,16 @@ static void MOD_ApplyLoadTimeSubdivision(model_t *model)
             continue;
         }
 
+        memhunk_t *vhunk = gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk;
+        memhunk_t *ihunk = gl_static.use_gpu_lerp ? &temp_hunk[1] : &model->hunk;
+        const size_t vmark = vhunk->cursize;
+        const size_t imark = ihunk->cursize;
         maliasvert_t *new_verts = MOD_GpuMalloc(sizeof(maliasvert_t) * out_nv * (size_t)model->numframes);
         maliastc_t *new_tcoords = MOD_GpuMalloc(sizeof(maliastc_t) * out_nv);
         uint16_t *new_indices = MOD_GpuMallocIndices(sizeof(uint16_t) * out_ni);
         if (!new_verts || !new_tcoords || !new_indices) {
+            vhunk->cursize = vmark;
+            ihunk->cursize = imark;
             free(out_frames);
             free(out_idx);
             free(in_frames);
@@ -2594,7 +2683,8 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
         {
             int req_level = R_ModelSubdiv_GetLevel();
             if (req_level > 0 && mesh->num_verts >= 3 && mesh->num_indices >= 3 &&
-                (mesh->num_indices % 3) == 0 && mdl->num_joints > 0) {
+                (mesh->num_indices % 3) == 0 && mdl->num_joints > 0 &&
+                mdl->num_joints <= MD5_MAX_JOINTS) {
                 int level = req_level;
                 while (level > 0) {
                     uint64_t est_tris = (uint64_t)(mesh->num_indices / 3) << (2 * level);
@@ -2658,8 +2748,10 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
                             sm.num_indices <= TESS_MAX_INDICES) {
                             uint32_t extra_weights = 0;
                             for (uint32_t vi = (uint32_t)mesh->num_verts; vi < sm.num_vertices; vi++) {
+                                uint32_t vw = 0;
                                 for (int k = 0; k < 4; k++)
-                                    if (sm.vertices[vi].weights[k] > 1e-5f) extra_weights++;
+                                    if (sm.vertices[vi].weights[k] > 1e-5f) vw++;
+                                extra_weights += (vw > 0u) ? vw : 1u;
                             }
                             uint32_t total_weights = (uint32_t)mesh->num_weights + extra_weights;
                             if (total_weights <= MD5_MAX_WEIGHTS && total_weights <= UINT16_MAX) {
@@ -2708,6 +2800,21 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
                                             nj[wcur] = (uint8_t)jn;
                                             wcur++;
                                             wcnt++;
+                                        }
+                                        if (wcnt == 0) {
+                                            uint16_t jn = (sv->joints[0] < (uint16_t)mdl->num_joints)
+                                                ? sv->joints[0] : 0;
+                                            const baseframe_joint_t *jt = &base_skeleton[jn];
+                                            vec3_t rel, jpos;
+                                            quat_t invq;
+                                            VectorSubtract(sv->pos, jt->pos, rel);
+                                            Quat_Conjugate(jt->orient, invq);
+                                            Quat_RotatePoint(invq, rel, jpos);
+                                            nw[wcur].bias = 1.0f;
+                                            VectorCopy(jpos, nw[wcur].pos);
+                                            nj[wcur] = (uint8_t)jn;
+                                            wcur++;
+                                            wcnt = 1;
                                         }
                                         nv[vi].count = wcnt;
                                     }

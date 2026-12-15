@@ -305,37 +305,49 @@ vec3 ssao_view_pos(vec2 uv, float z_near, float z_far, float aspect, float tan_h
     return vec3(ndc.x * aspect * tan_hy * lin_z, ndc.y * tan_hy * lin_z, lin_z);
 }
 
-float eval_ssao(vec2 uv) {
-    float mode = post_controls.ssao.x;
-    float strength = clamp(post_controls.ssao.y, 0.0, 2.0);
-    if (mode < 0.5 || strength <= 0.001) {
-        return 1.0;
-    }
+bool reconstruct_view_geom(vec2 uv, out vec3 p_c, out vec3 nrm,
+                           out vec2 scene_sz, out vec2 px_step,
+                           out float z_near, out float z_far,
+                           out float aspect, out float tan_hy) {
+    p_c = vec3(0.0);
+    nrm = vec3(0.0, 0.0, 1.0);
+    z_near = max(post_controls.ssao_depth.x, 0.5);
+    z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
+    scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
+    aspect = scene_sz.x / scene_sz.y;
+    tan_hy = max(post_controls.ssao.w, 0.25);
+    px_step = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
     float raw_c = texture(scene_depth_sampler, uv).r;
-    if (raw_c >= 0.9998 || raw_c <= 0.305) {
-        return 1.0;
+    if (raw_c <= 0.305 || raw_c >= 0.9998) {
+        return false;
     }
-    float z_near = max(post_controls.ssao_depth.x, 0.5);
-    float z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
-    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
-    float aspect = scene_sz.x / scene_sz.y;
-    float tan_hy = max(post_controls.ssao.w, 0.25);
-    vec2 px_step = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
-    vec3 p_c = ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
+    float lin_z = ssao_linearize_depth(z_near, z_far, raw_c);
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+    p_c = vec3(ndc.x * aspect * tan_hy * lin_z, ndc.y * tan_hy * lin_z, lin_z);
     vec3 p_r = ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
     vec3 p_l = ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
     vec3 p_u = ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
     vec3 p_d = ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
     vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
     vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
-    vec3 nrm = cross(ddx, ddy);
+    nrm = cross(ddx, ddy);
     float n2 = dot(nrm, nrm);
-    if (n2 < 1e-10) {
-        return 1.0;
+    if (n2 <= 1e-10) {
+        return false;
     }
     nrm *= inversesqrt(n2);
     if (dot(nrm, p_c) > 0.0) {
         nrm = -nrm;
+    }
+    return true;
+}
+
+float eval_ssao(vec2 uv, vec3 p_c, vec3 nrm, vec2 scene_sz, vec2 px_step,
+                float z_near, float z_far, float aspect, float tan_hy) {
+    float mode = post_controls.ssao.x;
+    float strength = clamp(post_controls.ssao.y, 0.0, 2.0);
+    if (mode < 0.5 || strength <= 0.001) {
+        return 1.0;
     }
     float world_rad = clamp(post_controls.ssao.z, 4.0, 64.0);
     float rad_uv = clamp(world_rad / max(p_c.z * tan_hy * 2.0, 1.0),
@@ -374,38 +386,14 @@ float eval_ssao(vec2 uv) {
 
 // REND-14: Short-range screen-space contact shadow raymarch along primary light direction.
 // Excludes viewmodels (raw_c <= 0.305) and sky (raw_c >= 0.9998).
-float eval_contact_shadow(vec2 uv) {
+float eval_contact_shadow(vec2 uv, vec3 p_c, vec3 nrm, vec2 scene_sz,
+                          float z_near, float z_far, float aspect, float tan_hy) {
     if (post_controls.r14_contact.w < 0.5 || post_controls.r18_grade.z <= 0.001) {
         return 1.0;
     }
-    float raw_c = texture(scene_depth_sampler, uv).r;
-    if (raw_c <= 0.305 || raw_c >= 0.9998) {
+    float dist_fade = smoothstep(1800.0, 480.0, p_c.z) * smoothstep(4.0, 20.0, p_c.z);
+    if (dist_fade <= 0.01) {
         return 1.0;
-    }
-    float z_near = max(post_controls.ssao_depth.x, 0.5);
-    float z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
-    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
-    float aspect = scene_sz.x / scene_sz.y;
-    float tan_hy = max(post_controls.ssao.w, 0.25);
-    vec3 p_c = ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
-    if (p_c.z > 1800.0) {
-        return 1.0;
-    }
-    vec2 px_step = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
-    vec3 p_r = ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
-    vec3 p_l = ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
-    vec3 p_u = ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
-    vec3 p_d = ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
-    vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
-    vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
-    vec3 nrm = cross(ddx, ddy);
-    float n2 = dot(nrm, nrm);
-    if (n2 <= 1e-10) {
-        return 1.0;
-    }
-    nrm *= inversesqrt(n2);
-    if (dot(nrm, p_c) > 0.0) {
-        nrm = -nrm;
     }
     vec3 ldir = post_controls.r14_contact.xyz;
     float l2 = dot(ldir, ldir);
@@ -417,8 +405,8 @@ float eval_contact_shadow(vec2 uv) {
     if (ndl <= 0.04) {
         return 1.0;
     }
-    float max_dist = clamp(post_controls.r18_grade.w, 2.0, 64.0);
-    float thickness = max(max_dist * 0.25, 2.0);
+    float max_dist = clamp(post_controls.r18_grade.w, 4.0, 96.0);
+    float thickness = clamp(2.5 + p_c.z * 0.018, 2.5, 16.0);
     float jitter = fract(52.9829189 *
                          fract(dot(uv * scene_sz, vec2(0.06711056, 0.00583715))));
     float occ = 0.0;
@@ -432,7 +420,7 @@ float eval_contact_shadow(vec2 uv) {
         vec2 ndc = vec2(p_step.x / (p_step.z * aspect * tan_hy),
                         p_step.y / (p_step.z * tan_hy));
         vec2 suv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (suv.x <= 0.001 || suv.x >= 0.999 || suv.y <= 0.001 || suv.y >= 0.999) {
+        if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998) {
             break;
         }
         float raw_s = texture(scene_depth_sampler, suv).r;
@@ -446,24 +434,23 @@ float eval_contact_shadow(vec2 uv) {
             occ = max(occ, edge_fade * (1.0 - t * 0.35));
         }
     }
-    float dist_fade = smoothstep(1800.0, 480.0, p_c.z);
     float strength = clamp(post_controls.r18_grade.z, 0.0, 1.0);
     float ndl_gate = smoothstep(0.04, 0.24, ndl);
-    return 1.0 - occ * strength * dist_fade * ndl_gate * 0.72;
+    return 1.0 - occ * strength * dist_fade * ndl_gate * 0.68;
 }
 
 // REND-19: Contrast-Adaptive Sharpening (CAS) upscale/refinement filter.
-vec3 eval_cas(vec2 tc, vec3 center) {
-    float sharp = clamp(post_controls.r18_grade.y, 0.0, 1.0);
+vec3 eval_cas(vec2 tc, vec3 center, float sharp_in) {
+    float sharp = clamp(sharp_in, 0.0, 1.0);
     if (sharp <= 0.001) {
         return center;
     }
-    vec2 scene_sz = max(post_controls.ssao_depth.zw, max(push_data.output_size, vec2(1.0)));
-    vec2 px = vec2(1.0) / scene_sz;
-    vec3 n = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(0.0, -px.y), vec2(0.0), vec2(1.0))).rgb);
-    vec3 s = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(0.0,  px.y), vec2(0.0), vec2(1.0))).rgb);
-    vec3 w = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(-px.x, 0.0), vec2(0.0), vec2(1.0))).rgb);
-    vec3 e = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2( px.x, 0.0), vec2(0.0), vec2(1.0))).rgb);
+    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
+    vec2 px = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
+    vec3 n = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(0.0, -px.y), vec2(0.001), vec2(0.999))).rgb);
+    vec3 s = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(0.0,  px.y), vec2(0.001), vec2(0.999))).rgb);
+    vec3 w = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2(-px.x, 0.0), vec2(0.001), vec2(0.999))).rgb);
+    vec3 e = sanitize_hdr(texture(scene_sampler, clamp(tc + vec2( px.x, 0.0), vec2(0.001), vec2(0.999))).rgb);
     vec3 mn = min(center, min(min(n, s), min(w, e)));
     vec3 mx = max(center, max(max(n, s), max(w, e)));
     vec3 rcp_mx = vec3(1.0) / max(mx, vec3(1e-4));
@@ -472,20 +459,27 @@ vec3 eval_cas(vec2 tc, vec3 center) {
     vec3 weight = amp * peak;
     vec3 num = (n + s + w + e) * weight + center;
     vec3 den = vec3(1.0) + 4.0 * weight;
-    return max(num / max(den, vec3(1e-4)), vec3(0.0));
+    return clamp(num / max(den, vec3(1e-4)), vec3(0.0), vec3(65000.0));
 }
 
-// REND-18: Scotopic dark-adaptation (Purkinje shift in linear HDR before tonemap).
-vec3 apply_scotopic(vec3 lin_rgb, float amount) {
-    float a = clamp(amount, 0.0, 1.0);
-    if (a <= 0.001) {
+// REND-18: Scotopic dark-adaptation (Purkinje shift in linear light, GL/VK unified).
+vec3 apply_scotopic(vec3 lin_rgb, float amount, float exp_v, bool use_adapt) {
+    float sc_str = clamp(amount, 0.0, 1.0);
+    if (sc_str <= 0.001) {
         return lin_rgb;
     }
-    float lum = dot(lin_rgb, vec3(0.2126, 0.7152, 0.0722));
-    float rod = dot(lin_rgb, vec3(0.06, 0.63, 0.31));
-    float dark_w = (1.0 - smoothstep(0.015, 0.14, lum)) * a;
-    vec3 scot = vec3(rod * 0.76, rod * 0.88, rod * 1.18);
-    return mix(lin_rgb, scot, dark_w * 0.65);
+    float adapt_dark = 1.0;
+    if (use_adapt) {
+        float adapt_luma = clamp(0.18 / max(exp_v, 0.05), 0.005, 4.0);
+        adapt_dark = 1.0 - clamp((adapt_luma - 0.02) / 0.24, 0.0, 1.0);
+    }
+    float pix_luma = calc_luma(lin_rgb);
+    float rod_luma = max(dot(lin_rgb, vec3(0.058, 0.562, 0.380)), 0.0);
+    float pix_dark = 1.0 - clamp((pix_luma - 0.01) / 0.16, 0.0, 1.0);
+    float mix_w = clamp(sc_str * adapt_dark * pix_dark * 0.72, 0.0, 0.85);
+    float bn_n = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(push_data.time * 17.0), vec2(0.06711056, 0.00583715))));
+    float grain = (bn_n - 0.5) * (0.018 * sc_str * adapt_dark);
+    return max(mix(lin_rgb, vec3(rod_luma) * vec3(0.78, 0.90, 1.14), mix_w) + vec3(grain), vec3(0.0));
 }
 
 vec3 rgb_to_ycocg(vec3 c) {
@@ -500,35 +494,10 @@ vec3 ycocg_to_rgb(vec3 y) {
 }
 
 // REND-14: Energy-conserving Forward+ Hi-Z SSR (roughness-gated, zero specular double-counting).
-vec3 eval_ssr(vec2 uv, vec3 base_rgb, float ssr_mat_w) {
+vec3 eval_ssr(vec2 uv, vec3 base_rgb, float ssr_mat_w, vec3 p_c, vec3 nrm,
+              vec2 scene_sz, vec2 px_step, float z_near, float z_far, float aspect, float tan_hy) {
     if (post_controls.r14_ssr.x < 0.5 || ssr_mat_w <= 0.005) {
         return base_rgb;
-    }
-    float raw_c = texture(scene_depth_sampler, uv).r;
-    if (raw_c <= 0.305 || raw_c >= 0.9998) {
-        return base_rgb;
-    }
-    float z_near = max(post_controls.ssao_depth.x, 0.5);
-    float z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
-    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
-    float aspect = scene_sz.x / scene_sz.y;
-    float tan_hy = max(post_controls.ssao.w, 0.25);
-    vec2 px_step = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
-    vec3 p_c = ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
-    vec3 p_r = ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
-    vec3 p_l = ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
-    vec3 p_u = ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
-    vec3 p_d = ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
-    vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
-    vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
-    vec3 nrm = cross(ddx, ddy);
-    float n2 = dot(nrm, nrm);
-    if (n2 <= 1e-10) {
-        return base_rgb;
-    }
-    nrm *= inversesqrt(n2);
-    if (dot(nrm, p_c) > 0.0) {
-        nrm = -nrm;
     }
     vec3 vdir = normalize(-p_c);
     vec3 rdir = normalize(reflect(-vdir, nrm));
@@ -618,8 +587,8 @@ vec3 eval_taa(vec2 uv, vec3 cur_rgb) {
     if (prev_uv.x <= 0.001 || prev_uv.x >= 0.999 || prev_uv.y <= 0.001 || prev_uv.y >= 0.999) {
         return cur_rgb;
     }
-    vec2 scene_sz = max(post_controls.ssao_depth.zw, max(push_data.output_size, vec2(1.0)));
-    vec2 tx = vec2(1.0) / scene_sz;
+    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
+    vec2 tx = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
     vec3 m1 = vec3(0.0), m2 = vec3(0.0);
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -639,8 +608,7 @@ vec3 eval_taa(vec2 uv, vec3 cur_rgb) {
     float alpha = mix(0.86, 0.25, vel_w);
     vec3 resolved = mix(cur_rgb, clamped_h, alpha);
     if (post_controls.r19_taa.z > 0.001) {
-        vec3 sharp_c = eval_cas(uv, resolved);
-        resolved = mix(resolved, sharp_c, clamp(post_controls.r19_taa.z, 0.0, 1.0));
+        resolved = eval_cas(uv, resolved, post_controls.r19_taa.z * 0.6);
     }
     return resolved;
 }
@@ -766,9 +734,10 @@ vec4 grade_sample_color(vec2 tc, vec4 color) {
                 color.rgb += bloom_tex * push_data.bloom_final.x;
             }
         }
-        color.rgb = max(color.rgb * current_exposure(), vec3(0.0));
+        float exp_v = current_exposure();
+        color.rgb = max(color.rgb * exp_v, vec3(0.0));
         if (post_controls.r18_grade.x > 0.001) {
-            color.rgb = apply_scotopic(color.rgb, post_controls.r18_grade.x);
+            color.rgb = apply_scotopic(color.rgb, post_controls.r18_grade.x, exp_v, true);
         }
         if (post_controls.hdr_out.w < 0.5) {
             color.rgb = tonemap_apply(color.rgb, post_controls.hdr_precomputed.z,
@@ -777,22 +746,31 @@ vec4 grade_sample_color(vec2 tc, vec4 color) {
             color.rgb = linear_to_display(color.rgb, post_controls.hdr.z,
                                           post_controls.hdr_precomputed.x);
         }
-    } else if (push_data.bloom_final.w > 0.5) {
-        float scene_luma = calc_luma(color.rgb);
-        color.rgb = max(mix(vec3(scene_luma), color.rgb,
-                            push_data.bloom_final.y), vec3(0.0));
-        if (push_data.bloom_final.x > 0.0) {
-            vec3 bloom_tex = sanitize_hdr(textureLod(bloom_sampler, tc, 0.0).rgb);
-            float bloom_luma = calc_luma(bloom_tex);
-            bloom_tex = max(mix(vec3(bloom_luma), bloom_tex,
-                                push_data.bloom_final.z), vec3(0.0));
-            color.rgb += bloom_tex * push_data.bloom_final.x;
+    } else {
+        if (push_data.bloom_final.w > 0.5) {
+            float scene_luma = calc_luma(color.rgb);
+            color.rgb = max(mix(vec3(scene_luma), color.rgb,
+                                push_data.bloom_final.y), vec3(0.0));
+            if (push_data.bloom_final.x > 0.0) {
+                vec3 bloom_tex = sanitize_hdr(textureLod(bloom_sampler, tc, 0.0).rgb);
+                float bloom_luma = calc_luma(bloom_tex);
+                bloom_tex = max(mix(vec3(bloom_luma), bloom_tex,
+                                    push_data.bloom_final.z), vec3(0.0));
+                color.rgb += bloom_tex * push_data.bloom_final.x;
+            }
+        }
+        if (post_controls.r18_grade.x > 0.001) {
+            vec3 lin_sc = (post_controls.hdr_out.x > 0.5)
+                ? max(color.rgb, vec3(0.0))
+                : scene_to_linear(max(color.rgb, vec3(0.0)), post_controls.hdr.z);
+            lin_sc = apply_scotopic(lin_sc, post_controls.r18_grade.x, 1.0, false);
+            color.rgb = (post_controls.hdr_out.x > 0.5)
+                ? lin_sc
+                : linear_to_srgb_iec(clamp(lin_sc, 0.0, 1.0));
         }
         if (post_controls.hdr_out.x > 0.5 && post_controls.hdr_out.w < 0.5) {
             color.rgb = linear_to_srgb_iec(clamp(color.rgb, 0.0, 1.0));
         }
-    } else if (post_controls.hdr_out.x > 0.5 && post_controls.hdr_out.w < 0.5) {
-        color.rgb = linear_to_srgb_iec(clamp(color.rgb, 0.0, 1.0));
     }
     if (push_data.color_enabled > 0.5) {
         // Keep the OpenGL color-correction order: contrast, brightness,
@@ -813,7 +791,8 @@ vec4 grade_sample_color(vec2 tc, vec4 color) {
                          color.rgb * push_data.split_highlight.rgb, weight);
         color.rgb = mix(color.rgb, toned, push_data.split_params.x);
     }
-    if (push_data.lut_params.x > 0.0 && push_data.lut_params.y > 1.0) {
+    if (push_data.lut_params.x > 0.0 && push_data.lut_params.y > 1.0 &&
+        post_controls.hdr_out.w < 0.5) {
         // Match OpenGL's 2D NxN LUT strip interpolation after split toning.
         vec3 lut_color = clamp(color.rgb, 0.0, 1.0);
         float size = push_data.lut_params.y;
@@ -1006,16 +985,32 @@ void main() {
         if (post_controls.r19_taa.x > 0.5) {
             raw_c.rgb = eval_taa(tc, sanitize_hdr(raw_c.rgb));
         } else if (post_controls.r18_grade.y > 0.001) {
-            raw_c.rgb = eval_cas(tc, sanitize_hdr(raw_c.rgb));
+            raw_c.rgb = eval_cas(tc, sanitize_hdr(raw_c.rgb), post_controls.r18_grade.y);
         }
-        if (post_controls.r14_ssr.x > 0.5) {
-            raw_c.rgb = eval_ssr(tc, sanitize_hdr(raw_c.rgb), clamp(raw_c.a, 0.0, 1.0));
-        }
-        if (post_controls.ssao.x > 0.5) {
-            raw_c.rgb *= eval_ssao(tc);
-        }
-        if (post_controls.r14_contact.w > 0.5) {
-            raw_c.rgb *= eval_contact_shadow(tc);
+        float ssr_w = clamp(raw_c.a, 0.0, 1.0);
+        bool need_ss_geom = (post_controls.r14_ssr.x > 0.5 && ssr_w > 0.005) ||
+                            (post_controls.ssao.x > 0.5 && post_controls.ssao.y > 0.001) ||
+                            (post_controls.r14_contact.w > 0.5 && post_controls.r18_grade.z > 0.001);
+        if (need_ss_geom) {
+            vec3 ss_p_c, ss_nrm;
+            vec2 ss_scene_sz, ss_px_step;
+            float ss_zn, ss_zf, ss_asp, ss_thy;
+            if (reconstruct_view_geom(tc, ss_p_c, ss_nrm, ss_scene_sz, ss_px_step,
+                                      ss_zn, ss_zf, ss_asp, ss_thy)) {
+                if (post_controls.r14_ssr.x > 0.5) {
+                    raw_c.rgb = eval_ssr(tc, sanitize_hdr(raw_c.rgb), ssr_w,
+                                         ss_p_c, ss_nrm, ss_scene_sz, ss_px_step,
+                                         ss_zn, ss_zf, ss_asp, ss_thy);
+                }
+                if (post_controls.ssao.x > 0.5) {
+                    raw_c.rgb *= eval_ssao(tc, ss_p_c, ss_nrm, ss_scene_sz, ss_px_step,
+                                           ss_zn, ss_zf, ss_asp, ss_thy);
+                }
+                if (post_controls.r14_contact.w > 0.5) {
+                    raw_c.rgb *= eval_contact_shadow(tc, ss_p_c, ss_nrm, ss_scene_sz,
+                                                     ss_zn, ss_zf, ss_asp, ss_thy);
+                }
+            }
         }
         if (post_controls.vol.x > 0.5) {
             raw_c.rgb = apply_volumetrics(raw_c.rgb, tc);

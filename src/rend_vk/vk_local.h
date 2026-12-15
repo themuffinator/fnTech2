@@ -140,6 +140,7 @@ typedef struct vk_frame_context_s {
     VkDescriptorSet reflect_scene_descriptor_set;
     VkDescriptorSet reflect_opaque_descriptor_set;
     VkImageView reflect_bound_refract_view;
+    VkFormat reflect_format;
     VkExtent2D reflect_extent;
     bool submitted;
 } vk_frame_context_t;
@@ -268,6 +269,7 @@ typedef struct vk_context_s {
     // floating scene target is enabled.
     VkRenderPass scene_render_pass;
     VkRenderPass reflect_render_pass;
+    VkFormat reflect_render_pass_format;
     // A compatible MSAA scene pass that resolves colour but leaves the
     // single-sample depth attachment untouched. It is selected only when no
     // later native pass consumes resolved scene depth.

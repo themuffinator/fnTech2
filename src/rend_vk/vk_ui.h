@@ -55,6 +55,12 @@ void VK_UI_EnsureImagePbr(qhandle_t handle, const byte *opt_diffuse_rgba,
                           surfflags_t surf_flags, int step_id);
 void VK_UI_ApplyAuthoredPbr(qhandle_t handle, float roughness, float metallic,
                             const char *normal_path, const char *mr_path);
+void VK_UI_ApplyAuthoredPbrEx(qhandle_t handle, float roughness, float metallic,
+                              float normal_scale,
+                              const char *normal_path,
+                              const byte *normal_bytes, size_t normal_size, const char *normal_ext,
+                              const char *mr_path,
+                              const byte *mr_bytes, size_t mr_size, const char *mr_ext);
 void VK_UI_EnsureAllActiveMaterialsPbr(void);
 void VK_UI_ReleaseAllPbrMaterials(void);
 void VK_UI_UnregisterImage(qhandle_t handle);

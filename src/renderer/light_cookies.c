@@ -132,20 +132,56 @@ bool R_LightCookies_ParseIESBuffer(const char *text, r_ies_profile_t *out)
     }
     memset(out, 0, sizeof(*out));
 
-    /* Locate TILT= line per IESNA LM-63 specification */
-    const char *tilt = strstr(text, "TILT=");
-    if (!tilt) {
-        tilt = strstr(text, "tilt=");
+    /* Locate start-of-line TILT= line per IESNA LM-63 specification */
+    const char *tilt = NULL;
+    for (const char *scan = text; *scan; ) {
+        const char *ls = scan;
+        while (*ls == ' ' || *ls == '\t') {
+            ls++;
+        }
+        if (!Q_strncasecmp(ls, "TILT=", 5)) {
+            tilt = ls;
+            break;
+        }
+        while (*scan && *scan != '\n') {
+            scan++;
+        }
+        if (*scan == '\n') {
+            scan++;
+        }
     }
     if (!tilt) {
         return false;
     }
+    const char *tilt_val = tilt + 5;
+    while (*tilt_val == ' ' || *tilt_val == '\t') {
+        tilt_val++;
+    }
+    const bool tilt_include = !Q_strncasecmp(tilt_val, "INCLUDE", 7);
+
     const char *p = tilt;
     while (*p && *p != '\n' && *p != '\r') {
         p++;
     }
     while (*p == '\n' || *p == '\r') {
         p++;
+    }
+
+    if (tilt_include) {
+        /* IESNA LM-63 TILT=INCLUDE: lamp_to_luminaire_geometry, num_tilt_angles,
+         * followed by num_tilt_angles angles and num_tilt_angles multiplying factors. */
+        float geom_f = 0.0f, num_tilt_f = 0.0f;
+        if (!r_ies_next_float(&p, &geom_f) || !r_ies_next_float(&p, &num_tilt_f) ||
+            num_tilt_f < 0.0f || num_tilt_f > 1024.0f) {
+            return false;
+        }
+        int num_tilt = (int)lroundf(num_tilt_f);
+        for (int i = 0; i < num_tilt * 2; ++i) {
+            float dummy = 0.0f;
+            if (!r_ies_next_float(&p, &dummy)) {
+                return false;
+            }
+        }
     }
 
     /* Header numbers:
@@ -160,9 +196,13 @@ bool R_LightCookies_ParseIESBuffer(const char *text, r_ies_profile_t *out)
     }
 
     const float mult = hdr[2];
+    if (hdr[3] < 2.0f || hdr[3] > 181.0f || hdr[4] < 1.0f || hdr[4] > 361.0f ||
+        !isfinite(mult) || mult < 0.0f) {
+        return false;
+    }
     const int n_vert = (int)lroundf(hdr[3]);
     const int n_horiz = (int)lroundf(hdr[4]);
-    if (n_vert < 2 || n_vert > 181 || n_horiz < 1 || n_horiz > 181 || mult < 0.0f) {
+    if (n_vert < 2 || n_vert > 181 || n_horiz < 1 || n_horiz > 361) {
         return false;
     }
 
@@ -171,7 +211,11 @@ bool R_LightCookies_ParseIESBuffer(const char *text, r_ies_profile_t *out)
         if (!r_ies_next_float(&p, &ang) || ang < -1.0f || ang > 181.0f) {
             return false;
         }
-        out->vertical_angles[v] = Q_clipf(ang, 0.0f, 180.0f);
+        float clamped = Q_clipf(ang, 0.0f, 180.0f);
+        if (v > 0 && clamped < out->vertical_angles[v - 1]) {
+            return false;
+        }
+        out->vertical_angles[v] = clamped;
     }
     for (int h = 0; h < n_horiz; ++h) {
         float ang = 0.0f;
@@ -194,6 +238,9 @@ bool R_LightCookies_ParseIESBuffer(const char *text, r_ies_profile_t *out)
                 cd = 0.0f;
             }
             cd *= mult;
+            if (!isfinite(cd) || !isfinite(accum[v] + cd)) {
+                return false;
+            }
             accum[v] += cd;
         }
     }
@@ -201,11 +248,14 @@ bool R_LightCookies_ParseIESBuffer(const char *text, r_ies_profile_t *out)
     const float inv_h = 1.0f / (float)n_horiz;
     for (int v = 0; v < n_vert; ++v) {
         accum[v] *= inv_h;
+        if (!isfinite(accum[v])) {
+            return false;
+        }
         if (accum[v] > max_cd) {
             max_cd = accum[v];
         }
     }
-    if (max_cd <= 1e-6f) {
+    if (!isfinite(max_cd) || max_cd <= 1e-6f) {
         return false;
     }
 
@@ -494,6 +544,15 @@ int R_LightCookies_RegisterCustom(const char *path, bool is_ies)
     if (!Q_stricmp(path, "caustic"))       return R_COOKIE_WATER_CAUSTIC;
     if (!Q_stricmp(path, "ies_sconce"))    return R_COOKIE_IES_SCONCE;
 
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (!r_cookie_cvars_registered) {
+        R_LightCookies_RegisterCvars();
+    }
+    if (!(r_light_cookies && r_light_cookies->integer != 0) &&
+        !(r_light_ies && r_light_ies->integer != 0)) {
+        return R_COOKIE_NONE;
+    }
+#endif
     if (!r_lc_ensure_atlas_allocated()) {
         return R_COOKIE_NONE;
     }

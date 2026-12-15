@@ -270,9 +270,9 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_
                         target / (1024u * 1024u));
         }
     }
-
     Z_Free(evict_slots);
     Z_Free(items);
+    S_SyncResidencyToRenderer();
     return freed_bytes;
 }
 
@@ -582,6 +582,7 @@ void S_Shutdown(void)
 
     S_Subtitles_Shutdown();
     Cmd_Deregister(c_sound);
+    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, 0u, 0u, 0u, 0u, 0u);
 
     Z_LeakTest(TAG_SOUND);
 }

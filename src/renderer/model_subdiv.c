@@ -90,6 +90,30 @@ static uint32_t r_subdiv_hash_qpos(int32_t x, int32_t y, int32_t z)
     return h;
 }
 
+static bool r_subdiv_mul_size(size_t a, size_t b, size_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    if (a != 0u && b > SIZE_MAX / a) {
+        return false;
+    }
+    *out = a * b;
+    return true;
+}
+
+static bool r_subdiv_quantize_coord(float v, int32_t *out)
+{
+    if (!isfinite(v)) {
+        return false;
+    }
+    /* Clamp safely within int32_t range before llroundf */
+    const float limit = 8000000.0f;
+    float clamped = Q_clipf(v, -limit, limit);
+    *out = (int32_t)llroundf(clamped * R_SUBDIV_POS_QUANT);
+    return true;
+}
+
 static uint32_t r_subdiv_next_pow2(uint32_t v)
 {
     uint32_t p = 16u;
@@ -99,18 +123,25 @@ static uint32_t r_subdiv_next_pow2(uint32_t v)
     return p;
 }
 
-/* Build canonical welded 3D position IDs + welded smooth normals so UV-seam splits
- * NEVER crack open during Phong edge projection. */
+/* Build canonical welded 3D position IDs + area-weighted welded smooth normals so UV-seam splits
+ * NEVER crack open during Phong edge projection. Optional multi-frame verification prevents
+ * welding unrelated limbs that happen to touch on Frame 0 but separate on later frames. */
 static bool r_subdiv_build_welds(const r_subdiv_vertex_t *verts,
                                  uint32_t num_verts,
+                                 uint32_t num_frames,
                                  const uint32_t *indices,
                                  uint32_t num_indices,
-                                 float crease_cos,
                                  uint32_t *out_weld_id,
                                  vec3_t *out_smooth_norm,
                                  uint32_t *out_weld_count)
 {
+    if (num_verts == 0 || num_verts > (1u << 22)) {
+        return false;
+    }
     const uint32_t cap = r_subdiv_next_pow2(num_verts * 2u + 16u);
+    if (cap <= num_verts) {
+        return false;
+    }
     const uint32_t mask = cap - 1u;
     r_pos_hash_t *ht = (r_pos_hash_t *)calloc(cap, sizeof(r_pos_hash_t));
     vec3_t *acc_norm = (vec3_t *)calloc(num_verts, sizeof(vec3_t));
@@ -122,10 +153,16 @@ static bool r_subdiv_build_welds(const r_subdiv_vertex_t *verts,
 
     uint32_t welds = 0;
     for (uint32_t i = 0; i < num_verts; ++i) {
-        int32_t qx = (int32_t)llroundf(verts[i].pos[0] * R_SUBDIV_POS_QUANT);
-        int32_t qy = (int32_t)llroundf(verts[i].pos[1] * R_SUBDIV_POS_QUANT);
-        int32_t qz = (int32_t)llroundf(verts[i].pos[2] * R_SUBDIV_POS_QUANT);
+        int32_t qx = 0, qy = 0, qz = 0;
+        if (!r_subdiv_quantize_coord(verts[i].pos[0], &qx) ||
+            !r_subdiv_quantize_coord(verts[i].pos[1], &qy) ||
+            !r_subdiv_quantize_coord(verts[i].pos[2], &qz)) {
+            free(ht);
+            free(acc_norm);
+            return false;
+        }
         uint32_t slot = r_subdiv_hash_qpos(qx, qy, qz) & mask;
+        bool placed = false;
         for (uint32_t probe = 0; probe < cap; ++probe) {
             uint32_t idx = (slot + probe) & mask;
             if (!ht[idx].used) {
@@ -135,13 +172,40 @@ static bool r_subdiv_build_welds(const r_subdiv_vertex_t *verts,
                 ht[idx].qz = qz;
                 ht[idx].first_idx = i;
                 out_weld_id[i] = i;
+                placed = true;
                 break;
             }
             if (ht[idx].qx == qx && ht[idx].qy == qy && ht[idx].qz == qz) {
-                out_weld_id[i] = ht[idx].first_idx;
-                welds++;
-                break;
+                uint32_t cand = ht[idx].first_idx;
+                bool stays_welded = true;
+                if (num_frames > 1u) {
+                    const uint32_t check_frames[3] = {
+                        num_frames / 2u,
+                        num_frames - 1u,
+                        (num_frames > 3u) ? (num_frames / 4u) : (num_frames - 1u)
+                    };
+                    for (int cf = 0; cf < 3; ++cf) {
+                        const r_subdiv_vertex_t *fv = &verts[(size_t)check_frames[cf] * (size_t)num_verts];
+                        vec3_t d;
+                        VectorSubtract(fv[i].pos, fv[cand].pos, d);
+                        if (DotProduct(d, d) > 1e-4f) {
+                            stays_welded = false;
+                            break;
+                        }
+                    }
+                }
+                if (stays_welded) {
+                    out_weld_id[i] = cand;
+                    welds++;
+                    placed = true;
+                    break;
+                }
             }
+        }
+        if (!placed) {
+            free(ht);
+            free(acc_norm);
+            return false;
         }
     }
 
@@ -167,33 +231,28 @@ static bool r_subdiv_build_welds(const r_subdiv_vertex_t *verts,
     }
 
     for (uint32_t i = 0; i < num_verts; ++i) {
-        uint32_t w = out_weld_id[i];
+        if (out_weld_id[i] != i) {
+            continue;
+        }
         vec3_t wn;
-        VectorCopy(acc_norm[w], wn);
+        VectorCopy(acc_norm[i], wn);
         float len = VectorLength(wn);
-        if (len > 1e-6f) {
-            VectorScale(wn, 1.0f / len, wn);
+        if (isfinite(len) && len > 1e-6f) {
+            VectorScale(wn, 1.0f / len, out_smooth_norm[i]);
         } else {
             VectorCopy(verts[i].normal, wn);
             float nlen = VectorLength(wn);
-            if (nlen > 1e-6f) {
-                VectorScale(wn, 1.0f / nlen, wn);
+            if (isfinite(nlen) && nlen > 1e-6f) {
+                VectorScale(wn, 1.0f / nlen, out_smooth_norm[i]);
             } else {
-                VectorSet(wn, 0.0f, 0.0f, 1.0f);
+                VectorSet(out_smooth_norm[i], 0.0f, 0.0f, 1.0f);
             }
         }
-        /* Keep sharp creases from being blurred when authored normal strongly diverges */
-        vec3_t vn;
-        VectorCopy(verts[i].normal, vn);
-        if (VectorLength(vn) > 1e-5f) {
-            VectorNormalize(vn);
-            if (DotProduct(vn, wn) < crease_cos) {
-                VectorCopy(vn, out_smooth_norm[i]);
-            } else {
-                VectorCopy(wn, out_smooth_norm[i]);
-            }
-        } else {
-            VectorCopy(wn, out_smooth_norm[i]);
+    }
+    for (uint32_t i = 0; i < num_verts; ++i) {
+        uint32_t w = out_weld_id[i];
+        if (w != i) {
+            VectorCopy(out_smooth_norm[w], out_smooth_norm[i]);
         }
     }
 
@@ -236,6 +295,31 @@ static uint32_t r_hash_u64(uint64_t k)
     return (uint32_t)k;
 }
 
+static void r_subdiv_sanitize_vertex_skinning(r_subdiv_vertex_t *v)
+{
+    float sum = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        if (!isfinite(v->weights[k]) || v->weights[k] <= 1e-6f) {
+            v->weights[k] = 0.0f;
+            if (k > 0) {
+                v->joints[k] = 0u;
+            }
+        } else {
+            sum += v->weights[k];
+        }
+    }
+    if (sum > 1e-6f) {
+        float inv = 1.0f / sum;
+        for (int k = 0; k < 4; ++k) {
+            v->weights[k] *= inv;
+        }
+    } else {
+        v->weights[0] = 1.0f;
+        v->weights[1] = v->weights[2] = v->weights[3] = 0.0f;
+        v->joints[1] = v->joints[2] = v->joints[3] = 0u;
+    }
+}
+
 /* Combine and renormalize top-4 skeletal skinning weights from two endpoints */
 static void r_subdiv_blend_skinning(const r_subdiv_vertex_t *a,
                                     const r_subdiv_vertex_t *b,
@@ -250,7 +334,7 @@ static void r_subdiv_blend_skinning(const r_subdiv_vertex_t *a,
         const r_subdiv_vertex_t *v = (src == 0) ? a : b;
         for (int k = 0; k < 4; ++k) {
             float w = v->weights[k] * 0.5f;
-            if (w <= 1e-6f) {
+            if (!isfinite(w) || w <= 1e-6f) {
                 continue;
             }
             uint16_t j = v->joints[k];
@@ -291,7 +375,7 @@ static void r_subdiv_blend_skinning(const r_subdiv_vertex_t *a,
             out_w[k] = 0.0f;
         }
     }
-    if (sum > 1e-6f) {
+    if (isfinite(sum) && sum > 1e-6f) {
         float inv = 1.0f / sum;
         for (int k = 0; k < 4; ++k) {
             out_w[k] *= inv;
@@ -299,6 +383,8 @@ static void r_subdiv_blend_skinning(const r_subdiv_vertex_t *a,
     } else {
         out_j[0] = a->joints[0];
         out_w[0] = 1.0f;
+        out_j[1] = out_j[2] = out_j[3] = 0;
+        out_w[1] = out_w[2] = out_w[3] = 0.0f;
     }
 }
 
@@ -316,7 +402,7 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
                           uint32_t *io_creases)
 {
     const uint32_t tri_count = in_num_indices / 3u;
-    if (tri_count == 0) {
+    if (tri_count == 0 || tri_count > (1u << 21) || in_num_verts > (1u << 22)) {
         return false;
     }
 
@@ -327,15 +413,21 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
         free(smooth_n);
         return false;
     }
-    if (!r_subdiv_build_welds(in_verts, in_num_verts, in_indices, in_num_indices,
-                              crease_cos, weld_id, smooth_n, io_welds)) {
+    if (!r_subdiv_build_welds(in_verts, in_num_verts, 1u, in_indices, in_num_indices,
+                              weld_id, smooth_n, io_welds)) {
         free(weld_id);
         free(smooth_n);
         return false;
     }
 
-    /* Build welded-edge dihedral table to detect hard creases & boundary/flat-cap edges */
-    const uint32_t edge_cap = r_subdiv_next_pow2(tri_count * 6u + 16u);
+    /* Build welded-edge dihedral table (~1.5x unique edges per tri -> tri_count*3 gives <=50% load) */
+    const uint64_t need_edge_slots = (uint64_t)tri_count * 3u + 16u;
+    if (need_edge_slots >= (1ull << 24)) {
+        free(weld_id);
+        free(smooth_n);
+        return false;
+    }
+    const uint32_t edge_cap = r_subdiv_next_pow2((uint32_t)need_edge_slots);
     const uint32_t edge_mask = edge_cap - 1u;
     r_crease_edge_t *ce_tab = (r_crease_edge_t *)calloc(edge_cap, sizeof(r_crease_edge_t));
     r_edge_map_t    *em_tab = (r_edge_map_t *)calloc(edge_cap, sizeof(r_edge_map_t));
@@ -353,13 +445,18 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
         VectorSubtract(in_verts[idx[1]].pos, in_verts[idx[0]].pos, e1);
         VectorSubtract(in_verts[idx[2]].pos, in_verts[idx[0]].pos, e2);
         CrossProduct(e1, e2, fn);
-        if (VectorLength(fn) > 1e-6f) {
-            VectorNormalize(fn);
-        } else {
-            VectorSet(fn, 0.0f, 0.0f, 1.0f);
+        float flen2 = DotProduct(fn, fn);
+        if (!isfinite(flen2) || flen2 <= 1e-12f) {
+            continue;
         }
+        VectorScale(fn, 1.0f / sqrtf(flen2), fn);
         for (int e = 0; e < 3; ++e) {
-            uint64_t wk = r_make_edge_key(weld_id[idx[e]], weld_id[idx[(e + 1) % 3]]);
+            uint32_t wa = weld_id[idx[e]];
+            uint32_t wb = weld_id[idx[(e + 1) % 3]];
+            if (wa == wb) {
+                continue;
+            }
+            uint64_t wk = r_make_edge_key(wa, wb);
             uint32_t slot = r_hash_u64(wk) & edge_mask;
             for (uint32_t p = 0; p < edge_cap; ++p) {
                 uint32_t s = (slot + p) & edge_mask;
@@ -381,9 +478,19 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
         }
     }
 
-    const uint32_t max_new_verts = in_num_verts + tri_count * 3u;
-    r_subdiv_vertex_t *vbuf = (r_subdiv_vertex_t *)malloc((size_t)max_new_verts * sizeof(r_subdiv_vertex_t));
-    uint32_t *ibuf = (uint32_t *)malloc((size_t)tri_count * 12u * sizeof(uint32_t));
+    const uint64_t max_new_verts64 = (uint64_t)in_num_verts + (uint64_t)tri_count * 3u;
+    size_t vbuf_bytes = 0, ibuf_bytes = 0;
+    if (max_new_verts64 > (1ull << 23) ||
+        !r_subdiv_mul_size((size_t)max_new_verts64, sizeof(r_subdiv_vertex_t), &vbuf_bytes) ||
+        !r_subdiv_mul_size((size_t)tri_count * 12u, sizeof(uint32_t), &ibuf_bytes)) {
+        free(weld_id);
+        free(smooth_n);
+        free(ce_tab);
+        free(em_tab);
+        return false;
+    }
+    r_subdiv_vertex_t *vbuf = (r_subdiv_vertex_t *)malloc(vbuf_bytes);
+    uint32_t *ibuf = (uint32_t *)malloc(ibuf_bytes);
     if (!vbuf || !ibuf) {
         free(weld_id);
         free(smooth_n);
@@ -396,6 +503,11 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
 
     /* Preserve original vertices strictly at [0 .. in_num_verts - 1] */
     memcpy(vbuf, in_verts, (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
+    if (has_skinning) {
+        for (uint32_t vi = 0; vi < in_num_verts; ++vi) {
+            r_subdiv_sanitize_vertex_skinning(&vbuf[vi]);
+        }
+    }
     uint32_t vcount = in_num_verts;
     uint32_t icount = 0;
 
@@ -403,6 +515,9 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
         uint32_t v0 = in_indices[t * 3u + 0u];
         uint32_t v1 = in_indices[t * 3u + 1u];
         uint32_t v2 = in_indices[t * 3u + 2u];
+        if (v0 == v1 || v1 == v2 || v2 == v0) {
+            continue;
+        }
         uint32_t edges[3][2] = { { v0, v1 }, { v1, v2 }, { v2, v0 } };
         uint32_t mids[3];
 
@@ -422,20 +537,22 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
                     em_tab[s].mid_idx = mid;
 
                     /* Check dihedral crease / flat-cap / boundary on welded edge */
-                    uint64_t wk = r_make_edge_key(weld_id[a], weld_id[b]);
-                    bool is_crease = false;
-                    uint32_t cslot = r_hash_u64(wk) & edge_mask;
-                    for (uint32_t cp = 0; cp < edge_cap; ++cp) {
-                        uint32_t cs = (cslot + cp) & edge_mask;
-                        if (!ce_tab[cs].used) {
-                            break;
-                        }
-                        if (ce_tab[cs].weld_edge_key == wk) {
-                            if (ce_tab[cs].face_count != 2 ||
-                                DotProduct(ce_tab[cs].n0, ce_tab[cs].n1) < crease_cos) {
-                                is_crease = true;
+                    bool is_crease = (weld_id[a] == weld_id[b]);
+                    if (!is_crease) {
+                        uint64_t wk = r_make_edge_key(weld_id[a], weld_id[b]);
+                        uint32_t cslot = r_hash_u64(wk) & edge_mask;
+                        for (uint32_t cp = 0; cp < edge_cap; ++cp) {
+                            uint32_t cs = (cslot + cp) & edge_mask;
+                            if (!ce_tab[cs].used) {
+                                break;
                             }
-                            break;
+                            if (ce_tab[cs].weld_edge_key == wk) {
+                                if (ce_tab[cs].face_count != 2 ||
+                                    DotProduct(ce_tab[cs].n0, ce_tab[cs].n1) < crease_cos) {
+                                    is_crease = true;
+                                }
+                                break;
+                            }
                         }
                     }
 
@@ -500,7 +617,7 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
                     break;
                 }
             }
-            if (mid == UINT32_MAX) {
+            if (mid == UINT32_MAX || mid >= (uint32_t)max_new_verts64) {
                 free(weld_id);
                 free(smooth_n);
                 free(ce_tab);
@@ -524,6 +641,12 @@ static bool r_subdiv_pass(const r_subdiv_vertex_t *in_verts,
     free(smooth_n);
     free(ce_tab);
     free(em_tab);
+
+    if (icount == 0u) {
+        free(vbuf);
+        free(ibuf);
+        return false;
+    }
 
     *out_verts = vbuf;
     *out_num_verts = vcount;
@@ -616,11 +739,11 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
                                      uint32_t *out_num_indices)
 {
     const uint32_t tri_count = in_num_indices / 3u;
-    if (tri_count == 0 || num_frames == 0) {
+    if (tri_count == 0 || num_frames == 0 || tri_count > (1u << 21) || in_num_verts > (1u << 22)) {
         return false;
     }
 
-    /* 1. Lock seam weld IDs & dihedral crease flags strictly from Frame 0 */
+    /* 1. Lock seam weld IDs (verified across sampled frames) & dihedral crease flags */
     uint32_t *weld_id = (uint32_t *)malloc((size_t)in_num_verts * sizeof(uint32_t));
     vec3_t   *smooth_n0 = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
     if (!weld_id || !smooth_n0) {
@@ -628,14 +751,20 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
         free(smooth_n0);
         return false;
     }
-    if (!r_subdiv_build_welds(in_frames, in_num_verts, in_indices, in_num_indices,
-                              crease_cos, weld_id, smooth_n0, NULL)) {
+    if (!r_subdiv_build_welds(in_frames, in_num_verts, num_frames, in_indices, in_num_indices,
+                              weld_id, smooth_n0, NULL)) {
         free(weld_id);
         free(smooth_n0);
         return false;
     }
 
-    const uint32_t edge_cap = r_subdiv_next_pow2(tri_count * 6u + 16u);
+    const uint64_t need_edge_slots = (uint64_t)tri_count * 3u + 16u;
+    if (need_edge_slots >= (1ull << 24)) {
+        free(weld_id);
+        free(smooth_n0);
+        return false;
+    }
+    const uint32_t edge_cap = r_subdiv_next_pow2((uint32_t)need_edge_slots);
     const uint32_t edge_mask = edge_cap - 1u;
     r_crease_edge_t *ce_tab = (r_crease_edge_t *)calloc(edge_cap, sizeof(r_crease_edge_t));
     r_edge_map_t    *em_tab = (r_edge_map_t *)calloc(edge_cap, sizeof(r_edge_map_t));
@@ -650,10 +779,18 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
         VectorSubtract(in_frames[idx[1]].pos, in_frames[idx[0]].pos, e1);
         VectorSubtract(in_frames[idx[2]].pos, in_frames[idx[0]].pos, e2);
         CrossProduct(e1, e2, fn);
-        if (VectorLength(fn) > 1e-6f) VectorNormalize(fn);
-        else VectorSet(fn, 0.0f, 0.0f, 1.0f);
+        float flen2 = DotProduct(fn, fn);
+        if (!isfinite(flen2) || flen2 <= 1e-12f) {
+            continue;
+        }
+        VectorScale(fn, 1.0f / sqrtf(flen2), fn);
         for (int e = 0; e < 3; ++e) {
-            uint64_t wk = r_make_edge_key(weld_id[idx[e]], weld_id[idx[(e + 1) % 3]]);
+            uint32_t wa = weld_id[idx[e]];
+            uint32_t wb = weld_id[idx[(e + 1) % 3]];
+            if (wa == wb) {
+                continue;
+            }
+            uint64_t wk = r_make_edge_key(wa, wb);
             uint32_t slot = r_hash_u64(wk) & edge_mask;
             for (uint32_t p = 0; p < edge_cap; ++p) {
                 uint32_t s = (slot + p) & edge_mask;
@@ -680,8 +817,14 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
     } r_mf_edge_rec_t;
 
     const uint32_t max_new_edges = tri_count * 3u;
-    r_mf_edge_rec_t *new_edges = (r_mf_edge_rec_t *)malloc((size_t)max_new_edges * sizeof(*new_edges));
-    uint32_t *ibuf = (uint32_t *)malloc((size_t)tri_count * 12u * sizeof(uint32_t));
+    size_t edges_bytes = 0, ibuf_bytes = 0;
+    if (!r_subdiv_mul_size((size_t)max_new_edges, sizeof(r_mf_edge_rec_t), &edges_bytes) ||
+        !r_subdiv_mul_size((size_t)tri_count * 12u, sizeof(uint32_t), &ibuf_bytes)) {
+        free(weld_id); free(smooth_n0); free(ce_tab); free(em_tab);
+        return false;
+    }
+    r_mf_edge_rec_t *new_edges = (r_mf_edge_rec_t *)malloc(edges_bytes);
+    uint32_t *ibuf = (uint32_t *)malloc(ibuf_bytes);
     if (!new_edges || !ibuf) {
         free(weld_id); free(smooth_n0); free(ce_tab); free(em_tab);
         free(new_edges); free(ibuf);
@@ -696,6 +839,9 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
         uint32_t v0 = in_indices[t * 3u + 0u];
         uint32_t v1 = in_indices[t * 3u + 1u];
         uint32_t v2 = in_indices[t * 3u + 2u];
+        if (v0 == v1 || v1 == v2 || v2 == v0) {
+            continue;
+        }
         uint32_t edges[3][2] = { { v0, v1 }, { v1, v2 }, { v2, v0 } };
         uint32_t mids[3];
 
@@ -707,23 +853,29 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
             for (uint32_t p = 0; p < edge_cap; ++p) {
                 uint32_t s = (slot + p) & edge_mask;
                 if (!em_tab[s].used) {
+                    if (new_edge_count >= max_new_edges) {
+                        mid = UINT32_MAX;
+                        break;
+                    }
                     mid = vcount++;
                     em_tab[s].used = true;
                     em_tab[s].key = ek;
                     em_tab[s].mid_idx = mid;
 
-                    uint64_t wk = r_make_edge_key(weld_id[a], weld_id[b]);
-                    bool is_crease = false;
-                    uint32_t cslot = r_hash_u64(wk) & edge_mask;
-                    for (uint32_t cp = 0; cp < edge_cap; ++cp) {
-                        uint32_t cs = (cslot + cp) & edge_mask;
-                        if (!ce_tab[cs].used) break;
-                        if (ce_tab[cs].weld_edge_key == wk) {
-                            if (ce_tab[cs].face_count != 2 ||
-                                DotProduct(ce_tab[cs].n0, ce_tab[cs].n1) < crease_cos) {
-                                is_crease = true;
+                    bool is_crease = (weld_id[a] == weld_id[b]);
+                    if (!is_crease) {
+                        uint64_t wk = r_make_edge_key(weld_id[a], weld_id[b]);
+                        uint32_t cslot = r_hash_u64(wk) & edge_mask;
+                        for (uint32_t cp = 0; cp < edge_cap; ++cp) {
+                            uint32_t cs = (cslot + cp) & edge_mask;
+                            if (!ce_tab[cs].used) break;
+                            if (ce_tab[cs].weld_edge_key == wk) {
+                                if (ce_tab[cs].face_count != 2 ||
+                                    DotProduct(ce_tab[cs].n0, ce_tab[cs].n1) < crease_cos) {
+                                    is_crease = true;
+                                }
+                                break;
                             }
-                            break;
                         }
                     }
                     new_edges[new_edge_count++] = (r_mf_edge_rec_t){ a, b, mid, is_crease };
@@ -751,14 +903,19 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
     free(ce_tab);
     free(em_tab);
 
-    /* 3. Evaluate Phong midpoints across all frames using the locked weld & crease topology */
-    if ((uint64_t)num_frames * (uint64_t)vcount >
-        (uint64_t)(SIZE_MAX / sizeof(r_subdiv_vertex_t))) {
+    if (icount == 0u) {
         free(weld_id); free(smooth_n0); free(new_edges); free(ibuf);
         return false;
     }
-    r_subdiv_vertex_t *vframes = (r_subdiv_vertex_t *)malloc(
-        (size_t)num_frames * (size_t)vcount * sizeof(r_subdiv_vertex_t));
+
+    /* 3. Evaluate Phong midpoints across all frames using overflow-checked allocation */
+    size_t total_frame_verts = 0, vframes_bytes = 0;
+    if (!r_subdiv_mul_size((size_t)num_frames, (size_t)vcount, &total_frame_verts) ||
+        !r_subdiv_mul_size(total_frame_verts, sizeof(r_subdiv_vertex_t), &vframes_bytes)) {
+        free(weld_id); free(smooth_n0); free(new_edges); free(ibuf);
+        return false;
+    }
+    r_subdiv_vertex_t *vframes = (r_subdiv_vertex_t *)malloc(vframes_bytes);
     vec3_t *acc_norm = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
     vec3_t *frame_sn = (vec3_t *)malloc((size_t)in_num_verts * sizeof(vec3_t));
     if (!vframes || !acc_norm || !frame_sn) {
@@ -771,6 +928,11 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
         const r_subdiv_vertex_t *src = &in_frames[(size_t)f * (size_t)in_num_verts];
         r_subdiv_vertex_t *dst = &vframes[(size_t)f * (size_t)vcount];
         memcpy(dst, src, (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
+        if (has_skinning) {
+            for (uint32_t vi = 0; vi < in_num_verts; ++vi) {
+                r_subdiv_sanitize_vertex_skinning(&dst[vi]);
+            }
+        }
 
         const vec3_t *sn = smooth_n0;
         if (f > 0) {
@@ -788,24 +950,24 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
                 VectorAdd(acc_norm[weld_id[i2]], fn, acc_norm[weld_id[i2]]);
             }
             for (uint32_t i = 0; i < in_num_verts; ++i) {
+                if (weld_id[i] != i) {
+                    continue;
+                }
                 vec3_t wn;
-                VectorCopy(acc_norm[weld_id[i]], wn);
+                VectorCopy(acc_norm[i], wn);
                 float len = VectorLength(wn);
-                if (len > 1e-6f) VectorScale(wn, 1.0f / len, wn);
+                if (isfinite(len) && len > 1e-6f) VectorScale(wn, 1.0f / len, frame_sn[i]);
                 else {
                     VectorCopy(src[i].normal, wn);
                     float nl = VectorLength(wn);
-                    if (nl > 1e-6f) VectorScale(wn, 1.0f / nl, wn);
-                    else VectorSet(wn, 0.0f, 0.0f, 1.0f);
+                    if (isfinite(nl) && nl > 1e-6f) VectorScale(wn, 1.0f / nl, frame_sn[i]);
+                    else VectorSet(frame_sn[i], 0.0f, 0.0f, 1.0f);
                 }
-                vec3_t vn;
-                VectorCopy(src[i].normal, vn);
-                if (VectorLength(vn) > 1e-5f) {
-                    VectorNormalize(vn);
-                    if (DotProduct(vn, wn) < crease_cos) VectorCopy(vn, frame_sn[i]);
-                    else VectorCopy(wn, frame_sn[i]);
-                } else {
-                    VectorCopy(wn, frame_sn[i]);
+            }
+            for (uint32_t i = 0; i < in_num_verts; ++i) {
+                uint32_t w = weld_id[i];
+                if (w != i) {
+                    VectorCopy(frame_sn[w], frame_sn[i]);
                 }
             }
             sn = frame_sn;
@@ -900,20 +1062,21 @@ bool R_ModelSubdiv_ApplyMultiFrame(const r_subdiv_vertex_t *in_frames,
     float crease_rad = Q_clipf(crease_degrees, 5.0f, 175.0f) * ((float)M_PI / 180.0f);
     float crease_cos = cosf(crease_rad);
 
-    if ((uint64_t)num_frames * (uint64_t)in_num_verts >
-        (uint64_t)(SIZE_MAX / sizeof(r_subdiv_vertex_t))) {
+    size_t init_verts = 0, init_vbytes = 0, init_ibytes = 0;
+    if (!r_subdiv_mul_size((size_t)num_frames, (size_t)in_num_verts, &init_verts) ||
+        !r_subdiv_mul_size(init_verts, sizeof(r_subdiv_vertex_t), &init_vbytes) ||
+        !r_subdiv_mul_size((size_t)in_num_indices, sizeof(uint32_t), &init_ibytes)) {
         return false;
     }
-    r_subdiv_vertex_t *cur_v = (r_subdiv_vertex_t *)malloc(
-        (size_t)num_frames * (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
-    uint32_t *cur_i = (uint32_t *)malloc((size_t)in_num_indices * sizeof(uint32_t));
+    r_subdiv_vertex_t *cur_v = (r_subdiv_vertex_t *)malloc(init_vbytes);
+    uint32_t *cur_i = (uint32_t *)malloc(init_ibytes);
     if (!cur_v || !cur_i) {
         free(cur_v);
         free(cur_i);
         return false;
     }
-    memcpy(cur_v, in_frames, (size_t)num_frames * (size_t)in_num_verts * sizeof(r_subdiv_vertex_t));
-    memcpy(cur_i, in_indices, (size_t)in_num_indices * sizeof(uint32_t));
+    memcpy(cur_v, in_frames, init_vbytes);
+    memcpy(cur_i, in_indices, init_ibytes);
     uint32_t cur_nv = in_num_verts;
     uint32_t cur_ni = in_num_indices;
 

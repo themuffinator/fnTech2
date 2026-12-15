@@ -66,6 +66,7 @@ typedef struct {
 
 /* Lifecycle & cvars */
 void R_TAA_RegisterCvars(void);
+bool R_TAA_IsEnabled(void);
 void R_TAA_ResetHistory(r_taa_history_state_t *st);
 
 /* Clean-room Halton(2, 3) sub-pixel jitter in [-0.5, 0.5] */
@@ -96,6 +97,15 @@ void R_TAA_BeginFrame(r_taa_history_state_t *st,
                       uint32_t scene_h,
                       int upscale_filter_mode,
                       r_taa_frame_params_t *out_params);
+void R_TAA_BeginFrameEx(r_taa_history_state_t *st,
+                        r_render_tier_t active_tier,
+                        const vec3_t vieworg,
+                        const vec3_t viewangles,
+                        uint32_t scene_w,
+                        uint32_t scene_h,
+                        int upscale_filter_mode,
+                        bool track_temporal_reproj,
+                        r_taa_frame_params_t *out_params);
 void R_TAA_CommitFrame(r_taa_history_state_t *st,
                        const vec3_t vieworg,
                        const vec3_t viewangles,

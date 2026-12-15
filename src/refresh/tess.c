@@ -409,9 +409,11 @@ void GL_DrawParticles(void)
                         if (smoke_gi && smoke_gi->valid) {
                             float sky_w = 0.0f;
                             R_MapLights_SampleGiGridCpu(smoke_gi, p->origin, env_l, &sky_w);
-                            for (int k = 0; k < 3; ++k) {
-                                env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
-                            }
+                        } else {
+                            GL_LightPoint(p->origin, env_l);
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
                         }
                         float env_lum = 0.2126f * env_l[0] + 0.7152f * env_l[1] + 0.0722f * env_l[2];
                         float absorb = Q_clipf(0.35f + env_lum * 0.75f, 0.20f, 1.0f);
@@ -1959,8 +1961,9 @@ static void GL_DrawFace(const mface_t *surf)
             }
         }
         if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
-            ((surf->drawflags & DSURF_REFLECT) ||
-             ((surf->drawflags & SURF_WARP) && R_Liquids_WantsPlanarReflection()))) {
+            (((surf->drawflags & DSURF_REFLECT) && glr.reflect_is_mirror) ||
+             ((surf->drawflags & SURF_WARP) && !glr.reflect_is_mirror &&
+              R_Liquids_WantsPlanarReflection()))) {
             state |= GLS_REFLECT_ENABLE;
         }
         GL_DrawScriptedFace(surf, wms, image, state, eff_alpha);
@@ -2002,8 +2005,9 @@ static void GL_DrawFace(const mface_t *surf)
         state |= GLS_CAUSTICS_ENABLE;
     }
     if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
-        ((surf->drawflags & DSURF_REFLECT) ||
-         ((surf->drawflags & SURF_WARP) && R_Liquids_WantsPlanarReflection()))) {
+        (((surf->drawflags & DSURF_REFLECT) && glr.reflect_is_mirror) ||
+         ((surf->drawflags & SURF_WARP) && !glr.reflect_is_mirror &&
+          R_Liquids_WantsPlanarReflection()))) {
         state |= GLS_REFLECT_ENABLE;
         texnum[TMU_REFLECT] = TEXNUM_PP_REFLECT;
     }

@@ -30,10 +30,7 @@ static r_asset_cat_stats_t  r_res_cats[R_ASSET_CAT_COUNT];
 static uint64_t             r_res_vram_usage;
 static uint64_t             r_res_vram_budget;
 
-#define R_MIP_HANDLE_LUT_SIZE 8192u
 static r_mip_stream_entry_t r_mip_entries[R_MIP_STREAM_MAX_ENTRIES];
-static int16_t              r_mip_handle_to_slot[R_MIP_HANDLE_LUT_SIZE];
-static bool                 r_mip_lut_ready;
 static uint32_t             r_mip_count;
 static uint32_t             r_mip_demotions;
 
@@ -251,19 +248,68 @@ uint64_t R_MipStream_GetBudgetBytes(void)
     return mb * 1024ULL * 1024ULL;
 }
 
-static void r_mip_ensure_lut(void)
+#define R_MIP_HASH_CAP  8192u
+#define R_MIP_HASH_MASK (R_MIP_HASH_CAP - 1u)
+/* 0 = empty, UINT16_MAX = tombstone, 1..R_MIP_STREAM_MAX_ENTRIES = slot + 1 */
+static uint16_t r_mip_hash[R_MIP_HASH_CAP];
+
+static inline uint32_t r_mip_hash_handle(qhandle_t handle)
 {
-    if (!r_mip_lut_ready) {
-        memset(r_mip_handle_to_slot, 0xff, sizeof(r_mip_handle_to_slot));
-        r_mip_lut_ready = true;
+    uint32_t h = (uint32_t)handle;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    return h & R_MIP_HASH_MASK;
+}
+
+static void r_mip_hash_insert(qhandle_t handle, uint32_t slot_idx)
+{
+    uint32_t pos = r_mip_hash_handle(handle);
+    uint32_t first_tomb = UINT32_MAX;
+    for (uint32_t p = 0; p < R_MIP_HASH_CAP; ++p) {
+        uint32_t idx = (pos + p) & R_MIP_HASH_MASK;
+        uint16_t v = r_mip_hash[idx];
+        if (v == 0u) {
+            uint32_t target = (first_tomb != UINT32_MAX) ? first_tomb : idx;
+            r_mip_hash[target] = (uint16_t)(slot_idx + 1u);
+            return;
+        }
+        if (v == UINT16_MAX) {
+            if (first_tomb == UINT32_MAX) {
+                first_tomb = idx;
+            }
+            continue;
+        }
+        if (r_mip_entries[v - 1u].handle == handle) {
+            r_mip_hash[idx] = (uint16_t)(slot_idx + 1u);
+            return;
+        }
+    }
+    if (first_tomb != UINT32_MAX) {
+        r_mip_hash[first_tomb] = (uint16_t)(slot_idx + 1u);
+    }
+}
+
+static void r_mip_hash_remove(qhandle_t handle)
+{
+    uint32_t pos = r_mip_hash_handle(handle);
+    for (uint32_t p = 0; p < R_MIP_HASH_CAP; ++p) {
+        uint32_t idx = (pos + p) & R_MIP_HASH_MASK;
+        uint16_t v = r_mip_hash[idx];
+        if (v == 0u) {
+            return;
+        }
+        if (v != UINT16_MAX && r_mip_entries[v - 1u].handle == handle) {
+            r_mip_hash[idx] = UINT16_MAX;
+            return;
+        }
     }
 }
 
 void R_MipStream_Reset(void)
 {
     memset(r_mip_entries, 0, sizeof(r_mip_entries));
-    memset(r_mip_handle_to_slot, 0xff, sizeof(r_mip_handle_to_slot));
-    r_mip_lut_ready = true;
+    memset(r_mip_hash, 0, sizeof(r_mip_hash));
     r_mip_count = 0;
     r_mip_demotions = 0;
 }
@@ -273,18 +319,18 @@ static r_mip_stream_entry_t *r_mip_find(qhandle_t handle)
     if (handle <= 0) {
         return NULL;
     }
-    r_mip_ensure_lut();
-    if ((uint32_t)handle < R_MIP_HANDLE_LUT_SIZE) {
-        int16_t slot = r_mip_handle_to_slot[(uint32_t)handle];
-        if (slot >= 0 && (uint32_t)slot < r_mip_count &&
-            r_mip_entries[slot].in_use && r_mip_entries[slot].handle == handle) {
-            return &r_mip_entries[slot];
+    uint32_t pos = r_mip_hash_handle(handle);
+    for (uint32_t p = 0; p < R_MIP_HASH_CAP; ++p) {
+        uint32_t idx = (pos + p) & R_MIP_HASH_MASK;
+        uint16_t v = r_mip_hash[idx];
+        if (v == 0u) {
+            return NULL;
         }
-        return NULL;
-    }
-    for (uint32_t i = 0; i < r_mip_count; ++i) {
-        if (r_mip_entries[i].in_use && r_mip_entries[i].handle == handle) {
-            return &r_mip_entries[i];
+        if (v != UINT16_MAX) {
+            r_mip_stream_entry_t *e = &r_mip_entries[v - 1u];
+            if (e->in_use && e->handle == handle) {
+                return e;
+            }
         }
     }
     return NULL;
@@ -299,12 +345,13 @@ void R_MipStream_RegisterTexture(qhandle_t handle, const char *name,
     if (handle <= 0) {
         return;
     }
-    r_mip_ensure_lut();
     r_mip_stream_entry_t *e = r_mip_find(handle);
+    uint32_t slot_idx = 0;
     if (!e) {
         for (uint32_t i = 0; i < r_mip_count; ++i) {
             if (!r_mip_entries[i].in_use) {
                 e = &r_mip_entries[i];
+                slot_idx = i;
                 break;
             }
         }
@@ -312,15 +359,15 @@ void R_MipStream_RegisterTexture(qhandle_t handle, const char *name,
             if (r_mip_count >= R_MIP_STREAM_MAX_ENTRIES) {
                 return;
             }
-            e = &r_mip_entries[r_mip_count++];
+            slot_idx = r_mip_count++;
+            e = &r_mip_entries[slot_idx];
         }
+    } else {
+        slot_idx = (uint32_t)(e - r_mip_entries);
     }
     memset(e, 0, sizeof(*e));
     e->in_use = true;
     e->handle = handle;
-    if ((uint32_t)handle < R_MIP_HANDLE_LUT_SIZE) {
-        r_mip_handle_to_slot[(uint32_t)handle] = (int16_t)(e - r_mip_entries);
-    }
     if (name) {
         Q_strlcpy(e->name, name, sizeof(e->name));
     }
@@ -332,16 +379,15 @@ void R_MipStream_RegisterTexture(qhandle_t handle, const char *name,
     e->full_bytes = max(full_bytes, tail_bytes);
     e->state = full_resident ? R_MIP_STATE_FULL_RES : R_MIP_STATE_TAIL_ONLY;
     e->priority = full_resident ? 0.0f : 1.0f;
+    r_mip_hash_insert(handle, slot_idx);
 }
 
 void R_MipStream_UnregisterTexture(qhandle_t handle)
 {
     r_mip_stream_entry_t *e = r_mip_find(handle);
     if (e) {
+        r_mip_hash_remove(handle);
         e->in_use = false;
-    }
-    if (handle > 0 && (uint32_t)handle < R_MIP_HANDLE_LUT_SIZE && r_mip_lut_ready) {
-        r_mip_handle_to_slot[(uint32_t)handle] = -1;
     }
 }
 
@@ -354,6 +400,7 @@ void R_MipStream_Touch(qhandle_t handle, float distance, uint64_t frame_num)
     float d = max(distance, 16.0f);
     float p = 1024.0f / d;
     if (frame_num > e->last_used_frame) {
+        /* Decay priority from earlier frames so distant textures do not stay pinned forever */
         e->priority = p;
     } else if (p > e->priority) {
         e->priority = p;
@@ -441,6 +488,16 @@ void R_MipStream_CancelUpgrade(qhandle_t handle)
     }
 }
 
+void R_MipStream_CancelUpgradeWithBackoff(qhandle_t handle, uint64_t frame_num)
+{
+    r_mip_stream_entry_t *e = r_mip_find(handle);
+    if (e && e->state == R_MIP_STATE_STREAMING) {
+        e->state = R_MIP_STATE_TAIL_ONLY;
+        e->demoted_frame = max(frame_num, 1ULL);
+        e->priority = 0.0f;
+    }
+}
+
 void R_MipStream_MarkFullResident(qhandle_t handle, uint64_t frame_num)
 {
     r_mip_stream_entry_t *e = r_mip_find(handle);
@@ -497,8 +554,15 @@ uint32_t R_MipStream_EnforceBudget(uint64_t budget_bytes, uint64_t frame_num,
         }
         uint64_t saved = victim->full_bytes - victim->tail_bytes;
         victim->state = R_MIP_STATE_TAIL_ONLY;
-        victim->resident_width = min(victim->full_width, R_MipStream_EntryCeiling());
-        victim->resident_height = min(victim->full_height, R_MipStream_EntryCeiling());
+        int ceil_dim = R_MipStream_EntryCeiling();
+        int rw = victim->full_width;
+        int rh = victim->full_height;
+        while (rw > ceil_dim || rh > ceil_dim) {
+            rw = max(rw >> 1, 1);
+            rh = max(rh >> 1, 1);
+        }
+        victim->resident_width = rw;
+        victim->resident_height = rh;
         victim->demoted_frame = max(frame_num, 1ULL);
         victim->priority = 0.0f;
         resident = (resident > saved) ? (resident - saved) : 0;
@@ -569,19 +633,20 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
     const float dist = max(view_dist, 64.0f);
     const float ratio = rad / dist;
 
-    int desired = 128;
-    if (ratio >= 0.85f)      desired = 2048;
-    else if (ratio >= 0.45f) desired = 1024;
-    else if (ratio >= 0.22f) desired = 512;
-    else if (ratio >= 0.10f) desired = 256;
-    else                     desired = 128;
-
-    const int desired_unshifted = r_shadow_clamp_pow2_tier(desired, min_res, max_res);
+    int base_desired = 128;
+    if (ratio >= 0.85f)      base_desired = 2048;
+    else if (ratio >= 0.45f) base_desired = 1024;
+    else if (ratio >= 0.22f) base_desired = 512;
+    else if (ratio >= 0.10f) base_desired = 256;
+    else                     base_desired = 128;
 
     /* Apply dual-watermark VRAM pressure step-down to distant lights */
     int step = Q_clip(vram_step_down, 0, 3);
+    int desired = base_desired;
+    bool vram_forced_down = false;
     if (step > 0 && ratio < 0.70f) {
         desired >>= step;
+        vram_forced_down = (desired < base_desired);
     }
 
     desired = r_shadow_clamp_pow2_tier(desired, min_res, max_res);
@@ -598,8 +663,8 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
         return cur;
     }
 
-    /* Spatial +/-10% deadband around tier boundaries to prevent jitter-induced transitions.
-     * Bypass the spatial down-deadband when VRAM pressure itself forces desired < cur. */
+    /* Spatial +/-10% deadband around tier boundaries to prevent jitter-induced transitions
+     * (bypassed when VRAM pressure actively forces a step-down so auto-budget can act). */
     if (desired > cur) {
         float up_thresh = 0.0f;
         if (cur <= 128)      up_thresh = 0.10f * 1.10f;
@@ -610,7 +675,7 @@ int R_ShadowBudget_SelectAdaptiveTier(float light_radius, float view_dist,
             if (out_next_frames_held) *out_next_frames_held = 0u;
             return cur;
         }
-    } else if (!(step > 0 && desired < desired_unshifted && desired_unshifted >= cur)) {
+    } else if (!vram_forced_down) {
         float down_thresh = 1.0f;
         if (cur >= 2048)     down_thresh = 0.85f * 0.90f;
         else if (cur >= 1024) down_thresh = 0.45f * 0.90f;
@@ -649,11 +714,17 @@ int R_ShadowBudget_UpdateVramWatermark(r_shadow_vram_budget_state_t *st,
     if (!auto_budget_enabled) {
         st->pressure_tier_step = 0;
         st->frames_in_state = 0;
+        st->last_band = 0;
         return 0;
     }
 
-    /* Dual watermark: step down above 90%, recover only below 80% after consecutive hold */
+    /* Dual watermark: step down above 90%, recover only below 80% after consecutive hold
+     * within the SAME band (prevents 1-frame spike from inheriting recovery count). */
     if (st->last_pressure_ratio >= 0.90f) {
+        if (st->last_band != 1) {
+            st->frames_in_state = 0;
+            st->last_band = 1;
+        }
         st->frames_in_state++;
         if (st->pressure_tier_step < 3 && st->frames_in_state >= 12u) {
             st->pressure_tier_step++;
@@ -661,6 +732,10 @@ int R_ShadowBudget_UpdateVramWatermark(r_shadow_vram_budget_state_t *st,
             st->transitions++;
         }
     } else if (st->last_pressure_ratio <= 0.80f) {
+        if (st->last_band != -1) {
+            st->frames_in_state = 0;
+            st->last_band = -1;
+        }
         st->frames_in_state++;
         if (st->pressure_tier_step > 0 && st->frames_in_state >= 45u) {
             st->pressure_tier_step--;
@@ -670,6 +745,7 @@ int R_ShadowBudget_UpdateVramWatermark(r_shadow_vram_budget_state_t *st,
     } else {
         /* Deadband (80..90%): reset consecutive pressure/recovery counter */
         st->frames_in_state = 0;
+        st->last_band = 0;
     }
     return st->pressure_tier_step;
 }
