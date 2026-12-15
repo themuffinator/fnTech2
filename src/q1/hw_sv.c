@@ -634,10 +634,26 @@ static void HW_SV_AddToFatPVS(const vec3_t org, const mnode_t *node)
         if (!node->plane) {
             const mleaf_t *leaf = (const mleaf_t *)node;
             if (leaf->cluster >= 0) {
+                const byte *src;
                 visrow_t row;
-                BSP_ClusterVis(q1_sv.worldmodel, &row, leaf->cluster, DVIS_PVS);
-                for (int i = 0; i < hw_fatbytes; i++) {
-                    hw_fatpvs.b[i] |= row.b[i];
+                if (q1_sv.worldmodel->pvs_matrix &&
+                    leaf->cluster < q1_sv.worldmodel->vis->numclusters) {
+                    src = q1_sv.worldmodel->pvs_matrix +
+                          (size_t)leaf->cluster * (size_t)q1_sv.worldmodel->visrowsize;
+                } else {
+                    BSP_ClusterVis(q1_sv.worldmodel, &row, leaf->cluster, DVIS_PVS);
+                    src = row.b;
+                }
+                int i = 0;
+                for (; i + 8 <= hw_fatbytes; i += 8) {
+                    uint64_t a, b;
+                    memcpy(&a, hw_fatpvs.b + i, 8);
+                    memcpy(&b, src + i, 8);
+                    a |= b;
+                    memcpy(hw_fatpvs.b + i, &a, 8);
+                }
+                for (; i < hw_fatbytes; i++) {
+                    hw_fatpvs.b[i] |= src[i];
                 }
             }
             return;
@@ -669,21 +685,6 @@ static const byte *HW_SV_FatPVS(const vec3_t org)
     return hw_fatpvs.b;
 }
 
-static bool HW_SV_OriginInVis(const vec3_t origin, const vec3_t test_pos, int vis_type)
-{
-    if (!q1_sv.worldmodel || !q1_sv.worldmodel->vis) {
-        return true;
-    }
-    const mleaf_t *l1 = BSP_PointLeaf(q1_sv.worldmodel->nodes, origin);
-    const mleaf_t *l2 = BSP_PointLeaf(q1_sv.worldmodel->nodes, test_pos);
-    if (!l1 || !l2 || l1->cluster < 0 || l2->cluster < 0) {
-        return true;
-    }
-    visrow_t mask;
-    BSP_ClusterVis(q1_sv.worldmodel, &mask, l1->cluster, vis_type);
-    return Q_IsBitSet(mask.b, l2->cluster) != 0;
-}
-
 void HW_SV_Multicast(const vec3_t origin, int to)
 {
     if (hw_sv.multicast.cursize == 0) {
@@ -695,15 +696,32 @@ void HW_SV_Multicast(const vec3_t origin, int to)
                       to == QW_MULTICAST_PHS || to == QW_MULTICAST_PHS_R);
     int vis_type = (to == QW_MULTICAST_PHS || to == QW_MULTICAST_PHS_R) ? DVIS_PHS : DVIS_PVS;
 
+    visrow_t vis_mask;
+    const byte *vis_bits = NULL;
+    if (check_vis && origin && q1_sv.worldmodel && q1_sv.worldmodel->vis) {
+        const mleaf_t *l1 = BSP_PointLeaf(q1_sv.worldmodel->nodes, origin);
+        if (l1 && l1->cluster >= 0) {
+            if (vis_type == DVIS_PVS && q1_sv.worldmodel->pvs_matrix &&
+                l1->cluster < q1_sv.worldmodel->vis->numclusters) {
+                vis_bits = q1_sv.worldmodel->pvs_matrix +
+                           (size_t)l1->cluster * (size_t)q1_sv.worldmodel->visrowsize;
+            } else {
+                BSP_ClusterVis(q1_sv.worldmodel, &vis_mask, l1->cluster, vis_type);
+                vis_bits = vis_mask.b;
+            }
+        }
+    }
+
     for (int i = 0; i < HW_MAX_CLIENTS; i++) {
         hw_sv_client_t *cl = &hw_sv.clients[i];
         if (cl->state != HW_CS_SPAWNED) {
             continue;
         }
-        if (check_vis && origin && cl->edict) {
+        if (vis_bits && cl->edict) {
             vec3_t org;
             VectorAdd(cl->edict->v.origin, cl->edict->v.view_ofs, org);
-            if (!HW_SV_OriginInVis(origin, org, vis_type)) {
+            const mleaf_t *l2 = BSP_PointLeaf(q1_sv.worldmodel->nodes, org);
+            if (l2 && l2->cluster >= 0 && !Q_IsBitSet(vis_bits, l2->cluster)) {
                 continue;
             }
         }
@@ -1955,6 +1973,9 @@ static void HW_SV_SpawnSpectator(q1_edict_t *ent)
 static void HW_SV_Begin_f(void)
 {
     if (!hw_host_client) return;
+    if (hw_host_client->state == HW_CS_SPAWNED) {
+        return;
+    }
     if (atoi(Cmd_Argv(1)) != hw_sv.spawncount) {
         HW_SV_New_f();
         return;
@@ -2065,7 +2086,7 @@ static void HW_SV_NextDownload_f(void)
     if (r > 1024) r = 1024;
 
     int size = hw_host_client->downloadsize > 0 ? hw_host_client->downloadsize : 1;
-    int percent = (hw_host_client->downloadcount + r) * 100 / size;
+    int percent = (int)(((int64_t)hw_host_client->downloadcount + (int64_t)r) * 100 / (int64_t)size);
 
     byte tmp[1100];
     sizebuf_t sb;
@@ -2112,6 +2133,9 @@ static void HW_SV_BeginDownload_f(void)
             hw_host_client->downloadcount = 0;
             HW_SV_NextDownload_f();
             return;
+        }
+        if (data) {
+            FS_FreeFile(data);
         }
     }
 

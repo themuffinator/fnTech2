@@ -314,10 +314,26 @@ static void QW_SV_AddToFatPVS(const vec3_t org, const mnode_t *node)
         if (!node->plane) {
             const mleaf_t *leaf = (const mleaf_t *)node;
             if (leaf->cluster >= 0) {
+                const byte *src;
                 visrow_t row;
-                BSP_ClusterVis(q1_sv.worldmodel, &row, leaf->cluster, DVIS_PVS);
-                for (int i = 0; i < qw_fatbytes; i++) {
-                    qw_fatpvs.b[i] |= row.b[i];
+                if (q1_sv.worldmodel->pvs_matrix &&
+                    leaf->cluster < q1_sv.worldmodel->vis->numclusters) {
+                    src = q1_sv.worldmodel->pvs_matrix +
+                          (size_t)leaf->cluster * (size_t)q1_sv.worldmodel->visrowsize;
+                } else {
+                    BSP_ClusterVis(q1_sv.worldmodel, &row, leaf->cluster, DVIS_PVS);
+                    src = row.b;
+                }
+                int i = 0;
+                for (; i + 8 <= qw_fatbytes; i += 8) {
+                    uint64_t a, b;
+                    memcpy(&a, qw_fatpvs.b + i, 8);
+                    memcpy(&b, src + i, 8);
+                    a |= b;
+                    memcpy(qw_fatpvs.b + i, &a, 8);
+                }
+                for (; i < qw_fatbytes; i++) {
+                    qw_fatpvs.b[i] |= src[i];
                 }
             }
             return;
@@ -368,21 +384,6 @@ static bool QW_SV_EntityInPVS(const q1_edict_t *ent, const byte *pvs)
         }
     }
     return false;
-}
-
-static bool QW_SV_OriginInVis(const vec3_t origin, const vec3_t test_pos, int vis_type)
-{
-    if (!q1_sv.worldmodel || !q1_sv.worldmodel->vis) {
-        return true;
-    }
-    const mleaf_t *l1 = BSP_PointLeaf(q1_sv.worldmodel->nodes, origin);
-    const mleaf_t *l2 = BSP_PointLeaf(q1_sv.worldmodel->nodes, test_pos);
-    if (!l1 || !l2 || l1->cluster < 0 || l2->cluster < 0) {
-        return true;
-    }
-    visrow_t mask;
-    BSP_ClusterVis(q1_sv.worldmodel, &mask, l1->cluster, vis_type);
-    return Q_IsBitSet(mask.b, l2->cluster) != 0;
 }
 
 /* =========================================================================
@@ -514,13 +515,32 @@ void QW_SV_Multicast(const vec3_t origin, int to)
         return;
     }
 
+    visrow_t vis_mask;
+    const byte *vis_bits = NULL;
+    if (check_vis && origin && q1_sv.worldmodel && q1_sv.worldmodel->vis) {
+        const mleaf_t *l1 = BSP_PointLeaf(q1_sv.worldmodel->nodes, origin);
+        if (l1 && l1->cluster >= 0) {
+            if (vis_type == DVIS_PVS && q1_sv.worldmodel->pvs_matrix &&
+                l1->cluster < q1_sv.worldmodel->vis->numclusters) {
+                vis_bits = q1_sv.worldmodel->pvs_matrix +
+                           (size_t)l1->cluster * (size_t)q1_sv.worldmodel->visrowsize;
+            } else {
+                BSP_ClusterVis(q1_sv.worldmodel, &vis_mask, l1->cluster, vis_type);
+                vis_bits = vis_mask.b;
+            }
+        }
+    }
+
     for (int i = 0; i < QW_MAX_CLIENTS; i++) {
         qw_sv_client_t *cl = &qw_sv.clients[i];
         if (cl->state != QW_CS_SPAWNED || !cl->edict) {
             continue;
         }
-        if (check_vis && origin && !QW_SV_OriginInVis(origin, cl->edict->v.origin, vis_type)) {
-            continue;
+        if (vis_bits) {
+            const mleaf_t *l2 = BSP_PointLeaf(q1_sv.worldmodel->nodes, cl->edict->v.origin);
+            if (l2 && l2->cluster >= 0 && !Q_IsBitSet(vis_bits, l2->cluster)) {
+                continue;
+            }
         }
         if (reliable) {
             QW_ClientReliableWrite(cl, qw_sv.multicast.data, qw_sv.multicast.cursize);
@@ -1180,7 +1200,7 @@ static void QW_SV_NextDownload_f(void)
         r = 768;
     }
     int percent = (qw_host_client->downloadsize > 0)
-                      ? (qw_host_client->downloadcount * 100 / qw_host_client->downloadsize)
+                      ? (int)((int64_t)qw_host_client->downloadcount * 100 / (int64_t)qw_host_client->downloadsize)
                       : 100;
     if (r <= 0) {
         percent = 100;

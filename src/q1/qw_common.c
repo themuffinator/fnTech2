@@ -1019,7 +1019,7 @@ void QW_Netchan_Transmit(qw_netchan_t *chan, int length, const byte *data, doubl
 
     if (send_reliable) {
         SZ_Write(&send, chan->reliable_buf, (size_t)chan->reliable_length);
-        chan->last_reliable_sequence = chan->outgoing_sequence;
+        chan->last_reliable_sequence = chan->outgoing_sequence - 1;
     }
 
     if (length > 0 && data) {

@@ -302,6 +302,43 @@ static bool block_has_kv(const char *block, size_t block_len, const char *key, c
     return false;
 }
 
+static void ensure_ent_cap(char **out, size_t *out_cap, size_t required)
+{
+    if (required <= *out_cap)
+        return;
+    size_t next_cap = *out_cap ? *out_cap : 256u;
+    while (next_cap < required) {
+        if (next_cap > SIZE_MAX / 2u) {
+            next_cap = required;
+            break;
+        }
+        next_cap *= 2u;
+    }
+    *out = Z_Realloc(*out, next_cap);
+    *out_cap = next_cap;
+}
+
+static const char *find_unquoted_char(const char *p, const char *end, char target)
+{
+    bool in_quote = false;
+    while (p < end) {
+        char c = *p;
+        if (!in_quote && c == '/' && p + 1 < end && p[1] == '/') {
+            p += 2;
+            while (p < end && *p != '\n')
+                p++;
+            continue;
+        }
+        if (c == '"') {
+            in_quote = !in_quote;
+        } else if (!in_quote && c == target) {
+            return p;
+        }
+        p++;
+    }
+    return NULL;
+}
+
 static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *rule, bool *did_apply)
 {
     *did_apply = false;
@@ -314,16 +351,18 @@ static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *r
     const char *end = src + src_len;
 
     while (p < end) {
-        const char *brace = strchr(p, '{');
+        const char *brace = find_unquoted_char(p, end, '{');
         if (!brace) {
             size_t tail = (size_t)(end - p);
+            ensure_ent_cap(&out, &out_cap, out_len + tail + 1u);
             memcpy(out + out_len, p, tail);
             out_len += tail;
             break;
         }
-        const char *close = strchr(brace + 1, '}');
+        const char *close = find_unquoted_char(brace + 1, end, '}');
         if (!close) {
             size_t tail = (size_t)(end - p);
+            ensure_ent_cap(&out, &out_cap, out_len + tail + 1u);
             memcpy(out + out_len, p, tail);
             out_len += tail;
             break;
@@ -331,6 +370,7 @@ static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *r
 
         // Copy text before '{'
         size_t prefix = (size_t)(brace - p);
+        ensure_ent_cap(&out, &out_cap, out_len + prefix + 1u);
         memcpy(out + out_len, p, prefix);
         out_len += prefix;
 
@@ -341,9 +381,11 @@ static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *r
 
         if (!matched) {
             size_t blen = (size_t)(close - brace) + 1;
+            ensure_ent_cap(&out, &out_cap, out_len + blen + 1u);
             memcpy(out + out_len, brace, blen);
             out_len += blen;
         } else {
+            ensure_ent_cap(&out, &out_cap, out_len + 3u);
             out[out_len++] = '{';
             out[out_len++] = '\n';
             const char *q = body;
@@ -383,10 +425,7 @@ static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *r
                 if (rule->set_key && kl == strlen(rule->set_key) &&
                     !Q_strncasecmp(ks, rule->set_key, kl)) {
                     size_t needed = kl + strlen(rule->set_val ? rule->set_val : "") + 8u;
-                    if (out_len + needed >= out_cap) {
-                        out_cap = (out_len + needed) * 2u;
-                        out = Z_Realloc(out, out_cap);
-                    }
+                    ensure_ent_cap(&out, &out_cap, out_len + needed + 1u);
                     out_len += Q_scnprintf(out + out_len, out_cap - out_len,
                                            "\"%.*s\" \"%s\"\n", (int)kl, ks,
                                            rule->set_val ? rule->set_val : "");
@@ -396,31 +435,27 @@ static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *r
                 }
 
                 size_t needed = kl + vl + 8u;
-                if (out_len + needed >= out_cap) {
-                    out_cap = (out_len + needed) * 2u;
-                    out = Z_Realloc(out, out_cap);
-                }
+                ensure_ent_cap(&out, &out_cap, out_len + needed + 1u);
                 out_len += Q_scnprintf(out + out_len, out_cap - out_len,
                                        "\"%.*s\" \"%.*s\"\n",
                                        (int)kl, ks, (int)vl, vs);
             }
             if (rule->set_key && !replaced_set) {
                 size_t needed = strlen(rule->set_key) + strlen(rule->set_val ? rule->set_val : "") + 8u;
-                if (out_len + needed >= out_cap) {
-                    out_cap = (out_len + needed) * 2u;
-                    out = Z_Realloc(out, out_cap);
-                }
+                ensure_ent_cap(&out, &out_cap, out_len + needed + 1u);
                 out_len += Q_scnprintf(out + out_len, out_cap - out_len,
                                        "\"%s\" \"%s\"\n",
                                        rule->set_key, rule->set_val ? rule->set_val : "");
                 *did_apply = true;
             }
+            ensure_ent_cap(&out, &out_cap, out_len + 2u);
             out[out_len++] = '}';
         }
 
         p = close + 1;
     }
 
+    ensure_ent_cap(&out, &out_cap, out_len + 1u);
     out[out_len] = '\0';
     return out;
 }

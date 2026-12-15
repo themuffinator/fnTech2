@@ -60,6 +60,59 @@ const char *Q1_PR_GetString(q1_string_t num)
     return "";
 }
 
+static uint32_t Q1_PR_HashStr(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) {
+        h ^= (uint32_t)(unsigned char)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void Q1_PR_KnownHashInsert(int idx)
+{
+    if (!q1_pr.known_strings || idx < 0 || !q1_pr.known_strings[idx])
+        return;
+    if (q1_pr.known_zoned && q1_pr.known_zoned[idx])
+        return;
+
+    if (!q1_pr.known_str_hash || (uint32_t)(q1_pr.num_known_strings + 1) * 10u >= q1_pr.known_str_hash_cap * 7u) {
+        uint32_t new_cap = q1_pr.known_str_hash_cap ? q1_pr.known_str_hash_cap * 2u : 2048u;
+        while (new_cap <= (uint32_t)q1_pr.num_known_strings * 2u) {
+            new_cap *= 2u;
+        }
+        int *ht = Z_Malloc(sizeof(int) * (size_t)new_cap);
+        for (uint32_t i = 0; i < new_cap; i++) ht[i] = -1;
+        uint32_t mask = new_cap - 1u;
+        for (int i = 0; i < q1_pr.num_known_strings; i++) {
+            if (q1_pr.known_strings[i] && (!q1_pr.known_zoned || !q1_pr.known_zoned[i])) {
+                uint32_t slot = Q1_PR_HashStr(q1_pr.known_strings[i]) & mask;
+                while (ht[slot] != -1) {
+                    if (!strcmp(q1_pr.known_strings[ht[slot]], q1_pr.known_strings[i]))
+                        break;
+                    slot = (slot + 1u) & mask;
+                }
+                if (ht[slot] == -1)
+                    ht[slot] = i;
+            }
+        }
+        Z_Freep(&q1_pr.known_str_hash);
+        q1_pr.known_str_hash = ht;
+        q1_pr.known_str_hash_cap = new_cap;
+        return;
+    }
+
+    uint32_t mask = q1_pr.known_str_hash_cap - 1u;
+    uint32_t slot = Q1_PR_HashStr(q1_pr.known_strings[idx]) & mask;
+    while (q1_pr.known_str_hash[slot] != -1) {
+        if (!strcmp(q1_pr.known_strings[q1_pr.known_str_hash[slot]], q1_pr.known_strings[idx]))
+            return;
+        slot = (slot + 1u) & mask;
+    }
+    q1_pr.known_str_hash[slot] = idx;
+}
+
 static q1_string_t Q1_PR_AddKnownString(char *owned, bool zoned)
 {
     if (zoned && q1_pr.known_free_top > 0) {
@@ -78,6 +131,9 @@ static q1_string_t Q1_PR_AddKnownString(char *owned, bool zoned)
     int idx = q1_pr.num_known_strings++;
     q1_pr.known_strings[idx] = owned;
     q1_pr.known_zoned[idx] = zoned ? 1 : 0;
+    if (!zoned) {
+        Q1_PR_KnownHashInsert(idx);
+    }
     return -1 - (Q1_TEMP_STRINGS + idx);
 }
 
@@ -124,10 +180,25 @@ q1_string_t Q1_PR_SetEngineString(const char *s)
     if (q1_pr.strings && s >= q1_pr.strings && s < q1_pr.strings + q1_pr.strings_size) {
         return (q1_string_t)(s - q1_pr.strings);
     }
-    for (int i = 0; i < q1_pr.num_known_strings; i++) {
-        if (q1_pr.known_strings[i] && (!q1_pr.known_zoned || !q1_pr.known_zoned[i]) &&
-            !strcmp(q1_pr.known_strings[i], s)) {
-            return -1 - (Q1_TEMP_STRINGS + i);
+    if (q1_pr.known_str_hash && q1_pr.known_str_hash_cap > 0) {
+        uint32_t mask = q1_pr.known_str_hash_cap - 1u;
+        uint32_t slot = Q1_PR_HashStr(s) & mask;
+        for (uint32_t p = 0; p < q1_pr.known_str_hash_cap; p++) {
+            int idx = q1_pr.known_str_hash[slot];
+            if (idx < 0)
+                break;
+            if (q1_pr.known_strings[idx] && (!q1_pr.known_zoned || !q1_pr.known_zoned[idx]) &&
+                !strcmp(q1_pr.known_strings[idx], s)) {
+                return -1 - (Q1_TEMP_STRINGS + idx);
+            }
+            slot = (slot + 1u) & mask;
+        }
+    } else {
+        for (int i = 0; i < q1_pr.num_known_strings; i++) {
+            if (q1_pr.known_strings[i] && (!q1_pr.known_zoned || !q1_pr.known_zoned[i]) &&
+                !strcmp(q1_pr.known_strings[i], s)) {
+                return -1 - (Q1_TEMP_STRINGS + i);
+            }
         }
     }
     return Q1_PR_AddKnownString(Z_CopyString(s), false);
@@ -344,9 +415,94 @@ void Q1_ED_Free(q1_edict_t *ed)
  * Symbol lookup
  * ========================================================================= */
 
+static void Q1_PR_BuildSymbolHashes(void)
+{
+    Z_Freep(&q1_pr.field_hash);
+    Z_Freep(&q1_pr.global_hash);
+    Z_Freep(&q1_pr.func_hash);
+    q1_pr.field_hash_cap = 0;
+    q1_pr.global_hash_cap = 0;
+    q1_pr.func_hash_cap = 0;
+
+    if (!q1_pr.progs)
+        return;
+
+    if (q1_pr.progs->numfielddefs > 0 && q1_pr.fielddefs) {
+        uint32_t cap = Q_npot32((uint32_t)q1_pr.progs->numfielddefs * 2u + 8u);
+        int *ht = Z_Malloc(sizeof(int) * (size_t)cap);
+        for (uint32_t i = 0; i < cap; i++) ht[i] = -1;
+        uint32_t mask = cap - 1u;
+        for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
+            const char *nm = Q1_PR_GetString(q1_pr.fielddefs[i].s_name);
+            if (!nm[0]) continue;
+            uint32_t slot = Q1_PR_HashStr(nm) & mask;
+            while (ht[slot] != -1) {
+                if (!strcmp(Q1_PR_GetString(q1_pr.fielddefs[ht[slot]].s_name), nm))
+                    break;
+                slot = (slot + 1u) & mask;
+            }
+            if (ht[slot] == -1) ht[slot] = i;
+        }
+        q1_pr.field_hash = ht;
+        q1_pr.field_hash_cap = cap;
+    }
+
+    if (q1_pr.progs->numglobaldefs > 0 && q1_pr.globaldefs) {
+        uint32_t cap = Q_npot32((uint32_t)q1_pr.progs->numglobaldefs * 2u + 8u);
+        int *ht = Z_Malloc(sizeof(int) * (size_t)cap);
+        for (uint32_t i = 0; i < cap; i++) ht[i] = -1;
+        uint32_t mask = cap - 1u;
+        for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
+            const char *nm = Q1_PR_GetString(q1_pr.globaldefs[i].s_name);
+            if (!nm[0]) continue;
+            uint32_t slot = Q1_PR_HashStr(nm) & mask;
+            while (ht[slot] != -1) {
+                if (!strcmp(Q1_PR_GetString(q1_pr.globaldefs[ht[slot]].s_name), nm))
+                    break;
+                slot = (slot + 1u) & mask;
+            }
+            if (ht[slot] == -1) ht[slot] = i;
+        }
+        q1_pr.global_hash = ht;
+        q1_pr.global_hash_cap = cap;
+    }
+
+    if (q1_pr.progs->numfunctions > 0 && q1_pr.functions) {
+        uint32_t cap = Q_npot32((uint32_t)q1_pr.progs->numfunctions * 2u + 8u);
+        int *ht = Z_Malloc(sizeof(int) * (size_t)cap);
+        for (uint32_t i = 0; i < cap; i++) ht[i] = -1;
+        uint32_t mask = cap - 1u;
+        for (int i = 0; i < q1_pr.progs->numfunctions; i++) {
+            const char *nm = Q1_PR_GetString(q1_pr.functions[i].s_name);
+            if (!nm[0]) continue;
+            uint32_t slot = Q1_PR_HashStr(nm) & mask;
+            while (ht[slot] != -1) {
+                if (!strcmp(Q1_PR_GetString(q1_pr.functions[ht[slot]].s_name), nm))
+                    break;
+                slot = (slot + 1u) & mask;
+            }
+            if (ht[slot] == -1) ht[slot] = i;
+        }
+        q1_pr.func_hash = ht;
+        q1_pr.func_hash_cap = cap;
+    }
+}
+
 q1_ddef32_t *Q1_ED_FindField(const char *name)
 {
     if (!q1_pr.progs || !name) return NULL;
+    if (name[0] && q1_pr.field_hash && q1_pr.field_hash_cap > 0) {
+        uint32_t mask = q1_pr.field_hash_cap - 1u;
+        uint32_t slot = Q1_PR_HashStr(name) & mask;
+        for (uint32_t p = 0; p < q1_pr.field_hash_cap; p++) {
+            int idx = q1_pr.field_hash[slot];
+            if (idx < 0) return NULL;
+            if (!strcmp(Q1_PR_GetString(q1_pr.fielddefs[idx].s_name), name))
+                return &q1_pr.fielddefs[idx];
+            slot = (slot + 1u) & mask;
+        }
+        return NULL;
+    }
     for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
         q1_ddef32_t *d = &q1_pr.fielddefs[i];
         if (!strcmp(Q1_PR_GetString(d->s_name), name)) {
@@ -359,6 +515,18 @@ q1_ddef32_t *Q1_ED_FindField(const char *name)
 q1_ddef32_t *Q1_ED_FindGlobal(const char *name)
 {
     if (!q1_pr.progs || !name) return NULL;
+    if (name[0] && q1_pr.global_hash && q1_pr.global_hash_cap > 0) {
+        uint32_t mask = q1_pr.global_hash_cap - 1u;
+        uint32_t slot = Q1_PR_HashStr(name) & mask;
+        for (uint32_t p = 0; p < q1_pr.global_hash_cap; p++) {
+            int idx = q1_pr.global_hash[slot];
+            if (idx < 0) return NULL;
+            if (!strcmp(Q1_PR_GetString(q1_pr.globaldefs[idx].s_name), name))
+                return &q1_pr.globaldefs[idx];
+            slot = (slot + 1u) & mask;
+        }
+        return NULL;
+    }
     for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
         q1_ddef32_t *d = &q1_pr.globaldefs[i];
         if (!strcmp(Q1_PR_GetString(d->s_name), name)) {
@@ -371,6 +539,18 @@ q1_ddef32_t *Q1_ED_FindGlobal(const char *name)
 q1_dfunction_t *Q1_ED_FindFunction(const char *name)
 {
     if (!q1_pr.progs || !name) return NULL;
+    if (name[0] && q1_pr.func_hash && q1_pr.func_hash_cap > 0) {
+        uint32_t mask = q1_pr.func_hash_cap - 1u;
+        uint32_t slot = Q1_PR_HashStr(name) & mask;
+        for (uint32_t p = 0; p < q1_pr.func_hash_cap; p++) {
+            int idx = q1_pr.func_hash[slot];
+            if (idx < 0) return NULL;
+            if (!strcmp(Q1_PR_GetString(q1_pr.functions[idx].s_name), name))
+                return &q1_pr.functions[idx];
+            slot = (slot + 1u) & mask;
+        }
+        return NULL;
+    }
     for (int i = 0; i < q1_pr.progs->numfunctions; i++) {
         q1_dfunction_t *f = &q1_pr.functions[i];
         if (!strcmp(Q1_PR_GetString(f->s_name), name)) {
@@ -403,6 +583,10 @@ void Q1_PR_Shutdown(void)
     }
     Z_Freep(&q1_pr.known_zoned);
     Z_Freep(&q1_pr.known_free_stack);
+    Z_Freep(&q1_pr.known_str_hash);
+    Z_Freep(&q1_pr.field_hash);
+    Z_Freep(&q1_pr.global_hash);
+    Z_Freep(&q1_pr.func_hash);
     Z_Freep(&q1_pr.statements);
     Z_Freep(&q1_pr.globaldefs);
     Z_Freep(&q1_pr.fielddefs);
@@ -1205,6 +1389,8 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     }
 #endif
 
+    Q1_PR_BuildSymbolHashes();
+
     if (is_hexen2) {
         // Normalize HexenC calling convention (OP_CALL1..8 pass inline b/c -> PARM0/PARM1)
         // and HexenC RAND0..RANDV2 default destination (c==0 -> OFS_RETURN).
@@ -1226,23 +1412,65 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     }
 
     // Validate whether all statement non-jump operand indices are within [0, numglobals)
-    // (including 3-slot vector head-room on vector ops) so the VM hot loop can skip 3 bounds checks/insn.
+    // (including 3-slot vector head-room on vector ops) so the VM hot loop can skip bounds checks/insn.
     bool all_valid = (hdr->numglobals >= 4);
     if (all_valid) {
         uint32_t ng = (uint32_t)hdr->numglobals;
         for (int i = 0; i < hdr->numstatements; i++) {
             const q1_dstatement32_t *st = &q1_pr.statements[i];
             uint32_t op = st->op;
-            bool a_is_jump = (op == Q1_OP_GOTO);
-            bool b_is_jump = (op == Q1_OP_IF || op == Q1_OP_IFNOT ||
-                              op == Q1_OP_IF_S || op == Q1_OP_IFNOT_S ||
-                              op == Q1_OP_IF_F || op == Q1_OP_IFNOT_F ||
-                              (op >= Q1_OP_SWITCH_F && op <= Q1_OP_SWITCH_FNC) ||
-                              op == Q1_OP_SWITCH_I || op == Q1_OP_CASE);
-            bool c_is_jump = (op == Q1_OP_CASERANGE);
-            if (!a_is_jump && (uint32_t)st->a >= ng) { all_valid = false; break; }
-            if (!b_is_jump && (uint32_t)st->b >= ng) { all_valid = false; break; }
-            if (!c_is_jump && (uint32_t)st->c >= ng) { all_valid = false; break; }
+            uint32_t wa = 1u, wb = 1u, wc = 1u;
+            if (op == Q1_OP_GOTO) {
+                wa = 0u;
+            }
+            if (op == Q1_OP_IF || op == Q1_OP_IFNOT ||
+                op == Q1_OP_IF_S || op == Q1_OP_IFNOT_S ||
+                op == Q1_OP_IF_F || op == Q1_OP_IFNOT_F ||
+                (op >= Q1_OP_SWITCH_F && op <= Q1_OP_SWITCH_FNC) ||
+                op == Q1_OP_SWITCH_I || op == Q1_OP_CASE) {
+                wb = 0u;
+            }
+            if (op == Q1_OP_CASERANGE) {
+                wc = 0u;
+            }
+            switch (op) {
+            case Q1_OP_ADD_V:
+            case Q1_OP_SUB_V:
+            case Q1_OP_RANDV2:
+                wa = 3u; wb = 3u; wc = 3u; break;
+            case Q1_OP_MUL_V:
+            case Q1_OP_EQ_V:
+            case Q1_OP_NE_V:
+            case Q1_OP_STORE_V:
+            case Q1_OP_ADDSTORE_V:
+            case Q1_OP_SUBSTORE_V:
+                wa = 3u; wb = 3u; break;
+            case Q1_OP_MUL_FV:
+            case Q1_OP_MUL_IV:
+                wb = 3u; wc = 3u; break;
+            case Q1_OP_MUL_VF:
+            case Q1_OP_MUL_VI:
+            case Q1_OP_DIV_VF:
+            case Q1_OP_RANDV1:
+                wa = 3u; wc = 3u; break;
+            case Q1_OP_NOT_V:
+            case Q1_OP_STOREP_V:
+            case Q1_OP_MULSTORE_VF:
+            case Q1_OP_MULSTOREP_VF:
+            case Q1_OP_ADDSTOREP_V:
+            case Q1_OP_SUBSTOREP_V:
+            case Q1_OP_SWITCH_V:
+            case Q1_OP_CASE:
+                wa = 3u; break;
+            case Q1_OP_LOAD_V:
+            case Q1_OP_RANDV0:
+                wc = 3u; break;
+            default:
+                break;
+            }
+            if (wa && ((uint32_t)st->a >= ng || ng - (uint32_t)st->a < wa)) { all_valid = false; break; }
+            if (wb && ((uint32_t)st->b >= ng || ng - (uint32_t)st->b < wb)) { all_valid = false; break; }
+            if (wc && ((uint32_t)st->c >= ng || ng - (uint32_t)st->c < wc)) { all_valid = false; break; }
         }
     }
     q1_pr.operands_validated = all_valid;
@@ -1352,9 +1580,16 @@ skipwhite:
 
 bool Q1_ED_ParseEpair(void *base, const q1_ddef32_t *key, const char *s)
 {
-    if (!base || !key || !s) return false;
-    q1_eval_t *d = (q1_eval_t *)((int32_t *)base + key->ofs);
+    if (!base || !key || !s || !q1_pr.progs) return false;
     const int type = key->type & ~Q1_DEF_SAVEGLOBAL;
+    const uint32_t slots = (type == Q1_EV_VECTOR) ? 3u : 1u;
+    const uint32_t limit = (base == (void *)q1_pr.globals)
+        ? (uint32_t)q1_pr.progs->numglobals
+        : (uint32_t)q1_pr.progs->entityfields;
+    if ((uint32_t)key->ofs >= limit || limit - (uint32_t)key->ofs < slots) {
+        return false;
+    }
+    q1_eval_t *d = (q1_eval_t *)((int32_t *)base + key->ofs);
 
     switch (type) {
     case Q1_EV_STRING:
@@ -1712,6 +1947,7 @@ void Q1_ED_WriteGlobals(qhandle_t f)
         if (!(type & Q1_DEF_SAVEGLOBAL)) continue;
         type &= ~Q1_DEF_SAVEGLOBAL;
         if (type != Q1_EV_STRING && type != Q1_EV_FLOAT && type != Q1_EV_ENTITY) continue;
+        if ((uint32_t)def->ofs >= (uint32_t)q1_pr.progs->numglobals) continue;
 
         const char *name = Q1_PR_GetString(def->s_name);
         const q1_eval_t *v = (const q1_eval_t *)&q1_pr.globals[def->ofs];
@@ -1732,9 +1968,13 @@ void Q1_ED_Write(qhandle_t f, q1_edict_t *ed)
             if (nlen >= 2 && name[nlen - 2] == '_') {
                 continue; // skip vector _x/_y/_z aliases
             }
-            const int32_t *v = (const int32_t *)&ed->v + d->ofs;
             int type = d->type & ~Q1_DEF_SAVEGLOBAL;
             int count = (type == Q1_EV_VECTOR) ? 3 : 1;
+            if ((uint32_t)d->ofs >= (uint32_t)q1_pr.progs->entityfields ||
+                (uint32_t)q1_pr.progs->entityfields - (uint32_t)d->ofs < (uint32_t)count) {
+                continue;
+            }
+            const int32_t *v = (const int32_t *)&ed->v + d->ofs;
             bool nonzero = false;
             for (int k = 0; k < count; k++) {
                 if (v[k]) {
@@ -1763,9 +2003,13 @@ void Q1_ED_Print(q1_edict_t *ed)
         const char *name = Q1_PR_GetString(d->s_name);
         size_t nlen = strlen(name);
         if (nlen >= 2 && name[nlen - 2] == '_') continue;
-        const int32_t *v = (const int32_t *)&ed->v + d->ofs;
         int type = d->type & ~Q1_DEF_SAVEGLOBAL;
         int count = (type == Q1_EV_VECTOR) ? 3 : 1;
+        if ((uint32_t)d->ofs >= (uint32_t)q1_pr.progs->entityfields ||
+            (uint32_t)q1_pr.progs->entityfields - (uint32_t)d->ofs < (uint32_t)count) {
+            continue;
+        }
+        const int32_t *v = (const int32_t *)&ed->v + d->ofs;
         bool nonzero = false;
         for (int k = 0; k < count; k++) if (v[k]) nonzero = true;
         if (!nonzero) continue;
@@ -1819,7 +2063,13 @@ static int Q1_PR_EnterFunction(q1_dfunction_t *f)
 
     int o = f->parm_start;
     for (int i = 0; i < f->numparms && i < Q1_MAX_PARMS; i++) {
-        for (int j = 0; j < f->parm_size[i]; j++) {
+        int psz = f->parm_size[i];
+        if (psz < 0 || psz > 3 || o < 0 ||
+            o > q1_pr.progs->numglobals - psz ||
+            Q1_OFS_PARM0 + i * 3 + psz > q1_pr.progs->numglobals) {
+            Q1_PR_RunError("function parameter size out of bounds");
+        }
+        for (int j = 0; j < psz; j++) {
             ((int32_t *)q1_pr.globals)[o++] = ((int32_t *)q1_pr.globals)[Q1_OFS_PARM0 + i * 3 + j];
         }
     }
@@ -1917,6 +2167,8 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
     int switch_type = Q1_EV_FLOAT;
     memset(&switch_ref, 0, sizeof(switch_ref));
     q1_eval_t zero_eval;
+    q1_eval_t discard_b;
+    q1_eval_t discard_c;
     memset(&zero_eval, 0, sizeof(zero_eval));
 
     while (1) {
@@ -1935,9 +2187,51 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             b = (q1_eval_t *)&globals[(uint32_t)st->b];
             c = (q1_eval_t *)&globals[(uint32_t)st->c];
         } else {
-            a = ((uint32_t)st->a < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->a] : &zero_eval;
-            b = ((uint32_t)st->b < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->b] : &zero_eval;
-            c = ((uint32_t)st->c < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->c] : &zero_eval;
+            uint32_t wa = 1u, wb = 1u, wc = 1u;
+            switch (op) {
+            case Q1_OP_ADD_V:
+            case Q1_OP_SUB_V:
+            case Q1_OP_RANDV2:
+                wa = 3u; wb = 3u; wc = 3u; break;
+            case Q1_OP_MUL_V:
+            case Q1_OP_EQ_V:
+            case Q1_OP_NE_V:
+            case Q1_OP_STORE_V:
+            case Q1_OP_ADDSTORE_V:
+            case Q1_OP_SUBSTORE_V:
+                wa = 3u; wb = 3u; break;
+            case Q1_OP_MUL_FV:
+            case Q1_OP_MUL_IV:
+                wb = 3u; wc = 3u; break;
+            case Q1_OP_MUL_VF:
+            case Q1_OP_MUL_VI:
+            case Q1_OP_DIV_VF:
+            case Q1_OP_RANDV1:
+                wa = 3u; wc = 3u; break;
+            case Q1_OP_NOT_V:
+            case Q1_OP_STOREP_V:
+            case Q1_OP_MULSTORE_VF:
+            case Q1_OP_MULSTOREP_VF:
+            case Q1_OP_ADDSTOREP_V:
+            case Q1_OP_SUBSTOREP_V:
+            case Q1_OP_SWITCH_V:
+            case Q1_OP_CASE:
+                wa = 3u; break;
+            case Q1_OP_LOAD_V:
+            case Q1_OP_RANDV0:
+                wc = 3u; break;
+            default:
+                break;
+            }
+            const uint32_t ng = (uint32_t)numglobals;
+            memset(&discard_b, 0, sizeof(discard_b));
+            memset(&discard_c, 0, sizeof(discard_c));
+            a = ((uint32_t)st->a < ng && ng - (uint32_t)st->a >= wa)
+                ? (q1_eval_t *)&globals[(uint32_t)st->a] : &zero_eval;
+            b = ((uint32_t)st->b < ng && ng - (uint32_t)st->b >= wb)
+                ? (q1_eval_t *)&globals[(uint32_t)st->b] : &discard_b;
+            c = ((uint32_t)st->c < ng && ng - (uint32_t)st->c >= wc)
+                ? (q1_eval_t *)&globals[(uint32_t)st->c] : &discard_c;
         }
 
         if (q_unlikely(--runaway <= 0)) {
@@ -2557,7 +2851,15 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             c->vector[1] = (float)a->_int * b->vector[1];
             c->vector[2] = (float)a->_int * b->vector[2];
             break;
-        case Q1_OP_DIV_I:       c->_int = (b->_int != 0) ? (a->_int / b->_int) : 0; break;
+        case Q1_OP_DIV_I:
+            if (b->_int == 0) {
+                c->_int = 0;
+            } else if (a->_int == INT32_MIN && b->_int == -1) {
+                c->_int = INT32_MIN;
+            } else {
+                c->_int = a->_int / b->_int;
+            }
+            break;
         case Q1_OP_DIV_U:       c->_int = ((uint32_t)b->_int != 0u) ? (int32_t)((uint32_t)a->_int / (uint32_t)b->_int) : 0; break;
         case Q1_OP_DIV_IF:      c->_float = (b->_float != 0.0f) ? ((float)a->_int / b->_float) : 0.0f; break;
         case Q1_OP_DIV_FI:      c->_float = (b->_int != 0) ? (a->_float / (float)b->_int) : 0.0f; break;

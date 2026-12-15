@@ -347,25 +347,32 @@ static bool can_auto_compress(const client_t *client)
     return true;
 }
 
+static byte zmsg_buffer[MAX_MSGLEN];
+
 static int compress_message(client_t *client)
 {
     size_t uncompressed_size = msg_write.cursize;
-    msg_write.cursize = 0;
-    q2proto_error_t err = q2proto_server_write_zpacket(&client->q2proto_ctx, &client->q2proto_deflate, (uintptr_t)&client->io_data, msg_write.data, uncompressed_size);
-    if (err != Q2P_ERR_SUCCESS)
+    sizebuf_t zmsg;
+    q2protoio_ioarg_t z_io = client->io_data;
+
+    SZ_Init(&zmsg, zmsg_buffer, sizeof(zmsg_buffer), "zmsg");
+    z_io.sz_write = &zmsg;
+    z_io.deflate = NULL;
+
+    q2proto_error_t err = q2proto_server_write_zpacket(&client->q2proto_ctx, &client->q2proto_deflate, (uintptr_t)&z_io, msg_write.data, uncompressed_size);
+    if (err != Q2P_ERR_SUCCESS || zmsg.overflowed)
     {
-        if (err != Q2P_ERR_ALREADY_COMPRESSED)
+        if (err != Q2P_ERR_SUCCESS && err != Q2P_ERR_ALREADY_COMPRESSED)
             Com_WPrintf("Error %s compressing %zu bytes message for %s\n",
                         q2proto_error_string(err), uncompressed_size, client->name);
-        msg_write.cursize = uncompressed_size;
         return 0;
     }
-    return msg_write.cursize;
+    return zmsg.cursize;
 }
 
 static byte *get_compressed_data(void)
 {
-    return msg_write.data;
+    return zmsg_buffer;
 }
 #else
 #define can_auto_compress(c)    false

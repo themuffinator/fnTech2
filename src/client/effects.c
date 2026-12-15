@@ -116,6 +116,8 @@ void CL_SetLightStyle(int index, const char *s)
 
     for (i = 0; i < ls->length; i++)
         ls->map[i] = (float)(s[i] - 'a') / (float)('m' - 'a');
+    ls->from = ls->to = ls->length ? ls->map[0] : 1.0f;
+    ls->endtime = 0;
 }
 
 /*
@@ -156,6 +158,8 @@ void CL_AddLightStyles(void)
                 if (ls->endtime > cl.time) {
                     float frac = 1.0f - ((float) (ls->endtime - cl.time) / 100.f);
                     value = LERP(ls->from, ls->to, frac);
+                } else {
+                    value = ls->to;
                 }
             } else if (ls->length)
                 value = ls->map[0];
@@ -269,6 +273,11 @@ void CL_MuzzleFlash(void)
     centity_t   *pl;
     float       volume;
     char        soundname[MAX_QPATH];
+
+    if (mz.entity < 0 || mz.entity >= MAX_EDICTS) {
+        Com_DPrintf("%s: bad entity: %d\n", __func__, mz.entity);
+        return;
+    }
 
 #if USE_DEBUG
     if (developer->integer)
@@ -514,6 +523,15 @@ void CL_MuzzleFlash2(void)
     vec3_t      forward, right;
     char        soundname[MAX_QPATH];
     float       scale;
+
+    if (mz.entity < 0 || mz.entity >= MAX_EDICTS) {
+        Com_DPrintf("%s: bad entity: %d\n", __func__, mz.entity);
+        return;
+    }
+    if ((unsigned)mz.weapon >= MZ2_LAST) {
+        Com_DPrintf("%s: bad weapon: %d\n", __func__, mz.weapon);
+        return;
+    }
 
     // locate the origin
     ent = &cl_entities[mz.entity];

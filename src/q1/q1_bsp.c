@@ -415,8 +415,13 @@ static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, 
 #define Q1_LG_FLAG_LEAF     BIT(31)
 #define Q1_LG_HEADER_SIZE   45u
 
-static bool Q1_ValidateLightgrid_r(lightgrid_t *grid, uint32_t nodenum)
+#define Q1_LIGHTGRID_MAX_DEPTH 128
+
+static bool Q1_ValidateLightgrid_r(lightgrid_t *grid, uint32_t nodenum, int depth)
 {
+    if (depth > Q1_LIGHTGRID_MAX_DEPTH)
+        return false;
+
     if (nodenum & Q1_LG_FLAG_OCCLUDED)
         return true;
 
@@ -433,7 +438,7 @@ static bool Q1_ValidateLightgrid_r(lightgrid_t *grid, uint32_t nodenum)
     node->point[0] = 1;
 
     for (int i = 0; i < 8; i++) {
-        if (!Q1_ValidateLightgrid_r(grid, node->children[i]))
+        if (!Q1_ValidateLightgrid_r(grid, node->children[i], depth + 1))
             return false;
     }
 
@@ -546,7 +551,7 @@ static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
         return false;
     }
 
-    if (!Q1_ValidateLightgrid_r(grid, grid->rootnode)) {
+    if (!Q1_ValidateLightgrid_r(grid, grid->rootnode, 0)) {
         Com_WPrintf("Q1 BSPX: bad LIGHTGRID_OCTREE structure\n");
         memset(grid, 0, sizeof(*grid));
         return false;

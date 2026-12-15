@@ -167,11 +167,13 @@ typedef struct {
 #define PACKFILE_FLAG_ADAT_COMP     (1u << 2)
 
 typedef struct packfile_s {
-    int64_t     filepos;
+    int64_t     filepos;    // immutable data offset (or ZIP local header offset)
     int64_t     filelen;
     int64_t     complen;    // compressed length (ZIP, Daikatana, or ADAT)
     uint32_t    nameofs;
     uint32_t    namehash;   // full 32-bit case-insensitive hash
+    uint32_t    data_ofs;   // ZIP local header size once coherent_state == 1
+    volatile long coherent_state; // atomic acquire/release flag for ZIP data_ofs
     uint16_t    compmtd;    // ZIP compression method, 0 (stored) or Z_DEFLATED
     uint8_t     flags;      // PACKFILE_FLAG_*
     uint8_t     namelen;
@@ -333,6 +335,29 @@ static inline void fs_release_slot(volatile long *busy)
 #else
     __sync_lock_release(busy);
 #endif
+}
+
+static inline long fs_atomic_load_acquire(const volatile long *ptr)
+{
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange((volatile long *)ptr, 0, 0);
+#else
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline void fs_atomic_store_release(volatile long *ptr, long val)
+{
+#if defined(_MSC_VER)
+    InterlockedExchange(ptr, val);
+#else
+    __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline int64_t packfile_data_pos(const packfile_t *entry)
+{
+    return entry->filepos + (int64_t)entry->data_ofs;
 }
 
 #if USE_ZLIB
@@ -675,10 +700,11 @@ static int seek_pak_file(file_t *file, int64_t offset, int whence)
     if (offset < 0)
         return offset;
 
-    if (entry->filepos > INT64_MAX - offset)
+    int64_t base_pos = packfile_data_pos(entry);
+    if (base_pos > INT64_MAX - offset)
         return Q_ERR(EOVERFLOW);
 
-    if (os_fseek(file->fp, entry->filepos + offset, SEEK_SET))
+    if (os_fseek(file->fp, base_pos + offset, SEEK_SET))
         return Q_ERRNO;
 
     file->position = offset;
@@ -1110,7 +1136,7 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     unsigned ofs, flags, comp_mtd, comp_len, file_len, name_size, xtra_size;
     byte header[ZIP_SIZELOCALHEADER];
 
-    if (entry->flags & PACKFILE_FLAG_COHERENT)
+    if (fs_atomic_load_acquire(&entry->coherent_state) != 0)
         return Q_ERR_SUCCESS;
 
     if (entry->filelen < 0 || entry->complen < 0 || entry->filepos < 0)
@@ -1152,7 +1178,8 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     if (entry->filepos > INT64_MAX - ofs)
         return Q_ERR(EOVERFLOW);
 
-    entry->filepos += ofs;
+    entry->data_ofs = (uint32_t)ofs;
+    fs_atomic_store_release(&entry->coherent_state, 1);
     entry->flags |= PACKFILE_FLAG_COHERENT;
     return Q_ERR_SUCCESS;
 }
@@ -1279,7 +1306,7 @@ static int seek_zip_file(file_t *file, int64_t offset, int whence)
         return offset;
 
     if (offset < file->position) {
-        if (os_fseek(file->fp, entry->filepos, SEEK_SET))
+        if (os_fseek(file->fp, packfile_data_pos(entry), SEEK_SET))
             return Q_ERRNO;
 
         inflateReset(z);
@@ -1348,7 +1375,7 @@ static int64_t open_from_pack(file_t *file, pack_t *pack, packfile_t *entry)
     }
 
     if (pack->type != FS_BUILTIN) {
-        if (os_fseek(fp, entry->filepos, SEEK_SET)) {
+        if (os_fseek(fp, packfile_data_pos(entry), SEEK_SET)) {
             ret = Q_ERRNO;
             goto fail2;
         }
@@ -1513,7 +1540,7 @@ fail:
 static int64_t open_file_read(file_t *file, const char *normalized, size_t namelen)
 {
     char            fullpath[MAX_OSPATH];
-    char            lower_norm[MAX_QPATH];
+    char            lower_norm[MAX_OSPATH];
     char            idx_norm[MAX_OSPATH];
     uint64_t        idx_hash = 0;
     size_t          idx_len = 0;
@@ -1531,7 +1558,7 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
         return Q_ERR_INVALID_PATH;
 
     hash = Com_HashStringLen(normalized, namelen, 0);
-    if (namelen < MAX_QPATH) {
+    if (namelen < sizeof(lower_norm)) {
         for (size_t i = 0; i < namelen; i++)
             lower_norm[i] = (char)Q_tolower(normalized[i]);
         lower_norm[namelen] = '\0';
@@ -1551,8 +1578,8 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
             if ((file->mode & FS_TYPE_MASK) == FS_TYPE_REAL) {
                 continue;
             }
-            // don't bother searching in paks if length exceedes MAX_QPATH
-            if (namelen >= MAX_QPATH) {
+            // don't bother searching in paks if length exceeds namelen storage/buffer
+            if (namelen >= sizeof(lower_norm)) {
                 continue;
             }
             pak = search->pack;
@@ -1588,7 +1615,7 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
                     idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
                     idx_prepared = true;
                 }
-                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
+                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
 #if USE_REF
                     R_LoadPerf_RecordVfsHit(false);
 #endif
@@ -1643,7 +1670,7 @@ fail:
 static int64_t stat_file_read(unsigned mode, const char *normalized, size_t namelen)
 {
     char            fullpath[MAX_OSPATH];
-    char            lower_norm[MAX_QPATH];
+    char            lower_norm[MAX_OSPATH];
     char            idx_norm[MAX_OSPATH];
     uint64_t        idx_hash = 0;
     size_t          idx_len = 0;
@@ -1660,7 +1687,7 @@ static int64_t stat_file_read(unsigned mode, const char *normalized, size_t name
         return Q_ERR_INVALID_PATH;
 
     hash = Com_HashStringLen(normalized, namelen, 0);
-    if (namelen < MAX_QPATH) {
+    if (namelen < sizeof(lower_norm)) {
         for (size_t i = 0; i < namelen; i++)
             lower_norm[i] = (char)Q_tolower(normalized[i]);
         lower_norm[namelen] = '\0';
@@ -1677,7 +1704,7 @@ static int64_t stat_file_read(unsigned mode, const char *normalized, size_t name
         if (search->pack) {
             if ((mode & FS_TYPE_MASK) == FS_TYPE_REAL)
                 continue;
-            if (namelen >= MAX_QPATH)
+            if (namelen >= sizeof(lower_norm))
                 continue;
             pak = search->pack;
             entry = pak->file_hash[hash & (pak->hash_size - 1)];
@@ -1703,7 +1730,7 @@ static int64_t stat_file_read(unsigned mode, const char *normalized, size_t name
                     idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
                     idx_prepared = true;
                 }
-                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
+                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
 #if USE_REF
                     R_LoadPerf_RecordVfsHit(false);
 #endif
@@ -2737,8 +2764,8 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
     }
 
     uint32_t hash = Com_HashStringLen(normalized, namelen, 0);
-    char lower_norm[MAX_QPATH];
-    if (namelen < MAX_QPATH) {
+    char lower_norm[MAX_OSPATH];
+    if (namelen < sizeof(lower_norm)) {
         for (size_t i = 0; i < namelen; i++)
             lower_norm[i] = (char)Q_tolower(normalized[i]);
         lower_norm[namelen] = '\0';
@@ -2753,7 +2780,7 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
         if ((path_mask & search->mode & FS_PATH_MASK) == 0)
             continue;
         if (search->pack) {
-            if (namelen >= MAX_QPATH)
+            if (namelen >= sizeof(lower_norm))
                 continue;
             pack_t *pak = search->pack;
             packfile_t *entry = pak->file_hash[hash & (pak->hash_size - 1)];
@@ -2810,18 +2837,28 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
 
                     int64_t data_pos = entry->filepos;
 #if USE_ZLIB
-                    if (pak->type == FS_ZIP && !(entry->flags & PACKFILE_FLAG_COHERENT)) {
-                        byte hdr[ZIP_SIZELOCALHEADER];
-                        if (os_fseek(fp, data_pos, SEEK_SET) ||
-                            fread(hdr, sizeof(hdr), 1, fp) != 1 ||
-                            RL32(&hdr[0]) != ZIP_LOCALHEADERMAGIC) {
-                            RELEASE_PACK_FP();
-                            free(buf);
-                            return Q_ERR_NOT_COHERENT;
+                    if (pak->type == FS_ZIP) {
+                        if (fs_atomic_load_acquire(&entry->coherent_state) != 0) {
+                            data_pos += (int64_t)entry->data_ofs;
+                        } else {
+                            byte hdr[ZIP_SIZELOCALHEADER];
+                            if (os_fseek(fp, data_pos, SEEK_SET) ||
+                                fread(hdr, sizeof(hdr), 1, fp) != 1 ||
+                                RL32(&hdr[0]) != ZIP_LOCALHEADERMAGIC) {
+                                RELEASE_PACK_FP();
+                                free(buf);
+                                return Q_ERR_NOT_COHERENT;
+                            }
+                            unsigned name_sz = RL16(&hdr[26]);
+                            unsigned xtra_sz = RL16(&hdr[28]);
+                            uint32_t ofs = (uint32_t)(ZIP_SIZELOCALHEADER + name_sz + xtra_sz);
+                            if (data_pos > INT64_MAX - (int64_t)ofs) {
+                                RELEASE_PACK_FP();
+                                free(buf);
+                                return Q_ERR(EOVERFLOW);
+                            }
+                            data_pos += (int64_t)ofs;
                         }
-                        unsigned name_sz = RL16(&hdr[26]);
-                        unsigned xtra_sz = RL16(&hdr[28]);
-                        data_pos += (int64_t)(ZIP_SIZELOCALHEADER + name_sz + xtra_sz);
                     }
 #endif
                     if (os_fseek(fp, data_pos, SEEK_SET)) {
@@ -2979,13 +3016,25 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                     idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
                     idx_prepared = true;
                 }
-                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash))
+                if (idx_len > 0 && !FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash))
                     continue;
             }
             char fullpath[MAX_OSPATH];
             if (Q_concat(fullpath, sizeof(fullpath), search->filename, "/", normalized) >= sizeof(fullpath))
                 continue;
             FILE *fp = fopen(fullpath, "rb");
+#ifndef _WIN32
+            if (!fp && valid == PATH_MIXED_CASE) {
+                Q_strlwr(fullpath + strlen(search->filename) + 1);
+                fp = fopen(fullpath, "rb");
+            }
+            if (!fp) {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    fp = fopen(resolved, "rb");
+                }
+            }
+#endif
             if (!fp)
                 continue;
             if (os_fseek(fp, 0, SEEK_END)) {

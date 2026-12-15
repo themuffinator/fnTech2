@@ -378,27 +378,39 @@ void HW_CL_RecordDemo(const char *name)
     SZ_WriteString(&sb, va("fullserverinfo \"%s\"\n", hw_cl.serverinfo));
     HW_CL_WriteDemoMessage(&sb);
 
-    /* Soundlist */
-    SZ_Clear(&sb);
-    SZ_WriteByte(&sb, HW_SVC_SOUNDLIST);
-    if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, 0);
-    for (int i = 1; i < HW_MAX_SOUNDS && q1_cl.sound_names[i][0]; i++) {
-        SZ_WriteString(&sb, q1_cl.sound_names[i]);
+    /* Soundlist (chunked to stay well under HW_MAX_MSGLEN on full Hexen II maps) */
+    int sidx = 0;
+    while (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0]) {
+        SZ_Clear(&sb);
+        SZ_WriteByte(&sb, HW_SVC_SOUNDLIST);
+        if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, sidx);
+        while (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0] && sb.cursize < 900) {
+            SZ_WriteString(&sb, q1_cl.sound_names[1 + sidx]);
+            sidx++;
+        }
+        SZ_WriteByte(&sb, 0);
+        int next_s = (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0]) ? sidx : 0;
+        if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, next_s);
+        HW_CL_WriteDemoMessage(&sb);
+        if (hw_cl.protocol < HW_PROTOCOL_VERSION_EXT) break;
     }
-    SZ_WriteByte(&sb, 0);
-    if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, 0);
-    HW_CL_WriteDemoMessage(&sb);
 
-    /* Modellist */
-    SZ_Clear(&sb);
-    SZ_WriteByte(&sb, HW_SVC_MODELLIST);
-    if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, 0);
-    for (int i = 1; i < HW_MAX_MODELS && q1_cl.model_names[i][0]; i++) {
-        SZ_WriteString(&sb, q1_cl.model_names[i]);
+    /* Modellist (chunked to stay well under HW_MAX_MSGLEN) */
+    int midx = 0;
+    while (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0]) {
+        SZ_Clear(&sb);
+        SZ_WriteByte(&sb, HW_SVC_MODELLIST);
+        if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, midx);
+        while (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0] && sb.cursize < 900) {
+            SZ_WriteString(&sb, q1_cl.model_names[1 + midx]);
+            midx++;
+        }
+        SZ_WriteByte(&sb, 0);
+        int next_m = (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0]) ? midx : 0;
+        if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, next_m);
+        HW_CL_WriteDemoMessage(&sb);
+        if (hw_cl.protocol < HW_PROTOCOL_VERSION_EXT) break;
     }
-    SZ_WriteByte(&sb, 0);
-    if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, 0);
-    HW_CL_WriteDemoMessage(&sb);
 
     /* Roster + baselines + active trigger */
     SZ_Clear(&sb);
@@ -583,6 +595,7 @@ void HW_CL_PlayDemo(const char *name, bool timedemo)
     }
 
     if (fsize <= 0 || !f) {
+        if (f) FS_CloseFile(f);
         Com_EPrintf("HW playdemo: couldn't open '%s'\n", name);
         return;
     }
@@ -1013,22 +1026,43 @@ static void HW_CL_ParsePacketEntities(sizebuf_t *msg, bool delta)
     hw_packet_entities_t *newp = &hw_cl.frames[newpacket].packet_entities;
     hw_cl.frames[newpacket].invalid = false;
 
-    int oldpacket = -1;
+    hw_packet_entities_t dummy;
+    const hw_packet_entities_t *oldp = NULL;
+    bool valid_delta = true;
     if (delta) {
-        (void)SZ_ReadByte(msg);
-        oldpacket = hw_cl.frames[newpacket].delta_sequence;
+        int from = SZ_ReadByte(msg);
+        if (from < 0) {
+            hw_cl.frames[newpacket].invalid = true;
+            return;
+        }
+        int delta_seq = (hw_cl.parsecount & ~255) | (from & 255);
+        if (delta_seq > hw_cl.parsecount) {
+            delta_seq -= 256;
+        }
+        if (delta_seq < 0 || hw_cl.parsecount - delta_seq >= HW_UPDATE_BACKUP - 1) {
+            valid_delta = false;
+        } else {
+            const hw_cl_frame_t *oldf = &hw_cl.frames[delta_seq & HW_UPDATE_MASK];
+            if (oldf->invalid) {
+                valid_delta = false;
+            } else {
+                oldp = &oldf->packet_entities;
+            }
+        }
     }
 
-    hw_packet_entities_t dummy;
-    const hw_packet_entities_t *oldp;
-    if (oldpacket != -1 && hw_cl.netchan.outgoing_sequence - oldpacket < HW_UPDATE_BACKUP - 1) {
-        oldp = &hw_cl.frames[oldpacket & HW_UPDATE_MASK].packet_entities;
+    if (oldp) {
+        hw_cl.validsequence = hw_cl.parsecount;
+    } else if (!delta) {
+        memset(&dummy, 0, sizeof(dummy));
+        oldp = &dummy;
         hw_cl.validsequence = hw_cl.parsecount;
     } else {
         memset(&dummy, 0, sizeof(dummy));
         oldp = &dummy;
-        hw_cl.validsequence = hw_cl.parsecount;
+        hw_cl.frames[newpacket].invalid = true;
     }
+    (void)valid_delta;
 
     int oldindex = 0, newindex = 0;
     newp->num_entities = 0;

@@ -62,6 +62,7 @@ struct fs_dir_index_s {
     size_t          str_cap;
 
     bool            valid;
+    bool            incomplete;
 };
 
 static uint64_t fs_idx_hash_bytes(const char *s, size_t len)
@@ -94,6 +95,10 @@ static size_t fs_idx_normalize(const char *in, char *out, size_t out_size)
             continue;
         }
         out[n++] = (char)c;
+    }
+    if (*in) {
+        out[0] = '\0';
+        return 0;
     }
     out[n] = '\0';
     return n;
@@ -260,6 +265,7 @@ void FS_DirIndex_Clear(fs_dir_index_t *idx)
     idx->stem_count = 0;
     idx->str_used = 0;
     idx->valid = true;
+    idx->incomplete = false;
 }
 
 bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
@@ -427,6 +433,7 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
                                   int depth_remaining)
 {
     if (depth_remaining < 0) {
+        idx->incomplete = true;
         return;
     }
 
@@ -434,6 +441,7 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
     char pattern[1024];
     int pn = snprintf(pattern, sizeof(pattern), "%s\\*", abs_dir);
     if (pn <= 0 || (size_t)pn >= sizeof(pattern)) {
+        idx->incomplete = true;
         return;
     }
     WIN32_FIND_DATAA fd;
@@ -449,10 +457,16 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
         char child_rel[FS_INDEX_MAX_PATH];
         if (rel_prefix && *rel_prefix) {
             int rn = snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, fd.cFileName);
-            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) {
+                idx->incomplete = true;
+                continue;
+            }
         } else {
             int rn = snprintf(child_rel, sizeof(child_rel), "%s", fd.cFileName);
-            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) {
+                idx->incomplete = true;
+                continue;
+            }
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (depth_remaining > 0) {
@@ -460,10 +474,16 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
                 int an = snprintf(child_abs, sizeof(child_abs), "%s\\%s", abs_dir, fd.cFileName);
                 if (an > 0 && (size_t)an < sizeof(child_abs)) {
                     fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+                } else {
+                    idx->incomplete = true;
                 }
+            } else {
+                idx->incomplete = true;
             }
         } else {
-            FS_DirIndex_Insert(idx, child_rel);
+            if (!FS_DirIndex_Insert(idx, child_rel)) {
+                idx->incomplete = true;
+            }
         }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
@@ -480,26 +500,39 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
         }
         char child_abs[1024];
         int an = snprintf(child_abs, sizeof(child_abs), "%s/%s", abs_dir, ent->d_name);
-        if (an <= 0 || (size_t)an >= sizeof(child_abs)) continue;
+        if (an <= 0 || (size_t)an >= sizeof(child_abs)) {
+            idx->incomplete = true;
+            continue;
+        }
 
         char child_rel[FS_INDEX_MAX_PATH];
         if (rel_prefix && *rel_prefix) {
             int rn = snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, ent->d_name);
-            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) {
+                idx->incomplete = true;
+                continue;
+            }
         } else {
             int rn = snprintf(child_rel, sizeof(child_rel), "%s", ent->d_name);
-            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) {
+                idx->incomplete = true;
+                continue;
+            }
         }
 
 #if defined(DT_DIR) && defined(DT_REG) && defined(DT_UNKNOWN) && defined(DT_LNK)
         if (ent->d_type == DT_DIR) {
             if (depth_remaining > 0) {
                 fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+            } else {
+                idx->incomplete = true;
             }
             continue;
         }
         if (ent->d_type == DT_REG) {
-            FS_DirIndex_Insert(idx, child_rel);
+            if (!FS_DirIndex_Insert(idx, child_rel)) {
+                idx->incomplete = true;
+            }
             continue;
         }
         if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK) {
@@ -513,9 +546,13 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
         if (S_ISDIR(st.st_mode)) {
             if (depth_remaining > 0) {
                 fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+            } else {
+                idx->incomplete = true;
             }
         } else if (S_ISREG(st.st_mode)) {
-            FS_DirIndex_Insert(idx, child_rel);
+            if (!FS_DirIndex_Insert(idx, child_rel)) {
+                idx->incomplete = true;
+            }
         }
     }
     closedir(dir);
@@ -532,8 +569,8 @@ bool FS_DirIndex_ScanDirectory(fs_dir_index_t *idx, const char *root_dir, int ma
         max_depth = 8;
     }
     fs_idx_scan_recursive(idx, root_dir, "", max_depth);
-    idx->valid = true;
-    return true;
+    idx->valid = !idx->incomplete;
+    return idx->valid;
 }
 
 uint32_t FS_DirIndex_Count(const fs_dir_index_t *idx)

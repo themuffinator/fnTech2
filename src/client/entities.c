@@ -1244,15 +1244,25 @@ static void CL_AddPacketEntities(void)
          * (rim-light glow and/or stencil outline on other players). */
         if (s1->modelindex == MODELINDEX_PLAYER &&
             s1->number != cl.frame.clientNum + 1) {
-            const cvar_t *hl = Cvar_FindVar("cl_playerHighlight");
-            const int hl_mode = hl ? Q_clip(hl->integer, 0, 3) : 0;
+            static const cvar_t *hl_var;
+            static const cvar_t *hl_col_var;
+            static char hl_col_cached[32];
+            static color_t hl_col = { .u8 = { 255, 48, 48, 220 } };
+            if (!hl_var) {
+                hl_var = Cvar_FindVar("cl_playerHighlight");
+                hl_col_var = Cvar_FindVar("cl_playerHighlightEnemy");
+            }
+            const int hl_mode = hl_var ? Q_clip(hl_var->integer, 0, 3) : 0;
             if (hl_mode > 0) {
-                const cvar_t *col_var = Cvar_FindVar("cl_playerHighlightEnemy");
-                color_t hl_col = COLOR_RGBA(255, 48, 48, 220);
-                if (col_var && col_var->string[0]) {
-                    SCR_ParseColor(col_var->string, &hl_col);
-                    if (hl_col.a == 0)
-                        hl_col.a = 220;
+                const char *col_str = (hl_col_var && hl_col_var->string[0]) ? hl_col_var->string : "";
+                if (strcmp(col_str, hl_col_cached) != 0) {
+                    Q_strlcpy(hl_col_cached, col_str, sizeof(hl_col_cached));
+                    hl_col = COLOR_RGBA(255, 48, 48, 220);
+                    if (col_str[0]) {
+                        SCR_ParseColor(col_str, &hl_col);
+                        if (hl_col.a == 0)
+                            hl_col.a = 220;
+                    }
                 }
                 if (hl_mode & 2) {
                     entity_t ol = ent;

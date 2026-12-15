@@ -173,7 +173,7 @@ static void PF_Unicast(edict_t *ent, bool reliable, uint32_t dupe_key)
             (cmd == KP_SVC_CONFIGSTRING && msg_write.cursize >= 3 && RL16(&msg_write.data[1]) == KP_CS_STATUSBAR)) {
             flags |= MSG_COMPRESS_AUTO;
         }
-    } else if (cmd == svc_layout || (cmd == svc_configstring && RL16(&msg_write.data[1]) == CS_STATUSBAR)) {
+    } else if (cmd == svc_layout || (cmd == svc_configstring && msg_write.cursize >= 3 && RL16(&msg_write.data[1]) == CS_STATUSBAR)) {
         flags |= MSG_COMPRESS_AUTO;
     }
 
