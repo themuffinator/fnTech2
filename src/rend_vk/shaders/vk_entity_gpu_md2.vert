@@ -42,14 +42,21 @@ layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
+layout(location = 14) flat out vec4 out_colorize;
 
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE 256u
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE 512u
 #define VK_ENTITY_VERTEX_DOTSHADING 2097152u
 
 void main() {
+    const uint both_colorize =
+        VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    const bool single_pass_colorize = (in_flags & both_colorize) == both_colorize;
+
     float frontlerp = clamp(in_origin_frontlerp.w, 0.0, 1.0);
     vec3 local_normal = mix(in_old_normal, in_new_normal, frontlerp);
     vec3 local_pos = mix(in_old_pos, in_new_pos, frontlerp) +
-        local_normal * in_shell.x;
+        (single_pass_colorize ? vec3(0.0) : (local_normal * in_shell.x));
 
     vec3 world_pos = in_origin_frontlerp.xyz +
         local_pos.x * in_scaled_axis0.xyz +
@@ -61,7 +68,7 @@ void main() {
     world_normal = normalize(world_normal);
 
     vec4 vert_color = in_color;
-    if ((in_flags & VK_ENTITY_VERTEX_DOTSHADING) != 0u) {
+    if (!single_pass_colorize && (in_flags & VK_ENTITY_VERTEX_DOTSHADING) != 0u) {
         float d = dot(normalize(local_normal), in_shell.yzw);
         if (d < 0.0) {
             d *= 0.3;
@@ -83,4 +90,5 @@ void main() {
     out_flags = in_flags;
     out_world_pos = world_pos;
     out_normal = world_normal;
+    out_colorize = single_pass_colorize ? in_shell : vec4(0.0);
 }

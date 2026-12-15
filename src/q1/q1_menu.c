@@ -1105,8 +1105,10 @@ void Q1_Menu_Draw(void)
         cvar_t *hrtf  = Cvar_FindVar("al_hrtf");
         cvar_t *rsoft = Cvar_FindVar("r_retro_software");
         cvar_t *um    = Cvar_FindVar("ui_mouse");
+        cvar_t *pshd  = Cvar_FindVar("r_pickup_shading");
+        cvar_t *vshd  = Cvar_FindVar("r_vwep_shading");
 
-        const int total_opts = 16;
+        const int total_opts = 18;
         int end = min(total_opts, m_opt_scroll + Q1_OPT_ROWS);
         for (int i = m_opt_scroll; i < end; i++) {
             int y = 32 + (i - m_opt_scroll) * 10;
@@ -1172,6 +1174,20 @@ void Q1_Menu_Draw(void)
                 Q1_Menu_Print(bx, by, 64, y, sc, "Menu Mouse", w);
                 Q1_Menu_Print(bx, by, 210, y, sc, (!um || um->integer) ? "on" : "off", false);
                 break;
+            case 16: {
+                int pm = pshd ? pshd->integer : 0;
+                const char *plbl = (pm == 2) ? "mp only" : (pm ? "always" : "off");
+                Q1_Menu_Print(bx, by, 64, y, sc, "Colored Pickups", w);
+                Q1_Menu_Print(bx, by, 210, y, sc, plbl, false);
+                break;
+            }
+            case 17: {
+                int vm = vshd ? vshd->integer : 0;
+                const char *vlbl = (vm == 2) ? "mp only" : (vm ? "always" : "off");
+                Q1_Menu_Print(bx, by, 64, y, sc, "Colored Held Wep", w);
+                Q1_Menu_Print(bx, by, 210, y, sc, vlbl, false);
+                break;
+            }
             default:
                 break;
             }
@@ -1315,7 +1331,7 @@ void Q1_Menu_MouseEvent(int x, int y)
     case Q1_M_OPTIONS:
         if (my >= 32 && my < 32 + Q1_OPT_ROWS * 10) {
             int idx = m_opt_scroll + (my - 32) / 10;
-            if (idx >= 0 && idx < 16) {
+            if (idx >= 0 && idx < 18) {
                 m_opt_cursor = idx;
             }
         }
@@ -1656,7 +1672,7 @@ void Q1_Menu_KeyEvent(int key, bool down)
         break;
 
     case Q1_M_OPTIONS: {
-        const int opt_items = 16;
+        const int opt_items = 18;
         if (key == K_ESCAPE) {
             Q1_Menu_Open(Q1_M_MAIN);
         } else if (key == K_UPARROW) {
@@ -1722,6 +1738,18 @@ void Q1_Menu_KeyEvent(int key, bool down)
             } else if (m_opt_cursor == 15) {
                 cvar_t *v = Cvar_FindVar("ui_mouse");
                 if (v) Cvar_SetInteger(v, !v->integer, FROM_MENU);
+            } else if (m_opt_cursor == 16) {
+                cvar_t *v = Cvar_FindVar("r_pickup_shading");
+                if (v) {
+                    int cur = Q_clip(v->integer, 0, 2);
+                    Cvar_SetInteger(v, (cur + 3 + dir) % 3, FROM_MENU);
+                }
+            } else if (m_opt_cursor == 17) {
+                cvar_t *v = Cvar_FindVar("r_vwep_shading");
+                if (v) {
+                    int cur = Q_clip(v->integer, 0, 2);
+                    Cvar_SetInteger(v, (cur + 3 + dir) % 3, FROM_MENU);
+                }
             }
         }
         break;

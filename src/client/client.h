@@ -378,6 +378,8 @@ typedef struct {
 
     qhandle_t model_draw[MAX_MODELS];
     const mmodel_t *model_clip[MAX_MODELS];
+    uint8_t model_pickup_family[MAX_MODELS];
+    bool    model_pickup_requires_rotate[MAX_MODELS];
 
     qhandle_t sound_precache[MAX_SOUNDS];
     qhandle_t image_precache[MAX_IMAGES_EX];
@@ -388,6 +390,8 @@ typedef struct {
 
     char    weaponModels[MAX_CLIENTWEAPONMODELS][MAX_QPATH];
     int     numWeaponModels;
+    uint8_t weapon_pickup_family[MAX_CLIENTWEAPONMODELS];
+    int     numWeaponPickupFamilies;
     
     bool    need_powerscreen_scale;
 
@@ -729,6 +733,10 @@ extern cvar_t   *cl_showclamp;
 #endif
 
 extern cvar_t   *cl_vwep;
+extern cvar_t   *r_pickup_shading;
+extern cvar_t   *r_vwep_shading;
+extern cvar_t   *r_pickup_shading_strength;
+extern cvar_t   *r_vwep_shading_strength;
 
 extern cvar_t   *cl_disable_particles;
 extern cvar_t   *cl_disable_explosions;
@@ -827,6 +835,7 @@ void CL_LoadState(load_state_t state);
 void CL_RegisterSounds(void);
 void CL_RegisterBspModels(void);
 void CL_RegisterVWepModels(void);
+void CL_RefreshPickupVisibilityCaches(void);
 void CL_PrepRefresh(void);
 void CL_UpdateConfigstring(int index);
 

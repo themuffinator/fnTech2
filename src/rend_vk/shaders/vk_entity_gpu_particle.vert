@@ -28,6 +28,7 @@ layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
+layout(location = 14) flat out vec4 out_colorize;
 
 const float VK_ENTITY_PARTICLE_SIZE = 1.70710678;
 const float VK_ENTITY_PARTICLE_SCALE =
@@ -74,4 +75,5 @@ void main() {
         VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
     out_world_pos = world_pos;
     out_normal = vec3(0.0, 0.0, 1.0);
+    out_colorize = vec4(0.0);
 }

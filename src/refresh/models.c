@@ -2475,11 +2475,17 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
     MD5_ParseExpect(&s, "joints");
     MD5_ParseExpect(&s, "{");
 
+    int q1_gun_joint = -1;
+    int q1_axe_joint = -1;
     for (i = 0; i < mdl->num_joints; i++) {
         baseframe_joint_t *joint = &base_skeleton[i];
+        char joint_name[MD5_MAX_JOINTNAME];
 
-        // skip name
-        COM_SkipToken(&s);
+        COM_ParseToken(&s, joint_name, sizeof(joint_name), PARSE_FLAG_NONE);
+        if (!Q_stricmp(joint_name, "Gun"))
+            q1_gun_joint = (int)i;
+        else if (!Q_stricmp(joint_name, "Axe"))
+            q1_axe_joint = (int)i;
 
         // skip parent
         COM_SkipToken(&s);
@@ -2704,6 +2710,78 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
                     free(in_v);
                     free(in_i);
                 }
+            }
+        }
+    }
+
+    /* Split Q1RE progs/player.md5mesh into Body (0), Gun (1), and Axe (2) submeshes
+     * by dominant joint weight (>0.5 on "Gun"/"Axe") to match classic player.mdl submeshes. */
+    if (Com_GameUsesQ1Runtime() && mdl->num_meshes == 1 &&
+        (q1_gun_joint >= 0 || q1_axe_joint >= 0) && 3 <= MD5_MAX_MESHES) {
+        md5_mesh_t *src = &mdl->meshes[0];
+        if (src->num_verts > 0 && src->num_indices >= 3 && (src->num_indices % 3) == 0) {
+            uint8_t *vcat = calloc((size_t)src->num_verts, 1);
+            if (vcat) {
+                for (uint32_t vi = 0; vi < src->num_verts; vi++) {
+                    const md5_vertex_t *mv = &src->vertices[vi];
+                    float w_gun = 0.0f;
+                    float w_axe = 0.0f;
+                    for (uint32_t wi = 0; wi < mv->count; wi++) {
+                        uint32_t idx = mv->start + wi;
+                        if (idx >= src->num_weights)
+                            break;
+                        int jn = (int)src->jointnums[idx];
+                        if (jn == q1_gun_joint)
+                            w_gun += src->weights[idx].bias;
+                        else if (jn == q1_axe_joint)
+                            w_axe += src->weights[idx].bias;
+                    }
+                    if (w_gun > 0.5f)
+                        vcat[vi] = 1;
+                    else if (w_axe > 0.5f)
+                        vcat[vi] = 2;
+                }
+
+                uint32_t tri_counts[3] = { 0, 0, 0 };
+                uint32_t num_tris = src->num_indices / 3;
+                for (uint32_t ti = 0; ti < num_tris; ti++) {
+                    uint8_t c0 = vcat[src->indices[ti * 3 + 0]];
+                    uint8_t c1 = vcat[src->indices[ti * 3 + 1]];
+                    uint8_t c2 = vcat[src->indices[ti * 3 + 2]];
+                    uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
+                                (c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
+                    tri_counts[b]++;
+                }
+
+                if (tri_counts[0] > 0 && tri_counts[1] > 0) {
+                    uint32_t num_out = (tri_counts[2] > 0) ? 3u : 2u;
+                    md5_mesh_t *old_meshes = mdl->meshes;
+                    md5_mesh_t *split = MD5_CpuMalloc(num_out * sizeof(mdl->meshes[0]));
+                    uint32_t cur[3] = { 0, 0, 0 };
+
+                    for (uint32_t m = 0; m < num_out; m++) {
+                        split[m] = *src;
+                        split[m].num_indices = tri_counts[m] * 3u;
+                        split[m].indices = MD5_GpuMallocIndices(split[m].num_indices * sizeof(split[m].indices[0]));
+                    }
+                    for (uint32_t ti = 0; ti < num_tris; ti++) {
+                        uint16_t i0 = src->indices[ti * 3 + 0];
+                        uint16_t i1 = src->indices[ti * 3 + 1];
+                        uint16_t i2 = src->indices[ti * 3 + 2];
+                        uint8_t c0 = vcat[i0], c1 = vcat[i1], c2 = vcat[i2];
+                        uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
+                                    (num_out > 2u && c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
+                        split[b].indices[cur[b]++] = i0;
+                        split[b].indices[cur[b]++] = i1;
+                        split[b].indices[cur[b]++] = i2;
+                    }
+
+                    mdl->meshes = split;
+                    mdl->num_meshes = num_out;
+                    if (gl_static.use_gpu_lerp)
+                        Z_Free(old_meshes);
+                }
+                free(vcat);
             }
         }
     }

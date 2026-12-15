@@ -1081,6 +1081,7 @@ static void write_normal_transform(sizebuf_t *buf);
 static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
   const bool shadow = false;
   const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
+  const bool gpu_item_colorize = (ext_bits & GLSEXT_GPU_ITEM_COLORIZE) != 0;
   const bool player_rim = (ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0;
   const bool player_outline = (ext_bits & GLSEXT_PLAYER_OUTLINE) != 0;
 
@@ -1114,15 +1115,15 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_world_pos;)
-  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_norm;)
 
   if (bits & GLS_MESH_SHADE)
     write_shadedot(buf);
 
-  if (player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     write_normal_transform(buf);
 
   GLSF("void main() {\n");
@@ -1161,11 +1162,11 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   if (bits & GLS_MESH_SHELL)
     GLSL(out_pos += out_norm * u_shellscale;)
 
-  if (player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
+  if (gpu_item_colorize || player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
     GLSL(vec4 world_pos = m_model * vec4(out_pos, 1.0);)
-    if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+    if (gpu_item_colorize || player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
       GLSL(v_world_pos = world_pos.xyz;)
-    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+    if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
       GLSL(v_norm = transform_normal(out_norm);)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
     if (player_outline) {
@@ -1246,6 +1247,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   const bool instanced = (ext_bits & GLSEXT_INSTANCED_MESH) != 0;
   const bool envmap = !instanced && ((ext_bits & GLSEXT_MESH_ENVMAP) != 0);
   const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
+  const bool gpu_item_colorize = !instanced && ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) != 0);
   const bool player_rim = !instanced && ((ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0);
   const bool player_outline = !instanced && ((ext_bits & GLSEXT_PLAYER_OUTLINE) != 0);
 
@@ -1278,12 +1280,12 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_world_pos;)
-  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(out vec3 v_norm;)
 
-  if (envmap || player_rim || player_outline ||
+  if (envmap || gpu_item_colorize || player_rim || player_outline ||
       (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     write_getnormal(buf);
 
@@ -1300,7 +1302,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (envmap || player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
+  if (envmap || gpu_item_colorize || player_rim || player_outline || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
     if (instanced) {
       GLSL(vec3 transform_normal_mat(vec3 normal, mat4 mat) {
         vec3 axis_x = mat[0].xyz;
@@ -1406,7 +1408,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   }
 
   if (bits & GLS_MESH_LERP) {
-    if (envmap || player_rim || player_outline ||
+    if (envmap || gpu_item_colorize || player_rim || player_outline ||
         (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 old_norm = get_normal(a_old_pos.w);
            vec3 new_norm = get_normal(a_new_pos.w);
@@ -1428,10 +1430,10 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
         GLSL(v_color = u_color;)
     }
 
-    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
+    if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(v_norm = transform_normal(norm);)
   } else {
-    if (envmap || player_rim || player_outline ||
+    if (envmap || gpu_item_colorize || player_rim || player_outline ||
         (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 norm = get_normal(a_new_pos.w);)
 
@@ -1447,7 +1449,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
         GLSL(v_color = u_color;)
     }
 
-    if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
+    if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(v_norm = transform_normal(norm);)
   }
 
@@ -1467,9 +1469,9 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
          v_tc = vec2(rx / max(m, 1e-4) + 0.5, 0.5 - ry / max(m, 1e-4));)
   }
 
-  if (player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))) {
+  if (gpu_item_colorize || player_rim || player_outline || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))) {
     GLSL(vec4 world_pos = m_model * vec4(pos, 1.0);)
-    if (player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
+    if (gpu_item_colorize || player_rim || (bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(v_world_pos = world_pos.xyz;)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
     if (player_outline) {
@@ -1858,14 +1860,17 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool warp_world_fs =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  const bool gpu_item_colorize =
+      ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) != 0) &&
+      ((bits & GLS_MESH_ANY) != 0);
   const bool player_rim =
       ((ext_bits & GLSEXT_PLAYER_RIMLIGHT) != 0) &&
       ((bits & GLS_MESH_ANY) != 0);
   if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
-      warp_world_fs || player_rim)
+      warp_world_fs || gpu_item_colorize || player_rim)
     GLSL(in vec3 v_world_pos;)
 
-  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(in vec3 v_norm;)
 
   const bool pbr_mat =
@@ -3370,7 +3375,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_BLOOM_GENERATE)
     GLSL(vec4 bloom = vec4(0.0);)
 
-  if (player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if (gpu_item_colorize || player_rim || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     GLSL(float nlen2 = dot(v_norm, v_norm);
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
@@ -3699,12 +3704,43 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          diffuse.rgb *= v_color.a;)
 
   if (bits & GLS_ITEM_COLORIZE) {
-    GLSL(float lum = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));)
-    GLSL(vec3 shaded = lum * v_color.rgb;)
-    GLSL(diffuse = vec4(shaded, diffuse.a * v_color.a);)
-  } else if ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) && (bits & GLS_MESH_ANY)) {
-    GLSL(float lum = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));)
-    GLSL(diffuse.rgb = mix(diffuse.rgb, lum * u_colorize.rgb, clamp(diffuse.a * u_colorize.a, 0.0, 1.0));)
+    GLSL(bool pv_lin = (u_hdr_out_params.x > 0.5);
+         vec3 pv_base_srgb = pv_lin ? pow(max(diffuse.rgb, vec3(0.0)), vec3(1.0 / 2.2)) : clamp(diffuse.rgb, vec3(0.0), vec3(1.0));
+         float pv_lum = dot(pv_base_srgb, vec3(0.2126, 0.7152, 0.0722));
+         float pv_tone = smoothstep(0.06, 0.94, sqrt(clamp(pv_lum, 0.0, 1.0)));
+         float pv_detail = mix(0.36, 1.32, pv_tone);
+         float pv_spec = clamp((pv_detail - 1.06) * 0.25, 0.0, 1.0);
+         vec3 pv_srgb = clamp(v_color.rgb * pv_detail + vec3(pv_spec * 0.10), vec3(0.0), vec3(1.0));
+         vec3 pv_col = pv_lin ? pow(max(pv_srgb, vec3(0.0)), vec3(2.2)) : pv_srgb;
+         diffuse = vec4(pv_col, diffuse.a * v_color.a);)
+  } else if (gpu_item_colorize) {
+    GLSL(bool pv_lin = (u_hdr_out_params.x > 0.5);
+         vec3 pv_base_srgb = pv_lin ? pow(max(diffuse.rgb, vec3(0.0)), vec3(1.0 / 2.2)) : clamp(diffuse.rgb, vec3(0.0), vec3(1.0));
+         float pv_lum = dot(pv_base_srgb, vec3(0.2126, 0.7152, 0.0722));
+         float pv_tone = smoothstep(0.06, 0.94, sqrt(clamp(pv_lum, 0.0, 1.0)));
+         float pv_detail = mix(0.36, 1.32, pv_tone);
+         vec3 pv_vdir = u_vieworg.xyz - v_world_pos;
+         float pv_vlen = length(pv_vdir);
+         pv_vdir = (pv_vlen > 1e-5) ? (pv_vdir / pv_vlen) : vec3(0.0, 0.0, 1.0);
+         vec3 pv_up_ref = (abs(pv_vdir.z) < 0.99) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+         vec3 pv_right = normalize(cross(pv_up_ref, pv_vdir));
+         vec3 pv_up = cross(pv_vdir, pv_right);
+         vec3 pv_key = normalize(pv_right * 0.28 + pv_up * 0.62 + pv_vdir * 0.73);
+         float pv_form = mix(0.84, 1.12, 0.5 + 0.5 * dot(frag_normal, pv_key));
+         float pv_shade = pv_detail * pv_form;
+         float pv_spec = clamp((pv_shade - 1.06) * 0.25, 0.0, 1.0);
+         vec3 pv_tinted = clamp(u_colorize.rgb * pv_shade + vec3(pv_spec * 0.10), vec3(0.0), vec3(1.0));
+         float pv_w = clamp(u_colorize.a * diffuse.a, 0.0, 1.0);
+         vec3 pv_albedo_srgb = mix(pv_base_srgb, pv_tinted, pv_w);
+         vec3 pv_albedo = pv_lin ? pow(max(pv_albedo_srgb, vec3(0.0)), vec3(2.2)) : pv_albedo_srgb;
+         vec3 pv_raw_l = max(color.rgb, vec3(0.0));
+         float pv_luma = dot(pv_raw_l, vec3(0.2126, 0.7152, 0.0722));
+         vec3 pv_neut_l = mix(pv_raw_l, vec3(pv_luma), 0.65 * pv_w);
+         float pv_floor = pv_lin ? 0.172 : 0.45;
+         vec3 pv_eff_l = mix(pv_raw_l, max(pv_neut_l, vec3(pv_floor)), pv_w);
+         pv_eff_l = mix(pv_eff_l, pv_eff_l / (vec3(1.0) + max(pv_eff_l - vec3(1.25), vec3(0.0)) * 0.45), pv_w);
+         diffuse.rgb = pv_albedo * pv_eff_l;
+         diffuse.a *= color.a;)
   } else if (!(bits & GLS_TEXTURE_REPLACE)) {
     if (!(bits & GLS_ITEM_COLORIZE_BASE)) {
       if (pbr_mat && (bits & GLS_MESH_ANY)) {
@@ -4537,10 +4573,6 @@ static glStateBits_t shader_normalize_bits(glStateBits_t key) {
 
 static void shader_use_program_key(glProgramKey_t pkey) {
   pkey.core_bits = shader_normalize_bits(pkey.core_bits);
-  if ((pkey.ext_bits & GLSEXT_GPU_ITEM_COLORIZE) &&
-      !(pkey.core_bits & GLS_LIGHTMAP_ENABLE)) {
-    pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
-  }
   if (pkey.ext_bits & (GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE)) {
     if (!(pkey.core_bits & GLS_MESH_ANY)) {
       pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE);

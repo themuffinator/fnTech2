@@ -2255,6 +2255,10 @@ static bool GL_Shadow_DrawSkeletalCasterGpu(int caster_index,
     qglTexBuffer(GL_TEXTURE_BUFFER, GL_R8UI, alias_model->buffers[0]);
   }
   for (int mesh_index = 0; mesh_index < skel_model->num_meshes; mesh_index++) {
+    if ((mesh_index < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(mesh_index))) ||
+        (mesh_index < 16 && (ent->hidden_mesh_mask & (1u << mesh_index)))) {
+      continue;
+    }
     const md5_mesh_t *mesh = &skel_model->meshes[mesh_index];
     if (mesh->num_indices < 3 || mesh->num_verts <= 0) {
       continue;
@@ -2317,6 +2321,10 @@ static bool GL_Shadow_DrawSkeletalCasterCpu(const entity_t *ent,
   }
 
   for (int mesh_index = 0; mesh_index < skel_model->num_meshes; mesh_index++) {
+    if ((mesh_index < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(mesh_index))) ||
+        (mesh_index < 16 && (ent->hidden_mesh_mask & (1u << mesh_index)))) {
+      continue;
+    }
     const md5_mesh_t *mesh = &skel_model->meshes[mesh_index];
     if (!mesh->vertices || !mesh->indices || !mesh->weights ||
         !mesh->jointnums || mesh->num_indices < 3) {

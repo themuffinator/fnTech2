@@ -39,6 +39,9 @@ version.
 #define Q1_MAX_META_MODELS  512
 #define Q1_MAX_GROUP_SUB    64
 
+#define Q1_FRAME_FLAG_AXE   BIT(0)
+#define Q1_FRAME_FLAG_DEATH BIT(1)
+
 typedef struct {
     int     first_flat;
     int     count;
@@ -52,6 +55,11 @@ typedef struct {
     q1_group_range_t    *pose_groups;
     int                 num_skin_groups;
     q1_group_range_t    *skin_groups;
+    int                 num_flat_frames;
+    uint8_t             *frame_flags;
+    bool                has_weapon_submeshes;
+    int8_t              gun_mesh_index;
+    int8_t              axe_mesh_index;
     int                 skin_w;
     int                 skin_h;
     int                 num_indexed_skins;
@@ -80,6 +88,7 @@ void Q1_ModelMeta_Clear(void)
     for (int i = 0; i < q1_num_meta; i++) {
         Z_Freep(&q1_meta[i].pose_groups);
         Z_Freep(&q1_meta[i].skin_groups);
+        Z_Freep(&q1_meta[i].frame_flags);
         Q1_ModelMeta_FreeSkins(&q1_meta[i]);
     }
     memset(q1_meta, 0, sizeof(q1_meta));
@@ -95,9 +104,14 @@ static q1_model_meta_t *Q1_ModelMeta_FindOrAlloc(const char *name)
         if (!FS_pathcmp(q1_meta[i].name, name)) {
             Z_Freep(&q1_meta[i].pose_groups);
             Z_Freep(&q1_meta[i].skin_groups);
+            Z_Freep(&q1_meta[i].frame_flags);
             Q1_ModelMeta_FreeSkins(&q1_meta[i]);
             q1_meta[i].num_pose_groups = 0;
             q1_meta[i].num_skin_groups = 0;
+            q1_meta[i].num_flat_frames = 0;
+            q1_meta[i].has_weapon_submeshes = false;
+            q1_meta[i].gun_mesh_index = -1;
+            q1_meta[i].axe_mesh_index = -1;
             return &q1_meta[i];
         }
     }
@@ -106,6 +120,8 @@ static q1_model_meta_t *Q1_ModelMeta_FindOrAlloc(const char *name)
     }
     q1_model_meta_t *m = &q1_meta[q1_num_meta++];
     memset(m, 0, sizeof(*m));
+    m->gun_mesh_index = -1;
+    m->axe_mesh_index = -1;
     Q_strlcpy(m->name, name, sizeof(m->name));
     return m;
 }
@@ -171,6 +187,328 @@ int Q1_ModelMeta_ResolveSkin(const char *model_name, int skin, float time)
         return max(0, skin);
     }
     return Q1_ResolveGroup(m->skin_groups, m->num_skin_groups, skin, time);
+}
+
+bool Q1_ModelMeta_HasWeaponSubmeshes(const char *model_name, int *out_gun_mesh, int *out_axe_mesh)
+{
+    const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
+    if (!m || !m->has_weapon_submeshes) {
+        if (out_gun_mesh) *out_gun_mesh = -1;
+        if (out_axe_mesh) *out_axe_mesh = -1;
+        return false;
+    }
+    if (out_gun_mesh) *out_gun_mesh = m->gun_mesh_index;
+    if (out_axe_mesh) *out_axe_mesh = m->axe_mesh_index;
+    return true;
+}
+
+bool Q1_ModelMeta_IsAxeFrame(const char *model_name, int flat_frame)
+{
+    const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
+    if (!m || !m->frame_flags || flat_frame < 0 || flat_frame >= m->num_flat_frames) {
+        return false;
+    }
+    return (m->frame_flags[flat_frame] & Q1_FRAME_FLAG_AXE) != 0;
+}
+
+bool Q1_ModelMeta_IsDeathFrame(const char *model_name, int flat_frame)
+{
+    const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
+    if (!m || !m->frame_flags || flat_frame < 0 || flat_frame >= m->num_flat_frames) {
+        return false;
+    }
+    return (m->frame_flags[flat_frame] & Q1_FRAME_FLAG_DEATH) != 0;
+}
+
+static uint8_t Q1_ClassifyFrameNameFlags(const byte *raw_name16)
+{
+    char fname[17];
+    memcpy(fname, raw_name16, 16);
+    fname[16] = '\0';
+    if (!Q_strncasecmp(fname, "death", 5) || !Q_strncasecmp(fname, "axdeth", 6)) {
+        return Q1_FRAME_FLAG_DEATH;
+    }
+    if (!Q_strncasecmp(fname, "ax", 2)) {
+        return Q1_FRAME_FLAG_AXE;
+    }
+    return 0;
+}
+
+static bool Q1_IsWeaponSplitPlayerPath(const char *path, bool *out_is_playham)
+{
+    if (out_is_playham) {
+        *out_is_playham = false;
+    }
+    if (!path || !path[0]) {
+        return false;
+    }
+    const char *base = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+        }
+    }
+    if (!Q_stricmp(base, "player.mdl")) {
+        return true;
+    }
+    if (!Q_stricmp(base, "playham.mdl")) {
+        if (out_is_playham) {
+            *out_is_playham = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+static int Q1_UF_Find(int *parent, int x)
+{
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+static void Q1_UF_Union(int *parent, int a, int b)
+{
+    a = Q1_UF_Find(parent, a);
+    b = Q1_UF_Find(parent, b);
+    if (a != b) {
+        parent[b] = a;
+    }
+}
+
+static q1_baked_skin_t *Q1_CloneBakedSkins(const q1_baked_skin_t *src, uint32_t num_skins)
+{
+    q1_baked_skin_t *dst = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)num_skins);
+    for (uint32_t s = 0; s < num_skins; s++) {
+        const size_t px_bytes = (size_t)src[s].width * (size_t)src[s].height * 4u;
+        dst[s].width = src[s].width;
+        dst[s].height = src[s].height;
+        dst[s].transparent = src[s].transparent;
+        if (src[s].rgba && px_bytes > 0) {
+            dst[s].rgba = Z_Malloc(px_bytes);
+            memcpy(dst[s].rgba, src[s].rgba, px_bytes);
+        }
+        if (src[s].glow_rgba && px_bytes > 0) {
+            dst[s].glow_rgba = Z_Malloc(px_bytes);
+            memcpy(dst[s].glow_rgba, src[s].glow_rgba, px_bytes);
+        }
+    }
+    return dst;
+}
+
+/* Split Q1 progs/player.mdl (Body/Gun/Axe) or Hipnotic progs/playham.mdl (Body/Hammer)
+ * into separate submeshes by connected-component topology so held weapons can be shaded
+ * independently without modifying the player body or breaking NetQuake wire compatibility. */
+static bool Q1_TrySplitPlayerWeaponMeshes(const char *path,
+                                          int num_raw_verts,
+                                          uint32_t out_num_verts,
+                                          int numtris,
+                                          uint32_t total_frames,
+                                          uint32_t total_skins,
+                                          const uint32_t *src_vert,
+                                          const uint32_t *indices,
+                                          const vec3_t *positions,
+                                          const vec3_t *normals,
+                                          const vec2_t *tcoords,
+                                          const q1_baked_skin_t *skins,
+                                          const uint8_t *frame_flags,
+                                          q1_baked_alias_t *out,
+                                          int8_t *out_gun_mesh,
+                                          int8_t *out_axe_mesh)
+{
+    bool is_playham = false;
+    if (!Q1_IsWeaponSplitPlayerPath(path, &is_playham) ||
+        num_raw_verts <= 0 || numtris <= 0 || total_frames == 0 || !src_vert) {
+        return false;
+    }
+
+    int *parent = Z_Malloc(sizeof(int) * (size_t)num_raw_verts);
+    for (int v = 0; v < num_raw_verts; v++) {
+        parent[v] = v;
+    }
+    for (int t = 0; t < numtris; t++) {
+        uint32_t a = src_vert[indices[t * 3 + 0]];
+        uint32_t b = src_vert[indices[t * 3 + 1]];
+        uint32_t c = src_vert[indices[t * 3 + 2]];
+        if (a < (uint32_t)num_raw_verts && b < (uint32_t)num_raw_verts && c < (uint32_t)num_raw_verts) {
+            Q1_UF_Union(parent, (int)a, (int)b);
+            Q1_UF_Union(parent, (int)b, (int)c);
+        }
+    }
+
+    int *comp_vert_count = Z_Mallocz(sizeof(int) * (size_t)num_raw_verts);
+    int body_root = -1;
+    int body_verts = 0;
+    for (int v = 0; v < num_raw_verts; v++) {
+        int r = Q1_UF_Find(parent, v);
+        comp_vert_count[r]++;
+        if (comp_vert_count[r] > body_verts) {
+            body_verts = comp_vert_count[r];
+            body_root = r;
+        }
+    }
+
+    /* Reference frames for classifying Gun vs Axe vs Muzzle flash */
+    uint32_t axe_ref = 0;
+    uint32_t gun_ref = 0;
+    bool have_axe_ref = false;
+    bool have_gun_ref = false;
+    if (!is_playham && frame_flags) {
+        for (uint32_t f = 0; f < total_frames; f++) {
+            if (!have_axe_ref && (frame_flags[f] & Q1_FRAME_FLAG_AXE)) {
+                axe_ref = f;
+                have_axe_ref = true;
+            }
+            if (!have_gun_ref && !(frame_flags[f] & (Q1_FRAME_FLAG_AXE | Q1_FRAME_FLAG_DEATH))) {
+                gun_ref = f;
+                have_gun_ref = true;
+            }
+            if (have_axe_ref && have_gun_ref) {
+                break;
+            }
+        }
+    }
+    if (!is_playham && (!have_axe_ref || !have_gun_ref)) {
+        Z_Free(parent);
+        Z_Free(comp_vert_count);
+        return false;
+    }
+
+    int8_t *comp_bucket = Z_Mallocz(sizeof(int8_t) * (size_t)num_raw_verts);
+    vec3_t *mins_a = Z_Malloc(sizeof(vec3_t) * (size_t)num_raw_verts);
+    vec3_t *maxs_a = Z_Malloc(sizeof(vec3_t) * (size_t)num_raw_verts);
+    vec3_t *mins_g = Z_Malloc(sizeof(vec3_t) * (size_t)num_raw_verts);
+    vec3_t *maxs_g = Z_Malloc(sizeof(vec3_t) * (size_t)num_raw_verts);
+    for (int v = 0; v < num_raw_verts; v++) {
+        ClearBounds(mins_a[v], maxs_a[v]);
+        ClearBounds(mins_g[v], maxs_g[v]);
+    }
+
+    const size_t base_a = (size_t)axe_ref * (size_t)out_num_verts;
+    const size_t base_g = (size_t)gun_ref * (size_t)out_num_verts;
+    for (int v = 0; v < num_raw_verts; v++) {
+        int r = Q1_UF_Find(parent, v);
+        AddPointToBounds(positions[base_a + (size_t)v], mins_a[r], maxs_a[r]);
+        AddPointToBounds(positions[base_g + (size_t)v], mins_g[r], maxs_g[r]);
+    }
+
+    for (int r = 0; r < num_raw_verts; r++) {
+        if (comp_vert_count[r] <= 0 || r == body_root) {
+            continue;
+        }
+        if (is_playham) {
+            /* In Hipnotic playham.mdl frame 0 (hamrun1), the held Mjolnir hammer
+             * sits out front (center X > 6), while the slung back gun is at X < 0. */
+            float cx = 0.5f * (mins_g[r][0] + maxs_g[r][0]);
+            if (cx > 6.0f) {
+                comp_bucket[r] = 1;
+            }
+        } else {
+            vec3_t sa, sg;
+            VectorSubtract(maxs_a[r], mins_a[r], sa);
+            VectorSubtract(maxs_g[r], mins_g[r], sg);
+            float diag_a = VectorLength(sa);
+            float diag_g = VectorLength(sg);
+            float cx_g = 0.5f * (mins_g[r][0] + maxs_g[r][0]);
+
+            if (diag_a < 10.0f && diag_g < 10.0f) {
+                /* Collapsed muzzle-flash component: keep attached to body */
+                comp_bucket[r] = 0;
+            } else if (diag_a >= 10.0f && diag_a > diag_g * 2.0f) {
+                /* Extended during axe frames, collapsed during gun frames -> Axe */
+                comp_bucket[r] = 2;
+            } else if (diag_g >= 10.0f && cx_g > 0.0f) {
+                /* Extended in front during gun frames -> Gun */
+                comp_bucket[r] = 1;
+            }
+        }
+    }
+
+    Z_Free(mins_a);
+    Z_Free(maxs_a);
+    Z_Free(mins_g);
+    Z_Free(maxs_g);
+
+    uint32_t tri_counts[3] = { 0, 0, 0 };
+    uint8_t *tri_bucket = Z_Malloc((size_t)numtris);
+    for (int t = 0; t < numtris; t++) {
+        uint32_t rv = src_vert[indices[t * 3 + 0]];
+        int8_t b = (rv < (uint32_t)num_raw_verts) ? comp_bucket[Q1_UF_Find(parent, (int)rv)] : 0;
+        if (b < 0 || b > 2) b = 0;
+        tri_bucket[t] = (uint8_t)b;
+        tri_counts[b]++;
+    }
+
+    Z_Free(parent);
+    Z_Free(comp_vert_count);
+    Z_Free(comp_bucket);
+
+    if (tri_counts[0] == 0 || tri_counts[1] == 0) {
+        Z_Free(tri_bucket);
+        return false;
+    }
+
+    const uint32_t num_out_meshes = (tri_counts[2] > 0) ? 3u : 2u;
+    q1_baked_mesh_t *meshes = Z_Mallocz(sizeof(q1_baked_mesh_t) * num_out_meshes);
+    uint32_t *vremap = Z_Malloc(sizeof(uint32_t) * (size_t)out_num_verts);
+
+    for (uint32_t m = 0; m < num_out_meshes; m++) {
+        for (uint32_t v = 0; v < out_num_verts; v++) {
+            vremap[v] = UINT32_MAX;
+        }
+        uint32_t sub_verts = 0;
+        for (int t = 0; t < numtris; t++) {
+            if (tri_bucket[t] != m) continue;
+            for (int k = 0; k < 3; k++) {
+                uint32_t ov = indices[t * 3 + k];
+                if (vremap[ov] == UINT32_MAX) {
+                    vremap[ov] = sub_verts++;
+                }
+            }
+        }
+
+        q1_baked_mesh_t *dm = &meshes[m];
+        dm->num_verts = sub_verts;
+        dm->num_tris = tri_counts[m];
+        dm->num_skins = total_skins;
+        dm->positions = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames * (size_t)sub_verts);
+        dm->normals   = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames * (size_t)sub_verts);
+        dm->tcoords   = Z_Malloc(sizeof(vec2_t) * (size_t)sub_verts);
+        dm->indices   = Z_Malloc(sizeof(uint32_t) * (size_t)tri_counts[m] * 3u);
+        dm->skins     = Q1_CloneBakedSkins(skins, total_skins);
+
+        for (uint32_t ov = 0; ov < out_num_verts; ov++) {
+            uint32_t nv = vremap[ov];
+            if (nv == UINT32_MAX) continue;
+            dm->tcoords[nv][0] = tcoords[ov][0];
+            dm->tcoords[nv][1] = tcoords[ov][1];
+            for (uint32_t f = 0; f < total_frames; f++) {
+                const size_t sidx = (size_t)f * (size_t)out_num_verts + ov;
+                const size_t didx = (size_t)f * (size_t)sub_verts + nv;
+                VectorCopy(positions[sidx], dm->positions[didx]);
+                VectorCopy(normals[sidx], dm->normals[didx]);
+            }
+        }
+
+        uint32_t icur = 0;
+        for (int t = 0; t < numtris; t++) {
+            if (tri_bucket[t] != m) continue;
+            dm->indices[icur++] = vremap[indices[t * 3 + 0]];
+            dm->indices[icur++] = vremap[indices[t * 3 + 1]];
+            dm->indices[icur++] = vremap[indices[t * 3 + 2]];
+        }
+    }
+
+    Z_Free(vremap);
+    Z_Free(tri_bucket);
+
+    out->num_meshes = num_out_meshes;
+    out->meshes = meshes;
+    if (out_gun_mesh) *out_gun_mesh = 1;
+    if (out_axe_mesh) *out_axe_mesh = (num_out_meshes > 2u) ? 2 : -1;
+    return true;
 }
 
 bool Q1_BuildTranslatedModelSkin(const char *model_name, int skin_index,
@@ -365,6 +703,7 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
     uint32_t total_frames = 0;
     q1_group_range_t *pose_groups = Z_Mallocz(sizeof(q1_group_range_t) * (size_t)numframes);
     const byte **frame_vert_ptrs = NULL;
+    uint8_t *frame_flags = NULL;
     uint32_t frame_cap = 0;
     const size_t frame_verts_bytes = (size_t)numverts * 4;
 
@@ -381,7 +720,9 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             if (total_frames >= frame_cap) {
                 frame_cap = frame_cap ? frame_cap * 2 : 32;
                 frame_vert_ptrs = Z_Realloc(frame_vert_ptrs, sizeof(const byte *) * frame_cap);
+                frame_flags = Z_Realloc(frame_flags, sizeof(uint8_t) * frame_cap);
             }
+            frame_flags[total_frames] = Q1_ClassifyFrameNameFlags(raw + pos + 8);
             frame_vert_ptrs[total_frames++] = raw + pos + 24;
             pos += 24 + frame_verts_bytes;
         } else {
@@ -404,7 +745,9 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
                 if (total_frames >= frame_cap) {
                     frame_cap = frame_cap ? frame_cap * 2 : 32;
                     frame_vert_ptrs = Z_Realloc(frame_vert_ptrs, sizeof(const byte *) * frame_cap);
+                    frame_flags = Z_Realloc(frame_flags, sizeof(uint8_t) * frame_cap);
                 }
+                frame_flags[total_frames] = Q1_ClassifyFrameNameFlags(raw + pos + 8);
                 frame_vert_ptrs[total_frames++] = raw + pos + 24;
                 pos += 24 + frame_verts_bytes;
             }
@@ -560,7 +903,6 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         VectorCopy(maxs, fmaxs[f]);
         fradius[f] = RadiusFromBounds(mins, maxs);
     }
-    Z_Free(src_vert);
 
     // Unpack embedded skins (Q1 opaque or MF_HOLEY index-255 alpha-test, or Hexen II T7G1/T4A4/Holey)
     q1_baked_skin_t *skins = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)total_skins);
@@ -593,7 +935,32 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         }
     }
 
-    // Record metadata for frame/skin groups, flags, and indexed skins (for #57 player color translation)
+    bool split_weapon_meshes = false;
+    int8_t gun_mesh_idx = -1;
+    int8_t axe_mesh_idx = -1;
+    if (!is_rapo && Q1_TrySplitPlayerWeaponMeshes(path, numverts, out_num_verts, numtris,
+                                                  total_frames, total_skins, src_vert, indices,
+                                                  positions, normals, tcoords, skins, frame_flags,
+                                                  out, &gun_mesh_idx, &axe_mesh_idx)) {
+        split_weapon_meshes = true;
+        Z_Free(positions);
+        Z_Free(normals);
+        Z_Free(tcoords);
+        Z_Free(indices);
+        for (uint32_t s = 0; s < total_skins; s++) {
+            Z_Freep(&skins[s].rgba);
+            Z_Freep(&skins[s].glow_rgba);
+        }
+        Z_Free(skins);
+        positions = NULL;
+        normals = NULL;
+        tcoords = NULL;
+        indices = NULL;
+        skins = NULL;
+    }
+    Z_Free(src_vert);
+
+    // Record metadata for frame/skin groups, flags, weapon submeshes, and indexed skins (for #57 player color translation)
     if (path && path[0]) {
         q1_model_meta_t *meta = Q1_ModelMeta_FindOrAlloc(path);
         if (meta) {
@@ -602,8 +969,14 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             meta->pose_groups = pose_groups;
             meta->num_skin_groups = numskins;
             meta->skin_groups = skin_groups;
+            meta->num_flat_frames = (int)total_frames;
+            meta->frame_flags = frame_flags;
+            meta->has_weapon_submeshes = split_weapon_meshes;
+            meta->gun_mesh_index = gun_mesh_idx;
+            meta->axe_mesh_index = axe_mesh_idx;
             pose_groups = NULL;
             skin_groups = NULL;
+            frame_flags = NULL;
 
             if (!is_rapo && total_skins > 0 && skin_bytes > 0 && skin_bytes <= (2048u * 2048u)) {
                 meta->indexed_skins = Z_Mallocz(sizeof(byte *) * (size_t)total_skins);
@@ -620,21 +993,24 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
 
     Z_Free(pose_groups);
     Z_Free(skin_groups);
+    Z_Free(frame_flags);
     Z_Free(skin_ptrs);
     Z_Free(frame_vert_ptrs);
 
     out->num_frames = total_frames;
-    out->num_meshes = 1;
     out->mdl_flags = mdl_flags;
-    out->meshes = Z_Mallocz(sizeof(q1_baked_mesh_t));
-    out->meshes[0].num_verts = out_num_verts;
-    out->meshes[0].num_tris = (uint32_t)numtris;
-    out->meshes[0].num_skins = total_skins;
-    out->meshes[0].positions = positions;
-    out->meshes[0].normals = normals;
-    out->meshes[0].tcoords = tcoords;
-    out->meshes[0].indices = indices;
-    out->meshes[0].skins = skins;
+    if (!split_weapon_meshes) {
+        out->num_meshes = 1;
+        out->meshes = Z_Mallocz(sizeof(q1_baked_mesh_t));
+        out->meshes[0].num_verts = out_num_verts;
+        out->meshes[0].num_tris = (uint32_t)numtris;
+        out->meshes[0].num_skins = total_skins;
+        out->meshes[0].positions = positions;
+        out->meshes[0].normals = normals;
+        out->meshes[0].tcoords = tcoords;
+        out->meshes[0].indices = indices;
+        out->meshes[0].skins = skins;
+    }
     out->frame_mins = fmins;
     out->frame_maxs = fmaxs;
     out->frame_radius = fradius;
@@ -643,6 +1019,7 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
 fail_frames:
     Z_Free(pose_groups);
     Z_Free(frame_vert_ptrs);
+    Z_Free(frame_flags);
 fail_skins:
     Z_Free(skin_groups);
     Z_Free(skin_ptrs);

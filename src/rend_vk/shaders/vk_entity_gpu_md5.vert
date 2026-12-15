@@ -60,6 +60,7 @@ layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
+layout(location = 14) flat out vec4 out_colorize;
 
 vec3 rotate_by_joint(vec3 value, md5_joint_t joint) {
     return vec3(dot(value, joint.axis0.xyz),
@@ -67,9 +68,15 @@ vec3 rotate_by_joint(vec3 value, md5_joint_t joint) {
                 dot(value, joint.axis2.xyz));
 }
 
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE 256u
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE 512u
 #define VK_ENTITY_VERTEX_DOTSHADING 2097152u
 
 void main() {
+    const uint both_colorize =
+        VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    const bool single_pass_colorize = (in_flags & both_colorize) == both_colorize;
+
     vec3 local_pos = vec3(0.0);
     vec3 local_normal = vec3(0.0);
     for (uint i = 0u; i < in_weight_count; i++) {
@@ -80,7 +87,9 @@ void main() {
             (joint.pos_scale.xyz + joint.pos_scale.w * rotated_pos);
         local_normal += weight.pos_bias.w * rotate_by_joint(in_bind_normal, joint);
     }
-    local_pos += in_shell.x * local_normal;
+    if (!single_pass_colorize) {
+        local_pos += in_shell.x * local_normal;
+    }
 
     vec3 world_pos = in_origin +
         local_pos.x * in_scaled_axis0.xyz +
@@ -92,7 +101,7 @@ void main() {
         local_normal.z * in_normal_axis2.xyz);
 
     vec4 vert_color = in_color;
-    if ((in_flags & VK_ENTITY_VERTEX_DOTSHADING) != 0u) {
+    if (!single_pass_colorize && (in_flags & VK_ENTITY_VERTEX_DOTSHADING) != 0u) {
         float nlen = length(local_normal);
         vec3 unit_local = (nlen > 1e-5) ? (local_normal / nlen) : vec3(0.0, 0.0, 1.0);
         float d = dot(unit_local, in_shell.yzw);
@@ -116,4 +125,5 @@ void main() {
     out_flags = in_flags;
     out_world_pos = world_pos;
     out_normal = world_normal;
+    out_colorize = single_pass_colorize ? in_shell : vec4(0.0);
 }

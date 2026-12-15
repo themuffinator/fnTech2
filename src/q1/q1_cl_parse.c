@@ -22,6 +22,7 @@ version.
 #include "q1/q1_server.h"
 #include "client/client.h"
 #include "client/gamepad.h"
+#include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/cmd.h"
 #include "common/common.h"
@@ -1123,6 +1124,18 @@ static void Q1_CL_ParseStartSoundPacket(sizebuf_t *msg)
     }
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
+
+    /* Track remote player firing sounds for held-weapon shading in Q1/Q1RE */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) &&
+        ent >= 1 && ent <= Q1_MAX_SCOREBOARD &&
+        q1_cl.sound_names[sound_num][0]) {
+        pickup_visibility_family_t sfx_fam =
+            PickupVisibilityClassifyQ1Sound(q1_cl.sound_names[sound_num]);
+        if (sfx_fam != PICKUP_VISIBILITY_FAMILY_NONE) {
+            q1_cl.player_weapon_family[ent - 1] = (uint8_t)sfx_fam;
+        }
+    }
+
     if (q1_demo_seeking) return;
     qhandle_t sfx = q1_cl.sound_precache[sound_num];
     if (!sfx) return;

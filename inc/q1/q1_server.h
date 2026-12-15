@@ -408,6 +408,7 @@ bool Q1_IsRogue(void);
 /* Client command execution & BSP lookup helpers */
 void Q1_SV_ExecuteClientStringCmdDefault(const char *s);
 const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel);
+bool Q1_SV_GetPlayerWeaponInfo(int entnum, const char **out_weaponmodel, uint32_t *out_weapon_bits);
 
 /* Live Q1 mod switching & map metadata helpers (Q1-05) */
 void Q1_SV_PrepareGameSwitch(void);

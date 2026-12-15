@@ -36,6 +36,10 @@ static cvar_t   *cl_add_particles;
 static cvar_t   *cl_add_lights;
 static cvar_t   *cl_add_entities;
 static cvar_t   *cl_add_blend;
+cvar_t          *r_pickup_shading;
+cvar_t          *r_vwep_shading;
+cvar_t          *r_pickup_shading_strength;
+cvar_t          *r_vwep_shading_strength;
 static cvar_t   *cl_dlight_shadowlight_priority;
 static cvar_t   *cl_dlight_shadowlight_strict_pvs_priority;
 static cvar_t   *cl_dlight_sticky_ms;
@@ -1218,6 +1222,12 @@ void V_Init(void)
     /* REND-08: Competitive & accessibility player highlights + view shake scale */
     Cvar_Get("cl_viewShake", "1", CVAR_ARCHIVE);
     R_PlayerVis_RegisterCvars();
+
+    /* Multiplayer & readability colored pickups and held third-person weapons (q1/q1re/q2/q2re) */
+    r_pickup_shading = Cvar_Get("r_pickup_shading", "0", CVAR_ARCHIVE);
+    r_vwep_shading = Cvar_Get("r_vwep_shading", "0", CVAR_ARCHIVE);
+    r_pickup_shading_strength = Cvar_Get("r_pickup_shading_strength", "1.0", CVAR_ARCHIVE);
+    r_vwep_shading_strength = Cvar_Get("r_vwep_shading_strength", "1.0", CVAR_ARCHIVE);
 }
 
 void V_Shutdown(void)

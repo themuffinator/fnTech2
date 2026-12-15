@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/gamepad.h"
+#include "client/pickup_visibility.h"
 #include "sound/qal_hotplug.h"
 #include "kingpin_client.h"
 #include "client/heretic2_client.h"
@@ -873,6 +874,20 @@ static void CL_AddPacketEntities(void)
     R_PlayerVis_ReadSettings(&pv_settings);
     const int pv_maxclients = Q_clip(cl.maxclients, 0, MAX_CLIENTS);
     const bool pv_active = (pv_maxclients > 1) && R_PlayerVis_SettingsActive(&pv_settings);
+    const bool pickup_vis_profile = Com_GameIsQ2() || Com_GameIsQ2RE();
+    const bool pv_is_mp = (pv_maxclients > 1) ||
+        (Cvar_VariableInteger("sv_running") != 0 &&
+         (Cvar_VariableInteger("deathmatch") > 0 || Cvar_VariableInteger("coop") > 0));
+    const float pickup_shade_strength = r_pickup_shading_strength
+        ? Q_clipf(r_pickup_shading_strength->value, 0.0f, 1.0f) : 1.0f;
+    const float vwep_shade_strength = r_vwep_shading_strength
+        ? Q_clipf(r_vwep_shading_strength->value, 0.0f, 1.0f) : 1.0f;
+    const bool pickup_shading_active = pickup_vis_profile && r_pickup_shading &&
+        PickupVisibilityModeActive(r_pickup_shading->integer, pv_is_mp) &&
+        pickup_shade_strength > 0.0f;
+    const bool vwep_shading_active = pickup_vis_profile && r_vwep_shading &&
+        PickupVisibilityModeActive(r_vwep_shading->integer, pv_is_mp) &&
+        vwep_shade_strength > 0.0f;
     r_player_vis_game_mode_t pv_mode = R_PLAYERVIS_MODE_FFA;
     bool pv_spectating = false;
     bool pv_free_flight = false;
@@ -1387,9 +1402,35 @@ static void CL_AddPacketEntities(void)
             }
         }
 
+        /* Pickup item visibility colorization (Q2/Q2RE): single-pass lit shading on
+         * opaque non-player item pickups, respecting EF_ROTATE on dual-use trap/nuke. */
+        bool pickup_colorized = false;
+        if (pickup_shading_active &&
+            s1->number > max(pv_maxclients, 1) &&
+            s1->modelindex != MODELINDEX_PLAYER &&
+            (unsigned)s1->modelindex < MAX_MODELS &&
+            !(ent.flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_SHELL_MASK |
+                           RF_WEAPONMODEL | RF_VIEWERMODEL | RF_BEAM | RF_TRACKER))) {
+            pickup_visibility_family_t fam =
+                (pickup_visibility_family_t)cl.model_pickup_family[s1->modelindex];
+            if (fam != PICKUP_VISIBILITY_FAMILY_NONE &&
+                (!cl.model_pickup_requires_rotate[s1->modelindex] || (effects & EF_ROTATE))) {
+                uint8_t col[4];
+                if (PickupVisibilityColorRGBA8(fam, pickup_shade_strength, col)) {
+                    ent.flags |= RF_ITEM_COLORIZE;
+                    ent.rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+                    pickup_colorized = true;
+                }
+            }
+        }
+
         // add to refresh list
         V_AddEntity(&ent);
         R_PlayerVis_ClearEntity(&ent);
+        if (pickup_colorized) {
+            ent.flags &= ~RF_ITEM_COLORIZE;
+            ent.rgba = COLOR_WHITE;
+        }
 
         // color shells generate a separate entity for the main model
         if (effects & EF_COLOR_SHELL) {
@@ -1434,16 +1475,19 @@ static void CL_AddPacketEntities(void)
 
         // duplicate for linked models
         if (!Com_GameIsHeretic2() && s1->modelindex2) {
-            if (s1->modelindex2 == MODELINDEX_PLAYER) {
+            int raw_vwep_i = 0;
+            bool is_player_vwep = (s1->modelindex2 == MODELINDEX_PLAYER);
+            if (is_player_vwep) {
                 // custom weapon
                 if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
                     player_skinnum_t unpacked = { .skinnum = s1->skinnum };
                     ci = &cl.clientinfo[unpacked.client_num];
-                    i = unpacked.vwep_index;
+                    raw_vwep_i = unpacked.vwep_index;
                 } else {
                     ci = &cl.clientinfo[s1->skinnum & 0xff];
-                    i = (s1->skinnum >> 8); // 0 is default weapon model
+                    raw_vwep_i = (s1->skinnum >> 8) & 0xff; // 0 is default weapon model
                 }
+                i = raw_vwep_i;
                 if (i < 0 || i > cl.numWeaponModels - 1)
                     i = 0;
                 ent.model = ci->weaponmodel[i];
@@ -1465,6 +1509,20 @@ static void CL_AddPacketEntities(void)
             if (renderfx & RF_MIRRORMODEL)
                 ent.flags |= RF_MIRRORMODEL;
 
+            if (vwep_shading_active && is_player_vwep && ent.model &&
+                raw_vwep_i > 0 && raw_vwep_i < cl.numWeaponPickupFamilies &&
+                !(ent.flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_SHELL_MASK |
+                               RF_VIEWERMODEL | RF_WEAPONMODEL | RF_TRACKER))) {
+                pickup_visibility_family_t wfam =
+                    (pickup_visibility_family_t)cl.weapon_pickup_family[raw_vwep_i];
+                uint8_t col[4];
+                if (wfam != PICKUP_VISIBILITY_FAMILY_NONE &&
+                    PickupVisibilityColorRGBA8(wfam, vwep_shade_strength, col)) {
+                    ent.flags |= RF_ITEM_COLORIZE;
+                    ent.rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+                }
+            }
+
             if (pv_resolved.active)
                 R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
 
@@ -1474,6 +1532,7 @@ static void CL_AddPacketEntities(void)
             //PGM - make sure these get reset.
             ent.flags = custom_flags;
             ent.alpha = custom_alpha;
+            ent.rgba = COLOR_WHITE;
         }
 
         if (!Com_GameIsHeretic2() && s1->modelindex3) {

@@ -1233,7 +1233,7 @@ static void bind_skel_arrays(const md5_mesh_t *mesh)
     GL_ArrayBits(GLA_MESH_LERP | GLA_NORMAL);
 }
 
-static void draw_skeleton_mesh(const md5_model_t *model, const md5_mesh_t *mesh, const md5_joint_t *skel)
+static void draw_skeleton_mesh(const md5_model_t *model, const md5_mesh_t *mesh, const md5_joint_t *skel, int mesh_index)
 {
     if (buffer)
         bind_skel_arrays(mesh);
@@ -1246,7 +1246,7 @@ static void draw_skeleton_mesh(const md5_model_t *model, const md5_mesh_t *mesh,
 
     draw_alias_mesh(mesh->indices, mesh->num_indices,
                     mesh->tcoords, mesh->num_verts,
-                    model->skins, model->num_skins, -1);
+                    model->skins, model->num_skins, mesh_index);
 }
 
 static void draw_alias_skeleton(const md5_model_t *model)
@@ -1279,8 +1279,12 @@ static void draw_alias_skeleton(const md5_model_t *model)
         meshbits |=  GLS_MESH_MD5 | GLS_MESH_LERP;
     }
 
-    for (int i = 0; i < model->num_meshes; i++)
-        draw_skeleton_mesh(model, &model->meshes[i], skel);
+    for (int i = 0; i < model->num_meshes; i++) {
+        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (glr.ent->subobj_hide_mask & BIT(i))) ||
+            (i < 16 && (glr.ent->hidden_mesh_mask & (1u << i))))
+            continue;
+        draw_skeleton_mesh(model, &model->meshes[i], skel, i);
+    }
 }
 
 #endif  // USE_MD5

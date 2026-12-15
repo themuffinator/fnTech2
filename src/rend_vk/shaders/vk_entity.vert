@@ -29,7 +29,10 @@ layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
+layout(location = 14) flat out vec4 out_colorize;
 
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE 256u
+#define VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE 512u
 #define VK_ENTITY_VERTEX_OUTLINE_SHELL 4194304u
 
 void main() {
@@ -64,4 +67,14 @@ void main() {
     out_flags = in_flags;
     out_world_pos = in_pos;
     out_normal = in_normal;
+    const uint both_colorize =
+        VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    if ((in_flags & both_colorize) == both_colorize) {
+        uint p0 = uint(in_lm_uv.x + 0.5);
+        uint p1 = uint(in_lm_uv.y + 0.5);
+        out_colorize = vec4(float(p0 & 255u), float((p0 >> 8u) & 255u),
+                            float(p1 & 255u), float((p1 >> 8u) & 255u)) * (1.0 / 255.0);
+    } else {
+        out_colorize = vec4(0.0);
+    }
 }

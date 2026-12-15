@@ -1527,6 +1527,30 @@ const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel)
     return NULL;
 }
 
+bool Q1_SV_GetPlayerWeaponInfo(int entnum, const char **out_weaponmodel, uint32_t *out_weapon_bits)
+{
+    if (out_weaponmodel) *out_weaponmodel = NULL;
+    if (out_weapon_bits) *out_weapon_bits = 0;
+
+    if (!q1_sv.active || !q1_pr.progs || entnum < 1 ||
+        entnum > q1_svs.maxclients || entnum >= q1_sv.num_edicts) {
+        return false;
+    }
+
+    const q1_edict_t *ed = Q1_EDICT_NUM(entnum);
+    if (!ed || ed->free || ed->v.health <= 0.0f) {
+        return false;
+    }
+
+    if (out_weaponmodel) {
+        *out_weaponmodel = Q1_PR_GetString(ed->v.weaponmodel);
+    }
+    if (out_weapon_bits) {
+        *out_weapon_bits = (ed->v.weapon > 0.0f) ? (uint32_t)ed->v.weapon : 0u;
+    }
+    return true;
+}
+
 static bool Q1_SV_CheatsAllowed(void)
 {
     if (q1_sv_cheats) {

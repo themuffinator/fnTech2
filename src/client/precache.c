@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "client/pickup_visibility.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
@@ -459,6 +460,73 @@ void CL_RegisterBspModels(void)
     }
 }
 
+static void CL_UpdateModelPickupVisibility(int model_index, const char *name)
+{
+    if (model_index < 0 || model_index >= MAX_MODELS) {
+        return;
+    }
+    if (!name || !name[0] || name[0] == '#' || name[0] == '*') {
+        cl.model_pickup_family[model_index] = PICKUP_VISIBILITY_FAMILY_NONE;
+        cl.model_pickup_requires_rotate[model_index] = false;
+        return;
+    }
+    if (!Com_GameIsQ2() && !Com_GameIsQ2RE()) {
+        cl.model_pickup_family[model_index] = PICKUP_VISIBILITY_FAMILY_NONE;
+        cl.model_pickup_requires_rotate[model_index] = false;
+        return;
+    }
+    cl.model_pickup_family[model_index] = (uint8_t)PickupVisibilityClassifyModelForGame(
+        PICKUP_VISIBILITY_GAME_Q2, name, 0, true);
+    cl.model_pickup_requires_rotate[model_index] = PickupVisibilityRequiresRotate(
+        PICKUP_VISIBILITY_GAME_Q2, name);
+}
+
+static void CL_RefreshWeaponPickupFamilies(void)
+{
+    memset(cl.weapon_pickup_family, 0, sizeof(cl.weapon_pickup_family));
+    cl.numWeaponPickupFamilies = 1; // slot 0 is generic weapon.md2 -> NONE
+
+    if (!Com_GameIsQ2() && !Com_GameIsQ2RE()) {
+        return;
+    }
+
+    for (int i = 2; i < cl.csr.max_models; i++) {
+        const char *name = cl.configstrings[cl.csr.models + i];
+        if (!name[0] && i != MODELINDEX_PLAYER) {
+            break;
+        }
+        if (name[0] != '#') {
+            continue;
+        }
+        cl.weapon_pickup_family[cl.numWeaponPickupFamilies++] =
+            (uint8_t)PickupVisibilityClassifyVwepForGame(PICKUP_VISIBILITY_GAME_Q2, name + 1);
+        if (cl.numWeaponPickupFamilies == MAX_CLIENTWEAPONMODELS) {
+            break;
+        }
+    }
+}
+
+void CL_RefreshPickupVisibilityCaches(void)
+{
+    memset(cl.model_pickup_family, 0, sizeof(cl.model_pickup_family));
+    memset(cl.model_pickup_requires_rotate, 0, sizeof(cl.model_pickup_requires_rotate));
+
+    if (Com_GameIsQ2() || Com_GameIsQ2RE()) {
+        for (int i = 2; i < cl.csr.max_models && i < MAX_MODELS; i++) {
+            const char *name = cl.configstrings[cl.csr.models + i];
+            if (!name[0] && i != MODELINDEX_PLAYER) {
+                break;
+            }
+            if (name[0] == '#') {
+                continue;
+            }
+            CL_UpdateModelPickupVisibility(i, name);
+        }
+    }
+
+    CL_RefreshWeaponPickupFamilies();
+}
+
 /*
 =================
 CL_RegisterVWepModels
@@ -473,6 +541,10 @@ void CL_RegisterVWepModels(void)
 
     cl.numWeaponModels = 1;
     strcpy(cl.weaponModels[0], "weapon.md2");
+
+    // Always classify VWep weapon families even when cl_vwep is disabled so
+    // held-weapon shading can tint generic weapon.md2 accurately.
+    CL_RefreshWeaponPickupFamilies();
 
     // only default model when vwep is off
     if (!cl_vwep->integer) {
@@ -979,6 +1051,7 @@ void CL_PrepRefresh(void)
         }
         cl.model_draw[i] = R_RegisterModel(name);
     }
+    CL_RefreshPickupVisibilityCaches();
 
     CL_LoadState(LOAD_IMAGES);
     for (i = 1; i < cl.csr.max_images; i++) {
@@ -1130,11 +1203,16 @@ static void update_configstring(int index)
     if (index >= cl.csr.models + 2 && index < cl.csr.models + cl.csr.max_models) {
         int i = index - cl.csr.models;
 
+        if (*s == '#') {
+            CL_RefreshWeaponPickupFamilies();
+            return;
+        }
         cl.model_draw[i] = R_RegisterModel(s);
         if (*s == '*')
             cl.model_clip[i] = BSP_InlineModel(cl.bsp, s);
         else
             cl.model_clip[i] = NULL;
+        CL_UpdateModelPickupVisibility(i, s);
         return;
     }
 

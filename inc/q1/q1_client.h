@@ -263,6 +263,7 @@ typedef struct {
     int                 looptrack;
 
     q1_scoreboard_t     scores[Q1_MAX_SCOREBOARD];
+    uint8_t             player_weapon_family[Q1_MAX_SCOREBOARD];
 
     q1_cl_entity_t      *entities;
     int                 entities_cap;

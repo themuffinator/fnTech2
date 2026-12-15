@@ -157,6 +157,7 @@ layout(location = 3) flat in uint in_flags;
 layout(location = 4) in vec3 in_world_pos;
 layout(location = 5) in vec3 in_normal;
 layout(location = 13) noperspective in vec2 in_uv_affine;
+layout(location = 14) flat in vec4 in_colorize;
 
 layout(location = 0) out vec4 out_color;
 #ifdef VK_ENTITY_BLOOM_MRT
@@ -1370,33 +1371,26 @@ void main() {
             glow_emission *= texture_intensity * shadow_glowmap_tuning.x;
         }
     }
-    if ((in_flags & (VK_ENTITY_VERTEX_ITEM_COLORIZE |
-                     VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE)) != 0u) {
+    const uint both_colorize =
+        VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    const bool single_pass_colorize =
+        (in_flags & both_colorize) == both_colorize;
+    if (!single_pass_colorize && (in_flags & both_colorize) != 0u) {
         if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
             base.rgb *= texture_intensity;
         }
-        const uint both_colorize =
-            VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
-        if ((in_flags & both_colorize) == both_colorize) {
-            // Single-pass opaque item colorize: base+glow blended with luminance-tinted overlay.
-            float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
-            float oa = base.a * in_color.a;
-            out_color = vec4(mix(base.rgb + glow_emission, lum * in_color.rgb, oa), base.a);
-            float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
-    float orig_ent_alpha = out_color.a;
-#ifdef VK_ENTITY_OPAQUE_NO_DISCARD
-    if (r14_ssr.x > 0.5) {
-        out_color.a = ssr_mat_weight;
-    }
-#endif
-#ifdef VK_ENTITY_BLOOM_MRT
-            out_bloom = vec4(glow_emission * (fog_atten * (1.0 - oa)), orig_ent_alpha);
-#endif
-            return;
-        }
         if ((in_flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u) {
-            float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
-            out_color = vec4(lum * in_color.rgb, base.a * in_color.a);
+            bool pv_lin = (present_world.x > 0.5);
+            vec3 pv_base_srgb = pv_lin
+                ? pow(max(base.rgb, vec3(0.0)), vec3(1.0 / 2.2))
+                : clamp(base.rgb, vec3(0.0), vec3(1.0));
+            float pv_lum = dot(pv_base_srgb, vec3(0.2126, 0.7152, 0.0722));
+            float pv_tone = smoothstep(0.06, 0.94, sqrt(clamp(pv_lum, 0.0, 1.0)));
+            float pv_detail = mix(0.36, 1.32, pv_tone);
+            float pv_spec = clamp((pv_detail - 1.06) * 0.25, 0.0, 1.0);
+            vec3 pv_srgb = clamp(in_color.rgb * pv_detail + vec3(pv_spec * 0.10), vec3(0.0), vec3(1.0));
+            vec3 pv_col = pv_lin ? pow(max(pv_srgb, vec3(0.0)), vec3(2.2)) : pv_srgb;
+            out_color = vec4(pv_col, base.a * in_color.a);
         } else {
             // The base pass intentionally ignores entity lighting, tint and
             // alpha, matching GLS_ITEM_COLORIZE_BASE.
@@ -1694,8 +1688,41 @@ void main() {
         modulation = in_color.rgb;
     }
 
-    out_color = vec4(base.rgb * lighting * modulation,
-                     base.a * in_color.a);
+    if (single_pass_colorize) {
+        vec3 pv_base = ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u)
+            ? (base.rgb * texture_intensity)
+            : base.rgb;
+        bool pv_lin = (present_world.x > 0.5);
+        vec3 pv_base_srgb = pv_lin
+            ? pow(max(pv_base, vec3(0.0)), vec3(1.0 / 2.2))
+            : clamp(pv_base, vec3(0.0), vec3(1.0));
+        float pv_lum = dot(pv_base_srgb, vec3(0.2126, 0.7152, 0.0722));
+        float pv_tone = smoothstep(0.06, 0.94, sqrt(clamp(pv_lum, 0.0, 1.0)));
+        float pv_detail = mix(0.36, 1.32, pv_tone);
+        vec3 pv_vdir = view_origin.xyz - in_world_pos;
+        float pv_vlen = length(pv_vdir);
+        pv_vdir = (pv_vlen > 1e-5) ? (pv_vdir / pv_vlen) : vec3(0.0, 0.0, 1.0);
+        vec3 pv_up_ref = (abs(pv_vdir.z) < 0.99) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 pv_right = normalize(cross(pv_up_ref, pv_vdir));
+        vec3 pv_up = cross(pv_vdir, pv_right);
+        vec3 pv_key = normalize(pv_right * 0.28 + pv_up * 0.62 + pv_vdir * 0.73);
+        float pv_form = mix(0.84, 1.12, 0.5 + 0.5 * dot(safe_normal(in_normal), pv_key));
+        float pv_shade = pv_detail * pv_form;
+        float pv_spec = clamp((pv_shade - 1.06) * 0.25, 0.0, 1.0);
+        vec3 pv_tinted = clamp(in_colorize.rgb * pv_shade + vec3(pv_spec * 0.10), vec3(0.0), vec3(1.0));
+        float pv_w = clamp(in_colorize.a * base.a, 0.0, 1.0);
+        vec3 pv_albedo_srgb = mix(pv_base_srgb, pv_tinted, pv_w);
+        vec3 pv_albedo = pv_lin ? pow(max(pv_albedo_srgb, vec3(0.0)), vec3(2.2)) : pv_albedo_srgb;
+        vec3 pv_raw_l = max(lighting * modulation, vec3(0.0));
+        float pv_luma = dot(pv_raw_l, vec3(0.2126, 0.7152, 0.0722));
+        vec3 pv_neut_l = mix(pv_raw_l, vec3(pv_luma), 0.65 * pv_w);
+        float pv_floor = pv_lin ? 0.172 : 0.45;
+        vec3 pv_eff_l = mix(pv_raw_l, max(pv_neut_l, vec3(pv_floor)), pv_w);
+        pv_eff_l = mix(pv_eff_l, pv_eff_l / (vec3(1.0) + max(pv_eff_l - vec3(1.25), vec3(0.0)) * 0.45), pv_w);
+        out_color = vec4(pv_albedo * pv_eff_l, base.a * in_color.a);
+    } else {
+        out_color = vec4(base.rgb * lighting * modulation,
+                         base.a * in_color.a);
 #ifdef VK_ENTITY_PBR_ENABLED
     if (pbr_on && !fullbright) {
         bool scene_lin = (present_world.x > 0.5);
@@ -1786,6 +1813,7 @@ void main() {
 #endif
     if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
         out_color.rgb *= texture_intensity;
+    }
     }
     if (present_world.z >= 1.5 && !lightmapped) {
         float cel_steps = clamp(present_world.z, 2.0, 8.0);

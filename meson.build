@@ -237,6 +237,7 @@ client_src = [
   'src/client/mod_config.c',
   'src/client/newfx.c',
   'src/client/parse.c',
+  'src/client/pickup_visibility.c',
   'src/client/precache.c',
   'src/client/predict.c',
   'src/client/presets.c',
@@ -322,6 +323,7 @@ client_src = [
   'inc/client/input.h',
   'inc/client/input_policy.h',
   'inc/client/keys.h',
+  'inc/client/pickup_visibility.h',
   'inc/client/presets.h',
   'inc/client/ui.h',
   'inc/client/ui_modern.h',
@@ -1531,6 +1533,16 @@ if get_option('unit-tests')
     install: false,
   )
   test('q1_compat_tests', q1_compat_tests)
+
+  pickup_visibility_tests = executable('pickup_visibility_tests',
+    'tests/pickup_visibility_tests.c',
+    'src/client/pickup_visibility.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('pickup_visibility_tests', pickup_visibility_tests)
 
   heretic2_compat_tests = executable('heretic2_compat_tests',
     'tests/heretic2_compat_tests.c',

@@ -1492,8 +1492,17 @@ static bool VK_MD5_ParseMesh(vk_md5_t *out_md5, const char *source)
 
     VK_MD5_ParseExpect(&s, "joints");
     VK_MD5_ParseExpect(&s, "{");
+    int q1_gun_joint = -1;
+    int q1_axe_joint = -1;
     for (uint32_t i = 0; i < parsed.num_joints; i++) {
-        COM_SkipToken(&s); // name
+        const char *joint_name = COM_Parse(&s); // name
+        if (joint_name) {
+            if (!Q_stricmp(joint_name, "Gun")) {
+                q1_gun_joint = (int)i;
+            } else if (!Q_stricmp(joint_name, "Axe")) {
+                q1_axe_joint = (int)i;
+            }
+        }
         COM_SkipToken(&s); // parent
         VK_MD5_ParseVector(&s, base_joints[i].pos);
         VK_MD5_ParseVector(&s, base_joints[i].orient);
@@ -1727,6 +1736,103 @@ static bool VK_MD5_ParseMesh(vk_md5_t *out_md5, const char *source)
                     free(in_v);
                     free(in_i);
                 }
+            }
+        }
+    }
+
+    /* Split Q1RE progs/player.md5mesh into Body (0), Gun (1), and Axe (2) submeshes
+     * by dominant joint weight (>0.5 on "Gun"/"Axe") to match classic player.mdl submeshes. */
+    if (Com_GameUsesQ1Runtime() && parsed.num_meshes == 1u &&
+        (q1_gun_joint >= 0 || q1_axe_joint >= 0) && 3u <= VK_MD5_MAX_MESHES) {
+        vk_md5_mesh_t *src = &parsed.meshes[0];
+        if (src->num_verts > 0u && src->num_indices >= 3u && (src->num_indices % 3u) == 0u) {
+            uint8_t *vcat = calloc((size_t)src->num_verts, 1);
+            if (vcat) {
+                for (uint32_t vi = 0; vi < src->num_verts; vi++) {
+                    const vk_md5_vertex_t *mv = &src->vertices[vi];
+                    float w_gun = 0.0f;
+                    float w_axe = 0.0f;
+                    for (uint32_t wi = 0; wi < mv->count; wi++) {
+                        uint32_t idx = (uint32_t)mv->start + wi;
+                        if (idx >= src->num_weights) {
+                            break;
+                        }
+                        int jn = (int)src->jointnums[idx];
+                        if (jn == q1_gun_joint) {
+                            w_gun += src->weights[idx].bias;
+                        } else if (jn == q1_axe_joint) {
+                            w_axe += src->weights[idx].bias;
+                        }
+                    }
+                    if (w_gun > 0.5f) {
+                        vcat[vi] = 1;
+                    } else if (w_axe > 0.5f) {
+                        vcat[vi] = 2;
+                    }
+                }
+
+                uint32_t tri_counts[3] = { 0, 0, 0 };
+                uint32_t num_tris = src->num_indices / 3u;
+                for (uint32_t ti = 0; ti < num_tris; ti++) {
+                    uint8_t c0 = vcat[src->indices[ti * 3u + 0u]];
+                    uint8_t c1 = vcat[src->indices[ti * 3u + 1u]];
+                    uint8_t c2 = vcat[src->indices[ti * 3u + 2u]];
+                    uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
+                                (c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
+                    tri_counts[b]++;
+                }
+
+                if (tri_counts[0] > 0u && tri_counts[1] > 0u) {
+                    uint32_t num_out = (tri_counts[2] > 0u) ? 3u : 2u;
+                    vk_md5_mesh_t *split = VK_MD5_CallocArray(num_out, sizeof(*split),
+                                                              "MD5 split weapon meshes");
+                    uint32_t cur[3] = { 0, 0, 0 };
+
+                    for (uint32_t m = 0; m < num_out; m++) {
+                        vk_md5_mesh_t *dm = &split[m];
+                        dm->shader_image = src->shader_image;
+                        dm->num_verts = src->num_verts;
+                        dm->num_weights = src->num_weights;
+                        dm->num_indices = tri_counts[m] * 3u;
+
+                        dm->vertices = VK_MD5_CallocArray(dm->num_verts, sizeof(*dm->vertices),
+                                                          "MD5 split vertices");
+                        memcpy(dm->vertices, src->vertices, (size_t)dm->num_verts * sizeof(*dm->vertices));
+                        dm->tcoords = VK_MD5_CallocArray(dm->num_verts, sizeof(*dm->tcoords),
+                                                         "MD5 split tcoords");
+                        memcpy(dm->tcoords, src->tcoords, (size_t)dm->num_verts * sizeof(*dm->tcoords));
+                        dm->weights = VK_MD5_CallocArray(dm->num_weights, sizeof(*dm->weights),
+                                                         "MD5 split weights");
+                        memcpy(dm->weights, src->weights, (size_t)dm->num_weights * sizeof(*dm->weights));
+                        dm->jointnums = VK_MD5_CallocArray(dm->num_weights, sizeof(*dm->jointnums),
+                                                           "MD5 split jointnums");
+                        memcpy(dm->jointnums, src->jointnums, (size_t)dm->num_weights * sizeof(*dm->jointnums));
+                        dm->indices = VK_MD5_CallocArray(dm->num_indices, sizeof(*dm->indices),
+                                                         "MD5 split indices");
+                    }
+
+                    for (uint32_t ti = 0; ti < num_tris; ti++) {
+                        uint16_t i0 = src->indices[ti * 3u + 0u];
+                        uint16_t i1 = src->indices[ti * 3u + 1u];
+                        uint16_t i2 = src->indices[ti * 3u + 2u];
+                        uint8_t c0 = vcat[i0], c1 = vcat[i1], c2 = vcat[i2];
+                        uint8_t b = (c0 == 1 && c1 == 1 && c2 == 1) ? 1 :
+                                    (num_out > 2u && c0 == 2 && c1 == 2 && c2 == 2) ? 2 : 0;
+                        split[b].indices[cur[b]++] = i0;
+                        split[b].indices[cur[b]++] = i1;
+                        split[b].indices[cur[b]++] = i2;
+                    }
+
+                    free(src->vertices);
+                    free(src->tcoords);
+                    free(src->indices);
+                    free(src->weights);
+                    free(src->jointnums);
+                    free(parsed.meshes);
+                    parsed.meshes = split;
+                    parsed.num_meshes = num_out;
+                }
+                free(vcat);
             }
         }
     }
@@ -2013,9 +2119,24 @@ static bool VK_MD5_ParseAnim(vk_md5_t *md5, const char *source, const char *path
     return true;
 }
 
+static const vk_md2_t *VK_Entity_PrimaryAliasMesh(const vk_model_t *model)
+{
+    if (!model) {
+        return NULL;
+    }
+    if (model->type == VK_MODEL_MD2) {
+        return &model->md2;
+    }
+    if (model->type == VK_MODEL_MD3 && model->md3.num_meshes > 0 && model->md3.meshes) {
+        return &model->md3.meshes[0];
+    }
+    return NULL;
+}
+
 static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
 {
-    if (!model || model->type != VK_MODEL_MD2 || !vk_md5_load || !vk_md5_load->integer) {
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    if (!base_mesh || !vk_md5_load || !vk_md5_load->integer) {
         return false;
     }
 
@@ -2086,9 +2207,9 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
         return false;
     }
 
-    if (model->md2.num_frames && parsed.num_frames < model->md2.num_frames) {
+    if (base_mesh->num_frames && parsed.num_frames < base_mesh->num_frames) {
         Com_WPrintf("%s has fewer frames than %s (%u < %u); keeping original model\n",
-                    anim_path, model->name, parsed.num_frames, model->md2.num_frames);
+                    anim_path, model->name, parsed.num_frames, base_mesh->num_frames);
         VK_MD5_Free(&parsed);
         return false;
     }
@@ -2099,8 +2220,8 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     // Mirrors the GL renderer's MD5_LoadSkins: replacement skins live in an
     // "md5/" subdirectory next to the MD2 skin files they replace, or as
     // adjacent "<model>_<skin:02d>_00.lmp" files for Quake 1 Remaster MD5s.
-    if (q1_adjacent && model->md2.num_skins) {
-        replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
+    if (q1_adjacent && base_mesh->num_skins) {
+        replacement_skins = VK_Entity_CallocArray(base_mesh->num_skins,
                                                   sizeof(*replacement_skins),
                                                   "Q1 MD5 replacement skins");
         if (!replacement_skins) {
@@ -2108,7 +2229,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             return false;
         }
 
-        replacement_skin_count = model->md2.num_skins;
+        replacement_skin_count = base_mesh->num_skins;
         for (uint32_t i = 0; i < replacement_skin_count; i++) {
             char lmp_path[MAX_QPATH];
             Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02u_00.lmp", base_path, model_name, i);
@@ -2135,10 +2256,10 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             if (raw_lmp) {
                 FS_FreeFile(raw_lmp);
             }
-            replacement_skins[i] = hnd ? hnd : (model->md2.skins ? model->md2.skins[i] : 0);
+            replacement_skins[i] = hnd ? hnd : (base_mesh->skins ? base_mesh->skins[i] : 0);
         }
-    } else if (model->md2.num_skins && model->md2.skin_names) {
-        replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
+    } else if (base_mesh->num_skins && base_mesh->skin_names) {
+        replacement_skins = VK_Entity_CallocArray(base_mesh->num_skins,
                                                   sizeof(*replacement_skins),
                                                   "MD5 replacement skins");
         if (!replacement_skins) {
@@ -2146,12 +2267,12 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             return false;
         }
 
-        replacement_skin_count = model->md2.num_skins;
+        replacement_skin_count = base_mesh->num_skins;
         for (uint32_t i = 0; i < replacement_skin_count; i++) {
             char skin_name[MAX_QPATH];
             char skin_path[MAX_QPATH];
 
-            COM_SplitPath(model->md2.skin_names[i], skin_name, sizeof(skin_name),
+            COM_SplitPath(base_mesh->skin_names[i], skin_name, sizeof(skin_name),
                           skin_path, sizeof(skin_path), false);
             if (Q_strlcat(skin_path, "md5/", sizeof(skin_path)) < sizeof(skin_path) &&
                 Q_strlcat(skin_path, skin_name, sizeof(skin_path)) < sizeof(skin_path)) {
@@ -2313,7 +2434,8 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
     uint32_t oldframe = 0;
     float backlerp = 0.0f;
     float frontlerp = 1.0f;
-    uint32_t frame_count = model->md2.num_frames ? model->md2.num_frames : md5->num_frames;
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    uint32_t frame_count = (base_mesh && base_mesh->num_frames) ? base_mesh->num_frames : md5->num_frames;
     if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame, ent->oldframe,
                                           ent->backlerp,
                                           &frame, &oldframe, &backlerp, &frontlerp)) {
@@ -2356,9 +2478,23 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
                  ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
                   VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
-    if (!shell && (ent->flags & RF_ITEM_COLORIZE)) {
+    const bool cpu_item_colorize = !shell && (ent->flags & RF_ITEM_COLORIZE) != 0;
+    const float cpu_overlay_alpha = cpu_item_colorize
+        ? (ent->rgba.a * (1.0f / 255.0f)) * VK_Entity_Alpha(ent) : 0.0f;
+    const bool cpu_single_pass_colorize =
+        cpu_item_colorize && !(ent->flags & RF_TRANSLUCENT) &&
+        VK_Entity_Alpha(ent) >= 1.0f && cpu_overlay_alpha > 0.0f;
+    if (cpu_single_pass_colorize) {
+        flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    } else if (cpu_item_colorize) {
         flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
     }
+    const float cpu_col_p0 = cpu_single_pass_colorize
+        ? (float)((uint32_t)ent->rgba.r | ((uint32_t)ent->rgba.g << 8)) : 0.0f;
+    const float cpu_col_p1 = cpu_single_pass_colorize
+        ? (float)((uint32_t)ent->rgba.b |
+                  ((uint32_t)(uint8_t)Q_clipf(cpu_overlay_alpha * 255.0f + 0.5f, 0.0f, 255.0f) << 8))
+        : 0.0f;
     vk_entity.current_cel_line_width =
         VK_Entity_CelShadingLineWidth(ent, fd);
     if (vk_entity.current_cel_line_width > 0.0f) {
@@ -2367,6 +2503,10 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
     qhandle_t preferred_skin = VK_Entity_SelectMD5Skin(ent, md5);
 
     for (uint32_t i = 0; i < md5->num_meshes; i++) {
+        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+            (i < 16u && (ent->hidden_mesh_mask & (1u << i)))) {
+            continue;
+        }
         const vk_md5_mesh_t *mesh = &md5->meshes[i];
         if (!mesh->num_indices || !mesh->vertices || !mesh->indices || !mesh->tcoords ||
             !mesh->weights || !mesh->jointnums) {
@@ -2413,9 +2553,9 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
                                                    vertex->normal);
             vertex->uv[0] = mesh->tcoords[idx].st[0];
             vertex->uv[1] = mesh->tcoords[idx].st[1];
-            vertex->lm_uv[0] = 0.0f;
-            vertex->lm_uv[1] = 0.0f;
-            vertex->color = dotshade
+            vertex->lm_uv[0] = cpu_col_p0;
+            vertex->lm_uv[1] = cpu_col_p1;
+            vertex->color = (dotshade && !cpu_single_pass_colorize)
                 ? VK_Entity_ApplyDotShading(color, local_normal, shadedir).u32
                 : color.u32;
             vertex->flags = mesh_flags;
@@ -2506,7 +2646,7 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
 
         uint32_t mesh_vertex_count = vk_entity.vertex_count - mesh_first_vertex;
 
-        if (!shell && (ent->flags & RF_ITEM_COLORIZE) &&
+        if (!cpu_single_pass_colorize && !shell && (ent->flags & RF_ITEM_COLORIZE) &&
             !VK_Entity_EmitItemColorizeOverlay(
                 mesh_first_vertex, mesh_vertex_count,
                 set, ent, depth_hack, weapon_model)) {
@@ -2561,8 +2701,9 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
     uint32_t oldframe = 0;
     float backlerp = 0.0f;
     float frontlerp = 1.0f;
-    const uint32_t frame_count = model->md2.num_frames
-        ? model->md2.num_frames : md5->num_frames;
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    const uint32_t frame_count = (base_mesh && base_mesh->num_frames)
+        ? base_mesh->num_frames : md5->num_frames;
     if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame,
                                           ent->oldframe, ent->backlerp,
                                           &frame, &oldframe, &backlerp,
@@ -2655,6 +2796,10 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
     VK_Entity_BuildTransform(ent, &transform);
 
     for (uint32_t i = 0; i < md5->num_meshes; i++) {
+        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+            (i < 16u && (ent->hidden_mesh_mask & (1u << i)))) {
+            continue;
+        }
         const vk_md5_mesh_t *mesh = &md5->meshes[i];
         if (!mesh->gpu_ready || !mesh->num_verts || !mesh->num_indices) {
             return false;
@@ -2686,13 +2831,20 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
             VectorScale(transform.axis[axis], transform.inv_scale[axis],
                         instance->normal_axis[axis]);
         }
-        instance->shell[0] = shell_scale;
-        if (dotshading) {
-            instance->shell[1] = shadedir[0];
-            instance->shell[2] = shadedir[1];
-            instance->shell[3] = shadedir[2];
+        if (single_pass_colorize) {
+            instance->shell[0] = ent->rgba.r * (1.0f / 255.0f);
+            instance->shell[1] = ent->rgba.g * (1.0f / 255.0f);
+            instance->shell[2] = ent->rgba.b * (1.0f / 255.0f);
+            instance->shell[3] = overlay_alpha;
+        } else {
+            instance->shell[0] = shell_scale;
+            if (dotshading) {
+                instance->shell[1] = shadedir[0];
+                instance->shell[2] = shadedir[1];
+                instance->shell[3] = shadedir[2];
+            }
         }
-        instance->color = single_pass_colorize ? overlay_color.u32 : color.u32;
+        instance->color = color.u32;
         instance->flags = mesh_flags;
         vk_entity.md5_instance_count++;
 
@@ -7979,16 +8131,23 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
         VectorScale(transform.axis[axis], transform.inv_scale[axis],
                     instance->normal_axis[axis]);
     }
-    instance->shell[0] = shell_scale;
-    if (dotshading) {
-        instance->shell[1] = shadedir[0];
-        instance->shell[2] = shadedir[1];
-        instance->shell[3] = shadedir[2];
+    if (single_pass_colorize) {
+        instance->shell[0] = ent->rgba.r * (1.0f / 255.0f);
+        instance->shell[1] = ent->rgba.g * (1.0f / 255.0f);
+        instance->shell[2] = ent->rgba.b * (1.0f / 255.0f);
+        instance->shell[3] = overlay_alpha;
+    } else {
+        instance->shell[0] = shell_scale;
+        if (dotshading) {
+            instance->shell[1] = shadedir[0];
+            instance->shell[2] = shadedir[1];
+            instance->shell[3] = shadedir[2];
+        }
     }
     color_t overlay_color = COLOR_RGBA(
         ent->rgba.r, ent->rgba.g, ent->rgba.b,
         (uint8_t)Q_clipf(overlay_alpha * 255.0f + 0.5f, 0.0f, 255.0f));
-    instance->color = single_pass_colorize ? overlay_color.u32 : color.u32;
+    instance->color = color.u32;
     instance->flags = flags;
 
     vk_entity.md2_instance_count++;
@@ -8120,9 +8279,22 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                  ((rim_slot & VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK) <<
                   VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT);
     }
-    if (!shell && (ent->flags & RF_ITEM_COLORIZE)) {
+    const bool cpu_item_colorize = !shell && (ent->flags & RF_ITEM_COLORIZE) != 0;
+    const float cpu_overlay_alpha = cpu_item_colorize
+        ? (ent->rgba.a * (1.0f / 255.0f)) * VK_Entity_Alpha(ent) : 0.0f;
+    const bool cpu_single_pass_colorize =
+        cpu_item_colorize && !alpha && cpu_overlay_alpha > 0.0f;
+    if (cpu_single_pass_colorize) {
+        flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+    } else if (cpu_item_colorize) {
         flags |= VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
     }
+    const float cpu_col_p0 = cpu_single_pass_colorize
+        ? (float)((uint32_t)ent->rgba.r | ((uint32_t)ent->rgba.g << 8)) : 0.0f;
+    const float cpu_col_p1 = cpu_single_pass_colorize
+        ? (float)((uint32_t)ent->rgba.b |
+                  ((uint32_t)(uint8_t)Q_clipf(cpu_overlay_alpha * 255.0f + 0.5f, 0.0f, 255.0f) << 8))
+        : 0.0f;
     if (has_glowmap) {
         flags |= VK_ENTITY_VERTEX_GLOWMAP;
     }
@@ -8334,7 +8506,9 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             }
             tri[j].uv[0] = u;
             tri[j].uv[1] = v;
-            tri[j].color = dotshade
+            tri[j].lm_uv[0] = cpu_col_p0;
+            tri[j].lm_uv[1] = cpu_col_p1;
+            tri[j].color = (dotshade && !cpu_single_pass_colorize)
                 ? VK_Entity_ApplyDotShading(color, local_normal, shadedir).u32
                 : color.u32;
             tri[j].flags = flags;
@@ -8445,7 +8619,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
 
     uint32_t model_vertex_count = vk_entity.vertex_count - model_first_vertex;
 
-    if (!shell && (ent->flags & RF_ITEM_COLORIZE) &&
+    if (!cpu_single_pass_colorize && !shell && (ent->flags & RF_ITEM_COLORIZE) &&
         !VK_Entity_EmitItemColorizeOverlay(
             model_first_vertex, model_vertex_count,
             set, ent, depth_hack, weapon_model)) {
@@ -8604,7 +8778,8 @@ static bool VK_Entity_EmitShadowMD5(const entity_t *ent, const refdef_t *fd,
     uint32_t oldframe = 0;
     float backlerp = 0.0f;
     float frontlerp = 1.0f;
-    uint32_t frame_count = model->md2.num_frames ? model->md2.num_frames : md5->num_frames;
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    uint32_t frame_count = (base_mesh && base_mesh->num_frames) ? base_mesh->num_frames : md5->num_frames;
     if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame, ent->oldframe,
                                           ent->backlerp,
                                           &frame, &oldframe, &backlerp, &frontlerp)) {
@@ -8620,6 +8795,10 @@ static bool VK_Entity_EmitShadowMD5(const entity_t *ent, const refdef_t *fd,
     VK_Entity_BuildTransform(ent, &transform);
 
     for (uint32_t i = 0; i < md5->num_meshes; i++) {
+        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+            (i < 16u && (ent->hidden_mesh_mask & (1u << i)))) {
+            continue;
+        }
         const vk_md5_mesh_t *mesh = &md5->meshes[i];
         if (!mesh->num_indices || !mesh->vertices || !mesh->indices ||
             !mesh->weights || !mesh->jointnums) {
@@ -8765,13 +8944,15 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
         return true;
     }
 
-    if (model->type == VK_MODEL_MD2) {
+    if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
 #if USE_MD5
         if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
             return VK_Entity_EmitShadowMD5(ent, fd, model, emit, userdata);
         }
 #endif
-        return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2, emit, userdata);
+        if (model->type == VK_MODEL_MD2) {
+            return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2, emit, userdata);
+        }
     }
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
@@ -8962,7 +9143,7 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
         return false;
     }
 
-    if (model->type == VK_MODEL_MD2) {
+    if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
 #if USE_MD5
         if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
             const vk_md5_t *md5 = &model->md5;
@@ -8985,8 +9166,9 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
             uint32_t oldframe = 0;
             float backlerp = 0.0f;
             float frontlerp = 1.0f;
-            uint32_t frame_count = model->md2.num_frames
-                ? model->md2.num_frames : md5->num_frames;
+            const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+            uint32_t frame_count = (base_mesh && base_mesh->num_frames)
+                ? base_mesh->num_frames : md5->num_frames;
             if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame,
                                                   ent->oldframe, ent->backlerp,
                                                   &frame, &oldframe,
@@ -9014,6 +9196,10 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
             *out_joint_count = md5->num_joints;
             uint32_t count = 0;
             for (uint32_t m = 0; m < md5->num_meshes; m++) {
+                if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
+                    (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
+                    continue;
+                }
                 const vk_md5_mesh_t *mesh = &md5->meshes[m];
                 if (mesh->num_indices < 3) {
                     continue;
@@ -9028,15 +9214,17 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
             return true;
         }
 #endif
-        vk_shadow_gpu_mesh_t gm = {0};
-        if (!VK_Entity_ResolveGpuMd2Mesh(ent, fd, &model->md2, &gm,
-                                         &out_desc->frontlerp)) {
-            return false;
+        if (model->type == VK_MODEL_MD2) {
+            vk_shadow_gpu_mesh_t gm = {0};
+            if (!VK_Entity_ResolveGpuMd2Mesh(ent, fd, &model->md2, &gm,
+                                             &out_desc->frontlerp)) {
+                return false;
+            }
+            out_desc->kind = VK_SHADOW_GPU_CASTER_MD2;
+            out_desc->mesh_count = 1;
+            out_desc->meshes[0] = gm;
+            return true;
         }
-        out_desc->kind = VK_SHADOW_GPU_CASTER_MD2;
-        out_desc->mesh_count = 1;
-        out_desc->meshes[0] = gm;
-        return true;
     }
 
     if (model->type == VK_MODEL_MD3) {
@@ -9300,7 +9488,7 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                                  pb * transform.scaled_axis[axis][1];
         }
 
-        if (model->type == VK_MODEL_MD2) {
+        if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
 #if USE_MD5
             if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
                 const vk_md5_t *md5 = &model->md5;
@@ -9325,8 +9513,9 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                         uint32_t oldframe = 0;
                         float backlerp = 0.0f;
                         float frontlerp = 1.0f;
-                        const uint32_t frame_count = model->md2.num_frames
-                            ? model->md2.num_frames : md5->num_frames;
+                        const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+                        const uint32_t frame_count = (base_mesh && base_mesh->num_frames)
+                            ? base_mesh->num_frames : md5->num_frames;
                         if (!VK_Entity_ResolveAnimationFrames(
                                 fd, frame_count, ent->frame, ent->oldframe,
                                 ent->backlerp, &frame, &oldframe, &backlerp,
@@ -9361,6 +9550,10 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                         return false;
                     }
                     for (uint32_t i = 0; i < md5->num_meshes; i++) {
+                        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+                            (i < 16u && (ent->hidden_mesh_mask & (1u << i)))) {
+                            continue;
+                        }
                         const vk_md5_mesh_t *mesh = &md5->meshes[i];
                         const uint32_t inst_idx = vk_entity.md5_instance_count++;
                         vk_md5_gpu_instance_t *inst =
@@ -9384,43 +9577,44 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                 }
             } else
 #endif
-            if (vk_entity.gpu_md2_available &&
+            if (model->type == VK_MODEL_MD2 &&
+                vk_entity.gpu_md2_available &&
                 vk_entity.pipeline_gpu_md2_planar_shadow &&
                 model->md2.gpu_ready) {
                 return VK_Entity_AddGpuPlanarShadowMd2Mesh(
                     ent, fd, &model->md2, proj_origin, proj_axis,
                     transform.axis, shadow_color, shadow_flags);
-            }
-        } else if (model->type == VK_MODEL_MD3 &&
-                   vk_entity.gpu_md2_available &&
-                   vk_entity.pipeline_gpu_md2_planar_shadow) {
-            vk_planar_shadow_ctx_t ctx = {
-                .plane = ground.plane,
-                .color = shadow_color,
-                .z_bias = z_bias,
-            };
-            for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
-                if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
-                    (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
-                    continue;
-                }
-                const vk_md2_t *mesh = &model->md3.meshes[m];
-                if (mesh->num_indices < 3 || !mesh->num_vertices) {
-                    continue;
-                }
-                if (mesh->gpu_ready) {
-                    if (!VK_Entity_AddGpuPlanarShadowMd2Mesh(
-                            ent, fd, mesh, proj_origin, proj_axis,
-                            transform.axis, shadow_color, shadow_flags)) {
+            } else if (model->type == VK_MODEL_MD3 &&
+                       vk_entity.gpu_md2_available &&
+                       vk_entity.pipeline_gpu_md2_planar_shadow) {
+                vk_planar_shadow_ctx_t ctx = {
+                    .plane = ground.plane,
+                    .color = shadow_color,
+                    .z_bias = z_bias,
+                };
+                for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+                    if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
+                        (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
+                        continue;
+                    }
+                    const vk_md2_t *mesh = &model->md3.meshes[m];
+                    if (mesh->num_indices < 3 || !mesh->num_vertices) {
+                        continue;
+                    }
+                    if (mesh->gpu_ready) {
+                        if (!VK_Entity_AddGpuPlanarShadowMd2Mesh(
+                                ent, fd, mesh, proj_origin, proj_axis,
+                                transform.axis, shadow_color, shadow_flags)) {
+                            return false;
+                        }
+                    } else if (!VK_Entity_EmitShadowAliasMesh(
+                                   ent, fd, mesh, VK_Entity_EmitPlanarShadowTri,
+                                   &ctx)) {
                         return false;
                     }
-                } else if (!VK_Entity_EmitShadowAliasMesh(
-                               ent, fd, mesh, VK_Entity_EmitPlanarShadowTri,
-                               &ctx)) {
-                    return false;
                 }
+                return true;
             }
-            return true;
         }
     }
 
@@ -9430,15 +9624,17 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         .z_bias = z_bias,
     };
 
-    if (model->type == VK_MODEL_MD2) {
+    if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
 #if USE_MD5
         if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
             return VK_Entity_EmitShadowMD5(ent, fd, model,
                                            VK_Entity_EmitPlanarShadowTri, &ctx);
         }
 #endif
-        return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2,
-                                             VK_Entity_EmitPlanarShadowTri, &ctx);
+        if (model->type == VK_MODEL_MD2) {
+            return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2,
+                                                 VK_Entity_EmitPlanarShadowTri, &ctx);
+        }
     }
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
@@ -14358,7 +14554,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
     }
 
 #if USE_MD5
-    if (slot->type == VK_MODEL_MD2) {
+    if (slot->type == VK_MODEL_MD2 ||
+        (slot->type == VK_MODEL_MD3 && slot->md3.num_meshes > 0)) {
         VK_Entity_LoadMD5Replacement(slot);
         if (slot->md5.loaded &&
             !VK_Entity_CreateMd5GpuResources(&slot->md5)) {
@@ -14594,7 +14791,7 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 free(heap_order);
                 return;
             }
-        } else if (model->type == VK_MODEL_MD2) {
+        } else if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
             vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_MESH;
 #if USE_MD5
             if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
@@ -14613,49 +14810,50 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 continue;
             }
 #endif
-            if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2, 0)) {
-                if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
-                                               weapon_model, 0)) {
-                    free(heap_order);
-                    return;
-                }
-            } else if (!VK_Entity_AddAliasMesh(ent, fd, &model->md2, depth_hack,
-                                               weapon_model, 0)) {
-                free(heap_order);
-                return;
-            }
-            if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
-                                           UINT32_MAX)) {
-                free(heap_order);
-                return;
-            }
-        } else if (model->type == VK_MODEL_MD3) {
-            vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_MESH;
-            for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
-                if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
-                    (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
-                    continue;
-                }
-                const vk_md2_t *mesh = &model->md3.meshes[m];
-                if (mesh->num_indices < 3 || !mesh->num_vertices) {
-                    continue;
-                }
-                if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh, (int)m)) {
-                    if (!VK_Entity_AddGpuAliasMesh(ent, fd, mesh, depth_hack,
-                                                   weapon_model, (int)m)) {
+            if (model->type == VK_MODEL_MD2) {
+                if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2, 0)) {
+                    if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
+                                                   weapon_model, 0)) {
                         free(heap_order);
                         return;
                     }
-                } else if (!VK_Entity_AddAliasMesh(ent, fd, mesh, depth_hack,
-                                                   weapon_model, (int)m)) {
+                } else if (!VK_Entity_AddAliasMesh(ent, fd, &model->md2, depth_hack,
+                                                   weapon_model, 0)) {
                     free(heap_order);
                     return;
                 }
-            }
-            if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
-                                           UINT32_MAX)) {
-                free(heap_order);
-                return;
+                if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
+                                               UINT32_MAX)) {
+                    free(heap_order);
+                    return;
+                }
+            } else {
+                for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+                    if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
+                        (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
+                        continue;
+                    }
+                    const vk_md2_t *mesh = &model->md3.meshes[m];
+                    if (mesh->num_indices < 3 || !mesh->num_vertices) {
+                        continue;
+                    }
+                    if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh, (int)m)) {
+                        if (!VK_Entity_AddGpuAliasMesh(ent, fd, mesh, depth_hack,
+                                                       weapon_model, (int)m)) {
+                            free(heap_order);
+                            return;
+                        }
+                    } else if (!VK_Entity_AddAliasMesh(ent, fd, mesh, depth_hack,
+                                                       weapon_model, (int)m)) {
+                        free(heap_order);
+                        return;
+                    }
+                }
+                if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
+                                               UINT32_MAX)) {
+                    free(heap_order);
+                    return;
+                }
             }
         }
     }

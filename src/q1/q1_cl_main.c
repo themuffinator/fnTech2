@@ -26,6 +26,7 @@ version.
 #include "renderer/player_visibility.h"
 #include "client/client.h"
 #include "client/gamepad.h"
+#include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/aspect.h"
 #include "common/cmd.h"
@@ -735,8 +736,10 @@ static void Q1_CL_ApplyPlayerSkins(entity_t *re, int slot, const char *model_nam
                 }
             }
             if (bound_submeshes > 0) {
-                /* Multi-mesh MD5: subobj_skins[] preserves per-submesh textures without global re->skin override */
-                re->skin = 0;
+                /* Single-skin MD5 (e.g. player_00_00.lmp split into Body/Gun/Axe submeshes):
+                 * propagate the translated skin via re->skin so all split submeshes share it.
+                 * Multi-skin MD5: subobj_skins[] preserves per-submesh textures without global override. */
+                re->skin = (bound_submeshes == 1) ? re->subobj_skins[0] : 0;
                 return;
             }
         }
@@ -814,6 +817,12 @@ void Q1_CL_ParseBeam(int model_slot, sizebuf_t *msg)
     qhandle_t model = (model_slot >= 0 && model_slot < 4) ? q1_cl.beam_models[model_slot] : 0;
     if (!model && model_slot == 3) {
         model = q1_cl.beam_models[1];
+    }
+
+    /* Track Thunderbolt beam owner for remote held-weapon shading in Q1/Q1RE */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) &&
+        model_slot == 1 && ent >= 1 && ent <= Q1_MAX_SCOREBOARD) {
+        q1_cl.player_weapon_family[ent - 1] = (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_PLASMA_BEAM;
     }
 
     for (int i = 0; i < Q1_MAX_BEAMS; i++) {
@@ -2201,6 +2210,121 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         r_player_vis_resolved_t resolved;
         if (R_PlayerVis_Resolve(&pv->settings, pv_class, target_team, &resolved)) {
             R_PlayerVis_ApplyToEntity(re, &resolved);
+        }
+    }
+
+    /* Colored pickups & third-person held weapons (Q1 / Q1RE only) */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) && !is_static && !is_bmodel &&
+        !(re->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_SHELL_MASK |
+                       RF_WEAPONMODEL | RF_VIEWERMODEL))) {
+        static cvar_t *cv_pickup_shading;
+        static cvar_t *cv_vwep_shading;
+        static cvar_t *cv_pickup_strength;
+        static cvar_t *cv_vwep_strength;
+        if (!cv_pickup_shading)  cv_pickup_shading  = Cvar_FindVar("r_pickup_shading");
+        if (!cv_vwep_shading)    cv_vwep_shading    = Cvar_FindVar("r_vwep_shading");
+        if (!cv_pickup_strength) cv_pickup_strength = Cvar_FindVar("r_pickup_shading_strength");
+        if (!cv_vwep_strength)   cv_vwep_strength   = Cvar_FindVar("r_vwep_shading_strength");
+
+        const bool q1_is_mp = (q1_cl.maxclients > 1) || (q1_cl.gametype == Q1_GAME_DEATHMATCH);
+        const float pickup_strength = cv_pickup_strength
+            ? Q_clipf(cv_pickup_strength->value, 0.0f, 1.0f) : 1.0f;
+        const float vwep_strength = cv_vwep_strength
+            ? Q_clipf(cv_vwep_strength->value, 0.0f, 1.0f) : 1.0f;
+        const bool pickup_on = cv_pickup_shading &&
+            PickupVisibilityModeActive(cv_pickup_shading->integer, q1_is_mp) &&
+            pickup_strength > 0.0f;
+        const bool vwep_on = cv_vwep_shading &&
+            PickupVisibilityModeActive(cv_vwep_shading->integer, q1_is_mp) &&
+            vwep_strength > 0.0f;
+
+        const bool is_live_player_slot = (ent_id >= 1 && ent_id <= q1_cl.maxclients);
+
+        if (pickup_on && !is_live_player_slot) {
+            pickup_visibility_family_t fam = PickupVisibilityClassifyModelForGame(
+                PICKUP_VISIBILITY_GAME_Q1, mname, (int)re->skinnum, true);
+            uint8_t col[4];
+            if (fam != PICKUP_VISIBILITY_FAMILY_NONE &&
+                PickupVisibilityColorRGBA8(fam, pickup_strength, col)) {
+                re->flags |= RF_ITEM_COLORIZE;
+                re->rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+            }
+        }
+
+        if (vwep_on) {
+            int gun_mesh = -1, axe_mesh = -1;
+            if (is_live_player_slot &&
+                Q1_ModelMeta_HasWeaponSubmeshes(mname, &gun_mesh, &axe_mesh)) {
+                if (Q1_ModelMeta_IsDeathFrame(mname, (int)re->frame)) {
+                    if (ent_id - 1 < Q1_MAX_SCOREBOARD) {
+                        q1_cl.player_weapon_family[ent_id - 1] =
+                            (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_SHOTGUN;
+                    }
+                } else {
+                    const bool is_axe = (axe_mesh >= 0) &&
+                        Q1_ModelMeta_IsAxeFrame(mname, (int)re->frame);
+                    const bool is_playham = (axe_mesh < 0 && strstr(mname, "playham") != NULL);
+                    pickup_visibility_family_t wfam = PICKUP_VISIBILITY_FAMILY_NONE;
+
+                    if (is_axe) {
+                        wfam = PICKUP_VISIBILITY_FAMILY_WEAPON_BLASTER;
+                    } else if (is_playham) {
+                        wfam = PICKUP_VISIBILITY_FAMILY_WEAPON_CHAINFIST;
+                    } else if (ent_id == q1_cl.viewentity) {
+                        if (q1_cl.viewmodel_index > 0 && q1_cl.viewmodel_index < Q1_MAX_MODELS) {
+                            wfam = PickupVisibilityClassifyVwepForGame(
+                                PICKUP_VISIBILITY_GAME_Q1,
+                                q1_cl.model_names[q1_cl.viewmodel_index]);
+                        }
+                        if (wfam == PICKUP_VISIBILITY_FAMILY_NONE) {
+                            wfam = PickupVisibilityClassifyQ1WeaponBits(
+                                (uint32_t)q1_cl.stats[Q1_STAT_ACTIVEWEAPON]);
+                        }
+                    } else {
+                        const char *sv_wmodel = NULL;
+                        uint32_t sv_wbits = 0;
+                        if (Q1_SV_GetPlayerWeaponInfo(ent_id, &sv_wmodel, &sv_wbits)) {
+                            wfam = PickupVisibilityClassifyVwepForGame(
+                                PICKUP_VISIBILITY_GAME_Q1, sv_wmodel);
+                            if (wfam == PICKUP_VISIBILITY_FAMILY_NONE) {
+                                wfam = PickupVisibilityClassifyQ1WeaponBits(sv_wbits);
+                            }
+                        } else if (ent_id - 1 < Q1_MAX_SCOREBOARD) {
+                            wfam = (pickup_visibility_family_t)q1_cl.player_weapon_family[ent_id - 1];
+                        }
+                    }
+
+                    const int weapon_mesh = is_axe ? axe_mesh : gun_mesh;
+                    uint8_t col[4];
+                    if (wfam != PICKUP_VISIBILITY_FAMILY_NONE &&
+                        weapon_mesh >= 0 && weapon_mesh < 16 &&
+                        PickupVisibilityColorRGBA8(wfam, vwep_strength, col)) {
+                        const int body_idx = (int)(re - q1_render_ents);
+                        entity_t *we = Q1_AllocRenderEntitySlot(out_count, max_ents);
+                        if (we) {
+                            re = &q1_render_ents[body_idx];
+                            *we = *re;
+                            re->hidden_mesh_mask |= (uint16_t)(1u << weapon_mesh);
+                            we->hidden_mesh_mask = (uint16_t)((~((uint32_t)1u << weapon_mesh)) & 0xFFFFu);
+                            we->flags |= RF_ITEM_COLORIZE;
+                            we->rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+                        }
+                    }
+                }
+            } else if (!(re->flags & RF_ITEM_COLORIZE)) {
+                /* External Q1 mod VWep attachment entities (progs/w_*.mdl, progs/vw_*.mdl) */
+                const char *base = COM_SkipPath(mname);
+                if (Q_strncasecmp(base, "v_", 2) != 0 && Q_strcasecmp(base, "playham.mdl") != 0) {
+                    pickup_visibility_family_t wfam =
+                        PickupVisibilityClassifyVwepForGame(PICKUP_VISIBILITY_GAME_Q1, mname);
+                    uint8_t col[4];
+                    if (wfam != PICKUP_VISIBILITY_FAMILY_NONE &&
+                        PickupVisibilityColorRGBA8(wfam, vwep_strength, col)) {
+                        re->flags |= RF_ITEM_COLORIZE;
+                        re->rgba = COLOR_RGBA(col[0], col[1], col[2], col[3]);
+                    }
+                }
+            }
         }
     }
 }
