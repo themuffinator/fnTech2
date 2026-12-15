@@ -326,8 +326,17 @@ void Q1_CL_RefreshLevelMusic(void)
         }
         return;
     }
-    int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1) ? q1_cls.forcetrack : q1_cl.cdtrack;
-    int ltrack = (q1_cl.looptrack > 0) ? q1_cl.looptrack : track;
+    bool demo_force = (q1_cls.demoplayback && q1_cls.forcetrack != -1);
+    if (!demo_force && q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
+        const char *ws_music = q1_cl.worldmodel->q1_data->worldspawn.music;
+        if (ws_music[0] && strcmp(ws_music, "0") != 0) {
+            if (OGG_PlayTrackByName(ws_music, true))
+                return;
+        }
+    }
+    int track = demo_force ? q1_cls.forcetrack : q1_cl.cdtrack;
+    int ltrack = demo_force ? q1_cls.forcetrack
+                            : ((q1_cl.looptrack > 0) ? q1_cl.looptrack : track);
     if (track > 0) {
         Q1_CL_PlayCDTrackLoop(track, ltrack);
     } else {

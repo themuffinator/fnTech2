@@ -157,6 +157,12 @@ void Q1_CL_ReloadMapMedia(void)
         }
     }
 
+    /* Apply modern Quake worldspawn "music" key if present (QuakeSpasm/Ironwail convention) */
+    if (!Com_GameIsHexen2Family() && q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
+        q1_cl.worldmodel->q1_data->worldspawn.music[0]) {
+        Q1_CL_RefreshLevelMusic();
+    }
+
     /* Apply SlopStudio RLIT lightstyle & atmosphere overrides for Quake / Hexen II */
     if (q1_cl.worldmodel && q1_cl.worldmodel->relight) {
         const bsp_relight_t *rl = q1_cl.worldmodel->relight;
@@ -2363,6 +2369,12 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_CDTRACK: {
             q1_cl.cdtrack = SZ_ReadByte(msg);
             q1_cl.looptrack = SZ_ReadByte(msg);
+            if (!Com_GameIsHexen2Family() && q1_cls.signon < Q1_SIGNONS &&
+                q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
+                q1_cl.worldmodel->q1_data->worldspawn.music[0]) {
+                Q1_CL_RefreshLevelMusic();
+                break;
+            }
             int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1)
                             ? q1_cls.forcetrack
                             : q1_cl.cdtrack;

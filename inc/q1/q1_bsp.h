@@ -94,6 +94,7 @@ typedef struct {
     bool        has_telealpha;
     float       telealpha;
     char        midi[64];
+    char        music[MAX_QPATH];
     int         cd_track;
     char        wad[256];
 } q1_worldspawn_meta_t;

@@ -1177,12 +1177,14 @@ static int test_megamap_bspx_lit2_and_visual_meta(void)
     CHECK(ws.has_slimealpha && fabsf(ws.slimealpha - 0.6f) < 1e-4f);
     CHECK(ws.has_telealpha && fabsf(ws.telealpha - 0.75f) < 1e-4f);
 
-    /* AD fog_density + fog_colour fallback */
+    /* AD fog_density + fog_colour fallback + modern worldspawn "music" key */
     const char *ad_ws2 =
         "{ \"classname\" \"worldspawn\" \"skyname\" \"nebula\" "
+        "\"music\" \"music/track180.ogg\" "
         "\"fog_density\" \"0.05\" \"fog_colour\" \"0.1 0.2 0.3\" }";
     Q1_BSP_ParseWorldspawnMeta(ad_ws2, &ws);
     CHECK(strcmp(ws.sky, "nebula") == 0);
+    CHECK(strcmp(ws.music, "music/track180.ogg") == 0);
     CHECK(ws.has_fog && fabsf(ws.fog_density - 0.05f) < 1e-4f);
     CHECK(fabsf(ws.fog_color[2] - 0.3f) < 1e-4f);
 

@@ -343,6 +343,8 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
             out->telealpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
         } else if (!Q_stricmp(key, "midi")) {
             Q_strlcpy(out->midi, val, sizeof(out->midi));
+        } else if (!Q_stricmp(key, "music")) {
+            Q_strlcpy(out->music, val, sizeof(out->music));
         } else if (!Q_stricmp(key, "cd")) {
             out->cd_track = atoi(val);
         } else if (!Q_stricmp(key, "wad") || !Q_stricmp(key, "_wad")) {
