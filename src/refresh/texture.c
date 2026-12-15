@@ -342,6 +342,7 @@ static void IMG_MipMap(byte *out, const byte *in, int width, int height)
 
 static bool gl_srgb_lut_ready = false;
 static float gl_srgb_to_lin_lut[256];
+static byte gl_lin_to_srgb_lut[4097];
 
 static void GL_EnsureSrgbLut(void)
 {
@@ -349,6 +350,10 @@ static void GL_EnsureSrgbLut(void)
         return;
     for (int i = 0; i < 256; i++)
         gl_srgb_to_lin_lut[i] = R_Hdr_SrgbToLinear((float)i * (1.0f / 255.0f));
+    for (int i = 0; i <= 4096; i++) {
+        int enc = (int)(R_Hdr_LinearToSrgb((float)i * (1.0f / 4096.0f)) * 255.0f + 0.5f);
+        gl_lin_to_srgb_lut[i] = (byte)Q_clip(enc, 0, 255);
+    }
     gl_srgb_lut_ready = true;
 }
 
@@ -365,8 +370,13 @@ static void IMG_MipMapSrgb(byte *out, const byte *in, int width, int height)
                                      gl_srgb_to_lin_lut[in[4 + c]] +
                                      gl_srgb_to_lin_lut[in[width + c]] +
                                      gl_srgb_to_lin_lut[in[width + 4 + c]]);
-                int enc = (int)(R_Hdr_LinearToSrgb(avg) * 255.0f + 0.5f);
-                out[c] = (byte)Q_clip(enc, 0, 255);
+                if (avg <= 0.0031308f) {
+                    int enc = (int)(avg * (12.92f * 255.0f) + 0.5f);
+                    out[c] = (byte)Q_clip(enc, 0, 255);
+                } else {
+                    int idx = (int)(avg * 4096.0f + 0.5f);
+                    out[c] = gl_lin_to_srgb_lut[Q_clip(idx, 0, 4096)];
+                }
             }
             out[3] = (in[3] + in[7] + in[width + 3] + in[width + 7]) >> 2;
         }
@@ -1174,6 +1184,7 @@ void IMG_Load(image_t *image, byte *pic)
                               image < &r_images[MAX_RIMAGES]);
         const bool stream_eligible =
             R_MipStream_IsEnabled() && is_slot && !maxlevel &&
+            !image->bindless_locked && image->name[0] && image->name[0] != '*' &&
             (image->type == IT_WALL || image->type == IT_SKIN) &&
             !(image->flags & (IF_CUBEMAP | IF_PERMANENT | IF_SCRAP | IF_SPECIAL | IF_CLASSIC_SKY));
         const int ceil_dim = R_MipStream_EntryCeiling();
@@ -1259,6 +1270,21 @@ static void GL_MipStream_WorkerDecode(void *user, uint32_t item_index, job_exec_
         &slot->w, &slot->h, &slot->rgba, NULL);
 }
 
+static void GL_MipStream_CancelHandleAsync(qhandle_t handle)
+{
+    for (int i = 0; i < GL_MIP_ASYNC_SLOTS; i++) {
+        gl_mip_async_slot_t *slot = &gl_mip_async[i];
+        if (!slot->in_flight || slot->handle != handle)
+            continue;
+        Jobs_WaitList(slot->job);
+        if (slot->raw)
+            FS_FreeFile(slot->raw);
+        if (slot->rgba)
+            free(slot->rgba);
+        memset(slot, 0, sizeof(*slot));
+    }
+}
+
 void IMG_DrainMipStreaming(void)
 {
     for (int i = 0; i < GL_MIP_ASYNC_SLOTS; i++) {
@@ -1297,23 +1323,36 @@ void IMG_TickMipStreaming(uint64_t frame_num)
         Jobs_WaitList(slot->job);
         if (slot->raw)
             FS_FreeFile(slot->raw);
-        if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
-            slot->handle >= R_NUM_AUTO_IMG && slot->handle < r_numImages) {
+        bool uploaded = false;
+        bool same_image = false;
+        if (slot->handle >= R_NUM_AUTO_IMG && slot->handle < r_numImages) {
             image_t *img = &r_images[slot->handle];
-            if (img->name[0] && img->texnum && !img->bindless_locked &&
-                !(img->flags & IF_SCRAP) && !Q_stricmp(img->name, slot->name)) {
+            same_image = img->name[0] && !Q_stricmp(img->name, slot->name);
+            if (slot->ok && slot->rgba && slot->w > 0 && slot->h > 0 &&
+                same_image && img->texnum && !img->bindless_locked &&
+                !(img->flags & IF_SCRAP)) {
                 GL_ForceTexture(TMU_TEXTURE, img->texnum);
                 GL_Upload32(slot->rgba, slot->w, slot->h, 0, img->type, img->flags, img);
                 GL_SetFilterAndRepeat(img->type, img->flags);
                 img->upload_width = upload_width;
                 img->upload_height = upload_height;
                 img->gpu_bytes = upload_bytes;
+                uploaded = true;
                 changed = true;
             }
         }
         if (slot->rgba)
             free(slot->rgba);
-        R_MipStream_MarkFullResident(slot->handle, frame_num);
+        if (uploaded) {
+            R_MipStream_MarkFullResident(slot->handle, frame_num);
+        } else if (same_image) {
+            /* Do not lie about residency when async upload did not occur;
+             * unregister permanently failed/locked entries to avoid retry spin. */
+            if (!slot->ok || r_images[slot->handle].bindless_locked)
+                R_MipStream_UnregisterTexture(slot->handle);
+            else
+                R_MipStream_CancelUpgrade(slot->handle);
+        }
         memset(slot, 0, sizeof(*slot));
     }
 
@@ -1331,7 +1370,7 @@ void IMG_TickMipStreaming(uint64_t frame_num)
         }
         image_t *img = &r_images[h];
         if (!img->name[0] || !img->texnum || img->bindless_locked || (img->flags & IF_SCRAP)) {
-            R_MipStream_MarkFullResident(h, frame_num);
+            R_MipStream_UnregisterTexture(h);
             continue;
         }
 
@@ -1387,9 +1426,11 @@ void IMG_TickMipStreaming(uint64_t frame_num)
             img->upload_height = upload_height;
             img->gpu_bytes = upload_bytes;
             IMG_FreePixels(full_pic);
+            R_MipStream_MarkFullResident(h, frame_num);
             changed = true;
+        } else {
+            R_MipStream_UnregisterTexture(h);
         }
-        R_MipStream_MarkFullResident(h, frame_num);
     }
 
     /* 3. Enforce r_textureMemoryLimit via LRU demotion to tail mips */
@@ -1401,8 +1442,11 @@ void IMG_TickMipStreaming(uint64_t frame_num)
         if (h < R_NUM_AUTO_IMG || h >= r_numImages)
             continue;
         image_t *img = &r_images[h];
-        if (!img->name[0] || !img->texnum || img->bindless_locked || (img->flags & IF_SCRAP))
+        if (!img->name[0] || !img->texnum || img->bindless_locked || (img->flags & IF_SCRAP)) {
+            if (img->bindless_locked)
+                R_MipStream_UnregisterTexture(h);
             continue;
+        }
         byte *full_pic = NULL;
         int fw = 0, fh = 0;
         if (IMG_DecodeImageForStreaming(img, &full_pic, &fw, &fh)) {
@@ -1594,21 +1638,31 @@ void IMG_Unload(image_t *image)
     GL_PBR_ReleaseImageTextures(image);
     R_Material_UnregisterHandle((qhandle_t)(image - r_images));
     if (image >= &r_images[R_NUM_AUTO_IMG] && image < &r_images[MAX_RIMAGES]) {
-        R_MipStream_UnregisterTexture((qhandle_t)(image - r_images));
+        const qhandle_t handle = (qhandle_t)(image - r_images);
+        GL_MipStream_CancelHandleAsync(handle);
+        R_MipStream_UnregisterTexture(handle);
     }
 
-    if (image->texnum && !(image->flags & IF_SCRAP)) {
-        GLuint tex[2] = { image->texnum, image->texnum2 };
+    if ((image->texnum || image->texnum2) && !(image->flags & IF_SCRAP)) {
+        GLuint tex[2];
+        int count = 0;
+        if (image->texnum)
+            tex[count++] = image->texnum;
+        if (image->texnum2)
+            tex[count++] = image->texnum2;
 
         // invalidate bindings
-        for (int i = 0; i < MAX_TMUS; i++)
-            if (gls.texnums[i] == tex[0] || gls.texnums[i] == tex[1])
-                gls.texnums[i] = 0;
+        for (int i = 0; i < MAX_TMUS; i++) {
+            for (int j = 0; j < count; j++) {
+                if (gls.texnums[i] == tex[j])
+                    gls.texnums[i] = 0;
+            }
+        }
 
-        if (gls.texnumcube == tex[0])
+        if (image->texnum && gls.texnumcube == image->texnum)
             gls.texnumcube = 0;
 
-        qglDeleteTextures(tex[1] ? 2 : 1, tex);
+        qglDeleteTextures(count, tex);
         image->texnum = image->texnum2 = 0;
         image->bindless_locked = false;
     }
@@ -2447,7 +2501,7 @@ void GL_ResolveSceneFramebuffer(bool resolve_color, bool resolve_bloom,
 
     const int w = glr.framebuffer_width;
     const int h = glr.framebuffer_height;
-    const GLboolean scissor_was_enabled = qglIsEnabled(GL_SCISSOR_TEST);
+    const bool scissor_was_enabled = draw.scissor;
     if (scissor_was_enabled)
         qglDisable(GL_SCISSOR_TEST);
 
@@ -2818,6 +2872,11 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
 
+    gl_static.scene_depth_internal_format = depth_internal_format;
+    gl_static.scene_depth_format = depth_format;
+    gl_static.scene_depth_type = depth_type;
+    gl_static.depth_copy_frame = 0;
+
     return true;
 }
 
@@ -3022,34 +3081,64 @@ bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
 bool GL_CopySceneDepthForFX(void)
 {
     if (!gl_static.use_shaders || !glr.framebuffer_bound || !gl_static.postfx_dof ||
+        glr.in_reflection_pass ||
         glr.framebuffer_width <= 0 || glr.framebuffer_height <= 0 || !qglBlitFramebuffer)
         return false;
 
     const int w = glr.framebuffer_width;
     const int h = glr.framebuffer_height;
+    const bool is_msaa = gl_static.postfx_msaa_samples > 0;
 
-    if (gl_static.postfx_msaa_samples > 0) {
+    if (gl_static.depth_copy_frame == glr.drawframe &&
+        gl_static.depth_copy_msaa == is_msaa &&
+        (is_msaa || (gl_static.depth_copy_allocated &&
+                     gl_static.depth_copy_width == w &&
+                     gl_static.depth_copy_height == h))) {
+        return true;
+    }
+
+    if (is_msaa) {
         /* MSAA FBO_SCENE uses msaa_depth_rbo; resolving into FBO_SCENE_RESOLVE writes
          * TEXNUM_PP_DEPTH with zero feedback loop. */
         GL_ResolveSceneFramebuffer(false, false, true);
         qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+        gl_static.depth_copy_frame = glr.drawframe;
+        gl_static.depth_copy_msaa = true;
         return true;
     }
 
     if (!FBO_DEPTH_COPY || !TEXNUM_PP_DEPTH_COPY)
         return false;
 
+    const GLenum want_ifmt = gl_static.scene_depth_internal_format
+                                 ? gl_static.scene_depth_internal_format
+                                 : GL_DEPTH24_STENCIL8;
+    const GLenum want_fmt = gl_static.scene_depth_format
+                                ? gl_static.scene_depth_format
+                                : GL_DEPTH_STENCIL;
+    const GLenum want_type = gl_static.scene_depth_type
+                                 ? gl_static.scene_depth_type
+                                 : GL_UNSIGNED_INT_24_8;
+
     if (!gl_static.depth_copy_allocated ||
-        gl_static.depth_copy_width != w || gl_static.depth_copy_height != h) {
+        gl_static.depth_copy_width != w || gl_static.depth_copy_height != h ||
+        gl_static.depth_copy_format != want_ifmt) {
+        const GLenum attach = (want_fmt == GL_DEPTH_STENCIL)
+                                  ? GL_DEPTH_STENCIL_ATTACHMENT
+                                  : GL_DEPTH_ATTACHMENT;
         GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH_COPY);
-        qglTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, w, h, 0,
-                      GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+        qglTexImage2D(GL_TEXTURE_2D, 0, (GLint)want_ifmt, w, h, 0,
+                      want_fmt, want_type, NULL);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DEPTH_COPY);
         qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                GL_TEXTURE_2D, GL_NONE, 0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                GL_TEXTURE_2D, GL_NONE, 0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, attach,
                                 GL_TEXTURE_2D, TEXNUM_PP_DEPTH_COPY, 0);
         if (qglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             /* Fallback to pure 24-bit depth texture */
@@ -3063,18 +3152,22 @@ bool GL_CopySceneDepthForFX(void)
             if (qglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
                 qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
                 gl_static.depth_copy_allocated = false;
+                gl_static.depth_copy_format = 0;
                 return false;
             }
         }
         gl_static.depth_copy_allocated = true;
         gl_static.depth_copy_width = w;
         gl_static.depth_copy_height = h;
+        gl_static.depth_copy_format = want_ifmt;
     }
 
     qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE);
     qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_DEPTH_COPY);
     qglBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+    gl_static.depth_copy_frame = glr.drawframe;
+    gl_static.depth_copy_msaa = false;
     return true;
 }
 

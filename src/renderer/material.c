@@ -72,7 +72,9 @@ static inline void r_pbr_ext_unlock(void)
 #define M_PI 3.14159265358979323846
 #endif
 
-#define R_MAT_MISS_SLOTS 4096u
+#define R_MAT_MISS_SLOTS    4096u
+#define R_MAT_HANDLE_LUT    8192u
+#define R_MAT_STEM_BUCKETS  4096u
 
 typedef struct {
     uint64_t hash;
@@ -81,6 +83,11 @@ typedef struct {
 } r_mat_miss_entry_t;
 
 static r_material_t          r_materials[R_MATERIAL_MAX_ENTRIES];
+static int16_t               r_mat_handle_to_slot[R_MAT_HANDLE_LUT];
+static int16_t               r_mat_stem_head[R_MAT_STEM_BUCKETS];
+static int16_t               r_mat_stem_next[R_MATERIAL_MAX_ENTRIES];
+static uint64_t              r_mat_stem_hash[R_MATERIAL_MAX_ENTRIES];
+static bool                  r_mat_index_ready;
 static uint32_t              r_material_count;
 static r_pbr_probe_set_t     r_pbr_probes;
 static r_pbr_ext_mat_table_t r_pbr_ext_table;
@@ -224,6 +231,22 @@ void R_Material_RegisterCvars(void)
 #endif
 }
 
+static void r_material_reset_indices(void)
+{
+    memset(r_mat_handle_to_slot, 0xff, sizeof(r_mat_handle_to_slot));
+    memset(r_mat_stem_head, 0xff, sizeof(r_mat_stem_head));
+    memset(r_mat_stem_next, 0xff, sizeof(r_mat_stem_next));
+    memset(r_mat_stem_hash, 0, sizeof(r_mat_stem_hash));
+    r_mat_index_ready = true;
+}
+
+static inline void r_material_ensure_indices(void)
+{
+    if (!r_mat_index_ready) {
+        r_material_reset_indices();
+    }
+}
+
 void R_Material_Init(void)
 {
     R_Material_RegisterCvars();
@@ -231,6 +254,7 @@ void R_Material_Init(void)
         return;
     }
     memset(r_materials, 0, sizeof(r_materials));
+    r_material_reset_indices();
     r_material_count = 0;
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
     R_Material_ResetExtTable();
@@ -243,6 +267,7 @@ void R_Material_Init(void)
 void R_Material_Shutdown(void)
 {
     memset(r_materials, 0, sizeof(r_materials));
+    r_material_reset_indices();
     r_material_count = 0;
     memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
     R_Material_ResetExtTable();
@@ -398,9 +423,28 @@ static void r_material_init_defaults(r_material_t *mat, const char *name,
     }
 }
 
+static uint64_t r_material_hash_stem(const char *stem, imagetype_t type)
+{
+    uint64_t h = 14695981039346656037ULL ^ (uint64_t)type;
+    for (const unsigned char *p = (const unsigned char *)stem; *p; ++p) {
+        h ^= (uint64_t)(unsigned char)tolower(*p);
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
+
 r_material_t *R_Material_FindByHandle(qhandle_t base_handle)
 {
-    if (!base_handle) {
+    if (base_handle <= 0) {
+        return NULL;
+    }
+    r_material_ensure_indices();
+    if ((uint32_t)base_handle < R_MAT_HANDLE_LUT) {
+        int16_t slot = r_mat_handle_to_slot[(uint32_t)base_handle];
+        if (slot >= 0 && (uint32_t)slot < r_material_count &&
+            r_materials[slot].in_use && r_materials[slot].base_handle == base_handle) {
+            return &r_materials[slot];
+        }
         return NULL;
     }
     for (uint32_t i = 0; i < r_material_count; ++i) {
@@ -439,46 +483,92 @@ static void r_material_strip_stem(const char *src, char *out, size_t out_size)
     }
 }
 
+static void r_material_link_stem(uint32_t idx)
+{
+    char stem[MAX_QPATH];
+    r_material_strip_stem(r_materials[idx].name, stem, sizeof(stem));
+    if (!stem[0]) {
+        r_mat_stem_hash[idx] = 0;
+        r_mat_stem_next[idx] = -1;
+        return;
+    }
+    uint64_t h = r_material_hash_stem(stem, r_materials[idx].type);
+    uint32_t b = (uint32_t)(h & (R_MAT_STEM_BUCKETS - 1u));
+    r_mat_stem_hash[idx] = h;
+    r_mat_stem_next[idx] = r_mat_stem_head[b];
+    r_mat_stem_head[b] = (int16_t)idx;
+}
+
+static void r_material_unlink_stem(uint32_t idx)
+{
+    uint64_t h = r_mat_stem_hash[idx];
+    if (!h) {
+        return;
+    }
+    uint32_t b = (uint32_t)(h & (R_MAT_STEM_BUCKETS - 1u));
+    int16_t *pp = &r_mat_stem_head[b];
+    while (*pp >= 0) {
+        if ((uint32_t)(*pp) == idx) {
+            *pp = r_mat_stem_next[idx];
+            break;
+        }
+        pp = &r_mat_stem_next[*pp];
+    }
+    r_mat_stem_next[idx] = -1;
+    r_mat_stem_hash[idx] = 0;
+}
+
 r_material_t *R_Material_FindByName(const char *name, imagetype_t type)
 {
     if (!name || !name[0]) {
         return NULL;
     }
-    for (uint32_t i = 0; i < r_material_count; ++i) {
-        if (r_materials[i].in_use && r_materials[i].type == type &&
-            !Q_stricmp(r_materials[i].name, name)) {
-            return &r_materials[i];
-        }
-    }
+    r_material_ensure_indices();
     char query_stem[MAX_QPATH];
     r_material_strip_stem(name, query_stem, sizeof(query_stem));
     if (!query_stem[0]) {
         return NULL;
     }
-    for (uint32_t i = 0; i < r_material_count; ++i) {
-        if (!r_materials[i].in_use || r_materials[i].type != type) {
+    const uint64_t h = r_material_hash_stem(query_stem, type);
+    const uint32_t b = (uint32_t)(h & (R_MAT_STEM_BUCKETS - 1u));
+    r_material_t *stem_match = NULL;
+    for (int16_t idx = r_mat_stem_head[b]; idx >= 0; idx = r_mat_stem_next[idx]) {
+        r_material_t *m = &r_materials[idx];
+        if (!m->in_use || m->type != type || r_mat_stem_hash[idx] != h) {
             continue;
         }
-        char cand_stem[MAX_QPATH];
-        r_material_strip_stem(r_materials[i].name, cand_stem, sizeof(cand_stem));
-        if (cand_stem[0] && !Q_stricmp(cand_stem, query_stem)) {
-            return &r_materials[i];
+        if (!Q_stricmp(m->name, name)) {
+            return m;
+        }
+        if (!stem_match) {
+            char cand_stem[MAX_QPATH];
+            r_material_strip_stem(m->name, cand_stem, sizeof(cand_stem));
+            if (cand_stem[0] && !Q_stricmp(cand_stem, query_stem)) {
+                stem_match = m;
+            }
         }
     }
-    return NULL;
+    return stem_match;
 }
 
 r_material_t *R_Material_Register(const char *name, imagetype_t type,
                                   surfflags_t surf_flags, int step_id,
                                   qhandle_t base_handle)
 {
+    r_material_ensure_indices();
     r_material_t *existing = base_handle ? R_Material_FindByHandle(base_handle) : NULL;
     if (!existing && name && name[0]) {
         existing = R_Material_FindByName(name, type);
     }
     if (existing) {
-        if (base_handle) {
+        if (base_handle && existing->base_handle != base_handle) {
+            if (existing->base_handle > 0 && (uint32_t)existing->base_handle < R_MAT_HANDLE_LUT) {
+                r_mat_handle_to_slot[(uint32_t)existing->base_handle] = -1;
+            }
             existing->base_handle = base_handle;
+            if (base_handle > 0 && (uint32_t)base_handle < R_MAT_HANDLE_LUT) {
+                r_mat_handle_to_slot[(uint32_t)base_handle] = (int16_t)(existing - r_materials);
+            }
         }
         if (surf_flags) {
             existing->surf_flags |= surf_flags;
@@ -502,7 +592,12 @@ r_material_t *R_Material_Register(const char *name, imagetype_t type,
         }
         slot = &r_materials[r_material_count++];
     }
+    const uint32_t slot_idx = (uint32_t)(slot - r_materials);
     r_material_init_defaults(slot, name, type, surf_flags, step_id, base_handle);
+    if (base_handle > 0 && (uint32_t)base_handle < R_MAT_HANDLE_LUT) {
+        r_mat_handle_to_slot[(uint32_t)base_handle] = (int16_t)slot_idx;
+    }
+    r_material_link_stem(slot_idx);
     return slot;
 }
 
@@ -510,6 +605,11 @@ void R_Material_UnregisterHandle(qhandle_t base_handle)
 {
     r_material_t *mat = R_Material_FindByHandle(base_handle);
     if (mat) {
+        const uint32_t idx = (uint32_t)(mat - r_materials);
+        r_material_unlink_stem(idx);
+        if (base_handle > 0 && (uint32_t)base_handle < R_MAT_HANDLE_LUT) {
+            r_mat_handle_to_slot[(uint32_t)base_handle] = -1;
+        }
         memset(mat, 0, sizeof(*mat));
     }
 }
@@ -537,6 +637,12 @@ void R_Material_ApplyScript(r_material_t *mat, const kmq2_skin_script_t *script)
     }
     if (script->alphatest) {
         mat->flags |= R_MAT_FLAG_ALPHA_TEST;
+    }
+    if (script->portal) {
+        mat->portal = true;
+    }
+    if (script->camera_target[0]) {
+        Q_strlcpy(mat->camera_target, script->camera_target, sizeof(mat->camera_target));
     }
     if (!script->has_pbr) {
         return;
@@ -582,12 +688,6 @@ void R_Material_ApplyScript(r_material_t *mat, const kmq2_skin_script_t *script)
     }
     if (script->has_wetness_scale) {
         mat->wetness_scale = Q_clipf(script->wetness_scale, 0.0f, 2.0f);
-    }
-    if (script->portal) {
-        mat->portal = true;
-    }
-    if (script->camera_target[0]) {
-        Q_strlcpy(mat->camera_target, script->camera_target, sizeof(mat->camera_target));
     }
     mat->flags |= R_MAT_FLAG_AUTHORED_PBR;
     mat->source = R_MAT_SRC_SCRIPT;
@@ -1989,8 +2089,9 @@ uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry)
         }
     }
     if (r_pbr_ext_table.count < R_PBR_MAX_EXT_MATS) {
-        uint32_t slot = r_pbr_ext_table.count++;
+        uint32_t slot = r_pbr_ext_table.count;
         r_pbr_ext_table.entries[slot] = *entry;
+        r_pbr_ext_table.count = slot + 1u;
         r_pbr_ext_table.generation++;
         r_pbr_ext_unlock();
         return (uint8_t)slot;

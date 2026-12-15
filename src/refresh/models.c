@@ -1070,30 +1070,42 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
     if (!model->meshes || !model->frames)
         return Q_ERR(ENOMEM);
 
-    float *joint_mats = (gm->num_joints > 0)
-        ? calloc((size_t)gm->num_joints * 16u, sizeof(float)) : NULL;
+    /* Precompute skinning joint matrices once per frame across all primitives */
+    const size_t frame_jfloats = (size_t)gm->num_joints * 16u;
+    float *all_joint_mats = NULL;
+    float *joint_mats = NULL;
+    if (gm->num_joints > 0) {
+        if ((uint64_t)num_frames * (uint64_t)frame_jfloats <=
+            (uint64_t)(SIZE_MAX / sizeof(float))) {
+            all_joint_mats = calloc((size_t)num_frames * frame_jfloats, sizeof(float));
+        }
+        if (!all_joint_mats) {
+            joint_mats = calloc(frame_jfloats, sizeof(float));
+        }
+    }
 
     /* Compute frame bounds across all primitives (strictly over base vertices) */
     for (uint32_t f = 0; f < num_frames; f++) {
         maliasframe_t *df = &model->frames[f];
         vec3_t mins, maxs;
         ClearBounds(mins, maxs);
-        if (joint_mats && gm->num_joints > 0) {
+        float *fmats = all_joint_mats ? (all_joint_mats + (size_t)f * frame_jfloats) : joint_mats;
+        if (fmats && gm->num_joints > 0) {
             float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
-            R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+            R_Gltf_EvaluatePose(gm, 0u, t, fmats);
         }
         for (uint32_t p = 0; p < gm->num_primitives; p++) {
             const r_gltf_primitive_t *gp = &gm->primitives[p];
             for (uint32_t v = 0; v < gp->num_vertices; v++) {
                 const r_gltf_vertex_t *gv = &gp->vertices[v];
                 vec3_t pos;
-                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                if (gp->has_skinning && fmats && gm->num_joints > 0) {
                     VectorClear(pos);
                     for (int k = 0; k < 4; k++) {
                         float w = gv->weights[k];
                         if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
                             continue;
-                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        const float *m = &fmats[(size_t)gv->joints[k] * 16u];
                         pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
                         pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
                         pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
@@ -1123,6 +1135,7 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         maliasmesh_t *dm = &model->meshes[p];
         if (gp->num_vertices > TESS_MAX_VERTICES || gp->num_indices > TESS_MAX_INDICES ||
             gp->num_indices < 3u || (gp->num_indices % 3u) != 0u) {
+            free(all_joint_mats);
             free(joint_mats);
             return Q_ERR_INVALID_FORMAT;
         }
@@ -1131,6 +1144,7 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         dm->numverts = (int)gp->num_vertices;
         dm->numskins = 1;
         if (!MOD_AllocMesh(model, dm)) {
+            free(all_joint_mats);
             free(joint_mats);
             return Q_ERR(ENOMEM);
         }
@@ -1202,7 +1216,10 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         for (uint32_t f = 0; f < num_frames; f++) {
             const maliasframe_t *df = &model->frames[f];
             float inv_scale[3] = { 1.0f / df->scale[0], 1.0f / df->scale[1], 1.0f / df->scale[2] };
-            if (joint_mats && gm->num_joints > 0) {
+            const float *fmats = all_joint_mats
+                ? (all_joint_mats + (size_t)f * frame_jfloats)
+                : joint_mats;
+            if (!all_joint_mats && joint_mats && gm->num_joints > 0 && gp->has_skinning) {
                 float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
                 R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
             }
@@ -1210,14 +1227,14 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
             for (uint32_t v = 0; v < gp->num_vertices; v++) {
                 const r_gltf_vertex_t *gv = &gp->vertices[v];
                 vec3_t pos, nrm;
-                if (gp->has_skinning && joint_mats && gm->num_joints > 0) {
+                if (gp->has_skinning && fmats && gm->num_joints > 0) {
                     VectorClear(pos);
                     VectorClear(nrm);
                     for (int k = 0; k < 4; k++) {
                         float w = gv->weights[k];
                         if (w <= 0.0f || gv->joints[k] >= gm->num_joints)
                             continue;
-                        const float *m = &joint_mats[(size_t)gv->joints[k] * 16u];
+                        const float *m = &fmats[(size_t)gv->joints[k] * 16u];
                         pos[0] += w * (m[0] * gv->pos[0] + m[4] * gv->pos[1] + m[8]  * gv->pos[2] + m[12]);
                         pos[1] += w * (m[1] * gv->pos[0] + m[5] * gv->pos[1] + m[9]  * gv->pos[2] + m[13]);
                         pos[2] += w * (m[2] * gv->pos[0] + m[6] * gv->pos[1] + m[10] * gv->pos[2] + m[14]);
@@ -1244,6 +1261,7 @@ static int MOD_LoadGLTF(model_t *model, const r_gltf_model_t *gm)
         }
     }
 
+    free(all_joint_mats);
     free(joint_mats);
     return Q_ERR_SUCCESS;
 }
@@ -3498,7 +3516,11 @@ qhandle_t GL_R_RegisterModel(const char *name)
         MOD_LoadMD5(model);
 #endif
 
-    if (model->type == MOD_ALIAS) {
+    if (model->type == MOD_ALIAS
+#if USE_MD5
+        && !model->skeleton
+#endif
+    ) {
         MOD_ApplyLoadTimeSubdivision(model);
     }
 

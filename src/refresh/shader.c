@@ -4629,6 +4629,9 @@ static void shader_load_lights(void) {
 
   c.dlightsTotal += nl;
 
+  r_light_cookies_params_t rcp;
+  R_LightCookies_GetParams(&rcp);
+
   for (int n = 0; n < nl && glr.ppl_dlight_bits; n++) {
     if (!(glr.ppl_dlight_bits & BIT_ULL(n))) {
       c.dlightsNotUsed++;
@@ -4664,8 +4667,6 @@ static void shader_load_lights(void) {
     }
     GL_Shadow_FillDlight(n, &gls.u_dlights.lights[i]);
     {
-      r_light_cookies_params_t rcp;
-      R_LightCookies_GetParams(&rcp);
       int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
       gls.u_dlights.lights[i].shadow_pages1[3] =
           R_LightCookies_PackPages1W(owner_weapon_spot, cidx, dl->cookie_rotation);

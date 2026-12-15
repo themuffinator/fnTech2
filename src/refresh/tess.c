@@ -113,10 +113,13 @@ void GL_Flush2D(void)
 #define PARTICLE_SIZE   (1 + M_SQRT1_2f)
 #define PARTICLE_SCALE  (1 / (2 * PARTICLE_SIZE))
 
-static void GL_FlushCustomParticles(GLuint texnum, glStateBits_t state, bool decal, int numverts)
+static void GL_FlushCustomParticles(GLuint texnum, glStateBits_t state, bool decal, bool depth_fade, int numverts)
 {
     if (!numverts)
         return;
+
+    if (decal && depth_fade)
+        GL_ExtBits(GLSEXT_NONE);
 
     GL_BindTexture(TMU_TEXTURE, texnum);
     GL_StateBits(state);
@@ -133,14 +136,17 @@ static void GL_FlushCustomParticles(GLuint texnum, glStateBits_t state, bool dec
         GL_DrawOutlines(numverts, 0, NULL);
     GL_UnlockArrays();
 
-    if (decal)
+    if (decal) {
         qglDisable(GL_POLYGON_OFFSET_FILL);
+        if (depth_fade)
+            GL_ExtBits(GLSEXT_DEPTH_FADE);
+    }
 
     c.trisDrawn += numverts / 3;
     c.batchesDrawn++;
 }
 
-static void GL_DrawCustomParticles(void)
+static void GL_DrawCustomParticles(bool depth_fade)
 {
     GLuint cur_tex = 0;
     glStateBits_t cur_state = 0;
@@ -185,7 +191,7 @@ static void GL_DrawCustomParticles(void)
 
         if (numverts && (texnum != cur_tex || state != cur_state || decal != cur_decal ||
                          numverts + 6 > TESS_MAX_VERTICES)) {
-            GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, numverts);
+            GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, depth_fade, numverts);
             numverts = 0;
             dst_vert = tess.vertices;
         }
@@ -273,7 +279,7 @@ static void GL_DrawCustomParticles(void)
         numverts += 6;
     }
 
-    GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, numverts);
+    GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, depth_fade, numverts);
 }
 
 void GL_DrawParticles(void)
@@ -398,7 +404,8 @@ void GL_DrawParticles(void)
                         R_Rend18_IsSmokeParticle(p->color, (tile == R_PART_TILE_SMOKE) ? 1 : 0)) {
                         vec3_t env_l = { 0.45f, 0.45f, 0.48f };
                         if (smoke_gi && smoke_gi->valid) {
-                            GL_LightPoint(p->origin, env_l);
+                            float sky_w = 0.0f;
+                            R_MapLights_SampleGiGridCpu(smoke_gi, p->origin, env_l, &sky_w);
                             for (int k = 0; k < 3; ++k) {
                                 env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);
                             }
@@ -567,7 +574,7 @@ void GL_DrawParticles(void)
 
 draw_custom:
     if (custom_count > 0)
-        GL_DrawCustomParticles();
+        GL_DrawCustomParticles(depth_fade);
     if (depth_fade)
         GL_ExtBits(GLSEXT_NONE);
 
@@ -1976,7 +1983,8 @@ static void GL_DrawFace(const mface_t *surf)
     tess_const_alpha = want_const_alpha;
     tess_pbr_image = (image_t *)image;
     if (R_MipStream_IsEnabled() && image >= &r_images[R_NUM_AUTO_IMG] &&
-        image < &r_images[MAX_RIMAGES]) {
+        image < &r_images[MAX_RIMAGES] && image->mip_touch_frame != glr.drawframe) {
+        ((image_t *)image)->mip_touch_frame = glr.drawframe;
         float dist = 256.0f;
         const bsp_t *bsp = gl_static.world.cache;
         if (bsp && bsp->edges && bsp->vertices && surf->firstsurfedge && surf->numsurfedges > 0) {
@@ -2277,12 +2285,17 @@ void GL_DrawDecals(void)
     GL_BindArrays(VA_DECAL);
     if (gls.pbr_active) {
         GL_PBR_BindMaterial(NULL, 0, 0, 0, NULL);
-        if (gls.u_block_dirty)
-            GL_LoadUniforms();
     }
+    GL_LoadUniforms();
 
     const bool use_dlights = gl_static.use_shaders && glr.ppl_bits &&
                              (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Lighting_HasActivePass());
+    if (use_dlights) {
+        const int nl = min(64, glr.fd.num_dlights);
+        glr.ppl_dlight_bits = (nl >= 64) ? ~0ULL : (nl > 0 ? (BIT_ULL(nl) - 1ULL) : 0ULL);
+        glr.ppl_dlight_receiver_key = 0;
+        GL_LoadLights();
+    }
     const glStateBits_t base_state =
         GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | glr.fog_bits |
         (use_dlights ? glr.ppl_bits : 0);
@@ -2300,6 +2313,8 @@ void GL_DrawDecals(void)
 
     for (uint32_t i = 0; i < count; i++) {
         const r_decal_poly_t *dp = polys[i];
+        if (dp->face_index >= (uint32_t)bsp->numfaces)
+            continue;
         const mface_t *face = &bsp->faces[dp->face_index];
         const bool has_lm = face->light_m != NULL && lm.scale > 0.0f && !gl_fullbright->integer;
         const GLuint lm_tex = has_lm ? lm.texnums[face->light_m - lm.lightmaps] : 0;

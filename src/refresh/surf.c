@@ -1258,6 +1258,8 @@ void GL_WorldMdi_FlushPass(void)
     GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_LMTC | GLA_NORMAL);
     GL_LoadUniforms();
     GL_LoadLights();
+    /* Compute cull overwrote SSBO slots 0/1/4/5/7; restore shadow page SSBO even if GL_LoadLights cached out */
+    GL_Shadow_BindPageSsbo();
 
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_WORLD_BINDLESS, gl_static.world.mdi_mat_ssbo);
     GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.world.index_buffer);
@@ -2581,14 +2583,16 @@ static void LM_RebuildSurfaces(void)
     LM_RecycleBindlessTexnums();
     GLint internal_fmt = lm.is_hdr ? GL_RGBA16F
         : (gl_static.use_shaders ? GL_RGBA8 : lm.comp);
+    const GLint lm_filter = (r_lightmap_nearest && r_lightmap_nearest->integer)
+                                ? GL_NEAREST : GL_LINEAR;
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
         qglTexImage2D(GL_TEXTURE_2D, 0, internal_fmt,
                       lm.block_size, lm.block_size, 0,
                       GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
                       m->buffer);
-        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lm_filter);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lm_filter);
         clear_dirty_region(m);
         c.texUploads++;
         c.textureUploadBytes += lm.block_bytes;
@@ -3393,6 +3397,22 @@ void GL_LoadWorld(const char *name)
         for (i = 0; i < bsp->numtexinfo; i++)
             bsp->texinfo[i].image->registration_sequence = r_registration_sequence;
 
+        if (gl_static.world.mat_scripts) {
+            for (i = 0; i < gl_static.world.num_mat_scripts; i++) {
+                gl_world_mat_script_t *wms = &gl_static.world.mat_scripts[i];
+                for (int f = 0; f < wms->anim_count; f++) {
+                    if (wms->anim_images[f])
+                        wms->anim_images[f]->registration_sequence = r_registration_sequence;
+                }
+                if (wms->glow_image)
+                    wms->glow_image->registration_sequence = r_registration_sequence;
+                if (wms->detail_image)
+                    wms->detail_image->registration_sequence = r_registration_sequence;
+                if (wms->env_image)
+                    wms->env_image->registration_sequence = r_registration_sequence;
+            }
+        }
+
         for (i = 0; i < bsp->numnodes; i++)
             bsp->nodes[i].visframe = 0;
 
@@ -3588,46 +3608,60 @@ void GL_LoadWorld(const char *name)
         }
     }
 
+    /* Precompute reflective/portal/camera flag once per texinfo rather than per face */
+    uint8_t *texinfo_reflect = (bsp->numtexinfo > 0)
+        ? calloc((size_t)bsp->numtexinfo, sizeof(uint8_t)) : NULL;
+    if (texinfo_reflect) {
+        for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+            const kmq2_skin_script_t *ti_sc = info->kmq2_script
+                ? (const kmq2_skin_script_t *)info->kmq2_script : NULL;
+            const r_material_t *ti_mat = (info->image &&
+                                          info->image >= r_images &&
+                                          info->image < &r_images[MAX_RIMAGES])
+                ? R_Material_FindByHandle((qhandle_t)(info->image - r_images))
+                : NULL;
+            if (!ti_mat && info->name[0]) {
+                ti_mat = R_Material_FindByName(info->name, IT_WALL);
+                if (!ti_mat) {
+                    r_mat_override_t mat_ovr;
+                    char mat_probe[MAX_QPATH];
+                    Q_snprintf(mat_probe, sizeof(mat_probe), "textures/%s.wal", info->name);
+                    if (R_Material_LoadMatFile(mat_probe, &mat_ovr) &&
+                        (mat_ovr.portal || mat_ovr.camera_target[0])) {
+                        qhandle_t ih = (info->image && info->image >= r_images &&
+                                        info->image < &r_images[MAX_RIMAGES])
+                                     ? (qhandle_t)(info->image - r_images) : 0;
+                        r_material_t *reg = R_Material_Register(mat_probe, IT_WALL, 0, -1, ih);
+                        if (reg) {
+                            R_Material_ApplyOverride(reg, &mat_ovr, R_MAT_SRC_MAT_FILE);
+                            ti_mat = reg;
+                        }
+                    }
+                }
+            }
+            if ((ti_sc && (ti_sc->mirror || ti_sc->portal || ti_sc->camera_target[0])) ||
+                (ti_mat && (ti_mat->portal || ti_mat->camera_target[0])) ||
+                Q_stristr(info->name, "mirror") ||
+                Q_stristr(info->name, "reflect") ||
+                Q_stristr(info->name, "portal") ||
+                Q_stristr(info->name, "camera") ||
+                Q_stristr(info->name, "monitor")) {
+                texinfo_reflect[i] = 1;
+            }
+        }
+    }
+
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
         surf->drawflags &= ~(DSURF_UNDERWATER | DSURF_REFLECT);
         surf->drawflags |= surf->texinfo->draw_flags & ~(DSURF_PLANEBACK | DSURF_UNDERWATER | DSURF_REFLECT);
 
-        const kmq2_skin_script_t *face_sc = (surf->texinfo && surf->texinfo->kmq2_script)
-                                          ? (const kmq2_skin_script_t *)surf->texinfo->kmq2_script : NULL;
-        const r_material_t *face_mat = (surf->texinfo && surf->texinfo->image &&
-                                        surf->texinfo->image >= r_images &&
-                                        surf->texinfo->image < &r_images[MAX_RIMAGES])
-                                     ? R_Material_FindByHandle((qhandle_t)(surf->texinfo->image - r_images))
-                                     : NULL;
-        if (!face_mat && surf->texinfo && surf->texinfo->name[0]) {
-            face_mat = R_Material_FindByName(surf->texinfo->name, IT_WALL);
-            if (!face_mat) {
-                r_mat_override_t mat_ovr;
-                char mat_probe[MAX_QPATH];
-                Q_snprintf(mat_probe, sizeof(mat_probe), "textures/%s.wal", surf->texinfo->name);
-                if (R_Material_LoadMatFile(mat_probe, &mat_ovr) &&
-                    (mat_ovr.portal || mat_ovr.camera_target[0])) {
-                    qhandle_t ih = (surf->texinfo->image && surf->texinfo->image >= r_images &&
-                                    surf->texinfo->image < &r_images[MAX_RIMAGES])
-                                 ? (qhandle_t)(surf->texinfo->image - r_images) : 0;
-                    r_material_t *reg = R_Material_Register(mat_probe, IT_WALL, 0, -1, ih);
-                    if (reg) {
-                        R_Material_ApplyOverride(reg, &mat_ovr, R_MAT_SRC_MAT_FILE);
-                        face_mat = reg;
-                    }
-                }
+        if (texinfo_reflect && surf->texinfo) {
+            ptrdiff_t ti_idx = surf->texinfo - bsp->texinfo;
+            if (ti_idx >= 0 && ti_idx < bsp->numtexinfo && texinfo_reflect[ti_idx]) {
+                surf->drawflags |= DSURF_REFLECT;
             }
-        }
-        if (surf->texinfo && ((face_sc && (face_sc->mirror || face_sc->portal || face_sc->camera_target[0])) ||
-                              (face_mat && (face_mat->portal || face_mat->camera_target[0])) ||
-                              Q_stristr(surf->texinfo->name, "mirror") ||
-                              Q_stristr(surf->texinfo->name, "reflect") ||
-                              Q_stristr(surf->texinfo->name, "portal") ||
-                              Q_stristr(surf->texinfo->name, "camera") ||
-                              Q_stristr(surf->texinfo->name, "monitor"))) {
-            surf->drawflags |= DSURF_REFLECT;
         }
 
         // Tag submerged solid world faces for single-pass analytical caustics (REND-06).
@@ -3718,6 +3752,8 @@ void GL_LoadWorld(const char *name)
         if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
             gl_static.world.has_trans_warp = true;
     }
+
+    free(texinfo_reflect);
 
     // remove fake sky faces in vanilla Q2 maps only (not Q1/SiN/Kingpin/Heretic II/Daikatana/Anachronox/SoF)
     if (!bsp->has_bspx && !bsp->q1_data && !bsp->is_sin_rbsp && !bsp->is_dk_bsp && !bsp->is_anox_bsp &&

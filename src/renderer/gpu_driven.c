@@ -117,7 +117,8 @@ static bool aabb_occluded_hiz(const r_gpu_cull_uniform_t *u,
         float inv_w = 1.0f / cw;
         float nx = cx * inv_w;
         float ny = cy * inv_w;
-        float nz = cz * inv_w;
+        /* Map GL clip NDC Z [-1..1] to depth [0..1] to match GPU Hi-Z depth pyramid */
+        float nz = fmaxf(0.0f, fminf(1.0f, cz * inv_w * 0.5f + 0.5f));
         if (nx < min_x) min_x = nx;
         if (nx > max_x) max_x = nx;
         if (ny < min_y) min_y = ny;
@@ -159,7 +160,7 @@ static bool aabb_occluded_hiz(const r_gpu_cull_uniform_t *u,
 
     /* Standard depth [0..1]: occluded only if closest AABB corner is strictly farther
        than the farthest depth across its projected Hi-Z footprint (with bias). */
-    return min_z > (max_hiz + 0.001f);
+    return (max_hiz > 0.0f && max_hiz < 0.99999f) && (min_z > (max_hiz + 0.001f));
 }
 
 uint32_t R_GpuCull_EvaluateCpu(const r_gpu_cull_uniform_t *u,
