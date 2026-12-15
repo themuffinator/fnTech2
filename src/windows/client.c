@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client.h"
+#include "client/ui_modern.h"
 #include "common/game_icon.h"
 #include "common/game_profile.h"
 #include <hidusage.h>
@@ -1344,6 +1345,7 @@ static void Win_HandleLegacyMouseButton(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
     }
 
     if (mode.report_absolute) {
+        Key_SetLastInputDevice(IN_LAST_INPUT_KBM);
         int cx = (short)LOWORD(lParam);
         int cy = (short)HIWORD(lParam);
         bool in_bounds = IN_PointerInBounds(cx, cy, win.rc.width, win.rc.height);
@@ -1695,7 +1697,8 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
     case WM_CHAR: {
         uint32_t codepoint = 0;
         if (IN_Utf16Decoder_Consume(&win.mouse.utf16, (uint16_t)wParam, &codepoint) &&
-            codepoint >= 32u && codepoint < 127u) {
+            codepoint >= 32u &&
+            (codepoint < 127u || ((Key_GetDest() & KEY_MENU) && UI_Modern_IsActive()))) {
             Key_CharEvent((int)codepoint);
         }
         return FALSE;
@@ -1704,7 +1707,8 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
     case WM_UNICHAR:
         if (wParam == UNICODE_NOCHAR)
             return TRUE;
-        if (wParam >= 32u && wParam < 127u) {
+        if (wParam >= 32u &&
+            (wParam < 127u || ((Key_GetDest() & KEY_MENU) && UI_Modern_IsActive()))) {
             Key_CharEvent((int)wParam);
         }
         return FALSE;

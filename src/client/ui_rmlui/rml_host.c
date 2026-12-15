@@ -58,6 +58,7 @@ static cvar_t   *ui_reduced_flashing;
 static cvar_t   *ui_opaque_backing;
 static cvar_t   *ui_high_contrast;
 static cvar_t   *ui_prompt_style;
+static cvar_t   *ui_onScreenKeyboard;
 static cvar_t   *ui_perf_log;
 
 /* Live 3D player preview state */
@@ -589,6 +590,249 @@ static void Host_RequestServerRefresh(void)
     }
 }
 
+static bool Host_HasScreenKeyboard(void)
+{
+    return (vid && vid->has_screen_keyboard_support) ? vid->has_screen_keyboard_support() : false;
+}
+
+static int Host_GetLastInputDevice(void)
+{
+    return (int)Key_GetLastInputDevice();
+}
+
+static bool Host_IsFullscreenCursorHidden(void)
+{
+    return ((r_config.flags & QVF_FULLSCREEN) != 0) && IN_IsPointerInWindow();
+}
+
+static void Host_ConGetState(rml_bridge_console_state_t *out)
+{
+    if (!out) return;
+    con_retained_state_t st;
+    Con_GetRetainedState(&st);
+    memset(out, 0, sizeof(*out));
+    out->text = st.text;
+    out->cursor_pos = st.cursor_pos;
+    out->sel_start = st.sel_start;
+    out->sel_end = st.sel_end;
+    out->overstrike = st.overstrike;
+    out->remote_mode = st.remote_mode;
+    out->open = st.open;
+    out->current_height = st.current_height;
+    out->dest_height = st.dest_height;
+    out->smooth_display = st.smooth_display;
+    out->display_line = st.display_line;
+    out->total_lines = st.total_lines;
+    out->log_generation = st.log_generation;
+    out->has_download = st.has_download;
+    out->download_percent = st.download_percent;
+    Q_strlcpy(out->status_line, st.status_line, sizeof(out->status_line));
+    Q_strlcpy(out->clock_str, st.clock_str, sizeof(out->clock_str));
+    Q_strlcpy(out->version_str, st.version_str, sizeof(out->version_str));
+    out->show_version = st.show_version;
+    out->no_print = st.no_print;
+    out->completion_popup = st.completion_popup;
+    out->scroll_smooth = st.scroll_smooth;
+    out->scroll_smooth_speed = st.scroll_smooth_speed;
+    out->scroll_lines = st.scroll_lines;
+    out->alpha = st.alpha;
+}
+
+static int Host_ConGetRawLineCount(void)
+{
+    return Con_GetRawLineCount();
+}
+
+static bool Host_ConGetRawLine(int index_from_oldest, rml_bridge_console_line_t *out)
+{
+    if (!out) return false;
+    con_raw_line_view_t v;
+    if (!Con_GetRawLine(index_from_oldest, &v)) return false;
+    out->text = v.text;
+    out->timestamp = v.timestamp;
+    out->color = v.color;
+    out->seq = v.seq;
+    out->notify_alpha = v.notify_alpha;
+    return true;
+}
+
+static int Host_ConGetNotifyLines(rml_bridge_console_line_t *out, int max_lines)
+{
+    if (!out || max_lines <= 0) return 0;
+    con_raw_line_view_t views[8];
+    int cap = min(max_lines, (int)q_countof(views));
+    int n = Con_GetNotifyLines(views, cap);
+    for (int i = 0; i < n; ++i) {
+        out[i].text = views[i].text;
+        out[i].timestamp = views[i].timestamp;
+        out[i].color = views[i].color;
+        out[i].seq = views[i].seq;
+        out[i].notify_alpha = views[i].notify_alpha;
+    }
+    return n;
+}
+
+static void Host_ConSetEdit(const char *text, int cursor_pos, int sel_anchor)
+{
+    Con_SetEditState(text, cursor_pos, sel_anchor);
+}
+
+static void Host_ConSubmit(void)
+{
+    Con_SubmitEditLine();
+}
+
+static void Host_ConClose(void)
+{
+    if (cls.state < ca_active && !(cls.key_dest & KEY_MENU) && !Com_GameIsUfoAI()) {
+        UI_OpenMenu(UIMENU_MAIN);
+    } else {
+        Con_Close(true);
+    }
+}
+
+static void Host_ConHistoryStep(int dir)
+{
+    Con_HistoryStep(dir);
+}
+
+static void Host_ConScrollBy(int delta_lines)
+{
+    Con_ScrollBy(delta_lines);
+}
+
+static void Host_ConScrollToFrac(float frac, int visible_rows)
+{
+    Con_ScrollToFraction(frac, visible_rows);
+}
+
+static void Host_ConScrollToEdge(bool to_bottom)
+{
+    Con_ScrollToEdge(to_bottom);
+}
+
+static void Host_ConClearLog(void)
+{
+    Con_ClearLog();
+}
+
+static void Host_ConInsertText(const char *text)
+{
+    Con_InsertTextAtCaret(text);
+}
+
+static void Host_ConPaste(void)
+{
+    Con_PasteClipboard();
+}
+
+static void Host_ConEnumCommands(void (*sink)(const char *name, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    genctx_t g;
+    memset(&g, 0, sizeof(g));
+    g.partial = "";
+    g.length = 0;
+    g.size = MAX_MATCHES;
+    g.ignorecase = true;
+    Cmd_Command_g(&g);
+    for (int i = 0; i < g.count; ++i) {
+        if (g.matches[i]) sink(g.matches[i], ctx);
+        Z_Free(g.matches[i]);
+    }
+    Z_Free(g.matches);
+}
+
+static void Host_ConEnumCvars(void (*sink)(const rml_bridge_cvar_info_t *info, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    for (cvar_t *v = cvar_vars; v; v = v->next) {
+        if (!v->name || !v->name[0]) continue;
+        if (v->flags & CVAR_WEAK) continue;
+        rml_bridge_cvar_info_t info;
+        memset(&info, 0, sizeof(info));
+        info.name = v->name;
+        info.flags = (uint32_t)v->flags;
+        info.is_private = (v->flags & CVAR_PRIVATE) != 0;
+        if (info.is_private) {
+            info.value = "<redacted>";
+            info.default_value = "";
+            info.modified = false;
+        } else {
+            info.value = v->string ? v->string : "";
+            info.default_value = v->default_string ? v->default_string : "";
+            info.modified = (v->default_string && v->string && strcmp(v->string, v->default_string) != 0);
+        }
+        sink(&info, ctx);
+    }
+}
+
+static void Host_ConEnumAliases(void (*sink)(const char *name, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    genctx_t g;
+    memset(&g, 0, sizeof(g));
+    g.partial = "";
+    g.length = 0;
+    g.size = MAX_MATCHES;
+    g.ignorecase = true;
+    Cmd_Alias_g(&g);
+    for (int i = 0; i < g.count; ++i) {
+        if (g.matches[i]) sink(g.matches[i], ctx);
+        Z_Free(g.matches[i]);
+    }
+    Z_Free(g.matches);
+}
+
+static void Host_ConEnumArgCompletions(const char *cmd_line, int cursor_offset,
+                                       void (*sink)(const char *match, void *ctx), void *ctx)
+{
+    if (!cmd_line || !sink) return;
+
+    char work[MAX_FIELD_TEXT];
+    Q_strlcpy(work, cmd_line, sizeof(work));
+    int len = (int)strlen(work);
+    int pos = Q_clip(cursor_offset, 0, len);
+
+    const char *seg = work;
+    int seg_start = 0;
+    bool in_q = false;
+    for (int i = 0; i < pos; ++i) {
+        if (work[i] == '"') in_q = !in_q;
+        else if (!in_q && work[i] == ';') seg_start = i + 1;
+    }
+    seg += seg_start;
+    pos -= seg_start;
+    while (*seg == ' ' || *seg == '\t') {
+        seg++;
+        if (pos > 0) pos--;
+    }
+    if (*seg == '/' || *seg == '\\') {
+        seg++;
+        if (pos > 0) pos--;
+    }
+
+    Cmd_TokenizeString(seg, false);
+    int argnum = Cmd_FindArgForOffset(pos);
+    if (argnum <= 0) return;
+
+    genctx_t g;
+    memset(&g, 0, sizeof(g));
+    g.partial = "";
+    g.length = 0;
+    g.argnum = argnum;
+    g.size = MAX_MATCHES;
+    g.ignorecase = true;
+    g.ignoredups = true;
+    Com_Generic_c(&g, argnum);
+
+    for (int i = 0; i < g.count; ++i) {
+        if (g.matches[i]) sink(g.matches[i], ctx);
+        Z_Free(g.matches[i]);
+    }
+    Z_Free(g.matches);
+}
+
 static bool EnsureRuntime(void)
 {
     if (g_rml)
@@ -638,6 +882,27 @@ static bool EnsureRuntime(void)
     host.enum_gamepads          = Host_EnumGamepads;
     host.get_gamepad_telemetry  = Host_GetGamepadTelemetry;
     host.request_server_refresh = Host_RequestServerRefresh;
+    host.has_screen_keyboard    = Host_HasScreenKeyboard;
+    host.get_last_input_device  = Host_GetLastInputDevice;
+    host.is_fullscreen_cursor_hidden = Host_IsFullscreenCursorHidden;
+    host.con_get_state          = Host_ConGetState;
+    host.con_get_raw_line_count = Host_ConGetRawLineCount;
+    host.con_get_raw_line       = Host_ConGetRawLine;
+    host.con_get_notify_lines   = Host_ConGetNotifyLines;
+    host.con_set_edit           = Host_ConSetEdit;
+    host.con_submit             = Host_ConSubmit;
+    host.con_close              = Host_ConClose;
+    host.con_history_step       = Host_ConHistoryStep;
+    host.con_scroll_by          = Host_ConScrollBy;
+    host.con_scroll_to_frac     = Host_ConScrollToFrac;
+    host.con_scroll_to_edge     = Host_ConScrollToEdge;
+    host.con_clear_log          = Host_ConClearLog;
+    host.con_insert_text        = Host_ConInsertText;
+    host.con_paste              = Host_ConPaste;
+    host.con_enum_commands      = Host_ConEnumCommands;
+    host.con_enum_cvars         = Host_ConEnumCvars;
+    host.con_enum_aliases       = Host_ConEnumAliases;
+    host.con_enum_arg_completions = Host_ConEnumArgCompletions;
 
     g_last_audio_dev_gen = S_GetOutputDeviceListGeneration();
     g_last_gamepad_gen = IN_Gamepad_GetTopologyGeneration();
@@ -774,6 +1039,7 @@ static void ui_backend_changed(cvar_t *self)
     } else if (Key_GetDest() & KEY_MENU) {
         UI_OpenMenu(cls.state == ca_active ? UIMENU_GAME : UIMENU_MAIN);
     }
+    IN_Activate();
 
     g_syncing_backend = false;
 }
@@ -836,9 +1102,35 @@ static void UI_Profile_f(void)
     }
 }
 
+static void UI_Osk_f(void)
+{
+    char verb[64] = "";
+    int arg_index = -1;
+    if (Cmd_Argc() >= 2) {
+        Q_strlcpy(verb, Cmd_Argv(1), sizeof(verb));
+    }
+    if (Cmd_Argc() >= 3) {
+        arg_index = Q_atoi(Cmd_Argv(2));
+    }
+    if (!g_rml && ModernModeWanted()) {
+        EnsureRuntime();
+    }
+    if (!g_rml) {
+        Com_Printf("ON_SCREEN_KEYBOARD shown=0 layer=0 shift=0 edit=0 top=0 console=0 focus=\n");
+        return;
+    }
+    char buf[512];
+    buf[0] = '\0';
+    if (RmlBridge_OskCommand(g_rml, verb, arg_index, buf, sizeof(buf)) > 0) {
+        Com_Printf("%s\n", buf);
+    }
+}
+
 static const cmdreg_t c_ui_modern[] = {
     { "ui_modern_open", UI_ModernOpen_f },
     { "ui_profile", UI_Profile_f },
+    { "ui_osk", UI_Osk_f },
+    { "osk", UI_Osk_f },
     { NULL, NULL }
 };
 
@@ -856,6 +1148,7 @@ void UI_Modern_Init(void)
     ui_opaque_backing   = Cvar_Get("ui_opaque_backing", "0", CVAR_ARCHIVE);
     ui_high_contrast    = Cvar_Get("ui_high_contrast", "0", CVAR_ARCHIVE);
     ui_prompt_style     = Cvar_Get("ui_prompt_style", "auto", CVAR_ARCHIVE);
+    ui_onScreenKeyboard = Cvar_Get("ui_onScreenKeyboard", "1", CVAR_ARCHIVE);
     ui_perf_log         = Cvar_Get("ui_perf_log", "0", 0);
 
     /* Reconcile startup command-line alias (+set ui_rmlui 1) with ui_backend */
@@ -874,6 +1167,7 @@ void UI_Modern_Init(void)
     ui_opaque_backing->changed   = ui_visual_cvar_changed;
     ui_high_contrast->changed    = ui_visual_cvar_changed;
     ui_prompt_style->changed     = ui_visual_cvar_changed;
+    ui_onScreenKeyboard->changed = ui_visual_cvar_changed;
     ui_hud_mode->changed         = ui_visual_cvar_changed;
 
     Cmd_Register(c_ui_modern);
@@ -896,6 +1190,7 @@ void UI_Modern_Shutdown(void)
     if (ui_opaque_backing)   ui_opaque_backing->changed = NULL;
     if (ui_high_contrast)    ui_high_contrast->changed = NULL;
     if (ui_prompt_style)     ui_prompt_style->changed = NULL;
+    if (ui_onScreenKeyboard) ui_onScreenKeyboard->changed = NULL;
     if (ui_hud_mode)         ui_hud_mode->changed = NULL;
 
     Cmd_Deregister(c_ui_modern);
@@ -982,17 +1277,21 @@ void UI_Modern_ForceMenuOff(void)
 void UI_Modern_Frame(int msec)
 {
     (void)msec;
-    if (!g_rml || !RmlBridge_IsMenuOpen(g_rml))
+    if (!g_rml)
         return;
-    unsigned dev_gen = S_GetOutputDeviceListGeneration();
-    unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
-    uint32_t save_gen = SaveUI_GetGeneration();
-    if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen ||
-        save_gen != g_last_save_gen) {
-        g_last_audio_dev_gen = dev_gen;
-        g_last_gamepad_gen = gp_gen;
-        g_last_save_gen = save_gen;
-        RmlBridge_SyncFromCvars(g_rml);
+    if (!RmlBridge_IsMenuOpen(g_rml) && !RmlBridge_IsConsoleActive(g_rml) && !RmlBridge_IsOskActive(g_rml))
+        return;
+    if (RmlBridge_IsMenuOpen(g_rml)) {
+        unsigned dev_gen = S_GetOutputDeviceListGeneration();
+        unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
+        uint32_t save_gen = SaveUI_GetGeneration();
+        if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen ||
+            save_gen != g_last_save_gen) {
+            g_last_audio_dev_gen = dev_gen;
+            g_last_gamepad_gen = gp_gen;
+            g_last_save_gen = save_gen;
+            RmlBridge_SyncFromCvars(g_rml);
+        }
     }
     RmlBridge_Tick(g_rml, Host_GetTimeSec());
 }
@@ -1124,6 +1423,12 @@ bool UI_Modern_KeyEvent(int key, bool down)
     bool shift = Key_IsDown(K_SHIFT) != 0;
     bool ctrl  = Key_IsDown(K_CTRL) != 0;
     bool alt   = Key_IsDown(K_ALT) != 0;
+
+    if (RmlBridge_IsOskActive(g_rml) && !RmlBridge_IsOskServingConsole(g_rml)) {
+        if (RmlBridge_OskKeyEvent(g_rml, key, shift, ctrl, alt, down))
+            return true;
+    }
+
     return RmlBridge_OnEngineKey(g_rml, key, shift, ctrl, alt, down);
 }
 
@@ -1183,6 +1488,129 @@ void UI_Modern_StatusEvent(const serverStatus_t *status)
 void UI_Modern_ErrorEvent(const netadr_t *from)
 {
     (void)from;
+}
+
+bool UI_Modern_ConsoleDraw(unsigned realtime)
+{
+    (void)realtime;
+    if (!UI_Modern_Enabled())
+        return false;
+    if (!EnsureRuntime())
+        return false;
+
+    RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
+    R_SetScale(1.0f);
+    R_SetClipRect(NULL);
+    bool ok = RmlBridge_RenderConsole(g_rml);
+    R_SetClipRect(NULL);
+    return ok;
+}
+
+bool UI_Modern_ConsoleKeyEvent(int key, bool down)
+{
+    if (!g_rml)
+        return false;
+    bool shift = Key_IsDown(K_SHIFT) != 0;
+    bool ctrl  = Key_IsDown(K_CTRL) != 0;
+    bool alt   = Key_IsDown(K_ALT) != 0;
+    return RmlBridge_ConsoleKeyEvent(g_rml, key, shift, ctrl, alt, down);
+}
+
+bool UI_Modern_ConsoleCharEvent(int ch)
+{
+    if (!g_rml || ch < 32)
+        return false;
+    RmlBridge_ConsoleCharEvent(g_rml, (uint32_t)ch);
+    return true;
+}
+
+bool UI_Modern_ConsoleMouseMove(int x, int y)
+{
+    if (!g_rml)
+        return false;
+    RmlBridge_ConsoleMouseMove(g_rml, x, y);
+    return true;
+}
+
+void UI_Modern_ConsoleMouseLeave(void)
+{
+    if (g_rml)
+        RmlBridge_ConsoleMouseLeave(g_rml);
+}
+
+bool UI_Modern_ConsoleHandleEscape(void)
+{
+    return g_rml ? RmlBridge_ConsoleHandleEscape(g_rml) : false;
+}
+
+bool UI_Modern_ConsoleIsActive(void)
+{
+    return g_rml ? RmlBridge_IsConsoleActive(g_rml) : false;
+}
+
+void UI_Modern_ConsoleOnOpenStateChanged(bool open)
+{
+    if (g_rml) {
+        RmlBridge_ConsoleOnOpenStateChanged(g_rml, open);
+    }
+    IN_Activate();
+}
+
+void UI_Modern_ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y)
+{
+    if (!g_rml && ModernModeWanted()) {
+        EnsureRuntime();
+    }
+    if (g_rml) {
+        RmlBridge_ConsolePointerTest(g_rml, x, y, has_drag, end_x, end_y);
+    }
+}
+
+void UI_Modern_ConsoleReport(void)
+{
+    if (!g_rml) {
+        Com_Printf("CONSOLE retained=0 initialized=0\n");
+        return;
+    }
+    char buf[512];
+    buf[0] = '\0';
+    if (RmlBridge_FormatConsoleReport(g_rml, buf, sizeof(buf)) > 0) {
+        Com_Printf("%s\n", buf);
+    }
+}
+
+void UI_Modern_DrawOsk(unsigned realtime)
+{
+    (void)realtime;
+    if (!g_rml)
+        return;
+    if (!RmlBridge_IsOskActive(g_rml) && !RmlBridge_IsMenuOpen(g_rml) && !RmlBridge_IsConsoleActive(g_rml))
+        return;
+    RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
+    R_SetScale(1.0f);
+    R_SetClipRect(NULL);
+    RmlBridge_RenderOsk(g_rml);
+    R_SetClipRect(NULL);
+}
+
+bool UI_Modern_OskIsActive(void)
+{
+    return g_rml ? RmlBridge_IsOskActive(g_rml) : false;
+}
+
+bool UI_Modern_OskServingConsole(void)
+{
+    return g_rml ? RmlBridge_IsOskServingConsole(g_rml) : false;
+}
+
+bool UI_Modern_OskKeyEvent(int key, bool down)
+{
+    if (!g_rml || !RmlBridge_IsOskActive(g_rml))
+        return false;
+    bool shift = Key_IsDown(K_SHIFT) != 0;
+    bool ctrl  = Key_IsDown(K_CTRL) != 0;
+    bool alt   = Key_IsDown(K_ALT) != 0;
+    return RmlBridge_OskKeyEvent(g_rml, key, shift, ctrl, alt, down);
 }
 
 #endif /* USE_RMLUI */

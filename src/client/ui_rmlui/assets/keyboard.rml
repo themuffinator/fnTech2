@@ -1,0 +1,103 @@
+<rml>
+<head>
+    <title>fnTech2 On-Screen Keyboard</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body class="osk-body">
+<div id="osk-root" class="osk-root">
+    <div id="osk-panel" class="osk-panel hidden">
+        <div class="osk-rail"></div>
+        <div class="osk-header">
+            <div class="osk-header-left">
+                <div class="osk-marker"></div>
+                <div class="osk-title">KEYBOARD</div>
+                <div id="osk-layer-badge" class="osk-badge">LATIN</div>
+                <div id="osk-shift-badge" class="osk-badge osk-badge-shift hidden">SHIFT</div>
+                <div id="osk-target-badge" class="osk-badge hidden">CONSOLE</div>
+            </div>
+            <div class="osk-header-right">
+                <div id="osk-hint-back" class="osk-hint"></div>
+                <div id="osk-close-btn" class="osk-close-btn"><span>X</span></div>
+            </div>
+        </div>
+
+        <!-- 4 x 11 character key grid (keys 0..43) -->
+        <div class="osk-grid">
+            <div class="osk-row">
+                <div id="osk-key-0" class="osk-key"><span id="osk-kl-0">1</span></div>
+                <div id="osk-key-1" class="osk-key"><span id="osk-kl-1">2</span></div>
+                <div id="osk-key-2" class="osk-key"><span id="osk-kl-2">3</span></div>
+                <div id="osk-key-3" class="osk-key"><span id="osk-kl-3">4</span></div>
+                <div id="osk-key-4" class="osk-key"><span id="osk-kl-4">5</span></div>
+                <div id="osk-key-5" class="osk-key"><span id="osk-kl-5">6</span></div>
+                <div id="osk-key-6" class="osk-key"><span id="osk-kl-6">7</span></div>
+                <div id="osk-key-7" class="osk-key"><span id="osk-kl-7">8</span></div>
+                <div id="osk-key-8" class="osk-key"><span id="osk-kl-8">9</span></div>
+                <div id="osk-key-9" class="osk-key"><span id="osk-kl-9">0</span></div>
+                <div id="osk-key-10" class="osk-key"><span id="osk-kl-10">-</span></div>
+            </div>
+            <div class="osk-row">
+                <div id="osk-key-11" class="osk-key"><span id="osk-kl-11">q</span></div>
+                <div id="osk-key-12" class="osk-key"><span id="osk-kl-12">w</span></div>
+                <div id="osk-key-13" class="osk-key"><span id="osk-kl-13">e</span></div>
+                <div id="osk-key-14" class="osk-key"><span id="osk-kl-14">r</span></div>
+                <div id="osk-key-15" class="osk-key"><span id="osk-kl-15">t</span></div>
+                <div id="osk-key-16" class="osk-key"><span id="osk-kl-16">y</span></div>
+                <div id="osk-key-17" class="osk-key"><span id="osk-kl-17">u</span></div>
+                <div id="osk-key-18" class="osk-key"><span id="osk-kl-18">i</span></div>
+                <div id="osk-key-19" class="osk-key"><span id="osk-kl-19">o</span></div>
+                <div id="osk-key-20" class="osk-key"><span id="osk-kl-20">p</span></div>
+                <div id="osk-key-21" class="osk-key"><span id="osk-kl-21">'</span></div>
+            </div>
+            <div class="osk-row">
+                <div id="osk-key-22" class="osk-key"><span id="osk-kl-22">a</span></div>
+                <div id="osk-key-23" class="osk-key"><span id="osk-kl-23">s</span></div>
+                <div id="osk-key-24" class="osk-key"><span id="osk-kl-24">d</span></div>
+                <div id="osk-key-25" class="osk-key"><span id="osk-kl-25">f</span></div>
+                <div id="osk-key-26" class="osk-key"><span id="osk-kl-26">g</span></div>
+                <div id="osk-key-27" class="osk-key"><span id="osk-kl-27">h</span></div>
+                <div id="osk-key-28" class="osk-key"><span id="osk-kl-28">j</span></div>
+                <div id="osk-key-29" class="osk-key"><span id="osk-kl-29">k</span></div>
+                <div id="osk-key-30" class="osk-key"><span id="osk-kl-30">l</span></div>
+                <div id="osk-key-31" class="osk-key"><span id="osk-kl-31">.</span></div>
+                <div id="osk-key-32" class="osk-key"><span id="osk-kl-32">@</span></div>
+            </div>
+            <div class="osk-row">
+                <div id="osk-key-33" class="osk-key"><span id="osk-kl-33">z</span></div>
+                <div id="osk-key-34" class="osk-key"><span id="osk-kl-34">x</span></div>
+                <div id="osk-key-35" class="osk-key"><span id="osk-kl-35">c</span></div>
+                <div id="osk-key-36" class="osk-key"><span id="osk-kl-36">v</span></div>
+                <div id="osk-key-37" class="osk-key"><span id="osk-kl-37">b</span></div>
+                <div id="osk-key-38" class="osk-key"><span id="osk-kl-38">n</span></div>
+                <div id="osk-key-39" class="osk-key"><span id="osk-kl-39">m</span></div>
+                <div id="osk-key-40" class="osk-key"><span id="osk-kl-40">,</span></div>
+                <div id="osk-key-41" class="osk-key"><span id="osk-kl-41">?</span></div>
+                <div id="osk-key-42" class="osk-key"><span id="osk-kl-42">!</span></div>
+                <div id="osk-key-43" class="osk-key"><span id="osk-kl-43">_</span></div>
+            </div>
+
+            <!-- Function action row (7 keys) -->
+            <div id="osk-func-row" class="osk-row osk-func-row">
+                <div id="osk-shift" class="osk-key osk-fn osk-fn-md"><span id="osk-b-shift" class="osk-gp-pill hidden"></span><span>SHIFT</span></div>
+                <div id="osk-layer" class="osk-key osk-fn osk-fn-md"><span id="osk-b-layer" class="osk-gp-pill hidden"></span><span id="osk-layer-next">#+=</span></div>
+                <div id="osk-space" class="osk-key osk-fn osk-fn-space"><span id="osk-b-space" class="osk-gp-pill hidden"></span><span>SPACE</span></div>
+                <div id="osk-left" class="osk-key osk-fn osk-fn-sm"><span id="osk-b-left" class="osk-gp-pill hidden"></span><span>&lt;</span></div>
+                <div id="osk-right" class="osk-key osk-fn osk-fn-sm"><span id="osk-b-right" class="osk-gp-pill hidden"></span><span>&gt;</span></div>
+                <div id="osk-delete" class="osk-key osk-fn osk-fn-md"><span id="osk-b-delete" class="osk-gp-pill hidden"></span><span>DEL</span></div>
+                <div id="osk-done" class="osk-key osk-fn osk-fn-done"><span id="osk-b-done" class="osk-gp-pill hidden"></span><span id="osk-done-label">DONE</span></div>
+            </div>
+
+            <!-- Console-only row (5 keys, visible while serving the in-game console) -->
+            <div id="osk-console-row" class="osk-row osk-con-row hidden">
+                <div id="osk-complete" class="osk-key osk-fn osk-fn-con-wide"><span id="osk-b-complete" class="osk-gp-pill hidden"></span><span>COMPLETE</span></div>
+                <div id="osk-older" class="osk-key osk-fn osk-fn-con"><span id="osk-b-older" class="osk-gp-pill hidden"></span><span>PREV</span></div>
+                <div id="osk-newer" class="osk-key osk-fn osk-fn-con"><span>NEXT</span></div>
+                <div id="osk-pgup" class="osk-key osk-fn osk-fn-con"><span>PG UP</span></div>
+                <div id="osk-pgdn" class="osk-key osk-fn osk-fn-con"><span>PG DN</span></div>
+            </div>
+        </div>
+    </div>
+</div>
+</body>
+</rml>

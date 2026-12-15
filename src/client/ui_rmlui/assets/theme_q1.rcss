@@ -17,3 +17,11 @@
 .btn-primary:hover, .btn-primary:focus { background-color: #d49b4b; border: 1dp #f8dfb0; }
 .modal-box { background-color: #1a1511; border: 2dp #d49b4b; }
 .hud-stat { border-bottom: 3dp #d49b4b; }
+.con-panel { background-color: rgba(18, 14, 11, 242); }
+.con-title-marker, .con-foot-rail, .osk-rail, .osk-marker, .con-edit-caret { background-color: #d49b4b; }
+.con-edit-trough, .con-comp-card { border: 1dp #d49b4b; }
+.con-prompt-chevron, .con-cm-h { color: #e8b86d; }
+.con-notify-band { border-left: 2dp #d49b4b; }
+.osk-panel { background-color: rgba(20, 16, 12, 248); border: 1dp #d49b4b; }
+.osk-key.osk-focused { background-color: rgba(212, 155, 75, 68); border: 2dp #d49b4b; }
+.osk-fn-done { background-color: #b57b32; border: 1dp #e8b86d; color: #140f0a; }

@@ -45,6 +45,22 @@ void UI_Modern_MouseEnter(void);
 void UI_Modern_MouseLeave(void);
 void UI_Modern_StatusEvent(const serverStatus_t *status);
 void UI_Modern_ErrorEvent(const netadr_t *from);
+
+/* Retained in-game console & on-screen keyboard integration */
+bool UI_Modern_ConsoleDraw(unsigned realtime);
+bool UI_Modern_ConsoleKeyEvent(int key, bool down);
+bool UI_Modern_ConsoleCharEvent(int ch);
+bool UI_Modern_ConsoleMouseMove(int x, int y);
+void UI_Modern_ConsoleMouseLeave(void);
+bool UI_Modern_ConsoleHandleEscape(void);
+bool UI_Modern_ConsoleIsActive(void);
+void UI_Modern_ConsoleOnOpenStateChanged(bool open);
+void UI_Modern_ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y);
+void UI_Modern_ConsoleReport(void);
+void UI_Modern_DrawOsk(unsigned realtime);
+bool UI_Modern_OskIsActive(void);
+bool UI_Modern_OskServingConsole(void);
+bool UI_Modern_OskKeyEvent(int key, bool down);
 #else
 static inline void UI_Modern_Init(void) {}
 static inline void UI_Modern_Shutdown(void) {}
@@ -65,6 +81,23 @@ static inline void UI_Modern_MouseEnter(void) {}
 static inline void UI_Modern_MouseLeave(void) {}
 static inline void UI_Modern_StatusEvent(const serverStatus_t *status) { (void)status; }
 static inline void UI_Modern_ErrorEvent(const netadr_t *from) { (void)from; }
+
+static inline bool UI_Modern_ConsoleDraw(unsigned realtime) { (void)realtime; return false; }
+static inline bool UI_Modern_ConsoleKeyEvent(int key, bool down) { (void)key; (void)down; return false; }
+static inline bool UI_Modern_ConsoleCharEvent(int ch) { (void)ch; return false; }
+static inline bool UI_Modern_ConsoleMouseMove(int x, int y) { (void)x; (void)y; return false; }
+static inline void UI_Modern_ConsoleMouseLeave(void) {}
+static inline bool UI_Modern_ConsoleHandleEscape(void) { return false; }
+static inline bool UI_Modern_ConsoleIsActive(void) { return false; }
+static inline void UI_Modern_ConsoleOnOpenStateChanged(bool open) { (void)open; }
+static inline void UI_Modern_ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y) {
+    (void)x; (void)y; (void)has_drag; (void)end_x; (void)end_y;
+}
+static inline void UI_Modern_ConsoleReport(void) {}
+static inline void UI_Modern_DrawOsk(unsigned realtime) { (void)realtime; }
+static inline bool UI_Modern_OskIsActive(void) { return false; }
+static inline bool UI_Modern_OskServingConsole(void) { return false; }
+static inline bool UI_Modern_OskKeyEvent(int key, bool down) { (void)key; (void)down; return false; }
 #endif
 
 #ifdef __cplusplus

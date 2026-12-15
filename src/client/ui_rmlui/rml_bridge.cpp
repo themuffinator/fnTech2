@@ -63,19 +63,77 @@ enum {
     EK_PAD0_WEST        = 302,
     EK_PAD0_NORTH       = 303,
     EK_PAD0_BACK        = 304,
+    EK_PAD0_GUIDE       = 305,
     EK_PAD0_START       = 306,
+    EK_PAD0_LEFTSTICK_CLICK  = 307,
+    EK_PAD0_RIGHTSTICK_CLICK = 308,
     EK_PAD0_LEFTSHOULDER  = 309,
     EK_PAD0_RIGHTSHOULDER = 310,
     EK_PAD0_DPAD_UP     = 311,
     EK_PAD0_DPAD_DOWN   = 312,
     EK_PAD0_DPAD_LEFT   = 313,
     EK_PAD0_DPAD_RIGHT  = 314,
+    EK_PAD0_LEFTTRIGGER  = 315,
+    EK_PAD0_RIGHTTRIGGER = 316,
     EK_PAD0_LEFTSTICK_UP    = 317,
     EK_PAD0_LEFTSTICK_DOWN  = 318,
     EK_PAD0_LEFTSTICK_LEFT  = 319,
     EK_PAD0_LEFTSTICK_RIGHT = 320,
     EK_PAD0_LAST        = 330,
+    EK_JOY_FIRST        = 256,
+    EK_JOY_LAST         = 287,
 };
+
+GamepadButton TranslateGamepadButton(int key)
+{
+    switch (key) {
+    case EK_PAD0_SOUTH:             return GamepadButton::South;
+    case EK_PAD0_EAST:              return GamepadButton::East;
+    case EK_PAD0_WEST:              return GamepadButton::West;
+    case EK_PAD0_NORTH:             return GamepadButton::North;
+    case EK_PAD0_BACK:              return GamepadButton::Back;
+    case EK_PAD0_START:             return GamepadButton::Start;
+    case EK_PAD0_LEFTSTICK_CLICK:   return GamepadButton::LeftStickClick;
+    case EK_PAD0_RIGHTSTICK_CLICK:  return GamepadButton::RightStickClick;
+    case EK_PAD0_LEFTSHOULDER:      return GamepadButton::LeftShoulder;
+    case EK_PAD0_RIGHTSHOULDER:     return GamepadButton::RightShoulder;
+    case EK_PAD0_DPAD_UP:
+    case EK_PAD0_LEFTSTICK_UP:      return GamepadButton::DpadUp;
+    case EK_PAD0_DPAD_DOWN:
+    case EK_PAD0_LEFTSTICK_DOWN:    return GamepadButton::DpadDown;
+    case EK_PAD0_DPAD_LEFT:
+    case EK_PAD0_LEFTSTICK_LEFT:    return GamepadButton::DpadLeft;
+    case EK_PAD0_DPAD_RIGHT:
+    case EK_PAD0_LEFTSTICK_RIGHT:   return GamepadButton::DpadRight;
+    case EK_PAD0_LEFTTRIGGER:       return GamepadButton::LeftTrigger;
+    case EK_PAD0_RIGHTTRIGGER:      return GamepadButton::RightTrigger;
+    default:
+        break;
+    }
+    /* Raw JOY1..JOY16 fallback mapping matching openQ4 JOY layout */
+    if (key >= EK_JOY_FIRST && key <= EK_JOY_LAST) {
+        switch (key - EK_JOY_FIRST + 1) {
+        case 1:  return GamepadButton::LeftShoulder;
+        case 2:  return GamepadButton::RightShoulder;
+        case 3:  return GamepadButton::South;
+        case 4:  return GamepadButton::East;
+        case 5:  return GamepadButton::North;
+        case 6:  return GamepadButton::West;
+        case 7:  return GamepadButton::Start;
+        case 8:  return GamepadButton::Back;
+        case 9:  return GamepadButton::DpadUp;
+        case 10: return GamepadButton::DpadDown;
+        case 11: return GamepadButton::DpadRight;
+        case 12: return GamepadButton::DpadLeft;
+        case 13: return GamepadButton::LeftStickClick;
+        case 14: return GamepadButton::RightStickClick;
+        case 15: return GamepadButton::RightTrigger;
+        case 16: return GamepadButton::LeftTrigger;
+        default: break;
+        }
+    }
+    return GamepadButton::None;
+}
 
 int TranslateEngineKey(int key, bool &is_gamepad)
 {
@@ -400,6 +458,132 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.request_server_refresh = [h]() {
         if (h.request_server_refresh) h.request_server_refresh();
     };
+    cb.has_screen_keyboard = [h]() -> bool {
+        return h.has_screen_keyboard ? h.has_screen_keyboard() : false;
+    };
+    cb.get_last_input_device = [h]() -> int {
+        return h.get_last_input_device ? h.get_last_input_device() : 0;
+    };
+    cb.is_fullscreen_cursor_hidden = [h]() -> bool {
+        return h.is_fullscreen_cursor_hidden ? h.is_fullscreen_cursor_hidden() : false;
+    };
+    cb.con_get_state = [h](ConsoleStateSnapshot &out) -> bool {
+        if (!h.con_get_state) return false;
+        rml_bridge_console_state_t raw{};
+        h.con_get_state(&raw);
+        out.text = raw.text ? raw.text : "";
+        out.cursor_pos = raw.cursor_pos;
+        out.sel_start = raw.sel_start;
+        out.sel_end = raw.sel_end;
+        out.overstrike = raw.overstrike;
+        out.remote_mode = raw.remote_mode;
+        out.open = raw.open;
+        out.current_height = raw.current_height;
+        out.dest_height = raw.dest_height;
+        out.smooth_display = raw.smooth_display;
+        out.display_line = raw.display_line;
+        out.total_lines = raw.total_lines;
+        out.log_generation = raw.log_generation;
+        out.has_download = raw.has_download;
+        out.download_percent = raw.download_percent;
+        out.status_line = raw.status_line;
+        out.clock_str = raw.clock_str;
+        out.version_str = raw.version_str;
+        out.show_version = raw.show_version;
+        out.no_print = raw.no_print;
+        out.completion_popup = raw.completion_popup;
+        out.scroll_smooth = raw.scroll_smooth;
+        out.scroll_smooth_speed = raw.scroll_smooth_speed;
+        out.scroll_lines = raw.scroll_lines;
+        out.alpha = raw.alpha;
+        return true;
+    };
+    cb.con_get_raw_line_count = [h]() -> int {
+        return h.con_get_raw_line_count ? h.con_get_raw_line_count() : 0;
+    };
+    cb.con_get_raw_line = [h](int idx, ConsoleRawLine &out) -> bool {
+        if (!h.con_get_raw_line) return false;
+        rml_bridge_console_line_t raw{};
+        if (!h.con_get_raw_line(idx, &raw)) return false;
+        out.text = raw.text ? raw.text : "";
+        out.timestamp = raw.timestamp ? raw.timestamp : "";
+        out.color = raw.color;
+        out.seq = raw.seq;
+        out.notify_alpha = raw.notify_alpha;
+        return true;
+    };
+    cb.con_get_notify_lines = [h](int max_lines) -> std::vector<ConsoleRawLine> {
+        std::vector<ConsoleRawLine> out;
+        if (!h.con_get_notify_lines || max_lines <= 0) return out;
+        std::vector<rml_bridge_console_line_t> buf(static_cast<size_t>(max_lines));
+        int n = h.con_get_notify_lines(buf.data(), max_lines);
+        for (int i = 0; i < n; ++i) {
+            ConsoleRawLine rl;
+            rl.text = buf[i].text ? buf[i].text : "";
+            rl.timestamp = buf[i].timestamp ? buf[i].timestamp : "";
+            rl.color = buf[i].color;
+            rl.seq = buf[i].seq;
+            rl.notify_alpha = buf[i].notify_alpha;
+            out.push_back(std::move(rl));
+        }
+        return out;
+    };
+    cb.con_set_edit = [h](const std::string &text, int cursor_pos, int sel_anchor) {
+        if (h.con_set_edit) h.con_set_edit(text.c_str(), cursor_pos, sel_anchor);
+    };
+    cb.con_submit = [h]() { if (h.con_submit) h.con_submit(); };
+    cb.con_close = [h]() { if (h.con_close) h.con_close(); };
+    cb.con_history_step = [h](int dir) { if (h.con_history_step) h.con_history_step(dir); };
+    cb.con_scroll_by = [h](int d) { if (h.con_scroll_by) h.con_scroll_by(d); };
+    cb.con_scroll_to_frac = [h](float f, int vis) { if (h.con_scroll_to_frac) h.con_scroll_to_frac(f, vis); };
+    cb.con_scroll_to_edge = [h](bool bot) { if (h.con_scroll_to_edge) h.con_scroll_to_edge(bot); };
+    cb.con_clear_log = [h]() { if (h.con_clear_log) h.con_clear_log(); };
+    cb.con_insert_text = [h](const std::string &t) { if (h.con_insert_text) h.con_insert_text(t.c_str()); };
+    cb.con_paste = [h]() { if (h.con_paste) h.con_paste(); };
+    cb.con_enum_commands = [h]() -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (h.con_enum_commands) {
+            h.con_enum_commands([](const char *name, void *ctx) {
+                if (name && *name) static_cast<std::vector<std::string> *>(ctx)->emplace_back(name);
+            }, &out);
+        }
+        return out;
+    };
+    cb.con_enum_cvars = [h]() -> std::vector<ConsoleCvarEntry> {
+        std::vector<ConsoleCvarEntry> out;
+        if (h.con_enum_cvars) {
+            h.con_enum_cvars([](const rml_bridge_cvar_info_t *info, void *ctx) {
+                if (!info || !info->name || !info->name[0]) return;
+                ConsoleCvarEntry e;
+                e.name = info->name;
+                e.value = info->value ? info->value : "";
+                e.default_value = info->default_value ? info->default_value : "";
+                e.flags = info->flags;
+                e.modified = info->modified;
+                e.is_private = info->is_private;
+                static_cast<std::vector<ConsoleCvarEntry> *>(ctx)->push_back(std::move(e));
+            }, &out);
+        }
+        return out;
+    };
+    cb.con_enum_aliases = [h]() -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (h.con_enum_aliases) {
+            h.con_enum_aliases([](const char *name, void *ctx) {
+                if (name && *name) static_cast<std::vector<std::string> *>(ctx)->emplace_back(name);
+            }, &out);
+        }
+        return out;
+    };
+    cb.con_enum_arg_completions = [h](const std::string &cmd_line, int cursor_offset) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (h.con_enum_arg_completions) {
+            h.con_enum_arg_completions(cmd_line.c_str(), cursor_offset, [](const char *match, void *ctx) {
+                if (match && *match) static_cast<std::vector<std::string> *>(ctx)->emplace_back(match);
+            }, &out);
+        }
+        return out;
+    };
 
     return cb;
 }
@@ -622,6 +806,143 @@ size_t RmlBridge_FormatPerfJson(void *handle, char *buf, size_t buf_size)
     std::string json = rt->FormatPerfJson();
     int n = std::snprintf(buf, buf_size, "%s", json.c_str());
     return n > 0 ? static_cast<size_t>(n) : 0;
+}
+
+bool RmlBridge_RenderConsole(void *handle)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt ? rt->RenderConsole() : false;
+}
+
+bool RmlBridge_IsConsoleActive(void *handle)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt ? rt->IsConsoleActive() : false;
+}
+
+void RmlBridge_ConsoleOnOpenStateChanged(void *handle, bool open)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->OnConsoleOpenStateChanged(open);
+    }
+}
+
+bool RmlBridge_ConsoleKeyEvent(void *handle, int engine_key, bool shift, bool ctrl, bool alt, bool down)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    if (!rt) return false;
+
+    if (engine_key == EK_MOUSE1) return rt->OnConsoleMouseButton(0, down);
+    if (engine_key == EK_MOUSE2) return rt->OnConsoleMouseButton(1, down);
+    if (engine_key == EK_MOUSE3) return rt->OnConsoleMouseButton(2, down);
+    if (engine_key == EK_MWHEELUP) return down ? rt->OnConsoleMouseWheel(-1.0f) : true;
+    if (engine_key == EK_MWHEELDOWN) return down ? rt->OnConsoleMouseWheel(1.0f) : true;
+
+    int mods = 0;
+    if (shift) mods |= Rml::Input::KM_SHIFT;
+    if (ctrl) mods |= Rml::Input::KM_CTRL;
+    if (alt) mods |= Rml::Input::KM_ALT;
+
+    GamepadButton pad_btn = TranslateGamepadButton(engine_key);
+    bool is_gp = false;
+    int rml_key = TranslateEngineKey(engine_key, is_gp);
+    return rt->OnConsoleKeyEvent(rml_key, mods, down, pad_btn);
+}
+
+void RmlBridge_ConsoleCharEvent(void *handle, uint32_t codepoint)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->OnConsoleCharEvent(codepoint);
+    }
+}
+
+void RmlBridge_ConsoleMouseMove(void *handle, int x, int y)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->OnConsoleMouseMove(x, y);
+    }
+}
+
+void RmlBridge_ConsoleMouseLeave(void *handle)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->OnConsoleMouseLeave();
+    }
+}
+
+bool RmlBridge_ConsoleHandleEscape(void *handle)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt ? rt->OnConsoleEscape() : false;
+}
+
+void RmlBridge_ConsolePointerTest(void *handle, int x, int y, bool has_drag, int end_x, int end_y)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->ConsolePointerTest(x, y, has_drag, end_x, end_y);
+    }
+}
+
+size_t RmlBridge_FormatConsoleReport(void *handle, char *buf, size_t buf_size)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    if (!rt || !buf || buf_size == 0) return 0;
+    std::string rpt = rt->FormatConsoleReport();
+    int n = std::snprintf(buf, buf_size, "%s", rpt.c_str());
+    return n > 0 ? static_cast<size_t>(n) : 0;
+}
+
+void RmlBridge_RenderOsk(void *handle)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->RenderOsk();
+    }
+}
+
+bool RmlBridge_IsOskActive(void *handle)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt ? rt->IsOskActive() : false;
+}
+
+bool RmlBridge_IsOskServingConsole(void *handle)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt ? rt->IsOskServingConsole() : false;
+}
+
+bool RmlBridge_OskKeyEvent(void *handle, int engine_key, bool shift, bool ctrl, bool alt, bool down)
+{
+    (void)shift; (void)ctrl; (void)alt;
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    if (!rt || !rt->IsOskActive()) return false;
+
+    GamepadButton pad_btn = TranslateGamepadButton(engine_key);
+    if (pad_btn != GamepadButton::None) {
+        return rt->OnOskGamepadKey(pad_btn, down);
+    }
+    if (engine_key == EK_MOUSE1 || engine_key == EK_MOUSE2 || engine_key == EK_MOUSE3) {
+        if (!rt->IsPointerOverOsk()) return false;
+        int btn = (engine_key == EK_MOUSE1) ? 0 : ((engine_key == EK_MOUSE2) ? 1 : 2);
+        return rt->OnOskMouseButton(btn, down);
+    }
+    if (engine_key == EK_MWHEELUP || engine_key == EK_MWHEELDOWN) {
+        if (!rt->IsPointerOverOsk()) return false;
+        return down ? rt->OnOskMouseWheel(engine_key == EK_MWHEELUP ? -1.0f : 1.0f) : true;
+    }
+    return false;
+}
+
+size_t RmlBridge_OskCommand(void *handle, const char *verb, int arg_index, char *buf, size_t buf_size)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    if (!rt) return 0;
+    std::string out = rt->ExecOskCommand(verb ? verb : "", arg_index);
+    if (buf && buf_size > 0) {
+        int n = std::snprintf(buf, buf_size, "%s", out.c_str());
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    return out.size();
 }
 
 } // extern "C"

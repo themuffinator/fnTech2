@@ -1201,6 +1201,42 @@ void LOC_AddLocationsToScene(void);
 //
 // console.c
 //
+typedef struct {
+    const char  *text;
+    int         cursor_pos;
+    int         sel_start;
+    int         sel_end;
+    bool        overstrike;
+    bool        remote_mode;
+    bool        open;
+    float       current_height;
+    float       dest_height;
+    float       smooth_display;
+    int         display_line;
+    int         total_lines;
+    uint32_t    log_generation;
+    bool        has_download;
+    int         download_percent;
+    char        status_line[128];
+    char        clock_str[32];
+    char        version_str[64];
+    bool        show_version;
+    bool        no_print;
+    bool        completion_popup;
+    bool        scroll_smooth;
+    float       scroll_smooth_speed;
+    int         scroll_lines;
+    float       alpha;
+} con_retained_state_t;
+
+typedef struct {
+    const char  *text;
+    const char  *timestamp;
+    byte        color;
+    uint32_t    seq;
+    float       notify_alpha;
+} con_raw_line_view_t;
+
 void Con_Init(void);
 void Con_PostInit(void);
 void Con_Shutdown(void);
@@ -1209,12 +1245,36 @@ void Con_RunConsole(void);
 void Con_Print(const char *txt);
 void Con_ClearNotify_f(void);
 void Con_ToggleConsole_f(void);
+void Con_ToggleConsoleReduced_f(void);
 void Con_ClearTyping(void);
 void Con_Close(bool force);
 void Con_Popup(bool force);
 void Con_SkipNotify(bool skip);
 void Con_RegisterMedia(void);
 void Con_CheckResize(void);
+
+bool Con_IsRetainedWanted(void);
+bool Con_WantsPointer(void);
+bool Con_HandleEscape(void);
+void Con_MouseMoveEvent(int x, int y);
+void Con_MouseLeaveEvent(void);
+bool Con_MouseButtonEvent(int key, bool down);
+void Con_GetRetainedState(con_retained_state_t *out);
+int  Con_GetRawLineCount(void);
+bool Con_GetRawLine(int index_from_oldest, con_raw_line_view_t *out);
+int  Con_GetNotifyLines(con_raw_line_view_t *out, int max_lines);
+void Con_SetEditState(const char *text, int cursor_pos, int sel_anchor);
+void Con_SubmitEditLine(void);
+void Con_HistoryStep(int dir);
+void Con_ScrollBy(int delta_lines);
+void Con_ScrollToFraction(float frac, int visible_rows);
+void Con_ScrollToEdge(bool to_bottom);
+void Con_ClearLog(void);
+void Con_InsertTextAtCaret(const char *text);
+void Con_CopyEditSelection(void);
+void Con_CutEditSelection(void);
+void Con_SelectAllEditLine(void);
+bool Con_PasteClipboard(void);
 
 void Key_Console(int key);
 void Key_Message(int key);

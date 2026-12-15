@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "rml_runtime.hpp"
+#include "rml_console_osk.hpp"
 #include "rml_assets_embed.h"
 
 #include <RmlUi/Core.h>
@@ -199,6 +200,48 @@ std::vector<std::string> CandidateSystemFonts(bool bold)
         out.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
         out.push_back("/usr/share/fonts/TTF/DejaVuSans.ttf");
         out.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+    }
+#endif
+    return out;
+}
+
+std::vector<std::string> CandidateSystemMonoFonts(bool bold)
+{
+    std::vector<std::string> out;
+#if defined(_WIN32)
+    const char *windir = std::getenv("WINDIR");
+    std::string base = (windir && windir[0]) ? std::string(windir) : "C:\\Windows";
+    base += "\\Fonts\\";
+    if (bold) {
+        out.push_back(base + "consolab.ttf");
+        out.push_back(base + "courbd.ttf");
+        out.push_back(base + "CascadiaMono.ttf");
+    } else {
+        out.push_back(base + "consola.ttf");
+        out.push_back(base + "CascadiaMono.ttf");
+        out.push_back(base + "lucon.ttf");
+        out.push_back(base + "cour.ttf");
+    }
+#elif defined(__APPLE__)
+    if (bold) {
+        out.push_back("/System/Library/Fonts/Supplemental/Courier New Bold.ttf");
+        out.push_back("/System/Library/Fonts/Menlo.ttc");
+    } else {
+        out.push_back("/System/Library/Fonts/Menlo.ttc");
+        out.push_back("/System/Library/Fonts/Monaco.ttf");
+        out.push_back("/System/Library/Fonts/Supplemental/Courier New.ttf");
+    }
+#else
+    if (bold) {
+        out.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf");
+        out.push_back("/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf");
+        out.push_back("/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf");
+        out.push_back("/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf");
+    } else {
+        out.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+        out.push_back("/usr/share/fonts/TTF/DejaVuSansMono.ttf");
+        out.push_back("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf");
+        out.push_back("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf");
     }
 #endif
     return out;
@@ -544,6 +587,10 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "ui_prompt_style", "Button Prompt Glyphs", "Auto-detect active controller family or force prompt icons", 4, false, false, SETTINGS_DEP_ALWAYS,
           { { "auto", "Auto-Detect" }, { "kbm", "Keyboard / Mouse" }, { "xbox", "Xbox" },
             { "playstation", "PlayStation" }, { "nintendo", "Nintendo" }, { "deck", "Steam Deck" } } },
+        { "ui_onScreenKeyboard", "On-Screen Keyboard", "Retained software keyboard for controller, touch, or console text input", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Never" }, { "1", "Auto (Controller / Touch)" }, { "2", "Always" } } },
+        { "in_touchscreen", "Touchscreen Input", "Route SDL3 touch taps and drags to menus, console, and on-screen keyboard", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
         { "joy_layout", "Stick Layout Preset", "Modern, Southpaw, Legacy, or native Flick Stick + Gyro", 4, false, false, SETTINGS_DEP_GAMEPAD,
           { { "0", "Modern" }, { "1", "Southpaw" }, { "2", "Legacy" }, { "3", "Flick Stick" } } },
         { "joy_deadzone_left", "Left Stick Deadzone", "Radial inner deadzone for movement stick", 4, false, false, SETTINGS_DEP_GAMEPAD,
@@ -616,6 +663,16 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "1", "1 Slot" }, { "3", "3 Slots (Default)" }, { "5", "5 Slots" } } },
         { "fs_mod_config_isolation", "Per-Mod Config Isolation", "Keep mod keybinds and settings separate from the base game", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "1", "Isolated (Default)" }, { "0", "Shared Base Config" } } },
+        { "con_retained", "Console Presentation", "Retained RmlUi pull-down console with live completion card or classic character console", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Classic" }, { "1", "Modern (Retained)" } } },
+        { "con_completionPopup", "Console Completion Popup", "Live floating command and CVar completion card while typing in the console", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Tab Only" }, { "1", "Live Popup" } } },
+        { "con_scrollSmooth", "Smooth Console Scroll", "Exponentially damped scrollback interpolation in the retained console", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Instant" }, { "1", "Smooth" } } },
+        { "con_scrollLines", "Console Wheel Scroll", "Number of lines scrolled per mouse wheel notch in the console", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "2", "2 Lines" }, { "4", "4 Lines" }, { "6", "6 Lines (Default)" }, { "10", "10 Lines" }, { "16", "16 Lines" } } },
+        { "con_height", "Console Height", "Default pull-down fraction of the viewport height", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.25", "25% (Compact)" }, { "0.4", "40%" }, { "0.5", "50% (Default)" }, { "0.75", "75%" }, { "1.0", "100% (Full)" } } },
 
         /* Tab 6: Accessibility */
         { "ui_text_scale", "Text Size", "Independent typography scaling (100% - 200%)", 6, false, false, SETTINGS_DEP_ALWAYS,
@@ -630,6 +687,15 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } } },
     };
     return kDefs;
+}
+
+std::string LookupSettingDesc(const std::string &key)
+{
+    for (const auto &def : GetSettingDefs()) {
+        if (EqualsIcase(key, def.key))
+            return def.desc ? std::string(def.desc) : std::string();
+    }
+    return {};
 }
 
 class FnSystemInterface final : public Rml::SystemInterface {
@@ -1109,6 +1175,7 @@ struct RmlRuntime::Impl {
     std::unordered_map<std::string, Rml::ElementDocument *> docs;
     std::unordered_set<std::string> fallback_screens;
     Rml::ElementDocument *hud_doc = nullptr;
+    std::unique_ptr<RetainedConsoleOsk> con_osk;
 
     bool initialized = false;
     bool rml_global_init = false;
@@ -1129,6 +1196,8 @@ struct RmlRuntime::Impl {
     bool fonts_loaded = false;
     std::vector<uint8_t> font_regular_buf;
     std::vector<uint8_t> font_bold_buf;
+    std::vector<uint8_t> font_mono_regular_buf;
+    std::vector<uint8_t> font_mono_bold_buf;
 
     /* Bound model state (dirty-checked before notifying RmlUi) */
     std::string profile_key = "q2";
@@ -1326,6 +1395,21 @@ struct RmlRuntime::Impl {
     void SetCvar(const char *name, const char *val)
     {
         if (host.set_cvar) host.set_cvar(name, val);
+    }
+
+    std::string ActivePromptStyleKey() const
+    {
+        std::string style = ToLowerAscii(GetCvar("ui_prompt_style", "auto"));
+        if (style == "auto" || style.empty()) {
+            GamepadTelemetry t;
+            if (host.get_gamepad_telemetry && host.get_gamepad_telemetry(t) &&
+                t.connected && !t.prompt_family.empty()) {
+                return ToLowerAscii(t.prompt_family);
+            }
+            if (using_gamepad) return "xbox";
+            return "kbm";
+        }
+        return style;
     }
 
     void UpdatePromptGlyphs()
@@ -2592,6 +2676,28 @@ struct RmlRuntime::Impl {
                 }
             }
         }
+        bool mono_loaded = false;
+        for (const auto &p : CandidateSystemMonoFonts(false)) {
+            if (ReadHostFontFile(p, font_mono_regular_buf)) {
+                if (Rml::LoadFontFace(Rml::Span<const Rml::byte>(font_mono_regular_buf.data(), font_mono_regular_buf.size()),
+                                      "fnTech2 Mono", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, false)) {
+                    mono_loaded = true;
+                    break;
+                }
+            }
+        }
+        if (!mono_loaded && !font_regular_buf.empty()) {
+            Rml::LoadFontFace(Rml::Span<const Rml::byte>(font_regular_buf.data(), font_regular_buf.size()),
+                              "fnTech2 Mono", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, false);
+        }
+        for (const auto &p : CandidateSystemMonoFonts(true)) {
+            if (ReadHostFontFile(p, font_mono_bold_buf)) {
+                if (Rml::LoadFontFace(Rml::Span<const Rml::byte>(font_mono_bold_buf.data(), font_mono_bold_buf.size()),
+                                      "fnTech2 Mono", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false)) {
+                    break;
+                }
+            }
+        }
     }
 
     void UpdateDpRatio()
@@ -2670,6 +2776,17 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
     impl_->UpdateDpRatio();
     impl_->RegisterDataModel();
     impl_->RefreshCoreState();
+
+    impl_->con_osk = std::make_unique<RetainedConsoleOsk>(
+        impl_->host,
+        [this]() { if (impl_->render_iface) impl_->render_iface->BeginFrame(); },
+        [this]() { if (impl_->render_iface) impl_->render_iface->EndFrame(); },
+        [](const std::string &k) { return LookupSettingDesc(k); },
+        [this]() { return impl_->ActivePromptStyleKey(); });
+    impl_->con_osk->Init(impl_->width, impl_->height,
+                         impl_->context->GetDensityIndependentPixelRatio(),
+                         impl_->context);
+
     impl_->initialized = true;
     impl_->dirty_layout = true;
     return true;
@@ -2677,6 +2794,10 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
 
 void RmlRuntime::Shutdown()
 {
+    if (impl_->con_osk) {
+        impl_->con_osk->Shutdown();
+        impl_->con_osk.reset();
+    }
     if (impl_->context) {
         for (auto &kv : impl_->docs) {
             if (kv.second) kv.second->Close();
@@ -2725,6 +2846,9 @@ void RmlRuntime::Resize(int width, int height, float dpi_scale)
         impl_->UpdateDpRatio();
         impl_->RefreshCoreState();
         impl_->dirty_layout = true;
+        if (impl_->con_osk) {
+            impl_->con_osk->Resize(w, h, impl_->context->GetDensityIndependentPixelRatio());
+        }
     }
 }
 
@@ -2752,6 +2876,7 @@ void RmlRuntime::CloseMenu()
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
     impl_->SetBound(impl_->save_modal_open, false, "save_modal_open");
+    if (impl_->con_osk) impl_->con_osk->OnMenuClosed();
     impl_->dirty_layout = true;
 }
 
@@ -2777,6 +2902,10 @@ void RmlRuntime::Tick(double now_sec)
             int rem = (int)SettingsTx_RemainingSeconds(&impl_->tx, now_ms);
             impl_->SetBound(impl_->tx_countdown, rem, "tx_countdown");
         }
+    }
+
+    if (impl_->con_osk) {
+        impl_->con_osk->Tick(now_sec, impl_->menu_open);
     }
 
     if (!impl_->menu_open) return;
@@ -2920,7 +3049,9 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 
 void RmlRuntime::OnMouseMove(int x, int y)
 {
-    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (!impl_->initialized || !impl_->context) return;
+    if (impl_->con_osk) impl_->con_osk->OnOskMouseMove(x, y);
+    if (!impl_->menu_open) return;
     if (impl_->using_gamepad) {
         impl_->using_gamepad = false;
         impl_->UpdatePromptGlyphs();
@@ -2957,6 +3088,11 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
     impl_->dirty_layout = true;
 
     if (down && rml_key == Rml::Input::KI_ESCAPE) {
+        if (impl_->con_osk && impl_->con_osk->IsOskActive() && !impl_->con_osk->IsOskServingConsole()) {
+            impl_->con_osk->ExecOskCommand("cancel", 0);
+            impl_->dirty_layout = true;
+            return true;
+        }
         impl_->HandleAction("back");
         return true;
     }
@@ -3112,6 +3248,7 @@ void RmlRuntime::SyncFromCvars()
     if (impl_->menu_open && !impl_->active_screen.empty()) {
         impl_->RefreshScreenData(impl_->active_screen);
     }
+    if (impl_->con_osk) impl_->con_osk->SyncFromCvars();
     impl_->dirty_layout = true;
 }
 
@@ -3157,6 +3294,146 @@ std::string RmlRuntime::SelectedPlayerModel() const
 std::string RmlRuntime::SelectedPlayerSkin() const
 {
     return impl_->player_skin;
+}
+
+bool RmlRuntime::RenderConsole()
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    return impl_->con_osk->RenderConsole();
+}
+
+bool RmlRuntime::IsConsoleActive() const
+{
+    return impl_->initialized && impl_->con_osk && impl_->con_osk->IsConsoleActive();
+}
+
+void RmlRuntime::OnConsoleOpenStateChanged(bool open)
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->OnConsoleOpenStateChanged(open);
+    }
+}
+
+bool RmlRuntime::OnConsoleKeyEvent(int rml_key, int modifiers, bool down, GamepadButton pad_btn)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    return impl_->con_osk->OnConsoleKeyEvent(rml_key, modifiers, down, pad_btn);
+}
+
+bool RmlRuntime::OnConsoleMouseButton(int button, bool down)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    return impl_->con_osk->OnConsoleMouseButton(button, down);
+}
+
+bool RmlRuntime::OnConsoleMouseWheel(float delta_y)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    return impl_->con_osk->OnConsoleMouseWheel(delta_y);
+}
+
+void RmlRuntime::OnConsoleCharEvent(uint32_t codepoint)
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->OnConsoleCharEvent(codepoint);
+    }
+}
+
+void RmlRuntime::OnConsoleMouseMove(int x, int y)
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->OnConsoleMouseMove(x, y);
+    }
+}
+
+void RmlRuntime::OnConsoleMouseLeave()
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->OnConsoleMouseLeave();
+    }
+}
+
+bool RmlRuntime::OnConsoleEscape()
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    return impl_->con_osk->OnConsoleEscape();
+}
+
+void RmlRuntime::ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y)
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->ConsolePointerTest(x, y, has_drag, end_x, end_y);
+    }
+}
+
+std::string RmlRuntime::FormatConsoleReport() const
+{
+    if (!impl_->initialized || !impl_->con_osk) return "Retained console: not initialized";
+    return impl_->con_osk->FormatConsoleReport();
+}
+
+void RmlRuntime::RenderOsk()
+{
+    if (impl_->initialized && impl_->con_osk) {
+        impl_->con_osk->RenderOsk(impl_->menu_open);
+    }
+}
+
+bool RmlRuntime::IsOskActive() const
+{
+    return impl_->initialized && impl_->con_osk && impl_->con_osk->IsOskActive();
+}
+
+bool RmlRuntime::IsOskServingConsole() const
+{
+    return impl_->initialized && impl_->con_osk && impl_->con_osk->IsOskServingConsole();
+}
+
+bool RmlRuntime::OnOskGamepadKey(GamepadButton pad_btn, bool down)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    bool handled = impl_->con_osk->OnOskGamepadKey(pad_btn, down);
+    if (handled) impl_->dirty_layout = true;
+    return handled;
+}
+
+bool RmlRuntime::OnOskMouseButton(int button, bool down)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    bool handled = impl_->con_osk->OnOskMouseButton(button, down);
+    if (handled) impl_->dirty_layout = true;
+    return handled;
+}
+
+bool RmlRuntime::OnOskMouseWheel(float delta_y)
+{
+    if (!impl_->initialized || !impl_->con_osk) return false;
+    bool handled = impl_->con_osk->OnOskMouseWheel(delta_y);
+    if (handled) impl_->dirty_layout = true;
+    return handled;
+}
+
+bool RmlRuntime::IsPointerOverOsk() const
+{
+    return impl_->initialized && impl_->con_osk && impl_->con_osk->IsPointerOverOsk();
+}
+
+std::string RmlRuntime::ExecOskCommand(const std::string &verb, int arg_index)
+{
+    if (!impl_->initialized || !impl_->con_osk) return "OSK: not initialized";
+    std::string res = impl_->con_osk->ExecOskCommand(verb, arg_index);
+    impl_->dirty_layout = true;
+    return res;
+}
+
+uint32_t RmlRuntime::ConsoleLayoutPasses() const
+{
+    return (impl_->initialized && impl_->con_osk) ? impl_->con_osk->ConsoleLayoutPasses() : 0u;
+}
+
+uint32_t RmlRuntime::OskLayoutPasses() const
+{
+    return (impl_->initialized && impl_->con_osk) ? impl_->con_osk->OskLayoutPasses() : 0u;
 }
 
 } // namespace fntech2::ui

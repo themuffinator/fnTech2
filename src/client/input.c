@@ -208,6 +208,12 @@ in_pointer_mode_t IN_GetPointerMode(void)
     };
 
     in_pointer_mode_t mode = IN_ResolvePointerMode(inputs);
+    if (inputs.owner == IN_POINTER_CONSOLE && !headless && focused && !minimized &&
+        Con_WantsPointer()) {
+        // Retained RmlUi console & on-screen keyboard consume absolute pointer events.
+        mode.drive_input = true;
+        mode.report_absolute = true;
+    }
     if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE) &&
         !headless && focused && !minimized && input.pointer_in_window &&
         UFOAI_WantsCursorVisible()) {

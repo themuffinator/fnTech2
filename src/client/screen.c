@@ -3091,6 +3091,9 @@ void SCR_UpdateScreen(void)
     // draw console
     Con_DrawConsole();
 
+    // draw on-screen keyboard overlay (serves retained console or retained UI fields)
+    UI_Modern_DrawOsk(cls.realtime);
+
     // draw loading plaque
     SCR_DrawLoading();
 

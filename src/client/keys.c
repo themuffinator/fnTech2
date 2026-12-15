@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/input_policy.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
@@ -49,6 +50,7 @@ static byte         buttondown[K_MAX_KEYS / 8];
 static bool         key_overstrike;
 static bool         key_suppress_next_char;
 static bool         key_insert_commands;
+static in_last_input_t key_last_input_device = IN_LAST_INPUT_KBM;
 
 static in_modifier_pair_t   mod_alt;
 static in_modifier_pair_t   mod_ctrl;
@@ -271,6 +273,16 @@ static const keyname_t keynames[] = {
 #undef K
 
 //============================================================================
+
+void Key_SetLastInputDevice(in_last_input_t kind)
+{
+    key_last_input_device = kind;
+}
+
+in_last_input_t Key_GetLastInputDevice(void)
+{
+    return key_last_input_device;
+}
 
 /*
 ===================
@@ -857,8 +869,10 @@ static bool Key_IsConsoleToggleKey(unsigned key)
 
         int parsed = Key_StringToKeynum(token);
         if (parsed > 0 && (unsigned)parsed == key) {
-            // Preserve Shift+` / Shift+~ for typing literal tilde in console/chat.
-            if ((key == '`' || key == '~') && Key_IsDown(K_SHIFT))
+            // Preserve Shift+` / Shift+~ for typing literal tilde inside console/chat;
+            // outside console/chat, Shift+` opens the console at reduced height.
+            if ((key == '`' || key == '~') && Key_IsDown(K_SHIFT) &&
+                (cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE)))
                 return false;
             return true;
         }
@@ -929,7 +943,8 @@ void Key_CharEvent(int key)
         return;
     }
 
-    if (key < 32 || key >= 127)
+    bool allow_unicode = ((cls.key_dest & KEY_MENU) && UI_Modern_IsActive());
+    if (key < 32 || (!allow_unicode && key >= 127))
         return;
 
     if (cls.key_dest & KEY_CONSOLE) {
@@ -987,11 +1002,25 @@ void Key_Event(unsigned key, bool down, unsigned time)
         keydown[key] = 0;
     }
 
+    // Track last active input device family (controller vs touch vs KB/M)
+    if (down) {
+        if ((key >= K_PAD0_FIRST && key <= K_PAD0_LAST) ||
+            (key >= K_JOYFIRST && key <= K_JOYLAST)) {
+            key_last_input_device = IN_LAST_INPUT_CONTROLLER;
+        } else if (key < K_MOUSEFIRST) {
+            key_last_input_device = IN_LAST_INPUT_KBM;
+        }
+    }
+
     // console key is configured by cl_consoleKeys so it cannot be accidentally lost
     if (Key_IsConsoleToggleKey(key)) {
         if (keydown[key] == 1) {
             key_suppress_next_char = true;
-            Con_ToggleConsole_f();
+            if (Key_IsDown(K_SHIFT) && !(cls.key_dest & KEY_CONSOLE)) {
+                Con_ToggleConsoleReduced_f();
+            } else {
+                Con_ToggleConsole_f();
+            }
         }
         return;
     }
@@ -1054,7 +1083,17 @@ void Key_Event(unsigned key, bool down, unsigned time)
             return;
         }
 
+        // Shift+Esc toggles the console on any keyboard layout
+        if (Key_IsDown(K_SHIFT)) {
+            key_suppress_next_char = true;
+            Con_ToggleConsole_f();
+            return;
+        }
+
         if (cls.key_dest & KEY_CONSOLE) {
+            if (Con_HandleEscape()) {
+                return;
+            }
             if (cls.state < ca_active && !(cls.key_dest & KEY_MENU) && !Com_GameIsUfoAI()) {
                 UI_OpenMenu(UIMENU_MAIN);
             } else {
@@ -1117,6 +1156,43 @@ void Key_Event(unsigned key, bool down, unsigned time)
             }
             if (down && keydown[key] <= 1 && !keybindings[key] &&
                 SCR_DemoBar_HandleShortcutKey(key)) {
+                return;
+            }
+        }
+    }
+
+    // While the console is active, allow explicit toggleConsole bindings (e.g.
+    // controller View button) to toggle it closed, then route OSK & retained
+    // console pointer/gamepad inputs before gameplay bindings.
+    if (cls.key_dest & KEY_CONSOLE) {
+        if (!down && Q_IsBitSet(buttondown, key)) {
+            kb = keybindings[key];
+            if (kb && kb[0] == '+') {
+                Key_EnqueueButtonCommand(kb, key, false, time);
+            }
+            Q_ClearBit(buttondown, key);
+            return;
+        }
+
+        if (down && keydown[key] == 1 && keybindings[key] &&
+            !Q_stricmp(keybindings[key], "toggleconsole")) {
+            Con_ToggleConsole_f();
+            return;
+        }
+
+        if (UI_Modern_OskServingConsole() && UI_Modern_OskKeyEvent((int)key, down)) {
+            return;
+        }
+
+        if (Con_WantsPointer()) {
+            if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MOUSE3 ||
+                key == K_MWHEELUP || key == K_MWHEELDOWN) {
+                Con_MouseButtonEvent((int)key, down);
+                return;
+            }
+            if ((key >= K_PAD0_FIRST && key <= K_PAD0_LAST) ||
+                (key >= K_JOYFIRST && key <= K_JOYLAST)) {
+                UI_Modern_ConsoleKeyEvent((int)key, down);
                 return;
             }
         }

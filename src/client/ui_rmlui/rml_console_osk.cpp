@@ -1,0 +1,2961 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#include "rml_console_osk.hpp"
+
+#include <RmlUi/Core/ElementUtilities.h>
+#include <RmlUi/Core/Elements/ElementFormControlInput.h>
+#include <RmlUi/Core/Input.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+namespace fntech2::ui {
+
+namespace {
+
+constexpr uint32_t kDefaultConsoleRgb = 0xE6EEF5u;
+constexpr uint32_t kTimestampRgb = 0x94A3B8u;
+constexpr uint32_t kAltColorRgb = 0x6EE7B7u;
+
+uint32_t ColorIndexToRgb(uint8_t idx)
+{
+    switch (idx) {
+    case 0: return 0x7B8794u; /* black -> legible dark grey on dark surface */
+    case 1: return 0xF87171u; /* red */
+    case 2: return 0x4ADE80u; /* green */
+    case 3: return 0xFACC15u; /* yellow */
+    case 4: return 0x60A5FAu; /* blue */
+    case 5: return 0x22D3EEu; /* cyan */
+    case 6: return 0xE879F9u; /* magenta */
+    case 7: return kDefaultConsoleRgb; /* white */
+    case 8: return kAltColorRgb;       /* COLOR_INDEX_ALT */
+    default: return kDefaultConsoleRgb;
+    }
+}
+
+uint32_t CaretDigitToRgb(char digit)
+{
+    switch (digit) {
+    case '0': return 0x7B8794u;
+    case '1': return 0xF87171u;
+    case '2': return 0x4ADE80u;
+    case '3': return 0xFACC15u;
+    case '4': return 0x60A5FAu;
+    case '5': return 0x22D3EEu;
+    case '6': return 0xE879F9u;
+    case '7': return kDefaultConsoleRgb;
+    case '8': return 0xFB923Cu;
+    case '9': return 0x94A3B8u;
+    default:  return kDefaultConsoleRgb;
+    }
+}
+
+std::string RgbToHex(uint32_t rgb)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%06x", rgb & 0xFFFFFFu);
+    return std::string(buf);
+}
+
+std::string EscapeXmlText(const std::string &s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        default:
+            if (c >= 0x20 || c == '\t') {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::string FormatCvarFlags(uint32_t flags)
+{
+    /* Matches inc/shared/shared.h & inc/common/cvar.h bit positions */
+    struct FlagDesc { uint32_t bit; const char *name; };
+    static const FlagDesc kFlags[] = {
+        { 1u << 0,  "ARCHIVE" },
+        { 1u << 1,  "USERINFO" },
+        { 1u << 2,  "SERVERINFO" },
+        { 1u << 3,  "NOSET" },
+        { 1u << 4,  "LATCH" },
+        { 1u << 5,  "CHEAT" },
+        { 1u << 6,  "PRIVATE" },
+        { 1u << 7,  "ROM" },
+        { 1u << 14, "VID_RESTART" },
+        { 1u << 15, "SND_RESTART" },
+    };
+    std::string out;
+    for (const auto &f : kFlags) {
+        if (flags & f.bit) {
+            if (!out.empty()) out += " | ";
+            out += f.name;
+        }
+    }
+    return out;
+}
+
+bool PointInElement(Rml::Element *el, int x, int y)
+{
+    if (!el || !el->IsVisible()) return false;
+    Rml::Vector2f pos = el->GetAbsoluteOffset(Rml::BoxArea::Border);
+    Rml::Vector2f sz = el->GetBox().GetSize(Rml::BoxArea::Border);
+    if (sz.x <= 0.0f || sz.y <= 0.0f) return false;
+    float fx = static_cast<float>(x);
+    float fy = static_cast<float>(y);
+    return fx >= pos.x && fx <= (pos.x + sz.x) &&
+           fy >= pos.y && fy <= (pos.y + sz.y);
+}
+
+struct WrappedLogLine {
+    std::string text;
+    std::vector<uint32_t> colors;
+    uint32_t raw_seq = 0;
+};
+
+struct CachedRowDom {
+    Rml::Element *row = nullptr;
+    Rml::Element *sel = nullptr;
+    Rml::Element *segs[kConMaxSegments] = { nullptr };
+    std::string seg_text[kConMaxSegments];
+    uint32_t seg_rgb[kConMaxSegments] = { 0 };
+    bool sel_vis = false;
+    int sel_left_px = -1;
+    int sel_width_px = -1;
+};
+
+struct CachedCompRowDom {
+    Rml::Element *row = nullptr;
+    Rml::Element *parts[5] = { nullptr };
+    Rml::Element *val = nullptr;
+    bool visible = false;
+    bool selected = false;
+    bool hovered = false;
+    std::string part_text[5];
+    std::string val_text;
+    int val_class = 0; /* 0=normal, 1=modified, 2=active, 3=redacted */
+};
+
+} // namespace
+
+struct RetainedConsoleOsk::Impl {
+    const HostCallbacks &host;
+    BeginEndRenderFn begin_render;
+    BeginEndRenderFn end_render;
+    LookupDescFn lookup_cvar_desc;
+    PromptFamilyFn get_prompt_family;
+
+    Rml::Context *menu_ctx = nullptr;
+    Rml::Context *con_ctx = nullptr;
+    Rml::Context *osk_ctx = nullptr;
+
+    Rml::ElementDocument *con_doc = nullptr;
+    Rml::ElementDocument *osk_doc = nullptr;
+    bool con_doc_failed = false;
+    bool osk_doc_failed = false;
+
+    int width = 1280;
+    int height = 720;
+    float dp_ratio = 1.0f;
+
+    /* Accessibility / visual cvars */
+    bool opaque_backing = false;
+    bool high_contrast = false;
+    bool reduced_motion = false;
+    int osk_mode = 1; /* ui_onScreenKeyboard: 0=never, 1=auto, 2=always */
+
+    /* Cached console DOM pointers */
+    Rml::Element *el_con_panel = nullptr;
+    Rml::Element *el_con_profile_pill = nullptr;
+    Rml::Element *el_con_mode_pill = nullptr;
+    Rml::Element *el_con_clock = nullptr;
+    Rml::Element *el_con_version = nullptr;
+    Rml::Element *el_con_log_vp = nullptr;
+    Rml::Element *el_con_log_rows = nullptr;
+    Rml::Element *el_con_scroll_pill = nullptr;
+    Rml::Element *el_con_sb_track = nullptr;
+    Rml::Element *el_con_sb_thumb = nullptr;
+    Rml::Element *el_con_status_bar = nullptr;
+    Rml::Element *el_con_status_fill = nullptr;
+    Rml::Element *el_con_status_text = nullptr;
+    Rml::Element *el_con_edit_trough = nullptr;
+    Rml::Element *el_con_chevron = nullptr;
+    Rml::Element *el_con_edit_field = nullptr;
+    Rml::Element *el_con_edit_sel = nullptr;
+    Rml::Element *el_con_edit_text = nullptr;
+    Rml::Element *el_con_edit_ghost = nullptr;
+    Rml::Element *el_con_edit_caret = nullptr;
+    Rml::Element *el_con_kb_btn = nullptr;
+    Rml::Element *el_con_comp_card = nullptr;
+    Rml::Element *el_con_comp_scroll_track = nullptr;
+    Rml::Element *el_con_comp_scroll_thumb = nullptr;
+    Rml::Element *el_con_comp_footer = nullptr;
+    Rml::Element *el_con_comp_meta = nullptr;
+    Rml::Element *el_con_comp_count = nullptr;
+    Rml::Element *el_con_notify_wrap = nullptr;
+    Rml::Element *el_con_notify[kConMaxNotifyRows] = { nullptr };
+    Rml::Element *el_con_pointer = nullptr;
+    Rml::Element *el_con_pointer_arrow = nullptr;
+    Rml::Element *el_con_pointer_ibeam = nullptr;
+    CachedRowDom con_rows[kConMaxRows];
+    CachedCompRowDom comp_rows[kConMaxCompletionRows];
+
+    /* Cached OSK DOM pointers */
+    Rml::Element *el_osk_panel = nullptr;
+    Rml::Element *el_osk_layer_badge = nullptr;
+    Rml::Element *el_osk_shift_badge = nullptr;
+    Rml::Element *el_osk_target_badge = nullptr;
+    Rml::Element *el_osk_hint_back = nullptr;
+    Rml::Element *el_osk_close_btn = nullptr;
+    Rml::Element *el_osk_keys[kOskCharKeys] = { nullptr };
+    Rml::Element *el_osk_key_labels[kOskCharKeys] = { nullptr };
+    Rml::Element *el_osk_func[static_cast<int>(OskFuncKey::Count)] = { nullptr };
+    Rml::Element *el_osk_con_row = nullptr;
+    Rml::Element *el_osk_con[static_cast<int>(OskConsoleKey::Count)] = { nullptr };
+    Rml::Element *el_osk_layer_next = nullptr;
+    Rml::Element *el_osk_done_label = nullptr;
+    Rml::Element *el_osk_b_shift = nullptr;
+    Rml::Element *el_osk_b_layer = nullptr;
+    Rml::Element *el_osk_b_space = nullptr;
+    Rml::Element *el_osk_b_left = nullptr;
+    Rml::Element *el_osk_b_right = nullptr;
+    Rml::Element *el_osk_b_delete = nullptr;
+    Rml::Element *el_osk_b_done = nullptr;
+    Rml::Element *el_osk_b_complete = nullptr;
+    Rml::Element *el_osk_b_older = nullptr;
+
+    /* Console presentation & interaction state */
+    bool con_dirty = true;
+    uint32_t con_layout_passes = 0;
+    ConsoleStateSnapshot con_state;
+    std::vector<WrappedLogLine> wrapped_lines;
+    uint32_t last_log_gen = UINT32_MAX;
+    int last_wrap_cols = -1;
+    int last_visible_rows = 16;
+    float last_panel_h_dp = -1.0f;
+    float last_panel_top_dp = 1e6f;
+    bool last_panel_vis = false;
+    bool last_remote = false;
+    std::string last_profile_pill;
+    std::string last_clock_str;
+    std::string last_version_str;
+    std::string last_status_line;
+    int last_download_pct = -1;
+    std::string last_scroll_pill;
+    int last_sb_top_pct = -1;
+    int last_sb_size_pct = -1;
+    bool last_sb_hovered = false;
+    bool last_kb_active = false;
+    bool last_kb_hovered = false;
+    std::string last_notify_text[kConMaxNotifyRows];
+    int last_notify_alpha_q[kConMaxNotifyRows] = { -1, -1, -1, -1 };
+    bool last_notify_vis = false;
+
+    /* Edit line & caret measurement cache */
+    std::string cached_edit_text;
+    std::vector<float> edit_carets; /* px from edit text start */
+    int edit_scroll_col = 0;
+    int last_caret_x_px = -9999;
+    bool last_caret_overstrike = false;
+    bool last_caret_visible = false;
+    std::string last_vis_edit_text;
+    std::string last_ghost_text;
+    int last_edit_sel_x = -1;
+    int last_edit_sel_w = -1;
+    bool last_edit_sel_vis = false;
+    double now_sec = 0.0;
+
+    /* Completion popup state */
+    ConSegmentInfo comp_seg;
+    std::string comp_query_edit;
+    int comp_query_cursor = -1;
+    std::vector<ConCompletionItem> comp_items;
+    int comp_selected = 0;
+    int comp_scroll = 0;
+    int comp_hovered = -1;
+    int comp_visible_rows = 0;
+    bool comp_open = false;
+    bool comp_dismissed = false;
+    bool comp_user_navigated = false;
+    bool comp_has_fuzzy = false;
+    std::string comp_ghost_suffix;
+    bool last_comp_card_vis = false;
+    int last_comp_card_x_dp = -9999;
+    std::string last_comp_meta;
+    std::string last_comp_count;
+    bool last_comp_footer_vis = false;
+
+    /* Mouse, selection & drag state for console */
+    int mouse_x = -1;
+    int mouse_y = -1;
+    bool pointer_in_window = false;
+    bool pointer_test_active = false;
+    bool sb_hovered = false;
+    bool sb_dragging = false;
+    bool kb_btn_hovered = false;
+    bool edit_dragging = false;
+    int edit_drag_anchor = 0;
+
+    /* Log selection in wrapped-line coordinates */
+    bool log_sel_active = false;
+    bool log_dragging = false;
+    bool dragging_log_to_edit = false;
+    int log_sel_anchor_line = 0;
+    int log_sel_anchor_col = 0;
+    int log_sel_end_line = 0;
+    int log_sel_end_col = 0;
+
+    /* OSK state */
+    bool osk_dirty = true;
+    uint32_t osk_layout_passes = 0;
+    bool osk_active = false;
+    bool osk_serving_console = false;
+    bool osk_top = false;
+    int osk_layer = static_cast<int>(OskLayer::Latin);
+    bool osk_shift = false;
+    int osk_console_pref = 0; /* -1=force hide, 0=auto, +1=force show */
+    OskFocusCursor osk_focus;
+    int osk_hover_row = -1;
+    int osk_hover_col = -1;
+    bool osk_hover_close = false;
+    Rml::Element *osk_menu_el = nullptr;
+    Rml::Element *osk_menu_dismissed_el = nullptr;
+    std::string osk_menu_initial_val;
+    bool last_osk_panel_vis = false;
+    bool last_osk_top = false;
+    bool last_osk_con_mode = false;
+    bool last_osk_shift = false;
+    int last_osk_layer = -1;
+    int last_osk_focus_r = -1;
+    int last_osk_focus_c = -1;
+    std::string last_osk_prompt_family;
+
+    Impl(const HostCallbacks &h, BeginEndRenderFn br, BeginEndRenderFn er,
+         LookupDescFn ldesc, PromptFamilyFn pfam)
+        : host(h), begin_render(std::move(br)), end_render(std::move(er)),
+          lookup_cvar_desc(std::move(ldesc)), get_prompt_family(std::move(pfam)) {}
+
+    std::string GetCvar(const char *name, const char *fallback = "") const
+    {
+        if (!host.get_cvar || !name) return fallback ? fallback : "";
+        std::string v = host.get_cvar(name);
+        return v.empty() ? std::string(fallback ? fallback : "") : v;
+    }
+
+    float SafeDpRatio() const
+    {
+        return dp_ratio > 0.1f ? dp_ratio : 1.0f;
+    }
+
+    static void SetHidden(Rml::Element *el, bool hide)
+    {
+        if (el) el->SetClass("hidden", hide);
+    }
+
+    void RefreshAccessibilityFromCvars()
+    {
+        opaque_backing = std::atoi(GetCvar("ui_opaque_backing", "0").c_str()) != 0;
+        high_contrast = std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0;
+        reduced_motion = std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0;
+        osk_mode = std::clamp(std::atoi(GetCvar("ui_onScreenKeyboard", "1").c_str()), 0, 2);
+
+        if (el_con_panel) {
+            el_con_panel->SetClass("opaque-backing", opaque_backing);
+            el_con_panel->SetClass("high-contrast", high_contrast);
+            con_dirty = true;
+        }
+        if (el_osk_panel) {
+            el_osk_panel->SetClass("high-contrast", high_contrast);
+            osk_dirty = true;
+        }
+    }
+
+    bool EnsureConsoleDoc()
+    {
+        if (con_doc) return true;
+        if (con_doc_failed || !con_ctx) return false;
+
+        con_doc = con_ctx->LoadDocument("ui/console.rml");
+        if (!con_doc) {
+            con_doc_failed = true;
+            if (host.log) {
+                host.log(1, "RmlUi: failed to load 'ui/console.rml', falling back to classic console.");
+            }
+            return false;
+        }
+
+        el_con_panel = con_doc->GetElementById("con-panel");
+        el_con_profile_pill = con_doc->GetElementById("con-profile-pill");
+        el_con_mode_pill = con_doc->GetElementById("con-mode-pill");
+        el_con_clock = con_doc->GetElementById("con-clock");
+        el_con_version = con_doc->GetElementById("con-version");
+        el_con_log_vp = con_doc->GetElementById("con-log-viewport");
+        el_con_log_rows = con_doc->GetElementById("con-log-rows");
+        el_con_scroll_pill = con_doc->GetElementById("con-scroll-pill");
+        el_con_sb_track = con_doc->GetElementById("con-scrollbar-track");
+        el_con_sb_thumb = con_doc->GetElementById("con-scrollbar-thumb");
+        el_con_status_bar = con_doc->GetElementById("con-status-bar");
+        el_con_status_fill = con_doc->GetElementById("con-status-fill");
+        el_con_status_text = con_doc->GetElementById("con-status-text");
+        el_con_edit_trough = con_doc->GetElementById("con-edit-trough");
+        el_con_chevron = con_doc->GetElementById("con-prompt-chevron");
+        el_con_edit_field = con_doc->GetElementById("con-edit-field");
+        el_con_edit_sel = con_doc->GetElementById("con-edit-sel");
+        el_con_edit_text = con_doc->GetElementById("con-edit-text");
+        el_con_edit_ghost = con_doc->GetElementById("con-edit-ghost");
+        el_con_edit_caret = con_doc->GetElementById("con-edit-caret");
+        el_con_kb_btn = con_doc->GetElementById("con-kb-btn");
+        el_con_comp_card = con_doc->GetElementById("con-comp-card");
+        el_con_comp_scroll_track = con_doc->GetElementById("con-comp-scroll-track");
+        el_con_comp_scroll_thumb = con_doc->GetElementById("con-comp-scroll-thumb");
+        el_con_comp_footer = con_doc->GetElementById("con-comp-footer");
+        el_con_comp_meta = con_doc->GetElementById("con-comp-meta");
+        el_con_comp_count = con_doc->GetElementById("con-comp-count");
+        el_con_notify_wrap = con_doc->GetElementById("con-notify-wrap");
+        el_con_pointer = con_doc->GetElementById("con-pointer");
+        el_con_pointer_arrow = con_doc->GetElementById("con-pointer-arrow");
+        el_con_pointer_ibeam = con_doc->GetElementById("con-pointer-ibeam");
+
+        char idbuf[32];
+        for (int i = 0; i < kConMaxNotifyRows; ++i) {
+            std::snprintf(idbuf, sizeof(idbuf), "con-notify-%d", i);
+            el_con_notify[i] = con_doc->GetElementById(idbuf);
+        }
+        for (int i = 0; i < kConMaxRows; ++i) {
+            std::snprintf(idbuf, sizeof(idbuf), "con-row-%d", i);
+            con_rows[i].row = con_doc->GetElementById(idbuf);
+            std::snprintf(idbuf, sizeof(idbuf), "con-sel-%d", i);
+            con_rows[i].sel = con_doc->GetElementById(idbuf);
+            for (int s = 0; s < kConMaxSegments; ++s) {
+                std::snprintf(idbuf, sizeof(idbuf), "con-r%ds%d", i, s);
+                con_rows[i].segs[s] = con_doc->GetElementById(idbuf);
+            }
+        }
+        for (int i = 0; i < kConMaxCompletionRows; ++i) {
+            std::snprintf(idbuf, sizeof(idbuf), "con-comp-row-%d", i);
+            comp_rows[i].row = con_doc->GetElementById(idbuf);
+            for (int p = 0; p < 5; ++p) {
+                std::snprintf(idbuf, sizeof(idbuf), "con-cm%dp%d", i, p);
+                comp_rows[i].parts[p] = con_doc->GetElementById(idbuf);
+            }
+            std::snprintf(idbuf, sizeof(idbuf), "con-cv%d", i);
+            comp_rows[i].val = con_doc->GetElementById(idbuf);
+        }
+
+        con_doc->Show();
+        RefreshAccessibilityFromCvars();
+        con_ctx->Update();
+        con_dirty = true;
+        return true;
+    }
+
+    bool EnsureOskDoc()
+    {
+        if (osk_doc) return true;
+        if (osk_doc_failed || !osk_ctx) return false;
+
+        osk_doc = osk_ctx->LoadDocument("ui/keyboard.rml");
+        if (!osk_doc) {
+            osk_doc_failed = true;
+            if (host.log) {
+                host.log(1, "RmlUi: failed to load 'ui/keyboard.rml', on-screen keyboard disabled.");
+            }
+            return false;
+        }
+
+        el_osk_panel = osk_doc->GetElementById("osk-panel");
+        el_osk_layer_badge = osk_doc->GetElementById("osk-layer-badge");
+        el_osk_shift_badge = osk_doc->GetElementById("osk-shift-badge");
+        el_osk_target_badge = osk_doc->GetElementById("osk-target-badge");
+        el_osk_hint_back = osk_doc->GetElementById("osk-hint-back");
+        el_osk_close_btn = osk_doc->GetElementById("osk-close-btn");
+
+        char idbuf[32];
+        for (int i = 0; i < kOskCharKeys; ++i) {
+            std::snprintf(idbuf, sizeof(idbuf), "osk-key-%d", i);
+            el_osk_keys[i] = osk_doc->GetElementById(idbuf);
+            std::snprintf(idbuf, sizeof(idbuf), "osk-kl-%d", i);
+            el_osk_key_labels[i] = osk_doc->GetElementById(idbuf);
+        }
+
+        static const char *const kFuncIds[7] = {
+            "osk-shift", "osk-layer", "osk-space", "osk-left",
+            "osk-right", "osk-delete", "osk-done"
+        };
+        for (int i = 0; i < 7; ++i) {
+            el_osk_func[i] = osk_doc->GetElementById(kFuncIds[i]);
+        }
+
+        el_osk_con_row = osk_doc->GetElementById("osk-console-row");
+        static const char *const kConIds[5] = {
+            "osk-complete", "osk-older", "osk-newer", "osk-pgup", "osk-pgdn"
+        };
+        for (int i = 0; i < 5; ++i) {
+            el_osk_con[i] = osk_doc->GetElementById(kConIds[i]);
+        }
+
+        el_osk_layer_next = osk_doc->GetElementById("osk-layer-next");
+        el_osk_done_label = osk_doc->GetElementById("osk-done-label");
+        el_osk_b_shift = osk_doc->GetElementById("osk-b-shift");
+        el_osk_b_layer = osk_doc->GetElementById("osk-b-layer");
+        el_osk_b_space = osk_doc->GetElementById("osk-b-space");
+        el_osk_b_left = osk_doc->GetElementById("osk-b-left");
+        el_osk_b_right = osk_doc->GetElementById("osk-b-right");
+        el_osk_b_delete = osk_doc->GetElementById("osk-b-delete");
+        el_osk_b_done = osk_doc->GetElementById("osk-b-done");
+        el_osk_b_complete = osk_doc->GetElementById("osk-b-complete");
+        el_osk_b_older = osk_doc->GetElementById("osk-b-older");
+
+        osk_doc->Show();
+        RefreshAccessibilityFromCvars();
+        osk_ctx->Update();
+        osk_dirty = true;
+        return true;
+    }
+
+    float MeasureTextWidthPx(Rml::Element *el, const std::string &s) const
+    {
+        if (!el || s.empty()) return 0.0f;
+        int w = Rml::ElementUtilities::GetStringWidth(el, s);
+        if (w > 0) return static_cast<float>(w);
+        return static_cast<float>(s.size()) * 8.0f * SafeDpRatio();
+    }
+
+    float CharAdvancePx(Rml::Element *el) const
+    {
+        if (!el) return 8.0f * SafeDpRatio();
+        int w = Rml::ElementUtilities::GetStringWidth(el, "MMMMMMMMMM");
+        if (w > 0) return static_cast<float>(w) * 0.1f;
+        return 8.0f * SafeDpRatio();
+    }
+
+    void MeasureCarets(Rml::Element *el, const std::string &s, std::vector<float> &out) const
+    {
+        out.resize(s.size() + 1);
+        out[0] = 0.0f;
+        if (s.empty()) return;
+        for (size_t i = 1; i <= s.size(); ++i) {
+            out[i] = MeasureTextWidthPx(el, s.substr(0, i));
+        }
+    }
+
+    void RebuildWrappedLog()
+    {
+        float vp_w = el_con_log_vp ? el_con_log_vp->GetBox().GetSize(Rml::BoxArea::Content).x : (static_cast<float>(width) - 44.0f * SafeDpRatio());
+        if (vp_w < 120.0f) vp_w = std::max(120.0f, static_cast<float>(width) - 44.0f * SafeDpRatio());
+        float adv = CharAdvancePx(con_rows[0].segs[0]);
+        int wrap_cols = std::clamp(static_cast<int>((vp_w - 8.0f * SafeDpRatio()) / std::max(adv, 4.0f)), 24, 240);
+
+        if (con_state.log_generation == last_log_gen && wrap_cols == last_wrap_cols) {
+            return;
+        }
+        last_log_gen = con_state.log_generation;
+        last_wrap_cols = wrap_cols;
+        wrapped_lines.clear();
+
+        if (!host.con_get_raw_line_count || !host.con_get_raw_line) {
+            con_dirty = true;
+            return;
+        }
+
+        int raw_count = host.con_get_raw_line_count();
+        wrapped_lines.reserve(static_cast<size_t>(raw_count + 32));
+
+        ConsoleRawLine rl;
+        for (int i = 0; i < raw_count; ++i) {
+            if (!host.con_get_raw_line(i, rl)) continue;
+
+            std::string plain;
+            std::vector<uint32_t> cols;
+            plain.reserve(rl.timestamp.size() + rl.text.size());
+            cols.reserve(rl.timestamp.size() + rl.text.size());
+
+            for (unsigned char tc : rl.timestamp) {
+                if (tc >= 32 && tc < 127) {
+                    plain.push_back(static_cast<char>(tc));
+                    cols.push_back(kTimestampRgb);
+                }
+            }
+
+            uint32_t cur_rgb = ColorIndexToRgb(rl.color);
+            const size_t tlen = rl.text.size();
+            for (size_t k = 0; k < tlen; ++k) {
+                unsigned char ch = static_cast<unsigned char>(rl.text[k]);
+                if (ch == '^' && k + 1 < tlen && rl.text[k + 1] >= '0' && rl.text[k + 1] <= '9') {
+                    cur_rgb = CaretDigitToRgb(rl.text[k + 1]);
+                    ++k;
+                    continue;
+                }
+                bool alt = (ch & 0x80u) != 0;
+                unsigned char ascii = ch & 0x7Fu;
+                if (ascii < 32u) {
+                    if (ascii == '\t') {
+                        plain.push_back(' ');
+                        cols.push_back(cur_rgb);
+                    }
+                    continue;
+                }
+                plain.push_back(static_cast<char>(ascii));
+                cols.push_back(alt ? kAltColorRgb : cur_rgb);
+            }
+
+            if (plain.empty()) {
+                WrappedLogLine w;
+                w.raw_seq = rl.seq;
+                wrapped_lines.push_back(std::move(w));
+                continue;
+            }
+
+            size_t pos = 0;
+            while (pos < plain.size()) {
+                size_t rem = plain.size() - pos;
+                size_t take = std::min(rem, static_cast<size_t>(wrap_cols));
+                if (take < rem) {
+                    /* Soft word-wrap at last space if reasonable */
+                    size_t brk = take;
+                    while (brk > static_cast<size_t>(wrap_cols / 3) && plain[pos + brk - 1] != ' ') {
+                        --brk;
+                    }
+                    if (brk > static_cast<size_t>(wrap_cols / 3) && plain[pos + brk - 1] == ' ') {
+                        take = brk;
+                    }
+                }
+                WrappedLogLine w;
+                w.text = plain.substr(pos, take);
+                w.colors.assign(cols.begin() + static_cast<ptrdiff_t>(pos),
+                                cols.begin() + static_cast<ptrdiff_t>(pos + take));
+                w.raw_seq = rl.seq;
+                wrapped_lines.push_back(std::move(w));
+                pos += take;
+            }
+        }
+        con_dirty = true;
+    }
+
+    void GetOrderedLogSelection(int &l0, int &c0, int &l1, int &c1) const
+    {
+        if (log_sel_anchor_line < log_sel_end_line ||
+            (log_sel_anchor_line == log_sel_end_line && log_sel_anchor_col <= log_sel_end_col)) {
+            l0 = log_sel_anchor_line; c0 = log_sel_anchor_col;
+            l1 = log_sel_end_line;    c1 = log_sel_end_col;
+        } else {
+            l0 = log_sel_end_line;    c0 = log_sel_end_col;
+            l1 = log_sel_anchor_line; c1 = log_sel_anchor_col;
+        }
+    }
+
+    std::string ExtractLogSelectionText() const
+    {
+        if (!log_sel_active || wrapped_lines.empty()) return {};
+        int l0, c0, l1, c1;
+        GetOrderedLogSelection(l0, c0, l1, c1);
+        l0 = std::clamp(l0, 0, static_cast<int>(wrapped_lines.size()) - 1);
+        l1 = std::clamp(l1, 0, static_cast<int>(wrapped_lines.size()) - 1);
+        if (l0 == l1 && c0 == c1) return {};
+
+        std::string out;
+        for (int li = l0; li <= l1; ++li) {
+            const std::string &txt = wrapped_lines[static_cast<size_t>(li)].text;
+            int s = (li == l0) ? std::clamp(c0, 0, static_cast<int>(txt.size())) : 0;
+            int e = (li == l1) ? std::clamp(c1, 0, static_cast<int>(txt.size())) : static_cast<int>(txt.size());
+            if (e > s) {
+                out.append(txt, static_cast<size_t>(s), static_cast<size_t>(e - s));
+            }
+            if (li < l1) out.push_back('\n');
+        }
+        return out;
+    }
+
+    bool IsPointInsideLogSelection(int line_idx, int col) const
+    {
+        if (!log_sel_active) return false;
+        int l0, c0, l1, c1;
+        GetOrderedLogSelection(l0, c0, l1, c1);
+        if (l0 == l1 && c0 == c1) return false;
+        if (line_idx < l0 || line_idx > l1) return false;
+        if (line_idx == l0 && col < c0) return false;
+        if (line_idx == l1 && col > c1) return false;
+        return true;
+    }
+
+    /* ========================================================================
+     * Completion Engine Wiring
+     * ======================================================================== */
+
+    void InvalidateCompletion(bool clear_dismiss)
+    {
+        comp_query_cursor = -1;
+        if (clear_dismiss) comp_dismissed = false;
+        comp_user_navigated = false;
+        comp_hovered = -1;
+        con_dirty = true;
+    }
+
+    void RebuildCompletions(bool force_open)
+    {
+        if (!con_state.open) {
+            comp_open = false;
+            comp_items.clear();
+            comp_ghost_suffix.clear();
+            return;
+        }
+        if (!force_open && (!con_state.completion_popup || comp_dismissed)) {
+            comp_open = false;
+            comp_ghost_suffix.clear();
+            return;
+        }
+        if (!force_open && con_state.text == comp_query_edit && con_state.cursor_pos == comp_query_cursor) {
+            return;
+        }
+
+        comp_query_edit = con_state.text;
+        comp_query_cursor = con_state.cursor_pos;
+        comp_seg = ConAnalyzeEditLine(con_state.text, con_state.cursor_pos);
+        comp_items.clear();
+        comp_selected = 0;
+        comp_scroll = 0;
+        comp_hovered = -1;
+        comp_user_navigated = false;
+        comp_has_fuzzy = false;
+
+        /* Do not pop up automatically on an empty line unless explicitly Tab-triggered */
+        if (!force_open && comp_seg.arg_index == 0 && comp_seg.partial.empty()) {
+            comp_open = false;
+            comp_ghost_suffix.clear();
+            return;
+        }
+
+        auto add_candidate = [&](const std::string &name, ConCandidateKind kind,
+                                 const std::string &val, const std::string &def_val,
+                                 const std::string &flags_str, const std::string &desc,
+                                 bool modified) {
+            int score = 0;
+            bool fuzzy = false;
+            std::vector<uint8_t> mask;
+            if (!ConScoreCompletionCandidate(name, comp_seg.partial, score, fuzzy, mask)) {
+                return;
+            }
+            ConCompletionItem item;
+            item.text = name;
+            item.kind = kind;
+            item.value = val;
+            item.def_value = def_val;
+            item.flags_str = flags_str;
+            item.description = desc;
+            item.value_modified = modified;
+            item.is_fuzzy = fuzzy;
+            item.score = score;
+            item.match_mask = std::move(mask);
+            if (fuzzy) comp_has_fuzzy = true;
+            comp_items.push_back(std::move(item));
+        };
+
+        if (comp_seg.arg_index == 0) {
+            if (host.con_enum_commands) {
+                for (const auto &cmd : host.con_enum_commands()) {
+                    add_candidate(cmd, ConCandidateKind::Command, "", "", "", "", false);
+                }
+            }
+            if (host.con_enum_cvars) {
+                for (const auto &cv : host.con_enum_cvars()) {
+                    std::string desc = lookup_cvar_desc ? lookup_cvar_desc(cv.name) : "";
+                    add_candidate(cv.name, ConCandidateKind::Cvar, cv.value, cv.default_value,
+                                  FormatCvarFlags(cv.flags), desc, cv.modified);
+                }
+            }
+            if (host.con_enum_aliases) {
+                for (const auto &al : host.con_enum_aliases()) {
+                    add_candidate(al, ConCandidateKind::Alias, "", "", "", "User command alias", false);
+                }
+            }
+        } else {
+            /* Argument completion: query engine argument completers and CVar current value */
+            std::string active_cvar_val;
+            bool is_cvar_cmd = false;
+            if (host.con_enum_cvars && !comp_seg.command_name.empty()) {
+                for (const auto &cv : host.con_enum_cvars()) {
+                    if (cv.name.size() == comp_seg.command_name.size()) {
+                        bool eq = true;
+                        for (size_t i = 0; i < cv.name.size(); ++i) {
+                            if (ConLowerChar(static_cast<unsigned char>(cv.name[i])) !=
+                                ConLowerChar(static_cast<unsigned char>(comp_seg.command_name[i]))) {
+                                eq = false;
+                                break;
+                            }
+                        }
+                        if (eq) {
+                            is_cvar_cmd = true;
+                            active_cvar_val = cv.is_private ? "" : cv.value;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (host.con_enum_arg_completions) {
+                auto args = host.con_enum_arg_completions(con_state.text, con_state.cursor_pos);
+                for (const auto &a : args) {
+                    bool is_cur = is_cvar_cmd && !active_cvar_val.empty() && (a == active_cvar_val);
+                    add_candidate(a, ConCandidateKind::Arg, is_cur ? "*" : "", "", "", "", is_cur);
+                }
+            }
+        }
+
+        ConSortCompletionItems(comp_items);
+        if (comp_items.size() > 128) {
+            comp_items.resize(128);
+        }
+
+        /* Hide automatically when there's only 1 exact match already typed (unless Tab forced) */
+        if (!force_open && comp_items.size() == 1 && !comp_items[0].is_fuzzy &&
+            comp_items[0].text.size() == comp_seg.partial.size()) {
+            comp_open = false;
+            comp_ghost_suffix.clear();
+            return;
+        }
+
+        comp_open = !comp_items.empty();
+        UpdateGhostSuffix();
+        con_dirty = true;
+    }
+
+    void UpdateGhostSuffix()
+    {
+        if (!comp_open || comp_items.empty() || comp_selected < 0 ||
+            comp_selected >= static_cast<int>(comp_items.size())) {
+            comp_ghost_suffix.clear();
+            return;
+        }
+        bool caret_at_end = (con_state.cursor_pos == static_cast<int>(con_state.text.size()));
+        comp_ghost_suffix = ConComputeGhostSuffix(comp_seg.partial,
+                                                  comp_items[static_cast<size_t>(comp_selected)].text,
+                                                  caret_at_end);
+    }
+
+    void ApplyCompletionText(const std::string &replacement, bool append_space)
+    {
+        if (!host.con_set_edit) return;
+        std::string cur = con_state.text;
+        int ts = std::clamp(comp_seg.token_start, 0, static_cast<int>(cur.size()));
+        int te = std::clamp(comp_seg.token_end, ts, static_cast<int>(cur.size()));
+
+        bool needs_quote = (replacement.find(' ') != std::string::npos ||
+                            replacement.find(';') != std::string::npos);
+        std::string ins = needs_quote ? ("\"" + replacement + "\"") : replacement;
+
+        std::string next = cur.substr(0, static_cast<size_t>(ts)) + ins;
+        int new_cur = static_cast<int>(next.size());
+        std::string tail = cur.substr(static_cast<size_t>(te));
+        if (append_space && (tail.empty() || tail[0] != ' ')) {
+            next.push_back(' ');
+            new_cur++;
+        }
+        next += tail;
+
+        host.con_set_edit(next, new_cur, -1);
+        if (host.con_get_state) host.con_get_state(con_state);
+        comp_open = false;
+        comp_user_navigated = false;
+        comp_ghost_suffix.clear();
+        comp_query_edit = con_state.text;
+        comp_query_cursor = con_state.cursor_pos;
+        con_dirty = true;
+    }
+
+    void MoveCompletionSelection(int delta)
+    {
+        if (!comp_open || comp_items.empty()) return;
+        int n = static_cast<int>(comp_items.size());
+        comp_selected = ((comp_selected + delta) % n + n) % n;
+        comp_user_navigated = true;
+        int vis = std::max(1, comp_visible_rows);
+        if (comp_selected < comp_scroll) {
+            comp_scroll = comp_selected;
+        } else if (comp_selected >= comp_scroll + vis) {
+            comp_scroll = comp_selected - vis + 1;
+        }
+        comp_scroll = std::clamp(comp_scroll, 0, std::max(0, n - vis));
+        UpdateGhostSuffix();
+        con_dirty = true;
+    }
+
+    void TriggerTabCompletion(int direction)
+    {
+        if (!comp_open) {
+            comp_dismissed = false;
+            RebuildCompletions(true);
+            if (comp_items.empty()) return;
+            if (comp_items.size() == 1) {
+                ApplyCompletionText(comp_items[0].text, true);
+                return;
+            }
+            std::string lcp = ConLongestCommonPrefix(comp_items);
+            if (lcp.size() > comp_seg.partial.size()) {
+                ApplyCompletionText(lcp, false);
+                RebuildCompletions(true);
+                return;
+            }
+            comp_user_navigated = true;
+            con_dirty = true;
+            return;
+        }
+
+        if (comp_items.size() == 1) {
+            ApplyCompletionText(comp_items[0].text, true);
+            return;
+        }
+
+        MoveCompletionSelection(direction >= 0 ? 1 : -1);
+    }
+
+    /* ========================================================================
+     * Console Rendering & DOM Publish
+     * ======================================================================== */
+
+    void PublishConsoleDom()
+    {
+        if (!con_doc) return;
+        const float dpr = SafeDpRatio();
+
+        /* 1. Notify bands (visible only when console closed and con_noPrint == 0) */
+        bool show_panel = (con_state.open || con_state.current_height > 0.005f);
+        bool any_notify = false;
+        if (!show_panel && !con_state.no_print && host.con_get_notify_lines) {
+            auto nlines = host.con_get_notify_lines(kConMaxNotifyRows);
+            for (int i = 0; i < kConMaxNotifyRows; ++i) {
+                if (i < static_cast<int>(nlines.size()) && nlines[i].notify_alpha > 0.01f) {
+                    any_notify = true;
+                    std::string txt = nlines[i].text;
+                    int aq = static_cast<int>(nlines[i].notify_alpha * 100.0f + 0.5f);
+                    if (last_notify_text[i] != txt || last_notify_alpha_q[i] != aq) {
+                        last_notify_text[i] = txt;
+                        last_notify_alpha_q[i] = aq;
+                        if (el_con_notify[i]) {
+                            std::string plain;
+                            std::vector<uint32_t> cols;
+                            plain.reserve(txt.size());
+                            cols.reserve(txt.size());
+                            uint32_t cur_rgb = ColorIndexToRgb(nlines[i].color);
+                            for (size_t k = 0; k < txt.size(); ++k) {
+                                unsigned char ch = static_cast<unsigned char>(txt[k]);
+                                if (ch == '^' && k + 1 < txt.size() && txt[k + 1] >= '0' && txt[k + 1] <= '9') {
+                                    cur_rgb = CaretDigitToRgb(txt[k + 1]);
+                                    ++k;
+                                    continue;
+                                }
+                                bool alt = (ch & 0x80u) != 0;
+                                unsigned char ascii = ch & 0x7Fu;
+                                if (ascii < 32u) {
+                                    if (ascii == '\t') {
+                                        plain.push_back(' ');
+                                        cols.push_back(cur_rgb);
+                                    }
+                                    continue;
+                                }
+                                plain.push_back(static_cast<char>(ascii));
+                                cols.push_back(alt ? kAltColorRgb : cur_rgb);
+                            }
+                            std::string rml;
+                            int starts[kConMaxSegments];
+                            uint32_t rgbs[kConMaxSegments];
+                            int nruns = plain.empty() ? 0
+                                : ConSplitColorRuns(cols.data(), static_cast<int>(plain.size()),
+                                                    kConMaxSegments, starts, rgbs);
+                            for (int s = 0; s < nruns; ++s) {
+                                int beg = starts[s];
+                                int end = (s + 1 < nruns) ? starts[s + 1] : static_cast<int>(plain.size());
+                                rml += "<span style=\"color:";
+                                rml += RgbToHex(rgbs[s]);
+                                rml += "\">";
+                                rml += EscapeXmlText(plain.substr(static_cast<size_t>(beg), static_cast<size_t>(end - beg)));
+                                rml += "</span>";
+                            }
+                            SetHidden(el_con_notify[i], false);
+                            el_con_notify[i]->SetInnerRML(rml);
+                            char op[16];
+                            std::snprintf(op, sizeof(op), "%.2f", nlines[i].notify_alpha);
+                            el_con_notify[i]->SetProperty("opacity", op);
+                            con_dirty = true;
+                        }
+                    }
+                } else if (!last_notify_text[i].empty() || last_notify_alpha_q[i] >= 0) {
+                    last_notify_text[i].clear();
+                    last_notify_alpha_q[i] = -1;
+                    SetHidden(el_con_notify[i], true);
+                    con_dirty = true;
+                }
+            }
+        } else if (last_notify_vis) {
+            for (int i = 0; i < kConMaxNotifyRows; ++i) {
+                last_notify_text[i].clear();
+                last_notify_alpha_q[i] = -1;
+                SetHidden(el_con_notify[i], true);
+            }
+        }
+        if (last_notify_vis != any_notify) {
+            last_notify_vis = any_notify;
+            SetHidden(el_con_notify_wrap, !any_notify);
+            con_dirty = true;
+        }
+
+        /* 2. Pull-down console panel visibility, height & slide */
+        if (last_panel_vis != show_panel) {
+            last_panel_vis = show_panel;
+            SetHidden(el_con_panel, !show_panel);
+            con_dirty = true;
+        }
+        if (!show_panel) {
+            SetHidden(el_con_pointer, true);
+            return;
+        }
+
+        const float canvas_h_dp = static_cast<float>(height) / dpr;
+        float osk_limit_dp = 0.0f;
+        if (osk_active && osk_serving_console) {
+            osk_limit_dp = std::max(kConMinPanelDp, canvas_h_dp - (kOskConsolePanelHeightDp + kOskConsoleBottomGapDp + 8.0f));
+        }
+
+        float target_frac = std::clamp(con_state.dest_height > 0.05f ? con_state.dest_height : con_state.current_height, 0.1f, 1.0f);
+        float panel_h_dp = target_frac * canvas_h_dp;
+        if (osk_limit_dp > 0.0f && panel_h_dp > osk_limit_dp) panel_h_dp = osk_limit_dp;
+        panel_h_dp = std::clamp(panel_h_dp, kConMinPanelDp, canvas_h_dp);
+
+        float slide_frac = (target_frac > 0.001f) ? std::clamp(con_state.current_height / target_frac, 0.0f, 1.0f) : 1.0f;
+        float panel_top_dp = -(1.0f - slide_frac) * panel_h_dp;
+
+        if (std::fabs(panel_h_dp - last_panel_h_dp) > 0.25f) {
+            last_panel_h_dp = panel_h_dp;
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1fdp", panel_h_dp);
+            if (el_con_panel) el_con_panel->SetProperty("height", buf);
+            con_dirty = true;
+        }
+        if (std::fabs(panel_top_dp - last_panel_top_dp) > 0.25f) {
+            last_panel_top_dp = panel_top_dp;
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1fdp", panel_top_dp);
+            if (el_con_panel) el_con_panel->SetProperty("top", buf);
+            con_dirty = true;
+        }
+
+        /* 3. Title bar pills, clock & version */
+        std::string pkey = host.get_profile_key ? host.get_profile_key() : "q2";
+        std::string rname = host.get_renderer_name ? host.get_renderer_name() : "opengl";
+        std::string pill = pkey + " | " + rname;
+        for (char &c : pill) {
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - ('a' - 'A'));
+        }
+        if (pill != last_profile_pill) {
+            last_profile_pill = pill;
+            if (el_con_profile_pill) el_con_profile_pill->SetInnerRML(EscapeXmlText(pill));
+            con_dirty = true;
+        }
+        if (con_state.remote_mode != last_remote) {
+            last_remote = con_state.remote_mode;
+            SetHidden(el_con_mode_pill, !con_state.remote_mode);
+            if (el_con_chevron) el_con_chevron->SetInnerRML(con_state.remote_mode ? "#" : "&gt;");
+            con_dirty = true;
+        }
+        if (con_state.clock_str != last_clock_str) {
+            last_clock_str = con_state.clock_str;
+            SetHidden(el_con_clock, con_state.clock_str.empty());
+            if (el_con_clock) el_con_clock->SetInnerRML(EscapeXmlText(con_state.clock_str));
+            con_dirty = true;
+        }
+        std::string ver = con_state.show_version ? con_state.version_str : "";
+        if (ver != last_version_str) {
+            last_version_str = ver;
+            SetHidden(el_con_version, ver.empty());
+            if (el_con_version) el_con_version->SetInnerRML(EscapeXmlText(ver));
+            con_dirty = true;
+        }
+
+        /* 4. Status / Download bar */
+        if (con_state.status_line != last_status_line || con_state.download_percent != last_download_pct) {
+            last_status_line = con_state.status_line;
+            last_download_pct = con_state.download_percent;
+            bool show_st = !con_state.status_line.empty();
+            SetHidden(el_con_status_bar, !show_st);
+            if (show_st) {
+                if (el_con_status_text) el_con_status_text->SetInnerRML(EscapeXmlText(con_state.status_line));
+                if (el_con_status_fill) {
+                    char wbuf[24];
+                    std::snprintf(wbuf, sizeof(wbuf), "%d%%", con_state.has_download ? con_state.download_percent : 100);
+                    el_con_status_fill->SetProperty("width", wbuf);
+                }
+            }
+            con_dirty = true;
+        }
+
+        /* 5. Log viewport wrapping, smooth scroll & colored runs */
+        RebuildWrappedLog();
+
+        float log_h_dp = el_con_log_vp ? (el_con_log_vp->GetBox().GetSize(Rml::BoxArea::Content).y / dpr)
+                                       : std::max(16.0f, panel_h_dp - 86.0f);
+        if (log_h_dp < 16.0f) log_h_dp = std::max(16.0f, panel_h_dp - 86.0f);
+
+        const int total_w = static_cast<int>(wrapped_lines.size());
+        float max_back = static_cast<float>(std::max(0, total_w - 1));
+        float smooth_back = std::clamp(con_state.smooth_display, 0.0f, max_back);
+        int base_back = static_cast<int>(std::floor(smooth_back));
+        float frac_rows = smooth_back - static_cast<float>(base_back);
+        int vis_slots = ConVisibleLogSlots(log_h_dp, kConRowHeightDp, frac_rows, kConMaxRows);
+        int draw_slots = std::min(kConMaxRows, vis_slots + (frac_rows > 0.01f ? 1 : 0));
+        last_visible_rows = std::max(1, vis_slots);
+
+        if (el_con_log_rows) {
+            char bbuf[24];
+            std::snprintf(bbuf, sizeof(bbuf), "%.2fdp", -frac_rows * kConRowHeightDp);
+            el_con_log_rows->SetProperty("bottom", bbuf);
+        }
+
+        int sel_l0 = 0, sel_c0 = 0, sel_l1 = 0, sel_c1 = 0;
+        if (log_sel_active) GetOrderedLogSelection(sel_l0, sel_c0, sel_l1, sel_c1);
+
+        /* Row slot 0 is at the TOP of DOM order? Wait: flex-direction: column with
+         * justify-content: flex-end puts higher-indexed rows at the bottom!
+         * Let row index (kConMaxRows - 1 - slot) sit at bottom (slot 0 = newest). */
+        for (int dom_idx = 0; dom_idx < kConMaxRows; ++dom_idx) {
+            int slot_from_bottom = (kConMaxRows - 1) - dom_idx;
+            CachedRowDom &rd = con_rows[dom_idx];
+            if (slot_from_bottom >= draw_slots) {
+                if (rd.row && !rd.row->IsClassSet("hidden")) {
+                    SetHidden(rd.row, true);
+                    con_dirty = true;
+                }
+                continue;
+            }
+
+            if (rd.row && rd.row->IsClassSet("hidden")) {
+                SetHidden(rd.row, false);
+                con_dirty = true;
+            }
+
+            int line_idx = (total_w - 1) - base_back - slot_from_bottom;
+            if (line_idx < 0 || line_idx >= total_w) {
+                for (int s = 0; s < kConMaxSegments; ++s) {
+                    if (!rd.seg_text[s].empty()) {
+                        rd.seg_text[s].clear();
+                        if (rd.segs[s]) rd.segs[s]->SetInnerRML("");
+                        con_dirty = true;
+                    }
+                }
+                if (rd.sel_vis) {
+                    rd.sel_vis = false;
+                    SetHidden(rd.sel, true);
+                    con_dirty = true;
+                }
+                continue;
+            }
+
+            const WrappedLogLine &wl = wrapped_lines[static_cast<size_t>(line_idx)];
+            int starts[kConMaxSegments];
+            uint32_t rgbs[kConMaxSegments];
+            int nruns = wl.text.empty() ? 0
+                : ConSplitColorRuns(wl.colors.data(), static_cast<int>(wl.text.size()),
+                                    kConMaxSegments, starts, rgbs);
+
+            for (int s = 0; s < kConMaxSegments; ++s) {
+                if (s < nruns) {
+                    int beg = starts[s];
+                    int end = (s + 1 < nruns) ? starts[s + 1] : static_cast<int>(wl.text.size());
+                    std::string chunk = wl.text.substr(static_cast<size_t>(beg), static_cast<size_t>(end - beg));
+                    if (rd.seg_text[s] != chunk || rd.seg_rgb[s] != rgbs[s]) {
+                        rd.seg_text[s] = chunk;
+                        rd.seg_rgb[s] = rgbs[s];
+                        if (rd.segs[s]) {
+                            rd.segs[s]->SetInnerRML(EscapeXmlText(chunk));
+                            rd.segs[s]->SetProperty("color", RgbToHex(rgbs[s]));
+                        }
+                        con_dirty = true;
+                    }
+                } else if (!rd.seg_text[s].empty()) {
+                    rd.seg_text[s].clear();
+                    if (rd.segs[s]) rd.segs[s]->SetInnerRML("");
+                    con_dirty = true;
+                }
+            }
+
+            /* Selection highlight band on this row */
+            bool has_sel = log_sel_active && (sel_l0 != sel_l1 || sel_c0 != sel_c1) &&
+                           line_idx >= sel_l0 && line_idx <= sel_l1;
+            if (has_sel) {
+                int len_i = static_cast<int>(wl.text.size());
+                int cs = (line_idx == sel_l0) ? std::clamp(sel_c0, 0, len_i) : 0;
+                int ce = (line_idx == sel_l1) ? std::clamp(sel_c1, 0, len_i) : std::max(len_i, 1);
+                float x0 = (cs > 0) ? MeasureTextWidthPx(rd.segs[0], wl.text.substr(0, static_cast<size_t>(cs))) : 0.0f;
+                float x1 = (ce <= len_i)
+                    ? MeasureTextWidthPx(rd.segs[0], wl.text.substr(0, static_cast<size_t>(ce)))
+                    : (MeasureTextWidthPx(rd.segs[0], wl.text) + CharAdvancePx(rd.segs[0]));
+                int lx = static_cast<int>(x0 + 0.5f);
+                int lw = std::max(4, static_cast<int>(x1 - x0 + 0.5f));
+                if (!rd.sel_vis || rd.sel_left_px != lx || rd.sel_width_px != lw) {
+                    rd.sel_vis = true;
+                    rd.sel_left_px = lx;
+                    rd.sel_width_px = lw;
+                    if (rd.sel) {
+                        SetHidden(rd.sel, false);
+                        char lbuf[24], wbuf[24];
+                        std::snprintf(lbuf, sizeof(lbuf), "%dpx", lx);
+                        std::snprintf(wbuf, sizeof(wbuf), "%dpx", lw);
+                        rd.sel->SetProperty("left", lbuf);
+                        rd.sel->SetProperty("width", wbuf);
+                    }
+                    con_dirty = true;
+                }
+            } else if (rd.sel_vis) {
+                rd.sel_vis = false;
+                SetHidden(rd.sel, true);
+                con_dirty = true;
+            }
+        }
+
+        /* Scrolled-back count pill */
+        std::string sp;
+        if (con_state.display_line > 0) {
+            char buf[48];
+            std::snprintf(buf, sizeof(buf), "%d line%s below",
+                          con_state.display_line, con_state.display_line == 1 ? "" : "s");
+            sp = buf;
+        }
+        if (sp != last_scroll_pill) {
+            last_scroll_pill = sp;
+            SetHidden(el_con_scroll_pill, sp.empty());
+            if (el_con_scroll_pill && !sp.empty()) el_con_scroll_pill->SetInnerRML(sp);
+            con_dirty = true;
+        }
+
+        /* Scrollbar thumb & hover state */
+        float scroll_pos = 1.0f;
+        int scrollable = std::max(0, total_w - last_visible_rows);
+        if (scrollable > 0) {
+            scroll_pos = 1.0f - std::clamp(smooth_back / static_cast<float>(scrollable), 0.0f, 1.0f);
+        }
+        float top_pct = 0.0f, size_pct = 100.0f;
+        ConComputeThumbPercent(last_visible_rows, total_w, scroll_pos, 10.0f, top_pct, size_pct);
+        int top_q = static_cast<int>(top_pct * 10.0f + 0.5f);
+        int size_q = static_cast<int>(size_pct * 10.0f + 0.5f);
+        if (top_q != last_sb_top_pct || size_q != last_sb_size_pct) {
+            last_sb_top_pct = top_q;
+            last_sb_size_pct = size_q;
+            if (el_con_sb_thumb) {
+                char tbuf[24], hbuf[24];
+                std::snprintf(tbuf, sizeof(tbuf), "%.1f%%", top_pct);
+                std::snprintf(hbuf, sizeof(hbuf), "%.1f%%", size_pct);
+                el_con_sb_thumb->SetProperty("top", tbuf);
+                el_con_sb_thumb->SetProperty("height", hbuf);
+            }
+            con_dirty = true;
+        }
+        bool want_sb_hover = sb_hovered || sb_dragging;
+        if (want_sb_hover != last_sb_hovered) {
+            last_sb_hovered = want_sb_hover;
+            if (el_con_sb_track) el_con_sb_track->SetClass("hovered", want_sb_hover);
+            con_dirty = true;
+        }
+
+        /* 6. Edit line, horizontal scroll, selection band, ghost text & caret */
+        if (cached_edit_text != con_state.text) {
+            cached_edit_text = con_state.text;
+            MeasureCarets(el_con_edit_text, cached_edit_text, edit_carets);
+            RebuildCompletions(false);
+        } else if (con_state.cursor_pos != comp_query_cursor) {
+            RebuildCompletions(false);
+        }
+
+        float field_w_px = el_con_edit_field
+            ? el_con_edit_field->GetBox().GetSize(Rml::BoxArea::Content).x
+            : std::max(120.0f, static_cast<float>(width) - 110.0f * dpr);
+        if (field_w_px < 60.0f) field_w_px = 60.0f;
+
+        int cur_col = std::clamp(con_state.cursor_pos, 0, static_cast<int>(cached_edit_text.size()));
+        if (edit_scroll_col > cur_col) edit_scroll_col = cur_col;
+        float adv_edit = CharAdvancePx(el_con_edit_text);
+        while (edit_scroll_col < cur_col &&
+               (ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), cur_col, adv_edit) -
+                ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv_edit)) >
+               (field_w_px - 16.0f * dpr)) {
+            edit_scroll_col++;
+        }
+
+        std::string vis_edit = cached_edit_text.substr(static_cast<size_t>(edit_scroll_col));
+        if (vis_edit != last_vis_edit_text) {
+            last_vis_edit_text = vis_edit;
+            if (el_con_edit_text) el_con_edit_text->SetInnerRML(EscapeXmlText(vis_edit));
+            con_dirty = true;
+        }
+        if (comp_ghost_suffix != last_ghost_text) {
+            last_ghost_text = comp_ghost_suffix;
+            if (el_con_edit_ghost) el_con_edit_ghost->SetInnerRML(EscapeXmlText(comp_ghost_suffix));
+            con_dirty = true;
+        }
+
+        float origin_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv_edit);
+        float caret_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), cur_col, adv_edit) - origin_px;
+        int caret_x_i = std::max(0, static_cast<int>(caret_px + 0.5f));
+        bool caret_blink = reduced_motion || (static_cast<int>(now_sec * 2.0) % 2 == 0);
+        bool caret_vis = con_state.open && caret_blink;
+
+        if (caret_x_i != last_caret_x_px || con_state.overstrike != last_caret_overstrike ||
+            caret_vis != last_caret_visible) {
+            last_caret_x_px = caret_x_i;
+            last_caret_overstrike = con_state.overstrike;
+            last_caret_visible = caret_vis;
+            if (el_con_edit_caret) {
+                SetHidden(el_con_edit_caret, !caret_vis);
+                el_con_edit_caret->SetClass("overstrike", con_state.overstrike);
+                char lbuf[24];
+                std::snprintf(lbuf, sizeof(lbuf), "%dpx", caret_x_i);
+                el_con_edit_caret->SetProperty("left", lbuf);
+            }
+            con_dirty = true;
+        }
+
+        bool has_edit_sel = (con_state.sel_start < con_state.sel_end);
+        if (has_edit_sel) {
+            int s0 = std::max(con_state.sel_start, edit_scroll_col);
+            int s1 = std::max(s0, con_state.sel_end);
+            float sx0 = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), s0, adv_edit) - origin_px;
+            float sx1 = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), s1, adv_edit) - origin_px;
+            int sx_i = std::max(0, static_cast<int>(sx0 + 0.5f));
+            int sw_i = std::max(3, static_cast<int>(sx1 - sx0 + 0.5f));
+            if (!last_edit_sel_vis || sx_i != last_edit_sel_x || sw_i != last_edit_sel_w) {
+                last_edit_sel_vis = true;
+                last_edit_sel_x = sx_i;
+                last_edit_sel_w = sw_i;
+                if (el_con_edit_sel) {
+                    SetHidden(el_con_edit_sel, false);
+                    char lbuf[24], wbuf[24];
+                    std::snprintf(lbuf, sizeof(lbuf), "%dpx", sx_i);
+                    std::snprintf(wbuf, sizeof(wbuf), "%dpx", sw_i);
+                    el_con_edit_sel->SetProperty("left", lbuf);
+                    el_con_edit_sel->SetProperty("width", wbuf);
+                }
+                con_dirty = true;
+            }
+        } else if (last_edit_sel_vis) {
+            last_edit_sel_vis = false;
+            SetHidden(el_con_edit_sel, true);
+            con_dirty = true;
+        }
+
+        /* Keyboard toggle button state */
+        bool kb_act = osk_active && osk_serving_console;
+        if (kb_act != last_kb_active || kb_btn_hovered != last_kb_hovered) {
+            last_kb_active = kb_act;
+            last_kb_hovered = kb_btn_hovered;
+            if (el_con_kb_btn) {
+                el_con_kb_btn->SetClass("active", kb_act);
+                el_con_kb_btn->SetClass("hovered", kb_btn_hovered);
+            }
+            con_dirty = true;
+        }
+
+        /* 7. Completion card (auto-clamped to available console panel height!) */
+        PublishCompletionCard(panel_h_dp, origin_px, adv_edit);
+
+        /* 8. Vector pointer (fullscreen hidden-cursor or conPointerTest) */
+        PublishPointerOverlay();
+    }
+
+    void PublishCompletionCard(float panel_h_dp, float edit_origin_px, float adv_edit)
+    {
+        const float dpr = SafeDpRatio();
+        bool show_card = con_state.open && comp_open && !comp_items.empty();
+        bool show_footer = false;
+        int fit_rows = 0;
+
+        if (show_card) {
+            float avail_h_dp = panel_h_dp - 28.0f - 44.0f - 8.0f;
+            int max_r = std::min(kConMaxCompletionRows, static_cast<int>(comp_items.size()));
+            fit_rows = ConClampCompletionRows(avail_h_dp, true, max_r, show_footer);
+            if (fit_rows <= 0) {
+                show_card = false;
+            }
+        }
+        comp_visible_rows = fit_rows;
+
+        if (last_comp_card_vis != show_card) {
+            last_comp_card_vis = show_card;
+            SetHidden(el_con_comp_card, !show_card);
+            con_dirty = true;
+        }
+        if (!show_card) return;
+
+        /* Clamp scroll so selected item is always visible */
+        int total_m = static_cast<int>(comp_items.size());
+        if (comp_selected < comp_scroll) comp_scroll = comp_selected;
+        if (comp_selected >= comp_scroll + fit_rows) comp_scroll = comp_selected - fit_rows + 1;
+        comp_scroll = std::clamp(comp_scroll, 0, std::max(0, total_m - fit_rows));
+
+        /* Align horizontally directly above the active token */
+        float token_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()),
+                                        std::max(comp_seg.token_start, edit_scroll_col), adv_edit) - edit_origin_px;
+        float card_x_dp = 36.0f + (token_px / dpr);
+        float max_x_dp = std::max(14.0f, (static_cast<float>(width) / dpr) - 474.0f);
+        int card_x_i = static_cast<int>(std::clamp(card_x_dp, 14.0f, max_x_dp) + 0.5f);
+        if (card_x_i != last_comp_card_x_dp) {
+            last_comp_card_x_dp = card_x_i;
+            if (el_con_comp_card) {
+                char lbuf[24];
+                std::snprintf(lbuf, sizeof(lbuf), "%ddp", card_x_i);
+                el_con_comp_card->SetProperty("left", lbuf);
+            }
+            con_dirty = true;
+        }
+
+        for (int r = 0; r < kConMaxCompletionRows; ++r) {
+            CachedCompRowDom &cr = comp_rows[r];
+            bool row_vis = (r < fit_rows) && (comp_scroll + r < total_m);
+            if (cr.visible != row_vis) {
+                cr.visible = row_vis;
+                SetHidden(cr.row, !row_vis);
+                con_dirty = true;
+            }
+            if (!row_vis) continue;
+
+            int idx = comp_scroll + r;
+            const ConCompletionItem &it = comp_items[static_cast<size_t>(idx)];
+            bool is_sel = (idx == comp_selected);
+            bool is_hov = (idx == comp_hovered);
+            if (cr.selected != is_sel || cr.hovered != is_hov) {
+                cr.selected = is_sel;
+                cr.hovered = is_hov;
+                if (cr.row) {
+                    cr.row->SetClass("selected", is_sel);
+                    cr.row->SetClass("hovered", is_hov);
+                }
+                con_dirty = true;
+            }
+
+            /* Split candidate text into up to 5 alternating normal/highlighted runs */
+            std::string parts[5];
+            int p_idx = 0;
+            bool cur_h = false;
+            for (size_t k = 0; k < it.text.size(); ++k) {
+                bool h = (k < it.match_mask.size() && it.match_mask[k] != 0);
+                if (h != cur_h && p_idx < 4) {
+                    ++p_idx;
+                    cur_h = h;
+                }
+                parts[p_idx].push_back(it.text[k]);
+            }
+            for (int p = 0; p < 5; ++p) {
+                if (cr.part_text[p] != parts[p]) {
+                    cr.part_text[p] = parts[p];
+                    if (cr.parts[p]) cr.parts[p]->SetInnerRML(EscapeXmlText(parts[p]));
+                    con_dirty = true;
+                }
+            }
+
+            int vcls = 0;
+            if (it.value == "<redacted>") vcls = 3;
+            else if (it.value == "*") vcls = 2;
+            else if (it.value_modified) vcls = 1;
+
+            if (cr.val_text != it.value || cr.val_class != vcls) {
+                cr.val_text = it.value;
+                cr.val_class = vcls;
+                if (cr.val) {
+                    cr.val->SetInnerRML(EscapeXmlText(it.value));
+                    cr.val->SetClass("modified", vcls == 1);
+                    cr.val->SetClass("active-val", vcls == 2);
+                    cr.val->SetClass("redacted", vcls == 3);
+                }
+                con_dirty = true;
+            }
+        }
+
+        /* Completion scrollbar */
+        bool need_csb = (total_m > fit_rows);
+        SetHidden(el_con_comp_scroll_track, !need_csb);
+        if (need_csb && el_con_comp_scroll_thumb) {
+            float frac = static_cast<float>(comp_scroll) / static_cast<float>(std::max(1, total_m - fit_rows));
+            float tp = 0.0f, sp = 100.0f;
+            ConComputeThumbPercent(fit_rows, total_m, frac, 12.0f, tp, sp);
+            char tbuf[24], hbuf[24];
+            std::snprintf(tbuf, sizeof(tbuf), "%.1f%%", tp);
+            std::snprintf(hbuf, sizeof(hbuf), "%.1f%%", sp);
+            el_con_comp_scroll_thumb->SetProperty("top", tbuf);
+            el_con_comp_scroll_thumb->SetProperty("height", hbuf);
+        }
+
+        /* Metadata footer */
+        if (last_comp_footer_vis != show_footer) {
+            last_comp_footer_vis = show_footer;
+            SetHidden(el_con_comp_footer, !show_footer);
+            con_dirty = true;
+        }
+        if (show_footer && comp_selected >= 0 && comp_selected < total_m) {
+            const ConCompletionItem &sel = comp_items[static_cast<size_t>(comp_selected)];
+            std::string meta;
+            switch (sel.kind) {
+            case ConCandidateKind::Cvar:
+                meta = "CVar";
+                if (!sel.flags_str.empty()) meta += " | " + sel.flags_str;
+                if (!sel.def_value.empty()) meta += " | default: " + sel.def_value;
+                if (!sel.description.empty()) meta += " - " + sel.description;
+                break;
+            case ConCandidateKind::Command:
+                meta = "Command";
+                if (!sel.description.empty()) meta += " - " + sel.description;
+                break;
+            case ConCandidateKind::Alias:
+                meta = "Alias - User command alias";
+                break;
+            case ConCandidateKind::Arg:
+                meta = "Argument for " + comp_seg.command_name;
+                break;
+            }
+            char cbuf[32];
+            std::snprintf(cbuf, sizeof(cbuf), "%s%d/%d",
+                          comp_has_fuzzy ? "~ " : "", comp_selected + 1, total_m);
+            std::string cnt(cbuf);
+            if (meta != last_comp_meta) {
+                last_comp_meta = meta;
+                if (el_con_comp_meta) el_con_comp_meta->SetInnerRML(EscapeXmlText(meta));
+                con_dirty = true;
+            }
+            if (cnt != last_comp_count) {
+                last_comp_count = cnt;
+                if (el_con_comp_count) el_con_comp_count->SetInnerRML(cnt);
+                con_dirty = true;
+            }
+        }
+    }
+
+    void PublishPointerOverlay()
+    {
+        if (!el_con_pointer) return;
+        bool fs_hidden = host.is_fullscreen_cursor_hidden ? host.is_fullscreen_cursor_hidden() : false;
+        bool show = (pointer_test_active || (fs_hidden && pointer_in_window)) && mouse_x >= 0 && mouse_y >= 0;
+        SetHidden(el_con_pointer, !show);
+        if (!show) return;
+
+        bool ibeam = PointInElement(el_con_log_vp, mouse_x, mouse_y) ||
+                     PointInElement(el_con_edit_trough, mouse_x, mouse_y);
+        if (comp_open && PointInElement(el_con_comp_card, mouse_x, mouse_y)) ibeam = false;
+        if (PointInElement(el_con_kb_btn, mouse_x, mouse_y)) ibeam = false;
+        if (osk_active && PointInElement(el_osk_panel, mouse_x, mouse_y)) ibeam = false;
+
+        SetHidden(el_con_pointer_arrow, ibeam);
+        SetHidden(el_con_pointer_ibeam, !ibeam);
+        char lbuf[24], tbuf[24];
+        std::snprintf(lbuf, sizeof(lbuf), "%dpx", mouse_x);
+        std::snprintf(tbuf, sizeof(tbuf), "%dpx", mouse_y);
+        el_con_pointer->SetProperty("left", lbuf);
+        el_con_pointer->SetProperty("top", tbuf);
+    }
+
+    /* ========================================================================
+     * On-Screen Keyboard Ownership, Layout & Dispatch
+     * ======================================================================== */
+
+    Rml::Element *FocusedMenuInput() const
+    {
+        if (!menu_ctx) return nullptr;
+        Rml::Element *el = menu_ctx->GetFocusElement();
+        if (!el || el->GetTagName() != "input") return nullptr;
+        return el;
+    }
+
+    bool IsNintendoLayout() const
+    {
+        std::string fam = get_prompt_family ? get_prompt_family() : "kbm";
+        return fam == "nintendo";
+    }
+
+    void EvaluateOskState(bool menu_open)
+    {
+        if (host.con_get_state) host.con_get_state(con_state);
+
+        int last_dev = host.get_last_input_device ? host.get_last_input_device() : 0;
+        bool ctrl_or_touch = (last_dev == 1 || last_dev == 2);
+        bool has_sys_kbd = host.has_screen_keyboard ? host.has_screen_keyboard() : false;
+
+        /* Priority 1: In-game retained console takes OSK ahead of any menu field */
+        if (con_state.open) {
+            bool want = OskShouldShowForConsole(osk_mode, osk_console_pref, ctrl_or_touch, has_sys_kbd);
+            if (want) {
+                if (!osk_active || !osk_serving_console) {
+                    osk_active = true;
+                    osk_serving_console = true;
+                    osk_top = false;
+                    osk_shift = false;
+                    osk_layer = static_cast<int>(OskLayer::Latin);
+                    osk_focus.Reset();
+                    osk_dirty = true;
+                    con_dirty = true;
+                }
+            } else if (osk_active) {
+                osk_active = false;
+                osk_serving_console = false;
+                osk_dirty = true;
+                con_dirty = true;
+            }
+            return;
+        }
+
+        /* Console is closed: reset console-serving flag */
+        if (osk_serving_console) {
+            osk_serving_console = false;
+            osk_active = false;
+            osk_dirty = true;
+        }
+
+        /* Priority 2: Focused <input> inside an active modern RmlUi menu screen */
+        Rml::Element *inp = menu_open ? FocusedMenuInput() : nullptr;
+        if (inp != osk_menu_dismissed_el) {
+            osk_menu_dismissed_el = nullptr;
+        }
+        if (!inp || inp == osk_menu_dismissed_el) {
+            if (osk_active || osk_menu_el != nullptr) {
+                osk_active = false;
+                osk_menu_el = nullptr;
+                osk_dirty = true;
+            }
+            return;
+        }
+
+        bool want = OskShouldAutoShow(osk_mode, ctrl_or_touch, has_sys_kbd);
+        if (!want) {
+            if (osk_active) {
+                osk_active = false;
+                osk_dirty = true;
+            }
+            osk_menu_el = inp;
+            return;
+        }
+
+        if (!osk_active || osk_menu_el != inp) {
+            osk_menu_el = inp;
+            osk_active = true;
+            osk_serving_console = false;
+            osk_shift = false;
+            osk_focus.Reset();
+
+            if (auto *ctrl = dynamic_cast<Rml::ElementFormControlInput *>(inp)) {
+                osk_menu_initial_val = ctrl->GetValue();
+                int ss = 0, se = 0;
+                ctrl->GetSelection(&ss, &se, nullptr);
+                if (ss == 0 && se == 0 && !osk_menu_initial_val.empty() && menu_ctx) {
+                    menu_ctx->ProcessKeyDown(Rml::Input::KI_END, 0);
+                    menu_ctx->ProcessKeyUp(Rml::Input::KI_END, 0);
+                }
+            } else {
+                osk_menu_initial_val.clear();
+            }
+
+            std::string type_attr = inp->GetAttribute<Rml::String>("type", "text");
+            bool is_num = (type_attr == "number");
+            std::string lang = GetCvar("sys_lang", GetCvar("cl_language", "english").c_str());
+            osk_layer = OskInitialLayer(lang.c_str(), is_num);
+            osk_dirty = true;
+        }
+
+        /* Keep OSK clear of the focused field: dock at top if field is in lower half */
+        Rml::Vector2f off = inp->GetAbsoluteOffset(Rml::BoxArea::Border);
+        Rml::Vector2f sz = inp->GetBox().GetSize(Rml::BoxArea::Border);
+        float center_y = off.y + 0.5f * sz.y;
+        bool want_top = (height > 0) && (center_y > static_cast<float>(height) * 0.5f);
+        if (osk_top != want_top) {
+            osk_top = want_top;
+            osk_dirty = true;
+        }
+    }
+
+    void PublishOskDom()
+    {
+        if (!osk_doc) return;
+
+        if (last_osk_panel_vis != osk_active) {
+            last_osk_panel_vis = osk_active;
+            SetHidden(el_osk_panel, !osk_active);
+            osk_dirty = true;
+        }
+        if (!osk_active) return;
+
+        if (last_osk_top != osk_top) {
+            last_osk_top = osk_top;
+            if (el_osk_panel) el_osk_panel->SetClass("osk-top", osk_top);
+            osk_dirty = true;
+        }
+
+        if (last_osk_con_mode != osk_serving_console) {
+            last_osk_con_mode = osk_serving_console;
+            SetHidden(el_osk_con_row, !osk_serving_console);
+            SetHidden(el_osk_target_badge, !osk_serving_console);
+            if (el_osk_done_label) el_osk_done_label->SetInnerRML(osk_serving_console ? "RUN" : "DONE");
+            osk_focus.Clamp(osk_serving_console);
+            osk_dirty = true;
+        }
+
+        /* Character grid, layer badge, shift badge & next-layer label */
+        if (last_osk_layer != osk_layer || last_osk_shift != osk_shift) {
+            last_osk_layer = osk_layer;
+            last_osk_shift = osk_shift;
+            for (int i = 0; i < kOskCharKeys; ++i) {
+                if (el_osk_key_labels[i]) {
+                    std::string utf8 = OskEncodeUtf8(OskKeyCodepoint(osk_layer, i, osk_shift));
+                    el_osk_key_labels[i]->SetInnerRML(EscapeXmlText(utf8));
+                }
+            }
+            if (el_osk_layer_badge) el_osk_layer_badge->SetInnerRML(OskLayerTitle(osk_layer));
+            SetHidden(el_osk_shift_badge, !osk_shift);
+            if (el_osk_func[static_cast<int>(OskFuncKey::Shift)]) {
+                el_osk_func[static_cast<int>(OskFuncKey::Shift)]->SetClass("osk-active", osk_shift);
+            }
+            int next_l = OskNextLayer(osk_layer, osk_serving_console);
+            if (el_osk_layer_next) el_osk_layer_next->SetInnerRML(EscapeXmlText(OskLayerButtonLabel(next_l)));
+            osk_dirty = true;
+        }
+
+        /* Focus & hover highlights */
+        if (last_osk_focus_r != osk_focus.row || last_osk_focus_c != osk_focus.col) {
+            last_osk_focus_r = osk_focus.row;
+            last_osk_focus_c = osk_focus.col;
+            for (int i = 0; i < kOskCharKeys; ++i) {
+                int r = i / kOskCols;
+                int c = i % kOskCols;
+                if (el_osk_keys[i]) {
+                    el_osk_keys[i]->SetClass("osk-focused", osk_focus.row == r && osk_focus.col == c);
+                }
+            }
+            for (int i = 0; i < static_cast<int>(OskFuncKey::Count); ++i) {
+                if (el_osk_func[i]) {
+                    el_osk_func[i]->SetClass("osk-focused", osk_focus.row == kOskFuncRow && osk_focus.col == i);
+                }
+            }
+            for (int i = 0; i < static_cast<int>(OskConsoleKey::Count); ++i) {
+                if (el_osk_con[i]) {
+                    el_osk_con[i]->SetClass("osk-focused", osk_serving_console && osk_focus.row == kOskConsoleRow && osk_focus.col == i);
+                }
+            }
+            osk_dirty = true;
+        }
+
+        /* Controller family prompt pills on action buttons */
+        std::string fam = get_prompt_family ? get_prompt_family() : "kbm";
+        if (fam != last_osk_prompt_family) {
+            last_osk_prompt_family = fam;
+            bool show_gp = (fam != "kbm" && !fam.empty());
+            const char *lt = "LT", *rt = "RT", *lb = "LB", *rb = "RB";
+            const char *del = "X", *spc = "Y", *done = "MENU", *back = "B Cancel";
+            const char *l3 = "L3", *r3 = "R3";
+            if (fam == "playstation") {
+                lt = "L2"; rt = "R2"; lb = "L1"; rb = "R1";
+                del = "Sq"; spc = "Tri"; done = "OPT"; back = "Circle Cancel";
+            } else if (fam == "nintendo") {
+                lt = "ZL"; rt = "ZR"; lb = "L"; rb = "R";
+                del = "Y"; spc = "X"; done = "+"; back = "B Cancel";
+            } else if (fam == "deck") {
+                lt = "L2"; rt = "R2"; lb = "L1"; rb = "R1";
+                del = "X"; spc = "Y"; done = "MENU"; back = "B Cancel";
+            }
+
+            auto set_pill = [&](Rml::Element *el, const char *txt) {
+                if (!el) return;
+                SetHidden(el, !show_gp);
+                if (show_gp) el->SetInnerRML(txt);
+            };
+            set_pill(el_osk_b_shift, lt);
+            set_pill(el_osk_b_layer, rt);
+            set_pill(el_osk_b_space, spc);
+            set_pill(el_osk_b_left, lb);
+            set_pill(el_osk_b_right, rb);
+            set_pill(el_osk_b_delete, del);
+            set_pill(el_osk_b_done, done);
+            set_pill(el_osk_b_complete, l3);
+            set_pill(el_osk_b_older, r3);
+            if (el_osk_hint_back) {
+                el_osk_hint_back->SetInnerRML(show_gp ? back : "Click or tap keys");
+            }
+            osk_dirty = true;
+        }
+    }
+
+    void ApplyOskAction(const std::string &action, int key_index)
+    {
+        if (!osk_active) return;
+        if (host.play_sound) host.play_sound("misc/menu2.wav");
+
+        if (action == "shift") {
+            osk_shift = !osk_shift;
+            osk_dirty = true;
+            return;
+        }
+        if (action == "layer") {
+            osk_layer = OskNextLayer(osk_layer, osk_serving_console);
+            osk_shift = false;
+            osk_dirty = true;
+            return;
+        }
+
+        /* Console target */
+        if (osk_serving_console) {
+            if (host.con_get_state) host.con_get_state(con_state);
+            if (action == "key") {
+                char32_t cp = OskKeyCodepoint(osk_layer, key_index, osk_shift);
+                if (cp >= 32 && cp < 127) {
+                    std::string s(1, static_cast<char>(cp));
+                    if (host.con_insert_text) host.con_insert_text(s);
+                    InvalidateCompletion(true);
+                    if (osk_shift) {
+                        osk_shift = false;
+                        osk_dirty = true;
+                    }
+                }
+                return;
+            }
+            if (action == "space") {
+                if (host.con_insert_text) host.con_insert_text(" ");
+                InvalidateCompletion(true);
+                return;
+            }
+            if (action == "delete") {
+                if (con_state.sel_start < con_state.sel_end && host.con_set_edit) {
+                    std::string next = con_state.text.substr(0, static_cast<size_t>(con_state.sel_start)) +
+                                       con_state.text.substr(static_cast<size_t>(con_state.sel_end));
+                    host.con_set_edit(next, con_state.sel_start, -1);
+                } else if (con_state.cursor_pos > 0 && host.con_set_edit) {
+                    std::string next = con_state.text;
+                    next.erase(static_cast<size_t>(con_state.cursor_pos - 1), 1);
+                    host.con_set_edit(next, con_state.cursor_pos - 1, -1);
+                }
+                InvalidateCompletion(true);
+                return;
+            }
+            if (action == "left") {
+                if (con_state.cursor_pos > 0 && host.con_set_edit) {
+                    host.con_set_edit(con_state.text, con_state.cursor_pos - 1, -1);
+                }
+                con_dirty = true;
+                return;
+            }
+            if (action == "right") {
+                if (!comp_ghost_suffix.empty() && con_state.cursor_pos == static_cast<int>(con_state.text.size())) {
+                    if (host.con_insert_text) host.con_insert_text(comp_ghost_suffix);
+                    InvalidateCompletion(true);
+                    return;
+                }
+                if (con_state.cursor_pos < static_cast<int>(con_state.text.size()) && host.con_set_edit) {
+                    host.con_set_edit(con_state.text, con_state.cursor_pos + 1, -1);
+                }
+                con_dirty = true;
+                return;
+            }
+            if (action == "done") {
+                if (comp_open && comp_user_navigated && comp_selected >= 0 &&
+                    comp_selected < static_cast<int>(comp_items.size())) {
+                    ApplyCompletionText(comp_items[static_cast<size_t>(comp_selected)].text, true);
+                    return;
+                }
+                if (host.con_submit) host.con_submit();
+                InvalidateCompletion(true);
+                return;
+            }
+            if (action == "cancel") {
+                if (comp_open) {
+                    comp_open = false;
+                    comp_dismissed = true;
+                    comp_ghost_suffix.clear();
+                    con_dirty = true;
+                } else if (host.con_close) {
+                    host.con_close();
+                }
+                return;
+            }
+            if (action == "complete") {
+                TriggerTabCompletion(1);
+                return;
+            }
+            if (action == "older") {
+                if (comp_open) {
+                    MoveCompletionSelection(-1);
+                } else if (host.con_history_step) {
+                    host.con_history_step(-1);
+                    InvalidateCompletion(true);
+                }
+                return;
+            }
+            if (action == "newer") {
+                if (comp_open) {
+                    MoveCompletionSelection(1);
+                } else if (host.con_history_step) {
+                    host.con_history_step(1);
+                    InvalidateCompletion(true);
+                }
+                return;
+            }
+            if (action == "pageup") {
+                if (host.con_scroll_by) host.con_scroll_by(-std::max(1, con_state.scroll_lines));
+                con_dirty = true;
+                return;
+            }
+            if (action == "pagedown") {
+                if (host.con_scroll_by) host.con_scroll_by(std::max(1, con_state.scroll_lines));
+                con_dirty = true;
+                return;
+            }
+            return;
+        }
+
+        /* Retained menu <input> field target (full Unicode UTF-8!) */
+        Rml::Element *inp = FocusedMenuInput();
+        if (!inp || !menu_ctx) return;
+
+        if (action == "key") {
+            char32_t cp = OskKeyCodepoint(osk_layer, key_index, osk_shift);
+            if (cp != 0) {
+                std::string utf8 = OskEncodeUtf8(cp);
+                if (!utf8.empty()) {
+                    menu_ctx->ProcessTextInput(utf8);
+                }
+                if (osk_shift) {
+                    osk_shift = false;
+                    osk_dirty = true;
+                }
+            }
+            return;
+        }
+        if (action == "space") {
+            menu_ctx->ProcessTextInput(static_cast<Rml::Character>(' '));
+            return;
+        }
+        if (action == "delete") {
+            menu_ctx->ProcessKeyDown(Rml::Input::KI_BACK, 0);
+            menu_ctx->ProcessKeyUp(Rml::Input::KI_BACK, 0);
+            return;
+        }
+        if (action == "left") {
+            menu_ctx->ProcessKeyDown(Rml::Input::KI_LEFT, 0);
+            menu_ctx->ProcessKeyUp(Rml::Input::KI_LEFT, 0);
+            return;
+        }
+        if (action == "right") {
+            menu_ctx->ProcessKeyDown(Rml::Input::KI_RIGHT, 0);
+            menu_ctx->ProcessKeyUp(Rml::Input::KI_RIGHT, 0);
+            return;
+        }
+        if (action == "done") {
+            menu_ctx->ProcessKeyDown(Rml::Input::KI_RETURN, 0);
+            menu_ctx->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
+            osk_menu_dismissed_el = inp;
+            inp->Blur();
+            osk_active = false;
+            osk_dirty = true;
+            return;
+        }
+        if (action == "cancel") {
+            if (auto *ctrl = dynamic_cast<Rml::ElementFormControlInput *>(inp)) {
+                ctrl->SetValue(osk_menu_initial_val);
+                Rml::Dictionary params;
+                params["value"] = osk_menu_initial_val;
+                params["linebreak"] = false;
+                inp->DispatchEvent(Rml::EventId::Change, params);
+            }
+            osk_menu_dismissed_el = inp;
+            inp->Blur();
+            osk_active = false;
+            osk_dirty = true;
+            return;
+        }
+    }
+
+    void ActivateFocusedOskKey()
+    {
+        osk_focus.Clamp(osk_serving_console);
+        int ki = osk_focus.CharKeyIndex();
+        if (ki >= 0) {
+            ApplyOskAction("key", ki);
+            return;
+        }
+        if (osk_focus.row == kOskFuncRow) {
+            static const char *const kFnActs[7] = {
+                "shift", "layer", "space", "left", "right", "delete", "done"
+            };
+            ApplyOskAction(kFnActs[std::clamp(osk_focus.col, 0, 6)], -1);
+            return;
+        }
+        if (osk_focus.row == kOskConsoleRow && osk_serving_console) {
+            static const char *const kConActs[5] = {
+                "complete", "older", "newer", "pageup", "pagedown"
+            };
+            ApplyOskAction(kConActs[std::clamp(osk_focus.col, 0, 4)], -1);
+            return;
+        }
+    }
+
+    bool HitTestOskKey(int x, int y, int &out_row, int &out_col, bool &out_close) const
+    {
+        out_row = -1;
+        out_col = -1;
+        out_close = false;
+        if (!osk_active || !PointInElement(el_osk_panel, x, y)) return false;
+
+        if (PointInElement(el_osk_close_btn, x, y)) {
+            out_close = true;
+            return true;
+        }
+        for (int i = 0; i < kOskCharKeys; ++i) {
+            if (PointInElement(el_osk_keys[i], x, y)) {
+                out_row = i / kOskCols;
+                out_col = i % kOskCols;
+                return true;
+            }
+        }
+        for (int i = 0; i < static_cast<int>(OskFuncKey::Count); ++i) {
+            if (PointInElement(el_osk_func[i], x, y)) {
+                out_row = kOskFuncRow;
+                out_col = i;
+                return true;
+            }
+        }
+        if (osk_serving_console) {
+            for (int i = 0; i < static_cast<int>(OskConsoleKey::Count); ++i) {
+                if (PointInElement(el_osk_con[i], x, y)) {
+                    out_row = kOskConsoleRow;
+                    out_col = i;
+                    return true;
+                }
+            }
+        }
+        return true; /* inside panel background */
+    }
+
+    void UpdateOskHover(int x, int y)
+    {
+        int hr = -1, hc = -1;
+        bool hclose = false;
+        HitTestOskKey(x, y, hr, hc, hclose);
+        if (hr == osk_hover_row && hc == osk_hover_col && hclose == osk_hover_close) {
+            return;
+        }
+        osk_hover_row = hr;
+        osk_hover_col = hc;
+        osk_hover_close = hclose;
+
+        if (el_osk_close_btn) el_osk_close_btn->SetClass("hovered", hclose);
+        for (int i = 0; i < kOskCharKeys; ++i) {
+            int r = i / kOskCols;
+            int c = i % kOskCols;
+            if (el_osk_keys[i]) el_osk_keys[i]->SetClass("hovered", hr == r && hc == c);
+        }
+        for (int i = 0; i < static_cast<int>(OskFuncKey::Count); ++i) {
+            if (el_osk_func[i]) el_osk_func[i]->SetClass("hovered", hr == kOskFuncRow && hc == i);
+        }
+        for (int i = 0; i < static_cast<int>(OskConsoleKey::Count); ++i) {
+            if (el_osk_con[i]) el_osk_con[i]->SetClass("hovered", osk_serving_console && hr == kOskConsoleRow && hc == i);
+        }
+        osk_dirty = true;
+    }
+
+    /* Helper: map pointer (x, y) in log viewport to (wrapped_line_idx, col) */
+    bool LogPointToCell(int x, int y, int &out_line, int &out_col) const
+    {
+        if (!el_con_log_vp || wrapped_lines.empty()) return false;
+        Rml::Vector2f vp_off = el_con_log_vp->GetAbsoluteOffset(Rml::BoxArea::Content);
+        Rml::Vector2f vp_sz = el_con_log_vp->GetBox().GetSize(Rml::BoxArea::Content);
+        float row_h_px = kConRowHeightDp * SafeDpRatio();
+        const int total_w = static_cast<int>(wrapped_lines.size());
+        float smooth_back = std::clamp(con_state.smooth_display, 0.0f, static_cast<float>(std::max(0, total_w - 1)));
+        int base_back = static_cast<int>(std::floor(smooth_back));
+        float frac_rows = smooth_back - static_cast<float>(base_back);
+
+        int slot = ConLogSlotFromY(vp_off.y + vp_sz.y, row_h_px, frac_rows,
+                                   static_cast<float>(y), 0, std::max(0, last_visible_rows - 1));
+        int line_idx = std::clamp((total_w - 1) - base_back - slot, 0, total_w - 1);
+        const WrappedLogLine &wl = wrapped_lines[static_cast<size_t>(line_idx)];
+
+        float rel_x = static_cast<float>(x) - vp_off.x;
+        std::vector<float> carets;
+        MeasureCarets(con_rows[0].segs[0], wl.text, carets);
+        int col = ConNearestCaret(carets.data(), static_cast<int>(carets.size()),
+                                  rel_x, CharAdvancePx(con_rows[0].segs[0]),
+                                  static_cast<int>(wl.text.size()));
+        out_line = line_idx;
+        out_col = col;
+        return true;
+    }
+
+    int EditPointToCol(int x) const
+    {
+        if (!el_con_edit_field) return con_state.cursor_pos;
+        Rml::Vector2f off = el_con_edit_field->GetAbsoluteOffset(Rml::BoxArea::Content);
+        float adv = CharAdvancePx(el_con_edit_text);
+        float origin_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv);
+        float target_x = (static_cast<float>(x) - off.x) + origin_px;
+        return ConNearestCaret(edit_carets.data(), static_cast<int>(edit_carets.size()),
+                               target_x, adv, static_cast<int>(cached_edit_text.size()));
+    }
+};
+
+RetainedConsoleOsk::RetainedConsoleOsk(const HostCallbacks &host,
+                                       BeginEndRenderFn begin_render,
+                                       BeginEndRenderFn end_render,
+                                       LookupDescFn lookup_cvar_desc,
+                                       PromptFamilyFn get_prompt_family)
+    : impl_(std::make_unique<Impl>(host, std::move(begin_render), std::move(end_render),
+                                   std::move(lookup_cvar_desc), std::move(get_prompt_family)))
+{
+}
+
+RetainedConsoleOsk::~RetainedConsoleOsk()
+{
+    Shutdown();
+}
+
+void RetainedConsoleOsk::Init(int width, int height, float dp_ratio, Rml::Context *menu_context)
+{
+    impl_->width = std::max(width, 320);
+    impl_->height = std::max(height, 240);
+    impl_->dp_ratio = dp_ratio > 0.1f ? dp_ratio : 1.0f;
+    impl_->menu_ctx = menu_context;
+    impl_->con_doc_failed = false;
+    impl_->osk_doc_failed = false;
+
+    impl_->con_ctx = Rml::CreateContext("fntech2_console", Rml::Vector2i(impl_->width, impl_->height));
+    if (impl_->con_ctx) {
+        impl_->con_ctx->SetDensityIndependentPixelRatio(impl_->dp_ratio);
+    }
+    impl_->osk_ctx = Rml::CreateContext("fntech2_osk", Rml::Vector2i(impl_->width, impl_->height));
+    if (impl_->osk_ctx) {
+        impl_->osk_ctx->SetDensityIndependentPixelRatio(impl_->dp_ratio);
+    }
+    impl_->RefreshAccessibilityFromCvars();
+}
+
+void RetainedConsoleOsk::Shutdown()
+{
+    if (impl_->con_ctx) {
+        if (impl_->con_doc) {
+            impl_->con_doc->Close();
+            impl_->con_doc = nullptr;
+        }
+        impl_->con_ctx->Update();
+        Rml::RemoveContext("fntech2_console");
+        impl_->con_ctx = nullptr;
+    }
+    if (impl_->osk_ctx) {
+        if (impl_->osk_doc) {
+            impl_->osk_doc->Close();
+            impl_->osk_doc = nullptr;
+        }
+        impl_->osk_ctx->Update();
+        Rml::RemoveContext("fntech2_osk");
+        impl_->osk_ctx = nullptr;
+    }
+    impl_->menu_ctx = nullptr;
+    impl_->osk_active = false;
+    impl_->osk_serving_console = false;
+    impl_->osk_menu_el = nullptr;
+    impl_->osk_menu_dismissed_el = nullptr;
+    impl_->comp_open = false;
+    impl_->comp_items.clear();
+    impl_->wrapped_lines.clear();
+    impl_->last_log_gen = UINT32_MAX;
+}
+
+void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
+{
+    int w = std::max(width, 320);
+    int h = std::max(height, 240);
+    float d = dp_ratio > 0.1f ? dp_ratio : 1.0f;
+    if (w == impl_->width && h == impl_->height && std::fabs(d - impl_->dp_ratio) < 1e-3f) {
+        return;
+    }
+    impl_->width = w;
+    impl_->height = h;
+    impl_->dp_ratio = d;
+    if (impl_->con_ctx) {
+        impl_->con_ctx->SetDimensions(Rml::Vector2i(w, h));
+        impl_->con_ctx->SetDensityIndependentPixelRatio(d);
+    }
+    if (impl_->osk_ctx) {
+        impl_->osk_ctx->SetDimensions(Rml::Vector2i(w, h));
+        impl_->osk_ctx->SetDensityIndependentPixelRatio(d);
+    }
+    impl_->last_wrap_cols = -1;
+    impl_->last_panel_h_dp = -1.0f;
+    impl_->last_comp_card_x_dp = -9999;
+    impl_->con_dirty = true;
+    impl_->osk_dirty = true;
+}
+
+void RetainedConsoleOsk::SyncFromCvars()
+{
+    impl_->RefreshAccessibilityFromCvars();
+}
+
+void RetainedConsoleOsk::OnMenuClosed()
+{
+    if (!impl_->osk_serving_console) {
+        impl_->osk_active = false;
+        impl_->osk_menu_el = nullptr;
+        impl_->osk_menu_dismissed_el = nullptr;
+        impl_->osk_dirty = true;
+    }
+}
+
+void RetainedConsoleOsk::Tick(double now_sec, bool menu_open)
+{
+    impl_->now_sec = now_sec;
+    impl_->EvaluateOskState(menu_open);
+}
+
+bool RetainedConsoleOsk::RenderConsole()
+{
+    if (!impl_->con_ctx || impl_->con_doc_failed) return false;
+    if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
+
+    /* Keep zero idle cost when console is fully closed and no notify lines exist */
+    bool show_panel = (impl_->con_state.open || impl_->con_state.current_height > 0.005f);
+    bool has_notify = false;
+    if (!show_panel && !impl_->con_state.no_print && impl_->host.con_get_notify_lines) {
+        has_notify = !impl_->host.con_get_notify_lines(kConMaxNotifyRows).empty();
+    }
+    if (!show_panel && !has_notify) {
+        impl_->con_layout_passes = 0;
+        if (impl_->last_panel_vis || impl_->last_notify_vis) {
+            impl_->PublishConsoleDom();
+            if (impl_->con_dirty) {
+                impl_->con_ctx->Update();
+                impl_->con_dirty = false;
+            }
+        }
+        return true; /* Retained console owns rendering (nothing to draw right now) */
+    }
+
+    if (!impl_->EnsureConsoleDoc()) {
+        return false; /* Fall back cleanly to classic character console */
+    }
+
+    /* Update OSK ownership before laying out console so panel stops above docked OSK */
+    impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+    impl_->PublishConsoleDom();
+
+    if (impl_->con_dirty) {
+        impl_->con_ctx->Update();
+        impl_->con_dirty = false;
+        impl_->con_layout_passes = 1;
+    } else {
+        impl_->con_layout_passes = 0;
+    }
+
+    if (impl_->begin_render) impl_->begin_render();
+    impl_->con_ctx->Render();
+    if (impl_->end_render) impl_->end_render();
+    return true;
+}
+
+bool RetainedConsoleOsk::IsConsoleActive() const
+{
+    return impl_->con_ctx != nullptr && !impl_->con_doc_failed && impl_->con_state.open;
+}
+
+void RetainedConsoleOsk::OnConsoleOpenStateChanged(bool open)
+{
+    if (!open) {
+        impl_->osk_console_pref = 0;
+        impl_->comp_open = false;
+        impl_->comp_dismissed = false;
+        impl_->comp_ghost_suffix.clear();
+        impl_->log_sel_active = false;
+        impl_->log_dragging = false;
+        impl_->dragging_log_to_edit = false;
+        impl_->sb_dragging = false;
+        impl_->edit_dragging = false;
+        impl_->pointer_test_active = false;
+    } else {
+        impl_->comp_dismissed = false;
+        impl_->comp_query_cursor = -1;
+    }
+    impl_->con_dirty = true;
+    impl_->osk_dirty = true;
+}
+
+bool RetainedConsoleOsk::OnConsoleKeyEvent(int rml_key, int modifiers, bool down, GamepadButton pad_btn)
+{
+    if (!down) return false;
+    if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
+
+    const bool shift = (modifiers & Rml::Input::KM_SHIFT) != 0;
+    const bool ctrl = (modifiers & Rml::Input::KM_CTRL) != 0;
+
+    /* Gamepad fallback when console is open without OSK */
+    if (pad_btn != GamepadButton::None) {
+        bool nintendo = impl_->IsNintendoLayout();
+        bool is_back = nintendo ? (pad_btn == GamepadButton::South) : (pad_btn == GamepadButton::East);
+        if (is_back || pad_btn == GamepadButton::Back) {
+            if (OnConsoleEscape()) return true;
+            if (impl_->host.con_close) impl_->host.con_close();
+            return true;
+        }
+        if (pad_btn == GamepadButton::DpadUp) {
+            if (impl_->comp_open) impl_->MoveCompletionSelection(-1);
+            else if (impl_->host.con_scroll_by) impl_->host.con_scroll_by(-impl_->con_state.scroll_lines);
+            return true;
+        }
+        if (pad_btn == GamepadButton::DpadDown) {
+            if (impl_->comp_open) impl_->MoveCompletionSelection(1);
+            else if (impl_->host.con_scroll_by) impl_->host.con_scroll_by(impl_->con_state.scroll_lines);
+            return true;
+        }
+        if (pad_btn == GamepadButton::LeftStickClick) {
+            impl_->TriggerTabCompletion(1);
+            return true;
+        }
+        if (pad_btn == GamepadButton::Start) {
+            impl_->osk_console_pref = 1;
+            impl_->osk_dirty = true;
+            return true;
+        }
+        return true;
+    }
+
+    /* Ctrl+C copies scrollback selection first if one is active */
+    if (ctrl && rml_key == Rml::Input::KI_C && impl_->log_sel_active) {
+        std::string copied = impl_->ExtractLogSelectionText();
+        if (!copied.empty() && impl_->host.set_clipboard) {
+            impl_->host.set_clipboard(copied);
+            return true;
+        }
+    }
+
+    if (rml_key == Rml::Input::KI_TAB) {
+        impl_->TriggerTabCompletion(shift ? -1 : 1);
+        return true;
+    }
+
+    if (rml_key == Rml::Input::KI_RIGHT && !shift && !ctrl) {
+        if (!impl_->comp_ghost_suffix.empty() &&
+            impl_->con_state.cursor_pos == static_cast<int>(impl_->con_state.text.size())) {
+            if (impl_->host.con_insert_text) impl_->host.con_insert_text(impl_->comp_ghost_suffix);
+            impl_->InvalidateCompletion(true);
+            return true;
+        }
+    }
+
+    if (impl_->comp_open) {
+        if (rml_key == Rml::Input::KI_UP && !ctrl) {
+            impl_->MoveCompletionSelection(-1);
+            return true;
+        }
+        if (rml_key == Rml::Input::KI_DOWN && !ctrl) {
+            impl_->MoveCompletionSelection(1);
+            return true;
+        }
+        if (rml_key == Rml::Input::KI_PRIOR) {
+            impl_->MoveCompletionSelection(-std::max(1, impl_->comp_visible_rows));
+            return true;
+        }
+        if (rml_key == Rml::Input::KI_NEXT) {
+            impl_->MoveCompletionSelection(std::max(1, impl_->comp_visible_rows));
+            return true;
+        }
+        if (rml_key == Rml::Input::KI_RETURN || rml_key == Rml::Input::KI_NUMPADENTER) {
+            if (impl_->comp_user_navigated && impl_->comp_selected >= 0 &&
+                impl_->comp_selected < static_cast<int>(impl_->comp_items.size())) {
+                const auto &cand = impl_->comp_items[static_cast<size_t>(impl_->comp_selected)];
+                if (cand.text != impl_->comp_seg.partial) {
+                    impl_->ApplyCompletionText(cand.text, true);
+                    return true;
+                }
+            }
+            impl_->comp_open = false;
+            impl_->comp_ghost_suffix.clear();
+            impl_->con_dirty = true;
+            return false; /* Let console.c run the line */
+        }
+    }
+
+    /* Any editing key clears dismissed flag so popup can refresh cleanly */
+    if (rml_key == Rml::Input::KI_BACK || rml_key == Rml::Input::KI_DELETE) {
+        impl_->comp_dismissed = false;
+        impl_->comp_query_cursor = -1;
+        impl_->con_dirty = true;
+    }
+
+    return false;
+}
+
+void RetainedConsoleOsk::OnConsoleCharEvent(uint32_t codepoint)
+{
+    (void)codepoint;
+    impl_->comp_dismissed = false;
+    impl_->comp_query_cursor = -1;
+    impl_->log_sel_active = false;
+    impl_->con_dirty = true;
+}
+
+bool RetainedConsoleOsk::OnConsoleEscape()
+{
+    if (impl_->comp_open) {
+        impl_->comp_open = false;
+        impl_->comp_dismissed = true;
+        impl_->comp_user_navigated = false;
+        impl_->comp_ghost_suffix.clear();
+        impl_->con_dirty = true;
+        return true;
+    }
+    return false;
+}
+
+void RetainedConsoleOsk::OnConsoleMouseMove(int x, int y)
+{
+    impl_->mouse_x = x;
+    impl_->mouse_y = y;
+    impl_->pointer_in_window = (x >= 0 && y >= 0 && x < impl_->width && y < impl_->height);
+
+    if (impl_->osk_active) {
+        impl_->UpdateOskHover(x, y);
+    }
+
+    if (!impl_->con_doc || !impl_->con_state.open) return;
+
+    /* Active scrollbar drag */
+    if (impl_->sb_dragging && impl_->el_con_sb_track && impl_->host.con_scroll_to_frac) {
+        Rml::Vector2f off = impl_->el_con_sb_track->GetAbsoluteOffset(Rml::BoxArea::Border);
+        Rml::Vector2f sz = impl_->el_con_sb_track->GetBox().GetSize(Rml::BoxArea::Border);
+        float frac = (sz.y > 1.0f) ? std::clamp((static_cast<float>(y) - off.y) / sz.y, 0.0f, 1.0f) : 1.0f;
+        impl_->host.con_scroll_to_frac(frac, impl_->last_visible_rows);
+        impl_->con_dirty = true;
+        return;
+    }
+
+    /* Active edit-line drag selection */
+    if (impl_->edit_dragging && impl_->host.con_set_edit) {
+        int col = impl_->EditPointToCol(x);
+        impl_->host.con_set_edit(impl_->cached_edit_text, col, impl_->edit_drag_anchor);
+        impl_->con_dirty = true;
+        return;
+    }
+
+    /* Active log selection drag */
+    if (impl_->log_dragging) {
+        int li = 0, col = 0;
+        if (impl_->LogPointToCell(x, y, li, col)) {
+            impl_->log_sel_end_line = li;
+            impl_->log_sel_end_col = col;
+            impl_->log_sel_active = true;
+            impl_->con_dirty = true;
+        }
+        return;
+    }
+
+    /* Hover states */
+    bool over_sb = PointInElement(impl_->el_con_sb_track, x, y);
+    if (over_sb != impl_->sb_hovered) {
+        impl_->sb_hovered = over_sb;
+        impl_->con_dirty = true;
+    }
+
+    bool over_kb = PointInElement(impl_->el_con_kb_btn, x, y);
+    if (over_kb != impl_->kb_btn_hovered) {
+        impl_->kb_btn_hovered = over_kb;
+        impl_->con_dirty = true;
+    }
+
+    int new_hov = -1;
+    if (impl_->comp_open && PointInElement(impl_->el_con_comp_card, x, y)) {
+        for (int r = 0; r < impl_->comp_visible_rows; ++r) {
+            if (PointInElement(impl_->comp_rows[r].row, x, y)) {
+                new_hov = impl_->comp_scroll + r;
+                break;
+            }
+        }
+    }
+    if (new_hov != impl_->comp_hovered) {
+        impl_->comp_hovered = new_hov;
+        impl_->con_dirty = true;
+    }
+
+    if (impl_->pointer_test_active || (impl_->host.is_fullscreen_cursor_hidden && impl_->host.is_fullscreen_cursor_hidden())) {
+        impl_->con_dirty = true;
+    }
+}
+
+void RetainedConsoleOsk::OnConsoleMouseLeave()
+{
+    impl_->pointer_in_window = false;
+    impl_->sb_hovered = false;
+    impl_->kb_btn_hovered = false;
+    impl_->comp_hovered = -1;
+    impl_->UpdateOskHover(-1, -1);
+    impl_->con_dirty = true;
+}
+
+bool RetainedConsoleOsk::OnConsoleMouseButton(int button, bool down)
+{
+    if (!impl_->con_doc || !impl_->con_state.open) return false;
+
+    if (!down) {
+        if (button == 0) {
+            if (impl_->dragging_log_to_edit) {
+                impl_->dragging_log_to_edit = false;
+                if (PointInElement(impl_->el_con_edit_trough, impl_->mouse_x, impl_->mouse_y)) {
+                    std::string txt = impl_->ExtractLogSelectionText();
+                    if (!txt.empty() && impl_->host.con_insert_text) {
+                        int col = impl_->EditPointToCol(impl_->mouse_x);
+                        if (impl_->host.con_set_edit) impl_->host.con_set_edit(impl_->cached_edit_text, col, -1);
+                        impl_->host.con_insert_text(txt);
+                        impl_->InvalidateCompletion(true);
+                    }
+                }
+            }
+            impl_->sb_dragging = false;
+            impl_->edit_dragging = false;
+            impl_->log_dragging = false;
+            impl_->con_dirty = true;
+        }
+        return true;
+    }
+
+    /* Middle click pastes clipboard */
+    if (button == 2) {
+        if (impl_->host.con_paste) impl_->host.con_paste();
+        impl_->InvalidateCompletion(true);
+        return true;
+    }
+
+    if (button != 0) return true;
+
+    const int x = impl_->mouse_x;
+    const int y = impl_->mouse_y;
+
+    /* 1. Keyboard toggle button on trailing end of edit line */
+    if (PointInElement(impl_->el_con_kb_btn, x, y)) {
+        bool currently_shown = impl_->osk_active && impl_->osk_serving_console;
+        impl_->osk_console_pref = currently_shown ? -1 : 1;
+        impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+        impl_->con_dirty = true;
+        impl_->osk_dirty = true;
+        return true;
+    }
+
+    /* 2. Floating completion card */
+    if (impl_->comp_open && PointInElement(impl_->el_con_comp_card, x, y)) {
+        if (PointInElement(impl_->el_con_comp_scroll_track, x, y)) {
+            Rml::Vector2f off = impl_->el_con_comp_scroll_track->GetAbsoluteOffset(Rml::BoxArea::Border);
+            Rml::Vector2f sz = impl_->el_con_comp_scroll_track->GetBox().GetSize(Rml::BoxArea::Border);
+            float frac = (sz.y > 1.0f) ? std::clamp((static_cast<float>(y) - off.y) / sz.y, 0.0f, 1.0f) : 0.0f;
+            int max_sc = std::max(0, static_cast<int>(impl_->comp_items.size()) - std::max(1, impl_->comp_visible_rows));
+            impl_->comp_scroll = static_cast<int>(frac * static_cast<float>(max_sc) + 0.5f);
+            impl_->con_dirty = true;
+            return true;
+        }
+        for (int r = 0; r < impl_->comp_visible_rows; ++r) {
+            if (PointInElement(impl_->comp_rows[r].row, x, y)) {
+                int idx = impl_->comp_scroll + r;
+                if (idx >= 0 && idx < static_cast<int>(impl_->comp_items.size())) {
+                    impl_->comp_selected = idx;
+                    impl_->ApplyCompletionText(impl_->comp_items[static_cast<size_t>(idx)].text, true);
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /* 3. Scrollbar track / thumb */
+    if (PointInElement(impl_->el_con_sb_track, x, y)) {
+        impl_->sb_dragging = true;
+        if (impl_->host.con_scroll_to_frac) {
+            Rml::Vector2f off = impl_->el_con_sb_track->GetAbsoluteOffset(Rml::BoxArea::Border);
+            Rml::Vector2f sz = impl_->el_con_sb_track->GetBox().GetSize(Rml::BoxArea::Border);
+            float frac = (sz.y > 1.0f) ? std::clamp((static_cast<float>(y) - off.y) / sz.y, 0.0f, 1.0f) : 1.0f;
+            impl_->host.con_scroll_to_frac(frac, impl_->last_visible_rows);
+        }
+        impl_->con_dirty = true;
+        return true;
+    }
+
+    /* 4. Edit line trough: place caret & begin drag-select */
+    if (PointInElement(impl_->el_con_edit_trough, x, y)) {
+        impl_->log_sel_active = false;
+        int col = impl_->EditPointToCol(x);
+        impl_->edit_drag_anchor = col;
+        impl_->edit_dragging = true;
+        if (impl_->host.con_set_edit) {
+            impl_->host.con_set_edit(impl_->cached_edit_text, col, -1);
+        }
+        impl_->con_dirty = true;
+        return true;
+    }
+
+    /* 5. Log viewport: begin drag-to-edit-line (if inside selection) or new log selection */
+    if (PointInElement(impl_->el_con_log_vp, x, y)) {
+        int li = 0, col = 0;
+        if (impl_->LogPointToCell(x, y, li, col)) {
+            if (impl_->IsPointInsideLogSelection(li, col)) {
+                impl_->dragging_log_to_edit = true;
+            } else {
+                impl_->log_sel_anchor_line = li;
+                impl_->log_sel_anchor_col = col;
+                impl_->log_sel_end_line = li;
+                impl_->log_sel_end_col = col;
+                impl_->log_sel_active = true;
+                impl_->log_dragging = true;
+            }
+            impl_->con_dirty = true;
+        }
+        return true;
+    }
+
+    /* 6. Click below the console panel (and not inside OSK) closes the console */
+    if (!PointInElement(impl_->el_con_panel, x, y) && !IsPointerOverOsk()) {
+        if (impl_->host.con_close) impl_->host.con_close();
+        return true;
+    }
+
+    return true;
+}
+
+bool RetainedConsoleOsk::OnConsoleMouseWheel(float delta_y)
+{
+    if (!impl_->con_state.open) return false;
+
+    /* Wheel over completion card scrolls completion matches */
+    if (impl_->comp_open && PointInElement(impl_->el_con_comp_card, impl_->mouse_x, impl_->mouse_y)) {
+        int dir = (delta_y < 0.0f) ? -1 : 1;
+        impl_->MoveCompletionSelection(dir);
+        return true;
+    }
+
+    int step = std::max(1, impl_->con_state.scroll_lines);
+    if (impl_->host.con_scroll_by) {
+        impl_->host.con_scroll_by(delta_y < 0.0f ? -step : step);
+    }
+    impl_->con_dirty = true;
+    return true;
+}
+
+void RetainedConsoleOsk::ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y)
+{
+    if (x < 0 || y < 0) {
+        impl_->pointer_test_active = false;
+        impl_->con_dirty = true;
+        return;
+    }
+    if (!impl_->EnsureConsoleDoc()) return;
+    if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
+    impl_->PublishConsoleDom();
+    impl_->con_ctx->Update();
+    impl_->con_dirty = false;
+
+    impl_->pointer_test_active = true;
+    OnConsoleMouseMove(x, y);
+    if (has_drag) {
+        OnConsoleMouseButton(0, true);
+        OnConsoleMouseMove(end_x, end_y);
+        OnConsoleMouseButton(0, false);
+    }
+    impl_->con_dirty = true;
+}
+
+std::string RetainedConsoleOsk::FormatConsoleReport() const
+{
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+                  "CONSOLE retained=%d open=%d height=%.3f wrapped=%zu scroll=%d "
+                  "completion_open=%d completion_count=%zu ghost=\"%s\" osk=%d sel=%d",
+                  (impl_->con_ctx && !impl_->con_doc_failed) ? 1 : 0,
+                  impl_->con_state.open ? 1 : 0,
+                  impl_->con_state.current_height,
+                  impl_->wrapped_lines.size(),
+                  impl_->con_state.display_line,
+                  impl_->comp_open ? 1 : 0,
+                  impl_->comp_items.size(),
+                  impl_->comp_ghost_suffix.c_str(),
+                  (impl_->osk_active && impl_->osk_serving_console) ? 1 : 0,
+                  impl_->log_sel_active ? 1 : 0);
+    return std::string(buf);
+}
+
+void RetainedConsoleOsk::RenderOsk(bool menu_open)
+{
+    if (!impl_->osk_ctx || impl_->osk_doc_failed) return;
+    impl_->EvaluateOskState(menu_open);
+
+    if (!impl_->osk_active) {
+        impl_->osk_layout_passes = 0;
+        if (impl_->last_osk_panel_vis && impl_->osk_doc) {
+            impl_->PublishOskDom();
+            if (impl_->osk_dirty) {
+                impl_->osk_ctx->Update();
+                impl_->osk_dirty = false;
+            }
+        }
+        return;
+    }
+
+    if (!impl_->EnsureOskDoc()) return;
+    impl_->PublishOskDom();
+
+    if (impl_->osk_dirty) {
+        impl_->osk_ctx->Update();
+        impl_->osk_dirty = false;
+        impl_->osk_layout_passes = 1;
+    } else {
+        impl_->osk_layout_passes = 0;
+    }
+
+    if (impl_->begin_render) impl_->begin_render();
+    impl_->osk_ctx->Render();
+    if (impl_->end_render) impl_->end_render();
+}
+
+bool RetainedConsoleOsk::IsOskActive() const
+{
+    return impl_->osk_active;
+}
+
+bool RetainedConsoleOsk::IsOskServingConsole() const
+{
+    return impl_->osk_active && impl_->osk_serving_console;
+}
+
+bool RetainedConsoleOsk::IsPointerOverOsk() const
+{
+    return impl_->osk_active && PointInElement(impl_->el_osk_panel, impl_->mouse_x, impl_->mouse_y);
+}
+
+bool RetainedConsoleOsk::OnOskMouseMove(int x, int y)
+{
+    impl_->mouse_x = x;
+    impl_->mouse_y = y;
+    if (!impl_->osk_active) return false;
+    impl_->UpdateOskHover(x, y);
+    return IsPointerOverOsk();
+}
+
+bool RetainedConsoleOsk::OnOskMouseButton(int button, bool down)
+{
+    if (!impl_->osk_active || !IsPointerOverOsk()) return false;
+    if (button != 0 || !down) return true;
+
+    int hr = -1, hc = -1;
+    bool hclose = false;
+    if (!impl_->HitTestOskKey(impl_->mouse_x, impl_->mouse_y, hr, hc, hclose)) {
+        return false;
+    }
+    if (hclose) {
+        if (impl_->osk_serving_console) {
+            impl_->osk_console_pref = -1;
+            impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+            impl_->con_dirty = true;
+            impl_->osk_dirty = true;
+        } else {
+            impl_->ApplyOskAction("cancel", -1);
+        }
+        return true;
+    }
+    if (hr >= 0 && hc >= 0) {
+        impl_->osk_focus.row = hr;
+        impl_->osk_focus.col = hc;
+        impl_->osk_dirty = true;
+        impl_->ActivateFocusedOskKey();
+    }
+    return true;
+}
+
+bool RetainedConsoleOsk::OnOskMouseWheel(float delta_y)
+{
+    (void)delta_y;
+    return IsPointerOverOsk();
+}
+
+bool RetainedConsoleOsk::OnOskGamepadKey(GamepadButton pad_btn, bool down)
+{
+    if (!impl_->osk_active || pad_btn == GamepadButton::None) return false;
+    if (!down) return true; /* Swallow release too so it never leaks to game/menu */
+
+    const bool nintendo = impl_->IsNintendoLayout();
+    const GamepadButton confirm_btn = nintendo ? GamepadButton::East : GamepadButton::South;
+    const GamepadButton back_btn = nintendo ? GamepadButton::South : GamepadButton::East;
+
+    if (pad_btn == GamepadButton::DpadUp) {
+        impl_->osk_focus.Move(-1, 0, impl_->osk_serving_console);
+        impl_->osk_dirty = true;
+        return true;
+    }
+    if (pad_btn == GamepadButton::DpadDown) {
+        impl_->osk_focus.Move(1, 0, impl_->osk_serving_console);
+        impl_->osk_dirty = true;
+        return true;
+    }
+    if (pad_btn == GamepadButton::DpadLeft) {
+        impl_->osk_focus.Move(0, -1, impl_->osk_serving_console);
+        impl_->osk_dirty = true;
+        return true;
+    }
+    if (pad_btn == GamepadButton::DpadRight) {
+        impl_->osk_focus.Move(0, 1, impl_->osk_serving_console);
+        impl_->osk_dirty = true;
+        return true;
+    }
+    if (pad_btn == confirm_btn) {
+        impl_->ActivateFocusedOskKey();
+        return true;
+    }
+    if (pad_btn == back_btn || pad_btn == GamepadButton::Back) {
+        impl_->ApplyOskAction("cancel", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::West) {
+        impl_->ApplyOskAction("delete", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::North) {
+        impl_->ApplyOskAction("space", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::LeftShoulder) {
+        impl_->ApplyOskAction("left", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::RightShoulder) {
+        impl_->ApplyOskAction("right", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::LeftTrigger) {
+        impl_->ApplyOskAction("shift", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::RightTrigger) {
+        impl_->ApplyOskAction("layer", -1);
+        return true;
+    }
+    if (pad_btn == GamepadButton::Start) {
+        impl_->ApplyOskAction("done", -1);
+        return true;
+    }
+    if (impl_->osk_serving_console && pad_btn == GamepadButton::LeftStickClick) {
+        impl_->ApplyOskAction("complete", -1);
+        return true;
+    }
+    if (impl_->osk_serving_console && pad_btn == GamepadButton::RightStickClick) {
+        impl_->ApplyOskAction("older", -1);
+        return true;
+    }
+    return true;
+}
+
+std::string RetainedConsoleOsk::ExecOskCommand(const std::string &verb, int arg_index)
+{
+    std::string v;
+    for (unsigned char c : verb) {
+        v.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c));
+    }
+
+    impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+
+    if (v == "show") {
+        if (impl_->con_state.open) {
+            impl_->osk_console_pref = 1;
+            impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+            impl_->EnsureOskDoc();
+            impl_->PublishOskDom();
+        } else if (impl_->FocusedMenuInput()) {
+            impl_->osk_mode = 2;
+            impl_->osk_menu_dismissed_el = nullptr;
+            impl_->EvaluateOskState(true);
+            impl_->EnsureOskDoc();
+            impl_->PublishOskDom();
+        }
+        v = "report";
+    } else if (v == "hide") {
+        if (impl_->con_state.open) {
+            impl_->osk_console_pref = -1;
+            impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+        } else if (impl_->osk_active) {
+            impl_->ApplyOskAction("cancel", -1);
+        }
+        v = "report";
+    } else if (v == "toggle") {
+        if (impl_->con_state.open) {
+            impl_->osk_console_pref = (impl_->osk_active && impl_->osk_serving_console) ? -1 : 1;
+            impl_->EvaluateOskState(impl_->menu_ctx != nullptr);
+            if (impl_->osk_active) {
+                impl_->EnsureOskDoc();
+                impl_->PublishOskDom();
+            }
+        }
+        v = "report";
+    }
+
+    if (v == "report") {
+        std::string focus = impl_->osk_active ? impl_->osk_focus.FocusId(impl_->osk_serving_console) : "";
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "ON_SCREEN_KEYBOARD shown=%d layer=%d shift=%d edit=%d top=%d console=%d focus=%s",
+                      impl_->osk_active ? 1 : 0,
+                      impl_->osk_layer,
+                      impl_->osk_shift ? 1 : 0,
+                      (!impl_->osk_serving_console && impl_->FocusedMenuInput()) ? 1 : 0,
+                      impl_->osk_top ? 1 : 0,
+                      (impl_->osk_active && impl_->osk_serving_console) ? 1 : 0,
+                      focus.c_str());
+        return std::string(buf);
+    }
+
+    if (impl_->osk_active) {
+        if (v == "key" && arg_index >= 0 && arg_index < kOskCharKeys) {
+            impl_->ApplyOskAction("key", arg_index);
+            return {};
+        }
+        static const char *const kVerbs[] = {
+            "shift", "layer", "space", "left", "right", "delete", "done", "cancel",
+            "complete", "older", "newer", "pageup", "pagedown"
+        };
+        for (const char *known : kVerbs) {
+            if (v == known) {
+                impl_->ApplyOskAction(v, -1);
+                return {};
+            }
+        }
+    }
+
+    return "Usage: ui_osk report | show | hide | toggle | key <0-43> | shift | layer | space | left | right | delete | done | cancel | complete | older | newer | pageup | pagedown";
+}
+
+uint32_t RetainedConsoleOsk::ConsoleLayoutPasses() const
+{
+    return impl_->con_layout_passes;
+}
+
+uint32_t RetainedConsoleOsk::OskLayoutPasses() const
+{
+    return impl_->osk_layout_passes;
+}
+
+} // namespace fntech2::ui

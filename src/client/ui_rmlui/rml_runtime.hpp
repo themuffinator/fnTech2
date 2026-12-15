@@ -142,6 +142,72 @@ struct GamepadTelemetry {
     float rumble_dampen = 1.0f;
 };
 
+struct ConsoleStateSnapshot {
+    std::string text;
+    int cursor_pos = 0;
+    int sel_start = 0;
+    int sel_end = 0;
+    bool overstrike = false;
+    bool remote_mode = false;
+    bool open = false;
+    float current_height = 0.0f;
+    float dest_height = 0.0f;
+    float smooth_display = 0.0f;
+    int display_line = 0;
+    int total_lines = 0;
+    uint32_t log_generation = 0;
+    bool has_download = false;
+    int download_percent = 0;
+    std::string status_line;
+    std::string clock_str;
+    std::string version_str;
+    bool show_version = true;
+    bool no_print = false;
+    bool completion_popup = true;
+    bool scroll_smooth = true;
+    float scroll_smooth_speed = 24.0f;
+    int scroll_lines = 6;
+    float alpha = 0.94f;
+};
+
+struct ConsoleRawLine {
+    std::string text;
+    std::string timestamp;
+    uint8_t color = 7;
+    uint32_t seq = 0;
+    float notify_alpha = 0.0f;
+};
+
+struct ConsoleCvarEntry {
+    std::string name;
+    std::string value;
+    std::string default_value;
+    uint32_t flags = 0;
+    bool modified = false;
+    bool is_private = false;
+};
+
+/* Engine-neutral gamepad/console/OSK action tokens for RmlRuntime */
+enum class GamepadButton : int {
+    None = 0,
+    South,
+    East,
+    West,
+    North,
+    Back,
+    Start,
+    LeftStickClick,
+    RightStickClick,
+    LeftShoulder,
+    RightShoulder,
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+    LeftTrigger,
+    RightTrigger
+};
+
 struct HostCallbacks {
     std::function<double()> get_time_sec;
     std::function<void(int level, const char *msg)> log;
@@ -185,6 +251,31 @@ struct HostCallbacks {
     std::function<std::vector<std::pair<int, std::string>>()> fetch_gamepads;
     std::function<bool(GamepadTelemetry &out)> get_gamepad_telemetry;
     std::function<void()> request_server_refresh;
+
+    /* Platform input & OSK environment */
+    std::function<bool()> has_screen_keyboard;
+    std::function<int()> get_last_input_device; /* 0=KBM, 1=Controller, 2=Touch */
+    std::function<bool()> is_fullscreen_cursor_hidden;
+
+    /* Retained in-game console callbacks */
+    std::function<bool(ConsoleStateSnapshot &out)> con_get_state;
+    std::function<int()> con_get_raw_line_count;
+    std::function<bool(int index_from_oldest, ConsoleRawLine &out)> con_get_raw_line;
+    std::function<std::vector<ConsoleRawLine>(int max_lines)> con_get_notify_lines;
+    std::function<void(const std::string &text, int cursor_pos, int sel_anchor)> con_set_edit;
+    std::function<void()> con_submit;
+    std::function<void()> con_close;
+    std::function<void(int dir)> con_history_step;
+    std::function<void(int delta_lines)> con_scroll_by;
+    std::function<void(float frac, int visible_rows)> con_scroll_to_frac;
+    std::function<void(bool to_bottom)> con_scroll_to_edge;
+    std::function<void()> con_clear_log;
+    std::function<void(const std::string &text)> con_insert_text;
+    std::function<void()> con_paste;
+    std::function<std::vector<std::string>()> con_enum_commands;
+    std::function<std::vector<ConsoleCvarEntry>()> con_enum_cvars;
+    std::function<std::vector<std::string>()> con_enum_aliases;
+    std::function<std::vector<std::string>(const std::string &cmd_line, int cursor_offset)> con_enum_arg_completions;
 };
 
 bool IsSafeVirtualPath(const std::string &path);
@@ -240,6 +331,31 @@ public:
     RectPx PlayerPreviewRectPx() const;
     std::string SelectedPlayerModel() const;
     std::string SelectedPlayerSkin() const;
+
+    /* Retained in-game console & on-screen keyboard */
+    bool RenderConsole();
+    bool IsConsoleActive() const;
+    void OnConsoleOpenStateChanged(bool open);
+    bool OnConsoleKeyEvent(int rml_key, int modifiers, bool down, GamepadButton pad_btn);
+    bool OnConsoleMouseButton(int button, bool down);
+    bool OnConsoleMouseWheel(float delta_y);
+    void OnConsoleCharEvent(uint32_t codepoint);
+    void OnConsoleMouseMove(int x, int y);
+    void OnConsoleMouseLeave();
+    bool OnConsoleEscape();
+    void ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y);
+    std::string FormatConsoleReport() const;
+
+    void RenderOsk();
+    bool IsOskActive() const;
+    bool IsOskServingConsole() const;
+    bool OnOskGamepadKey(GamepadButton pad_btn, bool down);
+    bool OnOskMouseButton(int button, bool down);
+    bool OnOskMouseWheel(float delta_y);
+    bool IsPointerOverOsk() const;
+    std::string ExecOskCommand(const std::string &verb, int arg_index);
+    uint32_t ConsoleLayoutPasses() const;
+    uint32_t OskLayoutPasses() const;
 
 private:
     struct Impl;

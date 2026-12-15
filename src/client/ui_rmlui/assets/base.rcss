@@ -739,3 +739,788 @@ scrollbarvertical sliderarrowinc {
     font-size: 11dp;
     color: #86efac;
 }
+
+/* ============================================================================
+ * Retained In-Game Pull-Down Console
+ * ============================================================================ */
+
+.con-body, .osk-body {
+    background-color: transparent;
+}
+
+.con-root, .osk-root {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: transparent;
+    overflow: hidden;
+}
+
+.con-notify-wrap {
+    position: absolute;
+    top: 10dp;
+    left: 14dp;
+    max-width: 72%;
+    display: flex;
+    flex-direction: column;
+    gap: 3dp;
+}
+
+.con-notify-band {
+    padding: 3dp 10dp;
+    border-radius: 3dp;
+    background-color: rgba(8, 12, 16, 188);
+    border-left: 2dp #f59e0b;
+    font-family: "fnTech2 Mono";
+    font-size: 13dp;
+    line-height: 1.25;
+    color: #e6eef5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.con-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 360dp;
+    display: flex;
+    flex-direction: column;
+    background-color: rgba(9, 13, 18, 240);
+    border-bottom: 1dp rgba(255, 255, 255, 28);
+    overflow: visible;
+}
+
+.con-panel.opaque-backing {
+    background-color: #090d12;
+}
+
+.con-panel.high-contrast {
+    background-color: #000000;
+    border-bottom: 2dp #ffffff;
+}
+
+.con-titlebar {
+    height: 28dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0dp 14dp;
+    background-color: rgba(14, 20, 28, 232);
+    border-bottom: 1dp rgba(255, 255, 255, 22);
+    flex-shrink: 0;
+}
+
+.con-title-left, .con-title-right {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+}
+
+.con-title-marker {
+    width: 4dp;
+    height: 14dp;
+    border-radius: 1dp;
+    background-color: #f59e0b;
+}
+
+.con-title-text {
+    font-family: "fnTech2 UI";
+    font-size: 13dp;
+    font-weight: bold;
+    letter-spacing: 1.4dp;
+    color: #f8fafc;
+}
+
+.con-pill {
+    padding: 1dp 7dp;
+    border-radius: 3dp;
+    background-color: rgba(245, 158, 11, 34);
+    border: 1dp rgba(245, 158, 11, 128);
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+    color: #fde68a;
+}
+
+.con-pill-remote {
+    background-color: rgba(239, 68, 68, 42);
+    border: 1dp rgba(248, 113, 113, 160);
+    color: #fecaca;
+}
+
+.con-clock {
+    font-family: "fnTech2 Mono";
+    font-size: 11.5dp;
+    color: #38bdf8;
+}
+
+.con-version {
+    font-family: "fnTech2 Mono";
+    font-size: 11dp;
+    color: #94a3b8;
+    letter-spacing: 0.4dp;
+}
+
+.con-log-area {
+    flex: 1;
+    min-height: 16dp;
+    display: flex;
+    flex-direction: row;
+    padding: 6dp 8dp 4dp 14dp;
+    gap: 6dp;
+    overflow: hidden;
+}
+
+.con-log-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.con-log-rows {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+}
+
+.con-log-row {
+    position: relative;
+    height: 16dp;
+    line-height: 16dp;
+    font-family: "fnTech2 Mono";
+    font-size: 13dp;
+    color: #e6eef5;
+    white-space: pre;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.con-seg {
+    font-family: "fnTech2 Mono";
+    font-size: 13dp;
+    white-space: pre;
+}
+
+.con-row-sel {
+    position: absolute;
+    top: 1dp;
+    bottom: 1dp;
+    left: 0;
+    width: 0;
+    background-color: rgba(245, 158, 11, 78);
+    border-radius: 2dp;
+}
+
+.con-scroll-pill {
+    position: absolute;
+    right: 6dp;
+    bottom: 4dp;
+    padding: 2dp 8dp;
+    border-radius: 4dp;
+    background-color: rgba(245, 158, 11, 44);
+    border: 1dp rgba(245, 158, 11, 165);
+    font-family: "fnTech2 UI";
+    font-size: 11dp;
+    font-weight: bold;
+    color: #fef3c7;
+}
+
+.con-scrollbar-track {
+    position: relative;
+    width: 6dp;
+    background-color: rgba(255, 255, 255, 14);
+    border-radius: 3dp;
+    flex-shrink: 0;
+}
+
+.con-scrollbar-track.hovered {
+    width: 11dp;
+    background-color: rgba(255, 255, 255, 24);
+}
+
+.con-scrollbar-thumb {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0%;
+    height: 100%;
+    border-radius: 3dp;
+    background-color: rgba(245, 158, 11, 148);
+}
+
+.con-scrollbar-track.hovered .con-scrollbar-thumb {
+    background-color: rgba(245, 158, 11, 224);
+}
+
+.con-status-bar {
+    position: relative;
+    height: 20dp;
+    margin: 0dp 14dp 4dp 14dp;
+    border-radius: 3dp;
+    background-color: rgba(255, 255, 255, 12);
+    border: 1dp rgba(255, 255, 255, 26);
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.con-status-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 0%;
+    background-color: rgba(245, 158, 11, 88);
+}
+
+.con-status-text {
+    position: relative;
+    padding: 1dp 8dp;
+    font-family: "fnTech2 Mono";
+    font-size: 11.5dp;
+    color: #f8fafc;
+    line-height: 18dp;
+    white-space: nowrap;
+}
+
+.con-edit-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    padding: 5dp 14dp 8dp 14dp;
+    flex-shrink: 0;
+}
+
+.con-edit-trough {
+    flex: 1;
+    height: 30dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    padding: 0dp 10dp;
+    gap: 8dp;
+    border-radius: 4dp;
+    background-color: rgba(4, 7, 11, 242);
+    border: 1dp #f59e0b;
+    overflow: hidden;
+}
+
+.con-prompt-chevron {
+    font-family: "fnTech2 Mono";
+    font-size: 15dp;
+    font-weight: bold;
+    color: #f59e0b;
+    flex-shrink: 0;
+}
+
+.con-edit-field {
+    position: relative;
+    flex: 1;
+    height: 22dp;
+    line-height: 22dp;
+    overflow: hidden;
+}
+
+.con-edit-sel {
+    position: absolute;
+    top: 2dp;
+    bottom: 2dp;
+    left: 0;
+    width: 0;
+    background-color: rgba(245, 158, 11, 88);
+    border-radius: 2dp;
+}
+
+.con-edit-text {
+    position: relative;
+    font-family: "fnTech2 Mono";
+    font-size: 14dp;
+    color: #f8fafc;
+    white-space: pre;
+}
+
+.con-edit-ghost {
+    position: relative;
+    font-family: "fnTech2 Mono";
+    font-size: 14dp;
+    color: rgba(148, 163, 184, 152);
+    white-space: pre;
+}
+
+.con-edit-caret {
+    position: absolute;
+    top: 3dp;
+    left: 0dp;
+    width: 2dp;
+    height: 16dp;
+    background-color: #f59e0b;
+}
+
+.con-edit-caret.overstrike {
+    top: 18dp;
+    height: 2.5dp;
+    width: 8dp;
+}
+
+.con-kb-btn {
+    height: 30dp;
+    min-width: 42dp;
+    padding: 0dp 10dp;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4dp;
+    background-color: rgba(22, 32, 42, 224);
+    border: 1dp rgba(255, 255, 255, 42);
+    font-family: "fnTech2 UI";
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+    color: #cbd5e1;
+    flex-shrink: 0;
+}
+
+.con-kb-btn:hover, .con-kb-btn.hovered {
+    background-color: rgba(42, 58, 74, 240);
+    border: 1dp #f59e0b;
+    color: #ffffff;
+}
+
+.con-kb-btn.active {
+    background-color: rgba(245, 158, 11, 56);
+    border: 1dp #f59e0b;
+    color: #fef3c7;
+}
+
+.con-foot-rail {
+    height: 3dp;
+    background-color: #f59e0b;
+    flex-shrink: 0;
+}
+
+/* Completion popup card anchored above the edit line */
+.con-comp-card {
+    position: absolute;
+    left: 36dp;
+    bottom: 44dp;
+    width: 460dp;
+    display: flex;
+    flex-direction: column;
+    border-radius: 5dp;
+    background-color: rgba(11, 16, 23, 248);
+    border: 1dp #f59e0b;
+    overflow: hidden;
+    z-index: 20;
+}
+
+.con-comp-body {
+    display: flex;
+    flex-direction: row;
+    padding: 4dp 6dp;
+    gap: 4dp;
+}
+
+.con-comp-list {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.con-comp-row {
+    height: 22dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0dp 8dp;
+    gap: 10dp;
+    border-radius: 3dp;
+    font-family: "fnTech2 Mono";
+    font-size: 13dp;
+    color: #cbd5e1;
+}
+
+.con-comp-row.hovered {
+    background-color: rgba(255, 255, 255, 16);
+    color: #f8fafc;
+}
+
+.con-comp-row.selected {
+    background-color: rgba(245, 158, 11, 52);
+    border-left: 2dp #f59e0b;
+    color: #ffffff;
+}
+
+.con-comp-label {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.con-cm-n {
+    color: #e2e8f0;
+}
+
+.con-cm-h {
+    color: #fbbf24;
+    font-weight: bold;
+}
+
+.con-comp-val {
+    max-width: 170dp;
+    font-size: 12dp;
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+    flex-shrink: 0;
+}
+
+.con-comp-val.modified {
+    color: #fb923c;
+    font-weight: bold;
+}
+
+.con-comp-val.active-val {
+    color: #fbbf24;
+    font-weight: bold;
+}
+
+.con-comp-val.redacted {
+    color: #f87171;
+}
+
+.con-comp-scroll-track {
+    position: relative;
+    width: 5dp;
+    background-color: rgba(255, 255, 255, 14);
+    border-radius: 2dp;
+    flex-shrink: 0;
+}
+
+.con-comp-scroll-thumb {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0%;
+    height: 100%;
+    border-radius: 2dp;
+    background-color: rgba(245, 158, 11, 180);
+}
+
+.con-comp-footer {
+    height: 24dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0dp 10dp;
+    gap: 10dp;
+    background-color: rgba(18, 26, 36, 240);
+    border-top: 1dp rgba(255, 255, 255, 24);
+    font-family: "fnTech2 UI";
+    font-size: 11dp;
+    color: #94a3b8;
+}
+
+.con-comp-meta {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.con-comp-count {
+    font-family: "fnTech2 Mono";
+    font-size: 11dp;
+    font-weight: bold;
+    color: #fde68a;
+    flex-shrink: 0;
+}
+
+/* Vector pointer overlay (fullscreen / conPointerTest) */
+.con-pointer {
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
+    width: 16dp;
+    height: 20dp;
+    z-index: 40;
+}
+
+.con-pointer-arrow {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 10dp;
+    height: 14dp;
+    background-color: #f8fafc;
+    border-left: 2dp #f59e0b;
+    border-top: 2dp #f59e0b;
+    border-right: 1dp #090d11;
+    border-bottom: 1dp #090d11;
+    border-radius: 1dp 6dp 6dp 1dp;
+}
+
+.con-pointer-ibeam {
+    position: absolute;
+    left: 5dp;
+    top: 1dp;
+    width: 2dp;
+    height: 16dp;
+    background-color: #f8fafc;
+    border-top: 2dp #f59e0b;
+    border-bottom: 2dp #f59e0b;
+}
+
+/* ============================================================================
+ * Retained On-Screen Keyboard (OSK)
+ * ============================================================================ */
+
+.osk-panel {
+    position: absolute;
+    left: 50%;
+    margin-left: -318dp;
+    width: 636dp;
+    bottom: 14dp;
+    display: flex;
+    flex-direction: column;
+    border-radius: 7dp;
+    background-color: rgba(10, 14, 20, 248);
+    border: 1dp rgba(245, 158, 11, 180);
+    overflow: hidden;
+}
+
+.osk-panel.osk-top {
+    top: 14dp;
+    bottom: auto;
+}
+
+.osk-panel.high-contrast {
+    background-color: #000000;
+    border: 2dp #fde047;
+}
+
+.osk-rail {
+    height: 3dp;
+    background-color: #f59e0b;
+}
+
+.osk-header {
+    height: 28dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0dp 12dp;
+    background-color: rgba(16, 22, 30, 240);
+    border-bottom: 1dp rgba(255, 255, 255, 24);
+}
+
+.osk-header-left, .osk-header-right {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+}
+
+.osk-marker {
+    width: 4dp;
+    height: 12dp;
+    background-color: #f59e0b;
+    border-radius: 1dp;
+}
+
+.osk-title {
+    font-size: 11.5dp;
+    font-weight: bold;
+    letter-spacing: 1.2dp;
+    color: #f8fafc;
+}
+
+.osk-badge {
+    padding: 1dp 7dp;
+    border-radius: 3dp;
+    background-color: rgba(255, 255, 255, 18);
+    border: 1dp rgba(255, 255, 255, 36);
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+    color: #cbd5e1;
+}
+
+.osk-badge-shift {
+    background-color: rgba(245, 158, 11, 56);
+    border: 1dp #f59e0b;
+    color: #fef3c7;
+}
+
+.osk-hint {
+    font-size: 10.5dp;
+    color: #94a3b8;
+}
+
+.osk-close-btn {
+    width: 22dp;
+    height: 20dp;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3dp;
+    background-color: rgba(255, 255, 255, 16);
+    border: 1dp rgba(255, 255, 255, 34);
+    font-size: 11dp;
+    font-weight: bold;
+    color: #e2e8f0;
+}
+
+.osk-close-btn:hover, .osk-close-btn.hovered {
+    background-color: #dc2626;
+    border: 1dp #fecaca;
+    color: #ffffff;
+}
+
+.osk-grid {
+    display: flex;
+    flex-direction: column;
+    padding: 10dp 12dp 12dp 12dp;
+    gap: 5dp;
+}
+
+.osk-row {
+    display: flex;
+    flex-direction: row;
+    gap: 5dp;
+}
+
+.osk-key {
+    flex: 1;
+    height: 38dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 5dp;
+    border-radius: 5dp;
+    background-color: rgba(22, 31, 42, 232);
+    border: 1dp rgba(255, 255, 255, 30);
+    font-family: "fnTech2 UI";
+    font-size: 15dp;
+    font-weight: bold;
+    color: #f1f5f9;
+}
+
+.osk-key:hover, .osk-key.hovered {
+    background-color: rgba(42, 58, 76, 245);
+    border: 1dp #fbbf24;
+    color: #ffffff;
+}
+
+.osk-key.osk-focused {
+    background-color: rgba(245, 158, 11, 66);
+    border: 2dp #f59e0b;
+    color: #ffffff;
+}
+
+.osk-key.osk-active {
+    background-color: rgba(245, 158, 11, 88);
+    border: 1dp #fbbf24;
+    color: #fef3c7;
+}
+
+.osk-fn {
+    font-size: 12dp;
+    letter-spacing: 0.4dp;
+    background-color: rgba(18, 26, 36, 238);
+    color: #cbd5e1;
+}
+
+.osk-fn-sm {
+    flex: 0.85;
+}
+
+.osk-fn-md {
+    flex: 1.35;
+}
+
+.osk-fn-space {
+    flex: 3.1;
+}
+
+.osk-fn-done {
+    flex: 1.5;
+    background-color: #d97706;
+    border: 1dp #fbbf24;
+    color: #111827;
+}
+
+.osk-fn-done:hover, .osk-fn-done.hovered, .osk-fn-done.osk-focused {
+    background-color: #f59e0b;
+    border: 2dp #fef08a;
+    color: #090d11;
+}
+
+.osk-fn-con-wide {
+    flex: 1.8;
+    background-color: rgba(24, 36, 48, 238);
+    border: 1dp rgba(245, 158, 11, 96);
+    color: #fde68a;
+}
+
+.osk-fn-con {
+    flex: 1;
+    background-color: rgba(18, 28, 38, 238);
+}
+
+.osk-gp-pill {
+    padding: 1dp 5dp;
+    border-radius: 3dp;
+    background-color: rgba(0, 0, 0, 128);
+    border: 1dp rgba(255, 255, 255, 72);
+    font-size: 9.5dp;
+    font-weight: bold;
+    color: #fde68a;
+}
+
+/* Must stay last in base.rcss so .hidden always overrides later display: flex rules */
+.hidden,
+.con-panel.hidden,
+.con-notify-wrap.hidden,
+.con-notify-band.hidden,
+.con-log-row.hidden,
+.con-row-sel.hidden,
+.con-scroll-pill.hidden,
+.con-status-bar.hidden,
+.con-edit-sel.hidden,
+.con-edit-caret.hidden,
+.con-comp-card.hidden,
+.con-comp-row.hidden,
+.con-comp-footer.hidden,
+.con-comp-scroll-track.hidden,
+.con-pointer.hidden,
+.con-pointer-arrow.hidden,
+.con-pointer-ibeam.hidden,
+.con-clock.hidden,
+.con-version.hidden,
+.con-pill.hidden,
+.osk-panel.hidden,
+.osk-row.hidden,
+.osk-badge.hidden,
+.osk-gp-pill.hidden {
+    display: none;
+}

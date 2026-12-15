@@ -8,6 +8,8 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "rml_runtime.hpp"
+#include "console_model.hpp"
+#include "osk_layout.hpp"
 
 #include <RmlUi/Core/Input.h>
 
@@ -43,6 +45,36 @@ struct MockHost {
     int classic_switch_count = 0;
     std::unordered_map<std::string, std::string> cvars;
     std::vector<std::string> cmds;
+    std::string clipboard;
+    int last_input_device = 0; /* 0=KBM, 1=Controller, 2=Touch */
+    bool has_screen_keyboard = false;
+    std::string prompt_family = "playstation";
+
+    /* Console backend simulation for retained console & OSK tests */
+    ConsoleStateSnapshot con_state;
+    std::vector<ConsoleRawLine> con_lines;
+    std::vector<ConsoleRawLine> con_notify;
+    std::vector<std::string> con_submitted;
+    std::vector<std::string> con_history;
+    int con_history_idx = -1;
+    int con_close_calls = 0;
+    int con_clear_calls = 0;
+    std::vector<std::string> con_commands;
+    std::vector<ConsoleCvarEntry> con_cvars;
+    std::vector<std::string> con_aliases;
+    std::vector<std::string> con_arg_completions;
+
+    void PushConLine(const std::string &txt, uint8_t color = 7, const std::string &ts = "")
+    {
+        ConsoleRawLine rl;
+        rl.text = txt;
+        rl.timestamp = ts;
+        rl.color = color;
+        rl.seq = static_cast<uint32_t>(con_lines.size() + 1);
+        con_lines.push_back(rl);
+        con_state.total_lines = static_cast<int>(con_lines.size());
+        con_state.log_generation++;
+    }
 
     uint32_t next_geom = 1;
     uint32_t next_tex = 1;
@@ -81,6 +113,121 @@ struct MockHost {
         cb.vulkan_compiled = [this]() { return vulkan_compiled; };
         cb.on_close_menu = [this]() { close_count++; };
         cb.on_switch_classic = [this]() { classic_switch_count++; };
+        cb.get_clipboard = [this]() { return clipboard; };
+        cb.set_clipboard = [this](const std::string &s) { clipboard = s; };
+        cb.has_screen_keyboard = [this]() { return has_screen_keyboard; };
+        cb.get_last_input_device = [this]() { return last_input_device; };
+        cb.is_fullscreen_cursor_hidden = []() { return false; };
+        cb.con_get_state = [this](ConsoleStateSnapshot &out) {
+            con_state.total_lines = static_cast<int>(con_lines.size());
+            out = con_state;
+            return true;
+        };
+        cb.con_get_raw_line_count = [this]() { return static_cast<int>(con_lines.size()); };
+        cb.con_get_raw_line = [this](int idx, ConsoleRawLine &out) {
+            if (idx < 0 || idx >= static_cast<int>(con_lines.size())) return false;
+            out = con_lines[static_cast<size_t>(idx)];
+            return true;
+        };
+        cb.con_get_notify_lines = [this](int max_lines) {
+            std::vector<ConsoleRawLine> out;
+            if (con_state.open || con_state.no_print) return out;
+            for (size_t i = 0; i < con_notify.size() && static_cast<int>(out.size()) < max_lines; ++i)
+                out.push_back(con_notify[i]);
+            return out;
+        };
+        cb.con_set_edit = [this](const std::string &text, int cur, int sel_anchor) {
+            con_state.text = text;
+            con_state.cursor_pos = std::max(0, std::min(cur, static_cast<int>(text.size())));
+            if (sel_anchor >= 0) {
+                int a = std::max(0, std::min(sel_anchor, static_cast<int>(text.size())));
+                con_state.sel_start = std::min(a, con_state.cursor_pos);
+                con_state.sel_end = std::max(a, con_state.cursor_pos);
+            } else {
+                con_state.sel_start = con_state.cursor_pos;
+                con_state.sel_end = con_state.cursor_pos;
+            }
+        };
+        cb.con_submit = [this]() {
+            if (!con_state.text.empty()) {
+                con_submitted.push_back(con_state.text);
+                con_history.push_back(con_state.text);
+                PushConLine("]" + con_state.text, 7);
+            }
+            con_state.text.clear();
+            con_state.cursor_pos = 0;
+            con_state.sel_start = 0;
+            con_state.sel_end = 0;
+            con_history_idx = -1;
+        };
+        cb.con_close = [this]() {
+            con_close_calls++;
+            con_state.open = false;
+            con_state.current_height = 0.0f;
+            con_state.dest_height = 0.0f;
+        };
+        cb.con_history_step = [this](int dir) {
+            if (con_history.empty()) return;
+            if (dir < 0) {
+                if (con_history_idx < 0) con_history_idx = static_cast<int>(con_history.size()) - 1;
+                else if (con_history_idx > 0) con_history_idx--;
+            } else {
+                if (con_history_idx >= 0 && con_history_idx + 1 < static_cast<int>(con_history.size()))
+                    con_history_idx++;
+                else {
+                    con_history_idx = -1;
+                    con_state.text.clear();
+                    con_state.cursor_pos = 0;
+                    return;
+                }
+            }
+            con_state.text = con_history[static_cast<size_t>(con_history_idx)];
+            con_state.cursor_pos = static_cast<int>(con_state.text.size());
+            con_state.sel_start = con_state.sel_end = con_state.cursor_pos;
+        };
+        cb.con_scroll_by = [this](int delta) {
+            int max_back = std::max(0, static_cast<int>(con_lines.size()) - 1);
+            con_state.display_line = std::max(0, std::min(max_back, con_state.display_line - delta));
+            con_state.smooth_display = static_cast<float>(con_state.display_line);
+        };
+        cb.con_scroll_to_frac = [this](float frac, int vis) {
+            int max_back = std::max(0, static_cast<int>(con_lines.size()) - std::max(1, vis));
+            con_state.display_line = static_cast<int>((1.0f - frac) * static_cast<float>(max_back) + 0.5f);
+            con_state.smooth_display = static_cast<float>(con_state.display_line);
+        };
+        cb.con_scroll_to_edge = [this](bool to_bottom) {
+            con_state.display_line = to_bottom ? 0 : std::max(0, static_cast<int>(con_lines.size()) - 1);
+            con_state.smooth_display = static_cast<float>(con_state.display_line);
+        };
+        cb.con_clear_log = [this]() {
+            con_clear_calls++;
+            con_lines.clear();
+            con_state.total_lines = 0;
+            con_state.display_line = 0;
+            con_state.smooth_display = 0.0f;
+            con_state.log_generation++;
+        };
+        cb.con_insert_text = [this](const std::string &ins) {
+            if (con_state.sel_start < con_state.sel_end) {
+                con_state.text.erase(static_cast<size_t>(con_state.sel_start),
+                                     static_cast<size_t>(con_state.sel_end - con_state.sel_start));
+                con_state.cursor_pos = con_state.sel_start;
+            }
+            con_state.text.insert(static_cast<size_t>(con_state.cursor_pos), ins);
+            con_state.cursor_pos += static_cast<int>(ins.size());
+            con_state.sel_start = con_state.sel_end = con_state.cursor_pos;
+        };
+        cb.con_paste = [this]() {
+            if (!clipboard.empty()) {
+                con_state.text.insert(static_cast<size_t>(con_state.cursor_pos), clipboard);
+                con_state.cursor_pos += static_cast<int>(clipboard.size());
+                con_state.sel_start = con_state.sel_end = con_state.cursor_pos;
+            }
+        };
+        cb.con_enum_commands = [this]() { return con_commands; };
+        cb.con_enum_cvars = [this]() { return con_cvars; };
+        cb.con_enum_aliases = [this]() { return con_aliases; };
+        cb.con_enum_arg_completions = [this](const std::string &, int) { return con_arg_completions; };
         cb.compile_geometry = [this](const Vertex2D *, uint32_t, const uint32_t *, uint32_t) -> uint32_t {
             uint32_t h = next_geom++;
             live_geoms.insert(h);
@@ -148,12 +295,12 @@ struct MockHost {
                 { 1, "Xbox Wireless Controller" },
             };
         };
-        cb.get_gamepad_telemetry = [](GamepadTelemetry &t) {
+        cb.get_gamepad_telemetry = [this](GamepadTelemetry &t) {
             t.connected = true;
             t.connected_count = 2;
             t.active_index = 0;
             t.active_name = "DualSense Wireless Controller";
-            t.prompt_family = "playstation";
+            t.prompt_family = prompt_family;
             t.battery_label = "85%";
             t.has_gyro = true;
             t.has_accel = true;
@@ -436,6 +583,457 @@ int TestResponsiveLayoutsAndAccessibility()
     return 0;
 }
 
+int TestOskLayoutAndCursor()
+{
+    /* All 5 layers x 44 keys must have valid codepoints & UTF-8 encodings */
+    const int nlayers = static_cast<int>(OskLayer::Count);
+    for (int l = 0; l < nlayers; ++l) {
+        CHECK(OskLayerTitle(l)[0] != '\0');
+        CHECK(OskLayerButtonLabel(l)[0] != '\0');
+        for (int k = 0; k < kOskCharKeys; ++k) {
+            char32_t cp_lo = OskKeyCodepoint(l, k, false);
+            char32_t cp_hi = OskKeyCodepoint(l, k, true);
+            CHECK(cp_lo != 0);
+            CHECK(cp_hi != 0);
+            CHECK(!OskEncodeUtf8(cp_lo).empty());
+            CHECK(!OskEncodeUtf8(cp_hi).empty());
+        }
+    }
+
+    /* Unicode case folding across Latin, West, Central, Cyrillic */
+    CHECK(OskToUpper(U'a') == U'A');
+    CHECK(OskToUpper(U'é') == U'É');
+    CHECK(OskToUpper(U'ß') == U'ß');
+    CHECK(OskToUpper(U'ł') == U'Ł');
+    CHECK(OskToUpper(U'č') == U'Č');
+    CHECK(OskToUpper(U'я') == U'Я');
+    CHECK(OskToUpper(U'ё') == U'Ё');
+    CHECK(OskToUpper(U'7') == U'7');
+
+    /* UTF-8 encoder edge cases */
+    CHECK(OskEncodeUtf8(U'A') == "A");
+    CHECK(OskEncodeUtf8(U'É') == "\xC3\x89");
+    CHECK(OskEncodeUtf8(U'Ж') == "\xD0\x96");
+    CHECK(OskEncodeUtf8(0xD800).empty());
+    CHECK(OskEncodeUtf8(0x110000).empty());
+
+    /* Initial layer & layer cycling */
+    CHECK(OskInitialLayer("english", false) == static_cast<int>(OskLayer::Latin));
+    CHECK(OskInitialLayer("english", true) == static_cast<int>(OskLayer::Symbols));
+    CHECK(OskInitialLayer("russian", false) == static_cast<int>(OskLayer::Cyrillic));
+    CHECK(OskLayerReaches(U'É'));
+    CHECK(OskLayerReaches(U'Ł'));
+    CHECK(OskLayerReaches(U'Ж'));
+
+    /* Console mode only toggles Latin <-> Symbols */
+    CHECK(OskNextLayer(static_cast<int>(OskLayer::Latin), true) == static_cast<int>(OskLayer::Symbols));
+    CHECK(OskNextLayer(static_cast<int>(OskLayer::Symbols), true) == static_cast<int>(OskLayer::Latin));
+    CHECK(OskNextLayer(static_cast<int>(OskLayer::Cyrillic), true) == static_cast<int>(OskLayer::Latin));
+
+    /* Menu mode cycles all 5 layers */
+    int layer = static_cast<int>(OskLayer::Latin);
+    for (int i = 0; i < nlayers; ++i) {
+        layer = OskNextLayer(layer, false);
+    }
+    CHECK(layer == static_cast<int>(OskLayer::Latin));
+
+    /* Auto-show & console preference gates */
+    CHECK(!OskShouldAutoShow(0, true, false));
+    CHECK(OskShouldAutoShow(1, true, false));
+    CHECK(!OskShouldAutoShow(1, false, false));
+    CHECK(!OskShouldAutoShow(1, true, true));
+    CHECK(OskShouldAutoShow(2, false, true));
+
+    CHECK(OskShouldShowForConsole(0, 1, false, true));
+    CHECK(!OskShouldShowForConsole(2, -1, true, false));
+    CHECK(OskShouldShowForConsole(1, 0, true, false));
+    CHECK(!OskShouldShowForConsole(1, 0, false, false));
+
+    /* 2D focus cursor navigation & geometric projection */
+    OskFocusCursor cur;
+    cur.Reset();
+    CHECK(cur.row == 2 && cur.col == 5 && cur.CharKeyIndex() == 2 * kOskCols + 5);
+    cur.row = 0;
+    cur.col = 0;
+    cur.Move(0, -1, true);
+    CHECK(cur.row == 0 && cur.col == kOskCols - 1);
+    cur.Move(0, 1, true);
+    CHECK(cur.row == 0 && cur.col == 0);
+    cur.Move(-1, 0, true);
+    CHECK(cur.row == kOskConsoleRow);
+    CHECK(cur.FocusId(true) == "osk-complete");
+    cur.Move(1, 0, true);
+    CHECK(cur.row == 0);
+    cur.row = 3;
+    cur.col = 5;
+    cur.Move(1, 0, false);
+    CHECK(cur.row == kOskFuncRow);
+    CHECK(cur.col == static_cast<int>(OskFuncKey::Space));
+    cur.Move(1, 0, false);
+    CHECK(cur.row == 0);
+    cur.row = kOskConsoleRow;
+    cur.Clamp(false);
+    CHECK(cur.row == kOskFuncRow);
+    return 0;
+}
+
+int TestConsoleModelAndCompletion()
+{
+    /* Color run splitting: contiguous runs capped at 4 */
+    uint32_t cells[8] = { 0xFFFFFF, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFFFF00 };
+    int starts[4] = {};
+    uint32_t rgbs[4] = {};
+    int runs = ConSplitColorRuns(cells, 8, 4, starts, rgbs);
+    CHECK(runs == 4);
+    CHECK(starts[0] == 0 && rgbs[0] == 0xFFFFFF);
+    CHECK(starts[1] == 2 && rgbs[1] == 0xFF0000);
+    CHECK(starts[2] == 3 && rgbs[2] == 0x00FF00);
+    CHECK(starts[3] == 5 && rgbs[3] == 0x0000FF);
+
+    /* Caret nearest lookup */
+    float carets[] = { 0.0f, 8.0f, 16.0f, 24.0f, 32.0f };
+    CHECK(ConNearestCaret(carets, 5, -5.0f, 8.0f, 10) == 0);
+    CHECK(ConNearestCaret(carets, 5, 11.0f, 8.0f, 10) == 1);
+    CHECK(ConNearestCaret(carets, 5, 13.0f, 8.0f, 10) == 2);
+    CHECK(ConNearestCaret(carets, 5, 100.0f, 8.0f, 10) == 10);
+
+    /* Panel height clamps cleanly above docked OSK limit */
+    float h_no_osk = ConComputePanelHeightDp(0.5f, 0.0f);
+    CHECK(h_no_osk >= 359.0f && h_no_osk <= 361.0f);
+    float h_with_osk = ConComputePanelHeightDp(0.75f, kOskConsolePanelTopDp);
+    CHECK(h_with_osk <= kOskConsolePanelTopDp + 0.5f);
+
+    /* Smooth scroll convergence */
+    float s = ConAdvanceSmoothScroll(0.0f, 10.0f, 0.016f, 24.0f);
+    CHECK(s > 0.0f && s < 10.0f);
+    float snapped = ConAdvanceSmoothScroll(9.999f, 10.0f, 0.016f, 24.0f);
+    CHECK(snapped == 10.0f);
+
+    /* Completion card clamping at normal vs reduced heights */
+    bool show_footer = false;
+    int rows_full = ConClampCompletionRows(300.0f, true, 8, show_footer);
+    CHECK(rows_full == 8 && show_footer);
+    int rows_tight = ConClampCompletionRows(50.0f, true, 8, show_footer);
+    CHECK(rows_tight == 1 && !show_footer);
+    int rows_zero = ConClampCompletionRows(10.0f, true, 8, show_footer);
+    CHECK(rows_zero == 0 && !show_footer);
+
+    /* Edit-line segmentation: leading slash, semicolon chaining, quotes */
+    auto seg1 = ConAnalyzeEditLine("/r_shad", 7);
+    CHECK(seg1.arg_index == 0 && seg1.partial == "r_shad" && seg1.token_start == 1);
+
+    auto seg2 = ConAnalyzeEditLine("echo hi; map q2d", 16);
+    CHECK(seg2.arg_index == 1 && seg2.command_name == "map" && seg2.partial == "q2d");
+
+    auto seg3 = ConAnalyzeEditLine("bind \"space\" +move", 18);
+    CHECK(seg3.arg_index == 2 && seg3.command_name == "bind" && seg3.partial == "+move");
+
+    /* Scoring: prefix > substring > fuzzy + wildcard + highlight masks */
+    int s_pref = 0, s_sub = 0, s_fuzz = 0, s_wild = 0;
+    bool f_pref = false, f_sub = false, f_fuzz = false, f_wild = false;
+    std::vector<uint8_t> m_pref, m_sub, m_fuzz, m_wild;
+    CHECK(ConScoreCompletionCandidate("r_shadowmaps", "r_sh", s_pref, f_pref, m_pref));
+    CHECK(ConScoreCompletionCandidate("gl_r_shadowmaps", "r_sh", s_sub, f_sub, m_sub));
+    CHECK(ConScoreCompletionCandidate("r_s_h_x", "r_sh", s_fuzz, f_fuzz, m_fuzz));
+    CHECK(ConScoreCompletionCandidate("r_shadowmaps", "r_*maps", s_wild, f_wild, m_wild));
+    CHECK(!f_pref && f_fuzz && f_wild);
+    CHECK(s_pref < s_sub && s_sub < s_fuzz);
+    CHECK(m_pref.size() == 12 && m_pref[0] == 1 && m_pref[3] == 1 && m_pref[4] == 0);
+
+    /* Longest common prefix & ghost suffix */
+    std::vector<ConCompletionItem> items(2);
+    items[0].text = "r_shadowmaps";
+    items[1].text = "r_shadowmap_size";
+    CHECK(ConLongestCommonPrefix(items) == "r_shadowmap");
+    CHECK(ConComputeGhostSuffix("r_sh", "r_shadowmaps", true) == "adowmaps");
+    CHECK(ConComputeGhostSuffix("r_sh", "r_shadowmaps", false).empty());
+    CHECK(ConComputeGhostSuffix("x", "r_shadowmaps", true).empty());
+    return 0;
+}
+
+int TestRetainedConsoleIntegration()
+{
+    MockHost host;
+    host.cvars["con_retained"] = "1";
+    host.cvars["ui_onScreenKeyboard"] = "0";
+    host.con_commands = { "map", "quit", "screenshot", "echo", "con_report" };
+    host.con_aliases = { "rj" };
+    host.con_cvars = {
+        { "r_shadowmaps", "1", "0", 0x0001u, true, false },
+        { "r_shadowmap_size", "1024", "1024", 0x0001u, false, false },
+        { "r_renderer", "opengl", "opengl", 0x0001u, false, false },
+        { "cl_password", "supersecret", "", 0x0000u, true, true },
+    };
+    host.con_arg_completions = { "opengl", "vulkan" };
+    host.PushConLine("fnTech2 initialized", 7, "12:00:00");
+    host.PushConLine("^2Renderer ready: OpenGL", 2, "12:00:01");
+    host.PushConLine("^1Warning: test alert line", 1, "12:00:02");
+    ConsoleRawLine nl;
+    nl.text = "You picked up the Railgun";
+    nl.color = 3;
+    nl.seq = 10;
+    nl.notify_alpha = 1.0f;
+    host.con_notify.push_back(nl);
+
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(1280, 720, 1.0f));
+
+    /* Notify bands render when console is closed and con_noPrint == 0 */
+    host.con_state.open = false;
+    host.con_state.current_height = 0.0f;
+    host.con_state.no_print = false;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+
+    /* con_noPrint == 1 suppresses notify bands */
+    host.con_state.no_print = true;
+    rt.Tick(host.now_sec + 0.016);
+    CHECK(rt.RenderConsole());
+
+    /* Open retained console */
+    host.con_state.no_print = false;
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    host.con_state.dest_height = 0.5f;
+    host.con_state.version_str = "fnTech2 0.1.0";
+    host.con_state.clock_str = "12:00:05";
+    rt.OnConsoleOpenStateChanged(true);
+    rt.Tick(host.now_sec + 0.032);
+    CHECK(rt.IsConsoleActive());
+    CHECK(rt.RenderConsole());
+
+    /* Settling to rest: zero layout passes at rest (UXLN-06) */
+    rt.Tick(host.now_sec + 0.048);
+    CHECK(rt.RenderConsole());
+    for (int i = 0; i < 10; ++i) {
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        CHECK(rt.RenderConsole());
+        CHECK(rt.ConsoleLayoutPasses() == 0);
+    }
+
+    /* Live completion popup + ghost text acceptance via Right Arrow at EOL */
+    host.con_state.text = "r_sh";
+    host.con_state.cursor_pos = 4;
+    rt.OnConsoleCharEvent('h');
+    rt.Tick(host.now_sec + 0.016);
+    CHECK(rt.RenderConsole());
+
+    /* Right Arrow at EOL accepts inline ghost text ("adowmaps" or "adowmap_size") */
+    CHECK(rt.OnConsoleKeyEvent(Rml::Input::KI_RIGHT, 0, true, GamepadButton::None));
+    CHECK(host.con_state.text.rfind("r_shadowmap", 0) == 0);
+    CHECK(host.con_state.text.size() > 4);
+
+    /* Private CVar redaction + arg completion check */
+    host.con_state.text = "cl_pass";
+    host.con_state.cursor_pos = 7;
+    rt.OnConsoleCharEvent('s');
+    rt.Tick(host.now_sec + 0.032);
+    CHECK(rt.RenderConsole());
+
+    host.con_state.text = "r_renderer ";
+    host.con_state.cursor_pos = 11;
+    rt.OnConsoleCharEvent(' ');
+    rt.Tick(host.now_sec + 0.048);
+    CHECK(rt.RenderConsole());
+
+    /* Tab & Down navigation + Enter commits completion */
+    CHECK(rt.OnConsoleKeyEvent(Rml::Input::KI_DOWN, 0, true, GamepadButton::None));
+    CHECK(rt.OnConsoleKeyEvent(Rml::Input::KI_RETURN, 0, true, GamepadButton::None));
+    CHECK(host.con_state.text.find("vulkan") != std::string::npos ||
+          host.con_state.text.find("opengl") != std::string::npos);
+
+    /* Escape closes popup first, then second Escape closes console */
+    host.con_state.text = "r_sh";
+    host.con_state.cursor_pos = 4;
+    rt.OnConsoleCharEvent('h');
+    rt.Tick(host.now_sec + 0.064);
+    CHECK(rt.RenderConsole());
+    CHECK(rt.OnConsoleEscape());
+    CHECK(host.con_close_calls == 0);
+    CHECK(!rt.OnConsoleEscape());
+
+    /* Reduced height console clamps popup cleanly */
+    host.con_state.current_height = 0.2f;
+    host.con_state.dest_height = 0.2f;
+    host.con_state.text = "r_";
+    host.con_state.cursor_pos = 2;
+    rt.OnConsoleCharEvent('_');
+    rt.Tick(host.now_sec + 0.080);
+    CHECK(rt.RenderConsole());
+
+    /* Pointer test, click-outside-to-close, & con_report */
+    host.con_state.current_height = 0.5f;
+    rt.Tick(host.now_sec + 0.096);
+    CHECK(rt.RenderConsole());
+    rt.ConsolePointerTest(200, 120, true, 420, 120);
+    rt.Tick(host.now_sec + 0.112);
+    CHECK(rt.RenderConsole());
+    std::string report = rt.FormatConsoleReport();
+    CHECK(report.find("CONSOLE retained=1") == 0);
+
+    /* Clicking below console panel (y=680 on 720p with 50% height) closes console */
+    rt.OnConsoleMouseMove(640, 680);
+    CHECK(rt.OnConsoleMouseButton(0, true));
+    CHECK(host.con_close_calls == 1);
+
+    /* Clean GL -> VK reinit leaves 0 leaked handles */
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+
+    host.renderer_name = "vulkan";
+    CHECK(rt.Init(1280, 720, 1.0f));
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    rt.OnConsoleOpenStateChanged(true);
+    rt.Tick(host.now_sec + 0.2);
+    CHECK(rt.RenderConsole());
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
+int TestRetainedOskIntegration()
+{
+    MockHost host;
+    host.cvars["con_retained"] = "1";
+    host.cvars["ui_onScreenKeyboard"] = "1";
+    host.last_input_device = 1; /* Controller */
+    host.has_screen_keyboard = false;
+    host.con_commands = { "status", "screenshot" };
+
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(1280, 720, 1.0f));
+
+    /* Priority 1: Console target auto-opens OSK on controller input */
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    host.con_state.dest_height = 0.5f;
+    rt.OnConsoleOpenStateChanged(true);
+    rt.Tick(host.now_sec);
+    CHECK(rt.IsOskActive());
+    CHECK(rt.IsOskServingConsole());
+    CHECK(rt.RenderConsole());
+    rt.RenderOsk();
+
+    /* Settling to rest: zero OSK layout passes when idle */
+    rt.Tick(host.now_sec + 0.016);
+    rt.RenderOsk();
+    for (int i = 0; i < 8; ++i) {
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        rt.RenderOsk();
+        CHECK(rt.OskLayoutPasses() == 0);
+    }
+
+    /* ui_osk report + key typing + one-shot shift + Latin<->Symbols toggle */
+    std::string rep = rt.ExecOskCommand("report", 0);
+    CHECK(rep.find("ON_SCREEN_KEYBOARD shown=1") == 0);
+    CHECK(rep.find("console=1") != std::string::npos);
+
+    rt.ExecOskCommand("key", 22); /* 'a' on Latin row 2 col 0 */
+    CHECK(host.con_state.text == "a");
+    rt.ExecOskCommand("shift", 0);
+    rt.ExecOskCommand("key", 22); /* 'A' -> clears one-shot shift */
+    CHECK(host.con_state.text == "aA");
+    rt.ExecOskCommand("key", 22); /* back to lowercase 'a' */
+    CHECK(host.con_state.text == "aAa");
+
+    /* Console layer toggle only switches Latin (0) <-> Symbols (4) */
+    rt.ExecOskCommand("layer", 0);
+    CHECK(rt.ExecOskCommand("report", 0).find("layer=4") != std::string::npos);
+    rt.ExecOskCommand("layer", 0);
+    CHECK(rt.ExecOskCommand("report", 0).find("layer=0") != std::string::npos);
+
+    /* DONE/RUN executes console command and keeps console + OSK open */
+    rt.ExecOskCommand("done", 0);
+    CHECK(host.con_submitted.size() == 1 && host.con_submitted[0] == "aAa");
+    CHECK(host.con_state.open);
+    CHECK(rt.IsOskActive());
+
+    /* Gamepad controls on OSK: North=space, West=delete, South=type center key ('h' at row 2 col 5) */
+    CHECK(rt.OnOskGamepadKey(GamepadButton::South, true));
+    CHECK(host.con_state.text == "h");
+    CHECK(rt.OnOskGamepadKey(GamepadButton::North, true)); /* space */
+    CHECK(host.con_state.text == "h ");
+    CHECK(rt.OnOskGamepadKey(GamepadButton::West, true));  /* delete */
+    CHECK(host.con_state.text == "h");
+
+    /* Nintendo prompt family swaps East (confirm) and South (cancel) */
+    host.prompt_family = "nintendo";
+    CHECK(rt.OnOskGamepadKey(GamepadButton::East, true));  /* confirms center key 'h' */
+    CHECK(host.con_state.text == "hh");
+    host.prompt_family = "playstation";
+
+    /* Cancel with no popup closes console and hides OSK */
+    rt.ExecOskCommand("cancel", 0);
+    rt.Tick(host.now_sec + 0.032);
+    CHECK(!host.con_state.open);
+    CHECK(!rt.IsOskActive());
+
+    /* Priority 2: Retained menu <input> field target (full Unicode UTF-8) */
+    host.cvars["ui_onScreenKeyboard"] = "2"; /* Always */
+    host.cvars["name"] = "Ranger";
+    rt.SyncFromCvars();
+    CHECK(rt.OpenScreen("player"));
+    rt.Tick(host.now_sec + 0.048);
+    rt.RenderMenu();
+
+    /* Focus the player name <input> via Tab until WantsTextInput() is true */
+    for (int i = 0; i < 20 && !rt.WantsTextInput(); ++i) {
+        rt.OnKeyEvent(Rml::Input::KI_TAB, 0, true, false);
+        rt.Tick(host.now_sec + 0.064 + i * 0.01);
+    }
+    CHECK(rt.WantsTextInput());
+    rt.Tick(host.now_sec + 0.30);
+    CHECK(rt.IsOskActive());
+    CHECK(!rt.IsOskServingConsole());
+    rt.RenderMenu();
+    rt.RenderOsk();
+
+    /* Cycle layers to Cyrillic (layer 3) and type UTF-8 Cyrillic character */
+    rt.ExecOskCommand("layer", 0); /* West (1) */
+    rt.ExecOskCommand("layer", 0); /* Central (2) */
+    rt.ExecOskCommand("layer", 0); /* Cyrillic (3) */
+    CHECK(rt.ExecOskCommand("report", 0).find("layer=3") != std::string::npos);
+    rt.ExecOskCommand("key", 0); /* 'й' (U+0439 = \xD0\xB9) */
+    rt.Tick(host.now_sec + 0.32);
+    CHECK(rt.WantsTextInput()); /* OSK never steals focus from <input>! */
+    CHECK(host.cvars["name"].find("\xD0\xB9") != std::string::npos);
+
+    /* Cancel restores original value "Ranger" and blurs <input> */
+    rt.ExecOskCommand("cancel", 0);
+    rt.Tick(host.now_sec + 0.34);
+    CHECK(!rt.IsOskActive());
+    CHECK(!rt.WantsTextInput());
+    CHECK(host.cvars["name"] == "Ranger");
+
+    /* Re-focus <input>, type ASCII via OSK, and Done commits + blurs */
+    for (int i = 0; i < 20 && !rt.WantsTextInput(); ++i) {
+        rt.OnKeyEvent(Rml::Input::KI_TAB, 0, true, false);
+        rt.Tick(host.now_sec + 0.40 + i * 0.01);
+    }
+    CHECK(rt.WantsTextInput());
+    rt.Tick(host.now_sec + 0.65);
+    CHECK(rt.IsOskActive());
+    rt.ExecOskCommand("key", 22); /* 'a' */
+    rt.ExecOskCommand("done", 0);
+    rt.Tick(host.now_sec + 0.67);
+    CHECK(!rt.IsOskActive());
+    CHECK(!rt.WantsTextInput());
+    CHECK(host.cvars["name"] == "Rangera");
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -445,6 +1043,10 @@ int main()
     if (TestZeroLayoutAtRestAndPrefetch() != 0) return 1;
     if (TestVirtualizationAndLargeLists() != 0) return 1;
     if (TestResponsiveLayoutsAndAccessibility() != 0) return 1;
+    if (TestOskLayoutAndCursor() != 0) return 1;
+    if (TestConsoleModelAndCompletion() != 0) return 1;
+    if (TestRetainedConsoleIntegration() != 0) return 1;
+    if (TestRetainedOskIntegration() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

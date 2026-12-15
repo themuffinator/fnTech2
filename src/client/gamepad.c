@@ -216,6 +216,7 @@ typedef struct {
     bool                        left_dir_state[PAD_DIR_COUNT];
     bool                        right_dir_state[PAD_DIR_COUNT];
     unsigned                    menu_repeat_next_ms[PAD_DIR_COUNT];
+    unsigned                    dpad_repeat_next_ms[PAD_DIR_COUNT];
 
     // Motion aiming, Flick Stick, smooth turns, and haptic mixer
     in_adaptive_stick_state_t   look_stick_state;
@@ -1252,6 +1253,7 @@ static void IN_Gamepad_ClearTrackedState(void)
     memset(gp.left_dir_state, 0, sizeof(gp.left_dir_state));
     memset(gp.right_dir_state, 0, sizeof(gp.right_dir_state));
     memset(gp.menu_repeat_next_ms, 0, sizeof(gp.menu_repeat_next_ms));
+    memset(gp.dpad_repeat_next_ms, 0, sizeof(gp.dpad_repeat_next_ms));
     gp.gyro_hold_down = false;
     gp.gyro_ratchet_down = false;
     gp.touchpad_touched = false;
@@ -1574,7 +1576,7 @@ static void IN_Gamepad_UpdateStickDigital(
     const float press_thresh = 0.55f;
     const float release_thresh = 0.35f;
     const float values[PAD_DIR_COUNT] = { -y, y, -x, x };
-    bool in_menu = allow_menu_repeat && ((Key_GetDest() & KEY_MENU) != 0);
+    bool in_menu = allow_menu_repeat && ((Key_GetDest() & (KEY_MENU | KEY_CONSOLE)) != 0);
 
     for (int i = 0; i < PAD_DIR_COUNT; i++) {
         bool was_down = dir_state[i];
@@ -1658,6 +1660,27 @@ static void IN_Gamepad_PollActiveDevice(float dt_sec)
             if (key >= 0) {
                 bool down = SDL_GetGamepadButton(gp.gamepad, (SDL_GamepadButton)b);
                 IN_Gamepad_EmitPadKey(key, down);
+            }
+        }
+
+        /* Hold-repeat D-pad in menus and retained console/OSK for smooth grid traversal */
+        {
+            static const int dpad_keys[PAD_DIR_COUNT] = {
+                K_PAD0_DPAD_UP, K_PAD0_DPAD_DOWN, K_PAD0_DPAD_LEFT, K_PAD0_DPAD_RIGHT
+            };
+            bool repeat_ctx = (Key_GetDest() & (KEY_MENU | KEY_CONSOLE)) != 0;
+            for (int i = 0; i < PAD_DIR_COUNT; i++) {
+                bool down = gp.button_state[dpad_keys[i] - K_PAD0_FIRST];
+                if (down && repeat_ctx) {
+                    if (gp.dpad_repeat_next_ms[i] == 0) {
+                        gp.dpad_repeat_next_ms[i] = com_eventTime + 350u;
+                    } else if ((int)(com_eventTime - gp.dpad_repeat_next_ms[i]) >= 0) {
+                        Key_Event((unsigned)dpad_keys[i], true, com_eventTime);
+                        gp.dpad_repeat_next_ms[i] = com_eventTime + 110u;
+                    }
+                } else {
+                    gp.dpad_repeat_next_ms[i] = 0;
+                }
             }
         }
 

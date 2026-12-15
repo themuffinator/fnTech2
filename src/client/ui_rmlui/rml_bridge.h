@@ -80,6 +80,51 @@ typedef struct {
 } rml_bridge_gamepad_telemetry_t;
 
 typedef struct {
+    const char  *text;
+    int         cursor_pos;
+    int         sel_start;
+    int         sel_end;
+    bool        overstrike;
+    bool        remote_mode;
+    bool        open;
+    float       current_height;
+    float       dest_height;
+    float       smooth_display;
+    int         display_line;
+    int         total_lines;
+    uint32_t    log_generation;
+    bool        has_download;
+    int         download_percent;
+    char        status_line[128];
+    char        clock_str[32];
+    char        version_str[64];
+    bool        show_version;
+    bool        no_print;
+    bool        completion_popup;
+    bool        scroll_smooth;
+    float       scroll_smooth_speed;
+    int         scroll_lines;
+    float       alpha;
+} rml_bridge_console_state_t;
+
+typedef struct {
+    const char  *text;
+    const char  *timestamp;
+    uint8_t     color;
+    uint32_t    seq;
+    float       notify_alpha;
+} rml_bridge_console_line_t;
+
+typedef struct {
+    const char  *name;
+    const char  *value;
+    const char  *default_value;
+    uint32_t    flags;
+    bool        modified;
+    bool        is_private;
+} rml_bridge_cvar_info_t;
+
+typedef struct {
     double      (*get_time_sec)(void);
     void        (*log)(int level, const char *msg);
     const char  *(*get_cvar)(const char *name, char *buf, size_t buf_size);
@@ -125,6 +170,32 @@ typedef struct {
     void        (*enum_gamepads)(void (*sink)(int index, const char *name, void *ctx), void *ctx);
     bool        (*get_gamepad_telemetry)(rml_bridge_gamepad_telemetry_t *out);
     void        (*request_server_refresh)(void);
+
+    /* Platform input & OSK environment */
+    bool        (*has_screen_keyboard)(void);
+    int         (*get_last_input_device)(void); /* 0=KBM, 1=Controller, 2=Touch */
+    bool        (*is_fullscreen_cursor_hidden)(void);
+
+    /* Retained in-game console bridge */
+    void        (*con_get_state)(rml_bridge_console_state_t *out);
+    int         (*con_get_raw_line_count)(void);
+    bool        (*con_get_raw_line)(int index_from_oldest, rml_bridge_console_line_t *out);
+    int         (*con_get_notify_lines)(rml_bridge_console_line_t *out, int max_lines);
+    void        (*con_set_edit)(const char *text, int cursor_pos, int sel_anchor);
+    void        (*con_submit)(void);
+    void        (*con_close)(void);
+    void        (*con_history_step)(int dir);
+    void        (*con_scroll_by)(int delta_lines);
+    void        (*con_scroll_to_frac)(float frac, int visible_rows);
+    void        (*con_scroll_to_edge)(bool to_bottom);
+    void        (*con_clear_log)(void);
+    void        (*con_insert_text)(const char *text);
+    void        (*con_paste)(void);
+    void        (*con_enum_commands)(void (*sink)(const char *name, void *ctx), void *ctx);
+    void        (*con_enum_cvars)(void (*sink)(const rml_bridge_cvar_info_t *info, void *ctx), void *ctx);
+    void        (*con_enum_aliases)(void (*sink)(const char *name, void *ctx), void *ctx);
+    void        (*con_enum_arg_completions)(const char *cmd_line, int cursor_offset,
+                                            void (*sink)(const char *match, void *ctx), void *ctx);
 } rml_bridge_host_t;
 
 void    *RmlBridge_Create(const rml_bridge_host_t *host, int width, int height, float dpi_scale);
@@ -152,6 +223,24 @@ bool    RmlBridge_IsPlayerPreviewActive(void *handle, rml_bridge_rect_t *out_rec
                                         char *out_model, size_t model_sz,
                                         char *out_skin, size_t skin_sz);
 size_t  RmlBridge_FormatPerfJson(void *handle, char *buf, size_t buf_size);
+
+/* Retained in-game console & on-screen keyboard */
+bool    RmlBridge_RenderConsole(void *handle);
+bool    RmlBridge_IsConsoleActive(void *handle);
+void    RmlBridge_ConsoleOnOpenStateChanged(void *handle, bool open);
+bool    RmlBridge_ConsoleKeyEvent(void *handle, int engine_key, bool shift, bool ctrl, bool alt, bool down);
+void    RmlBridge_ConsoleCharEvent(void *handle, uint32_t codepoint);
+void    RmlBridge_ConsoleMouseMove(void *handle, int x, int y);
+void    RmlBridge_ConsoleMouseLeave(void *handle);
+bool    RmlBridge_ConsoleHandleEscape(void *handle);
+void    RmlBridge_ConsolePointerTest(void *handle, int x, int y, bool has_drag, int end_x, int end_y);
+size_t  RmlBridge_FormatConsoleReport(void *handle, char *buf, size_t buf_size);
+
+void    RmlBridge_RenderOsk(void *handle);
+bool    RmlBridge_IsOskActive(void *handle);
+bool    RmlBridge_IsOskServingConsole(void *handle);
+bool    RmlBridge_OskKeyEvent(void *handle, int engine_key, bool shift, bool ctrl, bool alt, bool down);
+size_t  RmlBridge_OskCommand(void *handle, const char *verb, int arg_index, char *buf, size_t buf_size);
 
 #ifdef __cplusplus
 }

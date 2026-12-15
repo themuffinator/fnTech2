@@ -34,6 +34,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/keys.h"
 #include "client/sound/sound.h"
 #include "client/ui.h"
+#include "client/ui_modern.h"
 #include "client/video.h"
 #include "refresh/refresh.h"
 #include "system/system.h"
@@ -72,6 +73,7 @@ static struct {
 } sdl;
 
 static cvar_t *sdl_in_grab_keyboard;
+static cvar_t *sdl_in_touchscreen;
 
 static void sdl_apply_keyboard_grab(void)
 {
@@ -620,6 +622,7 @@ static bool init(void)
 
     sdl_in_grab_keyboard = Cvar_Get("in_grab_keyboard", "1", CVAR_ARCHIVE);
     sdl_in_grab_keyboard->changed = sdl_grab_keyboard_changed;
+    sdl_in_touchscreen = Cvar_Get("in_touchscreen", "1", CVAR_ARCHIVE);
 
     // activate wayland focus tracking fallback and detect headless SDL drivers
     sdl.wayland = driver && !strcmp(driver, "wayland");
@@ -867,8 +870,11 @@ static void text_input_event(SDL_TextInputEvent *event)
         if (decoded.size == 0 || decoded.size > remaining)
             break;
 
-        if (decoded.valid && decoded.codepoint >= 32u && decoded.codepoint < 127u) {
-            Key_CharEvent((int)decoded.codepoint);
+        if (decoded.valid && decoded.codepoint >= 32u) {
+            bool allow_unicode = ((Key_GetDest() & KEY_MENU) && UI_Modern_IsActive());
+            if (decoded.codepoint < 127u || allow_unicode) {
+                Key_CharEvent((int)decoded.codepoint);
+            }
         }
 
         p += decoded.size;
@@ -923,6 +929,7 @@ static void mouse_button_event(SDL_MouseButtonEvent *event)
 
     in_pointer_mode_t mode = IN_GetPointerMode();
     if (mode.report_absolute) {
+        Key_SetLastInputDevice(IN_LAST_INPUT_KBM);
         // Maintain position-before-click ordering in absolute menu mode.
         sdl_dispatch_absolute_pointer(event->x, event->y);
 
@@ -1027,11 +1034,31 @@ static void pump_events(void)
                 sdl_matches_window(event.motion.windowID) &&
                 (sdl.mouse_focus || sdl.outside_capture) &&
                 IN_GetPointerMode().report_absolute) {
+                Key_SetLastInputDevice(IN_LAST_INPUT_KBM);
                 bool in_bounds = IN_FloatPointerInBounds(
                     event.motion.x, event.motion.y,
                     (float)sdl.win_width, (float)sdl.win_height);
                 IN_NotifyPointerWindowState(in_bounds);
                 sdl_dispatch_absolute_pointer(event.motion.x, event.motion.y);
+            }
+            break;
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+            if (!sdl.headless && !Com_IsHeadless() &&
+                (!sdl_in_touchscreen || sdl_in_touchscreen->integer != 0) &&
+                sdl.width > 0 && sdl.height > 0 &&
+                (Key_GetDest() & (KEY_MENU | KEY_CONSOLE))) {
+                float fx = Q_clipf(event.tfinger.x, 0.0f, 1.0f) * (float)sdl.win_width;
+                float fy = Q_clipf(event.tfinger.y, 0.0f, 1.0f) * (float)sdl.win_height;
+                Key_SetLastInputDevice(IN_LAST_INPUT_TOUCH);
+                IN_NotifyPointerWindowState(true);
+                sdl_dispatch_absolute_pointer(fx, fy);
+                if (event.type == SDL_EVENT_FINGER_DOWN) {
+                    Key_Event(K_MOUSE1, true, event_time_ms(event.tfinger.timestamp));
+                } else if (event.type == SDL_EVENT_FINGER_UP) {
+                    Key_Event(K_MOUSE1, false, event_time_ms(event.tfinger.timestamp));
+                }
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -1226,6 +1253,11 @@ static bool is_headless(void)
     return sdl.headless;
 }
 
+static bool has_screen_keyboard_support(void)
+{
+    return SDL_HasScreenKeyboardSupport();
+}
+
 static bool probe(void)
 {
     return true;
@@ -1264,6 +1296,7 @@ const vid_driver_t vid_sdl = {
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,
     .is_headless = is_headless,
+    .has_screen_keyboard_support = has_screen_keyboard_support,
 
     .native_text_input = true,
 };

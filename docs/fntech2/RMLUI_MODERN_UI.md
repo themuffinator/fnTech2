@@ -225,6 +225,19 @@ All modern UI styling is driven by a shared RCSS design-token layer (`--ui-bg`, 
 - **Licensee & Standalone Tactical Profiles** (`sin`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`): restrained neutral-tactical tokens tuned per profile while letting each game's native mod menus (AQ2 teamplay, D-Day Team/Class, PB2 `.txt` menus, UFO:AI `.ufo` screens) operate unmodified.
 - **Mod/user theme override**: Players and mods can drop a lightweight RCSS theme override file into their mod/homedir without breaking layout contracts or engine security.
 
+### 7.4 Retained In-Game Console and On-Screen Keyboard
+
+When `ui_backend modern` is active and `con_retained 1` (archived, default `1`), fnTech2 presents a clean-room retained RmlUi pull-down console (`src/client/ui_rmlui/assets/console.rml`) and dual-target on-screen keyboard (`src/client/ui_rmlui/assets/keyboard.rml`) in dedicated RmlUi contexts (`fntech2_console` and `fntech2_osk`) while preserving `0.00 ms` / `0 B` zero-cost classic isolation when `ui_backend classic` is active and clean automatic fallback to the classic character console when `con_retained 0` or document initialization fails:
+
+- **Retained Console (`con_retained`, `con_completionPopup`, `con_scrollSmooth`, `con_scrollSmoothSpeed`, `con_scrollLines`, `con_noPrint`, `con_height`, `con_clock`)**:
+  - Smooth slide animation (`Shift+Esc` console toggle, `Shift+~` reduced-height open), exponentially damped smooth scrollback, dynamic viewport word-wrapping, up to 4 colored runs per row (`COLOR_INDEX_*`, `^0`–`^9`, high-bit alt color, muted timestamps), hover-widening scrollbar with thumb dragging, scrolled-back line pill, download/loading status progress bar, and translucent color-parsed top-of-screen notify bands when closed (`con_noPrint 0`).
+  - Live floating completion card anchored above the active token with prefix/wildcard (`*`/`?`)/substring/fuzzy subsequence ranking, amber match highlighting, trailing CVar values (modified-amber, `<redacted>` for `CVAR_PRIVATE`, `*` for active argument value), metadata footer (`flags | default | description | count`), automatic row clamping and footer dropping at reduced heights, and inline ghost text accepted with `Right Arrow` at EOL.
+  - Mouse selection across wrapped log rows and the edit line (`Shift+click`, `Ctrl+A`/`C`/`X`/`V`, drag-to-edit-line insertion, click-outside-to-close), vector arrow/I-beam pointer overlay (`conPointerTest <x> <y> [<endX> <endY>] | off`), and `con_report` diagnostics.
+- **Retained On-Screen Keyboard (`ui_onScreenKeyboard`, `in_touchscreen`, `ui_osk` / `osk`)**:
+  - Controlled by `ui_onScreenKeyboard` (`0` Never, `1` Auto on controller/touch when `!SDL_HasScreenKeyboardSupport()`, `2` Always) plus the console edit-line `KB` toggle button and SDL3 touchscreen finger routing (`in_touchscreen`).
+  - **Console target (priority 1)**: Docks at the bottom while clamping the pull-down console above it without overlap; adds the 5-button console row (`COMPLETE`, `PREV`, `NEXT`, `PG UP`, `PG DN`); toggles strictly between Latin and Symbols; `RUN` executes while keeping console and OSK open; `Cancel` dismisses completion popup first, then closes the console.
+  - **Modern UI `<input>` target (priority 2)**: Full UTF-8 Unicode entry across 5 layers of 4×11 keys (Latin, Western European, Central European, Cyrillic, Symbols) with one-shot Shift, automatic top/bottom docking so lower-half fields stay unobstructed, device-matched controller prompt badges (`Xbox`/`PlayStation`/`Nintendo`/`Steam Deck` with Nintendo East/South confirm/cancel swap), non-focus-stealing mouse/touch clicks, `Done` commit+blur, and `Cancel` pre-edit value restore.
+
 ## 8. Phased delivery and verification plan
 
 The work is decomposed into four small, independently testable, contract-verified roadmap slices in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md):

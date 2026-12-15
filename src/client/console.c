@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/heretic2_client.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 
@@ -29,6 +30,19 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define CON_TOTALLINES_MASK     (CON_TOTALLINES - 1)
 
 #define CON_LINEWIDTH   126     // fixed width, do not need more
+
+#define CON_RAW_LINES           1024
+#define CON_RAW_LINES_MASK      (CON_RAW_LINES - 1)
+#define CON_RAW_LINEWIDTH       512
+
+typedef struct {
+    byte        color;
+    bool        skip_notify;
+    unsigned    time_ms;
+    uint32_t    seq;
+    char        timestamp[32];
+    char        text[CON_RAW_LINEWIDTH];
+} consoleRawLine_t;
 
 typedef enum {
     CHAT_NONE,
@@ -82,6 +96,20 @@ typedef struct {
     char *remotePassword;
 
     load_state_t loadstate;
+
+    /* Raw chronological lines & retained console interaction state */
+    consoleRawLine_t raw[CON_RAW_LINES];
+    int             rawCurrent;
+    int             rawCount;
+    int             rawX;
+    int             rawNewline;
+    uint32_t        rawNextSeq;
+    uint32_t        logGeneration;
+    int             scrollBack;
+    float           smoothScrollBack;
+    int             editSelAnchor;
+    bool            reducedHeight;
+    bool            retainedOpen;
 } console_t;
 
 static console_t    con;
@@ -102,6 +130,12 @@ static cvar_t   *con_timestamps;
 static cvar_t   *con_timestampsformat;
 static cvar_t   *con_timestampscolor;
 static cvar_t   *con_auto_chat;
+static cvar_t   *con_retained;
+static cvar_t   *con_completionPopup;
+static cvar_t   *con_scrollSmooth;
+static cvar_t   *con_scrollSmoothSpeed;
+static cvar_t   *con_scrollLines;
+static cvar_t   *con_noPrint;
 
 // ============================================================================
 
@@ -125,6 +159,7 @@ void Con_ClearTyping(void)
     // clear any typing
     IF_Clear(&con.prompt.inputLine);
     Prompt_ClearState(&con.prompt);
+    con.editSelAnchor = -1;
 }
 
 /*
@@ -154,6 +189,11 @@ void Con_Close(bool force)
     con.destHeight = con.currentHeight = 0;
     con.mode = CON_POPUP;
     con.chat = CHAT_NONE;
+    con.reducedHeight = false;
+    if (con.retainedOpen) {
+        con.retainedOpen = false;
+        UI_Modern_ConsoleOnOpenStateChanged(false);
+    }
 }
 
 /*
@@ -170,6 +210,10 @@ void Con_Popup(bool force)
     }
 
     Key_SetDest(cls.key_dest | KEY_CONSOLE);
+    if (!con.retainedOpen) {
+        con.retainedOpen = true;
+        UI_Modern_ConsoleOnOpenStateChanged(true);
+    }
     Con_RunConsole();
 }
 
@@ -191,6 +235,11 @@ static void toggle_console(consoleMode_t mode, chatMode_t chat)
         Key_SetDest(cls.key_dest & ~KEY_CONSOLE);
         con.mode = CON_POPUP;
         con.chat = CHAT_NONE;
+        con.reducedHeight = false;
+        if (con.retainedOpen) {
+            con.retainedOpen = false;
+            UI_Modern_ConsoleOnOpenStateChanged(false);
+        }
         return;
     }
 
@@ -198,10 +247,24 @@ static void toggle_console(consoleMode_t mode, chatMode_t chat)
     Key_SetDest((cls.key_dest | KEY_CONSOLE) & ~KEY_MESSAGE);
     con.mode = mode;
     con.chat = chat;
+    con.retainedOpen = true;
+    UI_Modern_ConsoleOnOpenStateChanged(true);
 }
 
 void Con_ToggleConsole_f(void)
 {
+    con.reducedHeight = false;
+    toggle_console(CON_DEFAULT, CHAT_NONE);
+}
+
+void Con_ToggleConsoleReduced_f(void)
+{
+    if (cls.key_dest & KEY_CONSOLE) {
+        con.reducedHeight = false;
+        toggle_console(CON_DEFAULT, CHAT_NONE);
+        return;
+    }
+    con.reducedHeight = true;
     toggle_console(CON_DEFAULT, CHAT_NONE);
 }
 
@@ -215,6 +278,15 @@ static void Con_Clear_f(void)
     memset(con.text, 0, sizeof(con.text));
     con.display = con.current = 0;
     con.newline = '\r';
+
+    memset(con.raw, 0, sizeof(con.raw));
+    con.rawCurrent = 0;
+    con.rawCount = 0;
+    con.rawX = 0;
+    con.rawNewline = '\r';
+    con.scrollBack = 0;
+    con.smoothScrollBack = 0.0f;
+    con.logGeneration++;
 }
 
 static void Con_Dump_c(genctx_t *ctx, int argnum)
@@ -429,6 +501,48 @@ static void con_timestampscolor_changed(cvar_t *self)
     }
 }
 
+static void con_retained_changed(cvar_t *self)
+{
+    (void)self;
+    if (con.initialized) {
+        IN_Activate();
+    }
+}
+
+static void Con_PointerTest_f(void)
+{
+    if (Cmd_Argc() == 2 && (!Q_stricmp(Cmd_Argv(1), "off") || !Q_stricmp(Cmd_Argv(1), "0"))) {
+        UI_Modern_ConsolePointerTest(-1, -1, false, -1, -1);
+        return;
+    }
+    if (Cmd_Argc() != 3 && Cmd_Argc() != 5) {
+        Com_Printf("Usage: conPointerTest <x> <y> [<endX> <endY>] | off\n");
+        return;
+    }
+    if (!(cls.key_dest & KEY_CONSOLE)) {
+        Con_ToggleConsole_f();
+    }
+    int x = Q_atoi(Cmd_Argv(1));
+    int y = Q_atoi(Cmd_Argv(2));
+    bool has_drag = (Cmd_Argc() == 5);
+    int ex = has_drag ? Q_atoi(Cmd_Argv(3)) : x;
+    int ey = has_drag ? Q_atoi(Cmd_Argv(4)) : y;
+    UI_Modern_ConsolePointerTest(x, y, has_drag, ex, ey);
+}
+
+static void Con_Report_f(void)
+{
+    if (Con_IsRetainedWanted()) {
+        UI_Modern_ConsoleReport();
+        return;
+    }
+    Com_Printf("CONSOLE retained=0 open=%d height=%.3f lines=%d scroll=%d\n",
+               (cls.key_dest & KEY_CONSOLE) ? 1 : 0,
+               con.currentHeight,
+               con.rawCount,
+               con.scrollBack);
+}
+
 static const cmdreg_t c_console[] = {
     { "toggleconsole", Con_ToggleConsole_f },
     { "messagemode", Con_MessageMode_f },
@@ -437,6 +551,8 @@ static const cmdreg_t c_console[] = {
     { "clear", Con_Clear_f },
     { "clearnotify", Con_ClearNotify_f },
     { "condump", Con_Dump_f, Con_Dump_c },
+    { "conPointerTest", Con_PointerTest_f },
+    { "con_report", Con_Report_f },
 
     { NULL }
 };
@@ -486,6 +602,13 @@ void Con_Init(void)
     con_timestampscolor->changed = con_timestampscolor_changed;
     con_timestampscolor_changed(con_timestampscolor);
     con_auto_chat = Cvar_Get("con_auto_chat", "0", 0);
+    con_retained = Cvar_Get("con_retained", "1", CVAR_ARCHIVE);
+    con_retained->changed = con_retained_changed;
+    con_completionPopup = Cvar_Get("con_completionPopup", "1", CVAR_ARCHIVE);
+    con_scrollSmooth = Cvar_Get("con_scrollSmooth", "1", CVAR_ARCHIVE);
+    con_scrollSmoothSpeed = Cvar_Get("con_scrollSmoothSpeed", "24", CVAR_ARCHIVE);
+    con_scrollLines = Cvar_Get("con_scrollLines", "6", CVAR_ARCHIVE);
+    con_noPrint = Cvar_Get("con_noPrint", "0", CVAR_ARCHIVE);
 
     IF_Init(&con.prompt.inputLine, 0, MAX_FIELD_TEXT - 1);
     IF_Init(&con.chatPrompt.inputLine, 0, MAX_FIELD_TEXT - 1);
@@ -499,6 +622,8 @@ void Con_Init(void)
     con.scale = 1;
     con.color = COLOR_INDEX_NONE;
     con.newline = '\r';
+    con.rawNewline = '\r';
+    con.editSelAnchor = -1;
 
     Con_CheckResize();
 
@@ -519,6 +644,9 @@ Con_Shutdown
 */
 void Con_Shutdown(void)
 {
+    if (con_retained) {
+        con_retained->changed = NULL;
+    }
     if (con_history->integer > 0) {
         Prompt_SaveHistory(&con.prompt, COM_HISTORYFILE_NAME, con_history->integer);
     }
@@ -595,13 +723,78 @@ All console printing must go through this in order to be displayed on screen
 If no console is visible, the text will appear at the top of the game window
 ================
 */
+static void Con_RawCarriageRet(void)
+{
+    consoleRawLine_t *rl = &con.raw[con.rawCurrent & CON_RAW_LINES_MASK];
+    rl->color = con.color;
+    rl->skip_notify = con.skipNotify;
+    rl->time_ms = con.skipNotify ? 0 : cls.realtime;
+    rl->seq = ++con.rawNextSeq;
+    rl->timestamp[0] = '\0';
+    if (con_timestamps && con_timestamps->integer && con_timestampsformat) {
+        Com_FormatLocalTime(rl->timestamp, sizeof(rl->timestamp), con_timestampsformat->string);
+    }
+    rl->text[0] = '\0';
+    con.rawX = 0;
+    if (con.rawCount == 0) {
+        con.rawCount = 1;
+    }
+}
+
+static void Con_RawLinefeed(void)
+{
+    if (con.rawCount > 0) {
+        con.rawCurrent++;
+    }
+    if (con.rawCount < CON_RAW_LINES) {
+        con.rawCount++;
+    }
+    if (con.scrollBack > 0) {
+        if (con_scroll && (con_scroll->integer & 2)) {
+            con.scrollBack = 0;
+            con.smoothScrollBack = 0.0f;
+        } else if (con.scrollBack < CON_RAW_LINES - 1) {
+            con.scrollBack++;
+            con.smoothScrollBack += 1.0f;
+        }
+    }
+    Con_RawCarriageRet();
+}
+
 void Con_Print(const char *txt)
 {
+    const char *raw_txt = txt;
     char *p;
     int l;
 
     if (!con.initialized)
         return;
+
+    while (*raw_txt) {
+        if (con.rawNewline) {
+            if (con.rawNewline == '\n') {
+                Con_RawLinefeed();
+            } else {
+                Con_RawCarriageRet();
+            }
+            con.rawNewline = 0;
+        }
+        if (*raw_txt == '\r' || *raw_txt == '\n') {
+            con.rawNewline = *raw_txt;
+        } else {
+            consoleRawLine_t *rl = &con.raw[con.rawCurrent & CON_RAW_LINES_MASK];
+            if (con.rawX < CON_RAW_LINEWIDTH - 1) {
+                rl->text[con.rawX++] = *raw_txt;
+                rl->text[con.rawX] = '\0';
+            }
+            if (!con.skipNotify) {
+                rl->time_ms = cls.realtime;
+                rl->skip_notify = false;
+            }
+        }
+        raw_txt++;
+    }
+    con.logGeneration++;
 
     while (*txt) {
         if (con.newline) {
@@ -844,6 +1037,9 @@ static void Con_DrawNotify(void)
         return;
     }
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) {
+        return;
+    }
+    if (con_noPrint && con_noPrint->integer) {
         return;
     }
     if (con.currentHeight) {
@@ -1101,6 +1297,37 @@ static void Con_DrawSolidConsole(void)
 
 //=============================================================================
 
+static void Con_UpdateSmoothScroll(void)
+{
+    int max_back = max(0, con.rawCount - 1);
+    if (con.scrollBack < 0)
+        con.scrollBack = 0;
+    if (con.scrollBack > max_back)
+        con.scrollBack = max_back;
+
+    if (!con_scrollSmooth || !con_scrollSmooth->integer || cls.frametime <= 0.0f) {
+        con.smoothScrollBack = (float)con.scrollBack;
+        return;
+    }
+
+    float target = (float)con.scrollBack;
+    float diff = target - con.smoothScrollBack;
+    float adiff = fabsf(diff);
+    if (adiff < 0.005f) {
+        con.smoothScrollBack = target;
+        return;
+    }
+
+    float min_speed = con_scrollSmoothSpeed ? Cvar_ClampValue(con_scrollSmoothSpeed, 1.0f, 96.0f) : 24.0f;
+    float speed = max(min_speed, adiff * 14.0f);
+    float step = speed * cls.frametime;
+    if (step >= adiff) {
+        con.smoothScrollBack = target;
+    } else {
+        con.smoothScrollBack += (diff > 0.0f) ? step : -step;
+    }
+}
+
 /*
 ==================
 Con_RunConsole
@@ -1110,6 +1337,8 @@ Scroll it up or down
 */
 void Con_RunConsole(void)
 {
+    Con_UpdateSmoothScroll();
+
     if (cls.disable_screen) {
         con.destHeight = con.currentHeight = 0;
         return;
@@ -1130,7 +1359,12 @@ void Con_RunConsole(void)
 
 // decide on the height of the console
     if (cls.key_dest & KEY_CONSOLE) {
-        con.destHeight = Cvar_ClampValue(con_height, 0.1f, 1);
+        float h = Cvar_ClampValue(con_height, 0.1f, 1.0f);
+        if (con.reducedHeight) {
+            h = min(h, 0.25f);
+            if (h < 0.18f) h = 0.18f;
+        }
+        con.destHeight = h;
     } else {
         con.destHeight = 0;             // none visible
     }
@@ -1145,12 +1379,15 @@ void Con_RunConsole(void)
 
 /*
 ==================
-SCR_DrawConsole
+Con_DrawConsole
 ==================
 */
 void Con_DrawConsole(void)
 {
     if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE) && con.currentHeight <= 0.0f) {
+        return;
+    }
+    if (Con_IsRetainedWanted() && UI_Modern_ConsoleDraw(cls.realtime)) {
         return;
     }
     R_SetScale(con.scale);
@@ -1159,6 +1396,339 @@ void Con_DrawConsole(void)
         Con_DrawNotify();
     }
     R_SetScale(1.0f);
+}
+
+/*
+==============================================================================
+
+            RETAINED CONSOLE BRIDGE & EDIT-LINE SELECTION HELPERS
+
+==============================================================================
+*/
+
+bool Con_IsRetainedWanted(void)
+{
+    if (!con.initialized)
+        return false;
+    if (!con_retained || !con_retained->integer)
+        return false;
+    return UI_Modern_Enabled();
+}
+
+bool Con_WantsPointer(void)
+{
+    return (cls.key_dest & KEY_CONSOLE) != 0 && Con_IsRetainedWanted() && UI_Modern_ConsoleIsActive();
+}
+
+bool Con_HandleEscape(void)
+{
+    if (Con_IsRetainedWanted() && UI_Modern_ConsoleHandleEscape()) {
+        return true;
+    }
+    return false;
+}
+
+void Con_MouseMoveEvent(int x, int y)
+{
+    if (Con_IsRetainedWanted()) {
+        UI_Modern_ConsoleMouseMove(x, y);
+    }
+}
+
+void Con_MouseLeaveEvent(void)
+{
+    if (Con_IsRetainedWanted()) {
+        UI_Modern_ConsoleMouseLeave();
+    }
+}
+
+bool Con_MouseButtonEvent(int key, bool down)
+{
+    if (Con_IsRetainedWanted()) {
+        return UI_Modern_ConsoleKeyEvent(key, down);
+    }
+    return false;
+}
+
+static void Con_GetEditSelectionRange(int *out_start, int *out_end)
+{
+    int cur = (int)con.prompt.inputLine.cursorPos;
+    int len = (int)strlen(con.prompt.inputLine.text);
+    if (cur > len) cur = len;
+    if (con.editSelAnchor < 0 || con.editSelAnchor == cur) {
+        *out_start = cur;
+        *out_end = cur;
+        return;
+    }
+    int anc = Q_clip(con.editSelAnchor, 0, len);
+    *out_start = min(anc, cur);
+    *out_end = max(anc, cur);
+}
+
+static bool Con_DeleteEditSelection(void)
+{
+    int s = 0, e = 0;
+    Con_GetEditSelectionRange(&s, &e);
+    if (s >= e) {
+        con.editSelAnchor = -1;
+        return false;
+    }
+    inputField_t *f = &con.prompt.inputLine;
+    int len = (int)strlen(f->text);
+    memmove(f->text + s, f->text + e, (size_t)(len - e + 1));
+    f->cursorPos = (size_t)s;
+    con.editSelAnchor = -1;
+    Prompt_ClearState(&con.prompt);
+    return true;
+}
+
+void Con_GetRetainedState(con_retained_state_t *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+
+    int sel_s = 0, sel_e = 0;
+    Con_GetEditSelectionRange(&sel_s, &sel_e);
+
+    out->text = con.prompt.inputLine.text;
+    out->cursor_pos = (int)con.prompt.inputLine.cursorPos;
+    out->sel_start = sel_s;
+    out->sel_end = sel_e;
+    out->overstrike = Key_GetOverstrikeMode();
+    out->remote_mode = (con.mode == CON_REMOTE);
+    out->open = (cls.key_dest & KEY_CONSOLE) != 0;
+    out->current_height = con.currentHeight;
+    out->dest_height = con.destHeight;
+    out->smooth_display = con.smoothScrollBack;
+    out->display_line = con.scrollBack;
+    out->total_lines = con.rawCount;
+    out->log_generation = con.logGeneration;
+    out->alpha = con_alpha ? Cvar_ClampValue(con_alpha, 0.25f, 1.0f) : 0.94f;
+    out->show_version = (!con_version || con_version->integer != 0);
+    out->no_print = (con_noPrint && con_noPrint->integer != 0);
+    out->completion_popup = (!con_completionPopup || con_completionPopup->integer != 0);
+    out->scroll_smooth = (!con_scrollSmooth || con_scrollSmooth->integer != 0);
+    out->scroll_smooth_speed = con_scrollSmoothSpeed ? Cvar_ClampValue(con_scrollSmoothSpeed, 1.0f, 96.0f) : 24.0f;
+    out->scroll_lines = con_scrollLines ? Cvar_ClampInteger(con_scrollLines, 1, 64) : 6;
+
+    Q_strlcpy(out->version_str, APP_VERSION, sizeof(out->version_str));
+    if (con_clock && con_clock->integer) {
+        Com_Time_m(out->clock_str, sizeof(out->clock_str));
+    }
+
+    if (cls.download.current) {
+        char pos[16];
+        const char *name = strrchr(cls.download.current->path, '/');
+        name = name ? (name + 1) : cls.download.current->path;
+        Com_FormatSizeLong(pos, sizeof(pos), cls.download.position);
+        out->has_download = true;
+        out->download_percent = Q_clip(cls.download.percent, 0, 100);
+        Q_snprintf(out->status_line, sizeof(out->status_line), "Downloading %s: %d%% (%s)",
+                   name, out->download_percent, pos);
+    } else if (cls.state == ca_loading) {
+        const char *stage = NULL;
+        switch (con.loadstate) {
+        case LOAD_MAP:      stage = cl.configstrings[cl.csr.models + 1]; break;
+        case LOAD_MODELS:   stage = "models"; break;
+        case LOAD_IMAGES:   stage = "images"; break;
+        case LOAD_CLIENTS:  stage = "clients"; break;
+        case LOAD_SOUNDS:   stage = "sounds"; break;
+        default:            break;
+        }
+        if (stage && stage[0]) {
+            Q_snprintf(out->status_line, sizeof(out->status_line), "Loading %s...", stage);
+        }
+    }
+}
+
+int Con_GetRawLineCount(void)
+{
+    return con.rawCount;
+}
+
+bool Con_GetRawLine(int index_from_oldest, con_raw_line_view_t *out)
+{
+    if (!out || index_from_oldest < 0 || index_from_oldest >= con.rawCount)
+        return false;
+
+    int oldest = con.rawCurrent - con.rawCount + 1;
+    int idx = (oldest + index_from_oldest) & CON_RAW_LINES_MASK;
+    const consoleRawLine_t *rl = &con.raw[idx];
+    out->text = rl->text;
+    out->timestamp = rl->timestamp;
+    out->color = rl->color;
+    out->seq = rl->seq;
+    out->notify_alpha = 0.0f;
+    return true;
+}
+
+int Con_GetNotifyLines(con_raw_line_view_t *out, int max_lines)
+{
+    if (!out || max_lines <= 0)
+        return 0;
+    if (cls.state != ca_active || (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) || con.currentHeight > 0.0f)
+        return 0;
+    if (con_noPrint && con_noPrint->integer)
+        return 0;
+
+    int limit = con_notifylines ? Q_clip(con_notifylines->integer, 0, min(max_lines, CON_TIMES)) : min(max_lines, 4);
+    if (limit <= 0 || con.rawCount <= 0)
+        return 0;
+
+    int start = max(0, con.rawCount - limit);
+    int emitted = 0;
+    for (int i = start; i < con.rawCount && emitted < limit; ++i) {
+        int oldest = con.rawCurrent - con.rawCount + 1;
+        const consoleRawLine_t *rl = &con.raw[(oldest + i) & CON_RAW_LINES_MASK];
+        if (rl->skip_notify || rl->time_ms == 0 || !rl->text[0])
+            continue;
+        float alpha = SCR_FadeAlpha(rl->time_ms, con_notifytime ? (unsigned)con_notifytime->integer : 3000u, 300u);
+        if (alpha <= 0.0f)
+            continue;
+        if (emitted > 0 || i != con.rawCount - 1)
+            alpha = 1.0f;
+        out[emitted].text = rl->text;
+        out[emitted].timestamp = "";
+        out[emitted].color = rl->color;
+        out[emitted].seq = rl->seq;
+        out[emitted].notify_alpha = alpha;
+        emitted++;
+    }
+    return emitted;
+}
+
+static void Con_InteractiveMode(void);
+
+void Con_SetEditState(const char *text, int cursor_pos, int sel_anchor)
+{
+    inputField_t *f = &con.prompt.inputLine;
+    if (text) {
+        Q_strlcpy(f->text, text, f->maxChars + 1);
+    }
+    int len = (int)strlen(f->text);
+    int max_cur = max(0, (int)f->maxChars - 1);
+    f->cursorPos = (size_t)Q_clip(cursor_pos, 0, min(len, max_cur));
+    con.editSelAnchor = (sel_anchor >= 0) ? Q_clip(sel_anchor, 0, len) : -1;
+    Prompt_ClearState(&con.prompt);
+    Con_InteractiveMode();
+}
+
+void Con_ScrollBy(int delta_lines)
+{
+    /* delta_lines < 0 scrolls up (older); delta_lines > 0 scrolls down (newer) */
+    int max_back = max(0, con.rawCount - 1);
+    con.scrollBack = Q_clip(con.scrollBack - delta_lines, 0, max_back);
+    if (!con_scrollSmooth || !con_scrollSmooth->integer) {
+        con.smoothScrollBack = (float)con.scrollBack;
+    }
+
+    con.display += delta_lines;
+    if (con.display > con.current)
+        con.display = con.current;
+    Con_CheckTop();
+}
+
+void Con_ScrollToFraction(float frac, int visible_rows)
+{
+    frac = Q_clipf(frac, 0.0f, 1.0f);
+    int max_back = max(0, con.rawCount - max(1, visible_rows));
+    int back = Q_rint((1.0f - frac) * (float)max_back);
+    con.scrollBack = Q_clip(back, 0, max_back);
+    con.smoothScrollBack = (float)con.scrollBack;
+
+    int top = max(0, con.current - CON_TOTALLINES + 1);
+    con.display = top + Q_rint(frac * (float)(con.current - top));
+    if (con.display > con.current)
+        con.display = con.current;
+    Con_CheckTop();
+}
+
+void Con_ScrollToEdge(bool to_bottom)
+{
+    if (to_bottom) {
+        con.scrollBack = 0;
+        con.display = con.current;
+    } else {
+        con.scrollBack = max(0, con.rawCount - 1);
+        con.display = 0;
+        Con_CheckTop();
+    }
+    if (!con_scrollSmooth || !con_scrollSmooth->integer) {
+        con.smoothScrollBack = (float)con.scrollBack;
+    }
+}
+
+void Con_ClearLog(void)
+{
+    Con_Clear_f();
+}
+
+void Con_InsertTextAtCaret(const char *text)
+{
+    if (!text || !*text)
+        return;
+    Con_DeleteEditSelection();
+    while (*text) {
+        unsigned char c = (unsigned char)*text++;
+        if (c == '\r' || c == '\n' || c == '\t')
+            c = ' ';
+        if (c >= 32 && c < 127) {
+            IF_CharEvent(&con.prompt.inputLine, (int)c);
+        }
+    }
+    Prompt_ClearState(&con.prompt);
+    Con_InteractiveMode();
+}
+
+void Con_CopyEditSelection(void)
+{
+    if (!vid || !vid->set_clipboard_data)
+        return;
+    int s = 0, e = 0;
+    Con_GetEditSelectionRange(&s, &e);
+    if (s < e) {
+        char buf[MAX_FIELD_TEXT];
+        int n = min(e - s, (int)sizeof(buf) - 1);
+        memcpy(buf, con.prompt.inputLine.text + s, (size_t)n);
+        buf[n] = '\0';
+        vid->set_clipboard_data(buf);
+    } else if (con.prompt.inputLine.text[0]) {
+        vid->set_clipboard_data(con.prompt.inputLine.text);
+    }
+}
+
+void Con_CutEditSelection(void)
+{
+    int s = 0, e = 0;
+    Con_GetEditSelectionRange(&s, &e);
+    if (s < e) {
+        Con_CopyEditSelection();
+        Con_DeleteEditSelection();
+        Con_InteractiveMode();
+    }
+}
+
+void Con_SelectAllEditLine(void)
+{
+    int len = (int)strlen(con.prompt.inputLine.text);
+    if (len > 0) {
+        con.editSelAnchor = 0;
+        con.prompt.inputLine.cursorPos = (size_t)min(len, (int)con.prompt.inputLine.maxChars - 1);
+    } else {
+        con.editSelAnchor = -1;
+    }
+}
+
+void Con_HistoryStep(int dir)
+{
+    con.editSelAnchor = -1;
+    if (dir < 0) {
+        Prompt_HistoryUp(&con.prompt);
+    } else {
+        Prompt_HistoryDown(&con.prompt);
+    }
+    Con_InteractiveMode();
 }
 
 
@@ -1187,6 +1757,8 @@ static void Con_Action(void)
 {
     const char *cmd = Prompt_Action(&con.prompt);
 
+    con.editSelAnchor = -1;
+    Con_ScrollToEdge(true);
     Con_InteractiveMode();
 
     if (!cmd) {
@@ -1222,6 +1794,11 @@ static void Con_Action(void)
     }
 }
 
+void Con_SubmitEditLine(void)
+{
+    Con_Action();
+}
+
 static void Con_Paste(char *(*func)(void))
 {
     char *cbd, *s;
@@ -1231,6 +1808,8 @@ static void Con_Paste(char *(*func)(void))
     if (!func || !(cbd = func())) {
         return;
     }
+
+    Con_DeleteEditSelection();
 
     s = cbd;
     while (*s) {
@@ -1255,6 +1834,14 @@ static void Con_Paste(char *(*func)(void))
     }
 
     Z_Free(cbd);
+}
+
+bool Con_PasteClipboard(void)
+{
+    if (!vid || !vid->get_clipboard_data)
+        return false;
+    Con_Paste(vid->get_clipboard_data);
+    return true;
 }
 
 // console lines are not necessarily NUL-terminated
@@ -1316,8 +1903,29 @@ Interactive line editing and console scrollback
 */
 void Key_Console(int key)
 {
+    // Give the retained console first chance at completion popup navigation,
+    // ghost-text acceptance, and scrollback-selection clipboard copy.
+    if (Con_IsRetainedWanted() && UI_Modern_ConsoleKeyEvent(key, true)) {
+        return;
+    }
+
     if (key == 'l' && Key_IsDown(K_CTRL)) {
         Con_Clear_f();
+        return;
+    }
+
+    if (key == 'a' && Key_IsDown(K_CTRL)) {
+        Con_SelectAllEditLine();
+        return;
+    }
+
+    if (key == 'c' && Key_IsDown(K_CTRL)) {
+        Con_CopyEditSelection();
+        return;
+    }
+
+    if (key == 'x' && Key_IsDown(K_CTRL)) {
+        Con_CutEditSelection();
         return;
     }
 
@@ -1344,6 +1952,7 @@ void Key_Console(int key)
     }
 
     if (key == K_TAB) {
+        con.editSelAnchor = -1;
         if (con_timestamps->integer)
             Con_CheckResize();
         Prompt_CompleteCommand(&con.prompt, true);
@@ -1351,11 +1960,13 @@ void Key_Console(int key)
     }
 
     if (key == 'r' && Key_IsDown(K_CTRL)) {
+        con.editSelAnchor = -1;
         Prompt_CompleteHistory(&con.prompt, false);
         goto scroll;
     }
 
     if (key == 's' && Key_IsDown(K_CTRL)) {
+        con.editSelAnchor = -1;
         Prompt_CompleteHistory(&con.prompt, true);
         goto scroll;
     }
@@ -1371,49 +1982,78 @@ void Key_Console(int key)
     }
 
     if (key == K_UPARROW || (key == 'p' && Key_IsDown(K_CTRL))) {
+        con.editSelAnchor = -1;
         Prompt_HistoryUp(&con.prompt);
         goto scroll;
     }
 
     if (key == K_DOWNARROW || (key == 'n' && Key_IsDown(K_CTRL))) {
+        con.editSelAnchor = -1;
         Prompt_HistoryDown(&con.prompt);
         goto scroll;
     }
 
     if (key == K_PGUP || key == K_MWHEELUP) {
-        if (Key_IsDown(K_CTRL)) {
-            con.display -= 6;
-        } else {
-            con.display -= 2;
-        }
-        Con_CheckTop();
+        int step = con_scrollLines ? Cvar_ClampInteger(con_scrollLines, 1, 64) : 6;
+        if (Key_IsDown(K_CTRL))
+            step = max(step * 2, 12);
+        Con_ScrollBy(-step);
         return;
     }
 
     if (key == K_PGDN || key == K_MWHEELDOWN) {
-        if (Key_IsDown(K_CTRL)) {
-            con.display += 6;
-        } else {
-            con.display += 2;
-        }
-        if (con.display > con.current) {
-            con.display = con.current;
-        }
-        return;
-    } else if (key == K_END) {
-        con.display = con.current;
+        int step = con_scrollLines ? Cvar_ClampInteger(con_scrollLines, 1, 64) : 6;
+        if (Key_IsDown(K_CTRL))
+            step = max(step * 2, 12);
+        Con_ScrollBy(step);
         return;
     }
 
     if (key == K_HOME && Key_IsDown(K_CTRL)) {
-        con.display = 0;
-        Con_CheckTop();
+        Con_ScrollToEdge(false);
         return;
     }
 
     if (key == K_END && Key_IsDown(K_CTRL)) {
-        con.display = con.current;
+        Con_ScrollToEdge(true);
         return;
+    }
+
+    // Shift-extended edit-line selection (Left, Right, Home, End, Ctrl+Left/Right)
+    if (Key_IsDown(K_SHIFT) &&
+        (key == K_LEFTARROW || key == K_RIGHTARROW || key == K_HOME || key == K_END)) {
+        if (con.editSelAnchor < 0) {
+            con.editSelAnchor = (int)con.prompt.inputLine.cursorPos;
+        }
+        if (IF_KeyEvent(&con.prompt.inputLine, key)) {
+            Prompt_ClearState(&con.prompt);
+            Con_InteractiveMode();
+        }
+        goto scroll;
+    }
+
+    // Collapse selection on unshifted Left/Right or delete selection on Backspace/Del
+    if (con.editSelAnchor >= 0) {
+        int sel_s = 0, sel_e = 0;
+        Con_GetEditSelectionRange(&sel_s, &sel_e);
+        if (sel_s < sel_e) {
+            if (key == K_BACKSPACE || key == K_DEL) {
+                Con_DeleteEditSelection();
+                Con_InteractiveMode();
+                goto scroll;
+            }
+            if (key == K_LEFTARROW && !Key_IsDown(K_CTRL)) {
+                con.prompt.inputLine.cursorPos = (size_t)sel_s;
+                con.editSelAnchor = -1;
+                goto scroll;
+            }
+            if (key == K_RIGHTARROW && !Key_IsDown(K_CTRL)) {
+                con.prompt.inputLine.cursorPos = (size_t)sel_e;
+                con.editSelAnchor = -1;
+                goto scroll;
+            }
+        }
+        con.editSelAnchor = -1;
     }
 
     if (IF_KeyEvent(&con.prompt.inputLine, key)) {
@@ -1423,14 +2063,19 @@ void Key_Console(int key)
 
 scroll:
     if (con_scroll->integer & 1) {
-        con.display = con.current;
+        Con_ScrollToEdge(true);
     }
 }
 
 void Char_Console(int key)
 {
+    Con_DeleteEditSelection();
     if (IF_CharEvent(&con.prompt.inputLine, key)) {
+        Prompt_ClearState(&con.prompt);
         Con_InteractiveMode();
+        if (Con_IsRetainedWanted()) {
+            UI_Modern_ConsoleCharEvent(key);
+        }
     }
 }
 

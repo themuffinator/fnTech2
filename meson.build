@@ -1065,6 +1065,8 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       'src/client/ui_rmlui/assets/mods.rml',
       'src/client/ui_rmlui/assets/player.rml',
       'src/client/ui_rmlui/assets/hud.rml',
+      'src/client/ui_rmlui/assets/console.rml',
+      'src/client/ui_rmlui/assets/keyboard.rml',
     )
     rmlui_assets_h = custom_target(
       'rml_assets_embed.h',
@@ -1080,7 +1082,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       rmlui_cpp_args += ['/wd4244', '/wd4305', '/wd4267', '/wd4018', '/D_CRT_SECURE_NO_WARNINGS']
     endif
     rmlui_runtime_lib = static_library('fntech2_rmlui',
-      ['src/client/ui_rmlui/rml_runtime.cpp', rmlui_assets_h],
+      ['src/client/ui_rmlui/rml_runtime.cpp', 'src/client/ui_rmlui/rml_console_osk.cpp', rmlui_assets_h],
       dependencies:          [rmlui_dep],
       include_directories:   ['inc', 'src/client/ui_rmlui', 'version'],
       gnu_symbol_visibility: 'hidden',

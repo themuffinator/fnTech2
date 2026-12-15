@@ -107,6 +107,7 @@ typedef struct {
     bool (*get_mouse_motion)(int *dx, int *dy);
     bool (*get_native_window)(vid_native_window_t *out);
     bool (*is_headless)(void);
+    bool (*has_screen_keyboard_support)(void);
 
     bool native_text_input;
 } vid_driver_t;

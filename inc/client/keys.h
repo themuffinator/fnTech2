@@ -217,9 +217,18 @@ typedef enum {
     KEY_MENU    = BIT(2)
 } keydest_t;
 
+typedef enum {
+    IN_LAST_INPUT_KBM = 0,
+    IN_LAST_INPUT_CONTROLLER = 1,
+    IN_LAST_INPUT_TOUCH = 2
+} in_last_input_t;
+
 typedef bool (*keywaitcb_t)(void *arg, int key);
 
 void    Key_Init(void);
+
+void            Key_SetLastInputDevice(in_last_input_t kind);
+in_last_input_t Key_GetLastInputDevice(void);
 
 void    Key_Event(unsigned key, bool down, unsigned time);
 void    Key_Event2(unsigned key, bool down, unsigned time);

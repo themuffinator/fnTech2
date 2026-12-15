@@ -1,0 +1,133 @@
+<rml>
+<head>
+    <title>fnTech2 Console</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body class="con-body">
+<div id="con-root" class="con-root">
+    <!-- Top-of-screen translucent notify bands when console is closed -->
+    <div id="con-notify-wrap" class="con-notify-wrap hidden">
+        <div id="con-notify-0" class="con-notify-band hidden"></div>
+        <div id="con-notify-1" class="con-notify-band hidden"></div>
+        <div id="con-notify-2" class="con-notify-band hidden"></div>
+        <div id="con-notify-3" class="con-notify-band hidden"></div>
+    </div>
+
+    <!-- Pull-down retained console panel -->
+    <div id="con-panel" class="con-panel hidden">
+        <div id="con-titlebar" class="con-titlebar">
+            <div class="con-title-left">
+                <div class="con-title-marker"></div>
+                <div class="con-title-text">CONSOLE</div>
+                <div id="con-profile-pill" class="con-pill">Q2</div>
+                <div id="con-mode-pill" class="con-pill con-pill-remote hidden">RCON</div>
+            </div>
+            <div class="con-title-right">
+                <div id="con-clock" class="con-clock hidden"></div>
+                <div id="con-version" class="con-version">fnTech2</div>
+            </div>
+        </div>
+
+        <div id="con-log-area" class="con-log-area">
+            <div id="con-log-viewport" class="con-log-viewport">
+                <div id="con-log-rows" class="con-log-rows">
+                    <div id="con-row-0" class="con-log-row"><div id="con-sel-0" class="con-row-sel hidden"></div><span id="con-r0s0" class="con-seg"></span><span id="con-r0s1" class="con-seg"></span><span id="con-r0s2" class="con-seg"></span><span id="con-r0s3" class="con-seg"></span></div>
+                    <div id="con-row-1" class="con-log-row"><div id="con-sel-1" class="con-row-sel hidden"></div><span id="con-r1s0" class="con-seg"></span><span id="con-r1s1" class="con-seg"></span><span id="con-r1s2" class="con-seg"></span><span id="con-r1s3" class="con-seg"></span></div>
+                    <div id="con-row-2" class="con-log-row"><div id="con-sel-2" class="con-row-sel hidden"></div><span id="con-r2s0" class="con-seg"></span><span id="con-r2s1" class="con-seg"></span><span id="con-r2s2" class="con-seg"></span><span id="con-r2s3" class="con-seg"></span></div>
+                    <div id="con-row-3" class="con-log-row"><div id="con-sel-3" class="con-row-sel hidden"></div><span id="con-r3s0" class="con-seg"></span><span id="con-r3s1" class="con-seg"></span><span id="con-r3s2" class="con-seg"></span><span id="con-r3s3" class="con-seg"></span></div>
+                    <div id="con-row-4" class="con-log-row"><div id="con-sel-4" class="con-row-sel hidden"></div><span id="con-r4s0" class="con-seg"></span><span id="con-r4s1" class="con-seg"></span><span id="con-r4s2" class="con-seg"></span><span id="con-r4s3" class="con-seg"></span></div>
+                    <div id="con-row-5" class="con-log-row"><div id="con-sel-5" class="con-row-sel hidden"></div><span id="con-r5s0" class="con-seg"></span><span id="con-r5s1" class="con-seg"></span><span id="con-r5s2" class="con-seg"></span><span id="con-r5s3" class="con-seg"></span></div>
+                    <div id="con-row-6" class="con-log-row"><div id="con-sel-6" class="con-row-sel hidden"></div><span id="con-r6s0" class="con-seg"></span><span id="con-r6s1" class="con-seg"></span><span id="con-r6s2" class="con-seg"></span><span id="con-r6s3" class="con-seg"></span></div>
+                    <div id="con-row-7" class="con-log-row"><div id="con-sel-7" class="con-row-sel hidden"></div><span id="con-r7s0" class="con-seg"></span><span id="con-r7s1" class="con-seg"></span><span id="con-r7s2" class="con-seg"></span><span id="con-r7s3" class="con-seg"></span></div>
+                    <div id="con-row-8" class="con-log-row"><div id="con-sel-8" class="con-row-sel hidden"></div><span id="con-r8s0" class="con-seg"></span><span id="con-r8s1" class="con-seg"></span><span id="con-r8s2" class="con-seg"></span><span id="con-r8s3" class="con-seg"></span></div>
+                    <div id="con-row-9" class="con-log-row"><div id="con-sel-9" class="con-row-sel hidden"></div><span id="con-r9s0" class="con-seg"></span><span id="con-r9s1" class="con-seg"></span><span id="con-r9s2" class="con-seg"></span><span id="con-r9s3" class="con-seg"></span></div>
+                    <div id="con-row-10" class="con-log-row"><div id="con-sel-10" class="con-row-sel hidden"></div><span id="con-r10s0" class="con-seg"></span><span id="con-r10s1" class="con-seg"></span><span id="con-r10s2" class="con-seg"></span><span id="con-r10s3" class="con-seg"></span></div>
+                    <div id="con-row-11" class="con-log-row"><div id="con-sel-11" class="con-row-sel hidden"></div><span id="con-r11s0" class="con-seg"></span><span id="con-r11s1" class="con-seg"></span><span id="con-r11s2" class="con-seg"></span><span id="con-r11s3" class="con-seg"></span></div>
+                    <div id="con-row-12" class="con-log-row"><div id="con-sel-12" class="con-row-sel hidden"></div><span id="con-r12s0" class="con-seg"></span><span id="con-r12s1" class="con-seg"></span><span id="con-r12s2" class="con-seg"></span><span id="con-r12s3" class="con-seg"></span></div>
+                    <div id="con-row-13" class="con-log-row"><div id="con-sel-13" class="con-row-sel hidden"></div><span id="con-r13s0" class="con-seg"></span><span id="con-r13s1" class="con-seg"></span><span id="con-r13s2" class="con-seg"></span><span id="con-r13s3" class="con-seg"></span></div>
+                    <div id="con-row-14" class="con-log-row"><div id="con-sel-14" class="con-row-sel hidden"></div><span id="con-r14s0" class="con-seg"></span><span id="con-r14s1" class="con-seg"></span><span id="con-r14s2" class="con-seg"></span><span id="con-r14s3" class="con-seg"></span></div>
+                    <div id="con-row-15" class="con-log-row"><div id="con-sel-15" class="con-row-sel hidden"></div><span id="con-r15s0" class="con-seg"></span><span id="con-r15s1" class="con-seg"></span><span id="con-r15s2" class="con-seg"></span><span id="con-r15s3" class="con-seg"></span></div>
+                    <div id="con-row-16" class="con-log-row"><div id="con-sel-16" class="con-row-sel hidden"></div><span id="con-r16s0" class="con-seg"></span><span id="con-r16s1" class="con-seg"></span><span id="con-r16s2" class="con-seg"></span><span id="con-r16s3" class="con-seg"></span></div>
+                    <div id="con-row-17" class="con-log-row"><div id="con-sel-17" class="con-row-sel hidden"></div><span id="con-r17s0" class="con-seg"></span><span id="con-r17s1" class="con-seg"></span><span id="con-r17s2" class="con-seg"></span><span id="con-r17s3" class="con-seg"></span></div>
+                    <div id="con-row-18" class="con-log-row"><div id="con-sel-18" class="con-row-sel hidden"></div><span id="con-r18s0" class="con-seg"></span><span id="con-r18s1" class="con-seg"></span><span id="con-r18s2" class="con-seg"></span><span id="con-r18s3" class="con-seg"></span></div>
+                    <div id="con-row-19" class="con-log-row"><div id="con-sel-19" class="con-row-sel hidden"></div><span id="con-r19s0" class="con-seg"></span><span id="con-r19s1" class="con-seg"></span><span id="con-r19s2" class="con-seg"></span><span id="con-r19s3" class="con-seg"></span></div>
+                    <div id="con-row-20" class="con-log-row"><div id="con-sel-20" class="con-row-sel hidden"></div><span id="con-r20s0" class="con-seg"></span><span id="con-r20s1" class="con-seg"></span><span id="con-r20s2" class="con-seg"></span><span id="con-r20s3" class="con-seg"></span></div>
+                    <div id="con-row-21" class="con-log-row"><div id="con-sel-21" class="con-row-sel hidden"></div><span id="con-r21s0" class="con-seg"></span><span id="con-r21s1" class="con-seg"></span><span id="con-r21s2" class="con-seg"></span><span id="con-r21s3" class="con-seg"></span></div>
+                    <div id="con-row-22" class="con-log-row"><div id="con-sel-22" class="con-row-sel hidden"></div><span id="con-r22s0" class="con-seg"></span><span id="con-r22s1" class="con-seg"></span><span id="con-r22s2" class="con-seg"></span><span id="con-r22s3" class="con-seg"></span></div>
+                    <div id="con-row-23" class="con-log-row"><div id="con-sel-23" class="con-row-sel hidden"></div><span id="con-r23s0" class="con-seg"></span><span id="con-r23s1" class="con-seg"></span><span id="con-r23s2" class="con-seg"></span><span id="con-r23s3" class="con-seg"></span></div>
+                    <div id="con-row-24" class="con-log-row"><div id="con-sel-24" class="con-row-sel hidden"></div><span id="con-r24s0" class="con-seg"></span><span id="con-r24s1" class="con-seg"></span><span id="con-r24s2" class="con-seg"></span><span id="con-r24s3" class="con-seg"></span></div>
+                    <div id="con-row-25" class="con-log-row"><div id="con-sel-25" class="con-row-sel hidden"></div><span id="con-r25s0" class="con-seg"></span><span id="con-r25s1" class="con-seg"></span><span id="con-r25s2" class="con-seg"></span><span id="con-r25s3" class="con-seg"></span></div>
+                    <div id="con-row-26" class="con-log-row"><div id="con-sel-26" class="con-row-sel hidden"></div><span id="con-r26s0" class="con-seg"></span><span id="con-r26s1" class="con-seg"></span><span id="con-r26s2" class="con-seg"></span><span id="con-r26s3" class="con-seg"></span></div>
+                    <div id="con-row-27" class="con-log-row"><div id="con-sel-27" class="con-row-sel hidden"></div><span id="con-r27s0" class="con-seg"></span><span id="con-r27s1" class="con-seg"></span><span id="con-r27s2" class="con-seg"></span><span id="con-r27s3" class="con-seg"></span></div>
+                    <div id="con-row-28" class="con-log-row"><div id="con-sel-28" class="con-row-sel hidden"></div><span id="con-r28s0" class="con-seg"></span><span id="con-r28s1" class="con-seg"></span><span id="con-r28s2" class="con-seg"></span><span id="con-r28s3" class="con-seg"></span></div>
+                    <div id="con-row-29" class="con-log-row"><div id="con-sel-29" class="con-row-sel hidden"></div><span id="con-r29s0" class="con-seg"></span><span id="con-r29s1" class="con-seg"></span><span id="con-r29s2" class="con-seg"></span><span id="con-r29s3" class="con-seg"></span></div>
+                    <div id="con-row-30" class="con-log-row"><div id="con-sel-30" class="con-row-sel hidden"></div><span id="con-r30s0" class="con-seg"></span><span id="con-r30s1" class="con-seg"></span><span id="con-r30s2" class="con-seg"></span><span id="con-r30s3" class="con-seg"></span></div>
+                    <div id="con-row-31" class="con-log-row"><div id="con-sel-31" class="con-row-sel hidden"></div><span id="con-r31s0" class="con-seg"></span><span id="con-r31s1" class="con-seg"></span><span id="con-r31s2" class="con-seg"></span><span id="con-r31s3" class="con-seg"></span></div>
+                    <div id="con-row-32" class="con-log-row"><div id="con-sel-32" class="con-row-sel hidden"></div><span id="con-r32s0" class="con-seg"></span><span id="con-r32s1" class="con-seg"></span><span id="con-r32s2" class="con-seg"></span><span id="con-r32s3" class="con-seg"></span></div>
+                    <div id="con-row-33" class="con-log-row"><div id="con-sel-33" class="con-row-sel hidden"></div><span id="con-r33s0" class="con-seg"></span><span id="con-r33s1" class="con-seg"></span><span id="con-r33s2" class="con-seg"></span><span id="con-r33s3" class="con-seg"></span></div>
+                    <div id="con-row-34" class="con-log-row"><div id="con-sel-34" class="con-row-sel hidden"></div><span id="con-r34s0" class="con-seg"></span><span id="con-r34s1" class="con-seg"></span><span id="con-r34s2" class="con-seg"></span><span id="con-r34s3" class="con-seg"></span></div>
+                    <div id="con-row-35" class="con-log-row"><div id="con-sel-35" class="con-row-sel hidden"></div><span id="con-r35s0" class="con-seg"></span><span id="con-r35s1" class="con-seg"></span><span id="con-r35s2" class="con-seg"></span><span id="con-r35s3" class="con-seg"></span></div>
+                    <div id="con-row-36" class="con-log-row"><div id="con-sel-36" class="con-row-sel hidden"></div><span id="con-r36s0" class="con-seg"></span><span id="con-r36s1" class="con-seg"></span><span id="con-r36s2" class="con-seg"></span><span id="con-r36s3" class="con-seg"></span></div>
+                    <div id="con-row-37" class="con-log-row"><div id="con-sel-37" class="con-row-sel hidden"></div><span id="con-r37s0" class="con-seg"></span><span id="con-r37s1" class="con-seg"></span><span id="con-r37s2" class="con-seg"></span><span id="con-r37s3" class="con-seg"></span></div>
+                    <div id="con-row-38" class="con-log-row"><div id="con-sel-38" class="con-row-sel hidden"></div><span id="con-r38s0" class="con-seg"></span><span id="con-r38s1" class="con-seg"></span><span id="con-r38s2" class="con-seg"></span><span id="con-r38s3" class="con-seg"></span></div>
+                    <div id="con-row-39" class="con-log-row"><div id="con-sel-39" class="con-row-sel hidden"></div><span id="con-r39s0" class="con-seg"></span><span id="con-r39s1" class="con-seg"></span><span id="con-r39s2" class="con-seg"></span><span id="con-r39s3" class="con-seg"></span></div>
+                    <div id="con-row-40" class="con-log-row"><div id="con-sel-40" class="con-row-sel hidden"></div><span id="con-r40s0" class="con-seg"></span><span id="con-r40s1" class="con-seg"></span><span id="con-r40s2" class="con-seg"></span><span id="con-r40s3" class="con-seg"></span></div>
+                    <div id="con-row-41" class="con-log-row"><div id="con-sel-41" class="con-row-sel hidden"></div><span id="con-r41s0" class="con-seg"></span><span id="con-r41s1" class="con-seg"></span><span id="con-r41s2" class="con-seg"></span><span id="con-r41s3" class="con-seg"></span></div>
+                    <div id="con-row-42" class="con-log-row"><div id="con-sel-42" class="con-row-sel hidden"></div><span id="con-r42s0" class="con-seg"></span><span id="con-r42s1" class="con-seg"></span><span id="con-r42s2" class="con-seg"></span><span id="con-r42s3" class="con-seg"></span></div>
+                    <div id="con-row-43" class="con-log-row"><div id="con-sel-43" class="con-row-sel hidden"></div><span id="con-r43s0" class="con-seg"></span><span id="con-r43s1" class="con-seg"></span><span id="con-r43s2" class="con-seg"></span><span id="con-r43s3" class="con-seg"></span></div>
+                </div>
+                <div id="con-scroll-pill" class="con-scroll-pill hidden"></div>
+            </div>
+            <div id="con-scrollbar-track" class="con-scrollbar-track">
+                <div id="con-scrollbar-thumb" class="con-scrollbar-thumb"></div>
+            </div>
+        </div>
+
+        <div id="con-status-bar" class="con-status-bar hidden">
+            <div id="con-status-fill" class="con-status-fill"></div>
+            <div id="con-status-text" class="con-status-text"></div>
+        </div>
+
+        <div id="con-edit-bar" class="con-edit-bar">
+            <div id="con-edit-trough" class="con-edit-trough">
+                <div id="con-prompt-chevron" class="con-prompt-chevron">&gt;</div>
+                <div id="con-edit-field" class="con-edit-field"><div id="con-edit-sel" class="con-edit-sel hidden"></div><span id="con-edit-text" class="con-edit-text"></span><span id="con-edit-ghost" class="con-edit-ghost"></span><div id="con-edit-caret" class="con-edit-caret"></div></div>
+            </div>
+            <div id="con-kb-btn" class="con-kb-btn"><span>KB</span></div>
+        </div>
+
+        <!-- Floating completion popup card anchored above the active token -->
+        <div id="con-comp-card" class="con-comp-card hidden">
+            <div class="con-comp-body">
+                <div id="con-comp-list" class="con-comp-list">
+                    <div id="con-comp-row-0" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm0p0" class="con-cm-n"></span><span id="con-cm0p1" class="con-cm-h"></span><span id="con-cm0p2" class="con-cm-n"></span><span id="con-cm0p3" class="con-cm-h"></span><span id="con-cm0p4" class="con-cm-n"></span></div><div id="con-cv0" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-1" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm1p0" class="con-cm-n"></span><span id="con-cm1p1" class="con-cm-h"></span><span id="con-cm1p2" class="con-cm-n"></span><span id="con-cm1p3" class="con-cm-h"></span><span id="con-cm1p4" class="con-cm-n"></span></div><div id="con-cv1" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-2" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm2p0" class="con-cm-n"></span><span id="con-cm2p1" class="con-cm-h"></span><span id="con-cm2p2" class="con-cm-n"></span><span id="con-cm2p3" class="con-cm-h"></span><span id="con-cm2p4" class="con-cm-n"></span></div><div id="con-cv2" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-3" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm3p0" class="con-cm-n"></span><span id="con-cm3p1" class="con-cm-h"></span><span id="con-cm3p2" class="con-cm-n"></span><span id="con-cm3p3" class="con-cm-h"></span><span id="con-cm3p4" class="con-cm-n"></span></div><div id="con-cv3" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-4" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm4p0" class="con-cm-n"></span><span id="con-cm4p1" class="con-cm-h"></span><span id="con-cm4p2" class="con-cm-n"></span><span id="con-cm4p3" class="con-cm-h"></span><span id="con-cm4p4" class="con-cm-n"></span></div><div id="con-cv4" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-5" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm5p0" class="con-cm-n"></span><span id="con-cm5p1" class="con-cm-h"></span><span id="con-cm5p2" class="con-cm-n"></span><span id="con-cm5p3" class="con-cm-h"></span><span id="con-cm5p4" class="con-cm-n"></span></div><div id="con-cv5" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-6" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm6p0" class="con-cm-n"></span><span id="con-cm6p1" class="con-cm-h"></span><span id="con-cm6p2" class="con-cm-n"></span><span id="con-cm6p3" class="con-cm-h"></span><span id="con-cm6p4" class="con-cm-n"></span></div><div id="con-cv6" class="con-comp-val"></div></div>
+                    <div id="con-comp-row-7" class="con-comp-row hidden"><div class="con-comp-label"><span id="con-cm7p0" class="con-cm-n"></span><span id="con-cm7p1" class="con-cm-h"></span><span id="con-cm7p2" class="con-cm-n"></span><span id="con-cm7p3" class="con-cm-h"></span><span id="con-cm7p4" class="con-cm-n"></span></div><div id="con-cv7" class="con-comp-val"></div></div>
+                </div>
+                <div id="con-comp-scroll-track" class="con-comp-scroll-track hidden">
+                    <div id="con-comp-scroll-thumb" class="con-comp-scroll-thumb"></div>
+                </div>
+            </div>
+            <div id="con-comp-footer" class="con-comp-footer hidden">
+                <div id="con-comp-meta" class="con-comp-meta"></div>
+                <div id="con-comp-count" class="con-comp-count"></div>
+            </div>
+        </div>
+
+        <div class="con-foot-rail"></div>
+    </div>
+
+    <!-- Vector pointer overlay (fullscreen or conPointerTest) -->
+    <div id="con-pointer" class="con-pointer hidden">
+        <div id="con-pointer-arrow" class="con-pointer-arrow"></div>
+        <div id="con-pointer-ibeam" class="con-pointer-ibeam hidden"></div>
+    </div>
+</div>
+</body>
+</rml>

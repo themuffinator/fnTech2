@@ -474,6 +474,10 @@ void UI_MouseEvent(int x, int y)
     SCR_DemoBar_MouseMove(x, y);
 
     uis.mouseInWindow = IN_PointerInBounds(x, y, r_config.width, r_config.height);
+    if (Key_GetDest() & KEY_CONSOLE) {
+        Con_MouseMoveEvent(x, y);
+        return;
+    }
     if (UI_Modern_IsActive()) {
         UI_Modern_MouseEvent(x, y);
         return;
@@ -509,6 +513,7 @@ void UI_MouseEnter(void)
 void UI_MouseLeave(void)
 {
     uis.mouseInWindow = false;
+    Con_MouseLeaveEvent();
     UI_Modern_MouseLeave();
     if (!uis.mouseTracker) {
         uis.mouseCoords[0] = -1;
