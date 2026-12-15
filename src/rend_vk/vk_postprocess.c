@@ -3279,7 +3279,6 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     const cvar_t *cv_celw = Cvar_FindVar("r_celShadingWorld");
     const cvar_t *cv_mb = Cvar_FindVar("r_motionBlur");
     const cvar_t *cv_mbs = Cvar_FindVar("r_motionBlurStrength");
-    const cvar_t *cv_uw = Cvar_FindVar("r_underwater");
 
     const int cal_mode = (allow_world_postfx && cv_cal)
         ? R_HdrOutput_ClampCalibration(cv_cal->integer) : 0;
@@ -3310,7 +3309,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
             }
         }
     }
-    if (allow_world_postfx && cv_uw && cv_uw->integer > 0) {
+    if (allow_world_postfx && R_Liquids_WantsUnderwaterFX()) {
         R_Underwater_Update(submerged, uw_type, fd ? fd->frametime : 0.0f,
                             &vk_postprocess.uw_state);
     } else {

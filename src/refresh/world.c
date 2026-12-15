@@ -681,7 +681,10 @@ void GL_DrawBspModel(mmodel_t *model)
         if (gl_dynamic->integer)
             GL_PushLights(face);
 
-        if (ent_translucent || (face->drawflags & SURF_TRANS_MASK)) {
+        const bool defer_liquid = !glr.in_reflection_pass &&
+                                  (face->drawflags & SURF_WARP) &&
+                                  R_Liquids_RefractionActive(gl_warp_refraction->value);
+        if (ent_translucent || (face->drawflags & SURF_TRANS_MASK) || defer_liquid) {
             if (!glr.in_reflection_pass && model->drawframe != glr.drawframe)
                 GL_AddAlphaFace(face);
             continue;
@@ -774,7 +777,10 @@ static inline void GL_DrawNode(const mnode_t *node)
         if (gl_dynamic->integer)
             GL_PushLights(face);
 
-        if (face->drawflags & SURF_TRANS_MASK) {
+        const bool defer_liquid = !glr.in_reflection_pass &&
+                                  (face->drawflags & SURF_WARP) &&
+                                  R_Liquids_RefractionActive(gl_warp_refraction->value);
+        if ((face->drawflags & SURF_TRANS_MASK) || defer_liquid) {
             if (!glr.in_reflection_pass)
                 GL_AddAlphaFace(face);
         } else

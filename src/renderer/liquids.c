@@ -22,7 +22,18 @@ GNU General Public License for more details.
 #include <string.h>
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
+/* Primary tiered quality cvar + orthogonal user toggles */
+static cvar_t *r_liquid_quality_cv;
 static cvar_t *r_liquid_lightmaps_cv;
+static cvar_t *r_underwater_strips_cv;
+static cvar_t *r_underwater_magnitude_cv;
+static cvar_t *r_underwater_speed_cv;
+static cvar_t *r_underwater_spread_cv;
+static cvar_t *r_skipUnderWaterFX_cv;
+
+/* Legacy cvars kept non-archived/bridged so old configs never silently break
+ * or fight `r_liquid_quality` when the user switches quality tiers. */
+static cvar_t *r_liquid_cv;
 static cvar_t *r_warp_refraction_cv;
 static cvar_t *r_warp_refraction_strength_cv;
 static cvar_t *r_warp_refraction_scale_cv;
@@ -33,13 +44,28 @@ static cvar_t *r_liquid_fresnel_cv;
 static cvar_t *r_liquid_foam_cv;
 static cvar_t *r_liquid_flow_cv;
 static cvar_t *r_liquid_waves_cv;
-static cvar_t *r_liquid_cv;
 static cvar_t *r_liquidRipples_cv;
-static cvar_t *r_underwater_strips_cv;
-static cvar_t *r_underwater_magnitude_cv;
-static cvar_t *r_underwater_speed_cv;
-static cvar_t *r_underwater_spread_cv;
-static cvar_t *r_skipUnderWaterFX_cv;
+static cvar_t *r_reflectivewater_cv;
+static cvar_t *r_reflectivewater_scale_cv;
+static cvar_t *r_caustics_cv;
+static cvar_t *r_underwater_cv;
+
+static int r_lq_synced_mod = -1;
+static int r_leg_refract_mod = 0;
+static int r_leg_refract_str_mod = 0;
+static int r_leg_refract_scale_mod = 0;
+static int r_leg_refract_speed_mod = 0;
+static int r_leg_refract_disp_mod = 0;
+static int r_leg_liquid_mod = 0;
+static int r_leg_reflect_mod = 0;
+static int r_leg_caustics_mod = 0;
+static int r_leg_underwater_mod = 0;
+static int r_leg_ripples_mod = 0;
+static int r_leg_waves_mod = 0;
+static int r_leg_foam_mod = 0;
+static int r_leg_abs_mod = 0;
+static int r_leg_fresnel_mod = 0;
+static int r_leg_flow_mod = 0;
 #endif
 
 typedef struct {
@@ -51,7 +77,21 @@ typedef struct {
     float  last_entry_time;
 } r_liquid_camera_wake_t;
 
-static r_liquid_camera_wake_t r_cam_wake;
+typedef struct {
+    vec3_t origin;
+    float  radius;
+    float  strength;
+} r_liquid_pending_impulse_t;
+
+#define R_LIQUID_MAX_PENDING_IMPULSES 32
+
+static r_liquid_camera_wake_t     r_cam_wake;
+static r_liquid_ripple_sim_t      r_global_ripple_sim;
+static r_liquid_pending_impulse_t r_pending_impulses[R_LIQUID_MAX_PENDING_IMPULSES];
+static int                        r_pending_impulse_count;
+static r_liquid_volume_t          r_visible_volumes[R_LIQUID_MAX_VOLUMES];
+static int                        r_visible_volume_count;
+static byte                      *r_procedural_atlas_cache;
 
 static float r_liquids_clamp_finite(float v, float lo, float hi, float fallback)
 {
@@ -60,34 +100,207 @@ static float r_liquids_clamp_finite(float v, float lo, float hi, float fallback)
     return Q_clipf(v, lo, hi);
 }
 
+static uint32_t r_liquids_hash32(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+static float r_liquids_rand01(uint32_t *state)
+{
+    *state = (*state) * 1664525u + 1013904223u;
+    return (float)((*state >> 8) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+static float r_liquids_smoothstep(float e0, float e1, float x)
+{
+    if (e1 <= e0)
+        return x >= e1 ? 1.0f : 0.0f;
+    float t = Q_clipf((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static void r_liquids_sync_legacy_baselines(void)
+{
+    r_lq_synced_mod = r_liquid_quality_cv ? r_liquid_quality_cv->modified_count : 0;
+    r_leg_refract_mod = r_warp_refraction_cv ? r_warp_refraction_cv->modified_count : 0;
+    r_leg_refract_str_mod = r_warp_refraction_strength_cv ? r_warp_refraction_strength_cv->modified_count : 0;
+    r_leg_refract_scale_mod = r_warp_refraction_scale_cv ? r_warp_refraction_scale_cv->modified_count : 0;
+    r_leg_refract_speed_mod = r_warp_refraction_speed_cv ? r_warp_refraction_speed_cv->modified_count : 0;
+    r_leg_refract_disp_mod = r_warp_refraction_dispersion_cv ? r_warp_refraction_dispersion_cv->modified_count : 0;
+    r_leg_liquid_mod = r_liquid_cv ? r_liquid_cv->modified_count : 0;
+    r_leg_reflect_mod = r_reflectivewater_cv ? r_reflectivewater_cv->modified_count : 0;
+    r_leg_caustics_mod = r_caustics_cv ? r_caustics_cv->modified_count : 0;
+    r_leg_underwater_mod = r_underwater_cv ? r_underwater_cv->modified_count : 0;
+    r_leg_ripples_mod = r_liquidRipples_cv ? r_liquidRipples_cv->modified_count : 0;
+    r_leg_waves_mod = r_liquid_waves_cv ? r_liquid_waves_cv->modified_count : 0;
+    r_leg_foam_mod = r_liquid_foam_cv ? r_liquid_foam_cv->modified_count : 0;
+    r_leg_abs_mod = r_liquid_absorption_cv ? r_liquid_absorption_cv->modified_count : 0;
+    r_leg_fresnel_mod = r_liquid_fresnel_cv ? r_liquid_fresnel_cv->modified_count : 0;
+    r_leg_flow_mod = r_liquid_flow_cv ? r_liquid_flow_cv->modified_count : 0;
+}
+
+static void r_liquids_quality_changed(cvar_t *self)
+{
+    (void)self;
+    r_liquids_sync_legacy_baselines();
+}
+#endif
+
 void R_Liquids_Init(void)
 {
 #ifndef FNTECH2_JOBS_TEST_ONLY
+    r_liquid_quality_cv = Cvar_Get("r_liquid_quality", "2", CVAR_ARCHIVE);
+    r_liquid_quality_cv->changed = r_liquids_quality_changed;
     r_liquid_lightmaps_cv = Cvar_Get("r_liquid_lightmaps", "1", CVAR_ARCHIVE);
-    r_warp_refraction_cv = Cvar_Get("r_warp_refraction", "1", CVAR_ARCHIVE);
-    r_warp_refraction_strength_cv = Cvar_Get("r_warp_refraction_strength", "1", CVAR_ARCHIVE);
-    r_warp_refraction_scale_cv = Cvar_Get("r_warp_refraction_scale", "0.06", CVAR_ARCHIVE);
-    r_warp_refraction_speed_cv = Cvar_Get("r_warp_refraction_speed", "1", CVAR_ARCHIVE);
-    r_warp_refraction_dispersion_cv = Cvar_Get("r_warp_refraction_dispersion", "0.15", CVAR_ARCHIVE);
-    r_liquid_absorption_cv = Cvar_Get("r_liquid_absorption", "1", CVAR_ARCHIVE);
-    r_liquid_fresnel_cv = Cvar_Get("r_liquid_fresnel", "1", CVAR_ARCHIVE);
-    r_liquid_foam_cv = Cvar_Get("r_liquid_foam", "0.80", CVAR_ARCHIVE);
-    r_liquid_flow_cv = Cvar_Get("r_liquid_flow", "1", CVAR_ARCHIVE);
-    r_liquid_waves_cv = Cvar_Get("r_liquid_waves", "1", CVAR_ARCHIVE);
-    r_liquid_cv = Cvar_Get("r_liquid", "0", CVAR_ARCHIVE);
-    r_liquidRipples_cv = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
+
+    /* Q2REX underwater strip-wave warp parameters */
     r_underwater_strips_cv = Cvar_Get("r_underwater_strips", "240", CVAR_ARCHIVE);
     r_underwater_magnitude_cv = Cvar_Get("r_underwater_magnitude", "6", CVAR_ARCHIVE);
     r_underwater_speed_cv = Cvar_Get("r_underwater_speed", "80", CVAR_ARCHIVE);
     r_underwater_spread_cv = Cvar_Get("r_underwater_spread", "3", CVAR_ARCHIVE);
     r_skipUnderWaterFX_cv = Cvar_Get("r_skipUnderWaterFX", "0", CVAR_ARCHIVE);
+
+    /* Legacy compatibility cvars (non-archived so fresh configs stay clean) */
+    r_liquid_cv = Cvar_Get("r_liquid", "0", 0);
+    r_warp_refraction_cv = Cvar_Get("r_warp_refraction", "1", 0);
+    r_warp_refraction_strength_cv = Cvar_Get("r_warp_refraction_strength", "1", 0);
+    r_warp_refraction_scale_cv = Cvar_Get("r_warp_refraction_scale", "0.055", 0);
+    r_warp_refraction_speed_cv = Cvar_Get("r_warp_refraction_speed", "1", 0);
+    r_warp_refraction_dispersion_cv = Cvar_Get("r_warp_refraction_dispersion", "0.035", 0);
+    r_liquid_absorption_cv = Cvar_Get("r_liquid_absorption", "1", 0);
+    r_liquid_fresnel_cv = Cvar_Get("r_liquid_fresnel", "1", 0);
+    r_liquid_foam_cv = Cvar_Get("r_liquid_foam", "0.85", 0);
+    r_liquid_flow_cv = Cvar_Get("r_liquid_flow", "1", 0);
+    r_liquid_waves_cv = Cvar_Get("r_liquid_waves", "1", 0);
+    r_liquidRipples_cv = Cvar_Get("r_liquidRipples", "1", 0);
+    r_reflectivewater_cv = Cvar_Get("r_reflectivewater", "0", 0);
+    r_reflectivewater_scale_cv = Cvar_Get("r_reflectivewater_scale", "0.5", 0);
+    r_caustics_cv = Cvar_Get("r_caustics", "0", 0);
+    r_underwater_cv = Cvar_Get("r_underwater", "0", 0);
+
+    r_liquids_sync_legacy_baselines();
 #endif
     R_Liquids_ResetMap();
+}
+
+void R_Liquids_Shutdown(void)
+{
+    R_Liquids_RippleSim_Shutdown(&r_global_ripple_sim);
+    free(r_procedural_atlas_cache);
+    r_procedural_atlas_cache = NULL;
+    r_pending_impulse_count = 0;
+    r_visible_volume_count = 0;
 }
 
 void R_Liquids_ResetMap(void)
 {
     memset(&r_cam_wake, 0, sizeof(r_cam_wake));
+    r_pending_impulse_count = 0;
+    r_visible_volume_count = 0;
+    R_Liquids_RippleSim_Reset(&r_global_ripple_sim);
+}
+
+void R_Liquids_BuildQualityConfig(int quality, bool liquid_lightmaps,
+                                  r_liquid_config_t *out)
+{
+    if (!out)
+        return;
+
+    memset(out, 0, sizeof(*out));
+    const int q = Q_clip(quality, R_LIQUID_QUALITY_MIN, R_LIQUID_QUALITY_MAX);
+    out->quality = q;
+    out->liquid_lightmaps = liquid_lightmaps;
+    out->legacy_refraction = 0.1f;
+    out->refraction_strength = R_LIQUIDS_DEFAULT_STRENGTH;
+    out->refraction_scale = R_LIQUIDS_DEFAULT_SCALE;
+    out->refraction_speed = R_LIQUIDS_DEFAULT_SPEED;
+    out->refraction_dispersion = (q >= R_LIQUID_QUALITY_MEDIUM) ? R_LIQUIDS_DEFAULT_DISPERSION : 0.0f;
+    out->flow_advection = R_LIQUIDS_DEFAULT_FLOW;
+
+    if (q == R_LIQUID_QUALITY_CLASSIC) {
+        out->refraction_enabled = false;
+        out->refract_mip_levels = 0;
+        out->wave_octaves = 0;
+        out->enhanced_liquid = false;
+        return;
+    }
+
+    /* Low (1): depth-validated mip-0 refraction, 2-octave normal-map waves,
+     * Beer-Lambert absorption, physical Fresnel + sky/probe IBL, softZ, lava crust/glow. */
+    out->refraction_enabled = true;
+    out->refract_mip_levels = 1;
+    out->wave_octaves = 2;
+    out->enhanced_liquid = true;
+    out->ibl_enabled = true;
+    out->absorption_strength = R_LIQUIDS_DEFAULT_ABSORPTION;
+    out->fresnel_strength = R_LIQUIDS_DEFAULT_FRESNEL;
+
+    if (q >= R_LIQUID_QUALITY_MEDIUM) {
+        /* Medium (2): 4-octave rotated normals + distance fade, 5-mip blurred refraction,
+         * GGX direct specular glints, cellular shoreline foam, dual-phase Vlachos lava +
+         * out_bloom + shoreline glow, acid subsurface mud, domain-warped forward caustics,
+         * smooth underwater FX. */
+        out->refract_mip_levels = R_LIQUID_REFRACT_MIP_LEVELS;
+        out->wave_octaves = 4;
+        out->ggx_specular = true;
+        out->foam_enabled = true;
+        out->foam_strength = R_LIQUIDS_DEFAULT_FOAM;
+        out->lava_dual_flow = true;
+        out->lava_bloom = true;
+        out->slime_mud_enabled = true;
+        out->forward_caustics = true;
+        out->underwater_fx = true;
+    }
+
+    if (q >= R_LIQUID_QUALITY_HIGH) {
+        /* High (3): Medium + shoreline-pinned 3D vertex waves, 4-cell animated foam
+         * with foam normals, hybrid SSR + IBL + planar reflection, 128x128 2D wave solver. */
+        out->waves_3d_enabled = true;
+        out->wave_strength = R_LIQUIDS_DEFAULT_WAVES;
+        out->foam_4cell_normals = true;
+        out->ssr_enabled = true;
+        out->planar_reflect = true;
+        out->ripples_enabled = true;
+        out->ripple_grid_dim = R_LIQUID_RIPPLE_DIM_HIGH;
+    }
+
+    if (q >= R_LIQUID_QUALITY_ULTRA) {
+        /* Ultra (4): High + 256x256 wave solver with ambient flowing splashes,
+         * deferred screen-space underwater caustics (world + bmodels + models),
+         * 2-layer parallax acid mud caustics. */
+        out->ripple_grid_dim = R_LIQUID_RIPPLE_DIM_ULTRA;
+        out->ambient_flow_splashes = true;
+        out->slime_mud_2layer = true;
+        out->forward_caustics = false;
+        out->deferred_caustics = true;
+    }
+}
+
+int R_Liquids_GetQuality(void)
+{
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (!r_liquid_quality_cv)
+        R_Liquids_Init();
+    if (r_liquid_quality_cv && r_liquid_quality_cv->modified_count != r_lq_synced_mod)
+        r_liquids_sync_legacy_baselines();
+    int q = r_liquid_quality_cv
+        ? Q_clip(r_liquid_quality_cv->integer, R_LIQUID_QUALITY_MIN, R_LIQUID_QUALITY_MAX)
+        : R_LIQUID_QUALITY_DEFAULT;
+    /* Bridge explicit legacy `r_liquid 1` while at Classic into Medium */
+    if (r_liquid_cv && r_liquid_cv->modified_count != r_leg_liquid_mod) {
+        if (r_liquid_cv->integer > 0 && q == R_LIQUID_QUALITY_CLASSIC)
+            q = R_LIQUID_QUALITY_MEDIUM;
+    }
+    return q;
+#else
+    return R_LIQUID_QUALITY_DEFAULT;
+#endif
 }
 
 void R_Liquids_GetConfig(float legacy_warp_refraction, r_liquid_config_t *out)
@@ -95,67 +308,86 @@ void R_Liquids_GetConfig(float legacy_warp_refraction, r_liquid_config_t *out)
     if (!out)
         return;
 
-    memset(out, 0, sizeof(*out));
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (!r_liquid_quality_cv)
+        R_Liquids_Init();
+    if (r_liquid_quality_cv && r_liquid_quality_cv->modified_count != r_lq_synced_mod)
+        r_liquids_sync_legacy_baselines();
+
+    const int q = R_Liquids_GetQuality();
+    const bool lm = !r_liquid_lightmaps_cv || r_liquid_lightmaps_cv->integer != 0;
+    R_Liquids_BuildQualityConfig(q, lm, out);
     out->legacy_refraction = r_liquids_clamp_finite(legacy_warp_refraction, 0.0f, 2.0f, 0.1f);
 
-#ifndef FNTECH2_JOBS_TEST_ONLY
-    if (!r_warp_refraction_cv)
-        R_Liquids_Init();
-
-    out->refraction_enabled = !r_warp_refraction_cv || r_warp_refraction_cv->integer != 0;
-    out->refraction_strength = r_warp_refraction_strength_cv
-        ? r_liquids_clamp_finite(r_warp_refraction_strength_cv->value, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_STRENGTH)
-        : R_LIQUIDS_DEFAULT_STRENGTH;
-    out->refraction_scale = r_warp_refraction_scale_cv
-        ? r_liquids_clamp_finite(r_warp_refraction_scale_cv->value, 0.005f, 0.5f,
-                                 R_LIQUIDS_DEFAULT_SCALE)
-        : R_LIQUIDS_DEFAULT_SCALE;
-    out->refraction_speed = r_warp_refraction_speed_cv
-        ? r_liquids_clamp_finite(r_warp_refraction_speed_cv->value, 0.0f, 8.0f,
-                                 R_LIQUIDS_DEFAULT_SPEED)
-        : R_LIQUIDS_DEFAULT_SPEED;
-    out->refraction_dispersion = r_warp_refraction_dispersion_cv
-        ? r_liquids_clamp_finite(r_warp_refraction_dispersion_cv->value, 0.0f, 1.0f,
-                                 R_LIQUIDS_DEFAULT_DISPERSION)
-        : R_LIQUIDS_DEFAULT_DISPERSION;
-    out->liquid_lightmaps = !r_liquid_lightmaps_cv || r_liquid_lightmaps_cv->integer != 0;
-    out->enhanced_liquid = r_liquid_cv && r_liquid_cv->integer > 0;
-    out->ripples_enabled = !r_liquidRipples_cv || r_liquidRipples_cv->integer > 0;
-    out->absorption_strength = r_liquid_absorption_cv
-        ? r_liquids_clamp_finite(r_liquid_absorption_cv->value, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_ABSORPTION)
-        : R_LIQUIDS_DEFAULT_ABSORPTION;
-    out->fresnel_strength = r_liquid_fresnel_cv
-        ? r_liquids_clamp_finite(r_liquid_fresnel_cv->value, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_FRESNEL)
-        : R_LIQUIDS_DEFAULT_FRESNEL;
-    out->foam_strength = r_liquid_foam_cv
-        ? r_liquids_clamp_finite(r_liquid_foam_cv->value, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_FOAM)
-        : R_LIQUIDS_DEFAULT_FOAM;
-    out->flow_advection = r_liquid_flow_cv
-        ? r_liquids_clamp_finite(r_liquid_flow_cv->value, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_FLOW)
-        : R_LIQUIDS_DEFAULT_FLOW;
-    out->wave_strength = r_liquid_waves_cv
-        ? r_liquids_clamp_finite(r_liquid_waves_cv->value, 0.0f, 3.0f,
-                                 R_LIQUIDS_DEFAULT_WAVES)
-        : R_LIQUIDS_DEFAULT_WAVES;
+    /* Honor explicit legacy overrides only when modified after r_liquid_quality */
+    if (r_warp_refraction_cv && r_warp_refraction_cv->modified_count != r_leg_refract_mod) {
+        if (r_warp_refraction_cv->integer == 0)
+            out->refraction_enabled = false;
+        else if (q == R_LIQUID_QUALITY_CLASSIC)
+            out->refraction_enabled = true;
+    }
+    if (r_warp_refraction_strength_cv &&
+        r_warp_refraction_strength_cv->modified_count != r_leg_refract_str_mod) {
+        out->refraction_strength = r_liquids_clamp_finite(
+            r_warp_refraction_strength_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_STRENGTH);
+    }
+    if (r_warp_refraction_scale_cv &&
+        r_warp_refraction_scale_cv->modified_count != r_leg_refract_scale_mod) {
+        out->refraction_scale = r_liquids_clamp_finite(
+            r_warp_refraction_scale_cv->value, 0.005f, 0.5f, R_LIQUIDS_DEFAULT_SCALE);
+    }
+    if (r_warp_refraction_speed_cv &&
+        r_warp_refraction_speed_cv->modified_count != r_leg_refract_speed_mod) {
+        out->refraction_speed = r_liquids_clamp_finite(
+            r_warp_refraction_speed_cv->value, 0.0f, 8.0f, R_LIQUIDS_DEFAULT_SPEED);
+    }
+    if (r_warp_refraction_dispersion_cv &&
+        r_warp_refraction_dispersion_cv->modified_count != r_leg_refract_disp_mod) {
+        out->refraction_dispersion = r_liquids_clamp_finite(
+            r_warp_refraction_dispersion_cv->value, 0.0f, 1.0f, R_LIQUIDS_DEFAULT_DISPERSION);
+    }
+    if (r_reflectivewater_cv && r_reflectivewater_cv->modified_count != r_leg_reflect_mod)
+        out->planar_reflect = r_reflectivewater_cv->integer > 0;
+    if (r_caustics_cv && r_caustics_cv->modified_count != r_leg_caustics_mod) {
+        if (r_caustics_cv->value <= 0.0f) {
+            out->forward_caustics = false;
+            out->deferred_caustics = false;
+        } else if (!out->deferred_caustics) {
+            out->forward_caustics = true;
+        }
+    }
+    if (r_underwater_cv && r_underwater_cv->modified_count != r_leg_underwater_mod)
+        out->underwater_fx = r_underwater_cv->integer > 0;
+    if (r_liquidRipples_cv && r_liquidRipples_cv->modified_count != r_leg_ripples_mod) {
+        out->ripples_enabled = r_liquidRipples_cv->integer > 0;
+        if (out->ripples_enabled && out->ripple_grid_dim <= 0)
+            out->ripple_grid_dim = R_LIQUID_RIPPLE_DIM_HIGH;
+    }
+    if (r_liquid_waves_cv && r_liquid_waves_cv->modified_count != r_leg_waves_mod) {
+        out->wave_strength = r_liquids_clamp_finite(
+            r_liquid_waves_cv->value, 0.0f, 3.0f, R_LIQUIDS_DEFAULT_WAVES);
+        out->waves_3d_enabled = out->wave_strength > 0.001f;
+    }
+    if (r_liquid_foam_cv && r_liquid_foam_cv->modified_count != r_leg_foam_mod) {
+        out->foam_strength = r_liquids_clamp_finite(
+            r_liquid_foam_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FOAM);
+        out->foam_enabled = out->foam_strength > 0.001f;
+    }
+    if (r_liquid_absorption_cv && r_liquid_absorption_cv->modified_count != r_leg_abs_mod) {
+        out->absorption_strength = r_liquids_clamp_finite(
+            r_liquid_absorption_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_ABSORPTION);
+    }
+    if (r_liquid_fresnel_cv && r_liquid_fresnel_cv->modified_count != r_leg_fresnel_mod) {
+        out->fresnel_strength = r_liquids_clamp_finite(
+            r_liquid_fresnel_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FRESNEL);
+    }
+    if (r_liquid_flow_cv && r_liquid_flow_cv->modified_count != r_leg_flow_mod) {
+        out->flow_advection = r_liquids_clamp_finite(
+            r_liquid_flow_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FLOW);
+    }
 #else
-    out->refraction_enabled = true;
-    out->refraction_strength = R_LIQUIDS_DEFAULT_STRENGTH;
-    out->refraction_scale = R_LIQUIDS_DEFAULT_SCALE;
-    out->refraction_speed = R_LIQUIDS_DEFAULT_SPEED;
-    out->refraction_dispersion = R_LIQUIDS_DEFAULT_DISPERSION;
-    out->liquid_lightmaps = true;
-    out->enhanced_liquid = false;
-    out->ripples_enabled = true;
-    out->absorption_strength = R_LIQUIDS_DEFAULT_ABSORPTION;
-    out->fresnel_strength = R_LIQUIDS_DEFAULT_FRESNEL;
-    out->foam_strength = R_LIQUIDS_DEFAULT_FOAM;
-    out->flow_advection = R_LIQUIDS_DEFAULT_FLOW;
-    out->wave_strength = R_LIQUIDS_DEFAULT_WAVES;
+    R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_DEFAULT, true, out);
+    out->legacy_refraction = r_liquids_clamp_finite(legacy_warp_refraction, 0.0f, 2.0f, 0.1f);
 #endif
 }
 
@@ -188,18 +420,104 @@ bool R_Liquids_LiquidLightmapsEnabled(void)
 #endif
 }
 
+bool R_Liquids_WantsRefractionMips(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return R_Liquids_ConfigRefractionActive(&cfg) && cfg.refract_mip_levels > 1;
+}
+
+bool R_Liquids_Wants3DWaves(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.waves_3d_enabled && cfg.wave_strength > 0.001f;
+}
+
+bool R_Liquids_WantsInteractiveRipples(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.ripples_enabled && cfg.ripple_grid_dim > 0;
+}
+
+bool R_Liquids_WantsIBL(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.ibl_enabled;
+}
+
+bool R_Liquids_WantsSSR(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.ssr_enabled;
+}
+
+bool R_Liquids_WantsPlanarReflection(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.planar_reflect;
+}
+
+float R_Liquids_GetPlanarReflectionScale(void)
+{
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (!r_liquid_quality_cv)
+        R_Liquids_Init();
+    const int q = R_Liquids_GetQuality();
+    float def = (q >= R_LIQUID_QUALITY_ULTRA) ? 0.75f : 0.5f;
+    if (r_reflectivewater_scale_cv && r_reflectivewater_scale_cv->modified_count > 0)
+        return r_liquids_clamp_finite(r_reflectivewater_scale_cv->value, 0.25f, 1.0f, def);
+    return def;
+#else
+    return 0.5f;
+#endif
+}
+
+bool R_Liquids_WantsForwardCaustics(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.forward_caustics;
+}
+
+bool R_Liquids_WantsDeferredCaustics(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.deferred_caustics;
+}
+
+bool R_Liquids_WantsUnderwaterFX(void)
+{
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    return cfg.underwater_fx;
+}
+
 uint32_t R_Liquids_RefractionCvarStamp(void)
 {
 #ifndef FNTECH2_JOBS_TEST_ONLY
-    if (!r_warp_refraction_cv)
+    if (!r_liquid_quality_cv)
         R_Liquids_Init();
     uint32_t stamp = 0u;
+    if (r_liquid_quality_cv)
+        stamp ^= (uint32_t)r_liquid_quality_cv->modified_count * 2654435761u;
     if (r_warp_refraction_cv)
-        stamp ^= (uint32_t)r_warp_refraction_cv->modified_count * 2654435761u;
+        stamp ^= (uint32_t)r_warp_refraction_cv->modified_count * 2246822519u;
     if (r_warp_refraction_strength_cv)
-        stamp ^= (uint32_t)r_warp_refraction_strength_cv->modified_count * 2246822519u;
+        stamp ^= (uint32_t)r_warp_refraction_strength_cv->modified_count * 3266489917u;
     if (r_liquid_cv)
-        stamp ^= (uint32_t)r_liquid_cv->modified_count * 3266489917u;
+        stamp ^= (uint32_t)r_liquid_cv->modified_count * 668265263u;
+    if (r_reflectivewater_cv)
+        stamp ^= (uint32_t)r_reflectivewater_cv->modified_count * 374761393u;
+    if (r_caustics_cv)
+        stamp ^= (uint32_t)r_caustics_cv->modified_count * 1274126177u;
+    if (r_underwater_cv)
+        stamp ^= (uint32_t)r_underwater_cv->modified_count * 2812528543u;
     return stamp;
 #else
     return 0u;
@@ -210,12 +528,6 @@ bool R_Liquids_MapSupportsLightmaps(const bsp_t *bsp, int n64_surf_count)
 {
     if (!bsp)
         return false;
-    /*
-     * Classic Quake II qrad3 BSPs frequently write stale or out-of-domain
-     * lightmap offsets on SURF_WARP / SURF_TRANS faces. BSPX (Q2RE / modern
-     * ericw-tools), decoupled lightmaps, N64 maps, and external relight data
-     * carry genuine baked lighting on liquids.
-     */
     if (bsp->has_bspx || bsp->lm_decoupled || n64_surf_count > 100 || bsp->relight != NULL)
         return true;
     return false;
@@ -243,9 +555,20 @@ r_liquid_type_t R_Liquids_ClassifyTextureName(const char *texname)
 
     if (Q_stristr(texname, "slime") || Q_stristr(texname, "acid") ||
         Q_stristr(texname, "ooze") || Q_stristr(texname, "toxic") ||
-        Q_stristr(texname, "sewage") || Q_stristr(texname, "nukage") ||
-        Q_stristr(texname, "goop")) {
+        Q_stristr(texname, "sewer") || Q_stristr(texname, "sewage") ||
+        Q_stristr(texname, "nukage") || Q_stristr(texname, "goop")) {
         return R_LIQUID_TYPE_SLIME;
+    }
+
+    if (Q_stristr(texname, "blood") || Q_stristr(texname, "gore") ||
+        Q_stristr(texname, "ichor") || Q_stristr(texname, "crimson") ||
+        Q_stristr(texname, "viscera")) {
+        return R_LIQUID_TYPE_BLOOD;
+    }
+
+    if (Q_stristr(texname, "tele") || Q_stristr(texname, "slipgate") ||
+        Q_stristr(texname, "portal") || Q_stristr(texname, "field")) {
+        return R_LIQUID_TYPE_TELEPORTER;
     }
 
     return R_LIQUID_TYPE_WATER;
@@ -257,7 +580,7 @@ r_liquid_type_t R_Liquids_ClassifySurface(const bsp_t *bsp, const mface_t *face)
         return R_LIQUID_TYPE_WATER;
 
     if (bsp && bsp->q1_data && bsp->q1_data->texinfo_miptex && bsp->texinfo) {
-        int ti = (int)(face->texinfo - bsp->texinfo);
+        ptrdiff_t ti = face->texinfo - bsp->texinfo;
         if (ti >= 0 && ti < bsp->numtexinfo) {
             int mt_idx = bsp->q1_data->texinfo_miptex[ti];
             if (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex) {
@@ -266,10 +589,11 @@ r_liquid_type_t R_Liquids_ClassifySurface(const bsp_t *bsp, const mface_t *face)
                     return R_LIQUID_TYPE_LAVA;
                 case Q1_LIQUID_SLIME:
                     return R_LIQUID_TYPE_SLIME;
-                case Q1_LIQUID_WATER:
                 case Q1_LIQUID_TELE:
+                    return R_LIQUID_TYPE_TELEPORTER;
+                case Q1_LIQUID_WATER:
                 default:
-                    return R_LIQUID_TYPE_WATER;
+                    return R_Liquids_ClassifyTextureName(bsp->q1_data->miptex[mt_idx].name);
                 }
             }
         }
@@ -285,6 +609,10 @@ float R_Liquids_KindToShaderFloat(r_liquid_type_t type)
         return 1.0f;
     case R_LIQUID_TYPE_LAVA:
         return 2.0f;
+    case R_LIQUID_TYPE_BLOOD:
+        return 3.0f;
+    case R_LIQUID_TYPE_TELEPORTER:
+        return 4.0f;
     case R_LIQUID_TYPE_WATER:
     default:
         return 0.0f;
@@ -301,51 +629,39 @@ void R_Liquids_ComputeViewBounds(int target_width, int target_height,
         return;
 
     if (target_width <= 0 || target_height <= 0) {
-        out_bounds[0] = 0.0f;
-        out_bounds[1] = 0.0f;
-        out_bounds[2] = 1.0f;
-        out_bounds[3] = 1.0f;
+        Vector4Set(out_bounds, 0.0f, 0.0f, 1.0f, 1.0f);
         return;
     }
 
+    const int vx = Q_clip(view_x, 0, target_width - 1);
+    const int vy = Q_clip(view_y, 0, target_height - 1);
+    const int vw = Q_clip(view_w > 0 ? view_w : (target_width - vx), 1, target_width - vx);
+    const int vh = Q_clip(view_h > 0 ? view_h : (target_height - vy), 1, target_height - vy);
+
+    const int y0 = flip_y ? (target_height - (vy + vh)) : vy;
+    const int y1 = flip_y ? (target_height - vy) : (vy + vh);
+
     const float inv_w = 1.0f / (float)target_width;
     const float inv_h = 1.0f / (float)target_height;
-    const float half_u = 0.5f * inv_w;
-    const float half_v = 0.5f * inv_h;
 
-    int x0 = (view_w > 0) ? Q_clip(view_x, 0, target_width) : 0;
-    int x1 = (view_w > 0) ? Q_clip(view_x + view_w, 0, target_width) : target_width;
-    int y0 = (view_h > 0) ? Q_clip(view_y, 0, target_height) : 0;
-    int y1 = (view_h > 0) ? Q_clip(view_y + view_h, 0, target_height) : target_height;
+    float min_u = ((float)vx + 0.5f) * inv_w;
+    float max_u = ((float)(vx + vw) - 0.5f) * inv_w;
+    float min_v = ((float)y0 + 0.5f) * inv_h;
+    float max_v = ((float)y1 - 0.5f) * inv_h;
 
-    if (x1 <= x0) {
-        x0 = 0;
-        x1 = target_width;
+    if (min_u > max_u) {
+        float mid = 0.5f * (min_u + max_u);
+        min_u = max_u = mid;
     }
-    if (y1 <= y0) {
-        y0 = 0;
-        y1 = target_height;
+    if (min_v > max_v) {
+        float mid = 0.5f * (min_v + max_v);
+        min_v = max_v = mid;
     }
 
-    float min_u = (float)x0 * inv_w + half_u;
-    float max_u = (float)x1 * inv_w - half_u;
-
-    float min_v, max_v;
-    if (flip_y) {
-        /* OpenGL texture V=0 is bottom while refdef y=0 is top. */
-        int gl_y0 = target_height - y1;
-        int gl_y1 = target_height - y0;
-        min_v = (float)gl_y0 * inv_h + half_v;
-        max_v = (float)gl_y1 * inv_h - half_v;
-    } else {
-        min_v = (float)y0 * inv_h + half_v;
-        max_v = (float)y1 * inv_h - half_v;
-    }
-
-    out_bounds[0] = min(min_u, max_u);
-    out_bounds[1] = min(min_v, max_v);
-    out_bounds[2] = max(min_u, max_u);
-    out_bounds[3] = max(min_v, max_v);
+    out_bounds[0] = Q_clipf(min_u, 0.0f, 1.0f);
+    out_bounds[1] = Q_clipf(min_v, 0.0f, 1.0f);
+    out_bounds[2] = Q_clipf(max_u, 0.0f, 1.0f);
+    out_bounds[3] = Q_clipf(max_v, 0.0f, 1.0f);
 }
 
 void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
@@ -356,6 +672,7 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
                                       int view_w, int view_h,
                                       bool flip_y,
                                       bool depth_valid,
+                                      float z_near,
                                       float z_far,
                                       r_liquid_uniforms_t *out)
 {
@@ -369,12 +686,6 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
     const bool refract_on = R_Liquids_ConfigRefractionActive(cfg);
     const float time_sec = (fd && isfinite(fd->time)) ? fd->time : 0.0f;
 
-    /*
-     * Honor legacy gl_warp_refraction / vk_warp_refraction as an additional
-     * multiplier when tuned away from its historic 0.1 default (so existing
-     * configs with e.g. gl_warp_refraction 0.2 or 0.05 still respond), while
-     * keeping 0.1 -> 1.0x Q2REX calibrated world amplitude (4.0 world units).
-     */
     const float legacy_mult = (cfg->legacy_refraction > 0.0f)
         ? Q_clipf(cfg->legacy_refraction / 0.1f, 0.0f, 3.0f) : 0.0f;
     const float world_amp = refract_on
@@ -398,17 +709,15 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
         ? r_liquids_clamp_finite(cfg->absorption_strength, 0.0f, 2.0f,
                                  R_LIQUIDS_DEFAULT_ABSORPTION)
         : 0.0f;
-    out->optics[3] = cfg->enhanced_liquid
-        ? r_liquids_clamp_finite(cfg->fresnel_strength, 0.0f, 2.0f,
-                                 R_LIQUIDS_DEFAULT_FRESNEL)
-        : 0.0f;
+    /* optics.w carries exact quality tier float (0..4) for clean shader dispatch */
+    out->optics[3] = (float)Q_clip(cfg->quality, R_LIQUID_QUALITY_MIN, R_LIQUID_QUALITY_MAX);
 
     const float fov_x = fd ? r_liquids_clamp_finite(fd->fov_x, 1.0f, 179.0f, 90.0f) : 90.0f;
     const float fov_y = fd ? r_liquids_clamp_finite(fd->fov_y, 1.0f, 179.0f, 73.74f) : 73.74f;
     const float tan_x = max(tanf(fov_x * (M_PIf / 360.0f)), 1e-4f);
     const float tan_y = max(tanf(fov_y * (M_PIf / 360.0f)), 1e-4f);
 
-    out->surface[0] = cfg->enhanced_liquid
+    out->surface[0] = (cfg->enhanced_liquid && cfg->foam_enabled)
         ? r_liquids_clamp_finite(cfg->foam_strength, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FOAM)
         : 0.0f;
     out->surface[1] = r_liquids_clamp_finite(cfg->flow_advection, 0.0f, 2.0f,
@@ -433,7 +742,7 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
         VectorSet(axis[1], 0.0f, 1.0f, 0.0f);
         VectorSet(axis[2], 0.0f, 0.0f, 1.0f);
     }
-    const float wave_h = cfg->enhanced_liquid
+    const float wave_h = (cfg->enhanced_liquid && cfg->waves_3d_enabled)
         ? R_LIQUIDS_BASE_WAVE_HEIGHT_WORLD *
               r_liquids_clamp_finite(cfg->wave_strength, 0.0f, 3.0f,
                                      R_LIQUIDS_DEFAULT_WAVES)
@@ -448,7 +757,24 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
     out->view_up[0] = axis[2][0];
     out->view_up[1] = axis[2][1];
     out->view_up[2] = axis[2][2];
-    out->view_up[3] = cfg->enhanced_liquid ? 1.0f : 0.0f;
+    out->view_up[3] = (cfg->refract_mip_levels > 1) ? (float)(cfg->refract_mip_levels - 1) : 0.0f;
+
+    /* Active 2D wave-equation ripple grid uniform */
+    if (cfg->ripples_enabled && r_global_ripple_sim.initialized) {
+        R_Liquids_RippleSim_GetUniform(&r_global_ripple_sim, out->ripple_grid);
+    } else {
+        Vector4Clear(out->ripple_grid);
+    }
+
+    out->aux_params[0] = r_liquids_clamp_finite(z_near, 0.5f, 64.0f, 4.0f);
+    out->aux_params[1] = cfg->forward_caustics ? 1.0f : 0.0f;
+    out->aux_params[2] = cfg->ssr_enabled ? 1.0f : 0.0f;
+    out->aux_params[3] = cfg->ibl_enabled ? 1.0f : 0.0f;
+
+    out->texel_info[0] = (target_width > 0) ? (1.0f / (float)target_width) : (1.0f / 1280.0f);
+    out->texel_info[1] = (target_height > 0) ? (1.0f / (float)target_height) : (1.0f / 720.0f);
+    out->texel_info[2] = cfg->planar_reflect ? 1.0f : 0.0f;
+    out->texel_info[3] = cfg->foam_4cell_normals ? 1.0f : 0.0f;
 }
 
 void R_Liquids_PackUniforms(float legacy_warp_refraction,
@@ -459,6 +785,7 @@ void R_Liquids_PackUniforms(float legacy_warp_refraction,
                             int view_w, int view_h,
                             bool flip_y,
                             bool depth_valid,
+                            float z_near,
                             float z_far,
                             r_liquid_uniforms_t *out)
 {
@@ -467,7 +794,741 @@ void R_Liquids_PackUniforms(float legacy_warp_refraction,
     R_Liquids_PackUniformsFromConfig(&cfg, fd, reflect_x,
                                      target_width, target_height,
                                      view_x, view_y, view_w, view_h,
-                                     flip_y, depth_valid, z_far, out);
+                                     flip_y, depth_valid, z_near, z_far, out);
+}
+
+/* =========================================================================
+ * Renderer-Synthesized Procedural Liquid Texture Atlas (4 x 256x256 RGBA8)
+ * ========================================================================= */
+
+static float r_liq_periodic_worley(float u, float v, int cells, uint32_t seed,
+                                   float *out_f2_minus_f1)
+{
+    const float gx = u * (float)cells;
+    const float gy = v * (float)cells;
+    const int ix = (int)floorf(gx);
+    const int iy = (int)floorf(gy);
+    const float fx = gx - (float)ix;
+    const float fy = gy - (float)iy;
+
+    float d1 = 1e9f;
+    float d2 = 1e9f;
+    for (int oy = -1; oy <= 1; ++oy) {
+        int cy = (iy + oy) % cells;
+        if (cy < 0) cy += cells;
+        for (int ox = -1; ox <= 1; ++ox) {
+            int cx = (ix + ox) % cells;
+            if (cx < 0) cx += cells;
+            uint32_t h = r_liquids_hash32((uint32_t)(cx * 73856093u ^ cy * 19349663u ^ seed));
+            float rx = (float)(h & 0xFFFFu) * (1.0f / 65535.0f);
+            float ry = (float)((h >> 16) & 0xFFFFu) * (1.0f / 65535.0f);
+            float dx = (float)ox + rx - fx;
+            float dy = (float)oy + ry - fy;
+            float d = sqrtf(dx * dx + dy * dy);
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+            } else if (d < d2) {
+                d2 = d;
+            }
+        }
+    }
+    if (out_f2_minus_f1)
+        *out_f2_minus_f1 = max(d2 - d1, 0.0f);
+    return d1;
+}
+
+static float r_liq_periodic_value_noise(float u, float v, int period, uint32_t seed)
+{
+    const float gx = u * (float)period;
+    const float gy = v * (float)period;
+    const int ix0 = ((int)floorf(gx) % period + period) % period;
+    const int iy0 = ((int)floorf(gy) % period + period) % period;
+    const int ix1 = (ix0 + 1) % period;
+    const int iy1 = (iy0 + 1) % period;
+    float tx = gx - floorf(gx);
+    float ty = gy - floorf(gy);
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    ty = ty * ty * (3.0f - 2.0f * ty);
+
+    const float v00 = (float)(r_liquids_hash32((uint32_t)(ix0 * 374761393u + iy0 * 668265263u + seed)) & 0xFFFFu) / 65535.0f;
+    const float v10 = (float)(r_liquids_hash32((uint32_t)(ix1 * 374761393u + iy0 * 668265263u + seed)) & 0xFFFFu) / 65535.0f;
+    const float v01 = (float)(r_liquids_hash32((uint32_t)(ix0 * 374761393u + iy1 * 668265263u + seed)) & 0xFFFFu) / 65535.0f;
+    const float v11 = (float)(r_liquids_hash32((uint32_t)(ix1 * 374761393u + iy1 * 668265263u + seed)) & 0xFFFFu) / 65535.0f;
+    const float a = v00 + (v10 - v00) * tx;
+    const float b = v01 + (v11 - v01) * tx;
+    return a + (b - a) * ty;
+}
+
+static byte r_liq_pack_u8(float v)
+{
+    return (byte)Q_clip((int)floorf(Q_clipf(v, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+}
+
+bool R_Liquids_BuildProceduralAtlas(byte *out_rgba, int dim, int layers)
+{
+    if (!out_rgba || dim < 16 || dim > 512 || layers < R_LIQUID_ATLAS_LAYERS)
+        return false;
+
+    const size_t plane_px = (size_t)dim * (size_t)dim;
+    float *hbuf = malloc(plane_px * sizeof(float));
+    float *aux  = malloc(plane_px * sizeof(float));
+    float *aux2 = malloc(plane_px * sizeof(float));
+    if (!hbuf || !aux || !aux2) {
+        free(hbuf);
+        free(aux);
+        free(aux2);
+        return false;
+    }
+
+    const float inv_dim = 1.0f / (float)dim;
+    const float two_pi = 2.0f * M_PIf;
+
+    /* -------------------------------------------------------------------
+     * Layer 0: Multi-Scale Seamless Wave Normal + Height Map (RGB=N, A=H)
+     * ------------------------------------------------------------------- */
+    {
+        static const struct { int kx, ky; float amp, phase; } waves[24] = {
+            {  1,  2, 0.24f, 0.31f }, { -2,  1, 0.22f, 1.47f }, {  3, -1, 0.18f, 2.83f },
+            {  2,  3, 0.16f, 4.12f }, { -3,  2, 0.15f, 0.92f }, {  4,  1, 0.13f, 5.18f },
+            { -1,  4, 0.12f, 2.04f }, {  3,  4, 0.11f, 3.66f }, { -4, -3, 0.10f, 1.15f },
+            {  5, -2, 0.09f, 4.88f }, { -2,  6, 0.085f, 0.57f }, {  6,  3, 0.075f, 2.91f },
+            { -5,  5, 0.070f, 5.44f }, {  7, -3, 0.062f, 1.72f }, { -3, -7, 0.058f, 3.38f },
+            {  8,  4, 0.052f, 0.19f }, { -7,  6, 0.048f, 4.52f }, {  9, -5, 0.044f, 2.27f },
+            { -6, -9, 0.040f, 5.79f }, { 11,  4, 0.036f, 1.03f }, { -9, 10, 0.032f, 3.95f },
+            { 13, -7, 0.028f, 0.64f }, { -12, -9, 0.025f, 4.71f }, { 15, 11, 0.022f, 2.13f },
+        };
+        float hmin = 1e9f, hmax = -1e9f;
+        for (int y = 0; y < dim; ++y) {
+            const float ty = (float)y * inv_dim * two_pi;
+            for (int x = 0; x < dim; ++x) {
+                const float tx = (float)x * inv_dim * two_pi;
+                float h = 0.0f;
+                for (int w = 0; w < 24; ++w) {
+                    h += waves[w].amp * sinf(tx * (float)waves[w].kx +
+                                             ty * (float)waves[w].ky + waves[w].phase);
+                }
+                /* Subtle capillary micro-ripple harmonics */
+                h += 0.035f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 24, 101u) - 0.5f);
+                h += 0.018f * (r_liq_periodic_value_noise((float)x * inv_dim, (float)y * inv_dim, 48, 202u) - 0.5f);
+                hbuf[y * dim + x] = h;
+                if (h < hmin) hmin = h;
+                if (h > hmax) hmax = h;
+            }
+        }
+        const float hinv = 1.0f / max(hmax - hmin, 1e-4f);
+        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_WAVE_NORMAL * plane_px * 4u;
+        const float n_gain = 1.85f * ((float)dim / 256.0f);
+        for (int y = 0; y < dim; ++y) {
+            const int ym = (y + dim - 1) % dim;
+            const int yp = (y + 1) % dim;
+            for (int x = 0; x < dim; ++x) {
+                const int xm = (x + dim - 1) % dim;
+                const int xp = (x + 1) % dim;
+                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
+                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
+                vec3_t n = { -dx, -dy, 1.0f };
+                VectorNormalize(n);
+                byte *px = dst + (size_t)(y * dim + x) * 4u;
+                px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+                px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+                px[2] = r_liq_pack_u8(n[2] * 0.5f + 0.5f);
+                px[3] = r_liq_pack_u8((hbuf[y * dim + x] - hmin) * hinv);
+            }
+        }
+    }
+
+    /* -------------------------------------------------------------------
+     * Layer 1: Cellular Foam Texture + Foam Normal (R=web, G=froth, BA=Nxy)
+     * ------------------------------------------------------------------- */
+    {
+        for (int y = 0; y < dim; ++y) {
+            const float v = (float)y * inv_dim;
+            for (int x = 0; x < dim; ++x) {
+                const float u = (float)x * inv_dim;
+                float e1 = 0.0f, e2 = 0.0f;
+                r_liq_periodic_worley(u, v, 10, 0x13579BDFu, &e1);
+                r_liq_periodic_worley(u + 0.17f, v + 0.31f, 22, 0x2468ACE0u, &e2);
+                const float n_lo = r_liq_periodic_value_noise(u, v, 8, 701u);
+                const float n_hi = r_liq_periodic_value_noise(u, v, 20, 709u);
+                const float patch = n_lo * 0.65f + n_hi * 0.35f;
+
+                /* Frothy lacy web concentrated along bubble boundaries */
+                const float web1 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.24f, e1), 1.45f);
+                const float web2 = powf(1.0f - r_liquids_smoothstep(0.01f, 0.28f, e2), 1.35f);
+                const float foam_web = Q_clipf((web1 * 0.72f + web2 * 0.45f) * (0.45f + 0.75f * patch), 0.0f, 1.0f);
+                const float soft_froth = Q_clipf(patch * (0.55f + 0.45f * web2), 0.0f, 1.0f);
+                hbuf[y * dim + x] = foam_web;
+                aux[y * dim + x] = soft_froth;
+            }
+        }
+        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_FOAM * plane_px * 4u;
+        for (int y = 0; y < dim; ++y) {
+            const int ym = (y + dim - 1) % dim;
+            const int yp = (y + 1) % dim;
+            for (int x = 0; x < dim; ++x) {
+                const int xm = (x + dim - 1) % dim;
+                const int xp = (x + 1) % dim;
+                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * 2.2f;
+                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * 2.2f;
+                vec3_t n = { -dx, -dy, 1.0f };
+                VectorNormalize(n);
+                byte *px = dst + (size_t)(y * dim + x) * 4u;
+                px[0] = r_liq_pack_u8(hbuf[y * dim + x]);
+                px[1] = r_liq_pack_u8(aux[y * dim + x]);
+                px[2] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+                px[3] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+            }
+        }
+    }
+
+    /* -------------------------------------------------------------------
+     * Layer 2: Photon-Splatted Optical Caustics + Curl Domain Warp
+     *          (R=sharp caustic web, G=soft halo, BA=domain-warp XY)
+     * ------------------------------------------------------------------- */
+    {
+        static const struct { int kx, ky; float amp, phase; } cw[14] = {
+            {  2,  1, 0.28f, 0.4f }, { -1,  3, 0.24f, 1.9f }, {  3, -2, 0.21f, 3.2f },
+            {  2,  3, 0.18f, 5.1f }, { -4,  1, 0.16f, 0.8f }, {  1, -4, 0.15f, 2.5f },
+            {  4,  3, 0.13f, 4.4f }, { -3, -4, 0.12f, 1.3f }, {  5, -2, 0.10f, 3.7f },
+            { -2,  5, 0.095f, 5.6f }, {  6,  2, 0.08f, 2.1f }, { -5,  4, 0.075f, 0.2f },
+            {  4, -6, 0.065f, 4.9f }, { -6, -3, 0.06f, 3.0f },
+        };
+        memset(aux, 0, plane_px * sizeof(float));
+        const float refract_throw = 7.5f * ((float)dim / 256.0f);
+        const int ss = 2; /* 2x2 supersampled photon trace for silky optical caustics */
+        const float inv_ss_dim = 1.0f / (float)(dim * ss);
+        const float photon_w = 1.0f / (float)(ss * ss);
+
+        for (int sy = 0; sy < dim * ss; ++sy) {
+            const float v = ((float)sy + 0.5f) * inv_ss_dim;
+            const float ty = v * two_pi;
+            for (int sx = 0; sx < dim * ss; ++sx) {
+                const float u = ((float)sx + 0.5f) * inv_ss_dim;
+                const float tx = u * two_pi;
+                float gx = 0.0f, gy = 0.0f;
+                for (int w = 0; w < 14; ++w) {
+                    const float c = cosf(tx * (float)cw[w].kx + ty * (float)cw[w].ky + cw[w].phase) * cw[w].amp;
+                    gx += c * (float)cw[w].kx;
+                    gy += c * (float)cw[w].ky;
+                }
+                float px = fmodf(u * (float)dim + gx * refract_throw, (float)dim);
+                float py = fmodf(v * (float)dim + gy * refract_throw, (float)dim);
+                if (px < 0.0f) px += (float)dim;
+                if (py < 0.0f) py += (float)dim;
+                const int x0 = (int)floorf(px) % dim;
+                const int y0 = (int)floorf(py) % dim;
+                const int x1 = (x0 + 1) % dim;
+                const int y1 = (y0 + 1) % dim;
+                const float fx = px - floorf(px);
+                const float fy = py - floorf(py);
+                aux[y0 * dim + x0] += photon_w * (1.0f - fx) * (1.0f - fy);
+                aux[y0 * dim + x1] += photon_w * fx * (1.0f - fy);
+                aux[y1 * dim + x0] += photon_w * (1.0f - fx) * fy;
+                aux[y1 * dim + x1] += photon_w * fx * fy;
+            }
+        }
+        /* Separable 3x3 halo blur into aux2 */
+        for (int y = 0; y < dim; ++y) {
+            const int ym = (y + dim - 1) % dim;
+            const int yp = (y + 1) % dim;
+            for (int x = 0; x < dim; ++x) {
+                const int xm = (x + dim - 1) % dim;
+                const int xp = (x + 1) % dim;
+                float s = aux[ym * dim + xm] + 2.0f * aux[ym * dim + x] + aux[ym * dim + xp]
+                        + 2.0f * aux[y * dim + xm] + 4.0f * aux[y * dim + x] + 2.0f * aux[y * dim + xp]
+                        + aux[yp * dim + xm] + 2.0f * aux[yp * dim + x] + aux[yp * dim + xp];
+                aux2[y * dim + x] = s * (1.0f / 16.0f);
+            }
+        }
+        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_CAUSTIC * plane_px * 4u;
+        for (int y = 0; y < dim; ++y) {
+            const float ty = (float)y * inv_dim * two_pi;
+            for (int x = 0; x < dim; ++x) {
+                const float tx = (float)x * inv_dim * two_pi;
+                const float raw_c = aux[y * dim + x];
+                const float halo_c = aux2[y * dim + x];
+                /* Map converging photon density (>= 1.0) into crisp optical filaments */
+                const float sharp = Q_clipf(powf(Q_clipf((raw_c - 0.55f) * 0.42f, 0.0f, 1.0f), 1.25f), 0.0f, 1.0f);
+                const float soft  = Q_clipf((halo_c - 0.50f) * 0.55f, 0.0f, 1.0f);
+                const float wx = 0.5f + 0.5f * (0.6f * sinf(tx * 2.0f + ty * 3.0f) + 0.4f * cosf(tx * 4.0f - ty * 2.0f));
+                const float wy = 0.5f + 0.5f * (0.6f * cosf(tx * 3.0f - ty * 2.0f) + 0.4f * sinf(-tx * 2.0f + ty * 4.0f));
+                byte *px = dst + (size_t)(y * dim + x) * 4u;
+                px[0] = r_liq_pack_u8(sharp);
+                px[1] = r_liq_pack_u8(soft);
+                px[2] = r_liq_pack_u8(wx);
+                px[3] = r_liq_pack_u8(wy);
+            }
+        }
+    }
+
+    /* -------------------------------------------------------------------
+     * Layer 3: Volcanic Lava Crust Normal + Plate Mask + Heat Noise
+     *          (RG=basalt rock normal XY, B=crust mask, A=heat flow noise)
+     * ------------------------------------------------------------------- */
+    {
+        for (int y = 0; y < dim; ++y) {
+            const float v = (float)y * inv_dim;
+            for (int x = 0; x < dim; ++x) {
+                const float u = (float)x * inv_dim;
+                float edge_big = 0.0f, edge_sub = 0.0f;
+                r_liq_periodic_worley(u, v, 7, 0xCAFEBABEu, &edge_big);
+                r_liq_periodic_worley(u + 0.23f, v + 0.41f, 16, 0xDEADBEEFu, &edge_sub);
+
+                const float rock1 = r_liq_periodic_value_noise(u, v, 12, 911u);
+                const float rock2 = r_liq_periodic_value_noise(u, v, 28, 919u);
+                const float rock3 = r_liq_periodic_value_noise(u, v, 56, 929u);
+                const float rock_fbm = rock1 * 0.52f + rock2 * 0.32f + rock3 * 0.16f;
+
+                /* Tectonic basalt plates separated by incandescent fissures */
+                const float plate_big = r_liquids_smoothstep(0.045f, 0.21f, edge_big + (rock1 - 0.5f) * 0.07f);
+                const float plate_sub = r_liquids_smoothstep(0.025f, 0.14f, edge_sub);
+                const float crust_mask = Q_clipf(plate_big * (0.68f + 0.32f * plate_sub), 0.0f, 1.0f);
+                const float crust_h = crust_mask * (0.45f + 0.55f * rock_fbm);
+                const float heat_noise = Q_clipf(
+                    0.50f * r_liq_periodic_value_noise(u, v, 6, 941u) +
+                    0.32f * r_liq_periodic_value_noise(u, v, 14, 947u) +
+                    0.18f * (1.0f - plate_sub), 0.0f, 1.0f);
+
+                hbuf[y * dim + x] = crust_h;
+                aux[y * dim + x]  = crust_mask;
+                aux2[y * dim + x] = heat_noise;
+            }
+        }
+        byte *dst = out_rgba + (size_t)R_LIQUID_ATLAS_LAVA_CRUST * plane_px * 4u;
+        const float n_gain = 3.2f * ((float)dim / 256.0f);
+        for (int y = 0; y < dim; ++y) {
+            const int ym = (y + dim - 1) % dim;
+            const int yp = (y + 1) % dim;
+            for (int x = 0; x < dim; ++x) {
+                const int xm = (x + dim - 1) % dim;
+                const int xp = (x + 1) % dim;
+                const float dx = (hbuf[y * dim + xp] - hbuf[y * dim + xm]) * n_gain;
+                const float dy = (hbuf[yp * dim + x] - hbuf[ym * dim + x]) * n_gain;
+                vec3_t n = { -dx, -dy, 1.0f };
+                VectorNormalize(n);
+                byte *px = dst + (size_t)(y * dim + x) * 4u;
+                px[0] = r_liq_pack_u8(n[0] * 0.5f + 0.5f);
+                px[1] = r_liq_pack_u8(n[1] * 0.5f + 0.5f);
+                px[2] = r_liq_pack_u8(aux[y * dim + x]);
+                px[3] = r_liq_pack_u8(aux2[y * dim + x]);
+            }
+        }
+    }
+
+    free(hbuf);
+    free(aux);
+    free(aux2);
+    return true;
+}
+
+const byte *R_Liquids_GetProceduralAtlasRgba(int *out_dim, int *out_layers)
+{
+    if (!r_procedural_atlas_cache) {
+        const size_t bytes = (size_t)R_LIQUID_ATLAS_DIM * R_LIQUID_ATLAS_DIM *
+                             R_LIQUID_ATLAS_LAYERS * 4u;
+        byte *buf = malloc(bytes);
+        if (buf) {
+            if (R_Liquids_BuildProceduralAtlas(buf, R_LIQUID_ATLAS_DIM, R_LIQUID_ATLAS_LAYERS)) {
+                r_procedural_atlas_cache = buf;
+            } else {
+                free(buf);
+            }
+        }
+    }
+    if (out_dim)
+        *out_dim = r_procedural_atlas_cache ? R_LIQUID_ATLAS_DIM : 0;
+    if (out_layers)
+        *out_layers = r_procedural_atlas_cache ? R_LIQUID_ATLAS_LAYERS : 0;
+    return r_procedural_atlas_cache;
+}
+
+/* =========================================================================
+ * 2D Damped Wave-Equation Interactive Ripple Heightfield Solver
+ * ========================================================================= */
+
+static void r_liq_ripple_pack_rgba(r_liquid_ripple_sim_t *sim)
+{
+    if (!sim || !sim->rgba_out || !sim->h_curr || !sim->h_prev || sim->dim < 4)
+        return;
+
+    const int n = sim->dim;
+    const float border_fade = max((float)n * 0.06f, 3.0f);
+    for (int y = 0; y < n; ++y) {
+        const float ey = min((float)y, (float)(n - 1 - y));
+        const float wy = r_liquids_smoothstep(0.0f, border_fade, ey);
+        const int ym = max(y - 1, 0);
+        const int yp = min(y + 1, n - 1);
+        for (int x = 0; x < n; ++x) {
+            const float ex = min((float)x, (float)(n - 1 - x));
+            const float w = wy * r_liquids_smoothstep(0.0f, border_fade, ex);
+            const int xm = max(x - 1, 0);
+            const int xp = min(x + 1, n - 1);
+            const int idx = y * n + x;
+            const float h = sim->h_curr[idx] * w;
+            const float hp = sim->h_prev[idx] * w;
+            const float dx = (sim->h_curr[y * n + xp] - sim->h_curr[y * n + xm]) * 1.65f * w;
+            const float dy = (sim->h_curr[yp * n + x] - sim->h_curr[ym * n + x]) * 1.65f * w;
+            const float nx = Q_clipf(-dx, -1.0f, 1.0f);
+            const float ny = Q_clipf(-dy, -1.0f, 1.0f);
+            byte *px = sim->rgba_out + (size_t)idx * 4u;
+            px[0] = r_liq_pack_u8(nx * 0.5f + 0.5f);
+            px[1] = r_liq_pack_u8(ny * 0.5f + 0.5f);
+            px[2] = r_liq_pack_u8(Q_clipf(h, -1.0f, 1.0f) * 0.5f + 0.5f);
+            px[3] = r_liq_pack_u8(Q_clipf(hp, -1.0f, 1.0f) * 0.5f + 0.5f);
+        }
+    }
+}
+
+static void r_liq_ripple_probe_obstacles_rect(r_liquid_ripple_sim_t *sim,
+                                              const bsp_t *bsp,
+                                              int x0, int y0, int x1, int y1)
+{
+    if (!sim || !sim->obstacle)
+        return;
+    const int n = sim->dim;
+    x0 = Q_clip(x0, 0, n);
+    x1 = Q_clip(x1, 0, n);
+    y0 = Q_clip(y0, 0, n);
+    y1 = Q_clip(y1, 0, n);
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (bsp && bsp->nodes && isfinite(sim->water_z)) {
+        const float min_wx = (float)sim->origin_ix * sim->cell_size;
+        const float min_wy = (float)sim->origin_iy * sim->cell_size;
+        for (int y = y0; y < y1; ++y) {
+            const float wy = min_wy + ((float)y + 0.5f) * sim->cell_size;
+            for (int x = x0; x < x1; ++x) {
+                const float wx = min_wx + ((float)x + 0.5f) * sim->cell_size;
+                vec3_t p_lo = { wx, wy, sim->water_z - 4.0f };
+                vec3_t p_hi = { wx, wy, sim->water_z + 4.0f };
+                const mleaf_t *l0 = BSP_PointLeaf(bsp->nodes, p_lo);
+                const mleaf_t *l1 = BSP_PointLeaf(bsp->nodes, p_hi);
+                const bool solid = (l0 && (l0->contents[0] & CONTENTS_SOLID)) ||
+                                   (l1 && (l1->contents[0] & CONTENTS_SOLID));
+                sim->obstacle[y * n + x] = solid ? 1u : 0u;
+            }
+        }
+        return;
+    }
+#else
+    (void)bsp;
+#endif
+    for (int y = y0; y < y1; ++y) {
+        memset(sim->obstacle + (size_t)y * (size_t)n + (size_t)x0, 0, (size_t)(x1 - x0));
+    }
+}
+
+bool R_Liquids_RippleSim_Init(r_liquid_ripple_sim_t *sim, int dim, float world_size)
+{
+    if (!sim || dim < 16 || dim > R_LIQUID_RIPPLE_MAX_DIM || world_size < 32.0f)
+        return false;
+
+    R_Liquids_RippleSim_Shutdown(sim);
+    const size_t cells = (size_t)dim * (size_t)dim;
+    sim->h_curr   = calloc(cells, sizeof(float));
+    sim->h_prev   = calloc(cells, sizeof(float));
+    sim->h_next   = calloc(cells, sizeof(float));
+    sim->obstacle = calloc(cells, sizeof(uint8_t));
+    sim->rgba_out = malloc(cells * 4u);
+    if (!sim->h_curr || !sim->h_prev || !sim->h_next || !sim->obstacle || !sim->rgba_out) {
+        R_Liquids_RippleSim_Shutdown(sim);
+        return false;
+    }
+
+    sim->dim = dim;
+    sim->world_size = world_size;
+    sim->cell_size = world_size / (float)dim;
+    sim->rng_state = 0x51A7F00Du;
+    sim->generation = 1u;
+    sim->initialized = false;
+    r_liq_ripple_pack_rgba(sim);
+    return true;
+}
+
+void R_Liquids_RippleSim_Shutdown(r_liquid_ripple_sim_t *sim)
+{
+    if (!sim)
+        return;
+    free(sim->h_curr);
+    free(sim->h_prev);
+    free(sim->h_next);
+    free(sim->obstacle);
+    free(sim->rgba_out);
+    memset(sim, 0, sizeof(*sim));
+}
+
+void R_Liquids_RippleSim_Reset(r_liquid_ripple_sim_t *sim)
+{
+    if (!sim || sim->dim <= 0)
+        return;
+    const size_t cells = (size_t)sim->dim * (size_t)sim->dim;
+    if (sim->h_curr)   memset(sim->h_curr, 0, cells * sizeof(float));
+    if (sim->h_prev)   memset(sim->h_prev, 0, cells * sizeof(float));
+    if (sim->h_next)   memset(sim->h_next, 0, cells * sizeof(float));
+    if (sim->obstacle) memset(sim->obstacle, 0, cells * sizeof(uint8_t));
+    sim->initialized = false;
+    sim->accum_dt = 0.0f;
+    sim->ambient_timer = 0.0f;
+    sim->generation++;
+    if (!sim->generation)
+        sim->generation = 1u;
+    r_liq_ripple_pack_rgba(sim);
+}
+
+void R_Liquids_RippleSim_SetObstacle(r_liquid_ripple_sim_t *sim, int x, int y, bool solid)
+{
+    if (!sim || !sim->obstacle || x < 0 || x >= sim->dim || y < 0 || y >= sim->dim)
+        return;
+    const int idx = y * sim->dim + x;
+    sim->obstacle[idx] = solid ? 1u : 0u;
+    if (solid && sim->h_curr && sim->h_prev) {
+        sim->h_curr[idx] = 0.0f;
+        sim->h_prev[idx] = 0.0f;
+    }
+}
+
+void R_Liquids_RippleSim_Inject(r_liquid_ripple_sim_t *sim, const vec3_t world_pos,
+                                float radius, float strength)
+{
+    if (!sim || !sim->h_curr || !world_pos || sim->dim <= 0)
+        return;
+
+    const float min_wx = (float)sim->origin_ix * sim->cell_size;
+    const float min_wy = (float)sim->origin_iy * sim->cell_size;
+    const float gx = (world_pos[0] - min_wx) / sim->cell_size;
+    const float gy = (world_pos[1] - min_wy) / sim->cell_size;
+    const float rad_cells = Q_clipf(radius / max(sim->cell_size, 0.5f), 1.5f, (float)sim->dim * 0.12f);
+    const int r_i = (int)ceilf(rad_cells);
+    const int cx = (int)floorf(gx);
+    const int cy = (int)floorf(gy);
+    if (cx + r_i < 1 || cx - r_i >= sim->dim - 1 ||
+        cy + r_i < 1 || cy - r_i >= sim->dim - 1)
+        return;
+
+    const float amp = Q_clipf(strength * 0.42f, -0.95f, 0.95f);
+    const int y0 = max(cy - r_i, 1);
+    const int y1 = min(cy + r_i, sim->dim - 2);
+    const int x0 = max(cx - r_i, 1);
+    const int x1 = min(cx + r_i, sim->dim - 2);
+    const float inv_r2 = 1.0f / max(rad_cells * rad_cells, 1.0f);
+
+    for (int y = y0; y <= y1; ++y) {
+        const float dy = ((float)y + 0.5f) - gy;
+        for (int x = x0; x <= x1; ++x) {
+            const int idx = y * sim->dim + x;
+            if (sim->obstacle && sim->obstacle[idx])
+                continue;
+            const float dx = ((float)x + 0.5f) - gx;
+            const float d2 = (dx * dx + dy * dy) * inv_r2;
+            if (d2 >= 1.0f)
+                continue;
+            /* Cosine-bell radial displacement */
+            const float w = 0.5f * (1.0f + cosf(sqrtf(d2) * M_PIf));
+            sim->h_curr[idx] = Q_clipf(sim->h_curr[idx] - amp * w, -1.0f, 1.0f);
+        }
+    }
+}
+
+static void r_liq_ripple_scroll(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
+                                int new_ix, int new_iy, float water_z)
+{
+    const int n = sim->dim;
+    const int dx = new_ix - sim->origin_ix;
+    const int dy = new_iy - sim->origin_iy;
+    const bool z_changed = fabsf(water_z - sim->water_z) > 12.0f;
+
+    if (!sim->initialized || abs(dx) >= n || abs(dy) >= n) {
+        sim->origin_ix = new_ix;
+        sim->origin_iy = new_iy;
+        sim->water_z = water_z;
+        sim->initialized = true;
+        memset(sim->h_curr, 0, (size_t)n * (size_t)n * sizeof(float));
+        memset(sim->h_prev, 0, (size_t)n * (size_t)n * sizeof(float));
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
+        return;
+    }
+
+    if (dx == 0 && dy == 0) {
+        if (z_changed) {
+            sim->water_z = water_z;
+            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
+        }
+        return;
+    }
+
+    /* Shift heightfields + obstacle mask cleanly by integer (-dx, -dy) */
+    const int y_start = (dy >= 0) ? 0 : (n - 1);
+    const int y_end   = (dy >= 0) ? n : -1;
+    const int y_step  = (dy >= 0) ? 1 : -1;
+    const int x_start = (dx >= 0) ? 0 : (n - 1);
+    const int x_end   = (dx >= 0) ? n : -1;
+    const int x_step  = (dx >= 0) ? 1 : -1;
+
+    for (int y = y_start; y != y_end; y += y_step) {
+        const int sy = y + dy;
+        for (int x = x_start; x != x_end; x += x_step) {
+            const int sx = x + dx;
+            const int dst = y * n + x;
+            if (sx >= 0 && sx < n && sy >= 0 && sy < n) {
+                const int src = sy * n + sx;
+                sim->h_curr[dst]   = sim->h_curr[src];
+                sim->h_prev[dst]   = sim->h_prev[src];
+                sim->obstacle[dst] = sim->obstacle[src];
+            } else {
+                sim->h_curr[dst]   = 0.0f;
+                sim->h_prev[dst]   = 0.0f;
+                sim->obstacle[dst] = 0u;
+            }
+        }
+    }
+
+    sim->origin_ix = new_ix;
+    sim->origin_iy = new_iy;
+    sim->water_z = water_z;
+
+    if (z_changed) {
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
+    } else {
+        if (dx > 0)
+            r_liq_ripple_probe_obstacles_rect(sim, bsp, n - dx, 0, n, n);
+        else if (dx < 0)
+            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, -dx, n);
+        if (dy > 0)
+            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, n - dy, n, n);
+        else if (dy < 0)
+            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, -dy);
+    }
+}
+
+static void r_liq_ripple_step_once(r_liquid_ripple_sim_t *sim)
+{
+    const int n = sim->dim;
+    const float *hc = sim->h_curr;
+    const float *hp = sim->h_prev;
+    const uint8_t *obs = sim->obstacle;
+    float *hn = sim->h_next;
+
+    /* Isotropic 8-neighbor damped wave equation (CFL-stable c2 = 0.36) */
+    const float c2 = 0.36f;
+    const float damp = 0.974f;
+
+    memset(hn, 0, (size_t)n * sizeof(float));
+    memset(hn + (size_t)(n - 1) * (size_t)n, 0, (size_t)n * sizeof(float));
+
+    for (int y = 1; y < n - 1; ++y) {
+        const int row = y * n;
+        hn[row] = 0.0f;
+        hn[row + n - 1] = 0.0f;
+        for (int x = 1; x < n - 1; ++x) {
+            const int idx = row + x;
+            if (obs[idx]) {
+                hn[idx] = 0.0f;
+                continue;
+            }
+            const float c = hc[idx];
+            const float card = hc[idx - 1] + hc[idx + 1] + hc[idx - n] + hc[idx + n];
+            const float diag = hc[idx - n - 1] + hc[idx - n + 1] + hc[idx + n - 1] + hc[idx + n + 1];
+            const float avg = card * 0.20f + diag * 0.05f;
+            float v = ((2.0f * c - hp[idx]) + c2 * (avg - c)) * damp;
+            if (fabsf(v) < 1e-5f)
+                v = 0.0f;
+            hn[idx] = Q_clipf(v, -1.0f, 1.0f);
+        }
+    }
+
+    /* Rotate buffers: prev <- curr <- next */
+    float *old_prev = sim->h_prev;
+    sim->h_prev = sim->h_curr;
+    sim->h_curr = sim->h_next;
+    sim->h_next = old_prev;
+}
+
+void R_Liquids_RippleSim_Step(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
+                              const vec3_t center_xy, float water_z,
+                              float dt, bool ambient_splashes)
+{
+    if (!sim || !sim->h_curr || sim->dim <= 0)
+        return;
+
+    if (center_xy) {
+        const float half_w = sim->world_size * 0.5f;
+        const int new_ix = (int)floorf((center_xy[0] - half_w) / sim->cell_size);
+        const int new_iy = (int)floorf((center_xy[1] - half_w) / sim->cell_size);
+        r_liq_ripple_scroll(sim, bsp, new_ix, new_iy, water_z);
+    } else if (!sim->initialized) {
+        sim->initialized = true;
+        sim->water_z = water_z;
+    }
+
+    const float safe_dt = (isfinite(dt) && dt > 0.0f) ? Q_clipf(dt, 0.0f, 0.08f) : (1.0f / 60.0f);
+
+    if (ambient_splashes && r_visible_volume_count > 0) {
+        sim->ambient_timer += safe_dt;
+        if (sim->ambient_timer >= 0.14f) {
+            sim->ambient_timer = 0.0f;
+            for (int vi = 0; vi < r_visible_volume_count; ++vi) {
+                const r_liquid_volume_t *vol = &r_visible_volumes[vi];
+                if (!vol->flowing)
+                    continue;
+                vec3_t pt;
+                pt[0] = vol->mins[0] + (vol->maxs[0] - vol->mins[0]) * r_liquids_rand01(&sim->rng_state);
+                pt[1] = vol->mins[1] + (vol->maxs[1] - vol->mins[1]) * r_liquids_rand01(&sim->rng_state);
+                pt[2] = vol->maxs[2];
+                R_Liquids_RippleSim_Inject(sim, pt, 14.0f, 0.38f);
+            }
+        }
+    }
+
+    const float fixed_step = 1.0f / 60.0f;
+    sim->accum_dt = min(sim->accum_dt + safe_dt, fixed_step * 2.5f);
+    int steps = 0;
+    while (sim->accum_dt >= fixed_step && steps < 2) {
+        r_liq_ripple_step_once(sim);
+        sim->accum_dt -= fixed_step;
+        steps++;
+    }
+    if (steps == 0) {
+        /* Always advance at least 1 subtle step if dt was tiny to flush impulses */
+        r_liq_ripple_step_once(sim);
+    }
+
+    r_liq_ripple_pack_rgba(sim);
+    sim->generation++;
+    if (!sim->generation)
+        sim->generation = 1u;
+}
+
+void R_Liquids_RippleSim_GetUniform(const r_liquid_ripple_sim_t *sim, vec4_t out_grid)
+{
+    if (!out_grid)
+        return;
+    if (!sim || !sim->initialized || sim->dim <= 0 || sim->world_size <= 0.0f) {
+        Vector4Clear(out_grid);
+        return;
+    }
+    out_grid[0] = (float)sim->origin_ix * sim->cell_size;
+    out_grid[1] = (float)sim->origin_iy * sim->cell_size;
+    out_grid[2] = 1.0f / sim->world_size;
+    out_grid[3] = 1.0f;
+}
+
+void R_Liquids_ResetRippleSim(void)
+{
+    r_pending_impulse_count = 0;
+    R_Liquids_RippleSim_Reset(&r_global_ripple_sim);
+}
+
+void R_Liquids_InjectRippleImpulse(const vec3_t world_pos, float radius, float strength)
+{
+    if (!world_pos)
+        return;
+    if (r_pending_impulse_count < R_LIQUID_MAX_PENDING_IMPULSES) {
+        r_liquid_pending_impulse_t *imp = &r_pending_impulses[r_pending_impulse_count++];
+        VectorCopy(world_pos, imp->origin);
+        imp->radius = Q_clipf(radius, 8.0f, 256.0f);
+        imp->strength = Q_clipf(strength, -2.0f, 2.0f);
+    }
 }
 
 void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
@@ -490,7 +1551,6 @@ void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
     const float dy = vieworg[1] - r_cam_wake.last_wake_origin[1];
     const float horiz_dist2 = dx * dx + dy * dy;
 
-    /* Ignore teleports / map transitions */
     if (DistanceSquared(vieworg, r_cam_wake.last_wake_origin) > (256.0f * 256.0f)) {
         VectorCopy(vieworg, r_cam_wake.last_wake_origin);
         r_cam_wake.prev_submerged = submerged;
@@ -499,21 +1559,19 @@ void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
         return;
     }
 
-    /* Entry / exit splash ring at the waterline */
     const bool surface_crossed = (submerged != r_cam_wake.prev_submerged) ||
         (!submerged && feet_in_liquid != r_cam_wake.prev_feet_in_liquid);
-    if (surface_crossed && (time_sec - r_cam_wake.last_entry_time) >= 0.25f) {
+    if (surface_crossed && (time_sec - r_cam_wake.last_entry_time) >= 0.22f) {
         vec3_t ring_pos = { vieworg[0], vieworg[1], vieworg[2] - (submerged ? 4.0f : 22.0f) };
-        R_LiquidRipples_Add(ring_pos, 72.0f, 0.95f, time_sec);
+        R_LiquidRipples_Add(ring_pos, 32.0f, 1.15f, time_sec);
         r_cam_wake.last_entry_time = time_sec;
         VectorCopy(vieworg, r_cam_wake.last_wake_origin);
         r_cam_wake.last_wake_time = time_sec;
     } else if (feet_in_liquid && !submerged &&
-               horiz_dist2 >= (18.0f * 18.0f) &&
-               (time_sec - r_cam_wake.last_wake_time) >= 0.16f) {
-        /* Trailing wading wake ring */
+               horiz_dist2 >= (10.0f * 10.0f) &&
+               (time_sec - r_cam_wake.last_wake_time) >= 0.08f) {
         vec3_t wake_pos = { vieworg[0], vieworg[1], vieworg[2] - 20.0f };
-        R_LiquidRipples_Add(wake_pos, 48.0f, 0.55f, time_sec);
+        R_LiquidRipples_Add(wake_pos, 22.0f, 0.72f, time_sec);
         VectorCopy(vieworg, r_cam_wake.last_wake_origin);
         r_cam_wake.last_wake_time = time_sec;
     }
@@ -531,7 +1589,6 @@ void R_Liquids_UpdateCameraRipples(const bsp_t *bsp, const vec3_t vieworg,
     bool feet_in_liquid = submerged;
 #ifndef FNTECH2_JOBS_TEST_ONLY
     if (bsp && bsp->nodes) {
-        /* Probe player torso/feet below the eye to detect wading and surface entry. */
         vec3_t feet = { vieworg[0], vieworg[1], vieworg[2] - 28.0f };
         const mleaf_t *feet_leaf = BSP_PointLeaf(bsp->nodes, feet);
         feet_in_liquid = feet_leaf && (feet_leaf->contents[0] & MASK_WATER) != 0;
@@ -541,6 +1598,138 @@ void R_Liquids_UpdateCameraRipples(const bsp_t *bsp, const vec3_t vieworg,
 #endif
     R_Liquids_UpdateCameraRipplesState(vieworg, submerged, feet_in_liquid, time_sec);
 }
+
+void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const vec3_t vieworg,
+                               float dt, float time_sec)
+{
+    (void)time_sec;
+    r_liquid_config_t cfg;
+    R_Liquids_GetConfig(0.1f, &cfg);
+    if (!cfg.ripples_enabled || cfg.ripple_grid_dim <= 0) {
+        r_pending_impulse_count = 0;
+        return;
+    }
+
+    const int target_dim = (cfg.ripple_grid_dim >= R_LIQUID_RIPPLE_DIM_ULTRA)
+        ? R_LIQUID_RIPPLE_DIM_ULTRA : R_LIQUID_RIPPLE_DIM_HIGH;
+    const float target_world = (target_dim >= R_LIQUID_RIPPLE_DIM_ULTRA)
+        ? R_LIQUID_RIPPLE_WORLD_ULTRA : R_LIQUID_RIPPLE_WORLD_HIGH;
+
+    if (r_global_ripple_sim.dim != target_dim) {
+        if (!R_Liquids_RippleSim_Init(&r_global_ripple_sim, target_dim, target_world)) {
+            r_pending_impulse_count = 0;
+            return;
+        }
+    }
+
+    /* Choose nearest visible liquid pool's Z plane for shoreline solid probing */
+    float active_z = vieworg ? (vieworg[2] - 24.0f) : 0.0f;
+    if (vieworg && r_visible_volume_count > 0) {
+        float best_d2 = 1e18f;
+        for (int i = 0; i < r_visible_volume_count; ++i) {
+            const r_liquid_volume_t *v = &r_visible_volumes[i];
+            const float cx = 0.5f * (v->mins[0] + v->maxs[0]);
+            const float cy = 0.5f * (v->mins[1] + v->maxs[1]);
+            const float d2 = (cx - vieworg[0]) * (cx - vieworg[0]) +
+                             (cy - vieworg[1]) * (cy - vieworg[1]);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                active_z = v->maxs[2];
+            }
+        }
+    }
+
+    /* Scroll first so newly injected impulses land in the updated frame grid */
+    if (vieworg) {
+        const float half_w = r_global_ripple_sim.world_size * 0.5f;
+        const int new_ix = (int)floorf((vieworg[0] - half_w) / r_global_ripple_sim.cell_size);
+        const int new_iy = (int)floorf((vieworg[1] - half_w) / r_global_ripple_sim.cell_size);
+        r_liq_ripple_scroll(&r_global_ripple_sim, bsp, new_ix, new_iy, active_z);
+    }
+
+    for (int i = 0; i < r_pending_impulse_count; ++i) {
+        R_Liquids_RippleSim_Inject(&r_global_ripple_sim,
+                                   r_pending_impulses[i].origin,
+                                   r_pending_impulses[i].radius,
+                                   r_pending_impulses[i].strength);
+    }
+    r_pending_impulse_count = 0;
+
+    R_Liquids_RippleSim_Step(&r_global_ripple_sim, bsp, vieworg, active_z,
+                             dt, cfg.ambient_flow_splashes);
+}
+
+const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen,
+                                           vec4_t out_grid)
+{
+    if (out_dim)
+        *out_dim = r_global_ripple_sim.initialized ? r_global_ripple_sim.dim : 0;
+    if (out_gen)
+        *out_gen = r_global_ripple_sim.generation;
+    if (out_grid)
+        R_Liquids_RippleSim_GetUniform(&r_global_ripple_sim, out_grid);
+    return r_global_ripple_sim.initialized ? r_global_ripple_sim.rgba_out : NULL;
+}
+
+/* =========================================================================
+ * Per-Frame Visible Liquid Volume Tracker (for Deferred Caustics & Ripples)
+ * ========================================================================= */
+
+void R_Liquids_BeginFrameVolumes(void)
+{
+    r_visible_volume_count = 0;
+}
+
+void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
+                                r_liquid_type_t type, bool flowing)
+{
+    if (!mins || !maxs)
+        return;
+    if (type != R_LIQUID_TYPE_WATER && type != R_LIQUID_TYPE_SLIME &&
+        type != R_LIQUID_TYPE_BLOOD)
+        return;
+
+    const float z_plane = maxs[2];
+    /* Merge with an existing coplanar/adjacent volume of the same type */
+    for (int i = 0; i < r_visible_volume_count; ++i) {
+        r_liquid_volume_t *v = &r_visible_volumes[i];
+        if (v->type == type && fabsf(v->maxs[2] - z_plane) <= 4.0f &&
+            mins[0] <= v->maxs[0] + 48.0f && maxs[0] >= v->mins[0] - 48.0f &&
+            mins[1] <= v->maxs[1] + 48.0f && maxs[1] >= v->mins[1] - 48.0f) {
+            if (mins[0] < v->mins[0]) v->mins[0] = mins[0];
+            if (mins[1] < v->mins[1]) v->mins[1] = mins[1];
+            if (maxs[0] > v->maxs[0]) v->maxs[0] = maxs[0];
+            if (maxs[1] > v->maxs[1]) v->maxs[1] = maxs[1];
+            if (z_plane > v->maxs[2]) v->maxs[2] = z_plane;
+            v->mins[2] = v->maxs[2] - 512.0f;
+            v->flowing = v->flowing || flowing;
+            return;
+        }
+    }
+
+    if (r_visible_volume_count < R_LIQUID_MAX_VOLUMES) {
+        r_liquid_volume_t *v = &r_visible_volumes[r_visible_volume_count++];
+        v->mins[0] = mins[0];
+        v->mins[1] = mins[1];
+        v->mins[2] = z_plane - 512.0f;
+        v->maxs[0] = maxs[0];
+        v->maxs[1] = maxs[1];
+        v->maxs[2] = z_plane;
+        v->type = type;
+        v->flowing = flowing;
+    }
+}
+
+const r_liquid_volume_t *R_Liquids_GetVisibleVolumes(int *out_count)
+{
+    if (out_count)
+        *out_count = r_visible_volume_count;
+    return r_visible_volumes;
+}
+
+/* =========================================================================
+ * Q2REX Underwater Strip-Wave Warp Parameters
+ * ========================================================================= */
 
 void R_Liquids_ComputeUnderwaterWarp(bool waterwarp_enabled, bool skip_uw_fx,
                                      int strips, float magnitude, float speed_deg,
@@ -601,13 +1790,9 @@ void R_Liquids_GetUnderwaterWarp(bool waterwarp_enabled, int view_w, int view_h,
 #endif
 }
 
-static float r_liquids_smoothstep(float e0, float e1, float x)
-{
-    if (e1 <= e0)
-        return x >= e1 ? 1.0f : 0.0f;
-    float t = Q_clipf((x - e0) / (e1 - e0), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
+/* =========================================================================
+ * World-Aligned Shoreline-Pinned Horizontal SURF_WARP Polygon Subdivision
+ * ========================================================================= */
 
 static int r_liquids_clip_poly_axis(const vec3_t *in_pts, int in_n,
                                     int axis, float plane_val, bool keep_ge,
@@ -690,18 +1875,18 @@ static float r_liquids_vertex_wave_weight(const vec3_t pos,
             {  0.70710678f,  0.70710678f }, { -0.70710678f,  0.70710678f },
             {  0.70710678f, -0.70710678f }, { -0.70710678f, -0.70710678f }
         };
-        static const float radii[3] = { 4.0f, 12.0f, 24.0f };
+        static const float radii[3] = { 4.0f, 14.0f, 28.0f };
         const float nz_sign = (face_normal[2] >= 0.0f) ? 1.0f : -1.0f;
         const float z_in = pos[2] - 4.0f * nz_sign;
         const float z_out = pos[2] + 4.0f * nz_sign;
-        const float z_floor = pos[2] - 10.0f * nz_sign;
+        const float z_floor = pos[2] - 12.0f * nz_sign;
 
         vec3_t probe = { pos[0], pos[1], z_floor };
         const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, probe);
         if (leaf && (leaf->contents[0] & CONTENTS_SOLID))
             return 0.0f;
 
-        float solid_d = 28.0f;
+        float solid_d = 32.0f;
         for (int ri = 0; ri < 3; ri++) {
             const float r = radii[ri];
             if (r >= solid_d)
@@ -723,7 +1908,7 @@ static float r_liquids_vertex_wave_weight(const vec3_t pos,
                 }
             }
         }
-        return r_liquids_smoothstep(4.0f, 26.0f, solid_d);
+        return r_liquids_smoothstep(4.0f, 30.0f, solid_d);
     }
 #else
     (void)face_normal;
@@ -732,7 +1917,7 @@ static float r_liquids_vertex_wave_weight(const vec3_t pos,
     (void)grid_step;
 #endif
 
-    return r_liquids_smoothstep(2.0f, 26.0f, edge_d);
+    return r_liquids_smoothstep(2.0f, 28.0f, edge_d);
 }
 
 bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
@@ -823,7 +2008,6 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
             if (n_cell < 3)
                 continue;
 
-            /* Reject sliver cells with near-zero 2D area */
             float area2 = 0.0f;
             for (int k = 1; k + 1 < n_cell; k++) {
                 const float ux = buf_c[k][0] - buf_c[0][0];
@@ -914,4 +2098,118 @@ void R_Liquids_FreeSubdivMesh(r_liquid_subdiv_mesh_t *mesh)
     free(mesh->verts);
     free(mesh->indices);
     memset(mesh, 0, sizeof(*mesh));
+}
+
+void R_Liquids_EnsureCameraUnderwaterVolume(const bsp_t *bsp, const vec3_t vieworg,
+                                            bool submerged)
+{
+    if (!bsp || !bsp->nodes || !vieworg)
+        return;
+
+    const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, vieworg);
+    const int contents = leaf ? leaf->contents[0] : 0;
+    if (!submerged && !(contents & MASK_WATER))
+        return;
+
+    /* Check if an existing visible volume already covers the camera XY/Z */
+    for (int i = 0; i < r_visible_volume_count; ++i) {
+        const r_liquid_volume_t *v = &r_visible_volumes[i];
+        if (vieworg[0] >= v->mins[0] - 16.0f && vieworg[0] <= v->maxs[0] + 16.0f &&
+            vieworg[1] >= v->mins[1] - 16.0f && vieworg[1] <= v->maxs[1] + 16.0f &&
+            vieworg[2] <= v->maxs[2] + 8.0f && vieworg[2] >= v->mins[2]) {
+            return;
+        }
+    }
+
+    r_liquid_type_t type = R_LIQUID_TYPE_WATER;
+    if (contents & CONTENTS_LAVA)
+        type = R_LIQUID_TYPE_LAVA;
+    else if (contents & CONTENTS_SLIME)
+        type = R_LIQUID_TYPE_SLIME;
+    if (type == R_LIQUID_TYPE_LAVA)
+        return;
+
+    /* Walk upward to estimate the overhead water surface Z */
+    float surf_z = vieworg[2] + 96.0f;
+    for (float dz = 4.0f; dz <= 512.0f; dz += 8.0f) {
+        vec3_t p = { vieworg[0], vieworg[1], vieworg[2] + dz };
+        const mleaf_t *pl = BSP_PointLeaf(bsp->nodes, p);
+        if (!pl || !(pl->contents[0] & MASK_WATER)) {
+            surf_z = vieworg[2] + dz - 2.0f;
+            break;
+        }
+    }
+
+    vec3_t mins = { vieworg[0] - 1024.0f, vieworg[1] - 1024.0f, surf_z - 512.0f };
+    vec3_t maxs = { vieworg[0] + 1024.0f, vieworg[1] + 1024.0f, surf_z };
+    R_Liquids_AddVisibleVolume(mins, maxs, type, false);
+}
+
+bool R_Liquids_InvertMat4(const float m[16], float out_inv[16])
+{
+    if (!m || !out_inv)
+        return false;
+
+    double inv[16];
+    inv[0] = (double)m[5]  * m[10] * m[15] - (double)m[5]  * m[11] * m[14] -
+             (double)m[9]  * m[6]  * m[15] + (double)m[9]  * m[7]  * m[14] +
+             (double)m[13] * m[6]  * m[11] - (double)m[13] * m[7]  * m[10];
+    inv[4] = -(double)m[4]  * m[10] * m[15] + (double)m[4]  * m[11] * m[14] +
+              (double)m[8]  * m[6]  * m[15] - (double)m[8]  * m[7]  * m[14] -
+              (double)m[12] * m[6]  * m[11] + (double)m[12] * m[7]  * m[10];
+    inv[8] = (double)m[4]  * m[9]  * m[15] - (double)m[4]  * m[11] * m[13] -
+             (double)m[8]  * m[5]  * m[15] + (double)m[8]  * m[7]  * m[13] +
+             (double)m[12] * m[5]  * m[11] - (double)m[12] * m[7]  * m[9];
+    inv[12] = -(double)m[4]  * m[9]  * m[14] + (double)m[4]  * m[10] * m[13] +
+               (double)m[8]  * m[5]  * m[14] - (double)m[8]  * m[6]  * m[13] -
+               (double)m[12] * m[5]  * m[10] + (double)m[12] * m[6]  * m[9];
+
+    inv[1] = -(double)m[1]  * m[10] * m[15] + (double)m[1]  * m[11] * m[14] +
+              (double)m[9]  * m[2]  * m[15] - (double)m[9]  * m[3]  * m[14] -
+              (double)m[13] * m[2]  * m[11] + (double)m[13] * m[3]  * m[10];
+    inv[5] = (double)m[0]  * m[10] * m[15] - (double)m[0]  * m[11] * m[14] -
+             (double)m[8]  * m[2]  * m[15] + (double)m[8]  * m[3]  * m[14] +
+             (double)m[12] * m[2]  * m[11] - (double)m[12] * m[3]  * m[10];
+    inv[9] = -(double)m[0]  * m[9]  * m[15] + (double)m[0]  * m[11] * m[13] +
+              (double)m[8]  * m[1]  * m[15] - (double)m[8]  * m[3]  * m[13] -
+              (double)m[12] * m[1]  * m[11] + (double)m[12] * m[3]  * m[9];
+    inv[13] = (double)m[0]  * m[9]  * m[14] - (double)m[0]  * m[10] * m[13] -
+              (double)m[8]  * m[1]  * m[14] + (double)m[8]  * m[2]  * m[13] +
+              (double)m[12] * m[1]  * m[10] - (double)m[12] * m[2]  * m[9];
+
+    inv[2] = (double)m[1]  * m[6] * m[15] - (double)m[1]  * m[7] * m[14] -
+             (double)m[5]  * m[2] * m[15] + (double)m[5]  * m[3] * m[14] +
+             (double)m[13] * m[2] * m[7]  - (double)m[13] * m[3] * m[6];
+    inv[6] = -(double)m[0]  * m[6] * m[15] + (double)m[0]  * m[7] * m[14] +
+              (double)m[4]  * m[2] * m[15] - (double)m[4]  * m[3] * m[14] -
+              (double)m[12] * m[2] * m[7]  + (double)m[12] * m[3] * m[6];
+    inv[10] = (double)m[0]  * m[5] * m[15] - (double)m[0]  * m[7] * m[13] -
+              (double)m[4]  * m[1] * m[15] + (double)m[4]  * m[3] * m[13] +
+              (double)m[12] * m[1] * m[7]  - (double)m[12] * m[3] * m[5];
+    inv[14] = -(double)m[0]  * m[5] * m[14] + (double)m[0]  * m[6] * m[13] +
+               (double)m[4]  * m[1] * m[14] - (double)m[4]  * m[2] * m[13] -
+               (double)m[12] * m[1] * m[6]  + (double)m[12] * m[2] * m[5];
+
+    inv[3] = -(double)m[1] * m[6] * m[11] + (double)m[1] * m[7] * m[10] +
+              (double)m[5] * m[2] * m[11] - (double)m[5] * m[3] * m[10] -
+              (double)m[9] * m[2] * m[7]  + (double)m[9] * m[3] * m[6];
+    inv[7] = (double)m[0] * m[6] * m[11] - (double)m[0] * m[7] * m[10] -
+             (double)m[4] * m[2] * m[11] + (double)m[4] * m[3] * m[10] +
+             (double)m[8] * m[2] * m[7]  - (double)m[8] * m[3] * m[6];
+    inv[11] = -(double)m[0] * m[5] * m[11] + (double)m[0] * m[7] * m[9] +
+               (double)m[4] * m[1] * m[11] - (double)m[4] * m[3] * m[9] -
+               (double)m[8] * m[1] * m[7]  + (double)m[8] * m[3] * m[5];
+    inv[15] = (double)m[0] * m[5] * m[10] - (double)m[0] * m[6] * m[9] -
+              (double)m[4] * m[1] * m[10] + (double)m[4] * m[2] * m[9] +
+              (double)m[8] * m[1] * m[6]  - (double)m[8] * m[2] * m[5];
+
+    double det = (double)m[0] * inv[0] + (double)m[1] * inv[4] +
+                 (double)m[2] * inv[8] + (double)m[3] * inv[12];
+    if (fabs(det) < 1e-12)
+        return false;
+
+    const double inv_det = 1.0 / det;
+    for (int i = 0; i < 16; ++i)
+        out_inv[i] = (float)(inv[i] * inv_det);
+    return true;
 }

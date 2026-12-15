@@ -45,12 +45,16 @@ void R_LiquidRipples_Clear(void)
 {
     memset(r_ripples, 0, sizeof(r_ripples));
     r_ripple_cursor = 0;
+    R_Liquids_ResetRippleSim();
 }
 
 void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, float now_time)
 {
     if (!origin)
         return;
+
+    /* Feed the 2D damped wave-equation ripple solver directly */
+    R_Liquids_InjectRippleImpulse(origin, radius, strength);
 
     /* Avoid spamming duplicate ripples at the exact same position within 0.08s */
     for (int i = 0; i < R_LIQUID_MAX_RIPPLES; ++i) {
@@ -161,6 +165,11 @@ void R_Underwater_Update(bool submerged, r_liquid_type_t type, float dt,
         VectorSet(r_uw_state.absorption_rgb, 0.88f, 0.26f, 0.06f);
         r_uw_state.dispersion = 0.0055f;
         r_uw_state.vignette = 0.42f;
+        break;
+    case R_LIQUID_TYPE_BLOOD:
+        VectorSet(r_uw_state.absorption_rgb, 0.68f, 0.08f, 0.06f);
+        r_uw_state.dispersion = 0.0028f;
+        r_uw_state.vignette = 0.36f;
         break;
     case R_LIQUID_TYPE_WATER:
     default:

@@ -12594,7 +12594,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
         vk_r_particles_style->changed = VK_Entity_ParticleShapeChanged;
     }
     if (!vk_r_caustics) {
-        vk_r_caustics = Cvar_Get("r_caustics", "0", CVAR_ARCHIVE);
+        vk_r_caustics = Cvar_Get("r_caustics", "0", CVAR_NOARCHIVE);
     }
     if (!vk_particle_shape) {
         vk_particle_shape = Cvar_Get("vk_particle_shape", "0", CVAR_ARCHIVE);

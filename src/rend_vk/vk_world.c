@@ -98,6 +98,10 @@ typedef struct {
     uint32_t flags;
     uint32_t vertex_flags;
     vec3_t center;
+    vec3_t mins;
+    vec3_t maxs;
+    float normal_z;
+    uint8_t liquid_kind;
     int32_t next_visible;
 } vk_world_face_info_t;
 
@@ -157,6 +161,8 @@ enum {
     VK_WORLD_VERTEX_LIQUID_LAVA = BIT(11),
     VK_WORLD_VERTEX_SCROLL_Y = BIT(12),
     VK_WORLD_VERTEX_SCROLL_FLIP = BIT(13),
+    VK_WORLD_VERTEX_LIQUID_BLOOD = BIT(14),
+    VK_WORLD_VERTEX_LIQUID_TELE = BIT(15),
 };
 
 enum {
@@ -197,6 +203,7 @@ typedef struct {
     VkPipeline pipeline_cutout;
     VkPipeline pipeline_liquid_opaque;
     VkPipeline pipeline_liquid_alpha;
+    VkPipeline pipeline_deferred_caustics;
     VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_cutout_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_alpha_spec[VK_SHADOW_FILTER_SPEC_COUNT];
@@ -249,6 +256,8 @@ typedef struct {
     int32_t visible_sky_tail;
     bool has_trans_warp;
     bool frame_has_trans_warp;
+    bool frame_defer_opaque_warp;
+    int frame_caustic_volume_count;
     bool has_bloom_emission_map;
     bool visible_bloom_emission;
     unsigned visframe;
@@ -2988,7 +2997,7 @@ static bool VK_World_ShouldUseMdi(void)
     }
     if (vk_world.has_reflect_faces ||
         (vk_world.has_portal_faces && R_Portals_IsEnabled()) ||
-        (vk_r_reflectivewater && vk_r_reflectivewater->integer > 0)) {
+        R_Liquids_WantsPlanarReflection()) {
         return false;
     }
     return true;
@@ -4770,13 +4779,18 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             batch_flags |= VK_WORLD_BATCH_SKY;
             vertex_flags |= VK_WORLD_VERTEX_FULLBRIGHT;
         }
+        r_liquid_type_t lkind = R_LIQUID_TYPE_NONE;
         if (surf_flags & SURF_WARP) {
             vertex_flags |= VK_WORLD_VERTEX_WARP;
-            const r_liquid_type_t lkind = R_Liquids_ClassifySurface(bsp, face);
+            lkind = R_Liquids_ClassifySurface(bsp, face);
             if (lkind == R_LIQUID_TYPE_SLIME) {
                 vertex_flags |= VK_WORLD_VERTEX_LIQUID_SLIME;
             } else if (lkind == R_LIQUID_TYPE_LAVA) {
                 vertex_flags |= VK_WORLD_VERTEX_LIQUID_LAVA;
+            } else if (lkind == R_LIQUID_TYPE_BLOOD) {
+                vertex_flags |= VK_WORLD_VERTEX_LIQUID_BLOOD;
+            } else if (lkind == R_LIQUID_TYPE_TELEPORTER) {
+                vertex_flags |= VK_WORLD_VERTEX_LIQUID_TELE;
             }
         }
         if ((surf_flags & SURF_ALPHATEST) ||
@@ -4815,7 +4829,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             alpha = 0.66f;
             batch_flags |= VK_WORLD_BATCH_ALPHA;
         }
-        if ((surf_flags & SURF_WARP) && (surf_flags & SURF_TRANS_MASK)) {
+        if (surf_flags & SURF_WARP) {
             has_trans_warp = true;
         }
 
@@ -5001,6 +5015,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         const msurfedge_t *surfedges = face->firstsurfedge;
         const uint32_t first_vertex = vert_out;
         vec3_t face_center;
+        vec3_t face_mins = { 1e9f, 1e9f, 1e9f };
+        vec3_t face_maxs = { -1e9f, -1e9f, -1e9f };
         VectorClear(face_center);
 
         const r_liquid_subdiv_mesh_t *sm =
@@ -5016,6 +5032,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             for (uint32_t sv = 0; sv < sm->num_verts; ++sv) {
                 const vec3_t *pt = &sm->verts[sv].pos;
                 VectorAdd(face_center, *pt, face_center);
+                AddPointToBounds(*pt, face_mins, face_maxs);
 
                 const double tc_s = (double)(*pt)[0] * face->texinfo->axis[0][0] +
                                     (double)(*pt)[1] * face->texinfo->axis[0][1] +
@@ -5064,6 +5081,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                 uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &surfedges[edge]);
                 const mvertex_t *v = &bsp->vertices[vi];
                 VectorAdd(face_center, v->point, face_center);
+                AddPointToBounds(v->point, face_mins, face_maxs);
 
                 const double tc_s = (double)v->point[0] * face->texinfo->axis[0][0] +
                                     (double)v->point[1] * face->texinfo->axis[0][1] +
@@ -5115,10 +5133,14 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             .flags = batch_flags,
             .vertex_flags = vertex_flags,
             .center = { face_center[0], face_center[1], face_center[2] },
+            .mins = { face_mins[0], face_mins[1], face_mins[2] },
+            .maxs = { face_maxs[0], face_maxs[1], face_maxs[2] },
+            .normal_z = face_normal[2],
+            .liquid_kind = (uint8_t)lkind,
             .next_visible = -1,
         };
         index_total += face_indices;
-        if (batch_flags & VK_WORLD_BATCH_ALPHA) {
+        if ((batch_flags & VK_WORLD_BATCH_ALPHA) || (vertex_flags & VK_WORLD_VERTEX_WARP)) {
             alpha_face_total++;
         }
     }
@@ -5201,6 +5223,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
 static void VK_World_FreeBSP(void)
 {
     VK_World_ClearWorldFaceMask();
+    R_Liquids_ResetMap();
 
     if (vk_world.bsp) {
         BSP_Free(vk_world.bsp);
@@ -6014,13 +6037,13 @@ bool VK_World_Init(vk_context_t *ctx)
         vk_zfix = Cvar_Get("gl_zfix", "0", CVAR_ARCHIVE);
     }
     if (!vk_r_caustics) {
-        vk_r_caustics = Cvar_Get("r_caustics", "0", CVAR_ARCHIVE);
+        vk_r_caustics = Cvar_Get("r_caustics", "0", CVAR_NOARCHIVE);
     }
     if (!vk_r_reflectivewater) {
-        vk_r_reflectivewater = Cvar_Get("r_reflectivewater", "0", CVAR_ARCHIVE);
+        vk_r_reflectivewater = Cvar_Get("r_reflectivewater", "0", CVAR_NOARCHIVE);
     }
     if (!vk_r_reflectivewater_scale) {
-        vk_r_reflectivewater_scale = Cvar_Get("r_reflectivewater_scale", "0.5", CVAR_ARCHIVE);
+        vk_r_reflectivewater_scale = Cvar_Get("r_reflectivewater_scale", "0.5", CVAR_NOARCHIVE);
     }
     R_Decals_Init();
     if (!vk_r_lightgrid) {
@@ -6152,6 +6175,10 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_world.pipeline_liquid_alpha) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_liquid_alpha, NULL);
         vk_world.pipeline_liquid_alpha = VK_NULL_HANDLE;
+    }
+    if (vk_world.pipeline_deferred_caustics) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_deferred_caustics, NULL);
+        vk_world.pipeline_deferred_caustics = VK_NULL_HANDLE;
     }
     if (vk_world.pipeline_reflect_opaque) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_reflect_opaque, NULL);
@@ -6430,17 +6457,6 @@ void VK_World_EnsureShadowSpecPipelines(int filter_spec)
         .shadow_filter_spec = filter_spec,
         .target = &vk_world.pipeline_alpha_spec[filter_spec],
     };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
-        .shadow_filter_spec = filter_spec,
-        .target = &vk_world.pipeline_liquid_opaque_spec[filter_spec],
-    };
-    jobs[n++] = (vk_world_pipe_job_t){
-        .alpha_blend = true, .cutout = true, .depth_test = true,
-        .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
-        .shadow_filter_spec = filter_spec,
-        .target = &vk_world.pipeline_liquid_alpha_spec[filter_spec],
-    };
     if (vk_world.mdi.infra_ready) {
         jobs[n++] = (vk_world_pipe_job_t){
             .is_mdi = true,
@@ -6449,6 +6465,143 @@ void VK_World_EnsureShadowSpecPipelines(int filter_spec)
         };
     }
     (void)VK_World_RunPipelineBatch(ctx, jobs, n, "vk_world_shadow_spec_pipes");
+}
+
+static bool VK_World_CreateDeferredCausticsPipeline(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->scene_render_pass || !vk_world.pipeline_layout) {
+        return false;
+    }
+    VkShaderModule vert_shader = VK_NULL_HANDLE;
+    VkShaderModule frag_shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vinfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_liquid_caustics_vert_spv_size,
+        .pCode = vk_liquid_caustics_vert_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &vinfo, NULL, &vert_shader) != VK_SUCCESS) {
+        return false;
+    }
+    const bool mrt = ctx->scene_bloom_mrt_active;
+    VkShaderModuleCreateInfo finfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = mrt ? vk_liquid_caustics_mrt_frag_spv_size
+                        : vk_liquid_caustics_frag_spv_size,
+        .pCode = mrt ? vk_liquid_caustics_mrt_frag_spv
+                     : vk_liquid_caustics_frag_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &finfo, NULL, &frag_shader) != VK_SUCCESS) {
+        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = vert_shader,
+            .pName = "main",
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = frag_shader,
+            .pName = "main",
+        },
+    };
+    VkPipelineVertexInputStateCreateInfo vertex_input = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    };
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo viewport_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo raster = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = ctx->scene_samples,
+    };
+    VkPipelineDepthStencilStateCreateInfo depth_stencil = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_FALSE,
+        .depthWriteEnable = VK_FALSE,
+        .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+    };
+    // Multiplicative additive modulation: dst * (1 + caustic_rgb).
+    // Attachment 1 outputs vec4(0.0) so identical blend state leaves bloom MRT untouched.
+    VkPipelineColorBlendAttachmentState att = {
+        .blendEnable = VK_TRUE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    VkPipelineColorBlendAttachmentState atts[2] = { att, att };
+    VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = mrt ? 2u : 1u,
+        .pAttachments = atts,
+    };
+    VkDynamicState dyn_states[2] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = q_countof(dyn_states),
+        .pDynamicStates = dyn_states,
+    };
+    VkGraphicsPipelineCreateInfo pinfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = q_countof(stages),
+        .pStages = stages,
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
+        .layout = vk_world.pipeline_layout,
+        .renderPass = ctx->scene_render_pass,
+        .subpass = 0,
+    };
+    VkPipeline main_pipe = VK_NULL_HANDLE;
+    bool ok = vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                        &pinfo, NULL, &main_pipe) == VK_SUCCESS;
+    if (ok && ctx->scene_single_sample_render_pass) {
+        VkPipeline single_pipe = VK_NULL_HANDLE;
+        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        pinfo.renderPass = ctx->scene_single_sample_render_pass;
+        if (vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                      &pinfo, NULL, &single_pipe) == VK_SUCCESS) {
+            if (!VK_RegisterScenePipelineVariant(ctx, main_pipe, single_pipe)) {
+                vkDestroyPipeline(ctx->device, single_pipe, NULL);
+            }
+        }
+    }
+    vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+    vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+    if (ok) {
+        vk_world.pipeline_deferred_caustics = main_pipe;
+    }
+    return ok;
 }
 
 bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
@@ -6472,7 +6625,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
         .target = &vk_world.pipeline_opaque
     };
     jobs[n++] = (vk_world_pipe_job_t){
-        .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
+        .depth_test = true, .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
         .warn_msg = "Vulkan: dedicated opaque liquid pipeline unavailable; using regular opaque pipeline\n",
         .target = &vk_world.pipeline_liquid_opaque
     };
@@ -6584,6 +6737,8 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
         R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
         return false;
     }
+
+    (void)VK_World_CreateDeferredCausticsPipeline(ctx);
 
     R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     vk_world.swapchain_ready = true;
@@ -7663,6 +7818,16 @@ static inline void VK_World_VisitNode(const mnode_t *node)
             continue;
         }
         info->next_visible = -1;
+        if ((info->vertex_flags & VK_WORLD_VERTEX_WARP) != 0 &&
+            info->liquid_kind != R_LIQUID_TYPE_LAVA &&
+            fabsf(info->normal_z) > 0.7f) {
+            R_Liquids_AddVisibleVolume(
+                info->mins, info->maxs, (r_liquid_type_t)info->liquid_kind,
+                (info->vertex_flags & VK_WORLD_VERTEX_FLOWING) != 0);
+        }
+        const bool defer_opaque_warp =
+            (info->vertex_flags & VK_WORLD_VERTEX_WARP) != 0 &&
+            vk_world.frame_defer_opaque_warp;
         if (info->flags & VK_WORLD_BATCH_SKY) {
             if (vk_world.visible_sky_head == -1) {
                 vk_world.visible_sky_head = face_index;
@@ -7670,7 +7835,7 @@ static inline void VK_World_VisitNode(const mnode_t *node)
                 vk_world.face_infos[vk_world.visible_sky_tail].next_visible = face_index;
             }
             vk_world.visible_sky_tail = face_index;
-        } else if (info->flags & VK_WORLD_BATCH_ALPHA) {
+        } else if ((info->flags & VK_WORLD_BATCH_ALPHA) || defer_opaque_warp) {
             if (vk_world.visible_alpha_faces &&
                 vk_world.visible_alpha_count < vk_world.alpha_run_capacity) {
                 vk_world.visible_alpha_faces[vk_world.visible_alpha_count++] =
@@ -7819,6 +7984,14 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
     vk_world.visible_sky_tail = -1;
     vk_world.visible_bloom_emission = false;
     vk_world.frame_has_trans_warp = false;
+    vk_world.frame_caustic_volume_count = 0;
+    R_Liquids_BeginFrameVolumes();
+    {
+        const float legacy_refract = vk_warp_refraction ? vk_warp_refraction->value : 0.1f;
+        vk_world.frame_defer_opaque_warp =
+            !(vk_shaders && vk_shaders->integer == 0) &&
+            R_Liquids_RefractionActive(legacy_refract);
+    }
 
     vk_world.mdi.use_this_frame = VK_World_ShouldUseMdi();
     vk_world.mdi.frame_use_gpu_cull = false;
@@ -7967,6 +8140,7 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
             vk_world_draw_run_t *prev =
                 &vk_world.alpha_runs[vk_world.alpha_run_count - 1];
             if (prev->descriptor_set == mat->descriptor_set &&
+                prev->flags == mat->flags &&
                 prev->vertex_flags == mat->vertex_flags &&
                 prev->first_index + prev->index_count == start) {
                 prev->index_count += count;
@@ -8179,9 +8353,10 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   /* REND-06: Prepare single-bounce planar reflection & push caustics/reflect FX params. */
   vk_world.reflect_active = false;
   float reflect_strength = 0.0f;
+  float reflect_plane_z = 0.0f;
   float reflect_vp_mat[16];
   memset(reflect_vp_mat, 0, sizeof(reflect_vp_mat));
-  const bool want_water_reflect = vk_r_reflectivewater && vk_r_reflectivewater->integer > 0;
+  const bool want_water_reflect = R_Liquids_WantsPlanarReflection();
   const bool want_portals_global = R_Portals_IsEnabled();
   if ((want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
       vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->edges && vk_world.bsp->vertices &&
@@ -8224,7 +8399,9 @@ void VK_World_RenderFrame(const refdef_t *fd) {
           : ((fmat && fmat->camera_target[0]) ? fmat->camera_target : NULL);
       const bool is_camera = want_portals && has_map_cams &&
           (cam_tgt != NULL || Q_stristr(tname, "camera") != NULL || Q_stristr(tname, "monitor") != NULL);
-      const bool is_water = want_water_reflect && (face->texinfo->draw_flags & SURF_WARP) != 0;
+      const bool is_water = want_water_reflect &&
+          (face->texinfo->draw_flags & SURF_WARP) != 0 &&
+          R_Liquids_ClassifySurface(bsp, face) != R_LIQUID_TYPE_LAVA;
       if (!is_mirror && !is_portal && !is_camera && !is_water)
         continue;
       vec3_t fn;
@@ -8320,8 +8497,7 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       R_Portals_GetParams(&pparams);
       const float rscale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
           ? pparams.res_scale
-          : R_PlanarReflect_ClampScale(vk_r_reflectivewater_scale ? vk_r_reflectivewater_scale->value
-                                                                  : R_REFLECT_SCALE_DEFAULT);
+          : R_PlanarReflect_ClampScale(R_Liquids_GetPlanarReflectionScale());
       vk_world.reflect_extent.width = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.width * rscale + 0.5f));
       vk_world.reflect_extent.height = max(16u, (uint32_t)((float)vk_world.ctx->scene_extent.height * rscale + 0.5f));
 
@@ -8506,6 +8682,9 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       }
       VK_World_BuildReflectionLists(pvs_root);
       reflect_strength = best_mirror ? -0.88f : 1.0f;
+      if (!best_mirror) {
+        reflect_plane_z = best_d;
+      }
       if (pparams.enabled) {
         static r_portal_lru_pool_t vk_portal_lru;
         static bool vk_portal_lru_init = false;
@@ -8528,8 +8707,7 @@ void VK_World_RenderFrame(const refdef_t *fd) {
     }
     R_Portals_SetRuntimeStats(&vk_pstats);
   }
-  const float caustics_str = (vk_r_caustics && vk_r_caustics->value > 0.0f)
-      ? Q_clipf(vk_r_caustics->value, 0.0f, 3.0f) : 0.0f;
+  const float caustics_str = R_Liquids_WantsForwardCaustics() ? 1.0f : 0.0f;
   bool cam_in_liquid = (fd->rdflags & RDF_UNDERWATER) != 0;
   if (!cam_in_liquid && vk_world.bsp && vk_world.bsp->nodes) {
     const mleaf_t *leaf = BSP_PointLeaf(vk_world.bsp->nodes, fd->vieworg);
@@ -8541,27 +8719,23 @@ void VK_World_RenderFrame(const refdef_t *fd) {
                         reflect_strength, reflect_vp_mat);
   {
     const cvar_t *cv_cel = Cvar_FindVar("r_celShadingSteps");
-    const cvar_t *cv_liq = Cvar_FindVar("r_liquid");
-    const cvar_t *cv_rip = Cvar_FindVar("r_liquidRipples");
     const cvar_t *cv_df  = Cvar_FindVar("r_depthFade");
     const cvar_t *cv_dfs = Cvar_FindVar("r_depthFadeScale");
-    const bool liq_on = cv_liq && cv_liq->integer > 0;
+    const bool liq_on = R_Liquids_GetQuality() > 0;
     const float cel_steps = (cv_cel && cv_cel->integer >= 2)
         ? (float)Q_clip(cv_cel->integer, 2, 8) : 0.0f;
     const float df_inv = (cv_df && cv_df->integer > 0)
         ? (1.0f / max(cv_dfs ? cv_dfs->value : 18.0f, 1.0f)) : 0.0f;
-    r_liquid_ripple_uniforms_t rip;
-    if (liq_on && (!cv_rip || cv_rip->integer > 0)) {
+    if (R_Liquids_WantsInteractiveRipples()) {
       R_Liquids_UpdateCameraRipples(vk_world.bsp, fd->vieworg,
                                     cam_in_liquid, fd->time);
-      R_LiquidRipples_PackUniforms(fd->vieworg, fd->time, &rip);
-    } else {
-      memset(&rip, 0, sizeof(rip));
+      R_Liquids_UpdateRippleSim(vk_world.bsp, fd->vieworg,
+                                fd->frametime, fd->time);
     }
     VK_Shadow_SetPresentationParams(VK_IsLinearPipeline(),
                                     vk_world.lightmap_is_hdr,
                                     cel_steps, liq_on, df_inv,
-                                    VK_GetZNear(), &rip);
+                                    VK_GetZNear(), NULL);
     {
       const vk_frame_context_t *vk_frame =
           (vk_world.ctx && vk_world.ctx->frame_count)
@@ -8584,12 +8758,26 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         VectorSubtract(vk_world.bsp->nodes[0].maxs, vk_world.bsp->nodes[0].mins, zext);
         zfar_liq = max(2048.0f, VectorLength(zext) * 4.0f);
       }
+      const float znear_liq = VK_GetZNear();
       r_liquid_uniforms_t liq_u;
       R_Liquids_PackUniforms(legacy_refract,
                              fd, 1.0f, target_w, target_h,
                              0, 0, target_w, target_h, false,
-                             depth_ok, zfar_liq, &liq_u);
-      VK_Shadow_SetLiquidParams(&liq_u);
+                             depth_ok, znear_liq, zfar_liq, &liq_u);
+      VK_Shadow_SetLiquidParams(&liq_u, vk_world.frame_push.view_proj,
+                                reflect_plane_z);
+
+      R_Liquids_EnsureCameraUnderwaterVolume(vk_world.bsp, fd->vieworg, cam_in_liquid);
+      int vol_count = 0;
+      const r_liquid_volume_t *vols = R_Liquids_GetVisibleVolumes(&vol_count);
+      vk_world.frame_caustic_volume_count = vol_count;
+      float inv_vp[16];
+      if (!R_Liquids_InvertMat4(vk_world.frame_push.view_proj, inv_vp)) {
+        memset(inv_vp, 0, sizeof(inv_vp));
+      }
+      VK_Shadow_SetDeferredCausticVolumes(
+          vols, vol_count, inv_vp, znear_liq, zfar_liq,
+          R_Liquids_WantsDeferredCaustics() ? 1.0f : 0.0f);
     }
   }
   if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_use_gpu_cull &&
@@ -8917,7 +9105,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
             (!vk_world_fast_lit || vk_world_fast_lit->integer) &&
             !VK_Shadow_HasActiveReceiverLighting() &&
             !VK_Shadow_HasActiveSunLighting() &&
-            !(vk_r_caustics && vk_r_caustics->value > 0.0f);
+            !R_Liquids_WantsForwardCaustics();
         const bool mdi_fast_lit_no_fog = mdi_fast_lit_enabled &&
             (!vk_world_fast_lit_no_fog || vk_world_fast_lit_no_fog->integer) &&
             !VK_Shadow_HasActiveSurfaceFog() &&
@@ -9002,7 +9190,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
     const bool fast_lit_no_fog_enabled = !vk_world_fast_lit_no_fog ||
         vk_world_fast_lit_no_fog->integer;
     const bool world_fullbright = VK_World_Fullbright();
-    const bool caustics_active = vk_r_caustics && vk_r_caustics->value > 0.0f;
+    const bool caustics_active = R_Liquids_WantsForwardCaustics();
 
     const bool lightmap_debug = vk_r_lightmap && vk_r_lightmap->integer &&
         !world_fullbright && vk_world.pipeline_lightmap_debug_opaque;
@@ -10440,6 +10628,7 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
             continue;
         }
         const bool is_warp_run = (run->vertex_flags & VK_WORLD_VERTEX_WARP) != 0;
+        const bool is_opaque_warp = is_warp_run && !(run->flags & VK_WORLD_BATCH_ALPHA);
         if ((alpha_stage == 0 && !is_warp_run) ||
             (alpha_stage == 1 && is_warp_run)) {
             continue;
@@ -10452,6 +10641,11 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
              vk_world.pipeline_alpha_spec[shadow_spec])
             ? vk_world.pipeline_alpha_spec[shadow_spec]
             : vk_world.pipeline_alpha;
+        const VkPipeline liquid_opaque_pipeline =
+            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+             vk_world.pipeline_liquid_opaque_spec[shadow_spec])
+            ? vk_world.pipeline_liquid_opaque_spec[shadow_spec]
+            : vk_world.pipeline_liquid_opaque;
         const VkPipeline liquid_alpha_pipeline =
             (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
              vk_world.pipeline_liquid_alpha_spec[shadow_spec])
@@ -10460,6 +10654,8 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
         const VkPipeline target_pipeline = VK_SelectScenePipeline(
             vk_world.ctx, batch_lightmap_debug
                 ? vk_world.pipeline_lightmap_debug_alpha
+                : (is_opaque_warp && liquid_opaque_pipeline)
+                ? liquid_opaque_pipeline
                 : (is_warp_run && liquid_alpha_pipeline)
                 ? liquid_alpha_pipeline
                 : alpha_general_pipeline);
@@ -10498,6 +10694,51 @@ bool VK_World_UsesRefraction(void)
         &vk_world.ctx->frames[vk_world.ctx->current_frame];
     return (frame->liquid_scene_image && frame->liquid_scene_descriptor_set) ||
            (frame->linear_scene_copy_image && frame->linear_scene_copy_descriptor_set);
+}
+
+bool VK_World_HasDeferredCausticVolumes(void)
+{
+    return vk_world.frame_active &&
+           vk_world.pipeline_deferred_caustics != VK_NULL_HANDLE &&
+           vk_world.frame_caustic_volume_count > 0 &&
+           R_Liquids_WantsDeferredCaustics();
+}
+
+void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                     VkDescriptorSet scene_descriptor_set)
+{
+    if (!cmd || !extent || !extent->width || !extent->height ||
+        !vk_world.initialized || !vk_world.swapchain_ready ||
+        !vk_world.pipeline_deferred_caustics || !scene_descriptor_set ||
+        vk_world.frame_caustic_volume_count <= 0) {
+        return;
+    }
+    VkPipeline target_pipe = VK_SelectScenePipeline(
+        vk_world.ctx, vk_world.pipeline_deferred_caustics);
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!target_pipe || !shadow_set) {
+        return;
+    }
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = 0.0f,
+        .width = (float)extent->width,
+        .height = (float)extent->height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .offset = { 0, 0 },
+        .extent = *extent,
+    };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipe);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_world.pipeline_layout, 2, 1, &shadow_set, 0, NULL);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_world.pipeline_layout, 3, 1, &scene_descriptor_set, 0, NULL);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
 void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent)

@@ -165,10 +165,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("gl_bilerp_chars", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_decals", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_particles_style", &env), "0") == 0);
-    CHECK(strcmp(mock_get("r_caustics", &env), "0") == 0);
-    CHECK(strcmp(mock_get("r_reflectivewater", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "0") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "0") == 0);
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_NEAREST") == 0);
     CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
@@ -225,10 +223,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
-    CHECK(strcmp(mock_get("r_liquid", &env), "0") == 0);
-    CHECK(strcmp(mock_get("r_liquid_waves", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
     CHECK(strcmp(mock_get("r_sun_auto", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "0") == 0);
@@ -239,9 +235,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
-    CHECK(strcmp(mock_get("r_liquid_waves", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
     CHECK(strcmp(mock_get("r_sun_auto", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "1") == 0);
@@ -255,11 +250,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "linear") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_ext_alpha_to_coverage", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_liquid", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_liquid_waves", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "3") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_underwater", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_surfaceLightProxies", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
     CHECK(strcmp(mock_get("r_ssao", &env), "1") == 0);
@@ -270,6 +262,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_QUALITY, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "4") == 0);
+    CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "realtime") == 0);
     CHECK(strcmp(mock_get("r_realtime_gi", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_ssao", &env), "2") == 0);
@@ -281,8 +275,8 @@ static int test_preset_catalog_and_apply(void)
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_ULTRA, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
@@ -307,9 +301,8 @@ static int test_preset_catalog_and_apply(void)
     /* Profile-aware override: q1 keeps nearest-mipmap on Balanced. */
     strcpy(env.profile, "q1");
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
-    CHECK(strcmp(mock_get("r_liquid_waves", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "1") == 0);
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_LINEAR") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
 
@@ -329,11 +322,17 @@ static int test_preset_catalog_and_apply(void)
         bool saw_shadowmap_size = false;
         bool saw_volumetrics = false;
         bool saw_pbr = false;
+        bool saw_liquid_quality = false;
         bool saw_liquid_lm = false;
-        bool saw_warp_refract = false;
-        bool saw_liquid_waves = false;
         for (size_t i = 0; i < desc->entry_count; i++) {
             CHECK(strcmp(desc->entries[i].cvar_name, "r_shadow_res") != 0);
+            /* Retired fragmented liquid cvars must not be written by presets */
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_caustics") != 0);
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_reflectivewater") != 0);
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_liquid") != 0);
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_liquid_waves") != 0);
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_warp_refraction") != 0);
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_underwater") != 0);
             if (strcmp(desc->entries[i].cvar_name, "r_shadowmap_size") == 0) {
                 saw_shadowmap_size = true;
                 int sz = atoi(desc->entries[i].value);
@@ -345,22 +344,20 @@ static int test_preset_catalog_and_apply(void)
             if (strcmp(desc->entries[i].cvar_name, "r_pbr") == 0) {
                 saw_pbr = true;
             }
+            if (strcmp(desc->entries[i].cvar_name, "r_liquid_quality") == 0) {
+                saw_liquid_quality = true;
+                int lq = atoi(desc->entries[i].value);
+                CHECK(lq >= 0 && lq <= 4);
+            }
             if (strcmp(desc->entries[i].cvar_name, "r_liquid_lightmaps") == 0) {
                 saw_liquid_lm = true;
-            }
-            if (strcmp(desc->entries[i].cvar_name, "r_warp_refraction") == 0) {
-                saw_warp_refract = true;
-            }
-            if (strcmp(desc->entries[i].cvar_name, "r_liquid_waves") == 0) {
-                saw_liquid_waves = true;
             }
         }
         CHECK(saw_shadowmap_size);
         CHECK(saw_volumetrics);
         CHECK(saw_pbr);
+        CHECK(saw_liquid_quality);
         CHECK(saw_liquid_lm);
-        CHECK(saw_warp_refract);
-        CHECK(saw_liquid_waves);
     }
 
     return 0;
@@ -491,11 +488,10 @@ static int test_rend14_20_perf13_preset_contracts(void)
         }
     }
 
-    /* Balanced turns on only light cookies */
+    /* Balanced turns on Medium liquids + light cookies */
     CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
-    CHECK(strcmp(mock_get("r_liquid_waves", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_liquid_quality", &env), "2") == 0);
     CHECK(strcmp(mock_get("r_liquid_lightmaps", &env), "1") == 0);
-    CHECK(strcmp(mock_get("r_warp_refraction", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_light_cookies", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_ssr", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_contact_shadows", &env), "0") == 0);

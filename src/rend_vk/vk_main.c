@@ -3103,7 +3103,9 @@ static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
         }
         frame->liquid_scene_memory = VK_NULL_HANDLE;
         frame->liquid_scene_initialized = false;
+        frame->liquid_scene_mips_initialized = false;
     }
+    ctx->liquid_scene_mip_levels = 0;
 }
 
 static void VK_DestroyDisplayHistoryResources(vk_context_t *ctx)
@@ -3330,6 +3332,32 @@ static void VK_DestroyLinearSceneResources(vk_context_t *ctx)
     }
 }
 
+static uint32_t VK_CalcLiquidRefractMipLevels(const vk_context_t *ctx,
+                                              VkFormat format,
+                                              VkExtent2D extent)
+{
+    if (!ctx || !ctx->physical_device || format == VK_FORMAT_UNDEFINED ||
+        !extent.width || !extent.height) {
+        return 1u;
+    }
+    VkFormatProperties fmt_props;
+    vkGetPhysicalDeviceFormatProperties(ctx->physical_device, format, &fmt_props);
+    const VkFormatFeatureFlags need =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+        VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if ((fmt_props.optimalTilingFeatures & need) != need) {
+        return 1u;
+    }
+    uint32_t mips = 1u;
+    uint32_t dim = max(extent.width, extent.height);
+    while (dim > 1u && mips < 5u) {
+        dim >>= 1;
+        mips++;
+    }
+    return mips;
+}
+
 static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->scene_format || !ctx->scene_extent.width ||
@@ -3397,7 +3425,7 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
             goto unavailable;
         }
         view_info.image = frame->linear_scene_copy_image;
-        view_info.subresourceRange.levelCount = 1;
+        view_info.subresourceRange.levelCount = min(copy_mip_levels, 5u);
         result = vkCreateImageView(ctx->device, &view_info, NULL,
                                    &frame->linear_scene_copy_base_view);
         if (result != VK_SUCCESS) goto unavailable;
@@ -3832,6 +3860,9 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
 
     VkResult result = VK_SUCCESS;
     const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    const uint32_t liq_mips = VK_CalcLiquidRefractMipLevels(
+        ctx, ctx->swapchain.format, active_extent);
+    ctx->liquid_scene_mip_levels = liq_mips;
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
@@ -3841,7 +3872,7 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
             .height = active_extent.height,
             .depth = 1,
         },
-        .mipLevels = 1,
+        .mipLevels = liq_mips,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -3857,7 +3888,7 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
         .subresourceRange = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel = 0,
-            .levelCount = 1,
+            .levelCount = liq_mips,
             .baseArrayLayer = 0,
             .layerCount = 1,
         },
@@ -3893,6 +3924,7 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
             goto unavailable;
         }
         frame->liquid_scene_initialized = false;
+        frame->liquid_scene_mips_initialized = false;
     }
     VK_SyncLiquidDepthBindings(ctx);
     return true;
@@ -4350,9 +4382,9 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         ctx->scene_extent.width != extent.width ||
         ctx->scene_extent.height != extent.height ||
         bloom_offscreen;
-    // Auto-exposure reduces mip 0 directly into a 16x16 linear log-luminance
-    // target, so the full-resolution scene never needs a mipmap chain.
-    ctx->linear_scene_mip_levels = 1;
+    // Allocate up to 5 mip levels for depth-blurred mipmapped liquid refraction.
+    ctx->linear_scene_mip_levels = VK_CalcLiquidRefractMipLevels(
+        ctx, ctx->scene_format, ctx->scene_extent);
     if (offscreen_scene && !VK_CreateLinearSceneResources(ctx)) {
         Com_WPrintf("Vulkan: offscreen scene allocation failed; rendering at native resolution.\n");
         ctx->scene_extent = extent;
@@ -6069,7 +6101,8 @@ static void VK_DepthAttachmentBarrier(VkCommandBuffer cmd,
                          0, NULL, 0, NULL, 1, &barrier);
 }
 
-static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
+static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index,
+                                uint32_t desired_mips)
 {
     vk_context_t *ctx = &vk_state.ctx;
     vk_frame_context_t *frame = &ctx->frames[ctx->current_frame];
@@ -6078,6 +6111,8 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
         return;
     }
 
+    const uint32_t max_mips = max(ctx->liquid_scene_mip_levels, 1u);
+    const uint32_t mip_levels = min(max(desired_mips, 1u), max_mips);
     VkImage swap_image = ctx->swapchain.images[image_index];
     VkImage scene_image = frame->liquid_scene_image;
     VkImageMemoryBarrier pre_barriers[2] = {
@@ -6136,6 +6171,85 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
     vkCmdCopyImage(cmd, swap_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    scene_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 
+    if (mip_levels > 1u) {
+        VK_ImageBarrier(cmd, scene_image,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT);
+        for (uint32_t level = 1u; level < mip_levels; ++level) {
+            VK_ImageBarrierRange(
+                cmd, scene_image,
+                frame->liquid_scene_mips_initialized
+                    ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                frame->liquid_scene_mips_initialized
+                    ? VK_ACCESS_SHADER_READ_BIT : 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                frame->liquid_scene_mips_initialized
+                    ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, level, 1u);
+            const uint32_t src_w = max(1u, active_extent.width >> (level - 1u));
+            const uint32_t src_h = max(1u, active_extent.height >> (level - 1u));
+            const uint32_t dst_w = max(1u, active_extent.width >> level);
+            const uint32_t dst_h = max(1u, active_extent.height >> level);
+            VkImageBlit blit = {
+                .srcSubresource = {
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .mipLevel = level - 1u,
+                    .layerCount = 1u,
+                },
+                .srcOffsets = { { 0, 0, 0 }, { (int32_t)src_w, (int32_t)src_h, 1 } },
+                .dstSubresource = {
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .mipLevel = level,
+                    .layerCount = 1u,
+                },
+                .dstOffsets = { { 0, 0, 0 }, { (int32_t)dst_w, (int32_t)dst_h, 1 } },
+            };
+            vkCmdBlitImage(cmd, scene_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           scene_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &blit, VK_FILTER_LINEAR);
+            VK_ImageBarrierRange(
+                cmd, scene_image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                level, 1u);
+        }
+        VK_ImageBarrierRange(
+            cmd, scene_image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0u, mip_levels);
+        if (mip_levels < max_mips && !frame->liquid_scene_mips_initialized) {
+            VK_ImageBarrierRange(
+                cmd, scene_image,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                mip_levels, max_mips - mip_levels);
+        }
+        VK_ImageBarrier(cmd, swap_image,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        frame->liquid_scene_mips_initialized = true;
+        frame->liquid_scene_initialized = true;
+        return;
+    }
+
     VkImageMemoryBarrier post_barriers[2] = {
         VK_MakeColorImageBarrier(scene_image,
                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -6154,6 +6268,15 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                          0, NULL, 0, NULL, q_countof(post_barriers),
                          post_barriers);
+    if (max_mips > 1u && !frame->liquid_scene_mips_initialized) {
+        VK_ImageBarrierRange(
+            cmd, scene_image,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 1u, max_mips - 1u);
+        frame->liquid_scene_mips_initialized = true;
+    }
     frame->liquid_scene_initialized = true;
 }
 
@@ -6337,15 +6460,15 @@ static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_ind
 }
 
 static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
-                                      bool generate_exposure_mips)
+                                      uint32_t desired_mips)
 {
     vk_context_t *ctx = &vk_state.ctx;
     vk_frame_context_t *frame = &ctx->frames[ctx->current_frame];
     if (!frame->linear_scene_image || !frame->linear_scene_copy_image) {
         return;
     }
-    const uint32_t mip_levels = generate_exposure_mips
-        ? max(ctx->linear_scene_mip_levels, 1u) : 1u;
+    const uint32_t max_mips = max(ctx->linear_scene_mip_levels, 1u);
+    const uint32_t mip_levels = min(max(desired_mips, 1u), max_mips);
     VkImageMemoryBarrier pre_barriers[2] = {
         VK_MakeColorImageBarrier(frame->linear_scene_image,
                                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -6445,6 +6568,15 @@ static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, mip_levels);
+        if (mip_levels < max_mips && !frame->linear_scene_copy_mips_initialized) {
+            VK_ImageBarrierRange(
+                cmd, frame->linear_scene_copy_image,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, mip_levels,
+                max_mips - mip_levels);
+        }
         frame->linear_scene_copy_mips_initialized = true;
     } else {
         VkImageMemoryBarrier post_barriers[2] = {
@@ -6747,6 +6879,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool liquid_refraction = !entity_overlay && transparent_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         VK_World_UsesRefraction();
+    const bool deferred_caustics = !entity_overlay && draw_world &&
+        ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
+        frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
+        R_Liquids_WantsDeferredCaustics() &&
+        VK_World_HasDeferredCausticVolumes();
+    const bool split_for_liquids = liquid_refraction || deferred_caustics;
     const bool direct_linear_presentation = linear_scene &&
         (ctx->direct_scene_sample_active ||
          (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
@@ -6782,8 +6920,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     // colour resolve and identical scene draws.
     const bool elide_msaa_depth_resolve = scene_multisampled &&
         !ctx->scene_single_sample_active &&
-        !liquid_refraction && !depth_dof && !bloom_emission && !depth_ssao &&
-        !depth_vol &&
+        !liquid_refraction && !depth_dof && !bloom_emission &&
+        !deferred_caustics && !depth_ssao && !depth_vol &&
         ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
@@ -6878,7 +7016,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VkDescriptorSet reflect_opaque_set = VK_NULL_HANDLE;
     if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
         VkImageView refract_view = linear_scene
-            ? frame->linear_scene_copy_view
+            ? frame->linear_scene_copy_base_view
             : frame->liquid_scene_view;
         if (VK_EnsureReflectResources(ctx, frame, reflect_extent, refract_view)) {
             vec3_t reflect_org;
@@ -6929,7 +7067,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_ENTITY);
-    if (!liquid_refraction) {
+    if (!split_for_liquids) {
         // Preserve OpenGL's transparent sequence even when liquid refraction
         // is disabled: alpha-back entities must be in the scene before world
         // alpha faces, while effects and alpha-front entities remain late.
@@ -6966,32 +7104,71 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
 
-    if (liquid_refraction) {
-        if (linear_scene) {
-            VK_LinearSceneCopy_Record(cmd, false);
-        } else {
-            VK_SceneCopy_Record(cmd, image_index);
-        }
+    if (split_for_liquids) {
         VK_LiquidDepthCopy_Record(cmd, frame);
-        VK_DepthAttachmentBarrier(cmd, frame);
+        if (deferred_caustics) {
+            if (!linear_scene) {
+                VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            }
+            VkRenderPassBeginInfo caustics_info = render_info;
+            caustics_info.renderPass = ctx->scene_single_sample_active
+                ? ctx->scene_single_sample_load_render_pass
+                : ctx->scene_load_render_pass;
+            vkCmdBeginRenderPass(cmd, &caustics_info, VK_SUBPASS_CONTENTS_INLINE);
+            VK_World_RecordDeferredCaustics(cmd, &ctx->scene_extent,
+                                            liquid_scene_descriptor_set);
+            if (!liquid_refraction) {
+                if (transparent_world) {
+                    VK_World_RecordAlpha(cmd, &ctx->scene_extent,
+                                         reflect_scene_set);
+                }
+                if (draw_entities && transparent_world) {
+                    VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+                }
+                VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+                VK_Debug_Record(cmd, &ctx->scene_extent);
+                if (!final_postprocess && !linear_scene &&
+                    (!vk_draw_ui || vk_draw_ui->integer)) {
+                    VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+                }
+            }
+            vkCmdEndRenderPass(cmd);
+        }
+        if (liquid_refraction) {
+            const uint32_t refract_mips =
+                R_Liquids_WantsRefractionMips() ? 5u : 1u;
+            if (linear_scene) {
+                VK_LinearSceneCopy_Record(cmd, refract_mips);
+            } else {
+                VK_SceneCopy_Record(cmd, image_index, refract_mips);
+            }
+            VK_DepthAttachmentBarrier(cmd, frame);
 
-        VkRenderPassBeginInfo liquid_info = render_info;
-        liquid_info.renderPass = ctx->scene_single_sample_active
-            ? ctx->scene_single_sample_load_render_pass
-            : ctx->scene_load_render_pass;
-        vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
-        VK_World_RecordAlpha(cmd, &ctx->scene_extent,
-                             reflect_scene_set ? reflect_scene_set
-                                               : liquid_scene_descriptor_set);
-        if (!vk_draw_entities || vk_draw_entities->integer) {
-            VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+            VkRenderPassBeginInfo liquid_info = render_info;
+            liquid_info.renderPass = ctx->scene_single_sample_active
+                ? ctx->scene_single_sample_load_render_pass
+                : ctx->scene_load_render_pass;
+            vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
+            VK_World_RecordAlpha(cmd, &ctx->scene_extent,
+                                 reflect_scene_set ? reflect_scene_set
+                                                   : liquid_scene_descriptor_set);
+            if (!vk_draw_entities || vk_draw_entities->integer) {
+                VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+            }
+            VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+            VK_Debug_Record(cmd, &ctx->scene_extent);
+            if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
+                VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+            }
+            vkCmdEndRenderPass(cmd);
         }
-        VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
-        VK_Debug_Record(cmd, &ctx->scene_extent);
-        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
-            VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
-        }
-        vkCmdEndRenderPass(cmd);
     }
 
     if (liquid_refraction && bloom_emission && draw_entities &&
@@ -7019,9 +7196,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_LinearSceneDirectToShaderRead(cmd, bloom_mrt_read);
         } else {
             if (linear_scene) {
-                VK_LinearSceneCopy_Record(cmd, false);
+                VK_LinearSceneCopy_Record(cmd, 1u);
             } else {
-                VK_SceneCopy_Record(cmd, image_index);
+                VK_SceneCopy_Record(cmd, image_index, 1u);
             }
             if (bloom_mrt_read) {
                 VK_ImageBarrier(cmd, frame->bloom_emission_image,
@@ -7139,7 +7316,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if (crt_postprocess && ctx->presentation_load_render_pass) {
         // Apply CRT over the entire composited presentation image (3D scene,
         // HUD, menus, console, and UI overlays) before screenshot capture.
-        VK_SceneCopy_Record(cmd, image_index);
+        VK_SceneCopy_Record(cmd, image_index, 1u);
         VkRenderPassBeginInfo crt_info = {
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .renderPass = ctx->presentation_load_render_pass,
@@ -7221,7 +7398,8 @@ static void VK_UpdateLinearSceneMipLevels(vk_context_t *ctx)
         return;
     }
 
-    ctx->linear_scene_mip_levels = 1;
+    ctx->linear_scene_mip_levels = VK_CalcLiquidRefractMipLevels(
+        ctx, ctx->scene_format, ctx->scene_extent);
 }
 
 // Resize only the native offscreen scene family. Presentation images, command
@@ -7833,11 +8011,11 @@ static bool VK_R_Init(bool total)
     if (!vk_r_ext_alpha_to_coverage)
         vk_r_ext_alpha_to_coverage = Cvar_Get("r_ext_alpha_to_coverage", "0", CVAR_ARCHIVE);
     if (!vk_r_liquid)
-        vk_r_liquid = Cvar_Get("r_liquid", "0", CVAR_ARCHIVE);
+        vk_r_liquid = Cvar_Get("r_liquid", "0", CVAR_NOARCHIVE);
     if (!vk_r_liquidRipples)
-        vk_r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
+        vk_r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_NOARCHIVE);
     if (!vk_r_underwater)
-        vk_r_underwater = Cvar_Get("r_underwater", "0", CVAR_ARCHIVE);
+        vk_r_underwater = Cvar_Get("r_underwater", "0", CVAR_NOARCHIVE);
     if (!vk_r_motionBlur)
         vk_r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
     if (!vk_r_motionBlurStrength)

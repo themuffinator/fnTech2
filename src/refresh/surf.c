@@ -1102,7 +1102,7 @@ bool GL_WorldMdi_IsReady(void)
     if (gl_static.world.mdi_lightmap_nearest !=
         (r_lightmap_nearest && r_lightmap_nearest->integer != 0))
         return false;
-    if (r_caustics && r_caustics->value > 0.0f)
+    if (R_Liquids_WantsForwardCaustics())
         return false;
     if (gl_showtris->integer & SHOWTRIS_WORLD)
         return false;
@@ -2698,10 +2698,11 @@ static glStateBits_t statebits_for_surface(const mface_t *surf)
             statebits |= GLS_TEXTURE_REPLACE;
     }
 
-    if (surf->drawflags & SURF_WARP)
+    if (surf->drawflags & SURF_WARP) {
         statebits |= GLS_WARP_ENABLE;
-    if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
-        statebits |= GLS_REFRACT_ENABLE;
+        if (gl_static.use_shaders)
+            statebits |= GLS_REFRACT_ENABLE;
+    }
 
     if (surf->drawflags & SURF_TRANS_MASK)
         statebits |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
@@ -3804,7 +3805,7 @@ void GL_LoadWorld(const char *name)
         if (surf->drawflags & (SURF_N64_UV | SURF_N64_SCROLL_X | SURF_N64_SCROLL_Y))
             n64surfs++;
 
-        if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
+        if (surf->drawflags & SURF_WARP)
             gl_static.world.has_trans_warp = true;
     }
 

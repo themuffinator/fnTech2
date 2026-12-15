@@ -41,6 +41,9 @@ bool VK_World_HasTransparentBatches(void);
 void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
                           VkDescriptorSet scene_descriptor_set);
 bool VK_World_UsesRefraction(void);
+bool VK_World_HasDeferredCausticVolumes(void);
+void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *extent,
+                                     VkDescriptorSet scene_descriptor_set);
 
 void VK_World_LightPoint(const vec3_t origin, vec3_t light);
 void VK_World_LightPointEx(const vec3_t origin, vec3_t light,

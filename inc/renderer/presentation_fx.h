@@ -39,10 +39,12 @@ typedef struct {
 
 /* REND-08 Cinematic Underwater State */
 typedef enum {
-    R_LIQUID_TYPE_NONE  = 0,
-    R_LIQUID_TYPE_WATER = 1,
-    R_LIQUID_TYPE_SLIME = 2,
-    R_LIQUID_TYPE_LAVA  = 3,
+    R_LIQUID_TYPE_NONE       = 0,
+    R_LIQUID_TYPE_WATER      = 1,
+    R_LIQUID_TYPE_SLIME      = 2,
+    R_LIQUID_TYPE_LAVA       = 3,
+    R_LIQUID_TYPE_BLOOD      = 4,
+    R_LIQUID_TYPE_TELEPORTER = 5,
 } r_liquid_type_t;
 
 typedef struct {

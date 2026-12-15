@@ -36,6 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
 #include "renderer/hdr_output.h"
+#include "renderer/liquids.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hw_caps.h"
@@ -72,7 +73,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       38
+#define NUM_AUTO_TEXTURES       40
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -113,6 +114,8 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PBR_BRDF_LUT     AUTO_TEX(35)
 #define TEXNUM_PBR_IBL_ENV      AUTO_TEX(36)
 #define TEXNUM_PBR_DELUXE_DEFAULT AUTO_TEX(37)
+#define TEXNUM_LIQUID_ATLAS     AUTO_TEX(38)
+#define TEXNUM_LIQUID_RIPPLE    AUTO_TEX(39)
 
 // framebuffers
 #define FBO_COUNT       20
@@ -210,6 +213,10 @@ typedef struct {
     bool            reflect_hdr;
     bool            decal_atlas_uploaded;
     bool            particle_atlas_uploaded;
+    bool            liquid_atlas_uploaded;
+    int             liquid_ripple_dim;
+    uint32_t        liquid_ripple_gen;
+    bool            refract_has_mips;
     GLuint          mdi_cull_program;
     GLuint          hiz_build_program;
     GLuint          hiz_mip_program;
@@ -690,6 +697,8 @@ void GL_UpdateLightmapFilter(void);
 void GL_UpdateParticleTexture(void);
 void GL_EnsureDecalAtlas(void);
 void GL_EnsureParticleAtlas(void);
+void GL_EnsureLiquidAtlas(void);
+void GL_EnsureLiquidRippleTexture(void);
 bool GL_EnsureReflectTarget(int w, int h);
 void GL_DrawDecals(void);
 void GL_RebuildGammaTables(void);
@@ -1218,8 +1227,12 @@ typedef enum {
     TMU_IBL_ENV       = TMU_LUT,
     // REND-15 single-TMU cookie/gobo/IES alias (TMU_VOLUMETRIC_2D is postfx-only; keeps <= 16 TMUs)
     TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D,
-    // Enhanced liquids depth copy alias (pbr_mat excludes GLS_WARP_ENABLE; never overlaps)
+    // Enhanced liquids aliases (pbr_mat excludes GLS_WARP_ENABLE; never overlaps)
     TMU_LIQUID_DEPTH  = TMU_NORMALMAP,
+    TMU_LIQUID_ATLAS  = TMU_ORMMAP,
+    TMU_LIQUID_RIPPLE = TMU_DELUXEMAP,
+    // Opaque forward caustics alias (non-warp faces never sample u_refract)
+    TMU_CAUSTIC_TILE  = TMU_REFRACT,
 
     // MD5
     TMU_SKEL_WEIGHTS,
@@ -1409,14 +1422,18 @@ typedef struct {
     vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
     vec4_t      r19_taa;         // x = taa_active, y = hist_valid, z = taa_sharpness, w = ssr_hist_valid
     mat4_t      r19_reproj;      // prev_vp * inv(cur_vp)
-    /* Enhanced liquids & Q2REX world-space warp refraction */
+    /* Enhanced liquids & Quake Champions-grade optical pipeline */
     vec4_t      liquid_wave;       // x = time, y = world_amp, z = freq, w = speed
-    vec4_t      liquid_optics;     // x = max_screen_ofs, y = dispersion, z = absorption, w = fresnel
+    vec4_t      liquid_optics;     // x = max_screen_ofs, y = dispersion, z = absorption, w = quality (0..4)
     vec4_t      liquid_surface;    // x = foam, y = flow_advect, z = half_focal_x, w = half_focal_y
     vec4_t      liquid_bounds;     // x = min_u, y = min_v, z = max_u, w = max_v
     vec4_t      liquid_flags;      // x = depth_valid, y = liquid_lightmaps, z = z_far, w = liquid_kind
-    vec4_t      liquid_view_right; // xyz = world right, w = 0
-    vec4_t      liquid_view_up;    // xyz = world up, w = 0
+    vec4_t      liquid_view_right; // xyz = world right, w = 3D wave height
+    vec4_t      liquid_view_up;    // xyz = world up, w = refract_max_mip
+    mat4_t      m_inv_view_proj;   // inverse 3D view-projection (deferred screen-space caustics)
+    vec4_t      liquid_vol_min[R_LIQUID_MAX_VOLUMES]; // xyz = AABB min, w = pad
+    vec4_t      liquid_vol_max[R_LIQUID_MAX_VOLUMES]; // xyz = AABB max (z = surface plane), w = kind
+    vec4_t      liquid_vol_info;   // x = vol_count, y = strength, z = z_near, w = z_far
 } glUniformBlock_t;
 
 typedef struct {
@@ -1800,6 +1817,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
 void GL_PBR_ApplyAuthoredMaterial(image_t *image, float roughness, float metallic,
                                   const char *normal_path, const char *mr_path);
 void GL_PBR_BeginFrame(void);
+void GL_PBR_BindLiquidIBL(void);
 void GL_LightCookies_BeginFrame(void);
 void GL_LightCookies_Bind(void);
 void GL_LightCookies_Shutdown(void);
@@ -1866,6 +1884,7 @@ void GL_Flush3D(void);
 void GL_AddAlphaFace(mface_t *face);
 void GL_AddSolidFace(mface_t *face);
 void GL_DrawAlphaFaces(void);
+void GL_DrawDeferredCaustics(void);
 void GL_DrawSolidFaces(void);
 void GL_ResetFaceBuckets(uint32_t num_buckets);
 void GL_ClearSolidFaces(void);

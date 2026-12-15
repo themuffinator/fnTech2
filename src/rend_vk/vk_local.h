@@ -84,6 +84,7 @@ typedef struct vk_frame_context_s {
     VkImageView liquid_scene_view;
     VkDescriptorSet liquid_scene_descriptor_set;
     bool liquid_scene_initialized;
+    bool liquid_scene_mips_initialized;
     VkImage liquid_depth_image;
     VkDeviceMemory liquid_depth_memory;
     VkImageView liquid_depth_view;
@@ -292,6 +293,7 @@ typedef struct vk_context_s {
     bool linear_scene_supported;
     bool linear_scene_mips_supported;
     uint32_t linear_scene_mip_levels;
+    uint32_t liquid_scene_mip_levels;
     // REND-13: lazily-allocated single swapchain-extent previous-frame history
     // image for temporal 1998 TFT/LCD ghosting and Monochrome phosphor trails.
     VkImage display_history_image;

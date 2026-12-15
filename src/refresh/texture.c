@@ -1899,6 +1899,81 @@ void GL_EnsureParticleAtlas(void)
     gl_static.particle_atlas_uploaded = true;
 }
 
+void GL_EnsureLiquidAtlas(void)
+{
+    if (gl_static.liquid_atlas_uploaded || !TEXNUM_LIQUID_ATLAS || !qglTexImage3D)
+        return;
+    int dim = 0, layers = 0;
+    const byte *rgba = R_Liquids_GetProceduralAtlasRgba(&dim, &layers);
+    if (!rgba || dim <= 0 || layers <= 0)
+        return;
+
+    GL_ActiveTexture(TMU_LIQUID_ATLAS);
+    qglBindTexture(GL_TEXTURE_2D_ARRAY, TEXNUM_LIQUID_ATLAS);
+    qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, dim, dim, layers, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (qglGenerateMipmap) {
+        qglGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    } else {
+        qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
+    qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    if (gl_config.caps & QGL_CAP_TEXTURE_ANISOTROPY) {
+        qglTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY,
+                         min(gl_filter_anisotropy, 4.0f));
+    }
+    GL_BindSampler(TMU_LIQUID_ATLAS, 0);
+    gls.texnums[TMU_LIQUID_ATLAS] = 0;
+    gl_static.liquid_atlas_uploaded = true;
+}
+
+void GL_EnsureLiquidRippleTexture(void)
+{
+    if (!TEXNUM_LIQUID_RIPPLE)
+        return;
+
+    int dim = 0;
+    uint32_t gen = 0;
+    vec4_t grid;
+    const byte *rgba = R_Liquids_WantsInteractiveRipples()
+        ? R_Liquids_GetRippleTextureData(&dim, &gen, grid)
+        : NULL;
+
+    if (!rgba || dim <= 0) {
+        if (gl_static.liquid_ripple_dim == 1)
+            return;
+        static const byte flat[4] = { 128, 128, 128, 128 };
+        GL_ForceTexture(TMU_LIQUID_RIPPLE, TEXNUM_LIQUID_RIPPLE);
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, flat);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl_static.liquid_ripple_dim = 1;
+        gl_static.liquid_ripple_gen = 0;
+        return;
+    }
+
+    if (gl_static.liquid_ripple_dim == dim && gl_static.liquid_ripple_gen == gen)
+        return;
+
+    GL_ForceTexture(TMU_LIQUID_RIPPLE, TEXNUM_LIQUID_RIPPLE);
+    if (gl_static.liquid_ripple_dim != dim) {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dim, dim, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl_static.liquid_ripple_dim = dim;
+    } else {
+        qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, dim, dim, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+    gl_static.liquid_ripple_gen = gen;
+}
+
 static void GL_InitWhiteImage(void)
 {
     uint32_t pixel;
@@ -2025,14 +2100,37 @@ static void GL_InitFloatTexture(int w, int h, GLenum internal_format, GLenum for
 
 void GL_EnsureRefractionTexture(int w, int h)
 {
-    if (w == refraction_width && h == refraction_height)
+    const bool want_mips = (w > 0 && h > 0) && R_Liquids_WantsRefractionMips() &&
+                           (qglGenerateMipmap != NULL);
+    if (w == refraction_width && h == refraction_height &&
+        gl_static.refract_has_mips == want_mips)
         return;
 
     refraction_width = w;
     refraction_height = h;
+    gl_static.refract_has_mips = want_mips;
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFRACT);
     GL_InitPostProcTexture(w, h);
+    if (want_mips) {
+        int max_mip = R_LIQUID_REFRACT_MIP_LEVELS - 1;
+        int mw = w, mh = h, avail = 0;
+        while ((mw > 1 || mh > 1) && avail < max_mip) {
+            mw = max(mw >> 1, 1);
+            mh = max(mh >> 1, 1);
+            avail++;
+        }
+        if (gl_config.caps & QGL_CAP_TEXTURE_MAX_LEVEL) {
+            qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+            qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, avail);
+        }
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglGenerateMipmap(GL_TEXTURE_2D);
+    } else if (w > 0 && h > 0 && (gl_config.caps & QGL_CAP_TEXTURE_MAX_LEVEL)) {
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    }
 }
 
 static int crt_fb_width;
@@ -3336,6 +3434,10 @@ void GL_ShutdownImages(void)
     gl_static.reflect_hdr = false;
     gl_static.decal_atlas_uploaded = false;
     gl_static.particle_atlas_uploaded = false;
+    gl_static.liquid_atlas_uploaded = false;
+    gl_static.liquid_ripple_dim = 0;
+    gl_static.liquid_ripple_gen = 0;
+    gl_static.refract_has_mips = false;
     if (gl_static.lm_nearest_sampler) {
         if (qglBindSampler)
             qglBindSampler(TMU_LIGHTMAP, 0);

@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/blue_noise.h"
 #include "renderer/image_codec.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/material.h"
 #include "renderer/ssr.h"
 
@@ -75,6 +76,19 @@ typedef struct {
     VkImage        dummy_cookie_img;
     VkDeviceMemory dummy_cookie_mem;
     VkImageView    dummy_cookie_view;
+
+    VkImage        dummy_liquid_atlas_img;
+    VkDeviceMemory dummy_liquid_atlas_mem;
+    VkImageView    dummy_liquid_atlas_view;
+
+    VkImage        dummy_ripple_img;
+    VkDeviceMemory dummy_ripple_mem;
+    VkImageView    dummy_ripple_view;
+
+    /* Procedural 4-layer mipmapped liquid atlas (lazy on r_liquid_quality > 0) */
+    VkImage        liquid_atlas_img;
+    VkDeviceMemory liquid_atlas_mem;
+    VkImageView    liquid_atlas_view;
 
     /* Active PBR resources (allocated lazily when r_pbr > 0, freed on r_pbr 0) */
     VkImage        brdf_img;
@@ -210,6 +224,7 @@ void VK_PBR_DestroyImage(VkImage *image, VkDeviceMemory *memory, VkImageView *vi
 
 static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int height,
                                          int layers, VkFormat format, uint32_t bpp,
+                                         bool generate_mips,
                                          VkImage *out_image, VkDeviceMemory *out_memory,
                                          VkImageView *out_view)
 {
@@ -221,16 +236,28 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
     *out_memory = VK_NULL_HANDLE;
     *out_view = VK_NULL_HANDLE;
 
+    uint32_t mip_levels = generate_mips ? vk_pbr_calc_mip_levels(width, height) : 1u;
+    if (mip_levels > 1u) {
+        VkFormatProperties props;
+        vkGetPhysicalDeviceFormatProperties(vk_pbr.ctx->physical_device, format, &props);
+        if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ||
+            !(props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+            !(props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+            mip_levels = 1u;
+        }
+    }
+
     VkImageCreateInfo img_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = format,
         .extent = { (uint32_t)width, (uint32_t)height, 1u },
-        .mipLevels = 1u,
+        .mipLevels = mip_levels,
         .arrayLayers = (uint32_t)layers,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                 (mip_levels > 1u ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -242,7 +269,7 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
         return false;
     }
     if (!VK_Alloc_BindImageTracked(vk_pbr.ctx, img, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                                   &mem, "light_cookie_atlas")) {
+                                   &mem, "pbr_2d_array")) {
         vkDestroyImage(vk_pbr.ctx->device, img, NULL);
         return false;
     }
@@ -262,7 +289,7 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
         !VK_Alloc_BindBufferTracked(vk_pbr.ctx, staging,
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                    &staging_mem, &mapped, "light_cookie_staging") ||
+                                    &staging_mem, &mapped, "pbr_2d_array_staging") ||
         !mapped) {
         if (staging) {
             vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
@@ -288,7 +315,7 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = img,
-        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, (uint32_t)layers },
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, (uint32_t)layers },
         .srcAccessMask = 0,
         .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
     };
@@ -303,14 +330,74 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
     };
     vkCmdCopyBufferToImage(cmd, staging, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                         0, NULL, 0, NULL, 1, &barrier);
+    if (mip_levels > 1u) {
+        int32_t mw = width;
+        int32_t mh = height;
+        for (uint32_t m = 1u; m < mip_levels; ++m) {
+            VkImageMemoryBarrier src_b = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = img,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, 1u, 0, (uint32_t)layers },
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 0, NULL, 0, NULL, 1, &src_b);
+
+            int32_t nw = max(1, mw >> 1);
+            int32_t nh = max(1, mh >> 1);
+            VkImageBlit blit = {
+                .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, 0, (uint32_t)layers },
+                .srcOffsets = { { 0, 0, 0 }, { mw, mh, 1 } },
+                .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, 0, (uint32_t)layers },
+                .dstOffsets = { { 0, 0, 0 }, { nw, nh, 1 } },
+            };
+            vkCmdBlitImage(cmd,
+                           img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &blit, VK_FILTER_LINEAR);
+
+            src_b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src_b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            src_b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            src_b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 0, NULL, 0, NULL, 1, &src_b);
+            mw = nw;
+            mh = nh;
+        }
+        VkImageMemoryBarrier last_b = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = img,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip_levels - 1u, 1u, 0, (uint32_t)layers },
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             0, NULL, 0, NULL, 1, &last_b);
+    } else {
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             0, NULL, 0, NULL, 1, &barrier);
+    }
 
     bool ok = vk_pbr_end_oneshot(cmd);
     vkDestroyBuffer(vk_pbr.ctx->device, staging, NULL);
@@ -325,7 +412,7 @@ static bool vk_pbr_upload_image_2d_array(const void *pixels, int width, int heig
         .image = img,
         .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
         .format = format,
-        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, (uint32_t)layers },
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, (uint32_t)layers },
     };
     if (vkCreateImageView(vk_pbr.ctx->device, &vinfo, NULL, &view) != VK_SUCCESS) {
         VK_PBR_DestroyImage(&img, &mem, &view);
@@ -816,6 +903,13 @@ bool VK_PBR_Init(vk_context_t *ctx)
         vk_pbr_float_to_half(0.0f), vk_pbr_float_to_half(1.0f)
     };
 
+    static const byte dummy_liq_atlas[R_LIQUID_ATLAS_LAYERS * 4] = {
+        128, 128, 255, 128,
+        0,   128, 128, 255,
+        0,   0,   128, 128,
+        128, 128, 128, 128,
+    };
+    static const byte dummy_ripple[4] = { 128, 128, 128, 128 };
     if (!VK_PBR_UploadImage2D(flat_norm, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
                               &vk_pbr.flat_normal_img, &vk_pbr.flat_normal_mem, &vk_pbr.flat_normal_view) ||
         !VK_PBR_UploadImage2D(def_orm, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
@@ -827,9 +921,15 @@ bool VK_PBR_Init(vk_context_t *ctx)
         !VK_PBR_UploadImage2D(dummy_half, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT, 8u, false,
                               &vk_pbr.dummy_ibl_img, &vk_pbr.dummy_ibl_mem, &vk_pbr.dummy_ibl_view) ||
         !vk_pbr_upload_image_2d_array((const byte[4]){ 255, 255, 255, 255 }, 1, 1, 1,
-                                      VK_FORMAT_R8G8B8A8_UNORM, 4u,
+                                      VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
                                       &vk_pbr.dummy_cookie_img, &vk_pbr.dummy_cookie_mem,
-                                      &vk_pbr.dummy_cookie_view)) {
+                                      &vk_pbr.dummy_cookie_view) ||
+        !vk_pbr_upload_image_2d_array(dummy_liq_atlas, 1, 1, R_LIQUID_ATLAS_LAYERS,
+                                      VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
+                                      &vk_pbr.dummy_liquid_atlas_img, &vk_pbr.dummy_liquid_atlas_mem,
+                                      &vk_pbr.dummy_liquid_atlas_view) ||
+        !VK_PBR_UploadImage2D(dummy_ripple, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
+                              &vk_pbr.dummy_ripple_img, &vk_pbr.dummy_ripple_mem, &vk_pbr.dummy_ripple_view)) {
         goto fail;
     }
 
@@ -864,12 +964,15 @@ void VK_PBR_Shutdown(vk_context_t *ctx)
         VK_PBR_DestroyImage(&vk_pbr.brdf_img, &vk_pbr.brdf_mem, &vk_pbr.brdf_view);
         VK_PBR_DestroyImage(&vk_pbr.ibl_img, &vk_pbr.ibl_mem, &vk_pbr.ibl_view);
         VK_PBR_DestroyImage(&vk_pbr.cookie_img, &vk_pbr.cookie_mem, &vk_pbr.cookie_view);
+        VK_PBR_DestroyImage(&vk_pbr.liquid_atlas_img, &vk_pbr.liquid_atlas_mem, &vk_pbr.liquid_atlas_view);
         VK_PBR_DestroyImage(&vk_pbr.flat_normal_img, &vk_pbr.flat_normal_mem, &vk_pbr.flat_normal_view);
         VK_PBR_DestroyImage(&vk_pbr.default_orm_img, &vk_pbr.default_orm_mem, &vk_pbr.default_orm_view);
         VK_PBR_DestroyImage(&vk_pbr.default_deluxe_img, &vk_pbr.default_deluxe_mem, &vk_pbr.default_deluxe_view);
         VK_PBR_DestroyImage(&vk_pbr.dummy_brdf_img, &vk_pbr.dummy_brdf_mem, &vk_pbr.dummy_brdf_view);
         VK_PBR_DestroyImage(&vk_pbr.dummy_ibl_img, &vk_pbr.dummy_ibl_mem, &vk_pbr.dummy_ibl_view);
         VK_PBR_DestroyImage(&vk_pbr.dummy_cookie_img, &vk_pbr.dummy_cookie_mem, &vk_pbr.dummy_cookie_view);
+        VK_PBR_DestroyImage(&vk_pbr.dummy_liquid_atlas_img, &vk_pbr.dummy_liquid_atlas_mem, &vk_pbr.dummy_liquid_atlas_view);
+        VK_PBR_DestroyImage(&vk_pbr.dummy_ripple_img, &vk_pbr.dummy_ripple_mem, &vk_pbr.dummy_ripple_view);
         if (vk_pbr.probes_buf) {
             vkDestroyBuffer(c->device, vk_pbr.probes_buf, NULL);
             VK_Alloc_FreeBuffer(c, vk_pbr.probes_buf);
@@ -940,11 +1043,26 @@ void VK_PBR_BeginFrame(void)
             }
             VK_PBR_DestroyImage(&vk_pbr.cookie_img, &vk_pbr.cookie_mem, &vk_pbr.cookie_view);
             if (vk_pbr_upload_image_2d_array(crgba, cdim, cdim, clayers,
-                                             VK_FORMAT_R8G8B8A8_UNORM, 4u,
+                                             VK_FORMAT_R8G8B8A8_UNORM, 4u, false,
                                              &vk_pbr.cookie_img, &vk_pbr.cookie_mem,
                                              &vk_pbr.cookie_view)) {
                 vk_pbr.cookie_gen = cgen;
                 vk_pbr.cookie_layers = clayers;
+                vk_pbr.resource_generation++;
+                if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
+            }
+        }
+    }
+
+    /* Lazily upload deterministic 4-layer mipmapped procedural liquid atlas. */
+    if (R_Liquids_GetQuality() > 0 && !vk_pbr.liquid_atlas_view) {
+        int ldim = 0, llayers = 0;
+        const byte *lrgba = R_Liquids_GetProceduralAtlasRgba(&ldim, &llayers);
+        if (lrgba && ldim > 0 && llayers > 0) {
+            if (vk_pbr_upload_image_2d_array(lrgba, ldim, ldim, llayers,
+                                             VK_FORMAT_R8G8B8A8_UNORM, 4u, true,
+                                             &vk_pbr.liquid_atlas_img, &vk_pbr.liquid_atlas_mem,
+                                             &vk_pbr.liquid_atlas_view)) {
                 vk_pbr.resource_generation++;
                 if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
             }
@@ -966,16 +1084,50 @@ void VK_PBR_BeginFrame(void)
     };
 
     if (p.pbr_mode <= R_PBR_MODE_OFF) {
+        const bool want_liquid_ibl = R_Liquids_WantsIBL();
         if (vk_pbr.last_mode > R_PBR_MODE_OFF) {
-            vk_pbr_release_active_resources();
+            if (want_liquid_ibl) {
+                if (vk_pbr.brdf_view && vk_pbr.ctx && vk_pbr.ctx->device) {
+                    vkDeviceWaitIdle(vk_pbr.ctx->device);
+                    VK_PBR_DestroyImage(&vk_pbr.brdf_img, &vk_pbr.brdf_mem, &vk_pbr.brdf_view);
+                    vk_pbr.resource_generation++;
+                    if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
+                }
+            } else {
+                vk_pbr_release_active_resources();
+            }
             VK_UI_ReleaseAllPbrMaterials();
+        } else if (!want_liquid_ibl && vk_pbr.ibl_view) {
+            vk_pbr_release_active_resources();
         }
         vk_pbr.last_mode = R_PBR_MODE_OFF;
+        float r10_pbr_off[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        float r10_pbr2_off[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        if (want_liquid_ibl) {
+            if (vk_pbr.sky_dirty || !vk_pbr.ibl_view) {
+                vk_pbr_rebuild_sky_ibl();
+            }
+            const r_pbr_probe_set_t *probes = R_Material_GetProbes();
+            if (vk_pbr.probes_mapped && probes &&
+                probes->generation != vk_pbr.probes_gen) {
+                vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped;
+                memset(dst, 0, sizeof(*dst));
+                dst->header[0] = (float)probes->count;
+                dst->header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
+                if (probes->count > 0) {
+                    memcpy(dst->probes, probes->probes,
+                           (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
+                }
+                vk_pbr.probes_gen = probes->generation;
+            }
+            r10_pbr_off[2] = p.ibl_strength;
+            r10_pbr2_off[2] = p.probes_enabled ? 1.0f : 0.0f;
+        }
         const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         const float r18_no_pbr[4] = {
             r18_shadow_fx[0], r18_shadow_fx[1], 0.0f, r18_shadow_fx[3]
         };
-        VK_Shadow_SetPbrParams(zero, zero);
+        VK_Shadow_SetPbrParams(r10_pbr_off, r10_pbr2_off);
         VK_Shadow_SetPbrExtParams(zero, r18_no_pbr, r15_cookies, r14_ssr);
         return;
     }
@@ -1056,6 +1208,8 @@ VkImageView VK_PBR_GetDefaultDeluxeView(void) { return vk_pbr.default_deluxe_vie
 VkImageView VK_PBR_GetBrdfLutView(void)       { return vk_pbr.brdf_view ? vk_pbr.brdf_view : vk_pbr.dummy_brdf_view; }
 VkImageView VK_PBR_GetIblEnvView(void)        { return vk_pbr.ibl_view  ? vk_pbr.ibl_view  : vk_pbr.dummy_ibl_view; }
 VkImageView VK_PBR_GetCookieAtlasView(void)   { return vk_pbr.cookie_view ? vk_pbr.cookie_view : vk_pbr.dummy_cookie_view; }
+VkImageView VK_PBR_GetLiquidAtlasView(void)   { return vk_pbr.liquid_atlas_view ? vk_pbr.liquid_atlas_view : vk_pbr.dummy_liquid_atlas_view; }
+VkImageView VK_PBR_GetDummyRippleView(void)   { return vk_pbr.dummy_ripple_view; }
 
 VkSampler VK_PBR_GetLinearRepeatSampler(void) { return vk_pbr.linear_repeat_sampler; }
 VkSampler VK_PBR_GetLinearClampSampler(void)  { return vk_pbr.linear_clamp_sampler; }

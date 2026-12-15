@@ -1031,6 +1031,7 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
     vk_world_vert = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world.vert").read_text(encoding="utf-8")
     vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_caustics_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_liquid_caustics.frag").read_text(encoding="utf-8")
     cl_tent = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
@@ -1038,19 +1039,10 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
     vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
 
-    # 1. Shared frontend registers Q2REX + improved optical & underwater warp cvars
+    # 1. Shared frontend registers single tiered r_liquid_quality + orthogonal toggles + legacy bridges
     for cvar in (
+        "r_liquid_quality",
         "r_liquid_lightmaps",
-        "r_warp_refraction",
-        "r_warp_refraction_strength",
-        "r_warp_refraction_scale",
-        "r_warp_refraction_speed",
-        "r_warp_refraction_dispersion",
-        "r_liquid_absorption",
-        "r_liquid_fresnel",
-        "r_liquid_foam",
-        "r_liquid_flow",
-        "r_liquid_waves",
         "r_underwater_strips",
         "r_underwater_magnitude",
         "r_underwater_speed",
@@ -1060,18 +1052,21 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
         assert f'"{cvar}"' in liq_c, f"Missing cvar {cvar} in liquids.c"
 
     for sym in (
+        "R_Liquids_BuildQualityConfig",
         "R_Liquids_MapSupportsLightmaps",
         "R_Liquids_FaceAllowsLightmap",
         "R_Liquids_ClassifySurface",
         "R_Liquids_PackUniforms",
+        "R_Liquids_BuildProceduralAtlas",
+        "R_Liquids_RippleSim_Step",
         "R_Liquids_UpdateCameraRipples",
         "R_Liquids_SubdividePoly",
         "R_Liquids_GetUnderwaterWarp",
     ):
         assert sym in liq_h and sym in liq_c
 
-    # 2. OpenGL & Vulkan parity: lightmap eligibility, 3D subdivided vertex waves, depth validation,
-    #    world-space wave field, Q2REX underwater wave warp, and exact zero-ghost HDR-preserving overwrite.
+    # 2. OpenGL & Vulkan 1:1 parity: 4-octave wave normals, 2D ripple grid, 5-mip refraction,
+    #    hybrid SSR/IBL/planar reflections, deferred Ultra caustics, and zero milky hacks.
     assert "R_Liquids_MapSupportsLightmaps" in gl_surf
     assert "R_Liquids_FaceAllowsLightmap" in vk_world
     assert "R_Liquids_SubdividePoly" in gl_surf and "R_Liquids_SubdividePoly" in vk_world
@@ -1083,12 +1078,17 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "VK_Shadow_SetLiquidParams" in vk_shadow and "VK_Shadow_SetLiquidParams" in vk_world
     assert "GL_CopySceneDepthForFX" in gl_tess
     assert "VK_LiquidDepthCopy_Record" in vk_main
-    assert "eval_liquid_wave_field" in gl_shader and "eval_liquid_wave_field" in vk_world_frag
+    assert "liq_eval_wave_octaves" in gl_shader and "liq_eval_wave_octaves" in vk_world_frag
+    assert "liq_eval_ssr" in gl_shader and "liq_eval_ssr" in vk_world_frag
     assert "liquid_valid_refract_uv" in gl_shader and "liquid_valid_refract_uv" in vk_world_frag
+    assert "GLSEXT_DEFERRED_CAUSTICS" in gl_shader
     assert "VK_WORLD_LIQUID" in vk_world_frag
     assert "pipeline_liquid_alpha" in vk_world and "vk_world_liquid_frag_spv" in vk_world
+    assert "pipeline_deferred_caustics" in vk_world and "liquid_atlas_sampler" in vk_caustics_frag
     assert "diffuse = vec4(desired, 1.0);" in gl_shader
     assert "color = vec4(desired, 1.0);" in vk_world_frag
+    # Ensure previous non-physical milky/soapy hacks and double-blending hacks stay removed
+    assert "sheen_ceil" not in gl_shader and "sheen_ceil" not in vk_world_frag
     assert "clamp((desired - scene_base" not in gl_shader
     assert "clamp((desired - scene_base" not in vk_world_frag
     assert "8192u" in vk_world_vert and "4096u" in vk_world_vert
@@ -1097,11 +1097,14 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "TE_ROCKET_EXPLOSION_WATER" in cl_tent
     assert "R_LiquidRipples_Add" in cl_tent
 
-    # 4. Presets, classic menu, and RmlUi expose liquid lightmaps, refraction & 3D waves
-    for cvar in ("r_liquid_lightmaps", "r_warp_refraction", "r_liquid_waves"):
+    # 4. Presets, classic menu, and RmlUi expose consolidated r_liquid_quality + r_liquid_lightmaps
+    for cvar in ("r_liquid_quality", "r_liquid_lightmaps"):
         assert f'"{cvar}"' in presets_c
         assert cvar in q2pro_menu
         assert f'"{cvar}"' in rml_cpp
+    for retired in ("r_caustics", "r_reflectivewater", "r_liquid", "r_liquid_waves", "r_warp_refraction", "r_underwater"):
+        assert f'"{retired}"' not in presets_c
+        assert f'"{retired}"' not in rml_cpp
 
 
 

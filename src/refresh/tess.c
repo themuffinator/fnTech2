@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/render_scale.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -1473,11 +1474,19 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
+        const bool liquid_quality_dlights =
+            (state & GLS_WARP_ENABLE) && R_Liquids_GetQuality() >= R_LIQUID_QUALITY_MEDIUM;
         const bool allow_dlight_receiver =
-            !((state & GLS_WARP_ENABLE) && !tess.texnum[TMU_LIGHTMAP]);
+            !((state & GLS_WARP_ENABLE) && !tess.texnum[TMU_LIGHTMAP]) || liquid_quality_dlights;
         if (allow_dlight_receiver &&
-            (tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass() || gls.pbr_active) && glr.ppl_bits) {
-            glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : tess.dlight_bits;
+            (tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass() ||
+             gls.pbr_active || (liquid_quality_dlights && glr.fd.num_dlights > 0)) && glr.ppl_bits) {
+            uint64_t dl_mask = tess.dlight_bits;
+            if (liquid_quality_dlights && !dl_mask && glr.fd.num_dlights > 0) {
+                dl_mask = (glr.fd.num_dlights >= 64)
+                    ? UINT64_MAX : ((1ULL << glr.fd.num_dlights) - 1ULL);
+            }
+            glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : dl_mask;
             glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
         }
@@ -1527,9 +1536,35 @@ void GL_Flush3D(void)
         }
     }
 
-    if ((state & GLS_WARP_ENABLE) && fabsf(gls.u_block.liquid_flags[3] - tess_liquid_kind) > 0.01f) {
-        gls.u_block.liquid_flags[3] = tess_liquid_kind;
-        gls.u_block_dirty = true;
+    if ((state & GLS_WARP_ENABLE) && gl_static.use_shaders) {
+        if (fabsf(gls.u_block.liquid_flags[3] - tess_liquid_kind) > 0.01f) {
+            gls.u_block.liquid_flags[3] = tess_liquid_kind;
+            gls.u_block_dirty = true;
+        }
+        GL_EnsureLiquidAtlas();
+        if (TEXNUM_LIQUID_ATLAS && qglTexImage3D) {
+            GL_ActiveTexture(TMU_LIQUID_ATLAS);
+            qglBindTexture(GL_TEXTURE_2D_ARRAY, TEXNUM_LIQUID_ATLAS);
+            GL_BindSampler(TMU_LIQUID_ATLAS, 0);
+            gls.texnums[TMU_LIQUID_ATLAS] = 0;
+        }
+        GL_EnsureLiquidRippleTexture();
+        if (TEXNUM_LIQUID_RIPPLE) {
+            GL_BindTexture(TMU_LIQUID_RIPPLE, TEXNUM_LIQUID_RIPPLE);
+            GL_BindSampler(TMU_LIQUID_RIPPLE, 0);
+        }
+        if (state & GLS_REFRACT_ENABLE) {
+            GL_BindSampler(TMU_REFRACT, 0);
+        }
+        GL_PBR_BindLiquidIBL();
+    } else if ((state & GLS_CAUSTICS_ENABLE) && gl_static.use_shaders) {
+        GL_EnsureLiquidAtlas();
+        if (TEXNUM_LIQUID_ATLAS && qglTexImage3D) {
+            GL_ActiveTexture(TMU_CAUSTIC_TILE);
+            qglBindTexture(GL_TEXTURE_2D_ARRAY, TEXNUM_LIQUID_ATLAS);
+            GL_BindSampler(TMU_CAUSTIC_TILE, 0);
+            gls.texnums[TMU_CAUSTIC_TILE] = 0;
+        }
     }
 
     if (gls.pbr_active && !(state & (GLS_SKY_MASK | GLS_WARP_ENABLE)) && (state & GLS_LIGHTMAP_ENABLE)) {
@@ -1917,7 +1952,7 @@ static void GL_DrawFace(const mface_t *surf)
         }
         if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
             ((surf->drawflags & DSURF_REFLECT) ||
-             ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+             ((surf->drawflags & SURF_WARP) && R_Liquids_WantsPlanarReflection()))) {
             state |= GLS_REFLECT_ENABLE;
         }
         GL_DrawScriptedFace(surf, wms, image, state, eff_alpha);
@@ -1945,20 +1980,22 @@ static void GL_DrawFace(const mface_t *surf)
     }
     const bool refract_on = gl_static.use_shaders &&
                             R_Liquids_RefractionActive(gl_warp_refraction->value);
-    if (refract_on && (state & GLS_REFRACT_ENABLE)) {
+    if (!refract_on) {
+        state &= ~GLS_REFRACT_ENABLE;
+    } else if (state & GLS_REFRACT_ENABLE) {
         texnum[TMU_REFRACT] = TEXNUM_PP_REFRACT;
         if (glr.refract_depth_valid) {
             texnum[TMU_LIQUID_DEPTH] = (gl_static.postfx_msaa_samples > 0)
                 ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
         }
     }
-    if (gl_static.use_shaders && r_caustics && r_caustics->value > 0.0f &&
+    if (gl_static.use_shaders && R_Liquids_WantsForwardCaustics() &&
         (surf->drawflags & DSURF_UNDERWATER) && !glr.in_reflection_pass) {
         state |= GLS_CAUSTICS_ENABLE;
     }
     if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
         ((surf->drawflags & DSURF_REFLECT) ||
-         ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+         ((surf->drawflags & SURF_WARP) && R_Liquids_WantsPlanarReflection()))) {
         state |= GLS_REFLECT_ENABLE;
         texnum[TMU_REFLECT] = TEXNUM_PP_REFLECT;
     }
@@ -2178,9 +2215,87 @@ static void GL_UpdateRefractionTexture(void)
     } else {
         qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
     }
-    glr.refract_depth_valid = GL_CopySceneDepthForFX();
+    if (gl_static.refract_has_mips && qglGenerateMipmap) {
+        qglGenerateMipmap(GL_TEXTURE_2D);
+    }
+    if (!glr.refract_depth_valid) {
+        glr.refract_depth_valid = GL_CopySceneDepthForFX();
+    }
     gls.u_block.liquid_flags[0] = glr.refract_depth_valid ? 1.0f : 0.0f;
     gls.u_block_dirty = true;
+}
+
+void GL_DrawDeferredCaustics(void)
+{
+    if (!gl_static.use_shaders || !glr.framebuffer_bound || glr.in_reflection_pass ||
+        (glr.fd.rdflags & RDF_NOWORLDMODEL) || !R_Liquids_WantsDeferredCaustics() ||
+        !qglTexImage3D) {
+        return;
+    }
+
+    const bool submerged = (glr.fd.rdflags & RDF_UNDERWATER) != 0;
+    R_Liquids_EnsureCameraUnderwaterVolume(gl_static.world.cache, glr.fd.vieworg, submerged);
+
+    int vol_count = 0;
+    const r_liquid_volume_t *vols = R_Liquids_GetVisibleVolumes(&vol_count);
+    if (!vols || vol_count <= 0)
+        return;
+
+    /* Count non-lava volumes eligible for optical caustics */
+    int active_vols = 0;
+    for (int i = 0; i < vol_count && active_vols < R_LIQUID_MAX_VOLUMES; ++i) {
+        if (vols[i].type == R_LIQUID_TYPE_LAVA || vols[i].type == R_LIQUID_TYPE_TELEPORTER)
+            continue;
+        VectorCopy(vols[i].mins, gls.u_block.liquid_vol_min[active_vols]);
+        gls.u_block.liquid_vol_min[active_vols][3] = vols[i].flowing ? 1.0f : 0.0f;
+        VectorCopy(vols[i].maxs, gls.u_block.liquid_vol_max[active_vols]);
+        gls.u_block.liquid_vol_max[active_vols][3] = R_Liquids_KindToShaderFloat(vols[i].type);
+        active_vols++;
+    }
+    if (active_vols <= 0)
+        return;
+
+    mat4_t inv_vp;
+    if (!R_Liquids_InvertMat4(gls.u_block.m_view_proj, inv_vp))
+        return;
+
+    if (!glr.refract_depth_valid) {
+        glr.refract_depth_valid = GL_CopySceneDepthForFX();
+    }
+    if (!glr.refract_depth_valid)
+        return;
+
+    GL_Flush3D();
+    GL_EnsureLiquidAtlas();
+    if (!TEXNUM_LIQUID_ATLAS)
+        return;
+
+    const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+    const float zfar = max(gl_static.world.size * 2.0f, 64.0f);
+    memcpy(gls.u_block.m_inv_view_proj, inv_vp, sizeof(gls.u_block.m_inv_view_proj));
+    Vector4Set(gls.u_block.liquid_vol_info, (float)active_vols, 1.0f, znear, zfar);
+    gls.u_block_dirty = true;
+
+    GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+        ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+    GL_BindTexture(TMU_LIQUID_DEPTH, depth_tex);
+    GL_BindSampler(TMU_LIQUID_DEPTH, 0);
+
+    GL_ActiveTexture(TMU_LIQUID_ATLAS);
+    qglBindTexture(GL_TEXTURE_2D_ARRAY, TEXNUM_LIQUID_ATLAS);
+    GL_BindSampler(TMU_LIQUID_ATLAS, 0);
+    gls.texnums[TMU_LIQUID_ATLAS] = 0;
+
+    glDebugGroup_t dbg = GL_DebugGroupBegin("deferred underwater caustics");
+    GL_ExtBits(GLSEXT_DEFERRED_CAUSTICS);
+    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE |
+                 GLS_CULL_DISABLE | GLS_BLEND_MODULATE);
+    GL_ArrayBits(GLA_NONE);
+    GL_LoadUniforms();
+    qglDrawArrays(GL_TRIANGLES, 0, 3);
+    GL_ExtBits(GLSEXT_NONE);
+    GL_BindArrays(VA_3D);
+    GL_DebugGroupEnd(&dbg);
 }
 
 static int GL_CompareAlphaFacesDesc(const void *a, const void *b)
@@ -2240,6 +2355,18 @@ void GL_DrawAlphaFaces(void)
                               R_Liquids_RefractionActive(gl_warp_refraction->value) &&
                               GL_AlphaFacesNeedRefraction(faces_alpha);
     bool refract_captured = false;
+
+    /* Step the 2D damped wave-equation ripple heightfield using this frame's visible pools */
+    if (want_refract && R_Liquids_WantsInteractiveRipples()) {
+        R_Liquids_UpdateRippleSim(gl_static.world.cache, glr.fd.vieworg,
+                                  glr.fd.frametime, glr.fd.time);
+        GL_EnsureLiquidRippleTexture();
+        vec4_t grid;
+        if (R_Liquids_GetRippleTextureData(NULL, NULL, grid)) {
+            Vector4Copy(grid, gls.u_block.ripple_pos[0]);
+            gls.u_block_dirty = true;
+        }
+    }
 
     /* Sort translucent world and inline-bmodel faces back-to-front (#53) */
     uint32_t count = 0;
@@ -2466,6 +2593,39 @@ void GL_AddAlphaFace(mface_t *face)
     } else {
         face->dlightframe = 0;
         face->dlightbits = 0;
+    }
+    // Track visible horizontal liquid surface AABBs for Ultra deferred caustics & 2D ripple Z
+    if (!glr.in_reflection_pass && (face->drawflags & SURF_WARP) && face->plane &&
+        gl_static.world.cache && gl_static.world.cache->edges &&
+        gl_static.world.cache->vertices && face->firstsurfedge && face->numsurfedges >= 3) {
+        vec3_t fn;
+        VectorCopy(face->plane->normal, fn);
+        if (face->drawflags & DSURF_PLANEBACK)
+            VectorNegate(fn, fn);
+        if (fabsf(fn[2]) > 0.70f) {
+            const bsp_t *bsp = gl_static.world.cache;
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            for (int k = 0; k < face->numsurfedges; ++k) {
+                const msurfedge_t *se = &face->firstsurfedge[k];
+                if ((int)se->edge < bsp->numedges) {
+                    uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                    if ((int)vidx < bsp->numvertices) {
+                        vec3_t p;
+                        VectorCopy(bsp->vertices[vidx].point, p);
+                        if (glr.ent && glr.ent != &gl_world)
+                            VectorAdd(p, glr.ent->origin, p);
+                        AddPointToBounds(p, mins, maxs);
+                    }
+                }
+            }
+            if (mins[0] <= maxs[0]) {
+                r_liquid_type_t ltype = R_Liquids_ClassifySurface(bsp, face);
+                mins[2] = maxs[2] - 512.0f;
+                R_Liquids_AddVisibleVolume(mins, maxs, ltype,
+                                           (face->drawflags & SURF_FLOWING) != 0);
+            }
+        }
     }
     // draw back-to-front
     face->entity = glr.ent;

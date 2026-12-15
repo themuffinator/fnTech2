@@ -2615,7 +2615,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     }
     if (r_motionBlur && r_motionBlur->integer > 0)
       postfx_enabled = true;
-    if (r_underwater && r_underwater->integer > 0 &&
+    if (R_Liquids_WantsUnderwaterFX() &&
         ((glr.fd.rdflags & RDF_UNDERWATER) || gl_uw_state.blend > 0.001f))
       postfx_enabled = true;
     if (!R_Gamma_IsIdentity(GL_GetDisplayGamma()))
@@ -2638,6 +2638,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   bool dof_fb_needed =
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
       (refract_active && allow_world_postfx) ||
+      (R_Liquids_WantsDeferredCaustics() && allow_world_postfx) ||
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
@@ -2767,7 +2768,7 @@ static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
   if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices)
     return false;
 
-  const bool want_water = r_reflectivewater && r_reflectivewater->integer > 0;
+  const bool want_water = R_Liquids_WantsPlanarReflection();
   const bool want_portals = R_Portals_IsEnabled();
   const bool has_map_cams = R_Portals_GetMapCameraCount() > 0u;
   float best_dist2 = 2048.0f * 2048.0f;
@@ -2940,8 +2941,7 @@ static void GL_RenderPlanarReflection(void) {
   R_Portals_GetParams(&pparams);
   const float scale = (pdesc.kind == R_PORTAL_KIND_PORTAL || pdesc.kind == R_PORTAL_KIND_CAMERA)
       ? pparams.res_scale
-      : R_PlanarReflect_ClampScale(r_reflectivewater_scale ? r_reflectivewater_scale->value
-                                                           : R_REFLECT_SCALE_DEFAULT);
+      : R_Liquids_GetPlanarReflectionScale();
   const int base_w = glr.framebuffer_bound ? glr.render_width : glr.fd.width;
   const int base_h = glr.framebuffer_bound ? glr.render_height : glr.fd.height;
   const int rw = max(16, (int)((float)max(base_w, 1) * scale + 0.5f));
@@ -3525,7 +3525,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
         }
       }
     }
-    if (world_view && r_underwater && r_underwater->integer > 0) {
+    if (world_view && R_Liquids_WantsUnderwaterFX()) {
       R_Underwater_Update(submerged, uw_type, glr.fd.frametime, &gl_uw_state);
     } else {
       R_Underwater_Reset();
@@ -3547,7 +3547,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.present_fx2[2] = gl_uw_state.absorption_rgb[2];
     gls.u_block.present_fx2[3] = gl_uw_state.blend;
 
-    const bool liquid_on = world_view && r_liquid && r_liquid->integer > 0;
+    const bool liquid_on = world_view && R_Liquids_GetQuality() >= R_LIQUID_QUALITY_LOW;
     gls.u_block.present_fx3[0] = gl_uw_state.dispersion;
     gls.u_block.present_fx3[1] = gl_uw_state.vignette;
     gls.u_block.present_fx3[2] = liquid_on ? 1.0f : 0.0f;
@@ -3560,16 +3560,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
         cam_in_liquid = true;
     }
 
-    r_liquid_ripple_uniforms_t rip;
-    if (liquid_on && (!r_liquidRipples || r_liquidRipples->integer > 0)) {
+    if (liquid_on && R_Liquids_WantsInteractiveRipples()) {
       R_Liquids_UpdateCameraRipples(gl_static.world.cache, glr.fd.vieworg,
                                     cam_in_liquid, glr.fd.time);
-      R_LiquidRipples_PackUniforms(glr.fd.vieworg, glr.fd.time, &rip);
-    } else {
-      memset(&rip, 0, sizeof(rip));
     }
-    memcpy(gls.u_block.ripple_pos, rip.pos_time, sizeof(gls.u_block.ripple_pos));
-    memcpy(gls.u_block.ripple_params, rip.params, sizeof(gls.u_block.ripple_params));
+    memset(gls.u_block.ripple_pos, 0, sizeof(gls.u_block.ripple_pos));
+    memset(gls.u_block.ripple_params, 0, sizeof(gls.u_block.ripple_params));
 
     glr.refract_depth_valid = false;
     {
@@ -3586,7 +3582,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       R_Liquids_PackUniforms(gl_warp_refraction ? gl_warp_refraction->value : 0.1f,
                              &glr.fd, 1.0f, target_w, target_h,
                              vp_x, vp_y, vp_w, vp_h, true,
-                             false, zfar_liq, &liq_u);
+                             false, znear, zfar_liq, &liq_u);
       memcpy(gls.u_block.liquid_wave, liq_u.wave, sizeof(gls.u_block.liquid_wave));
       memcpy(gls.u_block.liquid_optics, liq_u.optics, sizeof(gls.u_block.liquid_optics));
       memcpy(gls.u_block.liquid_surface, liq_u.surface, sizeof(gls.u_block.liquid_surface));
@@ -3594,6 +3590,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       memcpy(gls.u_block.liquid_flags, liq_u.flags, sizeof(gls.u_block.liquid_flags));
       memcpy(gls.u_block.liquid_view_right, liq_u.view_right, sizeof(gls.u_block.liquid_view_right));
       memcpy(gls.u_block.liquid_view_up, liq_u.view_up, sizeof(gls.u_block.liquid_view_up));
+      memcpy(gls.u_block.ripple_pos[0], liq_u.ripple_grid, sizeof(liq_u.ripple_grid));
+      memcpy(gls.u_block.ripple_params[0], liq_u.aux_params, sizeof(liq_u.aux_params));
+      memcpy(gls.u_block.ripple_params[1], liq_u.texel_info, sizeof(liq_u.texel_info));
     }
     gls.u_block_dirty = true;
   }
@@ -3624,8 +3623,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   gls.u_block.vieworg[3] = 0.0f;
   GL_RenderPlanarReflection();
-  gls.u_block.fx_params[0] = (r_caustics && r_caustics->value > 0.0f)
-      ? Q_clipf(r_caustics->value, 0.0f, 3.0f) : 0.0f;
+  gls.u_block.fx_params[0] = R_Liquids_WantsForwardCaustics() ? 1.0f : 0.0f;
   gls.u_block.fx_params[1] = glr.reflect_valid
       ? (glr.reflect_is_mirror ? -0.88f : 1.0f) : 0.0f;
   gls.u_block.fx_params[2] =
@@ -3693,6 +3691,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_SetupFrustum();
 
+  R_Liquids_BeginFrameVolumes();
   if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_drawworld->integer)
     GL_DrawWorld();
 
@@ -3707,6 +3706,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }
+
+  GL_DrawDeferredCaustics();
 
   gls.volumetric_fog_active =
       GL_Volumetrics_IsActive() &&
@@ -4595,9 +4596,9 @@ static void GL_Register(void) {
   r_depthFade = Cvar_Get("r_depthFade", "0", CVAR_ARCHIVE);
   r_depthFadeScale = Cvar_Get("r_depthFadeScale", "18", CVAR_ARCHIVE);
   r_ext_alpha_to_coverage = Cvar_Get("r_ext_alpha_to_coverage", "0", CVAR_ARCHIVE);
-  r_liquid = Cvar_Get("r_liquid", "0", CVAR_ARCHIVE);
-  r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
-  r_underwater = Cvar_Get("r_underwater", "0", CVAR_ARCHIVE);
+  r_liquid = Cvar_Get("r_liquid", "0", CVAR_NOARCHIVE);
+  r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_NOARCHIVE);
+  r_underwater = Cvar_Get("r_underwater", "0", CVAR_NOARCHIVE);
   r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
   r_motionBlurStrength = Cvar_Get("r_motionBlurStrength", "0.65", CVAR_ARCHIVE);
   r_celShadingSteps = Cvar_Get("r_celShadingSteps", "0", CVAR_ARCHIVE);
@@ -4731,9 +4732,9 @@ static void GL_Register(void) {
   r_lightmap_nearest->changed = gl_lightmap_nearest_changed;
   r_particles_style = Cvar_Get("r_particles_style", "0", CVAR_ARCHIVE);
   r_particles_style->changed = gl_particles_style_changed;
-  r_caustics = Cvar_Get("r_caustics", "0", CVAR_ARCHIVE);
-  r_reflectivewater = Cvar_Get("r_reflectivewater", "0", CVAR_ARCHIVE);
-  r_reflectivewater_scale = Cvar_Get("r_reflectivewater_scale", "0.5", CVAR_ARCHIVE);
+  r_caustics = Cvar_Get("r_caustics", "0", CVAR_NOARCHIVE);
+  r_reflectivewater = Cvar_Get("r_reflectivewater", "0", CVAR_NOARCHIVE);
+  r_reflectivewater_scale = Cvar_Get("r_reflectivewater_scale", "0.5", CVAR_NOARCHIVE);
   R_Decals_Init();
   gl_drawworld = Cvar_Get("gl_drawworld", "1", CVAR_CHEAT);
   gl_drawentities = Cvar_Get("gl_drawentities", "1", CVAR_CHEAT);

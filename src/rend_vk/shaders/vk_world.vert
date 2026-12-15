@@ -9,9 +9,11 @@ layout(push_constant) uniform Push {
 
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
     layout(offset = 48) vec4 shadow_glowmap_tuning;
+    layout(offset = 11632) vec4 ripple_pos0;
     layout(offset = 12272) vec4 liquid_wave;
     layout(offset = 12352) vec4 liquid_view_right;
 };
+layout(set = 2, binding = 14) uniform sampler2D liquid_ripple_sampler;
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec2 in_uv;
@@ -43,15 +45,15 @@ layout(location = 12) flat out vec3 out_sky_axis2;
 layout(location = 13) noperspective out vec2 out_uv_affine;
 
 float eval_liquid_wave_height(vec3 wp, float time_sec, float freq, float speed, float kind) {
-    float kscale = (kind > 1.5) ? 0.80 : ((kind > 0.5) ? 0.70 : 1.00);
-    float sscale = (kind > 1.5) ? 0.55 : ((kind > 0.5) ? 0.65 : 1.00);
-    vec3 p = wp * (freq * 0.72 * kscale);
+    float kscale = (kind > 1.5 && kind < 2.5) ? 0.72 : ((kind > 0.5 && kind < 1.5) ? 0.68 : 1.00);
+    float sscale = (kind > 1.5 && kind < 2.5) ? 0.42 : ((kind > 0.5 && kind < 1.5) ? 0.58 : 1.00);
+    vec2 p = wp.xy * (freq * 0.62 * kscale);
     float t = time_sec * speed * sscale;
-    float w1 = sin(dot(p, vec3( 1.00,  0.37,  0.21)) + t * 1.15);
-    float w2 = sin(dot(p, vec3(-0.43,  1.00,  0.63)) + t * 1.83);
-    float w3 = sin(dot(p, vec3( 0.31, -1.00,  0.47)) + t * 1.41);
-    float w4 = sin(dot(p, vec3( 0.89,  0.79, -0.28)) + t * 2.27);
-    return (w1 + 0.60 * w2 + 0.50 * w3 + 0.30 * w4) * (1.0 / 2.40);
+    float w1 = sin(dot(p, vec2( 1.00,  0.37)) + t * 1.15);
+    float w2 = sin(dot(p, vec2(-0.43,  1.00)) + t * 1.73);
+    float w3 = sin(dot(p, vec2( 0.31, -1.00)) + t * 1.37);
+    float w4 = sin(dot(p, vec2( 0.89,  0.79)) + t * 2.11);
+    return (w1 + 0.55 * w2 + 0.45 * w3 + 0.25 * w4) * (1.0 / 2.25);
 }
 
 void main() {
@@ -59,6 +61,8 @@ void main() {
     const uint VK_WORLD_VERTEX_SKY = 128u;
     const uint VK_WORLD_VERTEX_LIQUID_SLIME = 1024u;
     const uint VK_WORLD_VERTEX_LIQUID_LAVA = 2048u;
+    const uint VK_WORLD_VERTEX_LIQUID_BLOOD = 16384u;
+    const uint VK_WORLD_VERTEX_LIQUID_TELE = 32768u;
     vec3 world_pos = in_pos;
     vec4 clip;
     if ((in_flags & VK_WORLD_VERTEX_SKY) != 0u) {
@@ -72,15 +76,31 @@ void main() {
         world_pos = sky_pos;
     } else {
         if ((in_flags & VK_WORLD_VERTEX_WARP) != 0u && in_effects_enabled != 0u &&
-            liquid_view_right.w > 0.001) {
+            (liquid_view_right.w > 0.001 || ripple_pos0.w > 0.001)) {
             float liq_wave_w = clamp(length(in_normal) - 1.0, 0.0, 1.0);
             if (liq_wave_w > 0.001) {
-                float lk = ((in_flags & VK_WORLD_VERTEX_LIQUID_LAVA) != 0u) ? 2.0
-                         : (((in_flags & VK_WORLD_VERTEX_LIQUID_SLIME) != 0u) ? 1.0 : 0.0);
-                float lh_scale = (lk > 1.5) ? 0.85 : ((lk > 0.5) ? 0.65 : 1.0);
-                world_pos.z += eval_liquid_wave_height(world_pos, liquid_wave.x,
-                                                       liquid_wave.z, liquid_wave.w, lk) *
-                               liquid_view_right.w * lh_scale * liq_wave_w;
+                float lk = ((in_flags & VK_WORLD_VERTEX_LIQUID_TELE) != 0u) ? 4.0
+                         : (((in_flags & VK_WORLD_VERTEX_LIQUID_BLOOD) != 0u) ? 3.0
+                         : (((in_flags & VK_WORLD_VERTEX_LIQUID_LAVA) != 0u) ? 2.0
+                         : (((in_flags & VK_WORLD_VERTEX_LIQUID_SLIME) != 0u) ? 1.0 : 0.0)));
+                float lh_scale = (lk > 1.5 && lk < 2.5) ? 0.70 : ((lk > 0.5 && lk < 1.5) ? 0.60 : 1.0);
+                float h_disp = 0.0;
+                if (liquid_view_right.w > 0.001) {
+                    h_disp += eval_liquid_wave_height(world_pos, liquid_wave.x,
+                                                      liquid_wave.z, liquid_wave.w, lk) *
+                              liquid_view_right.w * lh_scale;
+                }
+                if (ripple_pos0.w > 0.001) {
+                    vec2 ruv = (world_pos.xy - ripple_pos0.xy) * ripple_pos0.z;
+                    if (ruv.x > 0.01 && ruv.x < 0.99 && ruv.y > 0.01 && ruv.y < 0.99) {
+                        float rfade = smoothstep(0.0, 0.08,
+                                                 min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
+                        float rh = (textureLod(liquid_ripple_sampler, ruv, 0.0).b * 2.0 - 1.0) *
+                                   3.0 * ripple_pos0.w * rfade;
+                        h_disp += rh;
+                    }
+                }
+                world_pos.z += h_disp * liq_wave_w;
             }
         }
         clip = push_data.view_proj * vec4(world_pos, 1.0);
