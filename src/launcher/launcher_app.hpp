@@ -101,6 +101,9 @@ private:
 		std::string map;
 		int skill = -1;
 		int mode = 0;
+		bool useCompanionModule = false;
+		std::string companionModuleDir;
+		std::vector<CompanionGplModule> companionModules;
 		std::vector<std::string> mods;
 		std::vector<std::string> maps;
 		std::string mapsForMod;
@@ -118,6 +121,9 @@ private:
 	void PollRunning();
 	void PollFolderPicks();
 	void AddFolder( const std::string &path );
+	void HandleDroppedPath( const std::string &path );
+	std::filesystem::path UserModsHomeDir( const fntech2_game_profile_t *profile ) const;
+	std::vector<std::filesystem::path> CompanionSearchDirs() const;
 	void AddUnverified( const std::string &path, const std::string &group );
 	void RemoveManual( const Installation &installation );
 	void Launch( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated );

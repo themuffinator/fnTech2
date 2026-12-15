@@ -979,3 +979,294 @@ void IN_Q1_ComputeJumpSwim(bool jump_held,
         *out_want_jump_btn = !(smartjump_enabled && inwater);
     }
 }
+
+void IN_MouseCoalesce_Reset(in_mouse_coalesce_stats_t *stats)
+{
+    if (!stats)
+        return;
+    memset(stats, 0, sizeof(*stats));
+}
+
+void IN_MouseCoalesce_BeginBatch(in_mouse_coalesce_batch_t *batch)
+{
+    if (!batch)
+        return;
+    batch->dx = 0;
+    batch->dy = 0;
+    batch->report_count = 0;
+}
+
+void IN_MouseCoalesce_Accumulate(in_mouse_coalesce_batch_t *batch, int dx, int dy)
+{
+    if (!batch)
+        return;
+    batch->dx = IN_SaturatingAddInt(batch->dx, dx);
+    batch->dy = IN_SaturatingAddInt(batch->dy, dy);
+    if (batch->report_count < UINT32_MAX)
+        batch->report_count++;
+}
+
+void IN_MouseCoalesce_RecordPoll(in_mouse_coalesce_stats_t *stats,
+                                 uint32_t raw_reports,
+                                 uint32_t coalesced_batches,
+                                 uint64_t now_us)
+{
+    if (!stats)
+        return;
+
+    stats->polls++;
+    stats->last_poll_reports = raw_reports;
+    if (raw_reports == 0)
+        return;
+
+    if (coalesced_batches == 0)
+        coalesced_batches = 1;
+
+    stats->raw_reports += raw_reports;
+    stats->coalesced_batches += coalesced_batches;
+    if (raw_reports > stats->peak_reports_per_poll)
+        stats->peak_reports_per_poll = raw_reports;
+
+    if (stats->last_poll_us > 0 && now_us > stats->last_poll_us) {
+        uint64_t dt_us = now_us - stats->last_poll_us;
+        if (dt_us >= 100u && dt_us <= 250000u) {
+            double inst_hz = ((double)raw_reports * 1000000.0) / (double)dt_us;
+            if (inst_hz > 16000.0)
+                inst_hz = 16000.0;
+            if (stats->est_poll_hz <= 0.0f)
+                stats->est_poll_hz = (float)inst_hz;
+            else
+                stats->est_poll_hz = (float)((double)stats->est_poll_hz * 0.85 + inst_hz * 0.15);
+        }
+    }
+    stats->last_poll_us = now_us;
+}
+
+void IN_LateLook_Reset(in_late_look_t *ll)
+{
+    if (!ll)
+        return;
+    ll->pending_yaw_deg = 0.0f;
+    ll->pending_pitch_deg = 0.0f;
+    ll->has_pending = false;
+}
+
+void IN_LateLook_AccumulateRaw(in_late_look_t *ll, float delta_yaw_deg, float delta_pitch_deg)
+{
+    if (!ll)
+        return;
+    float dy = IN_FiniteOr(delta_yaw_deg, 0.0f);
+    float dp = IN_FiniteOr(delta_pitch_deg, 0.0f);
+    if (dy == 0.0f && dp == 0.0f)
+        return;
+    ll->pending_yaw_deg = IN_FiniteOr(ll->pending_yaw_deg + dy, 0.0f);
+    ll->pending_pitch_deg = IN_FiniteOr(ll->pending_pitch_deg + dp, 0.0f);
+    ll->has_pending = true;
+}
+
+bool IN_LateLook_ConsumeForCmd(in_late_look_t *ll, float *out_yaw_deg, float *out_pitch_deg)
+{
+    if (out_yaw_deg)
+        *out_yaw_deg = 0.0f;
+    if (out_pitch_deg)
+        *out_pitch_deg = 0.0f;
+    if (!ll || !ll->has_pending)
+        return false;
+
+    if (out_yaw_deg)
+        *out_yaw_deg = ll->pending_yaw_deg;
+    if (out_pitch_deg)
+        *out_pitch_deg = ll->pending_pitch_deg;
+
+    ll->pending_yaw_deg = 0.0f;
+    ll->pending_pitch_deg = 0.0f;
+    ll->has_pending = false;
+    ll->cmds_consumed++;
+    return true;
+}
+
+bool IN_LateLook_ApplyPresentation(const in_late_look_t *ll,
+                                   bool enabled,
+                                   bool allow_presentation,
+                                   float base_pitch,
+                                   float base_yaw,
+                                   float delta_pitch_offset,
+                                   float *out_pitch,
+                                   float *out_yaw)
+{
+    float p = IN_FiniteOr(base_pitch, 0.0f);
+    float y = IN_FiniteOr(base_yaw, 0.0f);
+
+    if (!ll || !enabled || !allow_presentation || !ll->has_pending) {
+        if (out_pitch) *out_pitch = p;
+        if (out_yaw) *out_yaw = y;
+        return false;
+    }
+
+    float dp = IN_FiniteOr(ll->pending_pitch_deg, 0.0f);
+    float dy = IN_FiniteOr(ll->pending_yaw_deg, 0.0f);
+    if (dp == 0.0f && dy == 0.0f) {
+        if (out_pitch) *out_pitch = p;
+        if (out_yaw) *out_yaw = y;
+        return false;
+    }
+
+    float off = IN_FiniteOr(delta_pitch_offset, 0.0f);
+    float world_pitch = fmodf(p + dp + off, 360.0f);
+    if (world_pitch < -180.0f) world_pitch += 360.0f;
+    if (world_pitch > 180.0f) world_pitch -= 360.0f;
+    world_pitch = clamp_f(world_pitch, -89.0f, 89.0f);
+
+    if (out_pitch) *out_pitch = world_pitch - off;
+    if (out_yaw) *out_yaw = IN_FiniteOr(y + dy, y);
+    return true;
+}
+
+static bool ascii_contains_icase(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !*needle)
+        return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && ascii_tolower(p[i]) == ascii_tolower(needle[i]))
+            i++;
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+bool IN_Pad_IsVirtualRemapperName(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    static const char *const kMarkers[] = {
+        "steam virtual",
+        "vigem",
+        "ds4windows",
+        "rewasd",
+        "vjoy",
+        "virtual xinput",
+        "virtual xbox",
+        "xbox 360 for windows (virtual",
+        "scpvbus",
+    };
+    for (size_t i = 0; i < sizeof(kMarkers) / sizeof(kMarkers[0]); i++) {
+        if (ascii_contains_icase(name, kMarkers[i]))
+            return true;
+    }
+    return false;
+}
+
+void IN_Pad_HandoverReset(in_pad_handover_state_t *state, uint32_t active_id, bool active_is_virtual)
+{
+    if (!state)
+        return;
+    state->active_id = active_id;
+    state->active_is_virtual = active_is_virtual;
+    state->last_physical_input_ms = 0;
+}
+
+bool IN_Pad_EvaluateHandover(in_pad_handover_state_t *state,
+                             const in_pad_handover_candidate_t *cand,
+                             bool auto_handover_enabled,
+                             bool *out_twin_ignored)
+{
+    if (out_twin_ignored)
+        *out_twin_ignored = false;
+    if (!state || !cand || cand->instance_id == 0)
+        return false;
+
+    bool cand_virtual = cand->is_virtual_twin || IN_Pad_IsVirtualRemapperName(cand->name);
+    float trig = clamp_f(IN_FiniteOr(cand->max_trigger, 0.0f), 0.0f, 1.0f);
+    float stick = clamp_f(IN_FiniteOr(cand->max_stick, 0.0f), 0.0f, 1.0f);
+    bool meaningful = cand->has_button_press ||
+                      (trig >= IN_PAD_HANDOVER_AXIS_THRESHOLD) ||
+                      (stick >= IN_PAD_HANDOVER_AXIS_THRESHOLD);
+
+    if (!meaningful)
+        return false;
+
+    /* Update physical-pad heartbeat whenever a non-virtual controller sends meaningful input */
+    if (!cand_virtual) {
+        if (cand->instance_id == state->active_id) {
+            state->last_physical_input_ms = cand->timestamp_ms;
+            return false;
+        }
+    }
+
+    if (cand->instance_id == state->active_id)
+        return false;
+
+    /* Virtual-twin remapper guard: when an active physical pad has received input
+     * recently (Steam Input / DS4Windows / ViGEm echoing XInput alongside HID),
+     * ignore the mirrored virtual controller instead of ping-ponging focus. */
+    if (cand_virtual && state->active_id != 0 && !state->active_is_virtual) {
+        if (state->last_physical_input_ms == 0 ||
+            (cand->timestamp_ms >= state->last_physical_input_ms &&
+             (cand->timestamp_ms - state->last_physical_input_ms) <= IN_PAD_TWIN_GUARD_WINDOW_MS)) {
+            state->twin_echoes_ignored++;
+            if (out_twin_ignored)
+                *out_twin_ignored = true;
+            return false;
+        }
+    }
+
+    if (!auto_handover_enabled)
+        return false;
+
+    state->active_id = cand->instance_id;
+    state->active_is_virtual = cand_virtual;
+    if (!cand_virtual)
+        state->last_physical_input_ms = cand->timestamp_ms;
+    state->handover_count++;
+    return true;
+}
+
+bool IN_Pad_ShouldAutoPauseOnDisconnect(bool disconnect_pause_enabled,
+                                        bool in_active_game,
+                                        bool is_singleplayer,
+                                        bool demo_playback,
+                                        bool already_paused,
+                                        bool in_menu_or_console,
+                                        bool disconnected_was_active)
+{
+    if (!disconnect_pause_enabled || !disconnected_was_active)
+        return false;
+    if (!in_active_game || !is_singleplayer || demo_playback)
+        return false;
+    if (already_paused || in_menu_or_console)
+        return false;
+    return true;
+}
+
+bool IN_Pad_UpdateBatteryNotice(in_battery_notice_state_t *state,
+                                bool on_battery,
+                                int percent)
+{
+    if (!state)
+        return false;
+
+    state->last_percent = percent;
+    if (!on_battery || percent < 0) {
+        state->low_warning_active = false;
+        state->notified_current_cycle = false;
+        return false;
+    }
+
+    if (percent >= 25) {
+        state->low_warning_active = false;
+        state->notified_current_cycle = false;
+        return false;
+    }
+
+    if (percent <= 15) {
+        state->low_warning_active = true;
+        if (!state->notified_current_cycle) {
+            state->notified_current_cycle = true;
+            return true; /* edge trigger: emit HUD notification once */
+        }
+    }
+    return false;
+}

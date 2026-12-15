@@ -38,6 +38,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/field.h"
 #include "common/fifo.h"
 #include "common/files.h"
+#include "common/storage.h"
 #include "common/game_profile.h"
 #include "common/gamedll.h"
 #include "common/h2_quake2_shim.h"
@@ -1590,6 +1591,7 @@ void Qcommon_Frame(void)
     NET_UpdateStats();
 
     Online_Frame();
+    FS_Storage_PollFolderDialog();
     if (Com_GameIsQ1RE())
         Q1_Online_Frame();
 

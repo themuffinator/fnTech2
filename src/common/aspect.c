@@ -13,7 +13,9 @@ version.
 
 #include "common/aspect.h"
 
+#include <ctype.h>
 #include <math.h>
+#include <string.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -292,4 +294,170 @@ aspect_crop_rect_t Aspect_CalcCrop43(int phys_w, int phys_h, bool enable_43)
     }
 
     return out;
+}
+
+static bool aspect_strieq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return false;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+aspect_crop_rect_t Aspect_CalcHudViewportRect(int width, int height, const char *mode)
+{
+    aspect_crop_rect_t out = { 0, 0, 0, 0, false };
+    if (width <= 0 || height <= 0)
+        return out;
+
+    out.width = width;
+    out.height = height;
+
+    if (!mode || !*mode || aspect_strieq(mode, "full") || aspect_strieq(mode, "0") ||
+        aspect_strieq(mode, "off")) {
+        return out;
+    }
+
+    double target_aspect = 0.0;
+    bool auto_mode = aspect_strieq(mode, "auto");
+    if (auto_mode) {
+        double cur_aspect = (double)width / (double)height;
+        /* In auto mode, leave displays up to 16:9 full-width; constrain 21:9/32:9/surround to centered 16:9 */
+        if (cur_aspect <= (16.0 / 9.0) + 0.02)
+            return out;
+        target_aspect = 16.0 / 9.0;
+    } else if (aspect_strieq(mode, "4:3") || aspect_strieq(mode, "4x3")) {
+        target_aspect = 4.0 / 3.0;
+    } else if (aspect_strieq(mode, "16:9") || aspect_strieq(mode, "16x9")) {
+        target_aspect = 16.0 / 9.0;
+    } else if (aspect_strieq(mode, "21:9") || aspect_strieq(mode, "21x9")) {
+        target_aspect = 21.0 / 9.0;
+    } else {
+        return out;
+    }
+
+    int target_w = (int)llround((double)height * target_aspect);
+    if (width >= ASPECT_UI_MIN_WIDTH && target_w < ASPECT_UI_MIN_WIDTH)
+        target_w = ASPECT_UI_MIN_WIDTH;
+    if (target_w >= width || target_w <= 0)
+        return out;
+
+    out.x = (width - target_w) / 2;
+    out.y = 0;
+    out.width = target_w;
+    out.height = height;
+    out.active = true;
+    return out;
+}
+
+void Aspect_CalcHudDigitLayout(int digit_count, int slot_width, int digit_width,
+                               bool squeeze, int *out_draw_count,
+                               int *out_draw_w, int *out_step_x, int *out_offset_x)
+{
+    if (slot_width < 1)
+        slot_width = 1;
+    if (digit_width < 1)
+        digit_width = 16;
+    if (digit_count < 0)
+        digit_count = 0;
+
+    int draw_count = digit_count;
+    int draw_w = digit_width;
+    int step_x = digit_width;
+    int offset_x = 0;
+
+    if (squeeze && digit_count > slot_width && digit_count > 0) {
+        int slot_px = slot_width * digit_width;
+        draw_w = slot_px / digit_count;
+        if (draw_w < 6)
+            draw_w = 6;
+        step_x = draw_w;
+        int total_w = step_x * digit_count;
+        offset_x = (slot_px > total_w) ? (slot_px - total_w) : 0;
+    } else {
+        if (draw_count > slot_width)
+            draw_count = slot_width;
+        offset_x = digit_width * (slot_width - draw_count);
+    }
+
+    if (out_draw_count) *out_draw_count = draw_count;
+    if (out_draw_w)     *out_draw_w     = draw_w;
+    if (out_step_x)     *out_step_x     = step_x;
+    if (out_offset_x)   *out_offset_x   = offset_x;
+}
+
+bool Aspect_CalcHdHudIconSize(int raw_w, int raw_h, int logical_target,
+                              int *out_w, int *out_h)
+{
+    if (raw_w <= 0 || raw_h <= 0 || logical_target <= 0)
+        return false;
+
+    /* Auto-scale square/near-square HD HUD icons (>= 64px, <= 512px) down to
+     * their classic logical box (e.g. 128x128 -> 24x24) preserving aspect ratio. */
+    int max_dim = raw_w > raw_h ? raw_w : raw_h;
+    int min_dim = raw_w < raw_h ? raw_w : raw_h;
+    if (max_dim < 64 || max_dim > 512 || min_dim * 2 < max_dim)
+        return false;
+
+    double scale = (double)logical_target / (double)max_dim;
+    int w = (int)llround((double)raw_w * scale);
+    int h = (int)llround((double)raw_h * scale);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return true;
+}
+
+bool Aspect_ColorCodePalette(char digit, uint8_t out_rgb[3])
+{
+    static const uint8_t kPalette[10][3] = {
+        {  36,  42,  52 }, /* ^0 dark charcoal (readable on dark HUD) */
+        { 239,  68,  68 }, /* ^1 red */
+        {  74, 222, 128 }, /* ^2 green */
+        { 250, 204,  21 }, /* ^3 yellow */
+        {  96, 165, 250 }, /* ^4 blue */
+        {  56, 189, 248 }, /* ^5 cyan */
+        { 232, 121, 249 }, /* ^6 magenta */
+        { 255, 255, 255 }, /* ^7 white */
+        { 251, 146,  60 }, /* ^8 orange */
+        { 148, 163, 184 }, /* ^9 gray */
+    };
+    if (digit < '0' || digit > '9')
+        return false;
+    if (out_rgb) {
+        int idx = digit - '0';
+        out_rgb[0] = kPalette[idx][0];
+        out_rgb[1] = kPalette[idx][1];
+        out_rgb[2] = kPalette[idx][2];
+    }
+    return true;
+}
+
+size_t Aspect_VisibleStringLength(const char *s, size_t maxlen)
+{
+    if (!s || maxlen == 0)
+        return 0;
+
+    size_t visible = 0;
+    size_t i = 0;
+    while (i < maxlen && s[i] != '\0') {
+        if (s[i] == '^' && (i + 1) < maxlen && s[i + 1] != '\0') {
+            char next = s[i + 1];
+            if ((next >= '0' && next <= '9') || next == '^') {
+                if (next == '^')
+                    visible++;
+                i += 2;
+                continue;
+            }
+        }
+        visible++;
+        i++;
+    }
+    return visible;
 }

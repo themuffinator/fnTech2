@@ -1322,14 +1322,58 @@ static void mouse_wheel_event(SDL_MouseWheelEvent *event)
         emit_wheel_steps(K_MWHEELDOWN, -steps_y, time);
 }
 
+static void sdl_flush_coalesced_abs_motion(const SDL_MouseMotionEvent *ev)
+{
+    if (!ev || sdl.headless || Com_IsHeadless() ||
+        !sdl_matches_window(ev->windowID) ||
+        !(sdl.mouse_focus || sdl.outside_capture) ||
+        !IN_GetPointerMode().report_absolute) {
+        return;
+    }
+
+    Key_SetLastInputDevice(IN_LAST_INPUT_KBM);
+    bool in_bounds = IN_FloatPointerInBounds(
+        ev->x, ev->y,
+        (float)sdl.win_width, (float)sdl.win_height);
+    IN_NotifyPointerWindowState(in_bounds);
+    sdl_dispatch_absolute_pointer(ev->x, ev->y);
+}
+
 static void pump_events(void)
 {
     SDL_Event    event;
+    SDL_MouseMotionEvent pending_abs;
+    bool         has_pending_abs = false;
+    bool         saw_rel_motion = false;
+    uint32_t     poll_raw_reports = 0;
+    uint32_t     poll_coalesced_batches = 0;
     bool         topology_changed = false;
 
     while (SDL_PollEvent(&event)) {
         if (IN_Gamepad_HandleSDLEvent(&event))
             continue;
+
+        // Coalesce consecutive SDL_EVENT_MOUSE_MOTION packets per poll cycle (1-8 kHz mice),
+        // flushing absolute coordinates strictly before any button/wheel/key event.
+        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            poll_raw_reports++;
+            if (!sdl.headless && !Com_IsHeadless() && sdl_matches_window(event.motion.windowID)) {
+                in_pointer_mode_t mode = IN_GetPointerMode();
+                if (mode.relative_motion) {
+                    saw_rel_motion = true;
+                } else if (mode.report_absolute && (sdl.mouse_focus || sdl.outside_capture)) {
+                    pending_abs = event.motion;
+                    has_pending_abs = true;
+                }
+            }
+            continue;
+        }
+
+        if (has_pending_abs) {
+            sdl_flush_coalesced_abs_motion(&pending_abs);
+            has_pending_abs = false;
+            poll_coalesced_batches++;
+        }
 
         switch (event.type) {
         case SDL_EVENT_QUIT:
@@ -1356,19 +1400,6 @@ static void pump_events(void)
             break;
         case SDL_EVENT_TEXT_INPUT:
             text_input_event(&event.text);
-            break;
-        case SDL_EVENT_MOUSE_MOTION:
-            if (!sdl.headless && !Com_IsHeadless() &&
-                sdl_matches_window(event.motion.windowID) &&
-                (sdl.mouse_focus || sdl.outside_capture) &&
-                IN_GetPointerMode().report_absolute) {
-                Key_SetLastInputDevice(IN_LAST_INPUT_KBM);
-                bool in_bounds = IN_FloatPointerInBounds(
-                    event.motion.x, event.motion.y,
-                    (float)sdl.win_width, (float)sdl.win_height);
-                IN_NotifyPointerWindowState(in_bounds);
-                sdl_dispatch_absolute_pointer(event.motion.x, event.motion.y);
-            }
             break;
         case SDL_EVENT_FINGER_DOWN:
         case SDL_EVENT_FINGER_MOTION:
@@ -1412,6 +1443,17 @@ static void pump_events(void)
                 window_event(&event.window);
             break;
         }
+    }
+
+    if (has_pending_abs) {
+        sdl_flush_coalesced_abs_motion(&pending_abs);
+        poll_coalesced_batches++;
+    }
+    if (saw_rel_motion) {
+        poll_coalesced_batches++;
+    }
+    if (poll_raw_reports > 0) {
+        IN_RecordMouseCoalesceBatch(poll_raw_reports, poll_coalesced_batches, Sys_Microseconds());
     }
 
     if (topology_changed) {

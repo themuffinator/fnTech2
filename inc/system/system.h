@@ -85,6 +85,11 @@ bool    Sys_IsMainThread(void);
 bool    Sys_IsHeadlessSession(void);
 bool    Sys_GetExecutableDir(char *out, size_t size);
 bool    Sys_IsSteamDeck(void);
+bool    Sys_IsSteamOSGamingMode(void);
+bool    Sys_GetCacheDir(char *out, size_t size);
+bool    Sys_GetPicturesDir(char *out, size_t size);
+bool    Sys_GetVideosDir(char *out, size_t size);
+bool    Sys_OpenFolderInFileManager(const char *path, char *err_buf, size_t err_size);
 bool    Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va);
 void    Sys_ReleaseFreeHeapMemory(void);
 

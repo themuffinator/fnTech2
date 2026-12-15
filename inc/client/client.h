@@ -143,6 +143,7 @@ float CL_Wheel_TimeScale(void);
 extern const color_t   colorTable[8];
 
 bool SCR_ParseColor(const char *s, color_t *color);
+bool SCR_DrawVectorCrosshair(color_t tint);
 
 float V_CalcFov(float fov_x, float width, float height);
 

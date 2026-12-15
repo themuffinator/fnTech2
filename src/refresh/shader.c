@@ -16,6 +16,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 */
 
+#include "common/storage.h"
 #include "gl.h"
 #include "renderer/light_cookies.h"
 #include "renderer/material.h"
@@ -111,6 +112,8 @@ static bool shader_cache_format_valid(GLenum fmt) {
 }
 
 static bool shader_cache_build_path(char *out, size_t out_size) {
+  if (FS_Storage_BuildCacheFilePath("gl_program_cache.bin", out, out_size))
+    return true;
   const char *dir = (*fs_gamedir) ? fs_gamedir : NULL;
   if (!dir) {
     cvar_t *homedir = Cvar_FindVar("homedir");
@@ -1877,8 +1880,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       warp_world_fs || gpu_item_colorize || player_rim)
     GLSL(in vec3 v_world_pos;)
 
-  if (gpu_item_colorize || player_rim || warp_world_fs ||
-      (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+      warp_world_fs || gpu_item_colorize || player_rim)
     GLSL(in vec3 v_norm;)
 
   const bool pbr_mat =
@@ -3457,8 +3460,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_BLOOM_GENERATE)
     GLSL(vec4 bloom = vec4(0.0);)
 
-  if (gpu_item_colorize || player_rim || warp_world_fs ||
-      (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
+  if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+      warp_world_fs || gpu_item_colorize || player_rim)
     GLSL(float nlen2 = dot(v_norm, v_norm);
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 

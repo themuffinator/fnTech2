@@ -1,0 +1,47 @@
+{
+  "record": "2026-12-15-inp03-input-hygiene-and-controller-ux",
+  "schema": "fntech2.evidence.v1",
+  "date": "2026-12-15",
+  "gate": "INP-03",
+  "status": "closed",
+  "commit_base": "667369b0",
+  "platforms_verified": [
+    "windows-x64-msvc",
+    "windows-x86-msvc-werror",
+    "linux-x64-gcc-wsl2"
+  ],
+  "automated_tests": {
+    "input_policy_tests": "pass",
+    "gamepad_motion_tests": "pass",
+    "gamepad_virtual_tests": "pass",
+    "rmlui_core_tests": "pass"
+  },
+  "live_captures": [
+    {
+      "case": "win64_controller_panel_gl",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "glyph_family": "playstation",
+      "screenshot": "inp03_controller_panel_gl.png",
+      "bytes": 92328,
+      "result": "pass"
+    },
+    {
+      "case": "win64_controller_panel_vk",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "glyph_family": "xbox",
+      "screenshot": "inp03_controller_panel_vk.png",
+      "bytes": 91538,
+      "result": "pass"
+    },
+    {
+      "case": "win64_osk_console_vk",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "screenshot": "inp03_osk_console_vk.png",
+      "bytes": 53495,
+      "result": "pass"
+    }
+  ]
+}

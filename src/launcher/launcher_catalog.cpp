@@ -15,11 +15,17 @@ General Public License, version 2 or (at your option) any later version.
 #include "launcher_launch.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
 #include <set>
 #include <system_error>
+
+#if defined(FNTECH2_LAUNCHER_HAS_ZLIB)
+#include <zlib.h>
+#endif
 
 namespace fntech2::launcher {
 
@@ -772,51 +778,62 @@ std::vector<stdfs::path> ManualProbeOrder(const stdfs::path &picked)
 }
 
 std::vector<std::string> FindMods(const Installation &installation,
-                                  const fntech2_game_profile_t *profile, std::size_t limit)
+                                  const fntech2_game_profile_t *profile, std::size_t limit,
+                                  const stdfs::path &userHomeDir)
 {
     std::vector<std::string> mods;
+    std::set<std::string> seenLower;
     if (!profile || !profile->base_game || !profile->supports_mods || installation.missing) return mods;
     const std::string base = fs::Lower(profile->base_game);
-    for (const stdfs::path &folder : fs::Subdirectories(installation.root, 1024)) {
-        const std::string name = fs::ToUtf8(folder.filename());
-        const std::string lower = fs::Lower(name);
-        if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
-            lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
-            lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
-            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
-            lower == "navdata" || lower == "drivers" || lower == "gamespy" || lower == "help" ||
-            lower == "music" || lower == "sponsors" || lower == "user" ||
-            lower == "dlls" || lower == "install" || lower == "plugins" || lower == "miles") continue;
-        // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
-        if (base != "baseq2" && lower == "baseq2") continue;
-        if (base != "id1" && lower == "id1") continue;
-        if (base != "main" && lower == "main") continue;
-        if (base != "base" && lower == "base") continue;
-        if (base != "anoxdata" && lower == "anoxdata") continue;
-        if (base != "data" && lower == "data") continue;
-        if (base != "data1" && lower == "data1") continue;
-        if (profile->id == FNTECH2_PROFILE_QW && lower == "qw") continue;
-        if (profile->id == FNTECH2_PROFILE_HEXENWORLD && lower == "hw") continue;
-        bool hasContent = false;
-        try {
-            std::error_code error;
-            stdfs::directory_iterator it(folder, stdfs::directory_options::skip_permission_denied, error);
-            const stdfs::directory_iterator end;
-            for (unsigned seen = 0; !error && it != end && seen < 4096 && !hasContent; it.increment(error), ++seen) {
-                const stdfs::path &p = it->path();
-                const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
-                if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".sin") || HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dat") ||
-                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
-                    leaf == "progs.dat" || leaf == "qwprogs.dat" || leaf == "hwprogs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
-                    hasContent = true;
+    auto scanRoot = [&](const stdfs::path &rootDir) {
+        if (rootDir.empty() || !fs::IsDirectory(rootDir)) return;
+        for (const stdfs::path &folder : fs::Subdirectories(rootDir, 1024)) {
+            if (mods.size() >= limit) break;
+            const std::string name = fs::ToUtf8(folder.filename());
+            const std::string lower = fs::Lower(name);
+            if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
+                lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
+                lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
+                lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
+                lower == "navdata" || lower == "drivers" || lower == "gamespy" || lower == "help" ||
+                lower == "music" || lower == "sponsors" || lower == "user" ||
+                lower == "dlls" || lower == "install" || lower == "plugins" || lower == "miles") continue;
+            if (seenLower.count(lower)) continue;
+            // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
+            if (base != "baseq2" && lower == "baseq2") continue;
+            if (base != "id1" && lower == "id1") continue;
+            if (base != "main" && lower == "main") continue;
+            if (base != "base" && lower == "base") continue;
+            if (base != "anoxdata" && lower == "anoxdata") continue;
+            if (base != "data" && lower == "data") continue;
+            if (base != "data1" && lower == "data1") continue;
+            if (profile->id == FNTECH2_PROFILE_QW && lower == "qw") continue;
+            if (profile->id == FNTECH2_PROFILE_HEXENWORLD && lower == "hw") continue;
+            bool hasContent = false;
+            try {
+                std::error_code error;
+                stdfs::directory_iterator it(folder, stdfs::directory_options::skip_permission_denied, error);
+                const stdfs::directory_iterator end;
+                for (unsigned seen = 0; !error && it != end && seen < 4096 && !hasContent; it.increment(error), ++seen) {
+                    const stdfs::path &p = it->path();
+                    const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
+                    if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
+                        HasExtension(p, ".sin") || HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dat") ||
+                        HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
+                        leaf == "progs.dat" || leaf == "qwprogs.dat" || leaf == "hwprogs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
+                        hasContent = true;
+                    }
                 }
+            } catch (const std::exception &) {
             }
-        } catch (const std::exception &) {
+            if (hasContent) {
+                seenLower.insert(lower);
+                mods.push_back(name);
+            }
         }
-        if (hasContent) mods.push_back(name);
-        if (mods.size() >= limit) break;
-    }
+    };
+    scanRoot(installation.root);
+    if (!userHomeDir.empty()) scanRoot(userHomeDir);
     return mods;
 }
 
@@ -864,7 +881,8 @@ int JuggernautCampaignRank(const std::string &lower)
 } // namespace
 
 std::vector<std::string> FindMaps(const Installation &installation,
-                                  const fntech2_game_profile_t *profile, const std::string &mod, std::size_t limit)
+                                  const fntech2_game_profile_t *profile, const std::string &mod,
+                                  std::size_t limit, const stdfs::path &userHomeDir)
 {
     std::vector<std::string> maps;
     if (!profile || !profile->base_game || installation.missing || limit == 0) return maps;
@@ -878,6 +896,9 @@ std::vector<std::string> FindMaps(const Installation &installation,
     std::map<std::string, std::string> modMaps;
     if (!mod.empty() && profile->supports_mods) {
         ScanGameDirMaps(fs::FindChild(installation.root, mod.c_str()), isQ1, isDkPak, modMaps);
+        if (!userHomeDir.empty()) {
+            ScanGameDirMaps(fs::FindChild(userHomeDir, mod.c_str()), isQ1, isDkPak, modMaps);
+        }
     }
 
     std::map<std::string, std::string> baseMaps;
@@ -1032,7 +1053,7 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
 
 bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile_t *profile,
     const Installation *installation, const std::string &mod, bool dedicated,
-    ResolvedEngine *out, std::string *reason)
+    ResolvedEngine *out, std::string *reason, const stdfs::path &companionModuleDir)
 {
     if (out) *out = ResolvedEngine();
     if (reason) reason->clear();
@@ -1044,6 +1065,12 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
 
     // If no engine binaries were discovered at all, fall back to host-build compatibility diagnostics.
     if (binaries.entries.empty()) {
+        if (!companionModuleDir.empty() && fs::IsDirectory(companionModuleDir)) {
+            if (out) {
+                out->archTag = "Companion GPL";
+            }
+            return true;
+        }
         const std::string hostReason = ProfileUnavailableReason(profile, installation);
         if (!hostReason.empty()) {
             if (reason) *reason = hostReason;
@@ -1099,6 +1126,22 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return false;
     }
 
+    // Pass 0: if the player explicitly selected a companion GPL module directory, match the engine binary for that arch.
+    if (!companionModuleDir.empty() && fs::IsDirectory(companionModuleDir)) {
+        for (const EngineBinary &entry : binaries.entries) {
+            const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
+            if (exe.empty() || entry.archName.empty()) continue;
+            if (DirHasNativeModuleForArch(companionModuleDir, profile, entry.archName.c_str())) {
+                if (out) {
+                    out->executable = exe;
+                    out->arch = entry.arch;
+                    out->archTag = std::string(BinaryArchLabel(entry.arch)) + " GPL";
+                }
+                return true;
+            }
+        }
+    }
+
     // Pass 1: if a mod is active and ships a native module matching one of our discovered engines, prefer that exact engine.
     if (installation && !mod.empty() && profile->supports_mods) {
         const stdfs::path modDir = fs::FindChild(installation->root, mod.c_str());
@@ -1143,17 +1186,528 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
 }
 
 bool ProfileStartsWithBinaries(const fntech2_game_profile_t *profile, const Installation *installation,
-    const EngineBinaries &binaries, const std::string &mod)
+    const EngineBinaries &binaries, const std::string &mod, const stdfs::path &companionModuleDir)
 {
-    return ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, nullptr);
+    return ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, nullptr, companionModuleDir);
 }
 
 std::string ProfileUnavailableReasonWithBinaries(const fntech2_game_profile_t *profile,
-    const Installation *installation, const EngineBinaries &binaries, const std::string &mod)
+    const Installation *installation, const EngineBinaries &binaries, const std::string &mod,
+    const stdfs::path &companionModuleDir)
 {
     std::string reason;
-    ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, &reason);
+    ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, &reason, companionModuleDir);
     return reason;
+}
+
+namespace {
+
+std::string SanitizeModFolderName(const std::string &raw)
+{
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            out.push_back(char(c));
+        } else if (c >= 'A' && c <= 'Z') {
+            out.push_back(char(c - 'A' + 'a'));
+        } else if (c == ' ' || c == '.') {
+            if (!out.empty() && out.back() != '_') out.push_back('_');
+        }
+    }
+    while (!out.empty() && (out.back() == '_' || out.back() == '-')) out.pop_back();
+    if (out.empty() || out == "." || out == ".." || out == "baseq2" || out == "id1" || out == "rerelease") {
+        return {};
+    }
+    if (out.size() > 48) out.resize(48);
+    return out;
+}
+
+bool IsSafeRelativeArchivePath(const std::string &entry, std::vector<std::string> &parts)
+{
+    parts.clear();
+    if (entry.empty() || entry.size() > 512) return false;
+    if (entry[0] == '/' || entry[0] == '\\') return false;
+    if (entry.size() >= 2 && entry[1] == ':') return false;
+    for (char c : entry) {
+        if (c == '\0' || static_cast<unsigned char>(c) < 32) return false;
+    }
+    std::size_t start = 0;
+    while (start < entry.size()) {
+        std::size_t end = entry.find_first_of("/\\", start);
+        if (end == std::string::npos) end = entry.size();
+        const std::string seg = entry.substr(start, end - start);
+        if (!seg.empty()) {
+            if (seg == "." || seg == ".." || seg.find(':') != std::string::npos) return false;
+            parts.push_back(seg);
+        }
+        start = end + 1;
+    }
+    return !parts.empty();
+}
+
+std::uint16_t ReadLe16(const std::uint8_t *p)
+{
+    return std::uint16_t(p[0]) | (std::uint16_t(p[1]) << 8);
+}
+
+std::uint32_t ReadLe32(const std::uint8_t *p)
+{
+    return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+           (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+}
+
+struct ZipMember {
+    std::vector<std::string> parts;
+    std::uint16_t method = 0;
+    std::uint32_t compSize = 0;
+    std::uint32_t uncompSize = 0;
+    std::uint32_t localOffset = 0;
+    bool isDir = false;
+};
+
+bool ExtractSafeZipToModDir(const stdfs::path &zipPath, const stdfs::path &destRoot,
+                            const std::string &defaultModName, std::string &outModFolder,
+                            std::string *error)
+{
+    std::ifstream in(zipPath, std::ios::binary | std::ios::ate);
+    if (!in) {
+        if (error) *error = "Could not open archive.";
+        return false;
+    }
+    const std::streamoff totalSize = in.tellg();
+    if (totalSize < 22 || totalSize > 512LL * 1024LL * 1024LL) {
+        if (error) *error = "Archive is empty, damaged, or exceeds 512 MiB limit.";
+        return false;
+    }
+    in.seekg(0, std::ios::beg);
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(totalSize));
+    if (!in.read(reinterpret_cast<char *>(data.data()), totalSize)) {
+        if (error) *error = "Failed reading archive bytes.";
+        return false;
+    }
+
+    const std::size_t minEocd = (data.size() > 65557u) ? (data.size() - 65557u) : 0u;
+    std::size_t eocd = std::string::npos;
+    for (std::size_t pos = data.size() - 22; ; --pos) {
+        if (data[pos] == 0x50 && data[pos + 1] == 0x4b &&
+            data[pos + 2] == 0x05 && data[pos + 3] == 0x06) {
+            eocd = pos;
+            break;
+        }
+        if (pos == minEocd) break;
+    }
+    if (eocd == std::string::npos) {
+        if (error) *error = "Archive is not a valid ZIP file.";
+        return false;
+    }
+
+    const std::uint16_t entryCount = ReadLe16(&data[eocd + 10]);
+    const std::uint32_t cdSize = ReadLe32(&data[eocd + 12]);
+    const std::uint32_t cdOffset = ReadLe32(&data[eocd + 16]);
+    if (entryCount == 0 || entryCount > 16384u ||
+        std::uint64_t(cdOffset) + std::uint64_t(cdSize) > data.size()) {
+        if (error) *error = "Archive central directory is invalid or too large.";
+        return false;
+    }
+
+    std::vector<ZipMember> members;
+    members.reserve(entryCount);
+    std::size_t cursor = cdOffset;
+    std::uint64_t totalUncomp = 0;
+    std::set<std::string> topDirs;
+    bool allUnderSingleTopDir = true;
+    for (std::uint16_t i = 0; i < entryCount; ++i) {
+        if (cursor + 46 > data.size()) {
+            if (error) *error = "Truncated ZIP central directory entry.";
+            return false;
+        }
+        if (data[cursor] != 0x50 || data[cursor + 1] != 0x4b ||
+            data[cursor + 2] != 0x01 || data[cursor + 3] != 0x02) {
+            if (error) *error = "Corrupt ZIP central directory header.";
+            return false;
+        }
+        const std::uint16_t method = ReadLe16(&data[cursor + 10]);
+        const std::uint32_t compSize = ReadLe32(&data[cursor + 20]);
+        const std::uint32_t uncompSize = ReadLe32(&data[cursor + 24]);
+        const std::uint16_t nameLen = ReadLe16(&data[cursor + 28]);
+        const std::uint16_t extraLen = ReadLe16(&data[cursor + 30]);
+        const std::uint16_t commentLen = ReadLe16(&data[cursor + 32]);
+        const std::uint32_t extAttr = ReadLe32(&data[cursor + 38]);
+        const std::uint32_t localOffset = ReadLe32(&data[cursor + 42]);
+        if (cursor + 46u + nameLen + extraLen + commentLen > data.size()) {
+            if (error) *error = "Truncated ZIP filename metadata.";
+            return false;
+        }
+        if (((extAttr >> 16) & 0170000u) == 0120000u) {
+            if (error) *error = "Refused archive containing symbolic links.";
+            return false;
+        }
+        std::string rawName(reinterpret_cast<const char *>(&data[cursor + 46]), nameLen);
+        cursor += 46u + nameLen + extraLen + commentLen;
+
+        const bool isDir = !rawName.empty() && (rawName.back() == '/' || rawName.back() == '\\');
+        std::vector<std::string> parts;
+        if (!IsSafeRelativeArchivePath(rawName, parts)) {
+            if (error) *error = "Refused archive with unsafe path traversal entry: " + rawName;
+            return false;
+        }
+        if (!isDir) {
+            if (method != 0 && method != 8) {
+                if (error) *error = "Unsupported ZIP compression method in archive.";
+                return false;
+            }
+            if (uncompSize > 256u * 1024u * 1024u) {
+                if (error) *error = "Archive member exceeds 256 MiB safety cap.";
+                return false;
+            }
+            totalUncomp += uncompSize;
+            if (totalUncomp > 1024ULL * 1024ULL * 1024ULL) {
+                if (error) *error = "Archive extracted size exceeds 1 GiB safety cap.";
+                return false;
+            }
+        }
+        if (parts.size() >= 2) topDirs.insert(parts[0]);
+        else if (!isDir) allUnderSingleTopDir = false;
+        else topDirs.insert(parts[0]);
+
+        members.push_back({ std::move(parts), method, compSize, uncompSize, localOffset, isDir });
+    }
+
+    const bool stripRoot = allUnderSingleTopDir && topDirs.size() == 1;
+    std::string modName = stripRoot ? SanitizeModFolderName(*topDirs.begin()) : defaultModName;
+    if (modName.empty()) modName = defaultModName;
+    if (modName.empty()) modName = "dropped_mod";
+
+    const stdfs::path modTarget = destRoot / fs::FromUtf8(modName);
+    std::error_code ec;
+    stdfs::create_directories(modTarget, ec);
+    if (ec) {
+        if (error) *error = "Could not create isolated mod folder: " + fs::ToUtf8(modTarget);
+        return false;
+    }
+
+    std::size_t filesWritten = 0;
+    for (const ZipMember &m : members) {
+        const std::size_t startIdx = stripRoot ? 1u : 0u;
+        if (startIdx >= m.parts.size()) continue;
+        stdfs::path rel;
+        for (std::size_t k = startIdx; k < m.parts.size(); ++k) rel /= fs::FromUtf8(m.parts[k]);
+        const stdfs::path outPath = modTarget / rel;
+        if (m.isDir) {
+            stdfs::create_directories(outPath, ec);
+            continue;
+        }
+        if (m.localOffset + 30u > data.size() ||
+            data[m.localOffset] != 0x50 || data[m.localOffset + 1] != 0x4b ||
+            data[m.localOffset + 2] != 0x03 || data[m.localOffset + 3] != 0x04) {
+            if (error) *error = "Corrupt ZIP local file header.";
+            return false;
+        }
+        const std::uint16_t lNameLen = ReadLe16(&data[m.localOffset + 26]);
+        const std::uint16_t lExtraLen = ReadLe16(&data[m.localOffset + 28]);
+        const std::size_t dataStart = std::size_t(m.localOffset) + 30u + lNameLen + lExtraLen;
+        if (dataStart + m.compSize > data.size()) {
+            if (error) *error = "Truncated ZIP file payload.";
+            return false;
+        }
+        std::vector<std::uint8_t> outBytes;
+        if (m.method == 0) {
+            outBytes.assign(data.begin() + std::ptrdiff_t(dataStart),
+                            data.begin() + std::ptrdiff_t(dataStart + m.compSize));
+        } else {
+#if defined(FNTECH2_LAUNCHER_HAS_ZLIB)
+            outBytes.resize(m.uncompSize);
+            z_stream zs{};
+            zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(&data[dataStart]));
+            zs.avail_in = m.compSize;
+            zs.next_out = reinterpret_cast<Bytef *>(outBytes.data());
+            zs.avail_out = m.uncompSize;
+            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+                if (error) *error = "zlib inflate initialization failed.";
+                return false;
+            }
+            const int zrc = inflate(&zs, Z_FINISH);
+            inflateEnd(&zs);
+            if (zrc != Z_STREAM_END || zs.total_out != m.uncompSize) {
+                if (error) *error = "Corrupt deflated stream in ZIP archive.";
+                return false;
+            }
+#else
+            if (error) *error = "This launcher build lacks zlib support for deflated ZIP archives.";
+            return false;
+#endif
+        }
+        stdfs::create_directories(outPath.parent_path(), ec);
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            if (error) *error = "Could not write extracted mod file: " + fs::ToUtf8(outPath);
+            return false;
+        }
+        if (!outBytes.empty()) {
+            out.write(reinterpret_cast<const char *>(outBytes.data()), std::streamsize(outBytes.size()));
+        }
+        if (!out.good()) {
+            if (error) *error = "Write error while extracting mod file.";
+            return false;
+        }
+        ++filesWritten;
+    }
+
+    if (filesWritten == 0) {
+        if (error) *error = "Archive contained no extractable files.";
+        return false;
+    }
+    outModFolder = modName;
+    return true;
+}
+
+bool DirLooksLikeMod(const stdfs::path &dir)
+{
+    if (!fs::IsDirectory(dir)) return false;
+    try {
+        std::error_code ec;
+        stdfs::directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, ec);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !ec && it != end && seen < 1024; it.increment(ec), ++seen) {
+            const stdfs::path &p = it->path();
+            const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
+            if (HasExtension(p, ".pak") || HasExtension(p, ".pk3") || HasExtension(p, ".pkz") ||
+                HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
+                leaf == "progs.dat" || leaf == "qwprogs.dat" || leaf == "hwprogs.dat" ||
+                leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
+                return true;
+            }
+        }
+    } catch (const std::exception &) {
+    }
+    return false;
+}
+
+} // namespace
+
+stdfs::path DefaultUserModsHomeDir(const stdfs::path &preferenceFolder, const fntech2_game_profile_t *profile)
+{
+    const char *key = (profile && profile->key) ? profile->key : "q2";
+    if (!preferenceFolder.empty()) {
+        return preferenceFolder / "profiles" / key;
+    }
+    return stdfs::path("profiles") / key;
+}
+
+stdfs::path IsolatedCompanionHomeDir(const stdfs::path &userHomeDir, const fntech2_game_profile_t *profile,
+                                     const std::string &mod)
+{
+    const char *key = (profile && profile->key) ? profile->key : "q2";
+    std::string slot = std::string("companion-") + key;
+    const std::string cleanMod = SanitizeModFolderName(mod);
+    if (!cleanMod.empty()) slot += "-" + cleanMod;
+    return userHomeDir.empty() ? stdfs::path(slot) : (userHomeDir / slot);
+}
+
+bool IsDroppableModPayload(const stdfs::path &dropped)
+{
+    if (dropped.empty()) return false;
+    if (fs::IsRegularFile(dropped)) {
+        return HasExtension(dropped, ".zip") || HasExtension(dropped, ".pk3") || HasExtension(dropped, ".pkz");
+    }
+    if (fs::IsDirectory(dropped)) {
+        if (MightHoldGame(dropped)) return false;
+        return DirLooksLikeMod(dropped);
+    }
+    return false;
+}
+
+bool InstallDroppedMod(const stdfs::path &dropped, const fntech2_game_profile_t *profile,
+                       const stdfs::path &userHomeDir, std::string *outModFolder,
+                       std::string *statusOrError)
+{
+    if (dropped.empty() || !profile || userHomeDir.empty()) {
+        if (statusOrError) *statusOrError = "Missing drop source, game profile, or isolated user folder.";
+        return false;
+    }
+    if (!profile->supports_mods) {
+        if (statusOrError) *statusOrError = std::string(profile->title ? profile->title : "This game") + " does not use external mod folders.";
+        return false;
+    }
+
+    std::error_code ec;
+    stdfs::create_directories(userHomeDir, ec);
+    if (ec) {
+        if (statusOrError) *statusOrError = "Could not create isolated user home folder.";
+        return false;
+    }
+
+    if (fs::IsRegularFile(dropped)) {
+        const std::string stem = SanitizeModFolderName(fs::ToUtf8(dropped.stem()));
+        const std::string modName = stem.empty() ? "dropped_mod" : stem;
+        if (HasExtension(dropped, ".pk3") || HasExtension(dropped, ".pkz")) {
+            const stdfs::path destDir = userHomeDir / fs::FromUtf8(modName);
+            stdfs::create_directories(destDir, ec);
+            if (ec) {
+                if (statusOrError) *statusOrError = "Could not create mod folder in user directory.";
+                return false;
+            }
+            const stdfs::path destFile = destDir / dropped.filename();
+            stdfs::copy_file(dropped, destFile, stdfs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                if (statusOrError) *statusOrError = "Could not copy mod archive into user folder.";
+                return false;
+            }
+            if (outModFolder) *outModFolder = modName;
+            if (statusOrError) *statusOrError = "Installed mod '" + modName + "' into isolated user folder.";
+            return true;
+        }
+        if (HasExtension(dropped, ".zip")) {
+            std::string installedMod;
+            std::string err;
+            if (!ExtractSafeZipToModDir(dropped, userHomeDir, modName, installedMod, &err)) {
+                if (statusOrError) *statusOrError = err;
+                return false;
+            }
+            if (outModFolder) *outModFolder = installedMod;
+            if (statusOrError) *statusOrError = "Extracted mod '" + installedMod + "' into isolated user folder.";
+            return true;
+        }
+        if (statusOrError) *statusOrError = "Unsupported file type. Drop a .zip, .pk3, .pkz, or mod folder.";
+        return false;
+    }
+
+    if (fs::IsDirectory(dropped)) {
+        if (!DirLooksLikeMod(dropped)) {
+            if (statusOrError) *statusOrError = "Dropped folder does not contain recognizable mod files (.pak, .pk3, maps/, progs.dat, or game library).";
+            return false;
+        }
+        const std::string modName = SanitizeModFolderName(fs::ToUtf8(dropped.filename()));
+        if (modName.empty()) {
+            if (statusOrError) *statusOrError = "Dropped folder name cannot be used as a mod directory.";
+            return false;
+        }
+        const stdfs::path destDir = userHomeDir / fs::FromUtf8(modName);
+        stdfs::create_directories(destDir, ec);
+        if (ec) {
+            if (statusOrError) *statusOrError = "Could not create isolated mod folder.";
+            return false;
+        }
+        std::size_t copied = 0;
+        try {
+            stdfs::recursive_directory_iterator it(dropped, stdfs::directory_options::skip_permission_denied, ec);
+            const stdfs::recursive_directory_iterator end;
+            for (unsigned seen = 0; !ec && it != end && seen < 16384; it.increment(ec), ++seen) {
+                std::error_code statusEc;
+                const stdfs::file_status st = it->symlink_status(statusEc);
+                if (statusEc || stdfs::is_symlink(st)) continue;
+                const stdfs::path rel = stdfs::relative(it->path(), dropped, statusEc);
+                if (statusEc || rel.empty()) continue;
+                const stdfs::path target = destDir / rel;
+                if (stdfs::is_directory(st)) {
+                    stdfs::create_directories(target, statusEc);
+                } else if (stdfs::is_regular_file(st)) {
+                    stdfs::create_directories(target.parent_path(), statusEc);
+                    stdfs::copy_file(it->path(), target, stdfs::copy_options::overwrite_existing, statusEc);
+                    if (!statusEc) ++copied;
+                }
+            }
+        } catch (const std::exception &) {
+        }
+        if (copied == 0) {
+            if (statusOrError) *statusOrError = "No regular mod files could be copied from dropped folder.";
+            return false;
+        }
+        if (outModFolder) *outModFolder = modName;
+        if (statusOrError) *statusOrError = "Installed mod folder '" + modName + "' into isolated user folder.";
+        return true;
+    }
+
+    if (statusOrError) *statusOrError = "Dropped path does not exist.";
+    return false;
+}
+
+std::vector<CompanionGplModule> DiscoverCompanionGplModules(
+    const fntech2_game_profile_t *profile,
+    const std::vector<stdfs::path> &extraDirs,
+    const stdfs::path &launcherDir)
+{
+    std::vector<CompanionGplModule> out;
+    if (!profile) return out;
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC_QW ||
+        profile->module_abi == FNTECH2_MODULE_ABI_HEXENC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_HEXENC_HW ||
+        profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA ||
+        profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
+        profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
+        return out;
+    }
+
+    std::vector<std::pair<stdfs::path, std::string>> roots;
+    for (const stdfs::path &d : extraDirs) {
+        if (!d.empty()) roots.push_back({ d, "User folder" });
+    }
+    if (const char *envDir = std::getenv("FNTECH2_GAMELIB_DIR"); envDir && envDir[0]) {
+        roots.push_back({ fs::FromUtf8(envDir), "FNTECH2_GAMELIB_DIR" });
+    }
+    if (!launcherDir.empty()) {
+        roots.push_back({ launcherDir / "modules", "Launcher modules/" });
+        if (profile->base_game) {
+            roots.push_back({ launcherDir / "modules" / profile->base_game, "Launcher modules/" });
+        }
+    }
+#ifdef _WIN32
+    if (const char *localApp = std::getenv("LOCALAPPDATA"); localApp && localApp[0]) {
+        const stdfs::path base = fs::FromUtf8(localApp) / "fnTech2" / "modules";
+        roots.push_back({ base, "User AppData modules" });
+        if (profile->base_game) roots.push_back({ base / profile->base_game, "User AppData modules" });
+    }
+#else
+    if (const char *home = std::getenv("HOME"); home && home[0]) {
+        const stdfs::path base = fs::FromUtf8(home) / ".local" / "share" / "fntech2" / "modules";
+        roots.push_back({ base, "User local modules" });
+        if (profile->base_game) roots.push_back({ base / profile->base_game, "User local modules" });
+    }
+    roots.push_back({ "/usr/lib/yamagi-quake2", "System Yamagi GPL" });
+    roots.push_back({ "/usr/lib64/yamagi-quake2", "System Yamagi GPL" });
+    roots.push_back({ "/usr/local/lib/yamagi-quake2", "System Yamagi GPL" });
+    roots.push_back({ "/opt/homebrew/lib/yamagi-quake2", "Homebrew Yamagi GPL" });
+#endif
+
+    std::set<std::string> seen;
+    auto inspectDir = [&](const stdfs::path &dir, const std::string &source) {
+        if (dir.empty() || !fs::IsDirectory(dir)) return;
+        std::error_code ec;
+        stdfs::directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, ec);
+        const stdfs::directory_iterator end;
+        for (unsigned n = 0; !ec && it != end && n < 256; it.increment(ec), ++n) {
+            if (!it->is_regular_file(ec) || ec) continue;
+            const stdfs::path file = it->path();
+            const std::string ext = fs::Lower(fs::ToUtf8(file.extension()));
+            if (ext != kHostExtension) continue;
+            const std::string leaf = fs::Lower(fs::ToUtf8(file.filename()));
+            if (leaf.find("game") == std::string::npos) continue;
+            const std::string utf8 = fs::ToUtf8(file);
+            fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(utf8.c_str());
+            if (arch == FNTECH2_ARCH_UNKNOWN) continue;
+            const std::string key = fs::IdentityKey(file);
+            if (seen.count(key)) continue;
+            seen.insert(key);
+            CompanionGplModule mod;
+            mod.libraryPath = file;
+            mod.searchDir = dir;
+            mod.arch = arch;
+            mod.archTag = BinaryArchLabel(arch);
+            mod.source = source;
+            mod.label = fs::ToUtf8(file.filename()) + " (" + mod.archTag + " · " + source + ")";
+            out.push_back(std::move(mod));
+        }
+    };
+
+    for (const auto &[root, src] : roots) {
+        inspectDir(root, src);
+        if (profile->base_game) {
+            inspectDir(root / profile->base_game, src);
+        }
+    }
+    return out;
 }
 
 } // namespace fntech2::launcher

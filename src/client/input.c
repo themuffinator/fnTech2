@@ -85,15 +85,17 @@ INPUT SUBSYSTEM
 */
 
 typedef struct {
-    bool                    modified;
-    bool                    mouse_initialized;
-    bool                    pointer_mode_valid;
-    bool                    pointer_in_window;
-    in_pointer_mode_t       pointer_mode;
-    in_view_angle_filter_t  view_filter;
-    int                     synth_dx;
-    int                     synth_dy;
-    bool                    synth_mouse_pending;
+    bool                        modified;
+    bool                        mouse_initialized;
+    bool                        pointer_mode_valid;
+    bool                        pointer_in_window;
+    in_pointer_mode_t           pointer_mode;
+    in_view_angle_filter_t      view_filter;
+    in_mouse_coalesce_stats_t   mouse_coalesce;
+    in_late_look_t              late_look;
+    int                         synth_dx;
+    int                         synth_dy;
+    bool                        synth_mouse_pending;
 } in_state_t;
 
 static in_state_t   input;
@@ -102,6 +104,7 @@ static cvar_t    *in_enable;
 static cvar_t    *in_grab;
 static cvar_t    *in_nograb;
 static cvar_t    *in_mouseMode;
+static cvar_t    *in_lateLook;
 static cvar_t    *in_synthetic;
 
 static void IN_DrainRawMouseMotion(void)
@@ -337,6 +340,8 @@ void IN_Shutdown(void)
 
     memset(&input, 0, sizeof(input));
     IN_ViewFilter_Init(&input.view_filter);
+    IN_MouseCoalesce_Reset(&input.mouse_coalesce);
+    IN_LateLook_Reset(&input.late_look);
     IN_UpdateMouseModeCvar();
 }
 
@@ -369,6 +374,9 @@ void IN_Init(void)
     in_nograb->changed = in_changed_soft;
 
     in_mouseMode = Cvar_Get("in_mouseMode", "disabled", CVAR_ROM);
+    in_lateLook = Cvar_Get("in_lateLook", "0", CVAR_ARCHIVE);
+    IN_MouseCoalesce_Reset(&input.mouse_coalesce);
+    IN_LateLook_Reset(&input.late_look);
 
     if (Com_IsHeadless()) {
         Com_Printf("Headless mode: mouse and gamepad input grabbing disabled.\n");
@@ -585,6 +593,7 @@ void CL_ResetMouseInputState(uint32_t aux_mask)
 {
     Key_ClearMouseStates(aux_mask);
     IN_DrainRawMouseMotion();
+    IN_LateLook_Reset(&input.late_look);
     Vector2Clear(cl.mousemove);
     IN_ViewFilter_Reset(&input.view_filter, (in_view_angles_t){
         .pitch = cl.viewangles[PITCH],
@@ -596,6 +605,7 @@ void CL_ResetInputState(void)
 {
     Key_ClearStates();
     IN_DrainRawMouseMotion();
+    IN_LateLook_Reset(&input.late_look);
     Vector2Clear(cl.mousemove);
     IN_ViewFilter_Reset(&input.view_filter, (in_view_angles_t){
         .pitch = cl.viewangles[PITCH],
@@ -607,11 +617,127 @@ void CL_ResetInputState(void)
 void CL_SuspendUsercmdInputSampling(void)
 {
     IN_DrainRawMouseMotion();
+    IN_LateLook_Reset(&input.late_look);
     Vector2Clear(cl.mousemove);
     IN_ViewFilter_Synchronize(&input.view_filter, (in_view_angles_t){
         .pitch = cl.viewangles[PITCH],
         .yaw = cl.viewangles[YAW],
     });
+}
+
+void IN_RecordMouseCoalesceBatch(uint32_t raw_reports, uint32_t coalesced_batches, uint64_t now_us)
+{
+    IN_MouseCoalesce_RecordPoll(&input.mouse_coalesce, raw_reports, coalesced_batches, now_us);
+}
+
+void IN_GetMouseCoalesceStats(in_mouse_coalesce_stats_t *out)
+{
+    if (!out)
+        return;
+    *out = input.mouse_coalesce;
+}
+
+static float autosens_x;
+static float autosens_y;
+
+static void IN_TransformRawDeltaToAngles(int dx, int dy, int msec,
+                                         float *out_yaw_delta, float *out_pitch_delta,
+                                         in_mouse_result_t *out_res)
+{
+    int style = cl_mouseAccelStyle ? Q_clip(cl_mouseAccelStyle->integer, 0, 2) : 0;
+    float accel_val = (style == IN_ACCEL_STYLE_CLASSIC)
+        ? (m_accel ? m_accel->value : 0.0f)
+        : (cl_mouseAccel ? cl_mouseAccel->value : 0.0f);
+
+    if (style == IN_ACCEL_STYLE_CLASSIC && m_accel) {
+        Cvar_ClampValue(m_accel, 0.0f, 1.0f);
+        accel_val = m_accel->value;
+    }
+
+    in_mouse_params_t params = {
+        .style = style,
+        .sensitivity = sensitivity ? sensitivity->value : 3.0f,
+        .acceleration = accel_val,
+        .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
+        .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
+        .sensitivity_cap = cl_mouseSensCap ? cl_mouseSensCap->value : 0.0f,
+        .counts_per_inch = m_cpi ? m_cpi->value : 0.0f,
+        .fov_scale = 1.0f,
+        .frame_msec = msec > 0 ? msec : 1,
+    };
+
+    in_mouse_result_t transformed = IN_TransformMouseMotion((float)dx, (float)dy, &params);
+    float mx = transformed.x;
+    float my = transformed.y;
+
+    if (m_autosens && m_autosens->integer) {
+        mx = IN_FiniteOr(mx * cl.fov_x * autosens_x, 0.0f);
+        my = IN_FiniteOr(my * cl.fov_y * autosens_y, 0.0f);
+    }
+
+    float axis_mult = transformed.cpi_enabled
+        ? IN_MouseCpiAxisMultiplier(params.counts_per_inch)
+        : 1.0f;
+    float yaw_scale = IN_FiniteOr(m_yaw ? m_yaw->value * axis_mult : 0.022f, 0.022f);
+    float pitch_scale = IN_FiniteOr(m_pitch ? m_pitch->value * axis_mult : 0.022f, 0.022f);
+
+    if (out_yaw_delta) *out_yaw_delta = IN_FiniteOr(-yaw_scale * mx, 0.0f);
+    if (out_pitch_delta) *out_pitch_delta = IN_FiniteOr(pitch_scale * my, 0.0f);
+    if (out_res) {
+        transformed.x = mx;
+        transformed.y = my;
+        *out_res = transformed;
+    }
+}
+
+void IN_LateLook_ApplyToView(float viewangles[3], float delta_pitch_offset, bool allow_presentation)
+{
+    if (!viewangles)
+        return;
+
+    bool enabled = (in_lateLook && in_lateLook->integer != 0);
+    if (!enabled || !allow_presentation ||
+        (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) ||
+        CL_Wheel_IsOpen() ||
+        (in_strafe.state & 1) ||
+        (lookstrafe && lookstrafe->integer && !(in_mlook.state & 1))) {
+        return;
+    }
+
+    // Poll any freshly arrived raw mouse motion right before rendering without
+    // mutating cl.viewangles or usercmd_t; the same pending delta is consumed
+    // exactly once on the next CL_MouseMove so zero counts are lost or doubled.
+    int dx = 0, dy = 0;
+    bool got = false;
+    if (vid && vid->get_mouse_motion && vid->get_mouse_motion(&dx, &dy) && (dx || dy)) {
+        got = true;
+    }
+    if (input.synth_mouse_pending && (input.synth_dx || input.synth_dy)) {
+        dx = IN_SaturatingAddInt(dx, input.synth_dx);
+        dy = IN_SaturatingAddInt(dy, input.synth_dy);
+        input.synth_dx = 0;
+        input.synth_dy = 0;
+        input.synth_mouse_pending = false;
+        got = true;
+    }
+    if (got && (dx || dy)) {
+        float dyaw = 0.0f, dpitch = 0.0f;
+        bool mlooking = (in_mlook.state & 1) != 0;
+        IN_TransformRawDeltaToAngles(dx, dy, 1, &dyaw, &dpitch, NULL);
+        if (!(mlooking || (freelook && freelook->integer)))
+            dpitch = 0.0f;
+        IN_LateLook_AccumulateRaw(&input.late_look, dyaw, dpitch);
+    }
+
+    float out_p = viewangles[PITCH];
+    float out_y = viewangles[YAW];
+    if (IN_LateLook_ApplyPresentation(&input.late_look, true, true,
+                                      viewangles[PITCH], viewangles[YAW],
+                                      delta_pitch_offset, &out_p, &out_y)) {
+        viewangles[PITCH] = out_p;
+        viewangles[YAW] = out_y;
+        input.late_look.presentations_applied++;
+    }
 }
 
 static void IN_KLookDown(void) { KeyDown(&in_klook); }
@@ -857,9 +983,6 @@ static float CL_KeyState(const kbutton_t *key)
 
 //==========================================================================
 
-static float autosens_x;
-static float autosens_y;
-
 /*
 ================
 CL_MouseMove
@@ -872,8 +995,12 @@ static void CL_MouseMove(int msec)
 
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) {
         IN_DrainRawMouseMotion();
+        IN_LateLook_Reset(&input.late_look);
         return;
     }
+
+    float late_yaw = 0.0f, late_pitch = 0.0f;
+    bool had_late = IN_LateLook_ConsumeForCmd(&input.late_look, &late_yaw, &late_pitch);
 
     if (vid && vid->get_mouse_motion && vid->get_mouse_motion(&dx, &dy)) {
         got_motion = true;
@@ -888,7 +1015,7 @@ static void CL_MouseMove(int msec)
         got_motion = true;
     }
 
-    if (!got_motion) {
+    if (!got_motion && !had_late) {
         return;
     }
 
@@ -917,6 +1044,11 @@ static void CL_MouseMove(int msec)
         .yaw = cl.viewangles[YAW],
     };
     in_view_angles_t work_angles = IN_ViewFilter_Begin(&input.view_filter, current_angles, filter_samples);
+
+    if (had_late && !wheel_open) {
+        work_angles.yaw = IN_FiniteOr(work_angles.yaw + late_yaw, work_angles.yaw);
+        work_angles.pitch = IN_FiniteOr(work_angles.pitch + late_pitch, work_angles.pitch);
+    }
 
     if (dx || dy) {
         int style = cl_mouseAccelStyle ? Q_clip(cl_mouseAccelStyle->integer, 0, 2) : 0;
@@ -1289,6 +1421,32 @@ static const char *IN_PointerOwnerName(in_pointer_owner_t owner)
     }
 }
 
+static void IN_InputStats_f(void)
+{
+    const in_mouse_coalesce_stats_t *st = &input.mouse_coalesce;
+    double ratio = st->coalesced_batches > 0
+        ? (double)st->raw_reports / (double)st->coalesced_batches
+        : 1.0;
+
+    Com_Printf("fnTech2 input stats:\n");
+    Com_Printf("  mouse_coalesce raw_reports=%llu coalesced_batches=%llu ratio=%.2fx polls=%llu peak_per_poll=%u last_poll=%u est_hz=%.0f\n",
+               (unsigned long long)st->raw_reports,
+               (unsigned long long)st->coalesced_batches,
+               ratio,
+               (unsigned long long)st->polls,
+               st->peak_reports_per_poll,
+               st->last_poll_reports,
+               st->est_poll_hz);
+    Com_Printf("  late_look enabled=%d pending=%d offset=(yaw=%.3f, pitch=%.3f) presentations=%llu cmds_consumed=%llu\n",
+               (in_lateLook && in_lateLook->integer) ? 1 : 0,
+               input.late_look.has_pending ? 1 : 0,
+               input.late_look.pending_yaw_deg,
+               input.late_look.pending_pitch_deg,
+               (unsigned long long)input.late_look.presentations_applied,
+               (unsigned long long)input.late_look.cmds_consumed);
+    IN_Gamepad_PrintStatus();
+}
+
 static void IN_InputStatus_f(void)
 {
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
@@ -1471,6 +1629,20 @@ static void IN_Synthesize_f(void)
         return;
     }
 
+    if (!Q_stricmp(sub, "pad_state")) {
+        if (Cmd_Argc() < 6) {
+            Com_Printf("Usage: in_synthesize pad_state <lt> <rt> <buttons_hex> <gyro_dps> [family]\n");
+            return;
+        }
+        float lt = (float)atof(Cmd_Argv(2));
+        float rt = (float)atof(Cmd_Argv(3));
+        uint32_t mask = (uint32_t)strtoul(Cmd_Argv(4), NULL, 0);
+        float gdps = (float)atof(Cmd_Argv(5));
+        const char *fam = (Cmd_Argc() >= 7) ? Cmd_Argv(6) : NULL;
+        IN_Gamepad_InjectSyntheticPanel(lt, rt, mask, gdps, fam);
+        return;
+    }
+
     if (!Q_stricmp(sub, "haptic")) {
         const char *kind = Cmd_Argc() >= 3 ? Cmd_Argv(2) : "muzzle";
         if (!Q_stricmp(kind, "muzzle")) {
@@ -1531,6 +1703,7 @@ static const cmdreg_t c_input[] = {
     { "-mlook", IN_MLookUp },
     { "in_restart", IN_Restart_f },
     { "inputstatus", IN_InputStatus_f },
+    { "inputStats", IN_InputStats_f },
     { "in_synthesize", IN_Synthesize_f },
     // Kex stuff
     { "+holster", IN_HolsterDown },

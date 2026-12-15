@@ -17,6 +17,7 @@ version.
 #include "q1/q1_client.h"
 #include "q1/q1_loc.h"
 #include "q1/q1_server.h"
+#include "common/aspect.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/game_profile.h"
@@ -615,13 +616,36 @@ static void Q1_Sbar_DrawCenteredWrappedLine(int y, float scale, const char *s, i
 void Q1_Sbar_DrawSpeedrunOverlays(void)
 {
     float scale = Q1_Sbar_Scale();
+    cvar_t *hud_aspect   = Cvar_FindVar("scr_hud_aspect");
+    aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
+        r_config.width, r_config.height, hud_aspect ? hud_aspect->string : "auto");
+    int right_edge = hr.x + hr.width;
+
+    cvar_t *show_fps     = Cvar_FindVar("scr_showfps");
+    cvar_t *show_ft      = Cvar_FindVar("scr_showframetime");
     cvar_t *show_timer   = Cvar_FindVar("scr_showtimer");
     cvar_t *show_speed   = Cvar_FindVar("scr_showspeed");
+    cvar_t *show_kills   = Cvar_FindVar("scr_showkills");
     cvar_t *show_stats   = Cvar_FindVar("scr_showstats");
     cvar_t *show_mapname = Cvar_FindVar("scr_showmapname");
     cvar_t *r_speeds_cv  = Cvar_FindVar("r_speeds");
     int top_y = Q1_Sbar_Px(8.0f, scale);
     int line_step = max(1, Q1_Sbar_Px(10.0f, scale));
+
+    if ((show_fps && show_fps->integer) || (show_ft && show_ft->integer)) {
+        float ft_ms = q1_cl.last_frametime_ms > 0.01f ? q1_cl.last_frametime_ms : 16.6f;
+        int fps = Q_rint(1000.0f / ft_ms);
+        char fbuf[48];
+        if ((show_fps && show_fps->integer) && (show_ft && show_ft->integer))
+            Q_snprintf(fbuf, sizeof(fbuf), "%4d FPS %.1fms", fps, ft_ms);
+        else if (show_fps && show_fps->integer)
+            Q_snprintf(fbuf, sizeof(fbuf), "%4d FPS", fps);
+        else
+            Q_snprintf(fbuf, sizeof(fbuf), "%.2f ms", ft_ms);
+        int x = right_edge - Q1_Sbar_Px((float)((int)strlen(fbuf) * 8 + 8), scale);
+        Q1_DrawScaledString(x, top_y, 0, 0, scale, fbuf, true);
+        top_y += line_step;
+    }
 
     if (show_timer && show_timer->integer) {
         double t = q1_cl.time;
@@ -634,7 +658,7 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         if (secs >= 60) { secs -= 60; mins++; }
         char tbuf[32];
         Q_snprintf(tbuf, sizeof(tbuf), "%02d:%02d.%03d", mins, secs, ms);
-        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(tbuf) * 8 + 8), scale);
+        int x = right_edge - Q1_Sbar_Px((float)((int)strlen(tbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, tbuf, false);
         top_y += line_step;
     }
@@ -644,22 +668,28 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
                              q1_cl.velocity[1] * q1_cl.velocity[1]);
         char sbuf[32];
         Q_snprintf(sbuf, sizeof(sbuf), "%4.0f ups", hspeed);
-        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(sbuf) * 8 + 8), scale);
+        int x = right_edge - Q1_Sbar_Px((float)((int)strlen(sbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, sbuf, true);
         top_y += line_step;
     }
 
-    /* Persistent kills/secrets/time HUD overlay (scr_showstats; #98) */
-    if (show_stats && show_stats->integer) {
+    /* Persistent kills/secrets/time HUD overlay (scr_showstats / scr_showkills; #98) */
+    if ((show_stats && show_stats->integer) || (show_kills && show_kills->integer)) {
         double t = q1_cl.time > 0.0 ? q1_cl.time : 0.0;
         int mins = (int)(t / 60.0);
         int secs = (int)t - mins * 60;
         char stbuf[64];
-        Q_snprintf(stbuf, sizeof(stbuf), "K:%d/%d S:%d/%d %d:%02d",
-                   q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
-                   q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS],
-                   mins, secs);
-        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(stbuf) * 8 + 8), scale);
+        if (show_stats && show_stats->integer) {
+            Q_snprintf(stbuf, sizeof(stbuf), "K:%d/%d S:%d/%d %d:%02d",
+                       q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
+                       q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS],
+                       mins, secs);
+        } else {
+            Q_snprintf(stbuf, sizeof(stbuf), "K:%d/%d S:%d/%d",
+                       q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
+                       q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS]);
+        }
+        int x = right_edge - Q1_Sbar_Px((float)((int)strlen(stbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, stbuf, false);
         top_y += line_step;
     }
@@ -670,7 +700,7 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         Q_snprintf(rbuf, sizeof(rbuf), "%4.1fms %4d wpoly %4d epoly %2d dl",
                    q1_cl.last_frametime_ms, q1_cl.last_wpoly,
                    q1_cl.last_epoly, q1_cl.last_dlights);
-        int x = Q1_Sbar_Px(8.0f, scale);
+        int x = hr.x + Q1_Sbar_Px(8.0f, scale);
         int y = Q1_Sbar_Px(8.0f, scale);
         Q1_DrawScaledString(x, y, 0, 0, scale, rbuf, false);
     }
@@ -692,37 +722,41 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         } else {
             Q_snprintf(dbuf, sizeof(dbuf), "DEMO %.2fx", q1_cls.demo_speed);
         }
-        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(dbuf) * 8 + 8), scale);
+        int x = right_edge - Q1_Sbar_Px((float)((int)strlen(dbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, dbuf, true);
     }
 }
 
 static void Q1_Sbar_DrawModernWidescreen(float scale)
 {
+    cvar_t *hud_aspect = Cvar_FindVar("scr_hud_aspect");
+    aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
+        r_config.width, r_config.height, hud_aspect ? hud_aspect->string : "auto");
     int pad = Q1_Sbar_Px(12.0f, scale);
+    int lx = hr.x + pad;
     int y = r_config.height - Q1_Sbar_Px(28.0f, scale);
 
     /* Bottom-left: Health + Armor (left-aligned digits immediately beside icons; #98) */
-    R_DrawFill32(pad - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
+    R_DrawFill32(lx - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
                  max(1, Q1_Sbar_Px(196.0f, scale)), max(1, Q1_Sbar_Px(30.0f, scale)),
                  COLOR_RGBA(0, 0, 0, 128));
-    Q1_DrawFace(pad - Q1_Sbar_Px(112.0f, scale), y, scale);
-    Q1_DrawNumLeft(pad, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH],
+    Q1_DrawFace(lx - Q1_Sbar_Px(112.0f, scale), y, scale);
+    Q1_DrawNumLeft(lx, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH],
                    q1_cl.stats[Q1_STAT_HEALTH] <= 25);
 
     if (q1_cl.items & Q1_IT_INVULNERABILITY) {
-        Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_face_invuln);
-        Q1_DrawNumLeft(pad, y, 128, 0, scale, 666, 1);
+        Q1_DrawScaledPic(lx, y, 102, 0, scale, sb_face_invuln);
+        Q1_DrawNumLeft(lx, y, 128, 0, scale, 666, 1);
     } else if (q1_cl.stats[Q1_STAT_ARMOR] > 0) {
-        if (q1_cl.items & Q1_IT_ARMOR3)      Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[2]);
-        else if (q1_cl.items & Q1_IT_ARMOR2) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[1]);
-        else if (q1_cl.items & Q1_IT_ARMOR1) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[0]);
-        Q1_DrawNumLeft(pad, y, 128, 0, scale, q1_cl.stats[Q1_STAT_ARMOR],
+        if (q1_cl.items & Q1_IT_ARMOR3)      Q1_DrawScaledPic(lx, y, 102, 0, scale, sb_armor[2]);
+        else if (q1_cl.items & Q1_IT_ARMOR2) Q1_DrawScaledPic(lx, y, 102, 0, scale, sb_armor[1]);
+        else if (q1_cl.items & Q1_IT_ARMOR1) Q1_DrawScaledPic(lx, y, 102, 0, scale, sb_armor[0]);
+        Q1_DrawNumLeft(lx, y, 128, 0, scale, q1_cl.stats[Q1_STAT_ARMOR],
                        q1_cl.stats[Q1_STAT_ARMOR] <= 25);
     }
 
     /* Bottom-right: Ammo + Keys/Powerups */
-    int rx = r_config.width - pad - Q1_Sbar_Px(104.0f, scale);
+    int rx = hr.x + hr.width - pad - Q1_Sbar_Px(104.0f, scale);
     R_DrawFill32(rx - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
                  max(1, Q1_Sbar_Px(108.0f, scale)), max(1, Q1_Sbar_Px(30.0f, scale)),
                  COLOR_RGBA(0, 0, 0, 128));

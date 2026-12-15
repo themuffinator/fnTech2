@@ -1,0 +1,54 @@
+{
+  "record": "2026-12-15-uxln06-rmlui-optimization-budgets",
+  "schema": "fntech2.evidence.v1",
+  "date": "2026-12-15",
+  "gate": "UXLN-06",
+  "status": "closed",
+  "commit_base": "667369b0",
+  "rmlui_bench": {
+    "windows_x64": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 6.147,
+      "max_warm_open_ms": 0.982,
+      "max_rest_p50_ms": 0.0481,
+      "max_rest_p95_ms": 0.0913,
+      "max_active_p50_ms": 0.3626,
+      "max_active_p95_ms": 1.1417,
+      "max_coalesced_draws": 14,
+      "max_vertices": 7416,
+      "budgets_ok": true
+    },
+    "windows_x86_werror": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 5.952,
+      "max_warm_open_ms": 0.478,
+      "max_rest_p50_ms": 0.0626,
+      "max_rest_p95_ms": 0.0959,
+      "max_active_p50_ms": 0.2605,
+      "max_active_p95_ms": 1.2837,
+      "max_coalesced_draws": 14,
+      "max_vertices": 7416,
+      "budgets_ok": true
+    },
+    "linux_x64_wsl2": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 2.319,
+      "max_warm_open_ms": 0.279,
+      "max_rest_p50_ms": 0.0367,
+      "max_rest_p95_ms": 0.0487,
+      "max_active_p50_ms": 0.1901,
+      "max_active_p95_ms": 0.4596,
+      "max_coalesced_draws": 14,
+      "max_vertices": 7384,
+      "budgets_ok": true
+    }
+  },
+  "live_captures": {
+    "classic_zero_cost": { "backend": "classic", "initialized": false, "result": "pass" },
+    "gl_title_1080p": { "renderer": "opengl", "coalesced_draws": 13, "vertices": 4468, "layout_passes": 0, "screenshot": "uxln06_title_gl.png", "bytes": 120962 },
+    "vk_title_1080p": { "renderer": "vulkan", "coalesced_draws": 13, "vertices": 4468, "layout_passes": 0, "screenshot": "uxln06_title_vk.png", "bytes": 120456 },
+    "gl_settings_1080p": { "renderer": "opengl", "coalesced_draws": 14, "vertices": 7332, "layout_passes": 0, "screenshot": "uxln06_settings_gl.png", "bytes": 175371 },
+    "vk_settings_1080p": { "renderer": "vulkan", "coalesced_draws": 14, "vertices": 7332, "layout_passes": 0, "screenshot": "uxln06_settings_vk.png", "bytes": 175369 },
+    "live_backend_switch": { "switches": "GL->VK->classic->modern->GL", "vuid_errors": 0, "result": "pass" }
+  }
+}

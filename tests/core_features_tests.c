@@ -20,8 +20,15 @@ General Public License, version 2 or (at your option) any later version.
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
 #include "common/sizebuf.h"
+#include "common/storage.h"
 #include "common/zone.h"
 #include "system/system.h"
+
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -442,6 +449,186 @@ static int test_rotating_saves_and_atomic_replace(void)
     return 0;
 }
 
+static int test_storage_paths_and_safe_cache_cleaner(void)
+{
+    /* 1. Custom path containment validation */
+    CHECK(!FS_Storage_ValidateCustomPath(""));
+    CHECK(!FS_Storage_ValidateCustomPath("relative/path"));
+    CHECK(!FS_Storage_ValidateCustomPath("../escape"));
+    CHECK(!FS_Storage_ValidateCustomPath("C:/Games/../Windows"));
+    CHECK(!FS_Storage_ValidateCustomPath("/var/cache/../etc"));
+    CHECK(!FS_Storage_ValidateCustomPath("/"));
+    CHECK(!FS_Storage_ValidateCustomPath("C:/"));
+    CHECK(!FS_Storage_ValidateCustomPath("C:/bad|pipe"));
+    CHECK(FS_Storage_ValidateCustomPath("C:/Users/Test/fnTech2Cache"));
+    CHECK(FS_Storage_ValidateCustomPath("/home/test/.cache/fntech2"));
+
+    /* 2. Normal desktop mode: OS cache root + OS Pictures/Videos routing */
+    fs_storage_inputs_t in;
+    fs_storage_paths_t out;
+    memset(&in, 0, sizeof(in));
+    Q_strlcpy(in.exe_dir, "C:/Apps/fnTech2", sizeof(in.exe_dir));
+    Q_strlcpy(in.homedir, "C:/Users/Test/Saved Games/fnTech2", sizeof(in.homedir));
+    Q_strlcpy(in.gamedir, "C:/Users/Test/Saved Games/fnTech2/baseq2", sizeof(in.gamedir));
+    Q_strlcpy(in.basedir, "C:/Games/Quake2", sizeof(in.basedir));
+    Q_strlcpy(in.profile_key, "q2re", sizeof(in.profile_key));
+    Q_strlcpy(in.os_cache_root, "C:/Users/Test/AppData/Local/fnTech2/Cache", sizeof(in.os_cache_root));
+    Q_strlcpy(in.os_pictures_root, "C:/Users/Test/Pictures/fnTech2", sizeof(in.os_pictures_root));
+    Q_strlcpy(in.os_videos_root, "C:/Users/Test/Videos/fnTech2", sizeof(in.os_videos_root));
+    Q_strlcpy(in.fs_screenshot_path, "system", sizeof(in.fs_screenshot_path));
+    Q_strlcpy(in.fs_video_path, "system", sizeof(in.fs_video_path));
+    in.portable = false;
+    in.explicit_homedir = false;
+
+    FS_Storage_ResolvePaths(&in, &out);
+    CHECK(out.mode == FS_STORAGE_MODE_NORMAL);
+    CHECK(strcmp(out.folders[FS_FOLDER_CACHE], "C:/Users/Test/AppData/Local/fnTech2/Cache") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_SCREENSHOTS], "C:/Users/Test/Pictures/fnTech2/q2re") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_VIDEOS], "C:/Users/Test/Videos/fnTech2/q2re") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_SAVES], "C:/Users/Test/Saved Games/fnTech2/baseq2/save") == 0);
+    CHECK(FS_Storage_CanCleanCacheRoot(&out, in.basedir));
+
+    /* 3. Portable mode: <exeDir>/user/cache and screenshots/videos stay inside gamedir */
+    in.portable = true;
+    in.explicit_homedir = false;
+    FS_Storage_ResolvePaths(&in, &out);
+    CHECK(out.mode == FS_STORAGE_MODE_PORTABLE);
+    CHECK(strcmp(out.folders[FS_FOLDER_CACHE], "C:/Apps/fnTech2/user/cache") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_SCREENSHOTS], "C:/Users/Test/Saved Games/fnTech2/baseq2/screenshots") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_VIDEOS], "C:/Users/Test/Saved Games/fnTech2/baseq2/videos") == 0);
+
+    /* 4. Explicit CLI +set homedir mode: cache & media stay strictly inside homedir */
+    in.portable = false;
+    in.explicit_homedir = true;
+    Q_strlcpy(in.homedir, "E:/Work/.tmp/test-run", sizeof(in.homedir));
+    Q_strlcpy(in.gamedir, "E:/Work/.tmp/test-run/baseq2", sizeof(in.gamedir));
+    FS_Storage_ResolvePaths(&in, &out);
+    CHECK(out.mode == FS_STORAGE_MODE_ISOLATED_HOMEDIR);
+    CHECK(strcmp(out.folders[FS_FOLDER_CACHE], "E:/Work/.tmp/test-run/cache") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_SCREENSHOTS], "E:/Work/.tmp/test-run/baseq2/screenshots") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_VIDEOS], "E:/Work/.tmp/test-run/baseq2/videos") == 0);
+
+    /* 5. Custom fs_cachepath & fs_screenshotPath override when valid, reject traversal */
+    Q_strlcpy(in.fs_cachepath, "D:/FastSSD/fnTech2Cache", sizeof(in.fs_cachepath));
+    Q_strlcpy(in.fs_screenshot_path, "D:/Captures/Quake2", sizeof(in.fs_screenshot_path));
+    FS_Storage_ResolvePaths(&in, &out);
+    CHECK(strcmp(out.folders[FS_FOLDER_CACHE], "D:/FastSSD/fnTech2Cache") == 0);
+    CHECK(strcmp(out.folders[FS_FOLDER_SCREENSHOTS], "D:/Captures/Quake2") == 0);
+
+    Q_strlcpy(in.fs_cachepath, "D:/FastSSD/../Escape", sizeof(in.fs_cachepath));
+    FS_Storage_ResolvePaths(&in, &out);
+    CHECK(strcmp(out.folders[FS_FOLDER_CACHE], "E:/Work/.tmp/test-run/cache") == 0);
+
+    /* 6. Safe cache file classification: allow regenerable, strictly deny saves/configs/demos */
+    CHECK(FS_Storage_IsSafeCacheFile("gl_program_cache.bin"));
+    CHECK(FS_Storage_IsSafeCacheFile("vk_pipeline_cache.bin"));
+    CHECK(FS_Storage_IsSafeCacheFile("q2dm1_h0_1234.fnnav"));
+    CHECK(FS_Storage_IsSafeCacheFile("textures.mip"));
+    CHECK(!FS_Storage_IsSafeCacheFile("save0.sav"));
+    CHECK(!FS_Storage_IsSafeCacheFile("base1.sv2"));
+    CHECK(!FS_Storage_IsSafeCacheFile("server.ssv"));
+    CHECK(!FS_Storage_IsSafeCacheFile("quicksave.savz"));
+    CHECK(!FS_Storage_IsSafeCacheFile("fntech2config.cfg"));
+    CHECK(!FS_Storage_IsSafeCacheFile("demo1.dm2"));
+    CHECK(!FS_Storage_IsSafeCacheFile("shot001.png"));
+    CHECK(!FS_Storage_IsSafeCacheFile("pak0.pak"));
+
+    /* 7. Refuse cleaning if cache root encloses or equals homedir/gamedir/basedir */
+    fs_storage_paths_t bad_paths = out;
+    Q_strlcpy(bad_paths.folders[FS_FOLDER_CACHE], bad_paths.folders[FS_FOLDER_HOME], MAX_OSPATH);
+    CHECK(!FS_Storage_CanCleanCacheRoot(&bad_paths, in.basedir));
+    Q_strlcpy(bad_paths.folders[FS_FOLDER_CACHE], in.basedir, MAX_OSPATH);
+    CHECK(!FS_Storage_CanCleanCacheRoot(&bad_paths, in.basedir));
+
+    /* 8. Real filesystem cache cleaner test: deletes .bin/.fnnav, preserves .sav/.cfg */
+#ifdef _WIN32
+    const char *tmp_env = getenv("TEMP");
+    char root_dir[MAX_OSPATH];
+    Q_snprintf(root_dir, sizeof(root_dir), "%s/fntech2_storage_test", (tmp_env && tmp_env[0]) ? tmp_env : "C:/Temp");
+#else
+    char root_dir[MAX_OSPATH];
+    Q_strlcpy(root_dir, "/tmp/fntech2_storage_test", sizeof(root_dir));
+#endif
+    char home_d[MAX_OSPATH], game_d[MAX_OSPATH], save_d[MAX_OSPATH], cache_d[MAX_OSPATH], nav_d[MAX_OSPATH];
+    Q_snprintf(home_d, sizeof(home_d), "%s/home", root_dir);
+    Q_snprintf(game_d, sizeof(game_d), "%s/home/baseq2", root_dir);
+    Q_snprintf(save_d, sizeof(save_d), "%s/home/baseq2/save", root_dir);
+    Q_snprintf(cache_d, sizeof(cache_d), "%s/cache", root_dir);
+    Q_snprintf(nav_d, sizeof(nav_d), "%s/cache/navcache", root_dir);
+
+#ifdef _WIN32
+    _mkdir(root_dir); _mkdir(home_d); _mkdir(game_d); _mkdir(save_d); _mkdir(cache_d); _mkdir(nav_d);
+#else
+    mkdir(root_dir, 0755); mkdir(home_d, 0755); mkdir(game_d, 0755); mkdir(save_d, 0755); mkdir(cache_d, 0755); mkdir(nav_d, 0755);
+#endif
+
+    char f_gl[MAX_OSPATH], f_nav[MAX_OSPATH], f_stray_cfg[MAX_OSPATH], f_save[MAX_OSPATH];
+    Q_snprintf(f_gl, sizeof(f_gl), "%s/gl_program_cache.bin", cache_d);
+    Q_snprintf(f_nav, sizeof(f_nav), "%s/q2dm1.fnnav", nav_d);
+    Q_snprintf(f_stray_cfg, sizeof(f_stray_cfg), "%s/important.cfg", cache_d);
+    Q_snprintf(f_save, sizeof(f_save), "%s/quick.sav", save_d);
+
+    FILE *fp;
+    fp = fopen(f_gl, "wb"); CHECK(fp != NULL); fwrite("GLCACHE", 1, 7, fp); fclose(fp);
+    fp = fopen(f_nav, "wb"); CHECK(fp != NULL); fwrite("FNNAVDATA1234", 1, 13, fp); fclose(fp);
+    fp = fopen(f_stray_cfg, "wb"); CHECK(fp != NULL); fwrite("bind w +forward\n", 1, 16, fp); fclose(fp);
+    fp = fopen(f_save, "wb"); CHECK(fp != NULL); fwrite("SAVEGAME", 1, 8, fp); fclose(fp);
+
+    fs_storage_inputs_t real_in;
+    fs_storage_paths_t real_out;
+    memset(&real_in, 0, sizeof(real_in));
+    Q_strlcpy(real_in.homedir, home_d, sizeof(real_in.homedir));
+    Q_strlcpy(real_in.gamedir, game_d, sizeof(real_in.gamedir));
+    Q_strlcpy(real_in.basedir, "/nonexistent/retail", sizeof(real_in.basedir));
+    Q_strlcpy(real_in.fs_cachepath, cache_d, sizeof(real_in.fs_cachepath));
+    real_in.explicit_homedir = true;
+    FS_Storage_ResolvePaths(&real_in, &real_out);
+
+    fs_dir_usage_t before;
+    CHECK(FS_Storage_MeasureDir(cache_d, &before, 4));
+    CHECK(before.files == 3 && before.bytes == 7 + 13 + 16);
+
+    uint32_t removed = 0;
+    uint64_t freed = 0;
+    CHECK(FS_Storage_CleanCacheDir(&real_out, real_in.basedir, &removed, &freed));
+    CHECK(removed == 2);
+    CHECK(freed == 20);
+
+    /* Cache files gone; stray .cfg and real .sav strictly untouched! */
+    CHECK(fopen(f_gl, "rb") == NULL);
+    CHECK(fopen(f_nav, "rb") == NULL);
+    fp = fopen(f_stray_cfg, "rb"); CHECK(fp != NULL); fclose(fp);
+    fp = fopen(f_save, "rb"); CHECK(fp != NULL); fclose(fp);
+
+    remove(f_stray_cfg);
+    remove(f_save);
+    return 0;
+}
+
+static int test_auto_screenshot_timestamp_naming(void)
+{
+    char out[128];
+    CHECK(FS_Storage_FormatAutoScreenshotBase(out, sizeof(out), "q2re", "maps/base1.bsp",
+                                              2026, 12, 15, 14, 5, 9));
+    CHECK(strcmp(out, "q2re_base1_2026-12-15_14-05-09") == 0);
+
+    /* Empty map falls back cleanly to 'menu' */
+    CHECK(FS_Storage_FormatAutoScreenshotBase(out, sizeof(out), "q1", "",
+                                              2026, 1, 2, 3, 4, 5));
+    CHECK(strcmp(out, "q1_menu_2026-01-02_03-04-05") == 0);
+
+    /* Path traversal and illegal chars stripped safely */
+    CHECK(FS_Storage_FormatAutoScreenshotBase(out, sizeof(out), "../q2!", "C:\\evil\\..\\e1m1.bsp",
+                                              2026, 12, 15, 0, 0, 0));
+    CHECK(strcmp(out, "q2_e1m1_2026-12-15_00-00-00") == 0);
+
+    FS_Storage_SetActiveMapName("q2dm1");
+    CHECK(strcmp(FS_Storage_GetActiveMapName(), "q2dm1") == 0);
+    FS_Storage_SetActiveMapName(NULL);
+    CHECK(FS_Storage_GetActiveMapName()[0] == '\0');
+    return 0;
+}
+
 int main(void)
 {
     if (test_vid_clamp_and_gamma()) return 1;
@@ -450,6 +637,8 @@ int main(void)
     if (test_cmodel_map_fixes()) return 1;
     if (test_mod_config_delta()) return 1;
     if (test_rotating_saves_and_atomic_replace()) return 1;
+    if (test_storage_paths_and_safe_cache_cleaner()) return 1;
+    if (test_auto_screenshot_timestamp_naming()) return 1;
 
     printf("core_features_tests: ALL PASSED\n");
     return 0;

@@ -419,6 +419,24 @@ void        R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                               qhandle_t texture, r_ui_blend_t blend,
                               const clipRect_t *scissor_px);
 
+typedef struct {
+    float       x, y, w, h;
+    float       radius;
+    float       border_width;
+    uint32_t    fill_rgba;
+    uint32_t    border_rgba;
+    uint32_t    glow_rgba;
+} r_ui_sdf_panel_t;
+
+#define R_UI_MAX_OFFSCREEN_LAYERS 4u
+
+void        R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel, const clipRect_t *scissor_px);
+uint32_t    R_UI_PushLayer(const clipRect_t *scissor_px);
+void        R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                                r_ui_blend_t blend, float opacity,
+                                const clipRect_t *scissor_px);
+void        R_UI_PopLayer(void);
+
 // Unified 3D batched mesh API (OpenGL + Vulkan parity) used by multi-tile
 // tactical/geoscape/UI-3D renderers such as UFO: Alien Invasion.
 typedef struct {

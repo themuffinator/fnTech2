@@ -2842,6 +2842,20 @@ static void exec_server_string(cmdbuf_t *buf, const char *text)
     Cmd_ExecuteCommand(buf);
 }
 
+static cvar_t *r_gunfov_alias;
+static bool cl_gunfov_syncing;
+
+static void cl_gunfov_changed(cvar_t *self)
+{
+    if (cl_gunfov_syncing || !self || !cl_gunfov || !r_gunfov_alias)
+        return;
+    cl_gunfov_syncing = true;
+    cvar_t *other = (self == cl_gunfov) ? r_gunfov_alias : cl_gunfov;
+    if (strcmp(other->string, self->string) != 0)
+        Cvar_SetByVar(other, self->string, FROM_CODE);
+    cl_gunfov_syncing = false;
+}
+
 static void cl_gun_changed(cvar_t *self)
 {
     CL_UpdateGunSetting();
@@ -3112,13 +3126,16 @@ static void CL_InitLocal(void)
     //
     // register our variables
     //
-    cl_gun = Cvar_Get("cl_gun", "1", 0);
+    cl_gun = Cvar_Get("cl_gun", "1", CVAR_ARCHIVE);
     cl_gun->changed = cl_gun_changed;
-    cl_gunalpha = Cvar_Get("cl_gunalpha", "1", 0);
-    cl_gunfov = Cvar_Get("cl_gunfov", "90", 0);
-    cl_gun_x = Cvar_Get("cl_gun_x", "0", 0);
-    cl_gun_y = Cvar_Get("cl_gun_y", "0", 0);
-    cl_gun_z = Cvar_Get("cl_gun_z", "0", 0);
+    cl_gunalpha = Cvar_Get("cl_gunalpha", "1", CVAR_ARCHIVE);
+    cl_gunfov = Cvar_Get("cl_gunfov", "90", CVAR_ARCHIVE);
+    cl_gunfov->changed = cl_gunfov_changed;
+    r_gunfov_alias = Cvar_Get("r_gunfov", cl_gunfov->string, CVAR_NOARCHIVE);
+    r_gunfov_alias->changed = cl_gunfov_changed;
+    cl_gun_x = Cvar_Get("cl_gun_x", "0", CVAR_ARCHIVE);
+    cl_gun_y = Cvar_Get("cl_gun_y", "0", CVAR_ARCHIVE);
+    cl_gun_z = Cvar_Get("cl_gun_z", "0", CVAR_ARCHIVE);
     cl_footsteps = Cvar_Get("cl_footsteps", "1", 0);
     cl_footsteps->changed = cl_footsteps_changed;
     cl_noskins = Cvar_Get("cl_noskins", "0", 0);

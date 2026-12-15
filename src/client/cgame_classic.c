@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "client/heretic2_client.h"
 
+#include "common/aspect.h"
 #include "common/cvar.h"
 #include "common/game_profile.h"
 #include "anachronox/anox_game.h"
@@ -61,6 +62,7 @@ static int max_stats;
 static cvar_t   *scr_centertime;
 static cvar_t   *scr_draw2d;
 static cvar_t   *cl_hudstyle;
+static cvar_t   *cl_hud_squeezedigits;
 
 static cvar_t   *ch_scale;
 static cvar_t   *ch_x;
@@ -83,6 +85,7 @@ static void CGC_Init(void)
     scr_centertime = cgi.cvar("scr_centertime", "2.5", 0);
     scr_draw2d = cgi.cvar("scr_draw2d", "2", 0);
     cl_hudstyle = cgi.cvar("cl_hudstyle", (Com_GameIsPaintball2() || Com_GameIsSiN()) ? "1" : "0", CVAR_ARCHIVE);
+    cl_hud_squeezedigits = cgi.cvar("cl_hud_squeezedigits", "1", CVAR_ARCHIVE);
 
     ch_scale = cgi.cvar("ch_scale", "1", 0);
     ch_x = cgi.cvar("ch_x", "0", 0);
@@ -95,9 +98,28 @@ static void CGC_Shutdown(void)
 {
     scr_draw2d = NULL;
     cl_hudstyle = NULL;
+    cl_hud_squeezedigits = NULL;
     ch_scale = NULL;
     ch_x = NULL;
     ch_y = NULL;
+}
+
+static bool CG_IsClassicHudIconName(const char *pic)
+{
+    if (!pic || !pic[0])
+        return false;
+    const char *base = pic;
+    for (const char *p = pic; *p; ++p) {
+        if (*p == '/' || *p == '\\')
+            base = p + 1;
+    }
+    if (!Q_strncasecmp(base, "i_", 2) || !Q_strncasecmp(base, "p_", 2) ||
+        !Q_strncasecmp(base, "w_", 2) || !Q_strncasecmp(base, "a_", 2) ||
+        !Q_strncasecmp(base, "k_", 2) || !Q_strncasecmp(base, "s_", 2) ||
+        !Q_strncasecmp(base, "num_", 4) || !Q_strncasecmp(base, "anum_", 5)) {
+        return true;
+    }
+    return false;
 }
 
 static void DrawPic(int x, int y, const char* pic)
@@ -106,14 +128,38 @@ static void DrawPic(int x, int y, const char* pic)
     cgi.Draw_GetPicSize(&w, &h, pic);
     if (!w || !h)
         return;
+    if (CG_IsClassicHudIconName(pic)) {
+        int scaled_w = w, scaled_h = h;
+        if (Aspect_CalcHdHudIconSize(w, h, 24, &scaled_w, &scaled_h)) {
+            w = scaled_w;
+            h = scaled_h;
+        }
+    }
     cgi.SCR_DrawPic(x, y, w, h, pic);
 }
 
 static void CG_DrawString(int x, int y, int flags, size_t maxlen, const char *s, color_t color)
 {
-    while (maxlen-- && *s) {
-        byte c = *s++;
-        cgix.DrawCharEx(x, y, flags, c, color);
+    color_t cur = color;
+    size_t i = 0;
+    while (i < maxlen && s[i]) {
+        if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
+            char next = s[i + 1];
+            uint8_t rgb[3];
+            if (next == '^') {
+                cgix.DrawCharEx(x, y, flags, '^', cur);
+                x += CONCHAR_WIDTH;
+                i += 2;
+                continue;
+            }
+            if (Aspect_ColorCodePalette(next, rgb)) {
+                cur = COLOR_RGBA(rgb[0], rgb[1], rgb[2], color.a);
+                i += 2;
+                continue;
+            }
+        }
+        byte c = (byte)s[i++];
+        cgix.DrawCharEx(x, y, flags, c, cur);
         x += CONCHAR_WIDTH;
     }
 }
@@ -125,16 +171,12 @@ DrawStringEx
 */
 static void CG_DrawStringEx(int x, int y, int flags, size_t maxlen, const char *s, color_t color)
 {
-    size_t len = strlen(s);
-
-    if (len > maxlen) {
-        len = maxlen;
-    }
+    size_t len = Aspect_VisibleStringLength(s, maxlen);
 
     if ((flags & UI_CENTER) == UI_CENTER) {
-        x -= len * CONCHAR_WIDTH / 2;
+        x -= (int)(len * CONCHAR_WIDTH / 2);
     } else if (flags & UI_RIGHT) {
-        x -= len * CONCHAR_WIDTH;
+        x -= (int)(len * CONCHAR_WIDTH);
     }
 
     CG_DrawString(x, y, flags, maxlen, s, color);
@@ -209,7 +251,7 @@ static const char *const sb_nums[2][STAT_PICS] = {
 static void HUD_DrawNumber(int x, int y, int color, int width, int value)
 {
     char    num[16], *ptr;
-    int     l;
+    int     raw_len, draw_count, draw_w, step_x, offset_x;
     int     frame;
 
     if (width < 1)
@@ -223,22 +265,37 @@ static void HUD_DrawNumber(int x, int y, int color, int width, int value)
     if (Com_GameIsPaintball2() || Com_GameIsSiN())
         color = 1; // Paintball 2 and SiN ship anum_0..9 / anum_minus only
 
-    l = Q_scnprintf(num, sizeof(num), "%i", value);
-    if (l > width)
-        l = width;
-    x += 2 + DIGIT_WIDTH * (width - l);
+    raw_len = Q_scnprintf(num, sizeof(num), "%i", value);
+    bool squeeze = (!cl_hud_squeezedigits || cl_hud_squeezedigits->integer != 0);
+    Aspect_CalcHudDigitLayout(raw_len, width, DIGIT_WIDTH, squeeze,
+                              &draw_count, &draw_w, &step_x, &offset_x);
+    x += 2 + offset_x;
 
     ptr = num;
-    while (*ptr && l) {
+    while (*ptr && draw_count > 0) {
         if (*ptr == '-')
             frame = STAT_MINUS;
         else
             frame = *ptr - '0';
 
-        DrawPic(x, y, sb_nums[color][frame]);
-        x += DIGIT_WIDTH;
+        const char *pic = sb_nums[color][frame];
+        int pw = 0, ph = 0;
+        cgi.Draw_GetPicSize(&pw, &ph, pic);
+        if (pw > 0 && ph > 0) {
+            int sw = pw, sh = ph;
+            if (Aspect_CalcHdHudIconSize(pw, ph, 24, &sw, &sh)) {
+                pw = sw;
+                ph = sh;
+            }
+            if (draw_w < DIGIT_WIDTH) {
+                cgi.SCR_DrawPic(x, y, draw_w, ph > 0 ? ph : 24, pic);
+            } else {
+                cgi.SCR_DrawPic(x, y, pw, ph, pic);
+            }
+        }
+        x += step_x;
         ptr++;
-        l--;
+        draw_count--;
     }
 }
 

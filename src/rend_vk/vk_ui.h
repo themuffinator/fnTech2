@@ -120,6 +120,13 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                         float tx, float ty, const float *transform_4x4,
                         qhandle_t texture, r_ui_blend_t blend,
                         const clipRect_t *scissor_px);
+void VK_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
+                              const clipRect_t *scissor_px);
+uint32_t VK_UI_PushLayer(const clipRect_t *scissor_px);
+void VK_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                          r_ui_blend_t blend, float opacity,
+                          const clipRect_t *scissor_px);
+void VK_UI_PopLayer(void);
 void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index);
 
 /* PERF-13: progressive mip streaming & unified asset residency hooks */

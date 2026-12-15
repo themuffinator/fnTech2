@@ -14,8 +14,11 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | --- | --- | --- | --- |
 | `com_gameProfile` | *(auto)* | Startup (immutable) | Explicitly select one startup game profile (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`). |
 | `basedir` | `.` | Startup | Read-only game installation root containing `baseq2/`, `id1/`, `rerelease/`, etc. |
-| `homedir` | *(OS user dir)* | Startup | Writable root for configs, saves, logs, demos, and screenshots. |
-| `fs_portable` | `0` | Startup | When `1`, keep writable data beside the executable instead of the OS user profile. |
+| `homedir` | *(OS user dir)* | Startup | Writable root for configs, saves, logs, and demos (`paths` inspects active locations; `openConfigFolder` / `openSavesFolder` / `openCacheFolder` / `openScreenshotsFolder` / `openVideosFolder` open them safely). |
+| `fs_cachepath` | *(OS cache dir)* | Startup | Dedicated cache root for shader binaries, Vulkan pipeline caches, `.fnnav` bot navigation caches, and BSP caches (separate from user configs/saves; clearable safely from **Settings → Files & Storage** or `cache_clear`). |
+| `fs_screenshotPath` | *(OS Pictures)* | All | Custom folder override for saved screenshots (defaults to `<OS Pictures>/fnTech2/<profile>` in standard desktop installs, or `<homedir>/screenshots` in portable/sandboxed runs). |
+| `fs_videoPath` | *(OS Videos)* | All | Custom folder override for captured videos (defaults to `<OS Videos>/fnTech2/<profile>` in standard desktop installs, or `<homedir>/videos` in portable/sandboxed runs). |
+| `fs_portable` | `0` | Startup | When `1`, keep writable data, caches, and media beside the executable instead of OS user directories. |
 | `game` | *(profile base)* | Runtime | Active mod directory (supports comma/semicolon stacking on `q1`/`q1re`, e.g. `quoth,my_mod`). |
 | `cl_language` / `language` | `"english"` | `q1`, `q1re` | Localization language selector (`loc_<lang>.txt` layered over `loc_english.txt` across VFS). |
 | `cl_gameIcon` | `0` | All | Window icon source (`0` fnTech2, `1` game remake icon, `2` retail install icon). |
@@ -89,14 +92,21 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `cl_cgame_notify` | `1` | Q2RE | Route cgame notification lines through the client notify overlay. |
 | `cl_flares` | `1` | Q2 / Q2RE | Render light sprite flares. |
 | `scr_safe_zone` | `0.0` | All | Overscan HUD safe-zone margin fraction (`0.0`–`0.1`). |
-| `cl_gunfov` | `0` | All | Independent viewmodel field of view (`0` matches world FOV). |
+| `scr_hud_aspect` | `0` | All | Ultrawide HUD horizontal anchoring (`0` full-width screen edges, `1` clamp HUD to centered 16:9, `2` clamp HUD to centered 4:3, `3` explicit `scr_hud_aspect_custom`). |
+| `cl_hud_squeezedigits` | `1` | Q2 / Q2RE | Automatically compress 4-digit classic HUD counters (health/armor/ammo `>= 1000`) instead of overflowing into adjacent icons. |
+| `cl_gunfov` / `r_gunfov` | `0` | All | Independent viewmodel field of view (`0` matches world FOV; archived and synchronized across both aliases). |
 | `bobskip` | `0` | All | Suppress camera view bobbing for motion-sickness accessibility. |
 | `hand` | `2` (`q1`) / `0` (`q2`) | All | Viewmodel alignment (`0` right, `1` left, `2` center). |
-| `cl_gunx` / `cl_guny` / `cl_gunz` | `0` | `q1`, `q1re` | Fine local-space viewmodel offset adjustments. |
+| `cl_gunx` / `cl_guny` / `cl_gunz` | `0` | All | Fine local-space viewmodel offset adjustments (archived and exposed in Classic & Modern Gameplay menus). |
 | `r_ringalpha` / `cl_bobmodel` | `0` / `0` | `q1`, `q1re` | Optional translucent Ring of Shadows viewmodel (`>0`) and figure-8 weapon bob (`1`). |
+| `scr_showfps` / `scr_showframetime` | `0` / `0` | All | Corner FPS counter and frame-time (`ms`) telemetry overlay across OpenGL & Vulkan. |
+| `scr_showspeed` / `scr_showtimer` / `scr_showkills` | `0` / `0` / `0` | All | Cross-profile single-player speedrun/HUD telemetry: horizontal speed (`ups`), level timer, and kills/secrets progress (`scr_hud_aspect`-anchored). |
 | `scr_showstats` / `scr_showmapname` / `scr_intermission_mapname` | `0` | `q1`, `q1re` | Opt-in kills/secrets/timer HUD, 4s map-entry title banner, and intermission map title. |
 | `r_speeds` | `0` | `q1`, `q1re` | Frame timing, world/entity polygon count, and dlight overlay (OpenGL & Vulkan). |
 | `crosshair` / `crosshair_image` | `1` / `""` | All | Built-in or custom PNG/TGA crosshair image (`ch_scale`, `ch_x`, `ch_y`, `ch_health`). |
+| `cl_crosshair_vector` | `0` | All | Zero-asset resolution-independent GPU SDF procedural vector crosshair (`0` off, `1` classic cross, `2` dot, `3` circle-dot, `4` T-cross, `5` brackets; tuned with `cl_crosshair_size`, `cl_crosshair_thickness`, `cl_crosshair_gap`, `cl_crosshair_outline`, `cl_crosshair_dot`, `cl_crosshair_color`, `cl_crosshair_alpha`, `cl_crosshair_dynamic`). |
+| `r_screenshot_timestamp` | `1` | All | Auto-name `screenshot` captures as `<profile>_<map>_YYYY-MM-DD_HH-MM-SS.<ext>` (`0` keeps classic sequential `quake000.png` naming). |
+| `ui_onScreenKeyboard` | `1` | All | Enable the built-in controller-driven RmlUi on-screen keyboard (`0` off, `1` auto on gamepad text entry, `2` always show for text fields and console). |
 | `scr_demobar` / `cl_demo_shortcuts` | `1` / `1` | All | Interactive demo timeline scrubber and unbound keyboard shortcuts (`0`–`9`, `,`/`.`, `Home`/`End`, `[`/`]`, `Space`). |
 | `cl_autorecord` / `cl_autorecord_max` | `0` / `0` | All | Opt-in automatic timestamped demo recording (`auto_<map>_YYYYMMDD_HHMMSS`) with optional pruning cap. |
 | `ui_mouse` | `1` | All | Toggle mouse hover/click/wheel navigation in classic menus. |
@@ -106,6 +116,9 @@ See also [Getting Started](GETTING_STARTED.md) and the
 
 | CVar | Default | Scope | Description |
 | --- | --- | --- | --- |
+| `in_lateLook` | `0` | All | Opt-in presentation-only late-look yaw/pitch interpolation (`0` off by default; never alters simulation `usercmd_t` or network/demo packets). |
+| `in_gamepadAutoHandover` | `1` | All | Automatically switch active gamepad ownership to whichever connected controller receives real stick, trigger, or button input (`inputStats` inspects active pad and mouse coalescing). |
+| `in_gamepadDisconnectPause` | `1` | All | Automatically pause single-player gameplay when the active gamepad disconnects unexpectedly (multiplayer stays running). |
 | `cl_autohop` | `0` | All | Opt-in jump auto-retrigger while holding jump (automatically disabled in competitive MP). |
 | `cl_smartjump` | `0` | `q1`, `q1re` | Opt-in full-speed underwater swim-up on jump without vanilla QC clamp (`0` preserves speedrun/demo parity). |
 | `joy_aim_assist` / `joy_aim_assist_cone` | `0` / `8.0` | All | Opt-in SP/PvE controller reticle slowdown & active-stick magnetism (auto-disabled in competitive MP). |

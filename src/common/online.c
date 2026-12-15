@@ -279,6 +279,7 @@ static void discord_ipc_close(bool send_close)
     g_discord.connected = false;
 }
 
+#ifndef FNTECH2_ONLINE_TEST_ONLY
 static bool discord_ipc_try_connect(const char *client_id)
 {
     char esc_id[64];
@@ -345,6 +346,7 @@ static bool discord_ipc_try_connect(const char *client_id)
     return false;
 #endif
 }
+#endif
 
 void Online_DiscordSetPresence(const char *details,
                                const char *state,

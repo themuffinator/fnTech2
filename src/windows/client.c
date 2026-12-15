@@ -1594,6 +1594,60 @@ static void raw_mouse_event(const RAWMOUSE *rm)
     }
 }
 
+static void flush_raw_mouse_batch(in_mouse_coalesce_batch_t *batch, uint32_t *coalesced_batches)
+{
+    if (!batch || batch->report_count == 0)
+        return;
+
+    if (win.mouse.mode.relative_motion) {
+        win.mouse.has_last_abs = false;
+        win.mouse.mx = IN_SaturatingAddInt(win.mouse.mx, batch->dx);
+        win.mouse.my = IN_SaturatingAddInt(win.mouse.my, batch->dy);
+    }
+    if (coalesced_batches)
+        (*coalesced_batches)++;
+    IN_MouseCoalesce_BeginBatch(batch);
+}
+
+static void raw_input_event_coalesced(HRAWINPUT handle,
+                                      in_mouse_coalesce_batch_t *batch,
+                                      uint32_t *raw_reports,
+                                      uint32_t *coalesced_batches)
+{
+    BYTE buffer[64];
+    UINT len, ret;
+    PRAWINPUT ri;
+
+    len = sizeof(buffer);
+    ret = GetRawInputData(handle, RID_INPUT, buffer, &len, sizeof(RAWINPUTHEADER));
+    if (ret == (UINT)-1) {
+        Com_EPrintf("GetRawInputData failed with error %#lx\n", GetLastError());
+        return;
+    }
+
+    ri = (PRAWINPUT)buffer;
+    if (ri->header.dwType != RIM_TYPEMOUSE)
+        return;
+
+    const RAWMOUSE *rm = &ri->data.mouse;
+    if (raw_reports)
+        (*raw_reports)++;
+
+    // Coalesce pure relative motion bursts (1-8 kHz mice) into one batch per poll
+    // while immediately flushing before any button/wheel edge to preserve exact order.
+    if (win.mouse.mode.relative_motion &&
+        rm->usButtonFlags == 0 &&
+        !(rm->usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        IN_MouseCoalesce_Accumulate(batch, (int)rm->lLastX, (int)rm->lLastY);
+        return;
+    }
+
+    flush_raw_mouse_batch(batch, coalesced_batches);
+    raw_mouse_event(rm);
+    if (coalesced_batches)
+        (*coalesced_batches)++;
+}
+
 static void raw_input_event(HRAWINPUT handle)
 {
     BYTE buffer[64];
@@ -2034,15 +2088,56 @@ Win_PumpEvents
 void Win_PumpEvents(void)
 {
     MSG        msg;
+    MSG        pending_move;
+    bool       has_pending_move = false;
+    uint32_t   poll_raw_reports = 0;
+    uint32_t   poll_coalesced_batches = 0;
+    in_mouse_coalesce_batch_t raw_batch;
 
+    IN_MouseCoalesce_BeginBatch(&raw_batch);
     win.lastMsgTime = Sys_Milliseconds();
     while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             Com_Quit(NULL, ERR_DISCONNECT);
             break;
         }
+
+        // Coalesce high-rate WM_INPUT relative mouse packets in place (1-8 kHz mice)
+        if (msg.message == WM_INPUT && msg.wParam == RIM_INPUT &&
+            win.mouse.initialized && win.mouse.raw_registered) {
+            raw_input_event_coalesced((HRAWINPUT)msg.lParam, &raw_batch,
+                                      &poll_raw_reports, &poll_coalesced_batches);
+            DefWindowProc(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+            continue;
+        }
+
+        // Coalesce consecutive WM_MOUSEMOVE bursts in menu/absolute mode while
+        // flushing immediately before any click, wheel, or key message.
+        if (msg.message == WM_MOUSEMOVE && win.mouse.initialized && !Com_IsHeadless()) {
+            pending_move = msg;
+            has_pending_move = true;
+            poll_raw_reports++;
+            continue;
+        }
+
+        flush_raw_mouse_batch(&raw_batch, &poll_coalesced_batches);
+        if (has_pending_move) {
+            DispatchMessage(&pending_move);
+            has_pending_move = false;
+            poll_coalesced_batches++;
+        }
+
         TranslateMessage(&msg);
         DispatchMessage(&msg);
+    }
+
+    flush_raw_mouse_batch(&raw_batch, &poll_coalesced_batches);
+    if (has_pending_move) {
+        DispatchMessage(&pending_move);
+        poll_coalesced_batches++;
+    }
+    if (poll_raw_reports > 0) {
+        IN_RecordMouseCoalesceBatch(poll_raw_reports, poll_coalesced_batches, Sys_Microseconds());
     }
 
     if (win.display_topology_dirty) {

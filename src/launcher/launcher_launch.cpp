@@ -160,6 +160,30 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         basePath.pop_back();
     }
     arguments = { "+set", "com_gameProfile", request.profile->key, "+set", "basedir", basePath };
+    if (!request.homePath.empty()) {
+        if (HasControl(request.homePath) || request.homePath.find('"') != std::string::npos) {
+            arguments.clear();
+            return Fail(error, "The isolated user data folder contains a quote or control character.");
+        }
+        std::string homePath = request.homePath;
+        while (homePath.size() > 1 && (homePath.back() == '/' || homePath.back() == '\\') &&
+               !(homePath.size() == 3 && homePath[1] == ':')) {
+            homePath.pop_back();
+        }
+        arguments.insert(arguments.end(), { "+set", "homedir", homePath });
+    }
+    if (!request.gameLibPath.empty()) {
+        if (HasControl(request.gameLibPath) || request.gameLibPath.find('"') != std::string::npos) {
+            arguments.clear();
+            return Fail(error, "The companion GPL module folder contains a quote or control character.");
+        }
+        std::string libPath = request.gameLibPath;
+        while (libPath.size() > 1 && (libPath.back() == '/' || libPath.back() == '\\') &&
+               !(libPath.size() == 3 && libPath[1] == ':')) {
+            libPath.pop_back();
+        }
+        arguments.insert(arguments.end(), { "+set", "sys_gamelibpath", libPath });
+    }
     if (!request.mod.empty() && request.profile->supports_mods) {
         if (HasControl(request.mod) || request.mod.find_first_of("\"/\\:") != std::string::npos ||
             request.mod == "." || request.mod == "..") {

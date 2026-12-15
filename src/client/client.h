@@ -1383,6 +1383,7 @@ void    SCR_SizeDown(void);
 void    SCR_BeginLoadingPlaque(void);
 void    SCR_EndLoadingPlaque(void);
 void    SCR_RegisterMedia(void);
+bool    SCR_DrawVectorCrosshair(color_t base_color);
 void    SCR_ModeChanged(void);
 void    SCR_LagSample(void);
 void    SCR_LagClear(void);

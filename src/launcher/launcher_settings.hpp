@@ -28,6 +28,14 @@ enum class Theme { System, Dark, Light };
 enum class AfterLaunch { KeepOpen, Minimize, Close };
 enum class SortOrder { Name, RecentlyPlayed, Location };
 
+struct ModLaunchPreset {
+	std::string map;
+	int skill = -1;
+	std::string arguments;
+	bool useCompanionModule = false;
+	std::string companionModuleDir;
+};
+
 struct InstallationPrefs {
 	std::string name;      // the player's own name for the row; empty for the default
 	std::string mode;      // profile key last chosen
@@ -35,10 +43,16 @@ struct InstallationPrefs {
 	std::string map;       // startup map; empty for none
 	int skill = -1;        // -1 = default, 0..3 = easy..nightmare
 	std::string arguments; // extra engine command line
+	bool useCompanionModule = false;
+	std::string companionModuleDir; // user-supplied GPL companion game-module directory (+set sys_gamelibpath)
+	std::map<std::string, ModLaunchPreset> modPresets; // per-mod saved launch presets (key "" = base game)
 	bool hidden = false;
 	std::int64_t lastPlayed = 0; // seconds since 1970
 	unsigned playCount = 0;
 };
+
+void SaveCurrentModPreset( InstallationPrefs &prefs );
+void SwitchModPreset( InstallationPrefs &prefs, const std::string &newMod );
 
 struct ManualEntry {
 	std::string path;
@@ -63,6 +77,7 @@ struct Settings {
 	bool showHidden = false;
 	std::string enginePath; // empty: the client beside the launcher
 	std::vector<std::string> searchFolders;
+	std::vector<std::string> companionModuleDirs; // user-supplied GPL game-module search roots (engine-only)
 	std::vector<ManualEntry> manual;
 	std::map<std::string, InstallationPrefs> installations;
 	WindowPlacement window;

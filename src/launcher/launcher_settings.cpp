@@ -173,6 +173,9 @@ std::string SerializeSettings( const Settings &settings )
 	root.Set( "showHidden", json::Value::Boolean( settings.showHidden ) );
 	root.Set( "engine", json::Value::String( settings.enginePath ) );
 	root.Set( "searchFolders", Strings( settings.searchFolders ) );
+	if ( !settings.companionModuleDirs.empty() ) {
+		root.Set( "companionModuleDirs", Strings( settings.companionModuleDirs ) );
+	}
 
 	json::Value manual = json::Value::Array();
 	for ( const ManualEntry &entry : settings.manual ) {
@@ -193,6 +196,21 @@ std::string SerializeSettings( const Settings &settings )
 		if ( !prefs.map.empty() ) item.Set( "map", json::Value::String( prefs.map ) );
 		if ( prefs.skill >= 0 && prefs.skill <= 3 ) item.Set( "skill", json::Value::Number( double( prefs.skill ) ) );
 		if ( !prefs.arguments.empty() ) item.Set( "arguments", json::Value::String( prefs.arguments ) );
+		if ( prefs.useCompanionModule ) item.Set( "useCompanionModule", json::Value::Boolean( true ) );
+		if ( !prefs.companionModuleDir.empty() ) item.Set( "companionModuleDir", json::Value::String( prefs.companionModuleDir ) );
+		if ( !prefs.modPresets.empty() ) {
+			json::Value mpObj = json::Value::Object();
+			for ( const auto &[mkey, preset] : prefs.modPresets ) {
+				json::Value pItem = json::Value::Object();
+				if ( !preset.map.empty() ) pItem.Set( "map", json::Value::String( preset.map ) );
+				if ( preset.skill >= 0 && preset.skill <= 3 ) pItem.Set( "skill", json::Value::Number( double( preset.skill ) ) );
+				if ( !preset.arguments.empty() ) pItem.Set( "arguments", json::Value::String( preset.arguments ) );
+				if ( preset.useCompanionModule ) pItem.Set( "useCompanionModule", json::Value::Boolean( true ) );
+				if ( !preset.companionModuleDir.empty() ) pItem.Set( "companionModuleDir", json::Value::String( preset.companionModuleDir ) );
+				if ( !pItem.Members().empty() ) mpObj.Set( mkey.empty() ? "_base" : mkey, std::move( pItem ) );
+			}
+			if ( !mpObj.Members().empty() ) item.Set( "modPresets", std::move( mpObj ) );
+		}
 		if ( prefs.hidden ) item.Set( "hidden", json::Value::Boolean( true ) );
 		if ( prefs.lastPlayed ) item.Set( "lastPlayed", json::Value::Number( double( prefs.lastPlayed ) ) );
 		if ( prefs.playCount ) item.Set( "playCount", json::Value::Number( double( prefs.playCount ) ) );
@@ -263,6 +281,14 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			}
 		}
 	}
+	if ( const json::Value *cdirs = root.Find( "companionModuleDirs" ) ) {
+		for ( const json::Value &dir : cdirs->Items() ) {
+			if ( settings.companionModuleDirs.size() >= kMaxSearchFolders ) break;
+			if ( dir.IsString() && !dir.AsString().empty() && dir.AsString().size() <= kMaxString ) {
+				settings.companionModuleDirs.push_back( dir.AsString() );
+			}
+		}
+	}
 	if ( const json::Value *manual = root.Find( "manual" ) ) {
 		for ( const json::Value &item : manual->Items() ) {
 			if ( settings.manual.size() >= kMaxManual ) break;
@@ -287,6 +313,24 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			ReadInt( item, "skill", skill );
 			prefs.skill = ( skill >= 0 && skill <= 3 ) ? skill : -1;
 			ReadString( item, "arguments", prefs.arguments );
+			ReadBool( item, "useCompanionModule", prefs.useCompanionModule );
+			ReadString( item, "companionModuleDir", prefs.companionModuleDir );
+			if ( const json::Value *mpObj = item.Find( "modPresets" ) ) {
+				if ( mpObj->IsObject() ) {
+					for ( const auto &[mkey, pVal] : mpObj->Members() ) {
+						if ( prefs.modPresets.size() >= 64 || !pVal.IsObject() ) break;
+						ModLaunchPreset preset;
+						ReadString( pVal, "map", preset.map );
+						int pskill = -1;
+						ReadInt( pVal, "skill", pskill );
+						preset.skill = ( pskill >= 0 && pskill <= 3 ) ? pskill : -1;
+						ReadString( pVal, "arguments", preset.arguments );
+						ReadBool( pVal, "useCompanionModule", preset.useCompanionModule );
+						ReadString( pVal, "companionModuleDir", preset.companionModuleDir );
+						prefs.modPresets[mkey == "_base" ? std::string() : mkey] = std::move( preset );
+					}
+				}
+			}
 			ReadBool( item, "hidden", prefs.hidden );
 			ReadInt64( item, "lastPlayed", prefs.lastPlayed );
 			std::int64_t count = 0;
@@ -349,6 +393,36 @@ bool LoadSettings( const stdfs::path &file, Settings &settings, std::string *err
 bool SaveSettings( const stdfs::path &file, const Settings &settings, std::string *error )
 {
 	return fs::WriteFileAtomic( file, SerializeSettings( settings ), error );
+}
+
+void SaveCurrentModPreset( InstallationPrefs &prefs )
+{
+	ModLaunchPreset preset;
+	preset.map = prefs.map;
+	preset.skill = prefs.skill;
+	preset.arguments = prefs.arguments;
+	preset.useCompanionModule = prefs.useCompanionModule;
+	preset.companionModuleDir = prefs.companionModuleDir;
+	prefs.modPresets[prefs.mod] = std::move( preset );
+}
+
+void SwitchModPreset( InstallationPrefs &prefs, const std::string &newMod )
+{
+	if ( prefs.mod == newMod ) return;
+	SaveCurrentModPreset( prefs );
+	prefs.mod = newMod;
+	const auto it = prefs.modPresets.find( newMod );
+	if ( it != prefs.modPresets.end() ) {
+		prefs.map = it->second.map;
+		prefs.skill = it->second.skill;
+		prefs.arguments = it->second.arguments;
+		prefs.useCompanionModule = it->second.useCompanionModule;
+		prefs.companionModuleDir = it->second.companionModuleDir;
+	} else {
+		prefs.map.clear();
+		prefs.skill = -1;
+		prefs.arguments.clear();
+	}
 }
 
 } // namespace fntech2::launcher

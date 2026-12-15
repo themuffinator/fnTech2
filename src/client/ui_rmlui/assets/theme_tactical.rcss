@@ -1,20 +1,23 @@
 /* Tactical Slate theme (aqtion, dday, paintball2, gravitybone, tfol) */
 .backdrop { background-color: rgba(10, 13, 18, 216); }
-.card { background-color: rgba(18, 24, 34, 234); border: 1dp rgba(125, 160, 198, 44); }
+.card { decorator: sdf-panel(8dp 1dp rgba(18, 24, 34, 234) rgba(125, 160, 198, 44)); }
 .card-hero { border-left: 4dp #38bdf8; }
 .pill-accent { background-color: rgba(56, 189, 248, 38); border: 1dp #38bdf8; color: #bae6fd; }
 .nav-btn:hover, .nav-btn:focus, .tab-btn:hover, .tab-btn:focus, .btn:hover, .btn:focus {
-    background-color: rgba(34, 48, 66, 240);
-    border: 1dp #38bdf8;
+    decorator: sdf-panel(6dp 1dp rgba(34, 48, 66, 240) #38bdf8);
 }
 .nav-btn:hover, .nav-btn:focus { border-left: 3dp #7dd3fc; }
-.tab-btn.active, .preset-card.active, .chip.active {
+.tab-btn.active, .preset-card.active {
+    decorator: sdf-panel(6dp 2dp rgba(56, 189, 248, 40) #38bdf8);
+    color: #e0f2fe;
+}
+.chip.active {
     background-color: rgba(56, 189, 248, 40);
     border: 1dp #38bdf8;
     color: #e0f2fe;
 }
-.btn-primary { background-color: #0284c7; border: 1dp #7dd3fc; color: #f8fafc; }
-.btn-primary:hover, .btn-primary:focus { background-color: #0ea5e9; border: 1dp #bae6fd; }
+.btn-primary { decorator: sdf-panel(6dp 1dp #0284c7 #7dd3fc); color: #f8fafc; }
+.btn-primary:hover, .btn-primary:focus { decorator: sdf-panel(6dp 1dp #0ea5e9 #bae6fd); }
 .modal-box { background-color: #111824; border: 2dp #38bdf8; }
 .hud-stat { border-bottom: 3dp #38bdf8; }
 .con-panel { background-color: rgba(10, 14, 20, 242); }

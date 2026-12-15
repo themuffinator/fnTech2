@@ -32,6 +32,7 @@ common_src = [
   'src/common/heretic2_assets.c',
   'src/common/heretic2_proto.c',
   'src/common/arena.c',
+  'src/common/storage.c',
   'src/common/jobs.c',
   'src/common/kmq2_script.c',
   'src/server/save_kmq2.c',
@@ -1260,6 +1261,11 @@ if not launcher_opt.disabled() and sdl3.found()
       'src/launcher/launcher_widgets.cpp',
     ]
     launcher_deps = [sdl3, imgui_dep]
+    launcher_cpp_args = []
+    if zlib.found()
+      launcher_deps += zlib
+      launcher_cpp_args += ['-DFNTECH2_LAUNCHER_HAS_ZLIB=1']
+    endif
     if win32
       launcher_src += windows.compile_resources('src/launcher/launcher.rc',
         include_directories: ['version', 'src/windows/res'],
@@ -1271,6 +1277,7 @@ if not launcher_opt.disabled() and sdl3.found()
     executable('fntech2-launcher', launcher_src,
       dependencies:          launcher_deps,
       include_directories:   ['inc', 'src/launcher', 'version'],
+      cpp_args:              launcher_cpp_args,
       gnu_symbol_visibility: 'hidden',
       win_subsystem:         'windows,6.0',
       install:               true,
@@ -1354,6 +1361,11 @@ if get_option('unit-tests')
   test('game_profile_tests', game_profile_tests)
 
   launcher_test_deps = []
+  launcher_test_cpp_args = ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1']
+  if zlib.found()
+    launcher_test_deps += zlib
+    launcher_test_cpp_args += ['-DFNTECH2_LAUNCHER_HAS_ZLIB=1']
+  endif
   if win32
     launcher_test_deps += [
       cc.find_library('advapi32'),
@@ -1369,7 +1381,7 @@ if get_option('unit-tests')
     launcher_core_src,
     dependencies: launcher_test_deps,
     include_directories: ['inc', 'src/launcher', 'version'],
-    cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    cpp_args: launcher_test_cpp_args,
     install: false,
   )
   test('launcher_core_tests', launcher_core_tests)
@@ -1934,6 +1946,17 @@ if get_option('unit-tests')
   )
   test('gamepad_motion_tests', gamepad_motion_tests)
 
+  if sdl3.found()
+    gamepad_virtual_tests = executable('gamepad_virtual_tests',
+      'tests/gamepad_virtual_tests.c',
+      'src/client/input_policy.c',
+      include_directories: ['inc', 'src', 'version'],
+      dependencies: [sdl3, cc.find_library('m', required: false)],
+      install: false,
+    )
+    test('gamepad_virtual_tests', gamepad_virtual_tests)
+  endif
+
   core_features_deps = [cc.find_library('m', required: false)]
   if win32
     core_features_deps += [
@@ -1953,9 +1976,10 @@ if get_option('unit-tests')
     'src/common/math.c',
     'src/common/mem_budget.c',
     'src/common/q2_expansions.c',
+    'src/common/storage.c',
     'src/shared/shared.c',
     include_directories: ['inc', 'src', 'version'],
-    c_args: common_args + ['-DUSE_CLIENT=1'],
+    c_args: common_args + ['-DUSE_CLIENT=1', '-DFNTECH2_STORAGE_TEST_ONLY=1'],
     cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
     dependencies: core_features_deps,
     install: false,
@@ -1976,6 +2000,7 @@ if get_option('unit-tests')
     rmlui_core_tests = executable('rmlui_core_tests',
       'tests/rmlui_core_tests.cpp',
       'src/client/presets.c',
+      'src/common/aspect.c',
       dependencies: [rmlui_runtime_dep],
       include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
       c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
@@ -1987,6 +2012,7 @@ if get_option('unit-tests')
     rmlui_bench = executable('rmlui_bench',
       'tests/rmlui_bench.cpp',
       'src/client/presets.c',
+      'src/common/aspect.c',
       dependencies: [rmlui_runtime_dep],
       include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
       c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],

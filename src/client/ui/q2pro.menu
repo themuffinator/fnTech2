@@ -139,6 +139,27 @@ begin weapons
     bind "a2k" "use A2K"
 end
 
+begin storage
+    title "Files & Storage"
+    pairs "screenshots path" fs_screenshotPath "System Pictures" system "Game Homedir" homedir
+    pairs "videos path" fs_videoPath "System Videos" system "Game Homedir" homedir
+    action "choose screenshots folder..." pickScreenshotsFolder
+    action "choose videos folder..." pickVideosFolder
+    action "choose cache folder..." pickCacheFolder
+    blank
+    action "open saves folder" openSaveFolder
+    action "open configs folder" openConfigFolder
+    action "open screenshots folder" openScreenshotsFolder
+    action "open videos folder" openVideosFolder
+    action "open demos folder" openDemosFolder
+    action "open logs folder" openLogsFolder
+    action "open crashes folder" openCrashesFolder
+    action "open cache folder" openCacheFolder
+    blank
+    action "show active paths & sizes" paths
+    action "clear regenerable caches" cache_clear
+end
+
 begin options
     //title "Options"
     banner m_banner_options
@@ -151,6 +172,7 @@ begin options
     action "effects setup" pushmenu effects
     action "screen setup" pushmenu screen
     action "download options" pushmenu downloads
+    action "files & storage" pushmenu storage
     action "address book" pushmenu addressbook
     blank
     pairs "menu style" ui_backend Classic classic Modern modern
@@ -301,6 +323,7 @@ begin effects
     toggle "remastered MD5 models" gl_md5_use
     range "MD5 LOD distance" gl_md5_distance 256 4096 256
     toggle "1997 software mode" r_retro_software
+    toggle "retro CRT filter" r_crt
     toggle "screen warping" gl_waterwarp
     toggle "depth of field" r_dof
     toggle "grenade explosions" cl_disable_explosions ~0
@@ -319,6 +342,16 @@ begin crosshair
     range "green channel" ch_green 0 1
     range "blue channel" ch_blue 0 1
     range "alpha channel" ch_alpha 0 1
+    blank
+    values "vector crosshair" cl_crosshair_vector "off (classic)" "cross" "dot" "circle" "T-shape" "bracket"
+    range "vector size" cl_crosshair_size 2 32 1
+    range "vector thickness" cl_crosshair_thickness 1 8 1
+    range "vector gap" cl_crosshair_gap 0 24 1
+    range "vector outline" cl_crosshair_outline 0 3 1
+    pairs "vector color" cl_crosshair_color Green "#38f278" White "#ffffff" Cyan "#38bdf8" Yellow "#facc15" Amber "#f59e0b" Red "#ef4444" Magenta "#e879f9"
+    range "vector alpha" cl_crosshair_alpha 0.1 1.0 0.05
+    toggle "vector health tint" cl_crosshair_health_tint
+    toggle "vector hit pulse" cl_crosshair_hit_pulse
 end
 
 begin chathud
@@ -336,9 +369,23 @@ begin screen
     values "demo bar" scr_demobar no yes verbose
     toggle "auto-record demos" cl_autorecord
     range "HUD opacity" scr_alpha 0 1
+    pairs "HUD aspect anchor" scr_hud_aspect "Auto" auto "4:3" "4:3" "16:9" "16:9" "21:9" "21:9" "Full" full
+    toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
     range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
     toggle "cgame notifications" cl_cgame_notify
+    values "weapon model" cl_gun "hidden" "visible" "always"
+    values "weapon hand" hand "right" "left" "center"
     range "weapon FOV" cl_gunfov 0 110 5
+    range "weapon offset X" cl_gun_x -4 4 0.5
+    range "weapon offset Y" cl_gun_y -4 4 0.5
+    range "weapon offset Z" cl_gun_z -4 4 0.5
+    range "weapon opacity" cl_gunalpha 0.1 1.0 0.1
+    toggle "show FPS" scr_showfps
+    toggle "show frame time" scr_showframetime
+    toggle "show speedometer" scr_showspeed
+    toggle "show level timer" scr_showtimer
+    toggle "show kills & secrets" scr_showkills
+    toggle "timestamped screenshots" r_screenshot_timestamp
     toggle "menu mouse" ui_mouse
     toggle "Discord presence" cl_discord_rpc
     range "console opacity" con_alpha 0 1
@@ -543,6 +590,7 @@ begin input
     toggle "invert mouse Y" m_invert_y
     toggle "auto sens" m_autosens
     pairs "mouse filter" m_filter off 0 "2-sample" 1 "3-sample" 3 "4-sample" 4
+    toggle "presentation late look" in_lateLook
     values "accel style" cl_mouseAccelStyle classic "rate power" "CPI / QL"
     field --numeric --width 8 "classic accel" m_accel
     field --numeric --width 8 "rate accel" cl_mouseAccel
@@ -565,6 +613,9 @@ begin gamepad
     title "Gamepad Setup"
     toggle "enable gamepad" in_gamepad
     gamepaddevice "active controller" in_gamepadIndex
+    toggle "auto multi-pad handover" in_gamepadAutoHandover
+    toggle "pause SP on disconnect" in_gamepadDisconnectPause
+    values "on-screen keyboard" ui_onScreenKeyboard "off" "auto" "always"
     values "stick layout" joy_layout "modern" "southpaw" "legacy" "flick stick"
     range "left deadzone" joy_deadzone_left 0.05 0.50 0.05
     range "right deadzone" joy_deadzone_right 0.05 0.50 0.05

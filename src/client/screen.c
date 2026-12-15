@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/heretic2_client.h"
 #include "client/ui_modern.h"
+#include "common/aspect.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "ufoai/ufoai_bridge.h"
@@ -87,6 +88,30 @@ static cvar_t   *scr_poi_edge_frac;
 static cvar_t   *scr_poi_max_scale;
 
 static cvar_t   *scr_safe_zone;
+static cvar_t   *scr_hud_aspect;
+
+static cvar_t   *cl_crosshair_vector;
+static cvar_t   *cl_crosshair_size;
+static cvar_t   *cl_crosshair_thickness;
+static cvar_t   *cl_crosshair_gap;
+static cvar_t   *cl_crosshair_outline;
+static cvar_t   *cl_crosshair_color;
+static cvar_t   *cl_crosshair_alpha;
+static cvar_t   *cl_crosshair_health_tint;
+static cvar_t   *cl_crosshair_hit_pulse;
+
+static cvar_t   *scr_showfps;
+static cvar_t   *scr_showframetime;
+static cvar_t   *scr_showspeed;
+static cvar_t   *scr_showtimer;
+static cvar_t   *scr_showkills;
+
+static vrect_t   scr_active_hud_rect;
+static float     scr_smooth_frametime = 0.016f;
+static int       scr_cached_kills = -1;
+static int       scr_cached_kills_total = -1;
+static int       scr_cached_secrets = -1;
+static int       scr_cached_secrets_total = -1;
 
 // nb: this is dumb but C doesn't allow
 // `(T) { }` to count as a constant
@@ -113,19 +138,74 @@ SCR_DrawStringStretch
 int SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen,
                           const char *s, color_t color, qhandle_t font)
 {
-    size_t len = strlen(s);
+    if (!s || !*s || maxlen == 0)
+        return x;
 
-    if (len > maxlen) {
-        len = maxlen;
-    }
+    size_t visible_len = Aspect_VisibleStringLength(s, maxlen);
 
     if ((flags & UI_CENTER) == UI_CENTER) {
-        x -= (len * CONCHAR_WIDTH * scale) / 2;
+        x -= (int)(visible_len * CONCHAR_WIDTH * scale) / 2;
     } else if (flags & UI_RIGHT) {
-        x -= len * CONCHAR_WIDTH * scale;
+        x -= (int)(visible_len * CONCHAR_WIDTH * scale);
     }
 
-    return R_DrawStringStretch(x, y, scale, flags, maxlen, s, color, font);
+    /* Fast path when no ^ color escapes are present */
+    bool has_caret = false;
+    for (size_t i = 0; i < maxlen && s[i]; ++i) {
+        if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
+            char next = s[i + 1];
+            if ((next >= '0' && next <= '9') || next == '^') {
+                has_caret = true;
+                break;
+            }
+        }
+    }
+    if (!has_caret) {
+        return R_DrawStringStretch(x, y, scale, flags, maxlen, s, color, font);
+    }
+
+    int cur_x = x;
+    int cur_flags = flags & ~(UI_LEFT | UI_RIGHT);
+    color_t cur_color = color;
+    size_t i = 0;
+    size_t span_start = 0;
+
+    while (i < maxlen && s[i]) {
+        if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
+            char next = s[i + 1];
+            uint8_t rgb[3];
+            if (next == '^') {
+                if (i > span_start) {
+                    cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags,
+                                                i - span_start, s + span_start, cur_color, font);
+                }
+                cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags, 1, "^", cur_color, font);
+                i += 2;
+                span_start = i;
+                continue;
+            }
+            if (Aspect_ColorCodePalette(next, rgb)) {
+                if (i > span_start) {
+                    cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags,
+                                                i - span_start, s + span_start, cur_color, font);
+                }
+                if (!(flags & UI_IGNORECOLOR)) {
+                    cur_color = COLOR_RGBA(rgb[0], rgb[1], rgb[2], color.a);
+                    cur_flags &= ~(UI_ALTCOLOR | UI_XORCOLOR);
+                }
+                i += 2;
+                span_start = i;
+                continue;
+            }
+        }
+        i++;
+    }
+
+    if (i > span_start) {
+        cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags,
+                                    i - span_start, s + span_start, cur_color, font);
+    }
+    return cur_x;
 }
 
 
@@ -1111,9 +1191,10 @@ static void SCR_DrawChatHUD(color_t base_color)
         flags = 0;
 
     if (x < 0) {
-        x += scr.hud_width + 1;
+        x += scr_active_hud_rect.x + scr_active_hud_rect.width + 1;
         flags |= UI_RIGHT;
     } else {
+        x += scr_active_hud_rect.x;
         flags |= UI_LEFT;
     }
 
@@ -2006,6 +2087,23 @@ void SCR_Init(void)
     scr_poi_edge_frac = Cvar_Get("scr_poi_edge_frac", "0.15", 0);
     scr_poi_max_scale = Cvar_Get("scr_poi_max_scale", "1.0", 0);
     scr_safe_zone = Cvar_Get("scr_safe_zone", "0.02", 0);
+    scr_hud_aspect = Cvar_Get("scr_hud_aspect", "auto", CVAR_ARCHIVE);
+
+    cl_crosshair_vector = Cvar_Get("cl_crosshair_vector", "0", CVAR_ARCHIVE);
+    cl_crosshair_size = Cvar_Get("cl_crosshair_size", "8", CVAR_ARCHIVE);
+    cl_crosshair_thickness = Cvar_Get("cl_crosshair_thickness", "2", CVAR_ARCHIVE);
+    cl_crosshair_gap = Cvar_Get("cl_crosshair_gap", "4", CVAR_ARCHIVE);
+    cl_crosshair_outline = Cvar_Get("cl_crosshair_outline", "1", CVAR_ARCHIVE);
+    cl_crosshair_color = Cvar_Get("cl_crosshair_color", "#38f278", CVAR_ARCHIVE);
+    cl_crosshair_alpha = Cvar_Get("cl_crosshair_alpha", "0.95", CVAR_ARCHIVE);
+    cl_crosshair_health_tint = Cvar_Get("cl_crosshair_health_tint", "0", CVAR_ARCHIVE);
+    cl_crosshair_hit_pulse = Cvar_Get("cl_crosshair_hit_pulse", "1", CVAR_ARCHIVE);
+
+    scr_showfps = Cvar_Get("scr_showfps", "0", CVAR_ARCHIVE);
+    scr_showframetime = Cvar_Get("scr_showframetime", "0", CVAR_ARCHIVE);
+    scr_showspeed = Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
+    scr_showtimer = Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
+    scr_showkills = Cvar_Get("scr_showkills", "0", CVAR_ARCHIVE);
 
     Cmd_Register(scr_cmds);
 
@@ -2722,6 +2820,176 @@ static void SCR_DrawBlendoHUD(color_t base_color)
     }
 }
 
+static void SCR_DrawVectorBarSDF(float x, float y, float w, float h,
+                                 float radius, float outline_px,
+                                 uint32_t fill_rgba, uint32_t outline_rgba)
+{
+    if (w <= 0.5f || h <= 0.5f)
+        return;
+    r_ui_sdf_panel_t p;
+    memset(&p, 0, sizeof(p));
+    if (outline_px > 0.0f) {
+        p.x = x - outline_px;
+        p.y = y - outline_px;
+        p.w = w + outline_px * 2.0f;
+        p.h = h + outline_px * 2.0f;
+        p.radius = radius + outline_px * 0.5f;
+        p.border_width = outline_px;
+        p.fill_rgba = fill_rgba;
+        p.border_rgba = outline_rgba;
+    } else {
+        p.x = x;
+        p.y = y;
+        p.w = w;
+        p.h = h;
+        p.radius = radius;
+        p.border_width = 0.0f;
+        p.fill_rgba = fill_rgba;
+    }
+    R_UI_DrawRoundedRectSDF(&p, NULL);
+}
+
+static inline bool SCR_IsQ1Family(void)
+{
+    return Com_GameIsQ1() || Com_GameIsQ1RE() || Com_GameIsQW() || Com_GameIsHexen2Family();
+}
+
+bool SCR_DrawVectorCrosshair(color_t base_color)
+{
+    if (!cl_crosshair_vector || cl_crosshair_vector->integer <= 0)
+        return false;
+
+    int style = Q_clip(cl_crosshair_vector->integer, 1, 5);
+    float inv_scale = (scr.hud_scale > 0.001f) ? (1.0f / scr.hud_scale) : 1.0f;
+
+    float cx = (float)r_config.width * 0.5f + (float)ch_x->integer * inv_scale;
+    float cy = (float)r_config.height * 0.5f + (float)ch_y->integer * inv_scale;
+
+    float size = Q_clipf(cl_crosshair_size ? cl_crosshair_size->value : 8.0f, 2.0f, 48.0f) * inv_scale;
+    float thick = Q_clipf(cl_crosshair_thickness ? cl_crosshair_thickness->value : 2.0f, 1.0f, 12.0f) * inv_scale;
+    float gap = Q_clipf(cl_crosshair_gap ? cl_crosshair_gap->value : 4.0f, 0.0f, 36.0f) * inv_scale;
+    float outline = Q_clipf(cl_crosshair_outline ? cl_crosshair_outline->value : 1.0f, 0.0f, 4.0f) * inv_scale;
+    float alpha = Q_clipf(cl_crosshair_alpha ? cl_crosshair_alpha->value : 0.95f, 0.05f, 1.0f) * (base_color.a / 255.0f);
+
+    color_t col = COLOR_RGBA(56, 242, 120, 255);
+    if (cl_crosshair_color && cl_crosshair_color->string[0]) {
+        color_t parsed;
+        if (SCR_ParseColor(cl_crosshair_color->string, &parsed))
+            col = parsed;
+    }
+
+    if (cl_crosshair_health_tint && cl_crosshair_health_tint->integer) {
+        int hp = SCR_IsQ1Family() ? q1_cl.stats[Q1_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH];
+        if (hp > 0) {
+            float t = Q_clipf((float)hp / 100.0f, 0.0f, 1.0f);
+            if (t >= 0.5f) {
+                float u = (t - 0.5f) * 2.0f;
+                col.r = (uint8_t)Q_rint(245.0f + (56.0f - 245.0f) * u);
+                col.g = (uint8_t)Q_rint(200.0f + (242.0f - 200.0f) * u);
+                col.b = (uint8_t)Q_rint(48.0f + (120.0f - 48.0f) * u);
+            } else {
+                float u = t * 2.0f;
+                col.r = (uint8_t)Q_rint(239.0f + (245.0f - 239.0f) * u);
+                col.g = (uint8_t)Q_rint(56.0f + (200.0f - 56.0f) * u);
+                col.b = (uint8_t)Q_rint(56.0f + (48.0f - 56.0f) * u);
+            }
+        }
+    }
+
+    float hit_pulse = 0.0f;
+    if (cl_crosshair_hit_pulse && cl_crosshair_hit_pulse->integer &&
+        cl.hit_marker_count > 0 && scr_hit_marker_time && scr_hit_marker_time->integer > 0) {
+        unsigned elapsed = cls.realtime - cl.hit_marker_time;
+        if (elapsed < (unsigned)scr_hit_marker_time->integer) {
+            hit_pulse = 1.0f - ((float)elapsed / (float)scr_hit_marker_time->integer);
+            gap += hit_pulse * 4.0f * inv_scale;
+            col.r = (uint8_t)min(255, (int)Q_rint(col.r + (255.0f - col.r) * hit_pulse * 0.7f));
+            col.g = (uint8_t)Q_rint(col.g + (165.0f - col.g) * hit_pulse * 0.7f);
+            col.b = (uint8_t)Q_rint(col.b * (1.0f - hit_pulse * 0.7f));
+        }
+    }
+
+    col.a = (uint8_t)Q_clip((int)Q_rint(alpha * 255.0f), 0, 255);
+    uint32_t fill_rgba = col.u32;
+    uint32_t out_rgba = COLOR_RGBA(8, 12, 16, (uint8_t)Q_clip((int)Q_rint(alpha * 225.0f), 0, 255)).u32;
+    float r_bar = min(thick * 0.35f, 1.5f);
+
+    switch (style) {
+    case 1: /* Cross */
+        SCR_DrawVectorBarSDF(cx - gap - size, cy - thick * 0.5f, size, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(cx + gap,        cy - thick * 0.5f, size, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(cx - thick * 0.5f, cy - gap - size, thick, size, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(cx - thick * 0.5f, cy + gap,        thick, size, r_bar, outline, fill_rgba, out_rgba);
+        break;
+    case 2: /* Dot */ {
+        float d = max(thick * 2.0f, size * 0.6f);
+        SCR_DrawVectorBarSDF(cx - d * 0.5f, cy - d * 0.5f, d, d, d * 0.5f, outline, fill_rgba, out_rgba);
+        break;
+    }
+    case 3: /* Circle ring + center dot */ {
+        float radius = max(gap + size * 0.5f, thick * 2.5f);
+        if (outline > 0.0f) {
+            r_ui_sdf_panel_t ro;
+            memset(&ro, 0, sizeof(ro));
+            ro.x = cx - radius - outline;
+            ro.y = cy - radius - outline;
+            ro.w = (radius + outline) * 2.0f;
+            ro.h = (radius + outline) * 2.0f;
+            ro.radius = radius + outline;
+            ro.border_width = thick + outline * 2.0f;
+            ro.fill_rgba = 0u;
+            ro.border_rgba = out_rgba;
+            R_UI_DrawRoundedRectSDF(&ro, NULL);
+        }
+        r_ui_sdf_panel_t ring;
+        memset(&ring, 0, sizeof(ring));
+        ring.x = cx - radius;
+        ring.y = cy - radius;
+        ring.w = radius * 2.0f;
+        ring.h = radius * 2.0f;
+        ring.radius = radius;
+        ring.border_width = thick;
+        ring.fill_rgba = 0u;
+        ring.border_rgba = fill_rgba;
+        R_UI_DrawRoundedRectSDF(&ring, NULL);
+        float d = max(thick * 1.25f, 2.0f * inv_scale);
+        SCR_DrawVectorBarSDF(cx - d * 0.5f, cy - d * 0.5f, d, d, d * 0.5f, outline * 0.7f, fill_rgba, out_rgba);
+        break;
+    }
+    case 4: /* T-shape (left, right, bottom) */
+        SCR_DrawVectorBarSDF(cx - gap - size, cy - thick * 0.5f, size, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(cx + gap,        cy - thick * 0.5f, size, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(cx - thick * 0.5f, cy + gap,        thick, size, r_bar, outline, fill_rgba, out_rgba);
+        break;
+    case 5: /* Bracket [ . ] */ {
+        float bw = max(size * 0.45f, thick * 2.0f);
+        float bh = max(size * 1.5f, thick * 4.0f);
+        float lx = cx - gap - bw;
+        float rx = cx + gap;
+        float ty = cy - bh * 0.5f;
+        float by = cy + bh * 0.5f - thick;
+        /* Left bracket */
+        SCR_DrawVectorBarSDF(lx, ty, thick, bh, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(lx, ty, bw, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(lx, by, bw, thick, r_bar, outline, fill_rgba, out_rgba);
+        /* Right bracket */
+        SCR_DrawVectorBarSDF(rx + bw - thick, ty, thick, bh, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(rx, ty, bw, thick, r_bar, outline, fill_rgba, out_rgba);
+        SCR_DrawVectorBarSDF(rx, by, bw, thick, r_bar, outline, fill_rgba, out_rgba);
+        /* Center dot */
+        float d = max(thick * 1.25f, 2.0f * inv_scale);
+        SCR_DrawVectorBarSDF(cx - d * 0.5f, cy - d * 0.5f, d, d, d * 0.5f, outline * 0.7f, fill_rgba, out_rgba);
+        break;
+    }
+    default:
+        break;
+    }
+
+    /* Restore logical HUD scale after physical-pixel SDF rendering */
+    R_SetScale(scr.hud_scale);
+    return true;
+}
+
 static void SCR_DrawCrosshair(color_t base_color)
 {
     int x, y;
@@ -2782,7 +3050,7 @@ static void SCR_DrawCrosshair(color_t base_color)
     color_t crosshair_color = scr.crosshair_color;
     crosshair_color.a = (crosshair_color.a * base_color.a) / 255;
 
-    if (scr.crosshair_pic) {
+    if (!SCR_DrawVectorCrosshair(base_color) && scr.crosshair_pic) {
         R_DrawStretchPic(x + ch_x->integer,
                          y + ch_y->integer,
                          scr.crosshair_width,
@@ -2794,6 +3062,141 @@ static void SCR_DrawCrosshair(color_t base_color)
     SCR_DrawHitMarker(crosshair_color);
 
     SCR_DrawDamageDisplays(crosshair_color);
+}
+
+static char      scr_cached_kills_map[MAX_QPATH];
+
+static void SCR_UpdateCachedKillsFromLayout(void)
+{
+    if (strcmp(scr_cached_kills_map, cl.mapname) != 0) {
+        Q_strlcpy(scr_cached_kills_map, cl.mapname, sizeof(scr_cached_kills_map));
+        scr_cached_kills = -1;
+        scr_cached_kills_total = -1;
+        scr_cached_secrets = -1;
+        scr_cached_secrets_total = -1;
+    }
+    if (!cl.cgame_data.layout[0])
+        return;
+    const char *p = cl.cgame_data.layout;
+    while ((p = strstr(p, "Monsters")) != NULL) {
+        const char *slash = strchr(p, '/');
+        if (slash && (slash - p) < 48) {
+            const char *d = slash - 1;
+            while (d > p && *d >= '0' && *d <= '9') d--;
+            if (d + 1 < slash) {
+                scr_cached_kills = atoi(d + 1);
+                scr_cached_kills_total = atoi(slash + 1);
+            }
+        }
+        p += 8;
+    }
+    p = cl.cgame_data.layout;
+    while ((p = strstr(p, "Secrets")) != NULL) {
+        const char *slash = strchr(p, '/');
+        if (slash && (slash - p) < 48) {
+            const char *d = slash - 1;
+            while (d > p && *d >= '0' && *d <= '9') d--;
+            if (d + 1 < slash) {
+                scr_cached_secrets = atoi(d + 1);
+                scr_cached_secrets_total = atoi(slash + 1);
+            }
+        }
+        p += 7;
+    }
+}
+
+static void SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
+{
+    bool show_fps = scr_showfps && scr_showfps->integer;
+    bool show_ft  = scr_showframetime && scr_showframetime->integer;
+    bool show_spd = scr_showspeed && scr_showspeed->integer;
+    bool show_tmr = scr_showtimer && scr_showtimer->integer;
+    bool show_ks  = scr_showkills && scr_showkills->integer;
+    if (!show_fps && !show_ft && !show_spd && !show_tmr && !show_ks)
+        return;
+
+    if (cls.frametime > 0.0001f && cls.frametime < 1.0f) {
+        scr_smooth_frametime = scr_smooth_frametime * 0.9f + cls.frametime * 0.1f;
+    }
+
+    char lines[6][64];
+    int count = 0;
+
+    if (show_fps || show_ft) {
+        float ft_ms = scr_smooth_frametime * 1000.0f;
+        int fps = (scr_smooth_frametime > 0.0001f) ? Q_rint(1.0f / scr_smooth_frametime) : 0;
+        if (show_fps && show_ft)
+            Q_snprintf(lines[count++], sizeof(lines[0]), "^3%4d FPS  ^9%.1f ms", fps, ft_ms);
+        else if (show_fps)
+            Q_snprintf(lines[count++], sizeof(lines[0]), "^3%4d FPS", fps);
+        else
+            Q_snprintf(lines[count++], sizeof(lines[0]), "^5%.2f ms", ft_ms);
+    }
+
+    if (show_spd) {
+        float vx = SCR_IsQ1Family() ? q1_cl.velocity[0] : cl.predicted_velocity[0];
+        float vy = SCR_IsQ1Family() ? q1_cl.velocity[1] : cl.predicted_velocity[1];
+        int ups = Q_rint(sqrtf(vx * vx + vy * vy));
+        Q_snprintf(lines[count++], sizeof(lines[0]), "^5%4d ups", ups);
+    }
+
+    if (show_tmr) {
+        unsigned ms = SCR_IsQ1Family() ? (unsigned)max(0.0, q1_cl.time * 1000.0) : (unsigned)cl.time;
+        unsigned total_tenths = ms / 100u;
+        unsigned mins = total_tenths / 600u;
+        unsigned secs = (total_tenths / 10u) % 60u;
+        unsigned tenths = total_tenths % 10u;
+        Q_snprintf(lines[count++], sizeof(lines[0]), "^7%02u:%02u.%u", mins, secs, tenths);
+    }
+
+    if (show_ks) {
+        if (SCR_IsQ1Family()) {
+            Q_snprintf(lines[count++], sizeof(lines[0]), "^2K:%d/%d  ^3S:%d/%d",
+                       q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
+                       q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS]);
+        } else {
+            SCR_UpdateCachedKillsFromLayout();
+            if (scr_cached_kills_total >= 0 || scr_cached_secrets_total >= 0) {
+                Q_snprintf(lines[count++], sizeof(lines[0]), "^2K:%d/%d  ^3S:%d/%d",
+                           max(0, scr_cached_kills), max(0, scr_cached_kills_total),
+                           max(0, scr_cached_secrets), max(0, scr_cached_secrets_total));
+            } else {
+                Q_snprintf(lines[count++], sizeof(lines[0]), "^2K:%d  ^3S:--",
+                           cl.frame.ps.stats[STAT_FRAGS]);
+            }
+        }
+    }
+
+    if (count == 0)
+        return;
+
+    int max_vis = 0;
+    for (int i = 0; i < count; ++i) {
+        int vis = (int)Aspect_VisibleStringLength(lines[i], sizeof(lines[i]));
+        if (vis > max_vis)
+            max_vis = vis;
+    }
+
+    int pad_x = 6;
+    int pad_y = 4;
+    int line_h = CONCHAR_HEIGHT + 2;
+    int box_w = max_vis * CONCHAR_WIDTH + pad_x * 2 + 2;
+    int box_h = count * line_h + pad_y * 2 - 2;
+    int margin = 8;
+    int rx = hud_rect->x + hud_rect->width - margin;
+    int box_x = max(hud_rect->x + margin, rx - box_w);
+    int box_y = hud_rect->y + margin;
+
+    float a = base_color.a / 255.0f;
+    color_t bg = COLOR_RGBA(10, 14, 20, (int)Q_rint(176.0f * a));
+    color_t accent = COLOR_RGBA(245, 158, 11, (int)Q_rint(220.0f * a));
+    R_DrawFill32(box_x, box_y, box_w, box_h, bg);
+    R_DrawFill32(box_x + box_w - 2, box_y, 2, box_h, accent);
+
+    for (int i = 0; i < count; ++i) {
+        SCR_DrawString(box_x + box_w - 2 - pad_x, box_y + pad_y + i * line_h,
+                       UI_RIGHT | UI_DROPSHADOW, base_color, lines[i]);
+    }
 }
 
 static void SCR_DrawNowPlaying(color_t base_color)
@@ -2823,11 +3226,11 @@ static void SCR_DrawNowPlaying(color_t base_color)
     int box_w = text_w + pad_x * 2 + 3;
     int box_h = CONCHAR_HEIGHT + pad_y * 2;
     int margin = 8;
-    int box_x = scr.hud_width - box_w - margin;
+    int box_x = scr_active_hud_rect.x + scr_active_hud_rect.width - box_w - margin;
     int box_y = margin;
 
-    if (box_x < margin)
-        box_x = margin;
+    if (box_x < scr_active_hud_rect.x + margin)
+        box_x = scr_active_hud_rect.x + margin;
 
     float a = toast_alpha * (base_color.a / 255.0f);
     color_t bg = COLOR_RGBA(12, 16, 22, (int)Q_rint(196.0f * a));
@@ -2851,7 +3254,7 @@ static void SCR_DrawSubtitles(color_t base_color)
     int pad_x = 10;
     int pad_y = 4;
     int line_gap = 3;
-    int max_chars = (scr.hud_width - 48) / CONCHAR_WIDTH;
+    int max_chars = (scr_active_hud_rect.width - 48) / CONCHAR_WIDTH;
     if (max_chars < 24) max_chars = 24;
     if (max_chars > 72) max_chars = 72;
 
@@ -2912,6 +3315,13 @@ static void SCR_Draw2D(void)
 
     scr.hud_height = Q_rint(scr.hud_height * scr.hud_scale);
     scr.hud_width = Q_rint(scr.hud_width * scr.hud_scale);
+
+    aspect_crop_rect_t hud_aspect = Aspect_CalcHudViewportRect(
+        scr.hud_width, scr.hud_height, scr_hud_aspect ? scr_hud_aspect->string : "auto");
+    scr_active_hud_rect.x = hud_aspect.x;
+    scr_active_hud_rect.y = hud_aspect.y;
+    scr_active_hud_rect.width = hud_aspect.width;
+    scr_active_hud_rect.height = hud_aspect.height;
     
     // the rest of 2D elements share common alpha
     color_t color = COLOR_SETA_F(COLOR_WHITE, Cvar_ClampValue(scr_alpha, 0, 1));
@@ -2936,11 +3346,13 @@ static void SCR_Draw2D(void)
     R_SetScale(scr.hud_scale);
     if (!modern_hud) {
         float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
-        vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
-        vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
+        vrect_t hud_rect = scr_active_hud_rect;
+        vrect_t hud_safe = {Q_rint(hud_rect.width * safe_zone), Q_rint(hud_rect.height * safe_zone)};
         if (cgame && cgame->DrawHUD)
             cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
     }
+
+    SCR_DrawTelemetry(&scr_active_hud_rect, color);
 
     CL_Carousel_Draw();
 

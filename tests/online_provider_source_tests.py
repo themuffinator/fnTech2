@@ -106,3 +106,25 @@ def test_online_init_runs_after_profile_and_fs_and_scopes_to_rerelease_profiles(
     assert "Com_Printf(" not in online_c
     assert "Com_WPrintf(" not in online_c
     assert "Com_EPrintf(" not in online_c
+
+
+def test_release_packager_rejects_proprietary_and_optional_bridge_libs() -> None:
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import package_release
+
+    forbidden_samples = [
+        "steam_api64.dll",
+        "libsteam_api.so",
+        "PlayFabMultiplayerWin.dll",
+        "PartyWin.dll",
+        "PartyXboxLive.dll",
+        "win64/fntech2_platform64.dll",
+        "win32/fntech2_online.dll",
+        "libfntech2_platform.so",
+        "libfntech2_online.dylib",
+    ]
+    for sample in forbidden_samples:
+        violations = package_release.audit_entry_name(sample)
+        assert violations, f"package_release.audit_entry_name failed to reject {sample!r}"
+

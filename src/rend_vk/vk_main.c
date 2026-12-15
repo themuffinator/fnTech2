@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
+#include "common/storage.h"
 #include "common/utils.h"
 #include "format/daikatana.h"
 #include "format/pcx.h"
@@ -108,6 +109,7 @@ static cvar_t *vk_screenshot_format;
 static cvar_t *vk_screenshot_quality;
 static cvar_t *vk_screenshot_compression;
 static cvar_t *vk_screenshot_template;
+static cvar_t *vk_screenshot_timestamp;
 static cvar_t *vk_resolutionscale;
 static cvar_t *vk_resolutionscale_aggressive;
 static cvar_t *vk_resolutionscale_filter;
@@ -1823,6 +1825,9 @@ static bool VK_CreateDevice(void)
 
 static bool VK_BuildPipelineCachePath(char *out, size_t out_size)
 {
+    if (FS_Storage_BuildCacheFilePath("vk_pipeline_cache.bin", out, out_size)) {
+        return true;
+    }
     const char *dir = (*fs_gamedir) ? fs_gamedir : NULL;
     if (!dir) {
         cvar_t *homedir = Cvar_FindVar("homedir");
@@ -5410,10 +5415,18 @@ static bool VK_FormatScreenshotPath(char *buffer, size_t size,
             Com_EPrintf("Screenshot path too long.\n");
             return false;
         }
-    } else if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir,
-                          name, extension) >= size) {
-        Com_EPrintf("Screenshot path too long.\n");
-        return false;
+    } else {
+        char sdir[MAX_OSPATH];
+        if (FS_Storage_GetScreenshotDir(sdir, sizeof(sdir))) {
+            if (Q_snprintf(buffer, size, "%s/%s%s", sdir, name, extension) >= size) {
+                Com_EPrintf("Screenshot path too long.\n");
+                return false;
+            }
+        } else if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir,
+                              name, extension) >= size) {
+            Com_EPrintf("Screenshot path too long.\n");
+            return false;
+        }
     }
     return true;
 }
@@ -5453,6 +5466,55 @@ static void VK_RequestScreenshot(const char *custom_name,
                                      sizeof(vk_screenshot_path),
                                      name, extension)) {
             return;
+        }
+    } else if (vk_screenshot_timestamp && vk_screenshot_timestamp->integer) {
+        time_t now = time(NULL);
+        struct tm *tm_now = localtime(&now);
+        const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+        const char *prof_key = (prof && prof->key) ? prof->key : "fntech2";
+        const char *map_name = FS_Storage_GetActiveMapName();
+        if (!map_name || !map_name[0])
+            map_name = Cvar_VariableString("mapname");
+        char base[MAX_OSPATH];
+        if (tm_now && FS_Storage_FormatAutoScreenshotBase(
+                base, sizeof(base), prof_key, map_name,
+                tm_now->tm_year + 1900, tm_now->tm_mon + 1, tm_now->tm_mday,
+                tm_now->tm_hour, tm_now->tm_min, tm_now->tm_sec)) {
+            bool found_slot = false;
+            if (VK_FormatScreenshotPath(vk_screenshot_path, sizeof(vk_screenshot_path),
+                                        base, extension) &&
+                !VK_ScreenshotPathExists(vk_screenshot_path)) {
+                found_slot = true;
+            } else {
+                for (int idx = 1; idx < 100; idx++) {
+                    char candidate_name[MAX_OSPATH];
+                    if (Q_snprintf(candidate_name, sizeof(candidate_name),
+                                   "%s_%02d", base, idx) >= sizeof(candidate_name)) {
+                        Com_EPrintf("Screenshot name too long.\n");
+                        return;
+                    }
+                    if (!VK_FormatScreenshotPath(vk_screenshot_path,
+                                                 sizeof(vk_screenshot_path),
+                                                 candidate_name, extension)) {
+                        return;
+                    }
+                    if (!VK_ScreenshotPathExists(vk_screenshot_path)) {
+                        found_slot = true;
+                        break;
+                    }
+                }
+            }
+            if (!found_slot) {
+                Com_EPrintf("Couldn't create screenshot: out of slots\n");
+                return;
+            }
+        } else {
+            Q_snprintf(name, sizeof(name), "fntech2_%llu", (unsigned long long)now);
+            if (!VK_FormatScreenshotPath(vk_screenshot_path,
+                                         sizeof(vk_screenshot_path),
+                                         name, extension)) {
+                return;
+            }
         }
     } else if (vk_screenshot_template && vk_screenshot_template->string[0]) {
         char tmpl[MAX_OSPATH];
@@ -7735,6 +7797,9 @@ static bool VK_R_Init(bool total)
     if (!vk_screenshot_template) {
         vk_screenshot_template = Cvar_Get("r_screenshot_template", "quakeXXX", 0);
     }
+    if (!vk_screenshot_timestamp) {
+        vk_screenshot_timestamp = Cvar_Get("r_screenshot_timestamp", "1", CVAR_ARCHIVE);
+    }
 
     /* REND-09: Scene-referred linear HDR & display color management */
     if (!vk_r_colorPipeline) {
@@ -8771,6 +8836,29 @@ static void VK_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                        tx, ty, transform_4x4, texture, blend, scissor_px);
 }
 
+static void VK_R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
+                                       const clipRect_t *scissor_px)
+{
+    VK_UI_DrawRoundedRectSDF(panel, scissor_px);
+}
+
+static uint32_t VK_R_UI_PushLayer(const clipRect_t *scissor_px)
+{
+    return VK_UI_PushLayer(scissor_px);
+}
+
+static void VK_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                                   r_ui_blend_t blend, float opacity,
+                                   const clipRect_t *scissor_px)
+{
+    VK_UI_CompositeLayer(src_layer, dst_layer, blend, opacity, scissor_px);
+}
+
+static void VK_R_UI_PopLayer(void)
+{
+    VK_UI_PopLayer();
+}
+
 static void VK_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
 {
     VK_Mesh3D_BeginView(view);
@@ -9184,6 +9272,10 @@ static const refexport_t vk_ref_export = {
     .UI_RenderGeometry = VK_R_UI_RenderGeometry,
     .UI_ReleaseGeometry = VK_R_UI_ReleaseGeometry,
     .UI_DrawGeometry = VK_R_UI_DrawGeometry,
+    .UI_DrawRoundedRectSDF = VK_R_UI_DrawRoundedRectSDF,
+    .UI_PushLayer = VK_R_UI_PushLayer,
+    .UI_CompositeLayer = VK_R_UI_CompositeLayer,
+    .UI_PopLayer = VK_R_UI_PopLayer,
     .Mesh3D_BeginView = VK_R_Mesh3D_BeginView,
     .Mesh3D_Compile = VK_R_Mesh3D_Compile,
     .Mesh3D_DrawCompiled = VK_R_Mesh3D_DrawCompiled,

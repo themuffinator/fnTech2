@@ -2277,6 +2277,12 @@ void CL_CalcViewValues(void)
         LerpAngles(ops->viewangles, ps->viewangles, lerp, cl.refdef.viewangles);
     }
 
+    // Opt-in presentation-only late look (in_lateLook 1, default 0): updates drawn
+    // camera and viewmodel without modifying authoritative cl.viewangles or usercmd_t.
+    IN_LateLook_ApplyToView(cl.refdef.viewangles,
+                            ps->pmove.delta_angles[PITCH],
+                            !cls.demo.playback && !sv_paused->integer && ps->pmove.pm_type < PM_DEAD);
+
     if (cl.csr.extended) {
         lerp_screen_blend(ops->screen_blend, ps->screen_blend, cl.lerpfrac, cl.refdef.screen_blend);
         lerp_screen_blend(ops->damage_blend, ps->damage_blend, cl.lerpfrac, cl.refdef.damage_blend);

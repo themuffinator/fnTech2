@@ -102,6 +102,27 @@ typedef struct {
 } vk_ui_image_t;
 
 typedef struct {
+    float rect[4];
+    float params[4];
+    uint32_t colors[4];
+} vk_ui_sdf_pc_t;
+
+typedef struct {
+    vk_ui_sdf_pc_t pc;
+} vk_ui_sdf_cmd_t;
+
+typedef struct {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkFramebuffer fb;
+    VkDescriptorSet descriptor_set;
+    uint32_t width;
+    uint32_t height;
+    bool active;
+} vk_ui_layer_target_t;
+
+typedef struct {
     uint32_t first_index;
     uint32_t index_count;
     VkDescriptorSet descriptor_set;
@@ -109,7 +130,9 @@ typedef struct {
     uint32_t showtris_first_vertex;
     uint32_t showtris_vertex_count;
     uint32_t mesh3d_cmd_plus1;
+    uint32_t sdf_cmd_plus1;
     uint8_t blend_mode;
+    uint8_t layer_id;
 } vk_ui_draw_t;
 
 typedef struct {
@@ -214,14 +237,33 @@ typedef struct {
     VkDescriptorSetLayout descriptor_set_layout;
     VkDescriptorPool descriptor_pool;
     VkPipelineLayout pipeline_layout;
+    VkPipelineLayout sdf_pipeline_layout;
     VkPipeline pipeline;
     VkPipeline premul_pipeline;
     VkPipeline add_pipeline;
     VkPipeline showtris_pipeline;
+    VkPipeline sdf_pipeline;
     VkPipeline scene_pipeline;
     VkPipeline scene_premul_pipeline;
     VkPipeline scene_add_pipeline;
     VkPipeline scene_showtris_pipeline;
+    VkPipeline scene_sdf_pipeline;
+
+    /* Lazy bounded <= 4 offscreen RGBA8 layer target pool (UXLN-06) */
+    VkRenderPass layer_render_pass;
+    VkPipeline layer_pipeline;
+    VkPipeline layer_premul_pipeline;
+    VkPipeline layer_add_pipeline;
+    VkPipeline layer_sdf_pipeline;
+    vk_ui_layer_target_t layers[R_UI_MAX_OFFSCREEN_LAYERS];
+    uint8_t layer_stack[R_UI_MAX_OFFSCREEN_LAYERS];
+    int layer_sp;
+    uint8_t current_layer_id;
+    uint8_t layer_used_mask;
+
+    vk_ui_sdf_cmd_t *sdf_cmds;
+    uint32_t sdf_cmd_count;
+    uint32_t sdf_cmd_capacity;
 
     vk_ui_geom_slot_t *geoms;
     uint32_t geom_capacity;
@@ -5180,6 +5222,8 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
         if (!prev->mesh3d_cmd_plus1 &&
+            !prev->sdf_cmd_plus1 &&
+            prev->layer_id == vk_ui.current_layer_id &&
             prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
@@ -5200,7 +5244,9 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
     draw->mesh3d_cmd_plus1 = 0;
+    draw->sdf_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
+    draw->layer_id = vk_ui.current_layer_id;
 
     return true;
 }
@@ -5275,7 +5321,9 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
     draw->mesh3d_cmd_plus1 = 0;
+    draw->sdf_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
+    draw->layer_id = vk_ui.current_layer_id;
 
     return true;
 }
@@ -5403,6 +5451,8 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
         if (!prev->mesh3d_cmd_plus1 &&
+            !prev->sdf_cmd_plus1 &&
+            prev->layer_id == vk_ui.current_layer_id &&
             prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
@@ -5423,7 +5473,9 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
     draw->mesh3d_cmd_plus1 = 0;
+    draw->sdf_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
+    draw->layer_id = vk_ui.current_layer_id;
 
     return true;
 }
@@ -5558,6 +5610,24 @@ bool VK_UI_Init(vk_context_t *ctx)
         goto fail;
     }
 
+    VkPushConstantRange sdf_pc_range = {
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        .offset = 0,
+        .size = sizeof(vk_ui_sdf_pc_t),
+    };
+    VkPipelineLayoutCreateInfo sdf_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 0,
+        .pSetLayouts = NULL,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &sdf_pc_range,
+    };
+    if (!VK_UI_Check(vkCreatePipelineLayout(ctx->device, &sdf_layout_info, NULL,
+                                            &vk_ui.sdf_pipeline_layout),
+                     "vkCreatePipelineLayout(sdf)")) {
+        goto fail;
+    }
+
     if (!VK_Mesh3D_Init(ctx)) {
         goto fail;
     }
@@ -5570,6 +5640,183 @@ fail:
     return false;
 }
 
+static void VK_UI_DestroyLayerPool(void)
+{
+    if (!vk_ui.ctx || !vk_ui.ctx->device)
+        return;
+    VkDevice dev = vk_ui.ctx->device;
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        vk_ui_layer_target_t *lt = &vk_ui.layers[i];
+        if (lt->descriptor_set) {
+            VK_UI_DestroyExternalImageDescriptor(&lt->descriptor_set);
+        }
+        if (lt->fb) {
+            vkDestroyFramebuffer(dev, lt->fb, NULL);
+            lt->fb = VK_NULL_HANDLE;
+        }
+        if (lt->view) {
+            vkDestroyImageView(dev, lt->view, NULL);
+            lt->view = VK_NULL_HANDLE;
+        }
+        if (lt->image) {
+            VkImage img = lt->image;
+            vkDestroyImage(dev, img, NULL);
+            VK_Alloc_FreeImage(vk_ui.ctx, img);
+            lt->image = VK_NULL_HANDLE;
+            lt->memory = VK_NULL_HANDLE;
+        }
+        lt->width = 0;
+        lt->height = 0;
+        lt->active = false;
+    }
+    if (vk_ui.layer_pipeline) {
+        vkDestroyPipeline(dev, vk_ui.layer_pipeline, NULL);
+        vk_ui.layer_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.layer_premul_pipeline) {
+        vkDestroyPipeline(dev, vk_ui.layer_premul_pipeline, NULL);
+        vk_ui.layer_premul_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.layer_add_pipeline) {
+        vkDestroyPipeline(dev, vk_ui.layer_add_pipeline, NULL);
+        vk_ui.layer_add_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.layer_sdf_pipeline) {
+        vkDestroyPipeline(dev, vk_ui.layer_sdf_pipeline, NULL);
+        vk_ui.layer_sdf_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.layer_render_pass) {
+        vkDestroyRenderPass(dev, vk_ui.layer_render_pass, NULL);
+        vk_ui.layer_render_pass = VK_NULL_HANDLE;
+    }
+    vk_ui.layer_sp = 0;
+    vk_ui.current_layer_id = 0;
+    vk_ui.layer_used_mask = 0;
+}
+
+static bool VK_UI_CreateSdfPipelineForPass(vk_context_t *ctx,
+                                           VkRenderPass render_pass,
+                                           VkSampleCountFlagBits samples,
+                                           VkPipeline *out_pipeline)
+{
+    if (!ctx || !ctx->device || !render_pass || !vk_ui.sdf_pipeline_layout || !out_pipeline)
+        return false;
+
+    VkShaderModule vert_shader = VK_NULL_HANDLE;
+    VkShaderModule frag_shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vert_info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_ui_sdf_vert_spv_size,
+        .pCode = vk_ui_sdf_vert_spv,
+    };
+    if (!VK_UI_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader),
+                     "vkCreateShaderModule(sdf vert)")) {
+        return false;
+    }
+    VkShaderModuleCreateInfo frag_info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_ui_sdf_frag_spv_size,
+        .pCode = vk_ui_sdf_frag_spv,
+    };
+    if (!VK_UI_Check(vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag_shader),
+                     "vkCreateShaderModule(sdf frag)")) {
+        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = vert_shader,
+            .pName = "main",
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = frag_shader,
+            .pName = "main",
+        },
+    };
+    VkPipelineVertexInputStateCreateInfo vertex_input = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    };
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        .primitiveRestartEnable = VK_FALSE,
+    };
+    VkPipelineViewportStateCreateInfo viewport_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo raster = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = samples,
+    };
+    VkPipelineColorBlendAttachmentState blend_att = {
+        .blendEnable = VK_TRUE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = 1,
+        .pAttachments = &blend_att,
+    };
+    VkPipelineDepthStencilStateCreateInfo depth_stencil = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_FALSE,
+        .depthWriteEnable = VK_FALSE,
+        .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+    };
+    VkDynamicState dyn_states[2] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = q_countof(dyn_states),
+        .pDynamicStates = dyn_states,
+    };
+    VkGraphicsPipelineCreateInfo pinfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = q_countof(stages),
+        .pStages = stages,
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
+        .layout = vk_ui.sdf_pipeline_layout,
+        .renderPass = render_pass,
+        .subpass = 0,
+    };
+    bool ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                                    &pinfo, NULL, out_pipeline),
+                          "vkCreateGraphicsPipelines(sdf)");
+    vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+    vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+    return ok;
+}
+
 void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
 {
     (void)ctx;
@@ -5578,7 +5825,17 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
         return;
     }
 
+    VK_UI_DestroyLayerPool();
     VK_Mesh3D_DestroySwapchainResources(vk_ui.ctx);
+
+    if (vk_ui.sdf_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.sdf_pipeline, NULL);
+        vk_ui.sdf_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.scene_sdf_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_sdf_pipeline, NULL);
+        vk_ui.scene_sdf_pipeline = VK_NULL_HANDLE;
+    }
 
     if (vk_ui.pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.pipeline, NULL);
@@ -5858,6 +6115,17 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
 
+    if (ok) {
+        ok = VK_UI_CreateSdfPipelineForPass(ctx, ctx->presentation_render_pass,
+                                            VK_SAMPLE_COUNT_1_BIT,
+                                            &vk_ui.sdf_pipeline);
+    }
+    if (ok && ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT && ctx->scene_render_pass) {
+        ok = VK_UI_CreateSdfPipelineForPass(ctx, ctx->scene_render_pass,
+                                            ctx->scene_samples,
+                                            &vk_ui.scene_sdf_pipeline);
+    }
+
     if (!ok) {
         VK_UI_DestroySwapchainResources(ctx);
         return false;
@@ -5920,6 +6188,10 @@ void VK_UI_Shutdown(vk_context_t *ctx)
         if (vk_ui.pipeline_layout) {
             vkDestroyPipelineLayout(ctx->device, vk_ui.pipeline_layout, NULL);
             vk_ui.pipeline_layout = VK_NULL_HANDLE;
+        }
+        if (vk_ui.sdf_pipeline_layout) {
+            vkDestroyPipelineLayout(ctx->device, vk_ui.sdf_pipeline_layout, NULL);
+            vk_ui.sdf_pipeline_layout = VK_NULL_HANDLE;
         }
 
         if (vk_ui.descriptor_pool) {
@@ -5985,6 +6257,7 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     free(vk_ui.showtris_vertices);
     free(vk_ui.indices);
     free(vk_ui.draws);
+    free(vk_ui.sdf_cmds);
     memset(vk_glow_miss_cache, 0, sizeof(vk_glow_miss_cache));
     vk_glow_miss_fs_gen = 0;
 
@@ -6005,11 +6278,17 @@ void VK_UI_BeginFrame(void)
     VK_UI_EnsureDefaultImages();
 
     vk_ui.draw_count = 0;
+    vk_ui.sdf_cmd_count = 0;
     vk_ui.vertex_count = 0;
     vk_ui.index_count = 0;
     vk_ui.showtris_vertex_count = 0;
     vk_ui.clip_enabled = false;
     vk_ui.scale = 1.0f;
+    vk_ui.layer_sp = 0;
+    vk_ui.current_layer_id = 0;
+    vk_ui.layer_used_mask = 0;
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i)
+        vk_ui.layers[i].active = false;
     vk_ui.frame_upload_open = true;
     VK_Mesh3D_BeginFrame();
 }
@@ -6036,6 +6315,8 @@ void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index)
     draw->mesh3d_cmd_plus1 = cmd_index + 1u;
 }
 
+static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd);
+
 void VK_UI_RecordUploads(VkCommandBuffer cmd)
 {
     vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
@@ -6051,6 +6332,8 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
     if (!cmd || !vk_ui.initialized || !vk_ui.draw_count ||
         !vk_ui.vertex_count || !vk_ui.index_count ||
         !VK_UI_EnsureGpuBuffers(frame)) {
+        if (cmd && vk_ui.initialized && vk_ui.layer_used_mask)
+            VK_UI_RecordOffscreenLayers(cmd);
         return;
     }
 
@@ -6144,14 +6427,18 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 0, NULL,
                          barrier_count, barriers, 0, NULL);
+    if (vk_ui.layer_used_mask)
+        VK_UI_RecordOffscreenLayers(cmd);
 }
 
 static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       const VkExtent2D *extent,
                                       bool multisampled_scene,
+                                      uint8_t filter_layer_id,
                                       VkPipeline pipeline,
                                       VkPipeline premul_pipeline,
                                       VkPipeline add_pipeline,
+                                      VkPipeline sdf_pipeline,
                                       VkPipeline showtris_pipeline)
 {
     vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
@@ -6164,13 +6451,14 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         frame->vertex_buffer && frame->index_buffer &&
         frame->vertex_upload_bytes && frame->index_upload_bytes;
 
-    const uint32_t cx = R_CropActive()
+    const bool apply_crop = (filter_layer_id == 0) && R_CropActive();
+    const uint32_t cx = apply_crop
         ? (uint32_t)max(0, min(r_config.crop_x, (int)extent->width)) : 0u;
-    const uint32_t cy = R_CropActive()
+    const uint32_t cy = apply_crop
         ? (uint32_t)max(0, min(r_config.crop_y, (int)extent->height)) : 0u;
-    const uint32_t cw = (R_CropActive() && r_config.width > 0)
+    const uint32_t cw = (apply_crop && r_config.width > 0)
         ? min((uint32_t)r_config.width, extent->width - cx) : extent->width;
-    const uint32_t ch = (R_CropActive() && r_config.height > 0)
+    const uint32_t ch = (apply_crop && r_config.height > 0)
         ? min((uint32_t)r_config.height, extent->height - cy) : extent->height;
     VkViewport viewport = {
         .x = (float)cx,
@@ -6181,7 +6469,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         .maxDepth = 1.0f,
     };
 
-    bool ui_bound = false;
+    bool viewport_bound = false;
+    bool buffers_bound = false;
     bool scissor_valid = false;
     VkRect2D last_scissor = { { 0, 0 }, { 0, 0 } };
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
@@ -6190,12 +6479,50 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
 
     for (uint32_t i = 0; i < vk_ui.draw_count; ++i) {
         const vk_ui_draw_t *draw = &vk_ui.draws[i];
+        if (draw->layer_id != filter_layer_id) {
+            continue;
+        }
         if (draw->mesh3d_cmd_plus1) {
             VK_Mesh3D_RecordCmd(cmd, extent, multisampled_scene, draw->mesh3d_cmd_plus1 - 1u);
-            ui_bound = false;
+            viewport_bound = false;
+            buffers_bound = false;
             scissor_valid = false;
             bound_pipeline = VK_NULL_HANDLE;
             last_set = VK_NULL_HANDLE;
+            continue;
+        }
+
+        if (draw->sdf_cmd_plus1) {
+            uint32_t sidx = draw->sdf_cmd_plus1 - 1u;
+            if (!sdf_pipeline || !vk_ui.sdf_pipeline_layout ||
+                sidx >= vk_ui.sdf_cmd_count ||
+                draw->scissor.extent.width == 0 || draw->scissor.extent.height == 0) {
+                continue;
+            }
+            if (!viewport_bound) {
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                viewport_bound = true;
+            }
+            if (sdf_pipeline != bound_pipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sdf_pipeline);
+                bound_pipeline = sdf_pipeline;
+                last_set = VK_NULL_HANDLE;
+            }
+            if (!scissor_valid ||
+                draw->scissor.offset.x != last_scissor.offset.x ||
+                draw->scissor.offset.y != last_scissor.offset.y ||
+                draw->scissor.extent.width != last_scissor.extent.width ||
+                draw->scissor.extent.height != last_scissor.extent.height) {
+                vkCmdSetScissor(cmd, 0, 1, &draw->scissor);
+                last_scissor = draw->scissor;
+                scissor_valid = true;
+            }
+            const vk_ui_sdf_cmd_t *sc = &vk_ui.sdf_cmds[sidx];
+            vkCmdPushConstants(cmd, vk_ui.sdf_pipeline_layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(sc->pc), &sc->pc);
+            vkCmdDraw(cmd, 4, 1, 0, 0);
+            VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_UI, 4, 0);
             continue;
         }
 
@@ -6217,11 +6544,14 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         } else if (draw->blend_mode == R_UI_BLEND_ADD && add_pipeline) {
             wanted = add_pipeline;
         }
-        if (!ui_bound) {
+        if (!viewport_bound) {
             vkCmdSetViewport(cmd, 0, 1, &viewport);
+            viewport_bound = true;
+        }
+        if (!buffers_bound) {
             vkCmdBindVertexBuffers(cmd, 0, 1, &frame->vertex_buffer, &offset);
             vkCmdBindIndexBuffer(cmd, frame->index_buffer, 0, VK_INDEX_TYPE_UINT32);
-            ui_bound = true;
+            buffers_bound = true;
         }
         if (wanted != bound_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
@@ -6248,7 +6578,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_UI, 0, draw->index_count);
     }
 
-    if (!VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_PIC) ||
+    if (filter_layer_id != 0 ||
+        !VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_PIC) ||
         !showtris_pipeline || !vk_ui.showtris_vertex_count ||
         !frame->showtris_vertex_buffer ||
         !frame->showtris_vertex_upload_bytes) {
@@ -6288,10 +6619,11 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     VK_UI_RecordWithPipelines(cmd, extent,
-                              false,
+                              false, 0,
                               vk_ui.pipeline,
                               vk_ui.premul_pipeline,
                               vk_ui.add_pipeline,
+                              vk_ui.sdf_pipeline,
                               vk_ui.showtris_pipeline);
 }
 
@@ -6301,10 +6633,11 @@ void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
         vk_ui.ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
         !vk_ui.ctx->scene_single_sample_active;
     VK_UI_RecordWithPipelines(cmd, extent,
-                              multisampled_scene,
+                              multisampled_scene, 0,
                               multisampled_scene ? vk_ui.scene_pipeline : vk_ui.pipeline,
                               multisampled_scene ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
                               multisampled_scene ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
+                              multisampled_scene ? vk_ui.scene_sdf_pipeline : vk_ui.sdf_pipeline,
                               multisampled_scene ? vk_ui.scene_showtris_pipeline :
                                                    vk_ui.showtris_pipeline);
 }
@@ -8185,6 +8518,8 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
         if (!prev->mesh3d_cmd_plus1 &&
+            !prev->sdf_cmd_plus1 &&
+            prev->layer_id == vk_ui.current_layer_id &&
             prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == blend_mode &&
             prev->scissor.offset.x == scissor.offset.x &&
@@ -8205,7 +8540,9 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
     draw->mesh3d_cmd_plus1 = 0;
+    draw->sdf_cmd_plus1 = 0;
     draw->blend_mode = blend_mode;
+    draw->layer_id = vk_ui.current_layer_id;
 }
 
 void VK_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
@@ -8220,4 +8557,454 @@ void VK_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
     VK_UI_DrawGeometry(slot->verts, slot->num_verts,
                        slot->indices, slot->num_indices,
                        tx, ty, transform_4x4, texture, blend, scissor_px);
+}
+
+static VkRect2D VK_UI_ScissorFromPx(const clipRect_t *scissor_px, bool apply_crop)
+{
+    if (!scissor_px) {
+        if (!apply_crop) {
+            VkRect2D full = {
+                .offset = { 0, 0 },
+                .extent = { (uint32_t)max(r_config.width, 0), (uint32_t)max(r_config.height, 0) },
+            };
+            return full;
+        }
+        return VK_UI_DefaultScissor();
+    }
+    int left = max(0, scissor_px->left);
+    int top = max(0, scissor_px->top);
+    int right = min(r_config.width, scissor_px->right);
+    int bottom = min(r_config.height, scissor_px->bottom);
+    VkRect2D sc = { { 0, 0 }, { 0, 0 } };
+    if (right <= left || bottom <= top)
+        return sc;
+    const int cx = (apply_crop && R_CropActive()) ? max(0, r_config.crop_x) : 0;
+    const int cy = (apply_crop && R_CropActive()) ? max(0, r_config.crop_y) : 0;
+    sc.offset.x = cx + left;
+    sc.offset.y = cy + top;
+    sc.extent.width = (uint32_t)(right - left);
+    sc.extent.height = (uint32_t)(bottom - top);
+    return sc;
+}
+
+void VK_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
+                              const clipRect_t *scissor_px)
+{
+    if (!vk_ui.initialized || !panel || panel->w <= 0.5f || panel->h <= 0.5f)
+        return;
+
+    VkRect2D scissor = VK_UI_ScissorFromPx(scissor_px, vk_ui.current_layer_id == 0);
+    if (scissor.extent.width == 0 || scissor.extent.height == 0)
+        return;
+
+    if (vk_ui.sdf_cmd_count >= vk_ui.sdf_cmd_capacity) {
+        uint32_t new_cap = vk_ui.sdf_cmd_capacity ? vk_ui.sdf_cmd_capacity * 2u : 128u;
+        vk_ui_sdf_cmd_t *grown = realloc(vk_ui.sdf_cmds, (size_t)new_cap * sizeof(*grown));
+        if (!grown)
+            return;
+        vk_ui.sdf_cmds = grown;
+        vk_ui.sdf_cmd_capacity = new_cap;
+    }
+
+    uint32_t needed_draws = 0;
+    if (!VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "sdf draw") ||
+        !VK_UI_EnsureDrawCapacity(vk_ui.vertex_count, vk_ui.index_count, needed_draws)) {
+        return;
+    }
+
+    uint32_t sidx = vk_ui.sdf_cmd_count++;
+    vk_ui_sdf_cmd_t *sc = &vk_ui.sdf_cmds[sidx];
+    sc->pc.rect[0] = panel->x;
+    sc->pc.rect[1] = panel->y;
+    sc->pc.rect[2] = panel->w;
+    sc->pc.rect[3] = panel->h;
+    sc->pc.params[0] = (float)max(r_config.width, 1);
+    sc->pc.params[1] = (float)max(r_config.height, 1);
+    sc->pc.params[2] = panel->radius;
+    sc->pc.params[3] = panel->border_width;
+    sc->pc.colors[0] = panel->fill_rgba;
+    sc->pc.colors[1] = panel->border_rgba;
+    sc->pc.colors[2] = panel->glow_rgba;
+    sc->pc.colors[3] = 0u;
+
+    vk_ui_draw_t *draw = &vk_ui.draws[vk_ui.draw_count++];
+    memset(draw, 0, sizeof(*draw));
+    draw->scissor = scissor;
+    draw->sdf_cmd_plus1 = sidx + 1u;
+    draw->layer_id = vk_ui.current_layer_id;
+}
+
+static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
+{
+    vk_context_t *ctx = vk_ui.ctx;
+    if (!ctx || !ctx->device)
+        return false;
+    if (vk_ui.layer_render_pass && vk_ui.layer_pipeline && vk_ui.layer_premul_pipeline &&
+        vk_ui.layer_add_pipeline && vk_ui.layer_sdf_pipeline) {
+        return true;
+    }
+
+    if (!vk_ui.layer_render_pass) {
+        VkAttachmentDescription color_att = {
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkAttachmentReference color_ref = {
+            .attachment = 0,
+            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        VkSubpassDescription subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &color_ref,
+        };
+        VkSubpassDependency dep = {
+            .srcSubpass = 0,
+            .dstSubpass = VK_SUBPASS_EXTERNAL,
+            .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+        };
+        VkRenderPassCreateInfo rp_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 1,
+            .pAttachments = &color_att,
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+            .dependencyCount = 1,
+            .pDependencies = &dep,
+        };
+        if (!VK_UI_Check(vkCreateRenderPass(ctx->device, &rp_info, NULL, &vk_ui.layer_render_pass),
+                         "vkCreateRenderPass(ui layer)")) {
+            return false;
+        }
+    }
+
+    if (!vk_ui.layer_pipeline) {
+        VkShaderModule vert_shader = VK_NULL_HANDLE;
+        VkShaderModule frag_shader = VK_NULL_HANDLE;
+        VkShaderModuleCreateInfo vert_info = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = vk_ui2d_vert_spv_size,
+            .pCode = vk_ui2d_vert_spv,
+        };
+        VkShaderModuleCreateInfo frag_info = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = vk_ui2d_frag_spv_size,
+            .pCode = vk_ui2d_frag_spv,
+        };
+        if (!VK_UI_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader),
+                         "vkCreateShaderModule(layer vert)") ||
+            !VK_UI_Check(vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag_shader),
+                         "vkCreateShaderModule(layer frag)")) {
+            if (vert_shader) vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+            if (frag_shader) vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+            return false;
+        }
+
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vert_shader, .pName = "main" },
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag_shader, .pName = "main" },
+        };
+        VkVertexInputBindingDescription binding_desc = {
+            .binding = 0, .stride = sizeof(vk_ui_vertex_t), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+        };
+        VkVertexInputAttributeDescription attribs[3] = {
+            { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_ui_vertex_t, pos) },
+            { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_ui_vertex_t, uv) },
+            { .location = 2, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = offsetof(vk_ui_vertex_t, color) },
+        };
+        VkPipelineVertexInputStateCreateInfo vi = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding_desc,
+            .vertexAttributeDescriptionCount = q_countof(attribs), .pVertexAttributeDescriptions = attribs,
+        };
+        VkPipelineInputAssemblyStateCreateInfo ia = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        };
+        VkPipelineViewportStateCreateInfo vp = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+            .viewportCount = 1, .scissorCount = 1,
+        };
+        VkPipelineRasterizationStateCreateInfo rs = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f,
+        };
+        VkPipelineMultisampleStateCreateInfo ms = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+        };
+        VkPipelineColorBlendAttachmentState ba = {
+            .blendEnable = VK_TRUE,
+            .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+            .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            .colorBlendOp = VK_BLEND_OP_ADD,
+            .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            .alphaBlendOp = VK_BLEND_OP_ADD,
+            .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+        };
+        VkPipelineColorBlendStateCreateInfo cb = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            .attachmentCount = 1, .pAttachments = &ba,
+        };
+        VkPipelineDepthStencilStateCreateInfo ds = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+            .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+        };
+        VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        VkPipelineDynamicStateCreateInfo dy = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+            .dynamicStateCount = 2, .pDynamicStates = dyn,
+        };
+        VkGraphicsPipelineCreateInfo pi = {
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .stageCount = 2, .pStages = stages,
+            .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+            .pViewportState = &vp, .pRasterizationState = &rs,
+            .pMultisampleState = &ms, .pDepthStencilState = &ds,
+            .pColorBlendState = &cb, .pDynamicState = &dy,
+            .layout = vk_ui.pipeline_layout,
+            .renderPass = vk_ui.layer_render_pass,
+        };
+        bool ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pi, NULL, &vk_ui.layer_pipeline),
+                              "vkCreateGraphicsPipelines(layer)");
+        if (ok) {
+            ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pi, NULL, &vk_ui.layer_premul_pipeline),
+                             "vkCreateGraphicsPipelines(layer premul)");
+        }
+        if (ok) {
+            ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pi, NULL, &vk_ui.layer_add_pipeline),
+                             "vkCreateGraphicsPipelines(layer add)");
+        }
+        vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+        vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+        if (!ok)
+            return false;
+    }
+
+    if (!vk_ui.layer_sdf_pipeline) {
+        if (!VK_UI_CreateSdfPipelineForPass(ctx, vk_ui.layer_render_pass,
+                                            VK_SAMPLE_COUNT_1_BIT,
+                                            &vk_ui.layer_sdf_pipeline)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool VK_UI_EnsureLayerTarget(vk_ui_layer_target_t *lt, uint32_t w, uint32_t h)
+{
+    vk_context_t *ctx = vk_ui.ctx;
+    if (!ctx || !ctx->device || !lt || !w || !h)
+        return false;
+    if (lt->image && lt->view && lt->fb && lt->descriptor_set &&
+        lt->width == w && lt->height == h) {
+        return true;
+    }
+
+    VkDevice dev = ctx->device;
+    if (lt->descriptor_set) VK_UI_DestroyExternalImageDescriptor(&lt->descriptor_set);
+    if (lt->fb) { vkDestroyFramebuffer(dev, lt->fb, NULL); lt->fb = VK_NULL_HANDLE; }
+    if (lt->view) { vkDestroyImageView(dev, lt->view, NULL); lt->view = VK_NULL_HANDLE; }
+    if (lt->image) {
+        VkImage img = lt->image;
+        vkDestroyImage(dev, img, NULL);
+        VK_Alloc_FreeImage(ctx, img);
+        lt->image = VK_NULL_HANDLE;
+        lt->memory = VK_NULL_HANDLE;
+    }
+
+    VkImageCreateInfo ii = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = { w, h, 1 },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (!VK_UI_Check(vkCreateImage(dev, &ii, NULL, &lt->image), "vkCreateImage(ui layer)"))
+        return false;
+    if (!VK_Alloc_BindImageTracked(ctx, lt->image, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &lt->memory, "UI offscreen layer")) {
+        vkDestroyImage(dev, lt->image, NULL);
+        lt->image = VK_NULL_HANDLE;
+        return false;
+    }
+    VkImageViewCreateInfo vi = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = lt->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 },
+    };
+    if (!VK_UI_Check(vkCreateImageView(dev, &vi, NULL, &lt->view), "vkCreateImageView(ui layer)"))
+        return false;
+    VkFramebufferCreateInfo fi = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = vk_ui.layer_render_pass,
+        .attachmentCount = 1,
+        .pAttachments = &lt->view,
+        .width = w,
+        .height = h,
+        .layers = 1,
+    };
+    if (!VK_UI_Check(vkCreateFramebuffer(dev, &fi, NULL, &lt->fb), "vkCreateFramebuffer(ui layer)"))
+        return false;
+    lt->descriptor_set = VK_UI_CreateExternalImageDescriptor(lt->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!lt->descriptor_set)
+        return false;
+    lt->width = w;
+    lt->height = h;
+    return true;
+}
+
+static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
+{
+    if (!cmd || !vk_ui.layer_used_mask || !vk_ui.layer_render_pass)
+        return;
+
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        if (!(vk_ui.layer_used_mask & (1u << i)))
+            continue;
+        vk_ui_layer_target_t *lt = &vk_ui.layers[i];
+        if (!lt->fb || !lt->width || !lt->height)
+            continue;
+        VkClearValue clear = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } } };
+        VkRenderPassBeginInfo rp_begin = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = vk_ui.layer_render_pass,
+            .framebuffer = lt->fb,
+            .renderArea = { { 0, 0 }, { lt->width, lt->height } },
+            .clearValueCount = 1,
+            .pClearValues = &clear,
+        };
+        vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+        VkExtent2D ext = { lt->width, lt->height };
+        VK_UI_RecordWithPipelines(cmd, &ext, false, (uint8_t)(i + 1u),
+                                  vk_ui.layer_pipeline, vk_ui.layer_premul_pipeline,
+                                  vk_ui.layer_add_pipeline, vk_ui.layer_sdf_pipeline,
+                                  VK_NULL_HANDLE);
+        vkCmdEndRenderPass(cmd);
+    }
+}
+
+uint32_t VK_UI_PushLayer(const clipRect_t *scissor_px)
+{
+    (void)scissor_px;
+    if (!vk_ui.initialized || !vk_ui.swapchain_ready ||
+        vk_ui.layer_sp >= R_UI_MAX_OFFSCREEN_LAYERS) {
+        return 0u;
+    }
+
+    uint32_t slot_idx = R_UI_MAX_OFFSCREEN_LAYERS;
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        if (!vk_ui.layers[i].active) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (slot_idx >= R_UI_MAX_OFFSCREEN_LAYERS)
+        return 0u;
+
+    const uint32_t w = (uint32_t)max(r_config.width, 1);
+    const uint32_t h = (uint32_t)max(r_config.height, 1);
+    if (!VK_UI_EnsureLayerRenderPassAndPipelines() ||
+        !VK_UI_EnsureLayerTarget(&vk_ui.layers[slot_idx], w, h)) {
+        return 0u;
+    }
+
+    vk_ui.layers[slot_idx].active = true;
+    vk_ui.layer_used_mask |= (uint8_t)(1u << slot_idx);
+    vk_ui.layer_stack[vk_ui.layer_sp++] = (uint8_t)(slot_idx + 1u);
+    vk_ui.current_layer_id = (uint8_t)(slot_idx + 1u);
+    return slot_idx + 1u;
+}
+
+void VK_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                          r_ui_blend_t blend, float opacity,
+                          const clipRect_t *scissor_px)
+{
+    if (!vk_ui.initialized || !src_layer || src_layer > R_UI_MAX_OFFSCREEN_LAYERS)
+        return;
+    const vk_ui_layer_target_t *src = &vk_ui.layers[src_layer - 1u];
+    if (!src->descriptor_set)
+        return;
+
+    uint8_t target_layer = 0;
+    if (dst_layer && dst_layer <= R_UI_MAX_OFFSCREEN_LAYERS) {
+        target_layer = (uint8_t)dst_layer;
+    } else if (vk_ui.layer_sp > 1) {
+        target_layer = vk_ui.layer_stack[vk_ui.layer_sp - 2];
+    }
+
+    VkRect2D scissor = VK_UI_ScissorFromPx(scissor_px, target_layer == 0);
+    if (scissor.extent.width == 0 || scissor.extent.height == 0)
+        return;
+
+    uint32_t needed_vertices = 0, needed_indices = 0, needed_draws = 0;
+    if (!VK_UI_AddCount(vk_ui.vertex_count, 4, &needed_vertices, "layer vertex") ||
+        !VK_UI_AddCount(vk_ui.index_count, 6, &needed_indices, "layer index") ||
+        !VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "layer draw") ||
+        !VK_UI_EnsureDrawCapacity(needed_vertices, needed_indices, needed_draws)) {
+        return;
+    }
+
+    float op = Q_clipf(opacity, 0.0f, 1.0f);
+    uint8_t a8 = (uint8_t)(op * 255.0f + 0.5f);
+    uint32_t rgba = COLOR_RGBA(a8, a8, a8, a8).u32;
+
+    uint32_t bv = vk_ui.vertex_count;
+    uint32_t bi = vk_ui.index_count;
+    vk_ui.vertices[bv + 0] = (vk_ui_vertex_t){ .pos = { -1.0f,  1.0f }, .uv = { 0.0f, 0.0f }, .color = rgba };
+    vk_ui.vertices[bv + 1] = (vk_ui_vertex_t){ .pos = {  1.0f,  1.0f }, .uv = { 1.0f, 0.0f }, .color = rgba };
+    vk_ui.vertices[bv + 2] = (vk_ui_vertex_t){ .pos = {  1.0f, -1.0f }, .uv = { 1.0f, 1.0f }, .color = rgba };
+    vk_ui.vertices[bv + 3] = (vk_ui_vertex_t){ .pos = { -1.0f, -1.0f }, .uv = { 0.0f, 1.0f }, .color = rgba };
+    vk_ui.indices[bi + 0] = bv + 0;
+    vk_ui.indices[bi + 1] = bv + 2;
+    vk_ui.indices[bi + 2] = bv + 3;
+    vk_ui.indices[bi + 3] = bv + 0;
+    vk_ui.indices[bi + 4] = bv + 1;
+    vk_ui.indices[bi + 5] = bv + 2;
+    vk_ui.vertex_count = needed_vertices;
+    vk_ui.index_count = needed_indices;
+
+    vk_ui_draw_t *draw = &vk_ui.draws[vk_ui.draw_count++];
+    memset(draw, 0, sizeof(*draw));
+    draw->first_index = bi;
+    draw->index_count = 6;
+    draw->descriptor_set = src->descriptor_set;
+    draw->scissor = scissor;
+    draw->blend_mode = (uint8_t)blend;
+    draw->layer_id = target_layer;
+}
+
+void VK_UI_PopLayer(void)
+{
+    if (vk_ui.layer_sp <= 0)
+        return;
+    uint8_t popped = vk_ui.layer_stack[--vk_ui.layer_sp];
+    if (popped > 0 && popped <= R_UI_MAX_OFFSCREEN_LAYERS)
+        vk_ui.layers[popped - 1u].active = false;
+    vk_ui.current_layer_id = (vk_ui.layer_sp > 0) ? vk_ui.layer_stack[vk_ui.layer_sp - 1] : 0;
 }

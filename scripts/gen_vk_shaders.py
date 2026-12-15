@@ -216,6 +216,8 @@ SHADER_GROUPS = (
         (
             ("vk_ui2d.vert", "vk_ui2d_vert_spv"),
             ("vk_ui2d.frag", "vk_ui2d_frag_spv"),
+            ("vk_ui_sdf.vert", "vk_ui_sdf_vert_spv"),
+            ("vk_ui_sdf.frag", "vk_ui_sdf_frag_spv"),
         ),
     ),
     (

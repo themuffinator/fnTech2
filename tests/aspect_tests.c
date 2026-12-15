@@ -411,6 +411,63 @@ static int test_pixel_aspect_ratio_crt(void)
     return 0;
 }
 
+static int test_uxln08_hud_aspect_digits_icons_and_colors(void)
+{
+    /* Ultrawide HUD anchoring (`scr_hud_aspect`) */
+    aspect_crop_rect_t r169 = Aspect_CalcHudViewportRect(1920, 1080, "auto");
+    CHECK(!r169.active && r169.x == 0 && r169.width == 1920 && r169.height == 1080);
+
+    aspect_crop_rect_t r219_auto = Aspect_CalcHudViewportRect(3440, 1440, "auto");
+    CHECK(r219_auto.active && r219_auto.width == 2560 && r219_auto.x == 440 && r219_auto.height == 1440);
+
+    aspect_crop_rect_t r329_auto = Aspect_CalcHudViewportRect(5120, 1440, "auto");
+    CHECK(r329_auto.active && r329_auto.width == 2560 && r329_auto.x == 1280);
+
+    aspect_crop_rect_t r329_219 = Aspect_CalcHudViewportRect(5120, 1440, "21:9");
+    CHECK(r329_219.active && r329_219.width == 3360 && r329_219.x == 880);
+
+    aspect_crop_rect_t r169_43 = Aspect_CalcHudViewportRect(1920, 1080, "4:3");
+    CHECK(r169_43.active && r169_43.width == 1440 && r169_43.x == 240);
+
+    aspect_crop_rect_t r329_full = Aspect_CalcHudViewportRect(5120, 1440, "full");
+    CHECK(!r329_full.active && r329_full.x == 0 && r329_full.width == 5120);
+
+    /* 4-digit HUD auto-squeeze (`cl_hud_squeezedigits`) */
+    int cnt = 0, dw = 0, sx = 0, ox = 0;
+    Aspect_CalcHudDigitLayout(3, 3, 16, true, &cnt, &dw, &sx, &ox);
+    CHECK(cnt == 3 && dw == 16 && sx == 16 && ox == 0);
+
+    Aspect_CalcHudDigitLayout(4, 3, 16, true, &cnt, &dw, &sx, &ox);
+    CHECK(cnt == 4 && dw == 12 && sx == 12 && (cnt * sx + ox) <= 48);
+
+    Aspect_CalcHudDigitLayout(5, 3, 16, true, &cnt, &dw, &sx, &ox);
+    CHECK(cnt == 5 && dw == 9 && sx == 9 && (cnt * sx + ox) <= 48);
+
+    Aspect_CalcHudDigitLayout(4, 3, 16, false, &cnt, &dw, &sx, &ox);
+    CHECK(cnt == 3 && dw == 16 && sx == 16 && ox == 0);
+
+    /* HD HUD icon logical auto-scaling (128x128 -> 24x24, classic untouched) */
+    int iw = 0, ih = 0;
+    CHECK(Aspect_CalcHdHudIconSize(128, 128, 24, &iw, &ih) && iw == 24 && ih == 24);
+    CHECK(Aspect_CalcHdHudIconSize(256, 256, 24, &iw, &ih) && iw == 24 && ih == 24);
+    CHECK(Aspect_CalcHdHudIconSize(128, 96, 24, &iw, &ih) && iw == 24 && ih == 18);
+    CHECK(!Aspect_CalcHdHudIconSize(24, 24, 24, &iw, &ih));
+    CHECK(!Aspect_CalcHdHudIconSize(32, 32, 24, &iw, &ih));
+    CHECK(!Aspect_CalcHdHudIconSize(320, 64, 24, &iw, &ih)); /* non-icon wide banner */
+
+    /* ^0-^9 colored text & visible length */
+    uint8_t rgb[3] = { 0, 0, 0 };
+    for (char c = '0'; c <= '9'; ++c) {
+        CHECK(Aspect_ColorCodePalette(c, rgb));
+    }
+    CHECK(!Aspect_ColorCodePalette('a', rgb));
+    CHECK(Aspect_VisibleStringLength("^1Red ^2Green ^3Yellow", 64) == 16);
+    CHECK(Aspect_VisibleStringLength("100^^ ^7OK", 64) == 7);
+    CHECK(Aspect_VisibleStringLength("plain", 64) == 5);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_fov_reference_values())
@@ -422,6 +479,8 @@ int main(void)
     if (test_crop_43_geometry())
         return 1;
     if (test_pixel_aspect_ratio_crt())
+        return 1;
+    if (test_uxln08_hud_aspect_digits_icons_and_colors())
         return 1;
 
     printf("aspect_tests: all tests passed\n");

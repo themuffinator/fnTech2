@@ -373,6 +373,50 @@ void App::PollFolderPicks()
 	}
 }
 
+std::filesystem::path App::UserModsHomeDir( const fntech2_game_profile_t *profile ) const
+{
+	return DefaultUserModsHomeDir( options_.settingsFile.parent_path(), profile );
+}
+
+std::vector<std::filesystem::path> App::CompanionSearchDirs() const
+{
+	std::vector<std::filesystem::path> dirs;
+	for ( const std::string &d : settings_.companionModuleDirs ) {
+		if ( !d.empty() ) dirs.push_back( fs::FromUtf8( d ) );
+	}
+	return dirs;
+}
+
+void App::HandleDroppedPath( const std::string &path )
+{
+	if ( path.empty() ) return;
+	const stdfs::path dropped = fs::FromUtf8( path );
+	if ( IsDroppableModPayload( dropped ) ) {
+		const Installation *target = FindInstallation( selectedId_ );
+		if ( !target && !installations_.empty() ) target = &installations_.front();
+		const fntech2_game_profile_t *mode = target ? SelectedMode( *target ) : nullptr;
+		if ( !target || !mode || !mode->supports_mods ) {
+			Notify( "Select a mod-capable game installation first, then drop the mod archive or folder.", 2 );
+			return;
+		}
+		std::string installedMod, msg;
+		const stdfs::path userHome = UserModsHomeDir( mode );
+		if ( InstallDroppedMod( dropped, mode, userHome, &installedMod, &msg ) ) {
+			modsCache_.clear();
+			mapsCache_.clear();
+			InstallationPrefs &p = Prefs( target->id );
+			SwitchModPreset( p, installedMod );
+			SaveCurrentModPreset( p );
+			MarkDirty();
+			Notify( msg, 1 );
+		} else {
+			Notify( msg.empty() ? "Could not install dropped mod." : msg, 2 );
+		}
+		return;
+	}
+	AddFolder( path );
+}
+
 void App::AddFolder( const std::string &path )
 {
 	if ( path.empty() ) return;
@@ -469,7 +513,9 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 	std::string resolveReason;
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
 	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
-	if ( ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &resolved, &resolveReason ) &&
+	const stdfs::path companionDir = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
+		? fs::FromUtf8( prefs->companionModuleDir ) : stdfs::path();
+	if ( ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &resolved, &resolveReason, companionDir ) &&
 	     !resolved.executable.empty() ) {
 		engine = resolved.executable;
 	} else {
@@ -479,11 +525,22 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 	request.engine = engine;
 	request.profile = profile;
 	request.basePath = installation.rootUtf8;
+	const stdfs::path userHome = UserModsHomeDir( profile );
 	if ( prefs ) {
 		request.mod = mod;
 		request.map = prefs->map;
 		request.skill = prefs->skill;
 		request.arguments = prefs->arguments;
+		if ( prefs->useCompanionModule && !prefs->companionModuleDir.empty() ) {
+			request.gameLibPath = prefs->companionModuleDir;
+			// Isolate companion GPL module saves from retail module saves automatically.
+			request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( userHome, profile, mod ) );
+		} else if ( !mod.empty() && !userHome.empty() &&
+		            fs::IsDirectory( userHome / fs::FromUtf8( mod ) ) &&
+		            fs::FindChild( installation.root, mod.c_str() ).empty() ) {
+			// Mod installed via drag-and-drop into isolated user homedir: pass homedir explicitly.
+			request.homePath = fs::ToUtf8( userHome );
+		}
 	}
 	return BuildArguments( request, arguments, &error );
 }
@@ -642,7 +699,9 @@ bool App::ResolveFor( const Installation &installation, const fntech2_game_profi
 {
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
 	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
-	return ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, out, reason );
+	const stdfs::path companionDir = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
+		? fs::FromUtf8( prefs->companionModuleDir ) : stdfs::path();
+	return ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, out, reason, companionDir );
 }
 
 const std::vector<std::string> &App::CachedMods( const Installation &installation, const fntech2_game_profile_t *profile )
@@ -652,7 +711,7 @@ const std::vector<std::string> &App::CachedMods( const Installation &installatio
 	const std::string key = installation.id + "|" + profile->key;
 	auto it = modsCache_.find( key );
 	if ( it == modsCache_.end() ) {
-		it = modsCache_.emplace( key, FindMods( installation, profile ) ).first;
+		it = modsCache_.emplace( key, FindMods( installation, profile, 64, UserModsHomeDir( profile ) ) ).first;
 	}
 	return it->second;
 }
@@ -665,7 +724,7 @@ const std::vector<std::string> &App::CachedMaps( const Installation &installatio
 	const std::string key = installation.id + "|" + profile->key + "|" + mod;
 	auto it = mapsCache_.find( key );
 	if ( it == mapsCache_.end() ) {
-		it = mapsCache_.emplace( key, FindMaps( installation, profile, mod ) ).first;
+		it = mapsCache_.emplace( key, FindMaps( installation, profile, mod, 512, UserModsHomeDir( profile ) ) ).first;
 	}
 	return it->second;
 }
@@ -825,7 +884,7 @@ void App::HandleEvent( const SDL_Event &event )
 		break;
 	case SDL_EVENT_DROP_FILE:
 		dropActive_ = false;
-		if ( event.drop.data ) AddFolder( event.drop.data );
+		if ( event.drop.data ) HandleDroppedPath( event.drop.data );
 		break;
 	case SDL_EVENT_DROP_COMPLETE:
 		dropActive_ = false;
@@ -1549,16 +1608,14 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 			if ( BeginComboField( "##card-mod", ui_.FitEnd( ui_.Regular( 13.0f ), modPreview, modW - ui_.S( 28.0f ) ), modW ) ) {
 				if ( ImGui::Selectable( "Base game (default)", activeMod.empty() ) ) {
 					InstallationPrefs &p = Prefs( installation.id );
-					p.mod.clear();
-					p.map.clear();
+					SwitchModPreset( p, std::string() );
 					MarkDirty();
 				}
 				for ( const std::string &m : mods ) {
 					const std::string label = ModDisplayName( m, mode );
 					if ( ImGui::Selectable( label.c_str(), activeMod == m ) ) {
 						InstallationPrefs &p = Prefs( installation.id );
-						if ( p.mod != m ) p.map.clear();
-						p.mod = m;
+						SwitchModPreset( p, m );
 						MarkDirty();
 					}
 				}
@@ -1574,12 +1631,16 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 			ImGui::SetCursorScreenPos( ImVec2( cx, stripY ) );
 			if ( BeginComboField( "##card-map", ui_.FitEnd( ui_.Regular( 13.0f ), mapPreview, mapW - ui_.S( 28.0f ) ), mapW ) ) {
 				if ( ImGui::Selectable( "Default (start at menu)", activeMap.empty() ) ) {
-					Prefs( installation.id ).map.clear();
+					InstallationPrefs &p = Prefs( installation.id );
+					p.map.clear();
+					SaveCurrentModPreset( p );
 					MarkDirty();
 				}
 				for ( const std::string &mp : maps ) {
 					if ( ImGui::Selectable( mp.c_str(), activeMap == mp ) ) {
-						Prefs( installation.id ).map = mp;
+						InstallationPrefs &p = Prefs( installation.id );
+						p.map = mp;
+						SaveCurrentModPreset( p );
 						MarkDirty();
 					}
 				}
@@ -1595,7 +1656,9 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 				for ( int s = -1; s <= 3; ++s ) {
 					const char *label = ( s < 0 ) ? "Default" : SkillDisplayName( s );
 					if ( ImGui::Selectable( label, activeSkill == s ) ) {
-						Prefs( installation.id ).skill = s;
+						InstallationPrefs &p = Prefs( installation.id );
+						p.skill = s;
+						SaveCurrentModPreset( p );
 						MarkDirty();
 					}
 				}
@@ -1948,13 +2011,16 @@ void App::DrawEditDialog()
 			edit_.mod = prefs ? prefs->mod : "";
 			edit_.map = prefs ? prefs->map : "";
 			edit_.skill = prefs ? prefs->skill : -1;
+			edit_.useCompanionModule = prefs ? prefs->useCompanionModule : false;
+			edit_.companionModuleDir = prefs ? prefs->companionModuleDir : "";
 			const fntech2_game_profile_t *mode = SelectedMode( *found );
 			edit_.mode = 0;
 			for ( std::size_t i = 0; i < found->modes.size(); ++i ) {
 				if ( found->modes[i] == mode ) edit_.mode = int( i );
 			}
-			edit_.mods = FindMods( *found, mode );
-			edit_.maps = FindMaps( *found, mode, edit_.mod );
+			edit_.mods = FindMods( *found, mode, 64, UserModsHomeDir( mode ) );
+			edit_.maps = FindMaps( *found, mode, edit_.mod, 512, UserModsHomeDir( mode ) );
+			edit_.companionModules = DiscoverCompanionGplModules( mode, CompanionSearchDirs(), options_.launcherDirectory );
 			edit_.mapsForMod = edit_.mod;
 			ImGui::OpenPopup( "##edit" );
 		}
@@ -2040,8 +2106,48 @@ void App::DrawEditDialog()
 		edit_.mod.clear();
 	}
 	if ( edit_.mapsForMod != edit_.mod ) {
-		edit_.maps = FindMaps( installation, editProfile, edit_.mod );
+		edit_.maps = FindMaps( installation, editProfile, edit_.mod, 512, UserModsHomeDir( editProfile ) );
 		edit_.mapsForMod = edit_.mod;
+	}
+	if ( editProfile &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_QUAKEC &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_QUAKEC_QW &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_HEXENC &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_HEXENC_HW &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_DAIKATANA &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_ANACHRONOX &&
+	     editProfile->module_abi != FNTECH2_MODULE_ABI_SOF ) {
+		label( "Game module (engine-only Companion GPL Manager)" );
+		std::string modSelLabel = "Retail module in game folder (default)";
+		if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
+			modSelLabel = "Companion GPL: " + edit_.companionModuleDir;
+			for ( const CompanionGplModule &cm : edit_.companionModules ) {
+				if ( fs::ToUtf8( cm.searchDir ) == edit_.companionModuleDir ) {
+					modSelLabel = "Companion GPL: " + cm.label;
+					break;
+				}
+			}
+		}
+		if ( BeginComboField( "##edit-companion", ui_.FitEnd( ui_.Regular( 13.0f ), modSelLabel, width - ui_.S( 28.0f ) ), width ) ) {
+			if ( ImGui::Selectable( "Retail module in game folder (default)", !edit_.useCompanionModule ) ) {
+				edit_.useCompanionModule = false;
+				edit_.companionModuleDir.clear();
+			}
+			for ( const CompanionGplModule &cm : edit_.companionModules ) {
+				const std::string dirUtf8 = fs::ToUtf8( cm.searchDir );
+				const bool selected = edit_.useCompanionModule && edit_.companionModuleDir == dirUtf8;
+				if ( ImGui::Selectable( ( "Companion GPL: " + cm.label ).c_str(), selected ) ) {
+					edit_.useCompanionModule = true;
+					edit_.companionModuleDir = dirUtf8;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		if ( edit_.companionModules.empty() ) {
+			ImGui::PushStyleColor( ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4( palette.textFaint ) );
+			ImGui::TextWrapped( "fnTech2 ships engine-only. Place user-supplied or Yamagi GPL modules in FNTECH2_GAMELIB_DIR or ~/.local/share/fntech2/modules/ to run 64-bit companion modules with isolated save slots." );
+			ImGui::PopStyleColor();
+		}
 	}
 	{
 		const float halfGap = ui_.S( 10.0f );
@@ -2072,7 +2178,9 @@ void App::DrawEditDialog()
 
 	// What will run, checked the way the launch itself checks it.
 	ResolvedEngine previewResolved;
-	ResolveEngineFor( binaries_, editProfile, &installation, edit_.mod, false, &previewResolved, nullptr );
+	const stdfs::path previewCompanion = ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() )
+		? fs::FromUtf8( edit_.companionModuleDir ) : stdfs::path();
+	ResolveEngineFor( binaries_, editProfile, &installation, edit_.mod, false, &previewResolved, nullptr, previewCompanion );
 	const stdfs::path previewEngine = !previewResolved.executable.empty() ? previewResolved.executable : enginePath_;
 	LaunchRequest request;
 	request.engine = previewEngine;
@@ -2082,6 +2190,10 @@ void App::DrawEditDialog()
 	request.map = edit_.map;
 	request.skill = edit_.skill;
 	request.arguments = edit_.arguments;
+	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
+		request.gameLibPath = edit_.companionModuleDir;
+		request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( UserModsHomeDir( editProfile ), editProfile, edit_.mod ) );
+	}
 	std::vector<std::string> arguments;
 	std::string error;
 	const bool valid = BuildArguments( request, arguments, &error );
@@ -2151,6 +2263,9 @@ void App::DrawEditDialog()
 		prefs.map = edit_.map;
 		prefs.skill = edit_.skill;
 		prefs.arguments = edit_.arguments;
+		prefs.useCompanionModule = edit_.useCompanionModule;
+		prefs.companionModuleDir = edit_.companionModuleDir;
+		SaveCurrentModPreset( prefs );
 		if ( installation.modes.size() > 1 && request.profile ) prefs.mode = request.profile->key;
 		MarkDirty();
 		fontsChecked_ = false;

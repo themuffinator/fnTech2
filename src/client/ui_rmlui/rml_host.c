@@ -25,7 +25,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "common/arena.h"
 #include "common/aspect.h"
+#include "common/async.h"
 #include "common/files.h"
+#include "common/storage.h"
 #include "common/game_profile.h"
 #include "common/mapdb.h"
 #include "common/net/net.h"
@@ -315,6 +317,92 @@ static void Host_ReleaseTexture(uint32_t tex)
         R_UnregisterImage((qhandle_t)tex);
 }
 
+static void Host_RenderSdfPanel(float x, float y, float w, float h,
+                                float radius, float border_width,
+                                uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,
+                                const rml_bridge_rect_t *scissor)
+{
+    r_ui_sdf_panel_t panel = {
+        .x = x, .y = y, .w = w, .h = h,
+        .radius = radius, .border_width = border_width,
+        .fill_rgba = fill_rgba, .border_rgba = border_rgba, .glow_rgba = glow_rgba,
+    };
+    clipRect_t clip;
+    const clipRect_t *clip_p = NULL;
+    if (scissor) {
+        clip.left = scissor->left; clip.top = scissor->top;
+        clip.right = scissor->right; clip.bottom = scissor->bottom;
+        clip_p = &clip;
+    }
+    R_UI_DrawRoundedRectSDF(&panel, clip_p);
+}
+
+static uint32_t Host_PushLayer(const rml_bridge_rect_t *scissor)
+{
+    clipRect_t clip;
+    const clipRect_t *clip_p = NULL;
+    if (scissor) {
+        clip.left = scissor->left; clip.top = scissor->top;
+        clip.right = scissor->right; clip.bottom = scissor->bottom;
+        clip_p = &clip;
+    }
+    return R_UI_PushLayer(clip_p);
+}
+
+static void Host_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                                bool replace_blend, float opacity,
+                                const rml_bridge_rect_t *scissor)
+{
+    clipRect_t clip;
+    const clipRect_t *clip_p = NULL;
+    if (scissor) {
+        clip.left = scissor->left; clip.top = scissor->top;
+        clip.right = scissor->right; clip.bottom = scissor->bottom;
+        clip_p = &clip;
+    }
+    R_UI_CompositeLayer(src_layer, dst_layer,
+                        replace_blend ? R_UI_BLEND_ALPHA : R_UI_BLEND_PREMUL,
+                        opacity, clip_p);
+}
+
+static void Host_PopLayer(void)
+{
+    R_UI_PopLayer();
+}
+
+typedef struct {
+    void (*fn)(void *ctx);
+    void *ctx;
+} rml_async_req_t;
+
+static void Host_AsyncWorkCb(void *arg)
+{
+    rml_async_req_t *req = (rml_async_req_t *)arg;
+    if (req && req->fn)
+        req->fn(req->ctx);
+}
+
+static void Host_AsyncDoneCb(void *arg)
+{
+    Z_Free(arg);
+}
+
+static bool Host_QueueAsyncWork(void (*fn)(void *ctx), void *ctx)
+{
+    if (!fn)
+        return false;
+    rml_async_req_t *req = Z_TagMalloc(sizeof(*req), TAG_UI);
+    req->fn = fn;
+    req->ctx = ctx;
+    asyncwork_t work = {
+        .work_cb = Host_AsyncWorkCb,
+        .done_cb = Host_AsyncDoneCb,
+        .cb_arg = req,
+    };
+    Com_QueueAsyncWork(&work);
+    return true;
+}
+
 static void Host_EmitMapEntry(const char *bsp, const char *fallback_title,
                               void (*sink)(const char *title, const char *bsp,
                                            const char *types, const char *levelshot, void *ctx),
@@ -563,12 +651,77 @@ static bool Host_GetGamepadTelemetry(rml_bridge_gamepad_telemetry_t *out)
     out->left_y = t.left_y;
     out->right_x = t.right_x;
     out->right_y = t.right_y;
+    out->left_trigger = t.left_trigger;
+    out->right_trigger = t.right_trigger;
+    out->deadzone_left = t.deadzone_left;
+    out->deadzone_right = t.deadzone_right;
+    out->outer_deadzone = t.outer_deadzone;
+    out->buttons_mask = t.buttons_mask;
+    memcpy(out->gyro_trace, t.gyro_trace, sizeof(out->gyro_trace));
+    out->handover_count = t.handover_count;
+    out->twin_echoes_ignored = t.twin_echoes_ignored;
+    out->low_battery_warning = t.low_battery_warning;
     out->rumble_low = t.rumble_low;
     out->rumble_high = t.rumble_high;
     out->rumble_lt = t.rumble_lt;
     out->rumble_rt = t.rumble_rt;
     out->rumble_dampen = t.rumble_dampen;
     return true;
+}
+
+static void Host_GetStorageInfo(char *mode_out, size_t mode_sz,
+                                char *cache_summary_out, size_t cache_sz,
+                                void (*sink)(const rml_bridge_storage_row_t *row, void *ctx), void *ctx)
+{
+    fs_storage_paths_t paths;
+    FS_Storage_GetActivePaths(&paths);
+
+    if (mode_out && mode_sz > 0)
+        Q_strlcpy(mode_out, FS_Storage_ModeName(paths.mode), mode_sz);
+
+    fs_dir_usage_t cache_usage;
+    FS_Storage_MeasureDir(paths.folders[FS_FOLDER_CACHE], &cache_usage, 4);
+    if (cache_summary_out && cache_sz > 0) {
+        char sz[32];
+        FS_Storage_FormatBytes(cache_usage.bytes, sz, sizeof(sz));
+        Q_snprintf(cache_summary_out, cache_sz, "%u cache file(s) (%s)", cache_usage.files, sz);
+    }
+
+    if (!sink)
+        return;
+
+    for (int i = 0; i < FS_FOLDER_COUNT; ++i) {
+        rml_bridge_storage_row_t row;
+        memset(&row, 0, sizeof(row));
+        row.folder_index = i;
+        Q_strlcpy(row.label, FS_Storage_FolderName((fs_managed_folder_t)i), sizeof(row.label));
+        Q_strlcpy(row.path, paths.folders[i], sizeof(row.path));
+        fs_dir_usage_t usage;
+        if (i == FS_FOLDER_CACHE) {
+            usage = cache_usage;
+        } else {
+            FS_Storage_MeasureDir(paths.folders[i], &usage, 4);
+        }
+        char sz[32];
+        FS_Storage_FormatBytes(usage.bytes, sz, sizeof(sz));
+        Q_snprintf(row.size_label, sizeof(row.size_label), "%u files · %s", usage.files, sz);
+        sink(&row, ctx);
+    }
+}
+
+static bool Host_OpenStorageFolder(int folder_index, char *status_out, size_t status_sz)
+{
+    return FS_Storage_OpenFolder((fs_managed_folder_t)folder_index, status_out, status_sz);
+}
+
+static bool Host_PickStorageFolder(const char *cvar_name, char *status_out, size_t status_sz)
+{
+    return FS_Storage_RequestFolderPicker(cvar_name, status_out, status_sz);
+}
+
+static bool Host_CleanStorageCaches(char *status_out, size_t status_sz)
+{
+    return FS_Storage_CleanCaches(NULL, NULL, status_out, status_sz);
 }
 
 static void Host_RequestServerRefresh(void)
@@ -870,6 +1023,11 @@ static bool EnsureRuntime(void)
     host.create_texture         = Host_CreateTexture;
     host.load_texture           = Host_LoadTexture;
     host.release_texture        = Host_ReleaseTexture;
+    host.render_sdf_panel       = Host_RenderSdfPanel;
+    host.push_layer             = Host_PushLayer;
+    host.composite_layer        = Host_CompositeLayer;
+    host.pop_layer              = Host_PopLayer;
+    host.queue_async_work       = Host_QueueAsyncWork;
     host.enum_maps              = Host_EnumMaps;
     host.enum_saves             = Host_EnumSaves;
     host.enum_demos             = Host_EnumDemos;
@@ -881,6 +1039,10 @@ static bool EnsureRuntime(void)
     host.get_now_playing        = Host_GetNowPlaying;
     host.enum_gamepads          = Host_EnumGamepads;
     host.get_gamepad_telemetry  = Host_GetGamepadTelemetry;
+    host.get_storage_info       = Host_GetStorageInfo;
+    host.open_storage_folder    = Host_OpenStorageFolder;
+    host.pick_storage_folder    = Host_PickStorageFolder;
+    host.clean_storage_caches   = Host_CleanStorageCaches;
     host.request_server_refresh = Host_RequestServerRefresh;
     host.has_screen_keyboard    = Host_HasScreenKeyboard;
     host.get_last_input_device  = Host_GetLastInputDevice;

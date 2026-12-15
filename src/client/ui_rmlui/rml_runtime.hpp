@@ -93,6 +93,13 @@ struct ModItem {
     std::string dir;
 };
 
+struct StorageRowView {
+    int folder_index = 0;
+    std::string label;
+    std::string path;
+    std::string size_label;
+};
+
 struct SettingRowView {
     std::string key;
     std::string label;
@@ -135,6 +142,16 @@ struct GamepadTelemetry {
     float left_y = 0.0f;
     float right_x = 0.0f;
     float right_y = 0.0f;
+    float left_trigger = 0.0f;
+    float right_trigger = 0.0f;
+    float deadzone_left = 0.15f;
+    float deadzone_right = 0.15f;
+    float outer_deadzone = 0.05f;
+    uint32_t buttons_mask = 0;
+    float gyro_trace[16] = {};
+    uint32_t handover_count = 0;
+    uint32_t twin_echoes_ignored = 0;
+    bool low_battery_warning = false;
     float rumble_low = 0.0f;
     float rumble_high = 0.0f;
     float rumble_lt = 0.0f;
@@ -237,6 +254,16 @@ struct HostCallbacks {
     std::function<uint32_t(const uint8_t *rgba, int w, int h)> create_texture;
     std::function<uint32_t(const std::string &source, int &out_w, int &out_h)> load_texture;
     std::function<void(uint32_t tex)> release_texture;
+    std::function<void(float x, float y, float w, float h,
+                       float radius, float border_width,
+                       uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,
+                       const RectPx *scissor)> render_sdf_panel;
+    std::function<uint32_t(const RectPx *scissor)> push_layer;
+    std::function<void(uint32_t src_layer, uint32_t dst_layer,
+                       bool replace_blend, float opacity,
+                       const RectPx *scissor)> composite_layer;
+    std::function<void()> pop_layer;
+    std::function<bool(void (*fn)(void *ctx), void *ctx)> queue_async_work;
 
     /* Data providers */
     std::function<std::vector<MapItem>()> fetch_maps;
@@ -250,6 +277,10 @@ struct HostCallbacks {
     std::function<std::string(bool &out_paused)> get_now_playing;
     std::function<std::vector<std::pair<int, std::string>>()> fetch_gamepads;
     std::function<bool(GamepadTelemetry &out)> get_gamepad_telemetry;
+    std::function<std::vector<StorageRowView>(std::string &out_mode, std::string &out_cache_summary)> fetch_storage_info;
+    std::function<bool(int folder_index, std::string &out_status)> open_storage_folder;
+    std::function<bool(const std::string &cvar_name, std::string &out_status)> pick_storage_folder;
+    std::function<bool(std::string &out_status)> clean_storage_caches;
     std::function<void()> request_server_refresh;
 
     /* Platform input & OSK environment */

@@ -1,20 +1,23 @@
 /* Quake I / Gothic Slipgate theme (q1) */
 .backdrop { background-color: rgba(16, 13, 10, 218); }
-.card { background-color: rgba(26, 21, 17, 236); border: 1dp rgba(180, 140, 88, 52); }
+.card { decorator: sdf-panel(8dp 1dp rgba(26, 21, 17, 236) rgba(180, 140, 88, 52)); }
 .card-hero { border-left: 4dp #d49b4b; }
 .pill-accent { background-color: rgba(212, 155, 75, 42); border: 1dp #d49b4b; color: #f6ddb2; }
 .nav-btn:hover, .nav-btn:focus, .tab-btn:hover, .tab-btn:focus, .btn:hover, .btn:focus {
-    background-color: rgba(54, 42, 31, 240);
-    border: 1dp #d49b4b;
+    decorator: sdf-panel(6dp 1dp rgba(54, 42, 31, 240) #d49b4b);
 }
 .nav-btn:hover, .nav-btn:focus { border-left: 3dp #e8b86d; }
-.tab-btn.active, .preset-card.active, .chip.active {
+.tab-btn.active, .preset-card.active {
+    decorator: sdf-panel(6dp 2dp rgba(212, 155, 75, 42) #d49b4b);
+    color: #fdf0d5;
+}
+.chip.active {
     background-color: rgba(212, 155, 75, 42);
     border: 1dp #d49b4b;
     color: #fdf0d5;
 }
-.btn-primary { background-color: #b57b32; border: 1dp #e8b86d; color: #140f0a; }
-.btn-primary:hover, .btn-primary:focus { background-color: #d49b4b; border: 1dp #f8dfb0; }
+.btn-primary { decorator: sdf-panel(6dp 1dp #b57b32 #e8b86d); color: #140f0a; }
+.btn-primary:hover, .btn-primary:focus { decorator: sdf-panel(6dp 1dp #d49b4b #f8dfb0); }
 .modal-box { background-color: #1a1511; border: 2dp #d49b4b; }
 .hud-stat { border-bottom: 3dp #d49b4b; }
 .con-panel { background-color: rgba(18, 14, 11, 242); }

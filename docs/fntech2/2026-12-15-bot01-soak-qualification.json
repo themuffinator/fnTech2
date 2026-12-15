@@ -1,0 +1,122 @@
+{
+  "record": "2026-12-15-bot01-soak-qualification",
+  "schema_version": 1,
+  "date": "2026-12-15",
+  "task": "BOT-01",
+  "title": "BOT-01: Runtime Recast/Detour navigation and bot core soak qualification",
+  "base_commit": "90641709",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11 + WSL2 Ubuntu 24.04",
+    "toolchains": [
+      "MSVC 19.50 (Win64 x64)",
+      "MSVC 19.44 (Win32 x86)",
+      "GCC 13.3.0 (WSL2 Linux x64)"
+    ],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "unit_tests": {
+    "win64_bot_suites": "3/3 PASS",
+    "win32_bot_suites": "3/3 PASS",
+    "linux64_bot_suites": "3/3 PASS"
+  },
+  "soak_runs": [
+    {
+      "name": "q2re_16bot_cold",
+      "profile": "q2re",
+      "arch": "x64",
+      "cache_state": "cold",
+      "maps": ["q2dm1", "q2dm8", "q2dm3", "q2dm7", "q2ctf1"],
+      "bots": 16,
+      "total_frames": 2700,
+      "stage_p95_ms": [1.5, 0.5, 0.5, 0.25, 1.0],
+      "worst_p95_ms": 1.5,
+      "budget_p95_ms": 3.5,
+      "killfeed_kills": 8,
+      "suicides": 0,
+      "leaks": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q2re_16bot_warm",
+      "profile": "q2re",
+      "arch": "x64",
+      "cache_state": "warm",
+      "maps": ["q2dm1", "q2dm8", "q2dm3", "q2dm7", "q2ctf1"],
+      "bots": 16,
+      "total_frames": 1440,
+      "stage_p95_ms": [1.5, 0.5, 0.5, 0.25, 1.5],
+      "worst_p95_ms": 1.5,
+      "budget_p95_ms": 3.5,
+      "killfeed_kills": 4,
+      "suicides": 0,
+      "leaks": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q2_16bot_cold",
+      "profile": "q2",
+      "arch": "x86",
+      "cache_state": "cold",
+      "maps": ["q2dm1", "q2dm8", "q2dm3", "q2dm7"],
+      "bots": 16,
+      "total_frames": 1280,
+      "stage_p95_ms": [2.0, 1.75, 1.5, 1.75],
+      "worst_p95_ms": 2.0,
+      "budget_p95_ms": 3.5,
+      "positive_frags": 60,
+      "killfeed_kills": 68,
+      "suicides": 8,
+      "leaks": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q2_16bot_warm",
+      "profile": "q2",
+      "arch": "x86",
+      "cache_state": "warm",
+      "maps": ["q2dm1", "q2dm8", "q2dm3", "q2dm7"],
+      "bots": 16,
+      "total_frames": 640,
+      "stage_p95_ms": [2.5, 2.0, 2.0, 1.75],
+      "worst_p95_ms": 2.5,
+      "budget_p95_ms": 3.5,
+      "positive_frags": 52,
+      "killfeed_kills": 58,
+      "suicides": 3,
+      "leaks": 0,
+      "result": "pass"
+    }
+  ],
+  "cache_and_resilience": {
+    "q2re_win64_q2dm1": {
+      "cold_ms": 253.06,
+      "warm_ms": 8.78,
+      "speedup": 28.82,
+      "polys": 695,
+      "portals": 975,
+      "vol_cells": 682,
+      "corrupt_cache_rebuilt_bytes": 119946,
+      "leaks": 0
+    },
+    "q2_win32_q2dm1": {
+      "cold_ms": 401.33,
+      "warm_ms": 19.68,
+      "speedup": 20.39,
+      "polys": 687,
+      "portals": 967,
+      "vol_cells": 666,
+      "corrupt_cache_rebuilt_bytes": 119259,
+      "leaks": 0
+    },
+    "legacy_backend_base1_nav_loaded": true,
+    "malformed_and_missing_map_recovered": true
+  },
+  "windowed_client_runs": [
+    { "name": "q2re_win64_gl", "renderer": "opengl", "bots": 8, "p95_ms": 1.0, "screenshot_bytes": 1079669, "rc": 0, "leaks": 0 },
+    { "name": "q2re_win64_vk", "renderer": "vulkan", "bots": 8, "p95_ms": 1.25, "screenshot_bytes": 1109721, "rc": 0, "leaks": 0 },
+    { "name": "q2_win32_gl", "renderer": "opengl", "bots": 8, "p95_ms": 0.75, "screenshot_bytes": 488968, "rc": 0, "leaks": 0 },
+    { "name": "q2_win32_vk", "renderer": "vulkan", "bots": 8, "p95_ms": 1.25, "screenshot_bytes": 525886, "rc": 0, "leaks": 0 }
+  ],
+  "result": "closed"
+}

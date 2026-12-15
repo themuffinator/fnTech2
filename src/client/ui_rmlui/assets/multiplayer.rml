@@ -20,7 +20,7 @@
         </div>
 
         <!-- TAB 0: SERVER BROWSER -->
-        <div class="content-pane" data-if="mp_tab == 0">
+        <div class="content-pane-fixed" data-class-hidden="mp_tab != 0">
             <div class="toolbar">
                 <input type="text" class="text-input" data-value="servers_filter" placeholder="Filter servers or map..." />
                 <div class="chip" data-class-active="srv_non_empty" data-event-click="action('toggle_srv_non_empty')">Non-Empty</div>
@@ -35,21 +35,16 @@
                 <div class="col-sm">PLAYERS</div>
                 <div class="col-sm">PING</div>
             </div>
-            <div class="table-row" data-for="s : vis_servers" data-event-click="connect_server(s.address)">
-                <div class="col-grow">{{s.name}}</div>
-                <div class="col-md">{{s.map}}</div>
-                <div class="col-sm">{{s.players}}</div>
-                <div class="col-sm">{{s.ping}} ms</div>
-            </div>
+            <div id="servers-slot-host" class="slot-list"></div>
             <div class="toolbar">
                 <div class="btn btn-sm" data-event-click="scroll_list('servers', -10)">Page Up</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('servers', 10)">Page Down</div>
-                <div class="subtitle">{{servers_window_label}}</div>
+                <div id="servers-window-lbl" class="subtitle">0 / 0</div>
             </div>
         </div>
 
         <!-- TAB 1: CREATE SERVER & BOTS -->
-        <div class="content-pane" data-if="mp_tab == 1">
+        <div class="content-pane" data-class-hidden="mp_tab != 1">
             <div class="card">
                 <div class="card-title">Host Match with Zero-Authoring Recast/Detour Bots</div>
                 <div class="card-meta">Configure match rules and runtime bot count/skill without console commands.</div>

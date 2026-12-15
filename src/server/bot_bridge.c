@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server/bot.h"
 #include "server/nav.h"
 #include "common/game_profile.h"
+#include "common/storage.h"
 #include "q1/q1_server.h"
 
 #if USE_REF
@@ -1407,6 +1408,31 @@ static void bridge_free_fs_file(void *ud, void *buffer)
 
 static void *bridge_read_cache_file(void *ud, const char *rel_path, size_t *out_size)
 {
+    if (out_size)
+        *out_size = 0;
+    if (rel_path && *rel_path) {
+        char cache_path[MAX_OSPATH];
+        if (FS_Storage_BuildCacheFilePath(rel_path, cache_path, sizeof(cache_path))) {
+            FILE *fp = fopen(cache_path, "rb");
+            if (fp) {
+                if (fseek(fp, 0, SEEK_END) == 0) {
+                    long fsize = ftell(fp);
+                    if (fsize > 0 && fsize <= 64L * 1024L * 1024L && fseek(fp, 0, SEEK_SET) == 0) {
+                        void *buf = Z_TagMalloc((size_t)fsize, TAG_BOT);
+                        if (fread(buf, 1, (size_t)fsize, fp) == (size_t)fsize) {
+                            fclose(fp);
+                            if (out_size)
+                                *out_size = (size_t)fsize;
+                            return buf;
+                        }
+                        Z_Free(buf);
+                    }
+                }
+                fclose(fp);
+            }
+        }
+    }
+    /* Fallback to legacy VFS navcache location */
     return bridge_read_fs_file(ud, rel_path, out_size);
 }
 
@@ -1415,6 +1441,16 @@ static bool bridge_write_cache_file(void *ud, const char *rel_path, const void *
     (void)ud;
     if (!rel_path || !*rel_path || !data || size == 0)
         return false;
+    char cache_path[MAX_OSPATH];
+    if (FS_Storage_BuildCacheFilePath(rel_path, cache_path, sizeof(cache_path))) {
+        FILE *fp = fopen(cache_path, "wb");
+        if (fp) {
+            bool ok = fwrite(data, 1, size, fp) == size;
+            fclose(fp);
+            if (ok)
+                return true;
+        }
+    }
     return FS_WriteFile(rel_path, data, size) >= 0;
 }
 

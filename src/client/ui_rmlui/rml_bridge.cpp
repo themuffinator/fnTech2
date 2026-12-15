@@ -302,6 +302,49 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.release_texture = [h](uint32_t tex) {
         if (h.release_texture) h.release_texture(tex);
     };
+    cb.render_sdf_panel = [h](float x, float y, float w, float h_px,
+                              float radius, float border_width,
+                              uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,
+                              const RectPx *scissor) {
+        if (!h.render_sdf_panel) return;
+        rml_bridge_rect_t r{};
+        const rml_bridge_rect_t *rp = nullptr;
+        if (scissor) {
+            r.left = scissor->left; r.top = scissor->top;
+            r.right = scissor->right; r.bottom = scissor->bottom;
+            rp = &r;
+        }
+        h.render_sdf_panel(x, y, w, h_px, radius, border_width, fill_rgba, border_rgba, glow_rgba, rp);
+    };
+    cb.push_layer = [h](const RectPx *scissor) -> uint32_t {
+        if (!h.push_layer) return 0u;
+        rml_bridge_rect_t r{};
+        const rml_bridge_rect_t *rp = nullptr;
+        if (scissor) {
+            r.left = scissor->left; r.top = scissor->top;
+            r.right = scissor->right; r.bottom = scissor->bottom;
+            rp = &r;
+        }
+        return h.push_layer(rp);
+    };
+    cb.composite_layer = [h](uint32_t src_layer, uint32_t dst_layer,
+                             bool replace_blend, float opacity, const RectPx *scissor) {
+        if (!h.composite_layer) return;
+        rml_bridge_rect_t r{};
+        const rml_bridge_rect_t *rp = nullptr;
+        if (scissor) {
+            r.left = scissor->left; r.top = scissor->top;
+            r.right = scissor->right; r.bottom = scissor->bottom;
+            rp = &r;
+        }
+        h.composite_layer(src_layer, dst_layer, replace_blend, opacity, rp);
+    };
+    cb.pop_layer = [h]() {
+        if (h.pop_layer) h.pop_layer();
+    };
+    cb.queue_async_work = [h](void (*fn)(void *ctx), void *ctx) -> bool {
+        return h.queue_async_work ? h.queue_async_work(fn, ctx) : false;
+    };
 
     cb.fetch_maps = [h]() -> std::vector<MapItem> {
         std::vector<MapItem> out;
@@ -448,12 +491,64 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         out.left_y = raw.left_y;
         out.right_x = raw.right_x;
         out.right_y = raw.right_y;
+        out.left_trigger = raw.left_trigger;
+        out.right_trigger = raw.right_trigger;
+        out.deadzone_left = raw.deadzone_left;
+        out.deadzone_right = raw.deadzone_right;
+        out.outer_deadzone = raw.outer_deadzone;
+        out.buttons_mask = raw.buttons_mask;
+        for (int i = 0; i < 16; i++)
+            out.gyro_trace[i] = raw.gyro_trace[i];
+        out.handover_count = raw.handover_count;
+        out.twin_echoes_ignored = raw.twin_echoes_ignored;
+        out.low_battery_warning = raw.low_battery_warning;
         out.rumble_low = raw.rumble_low;
         out.rumble_high = raw.rumble_high;
         out.rumble_lt = raw.rumble_lt;
         out.rumble_rt = raw.rumble_rt;
         out.rumble_dampen = raw.rumble_dampen;
         return true;
+    };
+    cb.fetch_storage_info = [h](std::string &out_mode, std::string &out_cache_summary) -> std::vector<StorageRowView> {
+        std::vector<StorageRowView> rows;
+        if (!h.get_storage_info) return rows;
+        char mode_buf[64] = { 0 };
+        char cache_buf[96] = { 0 };
+        h.get_storage_info(mode_buf, sizeof(mode_buf), cache_buf, sizeof(cache_buf),
+            [](const rml_bridge_storage_row_t *r, void *ctx) {
+                if (!r || !ctx) return;
+                auto *vec = static_cast<std::vector<StorageRowView> *>(ctx);
+                StorageRowView row;
+                row.folder_index = r->folder_index;
+                row.label = r->label;
+                row.path = r->path;
+                row.size_label = r->size_label;
+                vec->push_back(std::move(row));
+            }, &rows);
+        out_mode = mode_buf;
+        out_cache_summary = cache_buf;
+        return rows;
+    };
+    cb.open_storage_folder = [h](int folder_index, std::string &out_status) -> bool {
+        if (!h.open_storage_folder) return false;
+        char buf[320] = { 0 };
+        bool ok = h.open_storage_folder(folder_index, buf, sizeof(buf));
+        out_status = buf;
+        return ok;
+    };
+    cb.pick_storage_folder = [h](const std::string &cvar_name, std::string &out_status) -> bool {
+        if (!h.pick_storage_folder) return false;
+        char buf[320] = { 0 };
+        bool ok = h.pick_storage_folder(cvar_name.c_str(), buf, sizeof(buf));
+        out_status = buf;
+        return ok;
+    };
+    cb.clean_storage_caches = [h](std::string &out_status) -> bool {
+        if (!h.clean_storage_caches) return false;
+        char buf[320] = { 0 };
+        bool ok = h.clean_storage_caches(buf, sizeof(buf));
+        out_status = buf;
+        return ok;
     };
     cb.request_server_refresh = [h]() {
         if (h.request_server_refresh) h.request_server_refresh();

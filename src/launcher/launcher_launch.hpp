@@ -41,11 +41,13 @@ struct EngineBinaries {
 struct LaunchRequest {
     std::filesystem::path engine;
     const fntech2_game_profile_t *profile = nullptr;
-    std::string basePath;  // UTF-8 installation root (+set basedir)
-    std::string mod;       // game folder (+set game); empty for none
-    std::string map;       // startup map (+map); empty for menu/default
-    int skill = -1;        // -1 = default, 0..3 = easy..nightmare (+set skill)
-    std::string arguments; // the player's extra command line
+    std::string basePath;    // UTF-8 installation root (+set basedir)
+    std::string homePath;    // optional isolated user homedir (+set homedir)
+    std::string gameLibPath; // optional companion GPL game-module directory (+set sys_gamelibpath)
+    std::string mod;         // game folder (+set game); empty for none
+    std::string map;         // startup map (+map); empty for menu/default
+    int skill = -1;          // -1 = default, 0..3 = easy..nightmare (+set skill)
+    std::string arguments;   // the player's extra command line
 };
 
 bool SplitArguments(const std::string &text, std::vector<std::string> &tokens, std::string *error = nullptr);

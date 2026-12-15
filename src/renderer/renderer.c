@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/cmd.h"
 #include "common/common.h"
+#include "common/storage.h"
 #include "common/cvar.h"
 #include "common/files.h"
 #include "client/video.h"
@@ -206,6 +207,7 @@ void R_Shutdown(bool total)
 
 void R_BeginRegistration(const char *map)
 {
+    FS_Storage_SetActiveMapName(map);
     R_RenderQueue_WaitIdle();
     R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();
@@ -551,6 +553,38 @@ void R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     if (re && re->UI_DrawGeometry) {
         re->UI_DrawGeometry(verts, num_verts, indices, num_indices,
                             tx, ty, transform_4x4, texture, blend, scissor_px);
+    }
+}
+
+void R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel, const clipRect_t *scissor_px)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_DrawRoundedRectSDF && panel) {
+        re->UI_DrawRoundedRectSDF(panel, scissor_px);
+    }
+}
+
+uint32_t R_UI_PushLayer(const clipRect_t *scissor_px)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->UI_PushLayer) ? re->UI_PushLayer(scissor_px) : 0u;
+}
+
+void R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                         r_ui_blend_t blend, float opacity,
+                         const clipRect_t *scissor_px)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_CompositeLayer) {
+        re->UI_CompositeLayer(src_layer, dst_layer, blend, opacity, scissor_px);
+    }
+}
+
+void R_UI_PopLayer(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_PopLayer) {
+        re->UI_PopLayer();
     }
 }
 

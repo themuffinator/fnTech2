@@ -24,12 +24,8 @@
                 <div class="col-md">DIRECTORY</div>
                 <div class="col-sm">ACTION</div>
             </div>
-            <div class="table-row" data-for="md : vis_mods" data-event-click="load_mod(md.dir)">
-                <div class="col-grow">{{md.title}}</div>
-                <div class="col-md">{{md.dir}}</div>
-                <div class="col-sm">LOAD &gt;</div>
-            </div>
-            <div class="card" data-if="vis_mods.size == 0">
+            <div id="mods-slot-host" class="slot-list"></div>
+            <div class="card" data-class-hidden="mods_visible_count != 0">
                 <div class="card-title">No additional mods discovered</div>
                 <div class="card-meta">Install official mission packs (xatrix, rogue, ctf, hipnotic), commercial expansions (zaero, juggernaut/jugfull), or community mods inside your basedir.</div>
             </div>

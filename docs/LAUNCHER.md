@@ -39,6 +39,24 @@ inline **Mod**, **Map** (scanned across loose `maps/*.bsp` and `.pak`/`.pkz`/
 `.pk3`/`.kpf`/`.sin`/`.dat` archives), and **Skill** pickers directly on the
 card as well as in **Name, mod and options…**.
 
+## Drag-and-drop mod installation, presets & Companion GPL modules
+
+- **Safe drag-and-drop mod installation:** Drop a `.zip`, `.pk3`, `.pkz`, or
+  mod folder directly onto the launcher window to install it into an isolated
+  writable mod directory under your fnTech2 `homedir` (`<homedir>/<mod>/`).
+  Archive extraction rejects path traversal (`..`), absolute paths, and
+  symlinks, and never writes into your read-only retail game directory.
+- **Per-mod launch presets:** Save named per-installation presets (mod, map,
+  skill, custom launch flags, and optional companion module path) inside
+  `launcher.json` and switch between them with one click on the game card.
+- **Companion GPL Game-Module Manager:** fnTech2 stays strictly engine-only and
+  never redistributes retail or third-party game modules. When a profile or
+  open-source mod uses an optional user-supplied GPL game library (for example
+  a 64-bit community `game_x64.dll` / `game.so`), the launcher lets you browse
+  to or clear that module path per title and passes `+set sys_gamelibpath`
+  alongside an isolated save/config slot so retail savegames are never
+  overwritten.
+
 ## Unified multi-architecture dispatch
 
 Because id Tech 2 spans 1996 bytecode VMs, 1997–2001 32-bit Windows DLLs,

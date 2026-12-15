@@ -5,7 +5,7 @@
     <link type="text/rcss" href="theme.rcss" />
 </head>
 <body data-model="ui">
-<div class="hud-root">
+<div id="hud-root" class="hud-root">
     <div class="hud-top">
         <div class="hud-chip" data-if="hud_map_label != ''">{{hud_map_label}}</div>
         <div class="hud-chip" data-if="hud_now_playing != ''">{{hud_now_playing}}</div>

@@ -1,0 +1,88 @@
+{
+  "record": "2026-12-15-core05-files-and-storage",
+  "record_date": "2026-12-15",
+  "roadmap_tasks_closed": [
+    "CORE-05"
+  ],
+  "verdict": "PASS",
+  "automated_tests": [
+    {
+      "platform": "windows-x64",
+      "build_dir": "meson/build/win64-dev",
+      "suites": [
+        "core_features_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "suites": [
+        "core_features_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "linux-x64-wsl2",
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "suites": [
+        "core_features_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    }
+  ],
+  "live_probes": {
+    "win64_ded_q2re": {
+      "rc": 0,
+      "fnnav_in_cache_root": "cache/q2re/navcache/q2dm1_h0_5f3229cffd18f231.fnnav",
+      "ded_fail_closed": true,
+      "cache_cleared_preserves_saves": true
+    },
+    "win32_ded_q2": {
+      "rc": 0,
+      "fnnav_in_cache_root": "cache/q2/navcache/q2dm1_h0_e7f3e98cbe26772a.fnnav",
+      "ded_fail_closed": true,
+      "cache_cleared_preserves_saves": true
+    },
+    "win64_classic_storage_gl": {
+      "rc": 0,
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "cache_files": [
+        "cache/q2re/gl_program_cache.bin",
+        "cache/q2re/sample_probe.cache"
+      ],
+      "steamos_gamemode_suppressed": true,
+      "screenshot_bytes": 8184
+    },
+    "win64_modern_storage_gl": {
+      "rc": 0,
+      "renderer": "opengl",
+      "ui_backend": "modern",
+      "cache_files": [
+        "cache/q2re/gl_program_cache.bin",
+        "cache/q2re/sample_probe.cache"
+      ],
+      "screenshot_bytes": 93013
+    },
+    "win64_modern_storage_vk": {
+      "rc": 0,
+      "renderer": "vulkan",
+      "ui_backend": "modern",
+      "cache_files": [
+        "cache/q2re/sample_probe.cache",
+        "cache/q2re/vk_pipeline_cache.bin"
+      ],
+      "screenshot_bytes": 93809
+    },
+    "linux64_ded_q1": {
+      "rc": 0,
+      "ded_fail_closed": true,
+      "cache_cleared_preserves_saves": true
+    }
+  }
+}

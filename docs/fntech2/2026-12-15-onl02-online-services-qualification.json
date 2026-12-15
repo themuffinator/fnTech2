@@ -1,0 +1,38 @@
+{
+  "record": "2026-12-15-onl02-online-services-qualification",
+  "schema_version": 1,
+  "date": "2026-12-15",
+  "task": "ONL-02",
+  "title": "ONL-02: Live q1re and q2re optional online services cross-platform qualification",
+  "base_commit": "90641709",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "platforms_verified": ["windows-x64", "windows-x86", "linux-x64"],
+  "automated_tests": {
+    "win64_online_provider_tests": "PASS",
+    "win32_online_provider_tests": "PASS",
+    "linux64_online_provider_tests": "PASS",
+    "python_online_provider_source_tests": "5/5 PASS"
+  },
+  "live_probes_passed": 20,
+  "live_probes_total": 20,
+  "online_console_noise_hits": 0,
+  "synthesized_state_incidents": 0,
+  "memory_leaks": 0,
+  "package_audits": [
+    {
+      "archive": "fntech2-0.1.0-windows-unified.zip",
+      "sha256": "445b95cc9ac5bbbfcea3af64ea878df95ac752dd420337c0b4bec3a432d8ca07",
+      "result": "AUDIT PASSED"
+    },
+    {
+      "archive": "fntech2-0.1.0-linux-x86_64.tar.gz",
+      "sha256": "04dd46a5fa5359a54f34a11202f98433f0e21a9b7e0b4fc7a6cbc1941b6c709f",
+      "result": "AUDIT PASSED"
+    }
+  ],
+  "compatibility_gates_closed": [
+    "q1re: Optional online services boundary -> PASS",
+    "q2re: Optional online services (Steam / PlayFab) -> PASS"
+  ],
+  "result": "closed"
+}

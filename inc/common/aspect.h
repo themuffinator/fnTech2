@@ -14,6 +14,12 @@ version.
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define ASPECT_REF_WIDTH        4.0f
 #define ASPECT_REF_HEIGHT       3.0f
@@ -87,3 +93,28 @@ void Aspect_CalcFovPairPAR(float base_fov_x,
 // tall/portrait displays (aspect < 4:3), and leaves exact 4:3 or disabled modes
 // uncropped with active == false.
 aspect_crop_rect_t Aspect_CalcCrop43(int phys_w, int phys_h, bool enable_43);
+
+// Compute a centered HUD safe-anchor rectangle for ultrawide/surround displays
+// (`scr_hud_aspect`: "auto", "4:3", "16:9", "21:9", "full").
+// 3D world rendering remains full-width; only HUD elements anchor inside this rect.
+aspect_crop_rect_t Aspect_CalcHudViewportRect(int width, int height, const char *mode);
+
+// Compute classic HUD number placement with optional 4+ digit auto-squeeze
+// (`cl_hud_squeezedigits`) so large values fit cleanly inside a fixed slot width.
+void Aspect_CalcHudDigitLayout(int digit_count, int slot_width, int digit_width,
+                               bool squeeze, int *out_draw_count,
+                               int *out_draw_w, int *out_step_x, int *out_offset_x);
+
+// Compute logical HUD icon dimensions so high-resolution replacement icons
+// (e.g. 128x128 HD packs) scale cleanly to classic logical HUD sizes (e.g. 24x24).
+bool Aspect_CalcHdHudIconSize(int raw_w, int raw_h, int logical_target,
+                              int *out_w, int *out_h);
+
+// Quake 3 / KMQuake2 `^0`-`^9` color-code palette and visible-character length helper
+// (`^^` produces one literal `^`).
+bool   Aspect_ColorCodePalette(char digit, uint8_t out_rgb[3]);
+size_t Aspect_VisibleStringLength(const char *s, size_t maxlen);
+
+#ifdef __cplusplus
+}
+#endif

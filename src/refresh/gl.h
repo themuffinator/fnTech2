@@ -1963,6 +1963,13 @@ void GL_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                           float tx, float ty, const float *transform_4x4,
                           qhandle_t texture, r_ui_blend_t blend,
                           const clipRect_t *scissor_px);
+void GL_R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
+                                const clipRect_t *scissor_px);
+uint32_t GL_R_UI_PushLayer(const clipRect_t *scissor_px);
+void GL_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                            r_ui_blend_t blend, float opacity,
+                            const clipRect_t *scissor_px);
+void GL_R_UI_PopLayer(void);
 void GL_UI_ShutdownGeometry(void);
 void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view);
 r_mesh3d_geom_t GL_R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,

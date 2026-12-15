@@ -237,6 +237,197 @@ bool Sys_IsSteamDeck(void)
     return false;
 }
 
+bool Sys_IsSteamOSGamingMode(void)
+{
+    if (env_flag_enabled("STEAM_GAMEPADUI"))
+        return true;
+    const char *gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    if (gamescope && gamescope[0])
+        return true;
+    gamescope = getenv("GAMESCOPE_XWAYLAND_DISPLAY");
+    if (gamescope && gamescope[0])
+        return true;
+    return false;
+}
+
+#if !defined(__APPLE__)
+static bool sys_read_xdg_user_dir(const char *key, char *out, size_t size)
+{
+    if (!key || !out || size == 0)
+        return false;
+    out[0] = '\0';
+
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        return false;
+
+    const char *env_val = getenv(key);
+    if (env_val && env_val[0] == '/')
+        return Q_strlcpy(out, env_val, size) < size;
+
+    char cfg_path[MAX_OSPATH];
+    const char *xdg_cfg = getenv("XDG_CONFIG_HOME");
+    if (xdg_cfg && xdg_cfg[0] == '/') {
+        if (Q_snprintf(cfg_path, sizeof(cfg_path), "%s/user-dirs.dirs", xdg_cfg) >= sizeof(cfg_path))
+            return false;
+    } else {
+        if (Q_snprintf(cfg_path, sizeof(cfg_path), "%s/.config/user-dirs.dirs", home) >= sizeof(cfg_path))
+            return false;
+    }
+
+    FILE *fp = fopen(cfg_path, "r");
+    if (!fp)
+        return false;
+
+    size_t key_len = strlen(key);
+    char line[512];
+    bool found = false;
+    while (fgets(line, sizeof(line), fp)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (strncmp(p, key, key_len) != 0 || p[key_len] != '=')
+            continue;
+        p += key_len + 1;
+        if (*p == '"')
+            p++;
+        const char *end = p;
+        while (*end && *end != '"' && *end != '\r' && *end != '\n')
+            end++;
+        if (end <= p)
+            break;
+        size_t len = (size_t)(end - p);
+        if (len >= 5 && strncmp(p, "$HOME", 5) == 0) {
+            if (Q_snprintf(out, size, "%s%.*s", home, (int)(len - 5), p + 5) < size)
+                found = true;
+        } else if (p[0] == '/') {
+            if (Q_snprintf(out, size, "%.*s", (int)len, p) < size)
+                found = true;
+        }
+        break;
+    }
+    fclose(fp);
+    return found;
+}
+#endif
+
+bool Sys_GetCacheDir(char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+    const char *home = getenv("HOME");
+#if defined(__APPLE__)
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/Library/Caches/fnTech2", home) < size;
+#else
+    const char *xdg = getenv("XDG_CACHE_HOME");
+    if (xdg && xdg[0] == '/')
+        return Q_snprintf(out, size, "%s/fntech2", xdg) < size;
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/.cache/fntech2", home) < size;
+#endif
+}
+
+bool Sys_GetPicturesDir(char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+    const char *home = getenv("HOME");
+#if defined(__APPLE__)
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/Pictures/fnTech2", home) < size;
+#else
+    char base[MAX_OSPATH];
+    if (sys_read_xdg_user_dir("XDG_PICTURES_DIR", base, sizeof(base)))
+        return Q_snprintf(out, size, "%s/fnTech2", base) < size;
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/Pictures/fnTech2", home) < size;
+#endif
+}
+
+bool Sys_GetVideosDir(char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+    const char *home = getenv("HOME");
+#if defined(__APPLE__)
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/Movies/fnTech2", home) < size;
+#else
+    char base[MAX_OSPATH];
+    if (sys_read_xdg_user_dir("XDG_VIDEOS_DIR", base, sizeof(base)))
+        return Q_snprintf(out, size, "%s/fnTech2", base) < size;
+    if (!home || !home[0])
+        return false;
+    return Q_snprintf(out, size, "%s/Videos/fnTech2", home) < size;
+#endif
+}
+
+bool Sys_OpenFolderInFileManager(const char *path, char *err_buf, size_t err_size)
+{
+    if (err_buf && err_size > 0)
+        err_buf[0] = '\0';
+
+#if !USE_CLIENT
+    (void)path;
+    if (err_buf && err_size > 0)
+        Q_strlcpy(err_buf, "File manager commands are disabled on dedicated servers.", err_size);
+    return false;
+#else
+    if (COM_DEDICATED) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled on dedicated servers.", err_size);
+        return false;
+    }
+    if (Sys_IsSteamOSGamingMode()) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled in SteamOS Gaming Mode.", err_size);
+        return false;
+    }
+    if (Sys_IsHeadlessSession()) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled in headless mode.", err_size);
+        return false;
+    }
+    if (!path || path[0] != '/' || strstr(path, "..")) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Refused invalid folder path.", err_size);
+        return false;
+    }
+
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Target path does not exist or is not a directory.", err_size);
+        return false;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "fork() failed opening file manager.", err_size);
+        return false;
+    }
+    if (pid == 0) {
+#if defined(__APPLE__)
+        execlp("open", "open", path, (char *)NULL);
+#else
+        execlp("xdg-open", "xdg-open", path, (char *)NULL);
+#endif
+        _exit(127);
+    }
+    return true;
+#endif
+}
+
 void Sys_ReleaseFreeHeapMemory(void)
 {
 #if HAVE_MALLOC_H && defined(__GLIBC__)

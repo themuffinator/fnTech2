@@ -26,7 +26,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/storage.h"
 #include "common/game_profile.h"
+#include <time.h>
 #include "common/intreadwrite.h"
 #include "common/jobs.h"
 #include "common/sizebuf.h"
@@ -998,6 +1000,7 @@ static cvar_t *r_screenshot_compression_legacy;
 static cvar_t *r_screenshot_dir;
 static cvar_t *r_screenshot_template;
 static cvar_t *r_screenshot_template_legacy;
+static cvar_t *r_screenshot_timestamp;
 
 typedef struct {
     cvar_t **primary;
@@ -1091,8 +1094,14 @@ static int format_screenshot_path(char *buffer, size_t size, const char *name, c
         if (Q_snprintf(buffer, size, "%s/%s%s", dir, name, ext) >= size)
             return Q_ERR(ENAMETOOLONG);
     } else {
-        if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir, name, ext) >= size)
-            return Q_ERR(ENAMETOOLONG);
+        char sdir[MAX_OSPATH];
+        if (FS_Storage_GetScreenshotDir(sdir, sizeof(sdir))) {
+            if (Q_snprintf(buffer, size, "%s/%s%s", sdir, name, ext) >= size)
+                return Q_ERR(ENAMETOOLONG);
+        } else {
+            if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir, name, ext) >= size)
+                return Q_ERR(ENAMETOOLONG);
+        }
     }
 
     return Q_ERR_SUCCESS;
@@ -1147,6 +1156,41 @@ static int create_screenshot(char *buffer, size_t size, FILE **f,
             return Q_ERRNO;
 
         return Q_ERR_SUCCESS;
+    }
+
+    if (r_screenshot_timestamp && r_screenshot_timestamp->integer) {
+        time_t now = time(NULL);
+        struct tm *tm_now = localtime(&now);
+        const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+        const char *prof_key = (prof && prof->key) ? prof->key : "fntech2";
+        const char *map_name = FS_Storage_GetActiveMapName();
+        if (!map_name || !map_name[0])
+            map_name = Cvar_VariableString("mapname");
+        char base[MAX_OSPATH];
+        if (tm_now && FS_Storage_FormatAutoScreenshotBase(
+                base, sizeof(base), prof_key, map_name,
+                tm_now->tm_year + 1900, tm_now->tm_mon + 1, tm_now->tm_mday,
+                tm_now->tm_hour, tm_now->tm_min, tm_now->tm_sec)) {
+            if ((ret = format_screenshot_path(buffer, size, base, ext)) < 0)
+                return ret;
+            if ((ret = FS_CreatePath(buffer)) < 0)
+                return ret;
+            if ((*f = IMG_OpenExclusive(buffer)))
+                return Q_ERR_SUCCESS;
+            for (i = 1; i < 100; i++) {
+                char numbered[MAX_OSPATH];
+                if (Q_snprintf(numbered, sizeof(numbered), "%s_%02d", base, i) >= sizeof(numbered))
+                    return Q_ERR(ENAMETOOLONG);
+                if ((ret = format_screenshot_path(buffer, size, numbered, ext)) < 0)
+                    return ret;
+                if ((*f = IMG_OpenExclusive(buffer)))
+                    return Q_ERR_SUCCESS;
+                ret = Q_ERRNO;
+                if (ret != Q_ERR(EEXIST))
+                    return ret;
+            }
+            return Q_ERR_OUT_OF_SLOTS;
+        }
     }
 
     width = parse_template(r_screenshot_template, temp, sizeof(temp));
@@ -3690,6 +3734,7 @@ void IMG_Init(void)
     r_screenshot_template = Cvar_Get("r_screenshot_template", "quakeXXX", 0);
     r_screenshot_template_legacy = Cvar_Get("gl_screenshot_template", r_screenshot_template->string,
                                             CVAR_NOARCHIVE);
+    r_screenshot_timestamp = Cvar_Get("r_screenshot_timestamp", "1", CVAR_ARCHIVE);
     r_screenshot_alias_register();
 #endif // USE_PNG || USE_JPG || USE_TGA
 

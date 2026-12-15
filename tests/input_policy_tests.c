@@ -454,6 +454,136 @@ static void test_autohop_and_aim_assist(void)
     CHECK(btn && near_f(up, 200.0f, 1e-5f));
 }
 
+static void test_inp03_coalescing_latelook_handover_and_battery(void)
+{
+    /* 1. 8 kHz mouse report coalescing (64 reports in 8000 us -> 1 batch, ~8000 Hz) */
+    in_mouse_coalesce_stats_t cs;
+    IN_MouseCoalesce_Reset(&cs);
+
+    in_mouse_coalesce_batch_t batch;
+    IN_MouseCoalesce_BeginBatch(&batch);
+    for (int i = 0; i < 64; i++) {
+        IN_MouseCoalesce_Accumulate(&batch, 2, -1);
+    }
+    CHECK(batch.report_count == 64u);
+    CHECK(batch.dx == 128 && batch.dy == -64);
+
+    /* Record 20 consecutive 8 ms polls @ 64 reports/poll -> converges to 8000 Hz */
+    uint64_t t_us = 1000000ull;
+    for (int p = 0; p < 20; p++) {
+        IN_MouseCoalesce_RecordPoll(&cs, 64u, 1u, t_us);
+        t_us += 8000ull;
+    }
+    CHECK(cs.raw_reports == 1280ull);
+    CHECK(cs.coalesced_batches == 20ull);
+    CHECK(cs.peak_reports_per_poll == 64u);
+    CHECK(cs.est_poll_hz >= 7500.0f && cs.est_poll_hz <= 8500.0f);
+
+    /* Saturating overflow check on batch accumulate */
+    IN_MouseCoalesce_BeginBatch(&batch);
+    IN_MouseCoalesce_Accumulate(&batch, INT_MAX - 2, INT_MIN + 2);
+    IN_MouseCoalesce_Accumulate(&batch, 100, -100);
+    CHECK(batch.dx == INT_MAX && batch.dy == INT_MIN);
+
+    /* 2. Opt-in presentation late look: default disabled, non-mutating, single-consumption */
+    in_late_look_t ll;
+    memset(&ll, 0, sizeof(ll));
+    IN_LateLook_Reset(&ll);
+    IN_LateLook_AccumulateRaw(&ll, -4.5f, 2.25f);
+    CHECK(ll.has_pending);
+
+    float out_p = 0.0f, out_y = 0.0f;
+    /* Disabled (default in_lateLook=0): returns exact base angles */
+    CHECK(!IN_LateLook_ApplyPresentation(&ll, false, true, 10.0f, 90.0f, 0.0f, &out_p, &out_y));
+    CHECK(near_f(out_p, 10.0f, 1e-5f) && near_f(out_y, 90.0f, 1e-5f));
+
+    /* Disallowed (demo/menu/paused): returns exact base angles even when enabled */
+    CHECK(!IN_LateLook_ApplyPresentation(&ll, true, false, 10.0f, 90.0f, 0.0f, &out_p, &out_y));
+    CHECK(near_f(out_p, 10.0f, 1e-5f) && near_f(out_y, 90.0f, 1e-5f));
+
+    /* Enabled & allowed: applies presentation delta and clamps pitch to [-89, +89] */
+    CHECK(IN_LateLook_ApplyPresentation(&ll, true, true, 10.0f, 90.0f, 0.0f, &out_p, &out_y));
+    CHECK(near_f(out_p, 12.25f, 1e-5f) && near_f(out_y, 85.5f, 1e-5f));
+    CHECK(IN_LateLook_ApplyPresentation(&ll, true, true, 88.5f, 90.0f, 0.0f, &out_p, &out_y));
+    CHECK(near_f(out_p, 89.0f, 1e-5f));
+
+    /* Single consumption handoff into usercmd: consumed ONCE, second call returns false & 0 */
+    float cy = 0.0f, cp = 0.0f;
+    CHECK(IN_LateLook_ConsumeForCmd(&ll, &cy, &cp));
+    CHECK(near_f(cy, -4.5f, 1e-5f) && near_f(cp, 2.25f, 1e-5f));
+    CHECK(!ll.has_pending && ll.cmds_consumed == 1ull);
+    CHECK(!IN_LateLook_ConsumeForCmd(&ll, &cy, &cp));
+    CHECK(cy == 0.0f && cp == 0.0f);
+
+    /* 3. Multi-pad auto-handover & virtual-twin remapper guard */
+    CHECK(IN_Pad_IsVirtualRemapperName("Steam Virtual Gamepad"));
+    CHECK(IN_Pad_IsVirtualRemapperName("DS4Windows Virtual Controller"));
+    CHECK(IN_Pad_IsVirtualRemapperName("ViGEm Xbox 360"));
+    CHECK(!IN_Pad_IsVirtualRemapperName("DualSense Wireless Controller"));
+    CHECK(!IN_Pad_IsVirtualRemapperName("Xbox Series X Controller"));
+
+    in_pad_handover_state_t hs;
+    memset(&hs, 0, sizeof(hs));
+    IN_Pad_HandoverReset(&hs, 101u, false);
+
+    /* Active physical pad 101 sends input at t=1000ms */
+    in_pad_handover_candidate_t c_phys1 = {
+        .instance_id = 101u, .name = "DualSense Wireless Controller",
+        .is_virtual_twin = false, .has_button_press = true, .timestamp_ms = 1000u
+    };
+    bool twin_ignored = false;
+    CHECK(!IN_Pad_EvaluateHandover(&hs, &c_phys1, true, &twin_ignored));
+    CHECK(!twin_ignored && hs.active_id == 101u && hs.handover_count == 0u);
+
+    /* Steam Virtual Gamepad mirrors button 40 ms later -> MUST be ignored! */
+    in_pad_handover_candidate_t c_twin = {
+        .instance_id = 999u, .name = "Steam Virtual Gamepad",
+        .is_virtual_twin = true, .has_button_press = true, .timestamp_ms = 1040u
+    };
+    CHECK(!IN_Pad_EvaluateHandover(&hs, &c_twin, true, &twin_ignored));
+    CHECK(twin_ignored && hs.active_id == 101u && hs.twin_echoes_ignored == 1u);
+
+    /* Tiny stick noise (<0.45) on pad 202 must NOT steal focus */
+    in_pad_handover_candidate_t c_noise = {
+        .instance_id = 202u, .name = "Xbox Series X Controller",
+        .is_virtual_twin = false, .max_stick = 0.25f, .timestamp_ms = 1100u
+    };
+    CHECK(!IN_Pad_EvaluateHandover(&hs, &c_noise, true, &twin_ignored));
+    CHECK(hs.active_id == 101u);
+
+    /* Meaningful button press on pad 202 hands over cleanly */
+    in_pad_handover_candidate_t c_phys2 = {
+        .instance_id = 202u, .name = "Xbox Series X Controller",
+        .is_virtual_twin = false, .has_button_press = true, .timestamp_ms = 1200u
+    };
+    CHECK(IN_Pad_EvaluateHandover(&hs, &c_phys2, true, &twin_ignored));
+    CHECK(!twin_ignored && hs.active_id == 202u && hs.handover_count == 1u);
+
+    /* Disabled auto-handover stays locked */
+    CHECK(!IN_Pad_EvaluateHandover(&hs, &c_phys1, false, &twin_ignored));
+    CHECK(hs.active_id == 202u);
+
+    /* 4. SP disconnect auto-pause policy */
+    CHECK(IN_Pad_ShouldAutoPauseOnDisconnect(true, true, true, false, false, false, true));
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(false, true, true, false, false, false, true));
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(true, true, false, false, false, false, true));  /* MP */
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(true, true, true, true, false, false, true));   /* demo */
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(true, true, true, false, true, false, true));   /* already paused */
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(true, true, true, false, false, true, true));   /* menu open */
+    CHECK(!IN_Pad_ShouldAutoPauseOnDisconnect(true, true, true, false, false, false, false)); /* non-active pad */
+
+    /* 5. Low-battery notice hysteresis */
+    in_battery_notice_state_t bat;
+    memset(&bat, 0, sizeof(bat));
+    CHECK(!IN_Pad_UpdateBatteryNotice(&bat, true, 50) && !bat.low_warning_active);
+    CHECK(IN_Pad_UpdateBatteryNotice(&bat, true, 15) && bat.low_warning_active);   /* fires ONCE */
+    CHECK(!IN_Pad_UpdateBatteryNotice(&bat, true, 12) && bat.low_warning_active);  /* no spam */
+    CHECK(!IN_Pad_UpdateBatteryNotice(&bat, true, 20) && bat.low_warning_active);  /* hysteresis holds */
+    CHECK(!IN_Pad_UpdateBatteryNotice(&bat, true, 25) && !bat.low_warning_active); /* resets at 25% */
+    CHECK(IN_Pad_UpdateBatteryNotice(&bat, true, 10) && bat.low_warning_active);   /* re-triggers on next cycle */
+    CHECK(!IN_Pad_UpdateBatteryNotice(&bat, false, 10) && !bat.low_warning_active);/* charging clears */
+}
+
 int main(void)
 {
     test_pointer_ownership();
@@ -463,6 +593,7 @@ int main(void)
     test_mouse_transform_and_filter();
     test_modifiers_gamepad_and_unicode();
     test_autohop_and_aim_assist();
+    test_inp03_coalescing_latelook_handover_and_battery();
 
     if (g_failures) {
         fprintf(stderr, "input_policy_tests: %d failure(s)\n", g_failures);

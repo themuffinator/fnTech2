@@ -941,6 +941,186 @@ void TestZaeroAndJuggernaut(const stdfs::path &scratch)
 #endif
 }
 
+void WriteBytes(const stdfs::path &path, const char *data, std::size_t len)
+{
+    WriteText(path, std::string(data, len));
+}
+
+void WriteStoredZip(const stdfs::path &zipPath, const std::vector<std::pair<std::string, std::string>> &files)
+{
+    std::error_code ec;
+    stdfs::create_directories(zipPath.parent_path(), ec);
+    std::vector<std::uint8_t> out;
+    auto push16 = [&](std::uint16_t v) { out.push_back(v & 0xffu); out.push_back((v >> 8) & 0xffu); };
+    auto push32 = [&](std::uint32_t v) {
+        out.push_back(v & 0xffu); out.push_back((v >> 8) & 0xffu);
+        out.push_back((v >> 16) & 0xffu); out.push_back((v >> 24) & 0xffu);
+    };
+    struct Rec { std::string name; std::uint32_t size; std::uint32_t off; };
+    std::vector<Rec> recs;
+    for (const auto &[name, body] : files) {
+        std::uint32_t off = static_cast<std::uint32_t>(out.size());
+        push32(0x04034b50u); push16(20); push16(0); push16(0); push16(0); push16(0);
+        push32(0); push32(static_cast<std::uint32_t>(body.size())); push32(static_cast<std::uint32_t>(body.size()));
+        push16(static_cast<std::uint16_t>(name.size())); push16(0);
+        out.insert(out.end(), name.begin(), name.end());
+        out.insert(out.end(), body.begin(), body.end());
+        recs.push_back({ name, static_cast<std::uint32_t>(body.size()), off });
+    }
+    std::uint32_t cdOff = static_cast<std::uint32_t>(out.size());
+    for (const Rec &r : recs) {
+        push32(0x02014b50u); push16(20); push16(20); push16(0); push16(0); push16(0); push16(0);
+        push32(0); push32(r.size); push32(r.size);
+        push16(static_cast<std::uint16_t>(r.name.size())); push16(0); push16(0);
+        push16(0); push16(0); push32(0); push32(r.off);
+        out.insert(out.end(), r.name.begin(), r.name.end());
+    }
+    std::uint32_t cdSize = static_cast<std::uint32_t>(out.size()) - cdOff;
+    push32(0x06054b50u); push16(0); push16(0);
+    push16(static_cast<std::uint16_t>(recs.size())); push16(static_cast<std::uint16_t>(recs.size()));
+    push32(cdSize); push32(cdOff); push16(0);
+    std::ofstream f(zipPath, std::ios::binary | std::ios::trunc);
+    CHECK(f.good());
+    f.write(reinterpret_cast<const char *>(out.data()), std::streamsize(out.size()));
+    CHECK(f.good());
+}
+
+void TestDragDropModsPresetsAndCompanionModules(const stdfs::path &scratch)
+{
+    const fntech2_game_profile_t *q2 = Com_FindGameProfile("q2");
+    CHECK(q2 != nullptr);
+
+    const stdfs::path retailRoot = scratch / "uxln08-retail-q2";
+    const stdfs::path userHome = scratch / "uxln08-user-home";
+    std::error_code ec;
+    stdfs::create_directories(retailRoot / "baseq2", ec);
+    WriteBytes(retailRoot / "baseq2" / "pak0.pak", "PACK\x0c\x00\x00\x00\x00\x00\x00\x00", 12);
+
+    // 1. Safe drag-and-drop .pk3 installs strictly into userHome (never touches retailRoot)
+    const stdfs::path dropPk3 = scratch / "drops" / "my_cool_mod.pk3";
+    WriteBytes(dropPk3, "PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 22);
+    CHECK(IsDroppableModPayload(dropPk3));
+    std::string installedMod, status;
+    CHECK(InstallDroppedMod(dropPk3, q2, userHome, &installedMod, &status));
+    CHECK(installedMod == "my_cool_mod");
+    CHECK(stdfs::is_regular_file(userHome / "my_cool_mod" / "my_cool_mod.pk3"));
+    CHECK(!stdfs::exists(retailRoot / "my_cool_mod"));
+
+    // 2. Safe drag-and-drop .zip with single root directory strips root cleanly
+    const stdfs::path goodZip = scratch / "drops" / "zipmod_pkg.zip";
+    WriteStoredZip(goodZip, {
+        { "arena_mod/maps/arena1.bsp", "IBSP" },
+        { "arena_mod/readme.txt", "hello mod" },
+    });
+    CHECK(IsDroppableModPayload(goodZip));
+    CHECK(InstallDroppedMod(goodZip, q2, userHome, &installedMod, &status));
+    CHECK(installedMod == "arena_mod");
+    CHECK(stdfs::is_regular_file(userHome / "arena_mod" / "maps" / "arena1.bsp"));
+
+    // 3. Path traversal ZIP MUST be rejected before creating anything on disk
+    const stdfs::path evilZip = scratch / "drops" / "evil.zip";
+    WriteStoredZip(evilZip, {
+        { "../escape.txt", "nope" },
+    });
+    CHECK(!InstallDroppedMod(evilZip, q2, userHome, &installedMod, &status));
+    CHECK(!stdfs::exists(userHome / "escape.txt"));
+    CHECK(!stdfs::exists(scratch / "escape.txt"));
+
+    // 4. Dropped mod directory installs into userHome; retail root is NOT treated as a droppable mod
+    CHECK(!IsDroppableModPayload(retailRoot));
+    const stdfs::path dropFolder = scratch / "drops" / "custom_coop";
+    stdfs::create_directories(dropFolder / "maps", ec);
+    WriteBytes(dropFolder / "maps" / "coop1.bsp", "IBSP", 4);
+    CHECK(IsDroppableModPayload(dropFolder));
+    CHECK(InstallDroppedMod(dropFolder, q2, userHome, &installedMod, &status));
+    CHECK(installedMod == "custom_coop");
+    CHECK(stdfs::is_regular_file(userHome / "custom_coop" / "maps" / "coop1.bsp"));
+
+    // FindMods & FindMaps discover the isolated userHome mods without modifying retailRoot
+    Installation inst;
+    inst.root = retailRoot;
+    inst.rootUtf8 = retailRoot.string();
+    const auto mods = FindMods(inst, q2, 64, userHome);
+    CHECK(std::find(mods.begin(), mods.end(), "my_cool_mod") != mods.end());
+    CHECK(std::find(mods.begin(), mods.end(), "arena_mod") != mods.end());
+    CHECK(std::find(mods.begin(), mods.end(), "custom_coop") != mods.end());
+    const auto maps = FindMaps(inst, q2, "arena_mod", 64, userHome);
+    CHECK(std::find(maps.begin(), maps.end(), "arena1") != maps.end());
+
+    // 5. Per-mod launch presets persist across mod switches and JSON round-trip
+    Settings s;
+    InstallationPrefs &p = s.installations["q2-test"];
+    p.mod = "";
+    p.map = "base1";
+    p.skill = 2;
+    p.arguments = "+set vid_fullscreen 0";
+    SwitchModPreset(p, "arena_mod");
+    CHECK(p.mod == "arena_mod" && p.map.empty() && p.skill == -1);
+    p.map = "arena1";
+    p.skill = 3;
+    p.arguments = "+set deathmatch 1";
+    p.useCompanionModule = true;
+    p.companionModuleDir = "/opt/user-gpl-mods";
+    SaveCurrentModPreset(p);
+    SwitchModPreset(p, "");
+    CHECK(p.map == "base1" && p.skill == 2 && p.arguments == "+set vid_fullscreen 0");
+    SwitchModPreset(p, "arena_mod");
+    CHECK(p.map == "arena1" && p.skill == 3 && p.useCompanionModule && p.companionModuleDir == "/opt/user-gpl-mods");
+
+    const std::string jsonText = SerializeSettings(s);
+    Settings parsed;
+    std::string parseErr;
+    CHECK(ParseSettings(jsonText, parsed, &parseErr));
+    const auto &pp = parsed.installations.at("q2-test");
+    CHECK(pp.useCompanionModule && pp.companionModuleDir == "/opt/user-gpl-mods");
+    CHECK(pp.modPresets.count("") == 1 && pp.modPresets.at("").map == "base1");
+    CHECK(pp.modPresets.count("arena_mod") == 1 && pp.modPresets.at("arena_mod").map == "arena1");
+
+    // 6. Guided Engine-Only Companion GPL Game-Module discovery & isolated save slot launch args
+    const stdfs::path compDir = scratch / "user-companion-gpl";
+    stdfs::create_directories(compDir, ec);
+#ifdef _WIN32
+    WritePeBinary(compDir / "gamex86_64.dll", 0x8664u);
+    const stdfs::path x64OnlyLauncher = scratch / "uxln08-x64-launcher";
+    WritePeBinary(x64OnlyLauncher / "fntech2.exe", 0x8664u);
+    const EngineBinaries x64Only = DiscoverEngineBinaries(x64OnlyLauncher);
+#else
+    {
+        // Minimal valid 64-bit x86_64 ELF header
+        unsigned char elf[64] = {};
+        elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; elf[6] = 1;
+        elf[18] = 62; elf[19] = 0; // EM_X86_64
+        WriteBytes(compDir / "gamex86_64.so", reinterpret_cast<const char *>(elf), sizeof(elf));
+        const stdfs::path x64OnlyLauncher = scratch / "uxln08-x64-launcher";
+        WriteBytes(x64OnlyLauncher / "fntech2", reinterpret_cast<const char *>(elf), sizeof(elf));
+    }
+    const EngineBinaries x64Only = DiscoverEngineBinaries(scratch / "uxln08-x64-launcher");
+#endif
+    const auto foundMods = DiscoverCompanionGplModules(q2, { compDir });
+    CHECK(!foundMods.empty());
+    CHECK(foundMods.front().arch == FNTECH2_ARCH_X64);
+
+    ResolvedEngine compResolved;
+    std::string compReason;
+    CHECK(ResolveEngineFor(x64Only, q2, &inst, "", false, &compResolved, &compReason, compDir));
+    CHECK(compResolved.arch == FNTECH2_ARCH_X64);
+
+    LaunchRequest req;
+    req.profile = q2;
+    req.basePath = retailRoot.string();
+    req.gameLibPath = compDir.string();
+    req.homePath = IsolatedCompanionHomeDir(userHome, q2, "arena_mod").string();
+    req.mod = "arena_mod";
+    std::vector<std::string> args;
+    std::string argErr;
+    CHECK(BuildArguments(req, args, &argErr));
+    const std::string joined = JoinCommandLine(args);
+    CHECK(joined.find("+set sys_gamelibpath") != std::string::npos);
+    CHECK(joined.find("+set homedir") != std::string::npos);
+    CHECK(joined.find("companion-q2-arena_mod") != std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -954,8 +1134,9 @@ int main()
     TestCatalogAndProbing(scratch);
     TestLaunchAndSettings(scratch);
     TestZaeroAndJuggernaut(scratch);
+    TestDragDropModsPresetsAndCompanionModules(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q1/Q1RE/Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut/Kingpin/SiN/Heretic2/Daikatana/Anachronox/UFOAI probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q1/Q1RE/Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut/Kingpin/SiN/Heretic2/Daikatana/Anachronox/UFOAI probing, drag-drop mods, per-mod presets, companion GPL modules, args, settings)\n");
     return 0;
 }

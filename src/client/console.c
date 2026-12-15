@@ -1011,7 +1011,7 @@ static int Con_DrawLine(int v, int row, float alpha, bool notify)
     }
     color.a *= alpha;
 
-    return R_DrawString(x, v, flags, w, s, color, con.charsetImage);
+    return SCR_DrawStringStretch(x, v, 1, flags, w, s, color, con.charsetImage);
 }
 
 #define CON_PRESTEP     (CONCHAR_HEIGHT * 3 + CONCHAR_HEIGHT / 4)

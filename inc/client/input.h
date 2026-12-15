@@ -38,3 +38,7 @@ void CL_ResetMouseInputState(uint32_t aux_mask);
 void CL_ClearKeyCommandInputState(void);
 void CL_RemoveKeyCommandInputSource(int key);
 void CL_SuspendUsercmdInputSampling(void);
+
+void IN_RecordMouseCoalesceBatch(uint32_t raw_reports, uint32_t coalesced_batches, uint64_t now_us);
+void IN_GetMouseCoalesceStats(in_mouse_coalesce_stats_t *out);
+void IN_LateLook_ApplyToView(float viewangles[3], float delta_pitch_offset, bool allow_presentation);

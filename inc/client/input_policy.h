@@ -252,6 +252,101 @@ void IN_Q1_ComputeJumpSwim(bool jump_held,
                            bool *out_want_jump_btn,
                            float *out_up_delta);
 
+/* High-rate mouse report coalescing (1-8 kHz) statistics & batching (INP-03) */
+typedef struct {
+    int         dx;
+    int         dy;
+    uint32_t    report_count;
+} in_mouse_coalesce_batch_t;
+
+typedef struct {
+    uint64_t    raw_reports;
+    uint64_t    coalesced_batches;
+    uint64_t    polls;
+    uint32_t    peak_reports_per_poll;
+    uint32_t    last_poll_reports;
+    float       est_poll_hz;
+    uint64_t    last_poll_us;
+} in_mouse_coalesce_stats_t;
+
+void IN_MouseCoalesce_Reset(in_mouse_coalesce_stats_t *stats);
+void IN_MouseCoalesce_BeginBatch(in_mouse_coalesce_batch_t *batch);
+void IN_MouseCoalesce_Accumulate(in_mouse_coalesce_batch_t *batch, int dx, int dy);
+void IN_MouseCoalesce_RecordPoll(in_mouse_coalesce_stats_t *stats,
+                                 uint32_t raw_reports,
+                                 uint32_t coalesced_batches,
+                                 uint64_t now_us);
+
+/* Opt-in presentation-only late look (INP-03, in_lateLook 0|1, strictly default 0).
+ * Accumulates freshly polled raw look degrees for presentation without modifying
+ * authoritative cl.viewangles / usercmd_t / demos / packets, and guarantees
+ * single-consumption handoff into the next usercmd with zero double-counting. */
+typedef struct {
+    float       pending_yaw_deg;
+    float       pending_pitch_deg;
+    bool        has_pending;
+    uint64_t    presentations_applied;
+    uint64_t    cmds_consumed;
+} in_late_look_t;
+
+void IN_LateLook_Reset(in_late_look_t *ll);
+void IN_LateLook_AccumulateRaw(in_late_look_t *ll, float delta_yaw_deg, float delta_pitch_deg);
+bool IN_LateLook_ConsumeForCmd(in_late_look_t *ll, float *out_yaw_deg, float *out_pitch_deg);
+bool IN_LateLook_ApplyPresentation(const in_late_look_t *ll,
+                                   bool enabled,
+                                   bool allow_presentation,
+                                   float base_pitch,
+                                   float base_yaw,
+                                   float delta_pitch_offset,
+                                   float *out_pitch,
+                                   float *out_yaw);
+
+/* Multi-pad auto-handover, virtual-twin remapper guard, SP disconnect auto-pause,
+ * and low-battery notice hysteresis (INP-03). */
+#define IN_PAD_HANDOVER_AXIS_THRESHOLD  0.45f
+#define IN_PAD_TWIN_GUARD_WINDOW_MS     250u
+
+typedef struct {
+    uint32_t    instance_id;
+    const char  *name;
+    bool        is_virtual_twin;
+    bool        has_button_press;
+    float       max_trigger;
+    float       max_stick;
+    uint64_t    timestamp_ms;
+} in_pad_handover_candidate_t;
+
+typedef struct {
+    uint32_t    active_id;
+    bool        active_is_virtual;
+    uint64_t    last_physical_input_ms;
+    uint32_t    handover_count;
+    uint32_t    twin_echoes_ignored;
+} in_pad_handover_state_t;
+
+typedef struct {
+    bool        low_warning_active;
+    bool        notified_current_cycle;
+    int         last_percent;
+} in_battery_notice_state_t;
+
+bool IN_Pad_IsVirtualRemapperName(const char *name);
+void IN_Pad_HandoverReset(in_pad_handover_state_t *state, uint32_t active_id, bool active_is_virtual);
+bool IN_Pad_EvaluateHandover(in_pad_handover_state_t *state,
+                             const in_pad_handover_candidate_t *cand,
+                             bool auto_handover_enabled,
+                             bool *out_twin_ignored);
+bool IN_Pad_ShouldAutoPauseOnDisconnect(bool disconnect_pause_enabled,
+                                        bool in_active_game,
+                                        bool is_singleplayer,
+                                        bool demo_playback,
+                                        bool already_paused,
+                                        bool in_menu_or_console,
+                                        bool disconnected_was_active);
+bool IN_Pad_UpdateBatteryNotice(in_battery_notice_state_t *state,
+                                bool on_battery,
+                                int percent);
+
 #ifdef __cplusplus
 }
 #endif

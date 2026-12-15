@@ -85,6 +85,15 @@ struct BenchHost {
             w = 64; h = 64; return next_tex++;
         };
         cb.release_texture = [](uint32_t) {};
+        cb.render_sdf_panel = [](float, float, float, float, float, float,
+                                 uint32_t, uint32_t, uint32_t, const RectPx *) {};
+        cb.push_layer = [](const RectPx *) -> uint32_t { return 1u; };
+        cb.composite_layer = [](uint32_t, uint32_t, bool, float, const RectPx *) {};
+        cb.pop_layer = []() {};
+        cb.queue_async_work = [](void (*fn)(void *), void *ctx) -> bool {
+            if (fn) fn(ctx);
+            return true;
+        };
         cb.fetch_maps = []() {
             std::vector<MapItem> m;
             m.reserve(500);
@@ -127,6 +136,7 @@ struct ScreenResult {
     double warm_open_ms = 0.0;
     double rest_p50_ms = 0.0;
     double rest_p95_ms = 0.0;
+    double active_p50_ms = 0.0;
     double active_p95_ms = 0.0;
     uint32_t rest_layout_passes = 0;
     uint32_t raw_draws = 0;
@@ -152,8 +162,8 @@ int main()
     bool all_budgets_ok = true;
     std::vector<ScreenResult> results;
 
-    std::printf("%-12s %-10s %8s %8s %8s %8s %8s %6s %5s %5s %6s\n",
-                "Screen", "Res", "Cold(ms)", "Warm(ms)", "RestP50", "RestP95", "ActP95",
+    std::printf("%-12s %-10s %8s %8s %8s %8s %8s %8s %6s %5s %5s %6s\n",
+                "Screen", "Res", "Cold(ms)", "Warm(ms)", "RestP50", "RestP95", "ActP50", "ActP95",
                 "RestLP", "RawD", "CoalD", "Verts");
 
     for (const Res &res : resolutions) {
@@ -239,22 +249,49 @@ int main()
                 rt.RenderMenu();
                 active_samples.push_back((NowSec() - fs) * 1000.0);
             }
+            r.active_p50_ms = Percentile(active_samples, 50.0);
             r.active_p95_ms = Percentile(active_samples, 95.0);
 
-            std::printf("%-12s %4dx%-5d %8.2f %8.2f %8.3f %8.3f %8.3f %6u %5u %5u %6u\n",
+            std::printf("%-12s %4dx%-5d %8.2f %8.2f %8.3f %8.3f %8.3f %8.3f %6u %5u %5u %6u\n",
                         r.screen.c_str(), r.width, r.height,
-                        r.cold_open_ms, r.warm_open_ms, r.rest_p50_ms, r.rest_p95_ms, r.active_p95_ms,
+                        r.cold_open_ms, r.warm_open_ms, r.rest_p50_ms, r.rest_p95_ms,
+                        r.active_p50_ms, r.active_p95_ms,
                         r.rest_layout_passes, r.raw_draws, r.coalesced_draws, r.vertices);
 
-            /* Enforce UXLN-06 budgets */
+            /* Enforce ALL UXLN-06 Section 6.2 hard budgets */
+            if (r.cold_open_ms > 16.0) {
+                std::fprintf(stderr, "BUDGET FAIL: %s %dx%d cold open %.2f ms > 16.0 ms\n",
+                             r.screen.c_str(), r.width, r.height, r.cold_open_ms);
+                all_budgets_ok = false;
+            }
+            if (r.warm_open_ms > 8.0) {
+                std::fprintf(stderr, "BUDGET FAIL: %s %dx%d warm open %.2f ms > 8.0 ms\n",
+                             r.screen.c_str(), r.width, r.height, r.warm_open_ms);
+                all_budgets_ok = false;
+            }
             if (r.rest_layout_passes != 0) {
                 std::fprintf(stderr, "BUDGET FAIL: %s %dx%d had %u resting layout passes (must be 0)\n",
                              r.screen.c_str(), r.width, r.height, r.rest_layout_passes);
                 all_budgets_ok = false;
             }
+            if (r.rest_p50_ms > 0.25) {
+                std::fprintf(stderr, "BUDGET FAIL: %s %dx%d resting p50 %.3f ms > 0.25 ms\n",
+                             r.screen.c_str(), r.width, r.height, r.rest_p50_ms);
+                all_budgets_ok = false;
+            }
             if (r.rest_p95_ms > 1.0) {
                 std::fprintf(stderr, "BUDGET FAIL: %s %dx%d resting p95 %.3f ms > 1.0 ms\n",
                              r.screen.c_str(), r.width, r.height, r.rest_p95_ms);
+                all_budgets_ok = false;
+            }
+            if (r.active_p50_ms > 1.0) {
+                std::fprintf(stderr, "BUDGET FAIL: %s %dx%d active p50 %.3f ms > 1.0 ms\n",
+                             r.screen.c_str(), r.width, r.height, r.active_p50_ms);
+                all_budgets_ok = false;
+            }
+            if (r.active_p95_ms > 2.0) {
+                std::fprintf(stderr, "BUDGET FAIL: %s %dx%d active p95 %.3f ms > 2.0 ms\n",
+                             r.screen.c_str(), r.width, r.height, r.active_p95_ms);
                 all_budgets_ok = false;
             }
             if (r.coalesced_draws > 64) {
@@ -287,13 +324,13 @@ int main()
         }
         double hud_p50 = Percentile(hud_rest, 50.0);
         double hud_p95 = Percentile(hud_rest, 95.0);
-        std::printf("%-12s %4dx%-5d %8s %8s %8.3f %8.3f %8s %6u %5u %5u %6u\n",
-                    "hud", res.w, res.h, "-", "-", hud_p50, hud_p95, "-",
+        std::printf("%-12s %4dx%-5d %8s %8s %8.3f %8.3f %8s %8s %6u %5u %5u %6u\n",
+                    "hud", res.w, res.h, "-", "-", hud_p50, hud_p95, "-", "-",
                     hud_lp, rt.Stats().raw_draw_calls, rt.Stats().coalesced_draw_calls,
                     rt.Stats().vertices);
-        if (hud_lp != 0 || rt.Stats().coalesced_draw_calls > 48 || hud_p95 > 0.5) {
-            std::fprintf(stderr, "BUDGET FAIL: hud %dx%d lp=%u draws=%u p95=%.3f\n",
-                         res.w, res.h, hud_lp, rt.Stats().coalesced_draw_calls, hud_p95);
+        if (hud_lp != 0 || rt.Stats().coalesced_draw_calls > 40 || hud_p50 > 0.30 || hud_p95 > 0.50) {
+            std::fprintf(stderr, "BUDGET FAIL: hud %dx%d lp=%u draws=%u p50=%.3f p95=%.3f\n",
+                         res.w, res.h, hud_lp, rt.Stats().coalesced_draw_calls, hud_p50, hud_p95);
             all_budgets_ok = false;
         }
 
@@ -301,18 +338,26 @@ int main()
         if (host.errors != 0) all_budgets_ok = false;
     }
 
-    double max_rest_p95 = 0.0, max_warm = 0.0;
+    double max_cold = 0.0, max_warm = 0.0, max_rest_p50 = 0.0, max_rest_p95 = 0.0;
+    double max_act_p50 = 0.0, max_act_p95 = 0.0;
     uint32_t max_draws = 0, max_verts = 0;
     for (const auto &r : results) {
-        max_rest_p95 = std::max(max_rest_p95, r.rest_p95_ms);
+        max_cold = std::max(max_cold, r.cold_open_ms);
         max_warm = std::max(max_warm, r.warm_open_ms);
+        max_rest_p50 = std::max(max_rest_p50, r.rest_p50_ms);
+        max_rest_p95 = std::max(max_rest_p95, r.rest_p95_ms);
+        max_act_p50 = std::max(max_act_p50, r.active_p50_ms);
+        max_act_p95 = std::max(max_act_p95, r.active_p95_ms);
         max_draws = std::max(max_draws, r.coalesced_draws);
         max_verts = std::max(max_verts, r.vertices);
     }
 
-    std::printf("FNTECH2_RMLUI_BENCH_JSON {\"screens_measured\":%zu,\"max_rest_p95_ms\":%.4f,"
-                "\"max_warm_open_ms\":%.3f,\"max_coalesced_draws\":%u,\"max_vertices\":%u,\"budgets_ok\":%s}\n",
-                results.size(), max_rest_p95, max_warm, max_draws, max_verts,
+    std::printf("FNTECH2_RMLUI_BENCH_JSON {\"screens_measured\":%zu,\"max_cold_open_ms\":%.3f,"
+                "\"max_warm_open_ms\":%.3f,\"max_rest_p50_ms\":%.4f,\"max_rest_p95_ms\":%.4f,"
+                "\"max_active_p50_ms\":%.4f,\"max_active_p95_ms\":%.4f,"
+                "\"max_coalesced_draws\":%u,\"max_vertices\":%u,\"budgets_ok\":%s}\n",
+                results.size(), max_cold, max_warm, max_rest_p50, max_rest_p95,
+                max_act_p50, max_act_p95, max_draws, max_verts,
                 all_budgets_ok ? "true" : "false");
 
     return all_budgets_ok ? 0 : 1;

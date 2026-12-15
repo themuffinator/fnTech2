@@ -60,6 +60,16 @@ typedef struct {
     float       left_y;
     float       right_x;
     float       right_y;
+    float       left_trigger;
+    float       right_trigger;
+    float       deadzone_left;
+    float       deadzone_right;
+    float       outer_deadzone;
+    uint32_t    buttons_mask;       // bits 0..20 = SDL_GamepadButton, bit 21 = LT, bit 22 = RT
+    float       gyro_trace[16];     // rolling recent gyro angular speed samples (deg/s)
+    uint32_t    handover_count;
+    uint32_t    twin_echoes_ignored;
+    bool        low_battery_warning;
     float       rumble_low;
     float       rumble_high;
     float       rumble_lt;
@@ -105,6 +115,7 @@ void IN_Gamepad_GetTelemetry(in_gamepad_telemetry_t *out);
 // Diagnostic synthesis hooks (strictly gated by +set in_synthetic 1)
 void IN_Gamepad_InjectSyntheticStick(float lx, float ly, float rx, float ry);
 void IN_Gamepad_InjectSyntheticGyro(const float gyro_rads[3], const float accel_mps2[3], float dt_sec);
+void IN_Gamepad_InjectSyntheticPanel(float lt, float rt, uint32_t buttons_mask, float gyro_dps, const char *family);
 void IN_Gamepad_ClearSynthetic(void);
 
 #if USE_SDL

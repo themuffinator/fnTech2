@@ -27,13 +27,7 @@
                 <div class="col-sm" data-if="in_game">SAVE</div>
                 <div class="col-sm">DELETE</div>
             </div>
-            <div class="table-row" data-for="sv : vis_saves">
-                <div class="col-md">{{sv.label}}</div>
-                <div class="col-grow">{{sv.comment}}</div>
-                <div class="col-sm"><span class="btn btn-sm" data-if="sv.occupied" data-event-click="load_save(sv.slot)">Load</span></div>
-                <div class="col-sm" data-if="in_game"><span class="btn btn-primary btn-sm" data-if="sv.writable" data-event-click="write_save(sv.slot)">Save</span></div>
-                <div class="col-sm"><span class="btn btn-danger btn-sm" data-if="sv.deletable" data-event-click="delete_save(sv.slot)">Delete</span></div>
-            </div>
+            <div id="saves-slot-host" class="slot-list"></div>
         </div>
     </div>
 

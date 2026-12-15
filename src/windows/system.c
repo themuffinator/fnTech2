@@ -34,6 +34,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <appmodel.h>
 #include <knownfolders.h>
 #include <malloc.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <versionhelpers.h>
 #endif
@@ -1133,6 +1134,151 @@ bool Sys_IsSteamDeck(void)
     if (gpui && (!strcmp(gpui, "1") || !Q_stricmp(gpui, "true")))
         return true;
     return false;
+}
+
+bool Sys_IsSteamOSGamingMode(void)
+{
+    const char *gpui = getenv("STEAM_GAMEPADUI");
+    if (gpui && (!strcmp(gpui, "1") || !Q_stricmp(gpui, "true")))
+        return true;
+    const char *gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    if (gamescope && gamescope[0])
+        return true;
+    return false;
+}
+
+static bool sys_get_known_folder_utf8(const KNOWNFOLDERID *fid, const char *suffix,
+                                      char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+
+    PWSTR wpath = NULL;
+    HRESULT hr = SHGetKnownFolderPath(fid, KF_FLAG_CREATE | KF_FLAG_INIT, NULL, &wpath);
+    if (!SUCCEEDED(hr) || !wpath) {
+        if (wpath)
+            CoTaskMemFree(wpath);
+        return false;
+    }
+
+    char base[MAX_OSPATH];
+    int n = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, base, (int)sizeof(base), NULL, NULL);
+    CoTaskMemFree(wpath);
+    if (n <= 0)
+        return false;
+
+    for (char *p = base; *p; ++p) {
+        if (*p == '\\')
+            *p = '/';
+    }
+
+    if (suffix && suffix[0]) {
+        if (Q_snprintf(out, size, "%s/%s", base, suffix) >= size) {
+            out[0] = '\0';
+            return false;
+        }
+    } else {
+        if (Q_strlcpy(out, base, size) >= size) {
+            out[0] = '\0';
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Sys_GetCacheDir(char *out, size_t size)
+{
+    if (sys_get_known_folder_utf8(&FOLDERID_LocalAppData, "fnTech2/Cache", out, size))
+        return true;
+    const char *local_app = getenv("LOCALAPPDATA");
+    if (local_app && local_app[0]) {
+        if (Q_snprintf(out, size, "%s/fnTech2/Cache", local_app) < size) {
+            for (char *p = out; *p; ++p) {
+                if (*p == '\\')
+                    *p = '/';
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Sys_GetPicturesDir(char *out, size_t size)
+{
+    return sys_get_known_folder_utf8(&FOLDERID_Pictures, "fnTech2", out, size);
+}
+
+bool Sys_GetVideosDir(char *out, size_t size)
+{
+    return sys_get_known_folder_utf8(&FOLDERID_Videos, "fnTech2", out, size);
+}
+
+bool Sys_OpenFolderInFileManager(const char *path, char *err_buf, size_t err_size)
+{
+    if (err_buf && err_size > 0)
+        err_buf[0] = '\0';
+
+#if !USE_CLIENT
+    (void)path;
+    if (err_buf && err_size > 0)
+        Q_strlcpy(err_buf, "File manager commands are disabled on dedicated servers.", err_size);
+    return false;
+#else
+    if (COM_DEDICATED) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled on dedicated servers.", err_size);
+        return false;
+    }
+    if (Sys_IsSteamOSGamingMode()) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled in SteamOS Gaming Mode.", err_size);
+        return false;
+    }
+    if (Sys_IsHeadlessSession()) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "File manager commands are disabled in headless mode.", err_size);
+        return false;
+    }
+    if (!path || !path[0] || strstr(path, "..")) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Refused invalid folder path.", err_size);
+        return false;
+    }
+
+    char win_path[MAX_OSPATH];
+    if (Q_strlcpy(win_path, path, sizeof(win_path)) >= sizeof(win_path)) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Folder path is too long.", err_size);
+        return false;
+    }
+    for (char *p = win_path; *p; ++p) {
+        if (*p == '/')
+            *p = '\\';
+    }
+
+    WCHAR wpath[MAX_OSPATH];
+    if (MultiByteToWideChar(CP_UTF8, 0, win_path, -1, wpath, (int)q_countof(wpath)) <= 0) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Failed to encode folder path.", err_size);
+        return false;
+    }
+
+    DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (err_buf && err_size > 0)
+            Q_strlcpy(err_buf, "Target path does not exist or is not a directory.", err_size);
+        return false;
+    }
+
+    HINSTANCE res = ShellExecuteW(NULL, L"open", wpath, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)res <= 32) {
+        if (err_buf && err_size > 0)
+            Q_snprintf(err_buf, err_size, "ShellExecuteW failed (code %d).", (int)(INT_PTR)res);
+        return false;
+    }
+    return true;
+#endif
 }
 
 void Sys_ReleaseFreeHeapMemory(void)

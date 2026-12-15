@@ -22,21 +22,23 @@
 
         <div class="split-main">
             <div class="tab-rail">
-                <div class="tab-btn" data-class-active="settings_tab == 0" data-event-click="set_settings_tab(0)"><span>Presets</span><span>1</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 1" data-event-click="set_settings_tab(1)"><span>Display</span><span>2</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 2" data-event-click="set_settings_tab(2)"><span>Graphics</span><span>3</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 3" data-event-click="set_settings_tab(3)"><span>Audio</span><span>4</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 4" data-event-click="set_settings_tab(4)"><span>Controls</span><span>5</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 5" data-event-click="set_settings_tab(5)"><span>Gameplay &amp; HUD</span><span>6</span></div>
-                <div class="tab-btn" data-class-active="settings_tab == 6" data-event-click="set_settings_tab(6)"><span>Accessibility</span><span>7</span></div>
+                <div id="tab-btn-0" class="tab-btn active" data-event-click="set_settings_tab(0)"><span>Presets</span><span>1</span></div>
+                <div id="tab-btn-1" class="tab-btn" data-event-click="set_settings_tab(1)"><span>Display</span><span>2</span></div>
+                <div id="tab-btn-2" class="tab-btn" data-event-click="set_settings_tab(2)"><span>Graphics</span><span>3</span></div>
+                <div id="tab-btn-3" class="tab-btn" data-event-click="set_settings_tab(3)"><span>Audio</span><span>4</span></div>
+                <div id="tab-btn-4" class="tab-btn" data-event-click="set_settings_tab(4)"><span>Controls</span><span>5</span></div>
+                <div id="tab-btn-5" class="tab-btn" data-event-click="set_settings_tab(5)"><span>Gameplay &amp; HUD</span><span>6</span></div>
+                <div id="tab-btn-6" class="tab-btn" data-event-click="set_settings_tab(6)"><span>Accessibility</span><span>7</span></div>
+                <div id="tab-btn-7" class="tab-btn" data-event-click="set_settings_tab(7)"><span>Files &amp; Storage</span><span>8</span></div>
                 <div class="section-label">ACTIONS</div>
                 <div class="btn btn-sm" data-event-click="action('preset_autodetect')">Auto-Detect GPU</div>
                 <div class="btn btn-sm" data-event-click="action('switch_classic')">Use Classic UI</div>
             </div>
 
-            <div class="content-pane">
+            <div class="content-pane-stacked">
                 <!-- TAB 0: PRESETS -->
-                <div class="card" data-if="settings_tab == 0">
+                <div id="pane-tab-0" class="tab-pane">
+                <div class="card">
                     <div class="card-title">Experience Preset Ladder</div>
                     <div class="card-meta">Choose from authentic 1996-1998 vanilla presentation through competitive and modern remastered rendering. Keybinds and window mode are never altered.</div>
                     <div class="preset-grid">
@@ -98,9 +100,31 @@
                         </div>
                     </div>
                 </div>
+                </div>
 
-                <!-- TAB 3: SOUNDTRACK QUICK CONTROLS -->
-                <div class="card" data-if="settings_tab == 3 &amp;&amp; settings_filter == ''">
+                <!-- TAB 1: DISPLAY -->
+                <div id="pane-tab-1" class="tab-pane tab-inactive">
+                    <div id="tab1-slot-host" class="settings-list"></div>
+                    <div id="tab1-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab1-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: GRAPHICS -->
+                <div id="pane-tab-2" class="tab-pane tab-inactive">
+                    <div id="tab2-slot-host" class="settings-list"></div>
+                    <div id="tab2-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab2-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: AUDIO & SOUNDTRACK QUICK CONTROLS -->
+                <div id="pane-tab-3" class="tab-pane tab-inactive">
+                <div class="card">
                     <div class="header" style="padding-bottom: 0dp; margin-bottom: 0dp; border-bottom: 0dp transparent;">
                         <div class="brand-group">
                             <div class="pill pill-accent">NOW PLAYING</div>
@@ -113,41 +137,182 @@
                         </div>
                     </div>
                 </div>
+                    <div id="tab3-slot-host" class="settings-list"></div>
+                    <div id="tab3-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab3-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
 
-                <!-- TAB 4: LIVE CONTROLLER, GYRO CALIBRATION & HAPTICS MONITOR -->
-                <div class="card" data-if="settings_tab == 4 &amp;&amp; settings_filter == ''">
+                <!-- TAB 4: INTERACTIVE CONTROLLER TEST PANEL, GYRO & HAPTICS MONITOR (INP-03) -->
+                <div id="pane-tab-4" class="tab-pane tab-inactive">
+                <div class="card">
                     <div class="header" style="padding-bottom: 6dp; margin-bottom: 6dp;">
                         <div class="brand-group">
-                            <div class="pill pill-accent">CONTROLLER &amp; GYRO</div>
+                            <div class="pill pill-accent">CONTROLLER TEST PANEL</div>
                             <div class="card-title">{{gp_status_title}}</div>
+                            <div class="pill" data-class-pill-warn="gp_low_battery">{{gp_battery_pill}}</div>
                         </div>
                         <div class="toolbar">
                             <div class="btn btn-sm" data-event-click="action('joy_gyro_calibrate')">Calibrate Gyro</div>
-                            <div class="btn btn-sm" data-event-click="action('joy_rumble_test')">Test Rumble</div>
-                            <div class="btn btn-sm" data-event-click="action('joy_preset_flickstick')">Flick Stick Preset</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_preset_flickstick')">Flick Stick</div>
                             <div class="btn btn-sm" data-event-click="action('joy_bind_defaults')">Default Binds</div>
                         </div>
                     </div>
                     <div class="card-meta">{{gp_status_meta}}</div>
-                    <div class="card-meta">{{gp_sticks_label}}  |  {{gp_gyro_label}}</div>
-                    <div class="card-meta">{{gp_cal_label}}  |  {{gp_rumble_label}}</div>
-                </div>
 
-                <!-- Dynamic filtered settings rows for active tab (1..6) or search results -->
-                <div class="settings-list" data-if="settings_tab > 0 || settings_filter != ''">
-                    <div data-for="row : visible_settings">
-                        <div class="setting-row" data-class-disabled="!row.enabled">
-                            <div class="setting-info">
-                                <div class="setting-label">{{row.label}}</div>
-                                <div class="setting-desc">{{row.desc}}</div>
+                    <div class="gp-test-grid">
+                        <!-- Left & Right Stick Deadzone / Outer-Ring Live Arenas -->
+                        <div class="gp-stick-col">
+                            <div class="gp-sub-label">LEFT STICK (DZ {{gp_dz_l_pct}})</div>
+                            <div class="gp-arena">
+                                <div class="gp-cross-h"></div>
+                                <div class="gp-cross-v"></div>
+                                <div class="gp-ring-outer" data-style-left="gp_out_off" data-style-top="gp_out_off" data-style-width="gp_out_sz" data-style-height="gp_out_sz"></div>
+                                <div class="gp-ring-dz" data-style-left="gp_dz_l_off" data-style-top="gp_dz_l_off" data-style-width="gp_dz_l_sz" data-style-height="gp_dz_l_sz"></div>
+                                <div class="gp-dot" data-style-left="gp_dot_lx" data-style-top="gp_dot_ly"></div>
                             </div>
-                            <div class="setting-controls">
-                                <div class="reset-badge" data-if="row.modified" data-event-click="reset_setting(row.key)">Reset</div>
-                                <div class="btn btn-sm" data-if="row.enabled" data-event-click="step_setting(row.key, -1)">&lt;</div>
-                                <div class="setting-val">{{row.value_label}}</div>
-                                <div class="btn btn-sm" data-if="row.enabled" data-event-click="step_setting(row.key, 1)">&gt;</div>
+                            <div class="gp-coord">{{gp_l_coord}}</div>
+                        </div>
+
+                        <div class="gp-stick-col">
+                            <div class="gp-sub-label">RIGHT STICK (DZ {{gp_dz_r_pct}})</div>
+                            <div class="gp-arena">
+                                <div class="gp-cross-h"></div>
+                                <div class="gp-cross-v"></div>
+                                <div class="gp-ring-outer" data-style-left="gp_out_off" data-style-top="gp_out_off" data-style-width="gp_out_sz" data-style-height="gp_out_sz"></div>
+                                <div class="gp-ring-dz" data-style-left="gp_dz_r_off" data-style-top="gp_dz_r_off" data-style-width="gp_dz_r_sz" data-style-height="gp_dz_r_sz"></div>
+                                <div class="gp-dot" data-style-left="gp_dot_rx" data-style-top="gp_dot_ry"></div>
+                            </div>
+                            <div class="gp-coord">{{gp_r_coord}}</div>
+                        </div>
+
+                        <!-- Triggers, Lit Active-Family Glyphs, & Live Gyro Trace -->
+                        <div class="gp-io-col">
+                            <div class="gp-trig-row">
+                                <div class="gp-trig-item">
+                                    <div class="gp-sub-label">{{gp_lbl_lt}} {{gp_lt_pct}}</div>
+                                    <div class="gp-trig-track"><div class="gp-trig-fill" data-style-width="gp_lt_width"></div></div>
+                                </div>
+                                <div class="gp-trig-item">
+                                    <div class="gp-sub-label">{{gp_lbl_rt}} {{gp_rt_pct}}</div>
+                                    <div class="gp-trig-track"><div class="gp-trig-fill" data-style-width="gp_rt_width"></div></div>
+                                </div>
+                            </div>
+
+                            <div class="gp-glyph-grid">
+                                <div class="gp-glyph" data-class-lit="gp_btn_0">{{gp_lbl_south}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_1">{{gp_lbl_east}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_2">{{gp_lbl_west}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_3">{{gp_lbl_north}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_4">{{gp_lbl_lb}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_5">{{gp_lbl_rb}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_6">L3</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_7">R3</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_8">D-Up</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_9">D-Dn</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_10">D-Lt</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_11">D-Rt</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_12">{{gp_lbl_back}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_13">{{gp_lbl_start}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_14">{{gp_lbl_lt}}</div>
+                                <div class="gp-glyph" data-class-lit="gp_btn_15">{{gp_lbl_rt}}</div>
+                            </div>
+
+                            <div class="gp-gyro-row">
+                                <div class="gp-sub-label">GYRO TRACE  |  {{gp_gyro_label}}  |  {{gp_cal_label}}</div>
+                                <div class="gp-trace-bars">
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_0"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_1"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_2"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_3"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_4"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_5"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_6"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_7"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_8"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_9"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_10"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_11"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_12"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_13"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_14"></div>
+                                    <div class="gp-trace-bar" data-style-height="gp_gt_15"></div>
+                                </div>
                             </div>
                         </div>
+                    </div>
+
+                    <div class="gp-motor-bar">
+                        <div class="gp-motor-meta">{{gp_rumble_label}}</div>
+                        <div class="toolbar">
+                            <div class="btn btn-sm" data-event-click="action('joy_rumble_low')">Motor: Low</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_rumble_high')">Motor: High</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_rumble_lt')">Motor: LT</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_rumble_rt')">Motor: RT</div>
+                            <div class="btn btn-primary btn-sm" data-event-click="action('joy_rumble_test')">Test All</div>
+                        </div>
+                    </div>
+                </div>
+                    <div id="tab4-slot-host" class="settings-list"></div>
+                    <div id="tab4-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab4-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 5: GAMEPLAY & HUD -->
+                <div id="pane-tab-5" class="tab-pane tab-inactive">
+                    <div id="tab5-slot-host" class="settings-list"></div>
+                    <div id="tab5-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab5-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 6: ACCESSIBILITY -->
+                <div id="pane-tab-6" class="tab-pane tab-inactive">
+                    <div id="tab6-slot-host" class="settings-list"></div>
+                    <div id="tab6-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="tab6-pager-lbl" class="subtitle"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 7: FILES & STORAGE (CORE-05) -->
+                <div id="pane-tab-7" class="tab-pane tab-inactive">
+                <div class="card">
+                    <div class="header" style="padding-bottom: 6dp; margin-bottom: 6dp;">
+                        <div class="brand-group">
+                            <div class="pill pill-accent">MODE: {{storage_mode_label}}</div>
+                            <div class="card-title">Files &amp; Storage</div>
+                            <div class="pill">{{storage_cache_summary}}</div>
+                        </div>
+                        <div class="toolbar">
+                            <div class="btn btn-sm" data-event-click="action('storage_refresh')">Refresh</div>
+                            <div class="btn btn-sm" data-event-click="action('storage_pick_screenshots')">Pick Screenshots...</div>
+                            <div class="btn btn-sm" data-event-click="action('storage_pick_videos')">Pick Videos...</div>
+                            <div class="btn btn-sm" data-event-click="action('storage_pick_cache')">Pick Cache...</div>
+                            <div class="btn btn-sm" data-event-click="action('storage_reset_defaults')">Reset Paths</div>
+                            <div class="btn btn-danger btn-sm" data-event-click="action('storage_clean_caches')">Clear Caches</div>
+                        </div>
+                    </div>
+                    <div class="card-meta">Regenerable shader, pipeline, and bot navigation caches are stored separately from your saves, configs, demos, and screenshots. Clear Caches never deletes saves or configs.</div>
+                    <div id="storage-slot-host" class="settings-list"></div>
+                </div>
+                </div>
+
+                <!-- SEARCH RESULTS PANE -->
+                <div id="pane-search" class="tab-pane tab-inactive">
+                    <div id="search-slot-host" class="settings-list"></div>
+                    <div id="search-pager" class="toolbar hidden">
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
+                        <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
+                        <div id="search-pager-lbl" class="subtitle"></div>
                     </div>
                 </div>
             </div>

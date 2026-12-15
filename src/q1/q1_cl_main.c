@@ -2760,6 +2760,9 @@ void Q1_CL_Draw2D(void)
 
         /* Draw optional crosshair */
         if (draw_crosshair && q1_crosshair && q1_crosshair->integer && !Q1_Menu_IsOpen()) {
+            if (SCR_DrawVectorCrosshair(COLOR_WHITE)) {
+                R_SetScale(1.0f);
+            } else {
             qhandle_t font = Q1_GetConcharsFont();
             if (font) {
                 int base_scale = max(1, r_config.height / 360);
@@ -2820,6 +2823,7 @@ void Q1_CL_Draw2D(void)
                 } else {
                     R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
                 }
+            }
             }
         }
         if (draw_engine_sbar) {

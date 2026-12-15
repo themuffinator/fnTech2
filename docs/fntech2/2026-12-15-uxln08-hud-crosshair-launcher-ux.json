@@ -1,0 +1,55 @@
+{
+  "record": "2026-12-15-uxln08-hud-crosshair-launcher-ux",
+  "schema": "fntech2.evidence.v1",
+  "date": "2026-12-15",
+  "gate": "UXLN-08",
+  "status": "closed",
+  "commit_base": "667369b0",
+  "platforms_verified": [
+    "windows-x64-msvc",
+    "windows-x86-msvc-werror",
+    "linux-x64-gcc-wsl2"
+  ],
+  "automated_tests": {
+    "aspect_tests": "pass",
+    "core_features_tests": "pass",
+    "rmlui_core_tests": "pass",
+    "launcher_core_tests": "pass",
+    "presets_tests": "pass"
+  },
+  "live_captures": [
+    {
+      "case": "q2re_21_9_gl",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "geometry": "1680x720",
+      "screenshot": "uxln08_q2re_21_9_gl.png",
+      "bytes": 1598816,
+      "auto_screenshot": "q2re_base1_2026-12-15_01-58-42.png"
+    },
+    {
+      "case": "q2re_32_9_vk",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "geometry": "1920x540",
+      "screenshot": "uxln08_q2re_32_9_vk.png",
+      "bytes": 1381673,
+      "auto_screenshot": "q2re_base1_2026-12-15_01-58-49.png"
+    },
+    {
+      "case": "q1_21_9_gl",
+      "profile": "q1",
+      "renderer": "opengl",
+      "geometry": "1680x720",
+      "screenshot": "uxln08_q1_21_9_gl.png",
+      "bytes": 1491995,
+      "auto_screenshot": "q1_start_2026-12-15_01-58-51.png"
+    },
+    {
+      "case": "launcher_companion_dialog",
+      "binary": "fntech2-launcher.exe",
+      "screenshot": "uxln08_launcher_companion.png",
+      "bytes": 203058
+    }
+  ]
+}

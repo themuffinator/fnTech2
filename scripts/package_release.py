@@ -159,8 +159,9 @@ FORBIDDEN_FILENAMES = {
 FORBIDDEN_PATTERNS = [
     re.compile(r"^(?:kmq2)?game[_a-z0-9.\-]*\.(?:dll|so|dylib)$", re.IGNORECASE),
     re.compile(r"^playfab.*\.(?:dll|so|dylib)$", re.IGNORECASE),
-    re.compile(r"^partywin.*\.(?:dll|so|dylib)$", re.IGNORECASE),
-    re.compile(r"^steam_api.*\.(?:dll|so|dylib)$", re.IGNORECASE),
+    re.compile(r"^party(?:win|xboxlive).*\.(?:dll|so|dylib)$", re.IGNORECASE),
+    re.compile(r"^(?:lib)?steam_api.*\.(?:dll|so|dylib)$", re.IGNORECASE),
+    re.compile(r"^(?:lib)?fntech2_(?:platform|online).*\.(?:dll|so|dylib)$", re.IGNORECASE),
 ]
 
 # Build artifacts excluded from runtime packages by default.

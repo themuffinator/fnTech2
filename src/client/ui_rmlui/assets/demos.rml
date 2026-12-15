@@ -18,25 +18,21 @@
             </div>
         </div>
 
-        <div class="content-pane">
+        <div class="content-pane-fixed">
             <div class="table-header">
                 <div class="col-grow">DEMO FILE</div>
                 <div class="col-md">FORMAT</div>
                 <div class="col-sm">PLAY</div>
             </div>
-            <div class="table-row" data-for="d : vis_demos" data-event-click="play_demo(d.name)">
-                <div class="col-grow">{{d.name}}</div>
-                <div class="col-md">{{d.ext}}</div>
-                <div class="col-sm">PLAY &gt;</div>
-            </div>
-            <div class="card" data-if="vis_demos.size == 0">
+            <div id="demos-slot-host" class="slot-list"></div>
+            <div class="card" data-class-hidden="demos_visible_count != 0">
                 <div class="card-title">No demos found</div>
                 <div class="card-meta">Record a demo with `record &lt;name&gt;` or place `.dm2`/`.dem` files under `demos/`.</div>
             </div>
             <div class="toolbar">
                 <div class="btn btn-sm" data-event-click="scroll_list('demos', -10)">Page Up</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('demos', 10)">Page Down</div>
-                <div class="subtitle">{{demos_window_label}}</div>
+                <div id="demos-window-lbl" class="subtitle">0 / 0</div>
             </div>
         </div>
     </div>
@@ -46,7 +42,7 @@
             <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Play Demo</span></div>
             <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
         </div>
-        <div>{{demos_window_label}}</div>
+        <div id="demos-window-lbl2">0 / 0</div>
     </div>
 </div>
 </body>

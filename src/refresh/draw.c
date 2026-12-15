@@ -601,8 +601,237 @@ void GL_R_UI_ReleaseGeometry(r_ui_geom_t geom)
         gl_ui_free_slots[gl_ui_free_count++] = geom.handle;
 }
 
+typedef struct {
+    bool tried;
+    bool ready;
+    GLuint prog;
+    GLuint vao;
+    GLint u_rect;
+    GLint u_params;
+    GLint u_fill;
+    GLint u_border;
+    GLint u_glow;
+} gl_ui_sdf_state_t;
+
+typedef struct {
+    GLuint fbo;
+    GLuint tex;
+    int width;
+    int height;
+    bool active;
+} gl_ui_layer_slot_t;
+
+static gl_ui_sdf_state_t gl_ui_sdf;
+static gl_ui_layer_slot_t gl_ui_layers[R_UI_MAX_OFFSCREEN_LAYERS];
+static uint32_t gl_ui_layer_stack[R_UI_MAX_OFFSCREEN_LAYERS];
+static int gl_ui_layer_sp;
+static GLint gl_ui_layer_base_fbo;
+
+static void GL_UI_ShutdownSdfAndLayers(void)
+{
+    if (gl_ui_sdf.prog && qglDeleteProgram) {
+        qglDeleteProgram(gl_ui_sdf.prog);
+    }
+    if (gl_ui_sdf.vao && qglDeleteVertexArrays) {
+        qglDeleteVertexArrays(1, &gl_ui_sdf.vao);
+    }
+    memset(&gl_ui_sdf, 0, sizeof(gl_ui_sdf));
+
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        if (gl_ui_layers[i].fbo && qglDeleteFramebuffers) {
+            qglDeleteFramebuffers(1, &gl_ui_layers[i].fbo);
+        }
+        if (gl_ui_layers[i].tex && qglDeleteTextures) {
+            qglDeleteTextures(1, &gl_ui_layers[i].tex);
+        }
+        memset(&gl_ui_layers[i], 0, sizeof(gl_ui_layers[i]));
+    }
+    gl_ui_layer_sp = 0;
+    gl_ui_layer_base_fbo = 0;
+}
+
+static GLuint GL_UI_CompileSdfShader(GLenum type, const char *src)
+{
+    GLuint sh = qglCreateShader(type);
+    if (!sh)
+        return 0;
+    qglShaderSource(sh, 1, &src, NULL);
+    qglCompileShader(sh);
+    GLint ok = 0;
+    qglGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        qglDeleteShader(sh);
+        return 0;
+    }
+    return sh;
+}
+
+static bool GL_UI_EnsureSdfProgram(void)
+{
+    if (gl_ui_sdf.ready)
+        return true;
+    if (gl_ui_sdf.tried)
+        return false;
+    gl_ui_sdf.tried = true;
+
+    if (!gl_static.use_shaders || !qglCreateShader || !qglShaderSource ||
+        !qglCompileShader || !qglGetShaderiv || !qglCreateProgram ||
+        !qglAttachShader || !qglLinkProgram || !qglGetProgramiv ||
+        !qglDeleteShader || !qglDeleteProgram || !qglUseProgram ||
+        !qglGetUniformLocation || !qglUniform4f || !qglDrawArrays) {
+        return false;
+    }
+
+    const bool is_es = gl_config.ver_es >= QGL_VER(3, 0);
+    if (!is_es && gl_config.ver_gl < QGL_VER(3, 3)) {
+        return false;
+    }
+
+    const char *vsrc = is_es
+        ? "#version 300 es\n"
+          "precision highp float;\n"
+          "uniform vec4 u_rect;\n"
+          "uniform vec4 u_params;\n"
+          "uniform vec4 u_glow;\n"
+          "out vec2 v_local;\n"
+          "void main() {\n"
+          "    vec2 uv = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));\n"
+          "    float pad = (u_glow.a > 0.001) ? 6.0 : 1.5;\n"
+          "    vec2 pos = u_rect.xy - vec2(pad) + uv * (u_rect.zw + vec2(pad * 2.0));\n"
+          "    vec2 inv_vp = vec2(1.0) / max(u_params.xy, vec2(1.0));\n"
+          "    vec2 ndc = vec2(pos.x * inv_vp.x * 2.0 - 1.0, 1.0 - pos.y * inv_vp.y * 2.0);\n"
+          "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
+          "    v_local = pos - (u_rect.xy + u_rect.zw * 0.5);\n"
+          "}\n"
+        : "#version 330 core\n"
+          "uniform vec4 u_rect;\n"
+          "uniform vec4 u_params;\n"
+          "uniform vec4 u_glow;\n"
+          "out vec2 v_local;\n"
+          "void main() {\n"
+          "    vec2 uv = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));\n"
+          "    float pad = (u_glow.a > 0.001) ? 6.0 : 1.5;\n"
+          "    vec2 pos = u_rect.xy - vec2(pad) + uv * (u_rect.zw + vec2(pad * 2.0));\n"
+          "    vec2 inv_vp = vec2(1.0) / max(u_params.xy, vec2(1.0));\n"
+          "    vec2 ndc = vec2(pos.x * inv_vp.x * 2.0 - 1.0, 1.0 - pos.y * inv_vp.y * 2.0);\n"
+          "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
+          "    v_local = pos - (u_rect.xy + u_rect.zw * 0.5);\n"
+          "}\n";
+
+    const char *fsrc = is_es
+        ? "#version 300 es\n"
+          "precision highp float;\n"
+          "uniform vec4 u_rect;\n"
+          "uniform vec4 u_params;\n"
+          "uniform vec4 u_fill;\n"
+          "uniform vec4 u_border;\n"
+          "uniform vec4 u_glow;\n"
+          "in vec2 v_local;\n"
+          "out vec4 o_color;\n"
+          "float sdRoundedBox(vec2 p, vec2 b, float r) {\n"
+          "    float rr = clamp(r, 0.0, min(b.x, b.y));\n"
+          "    vec2 q = abs(p) - b + vec2(rr);\n"
+          "    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - rr;\n"
+          "}\n"
+          "void main() {\n"
+          "    vec2 half_sz = u_rect.zw * 0.5;\n"
+          "    float d = sdRoundedBox(v_local, half_sz, u_params.z);\n"
+          "    float aa = max(fwidth(d), 0.75);\n"
+          "    float outer_cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);\n"
+          "    vec4 fill_pm = vec4(u_fill.rgb * u_fill.a, u_fill.a);\n"
+          "    vec4 col = fill_pm;\n"
+          "    float bw = max(u_params.w, 0.0);\n"
+          "    if (bw > 0.001 && u_border.a > 0.001) {\n"
+          "        float inner_cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + bw);\n"
+          "        float border_mask = clamp(1.0 - inner_cov, 0.0, 1.0);\n"
+          "        vec4 b_pm = vec4(u_border.rgb * u_border.a, u_border.a) * border_mask;\n"
+          "        col = b_pm + fill_pm * (1.0 - b_pm.a);\n"
+          "    }\n"
+          "    col *= outer_cov;\n"
+          "    if (u_glow.a > 0.001 && d > 0.0) {\n"
+          "        float g_cov = exp(-d * 0.55) * (1.0 - outer_cov);\n"
+          "        vec4 g_pm = vec4(u_glow.rgb * u_glow.a, u_glow.a) * g_cov;\n"
+          "        col += g_pm * (1.0 - col.a);\n"
+          "    }\n"
+          "    if (col.a <= 0.001) discard;\n"
+          "    o_color = col;\n"
+          "}\n"
+        : "#version 330 core\n"
+          "uniform vec4 u_rect;\n"
+          "uniform vec4 u_params;\n"
+          "uniform vec4 u_fill;\n"
+          "uniform vec4 u_border;\n"
+          "uniform vec4 u_glow;\n"
+          "in vec2 v_local;\n"
+          "out vec4 o_color;\n"
+          "float sdRoundedBox(vec2 p, vec2 b, float r) {\n"
+          "    float rr = clamp(r, 0.0, min(b.x, b.y));\n"
+          "    vec2 q = abs(p) - b + vec2(rr);\n"
+          "    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - rr;\n"
+          "}\n"
+          "void main() {\n"
+          "    vec2 half_sz = u_rect.zw * 0.5;\n"
+          "    float d = sdRoundedBox(v_local, half_sz, u_params.z);\n"
+          "    float aa = max(fwidth(d), 0.75);\n"
+          "    float outer_cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);\n"
+          "    vec4 fill_pm = vec4(u_fill.rgb * u_fill.a, u_fill.a);\n"
+          "    vec4 col = fill_pm;\n"
+          "    float bw = max(u_params.w, 0.0);\n"
+          "    if (bw > 0.001 && u_border.a > 0.001) {\n"
+          "        float inner_cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + bw);\n"
+          "        float border_mask = clamp(1.0 - inner_cov, 0.0, 1.0);\n"
+          "        vec4 b_pm = vec4(u_border.rgb * u_border.a, u_border.a) * border_mask;\n"
+          "        col = b_pm + fill_pm * (1.0 - b_pm.a);\n"
+          "    }\n"
+          "    col *= outer_cov;\n"
+          "    if (u_glow.a > 0.001 && d > 0.0) {\n"
+          "        float g_cov = exp(-d * 0.55) * (1.0 - outer_cov);\n"
+          "        vec4 g_pm = vec4(u_glow.rgb * u_glow.a, u_glow.a) * g_cov;\n"
+          "        col += g_pm * (1.0 - col.a);\n"
+          "    }\n"
+          "    if (col.a <= 0.001) discard;\n"
+          "    o_color = col;\n"
+          "}\n";
+
+    GLuint vs = GL_UI_CompileSdfShader(GL_VERTEX_SHADER, vsrc);
+    GLuint fs = GL_UI_CompileSdfShader(GL_FRAGMENT_SHADER, fsrc);
+    if (!vs || !fs) {
+        if (vs) qglDeleteShader(vs);
+        if (fs) qglDeleteShader(fs);
+        return false;
+    }
+
+    GLuint prog = qglCreateProgram();
+    qglAttachShader(prog, vs);
+    qglAttachShader(prog, fs);
+    qglLinkProgram(prog);
+    qglDeleteShader(vs);
+    qglDeleteShader(fs);
+
+    GLint linked = 0;
+    qglGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        qglDeleteProgram(prog);
+        return false;
+    }
+
+    if (qglGenVertexArrays) {
+        qglGenVertexArrays(1, &gl_ui_sdf.vao);
+    }
+
+    gl_ui_sdf.prog = prog;
+    gl_ui_sdf.u_rect = qglGetUniformLocation(prog, "u_rect");
+    gl_ui_sdf.u_params = qglGetUniformLocation(prog, "u_params");
+    gl_ui_sdf.u_fill = qglGetUniformLocation(prog, "u_fill");
+    gl_ui_sdf.u_border = qglGetUniformLocation(prog, "u_border");
+    gl_ui_sdf.u_glow = qglGetUniformLocation(prog, "u_glow");
+    gl_ui_sdf.ready = true;
+    return true;
+}
+
 void GL_UI_ShutdownGeometry(void)
 {
+    GL_UI_ShutdownSdfAndLayers();
     if (gl_ui_geoms) {
         for (uint32_t i = 1; i < gl_ui_geom_capacity; i++) {
             if (gl_ui_geoms[i].in_use) {
@@ -725,6 +954,230 @@ void GL_R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
     GL_R_UI_DrawGeometry(slot->verts, slot->num_verts,
                          slot->indices, slot->num_indices,
                          tx, ty, transform_4x4, texture, blend, scissor_px);
+}
+
+void GL_R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
+                                const clipRect_t *scissor_px)
+{
+    if (!panel || panel->w <= 0.5f || panel->h <= 0.5f)
+        return;
+    if (scissor_px && (scissor_px->right <= scissor_px->left ||
+                       scissor_px->bottom <= scissor_px->top))
+        return;
+
+    GL_R_SetScale(1.0f);
+    GL_UI_ApplyPhysicalScissor(scissor_px);
+
+    if (!GL_UI_EnsureSdfProgram()) {
+        color_t fill_col = COLOR_U32(panel->fill_rgba);
+        GL_StretchPic_(panel->x, panel->y, panel->w, panel->h,
+                       0.0f, 0.0f, 1.0f, 1.0f, fill_col, TEXNUM_WHITE, 0);
+        return;
+    }
+
+    GL_Flush2D();
+    GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE | GLS_BLEND_PREMUL);
+
+    if (gl_ui_sdf.vao && qglBindVertexArray)
+        qglBindVertexArray(gl_ui_sdf.vao);
+    qglUseProgram(gl_ui_sdf.prog);
+
+    const float inv255 = 1.0f / 255.0f;
+    const uint32_t fc = panel->fill_rgba;
+    const uint32_t bc = panel->border_rgba;
+    const uint32_t gc = panel->glow_rgba;
+
+    if (gl_ui_sdf.u_rect >= 0)
+        qglUniform4f(gl_ui_sdf.u_rect, panel->x, panel->y, panel->w, panel->h);
+    if (gl_ui_sdf.u_params >= 0)
+        qglUniform4f(gl_ui_sdf.u_params,
+                     (float)max(r_config.width, 1),
+                     (float)max(r_config.height, 1),
+                     panel->radius, panel->border_width);
+    if (gl_ui_sdf.u_fill >= 0)
+        qglUniform4f(gl_ui_sdf.u_fill,
+                     (fc & 0xFFu) * inv255, ((fc >> 8) & 0xFFu) * inv255,
+                     ((fc >> 16) & 0xFFu) * inv255, ((fc >> 24) & 0xFFu) * inv255);
+    if (gl_ui_sdf.u_border >= 0)
+        qglUniform4f(gl_ui_sdf.u_border,
+                     (bc & 0xFFu) * inv255, ((bc >> 8) & 0xFFu) * inv255,
+                     ((bc >> 16) & 0xFFu) * inv255, ((bc >> 24) & 0xFFu) * inv255);
+    if (gl_ui_sdf.u_glow >= 0)
+        qglUniform4f(gl_ui_sdf.u_glow,
+                     (gc & 0xFFu) * inv255, ((gc >> 8) & 0xFFu) * inv255,
+                     ((gc >> 16) & 0xFFu) * inv255, ((gc >> 24) & 0xFFu) * inv255);
+
+    qglDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    if (qglBindVertexArray)
+        qglBindVertexArray(gl_static.array_object);
+    GL_RestoreShaderProgram();
+    c.batchesDrawn2D++;
+}
+
+static bool GL_UI_EnsureLayerTarget(gl_ui_layer_slot_t *slot, int w, int h)
+{
+    if (!slot || w <= 0 || h <= 0)
+        return false;
+    if (slot->fbo && slot->tex && slot->width == w && slot->height == h)
+        return true;
+
+    if (!slot->tex)
+        qglGenTextures(1, &slot->tex);
+    if (!slot->fbo)
+        qglGenFramebuffers(1, &slot->fbo);
+    if (!slot->tex || !slot->fbo)
+        return false;
+
+    GL_ForceTexture(TMU_TEXTURE, slot->tex);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, slot->fbo);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot->tex, 0);
+    GLenum status = qglCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        return false;
+    }
+    slot->width = w;
+    slot->height = h;
+    return true;
+}
+
+uint32_t GL_R_UI_PushLayer(const clipRect_t *scissor_px)
+{
+    if (!qglGenFramebuffers || !qglBindFramebuffer || !qglFramebufferTexture2D ||
+        !qglCheckFramebufferStatus || !qglGenTextures ||
+        gl_ui_layer_sp >= R_UI_MAX_OFFSCREEN_LAYERS) {
+        return 0u;
+    }
+
+    GL_Flush2D();
+
+    uint32_t slot_idx = R_UI_MAX_OFFSCREEN_LAYERS;
+    for (uint32_t i = 0; i < R_UI_MAX_OFFSCREEN_LAYERS; ++i) {
+        if (!gl_ui_layers[i].active) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (slot_idx >= R_UI_MAX_OFFSCREEN_LAYERS)
+        return 0u;
+
+    if (gl_ui_layer_sp == 0) {
+        gl_ui_layer_base_fbo = 0;
+        qglGetIntegerv(GL_FRAMEBUFFER_BINDING, &gl_ui_layer_base_fbo);
+    }
+
+    const int w = max(r_config.width, 1);
+    const int h = max(r_config.height, 1);
+    gl_ui_layer_slot_t *slot = &gl_ui_layers[slot_idx];
+    if (!GL_UI_EnsureLayerTarget(slot, w, h)) {
+        GLuint restore = (gl_ui_layer_sp > 0)
+            ? gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 1]].fbo
+            : (GLuint)gl_ui_layer_base_fbo;
+        qglBindFramebuffer(GL_FRAMEBUFFER, restore);
+        return 0u;
+    }
+
+    slot->active = true;
+    gl_ui_layer_stack[gl_ui_layer_sp++] = slot_idx;
+    qglBindFramebuffer(GL_FRAMEBUFFER, slot->fbo);
+    GL_UI_ApplyPhysicalScissor(NULL);
+    qglClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    qglClear(GL_COLOR_BUFFER_BIT);
+    if (scissor_px)
+        GL_UI_ApplyPhysicalScissor(scissor_px);
+
+    return slot_idx + 1u;
+}
+
+void GL_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
+                            r_ui_blend_t blend, float opacity,
+                            const clipRect_t *scissor_px)
+{
+    if (!src_layer || src_layer > R_UI_MAX_OFFSCREEN_LAYERS || !qglBindFramebuffer)
+        return;
+    const gl_ui_layer_slot_t *src = &gl_ui_layers[src_layer - 1u];
+    if (!src->tex || src->width <= 0 || src->height <= 0)
+        return;
+
+    GL_Flush2D();
+
+    GLuint dst_fbo = (GLuint)gl_ui_layer_base_fbo;
+    if (dst_layer && dst_layer <= R_UI_MAX_OFFSCREEN_LAYERS &&
+        gl_ui_layers[dst_layer - 1u].fbo) {
+        dst_fbo = gl_ui_layers[dst_layer - 1u].fbo;
+    } else if (gl_ui_layer_sp > 1) {
+        dst_fbo = gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 2]].fbo;
+    }
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    GL_R_SetScale(1.0f);
+    GL_UI_ApplyPhysicalScissor(scissor_px);
+
+    float op = Q_clipf(opacity, 0.0f, 1.0f);
+    uint8_t a8 = (uint8_t)(op * 255.0f + 0.5f);
+    color_t col = COLOR_RGBA(a8, a8, a8, a8);
+
+    tess.texnum[TMU_TEXTURE] = (int)src->tex;
+    if (blend == R_UI_BLEND_ADD)
+        tess.flags = GLS_BLEND_ADD;
+    else if (blend == R_UI_BLEND_ALPHA)
+        tess.flags = GLS_BLEND_BLEND;
+    else
+        tess.flags = GLS_BLEND_PREMUL;
+
+    vec2_t verts[4], uvs[4];
+    Vector2Set(verts[0], 0.0f, 0.0f);
+    Vector2Set(verts[1], (float)r_config.width, 0.0f);
+    Vector2Set(verts[2], (float)r_config.width, (float)r_config.height);
+    Vector2Set(verts[3], 0.0f, (float)r_config.height);
+    Vector2Set(uvs[0], 0.0f, 1.0f);
+    Vector2Set(uvs[1], 1.0f, 1.0f);
+    Vector2Set(uvs[2], 1.0f, 0.0f);
+    Vector2Set(uvs[3], 0.0f, 0.0f);
+
+    glVertexDesc2D_t *dst_v = ((glVertexDesc2D_t *)tess.vertices) + tess.numverts;
+    for (int i = 0; i < 4; ++i, ++dst_v) {
+        Vector2Copy(verts[i], dst_v->xy);
+        Vector2Copy(uvs[i], dst_v->st);
+        dst_v->c = col.u32;
+    }
+    glIndex_t *dst_i = tess.indices + tess.numindices;
+    dst_i[0] = (glIndex_t)(tess.numverts + 0);
+    dst_i[1] = (glIndex_t)(tess.numverts + 2);
+    dst_i[2] = (glIndex_t)(tess.numverts + 3);
+    dst_i[3] = (glIndex_t)(tess.numverts + 0);
+    dst_i[4] = (glIndex_t)(tess.numverts + 1);
+    dst_i[5] = (glIndex_t)(tess.numverts + 2);
+    tess.numverts += 4;
+    tess.numindices += 6;
+    GL_Flush2D();
+
+    GLuint restore = (gl_ui_layer_sp > 0)
+        ? gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 1]].fbo
+        : (GLuint)gl_ui_layer_base_fbo;
+    qglBindFramebuffer(GL_FRAMEBUFFER, restore);
+}
+
+void GL_R_UI_PopLayer(void)
+{
+    if (gl_ui_layer_sp <= 0 || !qglBindFramebuffer)
+        return;
+
+    GL_Flush2D();
+    uint32_t slot_idx = gl_ui_layer_stack[--gl_ui_layer_sp];
+    if (slot_idx < R_UI_MAX_OFFSCREEN_LAYERS)
+        gl_ui_layers[slot_idx].active = false;
+
+    GLuint restore = (gl_ui_layer_sp > 0)
+        ? gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 1]].fbo
+        : (GLuint)gl_ui_layer_base_fbo;
+    qglBindFramebuffer(GL_FRAMEBUFFER, restore);
 }
 
 #define DIV64 (1.0f / 64.0f)

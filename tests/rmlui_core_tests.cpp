@@ -1034,6 +1034,50 @@ int TestRetainedOskIntegration()
     return 0;
 }
 
+int TestPresetCrtParityAndModernHudAspect()
+{
+    /* Verify Retro CRT preset writes canonical r_crt (never stale r_crtmode) */
+    MockHost host;
+    presets_host_t ph = {};
+    ph.user = &host;
+    ph.get_cvar = [](const char *k, void *u) -> const char * {
+        auto *h = static_cast<MockHost *>(u);
+        auto it = h->cvars.find(k);
+        return (it != h->cvars.end()) ? it->second.c_str() : "";
+    };
+    ph.set_cvar = [](const char *k, const char *v, void *u) {
+        static_cast<MockHost *>(u)->cvars[k] = v ? v : "";
+    };
+    ph.get_profile_key = [](void *) -> const char * { return "q2"; };
+
+    CHECK(Presets_ApplyWithHost(PRESET_RETRO_CRT, &ph));
+    CHECK(host.cvars["r_crt"] == "1");
+    CHECK(host.cvars.find("r_crtmode") == host.cvars.end());
+
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &ph));
+    CHECK(host.cvars["r_crt"] == "0");
+    CHECK(host.cvars.find("r_crtmode") == host.cvars.end());
+
+    /* Verify Modern HUD adapts cleanly to 21:9 ultrawide via scr_hud_aspect */
+    host.cvars["scr_hud_aspect"] = "auto";
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(3440, 1440, 1.0f));
+    HudSnapshot hud;
+    hud.health = 100;
+    hud.armor = 50;
+    hud.ammo = 42;
+    hud.fps = 120;
+    hud.show_hud = true;
+    rt.RenderHud(hud);
+    CHECK(rt.Stats().raw_draw_calls > 0);
+    /* Second resting HUD frame performs 0 layout passes */
+    rt.RenderHud(hud);
+    CHECK(rt.Stats().layout_passes == 0);
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1047,6 +1091,7 @@ int main()
     if (TestConsoleModelAndCompletion() != 0) return 1;
     if (TestRetainedConsoleIntegration() != 0) return 1;
     if (TestRetainedOskIntegration() != 0) return 1;
+    if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

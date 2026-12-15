@@ -72,12 +72,29 @@ typedef struct {
     float       left_y;
     float       right_x;
     float       right_y;
+    float       left_trigger;
+    float       right_trigger;
+    float       deadzone_left;
+    float       deadzone_right;
+    float       outer_deadzone;
+    uint32_t    buttons_mask;
+    float       gyro_trace[16];
+    uint32_t    handover_count;
+    uint32_t    twin_echoes_ignored;
+    bool        low_battery_warning;
     float       rumble_low;
     float       rumble_high;
     float       rumble_lt;
     float       rumble_rt;
     float       rumble_dampen;
 } rml_bridge_gamepad_telemetry_t;
+
+typedef struct {
+    int         folder_index;
+    char        label[48];
+    char        path[256];
+    char        size_label[64];
+} rml_bridge_storage_row_t;
 
 typedef struct {
     const char  *text;
@@ -155,6 +172,16 @@ typedef struct {
     uint32_t    (*create_texture)(const uint8_t *rgba, int w, int h);
     uint32_t    (*load_texture)(const char *source, int *out_w, int *out_h);
     void        (*release_texture)(uint32_t tex);
+    void        (*render_sdf_panel)(float x, float y, float w, float h,
+                                    float radius, float border_width,
+                                    uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,
+                                    const rml_bridge_rect_t *scissor);
+    uint32_t    (*push_layer)(const rml_bridge_rect_t *scissor);
+    void        (*composite_layer)(uint32_t src_layer, uint32_t dst_layer,
+                                   bool replace_blend, float opacity,
+                                   const rml_bridge_rect_t *scissor);
+    void        (*pop_layer)(void);
+    bool        (*queue_async_work)(void (*fn)(void *ctx), void *ctx);
 
     void        (*enum_maps)(void (*sink)(const char *title, const char *bsp,
                                           const char *types, const char *levelshot, void *ctx), void *ctx);
@@ -169,6 +196,12 @@ typedef struct {
     bool        (*get_now_playing)(char *out_buf, size_t buf_size, bool *out_paused);
     void        (*enum_gamepads)(void (*sink)(int index, const char *name, void *ctx), void *ctx);
     bool        (*get_gamepad_telemetry)(rml_bridge_gamepad_telemetry_t *out);
+    void        (*get_storage_info)(char *mode_out, size_t mode_sz,
+                                    char *cache_summary_out, size_t cache_sz,
+                                    void (*sink)(const rml_bridge_storage_row_t *row, void *ctx), void *ctx);
+    bool        (*open_storage_folder)(int folder_index, char *status_out, size_t status_sz);
+    bool        (*pick_storage_folder)(const char *cvar_name, char *status_out, size_t status_sz);
+    bool        (*clean_storage_caches)(char *status_out, size_t status_sz);
     void        (*request_server_refresh)(void);
 
     /* Platform input & OSK environment */

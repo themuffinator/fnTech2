@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/storage.h"
 #include "common/fs_index.h"
 #include "common/game_manager.h"
 #if USE_REF
@@ -5483,6 +5484,8 @@ void FS_Shutdown(void)
         return;
     }
 
+    FS_Storage_Shutdown();
+
     // close file handles
     for (i = 0, file = fs_files; i < fs_num_files; i++, file++) {
         if (file->type != FS_FREE) {
@@ -6255,6 +6258,8 @@ void FS_Init(void)
     fs_game->changed = fs_game_changed;
     fs_game->generator = fs_game_generator;
     fs_game_changed(fs_game);
+
+    FS_Storage_Init();
 
     Com_Printf("-----------------------\n");
 
