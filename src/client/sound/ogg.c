@@ -29,13 +29,20 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <libswresample/swresample.h>
 
 typedef struct {
+    byte                *data;
+    int64_t             size;
+    int64_t             pos;
+} ogg_vfs_io_t;
+
+typedef struct {
     AVFormatContext     *fmt_ctx;
     AVIOContext         *avio_ctx;
-    byte                *vfs_data;
-    int64_t             vfs_size;
-    int64_t             vfs_pos;
+    ogg_vfs_io_t        *vfs_io;
     AVCodecContext      *dec_ctx;
     int                 stream_index;
+    int64_t             loop_start_sample;
+    int64_t             loop_end_sample;
+    int64_t             decoded_samples;
     char                autotrack[MAX_QPATH];
     char                pending_loop_vfs[MAX_QPATH];
     char                current_path[MAX_OSPATH];
@@ -67,8 +74,15 @@ static cvar_t   *ogg_ambient_track;
 static cvar_t   *ogg_ignoretrack0;
 static cvar_t   *ogg_showtrack;
 static cvar_t   *s_asyncStreamDecode;
+static cvar_t   *s_musicFadeMs;
 
-/* Worker-thread 3-block lookahead stream decoding state (AUD-04) */
+/* Smooth music fade-in / fade-out & dialogue ducking state (AUD-05) */
+static float    ogg_fade_gain = 1.0f;
+static float    ogg_fade_target = 1.0f;
+static bool     ogg_fade_pause_on_zero;
+static float    ogg_last_applied_vol = -1.0f;
+
+/* Worker-thread 3-block lookahead stream decoding state (AUD-04 / AUD-05 zero-copy) */
 static s_async_stream_ring_t *ogg_async_ring;
 static job_cancel_token_t     ogg_async_cancel;
 static job_list_handle_t      ogg_async_handle;
@@ -76,7 +90,63 @@ static bool                   ogg_async_job_active;
 static uint32_t               ogg_async_job_gen;
 static int                    ogg_async_target_rate;
 static bool                   ogg_async_target_float;
-static uint8_t                ogg_async_pop_buf[MAX_RAW_SAMPLES * 2 * 4];
+
+/* Worker-thread async track open state (AUD-05: eliminates main-thread avformat_open_input hitches) */
+typedef struct {
+    char                path[MAX_OSPATH];
+    char                fmt_name[16];
+    ogg_vfs_io_t        *vfs_io;
+    /* Worker outputs */
+    AVFormatContext     *fmt_ctx;
+    AVIOContext         *avio_ctx;
+    AVCodecContext      *dec_ctx;
+    int                 stream_index;
+    bool                succeeded;
+    char                error_msg[128];
+} ogg_async_open_req_t;
+
+static ogg_async_open_req_t  *ogg_open_req;
+static job_cancel_token_t     ogg_open_cancel;
+static job_list_handle_t      ogg_open_handle;
+static bool                   ogg_open_job_active;
+
+static void ogg_vfs_io_free(ogg_vfs_io_t **pio)
+{
+    if (!pio || !*pio)
+        return;
+    if ((*pio)->data) {
+        free((*pio)->data);
+        (*pio)->data = NULL;
+    }
+    free(*pio);
+    *pio = NULL;
+}
+
+static void ogg_open_req_free(ogg_async_open_req_t **preq)
+{
+    if (!preq || !*preq)
+        return;
+    ogg_async_open_req_t *r = *preq;
+    avcodec_free_context(&r->dec_ctx);
+    avformat_close_input(&r->fmt_ctx);
+    if (r->avio_ctx) {
+        av_freep(&r->avio_ctx->buffer);
+        avio_context_free(&r->avio_ctx);
+    }
+    ogg_vfs_io_free(&r->vfs_io);
+    free(r);
+    *preq = NULL;
+}
+
+static void ogg_open_cancel_and_wait(void)
+{
+    if (ogg_open_job_active) {
+        Jobs_CancelTokenRequest(&ogg_open_cancel);
+        Jobs_WaitList(ogg_open_handle);
+        ogg_open_job_active = false;
+    }
+    ogg_open_req_free(&ogg_open_req);
+}
 
 static void ogg_async_cancel_and_wait(void)
 {
@@ -90,7 +160,53 @@ static void ogg_async_cancel_and_wait(void)
     }
 }
 
+static bool ogg_use_async_decode(void);
 static void ogg_async_kick(void);
+
+static float ogg_effective_volume(void)
+{
+    float base = ogg_volume ? Q_clipf(ogg_volume->value, 0.0f, 1.0f) : 1.0f;
+    return base * Q_clipf(ogg_fade_gain, 0.0f, 1.0f) * S_GetDialogueDuckGain();
+}
+
+static void ogg_begin_fade_in(void)
+{
+    float fade_ms = s_musicFadeMs ? Cvar_ClampValue(s_musicFadeMs, 0.0f, 2000.0f) : 250.0f;
+    ogg_fade_pause_on_zero = false;
+    ogg_fade_target = 1.0f;
+    ogg_fade_gain = (fade_ms >= 10.0f) ? 0.0f : 1.0f;
+    ogg_last_applied_vol = -1.0f;
+}
+
+static void ogg_update_fade(void)
+{
+    float fade_ms = s_musicFadeMs ? Cvar_ClampValue(s_musicFadeMs, 0.0f, 2000.0f) : 250.0f;
+    float dt = (cls.frametime > 0.0001f && cls.frametime < 0.5f) ? cls.frametime : 0.016f;
+
+    if (fade_ms < 10.0f) {
+        ogg_fade_gain = ogg_fade_target;
+    } else if (ogg_fade_gain != ogg_fade_target) {
+        float step = dt / (fade_ms * 0.001f);
+        if (ogg_fade_gain < ogg_fade_target) {
+            ogg_fade_gain = min(ogg_fade_target, ogg_fade_gain + step);
+        } else {
+            ogg_fade_gain = max(ogg_fade_target, ogg_fade_gain - step);
+        }
+    }
+
+    if (ogg_fade_pause_on_zero && ogg_fade_gain <= 0.002f) {
+        ogg_fade_gain = 0.0f;
+        ogg_fade_pause_on_zero = false;
+        ogg_paused = true;
+        S_PauseRawSamples(true);
+    }
+
+    float eff = ogg_effective_volume();
+    if (s_api && s_api->set_raw_volume && fabsf(eff - ogg_last_applied_vol) > 0.002f) {
+        s_api->set_raw_volume(eff);
+        ogg_last_applied_vol = eff;
+    }
+}
 
 size_t OGG_GetStreamRingBytes(void)
 {
@@ -139,46 +255,47 @@ static const avformat_t *find_format(const char *ext)
 
 static int ogg_vfs_read(void *opaque, uint8_t *buf, int buf_size)
 {
-    ogg_state_t *s = opaque;
-    if (!s || !s->vfs_data || s->vfs_pos >= s->vfs_size)
+    ogg_vfs_io_t *io = opaque;
+    if (!io || !io->data || io->pos >= io->size)
         return AVERROR_EOF;
 
-    int64_t remain = s->vfs_size - s->vfs_pos;
+    int64_t remain = io->size - io->pos;
     int to_read = (remain < buf_size) ? (int)remain : buf_size;
     if (to_read <= 0)
         return AVERROR_EOF;
 
-    memcpy(buf, s->vfs_data + s->vfs_pos, (size_t)to_read);
-    s->vfs_pos += to_read;
+    memcpy(buf, io->data + io->pos, (size_t)to_read);
+    io->pos += to_read;
     return to_read;
 }
 
 static int64_t ogg_vfs_seek(void *opaque, int64_t offset, int whence)
 {
-    ogg_state_t *s = opaque;
-    if (!s || !s->vfs_data)
+    ogg_vfs_io_t *io = opaque;
+    if (!io || !io->data)
         return AVERROR(EINVAL);
 
     if (whence == AVSEEK_SIZE)
-        return s->vfs_size;
+        return io->size;
 
     int64_t target = 0;
     switch (whence & ~AVSEEK_FORCE) {
     case SEEK_SET: target = offset; break;
-    case SEEK_CUR: target = s->vfs_pos + offset; break;
-    case SEEK_END: target = s->vfs_size + offset; break;
+    case SEEK_CUR: target = io->pos + offset; break;
+    case SEEK_END: target = io->size + offset; break;
     default: return AVERROR(EINVAL);
     }
 
-    if (target < 0 || target > s->vfs_size)
+    if (target < 0 || target > io->size)
         return AVERROR(EINVAL);
 
-    s->vfs_pos = target;
+    io->pos = target;
     return target;
 }
 
 static void ogg_close(void)
 {
+    ogg_open_cancel_and_wait();
     ogg_async_cancel_and_wait();
 
     avcodec_free_context(&ogg.dec_ctx);
@@ -187,12 +304,11 @@ static void ogg_close(void)
         av_freep(&ogg.avio_ctx->buffer);
         avio_context_free(&ogg.avio_ctx);
     }
-    if (ogg.vfs_data) {
-        FS_FreeFile(ogg.vfs_data);
-        ogg.vfs_data = NULL;
-    }
+    ogg_vfs_io_free(&ogg.vfs_io);
 
     memset(&ogg, 0, sizeof(ogg));
+    ogg.loop_start_sample = -1;
+    ogg.loop_end_sample = -1;
 }
 
 static const char *ogg_lookup_tag(const AVDictionary *dict, const char *key)
@@ -241,6 +357,218 @@ static void ogg_capture_now_playing(const char *label)
             }
         }
     }
+}
+
+static void ogg_capture_loop_tags(void)
+{
+    ogg.loop_start_sample = -1;
+    ogg.loop_end_sample = -1;
+    ogg.decoded_samples = 0;
+
+    if (!ogg.fmt_ctx || !ogg.dec_ctx)
+        return;
+
+    const AVStream *st = (ogg.stream_index >= 0 && ogg.stream_index < (int)ogg.fmt_ctx->nb_streams)
+                         ? ogg.fmt_ctx->streams[ogg.stream_index]
+                         : NULL;
+
+    const char *lstart = ogg_lookup_tag(ogg.fmt_ctx->metadata, "LOOPSTART");
+    if (!lstart && st) lstart = ogg_lookup_tag(st->metadata, "LOOPSTART");
+
+    const char *llen = ogg_lookup_tag(ogg.fmt_ctx->metadata, "LOOPLENGTH");
+    if (!llen && st) llen = ogg_lookup_tag(st->metadata, "LOOPLENGTH");
+
+    const char *lend = ogg_lookup_tag(ogg.fmt_ctx->metadata, "LOOPEND");
+    if (!lend && st) lend = ogg_lookup_tag(st->metadata, "LOOPEND");
+
+    int sr = ogg.dec_ctx->sample_rate > 0 ? ogg.dec_ctx->sample_rate : 44100;
+    if (S_Acoustics_ParseMusicLoopTags(lstart, llen, lend, sr,
+                                       &ogg.loop_start_sample, &ogg.loop_end_sample)) {
+        Com_DPrintf("Music loop tags: LOOPSTART=%" PRId64 ", LOOPEND=%" PRId64 " (@ %d Hz)\n",
+                    ogg.loop_start_sample, ogg.loop_end_sample, sr);
+    }
+}
+
+static void ogg_open_worker_fn(void *user, uint32_t item_index, job_exec_ctx_t *ctx)
+{
+    (void)item_index;
+    ogg_async_open_req_t *req = (ogg_async_open_req_t *)user;
+    if (!req)
+        return;
+    if (ctx && ctx->cancel && Jobs_CancelTokenIsCancelled(ctx->cancel))
+        return;
+
+    const AVInputFormat *fmt = av_find_input_format(req->fmt_name);
+    if (!fmt) {
+        Q_snprintf(req->error_msg, sizeof(req->error_msg), "input format %s unavailable", req->fmt_name);
+        return;
+    }
+
+    int ret = 0;
+    if (req->vfs_io) {
+        unsigned char *avio_buf = av_malloc(32768);
+        if (!avio_buf) {
+            Q_strlcpy(req->error_msg, "failed to allocate avio buffer", sizeof(req->error_msg));
+            return;
+        }
+        req->avio_ctx = avio_alloc_context(avio_buf, 32768, 0, req->vfs_io,
+                                           ogg_vfs_read, NULL, ogg_vfs_seek);
+        if (!req->avio_ctx) {
+            av_free(avio_buf);
+            Q_strlcpy(req->error_msg, "failed to allocate avio context", sizeof(req->error_msg));
+            return;
+        }
+        req->fmt_ctx = avformat_alloc_context();
+        if (!req->fmt_ctx) {
+            Q_strlcpy(req->error_msg, "failed to allocate format context", sizeof(req->error_msg));
+            return;
+        }
+        req->fmt_ctx->pb = req->avio_ctx;
+        req->fmt_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+        ret = avformat_open_input(&req->fmt_ctx, req->path, fmt, NULL);
+    } else {
+        ret = avformat_open_input(&req->fmt_ctx, req->path, fmt, NULL);
+    }
+
+    if (ret < 0) {
+        Q_strlcpy(req->error_msg, av_err2str(ret), sizeof(req->error_msg));
+        return;
+    }
+
+    if (ctx && ctx->cancel && Jobs_CancelTokenIsCancelled(ctx->cancel))
+        return;
+
+    ret = avformat_find_stream_info(req->fmt_ctx, NULL);
+    if (ret < 0) {
+        Q_strlcpy(req->error_msg, av_err2str(ret), sizeof(req->error_msg));
+        return;
+    }
+
+    ret = av_find_best_stream(req->fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (ret < 0) {
+        Q_strlcpy(req->error_msg, "couldn't find audio stream", sizeof(req->error_msg));
+        return;
+    }
+
+    req->stream_index = ret;
+    const AVStream *st = req->fmt_ctx->streams[req->stream_index];
+    const AVCodec *dec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!dec) {
+        Q_snprintf(req->error_msg, sizeof(req->error_msg), "missing audio codec %s",
+                   avcodec_get_name(st->codecpar->codec_id));
+        return;
+    }
+
+    req->dec_ctx = avcodec_alloc_context3(dec);
+    if (!req->dec_ctx) {
+        Q_strlcpy(req->error_msg, "failed to allocate decoder context", sizeof(req->error_msg));
+        return;
+    }
+    ret = avcodec_parameters_to_context(req->dec_ctx, st->codecpar);
+    if (ret < 0) {
+        Q_strlcpy(req->error_msg, "failed to copy codec parameters", sizeof(req->error_msg));
+        return;
+    }
+    ret = avcodec_open2(req->dec_ctx, dec, NULL);
+    if (ret < 0) {
+        Q_strlcpy(req->error_msg, "failed to open audio codec", sizeof(req->error_msg));
+        return;
+    }
+
+    req->dec_ctx->pkt_timebase = st->time_base;
+    req->succeeded = true;
+}
+
+static bool ogg_dispatch_async_open(const char *path, const char *fmt_name, ogg_vfs_io_t *vfs_io)
+{
+    ogg_open_cancel_and_wait();
+
+    ogg_async_open_req_t *req = calloc(1, sizeof(*req));
+    if (!req) {
+        ogg_vfs_io_free(&vfs_io);
+        return false;
+    }
+    Q_strlcpy(req->path, path, sizeof(req->path));
+    Q_strlcpy(req->fmt_name, fmt_name, sizeof(req->fmt_name));
+    req->vfs_io = vfs_io;
+    req->stream_index = -1;
+
+    Jobs_CancelTokenInit(&ogg_open_cancel);
+    job_item_desc_t item = {
+        .fn = ogg_open_worker_fn,
+        .user = req,
+        .item_index = 0,
+    };
+    job_list_desc_t desc = {
+        .name = "ogg_track_open",
+        .priority = JOB_PRIORITY_NORMAL,
+        .items = &item,
+        .item_count = 1u,
+        .cancel = &ogg_open_cancel,
+    };
+
+    if (Jobs_SubmitList(&desc, &ogg_open_handle) != JOB_SUBMIT_OK) {
+        ogg_open_req_free(&req);
+        return false;
+    }
+
+    ogg_open_req = req;
+    ogg_open_job_active = true;
+    Q_strlcpy(ogg.current_path, path, sizeof(ogg.current_path));
+    return true;
+}
+
+static void ogg_poll_async_open(void)
+{
+    if (!ogg_open_job_active || !Jobs_IsListComplete(ogg_open_handle))
+        return;
+
+    Jobs_WaitList(ogg_open_handle);
+    ogg_open_job_active = false;
+
+    ogg_async_open_req_t *req = ogg_open_req;
+    ogg_open_req = NULL;
+    if (!req)
+        return;
+
+    if (!req->succeeded || !req->fmt_ctx || !req->dec_ctx) {
+        Com_EPrintf("Couldn't open %s: %s\n", req->path,
+                    req->error_msg[0] ? req->error_msg : "open failed");
+        ogg_open_req_free(&req);
+        return;
+    }
+
+    /* Swap out any prior decoder cleanly on the main thread, preserving track metadata */
+    ogg_async_cancel_and_wait();
+    avcodec_free_context(&ogg.dec_ctx);
+    avformat_close_input(&ogg.fmt_ctx);
+    if (ogg.avio_ctx) {
+        av_freep(&ogg.avio_ctx->buffer);
+        avio_context_free(&ogg.avio_ctx);
+    }
+    ogg_vfs_io_free(&ogg.vfs_io);
+    if (ogg_swr_ctx)
+        swr_close(ogg_swr_ctx);
+    ogg_swr_draining = false;
+
+    ogg.fmt_ctx = req->fmt_ctx;       req->fmt_ctx = NULL;
+    ogg.avio_ctx = req->avio_ctx;     req->avio_ctx = NULL;
+    ogg.vfs_io = req->vfs_io;         req->vfs_io = NULL;
+    ogg.dec_ctx = req->dec_ctx;       req->dec_ctx = NULL;
+    ogg.stream_index = req->stream_index;
+
+    char label[MAX_OSPATH];
+    Q_strlcpy(label, req->path, sizeof(label));
+    ogg_open_req_free(&req);
+
+    if (s_api)
+        s_api->drop_raw_samples();
+
+    ogg_capture_loop_tags();
+    ogg_capture_now_playing(label);
+    ogg_begin_fade_in();
+    Com_DPrintf("Playing %s (%s) [async open]\n", label, ogg.display_title);
+    ogg_async_kick();
 }
 
 static bool ogg_open_decoder_from_fmt_ctx(const char *label)
@@ -297,7 +625,9 @@ static bool ogg_open_decoder_from_fmt_ctx(const char *label)
 
     ogg.dec_ctx->pkt_timebase = st->time_base;
 
+    ogg_capture_loop_tags();
     ogg_capture_now_playing(label);
+    ogg_begin_fade_in();
     Com_DPrintf("Playing %s (%s)\n", label, ogg.display_title);
     ogg_async_kick();
     return true;
@@ -329,21 +659,38 @@ static bool ogg_play_vfs(const char *vfs_path)
         return false;
     }
 
-    unsigned char *avio_buf = av_malloc(32768);
-    if (!avio_buf) {
+    ogg_vfs_io_t *io = calloc(1, sizeof(*io));
+    if (!io) {
         FS_FreeFile(file_data);
         return false;
     }
+    io->data = malloc((size_t)file_len);
+    if (!io->data) {
+        free(io);
+        FS_FreeFile(file_data);
+        return false;
+    }
+    memcpy(io->data, file_data, (size_t)file_len);
+    io->size = file_len;
+    io->pos = 0;
+    FS_FreeFile(file_data);
 
-    ogg.vfs_data = file_data;
-    ogg.vfs_size = file_len;
-    ogg.vfs_pos  = 0;
+    /* Offload FFmpeg open/probe/codec init onto PERF-12 worker thread when async enabled */
+    if (ogg_use_async_decode()) {
+        return ogg_dispatch_async_open(vfs_path, avf->fmt, io);
+    }
 
-    ogg.avio_ctx = avio_alloc_context(avio_buf, 32768, 0, &ogg, ogg_vfs_read, NULL, ogg_vfs_seek);
+    unsigned char *avio_buf = av_malloc(32768);
+    if (!avio_buf) {
+        ogg_vfs_io_free(&io);
+        return false;
+    }
+
+    ogg.vfs_io = io;
+    ogg.avio_ctx = avio_alloc_context(avio_buf, 32768, 0, ogg.vfs_io, ogg_vfs_read, NULL, ogg_vfs_seek);
     if (!ogg.avio_ctx) {
         av_free(avio_buf);
-        FS_FreeFile(ogg.vfs_data);
-        ogg.vfs_data = NULL;
+        ogg_vfs_io_free(&ogg.vfs_io);
         return false;
     }
 
@@ -351,8 +698,7 @@ static bool ogg_play_vfs(const char *vfs_path)
     if (!ogg.fmt_ctx) {
         av_freep(&ogg.avio_ctx->buffer);
         avio_context_free(&ogg.avio_ctx);
-        FS_FreeFile(ogg.vfs_data);
-        ogg.vfs_data = NULL;
+        ogg_vfs_io_free(&ogg.vfs_io);
         return false;
     }
 
@@ -377,10 +723,7 @@ fail:
         av_freep(&ogg.avio_ctx->buffer);
         avio_context_free(&ogg.avio_ctx);
     }
-    if (ogg.vfs_data) {
-        FS_FreeFile(ogg.vfs_data);
-        ogg.vfs_data = NULL;
-    }
+    ogg_vfs_io_free(&ogg.vfs_io);
     return false;
 }
 
@@ -452,6 +795,11 @@ static bool ogg_play(const char *path)
     if (!fmt) {
         Com_EPrintf("Failed to find input format %s\n", avf->fmt);
         return false;
+    }
+
+    /* Offload FFmpeg open/probe/codec init onto PERF-12 worker thread when async enabled */
+    if (ogg_use_async_decode()) {
+        return ogg_dispatch_async_open(path, avf->fmt, NULL);
     }
 
     ret = avformat_open_input(&ogg.fmt_ctx, path, fmt, NULL);
@@ -550,7 +898,7 @@ void OGG_Play(void)
 
     if (!*s || !strcmp(s, "0")) {
         if (!force && ogg_ignoretrack0 && ogg_ignoretrack0->integer) {
-            if (ogg.fmt_ctx)
+            if (ogg.fmt_ctx || ogg_open_job_active)
                 return;
             if (!ogg_enable->integer || !ogg_shuffle->integer || !trackcount)
                 return;
@@ -565,7 +913,7 @@ void OGG_Play(void)
         return;
 
     // drop samples if server is changing tracks
-    if (ogg.fmt_ctx)
+    if (ogg.fmt_ctx || ogg_open_job_active)
         OGG_Stop();
 
     // don't start new track if auto playback disabled
@@ -703,16 +1051,16 @@ bool OGG_PlayTrackByName(const char *track_name, bool loop)
         return false;
 
     if (!track_name || !track_name[0] || !strcmp(track_name, "0")) {
-        if (ogg_ignoretrack0 && ogg_ignoretrack0->integer && ogg.fmt_ctx)
+        if (ogg_ignoretrack0 && ogg_ignoretrack0->integer && (ogg.fmt_ctx || ogg_open_job_active))
             return true;
         OGG_Stop();
         return false;
     }
 
-    if (!Q_stricmp(ogg.autotrack, track_name) && ogg.fmt_ctx)
+    if (!Q_stricmp(ogg.autotrack, track_name) && (ogg.fmt_ctx || ogg_open_job_active))
         return true;
 
-    if (ogg.fmt_ctx)
+    if (ogg.fmt_ctx || ogg_open_job_active)
         OGG_Stop();
 
     Q_strlcpy(ogg.autotrack, track_name, sizeof(ogg.autotrack));
@@ -738,10 +1086,36 @@ bool OGG_PlayTrackByName(const char *track_name, bool loop)
 
 void OGG_SetPaused(bool paused)
 {
-    if (!ogg.dec_ctx)
+    if (!ogg.dec_ctx && !ogg_open_job_active)
         return;
-    ogg_paused = paused;
-    S_PauseRawSamples(ogg_paused);
+
+    float fade_ms = s_musicFadeMs ? Cvar_ClampValue(s_musicFadeMs, 0.0f, 2000.0f) : 250.0f;
+    if (paused) {
+        if (fade_ms >= 10.0f && s_api && s_api->set_raw_volume && !ogg_paused) {
+            /* Smoothly ramp gain to zero before issuing alSourcePause (eliminates clicks). */
+            ogg_fade_target = 0.0f;
+            ogg_fade_pause_on_zero = true;
+            return;
+        }
+        ogg_fade_pause_on_zero = false;
+        ogg_fade_gain = 0.0f;
+        ogg_fade_target = 0.0f;
+        ogg_paused = true;
+        S_PauseRawSamples(true);
+    } else {
+        ogg_fade_pause_on_zero = false;
+        ogg_paused = false;
+        if (fade_ms >= 10.0f && s_api && s_api->set_raw_volume) {
+            ogg_fade_gain = 0.0f;
+            ogg_fade_target = 1.0f;
+            ogg_last_applied_vol = -1.0f;
+            s_api->set_raw_volume(0.0f);
+        } else {
+            ogg_fade_gain = 1.0f;
+            ogg_fade_target = 1.0f;
+        }
+        S_PauseRawSamples(false);
+    }
 }
 
 void OGG_Stop(void)
@@ -781,8 +1155,18 @@ static int decode_frame(void)
 
     while (1) {
         int ret = avcodec_receive_frame(dec, ogg_frame_in);
-        if (ret != AVERROR(EAGAIN))
+        if (ret != AVERROR(EAGAIN)) {
+            if (ret >= 0 && ogg_frame_in->nb_samples > 0) {
+                ogg.decoded_samples += ogg_frame_in->nb_samples;
+                /* Honor Vorbis/Opus LOOPEND/LOOPLENGTH tags seamlessly during looping playback. */
+                if (ogg.loop_end_sample > 0 && ogg.decoded_samples >= ogg.loop_end_sample &&
+                    !ogg_manual_play && ogg_enable && ogg_enable->integer &&
+                    (!ogg_shuffle || !ogg_shuffle->integer)) {
+                    return AVERROR_EOF;
+                }
+            }
             return ret;
+        }
 
         ret = read_packet(pkt);
         if (ret == AVERROR_EOF) {
@@ -807,16 +1191,28 @@ static bool ogg_rewind(void)
             return false;
     }
 
-    int ret = av_seek_frame(ogg.fmt_ctx, ogg.stream_index, 0, AVSEEK_FLAG_BACKWARD);
+    int64_t seek_ts = 0;
+    if (ogg.loop_start_sample > 0 && ogg.dec_ctx && ogg.dec_ctx->sample_rate > 0 &&
+        ogg.fmt_ctx && ogg.stream_index >= 0 &&
+        ogg.stream_index < (int)ogg.fmt_ctx->nb_streams) {
+        const AVStream *st = ogg.fmt_ctx->streams[ogg.stream_index];
+        AVRational sr_tb = { 1, ogg.dec_ctx->sample_rate };
+        seek_ts = av_rescale_q(ogg.loop_start_sample, sr_tb, st->time_base);
+        if (seek_ts < 0)
+            seek_ts = 0;
+    }
+
+    int ret = av_seek_frame(ogg.fmt_ctx, ogg.stream_index, seek_ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0)
         return false;
 
     avcodec_flush_buffers(ogg.dec_ctx);
+    ogg.decoded_samples = (ogg.loop_start_sample > 0) ? ogg.loop_start_sample : 0;
     ret = decode_frame();
     if (ret < 0)
         return false;
 
-    Com_DPrintf("Rewind successful\n");
+    Com_DPrintf("Rewind successful (target sample %" PRId64 ")\n", ogg.decoded_samples);
     return true;
 }
 
@@ -920,10 +1316,12 @@ static void flush_samples(const AVFrame *out)
 {
     Com_DDDPrintf("%d raw samples\n", out->nb_samples);
 
+    float vol = ogg_effective_volume();
+    ogg_last_applied_vol = vol;
     if (!s_api->raw_samples(out->nb_samples, out->sample_rate,
                             av_get_bytes_per_sample(out->format),
                             out->ch_layout.nb_channels,
-                            out->data[0], ogg_volume->value))
+                            out->data[0], vol))
         s_api->drop_raw_samples();
 }
 
@@ -1260,10 +1658,16 @@ void OGG_Update(void)
     if (!s_started || !s_active)
         return;
 
+    ogg_poll_async_open();
+    ogg_update_fade();
+
     if (ogg_async_job_active && Jobs_IsListComplete(ogg_async_handle)) {
         Jobs_WaitList(ogg_async_handle);
         ogg_async_job_active = false;
     }
+
+    if (ogg_open_job_active)
+        return;
 
     if (!ogg.dec_ctx && !ogg_swr_draining &&
         (!ogg_async_ring || S_AsyncStream_BufferedCount(ogg_async_ring) == 0)) {
@@ -1288,14 +1692,18 @@ void OGG_Update(void)
 
         if (!ogg_paused) {
             while (s_api->need_raw_samples() >= OGG_ASYNC_BLOCK_SAMPLES) {
-                size_t bytes = 0;
-                int samples = 0, rate = 0, width = 0, channels = 0;
-                if (!S_AsyncStream_Pop(ogg_async_ring, ogg_async_pop_buf, sizeof(ogg_async_pop_buf),
-                                       &bytes, &samples, &rate, &width, &channels)) {
+                /* AUD-05: Zero-copy peek/consume directly from async PCM ring */
+                const s_async_pcm_block_t *blk = S_AsyncStream_Peek(ogg_async_ring);
+                if (!blk || !blk->pcm)
                     break;
-                }
-                if (!s_api->raw_samples(samples, rate, width, channels,
-                                        ogg_async_pop_buf, ogg_volume->value)) {
+
+                float vol = ogg_effective_volume();
+                ogg_last_applied_vol = vol;
+                bool queued = s_api->raw_samples(blk->samples, blk->sample_rate,
+                                                 blk->width, blk->channels,
+                                                 blk->pcm, vol);
+                S_AsyncStream_Consume(ogg_async_ring);
+                if (!queued) {
                     s_api->drop_raw_samples();
                     break;
                 }
@@ -1654,9 +2062,8 @@ static void ogg_enable_changed(cvar_t *self)
         return;
 
     // pause/resume if already playing
-    if (ogg.dec_ctx) {
-        ogg_paused = !self->integer;
-        S_PauseRawSamples(ogg_paused);
+    if (ogg.dec_ctx || ogg_open_job_active) {
+        OGG_SetPaused(!self->integer);
         return;
     }
 
@@ -1727,6 +2134,11 @@ void OGG_Init(void)
     ogg_ignoretrack0 = Cvar_Get("ogg_ignoretrack0", "0", CVAR_ARCHIVE);
     ogg_showtrack = Cvar_Get("ogg_showtrack", "1", CVAR_ARCHIVE);
     s_asyncStreamDecode = Cvar_Get("s_asyncStreamDecode", "1", CVAR_ARCHIVE);
+    s_musicFadeMs = Cvar_Get("s_musicFadeMs", "250", CVAR_ARCHIVE);
+    ogg_fade_gain = 1.0f;
+    ogg_fade_target = 1.0f;
+    ogg_fade_pause_on_zero = false;
+    ogg_last_applied_vol = -1.0f;
 
     Cmd_Register(c_ogg);
 

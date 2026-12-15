@@ -117,6 +117,7 @@ struct HudSnapshot {
     std::string map_label;
     std::string now_playing;
     std::string subtitle_line;
+    std::vector<std::string> subtitle_lines;
     bool show_hud = false;
 };
 
@@ -273,6 +274,7 @@ struct HostCallbacks {
     std::function<std::vector<std::string>()> fetch_player_models;
     std::function<std::vector<std::string>(const std::string &model)> fetch_player_skins;
     std::function<std::vector<std::string>()> fetch_audio_devices;
+    std::function<std::vector<std::string>()> fetch_hrtf_profiles;
     std::function<std::vector<std::pair<int, std::string>>()> fetch_displays;
     std::function<std::string(bool &out_paused)> get_now_playing;
     std::function<std::vector<std::pair<int, std::string>>()> fetch_gamepads;

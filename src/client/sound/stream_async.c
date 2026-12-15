@@ -224,6 +224,37 @@ bool S_AsyncStream_Pop(s_async_stream_ring_t *ring,
     return true;
 }
 
+const s_async_pcm_block_t *S_AsyncStream_Peek(s_async_stream_ring_t *ring)
+{
+    if (!ring)
+        return NULL;
+
+    sm_lock(&ring->lock);
+    if (ring->count == 0) {
+        sm_unlock(&ring->lock);
+        return NULL;
+    }
+    const s_async_pcm_block_t *blk = &ring->blocks[ring->head];
+    sm_unlock(&ring->lock);
+    return blk;
+}
+
+bool S_AsyncStream_Consume(s_async_stream_ring_t *ring)
+{
+    if (!ring)
+        return false;
+
+    sm_lock(&ring->lock);
+    if (ring->count == 0) {
+        sm_unlock(&ring->lock);
+        return false;
+    }
+    ring->head = (ring->head + 1u) % ring->max_blocks;
+    ring->count--;
+    sm_unlock(&ring->lock);
+    return true;
+}
+
 void S_AsyncStream_SetEof(s_async_stream_ring_t *ring, uint32_t generation, bool eof, bool had_error)
 {
     if (!ring)

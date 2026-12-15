@@ -308,9 +308,10 @@ int QAL_ResolveHrtfSpecifierIndex(const char *hrtf_id_str,
     return -1;
 }
 
-size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
-                              qal_output_mode_t out_mode, bool has_output_mode_ext,
-                              int *out_attribs, size_t max_attribs)
+size_t QAL_BuildDeviceAttribsEx(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
+                                qal_output_mode_t out_mode, bool has_output_mode_ext,
+                                bool output_limiter_enabled, bool has_output_limiter_ext,
+                                int *out_attribs, size_t max_attribs)
 {
     if (!out_attribs || max_attribs == 0)
         return 0;
@@ -376,8 +377,23 @@ size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
         out_attribs[n++] = alc_mode;
     }
 
+    if (has_output_limiter_ext && n + 3 <= max_attribs) {
+        out_attribs[n++] = QAL_ALC_OUTPUT_LIMITER_SOFT;
+        out_attribs[n++] = output_limiter_enabled ? QAL_ALC_TRUE : QAL_ALC_FALSE;
+    }
+
     out_attribs[n] = 0;
     return n;
+}
+
+size_t QAL_BuildDeviceAttribs(int hrtf_mode, bool has_hrtf_ext, int hrtf_index,
+                              qal_output_mode_t out_mode, bool has_output_mode_ext,
+                              int *out_attribs, size_t max_attribs)
+{
+    return QAL_BuildDeviceAttribsEx(hrtf_mode, has_hrtf_ext, hrtf_index,
+                                    out_mode, has_output_mode_ext,
+                                    false, false,
+                                    out_attribs, max_attribs);
 }
 
 void QAL_HotplugInitState(qal_hotplug_state_t *state)

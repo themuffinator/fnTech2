@@ -594,6 +594,12 @@ static void Host_EnumAudioDevices(void (*sink)(const char *device_name, void *ct
     S_EnumOutputDevices(sink, ctx);
 }
 
+static void Host_EnumHrtfProfiles(void (*sink)(int index, const char *hrtf_name, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    S_EnumHrtfs(sink, ctx);
+}
+
 static bool Host_GetNowPlaying(char *out_buf, size_t buf_size, bool *out_paused)
 {
     if (!out_buf || buf_size == 0)
@@ -1035,6 +1041,7 @@ static bool EnsureRuntime(void)
     host.enum_player_models     = Host_EnumPlayerModels;
     host.enum_player_skins      = Host_EnumPlayerSkins;
     host.enum_audio_devices     = Host_EnumAudioDevices;
+    host.enum_hrtf_profiles     = Host_EnumHrtfProfiles;
     host.enum_displays          = Host_EnumDisplays;
     host.get_now_playing        = Host_GetNowPlaying;
     host.enum_gamepads          = Host_EnumGamepads;
@@ -1543,18 +1550,16 @@ bool UI_Modern_DrawHud(unsigned realtime)
         hud.now_playing = np_line;
     }
 
-    char sub_buf[360];
-    sub_buf[0] = '\0';
-    s_subtitle_line_t sub_lines[2];
+    char sub_bufs[4][360];
+    s_subtitle_line_t sub_lines[4];
     size_t sub_count = S_Subtitles_GetVisible(sub_lines, q_countof(sub_lines));
     if (sub_count > 0) {
-        const s_subtitle_line_t *latest = &sub_lines[sub_count - 1];
-        if (latest->speaker[0]) {
-            Q_snprintf(sub_buf, sizeof(sub_buf), "%s: %s", latest->speaker, latest->text);
-        } else {
-            Q_strlcpy(sub_buf, latest->text, sizeof(sub_buf));
+        for (size_t i = 0; i < sub_count && i < 4; i++) {
+            S_Subtitles_FormatLine(&sub_lines[i], sub_bufs[i], sizeof(sub_bufs[i]));
+            hud.subtitle_lines[i] = sub_bufs[i];
         }
-        hud.subtitle_line = sub_buf;
+        hud.subtitle_count = (int)sub_count;
+        hud.subtitle_line = sub_bufs[sub_count - 1];
     }
 
     if (Com_GameUsesQ1Runtime()) {

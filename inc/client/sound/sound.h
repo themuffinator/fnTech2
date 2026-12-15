@@ -71,16 +71,20 @@ typedef struct {
 void S_TrimMemory(bool aggressive);
 void S_GetResidencyStats(s_residency_stats_t *out);
 
-/* Universal playback-driven dialogue subtitles / closed captions (AUD-04) */
+/* Universal playback-driven dialogue subtitles / closed captions (AUD-04 / AUD-05) */
 typedef struct {
     char        speaker[64];
     char        text[256];
     float       alpha;
     bool        is_dialogue;
+    int8_t      dir_hint;   /* -1 = off-screen left '<', 0 = front/center, +1 = off-screen right '>' */
 } s_subtitle_line_t;
 
 void S_Subtitles_Push(const char *speaker, const char *text, float duration_sec, bool is_dialogue);
+void S_Subtitles_PushEx(const char *speaker, const char *text, float duration_sec,
+                        bool is_dialogue, int8_t dir_hint);
 size_t S_Subtitles_GetVisible(s_subtitle_line_t *out_lines, size_t max_lines);
+void S_Subtitles_FormatLine(const s_subtitle_line_t *line, char *out_buf, size_t out_size);
 void S_Subtitles_Clear(void);
 void S_Subtitles_Reload(void);
 

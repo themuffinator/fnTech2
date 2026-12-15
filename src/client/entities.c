@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "kingpin_client.h"
 #include "client/heretic2_client.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "renderer/player_visibility.h"
 #include "shared/kmq2_game.h"
 
@@ -2442,4 +2443,38 @@ void CL_GetEntitySoundOrigin(unsigned entnum, vec3_t org)
             VectorMA(org, frac, vec, org);
         }
     }
+}
+
+/*
+===============
+CL_GetEntitySoundRadius
+
+AUD-05: Compute a gentle non-zero physical emitter radius (Quake units) for
+large BSP brush-model sound emitters (waterfalls, turbines, lava, doors) so
+AL_EXT_SOURCE_RADIUS prevents harsh left/right HRTF ear snaps up close.
+===============
+*/
+float CL_GetEntitySoundRadius(unsigned entnum)
+{
+    if (Com_GameUsesQ1Runtime())
+        return Q1_CL_GetEntitySoundRadius((int)entnum);
+
+    if (!entnum || entnum == (unsigned)listener_entnum || entnum >= cl.csr.max_edicts)
+        return 0.0f;
+
+    const centity_t *ent = &cl_entities[entnum];
+    if (ent->current.solid != PACKED_BSP)
+        return 0.0f;
+
+    const mmodel_t *mod = cl.model_clip[ent->current.modelindex];
+    if (!mod)
+        return 0.0f;
+
+    float dx = mod->maxs[0] - mod->mins[0];
+    float dy = mod->maxs[1] - mod->mins[1];
+    float dz = mod->maxs[2] - mod->mins[2];
+    float avg = (dx + dy + dz) / 3.0f;
+    if (avg < 32.0f)
+        return 0.0f;
+    return Q_clipf(avg * 0.25f, 8.0f, 64.0f);
 }

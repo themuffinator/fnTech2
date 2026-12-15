@@ -72,7 +72,6 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 
 - **Core display, windowing, DPI, and platform ergonomics:** `CORE-06`.
 - **Rendering polish, Vulkan GPU-skinned outlines, and multi-profile player visibility:** `REND-21`.
-- **Audio performance, acoustic/mix polish, and subtitle/HRTF follow-ups:** `AUD-05`.
 - **Quake II ecosystem and multiplayer:** `Q2CL-02`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
 - **Motion input, UX, KFont, RmlUi graduation, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-07`, `UXLN-09`, `UXLN-10`.

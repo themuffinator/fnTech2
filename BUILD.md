@@ -185,7 +185,8 @@ Install Meson (`>= 1.10.0`), Ninja, a C11 compiler (`gcc` or `clang`), Python
 
 ```sh
 sudo apt-get install meson ninja-build gcc libc6-dev libsdl3-dev \
-  libopenal-dev libpng-dev libjpeg-dev zlib1g-dev libfreetype-dev \
+  libopenal-dev libpipewire-0.3-dev libpulse-dev libasound2-dev \
+  libpng-dev libjpeg-dev zlib1g-dev libfreetype-dev \
   mesa-common-dev libcurl4-gnutls-dev libx11-dev libxi-dev libwayland-dev \
   wayland-protocols libdecor-0-dev libavcodec-dev libavformat-dev \
   libavutil-dev libswresample-dev libswscale-dev

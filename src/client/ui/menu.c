@@ -1038,6 +1038,54 @@ static void AudioDevice_Push(menuSpinControl_t *s)
     s->generic.change = AudioDevice_Change;
 }
 
+static void AudioHrtf_EnumSink(int index, const char *hrtf_name, void *user)
+{
+    (void)index;
+    audio_device_enum_t *ctx = (audio_device_enum_t *)user;
+    if (!ctx || !hrtf_name || !hrtf_name[0])
+        return;
+
+    char label[48];
+    size_t len = strlen(hrtf_name);
+    if (len > 30) {
+        Q_snprintf(label, sizeof(label), "%.27s...", hrtf_name);
+    } else {
+        Q_strlcpy(label, hrtf_name, sizeof(label));
+    }
+    AudioDevice_AddEntry(ctx, label, hrtf_name);
+}
+
+static void AudioHrtf_Push(menuSpinControl_t *s)
+{
+    AudioDevice_ClearItems(s);
+
+    audio_device_enum_t ctx = { 0 };
+    AudioDevice_AddEntry(&ctx, "Default (Auto)", "");
+    S_EnumHrtfs(AudioHrtf_EnumSink, &ctx);
+
+    const char *cur = (s->cvar && s->cvar->string) ? s->cvar->string : "";
+    int match = -1;
+    for (int i = 0; i < ctx.count; i++) {
+        if (!Q_stricmp(ctx.values[i], cur)) {
+            match = i;
+            break;
+        }
+    }
+
+    if (match < 0 && cur[0]) {
+        char custom[64];
+        Q_snprintf(custom, sizeof(custom), "%.24s (custom)", cur);
+        match = ctx.count;
+        AudioDevice_AddEntry(&ctx, custom, cur);
+    }
+
+    s->itemnames = ctx.names;
+    s->itemvalues = ctx.values;
+    s->numItems = ctx.count;
+    s->curvalue = (match >= 0) ? match : 0;
+    s->generic.change = AudioDevice_Change;
+}
+
 static void AudioDevice_Pop(menuSpinControl_t *s)
 {
     if (s->cvar && s->itemvalues && s->curvalue >= 0 && s->curvalue < s->numItems) {
@@ -2405,6 +2453,7 @@ void Menu_Init(menuFrameWork_t *menu)
         case MTYPE_STRINGS:
         case MTYPE_TOGGLE:
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_AUDIO_HRTF:
         case MTYPE_GAMEPAD_DEVICE:
         case MTYPE_DISPLAY_DEVICE:
             SpinControl_Init(item);
@@ -3001,6 +3050,7 @@ void Menu_Draw(menuFrameWork_t *menu)
         case MTYPE_EPISODE:
         case MTYPE_UNIT:
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_AUDIO_HRTF:
         case MTYPE_GAMEPAD_DEVICE:
         case MTYPE_DISPLAY_DEVICE:
             SpinControl_Draw(item);
@@ -3074,6 +3124,7 @@ menuSound_t Menu_SelectItem(menuFrameWork_t *s)
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
+    case MTYPE_AUDIO_HRTF:
     case MTYPE_GAMEPAD_DEVICE:
     case MTYPE_DISPLAY_DEVICE:
         return SpinControl_DoEnter((menuSpinControl_t *)item);
@@ -3112,6 +3163,7 @@ menuSound_t Menu_SlideItem(menuFrameWork_t *s, int dir)
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
+    case MTYPE_AUDIO_HRTF:
     case MTYPE_GAMEPAD_DEVICE:
     case MTYPE_DISPLAY_DEVICE:
         return SpinControl_DoSlide((menuSpinControl_t *)item, dir);
@@ -3339,6 +3391,9 @@ bool Menu_Push(menuFrameWork_t *menu)
         case MTYPE_AUDIO_DEVICE:
             AudioDevice_Push(item);
             break;
+        case MTYPE_AUDIO_HRTF:
+            AudioHrtf_Push(item);
+            break;
         case MTYPE_GAMEPAD_DEVICE:
             GamepadDevice_Push(item);
             break;
@@ -3395,6 +3450,7 @@ void Menu_Pop(menuFrameWork_t *menu)
             Unit_Pop(item);
             break;
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_AUDIO_HRTF:
         case MTYPE_GAMEPAD_DEVICE:
         case MTYPE_DISPLAY_DEVICE:
             AudioDevice_Pop(item);
@@ -3430,6 +3486,7 @@ void Menu_Free(menuFrameWork_t *menu)
             Pairs_Free(item);
             break;
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_AUDIO_HRTF:
         case MTYPE_GAMEPAD_DEVICE:
         case MTYPE_DISPLAY_DEVICE:
             AudioDevice_Free(item);

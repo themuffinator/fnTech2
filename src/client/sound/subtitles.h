@@ -61,6 +61,7 @@ typedef struct {
     uint64_t    start_ms;
     uint64_t    expire_ms;
     bool        is_dialogue;
+    int8_t      dir_hint;   /* -1 = left '<', 0 = center/front, +1 = right '>' */
     bool        active;
 } s_subtitle_slot_t;
 
@@ -73,6 +74,7 @@ typedef struct {
     char    text[S_CAPTION_TEXT_MAX];
     float   alpha;
     bool    is_dialogue;
+    int8_t  dir_hint;
 } s_subtitle_view_t;
 
 /* Normalize a sound path into a canonical lookup key (lowercase, forward slash,
@@ -105,6 +107,30 @@ void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
                           float hold_sec,
                           bool is_dialogue,
                           uint64_t now_ms);
+
+void S_SubtitleQueue_PushEx(s_subtitle_queue_t *q,
+                            const char *speaker,
+                            const char *text,
+                            float duration_sec,
+                            float hold_sec,
+                            bool is_dialogue,
+                            int8_t dir_hint,
+                            uint64_t now_ms);
+
+/* AUD-05: Compute off-screen directional cue (-1='<', 0=center/front, +1='>')
+ * for spatialized world SFX captions relative to listener forward/right axes. */
+int8_t S_Subtitle_ComputeDirectionHint(const float src_origin[3],
+                                       const float listener_origin[3],
+                                       const float listener_forward[3],
+                                       const float listener_right[3]);
+
+/* Format a caption line with optional speaker prefix and '< ' / ' >' directional cue. */
+void S_Subtitle_FormatView(const char *speaker,
+                           const char *text,
+                           int8_t dir_hint,
+                           bool show_direction,
+                           char *out_buf,
+                           size_t out_size);
 
 /* Retrieve currently visible lines sorted oldest-to-newest with smooth fade-out alpha. */
 size_t S_SubtitleQueue_GetVisible(s_subtitle_queue_t *q,

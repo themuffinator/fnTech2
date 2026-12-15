@@ -1,0 +1,67 @@
+{
+  "schema": "fntech2-captions-v1",
+  "profile": "q1",
+  "license": "GPL-2.0-or-later (clean-room engine-owned descriptive cues; zero retail text or assets)",
+  "entries": {
+    "misc/secret": {
+      "text": "[Secret area discovered]",
+      "duration": 2.2,
+      "category": "sfx"
+    },
+    "weapons/r_exp3": {
+      "text": "[Explosion]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "weapons/lhit": {
+      "text": "[Lightning discharge]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "doors/drclos4": {
+      "text": "[Stone door closes]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "plats/plat1": {
+      "text": "[Lift moves]",
+      "duration": 1.6,
+      "category": "sfx"
+    },
+    "buttons/switch02": {
+      "text": "[Button pressed]",
+      "duration": 1.4,
+      "category": "sfx"
+    },
+    "items/damage": {
+      "text": "[Quad Damage active]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "items/protect": {
+      "text": "[Pentagram protection active]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "items/inv1": {
+      "text": "[Ring of Shadows active]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "misc/r_tele1": {
+      "text": "[Slipgate teleport]",
+      "duration": 1.8,
+      "category": "sfx"
+    },
+    "shambler/ssight": {
+      "text": "[Shambler roar]",
+      "duration": 2.0,
+      "category": "sfx"
+    },
+    "demon/sight2": {
+      "text": "[Fiend snarl]",
+      "duration": 1.8,
+      "category": "sfx"
+    }
+  }
+}

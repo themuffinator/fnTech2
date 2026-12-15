@@ -1126,6 +1126,8 @@ bool Q1_CL_AudioLineTrace(const vec3_t start, const vec3_t end,
                           bool *out_startsolid, bool *out_sky);
 int Q1_CL_AudioPointContents(const vec3_t point);
 bool Q1_CL_IsListenerUnderwater(void);
+bool Q1_CL_GetEntitySnapshotVelocity(int entnum, vec3_t out_vel);
+float Q1_CL_GetEntitySoundRadius(int entnum);
 
 #ifdef __cplusplus
 }

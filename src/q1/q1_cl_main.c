@@ -3886,6 +3886,60 @@ bool Q1_CL_IsListenerUnderwater(void)
     return Q1_CL_AudioPointContents(q1_cl.refdef_vieworg) != 0;
 }
 
+bool Q1_CL_GetEntitySnapshotVelocity(int entnum, vec3_t out_vel)
+{
+    VectorClear(out_vel);
+    if (!Q1_CL_IsActive() || !q1_cl.entities || entnum <= 0 || entnum >= q1_cl.num_entities)
+        return false;
+
+    const q1_cl_entity_t *ent = &q1_cl.entities[entnum];
+    if (ent->forcelink)
+        return false;
+
+    double dt = q1_cl.mtime[0] - q1_cl.mtime[1];
+    if (dt < 0.005 || dt > 0.25)
+        dt = 0.05;
+
+    vec3_t delta;
+    VectorSubtract(ent->msg_origins[0], ent->msg_origins[1], delta);
+    float dist = VectorLength(delta);
+    if (dist > 256.0f || dist < 1e-4f)
+        return false;
+
+    float inv_dt = (float)(1.0 / dt);
+    VectorScale(delta, inv_dt, out_vel);
+    float speed = VectorLength(out_vel);
+    if (speed > 4000.0f)
+        VectorScale(out_vel, 4000.0f / speed, out_vel);
+    return true;
+}
+
+float Q1_CL_GetEntitySoundRadius(int entnum)
+{
+    if (!Q1_CL_IsActive() || !q1_cl.entities || entnum <= 0 || entnum >= q1_cl.num_entities)
+        return 0.0f;
+
+    const q1_cl_entity_t *ent = &q1_cl.entities[entnum];
+    int mi = ent->modelindex;
+    if (mi <= 0 || mi >= Q1_MAX_MODELS || q1_cl.model_names[mi][0] != '*')
+        return 0.0f;
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->q1_data || !q1_cl.worldmodel->q1_data->submodels)
+        return 0.0f;
+
+    int sub = atoi(q1_cl.model_names[mi] + 1);
+    if (sub <= 0 || sub >= q1_cl.worldmodel->q1_data->num_submodels)
+        return 0.0f;
+
+    const q1_submodel_t *sm = &q1_cl.worldmodel->q1_data->submodels[sub];
+    float dx = sm->maxs[0] - sm->mins[0];
+    float dy = sm->maxs[1] - sm->mins[1];
+    float dz = sm->maxs[2] - sm->mins[2];
+    float avg = (dx + dy + dz) / 3.0f;
+    if (avg < 32.0f)
+        return 0.0f;
+    return Q_clipf(avg * 0.25f, 8.0f, 64.0f);
+}
+
 void Q1_CL_Shutdown(void)
 {
     if (!q1_cl_initialized) return;

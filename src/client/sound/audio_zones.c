@@ -663,9 +663,11 @@ bool AZB_Evaluate(const azb_zone_set_t *set,
     return true;
 }
 
-void AZB_Audit(const azb_zone_set_t *set,
-               int sample_budget,
-               azb_audit_report_t *out_report)
+void AZB_AuditWithPoints(const azb_zone_set_t *set,
+                         int sample_budget,
+                         const float (*playable_pts)[3],
+                         size_t num_playable_pts,
+                         azb_audit_report_t *out_report)
 {
     if (!out_report)
         return;
@@ -744,4 +746,25 @@ void AZB_Audit(const azb_zone_set_t *set,
     out_report->samples_tested = tested;
     out_report->samples_covered = covered;
     out_report->coverage_ratio = tested ? ((float)covered / (float)tested) : 0.0f;
+
+    if (playable_pts && num_playable_pts > 0) {
+        uint32_t p_tested = 0;
+        uint32_t p_covered = 0;
+        for (size_t i = 0; i < num_playable_pts; i++) {
+            azb_eval_result_t ev;
+            p_tested++;
+            if (AZB_Evaluate(set, playable_pts[i], &ev))
+                p_covered++;
+        }
+        out_report->playable_samples_tested = p_tested;
+        out_report->playable_samples_covered = p_covered;
+        out_report->playable_coverage_ratio = p_tested ? ((float)p_covered / (float)p_tested) : 0.0f;
+    }
+}
+
+void AZB_Audit(const azb_zone_set_t *set,
+               int sample_budget,
+               azb_audit_report_t *out_report)
+{
+    AZB_AuditWithPoints(set, sample_budget, NULL, 0, out_report);
 }

@@ -173,6 +173,7 @@ jobs:
           libcurl4-gnutls-dev libx11-dev libxi-dev \
           libwayland-dev wayland-protocols libdecor-0-dev \
           libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+          libpulse-dev libasound2-dev \
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 
@@ -220,6 +221,7 @@ jobs:
           libcurl4-gnutls-dev libx11-dev libxi-dev \
           libwayland-dev wayland-protocols libdecor-0-dev \
           libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+          libpulse-dev libasound2-dev \
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 

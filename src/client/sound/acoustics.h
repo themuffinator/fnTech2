@@ -132,6 +132,64 @@ bool S_Acoustics_IsDialoguePath(const char *sfx_name);
 /* Compute effective channel volume multiplier for the given bus. */
 float S_Acoustics_BusVolumeScale(s_sound_bus_t bus, float dialogue_volume);
 
+/* AUD-05: True when a 3D source is beyond its audible rolloff range so world
+ * occlusion ray-tracing can be skipped safely. */
+bool S_Acoustics_ShouldSkipAudibleOcclusion(float dist,
+                                            float dist_mult,
+                                            float master_vol);
+
+/* AUD-05: Priority score for per-frame occlusion trace budgeting (higher traces first). */
+float S_Acoustics_ChannelTracePriority(bool is_fresh,
+                                       float dist,
+                                       float master_vol,
+                                       float dist_mult,
+                                       unsigned age_ms);
+
+/* AUD-05: Perceptual voice-stealing keep-priority score (higher = harder to steal).
+ * Strictly protects SND_BUS_UI_DRY and SND_BUS_DIALOGUE from world-SFX eviction. */
+float S_Acoustics_VoiceStealScore(s_sound_bus_t bus,
+                                  bool is_listener,
+                                  float master_vol,
+                                  float atten,
+                                  float occlusion,
+                                  int life_left_ms);
+
+/* AUD-05: Smoothly update dialogue ducking multiplier (1.0 when idle,
+ * (1 - duck_amount) while active dialogue plays, ~120 ms attack / ~450 ms release). */
+float S_Acoustics_UpdateDuckingGain(float current_gain,
+                                    bool dialogue_active,
+                                    float duck_amount,
+                                    float dt_sec);
+
+/* AUD-05: Compute subtle OpenAL EAX early-reflection pan vector in OpenAL listener
+ * space (+X right, +Y up, -Z forward) steering toward an open portal or hallway. */
+void S_Acoustics_ComputeReflectionPan(const float open_dir_world[3],
+                                      const float listener_forward[3],
+                                      const float listener_right[3],
+                                      const float listener_up[3],
+                                      float strength,
+                                      float out_pan[3]);
+
+/* AUD-05: High-FPS-safe EMA-smoothed velocity estimator for Doppler that tolerates
+ * sub-millisecond frames and rejects teleport/respawn jumps cleanly. */
+void S_Acoustics_SmoothVelocity(const float cur_pos[3],
+                                const float prev_pos[3],
+                                float dt_sec,
+                                const float prev_vel[3],
+                                bool has_prev_vel,
+                                float max_jump_dist,
+                                float max_speed,
+                                float out_vel[3]);
+
+/* AUD-05: Parse Vorbis/Opus LOOPSTART / LOOPLENGTH / LOOPEND tags (supporting
+ * integer sample indices or MM:SS.mmm timestamps) into [loop_start, loop_end) samples. */
+bool S_Acoustics_ParseMusicLoopTags(const char *loop_start_str,
+                                    const char *loop_length_str,
+                                    const char *loop_end_str,
+                                    int sample_rate,
+                                    int64_t *out_loop_start,
+                                    int64_t *out_loop_end);
+
 #ifdef __cplusplus
 }
 #endif

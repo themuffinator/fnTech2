@@ -947,10 +947,9 @@ static void merge_regions(region_t *regs, size_t count, size_t max_zones)
     }
 }
 
-static bool generate_zones_from_bsp(const uint8_t *data, size_t len,
-                                    size_t max_zones,
-                                    azb_zone_set_t *out_set,
-                                    char *err, size_t err_sz)
+static bool extract_bsp_regions(const uint8_t *data, size_t len,
+                                region_t **out_regs, size_t *out_count,
+                                char *err, size_t err_sz)
 {
     if (len < 16u) {
         snprintf(err, err_sz, "file too small to be a BSP");
@@ -959,26 +958,64 @@ static bool generate_zones_from_bsp(const uint8_t *data, size_t len,
 
     uint32_t ident = rd_u32(data);
     uint32_t ver = rd_u32(data + 4);
-    region_t *regs = NULL;
-    size_t count = 0;
     bool ok = false;
 
     if (memcmp(data, "IBSP", 4) == 0 && ver == 38u) {
-        ok = extract_q2_leaves(data, len, false, &regs, &count, err, err_sz);
+        ok = extract_q2_leaves(data, len, false, out_regs, out_count, err, err_sz);
     } else if (memcmp(data, "QBSP", 4) == 0 && ver == 38u) {
-        ok = extract_q2_leaves(data, len, true, &regs, &count, err, err_sz);
+        ok = extract_q2_leaves(data, len, true, out_regs, out_count, err, err_sz);
     } else if (ident == 29u || memcmp(data, "2PSB", 4) == 0 || memcmp(data, "BSP2", 4) == 0) {
-        ok = extract_q1_leaves(data, len, ident, &regs, &count, err, err_sz);
+        ok = extract_q1_leaves(data, len, ident, out_regs, out_count, err, err_sz);
     } else {
         snprintf(err, err_sz, "unsupported BSP format (expected Q2 IBSP38/QBSP or Q1 BSP29/2PSB/BSP2)");
         return false;
     }
 
-    if (!ok || count == 0) {
-        free(regs);
+    if (!ok || *out_count == 0) {
+        free(*out_regs);
+        *out_regs = NULL;
+        *out_count = 0;
         if (!err[0]) snprintf(err, err_sz, "no acoustic leaves extracted from BSP");
         return false;
     }
+    return true;
+}
+
+static bool extract_playable_leaf_centers(const uint8_t *data, size_t len,
+                                          float (**out_pts)[3], size_t *out_count,
+                                          char *err, size_t err_sz)
+{
+    region_t *regs = NULL;
+    size_t count = 0;
+    if (!extract_bsp_regions(data, len, &regs, &count, err, err_sz))
+        return false;
+
+    float (*pts)[3] = (float (*)[3])malloc(count * sizeof(*pts));
+    if (!pts) {
+        free(regs);
+        snprintf(err, err_sz, "out of memory");
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        pts[i][0] = 0.5f * (regs[i].mins[0] + regs[i].maxs[0]);
+        pts[i][1] = 0.5f * (regs[i].mins[1] + regs[i].maxs[1]);
+        pts[i][2] = 0.5f * (regs[i].mins[2] + regs[i].maxs[2]);
+    }
+    free(regs);
+    *out_pts = pts;
+    *out_count = count;
+    return true;
+}
+
+static bool generate_zones_from_bsp(const uint8_t *data, size_t len,
+                                    size_t max_zones,
+                                    azb_zone_set_t *out_set,
+                                    char *err, size_t err_sz)
+{
+    region_t *regs = NULL;
+    size_t count = 0;
+    if (!extract_bsp_regions(data, len, &regs, &count, err, err_sz))
+        return false;
 
     if (max_zones == 0 || max_zones > AZB_MAX_ZONES)
         max_zones = 128;
@@ -1173,7 +1210,7 @@ static void print_usage(void)
            "  fntech2-audiozonesc -o <out.azb> <input.audiozones>\n"
            "  fntech2-audiozonesc --from-bsp [--max-zones N] [--merge <override.audiozones>] -o <out.azb> <map.bsp>\n"
            "  fntech2-audiozonesc --dump <file.azb>\n"
-           "  fntech2-audiozonesc --audit [--strict] [--samples N] <file.azb>\n");
+           "  fntech2-audiozonesc --audit [--strict] [--samples N] [--bsp <map.bsp>] <file.azb>\n");
 }
 
 int main(int argc, char **argv)
@@ -1186,6 +1223,7 @@ int main(int argc, char **argv)
     int audit_samples = 4096;
     const char *out_path = NULL;
     const char *merge_path = NULL;
+    const char *audit_bsp_path = NULL;
     const char *in_path = NULL;
 
     for (int i = 1; i < argc; i++) {
@@ -1201,6 +1239,8 @@ int main(int argc, char **argv)
             out_path = argv[++i];
         } else if (strcmp(argv[i], "--merge") == 0 && i + 1 < argc) {
             merge_path = argv[++i];
+        } else if (strcmp(argv[i], "--bsp") == 0 && i + 1 < argc) {
+            audit_bsp_path = argv[++i];
         } else if (strcmp(argv[i], "--max-zones") == 0 && i + 1 < argc) {
             max_zones = (size_t)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--samples") == 0 && i + 1 < argc) {
@@ -1251,17 +1291,47 @@ int main(int argc, char **argv)
         }
         int exit_code = 0;
         if (audit_mode) {
+            float (*playable_pts)[3] = NULL;
+            size_t num_playable_pts = 0;
+            if (audit_bsp_path) {
+                size_t blen = 0;
+                uint8_t *bdata = read_entire_file(audit_bsp_path, &blen);
+                if (!bdata) {
+                    fprintf(stderr, "Failed to read audit BSP '%s'\n", audit_bsp_path);
+                    AZB_FreeSet(&set);
+                    free(in_data);
+                    return 1;
+                }
+                if (!extract_playable_leaf_centers(bdata, blen, &playable_pts, &num_playable_pts, err, sizeof(err))) {
+                    fprintf(stderr, "Warning: could not extract playable leaves from '%s': %s\n", audit_bsp_path, err);
+                }
+                free(bdata);
+            }
             azb_audit_report_t rep;
-            AZB_Audit(&set, audit_samples, &rep);
-            printf("Audit %s: zones=%u portals=%u non_reciprocal=%u oversized=%u coverage=%.1f%% (%u/%u)\n",
-                   in_path, rep.num_zones, rep.total_portals, rep.non_reciprocal_portals,
-                   rep.oversized_zones, rep.coverage_ratio * 100.0f,
-                   rep.samples_covered, rep.samples_tested);
-            if (strict && (rep.non_reciprocal_portals > 0 || rep.coverage_ratio < 0.05f)) {
-                fprintf(stderr, "Strict audit failed (non_reciprocal=%u, coverage=%.1f%%)\n",
-                        rep.non_reciprocal_portals, rep.coverage_ratio * 100.0f);
+            AZB_AuditWithPoints(&set, audit_samples, playable_pts, num_playable_pts, &rep);
+            if (rep.playable_samples_tested > 0) {
+                printf("Audit %s: zones=%u portals=%u non_reciprocal=%u oversized=%u aabb_coverage=%.1f%% (%u/%u) playable_leaf_coverage=%.1f%% (%u/%u)\n",
+                       in_path, rep.num_zones, rep.total_portals, rep.non_reciprocal_portals,
+                       rep.oversized_zones, rep.coverage_ratio * 100.0f,
+                       rep.samples_covered, rep.samples_tested,
+                       rep.playable_coverage_ratio * 100.0f,
+                       rep.playable_samples_covered, rep.playable_samples_tested);
+            } else {
+                printf("Audit %s: zones=%u portals=%u non_reciprocal=%u oversized=%u coverage=%.1f%% (%u/%u)\n",
+                       in_path, rep.num_zones, rep.total_portals, rep.non_reciprocal_portals,
+                       rep.oversized_zones, rep.coverage_ratio * 100.0f,
+                       rep.samples_covered, rep.samples_tested);
+            }
+            bool cov_fail = rep.playable_samples_tested > 0
+                ? (rep.playable_coverage_ratio < 0.85f)
+                : (rep.coverage_ratio < 0.05f);
+            if (strict && (rep.non_reciprocal_portals > 0 || cov_fail)) {
+                fprintf(stderr, "Strict audit failed (non_reciprocal=%u, aabb=%.1f%%, playable=%.1f%%)\n",
+                        rep.non_reciprocal_portals, rep.coverage_ratio * 100.0f,
+                        rep.playable_coverage_ratio * 100.0f);
                 exit_code = 1;
             }
+            free(playable_pts);
         }
         AZB_FreeSet(&set);
         free(in_data);
@@ -1274,12 +1344,20 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    float (*compile_playable_pts)[3] = NULL;
+    size_t compile_playable_count = 0;
+    if (from_bsp) {
+        char p_err[128] = { 0 };
+        extract_playable_leaf_centers(in_data, in_len, &compile_playable_pts, &compile_playable_count, p_err, sizeof(p_err));
+    }
+
     bool ok = from_bsp
         ? generate_zones_from_bsp(in_data, in_len, max_zones, &set, err, sizeof(err))
         : parse_audiozones_text((const char *)in_data, in_len, &set, err, sizeof(err));
     free(in_data);
 
     if (!ok) {
+        free(compile_playable_pts);
         fprintf(stderr, "Compile failed for '%s': %s\n", in_path, err);
         return 1;
     }
@@ -1289,6 +1367,7 @@ int main(int argc, char **argv)
         uint8_t *mdata = read_entire_file(merge_path, &mlen);
         if (!mdata) {
             fprintf(stderr, "Failed to read merge file: %s\n", merge_path);
+            free(compile_playable_pts);
             AZB_FreeSet(&set);
             return 1;
         }
@@ -1297,6 +1376,7 @@ int main(int argc, char **argv)
         if (!parse_audiozones_text((const char *)mdata, mlen, &overlay, err, sizeof(err))) {
             fprintf(stderr, "Failed to parse merge file '%s': %s\n", merge_path, err);
             free(mdata);
+            free(compile_playable_pts);
             AZB_FreeSet(&set);
             return 1;
         }
@@ -1304,6 +1384,7 @@ int main(int argc, char **argv)
         if (!merge_zone_sets(&set, &overlay)) {
             fprintf(stderr, "Failed to merge overlay zones\n");
             AZB_FreeSet(&overlay);
+            free(compile_playable_pts);
             AZB_FreeSet(&set);
             return 1;
         }
@@ -1314,6 +1395,7 @@ int main(int argc, char **argv)
     size_t bin_len = 0;
     if (!AZB_SerializeBinary(&set, &bin, &bin_len)) {
         fprintf(stderr, "Failed to serialize .azb binary\n");
+        free(compile_playable_pts);
         AZB_FreeSet(&set);
         return 1;
     }
@@ -1323,6 +1405,7 @@ int main(int argc, char **argv)
     if (!AZB_ParseBinary(bin, bin_len, &verify, err, sizeof(err))) {
         fprintf(stderr, "Internal error: generated .azb failed parser verification: %s\n", err);
         free(bin);
+        free(compile_playable_pts);
         AZB_FreeSet(&set);
         return 1;
     }
@@ -1331,11 +1414,23 @@ int main(int argc, char **argv)
     if (!write_entire_file(out_path, bin, bin_len)) {
         fprintf(stderr, "Failed to write output file: %s\n", out_path);
         free(bin);
+        free(compile_playable_pts);
         AZB_FreeSet(&set);
         return 1;
     }
 
-    printf("Wrote %s (%zu bytes, %u zones)\n", out_path, bin_len, set.num_zones);
+    if (compile_playable_pts && compile_playable_count > 0) {
+        azb_audit_report_t rep;
+        AZB_AuditWithPoints(&set, 2048, compile_playable_pts, compile_playable_count, &rep);
+        printf("Wrote %s (%zu bytes, %u zones, aabb=%.1f%%, playable_leaves=%.1f%% [%u/%u])\n",
+               out_path, bin_len, set.num_zones,
+               rep.coverage_ratio * 100.0f,
+               rep.playable_coverage_ratio * 100.0f,
+               rep.playable_samples_covered, rep.playable_samples_tested);
+    } else {
+        printf("Wrote %s (%zu bytes, %u zones)\n", out_path, bin_len, set.num_zones);
+    }
+    free(compile_playable_pts);
     free(bin);
     AZB_FreeSet(&set);
     return 0;

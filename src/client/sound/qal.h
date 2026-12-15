@@ -33,6 +33,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define AL_REMIX_UNMATCHED_SOFT     0x0002
 #endif
 
+#ifndef AL_EXT_SOURCE_RADIUS
+#define AL_SOURCE_RADIUS            0x1031
+#endif
+
 // AL 1.1
 QALAPI LPALBUFFERDATA qalBufferData;
 QALAPI LPALBUFFERIV qalBufferiv;
@@ -80,6 +84,7 @@ QALAPI LPALEFFECTFV qalEffectfv;
 QALAPI LPALGENAUXILIARYEFFECTSLOTS qalGenAuxiliaryEffectSlots;
 QALAPI LPALDELETEAUXILIARYEFFECTSLOTS qalDeleteAuxiliaryEffectSlots;
 QALAPI LPALAUXILIARYEFFECTSLOTI qalAuxiliaryEffectSloti;
+QALAPI LPALAUXILIARYEFFECTSLOTF qalAuxiliaryEffectSlotf;
 
 // AL_SOFT_deferred_updates (optional)
 #ifndef AL_SOFT_deferred_updates
@@ -107,6 +112,8 @@ const char *QAL_GetHrtfStatus(void);
 const char *QAL_GetActiveHrtfName(void);
 const char *QAL_GetOutputModeString(void);
 const char *QAL_GetRequestedOutputModeString(void);
+const char *QAL_GetOutputLimiterString(void);
+int QAL_GetMaxAuxSends(void);
 bool QAL_HasHotplugSupport(void);
 bool QAL_HasDisconnectSupport(void);
 bool QAL_PollHotplug(int *out_output_mode_flag);

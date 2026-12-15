@@ -149,6 +149,7 @@ static int run_loopback_dsp_suite(void)
         ALC_FORMAT_TYPE_SOFT, ALC_SHORT_SOFT,
         ALC_FREQUENCY, SAMPLE_RATE,
         ALC_HRTF_SOFT, ALC_TRUE,
+        ALC_MAX_AUXILIARY_SENDS, 2,
         0
     };
     ALCcontext *ctx = alcCreateContext(dev, attrs);
@@ -378,6 +379,131 @@ static int run_loopback_dsp_suite(void)
     compute_stereo_rms(pcm, render_frames, &dlg_low_l, &dlg_low_r);
     printf("loopback: dialogue bus RMS 1.0=%.4f 0.25=%.4f\n", dlg_full_l, dlg_low_l);
     CHECK(dlg_full_l > dlg_low_l * 3.0);
+
+    /* 8. AUD-05: Dialogue ducking smoothly attenuates world SFX in rendered PCM */
+    float duck = 1.0f;
+    for (int step = 0; step < 30; step++)
+        duck = S_Acoustics_UpdateDuckingGain(duck, true, 0.35f, 0.016f);
+    alSourceStop(src);
+    alSourceRewind(src);
+    alSourcef(src, AL_GAIN, 1.0f);
+    alSourcePlay(src);
+    p_alcRenderSamplesSOFT(dev, pcm, render_frames);
+    double w_unducked_l = 0, w_unducked_r = 0;
+    compute_stereo_rms(pcm, render_frames, &w_unducked_l, &w_unducked_r);
+
+    alSourceStop(src);
+    alSourceRewind(src);
+    alSourcef(src, AL_GAIN, duck);
+    alSourcePlay(src);
+    p_alcRenderSamplesSOFT(dev, pcm, render_frames);
+    double w_ducked_l = 0, w_ducked_r = 0;
+    compute_stereo_rms(pcm, render_frames, &w_ducked_l, &w_ducked_r);
+    printf("loopback: dialogue ducking RMS unducked=%.4f ducked=%.4f (gain=%.3f)\n",
+           w_unducked_l, w_ducked_l, duck);
+    CHECK(w_ducked_l < w_unducked_l * 0.72 && w_ducked_l > w_unducked_l * 0.55);
+
+    /* 9. AUD-05: 2-slot ping-pong EFX crossfade maintains smooth continuous wet tail */
+    ALuint fx2 = 0, slot2 = 0;
+    p_alGenEffects(1, &fx2);
+    p_alGenAuxiliaryEffectSlots(1, &slot2);
+    p_alEffecti(fx2, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
+    p_alEffectf(fx2, AL_EAXREVERB_GAIN, 0.9f);
+    p_alEffectf(fx2, AL_EAXREVERB_DECAY_TIME, 3.2f);
+    p_alAuxiliaryEffectSloti(slot2, AL_EFFECTSLOT_EFFECT, (ALint)fx2);
+    p_alAuxiliaryEffectSlotf(slot, AL_EFFECTSLOT_GAIN, 0.707f);
+    p_alAuxiliaryEffectSlotf(slot2, AL_EFFECTSLOT_GAIN, 0.707f);
+
+    alSourceStop(src);
+    alSourceRewind(src);
+    alSourcei(src, AL_BUFFER, (ALint)buf_short);
+    alSourcef(src, AL_GAIN, 1.0f);
+    alSourcei(src, AL_DIRECT_FILTER, AL_FILTER_NULL);
+    alSource3i(src, AL_AUXILIARY_SEND_FILTER, (ALint)slot, 0, AL_FILTER_NULL);
+    alSource3i(src, AL_AUXILIARY_SEND_FILTER, (ALint)slot2, 1, AL_FILTER_NULL);
+    alSourcePlay(src);
+    p_alcRenderSamplesSOFT(dev, pcm, render_frames);
+    double xfade_l = 0, xfade_r = 0;
+    compute_stereo_rms(pcm + (SAMPLE_RATE / 10) * 2, SAMPLE_RATE / 8, &xfade_l, &xfade_r);
+    printf("loopback: 2-slot EFX ping-pong tail RMS=%.5f\n", xfade_l);
+    CHECK(xfade_l > 0.005);
+    alSource3i(src, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+    alSource3i(src, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 1, AL_FILTER_NULL);
+    p_alDeleteAuxiliaryEffectSlots(1, &slot2);
+    p_alDeleteEffects(1, &fx2);
+
+    /* 10. AUD-05: AL_EXT_SOURCE_RADIUS softens extreme close-range left/right panning */
+    if (alIsExtensionPresent("AL_EXT_SOURCE_RADIUS")) {
+        alSourceStop(src);
+        alSourceRewind(src);
+        alSourcei(src, AL_BUFFER, (ALint)buf_1k);
+        alSourcei(src, AL_SOURCE_RELATIVE, AL_FALSE);
+        alSourcef(src, AL_ROLLOFF_FACTOR, 0.0f);
+        alSource3f(src, AL_POSITION, 12.0f, 0.0f, 0.0f);
+        alSourcef(src, 0x1031 /* AL_SOURCE_RADIUS */, 0.0f);
+        alSourcePlay(src);
+        p_alcRenderSamplesSOFT(dev, pcm, render_frames);
+        double pt_l = 0, pt_r = 0;
+        compute_stereo_rms(pcm, render_frames, &pt_l, &pt_r);
+
+        alSourceStop(src);
+        alSourceRewind(src);
+        alSourcef(src, 0x1031 /* AL_SOURCE_RADIUS */, 48.0f);
+        alSourcePlay(src);
+        p_alcRenderSamplesSOFT(dev, pcm, render_frames);
+        double rad_l = 0, rad_r = 0;
+        compute_stereo_rms(pcm, render_frames, &rad_l, &rad_r);
+        double ratio_pt = pt_r > 1e-6 ? (pt_l / pt_r) : 0.0;
+        double ratio_rad = rad_r > 1e-6 ? (rad_l / rad_r) : 0.0;
+        printf("loopback: AL_EXT_SOURCE_RADIUS L/R ratio point=%.3f radius48=%.3f\n",
+               ratio_pt, ratio_rad);
+        CHECK(ratio_rad > ratio_pt + 0.15);
+    }
+
+    /* 11. AUD-05: ALC_SOFT_output_limiter prevents hard clipping on stacked explosions */
+    if (alcIsExtensionPresent(dev, "ALC_SOFT_output_limiter")) {
+        ALCint lim_attrs[] = {
+            ALC_FORMAT_CHANNELS_SOFT, ALC_STEREO_SOFT,
+            ALC_FORMAT_TYPE_SOFT, ALC_SHORT_SOFT,
+            ALC_FREQUENCY, SAMPLE_RATE,
+            QAL_ALC_OUTPUT_LIMITER_SOFT, ALC_TRUE,
+            0
+        };
+        ALCdevice *ldev = p_alcLoopbackOpenDeviceSOFT(NULL);
+        CHECK(ldev != NULL);
+        ALCcontext *lctx = alcCreateContext(ldev, lim_attrs);
+        CHECK(lctx != NULL && alcMakeContextCurrent(lctx));
+
+        ALCint lim_state = ALC_FALSE;
+        alcGetIntegerv(ldev, QAL_ALC_OUTPUT_LIMITER_SOFT, 1, &lim_state);
+        CHECK(lim_state == ALC_TRUE);
+
+        ALuint lbuf = make_sine_buffer(440.0f, 0.5f, 0.9f);
+        ALuint lsrcs[4] = { 0 };
+        alGenSources(4, lsrcs);
+        for (int i = 0; i < 4; i++) {
+            alSourcei(lsrcs[i], AL_BUFFER, (ALint)lbuf);
+            alSourcei(lsrcs[i], AL_SOURCE_RELATIVE, AL_TRUE);
+            alSourcef(lsrcs[i], AL_GAIN, 1.0f);
+            alSourcePlay(lsrcs[i]);
+        }
+        p_alcRenderSamplesSOFT(ldev, pcm, render_frames);
+        int clipped_samples = 0;
+        for (int i = 0; i < render_frames * 2; i++) {
+            if (pcm[i] == 32767 || pcm[i] == -32768)
+                clipped_samples++;
+        }
+        double clip_pct = 100.0 * (double)clipped_samples / (double)(render_frames * 2);
+        printf("loopback: ALC_SOFT_output_limiter active=%d stacked-4x clip=%.2f%%\n",
+               (int)lim_state, clip_pct);
+        CHECK(clip_pct < 2.0); /* Without limiter 4x 0.9 sine clips > 70% of samples! */
+
+        alDeleteSources(4, lsrcs);
+        alDeleteBuffers(1, &lbuf);
+        alcMakeContextCurrent(ctx);
+        alcDestroyContext(lctx);
+        CHECK(alcCloseDevice(ldev));
+    }
 
     /* Cleanup */
     alSourceStop(src);

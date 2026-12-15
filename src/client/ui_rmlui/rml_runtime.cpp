@@ -579,21 +579,33 @@ const std::vector<SettingDef> &GetSettingDefs()
             { "quad", "Quad (4.0)" }, { "5.1", "5.1 Surround" }, { "6.1", "6.1 Surround" }, { "7.1", "7.1 Surround" } } },
         { "al_hrtf", "HRTF 3D Audio", "Headphone binaural spatialization (Off, Auto-Detect, or Force)", 3, false, false, SETTINGS_DEP_OPENAL,
           { { "0", "Off" }, { "1", "Auto" }, { "2", "Force Headphones" } } },
+        { "s_alHrtfId", "HRTF Profile", "Named OpenAL Soft binaural HRTF dataset (.mhr profile)", 3, false, false, SETTINGS_DEP_OPENAL,
+          {} },
+        { "s_alOutputLimiter", "Output Limiter", "OpenAL Soft master soft limiter preventing multi-explosion clipping", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off" }, { "1", "On (Default)" } } },
         { "s_volume", "Master Volume", "Sound effects output gain", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
             { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
         { "s_dialogueVolume", "Dialogue Volume", "Independent gain scaling for spoken dialogue and briefings", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.5", "50%" }, { "0.75", "75%" }, { "1.0", "100% (Default)" },
             { "1.25", "125%" }, { "1.5", "150%" }, { "2.0", "200%" } } },
+        { "s_dialogueDucking", "Dialogue Ducking", "Gently dip world SFX and music while spoken dialogue plays", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.0", "Off" }, { "0.25", "Subtle (-2.5 dB)" }, { "0.35", "Default (-3.7 dB)" }, { "0.5", "Strong (-6 dB)" } } },
         { "ogg_volume", "Music Volume", "Soundtrack playback gain (OGG / FLAC / Opus / MP3 / WAV)", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
             { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
         { "cl_subtitles", "Dialogue Subtitles", "Universal playback-driven subtitles and closed captions", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "Dialogue Only" }, { "2", "Dialogue + SFX Captions" } } },
+        { "cl_subtitles_directional", "Directional Captions", "Show < / > off-screen direction cues on spatial SFX captions", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
         { "ogg_enable", "Music Playback", "Enable soundtrack streaming", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "s_musicFadeMs", "Music Fade Time", "Smooth fade duration on track switches, pause, and focus loss", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Instant (0 ms)" }, { "150", "150 ms" }, { "250", "250 ms (Default)" }, { "400", "400 ms" } } },
         { "s_asyncStreamDecode", "Async Stream Decoding", "Decode soundtrack blocks on background worker threads to prevent hitches", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off (Main Thread)" }, { "1", "On (Worker Lookahead)" } } },
+        { "s_asyncSfxPreload", "Parallel SFX Preload", "Decode level SFX in parallel across background worker threads", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (Sequential)" }, { "1", "On (Parallel Workers)" } } },
         { "ogg_shuffle", "Shuffle Soundtrack", "Randomize discovered music tracks during gameplay", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "ogg_ignoretrack0", "Keep Music on Track 0", "Continue playing soundtrack on maps that request track 0", 3, false, false, SETTINGS_DEP_ALWAYS,
@@ -1795,6 +1807,7 @@ struct RmlRuntime::Impl {
     std::string prev_settings_filter;
     std::vector<SettingRowView> visible_settings;
     std::vector<std::string> audio_devices;
+    std::vector<std::string> hrtf_profiles;
     std::vector<std::pair<int, std::string>> displays;
     std::string now_playing_label = "No track playing";
     bool now_playing_paused = false;
@@ -1947,6 +1960,9 @@ struct RmlRuntime::Impl {
     std::string hud_map_label;
     std::string hud_now_playing;
     std::string hud_subtitle_line;
+    std::string hud_subtitle_line_1;
+    std::string hud_subtitle_line_2;
+    std::string hud_subtitle_line_3;
 
     presets_host_t MakePresetsHost()
     {
@@ -2144,6 +2160,24 @@ struct RmlRuntime::Impl {
             }
             return out;
         }
+        if (std::strcmp(def.key, "s_alHrtfId") == 0) {
+            out.emplace_back("", "Default (Auto)");
+            bool found_cur = cur.empty();
+            for (const auto &prof : hrtf_profiles) {
+                if (prof.empty()) continue;
+                std::string label = prof;
+                if (label.size() > 38) label = label.substr(0, 35) + "...";
+                out.emplace_back(prof, label);
+                if (ToLowerAscii(prof) == ToLowerAscii(cur))
+                    found_cur = true;
+            }
+            if (!found_cur) {
+                std::string label = cur;
+                if (label.size() > 28) label = label.substr(0, 25) + "...";
+                out.emplace_back(cur, label + " (Custom)");
+            }
+            return out;
+        }
         if (std::strcmp(def.key, "vid_display") == 0) {
             if (displays.empty()) {
                 out.emplace_back("0", "Display 1 (Primary)");
@@ -2190,6 +2224,9 @@ struct RmlRuntime::Impl {
     {
         if (host.fetch_audio_devices) {
             audio_devices = host.fetch_audio_devices();
+        }
+        if (host.fetch_hrtf_profiles) {
+            hrtf_profiles = host.fetch_hrtf_profiles();
         }
         bool paused = false;
         std::string np = host.get_now_playing ? host.get_now_playing(paused) : std::string();
@@ -2946,7 +2983,8 @@ struct RmlRuntime::Impl {
             if (std::strcmp(tx.entries[i].cvar_name, def.key) == 0)
                 return tx.entries[i].new_value;
         }
-        if (std::strcmp(def.key, "al_device") == 0) {
+        if (std::strcmp(def.key, "al_device") == 0 ||
+            std::strcmp(def.key, "s_alHrtfId") == 0) {
             return host.get_cvar ? host.get_cvar(def.key) : std::string();
         }
         return GetCvar(def.key, def.choices.empty() ? "" : def.choices[0].first);
@@ -2984,6 +3022,7 @@ struct RmlRuntime::Impl {
             bool matched = false;
             const bool is_dynamic_choice =
                 (std::strcmp(def.key, "al_device") == 0 ||
+                 std::strcmp(def.key, "s_alHrtfId") == 0 ||
                  std::strcmp(def.key, "vid_display") == 0 ||
                  std::strcmp(def.key, "in_gamepadIndex") == 0);
             if (!is_dynamic_choice) {
@@ -3591,7 +3630,7 @@ struct RmlRuntime::Impl {
         for (const auto &def : GetSettingDefs()) {
             if (key != def.key) continue;
             if (key == "vid_display") RefreshDisplayList();
-            if (key == "al_device") RefreshAudioStatus();
+            if (key == "al_device" || key == "s_alHrtfId") RefreshAudioStatus();
             if (key == "in_gamepadIndex") RefreshGamepadStatus(true);
             std::string cur = CurrentSettingValue(def);
             auto choices = ChoicesForSetting(def, cur);
@@ -3890,6 +3929,9 @@ struct RmlRuntime::Impl {
         ctor.Bind("hud_map_label", &hud_map_label);
         ctor.Bind("hud_now_playing", &hud_now_playing);
         ctor.Bind("hud_subtitle_line", &hud_subtitle_line);
+        ctor.Bind("hud_subtitle_line_1", &hud_subtitle_line_1);
+        ctor.Bind("hud_subtitle_line_2", &hud_subtitle_line_2);
+        ctor.Bind("hud_subtitle_line_3", &hud_subtitle_line_3);
 
         ctor.BindEventCallback("action", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) HandleAction(args[0].Get<Rml::String>());
@@ -4641,7 +4683,19 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
     impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
-    impl_->SetBound(impl_->hud_subtitle_line, hud.subtitle_line, "hud_subtitle_line");
+    std::string sub0, sub1, sub2, sub3;
+    if (!hud.subtitle_lines.empty()) {
+        if (hud.subtitle_lines.size() > 0) sub0 = hud.subtitle_lines[0];
+        if (hud.subtitle_lines.size() > 1) sub1 = hud.subtitle_lines[1];
+        if (hud.subtitle_lines.size() > 2) sub2 = hud.subtitle_lines[2];
+        if (hud.subtitle_lines.size() > 3) sub3 = hud.subtitle_lines[3];
+    } else if (!hud.subtitle_line.empty()) {
+        sub0 = hud.subtitle_line;
+    }
+    impl_->SetBound(impl_->hud_subtitle_line, sub0, "hud_subtitle_line");
+    impl_->SetBound(impl_->hud_subtitle_line_1, sub1, "hud_subtitle_line_1");
+    impl_->SetBound(impl_->hud_subtitle_line_2, sub2, "hud_subtitle_line_2");
+    impl_->SetBound(impl_->hud_subtitle_line_3, sub3, "hud_subtitle_line_3");
 
     if (impl_->dirty_layout) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;

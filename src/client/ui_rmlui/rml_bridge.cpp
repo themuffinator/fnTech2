@@ -438,6 +438,16 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         }
         return out;
     };
+    cb.fetch_hrtf_profiles = [h]() -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (h.enum_hrtf_profiles) {
+            h.enum_hrtf_profiles([](int, const char *name, void *ctx) {
+                auto *vec = static_cast<std::vector<std::string> *>(ctx);
+                if (name && *name) vec->emplace_back(name);
+            }, &out);
+        }
+        return out;
+    };
     cb.fetch_displays = [h]() -> std::vector<std::pair<int, std::string>> {
         std::vector<std::pair<int, std::string>> out;
         if (h.enum_displays) {
@@ -770,6 +780,16 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
     snap.map_label = hud->map_label ? hud->map_label : "";
     snap.now_playing = hud->now_playing ? hud->now_playing : "";
     snap.subtitle_line = hud->subtitle_line ? hud->subtitle_line : "";
+    snap.subtitle_lines.clear();
+    int sc = hud->subtitle_count;
+    if (sc > 4) sc = 4;
+    for (int i = 0; i < sc; ++i) {
+        if (hud->subtitle_lines[i] && hud->subtitle_lines[i][0])
+            snap.subtitle_lines.emplace_back(hud->subtitle_lines[i]);
+    }
+    if (snap.subtitle_lines.empty() && !snap.subtitle_line.empty()) {
+        snap.subtitle_lines.push_back(snap.subtitle_line);
+    }
     snap.show_hud = hud->show_hud;
     rt->RenderHud(snap);
 }
