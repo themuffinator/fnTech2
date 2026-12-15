@@ -1362,23 +1362,31 @@ vec3 pbr_eval_probes(vec3 pos, vec3 R, out float probe_weight) {
 
 #ifdef VK_WORLD_LIQUID
 void eval_liquid_wave_field(vec3 wp, vec3 ng, float time_sec, float freq, float speed,
-                            out vec2 wave_2d, out vec3 wave_grad) {
-    vec3 p = wp * freq;
-    float t = time_sec * speed;
+                            int kind, out vec2 wave_2d, out vec3 wave_grad, out float wave_h) {
+    float kscale = (kind == 2) ? 0.80 : ((kind == 1) ? 0.72 : 1.00);
+    float sscale = (kind == 2) ? 0.55 : ((kind == 1) ? 0.65 : 1.00);
+    vec3 p = wp * (freq * kscale);
+    float t = time_sec * speed * sscale;
     const vec3 k1 = vec3( 1.00,  0.37,  0.21);
     const vec3 k2 = vec3(-0.43,  1.00,  0.63);
     const vec3 k3 = vec3( 0.31, -1.00,  0.47);
     const vec3 k4 = vec3( 1.00,  0.79, -0.28);
-    const vec3 k5 = vec3(-1.37, -0.89,  0.53);
-    float ph1 = dot(p, k1) + t * 1.00;
-    float ph2 = dot(p, k2) + t * 1.73;
-    float ph3 = dot(p, k3) + t * 1.31;
-    float ph4 = dot(p, k4) + t * 2.11;
-    float ph5 = dot(p, k5) + t * 2.87;
-    float s1 = sin(ph1), s2 = sin(ph2), s3 = sin(ph3), s4 = sin(ph4), s5 = sin(ph5);
+    const vec3 k5 = vec3(-1.85, -1.25,  0.73);
+    const vec3 k6 = vec3( 2.45, -1.95,  0.55);
+    float ph1 = dot(p, k1) + t * 1.15;
+    float ph2 = dot(p, k2) + t * 1.83;
+    float ph3 = dot(p, k3) + t * 1.41;
+    float ph4 = dot(p, k4) + t * 2.27;
+    float ph5 = dot(p, k5) + t * 3.17;
+    float ph6 = dot(p, k6) - t * 3.91;
+    float s1 = sin(ph1), s2 = sin(ph2), s3 = sin(ph3), s4 = sin(ph4);
+    float c1 = cos(ph1), c2 = cos(ph2), c3 = cos(ph3), c4 = cos(ph4);
+    float c5 = cos(ph5), c6 = cos(ph6);
     wave_2d = vec2(s1 + 0.5 * s2, s3 + 0.5 * s4) * (1.0 / 1.5);
-    vec3 g = k1 * s1 + k2 * (0.5 * s2) + k3 * s3 + k4 * (0.5 * s4) + k5 * (0.22 * s5);
-    wave_grad = (g - ng * dot(g, ng)) * (1.0 / 2.25);
+    wave_h = (s1 + 0.60 * s2 + 0.50 * s3 + 0.30 * s4) * (1.0 / 2.40);
+    vec3 g = k1 * c1 + k2 * (0.58 * c2) + k3 * (0.85 * c3) + k4 * (0.48 * c4) +
+             k5 * (0.20 * c5) + k6 * (0.14 * c6);
+    wave_grad = (g - ng * dot(g, ng)) * (1.0 / 1.45);
 }
 
 #ifndef VK_WORLD_NO_DISCARD
@@ -1469,7 +1477,7 @@ void main() {
                                 max(1.0 - age * ripple_params[ri].z, 0.0) * z_atten;
                     float wave = sin((rdist - ring) * 0.22) * env * ripple_params[ri].y;
                     vec2 rdir = dxy / max(rdist, 1.0);
-                    warp_ofs += rdir * (wave * 0.045);
+                    warp_ofs += rdir * (wave * 0.055);
                 }
             }
         }
@@ -1788,25 +1796,21 @@ void main() {
     }
 #ifndef VK_WORLD_LIQUID
     if (fx_params.x > 0.001 && (in_flags & VK_WORLD_VERTEX_UNDERWATER) != 0u) {
-        vec2 cp = in_world_pos.xy * 0.032 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);
-        float ct = fx_params.y * 1.15;
-        float w1r = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
-                    cos(cp.y * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-        float w2r = sin((cp.x - cp.y) * 1.65 - ct * 0.9 + cos((cp.x + cp.y) * 1.4 + ct * 0.5));
-        float w1g = sin((cp.x + 0.06) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
-                    cos((cp.y - 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-        float w1b = sin((cp.x - 0.06) * 2.1 + ct + sin((cp.y + 0.05) * 1.7 - ct * 0.7)) *
-                    cos((cp.y + 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-        vec3 cpat = vec3(
-            pow(clamp(0.5 + 0.5 * (w1r * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
-            pow(clamp(0.5 + 0.5 * (w1g * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
-            pow(clamp(0.5 + 0.5 * (w1b * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0));
+        vec2 cp = in_world_pos.xy * 0.036 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);
+        float ct = fx_params.y * 1.25;
+        float a1 = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.72));
+        float b1 = cos(cp.y * 2.3 - ct * 0.81 + cos(cp.x * 1.9 + ct * 0.63));
+        float a2 = sin((cp.x - cp.y) * 1.85 - ct * 0.93 + cos((cp.x + cp.y) * 1.55 + ct * 0.55));
+        float r_f = pow(clamp(1.0 - abs(a1 * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+        float g_f = pow(clamp(1.0 - abs(sin((cp.x + 0.08) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.72)) * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+        float b_f = pow(clamp(1.0 - abs(sin((cp.x - 0.08) * 2.1 + ct + sin((cp.y + 0.06) * 1.7 - ct * 0.72)) * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+        vec3 cpat = vec3(r_f, g_f, b_f);
         vec3 wn = normalize(in_normal);
-        float up_w = mix(0.35, 1.0, smoothstep(-0.25, 0.85, wn.z));
+        float up_w = mix(0.40, 1.0, smoothstep(-0.25, 0.85, wn.z));
         float cam_dist = length(view_origin.xyz - in_world_pos);
-        float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1100.0), 0.15, 1.0);
-        color.rgb += color.rgb * cpat * vec3(0.75, 0.95, 1.15) *
-                     (fx_params.x * 0.65 * up_w * dist_fade);
+        float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1200.0), 0.18, 1.0);
+        color.rgb += color.rgb * cpat * vec3(0.85, 1.05, 1.20) *
+                     (fx_params.x * 0.95 * up_w * dist_fade);
     }
 #ifdef VK_WORLD_ANIMATED
     if (abs(fx_params.w) > 0.001 &&
@@ -1866,8 +1870,9 @@ void main() {
         }
         vec2 liq_wave_2d;
         vec3 liq_wave_grad;
+        float liq_wave_h = 0.0;
         eval_liquid_wave_field(liq_wp, liq_ng, liquid_wave.x, liquid_wave.z,
-                               liquid_wave.w, liq_wave_2d, liq_wave_grad);
+                               liquid_wave.w, liq_kind, liq_wave_2d, liq_wave_grad, liq_wave_h);
         float liq_spec = 0.0;
         if (present_world.w > 0.5) {
             for (int ri = 0; ri < 4; ++ri) {
@@ -1884,13 +1889,13 @@ void main() {
                     float wave = sin((rdist - ring) * 0.22) * env * ripple_params[ri].y;
                     float slope = cos((rdist - ring) * 0.22) * env * ripple_params[ri].y;
                     vec2 rdir = dxy / max(rdist, 1.0);
-                    vec3 rg3 = vec3(rdir * (slope * 0.90), 0.0);
+                    vec3 rg3 = vec3(rdir * (slope * 1.35), 0.0);
                     liq_wave_grad += rg3 - liq_ng * dot(rg3, liq_ng);
-                    liq_spec += max(wave, 0.0) * 0.35;
+                    liq_spec += max(wave, 0.0) * 0.55;
                 }
             }
         }
-        float liq_nscale = (liq_kind == 2) ? 0.34 : ((liq_kind == 1) ? 0.26 : 0.22);
+        float liq_nscale = (liq_kind == 2) ? 0.48 : ((liq_kind == 1) ? 0.36 : 0.44);
         vec3 liq_N = normalize(liq_ng - liq_wave_grad * liq_nscale);
         float liq_luma = max(dot(color.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.02);
         vec3 liq_V = normalize(view_origin.xyz - in_world_pos);
@@ -1908,46 +1913,78 @@ void main() {
                 vec2 ruv = (rclip.xy / rclip.w) * 0.5 + 0.5;
                 ruv.y = 1.0 - ruv.y;
                 vec2 ripple = vec2(dot(liq_wave_grad, liquid_view_right.xyz),
-                                   -dot(liq_wave_grad, liquid_view_up.xyz)) * 0.022;
+                                   -dot(liq_wave_grad, liquid_view_up.xyz)) * 0.045;
                 ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
                 surf_refl_col = texture(reflect_sampler, ruv).rgb;
-                surf_refl_w = mix(0.14, 0.82, pow(1.0 - liq_ndv, 3.5)) * clamp(fx_params.w, 0.0, 1.0);
+                surf_refl_w = mix(0.18, 0.86, pow(1.0 - liq_ndv, 3.2)) * clamp(fx_params.w, 0.0, 1.0);
             }
         }
         if (present_world.w > 0.5) {
             if (liq_spec > 0.001) {
-                vec3 rip_tint = (liq_kind == 2) ? vec3(1.0, 0.50, 0.15)
-                                                : ((liq_kind == 1) ? vec3(0.55, 0.95, 0.45) : vec3(0.85, 0.95, 1.0));
-                float rip_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.4, 0.12, 1.25);
-                surf_add += rip_tint * (clamp(liq_spec, 0.0, 0.55) * rip_lit);
+                vec3 rip_tint = (liq_kind == 2) ? vec3(1.0, 0.52, 0.16)
+                                                : ((liq_kind == 1) ? vec3(0.60, 1.0, 0.48) : vec3(0.88, 0.96, 1.0));
+                float rip_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.75 + 0.10, 0.14, 1.45);
+                surf_add += rip_tint * (clamp(liq_spec, 0.0, 0.85) * rip_lit);
             }
             if (liquid_optics.w > 0.001) {
                 float f_str = liquid_optics.w;
                 if (liq_kind == 2) {
-                    float crest = pow(clamp(0.5 + 0.5 * liq_wave_2d.x, 0.0, 1.0), 3.0);
-                    surf_add += vec3(1.0, 0.36, 0.06) * (crest * 0.24 * f_str);
+                    float lava_crest = clamp(0.5 + 0.5 * liq_wave_h, 0.0, 1.0);
+                    color.rgb *= mix(0.72, 1.24, lava_crest);
+                    float ridge = pow(lava_crest, 2.2);
+                    surf_add += vec3(1.0, 0.42, 0.06) * (ridge * 0.45 * f_str);
                 } else {
                     vec3 dom_L = (r11_sun_color.a > 0.001)
                         ? normalize(-r11_sun_dir.xyz)
                         : normalize(vec3(0.28, 0.22, 0.93));
+                    // Wave-slope relief and trough/crest shading so waves read clearly in every room
+                    float slope_lit = 0.78 + 0.44 * clamp(dot(liq_Nf, dom_L), 0.0, 1.0);
+                    float crest_lift = 1.0 + 0.16 * liq_wave_h;
+                    color.rgb *= mix(1.0, slope_lit * crest_lift, clamp(f_str, 0.0, 1.2));
+
+                    // Dual-lobe specular: directional sun/key glint + overhead ceiling-bounce wave sheen
                     vec3 liq_H = normalize(dom_L + liq_V);
-                    float shininess = (liq_kind == 1) ? 48.0 : 96.0;
-                    float glint = pow(max(dot(liq_Nf, liq_H), 0.0), shininess);
+                    vec3 ceil_L = normalize(vec3(-liq_V.x * 0.45, -liq_V.y * 0.45, 1.0));
+                    vec3 ceil_H = normalize(ceil_L + liq_V);
+                    float shininess = (liq_kind == 1) ? 42.0 : 84.0;
+                    float glint_dir = pow(max(dot(liq_Nf, liq_H), 0.0), shininess);
+                    float sheen_ceil = pow(max(dot(liq_Nf, ceil_H), 0.0), 18.0) * 0.28 +
+                                       pow(max(dot(liq_Nf, ceil_H), 0.0), 72.0) * 0.48;
                     vec3 glint_col = (r11_sun_color.a > 0.001)
-                        ? (r11_sun_color.rgb * clamp(r11_sun_color.a, 0.4, 2.0))
-                        : ((liq_kind == 1) ? vec3(0.72, 1.0, 0.60) : vec3(0.92, 0.97, 1.0));
-                    float lit_scale = clamp(liq_luma * 1.35, 0.06, 1.35);
-                    surf_add += glint_col * (glint * 0.42 * f_str * lit_scale);
+                        ? (r11_sun_color.rgb * clamp(r11_sun_color.a, 0.5, 2.0))
+                        : ((liq_kind == 1) ? vec3(0.70, 1.0, 0.56) : vec3(0.92, 0.97, 1.0));
+                    float lit_scale = clamp(liq_luma * 1.65 + 0.06, 0.08, 1.55);
+                    surf_add += glint_col * ((glint_dir * 0.55 + sheen_ceil) * f_str * lit_scale);
                     if (surf_refl_w <= 0.001 && !liq_exit_to_air) {
-                        float f0 = (liq_kind == 1) ? 0.035 : 0.02;
-                        float schlick = f0 + (1.0 - f0) * pow(1.0 - liq_ndv, 5.0);
+                        float f0 = (liq_kind == 1) ? 0.05 : 0.035;
+                        float schlick = f0 + (1.0 - f0) * pow(1.0 - liq_ndv, 3.6);
                         vec3 refl_R = reflect(-liq_V, liq_Nf);
-                        float sky_h = clamp(refl_R.z * 0.5 + 0.5, 0.0, 1.0);
+                        float sky_h = clamp(refl_R.z * 0.6 + 0.45, 0.0, 1.0);
                         vec3 sky_tint = (dot(r11_sky_ambient.rgb, vec3(1.0)) > 0.05)
                             ? r11_sky_ambient.rgb
-                            : ((liq_kind == 1) ? vec3(0.22, 0.34, 0.18) : vec3(0.32, 0.44, 0.56));
-                        surf_refl_col = mix(color.rgb * 0.65, sky_tint * lit_scale, sky_h);
-                        surf_refl_w = clamp(schlick * 0.48 * f_str, 0.0, 0.68);
+                            : ((liq_kind == 1) ? vec3(0.28, 0.44, 0.22) : vec3(0.42, 0.56, 0.68));
+                        surf_refl_col = mix(color.rgb * 0.70, sky_tint * (lit_scale * 1.15), sky_h);
+                        surf_refl_w = clamp(schlick * 0.58 * f_str, 0.0, 0.68);
+                    }
+
+                    // Dynamic light reflections across liquid wave slopes
+                    int dl_n = min(int(shadow_dlight_count.x + 0.5), 8);
+                    for (int di = 0; di < dl_n; ++di) {
+                        vec4 dl_pr = light_table.lights[di].position_radius;
+                        vec4 dl_ci = light_table.lights[di].color_intensity;
+                        if (dl_ci.r < 0.0) {
+                            continue;
+                        }
+                        vec3 dl_vec = dl_pr.xyz - in_world_pos;
+                        float dl_r = max(dl_pr.w, 1.0);
+                        float dl_d = length(dl_vec);
+                        if (dl_d < dl_r) {
+                            float dl_att = pow(1.0 - dl_d / dl_r, 2.0);
+                            vec3 dl_L = dl_vec / max(dl_d, 1e-4);
+                            vec3 dl_H = normalize(dl_L + liq_V);
+                            float dl_sp = pow(max(dot(liq_Nf, dl_H), 0.0), 48.0);
+                            surf_add += dl_ci.rgb * (dl_ci.a * dl_sp * dl_att * 0.85 * f_str);
+                        }
                     }
                 }
             }
@@ -1969,15 +2006,18 @@ void main() {
                 float base_sd = liquid_linearize_depth(z_near, z_far,
                                                        texture(liquid_depth_sampler, base_tc).r);
                 base_thick = max(base_sd - water_d, 0.0);
-                shore_damp = smoothstep(0.0, 20.0, base_thick);
+                shore_damp = smoothstep(0.0, 6.0, base_thick);
             }
 
-            vec3 liq_I = -liq_V;
-            vec3 dN = -liq_wave_grad;
-            vec3 dN_perp = dN - liq_I * dot(dN, liq_I);
+            vec3 t_right = liquid_view_right.xyz - liq_ng * dot(liquid_view_right.xyz, liq_ng);
+            vec3 t_up    = liquid_view_up.xyz    - liq_ng * dot(liquid_view_up.xyz,    liq_ng);
+            float tr_len = length(t_right);
+            float tu_len = length(t_up);
+            t_right = (tr_len > 1e-4) ? (t_right / tr_len) : liquid_view_right.xyz;
+            t_up    = (tu_len > 1e-4) ? (t_up    / tu_len) : liquid_view_up.xyz;
             // Vulkan framebuffer Y increases downward, so +view_up maps to -v.
-            vec2 disp_view = vec2(dot(dN_perp, liquid_view_right.xyz),
-                                  -dot(dN_perp, liquid_view_up.xyz));
+            vec2 disp_view = vec2(dot(-liq_wave_grad, t_right),
+                                  -dot(-liq_wave_grad, t_up));
             float clip_w = max(1.0 / max(gl_FragCoord.w, 1e-6), 1.0);
             vec2 offset = disp_view * (liquid_wave.y * shore_damp) * liquid_surface.zw / clip_w;
             float ofs_len = length(offset);
@@ -2042,14 +2082,17 @@ void main() {
             desired += surf_add * fog_atten;
 
             if (present_world.w > 0.5 && !liq_exit_to_air &&
-                liquid_surface.x > 0.001 && liquid_flags.x > 0.5 && base_thick < 10.0) {
-                float shore = 1.0 - smoothstep(0.5, 7.5, base_thick);
-                float lap = smoothstep(0.18, 0.82, 0.5 + 0.5 * liq_wave_2d.x + 0.25 * liq_wave_2d.y);
-                float foam_w = clamp(shore * lap * liquid_surface.x * 0.42 * fog_atten, 0.0, 0.75);
-                vec3 foam_col = (liq_kind == 2) ? vec3(1.0, 0.45, 0.08)
-                                                : ((liq_kind == 1) ? vec3(0.55, 0.85, 0.42)
-                                                                   : vec3(0.84, 0.93, 0.97));
-                float foam_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.35, 0.10, 1.25);
+                liquid_surface.x > 0.001 && liquid_flags.x > 0.5 && base_thick < 28.0) {
+                float shore_in  = 1.0 - smoothstep(0.0, 6.5, base_thick);
+                float shore_out = (1.0 - smoothstep(3.0, 24.0, base_thick)) * smoothstep(0.0, 2.5, base_thick);
+                float lap_pat = 0.5 + 0.5 * liq_wave_2d.x + 0.35 * liq_wave_2d.y;
+                float foam_mask = shore_out * smoothstep(0.38, 0.76, lap_pat) * 0.65 +
+                                  shore_in * (0.45 + 0.55 * smoothstep(0.15, 0.75, lap_pat));
+                float foam_w = clamp(foam_mask * liquid_surface.x * 0.68 * fog_atten, 0.0, 0.85);
+                vec3 foam_col = (liq_kind == 2) ? vec3(1.0, 0.48, 0.08)
+                                                : ((liq_kind == 1) ? vec3(0.58, 0.92, 0.44)
+                                                                   : vec3(0.88, 0.95, 0.99));
+                float foam_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.75 + 0.14, 0.14, 1.35);
                 desired = mix(desired, foam_col * foam_lit, foam_w);
             }
 

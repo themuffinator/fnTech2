@@ -30,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/liquids.h"
 #include "renderer/render_scale.h"
 #include "renderer/retro_params.h"
 #include "renderer/ssr.h"
@@ -201,10 +202,11 @@ typedef struct {
     float r14_ssr[4];
     float r19_taa[4];
     float r19_reproj[16];
+    float uw_warp[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 22) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 23) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -423,6 +425,7 @@ typedef struct {
     float r14_ssr_controls[4];
     float r19_taa_controls[4];
     float r19_reproj_controls[16];
+    float uw_warp_controls[4];
     bool present_fx_active;
     r_exposure_guard_t exposure_guard;
     r_underwater_state_t uw_state;
@@ -879,6 +882,8 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->r19_taa));
     memcpy(mapped->r19_reproj, vk_postprocess.r19_reproj_controls,
            sizeof(mapped->r19_reproj));
+    memcpy(mapped->uw_warp, vk_postprocess.uw_warp_controls,
+           sizeof(mapped->uw_warp));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -3023,13 +3028,8 @@ void VK_PostProcess_ResetAutoExposure(void)
 
 void VK_PostProcess_RenderFrame(const refdef_t *fd)
 {
-    vk_postprocess.waterwarp_active = fd &&
-        (fd->rdflags & RDF_UNDERWATER) &&
-        (!vk_postprocess.waterwarp || vk_postprocess.waterwarp->integer != 0);
-
     memset(&vk_postprocess.push, 0, sizeof(vk_postprocess.push));
     vk_postprocess.push.time = fd ? fd->time : 0.0f;
-    vk_postprocess.push.waterwarp = vk_postprocess.waterwarp_active ? 1.0f : 0.0f;
     vk_postprocess.push.output_size[0] = (R_CropActive() && r_config.width > 0)
         ? (float)r_config.width
         : (vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.width
@@ -3040,6 +3040,21 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         : (vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.height
                ? (float)vk_postprocess.ctx->swapchain.extent.height
                : (fd && fd->height ? (float)fd->height : 1.0f));
+
+    r_liquid_uw_warp_t uw_warp;
+    R_Liquids_GetUnderwaterWarp(
+        !vk_postprocess.waterwarp || vk_postprocess.waterwarp->integer != 0,
+        (int)vk_postprocess.push.output_size[0],
+        (int)vk_postprocess.push.output_size[1],
+        &uw_warp);
+    vk_postprocess.waterwarp_active = fd &&
+        (fd->rdflags & RDF_UNDERWATER) &&
+        uw_warp.enabled;
+    vk_postprocess.push.waterwarp = vk_postprocess.waterwarp_active ? 1.0f : 0.0f;
+    vk_postprocess.uw_warp_controls[0] = uw_warp.amp_x;
+    vk_postprocess.uw_warp_controls[1] = uw_warp.amp_y;
+    vk_postprocess.uw_warp_controls[2] = uw_warp.phase_x;
+    vk_postprocess.uw_warp_controls[3] = uw_warp.phase_y;
 
     memset(&vk_postprocess.dof_push, 0, sizeof(vk_postprocess.dof_push));
     {
@@ -3329,7 +3344,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.present_fx3_controls[0] = vk_postprocess.uw_state.vignette;
     vk_postprocess.present_fx3_controls[1] = R_CropActive() ? (float)max(0, r_config.crop_x) : 0.0f;
     vk_postprocess.present_fx3_controls[2] = R_CropActive() ? (float)max(0, r_config.crop_y) : 0.0f;
-    vk_postprocess.present_fx3_controls[3] = 0.0f;
+    vk_postprocess.present_fx3_controls[3] = uw_warp.speed_rad;
 
     /* REND-11: Opt-in screen-space AO/GTAO controls. */
     const uint32_t ssao_scene_w = vk_postprocess.ctx &&

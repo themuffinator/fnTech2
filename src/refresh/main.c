@@ -2329,8 +2329,13 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (!gl_static.use_shaders)
     return PP_NONE;
 
-  if ((glr.fd.rdflags & RDF_UNDERWATER) && gl_waterwarp->integer)
-    flags |= PP_WATERWARP;
+  {
+    r_liquid_uw_warp_t uw_warp;
+    R_Liquids_GetUnderwaterWarp(gl_waterwarp->integer != 0,
+                                glr.render_width, glr.render_height, &uw_warp);
+    if ((glr.fd.rdflags & RDF_UNDERWATER) && uw_warp.enabled)
+      flags |= PP_WATERWARP;
+  }
 
   if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_bloom->integer)
     flags |= PP_BLOOM;

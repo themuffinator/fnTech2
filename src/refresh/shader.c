@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/storage.h"
 #include "gl.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/material.h"
 #include "renderer/render_scale.h"
 #include "common/game_profile.h"
@@ -1641,6 +1642,19 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     GLSL(out vec3 v_norm;)
     write_normal_transform(buf);
   }
+  if (warp_world) {
+    GLSF("float eval_liquid_wave_height(vec3 wp, float time_sec, float freq, float speed, float kind) {\n"
+         "  float kscale = (kind > 1.5) ? 0.80 : ((kind > 0.5) ? 0.70 : 1.00);\n"
+         "  float sscale = (kind > 1.5) ? 0.55 : ((kind > 0.5) ? 0.65 : 1.00);\n"
+         "  vec3 p = wp * (freq * 0.72 * kscale);\n"
+         "  float t = time_sec * speed * sscale;\n"
+         "  float w1 = sin(dot(p, vec3( 1.00,  0.37,  0.21)) + t * 1.15);\n"
+         "  float w2 = sin(dot(p, vec3(-0.43,  1.00,  0.63)) + t * 1.83);\n"
+         "  float w3 = sin(dot(p, vec3( 0.31, -1.00,  0.47)) + t * 1.41);\n"
+         "  float w4 = sin(dot(p, vec3( 0.89,  0.79, -0.28)) + t * 2.27);\n"
+         "  return (w1 + 0.60 * w2 + 0.50 * w3 + 0.30 * w4) * (1.0 / 2.40);\n"
+         "}\n");
+  }
 
   GLSF("void main() {\n");
   if (ext_bits & GLSEXT_BINDLESS_WORLD)
@@ -1663,8 +1677,18 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
 
   if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
       warp_world) {
-    GLSL(vec4 world_pos = m_model * a_pos;
-         v_world_pos = world_pos.xyz;)
+    GLSL(vec4 world_pos = m_model * a_pos;)
+    if (warp_world) {
+      GLSL(float liq_wave_w = clamp(length(a_norm) - 1.0, 0.0, 1.0);
+           if (liq_wave_w > 0.001 && u_liquid_view_right.w > 0.001) {
+             float lk = u_liquid_flags.w;
+             float lh_scale = (lk > 1.5) ? 0.85 : ((lk > 0.5) ? 0.65 : 1.0);
+             world_pos.z += eval_liquid_wave_height(world_pos.xyz, u_liquid_wave.x,
+                                                    u_liquid_wave.z, u_liquid_wave.w, lk) *
+                            u_liquid_view_right.w * lh_scale * liq_wave_w;
+           })
+    }
+    GLSL(v_world_pos = world_pos.xyz;)
     if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
         warp_world)
       GLSL(v_norm = transform_normal(a_norm);)
@@ -2153,23 +2177,31 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
   if (warp_world_fs) {
     GLSF("void eval_liquid_wave_field(vec3 wp, vec3 ng, float time_sec, float freq, float speed,\n"
-         "                            out vec2 wave_2d, out vec3 wave_grad) {\n"
-         "  vec3 p = wp * freq;\n"
-         "  float t = time_sec * speed;\n"
+         "                            int kind, out vec2 wave_2d, out vec3 wave_grad, out float wave_h) {\n"
+         "  float kscale = (kind == 2) ? 0.80 : ((kind == 1) ? 0.72 : 1.00);\n"
+         "  float sscale = (kind == 2) ? 0.55 : ((kind == 1) ? 0.65 : 1.00);\n"
+         "  vec3 p = wp * (freq * kscale);\n"
+         "  float t = time_sec * speed * sscale;\n"
          "  const vec3 k1 = vec3( 1.00,  0.37,  0.21);\n"
          "  const vec3 k2 = vec3(-0.43,  1.00,  0.63);\n"
          "  const vec3 k3 = vec3( 0.31, -1.00,  0.47);\n"
          "  const vec3 k4 = vec3( 1.00,  0.79, -0.28);\n"
-         "  const vec3 k5 = vec3(-1.37, -0.89,  0.53);\n"
-         "  float ph1 = dot(p, k1) + t * 1.00;\n"
-         "  float ph2 = dot(p, k2) + t * 1.73;\n"
-         "  float ph3 = dot(p, k3) + t * 1.31;\n"
-         "  float ph4 = dot(p, k4) + t * 2.11;\n"
-         "  float ph5 = dot(p, k5) + t * 2.87;\n"
-         "  float s1 = sin(ph1), s2 = sin(ph2), s3 = sin(ph3), s4 = sin(ph4), s5 = sin(ph5);\n"
+         "  const vec3 k5 = vec3(-1.85, -1.25,  0.73);\n"
+         "  const vec3 k6 = vec3( 2.45, -1.95,  0.55);\n"
+         "  float ph1 = dot(p, k1) + t * 1.15;\n"
+         "  float ph2 = dot(p, k2) + t * 1.83;\n"
+         "  float ph3 = dot(p, k3) + t * 1.41;\n"
+         "  float ph4 = dot(p, k4) + t * 2.27;\n"
+         "  float ph5 = dot(p, k5) + t * 3.17;\n"
+         "  float ph6 = dot(p, k6) - t * 3.91;\n"
+         "  float s1 = sin(ph1), s2 = sin(ph2), s3 = sin(ph3), s4 = sin(ph4);\n"
+         "  float c1 = cos(ph1), c2 = cos(ph2), c3 = cos(ph3), c4 = cos(ph4);\n"
+         "  float c5 = cos(ph5), c6 = cos(ph6);\n"
          "  wave_2d = vec2(s1 + 0.5 * s2, s3 + 0.5 * s4) * (1.0 / 1.5);\n"
-         "  vec3 g = k1 * s1 + k2 * (0.5 * s2) + k3 * s3 + k4 * (0.5 * s4) + k5 * (0.22 * s5);\n"
-         "  wave_grad = (g - ng * dot(g, ng)) * (1.0 / 2.25);\n"
+         "  wave_h = (s1 + 0.60 * s2 + 0.50 * s3 + 0.30 * s4) * (1.0 / 2.40);\n"
+         "  vec3 g = k1 * c1 + k2 * (0.58 * c2) + k3 * (0.85 * c3) + k4 * (0.48 * c4) +\n"
+         "           k5 * (0.20 * c5) + k6 * (0.14 * c6);\n"
+         "  wave_grad = (g - ng * dot(g, ng)) * (1.0 / 1.45);\n"
          "}\n");
     if (bits & GLS_REFRACT_ENABLE) {
       GLSF("vec2 liquid_valid_refract_uv(vec2 base_uv, vec2 ofs, float water_d, float base_thick,\n"
@@ -2687,7 +2719,10 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         } vec3 postfx_grade_tap(vec2 base_tc) {
           vec2 sample_tc = base_tc;)
     if (bits & GLS_WARP_ENABLE) {
-      GLSL(sample_tc += w_amp * sin(sample_tc.ts * w_phase + u_time);)
+      GLSL(vec2 uw_inset = clamp(w_amp, vec2(0.0), vec2(0.045));
+           sample_tc = sample_tc * (vec2(1.0) - 2.0 * uw_inset) + uw_inset;
+           sample_tc += w_amp * sin(sample_tc.ts * w_phase + u_time);
+           sample_tc = clamp(sample_tc, vec2(0.001), vec2(0.999));)
     }
     GLSL(
           return postfx_grade_color(texture(u_texture, sample_tc).rgb, sample_tc);
@@ -3178,8 +3213,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         }
         GLSL(vec2 liq_wave_2d = vec2(0.0);
              vec3 liq_wave_grad = vec3(0.0);
+             float liq_wave_h = 0.0;
              eval_liquid_wave_field(liq_wp, liq_ng, u_liquid_wave.x, u_liquid_wave.z,
-                                    u_liquid_wave.w, liq_wave_2d, liq_wave_grad);
+                                    u_liquid_wave.w, liq_kind, liq_wave_2d, liq_wave_grad, liq_wave_h);
              float liq_spec = 0.0;
              if (u_present_fx3.z > 0.5) {
                vec2 liq_ofs = vec2(0.0);
@@ -3197,15 +3233,15 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
                    float wave = sin((rdist - ring) * 0.22) * env * u_ripple_params[ri].y;
                    float slope = cos((rdist - ring) * 0.22) * env * u_ripple_params[ri].y;
                    vec2 rdir = dxy / max(rdist, 1.0);
-                   liq_ofs += rdir * (wave * 0.045);
-                   vec3 rg3 = vec3(rdir * (slope * 0.90), 0.0);
+                   liq_ofs += rdir * (wave * 0.055);
+                   vec3 rg3 = vec3(rdir * (slope * 1.35), 0.0);
                    liq_wave_grad += rg3 - liq_ng * dot(rg3, liq_ng);
-                   liq_spec += max(wave, 0.0) * 0.35;
+                   liq_spec += max(wave, 0.0) * 0.55;
                  }
                }
                tc += liq_ofs;
              }
-             float liq_nscale = (liq_kind == 2) ? 0.34 : ((liq_kind == 1) ? 0.26 : 0.22);
+             float liq_nscale = (liq_kind == 2) ? 0.48 : ((liq_kind == 1) ? 0.36 : 0.44);
              vec3 liq_N = normalize(liq_ng - liq_wave_grad * liq_nscale);)
       }
     }
@@ -3940,42 +3976,71 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          float liq_surf_refl_w = 0.0;
          if (u_present_fx3.z > 0.5) {
            if (liq_spec > 0.001) {
-             vec3 rip_tint = (liq_kind == 2) ? vec3(1.0, 0.50, 0.15)
-                                             : ((liq_kind == 1) ? vec3(0.55, 0.95, 0.45) : vec3(0.85, 0.95, 1.0));
-             float rip_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.4, 0.12, 1.25);
-             liq_surf_add += rip_tint * (clamp(liq_spec, 0.0, 0.55) * rip_lit);
+             vec3 rip_tint = (liq_kind == 2) ? vec3(1.0, 0.52, 0.16)
+                                             : ((liq_kind == 1) ? vec3(0.60, 1.0, 0.48) : vec3(0.88, 0.96, 1.0));
+             float rip_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.75 + 0.10, 0.14, 1.45);
+             liq_surf_add += rip_tint * (clamp(liq_spec, 0.0, 0.85) * rip_lit);
            }
            if (u_liquid_optics.w > 0.001) {
              float f_str = u_liquid_optics.w;
              if (liq_kind == 2) {
-               float crest = pow(clamp(0.5 + 0.5 * liq_wave_2d.x, 0.0, 1.0), 3.0);
-               liq_surf_add += vec3(1.0, 0.36, 0.06) * (crest * 0.24 * f_str);
+               float lava_crest = clamp(0.5 + 0.5 * liq_wave_h, 0.0, 1.0);
+               diffuse.rgb *= mix(0.72, 1.24, lava_crest);
+               float ridge = pow(lava_crest, 2.2);
+               liq_surf_add += vec3(1.0, 0.42, 0.06) * (ridge * 0.45 * f_str);
              } else {
                vec3 dom_L = (u_r11_sun_color.a > 0.001)
                                 ? normalize(-u_r11_sun_dir.xyz)
                                 : normalize(vec3(0.28, 0.22, 0.93));
+               /* Wave-slope relief and trough/crest shading so waves read clearly in every room */
+               float slope_lit = 0.78 + 0.44 * clamp(dot(liq_Nf, dom_L), 0.0, 1.0);
+               float crest_lift = 1.0 + 0.16 * liq_wave_h;
+               diffuse.rgb *= mix(1.0, slope_lit * crest_lift, clamp(f_str, 0.0, 1.2));
+
+               /* Dual-lobe specular: directional sun/key glint + overhead ceiling-bounce wave sheen */
                vec3 liq_H = normalize(dom_L + liq_V);
-               float shininess = (liq_kind == 1) ? 48.0 : 96.0;
-               float glint = pow(max(dot(liq_Nf, liq_H), 0.0), shininess);
+               vec3 ceil_L = normalize(vec3(-liq_V.x * 0.45, -liq_V.y * 0.45, 1.0));
+               vec3 ceil_H = normalize(ceil_L + liq_V);
+               float shininess = (liq_kind == 1) ? 42.0 : 84.0;
+               float glint_dir = pow(max(dot(liq_Nf, liq_H), 0.0), shininess);
+               float sheen_ceil = pow(max(dot(liq_Nf, ceil_H), 0.0), 18.0) * 0.28 +
+                                  pow(max(dot(liq_Nf, ceil_H), 0.0), 72.0) * 0.48;
                vec3 glint_col = (u_r11_sun_color.a > 0.001)
-                                    ? (u_r11_sun_color.rgb * clamp(u_r11_sun_color.a, 0.4, 2.0))
-                                    : ((liq_kind == 1) ? vec3(0.72, 1.0, 0.60) : vec3(0.92, 0.97, 1.0));
-               float lit_scale = clamp(liq_luma * 1.35, 0.06, 1.35);
-               liq_surf_add += glint_col * (glint * 0.42 * f_str * lit_scale);
+                                    ? (u_r11_sun_color.rgb * clamp(u_r11_sun_color.a, 0.5, 2.0))
+                                    : ((liq_kind == 1) ? vec3(0.70, 1.0, 0.56) : vec3(0.92, 0.97, 1.0));
+               float lit_scale = clamp(liq_luma * 1.65 + 0.06, 0.08, 1.55);
+               liq_surf_add += glint_col * ((glint_dir * 0.55 + sheen_ceil) * f_str * lit_scale);
                if (abs(u_fx_params.y) <= 0.001 && !liq_exit_to_air) {
-                 float f0 = (liq_kind == 1) ? 0.035 : 0.02;
-                 float schlick = f0 + (1.0 - f0) * pow(1.0 - liq_ndv, 5.0);
+                 float f0 = (liq_kind == 1) ? 0.05 : 0.035;
+                 float schlick = f0 + (1.0 - f0) * pow(1.0 - liq_ndv, 3.6);
                  vec3 refl_R = reflect(-liq_V, liq_Nf);
-                 float sky_h = clamp(refl_R.z * 0.5 + 0.5, 0.0, 1.0);
+                 float sky_h = clamp(refl_R.z * 0.6 + 0.45, 0.0, 1.0);
                  vec3 sky_tint = (dot(u_r11_sky_ambient.rgb, vec3(1.0)) > 0.05)
                                      ? u_r11_sky_ambient.rgb
-                                     : ((liq_kind == 1) ? vec3(0.22, 0.34, 0.18) : vec3(0.32, 0.44, 0.56));
-                 liq_surf_refl_col = mix(diffuse.rgb * 0.65, sky_tint * lit_scale, sky_h);
-                 liq_surf_refl_w = clamp(schlick * 0.48 * f_str, 0.0, 0.68);
+                                     : ((liq_kind == 1) ? vec3(0.28, 0.44, 0.22) : vec3(0.42, 0.56, 0.68));
+                 liq_surf_refl_col = mix(diffuse.rgb * 0.70, sky_tint * (lit_scale * 1.15), sky_h);
+                 liq_surf_refl_w = clamp(schlick * 0.58 * f_str, 0.0, 0.68);
                }
              }
-           }
-         })
+           })
+    if (bits & GLS_DYNAMIC_LIGHTS) {
+      GLSL(if (u_liquid_optics.w > 0.001 && liq_kind != 2) {
+             int dl_n = min(num_dlights, 8);
+             for (int di = 0; di < dl_n; ++di) {
+               vec3 dl_vec = dlights[di].position - v_world_pos;
+               float dl_r = max(dlights[di].radius, 1.0);
+               float dl_d = length(dl_vec);
+               if (dl_d < dl_r) {
+                 float dl_att = pow(1.0 - dl_d / dl_r, 2.0);
+                 vec3 dl_L = dl_vec / max(dl_d, 1e-4);
+                 vec3 dl_H = normalize(dl_L + liq_V);
+                 float dl_sp = pow(max(dot(liq_Nf, dl_H), 0.0), 48.0);
+                 liq_surf_add += dlights[di].color.rgb * (dl_sp * dl_att * 0.85 * u_liquid_optics.w);
+               }
+             }
+           })
+    }
+    GLSL(})
   }
 
   if (ext_bits & GLSEXT_DEPTH_FADE) {
@@ -4044,24 +4109,20 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
   if (bits & GLS_CAUSTICS_ENABLE) {
     GLSL(if (u_fx_params.x > 0.001) {
-      vec2 cp = v_world_pos.xy * 0.032 + vec2(v_world_pos.z * 0.014, -v_world_pos.z * 0.011);
-      float ct = u_time * 1.15;
-      float w1r = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
-                  cos(cp.y * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-      float w2r = sin((cp.x - cp.y) * 1.65 - ct * 0.9 + cos((cp.x + cp.y) * 1.4 + ct * 0.5));
-      float w1g = sin((cp.x + 0.06) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
-                  cos((cp.y - 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-      float w1b = sin((cp.x - 0.06) * 2.1 + ct + sin((cp.y + 0.05) * 1.7 - ct * 0.7)) *
-                  cos((cp.y + 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
-      vec3 cpat = vec3(
-          pow(clamp(0.5 + 0.5 * (w1r * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
-          pow(clamp(0.5 + 0.5 * (w1g * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
-          pow(clamp(0.5 + 0.5 * (w1b * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0));
-      float up_w = mix(0.35, 1.0, smoothstep(-0.25, 0.85, frag_normal.z));
+      vec2 cp = v_world_pos.xy * 0.036 + vec2(v_world_pos.z * 0.014, -v_world_pos.z * 0.011);
+      float ct = u_time * 1.25;
+      float a1 = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.72));
+      float b1 = cos(cp.y * 2.3 - ct * 0.81 + cos(cp.x * 1.9 + ct * 0.63));
+      float a2 = sin((cp.x - cp.y) * 1.85 - ct * 0.93 + cos((cp.x + cp.y) * 1.55 + ct * 0.55));
+      float r_f = pow(clamp(1.0 - abs(a1 * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+      float g_f = pow(clamp(1.0 - abs(sin((cp.x + 0.08) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.72)) * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+      float b_f = pow(clamp(1.0 - abs(sin((cp.x - 0.08) * 2.1 + ct + sin((cp.y + 0.06) * 1.7 - ct * 0.72)) * 0.62 + b1 * 0.38 + a2 * 0.25), 0.0, 1.0), 4.0);
+      vec3 cpat = vec3(r_f, g_f, b_f);
+      float up_w = mix(0.40, 1.0, smoothstep(-0.25, 0.85, frag_normal.z));
       float cam_dist = length(u_vieworg.xyz - v_world_pos);
-      float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1100.0), 0.15, 1.0);
-      diffuse.rgb += diffuse.rgb * cpat * vec3(0.75, 0.95, 1.15) *
-                     (u_fx_params.x * 0.65 * up_w * dist_fade);
+      float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1200.0), 0.18, 1.0);
+      diffuse.rgb += diffuse.rgb * cpat * vec3(0.85, 1.05, 1.20) *
+                     (u_fx_params.x * 0.95 * up_w * dist_fade);
     })
   }
 
@@ -4077,11 +4138,11 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           float ndv = clamp(abs(dot(frag_normal, vdir)), 0.0, 1.0);)
         if (warp_world_fs) {
           GLSL(ripple = vec2(dot(liq_wave_grad, u_liquid_view_right.xyz),
-                             dot(liq_wave_grad, u_liquid_view_up.xyz)) * 0.022;
+                             dot(liq_wave_grad, u_liquid_view_up.xyz)) * 0.045;
                ndv = clamp(abs(dot(liq_N, vdir)), 0.0, 1.0);
                ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
                liq_surf_refl_col = texture(u_reflect, ruv).rgb;
-               liq_surf_refl_w = mix(0.14, 0.82, pow(1.0 - ndv, 3.5)) * clamp(u_fx_params.y, 0.0, 1.0);)
+               liq_surf_refl_w = mix(0.18, 0.86, pow(1.0 - ndv, 3.2)) * clamp(u_fx_params.y, 0.0, 1.0);)
         } else {
           GLSL(ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
                vec3 refl = texture(u_reflect, ruv).rgb;
@@ -4169,14 +4230,17 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
     if (u_liquid_flags.x > 0.5) {
       float base_sd = linearize_depth(z_near, z_far, texture(u_liquid_depth, base_tc).r) * z_far;
       base_thick = max(base_sd - water_d, 0.0);
-      shore_damp = smoothstep(0.0, 20.0, base_thick);
+      shore_damp = smoothstep(0.0, 6.0, base_thick);
     }
 
-    vec3 liq_I = -liq_V;
-    vec3 dN = -liq_wave_grad;
-    vec3 dN_perp = dN - liq_I * dot(dN, liq_I);
-    vec2 disp_view = vec2(dot(dN_perp, u_liquid_view_right.xyz),
-                          dot(dN_perp, u_liquid_view_up.xyz));
+    vec3 t_right = u_liquid_view_right.xyz - liq_ng * dot(u_liquid_view_right.xyz, liq_ng);
+    vec3 t_up    = u_liquid_view_up.xyz    - liq_ng * dot(u_liquid_view_up.xyz,    liq_ng);
+    float tr_len = length(t_right);
+    float tu_len = length(t_up);
+    t_right = (tr_len > 1e-4) ? (t_right / tr_len) : u_liquid_view_right.xyz;
+    t_up    = (tu_len > 1e-4) ? (t_up    / tu_len) : u_liquid_view_up.xyz;
+    vec2 disp_view = vec2(dot(-liq_wave_grad, t_right),
+                          dot(-liq_wave_grad, t_up));
     float clip_w = max(dot(v_world_pos - u_vieworg.xyz, u_viewdir.xyz), 1.0);
     vec2 offset = disp_view * (u_liquid_wave.y * shore_damp) * u_liquid_surface.zw / clip_w;
     float ofs_len = length(offset);
@@ -4240,14 +4304,17 @@ if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
     desired += liq_surf_add * liq_fog_atten;
 
     if (u_present_fx3.z > 0.5 && !liq_exit_to_air &&
-        u_liquid_surface.x > 0.001 && u_liquid_flags.x > 0.5 && base_thick < 10.0) {
-      float shore = 1.0 - smoothstep(0.5, 7.5, base_thick);
-      float lap = smoothstep(0.18, 0.82, 0.5 + 0.5 * liq_wave_2d.x + 0.25 * liq_wave_2d.y);
-      float foam_w = clamp(shore * lap * u_liquid_surface.x * 0.42 * liq_fog_atten, 0.0, 0.75);
-      vec3 foam_col = (liq_kind == 2) ? vec3(1.0, 0.45, 0.08)
-                                      : ((liq_kind == 1) ? vec3(0.55, 0.85, 0.42)
-                                                         : vec3(0.84, 0.93, 0.97));
-      float foam_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.35, 0.10, 1.25);
+        u_liquid_surface.x > 0.001 && u_liquid_flags.x > 0.5 && base_thick < 28.0) {
+      float shore_in  = 1.0 - smoothstep(0.0, 6.5, base_thick);
+      float shore_out = (1.0 - smoothstep(3.0, 24.0, base_thick)) * smoothstep(0.0, 2.5, base_thick);
+      float lap_pat = 0.5 + 0.5 * liq_wave_2d.x + 0.35 * liq_wave_2d.y;
+      float foam_mask = shore_out * smoothstep(0.38, 0.76, lap_pat) * 0.65 +
+                        shore_in * (0.45 + 0.55 * smoothstep(0.15, 0.75, lap_pat));
+      float foam_w = clamp(foam_mask * u_liquid_surface.x * 0.68 * liq_fog_atten, 0.0, 0.85);
+      vec3 foam_col = (liq_kind == 2) ? vec3(1.0, 0.48, 0.08)
+                                      : ((liq_kind == 1) ? vec3(0.58, 0.92, 0.44)
+                                                         : vec3(0.88, 0.95, 0.99));
+      float foam_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.75 + 0.14, 0.14, 1.35);
       desired = mix(desired, foam_col * foam_lit, foam_w);
     }
 
@@ -5390,10 +5457,23 @@ static void shader_setup_2d(void) {
   gls.u_block.refract_scale = 0.0f;
   gls.u_block.refract_pad = 0.0f;
 
-  gls.u_block.w_amp[0] = 0.0025f;
-  gls.u_block.w_amp[1] = 0.0025f;
-  gls.u_block.w_phase[0] = M_PIf * 10;
-  gls.u_block.w_phase[1] = M_PIf * 10;
+  r_liquid_uw_warp_t uw_warp;
+  R_Liquids_GetUnderwaterWarp(gl_waterwarp && gl_waterwarp->integer != 0,
+                              glr.render_width > 0 ? glr.render_width : r_config.width,
+                              glr.render_height > 0 ? glr.render_height : r_config.height,
+                              &uw_warp);
+  if (uw_warp.enabled) {
+    gls.u_block.time = glr.fd.time * uw_warp.speed_rad;
+    gls.u_block.w_amp[0] = uw_warp.amp_x;
+    gls.u_block.w_amp[1] = uw_warp.amp_y;
+    gls.u_block.w_phase[0] = uw_warp.phase_x;
+    gls.u_block.w_phase[1] = uw_warp.phase_y;
+  } else {
+    gls.u_block.w_amp[0] = 0.0025f;
+    gls.u_block.w_amp[1] = 0.0025f;
+    gls.u_block.w_phase[0] = M_PIf * 10;
+    gls.u_block.w_phase[1] = M_PIf * 10;
+  }
 }
 
 static void shader_setup_fog(void) {

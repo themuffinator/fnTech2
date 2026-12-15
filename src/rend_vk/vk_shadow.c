@@ -217,6 +217,12 @@ typedef struct {
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
                "ShadowPages UBO must fit within Vulkan 1.0 16 KiB minimum");
+_Static_assert(offsetof(vk_shadow_uniform_t, glowmap_tuning) == 48,
+               "vk_world.vert ShadowPages glowmap_tuning offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, liquid_wave) == 12272,
+               "vk_world.vert ShadowPages liquid_wave offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, liquid_view_right) == 12352,
+               "vk_world.vert ShadowPages liquid_view_right offset mismatch");
 
 typedef struct {
     int pages[SHADOW_FRONTEND_POINT_FACES];

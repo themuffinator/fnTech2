@@ -200,6 +200,8 @@ typedef struct {
         bool        mdi_lightmap_nearest;
         struct gl_world_mat_script_s *mat_scripts;
         int         num_mat_scripts;
+        void        *liquid_meshes;
+        int         num_liquid_meshes;
     } world;
     GLuint          lm_nearest_sampler;
     GLuint          reflect_depth_rbo;
@@ -310,6 +312,7 @@ typedef struct {
     lightpoint_t    lightpoint;
     struct {
         entity_t    *opaque;
+        entity_t    *sprites;
         entity_t    *beams;
         entity_t    *flares;
         entity_t    *bmodels;

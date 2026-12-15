@@ -92,6 +92,8 @@ typedef struct {
     uint32_t first_vertex;
     uint32_t num_verts;
     uint32_t num_indices;
+    uint32_t first_subdiv_index;
+    uint32_t subdiv_index_count;
     uint32_t material_id;
     uint32_t flags;
     uint32_t vertex_flags;
@@ -227,6 +229,8 @@ typedef struct {
     uint32_t material_count;
     vk_world_face_info_t *face_infos;
     uint32_t face_info_count;
+    uint32_t *subdiv_indices;
+    uint32_t subdiv_index_count;
     uint32_t total_world_indices;
     vk_world_draw_run_t *opaque_runs;
     uint32_t opaque_run_count;
@@ -728,6 +732,7 @@ static bool VK_World_SetShowTrisPositions(const vk_world_vertex_t *vertices,
                                           uint32_t vertex_count,
                                           const vk_world_face_info_t *face_infos,
                                           uint32_t face_info_count,
+                                          const uint32_t *subdiv_indices,
                                           uint32_t total_indices)
 {
     VK_World_ClearShowTrisPositions();
@@ -753,14 +758,24 @@ static bool VK_World_SetShowTrisPositions(const vk_world_vertex_t *vertices,
         if (info->material_id == UINT32_MAX || info->num_verts < 3) {
             continue;
         }
-        const uint32_t fv = info->first_vertex;
-        for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
-            VectorCopy(vertices[fv].pos, positions[out]);
-            out++;
-            VectorCopy(vertices[fv + j].pos, positions[out]);
-            out++;
-            VectorCopy(vertices[fv + j + 1].pos, positions[out]);
-            out++;
+        if (info->subdiv_index_count >= 3 && subdiv_indices) {
+            for (uint32_t k = 0; k < info->subdiv_index_count; ++k) {
+                uint32_t vidx = subdiv_indices[info->first_subdiv_index + k];
+                if (vidx < vertex_count && out < total_indices) {
+                    VectorCopy(vertices[vidx].pos, positions[out]);
+                    out++;
+                }
+            }
+        } else {
+            const uint32_t fv = info->first_vertex;
+            for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
+                VectorCopy(vertices[fv].pos, positions[out]);
+                out++;
+                VectorCopy(vertices[fv + j].pos, positions[out]);
+                out++;
+                VectorCopy(vertices[fv + j + 1].pos, positions[out]);
+                out++;
+            }
         }
     }
     vk_world.showtris_positions = positions;
@@ -1467,6 +1482,9 @@ static void VK_World_ClearBatches(void)
     free(vk_world.face_infos);
     vk_world.face_infos = NULL;
     vk_world.face_info_count = 0;
+    free(vk_world.subdiv_indices);
+    vk_world.subdiv_indices = NULL;
+    vk_world.subdiv_index_count = 0;
     vk_world.total_world_indices = 0;
     free(vk_world.opaque_runs);
     vk_world.opaque_runs = NULL;
@@ -4459,6 +4477,17 @@ static int VK_World_CompareMaterialSort(const void *a, const void *b)
     return la->old_index < lb->old_index ? -1 : (la->old_index > lb->old_index ? 1 : 0);
 }
 
+static void VK_World_FreeSubdivMeshes(r_liquid_subdiv_mesh_t *meshes, int count)
+{
+    if (!meshes) {
+        return;
+    }
+    for (int i = 0; i < count; ++i) {
+        R_Liquids_FreeSubdivMesh(&meshes[i]);
+    }
+    free(meshes);
+}
+
 static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                                uint32_t *out_vertex_count,
                                uint32_t *out_total_indices,
@@ -4466,6 +4495,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                                uint32_t *out_material_count,
                                vk_world_face_info_t **out_face_infos,
                                uint32_t *out_face_info_count,
+                               uint32_t **out_subdiv_indices,
+                               uint32_t *out_subdiv_index_count,
                                uint32_t *out_alpha_face_total,
                                bool *out_has_trans_warp,
                                bool *out_has_bloom_emission,
@@ -4474,7 +4505,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
 {
     if (!out_vertices || !out_vertex_count || !out_total_indices ||
         !out_materials || !out_material_count || !out_face_infos ||
-        !out_face_info_count || !out_alpha_face_total ||
+        !out_face_info_count || !out_subdiv_indices ||
+        !out_subdiv_index_count || !out_alpha_face_total ||
         !out_has_trans_warp || !out_has_bloom_emission ||
         !face_lms || atlas_size < 1 || !vk_world.bsp) {
         return false;
@@ -4489,8 +4521,10 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         return false;
     }
 
+    r_liquid_subdiv_mesh_t *subdiv_meshes = NULL;
     uint64_t unique_vert_count = 0;
     uint64_t triangle_count = 0;
+    uint64_t subdiv_index_total = 0;
     for (int i = 0; i < bsp->numfaces; ++i) {
         if (!VK_World_IsWorldFaceIndex(bsp, i)) {
             continue;
@@ -4499,11 +4533,51 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (!VK_World_DrawableFace(face)) {
             continue;
         }
+        if (face->texinfo && (face->texinfo->draw_flags & SURF_WARP) &&
+            face->plane && face->numsurfedges >= 3) {
+            vec3_t fn;
+            VectorCopy(face->plane->normal, fn);
+            if (face->drawflags & DSURF_PLANEBACK) {
+                VectorInverse(fn);
+            }
+            if (fabsf(fn[2]) > 0.70f) {
+                if (!subdiv_meshes) {
+                    subdiv_meshes = calloc((size_t)bsp->numfaces, sizeof(*subdiv_meshes));
+                }
+                if (subdiv_meshes) {
+                    vec3_t stack_pts[64];
+                    vec3_t *pts = stack_pts;
+                    if (face->numsurfedges > (int)q_countof(stack_pts)) {
+                        pts = malloc((size_t)face->numsurfedges * sizeof(*pts));
+                    }
+                    if (pts) {
+                        for (int e = 0; e < face->numsurfedges; ++e) {
+                            uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &face->firstsurfedge[e]);
+                            VectorCopy(bsp->vertices[vi].point, pts[e]);
+                        }
+                        if (R_Liquids_SubdividePoly(pts, face->numsurfedges, fn,
+                                                    bsp, true, &subdiv_meshes[i])) {
+                            unique_vert_count += subdiv_meshes[i].num_verts;
+                            triangle_count += subdiv_meshes[i].num_indices / 3u;
+                            subdiv_index_total += subdiv_meshes[i].num_indices;
+                            if (pts != stack_pts) {
+                                free(pts);
+                            }
+                            continue;
+                        }
+                        if (pts != stack_pts) {
+                            free(pts);
+                        }
+                    }
+                }
+            }
+        }
         unique_vert_count += (uint64_t)face->numsurfedges;
         triangle_count += (uint64_t)(face->numsurfedges - 2);
     }
 
     if (!triangle_count || !unique_vert_count) {
+        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
         *out_vertices = NULL;
         *out_vertex_count = 0;
         *out_total_indices = 0;
@@ -4511,13 +4585,17 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         *out_material_count = 0;
         *out_face_infos = NULL;
         *out_face_info_count = 0;
+        *out_subdiv_indices = NULL;
+        *out_subdiv_index_count = 0;
         *out_alpha_face_total = 0;
         *out_has_trans_warp = false;
         *out_has_bloom_emission = false;
         return true;
     }
 
-    if (triangle_count > UINT32_MAX / 3 || unique_vert_count > UINT32_MAX) {
+    if (triangle_count > UINT32_MAX / 3 || unique_vert_count > UINT32_MAX ||
+        subdiv_index_total > UINT32_MAX) {
+        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
         Com_SetLastError("Vulkan world: mesh vertex/index count overflow");
         return false;
     }
@@ -4537,6 +4615,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                              &texture_ds_bytes, "texture descriptor map") ||
         !VK_World_ArrayBytes((size_t)bsp->numtexinfo, sizeof(vec2_t),
                              &texture_inv_size_bytes, "texture size map")) {
+        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
         return false;
     }
 
@@ -4545,8 +4624,13 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     qhandle_t *texture_handles = calloc(1, texture_handle_bytes);
     VkDescriptorSet *texture_ds = calloc(1, texture_ds_bytes);
     vec2_t *texture_inv_sizes = calloc(1, texture_inv_size_bytes);
+    uint32_t *subdiv_indices = subdiv_index_total
+        ? malloc((size_t)subdiv_index_total * sizeof(uint32_t))
+        : NULL;
     if (!vertices || !face_infos || !texture_handles || !texture_ds ||
-        !texture_inv_sizes) {
+        !texture_inv_sizes || (subdiv_index_total && !subdiv_indices)) {
+        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
+        free(subdiv_indices);
         free(vertices);
         free(face_infos);
         free(texture_handles);
@@ -4566,6 +4650,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     uint32_t mat_hash_cap = 256;
     uint32_t *mat_hash = malloc((size_t)mat_hash_cap * sizeof(*mat_hash));
     if (!materials || !mat_hash) {
+        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
+        free(subdiv_indices);
         free(materials);
         free(mat_hash);
         free(vertices);
@@ -4581,6 +4667,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     uint32_t material_count = 0;
     uint32_t vert_out = 0;
     uint32_t index_total = 0;
+    uint32_t subdiv_idx_out = 0;
     uint32_t alpha_face_total = 0;
     bool has_trans_warp = false;
     bool has_bloom_emission = false;
@@ -4822,6 +4909,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             uint32_t new_hcap = mat_hash_cap << 1;
             uint32_t *new_hash = malloc((size_t)new_hcap * sizeof(*new_hash));
             if (!new_hash) {
+                VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
+                free(subdiv_indices);
                 free(materials);
                 free(mat_hash);
                 free(vertices);
@@ -4869,6 +4958,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                     vk_world_material_t *grown = realloc(
                         materials, (size_t)new_cap * sizeof(*materials));
                     if (!grown) {
+                        VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
+                        free(subdiv_indices);
                         free(materials);
                         free(mat_hash);
                         free(vertices);
@@ -4912,55 +5003,114 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         vec3_t face_center;
         VectorClear(face_center);
 
-        for (int edge = 0; edge < face->numsurfedges; ++edge) {
-            uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &surfedges[edge]);
-            const mvertex_t *v = &bsp->vertices[vi];
-            VectorAdd(face_center, v->point, face_center);
+        const r_liquid_subdiv_mesh_t *sm =
+            (subdiv_meshes && subdiv_meshes[i].num_indices >= 3 && subdiv_indices)
+                ? &subdiv_meshes[i]
+                : NULL;
+        uint32_t face_num_verts = (uint32_t)face->numsurfedges;
+        uint32_t face_indices = (uint32_t)(face->numsurfedges - 2) * 3u;
+        uint32_t first_subdiv_idx = 0;
+        uint32_t subdiv_idx_cnt = 0;
 
-            const double tc_s = (double)v->point[0] * face->texinfo->axis[0][0] +
-                                (double)v->point[1] * face->texinfo->axis[0][1] +
-                                (double)v->point[2] * face->texinfo->axis[0][2] +
-                                face->texinfo->offset[0];
-            const double tc_t = (double)v->point[0] * face->texinfo->axis[1][0] +
-                                (double)v->point[1] * face->texinfo->axis[1][1] +
-                                (double)v->point[2] * face->texinfo->axis[1][2] +
-                                face->texinfo->offset[1];
-            float lm_u = fallback_lm_u;
-            float lm_v = fallback_lm_v;
-            if (!(batch_flags & VK_WORLD_BATCH_SKY) && face_lm->has_lightmap) {
-                float s = DotProduct(face->lm_axis[0], v->point) + face->lm_offset[0];
-                float lt = DotProduct(face->lm_axis[1], v->point) + face->lm_offset[1];
-                s = max(0.0f, min((float)(face_lm->width - 1), s));
-                lt = max(0.0f, min((float)(face_lm->height - 1), lt));
-                lm_u = ((float)face_lm->x + s + 0.5f) / (float)atlas_size;
-                lm_v = ((float)face_lm->y + lt + 0.5f) / (float)atlas_size;
-            }
+        if (sm) {
+            for (uint32_t sv = 0; sv < sm->num_verts; ++sv) {
+                const vec3_t *pt = &sm->verts[sv].pos;
+                VectorAdd(face_center, *pt, face_center);
 
-            vec3_t vert_normal;
-            VectorCopy(face_normal, vert_normal);
-            if (bsp->normals.normals && bsp->normals.normal_indices && bsp->normals.num_normals > 0) {
-                uint32_t nidx = bsp->normals.normal_indices[face_normal_base + (size_t)edge];
-                if (nidx < bsp->normals.num_normals) {
-                    VectorCopy(bsp->normals.normals[nidx], vert_normal);
+                const double tc_s = (double)(*pt)[0] * face->texinfo->axis[0][0] +
+                                    (double)(*pt)[1] * face->texinfo->axis[0][1] +
+                                    (double)(*pt)[2] * face->texinfo->axis[0][2] +
+                                    face->texinfo->offset[0];
+                const double tc_t = (double)(*pt)[0] * face->texinfo->axis[1][0] +
+                                    (double)(*pt)[1] * face->texinfo->axis[1][1] +
+                                    (double)(*pt)[2] * face->texinfo->axis[1][2] +
+                                    face->texinfo->offset[1];
+                float lm_u = fallback_lm_u;
+                float lm_v = fallback_lm_v;
+                if (!(batch_flags & VK_WORLD_BATCH_SKY) && face_lm->has_lightmap) {
+                    float s = DotProduct(face->lm_axis[0], *pt) + face->lm_offset[0];
+                    float lt = DotProduct(face->lm_axis[1], *pt) + face->lm_offset[1];
+                    s = max(0.0f, min((float)(face_lm->width - 1), s));
+                    lt = max(0.0f, min((float)(face_lm->height - 1), lt));
+                    lm_u = ((float)face_lm->x + s + 0.5f) / (float)atlas_size;
+                    lm_v = ((float)face_lm->y + lt + 0.5f) / (float)atlas_size;
                 }
-            }
 
-            vertices[vert_out++] = (vk_world_vertex_t){
-                .pos = { v->point[0], v->point[1], v->point[2] },
-                .uv = { (float)(tc_s * inv_tex_w), (float)(tc_t * inv_tex_h) },
-                .lm_uv = { lm_u, lm_v },
-                .color = modulate_color.u32,
-                .normal = { vert_normal[0], vert_normal[1], vert_normal[2] },
-                .flags = vertex_flags,
-            };
+                // Encode shoreline wave weight in normal length (1 + w) so the
+                // vertex shader can animate 3D wave height without changing
+                // the vertex stride or T-junction topology.
+                const float w_scale = 1.0f + Q_clipf(sm->verts[sv].wave_weight, 0.0f, 1.0f);
+                vertices[vert_out++] = (vk_world_vertex_t){
+                    .pos = { (*pt)[0], (*pt)[1], (*pt)[2] },
+                    .uv = { (float)(tc_s * inv_tex_w), (float)(tc_t * inv_tex_h) },
+                    .lm_uv = { lm_u, lm_v },
+                    .color = modulate_color.u32,
+                    .normal = { face_normal[0] * w_scale,
+                                face_normal[1] * w_scale,
+                                face_normal[2] * w_scale },
+                    .flags = vertex_flags,
+                };
+            }
+            VectorScale(face_center, 1.0f / (float)sm->num_verts, face_center);
+            first_subdiv_idx = subdiv_idx_out;
+            subdiv_idx_cnt = sm->num_indices;
+            for (uint32_t k = 0; k < sm->num_indices; ++k) {
+                subdiv_indices[subdiv_idx_out++] = first_vertex + sm->indices[k];
+            }
+            face_num_verts = sm->num_verts;
+            face_indices = sm->num_indices;
+        } else {
+            for (int edge = 0; edge < face->numsurfedges; ++edge) {
+                uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &surfedges[edge]);
+                const mvertex_t *v = &bsp->vertices[vi];
+                VectorAdd(face_center, v->point, face_center);
+
+                const double tc_s = (double)v->point[0] * face->texinfo->axis[0][0] +
+                                    (double)v->point[1] * face->texinfo->axis[0][1] +
+                                    (double)v->point[2] * face->texinfo->axis[0][2] +
+                                    face->texinfo->offset[0];
+                const double tc_t = (double)v->point[0] * face->texinfo->axis[1][0] +
+                                    (double)v->point[1] * face->texinfo->axis[1][1] +
+                                    (double)v->point[2] * face->texinfo->axis[1][2] +
+                                    face->texinfo->offset[1];
+                float lm_u = fallback_lm_u;
+                float lm_v = fallback_lm_v;
+                if (!(batch_flags & VK_WORLD_BATCH_SKY) && face_lm->has_lightmap) {
+                    float s = DotProduct(face->lm_axis[0], v->point) + face->lm_offset[0];
+                    float lt = DotProduct(face->lm_axis[1], v->point) + face->lm_offset[1];
+                    s = max(0.0f, min((float)(face_lm->width - 1), s));
+                    lt = max(0.0f, min((float)(face_lm->height - 1), lt));
+                    lm_u = ((float)face_lm->x + s + 0.5f) / (float)atlas_size;
+                    lm_v = ((float)face_lm->y + lt + 0.5f) / (float)atlas_size;
+                }
+
+                vec3_t vert_normal;
+                VectorCopy(face_normal, vert_normal);
+                if (bsp->normals.normals && bsp->normals.normal_indices && bsp->normals.num_normals > 0) {
+                    uint32_t nidx = bsp->normals.normal_indices[face_normal_base + (size_t)edge];
+                    if (nidx < bsp->normals.num_normals) {
+                        VectorCopy(bsp->normals.normals[nidx], vert_normal);
+                    }
+                }
+
+                vertices[vert_out++] = (vk_world_vertex_t){
+                    .pos = { v->point[0], v->point[1], v->point[2] },
+                    .uv = { (float)(tc_s * inv_tex_w), (float)(tc_t * inv_tex_h) },
+                    .lm_uv = { lm_u, lm_v },
+                    .color = modulate_color.u32,
+                    .normal = { vert_normal[0], vert_normal[1], vert_normal[2] },
+                    .flags = vertex_flags,
+                };
+            }
+            VectorScale(face_center, 1.0f / (float)face->numsurfedges, face_center);
         }
 
-        VectorScale(face_center, 1.0f / (float)face->numsurfedges, face_center);
-        const uint32_t face_indices = (uint32_t)(face->numsurfedges - 2) * 3u;
         face_infos[i] = (vk_world_face_info_t){
             .first_vertex = first_vertex,
-            .num_verts = (uint32_t)face->numsurfedges,
+            .num_verts = face_num_verts,
             .num_indices = face_indices,
+            .first_subdiv_index = first_subdiv_idx,
+            .subdiv_index_count = subdiv_idx_cnt,
             .material_id = mat_id,
             .flags = batch_flags,
             .vertex_flags = vertex_flags,
@@ -4973,6 +5123,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
     }
 
+    VK_World_FreeSubdivMeshes(subdiv_meshes, bsp->numfaces);
     free(mat_hash);
 
     // Sort materials once at map load by (pipeline class, vertex_flags, descriptor_set)
@@ -5020,6 +5171,16 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
     }
 
+    if (subdiv_idx_out == 0) {
+        free(subdiv_indices);
+        subdiv_indices = NULL;
+    } else if (subdiv_idx_out < subdiv_index_total) {
+        uint32_t *shrunk_idx = realloc(subdiv_indices, (size_t)subdiv_idx_out * sizeof(*subdiv_indices));
+        if (shrunk_idx) {
+            subdiv_indices = shrunk_idx;
+        }
+    }
+
     *out_vertices = vertices;
     *out_vertex_count = vert_out;
     *out_total_indices = index_total;
@@ -5027,6 +5188,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     *out_material_count = material_count;
     *out_face_infos = face_infos;
     *out_face_info_count = (uint32_t)bsp->numfaces;
+    *out_subdiv_indices = subdiv_indices;
+    *out_subdiv_index_count = subdiv_idx_out;
     *out_alpha_face_total = alpha_face_total;
     *out_has_trans_warp = has_trans_warp;
     *out_has_bloom_emission = has_bloom_emission;
@@ -6678,16 +6841,19 @@ void VK_World_BeginRegistration(const char *map)
     vk_world_vertex_t *vertices = NULL;
     vk_world_material_t *materials = NULL;
     vk_world_face_info_t *face_infos = NULL;
+    uint32_t *subdiv_indices = NULL;
     uint32_t vertex_count = 0;
     uint32_t total_indices = 0;
     uint32_t material_count = 0;
     uint32_t face_info_count = 0;
+    uint32_t subdiv_index_count = 0;
     uint32_t alpha_face_total = 0;
     bool has_trans_warp = false;
     bool has_bloom_emission = false;
     if (!VK_World_BuildMesh(&vertices, &vertex_count, &total_indices,
                             &materials, &material_count,
                             &face_infos, &face_info_count,
+                            &subdiv_indices, &subdiv_index_count,
                             &alpha_face_total, &has_trans_warp,
                             &has_bloom_emission, face_lms, atlas_size)) {
         VK_UI_UnregisterImage(lightmap_handle);
@@ -6696,18 +6862,21 @@ void VK_World_BeginRegistration(const char *map)
         free(vertices);
         free(materials);
         free(face_infos);
+        free(subdiv_indices);
         Com_Error(ERR_DROP, "VK_World_BeginRegistration: failed to build world mesh for %s", map);
         return;
     }
 
     if (!VK_World_SetShowTrisPositions(vertices, vertex_count, face_infos,
-                                       face_info_count, total_indices)) {
+                                       face_info_count, subdiv_indices,
+                                       total_indices)) {
         VK_UI_UnregisterImage(lightmap_handle);
         free(face_lms);
         free(atlas_rgba);
         free(vertices);
         free(materials);
         free(face_infos);
+        free(subdiv_indices);
         Com_Error(ERR_DROP,
                   "VK_World_BeginRegistration: failed to retain show-tris geometry for %s",
                   map);
@@ -6723,6 +6892,7 @@ void VK_World_BeginRegistration(const char *map)
         free(vertices);
         free(materials);
         free(face_infos);
+        free(subdiv_indices);
         Com_Error(ERR_DROP, "VK_World_BeginRegistration: failed to upload world mesh for %s", map);
         return;
     }
@@ -6749,6 +6919,8 @@ void VK_World_BeginRegistration(const char *map)
     vk_world.material_count = material_count;
     vk_world.face_infos = face_infos;
     vk_world.face_info_count = face_info_count;
+    vk_world.subdiv_indices = subdiv_indices;
+    vk_world.subdiv_index_count = subdiv_index_count;
     vk_world.total_world_indices = total_indices;
     vk_world.has_trans_warp = has_trans_warp;
     vk_world.has_bloom_emission_map = has_bloom_emission;
@@ -7609,11 +7781,18 @@ static inline uint32_t VK_World_EmitFaceListIndices(int32_t head,
         if (idx_out + info->num_indices > cap) {
             break;
         }
-        const uint32_t fv = info->first_vertex;
-        for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
-            dst[idx_out++] = fv;
-            dst[idx_out++] = fv + j;
-            dst[idx_out++] = fv + j + 1u;
+        if (info->subdiv_index_count >= 3 && vk_world.subdiv_indices) {
+            memcpy(dst + idx_out,
+                   vk_world.subdiv_indices + info->first_subdiv_index,
+                   (size_t)info->subdiv_index_count * sizeof(uint32_t));
+            idx_out += info->subdiv_index_count;
+        } else {
+            const uint32_t fv = info->first_vertex;
+            for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
+                dst[idx_out++] = fv;
+                dst[idx_out++] = fv + j;
+                dst[idx_out++] = fv + j + 1u;
+            }
         }
     }
     return idx_out;
@@ -7767,11 +7946,18 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
             vk_world.frame_has_trans_warp = true;
         }
         const uint32_t start = idx_out;
-        const uint32_t fv = info->first_vertex;
-        for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
-            dst[idx_out++] = fv;
-            dst[idx_out++] = fv + j;
-            dst[idx_out++] = fv + j + 1u;
+        if (info->subdiv_index_count >= 3 && vk_world.subdiv_indices) {
+            memcpy(dst + idx_out,
+                   vk_world.subdiv_indices + info->first_subdiv_index,
+                   (size_t)info->subdiv_index_count * sizeof(uint32_t));
+            idx_out += info->subdiv_index_count;
+        } else {
+            const uint32_t fv = info->first_vertex;
+            for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
+                dst[idx_out++] = fv;
+                dst[idx_out++] = fv + j;
+                dst[idx_out++] = fv + j + 1u;
+            }
         }
         const uint32_t count = idx_out - start;
         if (count == 0 || !vk_world.alpha_runs) {
@@ -10832,7 +11018,8 @@ bool VK_World_GetFaceShadowGeometry(int face_index,
         return false;
     }
     const vk_world_face_info_t *info = &vk_world.face_infos[face_index];
-    if (info->material_id == UINT32_MAX || info->num_verts < 3) {
+    if (info->material_id == UINT32_MAX || info->num_verts < 3 ||
+        info->subdiv_index_count > 0) {
         return false;
     }
     if (out_first_vertex) {

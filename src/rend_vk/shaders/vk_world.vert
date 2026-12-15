@@ -8,10 +8,9 @@ layout(push_constant) uniform Push {
 } push_data;
 
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
-    vec4 shadow_global;
-    vec4 shadow_sun;
-    vec4 shadow_moment_tuning;
-    vec4 shadow_glowmap_tuning;
+    layout(offset = 48) vec4 shadow_glowmap_tuning;
+    layout(offset = 12272) vec4 liquid_wave;
+    layout(offset = 12352) vec4 liquid_view_right;
 };
 
 layout(location = 0) in vec3 in_pos;
@@ -43,8 +42,23 @@ layout(location = 11) flat out vec3 out_sky_axis1;
 layout(location = 12) flat out vec3 out_sky_axis2;
 layout(location = 13) noperspective out vec2 out_uv_affine;
 
+float eval_liquid_wave_height(vec3 wp, float time_sec, float freq, float speed, float kind) {
+    float kscale = (kind > 1.5) ? 0.80 : ((kind > 0.5) ? 0.70 : 1.00);
+    float sscale = (kind > 1.5) ? 0.55 : ((kind > 0.5) ? 0.65 : 1.00);
+    vec3 p = wp * (freq * 0.72 * kscale);
+    float t = time_sec * speed * sscale;
+    float w1 = sin(dot(p, vec3( 1.00,  0.37,  0.21)) + t * 1.15);
+    float w2 = sin(dot(p, vec3(-0.43,  1.00,  0.63)) + t * 1.83);
+    float w3 = sin(dot(p, vec3( 0.31, -1.00,  0.47)) + t * 1.41);
+    float w4 = sin(dot(p, vec3( 0.89,  0.79, -0.28)) + t * 2.27);
+    return (w1 + 0.60 * w2 + 0.50 * w3 + 0.30 * w4) * (1.0 / 2.40);
+}
+
 void main() {
+    const uint VK_WORLD_VERTEX_WARP = 1u;
     const uint VK_WORLD_VERTEX_SKY = 128u;
+    const uint VK_WORLD_VERTEX_LIQUID_SLIME = 1024u;
+    const uint VK_WORLD_VERTEX_LIQUID_LAVA = 2048u;
     vec3 world_pos = in_pos;
     vec4 clip;
     if ((in_flags & VK_WORLD_VERTEX_SKY) != 0u) {
@@ -57,7 +71,19 @@ void main() {
         clip = push_data.sky_view_proj * vec4(sky_pos, 1.0);
         world_pos = sky_pos;
     } else {
-        clip = push_data.view_proj * vec4(in_pos, 1.0);
+        if ((in_flags & VK_WORLD_VERTEX_WARP) != 0u && in_effects_enabled != 0u &&
+            liquid_view_right.w > 0.001) {
+            float liq_wave_w = clamp(length(in_normal) - 1.0, 0.0, 1.0);
+            if (liq_wave_w > 0.001) {
+                float lk = ((in_flags & VK_WORLD_VERTEX_LIQUID_LAVA) != 0u) ? 2.0
+                         : (((in_flags & VK_WORLD_VERTEX_LIQUID_SLIME) != 0u) ? 1.0 : 0.0);
+                float lh_scale = (lk > 1.5) ? 0.85 : ((lk > 0.5) ? 0.65 : 1.0);
+                world_pos.z += eval_liquid_wave_height(world_pos, liquid_wave.x,
+                                                       liquid_wave.z, liquid_wave.w, lk) *
+                               liquid_view_right.w * lh_scale * liq_wave_w;
+            }
+        }
+        clip = push_data.view_proj * vec4(world_pos, 1.0);
         if (RETRO_3D_SPEC != 0 && shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
             vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
             clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;

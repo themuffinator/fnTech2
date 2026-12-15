@@ -5923,6 +5923,7 @@ static int test_enhanced_liquids_and_refraction(void)
     cfg.fresnel_strength = R_LIQUIDS_DEFAULT_FRESNEL;
     cfg.foam_strength = R_LIQUIDS_DEFAULT_FOAM;
     cfg.flow_advection = R_LIQUIDS_DEFAULT_FLOW;
+    cfg.wave_strength = R_LIQUIDS_DEFAULT_WAVES;
     CHECK(R_Liquids_ConfigRefractionActive(&cfg));
 
     r_liquid_config_t off_cfg = cfg;
@@ -6030,16 +6031,18 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK_NEAR(u_full.flags[0], 1.0, 1e-6);
     CHECK_NEAR(u_full.flags[1], 1.0, 1e-6);
     CHECK_NEAR(u_full.flags[2], 4096.0, 1e-4);
-    /* Camera looking +X: right = (0,-1,0), up = (0,0,1) */
+    /* Camera looking +X: right = (0,-1,0), up = (0,0,1); .w carries wave height & enhanced bit */
     CHECK_NEAR(u_full.view_right[1], -1.0, 1e-5);
+    CHECK_NEAR(u_full.view_right[3], R_LIQUIDS_BASE_WAVE_HEIGHT_WORLD * R_LIQUIDS_DEFAULT_WAVES, 1e-5);
     CHECK_NEAR(u_full.view_up[2], 1.0, 1e-5);
+    CHECK_NEAR(u_full.view_up[3], 1.0, 1e-6);
 
     /* Reflected view flips camera right axis */
     R_Liquids_PackUniformsFromConfig(&cfg, &fd, -1.0f, 1280, 720, 0, 0, 1280, 720,
                                      false, true, 4096.0f, &u_ref);
     CHECK_NEAR(u_ref.view_right[1], 1.0, 1e-5);
 
-    /* Q2REX refraction works independently when r_liquid == 0, while optical extras gate off */
+    /* Q2REX refraction works independently when r_liquid == 0, while optical extras & 3D waves gate off */
     r_liquid_config_t q2rex_only = cfg;
     q2rex_only.enhanced_liquid = false;
     R_Liquids_PackUniformsFromConfig(&q2rex_only, &fd, 1.0f, 1280, 720, 0, 0, 1280, 720,
@@ -6049,6 +6052,8 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK_NEAR(u_q2rex_only.optics[2], 0.0, 1e-6);
     CHECK_NEAR(u_q2rex_only.optics[3], 0.0, 1e-6);
     CHECK_NEAR(u_q2rex_only.surface[0], 0.0, 1e-6);
+    CHECK_NEAR(u_q2rex_only.view_right[3], 0.0, 1e-6);
+    CHECK_NEAR(u_q2rex_only.view_up[3], 0.0, 1e-6);
 
     /* Disabled refraction zeroes world amplitude */
     r_liquid_config_t dis_cfg = cfg;
@@ -6094,6 +6099,81 @@ static int test_enhanced_liquids_and_refraction(void)
     R_Liquids_UpdateCameraRipplesState(p_tele, false, true, 2.2f);
     R_LiquidRipples_PackUniforms(p_tele, 2.22f, &ru);
     CHECK(ru.params[0][3] < 0.5f);
+
+    /* 7. Horizontal SURF_WARP subdivision & shoreline pinning for 3D vertex waves */
+    {
+        vec3_t pool_quad[4] = {
+            { 0.0f,   0.0f,   16.0f },
+            { 128.0f, 0.0f,   16.0f },
+            { 128.0f, 128.0f, 16.0f },
+            { 0.0f,   128.0f, 16.0f },
+        };
+        vec3_t up_n = { 0.0f, 0.0f, 1.0f };
+        r_liquid_subdiv_mesh_t mesh;
+        memset(&mesh, 0, sizeof(mesh));
+        CHECK(R_Liquids_SubdividePoly(pool_quad, 4, up_n, NULL, false, &mesh));
+        CHECK(mesh.num_verts >= 25u);
+        CHECK(mesh.num_indices >= 96u);
+        CHECK(mesh.num_indices % 3u == 0u);
+        bool saw_pinned_edge = false;
+        bool saw_interior_wave = false;
+        for (uint32_t v = 0; v < mesh.num_verts; ++v) {
+            CHECK(mesh.verts[v].wave_weight >= 0.0f && mesh.verts[v].wave_weight <= 1.0f);
+            float ex = min(mesh.verts[v].pos[0], 128.0f - mesh.verts[v].pos[0]);
+            float ey = min(mesh.verts[v].pos[1], 128.0f - mesh.verts[v].pos[1]);
+            if (ex < 0.5f || ey < 0.5f) {
+                CHECK_NEAR(mesh.verts[v].wave_weight, 0.0, 1e-5);
+                saw_pinned_edge = true;
+            }
+            if (fabsf(mesh.verts[v].pos[0] - 64.0f) < 1.0f &&
+                fabsf(mesh.verts[v].pos[1] - 64.0f) < 1.0f) {
+                CHECK(mesh.verts[v].wave_weight > 0.9f);
+                saw_interior_wave = true;
+            }
+        }
+        CHECK(saw_pinned_edge);
+        CHECK(saw_interior_wave);
+        R_Liquids_FreeSubdivMesh(&mesh);
+        CHECK(mesh.verts == NULL && mesh.indices == NULL && mesh.num_verts == 0);
+
+        /* Vertical waterfall quad and tiny puddle are rejected cleanly */
+        vec3_t wall_quad[4] = {
+            { 0.0f, 0.0f, 0.0f },
+            { 128.0f, 0.0f, 0.0f },
+            { 128.0f, 0.0f, 128.0f },
+            { 0.0f, 0.0f, 128.0f },
+        };
+        vec3_t wall_n = { 0.0f, 1.0f, 0.0f };
+        CHECK(!R_Liquids_SubdividePoly(wall_quad, 4, wall_n, NULL, false, &mesh));
+
+        vec3_t tiny_quad[4] = {
+            { 0.0f, 0.0f, 0.0f },
+            { 12.0f, 0.0f, 0.0f },
+            { 12.0f, 12.0f, 0.0f },
+            { 0.0f, 12.0f, 0.0f },
+        };
+        CHECK(!R_Liquids_SubdividePoly(tiny_quad, 4, up_n, NULL, false, &mesh));
+    }
+
+    /* 8. Q2REX underwater strip-wave warp parameters & kill-switches */
+    {
+        r_liquid_uw_warp_t uw;
+        R_Liquids_ComputeUnderwaterWarp(true, false, 240, 6.0f, 80.0f, 3, 1280, 720, &uw);
+        CHECK(uw.enabled);
+        CHECK(uw.amp_x > 0.001f && uw.amp_x <= 0.045f);
+        CHECK(uw.amp_y > 0.0005f && uw.amp_y < uw.amp_x);
+        CHECK(uw.phase_x > 1.0f && uw.phase_y > 1.0f);
+        CHECK(uw.speed_rad > 0.5f);
+
+        R_Liquids_ComputeUnderwaterWarp(true, true, 240, 6.0f, 80.0f, 3, 1280, 720, &uw);
+        CHECK(!uw.enabled);
+
+        R_Liquids_ComputeUnderwaterWarp(false, false, 240, 6.0f, 80.0f, 3, 1280, 720, &uw);
+        CHECK(!uw.enabled);
+
+        R_Liquids_ComputeUnderwaterWarp(true, false, 240, 0.0f, 80.0f, 3, 1280, 720, &uw);
+        CHECK(!uw.enabled);
+    }
 
     R_Liquids_ResetMap();
     R_LiquidRipples_Clear();

@@ -2775,56 +2775,102 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
         scale[1] *= 0.5f;
     }
 
+    const int face_verts = (surf->subdiv_num_verts > 0 && !gl_static.world.vertices &&
+                            gl_static.world.liquid_meshes)
+        ? (int)surf->subdiv_num_verts : (int)surf->numsurfedges;
+    const r_liquid_subdiv_mesh_t *subdiv_mesh = NULL;
+    if (surf->subdiv_num_verts > 0 && !gl_static.world.vertices && gl_static.world.liquid_meshes) {
+        int face_idx = (int)(surf - bsp->faces);
+        if (face_idx >= 0 && face_idx < gl_static.world.num_liquid_meshes) {
+            subdiv_mesh = &((const r_liquid_subdiv_mesh_t *)gl_static.world.liquid_meshes)[face_idx];
+        }
+    }
+
     mins[0] = mins[1] = 99999.0;
     maxs[0] = maxs[1] = -99999.0;
 
-    src_surfedge = surf->firstsurfedge;
-    for (i = 0; i < surf->numsurfedges; i++) {
-        src_edge = bsp->edges + src_surfedge->edge;
-        src_vert = bsp->vertices + src_edge->v[src_surfedge->vert];
-        src_surfedge++;
+    if (subdiv_mesh && subdiv_mesh->verts && (int)subdiv_mesh->num_verts == face_verts) {
+        vec3_t base_normal;
+        VectorCopy(surf->plane->normal, base_normal);
+        if (surf->drawflags & DSURF_PLANEBACK)
+            VectorInverse(base_normal);
 
-        // vertex coordinates
-        VectorCopy(src_vert->point, vbo);
+        for (i = 0; i < face_verts; i++) {
+            const r_liquid_subdiv_vert_t *sv = &subdiv_mesh->verts[i];
+            VectorCopy(sv->pos, vbo);
+            WN32(vbo + 3, color);
 
-        // vertex color
-        WN32(vbo + 3, color);
+            tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + (double)texinfo->offset[0];
+            tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + (double)texinfo->offset[1];
+            vbo[4] = (float)(tc[0] * (double)scale[0]);
+            vbo[5] = (float)(tc[1] * (double)scale[1]);
 
-        // texture0 coordinates (retain full double precision through extent calc)
-        tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + (double)texinfo->offset[0];
-        tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + (double)texinfo->offset[1];
+            if (bsp->lm_decoupled) {
+                vbo[6] = DotProduct(vbo, surf->lm_axis[0]) + surf->lm_offset[0];
+                vbo[7] = DotProduct(vbo, surf->lm_axis[1]) + surf->lm_offset[1];
+            } else {
+                if (mins[0] > tc[0]) mins[0] = tc[0];
+                if (maxs[0] < tc[0]) maxs[0] = tc[0];
+                if (mins[1] > tc[1]) mins[1] = tc[1];
+                if (maxs[1] < tc[1]) maxs[1] = tc[1];
+                vbo[6] = (float)(tc[0] / 16.0);
+                vbo[7] = (float)(tc[1] / 16.0);
+            }
 
-        vbo[4] = (float)(tc[0] * (double)scale[0]);
-        vbo[5] = (float)(tc[1] * (double)scale[1]);
-
-        // texture1 coordinates
-        if (bsp->lm_decoupled) {
-            vbo[6] = DotProduct(vbo, surf->lm_axis[0]) + surf->lm_offset[0];
-            vbo[7] = DotProduct(vbo, surf->lm_axis[1]) + surf->lm_offset[1];
-        } else {
-            if (mins[0] > tc[0]) mins[0] = tc[0];
-            if (maxs[0] < tc[0]) maxs[0] = tc[0];
-
-            if (mins[1] > tc[1]) mins[1] = tc[1];
-            if (maxs[1] < tc[1]) maxs[1] = tc[1];
-
-            vbo[6] = (float)(tc[0] / 16.0);
-            vbo[7] = (float)(tc[1] / 16.0);
+            /* Encode shoreline-pinned 3D wave weight in normal length [1..2] */
+            const float nlen = 1.0f + Q_clipf(sv->wave_weight, 0.0f, 1.0f);
+            VectorScale(base_normal, nlen, vbo + 8);
+            vbo += VERTEX_SIZE;
         }
+    } else {
+        src_surfedge = surf->firstsurfedge;
+        for (i = 0; i < surf->numsurfedges; i++) {
+            src_edge = bsp->edges + src_surfedge->edge;
+            src_vert = bsp->vertices + src_edge->v[src_surfedge->vert];
+            src_surfedge++;
 
-        // normals
-        if (bsp->normals.normals)
-            VectorCopy(bsp->normals.normals[bsp->normals.normal_indices[normal_index]], vbo + 8);
-        else {
-            VectorCopy(surf->plane->normal, vbo + 8);
+            // vertex coordinates
+            VectorCopy(src_vert->point, vbo);
 
-            if (surf->drawflags & DSURF_PLANEBACK)
-                VectorInverse(vbo + 8);
+            // vertex color
+            WN32(vbo + 3, color);
+
+            // texture0 coordinates (retain full double precision through extent calc)
+            tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + (double)texinfo->offset[0];
+            tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + (double)texinfo->offset[1];
+
+            vbo[4] = (float)(tc[0] * (double)scale[0]);
+            vbo[5] = (float)(tc[1] * (double)scale[1]);
+
+            // texture1 coordinates
+            if (bsp->lm_decoupled) {
+                vbo[6] = DotProduct(vbo, surf->lm_axis[0]) + surf->lm_offset[0];
+                vbo[7] = DotProduct(vbo, surf->lm_axis[1]) + surf->lm_offset[1];
+            } else {
+                if (mins[0] > tc[0]) mins[0] = tc[0];
+                if (maxs[0] < tc[0]) maxs[0] = tc[0];
+
+                if (mins[1] > tc[1]) mins[1] = tc[1];
+                if (maxs[1] < tc[1]) maxs[1] = tc[1];
+
+                vbo[6] = (float)(tc[0] / 16.0);
+                vbo[7] = (float)(tc[1] / 16.0);
+            }
+
+            // normals
+            if (bsp->normals.normals)
+                VectorCopy(bsp->normals.normals[bsp->normals.normal_indices[normal_index]], vbo + 8);
+            else {
+                VectorCopy(surf->plane->normal, vbo + 8);
+
+                if (surf->drawflags & DSURF_PLANEBACK)
+                    VectorInverse(vbo + 8);
+            }
+
+            vbo += VERTEX_SIZE;
+
+            normal_index++;
         }
-
-        vbo += VERTEX_SIZE;
-
-        normal_index++;
     }
 
     if (bsp->lm_decoupled) {
@@ -2848,7 +2894,7 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     surf->lm_scale[0] = 16;
     surf->lm_scale[1] = 16;
 
-    for (i = 0; i < surf->numsurfedges; i++) {
+    for (i = 0; i < face_verts; i++) {
         vbo -= VERTEX_SIZE;
         vbo[6] -= bmins[0];
         vbo[7] -= bmins[1];
@@ -2867,7 +2913,10 @@ static void sample_surface_verts(mface_t *surf, vec_t *vbo)
 
     glr.lightpoint.surf = surf;
 
-    for (i = 0; i < surf->numsurfedges; i++) {
+    const int face_verts = (surf->subdiv_num_verts > 0 && !gl_static.world.vertices &&
+                            gl_static.world.liquid_meshes)
+        ? (int)surf->subdiv_num_verts : (int)surf->numsurfedges;
+    for (i = 0; i < face_verts; i++) {
         glr.lightpoint.s = (int)vbo[6];
         glr.lightpoint.t = (int)vbo[7];
 
@@ -2896,7 +2945,10 @@ static void normalize_surface_lmtc(const mface_t *surf, vec_t *vbo)
     s = surf->light_s + 0.5f;
     t = surf->light_t + 0.5f;
 
-    for (i = 0; i < surf->numsurfedges; i++) {
+    const int face_verts = (surf->subdiv_num_verts > 0 && !gl_static.world.vertices &&
+                            gl_static.world.liquid_meshes)
+        ? (int)surf->subdiv_num_verts : (int)surf->numsurfedges;
+    for (i = 0; i < face_verts; i++) {
         vbo[6] += s;
         vbo[7] += t;
         vbo[6] *= scale;
@@ -3097,7 +3149,9 @@ static void upload_world_surfaces(void)
                 continue;
             if (surf->drawflags & SURF_NODRAW)
                 continue;
-            total_indices += (size_t)(surf->numsurfedges - 2) * 3u;
+            total_indices += surf->subdiv_num_indices
+                ? (size_t)surf->subdiv_num_indices
+                : (size_t)(surf->numsurfedges - 2) * 3u;
         }
         if (total_indices > 0) {
             gl_static.world.indices = R_Malloc(total_indices * sizeof(glIndex_t));
@@ -3113,6 +3167,8 @@ static void upload_world_surfaces(void)
     currvert = 0;
     lastvert = 0;
     size_t normal_index = 0;
+    const r_liquid_subdiv_mesh_t *liquid_meshes =
+        (const r_liquid_subdiv_mesh_t *)gl_static.world.liquid_meshes;
 
     for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, normal_index += surf->numsurfedges, surf++) {
         if (surf->drawflags & SURF_SKY && !gl_static.use_cubemaps)
@@ -3120,21 +3176,25 @@ static void upload_world_surfaces(void)
         if (surf->drawflags & SURF_NODRAW)
             continue;
 
-        Q_assert(surf->numsurfedges >= 3 && surf->numsurfedges <= TESS_MAX_VERTICES);
-        Q_assert(size >= surf->numsurfedges * VERTEX_SIZE * sizeof(vbo[0]));
-        size -= surf->numsurfedges * VERTEX_SIZE * sizeof(vbo[0]);
+        const int face_verts = (!gl_static.world.vertices && surf->subdiv_num_verts > 0 &&
+                                liquid_meshes && i < gl_static.world.num_liquid_meshes)
+            ? (int)surf->subdiv_num_verts : (int)surf->numsurfedges;
+
+        Q_assert(face_verts >= 3 && face_verts <= TESS_MAX_VERTICES);
+        Q_assert(size >= (size_t)face_verts * VERTEX_SIZE * sizeof(vbo[0]));
+        size -= (size_t)face_verts * VERTEX_SIZE * sizeof(vbo[0]);
 
         if (gl_static.world.vertices) {
             vbo = gl_static.world.vertices + currvert * VERTEX_SIZE;
         } else {
             // upload VBO chunk if needed
-            if (tess.numverts + surf->numsurfedges > TESS_MAX_VERTICES) {
+            if (tess.numverts + face_verts > TESS_MAX_VERTICES) {
                 upload_surface_vbo(lastvert);
                 lastvert = currvert;
             }
 
             vbo = tess.vertices + tess.numverts * VERTEX_SIZE;
-            tess.numverts += surf->numsurfedges;
+            tess.numverts += face_verts;
         }
 
         surf->light_m = NULL;   // start with no lightmap
@@ -3146,18 +3206,28 @@ static void upload_world_surfaces(void)
         assign_surface_bucket(surf, bucket_map, &num_buckets);
 
         if (gl_static.world.indices) {
-            int numtris = surf->numsurfedges - 2;
-            glIndex_t *dst = gl_static.world.indices + currindex;
-            for (int t = 0; t < numtris; t++) {
-                dst[0] = (glIndex_t)currvert;
-                dst[1] = (glIndex_t)(currvert + t + 1);
-                dst[2] = (glIndex_t)(currvert + t + 2);
-                dst += 3;
+            if (surf->subdiv_num_indices > 0 && liquid_meshes &&
+                i < gl_static.world.num_liquid_meshes && liquid_meshes[i].indices) {
+                const uint32_t ni = surf->subdiv_num_indices;
+                glIndex_t *dst = gl_static.world.indices + currindex;
+                for (uint32_t k = 0; k < ni; k++) {
+                    dst[k] = (glIndex_t)(currvert + (int)liquid_meshes[i].indices[k]);
+                }
+                currindex += ni;
+            } else {
+                int numtris = surf->numsurfedges - 2;
+                glIndex_t *dst = gl_static.world.indices + currindex;
+                for (int t = 0; t < numtris; t++) {
+                    dst[0] = (glIndex_t)currvert;
+                    dst[1] = (glIndex_t)(currvert + t + 1);
+                    dst[2] = (glIndex_t)(currvert + t + 2);
+                    dst += 3;
+                }
+                currindex += (uint32_t)(numtris * 3);
             }
-            currindex += (uint32_t)(numtris * 3);
         }
 
-        currvert += surf->numsurfedges;
+        currvert += face_verts;
     }
 
     HashMap_Destroy(bucket_map);
@@ -3234,6 +3304,14 @@ void GL_FreeWorld(void)
     if (!gl_static.world.cache)
         return;
 
+    if (gl_static.world.liquid_meshes) {
+        r_liquid_subdiv_mesh_t *lms = (r_liquid_subdiv_mesh_t *)gl_static.world.liquid_meshes;
+        for (int i = 0; i < gl_static.world.num_liquid_meshes; i++)
+            R_Liquids_FreeSubdivMesh(&lms[i]);
+        free(lms);
+        gl_static.world.liquid_meshes = NULL;
+        gl_static.world.num_liquid_meshes = 0;
+    }
     BSP_Free(gl_static.world.cache);
     Z_Free(gl_static.world.vertices);
     Z_Free(gl_static.world.indices);
@@ -3735,15 +3813,76 @@ void GL_LoadWorld(const char *name)
         !bsp->is_sof_bsp && !Com_GameIsKingpin() && !Com_GameIsHeretic2() && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
+    // Subdivide horizontal SURF_WARP faces on a world-aligned grid for seamless 3D waves.
+    r_liquid_subdiv_mesh_t *liquid_meshes = NULL;
+    if (gl_static.use_shaders && bsp->numfaces > 0) {
+        liquid_meshes = calloc((size_t)bsp->numfaces, sizeof(*liquid_meshes));
+    }
+    const int world_face_end = (bsp->nummodels > 0 && bsp->models)
+        ? (int)((bsp->models[0].firstface - bsp->faces) + bsp->models[0].numfaces)
+        : bsp->numfaces;
+
+    for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+        surf->subdiv_num_verts = 0;
+        surf->subdiv_num_indices = 0;
+        if (!liquid_meshes || (surf->drawflags & (SURF_NODRAW | SURF_SKY)) ||
+            !(surf->drawflags & SURF_WARP) || !surf->plane ||
+            surf->numsurfedges < 3 || surf->numsurfedges > 64) {
+            continue;
+        }
+        vec3_t face_normal;
+        VectorCopy(surf->plane->normal, face_normal);
+        if (surf->drawflags & DSURF_PLANEBACK)
+            VectorInverse(face_normal);
+        if (fabsf(face_normal[2]) <= 0.70f)
+            continue;
+
+        vec3_t poly_pts[64];
+        const msurfedge_t *se = surf->firstsurfedge;
+        for (int e = 0; e < surf->numsurfedges; e++, se++) {
+            const medge_t *ed = bsp->edges + se->edge;
+            VectorCopy(bsp->vertices[ed->v[se->vert]].point, poly_pts[e]);
+        }
+        const bool is_worldspawn = (i < world_face_end);
+        r_liquid_subdiv_mesh_t mesh;
+        if (R_Liquids_SubdividePoly(poly_pts, surf->numsurfedges, face_normal,
+                                    bsp, is_worldspawn, &mesh)) {
+            if (mesh.num_verts <= TESS_MAX_VERTICES && mesh.num_indices <= TESS_MAX_INDICES) {
+                liquid_meshes[i] = mesh;
+                surf->subdiv_num_verts = mesh.num_verts;
+                surf->subdiv_num_indices = mesh.num_indices;
+            } else {
+                R_Liquids_FreeSubdivMesh(&mesh);
+            }
+        }
+    }
+
     // calculate vertex buffer size in bytes
-    for (i = size = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++)
-        if (!(surf->drawflags & SURF_NODRAW))
-            size += surf->numsurfedges * VERTEX_SIZE * sizeof(vec_t);
+    for (i = size = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+        if (!(surf->drawflags & SURF_NODRAW)) {
+            uint32_t fverts = surf->subdiv_num_verts ? surf->subdiv_num_verts : surf->numsurfedges;
+            size += (size_t)fverts * VERTEX_SIZE * sizeof(vec_t);
+        }
+    }
 
     // try VBO first, then allocate on heap
     if (create_surface_vbo(size)) {
+        gl_static.world.liquid_meshes = liquid_meshes;
+        gl_static.world.num_liquid_meshes = liquid_meshes ? bsp->numfaces : 0;
         Com_DPrintf("%s: %zu bytes of vertex data as VBO\n", __func__, size);
     } else {
+        if (liquid_meshes) {
+            for (i = 0; i < bsp->numfaces; i++) {
+                R_Liquids_FreeSubdivMesh(&liquid_meshes[i]);
+                bsp->faces[i].subdiv_num_verts = 0;
+                bsp->faces[i].subdiv_num_indices = 0;
+            }
+            free(liquid_meshes);
+            liquid_meshes = NULL;
+        }
+        for (i = size = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++)
+            if (!(surf->drawflags & SURF_NODRAW))
+                size += surf->numsurfedges * VERTEX_SIZE * sizeof(vec_t);
         gl_static.world.vertices = R_Malloc(size);
         Com_DPrintf("%s: %zu bytes of vertex data on heap\n", __func__, size);
     }

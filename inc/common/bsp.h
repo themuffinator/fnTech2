@@ -126,6 +126,8 @@ typedef struct mface_s {
     uint64_t        statebits;
     int             firstvert;
     uint32_t        firstindex;
+    uint32_t        subdiv_num_verts;
+    uint32_t        subdiv_num_indices;
     uint16_t        light_s, light_t;
     float           stylecache[MAX_LIGHTMAPS];
 

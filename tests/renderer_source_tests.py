@@ -1035,8 +1035,10 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
     rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
 
-    # 1. Shared frontend registers Q2REX + improved optical cvars
+    # 1. Shared frontend registers Q2REX + improved optical & underwater warp cvars
     for cvar in (
         "r_liquid_lightmaps",
         "r_warp_refraction",
@@ -1048,6 +1050,12 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
         "r_liquid_fresnel",
         "r_liquid_foam",
         "r_liquid_flow",
+        "r_liquid_waves",
+        "r_underwater_strips",
+        "r_underwater_magnitude",
+        "r_underwater_speed",
+        "r_underwater_spread",
+        "r_skipUnderWaterFX",
     ):
         assert f'"{cvar}"' in liq_c, f"Missing cvar {cvar} in liquids.c"
 
@@ -1057,13 +1065,19 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
         "R_Liquids_ClassifySurface",
         "R_Liquids_PackUniforms",
         "R_Liquids_UpdateCameraRipples",
+        "R_Liquids_SubdividePoly",
+        "R_Liquids_GetUnderwaterWarp",
     ):
         assert sym in liq_h and sym in liq_c
 
-    # 2. OpenGL & Vulkan parity: lightmap eligibility, depth validation, world-space wave field,
-    #    and exact zero-ghost HDR-preserving overwrite (replacing old inverse-alpha clamp hack).
+    # 2. OpenGL & Vulkan parity: lightmap eligibility, 3D subdivided vertex waves, depth validation,
+    #    world-space wave field, Q2REX underwater wave warp, and exact zero-ghost HDR-preserving overwrite.
     assert "R_Liquids_MapSupportsLightmaps" in gl_surf
     assert "R_Liquids_FaceAllowsLightmap" in vk_world
+    assert "R_Liquids_SubdividePoly" in gl_surf and "R_Liquids_SubdividePoly" in vk_world
+    assert "eval_liquid_wave_height" in gl_shader and "eval_liquid_wave_height" in vk_world_vert
+    assert "R_Liquids_GetUnderwaterWarp" in gl_main and "R_Liquids_GetUnderwaterWarp" in gl_shader
+    assert "R_Liquids_GetUnderwaterWarp" in vk_post_c and "post_controls.uw_warp" in vk_post_frag
     assert "R_Liquids_PackUniforms" in gl_main and "R_Liquids_PackUniforms" in vk_world
     assert "R_Liquids_UpdateCameraRipples" in gl_main and "R_Liquids_UpdateCameraRipples" in vk_world
     assert "VK_Shadow_SetLiquidParams" in vk_shadow and "VK_Shadow_SetLiquidParams" in vk_world
@@ -1083,8 +1097,8 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "TE_ROCKET_EXPLOSION_WATER" in cl_tent
     assert "R_LiquidRipples_Add" in cl_tent
 
-    # 4. Presets, classic menu, and RmlUi expose liquid lightmaps & refraction
-    for cvar in ("r_liquid_lightmaps", "r_warp_refraction"):
+    # 4. Presets, classic menu, and RmlUi expose liquid lightmaps, refraction & 3D waves
+    for cvar in ("r_liquid_lightmaps", "r_warp_refraction", "r_liquid_waves"):
         assert f'"{cvar}"' in presets_c
         assert cvar in q2pro_menu
         assert f'"{cvar}"' in rml_cpp

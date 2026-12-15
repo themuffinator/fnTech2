@@ -23,7 +23,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 hdr_out2;     // x = paper_white_nits, y = max_nits, z = gamma_ui (0/1), w = pad
     vec4 present_fx;   // xy = motion_blur_vel, z = cel_world (0..1), w = uw_blend (0..1)
     vec4 present_fx2;  // rgb = uw_absorption, a = uw_dispersion
-    vec4 present_fx3;  // x = uw_vignette, yz = crop_origin_px, w = pad
+    vec4 present_fx3;  // x = uw_vignette, yz = crop_origin_px, w = uw_warp_speed_rad
     vec4 ssao;         // x = mode (0..2), y = strength, z = radius, w = tan_half_fov_y
     vec4 ssao_depth;   // x = z_near, y = z_far, z = scene_w, w = scene_h
     vec4 vol;          // x = eff_mode (0/1/2), y = debug_mode (0..2), z = vol_near, w = vol_far
@@ -33,6 +33,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 r14_ssr;      // x = ssr_mode (0/1/2), y = max_rough, z = thickness, w = ssr_hist_valid
     vec4 r19_taa;      // x = taa_on, y = hist_valid, z = taa_sharpness, w = pad
     mat4 r19_reproj;   // prev_vp * inv(cur_vp)
+    vec4 uw_warp;      // xy = amp_x/amp_y, zw = phase_x/phase_y
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -721,10 +722,14 @@ vec2 postfx_warp_tc(vec2 base_tc) {
         // OpenGL's GLS_WARP_ENABLE evaluates its sine in the source render
         // target's texture orientation. Its top-origin 2D projection also
         // makes the texture-space Y offset point opposite framebuffer Y.
+        vec2 amp = post_controls.uw_warp.xy;
+        vec2 phase = post_controls.uw_warp.zw;
+        float t = push_data.time * post_controls.present_fx3.w;
+        vec2 uw_inset = clamp(amp, vec2(0.0), vec2(0.045));
+        tc = tc * (vec2(1.0) - 2.0 * uw_inset) + uw_inset;
         vec2 warp_tc = vec2(tc.x, 1.0 - tc.y);
-        vec2 warp_offset = 0.0025 * sin(
-            warp_tc.yx * 31.41592653589793 + push_data.time);
-        tc += warp_offset * vec2(1.0, -1.0);
+        vec2 warp_offset = amp * sin(warp_tc.yx * phase + t);
+        tc = clamp(tc + warp_offset * vec2(1.0, -1.0), vec2(0.001), vec2(0.999));
     }
     return tc;
 }

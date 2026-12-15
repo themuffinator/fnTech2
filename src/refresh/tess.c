@@ -1846,8 +1846,11 @@ static void GL_DrawFace(const mface_t *surf)
     if (glr.in_reflection_pass && (surf->drawflags & DSURF_REFLECT))
         return;
 
-    const int numtris = surf->numsurfedges - 2;
-    const int numindices = numtris * 3;
+    const bool use_subdiv = !gl_static.world.vertices && gl_static.world.indices &&
+                            surf->subdiv_num_indices >= 3;
+    const int numindices = use_subdiv ? (int)surf->subdiv_num_indices
+                                      : (surf->numsurfedges - 2) * 3;
+    const int numtris = numindices / 3;
     glIndex_t *dst_indices;
     int i, j;
 
