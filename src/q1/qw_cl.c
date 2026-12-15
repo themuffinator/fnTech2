@@ -18,6 +18,7 @@ version.
 #include "q1/q1_server.h"
 #include "q1/q1_wad.h"
 #include "client/client.h"
+#include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/bsp.h"
 #include "common/cmd.h"
@@ -1289,9 +1290,19 @@ static void QW_CL_ParseStartSound(sizebuf_t *msg)
 
     int ent = (channel >> 3) & 1023;
     int ch = channel & 7;
-    if (sound_num > 0 && sound_num < QW_MAX_SOUNDS && q1_cl.sound_precache[sound_num]) {
-        S_StartSound(pos, ent, ch, q1_cl.sound_precache[sound_num],
-                     Q_clipf((float)vol / 255.0f, 0.0f, 1.0f), atten, 0.0f);
+    if (sound_num > 0 && sound_num < QW_MAX_SOUNDS) {
+        if (ent >= 1 && ent <= Q1_MAX_PLAYER_WEAPON_SLOTS &&
+            q1_cl.sound_names[sound_num][0]) {
+            pickup_visibility_family_t sfx_fam =
+                PickupVisibilityClassifyQ1Sound(q1_cl.sound_names[sound_num]);
+            if (sfx_fam != PICKUP_VISIBILITY_FAMILY_NONE) {
+                q1_cl.player_weapon_family[ent - 1] = (uint8_t)sfx_fam;
+            }
+        }
+        if (q1_cl.sound_precache[sound_num]) {
+            S_StartSound(pos, ent, ch, q1_cl.sound_precache[sound_num],
+                         Q_clipf((float)vol / 255.0f, 0.0f, 1.0f), atten, 0.0f);
+        }
     }
 }
 
@@ -1396,6 +1407,10 @@ static void QW_CL_ParseServerData(sizebuf_t *msg)
     q1_cl.gametype = Q1_GAME_DEATHMATCH;
     q1_cl.viewentity = qw_cl.playernum + 1;
     q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
+    Q1_CL_ClearSimpleIconCache();
+    for (int i = 0; i < Q1_MAX_PLAYER_WEAPON_SLOTS; i++) {
+        q1_cl.player_weapon_family[i] = (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_SHOTGUN;
+    }
 
     qw_cl.movevars.gravity           = Q1_MSG_ReadFloat(msg);
     qw_cl.movevars.stopspeed         = Q1_MSG_ReadFloat(msg);

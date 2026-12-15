@@ -820,9 +820,9 @@ void Q1_CL_ParseBeam(int model_slot, sizebuf_t *msg)
         model = q1_cl.beam_models[1];
     }
 
-    /* Track Thunderbolt beam owner for remote held-weapon shading in Q1/Q1RE */
-    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) &&
-        model_slot == 1 && ent >= 1 && ent <= Q1_MAX_SCOREBOARD) {
+    /* Track Thunderbolt beam owner for remote held-weapon shading in Q1/Q1RE/QW */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE() || Com_GameIsQW()) &&
+        model_slot == 1 && ent >= 1 && ent <= Q1_MAX_PLAYER_WEAPON_SLOTS) {
         q1_cl.player_weapon_family[ent - 1] = (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_PLASMA_BEAM;
     }
 
@@ -2235,8 +2235,8 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         }
     }
 
-    /* Colored pickups, simple item icons & third-person held weapons (Q1 / Q1RE only) */
-    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) && !is_static && !is_bmodel &&
+    /* Colored pickups, simple item icons & third-person held weapons (Q1 / Q1RE / QW) */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE() || Com_GameIsQW()) && !is_static && !is_bmodel &&
         !(re->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_SHELL_MASK |
                        RF_WEAPONMODEL | RF_VIEWERMODEL))) {
         static cvar_t *cv_pickup_style;
@@ -2250,7 +2250,8 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         if (!cv_vwep_strength)     cv_vwep_strength     = Cvar_FindVar("r_vwep_shading_strength");
         if (!cv_pickup_icon_scale) cv_pickup_icon_scale = Cvar_FindVar("r_pickup_icon_scale");
 
-        const bool q1_is_mp = (q1_cl.maxclients > 1) || (q1_cl.gametype == Q1_GAME_DEATHMATCH);
+        const bool q1_is_mp = Com_GameIsQW() || (q1_cl.maxclients > 1) ||
+                              (q1_cl.gametype == Q1_GAME_DEATHMATCH);
         const float pickup_strength = cv_pickup_strength
             ? Q_clipf(cv_pickup_strength->value, 0.0f, 1.0f) : 1.0f;
         const float vwep_strength = cv_vwep_strength
@@ -2377,7 +2378,7 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
             if (is_live_player_slot &&
                 Q1_ModelMeta_HasWeaponSubmeshes(mname, &gun_mesh, &axe_mesh)) {
                 if (Q1_ModelMeta_IsDeathFrame(mname, (int)re->frame)) {
-                    if (ent_id - 1 < Q1_MAX_SCOREBOARD) {
+                    if (ent_id - 1 < Q1_MAX_PLAYER_WEAPON_SLOTS) {
                         q1_cl.player_weapon_family[ent_id - 1] =
                             (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_SHOTGUN;
                     }
@@ -2410,7 +2411,7 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
                             if (wfam == PICKUP_VISIBILITY_FAMILY_NONE) {
                                 wfam = PickupVisibilityClassifyQ1WeaponBits(sv_wbits);
                             }
-                        } else if (ent_id - 1 < Q1_MAX_SCOREBOARD) {
+                        } else if (ent_id - 1 < Q1_MAX_PLAYER_WEAPON_SLOTS) {
                             wfam = (pickup_visibility_family_t)q1_cl.player_weapon_family[ent_id - 1];
                         }
                     }

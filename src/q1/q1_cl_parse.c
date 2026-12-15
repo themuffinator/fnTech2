@@ -1126,9 +1126,9 @@ static void Q1_CL_ParseStartSoundPacket(sizebuf_t *msg)
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
 
-    /* Track remote player firing sounds for held-weapon shading in Q1/Q1RE */
-    if ((Com_GameIsQ1() || Com_GameIsQ1RE()) &&
-        ent >= 1 && ent <= Q1_MAX_SCOREBOARD &&
+    /* Track remote player firing sounds for held-weapon shading in Q1/Q1RE/QW */
+    if ((Com_GameIsQ1() || Com_GameIsQ1RE() || Com_GameIsQW()) &&
+        ent >= 1 && ent <= Q1_MAX_PLAYER_WEAPON_SLOTS &&
         q1_cl.sound_names[sound_num][0]) {
         pickup_visibility_family_t sfx_fam =
             PickupVisibilityClassifyQ1Sound(q1_cl.sound_names[sound_num]);

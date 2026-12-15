@@ -34,7 +34,8 @@ extern "C" {
 #define Q1_PARTICLES_INITIAL    4096
 #define Q1_PARTICLES_MAX        65536
 #define Q1_MAX_DEMOS            8
-#define Q1_SIGNONS              4
+#define Q1_SIGNONS                  4
+#define Q1_MAX_PLAYER_WEAPON_SLOTS  32
 
 typedef enum {
     Q1_CA_DEDICATED = 0,
@@ -263,7 +264,7 @@ typedef struct {
     int                 looptrack;
 
     q1_scoreboard_t     scores[Q1_MAX_SCOREBOARD];
-    uint8_t             player_weapon_family[Q1_MAX_SCOREBOARD];
+    uint8_t             player_weapon_family[Q1_MAX_PLAYER_WEAPON_SLOTS];
 
     qhandle_t           model_simple_icon[Q1_MAX_MODELS];
     uint8_t             model_simple_icon_state[Q1_MAX_MODELS]; /* 0=unresolved, 1=ready, 2=none */
