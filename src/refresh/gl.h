@@ -200,6 +200,8 @@ typedef struct {
         bool        mdi_lightmap_nearest;
         struct gl_world_mat_script_s *mat_scripts;
         int         num_mat_scripts;
+        int         *reflect_faces;
+        int         num_reflect_faces;
     } world;
     GLuint          lm_nearest_sampler;
     GLuint          reflect_depth_rbo;

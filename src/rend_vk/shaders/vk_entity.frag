@@ -18,7 +18,7 @@
 #define VK_ENTITY_VERTEX_TEXTURE_REPLACE 65536u
 #define VK_ENTITY_VERTEX_NO_ENTITY_MODULATE 524288u
 #define VK_ENTITY_VERTEX_WEAPON 1048576u
-#define VK_ENTITY_VERTEX_UNDERWATER 2097152u
+#define VK_ENTITY_VERTEX_UNDERWATER 134217728u
 #define VK_ENTITY_VERTEX_OUTLINE_SHELL 4194304u
 #define VK_ENTITY_VERTEX_PLAYER_RIM 8388608u
 #define VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT 24u
@@ -1408,8 +1408,8 @@ void main() {
         // Match OpenGL mesh.c (GLS_ITEM_COLORIZE strips GLS_BLOOM_MASK so the
         // colorized overlay pass does not double-emit bloom over the base pass).
         out_bloom = ((in_flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u)
-            ? vec4(0.0, 0.0, 0.0, out_color.a)
-            : vec4(glow_emission * fog_atten, out_color.a);
+            ? vec4(0.0, 0.0, 0.0, orig_ent_alpha)
+            : vec4(glow_emission * fog_atten, orig_ent_alpha);
 #endif
         return;
     }

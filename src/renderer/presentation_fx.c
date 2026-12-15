@@ -27,6 +27,24 @@ GNU General Public License for more details.
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+static SRWLOCK r_ripples_lock = SRWLOCK_INIT;
+#define RIPPLES_LOCK()   AcquireSRWLockExclusive(&r_ripples_lock)
+#define RIPPLES_UNLOCK() ReleaseSRWLockExclusive(&r_ripples_lock)
+#else
+#include <pthread.h>
+static pthread_mutex_t r_ripples_lock = PTHREAD_MUTEX_INITIALIZER;
+#define RIPPLES_LOCK()   pthread_mutex_lock(&r_ripples_lock)
+#define RIPPLES_UNLOCK() pthread_mutex_unlock(&r_ripples_lock)
+#endif
+
 static r_liquid_ripple_t  r_ripples[R_LIQUID_MAX_RIPPLES];
 static uint32_t           r_ripple_cursor;
 static r_underwater_state_t r_uw_state;
@@ -42,8 +60,10 @@ void R_PresentationFX_Init(void)
 
 void R_LiquidRipples_Clear(void)
 {
+    RIPPLES_LOCK();
     memset(r_ripples, 0, sizeof(r_ripples));
     r_ripple_cursor = 0;
+    RIPPLES_UNLOCK();
 }
 
 void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, float now_time)
@@ -51,6 +71,7 @@ void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, floa
     if (!origin)
         return;
 
+    RIPPLES_LOCK();
     /* Avoid spamming duplicate ripples at the exact same position within 0.08s */
     for (int i = 0; i < R_LIQUID_MAX_RIPPLES; ++i) {
         if (!r_ripples[i].active)
@@ -60,6 +81,7 @@ void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, floa
             DistanceSquared(r_ripples[i].origin, origin) < (16.0f * 16.0f)) {
             if (strength > r_ripples[i].strength)
                 r_ripples[i].strength = Q_clipf(strength, 0.05f, 2.0f);
+            RIPPLES_UNLOCK();
             return;
         }
     }
@@ -72,6 +94,7 @@ void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, floa
     slot->radius = Q_clipf(radius, 16.0f, 320.0f);
     slot->strength = Q_clipf(strength, 0.05f, 2.0f);
     slot->active = true;
+    RIPPLES_UNLOCK();
 }
 
 void R_LiquidRipples_PackUniforms(const vec3_t vieworg, float now_time,
@@ -85,6 +108,7 @@ void R_LiquidRipples_PackUniforms(const vec3_t vieworg, float now_time,
     float best_score[R_LIQUID_SHADER_RIPPLES];
     int best_count = 0;
 
+    RIPPLES_LOCK();
     for (int i = 0; i < R_LIQUID_MAX_RIPPLES; ++i) {
         r_liquid_ripple_t *r = &r_ripples[i];
         if (!r->active)
@@ -127,6 +151,7 @@ void R_LiquidRipples_PackUniforms(const vec3_t vieworg, float now_time,
         out->params[k][2] = 1.0f / max(r->duration, 0.05f);
         out->params[k][3] = 1.0f;
     }
+    RIPPLES_UNLOCK();
 }
 
 void R_Underwater_Reset(void)
@@ -182,9 +207,12 @@ void R_MotionBlur_Reset(r_motion_blur_state_t *state)
 
 static float R_WrapAngleDelta(float delta)
 {
-    while (delta > 180.0f)
+    if (!isfinite(delta))
+        return 0.0f;
+    delta = fmodf(delta, 360.0f);
+    if (delta > 180.0f)
         delta -= 360.0f;
-    while (delta < -180.0f)
+    else if (delta < -180.0f)
         delta += 360.0f;
     return delta;
 }

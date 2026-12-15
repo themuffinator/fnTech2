@@ -3238,6 +3238,7 @@ void GL_FreeWorld(void)
     Z_Free(gl_static.world.vertices);
     Z_Free(gl_static.world.indices);
     Z_Free(gl_static.world.mat_scripts);
+    Z_Free(gl_static.world.reflect_faces);
     GL_ResetFaceBuckets(0);
     GL_DeleteBuffers(1, &gl_static.world.buffer);
     if (gl_static.world.index_buffer) {
@@ -3728,6 +3729,31 @@ void GL_LoadWorld(const char *name)
 
         if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
             gl_static.world.has_trans_warp = true;
+
+        surf->liquid_kind = (surf->drawflags & SURF_WARP)
+            ? (uint8_t)R_Liquids_ClassifySurface(bsp, surf)
+            : (uint8_t)R_LIQUID_TYPE_WATER;
+    }
+
+    {
+        int reflect_count = 0;
+        for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+            if (surf->plane && surf->numsurfedges >= 3 &&
+                (surf->drawflags & (DSURF_REFLECT | SURF_WARP))) {
+                reflect_count++;
+            }
+        }
+        if (reflect_count > 0) {
+            gl_static.world.reflect_faces = R_Malloc((size_t)reflect_count * sizeof(int));
+            int out_idx = 0;
+            for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+                if (surf->plane && surf->numsurfedges >= 3 &&
+                    (surf->drawflags & (DSURF_REFLECT | SURF_WARP))) {
+                    gl_static.world.reflect_faces[out_idx++] = i;
+                }
+            }
+            gl_static.world.num_reflect_faces = out_idx;
+        }
     }
 
     // remove fake sky faces in vanilla Q2 maps only (not Q1/SiN/Kingpin/Heretic II/Daikatana/Anachronox/SoF)

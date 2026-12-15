@@ -152,7 +152,7 @@ static uint8_t dds_extract_component(uint32_t packed, uint32_t mask)
     if (!max_value)
         return 0;
 
-    return (uint8_t)((value * 255u + (max_value / 2u)) / max_value);
+    return (uint8_t)(((uint64_t)value * 255ull + ((uint64_t)max_value / 2ull)) / (uint64_t)max_value);
 }
 
 static void dds_decode_565(uint16_t color, uint8_t out_rgb[4])
@@ -779,7 +779,8 @@ static void dds_decode_bc7(const byte *src, uint32_t width, uint32_t height,
         for (uint32_t bx = 0; bx < blocks_x; bx++) {
             const byte *block = src + ((size_t)(by * blocks_x + bx) * 16u);
             uint8_t pixels[16][4];
-            dds_decode_bc7_block(block, pixels, has_alpha);
+            bool block_alpha_unused = false;
+            dds_decode_bc7_block(block, pixels, &block_alpha_unused);
 
             for (uint32_t py = 0; py < 4; py++) {
                 uint32_t y = by * 4u + py;
@@ -789,8 +790,11 @@ static void dds_decode_bc7(const byte *src, uint32_t width, uint32_t height,
                     uint32_t x = bx * 4u + px;
                     if (x >= width)
                         continue;
+                    const uint8_t *p = pixels[py * 4u + px];
                     byte *out = dst + (((size_t)y * width + x) * 4u);
-                    memcpy(out, pixels[py * 4u + px], 4);
+                    memcpy(out, p, 4);
+                    if (p[3] < 255)
+                        *has_alpha = true;
                 }
             }
         }
@@ -1046,7 +1050,12 @@ int R_ParseDDS(const byte *rawdata, size_t rawlen,
     }
 
     if (fmt == R_TEX_FMT_BC1_RGBA) {
-        has_alpha = dds_bc1_has_transparent_blocks(src, width, height);
+        has_alpha = false;
+        for (uint32_t l = 0; l < valid_mips && !has_alpha; l++) {
+            has_alpha = dds_bc1_has_transparent_blocks(
+                src + out_img->mips[l].offset,
+                out_img->mips[l].width, out_img->mips[l].height);
+        }
         if (!has_alpha) {
             fmt = R_TEX_FMT_BC1_RGB;
         }
@@ -1096,20 +1105,24 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
             uint32_t dxgi = LittleLong(peek_dx10.dxgi_format);
             if (dxgi == 95u || dxgi == 96u) { /* DXGI_FORMAT_BC6H_UF16 / SF16 */
                 r_compressed_image_t parsed;
-                if (R_ParseDDS(rawdata, rawlen, &parsed, malloc, free) == Q_ERR_SUCCESS) {
-                    if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
-                        bool has_alpha = parsed.has_alpha;
-                        int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
-                        if (dret == Q_ERR_SUCCESS) {
-                            *out_width = (int)parsed.width;
-                            *out_height = (int)parsed.height;
-                            *out_has_alpha = has_alpha;
-                        }
-                        R_FreeCompressedImage(&parsed, free);
-                        return dret;
+                int pret = R_ParseDDS(rawdata, rawlen, &parsed, malloc, free);
+                if (pret != Q_ERR_SUCCESS) {
+                    Com_SetLastError("DDS: failed to parse BC6H image");
+                    return pret;
+                }
+                if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
+                    bool has_alpha = parsed.has_alpha;
+                    int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
+                    if (dret == Q_ERR_SUCCESS) {
+                        *out_width = (int)parsed.width;
+                        *out_height = (int)parsed.height;
+                        *out_has_alpha = has_alpha;
                     }
                     R_FreeCompressedImage(&parsed, free);
+                    return dret;
                 }
+                R_FreeCompressedImage(&parsed, free);
+                return Q_ERR_INVALID_FORMAT;
             }
         }
     }

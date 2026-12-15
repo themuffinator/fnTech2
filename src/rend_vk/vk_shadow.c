@@ -430,6 +430,8 @@ typedef struct {
     float saved_r14_ssr[4];
     float saved_player_vis_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
     float saved_player_vis_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    r_liquid_uniforms_t saved_liquid;
+    bool has_saved_liquid;
     vk_shadow_uniform_page_t pages_all[VK_SHADOW_MAX_PAGES];
     bool far_cascade_active;
     vk_shadow_uniform_dlight_t dlights_ssbo_cpu[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -1575,6 +1577,15 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
     memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
+    if (vk_shadow.has_saved_liquid) {
+        memcpy(vk_shadow.uniform.liquid_wave, vk_shadow.saved_liquid.wave, sizeof(vk_shadow.uniform.liquid_wave));
+        memcpy(vk_shadow.uniform.liquid_optics, vk_shadow.saved_liquid.optics, sizeof(vk_shadow.uniform.liquid_optics));
+        memcpy(vk_shadow.uniform.liquid_surface, vk_shadow.saved_liquid.surface, sizeof(vk_shadow.uniform.liquid_surface));
+        memcpy(vk_shadow.uniform.liquid_bounds, vk_shadow.saved_liquid.bounds, sizeof(vk_shadow.uniform.liquid_bounds));
+        memcpy(vk_shadow.uniform.liquid_flags, vk_shadow.saved_liquid.flags, sizeof(vk_shadow.uniform.liquid_flags));
+        memcpy(vk_shadow.uniform.liquid_view_right, vk_shadow.saved_liquid.view_right, sizeof(vk_shadow.uniform.liquid_view_right));
+        memcpy(vk_shadow.uniform.liquid_view_up, vk_shadow.saved_liquid.view_up, sizeof(vk_shadow.uniform.liquid_view_up));
+    }
     vk_shadow.uniform.sun[0] = -1.0f;
     return true;
 }
@@ -4675,6 +4686,15 @@ bool VK_Shadow_Init(vk_context_t *ctx)
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
     memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
+    if (vk_shadow.has_saved_liquid) {
+        memcpy(vk_shadow.uniform.liquid_wave, vk_shadow.saved_liquid.wave, sizeof(vk_shadow.uniform.liquid_wave));
+        memcpy(vk_shadow.uniform.liquid_optics, vk_shadow.saved_liquid.optics, sizeof(vk_shadow.uniform.liquid_optics));
+        memcpy(vk_shadow.uniform.liquid_surface, vk_shadow.saved_liquid.surface, sizeof(vk_shadow.uniform.liquid_surface));
+        memcpy(vk_shadow.uniform.liquid_bounds, vk_shadow.saved_liquid.bounds, sizeof(vk_shadow.uniform.liquid_bounds));
+        memcpy(vk_shadow.uniform.liquid_flags, vk_shadow.saved_liquid.flags, sizeof(vk_shadow.uniform.liquid_flags));
+        memcpy(vk_shadow.uniform.liquid_view_right, vk_shadow.saved_liquid.view_right, sizeof(vk_shadow.uniform.liquid_view_right));
+        memcpy(vk_shadow.uniform.liquid_view_up, vk_shadow.saved_liquid.view_up, sizeof(vk_shadow.uniform.liquid_view_up));
+    }
     vk_shadow.uniform.sun[0] = -1.0f;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         if (!VK_Shadow_CreateUniformBuffer(&vk_shadow.frame_resources[i])) {
@@ -5046,6 +5066,7 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
         memset(vk_shadow.uniform.ripple_params, 0,
                sizeof(vk_shadow.uniform.ripple_params));
     }
+    vk_shadow.uniform_dirty = true;
     if (vk_shadow.initialized) {
         vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
         if (frame && frame->uniform_mapped) {
@@ -5060,6 +5081,8 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
 void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids)
 {
     if (liquids) {
+        vk_shadow.saved_liquid = *liquids;
+        vk_shadow.has_saved_liquid = true;
         memcpy(vk_shadow.uniform.liquid_wave, liquids->wave,
                sizeof(vk_shadow.uniform.liquid_wave));
         memcpy(vk_shadow.uniform.liquid_optics, liquids->optics,
@@ -5075,9 +5098,12 @@ void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids)
         memcpy(vk_shadow.uniform.liquid_view_up, liquids->view_up,
                sizeof(vk_shadow.uniform.liquid_view_up));
     } else {
+        memset(&vk_shadow.saved_liquid, 0, sizeof(vk_shadow.saved_liquid));
+        vk_shadow.has_saved_liquid = false;
         memset(vk_shadow.uniform.liquid_wave, 0,
                sizeof(vk_shadow.uniform.liquid_wave) * 7u);
     }
+    vk_shadow.uniform_dirty = true;
     if (vk_shadow.initialized) {
         vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
         if (frame && frame->uniform_mapped) {
@@ -5604,6 +5630,15 @@ void VK_Shadow_BeginFrame(void *userdata,
     memcpy(vk_shadow.uniform.r14_ssr, vk_shadow.saved_r14_ssr, sizeof(vk_shadow.uniform.r14_ssr));
     memcpy(vk_shadow.uniform.player_vis_rim_color, vk_shadow.saved_player_vis_rim_color, sizeof(vk_shadow.uniform.player_vis_rim_color));
     memcpy(vk_shadow.uniform.player_vis_rim_params, vk_shadow.saved_player_vis_rim_params, sizeof(vk_shadow.uniform.player_vis_rim_params));
+    if (vk_shadow.has_saved_liquid) {
+        memcpy(vk_shadow.uniform.liquid_wave, vk_shadow.saved_liquid.wave, sizeof(vk_shadow.uniform.liquid_wave));
+        memcpy(vk_shadow.uniform.liquid_optics, vk_shadow.saved_liquid.optics, sizeof(vk_shadow.uniform.liquid_optics));
+        memcpy(vk_shadow.uniform.liquid_surface, vk_shadow.saved_liquid.surface, sizeof(vk_shadow.uniform.liquid_surface));
+        memcpy(vk_shadow.uniform.liquid_bounds, vk_shadow.saved_liquid.bounds, sizeof(vk_shadow.uniform.liquid_bounds));
+        memcpy(vk_shadow.uniform.liquid_flags, vk_shadow.saved_liquid.flags, sizeof(vk_shadow.uniform.liquid_flags));
+        memcpy(vk_shadow.uniform.liquid_view_right, vk_shadow.saved_liquid.view_right, sizeof(vk_shadow.uniform.liquid_view_right));
+        memcpy(vk_shadow.uniform.liquid_view_up, vk_shadow.saved_liquid.view_up, sizeof(vk_shadow.uniform.liquid_view_up));
+    }
     memset(vk_shadow.pages_all, 0, sizeof(vk_shadow.pages_all));
     vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
     vk_shadow.uniform.sun[0] = -1.0f;

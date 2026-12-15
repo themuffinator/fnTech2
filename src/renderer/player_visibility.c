@@ -353,6 +353,35 @@ static float pv_read_clamped_float(const cvar_t *var, float min_v, float max_v, 
     return Q_clipf(var->value, min_v, max_v);
 }
 
+typedef struct {
+    const cvar_t *src;
+    int           mod_count;
+    bool          valid;
+    vec3_t        rgb;
+} pv_color_cache_t;
+
+static void pv_read_cached_color(pv_color_cache_t *cache,
+                                 const cvar_t *primary,
+                                 const cvar_t *legacy,
+                                 const vec3_t fallback,
+                                 vec3_t out_rgb)
+{
+    const cvar_t *src = (primary && primary->string && primary->string[0]) ? primary : legacy;
+    if (!src) {
+        VectorCopy(fallback, out_rgb);
+        return;
+    }
+    if (cache->valid && cache->src == src && cache->mod_count == src->modified_count) {
+        VectorCopy(cache->rgb, out_rgb);
+        return;
+    }
+    R_PlayerVis_ParseColor(src->string, fallback, cache->rgb);
+    cache->src = src;
+    cache->mod_count = src->modified_count;
+    cache->valid = true;
+    VectorCopy(cache->rgb, out_rgb);
+}
+
 void R_PlayerVis_ReadSettings(r_player_vis_settings_t *out)
 {
     if (!out)
@@ -431,14 +460,11 @@ void R_PlayerVis_ReadSettings(r_player_vis_settings_t *out)
     out->rimlight_floor = pv_read_clamped_float(rf, 0.0f, 1.0f,
                                                 R_PLAYERVIS_RIMLIGHT_FLOOR_DEFAULT);
 
-    const char *ec_str = (ec && ec->string && ec->string[0]) ? ec->string
-                       : (ec_leg ? ec_leg->string : NULL);
-    const char *tc_str = (tc && tc->string && tc->string[0]) ? tc->string
-                       : (tc_leg ? tc_leg->string : NULL);
-    R_PlayerVis_ParseColor(ec_str, k_default_enemy_color, out->enemy_color);
-    R_PlayerVis_ParseColor(tc_str, k_default_team_color, out->team_color);
-    R_PlayerVis_ParseColor(t1 ? t1->string : NULL, k_default_team1_color, out->team1_color);
-    R_PlayerVis_ParseColor(t2 ? t2->string : NULL, k_default_team2_color, out->team2_color);
+    static pv_color_cache_t cache_enemy, cache_team, cache_team1, cache_team2;
+    pv_read_cached_color(&cache_enemy, ec, ec_leg, k_default_enemy_color, out->enemy_color);
+    pv_read_cached_color(&cache_team,  tc, tc_leg, k_default_team_color,  out->team_color);
+    pv_read_cached_color(&cache_team1, t1, NULL,   k_default_team1_color, out->team1_color);
+    pv_read_cached_color(&cache_team2, t2, NULL,   k_default_team2_color, out->team2_color);
 }
 
 static float pv_effective_rim_strength(float outline_strength, float rim_override, float rim_power)

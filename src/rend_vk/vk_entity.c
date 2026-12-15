@@ -689,6 +689,10 @@ typedef struct {
     VkDescriptorSet particle_atlas_set;
     qhandle_t beam_image;
     VkDescriptorSet beam_set;
+    qhandle_t envmap_image;
+    int envmap_registration_sequence;
+    bool a2c_enabled;
+    bool reflect_pipelines_attempted;
     const bsp_t *bmodel_texture_bsp;
     qhandle_t *bmodel_texture_handles;
     VkDescriptorSet *bmodel_texture_sets;
@@ -993,6 +997,8 @@ enum {
     VK_ENTITY_VERTEX_PLAYER_RIM = BIT(23),
     VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_SHIFT = 24u,
     VK_ENTITY_VERTEX_PLAYER_RIM_SLOT_MASK = 7u,
+    // Analytical underwater caustics for submerged world/alias entities (distinct from BIT(21) dotshading).
+    VK_ENTITY_VERTEX_UNDERWATER = BIT(27),
 };
 
 static inline bool VK_Entity_IsIntegratedRimlight(const entity_t *ent)
@@ -2861,6 +2867,7 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
             ov->color = overlay_color.u32;
             uint32_t ov_flags = (mesh_flags & ~(VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE |
                                                 VK_ENTITY_VERTEX_LIGHTMAP |
+                                                VK_ENTITY_VERTEX_GLOWMAP |
                                                 VK_ENTITY_VERTEX_DOTSHADING |
                                                 VK_ENTITY_VERTEX_CELSHADING)) |
                                 VK_ENTITY_VERTEX_ITEM_COLORIZE |
@@ -5357,6 +5364,17 @@ static uint32_t VK_Entity_LightingFlags(const entity_t *ent, bool fullbright)
     }
     if (ent && (ent->flags & RF_WEAPONMODEL) && ent->owner_entity > 0) {
         flags |= VK_ENTITY_VERTEX_WEAPON;
+    }
+    if (vk_r_caustics && vk_r_caustics->value > 0.0f && ent &&
+        !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK | RF_FULLBRIGHT | RF_BRIGHTSKIN)) &&
+        !standalone_rim) {
+        const bsp_t *bsp = VK_World_GetBsp();
+        if (bsp && bsp->nodes) {
+            const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, ent->origin);
+            if (leaf && (leaf->contents[0] & CONTENTS_WATER)) {
+                flags |= VK_ENTITY_VERTEX_UNDERWATER;
+            }
+        }
     }
     return flags;
 }
@@ -8164,6 +8182,7 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
         ov->color = overlay_color.u32;
         uint32_t ov_flags = (flags & ~(VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE |
                                        VK_ENTITY_VERTEX_LIGHTMAP |
+                                       VK_ENTITY_VERTEX_GLOWMAP |
                                        VK_ENTITY_VERTEX_DOTSHADING |
                                        VK_ENTITY_VERTEX_CELSHADING)) |
                             VK_ENTITY_VERTEX_ITEM_COLORIZE |
@@ -8448,7 +8467,12 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     vec3_t env_cam_up = { 0.0f, 0.0f, 1.0f };
     vec3_t env_vieworg = { 0.0f, 0.0f, 0.0f };
     if (has_envmap) {
-        qhandle_t env_handle = VK_UI_RegisterImage("gfx/envmap.tga", IT_SKIN, IF_OPTIONAL | IF_TURBULENT);
+        if (vk_entity.envmap_registration_sequence != vk_entity.registration_sequence) {
+            vk_entity.envmap_image = VK_UI_RegisterImage("gfx/envmap.tga", IT_SKIN,
+                                                         IF_OPTIONAL | IF_TURBULENT);
+            vk_entity.envmap_registration_sequence = vk_entity.registration_sequence;
+        }
+        qhandle_t env_handle = vk_entity.envmap_image;
         if (env_handle) {
             env_set = VK_Entity_SetForImage(env_handle);
             float env_a = (sc && sc->envmap > 0.0f) ? sc->envmap : 0.35f;
@@ -10431,9 +10455,17 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "glTF meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "glTF model bounds");
-    float *joint_mats = (gm->num_joints > 0)
-        ? calloc((size_t)gm->num_joints * 16u, sizeof(float)) : NULL;
-    if (!meshes || !model_bounds) {
+    float *joint_mats = NULL;
+    if (gm->num_joints > 0) {
+        size_t joint_floats = 0;
+        if (!VK_Entity_ArrayBytes(gm->num_joints, 16u, &joint_floats, "glTF joint mats")) {
+            free(meshes);
+            free(model_bounds);
+            return false;
+        }
+        joint_mats = VK_Entity_CallocArray(joint_floats, sizeof(float), "glTF joint mats");
+    }
+    if (!meshes || !model_bounds || (gm->num_joints > 0 && !joint_mats)) {
         free(joint_mats);
         free(meshes);
         free(model_bounds);
@@ -10531,12 +10563,17 @@ static bool VK_Entity_LoadGLTF(vk_model_t *model, const r_gltf_model_t *gm)
             mesh->indices[i + 1u] = (uint16_t)gp->indices[i + 2u];
             mesh->indices[i + 2u] = (uint16_t)gp->indices[i + 1u];
         }
+    }
 
-        for (uint32_t f = 0; f < num_frames; f++) {
-            if (joint_mats && gm->num_joints > 0) {
-                float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
-                R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
-            }
+    for (uint32_t f = 0; f < num_frames; f++) {
+        if (joint_mats && gm->num_joints > 0) {
+            float t = (num_frames > 1) ? ((float)f / (float)(num_frames - 1)) * anim_duration : 0.0f;
+            R_Gltf_EvaluatePose(gm, 0u, t, joint_mats);
+        }
+        for (uint32_t p = 0; p < num_meshes; p++) {
+            const r_gltf_primitive_t *gp = &gm->primitives[p];
+            vk_md2_t *mesh = &meshes[p];
+            const uint32_t num_verts = gp->num_vertices;
             vec3_t mins, maxs;
             ClearBounds(mins, maxs);
             size_t base = (size_t)f * (size_t)num_verts;
@@ -10615,9 +10652,16 @@ static void VK_Entity_SubdivideMd2Mesh(vk_md2_t *mesh)
     }
 
     const float crease_deg = R_ModelSubdiv_GetCreaseDegrees();
-    const size_t total_in_verts = (size_t)mesh->num_frames * (size_t)mesh->num_vertices;
-    r_subdiv_vertex_t *in_frames = malloc(total_in_verts * sizeof(*in_frames));
-    uint32_t *in_i = malloc((size_t)mesh->num_indices * sizeof(*in_i));
+    size_t total_in_verts = 0;
+    size_t in_frames_bytes = 0;
+    size_t in_idx_bytes = 0;
+    if (!VK_Entity_ArrayBytes(mesh->num_frames, mesh->num_vertices, &total_in_verts, "subdiv frame verts") ||
+        !VK_Entity_ArrayBytes(total_in_verts, sizeof(r_subdiv_vertex_t), &in_frames_bytes, "subdiv vertex buf") ||
+        !VK_Entity_ArrayBytes(mesh->num_indices, sizeof(uint32_t), &in_idx_bytes, "subdiv index buf")) {
+        return;
+    }
+    r_subdiv_vertex_t *in_frames = malloc(in_frames_bytes);
+    uint32_t *in_i = malloc(in_idx_bytes);
     if (!in_frames || !in_i) {
         free(in_frames);
         free(in_i);
@@ -12200,11 +12244,10 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .depthBiasSlopeFactor = planar_shadow ? -1.0f : 0.0f,
         .lineWidth = 1.0f,
     };
-    const cvar_t *cv_a2c = Cvar_FindVar("r_ext_alpha_to_coverage");
     const bool enable_a2c = (!bloom_extract && !bloom_depth_sample && !reflect_opaque &&
                              ctx->scene_samples > VK_SAMPLE_COUNT_1_BIT &&
                              (cutout || opaque_alphatest) && !alpha && !celshading &&
-                             cv_a2c && cv_a2c->integer > 0);
+                             vk_entity.a2c_enabled);
     VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = (bloom_extract || bloom_depth_sample || reflect_opaque)
@@ -12367,6 +12410,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         ctx->scene_single_sample_render_pass) {
         VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        multisample.alphaToCoverageEnable = VK_FALSE;
         info.renderPass = ctx->scene_single_sample_render_pass;
         VkResult sres = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1, &info, NULL,
                                                   &single_sample_pipeline);
@@ -12399,6 +12443,12 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     return ok;
 }
 
+static void VK_Entity_RefreshA2cSetting(void)
+{
+    const cvar_t *cv_a2c = Cvar_FindVar("r_ext_alpha_to_coverage");
+    vk_entity.a2c_enabled = cv_a2c && cv_a2c->integer > 0;
+}
+
 static bool VK_Entity_CreatePipelineSpec(vk_context_t *ctx, vk_entity_blend_t blend_mode,
                                          bool depth_hack,
                                          vk_entity_stencil_t stencil_mode,
@@ -12408,6 +12458,7 @@ static bool VK_Entity_CreatePipelineSpec(vk_context_t *ctx, vk_entity_blend_t bl
                                          int shadow_filter_spec,
                                          VkPipeline *out_pipeline)
 {
+    VK_Entity_RefreshA2cSetting();
     return VK_Entity_CreatePipelineSpecCached(
         ctx, ctx->pipeline_cache, blend_mode, depth_hack, stencil_mode,
         vertex_layout, bloom_extract, bloom_depth_sample, shadow_filter_spec,
@@ -12436,6 +12487,8 @@ static bool VK_Entity_CreatePipeline(vk_context_t *ctx, vk_entity_blend_t blend_
     return VK_Entity_CreatePipelineEx(ctx, blend_mode, depth_hack, stencil_mode,
                                       vertex_layout, false, false, out_pipeline);
 }
+
+static void VK_Entity_ShutdownInternal(vk_context_t *ctx);
 
 bool VK_Entity_Init(vk_context_t *ctx)
 {
@@ -12491,7 +12544,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
     if (!vk_player_outline_width) {
         // Shared client presentation control; use the same archived value as
         // OpenGL rather than introducing a renderer-specific visual setting.
-        vk_player_outline_width = Cvar_Get("cl_player_outline_width", "2.0",
+        vk_player_outline_width = Cvar_Get("cl_player_outline_width", "2.5",
                                            CVAR_ARCHIVE);
     }
     if (!vk_md2_gpu_lerp) {
@@ -12693,7 +12746,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
     vk_entity.white_set = VK_UI_GetDescriptorSetForImage(vk_entity.white_image);
     if (!vk_entity.white_set) {
         Com_SetLastError("Vulkan entity: white descriptor unavailable");
-        VK_Entity_Shutdown(ctx);
+        VK_Entity_ShutdownInternal(ctx);
         return false;
     }
     VK_Entity_InitParticleTexture();
@@ -12708,7 +12761,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
         if (!VK_Entity_Check(vkCreateQueryPool(ctx->device, &query_info, NULL,
                                                &vk_entity.flare_query_pools[slot]),
                              "vkCreateQueryPool(flares)")) {
-            VK_Entity_Shutdown(ctx);
+            VK_Entity_ShutdownInternal(ctx);
             return false;
         }
     }
@@ -13100,6 +13153,7 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
         vk_entity.pipeline_bloom_extract_additive_depth_sample = VK_NULL_HANDLE;
     }
     vk_entity.stencil_available = false;
+    vk_entity.reflect_pipelines_attempted = false;
     vk_entity.swapchain_ready = false;
 }
 
@@ -13210,6 +13264,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
     VK_Entity_DestroySwapchainResources(ctx);
 
     const uint64_t t_pipe = R_LoadPerf_BeginStage();
+    VK_Entity_RefreshA2cSetting();
     const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
 
     if (use_parallel) {
@@ -14016,6 +14071,7 @@ void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
 
     vk_entity.shadow_spec_attempted[filter_spec] = true;
     vk_context_t *ctx = vk_entity.ctx;
+    VK_Entity_RefreshA2cSetting();
 
     const bool use_parallel = VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines);
     if (use_parallel) {
@@ -14101,11 +14157,8 @@ void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
 #endif
 }
 
-void VK_Entity_Shutdown(vk_context_t *ctx)
+static void VK_Entity_ShutdownInternal(vk_context_t *ctx)
 {
-    if (!vk_entity.initialized) {
-        return;
-    }
     if (!ctx) {
         ctx = vk_entity.ctx;
     }
@@ -14172,6 +14225,14 @@ void VK_Entity_Shutdown(vk_context_t *ctx)
 #endif
     free(vk_entity.temp_shadow_vertices);
     memset(&vk_entity, 0, sizeof(vk_entity));
+}
+
+void VK_Entity_Shutdown(vk_context_t *ctx)
+{
+    if (!vk_entity.initialized) {
+        return;
+    }
+    VK_Entity_ShutdownInternal(ctx);
 }
 
 static void VK_Entity_TouchMd2MeshImages(const vk_md2_t *md2)
@@ -14299,14 +14360,6 @@ void VK_Entity_EndRegistration(void)
             continue;
         }
         VK_Entity_FreeModel(model);
-    }
-
-    if (vk_entity.bmodel_texture_handles) {
-        for (int i = 0; i < vk_entity.bmodel_texture_count; i++) {
-            if (vk_entity.bmodel_texture_handles[i]) {
-                VK_UI_TouchImage(vk_entity.bmodel_texture_handles[i]);
-            }
-        }
     }
 
     {
@@ -14656,9 +14709,18 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             for (int i = 0; i < fd->num_entities; i++) {
                 const entity_t *e = &fd->entities[i];
                 uint64_t key;
-                const bool is_ordered_special =
-                    (e->flags & (RF_TRANSLUCENT | RF_BEAM | RF_FLARE | RF_WEAPONMODEL |
-                                 RF_DEPTHHACK | RF_SHELL_MASK | RF_RIMLIGHT | RF_OUTLINE)) != 0;
+                bool is_ordered_special =
+                    (e->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_BEAM | RF_FLARE |
+                                 RF_WEAPONMODEL | RF_DEPTHHACK | RF_SHELL_MASK |
+                                 RF_RIMLIGHT | RF_OUTLINE)) != 0;
+                if (!is_ordered_special && !(e->model & BIT(31)) &&
+                    e->model > 0 && e->model <= vk_entity.num_models) {
+                    const vk_model_t *em = &vk_entity.models[e->model - 1];
+                    if (em->type == VK_MODEL_SPRITE ||
+                        (em->type == VK_MODEL_MD2 && em->md2.script_assets != NULL)) {
+                        is_ordered_special = true;
+                    }
+                }
                 if (is_ordered_special) {
                     key = (1ULL << 62) | (uint64_t)(uint32_t)i;
                 } else if (e->model & BIT(31)) {
@@ -15814,6 +15876,9 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         bool alpha = pass != 0;
         VkPipeline bound_pipeline = VK_NULL_HANDLE;
         VkDescriptorSet last_set = VK_NULL_HANDLE;
+        bool depth_bias_set = false;
+        float last_bias_const = 0.0f;
+        float last_bias_slope = 0.0f;
 
         for (int32_t bi = head; bi >= 0; bi = next_idx[bi]) {
             const vk_batch_t *batch = &vk_entity.batches[(uint32_t)bi];
@@ -15848,6 +15913,13 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                         continue;
                     }
                     VK_Debug_RecordEntityBmodelBinding();
+                } else if (batch->first_vertex > vk_entity.bmodel_gpu_vertex_count ||
+                           batch->vertex_count >
+                               vk_entity.bmodel_gpu_vertex_count - batch->first_vertex ||
+                           batch->first_instance >= vk_entity.bmodel_instance_count ||
+                           batch->instance_count >
+                               vk_entity.bmodel_instance_count - batch->first_instance) {
+                    continue;
                 }
                 dynamic_buffers_bound = false;
                 bmodel_buffers_bound = true;
@@ -16040,11 +16112,16 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 last_set = VK_NULL_HANDLE;
             }
             if (batch->gpu_bmodel) {
-                if (vk_zfix && vk_zfix->integer) {
-                    const float bias_const = -1.0f - (float)(batch->first_instance & 3u) * 0.5f;
-                    vkCmdSetDepthBias(cmd, bias_const, 0.0f, -1.0f);
-                } else {
-                    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+                const bool zfix_on = vk_zfix && vk_zfix->integer;
+                const float bias_const = zfix_on
+                    ? (-1.0f - (float)(batch->first_instance & 3u) * 0.5f) : 0.0f;
+                const float bias_slope = zfix_on ? -1.0f : 0.0f;
+                if (!depth_bias_set || bias_const != last_bias_const ||
+                    bias_slope != last_bias_slope) {
+                    vkCmdSetDepthBias(cmd, bias_const, 0.0f, bias_slope);
+                    depth_bias_set = true;
+                    last_bias_const = bias_const;
+                    last_bias_slope = bias_slope;
                 }
             }
 
@@ -16244,11 +16321,17 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
             }
 
             if (pass == 0) {
+                if (using_weapon_push) {
+                    vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
+                                       VK_SHADER_STAGE_VERTEX_BIT,
+                                       0, sizeof(vk_entity.frame_push),
+                                       &vk_entity.frame_push);
+                    using_weapon_push = false;
+                }
                 VK_Entity_RecordCelShadingPass(cmd, frame, phase, true,
                                                &dynamic_buffers_bound);
-                // The helper restores the normal push constants after any
-                // weapon model replay. Reset tracked state before the later
-                // depth-hack alpha passes choose their own buffers/push.
+                // Reset tracked state before the later depth-hack alpha passes
+                // choose their own buffers/push.
                 dynamic_buffers_bound = false;
                 bmodel_buffers_bound = false;
                 particle_buffers_bound = false;
@@ -16421,6 +16504,10 @@ static bool VK_Entity_EnsureReflectPipelines(vk_context_t *ctx)
     if (!ctx || !ctx->device || !ctx->reflect_render_pass || !vk_entity.pipeline_layout) {
         return false;
     }
+    if (vk_entity.reflect_pipelines_attempted) {
+        return vk_entity.pipeline_reflect_opaque != VK_NULL_HANDLE;
+    }
+    vk_entity.reflect_pipelines_attempted = true;
     if (!vk_entity.pipeline_reflect_opaque) {
         if (!VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_REFLECT_OPAQUE, false,
                                       VK_ENTITY_STENCIL_NONE,
@@ -16551,6 +16638,13 @@ void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
                     continue;
                 }
                 bmodel_buffers_bound = true;
+            } else if (batch->first_vertex > vk_entity.bmodel_gpu_vertex_count ||
+                       batch->vertex_count >
+                           vk_entity.bmodel_gpu_vertex_count - batch->first_vertex ||
+                       batch->first_instance >= vk_entity.bmodel_instance_count ||
+                       batch->instance_count >
+                           vk_entity.bmodel_instance_count - batch->first_instance) {
+                continue;
             }
             dynamic_buffers_bound = false;
             bound_md2_model = NULL;
@@ -16813,11 +16907,11 @@ static void VK_Entity_RecordDepthHackBloomEmissionPhase(
 
 }
 
-bool VK_Entity_HasDepthHackBloomEmission(void)
+static bool VK_Entity_HasDepthHackBloomEmissionPhase(vk_entity_record_phase_t phase)
 {
     if (!vk_entity.initialized || !vk_entity.swapchain_ready ||
         !vk_entity.frame_active || !vk_entity.batch_count ||
-        !VK_Entity_HasRecordPhase(VK_ENTITY_RECORD_ALPHA_FRONT)) {
+        !VK_Entity_HasRecordPhase(phase)) {
         return false;
     }
 
@@ -16826,13 +16920,17 @@ bool VK_Entity_HasDepthHackBloomEmission(void)
         bool bloom_shell;
         bool bloom_rim;
         if (VK_Entity_BatchHasDirectBloomEmission(
-                batch, VK_ENTITY_RECORD_ALPHA_FRONT, true, &bloom_shell,
-                &bloom_rim) &&
+                batch, phase, true, &bloom_shell, &bloom_rim) &&
             VK_Entity_GetBloomPipeline(batch, bloom_shell, bloom_rim)) {
             return true;
         }
     }
     return false;
+}
+
+bool VK_Entity_HasDepthHackBloomEmission(void)
+{
+    return VK_Entity_HasDepthHackBloomEmissionPhase(VK_ENTITY_RECORD_ALPHA_FRONT);
 }
 
 bool VK_Entity_HasBloomEmission(void)
@@ -16853,7 +16951,7 @@ bool VK_Entity_HasBloomEmission(void)
             return true;
         }
     }
-    return VK_Entity_HasDepthHackBloomEmission();
+    return VK_Entity_HasDepthHackBloomEmissionPhase(VK_ENTITY_RECORD_ALL);
 }
 
 void VK_Entity_RecordDepthHackBloomEmission(VkCommandBuffer cmd,
@@ -16925,6 +17023,9 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
         lightmap_set = vk_entity.white_set;
     }
     VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!vk_entity.ctx || vk_entity.ctx->current_frame >= vk_entity.ctx->frame_count) {
+        return;
+    }
     VkDescriptorSet depth_set = vk_entity.ctx->frames[
         vk_entity.ctx->current_frame].bloom_depth_descriptor_set;
     if (!lightmap_set || !shadow_set || (sampled_depth_rim && !depth_set)) {

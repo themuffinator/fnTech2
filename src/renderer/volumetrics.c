@@ -64,6 +64,9 @@ typedef struct {
     vec3_t                  prev_up;
     float                   prev_tan_x;
     float                   prev_tan_y;
+    float                   prev_vol_near;
+    float                   prev_vol_far;
+    r_vol_quality_t         prev_quality;
     r_vol_local_volume_t    local_volumes[R_VOL_MAX_LOCAL_VOLUMES];
     uint32_t                local_volume_count;
     bool                    has_world_fog_override;
@@ -680,21 +683,25 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
 
     vec3_t fwd, right, up;
     AngleVectors(fd->viewangles, fwd, right, up);
-    const float fov_x = Q_clipf(fd->fov_x > 1.0f ? fd->fov_x : 90.0f, 10.0f, 170.0f);
-    const float fov_y = Q_clipf(fd->fov_y > 1.0f ? fd->fov_y : 75.0f, 10.0f, 170.0f);
+    const float raw_fov_x = (isfinite(fd->fov_x) && fd->fov_x > 1.0f) ? fd->fov_x : 90.0f;
+    const float raw_fov_y = (isfinite(fd->fov_y) && fd->fov_y > 1.0f) ? fd->fov_y : 75.0f;
+    const float fov_x = Q_clipf(raw_fov_x, 10.0f, 170.0f);
+    const float fov_y = Q_clipf(raw_fov_y, 10.0f, 170.0f);
     const float tan_hx = tanf(DEG2RAD(fov_x * 0.5f));
     const float tan_hy = tanf(DEG2RAD(fov_y * 0.5f));
 
-    const float vol_near = max(scene_z_near, 4.0f);
-    const float max_dist_cvar = r_volumetric_max_distance
+    const float safe_near = isfinite(scene_z_near) ? scene_z_near : 4.0f;
+    const float safe_far = isfinite(scene_z_far) ? scene_z_far : 4096.0f;
+    const float vol_near = max(safe_near, 4.0f);
+    const float max_dist_cvar = (r_volumetric_max_distance && isfinite(r_volumetric_max_distance->value))
         ? Q_clipf(r_volumetric_max_distance->value, 256.0f, 8192.0f) : 2048.0f;
     const float vol_far = min(max(vol_near + 128.0f, max_dist_cvar),
-                              max(scene_z_far, 512.0f));
+                              max(safe_far, 512.0f));
     const float log_ratio = max(log2f(vol_far / vol_near), 1e-4f);
     const float log_scale = 1.0f / log_ratio;
     const float log_bias = -log2f(vol_near) * log_scale;
 
-    /* Detect teleport / huge snap so temporal history resets cleanly without smear */
+    /* Detect teleport / huge snap / frustum or quality change so temporal history resets cleanly */
     bool temporal_want = (!r_volumetric_temporal || r_volumetric_temporal->integer != 0) &&
                          (eff_mode == R_VOL_MODE_FROXELS) &&
                          (debug_mode == R_VOL_DEBUG_OFF);
@@ -702,7 +709,11 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     if (temporal_ok) {
         float move_d2 = DistanceSquared(fd->vieworg, g_vol.prev_origin);
         float fwd_dot = DotProduct(fwd, g_vol.prev_forward);
-        if (move_d2 > (192.0f * 192.0f) || fwd_dot < 0.5f) {
+        if (!isfinite(move_d2) || !isfinite(fwd_dot) ||
+            move_d2 > (192.0f * 192.0f) || fwd_dot < 0.5f ||
+            g_vol.prev_quality != quality ||
+            fabsf(g_vol.prev_vol_near - vol_near) > 0.01f ||
+            fabsf(g_vol.prev_vol_far - vol_far) > 0.5f) {
             temporal_ok = false;
         }
     }
@@ -898,6 +909,9 @@ bool R_Volumetrics_BuildFrameUniforms(const refdef_t *fd,
     VectorCopy(up, g_vol.prev_up);
     g_vol.prev_tan_x = tan_hx;
     g_vol.prev_tan_y = tan_hy;
+    g_vol.prev_vol_near = vol_near;
+    g_vol.prev_vol_far = vol_far;
+    g_vol.prev_quality = quality;
     g_vol.prev_valid = true;
 
     g_vol.telemetry.temporal_active = temporal_ok;

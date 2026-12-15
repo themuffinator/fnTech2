@@ -138,7 +138,8 @@ static void GL_DrawVignette(float frac, color_t outer, color_t inner)
 
     if (tess.numverts + 8 > TESS_MAX_VERTICES ||
         tess.numindices + 24 > TESS_MAX_INDICES ||
-        (tess.numverts && tess.texnum[TMU_TEXTURE] != TEXNUM_WHITE))
+        (tess.numverts && (tess.texnum[TMU_TEXTURE] != TEXNUM_WHITE ||
+                           tess.flags != (GLS_BLEND_BLEND | GLS_SHADE_SMOOTH))))
         GL_Flush2D();
 
     tess.texnum[TMU_TEXTURE] = TEXNUM_WHITE;
@@ -450,24 +451,43 @@ typedef struct {
 static gl_ui_geom_slot_t *gl_ui_geoms;
 static uint32_t gl_ui_geom_capacity;
 
-static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
+static int gl_ui_layer_sp;
+static bool gl_ui_scissor_offscreen;
+
+static void GL_UI_SetTargetViewport(bool offscreen)
 {
-    const int phys_h = R_PhysicalHeight();
+    if (offscreen) {
+        qglViewport(0, 0, max(r_config.width, 1), max(r_config.height, 1));
+    } else {
+        const int phys_h = R_PhysicalHeight();
+        const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+        qglViewport(r_config.crop_x, gl_crop_y, max(r_config.width, 1), max(r_config.height, 1));
+    }
+}
+
+static void GL_UI_ApplyPhysicalScissorForTarget(const clipRect_t *scissor_px, bool offscreen)
+{
+    const int target_h = offscreen ? max(r_config.height, 1) : R_PhysicalHeight();
+    const int crop_x = offscreen ? 0 : r_config.crop_x;
+    const int crop_y = offscreen ? 0 : r_config.crop_y;
+
     if (!scissor_px) {
-        if (R_CropActive()) {
-            const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
-            if (gl_ui_scissor_active || !draw.scissor) {
+        if (!offscreen && R_CropActive()) {
+            const int gl_crop_y = target_h - (crop_y + r_config.height);
+            if (gl_ui_scissor_active || !draw.scissor || gl_ui_scissor_offscreen) {
                 GL_Flush2D();
                 qglEnable(GL_SCISSOR_TEST);
-                qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+                qglScissor(crop_x, gl_crop_y, r_config.width, r_config.height);
                 draw.scissor = true;
                 gl_ui_scissor_active = false;
+                gl_ui_scissor_offscreen = false;
             }
         } else if (draw.scissor || gl_ui_scissor_active) {
             GL_Flush2D();
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
             gl_ui_scissor_active = false;
+            gl_ui_scissor_offscreen = offscreen;
         }
         return;
     }
@@ -479,6 +499,7 @@ static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
     rc.bottom = min(r_config.height, scissor_px->bottom);
 
     if (gl_ui_scissor_active && draw.scissor &&
+        gl_ui_scissor_offscreen == offscreen &&
         rc.left == gl_ui_scissor_rect.left &&
         rc.top == gl_ui_scissor_rect.top &&
         rc.right == gl_ui_scissor_rect.right &&
@@ -489,12 +510,18 @@ static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
     GL_Flush2D();
     int w = max(0, rc.right - rc.left);
     int h = max(0, rc.bottom - rc.top);
-    int y_gl = max(0, phys_h - (r_config.crop_y + rc.bottom));
+    int y_gl = max(0, target_h - (crop_y + rc.bottom));
     qglEnable(GL_SCISSOR_TEST);
-    qglScissor(r_config.crop_x + rc.left, y_gl, w, h);
+    qglScissor(crop_x + rc.left, y_gl, w, h);
     draw.scissor = true;
     gl_ui_scissor_active = true;
+    gl_ui_scissor_offscreen = offscreen;
     gl_ui_scissor_rect = rc;
+}
+
+static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
+{
+    GL_UI_ApplyPhysicalScissorForTarget(scissor_px, gl_ui_layer_sp > 0);
 }
 
 static inline glStateBits_t GL_UI_BlendBits(r_ui_blend_t blend)
@@ -971,7 +998,8 @@ void GL_R_UI_DrawRoundedRectSDF(const r_ui_sdf_panel_t *panel,
     if (!GL_UI_EnsureSdfProgram()) {
         color_t fill_col = COLOR_U32(panel->fill_rgba);
         GL_StretchPic_(panel->x, panel->y, panel->w, panel->h,
-                       0.0f, 0.0f, 1.0f, 1.0f, fill_col, TEXNUM_WHITE, 0);
+                       0.0f, 0.0f, 1.0f, 1.0f, fill_col, TEXNUM_WHITE,
+                       (fill_col.a < 255) ? IF_TRANSPARENT : 0);
         return;
     }
 
@@ -1086,11 +1114,13 @@ uint32_t GL_R_UI_PushLayer(const clipRect_t *scissor_px)
     slot->active = true;
     gl_ui_layer_stack[gl_ui_layer_sp++] = slot_idx;
     qglBindFramebuffer(GL_FRAMEBUFFER, slot->fbo);
-    GL_UI_ApplyPhysicalScissor(NULL);
+    GL_UI_SetTargetViewport(true);
+    GL_UI_ApplyPhysicalScissorForTarget(NULL, true);
     qglClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     qglClear(GL_COLOR_BUFFER_BIT);
+    qglClearColor(Vector4Unpack(gl_static.clearcolor));
     if (scissor_px)
-        GL_UI_ApplyPhysicalScissor(scissor_px);
+        GL_UI_ApplyPhysicalScissorForTarget(scissor_px, true);
 
     return slot_idx + 1u;
 }
@@ -1115,9 +1145,11 @@ void GL_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
         dst_fbo = gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 2]].fbo;
     }
 
+    const bool dst_offscreen = (dst_fbo != (GLuint)gl_ui_layer_base_fbo);
     qglBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    GL_UI_SetTargetViewport(dst_offscreen);
     GL_R_SetScale(1.0f);
-    GL_UI_ApplyPhysicalScissor(scissor_px);
+    GL_UI_ApplyPhysicalScissorForTarget(scissor_px, dst_offscreen);
 
     float op = Q_clipf(opacity, 0.0f, 1.0f);
     uint8_t a8 = (uint8_t)(op * 255.0f + 0.5f);
@@ -1161,7 +1193,10 @@ void GL_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
     GLuint restore = (gl_ui_layer_sp > 0)
         ? gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 1]].fbo
         : (GLuint)gl_ui_layer_base_fbo;
+    const bool restore_offscreen = (gl_ui_layer_sp > 0);
     qglBindFramebuffer(GL_FRAMEBUFFER, restore);
+    GL_UI_SetTargetViewport(restore_offscreen);
+    GL_UI_ApplyPhysicalScissorForTarget(NULL, restore_offscreen);
 }
 
 void GL_R_UI_PopLayer(void)
@@ -1177,7 +1212,10 @@ void GL_R_UI_PopLayer(void)
     GLuint restore = (gl_ui_layer_sp > 0)
         ? gl_ui_layers[gl_ui_layer_stack[gl_ui_layer_sp - 1]].fbo
         : (GLuint)gl_ui_layer_base_fbo;
+    const bool restore_offscreen = (gl_ui_layer_sp > 0);
     qglBindFramebuffer(GL_FRAMEBUFFER, restore);
+    GL_UI_SetTargetViewport(restore_offscreen);
+    GL_UI_ApplyPhysicalScissorForTarget(NULL, restore_offscreen);
 }
 
 #define DIV64 (1.0f / 64.0f)

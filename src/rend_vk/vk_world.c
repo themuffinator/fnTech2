@@ -279,6 +279,8 @@ typedef struct {
     /* REND-06: Single-bounce planar reflection state (zero cost when inactive). */
     bool has_reflect_faces;
     bool has_portal_faces;
+    int *reflect_faces;
+    int num_reflect_faces;
     bool reflect_active;
     bool reflect_is_mirror;
     VkExtent2D reflect_extent;
@@ -5039,6 +5041,12 @@ static void VK_World_FreeBSP(void)
 {
     VK_World_ClearWorldFaceMask();
 
+    free(vk_world.reflect_faces);
+    vk_world.reflect_faces = NULL;
+    vk_world.num_reflect_faces = 0;
+    vk_world.has_reflect_faces = false;
+    vk_world.has_portal_faces = false;
+
     if (vk_world.bsp) {
         BSP_Free(vk_world.bsp);
         vk_world.bsp = NULL;
@@ -6563,15 +6571,57 @@ void VK_World_BeginRegistration(const char *map)
     R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
     vk_world.has_portal_faces = false;
-    for (int f = 0; f < loaded->numfaces; ++f) {
-        const mface_t *face = &loaded->faces[f];
-        const kmq2_skin_script_t *fsc = (face->texinfo && face->texinfo->kmq2_script)
-            ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
-        if (face->texinfo && (Q_stristr(face->texinfo->name, "mirror") ||
-                              Q_stristr(face->texinfo->name, "reflect") ||
-                              (fsc && fsc->mirror))) {
-            vk_world.has_reflect_faces = true;
-            break;
+    {
+        int cand_count = 0;
+        for (int f = 0; f < loaded->numfaces; ++f) {
+            const mface_t *face = &loaded->faces[f];
+            if (!face->plane || !face->texinfo || face->numsurfedges < 3)
+                continue;
+            const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+                ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+            const char *tname = face->texinfo->name;
+            const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+            const bool is_mirror = Q_stristr(tname, "mirror") ||
+                                   Q_stristr(tname, "reflect") ||
+                                   (fsc && fsc->mirror);
+            const bool is_portal = (fsc && (fsc->portal || fsc->camera_target[0])) ||
+                                   (fmat && (fmat->portal || fmat->camera_target[0])) ||
+                                   Q_stristr(tname, "portal") != NULL ||
+                                   Q_stristr(tname, "camera") != NULL ||
+                                   Q_stristr(tname, "monitor") != NULL;
+            const bool is_water = (face->texinfo->draw_flags & SURF_WARP) != 0;
+            if (is_mirror)
+                vk_world.has_reflect_faces = true;
+            if (is_portal)
+                vk_world.has_portal_faces = true;
+            if (is_mirror || is_portal || is_water)
+                cand_count++;
+        }
+        if (cand_count > 0) {
+            vk_world.reflect_faces = malloc((size_t)cand_count * sizeof(int));
+            if (vk_world.reflect_faces) {
+                int out_idx = 0;
+                for (int f = 0; f < loaded->numfaces; ++f) {
+                    const mface_t *face = &loaded->faces[f];
+                    if (!face->plane || !face->texinfo || face->numsurfedges < 3)
+                        continue;
+                    const kmq2_skin_script_t *fsc = face->texinfo->kmq2_script
+                        ? (const kmq2_skin_script_t *)face->texinfo->kmq2_script : NULL;
+                    const char *tname = face->texinfo->name;
+                    const r_material_t *fmat = tname[0] ? R_Material_FindByName(tname, IT_WALL) : NULL;
+                    const bool is_cand = (face->texinfo->draw_flags & SURF_WARP) != 0 ||
+                                         (fsc && (fsc->mirror || fsc->portal || fsc->camera_target[0])) ||
+                                         (fmat && (fmat->portal || fmat->camera_target[0])) ||
+                                         Q_stristr(tname, "mirror") != NULL ||
+                                         Q_stristr(tname, "reflect") != NULL ||
+                                         Q_stristr(tname, "portal") != NULL ||
+                                         Q_stristr(tname, "camera") != NULL ||
+                                         Q_stristr(tname, "monitor") != NULL;
+                    if (is_cand && out_idx < cand_count)
+                        vk_world.reflect_faces[out_idx++] = f;
+                }
+                vk_world.num_reflect_faces = out_idx;
+            }
         }
     }
     if (!VK_World_BuildWorldFaceMask(vk_world.bsp)) {
@@ -8021,7 +8071,9 @@ void VK_World_RenderFrame(const refdef_t *fd) {
       }
     }
     r_portal_desc_t pdesc = { 0 };
-    for (int i = 0; i < bsp->numfaces; ++i) {
+    const int scan_count = vk_world.reflect_faces ? vk_world.num_reflect_faces : bsp->numfaces;
+    for (int ri = 0; ri < scan_count; ++ri) {
+      const int i = vk_world.reflect_faces ? vk_world.reflect_faces[ri] : ri;
       const mface_t *face = &bsp->faces[i];
       if (!face->plane || !face->texinfo || face->numsurfedges < 3)
         continue;
@@ -8403,6 +8455,14 @@ void VK_World_RenderFrame(const refdef_t *fd) {
                              fd, 1.0f, target_w, target_h,
                              0, 0, target_w, target_h, false,
                              depth_ok, zfar_liq, &liq_u);
+      /* Non-linear swapchain scene copy extracts only the active 4:3 crop rect
+       * into liquid_scene_image; pass crop origin so gl_FragCoord.xy aligns. */
+      if (!VK_IsLinearPipeline() && R_CropActive() && vk_world.ctx) {
+        const int32_t max_cx = max(0, (int32_t)vk_world.ctx->swapchain.extent.width - target_w);
+        const int32_t max_cy = max(0, (int32_t)vk_world.ctx->swapchain.extent.height - target_h);
+        liq_u.view_right[3] = (float)max(0, min(r_config.crop_x, max_cx));
+        liq_u.view_up[3] = (float)max(0, min(r_config.crop_y, max_cy));
+      }
       VK_Shadow_SetLiquidParams(&liq_u);
     }
   }

@@ -1958,7 +1958,7 @@ void main() {
         if (in_refraction_enabled != 0u && liquid_wave.y > 0.0) {
             did_refract = true;
             vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
-            vec2 base_tc = clamp(gl_FragCoord.xy * inv_sz,
+            vec2 base_tc = clamp((gl_FragCoord.xy - vec2(liquid_view_right.w, liquid_view_up.w)) * inv_sz,
                                  liquid_bounds.xy, liquid_bounds.zw);
             float z_near = max(depth_fade_params.y, 0.5);
             float z_far = max(liquid_flags.z, z_near + 16.0);

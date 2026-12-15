@@ -2451,9 +2451,12 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
     baseframe_joint_t base_skeleton[MD5_MAX_JOINTS];
     md5_model_t *mdl;
     int i, j, k;
+    uint8_t *volatile split_vcat = NULL;
 
-    if (setjmp(md5_jmpbuf))
+    if (setjmp(md5_jmpbuf)) {
+        free(split_vcat);
         return false;
+    }
 
     com_linenum = 1;
 
@@ -2721,6 +2724,7 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
         md5_mesh_t *src = &mdl->meshes[0];
         if (src->num_verts > 0 && src->num_indices >= 3 && (src->num_indices % 3) == 0) {
             uint8_t *vcat = calloc((size_t)src->num_verts, 1);
+            split_vcat = vcat;
             if (vcat) {
                 for (uint32_t vi = 0; vi < src->num_verts; vi++) {
                     const md5_vertex_t *mv = &src->vertices[vi];
@@ -2781,6 +2785,7 @@ static bool MD5_ParseMesh(model_t *model, const char *s, const char *path)
                     if (gl_static.use_gpu_lerp)
                         Z_Free(old_meshes);
                 }
+                split_vcat = NULL;
                 free(vcat);
             }
         }

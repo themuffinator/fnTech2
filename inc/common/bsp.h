@@ -114,6 +114,7 @@ typedef struct mface_s {
 
     uint32_t        hash;
     uint16_t        numsurfedges;
+    uint8_t         liquid_kind;
 
     mtexinfo_t      *texinfo;
     vec3_t          lm_axis[2];
