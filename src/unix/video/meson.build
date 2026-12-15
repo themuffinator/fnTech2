@@ -77,6 +77,21 @@ if wl_fs.exists(wl_fractional_scale_xml) and wl_fs.exists(wl_viewporter_xml)
   ]
   config.set10('USE_WAYLAND_FRACTIONAL_SCALE', true)
 endif
+wl_idle_inhibit_xml = wl_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
+if wl_fs.exists(wl_idle_inhibit_xml)
+  wayland_protocols += ['unstable/idle-inhibit/idle-inhibit-unstable-v1.xml']
+  config.set10('USE_WAYLAND_IDLE_INHIBIT', true)
+endif
+wl_tearing_control_xml = wl_protocols_dir / 'staging/tearing-control/tearing-control-v1.xml'
+if wl_fs.exists(wl_tearing_control_xml)
+  wayland_protocols += ['staging/tearing-control/tearing-control-v1.xml']
+  config.set10('USE_WAYLAND_TEARING_CONTROL', true)
+endif
+wl_content_type_xml = wl_protocols_dir / 'staging/content-type/content-type-v1.xml'
+if wl_fs.exists(wl_content_type_xml)
+  wayland_protocols += ['staging/content-type/content-type-v1.xml']
+  config.set10('USE_WAYLAND_CONTENT_TYPE', true)
+endif
 wl_protocols_source = []
 wl_protocols_headers = []
 

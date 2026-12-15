@@ -440,6 +440,7 @@ const vid_driver_t vid_win32wgl = {
     .minimize = Win_Minimize,
     .update_gamma = Win_UpdateGamma,
     .update_icon = Win_UpdateIcon,
+    .set_screensaver_inhibit = Win_SetScreenSaverInhibit,
 
     .get_proc_addr = wgl_get_proc_addr,
     .swap_buffers = wgl_swap_buffers,

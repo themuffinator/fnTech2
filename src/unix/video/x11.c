@@ -152,6 +152,7 @@ typedef void (*pfnXRRFreeCrtcInfo)(x11_rr_crtc_info_t *);
 typedef Status (*pfnXRRSetCrtcConfig)(Display *, x11_rr_screen_resources_t *, x11_rr_crtc_t,
                                       Time, int, int, x11_rr_mode_t, x11_rr_rotation_t,
                                       x11_rr_output_t *, int);
+typedef void (*pfnXScreenSaverSuspend)(Display *, Bool);
 
 static struct {
     Display     *dpy;
@@ -171,6 +172,11 @@ static struct {
 
     void        *xrandr_lib;
     bool        xrandr_probed;
+    void        *xss_lib;
+    bool        xss_probed;
+    pfnXScreenSaverSuspend XScreenSaverSuspend;
+    bool        screensaver_inhibited;
+    unsigned    last_screensaver_reset_ms;
 
     struct {
         bool                        available;
@@ -214,6 +220,7 @@ static struct {
         Atom    workarea;
         Atom    current_desktop;
         Atom    motif_hints;
+        Atom    bypass_compositor;
     } atom;
 
     struct {
@@ -295,9 +302,12 @@ static bool get_native_window(vid_native_window_t *out)
 
 static void x11_rr_restore_mode(void);
 
+static void set_screensaver_inhibit(bool inhibit);
+
 static void shutdown(void)
 {
     if (x11.dpy) {
+        set_screensaver_inhibit(false);
         x11_rr_restore_mode();
 
         if (x11.ctx) {
@@ -321,6 +331,8 @@ static void shutdown(void)
     // callbacks registered by libXrandr remain mapped during display teardown.
     if (x11.xrandr_lib)
         dlclose(x11.xrandr_lib);
+    if (x11.xss_lib)
+        dlclose(x11.xss_lib);
 
     Z_Free(x11.clipboard_data);
 
@@ -600,6 +612,7 @@ static bool init(void)
     x11.atom.workarea = XA(_NET_WORKAREA);
     x11.atom.current_desktop = XA(_NET_CURRENT_DESKTOP);
     x11.atom.motif_hints = XA(_MOTIF_WM_HINTS);
+    x11.atom.bypass_compositor = XA(_NET_WM_BYPASS_COMPOSITOR);
 
     int nitems;
     Atom *list = get_prop_list(x11.root, XA(_NET_SUPPORTED), XA_ATOM, 32, &nitems);
@@ -1320,6 +1333,49 @@ static void x11_apply_motif_decorations(bool noborder)
                     PropModeReplace, (unsigned char *)&hints, 5);
 }
 
+static void x11_set_bypass_compositor(bool bypass)
+{
+    if (!x11.dpy || !x11.win || !x11.atom.bypass_compositor)
+        return;
+
+    unsigned long val = bypass ? 1UL : 0UL;
+    XChangeProperty(x11.dpy, x11.win, x11.atom.bypass_compositor, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&val, 1);
+}
+
+static void set_screensaver_inhibit(bool inhibit)
+{
+    if (!x11.dpy || Com_IsHeadless() || Com_IsWindowless())
+        inhibit = false;
+
+    if (!x11.xss_probed && inhibit) {
+        x11.xss_probed = true;
+        x11.xss_lib = dlopen("libXss.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (x11.xss_lib) {
+            x11.XScreenSaverSuspend = (pfnXScreenSaverSuspend)dlsym(x11.xss_lib, "XScreenSaverSuspend");
+        }
+    }
+
+    if (inhibit) {
+        if (!x11.screensaver_inhibited) {
+            if (x11.XScreenSaverSuspend) {
+                x11.XScreenSaverSuspend(x11.dpy, True);
+            } else {
+                XResetScreenSaver(x11.dpy);
+                x11.last_screensaver_reset_ms = Sys_Milliseconds();
+            }
+            XFlush(x11.dpy);
+            x11.screensaver_inhibited = true;
+        }
+    } else if (x11.screensaver_inhibited) {
+        if (x11.XScreenSaverSuspend) {
+            x11.XScreenSaverSuspend(x11.dpy, False);
+            XFlush(x11.dpy);
+        }
+        x11.screensaver_inhibited = false;
+    }
+}
+
 static void x11_ensure_window_on_screen(void)
 {
     if (!x11.dpy || !x11.win || !x11.mapped || Com_IsWindowless() ||
@@ -1450,6 +1506,7 @@ static void set_mode(void)
     }
 
     x11_apply_motif_decorations(!want_fs && noborder);
+    x11_set_bypass_compositor(want_fs);
 
     int wm_mon_idx = -1;
     if (want_fs) {
@@ -1673,6 +1730,16 @@ static void configure_event(XConfigureEvent *event)
     if (!(x11.flags & QVF_FULLSCREEN) && !vid_fullscreen->integer &&
         !x11.maximized && !x11.hidden) {
         VID_SetGeometry(&x11.rc);
+        vid_display_info_t displays[VID_MAX_DISPLAYS];
+        int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+        if (display_count > 1) {
+            int rx = x11.rc.x, ry = x11.rc.y;
+            x11_get_client_root_origin(&rx, &ry);
+            vid_window_bounds_t rect = { rx, ry, max(x11.rc.width, 1), max(x11.rc.height, 1) };
+            int idx = VID_SelectDisplayForRect(rect, displays, display_count, -1);
+            if (idx >= 0)
+                VID_SyncDisplayIndexFromWindow(idx);
+        }
     }
 
     if (!x11.configured) {
@@ -1790,6 +1857,7 @@ static void property_event(XPropertyEvent *event)
         x11.flags &= ~QVF_FULLSCREEN;
 
     if (was_fs != fs) {
+        x11_set_bypass_compositor(fs);
         if (!fs) {
             x11_rr_restore_mode();
             x11.rr.exclusive_suspended = false;
@@ -1845,9 +1913,13 @@ static void focus_event(XFocusChangeEvent *event)
             return;
         if (x11.rr.active_mode_switch) {
             vid_display_info_t displays[VID_MAX_DISPLAYS];
-            if (get_displays(displays, VID_MAX_DISPLAYS) <= 1) {
+            int count = get_displays(displays, VID_MAX_DISPLAYS);
+            int policy = r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1;
+            if (VID_ShouldMinimizeOnFocusLoss(policy, count, true)) {
                 x11_rr_restore_mode();
                 x11.rr.exclusive_suspended = true;
+                XIconifyWindow(x11.dpy, x11.win, x11.screen);
+                XFlush(x11.dpy);
             }
         }
         CL_Activate(ACT_RESTORED);
@@ -2026,6 +2098,15 @@ static void pump_events(void)
             if (event.xselectionclear.selection == XA(CLIPBOARD))
                 Z_Freep(&x11.clipboard_data);
             break;
+        }
+    }
+
+    if (x11.screensaver_inhibited && !x11.XScreenSaverSuspend) {
+        unsigned now = Sys_Milliseconds();
+        if (now - x11.last_screensaver_reset_ms >= 30000u) {
+            XResetScreenSaver(x11.dpy);
+            XFlush(x11.dpy);
+            x11.last_screensaver_reset_ms = now;
         }
     }
 }
@@ -2274,6 +2355,7 @@ const vid_driver_t vid_x11 = {
     .get_dpi_scale = get_dpi_scale,
     .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
+    .set_screensaver_inhibit = set_screensaver_inhibit,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

@@ -328,3 +328,159 @@ def test_core06_display_ux_vulkan_dpi_linux_and_launcher_contracts() -> None:
     assert '"vid_fullscreen"' in l_launch_cpp
     assert '"r_noborder"' in l_launch_cpp
     assert "EnumerateLauncherDisplays(" in l_app_cpp
+
+
+def test_core07_sleep_inhibit_linux_hints_vulkan_maint1_classic_parity_and_launcher_contracts() -> None:
+    # 1. Shared policy & screensaver / focus-loss / display cycling / geometry persistence
+    video_h = _read("inc/client/video.h")
+    vid_policy_c = _read("src/client/vid_policy.c")
+    refresh_c = _read("src/client/refresh.c")
+    client_main = _read("src/client/main.c")
+
+    for tok in (
+        "set_screensaver_inhibit",
+        "set_minimize_on_focus_loss",
+        "r_inhibitScreenSaver",
+        "r_minimizeOnFocusLoss",
+        "VID_ShouldInhibitScreenSaver(",
+        "VID_ShouldMinimizeOnFocusLoss(",
+        "VID_NextDisplayIndex(",
+        "VID_FormatWindowGeometry(",
+        "VID_UpdatePowerAndFocusPolicies(",
+        "VID_SyncDisplayIndexFromWindow(",
+    ):
+        assert tok in video_h, f"Missing {tok} in inc/client/video.h"
+
+    for tok in (
+        "VID_ShouldInhibitScreenSaver(",
+        "VID_ShouldMinimizeOnFocusLoss(",
+        "VID_NextDisplayIndex(",
+        "VID_FormatWindowGeometry(",
+    ):
+        assert tok in vid_policy_c, f"Missing {tok} in src/client/vid_policy.c"
+
+    for tok in (
+        'Cvar_Get("r_inhibitScreenSaver"',
+        'Cvar_Get("r_minimizeOnFocusLoss"',
+        'Cmd_AddCommand("vid_nextDisplay"',
+        "VID_UpdatePowerAndFocusPolicies(",
+        "VID_SyncDisplayIndexFromWindow(",
+        "R_OnDisplayTopologyChanged(",
+    ):
+        assert tok in refresh_c, f"Missing {tok} in src/client/refresh.c"
+    assert "VID_UpdatePowerAndFocusPolicies(" in client_main
+
+    # 2. Win32 & SDL3 power/focus/sync integration
+    win_c = _read("src/windows/client.c")
+    wgl_c = _read("src/windows/wgl.c")
+    egl_c = _read("src/windows/egl.c")
+    sdl_c = _read("src/unix/video/sdl.c")
+
+    for tok in (
+        "SetThreadExecutionState(",
+        "ES_DISPLAY_REQUIRED",
+        "Win_SetScreenSaverInhibit(",
+        "VID_ShouldInhibitScreenSaver(",
+        "VID_ShouldMinimizeOnFocusLoss(",
+        "VID_SyncDisplayIndexFromWindow(",
+    ):
+        assert tok in win_c, f"Missing {tok} in src/windows/client.c"
+    assert ".set_screensaver_inhibit = Win_SetScreenSaverInhibit" in wgl_c
+    assert ".set_screensaver_inhibit = Win_SetScreenSaverInhibit" in egl_c
+
+    for tok in (
+        "SDL_DisableScreenSaver(",
+        "SDL_EnableScreenSaver(",
+        "SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS",
+        "VID_SyncDisplayIndexFromWindow(",
+        ".set_screensaver_inhibit = set_screensaver_inhibit",
+        ".set_minimize_on_focus_loss = set_minimize_on_focus_loss",
+    ):
+        assert tok in sdl_c, f"Missing {tok} in src/unix/video/sdl.c"
+
+    # 3. Linux native Wayland & X11 hints and idle inhibition
+    unix_vid_meson = _read("src/unix/video/meson.build")
+    wl_c = _read("src/unix/video/wayland.c")
+    x11_c = _read("src/unix/video/x11.c")
+
+    for tok in (
+        "USE_WAYLAND_IDLE_INHIBIT",
+        "USE_WAYLAND_TEARING_CONTROL",
+        "USE_WAYLAND_CONTENT_TYPE",
+    ):
+        assert tok in unix_vid_meson and tok in wl_c, f"Missing {tok} in Wayland build/source"
+    for tok in (
+        "zwp_idle_inhibit_manager_v1",
+        "wp_tearing_control_manager_v1",
+        "WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC",
+        "wp_content_type_manager_v1",
+        "WP_CONTENT_TYPE_V1_TYPE_GAME",
+        ".set_screensaver_inhibit = set_screensaver_inhibit",
+    ):
+        assert tok in wl_c, f"Missing {tok} in src/unix/video/wayland.c"
+
+    for tok in (
+        "_NET_WM_BYPASS_COMPOSITOR",
+        "libXss.so.1",
+        "XScreenSaverSuspend",
+        "XResetScreenSaver(",
+        "VID_ShouldMinimizeOnFocusLoss(",
+        "VID_SyncDisplayIndexFromWindow(",
+        ".set_screensaver_inhibit = set_screensaver_inhibit",
+    ):
+        assert tok in x11_c, f"Missing {tok} in src/unix/video/x11.c"
+
+    # 4. Vulkan swapchain_maintenance1, present_wait, and cross-monitor HDR re-evaluation
+    vk_h = _read("src/rend_vk/vk_local.h")
+    vk_main = _read("src/rend_vk/vk_main.c")
+    rend_h = _read("inc/renderer/renderer_backend.h")
+    rend_c = _read("src/renderer/renderer.c")
+
+    assert "OnDisplayTopologyChanged" in rend_h and "R_OnDisplayTopologyChanged(" in rend_c
+    for tok in (
+        "VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME",
+        "VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME",
+        "VK_KHR_PRESENT_WAIT_EXTENSION_NAME",
+        "VK_KHR_PRESENT_ID_EXTENSION_NAME",
+        "r_vk_present_wait",
+        "VkSwapchainPresentModeInfoEXT",
+        "VK_R_OnDisplayTopologyChanged",
+    ):
+        assert tok in vk_main, f"Missing {tok} in src/rend_vk/vk_main.c"
+    assert "swapchain_maintenance1_supported" in vk_h and "present_wait_supported" in vk_h
+
+    # 5. Classic UI parity (grayed dependencies + 15s Keep-or-Revert overlay) & Modern rows
+    q2pro_menu = _read("src/client/ui/q2pro.menu")
+    menu_c = _read("src/client/ui/menu.c")
+    ui_c = _read("src/client/ui/ui.c")
+    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    cvars_md = _read("docs/CVARS.md")
+
+    assert 'toggle "keep screen awake" r_inhibitScreenSaver' in q2pro_menu
+    assert 'pairs "focus minimize" r_minimizeOnFocusLoss' in q2pro_menu
+    assert "Menu_UpdateDisplayDependencies(" in menu_c
+    assert "ClassicDisplay_CaptureSnapshot(" in menu_c
+    assert "UI_DrawClassicDisplayConfirm(" in ui_c
+    assert '"r_inhibitScreenSaver"' in rml_cpp
+    assert '"r_minimizeOnFocusLoss"' in rml_cpp
+    assert '"r_vk_present_wait"' in rml_cpp
+    for tok in ("`r_inhibitScreenSaver`", "`r_minimizeOnFocusLoss`", "`r_vk_present_wait`"):
+        assert tok in cvars_md, f"Missing {tok} in docs/CVARS.md"
+
+    # 6. Launcher hotplug, DPI/HDR labels, and renderer/resolution/centerWindow overrides
+    l_settings_h = _read("src/launcher/launcher_settings.hpp")
+    l_settings_cpp = _read("src/launcher/launcher_settings.cpp")
+    l_launch_cpp = _read("src/launcher/launcher_launch.cpp")
+    l_app_cpp = _read("src/launcher/launcher_app.cpp")
+
+    for tok in ("renderer", "resolution", "centerWindow"):
+        assert tok in l_settings_h and tok in l_settings_cpp and tok in l_launch_cpp and tok in l_app_cpp
+    for tok in ('"r_renderer"', '"vid_geometry"', '"r_centerWindow"'):
+        assert tok in l_launch_cpp, f"Missing {tok} in src/launcher/launcher_launch.cpp"
+    for tok in (
+        "SDL_EVENT_DISPLAY_ADDED",
+        "SDL_EVENT_DISPLAY_REMOVED",
+        "SDL_GetDisplayContentScale(",
+        "SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN",
+    ):
+        assert tok in l_app_cpp, f"Missing {tok} in src/launcher/launcher_app.cpp"

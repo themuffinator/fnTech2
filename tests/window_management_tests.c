@@ -322,6 +322,51 @@ static int test_dpi_centering_and_unfocused_cap(void)
     return 0;
 }
 
+static int test_screensaver_focus_loss_display_cycle_and_geometry(void)
+{
+    /* Screensaver / display sleep inhibition policy */
+    CHECK(VID_ShouldInhibitScreenSaver(1, true, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(0, true, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, false, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, true, true));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, false, true));
+
+    /* Exclusive fullscreen focus-loss minimize policy */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(-1, 1, false)); /* windowed never auto-minimizes */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(1, 1, false));  /* even "always" only applies to exclusive */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(-1, 1, true));   /* auto + single monitor -> minimize */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(-1, 0, true));   /* unknown count treated conservatively as single */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(-1, 2, true));  /* auto + multi-monitor -> stay visible */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(0, 1, true));   /* never */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(0, 2, true));   /* never */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(1, 1, true));    /* always */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(1, 2, true));    /* always even on multi-monitor */
+
+    /* Monitor cycling helper */
+    CHECK(VID_NextDisplayIndex(0, 0) == 0);
+    CHECK(VID_NextDisplayIndex(0, 1) == 0);
+    CHECK(VID_NextDisplayIndex(0, 3) == 1);
+    CHECK(VID_NextDisplayIndex(1, 3) == 2);
+    CHECK(VID_NextDisplayIndex(2, 3) == 0);
+    CHECK(VID_NextDisplayIndex(-5, 3) == 0);
+    CHECK(VID_NextDisplayIndex(99, 3) == 0);
+
+    /* Window geometry formatting with and without persisted +X+Y */
+    char buf[64];
+    CHECK(VID_FormatWindowGeometry(1280, 720, true, 100, 50, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1280x720+100+50"));
+    CHECK(VID_FormatWindowGeometry(1920, 1080, true, -1600, -40, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1920x1080-1600-40"));
+    CHECK(VID_FormatWindowGeometry(1600, 900, false, 100, 50, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1600x900"));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, true, 0, 0, NULL, sizeof(buf)));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, true, 0, 0, buf, 0));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, false, 0, 0, buf, 4)); /* too small */
+    CHECK(!VID_FormatWindowGeometry(0, 720, false, 0, 0, buf, sizeof(buf)));
+
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -332,6 +377,7 @@ int main(void)
     failures += test_fullscreen_policy();
     failures += test_resize_scheduler();
     failures += test_dpi_centering_and_unfocused_cap();
+    failures += test_screensaver_focus_loss_display_cycle_and_geometry();
 
     if (failures) {
         fprintf(stderr, "window_management_tests: %d failure(s)\n", failures);

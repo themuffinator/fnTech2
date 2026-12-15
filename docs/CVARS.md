@@ -29,10 +29,13 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | --- | --- | --- | --- |
 | `r_renderer` | `"opengl"` | All | Active renderer backend (`opengl` or `vulkan`). |
 | `vid_fullscreen` | `0` | All | `0` windowed, `1` borderless fullscreen, `>=2` exclusive mode index. |
-| `vid_display` | `0` | All | Target monitor index (`0` = primary; run `vid_displays` to list displays and work areas). |
+| `vid_display` | `0` | All | Target monitor index (`0` = primary; `vid_displays` lists monitors, DPI scale, and policies; `vid_nextDisplay` cycles to the next monitor). |
 | `r_noborder` | `0` | All | Borderless windowed mode (`1` removes frame/title bar; Alt+drag to move, snaps to monitor edges on Win32; synced with `win_noborder`). |
-| `r_centerWindow` | `0` | All | Center windowed client area inside target monitor's usable work area (`1` centers accounting for title bar/frame insets). |
+| `r_centerWindow` | `0` | All | Center windowed client area inside target monitor's usable work area (`0` persists exact `+X+Y` window placement in `vid_geometry`; `1` centers accounting for title bar/frame insets). |
 | `r_displayRefresh` | `0` | All | Explicit exclusive fullscreen refresh rate override in Hz (`0` keeps mode or desktop refresh rate). |
+| `r_inhibitScreenSaver` | `1` | All | Prevent OS screensaver and display sleep while the window is active and focused (`0` disables inhibition; automatically released on blur, minimize, or shutdown across Win32, SDL3, X11, and Wayland). |
+| `r_minimizeOnFocusLoss` | `-1` | All | Exclusive fullscreen focus-loss policy (`-1` auto: minimize on single-monitor setups only and keep visible on multi-monitor setups; `0` never minimize; `1` always minimize). |
+| `r_vk_present_wait` | `0` | All (Vulkan) | Opt-in low-latency frame pacing via `VK_KHR_present_wait` / `VK_KHR_present_id` when supported by the Vulkan driver (bounded by a 250 ms safety timeout; `gfxinfo` reports support and dynamic `maint1` present-mode switching). |
 | `cl_maxfps_unfocused` | `60` | All | Frame rate cap in Hz while unfocused in-game (`0` disables unfocused cap; menus/disconnected remain capped at 60 FPS). |
 | `r_crop_43` / `r_pillarbox` | `0` | All | Opt-in centered 4:3 pillarbox/letterbox viewport with black bars. |
 | `r_pixel_aspect` | `1.0` | All | Opt-in pixel aspect ratio (`0.5`–`2.0`; set `1.2` for authentic DOS 320x200 / 640x400 on 4:3 CRTs). |

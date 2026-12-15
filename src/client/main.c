@@ -825,6 +825,7 @@ void CL_ClearState(void)
         cls.state = ca_connected;
         CL_CheckForPause();
         CL_UpdateFrameTimes();
+        VID_UpdatePowerAndFocusPolicies();
     }
 
     // unprotect game cvar
@@ -3352,6 +3353,7 @@ void CL_Activate(active_t active)
         S_Activate();
         CL_CheckForPause();
         CL_UpdateFrameTimes();
+        VID_UpdatePowerAndFocusPolicies();
     }
 }
 

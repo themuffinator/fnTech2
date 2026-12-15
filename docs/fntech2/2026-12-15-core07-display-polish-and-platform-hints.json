@@ -1,0 +1,126 @@
+{
+  "record": "2026-12-15-core07-display-polish-and-platform-hints",
+  "record_date": "2026-12-15",
+  "roadmap_tasks_closed": [
+    "CORE-07"
+  ],
+  "verdict": "PASS",
+  "automated_tests": [
+    {
+      "platform": "windows-x64",
+      "build_dir": "meson/build/win64-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "core_features_tests",
+        "launcher_core_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "linux-x64-wsl2",
+      "build_dir": "/tmp/core07-linux64",
+      "wayland_fractional_scale": true,
+      "wayland_idle_inhibit": true,
+      "wayland_tearing_control": true,
+      "wayland_content_type": true,
+      "x11_bypass_compositor": true,
+      "vulkan": true,
+      "modified_c_werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "python-contracts",
+      "suites": [
+        "window_management_source_tests.py",
+        "roadmap_contract_tests.py",
+        "docs_links_tests.py",
+        "generate_docs_tests.py"
+      ],
+      "result": "PASS"
+    }
+  ],
+  "live_probes": {
+    "win64_classic_video_gl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "dpi_scale": 1.5,
+      "sleep_inhibit": 1,
+      "focus_minimize": "auto",
+      "screenshot_bytes": 22822
+    },
+    "win64_classic_confirm_overlay_gl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "reverted_refresh_hz": 90,
+      "screenshot_bytes": 15172
+    },
+    "win64_vulkan_maint1_and_present_wait": {
+      "rc": 0,
+      "profile": "q2re",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "maint1": 1,
+      "compat_modes": 3,
+      "present_mode_sequence": [2, 0, 2],
+      "present_wait_supported": true,
+      "present_wait_enabled_verified": true,
+      "screenshot_bytes": 91981
+    },
+    "win64_sdl3_live_policy": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "sdl",
+      "sdl_version": "3.4.22",
+      "persisted_geometry": "1280x720+11+45",
+      "policy_transitions": [
+        "sleep_inhibit=1,focus_minimize=auto",
+        "sleep_inhibit=0,focus_minimize=never",
+        "sleep_inhibit=1,focus_minimize=always"
+      ]
+    },
+    "win32_q2_gl": {
+      "rc": 0,
+      "profile": "q2",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "dpi_scale": 1.5,
+      "sleep_inhibit": 1,
+      "focus_minimize": "auto"
+    },
+    "launcher_edit_dialog": {
+      "rc": 0,
+      "tool": "fntech2-launcher",
+      "preview": "edit",
+      "display_mode": 0,
+      "display_index": 0,
+      "noborder": 1,
+      "renderer": "vulkan",
+      "resolution": "1920x1080",
+      "center_window": 1,
+      "screenshot_bytes": 140200
+    }
+  }
+}

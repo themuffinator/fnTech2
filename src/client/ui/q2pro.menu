@@ -88,6 +88,8 @@ begin video
     pairs "window icon" cl_gameIcon fnTech2 0 "Game Remake" 1 "Install Icon" 2
     toggle "pause on unfocus" cl_pause_on_unfocus
     pairs "unfocused fps cap" cl_maxfps_unfocused Unlimited 0 "15 FPS" 15 "30 FPS" 30 "60 FPS" 60 "120 FPS" 120
+    toggle "keep screen awake" r_inhibitScreenSaver
+    pairs "focus minimize" r_minimizeOnFocusLoss Auto -1 Never 0 Always 1
     pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
     toggle "classic map fixes" sv_map_fixes
     range "texture quality" gl_picmip 3 0 -1

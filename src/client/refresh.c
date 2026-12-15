@@ -39,6 +39,8 @@ cvar_t      *r_noFastRestart;
 cvar_t      *r_noborder;
 cvar_t      *r_displayRefresh;
 cvar_t      *r_centerWindow;
+cvar_t      *r_inhibitScreenSaver;
+cvar_t      *r_minimizeOnFocusLoss;
 
 const vid_driver_t  *vid;
 
@@ -272,6 +274,51 @@ void VID_NotifyDisplayTopologyChanged(void)
     }
 
     VID_RefreshModelistForDisplay();
+    VID_UpdatePowerAndFocusPolicies();
+    R_OnDisplayTopologyChanged();
+    UI_OnDisplaysChanged();
+}
+
+void VID_UpdatePowerAndFocusPolicies(void)
+{
+    if (!cls.ref_initialized || !vid)
+        return;
+
+    if (vid->set_screensaver_inhibit) {
+        bool focused = (cls.active == ACT_ACTIVATED) && !Com_IsHeadless();
+        bool minimized = (cls.active == ACT_MINIMIZED);
+        int enabled = r_inhibitScreenSaver ? r_inhibitScreenSaver->integer : 1;
+        vid->set_screensaver_inhibit(
+            VID_ShouldInhibitScreenSaver(enabled, focused, minimized));
+    }
+
+    if (vid->set_minimize_on_focus_loss) {
+        vid_display_info_t displays[VID_MAX_DISPLAYS];
+        int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+        int policy = r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1;
+        vid->set_minimize_on_focus_loss(
+            VID_ShouldMinimizeOnFocusLoss(policy, count, true));
+    }
+}
+
+void VID_SyncDisplayIndexFromWindow(int display_index)
+{
+    if (!cls.ref_initialized || !vid_display)
+        return;
+    if (display_index < 0 || display_index >= VID_MAX_DISPLAYS)
+        return;
+    if (vid_display->integer == display_index)
+        return;
+
+    char buf[16];
+    Q_snprintf(buf, sizeof(buf), "%d", display_index);
+    xchanged_t saved = vid_display->changed;
+    vid_display->changed = NULL;
+    Cvar_SetByVar(vid_display, buf, FROM_CODE);
+    vid_display->changed = saved;
+
+    VID_RefreshModelistForDisplay();
+    R_OnDisplayTopologyChanged();
     UI_OnDisplaysChanged();
 }
 
@@ -298,6 +345,7 @@ bool VID_TryFastRestart(void)
         Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
 
     VID_UpdateIcon();
+    VID_UpdatePowerAndFocusPolicies();
     mode_changed = 0;
     vid_display_move_pending = false;
 
@@ -321,12 +369,34 @@ static void VID_Minimize_f(void)
     vid->minimize();
 }
 
+static void VID_NextDisplay_f(void)
+{
+    if (Com_IsHeadless() || !cls.ref_initialized || !vid_display)
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count <= 1) {
+        Com_Printf("vid_nextDisplay: only 1 display detected.\n");
+        return;
+    }
+
+    int cur = VID_GetDisplayIndex();
+    int next = VID_NextDisplayIndex(cur, count);
+    Com_Printf("Switching target display: %d -> %d (%s).\n",
+               cur, next, displays[next].name[0] ? displays[next].name : "Display");
+    Cvar_SetInteger(vid_display, next, FROM_CONSOLE);
+}
+
 static void VID_Displays_f(void)
 {
     vid_display_info_t displays[VID_MAX_DISPLAYS];
     int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
-    Com_Printf("Detected %d display(s) (active vid_display=%d):\n",
-               count, VID_GetDisplayIndex());
+    int policy = r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1;
+    const char *min_desc = policy < 0 ? "auto" : (policy > 0 ? "always" : "never");
+    Com_Printf("Detected %d display(s) (active vid_display=%d, dpi=%.2fx, sleep_inhibit=%d, focus_minimize=%s):\n",
+               count, VID_GetDisplayIndex(), (double)VID_GetDpiScaleFloat(),
+               r_inhibitScreenSaver ? r_inhibitScreenSaver->integer : 1, min_desc);
     for (int i = 0; i < count; i++) {
         const vid_display_info_t *d = &displays[i];
         if (d->refresh_rate > 0) {
@@ -400,12 +470,18 @@ void VID_SetGeometry(const vrect_t *rc)
 {
     char buffer[MAX_QPATH];
 
-    if (!vid_geometry)
+    if (!vid_geometry || !rc)
         return;
 
-    Q_snprintf(buffer, sizeof(buffer), "%dx%d%+d%+d",
-               rc->width, rc->height, rc->x, rc->y);
+    bool include_pos = !(r_centerWindow && r_centerWindow->integer != 0);
+    if (!VID_FormatWindowGeometry(rc->width, rc->height, include_pos,
+                                  rc->x, rc->y, buffer, sizeof(buffer)))
+        return;
+
+    xchanged_t saved = vid_geometry->changed;
+    vid_geometry->changed = NULL;
     Cvar_SetByVar(vid_geometry, buffer, FROM_CODE);
+    vid_geometry->changed = saved;
 }
 
 void VID_ToggleFullscreen(void)
@@ -509,6 +585,7 @@ void CL_RunRefresh(void)
         }
         mode_changed = 0;
         vid_display_move_pending = false;
+        VID_UpdatePowerAndFocusPolicies();
     }
 
     if (cvar_modified & CVAR_REFRESH) {
@@ -571,6 +648,18 @@ static void r_centerWindow_changed(cvar_t *self)
     Cvar_ClampInteger(self, 0, 1);
     if (self->integer)
         mode_changed |= MODE_GEOMETRY;
+}
+
+static void r_inhibitScreenSaver_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, 0, 1);
+    VID_UpdatePowerAndFocusPolicies();
+}
+
+static void r_minimizeOnFocusLoss_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, -1, 1);
+    VID_UpdatePowerAndFocusPolicies();
 }
 
 static void cl_gameIcon_changed(cvar_t *self)
@@ -678,9 +767,14 @@ void CL_InitRefresh(void)
     Cvar_ClampInteger(r_displayRefresh, 0, 1000);
     r_centerWindow = Cvar_Get("r_centerWindow", "0", CVAR_ARCHIVE);
     Cvar_ClampInteger(r_centerWindow, 0, 1);
+    r_inhibitScreenSaver = Cvar_Get("r_inhibitScreenSaver", "1", CVAR_ARCHIVE);
+    Cvar_ClampInteger(r_inhibitScreenSaver, 0, 1);
+    r_minimizeOnFocusLoss = Cvar_Get("r_minimizeOnFocusLoss", "-1", CVAR_ARCHIVE);
+    Cvar_ClampInteger(r_minimizeOnFocusLoss, -1, 1);
 
     if (!vid_cmds_registered) {
         Cmd_AddCommand("vid_displays", VID_Displays_f);
+        Cmd_AddCommand("vid_nextDisplay", VID_NextDisplay_f);
         Cmd_AddCommand("minimize", VID_Minimize_f);
         vid_cmds_registered = true;
     }
@@ -728,6 +822,9 @@ void CL_InitRefresh(void)
     r_noborder->changed = r_noborder_changed;
     r_displayRefresh->changed = r_displayRefresh_changed;
     r_centerWindow->changed = r_centerWindow_changed;
+    r_inhibitScreenSaver->changed = r_inhibitScreenSaver_changed;
+    r_minimizeOnFocusLoss->changed = r_minimizeOnFocusLoss_changed;
+    VID_UpdatePowerAndFocusPolicies();
 
     mode_changed = 0;
     vid_display_move_pending = false;
@@ -779,6 +876,13 @@ void CL_ShutdownRefresh(void)
         r_displayRefresh->changed = NULL;
     if (r_centerWindow)
         r_centerWindow->changed = NULL;
+    if (r_inhibitScreenSaver)
+        r_inhibitScreenSaver->changed = NULL;
+    if (r_minimizeOnFocusLoss)
+        r_minimizeOnFocusLoss->changed = NULL;
+
+    if (vid && vid->set_screensaver_inhibit)
+        vid->set_screensaver_inhibit(false);
 
     vid_display_move_pending = false;
     VID_CancelWindowResize();

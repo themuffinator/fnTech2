@@ -1089,6 +1089,9 @@ int TestDisplayResolutionGatingAndHotplug()
     host.cvars["r_centerWindow"] = "0";
     host.cvars["r_displayRefresh"] = "0";
     host.cvars["cl_maxfps_unfocused"] = "60";
+    host.cvars["r_inhibitScreenSaver"] = "1";
+    host.cvars["r_minimizeOnFocusLoss"] = "-1";
+    host.cvars["r_vk_present_wait"] = "0";
 
     std::vector<std::pair<int, std::string>> live_displays = {
         { 0, "1: Primary OLED (2560x1440@240Hz) [Primary]" },
@@ -1119,6 +1122,18 @@ int TestDisplayResolutionGatingAndHotplug()
     CHECK(find_row("r_centerWindow").enabled);
     CHECK(!find_row("r_displayRefresh").enabled);
     CHECK(find_row("cl_maxfps_unfocused").value_label == "60 FPS");
+    CHECK(find_row("r_inhibitScreenSaver").key == "r_inhibitScreenSaver");
+    CHECK(find_row("r_minimizeOnFocusLoss").key == "r_minimizeOnFocusLoss");
+    CHECK(find_row("r_vk_present_wait").key == "r_vk_present_wait");
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Auto (Single Monitor)");
+    rt.StepSettingForTest("r_minimizeOnFocusLoss", 1);
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Never");
+    rt.StepSettingForTest("r_minimizeOnFocusLoss", 1);
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Always");
+    rt.StepSettingForTest("r_inhibitScreenSaver", 1);
+    CHECK(host.cvars["r_inhibitScreenSaver"] == "0");
+    rt.StepSettingForTest("r_vk_present_wait", 1);
+    CHECK(host.cvars["r_vk_present_wait"] == "1");
 
     /* Stepping vid_resolution in Windowed mode stages vid_geometry preserving +100+50 offset */
     rt.StepSettingForTest("vid_resolution", 1);

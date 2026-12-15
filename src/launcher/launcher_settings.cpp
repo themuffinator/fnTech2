@@ -12,6 +12,7 @@ General Public License, version 2 or (at your option) any later version.
 
 #include "launcher_fs.hpp"
 #include "launcher_json.hpp"
+#include "launcher_launch.hpp"
 
 #include <cmath>
 #include <system_error>
@@ -198,6 +199,9 @@ std::string SerializeSettings( const Settings &settings )
 		if ( prefs.displayMode >= 0 && prefs.displayMode <= 2 ) item.Set( "displayMode", json::Value::Number( double( prefs.displayMode ) ) );
 		if ( prefs.displayIndex >= 0 && prefs.displayIndex <= 15 ) item.Set( "displayIndex", json::Value::Number( double( prefs.displayIndex ) ) );
 		if ( prefs.noborder >= 0 && prefs.noborder <= 1 ) item.Set( "noborder", json::Value::Number( double( prefs.noborder ) ) );
+		if ( IsValidRendererOverride( prefs.renderer ) ) item.Set( "renderer", json::Value::String( prefs.renderer ) );
+		if ( IsValidDisplayResolution( prefs.resolution ) ) item.Set( "resolution", json::Value::String( prefs.resolution ) );
+		if ( prefs.centerWindow >= 0 && prefs.centerWindow <= 1 ) item.Set( "centerWindow", json::Value::Number( double( prefs.centerWindow ) ) );
 		if ( !prefs.arguments.empty() ) item.Set( "arguments", json::Value::String( prefs.arguments ) );
 		if ( prefs.useCompanionModule ) item.Set( "useCompanionModule", json::Value::Boolean( true ) );
 		if ( !prefs.companionModuleDir.empty() ) item.Set( "companionModuleDir", json::Value::String( prefs.companionModuleDir ) );
@@ -210,6 +214,9 @@ std::string SerializeSettings( const Settings &settings )
 				if ( preset.displayMode >= 0 && preset.displayMode <= 2 ) pItem.Set( "displayMode", json::Value::Number( double( preset.displayMode ) ) );
 				if ( preset.displayIndex >= 0 && preset.displayIndex <= 15 ) pItem.Set( "displayIndex", json::Value::Number( double( preset.displayIndex ) ) );
 				if ( preset.noborder >= 0 && preset.noborder <= 1 ) pItem.Set( "noborder", json::Value::Number( double( preset.noborder ) ) );
+				if ( IsValidRendererOverride( preset.renderer ) ) pItem.Set( "renderer", json::Value::String( preset.renderer ) );
+				if ( IsValidDisplayResolution( preset.resolution ) ) pItem.Set( "resolution", json::Value::String( preset.resolution ) );
+				if ( preset.centerWindow >= 0 && preset.centerWindow <= 1 ) pItem.Set( "centerWindow", json::Value::Number( double( preset.centerWindow ) ) );
 				if ( !preset.arguments.empty() ) pItem.Set( "arguments", json::Value::String( preset.arguments ) );
 				if ( preset.useCompanionModule ) pItem.Set( "useCompanionModule", json::Value::Boolean( true ) );
 				if ( !preset.companionModuleDir.empty() ) pItem.Set( "companionModuleDir", json::Value::String( preset.companionModuleDir ) );
@@ -327,6 +334,13 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			int noborder = -1;
 			ReadInt( item, "noborder", noborder );
 			prefs.noborder = ( noborder >= 0 && noborder <= 1 ) ? noborder : -1;
+			ReadString( item, "renderer", prefs.renderer );
+			if ( !IsValidRendererOverride( prefs.renderer ) ) prefs.renderer.clear();
+			ReadString( item, "resolution", prefs.resolution );
+			if ( !IsValidDisplayResolution( prefs.resolution ) ) prefs.resolution.clear();
+			int centerWindow = -1;
+			ReadInt( item, "centerWindow", centerWindow );
+			prefs.centerWindow = ( centerWindow >= 0 && centerWindow <= 1 ) ? centerWindow : -1;
 			ReadString( item, "arguments", prefs.arguments );
 			ReadBool( item, "useCompanionModule", prefs.useCompanionModule );
 			ReadString( item, "companionModuleDir", prefs.companionModuleDir );
@@ -348,6 +362,13 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 						int pnoborder = -1;
 						ReadInt( pVal, "noborder", pnoborder );
 						preset.noborder = ( pnoborder >= 0 && pnoborder <= 1 ) ? pnoborder : -1;
+						ReadString( pVal, "renderer", preset.renderer );
+						if ( !IsValidRendererOverride( preset.renderer ) ) preset.renderer.clear();
+						ReadString( pVal, "resolution", preset.resolution );
+						if ( !IsValidDisplayResolution( preset.resolution ) ) preset.resolution.clear();
+						int pcenterWindow = -1;
+						ReadInt( pVal, "centerWindow", pcenterWindow );
+						preset.centerWindow = ( pcenterWindow >= 0 && pcenterWindow <= 1 ) ? pcenterWindow : -1;
 						ReadString( pVal, "arguments", preset.arguments );
 						ReadBool( pVal, "useCompanionModule", preset.useCompanionModule );
 						ReadString( pVal, "companionModuleDir", preset.companionModuleDir );
@@ -427,6 +448,9 @@ void SaveCurrentModPreset( InstallationPrefs &prefs )
 	preset.displayMode = prefs.displayMode;
 	preset.displayIndex = prefs.displayIndex;
 	preset.noborder = prefs.noborder;
+	preset.renderer = prefs.renderer;
+	preset.resolution = prefs.resolution;
+	preset.centerWindow = prefs.centerWindow;
 	preset.arguments = prefs.arguments;
 	preset.useCompanionModule = prefs.useCompanionModule;
 	preset.companionModuleDir = prefs.companionModuleDir;
@@ -445,6 +469,9 @@ void SwitchModPreset( InstallationPrefs &prefs, const std::string &newMod )
 		prefs.displayMode = it->second.displayMode;
 		prefs.displayIndex = it->second.displayIndex;
 		prefs.noborder = it->second.noborder;
+		prefs.renderer = it->second.renderer;
+		prefs.resolution = it->second.resolution;
+		prefs.centerWindow = it->second.centerWindow;
 		prefs.arguments = it->second.arguments;
 		prefs.useCompanionModule = it->second.useCompanionModule;
 		prefs.companionModuleDir = it->second.companionModuleDir;

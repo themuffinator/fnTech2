@@ -404,6 +404,12 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "fnTech2 Emblem" }, { "1", "Game Remake" }, { "2", "Install Icon" } } },
         { "cl_pause_on_unfocus", "Pause When Unfocused", "Automatically pause single-player when window loses focus", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "r_inhibitScreenSaver", "Keep Screen Awake", "Prevent OS screensaver or display sleep while focused (e.g. gamepad play)", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (Allow Sleep)" }, { "1", "On (Keep Awake)" } } },
+        { "r_minimizeOnFocusLoss", "Minimize on Focus Loss", "Exclusive fullscreen behavior when clicking another window or monitor", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "-1", "Auto (Single Monitor)" }, { "0", "Never" }, { "1", "Always" } } },
+        { "r_vk_present_wait", "Vulkan Present Wait", "Optional VK_KHR_present_wait 1-frame hardware pacing for lower latency", 1, false, false, SETTINGS_DEP_VULKAN_COMPILED,
+          { { "0", "Off (Default)" }, { "1", "On (Low Latency)" } } },
         { "r_noFastRestart", "Window Reuse on Restart", "Reuse existing window seamlessly during mode changes", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Fast Reuse" }, { "1", "Always Recreate" } } },
 

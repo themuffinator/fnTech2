@@ -103,6 +103,9 @@ private:
 		int displayMode = -1;
 		int displayIndex = -1;
 		int noborder = -1;
+		std::string renderer;
+		std::string resolution;
+		int centerWindow = -1;
 		int mode = 0;
 		bool useCompanionModule = false;
 		std::string companionModuleDir;

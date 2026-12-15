@@ -14,6 +14,7 @@ Window placement math and debounced resize scheduling adapted from fnTech3
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static int64_t vid_non_negative(int value)
@@ -497,4 +498,46 @@ void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
 bool VID_ShouldUseHardwareGamma(int vid_hwgamma_val, int r_ignorehwgamma_val)
 {
     return vid_hwgamma_val != 0 && r_ignorehwgamma_val == 0;
+}
+
+bool VID_ShouldInhibitScreenSaver(int inhibit_cvar, bool focused, bool minimized)
+{
+    return inhibit_cvar != 0 && focused && !minimized;
+}
+
+bool VID_ShouldMinimizeOnFocusLoss(int policy_cvar, int display_count,
+                                   bool exclusive_fullscreen)
+{
+    if (!exclusive_fullscreen)
+        return false;
+    if (policy_cvar == 0)
+        return false;
+    if (policy_cvar > 0)
+        return true;
+    return display_count <= 1;
+}
+
+int VID_NextDisplayIndex(int current_display, int display_count)
+{
+    if (display_count <= 1)
+        return 0;
+    if (current_display < 0 || current_display >= display_count)
+        return 0;
+    return (current_display + 1) % display_count;
+}
+
+bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
+                              int x, int y, char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return false;
+    if (width < 320 || width > 16384 || height < 240 || height > 16384)
+        return false;
+
+    int written;
+    if (include_pos)
+        written = snprintf(out, out_size, "%dx%d%+d%+d", width, height, x, y);
+    else
+        written = snprintf(out, out_size, "%dx%d", width, height);
+    return written > 0 && (size_t)written < out_size;
 }

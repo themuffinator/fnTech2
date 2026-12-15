@@ -130,6 +130,8 @@ typedef struct {
     void (*minimize)(void);
     void (*update_gamma)(const byte *table);
     void (*update_icon)(void);
+    void (*set_screensaver_inhibit)(bool inhibit);
+    void (*set_minimize_on_focus_loss)(bool minimize);
 
     void *(*get_proc_addr)(const char *sym);
     void (*swap_buffers)(void);
@@ -165,6 +167,8 @@ extern cvar_t       *r_noFastRestart;
 extern cvar_t       *r_noborder;
 extern cvar_t       *r_displayRefresh;
 extern cvar_t       *r_centerWindow;
+extern cvar_t       *r_inhibitScreenSaver;
+extern cvar_t       *r_minimizeOnFocusLoss;
 
 extern const vid_driver_t   *vid;
 
@@ -182,6 +186,12 @@ int  VID_SaturateInt64ToInt(int64_t value);
 float VID_NormalizeDpiScale(float raw_scale);
 int  VID_RoundDpiScale(float raw_scale);
 int  VID_ComputeUnfocusedFpsCap(int unfocused_cvar, bool in_game);
+bool VID_ShouldInhibitScreenSaver(int inhibit_cvar, bool focused, bool minimized);
+bool VID_ShouldMinimizeOnFocusLoss(int policy_cvar, int display_count,
+                                   bool exclusive_fullscreen);
+int  VID_NextDisplayIndex(int current_display, int display_count);
+bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
+                              int x, int y, char *out, size_t out_size);
 vid_window_pos_t VID_OuterOriginFromClient(vid_window_pos_t client_origin,
                                            vid_window_insets_t decorations);
 vid_window_bounds_t VID_OuterBoundsFromClient(vid_window_pos_t client_origin,
@@ -230,6 +240,8 @@ void VID_NotifyWindowResize(int width, int height, int flags, bool preserve_wind
 void VID_CompleteWindowResize(void);
 void VID_CancelWindowResize(void);
 void VID_NotifyDisplayTopologyChanged(void);
+void VID_UpdatePowerAndFocusPolicies(void);
+void VID_SyncDisplayIndexFromWindow(int display_index);
 
 void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
                                     const vid_display_info_t *displays,

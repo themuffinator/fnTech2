@@ -773,6 +773,14 @@ void R_ModeChanged(int width, int height, int flags)
     }
 }
 
+void R_OnDisplayTopologyChanged(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->OnDisplayTopologyChanged) {
+        re->OnDisplayTopologyChanged();
+    }
+}
+
 bool R_VideoSync(void)
 {
     const refexport_t *re = R_EnsureBackend();

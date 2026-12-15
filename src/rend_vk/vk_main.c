@@ -1078,6 +1078,19 @@ static bool VK_CollectInstanceExtensions(const VkExtensionProperties *exts, uint
     }
 #endif
 
+#if defined(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    vk_state.ctx.surface_maintenance1_supported = false;
+    if (VK_InstanceHasExtension(exts, ext_count, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
+        VK_InstanceHasExtension(exts, ext_count, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+        if (VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                    VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
+            VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                    VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+            vk_state.ctx.surface_maintenance1_supported = true;
+        }
+    }
+#endif
+
     *out_count = enabled_count;
     *out_flags = create_flags;
     return true;
@@ -1555,6 +1568,7 @@ static void VK_UpdateHwCaps(void);
 static cvar_t *vk_render_tier;
 static cvar_t *vk_mt_record;
 static cvar_t *vk_dynamic_rendering;
+static cvar_t *vk_r_present_wait;
 
 static void VK_RenderTierChanged(cvar_t *self)
 {
@@ -1577,7 +1591,7 @@ static bool VK_CreateDevice(void)
         .pQueuePriorities = &queue_priority,
     };
 
-    const char *extensions[20] = {
+    const char *extensions[28] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
     uint32_t enabled_ext_count = 1;
@@ -1620,6 +1634,19 @@ static bool VK_CreateDevice(void)
     VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_rend_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
     };
+#ifdef VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT swapchain_maint1_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+    };
+#endif
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    VkPhysicalDevicePresentIdFeaturesKHR present_id_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+    };
+    VkPhysicalDevicePresentWaitFeaturesKHR present_wait_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+    };
+#endif
     void *device_pnext = NULL;
 
     vk_state.ctx.descriptor_indexing_supported = false;
@@ -1627,6 +1654,9 @@ static bool VK_CreateDevice(void)
     vk_state.ctx.max_bindless_sampled_images = 0;
     vk_state.ctx.dynamic_rendering_supported = false;
     vk_state.ctx.draw_indirect_count_supported = false;
+    vk_state.ctx.swapchain_maintenance1_supported = false;
+    vk_state.ctx.present_id_supported = false;
+    vk_state.ctx.present_wait_supported = false;
 
     if (VK_DeviceHasExtension(vk_state.ctx.physical_device,
                               VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
@@ -1723,6 +1753,61 @@ static bool VK_CreateDevice(void)
         }
     }
 
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    if (get_feat2 && vk_state.ctx.surface_maintenance1_supported &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) &&
+        enabled_ext_count < q_countof(extensions)) {
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT queried = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried.swapchainMaintenance1) {
+            extensions[enabled_ext_count++] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+            swapchain_maint1_features.swapchainMaintenance1 = VK_TRUE;
+            swapchain_maint1_features.pNext = device_pnext;
+            device_pnext = &swapchain_maint1_features;
+            vk_state.ctx.swapchain_maintenance1_supported = true;
+        }
+    }
+#endif
+
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    if (get_feat2 &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) &&
+        enabled_ext_count + 2u <= q_countof(extensions)) {
+        VkPhysicalDevicePresentWaitFeaturesKHR queried_wait = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+        };
+        VkPhysicalDevicePresentIdFeaturesKHR queried_id = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+            .pNext = &queried_wait,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried_id,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried_id.presentId && queried_wait.presentWait) {
+            extensions[enabled_ext_count++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+            extensions[enabled_ext_count++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+            present_id_features.presentId = VK_TRUE;
+            present_id_features.pNext = device_pnext;
+            device_pnext = &present_id_features;
+            present_wait_features.presentWait = VK_TRUE;
+            present_wait_features.pNext = device_pnext;
+            device_pnext = &present_wait_features;
+            vk_state.ctx.present_id_supported = true;
+            vk_state.ctx.present_wait_supported = true;
+        }
+    }
+#endif
+
     VkPhysicalDeviceFeatures enabled_features = { 0 };
     if (vk_state.ctx.sampler_anisotropy_supported) {
         enabled_features.samplerAnisotropy = VK_TRUE;
@@ -1796,6 +1881,16 @@ static bool VK_CreateDevice(void)
         vk_state.ctx.set_hdr_metadata =
             (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(
                 vk_state.ctx.device, "vkSetHdrMetadataEXT");
+    }
+#endif
+#ifdef VK_KHR_PRESENT_WAIT_EXTENSION_NAME
+    if (vk_state.ctx.present_wait_supported) {
+        vk_state.ctx.wait_for_present =
+            (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkWaitForPresentKHR");
+        if (!vk_state.ctx.wait_for_present) {
+            vk_state.ctx.present_wait_supported = false;
+        }
     }
 #endif
     if (vk_state.ctx.dynamic_rendering_supported) {
@@ -2170,6 +2265,20 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *forma
     return formats[0];
 }
 
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
+                                              uint32_t count, int vsync_mode);
+
+static bool VK_PresentModeMatchesVSync(VkPresentModeKHR mode, int vsync_mode)
+{
+    if (vsync_mode == 0)
+        return mode == VK_PRESENT_MODE_IMMEDIATE_KHR || mode == VK_PRESENT_MODE_MAILBOX_KHR;
+    if (vsync_mode < 0)
+        return mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR || mode == VK_PRESENT_MODE_FIFO_KHR;
+    return mode == VK_PRESENT_MODE_FIFO_KHR;
+}
+#endif
+
 static void VK_VSyncChanged(cvar_t *self)
 {
     if (!self) {
@@ -2182,10 +2291,27 @@ static void VK_VSyncChanged(cvar_t *self)
         Cvar_SetByVar(self, string, FROM_CODE);
     }
 
-    // Present mode belongs to the native Vulkan swapchain. Reuse the normal
-    // deferred recreation path so a menu change never tears down resources
-    // while the current command buffer can still reference them.
     if (vk_state.initialized) {
+        vk_context_t *ctx = &vk_state.ctx;
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+        if (ctx->swapchain_maintenance1_supported && ctx->swapchain.handle &&
+            ctx->swapchain.compatible_present_mode_count > 1) {
+            VkPresentModeKHR next_mode = VK_ChoosePresentMode(
+                ctx->swapchain.compatible_present_modes,
+                ctx->swapchain.compatible_present_mode_count,
+                value);
+            if (VK_PresentModeMatchesVSync(next_mode, value)) {
+                if (next_mode != ctx->swapchain.present_mode) {
+                    ctx->swapchain.pending_present_mode = next_mode;
+                    ctx->swapchain.present_mode_change_pending = true;
+                } else {
+                    ctx->swapchain.present_mode_change_pending = false;
+                }
+                return;
+            }
+        }
+#endif
+        // Fallback: defer swapchain recreation safely to the next frame boundary.
         vk_state.swapchain_dirty = true;
     }
 }
@@ -4288,8 +4414,65 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
         (scene_format_properties.optimalTilingFeatures &
          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
 
+    ctx->swapchain.compatible_present_mode_count = 0;
+    ctx->swapchain.present_mode_change_pending = false;
+    ctx->swapchain.next_present_id = 0;
+
+    void *swapchain_pnext = NULL;
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    VkSwapchainPresentModesCreateInfoEXT present_modes_info = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT,
+    };
+    if (ctx->swapchain_maintenance1_supported) {
+        PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR get_surf_caps2 =
+            (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)vkGetInstanceProcAddr(
+                ctx->instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        if (get_surf_caps2) {
+            VkSurfacePresentModeEXT query_mode = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_EXT,
+                .presentMode = present_mode,
+            };
+            VkPhysicalDeviceSurfaceInfo2KHR surf_info = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
+                .pNext = &query_mode,
+                .surface = ctx->surface,
+            };
+            VkSurfacePresentModeCompatibilityEXT compat = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_EXT,
+            };
+            VkSurfaceCapabilities2KHR caps2 = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
+                .pNext = &compat,
+            };
+            if (get_surf_caps2(ctx->physical_device, &surf_info, &caps2) == VK_SUCCESS &&
+                compat.presentModeCount > 0) {
+                uint32_t cap = min(compat.presentModeCount, (uint32_t)q_countof(ctx->swapchain.compatible_present_modes));
+                compat.presentModeCount = cap;
+                compat.pPresentModes = ctx->swapchain.compatible_present_modes;
+                if (get_surf_caps2(ctx->physical_device, &surf_info, &caps2) == VK_SUCCESS &&
+                    compat.presentModeCount > 0) {
+                    bool has_initial = false;
+                    for (uint32_t i = 0; i < compat.presentModeCount; ++i) {
+                        if (ctx->swapchain.compatible_present_modes[i] == present_mode) {
+                            has_initial = true;
+                            break;
+                        }
+                    }
+                    if (has_initial && compat.presentModeCount > 1) {
+                        ctx->swapchain.compatible_present_mode_count = compat.presentModeCount;
+                        present_modes_info.presentModeCount = compat.presentModeCount;
+                        present_modes_info.pPresentModes = ctx->swapchain.compatible_present_modes;
+                        swapchain_pnext = &present_modes_info;
+                    }
+                }
+            }
+        }
+    }
+#endif
+
     VkSwapchainCreateInfoKHR create_info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .pNext = swapchain_pnext,
         .surface = ctx->surface,
         .minImageCount = image_count,
         .imageFormat = chosen_format.format,
@@ -4348,6 +4531,7 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
     ctx->swapchain.image_count = image_count;
     ctx->swapchain.format = chosen_format.format;
     ctx->swapchain.color_space = chosen_format.colorSpace;
+    ctx->swapchain.present_mode = present_mode;
     ctx->hdr_output_mode = chosen_hdr_mode;
     ctx->swapchain.extent = extent;
 #ifdef VK_EXT_HDR_METADATA_EXTENSION_NAME
@@ -7568,8 +7752,40 @@ static bool VK_DrawFrame(void)
     VK_Debug_MarkGpuFrameSubmitted(frame_index);
     ctx->current_frame = (frame_index + 1) % ctx->frame_count;
 
+    const void *present_pnext = NULL;
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    VkSwapchainPresentModeInfoEXT present_mode_switch = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT,
+        .swapchainCount = 1,
+        .pPresentModes = &ctx->swapchain.pending_present_mode,
+    };
+    const bool switching_present_mode =
+        ctx->swapchain_maintenance1_supported && ctx->swapchain.present_mode_change_pending;
+    if (switching_present_mode) {
+        present_mode_switch.pNext = present_pnext;
+        present_pnext = &present_mode_switch;
+    }
+#endif
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    uint64_t submitted_present_id = 0;
+    VkPresentIdKHR present_id_info = {
+        .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+        .swapchainCount = 1,
+        .pPresentIds = &submitted_present_id,
+    };
+    const bool use_present_wait =
+        ctx->present_id_supported && ctx->present_wait_supported && ctx->wait_for_present &&
+        vk_r_present_wait && vk_r_present_wait->integer != 0;
+    if (use_present_wait) {
+        submitted_present_id = ++ctx->swapchain.next_present_id;
+        present_id_info.pNext = present_pnext;
+        present_pnext = &present_id_info;
+    }
+#endif
+
     VkPresentInfoKHR present_info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .pNext = present_pnext,
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &render_finished,
         .swapchainCount = 1,
@@ -7581,9 +7797,24 @@ static bool VK_DrawFrame(void)
     result = vkQueuePresentKHR(ctx->graphics_queue, &present_info);
     VK_AccumulateFrameSyncWait(present_begin_us);
 
-    if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
-        ctx->swapchain.image_presented) {
-        ctx->swapchain.image_presented[image_index] = true;
+    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+        if (switching_present_mode) {
+            ctx->swapchain.present_mode = ctx->swapchain.pending_present_mode;
+            ctx->swapchain.present_mode_change_pending = false;
+        }
+#endif
+        if (ctx->swapchain.image_presented) {
+            ctx->swapchain.image_presented[image_index] = true;
+        }
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+        if (use_present_wait && submitted_present_id > 1 && !vk_screenshot_armed) {
+            const uint64_t wait_begin_us = VK_HighResMicroseconds();
+            (void)ctx->wait_for_present(ctx->device, ctx->swapchain.handle,
+                                        submitted_present_id - 1, 250000000ULL);
+            VK_AccumulateFrameSyncWait(wait_begin_us);
+        }
+#endif
     }
 
     if (vk_screenshot_armed) {
@@ -7697,14 +7928,19 @@ static void VK_GfxInfo_f(void)
                VK_VERSION_MAJOR(ctx->api_version),
                VK_VERSION_MINOR(ctx->api_version),
                VK_VERSION_PATCH(ctx->api_version));
-    Com_Printf("Swapchain: %ux%u format=%d color_space=%d msaa=%dx scene=%ux%u filter=%s\n",
+    Com_Printf("Swapchain: %ux%u format=%d color_space=%d present_mode=%d msaa=%dx scene=%ux%u filter=%s (maint1=%d compat_modes=%u present_wait=%d/%d)\n",
                ctx->swapchain.extent.width, ctx->swapchain.extent.height,
                (int)ctx->swapchain.format,
                (int)ctx->swapchain.color_space,
+               (int)ctx->swapchain.present_mode,
                (int)VK_SampleCountValue(ctx->scene_samples),
                ctx->scene_extent.width, ctx->scene_extent.height,
                (vk_resolutionscale_filter && vk_resolutionscale_filter->integer)
-                   ? "nearest" : "linear");
+                   ? "nearest" : "linear",
+               ctx->swapchain_maintenance1_supported ? 1 : 0,
+               ctx->swapchain.compatible_present_mode_count,
+               ctx->present_wait_supported ? 1 : 0,
+               (ctx->present_wait_supported && vk_r_present_wait && vk_r_present_wait->integer) ? 1 : 0);
     Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=%s "
                "(backend=%s colorspace_ext=%d hdr_meta_ext=%d paper_white=%.0f max_nits=%.0f dither=%d)\n",
                R_ColorPipeline_Name(VK_IsLinearPipeline() ? R_COLOR_PIPELINE_LINEAR
@@ -8144,6 +8380,7 @@ static bool VK_R_Init(bool total)
         vk_render_tier->changed = VK_RenderTierChanged;
         vk_mt_record = Cvar_Get("r_vk_mt_record", "1", CVAR_ARCHIVE);
         vk_dynamic_rendering = Cvar_Get("r_vk_dynamic_rendering", "1", CVAR_ARCHIVE);
+        vk_r_present_wait = Cvar_Get("r_vk_present_wait", "0", CVAR_ARCHIVE);
         Cmd_AddCommand("gfxinfo", VK_GfxInfo_f);
         Cmd_AddCommand("r_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
@@ -9123,6 +9360,47 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     }
 }
 
+static void VK_R_OnDisplayTopologyChanged(void)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    if (!vk_state.initialized || vk_state.device_lost ||
+        !ctx->physical_device || !ctx->surface || !ctx->swapchain.handle) {
+        return;
+    }
+
+    uint32_t format_count = 0;
+    VkResult res = vkGetPhysicalDeviceSurfaceFormatsKHR(
+        ctx->physical_device, ctx->surface, &format_count, NULL);
+    if (res == VK_ERROR_SURFACE_LOST_KHR) {
+        vk_state.surface_lost = true;
+        vk_state.swapchain_dirty = true;
+        return;
+    }
+    if (res != VK_SUCCESS || format_count == 0) {
+        return;
+    }
+
+    VkSurfaceFormatKHR *formats = VK_AllocArray(format_count, sizeof(*formats),
+                                                "topology surface formats");
+    if (!formats) {
+        return;
+    }
+    res = vkGetPhysicalDeviceSurfaceFormatsKHR(
+        ctx->physical_device, ctx->surface, &format_count, formats);
+    if (res == VK_SUCCESS && format_count > 0) {
+        r_hdr_output_mode_t next_hdr = R_HDR_OUT_SDR;
+        VkSurfaceFormatKHR next_fmt = VK_ChooseSurfaceFormat(formats, format_count, &next_hdr);
+        if (next_hdr != ctx->hdr_output_mode ||
+            next_fmt.format != ctx->swapchain.format ||
+            next_fmt.colorSpace != ctx->swapchain.color_space) {
+            Com_Printf("Vulkan: display color space changed (%d -> %d); scheduling swapchain update.\n",
+                       (int)ctx->hdr_output_mode, (int)next_hdr);
+            vk_state.swapchain_dirty = true;
+        }
+    }
+    Z_Free(formats);
+}
+
 static bool VK_R_VideoSync(void)
 {
     return true;
@@ -9323,6 +9601,7 @@ static const refexport_t vk_ref_export = {
     .BeginFrame = VK_R_BeginFrame,
     .EndFrame = VK_R_EndFrame,
     .ModeChanged = VK_R_ModeChanged,
+    .OnDisplayTopologyChanged = VK_R_OnDisplayTopologyChanged,
     .VideoSync = VK_R_VideoSync,
     .SupportsPerPixelLighting = VK_R_SupportsPerPixelLighting,
     .SupportsDebugLines = VK_R_SupportsDebugLines,

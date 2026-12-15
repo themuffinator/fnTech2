@@ -1204,8 +1204,13 @@ static void Win_Activate(WPARAM wParam)
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
             // On multi-monitor setups, keep the exclusive fullscreen window
-            // visible on its monitor unless vid_flip_on_switch is explicitly set.
-            if (monitor_count <= 1 || vid_flip_on_switch->integer) {
+            // visible on its monitor unless r_minimizeOnFocusLoss or
+            // vid_flip_on_switch requests minimizing.
+            bool should_minimize = VID_ShouldMinimizeOnFocusLoss(
+                r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1,
+                monitor_count, true) ||
+                (vid_flip_on_switch && vid_flip_on_switch->integer != 0);
+            if (should_minimize) {
                 ShowWindow(win.wnd, SW_MINIMIZE);
                 if (vid_flip_on_switch->integer) {
                     ChangeDisplaySettingsExA(dev, NULL, NULL, 0, NULL);
@@ -1945,7 +1950,12 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
             return FALSE;
         case SC_SCREENSAVE:
         case SC_MONITORPOWER:
-            return FALSE;
+            if (VID_ShouldInhibitScreenSaver(
+                    r_inhibitScreenSaver ? r_inhibitScreenSaver->integer : 1,
+                    win.active == ACT_ACTIVATED && !Com_IsHeadless(),
+                    win.active == ACT_MINIMIZED))
+                return FALSE;
+            break;
         case SC_MAXIMIZE:
             if (Win_IsBorderlessWindowed())
                 break; // default maximize
@@ -2075,6 +2085,7 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
             }
         }
         Win_UpdateIcon();
+        win.mode_changed |= MODE_SIZE | MODE_POS;
         return 0;
 
     case WM_SETTINGCHANGE:
@@ -2173,6 +2184,19 @@ void Win_PumpEvents(void)
         if (win.mode_changed & (MODE_SIZE | MODE_POS | MODE_STYLE)) {
             if (win.wnd && !IsIconic(win.wnd) && !IsZoomed(win.wnd)) {
                 VID_SetGeometry(&win.rc);
+                if (!(win.flags & QVF_FULLSCREEN)) {
+                    vid_display_info_t displays[VID_MAX_DISPLAYS];
+                    int display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+                    if (display_count > 1) {
+                        vid_window_bounds_t rect = {
+                            win.screen_rc.left, win.screen_rc.top,
+                            max(win.rc.width, 1), max(win.rc.height, 1)
+                        };
+                        int idx = VID_SelectDisplayForRect(rect, displays, display_count, -1);
+                        if (idx >= 0)
+                            VID_SyncDisplayIndexFromWindow(idx);
+                    }
+                }
             }
             if (!Com_IsHeadless() &&
                 win.mouse.mode.relative_motion &&
@@ -2209,6 +2233,22 @@ static void win_noborder_changed(cvar_t *self)
 bool Win_IsHeadless(void)
 {
     return win.headless;
+}
+
+void Win_SetScreenSaverInhibit(bool inhibit)
+{
+    if (win.headless || Com_IsHeadless())
+        inhibit = false;
+
+    if (inhibit) {
+        if (!win.screensaver_inhibited) {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+            win.screensaver_inhibited = true;
+        }
+    } else if (win.screensaver_inhibited) {
+        SetThreadExecutionState(ES_CONTINUOUS);
+        win.screensaver_inhibited = false;
+    }
 }
 
 /*
@@ -2320,6 +2360,7 @@ void Win_Init(void)
 
 void Win_FatalShutdown(void)
 {
+    Win_SetScreenSaverInhibit(false);
     Win_EmergencyRestoreGamma();
 }
 
@@ -2330,6 +2371,7 @@ Win_Shutdown
 */
 void Win_Shutdown(void)
 {
+    Win_SetScreenSaverInhibit(false);
     Win_RestoreHardwareGamma();
 
     if (win.icon_big) {

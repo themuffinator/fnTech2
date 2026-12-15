@@ -71,6 +71,7 @@ static struct {
     bool                outside_capture;
     bool                headless;
     bool                borderless_windowed;
+    bool                screensaver_inhibited;
     in_pointer_mode_t   pointer_mode;
 
     bool                wayland;
@@ -662,8 +663,49 @@ static void set_mode(void)
     sdl_apply_keyboard_grab();
 }
 
+static void set_screensaver_inhibit(bool inhibit)
+{
+    if (sdl.headless || Com_IsHeadless())
+        inhibit = false;
+
+    if (inhibit) {
+        if (!sdl.screensaver_inhibited) {
+            SDL_DisableScreenSaver();
+            sdl.screensaver_inhibited = true;
+        }
+    } else if (sdl.screensaver_inhibited) {
+        SDL_EnableScreenSaver();
+        sdl.screensaver_inhibited = false;
+    }
+}
+
+static void set_minimize_on_focus_loss(bool minimize)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, minimize ? "1" : "0");
+}
+
+static void sdl_sync_active_display(void)
+{
+    if (!sdl.window)
+        return;
+
+    SDL_DisplayID cur = SDL_GetDisplayForWindow(sdl.window);
+    if (!cur)
+        return;
+
+    SDL_DisplayID ids[VID_MAX_DISPLAYS];
+    int count = sdl_get_sorted_display_ids(ids, VID_MAX_DISPLAYS);
+    for (int i = 0; i < count; i++) {
+        if (ids[i] == cur) {
+            VID_SyncDisplayIndexFromWindow(i);
+            break;
+        }
+    }
+}
+
 static void fatal_shutdown(void)
 {
+    set_screensaver_inhibit(false);
     if (sdl.window) {
         SDL_SetWindowKeyboardGrab(sdl.window, false);
         SDL_SetWindowRelativeMouseMode(sdl.window, false);
@@ -795,6 +837,8 @@ static int get_dpi_scale(void)
 
 static void shutdown(void)
 {
+    set_screensaver_inhibit(false);
+
     if (sdl_in_grab_keyboard) {
         sdl_in_grab_keyboard->changed = NULL;
     }
@@ -1126,6 +1170,7 @@ static void window_event(SDL_WindowEvent *event)
         break;
 
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        sdl_sync_active_display();
         sdl_ensure_window_on_screen();
         schedule_mode_changed();
         break;
@@ -1669,6 +1714,8 @@ const vid_driver_t vid_sdl = {
     .set_mode = set_mode,
     .minimize = minimize,
     .update_icon = update_icon,
+    .set_screensaver_inhibit = set_screensaver_inhibit,
+    .set_minimize_on_focus_loss = set_minimize_on_focus_loss,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

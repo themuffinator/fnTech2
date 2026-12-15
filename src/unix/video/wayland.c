@@ -49,6 +49,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "fractional-scale-v1.h"
 #include "viewporter.h"
 #endif
+#if USE_WAYLAND_IDLE_INHIBIT
+#include "idle-inhibit-unstable-v1.h"
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+#include "tearing-control-v1.h"
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+#include "content-type-v1.h"
+#endif
 
 #include <linux/input-event-codes.h>
 
@@ -100,6 +109,18 @@ static struct {
     struct wp_viewporter *viewporter;
     struct wp_viewport *viewport;
     uint32_t fractional_scale_120;
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    struct zwp_idle_inhibit_manager_v1 *idle_inhibit_manager;
+    struct zwp_idle_inhibitor_v1 *idle_inhibitor;
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    struct wp_tearing_control_manager_v1 *tearing_control_manager;
+    struct wp_tearing_control_v1 *tearing_control;
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    struct wp_content_type_manager_v1 *content_type_manager;
+    struct wp_content_type_v1 *content_type;
 #endif
     struct wl_data_device_manager *data_device_manager;
     struct wl_data_device *data_device;
@@ -892,6 +913,24 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
         return;
     }
 #endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    if (!strcmp(interface, zwp_idle_inhibit_manager_v1_interface.name)) {
+        wl.idle_inhibit_manager = wl_registry_bind(wl_registry, name, &zwp_idle_inhibit_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    if (!strcmp(interface, wp_tearing_control_manager_v1_interface.name)) {
+        wl.tearing_control_manager = wl_registry_bind(wl_registry, name, &wp_tearing_control_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    if (!strcmp(interface, wp_content_type_manager_v1_interface.name)) {
+        wl.content_type_manager = wl_registry_bind(wl_registry, name, &wp_content_type_manager_v1_interface, 1);
+        return;
+    }
+#endif
 }
 
 static void registry_global_remove(void *data, struct wl_registry *wl_registry, uint32_t name)
@@ -966,6 +1005,18 @@ static void shutdown(void)
     DESTROY(wl.fractional_scale_manager, wp_fractional_scale_manager_v1_destroy);
     DESTROY(wl.viewport, wp_viewport_destroy);
     DESTROY(wl.viewporter, wp_viewporter_destroy);
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    DESTROY(wl.idle_inhibitor, zwp_idle_inhibitor_v1_destroy);
+    DESTROY(wl.idle_inhibit_manager, zwp_idle_inhibit_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    DESTROY(wl.tearing_control, wp_tearing_control_v1_destroy);
+    DESTROY(wl.tearing_control_manager, wp_tearing_control_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    DESTROY(wl.content_type, wp_content_type_v1_destroy);
+    DESTROY(wl.content_type_manager, wp_content_type_manager_v1_destroy);
 #endif
     DESTROY(wl.surface, wl_surface_destroy);
     DESTROY(wl.cursor_surface, wl_surface_destroy);
@@ -1092,6 +1143,21 @@ static bool init(void)
         }
     }
 #endif
+#if USE_WAYLAND_TEARING_CONTROL
+    if (wl.tearing_control_manager) {
+        wl.tearing_control = wp_tearing_control_manager_v1_get_tearing_control(
+            wl.tearing_control_manager, wl.surface);
+    }
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    if (wl.content_type_manager) {
+        wl.content_type = wp_content_type_manager_v1_get_surface_content_type(
+            wl.content_type_manager, wl.surface);
+        if (wl.content_type) {
+            wp_content_type_v1_set_content_type(wl.content_type, WP_CONTENT_TYPE_V1_TYPE_GAME);
+        }
+    }
+#endif
     wl_apply_surface_scale();
 
     CHECK_UNK(wl.libdecor = libdecor_new(wl.display, &libdecor_interface), "libdecor_new");
@@ -1149,8 +1215,39 @@ fail:
     return false;
 }
 
+static void set_screensaver_inhibit(bool inhibit)
+{
+#if USE_WAYLAND_IDLE_INHIBIT
+    if (!wl.display || !wl.surface || !wl.idle_inhibit_manager)
+        return;
+
+    if (inhibit) {
+        if (!wl.idle_inhibitor) {
+            wl.idle_inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(
+                wl.idle_inhibit_manager, wl.surface);
+            wl_display_flush(wl.display);
+        }
+    } else if (wl.idle_inhibitor) {
+        zwp_idle_inhibitor_v1_destroy(wl.idle_inhibitor);
+        wl.idle_inhibitor = NULL;
+        wl_display_flush(wl.display);
+    }
+#else
+    (void)inhibit;
+#endif
+}
+
 static void swap_interval(int val)
 {
+#if USE_WAYLAND_TEARING_CONTROL
+    if (wl.tearing_control) {
+        wp_tearing_control_v1_set_presentation_hint(
+            wl.tearing_control,
+            val == 0 ? WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC
+                     : WP_TEARING_CONTROL_V1_PRESENTATION_HINT_VSYNC);
+    }
+#endif
+
     if (!wl.egl_display || !wl.egl_context)
         return;
 
@@ -1708,6 +1805,7 @@ const vid_driver_t vid_wayland = {
     .get_dpi_scale = get_dpi_scale,
     .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
+    .set_screensaver_inhibit = set_screensaver_inhibit,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,
