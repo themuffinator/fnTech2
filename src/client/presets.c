@@ -1331,12 +1331,39 @@ experience_preset_t Presets_FindByKey(const char *key)
     return PRESET_INVALID;
 }
 
+static bool preset_profile_supports_dialogue_ducking(const char *profile_key)
+{
+#ifndef FNTECH2_PRESETS_TEST_ONLY
+    if (profile_key && profile_key[0]) {
+        const fntech2_game_profile_t *p = Com_FindGameProfile(profile_key);
+        if (p)
+            return p->supports_dialogue_ducking;
+    }
+    return Com_GameSupportsDialogueDucking();
+#else
+    if (!profile_key || !profile_key[0])
+        return false;
+    return preset_stricmp(profile_key, "kingpin") == 0 ||
+           preset_stricmp(profile_key, "sin") == 0 ||
+           preset_stricmp(profile_key, "heretic2") == 0 ||
+           preset_stricmp(profile_key, "daikatana") == 0 ||
+           preset_stricmp(profile_key, "anachronox") == 0 ||
+           preset_stricmp(profile_key, "sof") == 0;
+#endif
+}
+
 static const char *preset_entry_expected_value(experience_preset_t id,
                                                const char *profile_key,
                                                const preset_cvar_entry_t *entry)
 {
     if (!entry)
         return NULL;
+
+    /* Dialogue ducking is disabled on profiles that do not utilize spoken dialogue. */
+    if (preset_stricmp(entry->cvar_name, "s_dialogueDucking") == 0 &&
+        !preset_profile_supports_dialogue_ducking(profile_key)) {
+        return "0.0";
+    }
 
     /* Profile-aware authenticity: Quake 1 keeps crisp pixel-art nearest-mipmap
      * filtering even on Balanced so classic WAD/BSP textures stay sharp. */
@@ -1543,6 +1570,12 @@ bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
         const char *v = host->get_cvar("r_motionBlur", host->user);
         bool ok = v && atoi(v) > 0;
         if (!ok && out_reason) *out_reason = "Requires Camera Motion Blur enabled";
+        return ok;
+    }
+    case SETTINGS_DEP_DIALOGUE_DUCKING: {
+        const char *profile_key = host->get_profile_key ? host->get_profile_key(host->user) : NULL;
+        bool ok = preset_profile_supports_dialogue_ducking(profile_key);
+        if (!ok && out_reason) *out_reason = "Not used by this game";
         return ok;
     }
     default:

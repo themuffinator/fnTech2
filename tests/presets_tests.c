@@ -453,6 +453,25 @@ static int test_dependencies_and_transaction_revert(void)
     CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_EXCLUSIVE_FULLSCREEN, &h, &reason));
     CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RESOLUTION_SELECTABLE, &h, &reason));
 
+    /* Dialogue ducking is disabled on games that do not utilize it (e.g. q2re, q2, q1)
+     * and enabled only on dialogue-driven profiles (e.g. kingpin, sin, heretic2, daikatana, anachronox, sof). */
+    strcpy(env.profile, "q2re");
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_DIALOGUE_DUCKING, &h, &reason));
+    CHECK(reason && reason[0] != '\0');
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "q2re", "s_dialogueDucking"), "0.0") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_ULTRA, "q2", "s_dialogueDucking"), "0.0") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_QUALITY, "q1", "s_dialogueDucking"), "0.0") == 0);
+
+    strcpy(env.profile, "heretic2");
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_DIALOGUE_DUCKING, &h, &reason));
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "heretic2", "s_dialogueDucking"), "0.35") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "sin", "s_dialogueDucking"), "0.35") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "kingpin", "s_dialogueDucking"), "0.35") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "daikatana", "s_dialogueDucking"), "0.35") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "anachronox", "s_dialogueDucking"), "0.35") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "sof", "s_dialogueDucking"), "0.35") == 0);
+    strcpy(env.profile, "q2re");
+
     /* Transactional apply + timeout auto-revert */
     settings_tx_t tx;
     SettingsTx_Init(&tx);

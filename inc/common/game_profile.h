@@ -206,6 +206,7 @@ typedef struct fntech2_game_profile_s {
     int                         max_stats;
     bool                        single_player_only;
     bool                        supports_mods;
+    bool                        supports_dialogue_ducking;
     const char                  *retail_win_module;
     const char                  *retail_win_arch;
     const char                  *protocols_summary;
@@ -291,6 +292,7 @@ bool Com_GameIsHexen2(void);
 bool Com_GameIsHexenWorld(void);
 bool Com_GameIsHexen2Family(void);
 bool Com_GameUsesQ1Runtime(void);
+bool Com_GameSupportsDialogueDucking(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

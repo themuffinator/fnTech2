@@ -670,6 +670,29 @@ int test_catalog_and_titles()
     CHECK(Com_FindGameProfile(nullptr) == nullptr);
     CHECK(Com_FindGameProfile("") == nullptr);
     CHECK(Com_FindGameProfile("q3") == nullptr);
+
+    // Dialogue ducking is strictly enabled only on profiles with spoken in-game dialogue.
+    for (size_t i = 0; i < Com_GameProfileCount(); ++i) {
+        const fntech2_game_profile_t *p = Com_GameProfileByIndex(i);
+        CHECK(p != nullptr);
+        const bool expected_duck =
+            p->id == FNTECH2_PROFILE_KINGPIN ||
+            p->id == FNTECH2_PROFILE_SIN ||
+            p->id == FNTECH2_PROFILE_HERETIC2 ||
+            p->id == FNTECH2_PROFILE_DAIKATANA ||
+            p->id == FNTECH2_PROFILE_ANACHRONOX ||
+            p->id == FNTECH2_PROFILE_SOF;
+        CHECK(p->supports_dialogue_ducking == expected_duck);
+    }
+    Com_ResetGameProfileForTests();
+    CHECK(!Com_GameSupportsDialogueDucking());
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2RE, nullptr, 0));
+    CHECK(!Com_GameSupportsDialogueDucking());
+    Com_ResetGameProfileForTests();
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_HERETIC2, nullptr, 0));
+    CHECK(Com_GameSupportsDialogueDucking());
+    Com_ResetGameProfileForTests();
+
     return 0;
 }
 

@@ -291,8 +291,12 @@ def test_aud05_optimizations_mix_quality_and_subtitle_hrtf_contracts() -> None:
     # 3. Output limiter, priority stealing, dialogue ducking, live residency sync
     for token in ("ALC_SOFT_output_limiter", 'Cvar_Get("s_alOutputLimiter"', "ALC_MAX_AUXILIARY_SENDS"):
         assert token in qal_c, f"qal.c missing AUD-05 token: {token}"
-    for token in ('Cvar_Get("s_dialogueDucking"', 'Cvar_Get("s_asyncSfxPreload"', "S_PickChannelForBus(", "S_SyncResidencyToRenderer("):
+    for token in ('Cvar_Get("s_dialogueDucking"', 'Cvar_Get("s_asyncSfxPreload"', "S_PickChannelForBus(", "S_SyncResidencyToRenderer(", "Com_GameSupportsDialogueDucking()"):
         assert token in main_c, f"main.c missing AUD-05 token: {token}"
+    duck_fn = main_c.split("float S_GetDialogueDuckGain(void)", 1)[1].split("}", 1)[0]
+    assert "if (!Com_GameSupportsDialogueDucking())" in duck_fn and "return 1.0f;" in duck_fn
+    assert "if (!Com_GameSupportsDialogueDucking()) {" in main_c
+    assert "SETTINGS_DEP_DIALOGUE_DUCKING" in rml_cpp
 
     # 4. Multi-line RmlUi subtitles, directional captions, named HRTF UI, playable-leaf AZB audit, Linux deps
     assert 'Cvar_Get("cl_subtitles_directional"' in sub_c

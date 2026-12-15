@@ -702,7 +702,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "s_dialogueVolume", "Dialogue Volume", "Independent gain scaling for spoken dialogue and briefings", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.5", "50%" }, { "0.75", "75%" }, { "1.0", "100% (Default)" },
             { "1.25", "125%" }, { "1.5", "150%" }, { "2.0", "200%" } } },
-        { "s_dialogueDucking", "Dialogue Ducking", "Gently dip world SFX and music while spoken dialogue plays", 3, false, false, SETTINGS_DEP_ALWAYS,
+        { "s_dialogueDucking", "Dialogue Ducking", "Gently dip world SFX and music while spoken dialogue plays", 3, false, false, SETTINGS_DEP_DIALOGUE_DUCKING,
           { { "0.0", "Off" }, { "0.25", "Subtle (-2.5 dB)" }, { "0.35", "Default (-3.7 dB)" }, { "0.5", "Strong (-6 dB)" } } },
         { "ogg_volume", "Music Volume", "Soundtrack playback gain (OGG / FLAC / Opus / MP3 / WAV / MIDI / ADP)", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },

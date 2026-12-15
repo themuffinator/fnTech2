@@ -289,6 +289,8 @@ void S_SyncResidencyToRenderer(void)
 
 float S_GetDialogueDuckGain(void)
 {
+    if (!Com_GameSupportsDialogueDucking())
+        return 1.0f;
     return s_dialogue_duck_gain;
 }
 
@@ -449,7 +451,9 @@ void S_Init(void)
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
     s_bsp_soundpos = Cvar_Get("s_bsp_soundpos", "1", CVAR_ARCHIVE);
     s_dialogueVolume = Cvar_Get("s_dialogueVolume", "1.0", CVAR_ARCHIVE);
-    s_dialogueDucking = Cvar_Get("s_dialogueDucking", "0.35", CVAR_ARCHIVE);
+    s_dialogueDucking = Cvar_Get("s_dialogueDucking",
+                                 Com_GameSupportsDialogueDucking() ? "0.35" : "0.0",
+                                 CVAR_ARCHIVE);
     s_memoryBudgetMB = Cvar_Get("s_memoryBudgetMB",
                                 (sizeof(void *) <= 4) ? "32" : "64",
                                 CVAR_ARCHIVE);
@@ -1472,8 +1476,11 @@ void S_Update(void)
         listener_entnum = cl.frame.clientNum + 1;
     }
 
-    /* AUD-05: Smoothly update dialogue ducking multiplier when a [VO] voice plays. */
-    {
+    /* AUD-05: Smoothly update dialogue ducking multiplier when a [VO] voice plays.
+     * Strictly disabled regardless of cvar value on profiles that do not utilize dialogue ducking. */
+    if (!Com_GameSupportsDialogueDucking()) {
+        s_dialogue_duck_gain = 1.0f;
+    } else {
         bool dlg_active = false;
         if (s_channels) {
             for (int ci = 0; ci < s_numchannels; ci++) {
