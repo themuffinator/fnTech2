@@ -1235,7 +1235,7 @@ def test_camera_motion_blur_depth_reprojection_and_parity_contracts():
     assert "if (raw_c <= 0.305)" in vk_post_frag
     assert "if (sraw <= 0.305)" in vk_post_frag
     # Motion blur must evaluate before TAA/SSR/SSAO/volumetrics so scene taps never drop AO/volumetrics
-    assert vk_post_frag.index("eval_motion_blur(tc, raw_c.rgb, frag_local)") < vk_post_frag.index("eval_ssao(tc)")
+    assert vk_post_frag.index("eval_motion_blur(tc, raw_c.rgb, frag_local)") < vk_post_frag.index("eval_ssao(tc")
 
     # 4. Menus, dependency gating, presets, and documentation
     assert "SETTINGS_DEP_MOTION_BLUR" in presets_h

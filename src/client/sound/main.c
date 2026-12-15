@@ -284,8 +284,7 @@ void S_SyncResidencyToRenderer(void)
                                  (uint64_t)(st.resident_sfx_bytes + st.stream_ring_bytes),
                                  0,
                                  st.resident_sfx_count,
-                                 st.evicted_count,
-                                 (uint64_t)st.budget_bytes);
+                                 st.evicted_count, (uint64_t)st.budget_bytes);
 }
 
 float S_GetDialogueDuckGain(void)
@@ -565,7 +564,6 @@ void S_Shutdown(void)
     S_FreeAllSounds();
     OGG_OnSoundShutdown();
     s_dialogue_duck_gain = 1.0f;
-    R_AssetResidency_SetCategory(R_ASSET_CAT_AUDIO, 0, 0, 0, s_evicted_count, s_trim_count);
 
     Z_Free(s_channels);
     s_channels = NULL;
