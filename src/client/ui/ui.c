@@ -781,6 +781,14 @@ void UI_ModeChanged(void)
     UI_Modern_ModeChanged();
 }
 
+void UI_OnDisplaysChanged(void)
+{
+    for (int i = 0; i < uis.menuDepth; i++) {
+        Menu_RefreshDisplays(uis.layers[i]);
+    }
+    UI_Modern_OnDisplaysChanged();
+}
+
 static void UI_FreeMenus(void)
 {
     menuFrameWork_t *menu, *next;

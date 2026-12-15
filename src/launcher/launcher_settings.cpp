@@ -195,6 +195,9 @@ std::string SerializeSettings( const Settings &settings )
 		if ( !prefs.mod.empty() ) item.Set( "mod", json::Value::String( prefs.mod ) );
 		if ( !prefs.map.empty() ) item.Set( "map", json::Value::String( prefs.map ) );
 		if ( prefs.skill >= 0 && prefs.skill <= 3 ) item.Set( "skill", json::Value::Number( double( prefs.skill ) ) );
+		if ( prefs.displayMode >= 0 && prefs.displayMode <= 2 ) item.Set( "displayMode", json::Value::Number( double( prefs.displayMode ) ) );
+		if ( prefs.displayIndex >= 0 && prefs.displayIndex <= 15 ) item.Set( "displayIndex", json::Value::Number( double( prefs.displayIndex ) ) );
+		if ( prefs.noborder >= 0 && prefs.noborder <= 1 ) item.Set( "noborder", json::Value::Number( double( prefs.noborder ) ) );
 		if ( !prefs.arguments.empty() ) item.Set( "arguments", json::Value::String( prefs.arguments ) );
 		if ( prefs.useCompanionModule ) item.Set( "useCompanionModule", json::Value::Boolean( true ) );
 		if ( !prefs.companionModuleDir.empty() ) item.Set( "companionModuleDir", json::Value::String( prefs.companionModuleDir ) );
@@ -204,6 +207,9 @@ std::string SerializeSettings( const Settings &settings )
 				json::Value pItem = json::Value::Object();
 				if ( !preset.map.empty() ) pItem.Set( "map", json::Value::String( preset.map ) );
 				if ( preset.skill >= 0 && preset.skill <= 3 ) pItem.Set( "skill", json::Value::Number( double( preset.skill ) ) );
+				if ( preset.displayMode >= 0 && preset.displayMode <= 2 ) pItem.Set( "displayMode", json::Value::Number( double( preset.displayMode ) ) );
+				if ( preset.displayIndex >= 0 && preset.displayIndex <= 15 ) pItem.Set( "displayIndex", json::Value::Number( double( preset.displayIndex ) ) );
+				if ( preset.noborder >= 0 && preset.noborder <= 1 ) pItem.Set( "noborder", json::Value::Number( double( preset.noborder ) ) );
 				if ( !preset.arguments.empty() ) pItem.Set( "arguments", json::Value::String( preset.arguments ) );
 				if ( preset.useCompanionModule ) pItem.Set( "useCompanionModule", json::Value::Boolean( true ) );
 				if ( !preset.companionModuleDir.empty() ) pItem.Set( "companionModuleDir", json::Value::String( preset.companionModuleDir ) );
@@ -312,6 +318,15 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			int skill = -1;
 			ReadInt( item, "skill", skill );
 			prefs.skill = ( skill >= 0 && skill <= 3 ) ? skill : -1;
+			int displayMode = -1;
+			ReadInt( item, "displayMode", displayMode );
+			prefs.displayMode = ( displayMode >= 0 && displayMode <= 2 ) ? displayMode : -1;
+			int displayIndex = -1;
+			ReadInt( item, "displayIndex", displayIndex );
+			prefs.displayIndex = ( displayIndex >= 0 && displayIndex <= 15 ) ? displayIndex : -1;
+			int noborder = -1;
+			ReadInt( item, "noborder", noborder );
+			prefs.noborder = ( noborder >= 0 && noborder <= 1 ) ? noborder : -1;
 			ReadString( item, "arguments", prefs.arguments );
 			ReadBool( item, "useCompanionModule", prefs.useCompanionModule );
 			ReadString( item, "companionModuleDir", prefs.companionModuleDir );
@@ -324,6 +339,15 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 						int pskill = -1;
 						ReadInt( pVal, "skill", pskill );
 						preset.skill = ( pskill >= 0 && pskill <= 3 ) ? pskill : -1;
+						int pdisplayMode = -1;
+						ReadInt( pVal, "displayMode", pdisplayMode );
+						preset.displayMode = ( pdisplayMode >= 0 && pdisplayMode <= 2 ) ? pdisplayMode : -1;
+						int pdisplayIndex = -1;
+						ReadInt( pVal, "displayIndex", pdisplayIndex );
+						preset.displayIndex = ( pdisplayIndex >= 0 && pdisplayIndex <= 15 ) ? pdisplayIndex : -1;
+						int pnoborder = -1;
+						ReadInt( pVal, "noborder", pnoborder );
+						preset.noborder = ( pnoborder >= 0 && pnoborder <= 1 ) ? pnoborder : -1;
 						ReadString( pVal, "arguments", preset.arguments );
 						ReadBool( pVal, "useCompanionModule", preset.useCompanionModule );
 						ReadString( pVal, "companionModuleDir", preset.companionModuleDir );
@@ -400,6 +424,9 @@ void SaveCurrentModPreset( InstallationPrefs &prefs )
 	ModLaunchPreset preset;
 	preset.map = prefs.map;
 	preset.skill = prefs.skill;
+	preset.displayMode = prefs.displayMode;
+	preset.displayIndex = prefs.displayIndex;
+	preset.noborder = prefs.noborder;
 	preset.arguments = prefs.arguments;
 	preset.useCompanionModule = prefs.useCompanionModule;
 	preset.companionModuleDir = prefs.companionModuleDir;
@@ -415,6 +442,9 @@ void SwitchModPreset( InstallationPrefs &prefs, const std::string &newMod )
 	if ( it != prefs.modPresets.end() ) {
 		prefs.map = it->second.map;
 		prefs.skill = it->second.skill;
+		prefs.displayMode = it->second.displayMode;
+		prefs.displayIndex = it->second.displayIndex;
+		prefs.noborder = it->second.noborder;
 		prefs.arguments = it->second.arguments;
 		prefs.useCompanionModule = it->second.useCompanionModule;
 		prefs.companionModuleDir = it->second.companionModuleDir;

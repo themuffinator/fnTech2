@@ -799,6 +799,32 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     req.skill = 9;
     CHECK(!BuildArguments(req, args, &error) && !error.empty());
 
+    // Per-game display overrides: target monitor, display mode, borderless windowed (CORE-06).
+    req.skill = 2;
+    req.displayIndex = 1;
+    req.displayMode = 0;
+    req.noborder = 1;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +set vid_display 1 +set vid_fullscreen 0 +set r_noborder 1 +map xswamp");
+
+    // Borderless fullscreen omits windowed-only r_noborder flag cleanly.
+    req.displayMode = 1;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +set vid_display 1 +set vid_fullscreen 1 +map xswamp");
+
+    // Reject out-of-range display overrides.
+    req.displayMode = 5;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.displayMode = 0;
+    req.displayIndex = 99;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.displayIndex = 0;
+    req.noborder = 3;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.noborder = -1;
+
     Settings s;
     s.theme = Theme::Dark;
     s.afterLaunch = AfterLaunch::Minimize;
@@ -806,6 +832,16 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     s.installations["q2|q2"].mod = "xatrix";
     s.installations["q2|q2"].map = "xswamp";
     s.installations["q2|q2"].skill = 2;
+    s.installations["q2|q2"].displayMode = 0;
+    s.installations["q2|q2"].displayIndex = 1;
+    s.installations["q2|q2"].noborder = 1;
+    SaveCurrentModPreset(s.installations["q2|q2"]);
+    SwitchModPreset(s.installations["q2|q2"], "rogue");
+    s.installations["q2|q2"].displayMode = 1;
+    s.installations["q2|q2"].displayIndex = 0;
+    SaveCurrentModPreset(s.installations["q2|q2"]);
+    SwitchModPreset(s.installations["q2|q2"], "xatrix");
+    CHECK(s.installations["q2|q2"].displayMode == 0 && s.installations["q2|q2"].displayIndex == 1 && s.installations["q2|q2"].noborder == 1);
     const stdfs::path cfg = scratch / "launcher.json";
     CHECK(SaveSettings(cfg, s, &error));
     Settings loaded;
@@ -815,6 +851,11 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     CHECK(loaded.installations["q2|q2"].mod == "xatrix");
     CHECK(loaded.installations["q2|q2"].map == "xswamp");
     CHECK(loaded.installations["q2|q2"].skill == 2);
+    CHECK(loaded.installations["q2|q2"].displayMode == 0);
+    CHECK(loaded.installations["q2|q2"].displayIndex == 1);
+    CHECK(loaded.installations["q2|q2"].noborder == 1);
+    SwitchModPreset(loaded.installations["q2|q2"], "rogue");
+    CHECK(loaded.installations["q2|q2"].displayMode == 1 && loaded.installations["q2|q2"].displayIndex == 0);
 
     WriteText(cfg, "{ broken");
     CHECK(!LoadSettings(cfg, loaded, &error) && !error.empty());

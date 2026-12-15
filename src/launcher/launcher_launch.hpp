@@ -47,6 +47,9 @@ struct LaunchRequest {
     std::string mod;         // game folder (+set game); empty for none
     std::string map;         // startup map (+map); empty for menu/default
     int skill = -1;          // -1 = default, 0..3 = easy..nightmare (+set skill)
+    int displayMode = -1;    // -1 = default, 0 = windowed, 1 = borderless fullscreen, 2 = exclusive fullscreen (+set vid_fullscreen)
+    int displayIndex = -1;   // -1 = default, 0..15 = target monitor (+set vid_display)
+    int noborder = -1;       // -1 = default, 0 = standard frame, 1 = borderless window (+set r_noborder)
     std::string arguments;   // the player's extra command line
 };
 
@@ -65,6 +68,8 @@ EngineBinaries DiscoverEngineBinaries(const std::filesystem::path &launcherDirec
 const char *BinaryArchLabel(fntech2_binary_arch_t arch);
 const char *BinaryArchEngineName(fntech2_binary_arch_t arch);
 const char *SkillDisplayName(int skill);
+const char *DisplayModeName(int mode);
+const char *DisplayBorderName(int noborder);
 
 class GameProcess {
 public:

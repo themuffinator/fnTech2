@@ -31,6 +31,9 @@ enum class SortOrder { Name, RecentlyPlayed, Location };
 struct ModLaunchPreset {
 	std::string map;
 	int skill = -1;
+	int displayMode = -1;  // -1 = engine default, 0 = windowed, 1 = borderless fullscreen, 2 = exclusive fullscreen
+	int displayIndex = -1; // -1 = engine default, 0..15 = target monitor (+set vid_display)
+	int noborder = -1;     // -1 = engine default, 0 = standard frame, 1 = borderless window (+set r_noborder)
 	std::string arguments;
 	bool useCompanionModule = false;
 	std::string companionModuleDir;
@@ -42,6 +45,9 @@ struct InstallationPrefs {
 	std::string mod;       // game folder; empty for none
 	std::string map;       // startup map; empty for none
 	int skill = -1;        // -1 = default, 0..3 = easy..nightmare
+	int displayMode = -1;  // -1 = default, 0 = windowed, 1 = borderless fullscreen, 2 = exclusive fullscreen
+	int displayIndex = -1; // -1 = default, 0..15 = target monitor (+set vid_display)
+	int noborder = -1;     // -1 = default, 0 = standard frame, 1 = borderless window (+set r_noborder)
 	std::string arguments; // extra engine command line
 	bool useCompanionModule = false;
 	std::string companionModuleDir; // user-supplied GPL companion game-module directory (+set sys_gamelibpath)

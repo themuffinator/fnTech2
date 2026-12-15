@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 
 #include "client.h"
+#include "client/ui_modern.h"
 #include "common/async.h"
 #include "common/game_profile.h"
 #include "renderer/cvar_sync.h"
@@ -37,6 +38,7 @@ cvar_t      *r_ignorehwgamma;
 cvar_t      *r_noFastRestart;
 cvar_t      *r_noborder;
 cvar_t      *r_displayRefresh;
+cvar_t      *r_centerWindow;
 
 const vid_driver_t  *vid;
 
@@ -180,6 +182,15 @@ bool VID_IsDisplayMovePending(void)
     return vid_display_move_pending;
 }
 
+float VID_GetDpiScaleFloat(void)
+{
+    if (vid && vid->get_dpi_scale_float)
+        return VID_NormalizeDpiScale(vid->get_dpi_scale_float());
+    if (vid && vid->get_dpi_scale)
+        return VID_NormalizeDpiScale((float)vid->get_dpi_scale());
+    return 1.0f;
+}
+
 void VID_NotifyWindowResize(int width, int height, int flags, bool preserve_window)
 {
     if (!cls.ref_initialized)
@@ -261,6 +272,7 @@ void VID_NotifyDisplayTopologyChanged(void)
     }
 
     VID_RefreshModelistForDisplay();
+    UI_OnDisplaysChanged();
 }
 
 bool VID_TryFastRestart(void)
@@ -554,6 +566,13 @@ static void r_displayRefresh_changed(cvar_t *self)
     mode_changed |= MODE_REFRESH;
 }
 
+static void r_centerWindow_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, 0, 1);
+    if (self->integer)
+        mode_changed |= MODE_GEOMETRY;
+}
+
 static void cl_gameIcon_changed(cvar_t *self)
 {
     Cvar_ClampInteger(self, 0, 2);
@@ -657,6 +676,8 @@ void CL_InitRefresh(void)
     Cvar_ClampInteger(r_noborder, 0, 1);
     r_displayRefresh = Cvar_Get("r_displayRefresh", "0", CVAR_ARCHIVE);
     Cvar_ClampInteger(r_displayRefresh, 0, 1000);
+    r_centerWindow = Cvar_Get("r_centerWindow", "0", CVAR_ARCHIVE);
+    Cvar_ClampInteger(r_centerWindow, 0, 1);
 
     if (!vid_cmds_registered) {
         Cmd_AddCommand("vid_displays", VID_Displays_f);
@@ -706,6 +727,7 @@ void CL_InitRefresh(void)
     cl_gameIcon->changed = cl_gameIcon_changed;
     r_noborder->changed = r_noborder_changed;
     r_displayRefresh->changed = r_displayRefresh_changed;
+    r_centerWindow->changed = r_centerWindow_changed;
 
     mode_changed = 0;
     vid_display_move_pending = false;
@@ -755,6 +777,8 @@ void CL_ShutdownRefresh(void)
         r_noborder->changed = NULL;
     if (r_displayRefresh)
         r_displayRefresh->changed = NULL;
+    if (r_centerWindow)
+        r_centerWindow->changed = NULL;
 
     vid_display_move_pending = false;
     VID_CancelWindowResize();

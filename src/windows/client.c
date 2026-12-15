@@ -48,6 +48,12 @@ static void Win_ApplyWindowCornerPreference(HWND wnd, bool disable_rounding)
     }
 
     if (set_attr) {
+        /* DWMWA_USE_IMMERSIVE_DARK_MODE (20, Win10 1903 fallback 19): match dark
+         * game chrome instead of a stark white titlebar in windowed mode. */
+        const BOOL dark = TRUE;
+        if (FAILED(set_attr(wnd, 20u, &dark, sizeof(dark))))
+            set_attr(wnd, 19u, &dark, sizeof(dark));
+
         /* DWMWA_WINDOW_CORNER_PREFERENCE (33): DWMWCP_DONOTROUND (1) vs DWMWCP_DEFAULT (0).
          * Fails benignly on Windows 10 and earlier releases. */
         const DWORD pref = disable_rounding ? 1u : 0u;
@@ -603,6 +609,16 @@ static void Win_SetPosition(void)
     // clamp windowed rect strictly within reachable monitor work areas
     if (!(win.flags & QVF_FULLSCREEN) && display_count > 0) {
         vrect_t outer = { .x = x, .y = y, .width = w, .height = h };
+        if (r_centerWindow && r_centerWindow->integer != 0) {
+            int target_idx = VID_SelectDisplayForRect(
+                (vid_window_bounds_t){ x, y, w, h },
+                displays, display_count, pref);
+            vid_window_pos_t centered = VID_CenterWindowOnDisplay(
+                w, h, (vid_window_insets_t){ 0, 0, 0, 0 },
+                displays, display_count, target_idx, NULL);
+            outer.x = centered.x;
+            outer.y = centered.y;
+        }
         VID_ClampWindowRectToWorkAreas(&outer, displays, display_count, pref);
         x = outer.x;
         y = outer.y;
@@ -955,14 +971,17 @@ static LONG set_exclusive_fullscreen_mode(void)
     return ret;
 }
 
-int Win_GetDpiScale(void)
+float Win_GetDpiScaleFloat(void)
 {
     UINT dpi = Win_GetWindowDpi(win.wnd);
-    if (dpi > 0) {
-        int scale = ((int)dpi + USER_DEFAULT_SCREEN_DPI / 2) / USER_DEFAULT_SCREEN_DPI;
-        return Q_clip(scale, 1, 10);
-    }
-    return 1;
+    if (dpi > 0)
+        return VID_NormalizeDpiScale((float)dpi / (float)USER_DEFAULT_SCREEN_DPI);
+    return 1.0f;
+}
+
+int Win_GetDpiScale(void)
+{
+    return VID_RoundDpiScale(Win_GetDpiScaleFloat());
 }
 
 /*

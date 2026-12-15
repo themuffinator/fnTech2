@@ -32,6 +32,7 @@ typedef enum {
 void        UI_Init(void);
 void        UI_Shutdown(void);
 void        UI_ModeChanged(void);
+void        UI_OnDisplaysChanged(void);
 void        UI_KeyEvent(int key, bool down);
 void        UI_CharEvent(int key);
 void        UI_Draw(unsigned realtime);
@@ -47,6 +48,7 @@ bool        UI_IsTransparent(void);
 #define     UI_Init()               (void)0
 #define     UI_Shutdown()           (void)0
 #define     UI_ModeChanged()        (void)0
+#define     UI_OnDisplaysChanged()  (void)0
 #define     UI_KeyEvent(key, down)  (void)0
 #define     UI_CharEvent(key)       (void)0
 #define     UI_Draw(realtime)       (void)0

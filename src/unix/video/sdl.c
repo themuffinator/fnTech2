@@ -613,8 +613,17 @@ static void set_mode(void)
             SDL_SyncWindow(sdl.window);
 
             vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
-            vid_window_pos_t pos = sdl_constrain_window_position(
-                (vid_window_pos_t){ rc.x, rc.y }, rc.width, rc.height, insets, pref);
+            vid_window_pos_t pos;
+            if (r_centerWindow && r_centerWindow->integer != 0 && display_count > 0) {
+                int target_idx = VID_SelectDisplayForRect(
+                    VID_OuterBoundsFromClient((vid_window_pos_t){ rc.x, rc.y }, rc.width, rc.height, insets),
+                    displays, display_count, pref);
+                pos = VID_CenterWindowOnDisplay(
+                    rc.width, rc.height, insets, displays, display_count, target_idx, NULL);
+            } else {
+                pos = sdl_constrain_window_position(
+                    (vid_window_pos_t){ rc.x, rc.y }, rc.width, rc.height, insets, pref);
+            }
             if (sdl_can_position_top_level_windows())
                 SDL_SetWindowPosition(sdl.window, pos.x, pos.y);
         }
@@ -762,22 +771,26 @@ static char *get_mode_list(void)
     return buf;
 }
 
-static int get_dpi_scale(void)
+static float get_dpi_scale_float(void)
 {
     if (sdl.window) {
         float scale = SDL_GetWindowDisplayScale(sdl.window);
         if (scale > 0.0f)
-            return Q_clip((int)(scale + 0.5f), 1, 10);
+            return VID_NormalizeDpiScale(scale);
     }
 
-    if (sdl.win_width && sdl.win_height) {
-        int scale_x = (sdl.width + sdl.win_width / 2) / sdl.win_width;
-        int scale_y = (sdl.height + sdl.win_height / 2) / sdl.win_height;
-        if (scale_x == scale_y)
-            return Q_clip(scale_x, 1, 10);
+    if (sdl.win_width > 0 && sdl.win_height > 0 && sdl.width > 0 && sdl.height > 0) {
+        float sx = (float)sdl.width / (float)sdl.win_width;
+        float sy = (float)sdl.height / (float)sdl.win_height;
+        return VID_NormalizeDpiScale(0.5f * (sx + sy));
     }
 
-    return 1;
+    return 1.0f;
+}
+
+static int get_dpi_scale(void)
+{
+    return VID_RoundDpiScale(get_dpi_scale_float());
 }
 
 static void shutdown(void)
@@ -1652,6 +1665,7 @@ const vid_driver_t vid_sdl = {
     .get_mode_list = get_mode_list,
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
+    .get_dpi_scale_float = get_dpi_scale_float,
     .set_mode = set_mode,
     .minimize = minimize,
     .update_icon = update_icon,

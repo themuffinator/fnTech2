@@ -100,12 +100,16 @@ private:
 		std::string mod;
 		std::string map;
 		int skill = -1;
+		int displayMode = -1;
+		int displayIndex = -1;
+		int noborder = -1;
 		int mode = 0;
 		bool useCompanionModule = false;
 		std::string companionModuleDir;
 		std::vector<CompanionGplModule> companionModules;
 		std::vector<std::string> mods;
 		std::vector<std::string> maps;
+		std::vector<std::string> displayLabels;
 		std::string mapsForMod;
 	};
 	struct AddState {

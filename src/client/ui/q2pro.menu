@@ -73,6 +73,7 @@ begin video
     displaydevice "monitor" vid_display
     values "video mode" vid_fullscreen windowed $$vid_modelist
     toggle "borderless window" r_noborder
+    toggle "center window" r_centerWindow
     pairs "fullscreen refresh" r_displayRefresh Auto 0 60Hz 60 75Hz 75 120Hz 120 144Hz 144 165Hz 165 240Hz 240 360Hz 360
     values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
     toggle "4:3 screen crop" r_crop_43
@@ -86,6 +87,7 @@ begin video
     pairs "gamma mode" r_ignorehwgamma "FBO shader" 1 "allow HW" 0
     pairs "window icon" cl_gameIcon fnTech2 0 "Game Remake" 1 "Install Icon" 2
     toggle "pause on unfocus" cl_pause_on_unfocus
+    pairs "unfocused fps cap" cl_maxfps_unfocused Unlimited 0 "15 FPS" 15 "30 FPS" 30 "60 FPS" 60 "120 FPS" 120
     pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
     toggle "classic map fixes" sv_map_fixes
     range "texture quality" gl_picmip 3 0 -1

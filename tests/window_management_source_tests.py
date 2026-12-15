@@ -196,12 +196,135 @@ def test_menus_docs_and_credits_expose_window_controls() -> None:
     credits_md = _read("CREDITS.md")
 
     assert 'toggle "borderless window" r_noborder' in q2pro_menu
+    assert 'toggle "center window" r_centerWindow' in q2pro_menu
     assert 'pairs "fullscreen refresh" r_displayRefresh' in q2pro_menu
+    assert 'pairs "unfocused fps cap" cl_maxfps_unfocused' in q2pro_menu
     assert '"r_noborder"' in rml_cpp
+    assert '"r_centerWindow"' in rml_cpp
     assert '"r_displayRefresh"' in rml_cpp
+    assert '"vid_resolution"' in rml_cpp
+    assert '"cl_maxfps_unfocused"' in rml_cpp
 
     assert "`r_noborder`" in cvars_md
+    assert "`r_centerWindow`" in cvars_md
     assert "`r_displayRefresh`" in cvars_md
+    assert "`cl_maxfps_unfocused`" in cvars_md
     assert "`vid_display`" in cvars_md
     assert "`vid_fullscreen 0` (windowed), `1` (borderless" in getting_started
     assert "decoration-aware window placement" in credits_md
+
+
+def test_core06_display_ux_vulkan_dpi_linux_and_launcher_contracts() -> None:
+    # 1. Display Settings UX: presets gating, Classic & Modern @Hz labels, live hotplug refresh
+    presets_h = _read("inc/client/presets.h")
+    presets_c = _read("src/client/presets.c")
+    ui_h = _read("inc/client/ui.h")
+    ui_c = _read("src/client/ui/ui.c")
+    menu_c = _read("src/client/ui/menu.c")
+    refresh_c = _read("src/client/refresh.c")
+    rml_host_c = _read("src/client/ui_rmlui/rml_host.c")
+    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+
+    for tok in (
+        "SETTINGS_DEP_WINDOWED",
+        "SETTINGS_DEP_EXCLUSIVE_FULLSCREEN",
+        "SETTINGS_DEP_RESOLUTION_SELECTABLE",
+    ):
+        assert tok in presets_h and tok in presets_c and tok in rml_cpp
+
+    assert "UI_OnDisplaysChanged(" in ui_h
+    assert "UI_OnDisplaysChanged(" in ui_c
+    assert "UI_OnDisplaysChanged(" in refresh_c
+    assert "Menu_RefreshDisplays(" in menu_c
+    assert "@%dHz" in menu_c
+    assert "@%dHz" in rml_host_c
+    assert "UI_Modern_OnDisplaysChanged(" in rml_host_c
+    assert "MakeEffectivePresetsHost(" in rml_cpp
+    assert "ParseExclusiveModeList(" in rml_cpp
+
+    # 2. Vulkan Swapchain Resize Fast-Path
+    vk_main = _read("src/rend_vk/vk_main.c")
+    for tok in (
+        "VK_NativeWindowsEqual(",
+        "VK_DestroySwapchainDependents(",
+        "VkSwapchainKHR old_swapchain",
+        ".oldSwapchain = old_swapchain",
+        "vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL)",
+        "width < 4 || height < 4",
+    ):
+        assert tok in vk_main, f"Missing {tok} in src/rend_vk/vk_main.c"
+
+    # 3. Desktop & DPI Ergonomics
+    video_h = _read("inc/client/video.h")
+    client_main = _read("src/client/main.c")
+    win_c = _read("src/windows/client.c")
+    wgl_c = _read("src/windows/wgl.c")
+    egl_c = _read("src/windows/egl.c")
+    sdl_c = _read("src/unix/video/sdl.c")
+
+    for tok in (
+        "get_dpi_scale_float",
+        "VID_GetDpiScaleFloat(",
+        "VID_NormalizeDpiScale(",
+        "VID_RoundDpiScale(",
+        "VID_ComputeUnfocusedFpsCap(",
+        "VID_CenterClientOrigin(",
+        "VID_CenterWindowOnDisplay(",
+        "r_centerWindow",
+    ):
+        assert tok in video_h, f"Missing {tok} in inc/client/video.h"
+
+    assert 'Cvar_Get("cl_maxfps_unfocused"' in client_main
+    assert "VID_ComputeUnfocusedFpsCap(" in client_main
+    assert "DWMWA_USE_IMMERSIVE_DARK_MODE" in win_c
+    assert "Win_GetDpiScaleFloat" in win_c
+    assert ".get_dpi_scale_float = Win_GetDpiScaleFloat" in wgl_c
+    assert ".get_dpi_scale_float = Win_GetDpiScaleFloat" in egl_c
+    assert "VID_CenterWindowOnDisplay(" in win_c
+    assert "VID_CenterWindowOnDisplay(" in sdl_c
+    assert ".get_dpi_scale_float = get_dpi_scale_float" in sdl_c
+    assert "VID_GetDpiScaleFloat()" in rml_host_c
+
+    # 4. Native Linux X11 RandR & Wayland Fractional Scaling
+    x11_c = _read("src/unix/video/x11.c")
+    wl_c = _read("src/unix/video/wayland.c")
+    unix_vid_meson = _read("src/unix/video/meson.build")
+
+    for tok in (
+        "XRRQueryExtension",
+        "XRRSelectInput",
+        "XRRUpdateConfiguration",
+        "XRRSetCrtcConfig",
+        "_NET_WM_FULLSCREEN_MONITORS",
+        "x11_rr_restore_mode(",
+        "x11_rr_apply_exclusive_mode(",
+        "VID_CenterWindowOnDisplay(",
+        ".get_dpi_scale_float = get_dpi_scale_float",
+    ):
+        assert tok in x11_c, f"Missing {tok} in src/unix/video/x11.c"
+
+    assert "fractional-scale-v1.xml" in unix_vid_meson
+    assert "viewporter.xml" in unix_vid_meson
+    assert "USE_WAYLAND_FRACTIONAL_SCALE" in unix_vid_meson
+    for tok in (
+        "USE_WAYLAND_FRACTIONAL_SCALE",
+        "wp_fractional_scale_manager_v1",
+        "wp_viewporter",
+        "wp_viewport_set_destination",
+        "fractional_scale_120",
+        ".get_dpi_scale_float = get_dpi_scale_float",
+    ):
+        assert tok in wl_c, f"Missing {tok} in src/unix/video/wayland.c"
+
+    # 5. Launcher Per-Game Display Options
+    l_settings_h = _read("src/launcher/launcher_settings.hpp")
+    l_settings_cpp = _read("src/launcher/launcher_settings.cpp")
+    l_launch_cpp = _read("src/launcher/launcher_launch.cpp")
+    l_app_cpp = _read("src/launcher/launcher_app.cpp")
+
+    for tok in ("displayMode", "displayIndex", "noborder"):
+        assert tok in l_settings_h and tok in l_settings_cpp and tok in l_launch_cpp and tok in l_app_cpp
+    assert '"vid_display"' in l_launch_cpp
+    assert '"vid_fullscreen"' in l_launch_cpp
+    assert '"r_noborder"' in l_launch_cpp
+    assert "EnumerateLauncherDisplays(" in l_app_cpp

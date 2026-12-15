@@ -31,7 +31,9 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `vid_fullscreen` | `0` | All | `0` windowed, `1` borderless fullscreen, `>=2` exclusive mode index. |
 | `vid_display` | `0` | All | Target monitor index (`0` = primary; run `vid_displays` to list displays and work areas). |
 | `r_noborder` | `0` | All | Borderless windowed mode (`1` removes frame/title bar; Alt+drag to move, snaps to monitor edges on Win32; synced with `win_noborder`). |
+| `r_centerWindow` | `0` | All | Center windowed client area inside target monitor's usable work area (`1` centers accounting for title bar/frame insets). |
 | `r_displayRefresh` | `0` | All | Explicit exclusive fullscreen refresh rate override in Hz (`0` keeps mode or desktop refresh rate). |
+| `cl_maxfps_unfocused` | `60` | All | Frame rate cap in Hz while unfocused in-game (`0` disables unfocused cap; menus/disconnected remain capped at 60 FPS). |
 | `r_crop_43` / `r_pillarbox` | `0` | All | Opt-in centered 4:3 pillarbox/letterbox viewport with black bars. |
 | `r_pixel_aspect` | `1.0` | All | Opt-in pixel aspect ratio (`0.5`–`2.0`; set `1.2` for authentic DOS 320x200 / 640x400 on 4:3 CRTs). |
 | `r_borderless_scale` | `0` | All | Optional borderless fullscreen internal resolution scale (`0` native, `0.25`–`1.0`). |

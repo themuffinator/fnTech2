@@ -68,6 +68,15 @@ if wl_fs.exists(wl_cursor_shape_xml) and wl_fs.exists(wl_tablet_xml)
   ]
   config.set10('USE_WAYLAND_CURSOR_SHAPE', true)
 endif
+wl_fractional_scale_xml = wl_protocols_dir / 'staging/fractional-scale/fractional-scale-v1.xml'
+wl_viewporter_xml = wl_protocols_dir / 'stable/viewporter/viewporter.xml'
+if wl_fs.exists(wl_fractional_scale_xml) and wl_fs.exists(wl_viewporter_xml)
+  wayland_protocols += [
+    'staging/fractional-scale/fractional-scale-v1.xml',
+    'stable/viewporter/viewporter.xml',
+  ]
+  config.set10('USE_WAYLAND_FRACTIONAL_SCALE', true)
+endif
 wl_protocols_source = []
 wl_protocols_headers = []
 

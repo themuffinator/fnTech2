@@ -71,6 +71,53 @@ std::int64_t Now()
 	return std::int64_t( std::time( nullptr ) );
 }
 
+std::vector<std::string> EnumerateLauncherDisplays()
+{
+	std::vector<std::string> out;
+	int count = 0;
+	SDL_DisplayID *ids = SDL_GetDisplays( &count );
+	if ( !ids || count <= 0 ) {
+		if ( ids ) SDL_free( ids );
+		return out;
+	}
+	const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+	std::vector<SDL_DisplayID> ordered;
+	ordered.reserve( std::size_t( count ) );
+	for ( int i = 0; i < count; ++i ) {
+		if ( ids[i] == primary ) ordered.push_back( ids[i] );
+	}
+	for ( int i = 0; i < count; ++i ) {
+		if ( ids[i] != primary ) ordered.push_back( ids[i] );
+	}
+	SDL_free( ids );
+
+	const int limit = std::min( int( ordered.size() ), 16 );
+	for ( int i = 0; i < limit; ++i ) {
+		const SDL_DisplayID id = ordered[std::size_t( i )];
+		SDL_Rect bounds = {};
+		SDL_GetDisplayBounds( id, &bounds );
+		const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode( id );
+		const int w = ( mode && mode->w > 0 ) ? mode->w : bounds.w;
+		const int h = ( mode && mode->h > 0 ) ? mode->h : bounds.h;
+		const int hz = ( mode && mode->refresh_rate > 0.0f ) ? int( std::lround( mode->refresh_rate ) ) : 0;
+		const char *rawName = SDL_GetDisplayName( id );
+		const std::string name = ( rawName && rawName[0] ) ? std::string( rawName ) : ( "Display " + std::to_string( i + 1 ) );
+		char buf[160];
+		if ( w > 0 && h > 0 && hz > 0 ) {
+			std::snprintf( buf, sizeof( buf ), "%d: %s (%dx%d@%dHz)%s",
+				i + 1, name.c_str(), w, h, hz, ( id == primary ) ? " *" : "" );
+		} else if ( w > 0 && h > 0 ) {
+			std::snprintf( buf, sizeof( buf ), "%d: %s (%dx%d)%s",
+				i + 1, name.c_str(), w, h, ( id == primary ) ? " *" : "" );
+		} else {
+			std::snprintf( buf, sizeof( buf ), "%d: %s%s",
+				i + 1, name.c_str(), ( id == primary ) ? " *" : "" );
+		}
+		out.emplace_back( buf );
+	}
+	return out;
+}
+
 std::string FileUrl( const stdfs::path &folder )
 {
 	std::string path = fs::ToUtf8( folder );
@@ -530,6 +577,11 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 		request.mod = mod;
 		request.map = prefs->map;
 		request.skill = prefs->skill;
+		if ( !dedicated ) {
+			request.displayMode = prefs->displayMode;
+			request.displayIndex = prefs->displayIndex;
+			request.noborder = prefs->noborder;
+		}
 		request.arguments = prefs->arguments;
 		if ( prefs->useCompanionModule && !prefs->companionModuleDir.empty() ) {
 			request.gameLibPath = prefs->companionModuleDir;
@@ -2011,6 +2063,10 @@ void App::DrawEditDialog()
 			edit_.mod = prefs ? prefs->mod : "";
 			edit_.map = prefs ? prefs->map : "";
 			edit_.skill = prefs ? prefs->skill : -1;
+			edit_.displayMode = prefs ? prefs->displayMode : -1;
+			edit_.displayIndex = prefs ? prefs->displayIndex : -1;
+			edit_.noborder = prefs ? prefs->noborder : -1;
+			edit_.displayLabels = EnumerateLauncherDisplays();
 			edit_.useCompanionModule = prefs ? prefs->useCompanionModule : false;
 			edit_.companionModuleDir = prefs ? prefs->companionModuleDir : "";
 			const fntech2_game_profile_t *mode = SelectedMode( *found );
@@ -2171,6 +2227,59 @@ void App::DrawEditDialog()
 			ImGui::EndCombo();
 		}
 	}
+	{
+		const float gap = ui_.S( 10.0f );
+		const float modeWidth = width * 0.34f - gap * 0.67f;
+		const float monWidth = width * 0.36f - gap * 0.67f;
+		const float borderWidth = width - modeWidth - monWidth - gap * 2.0f;
+		label( "Display mode, monitor, and window frame" );
+		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+		if ( BeginComboField( "##edit-display-mode",
+				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayModeName( edit_.displayMode ), modeWidth - ui_.S( 28.0f ) ),
+				modeWidth ) ) {
+			for ( int m = -1; m <= 2; ++m ) {
+				if ( ImGui::Selectable( DisplayModeName( m ), edit_.displayMode == m ) ) edit_.displayMode = m;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + modeWidth + gap, rowPos.y ) );
+		std::string monPreview = "Engine default";
+		if ( edit_.displayIndex >= 0 ) {
+			if ( std::size_t( edit_.displayIndex ) < edit_.displayLabels.size() ) {
+				monPreview = edit_.displayLabels[std::size_t( edit_.displayIndex )];
+			} else {
+				monPreview = "Display " + std::to_string( edit_.displayIndex + 1 );
+			}
+		}
+		if ( BeginComboField( "##edit-display-index",
+				ui_.FitEnd( ui_.Regular( 13.0f ), monPreview, monWidth - ui_.S( 28.0f ) ),
+				monWidth ) ) {
+			if ( ImGui::Selectable( "Engine default", edit_.displayIndex < 0 ) ) edit_.displayIndex = -1;
+			for ( std::size_t di = 0; di < edit_.displayLabels.size(); ++di ) {
+				if ( ImGui::Selectable( edit_.displayLabels[di].c_str(), edit_.displayIndex == int( di ) ) ) {
+					edit_.displayIndex = int( di );
+				}
+			}
+			if ( edit_.displayIndex >= int( edit_.displayLabels.size() ) ) {
+				const std::string saved = "Display " + std::to_string( edit_.displayIndex + 1 ) + " (disconnected)";
+				if ( ImGui::Selectable( saved.c_str(), true ) ) {}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + modeWidth + monWidth + gap * 2.0f, rowPos.y ) );
+		const bool fullscreenSelected = ( edit_.displayMode > 0 );
+		ImGui::BeginDisabled( fullscreenSelected );
+		const std::string borderPreview = fullscreenSelected ? "Fullscreen" : DisplayBorderName( edit_.noborder );
+		if ( BeginComboField( "##edit-noborder",
+				ui_.FitEnd( ui_.Regular( 13.0f ), borderPreview, borderWidth - ui_.S( 28.0f ) ),
+				borderWidth ) ) {
+			for ( int nb = -1; nb <= 1; ++nb ) {
+				if ( ImGui::Selectable( DisplayBorderName( nb ), edit_.noborder == nb ) ) edit_.noborder = nb;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::EndDisabled();
+	}
 	label( "Extra command line" );
 	ImGui::SetNextItemWidth( width );
 	ImGui::InputTextWithHint( "##arguments", "For example: +set vid_fullscreen 0 +connect example.com", edit_.arguments,
@@ -2189,6 +2298,9 @@ void App::DrawEditDialog()
 	request.mod = edit_.mod;
 	request.map = edit_.map;
 	request.skill = edit_.skill;
+	request.displayMode = edit_.displayMode;
+	request.displayIndex = edit_.displayIndex;
+	request.noborder = edit_.noborder;
 	request.arguments = edit_.arguments;
 	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
 		request.gameLibPath = edit_.companionModuleDir;
@@ -2262,6 +2374,9 @@ void App::DrawEditDialog()
 		prefs.mod = edit_.mod;
 		prefs.map = edit_.map;
 		prefs.skill = edit_.skill;
+		prefs.displayMode = edit_.displayMode;
+		prefs.displayIndex = edit_.displayIndex;
+		prefs.noborder = edit_.noborder;
 		prefs.arguments = edit_.arguments;
 		prefs.useCompanionModule = edit_.useCompanionModule;
 		prefs.companionModuleDir = edit_.companionModuleDir;

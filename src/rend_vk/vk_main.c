@@ -3906,10 +3906,33 @@ unavailable:
     return false;
 }
 
-static void VK_DestroySwapchain(vk_context_t *ctx)
+static bool VK_NativeWindowsEqual(const vid_native_window_t *a,
+                                  const vid_native_window_t *b)
+{
+    if (!a || !b || a->platform != b->platform)
+        return false;
+
+    switch (a->platform) {
+    case VID_NATIVE_WIN32:
+        return a->handle.win32.hinstance == b->handle.win32.hinstance &&
+               a->handle.win32.hwnd == b->handle.win32.hwnd;
+    case VID_NATIVE_X11:
+        return a->handle.x11.display == b->handle.x11.display &&
+               a->handle.x11.window == b->handle.x11.window;
+    case VID_NATIVE_WAYLAND:
+        return a->handle.wayland.display == b->handle.wayland.display &&
+               a->handle.wayland.surface == b->handle.wayland.surface;
+    case VID_NATIVE_SDL:
+        return a->handle.sdl.window == b->handle.sdl.window;
+    default:
+        return false;
+    }
+}
+
+static VkSwapchainKHR VK_DestroySwapchainDependents(vk_context_t *ctx)
 {
     if (!ctx->device)
-        return;
+        return VK_NULL_HANDLE;
 
     VK_PostProcess_DestroySwapchainResources(ctx);
     VK_World_DestroySwapchainResources(ctx);
@@ -4044,10 +4067,8 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
         ctx->swapchain.images = NULL;
     }
 
-    if (ctx->swapchain.handle) {
-        vkDestroySwapchainKHR(ctx->device, ctx->swapchain.handle, NULL);
-        ctx->swapchain.handle = VK_NULL_HANDLE;
-    }
+    VkSwapchainKHR old_handle = ctx->swapchain.handle;
+    ctx->swapchain.handle = VK_NULL_HANDLE;
 
     if (ctx->swapchain.image_frame_slots) {
         Z_Free(ctx->swapchain.image_frame_slots);
@@ -4075,16 +4096,31 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
     ctx->linear_scene_mip_levels = 0;
     ctx->scene_samples = VK_SAMPLE_COUNT_1_BIT;
     memset(&ctx->swapchain.extent, 0, sizeof(ctx->swapchain.extent));
+    return old_handle;
 }
 
-static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
+static void VK_DestroySwapchain(vk_context_t *ctx)
+{
+    VkSwapchainKHR old_handle = VK_DestroySwapchainDependents(ctx);
+    if (old_handle && ctx->device) {
+        vkDestroySwapchainKHR(ctx->device, old_handle, NULL);
+    }
+}
+
+static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
+                               VkSwapchainKHR old_swapchain)
 {
     vk_context_t *ctx = &vk_state.ctx;
+    bool ok = false;
 
     VkSurfaceCapabilitiesKHR caps;
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx->physical_device,
                                                                 ctx->surface, &caps);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     }
 
@@ -4092,9 +4128,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     result = vkGetPhysicalDeviceSurfaceFormatsKHR(ctx->physical_device, ctx->surface,
                                                   &format_count, NULL);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     }
     if (!format_count) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no surface formats reported");
         return false;
     }
@@ -4102,6 +4144,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     VkSurfaceFormatKHR *formats = VK_AllocArray(format_count, sizeof(*formats),
                                                 "surface formats");
     if (!formats) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return false;
     }
 
@@ -4109,10 +4153,16 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                                                   &format_count, formats);
     if (result != VK_SUCCESS) {
         Z_Free(formats);
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     }
     if (!format_count) {
         Z_Free(formats);
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no surface formats reported");
         return false;
     }
@@ -4125,9 +4175,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     result = vkGetPhysicalDeviceSurfacePresentModesKHR(ctx->physical_device, ctx->surface,
                                                        &present_count, NULL);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
     }
     if (!present_count) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no present modes reported");
         return false;
     }
@@ -4135,6 +4191,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     VkPresentModeKHR *present_modes = VK_AllocArray(present_count, sizeof(*present_modes),
                                                     "present modes");
     if (!present_modes) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return false;
     }
 
@@ -4142,10 +4200,16 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                                                        &present_count, present_modes);
     if (result != VK_SUCCESS) {
         Z_Free(present_modes);
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
     }
     if (!present_count) {
         Z_Free(present_modes);
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no present modes reported");
         return false;
     }
@@ -4157,9 +4221,12 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     VkExtent2D extent = VK_ChooseSwapExtent(&caps, width, height);
     if (!extent.width || !extent.height) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: swapchain extent is zero");
         return false;
     }
+    (void)ok;
 
     uint32_t image_count = caps.minImageCount + 1;
     if (caps.maxImageCount > 0 && image_count > caps.maxImageCount) {
@@ -4235,11 +4302,16 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = present_mode,
         .clipped = VK_TRUE,
-        .oldSwapchain = VK_NULL_HANDLE,
+        .oldSwapchain = old_swapchain,
     };
 
     result = vkCreateSwapchainKHR(ctx->device, &create_info, NULL, &ctx->swapchain.handle);
+    if (old_swapchain) {
+        vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
+    }
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
         return VK_Check(result, "vkCreateSwapchainKHR");
     }
 
@@ -4982,10 +5054,16 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
     if (!ctx->device || vk_state.device_lost)
         return false;
 
-    vkDeviceWaitIdle(ctx->device);
-    VK_DestroySwapchain(ctx);
+    if (width < 4 || height < 4) {
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
 
-    if (vk_state.surface_lost) {
+    vkDeviceWaitIdle(ctx->device);
+
+    VkSwapchainKHR old_swapchain = VK_NULL_HANDLE;
+    if (vk_state.surface_lost || ctx->surface == VK_NULL_HANDLE) {
+        VK_DestroySwapchain(ctx);
         VK_DestroySurfaceHandle(ctx);
         vid_native_window_t native;
         if (!VK_QueryNativeWindow(&native)) {
@@ -4998,11 +5076,14 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
             return false;
         }
         vk_state.surface_lost = false;
+    } else {
+        old_swapchain = VK_DestroySwapchainDependents(ctx);
     }
 
     ctx->retro_3d_pipelines_active = VK_PostProcess_Retro3DActive();
 
-    if (!VK_CreateSwapchain(width, height)) {
+    if (!VK_CreateSwapchain(width, height, old_swapchain)) {
+        vk_state.swapchain_dirty = true;
         return false;
     }
 
@@ -9021,13 +9102,10 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     if (!vk_state.initialized || vk_state.device_lost)
         return;
 
-    if (vk_state.ctx.device && !vk_state.device_lost) {
-        vkDeviceWaitIdle(vk_state.ctx.device);
+    if (width < 4 || height < 4) {
+        vk_state.swapchain_dirty = true;
+        return;
     }
-
-    VK_DestroySwapchain(&vk_state.ctx);
-
-    VK_DestroySurfaceHandle(&vk_state.ctx);
 
     vid_native_window_t native;
     if (!VK_QueryNativeWindow(&native)) {
@@ -9035,54 +9113,14 @@ static void VK_R_ModeChanged(int width, int height, int flags)
         return;
     }
 
-    vk_state.native_window = native;
-
-    if (!VK_CreateSurface()) {
-        vk_state.swapchain_dirty = true;
-        return;
+    if (vk_state.ctx.surface == VK_NULL_HANDLE ||
+        !VK_NativeWindowsEqual(&vk_state.native_window, &native)) {
+        vk_state.surface_lost = true;
     }
 
-    if (!VK_CreateSwapchain(width, height)) {
+    if (!VK_RecreateSwapchain((uint32_t)width, (uint32_t)height)) {
         vk_state.swapchain_dirty = true;
-        return;
     }
-
-    if (!VK_World_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    if (!VK_Entity_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    if (!VK_Debug_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    if (!VK_UI_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    if (!VK_PostProcess_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    VK_Debug_UpdateCapabilities(
-        vk_screenshot_supported,
-        VK_DepthFormatHasStencil(vk_state.ctx.swapchain.depth_format),
-        vk_dof_supported);
-
-    vk_state.swapchain_dirty = false;
 }
 
 static bool VK_R_VideoSync(void)

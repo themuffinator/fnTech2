@@ -175,6 +175,7 @@ void Win_FatalShutdown(void);
 char *Win_GetModeList(void);
 int  Win_GetDisplays(vid_display_info_t *out, int max_displays);
 int  Win_GetDpiScale(void);
+float Win_GetDpiScaleFloat(void);
 void Win_SetMode(void);
 void Win_Minimize(void);
 void Win_UpdateGamma(const byte *table);

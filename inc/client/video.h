@@ -125,6 +125,7 @@ typedef struct {
     char *(*get_mode_list)(void);
     int (*get_displays)(vid_display_info_t *out, int max_displays);
     int (*get_dpi_scale)(void);
+    float (*get_dpi_scale_float)(void);
     void (*set_mode)(void);
     void (*minimize)(void);
     void (*update_gamma)(const byte *table);
@@ -163,6 +164,7 @@ extern cvar_t       *r_ignorehwgamma;
 extern cvar_t       *r_noFastRestart;
 extern cvar_t       *r_noborder;
 extern cvar_t       *r_displayRefresh;
+extern cvar_t       *r_centerWindow;
 
 extern const vid_driver_t   *vid;
 
@@ -174,8 +176,12 @@ int  VID_GetDisplayIndex(void);
 int  VID_GetDisplays(vid_display_info_t *out, int max_displays);
 int  VID_GetEffectiveRefreshRate(int mode_freq);
 bool VID_IsDisplayMovePending(void);
+float VID_GetDpiScaleFloat(void);
 
 int  VID_SaturateInt64ToInt(int64_t value);
+float VID_NormalizeDpiScale(float raw_scale);
+int  VID_RoundDpiScale(float raw_scale);
+int  VID_ComputeUnfocusedFpsCap(int unfocused_cvar, bool in_game);
 vid_window_pos_t VID_OuterOriginFromClient(vid_window_pos_t client_origin,
                                            vid_window_insets_t decorations);
 vid_window_bounds_t VID_OuterBoundsFromClient(vid_window_pos_t client_origin,
@@ -185,6 +191,9 @@ vid_window_pos_t VID_ConstrainClientOrigin(vid_window_pos_t desired,
                                            int client_width, int client_height,
                                            vid_window_bounds_t usable,
                                            vid_window_insets_t decorations);
+vid_window_pos_t VID_CenterClientOrigin(int client_width, int client_height,
+                                        vid_window_bounds_t usable,
+                                        vid_window_insets_t decorations);
 int  VID_SelectDisplayForRect(vid_window_bounds_t rect,
                               const vid_display_info_t *displays,
                               int display_count,
@@ -196,6 +205,12 @@ vid_window_pos_t VID_ConstrainWindowToDisplays(vid_window_pos_t desired_client_o
                                                int display_count,
                                                int preferred_display,
                                                int *selected_display_out);
+vid_window_pos_t VID_CenterWindowOnDisplay(int client_width, int client_height,
+                                           vid_window_insets_t decorations,
+                                           const vid_display_info_t *displays,
+                                           int display_count,
+                                           int preferred_display,
+                                           int *selected_display_out);
 void VID_SortDisplaysPrimaryFirst(vid_display_info_t *displays, int count);
 bool VID_ShouldUseExclusiveFullscreen(vid_display_mode_t requested_mode,
                                       const vid_mode_desc_t *requested_fullscreen,

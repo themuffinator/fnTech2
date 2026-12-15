@@ -870,6 +870,13 @@ void RmlBridge_SyncFromCvars(void *handle)
     }
 }
 
+void RmlBridge_RefreshDisplays(void *handle)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->RefreshDisplays();
+    }
+}
+
 bool RmlBridge_IsPlayerPreviewActive(void *handle, rml_bridge_rect_t *out_rect,
                                      char *out_model, size_t model_sz,
                                      char *out_skin, size_t skin_sz)

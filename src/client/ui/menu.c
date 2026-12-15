@@ -2118,9 +2118,16 @@ static void DisplayDevice_Push(menuSpinControl_t *s)
     for (int i = 0; i < count; i++) {
         char label[64];
         char val[16];
-        Q_snprintf(label, sizeof(label), "%d: %dx%d%s",
-                   i + 1, displays[i].width, displays[i].height,
-                   displays[i].primary ? "*" : "");
+        if (displays[i].refresh_rate > 0) {
+            Q_snprintf(label, sizeof(label), "%d: %dx%d@%dHz%s",
+                       i + 1, displays[i].width, displays[i].height,
+                       displays[i].refresh_rate,
+                       displays[i].primary ? "*" : "");
+        } else {
+            Q_snprintf(label, sizeof(label), "%d: %dx%d%s",
+                       i + 1, displays[i].width, displays[i].height,
+                       displays[i].primary ? "*" : "");
+        }
         Q_snprintf(val, sizeof(val), "%d", i);
         AudioDevice_AddEntry(&ctx, label, val);
     }
@@ -2134,6 +2141,23 @@ static void DisplayDevice_Push(menuSpinControl_t *s)
     s->numItems   = ctx.count;
     s->curvalue   = (cur >= 0 && cur < ctx.count) ? cur : 0;
     s->generic.change = AudioDevice_Change;
+}
+
+void Menu_RefreshDisplays(menuFrameWork_t *menu)
+{
+    if (!menu)
+        return;
+
+    bool any = false;
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (item && item->type == MTYPE_DISPLAY_DEVICE) {
+            DisplayDevice_Push((menuSpinControl_t *)item);
+            any = true;
+        }
+    }
+    if (any)
+        Menu_Init(menu);
 }
 
 static void Savegame_Push(menuAction_t *a)

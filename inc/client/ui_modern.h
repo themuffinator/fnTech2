@@ -29,6 +29,7 @@ extern "C" {
 void UI_Modern_Init(void);
 void UI_Modern_Shutdown(void);
 void UI_Modern_ModeChanged(void);
+void UI_Modern_OnDisplaysChanged(void);
 bool UI_Modern_Enabled(void);
 bool UI_Modern_IsActive(void);
 bool UI_Modern_IsTransparent(void);
@@ -65,6 +66,7 @@ bool UI_Modern_OskKeyEvent(int key, bool down);
 static inline void UI_Modern_Init(void) {}
 static inline void UI_Modern_Shutdown(void) {}
 static inline void UI_Modern_ModeChanged(void) {}
+static inline void UI_Modern_OnDisplaysChanged(void) {}
 static inline bool UI_Modern_Enabled(void) { return false; }
 static inline bool UI_Modern_IsActive(void) { return false; }
 static inline bool UI_Modern_IsTransparent(void) { return true; }

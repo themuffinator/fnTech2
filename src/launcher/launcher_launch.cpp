@@ -199,6 +199,27 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         }
         arguments.insert(arguments.end(), { "+set", "skill", std::to_string(request.skill) });
     }
+    if (request.displayIndex < -1 || request.displayIndex > 15) {
+        arguments.clear();
+        return Fail(error, "The chosen monitor index is out of range (expected 0 to 15).");
+    }
+    if (request.displayIndex >= 0) {
+        arguments.insert(arguments.end(), { "+set", "vid_display", std::to_string(request.displayIndex) });
+    }
+    if (request.displayMode < -1 || request.displayMode > 2) {
+        arguments.clear();
+        return Fail(error, "The chosen display mode is out of range (expected Windowed, Borderless, or Exclusive).");
+    }
+    if (request.displayMode >= 0) {
+        arguments.insert(arguments.end(), { "+set", "vid_fullscreen", std::to_string(request.displayMode) });
+    }
+    if (request.noborder < -1 || request.noborder > 1) {
+        arguments.clear();
+        return Fail(error, "The chosen window frame option is out of range (expected 0 or 1).");
+    }
+    if (request.noborder >= 0 && request.displayMode <= 0) {
+        arguments.insert(arguments.end(), { "+set", "r_noborder", std::to_string(request.noborder) });
+    }
     if (!request.map.empty()) {
         if (HasControl(request.map) || request.map.find_first_of("\"\\:; \t\r\n") != std::string::npos ||
             request.map[0] == '/' || request.map.find("..") != std::string::npos) {
@@ -317,6 +338,25 @@ const char *SkillDisplayName(int skill)
     case 2: return "Hard";
     case 3: return "Nightmare";
     default: return "Default";
+    }
+}
+
+const char *DisplayModeName(int mode)
+{
+    switch (mode) {
+    case 0: return "Windowed";
+    case 1: return "Borderless Fullscreen";
+    case 2: return "Exclusive Fullscreen";
+    default: return "Engine default";
+    }
+}
+
+const char *DisplayBorderName(int noborder)
+{
+    switch (noborder) {
+    case 0: return "Standard frame";
+    case 1: return "Borderless window";
+    default: return "Engine default";
     }
 }
 
