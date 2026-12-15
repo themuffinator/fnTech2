@@ -1,0 +1,125 @@
+{
+  "record": "2026-12-15-quakeworld-ecosystem-audit",
+  "date": "2026-12-15",
+  "commit": "1ea29e0f",
+  "version": "0.1.0",
+  "evidence_level": "Source",
+  "status": "planned",
+  "reference_ecosystem": [
+    "QW-Group/ezquake-source (ezQuake 3.6.x)",
+    "fte-team/fteqw (FTEQW)",
+    "Fodquake / ZQuake / FortressOne",
+    "QW-Group/mvdsv (MVDSV)",
+    "QW-Group/ktx (KTX GAME_API_VERSION 16)",
+    "QTV / QWFWD / QuakeWorld Hub"
+  ],
+  "licensing_policy": "Reference specifications and black-box protocol/ABI targets only (GPL-2.0-or-later); zero external code imported, strictly engine-only.",
+  "defects_identified": [
+    {
+      "id": "D1",
+      "locations": [
+        "src/client/main.c:3147",
+        "src/q1/qw_cl.c:2345",
+        "src/q1/qw_cl.c:2790"
+      ],
+      "summary": "cl_maxfps collides with engine default 62 Hz (preventing 77 Hz QW pacing) and qw_cl.cmd_accum zeros instead of subtracting interval."
+    },
+    {
+      "id": "D2",
+      "locations": [
+        "src/q1/q1_cl_main.c:3121",
+        "src/q1/qw_cl.c:186",
+        "src/q1/qw_cl.c:2053",
+        "src/q1/qw_cl.c:2788"
+      ],
+      "summary": "QW skips Q1_CL_RelinkEntities interpolation and copies raw snapshot origins directly to render entities; pushlatency is declared but unused."
+    },
+    {
+      "id": "D3",
+      "locations": [
+        "src/q1/qw_cl.c:1373-1379"
+      ],
+      "summary": "QW_CL_ParseServerData requires the first int32 to equal 28 and aborts on modern MVDSV/FTE FTEX, FTE2, and MVD1 extension headers."
+    },
+    {
+      "id": "D4",
+      "locations": [
+        "src/q1/qw_cl.c:1582-1585"
+      ],
+      "summary": "QW_SVC_STUFFTEXT drops all //-prefixed KTX/MVDSV telemetry commands (//tinfo, //wps, //ktx di, //ktx took, //demomark, //finalscores)."
+    },
+    {
+      "id": "D5",
+      "locations": [
+        "src/q1/q1_cl_main.c:2042-2052",
+        "src/q1/q1_cl_main.c:3565-3643",
+        "src/client/input.c:1932",
+        "src/q1/q1_menu.c:137",
+        "src/q1/q1_slist.c:332"
+      ],
+      "summary": "QW console demo_seek/rewind/ff/step/setspeed/pause commands target q1_cls instead of qw_cl; Q1_PlayerVis_BeginFrame spec_track has an off-by-one/free-flight bug; qw_cl.waterlevel never syncs q1_cl.inwater for cl_smartjump; Join menu defaults to UDP 26000 instead of 27500; q1_slist sends DarkPlaces getservers instead of QW Master binary queries."
+    },
+    {
+      "id": "D6",
+      "locations": [
+        "src/client/http.c",
+        "src/client/locs.c",
+        "src/common/cmd.c",
+        "src/q1/q1_csqc.c",
+        "src/bot/"
+      ],
+      "summary": "Existing shared subsystems (libcurl HTTP downloader, .loc loader, Cmd_ExecTrigger, RF_BRIGHTSKIN, Q1 CSQC VM, Recast/Detour bots) are not wired to qw."
+    }
+  ],
+  "roadmap_tasks_added": [
+    {
+      "id": "QW-01",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "QuakeWorld core defect fixes, independent 77 Hz physics, high-Hz interpolation, Z_EXT/FTEX/FTE2/MVD1 extensions, and shared-subsystem wiring"
+    },
+    {
+      "id": "QW-02",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Competitive combat ergonomics, forced skins/r_drawflat, teamplay macros & triggers, KTX // telemetry, and tournament rulesets (f_*)"
+    },
+    {
+      "id": "QW-03",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Visual RmlUi HUD editor, competitive & caster HUDs, QuakeWorld Hub/Master/QTV browser, qw:// URIs, and Competitive QW preset"
+    },
+    {
+      "id": "QW-04",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Tournament .mvd/.mvd.gz playback, Multiview/PiP, auto-recording & capture wiring, native QTV client, PEXT_CSQC (FortressOne), and PEXT2_VOICECHAT"
+    },
+    {
+      "id": "QW-05",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Turnkey MVDSV-class fntech2.ded server (KTX GAME_API_VERSION 16 ABI, server .mvd, embedded QTV relay, antilag, masters & security)"
+    },
+    {
+      "id": "QW-06",
+      "category": "quakeworld",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Zero-waypoint Recast/Detour QuakeWorld warmup bots and QuakeWorld Hub / server-ops telemetry"
+    }
+  ],
+  "rejected_features": [
+    "Redistributing nQuake, shareware pak0.pak, third-party HD texture packs, or KTX/Frogbot binaries",
+    "Proprietary anti-cheat kernel drivers or closed auth services",
+    "Enabling through-wall R_PlayerVis X-ray during live ruleset-checked QuakeWorld matches",
+    "Breaking vanilla 1998 Protocol 28 fallback or leaking QW state into sibling q1/q1re/hw profiles",
+    "Porting legacy fixed-function ezQuake renderer hacks instead of dual OpenGL/Vulkan clean-room implementations"
+  ]
+}
