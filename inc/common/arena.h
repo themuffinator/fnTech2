@@ -12,7 +12,7 @@ version.
 */
 
 /*
- * Shared Quake 3 / KMQuake2 scripts/*.arena metadata parser and
+ * Shared Quake 3 / KMQuake2 scripts/<name>.arena metadata parser and
  * levelshots/<map>.{png,jpg,tga,pcx} preview resolver.
  */
 

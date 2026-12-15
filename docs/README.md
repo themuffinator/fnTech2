@@ -71,6 +71,9 @@ open gates.
 
 - [Build Guide](../BUILD.md) — toolchains, Meson options, Windows x64/x86,
   Linux x64/ARM64, and macOS Apple Silicon builds and testing.
+- [Platform Support Tiers & Native Modules](PLATFORMS.md) — Tier 1 (1.0) and
+  Tier 2 platform matrix, POSIX companion game libraries, Steam Deck/Gamescope,
+  macOS MoltenVK, and Linux ARM64 notes.
 - [Architecture Overview](fntech2/ARCHITECTURE.md) — how immutable profiles,
   module boundaries, `q2proto`, filesystem, renderers, bots, audio, and input
   fit together.

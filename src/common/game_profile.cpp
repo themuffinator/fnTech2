@@ -2410,7 +2410,7 @@ bool EntriesHaveUfoAIMarkers(const std::vector<ArchiveEntryInfo> &entries)
 /*
  * Classify a standalone UFO: Alien Invasion `base/` directory.
  * Official UFO:AI 2.5 distributes `0ufos.pk3` (and `0base.pk3`, `0maps.pk3`,
- * `0models.pk3`, etc.) or loose `base/ufos/*.ufo` scripts.
+ * `0models.pk3`, etc.) or loose `base/ufos/<name>.ufo` scripts.
  */
 unsigned ClassifyUfoAIDir(const stdfs::path &base_dir)
 {

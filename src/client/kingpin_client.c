@@ -2109,7 +2109,7 @@ static kp_trace_t kp_cl_pm_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t 
     return ktr;
 }
 
-static int32_t kp_cl_pm_pointcontents(const vec3_t point)
+static int32_t kp_cl_pm_pointcontents(vec3_t point)
 {
     return (int32_t)CM_PointContents(point, cl.bsp ? cl.bsp->nodes : NULL, false);
 }
@@ -2555,7 +2555,7 @@ void CL_KP_AddViewWeapon(void)
     }
 
     bool drew_any = false;
-    if (ps->gunindex > 0 && ps->gunindex < KP_MAX_MODELS && cl.model_draw[ps->gunindex]) {
+    if (ps->gunindex > 0 && (unsigned)ps->gunindex < KP_MAX_MODELS && cl.model_draw[ps->gunindex]) {
         entity_t g = base;
         g.model = cl.model_draw[ps->gunindex];
         V_AddEntity(&g);

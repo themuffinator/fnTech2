@@ -3145,7 +3145,8 @@ static int test_round3_q1_client_ui_save_protocol_regressions(void)
 
         const char *no_coop = "{ \"skill\" \"1\" }";
         CHECK(!Q1_SV_PeekSaveGlobalFloat(no_coop, no_coop + strlen(no_coop), "coop", &coop_val));
-        CHECK(!Q1_SV_PeekSaveGlobalFloat("not_a_brace", "not_a_brace" + 11, "coop", &coop_val));
+        const char *bad_brace = "not_a_brace";
+        CHECK(!Q1_SV_PeekSaveGlobalFloat(bad_brace, bad_brace + strlen(bad_brace), "coop", &coop_val));
     }
 
     return 0;

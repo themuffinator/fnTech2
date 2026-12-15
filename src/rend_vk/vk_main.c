@@ -2038,6 +2038,13 @@ bool VK_ParallelPipelinesAllowed(const vk_context_t *ctx,
     if (cvar && cvar->integer >= 2) {
         return true;
     }
+    // CPU/software Vulkan drivers (e.g. Mesa lavapipe / SwiftShader) spin up a
+    // full LLVM JIT compiler instance per worker thread under concurrent
+    // vkCreateGraphicsPipelines, causing multi-gigabyte RSS spikes and heavy
+    // startup thrashing. Keep compilation single-threaded unless forced (>= 2).
+    if (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        return false;
+    }
 #if defined(_WIN32)
     // Intel Windows Vulkan IGC (igc1464.dll) has unsynchronized global compiler
     // state under concurrent vkCreateGraphicsPipelines across worker threads,
@@ -5442,11 +5449,15 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
 
     // Pre-warm active shadow-filter specialized pipelines during swapchain
     // creation (in parallel using seeded caches) so the first 3D frame never
-    // stalls for seconds compiling shader variants synchronously.
-    const int prewarm_spec = VK_Shadow_ActiveFilterSpec();
-    if (prewarm_spec >= 0) {
-        VK_World_EnsureShadowSpecPipelines(prewarm_spec);
-        VK_Entity_EnsureShadowSpecPipelines(prewarm_spec);
+    // stalls for seconds compiling shader variants synchronously. Skip eager
+    // prewarm on CPU software Vulkan drivers (e.g. lavapipe) so startup stays
+    // bounded and shadow-spec pipelines compile lazily only if used.
+    if (ctx->device_type != VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        const int prewarm_spec = VK_Shadow_ActiveFilterSpec();
+        if (prewarm_spec >= 0) {
+            VK_World_EnsureShadowSpecPipelines(prewarm_spec);
+            VK_Entity_EnsureShadowSpecPipelines(prewarm_spec);
+        }
     }
 
     if (!VK_Debug_CreateSwapchainResources(ctx)) {

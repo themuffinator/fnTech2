@@ -1145,7 +1145,7 @@ static void CL_HandlePrint(int level, char *s)
             size_t skip = first == 255 ? 5 : (first == 254 ? 2 : (first ? 1 : 0));
             char formatted[MAX_STRING_CHARS];
             const char *body = strlen(s) >= skip ? s + skip : "";
-            const char *sender = (first < MAX_CLIENTS && cl.clientinfo[first].name[0])
+            const char *sender = ((unsigned)first < MAX_CLIENTS && cl.clientinfo[first].name[0])
                 ? cl.clientinfo[first].name : "";
             if (sender[0]) {
                 Q_snprintf(formatted, sizeof(formatted), "%s%s%s: %s",

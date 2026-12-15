@@ -358,7 +358,7 @@ static q1_cs_pic_t *Q1_CS_FindOrLoadPic(const char *name, bool load_now)
     return slot;
 }
 
-static color_t Q1_CS_MakeColor(const float *rgb, float alpha)
+static q_unused color_t Q1_CS_MakeColor(const float *rgb, float alpha)
 {
     byte r = (byte)(Q_clipf(rgb ? rgb[0] : 1.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
     byte g = (byte)(Q_clipf(rgb ? rgb[1] : 1.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -367,7 +367,7 @@ static color_t Q1_CS_MakeColor(const float *rgb, float alpha)
     return COLOR_RGBA(r, g, b, a);
 }
 
-static void Q1_CS_ScaleRect(float vx, float vy, float vw, float vh,
+static q_unused void Q1_CS_ScaleRect(float vx, float vy, float vw, float vh,
                             int *ox, int *oy, int *ow, int *oh)
 {
     float sx = (q1_csqc.virt_w > 0.0f && q1_csqc.fb_w > 0) ? ((float)q1_csqc.fb_w / q1_csqc.virt_w) : 1.0f;
@@ -1510,7 +1510,7 @@ static int Q1_CS_LeaveFunction(void)
     return q1_csqc.stack[q1_csqc.depth].s;
 }
 
-static q1_eval_t *Q1_CS_GlobalPtr(int32_t ofs)
+static q_unused q1_eval_t *Q1_CS_GlobalPtr(int32_t ofs)
 {
     if (ofs < 0 || ofs >= q1_csqc.num_globals) {
         Q1_CS_Fault("global offset %d out of range [0..%d)", ofs, q1_csqc.num_globals);

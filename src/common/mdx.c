@@ -18,6 +18,9 @@ version.
 #include "common/error.h"
 #include "format/mdx.h"
 
+void Com_SetLastError(const char *msg);
+size_t FS_NormalizePathBuffer(char *out, const char *in, size_t size);
+
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>

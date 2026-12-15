@@ -94,7 +94,7 @@ static kp_net_entity_t          *kp_sv_baselines;
 static kp_sv_client_state_t     *kp_sv_clients;
 static int                      kp_sv_max_clients;
 
-/* longjmp-safe scoped CWD guard so retail gamex86.dll finds main/navdata/*.nav */
+/* longjmp-safe scoped CWD guard so retail gamex86.dll finds main/navdata/<map>.nav */
 static int                      kp_cwd_depth;
 static char                     kp_saved_cwd[MAX_OSPATH];
 
@@ -152,7 +152,9 @@ static void kp_set_cwd(const char *path)
 #ifdef _WIN32
     SetCurrentDirectoryA(path);
 #else
-    (void)chdir(path);
+    if (chdir(path) != 0) {
+        Com_DPrintf("Kingpin: chdir(%s) failed\n", path);
+    }
 #endif
 }
 
@@ -203,7 +205,7 @@ static void sync_one_cvar_to_kp(kp_cvar_shadow_t *s)
     }
     s->kp.name = s->real->name;
     /* Retail/Demo Kingpin gamex86.dll copies basedir->string into fixed MAX_QPATH (64)
-     * stack buffers when opening navdata/*.nav and maps.lst. Since the proxy always pushes
+     * stack buffers when opening navdata/<map>.nav and maps.lst. Since the proxy always pushes
      * process CWD to basedir before entering the DLL, expose "." so long install paths
      * (e.g. SteamLibrary paths > 45 chars) never overflow gamex86.dll's stack buffers. */
     if (s->real->name && Q_stricmp(s->real->name, "basedir") == 0) {

@@ -414,7 +414,7 @@ static bool h2_asset_exists_locally(const char *buffer, const char *ext)
                 FS_FileExists(alt))
                 return true;
         }
-        /* Heretic II HUD icons live under pics/icons/*.m8 and skies under pics/Skies/*.m8. */
+        /* Heretic II HUD icons live under pics/icons/<name>.m8 and skies under pics/Skies/<name>.m8. */
         if (Q_concat(alt, sizeof(alt), "pics/", buffer) < sizeof(alt) && FS_FileExists(alt))
             return true;
         if (!Q_strncasecmp(stem, "env/", 4)) {

@@ -1195,6 +1195,47 @@ void TestDragDropModsPresetsAndCompanionModules(const stdfs::path &scratch)
     CHECK(!foundMods.empty());
     CHECK(foundMods.front().arch == FNTECH2_ARCH_X64);
 
+    // Multi-entry FNTECH2_GAMELIB_DIR splitting and strict classic-only Yamagi isolation
+    const stdfs::path compDirA = scratch / "plat02-env-a";
+    const stdfs::path compDirB = scratch / "plat02-env-b";
+    stdfs::create_directories(compDirA / "baseq2", ec);
+    stdfs::create_directories(compDirB / "baseq2", ec);
+#ifdef _WIN32
+    WritePeBinary(compDirA / "baseq2" / "gamex86_64.dll", 0x8664u);
+    WritePeBinary(compDirB / "baseq2" / "game_x64.dll", 0x8664u);
+    const std::string envList = compDirA.string() + ";" + compDirB.string();
+    _putenv_s("FNTECH2_GAMELIB_DIR", envList.c_str());
+#else
+    {
+        unsigned char elf[64] = {};
+        elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; elf[6] = 1;
+        elf[18] = 62; elf[19] = 0; // EM_X86_64
+        WriteBytes(compDirA / "baseq2" / "gamex86_64.so", reinterpret_cast<const char *>(elf), sizeof(elf));
+        WriteBytes(compDirB / "baseq2" / "game_x86_64.so", reinterpret_cast<const char *>(elf), sizeof(elf));
+    }
+    const std::string envList = compDirA.string() + ":" + compDirB.string();
+    setenv("FNTECH2_GAMELIB_DIR", envList.c_str(), 1);
+#endif
+    const fntech2_game_profile_t *q2re = Com_FindGameProfile("q2re");
+    CHECK(q2re != nullptr);
+    const auto envModsQ2RE = DiscoverCompanionGplModules(q2re, {});
+    bool sawDirA = false;
+    bool sawDirB = false;
+    bool sawYamagiOnQ2RE = false;
+    for (const CompanionGplModule &m : envModsQ2RE) {
+        if (m.libraryPath.parent_path() == compDirA / "baseq2") sawDirA = true;
+        if (m.libraryPath.parent_path() == compDirB / "baseq2") sawDirB = true;
+        if (m.source.find("Yamagi") != std::string::npos) sawYamagiOnQ2RE = true;
+    }
+    CHECK(sawDirA && sawDirB);
+    CHECK(!sawYamagiOnQ2RE);
+#ifdef _WIN32
+    _putenv_s("FNTECH2_GAMELIB_DIR", "");
+#else
+    unsetenv("FNTECH2_GAMELIB_DIR");
+#endif
+
     ResolvedEngine compResolved;
     std::string compReason;
     CHECK(ResolveEngineFor(x64Only, q2, &inst, "", false, &compResolved, &compReason, compDir));

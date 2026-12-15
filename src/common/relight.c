@@ -2333,7 +2333,7 @@ static void rlit_append_lump_name(bsp_relight_t *rl, const char *name)
     Q_strlcat(rl->loaded_lumps, name, sizeof(rl->loaded_lumps));
 }
 
-static uint32_t *rlit_alloc_scaled_hdr(const byte *src, size_t byte_len, size_t *out_luxels)
+static q_unused uint32_t *rlit_alloc_scaled_hdr(const byte *src, size_t byte_len, size_t *out_luxels)
 {
     size_t n = byte_len / 4u;
     *out_luxels = n;
@@ -2348,7 +2348,7 @@ static uint32_t *rlit_alloc_scaled_hdr(const byte *src, size_t byte_len, size_t 
     return dst;
 }
 
-static byte *rlit_alloc_sdr_from_hdr(const uint32_t *atlas_hdr, size_t num_luxels)
+static q_unused byte *rlit_alloc_sdr_from_hdr(const uint32_t *atlas_hdr, size_t num_luxels)
 {
     if (!atlas_hdr || num_luxels == 0) {
         return NULL;

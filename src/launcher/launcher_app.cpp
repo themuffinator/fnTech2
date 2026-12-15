@@ -389,8 +389,7 @@ void App::ApplyInstallations( std::vector<Installation> installations )
 	fontsChecked_ = false;
 	modsCache_.clear();
 	mapsCache_.clear();
-	resolveCache_.clear();
-	++viewGen_;
+	InvalidateResolveCache();
 	if ( !FindInstallation( selectedId_ ) ) {
 		selectedId_.clear();
 		const View view = BuildView();
@@ -475,6 +474,7 @@ void App::HandleDroppedPath( const std::string &path )
 		if ( InstallDroppedMod( dropped, mode, userHome, &installedMod, &msg ) ) {
 			modsCache_.clear();
 			mapsCache_.clear();
+			InvalidateResolveCache();
 			InstallationPrefs &p = Prefs( target->id );
 			SwitchModPreset( p, installedMod );
 			SaveCurrentModPreset( p );
@@ -582,12 +582,11 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 {
 	ResolvedEngine resolved;
 	std::string resolveReason;
+	stdfs::path resolvedCompanionDir;
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
 	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
-	const stdfs::path companionDir = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
-		? fs::FromUtf8( prefs->companionModuleDir ) : stdfs::path();
-	if ( ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &resolved, &resolveReason, companionDir ) &&
-	     !resolved.executable.empty() ) {
+	const bool resolvedOk = ResolveFor( installation, profile, dedicated, &resolved, &resolveReason, &resolvedCompanionDir );
+	if ( resolvedOk && !resolved.executable.empty() ) {
 		engine = resolved.executable;
 	} else {
 		engine = dedicated ? dedicatedPath_ : enginePath_;
@@ -597,6 +596,10 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 	request.profile = profile;
 	request.basePath = installation.rootUtf8;
 	const stdfs::path userHome = UserModsHomeDir( profile );
+	const bool explicitCompanion = prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty();
+	const stdfs::path effectiveCompanion = explicitCompanion
+		? fs::FromUtf8( prefs->companionModuleDir )
+		: resolvedCompanionDir;
 	if ( prefs ) {
 		request.mod = mod;
 		request.map = prefs->map;
@@ -611,16 +614,16 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 			request.hdr = prefs->hdr;
 		}
 		request.arguments = prefs->arguments;
-		if ( prefs->useCompanionModule && !prefs->companionModuleDir.empty() ) {
-			request.gameLibPath = prefs->companionModuleDir;
-			// Isolate companion GPL module saves from retail module saves automatically.
-			request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( userHome, profile, mod ) );
-		} else if ( !mod.empty() && !userHome.empty() &&
-		            fs::IsDirectory( userHome / fs::FromUtf8( mod ) ) &&
-		            fs::FindChild( installation.root, mod.c_str() ).empty() ) {
-			// Mod installed via drag-and-drop into isolated user homedir: pass homedir explicitly.
-			request.homePath = fs::ToUtf8( userHome );
-		}
+	}
+	if ( !effectiveCompanion.empty() ) {
+		request.gameLibPath = fs::ToUtf8( effectiveCompanion );
+		// Isolate companion GPL module saves from retail module saves automatically.
+		request.homePath = fs::ToUtf8( IsolatedCompanionHomeDir( userHome, profile, mod ) );
+	} else if ( !mod.empty() && !userHome.empty() &&
+	            fs::IsDirectory( userHome / fs::FromUtf8( mod ) ) &&
+	            fs::FindChild( installation.root, mod.c_str() ).empty() ) {
+		// Mod installed via drag-and-drop into isolated user homedir: pass homedir explicitly.
+		request.homePath = fs::ToUtf8( userHome );
 	}
 	return BuildArguments( request, arguments, &error );
 }
@@ -679,6 +682,7 @@ void App::Launch( const Installation &installation, const fntech2_game_profile_t
 
 void App::ResolveEngine()
 {
+	InvalidateResolveCache();
 	const stdfs::path overridePath = settings_.enginePath.empty() ? stdfs::path() : fs::FromUtf8( settings_.enginePath );
 	binaries_ = DiscoverEngineBinaries( options_.launcherDirectory, overridePath );
 	if ( const EngineBinary *primary = binaries_.PrimaryClient() ) {
@@ -695,8 +699,7 @@ void App::ResolveEngine()
 	}
 	engineFound_ = binaries_.HasClient();
 	dedicatedFound_ = binaries_.HasDedicated();
-	resolveCache_.clear();
-	++viewGen_;
+	InvalidateResolveCache();
 }
 
 void App::ShowFolderPicker()
@@ -738,8 +741,7 @@ void App::Notify( const std::string &text, int kind )
 
 void App::MarkDirty()
 {
-	resolveCache_.clear();
-	++viewGen_;
+	InvalidateResolveCache();
 	if ( options_.readOnlySettings ) return;
 	if ( !dirty_ ) dirtySince_ = SDL_GetTicks();
 	dirty_ = true;
@@ -778,24 +780,70 @@ std::string App::DisplayName( const Installation &installation ) const
 	return prefs && !prefs->name.empty() ? prefs->name : GroupName( installation.group );
 }
 
+void App::InvalidateResolveCache() const
+{
+	companionModulesCache_.clear();
+	resolveCache_.clear();
+	++viewGen_;
+}
+
+std::filesystem::path App::AutoCompanionDir( const fntech2_game_profile_t *profile, bool dedicated ) const
+{
+	if ( !profile || !profile->key ) return {};
+	const std::string pkey = profile->key;
+	auto it = companionModulesCache_.find( pkey );
+	if ( it == companionModulesCache_.end() ) {
+		it = companionModulesCache_.emplace(
+			pkey, DiscoverCompanionGplModules( profile, CompanionSearchDirs(), options_.launcherDirectory ) ).first;
+	}
+	for ( const CompanionGplModule &cm : it->second ) {
+		if ( cm.searchDir.empty() ) continue;
+		ResolvedEngine probe;
+		if ( ResolveEngineFor( binaries_, profile, nullptr, {}, dedicated, &probe, nullptr, cm.searchDir ) ) {
+			return cm.searchDir;
+		}
+	}
+	return {};
+}
+
 bool App::ResolveFor( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated,
-	ResolvedEngine *out, std::string *reason ) const
+	ResolvedEngine *out, std::string *reason, std::filesystem::path *resolvedCompanionDir ) const
 {
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
 	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
-	const std::string companionUtf8 = ( prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty() )
-		? prefs->companionModuleDir : std::string();
-	const std::string key = installation.id + "|" + ( profile && profile->key ? profile->key : "" )
-		+ ( dedicated ? "|1|" : "|0|" ) + mod + "|" + companionUtf8;
-	auto it = resolveCache_.find( key );
+	const bool explicitCompanion = prefs && prefs->useCompanionModule && !prefs->companionModuleDir.empty();
+	const std::string companionKey = explicitCompanion ? prefs->companionModuleDir : std::string();
+	const std::string cacheKey = installation.id + "|" + ( profile && profile->key ? profile->key : "" ) + "|" +
+		mod + "|" + ( dedicated ? "1" : "0" ) + "|" + companionKey;
+
+	auto it = resolveCache_.find( cacheKey );
 	if ( it == resolveCache_.end() ) {
-		CachedResolve cached;
-		const stdfs::path companionDir = companionUtf8.empty() ? stdfs::path() : fs::FromUtf8( companionUtf8 );
-		cached.ok = ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &cached.engine, &cached.reason, companionDir );
-		it = resolveCache_.emplace( key, std::move( cached ) ).first;
+		ResolveCacheEntry entry;
+		const stdfs::path companionDir = explicitCompanion ? fs::FromUtf8( companionKey ) : stdfs::path();
+		entry.ok = ResolveEngineFor( binaries_, profile, &installation, mod, dedicated,
+			&entry.engine, &entry.reason, companionDir );
+		if ( entry.ok ) {
+			entry.companionDir = companionDir;
+		} else if ( !explicitCompanion ) {
+			const stdfs::path autoDir = AutoCompanionDir( profile, dedicated );
+			if ( !autoDir.empty() ) {
+				ResolvedEngine autoEngine;
+				std::string autoReason;
+				if ( ResolveEngineFor( binaries_, profile, &installation, mod, dedicated,
+					&autoEngine, &autoReason, autoDir ) ) {
+					entry.ok = true;
+					entry.engine = std::move( autoEngine );
+					entry.reason.clear();
+					entry.companionDir = autoDir;
+				}
+			}
+		}
+		it = resolveCache_.emplace( cacheKey, std::move( entry ) ).first;
 	}
+
 	if ( out ) *out = it->second.engine;
 	if ( reason ) *reason = it->second.reason;
+	if ( resolvedCompanionDir ) *resolvedCompanionDir = it->second.companionDir;
 	return it->second.ok;
 }
 
@@ -2605,6 +2653,7 @@ void App::DrawEditDialog()
 		if ( installation.modes.size() > 1 && request.profile ) prefs.mode = request.profile->key;
 		MarkDirty();
 		fontsChecked_ = false;
+		InvalidateResolveCache();
 		ImGui::CloseCurrentPopup();
 	}
 	ImGui::EndPopup();
