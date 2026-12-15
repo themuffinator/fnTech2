@@ -27,6 +27,18 @@ General Public License, version 2 or (at your option) any later version.
 #include <zlib.h>
 #endif
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace fntech2::launcher {
 
 namespace stdfs = std::filesystem;
@@ -198,7 +210,17 @@ void RecordMapEntry(const std::string &rawPath, bool isQ1, std::map<std::string,
     if (lower.size() <= 9 || lower.compare(lower.size() - 4, 4, ".bsp") != 0) return;
     const std::string stem = normalized.substr(5, normalized.size() - 9);
     const std::string stemLower = fs::Lower(stem);
-    if (stem.empty() || stem.find("..") != std::string::npos) return;
+    if (stem.empty() || stem.size() > 128 ||
+        stem[0] == '+' || stem[0] == '-' || stem[0] == '/' || stem[0] == '.' ||
+        stem.find("..") != std::string::npos || stem.find("//") != std::string::npos ||
+        stem.find("/*") != std::string::npos) {
+        return;
+    }
+    for (unsigned char c : stem) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-';
+        if (!ok) return;
+    }
     // Skip Quake 1 standalone item bmodels (maps/b_bh10.bsp, maps/b_shell0.bsp, etc.).
     if (isQ1 && stemLower.rfind("b_", 0) == 0) return;
     if (seen.find(stemLower) == seen.end()) seen.emplace(stemLower, stem);
@@ -539,10 +561,17 @@ std::vector<ProbedRoot> ProbeFolder(const stdfs::path &folder)
     std::vector<ProbedRoot> result;
     if (!fs::IsDirectory(folder)) return result;
     std::vector<stdfs::path> roots = { folder };
-    // Steam's Quake 2 keeps classic Q2 at root and Quake II Rerelease under rerelease/.
-    for (const char *nested : { "rerelease", "GameData", "game" }) {
+    // Steam's Quake 2 keeps classic Q2 at root and Quake II Rerelease under rerelease/;
+    // Microsoft Store / Xbox packages also place game data under Content/ or Content/rerelease/.
+    for (const char *nested : { "rerelease", "GameData", "game", "Content" }) {
         const stdfs::path child = fs::FindChild(folder, nested);
-        if (!child.empty() && fs::IsDirectory(child)) roots.push_back(child);
+        if (!child.empty() && fs::IsDirectory(child)) {
+            roots.push_back(child);
+            if (fs::EqualsNoCase(nested, "Content")) {
+                const stdfs::path contentRe = fs::FindChild(child, "rerelease");
+                if (!contentRe.empty() && fs::IsDirectory(contentRe)) roots.push_back(contentRe);
+            }
+        }
     }
     if (fs::EqualsNoCase(fs::ToUtf8(folder.extension()), ".app")) {
         roots.push_back(folder / "Contents" / "Resources");
@@ -1001,9 +1030,7 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "fortress")) return "TeamFortress (fortress)";
     if (fs::EqualsNoCase(folder, "ktx")) return "KTX (ktx)";
     if (fs::EqualsNoCase(folder, "ktpro")) return "KTPro (ktpro)";
-    if (fs::EqualsNoCase(folder, "portals")) return "Portal of Praevus (portals)";
     if (fs::EqualsNoCase(folder, "hw")) return "HexenWorld (hw)";
-    if (fs::EqualsNoCase(folder, "siege")) return "HexenWorld: Siege (siege)";
     return folder;
 }
 
@@ -1223,6 +1250,20 @@ std::string SanitizeModFolderName(const std::string &raw)
     return out;
 }
 
+bool IsWindowsReservedSegment(const std::string &seg)
+{
+    // Strip extension (e.g. "NUL.txt" is still reserved on Windows)
+    std::size_t dot = seg.find('.');
+    const std::string base = fs::Lower(dot == std::string::npos ? seg : seg.substr(0, dot));
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") return true;
+    if (base.size() == 4 &&
+        (base.rfind("com", 0) == 0 || base.rfind("lpt", 0) == 0) &&
+        base[3] >= '1' && base[3] <= '9') {
+        return true;
+    }
+    return false;
+}
+
 bool IsSafeRelativeArchivePath(const std::string &entry, std::vector<std::string> &parts)
 {
     parts.clear();
@@ -1230,7 +1271,11 @@ bool IsSafeRelativeArchivePath(const std::string &entry, std::vector<std::string
     if (entry[0] == '/' || entry[0] == '\\') return false;
     if (entry.size() >= 2 && entry[1] == ':') return false;
     for (char c : entry) {
-        if (c == '\0' || static_cast<unsigned char>(c) < 32) return false;
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (uc < 32 || uc == 127 || c == '<' || c == '>' || c == ':' ||
+            c == '"' || c == '|' || c == '?' || c == '*') {
+            return false;
+        }
     }
     std::size_t start = 0;
     while (start < entry.size()) {
@@ -1238,7 +1283,10 @@ bool IsSafeRelativeArchivePath(const std::string &entry, std::vector<std::string
         if (end == std::string::npos) end = entry.size();
         const std::string seg = entry.substr(start, end - start);
         if (!seg.empty()) {
-            if (seg == "." || seg == ".." || seg.find(':') != std::string::npos) return false;
+            if (seg == "." || seg == ".." || seg.back() == '.' || seg.back() == ' ' ||
+                IsWindowsReservedSegment(seg)) {
+                return false;
+            }
             parts.push_back(seg);
         }
         start = end + 1;
@@ -1270,196 +1318,341 @@ bool ExtractSafeZipToModDir(const stdfs::path &zipPath, const stdfs::path &destR
                             const std::string &defaultModName, std::string &outModFolder,
                             std::string *error)
 {
-    std::ifstream in(zipPath, std::ios::binary | std::ios::ate);
-    if (!in) {
-        if (error) *error = "Could not open archive.";
-        return false;
-    }
-    const std::streamoff totalSize = in.tellg();
-    if (totalSize < 22 || totalSize > 512LL * 1024LL * 1024LL) {
-        if (error) *error = "Archive is empty, damaged, or exceeds 512 MiB limit.";
-        return false;
-    }
-    in.seekg(0, std::ios::beg);
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(totalSize));
-    if (!in.read(reinterpret_cast<char *>(data.data()), totalSize)) {
-        if (error) *error = "Failed reading archive bytes.";
-        return false;
-    }
+    try {
+        std::ifstream in(zipPath, std::ios::binary | std::ios::ate);
+        if (!in) {
+            if (error) *error = "Could not open archive.";
+            return false;
+        }
+        const std::streamoff totalSizeOff = in.tellg();
+        if (totalSizeOff < 22 || totalSizeOff > 512LL * 1024LL * 1024LL) {
+            if (error) *error = "Archive is empty, damaged, or exceeds 512 MiB limit.";
+            return false;
+        }
+        const std::uint64_t fileSize = static_cast<std::uint64_t>(totalSizeOff);
 
-    const std::size_t minEocd = (data.size() > 65557u) ? (data.size() - 65557u) : 0u;
-    std::size_t eocd = std::string::npos;
-    for (std::size_t pos = data.size() - 22; ; --pos) {
-        if (data[pos] == 0x50 && data[pos + 1] == 0x4b &&
-            data[pos + 2] == 0x05 && data[pos + 3] == 0x06) {
-            eocd = pos;
-            break;
+        // Read only the trailing window (up to 65557 bytes) to locate EOCD without buffering 512 MiB in RAM.
+        const std::uint64_t tailSize = std::min<std::uint64_t>(fileSize, 65557u);
+        const std::uint64_t tailStart = fileSize - tailSize;
+        std::vector<std::uint8_t> tail(static_cast<std::size_t>(tailSize));
+        in.seekg(static_cast<std::streamoff>(tailStart), std::ios::beg);
+        if (!in.read(reinterpret_cast<char *>(tail.data()), static_cast<std::streamsize>(tailSize))) {
+            if (error) *error = "Failed reading archive footer.";
+            return false;
         }
-        if (pos == minEocd) break;
-    }
-    if (eocd == std::string::npos) {
-        if (error) *error = "Archive is not a valid ZIP file.";
-        return false;
-    }
 
-    const std::uint16_t entryCount = ReadLe16(&data[eocd + 10]);
-    const std::uint32_t cdSize = ReadLe32(&data[eocd + 12]);
-    const std::uint32_t cdOffset = ReadLe32(&data[eocd + 16]);
-    if (entryCount == 0 || entryCount > 16384u ||
-        std::uint64_t(cdOffset) + std::uint64_t(cdSize) > data.size()) {
-        if (error) *error = "Archive central directory is invalid or too large.";
-        return false;
-    }
+        std::size_t eocd = std::string::npos;
+        for (std::size_t pos = tail.size() - 22; ; --pos) {
+            if (tail[pos] == 0x50 && tail[pos + 1] == 0x4b &&
+                tail[pos + 2] == 0x05 && tail[pos + 3] == 0x06) {
+                eocd = pos;
+                break;
+            }
+            if (pos == 0) break;
+        }
+        if (eocd == std::string::npos) {
+            if (error) *error = "Archive is not a valid ZIP file.";
+            return false;
+        }
 
-    std::vector<ZipMember> members;
-    members.reserve(entryCount);
-    std::size_t cursor = cdOffset;
-    std::uint64_t totalUncomp = 0;
-    std::set<std::string> topDirs;
-    bool allUnderSingleTopDir = true;
-    for (std::uint16_t i = 0; i < entryCount; ++i) {
-        if (cursor + 46 > data.size()) {
-            if (error) *error = "Truncated ZIP central directory entry.";
+        const std::uint16_t entryCount = ReadLe16(&tail[eocd + 10]);
+        const std::uint32_t cdSize = ReadLe32(&tail[eocd + 12]);
+        const std::uint32_t cdOffset = ReadLe32(&tail[eocd + 16]);
+        constexpr std::uint32_t kMaxCdBytes = 64u * 1024u * 1024u;
+        constexpr std::uint32_t kMaxMemberBytes = 256u * 1024u * 1024u;
+        constexpr std::uint64_t kMaxTotalBytes = 1024ULL * 1024ULL * 1024ULL;
+        if (entryCount == 0 || entryCount > 16384u ||
+            cdSize > kMaxCdBytes ||
+            std::uint64_t(cdOffset) > fileSize ||
+            std::uint64_t(cdSize) > fileSize - std::uint64_t(cdOffset)) {
+            if (error) *error = "Archive central directory is invalid or too large.";
             return false;
         }
-        if (data[cursor] != 0x50 || data[cursor + 1] != 0x4b ||
-            data[cursor + 2] != 0x01 || data[cursor + 3] != 0x02) {
-            if (error) *error = "Corrupt ZIP central directory header.";
-            return false;
-        }
-        const std::uint16_t method = ReadLe16(&data[cursor + 10]);
-        const std::uint32_t compSize = ReadLe32(&data[cursor + 20]);
-        const std::uint32_t uncompSize = ReadLe32(&data[cursor + 24]);
-        const std::uint16_t nameLen = ReadLe16(&data[cursor + 28]);
-        const std::uint16_t extraLen = ReadLe16(&data[cursor + 30]);
-        const std::uint16_t commentLen = ReadLe16(&data[cursor + 32]);
-        const std::uint32_t extAttr = ReadLe32(&data[cursor + 38]);
-        const std::uint32_t localOffset = ReadLe32(&data[cursor + 42]);
-        if (cursor + 46u + nameLen + extraLen + commentLen > data.size()) {
-            if (error) *error = "Truncated ZIP filename metadata.";
-            return false;
-        }
-        if (((extAttr >> 16) & 0170000u) == 0120000u) {
-            if (error) *error = "Refused archive containing symbolic links.";
-            return false;
-        }
-        std::string rawName(reinterpret_cast<const char *>(&data[cursor + 46]), nameLen);
-        cursor += 46u + nameLen + extraLen + commentLen;
 
-        const bool isDir = !rawName.empty() && (rawName.back() == '/' || rawName.back() == '\\');
-        std::vector<std::string> parts;
-        if (!IsSafeRelativeArchivePath(rawName, parts)) {
-            if (error) *error = "Refused archive with unsafe path traversal entry: " + rawName;
+        std::vector<std::uint8_t> cd(static_cast<std::size_t>(cdSize));
+        in.seekg(static_cast<std::streamoff>(cdOffset), std::ios::beg);
+        if (!in.read(reinterpret_cast<char *>(cd.data()), static_cast<std::streamsize>(cdSize))) {
+            if (error) *error = "Failed reading archive central directory.";
             return false;
         }
-        if (!isDir) {
-            if (method != 0 && method != 8) {
-                if (error) *error = "Unsupported ZIP compression method in archive.";
+
+        std::vector<ZipMember> members;
+        members.reserve(entryCount);
+        std::size_t cursor = 0;
+        std::uint64_t totalUncomp = 0;
+        std::set<std::string> topDirs;
+        bool allUnderSingleTopDir = true;
+        for (std::uint16_t i = 0; i < entryCount; ++i) {
+            if (cd.size() - cursor < 46u) {
+                if (error) *error = "Truncated ZIP central directory entry.";
                 return false;
             }
-            if (uncompSize > 256u * 1024u * 1024u) {
-                if (error) *error = "Archive member exceeds 256 MiB safety cap.";
+            if (cd[cursor] != 0x50 || cd[cursor + 1] != 0x4b ||
+                cd[cursor + 2] != 0x01 || cd[cursor + 3] != 0x02) {
+                if (error) *error = "Corrupt ZIP central directory header.";
                 return false;
             }
-            totalUncomp += uncompSize;
-            if (totalUncomp > 1024ULL * 1024ULL * 1024ULL) {
-                if (error) *error = "Archive extracted size exceeds 1 GiB safety cap.";
+            const std::uint16_t method = ReadLe16(&cd[cursor + 10]);
+            const std::uint32_t compSize = ReadLe32(&cd[cursor + 20]);
+            const std::uint32_t uncompSize = ReadLe32(&cd[cursor + 24]);
+            const std::uint16_t nameLen = ReadLe16(&cd[cursor + 28]);
+            const std::uint16_t extraLen = ReadLe16(&cd[cursor + 30]);
+            const std::uint16_t commentLen = ReadLe16(&cd[cursor + 32]);
+            const std::uint32_t extAttr = ReadLe32(&cd[cursor + 38]);
+            const std::uint32_t localOffset = ReadLe32(&cd[cursor + 42]);
+            const std::size_t recordSize = 46u + std::size_t(nameLen) + std::size_t(extraLen) + std::size_t(commentLen);
+            if (recordSize > cd.size() - cursor) {
+                if (error) *error = "Truncated ZIP filename metadata.";
                 return false;
             }
-        }
-        if (parts.size() >= 2) topDirs.insert(parts[0]);
-        else if (!isDir) allUnderSingleTopDir = false;
-        else topDirs.insert(parts[0]);
-
-        members.push_back({ std::move(parts), method, compSize, uncompSize, localOffset, isDir });
-    }
-
-    const bool stripRoot = allUnderSingleTopDir && topDirs.size() == 1;
-    std::string modName = stripRoot ? SanitizeModFolderName(*topDirs.begin()) : defaultModName;
-    if (modName.empty()) modName = defaultModName;
-    if (modName.empty()) modName = "dropped_mod";
-
-    const stdfs::path modTarget = destRoot / fs::FromUtf8(modName);
-    std::error_code ec;
-    stdfs::create_directories(modTarget, ec);
-    if (ec) {
-        if (error) *error = "Could not create isolated mod folder: " + fs::ToUtf8(modTarget);
-        return false;
-    }
-
-    std::size_t filesWritten = 0;
-    for (const ZipMember &m : members) {
-        const std::size_t startIdx = stripRoot ? 1u : 0u;
-        if (startIdx >= m.parts.size()) continue;
-        stdfs::path rel;
-        for (std::size_t k = startIdx; k < m.parts.size(); ++k) rel /= fs::FromUtf8(m.parts[k]);
-        const stdfs::path outPath = modTarget / rel;
-        if (m.isDir) {
-            stdfs::create_directories(outPath, ec);
-            continue;
-        }
-        if (m.localOffset + 30u > data.size() ||
-            data[m.localOffset] != 0x50 || data[m.localOffset + 1] != 0x4b ||
-            data[m.localOffset + 2] != 0x03 || data[m.localOffset + 3] != 0x04) {
-            if (error) *error = "Corrupt ZIP local file header.";
-            return false;
-        }
-        const std::uint16_t lNameLen = ReadLe16(&data[m.localOffset + 26]);
-        const std::uint16_t lExtraLen = ReadLe16(&data[m.localOffset + 28]);
-        const std::size_t dataStart = std::size_t(m.localOffset) + 30u + lNameLen + lExtraLen;
-        if (dataStart + m.compSize > data.size()) {
-            if (error) *error = "Truncated ZIP file payload.";
-            return false;
-        }
-        std::vector<std::uint8_t> outBytes;
-        if (m.method == 0) {
-            outBytes.assign(data.begin() + std::ptrdiff_t(dataStart),
-                            data.begin() + std::ptrdiff_t(dataStart + m.compSize));
-        } else {
-#if defined(FNTECH2_LAUNCHER_HAS_ZLIB)
-            outBytes.resize(m.uncompSize);
-            z_stream zs{};
-            zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(&data[dataStart]));
-            zs.avail_in = m.compSize;
-            zs.next_out = reinterpret_cast<Bytef *>(outBytes.data());
-            zs.avail_out = m.uncompSize;
-            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
-                if (error) *error = "zlib inflate initialization failed.";
+            if (((extAttr >> 16) & 0170000u) == 0120000u) {
+                if (error) *error = "Refused archive containing symbolic links.";
                 return false;
             }
-            const int zrc = inflate(&zs, Z_FINISH);
-            inflateEnd(&zs);
-            if (zrc != Z_STREAM_END || zs.total_out != m.uncompSize) {
-                if (error) *error = "Corrupt deflated stream in ZIP archive.";
+            std::string rawName(reinterpret_cast<const char *>(&cd[cursor + 46]), nameLen);
+            cursor += recordSize;
+
+            const bool isDir = !rawName.empty() && (rawName.back() == '/' || rawName.back() == '\\');
+            std::vector<std::string> parts;
+            if (!IsSafeRelativeArchivePath(rawName, parts)) {
+                if (error) *error = "Refused archive with unsafe path traversal entry: " + rawName;
                 return false;
             }
+            if (!isDir) {
+                if (method != 0 && method != 8) {
+                    if (error) *error = "Unsupported ZIP compression method in archive.";
+                    return false;
+                }
+                if (method == 0 && compSize != uncompSize) {
+                    if (error) *error = "Corrupt stored ZIP member (mismatched compressed/uncompressed sizes).";
+                    return false;
+                }
+                if (compSize > kMaxMemberBytes || uncompSize > kMaxMemberBytes) {
+                    if (error) *error = "Archive member exceeds 256 MiB safety cap.";
+                    return false;
+                }
+                const std::uint64_t effectiveSize = (method == 0) ? compSize : uncompSize;
+                if (effectiveSize > kMaxTotalBytes - totalUncomp) {
+                    if (error) *error = "Archive extracted size exceeds 1 GiB safety cap.";
+                    return false;
+                }
+                totalUncomp += effectiveSize;
+            }
+            if (parts.size() >= 2) topDirs.insert(parts[0]);
+            else if (!isDir) allUnderSingleTopDir = false;
+            else topDirs.insert(parts[0]);
+
+            members.push_back({ std::move(parts), method, compSize, uncompSize, localOffset, isDir });
+        }
+
+        const bool stripRoot = allUnderSingleTopDir && topDirs.size() == 1;
+        std::string modName = stripRoot ? SanitizeModFolderName(*topDirs.begin()) : defaultModName;
+        if (modName.empty()) modName = defaultModName;
+        if (modName.empty()) modName = "dropped_mod";
+
+        static unsigned long long stageSeq = 0;
+#ifdef _WIN32
+        const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
 #else
-            if (error) *error = "This launcher build lacks zlib support for deflated ZIP archives.";
-            return false;
+        const unsigned long pid = static_cast<unsigned long>(getpid());
 #endif
-        }
-        stdfs::create_directories(outPath.parent_path(), ec);
-        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            if (error) *error = "Could not write extracted mod file: " + fs::ToUtf8(outPath);
-            return false;
-        }
-        if (!outBytes.empty()) {
-            out.write(reinterpret_cast<const char *>(outBytes.data()), std::streamsize(outBytes.size()));
-        }
-        if (!out.good()) {
-            if (error) *error = "Write error while extracting mod file.";
-            return false;
-        }
-        ++filesWritten;
-    }
+        const stdfs::path modTarget = destRoot / fs::FromUtf8(modName);
+        const stdfs::path stageDir = destRoot / fs::FromUtf8(
+            ".staging_" + modName + "_" + std::to_string(pid) + "_" + std::to_string(++stageSeq));
 
-    if (filesWritten == 0) {
-        if (error) *error = "Archive contained no extractable files.";
+        std::error_code ec;
+        stdfs::create_directories(stageDir, ec);
+        if (ec) {
+            if (error) *error = "Could not create staging folder: " + fs::ToUtf8(stageDir);
+            return false;
+        }
+        auto cleanupStage = [&]() {
+            std::error_code rmEc;
+            stdfs::remove_all(stageDir, rmEc);
+        };
+
+        std::vector<std::uint8_t> inBuf(65536u);
+        std::vector<std::uint8_t> outBuf(65536u);
+        std::size_t filesWritten = 0;
+
+        for (const ZipMember &m : members) {
+            const std::size_t startIdx = stripRoot ? 1u : 0u;
+            if (startIdx >= m.parts.size()) continue;
+            stdfs::path rel;
+            for (std::size_t k = startIdx; k < m.parts.size(); ++k) rel /= fs::FromUtf8(m.parts[k]);
+            const stdfs::path outPath = stageDir / rel;
+            if (m.isDir) {
+                stdfs::create_directories(outPath, ec);
+                continue;
+            }
+            if (std::uint64_t(m.localOffset) > fileSize - 30u) {
+                cleanupStage();
+                if (error) *error = "Corrupt ZIP local file header.";
+                return false;
+            }
+            std::uint8_t localHdr[30];
+            in.seekg(static_cast<std::streamoff>(m.localOffset), std::ios::beg);
+            if (!in.read(reinterpret_cast<char *>(localHdr), sizeof(localHdr)) ||
+                localHdr[0] != 0x50 || localHdr[1] != 0x4b ||
+                localHdr[2] != 0x03 || localHdr[3] != 0x04) {
+                cleanupStage();
+                if (error) *error = "Corrupt ZIP local file header.";
+                return false;
+            }
+            const std::uint16_t lNameLen = ReadLe16(&localHdr[26]);
+            const std::uint16_t lExtraLen = ReadLe16(&localHdr[28]);
+            const std::uint64_t dataStart = std::uint64_t(m.localOffset) + 30ULL + std::uint64_t(lNameLen) + std::uint64_t(lExtraLen);
+            if (dataStart > fileSize || std::uint64_t(m.compSize) > fileSize - dataStart) {
+                cleanupStage();
+                if (error) *error = "Truncated ZIP file payload.";
+                return false;
+            }
+
+            stdfs::create_directories(outPath.parent_path(), ec);
+            std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                cleanupStage();
+                if (error) *error = "Could not write extracted mod file: " + fs::ToUtf8(outPath);
+                return false;
+            }
+
+            in.seekg(static_cast<std::streamoff>(dataStart), std::ios::beg);
+            if (m.method == 0) {
+                std::uint32_t remaining = m.compSize;
+                while (remaining > 0) {
+                    const std::size_t chunk = std::min<std::size_t>(remaining, inBuf.size());
+                    if (!in.read(reinterpret_cast<char *>(inBuf.data()), static_cast<std::streamsize>(chunk))) {
+                        out.close();
+                        cleanupStage();
+                        if (error) *error = "Read error while extracting stored ZIP member.";
+                        return false;
+                    }
+                    out.write(reinterpret_cast<const char *>(inBuf.data()), static_cast<std::streamsize>(chunk));
+                    if (!out.good()) {
+                        out.close();
+                        cleanupStage();
+                        if (error) *error = "Write error while extracting mod file.";
+                        return false;
+                    }
+                    remaining -= static_cast<std::uint32_t>(chunk);
+                }
+            } else {
+#if defined(FNTECH2_LAUNCHER_HAS_ZLIB)
+                z_stream zs{};
+                if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+                    out.close();
+                    cleanupStage();
+                    if (error) *error = "zlib inflate initialization failed.";
+                    return false;
+                }
+                std::uint32_t compRem = m.compSize;
+                std::uint64_t produced = 0;
+                int zrc = Z_OK;
+                bool ok = true;
+                while (zrc != Z_STREAM_END) {
+                    if (zs.avail_in == 0) {
+                        if (compRem == 0) {
+                            ok = false;
+                            break;
+                        }
+                        const std::size_t chunk = std::min<std::size_t>(compRem, inBuf.size());
+                        if (!in.read(reinterpret_cast<char *>(inBuf.data()), static_cast<std::streamsize>(chunk))) {
+                            ok = false;
+                            break;
+                        }
+                        zs.next_in = reinterpret_cast<Bytef *>(inBuf.data());
+                        zs.avail_in = static_cast<uInt>(chunk);
+                        compRem -= static_cast<std::uint32_t>(chunk);
+                    }
+                    zs.next_out = reinterpret_cast<Bytef *>(outBuf.data());
+                    zs.avail_out = static_cast<uInt>(outBuf.size());
+                    zrc = inflate(&zs, Z_NO_FLUSH);
+                    if (zrc != Z_OK && zrc != Z_STREAM_END) {
+                        ok = false;
+                        break;
+                    }
+                    const std::size_t got = outBuf.size() - zs.avail_out;
+                    if (got > 0) {
+                        produced += got;
+                        if (produced > m.uncompSize) {
+                            ok = false;
+                            break;
+                        }
+                        out.write(reinterpret_cast<const char *>(outBuf.data()), static_cast<std::streamsize>(got));
+                        if (!out.good()) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                inflateEnd(&zs);
+                if (!ok || zrc != Z_STREAM_END || produced != m.uncompSize) {
+                    out.close();
+                    cleanupStage();
+                    if (error) *error = "Corrupt deflated stream in ZIP archive.";
+                    return false;
+                }
+#else
+                out.close();
+                cleanupStage();
+                if (error) *error = "This launcher build lacks zlib support for deflated ZIP archives.";
+                return false;
+#endif
+            }
+            if (!out.good()) {
+                out.close();
+                cleanupStage();
+                if (error) *error = "Write error while extracting mod file.";
+                return false;
+            }
+            ++filesWritten;
+        }
+
+        if (filesWritten == 0) {
+            cleanupStage();
+            if (error) *error = "Archive contained no extractable files.";
+            return false;
+        }
+
+        // Promote staging directory into final modTarget cleanly.
+        if (!stdfs::exists(modTarget, ec)) {
+            stdfs::rename(stageDir, modTarget, ec);
+            if (ec) {
+                cleanupStage();
+                if (error) *error = "Could not finalize extracted mod folder: " + fs::ToUtf8(modTarget);
+                return false;
+            }
+        } else {
+            const stdfs::path backupDir = destRoot / fs::FromUtf8(
+                ".backup_" + modName + "_" + std::to_string(pid) + "_" + std::to_string(stageSeq));
+            std::error_code bakEc;
+            stdfs::rename(modTarget, backupDir, bakEc);
+            if (bakEc) {
+                cleanupStage();
+                if (error) *error = "Could not replace existing mod folder: " + fs::ToUtf8(modTarget);
+                return false;
+            }
+            stdfs::rename(stageDir, modTarget, ec);
+            if (ec) {
+                std::error_code restoreEc;
+                stdfs::rename(backupDir, modTarget, restoreEc);
+                cleanupStage();
+                if (error) *error = "Could not finalize extracted mod folder: " + fs::ToUtf8(modTarget);
+                return false;
+            }
+            std::error_code rmBakEc;
+            stdfs::remove_all(backupDir, rmBakEc);
+        }
+
+        outModFolder = modName;
+        return true;
+    } catch (const std::bad_alloc &) {
+        if (error) *error = "Insufficient memory to extract archive.";
+        return false;
+    } catch (const std::exception &ex) {
+        if (error) *error = std::string("Archive extraction error: ") + ex.what();
         return false;
     }
-    outModFolder = modName;
-    return true;
 }
 
 bool DirLooksLikeMod(const stdfs::path &dir)
@@ -1584,6 +1777,22 @@ bool InstallDroppedMod(const stdfs::path &dropped, const fntech2_game_profile_t 
             return false;
         }
         const stdfs::path destDir = userHomeDir / fs::FromUtf8(modName);
+        const stdfs::path canonSrc = fs::Canonical(dropped);
+        const stdfs::path canonHome = fs::Canonical(userHomeDir);
+        const stdfs::path canonDest = canonHome.empty() ? destDir : (canonHome / fs::FromUtf8(modName));
+        if (!canonSrc.empty()) {
+            const std::string srcKey = fs::IdentityKey(canonSrc);
+            const std::string dstKey = fs::IdentityKey(canonDest);
+            auto isSameOrParent = [](const std::string &a, const std::string &b) {
+                if (a.empty() || b.size() < a.size()) return false;
+                if (b.compare(0, a.size(), a) != 0) return false;
+                return b.size() == a.size() || b[a.size()] == '/' || b[a.size()] == '\\';
+            };
+            if (isSameOrParent(srcKey, dstKey) || isSameOrParent(dstKey, srcKey)) {
+                if (statusOrError) *statusOrError = "Dropped mod folder overlaps the destination user mod directory.";
+                return false;
+            }
+        }
         stdfs::create_directories(destDir, ec);
         if (ec) {
             if (statusOrError) *statusOrError = "Could not create isolated mod folder.";
@@ -1644,7 +1853,7 @@ std::vector<CompanionGplModule> DiscoverCompanionGplModules(
     for (const stdfs::path &d : extraDirs) {
         if (!d.empty()) roots.push_back({ d, "User folder" });
     }
-    if (const char *envDir = std::getenv("FNTECH2_GAMELIB_DIR"); envDir && envDir[0]) {
+    if (const std::string envDir = fs::Environment("FNTECH2_GAMELIB_DIR"); !envDir.empty()) {
         roots.push_back({ fs::FromUtf8(envDir), "FNTECH2_GAMELIB_DIR" });
     }
     if (!launcherDir.empty()) {
@@ -1654,13 +1863,13 @@ std::vector<CompanionGplModule> DiscoverCompanionGplModules(
         }
     }
 #ifdef _WIN32
-    if (const char *localApp = std::getenv("LOCALAPPDATA"); localApp && localApp[0]) {
+    if (const std::string localApp = fs::Environment("LOCALAPPDATA"); !localApp.empty()) {
         const stdfs::path base = fs::FromUtf8(localApp) / "fnTech2" / "modules";
         roots.push_back({ base, "User AppData modules" });
         if (profile->base_game) roots.push_back({ base / profile->base_game, "User AppData modules" });
     }
 #else
-    if (const char *home = std::getenv("HOME"); home && home[0]) {
+    if (const std::string home = fs::Environment("HOME"); !home.empty()) {
         const stdfs::path base = fs::FromUtf8(home) / ".local" / "share" / "fntech2" / "modules";
         roots.push_back({ base, "User local modules" });
         if (profile->base_game) roots.push_back({ base / profile->base_game, "User local modules" });
@@ -1678,7 +1887,8 @@ std::vector<CompanionGplModule> DiscoverCompanionGplModules(
         stdfs::directory_iterator it(dir, stdfs::directory_options::skip_permission_denied, ec);
         const stdfs::directory_iterator end;
         for (unsigned n = 0; !ec && it != end && n < 256; it.increment(ec), ++n) {
-            if (!it->is_regular_file(ec) || ec) continue;
+            std::error_code fileEc;
+            if (!it->is_regular_file(fileEc) || fileEc) continue;
             const stdfs::path file = it->path();
             const std::string ext = fs::Lower(fs::ToUtf8(file.extension()));
             if (ext != kHostExtension) continue;

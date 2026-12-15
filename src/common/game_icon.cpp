@@ -326,14 +326,13 @@ float SmoothAlpha(float d, float aa)
     return std::clamp(0.5f - d / aa, 0.0f, 1.0f);
 }
 
-Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
+Color SampleEmblem(EmblemKind kind, const PaletteColors &pal, float u, float v, float aa)
 {
-    const PaletteColors pal = GetPalette(kind);
-    const Color bgTop = pal.bgTop;
-    const Color bgBot = pal.bgBot;
-    const Color accent = pal.accent;
-    const Color accent2 = pal.accent2;
-    const Color rim = pal.rim;
+    const Color &bgTop = pal.bgTop;
+    const Color &bgBot = pal.bgBot;
+    const Color &accent = pal.accent;
+    const Color &accent2 = pal.accent2;
+    const Color &rim = pal.rim;
 
     const float plate = SdRoundedBox(u, v, 0.92f, 0.92f, 0.24f);
     const float plateAlpha = SmoothAlpha(plate, aa);
@@ -396,19 +395,17 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float px = u;
         const float py = -v;
         const float len = std::sqrt(px * px + py * py);
-        const float kTwoPi = 6.283185307f;
-        const float sector = kTwoPi * 0.2f;
+        constexpr float kTwoPi = 6.283185307f;
+        constexpr float kSector = kTwoPi * 0.2f;
+        // Precomputed 5-point star edge normal for ax=0, ay=0.45, bx=0.175*sin(pi/5), by=0.175*cos(pi/5)
+        constexpr float kAy = 0.45f;
+        constexpr float kNx = 0.9510565f;
+        constexpr float kNy = 0.3090170f;
         const float ang = std::atan2(px, py);
-        const float folded = std::fabs(std::fmod(ang + kTwoPi + sector * 0.5f, sector) - sector * 0.5f);
+        const float folded = std::fabs(std::fmod(ang + kTwoPi + kSector * 0.5f, kSector) - kSector * 0.5f);
         const float qx = len * std::sin(folded);
         const float qy = len * std::cos(folded);
-        const float ax = 0.0f, ay = 0.45f;
-        const float bx = 0.175f * std::sin(sector * 0.5f);
-        const float by = 0.175f * std::cos(sector * 0.5f);
-        const float ex = bx - ax, ey = by - ay;
-        const float elen = std::sqrt(ex * ex + ey * ey);
-        const float nx = -ey / elen, ny = ex / elen;
-        const float starDist = (qx - ax) * nx + (qy - ay) * ny;
+        const float starDist = qx * kNx + (qy - kAy) * kNy;
         const Color starCol = Lerp(accent, accent2, grad * 0.35f);
         out = Blend(out, { starCol.r, starCol.g, starCol.b, SmoothAlpha(starDist, aa) });
     } else if (kind == EmblemKind::Paintball2) {
@@ -664,15 +661,17 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
 
 void RenderProceduralRGBA(EmblemKind kind, int size, uint8_t *out_rgba)
 {
+    const PaletteColors pal = GetPalette(kind);
     const float aa = 2.4f / static_cast<float>(size);
+    const float invSize = 1.0f / static_cast<float>(size);
     for (int y = 0; y < size; ++y) {
         for (int x = 0; x < size; ++x) {
             float r = 0, g = 0, b = 0, a = 0;
             for (int sy = 0; sy < 2; ++sy) {
                 for (int sx = 0; sx < 2; ++sx) {
-                    const float u = ((static_cast<float>(x) + 0.25f + 0.5f * sx) / static_cast<float>(size)) * 2.0f - 1.0f;
-                    const float v = ((static_cast<float>(y) + 0.25f + 0.5f * sy) / static_cast<float>(size)) * 2.0f - 1.0f;
-                    const Color c = SampleEmblem(kind, u, v, aa);
+                    const float u = ((static_cast<float>(x) + 0.25f + 0.5f * sx) * invSize) * 2.0f - 1.0f;
+                    const float v = ((static_cast<float>(y) + 0.25f + 0.5f * sy) * invSize) * 2.0f - 1.0f;
+                    const Color c = SampleEmblem(kind, pal, u, v, aa);
                     r += c.r * c.a;
                     g += c.g * c.a;
                     b += c.b * c.a;
@@ -697,6 +696,21 @@ void RenderProceduralRGBA(EmblemKind kind, int size, uint8_t *out_rgba)
 }
 
 #ifdef _WIN32
+std::wstring Utf8ToWide(const std::string &utf8)
+{
+    if (utf8.empty())
+        return {};
+    int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, NULL, 0);
+    if (needed <= 0)
+        needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, NULL, 0);
+    if (needed <= 1)
+        return {};
+    std::wstring out(static_cast<size_t>(needed - 1), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), needed) <= 0)
+        return {};
+    return out;
+}
+
 bool ExtractWin32IconToRGBA(HICON hicon, int target_size, uint8_t *out_rgba)
 {
     if (!hicon || target_size <= 0 || !out_rgba)
@@ -709,7 +723,7 @@ bool ExtractWin32IconToRGBA(HICON hicon, int target_size, uint8_t *out_rgba)
     bool ok = false;
     BITMAP bm{};
     HBITMAP ref_bmp = info.hbmColor ? info.hbmColor : info.hbmMask;
-    if (ref_bmp && GetObjectA(ref_bmp, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+    if (ref_bmp && GetObjectW(ref_bmp, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
         int src_w = bm.bmWidth;
         int src_h = info.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
         if (src_w > 0 && src_h > 0 && src_w <= 1024 && src_h <= 1024) {
@@ -728,23 +742,74 @@ bool ExtractWin32IconToRGBA(HICON hicon, int target_size, uint8_t *out_rgba)
                 HBITMAP dib = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
                 if (dib && bits) {
                     HGDIOBJ old_obj = SelectObject(mem_dc, dib);
-                    std::memset(bits, 0, static_cast<size_t>(target_size) * static_cast<size_t>(target_size) * 4u);
+                    const size_t pixels = static_cast<size_t>(target_size) * static_cast<size_t>(target_size);
+                    std::memset(bits, 0, pixels * 4u);
                     if (DrawIconEx(mem_dc, 0, 0, hicon, target_size, target_size, 0, NULL, DI_NORMAL)) {
                         const uint8_t *bgra = static_cast<const uint8_t *>(bits);
-                        const size_t pixels = static_cast<size_t>(target_size) * static_cast<size_t>(target_size);
                         bool has_alpha = false;
                         bool has_color = false;
                         for (size_t i = 0; i < pixels; ++i) {
                             if (bgra[i * 4 + 3] != 0) has_alpha = true;
                             if (bgra[i * 4 + 0] || bgra[i * 4 + 1] || bgra[i * 4 + 2]) has_color = true;
                         }
-                        if (has_alpha || has_color) {
+                        if (has_alpha) {
+                            // DrawIconEx(DI_NORMAL) on a zeroed 32bpp DIB produces premultiplied RGB;
+                            // un-premultiply back to straight RGBA expected by SDL / ImGui / renderers.
+                            for (size_t i = 0; i < pixels; ++i) {
+                                const uint8_t a = bgra[i * 4 + 3];
+                                if (a == 255) {
+                                    out_rgba[i * 4 + 0] = bgra[i * 4 + 2];
+                                    out_rgba[i * 4 + 1] = bgra[i * 4 + 1];
+                                    out_rgba[i * 4 + 2] = bgra[i * 4 + 0];
+                                    out_rgba[i * 4 + 3] = 255;
+                                } else if (a > 0) {
+                                    out_rgba[i * 4 + 0] = static_cast<uint8_t>(std::min<unsigned>(255u, (static_cast<unsigned>(bgra[i * 4 + 2]) * 255u + a / 2u) / a));
+                                    out_rgba[i * 4 + 1] = static_cast<uint8_t>(std::min<unsigned>(255u, (static_cast<unsigned>(bgra[i * 4 + 1]) * 255u + a / 2u) / a));
+                                    out_rgba[i * 4 + 2] = static_cast<uint8_t>(std::min<unsigned>(255u, (static_cast<unsigned>(bgra[i * 4 + 0]) * 255u + a / 2u) / a));
+                                    out_rgba[i * 4 + 3] = a;
+                                } else {
+                                    out_rgba[i * 4 + 0] = 0;
+                                    out_rgba[i * 4 + 1] = 0;
+                                    out_rgba[i * 4 + 2] = 0;
+                                    out_rgba[i * 4 + 3] = 0;
+                                }
+                            }
+                            ok = true;
+                        } else if (has_color) {
+                            // Classic 1/4/8/24-bit icon without an alpha channel: capture color first,
+                            // then extract exact transparency from the icon's AND mask via DI_MASK so
+                            // opaque black pixels (0,0,0) stay opaque.
                             for (size_t i = 0; i < pixels; ++i) {
                                 out_rgba[i * 4 + 0] = bgra[i * 4 + 2];
                                 out_rgba[i * 4 + 1] = bgra[i * 4 + 1];
                                 out_rgba[i * 4 + 2] = bgra[i * 4 + 0];
-                                out_rgba[i * 4 + 3] = has_alpha ? bgra[i * 4 + 3]
-                                                                : ((bgra[i * 4 + 0] || bgra[i * 4 + 1] || bgra[i * 4 + 2]) ? 255 : 0);
+                                out_rgba[i * 4 + 3] = 255;
+                            }
+                            std::memset(bits, 0xFF, pixels * 4u);
+                            bool applied_mask = false;
+                            if (DrawIconEx(mem_dc, 0, 0, hicon, target_size, target_size, 0, NULL, DI_MASK)) {
+                                size_t opaque_count = 0;
+                                for (size_t i = 0; i < pixels; ++i) {
+                                    if (bgra[i * 4 + 0] < 128)
+                                        ++opaque_count;
+                                }
+                                if (opaque_count > 0) {
+                                    for (size_t i = 0; i < pixels; ++i) {
+                                        if (bgra[i * 4 + 0] >= 128) {
+                                            out_rgba[i * 4 + 0] = 0;
+                                            out_rgba[i * 4 + 1] = 0;
+                                            out_rgba[i * 4 + 2] = 0;
+                                            out_rgba[i * 4 + 3] = 0;
+                                        }
+                                    }
+                                    applied_mask = true;
+                                }
+                            }
+                            if (!applied_mask) {
+                                for (size_t i = 0; i < pixels; ++i) {
+                                    if (!out_rgba[i * 4 + 0] && !out_rgba[i * 4 + 1] && !out_rgba[i * 4 + 2])
+                                        out_rgba[i * 4 + 3] = 0;
+                                }
                             }
                             ok = true;
                         }
@@ -772,6 +837,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kQ2Candidates[] = { "quake2.exe", "q2.ico", "quake2.ico", NULL };
     static const char *const kQ2TestCandidates[] = { "q2test.exe", "quake2.exe", NULL };
     static const char *const kQ2RECandidates[] = { "quake2ex_steam.exe", "quake2ex_gog.exe", "quake2ex_ms.exe", "quake2ex.exe", NULL };
+    static const char *const kKmq2Candidates[] = { "kmquake2.exe", "kmq2.exe", "quake2.exe", "kmquake2.ico", "quake2.ico", NULL };
     static const char *const kQ1Candidates[] = { "winquake.exe", "glquake.exe", "quake.ico", NULL };
     static const char *const kQ1RECandidates[] = { "Quake_x64_steam.exe", "Quake_x64_gog.exe", "Quake_x64_ms.exe", "quake_x64.exe", NULL };
     static const char *const kQWCandidates[] = { "qwcl2.ico", "glqwcl.exe", "qwcl.exe", "ezquake.exe", "fteqw64.exe", "quake.ico", NULL };
@@ -794,6 +860,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     switch (profile->id) {
     case FNTECH2_PROFILE_Q2_TEST:     candidates = kQ2TestCandidates; break;
     case FNTECH2_PROFILE_Q2RE:        candidates = kQ2RECandidates; break;
+    case FNTECH2_PROFILE_KMQ2:        candidates = kKmq2Candidates; break;
     case FNTECH2_PROFILE_Q1:          candidates = kQ1Candidates; break;
     case FNTECH2_PROFILE_Q1RE:        candidates = kQ1RECandidates; break;
     case FNTECH2_PROFILE_QW:          candidates = kQWCandidates; break;
@@ -820,19 +887,22 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
 
     for (int i = 0; candidates[i]; ++i) {
         std::string full = base + "\\" + candidates[i];
-        DWORD attrs = GetFileAttributesA(full.c_str());
+        std::wstring wfull = Utf8ToWide(full);
+        if (wfull.empty())
+            continue;
+        DWORD attrs = GetFileAttributesW(wfull.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
             continue;
 
         HICON hicon = NULL;
         const size_t len = full.size();
         if (len >= 4 && _stricmp(full.c_str() + len - 4, ".ico") == 0) {
-            hicon = (HICON)LoadImageA(NULL, full.c_str(), IMAGE_ICON, size, size, LR_LOADFROMFILE);
+            hicon = (HICON)LoadImageW(NULL, wfull.c_str(), IMAGE_ICON, size, size, LR_LOADFROMFILE);
         } else {
             HICON large_icon = NULL;
             HICON small_icon = NULL;
-            UINT extracted = ExtractIconExA(full.c_str(), 0, &large_icon, &small_icon, 1);
-            if (extracted > 0) {
+            UINT extracted = ExtractIconExW(wfull.c_str(), 0, &large_icon, &small_icon, 1);
+            if (extracted != UINT_MAX && extracted > 0) {
                 hicon = (size <= 20 && small_icon) ? small_icon : (large_icon ? large_icon : small_icon);
                 if (hicon != large_icon && large_icon) DestroyIcon(large_icon);
                 if (hicon != small_icon && small_icon) DestroyIcon(small_icon);

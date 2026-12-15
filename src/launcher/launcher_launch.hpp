@@ -86,6 +86,7 @@ private:
     bool started_ = false;
     bool finished_ = false;
     int exitCode_ = 0;
+    double finishedSeconds_ = 0.0;
     std::chrono::steady_clock::time_point startedAt_{};
 #ifdef _WIN32
     void *process_ = nullptr;

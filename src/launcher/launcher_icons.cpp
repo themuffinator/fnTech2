@@ -14,7 +14,7 @@ namespace fntech2::launcher {
 IconImage RenderAppIcon(int size)
 {
     IconImage img;
-    if (size <= 0) return img;
+    if (size <= 0 || size > 512) return img;
     img.width = size;
     img.height = size;
     img.rgba.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * 4u);
@@ -25,7 +25,7 @@ IconImage RenderAppIcon(int size)
 IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
 {
     IconImage img;
-    if (size <= 0) return img;
+    if (size <= 0 || size > 512) return img;
     img.width = size;
     img.height = size;
     img.rgba.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * 4u);

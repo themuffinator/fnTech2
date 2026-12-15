@@ -43,12 +43,15 @@ ImFont *AddFont( const std::string &path )
 	std::string data;
 	if ( !ReadFont( path, data ) ) return nullptr;
 	void *copy = IM_ALLOC( data.size() );
+	if ( !copy ) return nullptr;
 	std::memcpy( copy, data.data(), data.size() );
 	ImFontConfig config;
 	const std::string name = fs::ToUtf8( fs::FromUtf8( path ).filename() );
 	std::snprintf( config.Name, sizeof( config.Name ), "%s", name.c_str() );
 	// The atlas owns the copy from here, and frees it with IM_FREE.
-	return ImGui::GetIO().Fonts->AddFontFromMemoryTTF( copy, int( data.size() ), 0.0f, &config );
+	ImFont *font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF( copy, int( data.size() ), 0.0f, &config );
+	if ( !font ) IM_FREE( copy );
+	return font;
 }
 
 std::string FirstExisting( const std::vector<std::string> &candidates )
@@ -136,6 +139,7 @@ FontFiles SystemFontFiles()
 // Kept alive for the atlas, which reads merged sources without owning them,
 // so one copy of a large collection serves every weight.
 std::unique_ptr<std::string> fallbackData;
+std::string cachedFallbackPath;
 bool fallbackTried = false;
 
 bool NeedsFallback( const std::string &text )
@@ -160,6 +164,8 @@ Fonts LoadFonts()
 	Fonts fonts;
 	ImGuiIO &io = ImGui::GetIO();
 	const FontFiles files = SystemFontFiles();
+	cachedFallbackPath = files.fallback;
+	fallbackTried = false;
 	fonts.regular = AddFont( files.regular );
 	if ( fonts.regular ) {
 		fonts.systemFont = true;
@@ -184,13 +190,20 @@ void EnsureFallbackFor( Fonts &fonts, const std::string &text )
 	if ( fallbackTried || !fonts.systemFont || !NeedsFallback( text ) ) return;
 	fallbackTried = true;
 	auto data = std::make_unique<std::string>();
-	if ( !ReadFont( SystemFontFiles().fallback, *data ) ) return;
+	if ( cachedFallbackPath.empty() || !ReadFont( cachedFallbackPath, *data ) ) return;
 	fallbackData = std::move( data );
-	for ( ImFont *font : { fonts.regular, fonts.medium, fonts.bold } ) {
-		bool merged = false;
-		if ( font == fonts.medium && fonts.medium == fonts.regular ) merged = true;
-		if ( font == fonts.bold && ( fonts.bold == fonts.regular || fonts.bold == fonts.medium ) ) merged = true;
-		if ( merged ) continue;
+	ImFont *const targets[3] = { fonts.regular, fonts.medium, fonts.bold };
+	for ( std::size_t i = 0; i < 3; ++i ) {
+		ImFont *font = targets[i];
+		if ( !font ) continue;
+		bool duplicate = false;
+		for ( std::size_t j = 0; j < i; ++j ) {
+			if ( targets[j] == font ) {
+				duplicate = true;
+				break;
+			}
+		}
+		if ( duplicate ) continue;
 		ImFontConfig config;
 		config.MergeMode = true;
 		config.DstFont = font;

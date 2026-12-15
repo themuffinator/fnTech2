@@ -135,7 +135,7 @@ stdfs::path FindChild( const stdfs::path &parent, const char *name )
 {
 	if ( parent.empty() || !name || !*name ) return {};
 	std::error_code error;
-	const stdfs::path exact = parent / name;
+	const stdfs::path exact = parent / FromUtf8( name );
 	if ( stdfs::exists( exact, error ) && !error ) return exact;
 #ifndef _WIN32
 	try {
@@ -183,8 +183,14 @@ bool WriteFileAtomic( const stdfs::path &path, const std::string &data, std::str
 	try {
 		std::error_code code;
 		if ( path.has_parent_path() ) stdfs::create_directories( path.parent_path(), code );
+		static unsigned long long tempSeq = 0;
+#ifdef _WIN32
+		const unsigned long pid = static_cast<unsigned long>( GetCurrentProcessId() );
+#else
+		const unsigned long pid = static_cast<unsigned long>( getpid() );
+#endif
 		stdfs::path temporary = path;
-		temporary += ".tmp";
+		temporary += ".tmp." + std::to_string( pid ) + "." + std::to_string( ++tempSeq );
 		{
 			std::ofstream file( temporary, std::ios::binary | std::ios::trunc );
 			if ( !file ) return fail( "cannot create " + ToUtf8( temporary ) );
@@ -196,18 +202,21 @@ bool WriteFileAtomic( const stdfs::path &path, const std::string &data, std::str
 				return fail( "cannot write " + ToUtf8( temporary ) );
 			}
 		}
+#ifdef _WIN32
+		if ( !MoveFileExW( temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH ) ) {
+			const DWORD err = GetLastError();
+			std::error_code rmCode;
+			stdfs::remove( temporary, rmCode );
+			return fail( "cannot replace " + ToUtf8( path ) + " (error " + std::to_string( err ) + ")" );
+		}
+#else
 		stdfs::rename( temporary, path, code );
 		if ( code ) {
-			// Some file systems refuse to replace an existing file by rename.
-			std::error_code removeError;
-			stdfs::remove( path, removeError );
-			code.clear();
-			stdfs::rename( temporary, path, code );
-		}
-		if ( code ) {
-			stdfs::remove( temporary, code );
+			std::error_code rmCode;
+			stdfs::remove( temporary, rmCode );
 			return fail( "cannot replace " + ToUtf8( path ) );
 		}
+#endif
 		if ( error ) error->clear();
 		return true;
 	} catch ( const std::exception &exception ) {
@@ -253,27 +262,30 @@ stdfs::path HomeDirectory()
 
 stdfs::path ExecutableDirectory()
 {
+	static const stdfs::path cached = []() -> stdfs::path {
 #ifdef _WIN32
-	std::wstring buffer( 32768, L'\0' );
-	const DWORD length = GetModuleFileNameW( nullptr, buffer.data(), DWORD( buffer.size() ) );
-	if ( !length || length >= buffer.size() ) return {};
-	buffer.resize( length );
-	return stdfs::path( buffer ).parent_path();
+		std::wstring buffer( 32768, L'\0' );
+		const DWORD length = GetModuleFileNameW( nullptr, buffer.data(), DWORD( buffer.size() ) );
+		if ( !length || length >= buffer.size() ) return {};
+		buffer.resize( length );
+		return stdfs::path( buffer ).parent_path();
 #elif defined( __linux__ )
-	char buffer[PATH_MAX];
-	const ssize_t length = readlink( "/proc/self/exe", buffer, sizeof( buffer ) - 1 );
-	if ( length <= 0 ) return {};
-	buffer[length] = '\0';
-	return stdfs::path( buffer ).parent_path();
+		char buffer[PATH_MAX];
+		const ssize_t length = readlink( "/proc/self/exe", buffer, sizeof( buffer ) - 1 );
+		if ( length <= 0 ) return {};
+		buffer[length] = '\0';
+		return stdfs::path( buffer ).parent_path();
 #elif defined( __APPLE__ )
-	char image[PATH_MAX];
-	uint32_t capacity = sizeof( image );
-	char resolved[PATH_MAX];
-	if ( _NSGetExecutablePath( image, &capacity ) || !realpath( image, resolved ) ) return {};
-	return stdfs::path( resolved ).parent_path();
+		char image[PATH_MAX];
+		uint32_t capacity = sizeof( image );
+		char resolved[PATH_MAX];
+		if ( _NSGetExecutablePath( image, &capacity ) || !realpath( image, resolved ) ) return {};
+		return stdfs::path( resolved ).parent_path();
 #else
-	return {};
+		return {};
 #endif
+	}();
+	return cached;
 }
 
 std::string Lower( std::string text )
@@ -299,7 +311,20 @@ bool EqualsNoCase( const std::string &left, const std::string &right )
 bool ContainsNoCase( const std::string &haystack, const std::string &needle )
 {
 	if ( needle.empty() ) return true;
-	return Lower( haystack ).find( Lower( needle ) ) != std::string::npos;
+	if ( needle.size() > haystack.size() ) return false;
+	const std::size_t limit = haystack.size() - needle.size();
+	for ( std::size_t i = 0; i <= limit; ++i ) {
+		std::size_t j = 0;
+		for ( ; j < needle.size(); ++j ) {
+			char a = haystack[i + j];
+			char b = needle[j];
+			if ( a >= 'A' && a <= 'Z' ) a = char( a - 'A' + 'a' );
+			if ( b >= 'A' && b <= 'Z' ) b = char( b - 'A' + 'a' );
+			if ( a != b ) break;
+		}
+		if ( j == needle.size() ) return true;
+	}
+	return false;
 }
 
 } // namespace fntech2::launcher::fs

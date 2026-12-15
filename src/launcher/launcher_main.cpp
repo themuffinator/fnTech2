@@ -261,6 +261,8 @@ int main( int argc, char **argv )
 		app.Initialize( &fonts );
 		if ( !settingsLoaded && !settingsError.empty() ) {
 			app.Notify( "Your launcher settings could not be read (" + settingsError + "). A copy was kept beside them as .bad.", 2 );
+		} else if ( settingsLoaded && !settingsError.empty() ) {
+			app.Notify( "Note: " + settingsError + "; unknown fields will be ignored.", 1 );
 		}
 		if ( screenshot ) {
 			result = Screenshot( app, window, renderer, line.screenshot );
