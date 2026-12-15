@@ -235,6 +235,7 @@ typedef struct {
     SDL_SensorType              accel_sensor_type;
     Uint64                      last_gyro_sensor_ns;
     Uint64                      last_accel_sensor_ns;
+    float                       gyro_default_dt;
 #endif
 
     in_pad_handover_state_t     handover;
@@ -267,9 +268,14 @@ typedef struct {
     bool                        gyro_toggled_on;
     float                       pending_gyro_yaw_deg;
     float                       pending_gyro_pitch_deg;
+    float                       direct_yaw_accum;
+    float                       direct_pitch_accum;
+    bool                        csqc_consumed[6];
 
     // Frame timing & raw telemetry
     unsigned                    last_frame_ms;
+    uint64_t                    last_frame_us;
+    cvar_t                      *in_synthetic_cvar;
     float                       raw_lx, raw_ly;
     float                       raw_rx, raw_ry;
     float                       raw_lt, raw_rt;
@@ -907,10 +913,14 @@ static void IN_Gamepad_BuildSampleFromAxes(float raw_lx, float raw_ly, float raw
             allowed = (q1_cl.maxclients <= 1 || q1_cl.gametype != Q1_GAME_DEATHMATCH);
             VectorCopy(q1_cl.refdef_vieworg, vieworg);
             VectorCopy(q1_cl.refdef_viewangles, viewangles);
-        } else if (!is_q1 && cls.state == ca_active && !cls.demo.playback) {
+        } else if (!is_q1 && cls.state == ca_active && cl.frame.valid && !cls.demo.playback) {
             allowed = (cl.maxclients <= 1);
             VectorCopy(cl.refdef.vieworg, vieworg);
-            VectorCopy(cl.viewangles, viewangles);
+            if (cl.frame.ps.pmove.pm_type < PM_DEAD) {
+                VectorAdd(cl.viewangles, cl.frame.ps.pmove.delta_angles, viewangles);
+            } else {
+                VectorCopy(cl.frame.ps.viewangles, viewangles);
+            }
         }
 
         if (allowed) {
@@ -1005,14 +1015,20 @@ static void IN_Gamepad_BuildSampleFromAxes(float raw_lx, float raw_ly, float raw
         IN_SmoothTurn_Reset(&gp.smooth_pitch);
     }
 
-    bool any_direct = (fabsf(direct_yaw) > 1e-6f || fabsf(direct_pitch) > 1e-6f);
+    // Accumulate direct look across sub-frame event polls; cleared strictly by
+    // IN_Gamepad_ConsumeDirectLook() or IN_Gamepad_ResetState() so 500 Hz polls
+    // never wipe gyro/flick-stick/smooth-turn deltas before CL_UpdateCmd reads them.
+    gp.direct_yaw_accum += direct_yaw;
+    gp.direct_pitch_accum += direct_pitch;
+
+    bool any_direct = (fabsf(gp.direct_yaw_accum) > 1e-6f || fabsf(gp.direct_pitch_accum) > 1e-6f);
     gp.sample.active = device_present || gp.synth_stick_active || any_direct;
     gp.sample.move_forward = move_fwd;
     gp.sample.move_side = move_side;
     gp.sample.look_yaw = look_yaw;
     gp.sample.look_pitch = look_pitch;
-    gp.sample.direct_yaw_deg = direct_yaw;
-    gp.sample.direct_pitch_deg = direct_pitch;
+    gp.sample.direct_yaw_deg = gp.direct_yaw_accum;
+    gp.sample.direct_pitch_deg = gp.direct_pitch_accum;
     gp.sample.wheel_x = wheel_x;
     gp.sample.wheel_y = wheel_y;
     gp.sample.wheel_active = wheel_active;
@@ -1428,6 +1444,12 @@ static void IN_Gamepad_ActivateSlot(int slot_idx, bool is_handover)
         gp.is_dualsense = (real_type == SDL_GAMEPAD_TYPE_PS5);
 
         IN_Gamepad_ConfigureSensors();
+        gp.gyro_default_dt = 0.004f;
+        if (gp.has_gyro && gp.gyro_sensor_type != SDL_SENSOR_INVALID) {
+            float rate = SDL_GetGamepadSensorDataRate(gp.gamepad, gp.gyro_sensor_type);
+            if (rate >= 10.0f && rate <= 2000.0f)
+                gp.gyro_default_dt = 1.0f / rate;
+        }
         IN_Gamepad_UpdateBatteryLabel();
 
         Com_Printf("Gamepad %s: %s (id=%u, family=%s, gyro=%d, triggers=%d, led=%d)\n",
@@ -1494,6 +1516,9 @@ static void IN_Gamepad_ClearTrackedState(void)
     gp.touchpad_touched = false;
     gp.pending_gyro_yaw_deg = 0.0f;
     gp.pending_gyro_pitch_deg = 0.0f;
+    gp.direct_yaw_accum = 0.0f;
+    gp.direct_pitch_accum = 0.0f;
+    memset(gp.csqc_consumed, 0, sizeof(gp.csqc_consumed));
     gp.raw_lx = gp.raw_ly = gp.raw_rx = gp.raw_ry = 0.0f;
     gp.raw_lt = gp.raw_rt = 0.0f;
     gp.buttons_mask = 0;
@@ -1504,6 +1529,7 @@ static void IN_Gamepad_ClearTrackedState(void)
     IN_SmoothTurn_Reset(&gp.smooth_pitch);
     IN_Haptic_Reset(&gp.haptics);
     IN_Gamepad_StopHardwareRumble();
+    IN_Gamepad_ResetAdaptiveTriggers();
     memset(&gp.sample, 0, sizeof(gp.sample));
 }
 
@@ -1700,6 +1726,10 @@ static void IN_Gamepad_HandleSensorEvent(const SDL_GamepadSensorEvent *ev)
         return;
 
     if (gp.has_accel && ev->sensor == (Sint32)gp.accel_sensor_type) {
+        if (gp.last_accel_sensor_ns != 0 && ev->sensor_timestamp != 0 &&
+            ev->sensor_timestamp <= gp.last_accel_sensor_ns) {
+            return;
+        }
         float dt = 0.008f;
         if (gp.last_accel_sensor_ns != 0 && ev->sensor_timestamp > gp.last_accel_sensor_ns) {
             Uint64 diff_ns = ev->sensor_timestamp - gp.last_accel_sensor_ns;
@@ -1712,15 +1742,15 @@ static void IN_Gamepad_HandleSensorEvent(const SDL_GamepadSensorEvent *ev)
     }
 
     if (gp.has_gyro && ev->sensor == (Sint32)gp.gyro_sensor_type) {
-        float dt = 0.004f;
+        if (gp.last_gyro_sensor_ns != 0 && ev->sensor_timestamp != 0 &&
+            ev->sensor_timestamp <= gp.last_gyro_sensor_ns) {
+            return;
+        }
+        float dt = (gp.gyro_default_dt > 0.0f) ? gp.gyro_default_dt : 0.004f;
         if (gp.last_gyro_sensor_ns != 0 && ev->sensor_timestamp > gp.last_gyro_sensor_ns) {
             Uint64 diff_ns = ev->sensor_timestamp - gp.last_gyro_sensor_ns;
             if (diff_ns < 200000000ull)
                 dt = (float)diff_ns * 1e-9f;
-        } else {
-            float rate = SDL_GetGamepadSensorDataRate(gp.gamepad, gp.gyro_sensor_type);
-            if (rate >= 10.0f && rate <= 2000.0f)
-                dt = 1.0f / rate;
         }
         gp.last_gyro_sensor_ns = ev->sensor_timestamp;
 
@@ -1996,14 +2026,17 @@ static void IN_Gamepad_PollActiveDevice(float dt_sec)
             for (int ax = 0; ax < 6; ax++) {
                 if (fabsf(cur_axes[ax] - last_csqc_axes[ax]) > 0.001f) {
                     last_csqc_axes[ax] = cur_axes[ax];
-                    if (Q1_CSQC_InputEvent(Q1_IE_JOYAXIS, (float)ax, cur_axes[ax], 0)) {
-                        if (ax == 0) raw_lx = 0.0f;
-                        else if (ax == 1) raw_ly = 0.0f;
-                        else if (ax == 2) raw_rx = 0.0f;
-                        else if (ax == 3) raw_ry = 0.0f;
-                    }
+                    gp.csqc_consumed[ax] = Q1_CSQC_InputEvent(Q1_IE_JOYAXIS, (float)ax, cur_axes[ax], 0);
+                }
+                if (gp.csqc_consumed[ax]) {
+                    if (ax == 0) raw_lx = 0.0f;
+                    else if (ax == 1) raw_ly = 0.0f;
+                    else if (ax == 2) raw_rx = 0.0f;
+                    else if (ax == 3) raw_ry = 0.0f;
                 }
             }
+        } else {
+            memset(gp.csqc_consumed, 0, sizeof(gp.csqc_consumed));
         }
 
         // Poll sensors as fallback if no SDL_EVENT_GAMEPAD_SENSOR_UPDATE arrived yet
@@ -2113,20 +2146,30 @@ void IN_Gamepad_Shutdown(void)
 
 void IN_Gamepad_Frame(void)
 {
+    uint64_t now_us = Sys_Microseconds();
     float dt_sec = 0.016f;
-    if (gp.last_frame_ms != 0) {
-        unsigned elapsed_ms = IN_BoundedElapsedMs(gp.last_frame_ms, com_eventTime, 100u);
-        dt_sec = (float)(elapsed_ms > 0 ? elapsed_ms : 1u) * 0.001f;
+    bool throttle_poll = false;
+    if (gp.last_frame_us != 0 && now_us >= gp.last_frame_us) {
+        uint64_t elapsed_us = now_us - gp.last_frame_us;
+        if (elapsed_us < 1000ULL) {
+            throttle_poll = true;
+        } else {
+            if (elapsed_us > 100000ULL)
+                elapsed_us = 100000ULL;
+            dt_sec = (float)elapsed_us * 1e-6f;
+        }
     }
-    gp.last_frame_ms = com_eventTime;
 
     if (Com_IsHeadless()) {
         // Never touch SDL joystick/gamepad hardware in headless sessions.
         // Only step pure software/synthetic state when +set in_synthetic 1 is active.
-        cvar_t *synth = Cvar_FindVar("in_synthetic");
-        if (!synth || !synth->integer)
+        if (!gp.in_synthetic_cvar)
+            gp.in_synthetic_cvar = Cvar_FindVar("in_synthetic");
+        if (!gp.in_synthetic_cvar || !gp.in_synthetic_cvar->integer)
             return;
 
+        gp.last_frame_us = now_us;
+        gp.last_frame_ms = com_eventTime;
         float lx = gp.synth_stick_active ? gp.synth_lx : 0.0f;
         float ly = gp.synth_stick_active ? gp.synth_ly : 0.0f;
         float rx = gp.synth_stick_active ? gp.synth_rx : 0.0f;
@@ -2139,16 +2182,22 @@ void IN_Gamepad_Frame(void)
 
     if (gp.sdl_subsystem_active) {
         // When SDL video is NOT active (e.g. win32wgl, x11, wayland), pump SDL
-        // event maintenance here and drain joystick/gamepad events cleanly without
-        // touching any native OS window queue.
+        // event maintenance here and drain ALL pending joystick/gamepad events cleanly
+        // without touching any native OS window queue.
         if (!SDL_WasInit(SDL_INIT_VIDEO)) {
             SDL_PumpEvents();
             SDL_Event events[64];
-            int n = SDL_PeepEvents(events, q_countof(events), SDL_GETEVENT,
-                                   SDL_EVENT_JOYSTICK_AXIS_MOTION,
-                                   SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
-            for (int i = 0; i < n; i++) {
-                IN_Gamepad_HandleSDLEvent(&events[i]);
+            for (int iter = 0; iter < 16; iter++) {
+                int n = SDL_PeepEvents(events, q_countof(events), SDL_GETEVENT,
+                                       SDL_EVENT_JOYSTICK_AXIS_MOTION,
+                                       SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
+                if (n <= 0)
+                    break;
+                for (int i = 0; i < n; i++) {
+                    IN_Gamepad_HandleSDLEvent(&events[i]);
+                }
+                if (n < (int)q_countof(events))
+                    break;
             }
         }
 
@@ -2161,8 +2210,27 @@ void IN_Gamepad_Frame(void)
         if (gp.sample.active || gp.rumble_hardware_active) {
             IN_Gamepad_ResetState();
         }
+        gp.last_frame_us = now_us;
+        gp.last_frame_ms = com_eventTime;
         return;
     }
+
+    if (throttle_poll) {
+        /* Still expose any newly arrived gyro deltas without re-running aim-assist/haptics */
+        if (fabsf(gp.pending_gyro_yaw_deg) > 1e-6f || fabsf(gp.pending_gyro_pitch_deg) > 1e-6f) {
+            gp.direct_yaw_accum += gp.pending_gyro_yaw_deg;
+            gp.direct_pitch_accum += gp.pending_gyro_pitch_deg;
+            gp.pending_gyro_yaw_deg = 0.0f;
+            gp.pending_gyro_pitch_deg = 0.0f;
+            gp.sample.direct_yaw_deg = gp.direct_yaw_accum;
+            gp.sample.direct_pitch_deg = gp.direct_pitch_accum;
+            gp.sample.active = true;
+        }
+        return;
+    }
+
+    gp.last_frame_us = now_us;
+    gp.last_frame_ms = com_eventTime;
 
     IN_Gamepad_UpdateClassicHealthHaptics();
     IN_Gamepad_PollActiveDevice(dt_sec);
@@ -2243,6 +2311,8 @@ void IN_Gamepad_ResetState(void)
     gp.gyro_ratchet_down = false;
     gp.pending_gyro_yaw_deg = 0.0f;
     gp.pending_gyro_pitch_deg = 0.0f;
+    gp.direct_yaw_accum = 0.0f;
+    gp.direct_pitch_accum = 0.0f;
     memset(&gp.sample, 0, sizeof(gp.sample));
     Key_ClearGamepadStates();
 }
@@ -2265,9 +2335,11 @@ void IN_Gamepad_Sample(in_gamepad_sample_t *out)
 void IN_Gamepad_ConsumeDirectLook(float *out_yaw_deg, float *out_pitch_deg)
 {
     if (out_yaw_deg)
-        *out_yaw_deg = gp.sample.direct_yaw_deg;
+        *out_yaw_deg = gp.direct_yaw_accum;
     if (out_pitch_deg)
-        *out_pitch_deg = gp.sample.direct_pitch_deg;
+        *out_pitch_deg = gp.direct_pitch_accum;
+    gp.direct_yaw_accum = 0.0f;
+    gp.direct_pitch_accum = 0.0f;
     gp.sample.direct_yaw_deg = 0.0f;
     gp.sample.direct_pitch_deg = 0.0f;
 }

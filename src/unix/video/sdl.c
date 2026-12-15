@@ -71,6 +71,8 @@ static struct {
     bool                outside_capture;
     bool                headless;
     bool                borderless_windowed;
+    bool                touch_down;
+    SDL_FingerID        touch_finger;
     in_pointer_mode_t   pointer_mode;
 
     bool                wayland;
@@ -606,13 +608,25 @@ static void set_mode(void)
             int display_count = get_displays(displays, VID_MAX_DISPLAYS);
             int pref = (VID_IsDisplayMovePending() || (vid_display && vid_display->integer > 0))
                 ? VID_GetDisplayIndex() : -1;
-            if (display_count > 0)
-                VID_ClampWindowRectToWorkAreas(&rc, displays, display_count, pref);
+            vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
+            if (display_count > 0) {
+                vrect_t outer = {
+                    .x = rc.x - insets.left,
+                    .y = rc.y - insets.top,
+                    .width = rc.width + insets.left + insets.right,
+                    .height = rc.height + insets.top + insets.bottom,
+                };
+                VID_ClampWindowRectToWorkAreas(&outer, displays, display_count, pref);
+                rc.x = outer.x + insets.left;
+                rc.y = outer.y + insets.top;
+                rc.width = max(320, outer.width - insets.left - insets.right);
+                rc.height = max(240, outer.height - insets.top - insets.bottom);
+            }
 
             SDL_SetWindowSize(sdl.window, rc.width, rc.height);
             SDL_SyncWindow(sdl.window);
 
-            vid_window_insets_t insets = sdl_get_window_insets(sdl.window);
+            insets = sdl_get_window_insets(sdl.window);
             vid_window_pos_t pos = sdl_constrain_window_position(
                 (vid_window_pos_t){ rc.x, rc.y }, rc.width, rc.height, insets, pref);
             if (sdl_can_position_top_level_windows())
@@ -1212,7 +1226,8 @@ static void mouse_button_event(SDL_MouseButtonEvent *event)
     if (sdl.headless || Com_IsHeadless() || !sdl_matches_window(event->windowID))
         return;
 
-    if (event->down && !sdl.mouse_focus && !sdl.outside_capture)
+    if (event->down && !sdl.mouse_focus && !sdl.outside_capture &&
+        !sdl.pointer_mode.relative_motion)
         return;
 
     unsigned key;
@@ -1349,6 +1364,9 @@ static void pump_events(void)
     uint32_t     poll_coalesced_batches = 0;
     bool         topology_changed = false;
 
+    in_pointer_mode_t cached_mode = IN_GetPointerMode();
+    bool cached_mode_valid = true;
+
     while (SDL_PollEvent(&event)) {
         if (IN_Gamepad_HandleSDLEvent(&event))
             continue;
@@ -1358,10 +1376,13 @@ static void pump_events(void)
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
             poll_raw_reports++;
             if (!sdl.headless && !Com_IsHeadless() && sdl_matches_window(event.motion.windowID)) {
-                in_pointer_mode_t mode = IN_GetPointerMode();
-                if (mode.relative_motion) {
+                if (!cached_mode_valid) {
+                    cached_mode = IN_GetPointerMode();
+                    cached_mode_valid = true;
+                }
+                if (cached_mode.relative_motion) {
                     saw_rel_motion = true;
-                } else if (mode.report_absolute && (sdl.mouse_focus || sdl.outside_capture)) {
+                } else if (cached_mode.report_absolute && (sdl.mouse_focus || sdl.outside_capture)) {
                     pending_abs = event.motion;
                     has_pending_abs = true;
                 }
@@ -1374,6 +1395,7 @@ static void pump_events(void)
             has_pending_abs = false;
             poll_coalesced_batches++;
         }
+        cached_mode_valid = false;
 
         switch (event.type) {
         case SDL_EVENT_QUIT:
@@ -1404,19 +1426,37 @@ static void pump_events(void)
         case SDL_EVENT_FINGER_DOWN:
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED:
             if (!sdl.headless && !Com_IsHeadless() &&
                 (!sdl_in_touchscreen || sdl_in_touchscreen->integer != 0) &&
-                sdl.width > 0 && sdl.height > 0 &&
-                (Key_GetDest() & (KEY_MENU | KEY_CONSOLE))) {
-                float fx = Q_clipf(event.tfinger.x, 0.0f, 1.0f) * (float)sdl.win_width;
-                float fy = Q_clipf(event.tfinger.y, 0.0f, 1.0f) * (float)sdl.win_height;
-                Key_SetLastInputDevice(IN_LAST_INPUT_TOUCH);
-                IN_NotifyPointerWindowState(true);
-                sdl_dispatch_absolute_pointer(fx, fy);
-                if (event.type == SDL_EVENT_FINGER_DOWN) {
-                    Key_Event(K_MOUSE1, true, event_time_ms(event.tfinger.timestamp));
-                } else if (event.type == SDL_EVENT_FINGER_UP) {
-                    Key_Event(K_MOUSE1, false, event_time_ms(event.tfinger.timestamp));
+                sdl.width > 0 && sdl.height > 0) {
+                if (event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+                    if (sdl.touch_down && event.tfinger.fingerID == sdl.touch_finger) {
+                        sdl.touch_down = false;
+                        if (event.type == SDL_EVENT_FINGER_UP) {
+                            float fx = Q_clipf(event.tfinger.x, 0.0f, 1.0f) * (float)sdl.win_width;
+                            float fy = Q_clipf(event.tfinger.y, 0.0f, 1.0f) * (float)sdl.win_height;
+                            sdl_dispatch_absolute_pointer(fx, fy);
+                        }
+                        Key_Event(K_MOUSE1, false, event_time_ms(event.tfinger.timestamp));
+                    }
+                } else if (Key_GetDest() & (KEY_MENU | KEY_CONSOLE)) {
+                    float fx = Q_clipf(event.tfinger.x, 0.0f, 1.0f) * (float)sdl.win_width;
+                    float fy = Q_clipf(event.tfinger.y, 0.0f, 1.0f) * (float)sdl.win_height;
+                    if (event.type == SDL_EVENT_FINGER_DOWN) {
+                        if (!sdl.touch_down) {
+                            sdl.touch_down = true;
+                            sdl.touch_finger = event.tfinger.fingerID;
+                            Key_SetLastInputDevice(IN_LAST_INPUT_TOUCH);
+                            IN_NotifyPointerWindowState(true);
+                            sdl_dispatch_absolute_pointer(fx, fy);
+                            Key_Event(K_MOUSE1, true, event_time_ms(event.tfinger.timestamp));
+                        }
+                    } else if (sdl.touch_down && event.tfinger.fingerID == sdl.touch_finger) {
+                        Key_SetLastInputDevice(IN_LAST_INPUT_TOUCH);
+                        IN_NotifyPointerWindowState(true);
+                        sdl_dispatch_absolute_pointer(fx, fy);
+                    }
                 }
             }
             break;

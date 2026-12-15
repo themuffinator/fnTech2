@@ -46,7 +46,12 @@ bool Sys_GetAntiCheatAPI(void)
     }
 
 reInit:
-    anticheatHandle = LoadLibrary("anticheat");
+    anticheatHandle = LoadLibraryExA("anticheat.dll", NULL,
+                                     LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                                     LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!anticheatHandle && GetLastError() == ERROR_INVALID_PARAMETER) {
+        anticheatHandle = LoadLibraryA("anticheat.dll");
+    }
     if (!anticheatHandle) {
         Com_EPrintf("Anticheat failed to load.\n");
         return false;

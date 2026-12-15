@@ -44,7 +44,7 @@ static bool write_minidump(LPEXCEPTION_POINTERS exceptionInfo)
 
     size_t len = GetModuleFileNameA(NULL, execdir, sizeof(execdir));
     if (!len || len >= sizeof(execdir))
-        return EXCEPTION_CONTINUE_SEARCH;
+        return false;
 
     while (--len)
         if (execdir[len] == '\\')
@@ -60,22 +60,28 @@ static bool write_minidump(LPEXCEPTION_POINTERS exceptionInfo)
     char dumppath[MAX_PATH] = { 0 };
     FILETIME time;
     GetSystemTimeAsFileTime(&time);
-    uint64_t *asU64 = (uint64_t *) &time;
+    uint64_t ts = 0;
+    memcpy(&ts, &time, sizeof(ts));
     Q_strlcat(dumppath, execdir, sizeof(dumppath));
-    Q_strlcat(dumppath, va("\\crashdump_%llu.dmp", *asU64), sizeof(dumppath));
+    Q_strlcat(dumppath, va("\\crashdump_%llu.dmp", (unsigned long long)ts), sizeof(dumppath));
 
     HANDLE dumpFile = CreateFile(dumppath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     
     if (dumpFile == INVALID_HANDLE_VALUE)
         return false;
 
-    pMiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
+    BOOL dumped = pMiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
         dumpFile, MiniDumpNormal,
         (exceptionInfo) ? &M : NULL, NULL, NULL);
 
-    pShellExecuteA(NULL, "open", "explorer.exe", va("/select,\"%s\"", dumppath), NULL, SW_SHOW);
-
     CloseHandle(dumpFile);
+
+    if (!dumped)
+        return false;
+
+    if (pShellExecuteA && !Com_IsHeadless() && !Sys_IsHeadlessSession()) {
+        pShellExecuteA(NULL, "open", "explorer.exe", va("/select,\"%s\"", dumppath), NULL, SW_SHOW);
+    }
 
     return true;
 }
@@ -111,6 +117,10 @@ static LONG WINAPI exception_filter(LPEXCEPTION_POINTERS exceptionInfo)
 #if USE_CLIENT
     Win_Shutdown();
 #endif
+
+    if (Com_IsHeadless() || Sys_IsHeadlessSession()) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
 
     ret = MessageBoxA(NULL,
                       PRODUCT " has encountered an unhandled "

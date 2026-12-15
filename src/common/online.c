@@ -29,6 +29,7 @@ version.
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -102,6 +103,16 @@ typedef struct {
 
 static online_state_t g_online;
 
+#ifdef _WIN32
+static SRWLOCK g_online_event_lock = SRWLOCK_INIT;
+static inline void online_event_lock(void)   { AcquireSRWLockExclusive(&g_online_event_lock); }
+static inline void online_event_unlock(void) { ReleaseSRWLockExclusive(&g_online_event_lock); }
+#else
+static pthread_mutex_t g_online_event_lock = PTHREAD_MUTEX_INITIALIZER;
+static inline void online_event_lock(void)   { pthread_mutex_lock(&g_online_event_lock); }
+static inline void online_event_unlock(void) { pthread_mutex_unlock(&g_online_event_lock); }
+#endif
+
 #ifndef FNTECH2_ONLINE_TEST_ONLY
 static cvar_t *online_platformLib;
 static cvar_t *online_serviceLib;
@@ -127,6 +138,7 @@ typedef struct {
 #endif
     bool     connected;
     bool     dirty;
+    bool     retry_scheduled;
     uint64_t next_retry_ms;
     int64_t  session_start_ts;
     uint32_t nonce;
@@ -152,19 +164,51 @@ static size_t discord_json_escape(const char *src, char *dst, size_t dst_cap)
     }
     size_t w = 0;
     if (src) {
-        for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        const unsigned char *p = (const unsigned char *)src;
+        while (*p) {
             unsigned char c = *p;
             if (c < 0x20u || c == 0x7fu) {
+                p++;
                 continue;
             }
-            if (c == '"' || c == '\\') {
-                if (w + 2 >= dst_cap) break;
-                dst[w++] = '\\';
-                dst[w++] = (char)c;
-            } else {
-                if (w + 1 >= dst_cap) break;
-                dst[w++] = (char)c;
+            if (c < 0x80u) {
+                if (c == '"' || c == '\\') {
+                    if (w + 2 >= dst_cap) break;
+                    dst[w++] = '\\';
+                    dst[w++] = (char)c;
+                } else {
+                    if (w + 1 >= dst_cap) break;
+                    dst[w++] = (char)c;
+                }
+                p++;
+                continue;
             }
+            /* Validate UTF-8 multi-byte sequences; skip stray high-bit Quake bytes
+             * so Discord IPC JSON is always well-formed UTF-8. */
+            size_t seq_len = 0;
+            if ((c & 0xE0u) == 0xC0u && c >= 0xC2u &&
+                (p[1] & 0xC0u) == 0x80u) {
+                seq_len = 2;
+            } else if ((c & 0xF0u) == 0xE0u &&
+                       (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u &&
+                       !(c == 0xE0u && p[1] < 0xA0u) &&
+                       !(c == 0xEDu && p[1] >= 0xA0u)) {
+                seq_len = 3;
+            } else if ((c & 0xF8u) == 0xF0u && c <= 0xF4u &&
+                       (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u &&
+                       (p[3] & 0xC0u) == 0x80u &&
+                       !(c == 0xF0u && p[1] < 0x90u) &&
+                       !(c == 0xF4u && p[1] >= 0x90u)) {
+                seq_len = 4;
+            }
+            if (seq_len == 0) {
+                p++;
+                continue;
+            }
+            if (w + seq_len >= dst_cap) break;
+            memcpy(dst + w, p, seq_len);
+            w += seq_len;
+            p += seq_len;
         }
     }
     dst[w] = '\0';
@@ -194,13 +238,10 @@ size_t Online_DiscordFormatActivityJson(int pid,
                      pid, esc_details, esc_state,
                      (long long)(start_ts > 0 ? start_ts : 0),
                      (unsigned)nonce);
-    if (n < 0) {
+    if (n < 0 || (size_t)n >= out_sz) {
+        /* Never emit truncated, malformed JSON over Discord IPC. */
         out[0] = '\0';
         return 0;
-    }
-    if ((size_t)n >= out_sz) {
-        out[out_sz - 1] = '\0';
-        return out_sz - 1;
     }
     return (size_t)n;
 }
@@ -330,7 +371,8 @@ static bool discord_ipc_try_connect(const char *client_id)
                 if (fd < 0) continue;
                 int flags = fcntl(fd, F_GETFL, 0);
                 if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-                if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                int cres = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+                if (cres == 0 || (cres < 0 && errno == EINPROGRESS)) {
                     g_discord.fd = fd;
                     g_discord.connected = true;
                     if (discord_ipc_write(DISCORD_IPC_OP_HANDSHAKE, handshake)) {
@@ -394,36 +436,67 @@ void Online_DiscordFrame(void)
 
     uint64_t now = online_now_ms();
     if (!g_discord.connected) {
-        if (g_discord.next_retry_ms != 0 && now < g_discord.next_retry_ms) {
+        if (g_discord.retry_scheduled && now < g_discord.next_retry_ms) {
             return;
         }
         const char *cid = (cl_discord_rpc_client_id && cl_discord_rpc_client_id->string[0])
                               ? cl_discord_rpc_client_id->string
                               : DISCORD_IPC_DEFAULT_ID;
         if (!discord_ipc_try_connect(cid)) {
+            g_discord.retry_scheduled = true;
             g_discord.next_retry_ms = now + 15000ull;
             return;
         }
+        g_discord.retry_scheduled = false;
         if (g_discord.session_start_ts == 0) {
             g_discord.session_start_ts = (int64_t)time(NULL);
         }
         g_discord.dirty = true;
     }
 
-    /* Drain any pending inbound Discord IPC bytes non-blockingly so the pipe never stalls */
+    /* Drain any pending inbound Discord IPC bytes non-blockingly so the pipe never stalls,
+     * and detect peer disconnects so we can cleanly reconnect on the next retry window. */
 #ifdef _WIN32
     if (g_discord.pipe != INVALID_HANDLE_VALUE) {
-        DWORD avail = 0;
-        if (PeekNamedPipe(g_discord.pipe, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+        for (int iter = 0; iter < 16; iter++) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(g_discord.pipe, NULL, 0, NULL, &avail, NULL)) {
+                DWORD err = GetLastError();
+                if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) {
+                    discord_ipc_close(false);
+                    g_discord.retry_scheduled = true;
+                    g_discord.next_retry_ms = now + 15000ull;
+                    return;
+                }
+                break;
+            }
+            if (avail == 0) {
+                break;
+            }
             char trash[512];
             DWORD got = 0;
-            ReadFile(g_discord.pipe, trash, avail < sizeof(trash) ? avail : (DWORD)sizeof(trash), &got, NULL);
+            DWORD to_read = avail < sizeof(trash) ? avail : (DWORD)sizeof(trash);
+            if (!ReadFile(g_discord.pipe, trash, to_read, &got, NULL) || got == 0) {
+                break;
+            }
         }
     }
 #else
     if (g_discord.fd >= 0) {
         char trash[512];
-        while (recv(g_discord.fd, trash, sizeof(trash), MSG_DONTWAIT) > 0) {}
+        for (int iter = 0; iter < 16; iter++) {
+            ssize_t r = recv(g_discord.fd, trash, sizeof(trash), MSG_DONTWAIT);
+            if (r > 0) {
+                continue;
+            }
+            if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                discord_ipc_close(false);
+                g_discord.retry_scheduled = true;
+                g_discord.next_retry_ms = now + 15000ull;
+                return;
+            }
+            break;
+        }
     }
 #endif
 
@@ -441,6 +514,7 @@ void Online_DiscordFrame(void)
                                              json, sizeof(json)) > 0) {
             if (!discord_ipc_write(DISCORD_IPC_OP_FRAME, json)) {
                 discord_ipc_close(false);
+                g_discord.retry_scheduled = true;
                 g_discord.next_retry_ms = now + 15000ull;
                 return;
             }
@@ -454,6 +528,7 @@ void Online_DiscordShutdown(void)
 {
     discord_ipc_close(true);
     g_discord.dirty = false;
+    g_discord.retry_scheduled = false;
     g_discord.next_retry_ms = 0;
     g_discord.session_start_ts = 0;
 }
@@ -699,7 +774,7 @@ static void *online_os_load_lib(const char *abs_path)
     HMODULE mod = LoadLibraryExA(abs_path, NULL,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                  LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!mod) {
+    if (!mod && GetLastError() == ERROR_INVALID_PARAMETER) {
         mod = LoadLibraryA(abs_path);
     }
     return (void *)mod;
@@ -746,10 +821,10 @@ static bool online_platform_base_valid(const fntech2_platform_provider_t *p)
     if (!p) {
         return false;
     }
-    if (p->abi_version != FNTECH2_ONLINE_ABI_VERSION) {
+    if (!ONLINE_HAS_FIELD(p, fntech2_platform_provider_t, get_status)) {
         return false;
     }
-    if (!ONLINE_HAS_FIELD(p, fntech2_platform_provider_t, get_status)) {
+    if (p->abi_version != FNTECH2_ONLINE_ABI_VERSION) {
         return false;
     }
     if (p->info.abi_version != FNTECH2_ONLINE_ABI_VERSION ||
@@ -828,10 +903,10 @@ static bool online_service_base_valid(const fntech2_online_provider_t *p)
     if (!p) {
         return false;
     }
-    if (p->abi_version != FNTECH2_ONLINE_ABI_VERSION) {
+    if (!ONLINE_HAS_FIELD(p, fntech2_online_provider_t, get_status)) {
         return false;
     }
-    if (!ONLINE_HAS_FIELD(p, fntech2_online_provider_t, get_status)) {
+    if (p->abi_version != FNTECH2_ONLINE_ABI_VERSION) {
         return false;
     }
     if (p->info.abi_version != FNTECH2_ONLINE_ABI_VERSION ||
@@ -917,16 +992,17 @@ static void FNTECH2_ONLINE_CALL online_host_emit_event(
     if (!event || event->size < sizeof(fntech2_online_event_t)) {
         return;
     }
-    if (g_online.event_count >= FNTECH2_ONLINE_EVENT_QUEUE_CAP) {
-        return;
+    online_event_lock();
+    if (g_online.event_count < FNTECH2_ONLINE_EVENT_QUEUE_CAP) {
+        uint32_t tail = (g_online.event_head + g_online.event_count) % FNTECH2_ONLINE_EVENT_QUEUE_CAP;
+        fntech2_online_event_t *slot = &g_online.event_queue[tail];
+        memcpy(slot, event, sizeof(*slot));
+        slot->size = sizeof(*slot);
+        slot->text[sizeof(slot->text) - 1u] = '\0';
+        slot->detail[sizeof(slot->detail) - 1u] = '\0';
+        g_online.event_count++;
     }
-    uint32_t tail = (g_online.event_head + g_online.event_count) % FNTECH2_ONLINE_EVENT_QUEUE_CAP;
-    fntech2_online_event_t *slot = &g_online.event_queue[tail];
-    memcpy(slot, event, sizeof(*slot));
-    slot->size = sizeof(*slot);
-    slot->text[sizeof(slot->text) - 1u] = '\0';
-    slot->detail[sizeof(slot->detail) - 1u] = '\0';
-    g_online.event_count++;
+    online_event_unlock();
 }
 
 static uint64_t FNTECH2_ONLINE_CALL online_host_ms(void *context)
@@ -1026,7 +1102,6 @@ static void online_try_load_platform(const fntech2_online_startup_t *startup,
 
     fntech2_online_result_t rc = prov->startup(&g_online.host, startup);
     if (rc != FNTECH2_ONLINE_RESULT_OK && rc != FNTECH2_ONLINE_RESULT_PENDING) {
-        prov->shutdown();
         online_os_free_lib(handle);
         return;
     }
@@ -1069,7 +1144,6 @@ static void online_try_load_service(const fntech2_online_startup_t *startup,
 
     fntech2_online_result_t rc = prov->startup(&g_online.host, startup);
     if (rc != FNTECH2_ONLINE_RESULT_OK && rc != FNTECH2_ONLINE_RESULT_PENDING) {
-        prov->shutdown();
         online_os_free_lib(handle);
         return;
     }
@@ -1099,7 +1173,9 @@ void Online_Init(void)
         return;
     }
 
+    online_event_lock();
     memset(&g_online, 0, sizeof(g_online));
+    online_event_unlock();
     g_online.initialized = true;
 
 #ifndef FNTECH2_ONLINE_TEST_ONLY
@@ -1163,12 +1239,22 @@ void Online_Frame(void)
         g_online.service->run_callbacks();
     }
 
-    /* Drain bounded events queued by providers during callbacks. */
+    /* Drain bounded events queued by providers during callbacks (thread-safe). */
     uint32_t processed = 0u;
-    while (g_online.event_count > 0u && processed < FNTECH2_ONLINE_EVENT_QUEUE_CAP) {
-        fntech2_online_event_t ev = g_online.event_queue[g_online.event_head];
-        g_online.event_head = (g_online.event_head + 1u) % FNTECH2_ONLINE_EVENT_QUEUE_CAP;
-        g_online.event_count--;
+    while (processed < FNTECH2_ONLINE_EVENT_QUEUE_CAP) {
+        fntech2_online_event_t ev;
+        bool has_event = false;
+        online_event_lock();
+        if (g_online.event_count > 0u) {
+            ev = g_online.event_queue[g_online.event_head];
+            g_online.event_head = (g_online.event_head + 1u) % FNTECH2_ONLINE_EVENT_QUEUE_CAP;
+            g_online.event_count--;
+            has_event = true;
+        }
+        online_event_unlock();
+        if (!has_event) {
+            break;
+        }
         processed++;
 
         if (ev.type == FNTECH2_ONLINE_EVENT_PLATFORM_READY ||
@@ -1221,7 +1307,9 @@ void Online_Shutdown(void)
         g_online.platform_handle = NULL;
     }
 
+    online_event_lock();
     memset(&g_online, 0, sizeof(g_online));
+    online_event_unlock();
 }
 
 /* =========================================================================
@@ -1308,6 +1396,11 @@ fntech2_online_result_t Online_GetPlatformStatus(fntech2_platform_status_t *out_
     }
 
     fntech2_online_result_t rc = g_online.platform->get_status(out_status);
+    if (rc != FNTECH2_ONLINE_RESULT_OK) {
+        memset(out_status, 0, sizeof(*out_status));
+        out_status->size = sizeof(*out_status);
+        return rc;
+    }
     out_status->size = sizeof(*out_status);
     out_status->capabilities = online_filter_platform_caps(g_online.platform, out_status->capabilities);
     out_status->persona_name[sizeof(out_status->persona_name) - 1u] = '\0';
@@ -1330,6 +1423,11 @@ fntech2_online_result_t Online_GetServiceStatus(fntech2_online_status_t *out_sta
     }
 
     fntech2_online_result_t rc = g_online.service->get_status(out_status);
+    if (rc != FNTECH2_ONLINE_RESULT_OK) {
+        memset(out_status, 0, sizeof(*out_status));
+        out_status->size = sizeof(*out_status);
+        return rc;
+    }
     out_status->size = sizeof(*out_status);
     out_status->capabilities = online_filter_service_caps(g_online.service, out_status->capabilities);
     out_status->social_id[sizeof(out_status->social_id) - 1u] = '\0';
@@ -1436,7 +1534,7 @@ fntech2_online_result_t Online_OpenOverlayDialog(const char *dialog, uint64_t su
 fntech2_online_result_t Online_GetFriends(
     fntech2_platform_friend_t *friends, uint32_t capacity, uint32_t *out_count)
 {
-    if (!out_count) {
+    if (!out_count || (!friends && capacity > 0u)) {
         return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
     }
     *out_count = 0u;
@@ -1444,13 +1542,18 @@ fntech2_online_result_t Online_GetFriends(
         return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
     }
     fntech2_online_result_t rc = g_online.platform->get_friends(friends, capacity, out_count);
-    if (rc == FNTECH2_ONLINE_RESULT_OK && friends) {
-        uint32_t n = (*out_count < capacity) ? *out_count : capacity;
-        for (uint32_t i = 0; i < n; i++) {
-            friends[i].persona_name[sizeof(friends[i].persona_name) - 1u] = '\0';
-            friends[i].social_id[sizeof(friends[i].social_id) - 1u] = '\0';
-            friends[i].presence[sizeof(friends[i].presence) - 1u] = '\0';
-            friends[i].connect_string[sizeof(friends[i].connect_string) - 1u] = '\0';
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        if (*out_count > capacity) {
+            *out_count = 0u;
+            return FNTECH2_ONLINE_RESULT_FAILED;
+        }
+        if (friends) {
+            for (uint32_t i = 0; i < *out_count; i++) {
+                friends[i].persona_name[sizeof(friends[i].persona_name) - 1u] = '\0';
+                friends[i].social_id[sizeof(friends[i].social_id) - 1u] = '\0';
+                friends[i].presence[sizeof(friends[i].presence) - 1u] = '\0';
+                friends[i].connect_string[sizeof(friends[i].connect_string) - 1u] = '\0';
+            }
         }
     }
     return rc;
@@ -1472,6 +1575,9 @@ fntech2_online_result_t Online_GetAvatarRgba(
     void *rgba, uint32_t rgba_capacity,
     uint32_t *out_width, uint32_t *out_height, uint32_t *out_required_size)
 {
+    if (!rgba && rgba_capacity > 0u) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
     if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_AVATARS)) {
         return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
     }
@@ -1494,9 +1600,15 @@ fntech2_online_result_t Online_RequestPlatformAuthTicket(
     if (ticket_capacity > FNTECH2_ONLINE_AUTH_TICKET_CAPACITY) {
         ticket_capacity = FNTECH2_ONLINE_AUTH_TICKET_CAPACITY;
     }
-    return g_online.platform->get_auth_ticket(audience ? audience : "",
-                                              ticket_buf, ticket_capacity,
-                                              out_ticket_size, out_ticket_handle);
+    fntech2_online_result_t rc = g_online.platform->get_auth_ticket(
+        audience ? audience : "", ticket_buf, ticket_capacity,
+        out_ticket_size, out_ticket_handle);
+    if (rc == FNTECH2_ONLINE_RESULT_OK && *out_ticket_size > ticket_capacity) {
+        *out_ticket_size = 0u;
+        *out_ticket_handle = 0u;
+        return FNTECH2_ONLINE_RESULT_FAILED;
+    }
+    return rc;
 }
 
 void Online_CancelPlatformAuthTicket(uint32_t ticket_handle)
@@ -1557,7 +1669,7 @@ void Online_CancelLobbySearch(void)
 fntech2_online_result_t Online_GetLobbySearchResults(
     fntech2_online_lobby_info_t *out_lobbies, uint32_t capacity, uint32_t *out_count)
 {
-    if (!out_count) {
+    if (!out_count || (!out_lobbies && capacity > 0u)) {
         return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
     }
     *out_count = 0u;
@@ -1569,17 +1681,22 @@ fntech2_online_result_t Online_GetLobbySearchResults(
     }
     fntech2_online_result_t rc =
         g_online.service->get_lobby_search_results(out_lobbies, capacity, out_count);
-    if (rc == FNTECH2_ONLINE_RESULT_OK && out_lobbies) {
-        uint32_t n = (*out_count < capacity) ? *out_count : capacity;
-        for (uint32_t i = 0; i < n; i++) {
-            out_lobbies[i].lobby_id[sizeof(out_lobbies[i].lobby_id) - 1u] = '\0';
-            out_lobbies[i].room_code[sizeof(out_lobbies[i].room_code) - 1u] = '\0';
-            out_lobbies[i].host_name[sizeof(out_lobbies[i].host_name) - 1u] = '\0';
-            out_lobbies[i].server_name[sizeof(out_lobbies[i].server_name) - 1u] = '\0';
-            out_lobbies[i].map_name[sizeof(out_lobbies[i].map_name) - 1u] = '\0';
-            out_lobbies[i].gametype[sizeof(out_lobbies[i].gametype) - 1u] = '\0';
-            out_lobbies[i].mod_dir[sizeof(out_lobbies[i].mod_dir) - 1u] = '\0';
-            out_lobbies[i].direct_address[sizeof(out_lobbies[i].direct_address) - 1u] = '\0';
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        if (*out_count > capacity) {
+            *out_count = 0u;
+            return FNTECH2_ONLINE_RESULT_FAILED;
+        }
+        if (out_lobbies) {
+            for (uint32_t i = 0; i < *out_count; i++) {
+                out_lobbies[i].lobby_id[sizeof(out_lobbies[i].lobby_id) - 1u] = '\0';
+                out_lobbies[i].room_code[sizeof(out_lobbies[i].room_code) - 1u] = '\0';
+                out_lobbies[i].host_name[sizeof(out_lobbies[i].host_name) - 1u] = '\0';
+                out_lobbies[i].server_name[sizeof(out_lobbies[i].server_name) - 1u] = '\0';
+                out_lobbies[i].map_name[sizeof(out_lobbies[i].map_name) - 1u] = '\0';
+                out_lobbies[i].gametype[sizeof(out_lobbies[i].gametype) - 1u] = '\0';
+                out_lobbies[i].mod_dir[sizeof(out_lobbies[i].mod_dir) - 1u] = '\0';
+                out_lobbies[i].direct_address[sizeof(out_lobbies[i].direct_address) - 1u] = '\0';
+            }
         }
     }
     return rc;
@@ -1656,6 +1773,9 @@ fntech2_online_result_t Online_GetActiveLobby(
     fntech2_online_lobby_member_t *out_members, uint32_t member_capacity,
     uint32_t *out_member_count)
 {
+    if (!out_members && member_capacity > 0u) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
     if (out_member_count) {
         *out_member_count = 0u;
     }
@@ -1671,24 +1791,36 @@ fntech2_online_result_t Online_GetActiveLobby(
     }
     fntech2_online_result_t rc =
         g_online.service->get_active_lobby(out_info, out_members, member_capacity, out_member_count);
-    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+    if (rc != FNTECH2_ONLINE_RESULT_OK) {
         if (out_info) {
-            out_info->lobby_id[sizeof(out_info->lobby_id) - 1u] = '\0';
-            out_info->room_code[sizeof(out_info->room_code) - 1u] = '\0';
-            out_info->host_name[sizeof(out_info->host_name) - 1u] = '\0';
-            out_info->server_name[sizeof(out_info->server_name) - 1u] = '\0';
-            out_info->map_name[sizeof(out_info->map_name) - 1u] = '\0';
-            out_info->gametype[sizeof(out_info->gametype) - 1u] = '\0';
-            out_info->mod_dir[sizeof(out_info->mod_dir) - 1u] = '\0';
-            out_info->direct_address[sizeof(out_info->direct_address) - 1u] = '\0';
+            memset(out_info, 0, sizeof(*out_info));
+            out_info->size = sizeof(*out_info);
         }
-        if (out_members && out_member_count) {
-            uint32_t n = (*out_member_count < member_capacity) ? *out_member_count : member_capacity;
-            for (uint32_t i = 0; i < n; i++) {
-                out_members[i].social_id[sizeof(out_members[i].social_id) - 1u] = '\0';
-                out_members[i].display_name[sizeof(out_members[i].display_name) - 1u] = '\0';
-                out_members[i].platform_tag[sizeof(out_members[i].platform_tag) - 1u] = '\0';
-            }
+        if (out_member_count) {
+            *out_member_count = 0u;
+        }
+        return rc;
+    }
+    if (out_member_count && *out_member_count > member_capacity) {
+        *out_member_count = 0u;
+        return FNTECH2_ONLINE_RESULT_FAILED;
+    }
+    if (out_info) {
+        out_info->size = sizeof(*out_info);
+        out_info->lobby_id[sizeof(out_info->lobby_id) - 1u] = '\0';
+        out_info->room_code[sizeof(out_info->room_code) - 1u] = '\0';
+        out_info->host_name[sizeof(out_info->host_name) - 1u] = '\0';
+        out_info->server_name[sizeof(out_info->server_name) - 1u] = '\0';
+        out_info->map_name[sizeof(out_info->map_name) - 1u] = '\0';
+        out_info->gametype[sizeof(out_info->gametype) - 1u] = '\0';
+        out_info->mod_dir[sizeof(out_info->mod_dir) - 1u] = '\0';
+        out_info->direct_address[sizeof(out_info->direct_address) - 1u] = '\0';
+    }
+    if (out_members && out_member_count) {
+        for (uint32_t i = 0; i < *out_member_count; i++) {
+            out_members[i].social_id[sizeof(out_members[i].social_id) - 1u] = '\0';
+            out_members[i].display_name[sizeof(out_members[i].display_name) - 1u] = '\0';
+            out_members[i].platform_tag[sizeof(out_members[i].platform_tag) - 1u] = '\0';
         }
     }
     return rc;
@@ -1825,7 +1957,9 @@ bool Online_TestInitWithPaths(
 {
     Online_Shutdown();
 
+    online_event_lock();
     memset(&g_online, 0, sizeof(g_online));
+    online_event_unlock();
     g_online.initialized = true;
 
     const bool eligible = profile_key &&

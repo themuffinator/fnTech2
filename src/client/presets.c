@@ -151,6 +151,7 @@ static const preset_cvar_entry_t k_preset_vanilla[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -197,6 +198,8 @@ static const preset_cvar_entry_t k_preset_retro_crt[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -227,6 +230,7 @@ static const preset_cvar_entry_t k_preset_retro_crt[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -278,6 +282,8 @@ static const preset_cvar_entry_t k_preset_software[] = {
     { "r_liquid_lightmaps",          "0" },
     { "r_underwater",                "0" },
     { "r_motionBlur",                "0" },
+    { "r_celShadingSteps",           "0" },
+    { "r_celShadingWorld",           "0" },
     { "r_surfaceLightProxies",       "0" },
     { "r_lighting_mode",             "classic" },
     { "r_sun_auto",                  "0" },
@@ -309,6 +315,7 @@ static const preset_cvar_entry_t k_preset_software[] = {
     { "gl_multisamples",             "0" },
     { "gl_waterwarp",                "1" },
     { "gl_polyblend",                "1" },
+    { "cl_viewShake",                "1" },
     { "al_reverb",                   "0" },
     { "s_alOcclusion",               "0" },
     { "s_alAirAbsorption",           "0.0" },
@@ -359,6 +366,8 @@ static const preset_cvar_entry_t k_preset_verite[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -389,6 +398,7 @@ static const preset_cvar_entry_t k_preset_verite[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -439,6 +449,8 @@ static const preset_cvar_entry_t k_preset_mystique[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -469,6 +481,7 @@ static const preset_cvar_entry_t k_preset_mystique[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -519,6 +532,8 @@ static const preset_cvar_entry_t k_preset_powervr[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -549,6 +564,7 @@ static const preset_cvar_entry_t k_preset_powervr[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -599,6 +615,8 @@ static const preset_cvar_entry_t k_preset_voodoo2[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -629,6 +647,7 @@ static const preset_cvar_entry_t k_preset_voodoo2[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -679,6 +698,8 @@ static const preset_cvar_entry_t k_preset_psx[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -709,6 +730,7 @@ static const preset_cvar_entry_t k_preset_psx[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -759,6 +781,8 @@ static const preset_cvar_entry_t k_preset_n64[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -789,6 +813,7 @@ static const preset_cvar_entry_t k_preset_n64[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -835,6 +860,8 @@ static const preset_cvar_entry_t k_preset_low_power[] = {
     { "r_liquid_lightmaps",   "1" },
     { "r_underwater",         "0" },
     { "r_motionBlur",         "0" },
+    { "r_celShadingSteps",    "0" },
+    { "r_celShadingWorld",    "0" },
     { "r_surfaceLightProxies","0" },
     { "r_lighting_mode",      "classic" },
     { "r_sun_auto",           "0" },
@@ -865,6 +892,7 @@ static const preset_cvar_entry_t k_preset_low_power[] = {
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
+    { "cl_viewShake",         "1" },
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
@@ -1347,6 +1375,25 @@ experience_preset_t Presets_FindByKey(const char *key)
     return PRESET_INVALID;
 }
 
+static const char *preset_entry_expected_value(experience_preset_t id,
+                                               const char *profile_key,
+                                               const preset_cvar_entry_t *entry)
+{
+    if (!entry)
+        return NULL;
+
+    /* Profile-aware authenticity: Quake 1 keeps crisp pixel-art nearest-mipmap
+     * filtering even on Balanced so classic WAD/BSP textures stay sharp. */
+    if (profile_key &&
+        (preset_stricmp(profile_key, "q1") == 0 || preset_stricmp(profile_key, "q1re") == 0) &&
+        preset_stricmp(entry->cvar_name, "gl_texturemode") == 0 &&
+        id == PRESET_BALANCED) {
+        return "GL_NEAREST_MIPMAP_LINEAR";
+    }
+
+    return entry->value;
+}
+
 const char *Presets_ExpectedValueForProfile(experience_preset_t id,
                                             const char *profile_key,
                                             const char *cvar_name)
@@ -1355,18 +1402,9 @@ const char *Presets_ExpectedValueForProfile(experience_preset_t id,
     if (!desc || !cvar_name)
         return NULL;
 
-    /* Profile-aware authenticity: Quake 1 keeps crisp pixel-art nearest-mipmap
-     * filtering even on Balanced so classic WAD/BSP textures stay sharp. */
-    if (profile_key &&
-        (preset_stricmp(profile_key, "q1") == 0 || preset_stricmp(profile_key, "q1re") == 0) &&
-        preset_stricmp(cvar_name, "gl_texturemode") == 0 &&
-        id == PRESET_BALANCED) {
-        return "GL_NEAREST_MIPMAP_LINEAR";
-    }
-
     for (size_t i = 0; i < desc->entry_count; i++) {
         if (preset_stricmp(desc->entries[i].cvar_name, cvar_name) == 0) {
-            return desc->entries[i].value;
+            return preset_entry_expected_value(id, profile_key, &desc->entries[i]);
         }
     }
     return NULL;
@@ -1412,7 +1450,7 @@ bool Presets_ApplyWithHost(experience_preset_t id, const presets_host_t *host)
     const char *profile_key = host->get_profile_key ? host->get_profile_key(host->user) : NULL;
     for (size_t i = 0; i < desc->entry_count; i++) {
         const char *name = desc->entries[i].cvar_name;
-        const char *val = Presets_ExpectedValueForProfile(id, profile_key, name);
+        const char *val = preset_entry_expected_value(id, profile_key, &desc->entries[i]);
         if (val) {
             host->set_cvar(name, val, host->user);
         }
@@ -1460,8 +1498,13 @@ bool Presets_AnyRowModifiedWithHost(experience_preset_t base_id,
     if (!desc || !host || !host->get_cvar)
         return false;
 
+    const char *profile_key = host->get_profile_key ? host->get_profile_key(host->user) : NULL;
     for (size_t i = 0; i < desc->entry_count; i++) {
-        if (Presets_IsRowModifiedWithHost(base_id, desc->entries[i].cvar_name, host))
+        const char *expected = preset_entry_expected_value(base_id, profile_key, &desc->entries[i]);
+        if (!expected)
+            continue;
+        const char *current = host->get_cvar(desc->entries[i].cvar_name, host->user);
+        if (!preset_values_equal(current, expected))
             return true;
     }
     return false;
@@ -1614,7 +1657,17 @@ bool SettingsTx_Apply(settings_tx_t *tx,
 
 bool SettingsTx_Revert(settings_tx_t *tx, const presets_host_t *host)
 {
-    if (!tx || tx->count == 0 || !host || !host->set_cvar)
+    if (!tx || tx->count == 0)
+        return false;
+
+    /* Staged-only changes were never applied to live cvars or subsystems;
+     * discard them without triggering a disruptive vid_restart / snd_restart. */
+    if (!tx->awaiting_confirm) {
+        SettingsTx_Init(tx);
+        return true;
+    }
+
+    if (!host || !host->set_cvar)
         return false;
 
     bool vid_restart = false;
@@ -1827,7 +1880,7 @@ bool Presets_StageDisplayChange(const char *cvar_name, const char *new_value,
 bool Presets_ApplyDisplayChanges(void)
 {
     presets_host_t h = engine_presets_host();
-    return SettingsTx_Apply(&g_display_tx, (uint64_t)Sys_Milliseconds(), &h);
+    return SettingsTx_Apply(&g_display_tx, Sys_Microseconds() / 1000ULL, &h);
 }
 
 void Presets_ConfirmDisplayChanges(void)
