@@ -407,19 +407,24 @@ static int test_dependencies_and_transaction_revert(void)
     mock_set("s_enable", "1", &env);
     mock_set("r_renderer", "opengl", &env);
     mock_set("gl_multisamples", "0", &env);
+    mock_set("r_motionBlur", "0", &env);
 
     const char *reason = NULL;
     CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_SHADOWMAPS, &h, &reason));
     CHECK(reason && reason[0] != '\0');
     CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_OPENAL, &h, &reason));
     CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VULKAN_COMPILED, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_MOTION_BLUR, &h, &reason));
+    CHECK(reason && strstr(reason, "Motion Blur") != NULL);
 
     mock_set("r_shadowmaps", "1", &env);
     mock_set("s_enable", "2", &env);
+    mock_set("r_motionBlur", "2", &env);
     env.vk_compiled = true;
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_SHADOWMAPS, &h, &reason));
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_OPENAL, &h, &reason));
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VULKAN_COMPILED, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_MOTION_BLUR, &h, &reason));
 
     /* Transactional apply + timeout auto-revert */
     settings_tx_t tx;
@@ -514,6 +519,7 @@ static int test_rend14_20_perf13_preset_contracts(void)
     for (int p = 0; p < PRESET_COUNT; ++p) {
         CHECK(Presets_ApplyWithHost((experience_preset_t)p, &h));
         CHECK(strcmp(mock_get("r_taa", &env), "0") == 0);
+        CHECK(strcmp(mock_get("r_motionBlur", &env), "0") == 0);
         CHECK(strcmp(mock_get("r_portals", &env), "0") == 0);
         CHECK(strcmp(mock_get("r_model_subdivision", &env), "0") == 0);
         CHECK(strcmp(mock_get("r_mipStreaming", &env), "0") == 0);

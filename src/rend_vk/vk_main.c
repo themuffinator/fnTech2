@@ -6760,7 +6760,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
         (VK_PostProcess_UsesSsao() || VK_PostProcess_UsesContactShadows() ||
-         VK_PostProcess_UsesSsr() || VK_PostProcess_UsesTaa());
+         VK_PostProcess_UsesSsr() || VK_PostProcess_UsesTaa() ||
+         VK_PostProcess_UsesMotionBlur());
     const bool depth_vol = !entity_overlay && final_postprocess &&
         VK_PostProcess_UsesVolumetrics();
     const bool scaled_scene_blit = linear_scene &&
@@ -7838,6 +7839,7 @@ static bool VK_R_Init(bool total)
         vk_r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
     if (!vk_r_underwater)
         vk_r_underwater = Cvar_Get("r_underwater", "0", CVAR_ARCHIVE);
+    R_MotionBlur_RegisterCvars();
     if (!vk_r_motionBlur)
         vk_r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
     if (!vk_r_motionBlurStrength)

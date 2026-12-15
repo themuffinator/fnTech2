@@ -48,6 +48,7 @@ bool VK_PostProcess_UsesSsao(void);
 bool VK_PostProcess_UsesContactShadows(void);
 bool VK_PostProcess_UsesSsr(void);
 bool VK_PostProcess_UsesTaa(void);
+bool VK_PostProcess_UsesMotionBlur(void);
 bool VK_PostProcess_UsesTemporalHistory(void);
 bool VK_PostProcess_UsesVolumetrics(void);
 void VK_PostProcess_RecordTemporalHistoryCopy(VkCommandBuffer cmd,

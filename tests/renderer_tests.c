@@ -6100,6 +6100,189 @@ static int test_enhanced_liquids_and_refraction(void)
     return 0;
 }
 
+static void mb_build_vp(const vec3_t org, const vec3_t ang,
+                        float fov_x, float fov_y, float out_vp[16])
+{
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorCopy(org, fd.vieworg);
+    VectorCopy(ang, fd.viewangles);
+    fd.fov_x = fov_x;
+    fd.fov_y = fov_y;
+    renderer_view_push_t vp;
+    renderer_view_proj_push_t vpp;
+    R_BuildViewPush(&fd, 2.0f, 4096.0f, &vp);
+    R_BuildViewProjPush(&vp, &vpp);
+    memcpy(out_vp, vpp.view_proj, sizeof(vpp.view_proj));
+}
+
+static int test_camera_motion_blur(void)
+{
+    /* 1. Quality tiers & config clamping */
+    CHECK(R_MotionBlur_SampleCountForQuality(-2) == 0);
+    CHECK(R_MotionBlur_SampleCountForQuality(R_MOTION_BLUR_OFF) == 0);
+    CHECK(R_MotionBlur_SampleCountForQuality(R_MOTION_BLUR_LOW) == 8);
+    CHECK(R_MotionBlur_SampleCountForQuality(R_MOTION_BLUR_MEDIUM) == 12);
+    CHECK(R_MotionBlur_SampleCountForQuality(R_MOTION_BLUR_HIGH) == 16);
+    CHECK(R_MotionBlur_SampleCountForQuality(99) == 16);
+
+    r_motion_blur_config_t cfg;
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_OFF, 1.0f, 0.035f, &cfg);
+    CHECK(!cfg.enabled && cfg.sample_count == 0);
+
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_HIGH, 0.0f, 0.035f, &cfg);
+    CHECK(!cfg.enabled && cfg.sample_count == 16);
+
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_MEDIUM, 5.0f, 0.5f, &cfg);
+    CHECK(cfg.enabled && cfg.sample_count == 12);
+    CHECK_NEAR(cfg.strength, R_MOTION_BLUR_STRENGTH_MAX, 1e-5f);
+    CHECK_NEAR(cfg.max_radius, R_MOTION_BLUR_MAX_RADIUS_MAX, 1e-5f);
+
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_LOW, NAN, INFINITY, &cfg);
+    CHECK(cfg.enabled && cfg.sample_count == 8);
+    CHECK_NEAR(cfg.strength, R_MOTION_BLUR_STRENGTH_DEFAULT, 1e-5f);
+    CHECK_NEAR(cfg.max_radius, R_MOTION_BLUR_MAX_RADIUS_DEFAULT, 1e-5f);
+
+    /* 2. First-frame reset & stationary fast-path skip */
+    r_motion_blur_state_t st;
+    R_MotionBlur_Reset(&st);
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_HIGH, 1.0f, 0.035f, &cfg);
+
+    vec3_t org0 = { 0.0f, 0.0f, 0.0f };
+    vec3_t ang0 = { 0.0f, 0.0f, 0.0f };
+    float vp0[16];
+    mb_build_vp(org0, ang0, 90.0f, 60.0f, vp0);
+
+    r_motion_blur_frame_input_t in;
+    memset(&in, 0, sizeof(in));
+    in.map_gen = 1u;
+    in.width = 1920u;
+    in.height = 1080u;
+    VectorCopy(org0, in.vieworg);
+    VectorCopy(ang0, in.viewangles);
+    in.fov_x = 90.0f;
+    in.fov_y = 60.0f;
+    in.dt = 1.0f / 60.0f;
+    in.cur_view_proj = vp0;
+    in.depth_available = true;
+
+    r_motion_blur_frame_output_t out;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* Identical camera on next frame skips shader work cleanly */
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset && !out.active);
+
+    /* 3. Exact 3D VP reprojection on yaw turn + framerate independence (60Hz vs 240Hz) */
+    vec3_t ang60 = { 0.0f, 3.0f, 0.0f }; /* 180 deg/s at 60 FPS */
+    float vp60[16];
+    mb_build_vp(org0, ang60, 90.0f, 60.0f, vp60);
+    VectorCopy(ang60, in.viewangles);
+    in.dt = 1.0f / 60.0f;
+    in.cur_view_proj = vp60;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset && out.active && out.depth_reproj);
+    CHECK(out.sample_count == 16);
+    CHECK(out.fallback_vel[0] > 0.005f); /* yaw left moves world right (+U) */
+    const float vel_60hz = out.fallback_vel[0];
+    /* Verify reprojection matrix maps center point to prev_ndc.x < 0 */
+    float p_x = out.reproj_matrix[12] + out.reproj_matrix[8] * 0.9f;
+    float p_w = out.reproj_matrix[15] + out.reproj_matrix[11] * 0.9f;
+    CHECK(p_w > 1e-4f && (p_x / p_w) < -0.02f);
+
+    /* Same 180 deg/s angular rate at 240 FPS (0.75 deg in 1/240s) matches 60 FPS */
+    R_MotionBlur_Reset(&st);
+    VectorCopy(ang0, in.viewangles);
+    in.dt = 1.0f / 240.0f;
+    in.cur_view_proj = vp0;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    vec3_t ang240 = { 0.0f, 0.75f, 0.0f };
+    float vp240[16];
+    mb_build_vp(org0, ang240, 90.0f, 60.0f, vp240);
+    VectorCopy(ang240, in.viewangles);
+    in.cur_view_proj = vp240;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset && out.active && out.depth_reproj);
+    CHECK_NEAR(out.fallback_vel[0], vel_60hz, 0.0005f);
+
+    /* 4. Pure forward translation activates depth reprojection with zero angular bias */
+    vec3_t org_fwd = { 8.0f, 0.0f, 0.0f };
+    float vp_fwd[16];
+    mb_build_vp(org_fwd, ang240, 90.0f, 60.0f, vp_fwd);
+    VectorCopy(org_fwd, in.vieworg);
+    in.dt = 1.0f / 60.0f;
+    in.cur_view_proj = vp_fwd;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset && out.active && out.depth_reproj);
+
+    /* 5. Fast-turn cap clamps extreme velocity to max_radius */
+    R_MotionBlur_ResolveConfig(R_MOTION_BLUR_MEDIUM, 1.5f, 0.020f, &cfg);
+    vec3_t ang_flick = { 0.0f, 40.0f, 0.0f };
+    float vp_flick[16];
+    mb_build_vp(org_fwd, ang_flick, 90.0f, 60.0f, vp_flick);
+    VectorCopy(ang_flick, in.viewangles);
+    in.cur_view_proj = vp_flick;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset && out.active);
+    float mag = sqrtf(out.fallback_vel[0] * out.fallback_vel[0] +
+                      out.fallback_vel[1] * out.fallback_vel[1]);
+    CHECK(mag <= 0.020f + 1e-5f);
+
+    /* 6. Discontinuity resets: >75 deg cut, >192u teleport, resize, map change, pause */
+    vec3_t ang_cut = { 0.0f, 160.0f, 0.0f };
+    float vp_cut[16];
+    mb_build_vp(org_fwd, ang_cut, 90.0f, 60.0f, vp_cut);
+    VectorCopy(ang_cut, in.viewangles);
+    in.cur_view_proj = vp_cut;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* Teleport > 192u */
+    vec3_t org_tele = { 400.0f, 0.0f, 0.0f };
+    VectorCopy(org_tele, in.vieworg);
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* Viewport resize */
+    in.width = 2560u;
+    in.height = 1440u;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* Map change */
+    in.map_gen = 2u;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* Pause (dt == 0) */
+    in.dt = 0.0f;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+
+    /* 7. Near-zenith gimbal-lock safety: pitch=-88 with large Euler yaw change does NOT false-reset */
+    R_MotionBlur_Reset(&st);
+    vec3_t ang_z0 = { -88.0f, 0.0f, 0.0f };
+    vec3_t ang_z1 = { -88.0f, 120.0f, 0.0f }; /* < 4 deg geodesic separation on sphere! */
+    in.dt = 1.0f / 60.0f;
+    in.depth_available = false;
+    in.cur_view_proj = NULL;
+    VectorCopy(ang_z0, in.viewangles);
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset);
+    VectorCopy(ang_z1, in.viewangles);
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(!out.was_reset);
+
+    /* 8. Invalid NaN inputs reset cleanly */
+    in.vieworg[0] = NAN;
+    R_MotionBlur_EvaluateFrame(&st, &cfg, &in, &out);
+    CHECK(out.was_reset && !out.active);
+    CHECK(isfinite(out.fallback_vel[0]) && isfinite(out.fallback_vel[1]));
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -6185,6 +6368,8 @@ int main(void)
     if (test_player_visibility_outlines_and_rimlights())
         return 1;
     if (test_enhanced_liquids_and_refraction())
+        return 1;
+    if (test_camera_motion_blur())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

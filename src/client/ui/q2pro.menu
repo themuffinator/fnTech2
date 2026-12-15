@@ -280,7 +280,9 @@ begin effects
     toggle "cinematic underwater" r_underwater
     toggle "soft particles" r_depthFade
     toggle "msaa alpha-to-coverage" r_ext_alpha_to_coverage
-    toggle "camera motion blur" r_motionBlur
+    values "camera motion blur" r_motionBlur "off" "low" "medium" "high"
+    range "motion blur strength" r_motionBlurStrength 0.1 2.0 0.05
+    range "motion blur velocity cap" r_motionBlurMax 0.01 0.08 0.005
     values "cel-shading bands" r_celShadingSteps "off" "2" "3" "4" "6" "8"
     toggle "world cel outlines" r_celShadingWorld
     toggle "surface light proxies" r_surfaceLightProxies

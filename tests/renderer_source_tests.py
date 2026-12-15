@@ -1090,6 +1090,73 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
         assert f'"{cvar}"' in rml_cpp
 
 
+def test_camera_motion_blur_depth_reprojection_and_parity_contracts():
+    mb_h = (REPO_ROOT / "inc" / "renderer" / "motion_blur.h").read_text(encoding="utf-8")
+    mb_c = (REPO_ROOT / "src" / "renderer" / "motion_blur.c").read_text(encoding="utf-8")
+    rend_c = (REPO_ROOT / "src" / "renderer" / "renderer.c").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post_h = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.h").read_text(encoding="utf-8")
+    vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    presets_h = (REPO_ROOT / "inc" / "client" / "presets.h").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    cvars_md = (REPO_ROOT / "docs" / "CVARS.md").read_text(encoding="utf-8")
+    visuals_md = (REPO_ROOT / "docs" / "VISUALS.md").read_text(encoding="utf-8")
+
+    # 1. Shared frontend owns cvars, quality tiers, and VP reprojection evaluation
+    for cvar in ("r_motionBlur", "r_motionBlurStrength", "r_motionBlurMax"):
+        assert f'"{cvar}"' in mb_c
+    for sym in (
+        "R_MotionBlur_RegisterCvars",
+        "R_MotionBlur_SampleCountForQuality",
+        "R_MotionBlur_ResolveConfig",
+        "R_MotionBlur_GetConfig",
+        "R_MotionBlur_IsRequested",
+        "R_MotionBlur_EvaluateFrame",
+    ):
+        assert sym in mb_h and sym in mb_c
+    assert "R_MotionBlur_RegisterCvars();" in rend_c
+
+    # 2. OpenGL parity: depth-reprojected blur, viewmodel exclusion, IGN jitter, MSAA depth resolve
+    assert "vec4_t      motion_blur;" in gl_h
+    assert "R_MotionBlur_EvaluateFrame" in gl_main
+    assert "R_MotionBlur_IsRequested()" in gl_main
+    assert "vec4 u_motion_blur;" in gl_shader
+    assert "postfx_eval_motion_blur" in gl_shader
+    assert "if (raw_c <= 0.305) return cur_rgb;" in gl_shader
+    assert "if (sraw <= 0.305) continue;" in gl_shader
+
+    # 3. Vulkan parity: depth-reprojected blur, descriptor invalidation, MSAA depth resolve, Y-down flip
+    assert "VK_PostProcess_UsesMotionBlur" in vk_post_h
+    assert "VK_PostProcess_UsesMotionBlur()" in vk_main
+    assert "R_MotionBlur_EvaluateFrame" in vk_post_c
+    assert "descriptor_motion_blur_active" in vk_post_c
+    assert "-mb_out.fallback_vel[1]" in vk_post_c
+    assert "vec4 motion_blur;" in vk_post_frag
+    assert "eval_motion_blur" in vk_post_frag
+    assert "if (raw_c <= 0.305)" in vk_post_frag
+    assert "if (sraw <= 0.305)" in vk_post_frag
+    # Motion blur must evaluate before TAA/SSR/SSAO/volumetrics so scene taps never drop AO/volumetrics
+    assert vk_post_frag.index("eval_motion_blur(tc, raw_c.rgb, frag_local)") < vk_post_frag.index("eval_ssao(tc)")
+
+    # 4. Menus, dependency gating, presets, and documentation
+    assert "SETTINGS_DEP_MOTION_BLUR" in presets_h
+    assert "SETTINGS_DEP_MOTION_BLUR" in presets_c
+    for cvar in ("r_motionBlur", "r_motionBlurStrength", "r_motionBlurMax"):
+        assert cvar in q2pro_menu
+        assert f'"{cvar}"' in rml_cpp
+        assert cvar in cvars_md
+        assert cvar in visuals_md
+    assert 'values "camera motion blur" r_motionBlur "off" "low" "medium" "high"' in q2pro_menu
+    assert "SETTINGS_DEP_MOTION_BLUR" in rml_cpp
+
+
+
 
 
 
