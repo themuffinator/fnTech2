@@ -74,7 +74,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 - **Quake II ecosystem and multiplayer:** `Q2CL-02`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
 - **QuakeWorld competitive client, MVD/QTV, and turnkey dedicated server:** `QW-01`, `QW-02`, `QW-03`, `QW-04`, `QW-05`, `QW-06`.
-- **Motion input, UX, KFont, RmlUi graduation, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-07`, `UXLN-09`, `UXLN-10`.
+- **Motion input, UX, KFont, RmlUi graduation, game-adapted/themed retained UI, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-07`, `UXLN-09`, `UXLN-10`, `UXLN-11`.
 - **Platforms and turnkey distribution:** `PLAT-02`, `REL-02`.
 
 ## Version numbers

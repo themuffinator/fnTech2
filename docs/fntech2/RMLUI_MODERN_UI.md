@@ -216,14 +216,14 @@ Drawing directly from the four measured RmlUi optimization rounds documented in 
   - **Opaque Menu Backing / High Contrast** (`ui_opaque_backing`, `ui_high_contrast`): replaces transparent/blurred scene backdrops with high-legibility solid scrims and strengthened focus outlines.
   - **Menu Tooltips** toggle and readable wrapped chat/subtitles.
 
-### 7.3 Profile-coherent visual themes (zero retail assets)
+### 7.3 Profile-coherent visual themes and game-specific adaptations (zero retail assets)
 
-All modern UI styling is driven by a shared RCSS design-token layer (`--ui-bg`, `--ui-surface`, `--ui-surface-elevated`, `--ui-border`, `--ui-text`, `--ui-text-muted`, `--ui-accent`, `--ui-danger`, `--ui-radius`, `--ui-font-display`, `--ui-font-body`) with profile-specific theme overlays — built strictly from clean-room CSS/SDF geometry plus the player's own installed levelshots:
+All modern UI styling is designed around a shared RmlUi 6.3 RCSS design-token layer (`var(--ui-*)`, including inside `decorator: sdf-panel(...)` and `@media (theme: ...)` accessibility blocks) composed cleanly with five visual family archetypes (`industrial`, `gothic`, `noir_cyber`, `tactical`, `arcade_indie`) and per-profile palettes shared with `src/common/game_icon.cpp` — built strictly from clean-room CSS/SDF geometry, procedural high-DPI emblems (`emblem://profile`), and the player's own installed levelshots/portraits (planned unification & game-adaptation track: `UXLN-11` in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md)):
 
-- **Quake II / Stroggos Industrial** (`q2`, `q2-demo`, `q2-test`, `q2re`): dark olive-slate gunmetal surfaces, crisp chamfered borders, warm Strogg amber/orange active focus accents, high-legibility geometric/technical typography.
-- **Quake I & Dark Fantasy** (`q1`, `q1re`, `hexen2`, `heretic2`): deep obsidian stone panels, tarnished bronze/parchment highlights, optional pixel-accent headings.
-- **Licensee & Standalone Tactical Profiles** (`sin`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`): restrained neutral-tactical tokens tuned per profile while letting each game's native mod menus (AQ2 teamplay, D-Day Team/Class, PB2 `.txt` menus, UFO:AI `.ufo` screens) operate unmodified.
-- **Mod/user theme override**: Players and mods can drop a lightweight RCSS theme override file into their mod/homedir without breaking layout contracts or engine security.
+- **Industrial** (`q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`): gunmetal/slate surfaces, crisp low-radius/chamfered panels, warm Strogg amber (or profile-tuned Q2RE/Q2Test/KMQ2) accents, and wide-tracked technical headers.
+- **Gothic / Dark Fantasy** (`q1`, `q1re`, `hexen2`, `hw`, `heretic2`): deep stone/obsidian surfaces, heavier gilded/bronze/emerald/crimson borders and subtle SDF glow, plus capability-driven adaptations such as Hexen II/HexenWorld class selection (`gfx/menu/netp*.lmp` portraits) and Q1 shirt/pants setup.
+- **Noir / Cyber, Tactical & Arcade/Indie Profiles** (`sin`, `kingpin`, `daikatana`, `anachronox`, `sof`, `dday`, `aqtion`, `ufoai`, `qw`, `paintball2`, `gravitybone`, `tfol`): distinct per-profile palettes derived with WCAG contrast safety and capability-gated screens/settings/HUD schemas (`game_ui_spec_t`) while letting native mod/game UIs (AQ2 teamplay, D-Day Team/Class, PB2 `.txt` menus, UFO:AI `.ufo` screens) operate unmodified.
+- **Mod/user theme override**: Players and mods can select themes via `ui_theme` or drop a lightweight `ui/theme_override.rcss` token override into their mod/homedir without breaking layout contracts or engine security.
 
 ### 7.4 Retained In-Game Console and On-Screen Keyboard
 
@@ -246,6 +246,7 @@ The work is decomposed into four small, independently testable, contract-verifie
 2. **`UXLN-05` — RmlUi 6.3 Core Runtime, Renderer Bridge & Font Engine**: pinned MIT `subprojects/rmlui.wrap`, `-Drmlui` option, narrow `extern "C"` facade, dual OpenGL/Vulkan `refexport_t` 2D geometry / sub-rect / bounded-layer primitives, FreeType physical-pixel + KFont/`conchars` font engine, `ui_backend classic|modern` zero-cost gate, and per-screen fallback, verified with `rmlui_core_tests` and GL/VK smoke captures (`0` VUIDs, `0` leaks across live GL ↔ VK switch).
 3. **`UXLN-06` — RmlUi Optimization Architecture, Prefetch, Virtualization & Telemetry Budgets**: zero-layout-at-rest dirty tracking, GPU-retained compiled geometry & draw batching, GPU SDF rounded/gradient primitives, `Com_QueueAsyncWork` background prefetch, DOM row virtualization, cached hardware enumeration, `ui_perf_log`, and `rmlui_bench` enforcing every budget in Section 6.2.
 4. **`UXLN-07` — Modern Menu Suite, Controller/Accessibility Polish, Profile Themes & Optional Modern HUD**: full modern menu catalog, seamless KB/M ↔ SDL3 controller glyph prompts, `100%–200%` text scaling & accessibility suite, live 3D Player Setup, modernized Server/Mod/Map/Save/Demo/Bot browsers, profile themes, and optional modern HUD/loading overlay, verified across `4:3`/`16:9`/`16:10`/`21:9`/`9:16` on OpenGL and Vulkan in a dated evidence report with `.json` companion.
+5. **`UXLN-11` — Game-Adapted, Tokenized Per-Profile Themed & Streamlined Modular Retained UI**: shared 22-profile palette + tokenized `base.rcss` (`var(--ui-*)`, `@media (theme: ...)`, 5 visual family archetypes, `emblem://profile`, SDF `glow_rgba`), compile-checked `game_ui_spec_t` driving capability-gated screens/settings/skills/gametypes/sounds/demo extensions/HUD schemas, shared RmlUi `<template>` `shell.rml`, data-driven presets, unified `VirtualListController`, and modular C++ screen controllers preserving all `UXLN-06` budgets.
 
 ### Non-regression and graduation rule
 
