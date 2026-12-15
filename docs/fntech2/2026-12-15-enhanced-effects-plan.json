@@ -1,0 +1,74 @@
+{
+  "record": "2026-12-15-enhanced-effects-plan",
+  "date": "2026-12-15",
+  "commit": "bef5786a",
+  "version": "0.1.0",
+  "evidence_level": "Source",
+  "status": "planned",
+  "owning_tasks": [
+    "REND-22"
+  ],
+  "design_mirror": {
+    "reference_subsystem": "Enhanced Liquids (r_liquid_quality 0..4, inc/renderer/liquids.h, src/renderer/liquids.c)",
+    "primary_cvar": "r_effects_quality",
+    "tiers": [
+      "0: Classic (strict bypass, 0 B VRAM)",
+      "1: Low (GPU-instanced VFX, BSE explosions, 3D muzzles, rail/BFG/Ion Ripper, liquid splashes, basic wet blood, no distortion/physics traces)",
+      "2: Medium (normal-mapped clustered lighting, physics bounces, tracers, live PBR blood drips/pools, screen-space refractive distortion, Linear HDR MRT bloom, 2D wave-equation ripple coupling)",
+      "3: High (full density, Mie/SSS scatter, distortion chromatic dispersion, IBL/probe blood reflections, REND-12 3D volumetric froxels, full BFG/Ion Ripper arcs)",
+      "4: Ultra (REND-11 shadowmap/CSM occlusion on smoke & blood, REND-15 dynamic GI injection, persistent heat-haze columns & curl smoke, 2048px blood atlas + REND-14 SSR + REND-16 rain dilution, PERF-12 parallel sim/sort, REND-19 TAA stability)"
+    ],
+    "orthogonal_cvars": [
+      "r_effects_gore",
+      "r_effects_gore_lifetime",
+      "r_decals",
+      "r_decal_max",
+      "r_decal_time",
+      "r_team_weapon_colors"
+    ],
+    "q2rex_compatibility_bridges": [
+      "r_enhanced_effects",
+      "r_enhanced_effects_gore",
+      "r_enhanced_effects_gore_lifetime",
+      "r_enhanced_effects_softness",
+      "r_enhanced_effects_lighting",
+      "r_enhanced_effects_physics",
+      "r_enhanced_effects_density"
+    ]
+  },
+  "q2rex_port_scope": [
+    "GPU-instanced single-pass premultiplied VFX (80 B instance, 5 primitive modes, 14 shading flags, 8x8 color+normal atlas)",
+    "SoA ParticlePool, priority eviction, O(N) 16-bit radix sort, frustum culling, spatial baked-light cache, budgeted physics ray bounces",
+    "BSE-inspired Catmull-Rom organic explosion rigs with BlastSurroundings wall/floor/low-ceiling flattening",
+    "Full Q2/Xatrix/Rogue/Q2RE weapon, projectile, beam, and attached zero-lag emitter choreography (Railgun, BFG10K, Phalanx, Ion Ripper, Rocket, Grenade, Blaster/Hyperblaster, Tesla, Trap, Heatbeam, Flechette, Tracers)",
+    "13-family 3D weapon-shaped player & monster muzzle flashes with live recoil barrel anchoring and monster multi-barrel tracking",
+    "Screen-space depth-validated refractive distortion pass (64 B instance, 3 modes, foreground depth rejection, zero-cost skip when empty)",
+    "Blood & Enhanced Gore (4x4 gore atlas, arterial ribbons, ceiling drippers, gib trails/skids, underwater diffusion plumes, green/yellow alien gore)",
+    "Dedicated PBR wet-blood surface decal pipeline (4x4 atlas, live floor-pool oozing, creeping wall rivulets with meniscus bead, edge-first coagulation drying, GGX wet specular)",
+    "Upgraded 8-kind multi-variant BSP-clipped impact marks with hot glowing burn decay, static-world re-tracing, and repeat-hit coalescing",
+    "Projectile & railgun liquid penetration splashes (func_water + PVS-exit sweep, crowns/droplets/steam/bubbles, SplashSoundGate audio throttle)"
+  ],
+  "fntech2_improvements_over_q2rex": [
+    "5-tier r_effects_quality (0..4) mirroring r_liquid_quality across all 14 presets, Classic menu, and Modern RmlUi Settings",
+    "1:1 OpenGL (Tier 2/3 SSBO + Tier 1 GL 3.3/GLES 3.0 VBO fallback within <= 16 TMUs) and Vulkan (validated SPIR-V, 0 VUIDs) parity",
+    "Scene-referred Linear HDR (REND-09) and selective MRT bloom emission (out_bloom) without soot/blood bleed",
+    "PERF-07 16x8x24 clustered SSBO dynamic lights (replacing Q2REX's 16-light flat loop) plus Ultra-tier REND-11 shadowmap/Sun CSM occlusion on smoke and blood",
+    "Deep integration with REND-10 IBL/reflection probes, REND-12 3D volumetric froxels, REND-14 SSR, REND-15 dynamic multi-bounce GI, REND-16 sky-gated outdoor rain dilution, REND-19 TAA, and REND-03 hardware MSAA",
+    "Direct liquid-penetration impulse coupling into liquids.c 128x128/256x256 2D wave-equation interactive ripple heightfield",
+    "Live viewmodel projection matrix (honoring r_gunfov, cl_gun_x/y/z, hand 1) and remastered MD5 skeletal muzzle bone anchoring (replacing Q2REX's hardcoded 74 deg FOV)",
+    "Engine-only zero-retail-asset job-parallel C procedural atlas synthesis cached in fs_cachepath (CORE-05) with mod overrides (textures/fntech2/* + textures/q2rex/* fallback)",
+    "Win32 32-bit VA/VRAM auto-scaling and PERF-13 listAssetResidency accounting (0 B when Classic)",
+    "PERF-12 parallel worker-thread simulation/culling/radix sorting and REND-17 portal/mirror subview third-person flash isolation",
+    "Cross-profile coverage across all 22 registered id Tech 2 profiles (Q2 family, Q1/Q1RE/QW with effectinfo.txt & ruleset respect, Hexen II/HW, and commercial licensees/standalone titles)"
+  ],
+  "licensing_policy": "Strictly GPL-2.0-or-later and engine-only; ports only original project-owned Q2REX Enhanced Effects designs/math with zero KEX, proprietary, or retail engine/asset content.",
+  "roadmap_tasks_added": [
+    {
+      "id": "REND-22",
+      "category": "rendering",
+      "priority": "P2",
+      "placement": "After 1.0",
+      "title": "Unified tiered Enhanced Effects (r_effects_quality 0..4), screen-space FX distortion, PBR wet-blood & impact decals, and projectile liquid splashes across OpenGL, Vulkan, and all id Tech 2 profiles"
+    }
+  ]
+}
