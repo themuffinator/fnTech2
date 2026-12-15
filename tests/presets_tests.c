@@ -427,6 +427,27 @@ static int test_dependencies_and_transaction_revert(void)
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_OPENAL, &h, &reason));
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VULKAN_COMPILED, &h, &reason));
 
+    /* Display mode dependency gating (CORE-06) */
+    mock_set("vid_fullscreen", "0", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WINDOWED, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_EXCLUSIVE_FULLSCREEN, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RESOLUTION_SELECTABLE, &h, &reason));
+
+    mock_set("vid_fullscreen", "1", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WINDOWED, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_EXCLUSIVE_FULLSCREEN, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RESOLUTION_SELECTABLE, &h, &reason));
+
+    mock_set("vid_fullscreen", "3", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WINDOWED, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_EXCLUSIVE_FULLSCREEN, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RESOLUTION_SELECTABLE, &h, &reason));
+
+    mock_set("vid_fullscreen", "-1", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WINDOWED, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_EXCLUSIVE_FULLSCREEN, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RESOLUTION_SELECTABLE, &h, &reason));
+
     /* Transactional apply + timeout auto-revert */
     settings_tx_t tx;
     SettingsTx_Init(&tx);

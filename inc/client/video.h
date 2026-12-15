@@ -99,18 +99,22 @@ typedef struct {
 } vid_resize_scheduler_t;
 
 typedef struct {
-    int  index;
-    int  x;
-    int  y;
-    int  width;
-    int  height;
-    int  work_x;
-    int  work_y;
-    int  work_width;
-    int  work_height;
-    int  refresh_rate;
-    bool primary;
-    char name[64];
+    int   index;
+    int   x;
+    int   y;
+    int   width;
+    int   height;
+    int   work_x;
+    int   work_y;
+    int   work_width;
+    int   work_height;
+    int   refresh_rate;
+    bool  primary;
+    bool  hdr_supported;
+    bool  hdr_enabled;
+    float sdr_white_nits;
+    float hdr_headroom;
+    char  name[64];
 } vid_display_info_t;
 
 typedef struct {
@@ -125,10 +129,19 @@ typedef struct {
     char *(*get_mode_list)(void);
     int (*get_displays)(vid_display_info_t *out, int max_displays);
     int (*get_dpi_scale)(void);
+    float (*get_dpi_scale_float)(void);
     void (*set_mode)(void);
     void (*minimize)(void);
     void (*update_gamma)(const byte *table);
     void (*update_icon)(void);
+    void (*set_screensaver_inhibit)(bool inhibit);
+    void (*set_minimize_on_focus_loss)(bool minimize);
+    void (*flash_window)(bool urgent);
+    void (*center_window)(void);
+    void (*set_maximized)(bool maximized);
+    bool (*is_maximized)(void);
+    bool (*get_window_hdr_state)(bool *hdr_enabled, float *sdr_white_nits,
+                                 float *hdr_headroom);
 
     void *(*get_proc_addr)(const char *sym);
     void (*swap_buffers)(void);
@@ -163,6 +176,11 @@ extern cvar_t       *r_ignorehwgamma;
 extern cvar_t       *r_noFastRestart;
 extern cvar_t       *r_noborder;
 extern cvar_t       *r_displayRefresh;
+extern cvar_t       *r_centerWindow;
+extern cvar_t       *r_inhibitScreenSaver;
+extern cvar_t       *r_minimizeOnFocusLoss;
+extern cvar_t       *cl_flashWindow;
+extern cvar_t       *vid_maximized;
 
 extern const vid_driver_t   *vid;
 
@@ -174,8 +192,22 @@ int  VID_GetDisplayIndex(void);
 int  VID_GetDisplays(vid_display_info_t *out, int max_displays);
 int  VID_GetEffectiveRefreshRate(int mode_freq);
 bool VID_IsDisplayMovePending(void);
+float VID_GetDpiScaleFloat(void);
 
 int  VID_SaturateInt64ToInt(int64_t value);
+float VID_NormalizeDpiScale(float raw_scale);
+int  VID_RoundDpiScale(float raw_scale);
+int  VID_ComputeUnfocusedFpsCap(int unfocused_cvar, bool in_game);
+bool VID_ShouldInhibitScreenSaver(int inhibit_cvar, bool focused, bool minimized);
+bool VID_ShouldMinimizeOnFocusLoss(int policy_cvar, int display_count,
+                                   bool exclusive_fullscreen);
+int  VID_NextDisplayIndex(int current_display, int display_count);
+int  VID_PrevDisplayIndex(int current_display, int display_count);
+bool VID_ShouldEnableHdrOutput(int hdr_cvar, bool os_hdr_enabled);
+float VID_ResolvePaperWhiteNits(float paper_white_cvar, float os_sdr_white_nits);
+bool VID_ShouldThrottleOccluded(bool occluded, bool minimized, bool focused);
+bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
+                              int x, int y, char *out, size_t out_size);
 vid_window_pos_t VID_OuterOriginFromClient(vid_window_pos_t client_origin,
                                            vid_window_insets_t decorations);
 vid_window_bounds_t VID_OuterBoundsFromClient(vid_window_pos_t client_origin,
@@ -185,6 +217,9 @@ vid_window_pos_t VID_ConstrainClientOrigin(vid_window_pos_t desired,
                                            int client_width, int client_height,
                                            vid_window_bounds_t usable,
                                            vid_window_insets_t decorations);
+vid_window_pos_t VID_CenterClientOrigin(int client_width, int client_height,
+                                        vid_window_bounds_t usable,
+                                        vid_window_insets_t decorations);
 int  VID_SelectDisplayForRect(vid_window_bounds_t rect,
                               const vid_display_info_t *displays,
                               int display_count,
@@ -196,6 +231,12 @@ vid_window_pos_t VID_ConstrainWindowToDisplays(vid_window_pos_t desired_client_o
                                                int display_count,
                                                int preferred_display,
                                                int *selected_display_out);
+vid_window_pos_t VID_CenterWindowOnDisplay(int client_width, int client_height,
+                                           vid_window_insets_t decorations,
+                                           const vid_display_info_t *displays,
+                                           int display_count,
+                                           int preferred_display,
+                                           int *selected_display_out);
 void VID_SortDisplaysPrimaryFirst(vid_display_info_t *displays, int count);
 bool VID_ShouldUseExclusiveFullscreen(vid_display_mode_t requested_mode,
                                       const vid_mode_desc_t *requested_fullscreen,
@@ -215,6 +256,15 @@ void VID_NotifyWindowResize(int width, int height, int flags, bool preserve_wind
 void VID_CompleteWindowResize(void);
 void VID_CancelWindowResize(void);
 void VID_NotifyDisplayTopologyChanged(void);
+void VID_UpdatePowerAndFocusPolicies(void);
+void VID_SyncDisplayIndexFromWindow(int display_index);
+void VID_SyncMaximizedState(bool maximized);
+void VID_NotifyWindowOccluded(bool occluded);
+bool VID_IsWindowOccluded(void);
+void VID_FlashWindow(bool urgent);
+bool VID_GetActiveDisplayHdrState(bool *hdr_enabled, float *sdr_white_nits,
+                                  float *hdr_headroom);
+float VID_GetEffectivePaperWhiteNits(float cvar_value);
 
 void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
                                     const vid_display_info_t *displays,

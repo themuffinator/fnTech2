@@ -68,6 +68,35 @@ if wl_fs.exists(wl_cursor_shape_xml) and wl_fs.exists(wl_tablet_xml)
   ]
   config.set10('USE_WAYLAND_CURSOR_SHAPE', true)
 endif
+wl_fractional_scale_xml = wl_protocols_dir / 'staging/fractional-scale/fractional-scale-v1.xml'
+wl_viewporter_xml = wl_protocols_dir / 'stable/viewporter/viewporter.xml'
+if wl_fs.exists(wl_fractional_scale_xml) and wl_fs.exists(wl_viewporter_xml)
+  wayland_protocols += [
+    'staging/fractional-scale/fractional-scale-v1.xml',
+    'stable/viewporter/viewporter.xml',
+  ]
+  config.set10('USE_WAYLAND_FRACTIONAL_SCALE', true)
+endif
+wl_idle_inhibit_xml = wl_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
+if wl_fs.exists(wl_idle_inhibit_xml)
+  wayland_protocols += ['unstable/idle-inhibit/idle-inhibit-unstable-v1.xml']
+  config.set10('USE_WAYLAND_IDLE_INHIBIT', true)
+endif
+wl_tearing_control_xml = wl_protocols_dir / 'staging/tearing-control/tearing-control-v1.xml'
+if wl_fs.exists(wl_tearing_control_xml)
+  wayland_protocols += ['staging/tearing-control/tearing-control-v1.xml']
+  config.set10('USE_WAYLAND_TEARING_CONTROL', true)
+endif
+wl_content_type_xml = wl_protocols_dir / 'staging/content-type/content-type-v1.xml'
+if wl_fs.exists(wl_content_type_xml)
+  wayland_protocols += ['staging/content-type/content-type-v1.xml']
+  config.set10('USE_WAYLAND_CONTENT_TYPE', true)
+endif
+wl_xdg_activation_xml = wl_protocols_dir / 'staging/xdg-activation/xdg-activation-v1.xml'
+if wl_fs.exists(wl_xdg_activation_xml)
+  wayland_protocols += ['staging/xdg-activation/xdg-activation-v1.xml']
+  config.set10('USE_WAYLAND_XDG_ACTIVATION', true)
+endif
 wl_protocols_source = []
 wl_protocols_headers = []
 

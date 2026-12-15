@@ -71,6 +71,72 @@ std::int64_t Now()
 	return std::int64_t( std::time( nullptr ) );
 }
 
+std::vector<std::string> EnumerateLauncherDisplays()
+{
+	std::vector<std::string> out;
+	int count = 0;
+	SDL_DisplayID *ids = SDL_GetDisplays( &count );
+	if ( !ids || count <= 0 ) {
+		if ( ids ) SDL_free( ids );
+		return out;
+	}
+	const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+	std::vector<SDL_DisplayID> ordered;
+	ordered.reserve( std::size_t( count ) );
+	for ( int i = 0; i < count; ++i ) {
+		if ( ids[i] == primary ) ordered.push_back( ids[i] );
+	}
+	for ( int i = 0; i < count; ++i ) {
+		if ( ids[i] != primary ) ordered.push_back( ids[i] );
+	}
+	SDL_free( ids );
+
+	const int limit = std::min( int( ordered.size() ), 16 );
+	for ( int i = 0; i < limit; ++i ) {
+		const SDL_DisplayID id = ordered[std::size_t( i )];
+		SDL_Rect bounds = {};
+		SDL_GetDisplayBounds( id, &bounds );
+		const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode( id );
+		const int w = ( mode && mode->w > 0 ) ? mode->w : bounds.w;
+		const int h = ( mode && mode->h > 0 ) ? mode->h : bounds.h;
+		const int hz = ( mode && mode->refresh_rate > 0.0f ) ? int( std::lround( mode->refresh_rate ) ) : 0;
+		const char *rawName = SDL_GetDisplayName( id );
+		const std::string name = ( rawName && rawName[0] ) ? std::string( rawName ) : ( "Display " + std::to_string( i + 1 ) );
+		const float contentScale = SDL_GetDisplayContentScale( id );
+		const int scalePct = ( contentScale > 0.0f ) ? int( std::lround( contentScale * 100.0f ) ) : 100;
+		bool hdrEnabled = false;
+#ifdef SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN
+		if ( const SDL_PropertiesID props = SDL_GetDisplayProperties( id ) ) {
+			hdrEnabled = SDL_GetBooleanProperty( props, SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN, false );
+		}
+#endif
+		std::string label;
+		char buf[160];
+		if ( w > 0 && h > 0 && hz > 0 ) {
+			std::snprintf( buf, sizeof( buf ), "%d: %s (%dx%d@%dHz)",
+				i + 1, name.c_str(), w, h, hz );
+		} else if ( w > 0 && h > 0 ) {
+			std::snprintf( buf, sizeof( buf ), "%d: %s (%dx%d)",
+				i + 1, name.c_str(), w, h );
+		} else {
+			std::snprintf( buf, sizeof( buf ), "%d: %s",
+				i + 1, name.c_str() );
+		}
+		label = buf;
+		if ( scalePct != 100 ) {
+			label += " @" + std::to_string( scalePct ) + "%";
+		}
+		if ( hdrEnabled ) {
+			label += " [HDR]";
+		}
+		if ( id == primary ) {
+			label += " *";
+		}
+		out.emplace_back( std::move( label ) );
+	}
+	return out;
+}
+
 std::string FileUrl( const stdfs::path &folder )
 {
 	std::string path = fs::ToUtf8( folder );
@@ -535,6 +601,15 @@ bool App::BuildLaunch( const Installation &installation, const fntech2_game_prof
 		request.mod = mod;
 		request.map = prefs->map;
 		request.skill = prefs->skill;
+		if ( !dedicated ) {
+			request.displayMode = prefs->displayMode;
+			request.displayIndex = prefs->displayIndex;
+			request.noborder = prefs->noborder;
+			request.renderer = prefs->renderer;
+			request.resolution = prefs->resolution;
+			request.centerWindow = prefs->centerWindow;
+			request.hdr = prefs->hdr;
+		}
 		request.arguments = prefs->arguments;
 		if ( prefs->useCompanionModule && !prefs->companionModuleDir.empty() ) {
 			request.gameLibPath = prefs->companionModuleDir;
@@ -947,6 +1022,16 @@ void App::HandleEvent( const SDL_Event &event )
 		break;
 	case SDL_EVENT_SYSTEM_THEME_CHANGED:
 		ResolveTheme();
+		break;
+	case SDL_EVENT_DISPLAY_ADDED:
+	case SDL_EVENT_DISPLAY_REMOVED:
+	case SDL_EVENT_DISPLAY_MOVED:
+	case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
+	case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+	case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED:
+		if ( !edit_.id.empty() ) {
+			edit_.displayLabels = EnumerateLauncherDisplays();
+		}
 		break;
 	default:
 		break;
@@ -1556,6 +1641,20 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	if ( prefs && mode && mode->supports_mods && !prefs->mod.empty() ) tags.push_back( { "Mod: " + ModDisplayName( prefs->mod, mode ), palette.textSecondary, false } );
 	if ( prefs && !prefs->map.empty() ) tags.push_back( { "Map: " + prefs->map, palette.textSecondary, false } );
 	if ( prefs && prefs->skill >= 0 && prefs->skill <= 3 ) tags.push_back( { SkillDisplayName( prefs->skill ), palette.textSecondary, false } );
+	if ( prefs && !prefs->renderer.empty() ) {
+		tags.push_back( { DisplayRendererName( prefs->renderer ), palette.accent, false } );
+	}
+	if ( prefs && prefs->displayMode >= 0 && prefs->displayMode <= 2 ) {
+		static const char *const kShortMode[] = { "Windowed", "Borderless", "Exclusive" };
+		tags.push_back( { kShortMode[prefs->displayMode], palette.textSecondary, false } );
+	}
+	if ( prefs && prefs->displayIndex >= 0 ) {
+		tags.push_back( { "Display " + std::to_string( prefs->displayIndex + 1 ), palette.textSecondary, false } );
+	}
+	if ( prefs && prefs->hdr >= 0 && prefs->hdr <= 2 ) {
+		static const char *const kShortHdr[] = { "SDR", "HDR", "HDR Auto" };
+		tags.push_back( { kShortHdr[prefs->hdr], prefs->hdr >= 1 ? palette.accent : palette.textSecondary, false } );
+	}
 	const float tagHeight = ui_.S( 21.0f );
 	const float tagGap = ui_.S( 6.0f );
 	auto tagsWidth = [&]() {
@@ -2065,6 +2164,14 @@ void App::DrawEditDialog()
 			edit_.mod = prefs ? prefs->mod : "";
 			edit_.map = prefs ? prefs->map : "";
 			edit_.skill = prefs ? prefs->skill : -1;
+			edit_.displayMode = prefs ? prefs->displayMode : -1;
+			edit_.displayIndex = prefs ? prefs->displayIndex : -1;
+			edit_.noborder = prefs ? prefs->noborder : -1;
+			edit_.renderer = prefs ? prefs->renderer : "";
+			edit_.resolution = prefs ? prefs->resolution : "";
+			edit_.centerWindow = prefs ? prefs->centerWindow : -1;
+			edit_.hdr = prefs ? prefs->hdr : -1;
+			edit_.displayLabels = EnumerateLauncherDisplays();
 			edit_.useCompanionModule = prefs ? prefs->useCompanionModule : false;
 			edit_.companionModuleDir = prefs ? prefs->companionModuleDir : "";
 			const fntech2_game_profile_t *mode = SelectedMode( *found );
@@ -2237,6 +2344,148 @@ void App::DrawEditDialog()
 			ImGui::EndCombo();
 		}
 	}
+	{
+		const float gap = ui_.S( 10.0f );
+		const float modeWidth = width * 0.34f - gap * 0.67f;
+		const float monWidth = width * 0.36f - gap * 0.67f;
+		const float borderWidth = width - modeWidth - monWidth - gap * 2.0f;
+		const bool hasDisplayOverrides = ( edit_.displayMode >= 0 || edit_.displayIndex >= 0 ||
+			edit_.noborder >= 0 || !edit_.renderer.empty() || !edit_.resolution.empty() ||
+			edit_.centerWindow >= 0 || edit_.hdr >= 0 );
+		ImGui::Dummy( ImVec2( 0.0f, ui_.S( 4.0f ) ) );
+		const ImVec2 headingAt = ImGui::GetCursorScreenPos();
+		const gui::Typeface headingFace = ui_.Medium( 13.0f );
+		const char *headingText = "Display mode, monitor, and window frame";
+		const float headingH = ui_.Measure( headingFace, headingText ).y;
+		const float resetH = ui_.S( 24.0f );
+		const float rowHeadH = hasDisplayOverrides ? std::max( headingH, resetH ) : headingH;
+		ui_.Text( draw, headingFace, ImVec2( headingAt.x, headingAt.y + ( rowHeadH - headingH ) * 0.5f ),
+			palette.textSecondary, headingText );
+		if ( hasDisplayOverrides ) {
+			const float resetW = ui_.ButtonWidth( "Reset display overrides", resetH, true );
+			ImGui::SetCursorScreenPos( ImVec2( headingAt.x + width - resetW,
+				headingAt.y + ( rowHeadH - resetH ) * 0.5f ) );
+			if ( ui_.Button( "##reset-display-overrides", "Reset display overrides", ButtonKind::Subtle,
+					resetH, resetW, true, Icon::Refresh, true ) ) {
+				edit_.displayMode = -1;
+				edit_.displayIndex = -1;
+				edit_.noborder = -1;
+				edit_.renderer.clear();
+				edit_.resolution.clear();
+				edit_.centerWindow = -1;
+				edit_.hdr = -1;
+			}
+		}
+		ImGui::SetCursorScreenPos( ImVec2( headingAt.x, headingAt.y + rowHeadH + ui_.S( 4.0f ) ) );
+		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+		if ( BeginComboField( "##edit-display-mode",
+				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayModeName( edit_.displayMode ), modeWidth - ui_.S( 28.0f ) ),
+				modeWidth ) ) {
+			for ( int m = -1; m <= 2; ++m ) {
+				if ( ImGui::Selectable( DisplayModeName( m ), edit_.displayMode == m ) ) edit_.displayMode = m;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + modeWidth + gap, rowPos.y ) );
+		std::string monPreview = "Engine default";
+		if ( edit_.displayIndex >= 0 ) {
+			if ( std::size_t( edit_.displayIndex ) < edit_.displayLabels.size() ) {
+				monPreview = edit_.displayLabels[std::size_t( edit_.displayIndex )];
+			} else {
+				monPreview = "Display " + std::to_string( edit_.displayIndex + 1 );
+			}
+		}
+		if ( BeginComboField( "##edit-display-index",
+				ui_.FitEnd( ui_.Regular( 13.0f ), monPreview, monWidth - ui_.S( 28.0f ) ),
+				monWidth ) ) {
+			if ( ImGui::Selectable( "Engine default", edit_.displayIndex < 0 ) ) edit_.displayIndex = -1;
+			for ( std::size_t di = 0; di < edit_.displayLabels.size(); ++di ) {
+				if ( ImGui::Selectable( edit_.displayLabels[di].c_str(), edit_.displayIndex == int( di ) ) ) {
+					edit_.displayIndex = int( di );
+				}
+			}
+			if ( edit_.displayIndex >= int( edit_.displayLabels.size() ) ) {
+				const std::string saved = "Display " + std::to_string( edit_.displayIndex + 1 ) + " (disconnected)";
+				if ( ImGui::Selectable( saved.c_str(), true ) ) {}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + modeWidth + monWidth + gap * 2.0f, rowPos.y ) );
+		const bool fullscreenSelected = ( edit_.displayMode > 0 );
+		ImGui::BeginDisabled( fullscreenSelected );
+		const std::string borderPreview = fullscreenSelected ? "Fullscreen" : DisplayBorderName( edit_.noborder );
+		if ( BeginComboField( "##edit-noborder",
+				ui_.FitEnd( ui_.Regular( 13.0f ), borderPreview, borderWidth - ui_.S( 28.0f ) ),
+				borderWidth ) ) {
+			for ( int nb = -1; nb <= 1; ++nb ) {
+				if ( ImGui::Selectable( DisplayBorderName( nb ), edit_.noborder == nb ) ) edit_.noborder = nb;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::EndDisabled();
+	}
+	{
+		const float gap = ui_.S( 10.0f );
+		const float usable = width - gap * 3.0f;
+		const float rendWidth = usable * 0.23f;
+		const float resWidth = usable * 0.24f;
+		const float centerWidth = usable * 0.27f;
+		const float hdrWidth = usable - rendWidth - resWidth - centerWidth;
+		const bool fullscreenSelected = ( edit_.displayMode > 0 );
+		label( "Renderer, window size, centering, and HDR" );
+		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+		if ( BeginComboField( "##edit-renderer",
+				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayRendererName( edit_.renderer ), rendWidth - ui_.S( 28.0f ) ),
+				rendWidth ) ) {
+			if ( ImGui::Selectable( "Engine default", edit_.renderer.empty() ) ) edit_.renderer.clear();
+			if ( ImGui::Selectable( "OpenGL", edit_.renderer == "opengl" ) ) edit_.renderer = "opengl";
+			if ( ImGui::Selectable( "Vulkan", edit_.renderer == "vulkan" ) ) edit_.renderer = "vulkan";
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + rendWidth + gap, rowPos.y ) );
+		ImGui::BeginDisabled( fullscreenSelected );
+		const std::string resPreview = fullscreenSelected
+			? "Fullscreen"
+			: ( edit_.resolution.empty() ? "Engine default" : edit_.resolution );
+		if ( BeginComboField( "##edit-resolution",
+				ui_.FitEnd( ui_.Regular( 13.0f ), resPreview, resWidth - ui_.S( 28.0f ) ),
+				resWidth ) ) {
+			static const char *const kResolutions[] = {
+				"1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3440x1440", "3840x2160"
+			};
+			if ( ImGui::Selectable( "Engine default", edit_.resolution.empty() ) ) edit_.resolution.clear();
+			bool listed = edit_.resolution.empty();
+			for ( const char *res : kResolutions ) {
+				const bool selected = ( edit_.resolution == res );
+				if ( selected ) listed = true;
+				if ( ImGui::Selectable( res, selected ) ) edit_.resolution = res;
+			}
+			if ( !listed ) {
+				if ( ImGui::Selectable( edit_.resolution.c_str(), true ) ) {}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + rendWidth + resWidth + gap * 2.0f, rowPos.y ) );
+		const std::string centerPreview = fullscreenSelected ? "Fullscreen" : DisplayCenterName( edit_.centerWindow );
+		if ( BeginComboField( "##edit-center",
+				ui_.FitEnd( ui_.Regular( 13.0f ), centerPreview, centerWidth - ui_.S( 28.0f ) ),
+				centerWidth ) ) {
+			for ( int cw = -1; cw <= 1; ++cw ) {
+				if ( ImGui::Selectable( DisplayCenterName( cw ), edit_.centerWindow == cw ) ) edit_.centerWindow = cw;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::EndDisabled();
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + rendWidth + resWidth + centerWidth + gap * 3.0f, rowPos.y ) );
+		if ( BeginComboField( "##edit-hdr",
+				ui_.FitEnd( ui_.Regular( 13.0f ), DisplayHdrName( edit_.hdr ), hdrWidth - ui_.S( 28.0f ) ),
+				hdrWidth ) ) {
+			for ( int h = -1; h <= 2; ++h ) {
+				if ( ImGui::Selectable( DisplayHdrName( h ), edit_.hdr == h ) ) edit_.hdr = h;
+			}
+			ImGui::EndCombo();
+		}
+	}
 	label( "Extra command line" );
 	ImGui::SetNextItemWidth( width );
 	ImGui::InputTextWithHint( "##arguments", "For example: +set vid_fullscreen 0 +connect example.com", edit_.arguments,
@@ -2255,6 +2504,13 @@ void App::DrawEditDialog()
 	request.mod = edit_.mod;
 	request.map = edit_.map;
 	request.skill = edit_.skill;
+	request.displayMode = edit_.displayMode;
+	request.displayIndex = edit_.displayIndex;
+	request.noborder = edit_.noborder;
+	request.renderer = edit_.renderer;
+	request.resolution = edit_.resolution;
+	request.centerWindow = edit_.centerWindow;
+	request.hdr = edit_.hdr;
 	request.arguments = edit_.arguments;
 	const stdfs::path previewUserHome = UserModsHomeDir( editProfile );
 	if ( edit_.useCompanionModule && !edit_.companionModuleDir.empty() ) {
@@ -2335,6 +2591,13 @@ void App::DrawEditDialog()
 		}
 		prefs.map = edit_.map;
 		prefs.skill = edit_.skill;
+		prefs.displayMode = edit_.displayMode;
+		prefs.displayIndex = edit_.displayIndex;
+		prefs.noborder = edit_.noborder;
+		prefs.renderer = edit_.renderer;
+		prefs.resolution = edit_.resolution;
+		prefs.centerWindow = edit_.centerWindow;
+		prefs.hdr = edit_.hdr;
 		prefs.arguments = edit_.arguments;
 		prefs.useCompanionModule = edit_.useCompanionModule;
 		prefs.companionModuleDir = edit_.companionModuleDir;

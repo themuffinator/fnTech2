@@ -1037,6 +1037,15 @@ void Key_Event(unsigned key, bool down, unsigned time)
         return;
     }
 
+    // F11 toggles fullscreen when not explicitly bound by the player
+    if (key == K_F11 && !Key_IsDown(K_ALT) && !Key_IsDown(K_CTRL) &&
+        !Key_IsDown(K_SHIFT) && !keybindings[K_F11]) {
+        if (keydown[key] == 1) {
+            VID_ToggleFullscreen();
+        }
+        return;
+    }
+
     // Route keyboard, mouse button, and wheel input to UFO:AI when console is closed
     if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE)) {
         if (key == K_MWHEELUP) {

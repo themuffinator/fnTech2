@@ -260,6 +260,152 @@ static int test_resize_scheduler(void)
     return 0;
 }
 
+static int test_dpi_centering_and_unfocused_cap(void)
+{
+    /* Fractional DPI normalization and rounding */
+    CHECK(VID_NormalizeDpiScale(0.0f) == 1.0f);
+    CHECK(VID_NormalizeDpiScale(-2.5f) == 1.0f);
+    CHECK(VID_NormalizeDpiScale(1.25f) == 1.25f);
+    CHECK(VID_NormalizeDpiScale(1.5f) == 1.5f);
+    CHECK(VID_NormalizeDpiScale(1.75f) == 1.75f);
+    CHECK(VID_NormalizeDpiScale(12.0f) == 10.0f);
+
+    CHECK(VID_RoundDpiScale(1.0f) == 1);
+    CHECK(VID_RoundDpiScale(1.25f) == 1);
+    CHECK(VID_RoundDpiScale(1.5f) == 2);
+    CHECK(VID_RoundDpiScale(1.75f) == 2);
+    CHECK(VID_RoundDpiScale(2.5f) == 3);
+
+    /* Unfocused FPS cap policy */
+    CHECK(VID_ComputeUnfocusedFpsCap(60, true) == 60);
+    CHECK(VID_ComputeUnfocusedFpsCap(30, true) == 30);
+    CHECK(VID_ComputeUnfocusedFpsCap(15, true) == 15);
+    CHECK(VID_ComputeUnfocusedFpsCap(0, true) == 0);    /* unlimited in-game when 0 */
+    CHECK(VID_ComputeUnfocusedFpsCap(-10, true) == 0);
+    CHECK(VID_ComputeUnfocusedFpsCap(0, false) == 60);  /* menu/disconnected stays capped at 60 */
+    CHECK(VID_ComputeUnfocusedFpsCap(120, false) == 60);
+    CHECK(VID_ComputeUnfocusedFpsCap(30, false) == 30);
+
+    /* Decoration-aware window centering in work area with taskbar offset */
+    vid_window_bounds_t work = { .x = 0, .y = 40, .width = 1920, .height = 1000 };
+    vid_window_insets_t insets = { .left = 8, .top = 31, .right = 8, .bottom = 8 };
+    /* Outer size = (1280 + 16) x (720 + 39) = 1296 x 759
+     * Outer origin = (0 + (1920 - 1296)/2, 40 + (1000 - 759)/2) = (312, 160)
+     * Client origin = (312 + 8, 160 + 31) = (320, 191) */
+    vid_window_pos_t centered = VID_CenterClientOrigin(1280, 720, work, insets);
+    CHECK(centered.x == 320 && centered.y == 191);
+
+    /* Oversized window clamps cleanly to work-area top-left (keeping title bar reachable) */
+    vid_window_pos_t oversized = VID_CenterClientOrigin(2200, 1200, work, insets);
+    CHECK(oversized.x == 0 + 8 && oversized.y == 40 + 31);
+
+    /* Secondary monitor at negative coordinates */
+    vid_display_info_t displays[2];
+    memset(displays, 0, sizeof(displays));
+    displays[0].index = 0;
+    displays[0].width = 2560; displays[0].height = 1440;
+    displays[0].work_width = 2560; displays[0].work_height = 1400;
+    displays[0].primary = true;
+    displays[1].index = 1;
+    displays[1].x = -1920; displays[1].y = 0;
+    displays[1].width = 1920; displays[1].height = 1080;
+    displays[1].work_x = -1920; displays[1].work_y = 0;
+    displays[1].work_width = 1920; displays[1].work_height = 1040;
+
+    int chosen_display = -1;
+    vid_window_pos_t sec = VID_CenterWindowOnDisplay(1280, 720, insets, displays, 2, 1, &chosen_display);
+    CHECK(chosen_display == 1);
+    /* Outer = 1296 x 759; outer_x = -1920 + 312 = -1608; client_x = -1600;
+     * outer_y = 0 + (1040 - 759)/2 = 140; client_y = 140 + 31 = 171 */
+    CHECK(sec.x == -1600 && sec.y == 171);
+
+    return 0;
+}
+
+static int test_screensaver_focus_loss_display_cycle_and_geometry(void)
+{
+    /* Screensaver / display sleep inhibition policy */
+    CHECK(VID_ShouldInhibitScreenSaver(1, true, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(0, true, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, false, false));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, true, true));
+    CHECK(!VID_ShouldInhibitScreenSaver(1, false, true));
+
+    /* Exclusive fullscreen focus-loss minimize policy */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(-1, 1, false)); /* windowed never auto-minimizes */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(1, 1, false));  /* even "always" only applies to exclusive */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(-1, 1, true));   /* auto + single monitor -> minimize */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(-1, 0, true));   /* unknown count treated conservatively as single */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(-1, 2, true));  /* auto + multi-monitor -> stay visible */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(0, 1, true));   /* never */
+    CHECK(!VID_ShouldMinimizeOnFocusLoss(0, 2, true));   /* never */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(1, 1, true));    /* always */
+    CHECK(VID_ShouldMinimizeOnFocusLoss(1, 2, true));    /* always even on multi-monitor */
+
+    /* Monitor cycling helper */
+    CHECK(VID_NextDisplayIndex(0, 0) == 0);
+    CHECK(VID_NextDisplayIndex(0, 1) == 0);
+    CHECK(VID_NextDisplayIndex(0, 3) == 1);
+    CHECK(VID_NextDisplayIndex(1, 3) == 2);
+    CHECK(VID_NextDisplayIndex(2, 3) == 0);
+    CHECK(VID_NextDisplayIndex(-5, 3) == 0);
+    CHECK(VID_NextDisplayIndex(99, 3) == 0);
+
+    /* Window geometry formatting with and without persisted +X+Y */
+    char buf[64];
+    CHECK(VID_FormatWindowGeometry(1280, 720, true, 100, 50, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1280x720+100+50"));
+    CHECK(VID_FormatWindowGeometry(1920, 1080, true, -1600, -40, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1920x1080-1600-40"));
+    CHECK(VID_FormatWindowGeometry(1600, 900, false, 100, 50, buf, sizeof(buf)));
+    CHECK(!strcmp(buf, "1600x900"));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, true, 0, 0, NULL, sizeof(buf)));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, true, 0, 0, buf, 0));
+    CHECK(!VID_FormatWindowGeometry(1280, 720, false, 0, 0, buf, 4)); /* too small */
+    CHECK(!VID_FormatWindowGeometry(0, 720, false, 0, 0, buf, sizeof(buf)));
+
+    return 0;
+}
+
+static int test_hdr_occlusion_and_prev_display(void)
+{
+    /* Reverse monitor cycling helper */
+    CHECK(VID_PrevDisplayIndex(0, 0) == 0);
+    CHECK(VID_PrevDisplayIndex(0, 1) == 0);
+    CHECK(VID_PrevDisplayIndex(0, 3) == 2);
+    CHECK(VID_PrevDisplayIndex(2, 3) == 1);
+    CHECK(VID_PrevDisplayIndex(1, 3) == 0);
+    CHECK(VID_PrevDisplayIndex(-3, 3) == 0);
+    CHECK(VID_PrevDisplayIndex(99, 3) == 0);
+
+    /* HDR Auto / Force / Off policy */
+    CHECK(!VID_ShouldEnableHdrOutput(0, true));
+    CHECK(!VID_ShouldEnableHdrOutput(0, false));
+    CHECK(VID_ShouldEnableHdrOutput(1, false));
+    CHECK(VID_ShouldEnableHdrOutput(1, true));
+    CHECK(!VID_ShouldEnableHdrOutput(2, false)); /* Auto stays SDR on SDR monitor */
+    CHECK(VID_ShouldEnableHdrOutput(2, true));   /* Auto enables HDR on OS-HDR monitor */
+
+    /* HDR Paper-White Auto-Sync (0 = OS slider with [80, 500] safety clamp; fallback 200) */
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 240.0f) == 240.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 40.0f) == 80.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 900.0f) == 500.0f);
+    CHECK(VID_ResolvePaperWhiteNits(0.0f, 0.0f) == 200.0f);
+    CHECK(VID_ResolvePaperWhiteNits(-5.0f, 0.0f) == 200.0f);
+    CHECK(VID_ResolvePaperWhiteNits(180.0f, 320.0f) == 180.0f);
+    CHECK(VID_ResolvePaperWhiteNits(50.0f, 320.0f) == 80.0f);
+    CHECK(VID_ResolvePaperWhiteNits(1200.0f, 320.0f) == 500.0f);
+
+    /* Windowed occlusion throttling (only when fully occluded and NOT focused, or minimized) */
+    CHECK(!VID_ShouldThrottleOccluded(false, false, true));
+    CHECK(!VID_ShouldThrottleOccluded(false, false, false));
+    CHECK(!VID_ShouldThrottleOccluded(true, false, true));   /* focused window never throttled */
+    CHECK(VID_ShouldThrottleOccluded(true, false, false));   /* occluded + unfocused -> throttle */
+    CHECK(VID_ShouldThrottleOccluded(false, true, false));   /* minimized -> throttle */
+
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -269,6 +415,9 @@ int main(void)
     failures += test_sort_displays_primary_first();
     failures += test_fullscreen_policy();
     failures += test_resize_scheduler();
+    failures += test_dpi_centering_and_unfocused_cap();
+    failures += test_screensaver_focus_loss_display_cycle_and_geometry();
+    failures += test_hdr_occlusion_and_prev_display();
 
     if (failures) {
         fprintf(stderr, "window_management_tests: %d failure(s)\n", failures);

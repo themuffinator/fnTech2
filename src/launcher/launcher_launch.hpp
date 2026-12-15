@@ -47,6 +47,13 @@ struct LaunchRequest {
     std::string mod;         // game folder (+set game); empty for none
     std::string map;         // startup map (+map); empty for menu/default
     int skill = -1;          // -1 = default, 0..3 = easy..nightmare (+set skill)
+    int displayMode = -1;    // -1 = default, 0 = windowed, 1 = borderless fullscreen, 2 = exclusive fullscreen (+set vid_fullscreen)
+    int displayIndex = -1;   // -1 = default, 0..15 = target monitor (+set vid_display)
+    int noborder = -1;       // -1 = default, 0 = standard frame, 1 = borderless window (+set r_noborder)
+    std::string renderer;    // "" = default, "opengl" or "vulkan" (+set r_renderer)
+    std::string resolution;  // "" = default, "WxH" windowed size (+set vid_geometry)
+    int centerWindow = -1;   // -1 = default, 0 = remember position, 1 = centered (+set r_centerWindow)
+    int hdr = -1;            // -1 = default, 0 = Off (SDR), 1 = Force HDR, 2 = Auto OS HDR (+set r_hdrDisplay)
     std::string arguments;   // the player's extra command line
 };
 
@@ -65,6 +72,13 @@ EngineBinaries DiscoverEngineBinaries(const std::filesystem::path &launcherDirec
 const char *BinaryArchLabel(fntech2_binary_arch_t arch);
 const char *BinaryArchEngineName(fntech2_binary_arch_t arch);
 const char *SkillDisplayName(int skill);
+const char *DisplayModeName(int mode);
+const char *DisplayBorderName(int noborder);
+const char *DisplayRendererName(const std::string &renderer);
+const char *DisplayCenterName(int centerWindow);
+const char *DisplayHdrName(int hdr);
+bool IsValidRendererOverride(const std::string &renderer);
+bool IsValidDisplayResolution(const std::string &resolution);
 
 class GameProcess {
 public:

@@ -254,6 +254,7 @@ void    RmlBridge_AddOrUpdateServer(void *handle, const char *name, const char *
                                     const char *players, const char *address,
                                     int num_players, int max_players, int ping);
 void    RmlBridge_SyncFromCvars(void *handle);
+void    RmlBridge_RefreshDisplays(void *handle);
 bool    RmlBridge_IsPlayerPreviewActive(void *handle, rml_bridge_rect_t *out_rect,
                                         char *out_model, size_t model_sz,
                                         char *out_skin, size_t skin_sz);

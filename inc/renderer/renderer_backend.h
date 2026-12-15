@@ -102,6 +102,7 @@ typedef struct refexport_s {
     void (*BeginFrame)(void);
     void (*EndFrame)(void);
     void (*ModeChanged)(int width, int height, int flags);
+    void (*OnDisplayTopologyChanged)(void);
     bool (*VideoSync)(void);
 
     void (*ExpireDebugObjects)(void);

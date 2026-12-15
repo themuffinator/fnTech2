@@ -45,6 +45,22 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #if USE_WAYLAND_CURSOR_SHAPE
 #include "cursor-shape-v1.h"
 #endif
+#if USE_WAYLAND_FRACTIONAL_SCALE
+#include "fractional-scale-v1.h"
+#include "viewporter.h"
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+#include "idle-inhibit-unstable-v1.h"
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+#include "tearing-control-v1.h"
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+#include "content-type-v1.h"
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+#include "xdg-activation-v1.h"
+#endif
 
 #include <linux/input-event-codes.h>
 
@@ -90,6 +106,31 @@ static struct {
     struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
     struct wp_cursor_shape_device_v1 *cursor_shape_device;
 #endif
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
+    struct wp_fractional_scale_v1 *fractional_scale;
+    struct wp_viewporter *viewporter;
+    struct wp_viewport *viewport;
+    uint32_t fractional_scale_120;
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    struct zwp_idle_inhibit_manager_v1 *idle_inhibit_manager;
+    struct zwp_idle_inhibitor_v1 *idle_inhibitor;
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    struct wp_tearing_control_manager_v1 *tearing_control_manager;
+    struct wp_tearing_control_v1 *tearing_control;
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    struct wp_content_type_manager_v1 *content_type_manager;
+    struct wp_content_type_v1 *content_type;
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    struct xdg_activation_v1 *xdg_activation;
+    struct xdg_activation_token_v1 *activation_token;
+#endif
+    int preferred_buffer_scale;
+    bool maximized;
     struct wl_data_device_manager *data_device_manager;
     struct wl_data_device *data_device;
     struct wl_data_offer *data_offer;
@@ -142,6 +183,63 @@ static struct {
 
 static const char *proxy_tag = APPLICATION;
 
+static bool wl_using_fractional_scale(void)
+{
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    return wl.viewport != NULL && wl.fractional_scale_120 > 0u;
+#else
+    return false;
+#endif
+}
+
+static float wl_get_scale_float(void)
+{
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl_using_fractional_scale())
+        return VID_NormalizeDpiScale((float)wl.fractional_scale_120 / 120.0f);
+#endif
+    return VID_NormalizeDpiScale((float)(wl.scale_factor > 0 ? wl.scale_factor : 1));
+}
+
+static void wl_get_buffer_size(int *out_w, int *out_h)
+{
+    int w = wl.width;
+    int h = wl.height;
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl_using_fractional_scale()) {
+        w = (int)(((int64_t)wl.width * (int64_t)wl.fractional_scale_120 + 60) / 120);
+        h = (int)(((int64_t)wl.height * (int64_t)wl.fractional_scale_120 + 60) / 120);
+    } else
+#endif
+    {
+        int s = wl.scale_factor > 0 ? wl.scale_factor : 1;
+        w = wl.width * s;
+        h = wl.height * s;
+    }
+    if (out_w)
+        *out_w = w;
+    if (out_h)
+        *out_h = h;
+}
+
+static void wl_apply_surface_scale(void)
+{
+    if (!wl.surface)
+        return;
+
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl_using_fractional_scale()) {
+        wl_surface_set_buffer_scale(wl.surface, 1);
+        if (wl.width > 0 && wl.height > 0)
+            wp_viewport_set_destination(wl.viewport, wl.width, wl.height);
+        return;
+    }
+    if (wl.viewport)
+        wp_viewport_set_destination(wl.viewport, -1, -1);
+#endif
+    wl_surface_set_buffer_scale(wl.surface, wl.scale_factor > 0 ? wl.scale_factor : 1);
+}
+
 
 /*
 ===============================================================================
@@ -189,11 +287,12 @@ static void pointer_dispatch_absolute(wl_fixed_t sx, wl_fixed_t sy)
     if (!IN_GetPointerMode().report_absolute)
         return;
 
-    int host_w = wl.width * wl.scale_factor;
-    int host_h = wl.height * wl.scale_factor;
+    int host_w = 0, host_h = 0;
+    wl_get_buffer_size(&host_w, &host_h);
+    float scale = wl_get_scale_float();
     in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
-        wl_fixed_to_int(sx * wl.scale_factor),
-        wl_fixed_to_int(sy * wl.scale_factor),
+        Q_rint(wl_fixed_to_double(sx) * scale),
+        Q_rint(wl_fixed_to_double(sy) * scale),
         host_w, host_h,
         r_config.width, r_config.height);
     UI_MouseEvent(pos.x, pos.y);
@@ -478,10 +577,12 @@ static void reload_cursor(void)
 
 static void mode_changed(void)
 {
-    int width = wl.width * wl.scale_factor;
-    int height = wl.height * wl.scale_factor;
+    int width = 0, height = 0;
+    wl_get_buffer_size(&width, &height);
     if (width < 4 || height < 4)
         return;
+
+    wl_apply_surface_scale();
 
     if (wl.egl_window)
         wl_egl_window_resize(wl.egl_window, width, height, 0, 0);
@@ -496,10 +597,12 @@ static void mode_changed(void)
 
 static void schedule_mode_changed(void)
 {
-    int width = wl.width * wl.scale_factor;
-    int height = wl.height * wl.scale_factor;
+    int width = 0, height = 0;
+    wl_get_buffer_size(&width, &height);
     if (width < 4 || height < 4)
         return;
+
+    wl_apply_surface_scale();
 
     if (wl.egl_window)
         wl_egl_window_resize(wl.egl_window, width, height, 0, 0);
@@ -512,20 +615,58 @@ static void schedule_mode_changed(void)
 
 static void update_scale(void)
 {
+    if (wl_using_fractional_scale()) {
+        wl_apply_surface_scale();
+        wl_surface_commit(wl.surface);
+        return;
+    }
+
+    if (wl.preferred_buffer_scale > 0)
+        return;
+
     struct output *output;
     int scale = 1;
 
     wl_list_for_each(output, &wl.surface_outputs, surf)
         scale = max(scale, output->scale);
 
-    wl_surface_set_buffer_scale(wl.surface, scale);
+    int prev_scale = wl.scale_factor;
+    wl.scale_factor = scale;
+    wl_apply_surface_scale();
     wl_surface_commit(wl.surface);
-    if (wl.scale_factor != scale) {
-        wl.scale_factor = scale;
+    if (prev_scale != scale) {
         reload_cursor();
         mode_changed();
     }
 }
+
+#if USE_WAYLAND_FRACTIONAL_SCALE
+static void fractional_scale_handle_preferred(void *data,
+                                              struct wp_fractional_scale_v1 *fs,
+                                              uint32_t scale_120)
+{
+    (void)data;
+    (void)fs;
+    if (scale_120 == 0u)
+        return;
+    if (wl.fractional_scale_120 != scale_120) {
+        wl.fractional_scale_120 = scale_120;
+        int rounded = VID_RoundDpiScale((float)scale_120 / 120.0f);
+        if (wl.scale_factor != rounded) {
+            wl.scale_factor = rounded;
+            reload_cursor();
+        }
+        wl_apply_surface_scale();
+        if (wl.surface)
+            wl_surface_commit(wl.surface);
+        mode_changed();
+    }
+}
+
+static const struct wp_fractional_scale_v1_listener fractional_scale_listener = {
+    .preferred_scale = fractional_scale_handle_preferred,
+};
+#endif
 
 static void surface_handle_enter(void *data, struct wl_surface *wl_surface,
                                  struct wl_output *wl_output)
@@ -560,9 +701,45 @@ static void surface_handle_leave(void *data, struct wl_surface *wl_surface,
     update_scale();
 }
 
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+static void surface_handle_preferred_buffer_scale(void *data,
+                                                  struct wl_surface *wl_surface,
+                                                  int32_t factor)
+{
+    (void)data;
+    (void)wl_surface;
+    if (factor < 1)
+        return;
+    wl.preferred_buffer_scale = factor;
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl.fractional_scale_120 > 0u)
+        return;
+#endif
+    if (wl.scale_factor != factor) {
+        wl.scale_factor = factor;
+        wl_apply_surface_scale();
+        reload_cursor();
+        mode_changed();
+    }
+}
+
+static void surface_handle_preferred_buffer_transform(void *data,
+                                                      struct wl_surface *wl_surface,
+                                                      uint32_t transform)
+{
+    (void)data;
+    (void)wl_surface;
+    (void)transform;
+}
+#endif
+
 static const struct wl_surface_listener surface_listener = {
-    surface_handle_enter,
-    surface_handle_leave,
+    .enter = surface_handle_enter,
+    .leave = surface_handle_leave,
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+    .preferred_buffer_scale = surface_handle_preferred_buffer_scale,
+    .preferred_buffer_transform = surface_handle_preferred_buffer_transform,
+#endif
 };
 
 
@@ -613,6 +790,9 @@ static void frame_configure(struct libdecor_frame *frame,
     libdecor_state_free(state);
 
     wl.configured = true;
+    wl.maximized = maximized;
+    if (!(wl.flags & QVF_FULLSCREEN))
+        VID_SyncMaximizedState(maximized);
 
     if (libdecor_frame_is_floating(wl.frame) && !maximized && !(wl.flags & QVF_FULLSCREEN))
         Cvar_SetByVar(vid_geometry, va("%dx%d", width, height), FROM_CODE);
@@ -719,7 +899,12 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
                             uint32_t name, const char *interface, uint32_t version)
 {
     if (!strcmp(interface, wl_compositor_interface.name)) {
-        wl.compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, 3);
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+        uint32_t bind_ver = version >= 6 ? 6 : (version >= 3 ? version : 3);
+#else
+        uint32_t bind_ver = 3;
+#endif
+        wl.compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, bind_ver);
         return;
     }
 
@@ -771,6 +956,40 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
 #if USE_WAYLAND_CURSOR_SHAPE
     if (!strcmp(interface, wp_cursor_shape_manager_v1_interface.name)) {
         wl.cursor_shape_manager = wl_registry_bind(wl_registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (!strcmp(interface, wp_fractional_scale_manager_v1_interface.name)) {
+        wl.fractional_scale_manager = wl_registry_bind(wl_registry, name, &wp_fractional_scale_manager_v1_interface, 1);
+        return;
+    }
+    if (!strcmp(interface, wp_viewporter_interface.name)) {
+        wl.viewporter = wl_registry_bind(wl_registry, name, &wp_viewporter_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    if (!strcmp(interface, zwp_idle_inhibit_manager_v1_interface.name)) {
+        wl.idle_inhibit_manager = wl_registry_bind(wl_registry, name, &zwp_idle_inhibit_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    if (!strcmp(interface, wp_tearing_control_manager_v1_interface.name)) {
+        wl.tearing_control_manager = wl_registry_bind(wl_registry, name, &wp_tearing_control_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    if (!strcmp(interface, wp_content_type_manager_v1_interface.name)) {
+        wl.content_type_manager = wl_registry_bind(wl_registry, name, &wp_content_type_manager_v1_interface, 1);
+        return;
+    }
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    if (!strcmp(interface, xdg_activation_v1_interface.name)) {
+        wl.xdg_activation = wl_registry_bind(wl_registry, name, &xdg_activation_v1_interface, 1);
         return;
     }
 #endif
@@ -843,6 +1062,28 @@ static void shutdown(void)
     DESTROY(wl.rel_pointer_manager, zwp_relative_pointer_manager_v1_destroy);
     DESTROY(wl.locked_pointer, zwp_locked_pointer_v1_destroy);
     DESTROY(wl.pointer_constraints, zwp_pointer_constraints_v1_destroy);
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    DESTROY(wl.fractional_scale, wp_fractional_scale_v1_destroy);
+    DESTROY(wl.fractional_scale_manager, wp_fractional_scale_manager_v1_destroy);
+    DESTROY(wl.viewport, wp_viewport_destroy);
+    DESTROY(wl.viewporter, wp_viewporter_destroy);
+#endif
+#if USE_WAYLAND_IDLE_INHIBIT
+    DESTROY(wl.idle_inhibitor, zwp_idle_inhibitor_v1_destroy);
+    DESTROY(wl.idle_inhibit_manager, zwp_idle_inhibit_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    DESTROY(wl.tearing_control, wp_tearing_control_v1_destroy);
+    DESTROY(wl.tearing_control_manager, wp_tearing_control_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    DESTROY(wl.content_type, wp_content_type_v1_destroy);
+    DESTROY(wl.content_type_manager, wp_content_type_manager_v1_destroy);
+#endif
+#if USE_WAYLAND_XDG_ACTIVATION
+    DESTROY(wl.activation_token, xdg_activation_token_v1_destroy);
+    DESTROY(wl.xdg_activation, xdg_activation_v1_destroy);
+#endif
     DESTROY(wl.surface, wl_surface_destroy);
     DESTROY(wl.cursor_surface, wl_surface_destroy);
     DESTROY(wl.compositor, wl_compositor_destroy);
@@ -958,7 +1199,32 @@ static bool init(void)
 
     CHECK_ERR(wl.surface = wl_compositor_create_surface(wl.compositor), "wl_compositor_create_surface");
     wl_surface_add_listener(wl.surface, &surface_listener, NULL);
-    wl_surface_set_buffer_scale(wl.surface, wl.scale_factor);
+#if USE_WAYLAND_FRACTIONAL_SCALE
+    if (wl.fractional_scale_manager && wl.viewporter) {
+        wl.viewport = wp_viewporter_get_viewport(wl.viewporter, wl.surface);
+        wl.fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(
+            wl.fractional_scale_manager, wl.surface);
+        if (wl.fractional_scale) {
+            wp_fractional_scale_v1_add_listener(wl.fractional_scale, &fractional_scale_listener, NULL);
+        }
+    }
+#endif
+#if USE_WAYLAND_TEARING_CONTROL
+    if (wl.tearing_control_manager) {
+        wl.tearing_control = wp_tearing_control_manager_v1_get_tearing_control(
+            wl.tearing_control_manager, wl.surface);
+    }
+#endif
+#if USE_WAYLAND_CONTENT_TYPE
+    if (wl.content_type_manager) {
+        wl.content_type = wp_content_type_manager_v1_get_surface_content_type(
+            wl.content_type_manager, wl.surface);
+        if (wl.content_type) {
+            wp_content_type_v1_set_content_type(wl.content_type, WP_CONTENT_TYPE_V1_TYPE_GAME);
+        }
+    }
+#endif
+    wl_apply_surface_scale();
 
     CHECK_UNK(wl.libdecor = libdecor_new(wl.display, &libdecor_interface), "libdecor_new");
     CHECK_UNK(wl.frame = libdecor_decorate(wl.libdecor, wl.surface, &frame_interface, NULL), "libdecor_decorate");
@@ -977,7 +1243,9 @@ static bool init(void)
         if (egl_major == 1 && egl_minor < 5)
             ctx_attr[0] = EGL_NONE;
 
-        CHECK_ERR(wl.egl_window = wl_egl_window_create(wl.surface, wl.width * wl.scale_factor, wl.height * wl.scale_factor), "wl_egl_window_create");
+        int init_w = 0, init_h = 0;
+        wl_get_buffer_size(&init_w, &init_h);
+        CHECK_ERR(wl.egl_window = wl_egl_window_create(wl.surface, init_w, init_h), "wl_egl_window_create");
         CHECK_EGL(wl.egl_surface = eglCreateWindowSurface(wl.egl_display, config, wl.egl_window, NULL), "eglCreateWindowSurface");
         CHECK_EGL(wl.egl_context = eglCreateContext(wl.egl_display, config, EGL_NO_CONTEXT, ctx_attr), "eglCreateContext");
         CHECK_EGL(eglMakeCurrent(wl.egl_display, wl.egl_surface, wl.egl_surface, wl.egl_context), "eglMakeCurrent");
@@ -1013,8 +1281,39 @@ fail:
     return false;
 }
 
+static void set_screensaver_inhibit(bool inhibit)
+{
+#if USE_WAYLAND_IDLE_INHIBIT
+    if (!wl.display || !wl.surface || !wl.idle_inhibit_manager)
+        return;
+
+    if (inhibit) {
+        if (!wl.idle_inhibitor) {
+            wl.idle_inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(
+                wl.idle_inhibit_manager, wl.surface);
+            wl_display_flush(wl.display);
+        }
+    } else if (wl.idle_inhibitor) {
+        zwp_idle_inhibitor_v1_destroy(wl.idle_inhibitor);
+        wl.idle_inhibitor = NULL;
+        wl_display_flush(wl.display);
+    }
+#else
+    (void)inhibit;
+#endif
+}
+
 static void swap_interval(int val)
 {
+#if USE_WAYLAND_TEARING_CONTROL
+    if (wl.tearing_control) {
+        wp_tearing_control_v1_set_presentation_hint(
+            wl.tearing_control,
+            val == 0 ? WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC
+                     : WP_TEARING_CONTROL_V1_PRESENTATION_HINT_VSYNC);
+    }
+#endif
+
     if (!wl.egl_display || !wl.egl_context)
         return;
 
@@ -1124,7 +1423,12 @@ static char *get_mode_list(void)
 
 static int get_dpi_scale(void)
 {
-    return wl.scale_factor;
+    return VID_RoundDpiScale(wl_get_scale_float());
+}
+
+static float get_dpi_scale_float(void)
+{
+    return wl_get_scale_float();
 }
 
 static void pump_events(void)
@@ -1182,11 +1486,13 @@ static void handle_relative_motion(void *data, struct zwp_relative_pointer_v1 *z
                                    wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel)
 {
     if (IN_GetPointerMode().report_absolute) {
-        wl.abs_mouse_x = Q_clip(wl.abs_mouse_x + dx, 0, wl_fixed_from_int(wl.width * wl.scale_factor) - 1);
-        wl.abs_mouse_y = Q_clip(wl.abs_mouse_y + dy, 0, wl_fixed_from_int(wl.height * wl.scale_factor) - 1);
+        int host_w = 0, host_h = 0;
+        wl_get_buffer_size(&host_w, &host_h);
+        wl.abs_mouse_x = Q_clip(wl.abs_mouse_x + dx, 0, wl_fixed_from_int(host_w) - 1);
+        wl.abs_mouse_y = Q_clip(wl.abs_mouse_y + dy, 0, wl_fixed_from_int(host_h) - 1);
         in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
             wl_fixed_to_int(wl.abs_mouse_x), wl_fixed_to_int(wl.abs_mouse_y),
-            wl.width * wl.scale_factor, wl.height * wl.scale_factor,
+            host_w, host_h,
             r_config.width, r_config.height);
         UI_MouseEvent(pos.x, pos.y);
         return;
@@ -1537,6 +1843,64 @@ ENTRY POINT
 ===============================================================================
 */
 
+#if USE_WAYLAND_XDG_ACTIVATION
+static void activation_token_done(void *data,
+                                  struct xdg_activation_token_v1 *token,
+                                  const char *token_str)
+{
+    (void)data;
+    if (wl.xdg_activation && wl.surface && token_str && token_str[0]) {
+        xdg_activation_v1_activate(wl.xdg_activation, token_str, wl.surface);
+        wl_display_flush(wl.display);
+    }
+    if (wl.activation_token == token)
+        wl.activation_token = NULL;
+    xdg_activation_token_v1_destroy(token);
+}
+
+static const struct xdg_activation_token_v1_listener activation_token_listener = {
+    .done = activation_token_done,
+};
+#endif
+
+static void flash_window(bool urgent)
+{
+    (void)urgent;
+#if USE_WAYLAND_XDG_ACTIVATION
+    if (!wl.display || !wl.surface || !wl.xdg_activation)
+        return;
+    if (wl.activation_token) {
+        xdg_activation_token_v1_destroy(wl.activation_token);
+        wl.activation_token = NULL;
+    }
+    wl.activation_token = xdg_activation_v1_get_activation_token(wl.xdg_activation);
+    if (!wl.activation_token)
+        return;
+    xdg_activation_token_v1_add_listener(wl.activation_token, &activation_token_listener, NULL);
+    xdg_activation_token_v1_set_app_id(wl.activation_token, APPLICATION);
+    xdg_activation_token_v1_set_surface(wl.activation_token, wl.surface);
+    xdg_activation_token_v1_commit(wl.activation_token);
+    wl_display_flush(wl.display);
+#endif
+}
+
+static void set_maximized(bool maximized)
+{
+    if (!wl.frame || (wl.flags & QVF_FULLSCREEN))
+        return;
+    if (maximized)
+        libdecor_frame_set_maximized(wl.frame);
+    else
+        libdecor_frame_unset_maximized(wl.frame);
+    wl.maximized = maximized;
+    VID_SyncMaximizedState(maximized);
+}
+
+static bool is_maximized(void)
+{
+    return wl.maximized && !(wl.flags & QVF_FULLSCREEN);
+}
+
 static bool probe(void)
 {
     struct wl_display *dpy = wl_display_connect(NULL);
@@ -1563,7 +1927,12 @@ const vid_driver_t vid_wayland = {
     .get_mode_list = get_mode_list,
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
+    .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
+    .set_screensaver_inhibit = set_screensaver_inhibit,
+    .flash_window = flash_window,
+    .set_maximized = set_maximized,
+    .is_maximized = is_maximized,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

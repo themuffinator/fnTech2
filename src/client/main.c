@@ -48,6 +48,7 @@ cvar_t  *cl_gun_y;
 cvar_t  *cl_gun_z;
 cvar_t  *cl_warn_on_fps_rounding;
 cvar_t  *cl_maxfps;
+cvar_t  *cl_maxfps_unfocused;
 cvar_t  *cl_async;
 cvar_t  *r_maxfps;
 cvar_t  *cl_autopause;
@@ -824,6 +825,7 @@ void CL_ClearState(void)
         cls.state = ca_connected;
         CL_CheckForPause();
         CL_UpdateFrameTimes();
+        VID_UpdatePowerAndFocusPolicies();
     }
 
     // unprotect game cvar
@@ -3149,6 +3151,8 @@ static void CL_InitLocal(void)
     cl_warn_on_fps_rounding = Cvar_Get("cl_warn_on_fps_rounding", "1", 0);
     cl_maxfps = Cvar_Get("cl_maxfps", "62", 0);
     cl_maxfps->changed = cl_sync_changed;
+    cl_maxfps_unfocused = Cvar_Get("cl_maxfps_unfocused", "60", CVAR_ARCHIVE);
+    cl_maxfps_unfocused->changed = cl_sync_changed;
     cl_async = Cvar_Get("cl_async", "1", 0);
     cl_async->changed = cl_sync_changed;
     r_maxfps = Cvar_Get("r_maxfps", "0", CVAR_ARCHIVE);
@@ -3352,6 +3356,7 @@ void CL_Activate(active_t active)
         S_Activate();
         CL_CheckForPause();
         CL_UpdateFrameTimes();
+        VID_UpdatePowerAndFocusPolicies();
     }
 }
 
@@ -3790,16 +3795,36 @@ void CL_UpdateFrameTimes(void)
     if (com_timedemo->integer) {
         // timedemo just runs at full speed
         sync_mode = SYNC_TIMEDEMO;
-    } else if (cls.active == ACT_MINIMIZED && !Com_IsHeadless()) {
-        // run at 10 fps if minimized
+    } else if ((cls.active == ACT_MINIMIZED ||
+                VID_ShouldThrottleOccluded(VID_IsWindowOccluded(), false,
+                                           cls.active == ACT_ACTIVATED)) &&
+               !Com_IsHeadless()) {
+        // run at 10 fps if minimized or fully occluded while unfocused
         main_msec = fps_to_msec(10);
         main_usec = fps_to_usec(10);
         sync_mode = SYNC_SLEEP_10;
     } else if (cls.active == ACT_RESTORED || cls.state != ca_active) {
-        // run at 60 fps if not active
-        main_msec = fps_to_msec(60);
-        main_usec = fps_to_usec(60);
-        sync_mode = SYNC_SLEEP_60;
+        int cap = VID_ComputeUnfocusedFpsCap(
+            cl_maxfps_unfocused ? cl_maxfps_unfocused->integer : 60,
+            cls.state == ca_active);
+        if (cap > 0) {
+            main_msec = fps_to_msec(cap);
+            main_usec = fps_to_usec(cap);
+            sync_mode = SYNC_SLEEP_60;
+        } else if (cl_async->integer > 0) {
+            phys_msec = fps_to_clamped_msec(cl_maxfps, MIN_PHYS_HZ, MAX_PHYS_HZ, &cl_maxfps_modified);
+            phys_usec = (uint64_t)phys_msec * 1000ULL;
+            if (cl_async->integer > 1 && r_config.flags & QVF_VIDEOSYNC) {
+                sync_mode = ASYNC_VIDEO;
+            } else {
+                ref_usec = fps_to_clamped_usec(r_maxfps, MIN_REF_HZ, MAX_REF_HZ, &r_maxfps_modified);
+                sync_mode = ASYNC_FULL;
+            }
+        } else {
+            main_msec = fps_to_clamped_msec(cl_maxfps, MIN_PHYS_HZ, MAX_PHYS_HZ, &cl_maxfps_modified);
+            main_usec = (uint64_t)main_msec * 1000ULL;
+            sync_mode = SYNC_MAXFPS;
+        }
     } else if (cl_async->integer > 0) {
         // run physics and refresh separately
         phys_msec = fps_to_clamped_msec(cl_maxfps, MIN_PHYS_HZ, MAX_PHYS_HZ, &cl_maxfps_modified);

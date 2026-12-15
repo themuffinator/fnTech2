@@ -811,6 +811,59 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     // Windows CRT argument quoting doubles trailing backslashes before closing quote.
     CHECK(JoinCommandLine({ "C:\\My Games\\" }) == "\"C:\\My Games\\\\\"");
 
+    // Per-game display overrides: target monitor, display mode, borderless windowed, renderer, resolution, centering, HDR (CORE-06/07/08).
+    req.skill = 2;
+    req.displayIndex = 1;
+    req.displayMode = 0;
+    req.noborder = 1;
+    req.renderer = "vulkan";
+    req.resolution = "1920x1080";
+    req.centerWindow = 1;
+    req.hdr = 2;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +set vid_display 1 +set vid_fullscreen 0 +set r_noborder 1 +set r_renderer vulkan +set vid_geometry 1920x1080 +set r_centerWindow 1 +set r_hdrDisplay 2 +map xswamp");
+
+    // Borderless fullscreen keeps r_renderer and r_hdrDisplay while omitting windowed-only flags (r_noborder, vid_geometry, r_centerWindow).
+    req.displayMode = 1;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +set vid_display 1 +set vid_fullscreen 1 +set r_renderer vulkan +set r_hdrDisplay 2 +map xswamp");
+
+    // Reject out-of-range or malformed display overrides.
+    req.displayMode = 5;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.displayMode = 0;
+    req.displayIndex = 99;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.displayIndex = 0;
+    req.noborder = 3;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.noborder = -1;
+    req.renderer = "direct3d12";
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.renderer = "opengl";
+    req.resolution = "1920x1080+0+0";
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.resolution = "100x100";
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.resolution = "2560x1440";
+    req.centerWindow = 2;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.centerWindow = 0;
+    req.hdr = 3;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.hdr = -2;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.hdr = 0;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(std::string(DisplayHdrName(-1)) == "Engine default");
+    CHECK(std::string(DisplayHdrName(0)) == "Off (SDR)");
+    CHECK(std::string(DisplayHdrName(1)) == "Force HDR");
+    CHECK(std::string(DisplayHdrName(2)) == "Auto (OS HDR)");
+    CHECK(IsValidRendererOverride("opengl") && IsValidRendererOverride("vulkan") && !IsValidRendererOverride("software"));
+    CHECK(IsValidDisplayResolution("1920x1080") && !IsValidDisplayResolution("bad"));
+
     Settings s;
     s.theme = Theme::Dark;
     s.afterLaunch = AfterLaunch::Minimize;
@@ -818,6 +871,25 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     s.installations["q2|q2"].mod = "xatrix";
     s.installations["q2|q2"].map = "xswamp";
     s.installations["q2|q2"].skill = 2;
+    s.installations["q2|q2"].displayMode = 0;
+    s.installations["q2|q2"].displayIndex = 1;
+    s.installations["q2|q2"].noborder = 1;
+    s.installations["q2|q2"].renderer = "vulkan";
+    s.installations["q2|q2"].resolution = "1920x1080";
+    s.installations["q2|q2"].centerWindow = 1;
+    s.installations["q2|q2"].hdr = 2;
+    SaveCurrentModPreset(s.installations["q2|q2"]);
+    SwitchModPreset(s.installations["q2|q2"], "rogue");
+    s.installations["q2|q2"].displayMode = 1;
+    s.installations["q2|q2"].displayIndex = 0;
+    s.installations["q2|q2"].renderer = "opengl";
+    s.installations["q2|q2"].resolution.clear();
+    s.installations["q2|q2"].centerWindow = 0;
+    s.installations["q2|q2"].hdr = 0;
+    SaveCurrentModPreset(s.installations["q2|q2"]);
+    SwitchModPreset(s.installations["q2|q2"], "xatrix");
+    CHECK(s.installations["q2|q2"].displayMode == 0 && s.installations["q2|q2"].displayIndex == 1 && s.installations["q2|q2"].noborder == 1);
+    CHECK(s.installations["q2|q2"].renderer == "vulkan" && s.installations["q2|q2"].resolution == "1920x1080" && s.installations["q2|q2"].centerWindow == 1 && s.installations["q2|q2"].hdr == 2);
     const stdfs::path cfg = scratch / "launcher.json";
     CHECK(SaveSettings(cfg, s, &error));
     Settings loaded;
@@ -827,6 +899,16 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     CHECK(loaded.installations["q2|q2"].mod == "xatrix");
     CHECK(loaded.installations["q2|q2"].map == "xswamp");
     CHECK(loaded.installations["q2|q2"].skill == 2);
+    CHECK(loaded.installations["q2|q2"].displayMode == 0);
+    CHECK(loaded.installations["q2|q2"].displayIndex == 1);
+    CHECK(loaded.installations["q2|q2"].noborder == 1);
+    CHECK(loaded.installations["q2|q2"].renderer == "vulkan");
+    CHECK(loaded.installations["q2|q2"].resolution == "1920x1080");
+    CHECK(loaded.installations["q2|q2"].centerWindow == 1);
+    CHECK(loaded.installations["q2|q2"].hdr == 2);
+    SwitchModPreset(loaded.installations["q2|q2"], "rogue");
+    CHECK(loaded.installations["q2|q2"].displayMode == 1 && loaded.installations["q2|q2"].displayIndex == 0);
+    CHECK(loaded.installations["q2|q2"].renderer == "opengl" && loaded.installations["q2|q2"].resolution.empty() && loaded.installations["q2|q2"].centerWindow == 0 && loaded.installations["q2|q2"].hdr == 0);
 
     WriteText(cfg, "{ broken");
     CHECK(!LoadSettings(cfg, loaded, &error) && !error.empty());

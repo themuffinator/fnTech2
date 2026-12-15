@@ -82,11 +82,9 @@ static modern_player_preview_t g_preview;
 
 static float Host_DpiScale(void)
 {
-    if (vid && vid->get_dpi_scale) {
-        int s = vid->get_dpi_scale();
-        if (s >= 1 && s <= 8)
-            return (float)s;
-    }
+    float s = VID_GetDpiScaleFloat();
+    if (s >= 1.0f && s <= 8.0f)
+        return s;
     return 1.0f;
 }
 
@@ -532,13 +530,22 @@ static void Host_EnumDisplays(void (*sink)(int index, const char *label, void *c
         char label[128];
         int w = displays[i].width;
         int h = displays[i].height;
+        int hz = displays[i].refresh_rate;
         const char *name = displays[i].name[0] ? displays[i].name : "Display";
-        if (w > 0 && h > 0) {
-            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d)%s",
-                       i + 1, name, w, h, displays[i].primary ? " [Primary]" : "");
+        if (strncmp(name, "\\\\.\\", 4) == 0 && name[4]) {
+            name += 4;
+        }
+        const char *hdr = displays[i].hdr_enabled ? " [HDR]" : "";
+        const char *pri = displays[i].primary ? " [Primary]" : "";
+        if (w > 0 && h > 0 && hz > 0) {
+            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d@%dHz)%s%s",
+                       i + 1, name, w, h, hz, hdr, pri);
+        } else if (w > 0 && h > 0) {
+            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d)%s%s",
+                       i + 1, name, w, h, hdr, pri);
         } else {
-            Q_snprintf(label, sizeof(label), "%d: %s%s",
-                       i + 1, name, displays[i].primary ? " [Primary]" : "");
+            Q_snprintf(label, sizeof(label), "%d: %s%s%s",
+                       i + 1, name, hdr, pri);
         }
         sink(i, label, ctx);
     }
@@ -1436,6 +1443,13 @@ void UI_Modern_ModeChanged(void)
 {
     if (g_rml && r_config.width > 0 && r_config.height > 0) {
         RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
+    }
+}
+
+void UI_Modern_OnDisplaysChanged(void)
+{
+    if (g_rml) {
+        RmlBridge_RefreshDisplays(g_rml);
     }
 }
 

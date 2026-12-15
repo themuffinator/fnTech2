@@ -48,6 +48,112 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define XA(x)   XInternAtom(x11.dpy, #x, False)
 #define XAs(x)  XGetAtomName(x11.dpy, x)
 
+/* Dynamic XRandR 1.2/1.3/1.5 ABI declarations (loaded via dlopen("libXrandr.so.2")
+ * so builds without libXrandr development headers still compile cleanly). */
+typedef XID x11_rr_output_t;
+typedef XID x11_rr_crtc_t;
+typedef XID x11_rr_mode_t;
+typedef unsigned short x11_rr_rotation_t;
+typedef unsigned short x11_rr_connection_t;
+typedef unsigned short x11_rr_subpixel_t;
+typedef unsigned long x11_rr_mode_flags_t;
+
+#define X11_RR_SCREEN_CHANGE_NOTIFY_MASK  (1L << 0)
+#define X11_RR_OUTPUT_CHANGE_NOTIFY_MASK  (1L << 2)
+#define X11_RR_SCREEN_CHANGE_NOTIFY       0
+#define X11_RR_NOTIFY                     1
+#define X11_RR_ROTATE_90                  2
+#define X11_RR_ROTATE_270                 8
+#define X11_RR_SET_CONFIG_SUCCESS         0
+#define X11_RR_INTERLACE                  0x00000010UL
+#define X11_RR_DOUBLESCAN                 0x00000020UL
+
+typedef struct {
+    x11_rr_mode_t       id;
+    unsigned int        width;
+    unsigned int        height;
+    unsigned long       dotClock;
+    unsigned int        hSyncStart;
+    unsigned int        hSyncEnd;
+    unsigned int        hTotal;
+    unsigned int        hSkew;
+    unsigned int        vSyncStart;
+    unsigned int        vSyncEnd;
+    unsigned int        vTotal;
+    char                *name;
+    unsigned int        nameLength;
+    x11_rr_mode_flags_t modeFlags;
+} x11_rr_mode_info_t;
+
+typedef struct {
+    Time                timestamp;
+    Time                configTimestamp;
+    int                 ncrtc;
+    x11_rr_crtc_t       *crtcs;
+    int                 noutput;
+    x11_rr_output_t     *outputs;
+    int                 nmode;
+    x11_rr_mode_info_t  *modes;
+} x11_rr_screen_resources_t;
+
+typedef struct {
+    Time                timestamp;
+    x11_rr_crtc_t       crtc;
+    char                *name;
+    int                 nameLen;
+    unsigned long       mm_width;
+    unsigned long       mm_height;
+    x11_rr_connection_t connection;
+    x11_rr_subpixel_t   subpixel_order;
+    int                 ncrtc;
+    x11_rr_crtc_t       *crtcs;
+    int                 nclone;
+    x11_rr_output_t     *clones;
+    int                 nmode;
+    int                 npreferred;
+    x11_rr_mode_t       *modes;
+} x11_rr_output_info_t;
+
+typedef struct {
+    Time                timestamp;
+    int                 x, y;
+    unsigned int        width, height;
+    x11_rr_mode_t       mode;
+    x11_rr_rotation_t   rotation;
+    int                 noutput;
+    x11_rr_output_t     *outputs;
+    x11_rr_rotation_t   rotations;
+    int                 npossible;
+    x11_rr_output_t     *possible;
+} x11_rr_crtc_info_t;
+
+typedef struct {
+    Atom    name;
+    Bool    primary;
+    Bool    automatic;
+    int     noutput;
+    int     x, y;
+    int     width, height;
+    int     mwidth, mheight;
+    XID     *outputs;
+} x11_rr_monitor_info_t;
+
+typedef Bool (*pfnXRRQueryExtension)(Display *, int *, int *);
+typedef void (*pfnXRRSelectInput)(Display *, Window, int);
+typedef int  (*pfnXRRUpdateConfiguration)(XEvent *);
+typedef x11_rr_monitor_info_t *(*pfnXRRGetMonitors)(Display *, Window, Bool, int *);
+typedef void (*pfnXRRFreeMonitors)(x11_rr_monitor_info_t *);
+typedef x11_rr_screen_resources_t *(*pfnXRRGetScreenResources)(Display *, Window);
+typedef void (*pfnXRRFreeScreenResources)(x11_rr_screen_resources_t *);
+typedef x11_rr_output_info_t *(*pfnXRRGetOutputInfo)(Display *, x11_rr_screen_resources_t *, x11_rr_output_t);
+typedef void (*pfnXRRFreeOutputInfo)(x11_rr_output_info_t *);
+typedef x11_rr_crtc_info_t *(*pfnXRRGetCrtcInfo)(Display *, x11_rr_screen_resources_t *, x11_rr_crtc_t);
+typedef void (*pfnXRRFreeCrtcInfo)(x11_rr_crtc_info_t *);
+typedef Status (*pfnXRRSetCrtcConfig)(Display *, x11_rr_screen_resources_t *, x11_rr_crtc_t,
+                                      Time, int, int, x11_rr_mode_t, x11_rr_rotation_t,
+                                      x11_rr_output_t *, int);
+typedef void (*pfnXScreenSaverSuspend)(Display *, Bool);
+
 static struct {
     Display     *dpy;
     int         screen;
@@ -62,14 +168,51 @@ static struct {
     bool        evdev;
     char        *clipboard_data;
     int         dpi_scale;
+    float       dpi_scale_f;
 
     void        *xrandr_lib;
     bool        xrandr_probed;
+    void        *xss_lib;
+    bool        xss_probed;
+    pfnXScreenSaverSuspend XScreenSaverSuspend;
+    bool        screensaver_inhibited;
+    unsigned    last_screensaver_reset_ms;
+
+    struct {
+        bool                        available;
+        int                         event_base;
+        int                         error_base;
+        bool                        internal_mode_change;
+        bool                        active_mode_switch;
+        bool                        exclusive_suspended;
+        x11_rr_crtc_t               saved_crtc;
+        x11_rr_mode_t               saved_mode;
+        x11_rr_rotation_t           saved_rotation;
+        int                         saved_x, saved_y;
+        int                         saved_width, saved_height;
+        int                         saved_refresh;
+        int                         saved_noutputs;
+        x11_rr_output_t             saved_outputs[16];
+        pfnXRRQueryExtension        QueryExtension;
+        pfnXRRSelectInput           SelectInput;
+        pfnXRRUpdateConfiguration   UpdateConfiguration;
+        pfnXRRGetMonitors           GetMonitors;
+        pfnXRRFreeMonitors          FreeMonitors;
+        pfnXRRGetScreenResources    GetScreenResourcesCurrent;
+        pfnXRRGetScreenResources    GetScreenResources;
+        pfnXRRFreeScreenResources   FreeScreenResources;
+        pfnXRRGetOutputInfo         GetOutputInfo;
+        pfnXRRFreeOutputInfo        FreeOutputInfo;
+        pfnXRRGetCrtcInfo           GetCrtcInfo;
+        pfnXRRFreeCrtcInfo          FreeCrtcInfo;
+        pfnXRRSetCrtcConfig         SetCrtcConfig;
+    } rr;
 
     struct {
         Atom    delete;
         Atom    wm_state;
         Atom    fs;
+        Atom    fs_monitors;
         Atom    hidden;
         Atom    max_horz;
         Atom    max_vert;
@@ -77,6 +220,9 @@ static struct {
         Atom    workarea;
         Atom    current_desktop;
         Atom    motif_hints;
+        Atom    bypass_compositor;
+        Atom    demands_attention;
+        Atom    moveresize;
     } atom;
 
     struct {
@@ -156,9 +302,16 @@ static bool get_native_window(vid_native_window_t *out)
     return true;
 }
 
+static void x11_rr_restore_mode(void);
+
+static void set_screensaver_inhibit(bool inhibit);
+
 static void shutdown(void)
 {
     if (x11.dpy) {
+        set_screensaver_inhibit(false);
+        x11_rr_restore_mode();
+
         if (x11.ctx) {
             glXMakeCurrent(x11.dpy, None, NULL);
             glXDestroyContext(x11.dpy, x11.ctx);
@@ -180,6 +333,8 @@ static void shutdown(void)
     // callbacks registered by libXrandr remain mapped during display teardown.
     if (x11.xrandr_lib)
         dlclose(x11.xrandr_lib);
+    if (x11.xss_lib)
+        dlclose(x11.xss_lib);
 
     Z_Free(x11.clipboard_data);
 
@@ -280,10 +435,11 @@ static bool get_dpi_scale_xft(void)
     XrmValue value;
     if (XrmGetResource(db, "Xft.dpi", "String", &type, &value) &&
         value.addr && !strcmp(type, "String") && *value.addr) {
-        unsigned long dpi = strtoul(value.addr, &end, 10);
-        if (dpi && !*end) {
-            x11.dpi_scale = Q_clip((dpi + 48) / 96, 1, 10);
-            Com_DPrintf("Using Xft DPI scale: %d\n", x11.dpi_scale);
+        double dpi = strtod(value.addr, &end);
+        if (dpi > 0.0 && end != value.addr && !*end) {
+            x11.dpi_scale_f = VID_NormalizeDpiScale((float)(dpi / 96.0));
+            x11.dpi_scale = VID_RoundDpiScale(x11.dpi_scale_f);
+            Com_DPrintf("Using Xft DPI scale: %.2f (%d)\n", x11.dpi_scale_f, x11.dpi_scale);
             ret = true;
         }
     }
@@ -303,9 +459,44 @@ static void get_dpi_scale_physical(void)
         float dpi_y = height * 25.4f / mm_height;
         int scale_x = Q_rint(dpi_x / 96.0f);
         int scale_y = Q_rint(dpi_y / 96.0f);
-        if (scale_x == scale_y) {
-            x11.dpi_scale = Q_clip(scale_x, 1, 10);
-            Com_DPrintf("Using physical DPI scale: %d\n", x11.dpi_scale);
+        if (scale_x == scale_y && scale_x > 0) {
+            x11.dpi_scale_f = VID_NormalizeDpiScale((dpi_x + dpi_y) * 0.5f / 96.0f);
+            x11.dpi_scale = VID_RoundDpiScale(x11.dpi_scale_f);
+            Com_DPrintf("Using physical DPI scale: %.2f (%d)\n", x11.dpi_scale_f, x11.dpi_scale);
+        }
+    }
+}
+
+static void x11_rr_init(void)
+{
+    if (x11.xrandr_probed)
+        return;
+    x11.xrandr_probed = true;
+
+    x11.xrandr_lib = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
+    if (!x11.xrandr_lib)
+        return;
+
+    x11.rr.QueryExtension = (pfnXRRQueryExtension)dlsym(x11.xrandr_lib, "XRRQueryExtension");
+    x11.rr.SelectInput = (pfnXRRSelectInput)dlsym(x11.xrandr_lib, "XRRSelectInput");
+    x11.rr.UpdateConfiguration = (pfnXRRUpdateConfiguration)dlsym(x11.xrandr_lib, "XRRUpdateConfiguration");
+    x11.rr.GetMonitors = (pfnXRRGetMonitors)dlsym(x11.xrandr_lib, "XRRGetMonitors");
+    x11.rr.FreeMonitors = (pfnXRRFreeMonitors)dlsym(x11.xrandr_lib, "XRRFreeMonitors");
+    x11.rr.GetScreenResourcesCurrent = (pfnXRRGetScreenResources)dlsym(x11.xrandr_lib, "XRRGetScreenResourcesCurrent");
+    x11.rr.GetScreenResources = (pfnXRRGetScreenResources)dlsym(x11.xrandr_lib, "XRRGetScreenResources");
+    x11.rr.FreeScreenResources = (pfnXRRFreeScreenResources)dlsym(x11.xrandr_lib, "XRRFreeScreenResources");
+    x11.rr.GetOutputInfo = (pfnXRRGetOutputInfo)dlsym(x11.xrandr_lib, "XRRGetOutputInfo");
+    x11.rr.FreeOutputInfo = (pfnXRRFreeOutputInfo)dlsym(x11.xrandr_lib, "XRRFreeOutputInfo");
+    x11.rr.GetCrtcInfo = (pfnXRRGetCrtcInfo)dlsym(x11.xrandr_lib, "XRRGetCrtcInfo");
+    x11.rr.FreeCrtcInfo = (pfnXRRFreeCrtcInfo)dlsym(x11.xrandr_lib, "XRRFreeCrtcInfo");
+    x11.rr.SetCrtcConfig = (pfnXRRSetCrtcConfig)dlsym(x11.xrandr_lib, "XRRSetCrtcConfig");
+
+    if (x11.dpy && x11.rr.QueryExtension &&
+        x11.rr.QueryExtension(x11.dpy, &x11.rr.event_base, &x11.rr.error_base)) {
+        x11.rr.available = true;
+        if (x11.rr.SelectInput) {
+            x11.rr.SelectInput(x11.dpy, x11.root,
+                               X11_RR_SCREEN_CHANGE_NOTIFY_MASK | X11_RR_OUTPUT_CHANGE_NOTIFY_MASK);
         }
     }
 }
@@ -377,7 +568,8 @@ static bool init(void)
         .colormap = XCreateColormap(x11.dpy, x11.root, visual, AllocNone),
         .event_mask = StructureNotifyMask | ExposureMask | FocusChangeMask |
             KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-            PointerMotionMask | PropertyChangeMask | EnterWindowMask | LeaveWindowMask,
+            PointerMotionMask | PropertyChangeMask | EnterWindowMask | LeaveWindowMask |
+            VisibilityChangeMask,
     };
 
     VID_GetGeometry(&x11.rc);
@@ -392,6 +584,7 @@ static bool init(void)
     }
 
     x11.dpi_scale = 1;
+    x11.dpi_scale_f = 1.0f;
     if (!get_dpi_scale_xft())
         get_dpi_scale_physical();
 
@@ -422,17 +615,23 @@ static bool init(void)
     x11.atom.workarea = XA(_NET_WORKAREA);
     x11.atom.current_desktop = XA(_NET_CURRENT_DESKTOP);
     x11.atom.motif_hints = XA(_MOTIF_WM_HINTS);
+    x11.atom.bypass_compositor = XA(_NET_WM_BYPASS_COMPOSITOR);
+    x11.atom.demands_attention = XA(_NET_WM_STATE_DEMANDS_ATTENTION);
+    x11.atom.moveresize = XA(_NET_WM_MOVERESIZE);
 
     int nitems;
     Atom *list = get_prop_list(x11.root, XA(_NET_SUPPORTED), XA_ATOM, 32, &nitems);
     if (list) {
         Atom fs = XA(_NET_WM_STATE_FULLSCREEN);
+        Atom fs_monitors = XA(_NET_WM_FULLSCREEN_MONITORS);
         Atom hidden = XA(_NET_WM_STATE_HIDDEN);
         Atom max_horz = XA(_NET_WM_STATE_MAXIMIZED_HORZ);
         Atom max_vert = XA(_NET_WM_STATE_MAXIMIZED_VERT);
         for (int i = 0; i < nitems; i++) {
             if (list[i] == fs)
                 x11.atom.fs = fs;
+            else if (list[i] == fs_monitors)
+                x11.atom.fs_monitors = fs_monitors;
             else if (list[i] == hidden)
                 x11.atom.hidden = hidden;
             else if (list[i] == max_horz)
@@ -444,6 +643,7 @@ static bool init(void)
     }
 
     XSelectInput(x11.dpy, x11.root, PropertyChangeMask);
+    x11_rr_init();
 
     if (!use_vulkan) {
         if (cfg.profile == QGL_PROFILE_ES && !(x11.extensions & QGLX_EXT_create_context_es_profile)) {
@@ -544,16 +744,368 @@ static void set_fullscreen(bool fs)
     XSendEvent(x11.dpy, x11.root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
 }
 
+static void x11_set_fullscreen_monitors(int wm_mon_idx)
+{
+    if (!x11.dpy || !x11.win || !x11.atom.fs_monitors || wm_mon_idx < 0)
+        return;
+
+    XEvent event = {
+        .xclient = {
+            .type = ClientMessage,
+            .send_event = True,
+            .message_type = x11.atom.fs_monitors,
+            .window = x11.win,
+            .format = 32,
+            .data = { .l = { wm_mon_idx, wm_mon_idx, wm_mon_idx, wm_mon_idx, 1 } }
+        }
+    };
+    XSendEvent(x11.dpy, x11.root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+}
+
+static x11_rr_screen_resources_t *x11_rr_get_resources(void)
+{
+    if (!x11.dpy || !x11.rr.available)
+        return NULL;
+    if (x11.rr.GetScreenResourcesCurrent)
+        return x11.rr.GetScreenResourcesCurrent(x11.dpy, x11.root);
+    if (x11.rr.GetScreenResources)
+        return x11.rr.GetScreenResources(x11.dpy, x11.root);
+    return NULL;
+}
+
+static int x11_rr_mode_refresh(const x11_rr_mode_info_t *m)
+{
+    if (!m || !m->hTotal || !m->vTotal || !m->dotClock)
+        return 0;
+    double vtotal = (double)m->vTotal;
+    if (m->modeFlags & X11_RR_DOUBLESCAN)
+        vtotal *= 2.0;
+    if (m->modeFlags & X11_RR_INTERLACE)
+        vtotal /= 2.0;
+    double denom = (double)m->hTotal * vtotal;
+    if (denom <= 0.0)
+        return 0;
+    return (int)((double)m->dotClock / denom + 0.5);
+}
+
+static const x11_rr_mode_info_t *x11_rr_find_mode_by_id(const x11_rr_screen_resources_t *res,
+                                                        x11_rr_mode_t id)
+{
+    if (!res || !id)
+        return NULL;
+    for (int i = 0; i < res->nmode; i++) {
+        if (res->modes[i].id == id)
+            return &res->modes[i];
+    }
+    return NULL;
+}
+
+static int x11_rr_get_output_refresh(x11_rr_screen_resources_t *res, x11_rr_output_t output)
+{
+    if (!res || !output || !x11.rr.GetOutputInfo || !x11.rr.FreeOutputInfo ||
+        !x11.rr.GetCrtcInfo || !x11.rr.FreeCrtcInfo)
+        return 0;
+
+    x11_rr_output_info_t *oi = x11.rr.GetOutputInfo(x11.dpy, res, output);
+    if (!oi)
+        return 0;
+
+    int hz = 0;
+    if (oi->crtc) {
+        x11_rr_crtc_info_t *ci = x11.rr.GetCrtcInfo(x11.dpy, res, oi->crtc);
+        if (ci) {
+            const x11_rr_mode_info_t *mi = x11_rr_find_mode_by_id(res, ci->mode);
+            if (mi)
+                hz = x11_rr_mode_refresh(mi);
+            x11.rr.FreeCrtcInfo(ci);
+        }
+    }
+    x11.rr.FreeOutputInfo(oi);
+    return hz;
+}
+
+static void x11_rr_restore_mode(void)
+{
+    if (!x11.dpy || !x11.rr.active_mode_switch || !x11.rr.SetCrtcConfig ||
+        !x11.rr.FreeScreenResources)
+        return;
+
+    x11_rr_screen_resources_t *res = x11_rr_get_resources();
+    if (!res) {
+        x11.rr.active_mode_switch = false;
+        return;
+    }
+
+    x11.rr.internal_mode_change = true;
+    Status st = x11.rr.SetCrtcConfig(
+        x11.dpy, res, x11.rr.saved_crtc, CurrentTime,
+        x11.rr.saved_x, x11.rr.saved_y,
+        x11.rr.saved_mode, x11.rr.saved_rotation,
+        x11.rr.saved_outputs, x11.rr.saved_noutputs);
+    XSync(x11.dpy, False);
+    x11.rr.internal_mode_change = false;
+    x11.rr.FreeScreenResources(res);
+
+    if (st != X11_RR_SET_CONFIG_SUCCESS) {
+        Com_WPrintf("X11 RandR: failed to restore desktop mode (status %d)\n", st);
+    }
+    x11.rr.active_mode_switch = false;
+}
+
 typedef struct {
-    Atom name;
-    Bool primary;
-    Bool automatic;
-    int noutput;
-    int x, y;
-    int width, height;
-    int mwidth, mheight;
-    XID *outputs;
-} x11_rr_monitor_info_t;
+    x11_rr_output_t output;
+    int             wm_mon_idx;
+    int             x, y;
+    int             width, height;
+    int             refresh_rate;
+    bool            primary;
+} x11_rr_mon_entry_t;
+
+static bool x11_rr_find_target_monitor(int target_idx, x11_rr_mon_entry_t *out)
+{
+    if (!out || !x11.dpy)
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->wm_mon_idx = -1;
+
+    x11_rr_init();
+    if (!x11.rr.available || !x11.rr.GetMonitors || !x11.rr.FreeMonitors)
+        return false;
+
+    int nmon = 0;
+    x11_rr_monitor_info_t *mons = x11.rr.GetMonitors(x11.dpy, x11.root, True, &nmon);
+    if (!mons || nmon <= 0)
+        return false;
+
+    x11_rr_screen_resources_t *res = x11_rr_get_resources();
+    x11_rr_mon_entry_t entries[VID_MAX_DISPLAYS];
+    int count = 0;
+    for (int i = 0; i < nmon && count < VID_MAX_DISPLAYS; i++) {
+        x11_rr_mon_entry_t *e = &entries[count];
+        memset(e, 0, sizeof(*e));
+        e->wm_mon_idx = i;
+        e->x = mons[i].x;
+        e->y = mons[i].y;
+        e->width = mons[i].width;
+        e->height = mons[i].height;
+        e->primary = mons[i].primary != False;
+        if (mons[i].noutput > 0 && mons[i].outputs) {
+            e->output = mons[i].outputs[0];
+            if (res)
+                e->refresh_rate = x11_rr_get_output_refresh(res, e->output);
+        }
+        count++;
+    }
+    if (res && x11.rr.FreeScreenResources)
+        x11.rr.FreeScreenResources(res);
+    x11.rr.FreeMonitors(mons);
+
+    if (count <= 0)
+        return false;
+
+    // Apply the exact same primary-first ordering used by VID_SortDisplaysPrimaryFirst().
+    for (int i = 1; i < count; i++) {
+        if (entries[i].primary) {
+            x11_rr_mon_entry_t primary = entries[i];
+            memmove(&entries[1], &entries[0], (size_t)i * sizeof(entries[0]));
+            entries[0] = primary;
+            break;
+        }
+    }
+
+    int idx = (target_idx >= 0 && target_idx < count) ? target_idx : 0;
+    *out = entries[idx];
+    return true;
+}
+
+static bool x11_rr_apply_exclusive_mode(int target_idx)
+{
+    vid_display_mode_t dm = VID_GetDisplayMode();
+    if (dm != VID_MODE_EXCLUSIVE) {
+        x11_rr_restore_mode();
+        x11.rr.exclusive_suspended = false;
+        return false;
+    }
+
+    vrect_t fs_rc;
+    int fs_freq = 0;
+    if (!VID_GetFullscreen(&fs_rc, &fs_freq, NULL)) {
+        x11_rr_restore_mode();
+        return false;
+    }
+    int req_hz = VID_GetEffectiveRefreshRate(fs_freq);
+
+    x11_rr_mon_entry_t mon;
+    if (!x11_rr_find_target_monitor(target_idx, &mon) || !mon.output) {
+        x11_rr_restore_mode();
+        return false;
+    }
+    if (!x11.rr.GetOutputInfo || !x11.rr.FreeOutputInfo ||
+        !x11.rr.GetCrtcInfo || !x11.rr.FreeCrtcInfo ||
+        !x11.rr.SetCrtcConfig || !x11.rr.FreeScreenResources) {
+        return false;
+    }
+
+    x11_rr_screen_resources_t *res = x11_rr_get_resources();
+    if (!res)
+        return false;
+
+    x11_rr_output_info_t *oi = x11.rr.GetOutputInfo(x11.dpy, res, mon.output);
+    if (!oi || !oi->crtc) {
+        if (oi)
+            x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        return false;
+    }
+
+    x11_rr_crtc_t crtc = oi->crtc;
+    x11_rr_crtc_info_t *ci = x11.rr.GetCrtcInfo(x11.dpy, res, crtc);
+    if (!ci) {
+        x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        return false;
+    }
+
+    // If switching exclusive fullscreen to a different CRTC, restore the previous one first.
+    if (x11.rr.active_mode_switch && x11.rr.saved_crtc != crtc) {
+        x11.rr.FreeCrtcInfo(ci);
+        x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        x11_rr_restore_mode();
+        res = x11_rr_get_resources();
+        if (!res)
+            return false;
+        oi = x11.rr.GetOutputInfo(x11.dpy, res, mon.output);
+        ci = (oi && oi->crtc) ? x11.rr.GetCrtcInfo(x11.dpy, res, oi->crtc) : NULL;
+        if (!oi || !ci) {
+            if (ci) x11.rr.FreeCrtcInfo(ci);
+            if (oi) x11.rr.FreeOutputInfo(oi);
+            x11.rr.FreeScreenResources(res);
+            return false;
+        }
+        crtc = oi->crtc;
+    }
+
+    const bool rotated = (ci->rotation & (X11_RR_ROTATE_90 | X11_RR_ROTATE_270)) != 0;
+    int cur_w = (int)ci->width;
+    int cur_h = (int)ci->height;
+    const x11_rr_mode_info_t *cur_mi = x11_rr_find_mode_by_id(res, ci->mode);
+    int cur_hz = cur_mi ? x11_rr_mode_refresh(cur_mi) : mon.refresh_rate;
+
+    int desk_w = x11.rr.active_mode_switch ? x11.rr.saved_width : cur_w;
+    int desk_h = x11.rr.active_mode_switch ? x11.rr.saved_height : cur_h;
+    int desk_hz = x11.rr.active_mode_switch ? x11.rr.saved_refresh : cur_hz;
+
+    const vid_mode_desc_t req_mode = {
+        .width = fs_rc.width,
+        .height = fs_rc.height,
+        .refresh_rate = fs_freq,
+    };
+    const vid_mode_desc_t desk_mode = {
+        .width = desk_w,
+        .height = desk_h,
+        .refresh_rate = desk_hz,
+    };
+    if (!VID_ShouldUseExclusiveFullscreen(dm, &req_mode, &desk_mode,
+                                          r_displayRefresh ? r_displayRefresh->integer : 0, true)) {
+        x11.rr.FreeCrtcInfo(ci);
+        x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        x11_rr_restore_mode();
+        x11.rr.exclusive_suspended = false;
+        return false;
+    }
+
+    // Choose best matching RRMode on the target output.
+    // Preserve desktop refresh when scaling down without an explicit r_displayRefresh.
+    int target_hz = req_hz;
+    if (target_hz <= 0 && fs_rc.width <= desk_w && fs_rc.height <= desk_h && desk_hz > 0)
+        target_hz = desk_hz;
+
+    x11_rr_mode_t best_mode = 0;
+    int best_hz = 0;
+    int best_diff = INT_MAX;
+
+    for (int i = 0; i < oi->nmode; i++) {
+        const x11_rr_mode_info_t *mi = x11_rr_find_mode_by_id(res, oi->modes[i]);
+        if (!mi)
+            continue;
+        int mw = rotated ? (int)mi->height : (int)mi->width;
+        int mh = rotated ? (int)mi->width : (int)mi->height;
+        if (mw != fs_rc.width || mh != fs_rc.height)
+            continue;
+        int hz = x11_rr_mode_refresh(mi);
+        if (target_hz > 0) {
+            int diff = abs(hz - target_hz);
+            if (!best_mode || diff < best_diff || (diff == best_diff && hz > best_hz)) {
+                best_mode = mi->id;
+                best_hz = hz;
+                best_diff = diff;
+            }
+        } else {
+            if (!best_mode || hz > best_hz) {
+                best_mode = mi->id;
+                best_hz = hz;
+            }
+        }
+    }
+
+    if (!best_mode) {
+        Com_WPrintf("X11 RandR: requested exclusive mode %dx%d not available on display %d; using desktop fullscreen.\n",
+                    fs_rc.width, fs_rc.height, target_idx);
+        x11.rr.FreeCrtcInfo(ci);
+        x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        x11_rr_restore_mode();
+        return false;
+    }
+
+    if (ci->mode == best_mode) {
+        x11.rr.exclusive_suspended = false;
+        x11.rr.FreeCrtcInfo(ci);
+        x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        return x11.rr.active_mode_switch;
+    }
+
+    if (!x11.rr.active_mode_switch) {
+        x11.rr.saved_crtc = crtc;
+        x11.rr.saved_mode = ci->mode;
+        x11.rr.saved_rotation = ci->rotation;
+        x11.rr.saved_x = ci->x;
+        x11.rr.saved_y = ci->y;
+        x11.rr.saved_width = cur_w;
+        x11.rr.saved_height = cur_h;
+        x11.rr.saved_refresh = cur_hz;
+        x11.rr.saved_noutputs = min(ci->noutput, (int)q_countof(x11.rr.saved_outputs));
+        for (int i = 0; i < x11.rr.saved_noutputs; i++)
+            x11.rr.saved_outputs[i] = ci->outputs[i];
+    }
+
+    x11.rr.internal_mode_change = true;
+    Status st = x11.rr.SetCrtcConfig(
+        x11.dpy, res, crtc, CurrentTime,
+        ci->x, ci->y, best_mode, ci->rotation,
+        ci->outputs, ci->noutput);
+    XSync(x11.dpy, False);
+    x11.rr.internal_mode_change = false;
+
+    x11.rr.FreeCrtcInfo(ci);
+    x11.rr.FreeOutputInfo(oi);
+    x11.rr.FreeScreenResources(res);
+
+    if (st != X11_RR_SET_CONFIG_SUCCESS) {
+        Com_WPrintf("X11 RandR: XRRSetCrtcConfig failed for %dx%d@%dHz (status %d); falling back to desktop fullscreen.\n",
+                    fs_rc.width, fs_rc.height, best_hz, st);
+        return false;
+    }
+
+    x11.rr.active_mode_switch = true;
+    x11.rr.exclusive_suspended = false;
+    Com_DPrintf("X11 RandR: switched display %d to %dx%d@%dHz\n",
+                target_idx, fs_rc.width, fs_rc.height, best_hz);
+    return true;
+}
 
 static bool x11_get_active_workarea(vid_window_bounds_t *out)
 {
@@ -602,43 +1154,40 @@ static int get_displays(vid_display_info_t *out, int max_displays)
         return 0;
 
     int count = 0;
-    if (!x11.xrandr_probed) {
-        x11.xrandr_probed = true;
-        x11.xrandr_lib = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
-    }
-    if (x11.xrandr_lib) {
-        typedef x11_rr_monitor_info_t *(*pfnXRRGetMonitors)(Display *, Window, Bool, int *);
-        typedef void (*pfnXRRFreeMonitors)(x11_rr_monitor_info_t *);
-        pfnXRRGetMonitors fn_get = (pfnXRRGetMonitors)dlsym(x11.xrandr_lib, "XRRGetMonitors");
-        pfnXRRFreeMonitors fn_free = (pfnXRRFreeMonitors)dlsym(x11.xrandr_lib, "XRRFreeMonitors");
-        if (fn_get && fn_free) {
-            int nmon = 0;
-            x11_rr_monitor_info_t *mons = fn_get(x11.dpy, x11.root, True, &nmon);
-            if (mons && nmon > 0) {
-                for (int i = 0; i < nmon && count < max_displays; i++) {
-                    vid_display_info_t *d = &out[count];
-                    memset(d, 0, sizeof(*d));
-                    d->index       = count;
-                    d->x           = mons[i].x;
-                    d->y           = mons[i].y;
-                    d->width       = mons[i].width;
-                    d->height      = mons[i].height;
-                    d->work_x      = mons[i].x;
-                    d->work_y      = mons[i].y;
-                    d->work_width  = mons[i].width;
-                    d->work_height = mons[i].height;
-                    d->primary     = mons[i].primary != False;
-                    char *aname = mons[i].name ? XGetAtomName(x11.dpy, mons[i].name) : NULL;
-                    if (aname) {
-                        Q_strlcpy(d->name, aname, sizeof(d->name));
-                        XFree(aname);
-                    } else {
-                        Q_snprintf(d->name, sizeof(d->name), "X11 Display %d", count + 1);
-                    }
-                    count++;
+    x11_rr_init();
+    if (x11.rr.available && x11.rr.GetMonitors && x11.rr.FreeMonitors) {
+        int nmon = 0;
+        x11_rr_monitor_info_t *mons = x11.rr.GetMonitors(x11.dpy, x11.root, True, &nmon);
+        if (mons && nmon > 0) {
+            x11_rr_screen_resources_t *res = x11_rr_get_resources();
+            for (int i = 0; i < nmon && count < max_displays; i++) {
+                vid_display_info_t *d = &out[count];
+                memset(d, 0, sizeof(*d));
+                d->index       = count;
+                d->x           = mons[i].x;
+                d->y           = mons[i].y;
+                d->width       = mons[i].width;
+                d->height      = mons[i].height;
+                d->work_x      = mons[i].x;
+                d->work_y      = mons[i].y;
+                d->work_width  = mons[i].width;
+                d->work_height = mons[i].height;
+                d->primary     = mons[i].primary != False;
+                if (res && mons[i].noutput > 0 && mons[i].outputs) {
+                    d->refresh_rate = x11_rr_get_output_refresh(res, mons[i].outputs[0]);
                 }
-                fn_free(mons);
+                char *aname = mons[i].name ? XGetAtomName(x11.dpy, mons[i].name) : NULL;
+                if (aname) {
+                    Q_strlcpy(d->name, aname, sizeof(d->name));
+                    XFree(aname);
+                } else {
+                    Q_snprintf(d->name, sizeof(d->name), "X11 Display %d", count + 1);
+                }
+                count++;
             }
+            if (res && x11.rr.FreeScreenResources)
+                x11.rr.FreeScreenResources(res);
+            x11.rr.FreeMonitors(mons);
         }
     }
 
@@ -789,6 +1338,49 @@ static void x11_apply_motif_decorations(bool noborder)
                     PropModeReplace, (unsigned char *)&hints, 5);
 }
 
+static void x11_set_bypass_compositor(bool bypass)
+{
+    if (!x11.dpy || !x11.win || !x11.atom.bypass_compositor)
+        return;
+
+    unsigned long val = bypass ? 1UL : 0UL;
+    XChangeProperty(x11.dpy, x11.win, x11.atom.bypass_compositor, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&val, 1);
+}
+
+static void set_screensaver_inhibit(bool inhibit)
+{
+    if (!x11.dpy || Com_IsHeadless() || Com_IsWindowless())
+        inhibit = false;
+
+    if (!x11.xss_probed && inhibit) {
+        x11.xss_probed = true;
+        x11.xss_lib = dlopen("libXss.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (x11.xss_lib) {
+            x11.XScreenSaverSuspend = (pfnXScreenSaverSuspend)dlsym(x11.xss_lib, "XScreenSaverSuspend");
+        }
+    }
+
+    if (inhibit) {
+        if (!x11.screensaver_inhibited) {
+            if (x11.XScreenSaverSuspend) {
+                x11.XScreenSaverSuspend(x11.dpy, True);
+            } else {
+                XResetScreenSaver(x11.dpy);
+                x11.last_screensaver_reset_ms = Sys_Milliseconds();
+            }
+            XFlush(x11.dpy);
+            x11.screensaver_inhibited = true;
+        }
+    } else if (x11.screensaver_inhibited) {
+        if (x11.XScreenSaverSuspend) {
+            x11.XScreenSaverSuspend(x11.dpy, False);
+            XFlush(x11.dpy);
+        }
+        x11.screensaver_inhibited = false;
+    }
+}
+
 static void x11_ensure_window_on_screen(void)
 {
     if (!x11.dpy || !x11.win || !x11.mapped || Com_IsWindowless() ||
@@ -919,18 +1511,41 @@ static void set_mode(void)
     }
 
     x11_apply_motif_decorations(!want_fs && noborder);
+    x11_set_bypass_compositor(want_fs);
+
+    int wm_mon_idx = -1;
+    if (want_fs) {
+        x11_rr_mon_entry_t target_mon;
+        if (x11_rr_find_target_monitor(target_idx, &target_mon))
+            wm_mon_idx = target_mon.wm_mon_idx;
+        x11_rr_apply_exclusive_mode(target_idx);
+        // Refresh display bounds in case an exclusive RandR switch updated dimensions.
+        display_count = get_displays(displays, VID_MAX_DISPLAYS);
+        if (target_idx < 0 || target_idx >= display_count)
+            target_idx = 0;
+    } else {
+        x11_rr_restore_mode();
+        x11.rr.exclusive_suspended = false;
+    }
 
     if (!x11.mapped) {
         if (want_fs && display_count > 0) {
             XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+            x11_set_fullscreen_monitors(wm_mon_idx);
         } else if (display_count > 0) {
             VID_GetGeometry(&x11.rc);
             VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
             vid_window_insets_t insets = x11_get_frame_insets();
-            vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
-                (vid_window_pos_t){ x11.rc.x, x11.rc.y },
-                x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
-            vid_window_pos_t outer = VID_OuterOriginFromClient(constrained, insets);
+            vid_window_pos_t placed;
+            if (r_centerWindow && r_centerWindow->integer != 0) {
+                placed = VID_CenterWindowOnDisplay(
+                    x11.rc.width, x11.rc.height, insets, displays, display_count, target_idx, NULL);
+            } else {
+                placed = VID_ConstrainWindowToDisplays(
+                    (vid_window_pos_t){ x11.rc.x, x11.rc.y },
+                    x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
+            }
+            vid_window_pos_t outer = VID_OuterOriginFromClient(placed, insets);
             XMoveResizeWindow(x11.dpy, x11.win, outer.x, outer.y, x11.rc.width, x11.rc.height);
             x11.placement_pending = true;
         }
@@ -950,6 +1565,7 @@ static void set_mode(void)
             } else if (!(x11.flags & QVF_FULLSCREEN)) {
                 XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
             }
+            x11_set_fullscreen_monitors(wm_mon_idx);
         }
         set_fullscreen(true);
     } else if (x11.flags & QVF_FULLSCREEN) {
@@ -960,10 +1576,16 @@ static void set_mode(void)
         if (display_count > 0) {
             VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
             vid_window_insets_t insets = x11_get_frame_insets();
-            vid_window_pos_t constrained = VID_ConstrainWindowToDisplays(
-                (vid_window_pos_t){ x11.rc.x, x11.rc.y },
-                x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
-            vid_window_pos_t outer = VID_OuterOriginFromClient(constrained, insets);
+            vid_window_pos_t placed;
+            if (r_centerWindow && r_centerWindow->integer != 0) {
+                placed = VID_CenterWindowOnDisplay(
+                    x11.rc.width, x11.rc.height, insets, displays, display_count, target_idx, NULL);
+            } else {
+                placed = VID_ConstrainWindowToDisplays(
+                    (vid_window_pos_t){ x11.rc.x, x11.rc.y },
+                    x11.rc.width, x11.rc.height, insets, displays, display_count, pref, NULL);
+            }
+            vid_window_pos_t outer = VID_OuterOriginFromClient(placed, insets);
             XMoveResizeWindow(x11.dpy, x11.win, outer.x, outer.y, x11.rc.width, x11.rc.height);
             x11.placement_pending = true;
         } else {
@@ -973,14 +1595,114 @@ static void set_mode(void)
     XFlush(x11.dpy);
 }
 
+typedef struct {
+    int w;
+    int h;
+    int hz;
+} x11_mode_desc_t;
+
+static int x11_mode_cmp(const void *pa, const void *pb)
+{
+    const x11_mode_desc_t *a = (const x11_mode_desc_t *)pa;
+    const x11_mode_desc_t *b = (const x11_mode_desc_t *)pb;
+    int64_t area_a = (int64_t)a->w * a->h;
+    int64_t area_b = (int64_t)b->w * b->h;
+    if (area_a != area_b)
+        return (area_a > area_b) ? -1 : 1;
+    if (a->w != b->w)
+        return (a->w > b->w) ? -1 : 1;
+    if (a->hz != b->hz)
+        return (a->hz > b->hz) ? -1 : 1;
+    return 0;
+}
+
 static char *get_mode_list(void)
 {
-    return Z_CopyString("desktop");
+    x11_rr_mon_entry_t mon;
+    if (!x11_rr_find_target_monitor(VID_GetDisplayIndex(), &mon) || !mon.output ||
+        !x11.rr.GetOutputInfo || !x11.rr.FreeOutputInfo || !x11.rr.FreeScreenResources) {
+        return Z_CopyString("desktop");
+    }
+
+    x11_rr_screen_resources_t *res = x11_rr_get_resources();
+    if (!res)
+        return Z_CopyString("desktop");
+
+    x11_rr_output_info_t *oi = x11.rr.GetOutputInfo(x11.dpy, res, mon.output);
+    if (!oi || oi->nmode <= 0) {
+        if (oi)
+            x11.rr.FreeOutputInfo(oi);
+        x11.rr.FreeScreenResources(res);
+        return Z_CopyString("desktop");
+    }
+
+    bool rotated = false;
+    if (oi->crtc && x11.rr.GetCrtcInfo && x11.rr.FreeCrtcInfo) {
+        x11_rr_crtc_info_t *ci = x11.rr.GetCrtcInfo(x11.dpy, res, oi->crtc);
+        if (ci) {
+            rotated = (ci->rotation & (X11_RR_ROTATE_90 | X11_RR_ROTATE_270)) != 0;
+            x11.rr.FreeCrtcInfo(ci);
+        }
+    }
+
+    x11_mode_desc_t modes[128];
+    int count = 0;
+    for (int i = 0; i < oi->nmode && count < (int)q_countof(modes); i++) {
+        const x11_rr_mode_info_t *mi = x11_rr_find_mode_by_id(res, oi->modes[i]);
+        if (!mi)
+            continue;
+        int w = rotated ? (int)mi->height : (int)mi->width;
+        int h = rotated ? (int)mi->width : (int)mi->height;
+        int hz = x11_rr_mode_refresh(mi);
+        if (w < 320 || h < 240 || w > 16384 || h > 16384)
+            continue;
+        bool dup = false;
+        for (int j = 0; j < count; j++) {
+            if (modes[j].w == w && modes[j].h == h && modes[j].hz == hz) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            modes[count].w = w;
+            modes[count].h = h;
+            modes[count].hz = hz;
+            count++;
+        }
+    }
+
+    x11.rr.FreeOutputInfo(oi);
+    x11.rr.FreeScreenResources(res);
+
+    if (count <= 0)
+        return Z_CopyString("desktop");
+
+    qsort(modes, (size_t)count, sizeof(modes[0]), x11_mode_cmp);
+
+    size_t cap = 16u + (size_t)count * 24u;
+    char *buf = Z_Malloc(cap);
+    size_t len = Q_strlcpy(buf, "desktop", cap);
+    for (int i = 0; i < count; i++) {
+        char tok[32];
+        if (modes[i].hz > 0)
+            Q_snprintf(tok, sizeof(tok), " %dx%d@%d", modes[i].w, modes[i].h, modes[i].hz);
+        else
+            Q_snprintf(tok, sizeof(tok), " %dx%d", modes[i].w, modes[i].h);
+        len = Q_strlcat(buf, tok, cap);
+        if (len >= cap - 1)
+            break;
+    }
+    return buf;
 }
 
 static int get_dpi_scale(void)
 {
-    return x11.dpi_scale;
+    return x11.dpi_scale > 0 ? x11.dpi_scale : 1;
+}
+
+static float get_dpi_scale_float(void)
+{
+    return VID_NormalizeDpiScale(x11.dpi_scale_f > 0.0f ? x11.dpi_scale_f : (float)get_dpi_scale());
 }
 
 static void mode_changed(void)
@@ -1013,6 +1735,16 @@ static void configure_event(XConfigureEvent *event)
     if (!(x11.flags & QVF_FULLSCREEN) && !vid_fullscreen->integer &&
         !x11.maximized && !x11.hidden) {
         VID_SetGeometry(&x11.rc);
+        vid_display_info_t displays[VID_MAX_DISPLAYS];
+        int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+        if (display_count > 1) {
+            int rx = x11.rc.x, ry = x11.rc.y;
+            x11_get_client_root_origin(&rx, &ry);
+            vid_window_bounds_t rect = { rx, ry, max(x11.rc.width, 1), max(x11.rc.height, 1) };
+            int idx = VID_SelectDisplayForRect(rect, displays, display_count, -1);
+            if (idx >= 0)
+                VID_SyncDisplayIndexFromWindow(idx);
+        }
     }
 
     if (!x11.configured) {
@@ -1055,6 +1787,33 @@ static void button_event(XButtonEvent *event)
 
     if (event->button < 1 || event->button > q_countof(buttontab)) {
         Com_DPrintf("Unknown button %d\n", event->button);
+        return;
+    }
+
+    // Alt + Left-click starts a native EWMH window move on borderless windows
+    if (event->type == ButtonPress && event->button == Button1 &&
+        (event->state & Mod1Mask) && !(x11.flags & QVF_FULLSCREEN) &&
+        r_noborder && r_noborder->integer != 0 && !x11.mouse.mode.relative_motion &&
+        !Com_IsHeadless() && x11.atom.moveresize) {
+        XUngrabPointer(x11.dpy, CurrentTime);
+        XEvent ev = {
+            .xclient = {
+                .type = ClientMessage,
+                .window = x11.win,
+                .message_type = x11.atom.moveresize,
+                .format = 32,
+                .data.l = {
+                    event->x_root,
+                    event->y_root,
+                    8, /* _NET_WM_MOVERESIZE_MOVE */
+                    Button1,
+                    1, /* normal application */
+                }
+            }
+        };
+        XSendEvent(x11.dpy, x11.root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+        XFlush(x11.dpy);
         return;
     }
 
@@ -1122,6 +1881,8 @@ static void property_event(XPropertyEvent *event)
 
     x11.maximized = maximized;
     x11.hidden = hidden;
+    if (!fs)
+        VID_SyncMaximizedState(maximized);
 
     bool was_fs = x11.flags & QVF_FULLSCREEN;
     if (fs)
@@ -1130,9 +1891,13 @@ static void property_event(XPropertyEvent *event)
         x11.flags &= ~QVF_FULLSCREEN;
 
     if (was_fs != fs) {
-        mode_changed();
-        if (!fs)
+        x11_set_bypass_compositor(fs);
+        if (!fs) {
+            x11_rr_restore_mode();
+            x11.rr.exclusive_suspended = false;
             x11.placement_pending = true;
+        }
+        mode_changed();
     }
 
     if ((bool)vid_fullscreen->integer != fs)
@@ -1180,8 +1945,24 @@ static void focus_event(XFocusChangeEvent *event)
     if (event->type == FocusOut) {
         if (event->mode == NotifyGrab || event->mode == NotifyUngrab)
             return;
+        if (x11.rr.active_mode_switch) {
+            vid_display_info_t displays[VID_MAX_DISPLAYS];
+            int count = get_displays(displays, VID_MAX_DISPLAYS);
+            int policy = r_minimizeOnFocusLoss ? r_minimizeOnFocusLoss->integer : -1;
+            if (VID_ShouldMinimizeOnFocusLoss(policy, count, true)) {
+                x11_rr_restore_mode();
+                x11.rr.exclusive_suspended = true;
+                XIconifyWindow(x11.dpy, x11.win, x11.screen);
+                XFlush(x11.dpy);
+            }
+        }
         CL_Activate(ACT_RESTORED);
         return;
+    }
+
+    if (x11.rr.exclusive_suspended && (x11.flags & QVF_FULLSCREEN) &&
+        VID_GetDisplayMode() == VID_MODE_EXCLUSIVE) {
+        x11_rr_apply_exclusive_mode(VID_GetDisplayIndex());
     }
 
     CL_Activate(ACT_ACTIVATED);
@@ -1254,6 +2035,17 @@ static void pump_events(void)
     while (XPending(x11.dpy)) {
         XNextEvent(x11.dpy, &event);
         Com_DDDPrintf("%s\n", event.type < q_countof(eventtab) ? eventtab[event.type] : "<unknown>");
+        if (x11.rr.available &&
+            (event.type == x11.rr.event_base + X11_RR_SCREEN_CHANGE_NOTIFY ||
+             event.type == x11.rr.event_base + X11_RR_NOTIFY)) {
+            if (x11.rr.UpdateConfiguration)
+                x11.rr.UpdateConfiguration(&event);
+            if (!x11.rr.internal_mode_change) {
+                VID_NotifyDisplayTopologyChanged();
+                x11_ensure_window_on_screen();
+            }
+            continue;
+        }
         switch (event.type) {
         case GenericEvent:
             generic_event(&event.xcookie);
@@ -1305,6 +2097,10 @@ static void pump_events(void)
             }
             break;
         case UnmapNotify:
+            if (x11.rr.active_mode_switch) {
+                x11_rr_restore_mode();
+                x11.rr.exclusive_suspended = true;
+            }
             CL_Activate(ACT_MINIMIZED);
             break;
         case MapNotify:
@@ -1313,8 +2109,12 @@ static void pump_events(void)
                 x11_ensure_window_on_screen();
             break;
         case Expose:
+            VID_NotifyWindowOccluded(false);
             if (event.xexpose.count == 0 && x11.placement_pending)
                 x11_ensure_window_on_screen();
+            break;
+        case VisibilityNotify:
+            VID_NotifyWindowOccluded(event.xvisibility.state == VisibilityFullyObscured);
             break;
         case FocusIn:
         case FocusOut:
@@ -1336,6 +2136,15 @@ static void pump_events(void)
             if (event.xselectionclear.selection == XA(CLIPBOARD))
                 Z_Freep(&x11.clipboard_data);
             break;
+        }
+    }
+
+    if (x11.screensaver_inhibited && !x11.XScreenSaverSuspend) {
+        unsigned now = Sys_Milliseconds();
+        if (now - x11.last_screensaver_reset_ms >= 30000u) {
+            XResetScreenSaver(x11.dpy);
+            XFlush(x11.dpy);
+            x11.last_screensaver_reset_ms = now;
         }
     }
 }
@@ -1556,6 +2365,87 @@ static void set_clipboard_data(const char *data)
         x11.clipboard_data = Z_CopyString(data);
 }
 
+static void flash_window(bool urgent)
+{
+    (void)urgent;
+    if (!x11.dpy || !x11.win || !x11.atom.wm_state || !x11.atom.demands_attention || Com_IsHeadless())
+        return;
+
+    XEvent ev = {
+        .xclient = {
+            .type = ClientMessage,
+            .window = x11.win,
+            .message_type = x11.atom.wm_state,
+            .format = 32,
+            .data.l = {
+                1, /* _NET_WM_STATE_ADD */
+                (long)x11.atom.demands_attention,
+                0,
+                1,
+                0,
+            }
+        }
+    };
+    XSendEvent(x11.dpy, x11.root, False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(x11.dpy);
+}
+
+static void center_window(void)
+{
+    if (!x11.dpy || !x11.win || (x11.flags & QVF_FULLSCREEN) || Com_IsHeadless())
+        return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = get_displays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0)
+        return;
+
+    int target_idx = VID_GetDisplayIndex();
+    if (target_idx < 0 || target_idx >= count)
+        target_idx = 0;
+
+    vid_window_insets_t insets = x11_get_frame_insets();
+    vid_window_pos_t placed = VID_CenterWindowOnDisplay(
+        x11.rc.width, x11.rc.height, insets, displays, count, target_idx, NULL);
+    vid_window_pos_t outer = VID_OuterOriginFromClient(placed, insets);
+    XMoveWindow(x11.dpy, x11.win, outer.x, outer.y);
+    XFlush(x11.dpy);
+}
+
+static void set_maximized(bool maximized)
+{
+    if (!x11.dpy || !x11.win || (x11.flags & QVF_FULLSCREEN) || Com_IsHeadless())
+        return;
+    if (!x11.atom.wm_state || !x11.atom.max_horz || !x11.atom.max_vert)
+        return;
+
+    XEvent ev = {
+        .xclient = {
+            .type = ClientMessage,
+            .window = x11.win,
+            .message_type = x11.atom.wm_state,
+            .format = 32,
+            .data.l = {
+                maximized ? 1 : 0,
+                (long)x11.atom.max_horz,
+                (long)x11.atom.max_vert,
+                1,
+                0,
+            }
+        }
+    };
+    XSendEvent(x11.dpy, x11.root, False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(x11.dpy);
+    VID_SyncMaximizedState(maximized);
+}
+
+static bool is_maximized(void)
+{
+    return x11.maximized && !(x11.flags & QVF_FULLSCREEN);
+}
+
 static bool probe(void)
 {
     Display *dpy = XOpenDisplay(NULL);
@@ -1582,7 +2472,13 @@ const vid_driver_t vid_x11 = {
     .get_mode_list = get_mode_list,
     .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
+    .get_dpi_scale_float = get_dpi_scale_float,
     .update_icon = update_icon,
+    .set_screensaver_inhibit = set_screensaver_inhibit,
+    .flash_window = flash_window,
+    .center_window = center_window,
+    .set_maximized = set_maximized,
+    .is_maximized = is_maximized,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

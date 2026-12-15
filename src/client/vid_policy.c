@@ -13,6 +13,8 @@ Window placement math and debounced resize scheduling adapted from fnTech3
 #include "client/video.h"
 
 #include <limits.h>
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static int64_t vid_non_negative(int value)
@@ -27,6 +29,41 @@ int VID_SaturateInt64ToInt(int64_t value)
     if (value > (int64_t)INT_MAX)
         return INT_MAX;
     return (int)value;
+}
+
+float VID_NormalizeDpiScale(float raw_scale)
+{
+    if (!isfinite(raw_scale) || raw_scale <= 0.0f)
+        return 1.0f;
+    if (raw_scale < 1.0f)
+        return 1.0f;
+    if (raw_scale > 10.0f)
+        return 10.0f;
+    return raw_scale;
+}
+
+int VID_RoundDpiScale(float raw_scale)
+{
+    int rounded = (int)(VID_NormalizeDpiScale(raw_scale) + 0.5f);
+    if (rounded < 1)
+        return 1;
+    if (rounded > 10)
+        return 10;
+    return rounded;
+}
+
+int VID_ComputeUnfocusedFpsCap(int unfocused_cvar, bool in_game)
+{
+    int cap = unfocused_cvar;
+    if (cap < 0)
+        cap = 0;
+    else if (cap > 1000)
+        cap = 1000;
+
+    if (!in_game)
+        return (cap > 0 && cap < 60) ? cap : 60;
+
+    return cap;
 }
 
 /*
@@ -102,6 +139,30 @@ vid_window_pos_t VID_ConstrainClientOrigin(vid_window_pos_t desired,
         vid_non_negative(decorations.top),
         vid_non_negative(decorations.bottom)));
     return out;
+}
+
+vid_window_pos_t VID_CenterClientOrigin(int client_width, int client_height,
+                                        vid_window_bounds_t usable,
+                                        vid_window_insets_t decorations)
+{
+    if (usable.width <= 0 || usable.height <= 0)
+        return (vid_window_pos_t){ 0, 0 };
+
+    const int64_t left   = vid_non_negative(decorations.left);
+    const int64_t top    = vid_non_negative(decorations.top);
+    const int64_t right  = vid_non_negative(decorations.right);
+    const int64_t bottom = vid_non_negative(decorations.bottom);
+    const int64_t outer_w = vid_non_negative(client_width) + left + right;
+    const int64_t outer_h = vid_non_negative(client_height) + top + bottom;
+
+    const int64_t outer_x = (int64_t)usable.x + ((int64_t)usable.width - outer_w) / 2;
+    const int64_t outer_y = (int64_t)usable.y + ((int64_t)usable.height - outer_h) / 2;
+
+    vid_window_pos_t desired = {
+        VID_SaturateInt64ToInt(outer_x + left),
+        VID_SaturateInt64ToInt(outer_y + top)
+    };
+    return VID_ConstrainClientOrigin(desired, client_width, client_height, usable, decorations);
 }
 
 static vid_window_bounds_t vid_display_work_bounds(const vid_display_info_t *d)
@@ -256,6 +317,40 @@ vid_window_pos_t VID_ConstrainWindowToDisplays(vid_window_pos_t desired_client_o
                                      usable, decorations);
 }
 
+vid_window_pos_t VID_CenterWindowOnDisplay(int client_width, int client_height,
+                                           vid_window_insets_t decorations,
+                                           const vid_display_info_t *displays,
+                                           int display_count,
+                                           int preferred_display,
+                                           int *selected_display_out)
+{
+    if (selected_display_out)
+        *selected_display_out = -1;
+
+    if (!displays || display_count <= 0)
+        return (vid_window_pos_t){ 0, 0 };
+
+    int idx = -1;
+    if (preferred_display >= 0 && preferred_display < display_count) {
+        idx = preferred_display;
+    } else {
+        for (int i = 0; i < display_count; i++) {
+            if (displays[i].primary) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0)
+            idx = 0;
+    }
+
+    if (selected_display_out)
+        *selected_display_out = idx;
+
+    vid_window_bounds_t usable = vid_display_work_bounds(&displays[idx]);
+    return VID_CenterClientOrigin(client_width, client_height, usable, decorations);
+}
+
 void VID_SortDisplaysPrimaryFirst(vid_display_info_t *displays, int count)
 {
     if (!displays || count <= 0)
@@ -403,4 +498,86 @@ void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
 bool VID_ShouldUseHardwareGamma(int vid_hwgamma_val, int r_ignorehwgamma_val)
 {
     return vid_hwgamma_val != 0 && r_ignorehwgamma_val == 0;
+}
+
+bool VID_ShouldInhibitScreenSaver(int inhibit_cvar, bool focused, bool minimized)
+{
+    return inhibit_cvar != 0 && focused && !minimized;
+}
+
+bool VID_ShouldMinimizeOnFocusLoss(int policy_cvar, int display_count,
+                                   bool exclusive_fullscreen)
+{
+    if (!exclusive_fullscreen)
+        return false;
+    if (policy_cvar == 0)
+        return false;
+    if (policy_cvar > 0)
+        return true;
+    return display_count <= 1;
+}
+
+int VID_NextDisplayIndex(int current_display, int display_count)
+{
+    if (display_count <= 1)
+        return 0;
+    if (current_display < 0 || current_display >= display_count)
+        return 0;
+    return (current_display + 1) % display_count;
+}
+
+int VID_PrevDisplayIndex(int current_display, int display_count)
+{
+    if (display_count <= 1)
+        return 0;
+    if (current_display < 0 || current_display >= display_count)
+        return 0;
+    return (current_display + display_count - 1) % display_count;
+}
+
+bool VID_ShouldEnableHdrOutput(int hdr_cvar, bool os_hdr_enabled)
+{
+    if (hdr_cvar == 1)
+        return true;
+    if (hdr_cvar >= 2)
+        return os_hdr_enabled;
+    return false;
+}
+
+float VID_ResolvePaperWhiteNits(float paper_white_cvar, float os_sdr_white_nits)
+{
+    float chosen = 200.0f;
+    if (isfinite(paper_white_cvar) && paper_white_cvar > 0.0f) {
+        chosen = paper_white_cvar;
+    } else if (isfinite(os_sdr_white_nits) && os_sdr_white_nits > 0.0f) {
+        chosen = os_sdr_white_nits;
+    }
+    if (chosen < 80.0f)
+        chosen = 80.0f;
+    if (chosen > 500.0f)
+        chosen = 500.0f;
+    return chosen;
+}
+
+bool VID_ShouldThrottleOccluded(bool occluded, bool minimized, bool focused)
+{
+    if (minimized)
+        return true;
+    return occluded && !focused;
+}
+
+bool VID_FormatWindowGeometry(int width, int height, bool include_pos,
+                              int x, int y, char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return false;
+    if (width < 320 || width > 16384 || height < 240 || height > 16384)
+        return false;
+
+    int written;
+    if (include_pos)
+        written = snprintf(out, out_size, "%dx%d%+d%+d", width, height, x, y);
+    else
+        written = snprintf(out, out_size, "%dx%d", width, height);
+    return written > 0 && (size_t)written < out_size;
 }

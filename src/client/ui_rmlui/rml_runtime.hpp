@@ -353,6 +353,11 @@ public:
     void SetSettingsTab(int tab);
     void ScrollList(const std::string &which, int delta);
     void MarkDirty();
+    void RefreshDisplays();
+    void StepSettingForTest(const std::string &key, int dir);
+    void ApplyDisplayTxForTest();
+    void RevertDisplayTxForTest();
+    std::vector<SettingRowView> SettingsRowsForTabForTest(int tab) const;
 
     /* Telemetry & diagnostics */
     const PerfStats &Stats() const;

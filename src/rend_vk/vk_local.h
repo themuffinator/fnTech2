@@ -149,6 +149,13 @@ typedef struct vk_swapchain_s {
     VkFormat format;
     VkColorSpaceKHR color_space;
     VkFormat depth_format;
+    VkPresentModeKHR present_mode;
+    VkPresentModeKHR compatible_present_modes[8];
+    uint32_t compatible_present_mode_count;
+    VkPresentModeKHR pending_present_mode;
+    bool present_mode_change_pending;
+    uint64_t next_present_id;
+    bool full_screen_exclusive_active;
     VkExtent2D extent;
     VkImage *images;
     VkImageView *views;
@@ -209,8 +216,21 @@ typedef struct vk_context_s {
     bool memory_budget_supported;
     bool swapchain_colorspace_supported;
     bool hdr_metadata_supported;
+    bool surface_capabilities2_supported;
+    bool surface_maintenance1_supported;
+    bool swapchain_maintenance1_supported;
+    bool present_id_supported;
+    bool present_wait_supported;
+    bool full_screen_exclusive_supported;
     r_hdr_output_mode_t hdr_output_mode;
     PFN_vkSetHdrMetadataEXT set_hdr_metadata;
+#ifdef VK_KHR_PRESENT_WAIT_EXTENSION_NAME
+    PFN_vkWaitForPresentKHR wait_for_present;
+#endif
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    PFN_vkAcquireFullScreenExclusiveModeEXT acquire_full_screen_exclusive;
+    PFN_vkReleaseFullScreenExclusiveModeEXT release_full_screen_exclusive;
+#endif
     PFN_vkCmdDrawIndexedIndirectCountKHR cmd_draw_indexed_indirect_count;
     PFN_vkCmdBeginRenderingKHR cmd_begin_rendering;
     PFN_vkCmdEndRenderingKHR cmd_end_rendering;

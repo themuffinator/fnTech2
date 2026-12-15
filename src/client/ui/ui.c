@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "client/input.h"
+#include "client/presets.h"
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
@@ -168,6 +169,13 @@ void UI_PopMenu(void)
     }
 
     if (!uis.menuDepth) {
+        const settings_tx_t *tx = Presets_GetDisplayTx();
+        if (tx && tx->awaiting_confirm) {
+            uis.activeMenu = NULL;
+            uis.mouseTracker = NULL;
+            uis.transparent = true;
+            return;
+        }
         UI_ForceMenuOff();
         return;
     }
@@ -521,6 +529,28 @@ void UI_MouseLeave(void)
     }
 }
 
+static void UI_DrawClassicDisplayConfirm(void)
+{
+    const settings_tx_t *tx = Presets_GetDisplayTx();
+    if (!tx || !tx->awaiting_confirm)
+        return;
+
+    uint32_t rem = SettingsTx_RemainingSeconds(tx, (uint64_t)Sys_Milliseconds());
+    int box_w = 344;
+    int box_h = 68;
+    int bx = (uis.width - box_w) / 2;
+    int by = (uis.height - box_h) / 2;
+
+    R_DrawFill32(bx - 2, by - 2, box_w + 4, box_h + 4, COLOR_RGBA(245, 158, 11, 220));
+    R_DrawFill32(bx, by, box_w, box_h, COLOR_RGBA(12, 18, 26, 240));
+    UI_DrawString(uis.width / 2, by + 10, UI_CENTER | UI_ALTCOLOR,
+                  COLOR_WHITE, "KEEP DISPLAY CHANGES?");
+    UI_DrawString(uis.width / 2, by + 26, UI_CENTER,
+                  COLOR_WHITE, va("Reverting automatically in %u second%s...", rem, rem == 1 ? "" : "s"));
+    UI_DrawString(uis.width / 2, by + 46, UI_CENTER | UI_ALTCOLOR,
+                  COLOR_WHITE, "[Y / ENTER] Keep    [N / ESC] Revert");
+}
+
 /*
 =================
 UI_Draw
@@ -548,11 +578,26 @@ void UI_Draw(unsigned realtime)
         return;
     }
 
+    const settings_tx_t *tx = Presets_GetDisplayTx();
+    bool confirm_active = (tx && tx->awaiting_confirm);
+
     if (!(Key_GetDest() & KEY_MENU)) {
+        if (confirm_active) {
+            R_SetScale(uis.scale);
+            UI_DrawClassicDisplayConfirm();
+            R_SetScale(1.0f);
+        }
         return;
     }
 
     if (!uis.activeMenu) {
+        if (confirm_active) {
+            R_SetScale(uis.scale);
+            UI_DrawClassicDisplayConfirm();
+            R_SetScale(1.0f);
+        } else if (uis.menuDepth == 0) {
+            Key_SetDest(Key_GetDest() & ~KEY_MENU);
+        }
         return;
     }
 
@@ -574,6 +619,10 @@ void UI_Draw(unsigned realtime)
                 Menu_Draw(uis.layers[i]);
             }
         }
+    }
+
+    if (confirm_active) {
+        UI_DrawClassicDisplayConfirm();
     }
 
     // draw custom cursor in fullscreen mode while pointer is inside the window
@@ -636,6 +685,29 @@ void UI_KeyEvent(int key, bool down)
 
     if (Com_GameUsesQ1Runtime()) {
         Q1_Menu_KeyEvent(key, down);
+        return;
+    }
+
+    const settings_tx_t *tx = Presets_GetDisplayTx();
+    if (tx && tx->awaiting_confirm) {
+        if (!down)
+            return;
+        if (key == K_ENTER || key == K_KP_ENTER || key == 'y' || key == 'Y') {
+            Presets_ConfirmDisplayChanges();
+            if (!uis.activeMenu && uis.menuDepth == 0) {
+                Key_SetDest(Key_GetDest() & ~KEY_MENU);
+            }
+            UI_StartSound(QMS_IN);
+        } else if (key == K_ESCAPE || key == 'n' || key == 'N') {
+            Presets_RevertDisplayChanges();
+            if (uis.activeMenu) {
+                Menu_Push(uis.activeMenu);
+                Menu_RefreshDisplays(uis.activeMenu);
+            } else if (uis.menuDepth == 0) {
+                Key_SetDest(Key_GetDest() & ~KEY_MENU);
+            }
+            UI_StartSound(QMS_OUT);
+        }
         return;
     }
 
@@ -779,6 +851,14 @@ void UI_ModeChanged(void)
     ui_scale->changed = ui_scale_changed;
     UI_Resize();
     UI_Modern_ModeChanged();
+}
+
+void UI_OnDisplaysChanged(void)
+{
+    for (int i = 0; i < uis.menuDepth; i++) {
+        Menu_RefreshDisplays(uis.layers[i]);
+    }
+    UI_Modern_OnDisplaysChanged();
 }
 
 static void UI_FreeMenus(void)

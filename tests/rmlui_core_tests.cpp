@@ -1121,6 +1121,129 @@ int TestOptimizationRoundRegressions()
     return 0;
 }
 
+int TestDisplayResolutionGatingAndHotplug()
+{
+    MockHost host;
+    host.cvars["vid_fullscreen"] = "0";
+    host.cvars["vid_geometry"] = "1280x720+100+50";
+    host.cvars["vid_modelist"] = "desktop 2560x1440@240 1920x1080@144 1280x720@60";
+    host.cvars["vid_display"] = "0";
+    host.cvars["r_noborder"] = "0";
+    host.cvars["r_centerWindow"] = "0";
+    host.cvars["r_displayRefresh"] = "0";
+    host.cvars["cl_maxfps_unfocused"] = "60";
+    host.cvars["r_inhibitScreenSaver"] = "1";
+    host.cvars["r_minimizeOnFocusLoss"] = "-1";
+    host.cvars["cl_flashWindow"] = "1";
+    host.cvars["r_vk_present_wait"] = "0";
+    host.cvars["r_vk_exclusive_fullscreen"] = "0";
+    host.cvars["r_hdrDisplay"] = "2";
+    host.cvars["r_hdrOutputPaperWhite"] = "0";
+
+    std::vector<std::pair<int, std::string>> live_displays = {
+        { 0, "1: Primary OLED (2560x1440@240Hz) [Primary]" },
+    };
+
+    HostCallbacks cb = host.MakeCallbacks();
+    cb.fetch_displays = [&live_displays]() { return live_displays; };
+
+    RmlRuntime rt(std::move(cb));
+    CHECK(rt.Init(1280, 720, 1.25f));
+    CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(1);
+    rt.Tick(host.now_sec + 0.016);
+
+    auto find_row = [&](const char *key) -> SettingRowView {
+        for (const auto &r : rt.SettingsRowsForTabForTest(1)) {
+            if (r.key == key) return r;
+        }
+        return {};
+    };
+
+    /* Windowed mode: Resolution enabled showing 1280x720, r_noborder & r_centerWindow enabled, r_displayRefresh disabled */
+    CHECK(find_row("vid_fullscreen").value_label == "Windowed");
+    CHECK(find_row("vid_resolution").enabled);
+    CHECK(find_row("vid_resolution").value_label == "1280x720");
+    CHECK(find_row("vid_display").value_label.find("240Hz") != std::string::npos);
+    CHECK(find_row("r_noborder").enabled);
+    CHECK(find_row("r_centerWindow").enabled);
+    CHECK(!find_row("r_displayRefresh").enabled);
+    CHECK(find_row("cl_maxfps_unfocused").value_label == "60 FPS");
+    CHECK(find_row("r_inhibitScreenSaver").key == "r_inhibitScreenSaver");
+    CHECK(find_row("r_minimizeOnFocusLoss").key == "r_minimizeOnFocusLoss");
+    CHECK(find_row("cl_flashWindow").key == "cl_flashWindow");
+    CHECK(find_row("cl_flashWindow").value_label == "On");
+    CHECK(find_row("r_vk_present_wait").key == "r_vk_present_wait");
+    CHECK(find_row("r_vk_exclusive_fullscreen").key == "r_vk_exclusive_fullscreen");
+    CHECK(find_row("r_vk_exclusive_fullscreen").value_label == "Off (Flip Model)");
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Auto (Single Monitor)");
+    rt.StepSettingForTest("r_minimizeOnFocusLoss", 1);
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Never");
+    rt.StepSettingForTest("r_minimizeOnFocusLoss", 1);
+    CHECK(find_row("r_minimizeOnFocusLoss").value_label == "Always");
+    rt.StepSettingForTest("r_inhibitScreenSaver", 1);
+    CHECK(host.cvars["r_inhibitScreenSaver"] == "0");
+    rt.StepSettingForTest("cl_flashWindow", 1);
+    CHECK(host.cvars["cl_flashWindow"] == "0");
+    rt.StepSettingForTest("r_vk_present_wait", 1);
+    CHECK(host.cvars["r_vk_present_wait"] == "1");
+
+    auto find_gfx_row = [&](const char *key) -> SettingRowView {
+        for (const auto &r : rt.SettingsRowsForTabForTest(2)) {
+            if (r.key == key) return r;
+        }
+        return {};
+    };
+    CHECK(find_gfx_row("r_hdrDisplay").value_label == "HDR (Auto OS)");
+    CHECK(find_gfx_row("r_hdrOutputPaperWhite").value_label == "Auto (OS Slider)");
+
+    /* Stepping vid_resolution in Windowed mode stages vid_geometry preserving +100+50 offset */
+    rt.StepSettingForTest("vid_resolution", 1);
+    CHECK(find_row("vid_resolution").value_label == "1280x800");
+    rt.ApplyDisplayTxForTest();
+    CHECK(host.cvars["vid_geometry"] == "1280x800+100+50");
+    rt.RevertDisplayTxForTest();
+    CHECK(host.cvars["vid_geometry"] == "1280x720+100+50");
+
+    /* Staging vid_fullscreen -> Borderless Fullscreen immediately gates dependent rows BEFORE Apply */
+    rt.StepSettingForTest("vid_fullscreen", 1);
+    CHECK(find_row("vid_fullscreen").value_label == "Borderless Fullscreen");
+    CHECK(!find_row("vid_resolution").enabled);
+    CHECK(find_row("vid_resolution").value_label == "Native Desktop");
+    CHECK(!find_row("r_noborder").enabled);
+    CHECK(!find_row("r_centerWindow").enabled);
+    CHECK(!find_row("r_displayRefresh").enabled);
+
+    /* Stepping vid_fullscreen -> Exclusive Fullscreen enables vid_resolution (modelist) & r_displayRefresh */
+    rt.StepSettingForTest("vid_fullscreen", 1);
+    CHECK(find_row("vid_fullscreen").value_label == "Exclusive Fullscreen");
+    CHECK(find_row("vid_resolution").enabled);
+    CHECK(find_row("vid_resolution").value_label == "2560x1440 @ 240 Hz");
+    CHECK(find_row("r_displayRefresh").enabled);
+    CHECK(!find_row("r_noborder").enabled);
+
+    /* Stepping vid_resolution in Exclusive Fullscreen stages vid_fullscreen to mode index 3 */
+    rt.StepSettingForTest("vid_resolution", 1);
+    CHECK(find_row("vid_fullscreen").value_label == "Exclusive Fullscreen");
+    CHECK(find_row("vid_resolution").value_label == "1920x1080 @ 144 Hz");
+    rt.ApplyDisplayTxForTest();
+    CHECK(host.cvars["vid_fullscreen"] == "3");
+    /* Revert restores original live vid_fullscreen = 0 */
+    rt.RevertDisplayTxForTest();
+    CHECK(host.cvars["vid_fullscreen"] == "0");
+    CHECK(find_row("r_noborder").enabled);
+
+    /* Live hotplug display refresh updates Display Monitor choices immediately */
+    live_displays.push_back({ 1, "2: Side Panel (1920x1080@60Hz)" });
+    rt.RefreshDisplays();
+    rt.StepSettingForTest("vid_display", 1);
+    CHECK(find_row("vid_display").value_label.find("Side Panel") != std::string::npos);
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1136,6 +1259,7 @@ int main()
     if (TestRetainedOskIntegration() != 0) return 1;
     if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;
     if (TestOptimizationRoundRegressions() != 0) return 1;
+    if (TestDisplayResolutionGatingAndHotplug() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

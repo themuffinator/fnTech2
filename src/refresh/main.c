@@ -2213,9 +2213,8 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   const bool linear_pipe = GL_IsLinearPipeline();
   const int cal_mode = r_hdrOutputCalibration
       ? R_HdrOutput_ClampCalibration(r_hdrOutputCalibration->integer) : 0;
-  const float paper_white = r_hdrOutputPaperWhite
-      ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
-      : R_HDR_PAPER_WHITE_DEFAULT;
+  const float paper_white = VID_GetEffectivePaperWhiteNits(
+      r_hdrOutputPaperWhite ? r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT);
   const float max_nits = r_hdrOutputMaxNits
       ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
       : R_HDR_MAX_NITS_DEFAULT;
@@ -3504,9 +3503,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
         ? (float)R_HdrOutput_ClampCalibration(r_hdrOutputCalibration->integer) : 0.0f;
     gls.u_block.hdr_out_params[3] = lm.is_hdr ? 1.0f : 0.0f;
 
-    gls.u_block.hdr_out_params2[0] = r_hdrOutputPaperWhite
-        ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
-        : R_HDR_PAPER_WHITE_DEFAULT;
+    gls.u_block.hdr_out_params2[0] = VID_GetEffectivePaperWhiteNits(
+        r_hdrOutputPaperWhite ? r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT);
     gls.u_block.hdr_out_params2[1] = r_hdrOutputMaxNits
         ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
         : R_HDR_MAX_NITS_DEFAULT;
@@ -4114,9 +4112,8 @@ static void GL_GfxInfo_f(void) {
                                                         : R_COLOR_PIPELINE_LEGACY),
              r_hdrDisplay ? r_hdrDisplay->integer : 0,
              r_outputBackend ? r_outputBackend->string : "auto",
-             r_hdrOutputPaperWhite
-                 ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
-                 : R_HDR_PAPER_WHITE_DEFAULT,
+             VID_GetEffectivePaperWhiteNits(
+                 r_hdrOutputPaperWhite ? r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT),
              r_hdrOutputMaxNits
                  ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
                  : R_HDR_MAX_NITS_DEFAULT,

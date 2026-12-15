@@ -17,7 +17,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "client/presets.h"
 #include "client/save_ui.h"
+#include "client/ui_modern.h"
 #include "client/video.h"
 #include "server/server.h"
 #include "common/arena.h"
@@ -117,6 +119,13 @@ static void Static_Init(menuStatic_t *s)
 
     UI_StringDimensions(&s->generic.rect,
                         s->generic.uiFlags, s->generic.name);
+}
+
+static void Static_Free(menuStatic_t *s)
+{
+    Z_Free(s->generic.name);
+    Z_Free(s->generic.status);
+    Z_Free(s);
 }
 
 /*
@@ -595,6 +604,8 @@ static void UnitControl_Init(menuEpisodeSelector_t *s)
     SpinControl_Init(&s->spin);
 }
 
+static void Menu_UpdateDisplayDependencies(menuFrameWork_t *menu);
+
 /*
 =================
 SpinControl_DoEnter
@@ -612,6 +623,10 @@ static int SpinControl_DoEnter(menuSpinControl_t *s)
 
     if (s->generic.change) {
         s->generic.change(&s->generic);
+    }
+
+    if (s->generic.parent && s->cvar && !Q_stricmp(s->cvar->name, "vid_fullscreen")) {
+        Menu_UpdateDisplayDependencies(s->generic.parent);
     }
 
     return QMS_MOVE;
@@ -639,6 +654,10 @@ static int SpinControl_DoSlide(menuSpinControl_t *s, int dir)
         s->generic.change(&s->generic);
     }
 
+    if (s->generic.parent && s->cvar && !Q_stricmp(s->cvar->name, "vid_fullscreen")) {
+        Menu_UpdateDisplayDependencies(s->generic.parent);
+    }
+
     return QMS_MOVE;
 }
 
@@ -650,11 +669,15 @@ SpinControl_Draw
 static void SpinControl_Draw(menuSpinControl_t *s)
 {
     const char *name;
+    bool grayed = (s->generic.flags & QMF_GRAYED) != 0;
+    color_t label_color = grayed ? uis.color.disabled : COLOR_WHITE;
+    color_t value_color = grayed ? uis.color.disabled : COLOR_WHITE;
+    int label_flags = s->generic.uiFlags | UI_RIGHT | (grayed ? 0 : UI_ALTCOLOR);
 
     UI_DrawString(s->generic.x + LCOLUMN_OFFSET, s->generic.y,
-                  s->generic.uiFlags | UI_RIGHT | UI_ALTCOLOR, COLOR_WHITE, s->generic.name);
+                  label_flags, label_color, s->generic.name);
 
-    if (s->generic.flags & QMF_HASFOCUS) {
+    if (!grayed && (s->generic.flags & QMF_HASFOCUS)) {
         if ((uis.realtime >> 8) & 1) {
             UI_DrawChar(s->generic.x + RCOLUMN_OFFSET / 2, s->generic.y,
                         s->generic.uiFlags | UI_RIGHT, COLOR_WHITE, 13);
@@ -667,7 +690,7 @@ static void SpinControl_Draw(menuSpinControl_t *s)
         name = s->itemnames[s->curvalue];
 
     UI_DrawString(s->generic.x + RCOLUMN_OFFSET, s->generic.y,
-                  s->generic.uiFlags, COLOR_WHITE, name);
+                  s->generic.uiFlags, value_color, name);
 }
 
 /*
@@ -2116,11 +2139,19 @@ static void DisplayDevice_Push(menuSpinControl_t *s)
     vid_display_info_t displays[VID_MAX_DISPLAYS];
     int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
     for (int i = 0; i < count; i++) {
-        char label[64];
+        char label[80];
         char val[16];
-        Q_snprintf(label, sizeof(label), "%d: %dx%d%s",
-                   i + 1, displays[i].width, displays[i].height,
-                   displays[i].primary ? "*" : "");
+        const char *hdr = displays[i].hdr_enabled ? " [HDR]" : "";
+        const char *pri = displays[i].primary ? "*" : "";
+        if (displays[i].refresh_rate > 0) {
+            Q_snprintf(label, sizeof(label), "%d: %dx%d@%dHz%s%s",
+                       i + 1, displays[i].width, displays[i].height,
+                       displays[i].refresh_rate, hdr, pri);
+        } else {
+            Q_snprintf(label, sizeof(label), "%d: %dx%d%s%s",
+                       i + 1, displays[i].width, displays[i].height,
+                       hdr, pri);
+        }
         Q_snprintf(val, sizeof(val), "%d", i);
         AudioDevice_AddEntry(&ctx, label, val);
     }
@@ -2134,6 +2165,170 @@ static void DisplayDevice_Push(menuSpinControl_t *s)
     s->numItems   = ctx.count;
     s->curvalue   = (cur >= 0 && cur < ctx.count) ? cur : 0;
     s->generic.change = AudioDevice_Change;
+}
+
+void Menu_RefreshDisplays(menuFrameWork_t *menu)
+{
+    if (!menu)
+        return;
+
+    bool any = false;
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (item && item->type == MTYPE_DISPLAY_DEVICE) {
+            DisplayDevice_Push((menuSpinControl_t *)item);
+            any = true;
+        }
+    }
+    Menu_UpdateDisplayDependencies(menu);
+    if (any)
+        Menu_Init(menu);
+}
+
+static void Menu_UpdateDisplayDependencies(menuFrameWork_t *menu)
+{
+    if (!menu)
+        return;
+
+    vid_display_mode_t mode = VID_GetDisplayMode();
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (!item || item->type != MTYPE_SPINCONTROL)
+            continue;
+        menuSpinControl_t *s = (menuSpinControl_t *)item;
+        if (!s->cvar || Q_stricmp(s->cvar->name, "vid_fullscreen") != 0)
+            continue;
+        if (s->curvalue == 0) {
+            mode = VID_MODE_WINDOWED;
+        } else if (s->curvalue > 0 && s->curvalue < s->numItems && s->itemnames && s->itemnames[s->curvalue]) {
+            const char *lbl = s->itemnames[s->curvalue];
+            if (!Q_stricmp(lbl, "desktop") || !Q_stricmp(lbl, "borderless"))
+                mode = VID_MODE_BORDERLESS;
+            else
+                mode = VID_MODE_EXCLUSIVE;
+        }
+        break;
+    }
+
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (!item)
+            continue;
+        if (item->type != MTYPE_TOGGLE && item->type != MTYPE_PAIRS &&
+            item->type != MTYPE_SPINCONTROL)
+            continue;
+        menuSpinControl_t *s = (menuSpinControl_t *)item;
+        if (!s->cvar || !s->cvar->name)
+            continue;
+        if (!Q_stricmp(s->cvar->name, "r_noborder") ||
+            !Q_stricmp(s->cvar->name, "r_centerWindow")) {
+            if (mode == VID_MODE_WINDOWED)
+                item->flags &= ~QMF_GRAYED;
+            else
+                item->flags |= QMF_GRAYED;
+        } else if (!Q_stricmp(s->cvar->name, "r_displayRefresh")) {
+            if (mode == VID_MODE_EXCLUSIVE)
+                item->flags &= ~QMF_GRAYED;
+            else
+                item->flags |= QMF_GRAYED;
+        }
+    }
+}
+
+typedef struct {
+    menuFrameWork_t *menu;
+    char old_fullscreen[64];
+    char old_display[32];
+    char old_refresh[32];
+} classic_display_snap_t;
+
+static classic_display_snap_t g_classic_display_snap;
+
+static void ClassicDisplay_CaptureSnapshot(menuFrameWork_t *menu)
+{
+    bool has_display_controls = false;
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (!item)
+            continue;
+        if (item->type == MTYPE_DISPLAY_DEVICE) {
+            has_display_controls = true;
+            break;
+        }
+        if (item->type == MTYPE_SPINCONTROL || item->type == MTYPE_PAIRS) {
+            menuSpinControl_t *s = (menuSpinControl_t *)item;
+            if (s->cvar && s->cvar->name &&
+                (!Q_stricmp(s->cvar->name, "vid_fullscreen") ||
+                 !Q_stricmp(s->cvar->name, "vid_display"))) {
+                has_display_controls = true;
+                break;
+            }
+        }
+    }
+    if (!has_display_controls)
+        return;
+
+    g_classic_display_snap.menu = menu;
+    Q_strlcpy(g_classic_display_snap.old_fullscreen,
+              vid_fullscreen ? vid_fullscreen->string : "0",
+              sizeof(g_classic_display_snap.old_fullscreen));
+    Q_strlcpy(g_classic_display_snap.old_display,
+              vid_display ? vid_display->string : "0",
+              sizeof(g_classic_display_snap.old_display));
+    Q_strlcpy(g_classic_display_snap.old_refresh,
+              r_displayRefresh ? r_displayRefresh->string : "0",
+              sizeof(g_classic_display_snap.old_refresh));
+}
+
+static void ClassicDisplay_AddRevertEntry(settings_tx_t *tx, const char *name,
+                                          const char *old_val, const char *new_val)
+{
+    if (!tx || tx->count >= SETTINGS_TX_MAX_ENTRIES)
+        return;
+    settings_tx_entry_t *e = &tx->entries[tx->count++];
+    memset(e, 0, sizeof(*e));
+    Q_strlcpy(e->cvar_name, name, sizeof(e->cvar_name));
+    Q_strlcpy(e->old_value, old_val ? old_val : "", sizeof(e->old_value));
+    Q_strlcpy(e->new_value, new_val ? new_val : "", sizeof(e->new_value));
+    e->requires_vid_restart = true;
+}
+
+static void ClassicDisplay_CheckSnapshotOnPop(menuFrameWork_t *menu)
+{
+    if (g_classic_display_snap.menu != menu)
+        return;
+    g_classic_display_snap.menu = NULL;
+
+    if (UI_Modern_IsActive())
+        return;
+
+    const char *cur_fs = vid_fullscreen ? vid_fullscreen->string : "0";
+    const char *cur_disp = vid_display ? vid_display->string : "0";
+    const char *cur_hz = r_displayRefresh ? r_displayRefresh->string : "0";
+
+    bool fs_changed = strcmp(cur_fs, g_classic_display_snap.old_fullscreen) != 0;
+    bool disp_changed = strcmp(cur_disp, g_classic_display_snap.old_display) != 0;
+    bool hz_changed = strcmp(cur_hz, g_classic_display_snap.old_refresh) != 0;
+
+    if (!fs_changed && !disp_changed && !hz_changed)
+        return;
+
+    settings_tx_t *tx = Presets_GetDisplayTx();
+    if (!tx)
+        return;
+
+    SettingsTx_Init(tx);
+    if (fs_changed)
+        ClassicDisplay_AddRevertEntry(tx, "vid_fullscreen", g_classic_display_snap.old_fullscreen, cur_fs);
+    if (disp_changed)
+        ClassicDisplay_AddRevertEntry(tx, "vid_display", g_classic_display_snap.old_display, cur_disp);
+    if (hz_changed)
+        ClassicDisplay_AddRevertEntry(tx, "r_displayRefresh", g_classic_display_snap.old_refresh, cur_hz);
+
+    tx->active = true;
+    tx->awaiting_confirm = true;
+    tx->applied_time_ms = (uint64_t)Sys_Milliseconds();
+    tx->timeout_ms = SETTINGS_REVERT_TIMEOUT_MS;
 }
 
 static void Savegame_Push(menuAction_t *a)
@@ -2440,12 +2635,19 @@ void Menu_Init(menuFrameWork_t *menu)
         }
     }
 
-    // set focus to the first item by default
+    // set focus to the first selectable item by default
     if (!focus && menu->nitems) {
-        item = menu->items[0];
-        ((menuCommon_t *)item)->flags |= QMF_HASFOCUS;
-        if (((menuCommon_t *)item)->status) {
-            menu->status = ((menuCommon_t *)item)->status;
+        menuCommon_t *first = menu->items[0];
+        for (i = 0; i < menu->nitems; i++) {
+            menuCommon_t *cand = menu->items[i];
+            if (UI_IsItemSelectable(cand)) {
+                first = cand;
+                break;
+            }
+        }
+        first->flags |= QMF_HASFOCUS;
+        if (first->status) {
+            menu->status = first->status;
         }
     }
 
@@ -3349,6 +3551,8 @@ bool Menu_Push(menuFrameWork_t *menu)
             break;
         }
     }
+    ClassicDisplay_CaptureSnapshot(menu);
+    Menu_UpdateDisplayDependencies(menu);
     return true;
 }
 
@@ -3403,6 +3607,7 @@ void Menu_Pop(menuFrameWork_t *menu)
             break;
         }
     }
+    ClassicDisplay_CheckSnapshotOnPop(menu);
 }
 
 void Menu_Free(menuFrameWork_t *menu)
@@ -3450,6 +3655,9 @@ void Menu_Free(menuFrameWork_t *menu)
             break;
         case MTYPE_SEPARATOR:
             Z_Free(item);
+            break;
+        case MTYPE_STATIC:
+            Static_Free(item);
             break;
         case MTYPE_BITMAP:
             Bitmap_Free(item);

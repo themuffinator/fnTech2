@@ -161,6 +161,93 @@ std::string FormatAudioDeviceLabel(const std::string &raw, size_t max_chars)
     return view;
 }
 
+bool ParseWxH(const std::string &s, int &out_w, int &out_h)
+{
+    if (s.empty()) return false;
+    const char *p = s.c_str();
+    char *endw = nullptr;
+    long w = std::strtol(p, &endw, 10);
+    if (!endw || endw == p || (*endw != 'x' && *endw != 'X'))
+        return false;
+    char *endh = nullptr;
+    long h = std::strtol(endw + 1, &endh, 10);
+    if (!endh || endh == endw + 1)
+        return false;
+    if (w < 320 || w > 16384 || h < 240 || h > 16384)
+        return false;
+    out_w = static_cast<int>(w);
+    out_h = static_cast<int>(h);
+    return true;
+}
+
+std::string ExtractGeometrySize(const std::string &geom, int fallback_w, int fallback_h)
+{
+    int w = 0, h = 0;
+    if (ParseWxH(geom, w, h)) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%dx%d", w, h);
+        return std::string(buf);
+    }
+    int fw = (fallback_w >= 320 && fallback_w <= 16384) ? fallback_w : 1280;
+    int fh = (fallback_h >= 240 && fallback_h <= 16384) ? fallback_h : 720;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%dx%d", fw, fh);
+    return std::string(buf);
+}
+
+std::string ExtractGeometryPosSuffix(const std::string &geom)
+{
+    if (geom.empty()) return {};
+    const char *p = geom.c_str();
+    char *endw = nullptr;
+    std::strtol(p, &endw, 10);
+    if (!endw || endw == p || (*endw != 'x' && *endw != 'X'))
+        return {};
+    char *endh = nullptr;
+    std::strtol(endw + 1, &endh, 10);
+    if (!endh || endh == endw + 1)
+        return {};
+    if (*endh == '+' || *endh == '-')
+        return std::string(endh);
+    return {};
+}
+
+std::vector<std::pair<std::string, std::string>> ParseExclusiveModeList(const std::string &modelist)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    const char *p = modelist.c_str();
+    int mode_idx = 1;
+    while (*p) {
+        while (*p && std::isspace(static_cast<unsigned char>(*p)))
+            ++p;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && !std::isspace(static_cast<unsigned char>(*p)))
+            ++p;
+        std::string tok(start, static_cast<size_t>(p - start));
+        if (!EqualsIcase(tok, "desktop") && !EqualsIcase(tok, "borderless")) {
+            int w = 0, h = 0;
+            if (ParseWxH(tok, w, h)) {
+                int freq = 0;
+                size_t at_pos = tok.find('@');
+                if (at_pos != std::string::npos) {
+                    freq = std::atoi(tok.c_str() + at_pos + 1);
+                }
+                char label[48];
+                if (freq > 0) {
+                    std::snprintf(label, sizeof(label), "%dx%d @ %d Hz", w, h, freq);
+                } else {
+                    std::snprintf(label, sizeof(label), "%dx%d", w, h);
+                }
+                out.emplace_back(std::to_string(mode_idx), std::string(label));
+            }
+        }
+        ++mode_idx;
+    }
+    return out;
+}
+
 bool LooksLikeFontBytes(const std::vector<uint8_t> &buf)
 {
     if (buf.size() < 12) return false;
@@ -293,16 +380,22 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "opengl", "OpenGL" }, { "vulkan", "Vulkan" } } },
         { "vid_fullscreen", "Display Mode", "Windowed, Borderless Fullscreen, or Exclusive Fullscreen", 1, true, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Windowed" }, { "1", "Borderless Fullscreen" }, { "2", "Exclusive Fullscreen" } } },
+        { "vid_resolution", "Resolution", "Window size in Windowed mode or exclusive display mode", 1, true, false, SETTINGS_DEP_RESOLUTION_SELECTABLE,
+          {} },
         { "vid_display", "Display Monitor", "Target monitor for windowed and fullscreen placement", 1, true, false, SETTINGS_DEP_ALWAYS,
           {} },
-        { "r_noborder", "Borderless Window", "Remove title bar and frame when windowed (Alt+drag to move)", 1, false, false, SETTINGS_DEP_ALWAYS,
+        { "r_noborder", "Borderless Window", "Remove title bar and frame when windowed (Alt+drag to move)", 1, false, false, SETTINGS_DEP_WINDOWED,
           { { "0", "Off" }, { "1", "On (Borderless)" } } },
-        { "r_displayRefresh", "Fullscreen Refresh", "Override exclusive fullscreen refresh rate (0 = desktop / mode default)", 1, true, false, SETTINGS_DEP_ALWAYS,
+        { "r_centerWindow", "Center Window", "Center windowed client area inside target monitor work area", 1, false, false, SETTINGS_DEP_WINDOWED,
+          { { "0", "Off" }, { "1", "On (Centered)" } } },
+        { "r_displayRefresh", "Fullscreen Refresh", "Override exclusive fullscreen refresh rate (0 = desktop / mode default)", 1, true, false, SETTINGS_DEP_EXCLUSIVE_FULLSCREEN,
           { { "0", "Desktop / Auto" }, { "60", "60 Hz" }, { "75", "75 Hz" }, { "120", "120 Hz" }, { "144", "144 Hz" }, { "165", "165 Hz" }, { "240", "240 Hz" }, { "360", "360 Hz" } } },
         { "gl_swapinterval", "Vertical Sync", "Frame presentation pacing (-1 Adaptive, 0 Off, 1 On)", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" }, { "-1", "Adaptive" } } },
         { "r_maxfps", "Frame Rate Cap", "Target client framerate ceiling", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Unlimited" }, { "60", "60 FPS" }, { "120", "120 FPS" }, { "144", "144 FPS" }, { "240", "240 FPS" }, { "360", "360 FPS" } } },
+        { "cl_maxfps_unfocused", "Unfocused Frame Cap", "Frame rate ceiling while unfocused in-game (0 = unlimited)", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Unlimited" }, { "15", "15 FPS" }, { "30", "30 FPS" }, { "60", "60 FPS" }, { "120", "120 FPS" } } },
         { "gl_multisamples", "Anti-Aliasing (MSAA)", "Hardware multisample anti-aliasing", 1, true, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "2", "2x MSAA" }, { "4", "4x MSAA" }, { "8", "8x MSAA" } } },
         { "gl_resolution_scale", "Resolution Scale", "Internal 3D render scale (downscale for speed or >100% supersampling)", 1, false, false, SETTINGS_DEP_ALWAYS,
@@ -323,6 +416,16 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "fnTech2 Emblem" }, { "1", "Game Remake" }, { "2", "Install Icon" } } },
         { "cl_pause_on_unfocus", "Pause When Unfocused", "Automatically pause single-player when window loses focus", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "r_inhibitScreenSaver", "Keep Screen Awake", "Prevent OS screensaver or display sleep while focused (e.g. gamepad play)", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (Allow Sleep)" }, { "1", "On (Keep Awake)" } } },
+        { "r_minimizeOnFocusLoss", "Minimize on Focus Loss", "Exclusive fullscreen behavior when clicking another window or monitor", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "-1", "Auto (Single Monitor)" }, { "0", "Never" }, { "1", "Always" } } },
+        { "cl_flashWindow", "Flash Taskbar", "Flash taskbar or dock when map loading completes while unfocused", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "r_vk_present_wait", "Vulkan Present Wait", "Optional VK_KHR_present_wait 1-frame hardware pacing for lower latency", 1, false, false, SETTINGS_DEP_VULKAN_COMPILED,
+          { { "0", "Off (Default)" }, { "1", "On (Low Latency)" } } },
+        { "r_vk_exclusive_fullscreen", "Vulkan Exclusive Mode", "Opt-in VK_EXT_full_screen_exclusive in exclusive fullscreen (Off = flip-model safe)", 1, true, false, SETTINGS_DEP_VULKAN_COMPILED,
+          { { "0", "Off (Flip Model)" }, { "1", "On (Exclusive)" } } },
         { "r_noFastRestart", "Window Reuse on Restart", "Reuse existing window seamlessly during mode changes", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Fast Reuse" }, { "1", "Always Recreate" } } },
 
@@ -414,8 +517,10 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Classic (1997)" }, { "1", "Soft" }, { "2", "Enhanced" } } },
         { "r_colorPipeline", "Color Pipeline", "Legacy sRGB or scene-referred linear HDR shading and mipgen", 2, false, true, SETTINGS_DEP_ALWAYS,
           { { "legacy", "Legacy (sRGB)" }, { "linear", "Linear HDR" } } },
-        { "r_hdrDisplay", "HDR Display Output", "Native scRGB / HDR10 ST 2084 output on HDR-capable Vulkan displays", 2, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "SDR (Off)" }, { "1", "HDR (Auto)" } } },
+        { "r_hdrDisplay", "HDR Display Output", "Native scRGB / HDR10 ST 2084 output (Auto follows active monitor OS HDR state)", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "SDR (Off)" }, { "1", "HDR (Force On)" }, { "2", "HDR (Auto OS)" } } },
+        { "r_hdrOutputPaperWhite", "HDR Paper White", "SDR white reference in nits (Auto syncs with OS SDR brightness slider)", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Auto (OS Slider)" }, { "80", "80 nits" }, { "120", "120 nits" }, { "200", "200 nits (Default)" }, { "250", "250 nits" }, { "300", "300 nits" } } },
         { "r_outputDither", "Output Banding Dither", "1-LSB triangular PDF dithering to eliminate dark-scene banding", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "r_hdrOutputCalibration", "HDR Calibration Screen", "Interactive peak-nits / black-floor and luminance ramp patterns", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -2051,6 +2156,18 @@ struct RmlRuntime::Impl {
         return ph;
     }
 
+    presets_host_t MakeEffectivePresetsHost()
+    {
+        presets_host_t ph = MakePresetsHost();
+        ph.get_cvar = [](const char *name, void *u) -> const char * {
+            auto *self = static_cast<Impl *>(u);
+            static thread_local std::string scratch;
+            scratch = self->EffectiveCvar(name ? name : "", "");
+            return scratch.c_str();
+        };
+        return ph;
+    }
+
     template <typename T>
     void SetBound(T &field, const T &val, const char *var_name)
     {
@@ -2066,6 +2183,17 @@ struct RmlRuntime::Impl {
         if (!host.get_cvar) return fallback;
         std::string v = host.get_cvar(name);
         return v.empty() ? std::string(fallback) : v;
+    }
+
+    std::string EffectiveCvar(const char *name, const char *fallback = "") const
+    {
+        if (name && *name) {
+            for (size_t i = 0; i < tx.count; ++i) {
+                if (EqualsIcase(tx.entries[i].cvar_name, name))
+                    return tx.entries[i].new_value;
+            }
+        }
+        return GetCvar(name, fallback);
     }
 
     void SetCvar(const char *name, const char *val)
@@ -2215,6 +2343,50 @@ struct RmlRuntime::Impl {
             }
             if (!found_cur) {
                 out.emplace_back(cur, FormatAudioDeviceLabel(cur, 26) + " (Unplugged)");
+            }
+            return out;
+        }
+        if (std::strcmp(def.key, "vid_resolution") == 0) {
+            int fs_mode = std::atoi(EffectiveCvar("vid_fullscreen", "0").c_str());
+            if (fs_mode == 1 || fs_mode < 0) {
+                out.emplace_back("desktop", "Native Desktop");
+                return out;
+            }
+            if (fs_mode >= 2) {
+                out = ParseExclusiveModeList(GetCvar("vid_modelist", ""));
+                if (out.empty()) {
+                    out.emplace_back(cur.empty() ? "2" : cur, "Desktop Default");
+                }
+                return out;
+            }
+            /* Windowed mode: standard resolutions + current vid_geometry size */
+            static const char *const kWinRes[] = {
+                "640x480", "800x600", "1024x768", "1280x720", "1280x800",
+                "1366x768", "1600x900", "1920x1080", "2560x1080",
+                "2560x1440", "3440x1440", "3840x2160"
+            };
+            bool has_cur = false;
+            int cur_w = 0, cur_h = 0;
+            bool cur_valid = ParseWxH(cur, cur_w, cur_h);
+            for (const char *r : kWinRes) {
+                out.emplace_back(r, r);
+                if (cur_valid && EqualsIcase(cur, r))
+                    has_cur = true;
+            }
+            if (cur_valid && !has_cur) {
+                long long cur_area = static_cast<long long>(cur_w) * cur_h;
+                auto pos = out.end();
+                for (auto it = out.begin(); it != out.end(); ++it) {
+                    int w = 0, h = 0;
+                    if (ParseWxH(it->first, w, h)) {
+                        long long area = static_cast<long long>(w) * h;
+                        if (cur_area < area || (cur_area == area && cur_w < w)) {
+                            pos = it;
+                            break;
+                        }
+                    }
+                }
+                out.insert(pos, { cur, cur });
             }
             return out;
         }
@@ -3015,6 +3187,18 @@ struct RmlRuntime::Impl {
 
     std::string CurrentSettingValue(const SettingDef &def) const
     {
+        if (std::strcmp(def.key, "vid_fullscreen") == 0) {
+            int mode = std::atoi(EffectiveCvar("vid_fullscreen", "0").c_str());
+            if (mode >= 2) return "2";
+            if (mode == 1 || mode < 0) return "1";
+            return "0";
+        }
+        if (std::strcmp(def.key, "vid_resolution") == 0) {
+            int mode = std::atoi(EffectiveCvar("vid_fullscreen", "0").c_str());
+            if (mode == 1 || mode < 0) return "desktop";
+            if (mode >= 2) return std::to_string(mode);
+            return ExtractGeometrySize(EffectiveCvar("vid_geometry", ""), width, height);
+        }
         /* Show staged draft value if one exists in the display transaction. */
         for (size_t i = 0; i < tx.count; ++i) {
             if (std::strcmp(tx.entries[i].cvar_name, def.key) == 0)
@@ -3033,6 +3217,7 @@ struct RmlRuntime::Impl {
         if (searching && settings_filter.empty()) return;
 
         presets_host_t ph = MakePresetsHost();
+        presets_host_t eff_ph = MakeEffectivePresetsHost();
         experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
         if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
 
@@ -3049,7 +3234,7 @@ struct RmlRuntime::Impl {
             row.key = def.key;
             row.label = def.label;
             const char *reason = "";
-            row.enabled = Settings_EvaluateDependencyWithHost(def.dep, &ph, &reason);
+            row.enabled = Settings_EvaluateDependencyWithHost(def.dep, &eff_ph, &reason);
             row.desc = row.enabled ? def.desc : (reason && reason[0] ? std::string(reason) : std::string(def.desc));
             row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
 
@@ -3059,6 +3244,7 @@ struct RmlRuntime::Impl {
             const bool is_dynamic_choice =
                 (std::strcmp(def.key, "al_device") == 0 ||
                  std::strcmp(def.key, "vid_display") == 0 ||
+                 std::strcmp(def.key, "vid_resolution") == 0 ||
                  std::strcmp(def.key, "in_gamepadIndex") == 0);
             if (!is_dynamic_choice) {
                 for (const auto &ch : def.choices) {
@@ -3100,10 +3286,14 @@ struct RmlRuntime::Impl {
                             double cv = std::strtod(ch.first.c_str(), &cend);
                             if (cend && *cend == '\0' && std::fabs(v - cv) < 0.005) {
                                 row.value_label = ch.second;
+                                matched = true;
                                 break;
                             }
                         }
                     }
+                }
+                if (!matched && std::strcmp(def.key, "vid_resolution") == 0 && !choices.empty()) {
+                    row.value_label = choices[0].second;
                 }
             }
             next.push_back(std::move(row));
@@ -3666,8 +3856,11 @@ struct RmlRuntime::Impl {
 
     void StepSetting(const std::string &key, int dir)
     {
+        presets_host_t eff_ph = MakeEffectivePresetsHost();
         for (const auto &def : GetSettingDefs()) {
             if (key != def.key) continue;
+            if (!Settings_EvaluateDependencyWithHost(def.dep, &eff_ph, nullptr))
+                return;
             if (key == "vid_display") RefreshDisplayList();
             if (key == "al_device") RefreshAudioStatus();
             if (key == "in_gamepadIndex") RefreshGamepadStatus(true);
@@ -3699,13 +3892,34 @@ struct RmlRuntime::Impl {
                 }
             }
             int next = (idx + dir + (int)choices.size()) % (int)choices.size();
-            const std::string &nval = choices[next].first;
+            std::string target_cvar = def.key;
+            std::string nval = choices[next].first;
+
+            if (key == "vid_fullscreen" && nval == "2") {
+                auto modes = ParseExclusiveModeList(GetCvar("vid_modelist", ""));
+                if (!modes.empty()) {
+                    nval = modes[0].first;
+                }
+            } else if (key == "vid_resolution") {
+                int fs_mode = std::atoi(EffectiveCvar("vid_fullscreen", "0").c_str());
+                if (fs_mode == 0) {
+                    target_cvar = "vid_geometry";
+                    if (std::atoi(EffectiveCvar("r_centerWindow", "0").c_str()) == 0) {
+                        nval += ExtractGeometryPosSuffix(EffectiveCvar("vid_geometry", ""));
+                    }
+                } else if (fs_mode >= 2) {
+                    target_cvar = "vid_fullscreen";
+                } else {
+                    return;
+                }
+            }
+
             if (def.display_tx) {
                 presets_host_t ph = MakePresetsHost();
-                SettingsTx_Stage(&tx, def.key, nval.c_str(), true, def.snd_restart, &ph);
+                SettingsTx_Stage(&tx, target_cvar.c_str(), nval.c_str(), true, def.snd_restart, &ph);
                 SetBound(status_notice, std::string("Staged ") + def.label + " — click Apply Display.", "status_notice");
             } else {
-                SetCvar(def.key, nval.c_str());
+                SetCvar(target_cvar.c_str(), nval.c_str());
                 if (def.snd_restart && host.exec_cmd) host.exec_cmd("snd_restart\n");
                 SetBound(status_notice, std::string(def.label) + " = " + choices[next].second, "status_notice");
             }
@@ -4948,11 +5162,14 @@ void RmlRuntime::SetSettingsTab(int tab)
         return;
     impl_->settings_tab = clamped;
     impl_->SyncSettingsTabVisibility();
-    if (clamped == 1 && impl_->displays.empty()) impl_->RefreshDisplayList();
+    if (clamped == 1) {
+        impl_->RefreshDisplayList();
+        impl_->RebuildSettingsGroup(1, false);
+    }
     if (clamped == 3 && !impl_->tab_populated[3]) impl_->RefreshAudioStatus();
     if (clamped == 4 && !impl_->tab_populated[4]) impl_->RefreshGamepadStatus(true);
     if (clamped == 7 && impl_->storage_rows.empty()) impl_->RefreshStorageInfo();
-    if (clamped >= 1 && clamped <= 6 && !impl_->tab_populated[clamped]) {
+    if (clamped >= 2 && clamped <= 6 && !impl_->tab_populated[clamped]) {
         impl_->RebuildSettingsGroup(clamped, false);
     }
     impl_->dirty_layout = true;
@@ -4976,6 +5193,46 @@ void RmlRuntime::ScrollList(const std::string &which, int delta)
 void RmlRuntime::MarkDirty()
 {
     impl_->dirty_layout = true;
+}
+
+void RmlRuntime::RefreshDisplays()
+{
+    if (!impl_->initialized) return;
+    impl_->RefreshDisplayList();
+    if (impl_->active_screen == "settings") {
+        impl_->RebuildSettingsGroup(1, true);
+        if (!impl_->settings_filter.empty()) {
+            impl_->RebuildSettingsGroup(0, true);
+        }
+        impl_->dirty_layout = true;
+    } else {
+        impl_->tab_populated[1] = false;
+    }
+}
+
+void RmlRuntime::StepSettingForTest(const std::string &key, int dir)
+{
+    if (!impl_->initialized) return;
+    impl_->StepSetting(key, dir);
+}
+
+void RmlRuntime::ApplyDisplayTxForTest()
+{
+    if (!impl_->initialized) return;
+    impl_->HandleAction("tx_apply");
+}
+
+void RmlRuntime::RevertDisplayTxForTest()
+{
+    if (!impl_->initialized) return;
+    impl_->HandleAction("tx_revert");
+}
+
+std::vector<SettingRowView> RmlRuntime::SettingsRowsForTabForTest(int tab) const
+{
+    if (!impl_->initialized || tab < 0 || tab >= static_cast<int>(kSettingsTabGroups))
+        return {};
+    return impl_->tab_settings[tab];
 }
 
 const PerfStats &RmlRuntime::Stats() const { return impl_->stats; }

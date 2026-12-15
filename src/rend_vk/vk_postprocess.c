@@ -3448,8 +3448,8 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.hdr_out_controls[2] = (float)cal_mode;
     vk_postprocess.hdr_out_controls[3] = (float)hdr_out_mode;
 
-    vk_postprocess.hdr_out2_controls[0] = cv_pw
-        ? R_HdrOutput_ClampPaperWhite(cv_pw->value) : R_HDR_PAPER_WHITE_DEFAULT;
+    vk_postprocess.hdr_out2_controls[0] = VID_GetEffectivePaperWhiteNits(
+        cv_pw ? cv_pw->value : R_HDR_PAPER_WHITE_DEFAULT);
     vk_postprocess.hdr_out2_controls[1] = cv_nits
         ? R_HdrOutput_ClampMaxNits(cv_nits->value) : R_HDR_MAX_NITS_DEFAULT;
     vk_postprocess.hdr_out2_controls[2] = (cv_gui && cv_gui->integer) ? 1.0f : 0.0f;

@@ -128,6 +128,7 @@ typedef struct {
     int     center_x, center_y;
 
     bool    alttab_disabled;
+    bool    screensaver_inhibited;
     bool    headless;
     bool    in_sizemove;
     bool    display_topology_dirty;
@@ -175,10 +176,17 @@ void Win_FatalShutdown(void);
 char *Win_GetModeList(void);
 int  Win_GetDisplays(vid_display_info_t *out, int max_displays);
 int  Win_GetDpiScale(void);
+float Win_GetDpiScaleFloat(void);
 void Win_SetMode(void);
 void Win_Minimize(void);
 void Win_UpdateGamma(const byte *table);
 void Win_UpdateIcon(void);
+void Win_SetScreenSaverInhibit(bool inhibit);
+void Win_FlashWindow(bool urgent);
+void Win_CenterWindow(void);
+void Win_SetMaximized(bool maximized);
+bool Win_IsMaximized(void);
+bool Win_GetWindowHdrState(bool *hdr_enabled, float *sdr_white_nits, float *hdr_headroom);
 void Win_PumpEvents(void);
 char *Win_GetClipboardData(void);
 void Win_SetClipboardData(const char *data);

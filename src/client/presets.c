@@ -1506,6 +1506,27 @@ bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
         if (!ok && out_reason) *out_reason = "Requires Resolution Scaling enabled";
         return ok;
     }
+    case SETTINGS_DEP_WINDOWED: {
+        const char *v = host->get_cvar("vid_fullscreen", host->user);
+        int mode = v ? atoi(v) : 0;
+        bool ok = (mode == 0);
+        if (!ok && out_reason) *out_reason = "Available in Windowed mode";
+        return ok;
+    }
+    case SETTINGS_DEP_EXCLUSIVE_FULLSCREEN: {
+        const char *v = host->get_cvar("vid_fullscreen", host->user);
+        int mode = v ? atoi(v) : 0;
+        bool ok = (mode >= 2);
+        if (!ok && out_reason) *out_reason = "Available in Exclusive Fullscreen mode";
+        return ok;
+    }
+    case SETTINGS_DEP_RESOLUTION_SELECTABLE: {
+        const char *v = host->get_cvar("vid_fullscreen", host->user);
+        int mode = v ? atoi(v) : 0;
+        bool ok = (mode == 0 || mode >= 2);
+        if (!ok && out_reason) *out_reason = "Borderless Fullscreen uses native desktop resolution";
+        return ok;
+    }
     default:
         return true;
     }

@@ -224,6 +224,57 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         }
         arguments.insert(arguments.end(), { "+set", "skill", std::to_string(request.skill) });
     }
+    if (request.displayIndex < -1 || request.displayIndex > 15) {
+        arguments.clear();
+        return Fail(error, "The chosen monitor index is out of range (expected 0 to 15).");
+    }
+    if (request.displayIndex >= 0) {
+        arguments.insert(arguments.end(), { "+set", "vid_display", std::to_string(request.displayIndex) });
+    }
+    if (request.displayMode < -1 || request.displayMode > 2) {
+        arguments.clear();
+        return Fail(error, "The chosen display mode is out of range (expected Windowed, Borderless, or Exclusive).");
+    }
+    if (request.displayMode >= 0) {
+        arguments.insert(arguments.end(), { "+set", "vid_fullscreen", std::to_string(request.displayMode) });
+    }
+    if (request.noborder < -1 || request.noborder > 1) {
+        arguments.clear();
+        return Fail(error, "The chosen window frame option is out of range (expected 0 or 1).");
+    }
+    if (request.noborder >= 0 && request.displayMode <= 0) {
+        arguments.insert(arguments.end(), { "+set", "r_noborder", std::to_string(request.noborder) });
+    }
+    if (!request.renderer.empty()) {
+        if (!IsValidRendererOverride(request.renderer)) {
+            arguments.clear();
+            return Fail(error, "The chosen renderer override is not supported (expected OpenGL or Vulkan).");
+        }
+        arguments.insert(arguments.end(), { "+set", "r_renderer", request.renderer });
+    }
+    if (!request.resolution.empty()) {
+        if (!IsValidDisplayResolution(request.resolution)) {
+            arguments.clear();
+            return Fail(error, "The chosen window resolution is invalid (expected WxH between 320x240 and 16384x16384).");
+        }
+        if (request.displayMode <= 0) {
+            arguments.insert(arguments.end(), { "+set", "vid_geometry", request.resolution });
+        }
+    }
+    if (request.centerWindow < -1 || request.centerWindow > 1) {
+        arguments.clear();
+        return Fail(error, "The chosen window centering option is out of range (expected 0 or 1).");
+    }
+    if (request.centerWindow >= 0 && request.displayMode <= 0) {
+        arguments.insert(arguments.end(), { "+set", "r_centerWindow", std::to_string(request.centerWindow) });
+    }
+    if (request.hdr < -1 || request.hdr > 2) {
+        arguments.clear();
+        return Fail(error, "The chosen HDR display option is out of range (expected 0 to 2).");
+    }
+    if (request.hdr >= 0) {
+        arguments.insert(arguments.end(), { "+set", "r_hdrDisplay", std::to_string(request.hdr) });
+    }
     if (!request.map.empty()) {
         if (!IsSafeMapName(request.map)) {
             arguments.clear();
@@ -368,6 +419,78 @@ const char *SkillDisplayName(int skill)
     case 3: return "Nightmare";
     default: return "Default";
     }
+}
+
+const char *DisplayModeName(int mode)
+{
+    switch (mode) {
+    case 0: return "Windowed";
+    case 1: return "Borderless Fullscreen";
+    case 2: return "Exclusive Fullscreen";
+    default: return "Engine default";
+    }
+}
+
+const char *DisplayBorderName(int noborder)
+{
+    switch (noborder) {
+    case 0: return "Standard frame";
+    case 1: return "Borderless window";
+    default: return "Engine default";
+    }
+}
+
+const char *DisplayRendererName(const std::string &renderer)
+{
+    if (renderer == "opengl") return "OpenGL";
+    if (renderer == "vulkan") return "Vulkan";
+    return "Engine default";
+}
+
+const char *DisplayCenterName(int centerWindow)
+{
+    switch (centerWindow) {
+    case 0: return "Remember position";
+    case 1: return "Center on screen";
+    default: return "Engine default";
+    }
+}
+
+const char *DisplayHdrName(int hdr)
+{
+    switch (hdr) {
+    case 0: return "Off (SDR)";
+    case 1: return "Force HDR";
+    case 2: return "Auto (OS HDR)";
+    default: return "Engine default";
+    }
+}
+
+bool IsValidRendererOverride(const std::string &renderer)
+{
+    return renderer == "opengl" || renderer == "vulkan";
+}
+
+bool IsValidDisplayResolution(const std::string &resolution)
+{
+    if (resolution.size() < 7 || resolution.size() > 11) return false;
+    const std::size_t sep = resolution.find('x');
+    if (sep == std::string::npos || sep == 0 || sep + 1 >= resolution.size()) return false;
+    if (resolution.find('x', sep + 1) != std::string::npos) return false;
+    int w = 0, h = 0;
+    for (std::size_t i = 0; i < sep; ++i) {
+        const char c = resolution[i];
+        if (c < '0' || c > '9') return false;
+        w = w * 10 + (c - '0');
+        if (w > 16384) return false;
+    }
+    for (std::size_t i = sep + 1; i < resolution.size(); ++i) {
+        const char c = resolution[i];
+        if (c < '0' || c > '9') return false;
+        h = h * 10 + (c - '0');
+        if (h > 16384) return false;
+    }
+    return w >= 320 && w <= 16384 && h >= 240 && h <= 16384;
 }
 
 bool EngineBinaries::HasClient() const

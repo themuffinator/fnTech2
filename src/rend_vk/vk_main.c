@@ -147,6 +147,7 @@ static cvar_t *vk_r_colorPipeline;
 static cvar_t *vk_r_outputBackend;
 static cvar_t *vk_r_hdrDisplay;
 static cvar_t *vk_r_hdrOutputPaperWhite;
+static cvar_t *vk_r_exclusive_fullscreen;
 static cvar_t *vk_r_hdrOutputMaxNits;
 static cvar_t *vk_r_hdrOutputCalibration;
 static cvar_t *vk_r_outputDither;
@@ -1078,6 +1079,27 @@ static bool VK_CollectInstanceExtensions(const VkExtensionProperties *exts, uint
     }
 #endif
 
+#ifdef VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME
+    vk_state.ctx.surface_capabilities2_supported = false;
+    if (VK_InstanceHasExtension(exts, ext_count, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+        if (VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                    VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+            vk_state.ctx.surface_capabilities2_supported = true;
+        }
+    }
+#endif
+
+#if defined(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    vk_state.ctx.surface_maintenance1_supported = false;
+    if (vk_state.ctx.surface_capabilities2_supported &&
+        VK_InstanceHasExtension(exts, ext_count, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+        if (VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                    VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+            vk_state.ctx.surface_maintenance1_supported = true;
+        }
+    }
+#endif
+
     *out_count = enabled_count;
     *out_flags = create_flags;
     return true;
@@ -1555,6 +1577,7 @@ static void VK_UpdateHwCaps(void);
 static cvar_t *vk_render_tier;
 static cvar_t *vk_mt_record;
 static cvar_t *vk_dynamic_rendering;
+static cvar_t *vk_r_present_wait;
 
 static void VK_RenderTierChanged(cvar_t *self)
 {
@@ -1577,7 +1600,7 @@ static bool VK_CreateDevice(void)
         .pQueuePriorities = &queue_priority,
     };
 
-    const char *extensions[20] = {
+    const char *extensions[28] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
     uint32_t enabled_ext_count = 1;
@@ -1620,6 +1643,19 @@ static bool VK_CreateDevice(void)
     VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_rend_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
     };
+#ifdef VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT swapchain_maint1_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+    };
+#endif
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    VkPhysicalDevicePresentIdFeaturesKHR present_id_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+    };
+    VkPhysicalDevicePresentWaitFeaturesKHR present_wait_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+    };
+#endif
     void *device_pnext = NULL;
 
     vk_state.ctx.descriptor_indexing_supported = false;
@@ -1627,6 +1663,9 @@ static bool VK_CreateDevice(void)
     vk_state.ctx.max_bindless_sampled_images = 0;
     vk_state.ctx.dynamic_rendering_supported = false;
     vk_state.ctx.draw_indirect_count_supported = false;
+    vk_state.ctx.swapchain_maintenance1_supported = false;
+    vk_state.ctx.present_id_supported = false;
+    vk_state.ctx.present_wait_supported = false;
 
     if (VK_DeviceHasExtension(vk_state.ctx.physical_device,
                               VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
@@ -1723,6 +1762,72 @@ static bool VK_CreateDevice(void)
         }
     }
 
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    if (get_feat2 && vk_state.ctx.surface_maintenance1_supported &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) &&
+        enabled_ext_count < q_countof(extensions)) {
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT queried = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried.swapchainMaintenance1) {
+            extensions[enabled_ext_count++] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+            swapchain_maint1_features.swapchainMaintenance1 = VK_TRUE;
+            swapchain_maint1_features.pNext = device_pnext;
+            device_pnext = &swapchain_maint1_features;
+            vk_state.ctx.swapchain_maintenance1_supported = true;
+        }
+    }
+#endif
+
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    if (get_feat2 &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) &&
+        enabled_ext_count + 2u <= q_countof(extensions)) {
+        VkPhysicalDevicePresentWaitFeaturesKHR queried_wait = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+        };
+        VkPhysicalDevicePresentIdFeaturesKHR queried_id = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+            .pNext = &queried_wait,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried_id,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried_id.presentId && queried_wait.presentWait) {
+            extensions[enabled_ext_count++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+            extensions[enabled_ext_count++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+            present_id_features.presentId = VK_TRUE;
+            present_id_features.pNext = device_pnext;
+            device_pnext = &present_id_features;
+            present_wait_features.presentWait = VK_TRUE;
+            present_wait_features.pNext = device_pnext;
+            device_pnext = &present_wait_features;
+            vk_state.ctx.present_id_supported = true;
+            vk_state.ctx.present_wait_supported = true;
+        }
+    }
+#endif
+
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    vk_state.ctx.full_screen_exclusive_supported = false;
+    if (vk_state.ctx.surface_capabilities2_supported &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) &&
+        enabled_ext_count < q_countof(extensions)) {
+        extensions[enabled_ext_count++] = VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME;
+        vk_state.ctx.full_screen_exclusive_supported = true;
+    }
+#endif
+
     VkPhysicalDeviceFeatures enabled_features = { 0 };
     if (vk_state.ctx.sampler_anisotropy_supported) {
         enabled_features.samplerAnisotropy = VK_TRUE;
@@ -1796,6 +1901,30 @@ static bool VK_CreateDevice(void)
         vk_state.ctx.set_hdr_metadata =
             (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(
                 vk_state.ctx.device, "vkSetHdrMetadataEXT");
+    }
+#endif
+#ifdef VK_KHR_PRESENT_WAIT_EXTENSION_NAME
+    if (vk_state.ctx.present_wait_supported) {
+        vk_state.ctx.wait_for_present =
+            (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkWaitForPresentKHR");
+        if (!vk_state.ctx.wait_for_present) {
+            vk_state.ctx.present_wait_supported = false;
+        }
+    }
+#endif
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (vk_state.ctx.full_screen_exclusive_supported) {
+        vk_state.ctx.acquire_full_screen_exclusive =
+            (PFN_vkAcquireFullScreenExclusiveModeEXT)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkAcquireFullScreenExclusiveModeEXT");
+        vk_state.ctx.release_full_screen_exclusive =
+            (PFN_vkReleaseFullScreenExclusiveModeEXT)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkReleaseFullScreenExclusiveModeEXT");
+        if (!vk_state.ctx.acquire_full_screen_exclusive ||
+            !vk_state.ctx.release_full_screen_exclusive) {
+            vk_state.ctx.full_screen_exclusive_supported = false;
+        }
     }
 #endif
     if (vk_state.ctx.dynamic_rendering_supported) {
@@ -2095,8 +2224,10 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *forma
         *out_hdr_mode = R_HDR_OUT_SDR;
     }
 
+    bool os_hdr_enabled = false;
+    VID_GetActiveDisplayHdrState(&os_hdr_enabled, NULL, NULL);
     const bool want_hdr = vk_state.ctx.swapchain_colorspace_supported &&
-        ((vk_r_hdrDisplay && vk_r_hdrDisplay->integer > 0) ||
+        (VID_ShouldEnableHdrOutput(vk_r_hdrDisplay ? vk_r_hdrDisplay->integer : 0, os_hdr_enabled) ||
          (vk_r_outputBackend && (!Q_stricmp(vk_r_outputBackend->string, "scrgb") ||
                                  !Q_stricmp(vk_r_outputBackend->string, "hdr10"))));
     if (want_hdr) {
@@ -2170,6 +2301,20 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *forma
     return formats[0];
 }
 
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
+                                              uint32_t count, int vsync_mode);
+
+static bool VK_PresentModeMatchesVSync(VkPresentModeKHR mode, int vsync_mode)
+{
+    if (vsync_mode == 0)
+        return mode == VK_PRESENT_MODE_IMMEDIATE_KHR || mode == VK_PRESENT_MODE_MAILBOX_KHR;
+    if (vsync_mode < 0)
+        return mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR || mode == VK_PRESENT_MODE_FIFO_KHR;
+    return mode == VK_PRESENT_MODE_FIFO_KHR;
+}
+#endif
+
 static void VK_VSyncChanged(cvar_t *self)
 {
     if (!self) {
@@ -2182,10 +2327,27 @@ static void VK_VSyncChanged(cvar_t *self)
         Cvar_SetByVar(self, string, FROM_CODE);
     }
 
-    // Present mode belongs to the native Vulkan swapchain. Reuse the normal
-    // deferred recreation path so a menu change never tears down resources
-    // while the current command buffer can still reference them.
     if (vk_state.initialized) {
+        vk_context_t *ctx = &vk_state.ctx;
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+        if (ctx->swapchain_maintenance1_supported && ctx->swapchain.handle &&
+            ctx->swapchain.compatible_present_mode_count > 1) {
+            VkPresentModeKHR next_mode = VK_ChoosePresentMode(
+                ctx->swapchain.compatible_present_modes,
+                ctx->swapchain.compatible_present_mode_count,
+                value);
+            if (VK_PresentModeMatchesVSync(next_mode, value)) {
+                if (next_mode != ctx->swapchain.present_mode) {
+                    ctx->swapchain.pending_present_mode = next_mode;
+                    ctx->swapchain.present_mode_change_pending = true;
+                } else {
+                    ctx->swapchain.present_mode_change_pending = false;
+                }
+                return;
+            }
+        }
+#endif
+        // Fallback: defer swapchain recreation safely to the next frame boundary.
         vk_state.swapchain_dirty = true;
     }
 }
@@ -3961,10 +4123,33 @@ unavailable:
     return false;
 }
 
-static void VK_DestroySwapchain(vk_context_t *ctx)
+static bool VK_NativeWindowsEqual(const vid_native_window_t *a,
+                                  const vid_native_window_t *b)
+{
+    if (!a || !b || a->platform != b->platform)
+        return false;
+
+    switch (a->platform) {
+    case VID_NATIVE_WIN32:
+        return a->handle.win32.hinstance == b->handle.win32.hinstance &&
+               a->handle.win32.hwnd == b->handle.win32.hwnd;
+    case VID_NATIVE_X11:
+        return a->handle.x11.display == b->handle.x11.display &&
+               a->handle.x11.window == b->handle.x11.window;
+    case VID_NATIVE_WAYLAND:
+        return a->handle.wayland.display == b->handle.wayland.display &&
+               a->handle.wayland.surface == b->handle.wayland.surface;
+    case VID_NATIVE_SDL:
+        return a->handle.sdl.window == b->handle.sdl.window;
+    default:
+        return false;
+    }
+}
+
+static VkSwapchainKHR VK_DestroySwapchainDependents(vk_context_t *ctx)
 {
     if (!ctx->device)
-        return;
+        return VK_NULL_HANDLE;
 
     VK_PostProcess_DestroySwapchainResources(ctx);
     VK_World_DestroySwapchainResources(ctx);
@@ -4100,10 +4285,15 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
         ctx->swapchain.images = NULL;
     }
 
-    if (ctx->swapchain.handle) {
-        vkDestroySwapchainKHR(ctx->device, ctx->swapchain.handle, NULL);
-        ctx->swapchain.handle = VK_NULL_HANDLE;
+    VkSwapchainKHR old_handle = ctx->swapchain.handle;
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (old_handle && ctx->device && ctx->swapchain.full_screen_exclusive_active &&
+        ctx->release_full_screen_exclusive) {
+        (void)ctx->release_full_screen_exclusive(ctx->device, old_handle);
     }
+#endif
+    ctx->swapchain.full_screen_exclusive_active = false;
+    ctx->swapchain.handle = VK_NULL_HANDLE;
 
     if (ctx->swapchain.image_frame_slots) {
         Z_Free(ctx->swapchain.image_frame_slots);
@@ -4131,16 +4321,31 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
     ctx->linear_scene_mip_levels = 0;
     ctx->scene_samples = VK_SAMPLE_COUNT_1_BIT;
     memset(&ctx->swapchain.extent, 0, sizeof(ctx->swapchain.extent));
+    return old_handle;
 }
 
-static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
+static void VK_DestroySwapchain(vk_context_t *ctx)
+{
+    VkSwapchainKHR old_handle = VK_DestroySwapchainDependents(ctx);
+    if (old_handle && ctx->device) {
+        vkDestroySwapchainKHR(ctx->device, old_handle, NULL);
+    }
+}
+
+static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
+                               VkSwapchainKHR old_swapchain)
 {
     vk_context_t *ctx = &vk_state.ctx;
+    bool ok = false;
 
     VkSurfaceCapabilitiesKHR caps;
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx->physical_device,
                                                                 ctx->surface, &caps);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     }
 
@@ -4148,9 +4353,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     result = vkGetPhysicalDeviceSurfaceFormatsKHR(ctx->physical_device, ctx->surface,
                                                   &format_count, NULL);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     }
     if (!format_count) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no surface formats reported");
         return false;
     }
@@ -4158,6 +4369,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     VkSurfaceFormatKHR *formats = VK_AllocArray(format_count, sizeof(*formats),
                                                 "surface formats");
     if (!formats) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return false;
     }
 
@@ -4165,10 +4378,16 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                                                   &format_count, formats);
     if (result != VK_SUCCESS) {
         Z_Free(formats);
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     }
     if (!format_count) {
         Z_Free(formats);
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no surface formats reported");
         return false;
     }
@@ -4181,9 +4400,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     result = vkGetPhysicalDeviceSurfacePresentModesKHR(ctx->physical_device, ctx->surface,
                                                        &present_count, NULL);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
     }
     if (!present_count) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no present modes reported");
         return false;
     }
@@ -4191,6 +4416,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     VkPresentModeKHR *present_modes = VK_AllocArray(present_count, sizeof(*present_modes),
                                                     "present modes");
     if (!present_modes) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return false;
     }
 
@@ -4198,10 +4425,16 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                                                        &present_count, present_modes);
     if (result != VK_SUCCESS) {
         Z_Free(present_modes);
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         return VK_Check(result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
     }
     if (!present_count) {
         Z_Free(present_modes);
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: no present modes reported");
         return false;
     }
@@ -4213,9 +4446,12 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     VkExtent2D extent = VK_ChooseSwapExtent(&caps, width, height);
     if (!extent.width || !extent.height) {
+        if (old_swapchain)
+            vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
         Com_SetLastError("Vulkan: swapchain extent is zero");
         return false;
     }
+    (void)ok;
 
     uint32_t image_count = caps.minImageCount + 1;
     if (caps.maxImageCount > 0 && image_count > caps.maxImageCount) {
@@ -4277,8 +4513,93 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         (scene_format_properties.optimalTilingFeatures &
          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
 
+    ctx->swapchain.compatible_present_mode_count = 0;
+    ctx->swapchain.present_mode_change_pending = false;
+    ctx->swapchain.next_present_id = 0;
+    ctx->swapchain.full_screen_exclusive_active = false;
+
+    void *swapchain_pnext = NULL;
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    VkSurfaceFullScreenExclusiveWin32InfoEXT fse_win32_info = {
+        .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT,
+    };
+    VkSurfaceFullScreenExclusiveInfoEXT fse_info = {
+        .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
+        .fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT,
+    };
+    bool want_fse = ctx->full_screen_exclusive_supported &&
+        ctx->acquire_full_screen_exclusive &&
+        vk_r_exclusive_fullscreen && vk_r_exclusive_fullscreen->integer != 0 &&
+        VID_GetDisplayMode() == VID_MODE_EXCLUSIVE &&
+        vk_state.native_window.platform == VID_NATIVE_WIN32 &&
+        vk_state.native_window.handle.win32.hwnd != NULL;
+    if (want_fse) {
+        HMONITOR hmon = MonitorFromWindow((HWND)vk_state.native_window.handle.win32.hwnd,
+                                          MONITOR_DEFAULTTONEAREST);
+        if (hmon) {
+            fse_win32_info.hmonitor = hmon;
+            fse_win32_info.pNext = swapchain_pnext;
+            fse_info.pNext = &fse_win32_info;
+            swapchain_pnext = &fse_info;
+        } else {
+            want_fse = false;
+        }
+    }
+#endif
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    VkSwapchainPresentModesCreateInfoEXT present_modes_info = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT,
+    };
+    if (ctx->swapchain_maintenance1_supported) {
+        PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR get_surf_caps2 =
+            (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)vkGetInstanceProcAddr(
+                ctx->instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        if (get_surf_caps2) {
+            VkSurfacePresentModeEXT query_mode = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_EXT,
+                .presentMode = present_mode,
+            };
+            VkPhysicalDeviceSurfaceInfo2KHR surf_info = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
+                .pNext = &query_mode,
+                .surface = ctx->surface,
+            };
+            VkSurfacePresentModeCompatibilityEXT compat = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_EXT,
+            };
+            VkSurfaceCapabilities2KHR caps2 = {
+                .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
+                .pNext = &compat,
+            };
+            if (get_surf_caps2(ctx->physical_device, &surf_info, &caps2) == VK_SUCCESS &&
+                compat.presentModeCount > 0) {
+                uint32_t cap = min(compat.presentModeCount, (uint32_t)q_countof(ctx->swapchain.compatible_present_modes));
+                compat.presentModeCount = cap;
+                compat.pPresentModes = ctx->swapchain.compatible_present_modes;
+                if (get_surf_caps2(ctx->physical_device, &surf_info, &caps2) == VK_SUCCESS &&
+                    compat.presentModeCount > 0) {
+                    bool has_initial = false;
+                    for (uint32_t i = 0; i < compat.presentModeCount; ++i) {
+                        if (ctx->swapchain.compatible_present_modes[i] == present_mode) {
+                            has_initial = true;
+                            break;
+                        }
+                    }
+                    if (has_initial && compat.presentModeCount > 1) {
+                        ctx->swapchain.compatible_present_mode_count = compat.presentModeCount;
+                        present_modes_info.presentModeCount = compat.presentModeCount;
+                        present_modes_info.pPresentModes = ctx->swapchain.compatible_present_modes;
+                        swapchain_pnext = &present_modes_info;
+                    }
+                }
+            }
+        }
+    }
+#endif
+
     VkSwapchainCreateInfoKHR create_info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .pNext = swapchain_pnext,
         .surface = ctx->surface,
         .minImageCount = image_count,
         .imageFormat = chosen_format.format,
@@ -4291,13 +4612,29 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = present_mode,
         .clipped = VK_TRUE,
-        .oldSwapchain = VK_NULL_HANDLE,
+        .oldSwapchain = old_swapchain,
     };
 
     result = vkCreateSwapchainKHR(ctx->device, &create_info, NULL, &ctx->swapchain.handle);
+    if (old_swapchain) {
+        vkDestroySwapchainKHR(ctx->device, old_swapchain, NULL);
+    }
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+            vk_state.surface_lost = true;
         return VK_Check(result, "vkCreateSwapchainKHR");
     }
+
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (want_fse && ctx->acquire_full_screen_exclusive) {
+        VkResult fse_res = ctx->acquire_full_screen_exclusive(ctx->device, ctx->swapchain.handle);
+        ctx->swapchain.full_screen_exclusive_active = (fse_res == VK_SUCCESS);
+        if (fse_res != VK_SUCCESS) {
+            Com_DPrintf("Vulkan: vkAcquireFullScreenExclusiveModeEXT returned %d; continuing in flip-model.\n",
+                        (int)fse_res);
+        }
+    }
+#endif
 
     result = vkGetSwapchainImagesKHR(ctx->device, ctx->swapchain.handle, &image_count, NULL);
     if (result != VK_SUCCESS) {
@@ -4332,6 +4669,7 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     ctx->swapchain.image_count = image_count;
     ctx->swapchain.format = chosen_format.format;
     ctx->swapchain.color_space = chosen_format.colorSpace;
+    ctx->swapchain.present_mode = present_mode;
     ctx->hdr_output_mode = chosen_hdr_mode;
     ctx->swapchain.extent = extent;
 #ifdef VK_EXT_HDR_METADATA_EXTENSION_NAME
@@ -4339,9 +4677,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         const float max_nits = vk_r_hdrOutputMaxNits
             ? R_HdrOutput_ClampMaxNits(vk_r_hdrOutputMaxNits->value)
             : R_HDR_MAX_NITS_DEFAULT;
-        const float paper_white = vk_r_hdrOutputPaperWhite
-            ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
-            : R_HDR_PAPER_WHITE_DEFAULT;
+        const float paper_white = VID_GetEffectivePaperWhiteNits(
+            vk_r_hdrOutputPaperWhite ? vk_r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT);
         const bool is_2020 = (ctx->hdr_output_mode == R_HDR_OUT_HDR10_PQ);
         VkHdrMetadataEXT meta = {
             .sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
@@ -5038,10 +5375,16 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
     if (!ctx->device || vk_state.device_lost)
         return false;
 
-    vkDeviceWaitIdle(ctx->device);
-    VK_DestroySwapchain(ctx);
+    if (width < 4 || height < 4) {
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
 
-    if (vk_state.surface_lost) {
+    vkDeviceWaitIdle(ctx->device);
+
+    VkSwapchainKHR old_swapchain = VK_NULL_HANDLE;
+    if (vk_state.surface_lost || ctx->surface == VK_NULL_HANDLE) {
+        VK_DestroySwapchain(ctx);
         VK_DestroySurfaceHandle(ctx);
         vid_native_window_t native;
         if (!VK_QueryNativeWindow(&native)) {
@@ -5054,11 +5397,14 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
             return false;
         }
         vk_state.surface_lost = false;
+    } else {
+        old_swapchain = VK_DestroySwapchainDependents(ctx);
     }
 
     ctx->retro_3d_pipelines_active = VK_PostProcess_Retro3DActive();
 
-    if (!VK_CreateSwapchain(width, height)) {
+    if (!VK_CreateSwapchain(width, height, old_swapchain)) {
+        vk_state.swapchain_dirty = true;
         return false;
     }
 
@@ -5300,9 +5646,8 @@ static void VK_Screenshot_Complete(void)
         return;
     }
 
-    const float paper_white = vk_r_hdrOutputPaperWhite
-        ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
-        : R_HDR_PAPER_WHITE_DEFAULT;
+    const float paper_white = VID_GetEffectivePaperWhiteNits(
+        vk_r_hdrOutputPaperWhite ? vk_r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT);
 
     if (vk_screenshot_fmt == VK_SCREENSHOT_PFM) {
         float *lin_rgb = Z_TagMalloc(pixel_count * 3u * sizeof(float), TAG_RENDERER);
@@ -7683,6 +8028,13 @@ static bool VK_DrawFrame(void)
         vk_state.swapchain_dirty = true;
         return false;
     }
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
+        ctx->swapchain.full_screen_exclusive_active = false;
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
+#endif
     if (result == VK_ERROR_SURFACE_LOST_KHR) {
         vk_state.surface_lost = true;
         vk_state.swapchain_dirty = true;
@@ -7771,8 +8123,40 @@ static bool VK_DrawFrame(void)
     VK_Debug_MarkGpuFrameSubmitted(frame_index);
     ctx->current_frame = (frame_index + 1) % ctx->frame_count;
 
+    const void *present_pnext = NULL;
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+    VkSwapchainPresentModeInfoEXT present_mode_switch = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT,
+        .swapchainCount = 1,
+        .pPresentModes = &ctx->swapchain.pending_present_mode,
+    };
+    const bool switching_present_mode =
+        ctx->swapchain_maintenance1_supported && ctx->swapchain.present_mode_change_pending;
+    if (switching_present_mode) {
+        present_mode_switch.pNext = present_pnext;
+        present_pnext = &present_mode_switch;
+    }
+#endif
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+    uint64_t submitted_present_id = 0;
+    VkPresentIdKHR present_id_info = {
+        .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+        .swapchainCount = 1,
+        .pPresentIds = &submitted_present_id,
+    };
+    const bool use_present_wait =
+        ctx->present_id_supported && ctx->present_wait_supported && ctx->wait_for_present &&
+        vk_r_present_wait && vk_r_present_wait->integer != 0;
+    if (use_present_wait) {
+        submitted_present_id = ++ctx->swapchain.next_present_id;
+        present_id_info.pNext = present_pnext;
+        present_pnext = &present_id_info;
+    }
+#endif
+
     VkPresentInfoKHR present_info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .pNext = present_pnext,
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &render_finished,
         .swapchainCount = 1,
@@ -7784,9 +8168,24 @@ static bool VK_DrawFrame(void)
     result = vkQueuePresentKHR(ctx->graphics_queue, &present_info);
     VK_AccumulateFrameSyncWait(present_begin_us);
 
-    if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
-        ctx->swapchain.image_presented) {
-        ctx->swapchain.image_presented[image_index] = true;
+    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+        if (switching_present_mode) {
+            ctx->swapchain.present_mode = ctx->swapchain.pending_present_mode;
+            ctx->swapchain.present_mode_change_pending = false;
+        }
+#endif
+        if (ctx->swapchain.image_presented) {
+            ctx->swapchain.image_presented[image_index] = true;
+        }
+#if defined(VK_KHR_PRESENT_ID_EXTENSION_NAME) && defined(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)
+        if (use_present_wait && submitted_present_id > 1 && !vk_screenshot_armed) {
+            const uint64_t wait_begin_us = VK_HighResMicroseconds();
+            (void)ctx->wait_for_present(ctx->device, ctx->swapchain.handle,
+                                        submitted_present_id - 1, 250000000ULL);
+            VK_AccumulateFrameSyncWait(wait_begin_us);
+        }
+#endif
     }
 
     if (vk_screenshot_armed) {
@@ -7801,6 +8200,13 @@ static bool VK_DrawFrame(void)
         vk_state.swapchain_dirty = true;
         return false;
     }
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
+        ctx->swapchain.full_screen_exclusive_active = false;
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
+#endif
     if (result == VK_ERROR_SURFACE_LOST_KHR) {
         vk_state.surface_lost = true;
         vk_state.swapchain_dirty = true;
@@ -7900,14 +8306,21 @@ static void VK_GfxInfo_f(void)
                VK_VERSION_MAJOR(ctx->api_version),
                VK_VERSION_MINOR(ctx->api_version),
                VK_VERSION_PATCH(ctx->api_version));
-    Com_Printf("Swapchain: %ux%u format=%d color_space=%d msaa=%dx scene=%ux%u filter=%s\n",
+    Com_Printf("Swapchain: %ux%u format=%d color_space=%d present_mode=%d msaa=%dx scene=%ux%u filter=%s (maint1=%d compat_modes=%u present_wait=%d/%d fse=%d/%d)\n",
                ctx->swapchain.extent.width, ctx->swapchain.extent.height,
                (int)ctx->swapchain.format,
                (int)ctx->swapchain.color_space,
+               (int)ctx->swapchain.present_mode,
                (int)VK_SampleCountValue(ctx->scene_samples),
                ctx->scene_extent.width, ctx->scene_extent.height,
                (vk_resolutionscale_filter && vk_resolutionscale_filter->integer)
-                   ? "nearest" : "linear");
+                   ? "nearest" : "linear",
+               ctx->swapchain_maintenance1_supported ? 1 : 0,
+               ctx->swapchain.compatible_present_mode_count,
+               ctx->present_wait_supported ? 1 : 0,
+               (ctx->present_wait_supported && vk_r_present_wait && vk_r_present_wait->integer) ? 1 : 0,
+               ctx->full_screen_exclusive_supported ? 1 : 0,
+               ctx->swapchain.full_screen_exclusive_active ? 1 : 0);
     Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=%s "
                "(backend=%s colorspace_ext=%d hdr_meta_ext=%d paper_white=%.0f max_nits=%.0f dither=%d)\n",
                R_ColorPipeline_Name(VK_IsLinearPipeline() ? R_COLOR_PIPELINE_LINEAR
@@ -7918,9 +8331,8 @@ static void VK_GfxInfo_f(void)
                vk_r_outputBackend ? vk_r_outputBackend->string : "auto",
                ctx->swapchain_colorspace_supported ? 1 : 0,
                ctx->hdr_metadata_supported ? 1 : 0,
-               vk_r_hdrOutputPaperWhite
-                   ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
-                   : R_HDR_PAPER_WHITE_DEFAULT,
+               VID_GetEffectivePaperWhiteNits(
+                   vk_r_hdrOutputPaperWhite ? vk_r_hdrOutputPaperWhite->value : R_HDR_PAPER_WHITE_DEFAULT),
                vk_r_hdrOutputMaxNits
                    ? R_HdrOutput_ClampMaxNits(vk_r_hdrOutputMaxNits->value)
                    : R_HDR_MAX_NITS_DEFAULT,
@@ -8100,6 +8512,10 @@ static bool VK_R_Init(bool total)
     }
     if (!vk_r_hdrOutputPaperWhite)
         vk_r_hdrOutputPaperWhite = Cvar_Get("r_hdrOutputPaperWhite", "200", CVAR_ARCHIVE);
+    if (!vk_r_exclusive_fullscreen) {
+        vk_r_exclusive_fullscreen = Cvar_Get("r_vk_exclusive_fullscreen", "0", CVAR_ARCHIVE);
+        vk_r_exclusive_fullscreen->changed = VK_HdrDisplayChanged;
+    }
     if (!vk_r_hdrOutputMaxNits)
         vk_r_hdrOutputMaxNits = Cvar_Get("r_hdrOutputMaxNits", "1000", CVAR_ARCHIVE);
     if (!vk_r_hdrOutputCalibration)
@@ -8347,6 +8763,7 @@ static bool VK_R_Init(bool total)
         vk_render_tier->changed = VK_RenderTierChanged;
         vk_mt_record = Cvar_Get("r_vk_mt_record", "1", CVAR_ARCHIVE);
         vk_dynamic_rendering = Cvar_Get("r_vk_dynamic_rendering", "1", CVAR_ARCHIVE);
+        vk_r_present_wait = Cvar_Get("r_vk_present_wait", "0", CVAR_ARCHIVE);
         Cmd_AddCommand("gfxinfo", VK_GfxInfo_f);
         Cmd_AddCommand("r_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
@@ -9308,14 +9725,10 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     if (!vk_state.initialized || vk_state.device_lost)
         return;
 
-    if (vk_state.ctx.device && !vk_state.device_lost) {
-        vkDeviceWaitIdle(vk_state.ctx.device);
+    if (width < 4 || height < 4) {
+        vk_state.swapchain_dirty = true;
+        return;
     }
-
-    VK_DestroySwapchain(&vk_state.ctx);
-
-    VK_DestroySurfaceHandle(&vk_state.ctx);
-    vk_state.surface_lost = true;
 
     vid_native_window_t native;
     if (!VK_QueryNativeWindow(&native)) {
@@ -9323,55 +9736,56 @@ static void VK_R_ModeChanged(int width, int height, int flags)
         return;
     }
 
-    vk_state.native_window = native;
+    if (vk_state.ctx.surface == VK_NULL_HANDLE ||
+        !VK_NativeWindowsEqual(&vk_state.native_window, &native)) {
+        vk_state.surface_lost = true;
+    }
 
-    if (!VK_CreateSurface()) {
+    if (!VK_RecreateSwapchain((uint32_t)width, (uint32_t)height)) {
         vk_state.swapchain_dirty = true;
+    }
+}
+
+static void VK_R_OnDisplayTopologyChanged(void)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    if (!vk_state.initialized || vk_state.device_lost ||
+        !ctx->physical_device || !ctx->surface || !ctx->swapchain.handle) {
         return;
     }
     vk_state.surface_lost = false;
 
-    if (!VK_CreateSwapchain(width, height)) {
+    uint32_t format_count = 0;
+    VkResult res = vkGetPhysicalDeviceSurfaceFormatsKHR(
+        ctx->physical_device, ctx->surface, &format_count, NULL);
+    if (res == VK_ERROR_SURFACE_LOST_KHR) {
+        vk_state.surface_lost = true;
         vk_state.swapchain_dirty = true;
         return;
     }
-
-    if (!VK_World_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
+    if (res != VK_SUCCESS || format_count == 0) {
         return;
     }
 
-    if (!VK_Entity_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
+    VkSurfaceFormatKHR *formats = VK_AllocArray(format_count, sizeof(*formats),
+                                                "topology surface formats");
+    if (!formats) {
         return;
     }
-
-    if (!VK_Debug_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
+    res = vkGetPhysicalDeviceSurfaceFormatsKHR(
+        ctx->physical_device, ctx->surface, &format_count, formats);
+    if (res == VK_SUCCESS && format_count > 0) {
+        r_hdr_output_mode_t next_hdr = R_HDR_OUT_SDR;
+        VkSurfaceFormatKHR next_fmt = VK_ChooseSurfaceFormat(formats, format_count, &next_hdr);
+        if (next_hdr != ctx->hdr_output_mode ||
+            next_fmt.format != ctx->swapchain.format ||
+            next_fmt.colorSpace != ctx->swapchain.color_space) {
+            Com_Printf("Vulkan: display color space changed (%d -> %d); scheduling swapchain update.\n",
+                       (int)ctx->hdr_output_mode, (int)next_hdr);
+            vk_state.swapchain_dirty = true;
+        }
     }
-
-    if (!VK_UI_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    if (!VK_PostProcess_CreateSwapchainResources(&vk_state.ctx)) {
-        VK_DestroySwapchain(&vk_state.ctx);
-        vk_state.swapchain_dirty = true;
-        return;
-    }
-
-    VK_Debug_UpdateCapabilities(
-        vk_screenshot_supported,
-        VK_DepthFormatHasStencil(vk_state.ctx.swapchain.depth_format),
-        vk_dof_supported);
-
-    vk_state.swapchain_dirty = false;
+    Z_Free(formats);
 }
 
 static bool VK_R_VideoSync(void)
@@ -9574,6 +9988,7 @@ static const refexport_t vk_ref_export = {
     .BeginFrame = VK_R_BeginFrame,
     .EndFrame = VK_R_EndFrame,
     .ModeChanged = VK_R_ModeChanged,
+    .OnDisplayTopologyChanged = VK_R_OnDisplayTopologyChanged,
     .VideoSync = VK_R_VideoSync,
     .SupportsPerPixelLighting = VK_R_SupportsPerPixelLighting,
     .SupportsDebugLines = VK_R_SupportsDebugLines,

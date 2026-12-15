@@ -502,6 +502,7 @@ void            R_Mesh3D_EndView(void);
 void    R_BeginFrame(void);
 void    R_EndFrame(void);
 void    R_ModeChanged(int width, int height, int flags);
+void    R_OnDisplayTopologyChanged(void);
 bool    R_VideoSync(void);
 
 void    GL_ExpireDebugObjects(void);

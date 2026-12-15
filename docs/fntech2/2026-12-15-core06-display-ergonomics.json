@@ -1,0 +1,117 @@
+{
+  "record": "2026-12-15-core06-display-ergonomics",
+  "record_date": "2026-12-15",
+  "roadmap_tasks_closed": [
+    "CORE-06"
+  ],
+  "verdict": "PASS",
+  "automated_tests": [
+    {
+      "platform": "windows-x64",
+      "build_dir": "meson/build/win64-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "core_features_tests",
+        "launcher_core_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "windows-x86",
+      "build_dir": "meson/build/win32-dev",
+      "werror": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests",
+        "rmlui_core_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "linux-x64-wsl2",
+      "build_dir": "/tmp/core06-linux64",
+      "wayland_fractional_scale": true,
+      "x11_randr": true,
+      "vulkan": true,
+      "suites": [
+        "presets_tests",
+        "window_management_tests"
+      ],
+      "result": "PASS"
+    },
+    {
+      "platform": "python-contracts",
+      "suites": [
+        "window_management_source_tests.py",
+        "roadmap_contract_tests.py",
+        "docs_links_tests.py",
+        "generate_docs_tests.py"
+      ],
+      "result": "PASS"
+    }
+  ],
+  "live_probes": {
+    "win64_modern_display_gl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "modern",
+      "geometry": "1280x720",
+      "center_window": true,
+      "unfocused_fps_cap": 30,
+      "screenshot_bytes": 93156
+    },
+    "win64_classic_video_gl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "geometry": "1280x720",
+      "screenshot_bytes": 22242
+    },
+    "win64_modern_display_sdl": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "sdl",
+      "renderer": "opengl",
+      "ui_backend": "modern",
+      "vid_restart_fast_resize": "1280x720->1152x648",
+      "screenshot_bytes": 80454
+    },
+    "win64_modern_display_vk": {
+      "rc": 0,
+      "profile": "q2re",
+      "driver": "win32wgl",
+      "renderer": "vulkan",
+      "ui_backend": "modern",
+      "vid_restart_fast_resize_cold": "1280x720->1152x648",
+      "vid_restart_fast_resize_warm": "1152x648->1280x720",
+      "warm_elapsed_ms": 3913,
+      "screenshot_cold_bytes": 80524,
+      "screenshot_warm_bytes": 92949
+    },
+    "win32_q2_modern_gl": {
+      "rc": 0,
+      "profile": "q2",
+      "driver": "win32wgl",
+      "renderer": "opengl",
+      "ui_backend": "modern",
+      "vid_restart_fast_resize": "1280x720->1152x648",
+      "screenshot_bytes": 80602
+    },
+    "launcher_edit_dialog": {
+      "rc": 0,
+      "tool": "fntech2-launcher",
+      "preview": "edit",
+      "display_mode": 0,
+      "display_index": 0,
+      "noborder": 1,
+      "screenshot_bytes": 152163
+    }
+  }
+}

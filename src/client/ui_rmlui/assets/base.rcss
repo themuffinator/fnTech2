@@ -418,7 +418,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 }
 
 .setting-val {
-    width: 148dp;
+    width: 268dp;
     height: 28dp;
     line-height: 28dp;
     text-align: center;
