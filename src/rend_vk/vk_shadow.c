@@ -206,6 +206,13 @@ typedef struct {
     float r14_ssr[4];
     float player_vis_rim_color[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
     float player_vis_rim_params[VK_SHADOW_MAX_PLAYER_VIS_SLOTS][4];
+    float liquid_wave[4];
+    float liquid_optics[4];
+    float liquid_surface[4];
+    float liquid_bounds[4];
+    float liquid_flags[4];
+    float liquid_view_right[4];
+    float liquid_view_up[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -5043,6 +5050,38 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
         vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
         if (frame && frame->uniform_mapped) {
             const size_t tail_ofs = offsetof(vk_shadow_uniform_t, present_world);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
+        }
+    }
+}
+
+void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids)
+{
+    if (liquids) {
+        memcpy(vk_shadow.uniform.liquid_wave, liquids->wave,
+               sizeof(vk_shadow.uniform.liquid_wave));
+        memcpy(vk_shadow.uniform.liquid_optics, liquids->optics,
+               sizeof(vk_shadow.uniform.liquid_optics));
+        memcpy(vk_shadow.uniform.liquid_surface, liquids->surface,
+               sizeof(vk_shadow.uniform.liquid_surface));
+        memcpy(vk_shadow.uniform.liquid_bounds, liquids->bounds,
+               sizeof(vk_shadow.uniform.liquid_bounds));
+        memcpy(vk_shadow.uniform.liquid_flags, liquids->flags,
+               sizeof(vk_shadow.uniform.liquid_flags));
+        memcpy(vk_shadow.uniform.liquid_view_right, liquids->view_right,
+               sizeof(vk_shadow.uniform.liquid_view_right));
+        memcpy(vk_shadow.uniform.liquid_view_up, liquids->view_up,
+               sizeof(vk_shadow.uniform.liquid_view_up));
+    } else {
+        memset(vk_shadow.uniform.liquid_wave, 0,
+               sizeof(vk_shadow.uniform.liquid_wave) * 7u);
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, liquid_wave);
             memcpy((byte *)frame->uniform_mapped + tail_ofs,
                    (const byte *)&vk_shadow.uniform + tail_ofs,
                    sizeof(vk_shadow.uniform) - tail_ofs);

@@ -5,6 +5,7 @@ Copyright (C) 2026
 #pragma once
 
 #include "vk_local.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/shadow_frontend.h"
 
@@ -36,6 +37,7 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      float cel_steps, bool liquid_enable,
                                      float depth_fade_inv_dist, float znear,
                                      const r_liquid_ripple_uniforms_t *ripples);
+void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids);
 void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
                               float sun_angle_deg, const vec3_t view_dir);
 void VK_Shadow_SetVolumetrics(const float vol[4], const float vol2[4],

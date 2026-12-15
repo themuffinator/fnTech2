@@ -34,6 +34,7 @@ version.
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
@@ -5904,6 +5905,201 @@ static int test_player_visibility_outlines_and_rimlights(void)
     return 0;
 }
 
+static int test_enhanced_liquids_and_refraction(void)
+{
+    /* 1. Refraction activation & legacy kill-switch contract */
+    r_liquid_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.refraction_enabled = true;
+    cfg.refraction_strength = R_LIQUIDS_DEFAULT_STRENGTH;
+    cfg.refraction_scale = R_LIQUIDS_DEFAULT_SCALE;
+    cfg.refraction_speed = R_LIQUIDS_DEFAULT_SPEED;
+    cfg.refraction_dispersion = R_LIQUIDS_DEFAULT_DISPERSION;
+    cfg.legacy_refraction = 0.1f;
+    cfg.liquid_lightmaps = true;
+    cfg.enhanced_liquid = true;
+    cfg.ripples_enabled = true;
+    cfg.absorption_strength = R_LIQUIDS_DEFAULT_ABSORPTION;
+    cfg.fresnel_strength = R_LIQUIDS_DEFAULT_FRESNEL;
+    cfg.foam_strength = R_LIQUIDS_DEFAULT_FOAM;
+    cfg.flow_advection = R_LIQUIDS_DEFAULT_FLOW;
+    CHECK(R_Liquids_ConfigRefractionActive(&cfg));
+
+    r_liquid_config_t off_cfg = cfg;
+    off_cfg.refraction_enabled = false;
+    CHECK(!R_Liquids_ConfigRefractionActive(&off_cfg));
+
+    off_cfg = cfg;
+    off_cfg.refraction_strength = 0.0f;
+    CHECK(!R_Liquids_ConfigRefractionActive(&off_cfg));
+
+    off_cfg = cfg;
+    off_cfg.legacy_refraction = 0.0f;
+    CHECK(!R_Liquids_ConfigRefractionActive(&off_cfg));
+    CHECK(!R_Liquids_ConfigRefractionActive(NULL));
+
+    /* 2. BSP liquid lightmap eligibility (classic Q2 shielded vs Q2RE/N64/relit) */
+    CHECK(!R_Liquids_MapSupportsLightmaps(NULL, 0));
+    CHECK(!R_Liquids_FaceAllowsLightmap(NULL, 0, SURF_WARP));
+
+    bsp_t bsp;
+    memset(&bsp, 0, sizeof(bsp));
+    CHECK(!R_Liquids_MapSupportsLightmaps(&bsp, 0));
+    CHECK(!R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP));
+    CHECK(!R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP | SURF_TRANS33));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 0, 0));
+    CHECK(!R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_SKY));
+
+    /* Q2RE DECOUPLED_LM BSP enables lit liquids while still excluding sky/nodraw */
+    bsp.lm_decoupled = true;
+    CHECK(R_Liquids_MapSupportsLightmaps(&bsp, 0));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP | SURF_TRANS33));
+    CHECK(!R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_SKY));
+    CHECK(!R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_NODRAW));
+
+    /* N64 surfaces (>100) and relit BSPs also enable lit liquids */
+    bsp.lm_decoupled = false;
+    CHECK(!R_Liquids_MapSupportsLightmaps(&bsp, 12));
+    CHECK(R_Liquids_MapSupportsLightmaps(&bsp, 120));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 120, SURF_WARP));
+    int relight_sentinel = 1;
+    bsp.relight = (void *)&relight_sentinel;
+    CHECK(R_Liquids_MapSupportsLightmaps(&bsp, 0));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP));
+    bsp.relight = NULL;
+    bsp.has_bspx = true;
+    CHECK(R_Liquids_MapSupportsLightmaps(&bsp, 0));
+    CHECK(R_Liquids_FaceAllowsLightmap(&bsp, 0, SURF_WARP));
+
+    /* 3. Texture classification (water / slime / lava) */
+    CHECK(R_Liquids_ClassifyTextureName(NULL) == R_LIQUID_TYPE_WATER);
+    CHECK(R_Liquids_ClassifyTextureName("") == R_LIQUID_TYPE_WATER);
+    CHECK(R_Liquids_ClassifyTextureName("e1u1/water1") == R_LIQUID_TYPE_WATER);
+    CHECK(R_Liquids_ClassifyTextureName("e1u1/slime1") == R_LIQUID_TYPE_SLIME);
+    CHECK(R_Liquids_ClassifyTextureName("toxic_pool_acid") == R_LIQUID_TYPE_SLIME);
+    CHECK(R_Liquids_ClassifyTextureName("base/nukage3") == R_LIQUID_TYPE_SLIME);
+    CHECK(R_Liquids_ClassifyTextureName("e3u1/lava1") == R_LIQUID_TYPE_LAVA);
+    CHECK(R_Liquids_ClassifyTextureName("magma_molten") == R_LIQUID_TYPE_LAVA);
+    CHECK_NEAR(R_Liquids_KindToShaderFloat(R_LIQUID_TYPE_WATER), 0.0, 1e-6);
+    CHECK_NEAR(R_Liquids_KindToShaderFloat(R_LIQUID_TYPE_SLIME), 1.0, 1e-6);
+    CHECK_NEAR(R_Liquids_KindToShaderFloat(R_LIQUID_TYPE_LAVA), 2.0, 1e-6);
+
+    /* 4. Half-texel viewport UV clamp bounds (Vulkan top-left vs OpenGL bottom-left) */
+    vec4_t b_vk, b_gl, b_bad;
+    R_Liquids_ComputeViewBounds(1280, 720, 100, 50, 640, 360, false, b_vk);
+    R_Liquids_ComputeViewBounds(1280, 720, 100, 50, 640, 360, true, b_gl);
+    CHECK_NEAR(b_vk[0], 100.5 / 1280.0, 1e-5);
+    CHECK_NEAR(b_vk[1], 50.5 / 720.0, 1e-5);
+    CHECK_NEAR(b_vk[2], 739.5 / 1280.0, 1e-5);
+    CHECK_NEAR(b_vk[3], 409.5 / 720.0, 1e-5);
+    /* OpenGL flips Y: view_y = 50, view_h = 360 in 720 => y0 = 720 - 410 = 310..670 */
+    CHECK_NEAR(b_gl[0], 100.5 / 1280.0, 1e-5);
+    CHECK_NEAR(b_gl[1], 310.5 / 720.0, 1e-5);
+    CHECK_NEAR(b_gl[2], 739.5 / 1280.0, 1e-5);
+    CHECK_NEAR(b_gl[3], 669.5 / 720.0, 1e-5);
+    R_Liquids_ComputeViewBounds(0, 0, 0, 0, 0, 0, false, b_bad);
+    CHECK_NEAR(b_bad[0], 0.0, 1e-6);
+    CHECK_NEAR(b_bad[2], 1.0, 1e-6);
+
+    /* 5. Uniform packing: Q2REX world-space amplitude, focal scale, basis & r_liquid gating */
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.time = 12.5f;
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+
+    r_liquid_uniforms_t u_full, u_ref, u_q2rex_only, u_disabled;
+    R_Liquids_PackUniformsFromConfig(&cfg, &fd, 1.0f, 1280, 720, 0, 0, 1280, 720,
+                                     false, true, 4096.0f, &u_full);
+    CHECK_NEAR(u_full.wave[0], 12.5, 1e-5);
+    CHECK_NEAR(u_full.wave[1], R_LIQUIDS_BASE_AMPLITUDE_WORLD * 1.0, 1e-5);
+    CHECK_NEAR(u_full.wave[2], R_LIQUIDS_DEFAULT_SCALE, 1e-5);
+    CHECK_NEAR(u_full.wave[3], R_LIQUIDS_DEFAULT_SPEED, 1e-5);
+    CHECK_NEAR(u_full.optics[0], R_LIQUIDS_MAX_SCREEN_OFFSET, 1e-5);
+    CHECK_NEAR(u_full.optics[1], R_LIQUIDS_DEFAULT_DISPERSION, 1e-5);
+    CHECK_NEAR(u_full.optics[2], R_LIQUIDS_DEFAULT_ABSORPTION, 1e-5);
+    CHECK_NEAR(u_full.optics[3], R_LIQUIDS_DEFAULT_FRESNEL, 1e-5);
+    CHECK_NEAR(u_full.surface[0], R_LIQUIDS_DEFAULT_FOAM, 1e-5);
+    CHECK_NEAR(u_full.surface[1], R_LIQUIDS_DEFAULT_FLOW, 1e-5);
+    /* fov_x = 90 deg => tan(45) = 1 => half_focal_x = 0.5 */
+    CHECK_NEAR(u_full.surface[2], 0.5, 1e-4);
+    /* fov_y = 60 deg => tan(30) = 0.57735 => half_focal_y = 0.866025 */
+    CHECK_NEAR(u_full.surface[3], 0.866025, 1e-3);
+    CHECK_NEAR(u_full.flags[0], 1.0, 1e-6);
+    CHECK_NEAR(u_full.flags[1], 1.0, 1e-6);
+    CHECK_NEAR(u_full.flags[2], 4096.0, 1e-4);
+    /* Camera looking +X: right = (0,-1,0), up = (0,0,1) */
+    CHECK_NEAR(u_full.view_right[1], -1.0, 1e-5);
+    CHECK_NEAR(u_full.view_up[2], 1.0, 1e-5);
+
+    /* Reflected view flips camera right axis */
+    R_Liquids_PackUniformsFromConfig(&cfg, &fd, -1.0f, 1280, 720, 0, 0, 1280, 720,
+                                     false, true, 4096.0f, &u_ref);
+    CHECK_NEAR(u_ref.view_right[1], 1.0, 1e-5);
+
+    /* Q2REX refraction works independently when r_liquid == 0, while optical extras gate off */
+    r_liquid_config_t q2rex_only = cfg;
+    q2rex_only.enhanced_liquid = false;
+    R_Liquids_PackUniformsFromConfig(&q2rex_only, &fd, 1.0f, 1280, 720, 0, 0, 1280, 720,
+                                     false, true, 4096.0f, &u_q2rex_only);
+    CHECK_NEAR(u_q2rex_only.wave[1], R_LIQUIDS_BASE_AMPLITUDE_WORLD, 1e-5);
+    CHECK_NEAR(u_q2rex_only.optics[1], R_LIQUIDS_DEFAULT_DISPERSION, 1e-5);
+    CHECK_NEAR(u_q2rex_only.optics[2], 0.0, 1e-6);
+    CHECK_NEAR(u_q2rex_only.optics[3], 0.0, 1e-6);
+    CHECK_NEAR(u_q2rex_only.surface[0], 0.0, 1e-6);
+
+    /* Disabled refraction zeroes world amplitude */
+    r_liquid_config_t dis_cfg = cfg;
+    dis_cfg.refraction_enabled = false;
+    dis_cfg.liquid_lightmaps = false;
+    R_Liquids_PackUniformsFromConfig(&dis_cfg, &fd, 1.0f, 1280, 720, 0, 0, 1280, 720,
+                                     false, false, 4096.0f, &u_disabled);
+    CHECK_NEAR(u_disabled.wave[1], 0.0, 1e-6);
+    CHECK_NEAR(u_disabled.flags[0], 0.0, 1e-6);
+    CHECK_NEAR(u_disabled.flags[1], 0.0, 1e-6);
+
+    /* 6. Camera splash & wading wake ripple emitter */
+    R_Liquids_ResetMap();
+    R_LiquidRipples_Clear();
+    vec3_t p0 = { 0.0f, 0.0f, 32.0f };
+    vec3_t p1 = { 40.0f, 0.0f, 32.0f };
+    vec3_t p_tele = { 500.0f, 0.0f, 32.0f };
+    r_liquid_ripple_uniforms_t ru;
+
+    R_Liquids_UpdateCameraRipplesState(p0, false, false, 1.0f);
+    R_LiquidRipples_PackUniforms(p0, 1.0f, &ru);
+    CHECK(ru.params[0][3] < 0.5f);
+
+    /* Submerging emits a splash ripple */
+    R_Liquids_UpdateCameraRipplesState(p0, true, true, 1.1f);
+    R_LiquidRipples_PackUniforms(p0, 1.15f, &ru);
+    CHECK(ru.params[0][3] > 0.5f);
+
+    /* Exiting surface (wading waist-deep: !submerged && feet_in_liquid) emits exit splash */
+    R_LiquidRipples_Clear();
+    R_Liquids_UpdateCameraRipplesState(p0, false, true, 1.4f);
+    R_LiquidRipples_PackUniforms(p0, 1.42f, &ru);
+    CHECK(ru.params[0][3] > 0.5f);
+
+    /* Wading motion >= 18 units after rate-limit emits trailing wake ripple */
+    R_LiquidRipples_Clear();
+    R_Liquids_UpdateCameraRipplesState(p1, false, true, 1.7f);
+    R_LiquidRipples_PackUniforms(p1, 1.72f, &ru);
+    CHECK(ru.params[0][3] > 0.5f);
+
+    /* Teleport > 256 units does not emit a wake ripple */
+    R_LiquidRipples_Clear();
+    R_Liquids_UpdateCameraRipplesState(p_tele, false, true, 2.2f);
+    R_LiquidRipples_PackUniforms(p_tele, 2.22f, &ru);
+    CHECK(ru.params[0][3] < 0.5f);
+
+    R_Liquids_ResetMap();
+    R_LiquidRipples_Clear();
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -5987,6 +6183,8 @@ int main(void)
     if (test_adversarial_regressions_rend14_to_perf13())
         return 1;
     if (test_player_visibility_outlines_and_rimlights())
+        return 1;
+    if (test_enhanced_liquids_and_refraction())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

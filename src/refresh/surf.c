@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 
@@ -2508,15 +2509,21 @@ static void LM_BuildSurface(mface_t *surf)
     tmax = surf->lm_height;
 
     if (!LM_AllocBlock(smax, tmax, &s, &t)) {
+        const bool optional_liquid = (surf->drawflags & SURF_WARP) != 0;
+        if (optional_liquid && lm.nummaps + 1 >= lm.maxmaps) {
+            return;
+        }
         LM_UploadBlock();
         if (lm.nummaps >= lm.maxmaps) {
-            Com_EPrintf("%s: too many lightmaps\n", __func__);
+            if (!optional_liquid)
+                Com_EPrintf("%s: too many lightmaps\n", __func__);
             return;
         }
         LM_InitBlock();
         if (!LM_AllocBlock(smax, tmax, &s, &t)) {
-            Com_EPrintf("%s: LM_AllocBlock(%d, %d) failed\n",
-                        __func__, smax, tmax);
+            if (!optional_liquid)
+                Com_EPrintf("%s: LM_AllocBlock(%d, %d) failed\n",
+                            __func__, smax, tmax);
             return;
         }
     }
@@ -2924,9 +2931,11 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     smax = surf->lm_width;
     tmax = surf->lm_height;
 
-    // validate lightmap extents
+    // validate lightmap extents (liquids degrade silently to classic unlit)
+    const bool optional_liquid = (surf->drawflags & SURF_WARP) != 0;
     if (smax < 1 || tmax < 1 || smax > MAX_LIGHTMAP_EXTENTS || tmax > MAX_LIGHTMAP_EXTENTS) {
-        Com_WPrintf("Bad lightmap extents: %d x %d\n", smax, tmax);
+        if (!optional_liquid)
+            Com_WPrintf("Bad lightmap extents: %d x %d\n", smax, tmax);
         surf->lightmap = NULL;  // don't use this lightmap
         surf->lightmap_hdr = NULL;
         return;
@@ -2937,8 +2946,10 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     int face_idx = (int)(surf - bsp->faces);
     int nstyles = RLIT_FaceStyleCount(bsp, face_idx);
     ofs = surf->lightmap - bsp->lightmap;
-    if (nstyles * size * 3 > bsp->numlightmapbytes - ofs) {
-        Com_WPrintf("Bad surface lightmap\n");
+    if (ofs < 0 || ofs > bsp->numlightmapbytes ||
+        nstyles * size * 3 > bsp->numlightmapbytes - ofs) {
+        if (!optional_liquid)
+            Com_WPrintf("Bad surface lightmap\n");
         surf->lightmap = NULL;  // don't use this lightmap
         surf->lightmap_hdr = NULL;
         return;
@@ -3741,10 +3752,10 @@ void GL_LoadWorld(const char *name)
     gl_static.nolm_mask = SURF_NOLM_MASK_DEFAULT;
     gl_static.use_bmodel_skies = gl_static.use_cubemaps && bsp->has_bspx;
 
-    // only supported in BSPX and N64 maps because vanilla maps have broken
-    // lightofs for liquids/alphas. legacy renderer doesn't support lightmapped
-    // liquids too.
-    if ((bsp->has_bspx || n64surfs > 100) && gl_static.use_shaders)
+    // only supported in BSPX, decoupled, N64, and relit maps because vanilla
+    // Q2 maps have broken lightofs for liquids/alphas. legacy renderer doesn't
+    // support lightmapped liquids too.
+    if (R_Liquids_MapSupportsLightmaps(bsp, n64surfs) && gl_static.use_shaders)
         gl_static.nolm_mask = SURF_NOLM_MASK_REMASTER;
 
     glr.fd.lightstyles = &(lightstyle_t){ 1 };

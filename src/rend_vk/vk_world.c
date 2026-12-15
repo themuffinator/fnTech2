@@ -30,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
 #include "format/heretic2.h"
+#include "renderer/liquids.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
@@ -150,6 +151,10 @@ enum {
     VK_WORLD_VERTEX_SKY = BIT(7),
     VK_WORLD_VERTEX_UNDERWATER = BIT(8),
     VK_WORLD_VERTEX_REFLECT = BIT(9),
+    VK_WORLD_VERTEX_LIQUID_SLIME = BIT(10),
+    VK_WORLD_VERTEX_LIQUID_LAVA = BIT(11),
+    VK_WORLD_VERTEX_SCROLL_Y = BIT(12),
+    VK_WORLD_VERTEX_SCROLL_FLIP = BIT(13),
 };
 
 enum {
@@ -188,9 +193,13 @@ typedef struct {
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_opaque;
     VkPipeline pipeline_cutout;
+    VkPipeline pipeline_liquid_opaque;
+    VkPipeline pipeline_liquid_alpha;
     VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_cutout_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_alpha_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_liquid_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_liquid_alpha_spec[VK_SHADOW_FILTER_SPEC_COUNT];
     bool shadow_spec_attempted[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_depth_prepass;
     VkPipeline pipeline_lightmap_debug_opaque;
@@ -4029,6 +4038,16 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
 
     int prepared = 0;
     int rejected = 0;
+    int n64surfs = 0;
+
+    for (int face_index = 0; face_index < bsp->numfaces; face_index++) {
+        const mface_t *face = &bsp->faces[face_index];
+        if (face->texinfo &&
+            (face->texinfo->draw_flags &
+             (SURF_N64_UV | SURF_N64_SCROLL_X | SURF_N64_SCROLL_Y))) {
+            n64surfs++;
+        }
+    }
 
     for (int face_index = 0; face_index < bsp->numfaces; face_index++) {
         mface_t *face = &bsp->faces[face_index];
@@ -4041,6 +4060,14 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
             rejected++;
             continue;
         }
+
+        if (!R_Liquids_FaceAllowsLightmap(bsp, n64surfs, face->texinfo->draw_flags)) {
+            face->lightmap = NULL;
+            face->lightmap_hdr = NULL;
+            continue;
+        }
+
+        const bool optional_liquid = (face->texinfo->draw_flags & SURF_WARP) != 0;
 
         if (!bsp->lm_decoupled) {
             double mins[2] = { 99999.0, 99999.0 };
@@ -4078,8 +4105,10 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
                 width < 1.0 || height < 1.0 ||
                 width > VK_WORLD_MAX_LIGHTMAP_EXTENT ||
                 height > VK_WORLD_MAX_LIGHTMAP_EXTENT) {
-                Com_WPrintf("Vulkan world: bad legacy lightmap extents on face %d: %.0f x %.0f\n",
-                            face_index, width, height);
+                if (!optional_liquid) {
+                    Com_WPrintf("Vulkan world: bad legacy lightmap extents on face %d: %.0f x %.0f\n",
+                                face_index, width, height);
+                }
                 face->lightmap = NULL;
                 rejected++;
                 continue;
@@ -4109,8 +4138,10 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
         if (width < 1 || height < 1 ||
             width > VK_WORLD_MAX_LIGHTMAP_EXTENT ||
             height > VK_WORLD_MAX_LIGHTMAP_EXTENT) {
-            Com_WPrintf("Vulkan world: bad lightmap extents on face %d: %d x %d\n",
-                        face_index, width, height);
+            if (!optional_liquid) {
+                Com_WPrintf("Vulkan world: bad lightmap extents on face %d: %d x %d\n",
+                            face_index, width, height);
+            }
             face->lightmap = NULL;
             rejected++;
             continue;
@@ -4128,7 +4159,9 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
         if (light_offset < 0 ||
             (size_t)light_offset > (size_t)bsp->numlightmapbytes ||
             required_bytes > (size_t)bsp->numlightmapbytes - (size_t)light_offset) {
-            Com_WPrintf("Vulkan world: bad lightmap bounds on face %d\n", face_index);
+            if (!optional_liquid) {
+                Com_WPrintf("Vulkan world: bad lightmap bounds on face %d\n", face_index);
+            }
             face->lightmap = NULL;
             face->lightmap_hdr = NULL;
             rejected++;
@@ -4220,35 +4253,50 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
 
         bool failed = false;
 
-        for (int i = 0; i < bsp->numfaces; i++) {
-            const mface_t *face = &bsp->faces[i];
+        /* Pack solid/required faces first (pass 0), then optional SURF_WARP
+         * liquid faces (pass 1) so liquids can never cause atlas exhaustion. */
+        for (int pass = 0; pass < 2 && !failed; pass++) {
+            for (int i = 0; i < bsp->numfaces; i++) {
+                const mface_t *face = &bsp->faces[i];
 
-            if (!VK_World_DrawableFace(face) || !face->lightmap || face->lm_width < 1 || face->lm_height < 1) {
-                continue;
+                if (!VK_World_DrawableFace(face) || !face->lightmap || face->lm_width < 1 || face->lm_height < 1) {
+                    continue;
+                }
+
+                const bool is_liquid = (face->texinfo->draw_flags & SURF_WARP) != 0;
+                if ((pass == 0 && is_liquid) || (pass == 1 && !is_liquid)) {
+                    continue;
+                }
+
+                int w = face->lm_width;
+                int h = face->lm_height;
+                int block_w = w + 2;
+                int block_h = h + 2;
+
+                if (block_w > atlas_size || block_h > atlas_size) {
+                    if (is_liquid) {
+                        continue;
+                    }
+                    failed = true;
+                    break;
+                }
+
+                int x = 0;
+                int y = 0;
+                if (!VK_World_AllocAtlasBlock(atlas_size, inuse, block_w, block_h, &x, &y)) {
+                    if (is_liquid) {
+                        continue;
+                    }
+                    failed = true;
+                    break;
+                }
+
+                face_lms[i].has_lightmap = true;
+                face_lms[i].x = (uint16_t)(x + 1);
+                face_lms[i].y = (uint16_t)(y + 1);
+                face_lms[i].width = (uint16_t)w;
+                face_lms[i].height = (uint16_t)h;
             }
-
-            int w = face->lm_width;
-            int h = face->lm_height;
-            int block_w = w + 2;
-            int block_h = h + 2;
-
-            if (block_w > atlas_size || block_h > atlas_size) {
-                failed = true;
-                break;
-            }
-
-            int x = 0;
-            int y = 0;
-            if (!VK_World_AllocAtlasBlock(atlas_size, inuse, block_w, block_h, &x, &y)) {
-                failed = true;
-                break;
-            }
-
-            face_lms[i].has_lightmap = true;
-            face_lms[i].x = (uint16_t)(x + 1);
-            face_lms[i].y = (uint16_t)(y + 1);
-            face_lms[i].width = (uint16_t)w;
-            face_lms[i].height = (uint16_t)h;
         }
 
         free(inuse);
@@ -4637,6 +4685,12 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
         if (surf_flags & SURF_WARP) {
             vertex_flags |= VK_WORLD_VERTEX_WARP;
+            const r_liquid_type_t lkind = R_Liquids_ClassifySurface(bsp, face);
+            if (lkind == R_LIQUID_TYPE_SLIME) {
+                vertex_flags |= VK_WORLD_VERTEX_LIQUID_SLIME;
+            } else if (lkind == R_LIQUID_TYPE_LAVA) {
+                vertex_flags |= VK_WORLD_VERTEX_LIQUID_LAVA;
+            }
         }
         if ((surf_flags & SURF_ALPHATEST) ||
             ((bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp) && texture_handle &&
@@ -4644,8 +4698,14 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
              !(surf_flags & (SURF_TRANS_MASK | SURF_SKY)))) {
             vertex_flags |= VK_WORLD_VERTEX_ALPHATEST;
         }
-        if (surf_flags & SURF_FLOWING) {
+        if (surf_flags & (SURF_FLOWING | SURF_N64_SCROLL_X)) {
             vertex_flags |= VK_WORLD_VERTEX_FLOWING;
+        }
+        if (surf_flags & SURF_N64_SCROLL_Y) {
+            vertex_flags |= VK_WORLD_VERTEX_SCROLL_Y;
+        }
+        if (surf_flags & SURF_N64_SCROLL_FLIP) {
+            vertex_flags |= VK_WORLD_VERTEX_SCROLL_FLIP;
         }
 
         float alpha = 1.0f;
@@ -5019,8 +5079,9 @@ static bool VK_World_UpdateAnimationFrame(const refdef_t *fd)
     }
 
     const bool effects_enabled = !vk_shaders || vk_shaders->integer != 0;
-    const float refraction_scale = vk_warp_refraction
-        ? Q_clipf(vk_warp_refraction->value, 0.0f, 2.0f) : 0.0f;
+    const float legacy_refract = vk_warp_refraction
+        ? Q_clipf(vk_warp_refraction->value, 0.0f, 2.0f) : 0.1f;
+    const bool refract_wanted = R_Liquids_RefractionActive(legacy_refract);
     const vk_frame_context_t *vk_frame =
         (vk_world.ctx && vk_world.ctx->frame_count)
             ? &vk_world.ctx->frames[vk_world.ctx->current_frame]
@@ -5028,11 +5089,11 @@ static bool VK_World_UpdateAnimationFrame(const refdef_t *fd)
     const bool has_refract_source = vk_frame && (
         (vk_frame->liquid_scene_image && vk_frame->liquid_scene_descriptor_set) ||
         (vk_frame->linear_scene_copy_image && vk_frame->linear_scene_copy_descriptor_set));
-    const bool refraction_enabled = effects_enabled && refraction_scale > 0.0f &&
+    const bool refraction_enabled = effects_enabled && refract_wanted &&
         vk_world.has_trans_warp && has_refract_source;
     vk_world_frame_vertex_t frame = {
         .time = effects_enabled ? fd->time : 0.0f,
-        .refraction_scale = refraction_enabled ? refraction_scale : 0.0f,
+        .refraction_scale = refraction_enabled ? legacy_refract : 0.0f,
         .effects_enabled = effects_enabled ? 1u : 0u,
         .refraction_enabled = refraction_enabled ? 1u : 0u,
         .sky_axis = {
@@ -5080,6 +5141,7 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
                                                  bool texture_replace,
                                                  bool texture_replace_no_fog,
                                                  bool lightmap_debug,
+                                                 bool is_liquid,
                                                  int shadow_filter_spec,
                                                  VkPipeline *out_pipeline,
                                                  VkPipeline *out_single_sample,
@@ -5140,6 +5202,10 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         : bloom_extract ? vk_world_bloom_extract_frag_spv
         : sky_array
         ? (mrt ? vk_world_sky_mrt_frag_spv : vk_world_sky_frag_spv)
+        : is_liquid
+        ? (pure_opaque
+            ? (mrt ? vk_world_liquid_opaque_mrt_frag_spv : vk_world_liquid_opaque_frag_spv)
+            : (mrt ? vk_world_liquid_mrt_frag_spv : vk_world_liquid_frag_spv))
         : pure_opaque
         ? (mrt ? vk_world_opaque_mrt_frag_spv : vk_world_opaque_frag_spv)
         : (mrt ? vk_world_animated_mrt_frag_spv : vk_world_animated_frag_spv);
@@ -5167,6 +5233,10 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         : bloom_extract ? vk_world_bloom_extract_frag_spv_size
         : sky_array
         ? (mrt ? vk_world_sky_mrt_frag_spv_size : vk_world_sky_frag_spv_size)
+        : is_liquid
+        ? (pure_opaque
+            ? (mrt ? vk_world_liquid_opaque_mrt_frag_spv_size : vk_world_liquid_opaque_frag_spv_size)
+            : (mrt ? vk_world_liquid_mrt_frag_spv_size : vk_world_liquid_frag_spv_size))
         : pure_opaque
         ? (mrt ? vk_world_opaque_mrt_frag_spv_size
                : vk_world_opaque_frag_spv_size)
@@ -5500,6 +5570,7 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
                                              bool texture_replace,
                                              bool texture_replace_no_fog,
                                              bool lightmap_debug,
+                                             bool is_liquid,
                                              int shadow_filter_spec,
                                              VkPipeline *out_pipeline)
 {
@@ -5507,7 +5578,7 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
         ctx, ctx->pipeline_cache, alpha_blend, cutout, depth_test, cull_mode,
         sky_array, bloom_extract, fast_lit, fast_lit_glowmap, fast_lit_no_fog,
         fast_lit_glowmap_no_fog, texture_replace, texture_replace_no_fog,
-        lightmap_debug, shadow_filter_spec, out_pipeline, NULL, false);
+        lightmap_debug, is_liquid, shadow_filter_spec, out_pipeline, NULL, false);
 }
 
 static bool VK_World_CreateDepthPrepassPipelineCached(vk_context_t *ctx,
@@ -5894,12 +5965,30 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
                               vk_world.pipeline_alpha_spec[s], NULL);
             vk_world.pipeline_alpha_spec[s] = VK_NULL_HANDLE;
         }
+        if (vk_world.pipeline_liquid_opaque_spec[s]) {
+            vkDestroyPipeline(vk_world.ctx->device,
+                              vk_world.pipeline_liquid_opaque_spec[s], NULL);
+            vk_world.pipeline_liquid_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+        if (vk_world.pipeline_liquid_alpha_spec[s]) {
+            vkDestroyPipeline(vk_world.ctx->device,
+                              vk_world.pipeline_liquid_alpha_spec[s], NULL);
+            vk_world.pipeline_liquid_alpha_spec[s] = VK_NULL_HANDLE;
+        }
         vk_world.shadow_spec_attempted[s] = false;
     }
 
     if (vk_world.pipeline_alpha) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_alpha, NULL);
         vk_world.pipeline_alpha = VK_NULL_HANDLE;
+    }
+    if (vk_world.pipeline_liquid_opaque) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_liquid_opaque, NULL);
+        vk_world.pipeline_liquid_opaque = VK_NULL_HANDLE;
+    }
+    if (vk_world.pipeline_liquid_alpha) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_liquid_alpha, NULL);
+        vk_world.pipeline_liquid_alpha = VK_NULL_HANDLE;
     }
     if (vk_world.pipeline_reflect_opaque) {
         vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_reflect_opaque, NULL);
@@ -6022,6 +6111,7 @@ typedef struct {
     bool            texture_replace;
     bool            texture_replace_no_fog;
     bool            lightmap_debug;
+    bool            is_liquid;
     int             shadow_filter_spec;
     bool            required;
     const char     *warn_msg;
@@ -6062,7 +6152,7 @@ static void VK_World_PipelineWorkerFn(void *user, uint32_t begin, uint32_t end,
                 j->cull_mode, j->sky_array, j->bloom_extract,
                 j->fast_lit, j->fast_lit_glowmap, j->fast_lit_no_fog,
                 j->fast_lit_glowmap_no_fog, j->texture_replace,
-                j->texture_replace_no_fog, j->lightmap_debug,
+                j->texture_replace_no_fog, j->lightmap_debug, j->is_liquid,
                 j->shadow_filter_spec, &j->out_main, &j->out_single, true);
         }
     }
@@ -6132,7 +6222,7 @@ static bool VK_World_RunPipelineBatch(vk_context_t *ctx, vk_world_pipe_job_t *jo
                   j->sky_array, j->bloom_extract, j->fast_lit, j->fast_lit_glowmap,
                   j->fast_lit_no_fog, j->fast_lit_glowmap_no_fog,
                   j->texture_replace, j->texture_replace_no_fog,
-                  j->lightmap_debug, j->shadow_filter_spec, j->target);
+                  j->lightmap_debug, j->is_liquid, j->shadow_filter_spec, j->target);
         if (!ok) {
             if (j->required) {
                 return false;
@@ -6158,7 +6248,7 @@ void VK_World_EnsureShadowSpecPipelines(int filter_spec)
     const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
         ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
 
-    vk_world_pipe_job_t jobs[4];
+    vk_world_pipe_job_t jobs[6];
     memset(jobs, 0, sizeof(jobs));
     uint32_t n = 0;
     jobs[n++] = (vk_world_pipe_job_t){
@@ -6176,6 +6266,17 @@ void VK_World_EnsureShadowSpecPipelines(int filter_spec)
         .cull_mode = VK_CULL_MODE_NONE,
         .shadow_filter_spec = filter_spec,
         .target = &vk_world.pipeline_alpha_spec[filter_spec],
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
+        .shadow_filter_spec = filter_spec,
+        .target = &vk_world.pipeline_liquid_opaque_spec[filter_spec],
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .alpha_blend = true, .cutout = true, .depth_test = true,
+        .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
+        .shadow_filter_spec = filter_spec,
+        .target = &vk_world.pipeline_liquid_alpha_spec[filter_spec],
     };
     if (vk_world.mdi.infra_ready) {
         jobs[n++] = (vk_world_pipe_job_t){
@@ -6199,13 +6300,24 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
         ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
 
-    vk_world_pipe_job_t jobs[24];
+    vk_world_pipe_job_t jobs[28];
     memset(jobs, 0, sizeof(jobs));
     uint32_t n = 0;
 
     jobs[n++] = (vk_world_pipe_job_t){
         .depth_test = true, .cull_mode = opaque_cull, .required = true,
         .target = &vk_world.pipeline_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .is_liquid = true,
+        .warn_msg = "Vulkan: dedicated opaque liquid pipeline unavailable; using regular opaque pipeline\n",
+        .target = &vk_world.pipeline_liquid_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .alpha_blend = true, .cutout = true, .depth_test = true,
+        .cull_mode = VK_CULL_MODE_NONE, .is_liquid = true,
+        .warn_msg = "Vulkan: dedicated translucent liquid pipeline unavailable; using regular alpha pipeline\n",
+        .target = &vk_world.pipeline_liquid_alpha
     };
     jobs[n++] = (vk_world_pipe_job_t){
         .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE, .required = true,
@@ -8232,8 +8344,14 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   }
   const float caustics_str = (vk_r_caustics && vk_r_caustics->value > 0.0f)
       ? Q_clipf(vk_r_caustics->value, 0.0f, 3.0f) : 0.0f;
+  bool cam_in_liquid = (fd->rdflags & RDF_UNDERWATER) != 0;
+  if (!cam_in_liquid && vk_world.bsp && vk_world.bsp->nodes) {
+    const mleaf_t *leaf = BSP_PointLeaf(vk_world.bsp->nodes, fd->vieworg);
+    if (leaf && (leaf->contents[0] & MASK_WATER))
+      cam_in_liquid = true;
+  }
   VK_Shadow_SetFxParams(caustics_str, fd->time,
-                        (fd->rdflags & RDF_UNDERWATER) ? 1.0f : 0.0f,
+                        cam_in_liquid ? 1.0f : 0.0f,
                         reflect_strength, reflect_vp_mat);
   {
     const cvar_t *cv_cel = Cvar_FindVar("r_celShadingSteps");
@@ -8248,6 +8366,8 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         ? (1.0f / max(cv_dfs ? cv_dfs->value : 18.0f, 1.0f)) : 0.0f;
     r_liquid_ripple_uniforms_t rip;
     if (liq_on && (!cv_rip || cv_rip->integer > 0)) {
+      R_Liquids_UpdateCameraRipples(vk_world.bsp, fd->vieworg,
+                                    cam_in_liquid, fd->time);
       R_LiquidRipples_PackUniforms(fd->vieworg, fd->time, &rip);
     } else {
       memset(&rip, 0, sizeof(rip));
@@ -8256,6 +8376,35 @@ void VK_World_RenderFrame(const refdef_t *fd) {
                                     vk_world.lightmap_is_hdr,
                                     cel_steps, liq_on, df_inv,
                                     VK_GetZNear(), &rip);
+    {
+      const vk_frame_context_t *vk_frame =
+          (vk_world.ctx && vk_world.ctx->frame_count)
+              ? &vk_world.ctx->frames[vk_world.ctx->current_frame]
+              : NULL;
+      const int target_w = vk_world.ctx ? (int)vk_world.ctx->scene_extent.width : 0;
+      const int target_h = vk_world.ctx ? (int)vk_world.ctx->scene_extent.height : 0;
+      const float legacy_refract = vk_warp_refraction ? vk_warp_refraction->value : 0.1f;
+      const bool refract_ready = vk_world.frame_has_trans_warp &&
+          !(vk_shaders && vk_shaders->integer == 0) &&
+          R_Liquids_RefractionActive(legacy_refract) &&
+          vk_frame &&
+          ((vk_frame->liquid_scene_image && vk_frame->liquid_scene_descriptor_set) ||
+           (vk_frame->linear_scene_copy_image && vk_frame->linear_scene_copy_descriptor_set));
+      const bool depth_ok = refract_ready && vk_frame->liquid_depth_view &&
+          vk_world.ctx && vk_world.ctx->depth_transfer_src_supported;
+      float zfar_liq = 8192.0f;
+      if (vk_world.bsp && vk_world.bsp->numnodes > 0) {
+        vec3_t zext;
+        VectorSubtract(vk_world.bsp->nodes[0].maxs, vk_world.bsp->nodes[0].mins, zext);
+        zfar_liq = max(2048.0f, VectorLength(zext) * 4.0f);
+      }
+      r_liquid_uniforms_t liq_u;
+      R_Liquids_PackUniforms(legacy_refract,
+                             fd, 1.0f, target_w, target_h,
+                             0, 0, target_w, target_h, false,
+                             depth_ok, zfar_liq, &liq_u);
+      VK_Shadow_SetLiquidParams(&liq_u);
+    }
   }
   if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_use_gpu_cull &&
       vk_world.mdi.frame_face_count > 0 && vk_world.ctx) {
@@ -8756,12 +8905,19 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
             vk_world.pipeline_texture_replace_no_fog_opaque;
         const bool is_cutout =
             (run->vertex_flags & VK_WORLD_VERTEX_ALPHATEST) != 0;
+        const bool is_liquid =
+            (run->vertex_flags & VK_WORLD_VERTEX_WARP) != 0;
         const int shadow_spec = VK_Shadow_ActiveFilterSpec();
         const VkPipeline opaque_general_pipeline =
             (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
              vk_world.pipeline_opaque_spec[shadow_spec])
             ? vk_world.pipeline_opaque_spec[shadow_spec]
             : vk_world.pipeline_opaque;
+        const VkPipeline liquid_opaque_pipeline =
+            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+             vk_world.pipeline_liquid_opaque_spec[shadow_spec])
+            ? vk_world.pipeline_liquid_opaque_spec[shadow_spec]
+            : vk_world.pipeline_liquid_opaque;
         const VkPipeline cutout_general_pipeline =
             (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
              vk_world.pipeline_cutout_spec[shadow_spec])
@@ -8769,6 +8925,8 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
             : vk_world.pipeline_cutout;
         const VkPipeline selected_pipeline = lightmap_debug && lightmapped
             ? vk_world.pipeline_lightmap_debug_opaque
+            : is_liquid && liquid_opaque_pipeline
+            ? liquid_opaque_pipeline
             : is_cutout && cutout_general_pipeline
             ? cutout_general_pipeline
             : fast_lit_glowmap_no_fog
@@ -10087,9 +10245,17 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
         !VK_World_Fullbright() && vk_world.pipeline_lightmap_debug_alpha;
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
-    for (uint32_t i = 0; i < vk_world.alpha_run_count; ++i) {
+    /* Draw refractive/warping liquids first so transparent glass/grates/force
+     * fields drawn in pass 1 composite cleanly over the refracted water. */
+    for (int alpha_stage = 0; alpha_stage < 2; ++alpha_stage) {
+      for (uint32_t i = 0; i < vk_world.alpha_run_count; ++i) {
         const vk_world_draw_run_t *run = &vk_world.alpha_runs[i];
         if (!run->index_count || !run->descriptor_set) {
+            continue;
+        }
+        const bool is_warp_run = (run->vertex_flags & VK_WORLD_VERTEX_WARP) != 0;
+        if ((alpha_stage == 0 && !is_warp_run) ||
+            (alpha_stage == 1 && is_warp_run)) {
             continue;
         }
         const bool batch_lightmap_debug = lightmap_debug &&
@@ -10100,9 +10266,16 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
              vk_world.pipeline_alpha_spec[shadow_spec])
             ? vk_world.pipeline_alpha_spec[shadow_spec]
             : vk_world.pipeline_alpha;
+        const VkPipeline liquid_alpha_pipeline =
+            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+             vk_world.pipeline_liquid_alpha_spec[shadow_spec])
+            ? vk_world.pipeline_liquid_alpha_spec[shadow_spec]
+            : vk_world.pipeline_liquid_alpha;
         const VkPipeline target_pipeline = VK_SelectScenePipeline(
             vk_world.ctx, batch_lightmap_debug
                 ? vk_world.pipeline_lightmap_debug_alpha
+                : (is_warp_run && liquid_alpha_pipeline)
+                ? liquid_alpha_pipeline
                 : alpha_general_pipeline);
         if (target_pipeline != bound_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -10117,6 +10290,7 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
         }
         vkCmdDrawIndexed(cmd, run->index_count, 1, run->first_index, 0, 0);
         VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, run->index_count);
+      }
     }
     }
 
@@ -10127,9 +10301,10 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
 
 bool VK_World_UsesRefraction(void)
 {
+    const float legacy_refract = vk_warp_refraction ? vk_warp_refraction->value : 0.1f;
     if (!vk_world.frame_active || !vk_world.frame_has_trans_warp ||
-        (vk_shaders && vk_shaders->integer == 0) || !vk_warp_refraction ||
-        vk_warp_refraction->value <= 0.0f || !vk_world.ctx ||
+        (vk_shaders && vk_shaders->integer == 0) ||
+        !R_Liquids_RefractionActive(legacy_refract) || !vk_world.ctx ||
         !vk_world.ctx->frame_count) {
         return false;
     }

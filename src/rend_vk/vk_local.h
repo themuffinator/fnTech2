@@ -84,6 +84,10 @@ typedef struct vk_frame_context_s {
     VkImageView liquid_scene_view;
     VkDescriptorSet liquid_scene_descriptor_set;
     bool liquid_scene_initialized;
+    VkImage liquid_depth_image;
+    VkDeviceMemory liquid_depth_memory;
+    VkImageView liquid_depth_view;
+    bool liquid_depth_initialized;
     // Reserved for the native linear-scene path. These are frame-slot owned
     // rather than swapchain-image owned so an acquired presentation image
     // never determines where HDR scene values live.
@@ -283,6 +287,7 @@ typedef struct vk_context_s {
     // separate from the fast scaled-scene blit so CRT can allocate its
     // intermediate lazily instead of carrying it on every scaled frame.
     bool presentation_scene_copy_supported;
+    bool depth_transfer_src_supported;
     VkFormat linear_scene_format;
     bool linear_scene_supported;
     bool linear_scene_mips_supported;

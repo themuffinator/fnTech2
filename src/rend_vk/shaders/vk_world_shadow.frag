@@ -3,14 +3,20 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #endif
 
+#define VK_WORLD_VERTEX_WARP 1u
 #define VK_WORLD_VERTEX_FULLBRIGHT 2u
 #define VK_WORLD_VERTEX_ALPHATEST 4u
+#define VK_WORLD_VERTEX_FLOWING 8u
 #define VK_WORLD_VERTEX_LIGHTMAPPED 16u
 #define VK_WORLD_VERTEX_INTENSITY 32u
 #define VK_WORLD_VERTEX_GLOWMAP 64u
 #define VK_WORLD_VERTEX_SKY 128u
 #define VK_WORLD_VERTEX_UNDERWATER 256u
 #define VK_WORLD_VERTEX_REFLECT 512u
+#define VK_WORLD_VERTEX_LIQUID_SLIME 1024u
+#define VK_WORLD_VERTEX_LIQUID_LAVA 2048u
+#define VK_WORLD_VERTEX_SCROLL_Y 4096u
+#define VK_WORLD_VERTEX_SCROLL_FLIP 8192u
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
 // Q2RE fog model: distance fog uses the Euclidean eye distance.
@@ -92,6 +98,15 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 r18_shadow_fx;
     vec4 r15_cookies;
     vec4 r14_ssr;
+    vec4 player_vis_rim_color[8];
+    vec4 player_vis_rim_params[8];
+    vec4 liquid_wave;
+    vec4 liquid_optics;
+    vec4 liquid_surface;
+    vec4 liquid_bounds;
+    vec4 liquid_flags;
+    vec4 liquid_view_right;
+    vec4 liquid_view_up;
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -119,7 +134,7 @@ layout(set = 0, binding = 1) uniform sampler2D glow_sampler;
 #define VK_SAMPLE_DIFFUSE(uv) sample_retro_base(tex_sampler, (uv))
 #define VK_SAMPLE_GLOW(uv)    texture(glow_sampler, (uv))
 #endif
-#if !defined(VK_WORLD_BINDLESS_MDI) && !defined(VK_WORLD_STATIC_FAST_LIT) && !defined(VK_WORLD_STATIC_FAST_LIT_GLOWMAP) && !defined(VK_WORLD_TEXTURE_REPLACE) && !defined(VK_WORLD_MDI_FAST_LIT) && !defined(VK_WORLD_LIGHTMAP_DEBUG) && !defined(VK_WORLD_BLOOM_EXTRACT)
+#if !defined(VK_WORLD_LIQUID) && !defined(VK_WORLD_BINDLESS_MDI) && !defined(VK_WORLD_STATIC_FAST_LIT) && !defined(VK_WORLD_STATIC_FAST_LIT_GLOWMAP) && !defined(VK_WORLD_TEXTURE_REPLACE) && !defined(VK_WORLD_MDI_FAST_LIT) && !defined(VK_WORLD_LIGHTMAP_DEBUG) && !defined(VK_WORLD_BLOOM_EXTRACT)
 #define VK_WORLD_PBR_ENABLED 1
 #endif
 #ifdef VK_WORLD_PBR_ENABLED
@@ -148,6 +163,9 @@ layout(std430, set = 2, binding = 11) readonly buffer PbrProbes {
 #ifdef VK_WORLD_ANIMATED
 layout(set = 3, binding = 0) uniform sampler2D refract_sampler;
 layout(set = 3, binding = 1) uniform sampler2D reflect_sampler;
+#if defined(VK_WORLD_LIQUID) && !defined(VK_WORLD_NO_DISCARD)
+layout(set = 3, binding = 2) uniform sampler2D liquid_depth_sampler;
+#endif
 #endif
 
 layout(location = 0) in vec2 in_uv;
@@ -1342,9 +1360,52 @@ vec3 pbr_eval_probes(vec3 pos, vec3 R, out float probe_weight) {
 }
 #endif
 
+#ifdef VK_WORLD_LIQUID
+void eval_liquid_wave_field(vec3 wp, vec3 ng, float time_sec, float freq, float speed,
+                            out vec2 wave_2d, out vec3 wave_grad) {
+    vec3 p = wp * freq;
+    float t = time_sec * speed;
+    const vec3 k1 = vec3( 1.00,  0.37,  0.21);
+    const vec3 k2 = vec3(-0.43,  1.00,  0.63);
+    const vec3 k3 = vec3( 0.31, -1.00,  0.47);
+    const vec3 k4 = vec3( 1.00,  0.79, -0.28);
+    const vec3 k5 = vec3(-1.37, -0.89,  0.53);
+    float ph1 = dot(p, k1) + t * 1.00;
+    float ph2 = dot(p, k2) + t * 1.73;
+    float ph3 = dot(p, k3) + t * 1.31;
+    float ph4 = dot(p, k4) + t * 2.11;
+    float ph5 = dot(p, k5) + t * 2.87;
+    float s1 = sin(ph1), s2 = sin(ph2), s3 = sin(ph3), s4 = sin(ph4), s5 = sin(ph5);
+    wave_2d = vec2(s1 + 0.5 * s2, s3 + 0.5 * s4) * (1.0 / 1.5);
+    vec3 g = k1 * s1 + k2 * (0.5 * s2) + k3 * s3 + k4 * (0.5 * s4) + k5 * (0.22 * s5);
+    wave_grad = (g - ng * dot(g, ng)) * (1.0 / 2.25);
+}
+
+#ifndef VK_WORLD_NO_DISCARD
+float liquid_linearize_depth(float z_near, float z_far, float raw_depth) {
+    float z_ndc = raw_depth * 2.0 - 1.0;
+    return (2.0 * z_near * z_far) / max(z_far + z_near - z_ndc * (z_far - z_near), 1e-5);
+}
+
+vec2 liquid_valid_refract_uv(vec2 base_uv, vec2 ofs, float water_d, float base_thick,
+                             float z_near, float z_far, out float sample_thick) {
+    vec2 uv = clamp(base_uv + ofs, liquid_bounds.xy, liquid_bounds.zw);
+    sample_thick = base_thick;
+    if (liquid_flags.x > 0.5) {
+        float sd = liquid_linearize_depth(z_near, z_far, texture(liquid_depth_sampler, uv).r);
+        if (sd < water_d - 1.5) {
+            return base_uv;
+        }
+        sample_thick = max(sd - water_d, 0.0);
+    }
+    return uv;
+}
+#endif
+#endif
+
 void main() {
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
-    float liq_spec = 0.0;
+    bool is_warp = (in_flags & VK_WORLD_VERTEX_WARP) != 0u;
 #ifdef VK_WORLD_PBR_ENABLED
     float pbr_pom_shadow = 1.0;
     bool pbr_on = false;
@@ -1360,7 +1421,7 @@ void main() {
     mat3 pbr_tbn = mat3(1.0);
     vec4 pbr_orm_raw = vec4(1.0, 0.85, 0.0, 0.0);
     if (r10_pbr.x > 0.5 && (in_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0u &&
-        (in_flags & VK_WORLD_VERTEX_SKY) == 0u) {
+        (in_flags & VK_WORLD_VERTEX_SKY) == 0u && !is_warp) {
         pbr_orm_raw = texture(orm_sampler, uv);
         int ext_idx = clamp(int(pbr_orm_raw.a * 255.0 + 0.5), 0, 255);
         if (ext_idx > 0) {
@@ -1389,30 +1450,34 @@ void main() {
         }
     }
 #endif
-#ifdef VK_WORLD_ANIMATED
-    vec2 warp_ofs = vec2(0.0);
-    if (in_effects_enabled != 0u && (in_flags & 1u) != 0u) {
+#ifdef VK_WORLD_LIQUID
+    if (in_effects_enabled != 0u && is_warp) {
         // Keep turbulent warp per-fragment, as in the OpenGL shader. Doing
         // this in the vertex stage flattens the sine wave over large faces.
-        warp_ofs = 0.0625 * sin(uv.yx * 4.0 + in_time);
+        vec2 warp_ofs = 0.0625 * sin(uv.yx * 4.0 + in_time);
         if (present_world.w > 0.5) {
             for (int ri = 0; ri < 4; ++ri) {
                 if (ripple_params[ri].w > 0.5) {
+                    float dz = abs(in_world_pos.z - ripple_pos[ri].z);
+                    float z_atten = exp(-dz * (1.0 / 48.0));
                     vec2 dxy = in_world_pos.xy - ripple_pos[ri].xy;
                     float rdist = length(dxy);
                     float age = ripple_pos[ri].w;
                     float rad = max(ripple_params[ri].x, 4.0);
                     float ring = age * rad * 1.15;
                     float env = exp(-abs(rdist - ring) / max(rad * 0.28, 8.0)) *
-                                max(1.0 - age * ripple_params[ri].z, 0.0);
+                                max(1.0 - age * ripple_params[ri].z, 0.0) * z_atten;
                     float wave = sin((rdist - ring) * 0.22) * env * ripple_params[ri].y;
                     vec2 rdir = dxy / max(rdist, 1.0);
                     warp_ofs += rdir * (wave * 0.045);
-                    liq_spec += max(wave, 0.0) * 0.35;
                 }
             }
         }
         uv += warp_ofs;
+    }
+#elif defined(VK_WORLD_ANIMATED)
+    if (in_effects_enabled != 0u && is_warp) {
+        uv += 0.0625 * sin(uv.yx * 4.0 + in_time);
     }
 #endif
     vec4 base = VK_SAMPLE_DIFFUSE(uv);
@@ -1423,7 +1488,7 @@ void main() {
     // intensity changing the sampled values.
     base = vec4(1.0);
 #endif
-#ifndef VK_WORLD_NO_DISCARD
+#if !defined(VK_WORLD_NO_DISCARD) && !defined(VK_WORLD_LIQUID)
     if ((in_flags & VK_WORLD_VERTEX_ALPHATEST) != 0u && base.a <= 0.666) {
         discard;
     }
@@ -1453,7 +1518,8 @@ void main() {
     // changes do not require rebuilding or re-uploading the static world.
     bool fullbright = shadow_moment_tuning.w > 0.5 ||
                       (in_flags & VK_WORLD_VERTEX_FULLBRIGHT) != 0u;
-    bool lightmapped = (in_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0u;
+    bool lightmapped = (in_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0u &&
+                       (!is_warp || liquid_flags.y > 0.5);
     float glow_sample = 0.0;
     bool has_glowmap = false;
     vec3 lighting = vec3(1.0);
@@ -1720,9 +1786,7 @@ void main() {
     if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
         color.rgb *= max(shadow_moment_tuning.z, 1.0);
     }
-    if (present_world.w > 0.5 && liq_spec > 0.001) {
-        color.rgb += vec3(0.85, 0.95, 1.0) * clamp(liq_spec, 0.0, 0.65);
-    }
+#ifndef VK_WORLD_LIQUID
     if (fx_params.x > 0.001 && (in_flags & VK_WORLD_VERTEX_UNDERWATER) != 0u) {
         vec2 cp = in_world_pos.xy * 0.032 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);
         float ct = fx_params.y * 1.15;
@@ -1746,8 +1810,7 @@ void main() {
     }
 #ifdef VK_WORLD_ANIMATED
     if (abs(fx_params.w) > 0.001 &&
-        ((in_flags & VK_WORLD_VERTEX_REFLECT) != 0u ||
-         ((in_flags & 1u) != 0u && fx_params.w > 0.0))) {
+        (in_flags & VK_WORLD_VERTEX_REFLECT) != 0u) {
         vec4 rclip = reflect_vp * vec4(in_world_pos, 1.0);
         if (rclip.w > 0.001) {
             vec2 ruv = (rclip.xy / rclip.w) * 0.5 + 0.5;
@@ -1755,11 +1818,11 @@ void main() {
             if (fx_params.w > 0.0) {
                 vec2 ripple = vec2(sin(in_world_pos.y * 0.045 + fx_params.y * 2.2),
                                    cos(in_world_pos.x * 0.045 - fx_params.y * 1.9)) * 0.012;
-                ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
-                vec3 refl = texture(reflect_sampler, ruv).rgb;
                 vec3 vdir = normalize(view_origin.xyz - in_world_pos);
                 vec3 wn = normalize(in_normal);
                 float ndv = clamp(abs(dot(wn, vdir)), 0.0, 1.0);
+                ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
+                vec3 refl = texture(reflect_sampler, ruv).rgb;
                 float fresnel = mix(0.14, 0.82, pow(1.0 - ndv, 3.5)) * clamp(fx_params.w, 0.0, 1.0);
                 color.rgb = mix(color.rgb, refl, fresnel);
             } else {
@@ -1771,36 +1834,236 @@ void main() {
     }
 #endif
 #endif
+#endif
+    float orig_alpha = color.a;
     float fog_atten = apply_fog(color.rgb, (in_flags & VK_WORLD_VERTEX_SKY) != 0u);
-#ifdef VK_WORLD_ANIMATED
-    // Match the OpenGL refract path: sample the completed opaque scene using
-    // the turbulent offset in screen pixels, then compensate for the regular
-    // source-alpha blend performed by the graphics pipeline.
-    if (in_refraction_enabled != 0u && in_refraction_scale > 0.0 &&
-        (in_flags & 1u) != 0u) {
-        vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
-        vec2 half_px = 0.5 * inv_sz;
-        vec2 base_tc = clamp(gl_FragCoord.xy * inv_sz, half_px, vec2(1.0) - half_px);
-        vec2 refr_tc = base_tc;
-        vec2 warp_tc = warp_ofs * in_refraction_scale;
-        vec2 dxtc = dFdx(in_uv);
-        vec2 dytc = dFdy(in_uv);
-        float det = dxtc.x * dytc.y - dxtc.y * dytc.x;
-        if (abs(det) > 1e-6) {
-            vec2 pix_ofs = vec2((dytc.y * warp_tc.x - dxtc.y * warp_tc.y),
-                                (-dytc.x * warp_tc.x + dxtc.x * warp_tc.y)) / det;
-            pix_ofs = clamp(pix_ofs, vec2(-48.0), vec2(48.0));
-            refr_tc = clamp(base_tc + pix_ofs * inv_sz, half_px, vec2(1.0) - half_px);
-        } else {
-            refr_tc = clamp(base_tc + clamp(warp_tc, vec2(-0.05), vec2(0.05)), half_px, vec2(1.0) - half_px);
+#if defined(VK_WORLD_LIQUID) && !defined(VK_WORLD_LIGHTMAP_DEBUG)
+    // Localized tail-end liquid wave/optics/refraction evaluation: zero live
+    // liquid registers span the PBR, shadow, dlight, or GI blocks above.
+    if (is_warp && in_effects_enabled != 0u) {
+        int liq_kind = ((in_flags & VK_WORLD_VERTEX_LIQUID_LAVA) != 0u)
+            ? 2 : (((in_flags & VK_WORLD_VERTEX_LIQUID_SLIME) != 0u) ? 1 : 0);
+        vec3 liq_ng = (dot(in_normal, in_normal) > 1e-6) ? normalize(in_normal) : vec3(0.0, 0.0, 1.0);
+        vec3 liq_wp = in_world_pos;
+        if ((in_flags & VK_WORLD_VERTEX_FLOWING) != 0u && liquid_surface.y > 0.001) {
+            vec3 dPdx = dFdx(in_world_pos);
+            vec3 dPdy = dFdy(in_world_pos);
+            vec2 dTdx = dFdx(in_uv);
+            vec2 dTdy = dFdy(in_uv);
+            float fdet = dTdx.x * dTdy.y - dTdx.y * dTdy.x;
+            float fsign = (fdet >= 0.0) ? 1.0 : -1.0;
+            vec3 fdir = ((in_flags & VK_WORLD_VERTEX_SCROLL_Y) != 0u)
+                ? (dPdy * dTdx.x - dPdx * dTdy.x) * fsign
+                : (dPdx * dTdy.y - dPdy * dTdx.y) * fsign;
+            float flen2 = dot(fdir, fdir);
+            vec3 flow_vec = (flen2 > 1e-8)
+                ? (fdir * inversesqrt(flen2))
+                : ((abs(liq_ng.z) < 0.5) ? vec3(0.0, 0.0, -1.0) : vec3(1.0, 0.0, 0.0));
+            if ((in_flags & VK_WORLD_VERTEX_SCROLL_FLIP) != 0u) {
+                flow_vec = -flow_vec;
+            }
+            liq_wp -= flow_vec * (32.0 * liquid_surface.y * liquid_wave.x);
         }
-        vec3 scene_base = texture(refract_sampler, base_tc).rgb;
-        vec3 scene_refracted = texture(refract_sampler, refr_tc).rgb;
-        float alpha = clamp(color.a, 0.0, 1.0);
-        vec3 desired = mix(scene_refracted, color.rgb, alpha);
-        color.rgb = alpha > 0.0001
-            ? clamp((desired - scene_base * (1.0 - alpha)) / alpha, 0.0, 1.0)
-            : desired;
+        vec2 liq_wave_2d;
+        vec3 liq_wave_grad;
+        eval_liquid_wave_field(liq_wp, liq_ng, liquid_wave.x, liquid_wave.z,
+                               liquid_wave.w, liq_wave_2d, liq_wave_grad);
+        float liq_spec = 0.0;
+        if (present_world.w > 0.5) {
+            for (int ri = 0; ri < 4; ++ri) {
+                if (ripple_params[ri].w > 0.5) {
+                    float dz = abs(in_world_pos.z - ripple_pos[ri].z);
+                    float z_atten = exp(-dz * (1.0 / 48.0));
+                    vec2 dxy = in_world_pos.xy - ripple_pos[ri].xy;
+                    float rdist = length(dxy);
+                    float age = ripple_pos[ri].w;
+                    float rad = max(ripple_params[ri].x, 4.0);
+                    float ring = age * rad * 1.15;
+                    float env = exp(-abs(rdist - ring) / max(rad * 0.28, 8.0)) *
+                                max(1.0 - age * ripple_params[ri].z, 0.0) * z_atten;
+                    float wave = sin((rdist - ring) * 0.22) * env * ripple_params[ri].y;
+                    float slope = cos((rdist - ring) * 0.22) * env * ripple_params[ri].y;
+                    vec2 rdir = dxy / max(rdist, 1.0);
+                    vec3 rg3 = vec3(rdir * (slope * 0.90), 0.0);
+                    liq_wave_grad += rg3 - liq_ng * dot(rg3, liq_ng);
+                    liq_spec += max(wave, 0.0) * 0.35;
+                }
+            }
+        }
+        float liq_nscale = (liq_kind == 2) ? 0.34 : ((liq_kind == 1) ? 0.26 : 0.22);
+        vec3 liq_N = normalize(liq_ng - liq_wave_grad * liq_nscale);
+        float liq_luma = max(dot(color.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.02);
+        vec3 liq_V = normalize(view_origin.xyz - in_world_pos);
+        vec3 liq_Nf = (dot(liq_N, liq_V) >= 0.0) ? liq_N : -liq_N;
+        float liq_ndv = clamp(dot(liq_Nf, liq_V), 0.0, 1.0);
+        bool liq_exit_to_air = (fx_params.z > 0.5) || (liq_ng.z < -0.25 && liq_V.z < 0.0);
+
+        // Surface specular/glint/ripple highlight & Fresnel reflection layer
+        vec3 surf_add = vec3(0.0);
+        vec3 surf_refl_col = vec3(0.0);
+        float surf_refl_w = 0.0;
+        if (fx_params.w > 0.001) {
+            vec4 rclip = reflect_vp * vec4(in_world_pos, 1.0);
+            if (rclip.w > 0.001) {
+                vec2 ruv = (rclip.xy / rclip.w) * 0.5 + 0.5;
+                ruv.y = 1.0 - ruv.y;
+                vec2 ripple = vec2(dot(liq_wave_grad, liquid_view_right.xyz),
+                                   -dot(liq_wave_grad, liquid_view_up.xyz)) * 0.022;
+                ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
+                surf_refl_col = texture(reflect_sampler, ruv).rgb;
+                surf_refl_w = mix(0.14, 0.82, pow(1.0 - liq_ndv, 3.5)) * clamp(fx_params.w, 0.0, 1.0);
+            }
+        }
+        if (present_world.w > 0.5) {
+            if (liq_spec > 0.001) {
+                vec3 rip_tint = (liq_kind == 2) ? vec3(1.0, 0.50, 0.15)
+                                                : ((liq_kind == 1) ? vec3(0.55, 0.95, 0.45) : vec3(0.85, 0.95, 1.0));
+                float rip_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.4, 0.12, 1.25);
+                surf_add += rip_tint * (clamp(liq_spec, 0.0, 0.55) * rip_lit);
+            }
+            if (liquid_optics.w > 0.001) {
+                float f_str = liquid_optics.w;
+                if (liq_kind == 2) {
+                    float crest = pow(clamp(0.5 + 0.5 * liq_wave_2d.x, 0.0, 1.0), 3.0);
+                    surf_add += vec3(1.0, 0.36, 0.06) * (crest * 0.24 * f_str);
+                } else {
+                    vec3 dom_L = (r11_sun_color.a > 0.001)
+                        ? normalize(-r11_sun_dir.xyz)
+                        : normalize(vec3(0.28, 0.22, 0.93));
+                    vec3 liq_H = normalize(dom_L + liq_V);
+                    float shininess = (liq_kind == 1) ? 48.0 : 96.0;
+                    float glint = pow(max(dot(liq_Nf, liq_H), 0.0), shininess);
+                    vec3 glint_col = (r11_sun_color.a > 0.001)
+                        ? (r11_sun_color.rgb * clamp(r11_sun_color.a, 0.4, 2.0))
+                        : ((liq_kind == 1) ? vec3(0.72, 1.0, 0.60) : vec3(0.92, 0.97, 1.0));
+                    float lit_scale = clamp(liq_luma * 1.35, 0.06, 1.35);
+                    surf_add += glint_col * (glint * 0.42 * f_str * lit_scale);
+                    if (surf_refl_w <= 0.001 && !liq_exit_to_air) {
+                        float f0 = (liq_kind == 1) ? 0.035 : 0.02;
+                        float schlick = f0 + (1.0 - f0) * pow(1.0 - liq_ndv, 5.0);
+                        vec3 refl_R = reflect(-liq_V, liq_Nf);
+                        float sky_h = clamp(refl_R.z * 0.5 + 0.5, 0.0, 1.0);
+                        vec3 sky_tint = (dot(r11_sky_ambient.rgb, vec3(1.0)) > 0.05)
+                            ? r11_sky_ambient.rgb
+                            : ((liq_kind == 1) ? vec3(0.22, 0.34, 0.18) : vec3(0.32, 0.44, 0.56));
+                        surf_refl_col = mix(color.rgb * 0.65, sky_tint * lit_scale, sky_h);
+                        surf_refl_w = clamp(schlick * 0.48 * f_str, 0.0, 0.68);
+                    }
+                }
+            }
+        }
+
+        bool did_refract = false;
+#ifndef VK_WORLD_NO_DISCARD
+        if (in_refraction_enabled != 0u && liquid_wave.y > 0.0) {
+            did_refract = true;
+            vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
+            vec2 base_tc = clamp(gl_FragCoord.xy * inv_sz,
+                                 liquid_bounds.xy, liquid_bounds.zw);
+            float z_near = max(depth_fade_params.y, 0.5);
+            float z_far = max(liquid_flags.z, z_near + 16.0);
+            float water_d = liquid_linearize_depth(z_near, z_far, gl_FragCoord.z);
+            float base_thick = 64.0;
+            float shore_damp = 1.0;
+            if (liquid_flags.x > 0.5) {
+                float base_sd = liquid_linearize_depth(z_near, z_far,
+                                                       texture(liquid_depth_sampler, base_tc).r);
+                base_thick = max(base_sd - water_d, 0.0);
+                shore_damp = smoothstep(0.0, 20.0, base_thick);
+            }
+
+            vec3 liq_I = -liq_V;
+            vec3 dN = -liq_wave_grad;
+            vec3 dN_perp = dN - liq_I * dot(dN, liq_I);
+            // Vulkan framebuffer Y increases downward, so +view_up maps to -v.
+            vec2 disp_view = vec2(dot(dN_perp, liquid_view_right.xyz),
+                                  -dot(dN_perp, liquid_view_up.xyz));
+            float clip_w = max(1.0 / max(gl_FragCoord.w, 1e-6), 1.0);
+            vec2 offset = disp_view * (liquid_wave.y * shore_damp) * liquid_surface.zw / clip_w;
+            float ofs_len = length(offset);
+            if (ofs_len > liquid_optics.x && ofs_len > 1e-6) {
+                offset *= liquid_optics.x / ofs_len;
+            }
+
+            float refr_thick = base_thick;
+            vec2 uv_g = liquid_valid_refract_uv(base_tc, offset,
+                                                water_d, base_thick, z_near, z_far, refr_thick);
+            vec3 refr_rgb = textureLod(refract_sampler, uv_g, 0.0).rgb;
+            if (liquid_optics.y > 0.001) {
+                float t_unused;
+                vec2 uv_r = liquid_valid_refract_uv(base_tc, offset * (1.0 - liquid_optics.y),
+                                                    water_d, base_thick, z_near, z_far, t_unused);
+                vec2 uv_b = liquid_valid_refract_uv(base_tc, offset * (1.0 + liquid_optics.y),
+                                                    water_d, base_thick, z_near, z_far, t_unused);
+                refr_rgb.r = textureLod(refract_sampler, uv_r, 0.0).r;
+                refr_rgb.b = textureLod(refract_sampler, uv_b, 0.0).b;
+            }
+
+            float clamped_alpha = clamp(orig_alpha, 0.0, 1.0);
+            float eff_alpha = clamped_alpha;
+            if (present_world.w > 0.5) {
+                bool is_lin = (present_world.x > 0.5);
+                if (!liq_exit_to_air) {
+                    if (liquid_optics.z > 0.001 && liquid_flags.x > 0.5 && refr_thick < z_far * 0.85) {
+                        float abs_thick = min(refr_thick, 512.0);
+                        vec3 sigma = (liq_kind == 2) ? vec3(0.010, 0.036, 0.080)
+                                                     : ((liq_kind == 1) ? vec3(0.020, 0.0085, 0.030)
+                                                                        : vec3(0.013, 0.0052, 0.0036));
+                        vec3 deep_tint = (liq_kind == 2) ? vec3(0.55, 0.13, 0.02)
+                                                         : ((liq_kind == 1) ? vec3(0.07, 0.22, 0.04)
+                                                                            : vec3(0.04, 0.14, 0.20));
+                        if (is_lin) {
+                            deep_tint = pow(deep_tint, vec3(2.2));
+                        }
+                        float deep_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.25, 0.08, 1.4);
+                        vec3 trans = exp(-abs_thick * sigma * liquid_optics.z);
+                        refr_rgb = refr_rgb * trans + (deep_tint * deep_lit) * (1.0 - trans);
+                        eff_alpha = mix(clamped_alpha * 0.58, clamped_alpha,
+                                        smoothstep(0.0, 18.0, abs_thick));
+                    }
+                } else if (liquid_optics.w > 0.001) {
+                    // Underwater looking up into air: Snell's window total internal reflection.
+                    float tir = smoothstep(0.68, 0.44, liq_ndv) * clamp(liquid_optics.w * 0.72, 0.0, 0.82);
+                    vec3 uw_tir = (liq_kind == 2) ? vec3(0.45, 0.10, 0.02)
+                                                  : ((liq_kind == 1) ? vec3(0.06, 0.18, 0.04)
+                                                                     : vec3(0.03, 0.12, 0.18));
+                    if (is_lin) {
+                        uw_tir = pow(uw_tir, vec3(2.2));
+                    }
+                    refr_rgb = mix(refr_rgb, uw_tir * max(liq_luma, 0.2), tir);
+                }
+            }
+
+            vec3 desired = mix(refr_rgb, color.rgb, eff_alpha);
+
+            if (surf_refl_w > 0.001) {
+                desired = mix(desired, surf_refl_col, surf_refl_w * fog_atten);
+            }
+            desired += surf_add * fog_atten;
+
+            if (present_world.w > 0.5 && !liq_exit_to_air &&
+                liquid_surface.x > 0.001 && liquid_flags.x > 0.5 && base_thick < 10.0) {
+                float shore = 1.0 - smoothstep(0.5, 7.5, base_thick);
+                float lap = smoothstep(0.18, 0.82, 0.5 + 0.5 * liq_wave_2d.x + 0.25 * liq_wave_2d.y);
+                float foam_w = clamp(shore * lap * liquid_surface.x * 0.42 * fog_atten, 0.0, 0.75);
+                vec3 foam_col = (liq_kind == 2) ? vec3(1.0, 0.45, 0.08)
+                                                : ((liq_kind == 1) ? vec3(0.55, 0.85, 0.42)
+                                                                   : vec3(0.84, 0.93, 0.97));
+                float foam_lit = (liq_kind == 2) ? 1.0 : clamp(liq_luma * 1.35, 0.10, 1.25);
+                desired = mix(desired, foam_col * foam_lit, foam_w);
+            }
+
+            // Exact zero-ghost HDR-preserving overwrite on attachment 0; out_bloom
+            // keeps orig_alpha so background bloom remains intact.
+            color = vec4(desired, 1.0);
+        }
+#endif
+        if (!did_refract) {
+            if (surf_refl_w > 0.001) {
+                color.rgb = mix(color.rgb, surf_refl_col, surf_refl_w * fog_atten);
+            }
+            color.rgb += surf_add * fog_atten;
+        }
     }
 #endif
     out_color = color;
@@ -1829,9 +2092,9 @@ void main() {
         }
         mrt_emission = base.rgb * (glow_alpha * fog_atten);
     }
-    out_bloom = vec4(mrt_emission, color.a);
+    out_bloom = vec4(mrt_emission, orig_alpha);
 #else
-    out_bloom = vec4(0.0, 0.0, 0.0, color.a);
+    out_bloom = vec4(0.0, 0.0, 0.0, orig_alpha);
 #endif
 #endif
 }

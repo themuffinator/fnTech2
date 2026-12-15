@@ -1779,6 +1779,9 @@ void CL_ParseTEnt(void)
 
     case TE_GRENADE_EXPLOSION:
     case TE_GRENADE_EXPLOSION_WATER:
+        if (te.type == TE_GRENADE_EXPLOSION_WATER) {
+            R_LiquidRipples_Add(te.pos1, 160.0f, 1.55f, (float)cl.time * 0.001f);
+        }
         if (Com_GameIsBlendo()) {
             CL_BlendoExplosion(te.pos1, 0.0f, false, false, true);
             if (te.type == TE_GRENADE_EXPLOSION_WATER && cl_sfx_watrexp)
@@ -1828,6 +1831,9 @@ void CL_ParseTEnt(void)
 
     case TE_ROCKET_EXPLOSION:
     case TE_ROCKET_EXPLOSION_WATER:
+        if (te.type == TE_ROCKET_EXPLOSION_WATER) {
+            R_LiquidRipples_Add(te.pos1, 180.0f, 1.75f, (float)cl.time * 0.001f);
+        }
         if (Com_GameIsBlendo()) {
             CL_BlendoExplosion(te.pos1, 0.0f, false, true, true);
             if (te.type == TE_ROCKET_EXPLOSION_WATER && cl_sfx_watrexp)

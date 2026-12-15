@@ -1019,6 +1019,78 @@ def test_rend14_to_20_and_perf13_parity_contracts():
         assert f'"{cvar}"' in rml_cpp
 
 
+def test_enhanced_liquids_q2rex_port_and_parity_contracts():
+    liq_h = (REPO_ROOT / "inc" / "renderer" / "liquids.h").read_text(encoding="utf-8")
+    liq_c = (REPO_ROOT / "src" / "renderer" / "liquids.c").read_text(encoding="utf-8")
+    gl_surf = (REPO_ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_tess = (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_world_vert = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world.vert").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    cl_tent = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # 1. Shared frontend registers Q2REX + improved optical cvars
+    for cvar in (
+        "r_liquid_lightmaps",
+        "r_warp_refraction",
+        "r_warp_refraction_strength",
+        "r_warp_refraction_scale",
+        "r_warp_refraction_speed",
+        "r_warp_refraction_dispersion",
+        "r_liquid_absorption",
+        "r_liquid_fresnel",
+        "r_liquid_foam",
+        "r_liquid_flow",
+    ):
+        assert f'"{cvar}"' in liq_c, f"Missing cvar {cvar} in liquids.c"
+
+    for sym in (
+        "R_Liquids_MapSupportsLightmaps",
+        "R_Liquids_FaceAllowsLightmap",
+        "R_Liquids_ClassifySurface",
+        "R_Liquids_PackUniforms",
+        "R_Liquids_UpdateCameraRipples",
+    ):
+        assert sym in liq_h and sym in liq_c
+
+    # 2. OpenGL & Vulkan parity: lightmap eligibility, depth validation, world-space wave field,
+    #    and exact zero-ghost HDR-preserving overwrite (replacing old inverse-alpha clamp hack).
+    assert "R_Liquids_MapSupportsLightmaps" in gl_surf
+    assert "R_Liquids_FaceAllowsLightmap" in vk_world
+    assert "R_Liquids_PackUniforms" in gl_main and "R_Liquids_PackUniforms" in vk_world
+    assert "R_Liquids_UpdateCameraRipples" in gl_main and "R_Liquids_UpdateCameraRipples" in vk_world
+    assert "VK_Shadow_SetLiquidParams" in vk_shadow and "VK_Shadow_SetLiquidParams" in vk_world
+    assert "GL_CopySceneDepthForFX" in gl_tess
+    assert "VK_LiquidDepthCopy_Record" in vk_main
+    assert "eval_liquid_wave_field" in gl_shader and "eval_liquid_wave_field" in vk_world_frag
+    assert "liquid_valid_refract_uv" in gl_shader and "liquid_valid_refract_uv" in vk_world_frag
+    assert "VK_WORLD_LIQUID" in vk_world_frag
+    assert "pipeline_liquid_alpha" in vk_world and "vk_world_liquid_frag_spv" in vk_world
+    assert "diffuse = vec4(desired, 1.0);" in gl_shader
+    assert "color = vec4(desired, 1.0);" in vk_world_frag
+    assert "clamp((desired - scene_base" not in gl_shader
+    assert "clamp((desired - scene_base" not in vk_world_frag
+    assert "8192u" in vk_world_vert and "4096u" in vk_world_vert
+
+    # 3. Water explosions emit interactive ripples
+    assert "TE_ROCKET_EXPLOSION_WATER" in cl_tent
+    assert "R_LiquidRipples_Add" in cl_tent
+
+    # 4. Presets, classic menu, and RmlUi expose liquid lightmaps & refraction
+    for cvar in ("r_liquid_lightmaps", "r_warp_refraction"):
+        assert f'"{cvar}"' in presets_c
+        assert cvar in q2pro_menu
+        assert f'"{cvar}"' in rml_cpp
+
+
+
 
 
 

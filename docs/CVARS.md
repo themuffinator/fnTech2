@@ -44,6 +44,9 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `gl_damageblend_frac` | `1.0` | All | Intensity multiplier for screen damage tint blends. |
 | `r_lighting_mode` | `"classic"` | All | Lighting pipeline (`classic`, `hybrid`, `realtime`). |
 | `r_pbr` / `r_parallax` / `r_volumetrics` | `0` | All | Opt-in modern PBR materials, parallax mapping, and volumetric lighting. |
+| `r_liquid_lightmaps` | `1` | All | Live toggle for baked & dynamic lighting on water/slime/lava surfaces on lightmapped maps (BSPX/Q2RE/N64/relit; classic Q2 maps with bogus warp lightmap offsets remain safely unlit). |
+| `r_warp_refraction` / `r_warp_refraction_strength` / `_scale` / `_speed` / `_dispersion` | `1` / `1.0` / `0.06` / `1.0` / `0.15` | All | Perspective-correct, depth-validated world-space 3D wave refraction & chromatic dispersion on translucent liquids (OpenGL & Vulkan; bridged with legacy `gl_warp_refraction`/`vk_warp_refraction`). |
+| `r_liquid` / `r_liquid_absorption` / `r_liquid_fresnel` / `r_liquid_foam` / `r_liquid_flow` / `r_liquidRipples` | `0` / `1.0` / `1.0` / `0.65` / `1.0` / `1` | All | Enhanced optical liquids: Beer-Lambert depth absorption & shallow clarity, analytical wave-normal Fresnel/glints & underwater Snell's window, animated shoreline foam, flowing advection, and Z-bounded interactive wake/splash/explosion ripples. |
 | `r_colorPipeline` / `r_hdrDisplay` | `"legacy"` / `0` | All | Linear HDR color pipeline and OS HDR display output (`VK_EXT_hdr_metadata`). |
 | `r_maxparticles` | `16384` | `q1`, `q1re` | Dynamic on-demand ceiling (`1024`–`65536`) for Quake 1 particle pools. |
 | `r_wadtextures` | `1` | `q1`, `q1re` | Resolve external `.wad` archives named by worldspawn `"wad"` (`0` off, `1` fallback when missing, `2` override). |

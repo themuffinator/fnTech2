@@ -337,6 +337,7 @@ typedef struct {
     int             framebuffer_width;
     int             framebuffer_height;
     bool            framebuffer_ok;
+    bool            refract_depth_valid;
     bool            framebuffer_bound;
     bool            shadow_pass_active;
     bool            clustered_lights_active;
@@ -1214,6 +1215,8 @@ typedef enum {
     TMU_IBL_ENV       = TMU_LUT,
     // REND-15 single-TMU cookie/gobo/IES alias (TMU_VOLUMETRIC_2D is postfx-only; keeps <= 16 TMUs)
     TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D,
+    // Enhanced liquids depth copy alias (pbr_mat excludes GLS_WARP_ENABLE; never overlaps)
+    TMU_LIQUID_DEPTH  = TMU_NORMALMAP,
 
     // MD5
     TMU_SKEL_WEIGHTS,
@@ -1403,6 +1406,14 @@ typedef struct {
     vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
     vec4_t      r19_taa;         // x = taa_active, y = hist_valid, z = taa_sharpness, w = ssr_hist_valid
     mat4_t      r19_reproj;      // prev_vp * inv(cur_vp)
+    /* Enhanced liquids & Q2REX world-space warp refraction */
+    vec4_t      liquid_wave;       // x = time, y = world_amp, z = freq, w = speed
+    vec4_t      liquid_optics;     // x = max_screen_ofs, y = dispersion, z = absorption, w = fresnel
+    vec4_t      liquid_surface;    // x = foam, y = flow_advect, z = half_focal_x, w = half_focal_y
+    vec4_t      liquid_bounds;     // x = min_u, y = min_v, z = max_u, w = max_v
+    vec4_t      liquid_flags;      // x = depth_valid, y = liquid_lightmaps, z = z_far, w = liquid_kind
+    vec4_t      liquid_view_right; // xyz = world right, w = 0
+    vec4_t      liquid_view_up;    // xyz = world up, w = 0
 } glUniformBlock_t;
 
 typedef struct {

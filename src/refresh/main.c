@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/dof_params.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
@@ -2187,6 +2188,7 @@ static int32_t gl_color_lut_intensity_modified = 0;
 static int32_t r_dof_allow_stencil_modified = 0;
 static bool gl_crt_allocated = false;
 static int32_t gl_warp_refraction_modified = 0;
+static uint32_t gl_liquids_cvar_stamp = 0;
 static int32_t gl_multisamples_modified = 0;
 
 static r_crt_params_t GL_BuildCrtParams(int width, int height) {
@@ -2339,7 +2341,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (dof_requested)
     flags |= PP_DOF;
 
-  bool refract_active = gl_warp_refraction->value > 0.0f &&
+  bool refract_active = R_Liquids_RefractionActive(gl_warp_refraction->value) &&
                         gl_static.world.has_trans_warp &&
                         !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (refract_active)
@@ -2425,6 +2427,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   // reallocates all post-process FBOs or resets HDR auto-exposure.
   bool dof_fb_needed =
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
+      (refract_active && allow_world_postfx) ||
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
@@ -2459,6 +2462,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (r_dof_allow_stencil &&
        r_dof_allow_stencil->modified_count != r_dof_allow_stencil_modified) ||
       gl_warp_refraction->modified_count != gl_warp_refraction_modified ||
+      R_Liquids_RefractionCvarStamp() != gl_liquids_cvar_stamp ||
       (r_multisamples &&
        r_multisamples->modified_count != gl_multisamples_modified) ||
       dof_fb_needed != gl_static.postfx_dof_allocated) {
@@ -2500,6 +2504,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (r_dof_allow_stencil)
       r_dof_allow_stencil_modified = r_dof_allow_stencil->modified_count;
     gl_warp_refraction_modified = gl_warp_refraction->modified_count;
+    gl_liquids_cvar_stamp = R_Liquids_RefractionCvarStamp();
     if (r_multisamples)
       gl_multisamples_modified = r_multisamples->modified_count;
     gl_crt_allocated = false;
@@ -3337,14 +3342,48 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.present_fx3[2] = liquid_on ? 1.0f : 0.0f;
     gls.u_block.present_fx3[3] = znear;
 
+    bool cam_in_liquid = submerged;
+    if (!cam_in_liquid && world_view && gl_static.world.cache && gl_static.world.cache->nodes) {
+      const mleaf_t *leaf = BSP_PointLeaf(gl_static.world.cache->nodes, glr.fd.vieworg);
+      if (leaf && (leaf->contents[0] & MASK_WATER))
+        cam_in_liquid = true;
+    }
+
     r_liquid_ripple_uniforms_t rip;
     if (liquid_on && (!r_liquidRipples || r_liquidRipples->integer > 0)) {
+      R_Liquids_UpdateCameraRipples(gl_static.world.cache, glr.fd.vieworg,
+                                    cam_in_liquid, glr.fd.time);
       R_LiquidRipples_PackUniforms(glr.fd.vieworg, glr.fd.time, &rip);
     } else {
       memset(&rip, 0, sizeof(rip));
     }
     memcpy(gls.u_block.ripple_pos, rip.pos_time, sizeof(gls.u_block.ripple_pos));
     memcpy(gls.u_block.ripple_params, rip.params, sizeof(gls.u_block.ripple_params));
+
+    glr.refract_depth_valid = false;
+    {
+      const int target_w = glr.framebuffer_bound ? glr.render_width : r_config.width;
+      const int target_h = glr.framebuffer_bound ? glr.render_height : r_config.height;
+      const int vp_x = glr.framebuffer_bound ? 0 : glr.fd.x;
+      const int vp_y = glr.framebuffer_bound ? 0 : glr.fd.y;
+      const int vp_w = glr.framebuffer_bound ? glr.render_width : glr.fd.width;
+      const int vp_h = glr.framebuffer_bound ? glr.render_height : glr.fd.height;
+      const float zfar_liq = (glr.fd.rdflags & RDF_NOWORLDMODEL)
+                                 ? 2048.0f
+                                 : max(gl_static.world.size * 2.0f, 64.0f);
+      r_liquid_uniforms_t liq_u;
+      R_Liquids_PackUniforms(gl_warp_refraction ? gl_warp_refraction->value : 0.1f,
+                             &glr.fd, 1.0f, target_w, target_h,
+                             vp_x, vp_y, vp_w, vp_h, true,
+                             false, zfar_liq, &liq_u);
+      memcpy(gls.u_block.liquid_wave, liq_u.wave, sizeof(gls.u_block.liquid_wave));
+      memcpy(gls.u_block.liquid_optics, liq_u.optics, sizeof(gls.u_block.liquid_optics));
+      memcpy(gls.u_block.liquid_surface, liq_u.surface, sizeof(gls.u_block.liquid_surface));
+      memcpy(gls.u_block.liquid_bounds, liq_u.bounds, sizeof(gls.u_block.liquid_bounds));
+      memcpy(gls.u_block.liquid_flags, liq_u.flags, sizeof(gls.u_block.liquid_flags));
+      memcpy(gls.u_block.liquid_view_right, liq_u.view_right, sizeof(gls.u_block.liquid_view_right));
+      memcpy(gls.u_block.liquid_view_up, liq_u.view_up, sizeof(gls.u_block.liquid_view_up));
+    }
     gls.u_block_dirty = true;
   }
 
@@ -3378,7 +3417,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       ? Q_clipf(r_caustics->value, 0.0f, 3.0f) : 0.0f;
   gls.u_block.fx_params[1] = glr.reflect_valid
       ? (glr.reflect_is_mirror ? -0.88f : 1.0f) : 0.0f;
-  gls.u_block.fx_params[2] = (glr.fd.rdflags & RDF_UNDERWATER) ? 1.0f : 0.0f;
+  gls.u_block.fx_params[2] =
+      ((glr.fd.rdflags & RDF_UNDERWATER) != 0 ||
+       (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_static.world.cache &&
+        gl_static.world.cache->nodes &&
+        (BSP_PointLeaf(gl_static.world.cache->nodes, glr.fd.vieworg)->contents[0] & MASK_WATER) != 0))
+          ? 1.0f : 0.0f;
   gls.u_block.fx_params[3] = glr.reflect_plane_z;
   memcpy(gls.u_block.m_reflect_vp, glr.reflect_vp, sizeof(gls.u_block.m_reflect_vp));
   gls.u_block_dirty = true;

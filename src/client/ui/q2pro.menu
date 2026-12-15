@@ -250,6 +250,10 @@ begin effects
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"
     toggle "reflective water" r_reflectivewater
+    toggle "liquid lightmaps" r_liquid_lightmaps
+    toggle "water refraction" r_warp_refraction
+    range "refraction strength" r_warp_refraction_strength 0.0 2.0 0.1
+    range "refraction dispersion" r_warp_refraction_dispersion 0.0 1.0 0.05
     toggle "interactive liquids" r_liquid
     toggle "cinematic underwater" r_underwater
     toggle "soft particles" r_depthFade

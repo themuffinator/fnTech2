@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/decals.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "q1/q1_bsp.h"
@@ -42,6 +43,7 @@ static image_t *tess_pbr_image;
 static surfflags_t tess_pbr_surf_flags;
 static int      tess_pbr_step_id;
 static GLuint   tess_deluxe_tex;
+static float    tess_liquid_kind;
 
 typedef struct {
     const mface_t *face;
@@ -1471,7 +1473,10 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
-        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass() || gls.pbr_active) && glr.ppl_bits) {
+        const bool allow_dlight_receiver =
+            !((state & GLS_WARP_ENABLE) && !tess.texnum[TMU_LIGHTMAP]);
+        if (allow_dlight_receiver &&
+            (tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass() || gls.pbr_active) && glr.ppl_bits) {
             glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : tess.dlight_bits;
             glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
@@ -1522,12 +1527,17 @@ void GL_Flush3D(void)
         }
     }
 
-    if (gls.pbr_active && !(state & GLS_SKY_MASK) && (state & GLS_LIGHTMAP_ENABLE)) {
+    if ((state & GLS_WARP_ENABLE) && fabsf(gls.u_block.liquid_flags[3] - tess_liquid_kind) > 0.01f) {
+        gls.u_block.liquid_flags[3] = tess_liquid_kind;
+        gls.u_block_dirty = true;
+    }
+
+    if (gls.pbr_active && !(state & (GLS_SKY_MASK | GLS_WARP_ENABLE)) && (state & GLS_LIGHTMAP_ENABLE)) {
         GL_PBR_BindMaterial(tess_pbr_image, tess_deluxe_tex,
                             tess_pbr_surf_flags, tess_pbr_step_id, NULL);
-        if (gls.u_block_dirty)
-            GL_LoadUniforms();
     }
+    if (gls.u_block_dirty)
+        GL_LoadUniforms();
 
     GL_DrawIndexed(SHOWTRIS_WORLD);
 
@@ -1930,8 +1940,15 @@ static void GL_DrawFace(const mface_t *surf)
     } else {
         texnum[TMU_TEXTURE] = image->texnum;
     }
-    if (gl_static.use_shaders && (state & GLS_REFRACT_ENABLE) && gl_warp_refraction->value > 0.0f)
+    const bool refract_on = gl_static.use_shaders &&
+                            R_Liquids_RefractionActive(gl_warp_refraction->value);
+    if (refract_on && (state & GLS_REFRACT_ENABLE)) {
         texnum[TMU_REFRACT] = TEXNUM_PP_REFRACT;
+        if (glr.refract_depth_valid) {
+            texnum[TMU_LIQUID_DEPTH] = (gl_static.postfx_msaa_samples > 0)
+                ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+        }
+    }
     if (gl_static.use_shaders && r_caustics && r_caustics->value > 0.0f &&
         (surf->drawflags & DSURF_UNDERWATER) && !glr.in_reflection_pass) {
         state |= GLS_CAUSTICS_ENABLE;
@@ -1942,7 +1959,9 @@ static void GL_DrawFace(const mface_t *surf)
         state |= GLS_REFLECT_ENABLE;
         texnum[TMU_REFLECT] = TEXNUM_PP_REFLECT;
     }
-    if (q_likely(surf->light_m)) {
+    const bool allow_surf_lm = surf->light_m &&
+        (!((surf->drawflags & SURF_WARP) != 0) || R_Liquids_LiquidLightmapsEnabled());
+    if (q_likely(allow_surf_lm)) {
         texnum[TMU_LIGHTMAP] = lm.texnums[surf->light_m - lm.lightmaps];
         texnum[TMU_GLOWMAP ] = image->texnum2;
 
@@ -1959,8 +1978,13 @@ static void GL_DrawFace(const mface_t *surf)
         }
     }
 
+    const float want_liquid_kind = (surf->drawflags & SURF_WARP)
+        ? R_Liquids_KindToShaderFloat(R_Liquids_ClassifySurface(gl_static.world.cache, surf))
+        : 0.0f;
+
     GLuint want_deluxe_tex = 0;
-    if (gls.pbr_active && surf->light_m && lm.has_deluxemap && R_Material_UseDeluxemap()) {
+    if (gls.pbr_active && allow_surf_lm && !(surf->drawflags & SURF_WARP) &&
+        lm.has_deluxemap && R_Material_UseDeluxemap()) {
         want_deluxe_tex = lm.deluxe_texnums[surf->light_m - lm.lightmaps];
     }
 
@@ -1968,10 +1992,12 @@ static void GL_DrawFace(const mface_t *surf)
         tess.flags != state ||
         tess_const_color != want_const_color ||
         (want_const_color && fabsf(tess_const_alpha - want_const_alpha) > 0.002f) ||
+        ((state & GLS_WARP_ENABLE) && fabsf(tess_liquid_kind - want_liquid_kind) > 0.01f) ||
         (gls.pbr_active && (tess_pbr_image != image || tess_deluxe_tex != want_deluxe_tex)) ||
         tess.numindices + numindices > TESS_MAX_INDICES) {
         GL_Flush3D();
     }
+    tess_liquid_kind = want_liquid_kind;
     tess_const_color = want_const_color;
     tess_const_alpha = want_const_alpha;
     tess_pbr_image = (image_t *)image;
@@ -2149,6 +2175,9 @@ static void GL_UpdateRefractionTexture(void)
     } else {
         qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
     }
+    glr.refract_depth_valid = GL_CopySceneDepthForFX();
+    gls.u_block.liquid_flags[0] = glr.refract_depth_valid ? 1.0f : 0.0f;
+    gls.u_block_dirty = true;
 }
 
 static int GL_CompareAlphaFacesDesc(const void *a, const void *b)
@@ -2204,10 +2233,10 @@ void GL_DrawAlphaFaces(void)
 
     GL_BindArrays(VA_3D);
 
-    if (gl_static.use_shaders && gl_warp_refraction->value > 0.0f &&
-        GL_AlphaFacesNeedRefraction(faces_alpha)) {
-        GL_UpdateRefractionTexture();
-    }
+    const bool want_refract = gl_static.use_shaders &&
+                              R_Liquids_RefractionActive(gl_warp_refraction->value) &&
+                              GL_AlphaFacesNeedRefraction(faces_alpha);
+    bool refract_captured = false;
 
     /* Sort translucent world and inline-bmodel faces back-to-front (#53) */
     uint32_t count = 0;
@@ -2242,6 +2271,12 @@ void GL_DrawAlphaFaces(void)
 
     for (uint32_t i = 0; i < count; i++) {
         const mface_t *face = alpha_sort_buf[i].face;
+        if (want_refract && !refract_captured && (face->statebits & GLS_REFRACT_ENABLE)) {
+            /* Capture opaque scene plus any submerged non-warp alpha faces
+             * already drawn behind the first refractive liquid surface. */
+            GL_UpdateRefractionTexture();
+            refract_captured = true;
+        }
         if (glr.ent != face->entity) {
             glr.ent = face->entity;
             GL_Flush3D();

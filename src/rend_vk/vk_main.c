@@ -913,6 +913,15 @@ static bool VK_DepthFormatSupportsSampling(VkPhysicalDevice device, VkFormat for
     return (props.optimalTilingFeatures & required) == required;
 }
 
+static bool VK_DepthFormatSupportsLiquidCopy(VkPhysicalDevice device, VkFormat format)
+{
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(device, format, &props);
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    return (props.optimalTilingFeatures & required) == required;
+}
+
 static VkFormat VK_ChooseDepthFormat(VkPhysicalDevice device)
 {
     // Prefer a combined depth/stencil attachment. Native alias-model outlines
@@ -2568,6 +2577,18 @@ static void VK_DestroySceneDepthAndMsaaResources(vk_context_t *ctx)
             &frame->bloom_depth_descriptor_set);
         // VK_UI can already be shut down during final renderer teardown.
         frame->bloom_depth_descriptor_set = VK_NULL_HANDLE;
+        if (frame->liquid_depth_view) {
+            vkDestroyImageView(ctx->device, frame->liquid_depth_view, NULL);
+            frame->liquid_depth_view = VK_NULL_HANDLE;
+        }
+        if (frame->liquid_depth_image) {
+            VkImage img = frame->liquid_depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->liquid_depth_image = VK_NULL_HANDLE;
+        }
+        frame->liquid_depth_memory = VK_NULL_HANDLE;
+        frame->liquid_depth_initialized = false;
         if (frame->depth_sample_view) {
             vkDestroyImageView(ctx->device, frame->depth_sample_view, NULL);
             frame->depth_sample_view = VK_NULL_HANDLE;
@@ -2608,6 +2629,37 @@ static void VK_DestroySceneDepthAndMsaaResources(vk_context_t *ctx)
     }
 }
 
+static void VK_SyncLiquidDepthBindings(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
+        vk_frame_context_t *frame = &ctx->frames[i];
+        if (!frame->liquid_depth_view) {
+            continue;
+        }
+        if (frame->liquid_scene_descriptor_set) {
+            VK_UI_UpdateExternalImageBinding(
+                frame->liquid_scene_descriptor_set, 2u,
+                frame->liquid_depth_view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        }
+        if (frame->linear_scene_copy_base_descriptor_set) {
+            VK_UI_UpdateExternalImageBinding(
+                frame->linear_scene_copy_base_descriptor_set, 2u,
+                frame->liquid_depth_view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        }
+        if (frame->reflect_scene_descriptor_set) {
+            VK_UI_UpdateExternalImageBinding(
+                frame->reflect_scene_descriptor_set, 2u,
+                frame->liquid_depth_view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        }
+    }
+}
+
 static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device || !ctx->frame_count ||
@@ -2633,7 +2685,8 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                 (vk_dof_supported ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
+                 (vk_dof_supported ? VK_IMAGE_USAGE_SAMPLED_BIT : 0) |
+                 (ctx->depth_transfer_src_supported ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -2760,8 +2813,32 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
                 }
             }
         }
+        if (ctx->depth_transfer_src_supported) {
+            VkImageCreateInfo liq_depth_info = depth_image_info;
+            liq_depth_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                   VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (VK_CreateDeviceLocalImage(ctx, &liq_depth_info,
+                                          &frame->liquid_depth_image,
+                                          &frame->liquid_depth_memory,
+                                          "vkCreateImage(liquid depth copy)")) {
+                VkImageViewCreateInfo ldv_info = depth_view_info;
+                ldv_info.image = frame->liquid_depth_image;
+                ldv_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                if (vkCreateImageView(ctx->device, &ldv_info, NULL,
+                                      &frame->liquid_depth_view) != VK_SUCCESS) {
+                    VkImage img = frame->liquid_depth_image;
+                    vkDestroyImage(ctx->device, img, NULL);
+                    VK_Alloc_FreeImage(ctx, img);
+                    frame->liquid_depth_image = VK_NULL_HANDLE;
+                    frame->liquid_depth_memory = VK_NULL_HANDLE;
+                    frame->liquid_depth_view = VK_NULL_HANDLE;
+                }
+            }
+            frame->liquid_depth_initialized = false;
+        }
     }
 
+    VK_SyncLiquidDepthBindings(ctx);
     return true;
 }
 
@@ -2993,6 +3070,7 @@ static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *fra
     }
 
     frame->reflect_extent = extent;
+    VK_SyncLiquidDepthBindings(ctx);
     return true;
 }
 
@@ -3339,6 +3417,7 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
             goto unavailable;
         }
     }
+    VK_SyncLiquidDepthBindings(ctx);
     return true;
 
 unavailable:
@@ -3810,6 +3889,7 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
         }
         frame->liquid_scene_initialized = false;
     }
+    VK_SyncLiquidDepthBindings(ctx);
     return true;
 
 unavailable:
@@ -4315,6 +4395,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         return false;
     }
     vk_dof_supported = VK_DepthFormatSupportsSampling(
+        ctx->physical_device, ctx->swapchain.depth_format);
+    ctx->depth_transfer_src_supported = VK_DepthFormatSupportsLiquidCopy(
         ctx->physical_device, ctx->swapchain.depth_format);
     if (!vk_dof_supported) {
         Com_WPrintf("Vulkan: depth format is not sampleable; depth-aware DOF disabled.\n");
@@ -6013,6 +6095,100 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
     frame->liquid_scene_initialized = true;
 }
 
+static void VK_LiquidDepthCopy_Record(VkCommandBuffer cmd,
+                                      vk_frame_context_t *frame)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    if (!cmd || !frame || !frame->depth_image || !frame->liquid_depth_image ||
+        !ctx->depth_transfer_src_supported ||
+        !ctx->scene_extent.width || !ctx->scene_extent.height) {
+        return;
+    }
+
+    const VkImageAspectFlags copy_aspect = VK_IMAGE_ASPECT_DEPTH_BIT |
+        (VK_DepthFormatHasStencil(ctx->swapchain.depth_format)
+            ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+
+    VkImageMemoryBarrier pre_barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->depth_image,
+            .subresourceRange = { copy_aspect, 0, 1, 0, 1 },
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = frame->liquid_depth_initialized
+                ? VK_ACCESS_SHADER_READ_BIT : 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = frame->liquid_depth_initialized
+                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                : VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->liquid_depth_image,
+            .subresourceRange = { copy_aspect, 0, 1, 0, 1 },
+        },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                             (frame->liquid_depth_initialized
+                                  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                  : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(pre_barriers),
+                         pre_barriers);
+
+    VkImageCopy copy = {
+        .srcSubresource = { copy_aspect, 0, 0, 1 },
+        .srcOffset = { 0, 0, 0 },
+        .dstSubresource = { copy_aspect, 0, 0, 1 },
+        .dstOffset = { 0, 0, 0 },
+        .extent = { ctx->scene_extent.width, ctx->scene_extent.height, 1 },
+    };
+    vkCmdCopyImage(cmd, frame->depth_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   frame->liquid_depth_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &copy);
+
+    VkImageMemoryBarrier post_barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->liquid_depth_image,
+            .subresourceRange = { copy_aspect, 0, 1, 0, 1 },
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->depth_image,
+            .subresourceRange = { copy_aspect, 0, 1, 0, 1 },
+        },
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(post_barriers),
+                         post_barriers);
+    frame->liquid_depth_initialized = true;
+}
+
 static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
 {
     vk_context_t *ctx = &vk_state.ctx;
@@ -6734,6 +6910,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         } else {
             VK_SceneCopy_Record(cmd, image_index);
         }
+        VK_LiquidDepthCopy_Record(cmd, frame);
         VK_DepthAttachmentBarrier(cmd, frame);
 
         VkRenderPassBeginInfo liquid_info = render_info;

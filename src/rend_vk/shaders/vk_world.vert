@@ -70,7 +70,12 @@ void main() {
     if (in_effects_enabled != 0u) {
         if ((in_flags & 8u) != 0u) {
             float scroll_speed = (in_flags & 1u) != 0u ? 0.5 : 1.6;
-            uv.x -= scroll_speed * in_time;
+            float scroll_dir = ((in_flags & 8192u) != 0u) ? -1.0 : 1.0;
+            if ((in_flags & 4096u) != 0u) {
+                uv.y -= scroll_speed * scroll_dir * in_time;
+            } else {
+                uv.x -= scroll_speed * scroll_dir * in_time;
+            }
         }
     }
 

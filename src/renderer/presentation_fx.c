@@ -14,6 +14,7 @@ GNU General Public License for more details.
 
 #include "renderer/presentation_fx.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/portals.h"
@@ -35,6 +36,7 @@ void R_PresentationFX_Init(void)
 {
     R_LiquidRipples_Clear();
     R_Underwater_Reset();
+    R_Liquids_Init();
     memset(&r_map_lights, 0, sizeof(r_map_lights));
 }
 
@@ -525,6 +527,7 @@ void R_MapLights_ExtractSurfaceProxies(const bsp_t *bsp, r_map_light_set_t *out,
 void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
 {
     R_LiquidRipples_Clear();
+    R_Liquids_ResetMap();
     memset(&r_map_lights, 0, sizeof(r_map_lights));
 
     if (map_name && *map_name) {

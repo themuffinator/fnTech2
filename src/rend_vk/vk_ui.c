@@ -1808,6 +1808,31 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptorEx(
     return set;
 }
 
+void VK_UI_UpdateExternalImageBinding(VkDescriptorSet set, uint32_t binding,
+                                      VkImageView view, VkImageLayout layout,
+                                      bool nearest)
+{
+    if (!vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device ||
+        !set || !view || !vk_ui.sampler_clamp || !vk_ui.sampler_nearest_clamp) {
+        return;
+    }
+
+    VkDescriptorImageInfo info = {
+        .sampler = nearest ? vk_ui.sampler_nearest_clamp : vk_ui.sampler_clamp,
+        .imageView = view,
+        .imageLayout = layout,
+    };
+    VkWriteDescriptorSet write = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = set,
+        .dstBinding = binding,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &info,
+    };
+    vkUpdateDescriptorSets(vk_ui.ctx->device, 1, &write, 0, NULL);
+}
+
 void VK_UI_DestroyExternalImageDescriptor(VkDescriptorSet *set)
 {
     if (!set || !*set || !vk_ui.initialized || !vk_ui.ctx ||
