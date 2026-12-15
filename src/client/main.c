@@ -4310,8 +4310,8 @@ void CL_Shutdown(void)
 #endif
 
     HTTP_Shutdown();
-    OGG_Shutdown();
     S_Shutdown();
+    OGG_Shutdown();
     IN_Shutdown();
     Con_Shutdown();
     Presets_Shutdown();

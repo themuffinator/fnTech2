@@ -54,7 +54,7 @@ static inline void Json_ErrorLocation(json_parse_t *parser, jsmntok_t *tok)
         if (parser->buffer[i] == '\r' || parser->buffer[i] == '\n') {
             col++;
 
-            if (parser->buffer[i - 1] == '\r') {
+            if (i > 0 && parser->buffer[i - 1] == '\r') {
                 --i;
             }
         } else if (col == 1) {
@@ -103,8 +103,11 @@ static inline void Json_Load(const char *filename, json_parse_t *parser)
     // calculate the total token size so we can grok all of them.
     jsmn_init(&p);
 
-    parser->num_tokens = jsmn_parse(&p, parser->buffer, parser->buffer_len, NULL, 0);
-    parser->tokens = Z_Malloc(sizeof(jsmntok_t) * (parser->num_tokens));
+    int ntoks = jsmn_parse(&p, parser->buffer, parser->buffer_len, NULL, 0);
+    if (ntoks <= 0)
+        Json_Error(parser, NULL, "Malformed JSON");
+    parser->num_tokens = (size_t)ntoks;
+    parser->tokens = Z_Malloc(sizeof(jsmntok_t) * parser->num_tokens);
 
     if (!parser->tokens)
         Json_Errorno(parser, parser->pos, Q_ERR(ENOMEM));

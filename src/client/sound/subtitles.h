@@ -53,6 +53,8 @@ typedef struct {
     s_caption_entry_t   *entries;
     size_t              count;
     size_t              capacity;
+    int32_t             *hash_slots;
+    size_t              hash_cap;
 } s_caption_pack_t;
 
 typedef struct {

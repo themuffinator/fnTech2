@@ -25,8 +25,66 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <string.h>
 
 #define JSMN_STATIC
+#define JSMN_STRICT
 #define JSMN_PARENT_LINKS
 #include "common/jsmn.h"
+
+static uint32_t sub_hash_key(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint32_t)*p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static bool sub_pack_rehash(s_caption_pack_t *pack, size_t min_cap)
+{
+    size_t cap = 128u;
+    while (cap < min_cap)
+        cap <<= 1;
+    int32_t *slots = (int32_t *)malloc(cap * sizeof(*slots));
+    if (!slots)
+        return false;
+    for (size_t i = 0; i < cap; i++)
+        slots[i] = -1;
+
+    size_t mask = cap - 1u;
+    for (size_t i = 0; i < pack->count; i++) {
+        size_t pos = (size_t)sub_hash_key(pack->entries[i].key) & mask;
+        while (slots[pos] >= 0)
+            pos = (pos + 1u) & mask;
+        slots[pos] = (int32_t)i;
+    }
+    free(pack->hash_slots);
+    pack->hash_slots = slots;
+    pack->hash_cap = cap;
+    return true;
+}
+
+static int32_t sub_pack_find_index(const s_caption_pack_t *pack, const char *norm_key)
+{
+    if (!pack || !pack->entries || pack->count == 0)
+        return -1;
+    if (pack->hash_slots && pack->hash_cap > 0) {
+        size_t mask = pack->hash_cap - 1u;
+        size_t pos = (size_t)sub_hash_key(norm_key) & mask;
+        for (;;) {
+            int32_t idx = pack->hash_slots[pos];
+            if (idx < 0)
+                return -1;
+            if ((size_t)idx < pack->count && strcmp(pack->entries[idx].key, norm_key) == 0)
+                return idx;
+            pos = (pos + 1u) & mask;
+        }
+    }
+    for (size_t i = 0; i < pack->count; i++) {
+        if (strcmp(pack->entries[i].key, norm_key) == 0)
+            return (int32_t)i;
+    }
+    return -1;
+}
 
 static bool sub_streq_ci(const char *a, const char *b)
 {
@@ -51,6 +109,68 @@ static bool sub_prefix_ci(const char *s, const char *pre)
     return true;
 }
 
+static int sub_hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static size_t sub_encode_utf8(uint32_t cp, char *dst, size_t avail)
+{
+    if (cp <= 0x7Fu) {
+        if (avail < 1) return 0;
+        dst[0] = (char)cp;
+        return 1;
+    }
+    if (cp <= 0x7FFu) {
+        if (avail < 2) return 0;
+        dst[0] = (char)(0xC0u | (cp >> 6));
+        dst[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp <= 0xFFFFu) {
+        if (avail < 3) return 0;
+        dst[0] = (char)(0xE0u | (cp >> 12));
+        dst[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    if (cp <= 0x10FFFFu) {
+        if (avail < 4) return 0;
+        dst[0] = (char)(0xF0u | (cp >> 18));
+        dst[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+        dst[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[3] = (char)(0x80u | (cp & 0x3Fu));
+        return 4;
+    }
+    return 0;
+}
+
+static void sub_trim_utf8_tail(char *dst, size_t *len_io)
+{
+    size_t o = *len_io;
+    if (o == 0)
+        return;
+    /* If truncation cut inside a multi-byte UTF-8 sequence, drop the partial sequence. */
+    size_t back = o;
+    while (back > 0 && (((unsigned char)dst[back - 1] & 0xC0u) == 0x80u))
+        back--;
+    if (back > 0) {
+        unsigned char lead = (unsigned char)dst[back - 1];
+        size_t need = 1;
+        if ((lead & 0xE0u) == 0xC0u) need = 2;
+        else if ((lead & 0xF0u) == 0xE0u) need = 3;
+        else if ((lead & 0xF8u) == 0xF0u) need = 4;
+        if (o - (back - 1) < need) {
+            o = back - 1;
+            dst[o] = '\0';
+        }
+    }
+    *len_io = o;
+}
+
 static void sub_copy_sanitized(const char *src, size_t src_len, char *dst, size_t dst_sz)
 {
     if (!dst || dst_sz == 0)
@@ -63,19 +183,6 @@ static void sub_copy_sanitized(const char *src, size_t src_len, char *dst, size_
     size_t o = 0;
     for (size_t i = 0; i < src_len && o + 1 < dst_sz; i++) {
         char c = src[i];
-        if (c == '\\' && i + 1 < src_len) {
-            char next = src[i + 1];
-            if (next == 'n' || next == 'r' || next == 't') {
-                dst[o++] = ' ';
-                i++;
-                continue;
-            }
-            if (next == '"' || next == '\\' || next == '/') {
-                dst[o++] = next;
-                i++;
-                continue;
-            }
-        }
         unsigned char uc = (unsigned char)c;
         if (uc < 0x20u || uc == 0x7fu) {
             if (c == '\n' || c == '\r' || c == '\t')
@@ -85,6 +192,7 @@ static void sub_copy_sanitized(const char *src, size_t src_len, char *dst, size_
         dst[o++] = c;
     }
     dst[o] = '\0';
+    sub_trim_utf8_tail(dst, &o);
 
     /* Trim leading/trailing whitespace */
     size_t start = 0;
@@ -96,6 +204,86 @@ static void sub_copy_sanitized(const char *src, size_t src_len, char *dst, size_
     }
     while (o > 0 && dst[o - 1] == ' ')
         dst[--o] = '\0';
+}
+
+static void sub_json_unescape(const char *src, size_t src_len, char *dst, size_t dst_sz)
+{
+    if (!dst || dst_sz == 0)
+        return;
+    if (!src || src_len == 0) {
+        dst[0] = '\0';
+        return;
+    }
+
+    char tmp[S_CAPTION_TEXT_MAX * 2u];
+    size_t o = 0;
+    for (size_t i = 0; i < src_len && o + 4 < sizeof(tmp); i++) {
+        char c = src[i];
+        if (c == '\\' && i + 1 < src_len) {
+            char next = src[++i];
+            switch (next) {
+            case '"':  tmp[o++] = '"'; break;
+            case '\\': tmp[o++] = '\\'; break;
+            case '/':  tmp[o++] = '/'; break;
+            case 'b':  tmp[o++] = ' '; break;
+            case 'f':  tmp[o++] = ' '; break;
+            case 'n':  tmp[o++] = ' '; break;
+            case 'r':  tmp[o++] = ' '; break;
+            case 't':  tmp[o++] = ' '; break;
+            case 'u':
+                if (i + 4 < src_len) {
+                    int h0 = sub_hex_val(src[i + 1]);
+                    int h1 = sub_hex_val(src[i + 2]);
+                    int h2 = sub_hex_val(src[i + 3]);
+                    int h3 = sub_hex_val(src[i + 4]);
+                    if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                        uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) |
+                                      ((uint32_t)h2 << 4) | (uint32_t)h3;
+                        i += 4;
+                        /* Decode UTF-16 surrogate pair if present */
+                        if (cp >= 0xD800u && cp <= 0xDBFFu &&
+                            i + 6 < src_len && src[i + 1] == '\\' && src[i + 2] == 'u') {
+                            int l0 = sub_hex_val(src[i + 3]);
+                            int l1 = sub_hex_val(src[i + 4]);
+                            int l2 = sub_hex_val(src[i + 5]);
+                            int l3 = sub_hex_val(src[i + 6]);
+                            if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
+                                uint32_t low = ((uint32_t)l0 << 12) | ((uint32_t)l1 << 8) |
+                                               ((uint32_t)l2 << 4) | (uint32_t)l3;
+                                if (low >= 0xDC00u && low <= 0xDFFFu) {
+                                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                                    i += 6;
+                                }
+                            }
+                        }
+                        if (cp >= 0x20u && cp != 0x7Fu) {
+                            o += sub_encode_utf8(cp, tmp + o, sizeof(tmp) - 1u - o);
+                        } else if (cp == '\n' || cp == '\r' || cp == '\t') {
+                            tmp[o++] = ' ';
+                        }
+                    }
+                }
+                break;
+            default:
+                tmp[o++] = next;
+                break;
+            }
+            continue;
+        }
+        tmp[o++] = c;
+    }
+    tmp[o] = '\0';
+    sub_copy_sanitized(tmp, o, dst, dst_sz);
+}
+
+static size_t sub_utf8_codepoints(const char *s)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if ((*p & 0xC0u) != 0x80u)
+            n++;
+    }
+    return n;
 }
 
 void S_Caption_NormalizeKey(const char *raw_path, char *out_key, size_t out_size)
@@ -141,6 +329,7 @@ void S_CaptionPack_Free(s_caption_pack_t *pack)
     if (!pack)
         return;
     free(pack->entries);
+    free(pack->hash_slots);
     memset(pack, 0, sizeof(*pack));
 }
 
@@ -159,17 +348,20 @@ bool S_CaptionPack_Add(s_caption_pack_t *pack,
     if (!norm_key[0])
         return false;
 
-    /* Replace existing entry if key already exists */
-    for (size_t i = 0; i < pack->count; i++) {
-        if (strcmp(pack->entries[i].key, norm_key) == 0) {
-            s_caption_entry_t *e = &pack->entries[i];
-            sub_copy_sanitized(speaker ? speaker : "", speaker ? strlen(speaker) : 0,
-                               e->speaker, sizeof(e->speaker));
-            sub_copy_sanitized(text, strlen(text), e->text, sizeof(e->text));
-            e->duration_sec = (duration_sec > 0.0f && duration_sec <= 60.0f) ? duration_sec : 0.0f;
-            e->is_dialogue = is_dialogue;
-            return true;
-        }
+    float safe_dur = (isfinite(duration_sec) && duration_sec > 0.0f && duration_sec <= 60.0f)
+        ? duration_sec
+        : 0.0f;
+
+    /* Replace existing entry if key already exists (O(1) via hash table) */
+    int32_t existing = sub_pack_find_index(pack, norm_key);
+    if (existing >= 0) {
+        s_caption_entry_t *e = &pack->entries[existing];
+        sub_copy_sanitized(speaker ? speaker : "", speaker ? strlen(speaker) : 0,
+                           e->speaker, sizeof(e->speaker));
+        sub_copy_sanitized(text, strlen(text), e->text, sizeof(e->text));
+        e->duration_sec = safe_dur;
+        e->is_dialogue = is_dialogue;
+        return true;
     }
 
     if (pack->count >= S_CAPTION_MAX_ENTRIES)
@@ -186,14 +378,25 @@ bool S_CaptionPack_Add(s_caption_pack_t *pack,
         pack->capacity = ncap;
     }
 
-    s_caption_entry_t *e = &pack->entries[pack->count++];
+    size_t new_idx = pack->count++;
+    s_caption_entry_t *e = &pack->entries[new_idx];
     memset(e, 0, sizeof(*e));
     snprintf(e->key, sizeof(e->key), "%s", norm_key);
     sub_copy_sanitized(speaker ? speaker : "", speaker ? strlen(speaker) : 0,
                        e->speaker, sizeof(e->speaker));
     sub_copy_sanitized(text, strlen(text), e->text, sizeof(e->text));
-    e->duration_sec = (duration_sec > 0.0f && duration_sec <= 60.0f) ? duration_sec : 0.0f;
+    e->duration_sec = safe_dur;
     e->is_dialogue = is_dialogue;
+
+    if (!pack->hash_slots || (pack->count * 2u) > pack->hash_cap) {
+        sub_pack_rehash(pack, pack->count * 2u);
+    } else {
+        size_t mask = pack->hash_cap - 1u;
+        size_t pos = (size_t)sub_hash_key(e->key) & mask;
+        while (pack->hash_slots[pos] >= 0)
+            pos = (pos + 1u) & mask;
+        pack->hash_slots[pos] = (int32_t)new_idx;
+    }
     return true;
 }
 
@@ -201,17 +404,10 @@ static int jsmn_skip(const jsmntok_t *toks, int count, int idx)
 {
     if (idx < 0 || idx >= count)
         return count;
+    int end_off = toks[idx].end;
     int next = idx + 1;
-    if (toks[idx].type == JSMN_OBJECT) {
-        for (int i = 0; i < toks[idx].size && next < count; i++) {
-            next = jsmn_skip(toks, count, next);
-            next = jsmn_skip(toks, count, next);
-        }
-    } else if (toks[idx].type == JSMN_ARRAY) {
-        for (int i = 0; i < toks[idx].size && next < count; i++) {
-            next = jsmn_skip(toks, count, next);
-        }
-    }
+    while (next < count && toks[next].start < end_off)
+        next++;
     return next;
 }
 
@@ -290,15 +486,15 @@ bool S_CaptionPack_ParseJson(const char *json, size_t len,
 
         if (toks[key_i].type == JSMN_STRING) {
             char key_raw[S_CAPTION_KEY_MAX];
-            sub_copy_sanitized(json + toks[key_i].start,
-                               (size_t)(toks[key_i].end - toks[key_i].start),
-                               key_raw, sizeof(key_raw));
+            sub_json_unescape(json + toks[key_i].start,
+                              (size_t)(toks[key_i].end - toks[key_i].start),
+                              key_raw, sizeof(key_raw));
 
             if (toks[val_i].type == JSMN_STRING) {
                 char txt[S_CAPTION_TEXT_MAX];
-                sub_copy_sanitized(json + toks[val_i].start,
-                                   (size_t)(toks[val_i].end - toks[val_i].start),
-                                   txt, sizeof(txt));
+                sub_json_unescape(json + toks[val_i].start,
+                                  (size_t)(toks[val_i].end - toks[val_i].start),
+                                  txt, sizeof(txt));
                 if (txt[0])
                     S_CaptionPack_Add(out_pack, key_raw, "", txt, 0.0f, true);
             } else if (toks[val_i].type == JSMN_OBJECT) {
@@ -313,13 +509,13 @@ bool S_CaptionPack_ParseJson(const char *json, size_t len,
                     int sv = sub + 1;
                     if (sv >= parsed) break;
                     if (jsmn_eq(json, &toks[sk], "speaker") && toks[sv].type == JSMN_STRING) {
-                        sub_copy_sanitized(json + toks[sv].start,
-                                           (size_t)(toks[sv].end - toks[sv].start),
-                                           speaker, sizeof(speaker));
+                        sub_json_unescape(json + toks[sv].start,
+                                          (size_t)(toks[sv].end - toks[sv].start),
+                                          speaker, sizeof(speaker));
                     } else if (jsmn_eq(json, &toks[sk], "text") && toks[sv].type == JSMN_STRING) {
-                        sub_copy_sanitized(json + toks[sv].start,
-                                           (size_t)(toks[sv].end - toks[sv].start),
-                                           txt, sizeof(txt));
+                        sub_json_unescape(json + toks[sv].start,
+                                          (size_t)(toks[sv].end - toks[sv].start),
+                                          txt, sizeof(txt));
                     } else if (jsmn_eq(json, &toks[sk], "duration") && toks[sv].type == JSMN_PRIMITIVE) {
                         char num[32];
                         size_t nl = (size_t)(toks[sv].end - toks[sv].start);
@@ -329,9 +525,9 @@ bool S_CaptionPack_ParseJson(const char *json, size_t len,
                         dur = (float)atof(num);
                     } else if (jsmn_eq(json, &toks[sk], "category") && toks[sv].type == JSMN_STRING) {
                         char cat[32];
-                        sub_copy_sanitized(json + toks[sv].start,
-                                           (size_t)(toks[sv].end - toks[sv].start),
-                                           cat, sizeof(cat));
+                        sub_json_unescape(json + toks[sv].start,
+                                          (size_t)(toks[sv].end - toks[sv].start),
+                                          cat, sizeof(cat));
                         if (sub_streq_ci(cat, "sfx") || sub_streq_ci(cat, "effect") || sub_streq_ci(cat, "ambient"))
                             is_dialogue = false;
                     }
@@ -360,11 +556,8 @@ const s_caption_entry_t *S_CaptionPack_Lookup(const s_caption_pack_t *pack,
     if (!key[0])
         return NULL;
 
-    for (size_t i = 0; i < pack->count; i++) {
-        if (strcmp(pack->entries[i].key, key) == 0)
-            return &pack->entries[i];
-    }
-    return NULL;
+    int32_t idx = sub_pack_find_index(pack, key);
+    return (idx >= 0) ? &pack->entries[idx] : NULL;
 }
 
 void S_SubtitleQueue_Clear(s_subtitle_queue_t *q)
@@ -393,13 +586,15 @@ void S_SubtitleQueue_Push(s_subtitle_queue_t *q,
     if (!clean_txt[0])
         return;
 
-    if (duration_sec <= 0.1f) {
-        /* Estimate comfortable reading time (~16 chars/sec, min 1.8s, max 8.0s) */
-        duration_sec = (float)strlen(clean_txt) / 16.0f;
+    if (!isfinite(duration_sec) || duration_sec <= 0.1f) {
+        /* Estimate comfortable reading time (~16 codepoints/sec, min 1.8s, max 8.0s) */
+        duration_sec = (float)sub_utf8_codepoints(clean_txt) / 16.0f;
         if (duration_sec < 1.8f) duration_sec = 1.8f;
         if (duration_sec > 8.0f) duration_sec = 8.0f;
+    } else if (duration_sec > 60.0f) {
+        duration_sec = 60.0f;
     }
-    if (hold_sec < 0.0f) hold_sec = 0.0f;
+    if (!isfinite(hold_sec) || hold_sec < 0.0f) hold_sec = 0.0f;
     if (hold_sec > 5.0f) hold_sec = 5.0f;
 
     uint64_t total_ms = (uint64_t)((duration_sec + hold_sec) * 1000.0f);
@@ -514,6 +709,9 @@ static cvar_t               *cl_subtitles_scale;
 static s_caption_pack_t     g_caption_pack;
 static s_subtitle_queue_t   g_subtitle_queue;
 static bool                 g_subtitles_inited;
+static bool                 g_captions_loaded;
+static char                 g_loaded_profile_key[64];
+static char                 g_loaded_gamedir[MAX_OSPATH];
 
 static void sub_load_json_vfs(const char *vpath)
 {
@@ -553,14 +751,49 @@ static void sub_index_heretic2_levelmsg(void)
         return;
     }
 
+    /* Single linear pass over lines 1..1024 (format: "text#sound.wav") */
+    const char *cur = (const char *)buf;
+    const char *end = cur + len;
     size_t indexed = 0;
-    for (int id = 1; id <= 1024; id++) {
-        char text[256] = { 0 };
-        char wav[MAX_QPATH] = { 0 };
-        if (!H2_LookupMessageLine((const char *)buf, (size_t)len, id,
-                                  text, sizeof(text), wav, sizeof(wav))) {
+    for (int id = 1; id <= 1024 && cur < end; id++) {
+        const char *nl = (const char *)memchr(cur, '\n', (size_t)(end - cur));
+        const char *line_end = nl ? nl : end;
+        const char *l = cur;
+        const char *r = line_end;
+        cur = nl ? (nl + 1) : end;
+
+        while (r > l && (r[-1] == '\r' || r[-1] == ' ' || r[-1] == '\t'))
+            r--;
+        while (l < r && (*l == ' ' || *l == '\t'))
+            l++;
+        if (l >= r)
             continue;
-        }
+
+        const char *hash = (const char *)memchr(l, '#', (size_t)(r - l));
+        if (!hash)
+            continue;
+
+        const char *txt_end = hash;
+        while (txt_end > l && (txt_end[-1] == ' ' || txt_end[-1] == '\t'))
+            txt_end--;
+        const char *wav_start = hash + 1;
+        while (wav_start < r && (*wav_start == ' ' || *wav_start == '\t'))
+            wav_start++;
+        if (txt_end <= l || wav_start >= r)
+            continue;
+
+        char text[256];
+        char wav[MAX_QPATH];
+        size_t tlen = (size_t)(txt_end - l);
+        if (tlen >= sizeof(text)) tlen = sizeof(text) - 1;
+        memcpy(text, l, tlen);
+        text[tlen] = '\0';
+
+        size_t wlen = (size_t)(r - wav_start);
+        if (wlen >= sizeof(wav)) wlen = sizeof(wav) - 1;
+        memcpy(wav, wav_start, wlen);
+        wav[wlen] = '\0';
+
         if (wav[0] && text[0]) {
             if (S_CaptionPack_Add(&g_caption_pack, wav, "", text, 0.0f, true))
                 indexed++;
@@ -578,6 +811,10 @@ void S_Subtitles_Reload(void)
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const char *key = (prof && prof->key) ? prof->key : "q2";
     const char *gamedir = fs_gamedir[0] ? fs_gamedir : (prof && prof->base_game ? prof->base_game : "baseq2");
+
+    Q_strlcpy(g_loaded_profile_key, key, sizeof(g_loaded_profile_key));
+    Q_strlcpy(g_loaded_gamedir, gamedir, sizeof(g_loaded_gamedir));
+    g_captions_loaded = true;
 
     /* Load default pack first, then profile-specific overrides, then native hooks */
     sub_load_json_vfs("captions/default.json");
@@ -630,6 +867,9 @@ void S_Subtitles_Shutdown(void)
 {
     S_CaptionPack_Free(&g_caption_pack);
     S_SubtitleQueue_Clear(&g_subtitle_queue);
+    g_captions_loaded = false;
+    g_loaded_profile_key[0] = '\0';
+    g_loaded_gamedir[0] = '\0';
     if (g_subtitles_inited) {
         Cmd_Deregister(c_subtitles);
         g_subtitles_inited = false;
@@ -639,6 +879,15 @@ void S_Subtitles_Shutdown(void)
 void S_Subtitles_OnRegistrationEnd(void)
 {
     S_SubtitleQueue_Clear(&g_subtitle_queue);
+
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const char *key = (prof && prof->key) ? prof->key : "q2";
+    const char *gamedir = fs_gamedir[0] ? fs_gamedir : (prof && prof->base_game ? prof->base_game : "baseq2");
+    if (g_captions_loaded &&
+        strcmp(g_loaded_profile_key, key) == 0 &&
+        strcmp(g_loaded_gamedir, gamedir) == 0) {
+        return;
+    }
     S_Subtitles_Reload();
 }
 

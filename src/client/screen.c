@@ -2848,17 +2848,34 @@ static void SCR_DrawSubtitles(color_t base_color)
     if (count == 0)
         return;
 
+    static cvar_t *cl_subtitles_scale_cvar;
+    if (!cl_subtitles_scale_cvar)
+        cl_subtitles_scale_cvar = Cvar_FindVar("cl_subtitles_scale");
+    float scale_mult = cl_subtitles_scale_cvar
+        ? Cvar_ClampValue(cl_subtitles_scale_cvar, 0.5f, 2.0f)
+        : 1.0f;
+
+    float draw_scale = scr.hud_scale / scale_mult;
+    int view_w = scr.hud_width;
+    int view_h = scr.hud_height;
+    bool custom_scale = fabsf(scale_mult - 1.0f) > 0.01f;
+    if (custom_scale) {
+        R_SetScale(draw_scale);
+        view_w = Q_rint(r_config.width * draw_scale);
+        view_h = Q_rint(r_config.height * draw_scale);
+    }
+
     int pad_x = 10;
     int pad_y = 4;
     int line_gap = 3;
-    int max_chars = (scr.hud_width - 48) / CONCHAR_WIDTH;
+    int max_chars = (view_w - 48) / CONCHAR_WIDTH;
     if (max_chars < 24) max_chars = 24;
     if (max_chars > 72) max_chars = 72;
 
-    /* Anchor safely above classic Q2/Q1 bottom status bar (~56 px clearance) */
-    int bottom_y = scr.hud_height - 58;
+    /* Anchor safely above classic Q2/Q1 bottom status bar (~58 HUD px clearance) */
+    int bottom_y = view_h - Q_rint(58.0f / scale_mult);
     if (bottom_y < 40)
-        bottom_y = scr.hud_height - 16;
+        bottom_y = view_h - 16;
 
     for (int i = (int)count - 1; i >= 0; i--) {
         char formatted[340];
@@ -2870,17 +2887,21 @@ static void SCR_DrawSubtitles(color_t base_color)
 
         int len = (int)strlen(formatted);
         if (len > max_chars) {
-            formatted[max_chars - 3] = '.';
-            formatted[max_chars - 2] = '.';
-            formatted[max_chars - 1] = '.';
-            formatted[max_chars] = '\0';
-            len = max_chars;
+            int cut = max_chars - 3;
+            /* Step back past any UTF-8 continuation bytes so we don't split a codepoint. */
+            while (cut > 0 && (((unsigned char)formatted[cut] & 0xC0u) == 0x80u))
+                cut--;
+            formatted[cut] = '.';
+            formatted[cut + 1] = '.';
+            formatted[cut + 2] = '.';
+            formatted[cut + 3] = '\0';
+            len = cut + 3;
         }
 
         int text_w = len * CONCHAR_WIDTH;
         int box_w = text_w + pad_x * 2 + 4;
         int box_h = CONCHAR_HEIGHT + pad_y * 2;
-        int box_x = (scr.hud_width - box_w) / 2;
+        int box_x = (view_w - box_w) / 2;
         int box_y = bottom_y - box_h;
         if (box_x < 8) box_x = 8;
         if (box_y < 24) break;
@@ -2898,6 +2919,9 @@ static void SCR_DrawSubtitles(color_t base_color)
 
         bottom_y = box_y - line_gap;
     }
+
+    if (custom_scale)
+        R_SetScale(scr.hud_scale);
 }
 
 static void SCR_Draw2D(void)

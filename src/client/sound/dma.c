@@ -75,7 +75,12 @@ static sfxcache_t *DMA_UploadSfx(sfx_t *sfx)
     sfxcache_t *sc = sfx->cache = S_Malloc(sizeof(*sc) + size - 1);
 
     sc->length = outcount;
-    sc->loopstart = s_info.loopstart == -1 ? -1 : (int)(s_info.loopstart / stepscale);
+    if (s_info.loopstart < 0) {
+        sc->loopstart = -1;
+    } else {
+        int ls = (int)(s_info.loopstart / stepscale);
+        sc->loopstart = Q_clip(ls, 0, outcount - 1);
+    }
     sc->width = s_info.width;
     sc->channels = s_info.channels;
     sc->size = size;
@@ -117,30 +122,47 @@ RAW SAMPLES
 */
 
 #define RESAMPLE \
-    for (i = frac = 0, j = s_rawend & (MAX_RAW_SAMPLES - 1); \
-         k = frac >> 8, i < outcount; \
-         i++, frac += fracstep, j = (j + 1) & (MAX_RAW_SAMPLES - 1))
+    for (i = 0, frac = 0, j = s_rawend & (MAX_RAW_SAMPLES - 1); \
+         i < outcount; \
+         i++, frac += fracstep, j = (j + 1) & (MAX_RAW_SAMPLES - 1)) { \
+        k = (int)(frac >> 8); \
+        if (k >= samples) k = samples - 1;
 
 static bool DMA_RawSamples(int samples, int rate, int width, int channels, const void *data, float volume)
 {
-    float stepscale = (float)rate / dma.speed;
-    int i, j, k, frac, fracstep = stepscale * 256;
-    int outcount = samples / stepscale;
+    if (samples <= 0 || rate <= 0 || dma.speed <= 0 || !data)
+        return true;
+
+    double stepscale = (double)rate / (double)dma.speed;
+    int i, j, k;
+    int64_t frac, fracstep = (int64_t)(stepscale * 256.0);
+    if (fracstep < 1)
+        fracstep = 1;
+    int outcount = (int)((double)samples / stepscale);
+    if (outcount <= 0)
+        return true;
     float vol = snd_vol * volume;
 
     if (s_rawend < s_paintedtime)
         s_rawend = s_paintedtime;
 
+    int buffered = s_rawend - s_paintedtime;
+    int free_space = MAX_RAW_SAMPLES - buffered;
+    if (free_space <= 0)
+        return false;
+    if (outcount > free_space)
+        outcount = free_space;
+
     if (width == 4) {
         const float *src = (const float *)data;
         vol *= 32768;
         if (channels == 2) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  = src[k*2+0] * vol;
                 s_rawsamples[j].right = src[k*2+1] * vol;
             }
         } else if (channels == 1) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  =
                 s_rawsamples[j].right = src[k] * vol;
             }
@@ -148,12 +170,12 @@ static bool DMA_RawSamples(int samples, int rate, int width, int channels, const
     } else if (width == 2) {
         const int16_t *src = (const int16_t *)data;
         if (channels == 2) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  = src[k*2+0] * vol;
                 s_rawsamples[j].right = src[k*2+1] * vol;
             }
         } else if (channels == 1) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  =
                 s_rawsamples[j].right = src[k] * vol;
             }
@@ -162,12 +184,12 @@ static bool DMA_RawSamples(int samples, int rate, int width, int channels, const
         const uint8_t *src = (const uint8_t *)data;
         vol *= 256;
         if (channels == 2) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  = (src[k*2+0] - 128) * vol;
                 s_rawsamples[j].right = (src[k*2+1] - 128) * vol;
             }
         } else if (channels == 1) {
-            RESAMPLE {
+            RESAMPLE
                 s_rawsamples[j].left  =
                 s_rawsamples[j].right = (src[k] - 128) * vol;
             }
@@ -502,11 +524,11 @@ static void PaintChannels(int endtime)
 
                     // if at end of loop, restart
                     if (ltime >= ch->end) {
-                        if (ch->autosound) {
+                        if (ch->autosound && sc->length > 0) {
                             // autolooping sounds always go back to start
                             ch->pos = 0;
                             ch->end = ltime + sc->length;
-                        } else if (sc->loopstart >= 0) {
+                        } else if (sc->loopstart >= 0 && sc->loopstart < sc->length) {
                             ch->pos = sc->loopstart;
                             ch->end = ltime + sc->length - ch->pos;
                         } else {
@@ -584,10 +606,18 @@ static void DMA_SoundInfo(void)
     Com_Printf("%p dma buffer\n", dma.buffer);
 }
 
+static int s_dma_beginofs;
+static int s_dma_buffers;
+static int s_dma_oldsamplepos;
+
 static bool DMA_Init(void)
 {
     sndinitstat_t ret = SIS_FAILURE;
     int i;
+
+    s_dma_beginofs = 0;
+    s_dma_buffers = 0;
+    s_dma_oldsamplepos = 0;
 
     s_khz = Cvar_Get("s_khz", "44", CVAR_ARCHIVE | CVAR_SOUND);
     s_mixahead = Cvar_Get("s_mixahead", "0.1", CVAR_ARCHIVE);
@@ -661,19 +691,18 @@ FRAME UPDATES
 
 static int DMA_DriftBeginofs(float timeofs)
 {
-    static int  s_beginofs;
     int         start;
 
-    // drift s_beginofs
-    start = cl.servertime * 0.001f * dma.speed + s_beginofs;
+    // drift s_dma_beginofs
+    start = cl.servertime * 0.001f * dma.speed + s_dma_beginofs;
     if (start < s_paintedtime) {
         start = s_paintedtime;
-        s_beginofs = start - (cl.servertime * 0.001f * dma.speed);
+        s_dma_beginofs = start - (cl.servertime * 0.001f * dma.speed);
     } else if (start > s_paintedtime + 0.3f * dma.speed) {
         start = s_paintedtime + 0.1f * dma.speed;
-        s_beginofs = start - (cl.servertime * 0.001f * dma.speed);
+        s_dma_beginofs = start - (cl.servertime * 0.001f * dma.speed);
     } else {
-        s_beginofs -= 10;
+        s_dma_beginofs -= 10;
     }
 
     return timeofs ? start + timeofs * dma.speed : s_paintedtime;
@@ -798,26 +827,28 @@ static void AddLoopSounds(void)
     }
 }
 
-static int DMA_GetTime(void)
+static int DMA_GetTime(bool *out_wrapped_reset)
 {
-    static int      buffers;
-    static int      oldsamplepos;
     int fullsamples = dma.samples >> (dma.channels - 1);
+
+    if (out_wrapped_reset)
+        *out_wrapped_reset = false;
 
 // it is possible to miscount buffers if it has wrapped twice between
 // calls to S_Update.  Oh well.
-    if (dma.samplepos < oldsamplepos) {
-        buffers++;      // buffer wrapped
+    if (dma.samplepos < s_dma_oldsamplepos) {
+        s_dma_buffers++;      // buffer wrapped
         if (s_paintedtime > 0x40000000) {
             // time to chop things off to avoid 32 bit limits
-            buffers = 0;
+            s_dma_buffers = 0;
             s_rawend = s_paintedtime = fullsamples;
-            S_StopAllSounds();
+            if (out_wrapped_reset)
+                *out_wrapped_reset = true;
         }
     }
-    oldsamplepos = dma.samplepos;
+    s_dma_oldsamplepos = dma.samplepos;
 
-    return buffers * fullsamples + (dma.samplepos >> (dma.channels - 1));
+    return s_dma_buffers * fullsamples + (dma.samplepos >> (dma.channels - 1));
 }
 
 static void DMA_Update(void)
@@ -872,7 +903,13 @@ static void DMA_Update(void)
         return;
 
     // update DMA time
-    soundtime = DMA_GetTime();
+    bool wrapped_reset = false;
+    soundtime = DMA_GetTime(&wrapped_reset);
+    if (wrapped_reset) {
+        snddma->submit();
+        S_StopAllSounds();
+        return;
+    }
 
     // check to make sure that we haven't overshot
     if (s_paintedtime < soundtime) {

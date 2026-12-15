@@ -364,11 +364,14 @@ static bool parse_audiozones_text(const char *text, size_t len,
                     if (strcmp(tok, "}") == 0)
                         break;
                     if (streq_ci(tok, "bounds")) {
-                        float vals[6];
-                        for (int i = 0; i < 6 && next_token(&cur, tok, sizeof(tok)); i++)
-                            vals[i] = (float)atof(tok);
-                        pp.portal.mins[0] = vals[0]; pp.portal.mins[1] = vals[1]; pp.portal.mins[2] = vals[2];
-                        pp.portal.maxs[0] = vals[3]; pp.portal.maxs[1] = vals[4]; pp.portal.maxs[2] = vals[5];
+                        float vals[6] = { 0 };
+                        int read_n = 0;
+                        for (; read_n < 6 && next_token(&cur, tok, sizeof(tok)); read_n++)
+                            vals[read_n] = (float)atof(tok);
+                        if (read_n == 6) {
+                            pp.portal.mins[0] = vals[0]; pp.portal.mins[1] = vals[1]; pp.portal.mins[2] = vals[2];
+                            pp.portal.maxs[0] = vals[3]; pp.portal.maxs[1] = vals[4]; pp.portal.maxs[2] = vals[5];
+                        }
                     } else if (streq_ci(tok, "openness")) {
                         if (next_token(&cur, tok, sizeof(tok))) pp.portal.openness = clampf((float)atof(tok), 0.0f, 1.0f);
                     } else if (streq_ci(tok, "blendDistance")) {
@@ -590,17 +593,17 @@ static bool extract_q2_leaves(const uint8_t *data, size_t len, bool is_qbsp,
     uint32_t mod_ofs  = rd_u32(data + 8 + 13 * 8);
     uint32_t mod_len  = rd_u32(data + 8 + 13 * 8 + 4);
 
-    if ((size_t)leaf_ofs + leaf_len > len ||
-        (size_t)tex_ofs + tex_len > len ||
-        (size_t)face_ofs + face_len > len ||
-        (size_t)lface_ofs + lface_len > len) {
+    if (leaf_ofs > len || leaf_len > len - leaf_ofs ||
+        tex_ofs > len || tex_len > len - tex_ofs ||
+        face_ofs > len || face_len > len - face_ofs ||
+        lface_ofs > len || lface_len > len - lface_ofs) {
         snprintf(err, err_sz, "Q2 BSP lump out of file bounds");
         return false;
     }
 
     float world_min[3] = { -16384.f, -16384.f, -16384.f };
     float world_max[3] = {  16384.f,  16384.f,  16384.f };
-    if (mod_len >= 48u && (size_t)mod_ofs + 48u <= len) {
+    if (mod_len >= 48u && mod_ofs <= len && 48u <= len - mod_ofs) {
         for (int i = 0; i < 3; i++) {
             world_min[i] = rd_f32(data + mod_ofs + i * 4);
             world_max[i] = rd_f32(data + mod_ofs + 12 + i * 4);
@@ -639,10 +642,19 @@ static bool extract_q2_leaves(const uint8_t *data, size_t len, bool is_qbsp,
         r.underwater = (contents & (32u | 16u | 8u)) != 0; /* WATER | SLIME | LAVA */
 
         if (is_qbsp) {
+            bool valid_coords = true;
             for (int a = 0; a < 3; a++) {
-                r.mins[a] = clampf(rd_f32(lp + 12 + a * 4), world_min[a], world_max[a]);
-                r.maxs[a] = clampf(rd_f32(lp + 24 + a * 4), world_min[a], world_max[a]);
+                float mn = rd_f32(lp + 12 + a * 4);
+                float mx = rd_f32(lp + 24 + a * 4);
+                if (!isfinite(mn) || !isfinite(mx)) {
+                    valid_coords = false;
+                    break;
+                }
+                r.mins[a] = clampf(mn, world_min[a], world_max[a]);
+                r.maxs[a] = clampf(mx, world_min[a], world_max[a]);
             }
+            if (!valid_coords)
+                continue;
         } else {
             for (int a = 0; a < 3; a++) {
                 r.mins[a] = clampf((float)rd_i16(lp + 8 + a * 2), world_min[a], world_max[a]);
@@ -710,10 +722,10 @@ static bool extract_q1_leaves(const uint8_t *data, size_t len, uint32_t ident,
     uint32_t mark_ofs   = rd_u32(data + 4 + 11 * 8);
     uint32_t mark_len   = rd_u32(data + 4 + 11 * 8 + 4);
 
-    if ((size_t)leaf_ofs + leaf_len > len ||
-        (size_t)tex_ofs + tex_len > len ||
-        (size_t)face_ofs + face_len > len ||
-        (size_t)mark_ofs + mark_len > len) {
+    if (leaf_ofs > len || leaf_len > len - leaf_ofs ||
+        tex_ofs > len || tex_len > len - tex_ofs ||
+        face_ofs > len || face_len > len - face_ofs ||
+        mark_ofs > len || mark_len > len - mark_ofs) {
         snprintf(err, err_sz, "Q1 BSP lump out of file bounds");
         return false;
     }
@@ -729,9 +741,9 @@ static bool extract_q1_leaves(const uint8_t *data, size_t len, uint32_t ident,
     size_t num_tex = tex_len / tex_stride;
 
     uint32_t num_miptex = 0;
-    if (miptex_len >= 4u && (size_t)miptex_ofs + miptex_len <= len) {
+    if (miptex_len >= 4u && miptex_ofs <= len && miptex_len <= len - miptex_ofs) {
         num_miptex = rd_u32(data + miptex_ofs);
-        if (4u + (size_t)num_miptex * 4u > miptex_len)
+        if (num_miptex > (miptex_len - 4u) / 4u)
             num_miptex = 0;
     }
 
@@ -755,10 +767,19 @@ static bool extract_q1_leaves(const uint8_t *data, size_t len, uint32_t ident,
 
         uint32_t first_m = 0, num_m = 0;
         if (is_bsp2) {
+            bool valid_coords = true;
             for (int a = 0; a < 3; a++) {
-                r.mins[a] = rd_f32(lp + 8 + a * 4);
-                r.maxs[a] = rd_f32(lp + 20 + a * 4);
+                float mn = rd_f32(lp + 8 + a * 4);
+                float mx = rd_f32(lp + 20 + a * 4);
+                if (!isfinite(mn) || !isfinite(mx)) {
+                    valid_coords = false;
+                    break;
+                }
+                r.mins[a] = mn;
+                r.maxs[a] = mx;
             }
+            if (!valid_coords)
+                continue;
             first_m = rd_u32(lp + 32);
             num_m = rd_u32(lp + 36);
         } else if (is_2psb) {
@@ -800,7 +821,7 @@ static bool extract_q1_leaves(const uint8_t *data, size_t len, uint32_t ident,
             char tname[17] = { 0 };
             if (miptex >= 0 && (uint32_t)miptex < num_miptex) {
                 int32_t rel = rd_i32(data + miptex_ofs + 4u + (size_t)miptex * 4u);
-                if (rel >= 0 && (size_t)rel + 16u <= miptex_len) {
+                if (rel >= 0 && miptex_len >= 16u && (uint32_t)rel <= miptex_len - 16u) {
                     memcpy(tname, data + miptex_ofs + (size_t)rel, 16);
                     tname[16] = '\0';
                 }
@@ -814,6 +835,19 @@ static bool extract_q1_leaves(const uint8_t *data, size_t len, uint32_t ident,
     *out_regions = regs;
     *out_count = count;
     return count > 0;
+}
+
+static int cmp_region_minx(const void *pa, const void *pb)
+{
+    const region_t *a = (const region_t *)pa;
+    const region_t *b = (const region_t *)pb;
+    if (a->alive != b->alive)
+        return a->alive ? -1 : 1;
+    if (a->mins[0] < b->mins[0]) return -1;
+    if (a->mins[0] > b->mins[0]) return 1;
+    if (a->mins[1] < b->mins[1]) return -1;
+    if (a->mins[1] > b->mins[1]) return 1;
+    return 0;
 }
 
 static void merge_regions(region_t *regs, size_t count, size_t max_zones)
@@ -834,13 +868,22 @@ static void merge_regions(region_t *regs, size_t count, size_t max_zones)
         while (any_merged && rounds < 6) {
             any_merged = false;
             rounds++;
-            for (size_t i = 0; i < count; i++) {
+            /* Sort live regions by mins[0] for 1D sweep-and-prune */
+            qsort(regs, count, sizeof(*regs), cmp_region_minx);
+            size_t live_end = count;
+            while (live_end > 0 && !regs[live_end - 1].alive)
+                live_end--;
+
+            for (size_t i = 0; i < live_end; i++) {
                 if (!regs[i].alive) continue;
                 int best_j = -1;
                 float best_score = 0.0f;
+                float max_x_limit = regs[i].maxs[0] + 4.0f;
 
-                for (size_t j = i + 1; j < count; j++) {
+                for (size_t j = i + 1; j < live_end; j++) {
                     if (!regs[j].alive) continue;
+                    if (regs[j].mins[0] > max_x_limit)
+                        break;
                     if (regs[i].underwater != regs[j].underwater) continue;
 
                     float qmin[3], qmax[3];
@@ -899,7 +942,8 @@ static void merge_regions(region_t *regs, size_t count, size_t max_zones)
         }
     }
 
-    /* Hard cap to max_zones by merging smallest remaining touching/nearest pairs */
+    /* Hard cap to max_zones by merging smallest remaining touching/nearest pairs,
+     * preserving underwater vs dry separation whenever a same-state partner exists. */
     while (alive > max_zones) {
         int best_i = -1, best_j = -1;
         float best_vol = 1e30f;
@@ -913,19 +957,23 @@ static void merge_regions(region_t *regs, size_t count, size_t max_zones)
         }
         if (best_i < 0) break;
 
-        float best_dist = 1e30f;
-        for (size_t j = 0; j < count; j++) {
-            if (!regs[j].alive || (int)j == best_i) continue;
-            float d2 = 0.0f;
-            for (int k = 0; k < 3; k++) {
-                float ci = 0.5f * (regs[best_i].mins[k] + regs[best_i].maxs[k]);
-                float cj = 0.5f * (regs[j].mins[k] + regs[j].maxs[k]);
-                float d = ci - cj;
-                d2 += d * d;
-            }
-            if (d2 < best_dist) {
-                best_dist = d2;
-                best_j = (int)j;
+        for (int allow_cross_liquid = 0; allow_cross_liquid < 2 && best_j < 0; allow_cross_liquid++) {
+            float best_dist = 1e30f;
+            for (size_t j = 0; j < count; j++) {
+                if (!regs[j].alive || (int)j == best_i) continue;
+                if (!allow_cross_liquid && regs[j].underwater != regs[best_i].underwater)
+                    continue;
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; k++) {
+                    float ci = 0.5f * (regs[best_i].mins[k] + regs[best_i].maxs[k]);
+                    float cj = 0.5f * (regs[j].mins[k] + regs[j].maxs[k]);
+                    float d = ci - cj;
+                    d2 += d * d;
+                }
+                if (d2 < best_dist) {
+                    best_dist = d2;
+                    best_j = (int)j;
+                }
             }
         }
         if (best_j < 0) break;
@@ -1154,11 +1202,16 @@ static bool merge_zone_sets(azb_zone_set_t *base, const azb_zone_set_t *overlay)
     for (uint32_t i = 0; i < add; i++) {
         azb_zone_t z = overlay->zones[i];
         z.flags &= (uint8_t)~AZB_FLAG_GENERATED;
+        uint16_t kept_portals = 0;
         for (uint16_t p = 0; p < z.num_portals; p++) {
-            z.portals[p].target_zone += offset;
-            if (z.portals[p].target_zone >= total)
-                z.portals[p].target_zone = 0;
+            uint32_t target = z.portals[p].target_zone + offset;
+            if (target < total) {
+                azb_portal_t pt = z.portals[p];
+                pt.target_zone = target;
+                z.portals[kept_portals++] = pt;
+            }
         }
+        z.num_portals = kept_portals;
         combined[offset + i] = z;
     }
 

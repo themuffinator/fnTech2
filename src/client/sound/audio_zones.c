@@ -129,6 +129,7 @@ void AZB_FreeSet(azb_zone_set_t *set)
 {
     if (!set)
         return;
+    free(set->accel_boxes);
     free(set->zones);
     memset(set, 0, sizeof(*set));
 }
@@ -203,6 +204,8 @@ static void azb_normalize_bounds(float mins[3], float maxs[3])
         }
     }
 }
+
+static azb_accel_box_t *azb_build_accel_boxes(const azb_zone_t *zones, uint32_t num_zones);
 
 bool AZB_ParseBinary(const uint8_t *data, size_t len,
                      azb_zone_set_t *out_set,
@@ -380,6 +383,7 @@ bool AZB_ParseBinary(const uint8_t *data, size_t len,
     out_set->version = version;
     out_set->num_zones = zone_count;
     out_set->zones = zones;
+    out_set->accel_boxes = azb_build_accel_boxes(zones, zone_count);
     return true;
 
 fail:
@@ -393,6 +397,59 @@ typedef struct {
     size_t  cap;
     bool    oom;
 } azb_writer_t;
+
+typedef struct {
+    uint32_t    zone_idx;
+    int         priority;
+    float       volume;
+} azb_sort_key_t;
+
+static int azb_cmp_accel_key(const void *a, const void *b)
+{
+    const azb_sort_key_t *ka = (const azb_sort_key_t *)a;
+    const azb_sort_key_t *kb = (const azb_sort_key_t *)b;
+    if (ka->priority != kb->priority)
+        return (ka->priority > kb->priority) ? -1 : 1;
+    if (ka->volume < kb->volume)
+        return -1;
+    if (ka->volume > kb->volume)
+        return 1;
+    return (ka->zone_idx < kb->zone_idx) ? -1 : (ka->zone_idx > kb->zone_idx ? 1 : 0);
+}
+
+static azb_accel_box_t *azb_build_accel_boxes(const azb_zone_t *zones, uint32_t num_zones)
+{
+    if (!zones || num_zones == 0)
+        return NULL;
+    azb_sort_key_t *keys = (azb_sort_key_t *)malloc((size_t)num_zones * sizeof(*keys));
+    azb_accel_box_t *boxes = (azb_accel_box_t *)malloc((size_t)num_zones * sizeof(*boxes));
+    if (!keys || !boxes) {
+        free(keys);
+        free(boxes);
+        return NULL;
+    }
+    for (uint32_t i = 0; i < num_zones; i++) {
+        keys[i].zone_idx = i;
+        keys[i].priority = zones[i].priority;
+        keys[i].volume = (zones[i].maxs[0] - zones[i].mins[0]) *
+                         (zones[i].maxs[1] - zones[i].mins[1]) *
+                         (zones[i].maxs[2] - zones[i].mins[2]);
+    }
+    qsort(keys, num_zones, sizeof(*keys), azb_cmp_accel_key);
+    for (uint32_t i = 0; i < num_zones; i++) {
+        uint32_t zi = keys[i].zone_idx;
+        boxes[i].mins[0] = zones[zi].mins[0];
+        boxes[i].mins[1] = zones[zi].mins[1];
+        boxes[i].mins[2] = zones[zi].mins[2];
+        boxes[i].maxs[0] = zones[zi].maxs[0];
+        boxes[i].maxs[1] = zones[zi].maxs[1];
+        boxes[i].maxs[2] = zones[zi].maxs[2];
+        boxes[i].zone_idx = zi;
+        boxes[i]._pad = 0;
+    }
+    free(keys);
+    return boxes;
+}
 
 static void azb_w_reserve(azb_writer_t *w, size_t extra)
 {
@@ -600,17 +657,33 @@ bool AZB_Evaluate(const azb_zone_set_t *set,
         return false;
 
     const azb_zone_t *best = NULL;
-    float best_vol = 0.0f;
 
-    for (uint32_t i = 0; i < set->num_zones; i++) {
-        const azb_zone_t *z = &set->zones[i];
-        if (!azb_zone_contains(z, origin))
-            continue;
-        float vol = azb_zone_volume(z);
-        if (!best || z->priority > best->priority ||
-            (z->priority == best->priority && vol < best_vol)) {
-            best = z;
-            best_vol = vol;
+    if (set->accel_boxes) {
+        /* Cache-compact 32-byte SoA AABBs pre-sorted by (priority DESC, volume ASC):
+         * first containing box is guaranteed to be the winning zone. */
+        const float ox = origin[0], oy = origin[1], oz = origin[2];
+        const azb_accel_box_t *boxes = set->accel_boxes;
+        for (uint32_t i = 0; i < set->num_zones; i++) {
+            const azb_accel_box_t *b = &boxes[i];
+            if (ox >= b->mins[0] && ox <= b->maxs[0] &&
+                oy >= b->mins[1] && oy <= b->maxs[1] &&
+                oz >= b->mins[2] && oz <= b->maxs[2]) {
+                best = &set->zones[b->zone_idx];
+                break;
+            }
+        }
+    } else {
+        float best_vol = 0.0f;
+        for (uint32_t i = 0; i < set->num_zones; i++) {
+            const azb_zone_t *z = &set->zones[i];
+            if (!azb_zone_contains(z, origin))
+                continue;
+            float vol = azb_zone_volume(z);
+            if (!best || z->priority > best->priority ||
+                (z->priority == best->priority && vol < best_vol)) {
+                best = z;
+                best_vol = vol;
+            }
         }
     }
 
