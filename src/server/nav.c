@@ -404,6 +404,7 @@ typedef struct nav_ctx_s {
     // TODO: min-heap or priority queue ordered by f_score?
     // currently using linked list which is a bit slow for insertion
     nav_open_t     *open_set;
+    nav_open_t    **open_entry;
     // TODO: figure out a way to get rid of "came_from"
     // and track start -> end off the bat
     int16_t         *came_from, *went_to;
@@ -417,16 +418,21 @@ typedef struct nav_ctx_s {
 
 nav_ctx_t *Nav_AllocCtx(void)
 {
+    size_t n = (size_t)nav_data.num_nodes;
     size_t size = sizeof(nav_ctx_t) +
-        (sizeof(nav_open_t) * nav_data.num_nodes) +
-        (sizeof(int16_t) * nav_data.num_nodes) +
-        (sizeof(int16_t) * nav_data.num_nodes) +
-        (sizeof(float) * nav_data.num_nodes);
+        (sizeof(nav_open_t) * n) +
+        (sizeof(nav_open_t *) * n) +
+        (sizeof(int16_t) * n) +
+        (sizeof(int16_t) * n) +
+        (sizeof(float) * n);
     nav_ctx_t *ctx = Z_TagMalloc(size, TAG_NAV);
+    if (!ctx)
+        return NULL;
     ctx->open_set = (nav_open_t *) (ctx + 1);
-    ctx->came_from = (int16_t *) (ctx->open_set + nav_data.num_nodes);
-    ctx->went_to = (int16_t *) (ctx->came_from + nav_data.num_nodes);
-    ctx->g_score = (float *) (ctx->went_to + nav_data.num_nodes);
+    ctx->open_entry = (nav_open_t **) (ctx->open_set + n);
+    ctx->came_from = (int16_t *) (ctx->open_entry + n);
+    ctx->went_to = (int16_t *) (ctx->came_from + n);
+    ctx->g_score = (float *) (ctx->went_to + n);
 
     return ctx;
 }
@@ -505,7 +511,7 @@ static bool Nav_LinkAccessible(const nav_path_t *path, const nav_node_t *node, c
                 return false;
         } else if (link->type == NavLinkType_BarrierJump) {
             // did we ask for it
-            if (!(path->request->pathFlags & NavLinkType_BarrierJump))
+            if (!(path->request->pathFlags & PathFlags_BarrierJump))
                 return false;
 
             // check drop height
@@ -614,9 +620,17 @@ static bool Nav_NodeReached(const vec3_t pos, const nav_node_t *node)
 
 static inline void Nav_PushOpenSet(nav_ctx_t *ctx, const nav_node_t *node, float f)
 {
-    // grab free entry
-    nav_open_t *o = LIST_FIRST(nav_open_t, &ctx->open_set_free, entry);
-    List_Remove(&o->entry);
+    int16_t id = node->id;
+    nav_open_t *o = ctx->open_entry[id];
+    if (o) {
+        List_Remove(&o->entry);
+    } else {
+        if (LIST_EMPTY(&ctx->open_set_free))
+            return;
+        o = LIST_FIRST(nav_open_t, &ctx->open_set_free, entry);
+        List_Remove(&o->entry);
+        ctx->open_entry[id] = o;
+    }
 
     o->node = node;
     o->f_score = f;
@@ -798,8 +812,10 @@ static PathInfo Nav_Path_(nav_path_t *path)
 
     nav_ctx_t *ctx = path->context ? path->context : nav_data.ctx;
 
-    for (int i = 0; i < nav_data.num_nodes; i++)
+    for (int i = 0; i < nav_data.num_nodes; i++) {
         ctx->g_score[i] = INFINITY;
+        ctx->open_entry[i] = NULL;
+    }
     
     List_Init(&ctx->open_set_open);
     List_Init(&ctx->open_set_free);
@@ -826,6 +842,7 @@ static PathInfo Nav_Path_(nav_path_t *path)
         List_Insert(&ctx->open_set_free, &cursor->entry);
         
         int16_t current = cursor->node->id;
+        ctx->open_entry[current] = NULL;
 
         if (current == goal_id) {
             Nav_ReachedGoal(path, &info, request, ctx, current);
@@ -868,13 +885,14 @@ static void Nav_DebugPath(const PathInfo *path, const PathRequest *request)
     R_AddDebugSphere(request->start, 8.0f, path_color, time, false);
     R_AddDebugSphere(request->goal, 8.0f, path_color, time, false);
 
-    if (request->pathPoints.count) {
+    int64_t draw_points = min(path->numPathPoints, request->pathPoints.count);
+    if (request->pathPoints.posArray && draw_points > 0) {
         R_AddDebugArrow(request->start, request->pathPoints.posArray[0], 8.0f, arrow_color, arrow_color, time, false);
 
-        for (int64_t i = 0; i < request->pathPoints.count - 1; i++)
+        for (int64_t i = 0; i < draw_points - 1; i++)
             R_AddDebugArrow(request->pathPoints.posArray[i], request->pathPoints.posArray[i + 1], 8.0f, arrow_color, arrow_color, time, false);
 
-        R_AddDebugArrow(request->pathPoints.posArray[request->pathPoints.count - 1], request->goal, 8.0f, arrow_color, arrow_color, time, false);
+        R_AddDebugArrow(request->pathPoints.posArray[draw_points - 1], request->goal, 8.0f, arrow_color, arrow_color, time, false);
     } else {
         R_AddDebugArrow(request->start, request->goal, 8.0f, arrow_color, arrow_color, time, false);
     }
@@ -905,8 +923,6 @@ void Nav_Load(const char *map_name)
 {
     Q_assert(!nav_data.loaded);
 
-    nav_data.loaded = true;
-
     Q_snprintf(nav_data.filename, sizeof(nav_data.filename), "bots/navigation/%s.nav", map_name);
 
     qhandle_t f;
@@ -915,37 +931,46 @@ void Nav_Load(const char *map_name)
     if (l < 0)
         return;
 
+    nav_data.loaded = true;
+
     int v;
 
     NAV_VERIFY_READ(v);
     NAV_VERIFY(v == NAV_MAGIC, "bad magic");
 
     NAV_VERIFY_READ(v);
-    NAV_VERIFY((v <= NAV_VERSION_LATEST), va("bad version %i\n", v));
+    NAV_VERIFY((v >= NAV_VERSION_1 && v <= NAV_VERSION_LATEST), va("bad version %i\n", v));
 
     NAV_VERIFY_READ(nav_data.num_nodes);
     NAV_VERIFY_READ(nav_data.num_links);
     NAV_VERIFY_READ(nav_data.num_traversals);
     NAV_VERIFY_READ(nav_data.heuristic);
 
-    NAV_VERIFY(nav_data.nodes = NAV_ALLOCZ(sizeof(nav_node_t) * nav_data.num_nodes), "out of memory");
+    NAV_VERIFY(nav_data.num_nodes > 0 && nav_data.num_nodes <= INT16_MAX, "bad node count");
+    NAV_VERIFY(nav_data.num_links >= 0 && nav_data.num_links <= (1 << 20), "bad link count");
+    NAV_VERIFY(nav_data.num_traversals >= 0 && nav_data.num_traversals <= INT16_MAX, "bad traversal count");
+    NAV_VERIFY(isfinite(nav_data.heuristic) && nav_data.heuristic >= 0.0f, "bad heuristic");
+
+    NAV_VERIFY(nav_data.nodes = NAV_ALLOCZ(sizeof(nav_node_t) * (size_t)nav_data.num_nodes), "out of memory");
     if (nav_data.num_links)
-        NAV_VERIFY(nav_data.links = NAV_ALLOCZ(sizeof(nav_link_t) * nav_data.num_links), "out of memory");
+        NAV_VERIFY(nav_data.links = NAV_ALLOCZ(sizeof(nav_link_t) * (size_t)nav_data.num_links), "out of memory");
     if (nav_data.num_traversals)
-        NAV_VERIFY(nav_data.traversals = NAV_ALLOCZ(sizeof(nav_traversal_t) * nav_data.num_traversals), "out of memory");
+        NAV_VERIFY(nav_data.traversals = NAV_ALLOCZ(sizeof(nav_traversal_t) * (size_t)nav_data.num_traversals), "out of memory");
 
     nav_data.num_conditional_nodes = 0;
 
     for (int i = 0; i < nav_data.num_nodes; i++) {
         nav_node_t *node = nav_data.nodes + i;
         
-        node->id = i;
+        node->id = (int16_t)i;
         NAV_VERIFY_READ(node->flags);
         NAV_VERIFY_READ(node->num_links);
         int16_t first_link;
         NAV_VERIFY_READ(first_link);
-        NAV_VERIFY(first_link >= 0 && first_link + node->num_links <= nav_data.num_links, "bad node link extents");
-        node->links = &nav_data.links[first_link];
+        NAV_VERIFY(node->num_links >= 0 && first_link >= 0 &&
+                   first_link <= nav_data.num_links &&
+                   node->num_links <= nav_data.num_links - first_link, "bad node link extents");
+        node->links = node->num_links ? &nav_data.links[first_link] : NULL;
         NAV_VERIFY_READ(node->radius);
 
         if (Nav_NodeIsConditional(node))
@@ -953,7 +978,7 @@ void Nav_Load(const char *map_name)
     }
 
     if (nav_data.num_conditional_nodes)
-        NAV_VERIFY(nav_data.conditional_nodes = NAV_ALLOCZ(sizeof(nav_node_t *) * nav_data.num_conditional_nodes), "out of memory");
+        NAV_VERIFY(nav_data.conditional_nodes = NAV_ALLOCZ(sizeof(nav_node_t *) * (size_t)nav_data.num_conditional_nodes), "out of memory");
 
     for (int i = 0, c = 0; i < nav_data.num_nodes; i++) {
         nav_node_t *node = nav_data.nodes + i;
@@ -986,7 +1011,7 @@ void Nav_Load(const char *map_name)
         link->edict = NULL;
 
         if (traversal != -1) {
-            NAV_VERIFY(traversal < nav_data.num_traversals, "bad link traversal");
+            NAV_VERIFY(traversal >= 0 && traversal < nav_data.num_traversals, "bad link traversal");
             link->traversal = &nav_data.traversals[traversal];
         }
     }
@@ -1003,9 +1028,10 @@ void Nav_Load(const char *map_name)
     }
     
     NAV_VERIFY_READ(nav_data.num_edicts);
+    NAV_VERIFY(nav_data.num_edicts >= 0 && nav_data.num_edicts <= (1 << 20), "bad edict count");
 
     if (nav_data.num_edicts) {
-        NAV_VERIFY(nav_data.edicts = NAV_ALLOCZ(sizeof(nav_edict_t) * nav_data.num_edicts), "out of memory");
+        NAV_VERIFY(nav_data.edicts = NAV_ALLOCZ(sizeof(nav_edict_t) * (size_t)nav_data.num_edicts), "out of memory");
 
         for (int i = 0; i < nav_data.num_edicts; i++) {
             nav_edict_t *edict = nav_data.edicts + i;
@@ -1024,11 +1050,11 @@ void Nav_Load(const char *map_name)
     }
 
     nav_data.node_link_bitmap_size = (nav_data.num_nodes + CHAR_BIT - 1) / CHAR_BIT;
-    NAV_VERIFY(nav_data.node_link_bitmap = NAV_ALLOCZ(nav_data.node_link_bitmap_size * nav_data.num_nodes), "out of memory");
+    NAV_VERIFY(nav_data.node_link_bitmap = NAV_ALLOCZ((size_t)nav_data.node_link_bitmap_size * (size_t)nav_data.num_nodes), "out of memory");
 
     for (int i = 0; i < nav_data.num_nodes; i++) {
         nav_node_t *node = nav_data.nodes + i;
-        byte *bits = nav_data.node_link_bitmap + (nav_data.node_link_bitmap_size * i);
+        byte *bits = nav_data.node_link_bitmap + ((size_t)nav_data.node_link_bitmap_size * (size_t)i);
 
         for (nav_link_t *link = node->links; link != node->links + node->num_links; link++) {
             Q_SetBit(bits, link->target->id);
@@ -1038,7 +1064,7 @@ void Nav_Load(const char *map_name)
     Com_DPrintf("Bot navigation file (%s) loaded:\n %i nodes\n %i links\n %i traversals\n %i edicts\n",
         nav_data.filename, nav_data.num_nodes, nav_data.num_links, nav_data.num_traversals, nav_data.num_edicts);
 
-    nav_data.ctx = Nav_AllocCtx();
+    NAV_VERIFY(nav_data.ctx = Nav_AllocCtx(), "out of memory");
 
     goto cleanup;
 
@@ -1488,6 +1514,10 @@ void Nav_RegisterEdict(const edict_t *edict)
         } else if (nav_data.registered_edicts[i] == NULL) {
             free_slot = i;
         }
+    }
+
+    if (free_slot >= MAX_EDICTS) {
+        return;
     }
 
     nav_data.registered_edicts[free_slot] = edict;

@@ -213,8 +213,10 @@ void ChatEngine::LoadOptionalFromFs(const bot_world_bridge_t &bridge) {
     }
     size_t sz = 0;
     void *buf = bridge.read_fs_file(bridge.user_data, "bots/fntech2.chat", &sz);
-    if (buf && sz > 0) {
-        ParseChatText(std::string(static_cast<const char *>(buf), sz));
+    if (buf) {
+        if (sz > 0) {
+            ParseChatText(std::string(static_cast<const char *>(buf), sz));
+        }
         bridge.free_fs_file(bridge.user_data, buf);
     }
 }
@@ -313,12 +315,32 @@ void ChatEngine::OnHumanChatHeard(BotAgent *bots,
         return;
     }
 
+    auto containsWordI = [](const char *hay, const char *word) -> bool {
+        if (!hay || !word || !*word) return false;
+        const size_t wlen = std::strlen(word);
+        for (const char *p = hay; *p; ++p) {
+            if (p != hay && std::isalnum(static_cast<unsigned char>(p[-1]))) {
+                continue;
+            }
+            size_t i = 0;
+            while (i < wlen && p[i] &&
+                   std::tolower(static_cast<unsigned char>(p[i])) ==
+                       std::tolower(static_cast<unsigned char>(word[i]))) {
+                ++i;
+            }
+            if (i == wlen && !std::isalnum(static_cast<unsigned char>(p[wlen]))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     ChatEvent replyEv = ChatEvent::Count;
-    if (ContainsI(text, "gg") || ContainsI(text, "good game")) {
+    if (containsWordI(text, "gg") || ContainsI(text, "good game")) {
         replyEv = ChatEvent::ReplyGG;
-    } else if (ContainsI(text, "nice shot") || ContainsI(text, "ns")) {
+    } else if (ContainsI(text, "nice shot") || containsWordI(text, "ns")) {
         replyEv = ChatEvent::ReplyNiceShot;
-    } else if (ContainsI(text, "help") || ContainsI(text, "cover me") || ContainsI(text, "follow")) {
+    } else if (containsWordI(text, "help") || ContainsI(text, "cover me") || containsWordI(text, "follow")) {
         replyEv = ChatEvent::ReplyHelp;
     }
     if (replyEv == ChatEvent::Count) {

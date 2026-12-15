@@ -772,10 +772,13 @@ void TraitDatabase::LoadOptionalFromFs(const bot_world_bridge_t &bridge, const W
     auto tryRead = [&](const char *vpath) -> std::string {
         size_t sz = 0;
         void *buf = bridge.read_fs_file(bridge.user_data, vpath, &sz);
-        if (!buf || sz == 0) {
+        if (!buf) {
             return {};
         }
-        std::string s(static_cast<const char *>(buf), sz);
+        std::string s;
+        if (sz > 0) {
+            s.assign(static_cast<const char *>(buf), sz);
+        }
         bridge.free_fs_file(bridge.user_data, buf);
         return s;
     };

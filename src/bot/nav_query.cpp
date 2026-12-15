@@ -189,7 +189,8 @@ bool NavQueryEngine::IsPortalPassable(const NavPortal &portal, const NavQueryFil
 
 bool NavQueryEngine::IsShortcutSafe(const bot_world_bridge_t &bridge,
                                     const Vec3 &fromGround,
-                                    const Vec3 &toGround) const {
+                                    const Vec3 &toGround,
+                                    float sampleSpacing) const {
     if (!bridge.trace) {
         return true;
     }
@@ -220,9 +221,10 @@ bool NavQueryEngine::IsShortcutSafe(const bot_world_bridge_t &bridge,
         return false;
     }
 
-    /* 2. Sample ground support & hazards along the chord every <= 24u:
+    /* 2. Sample ground support & hazards along the chord:
      *    reject pits deeper than kStepSize, lava/slime floors, unclimbed risers, or rims. */
-    const int steps = std::max(2, std::min(32, static_cast<int>(std::ceil(horiz / 24.0f))));
+    const float spacing = std::max(24.0f, sampleSpacing);
+    const int steps = std::max(2, std::min(32, static_cast<int>(std::ceil(horiz / spacing))));
     float prevFloorZ = fromGround.z;
     const float probeMn[3] = {-12.0f, -12.0f, 0.0f};
     const float probeMx[3] = {12.0f, 12.0f, 4.0f};
@@ -288,12 +290,13 @@ void NavQueryEngine::SafeStringPull(const bot_world_bridge_t &bridge,
         const size_t maxLookahead = std::min(waypoints.size() - 1, anchor + 12);
         int checks = 0;
 
-        for (size_t cand = maxLookahead; cand > anchor + 1 && checks < 8; --cand) {
+        for (size_t cand = maxLookahead; cand > anchor + 1 && checks < 4; --cand) {
             if (Dist2DSq(a.pos, waypoints[cand].pos) > 512.0f * 512.0f) {
                 continue;
             }
             /* Ensure no portal, hazard, crouch ceiling, or volume transition lies in (anchor..cand] */
             bool segmentEligible = true;
+            bool hasRim = false;
             for (size_t k = anchor + 1; k <= cand; ++k) {
                 if (waypoints[k].portalIndex >= 0 || waypoints[k].inVolume) {
                     segmentEligible = false;
@@ -305,13 +308,19 @@ void NavQueryEngine::SafeStringPull(const bot_world_bridge_t &bridge,
                         segmentEligible = false;
                         break;
                     }
+                    if (fl & kPolyFlagRim) {
+                        hasRim = true;
+                    }
                 }
             }
             if (!segmentEligible) {
                 continue;
             }
             ++checks;
-            if (IsShortcutSafe(bridge, a.pos, waypoints[cand].pos)) {
+            const float spacing = (!hasRim && std::fabs(a.pos.z - waypoints[cand].pos.z) <= kStepSize)
+                                      ? 48.0f
+                                      : 24.0f;
+            if (IsShortcutSafe(bridge, a.pos, waypoints[cand].pos, spacing)) {
                 bestNext = cand;
                 break;
             }
@@ -367,10 +376,21 @@ bool NavQueryEngine::FindPath(const NavGraph &graph,
         return false;
     }
 
-    if (startNode == goalNode || (arriveDist > 0.0f && Dist(startPos, goalPos) <= arriveDist)) {
+    const float startGoalDist = Dist(startPos, goalPos);
+    if ((arriveDist > 0.0f && startGoalDist <= arriveDist) ||
+        (startNode == goalNode && startGoalDist <= std::max(arriveDist, 32.0f))) {
         outResult.returnCode = BOT_PATH_REACHED_GOAL;
-        outResult.totalCost = Dist(startPos, goalPos);
+        outResult.totalCost = startGoalDist;
         outResult.waypoints.push_back({goalPos, goalNode, -1, PortalType::Walk, graph.IsVolumeNode(goalNode)});
+        return true;
+    }
+
+    if (startNode == goalNode) {
+        outResult.returnCode = BOT_PATH_IN_PROGRESS;
+        outResult.totalCost = startGoalDist;
+        const bool inVol = graph.IsVolumeNode(goalNode);
+        outResult.waypoints.push_back({startSnap, startNode, -1, PortalType::Walk, inVol});
+        outResult.waypoints.push_back({goalSnap, goalNode, -1, PortalType::Walk, inVol});
         return true;
     }
 

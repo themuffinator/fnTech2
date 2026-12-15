@@ -277,7 +277,8 @@ bool ExtractBspCollisionGeometry(const bot_bsp_world_view_t &world,
         if (brush.model_index != 0) {
             continue; /* skip movable inline submodels (*1..*N); doors/plats handled as portals */
         }
-        if (brush.num_sides < 4 || brush.first_side + brush.num_sides > world.num_sides) {
+        if (brush.num_sides < 4 || brush.first_side > world.num_sides ||
+            brush.num_sides > world.num_sides - brush.first_side) {
             continue;
         }
         if (brush.contents & BOT_CONTENTS_AREAPORTAL) {

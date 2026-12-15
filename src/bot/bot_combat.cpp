@@ -287,6 +287,7 @@ ShotSafetyResult EvaluateShotSafety(const bot_world_bridge_t &bridge,
             bot_trace_t coverTr{};
             const bool coverBlocked = TraceWorldLine(bridge, impactPos, botCenter, botSnap.entnum,
                                                      BOT_MASK_SOLID, 0.0f, coverTr) &&
+                                      !coverTr.startsolid && !coverTr.allsolid &&
                                       coverTr.fraction < 0.92f;
             if (!coverBlocked) {
                 const float falloff = Clamp(1.0f - (selfDist / weapon.splashRadius), 0.0f, 1.0f);
@@ -315,17 +316,18 @@ ProjectileThreat ScanProjectileThreats(const bot_world_bridge_t &bridge,
 
     for (int32_t idx : entities.projectiles) {
         const bot_entity_snapshot_t &proj = entities.all[static_cast<size_t>(idx)];
-        if (!proj.inuse || proj.owner_num == botSnap.entnum) {
-            /* Still dodge own resting grenades/explosives at very close range */
-            if (!(proj.categories & BOT_ENTCAT_EXPLOSIVE)) {
-                continue;
-            }
+        if (!proj.inuse) {
+            continue;
+        }
+        const bool isOwn = (proj.owner_num == botSnap.entnum);
+        const bool isExplosive = (proj.categories & BOT_ENTCAT_EXPLOSIVE) != 0;
+        if (isOwn && !isExplosive) {
+            continue;
         }
 
         const Vec3 pPos{proj.origin};
         const Vec3 pVel{proj.velocity};
         const float dist = Dist(pPos, botCenter);
-        const bool isExplosive = (proj.categories & BOT_ENTCAT_EXPLOSIVE) != 0;
         const float maxScan = isExplosive ? 520.0f : 360.0f;
         if (dist > maxScan) {
             continue;
@@ -353,6 +355,9 @@ ProjectileThreat ScanProjectileThreats(const bot_world_bridge_t &bridge,
             const Vec3 toBot = botCenter - pPos;
             const Vec3 vDir = pVel / speed;
             const float projAlong = toBot.Dot(vDir);
+            if (isOwn && projAlong <= 0.0f) {
+                continue; /* Never dodge own fresh rockets/grenades flying away */
+            }
             if (projAlong < -24.0f) {
                 continue; /* Moving away */
             }

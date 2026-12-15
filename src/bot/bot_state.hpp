@@ -146,6 +146,8 @@ struct BotAgent {
     float       recoilYaw = 0.0f;
     float       tremorPhase = 0.0f;
     float       watchSweepOffset = 0.0f;
+    float       watchTargetYaw = 0.0f;
+    bool        watchTargetValid = false;
     float       nextWatchSweepTime = 0.0f;
     bool        aimAnglesInitialized = false;
 
@@ -205,6 +207,10 @@ struct BotAgent {
     float       platWaitStartTime = 0.0f;
     bool        inAirUnexpected = false;
     float       airStartTime = 0.0f;
+    float       nextClearanceCheckTime = 0.0f;
+    bool        cachedNeedsCrouch = false;
+    float       nextStepObstacleCheckTime = 0.0f;
+    bool        cachedLowObstacle = false;
 
     /* Scripted game-API orders */
     ScriptedGoalMode scriptedMode = ScriptedGoalMode::None;
@@ -220,15 +226,43 @@ struct BotAgent {
     float       nextRespawnTapTime = 0.0f;
 
     void ClearPerMapState() {
+        submergedSince = -100.0f;
+        lastDamageTime = -100.0f;
+        lastAttackerEnt = -1;
+        lastDamageDir = {};
         enemyCount = 0;
         currentEnemyEnt = -1;
+        heardOrigin = {};
         heardTime = -100.0f;
         heardPriority = 0.0f;
+        angVel = {};
         believedTargetEnt = -1;
         hasTargetBelief = false;
+        targetAcquireTime = -100.0f;
+        reactionReadyTime = -100.0f;
+        inFireConeTime = 0.0f;
+        recoilPitch = 0.0f;
+        recoilYaw = 0.0f;
+        tremorPhase = 0.0f;
+        watchSweepOffset = 0.0f;
+        watchTargetYaw = 0.0f;
+        watchTargetValid = false;
+        nextWatchSweepTime = 0.0f;
         aimAnglesInitialized = false;
         activeMistake = MistakeKind::None;
         mistakeUntilTime = -100.0f;
+        nextMistakeRollTime = 0.0f;
+        mistakeWeapon = WeaponKind::None;
+        lastWeaponSwitchTime = -100.0f;
+        lastFireTime = -100.0f;
+        burstUntilTime = -100.0f;
+        nextBurstTime = -100.0f;
+        combatAdvantage = 0.0f;
+        dodgeDir = {};
+        dodgeUntilTime = -100.0f;
+        dodgeDelayUntilTime = -100.0f;
+        dodgePending = false;
+        pendingDodgeDir = {};
         goalType = BotGoalType::None;
         teamRole = BotTeamRole::Free;
         goalEnt = -1;
@@ -240,17 +274,32 @@ struct BotAgent {
         path.Clear();
         waypointIdx = 0;
         smoothMoveWorld = {};
+        nextStrafeFlipTime = 0.0f;
+        jumpCooldownUntil = -100.0f;
+        crouchHoldUntil = -100.0f;
+        lastProgressTime = 0.0f;
+        lastProgressPos = {};
         stuckTime = 0.0f;
         stuckRecoveryStep = 0;
+        stuckLateralUntil = -100.0f;
+        stuckLateralDir = {};
         waitingForPlat = false;
         ridingPlat = false;
         reservedPortalIdx = -1;
+        platWaitStartTime = 0.0f;
         inAirUnexpected = false;
+        airStartTime = 0.0f;
+        nextClearanceCheckTime = 0.0f;
+        cachedNeedsCrouch = false;
+        nextStepObstacleCheckTime = 0.0f;
+        cachedLowObstacle = false;
         scriptedMode = ScriptedGoalMode::None;
         scriptedActorEnt = -1;
         scriptedStarted = false;
         recentNodes.fill(-1);
         recentNodeHead = 0;
+        lastChatTime = -100.0f;
+        nextRespawnTapTime = 0.0f;
         classicOwnedWeapons = (1u << 1);
         classicEmptyWeapons = 0u;
         pendingSwitchWeapon = WeaponKind::None;
@@ -426,7 +475,7 @@ struct PortalReservationTable {
             slots[static_cast<size_t>(freeSlot)] = {portalIdx, botClient, now + duration};
             return true;
         }
-        return true;
+        return false;
     }
 
     void Release(int32_t portalIdx, int32_t botClient) {
@@ -449,21 +498,34 @@ struct PortalReservationTable {
 
 /* Witnessed major-item respawn tracker (Quad, Megahealth, Armor, Power Weapons) */
 struct TimedItemRecord {
-    int32_t entnum = -1;
-    Vec3    origin{};
-    float   estimatedRespawnTime = 0.0f;
-    float   baseImportance = 1.0f;
-    bool    wasAvailable = true;
+    int32_t  entnum = -1;
+    Vec3     origin{};
+    float    estimatedRespawnTime = 0.0f;
+    float    baseImportance = 1.0f;
+    uint32_t seenStamp = 0;
+    bool     wasAvailable = true;
+};
+
+struct CachedItemNode {
+    Vec3    pos{};
+    int32_t node = -2; /* -2 = uncached, -1 = no node, >=0 = nav node */
 };
 
 struct ItemRespawnTracker {
     std::array<TimedItemRecord, kMaxTimedItems> records{};
-    std::array<int32_t, BOT_MAX_EDICTS> cachedNodeByEnt{};
+    std::array<int16_t, BOT_MAX_EDICTS>         recordIdxByEnt{};
+    std::array<CachedItemNode, BOT_MAX_EDICTS>  cachedNodeByEnt{};
     uint32_t count = 0;
+    uint32_t updateStamp = 0;
 
     void Clear() {
         count = 0;
-        cachedNodeByEnt.fill(-2); /* -2 = uncached, -1 = no node, >=0 = nav node */
+        updateStamp = 0;
+        recordIdxByEnt.fill(-1);
+        for (auto &c : cachedNodeByEnt) {
+            c.pos = {};
+            c.node = -2;
+        }
     }
 
     static float DefaultRespawnDelay(const bot_entity_snapshot_t &snap, bool weaponsStay) {
@@ -483,8 +545,12 @@ struct ItemRespawnTracker {
     }
 
     void UpdateFromSnapshot(const EntityFrameCache &cache, float now, bool weaponsStay = false) {
+        const uint32_t stamp = ++updateStamp;
         for (int32_t idx : cache.items) {
             const bot_entity_snapshot_t &item = cache.all[static_cast<size_t>(idx)];
+            if (item.entnum < 0 || item.entnum >= BOT_MAX_EDICTS) {
+                continue;
+            }
             const bool isMajor = (item.categories & (BOT_ENTCAT_POWERUP | BOT_ENTCAT_ARMOR | BOT_ENTCAT_WEAPON)) != 0;
             if (!isMajor) {
                 continue;
@@ -493,21 +559,22 @@ struct ItemRespawnTracker {
             const float gameRespawn = (item.respawntime > 0)
                                           ? static_cast<float>(item.respawntime) * 0.001f
                                           : 0.0f;
+            const Vec3 itemPos{item.origin};
 
-            TimedItemRecord *rec = nullptr;
-            for (uint32_t i = 0; i < count; ++i) {
-                if (records[i].entnum == item.entnum) {
-                    rec = &records[i];
-                    break;
-                }
-            }
+            int16_t recIdx = recordIdxByEnt[static_cast<size_t>(item.entnum)];
+            TimedItemRecord *rec = (recIdx >= 0 && static_cast<uint32_t>(recIdx) < count)
+                                       ? &records[static_cast<size_t>(recIdx)]
+                                       : nullptr;
             if (!rec) {
                 if (count >= kMaxTimedItems) {
                     continue;
                 }
-                rec = &records[count++];
+                const uint32_t newIdx = count++;
+                rec = &records[newIdx];
+                recordIdxByEnt[static_cast<size_t>(item.entnum)] = static_cast<int16_t>(newIdx);
                 rec->entnum = item.entnum;
-                rec->origin = Vec3{item.origin};
+                rec->origin = itemPos;
+                rec->seenStamp = stamp;
                 rec->wasAvailable = available;
                 rec->estimatedRespawnTime = available
                                                 ? 0.0f
@@ -517,6 +584,10 @@ struct ItemRespawnTracker {
                                     : (item.categories & BOT_ENTCAT_ARMOR)   ? 2.2f
                                                                               : 1.6f;
             } else {
+                rec->seenStamp = stamp;
+                if (DistSq(rec->origin, itemPos) > 16.0f * 16.0f) {
+                    rec->origin = itemPos;
+                }
                 if (rec->wasAvailable && !available) {
                     /* Item was just picked up -> start respawn timer */
                     rec->estimatedRespawnTime = (gameRespawn > now)
@@ -530,18 +601,43 @@ struct ItemRespawnTracker {
                 rec->wasAvailable = available;
             }
         }
+
+        /* Prune stale/freed item records (e.g. picked-up dropped weapons whose edicts were freed) */
+        uint32_t i = 0;
+        while (i < count) {
+            if (records[i].seenStamp != stamp) {
+                const int32_t oldEnt = records[i].entnum;
+                if (oldEnt >= 0 && oldEnt < BOT_MAX_EDICTS) {
+                    recordIdxByEnt[static_cast<size_t>(oldEnt)] = -1;
+                    cachedNodeByEnt[static_cast<size_t>(oldEnt)].node = -2;
+                }
+                const uint32_t last = --count;
+                if (i < last) {
+                    records[i] = records[last];
+                    const int32_t movedEnt = records[i].entnum;
+                    if (movedEnt >= 0 && movedEnt < BOT_MAX_EDICTS) {
+                        recordIdxByEnt[static_cast<size_t>(movedEnt)] = static_cast<int16_t>(i);
+                    }
+                }
+            } else {
+                ++i;
+            }
+        }
     }
 
     float SecondsUntilRespawn(int32_t entnum, float now) const {
-        for (uint32_t i = 0; i < count; ++i) {
-            if (records[i].entnum == entnum) {
-                if (records[i].wasAvailable) {
-                    return 0.0f;
-                }
-                return std::max(0.0f, records[i].estimatedRespawnTime - now);
-            }
+        if (entnum < 0 || entnum >= BOT_MAX_EDICTS) {
+            return -1.0f;
         }
-        return -1.0f;
+        const int16_t idx = recordIdxByEnt[static_cast<size_t>(entnum)];
+        if (idx < 0 || static_cast<uint32_t>(idx) >= count) {
+            return -1.0f;
+        }
+        const TimedItemRecord &rec = records[static_cast<size_t>(idx)];
+        if (rec.wasAvailable) {
+            return 0.0f;
+        }
+        return std::max(0.0f, rec.estimatedRespawnTime - now);
     }
 };
 

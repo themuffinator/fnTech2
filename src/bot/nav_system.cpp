@@ -126,8 +126,8 @@ bool NavSystem::BuildOrLoadHull(NavHull hull, bool forceRebuild,
     if (!forceRebuild && bridge.read_cache_file) {
         size_t sz = 0;
         void *buf = bridge.read_cache_file(bridge.user_data, cachePath.c_str(), &sz);
-        if (buf && sz > 0) {
-            if (graphs_[idx].LoadFromBytes(static_cast<const uint8_t *>(buf), sz, bspGeom_.geometryHash)) {
+        if (buf) {
+            if (sz > 0 && graphs_[idx].LoadFromBytes(static_cast<const uint8_t *>(buf), sz, bspGeom_.geometryHash)) {
                 loadedFromCache = true;
             }
             if (bridge.free_fs_file) {
@@ -190,6 +190,9 @@ bool NavSystem::EnsureReady(NavHull hull, bool forceRebuild,
                             const bot_world_bridge_t &bridge, bot_nav_stats_t &stats) {
     if (forceRebuild) {
         buildAttempted_[static_cast<size_t>(hull)] = false;
+        if (!bspExtracted_) {
+            bspAttempted_ = false;
+        }
     }
     return BuildOrLoadHull(hull, forceRebuild, bridge, stats);
 }
