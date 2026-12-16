@@ -43,6 +43,9 @@ typedef struct {
     int         health;
     int         armor;
     int         ammo;
+    int         slot_count;
+    const char  *slot_labels[5];
+    int         slot_values[5];
     int         fps;
     const char  *map_label;
     const char  *now_playing;
@@ -161,6 +164,8 @@ typedef struct {
     void        (*set_clipboard)(const char *text);
     bool        (*load_vfs_file)(const char *vpath, uint8_t **out_data, size_t *out_len);
     void        (*free_vfs_file)(uint8_t *data);
+    bool        (*vfs_file_exists)(const char *vpath);
+    bool        (*run_preset_autodetect)(int *out_preset_id);
     void        (*on_close_menu)(void);
     void        (*on_switch_classic)(void);
     void        (*play_sound)(const char *sound);

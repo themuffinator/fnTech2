@@ -1,11 +1,9 @@
 <rml>
 <head>
     <title>Save &amp; Load</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
@@ -13,8 +11,8 @@
                 <div class="pill pill-accent">{{profile_title}}</div>
             </div>
             <div class="toolbar">
-                <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('quicksave')">Quick Save (F6)</div>
-                <div class="btn btn-sm" data-event-click="action('quickload')">Quick Load (F9)</div>
+                <div class="btn btn-primary btn-sm" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">Quick Save (F6)</div>
+                <div class="btn btn-sm" data-if="cap_quicksave" data-event-click="action('quickload')">Quick Load (F9)</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -42,14 +40,5 @@
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Load / Save / Delete</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>{{status_notice}}</div>
-    </div>
-</div>
 </body>
 </rml>

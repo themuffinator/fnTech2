@@ -28,11 +28,17 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/async.h"
 #include "common/files.h"
 #include "common/storage.h"
+#include "common/game_icon.h"
 #include "common/game_profile.h"
+#include "common/game_ui_spec.h"
 #include "common/mapdb.h"
 #include "common/net/net.h"
+#include "anachronox/anox_game.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
+#include "shared/kingpin_game.h"
+#include "shared/sin_game.h"
 #include "server/server.h"
 #include "system/system.h"
 #include "rml_bridge.h"
@@ -57,6 +63,7 @@ static uint32_t g_last_save_gen;
 
 static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
+static cvar_t   *ui_theme;
 static cvar_t   *ui_hud_mode;
 static cvar_t   *ui_text_scale;
 static cvar_t   *ui_reduced_motion;
@@ -223,6 +230,25 @@ static void Host_FreeVfsFile(uint8_t *data)
         FS_FreeFile(data);
 }
 
+static bool Host_VfsFileExists(const char *vpath)
+{
+    if (!vpath || !*vpath)
+        return false;
+    while (*vpath == '/' || *vpath == '\\')
+        vpath++;
+    return *vpath && FS_FileExists(vpath);
+}
+
+static bool Host_RunPresetAutoDetect(int *out_preset_id)
+{
+    experience_preset_t rec = PRESET_INVALID;
+    if (!Presets_RunAutoDetect(&rec) || rec == PRESET_INVALID)
+        return false;
+    if (out_preset_id)
+        *out_preset_id = (int)rec;
+    return true;
+}
+
 static void Host_OnCloseMenu(void)
 {
     if (g_rml)
@@ -240,7 +266,11 @@ static void Host_OnSwitchClassic(void)
 static void Host_PlaySound(const char *sound)
 {
     if (!sound || !*sound) return;
-    if (Com_GameUsesQ1Runtime()) return;
+    char full_path[MAX_QPATH];
+    if (Q_snprintf(full_path, sizeof(full_path), "sound/%s", sound) < sizeof(full_path)) {
+        if (!FS_FileExists(full_path))
+            return;
+    }
     S_StartLocalSound(sound);
 }
 
@@ -317,6 +347,33 @@ static uint32_t Host_CreateTexture(const uint8_t *rgba, int w, int h)
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 {
     if (!source || !*source) return 0;
+
+    /* Procedural per-profile brand emblem ("emblem://profile") rendered once from
+     * Com_GameIcon_RenderRGBA() with zero retail asset dependency. */
+    if (!Q_strncasecmp(source, "emblem://", 9)) {
+        enum { EMBLEM_PX = 96 };
+        byte *rgba = Z_TagMalloc((size_t)EMBLEM_PX * EMBLEM_PX * 4u, TAG_UI);
+        if (!rgba) return 0;
+        const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+        const char *target = source + 9;
+        int mode = (!Q_stricmp(target, "engine")) ? FNTECH2_ICON_MODE_ENGINE : FNTECH2_ICON_MODE_BUILTIN;
+        fntech2_game_icon_source_t src = Com_GameIcon_RenderRGBA(prof, mode, NULL, EMBLEM_PX, rgba);
+        qhandle_t handle = 0;
+        if (src != FNTECH2_ICON_SRC_NONE) {
+            char name[64];
+            Q_snprintf(name, sizeof(name), "**rml_emblem_%u**", ++g_tex_seq);
+            handle = R_RegisterRawImage(
+                name, EMBLEM_PX, EMBLEM_PX, rgba, IT_PIC,
+                (imageflags_t)(IF_PERMANENT | IF_NOSCRAP | IF_NO_COLOR_ADJUST | IF_EXACT | IF_LINEAR));
+            Host_TrackOwnedTexture(handle);
+        }
+        Z_Free(rgba);
+        if (!handle) return 0;
+        if (out_w) *out_w = EMBLEM_PX;
+        if (out_h) *out_h = EMBLEM_PX;
+        return (uint32_t)handle;
+    }
+
     const char *path = source;
     while (*path == '/' || *path == '\\')
         path++;
@@ -554,17 +611,32 @@ static void Host_EnumDisplays(void (*sink)(int index, const char *label, void *c
 static void Host_EnumDemos(void (*sink)(const char *name, const char *ext, void *ctx), void *ctx)
 {
     if (!sink) return;
-    const char *ext = Com_GameUsesQ1Runtime() ? ".dem" : ".dm2";
-    int count = 0;
-    void **list = FS_ListFiles("demos", ext, 0, &count);
-    if (list) {
-        for (int i = 0; i < count; ++i) {
-            const char *name = (const char *)list[i];
-            if (name && *name) {
-                sink(name, ext, ctx);
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(prof ? prof->id : FNTECH2_PROFILE_INVALID);
+    const char *exts = (spec && spec->demo_exts && spec->demo_exts[0])
+                       ? spec->demo_exts
+                       : (Com_GameUsesQ1Runtime() ? ".dem" : ".dm2");
+
+    char buf[64];
+    Q_strlcpy(buf, exts, sizeof(buf));
+    char *cursor = buf;
+    while (cursor && *cursor) {
+        char *sep = strchr(cursor, ';');
+        if (sep) *sep = '\0';
+        if (*cursor) {
+            int count = 0;
+            void **list = FS_ListFiles("demos", cursor, 0, &count);
+            if (list) {
+                for (int i = 0; i < count; ++i) {
+                    const char *name = (const char *)list[i];
+                    if (name && *name) {
+                        sink(name, cursor, ctx);
+                    }
+                }
+                FS_FreeList(list);
             }
         }
-        FS_FreeList(list);
+        cursor = sep ? (sep + 1) : NULL;
     }
 }
 
@@ -1089,6 +1161,8 @@ static bool EnsureRuntime(void)
     host.set_clipboard          = Host_SetClipboard;
     host.load_vfs_file          = Host_LoadVfsFile;
     host.free_vfs_file          = Host_FreeVfsFile;
+    host.vfs_file_exists        = Host_VfsFileExists;
+    host.run_preset_autodetect  = Host_RunPresetAutoDetect;
     host.on_close_menu          = Host_OnCloseMenu;
     host.on_switch_classic      = Host_OnSwitchClassic;
     host.play_sound             = Host_PlaySound;
@@ -1390,6 +1464,7 @@ void UI_Modern_Init(void)
 
     ui_backend          = Cvar_Get("ui_backend", "modern", CVAR_ARCHIVE);
     ui_rmlui            = Cvar_Get("ui_rmlui", "1", CVAR_ARCHIVE);
+    ui_theme            = Cvar_Get("ui_theme", "auto", CVAR_ARCHIVE);
     ui_hud_mode         = Cvar_Get("ui_hud_mode", "classic", CVAR_ARCHIVE);
     ui_text_scale       = Cvar_Get("ui_text_scale", "100", CVAR_ARCHIVE);
     ui_reduced_motion   = Cvar_Get("ui_reduced_motion", "0", CVAR_ARCHIVE);
@@ -1411,6 +1486,7 @@ void UI_Modern_Init(void)
 
     ui_backend->changed          = ui_backend_changed;
     ui_rmlui->changed            = ui_rmlui_changed;
+    ui_theme->changed            = ui_visual_cvar_changed;
     ui_text_scale->changed       = ui_visual_cvar_changed;
     ui_reduced_motion->changed   = ui_visual_cvar_changed;
     ui_opaque_backing->changed   = ui_visual_cvar_changed;
@@ -1434,6 +1510,7 @@ void UI_Modern_Shutdown(void)
 
     if (ui_backend)          ui_backend->changed = NULL;
     if (ui_rmlui)            ui_rmlui->changed = NULL;
+    if (ui_theme)            ui_theme->changed = NULL;
     if (ui_text_scale)       ui_text_scale->changed = NULL;
     if (ui_reduced_motion)   ui_reduced_motion->changed = NULL;
     if (ui_opaque_backing)   ui_opaque_backing->changed = NULL;
@@ -1516,8 +1593,10 @@ bool UI_Modern_OpenScreen(const char *screen_name)
     if (!RmlBridge_OpenScreen(g_rml, screen_name))
         return false;
 
-    if (!Com_GameUsesQ1Runtime()) {
-        S_StartLocalSound("misc/menu1.wav");
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(prof ? prof->id : FNTECH2_PROFILE_INVALID);
+    if (spec && spec->menu_sound_open && spec->menu_sound_open[0]) {
+        Host_PlaySound(spec->menu_sound_open);
     }
     return true;
 }
@@ -1655,16 +1734,86 @@ bool UI_Modern_DrawHud(unsigned realtime)
         hud.subtitle_line = sub_bufs[sub_count - 1];
     }
 
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(prof ? prof->id : FNTECH2_PROFILE_INVALID);
+
     if (Com_GameUsesQ1Runtime()) {
         hud.health = q1_cl.stats[Q1_STAT_HEALTH];
         hud.armor = q1_cl.stats[Q1_STAT_ARMOR];
         hud.ammo = q1_cl.stats[Q1_STAT_AMMO];
-        hud.map_label = q1_cl.levelname[0] ? q1_cl.levelname : "Quake";
+        hud.map_label = q1_cl.levelname[0] ? q1_cl.levelname : (prof && prof->title ? prof->title : "Quake");
+    } else if (Com_GameIsHeretic2()) {
+        hud.health = cl.frame.ps.stats[1];
+        hud.armor = cl.frame.ps.stats[35];
+        hud.ammo = cl.frame.ps.stats[3];
+        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+    } else if (Com_GameIsKingpin()) {
+        hud.health = cl.frame.ps.stats[KP_STAT_HEALTH];
+        hud.armor = cl.frame.ps.stats[KP_STAT_ARMOR1] + cl.frame.ps.stats[KP_STAT_ARMOR2] + cl.frame.ps.stats[KP_STAT_ARMOR3];
+        hud.ammo = cl.frame.ps.stats[KP_STAT_AMMO];
+        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+    } else if (Com_GameIsSiN()) {
+        hud.health = cl.frame.ps.stats[SIN_STAT_HEALTH];
+        hud.armor = cl.frame.ps.stats[SIN_STAT_ARMOR];
+        hud.ammo = cl.frame.ps.stats[SIN_STAT_AMMO];
+        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+    } else if (Com_GameIsAnachronox()) {
+        hud.health = cl.frame.ps.stats[ANOX_STAT_P0_HP];
+        hud.armor = cl.frame.ps.stats[ANOX_STAT_P0_NRG];
+        hud.ammo = cl.frame.ps.stats[ANOX_STAT_PARTY_COUNT];
+        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
     } else {
         hud.health = cl.frame.ps.stats[STAT_HEALTH];
         hud.armor = cl.frame.ps.stats[STAT_ARMOR];
         hud.ammo = cl.frame.ps.stats[STAT_AMMO];
         hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+    }
+
+    if (spec) {
+        hud.slot_count = spec->hud_slot_count;
+        if (hud.slot_count > FNTECH2_UI_MAX_HUD_SLOTS)
+            hud.slot_count = FNTECH2_UI_MAX_HUD_SLOTS;
+        for (int i = 0; i < hud.slot_count; ++i)
+            hud.slot_labels[i] = spec->hud_slot_labels[i];
+
+        switch (spec->hud_schema) {
+        case FNTECH2_HUD_SCHEMA_HEXEN2: {
+            int total_art = 0;
+            for (int a = H2_STAT_CNT_FIRST; a <= H2_STAT_CNT_INVINCIBILITY; ++a)
+                total_art += q1_cl.stats[a];
+            hud.slot_values[0] = q1_cl.stats[Q1_STAT_HEALTH];
+            hud.slot_values[1] = q1_cl.stats[Q1_STAT_ARMOR];
+            hud.slot_values[2] = q1_cl.stats[H2_STAT_BLUEMANA];
+            hud.slot_values[3] = q1_cl.stats[H2_STAT_GREENMANA];
+            hud.slot_values[4] = total_art;
+            break;
+        }
+        case FNTECH2_HUD_SCHEMA_HERETIC2:
+            hud.slot_values[0] = cl.frame.ps.stats[1];
+            hud.slot_values[1] = (cl.frame.ps.stats[2] > 0) ? cl.frame.ps.stats[3] : 0;
+            hud.slot_values[2] = (cl.frame.ps.stats[34] > 0) ? cl.frame.ps.stats[35] : 0;
+            break;
+        case FNTECH2_HUD_SCHEMA_KINGPIN:
+            hud.slot_values[0] = hud.health;
+            hud.slot_values[1] = hud.armor;
+            hud.slot_values[2] = hud.ammo;
+            hud.slot_values[3] = cl.frame.ps.stats[KP_STAT_CASH];
+            break;
+        case FNTECH2_HUD_SCHEMA_ANACHRONOX:
+            hud.slot_values[0] = cl.frame.ps.stats[ANOX_STAT_P0_HP];
+            hud.slot_values[1] = cl.frame.ps.stats[ANOX_STAT_P0_NRG];
+            hud.slot_values[2] = cl.frame.ps.stats[ANOX_STAT_PARTY_COUNT];
+            break;
+        case FNTECH2_HUD_SCHEMA_MINIMAL_SP:
+            hud.slot_values[0] = hud.health;
+            break;
+        case FNTECH2_HUD_SCHEMA_FPS_STANDARD:
+        default:
+            hud.slot_values[0] = hud.health;
+            hud.slot_values[1] = hud.armor;
+            hud.slot_values[2] = hud.ammo;
+            break;
+        }
     }
 
     RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());

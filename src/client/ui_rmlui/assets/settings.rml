@@ -1,11 +1,9 @@
 <rml>
 <head>
     <title>Settings</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
@@ -36,69 +34,12 @@
             </div>
 
             <div class="content-pane-stacked">
-                <!-- TAB 0: PRESETS -->
+                <!-- TAB 0: PRESETS (populated once at DOM init from Presets_GetDesc) -->
                 <div id="pane-tab-0" class="tab-pane">
                 <div class="card">
                     <div class="card-title">Experience Preset Ladder</div>
                     <div class="card-meta">Choose from authentic 1996-1998 vanilla presentation through competitive and modern remastered rendering. Keybinds and window mode are never altered.</div>
-                    <div class="preset-grid">
-                        <div class="preset-card" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">
-                            <div class="preset-name">Vanilla / Purist</div>
-                            <div class="preset-desc">Nearest-mipmap crispness, classic HUD, no bloom, DOF, or shadowmaps.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">
-                            <div class="preset-name">Retro CRT</div>
-                            <div class="preset-desc">Purist visual baseline paired with full-screen CRT display filtering.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">
-                            <div class="preset-name">Software (1997)</div>
-                            <div class="preset-desc">Active-game 256-color palette LUT, ordered dither, nearest mipmaps, monochrome lightmaps.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'verite'" data-event-click="apply_preset('verite')">
-                            <div class="preset-name">Rendition Verite (1996)</div>
-                            <div class="preset-desc">1996 vQuake crisp 480p bilinear textures, 16-bit RGB565 dither without DAC blur, 1.05 contrast.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'mystique'" data-event-click="apply_preset('mystique')">
-                            <div class="preset-name">Matrox Mystique (1996)</div>
-                            <div class="preset-desc">Sharp point-sampled nearest textures paired with smooth Gouraud lightmaps and crisp 480p RGB565.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'powervr'" data-event-click="apply_preset('powervr')">
-                            <div class="preset-name">PowerVR PCX2 (1997)</div>
-                            <div class="preset-desc">Tile-deferred 480p bilinear mipmaps, 2x2 RGB565 dither without analog blur, clean 1.12 gamma.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">
-                            <div class="preset-name">3dfx Voodoo2</div>
-                            <div class="preset-desc">1998 bilinear textures, 16-bit RGB565 dither, 22-bit 4x1 DAC filter, and 3dfx gamma.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">
-                            <div class="preset-name">PlayStation 1 (PSX)</div>
-                            <div class="preset-desc">240p GTE vertex snap, affine UV swim, nearest textures, RGB555 dither, stepped keyframes.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">
-                            <div class="preset-name">Nintendo 64 (N64)</div>
-                            <div class="preset-desc">3-point barycentric texture filtering, 240p Magic Square dither, and VI anti-alias blur.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">
-                            <div class="preset-name">Low Power</div>
-                            <div class="preset-desc">Low VRAM &amp; battery footprint for older integrated GPUs and handhelds.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'competitive'" data-event-click="apply_preset('competitive')">
-                            <div class="preset-name">Competitive</div>
-                            <div class="preset-desc">Zero clutter: bloom/DOF/warp/polyblend off, competitive HUD, instant UI.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'balanced'" data-event-click="apply_preset('balanced')">
-                            <div class="preset-name">Balanced (Default)</div>
-                            <div class="preset-desc">GPU shadowmaps, clustered lights, 8x AF, 2x MSAA, OpenAL EFX reverb.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'quality'" data-event-click="apply_preset('quality')">
-                            <div class="preset-name">Quality</div>
-                            <div class="preset-desc">2048px shadows, 16x AF, 4x MSAA, full bloom &amp; color grading.</div>
-                        </div>
-                        <div class="preset-card" data-class-active="preset_key == 'ultra'" data-event-click="apply_preset('ultra')">
-                            <div class="preset-name">Ultra / Remastered</div>
-                            <div class="preset-desc">PCSS shadows, 16x AF, 4x MSAA, optical bokeh DOF, full effects.</div>
-                        </div>
-                    </div>
+                    <div id="settings-preset-cards" class="preset-grid"></div>
                 </div>
                 </div>
 
@@ -163,7 +104,6 @@
                     <div class="card-meta">{{gp_status_meta}}</div>
 
                     <div class="gp-test-grid">
-                        <!-- Left & Right Stick Deadzone / Outer-Ring Live Arenas -->
                         <div class="gp-stick-col">
                             <div class="gp-sub-label">LEFT STICK (DZ {{gp_dz_l_pct}})</div>
                             <div class="gp-arena">
@@ -188,7 +128,6 @@
                             <div class="gp-coord">{{gp_r_coord}}</div>
                         </div>
 
-                        <!-- Triggers, Lit Active-Family Glyphs, & Live Gyro Trace -->
                         <div class="gp-io-col">
                             <div class="gp-trig-row">
                                 <div class="gp-trig-item">
@@ -273,7 +212,7 @@
                     </div>
                 </div>
 
-                <!-- TAB 6: ACCESSIBILITY -->
+                <!-- TAB 6: ACCESSIBILITY & APPEARANCE -->
                 <div id="pane-tab-6" class="tab-pane tab-inactive">
                     <div id="tab6-slot-host" class="settings-list"></div>
                     <div id="tab6-pager" class="toolbar hidden">
@@ -330,15 +269,5 @@
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Adjust</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_tabs}}</span><span>Switch Tab</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>Preset: {{preset_badge}}  |  {{status_notice}}</div>
-    </div>
-</div>
 </body>
 </rml>

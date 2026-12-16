@@ -1,11 +1,9 @@
 <rml>
 <head>
     <title>Player Setup</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop player-backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
@@ -29,7 +27,9 @@
                             <input type="text" class="text-input" data-value="player_name" />
                         </div>
                     </div>
-                    <div class="setting-row">
+
+                    <!-- Quake II / Q2-family 3D Model & Skin -->
+                    <div class="setting-row" data-if="cap_player_model_3d">
                         <div class="setting-info">
                             <div class="setting-label">Model</div>
                             <div class="setting-desc">Player character mesh</div>
@@ -40,7 +40,7 @@
                             <div class="btn btn-sm" data-event-click="step_player('model', 1)">&gt;</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="cap_player_model_3d">
                         <div class="setting-info">
                             <div class="setting-label">Skin</div>
                             <div class="setting-desc">Character skin variant</div>
@@ -51,7 +51,46 @@
                             <div class="btn btn-sm" data-event-click="step_player('skin', 1)">&gt;</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+
+                    <!-- Quake / QuakeWorld Shirt & Pants Palette -->
+                    <div class="setting-row" data-if="cap_player_colors_q1">
+                        <div class="setting-info">
+                            <div class="setting-label">Shirt Color</div>
+                            <div class="setting-desc">Quake multiplayer upper tunic color (topcolor 0-13)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('q1_shirt', -1)">&lt;</div>
+                            <div class="setting-val">{{player_q1_shirt_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('q1_shirt', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row" data-if="cap_player_colors_q1">
+                        <div class="setting-info">
+                            <div class="setting-label">Pants Color</div>
+                            <div class="setting-desc">Quake multiplayer leg armor color (bottomcolor 0-13)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('q1_pants', -1)">&lt;</div>
+                            <div class="setting-val">{{player_q1_pants_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('q1_pants', 1)">&gt;</div>
+                        </div>
+                    </div>
+
+                    <!-- Hexen II / HexenWorld Hero Class -->
+                    <div class="setting-row" data-if="cap_player_class_h2">
+                        <div class="setting-info">
+                            <div class="setting-label">Hero Class</div>
+                            <div class="setting-desc">Select playable Hexen class (cl_playerclass)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('h2_class', -1)">&lt;</div>
+                            <div class="setting-val">{{player_h2_class_name}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('h2_class', 1)">&gt;</div>
+                        </div>
+                    </div>
+
+                    <!-- Capability-gated Viewmodel Handedness & Railgun Color -->
+                    <div class="setting-row" data-if="cap_player_hand">
                         <div class="setting-info">
                             <div class="setting-label">Handedness</div>
                             <div class="setting-desc">Viewmodel alignment (Right, Left, Center)</div>
@@ -62,7 +101,7 @@
                             <div class="btn btn-sm" data-event-click="step_player('hand', 1)">&gt;</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="cap_player_railcolor">
                         <div class="setting-info">
                             <div class="setting-label">Railgun Core Color</div>
                             <div class="setting-desc">Rail trail inner beam tint</div>
@@ -76,19 +115,25 @@
                 </div>
             </div>
 
-            <div id="preview-viewport" class="preview-viewport">
+            <!-- Right preview panel: 3D cutout for Q2, Shirt/Pants swatch for Q1, Hero Portrait for Hexen II -->
+            <div id="preview-viewport" class="preview-viewport" data-class-hidden="!cap_player_model_3d">
                 <div class="subtitle">Live 3D Character Preview ({{player_model}}/{{player_skin}})</div>
+            </div>
+
+            <div class="player-side-card" data-class-hidden="!cap_player_colors_q1">
+                <div class="card-title">Quake Ranger Colors</div>
+                <div class="q1-avatar-shirt" data-style-background-color="player_q1_shirt_hex"></div>
+                <div class="q1-avatar-pants" data-style-background-color="player_q1_pants_hex"></div>
+                <div class="card-meta">Shirt: {{player_q1_shirt_label}}  |  Pants: {{player_q1_pants_label}}</div>
+            </div>
+
+            <div class="player-side-card" data-class-hidden="!cap_player_class_h2">
+                <div class="card-title">{{player_h2_class_name}}</div>
+                <img class="class-portrait" data-class-hidden="!player_h2_has_portrait" data-attr-src="player_h2_portrait_src" />
+                <div class="class-portrait-fallback" data-class-hidden="player_h2_has_portrait">{{player_h2_class_name}}</div>
+                <div class="card-meta">Class #{{player_h2_class_id}}  |  Difficulty: {{skill_label}}</div>
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Change Option</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>Player: {{player_name}}</div>
-    </div>
-</div>
 </body>
 </rml>

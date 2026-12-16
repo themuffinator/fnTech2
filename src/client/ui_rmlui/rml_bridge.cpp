@@ -260,6 +260,16 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         if (h.free_vfs_file) h.free_vfs_file(data);
         return true;
     };
+    cb.vfs_file_exists = [h](const std::string &vpath) -> bool {
+        return h.vfs_file_exists ? h.vfs_file_exists(vpath.c_str()) : false;
+    };
+    cb.run_preset_autodetect = [h](experience_preset_t &out_preset) -> bool {
+        if (!h.run_preset_autodetect) return false;
+        int pid = static_cast<int>(PRESET_INVALID);
+        if (!h.run_preset_autodetect(&pid)) return false;
+        out_preset = static_cast<experience_preset_t>(pid);
+        return out_preset != PRESET_INVALID;
+    };
     cb.on_close_menu = [h]() {
         if (h.on_close_menu) h.on_close_menu();
     };
@@ -799,6 +809,11 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
     snap.health = hud->health;
     snap.armor = hud->armor;
     snap.ammo = hud->ammo;
+    snap.slot_count = (hud->slot_count > 5) ? 5 : ((hud->slot_count < 0) ? 0 : hud->slot_count);
+    for (int i = 0; i < snap.slot_count; ++i) {
+        snap.slot_labels[i] = hud->slot_labels[i] ? hud->slot_labels[i] : "";
+        snap.slot_values[i] = hud->slot_values[i];
+    }
     snap.fps = hud->fps;
     snap.map_label = hud->map_label ? hud->map_label : "";
     snap.now_playing = hud->now_playing ? hud->now_playing : "";

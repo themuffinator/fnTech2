@@ -8,8 +8,12 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "rml_runtime.hpp"
+#include "rml_theme.hpp"
+#include "rml_interfaces.hpp"
 #include "console_model.hpp"
 #include "osk_layout.hpp"
+#include "common/game_theme_palette.h"
+#include "common/game_ui_spec.h"
 
 #include <RmlUi/Core/Input.h>
 
@@ -1283,6 +1287,419 @@ int TestDisplayResolutionGatingAndHotplug()
     return 0;
 }
 
+int TestUxln11PaletteAndUiSpecCoverage()
+{
+    CHECK(Com_GameTheme_PaletteCount() == FNTECH2_PROFILE_COUNT);
+    CHECK(Com_GameUI_SpecCount() == FNTECH2_PROFILE_COUNT);
+
+    /* Neutral engine fallback palette & spec */
+    const fntech2_theme_palette_t *eng_pal = Com_GameTheme_PaletteById(FNTECH2_PROFILE_INVALID);
+    CHECK(eng_pal != nullptr);
+    CHECK(std::strcmp(eng_pal->key, "engine") == 0);
+    ResolvedThemeTokens eng_tok = ResolveThemeTokens("engine", "auto");
+    CHECK(eng_tok.accent_fg_contrast >= 4.5f);
+    CHECK(eng_tok.accent_text_contrast >= 4.5f);
+
+    /* Every single registered id Tech 2 profile (all 22, indices 1..22) plus neutral engine (0)
+     * must have complete palette, WCAG AA >= 4.5:1 derived tokens, valid RCSS synthesis, and complete UI spec. */
+    for (int i = 1; i < FNTECH2_PROFILE_COUNT; ++i) {
+        const auto pid = static_cast<fntech2_profile_id_t>(i);
+        const fntech2_theme_palette_t *pal = Com_GameTheme_PaletteById(pid);
+        CHECK(pal != nullptr);
+        CHECK(pal->key != nullptr && pal->key[0] != '\0');
+        CHECK(pal->family >= 0 && pal->family < FNTECH2_UI_FAMILY_COUNT);
+        CHECK(Com_GameTheme_PaletteByKey(pal->key) == pal);
+
+        ResolvedThemeTokens tok = ResolveThemeTokens(pal->key, "auto");
+        CHECK(tok.accent_fg_contrast >= 4.5f);
+        CHECK(tok.accent_text_contrast >= 4.5f);
+
+        std::string rcss = SynthesizeThemeRcss(tok, "");
+        CHECK(rcss.find("--ui-accent:") != std::string::npos);
+        CHECK(rcss.find("--ui-accent-fg:") != std::string::npos);
+        CHECK(rcss.find("--ui-accent-text:") != std::string::npos);
+        CHECK(rcss.find("--ui-glow:") != std::string::npos);
+        CHECK(rcss.find("@media (theme: opaque-backing)") != std::string::npos);
+        CHECK(rcss.find("@media (theme: high-contrast)") != std::string::npos);
+        CHECK(rcss.find("@media (theme: reduced-motion)") != std::string::npos);
+
+        const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(pid);
+        CHECK(spec != nullptr);
+        CHECK(spec->key != nullptr && std::strcmp(spec->key, pal->key) == 0);
+        CHECK(Com_GameUI_SpecByKey(spec->key) == spec);
+        CHECK(spec->brand_subtitle != nullptr && spec->brand_subtitle[0] != '\0');
+        CHECK(spec->play_cta_label != nullptr && spec->play_cta_label[0] != '\0');
+        CHECK(spec->campaigns_title != nullptr && spec->campaigns_title[0] != '\0');
+        if (spec->caps & FNTECH2_UICAP_DEMOS) {
+            CHECK(spec->demo_exts != nullptr && spec->demo_exts[0] != '\0');
+        }
+        CHECK(spec->hud_slot_count >= 1 && spec->hud_slot_count <= FNTECH2_UI_MAX_HUD_SLOTS);
+        for (int s = 0; s < spec->hud_slot_count; ++s) {
+            CHECK(spec->hud_slot_labels[s] != nullptr && spec->hud_slot_labels[s][0] != '\0');
+        }
+        CHECK(spec->skill_count >= 0 && spec->skill_count <= FNTECH2_UI_MAX_SKILLS);
+        for (int sk = 0; sk < spec->skill_count; ++sk) {
+            const char *lbl = Com_GameUI_SkillLabel(spec, 1, sk);
+            CHECK(lbl != nullptr && lbl[0] != '\0');
+        }
+    }
+
+    /* All 5 family archetypes + engine override must also pass WCAG AA >= 4.5:1 */
+    const char *const kOverrides[] = {
+        "industrial", "gothic", "noir_cyber", "tactical", "arcade_indie", "engine"
+    };
+    for (const char *ov : kOverrides) {
+        ResolvedThemeTokens tok = ResolveThemeTokens("q2re", ov);
+        CHECK(tok.accent_fg_contrast >= 4.5f);
+        CHECK(tok.accent_text_contrast >= 4.5f);
+    }
+
+    /* Theme choices builder returns curated auto + engine + 5 families, plus any active custom profile */
+    auto choices = BuildThemeSettingChoices("auto");
+    CHECK(choices.size() == 7);
+    CHECK(choices[0].first == "auto");
+    auto custom_choices = BuildThemeSettingChoices("heretic2");
+    CHECK(custom_choices.size() == 8);
+    CHECK(custom_choices.back().first == "heretic2");
+    return 0;
+}
+
+int TestUxln11LiveThemeSwitchAndOverride()
+{
+    MockHost host;
+    host.profile_key = "q2re";
+    host.profile_title = "Quake II Rerelease";
+    host.cvars["ui_theme"] = "auto";
+    host.cvars["ui_opaque_backing"] = "0";
+    host.cvars["ui_high_contrast"] = "0";
+    host.cvars["ui_reduced_motion"] = "0";
+
+    std::string override_css = "body { --ui-radius-card: 18dp; }";
+    HostCallbacks cb = host.MakeCallbacks();
+    cb.load_vfs_file = [&override_css](const std::string &vpath, std::string &out) -> bool {
+        if (vpath == "ui/theme_override.rcss") {
+            out = override_css;
+            return true;
+        }
+        return false;
+    };
+
+    /* Verify QueueAsyncPrefetch never caches/bypasses virtual ui/theme.rcss or theme_override.rcss */
+    {
+        FnFileInterface fi(cb);
+        fi.SetThemeRcss("/* synthesized-v1 */");
+        fi.QueueAsyncPrefetch("ui/theme.rcss");
+        fi.QueueAsyncPrefetch("ui/theme_override.rcss");
+        CHECK(!fi.IsPrefetched("ui/theme.rcss"));
+        CHECK(!fi.IsPrefetched("ui/theme_override.rcss"));
+        Rml::FileHandle h = fi.Open("ui/theme.rcss");
+        CHECK(h != 0);
+        char buf[64] = {};
+        size_t n = fi.Read(buf, sizeof(buf) - 1, h);
+        fi.Close(h);
+        CHECK(std::string(buf, n) == "/* synthesized-v1 */");
+    }
+
+    RmlRuntime rt(cb);
+    CHECK(rt.Init(1280, 720, 1.0f));
+    CHECK(rt.ActiveThemeFamilyForTest() == "industrial");
+    CHECK(rt.ActiveThemeRcssForTest().find("--ui-radius-card: 18dp;") != std::string::npos);
+
+    CHECK(rt.OpenScreen("title"));
+    rt.Tick(host.now_sec);
+    rt.RenderMenu();
+    CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(6);
+    rt.Tick(host.now_sec + 0.016);
+    rt.RenderMenu();
+
+    /* Verify ui_theme appears in Accessibility & UI tab (Tab 6) */
+    bool found_theme_row = false;
+    for (const auto &r : rt.SettingsRowsForTabForTest(6)) {
+        if (r.key == "ui_theme") found_theme_row = true;
+    }
+    CHECK(found_theme_row);
+
+    /* Live-switch across all 5 families + engine + cross-game profile theme */
+    const std::pair<const char *, const char *> kSwitches[] = {
+        { "gothic",       "gothic" },
+        { "noir_cyber",   "noir_cyber" },
+        { "tactical",     "tactical" },
+        { "arcade_indie", "arcade_indie" },
+        { "engine",       "engine" },
+        { "heretic2",     "gothic" },
+        { "auto",         "industrial" },
+    };
+    double t = host.now_sec + 0.05;
+    for (const auto &sw : kSwitches) {
+        host.cvars["ui_theme"] = sw.first;
+        rt.SyncFromCvars();
+        CHECK(rt.ActiveThemeFamilyForTest() == sw.second);
+        t += 0.016;
+        rt.Tick(t);
+        rt.RenderMenu();
+        CHECK(host.errors == 0);
+    }
+
+    /* Native RmlUi 6.3 @media (theme: ...) accessibility toggles + console reload */
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    host.con_state.dest_height = 0.5f;
+    host.PushConLine("theme live reload check", 7, "12:00:00");
+    host.cvars["ui_high_contrast"] = "1";
+    host.cvars["ui_reduced_motion"] = "1";
+    host.cvars["ui_theme"] = "noir_cyber";
+    rt.SyncFromCvars();
+    CHECK(rt.IsOpaque());
+    rt.Tick(t + 0.016);
+    rt.RenderMenu();
+    rt.RenderConsole();
+    CHECK(host.errors == 0);
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
+int TestUxln11ProfileAdaptationsAndGating()
+{
+    /* 1. Quake (q1): Gothic theme, Q1 shirt/pants color picker, no 3D MD2 preview, no bots */
+    {
+        MockHost host;
+        host.profile_key = "q1";
+        host.profile_title = "Quake";
+        host.cvars["topcolor"] = "4";
+        host.cvars["bottomcolor"] = "13";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.ActiveThemeFamilyForTest() == "gothic");
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_PLAYER_COLORS_Q1));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_PLAYER_MODEL_3D));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_BOTS));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_PLAYER_RAILCOLOR));
+
+        CHECK(rt.OpenScreen("player"));
+        rt.Tick(host.now_sec);
+        rt.RenderMenu();
+        CHECK(!rt.IsPlayerPreviewActive());
+
+        rt.StepPlayerForTest("q1_shirt", 1);
+        CHECK(host.cvars["topcolor"] == "5");
+        CHECK(host.cvars["_cl_color"] == std::to_string((5 << 4) | 13));
+        CHECK(!host.cmds.empty() && host.cmds.back().find("color 5 13") != std::string::npos);
+
+        rt.StepPlayerForTest("q1_pants", -1);
+        CHECK(host.cvars["bottomcolor"] == "12");
+        CHECK(host.cmds.back().find("color 5 12") != std::string::npos);
+
+        /* Verify every screen renders cleanly under Gothic Q1 profile */
+        for (const char *scr : { "title", "campaigns", "multiplayer", "saves", "demos", "mods", "settings" }) {
+            CHECK(rt.OpenScreen(scr));
+            rt.Tick(host.now_sec + 0.05);
+            rt.RenderMenu();
+        }
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+        CHECK(host.live_geoms.empty());
+        CHECK(host.live_tex.empty());
+    }
+
+    /* 2. Hexen II (hexen2) & HexenWorld (hw): class picker, class-dependent skills, portrait VFS probe, 5-slot HUD */
+    {
+        MockHost host;
+        host.profile_key = "hexen2";
+        host.profile_title = "Hexen II";
+        host.cvars["cl_playerclass"] = "1";
+        bool probed_portrait = false;
+        HostCallbacks cb = host.MakeCallbacks();
+        cb.vfs_file_exists = [&probed_portrait](const std::string &vpath) -> bool {
+            if (vpath == "gfx/menu/netp1.lmp" || vpath == "gfx/menu/netp2.lmp") {
+                probed_portrait = true;
+                return true;
+            }
+            return false;
+        };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.ActiveThemeFamilyForTest() == "gothic");
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_PLAYER_CLASS_H2));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_H2_SIXTH_CLASS));
+
+        CHECK(rt.OpenScreen("player"));
+        rt.Tick(host.now_sec);
+        rt.RenderMenu();
+        CHECK(probed_portrait);
+
+        /* Stepping Hexen II class cycles 1..5 */
+        rt.StepPlayerForTest("h2_class", 1);
+        CHECK(host.cvars["cl_playerclass"] == "2");
+        rt.StepPlayerForTest("h2_class", -2); /* wraps 2 -> 5 */
+        CHECK(host.cvars["cl_playerclass"] == "5");
+
+        /* Verify Hexen II class-dependent skills differ across Paladin (1), Necromancer (3), Assassin (4) */
+        const fntech2_game_ui_spec_t *h2_spec = Com_GameUI_SpecByKey("hexen2");
+        CHECK(std::strcmp(Com_GameUI_SkillLabel(h2_spec, 1, 3), "Lord") == 0);
+        CHECK(std::strcmp(Com_GameUI_SkillLabel(h2_spec, 3, 3), "Lich King") == 0);
+        CHECK(std::strcmp(Com_GameUI_SkillLabel(h2_spec, 4, 3), "Widow Maker") == 0);
+
+        /* Verify Hexen II 5-slot declarative HUD renders cleanly & settles to 0 resting layout passes */
+        rt.CloseMenu();
+        HudSnapshot hud;
+        hud.show_hud = true;
+        hud.slot_count = 5;
+        hud.slot_labels[0] = "HEALTH";     hud.slot_values[0] = 95;
+        hud.slot_labels[1] = "ARMOR";      hud.slot_values[1] = 40;
+        hud.slot_labels[2] = "BLUE MANA";  hud.slot_values[2] = 120;
+        hud.slot_labels[3] = "GREEN MANA"; hud.slot_values[3] = 85;
+        hud.slot_labels[4] = "ARTIFACTS";  hud.slot_values[4] = 3;
+        hud.fps = 144;
+        hud.map_label = "Blackmarsh";
+        rt.RenderHud(hud);
+        CHECK(rt.HudSlotCountForTest() == 5);
+        CHECK(rt.HudSlotLabelForTest(2) == "BLUE MANA");
+        CHECK(rt.HudSlotValueForTest(2) == "120");
+        CHECK(rt.HudSlotLabelForTest(4) == "ARTIFACTS");
+        CHECK(rt.HudSlotValueForTest(4) == "3");
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    /* HexenWorld (hw) supports 6th Dwarf class */
+    {
+        MockHost host;
+        host.profile_key = "hw";
+        host.profile_title = "HexenWorld";
+        host.cvars["cl_playerclass"] = "5";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_H2_SIXTH_CLASS));
+        CHECK(rt.OpenScreen("player"));
+        rt.StepPlayerForTest("h2_class", 1);
+        CHECK(host.cvars["cl_playerclass"] == "6");
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    /* 3. Gravity Bone (SP-only Arcade/Indie, 1-slot minimal HUD) */
+    {
+        MockHost host;
+        host.profile_key = "gravitybone";
+        host.profile_title = "Gravity Bone";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.ActiveThemeFamilyForTest() == "arcade_indie");
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_CAMPAIGNS));
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_SAVES));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_MULTIPLAYER));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_PLAYER_SETUP));
+
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(host.now_sec);
+        rt.RenderMenu();
+        rt.CloseMenu();
+
+        HudSnapshot hud;
+        hud.show_hud = true;
+        hud.health = 100;
+        hud.fps = 120;
+        rt.RenderHud(hud);
+        CHECK(rt.HudSlotCountForTest() == 1);
+        CHECK(rt.HudSlotLabelForTest(0) == "HEALTH");
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    /* 4. Paintball 2 (MP-first Arcade/Indie): Continue launches quick_start_cmd ("map midnight") */
+    {
+        MockHost host;
+        host.profile_key = "paintball2";
+        host.profile_title = "Digital Paint: Paintball 2";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_SKIRMISH_PRIMARY));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_SAVES));
+        CHECK(rt.OpenScreen("title"));
+        rt.TriggerActionForTest("continue");
+        CHECK(!host.cmds.empty() && host.cmds.back().find("map midnight") != std::string::npos);
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    /* 5. Smart Continue (prefers occupied save) + truthful preset_autodetect */
+    {
+        MockHost host;
+        host.profile_key = "q2re";
+        host.profile_title = "Quake II Rerelease";
+        bool has_save = true;
+        int autodetect_calls = 0;
+
+        HostCallbacks cb = host.MakeCallbacks();
+        cb.fetch_saves = [&has_save]() -> std::vector<SaveItem> {
+            if (!has_save) return {};
+            SaveItem s;
+            s.slot = "quick";
+            s.label = "Quick Save";
+            s.comment = "Outer Base";
+            s.occupied = true;
+            return { s };
+        };
+        cb.run_preset_autodetect = [&autodetect_calls, &host](experience_preset_t &out_p) -> bool {
+            autodetect_calls++;
+            out_p = PRESET_QUALITY;
+            host.cvars["ui_experience_preset"] = "quality";
+            return true;
+        };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("title"));
+
+        /* With an occupied save, Continue loads that save */
+        rt.TriggerActionForTest("continue");
+        CHECK(!host.cmds.empty() && host.cmds.back().find("load \"quick\"") != std::string::npos);
+
+        /* With no occupied save, Continue falls back to profile quick_start_cmd ("newgame") */
+        has_save = false;
+        host.cmds.clear();
+        rt.TriggerActionForTest("continue");
+        CHECK(!host.cmds.empty() && host.cmds.back().find("newgame") != std::string::npos);
+
+        /* Truthful preset_autodetect calls host callback instead of hardcoding fake GPU caps */
+        rt.TriggerActionForTest("preset_autodetect");
+        CHECK(autodetect_calls == 1);
+        CHECK(host.cvars["ui_experience_preset"] == "quality");
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    /* 6. Headless preset_autodetect (null callback) does NOT fake a discrete 2GB GPU or overwrite preset */
+    {
+        MockHost host;
+        host.profile_key = "q2re";
+        host.profile_title = "Quake II Rerelease";
+        host.cvars["ui_experience_preset"] = "vanilla";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("settings"));
+        rt.TriggerActionForTest("preset_autodetect");
+        CHECK(host.cvars["ui_experience_preset"] == "vanilla");
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1300,6 +1717,9 @@ int main()
     if (TestOptimizationRoundRegressions() != 0) return 1;
     if (TestDisplayResolutionGatingAndHotplug() != 0) return 1;
     if (TestAud05HrtfSelectorAndAudioSettings() != 0) return 1;
+    if (TestUxln11PaletteAndUiSpecCoverage() != 0) return 1;
+    if (TestUxln11LiveThemeSwitchAndOverride() != 0) return 1;
+    if (TestUxln11ProfileAdaptationsAndGating() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

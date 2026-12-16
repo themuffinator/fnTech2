@@ -419,6 +419,17 @@ struct RetainedConsoleOsk::Impl {
         reduced_motion = std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0;
         osk_mode = std::clamp(std::atoi(GetCvar("ui_onScreenKeyboard", "1").c_str()), 0, 2);
 
+        if (con_ctx) {
+            con_ctx->ActivateTheme("opaque-backing", opaque_backing);
+            con_ctx->ActivateTheme("high-contrast", high_contrast);
+            con_ctx->ActivateTheme("reduced-motion", reduced_motion);
+        }
+        if (osk_ctx) {
+            osk_ctx->ActivateTheme("opaque-backing", opaque_backing);
+            osk_ctx->ActivateTheme("high-contrast", high_contrast);
+            osk_ctx->ActivateTheme("reduced-motion", reduced_motion);
+        }
+
         if (el_con_panel) {
             el_con_panel->SetClass("opaque-backing", opaque_backing);
             el_con_panel->SetClass("high-contrast", high_contrast);
@@ -2478,6 +2489,19 @@ void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
 
 void RetainedConsoleOsk::SyncFromCvars()
 {
+    impl_->RefreshAccessibilityFromCvars();
+}
+
+void RetainedConsoleOsk::ReloadTheme()
+{
+    if (impl_->con_doc) {
+        impl_->con_doc->ReloadStyleSheet();
+        impl_->con_dirty = true;
+    }
+    if (impl_->osk_doc) {
+        impl_->osk_doc->ReloadStyleSheet();
+        impl_->osk_dirty = true;
+    }
     impl_->RefreshAccessibilityFromCvars();
 }
 

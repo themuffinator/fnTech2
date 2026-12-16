@@ -1,0 +1,551 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#pragma once
+
+#include "rml_runtime.hpp"
+#include "rml_console_osk.hpp"
+#include "rml_interfaces.hpp"
+#include "rml_settings_catalog.hpp"
+#include "rml_theme.hpp"
+#include "rml_virtual_list.hpp"
+#include "common/game_ui_spec.h"
+
+#include <RmlUi/Core.h>
+#include <RmlUi/Core/DataModelHandle.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/ElementText.h>
+
+#include <climits>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace fntech2::ui {
+
+constexpr size_t kMaxVisibleRows = 8;
+constexpr size_t kMaxSettingSlots = 10;
+constexpr size_t kSettingsTabGroups = 7; /* 0 = search, 1..6 = tabs 1..6 */
+constexpr size_t kMaxStorageSlots = 9;
+constexpr size_t kMaxSaveSlots = 16;
+constexpr double kPrefetchIdleDelaySec = 0.25;
+
+struct SettingSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *label = nullptr;
+    Rml::ElementText *desc = nullptr;
+    Rml::ElementText *val = nullptr;
+    Rml::Element *reset = nullptr;
+    Rml::Element *prev = nullptr;
+    Rml::Element *next = nullptr;
+    bool visible = false;
+    bool disabled = false;
+    bool modified = false;
+    std::string cached_label;
+    std::string cached_desc;
+    std::string cached_val;
+};
+
+struct StorageSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *label = nullptr;
+    Rml::ElementText *path = nullptr;
+    Rml::ElementText *size = nullptr;
+    bool visible = false;
+    std::string cached_label;
+    std::string cached_path;
+    std::string cached_size;
+};
+
+struct MapSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *title = nullptr;
+    Rml::ElementText *bsp = nullptr;
+    Rml::ElementText *types = nullptr;
+    bool visible = false;
+    float base_title = -1.0f;
+    float base_bsp = -1.0f;
+    float base_types = -1.0f;
+    std::string cached_title;
+    std::string cached_bsp;
+    std::string cached_types;
+};
+
+struct ServerSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *name = nullptr;
+    Rml::ElementText *map = nullptr;
+    Rml::ElementText *players = nullptr;
+    Rml::ElementText *ping = nullptr;
+    bool visible = false;
+    float base_name = -1.0f;
+    float base_map = -1.0f;
+    float base_players = -1.0f;
+    float base_ping = -1.0f;
+    std::string cached_name;
+    std::string cached_map;
+    std::string cached_players;
+    std::string cached_ping;
+};
+
+struct DemoSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *name = nullptr;
+    Rml::ElementText *ext = nullptr;
+    bool visible = false;
+    float base_name = -1.0f;
+    float base_ext = -1.0f;
+    std::string cached_name;
+    std::string cached_ext;
+};
+
+struct SaveSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *label = nullptr;
+    Rml::ElementText *comment = nullptr;
+    Rml::Element *load_btn = nullptr;
+    Rml::Element *save_col = nullptr;
+    Rml::Element *save_btn = nullptr;
+    Rml::Element *del_btn = nullptr;
+    bool visible = false;
+    bool occupied = false;
+    bool writable = false;
+    bool deletable = false;
+    bool save_col_vis = false;
+    std::string cached_label;
+    std::string cached_comment;
+};
+
+struct ModSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *title = nullptr;
+    Rml::ElementText *dir = nullptr;
+    bool visible = false;
+    std::string cached_title;
+    std::string cached_dir;
+};
+
+struct ShellDomSlots {
+    Rml::Element *backdrop = nullptr;
+    Rml::ElementText *sel_lbl = nullptr;
+    Rml::Element *tabs_item = nullptr;
+    Rml::ElementText *back_lbl = nullptr;
+    Rml::Element *con_item = nullptr;
+    Rml::ElementText *right_lbl = nullptr;
+    bool player_backdrop = false;
+    bool tabs_vis = false;
+    bool con_vis = false;
+    std::string cached_sel;
+    std::string cached_back;
+    std::string cached_right;
+};
+
+struct RmlRuntime::Impl {
+    HostCallbacks host;
+    PerfStats stats;
+    std::unique_ptr<FnSystemInterface> sys_iface;
+    std::unique_ptr<FnFileInterface> file_iface;
+    std::unique_ptr<FnRenderInterface> render_iface;
+    std::unique_ptr<DecoratorSdfPanelInstancer> sdf_instancer;
+
+    /* Active profile spec & resolved theme tokens */
+    const fntech2_game_ui_spec_t *ui_spec = nullptr;
+    ResolvedThemeTokens active_theme{};
+    std::string applied_theme_sig;
+    bool theme_initialized = false;
+
+    /* Pre-allocated DOM slot handles (zero data-for churn) */
+    Rml::Element *title_preset_chips[PRESET_COUNT] = {};
+    Rml::Element *settings_preset_cards[PRESET_COUNT] = {};
+    int active_preset_dom_idx = -1;
+
+    SettingSlotDom tab_setting_slots[kSettingsTabGroups][kMaxSettingSlots];
+    Rml::Element *settings_tab_btns[8] = {};
+    Rml::Element *settings_panes[9] = {}; /* 0..7 = tabs 0..7, 8 = search */
+    Rml::Element *settings_pagers[kSettingsTabGroups] = {};
+    Rml::ElementText *settings_pager_lbls[kSettingsTabGroups] = {};
+    std::string settings_pager_cache[kSettingsTabGroups];
+    bool settings_pager_vis[kSettingsTabGroups] = {};
+    std::vector<SettingRowView> tab_settings[kSettingsTabGroups];
+    int tab_offsets[kSettingsTabGroups] = {};
+    bool tab_populated[kSettingsTabGroups] = {};
+    bool tab_slots_inited[kSettingsTabGroups] = {};
+    int active_settings_pane = -1;
+    int active_settings_btn = -1;
+
+    StorageSlotDom storage_slots[kMaxStorageSlots];
+    MapSlotDom map_slots[kMaxVisibleRows];
+    ServerSlotDom server_slots[kMaxVisibleRows];
+    DemoSlotDom demo_slots[kMaxVisibleRows];
+    SaveSlotDom save_slots[kMaxSaveSlots];
+    ModSlotDom mod_slots[kMaxVisibleRows];
+
+    VirtualListController maps_list;
+    VirtualListController servers_list;
+    VirtualListController demos_list;
+
+    int settings_offset = 0;
+    bool settings_has_paging = false;
+    std::string settings_window_label;
+    int maps_visible_count = 0;
+    int demos_visible_count = 0;
+    int mods_visible_count = 0;
+
+    Rml::Context *context = nullptr;
+    Rml::DataModelHandle model_handle;
+    std::unordered_map<std::string, Rml::ElementDocument *> docs;
+    std::unordered_map<std::string, ShellDomSlots> shell_slots;
+    std::unordered_set<std::string> fallback_screens;
+    Rml::ElementDocument *hud_doc = nullptr;
+    std::unique_ptr<RetainedConsoleOsk> con_osk;
+
+    bool initialized = false;
+    bool rml_global_init = false;
+    bool menu_open = false;
+    std::string active_screen;
+    std::vector<std::string> screen_stack;
+
+    int width = 1280;
+    int height = 720;
+    float dpi_scale = 1.0f;
+
+    /* Zero-layout-at-rest & idle prefetch state */
+    bool dirty_layout = true;
+    bool pointer_down = false;
+    bool using_gamepad = false;
+    double last_activity_sec = 0.0;
+    size_t prefetch_cursor = 0;
+    bool fonts_loaded = false;
+    bool defaults_seeded_for_profile = false;
+
+    /* Bound model state (dirty-checked before notifying RmlUi) */
+    std::string profile_key = "q2";
+    std::string profile_title = "Quake II";
+    std::string brand_subtitle = "id Tech 2";
+    std::string theme_family_label = "Industrial";
+    bool has_brand_emblem = false;
+    std::string emblem_src;
+    std::string renderer_label = "OpenGL";
+    std::string version_str = "fnTech2";
+    std::string resolution_label = "1280x720";
+    std::string active_game_dir = "baseq2";
+    std::string preset_key = "balanced";
+    std::string preset_badge = "Balanced";
+    std::string hud_mode_label = "Classic";
+    std::string hero_heading = "Ready to Play";
+    std::string hero_subtitle = "Select a campaign, server, or experience preset.";
+    std::string status_notice = "All changes saved cleanly.";
+    std::string play_cta_label = "Continue / Quick Play";
+    std::string campaigns_title = "Campaigns & Maps";
+    std::string campaigns_title_upper = "CAMPAIGNS & MAPS";
+    std::string mods_empty_hint = "Place compatible mod directories inside your game basedir.";
+    std::string demos_empty_hint = "Record a demo with `record <name>` or place demo files under `demos/`.";
+    std::string mp_nav_label = "Multiplayer & Bots";
+    std::string mp_screen_title = "MULTIPLAYER & BOTS";
+    std::string mp_host_tab_label = "Create Server & Bots";
+    std::string mp_host_heading = "Host Match with Zero-Authoring Recast/Detour Bots";
+    std::string mp_host_subtitle = "Configure match rules and runtime bot count/skill without console commands.";
+    bool in_game = false;
+    bool quit_modal_open = false;
+
+    /* Capability flags bound to RML data model */
+    bool cap_campaigns = true;
+    bool cap_skirmish_primary = false;
+    bool cap_multiplayer = true;
+    bool cap_bots = true;
+    bool cap_saves = true;
+    bool cap_quicksave = true;
+    bool cap_mods = true;
+    bool cap_demos = true;
+    bool cap_player_setup = true;
+    bool cap_player_model_3d = true;
+    bool cap_player_colors_q1 = false;
+    bool cap_player_class_h2 = false;
+    bool cap_player_hand = true;
+    bool cap_player_railcolor = true;
+    bool is_player_3d_screen = false;
+
+    /* Accessibility */
+    bool opaque_backing = false;
+    bool high_contrast = false;
+    bool reduced_motion = false;
+    int text_scale_idx = 0; /* 0=100%, 1=125%, 2=150%, 3=175%, 4=200% */
+
+    /* Contextual prompt bar (shared in shell.rml) */
+    std::string prompt_select = "Enter";
+    std::string prompt_back = "Esc";
+    std::string prompt_tabs = "1-8";
+    std::string prompt_device = "Keyboard / Mouse";
+    std::string prompt_select_label = "Select";
+    std::string prompt_back_label = "Back";
+    bool prompt_tabs_visible = false;
+    bool prompt_console_visible = true;
+    std::string prompt_right = "Input: Keyboard / Mouse  |  UI: Modern RmlUi";
+
+    /* Settings state & transaction */
+    int settings_tab = 0;
+    std::string settings_filter;
+    std::string prev_settings_filter;
+    std::vector<SettingRowView> visible_settings;
+    std::vector<std::string> audio_devices;
+    std::vector<std::string> hrtf_profiles;
+    std::vector<std::pair<int, std::string>> displays;
+    std::string now_playing_label = "No track playing";
+    bool now_playing_paused = false;
+    std::vector<std::pair<int, std::string>> gamepads;
+    std::string gp_status_title = "No Controller Detected";
+    std::string gp_status_meta = "Connect an Xbox, DualSense, Switch Pro, or Steam Deck controller via USB or Bluetooth.";
+    std::string gp_battery_pill = "Disconnected";
+    bool gp_low_battery = false;
+    std::string gp_sticks_label = "L (0.00, 0.00)  |  R (0.00, 0.00)";
+    std::string gp_gyro_label = "Gyro: Unavailable";
+    std::string gp_cal_label = "Calibration: Ready";
+    std::string gp_rumble_label = "Haptics: Idle";
+    std::string gp_dz_l_pct = "15%";
+    std::string gp_dz_r_pct = "15%";
+    std::string gp_out_off = "2dp";
+    std::string gp_out_sz = "88dp";
+    std::string gp_dz_l_off = "39dp";
+    std::string gp_dz_l_sz = "14dp";
+    std::string gp_dz_r_off = "39dp";
+    std::string gp_dz_r_sz = "14dp";
+    std::string gp_dot_lx = "41dp";
+    std::string gp_dot_ly = "41dp";
+    std::string gp_dot_rx = "41dp";
+    std::string gp_dot_ry = "41dp";
+    std::string gp_l_coord = "(+0.00, +0.00)";
+    std::string gp_r_coord = "(+0.00, +0.00)";
+    std::string gp_lt_pct = "0%";
+    std::string gp_rt_pct = "0%";
+    std::string gp_lt_width = "0%";
+    std::string gp_rt_width = "0%";
+    int gp_buttons_mask = 0;
+    bool gp_btn[16] = {};
+    std::string gp_lbl_south = "A";
+    std::string gp_lbl_east = "B";
+    std::string gp_lbl_west = "X";
+    std::string gp_lbl_north = "Y";
+    std::string gp_lbl_lb = "LB";
+    std::string gp_lbl_rb = "RB";
+    std::string gp_lbl_lt = "LT";
+    std::string gp_lbl_rt = "RT";
+    std::string gp_lbl_back = "View";
+    std::string gp_lbl_start = "Menu";
+    std::string gp_gt[16] = {
+        "2dp", "2dp", "2dp", "2dp", "2dp", "2dp", "2dp", "2dp",
+        "2dp", "2dp", "2dp", "2dp", "2dp", "2dp", "2dp", "2dp"
+    };
+    std::string storage_mode_label = "normal";
+    std::string storage_cache_summary = "0 cache file(s) (0 B)";
+    std::vector<StorageRowView> storage_rows;
+    settings_tx_t tx;
+    bool tx_dirty = false;
+    bool tx_awaiting_confirm = false;
+    int tx_countdown = 15;
+
+    /* Campaigns / Maps (virtualized) */
+    int skill_count = 4;
+    std::string skill_label_0 = "Easy";
+    std::string skill_label_1 = "Medium";
+    std::string skill_label_2 = "Hard";
+    std::string skill_label_3 = "Nightmare";
+    int skill_level = 1;
+    std::string skill_label = "Medium";
+    std::string maps_filter;
+    std::string prev_maps_filter;
+    std::vector<MapItem> all_maps;
+    std::vector<size_t> filtered_maps;
+    bool maps_filter_dirty = true;
+    std::vector<MapItem> vis_maps;
+    std::string maps_total_label = "0 maps";
+    std::string maps_window_label = "0 / 0";
+    std::string selected_map_bsp;
+    std::string selected_map_title;
+    std::string selected_map_types;
+    std::string selected_map_levelshot;
+    bool selected_map_has_levelshot = false;
+
+    /* Multiplayer & Bots (virtualized) */
+    int mp_tab = 0;
+    int gametype_count = 4;
+    std::string servers_filter;
+    std::string prev_servers_filter;
+    bool srv_non_empty = false;
+    bool srv_not_full = false;
+    std::string direct_connect_addr = "127.0.0.1:27910";
+    std::vector<ServerItem> all_servers;
+    std::unordered_map<std::string, size_t> server_index_by_addr;
+    std::vector<size_t> filtered_servers;
+    bool servers_filter_dirty = true;
+    std::vector<ServerItem> vis_servers;
+    std::string servers_total_label = "0 servers";
+    std::string servers_window_label = "0 / 0";
+    std::string host_map = "q2dm1";
+    std::string host_map_title;
+    std::string host_map_types;
+    std::string host_map_levelshot;
+    bool host_map_has_levelshot = false;
+    std::string prev_host_map;
+    int host_rules = 0;
+    std::string host_rules_label = "Deathmatch";
+    int host_maxclients = 8;
+    int host_bots = 4;
+    int host_bot_skill = 3;
+    std::string host_bot_skill_label = "Veteran (3)";
+    int host_bot_autofill = 0;
+    std::string host_bot_autofill_label = "Off";
+
+    /* Saves (virtualized) */
+    std::vector<SaveItem> vis_saves;
+    bool save_modal_open = false;
+    std::string save_modal_action;
+    std::string save_modal_slot;
+    std::string save_modal_title;
+    std::string save_modal_body;
+    std::string save_modal_confirm_label = "Confirm";
+
+    /* Demos (virtualized) */
+    std::string demos_filter;
+    std::string prev_demos_filter;
+    std::vector<DemoItem> all_demos;
+    std::vector<size_t> filtered_demos;
+    bool demos_filter_dirty = true;
+    std::vector<DemoItem> vis_demos;
+    std::string demos_total_label = "0 demos";
+    std::string demos_window_label = "0 / 0";
+
+    /* Throttling & HUD value caches */
+    double last_gp_poll_sec = -10.0;
+    int last_hud_slot_count = -1;
+    int last_hud_slot_vals[FNTECH2_UI_MAX_HUD_SLOTS] = {
+        INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN
+    };
+    int last_hud_fps = INT_MIN;
+    int last_hud_inset_dp = -1;
+
+    /* Mods */
+    std::vector<ModItem> vis_mods;
+
+    /* Player Setup (Q2 3D, Q1/QW Shirt & Pants, Hexen II/HW Hero Class) */
+    std::string player_name = "Player";
+    std::string prev_player_name = "Player";
+    std::string player_model = "male";
+    std::string player_skin = "grunt";
+    int player_hand = 0;
+    std::string player_hand_label = "Right";
+    std::string player_rail_color = "blue";
+    int player_q1_shirt = 0;
+    int player_q1_pants = 0;
+    std::string player_q1_shirt_label = "0: Steel";
+    std::string player_q1_pants_label = "0: Steel";
+    std::string player_q1_shirt_hex = "#8a8a8a";
+    std::string player_q1_pants_hex = "#8a8a8a";
+    int player_h2_class_id = 1;
+    std::string player_h2_class_name = "Paladin";
+    std::string player_h2_portrait_src;
+    bool player_h2_has_portrait = false;
+    std::vector<std::string> player_models;
+    std::vector<std::string> player_skins;
+
+    /* Modern HUD declarative 1-5 stat slots */
+    int hud_slot_count = 3;
+    std::string hud_slot_lbl[FNTECH2_UI_MAX_HUD_SLOTS] = { "HEALTH", "ARMOR", "AMMO", "", "" };
+    std::string hud_slot_val[FNTECH2_UI_MAX_HUD_SLOTS] = { "100", "0", "0", "0", "0" };
+    std::string hud_fps_label = "60 FPS";
+    std::string hud_map_label;
+    std::string hud_now_playing;
+    std::string hud_subtitle_line;
+    std::string hud_subtitle_line_1;
+    std::string hud_subtitle_line_2;
+    std::string hud_subtitle_line_3;
+
+    /* Shared helpers (implemented across rml_runtime.cpp and rml_screens.cpp) */
+    template <typename T>
+    void SetBound(T &field, const T &val, const char *var_name)
+    {
+        if (field != val) {
+            field = val;
+            if (model_handle) model_handle.DirtyVariable(var_name);
+            dirty_layout = true;
+        }
+    }
+
+    presets_host_t MakePresetsHost();
+    presets_host_t MakeEffectivePresetsHost();
+    std::string GetCvar(const char *name, const char *fallback = "") const;
+    std::string EffectiveCvar(const char *name, const char *fallback = "") const;
+    void SetCvar(const char *name, const char *val);
+    std::string ActivePromptStyleKey() const;
+    void UpdatePromptGlyphs();
+    void UpdateShellPromptForScreen();
+    void RefreshProfileCapabilitiesAndTheme();
+    void RefreshSkillLabels();
+    void RefreshCoreState();
+    void PlayMenuSound(const char *sound);
+
+    /* Screen controllers & DOM population (rml_screens.cpp) */
+    std::vector<std::pair<std::string, std::string>> ChoicesForSetting(const SettingDef &def, const std::string &cur) const;
+    void RefreshDisplayList();
+    void RefreshAudioStatus();
+    void RefreshGamepadStatus(bool refresh_devices);
+    void ResetAllSlotCaches();
+    void ResetSlotBaselines();
+    void InitPresetChips(Rml::ElementDocument *doc);
+    void InitPresetCards(Rml::ElementDocument *doc);
+    void SyncActivePresetVisuals();
+    void InitSettingSlotGroup(Rml::ElementDocument *doc, size_t group,
+                              const char *host_id, const char *pager_id, const char *pager_lbl_id);
+    bool EnsureSettingSlotGroup(size_t group);
+    void SyncSettingsTabVisibility(bool force_all = false);
+    void InitDocumentSlots(const std::string &screen, Rml::ElementDocument *doc);
+    void SyncStorageSlots();
+    void SyncSettingsGroupSlots(int group);
+    void SyncSettingsSlots();
+    bool SyncMapSlots();
+    bool SyncServerSlots();
+    bool SyncDemoSlots();
+    void SyncSaveSlots();
+    void SyncModSlots();
+    void RefreshStorageInfo();
+    std::string CurrentSettingValue(const SettingDef &def) const;
+    void RebuildSettingsGroup(int group, bool force);
+    void RebuildSettingsRows();
+    void UpdateMapPreviewByBsp(const std::string &bsp, bool for_host);
+    void RebuildMapsWindow();
+    void RebuildServersWindow();
+    void RebuildDemosWindow();
+    void RefreshScreenData(const std::string &screen);
+    void HandleAction(const std::string &act);
+    void ApplyPreset(const std::string &key);
+    void StepSetting(const std::string &key, int dir);
+    void ResetSetting(const std::string &key);
+    void StepPlayer(const std::string &field, int dir);
+
+    /* Core document lifecycle (rml_runtime.cpp) */
+    Rml::ElementDocument *LoadOrGetDocument(const std::string &screen);
+    bool SwitchScreen(const std::string &screen, bool push_history);
+    void RegisterDataModel();
+    void WarmupFontAtlas();
+    void UpdateDpRatio();
+    void RunIdlePrefetch(double now_sec);
+};
+
+} // namespace fntech2::ui

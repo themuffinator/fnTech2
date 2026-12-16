@@ -11,6 +11,7 @@ General Public License, version 2 or (at your option) any later version.
 // system console palettes shared across the engine and launcher.
 
 #include "common/game_icon.h"
+#include "common/game_theme_palette.h"
 
 #include <algorithm>
 #include <cmath>
@@ -71,11 +72,9 @@ struct PaletteColors {
     Color rim;
 };
 
-EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
+EmblemKind EmblemKindForProfileId(fntech2_profile_id_t id)
 {
-    if (!profile)
-        return EmblemKind::App;
-    switch (profile->id) {
+    switch (id) {
     case FNTECH2_PROFILE_Q2:          return EmblemKind::Q2;
     case FNTECH2_PROFILE_Q2_DEMO:     return EmblemKind::Q2Demo;
     case FNTECH2_PROFILE_Q2_TEST:     return EmblemKind::Q2Test;
@@ -102,172 +101,15 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     }
 }
 
-PaletteColors GetPalette(EmblemKind kind)
+PaletteColors GetPalette(fntech2_profile_id_t id)
 {
+    const fntech2_theme_palette_t *src = Com_GameTheme_PaletteById(id);
     PaletteColors p{};
-    switch (kind) {
-    case EmblemKind::App:
-        p.bgTop   = { 0.14f, 0.16f, 0.21f, 1.0f };
-        p.bgBot   = { 0.08f, 0.09f, 0.13f, 1.0f };
-        p.accent  = { 0.94f, 0.56f, 0.13f, 1.0f };
-        p.accent2 = { 1.00f, 0.78f, 0.36f, 1.0f };
-        p.rim     = { 0.94f, 0.56f, 0.13f, 0.45f };
-        break;
-    case EmblemKind::Q2:
-        p.bgTop   = { 0.24f, 0.16f, 0.09f, 1.0f };
-        p.bgBot   = { 0.10f, 0.07f, 0.05f, 1.0f };
-        p.accent  = { 0.93f, 0.58f, 0.16f, 1.0f };
-        p.accent2 = { 0.98f, 0.79f, 0.40f, 1.0f };
-        p.rim     = { 0.93f, 0.58f, 0.16f, 0.50f };
-        break;
-    case EmblemKind::Q2Demo:
-        p.bgTop   = { 0.20f, 0.17f, 0.12f, 1.0f };
-        p.bgBot   = { 0.09f, 0.08f, 0.06f, 1.0f };
-        p.accent  = { 0.85f, 0.65f, 0.28f, 1.0f };
-        p.accent2 = { 0.95f, 0.83f, 0.52f, 1.0f };
-        p.rim     = { 0.85f, 0.65f, 0.28f, 0.45f };
-        break;
-    case EmblemKind::Q2Test:
-        p.bgTop   = { 0.14f, 0.19f, 0.16f, 1.0f };
-        p.bgBot   = { 0.07f, 0.10f, 0.09f, 1.0f };
-        p.accent  = { 0.46f, 0.84f, 0.56f, 1.0f };
-        p.accent2 = { 0.76f, 0.95f, 0.80f, 1.0f };
-        p.rim     = { 0.46f, 0.84f, 0.56f, 0.45f };
-        break;
-    case EmblemKind::Q2RE:
-        p.bgTop   = { 0.12f, 0.17f, 0.24f, 1.0f };
-        p.bgBot   = { 0.06f, 0.08f, 0.12f, 1.0f };
-        p.accent  = { 0.96f, 0.66f, 0.18f, 1.0f };
-        p.accent2 = { 0.36f, 0.78f, 0.98f, 1.0f };
-        p.rim     = { 0.36f, 0.78f, 0.98f, 0.55f };
-        break;
-    case EmblemKind::GravityBone:
-        p.bgTop   = { 0.12f, 0.17f, 0.28f, 1.0f };
-        p.bgBot   = { 0.07f, 0.09f, 0.16f, 1.0f };
-        p.accent  = { 0.94f, 0.36f, 0.24f, 1.0f };
-        p.accent2 = { 0.96f, 0.86f, 0.62f, 1.0f };
-        p.rim     = { 0.94f, 0.36f, 0.24f, 0.55f };
-        break;
-    case EmblemKind::TFOL:
-        p.bgTop   = { 0.24f, 0.11f, 0.16f, 1.0f };
-        p.bgBot   = { 0.10f, 0.06f, 0.11f, 1.0f };
-        p.accent  = { 0.96f, 0.72f, 0.26f, 1.0f };
-        p.accent2 = { 0.96f, 0.42f, 0.48f, 1.0f };
-        p.rim     = { 0.96f, 0.72f, 0.26f, 0.55f };
-        break;
-    case EmblemKind::AQtion:
-        p.bgTop   = { 0.16f, 0.14f, 0.16f, 1.0f };
-        p.bgBot   = { 0.06f, 0.06f, 0.08f, 1.0f };
-        p.accent  = { 0.90f, 0.20f, 0.18f, 1.0f };
-        p.accent2 = { 0.86f, 0.90f, 0.94f, 1.0f };
-        p.rim     = { 0.90f, 0.20f, 0.18f, 0.58f };
-        break;
-    case EmblemKind::DDay:
-        p.bgTop   = { 0.18f, 0.22f, 0.13f, 1.0f };
-        p.bgBot   = { 0.08f, 0.10f, 0.06f, 1.0f };
-        p.accent  = { 0.93f, 0.91f, 0.82f, 1.0f };
-        p.accent2 = { 0.84f, 0.70f, 0.34f, 1.0f };
-        p.rim     = { 0.84f, 0.70f, 0.34f, 0.55f };
-        break;
-    case EmblemKind::Paintball2:
-        p.bgTop   = { 0.10f, 0.16f, 0.26f, 1.0f };
-        p.bgBot   = { 0.05f, 0.07f, 0.13f, 1.0f };
-        p.accent  = { 0.18f, 0.82f, 0.98f, 1.0f };
-        p.accent2 = { 0.98f, 0.78f, 0.16f, 1.0f };
-        p.rim     = { 0.18f, 0.82f, 0.98f, 0.58f };
-        break;
-    case EmblemKind::Kingpin:
-        p.bgTop   = { 0.22f, 0.08f, 0.09f, 1.0f };
-        p.bgBot   = { 0.07f, 0.04f, 0.05f, 1.0f };
-        p.accent  = { 0.92f, 0.20f, 0.18f, 1.0f };
-        p.accent2 = { 0.96f, 0.76f, 0.28f, 1.0f };
-        p.rim     = { 0.96f, 0.76f, 0.28f, 0.62f };
-        break;
-    case EmblemKind::SiN:
-        p.bgTop   = { 0.24f, 0.08f, 0.08f, 1.0f };
-        p.bgBot   = { 0.09f, 0.04f, 0.06f, 1.0f };
-        p.accent  = { 0.95f, 0.22f, 0.18f, 1.0f };
-        p.accent2 = { 0.98f, 0.78f, 0.26f, 1.0f };
-        p.rim     = { 0.95f, 0.22f, 0.18f, 0.58f };
-        break;
-    case EmblemKind::Heretic2:
-        p.bgTop   = { 0.09f, 0.20f, 0.15f, 1.0f };
-        p.bgBot   = { 0.04f, 0.08f, 0.07f, 1.0f };
-        p.accent  = { 0.24f, 0.86f, 0.48f, 1.0f };
-        p.accent2 = { 0.92f, 0.76f, 0.34f, 1.0f };
-        p.rim     = { 0.92f, 0.76f, 0.34f, 0.58f };
-        break;
-    case EmblemKind::Daikatana:
-        p.bgTop   = { 0.07f, 0.19f, 0.14f, 1.0f };
-        p.bgBot   = { 0.03f, 0.07f, 0.06f, 1.0f };
-        p.accent  = { 0.22f, 0.88f, 0.46f, 1.0f };
-        p.accent2 = { 0.95f, 0.82f, 0.34f, 1.0f };
-        p.rim     = { 0.22f, 0.88f, 0.46f, 0.58f };
-        break;
-    case EmblemKind::Anachronox:
-        p.bgTop   = { 0.08f, 0.13f, 0.24f, 1.0f };
-        p.bgBot   = { 0.04f, 0.05f, 0.12f, 1.0f };
-        p.accent  = { 0.16f, 0.84f, 0.92f, 1.0f };
-        p.accent2 = { 0.98f, 0.72f, 0.22f, 1.0f };
-        p.rim     = { 0.16f, 0.84f, 0.92f, 0.60f };
-        break;
-    case EmblemKind::UfoAI:
-        p.bgTop   = { 0.06f, 0.16f, 0.19f, 1.0f };
-        p.bgBot   = { 0.03f, 0.07f, 0.10f, 1.0f };
-        p.accent  = { 0.22f, 0.90f, 0.54f, 1.0f };
-        p.accent2 = { 0.68f, 0.96f, 0.88f, 1.0f };
-        p.rim     = { 0.22f, 0.90f, 0.54f, 0.58f };
-        break;
-    case EmblemKind::Q1:
-        p.bgTop   = { 0.26f, 0.16f, 0.10f, 1.0f };
-        p.bgBot   = { 0.09f, 0.05f, 0.03f, 1.0f };
-        p.accent  = { 0.76f, 0.45f, 0.20f, 1.0f };
-        p.accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
-        p.rim     = { 0.82f, 0.52f, 0.24f, 0.56f };
-        break;
-    case EmblemKind::Q1RE:
-        p.bgTop   = { 0.16f, 0.18f, 0.24f, 1.0f };
-        p.bgBot   = { 0.07f, 0.08f, 0.11f, 1.0f };
-        p.accent  = { 0.86f, 0.55f, 0.22f, 1.0f };
-        p.accent2 = { 0.96f, 0.82f, 0.48f, 1.0f };
-        p.rim     = { 0.52f, 0.78f, 0.96f, 0.58f };
-        break;
-    case EmblemKind::QW:
-        p.bgTop   = { 0.10f, 0.16f, 0.26f, 1.0f };
-        p.bgBot   = { 0.04f, 0.07f, 0.13f, 1.0f };
-        p.accent  = { 0.28f, 0.72f, 0.96f, 1.0f };
-        p.accent2 = { 0.96f, 0.66f, 0.22f, 1.0f };
-        p.rim     = { 0.28f, 0.72f, 0.96f, 0.62f };
-        break;
-    case EmblemKind::SoF:
-        p.bgTop   = { 0.17f, 0.19f, 0.15f, 1.0f };
-        p.bgBot   = { 0.07f, 0.08f, 0.07f, 1.0f };
-        p.accent  = { 0.86f, 0.22f, 0.16f, 1.0f };
-        p.accent2 = { 0.86f, 0.76f, 0.44f, 1.0f };
-        p.rim     = { 0.86f, 0.22f, 0.16f, 0.58f };
-        break;
-    case EmblemKind::Hexen2:
-        p.bgTop   = { 0.24f, 0.09f, 0.10f, 1.0f };
-        p.bgBot   = { 0.09f, 0.04f, 0.05f, 1.0f };
-        p.accent  = { 0.86f, 0.68f, 0.22f, 1.0f };
-        p.accent2 = { 0.98f, 0.88f, 0.52f, 1.0f };
-        p.rim     = { 0.86f, 0.24f, 0.22f, 0.60f };
-        break;
-    case EmblemKind::HexenWorld:
-        p.bgTop   = { 0.14f, 0.08f, 0.24f, 1.0f };
-        p.bgBot   = { 0.06f, 0.03f, 0.11f, 1.0f };
-        p.accent  = { 0.86f, 0.28f, 0.22f, 1.0f };
-        p.accent2 = { 0.98f, 0.84f, 0.42f, 1.0f };
-        p.rim     = { 0.72f, 0.36f, 0.94f, 0.62f };
-        break;
-    case EmblemKind::Kmq2:
-        p.bgTop   = { 0.10f, 0.16f, 0.24f, 1.0f };
-        p.bgBot   = { 0.05f, 0.08f, 0.14f, 1.0f };
-        p.accent  = { 0.96f, 0.58f, 0.16f, 1.0f };
-        p.accent2 = { 0.42f, 0.80f, 0.98f, 1.0f };
-        p.rim     = { 0.96f, 0.58f, 0.16f, 0.58f };
-        break;
-    }
+    p.bgTop   = { src->bg_top[0],  src->bg_top[1],  src->bg_top[2],  src->bg_top[3] };
+    p.bgBot   = { src->bg_bot[0],  src->bg_bot[1],  src->bg_bot[2],  src->bg_bot[3] };
+    p.accent  = { src->accent[0],  src->accent[1],  src->accent[2],  src->accent[3] };
+    p.accent2 = { src->accent2[0], src->accent2[1], src->accent2[2], src->accent2[3] };
+    p.rim     = { src->rim[0],     src->rim[1],     src->rim[2],     src->rim[3] };
     return p;
 }
 
@@ -659,9 +501,10 @@ Color SampleEmblem(EmblemKind kind, const PaletteColors &pal, float u, float v, 
     return out;
 }
 
-void RenderProceduralRGBA(EmblemKind kind, int size, uint8_t *out_rgba)
+void RenderProceduralRGBA(fntech2_profile_id_t id, int size, uint8_t *out_rgba)
 {
-    const PaletteColors pal = GetPalette(kind);
+    const EmblemKind kind = EmblemKindForProfileId(id);
+    const PaletteColors pal = GetPalette(id);
     const float aa = 2.4f / static_cast<float>(size);
     const float invSize = 1.0f / static_cast<float>(size);
     for (int y = 0; y < size; ++y) {
@@ -940,7 +783,7 @@ fntech2_game_icon_source_t Com_GameIcon_RenderRGBA(const fntech2_game_profile_t 
         return FNTECH2_ICON_SRC_NONE;
 
     if (mode <= FNTECH2_ICON_MODE_ENGINE || !profile) {
-        RenderProceduralRGBA(EmblemKind::App, size, out_rgba);
+        RenderProceduralRGBA(FNTECH2_PROFILE_INVALID, size, out_rgba);
         return FNTECH2_ICON_SRC_ENGINE;
     }
 
@@ -953,7 +796,7 @@ fntech2_game_icon_source_t Com_GameIcon_RenderRGBA(const fntech2_game_profile_t 
     (void)install_dir;
 #endif
 
-    RenderProceduralRGBA(EmblemKindForProfile(profile), size, out_rgba);
+    RenderProceduralRGBA(profile->id, size, out_rgba);
     return FNTECH2_ICON_SRC_BUILTIN;
 }
 
@@ -963,7 +806,7 @@ void Com_GameIcon_GetProfileTheme(const fntech2_game_profile_t *profile,
     if (!out_theme)
         return;
 
-    const PaletteColors pal = GetPalette(EmblemKindForProfile(profile));
+    const PaletteColors pal = GetPalette(profile ? profile->id : FNTECH2_PROFILE_INVALID);
     out_theme->bg_rgb[0]      = ToByte(pal.bgBot.r);
     out_theme->bg_rgb[1]      = ToByte(pal.bgBot.g);
     out_theme->bg_rgb[2]      = ToByte(pal.bgBot.b);

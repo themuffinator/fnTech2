@@ -1,11 +1,9 @@
 <rml>
 <head>
     <title>Mods &amp; Content</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
@@ -27,18 +25,9 @@
             <div id="mods-slot-host" class="slot-list"></div>
             <div class="card" data-class-hidden="mods_visible_count != 0">
                 <div class="card-title">No additional mods discovered</div>
-                <div class="card-meta">Install official mission packs (xatrix, rogue, ctf, hipnotic), commercial expansions (zaero, juggernaut/jugfull), or community mods inside your basedir.</div>
+                <div class="card-meta">{{mods_empty_hint}}</div>
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Activate Mod</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>Base: {{profile_key}}  |  Active: {{active_game_dir}}</div>
-    </div>
-</div>
 </body>
 </rml>

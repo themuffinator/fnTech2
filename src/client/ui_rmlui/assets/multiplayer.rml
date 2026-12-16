@@ -1,20 +1,18 @@
 <rml>
 <head>
-    <title>Multiplayer &amp; Bots</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <title>Multiplayer</title>
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">MULTIPLAYER &amp; BOTS</div>
+                <div class="screen-title">{{mp_screen_title}}</div>
                 <div class="pill pill-accent">{{servers_total_label}}</div>
             </div>
             <div class="toolbar">
                 <div class="chip" data-class-active="mp_tab == 0" data-event-click="set_mp_tab(0)">Server Browser</div>
-                <div class="chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">Create Server &amp; Bots</div>
+                <div class="chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">{{mp_host_tab_label}}</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -46,13 +44,13 @@
         <!-- TAB 1: CREATE SERVER & BOTS -->
         <div class="content-pane" data-class-hidden="mp_tab != 1">
             <div class="card">
-                <div class="card-title">Host Match with Zero-Authoring Recast/Detour Bots</div>
-                <div class="card-meta">Configure match rules and runtime bot count/skill without console commands.</div>
+                <div class="card-title">{{mp_host_heading}}</div>
+                <div class="card-meta">{{mp_host_subtitle}}</div>
                 <div class="settings-list">
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="gametype_count > 1">
                         <div class="setting-info">
                             <div class="setting-label">Rules</div>
-                            <div class="setting-desc">Match gametype (DM, TDM, CTF, or Co-op)</div>
+                            <div class="setting-desc">Match gametype supported by {{profile_title}}</div>
                         </div>
                         <div class="setting-controls">
                             <div class="btn btn-sm" data-event-click="step_host('rules', -1)">-</div>
@@ -72,7 +70,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <div class="setting-label">Max Players</div>
-                            <div class="setting-desc">Total client slots (humans + bots)</div>
+                            <div class="setting-desc">Total client slots for the match</div>
                         </div>
                         <div class="setting-controls">
                             <div class="btn btn-sm" data-event-click="step_host('maxclients', -2)">-</div>
@@ -80,7 +78,7 @@
                             <div class="btn btn-sm" data-event-click="step_host('maxclients', 2)">+</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="cap_bots">
                         <div class="setting-info">
                             <div class="setting-label">Bot Count</div>
                             <div class="setting-desc">Number of Recast/Detour bots added on map start</div>
@@ -91,7 +89,7 @@
                             <div class="btn btn-sm" data-event-click="step_host('bots', 1)">+</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="cap_bots">
                         <div class="setting-info">
                             <div class="setting-label">Bot Skill</div>
                             <div class="setting-desc">Skill tier (1 Novice .. 5 Nightmare)</div>
@@ -102,7 +100,7 @@
                             <div class="btn btn-sm" data-event-click="step_host('bot_skill', 1)">+</div>
                         </div>
                     </div>
-                    <div class="setting-row">
+                    <div class="setting-row" data-if="cap_bots">
                         <div class="setting-info">
                             <div class="setting-label">Bot Auto-Fill</div>
                             <div class="setting-desc">Minimum active players kept filled by bots (bot_minClients)</div>
@@ -125,14 +123,5 @@
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Join / Host</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>Profile: {{profile_key}}  |  {{status_notice}}</div>
-    </div>
-</div>
 </body>
 </rml>

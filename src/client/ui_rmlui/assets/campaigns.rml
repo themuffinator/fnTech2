@@ -1,15 +1,13 @@
 <rml>
 <head>
     <title>Campaigns &amp; Maps</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">CAMPAIGNS &amp; MAPS</div>
+                <div class="screen-title">{{campaigns_title_upper}}</div>
                 <div class="pill pill-accent">{{profile_title}}</div>
                 <div class="pill">{{maps_total_label}}</div>
             </div>
@@ -21,14 +19,19 @@
 
         <div class="split-main">
             <div class="tab-rail">
-                <div class="section-label">DIFFICULTY</div>
-                <div class="tab-btn" data-class-active="skill_level == 0" data-event-click="set_skill(0)"><span>Easy</span><span>0</span></div>
-                <div class="tab-btn" data-class-active="skill_level == 1" data-event-click="set_skill(1)"><span>Medium</span><span>1</span></div>
-                <div class="tab-btn" data-class-active="skill_level == 2" data-event-click="set_skill(2)"><span>Hard</span><span>2</span></div>
-                <div class="tab-btn" data-class-active="skill_level == 3" data-event-click="set_skill(3)"><span>Nightmare</span><span>3</span></div>
+                <div class="section-label" data-if="cap_player_class_h2">HERO CLASS</div>
+                <div class="tab-btn" data-if="cap_player_class_h2" data-event-click="step_player('h2_class', 1)">
+                    <span>{{player_h2_class_name}}</span><span>&gt;</span>
+                </div>
+                <div class="section-label" data-if="skill_count > 0">DIFFICULTY</div>
+                <div class="tab-btn" data-if="skill_count >= 1" data-class-active="skill_level == 0" data-event-click="set_skill(0)"><span>{{skill_label_0}}</span><span>0</span></div>
+                <div class="tab-btn" data-if="skill_count >= 2" data-class-active="skill_level == 1" data-event-click="set_skill(1)"><span>{{skill_label_1}}</span><span>1</span></div>
+                <div class="tab-btn" data-if="skill_count >= 3" data-class-active="skill_level == 2" data-event-click="set_skill(2)"><span>{{skill_label_2}}</span><span>2</span></div>
+                <div class="tab-btn" data-if="skill_count >= 4" data-class-active="skill_level == 3" data-event-click="set_skill(3)"><span>{{skill_label_3}}</span><span>3</span></div>
                 <div class="section-label">SCROLL</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('maps', -8)">Page Up</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('maps', 8)">Page Down</div>
+                <div id="maps-window-lbl" class="subtitle">0 / 0</div>
                 <div class="levelshot-card" data-class-hidden="selected_map_bsp == ''">
                     <img class="levelshot-img" data-class-hidden="!selected_map_has_levelshot" data-attr-src="selected_map_levelshot" />
                     <div class="levelshot-empty" data-class-hidden="selected_map_has_levelshot">NO LEVELSHOT</div>
@@ -52,14 +55,5 @@
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Start Map</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div>Skill: {{skill_label}}  |  <span id="maps-window-lbl">0 / 0</span></div>
-    </div>
-</div>
 </body>
 </rml>

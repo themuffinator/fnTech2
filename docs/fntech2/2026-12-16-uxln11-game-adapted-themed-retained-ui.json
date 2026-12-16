@@ -1,0 +1,97 @@
+{
+  "record": "2026-12-16-uxln11-game-adapted-themed-retained-ui",
+  "schema": "fntech2.evidence.v1",
+  "date": "2026-12-16",
+  "gate": "UXLN-11",
+  "status": "closed",
+  "commit_base": "ccb15203",
+  "profiles_covered": 22,
+  "visual_families": [
+    "industrial",
+    "gothic",
+    "noir_cyber",
+    "tactical",
+    "arcade_indie",
+    "engine"
+  ],
+  "wcag_min_contrast_verified": 4.5,
+  "unit_tests": {
+    "windows_x64": [
+      "presets_tests",
+      "core_features_tests",
+      "launcher_core_tests",
+      "game_profile_tests",
+      "rmlui_core_tests"
+    ],
+    "windows_x86_werror": [
+      "presets_tests",
+      "core_features_tests",
+      "launcher_core_tests",
+      "game_profile_tests",
+      "rmlui_core_tests"
+    ],
+    "linux_x64_wsl2": [
+      "presets_tests",
+      "core_features_tests",
+      "game_profile_tests",
+      "rmlui_core_tests"
+    ],
+    "pytest": {
+      "passed": 10,
+      "failed": 0
+    }
+  },
+  "rmlui_bench": {
+    "windows_x64": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 7.937,
+      "max_warm_open_ms": 0.321,
+      "max_rest_p50_ms": 0.0630,
+      "max_rest_p95_ms": 0.0671,
+      "max_active_p50_ms": 0.3306,
+      "max_active_p95_ms": 0.6569,
+      "max_rest_layout_passes": 0,
+      "max_coalesced_draws": 19,
+      "max_vertices": 6872,
+      "budgets_ok": true
+    },
+    "windows_x86_werror": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 9.814,
+      "max_warm_open_ms": 0.318,
+      "max_rest_p50_ms": 0.0669,
+      "max_rest_p95_ms": 0.4100,
+      "max_active_p50_ms": 0.3348,
+      "max_active_p95_ms": 0.7111,
+      "max_rest_layout_passes": 0,
+      "max_coalesced_draws": 19,
+      "max_vertices": 6872,
+      "budgets_ok": true
+    },
+    "linux_x64_wsl2": {
+      "screens_measured": 32,
+      "max_cold_open_ms": 3.536,
+      "max_warm_open_ms": 0.199,
+      "max_rest_p50_ms": 0.0419,
+      "max_rest_p95_ms": 0.0489,
+      "max_active_p50_ms": 0.1989,
+      "max_active_p95_ms": 0.3096,
+      "max_rest_layout_passes": 0,
+      "max_coalesced_draws": 19,
+      "max_vertices": 6872,
+      "budgets_ok": true
+    }
+  },
+  "live_captures": {
+    "classic_zero_cost": { "backend": "classic", "initialized": false, "exit_code": 0, "result": "pass" },
+    "q2re_title_vk": { "arch": "win64", "profile": "q2re", "renderer": "vulkan", "theme": "industrial", "bytes": 78383 },
+    "q2re_settings_vk": { "arch": "win64", "profile": "q2re", "renderer": "vulkan", "theme": "industrial", "bytes": 100736 },
+    "theme_noir_cyber_vk": { "arch": "win64", "profile": "q2re", "renderer": "vulkan", "theme": "noir_cyber", "bytes": 78117 },
+    "theme_tactical_gl": { "arch": "win64", "profile": "q2re", "renderer": "opengl", "theme": "tactical", "bytes": 74896 },
+    "theme_high_contrast_gl": { "arch": "win64", "profile": "q2re", "renderer": "opengl", "media_theme": "high-contrast", "bytes": 75103 },
+    "q1_title_vk": { "arch": "win64", "profile": "q1", "renderer": "vulkan", "theme": "gothic", "bytes": 71952 },
+    "q1_player_vk": { "arch": "win64", "profile": "q1", "renderer": "vulkan", "theme": "gothic", "widget": "q1_shirt_pants_colors", "bytes": 32466 },
+    "heretic2_title_gl": { "arch": "win32", "profile": "heretic2", "renderer": "opengl", "theme": "gothic_emerald", "bytes": 72487 },
+    "paintball2_title_gl": { "arch": "win32", "profile": "paintball2", "renderer": "opengl", "theme": "arcade_indie", "bytes": 77514 }
+  }
+}

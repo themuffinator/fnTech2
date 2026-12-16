@@ -61,6 +61,7 @@ public:
     void Shutdown();
     void Resize(int width, int height, float dp_ratio);
     void SyncFromCvars();
+    void ReloadTheme();
     void OnMenuClosed();
 
     /* Per-frame evaluation of OSK ownership & animations */

@@ -19,17 +19,25 @@
             <div class="hud-sub-line" data-if="hud_subtitle_line_3 != ''">{{hud_subtitle_line_3}}</div>
         </div>
         <div class="hud-bottom">
-            <div class="hud-stat">
-                <div class="hud-stat-val">{{hud_health}}</div>
-                <div class="hud-stat-lbl">HEALTH</div>
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 1">
+                <div class="hud-stat-val">{{hud_slot_val_0}}</div>
+                <div class="hud-stat-lbl">{{hud_slot_lbl_0}}</div>
             </div>
-            <div class="hud-stat" data-if="hud_mode_label != 'Minimal'">
-                <div class="hud-stat-val">{{hud_armor}}</div>
-                <div class="hud-stat-lbl">ARMOR</div>
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 2 || (hud_mode_label == 'Minimal' && hud_slot_count > 2)">
+                <div class="hud-stat-val">{{hud_slot_val_1}}</div>
+                <div class="hud-stat-lbl">{{hud_slot_lbl_1}}</div>
             </div>
-            <div class="hud-stat">
-                <div class="hud-stat-val">{{hud_ammo}}</div>
-                <div class="hud-stat-lbl">AMMO</div>
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 3">
+                <div class="hud-stat-val">{{hud_slot_val_2}}</div>
+                <div class="hud-stat-lbl">{{hud_slot_lbl_2}}</div>
+            </div>
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 4 || hud_mode_label == 'Minimal'">
+                <div class="hud-stat-val">{{hud_slot_val_3}}</div>
+                <div class="hud-stat-lbl">{{hud_slot_lbl_3}}</div>
+            </div>
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 5 || hud_mode_label == 'Minimal'">
+                <div class="hud-stat-val">{{hud_slot_val_4}}</div>
+                <div class="hud-stat-lbl">{{hud_slot_lbl_4}}</div>
             </div>
         </div>
     </div>

@@ -1,11 +1,9 @@
 <rml>
 <head>
     <title>Demos</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
@@ -27,7 +25,7 @@
             <div id="demos-slot-host" class="slot-list"></div>
             <div class="card" data-class-hidden="demos_visible_count != 0">
                 <div class="card-title">No demos found</div>
-                <div class="card-meta">Record a demo with `record &lt;name&gt;` or place `.dm2`/`.dem` files under `demos/`.</div>
+                <div class="card-meta">{{demos_empty_hint}}</div>
             </div>
             <div class="toolbar">
                 <div class="btn btn-sm" data-event-click="scroll_list('demos', -10)">Page Up</div>
@@ -36,14 +34,5 @@
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Play Demo</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
-        </div>
-        <div id="demos-window-lbl2">0 / 0</div>
-    </div>
-</div>
 </body>
 </rml>

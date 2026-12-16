@@ -113,6 +113,9 @@ struct HudSnapshot {
     int health = 100;
     int armor = 0;
     int ammo = 0;
+    int slot_count = 0;
+    std::string slot_labels[5];
+    int slot_values[5] = {};
     int fps = 60;
     std::string map_label;
     std::string now_playing;
@@ -242,6 +245,8 @@ struct HostCallbacks {
     std::function<std::string()> get_clipboard;
     std::function<void(const std::string &)> set_clipboard;
     std::function<bool(const std::string &vpath, std::string &out)> load_vfs_file;
+    std::function<bool(const std::string &vpath)> vfs_file_exists;
+    std::function<bool(experience_preset_t &out_preset)> run_preset_autodetect;
     std::function<void()> on_close_menu;
     std::function<void()> on_switch_classic;
     std::function<void(const std::string &sound)> play_sound;
@@ -357,9 +362,17 @@ public:
     void MarkDirty();
     void RefreshDisplays();
     void StepSettingForTest(const std::string &key, int dir);
+    void TriggerActionForTest(const std::string &action);
+    void StepPlayerForTest(const std::string &field, int dir);
     void ApplyDisplayTxForTest();
     void RevertDisplayTxForTest();
     std::vector<SettingRowView> SettingsRowsForTabForTest(int tab) const;
+    std::string ActiveThemeFamilyForTest() const;
+    std::string ActiveThemeRcssForTest() const;
+    bool HasCapForTest(uint64_t cap_bit) const;
+    int HudSlotCountForTest() const;
+    std::string HudSlotLabelForTest(int idx) const;
+    std::string HudSlotValueForTest(int idx) const;
 
     /* Telemetry & diagnostics */
     const PerfStats &Stats() const;

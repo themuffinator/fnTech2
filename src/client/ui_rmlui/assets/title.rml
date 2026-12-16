@@ -1,16 +1,18 @@
 <rml>
 <head>
     <title>fnTech2</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/template" href="shell.rml" />
 </head>
-<body data-model="ui">
-<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<body template="menu_shell">
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="brand-title">FNTECH2</div>
-                <div class="pill pill-accent">{{profile_title}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="brand-title-block">
+                    <div class="brand-engine-tag">FNTECH2  |  {{theme_family_label}}</div>
+                    <div class="brand-title">{{profile_title}}</div>
+                </div>
+                <div class="pill pill-accent">{{profile_key}}</div>
                 <div class="pill">{{renderer_label}}</div>
                 <div class="pill pill-ok">{{preset_badge}}</div>
             </div>
@@ -25,24 +27,27 @@
                     <span>Resume Game</span><span>PLAY</span>
                 </div>
                 <div class="nav-btn btn-primary" data-if="!in_game" data-event-click="action('continue')">
-                    <span>Continue / Quick Play</span><span>PLAY</span>
+                    <span>{{play_cta_label}}</span><span>PLAY</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('campaigns')">
-                    <span>Campaigns &amp; Maps</span><span>&gt;</span>
+                <div class="nav-btn" data-if="cap_multiplayer && cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
+                    <span>{{mp_nav_label}}</span><span>&gt;</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('multiplayer')">
-                    <span>Multiplayer &amp; Bots</span><span>&gt;</span>
+                <div class="nav-btn" data-if="cap_campaigns" data-event-click="open_screen('campaigns')">
+                    <span>{{campaigns_title}}</span><span>&gt;</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('saves')">
+                <div class="nav-btn" data-if="cap_multiplayer && !cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
+                    <span>{{mp_nav_label}}</span><span>&gt;</span>
+                </div>
+                <div class="nav-btn" data-if="cap_saves" data-event-click="open_screen('saves')">
                     <span>Save &amp; Load Game</span><span>&gt;</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('mods')">
+                <div class="nav-btn" data-if="cap_mods" data-event-click="open_screen('mods')">
                     <span>Mods &amp; Content</span><span>&gt;</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('demos')">
+                <div class="nav-btn" data-if="cap_demos" data-event-click="open_screen('demos')">
                     <span>Demos &amp; Replays</span><span>&gt;</span>
                 </div>
-                <div class="nav-btn" data-event-click="open_screen('player')">
+                <div class="nav-btn" data-if="cap_player_setup" data-event-click="open_screen('player')">
                     <span>Player Setup</span><span>&gt;</span>
                 </div>
                 <div class="nav-btn" data-event-click="open_screen('settings')">
@@ -56,7 +61,7 @@
                     <span>Disconnect to Title</span><span>MENU</span>
                 </div>
                 <div class="nav-btn btn-danger" data-event-click="action('prompt_quit')">
-                    <span>Quit fnTech2</span><span>EXIT</span>
+                    <span>Quit {{profile_title}}</span><span>EXIT</span>
                 </div>
             </div>
 
@@ -66,8 +71,8 @@
                     <div class="card-meta">{{hero_subtitle}}</div>
                     <div class="toolbar">
                         <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('resume')">Resume Session</div>
-                        <div class="btn btn-primary btn-sm" data-if="!in_game" data-event-click="action('continue')">Launch</div>
-                        <div class="btn btn-sm" data-if="in_game" data-event-click="action('quicksave')">Quick Save</div>
+                        <div class="btn btn-primary btn-sm" data-if="!in_game" data-event-click="action('continue')">{{play_cta_label}}</div>
+                        <div class="btn btn-sm" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">Quick Save</div>
                         <div class="btn btn-sm" data-event-click="open_screen('settings')">Configure</div>
                     </div>
                 </div>
@@ -75,27 +80,12 @@
                 <div class="card">
                     <div class="card-title">Quick Experience Preset (Vanilla to Modern)</div>
                     <div class="card-meta">One-click experience profiles spanning 1996-1998 purist presentation through modern remastered rendering.</div>
-                    <div class="toolbar">
-                        <div class="chip" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">Vanilla / Purist</div>
-                        <div class="chip" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">Retro CRT</div>
-                        <div class="chip" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">Software (1997)</div>
-                        <div class="chip" data-class-active="preset_key == 'verite'" data-event-click="apply_preset('verite')">Verite</div>
-                        <div class="chip" data-class-active="preset_key == 'mystique'" data-event-click="apply_preset('mystique')">Mystique</div>
-                        <div class="chip" data-class-active="preset_key == 'powervr'" data-event-click="apply_preset('powervr')">PowerVR</div>
-                        <div class="chip" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">3dfx Voodoo2</div>
-                        <div class="chip" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">PSX</div>
-                        <div class="chip" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">N64</div>
-                        <div class="chip" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">Low Power</div>
-                        <div class="chip" data-class-active="preset_key == 'competitive'" data-event-click="apply_preset('competitive')">Competitive</div>
-                        <div class="chip" data-class-active="preset_key == 'balanced'" data-event-click="apply_preset('balanced')">Balanced</div>
-                        <div class="chip" data-class-active="preset_key == 'quality'" data-event-click="apply_preset('quality')">Quality</div>
-                        <div class="chip" data-class-active="preset_key == 'ultra'" data-event-click="apply_preset('ultra')">Ultra</div>
-                    </div>
+                    <div id="title-preset-chips" class="toolbar"></div>
                 </div>
 
                 <div class="card">
                     <div class="card-title">Active Runtime Profile</div>
-                    <div class="card-meta">Profile: {{profile_key}} ({{profile_title}})  |  Renderer: {{renderer_label}}  |  Resolution: {{resolution_label}}  |  HUD: {{hud_mode_label}}</div>
+                    <div class="card-meta">{{brand_subtitle}}  |  Renderer: {{renderer_label}}  |  Resolution: {{resolution_label}}  |  HUD: {{hud_mode_label}}</div>
                     <div class="card-meta">{{status_notice}}</div>
                 </div>
             </div>
@@ -104,23 +94,13 @@
 
     <div class="modal-scrim" data-if="quit_modal_open">
         <div class="modal-box">
-            <div class="card-title">Quit fnTech2?</div>
-            <div class="card-meta">Unsaved single-player progress in the current map will be lost.</div>
+            <div class="card-title">Quit {{profile_title}}?</div>
+            <div class="card-meta">Unsaved single-player progress in the current session will be lost.</div>
             <div class="modal-actions">
                 <div class="btn btn-sm" data-event-click="action('cancel_quit')">Cancel</div>
                 <div class="btn btn-danger btn-sm" data-event-click="action('confirm_quit')">Quit to Desktop</div>
             </div>
         </div>
     </div>
-
-    <div class="prompt-bar">
-        <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Select</span></div>
-            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back / Resume</span></div>
-            <div class="prompt-item"><span class="glyph">~</span><span>Console</span></div>
-        </div>
-        <div>Input: {{prompt_device}}  |  UI: Modern RmlUi</div>
-    </div>
-</div>
 </body>
 </rml>
