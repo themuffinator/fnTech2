@@ -391,7 +391,7 @@ void CL_MuzzleFlash(void)
     case MZ_LOGIN:
         VectorSet(dl->color, 0, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        if (R_EnhancedFX_IsEnabled())
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
             CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGIN);
         else
             CL_LogoutEffect(pl->current.origin, 0xd0);  // green
@@ -399,7 +399,7 @@ void CL_MuzzleFlash(void)
     case MZ_LOGOUT:
         VectorSet(dl->color, 1, 0, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        if (R_EnhancedFX_IsEnabled())
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
             CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGOUT);
         else
             CL_LogoutEffect(pl->current.origin, 0x40);  // red
@@ -407,7 +407,7 @@ void CL_MuzzleFlash(void)
     case MZ_RESPAWN:
         VectorSet(dl->color, 1, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        if (R_EnhancedFX_IsEnabled())
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
             CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_RESPAWN);
         else
             CL_LogoutEffect(pl->current.origin, 0xe0);  // yellow
@@ -507,7 +507,8 @@ void CL_MuzzleFlash(void)
         break;
     }
 
-    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo() &&
+        (!cl_muzzleflashes || cl_muzzleflashes->integer)) {
         cl_fx_muzzle_style_t mstyle;
         if (Com_GameIsPaintball2()) {
             /* Paintball 2 markers propel paintballs with compressed CO2, never muzzle fire. */
@@ -524,16 +525,25 @@ void CL_MuzzleFlash(void)
         }
         if (mstyle != CL_FX_MUZZLE_NONE) {
             const bool is_local = (mz.entity == cl.frame.clientNum + 1);
+            const bool show_fp = is_local && (!cl_gun || cl_gun->integer != 0);
             vec3_t m_org, m_fwd;
             if (is_local) {
                 vec3_t vf, vr, vu;
                 AngleVectors(cl.refdef.viewangles, vf, vr, vu);
-                const float hs = (info_hand && info_hand->integer == 1) ? -1.0f :
-                                 (info_hand && info_hand->integer == 2) ?  0.0f : 1.0f;
+                float hs = 1.0f;
+                if (cl_gun && cl_gun->integer == 3)
+                    hs = -1.0f;
+                else if (cl_gun && cl_gun->integer == 2)
+                    hs = 1.0f;
+                else if (info_hand && info_hand->integer == 1)
+                    hs = -1.0f;
+                else if (info_hand && info_hand->integer == 2)
+                    hs = 0.0f;
+                const bool has_ofs = (cl.weapon.muzzle.time > 0 && cl.time - cl.weapon.muzzle.time <= 150);
                 VectorCopy(cl.refdef.vieworg, m_org);
-                VectorMA(m_org, 22.0f, vf, m_org);
-                VectorMA(m_org, 6.0f * hs, vr, m_org);
-                VectorMA(m_org, -6.5f, vu, m_org);
+                VectorMA(m_org, has_ofs ? cl.weapon.muzzle.offset[0] : 22.0f, vf, m_org);
+                VectorMA(m_org, (has_ofs ? cl.weapon.muzzle.offset[1] : 6.0f) * hs, vr, m_org);
+                VectorMA(m_org, has_ofs ? cl.weapon.muzzle.offset[2] : -6.5f, vu, m_org);
                 VectorCopy(vf, m_fwd);
             } else {
                 VectorCopy(dl->origin, m_org);
@@ -542,10 +552,16 @@ void CL_MuzzleFlash(void)
             const float mscale = (mz.weapon == MZ_CHAINGUN3 || mz.weapon == MZ_BFG2) ? 1.25f :
                                  (mz.weapon == MZ_CHAINGUN2 || mz.weapon == MZ_SSHOTGUN) ? 1.12f :
                                  (mz.silenced ? 0.65f : 1.0f);
-            /* owner_view == 0 matches main camera view_index == 0; -1 means non-local player (visible in main view). */
+            /* owner_view == 0 matches main camera view_index == 0; pass BOTH FP+TP for local
+             * player so reflections/mirrors still render the world-space flash cleanly. */
+            const int mflags = is_local
+                ? ((show_fp ? CL_FX_MUZZLE_FIRST_PERSON : 0) | CL_FX_MUZZLE_THIRD_PERSON)
+                : CL_FX_MUZZLE_THIRD_PERSON;
             CL_EnhancedFX_SpawnMuzzleFlash(mz.entity, is_local ? 0 : -1,
-                                           m_org, m_fwd, mstyle, dl->color, mscale,
-                                           is_local ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON);
+                                           is_local ? dl->origin : m_org, m_fwd, mstyle, dl->color, mscale, mflags);
+            if (show_fp) {
+                CL_EnhancedFX_TrackViewMuzzleFlash(mz.entity, m_org, m_fwd, NULL, NULL);
+            }
             if (!mz.silenced && !Com_GameIsPaintball2()) {
                 int bullets = 0;
                 if (mz.weapon == MZ_MACHINEGUN || mz.weapon == MZ_CHAINGUN1) bullets = 1;

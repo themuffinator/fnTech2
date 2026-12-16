@@ -18321,11 +18321,21 @@ void VK_Entity_RecordBeforeLiquid(VkCommandBuffer cmd, const VkExtent2D *extent)
     VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_BEFORE_LIQUID);
 }
 
+void VK_Entity_RecordPostLiquid(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_POST_LIQUID);
+}
+
+void VK_Entity_RecordAlphaFront(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_ALPHA_FRONT);
+}
+
 void VK_Entity_RecordAfterLiquid(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     // GL submits beams, particles, and flare work after alpha faces, then
     // emits weapon/front-alpha entities. Preserve that phase boundary even
     // though both groups use the same Vulkan alpha pipelines.
-    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_POST_LIQUID);
-    VK_Entity_RecordPhase(cmd, extent, VK_ENTITY_RECORD_ALPHA_FRONT);
+    VK_Entity_RecordPostLiquid(cmd, extent);
+    VK_Entity_RecordAlphaFront(cmd, extent);
 }

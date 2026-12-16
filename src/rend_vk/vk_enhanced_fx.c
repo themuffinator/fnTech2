@@ -70,6 +70,8 @@ typedef struct {
     VkImageView     bound_scene_depth;
     uint32_t        bound_atlas_gen[R_FX_ATLAS_COUNT];
     bool            desc_dirty;
+    bool            reflect_desc_dirty;
+    bool            depth_ok;
 } vk_efx_frame_t;
 
 typedef struct {
@@ -80,8 +82,11 @@ typedef struct {
     VkDescriptorPool      desc_pool;
     VkSampler             scene_sampler;
     VkSampler             depth_sampler;
+    VkSampler             atlas_sampler;
+    VkSampler             atlas_aniso_sampler;
 
     VkPipeline            pipe_fx;
+    VkPipeline            pipe_fx_hwdepth;
     VkPipeline            pipe_fx_reflect;
     VkPipeline            pipe_distort;
     VkPipeline            pipe_blood;
@@ -181,13 +186,13 @@ static void vk_efx_ensure_dummies(void)
         byte px[4] = { 255, 255, 255, 255 };
         vk_efx.dummy_white = VK_UI_RegisterRawImage(
             "**vk_efx_dummy_white**", 1, 1, px,
-            IT_SPRITE, IF_PERMANENT | IF_LINEAR);
+            IT_SPRITE, IF_PERMANENT | IF_LINEAR | IF_NO_COLOR_ADJUST);
     }
     if (!vk_efx.dummy_normal) {
         byte px[4] = { 128, 128, 255, 128 };
         vk_efx.dummy_normal = VK_UI_RegisterRawImage(
             "**vk_efx_dummy_normal**", 1, 1, px,
-            IT_SPRITE, IF_PERMANENT | IF_LINEAR);
+            IT_SPRITE, IF_PERMANENT | IF_LINEAR | IF_NO_COLOR_ADJUST);
     }
 }
 
@@ -217,6 +222,7 @@ static void vk_efx_release_atlases(vk_context_t *ctx)
     R_EnhancedFX_ReportAtlasVram(0);
     for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT; s++) {
         vk_efx.frames[s].desc_dirty = true;
+        vk_efx.frames[s].reflect_desc_dirty = true;
     }
 }
 
@@ -261,6 +267,12 @@ static void vk_efx_ensure_atlases(bool need_fx, bool need_gore,
     for (int i = 0; i < R_FX_ATLAS_COUNT; i++) {
         if (!want[i])
             continue;
+        if (vk_efx.atlas_handles[i]) {
+            const uint32_t peek_gen = R_EnhancedFX_Atlas_PeekGeneration(
+                (r_fx_atlas_kind_t)i, dims[i]);
+            if (peek_gen != 0u && vk_efx.atlas_gen[i] == peek_gen)
+                continue;
+        }
         int w = 0, h = 0;
         uint32_t gen = 0;
         const byte *rgba = R_EnhancedFX_Atlas_Acquire((r_fx_atlas_kind_t)i, dims[i],
@@ -272,7 +284,7 @@ static void vk_efx_ensure_atlases(bool need_fx, bool need_gore,
 
         qhandle_t handle = VK_UI_RegisterRawImage(
             k_names[i], w, h, (byte *)rgba,
-            IT_SPRITE, IF_PERMANENT | IF_TRANSPARENT | IF_LINEAR);
+            IT_SPRITE, IF_PERMANENT | IF_TRANSPARENT | IF_LINEAR | IF_MIPMAP | IF_NO_COLOR_ADJUST);
         if (handle) {
             vk_efx.atlas_handles[i] = handle;
             vk_efx.atlas_gen[i] = gen;
@@ -296,7 +308,11 @@ static void vk_efx_ensure_atlases(bool need_fx, bool need_gore,
         R_EnhancedFX_ReportAtlasVram(vram);
         for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT; s++) {
             vk_efx.frames[s].desc_dirty = true;
+            vk_efx.frames[s].reflect_desc_dirty = true;
         }
+        /* Pixels are copied synchronously into the Vulkan staging buffer during
+         * VK_UI_RegisterRawImage; release CPU copies to reclaim RAM/32-bit VA. */
+        R_EnhancedFX_Atlas_ReleaseCpuPixels();
     }
 }
 
@@ -354,6 +370,13 @@ static void vk_efx_update_descriptor_set(vk_context_t *ctx,
     for (int i = 0; i < 6; i++) {
         if (!img_infos[i].imageView)
             img_infos[i] = (i & 1) ? norm_info : white_info;
+        if (i < 4) {
+            if (vk_efx.atlas_sampler)
+                img_infos[i].sampler = vk_efx.atlas_sampler;
+        } else {
+            if (vk_efx.atlas_aniso_sampler)
+                img_infos[i].sampler = vk_efx.atlas_aniso_sampler;
+        }
     }
 
     VkDescriptorBufferInfo buf_ubo = {
@@ -577,6 +600,10 @@ static void vk_efx_destroy_pipelines(vk_context_t *ctx)
         vkDestroyPipeline(ctx->device, vk_efx.pipe_fx, NULL);
         vk_efx.pipe_fx = VK_NULL_HANDLE;
     }
+    if (vk_efx.pipe_fx_hwdepth) {
+        vkDestroyPipeline(ctx->device, vk_efx.pipe_fx_hwdepth, NULL);
+        vk_efx.pipe_fx_hwdepth = VK_NULL_HANDLE;
+    }
     if (vk_efx.pipe_fx_reflect) {
         vkDestroyPipeline(ctx->device, vk_efx.pipe_fx_reflect, NULL);
         vk_efx.pipe_fx_reflect = VK_NULL_HANDLE;
@@ -688,6 +715,31 @@ bool VK_EnhancedFX_Init(vk_context_t *ctx)
         VK_EnhancedFX_Shutdown(ctx);
         return false;
     }
+    VkSamplerCreateInfo asci = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .anisotropyEnable = VK_FALSE,
+        .maxAnisotropy = 1.0f,
+        .minLod = 0.0f,
+        .maxLod = VK_LOD_CLAMP_NONE,
+    };
+    if (vkCreateSampler(ctx->device, &asci, NULL, &vk_efx.atlas_sampler) != VK_SUCCESS) {
+        VK_EnhancedFX_Shutdown(ctx);
+        return false;
+    }
+    if (ctx->sampler_anisotropy_supported && ctx->max_sampler_anisotropy >= 2.0f) {
+        asci.anisotropyEnable = VK_TRUE;
+        asci.maxAnisotropy = min(ctx->max_sampler_anisotropy, 4.0f);
+    }
+    if (vkCreateSampler(ctx->device, &asci, NULL, &vk_efx.atlas_aniso_sampler) != VK_SUCCESS) {
+        VK_EnhancedFX_Shutdown(ctx);
+        return false;
+    }
 
     VkDescriptorSetLayout alloc_layouts[VK_MAX_FRAMES_IN_FLIGHT * 2u];
     for (uint32_t i = 0; i < total_sets; i++)
@@ -705,9 +757,10 @@ bool VK_EnhancedFX_Init(vk_context_t *ctx)
     }
 
     for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT; s++) {
-        vk_efx.frames[s].desc_set         = alloc_sets[s * 2u];
-        vk_efx.frames[s].reflect_desc_set = alloc_sets[s * 2u + 1u];
-        vk_efx.frames[s].desc_dirty       = true;
+        vk_efx.frames[s].desc_set           = alloc_sets[s * 2u];
+        vk_efx.frames[s].reflect_desc_set   = alloc_sets[s * 2u + 1u];
+        vk_efx.frames[s].desc_dirty         = true;
+        vk_efx.frames[s].reflect_desc_dirty = true;
         if (!vk_efx_ensure_buf(ctx, &vk_efx.frames[s].ubo, sizeof(vk_efx_ubo_t),
                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "efx ubo", NULL) ||
             !vk_efx_ensure_buf(ctx, &vk_efx.frames[s].reflect_ubo, sizeof(vk_efx_ubo_t),
@@ -744,6 +797,15 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
     }
     if (!vk_efx_create_pipeline_variant(
             ctx,
+            vk_enhanced_fx_vert_spv, vk_enhanced_fx_vert_spv_size,
+            mrt ? vk_enhanced_fx_mrt_frag_spv : vk_enhanced_fx_frag_spv,
+            mrt ? vk_enhanced_fx_mrt_frag_spv_size : vk_enhanced_fx_frag_spv_size,
+            false, true, false, false, &vk_efx.pipe_fx_hwdepth)) {
+        vk_efx_destroy_pipelines(ctx);
+        return false;
+    }
+    if (!vk_efx_create_pipeline_variant(
+            ctx,
             vk_fx_distortion_vert_spv, vk_fx_distortion_vert_spv_size,
             mrt ? vk_fx_distortion_mrt_frag_spv : vk_fx_distortion_frag_spv,
             mrt ? vk_fx_distortion_mrt_frag_spv_size : vk_fx_distortion_frag_spv_size,
@@ -772,6 +834,7 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
         vk_efx.frames[s].bound_scene_color = VK_NULL_HANDLE;
         vk_efx.frames[s].bound_scene_depth = VK_NULL_HANDLE;
         vk_efx.frames[s].desc_dirty = true;
+        vk_efx.frames[s].reflect_desc_dirty = true;
     }
     return true;
 }
@@ -783,6 +846,7 @@ void VK_EnhancedFX_DestroySwapchainResources(vk_context_t *ctx)
         vk_efx.frames[s].bound_scene_color = VK_NULL_HANDLE;
         vk_efx.frames[s].bound_scene_depth = VK_NULL_HANDLE;
         vk_efx.frames[s].desc_dirty = true;
+        vk_efx.frames[s].reflect_desc_dirty = true;
     }
 }
 
@@ -820,6 +884,14 @@ void VK_EnhancedFX_Shutdown(vk_context_t *ctx)
         if (vk_efx.depth_sampler) {
             vkDestroySampler(ctx->device, vk_efx.depth_sampler, NULL);
             vk_efx.depth_sampler = VK_NULL_HANDLE;
+        }
+        if (vk_efx.atlas_sampler) {
+            vkDestroySampler(ctx->device, vk_efx.atlas_sampler, NULL);
+            vk_efx.atlas_sampler = VK_NULL_HANDLE;
+        }
+        if (vk_efx.atlas_aniso_sampler) {
+            vkDestroySampler(ctx->device, vk_efx.atlas_aniso_sampler, NULL);
+            vk_efx.atlas_aniso_sampler = VK_NULL_HANDLE;
         }
         if (vk_efx.desc_pool) {
             vkDestroyDescriptorPool(ctx->device, vk_efx.desc_pool, NULL);
@@ -863,7 +935,7 @@ static void vk_efx_fill_ubo(vk_efx_ubo_t *u,
     u->efx_params[0] = cfg->softness_scale;
     u->efx_params[1] = (float)cfg->lighting_tier;
     u->efx_params[2] = (float)cfg->quality;
-    u->efx_params[3] = cfg->lighting_enabled ? 1.0f : 0.0f;
+    u->efx_params[3] = (cfg->lighting_enabled && (!batch || batch->has_lit_fx)) ? 1.0f : 0.0f;
 
     float vm_sx = 0.0f, vm_sy = 0.0f;
     if (!is_reflection && batch && batch->has_viewmodel_fov &&
@@ -899,6 +971,7 @@ static void vk_efx_fill_ubo(vk_efx_ubo_t *u,
 
     const float tx = tanf(DEG2RAD(max(fov_x, 10.0f) * 0.5f));
     const float ty = tanf(DEG2RAD(max(fov_y, 10.0f) * 0.5f));
+    u->liquid_surface[0] = VK_IsLinearPipeline() ? 1.0f : 0.0f;
     u->liquid_surface[2] = (tx > 1e-4f) ? (0.5f / tx) : 0.5f;
     u->liquid_surface[3] = (ty > 1e-4f) ? (0.5f / ty) : 0.5f;
 
@@ -1024,20 +1097,25 @@ bool VK_EnhancedFX_NeedsSceneDepthCopy(void)
 void VK_EnhancedFX_BindSceneViews(vk_context_t *ctx,
                                   uint32_t frame_slot,
                                   VkImageView scene_color_view,
-                                  VkImageView scene_depth_view)
+                                  VkImageView scene_depth_view,
+                                  bool depth_ok,
+                                  bool vol_active)
 {
     if (!vk_efx.initialized || !ctx || !vk_efx.frame_ready)
         return;
     const uint32_t slot = frame_slot % VK_MAX_FRAMES_IN_FLIGHT;
     vk_efx_frame_t *fr = &vk_efx.frames[slot];
 
+    const bool eff_depth_ok = depth_ok && (scene_depth_view != VK_NULL_HANDLE);
+    const bool eff_vol = (vol_active || vk_efx.vol_active) && vk_efx.cfg.volumetric_fog_enabled;
+    fr->depth_ok = eff_depth_ok;
+
     vk_efx_ubo_t u;
     vk_efx_fill_ubo(&u, vk_efx.view_proj, vk_efx.cam_org, vk_efx.cam_fwd,
                     vk_efx.cam_right, vk_efx.cam_up, vk_efx.time_sec,
                     vk_efx.fov_x, vk_efx.fov_y, vk_efx.znear, vk_efx.zfar,
                     &vk_efx.extent, &vk_efx.cfg, &vk_efx.batch,
-                    scene_depth_view != VK_NULL_HANDLE,
-                    vk_efx.vol_active,
+                    eff_depth_ok, eff_vol,
                     ctx->scene_bloom_mrt_active && vk_efx.cfg.bloom_mrt_enabled,
                     false);
     if (fr->ubo.mapped) {
@@ -1083,14 +1161,8 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     VkPipeline pipe = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_blood);
     VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
-    if (!pipe || !shadow_set || !fr->blood_vbo.buffer)
+    if (!pipe || !shadow_set || !fr->blood_vbo.buffer || fr->desc_dirty)
         return;
-
-    /* Ensure UBO & descriptor set are populated even if scene views weren't bound yet. */
-    if (fr->desc_dirty) {
-        VK_EnhancedFX_BindSceneViews(vk_efx.ctx, vk_efx.active_slot,
-                                     fr->bound_scene_color, fr->bound_scene_depth);
-    }
 
     const uint32_t vcount = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
     vk_efx_set_viewport_scissor(cmd, extent);
@@ -1133,16 +1205,14 @@ void VK_EnhancedFX_RecordFX(VkCommandBuffer cmd,
     if (!VK_EnhancedFX_HasParticles() || !extent || !extent->width || !extent->height)
         return;
 
-    VkPipeline pipe = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_fx);
-    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
-    if (!pipe || !shadow_set)
+    VkPipeline base_pipe = fr->depth_ok
+        ? vk_efx.pipe_fx
+        : (vk_efx.pipe_fx_hwdepth ? vk_efx.pipe_fx_hwdepth : vk_efx.pipe_fx);
+    VkPipeline pipe = VK_SelectScenePipeline(vk_efx.ctx, base_pipe);
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!pipe || !shadow_set || fr->desc_dirty)
         return;
-
-    if (fr->desc_dirty) {
-        VK_EnhancedFX_BindSceneViews(vk_efx.ctx, vk_efx.active_slot,
-                                     fr->bound_scene_color, fr->bound_scene_depth);
-    }
 
     const uint32_t cnt = min(vk_efx.batch.fx_count, R_FX_MAX_GPU_INSTANCES);
     vk_efx_set_viewport_scissor(cmd, extent);
@@ -1187,8 +1257,9 @@ void VK_EnhancedFX_RecordReflection(VkCommandBuffer cmd,
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
     const uint32_t cnt = min(rbatch.fx_count, R_FX_MAX_GPU_INSTANCES);
     const VkDeviceSize bytes = (VkDeviceSize)cnt * sizeof(r_gpu_fx_instance_t);
+    bool resized = false;
     if (!vk_efx_ensure_buf(vk_efx.ctx, &fr->reflect_fx_ssbo, bytes,
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "efx reflect ssbo", NULL) ||
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "efx reflect ssbo", &resized) ||
         !fr->reflect_fx_ssbo.mapped)
         return;
     memcpy(fr->reflect_fx_ssbo.mapped, rbatch.fx_instances, (size_t)bytes);
@@ -1204,9 +1275,12 @@ void VK_EnhancedFX_RecordReflection(VkCommandBuffer cmd,
         memcpy(fr->reflect_ubo.mapped, &ru, sizeof(ru));
     }
 
-    vk_efx_update_descriptor_set(vk_efx.ctx, fr->reflect_desc_set,
-                                 &fr->reflect_ubo, &fr->reflect_fx_ssbo, &fr->distort_ssbo,
-                                 VK_NULL_HANDLE, VK_NULL_HANDLE);
+    if (fr->reflect_desc_dirty || resized) {
+        vk_efx_update_descriptor_set(vk_efx.ctx, fr->reflect_desc_set,
+                                     &fr->reflect_ubo, &fr->reflect_fx_ssbo, &fr->distort_ssbo,
+                                     VK_NULL_HANDLE, VK_NULL_HANDLE);
+        fr->reflect_desc_dirty = false;
+    }
 
     vk_efx_set_viewport_scissor(cmd, extent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_efx.pipe_fx_reflect);

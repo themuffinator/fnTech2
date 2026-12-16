@@ -88,6 +88,10 @@ bool Com_GameIsAnachronox(void) { return stub_is_anachronox; }
 bool Com_GameIsHexen2Family(void) { return stub_is_hexen2_or_hw; }
 bool Com_GameIsSoF(void)        { return stub_is_sof; }
 bool Com_GameUsesQ1Runtime(void){ return stub_uses_q1_runtime; }
+bool Com_GameIsDaikatana(void)  { return false; }
+bool Com_GameIsHeretic2(void)   { return false; }
+bool Com_GameIsKingpin(void)    { return false; }
+bool Com_GameIsSiN(void)        { return false; }
 
 uint64_t Sys_Microseconds(void)
 {
@@ -849,6 +853,239 @@ static int test_all_games_effects_contracts(void)
     return 0;
 }
 
+/* -------------------------------------------------------------------------
+ * 7. Refinement & Optimization Regressions (Swap-Remove Survival, Plain
+ *    Explosion Multi-Lobe, Atlas CPU Release + PeekGeneration, NULL Normal
+ *    Synthesis, Multi-Leaf BSP Face Deduplication, Impact Kind Coalescing,
+ *    Weather Polarity, Gib Trail Gore Guard, Legacy Stamp & Pass Stats)
+ * ------------------------------------------------------------------------- */
+static int test_refinement_regressions(void)
+{
+    R_Decals_Init();
+    R_EnhancedFX_Init();
+    CL_EnhancedFX_Init();
+
+    cvar_t *qvar = Cvar_FindVar("r_effects_quality");
+    cvar_t *gore = Cvar_FindVar("r_effects_gore");
+    cvar_t *soft = Cvar_FindVar("r_enhanced_effects_softness");
+    CHECK(qvar && gore && soft);
+    Cvar_SetByVar(qvar, "3", FROM_CONSOLE);
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+
+    /* 1. Legacy Q2REX cvar changes invalidate config stamp */
+    uint32_t stamp0 = R_EnhancedFX_ConfigStamp();
+    Cvar_SetByVar(soft, "1.5", FROM_CONSOLE);
+    uint32_t stamp1 = R_EnhancedFX_ConfigStamp();
+    CHECK(stamp0 != stamp1);
+    Cvar_SetByVar(soft, "1.0", FROM_CONSOLE);
+
+    /* 2. Pass-scoped telemetry preserves sibling counters */
+    R_EnhancedFX_UpdatePassStat(2, 120u, 0.25f);
+    R_EnhancedFX_UpdatePassStat(1, 4u, 0.15f);
+    R_EnhancedFX_UpdatePassStat(0, 64u, 0.50f);
+    r_fx_telemetry_t st;
+    R_EnhancedFX_GetTelemetry(&st);
+    CHECK(st.submitted_blood_verts == 120u);
+    CHECK(st.submitted_distort_instances == 4u);
+    CHECK(st.submitted_fx_instances == 64u);
+
+    /* 3. fx_swap_remove regression: slot-0 expiry must NOT kill swapped-in survivor */
+    CL_EnhancedFX_Clear();
+    float pos[3] = { 128.0f, 0.0f, 32.0f };
+    float fwd[3] = { 1.0f, 0.0f, 0.0f };
+    /* Short muzzle flash (~55 ms) fills early slots, rocket explosion smoke lingers > 1.0 s */
+    CL_EnhancedFX_SpawnMuzzleFlash(1, -1, pos, fwd, CL_FX_MUZZLE_BLASTER, NULL, 1.0f,
+                                   CL_FX_MUZZLE_THIRD_PERSON);
+    CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, -64.0f, 0.0f, 32.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f; fd.fov_y = 60.0f; fd.width = 1280; fd.height = 720;
+
+    CL_EnhancedFX_Tick(1000, false);
+    CL_EnhancedFX_Tick(1050, false);
+    CL_EnhancedFX_Tick(1150, false);
+    CL_EnhancedFX_Tick(1350, false);
+    CL_EnhancedFX_Tick(1500, false);
+    fd.time = 1.500f;
+    r_fx_frame_batch_t batch;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count >= 6u);
+
+    /* 4. CL_FX_EXPLO_PLAIN multi-lobe loop must emit all core blobs (not early-return on i=0) */
+    CL_EnhancedFX_Clear();
+    CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_PLAIN, 1.0f, NULL);
+    CL_EnhancedFX_Tick(2000, false);
+    CL_EnhancedFX_Tick(2016, false);
+    fd.time = 2.016f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count >= 10u && batch.distort_count >= 1u);
+
+    /* 5. Atlas CPU pixel release + PeekGeneration + normal_out == NULL safety */
+    int aw = 0, ah = 0;
+    uint32_t agen = 0;
+    const byte *px = R_EnhancedFX_Atlas_Acquire(R_FX_ATLAS_MAIN_COLOR, 256, &aw, &ah, &agen);
+    CHECK(px != NULL && aw == 256 && ah == 256 && agen != 0u);
+    CHECK(R_EnhancedFX_Atlas_GetRamBytes() > 0ULL);
+    R_EnhancedFX_Atlas_ReleaseCpuPixels();
+    CHECK(R_EnhancedFX_Atlas_GetRamBytes() == 0ULL);
+    CHECK(R_EnhancedFX_Atlas_PeekGeneration(R_FX_ATLAS_MAIN_COLOR, 256) == agen);
+
+    byte *tmp_rgba = (byte *)calloc(1, 128u * 128u * 4u);
+    CHECK(tmp_rgba != NULL);
+    R_EnhancedFX_GenerateMainAtlasRGBA(128, tmp_rgba, NULL);
+    R_EnhancedFX_GenerateGoreAtlasRGBA(128, tmp_rgba, NULL);
+    R_EnhancedFX_GenerateBloodAtlasRGBA(128, tmp_rgba, NULL);
+    free(tmp_rgba);
+
+    /* 6. Multi-leaf BSP face deduplication & impact_kind coalescing */
+    bsp_t dup_bsp;
+    mvertex_t verts[4];
+    medge_t edges[4];
+    msurfedge_t sedges[4];
+    cplane_t floor_plane, split_plane;
+    mtexinfo_t tex;
+    mface_t shared_face;
+    mface_t *leaf0_faces[1] = { &shared_face };
+    mface_t *leaf1_faces[1] = { &shared_face };
+    mnode_t root_node;
+    mleaf_t leaves[2];
+    memset(&dup_bsp, 0, sizeof(dup_bsp));
+    memset(verts, 0, sizeof(verts));
+    memset(edges, 0, sizeof(edges));
+    memset(sedges, 0, sizeof(sedges));
+    memset(&floor_plane, 0, sizeof(floor_plane));
+    memset(&split_plane, 0, sizeof(split_plane));
+    memset(&tex, 0, sizeof(tex));
+    memset(&shared_face, 0, sizeof(shared_face));
+    memset(&root_node, 0, sizeof(root_node));
+    memset(leaves, 0, sizeof(leaves));
+
+    VectorSet(verts[0].point, -128.0f, -128.0f, 0.0f);
+    VectorSet(verts[1].point,  128.0f, -128.0f, 0.0f);
+    VectorSet(verts[2].point,  128.0f,  128.0f, 0.0f);
+    VectorSet(verts[3].point, -128.0f,  128.0f, 0.0f);
+    for (int ei = 0; ei < 4; ei++) {
+        edges[ei].v[0] = (uint32_t)ei;
+        edges[ei].v[1] = (uint32_t)((ei + 1) & 3);
+        sedges[ei].edge = (uint32_t)ei;
+        sedges[ei].vert = 0;
+    }
+    VectorSet(floor_plane.normal, 0.0f, 0.0f, 1.0f);
+    VectorSet(split_plane.normal, 1.0f, 0.0f, 0.0f);
+    shared_face.plane = &floor_plane;
+    shared_face.texinfo = &tex;
+    shared_face.firstsurfedge = sedges;
+    shared_face.numsurfedges = 4;
+    leaves[0].plane = NULL;
+    leaves[0].firstleafface = leaf0_faces;
+    leaves[0].numleaffaces = 1;
+    leaves[1].plane = NULL;
+    leaves[1].firstleafface = leaf1_faces;
+    leaves[1].numleaffaces = 1;
+    root_node.plane = &split_plane;
+    root_node.children[0] = (mnode_t *)&leaves[0];
+    root_node.children[1] = (mnode_t *)&leaves[1];
+    dup_bsp.vertices = verts;
+    dup_bsp.numvertices = 4;
+    dup_bsp.edges = edges;
+    dup_bsp.numedges = 4;
+    dup_bsp.faces = &shared_face;
+    dup_bsp.numfaces = 1;
+    dup_bsp.nodes = &root_node;
+    R_Decals_SetWorld(&dup_bsp);
+
+    R_BloodDecals_Clear();
+    CHECK(!R_BloodDecals_HasPaint());
+    float origin[3] = { 0.0f, 0.0f, 0.0f };
+    float up[3] = { 0.0f, 0.0f, 1.0f };
+    float vel[3] = { 0.0f, 0.0f, -60.0f };
+    CHECK(R_BloodDecals_Add(origin, up, vel, R_BLOOD_DECAL_BURST, R_BLOOD_FLAG_PAINT, 1.0f, 2.0f, NULL));
+    CHECK(R_BloodDecals_HasPaint());
+    r_fx_view_frustum_t vf;
+    memset(&vf, 0, sizeof(vf));
+    VectorSet(vf.origin, -64.0f, 0.0f, 32.0f);
+    VectorSet(vf.forward, 1.0f, 0.0f, 0.0f);
+    VectorSet(vf.right, 0.0f, -1.0f, 0.0f);
+    VectorSet(vf.up, 0.0f, 0.0f, 1.0f);
+    vf.tan_half_fov_x = 1.0f;
+    vf.tan_half_fov_y = 0.75f;
+    vf.near_z = 2.0f;
+    vf.far_z = 4096.0f;
+    vf.viewport_height = 720.0f;
+    vf.time_seconds = 2.5f;
+    r_blood_decal_vertex_t bverts[64];
+    uint32_t bv = R_BloodDecals_BuildPbrVertices(&vf, bverts, 64u);
+    /* Shared face across 2 leaves must emit 1 clipped quad (6 verts), never 12 */
+    CHECK(bv == 6u);
+    R_BloodDecals_Clear();
+    CHECK(!R_BloodDecals_HasPaint());
+
+    /* Different impact_kind decals at the same origin must NOT coalesce, while same-kind does */
+    cvar_t *decals_cv = Cvar_FindVar("r_decals");
+    CHECK(decals_cv != NULL);
+    Cvar_SetByVar(decals_cv, "1", FROM_CONSOLE);
+    R_Decals_Clear();
+    const r_decal_poly_t *dptrs[16];
+    float dalphas[16];
+    CHECK(R_Decals_AddImpact(origin, up, R_IMPACT_DECAL_BULLET, NULL, 2.5f));
+    uint32_t d1 = R_Decals_CollectActive(&dup_bsp, 2.5f, dptrs, dalphas, 16u);
+    /* Same kind at same origin coalesces cleanly */
+    CHECK(R_Decals_AddImpact(origin, up, R_IMPACT_DECAL_BULLET, NULL, 2.6f));
+    uint32_t d1_repeat = R_Decals_CollectActive(&dup_bsp, 2.6f, dptrs, dalphas, 16u);
+    /* Different kind at same origin must NOT coalesce */
+    CHECK(R_Decals_AddImpact(origin, up, R_IMPACT_DECAL_EXPLOSION, NULL, 2.7f));
+    uint32_t d2 = R_Decals_CollectActive(&dup_bsp, 2.7f, dptrs, dalphas, 16u);
+    CHECK(d1 == 1u && d1_repeat == 1u && d2 == 2u);
+
+    /* 7. Weather drop polarity: param_f=0 -> rain (velocity stretch), param_f=1 -> snow (billboard) */
+    CL_EnhancedFX_Clear();
+    float wpos[3] = { 128.0f, 0.0f, 48.0f };
+    float wvel[3] = { 0.0f, 0.0f, -180.0f };
+    CL_EnhancedFX_SpawnSpecial(wpos, wvel, CL_FX_SPECIAL_WEATHER_DROP,
+                               CL_FX_PACK_RGB(200, 220, 255), 4, 1.0f, 0.0f);
+    CL_EnhancedFX_Tick(3000, false);
+    fd.time = 3.000f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count > 0u);
+    {
+        uint32_t bits = 0;
+        memcpy(&bits, &batch.fx_instances[0].meta[3], sizeof(bits));
+        CHECK((bits & 0xFu) == R_FX_MODE_VELOCITY_STRETCH);
+    }
+    CL_EnhancedFX_Clear();
+    CL_EnhancedFX_SpawnSpecial(wpos, wvel, CL_FX_SPECIAL_WEATHER_DROP,
+                               CL_FX_PACK_RGB(240, 245, 255), 4, 1.0f, 1.0f);
+    CL_EnhancedFX_Tick(3016, false);
+    fd.time = 3.016f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count > 0u);
+    {
+        uint32_t bits = 0;
+        memcpy(&bits, &batch.fx_instances[0].meta[3], sizeof(bits));
+        CHECK((bits & 0xFu) == R_FX_MODE_BILLBOARD);
+    }
+
+    /* 8. Gib trail must respect r_effects_gore 0 */
+    CL_EnhancedFX_Clear();
+    Cvar_SetByVar(gore, "0", FROM_CONSOLE);
+    float t0[3] = { 100.0f, 0.0f, 32.0f };
+    float t1[3] = { 140.0f, 0.0f, 32.0f };
+    CL_EnhancedFX_UpdateEntityTrail(77, t0, t1, CL_FX_TRAIL_GIB, 0xe8, 1.0f, NULL);
+    CL_EnhancedFX_Tick(3032, false);
+    fd.time = 3.032f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count == 0u);
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+
+    CL_EnhancedFX_Shutdown();
+    R_EnhancedFX_Shutdown();
+    R_Decals_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_tiers_and_packing() != 0)
@@ -862,6 +1099,8 @@ int main(void)
     if (test_simulation_engine() != 0)
         return 1;
     if (test_all_games_effects_contracts() != 0)
+        return 1;
+    if (test_refinement_regressions() != 0)
         return 1;
 
     printf("enhanced_effects_tests: ALL PASSED\n");

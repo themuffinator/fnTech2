@@ -1498,7 +1498,8 @@ static uint32_t VK_UI_ImageMipLevelCount(const vk_ui_image_t *image, int width,
   // GL_Upload32 generates a full mip chain only for material textures.
   // Preserve that contract: fonts, pictures, and raw updates retain their
   // single level, while walls/skins avoid aliasing during scaled rendering.
-  if (!image || (image->type != IT_WALL && image->type != IT_SKIN) ||
+  if (!image || (image->type != IT_WALL && image->type != IT_SKIN &&
+                 !(image->flags & IF_MIPMAP)) ||
       !VK_UI_SupportsLinearMipmapBlit()) {
     return 1;
   }

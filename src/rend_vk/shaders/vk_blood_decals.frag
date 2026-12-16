@@ -7,6 +7,9 @@
 #define VK_SHADOW_MAX_PAGES 64
 #define VK_SHADOW_MAX_DLIGHTS 64
 #define VK_SHADOW_RESOLUTION_POOL_COUNT 7
+#define VK_FOG_GLOBAL 1u
+#define VK_FOG_HEIGHT 2u
+#define VK_FOG_RADIAL 8u
 
 #define BLOOD_STYLE_BURST   0u
 #define BLOOD_STYLE_STREAK  1u
@@ -106,16 +109,19 @@ layout(std140, set = 1, binding = 1) uniform ShadowPages {
     vec4 player_vis_rim_color[8];
     vec4 player_vis_rim_params[8];
 };
+layout(set = 1, binding = 3) uniform sampler2DArrayShadow shadow_sampler_cmp[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 1, binding = 4) readonly buffer LightClusters {
     uvec4 masks[];
 } light_clusters;
 layout(std430, set = 1, binding = 5) readonly buffer LightTable {
     shadow_dlight_t lights[];
 } light_table;
+layout(std430, set = 1, binding = 6) readonly buffer ShadowPageTable {
+    shadow_page_t pages[];
+} shadow_page_table;
 layout(std430, set = 1, binding = 7) readonly buffer GiGrid {
     vec4 cells[];
 } gi_grid;
-layout(set = 1, binding = 8) uniform sampler3D vol_froxel_sampler;
 layout(set = 1, binding = 10) uniform sampler2D pbr_ibl_env;
 layout(std430, set = 1, binding = 11) readonly buffer PbrProbes {
     vec4 header;
@@ -156,11 +162,12 @@ float bld_spec(vec3 N, vec3 V, vec3 L, float rough, float F0) {
     float vdh = clamp(dot(V, H), 0.0, 1.0);
     float ndv = max(dot(N, V), 0.04);
     float D = bld_ggx(ndh, rough);
-    float F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+    float f1 = 1.0 - vdh; float f2 = f1 * f1;
+    float F = F0 + (1.0 - F0) * (f2 * f2 * f1);
     float k = (rough + 1.0); k = (k * k) * 0.125;
-    float Gv = ndv / (ndv * (1.0 - k) + k);
-    float Gl = ndl / (ndl * (1.0 - k) + k);
-    return min((D * F * Gv * Gl) / max(4.0 * ndv * ndl, 0.001) * ndl, 6.0);
+    float dv = ndv * (1.0 - k) + k;
+    float dl_k = ndl * (1.0 - k) + k;
+    return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 6.0);
 }
 
 vec4 bld_sample_gi(vec3 wp) {
@@ -187,37 +194,115 @@ vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier) {
     if (tier < 1.5) return grad;
     int cnt = int(pbr_probes.header.x + 0.5);
     vec3 psum = vec3(0.0); float wsum = 0.0;
+    vec3 sq = R * R;
     for (int i = 0; i < 32; ++i) {
         if (i >= cnt) break;
         vec3 c = pbr_probes.probes[i].center_radius.xyz;
-        float rad = max(pbr_probes.probes[i].center_radius.w, 16.0);
-        float d = length(wp - c);
-        if (d >= rad * 1.6) continue;
-        float w = clamp(1.0 - d / (rad * 1.6), 0.0, 1.0); w *= w;
-        vec3 sq = R * R;
+        float rmax = max(pbr_probes.probes[i].center_radius.w, 16.0) * 1.6;
+        vec3 dv = wp - c;
+        float d2 = dot(dv, dv);
+        if (d2 >= rmax * rmax) continue;
+        float w = clamp(1.0 - sqrt(d2) / rmax, 0.0, 1.0); w *= w;
         vec3 col = sq.x * (R.x >= 0.0 ? pbr_probes.probes[i].faces[0].rgb : pbr_probes.probes[i].faces[1].rgb)
                  + sq.y * (R.y >= 0.0 ? pbr_probes.probes[i].faces[2].rgb : pbr_probes.probes[i].faces[3].rgb)
                  + sq.z * (R.z >= 0.0 ? pbr_probes.probes[i].faces[4].rgb : pbr_probes.probes[i].faces[5].rgb);
         psum += col * w; wsum += w;
     }
-    vec3 d = normalize(R);
-    vec2 iuv = vec2(atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265);
-    vec3 sky = textureLod(pbr_ibl_env, iuv, clamp(rough, 0.0, 1.0) * 4.0).rgb;
-    vec3 env = (wsum > 1e-4) ? mix(sky, psum / wsum, clamp(wsum, 0.0, 1.0)) : sky;
+    vec3 env;
+    if (wsum >= 0.999) {
+        env = psum / wsum;
+    } else {
+        vec3 d = normalize(R);
+        vec2 iuv = vec2(atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265);
+        vec3 sky = textureLod(pbr_ibl_env, iuv, clamp(rough, 0.0, 1.0) * 4.0).rgb;
+        env = (wsum > 1e-4) ? mix(sky, psum / wsum, clamp(wsum, 0.0, 1.0)) : sky;
+    }
     float rlum = clamp(max(room_l.r, max(room_l.g, room_l.b)) * 1.15, 0.0, 1.0);
     return mix(grad, env * (0.35 + 0.65 * rlum), 0.52);
 }
 
-void bld_eval_dlight(shadow_dlight_t dl, vec3 N, vec3 V, float rough, float F0, float wet,
+float bld_shadow_compare_pl(int pool, float layer, vec2 uv, float depth) {
+    switch (pool) {
+        case 0: return texture(shadow_sampler_cmp[0], vec4(uv, layer, depth));
+        case 1: return texture(shadow_sampler_cmp[1], vec4(uv, layer, depth));
+        case 2: return texture(shadow_sampler_cmp[2], vec4(uv, layer, depth));
+        case 3: return texture(shadow_sampler_cmp[3], vec4(uv, layer, depth));
+        case 4: return texture(shadow_sampler_cmp[4], vec4(uv, layer, depth));
+        case 5: return texture(shadow_sampler_cmp[5], vec4(uv, layer, depth));
+        default: return texture(shadow_sampler_cmp[6], vec4(uv, layer, depth));
+    }
+}
+
+float bld_shadow_page_fast(float page_value, vec3 wp, vec3 N, out float covered) {
+    covered = 0.0;
+    if (page_value < 0.0) return 1.0;
+    int page = int(page_value + 0.5);
+    if (page < 0 || page >= int(shadow_global.x)) return 1.0;
+    shadow_page_t sp = shadow_page_table.pages[page];
+    vec4 clip = sp.matrix * vec4(wp + N * sp.params.w, 1.0);
+    if (clip.w <= 0.0) return 1.0;
+    vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);
+    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;
+    covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));
+    int pool = clamp(int(sp.location.y + 0.5), 0, VK_SHADOW_RESOLUTION_POOL_COUNT - 1);
+    int lp = max(int(sp.location.x + 0.5), 0);
+    float layer = float(lp & 511);
+    int dyn_layer = (lp >> 9) - 1;
+    float texel = sp.params.y;
+    vec2 uv = clamp(tc.xy, vec2(0.5 * texel), vec2(1.0 - 0.5 * texel));
+    float bias = sp.params.z;
+    if (sp.location.w > 0.0 && bias > 0.0) {
+        float nz = sp.location.z;
+        bias = clamp(bias * (nz / max(clip.w * clip.w, nz * nz)), 0.000004, 0.0045);
+    }
+    float ref_z = tc.z - bias;
+    float res = bld_shadow_compare_pl(pool, layer, uv, ref_z);
+    if (dyn_layer >= 0 && res > 0.001) {
+        res = min(res, bld_shadow_compare_pl(pool, float(dyn_layer), uv, ref_z));
+    }
+    return mix(1.0, clamp(res, 0.0, 1.0), clamp(shadow_global.y, 0.0, 1.0));
+}
+
+float bld_shadow_point_page(shadow_dlight_t dl, vec3 ltf) {
+    vec3 a = abs(ltf);
+    int face;
+    if (a.x >= a.y && a.x >= a.z) face = (ltf.x >= 0.0) ? 0 : 1;
+    else if (a.y >= a.z)          face = (ltf.y >= 0.0) ? 2 : 3;
+    else                          face = (ltf.z >= 0.0) ? 4 : 5;
+    return (face < 4) ? dl.shadow_pages0[face] : dl.shadow_pages1[face - 4];
+}
+
+float bld_shadow_light_fast(shadow_dlight_t dl, vec3 wp, vec3 N) {
+    float kind = dl.shadow_pages1.z;
+    if (kind < 0.5) return 1.0;
+    float page = (kind < 1.5) ? bld_shadow_point_page(dl, wp - dl.position_radius.xyz) : dl.shadow_pages0.x;
+    float cov = 0.0;
+    return bld_shadow_page_fast(page, wp, N, cov);
+}
+
+float bld_shadow_sun_fast(vec3 wp, vec3 N) {
+    if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;
+    int first_page = int(shadow_sun.x + 0.5);
+    int page_count = int(shadow_sun.y + 0.5);
+    for (int i = 0; i < 4; i++) {
+        if (i >= page_count) break;
+        float cov = 0.0;
+        float v = bld_shadow_page_fast(float(first_page + i), wp, N, cov);
+        if (cov > 0.0) return mix(1.0, v, smoothstep(0.0, 0.08, cov));
+    }
+    return 1.0;
+}
+
+void bld_eval_dlight(shadow_dlight_t dl, vec3 N, vec3 V, float rough, float F0, float wet, bool use_shad,
                      inout vec3 dacc, inout vec3 sacc) {
     vec3 to_l = dl.position_radius.xyz - v_world_pos;
     float r = max(dl.position_radius.w, 1.0);
     float d2 = dot(to_l, to_l);
     if (d2 >= r * r) return;
-    float dist = sqrt(max(d2, 1.0));
-    float atten = clamp(1.0 - dist / r, 0.0, 1.0); atten *= atten;
+    float inv_d = inversesqrt(max(d2, 1.0));
+    float atten = clamp(1.0 - (d2 * inv_d) / r, 0.0, 1.0); atten *= atten;
     if (atten <= 0.001) return;
-    vec3 L = to_l / dist;
+    vec3 L = to_l * inv_d;
     float spot = 1.0;
     if (dl.cone.w != 0.0) {
         float mag = -dot(L, dl.cone.xyz);
@@ -225,7 +310,8 @@ void bld_eval_dlight(shadow_dlight_t dl, vec3 N, vec3 V, float rough, float F0, 
         spot = clamp((mag - cc) / max(1.0 - cc, 1e-4), 0.0, 1.0);
         if (spot <= 0.0) return;
     }
-    vec3 lcol = max(dl.color_intensity.rgb, vec3(0.0)) * (max(dl.color_intensity.a, 0.0) * atten * spot);
+    float vis = use_shad ? bld_shadow_light_fast(dl, v_world_pos, N) : 1.0;
+    vec3 lcol = max(dl.color_intensity.rgb, vec3(0.0)) * (max(dl.color_intensity.a, 0.0) * atten * spot * vis);
     float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);
     dacc += lcol * (ndl * 1.35);
     sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);
@@ -234,20 +320,22 @@ void bld_eval_dlight(shadow_dlight_t dl, vec3 N, vec3 V, float rough, float F0, 
 void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float tier,
                        out vec3 dacc, out vec3 sacc) {
     dacc = vec3(0.0); sacc = vec3(0.0);
-    if (tier >= 2.5 && r11_lighting.x > 0.5 && r11_sun_color.a > 0.001) {
+    bool use_shad = (tier >= 2.5);
+    if (use_shad && shadow_sun.y > 0.5 && r11_sun_color.a > 0.001) {
         vec3 sdir = normalize(-r11_sun_dir.xyz);
+        float svis = bld_shadow_sun_fast(v_world_pos, N);
         float sndl = clamp(dot(N, sdir) * 0.72 + 0.28, 0.0, 1.0);
-        vec3 scol = r11_sun_color.rgb * (r11_sun_color.a * 0.65);
+        vec3 scol = r11_sun_color.rgb * (r11_sun_color.a * svis * 0.65);
         dacc += scol * sndl;
         sacc += scol * (bld_spec(N, V, sdir, rough, F0) * wet * 1.15);
     }
-    if (tier >= 2.5 && r11_lighting.y > 0.5) {
+    if (use_shad && r11_lighting.y > 0.5) {
         dacc += bld_sample_gi(v_world_pos).rgb * (max(r11_lighting.z, 0.0) * 0.35);
     }
     uint nlights = uint(shadow_dlight_count.x + 0.5);
     if (nlights == 0u) return;
 
-    bool use_clusters = (cluster_depth.w > 0.5 && cluster_viewport.z > 0.5 && cluster_viewport.w > 0.5);
+    bool use_clusters = (cluster_view_origin.w > 0.5);
     if (use_clusters) {
         float vz = dot(v_world_pos - cluster_view_origin.xyz, cluster_view_forward.xyz);
         if (vz > 0.5) {
@@ -268,7 +356,7 @@ void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float t
                 else if (m1.z != 0u) { idx = 192u + uint(findLSB(m1.z)); m1.z &= m1.z - 1u; }
                 else                 { idx = 224u + uint(findLSB(m1.w)); m1.w &= m1.w - 1u; }
                 if (idx < nlights) {
-                    bld_eval_dlight(light_table.lights[idx], N, V, rough, F0, wet, dacc, sacc);
+                    bld_eval_dlight(light_table.lights[idx], N, V, rough, F0, wet, use_shad, dacc, sacc);
                 }
             }
         }
@@ -276,7 +364,7 @@ void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float t
         int nl = min(int(nlights), 16);
         for (int i = 0; i < 16; i++) {
             if (i >= nl) break;
-            bld_eval_dlight(shadow_dlights[i], N, V, rough, F0, wet, dacc, sacc);
+            bld_eval_dlight(shadow_dlights[i], N, V, rough, F0, wet, use_shad, dacc, sacc);
         }
     }
 }
@@ -293,33 +381,25 @@ void main() {
     if (fweight <= 0.003 || dalpha <= 0.003) discard;
 
     vec4 btex = texture(u_blood_atlas, v_uv_local.xy);
-    vec4 ntex = texture(u_blood_normal, v_uv_local.xy);
     float thickness = btex.r; float mottle = btex.g; float arrival = btex.b; float ba = btex.a;
     if (ba < 0.008) discard;
 
     float u_time = u_efx.cam_org.w;
     float age = max(v_normal_age.w, 0.0);
+    float prog = v_uv_local.z; float anim_t = v_uv_local.w;
     float fmask = 1.0; float lbead = 0.0; float lslope = 0.0; float fbead = 0.0;
     if (style == BLOOD_STYLE_POOL) {
-        float dur = 1.35 + seed * 0.95;
-        float t = clamp(age / dur, 0.0, 1.0);
-        float prog = 0.16 + 0.86 * (1.0 - pow(1.0 - t, 2.35));
         fmask = smoothstep(prog + 0.04, prog - 0.05, arrival);
-        fbead = smoothstep(0.085, 0.0, abs(arrival - prog)) * (1.0 - t) * step(0.15, arrival);
+        fbead = smoothstep(0.085, 0.0, abs(arrival - prog)) * (1.0 - anim_t) * step(0.15, arrival);
         thickness *= mix(0.55, 1.0, smoothstep(prog + 0.04, prog - 0.22, arrival));
     } else if (style == BLOOD_STYLE_DRIP) {
-        float dur = 1.95 + seed * 1.85;
-        float t = clamp(age / dur, 0.0, 1.0);
-        float prog = 0.15 + 0.87 * (1.0 - pow(1.0 - t, 1.85));
         fmask = smoothstep(prog + 0.025, prog - 0.028, arrival);
         float td = prog - arrival;
-        float mov = 1.0 - smoothstep(0.86, 1.0, t);
+        float mov = 1.0 - smoothstep(0.86, 1.0, anim_t);
         float tofs = (td - 0.024) / 0.028;
         lbead = exp(-tofs * tofs) * step(0.15, arrival) * mov;
         lslope = clamp(-tofs, -1.0, 1.0) * lbead;
     } else {
-        float dur = (style == BLOOD_STYLE_STREAK || style == BLOOD_STYLE_SKID) ? 0.11 : 0.065;
-        float prog = 0.22 + 0.82 * clamp(age / dur, 0.0, 1.0);
         fmask = smoothstep(prog + 0.06, prog - 0.05, arrival);
     }
 
@@ -327,10 +407,12 @@ void main() {
     float alpha = clamp(ba * fmask * fweight * dalpha * (1.0 - rain_w * 0.32), 0.0, 1.0);
     if (alpha < 0.008) discard;
 
+    vec4 ntex = texture(u_blood_normal, v_uv_local.xy);
     float dry_rate = mix(0.016, 0.082, ntex.a);
     float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.25, 2.6, age) * (1.0 - rain_w * 0.85);
     float odepth = clamp(thickness * (0.76 + 0.46 * mottle) + fbead * 0.26 + lbead * 0.36, 0.0, 1.0);
 
+    bool is_lin = (present_world.x > 0.5);
     vec3 albedo; vec3 acid_em = vec3(0.0);
     if (is_paint) {
         albedo = max(v_baked_light, vec3(0.08));
@@ -339,20 +421,19 @@ void main() {
         albedo = mix(fy, vec3(0.46, 0.40, 0.025), dry * 0.74);
         float bp = 0.82 + 0.18 * sin(u_time * 3.8 + seed * 12.0 + mottle * 9.0);
         acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;
+        if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;
     } else {
         float hs = (seed - 0.5) * 0.03;
         vec3 fr = mix(vec3(0.42 + hs, 0.014, 0.010), vec3(0.22 + hs * 0.25, 0.0055, 0.0045), smoothstep(0.14, 0.84, odepth));
         albedo = mix(fr, vec3(0.135, 0.015, 0.011), dry * 0.80);
         albedo *= mix(1.0, 0.78 + 0.40 * mottle, 0.30 + 0.35 * dry);
     }
-
-    bool is_lin = (present_world.x > 0.5);
-    if (is_lin) { albedo = efx_srgb_to_lin(albedo); acid_em = efx_srgb_to_lin(acid_em) * 1.4; }
+    if (is_lin) albedo = efx_srgb_to_lin(albedo);
 
     vec3 gn = normalize(v_normal_age.xyz);
     vec3 T = v_tangent_sign.xyz - gn * dot(v_tangent_sign.xyz, gn);
-    float tl = length(T);
-    T = tl > 1e-4 ? (T / tl) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));
+    float tl2 = dot(T, T);
+    T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));
     vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);
     float imask = smoothstep(0.18, 0.58, thickness) * smoothstep(0.24, 0.72, alpha);
     vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.76, 0.32, dry) * imask);
@@ -365,22 +446,23 @@ void main() {
     vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));
 
     vec3 to_eye = u_efx.cam_org.xyz - v_world_pos;
-    float el = length(to_eye);
-    vec3 V = el > 1e-4 ? (to_eye / el) : gn;
+    float el2 = dot(to_eye, to_eye);
+    vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;
     float fres_ndv = max(dot(normalize(mix(gn, N, 0.16)), V), 0.04);
     float tier = u_efx.efx_params.y;
     float wet = clamp((1.0 - dry * 0.86) * (0.36 + 0.64 * ntex.b) + lbead * 0.38 + fbead * 0.26 + rain_w * 0.45, 0.0, 1.0);
-    float rough = mix(0.68, 0.14, wet);
+    float rough = mix(0.74, 0.09, wet);
     const float F0 = 0.028;
 
-    vec3 room_l = is_paint ? vec3(0.85) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
+    vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
     float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
     vec3 kdir = normalize(vec3(0.24, 0.18, 0.95) + V * 0.22);
     vec3 diff_l = room_l * (0.78 + 0.22 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
     float smask = (alpha * alpha) * smoothstep(0.28, 0.72, thickness) * fweight;
     vec3 sacc = room_l * (bld_spec(N, V, kdir, rough, F0) * wet * ((tier >= 1.5) ? 0.95 : 0.70));
     if (tier >= 0.5) {
-        float fres = F0 + (1.0 - F0) * pow(1.0 - fres_ndv, 5.0);
+        float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
+        float fres = F0 + (1.0 - F0) * (ff2 * ff2 * ff1);
         vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier);
         float eb = mix(0.03, 0.26, wet) * ((tier >= 1.5) ? 1.0 : 0.70);
         sacc += env * (fres * eb * imask * (0.40 + 0.60 * clamp(rlum * 2.0, 0.0, 1.0)));
@@ -396,27 +478,42 @@ void main() {
     vec3 bloom_emit = acid_em * (emask * 0.75);
     vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, alpha);
 
-    /* Distance fog + REND-12 3D Volumetric Froxels */
+    /* Distance + height fog (blood decals render before opaque volumetric composite,
+     * so froxel fog is applied uniformly by VK_World_RecordVolComposite without doubling). */
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
-    if ((fog_flags & 1u) != 0u && shadow_fog_color_density.a > 1e-6) {
-        float fd = shadow_fog_color_density.a * el;
-        float ft = exp(-(fd * fd));
-        vec3 fc = is_lin ? efx_srgb_to_lin(shadow_fog_color_density.rgb) : shadow_fog_color_density.rgb;
-        out_col.rgb = out_col.rgb * ft + fc * ((1.0 - ft) * out_col.a);
-        bloom_emit *= ft;
-    }
-    if (u_efx.view_flags.y > 0.5 && r12_vol.x > 0.5) {
-        vec2 vuv = clamp(gl_FragCoord.xy * u_efx.efx_screen.xy, vec2(0.0), vec2(1.0));
-        float dep = 1.0 / max(gl_FragCoord.w, 1e-6);
-        float v_slice = clamp(log2(max(dep, r12_vol.z)) * r12_vol2.x + r12_vol2.y, 0.0, 1.0);
-        vec4 vol = texture(vol_froxel_sampler, vec3(vuv, v_slice));
-        float vt = clamp(vol.a, 0.0, 1.0);
-        out_col.rgb = out_col.rgb * vt + vol.rgb * out_col.a;
-        bloom_emit *= vt;
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0u) {
+        float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
+            ? sqrt(el2)
+            : (gl_FragCoord.z / max(gl_FragCoord.w, 1e-6));
+        if ((fog_flags & VK_FOG_GLOBAL) != 0u && shadow_fog_color_density.a > 1e-6) {
+            float fd = shadow_fog_color_density.a * frag_depth;
+            float ft = exp(-(fd * fd));
+            out_col.rgb = out_col.rgb * ft + shadow_fog_color_density.rgb * ((1.0 - ft) * out_col.a);
+            bloom_emit *= ft;
+        }
+        if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
+            vec3 hfd = v_world_pos - u_efx.cam_org.xyz;
+            float hdist = sqrt(el2);
+            float heye = u_efx.cam_org.z - shadow_heightfog_start.w;
+            float hpos = v_world_pos.z - shadow_heightfog_start.w;
+            float hk = shadow_fog_params.y;
+            float hm = clamp(-hk * min(heye, hpos), -80.0, 40.0);
+            float hu = hk * abs(hfd.z);
+            float hrat = (hu > 1e-3) ? ((1.0 - exp(-hu)) / hu) : (1.0 - hu * (0.5 - hu * (1.0 / 6.0)));
+            float hext = 1.0 - exp(-max(hdist * exp(hm) * hrat, 0.0));
+            float hspan = shadow_heightfog_end.w - shadow_heightfog_start.w;
+            float hfrac = (abs(hspan) > 1e-4) ? clamp(hpos / hspan, 0.0, 1.0) : 0.0;
+            vec3 hcol = mix(shadow_heightfog_start.rgb, shadow_heightfog_end.rgb, hfrac) * hext;
+            if ((fog_flags & 32u) != 0u) hcol = efx_srgb_to_lin(hcol);
+            float hfog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * hext;
+            out_col.rgb = out_col.rgb * (1.0 - hfog) + hcol * (hfog * out_col.a);
+            bloom_emit *= (1.0 - hfog);
+        }
     }
 
     o_color = out_col;
 #ifdef VK_FX_BLOOM_MRT
-    o_bloom = vec4(max(bloom_emit, vec3(0.0)), 0.0);
+    float bg = u_efx.view_flags.z;
+    o_bloom = vec4(max(bloom_emit, vec3(0.0)) * bg, out_col.a * bg);
 #endif
 }

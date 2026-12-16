@@ -702,6 +702,7 @@ extern char         cl_cmdbuf_text[MAX_STRING_CHARS];
 // cvars
 //
 extern cvar_t   *cl_gun;
+extern cvar_t   *cl_muzzleflashes;
 extern cvar_t   *cl_gunalpha;
 extern cvar_t   *cl_gunfov;
 extern cvar_t   *cl_adjustfov;

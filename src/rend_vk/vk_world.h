@@ -58,6 +58,7 @@ void VK_World_RecordVolComposite(VkCommandBuffer cmd, const VkExtent2D *extent,
                                  VkDescriptorSet scene_descriptor_set);
 
 void VK_World_LightPoint(const vec3_t origin, vec3_t light);
+void VK_World_LightPointStatic(const vec3_t origin, vec3_t light);
 void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                            bool include_dynamic_lights,
                            bool *out_has_static_light);

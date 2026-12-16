@@ -1,0 +1,114 @@
+{
+  "record": "2026-12-16-rend22-refinements-and-optimizations",
+  "date": "2026-12-16",
+  "owning_tasks": [
+    "REND-22"
+  ],
+  "status": "passed",
+  "branch": "feat/enhanced-effects",
+  "base_commit": "9b1f8e4c",
+  "host": {
+    "os": "Windows 11",
+    "architectures": [
+      "win64-x86_64",
+      "win32-x86",
+      "linux64-gcc-wsl2"
+    ],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "automated_tests": {
+    "win64_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.50.35724)",
+    "win32_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.44.35222)",
+    "linux64_gcc_units_and_tests": "All modified C/C++ units + libfntech2_ufoai_client.a + enhanced_effects_tests + renderer_tests compiled with 0 warnings (-Wall -Werror, GCC 13.3.0) and passed",
+    "pytest_full_suite": "177/177 passed",
+    "vulkan_spirv_modules_validated": 115
+  },
+  "key_metrics": {
+    "atlas_cpu_ram_after_upload_mib": 0.0,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "tier0_atlas_vram_bytes": 0
+  },
+  "live_captures": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "color_pipeline": "linear",
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "captures": [
+      {
+        "profile": "q2re",
+        "arch": "win64",
+        "renderer": "opengl",
+        "map": "base1",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, r_decals 1, r_volumetrics 2, r_shadows 2, gl_bloom 1",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 26.67,
+        "verified": "Rocket smoke trail, explosion fireball, billowing smoke plume, railgun helix + distortion, and 3D chaingun muzzle flash; 0 GL errors"
+      },
+      {
+        "profile": "q2re",
+        "arch": "win64",
+        "renderer": "vulkan",
+        "map": "base1",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, r_decals 1, r_volumetrics 2, r_shadows 2, vk_bloom 1, VK_LAYER_KHRONOS_validation",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 26.67,
+        "verified": "1:1 pixel-matched GL/VK parity after VK_World_LightPointStatic fix across rocket smoke trail, fireball, billowing smoke plume, railgun helix + distortion, and 3D chaingun flash; 0 Vulkan VUIDs/warnings"
+      },
+      {
+        "profile": "q2re",
+        "arch": "win64",
+        "renderer": "vulkan",
+        "map": "base1",
+        "cvars": "r_colorPipeline linear, r_effects_quality 0, r_shadows 2, VK_LAYER_KHRONOS_validation",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 0.0,
+        "verified": "Strict Tier 0 Classic rollback with 0.00 MiB atlas RAM and 0.00 MiB atlas VRAM; 0 Vulkan VUIDs/warnings"
+      },
+      {
+        "profile": "paintball2",
+        "arch": "win32",
+        "renderer": "vulkan",
+        "map": "arenaball",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, r_effects_gore 0, r_decals 1, VK_LAYER_KHRONOS_validation",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 5.33,
+        "verified": "Glossy wet blue PBR paint splatter decals rendered with r_effects_gore 0 both alongside active particles (fx=6, blood_verts=12) and with 0 particles (fx=0, blood_verts=12, live UBO fix); 0 Vulkan VUIDs/warnings"
+      },
+      {
+        "profile": "q1",
+        "arch": "win64",
+        "renderer": "vulkan",
+        "map": "e1m1",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, r_decals 1, VK_LAYER_KHRONOS_validation",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 21.33,
+        "verified": "Volumetric rocket fireball, dungeon smoke plume, and embers on Win64 Vulkan; 0 Vulkan VUIDs/warnings"
+      },
+      {
+        "profile": "q1",
+        "arch": "win64",
+        "renderer": "opengl",
+        "map": "e1m1",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, r_decals 1",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 21.33,
+        "verified": "1:1 GL/VK parity rocket fireball and dungeon smoke plume on Win64 OpenGL; 0 GL errors"
+      },
+      {
+        "profile": "heretic2",
+        "arch": "win32",
+        "renderer": "vulkan",
+        "map": "ssdocks",
+        "cvars": "r_colorPipeline linear, r_effects_quality 4, VK_LAYER_KHRONOS_validation",
+        "atlas_ram_mib": 0.0,
+        "atlas_vram_mib": 5.33,
+        "verified": "Win32 x86 Vulkan Silverspring Docks with Active particles=782, Submitted fx=534 distort=6, Atlas RAM=0.00 MiB; 0 Vulkan VUIDs/warnings"
+      }
+    ]
+  },
+  "unrelated_findings": [
+    "Pre-existing GCC 13.3 -Werror=unused-function in src/common/game_profile.cpp lines 2117, 2176, 2437, and 2480 blocks full Linux x64 fntech2 link (outside REND-22 scope; untouched)."
+  ]
+}

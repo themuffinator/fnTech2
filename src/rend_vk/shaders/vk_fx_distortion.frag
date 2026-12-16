@@ -27,6 +27,8 @@ layout(std140, set = 0, binding = 8) uniform EfxUniforms {
 } u_efx;
 
 layout(std140, set = 1, binding = 1) uniform ShadowPages {
+    layout(offset = 96)    vec4 shadow_fog_color_density;
+    layout(offset = 144)   vec4 shadow_fog_params;
     layout(offset = 11600) vec4 present_world;
 };
 
@@ -53,12 +55,15 @@ float efx_lin_depth(float zn, float zf, float d) {
     return (2.0 * zn * zf) / max(zf + zn - (d * 2.0 - 1.0) * (zf - zn), 1e-4);
 }
 
-vec3 dist_sample_safe(vec2 uv, vec2 fallback_uv, float frag_d, float zn, float zf) {
-    vec2 cuv = clamp(uv, u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw);
-    float raw_d = texture(u_liquid_depth, cuv).r;
-    float sd = efx_lin_depth(zn, zf, raw_d);
-    vec2 chosen = (raw_d <= 0.3005 || sd < frag_d - 1.5) ? fallback_uv : cuv;
-    return textureLod(u_refract, chosen, 0.0).rgb;
+vec3 dist_sample_safe(vec2 base_uv, vec2 ofs, float min_raw_d) {
+    vec2 cuv = clamp(base_uv + ofs, u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw);
+    float rd = texture(u_liquid_depth, cuv).r;
+    if (rd <= 0.2505 || rd < min_raw_d) {
+        vec2 huv = clamp(base_uv + ofs * 0.4, u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw);
+        float hrd = texture(u_liquid_depth, huv).r;
+        cuv = (hrd <= 0.2505 || hrd < min_raw_d) ? base_uv : huv;
+    }
+    return textureLod(u_refract, cuv, 0.0).rgb;
 }
 
 void main() {
@@ -69,6 +74,14 @@ void main() {
     float age = clamp(v_uv_params.w, 0.0, 1.0);
     float fade_a = clamp(v_distort_arg.y, 0.0, 1.0);
     if (fade_a <= 0.003) discard;
+    if (mode == FX_DISTORT_MODE_RIBBON) {
+        float qy = luv.y * 2.0 - 1.0;
+        if (qy * qy >= 1.0) discard;
+    } else {
+        vec2 qp = luv * 2.0 - 1.0;
+        float r2 = dot(qp, qp);
+        if (r2 >= 1.0 || r2 < 1e-6) discard;
+    }
 
     float u_time = u_efx.cam_org.w;
     float zn = max(u_efx.efx_screen.z, 0.5);
@@ -76,7 +89,7 @@ void main() {
     vec2 base_uv = clamp(gl_FragCoord.xy * u_efx.efx_screen.xy,
                          u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw);
     float raw_base_d = texture(u_liquid_depth, base_uv).r;
-    if (raw_base_d <= 0.3005) discard;
+    if (raw_base_d <= 0.2505) discard;
     float scene_d = efx_lin_depth(zn, zf, raw_base_d);
     float ddiff = scene_d - v_eye_depth;
     if (ddiff <= 0.0) discard;
@@ -90,7 +103,6 @@ void main() {
     vec2 dn = vec2(0.0); float mask = 0.0; float sheen = 0.0;
     if (mode == FX_DISTORT_MODE_RIBBON) {
         float y = luv.y * 2.0 - 1.0; float y2 = y * y;
-        if (y2 >= 1.0) discard;
         float u = v_distort_arg.z;
         vec2 sdir = v_axis_basis.xy;
         vec2 adir = vec2(-sdir.y, sdir.x);
@@ -107,7 +119,6 @@ void main() {
         sheen = abs(cyl) * sw * renv * 0.14;
     } else {
         vec2 p = luv * 2.0 - 1.0; float r = length(p);
-        if (r >= 1.0 || r < 0.001) discard;
         vec2 sr = p.x * v_axis_basis.xy + p.y * v_axis_basis.zw;
         float srl = length(sr);
         vec2 rdir = srl > 1e-4 ? (sr / srl) : (p / r);
@@ -131,27 +142,42 @@ void main() {
     }
     if (mask < 0.004) discard;
 
+    vec2 edge_d = min(base_uv - u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw - base_uv);
+    float efade = smoothstep(0.0, 0.025, min(edge_d.x, edge_d.y));
     vec2 focal = u_efx.liquid_surface.zw;
     float edist = max(v_eye_depth, 36.0);
     float max_uv = max(u_efx.efx_viewmodel.w, 0.025);
     /* Vulkan negative-Y viewport: +world_up corresponds to -screen_v */
-    vec2 ofs = clamp(vec2(dn.x, -dn.y) * (v_distort_arg.x * mask) * focal / edist,
+    vec2 ofs = clamp(vec2(dn.x, -dn.y) * (v_distort_arg.x * mask * efade) * focal / edist,
                      vec2(-max_uv), vec2(max_uv));
+    float min_d = max(v_eye_depth - 1.5, zn);
+    float min_raw_d = ((zn + zf) - (2.0 * zn * zf) / min_d) / max(zf - zn, 1e-4) * 0.5 + 0.5;
     vec3 refr;
     if ((flags & FX_DISTORT_FLAG_CHROMATIC) != 0u && u_efx.efx_viewmodel.z > 0.001 && dot(ofs, ofs) > 1e-7) {
         float chr = u_efx.efx_viewmodel.z * clamp(1.0 - age * 0.65, 0.0, 1.0);
-        refr.r = dist_sample_safe(base_uv + ofs * (1.0 + chr), base_uv, v_eye_depth, zn, zf).r;
-        refr.g = dist_sample_safe(base_uv + ofs,               base_uv, v_eye_depth, zn, zf).g;
-        refr.b = dist_sample_safe(base_uv + ofs * (1.0 - chr), base_uv, v_eye_depth, zn, zf).b;
+        vec2 uv_r = clamp(base_uv + ofs * (1.0 + chr), u_efx.liquid_bounds.xy, u_efx.liquid_bounds.zw);
+        float rd_r = texture(u_liquid_depth, uv_r).r;
+        if (rd_r <= 0.2505 || rd_r < min_raw_d) {
+            refr = dist_sample_safe(base_uv, ofs, min_raw_d);
+        } else {
+            refr.r = textureLod(u_refract, uv_r, 0.0).r;
+            refr.g = dist_sample_safe(base_uv, ofs, min_raw_d).g;
+            refr.b = dist_sample_safe(base_uv, ofs * (1.0 - chr), min_raw_d).b;
+        }
     } else {
-        refr = dist_sample_safe(base_uv + ofs, base_uv, v_eye_depth, zn, zf);
+        refr = dist_sample_safe(base_uv, ofs, min_raw_d);
     }
 
     float ba = smoothstep(0.0, 0.12, mask);
     vec3 st = (present_world.x > 0.5) ? efx_srgb_to_lin(v_sheen_tint) : v_sheen_tint;
     vec3 srgb = st * (sheen * soft_fade * fade_a);
+    uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    if ((fog_flags & 1u) != 0u && shadow_fog_color_density.a > 1e-6) {
+        float sfd = shadow_fog_color_density.a * length(v_world_pos - u_efx.cam_org.xyz);
+        srgb *= exp(-(sfd * sfd));
+    }
     o_color = vec4(refr * ba + srgb, ba);
 #ifdef VK_FX_BLOOM_MRT
-    o_bloom = vec4(srgb * 0.45, 0.0);
+    o_bloom = vec4(srgb * (0.45 * u_efx.view_flags.z), 0.0);
 #endif
 }

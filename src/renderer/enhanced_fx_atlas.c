@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 2u
+#define FX_ATLAS_CACHE_VERSION 3u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -125,14 +125,14 @@ static float fx_pnoise(float u, float v, int px, int py, uint32_t seed)
 {
     float fx = fx_wrap01(u) * (float)px;
     float fy = fx_wrap01(v) * (float)py;
-    int x0 = (int)floorf(fx);
-    int y0 = (int)floorf(fy);
-    int x1 = (x0 + 1) % px;
-    int y1 = (y0 + 1) % py;
-    x0 = ((x0 % px) + px) % px;
-    y0 = ((y0 % py) + py) % py;
-    float tx = fx_fade(fx - floorf(fx));
-    float ty = fx_fade(fy - floorf(fy));
+    int x0 = (int)fx;
+    int y0 = (int)fy;
+    if (x0 >= px) x0 = px - 1;
+    if (y0 >= py) y0 = py - 1;
+    int x1 = (x0 + 1 < px) ? (x0 + 1) : 0;
+    int y1 = (y0 + 1 < py) ? (y0 + 1) : 0;
+    float tx = fx_fade(fx - (float)x0);
+    float ty = fx_fade(fy - (float)y0);
     float c00 = fx_hash2d(x0, y0, seed);
     float c10 = fx_hash2d(x1, y0, seed);
     float c01 = fx_hash2d(x0, y1, seed);
@@ -167,6 +167,8 @@ static void fx_height_to_normals(const float *h, int ts, float strength,
                                  bool periodic_x, byte *nrm_tile_rgba,
                                  const float *b_chan, const float *a_chan)
 {
+    if (!nrm_tile_rgba)
+        return;
     for (int py = 0; py < ts; py++) {
         int ym = py > 0 ? py - 1 : 0;
         int yp = py + 1 < ts ? py + 1 : ts - 1;
@@ -229,14 +231,17 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
         float lw[5] = { 1.00f, 0.84f, 0.80f, 0.82f, 0.78f };
         norm_strength = 6.4f;
 
+        const float u_shift = 0.08f * sinf(t * (float)M_PI);
+        const float uv_scale = 0.94f - 0.16f * t;
+        const float v_shift = -0.18f * t;
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
+            float dv = (v - 0.5f) * uv_scale + 0.5f + v_shift;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
                 float x = u * 2.0f - 1.0f;
-                float du = (u - 0.5f) * (0.94f - 0.16f * t) + 0.5f + 0.08f * sinf(t * (float)M_PI);
-                float dv = (v - 0.5f) * (0.94f - 0.16f * t) + 0.5f - 0.18f * t;
+                float du = (u - 0.5f) * uv_scale + 0.5f + u_shift;
                 float wx = fx_fbm(du, dv, 4, 4, 3, 1001u) - 0.5f;
                 float wy = fx_fbm(du + 0.37f, dv + 0.19f, 4, 4, 3, 1002u) - 0.5f;
                 float wu = fx_wrap01(du + wx * (0.18f + 0.09f * t));
@@ -304,7 +309,7 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float wu = fx_wrap01(su + wx * (0.22f + 0.10f * t));
                 float wv = fx_wrap01(sv + wy * (0.22f + 0.10f * t));
                 float billow = fx_fbm(wu, wv, 5, 5, 4, 2100u);
-                float fine = fx_fbm(wu * 1.5f, wv * 1.5f, 8, 8, 3, 2101u);
+                float fine = fx_fbm(wu, wv, 12, 12, 3, 2101u);
                 float ridge = 1.0f - fabsf(fine * 2.0f - 1.0f);
                 ridge *= ridge;
                 float crevice = 1.0f - fabsf(billow * 2.0f - 1.0f);
@@ -513,7 +518,8 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 } else if (tile_idx == R_FX_TILE_RIBBON_ENERGY) {
                     float n = fx_fbm(u, v, 6, 4, 3, 4500u);
                     float core = expf(-y * y * 10.0f);
-                    float strand = expf(-powf(y - (n - 0.5f) * 0.75f, 2.0f) * 26.0f);
+                    float sd = y - (n - 0.5f) * 0.75f;
+                    float strand = expf(-(sd * sd) * 26.0f);
                     float a = fx_clamp01((core * 0.75f + strand * 0.65f) * env);
                     col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 255; col_tile[idx * 4 + 2] = 255;
                     col_tile[idx * 4 + 3] = fx_u8(a);
@@ -521,8 +527,10 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 } else {
                     float jag1 = (fx_fbm(u, 0.25f, 12, 2, 3, 4600u) - 0.5f) * 0.85f;
                     float jag2 = (fx_fbm(u + 0.5f, 0.75f, 16, 2, 2, 4601u) - 0.5f) * 0.95f;
-                    float b1 = expf(-powf((y - jag1) * 7.5f, 2.0f));
-                    float b2 = expf(-powf((y - jag2) * 11.0f, 2.0f)) * 0.55f;
+                    float d1 = (y - jag1) * 7.5f;
+                    float d2 = (y - jag2) * 11.0f;
+                    float b1 = expf(-(d1 * d1));
+                    float b2 = expf(-(d2 * d2)) * 0.55f;
                     float a = fx_clamp01((b1 + b2) * env);
                     col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 255; col_tile[idx * 4 + 2] = 255;
                     col_tile[idx * 4 + 3] = fx_u8(a);
@@ -597,7 +605,8 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float fork = wide ? (0.14f * u * sinf(y * 5.0f)) : 0.0f;
                 float dy = fabsf(y + fork + (n - 0.5f) * 0.22f * u);
                 float jet = fx_smoothstep(width_profile, 0.0f, dy) * env_u;
-                float core = expf(-powf(y / (lance ? 0.12f : 0.18f), 2.0f)) *
+                float cy = y / (lance ? 0.12f : 0.18f);
+                float core = expf(-(cy * cy)) *
                              fx_smoothstep(0.78f, 0.08f, u) * fx_smoothstep(0.03f, 0.22f, u);
                 float a = fx_clamp01((jet * (0.72f + 0.38f * n) + core * 0.85f) *
                                      fx_smoothstep(0.96f, 0.76f, fabsf(y)));
@@ -624,7 +633,7 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float su = fx_wrap01(u * (0.72f + 0.28f * nz) + ph);
                 float sv = fx_wrap01(v * (0.72f + 0.28f * nz) - ph * 0.7f);
                 float swirl = fx_fbm(su, sv, 5, 5, 4, 5000u + (uint32_t)f);
-                float fine = fx_fbm(su * 1.7f + swirl * 0.35f, sv * 1.7f - swirl * 0.25f, 8, 8, 3, 5010u + (uint32_t)f);
+                float fine = fx_fbm(su + swirl * 0.35f, sv - swirl * 0.25f, 12, 12, 3, 5010u + (uint32_t)f);
                 float ridge = 1.0f - fabsf(fine * 2.0f - 1.0f);
                 ridge = ridge * ridge * ridge;
                 float edge = fx_smoothstep(0.93f, 0.64f, r + (swirl - 0.5f) * 0.10f);
@@ -636,11 +645,13 @@ static void fx_gen_main_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 col_tile[idx * 4 + 1] = fx_u8(body);
                 col_tile[idx * 4 + 2] = fx_u8(elec);
                 col_tile[idx * 4 + 3] = fx_u8(edge);
-                /* Exact 3D spherical normals directly into normal tile */
-                nrm_tile[idx * 4 + 0] = fx_u8(x * 0.88f * 0.5f + 0.5f);
-                nrm_tile[idx * 4 + 1] = fx_u8(y * 0.88f * 0.5f + 0.5f);
-                nrm_tile[idx * 4 + 2] = fx_u8(nz * edge);
-                nrm_tile[idx * 4 + 3] = fx_u8(swirl);
+                /* Exact 3D spherical normals directly into normal tile (when requested) */
+                if (nrm_tile) {
+                    nrm_tile[idx * 4 + 0] = fx_u8(x * 0.88f * 0.5f + 0.5f);
+                    nrm_tile[idx * 4 + 1] = fx_u8(y * 0.88f * 0.5f + 0.5f);
+                    nrm_tile[idx * 4 + 2] = fx_u8(nz * edge);
+                    nrm_tile[idx * 4 + 3] = fx_u8(swirl);
+                }
             }
         }
         return; /* Spherical normals already written directly */
@@ -947,55 +958,86 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
         }
     }
 
+    float inv_el[16], inv_lr[16], lr_sq[16];
+    for (int k = 0; k < lcount; k++) {
+        inv_el[k] = 1.0f / (el[k] > 1e-4f ? el[k] : 1.0f);
+        inv_lr[k] = 1.0f / (lr[k] + 1e-4f);
+        lr_sq[k] = (lr[k] + 1e-4f) * (lr[k] + 1e-4f);
+    }
+    const bool is_drip = (tile_idx >= 7 && tile_idx <= 9);
+    const bool is_pool = (tile_idx >= 10 && tile_idx <= 12);
+    const float smax_k = is_pool ? 0.22f : 0.14f;
+
     for (int py = 0; py < ts; py++) {
         float v = ((float)py + 0.5f) * inv_ts;
         float y = v * 2.0f - 1.0f;
+        float y2 = y * y;
+        /* Hoist per-row drip rivulet parameters out of the inner px loop */
+        float drip_cx[16], drip_tip[16], drip_inv_w[16], drip_cap[16];
+        float drip_y_env = is_drip ? fx_smoothstep(-0.62f, -0.45f, y) : 0.0f;
+        if (is_drip && y >= -0.58f) {
+            for (int k = 0; k < lcount; k++) {
+                drip_cx[k] = lx[k] + sinf((y + 0.56f) * 6.5f + el[k]) * ca[k];
+                drip_tip[k] = fx_clamp01((y + 0.56f) / (ly[k] + 0.56f + 1e-4f));
+                float w_here = lr[k] * (0.85f + 0.35f * fx_smoothstep(0.75f, 1.0f, drip_tip[k]));
+                drip_inv_w[k] = 1.0f / (w_here + 1e-4f);
+                drip_cap[k] = fx_smoothstep(ly[k] + w_here, ly[k] - w_here * 0.35f, y) * drip_y_env;
+            }
+        }
+        float edge_y_guard = is_drip ? fx_smoothstep(0.95f, 0.84f, fabsf(y)) : 1.0f;
         for (int px = 0; px < ts; px++) {
             float u = ((float)px + 0.5f) * inv_ts;
             float x = u * 2.0f - 1.0f;
-            float r = sqrtf(x * x + y * y);
+            float r2 = x * x + y2;
+            int idx = py * ts + px;
+            if (!is_drip && r2 >= 0.9216f) {
+                col_tile[idx * 4 + 0] = 0; col_tile[idx * 4 + 1] = 128;
+                col_tile[idx * 4 + 2] = 255; col_tile[idx * 4 + 3] = 0;
+                hbuf[idx] = 0.0f; bbuf[idx] = 0.0f; abuf[idx] = 1.0f;
+                continue;
+            }
+            float r = sqrtf(r2);
             float n = fx_fbm(u, v, 6, 6, 4, 7500u + (uint32_t)tile_idx * 37u);
-            float mottle = fx_fbm(u * 1.6f, v * 1.6f, 10, 10, 3, 7600u + (uint32_t)tile_idx * 37u);
+            float mottle = fx_fbm(u, v, 16, 16, 3, 7600u + (uint32_t)tile_idx * 37u);
 
             float field = 0.0f;
             float arrival = 0.10f;
 
-            if (tile_idx >= 7 && tile_idx <= 9) {
+            if (is_drip) {
                 /* Upper impact splash crown (y near -0.58) + sinuous gravity rivulets (+V) */
                 float crown_d = sqrtf(x * x * 1.15f + (y + 0.56f) * (y + 0.56f) * 2.6f);
                 float crown = fx_clamp01(1.0f - crown_d / (0.48f + (n - 0.5f) * 0.16f));
                 field = crown;
                 arrival = 0.08f * fx_clamp01(crown_d / 0.52f);
 
-                for (int k = 0; k < lcount; k++) {
-                    if (y < -0.58f)
-                        continue;
-                    float wiggle = sinf((y + 0.56f) * 6.5f + el[k]) * ca[k];
-                    float dx = fabsf(x - (lx[k] + wiggle));
-                    float tip_t = fx_clamp01((y + 0.56f) / (ly[k] + 0.56f + 1e-4f));
-                    float w_here = lr[k] * (0.85f + 0.35f * fx_smoothstep(0.75f, 1.0f, tip_t));
-                    float cap = fx_smoothstep(ly[k] + w_here, ly[k] - w_here * 0.35f, y);
-                    float riv = fx_clamp01(1.0f - dx / (w_here + 1e-4f)) * cap * fx_smoothstep(-0.62f, -0.45f, y);
-                    if (riv > field) {
-                        arrival = fx_lerp(0.16f, 0.98f, tip_t);
+                if (y >= -0.58f) {
+                    for (int k = 0; k < lcount; k++) {
+                        if (drip_cap[k] <= 1e-4f)
+                            continue;
+                        float dx = fabsf(x - drip_cx[k]);
+                        float riv = fx_clamp01(1.0f - dx * drip_inv_w[k]) * drip_cap[k];
+                        if (riv > field)
+                            arrival = fx_lerp(0.16f, 0.98f, drip_tip[k]);
+                        field = fx_smax(field, riv, 0.12f);
                     }
-                    field = fx_smax(field, riv, 0.12f);
                 }
-                field *= fx_smoothstep(0.95f, 0.84f, fabsf(x)) * fx_smoothstep(0.95f, 0.84f, fabsf(y));
+                field *= fx_smoothstep(0.95f, 0.84f, fabsf(x)) * edge_y_guard;
             } else {
                 for (int k = 0; k < lcount; k++) {
                     float px0 = x - lx[k], py0 = y - ly[k];
-                    float along = px0 * ca[k] + py0 * sa[k];
+                    float along = (px0 * ca[k] + py0 * sa[k]) * inv_el[k];
                     float perp = -px0 * sa[k] + py0 * ca[k];
-                    float d = sqrtf((along / el[k]) * (along / el[k]) + perp * perp);
-                    float m = fx_clamp01(1.0f - d / (lr[k] + 1e-4f));
-                    field = fx_smax(field, m, (tile_idx >= 10 && tile_idx <= 12) ? 0.22f : 0.14f);
+                    float d2 = along * along + perp * perp;
+                    if (d2 >= lr_sq[k])
+                        continue;
+                    float m = 1.0f - sqrtf(d2) * inv_lr[k];
+                    field = fx_smax(field, m, smax_k);
                 }
-                float perturb = (n - 0.5f) * ((tile_idx >= 10 && tile_idx <= 12) ? 0.18f : 0.14f);
+                float perturb = (n - 0.5f) * (is_pool ? 0.18f : 0.14f);
                 field = fx_clamp01(field + perturb * fx_smoothstep(0.02f, 0.25f, field));
                 field *= fx_smoothstep(0.93f, 0.80f, r);
 
-                if (tile_idx >= 10 && tile_idx <= 12) {
+                if (is_pool) {
                     /* Floor pool: domain-warped outward flow arrival 0.08..0.98 */
                     arrival = fx_clamp01(0.08f + r * 0.92f + (n - 0.5f) * 0.22f);
                 } else if ((tile_idx >= 4 && tile_idx <= 6) || tile_idx == 15) {
@@ -1007,12 +1049,11 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
             }
 
             float alpha = fx_smoothstep(0.06f, 0.24f, field);
-            float thickness = fx_clamp01(powf(field, 0.72f));
+            float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, 0.72f)) : 0.0f;
             /* Flat-topped meniscus dome height for realistic liquid rim catchlights */
             float dome = fx_smoothstep(0.06f, 0.48f, field) * (0.78f + 0.22f * mottle);
             float dry_first = fx_clamp01(1.0f - thickness * 0.85f + (n - 0.5f) * 0.22f);
 
-            int idx = py * ts + px;
             col_tile[idx * 4 + 0] = fx_u8(thickness);
             col_tile[idx * 4 + 1] = fx_u8(mottle);
             col_tile[idx * 4 + 2] = fx_u8(arrival);
@@ -1117,12 +1158,13 @@ static void fx_atlas_worker(void *user, uint32_t begin, uint32_t end,
     const fx_atlas_job_t *job = (const fx_atlas_job_t *)user;
     const int ts = job->dim / job->grid;
     const size_t px_count = (size_t)ts * (size_t)ts;
+    const bool need_hbuf = (job->kind <= 2);
     byte *col_tile = (byte *)malloc(px_count * 4u);
     byte *nrm_tile = job->nrm ? (byte *)malloc(px_count * 4u) : NULL;
-    float *hbuf = job->nrm ? (float *)malloc(px_count * sizeof(float)) : NULL;
-    float *bbuf = job->nrm ? (float *)malloc(px_count * sizeof(float)) : NULL;
-    float *abuf = job->nrm ? (float *)malloc(px_count * sizeof(float)) : NULL;
-    if (!col_tile || (job->nrm && (!nrm_tile || !hbuf || !bbuf || !abuf))) {
+    float *hbuf = need_hbuf ? (float *)malloc(px_count * sizeof(float)) : NULL;
+    float *bbuf = need_hbuf ? (float *)malloc(px_count * sizeof(float)) : NULL;
+    float *abuf = need_hbuf ? (float *)malloc(px_count * sizeof(float)) : NULL;
+    if (!col_tile || (job->nrm && !nrm_tile) || (need_hbuf && (!hbuf || !bbuf || !abuf))) {
         free(col_tile); free(nrm_tile); free(hbuf); free(bbuf); free(abuf);
         return;
     }
@@ -1296,7 +1338,10 @@ static void fx_save_disk_cache(r_fx_atlas_kind_t kind, int dim, const byte *rgba
         return;
     if (FS_CreatePath(path) < 0)
         return;
-    FILE *fp = fopen(path, "wb");
+    char tmp_path[MAX_OSPATH];
+    if (Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path))
+        return;
+    FILE *fp = fopen(tmp_path, "wb");
     if (!fp)
         return;
     size_t bytes = (size_t)dim * (size_t)dim * 4u;
@@ -1308,9 +1353,17 @@ static void fx_save_disk_cache(r_fx_atlas_kind_t kind, int dim, const byte *rgba
         .height  = (uint32_t)dim,
         .crc32   = CRC_Block(rgba, bytes),
     };
-    (void)fwrite(&hdr, sizeof(hdr), 1, fp);
-    (void)fwrite(rgba, 1, bytes, fp);
-    fclose(fp);
+    bool ok = (fwrite(&hdr, sizeof(hdr), 1, fp) == 1) &&
+              (fwrite(rgba, 1, bytes, fp) == bytes);
+    if (fclose(fp) != 0)
+        ok = false;
+    if (ok) {
+        (void)remove(path);
+        if (rename(tmp_path, path) != 0)
+            (void)remove(tmp_path);
+    } else {
+        (void)remove(tmp_path);
+    }
 }
 #endif
 
@@ -1343,7 +1396,10 @@ const byte *R_EnhancedFX_Atlas_Acquire(r_fx_atlas_kind_t kind,
         !R_EnhancedFX_GoreEnabled() && !R_BloodDecals_HasPaint())
         return NULL;
 
+    const int grid = (kind == R_FX_ATLAS_MAIN_COLOR || kind == R_FX_ATLAS_MAIN_NORMAL)
+        ? (int)R_FX_ATLAS_GRID_DIM : (int)R_FX_BLOOD_GRID_DIM;
     int dim = Q_clip(requested_dim, 128, 2048);
+    dim = (dim / grid) * grid;
     fx_atlas_slot_t *slot = &fx_atlas_slots[kind];
     if (slot->loaded && slot->rgba && (slot->is_mod_override || slot->width == dim)) {
         if (out_width) *out_width = slot->width;
@@ -1375,41 +1431,59 @@ const byte *R_EnhancedFX_Atlas_Acquire(r_fx_atlas_kind_t kind,
     }
 #endif
 
-    /* 3. Clean-room parallel procedural synthesis (generates paired color+normal together!) */
+    /* 3. Clean-room parallel procedural synthesis (preserve any loaded single-slot mod override!) */
     size_t bytes = (size_t)dim * (size_t)dim * 4u;
     if (kind == R_FX_ATLAS_MAIN_COLOR || kind == R_FX_ATLAS_MAIN_NORMAL) {
         byte *c = (byte *)malloc(bytes);
         byte *n = (byte *)malloc(bytes);
         if (!c || !n) { free(c); free(n); return NULL; }
         R_EnhancedFX_GenerateMainAtlasRGBA(dim, c, n);
-        fx_store_slot(R_FX_ATLAS_MAIN_COLOR, c, dim, dim, false);
-        fx_store_slot(R_FX_ATLAS_MAIN_NORMAL, n, dim, dim, false);
 #ifndef FNTECH2_JOBS_TEST_ONLY
         fx_save_disk_cache(R_FX_ATLAS_MAIN_COLOR, dim, c);
         fx_save_disk_cache(R_FX_ATLAS_MAIN_NORMAL, dim, n);
 #endif
+        if (!fx_atlas_slots[R_FX_ATLAS_MAIN_COLOR].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_MAIN_COLOR, c, dim, dim, false);
+        else
+            free(c);
+        if (!fx_atlas_slots[R_FX_ATLAS_MAIN_NORMAL].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_MAIN_NORMAL, n, dim, dim, false);
+        else
+            free(n);
     } else if (kind == R_FX_ATLAS_GORE_COLOR || kind == R_FX_ATLAS_GORE_NORMAL) {
         byte *c = (byte *)malloc(bytes);
         byte *n = (byte *)malloc(bytes);
         if (!c || !n) { free(c); free(n); return NULL; }
         R_EnhancedFX_GenerateGoreAtlasRGBA(dim, c, n);
-        fx_store_slot(R_FX_ATLAS_GORE_COLOR, c, dim, dim, false);
-        fx_store_slot(R_FX_ATLAS_GORE_NORMAL, n, dim, dim, false);
 #ifndef FNTECH2_JOBS_TEST_ONLY
         fx_save_disk_cache(R_FX_ATLAS_GORE_COLOR, dim, c);
         fx_save_disk_cache(R_FX_ATLAS_GORE_NORMAL, dim, n);
 #endif
+        if (!fx_atlas_slots[R_FX_ATLAS_GORE_COLOR].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_GORE_COLOR, c, dim, dim, false);
+        else
+            free(c);
+        if (!fx_atlas_slots[R_FX_ATLAS_GORE_NORMAL].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_GORE_NORMAL, n, dim, dim, false);
+        else
+            free(n);
     } else if (kind == R_FX_ATLAS_BLOOD_COLOR || kind == R_FX_ATLAS_BLOOD_NORMAL) {
         byte *c = (byte *)malloc(bytes);
         byte *n = (byte *)malloc(bytes);
         if (!c || !n) { free(c); free(n); return NULL; }
         R_EnhancedFX_GenerateBloodAtlasRGBA(dim, c, n);
-        fx_store_slot(R_FX_ATLAS_BLOOD_COLOR, c, dim, dim, false);
-        fx_store_slot(R_FX_ATLAS_BLOOD_NORMAL, n, dim, dim, false);
 #ifndef FNTECH2_JOBS_TEST_ONLY
         fx_save_disk_cache(R_FX_ATLAS_BLOOD_COLOR, dim, c);
         fx_save_disk_cache(R_FX_ATLAS_BLOOD_NORMAL, dim, n);
 #endif
+        if (!fx_atlas_slots[R_FX_ATLAS_BLOOD_COLOR].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_BLOOD_COLOR, c, dim, dim, false);
+        else
+            free(c);
+        if (!fx_atlas_slots[R_FX_ATLAS_BLOOD_NORMAL].is_mod_override)
+            fx_store_slot(R_FX_ATLAS_BLOOD_NORMAL, n, dim, dim, false);
+        else
+            free(n);
     } else {
         byte *c = (byte *)malloc(bytes);
         if (!c) return NULL;
@@ -1424,6 +1498,32 @@ const byte *R_EnhancedFX_Atlas_Acquire(r_fx_atlas_kind_t kind,
     if (out_height) *out_height = slot->height;
     if (out_generation) *out_generation = slot->generation;
     return slot->rgba;
+}
+
+uint32_t R_EnhancedFX_Atlas_PeekGeneration(r_fx_atlas_kind_t kind, int requested_dim)
+{
+    if (kind < 0 || kind >= R_FX_ATLAS_COUNT)
+        return 0u;
+    const int grid = (kind == R_FX_ATLAS_MAIN_COLOR || kind == R_FX_ATLAS_MAIN_NORMAL)
+        ? (int)R_FX_ATLAS_GRID_DIM : (int)R_FX_BLOOD_GRID_DIM;
+    int dim = Q_clip(requested_dim, 128, 2048);
+    dim = (dim / grid) * grid;
+    const fx_atlas_slot_t *slot = &fx_atlas_slots[kind];
+    if (slot->generation != 0u && (slot->is_mod_override || slot->width == dim))
+        return slot->generation;
+    return 0u;
+}
+
+void R_EnhancedFX_Atlas_ReleaseCpuPixels(void)
+{
+    /* Free uncompressed CPU RGBA copies after GPU upload (up to 52 MiB saved on 64-bit,
+     * 13 MiB of VA saved on 32-bit); live renderer switches reload fast from fs_cachepath.
+     * Keep width/height/generation/is_mod_override intact so PeekGeneration avoids reloads. */
+    for (int i = 0; i < R_FX_ATLAS_COUNT; i++) {
+        free(fx_atlas_slots[i].rgba);
+        fx_atlas_slots[i].rgba = NULL;
+        fx_atlas_slots[i].loaded = false;
+    }
 }
 
 void R_EnhancedFX_Atlas_Invalidate(void)

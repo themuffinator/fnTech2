@@ -30,11 +30,13 @@ bool VK_EnhancedFX_HasDistortion(void);
 bool VK_EnhancedFX_HasParticles(void);
 bool VK_EnhancedFX_NeedsSceneDepthCopy(void);
 
-/* Updates bindings 6/7 (scene color & scene depth) for the active frame slot before draw. */
+/* Updates UBO and bindings 6/7 (scene color & scene depth) once before render passes. */
 void VK_EnhancedFX_BindSceneViews(vk_context_t *ctx,
                                   uint32_t frame_slot,
                                   VkImageView scene_color_view,
-                                  VkImageView scene_depth_view);
+                                  VkImageView scene_depth_view,
+                                  bool depth_ok,
+                                  bool vol_active);
 
 /* Render passes */
 void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,

@@ -2106,20 +2106,26 @@ void GL_ReleaseEnhancedFXAtlases(void)
     }
 }
 
-static void gl_efx_upload_atlas_slot(r_fx_atlas_kind_t kind, int req_dim, bool want_aniso)
+static bool gl_efx_upload_atlas_slot(r_fx_atlas_kind_t kind, int req_dim, bool want_aniso)
 {
     GLuint tex = gl_efx_texnum_for_kind(kind);
     if (!tex)
-        return;
+        return false;
+
+    const uint32_t peek_gen = R_EnhancedFX_Atlas_PeekGeneration(kind, req_dim);
+    if (peek_gen != 0u && gl_static.efx_atlas_gen[kind] == peek_gen &&
+        gl_efx_slot_vram[kind] > 0) {
+        return false;
+    }
 
     int w = 0, h = 0;
     uint32_t gen = 0;
     const byte *rgba = R_EnhancedFX_Atlas_Acquire(kind, req_dim, &w, &h, &gen);
     if (!rgba || w <= 0 || h <= 0 || gen == 0)
-        return;
+        return false;
 
     if (gl_static.efx_atlas_gen[kind] == gen && gl_efx_slot_vram[kind] > 0)
-        return;
+        return false;
 
     /* Clamp to GL max texture size while keeping power-of-two if needed */
     const bool use_mips = (qglGenerateMipmap != NULL);
@@ -2151,6 +2157,7 @@ static void gl_efx_upload_atlas_slot(r_fx_atlas_kind_t kind, int req_dim, bool w
     gl_static.efx_atlas_vram_bytes = total_vram;
     R_EnhancedFX_ReportAtlasVram(total_vram);
     IMG_UpdateAssetResidency(0);
+    return true;
 }
 
 void GL_EnsureEnhancedFXAtlases(bool need_main, bool need_gore,
@@ -2164,21 +2171,25 @@ void GL_EnsureEnhancedFXAtlases(bool need_main, bool need_gore,
         return;
     }
 
+    bool any_uploaded = false;
     if (need_main) {
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_COLOR, cfg.fx_atlas_dim, false);
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_NORMAL, cfg.fx_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_COLOR, cfg.fx_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_NORMAL, cfg.fx_atlas_dim, false);
     }
     if (need_gore && cfg.gore_enabled) {
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_COLOR, cfg.gore_atlas_dim, false);
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_NORMAL, cfg.gore_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_COLOR, cfg.gore_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_NORMAL, cfg.gore_atlas_dim, false);
     }
     if (need_blood && (cfg.gore_enabled || R_BloodDecals_HasPaint())) {
         const int bdim = cfg.blood_atlas_dim > 0 ? cfg.blood_atlas_dim : cfg.fx_atlas_dim;
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_COLOR, bdim, true);
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_NORMAL, bdim, true);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_COLOR, bdim, true);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_NORMAL, bdim, true);
     }
     if (need_impact_decal) {
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_DECAL_COLOR, cfg.decal_atlas_dim, true);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_DECAL_COLOR, cfg.decal_atlas_dim, true);
+    }
+    if (any_uploaded) {
+        R_EnhancedFX_Atlas_ReleaseCpuPixels();
     }
 }
 

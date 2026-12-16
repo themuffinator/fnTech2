@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/game_profile.h"
 #include "renderer/decals.h"
+#include "renderer/liquids.h"
 #include "renderer/material.h"
 #include "renderer/presentation_fx.h"
 #include "shared/kmq2_game.h"
@@ -108,7 +109,7 @@ static qhandle_t   cl_mod_marker;
 
 qhandle_t   cl_img_flare;
 
-static cvar_t   *cl_muzzleflashes;
+cvar_t          *cl_muzzleflashes;
 
 #define MAX_FOOTSTEP_SFX    16
 
@@ -577,24 +578,27 @@ static void CL_BFGExplosion(const vec3_t pos)
 
 void CL_AddWeaponMuzzleFX(cl_muzzlefx_t fx, const vec3_t offset, float scale)
 {
-    if (!cl_muzzleflashes->integer)
+    if (!cl_muzzleflashes || !cl_muzzleflashes->integer)
         return;
     if (mz.entity != cl.frame.clientNum + 1)
         return;
 
     Q_assert(fx < q_countof(cl_mod_muzzles));
 
+    /* Always record per-weapon barrel offset & timestamp (even on classic retail Q2 where
+     * Q2RE 2D muzzle sprite models are absent) so 3D Enhanced FX track the exact muzzle tip. */
+    VectorCopy(offset, cl.weapon.muzzle.offset);
+    cl.weapon.muzzle.time = cl.servertime - CL_FRAMETIME;
+    cl.weapon.muzzle.scale = scale;
+
     if (!cl_mod_muzzles[fx])
         return;
 
     cl.weapon.muzzle.model = cl_mod_muzzles[fx];
-    cl.weapon.muzzle.scale = scale;
     if (fx == MFLASH_MACHN || fx == MFLASH_BEAMER)
         cl.weapon.muzzle.roll = Q_rand() % 360;
     else
         cl.weapon.muzzle.roll = 0;
-    VectorCopy(offset, cl.weapon.muzzle.offset);
-    cl.weapon.muzzle.time = cl.servertime - CL_FRAMETIME;
 }
 
 void CL_AddMuzzleFX(const vec3_t origin, const vec3_t angles, cl_muzzlefx_t fx, int skin, float scale)
@@ -1087,6 +1091,9 @@ static void CL_AddBeams(void)
     beam_t      *b;
     vec3_t      org;
 
+    static int  next_beam_spark_time[MAX_BEAMS];
+    const bool  efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
+
 // update beams
     for (i = 0, b = cl_beams; i < MAX_BEAMS; i++, b++) {
         if (!b->model || b->endtime < cl.time)
@@ -1098,9 +1105,10 @@ static void CL_AddBeams(void)
         else
             VectorAdd(b->start, b->offset, org);
 
-        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo() && b->model == cl_mod_lightning) {
+        if (efx_on && b->model == cl_mod_lightning) {
             CL_EnhancedFX_UpdateLightningBeam(i + 1, org, b->end);
-            if ((cl.frame.number & 1) == 0) {
+            if (cl.time >= next_beam_spark_time[i] || cl.time + 500 < next_beam_spark_time[i]) {
+                next_beam_spark_time[i] = cl.time + 65;
                 vec3_t bdir;
                 VectorSubtract(org, b->end, bdir);
                 VectorNormalize(bdir);
@@ -1143,6 +1151,9 @@ static void CL_AddPlayerBeams(void)
         hand_multiplier = -1;
     else
         hand_multiplier = 1;
+
+    static int      next_plasma_time[MAX_BEAMS];
+    const bool      efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
 
 // update beams
     for (i = 0, b = cl_playerbeams; i < MAX_BEAMS; i++, b++) {
@@ -1201,20 +1212,20 @@ static void CL_AddPlayerBeams(void)
 
             // if it's the heatbeam, draw the particle effect
             if (b->model == cl_mod_heatbeam && !sv_paused->integer) {
-                if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+                if (efx_on) {
                     static const float heat_rgb[3] = { 1.0f, 0.88f, 0.35f };
                     vec3_t bend;
                     VectorAdd(org, dist, bend);
-                    CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, bend, heat_rgb, 6.0f, 1.0f);
+                    CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, bend, heat_rgb, 6.0f, true);
                     CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, bend, 0xe0, 1.0f, true);
                 } else {
                     CL_Heatbeam(org, dist);
                 }
-            } else if (b->model == cl_mod_lightning && R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+            } else if (b->model == cl_mod_lightning && efx_on) {
                 vec3_t bend;
                 VectorAdd(org, dist, bend);
                 CL_EnhancedFX_UpdateLightningBeam(b->entity + 2048, org, bend);
-                CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, bend, 0x74, 0.85f, true);
+                CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, bend, 0x74, 0.85f, false);
             }
 
             framenum = 1;
@@ -1238,22 +1249,26 @@ static void CL_AddPlayerBeams(void)
                 VectorMA(org, -b->offset[1], f, org);
                 VectorMA(org, -b->offset[2] - 10, u, org);
             } else if (b->model == cl_mod_heatbeam) {
-                // if it's a monster, do the particle effect
-                if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
-                    CL_EnhancedFX_SpawnSpecial(b->start, vec3_origin, CL_FX_SPECIAL_MONSTER_PLASMA, 0, 20, 1.0f, 0.0f);
-                else
+                // if it's a monster, do the particle effect (rate-limited for high FPS)
+                if (efx_on) {
+                    if (cl.time >= next_plasma_time[i] || cl.time + 500 < next_plasma_time[i]) {
+                        next_plasma_time[i] = cl.time + 60;
+                        CL_EnhancedFX_SpawnSpecial(b->start, vec3_origin, CL_FX_SPECIAL_MONSTER_PLASMA, 0, 20, 1.0f, 0.0f);
+                    }
+                } else {
                     CL_MonsterPlasma_Shell(b->start);
+                }
             }
 
             // calculate pitch and yaw
             VectorSubtract(b->end, org, dist);
             vectoangles2(dist, angles);
 
-            if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+            if (efx_on) {
                 if (b->model == cl_mod_heatbeam) {
                     static const float heat_rgb[3] = { 1.0f, 0.85f, 0.30f };
-                    CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, b->end, heat_rgb, 6.5f, 1.0f);
-                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, b->end, 0xe0, 1.0f, false);
+                    CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, b->end, heat_rgb, 6.5f, true);
+                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, b->end, 0xe0, 1.0f, true);
                 } else if (b->model == cl_mod_lightning) {
                     CL_EnhancedFX_UpdateLightningBeam(b->entity + 2048, org, b->end);
                     CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, b->end, 0x74, 0.85f, false);
@@ -1263,8 +1278,7 @@ static void CL_AddPlayerBeams(void)
             framenum = 2;
         }
 
-        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo() &&
-            (b->model == cl_mod_heatbeam || b->model == cl_mod_lightning)) {
+        if (efx_on && (b->model == cl_mod_heatbeam || b->model == cl_mod_lightning)) {
             continue;
         }
 
@@ -1592,7 +1606,7 @@ void CL_ParseTEnt(void)
             else
                 CL_ParticleEffect(te.pos1, te.dir, 0xe8, 60);
         }
-        if (!Com_GameIsBlendo() && !(efx_on && R_EnhancedFX_GoreEnabled())) {
+        if (!Com_GameIsBlendo() && !efx_on) {
             vec3_t back_pos;
             VectorMA(te.pos1, -24.0f, te.dir, back_pos);
             CL_AddCombatDecal(back_pos, te.dir, 14.0f + frand() * 6.0f,
@@ -1744,7 +1758,7 @@ void CL_ParseTEnt(void)
                 if (efx_on) {
                     vec3_t box = { 480.0f, 480.0f, 160.0f };
                     CL_EnhancedFX_SpawnSpecial(te.pos1, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                               CL_FX_PACK_RGB(175, 200, 225), 14, 1.0f, 1.0f);
+                                               CL_FX_PACK_RGB(175, 200, 225), 14, 1.0f, 0.0f);
                 } else {
                     CL_ParticleEffect(te.pos1, te.dir, 0x08, 12);
                 }
@@ -1752,7 +1766,7 @@ void CL_ParseTEnt(void)
                 if (efx_on) {
                     vec3_t box = { 480.0f, 480.0f, 160.0f };
                     CL_EnhancedFX_SpawnSpecial(te.pos1, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                               CL_FX_PACK_RGB(235, 242, 250), 12, 1.0f, 0.0f);
+                                               CL_FX_PACK_RGB(235, 242, 250), 12, 1.0f, 1.0f);
                 } else {
                     CL_ParticleEffect(te.pos1, te.dir, 0x0f, 10);
                 }
@@ -1795,7 +1809,7 @@ void CL_ParseTEnt(void)
                 if (efx_on) {
                     vec3_t box = { 480.0f, 480.0f, 160.0f };
                     CL_EnhancedFX_SpawnSpecial(te.pos1, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                               CL_FX_PACK_RGB(170, 192, 215), 14, 1.0f, 1.0f);
+                                               CL_FX_PACK_RGB(170, 192, 215), 14, 1.0f, 0.0f);
                 } else {
                     CL_ParticleEffect(te.pos1, te.dir, 0x08, 12);
                 }
@@ -1804,7 +1818,7 @@ void CL_ParseTEnt(void)
                 if (efx_on) {
                     vec3_t box = { 480.0f, 480.0f, 160.0f };
                     CL_EnhancedFX_SpawnSpecial(te.pos1, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                               CL_FX_PACK_RGB(235, 242, 250), 12, 1.0f, 0.0f);
+                                               CL_FX_PACK_RGB(235, 242, 250), 12, 1.0f, 1.0f);
                 } else {
                     CL_ParticleEffect(te.pos1, te.dir, 0x0f, 10);
                 }
@@ -2180,7 +2194,6 @@ void CL_ParseTEnt(void)
                 rgb_ptr = custom_rgb;
             }
             CL_EnhancedFX_SpawnRailTrail(te.pos1, te.pos2, te.type == TE_RAILTRAIL2, rgb_ptr);
-            CL_LiquidSplash_RailSegment(te.pos1, te.pos2, cl.time * 0.001f);
             CL_EnhancedFX_StampRailDecal(te.pos1, te.pos2, rgb_ptr);
         } else {
             cl_kmq2_rail_rgb_valid = false;
@@ -2191,6 +2204,9 @@ void CL_ParseTEnt(void)
                 CL_AddCombatDecal(te.pos2, rail_dir, 10.0f,
                                   R_DECAL_RAIL, COLOR_WHITE);
             }
+        }
+        if (efx_on || R_Liquids_WantsInteractiveRipples()) {
+            CL_LiquidSplash_RailSegment(te.pos1, te.pos2, cl.time * 0.001f);
         }
         S_StartSound(te.pos2, 0, 0, cl_sfx_railg, 1, ATTN_NORM, 0);
         break;
@@ -2396,7 +2412,8 @@ void CL_ParseTEnt(void)
     case TE_BFG_LASER:
         if (efx_on) {
             static const float bfg_rgb[3] = { 0.28f, 1.0f, 0.35f };
-            CL_EnhancedFX_UpdateColoredLightningBeam(0x4000 + (Q_rand() & 63), te.pos1, te.pos2, bfg_rgb);
+            static uint32_t bfg_laser_seq;
+            CL_EnhancedFX_UpdateColoredLightningBeam(0x4000 + (int)(bfg_laser_seq++ & 63u), te.pos1, te.pos2, bfg_rgb);
         } else {
             CL_ParseLaser(0xd0d1d2d3);
         }
@@ -2405,7 +2422,8 @@ void CL_ParseTEnt(void)
     case TE_BFG_ZAP:
         if (efx_on) {
             static const float bfg_rgb[3] = { 0.28f, 1.0f, 0.35f };
-            CL_EnhancedFX_UpdateColoredLightningBeam(0x4100 + (Q_rand() & 63), te.pos1, te.pos2, bfg_rgb);
+            static uint32_t bfg_zap_seq;
+            CL_EnhancedFX_UpdateColoredLightningBeam(0x4100 + (int)(bfg_zap_seq++ & 63u), te.pos1, te.pos2, bfg_rgb);
             CL_EnhancedFX_SpawnExplosion(te.pos2, CL_FX_EXPLO_BFG, 0.85f, NULL);
         } else {
             CL_ParseLaser(0xd0d1d2d3);
@@ -2499,11 +2517,13 @@ void CL_ParseTEnt(void)
         } else if (efx_on && Com_GameIsSoF()) {
             /* R-22 Microwave Pulse Gun thermal/distortion beam */
             static const float mpg_rgb[3] = { 0.82f, 0.65f, 1.0f };
-            CL_EnhancedFX_UpdateEnergyBeam(0x5200 + (Q_rand() & 15), te.pos1, te.pos2, mpg_rgb, 3.2f, true);
+            static uint32_t mpg_seq;
+            CL_EnhancedFX_UpdateEnergyBeam(0x5200 + (int)(mpg_seq++ & 15u), te.pos1, te.pos2, mpg_rgb, 3.2f, true);
         } else if (efx_on && Com_GameIsAnachronox()) {
             /* PAL-18 Arc Zap / MysTech Ion Surge electric arc */
             static const float ion_rgb[3] = { 0.32f, 0.86f, 1.0f };
-            CL_EnhancedFX_UpdateColoredLightningBeam(0x5300 + (Q_rand() & 15), te.pos1, te.pos2, ion_rgb);
+            static uint32_t ion_seq;
+            CL_EnhancedFX_UpdateColoredLightningBeam(0x5300 + (int)(ion_seq++ & 15u), te.pos1, te.pos2, ion_rgb);
         } else {
             CL_DebugTrail(te.pos1, te.pos2);
         }

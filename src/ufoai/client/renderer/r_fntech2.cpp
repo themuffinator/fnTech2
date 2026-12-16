@@ -365,15 +365,54 @@ static image_t* alloc_image_slot() {
     return &g_images[r_numImages++];
 }
 
+/* Cached image pointers invalidated in R_InitImages / R_ShutdownImages */
+static image_t* s_corona_img = nullptr;
+static image_t* s_halo_img = nullptr;
+static char     s_globe_cache_map[64] = "";
+static char     s_globe_cache_lod[16] = "";
+static int      s_globe_cache_season = -1;
+static image_t* s_globe_stars_img = nullptr;
+static image_t* s_globe_earth_img = nullptr;
+static image_t* s_globe_nations_img = nullptr;
+static image_t* s_globe_nations_glow_img = nullptr;
+static image_t* s_globe_xvi_img = nullptr;
+
+static void reset_cached_images() {
+    s_corona_img = nullptr;
+    s_halo_img = nullptr;
+    s_globe_cache_map[0] = '\0';
+    s_globe_cache_lod[0] = '\0';
+    s_globe_cache_season = -1;
+    s_globe_stars_img = nullptr;
+    s_globe_earth_img = nullptr;
+    s_globe_nations_img = nullptr;
+    s_globe_nations_glow_img = nullptr;
+    s_globe_xvi_img = nullptr;
+}
+
+static image_t* get_corona_image() {
+    if (!s_corona_img || !s_corona_img->texnum) {
+        s_corona_img = R_FindImage("pics/sfx/corona", it_effect);
+    }
+    return (s_corona_img && s_corona_img->texnum) ? s_corona_img : nullptr;
+}
+
 image_t* R_LoadImageData(const char* name, const byte* pic, int width, int height, imagetype_t type) {
     if (!pic || width <= 0 || height <= 0) return r_noTexture;
 
-    image_t* img = R_GetImage(name);
+    char norm[MAX_QPATH];
+    if (name && *name) {
+        Com_StripExtension(name, norm, sizeof(norm));
+    } else {
+        Q_strncpyz(norm, "**raw**", sizeof(norm));
+    }
+
+    image_t* img = R_GetImage(norm);
     if (!img) {
         img = alloc_image_slot();
         if (!img) return r_noTexture;
         OBJZERO(*img);
-        Q_strncpyz(img->name, name ? name : "**raw**", sizeof(img->name));
+        Q_strncpyz(img->name, norm, sizeof(img->name));
     } else if (img->texnum) {
         R_FnTech2_FreeRawTexture(img->texnum);
         img->texnum = 0;
@@ -392,10 +431,9 @@ image_t* R_LoadImageData(const char* name, const byte* pic, int width, int heigh
              (int)(img - g_images), (unsigned long long)(++g_raw_tex_serial));
     img->texnum = R_FnTech2_UploadRawRGBA(reg_name, width, height, pic, rep);
 
-    /* Save backup for procedural / dynamic images */
+    /* Save backup only for procedural images (disk-loaded pics/effects reload from VFS on backend switch) */
     int idx = (int)(img - g_images);
-    if (idx >= 0 && idx < MAX_GL_TEXTURES &&
-        (strncmp(img->name, "***", 3) == 0 || type == it_effect || type == it_pic)) {
+    if (idx >= 0 && idx < MAX_GL_TEXTURES && strncmp(img->name, "***", 3) == 0) {
         g_image_backups[idx].rgba.assign(pic, pic + (size_t)width * (size_t)height * 4u);
         g_image_backups[idx].w = width;
         g_image_backups[idx].h = height;
@@ -485,12 +523,26 @@ int R_GetImageIndex(image_t* image) {
 
 void R_FreeImage(image_t* image) {
     if (!image || image == r_noTexture || image == r_dummyTexture) return;
+    if (image == s_corona_img) s_corona_img = nullptr;
+    if (image == s_halo_img) s_halo_img = nullptr;
+    if (image == s_globe_stars_img || image == s_globe_earth_img ||
+        image == s_globe_nations_img || image == s_globe_nations_glow_img ||
+        image == s_globe_xvi_img) {
+        s_globe_cache_map[0] = '\0';
+        s_globe_cache_season = -1;
+        s_globe_stars_img = s_globe_earth_img = s_globe_nations_img =
+            s_globe_nations_glow_img = s_globe_xvi_img = nullptr;
+    }
     if (image->texnum) {
         R_FnTech2_FreeRawTexture(image->texnum);
         image->texnum = 0;
     }
     int idx = R_GetImageIndex(image);
-    if (idx >= 0 && idx < MAX_GL_TEXTURES) g_image_backups[idx].rgba.clear();
+    if (idx >= 0 && idx < MAX_GL_TEXTURES) {
+        std::vector<byte>().swap(g_image_backups[idx].rgba);
+        g_image_backups[idx].w = 0;
+        g_image_backups[idx].h = 0;
+    }
     OBJZERO(*image);
 }
 
@@ -629,7 +681,12 @@ static void create_builtin_images() {
 
 void R_InitImages(void) {
     OBJZERO(g_images);
-    for (int i = 0; i < MAX_GL_TEXTURES; ++i) g_image_backups[i].rgba.clear();
+    for (int i = 0; i < MAX_GL_TEXTURES; ++i) {
+        std::vector<byte>().swap(g_image_backups[i].rgba);
+        g_image_backups[i].w = 0;
+        g_image_backups[i].h = 0;
+    }
+    reset_cached_images();
     r_numImages = 0;
     create_builtin_images();
 }
@@ -641,10 +698,16 @@ void R_ShutdownImages(void) {
             g_images[i].texnum = 0;
         }
     }
+    for (int i = 0; i < MAX_GL_TEXTURES; ++i) {
+        std::vector<byte>().swap(g_image_backups[i].rgba);
+        g_image_backups[i].w = 0;
+        g_image_backups[i].h = 0;
+    }
     if (g_white_tex) {
         ::R_UnregisterImage((::qhandle_t)g_white_tex);
         g_white_tex = 0;
     }
+    reset_cached_images();
     r_numImages = 0;
     r_noTexture = nullptr;
     r_dummyTexture = nullptr;
@@ -674,6 +737,12 @@ void R_ReloadImages(void) {
         byte* pic = nullptr;
         int w = 0, h = 0;
         R_LoadImage(img->name, &pic, &w, &h);
+        if ((!pic || w <= 0 || h <= 0) && strncmp(img->name, "pics/", 5) != 0 &&
+            (img->type == it_pic || img->type == it_wrappic)) {
+            char alt[MAX_QPATH];
+            Com_sprintf(alt, sizeof(alt), "pics/%s", img->name);
+            R_LoadImage(alt, &pic, &w, &h);
+        }
         if (pic && w > 0 && h > 0) {
             char reg_name[MAX_QPATH + 32];
             snprintf(reg_name, sizeof(reg_name), "**ufoai_re_%d_%llu**",
@@ -733,7 +802,10 @@ static bool lm_alloc_block(int w, int h, int* out_x, int* out_y) {
     return true;
 }
 
+static void clear_surface_flares_list();
+
 void R_BeginBuildingLightmaps(void) {
+    clear_surface_flares_list();
     for (uint32_t h : g_lm_handles) R_FnTech2_FreeRawTexture(h);
     g_lm_handles.clear();
     g_lm_pages_rgba.clear();
@@ -809,6 +881,8 @@ void R_EndBuildingLightmaps(void) {
             }
         }
     }
+    /* Completed lightmap pages live in g_lm_pages_rgba; release the 1 MiB builder scratch page */
+    std::vector<byte>().swap(g_lm_cur_rgba);
 }
 
 static void lm_reload_after_renderer_restart() {
@@ -976,14 +1050,40 @@ void R_DrawChar(int x, int y, int c, uint32_t color) {
     R_Color(saved);
 }
 
+static void append_pixel_segment(std::vector<::r_ui_vertex_t>& verts,
+                                 std::vector<uint32_t>& idx,
+                                 float x0, float y0, float x1, float y1,
+                                 float thickness, uint32_t rgba) {
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len2 = dx * dx + dy * dy;
+    if (len2 < 1e-8f) return;
+    float inv_len = 1.0f / sqrtf(len2);
+    float half = std::max(0.5f, thickness * 0.5f);
+    float nx = (-dy * inv_len) * half;
+    float ny = ( dx * inv_len) * half;
+    const uint32_t base = (uint32_t)verts.size();
+    verts.push_back({ { x0 + nx, y0 + ny }, { 0.0f, 0.0f }, rgba });
+    verts.push_back({ { x1 + nx, y1 + ny }, { 1.0f, 0.0f }, rgba });
+    verts.push_back({ { x1 - nx, y1 - ny }, { 1.0f, 1.0f }, rgba });
+    verts.push_back({ { x0 - nx, y0 - ny }, { 0.0f, 1.0f }, rgba });
+    idx.push_back(base + 0u);
+    idx.push_back(base + 1u);
+    idx.push_back(base + 2u);
+    idx.push_back(base + 0u);
+    idx.push_back(base + 2u);
+    idx.push_back(base + 3u);
+}
+
 static void draw_pixel_segment(float x0, float y0, float x1, float y1, float thickness, const vec4_t col) {
     float dx = x1 - x0;
     float dy = y1 - y0;
-    float len = sqrtf(dx * dx + dy * dy);
-    if (len < 1e-4f) return;
+    float len2 = dx * dx + dy * dy;
+    if (len2 < 1e-8f) return;
+    float inv_len = 1.0f / sqrtf(len2);
     float half = std::max(0.5f, thickness * 0.5f);
-    float nx = (-dy / len) * half;
-    float ny = ( dx / len) * half;
+    float nx = (-dy * inv_len) * half;
+    float ny = ( dx * inv_len) * half;
     uint32_t rgba = pack_rgba(col[0], col[1], col[2], col[3]);
     ::r_ui_vertex_t v[4] = {
         { { x0 + nx, y0 + ny }, { 0, 0 }, rgba },
@@ -1004,10 +1104,20 @@ void R_DrawRect(int x, int y, int w, int h, const vec4_t color, float lineWidth,
     float py = (float)y * viddef.ry;
     float pw = (float)w * viddef.rx;
     float ph = (float)h * viddef.ry;
-    draw_pixel_segment(px,      py,      px + pw, py,      lw, c);
-    draw_pixel_segment(px + pw, py,      px + pw, py + ph, lw, c);
-    draw_pixel_segment(px + pw, py + ph, px,      py + ph, lw, c);
-    draw_pixel_segment(px,      py + ph, px,      py,      lw, c);
+    uint32_t rgba = pack_rgba(c[0], c[1], c[2], c[3]);
+    static std::vector<::r_ui_vertex_t> verts;
+    static std::vector<uint32_t> idx;
+    verts.clear();
+    idx.clear();
+    append_pixel_segment(verts, idx, px,      py,      px + pw, py,      lw, rgba);
+    append_pixel_segment(verts, idx, px + pw, py,      px + pw, py + ph, lw, rgba);
+    append_pixel_segment(verts, idx, px + pw, py + ph, px,      py + ph, lw, rgba);
+    append_pixel_segment(verts, idx, px,      py + ph, px,      py,      lw, rgba);
+    if (!idx.empty()) {
+        ::R_UI_DrawGeometry(verts.data(), (uint32_t)verts.size(), idx.data(), (uint32_t)idx.size(),
+                            0.0f, 0.0f, has_non_identity_mat() ? active_mat4() : nullptr,
+                            (::qhandle_t)g_white_tex, ::R_UI_BLEND_ALPHA, active_scissor());
+    }
 }
 
 void R_DrawLine(int* verts, float thickness) {
@@ -1017,29 +1127,51 @@ void R_DrawLine(int* verts, float thickness) {
                        std::max(1.0f, thickness), g_cur_color);
 }
 
-void R_DrawLineStrip(int points, int* verts) {
-    if (!verts || points < 2) return;
+static void draw_line_chain(int points, const int* pts, bool closed) {
+    if (!pts || points < 2) return;
+    uint32_t rgba = pack_rgba(g_cur_color[0], g_cur_color[1], g_cur_color[2], g_cur_color[3]);
+    static std::vector<::r_ui_vertex_t> verts;
+    static std::vector<uint32_t> idx;
+    verts.clear();
+    idx.clear();
+    const size_t segs = (size_t)(points - 1 + (closed ? 1 : 0));
+    verts.reserve(segs * 4u);
+    idx.reserve(segs * 6u);
     for (int i = 0; i < points - 1; ++i) {
-        draw_pixel_segment((float)verts[i * 2 + 0] * viddef.rx, (float)verts[i * 2 + 1] * viddef.ry,
-                           (float)verts[(i + 1) * 2 + 0] * viddef.rx, (float)verts[(i + 1) * 2 + 1] * viddef.ry,
-                           1.5f, g_cur_color);
+        append_pixel_segment(verts, idx,
+                             (float)pts[i * 2 + 0] * viddef.rx, (float)pts[i * 2 + 1] * viddef.ry,
+                             (float)pts[(i + 1) * 2 + 0] * viddef.rx, (float)pts[(i + 1) * 2 + 1] * viddef.ry,
+                             1.5f, rgba);
+    }
+    if (closed) {
+        append_pixel_segment(verts, idx,
+                             (float)pts[(points - 1) * 2 + 0] * viddef.rx,
+                             (float)pts[(points - 1) * 2 + 1] * viddef.ry,
+                             (float)pts[0] * viddef.rx,
+                             (float)pts[1] * viddef.ry,
+                             1.5f, rgba);
+    }
+    if (!idx.empty()) {
+        ::R_UI_DrawGeometry(verts.data(), (uint32_t)verts.size(), idx.data(), (uint32_t)idx.size(),
+                            0.0f, 0.0f, has_non_identity_mat() ? active_mat4() : nullptr,
+                            (::qhandle_t)g_white_tex, ::R_UI_BLEND_ALPHA, active_scissor());
     }
 }
 
+void R_DrawLineStrip(int points, int* verts) {
+    draw_line_chain(points, verts, false);
+}
+
 void R_DrawLineLoop(int points, int* verts) {
-    if (!verts || points < 2) return;
-    R_DrawLineStrip(points, verts);
-    draw_pixel_segment((float)verts[(points - 1) * 2 + 0] * viddef.rx,
-                       (float)verts[(points - 1) * 2 + 1] * viddef.ry,
-                       (float)verts[0] * viddef.rx,
-                       (float)verts[1] * viddef.ry,
-                       1.5f, g_cur_color);
+    draw_line_chain(points, verts, true);
 }
 
 void R_DrawPolygon(int points, int* verts) {
     if (!verts || points < 3) return;
     uint32_t rgba = pack_rgba(g_cur_color[0], g_cur_color[1], g_cur_color[2], g_cur_color[3]);
-    std::vector<::r_ui_vertex_t> v((size_t)points);
+    static std::vector<::r_ui_vertex_t> v;
+    static std::vector<uint32_t> idx;
+    v.resize((size_t)points);
     for (int i = 0; i < points; ++i) {
         v[(size_t)i].pos[0] = (float)verts[i * 2 + 0] * viddef.rx;
         v[(size_t)i].pos[1] = (float)verts[i * 2 + 1] * viddef.ry;
@@ -1047,7 +1179,7 @@ void R_DrawPolygon(int points, int* verts) {
         v[(size_t)i].uv[1]  = 0.0f;
         v[(size_t)i].rgba   = rgba;
     }
-    std::vector<uint32_t> idx;
+    idx.clear();
     idx.reserve((size_t)(points - 2) * 3u);
     for (int i = 1; i < points - 1; ++i) {
         idx.push_back(0);
@@ -1063,13 +1195,31 @@ void R_DrawCircle(float radius, const vec4_t color, float thickness, const vec3_
     const float* c = color ? color : g_cur_color;
     const float cx = shift ? shift[0] * viddef.rx : 0.0f;
     const float cy = shift ? shift[1] * viddef.ry : 0.0f;
+    const float rx = radius * viddef.rx;
+    const float ry = radius * viddef.ry;
+    const float lw = std::max(1.0f, thickness);
+    const uint32_t rgba = pack_rgba(c[0], c[1], c[2], c[3]);
+    static std::vector<::r_ui_vertex_t> verts;
+    static std::vector<uint32_t> idx;
+    verts.clear();
+    idx.clear();
     const int segs = 32;
-    for (int i = 0; i < segs; ++i) {
-        float a0 = (float)i * (2.0f * (float)M_PI / (float)segs);
-        float a1 = (float)(i + 1) * (2.0f * (float)M_PI / (float)segs);
-        draw_pixel_segment(cx + cosf(a0) * radius * viddef.rx, cy + sinf(a0) * radius * viddef.ry,
-                           cx + cosf(a1) * radius * viddef.rx, cy + sinf(a1) * radius * viddef.ry,
-                           std::max(1.0f, thickness), c);
+    verts.reserve((size_t)segs * 4u);
+    idx.reserve((size_t)segs * 6u);
+    float prev_x = cx + rx;
+    float prev_y = cy;
+    for (int i = 1; i <= segs; ++i) {
+        float a1 = (float)i * (2.0f * (float)M_PI / (float)segs);
+        float nx = cx + cosf(a1) * rx;
+        float ny = cy + sinf(a1) * ry;
+        append_pixel_segment(verts, idx, prev_x, prev_y, nx, ny, lw, rgba);
+        prev_x = nx;
+        prev_y = ny;
+    }
+    if (!idx.empty()) {
+        ::R_UI_DrawGeometry(verts.data(), (uint32_t)verts.size(), idx.data(), (uint32_t)idx.size(),
+                            0.0f, 0.0f, has_non_identity_mat() ? active_mat4() : nullptr,
+                            (::qhandle_t)g_white_tex, ::R_UI_BLEND_ALPHA, active_scissor());
     }
 }
 
@@ -1525,6 +1675,10 @@ struct UfoSurfaceFlare {
 };
 static std::vector<UfoSurfaceFlare> g_surface_flares;
 
+static void clear_surface_flares_list() {
+    g_surface_flares.clear();
+}
+
 static uint32_t ufo_pack_rgba(const float c[4]) {
     auto to_u8 = [](float f) -> uint32_t {
         if (f <= 0.0f) return 0u;
@@ -1534,34 +1688,54 @@ static uint32_t ufo_pack_rgba(const float c[4]) {
     return to_u8(c[0]) | (to_u8(c[1]) << 8u) | (to_u8(c[2]) << 16u) | (to_u8(c[3]) << 24u);
 }
 
-static bool ufo_particle_is_tactical_ui(const ptl_t* p) {
-    if (!p || !p->ctrl || !p->ctrl->name[0]) return false;
-    const char* n = p->ctrl->name;
-    return strstr(n, "cross") != nullptr ||
-           strstr(n, "blocked") != nullptr ||
-           strstr(n, "Tracer") != nullptr ||
-           strstr(n, "tracer") != nullptr ||
-           strstr(n, "cursor") != nullptr ||
-           strstr(n, "circle") != nullptr ||
-           strstr(n, "rescue") != nullptr ||
-           strstr(n, "move") != nullptr ||
-           strstr(n, "select") != nullptr;
-}
+enum {
+    UFO_PTL_CLASS_TACTICAL_UI = 1u << 0,
+    UFO_PTL_CLASS_BLOOD       = 1u << 1,
+};
 
-static bool ufo_particle_is_blood(const ptl_t* p) {
-    if (!p || !p->ctrl || !p->ctrl->name[0]) return false;
-    return strstr(p->ctrl->name, "blood") != nullptr ||
-           strstr(p->ctrl->name, "Blood") != nullptr;
+static uint8_t ufo_classify_ptl_def(const ptlDef_t* ctrl) {
+    if (!ctrl || !ctrl->name[0]) return 0u;
+    struct CacheEntry {
+        const ptlDef_t* ctrl;
+        uint8_t         flags;
+    };
+    static CacheEntry cache[64];
+    uintptr_t h = (uintptr_t)ctrl;
+    size_t slot = ((h >> 4) ^ (h >> 11)) & 63u;
+    if (cache[slot].ctrl == ctrl)
+        return cache[slot].flags;
+
+    const char* n = ctrl->name;
+    uint8_t flags = 0u;
+    if (strstr(n, "cross") != nullptr ||
+        strstr(n, "blocked") != nullptr ||
+        strstr(n, "Tracer") != nullptr ||
+        strstr(n, "tracer") != nullptr ||
+        strstr(n, "cursor") != nullptr ||
+        strstr(n, "circle") != nullptr ||
+        strstr(n, "rescue") != nullptr ||
+        strstr(n, "move") != nullptr ||
+        strstr(n, "select") != nullptr) {
+        flags |= UFO_PTL_CLASS_TACTICAL_UI;
+    }
+    if (strstr(n, "blood") != nullptr || strstr(n, "Blood") != nullptr) {
+        flags |= UFO_PTL_CLASS_BLOOD;
+    }
+    cache[slot].ctrl = ctrl;
+    cache[slot].flags = flags;
+    return flags;
 }
 
 void R_DrawParticles(void) {
     if (r_particles && !r_particles->integer) return;
     const bool efx_on = ::R_EnhancedFX_IsEnabled();
     const bool gore_ok = !efx_on || ::R_EnhancedFX_GoreEnabled();
+    const float max_z = (float)(refdef.worldlevel + 1) * (float)UNIT_HEIGHT;
 
     struct SortItem {
-        int   idx;
-        float dist2;
+        int     idx;
+        float   dist2;
+        uint8_t pclass;
     };
     static std::vector<SortItem> order;
     order.clear();
@@ -1571,14 +1745,17 @@ void R_DrawParticles(void) {
         const ptl_t* p = &r_particleArray[i];
         if (!p->inuse || p->invis) continue;
         if (p->levelFlags && !(p->levelFlags & (1 << refdef.worldlevel))) continue;
-        if (p->autohide && p->s[2] > (refdef.worldlevel + 1) * UNIT_HEIGHT) continue;
-        if (!gore_ok && ufo_particle_is_blood(p)) continue;
+        vec3_t pos;
+        VectorAdd(p->s, p->offset, pos);
+        if (p->autohide && pos[2] > max_z) continue;
+        const uint8_t pclass = ufo_classify_ptl_def(p->ctrl);
+        if (!gore_ok && (pclass & UFO_PTL_CLASS_BLOOD)) continue;
 
         if (p->model && p->model->art.model) {
             modelInfo_t mi;
             OBJZERO(mi);
             mi.model = p->model->art.model;
-            mi.origin = const_cast<float*>(p->s);
+            mi.origin = pos;
             mi.angles = const_cast<float*>(p->angles);
             mi.scale = const_cast<float*>(p->scale);
             mi.skin = p->skin;
@@ -1588,12 +1765,16 @@ void R_DrawParticles(void) {
             continue;
         }
 
-        if (p->style != STYLE_LINE && (!p->pic || !p->pic->art.image || !p->pic->art.image->texnum))
-            continue;
+        if (p->style != STYLE_LINE) {
+            if (!p->pic || !p->pic->art.image || !p->pic->art.image->texnum)
+                continue;
+            if (p->size[0] <= 0.01f && p->size[1] <= 0.01f)
+                continue;
+        }
 
         vec3_t diff;
-        VectorSubtract(p->s, refdef.viewOrigin, diff);
-        order.push_back({ i, DotProduct(diff, diff) });
+        VectorSubtract(pos, refdef.viewOrigin, diff);
+        order.push_back({ i, DotProduct(diff, diff), pclass });
     }
 
     if (order.empty()) return;
@@ -1641,9 +1822,13 @@ void R_DrawParticles(void) {
         else
             flags |= R_M3D_BLEND_ALPHA;
 
+        /* Apply world/local offset when provided */
+        vec3_t pos;
+        VectorAdd(p->s, p->offset, pos);
+
         /* Non-destructive Enhanced FX glow corona for bright combat weapons/plasma/explosions */
         if (efx_on && (p->blend == BLEND_ADD || p->blend == BLEND_ONE) &&
-            !ufo_particle_is_tactical_ui(p)) {
+            !(item.pclass & UFO_PTL_CLASS_TACTICAL_UI)) {
             float lum = p->color[0] * 0.30f + p->color[1] * 0.59f + p->color[2] * 0.11f;
             float alpha = p->color[3];
             if (lum * alpha > 0.35f && (p->lightIntensity > 0.0f || p->size[0] >= 12.0f)) {
@@ -1651,7 +1836,7 @@ void R_DrawParticles(void) {
                                 p->color[1] * alpha * 0.45f,
                                 p->color[2] * alpha * 0.45f };
                 float crad = std::min(std::max(p->size[0] * 1.4f, 14.0f), 96.0f);
-                R_AddCorona(p->s, crad, ccol);
+                R_AddCorona(pos, crad, ccol);
             }
         }
 
@@ -1664,12 +1849,10 @@ void R_DrawParticles(void) {
         const uint32_t packed_rgba = ufo_pack_rgba(p->color);
         const float u0 = p->scrollS * p->t;
         const float v0 = p->scrollT * p->t;
-        const float hw = (p->size[0] > 0.0f ? p->size[0] : 16.0f) * 0.5f;
-        const float hh = (p->size[1] > 0.0f ? p->size[1] : p->size[0] > 0.0f ? p->size[0] : 16.0f) * 0.5f;
-
-        /* Apply world/local offset when provided */
-        vec3_t pos;
-        VectorAdd(p->s, p->offset, pos);
+        const float sx = p->size[0] > 0.01f ? p->size[0] : p->size[1];
+        const float sy = p->size[1] > 0.01f ? p->size[1] : sx;
+        const float hw = sx * 0.5f;
+        const float hh = sy * 0.5f;
 
         if (p->style == STYLE_LINE) {
             uint32_t base_v = (uint32_t)batch_verts.size();
@@ -1691,20 +1874,21 @@ void R_DrawParticles(void) {
         float v1 = v0 + 1.0f;
 
         if (p->style == STYLE_BEAM) {
-            /* Camera-oriented ribbon spanning p->origin -> p->s */
+            /* Camera-oriented ribbon spanning p->origin -> pos */
             vec3_t seg, mid, to_eye, side;
             VectorSubtract(pos, p->origin, seg);
-            float seg_len = VectorLength(seg);
-            if (seg_len < 0.01f) continue;
+            float seg_len2 = DotProduct(seg, seg);
+            if (seg_len2 < 1e-4f) continue;
+            float seg_len = sqrtf(seg_len2);
             VectorScale(seg, 1.0f / seg_len, seg);
             for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (p->origin[k] + pos[k]);
             VectorSubtract(refdef.viewOrigin, mid, to_eye);
             CrossProduct(seg, to_eye, side);
-            if (VectorLength(side) < 1e-4f)
-                VectorCopy(r_locals.right, side);
+            float side_len2 = DotProduct(side, side);
+            if (side_len2 < 1e-8f)
+                VectorScale(r_locals.right, hw, side);
             else
-                VectorNormalizeFast(side);
-            VectorScale(side, hw, side);
+                VectorScale(side, hw / sqrtf(side_len2), side);
 
             for (int k = 0; k < 3; ++k) {
                 qpos[0][k] = p->origin[k] - side[k];
@@ -1718,23 +1902,25 @@ void R_DrawParticles(void) {
         } else if (p->style == STYLE_AXIS) {
             /* Velocity- or angle-aligned stretched ribbon */
             vec3_t axis;
-            if (VectorLength(p->v) > 0.1f) {
-                VectorCopy(p->v, axis);
+            float v_len2 = DotProduct(p->v, p->v);
+            if (v_len2 > 0.01f) {
+                VectorScale(p->v, 1.0f / sqrtf(v_len2), axis);
             } else {
                 AngleVectors(p->angles, axis, nullptr, nullptr);
+                float a_len2 = DotProduct(axis, axis);
+                if (a_len2 < 1e-8f)
+                    VectorSet(axis, 0.0f, 0.0f, 1.0f);
+                else if (fabsf(a_len2 - 1.0f) > 1e-3f)
+                    VectorScale(axis, 1.0f / sqrtf(a_len2), axis);
             }
-            if (VectorLength(axis) < 1e-4f)
-                VectorSet(axis, 0.0f, 0.0f, 1.0f);
-            else
-                VectorNormalizeFast(axis);
             vec3_t to_eye, side, along;
             VectorSubtract(refdef.viewOrigin, pos, to_eye);
             CrossProduct(axis, to_eye, side);
-            if (VectorLength(side) < 1e-4f)
-                VectorCopy(r_locals.right, side);
+            float side_len2 = DotProduct(side, side);
+            if (side_len2 < 1e-8f)
+                VectorScale(r_locals.right, hw, side);
             else
-                VectorNormalizeFast(side);
-            VectorScale(side, hw, side);
+                VectorScale(side, hw / sqrtf(side_len2), side);
             VectorScale(axis, hh, along);
             for (int k = 0; k < 3; ++k) {
                 qpos[0][k] = pos[k] - side[k] + along[k];
@@ -1822,16 +2008,23 @@ void R_AddCorona(const vec3_t org, float radius, const vec3_t color) {
 }
 
 void R_DrawCoronas(void) {
-    if (r_coronas && !r_coronas->integer) return;
-    image_t* img = R_FindImage("pics/sfx/corona", it_effect);
-    if (!img || !img->texnum) return;
-    static const uint32_t qidx[6] = { 0, 1, 2, 0, 2, 3 };
-    Mat4 id = mat4_identity();
+    if ((r_coronas && !r_coronas->integer) || refdef.numCoronas <= 0) return;
+    image_t* img = get_corona_image();
+    if (!img) return;
+    static std::vector<::r_mesh3d_vertex_t> batch_verts;
+    static std::vector<uint32_t> batch_idx;
+    batch_verts.clear();
+    batch_idx.clear();
+    batch_verts.reserve((size_t)refdef.numCoronas * 4u);
+    batch_idx.reserve((size_t)refdef.numCoronas * 6u);
     for (int i = 0; i < refdef.numCoronas; ++i) {
         const corona_t* c = &refdef.coronas[i];
         vec3_t r, u;
         VectorScale(r_locals.right, c->radius, r);
         VectorScale(r_locals.up, c->radius, u);
+        float col[4] = { c->color[0], c->color[1], c->color[2], 0.7f };
+        const uint32_t rgba = ufo_pack_rgba(col);
+        const uint32_t base_v = (uint32_t)batch_verts.size();
         ::r_mesh3d_vertex_t v[4];
         memset(v, 0, sizeof(v));
         for (int k = 0; k < 3; ++k) {
@@ -1840,14 +2033,30 @@ void R_DrawCoronas(void) {
             v[2].pos[k] = c->org[k] + r[k] - u[k];
             v[3].pos[k] = c->org[k] - r[k] - u[k];
         }
-        v[0].uv[0] = 0; v[0].uv[1] = 0;
-        v[1].uv[0] = 1; v[1].uv[1] = 0;
-        v[2].uv[0] = 1; v[2].uv[1] = 1;
-        v[3].uv[0] = 0; v[3].uv[1] = 1;
-        for (int k = 0; k < 4; ++k) v[k].rgba = 0xFFFFFFFFu;
-        float col[4] = { c->color[0], c->color[1], c->color[2], 0.7f };
-        ::R_Mesh3D_DrawImmediate(v, 4, qidx, 6, id.m, (::qhandle_t)img->texnum, (::qhandle_t)g_white_tex,
-                                 R_M3D_DEPTH_TEST | R_M3D_BLEND_ADD, col);
+        v[0].uv[0] = 0.0f; v[0].uv[1] = 0.0f;
+        v[1].uv[0] = 1.0f; v[1].uv[1] = 0.0f;
+        v[2].uv[0] = 1.0f; v[2].uv[1] = 1.0f;
+        v[3].uv[0] = 0.0f; v[3].uv[1] = 1.0f;
+        for (int k = 0; k < 4; ++k) {
+            v[k].normal[2] = 1.0f;
+            v[k].rgba = rgba;
+            batch_verts.push_back(v[k]);
+        }
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 1u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 3u);
+    }
+    if (!batch_idx.empty()) {
+        Mat4 id = mat4_identity();
+        static const float white4[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        ::R_Mesh3D_DrawImmediate(batch_verts.data(), (uint32_t)batch_verts.size(),
+                                 batch_idx.data(), (uint32_t)batch_idx.size(),
+                                 id.m, (::qhandle_t)img->texnum, (::qhandle_t)g_white_tex,
+                                 R_M3D_DEPTH_TEST | R_M3D_BLEND_ADD, white4);
+        refdef.batchCount++;
     }
 }
 
@@ -1874,31 +2083,39 @@ void R_CreateSurfaceFlare(mBspSurface_t* surf) {
 void R_DrawFlares(void) {
     if ((r_flares && !r_flares->integer) || g_surface_flares.empty())
         return;
-    image_t* img = R_FindImage("pics/sfx/corona", it_effect);
-    if (!img || !img->texnum)
+    image_t* img = get_corona_image();
+    if (!img)
         return;
 
     const float max_z = (float)(refdef.worldlevel + 1) * (float)UNIT_HEIGHT;
     const float intensity = ::R_EnhancedFX_IsEnabled() ? 0.55f : 0.35f;
-    static const uint32_t qidx[6] = { 0, 1, 2, 0, 2, 3 };
-    Mat4 id = mat4_identity();
+    static std::vector<::r_mesh3d_vertex_t> batch_verts;
+    static std::vector<uint32_t> batch_idx;
+    batch_verts.clear();
+    batch_idx.clear();
+    batch_verts.reserve(g_surface_flares.size() * 4u);
+    batch_idx.reserve(g_surface_flares.size() * 6u);
 
     for (const auto& fl : g_surface_flares) {
         if (fl.origin[2] > max_z) continue;
         vec3_t to_cam;
         VectorSubtract(refdef.viewOrigin, fl.origin, to_cam);
-        float dist = VectorLength(to_cam);
-        if (dist < 16.0f || dist > 1600.0f) continue;
-        VectorScale(to_cam, 1.0f / dist, to_cam);
-        float facing = DotProduct(to_cam, fl.normal);
+        float dist2 = DotProduct(to_cam, to_cam);
+        if (dist2 < 256.0f || dist2 > 2560000.0f) continue;
+        float dist = sqrtf(dist2);
+        float inv_dist = 1.0f / dist;
+        float facing = DotProduct(to_cam, fl.normal) * inv_dist;
         if (facing <= 0.05f) continue;
 
-        float atten = facing * (1.0f - dist / 1600.0f) * intensity;
+        float atten = facing * (1.0f - dist * (1.0f / 1600.0f)) * intensity;
         if (atten <= 0.02f) continue;
 
         vec3_t r, u;
         VectorScale(r_locals.right, fl.radius, r);
         VectorScale(r_locals.up, fl.radius, u);
+        float col[4] = { fl.color[0] * atten, fl.color[1] * atten, fl.color[2] * atten, atten };
+        const uint32_t rgba = ufo_pack_rgba(col);
+        const uint32_t base_v = (uint32_t)batch_verts.size();
         ::r_mesh3d_vertex_t v[4];
         memset(v, 0, sizeof(v));
         for (int k = 0; k < 3; ++k) {
@@ -1907,15 +2124,31 @@ void R_DrawFlares(void) {
             v[2].pos[k] = fl.origin[k] + r[k] - u[k];
             v[3].pos[k] = fl.origin[k] - r[k] - u[k];
         }
-        v[0].uv[0] = 0; v[0].uv[1] = 0;
-        v[1].uv[0] = 1; v[1].uv[1] = 0;
-        v[2].uv[0] = 1; v[2].uv[1] = 1;
-        v[3].uv[0] = 0; v[3].uv[1] = 1;
-        for (int k = 0; k < 4; ++k) v[k].rgba = 0xFFFFFFFFu;
-        float col[4] = { fl.color[0] * atten, fl.color[1] * atten, fl.color[2] * atten, atten };
-        ::R_Mesh3D_DrawImmediate(v, 4, qidx, 6, id.m, (::qhandle_t)img->texnum,
-                                 (::qhandle_t)g_white_tex,
-                                 R_M3D_DEPTH_TEST | R_M3D_BLEND_ADD, col);
+        v[0].uv[0] = 0.0f; v[0].uv[1] = 0.0f;
+        v[1].uv[0] = 1.0f; v[1].uv[1] = 0.0f;
+        v[2].uv[0] = 1.0f; v[2].uv[1] = 1.0f;
+        v[3].uv[0] = 0.0f; v[3].uv[1] = 1.0f;
+        for (int k = 0; k < 4; ++k) {
+            v[k].normal[2] = 1.0f;
+            v[k].rgba = rgba;
+            batch_verts.push_back(v[k]);
+        }
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 1u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 3u);
+    }
+
+    if (!batch_idx.empty()) {
+        Mat4 id = mat4_identity();
+        static const float white4[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        ::R_Mesh3D_DrawImmediate(batch_verts.data(), (uint32_t)batch_verts.size(),
+                                 batch_idx.data(), (uint32_t)batch_idx.size(),
+                                 id.m, (::qhandle_t)img->texnum, (::qhandle_t)g_white_tex,
+                                 R_M3D_DEPTH_TEST | R_M3D_BLEND_ADD, white4);
+        refdef.batchCount++;
     }
 }
 
@@ -1954,13 +2187,45 @@ void R_DrawBoundingBoxBatched(const vec3_t absmins, const vec3_t absmaxs) {
 }
 
 void R_DrawBoundingBoxes(void) {
-    vec4_t saved;
-    Vector4Copy(g_cur_color, saved);
+    if (g_bboxes.empty()) return;
+    static std::vector<::r_mesh3d_vertex_t> batch_verts;
+    static std::vector<uint32_t> batch_idx;
+    batch_verts.clear();
+    batch_idx.clear();
+    batch_verts.reserve(g_bboxes.size() * 8u);
+    batch_idx.reserve(g_bboxes.size() * 24u);
+    static const uint32_t edges[24] = {
+        0,1, 1,2, 2,3, 3,0, 4,5, 5,6, 6,7, 7,4, 0,4, 1,5, 2,6, 3,7
+    };
     for (const auto& b : g_bboxes) {
-        R_Color(b.color);
-        R_DrawBoundingBox(b.box.mins, b.box.maxs);
+        const float x0 = b.box.mins[0], y0 = b.box.mins[1], z0 = b.box.mins[2];
+        const float x1 = b.box.maxs[0], y1 = b.box.maxs[1], z1 = b.box.maxs[2];
+        const float corners[8][3] = {
+            {x0,y0,z0}, {x1,y0,z0}, {x1,y1,z0}, {x0,y1,z0},
+            {x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}
+        };
+        const uint32_t rgba = ufo_pack_rgba(b.color);
+        const uint32_t base_v = (uint32_t)batch_verts.size();
+        for (int i = 0; i < 8; ++i) {
+            ::r_mesh3d_vertex_t v;
+            memset(&v, 0, sizeof(v));
+            memcpy(v.pos, corners[i], sizeof(corners[i]));
+            v.rgba = rgba;
+            batch_verts.push_back(v);
+        }
+        for (int e = 0; e < 24; ++e) {
+            batch_idx.push_back(base_v + edges[e]);
+        }
     }
-    R_Color(saved);
+    if (!batch_idx.empty()) {
+        Mat4 id = mat4_identity();
+        static const float white4[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        ::R_Mesh3D_DrawImmediate(batch_verts.data(), (uint32_t)batch_verts.size(),
+                                 batch_idx.data(), (uint32_t)batch_idx.size(),
+                                 id.m, (::qhandle_t)g_white_tex, (::qhandle_t)g_white_tex,
+                                 R_M3D_DEPTH_TEST | R_M3D_LINES | R_M3D_BLEND_ALPHA, white4);
+        refdef.batchCount++;
+    }
     g_bboxes.clear();
 }
 
@@ -2065,28 +2330,39 @@ void R_Draw3DGlobe(const vec2_t pos, const vec2_t size, int day, int second, con
     const float cy = ny + nh * 0.5f;
     const float fullscale = zoom / STANDARD_3D_ZOOM;
 
+    /* Cached globe texture lookup (invalidated when map, lodDir, season, or images reset) */
+    const float season = (float)(day % 365) / (365.0f / 12.0f);
+    const int currSeason = ((int)floorf(season)) % 12;
+    const char* lod = r_config.lodDir[0] ? r_config.lodDir : "med";
+    const char* map_key = map ? map : "";
+    if (Q_strcasecmp(s_globe_cache_map, map_key) != 0 ||
+        Q_strcasecmp(s_globe_cache_lod, lod) != 0 ||
+        s_globe_cache_season != currSeason) {
+        Q_strncpyz(s_globe_cache_map, map_key, sizeof(s_globe_cache_map));
+        Q_strncpyz(s_globe_cache_lod, lod, sizeof(s_globe_cache_lod));
+        s_globe_cache_season = currSeason;
+        s_globe_stars_img = R_FindImage(va("pics/geoscape/%s_stars", map_key), it_wrappic);
+        image_t* et = R_FindImage(va("pics/geoscape/%s/%s_season_%02d", lod, map_key, currSeason), it_wrappic);
+        if (!et || et == r_noTexture)
+            et = R_FindImage(va("pics/geoscape/med/%s_season_%02d", map_key, currSeason), it_wrappic);
+        if (!et || et == r_noTexture)
+            et = R_FindImage(va("pics/geoscape/low/%s_season_%02d", map_key, currSeason), it_wrappic);
+        if (!et || et == r_noTexture)
+            et = R_FindImage(va("pics/geoscape/%s_day", map_key), it_wrappic);
+        s_globe_earth_img = et;
+        s_globe_nations_img = nullptr;
+        s_globe_nations_glow_img = nullptr;
+        s_globe_xvi_img = nullptr;
+    }
+
     /* Starfield backdrop */
-    image_t* stars = R_FindImage(va("pics/geoscape/%s_stars", map), it_wrappic);
+    image_t* stars = s_globe_stars_img;
     if (stars && stars != r_noTexture && stars->texnum) {
         vec4_t white = { 1, 1, 1, 1 };
         R_FnTech2_DrawPixelQuad(nx, ny, nw, nh, 0.0f, 0.0f, 2.0f, 1.5f, stars->texnum, white);
     }
 
-    /* Season texture */
-    const float season = (float)(day % 365) / (365.0f / 12.0f);
-    const int currSeason = ((int)floorf(season)) % 12;
-    image_t* earthTex = R_FindImage(va("pics/geoscape/%s/%s_season_%02d",
-                                       r_config.lodDir[0] ? r_config.lodDir : "med",
-                                       map, currSeason), it_wrappic);
-    if (!earthTex || earthTex == r_noTexture) {
-        earthTex = R_FindImage(va("pics/geoscape/med/%s_season_%02d", map, currSeason), it_wrappic);
-    }
-    if (!earthTex || earthTex == r_noTexture) {
-        earthTex = R_FindImage(va("pics/geoscape/low/%s_season_%02d", map, currSeason), it_wrappic);
-    }
-    if (!earthTex || earthTex == r_noTexture) {
-        earthTex = R_FindImage(va("pics/geoscape/%s_day", map), it_wrappic);
-    }
+    image_t* earthTex = s_globe_earth_img;
 
     /* Solar vector matching UFO:AI's exact orbital geometry */
     const float q = (float)((day % 365) * 86400 + second) * (2.0f * (float)M_PI / (86400.0f * 365.0f));
@@ -2141,14 +2417,18 @@ void R_Draw3DGlobe(const vec2_t pos, const vec2_t size, int day, int second, con
 
     /* Nation borders overlay */
     if (overlayNation) {
-        image_t* nat = R_FindImage(va("pics/geoscape/%s_nations_overlay", map), it_wrappic);
+        if (!s_globe_nations_img)
+            s_globe_nations_img = R_FindImage(va("pics/geoscape/%s_nations_overlay", map_key), it_wrappic);
+        image_t* nat = s_globe_nations_img;
         if (nat && nat != r_noTexture && nat->texnum) {
             ::R_Mesh3D_DrawCompiled(g_earth_geom, earthMat.m, (::qhandle_t)nat->texnum,
                                     (::qhandle_t)g_white_tex,
                                     R_M3D_DEPTH_TEST | R_M3D_BLEND_ALPHA, white);
         }
         if (renderNationGlow) {
-            image_t* glow = R_FindImage(va("pics/geoscape/%s_nations_overlay_glow", map), it_wrappic);
+            if (!s_globe_nations_glow_img)
+                s_globe_nations_glow_img = R_FindImage(va("pics/geoscape/%s_nations_overlay_glow", map_key), it_wrappic);
+            image_t* glow = s_globe_nations_glow_img;
             if (glow && glow != r_noTexture && glow->texnum) {
                 ::R_Mesh3D_DrawCompiled(g_earth_geom, earthMat.m, (::qhandle_t)glow->texnum,
                                         (::qhandle_t)g_white_tex,
@@ -2159,7 +2439,9 @@ void R_Draw3DGlobe(const vec2_t pos, const vec2_t size, int day, int second, con
 
     /* XVI spread overlay (masked by r_xviTexture alpha via R_M3D_SECOND_ALPHA) */
     if (overlayXVI && r_xviTexture && r_xviTexture->texnum) {
-        image_t* xvi = R_FindImage(va("pics/geoscape/%s_xvi_overlay", map), it_wrappic);
+        if (!s_globe_xvi_img)
+            s_globe_xvi_img = R_FindImage(va("pics/geoscape/%s_xvi_overlay", map_key), it_wrappic);
+        image_t* xvi = s_globe_xvi_img;
         if (xvi && xvi != r_noTexture && xvi->texnum) {
             ::R_Mesh3D_DrawCompiled(g_earth_geom, earthMat.m, (::qhandle_t)xvi->texnum,
                                     (::qhandle_t)r_xviTexture->texnum,
@@ -2177,7 +2459,9 @@ void R_Draw3DGlobe(const vec2_t pos, const vec2_t size, int day, int second, con
     ::R_Mesh3D_EndView();
 
     /* Atmosphere halo */
-    image_t* halo = R_FindImage("pics/geoscape/map_earth_halo", it_pic);
+    if (!s_halo_img)
+        s_halo_img = R_FindImage("pics/geoscape/map_earth_halo", it_pic);
+    image_t* halo = s_halo_img;
     if (halo && halo != r_noTexture && halo->texnum) {
         const float ex = fullscale * 20500.0f * viddef.rx;
         const float ey = fullscale * 20500.0f * viddef.ry;
@@ -2369,8 +2653,10 @@ void R_RenderFrame(void) {
 
     /* Promote active sustained / dynamic combat lights into soft coronas when Enhanced FX is active */
     if (::R_EnhancedFX_IsEnabled()) {
+        const float max_z = (float)(refdef.worldlevel + 1) * (float)UNIT_HEIGHT;
         for (int li = 0; li < refdef.numDynamicLights; ++li) {
             const light_t* dl = &refdef.dynamicLights[li];
+            if (dl->origin[2] > max_z) continue;
             if (dl->radius > 8.0f) {
                 vec3_t ccol = { dl->color[0] * 0.55f, dl->color[1] * 0.55f, dl->color[2] * 0.55f };
                 R_AddCorona(dl->origin, std::min(dl->radius * 0.35f, 80.0f), ccol);
@@ -2805,22 +3091,24 @@ void R_FnTech2_DrawWorldQuad(const float* model_mat4, const vec3_t pts[4], const
 void R_FnTech2_DrawWorldTriFan(const float* model_mat4, const vec3_t* pts, int count,
                                const vec4_t color, bool depth_test) {
     if (!pts || count < 3) return;
-    std::vector<::r_mesh3d_vertex_t> verts((size_t)count);
+    static std::vector<::r_mesh3d_vertex_t> verts;
+    static std::vector<uint32_t> idx;
+    verts.resize((size_t)count);
     for (int i = 0; i < count; ++i) {
-        verts[i].pos[0] = pts[i][0];
-        verts[i].pos[1] = pts[i][1];
-        verts[i].pos[2] = pts[i][2];
-        verts[i].normal[0] = 0.0f;
-        verts[i].normal[1] = 0.0f;
-        verts[i].normal[2] = 1.0f;
-        verts[i].uv[0] = 0.0f;
-        verts[i].uv[1] = 0.0f;
-        verts[i].lm_uv[0] = 0.0f;
-        verts[i].lm_uv[1] = 0.0f;
-        verts[i].rgba = 0xffffffffu;
+        verts[(size_t)i].pos[0] = pts[i][0];
+        verts[(size_t)i].pos[1] = pts[i][1];
+        verts[(size_t)i].pos[2] = pts[i][2];
+        verts[(size_t)i].normal[0] = 0.0f;
+        verts[(size_t)i].normal[1] = 0.0f;
+        verts[(size_t)i].normal[2] = 1.0f;
+        verts[(size_t)i].uv[0] = 0.0f;
+        verts[(size_t)i].uv[1] = 0.0f;
+        verts[(size_t)i].lm_uv[0] = 0.0f;
+        verts[(size_t)i].lm_uv[1] = 0.0f;
+        verts[(size_t)i].rgba = 0xffffffffu;
     }
-    std::vector<uint32_t> idx;
-    idx.reserve((size_t)(count - 2) * 3);
+    idx.clear();
+    idx.reserve((size_t)(count - 2) * 3u);
     for (int i = 1; i + 1 < count; ++i) {
         idx.push_back(0);
         idx.push_back((uint32_t)i);

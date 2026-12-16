@@ -845,7 +845,7 @@ void GL_PBR_BeginFrame(void)
 
 void GL_PBR_BindLiquidIBL(void)
 {
-    if (!gl_static.use_shaders || !R_Liquids_WantsIBL()) {
+    if (!gl_static.use_shaders || (!R_Liquids_WantsIBL() && !R_EnhancedFX_IsEnabled())) {
         return;
     }
     gl_pbr_ensure_defaults();

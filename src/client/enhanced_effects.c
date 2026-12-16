@@ -120,10 +120,7 @@ typedef struct {
     uint8_t  phys_mode[FX_MAX_PARTICLES];
     uint8_t  bounces_left[FX_MAX_PARTICLES];
     uint8_t  blood_flags[FX_MAX_PARTICLES];
-    /* Per-tick scratch (valid inside Tick only) */
-    float    prev_x[FX_MAX_PARTICLES];
-    float    prev_y[FX_MAX_PARTICLES];
-    float    prev_z[FX_MAX_PARTICLES];
+    /* Per-tick kill mask (valid inside Tick only) */
     uint8_t  killed[FX_MAX_PARTICLES];
 } fx_particle_pool_t;
 
@@ -171,6 +168,7 @@ typedef struct {
     bool           active;
     int            entity_num;
     int            trail_kind;
+    uint32_t       generation;
     uint16_t       head;
     uint16_t       count;
     float          total_length;
@@ -275,6 +273,7 @@ typedef struct {
     float    decal_scale;
     uint32_t blood_flags;
     int      ribbon_idx;
+    uint32_t ribbon_gen;
 } fx_blood_stream_t;
 
 typedef struct {
@@ -308,13 +307,22 @@ typedef struct {
 typedef struct {
     bool                        initialized;
     bool                        has_time;
+    bool                        has_world_time;
     int64_t                     last_time_msec;
     float                       sim_time;
+    float                       world_time_sec;
     float                       last_dt;
     uint32_t                    rng;
     uint32_t                    evict_cursor;
     uint32_t                    last_traces_used;
     uint32_t                    blood_decals_this_tick;
+    uint32_t                    next_ribbon_gen;
+    uint32_t                    active_muzzle_count;
+    uint32_t                    active_ribbon_hwm;
+    uint32_t                    pool_fx_cap;
+    uint32_t                    pool_ribbon_cap;
+    bool                        pool_has_distort;
+    bool                        pool_has_blood;
     cl_fx_runtime_hooks_t       hooks;
     fx_particle_pool_t         *pool;
     fx_ribbon_t                *ribbons;
@@ -341,7 +349,62 @@ typedef struct {
 
 static fx_sim_state_t g_fx;
 
-/* ---- Fast deterministic RNG & vector helpers ---- */
+/* ---- Fast deterministic RNG, vector & math helpers ---- */
+
+static inline float fx_fast_sin(float x)
+{
+    /* Fast continuous parabolic sine approximation (max error ~0.056, branch-light, SIMD-friendly) */
+    const float inv_2pi = 0.15915494309189535f;
+    const float two_pi = 6.283185307179586f;
+    const float pi = 3.141592653589793f;
+    x -= floorf((x + pi) * inv_2pi) * two_pi;
+    const float y = (1.2732395447351628f - 0.4052847345693511f * fabsf(x)) * x;
+    return 0.225f * (y * fabsf(y) - y) + y;
+}
+
+static inline float fx_fast_cos(float x)
+{
+    return fx_fast_sin(x + 1.5707963267948966f);
+}
+
+static inline float fx_fast_exp_neg(float x)
+{
+    /* Stable 2nd-order Padé approximation for exp(-x), x >= 0 (<0.04% error for x <= 0.15) */
+    if (x <= 0.0f) return 1.0f;
+    return 1.0f / (1.0f + x + 0.5f * x * x);
+}
+
+static inline float fx_world_time_sec(void)
+{
+    if (g_fx.has_world_time)
+        return g_fx.world_time_sec;
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (cls.state == ca_active)
+        return (float)cl.time * 0.001f;
+#endif
+    return g_fx.sim_time;
+}
+
+static bool fx_contains_nocase(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !needle[0])
+        return false;
+    for (const char *h = hay; *h; h++) {
+        const char *a = h;
+        const char *b = needle;
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + ('a' - 'A')) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + ('a' - 'A')) : *b;
+            if (ca != cb)
+                break;
+            a++;
+            b++;
+        }
+        if (!*b)
+            return true;
+    }
+    return false;
+}
 
 static inline uint32_t fx_rng_u32(void)
 {
@@ -401,16 +464,18 @@ static int fx_classify_surface_material(const char *surf_name, int surf_flags)
         return CL_FX_MAT_GLASS;
     if (!surf_name || !surf_name[0])
         return CL_FX_MAT_DEFAULT;
-    if (strstr(surf_name, "metal") || strstr(surf_name, "steel") ||
-        strstr(surf_name, "grate") || strstr(surf_name, "pipe") ||
-        strstr(surf_name, "mach")  || strstr(surf_name, "tech"))
+    if (fx_contains_nocase(surf_name, "metal") || fx_contains_nocase(surf_name, "steel") ||
+        fx_contains_nocase(surf_name, "grate") || fx_contains_nocase(surf_name, "pipe") ||
+        fx_contains_nocase(surf_name, "mach")  || fx_contains_nocase(surf_name, "tech"))
         return CL_FX_MAT_METAL;
-    if (strstr(surf_name, "wood") || strstr(surf_name, "crate") || strstr(surf_name, "plank"))
+    if (fx_contains_nocase(surf_name, "wood") || fx_contains_nocase(surf_name, "crate") ||
+        fx_contains_nocase(surf_name, "plank"))
         return CL_FX_MAT_WOOD;
-    if (strstr(surf_name, "dirt") || strstr(surf_name, "mud") || strstr(surf_name, "sand") ||
-        strstr(surf_name, "grass") || strstr(surf_name, "snow"))
+    if (fx_contains_nocase(surf_name, "dirt") || fx_contains_nocase(surf_name, "mud") ||
+        fx_contains_nocase(surf_name, "sand") || fx_contains_nocase(surf_name, "grass") ||
+        fx_contains_nocase(surf_name, "snow"))
         return CL_FX_MAT_DIRT;
-    if (strstr(surf_name, "glass") || strstr(surf_name, "wind"))
+    if (fx_contains_nocase(surf_name, "glass") || fx_contains_nocase(surf_name, "wind"))
         return CL_FX_MAT_GLASS;
     return CL_FX_MAT_STONE;
 }
@@ -472,13 +537,13 @@ static void fx_default_spawn_blood_decal(const float origin[3], const float norm
 {
     if (cls.state != ca_active || !cl.bsp)
         return;
-    R_BloodDecals_Add(origin, normal, vel, style, flags, scale, g_fx.sim_time, baked_light);
+    R_BloodDecals_Add(origin, normal, vel, style, flags, scale, fx_world_time_sec(), baked_light);
 }
 
 static void fx_default_add_ripple(const float origin[3], float radius, float strength)
 {
     if (R_Liquids_WantsInteractiveRipples())
-        R_LiquidRipples_Add(origin, radius, strength, g_fx.sim_time);
+        R_LiquidRipples_Add(origin, radius, strength, fx_world_time_sec());
 }
 #endif
 
@@ -539,30 +604,96 @@ static int fx_scale_count(int base, int min_count, const r_effects_config_t *cfg
     return s < min_count ? min_count : s;
 }
 
-/* ---- Lazy pool allocation (0 B allocated when r_effects_quality == 0!) ---- */
+/* ---- Lazy, tier-sized pool allocation (0 B allocated when r_effects_quality == 0!) ---- */
+
+static void fx_free_pools(void);
+
+static bool fx_ensure_blood_out_buf(void)
+{
+    if (g_fx.out_blood)
+        return true;
+    g_fx.out_blood = (r_blood_decal_vertex_t *)calloc(R_FX_MAX_BLOOD_VERTICES, sizeof(*g_fx.out_blood));
+    g_fx.pool_has_blood = (g_fx.out_blood != NULL);
+    return g_fx.pool_has_blood;
+}
+
+static bool fx_ensure_distort_pools(void)
+{
+    if (g_fx.pool_has_distort && g_fx.distort_rings && g_fx.distort_ribbons && g_fx.out_distort)
+        return true;
+    if (!g_fx.distort_rings)
+        g_fx.distort_rings = (fx_distort_ring_t *)calloc(FX_MAX_DISTORT_RINGS, sizeof(*g_fx.distort_rings));
+    if (!g_fx.distort_ribbons)
+        g_fx.distort_ribbons = (fx_distort_ribbon_t *)calloc(FX_MAX_DISTORT_RIBBONS, sizeof(*g_fx.distort_ribbons));
+    if (!g_fx.out_distort)
+        g_fx.out_distort = (r_gpu_fx_distort_instance_t *)calloc(R_FX_MAX_GPU_DISTORT, sizeof(*g_fx.out_distort));
+    if (!g_fx.distort_rings || !g_fx.distort_ribbons || !g_fx.out_distort) {
+        free(g_fx.distort_rings); g_fx.distort_rings = NULL;
+        free(g_fx.distort_ribbons); g_fx.distort_ribbons = NULL;
+        free(g_fx.out_distort); g_fx.out_distort = NULL;
+        g_fx.pool_has_distort = false;
+        return false;
+    }
+    g_fx.pool_has_distort = true;
+    return true;
+}
 
 static bool fx_ensure_pools(void)
 {
-    if (g_fx.pool)
+    r_effects_config_t cfg;
+    R_EnhancedFX_GetConfig(&cfg);
+    const uint32_t want_fx = min(max(cfg.max_particles, 2048u), (uint32_t)FX_MAX_PARTICLES);
+    const uint32_t want_rib = min(max(cfg.max_ribbons, 128u), (uint32_t)FX_MAX_RIBBONS);
+
+    if (g_fx.pool && g_fx.pool_fx_cap >= want_fx && g_fx.pool_ribbon_cap >= want_rib) {
+        if (cfg.distortion_enabled && !g_fx.pool_has_distort)
+            (void)fx_ensure_distort_pools();
         return true;
-    g_fx.pool = (fx_particle_pool_t *)calloc(1, sizeof(*g_fx.pool));
-    g_fx.ribbons = (fx_ribbon_t *)calloc(FX_MAX_RIBBONS, sizeof(*g_fx.ribbons));
-    g_fx.distort_rings = (fx_distort_ring_t *)calloc(FX_MAX_DISTORT_RINGS, sizeof(*g_fx.distort_rings));
-    g_fx.distort_ribbons = (fx_distort_ribbon_t *)calloc(FX_MAX_DISTORT_RIBBONS, sizeof(*g_fx.distort_ribbons));
-    g_fx.emitters = (fx_emitter_t *)calloc(FX_MAX_EMITTERS, sizeof(*g_fx.emitters));
-    g_fx.light_cache = (fx_light_cache_entry_t *)calloc(FX_LIGHT_CACHE_SIZE, sizeof(*g_fx.light_cache));
-    g_fx.out_fx = (r_gpu_fx_instance_t *)calloc(FX_MAX_PARTICLES, sizeof(*g_fx.out_fx));
-    g_fx.scratch_fx = (r_gpu_fx_instance_t *)calloc(FX_MAX_PARTICLES, sizeof(*g_fx.scratch_fx));
-    g_fx.out_distort = (r_gpu_fx_distort_instance_t *)calloc(R_FX_MAX_GPU_DISTORT, sizeof(*g_fx.out_distort));
-    g_fx.out_blood = (r_blood_decal_vertex_t *)calloc(R_FX_MAX_BLOOD_VERTICES, sizeof(*g_fx.out_blood));
-    g_fx.sort_a = (fx_sort_item_t *)calloc(FX_MAX_PARTICLES, sizeof(*g_fx.sort_a));
-    g_fx.sort_b = (fx_sort_item_t *)calloc(FX_MAX_PARTICLES, sizeof(*g_fx.sort_b));
-    if (!g_fx.pool || !g_fx.ribbons || !g_fx.distort_rings || !g_fx.distort_ribbons ||
-        !g_fx.emitters || !g_fx.light_cache || !g_fx.out_fx || !g_fx.scratch_fx ||
-        !g_fx.out_distort || !g_fx.out_blood || !g_fx.sort_a || !g_fx.sort_b) {
-        CL_EnhancedFX_Shutdown();
+    }
+
+    if (!g_fx.pool) {
+        g_fx.pool = (fx_particle_pool_t *)calloc(1, sizeof(*g_fx.pool));
+        g_fx.emitters = (fx_emitter_t *)calloc(FX_MAX_EMITTERS, sizeof(*g_fx.emitters));
+        g_fx.light_cache = (fx_light_cache_entry_t *)calloc(FX_LIGHT_CACHE_SIZE, sizeof(*g_fx.light_cache));
+    }
+    if (g_fx.pool_ribbon_cap < want_rib) {
+        fx_ribbon_t *nr = (fx_ribbon_t *)calloc(want_rib, sizeof(*nr));
+        if (!nr) {
+            fx_free_pools();
+            return false;
+        }
+        if (g_fx.ribbons && g_fx.pool_ribbon_cap > 0)
+            memcpy(nr, g_fx.ribbons, g_fx.pool_ribbon_cap * sizeof(*nr));
+        free(g_fx.ribbons);
+        g_fx.ribbons = nr;
+        g_fx.pool_ribbon_cap = want_rib;
+    }
+    if (g_fx.pool_fx_cap < want_fx) {
+        r_gpu_fx_instance_t *nf = (r_gpu_fx_instance_t *)calloc(want_fx, sizeof(*nf));
+        r_gpu_fx_instance_t *ns = (r_gpu_fx_instance_t *)calloc(want_fx, sizeof(*ns));
+        fx_sort_item_t *sa = (fx_sort_item_t *)calloc(want_fx, sizeof(*sa));
+        fx_sort_item_t *sb = (fx_sort_item_t *)calloc(want_fx, sizeof(*sb));
+        if (!nf || !ns || !sa || !sb) {
+            free(nf); free(ns); free(sa); free(sb);
+            fx_free_pools();
+            return false;
+        }
+        free(g_fx.out_fx); g_fx.out_fx = nf;
+        free(g_fx.scratch_fx); g_fx.scratch_fx = ns;
+        free(g_fx.sort_a); g_fx.sort_a = sa;
+        free(g_fx.sort_b); g_fx.sort_b = sb;
+        g_fx.pool_fx_cap = want_fx;
+    }
+
+    if (!g_fx.pool || !g_fx.ribbons || !g_fx.emitters || !g_fx.light_cache ||
+        !g_fx.out_fx || !g_fx.scratch_fx || !g_fx.sort_a || !g_fx.sort_b) {
+        /* Transient OOM: free partial pools only; keep callbacks/hooks registered */
+        fx_free_pools();
         return false;
     }
+
+    if (cfg.distortion_enabled)
+        (void)fx_ensure_distort_pools();
     return true;
 }
 
@@ -580,6 +711,12 @@ static void fx_free_pools(void)
     free(g_fx.out_blood); g_fx.out_blood = NULL;
     free(g_fx.sort_a); g_fx.sort_a = NULL;
     free(g_fx.sort_b); g_fx.sort_b = NULL;
+    g_fx.pool_fx_cap = 0;
+    g_fx.pool_ribbon_cap = 0;
+    g_fx.pool_has_distort = false;
+    g_fx.pool_has_blood = false;
+    g_fx.active_muzzle_count = 0;
+    g_fx.active_ribbon_hwm = 0;
 }
 
 static void fx_on_quality_changed(int old_q, int new_q)
@@ -637,11 +774,14 @@ void CL_EnhancedFX_Shutdown(void)
 void CL_EnhancedFX_Clear(void)
 {
     if (g_fx.pool) g_fx.pool->count = 0;
-    if (g_fx.ribbons) memset(g_fx.ribbons, 0, FX_MAX_RIBBONS * sizeof(*g_fx.ribbons));
+    if (g_fx.ribbons && g_fx.pool_ribbon_cap > 0)
+        memset(g_fx.ribbons, 0, g_fx.pool_ribbon_cap * sizeof(*g_fx.ribbons));
     if (g_fx.distort_rings) memset(g_fx.distort_rings, 0, FX_MAX_DISTORT_RINGS * sizeof(*g_fx.distort_rings));
     if (g_fx.distort_ribbons) memset(g_fx.distort_ribbons, 0, FX_MAX_DISTORT_RIBBONS * sizeof(*g_fx.distort_ribbons));
     if (g_fx.emitters) memset(g_fx.emitters, 0, FX_MAX_EMITTERS * sizeof(*g_fx.emitters));
     if (g_fx.light_cache) memset(g_fx.light_cache, 0, FX_LIGHT_CACHE_SIZE * sizeof(*g_fx.light_cache));
+    g_fx.active_muzzle_count = 0;
+    g_fx.active_ribbon_hwm = 0;
     g_fx.shot_count = 0;
     g_fx.impact_count = 0;
     memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
@@ -649,7 +789,9 @@ void CL_EnhancedFX_Clear(void)
     memset(g_fx.gib_dedup, 0, sizeof(g_fx.gib_dedup));
     g_fx.gib_dedup_cursor = 0;
     g_fx.has_time = false;
+    g_fx.has_world_time = false;
     g_fx.sim_time = 0.0f;
+    g_fx.world_time_sec = 0.0f;
     R_BloodDecals_Clear();
     R_EnhancedFX_UpdateSimStats(0, 0, 0, 0);
 }
@@ -688,13 +830,16 @@ static void fx_swap_remove(fx_particle_pool_t *p, uint32_t i)
         p->tile_base[i] = p->tile_base[last]; p->tile_count[i] = p->tile_count[last];
         p->priority[i] = p->priority[last]; p->phys_mode[i] = p->phys_mode[last];
         p->bounces_left[i] = p->bounces_left[last]; p->blood_flags[i] = p->blood_flags[last];
+        p->killed[i] = p->killed[last];
     }
     p->count--;
 }
 
 static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_config_t *cfg)
 {
-    if (!cfg->enabled || d->life <= 0.002f || !fx_ensure_pools())
+    if (!cfg->enabled || !(d->life > 0.002f) || !isfinite(d->life) ||
+        !isfinite(d->pos[0]) || !isfinite(d->pos[1]) || !isfinite(d->pos[2]) ||
+        !isfinite(d->size_start) || !isfinite(d->size_end) || !fx_ensure_pools())
         return false;
 
     fx_particle_pool_t *p = g_fx.pool;
@@ -758,6 +903,7 @@ static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_confi
     p->phys_mode[idx] = cfg->physics_enabled ? d->phys_mode : FX_PHYS_NONE;
     p->bounces_left[idx] = d->bounces;
     p->blood_flags[idx] = d->blood_flags;
+    p->killed[idx] = 0;
     return true;
 }
 
@@ -767,25 +913,32 @@ static fx_ribbon_t *fx_alloc_ribbon(int entnum, int kind, const r_effects_config
 {
     if (!cfg->enabled || !fx_ensure_pools())
         return NULL;
-    uint32_t cap = min(cfg->max_ribbons, (uint32_t)FX_MAX_RIBBONS);
+    uint32_t cap = min(cfg->max_ribbons, g_fx.pool_ribbon_cap);
     fx_ribbon_t *free_slot = NULL;
     fx_ribbon_t *oldest = NULL;
     for (uint32_t i = 0; i < cap; i++) {
         fx_ribbon_t *r = &g_fx.ribbons[i];
         if (entnum > 0 && r->active && r->entity_num == entnum && r->trail_kind == kind)
             return r;
-        if (!r->active && !free_slot)
+        if (!r->active && !free_slot) {
             free_slot = r;
+            if (entnum <= 0)
+                break;
+        }
         if (r->active && (!oldest || r->last_update_time < oldest->last_update_time))
             oldest = r;
     }
     fx_ribbon_t *dst = free_slot ? free_slot : oldest;
     if (!dst)
         return NULL;
+    uint32_t slot_idx = (uint32_t)(dst - g_fx.ribbons);
+    if (slot_idx + 1u > g_fx.active_ribbon_hwm)
+        g_fx.active_ribbon_hwm = slot_idx + 1u;
     memset(dst, 0, sizeof(*dst));
     dst->active = true;
     dst->entity_num = entnum;
     dst->trail_kind = kind;
+    dst->generation = ++g_fx.next_ribbon_gen;
     dst->last_update_time = g_fx.sim_time;
     VectorSet(dst->baked, 0.8f, 0.8f, 0.82f);
     return dst;
@@ -827,7 +980,7 @@ static void fx_spawn_distort_ring(const vec3_t origin, const vec3_t normal,
                                   const vec3_t sheen, uint8_t mode, uint16_t flags,
                                   const r_effects_config_t *cfg)
 {
-    if (!cfg->distortion_enabled || !fx_ensure_pools())
+    if (!cfg->distortion_enabled || !fx_ensure_pools() || !fx_ensure_distort_pools())
         return;
     fx_distort_ring_t *dst = NULL;
     fx_distort_ring_t *oldest = &g_fx.distort_rings[0];
@@ -855,7 +1008,7 @@ static void fx_spawn_distort_ring(const vec3_t origin, const vec3_t normal,
 
 static fx_distort_ribbon_t *fx_alloc_distort_ribbon(int entnum, const r_effects_config_t *cfg)
 {
-    if (!cfg->distortion_enabled || !fx_ensure_pools())
+    if (!cfg->distortion_enabled || !fx_ensure_pools() || !fx_ensure_distort_pools())
         return NULL;
     fx_distort_ribbon_t *free_slot = NULL;
     fx_distort_ribbon_t *oldest = &g_fx.distort_ribbons[0];
@@ -863,7 +1016,11 @@ static fx_distort_ribbon_t *fx_alloc_distort_ribbon(int entnum, const r_effects_
         fx_distort_ribbon_t *r = &g_fx.distort_ribbons[i];
         if (entnum > 0 && r->active && r->entity_num == entnum)
             return r;
-        if (!r->active && !free_slot) free_slot = r;
+        if (!r->active && !free_slot) {
+            free_slot = r;
+            if (entnum <= 0)
+                break;
+        }
         if (r->last_update_time < oldest->last_update_time) oldest = r;
     }
     fx_distort_ribbon_t *dst = free_slot ? free_slot : oldest;
@@ -1027,6 +1184,7 @@ static void fx_spawn_blood_stream(const vec3_t origin, const vec3_t vel, uint32_
         fx_sample_baked_light(origin, cfg, r->baked);
         fx_ribbon_push(r, origin, vel, 1.0f, 1.0f);
         dst->ribbon_idx = (int)(r - g_fx.ribbons);
+        dst->ribbon_gen = r->generation;
     }
 }
 
@@ -1090,26 +1248,31 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
     const float sc = (style == CL_FX_EXPLO_BIG && raw_sc <= 1.25f) ? (raw_sc * 1.60f) : raw_sc;
     const bool underwater = (style == CL_FX_EXPLO_WATER) || fx_is_submerged(origin);
 
-    /* Probe 6 directions (BlastSurroundings) so blasts flatten cleanly against
-     * walls, floors, and low ceilings instead of clipping awkwardly through them. */
+    /* Probe 6 directions (BlastSurroundings) only for styles that flatten against
+     * walls/floors/ceilings or stamp paint splatters. */
     static const vec3_t k_axes[6] = {
         {  1, 0, 0 }, { -1, 0, 0 }, { 0,  1, 0 },
         {  0,-1, 0 }, {  0, 0, 1 }, { 0,  0,-1 }
     };
     float clear_dist[6] = { 96, 96, 96, 96, 96, 96 };
+    cl_fx_trace_hit_t axis_hits[6];
+    memset(axis_hits, 0, sizeof(axis_hits));
     vec3_t wall_normal = { 0, 0, 1 };
     bool has_surface = false;
-    float nearest_frac = 2.0f;
-    for (int a = 0; a < 6; a++) {
-        vec3_t end;
-        VectorMA(origin, 72.0f * sc, k_axes[a], end);
-        cl_fx_trace_hit_t hit;
-        if (fx_trace_ray(origin, end, &hit)) {
-            clear_dist[a] = hit.fraction * 72.0f * sc;
-            if (hit.fraction < nearest_frac) {
-                nearest_frac = hit.fraction;
-                VectorCopy(hit.normal, wall_normal);
-                has_surface = true;
+    const bool need_surround_traces = !(style == CL_FX_EXPLO_ACID || style == CL_FX_EXPLO_FLASHBANG ||
+                                        (underwater && style != CL_FX_EXPLO_BFG && style != CL_FX_EXPLO_TRACKER));
+    if (need_surround_traces) {
+        float nearest_frac = 2.0f;
+        for (int a = 0; a < 6; a++) {
+            vec3_t end;
+            VectorMA(origin, 72.0f * sc, k_axes[a], end);
+            if (fx_trace_ray(origin, end, &axis_hits[a])) {
+                clear_dist[a] = axis_hits[a].fraction * 72.0f * sc;
+                if (axis_hits[a].fraction < nearest_frac) {
+                    nearest_frac = axis_hits[a].fraction;
+                    VectorCopy(axis_hits[a].normal, wall_normal);
+                    has_surface = true;
+                }
             }
         }
     }
@@ -1584,14 +1747,11 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
             d.priority = FX_PRIO_EXPLO;
             fx_spawn_particle(&d, &cfg);
         }
-        /* Stamp omnidirectional glossy paint splatters on nearby surfaces */
+        /* Stamp omnidirectional glossy paint splatters reusing the 6 surround traces */
         if (g_fx.hooks.spawn_blood_decal) {
             for (int a = 0; a < 6; a++) {
-                vec3_t end;
-                VectorMA(origin, 72.0f * sc, k_axes[a], end);
-                cl_fx_trace_hit_t hit;
-                if (fx_trace_ray(origin, end, &hit)) {
-                    g_fx.hooks.spawn_blood_decal(hit.endpos, hit.normal, k_axes[a],
+                if (axis_hits[a].hit) {
+                    g_fx.hooks.spawn_blood_decal(axis_hits[a].endpos, axis_hits[a].normal, k_axes[a],
                                                  R_BLOOD_DECAL_BURST, R_BLOOD_FLAG_PAINT,
                                                  1.15f * sc, pcol);
                 }
@@ -1692,13 +1852,13 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
                              R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
         d.priority = FX_PRIO_EXPLO;
         fx_spawn_particle(&d, &cfg);
-        if (style == CL_FX_EXPLO_PLAIN) {
-            /* Compact plain blast: brief smoke & subtle heat shimmer without giant debris shower */
-            vec3_t sheen = { 1.0f * fire_tint[0], 0.62f * fire_tint[1], 0.24f * fire_tint[2] };
-            fx_spawn_distort_ring(origin, wall_normal, 10.0f * sc, 62.0f * sc, 0.32f, 0.68f,
-                                  sheen, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
-            return;
-        }
+    }
+    if (style == CL_FX_EXPLO_PLAIN) {
+        /* Compact plain blast: full multi-lobe fireball & subtle heat shimmer without giant debris shower */
+        vec3_t sheen = { 1.0f * fire_tint[0], 0.62f * fire_tint[1], 0.24f * fire_tint[2] };
+        fx_spawn_distort_ring(origin, wall_normal, 10.0f * sc, 62.0f * sc, 0.32f, 0.68f,
+                              sheen, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
+        return;
     }
 
     /* 3. Lingering dark drifting smoke billows (dusty brown-gray for D-Day/SoF tactical blasts!) */
@@ -2023,9 +2183,10 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         return;
     }
 
-    /* Probe surface material for solid weapon impacts */
+    /* Probe surface material for solid weapon impacts (skip non-wall kinds & Low quality) */
     int mat = CL_FX_MAT_DEFAULT;
-    {
+    if (cfg.max_traces_per_tick > 0 &&
+        kind != CL_FX_IMPACT_SHIELD && kind != CL_FX_IMPACT_SPLASH && kind != CL_FX_IMPACT_SPARKS) {
         vec3_t p0, p1;
         VectorMA(origin, 4.0f, n, p0);
         VectorMA(origin, -8.0f, n, p1);
@@ -2341,7 +2502,7 @@ void CL_EnhancedFX_SpawnGlassImpact(const float origin[3], const float normal[3]
         fl.life = 0.14f;
         fl.size_start = 6.0f * s;
         fl.size_end = 15.0f * s;
-        fl.alpha_start = 0.0f;
+        fl.alpha_start = 0.92f;
         fl.alpha_end = 0.0f;
         fl.inv_softness = 1.0f / 8.0f;
         VectorCopy(col, fl.color);
@@ -2605,6 +2766,9 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         VectorSet(tint, 1.0f, 0.48f, 0.12f);
     }
 
+    if ((kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) && !cfg.gore_enabled)
+        return;
+
     fx_ribbon_t *r = fx_alloc_ribbon(entity_num, (int)kind, &cfg);
     if (r) {
         if (r->count == 0) {
@@ -2684,6 +2848,12 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         if (jump_len >= r->min_sample_dist) {
             vec3_t drift = { 0, 0, (kind == CL_FX_TRAIL_GRENADE || kind == CL_FX_TRAIL_ROCKET) ? 14.0f : 0.0f };
             fx_ribbon_push(r, end, drift, 1.0f, 1.0f);
+        } else if (r->count >= 2) {
+            /* Keep live tip pinned to projectile at high FPS so trail never detaches */
+            fx_ribbon_pt_t *tip = &r->pts[last_idx];
+            VectorCopy(end, tip->pos);
+            tip->birth_time = g_fx.sim_time;
+            r->last_update_time = g_fx.sim_time;
         }
     }
 
@@ -2779,7 +2949,21 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
                 dr->flags = R_FX_DISTORT_FLAG_SOFT_DEPTH;
                 fx_distort_ribbon_push(dr, start, NULL, 1.0f, 1.0f);
             }
-            fx_distort_ribbon_push(dr, end, NULL, 1.0f, 1.0f);
+            uint16_t dlast = (uint16_t)((dr->head + dr->count - 1u) % FX_RIBBON_MAX_POINTS);
+            vec3_t djump;
+            VectorSubtract(end, dr->pts[dlast].pos, djump);
+            float dlen = VectorLength(djump);
+            if (dlen > 360.0f) {
+                dr->count = 0; dr->head = 0; dr->total_length = 0.0f;
+                fx_distort_ribbon_push(dr, start, NULL, 1.0f, 1.0f);
+                fx_distort_ribbon_push(dr, end, NULL, 1.0f, 1.0f);
+            } else if (dlen >= 6.0f) {
+                fx_distort_ribbon_push(dr, end, NULL, 1.0f, 1.0f);
+            } else if (dr->count >= 2) {
+                VectorCopy(end, dr->pts[dlast].pos);
+                dr->pts[dlast].birth_time = g_fx.sim_time;
+                dr->last_update_time = g_fx.sim_time;
+            }
         }
     }
 
@@ -3003,7 +3187,7 @@ cl_fx_muzzle_style_t CL_EnhancedFX_MuzzleStyleForPlayerFlash(int weapon_mz)
     case MZ_SHOTGUN2:
         return (weapon_mz & MZ_SILENCED) ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_SHOTGUN;
     case MZ_SSHOTGUN:
-        return CL_FX_MUZZLE_SUPER_SHOTGUN;
+        return (weapon_mz & MZ_SILENCED) ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_SUPER_SHOTGUN;
     case MZ_ROCKET:
         return CL_FX_MUZZLE_ROCKET;
     case MZ_GRENADE:
@@ -3040,12 +3224,17 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
         fx_emitter_t *e = &g_fx.emitters[i];
         if (allow_reuse && e->active && e->cat == cat && e->key == key)
             return e;
-        if (!e->active && !free_slot)
+        if (!e->active && !free_slot) {
             free_slot = e;
+            if (!allow_reuse)
+                break;
+        }
         if (e->last_touch_time < oldest->last_touch_time)
             oldest = e;
     }
     fx_emitter_t *dst = free_slot ? free_slot : oldest;
+    if (dst->active && dst->cat == FX_EMIT_CAT_MUZZLE && g_fx.active_muzzle_count > 0)
+        g_fx.active_muzzle_count--;
     memset(dst, 0, sizeof(*dst));
     dst->active = true;
     dst->cat = cat;
@@ -3053,6 +3242,8 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
     dst->birth_time = g_fx.sim_time;
     dst->last_touch_time = g_fx.sim_time;
     dst->seed = fx_rng_u32();
+    if (cat == FX_EMIT_CAT_MUZZLE)
+        g_fx.active_muzzle_count++;
     return dst;
 }
 
@@ -3217,16 +3408,20 @@ bool CL_EnhancedFX_TrackEntityMuzzleFlashes(int entity_num,
                                             float entity_scale,
                                             float out_last_muzzle[3])
 {
-    if (!g_fx.emitters || !entity_origin || !entity_angles)
+    if (!g_fx.emitters || g_fx.active_muzzle_count == 0 || !entity_origin || !entity_angles)
         return false;
     float sc = entity_scale > 0.0f ? entity_scale : 1.0f;
-    vec3_t f, r, u;
-    AngleVectors(entity_angles, f, r, u);
+    vec3_t f = { 0 }, r = { 0 }, u = { 0 };
+    bool have_basis = false;
     bool updated = false;
     for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
         fx_emitter_t *e = &g_fx.emitters[i];
         if (!e->active || e->cat != FX_EMIT_CAT_MUZZLE || e->key != entity_num || !e->has_entity_offset)
             continue;
+        if (!have_basis) {
+            AngleVectors(entity_angles, f, r, u);
+            have_basis = true;
+        }
         for (int k = 0; k < 3; k++) {
             e->origin[k] = entity_origin[k] +
                            f[k] * e->local_offset[0] * sc +
@@ -3247,7 +3442,7 @@ void CL_EnhancedFX_TrackViewMuzzleFlash(int entity_num,
                                         const float right[3],
                                         const float world_origin[3])
 {
-    if (!g_fx.emitters || !view_origin || !forward)
+    if (!g_fx.emitters || g_fx.active_muzzle_count == 0 || !view_origin || !forward)
         return;
     for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
         fx_emitter_t *e = &g_fx.emitters[i];
@@ -3302,10 +3497,13 @@ void CL_EnhancedFX_NoteBulletShot(const float origin[3], const float forward[3],
 
 static void fx_resolve_tracers(const r_effects_config_t *cfg)
 {
-    if (g_fx.shot_count == 0 || g_fx.impact_count == 0)
+    if (g_fx.shot_count == 0 && g_fx.impact_count == 0)
         return;
+    uint32_t kept_imp = 0;
     for (uint32_t ii = 0; ii < g_fx.impact_count; ii++) {
         const fx_pending_impact_t *imp = &g_fx.impacts[ii];
+        if ((g_fx.sim_time - imp->time) > 0.08f)
+            continue;
         int best_si = -1;
         float best_dot = 0.88f;
         for (uint32_t si = 0; si < g_fx.shot_count; si++) {
@@ -3317,8 +3515,16 @@ static void fx_resolve_tracers(const r_effects_config_t *cfg)
             float dist = VectorLength(to_imp);
             if (dist < 48.0f || dist > 4096.0f)
                 continue;
-            VectorScale(to_imp, 1.0f / dist, to_imp);
-            float dp = DotProduct(to_imp, sh->forward);
+            float dp;
+            if (sh->flags & CL_FX_SHOT_YAW_ONLY) {
+                float d2 = sqrtf(to_imp[0] * to_imp[0] + to_imp[1] * to_imp[1]);
+                float f2 = sqrtf(sh->forward[0] * sh->forward[0] + sh->forward[1] * sh->forward[1]);
+                if (d2 < 1e-3f || f2 < 1e-3f)
+                    continue;
+                dp = (to_imp[0] * sh->forward[0] + to_imp[1] * sh->forward[1]) / (d2 * f2);
+            } else {
+                dp = DotProduct(to_imp, sh->forward) / dist;
+            }
             if (dp > best_dot) {
                 best_dot = dp;
                 best_si = (int)si;
@@ -3342,10 +3548,18 @@ static void fx_resolve_tracers(const r_effects_config_t *cfg)
                 fx_ribbon_push(tr, start_p, NULL, 1.0f, 0.25f);
                 fx_ribbon_push(tr, imp->pos, NULL, 1.0f, 1.0f);
             }
+        } else {
+            g_fx.impacts[kept_imp++] = *imp;
         }
     }
-    g_fx.shot_count = 0;
-    g_fx.impact_count = 0;
+    g_fx.impact_count = kept_imp;
+
+    uint32_t kept_sh = 0;
+    for (uint32_t si = 0; si < g_fx.shot_count; si++) {
+        if (g_fx.shots[si].bullets_left > 0 && (g_fx.sim_time - g_fx.shots[si].time) <= 0.08f)
+            g_fx.shots[kept_sh++] = g_fx.shots[si];
+    }
+    g_fx.shot_count = kept_sh;
 }
 
 void CL_EnhancedFX_UpdateEntityEmitter(int entity_num, const float origin[3],
@@ -3550,10 +3764,10 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         if (aux_vec) { VectorCopy(aux_vec, up); if (VectorNormalize(up) < 1e-4f) VectorSet(up, 0, 0, 1); }
         vec3_t bcol = { 0.35f, 0.78f, 1.0f };
         if (color != 0) VectorCopy(col, bcol);
-        /* Ground electric shockwave ring + distortion */
+        /* Ground electric shockwave ring + distortion (shader applies +2.2u surface lift) */
         fx_particle_desc_t r;
         memset(&r, 0, sizeof(r));
-        VectorMA(origin, 2.0f, up, r.pos);
+        VectorCopy(origin, r.pos);
         VectorCopy(up, r.aux);
         r.life = 0.42f;
         r.size_start = 8.0f; r.size_end = 96.0f;
@@ -3565,16 +3779,19 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         r.priority = FX_PRIO_EXPLO;
         fx_spawn_particle(&r, &cfg);
 
+        vec3_t t1, t2;
+        fx_make_ortho(up, t1, t2);
         int spk = fx_scale_count(28, 10, &cfg);
         for (int i = 0; i < spk; i++) {
             float a = (float)i / (float)spk * 6.283185f + fx_rand_signed() * 0.2f;
-            vec3_t t1, t2; fx_make_ortho(up, t1, t2);
+            float ca = cosf(a), sa = sinf(a);
             fx_particle_desc_t d;
             memset(&d, 0, sizeof(d));
             VectorMA(origin, 4.0f, up, d.pos);
             float spd = fx_rand_range(140.0f, 320.0f);
+            float up_spd = fx_rand_range(40.0f, 120.0f);
             for (int k = 0; k < 3; k++)
-                d.vel[k] = (t1[k] * cosf(a) + t2[k] * sinf(a)) * spd + up[k] * fx_rand_range(40.0f, 120.0f);
+                d.vel[k] = (t1[k] * ca + t2[k] * sa) * spd + up[k] * up_spd;
             VectorSet(d.accel, 0, 0, -480.0f);
             d.drag = 1.4f;
             d.life = fx_rand_range(0.28f, 0.65f);
@@ -3711,19 +3928,20 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
     if (kind == CL_FX_SPECIAL_POWER_SPLASH_LINKED || kind == CL_FX_SPECIAL_POWER_SPLASH_SHELL) {
         vec3_t pcol = { 0.32f, 0.92f, 0.52f };
         if (color != 0) VectorCopy(col, pcol);
+        const float sc = (magnitude > 0.1f) ? Q_clipf(magnitude, 0.35f, 3.0f) : 1.0f;
         if (kind == CL_FX_SPECIAL_POWER_SPLASH_LINKED && aux_vec) {
-            CL_EnhancedFX_UpdateEnergyBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, pcol, 4.0f, true);
+            CL_EnhancedFX_UpdateEnergyBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, pcol, 4.0f * sc, true);
         }
         int n = fx_scale_count(18, 6, &cfg);
         for (int i = 0; i < n; i++) {
             fx_particle_desc_t d;
             memset(&d, 0, sizeof(d));
             vec3_t rv; fx_rand_unit_vec(rv);
-            VectorMA(origin, fx_rand_range(4.0f, 20.0f), rv, d.pos);
-            VectorScale(rv, fx_rand_range(45.0f, 140.0f), d.vel);
+            VectorMA(origin, fx_rand_range(4.0f, 20.0f) * sc, rv, d.pos);
+            VectorScale(rv, fx_rand_range(45.0f, 140.0f) * sc, d.vel);
             d.drag = 2.0f;
             d.life = fx_rand_range(0.28f, 0.58f);
-            d.size_start = 3.4f; d.size_end = 1.0f;
+            d.size_start = 3.4f * sc; d.size_end = 1.0f * sc;
             d.alpha_start = 0.90f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 10.0f;
             VectorScale(pcol, 2.5f, d.emissive);
@@ -3736,11 +3954,19 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         return;
     }
     if (kind == CL_FX_SPECIAL_FLAME_STREAM) {
-        /* Volumetric billowing flamethrower / firewall / torch flame stream */
+        /* Volumetric billowing flamethrower / firewall / torch flame stream.
+         * Callers may pass magnitude as a visual scale (0.1..8.0 with param_f<=0.1)
+         * or as an explicit velocity (>8.0 u/s) with param_f as scale. */
         vec3_t dir = { 0, 0, 1 };
         if (aux_vec) { VectorCopy(aux_vec, dir); if (VectorNormalize(dir) < 1e-4f) VectorSet(dir, 0, 0, 1); }
-        float mag = magnitude > 1.0f ? magnitude : 180.0f;
-        float sc = param_f > 0.1f ? param_f : 1.0f;
+        float sc, mag;
+        if (magnitude > 0.05f && magnitude <= 8.0f && param_f <= 0.1f) {
+            sc = Q_clipf(magnitude, 0.25f, 3.5f);
+            mag = 95.0f * sc;
+        } else {
+            mag = magnitude > 8.0f ? magnitude : 180.0f;
+            sc = param_f > 0.1f ? Q_clipf(param_f, 0.25f, 3.5f) : 1.0f;
+        }
         int n = fx_scale_count(max(count, 4), 2, &cfg);
         for (int i = 0; i < n; i++) {
             fx_particle_desc_t d;
@@ -3784,7 +4010,8 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         /* Heretic II Ring of Repulsion / Shrine Aura / Anachronox Heal / Daikatana Hammer */
         vec3_t up = { 0, 0, 1 };
         if (aux_vec) { VectorCopy(aux_vec, up); if (VectorNormalize(up) < 1e-4f) VectorSet(up, 0, 0, 1); }
-        float rmax = magnitude > 4.0f ? magnitude : 72.0f;
+        float rmax = (magnitude > 4.0f) ? magnitude
+                   : ((magnitude > 0.05f) ? (72.0f * magnitude) : 72.0f);
         fx_particle_desc_t r;
         memset(&r, 0, sizeof(r));
         VectorCopy(origin, r.pos);
@@ -3895,11 +4122,12 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
             else if (color != 0) { VectorCopy(col, d.color); }
             else { VectorSet(d.color, 0.45f, 0.44f, 0.42f); }
             d.mode = R_FX_MODE_BILLBOARD;
-            d.tile_base = (mtype == 6) ? R_FX_GORE_TILE_BONE_BASE
-                                       : (uint8_t)(R_FX_TILE_DEBRIS_BASE + (fx_rng_u32() & 3u));
+            const bool use_bone_tile = (mtype == 6 && cfg.gore_enabled);
+            d.tile_base = use_bone_tile ? R_FX_GORE_TILE_BONE_BASE
+                                        : (uint8_t)(R_FX_TILE_DEBRIS_BASE + (fx_rng_u32() & 3u));
             d.tile_count = 1u;
             d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH |
-                                 (mtype == 6 && cfg.gore_enabled ? R_FX_FLAG_WET_BLOOD : 0u));
+                                 (use_bone_tile ? R_FX_FLAG_WET_BLOOD : 0u));
             d.priority = FX_PRIO_IMPACT;
             d.phys_mode = FX_PHYS_BOUNCE; d.bounces = 2u;
             fx_spawn_particle(&d, &cfg);
@@ -3926,7 +4154,8 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
                 d.life = fx_rand_range(1.6f, 3.2f);
                 d.size_start = fx_rand_range(1.4f, 2.8f); d.size_end = d.size_start;
                 d.alpha_start = 0.72f; d.alpha_end = 0.0f;
-                VectorSet(d.color, 0.92f, 0.95f, 1.0f);
+                if (color != 0) VectorCopy(col, d.color);
+                else VectorSet(d.color, 0.92f, 0.95f, 1.0f);
                 d.mode = R_FX_MODE_BILLBOARD;
                 d.tile_base = R_FX_TILE_MIST_BASE; d.tile_count = 1u;
                 d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
@@ -3936,8 +4165,13 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
                 d.size_start = 0.75f; d.size_end = 0.65f;
                 d.stretch_scale = 0.032f;
                 d.alpha_start = 0.42f; d.alpha_end = 0.0f;
-                VectorSet(d.color, 0.76f, 0.84f, 0.92f);
-                VectorSet(d.emissive, 0.14f, 0.18f, 0.24f);
+                if (color != 0) {
+                    VectorCopy(col, d.color);
+                    VectorScale(col, 0.22f, d.emissive);
+                } else {
+                    VectorSet(d.color, 0.76f, 0.84f, 0.92f);
+                    VectorSet(d.emissive, 0.14f, 0.18f, 0.24f);
+                }
                 d.mode = R_FX_MODE_VELOCITY_STRETCH;
                 d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
             }
@@ -3985,7 +4219,7 @@ void CL_EnhancedFX_StampImpactDecal(const float pos[3], const float dir[3],
             VectorMA(pos, 4.0f, n, p0);
             VectorMA(pos, -8.0f, n, p1);
             if (fx_trace_ray(p0, p1, &hit)) {
-                R_Decals_AddImpact(hit.endpos, hit.normal, kind, glow_rgb, g_fx.sim_time);
+                R_Decals_AddImpact(hit.endpos, hit.normal, kind, glow_rgb, fx_world_time_sec());
                 return;
             }
         }
@@ -4005,7 +4239,7 @@ void CL_EnhancedFX_StampImpactDecal(const float pos[3], const float dir[3],
             best = hit;
     }
     if (best.hit) {
-        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, g_fx.sim_time);
+        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, fx_world_time_sec());
     }
 }
 
@@ -4033,7 +4267,7 @@ void CL_EnhancedFX_StampExplosionDecal(const float pos[3],
             best = hit;
     }
     if (best.hit) {
-        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, g_fx.sim_time);
+        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, fx_world_time_sec());
     }
 }
 
@@ -4050,7 +4284,7 @@ void CL_EnhancedFX_StampRailDecal(const float start[3], const float end[3], cons
     VectorMA(end, 8.0f, delta, p1);
     cl_fx_trace_hit_t hit;
     if (fx_trace_ray(p0, p1, &hit)) {
-        R_Decals_AddImpact(hit.endpos, hit.normal, R_IMPACT_DECAL_RAIL, glow_rgb, g_fx.sim_time);
+        R_Decals_AddImpact(hit.endpos, hit.normal, R_IMPACT_DECAL_RAIL, glow_rgb, fx_world_time_sec());
     }
 }
 
@@ -4071,9 +4305,6 @@ static void fx_integrate_range(void *user, uint32_t begin, uint32_t end, job_exe
     const float st = j->sim_time;
 
     for (uint32_t i = begin; i < end; i++) {
-        p->prev_x[i] = p->pos_x[i];
-        p->prev_y[i] = p->pos_y[i];
-        p->prev_z[i] = p->pos_z[i];
         p->killed[i] = 0;
 
         p->age[i] += dt * p->inv_life[i];
@@ -4088,7 +4319,7 @@ static void fx_integrate_range(void *user, uint32_t begin, uint32_t end, job_exe
 
         float drag = p->drag[i];
         if (drag > 0.0f) {
-            float damp = expf(-drag * dt);
+            float damp = fx_fast_exp_neg(drag * dt);
             vx *= damp; vy *= damp; vz *= damp;
         }
 
@@ -4096,9 +4327,10 @@ static void fx_integrate_range(void *user, uint32_t begin, uint32_t end, job_exe
         float curl = p->curl_amp[i];
         if (curl > 0.01f) {
             float ph = (float)p->seed[i] * 0.013f + st * 1.9f;
-            vx += sinf(p->pos_y[i] * 0.045f + ph) * curl * dt;
-            vy += cosf(p->pos_x[i] * 0.045f - ph * 1.13f) * curl * dt;
-            vz += sinf((p->pos_x[i] + p->pos_y[i]) * 0.035f + ph * 0.77f) * curl * 0.5f * dt;
+            float cdt = curl * dt;
+            vx += fx_fast_sin(p->pos_y[i] * 0.045f + ph) * cdt;
+            vy += fx_fast_cos(p->pos_x[i] * 0.045f - ph * 1.13f) * cdt;
+            vz += fx_fast_sin((p->pos_x[i] + p->pos_y[i]) * 0.035f + ph * 0.77f) * (0.5f * cdt);
         }
 
         p->vel_x[i] = vx; p->vel_y[i] = vy; p->vel_z[i] = vz;
@@ -4113,6 +4345,9 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
 {
     if (!g_fx.initialized)
         CL_EnhancedFX_Init();
+
+    g_fx.world_time_sec = (float)client_time_msec * 0.001f;
+    g_fx.has_world_time = true;
 
     r_effects_config_t cfg;
     R_EnhancedFX_GetConfig(&cfg);
@@ -4163,8 +4398,8 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                 continue;
             if (g_fx.last_traces_used >= trace_budget)
                 break;
-            vec3_t a = { p->prev_x[i], p->prev_y[i], p->prev_z[i] };
             vec3_t b = { p->pos_x[i], p->pos_y[i], p->pos_z[i] };
+            vec3_t a = { b[0] - p->vel_x[i] * dt, b[1] - p->vel_y[i] * dt, b[2] - p->vel_z[i] * dt };
             cl_fx_trace_hit_t hit;
             g_fx.last_traces_used++;
             if (fx_trace_ray(a, b, &hit)) {
@@ -4192,10 +4427,13 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             }
         }
 
-        /* Swap-with-last compaction */
+        /* Swap-with-last compaction (shrink dead tail first to avoid wasted copies) */
         for (uint32_t i = 0; i < p->count; ) {
             if (p->killed[i]) {
-                fx_swap_remove(p, i);
+                while (p->count > i && p->killed[p->count - 1u])
+                    p->count--;
+                if (i < p->count)
+                    fx_swap_remove(p, i);
             } else {
                 i++;
             }
@@ -4212,7 +4450,9 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         VectorCopy(bs->pos, prev);
         bs->vel[2] -= 580.0f * dt;
         VectorMA(bs->pos, dt, bs->vel, bs->pos);
-        if (bs->ribbon_idx >= 0 && bs->ribbon_idx < (int)FX_MAX_RIBBONS && g_fx.ribbons[bs->ribbon_idx].active) {
+        if (bs->ribbon_idx >= 0 && (uint32_t)bs->ribbon_idx < g_fx.pool_ribbon_cap &&
+            g_fx.ribbons[bs->ribbon_idx].active &&
+            g_fx.ribbons[bs->ribbon_idx].generation == bs->ribbon_gen) {
             fx_ribbon_push(&g_fx.ribbons[bs->ribbon_idx], bs->pos, NULL, 1.0f - bs->age / bs->life, 1.0f);
         }
         if (g_fx.last_traces_used < cfg.max_traces_per_tick) {
@@ -4267,7 +4507,9 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
 
     /* 3. Tick ribbons, distortion volumes, and attached emitters */
     uint32_t active_ribbons = 0;
-    for (uint32_t i = 0; i < FX_MAX_RIBBONS; i++) {
+    uint32_t new_rib_hwm = 0;
+    const uint32_t rib_scan = min(g_fx.active_ribbon_hwm, g_fx.pool_ribbon_cap);
+    for (uint32_t i = 0; i < rib_scan; i++) {
         fx_ribbon_t *r = &g_fx.ribbons[i];
         if (!r->active) continue;
         for (uint16_t k = 0; k < r->count; k++) {
@@ -4282,35 +4524,46 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             r->active = false;
         } else {
             active_ribbons++;
+            new_rib_hwm = i + 1u;
         }
     }
-    for (uint32_t i = 0; i < FX_MAX_DISTORT_RINGS; i++) {
-        if (g_fx.distort_rings[i].active &&
-            (g_fx.sim_time - g_fx.distort_rings[i].birth_time) >= g_fx.distort_rings[i].life) {
-            g_fx.distort_rings[i].active = false;
+    g_fx.active_ribbon_hwm = new_rib_hwm;
+    if (g_fx.distort_rings) {
+        for (uint32_t i = 0; i < FX_MAX_DISTORT_RINGS; i++) {
+            if (g_fx.distort_rings[i].active &&
+                (g_fx.sim_time - g_fx.distort_rings[i].birth_time) >= g_fx.distort_rings[i].life) {
+                g_fx.distort_rings[i].active = false;
+            }
         }
     }
-    for (uint32_t i = 0; i < FX_MAX_DISTORT_RIBBONS; i++) {
-        fx_distort_ribbon_t *r = &g_fx.distort_ribbons[i];
-        if (!r->active) continue;
-        for (uint16_t k = 0; k < r->count; k++) {
-            fx_ribbon_pt_t *pt = &r->pts[(r->head + k) % FX_RIBBON_MAX_POINTS];
-            VectorMA(pt->pos, dt, pt->vel, pt->pos);
+    if (g_fx.distort_ribbons) {
+        for (uint32_t i = 0; i < FX_MAX_DISTORT_RIBBONS; i++) {
+            fx_distort_ribbon_t *r = &g_fx.distort_ribbons[i];
+            if (!r->active) continue;
+            for (uint16_t k = 0; k < r->count; k++) {
+                fx_ribbon_pt_t *pt = &r->pts[(r->head + k) % FX_RIBBON_MAX_POINTS];
+                VectorMA(pt->pos, dt, pt->vel, pt->pos);
+            }
+            while (r->count > 0 && (g_fx.sim_time - r->pts[r->head].birth_time) >= r->point_life) {
+                r->head = (uint16_t)((r->head + 1u) % FX_RIBBON_MAX_POINTS);
+                r->count--;
+            }
+            if (r->count < 2 && (g_fx.sim_time - r->last_update_time) >= r->point_life)
+                r->active = false;
         }
-        while (r->count > 0 && (g_fx.sim_time - r->pts[r->head].birth_time) >= r->point_life) {
-            r->head = (uint16_t)((r->head + 1u) % FX_RIBBON_MAX_POINTS);
-            r->count--;
-        }
-        if (r->count < 2 && (g_fx.sim_time - r->last_update_time) >= r->point_life)
-            r->active = false;
     }
+    uint32_t muzzle_cnt = 0;
     for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
         fx_emitter_t *e = &g_fx.emitters[i];
         if (!e->active) continue;
         float ref_t = (e->cat == FX_EMIT_CAT_MUZZLE) ? e->birth_time : e->last_touch_time;
-        if ((g_fx.sim_time - ref_t) >= e->life)
+        if ((g_fx.sim_time - ref_t) >= e->life) {
             e->active = false;
+        } else if (e->cat == FX_EMIT_CAT_MUZZLE) {
+            muzzle_cnt++;
+        }
     }
+    g_fx.active_muzzle_count = muzzle_cnt;
 
     R_EnhancedFX_UpdateSimStats(p->count, active_ribbons,
                                 R_BloodDecals_GetActiveCount(), g_fx.last_traces_used);
@@ -4336,16 +4589,18 @@ static bool fx_cull_sphere(const r_fx_view_frustum_t *v, const vec3_t pos, float
     return true;
 }
 
-static uint32_t fx_depth_sort_key(float depth, float far_z)
+static inline uint32_t fx_depth_sort_key_inv(float depth, float inv_far_65535)
 {
-    float norm = Q_clipf(depth / max(far_z, 64.0f), 0.0f, 1.0f);
+    float s = depth * inv_far_65535;
+    if (s <= 0.0f) return 65535u;
+    if (s >= 65535.0f) return 0u;
     /* Back-to-front: larger depth -> smaller sort key */
-    return 65535u - (uint32_t)(norm * 65535.0f + 0.5f);
+    return 65535u - (uint32_t)(s + 0.5f);
 }
 
-static void fx_emit_attached_inst(const r_fx_view_frustum_t *v,
-                                  const r_gpu_fx_instance_t *inst,
+static void fx_emit_attached_inst(const r_gpu_fx_instance_t *inst,
                                   float depth,
+                                  float inv_far_65535,
                                   uint32_t *io_count,
                                   uint32_t max_count)
 {
@@ -4353,13 +4608,15 @@ static void fx_emit_attached_inst(const r_fx_view_frustum_t *v,
         return;
     uint32_t idx = (*io_count)++;
     g_fx.scratch_fx[idx] = *inst;
-    g_fx.sort_a[idx].key = fx_depth_sort_key(depth, v->far_z);
+    g_fx.sort_a[idx].key = fx_depth_sort_key_inv(depth, inv_far_65535);
     g_fx.sort_a[idx].idx = idx;
 }
 
 static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                                        const r_effects_config_t *cfg,
-                                       uint32_t *io_count, uint32_t max_count)
+                                       float inv_far_65535,
+                                       uint32_t *io_count, uint32_t max_count,
+                                       uint32_t *io_dist_count, uint32_t dist_cap)
 {
     for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
         const fx_emitter_t *e = &g_fx.emitters[i];
@@ -4383,11 +4640,11 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = 17.5f;
                 VectorSet(inst.color0, 0.06f, 0.24f, 0.08f); inst.color0[3] = 0.92f;
                 VectorScale(e->color, 2.35f, inst.emissive_fade); inst.emissive_fade[3] = blend;
-                inst.meta[0] = t * 1.6f; inst.meta[1] = 1.0f / 14.0f; inst.meta[2] = 0.5f + 0.5f * sinf(t * 12.0f);
+                inst.meta[0] = t * 1.6f; inst.meta[1] = 1.0f / 14.0f; inst.meta[2] = 0.5f + 0.5f * fx_fast_sin(t * 12.0f);
                 inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_PLASMA_CORE_BASE + f0,
                                                      R_FX_TILE_PLASMA_CORE_BASE + f1,
                                                      R_FX_FLAG_PLASMA_ORB | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH);
-                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
 
                 /* High/Ultra crackling electric corona layer */
                 if (cfg->quality >= R_FX_QUALITY_MEDIUM) {
@@ -4398,8 +4655,22 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_ELECTRIC_CORONA_BASE + f0,
                                                          R_FX_TILE_ELECTRIC_CORONA_BASE + f1,
                                                          R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH);
-                    fx_emit_attached_inst(v, &inst, depth - 0.5f, io_count, max_count);
+                    fx_emit_attached_inst(&inst, depth - 0.5f, inv_far_65535, io_count, max_count);
                 }
+            } else if (e->kind == CL_FX_EMITTER_PHALANX_ORB) {
+                uint32_t f0 = (uint32_t)(t * 12.0f) & 3u;
+                uint32_t f1 = (f0 + 1u) & 3u;
+                float blend = (t * 12.0f) - floorf(t * 12.0f);
+                r_gpu_fx_instance_t inst;
+                memset(&inst, 0, sizeof(inst));
+                VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = rad;
+                VectorScale(e->color, 0.28f, inst.color0); inst.color0[3] = 0.72f;
+                VectorScale(e->color, 2.25f, inst.emissive_fade); inst.emissive_fade[3] = blend;
+                inst.meta[0] = t * 2.5f; inst.meta[1] = 1.0f / 10.0f; inst.meta[2] = 0.5f + 0.5f * fx_fast_sin(t * 10.0f);
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_PLASMA_CORE_BASE + f0,
+                                                     R_FX_TILE_PLASMA_CORE_BASE + f1,
+                                                     R_FX_FLAG_PLASMA_ORB | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH);
+                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
             } else {
                 r_gpu_fx_instance_t inst;
                 memset(&inst, 0, sizeof(inst));
@@ -4407,12 +4678,9 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 VectorScale(e->color, 0.25f, inst.color0); inst.color0[3] = 0.25f;
                 VectorScale(e->color, 2.1f, inst.emissive_fade);
                 inst.meta[0] = t * 2.5f; inst.meta[1] = 1.0f / 10.0f; inst.meta[2] = 0.25f;
-                uint32_t tile = (e->kind == CL_FX_EMITTER_PHALANX_ORB) ? R_FX_TILE_PLASMA_CORE_BASE :
-                                (e->kind == CL_FX_EMITTER_TRAP_VORTEX) ? R_FX_TILE_MUZZLE_PLASMA : R_FX_TILE_GLOW;
-                uint32_t flg = R_FX_FLAG_SOFT_DEPTH |
-                               (e->kind == CL_FX_EMITTER_PHALANX_ORB ? R_FX_FLAG_PLASMA_ORB : 0u);
-                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, tile, tile, flg);
-                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                uint32_t tile = (e->kind == CL_FX_EMITTER_TRAP_VORTEX) ? R_FX_TILE_MUZZLE_PLASMA : R_FX_TILE_GLOW;
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, tile, tile, R_FX_FLAG_SOFT_DEPTH);
+                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
             }
         } else if (e->cat == FX_EMIT_CAT_LIGHTNING) {
             /* Flickering jagged multi-segment lightning bolt */
@@ -4426,6 +4694,9 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
             uint32_t flicker_seed = (uint32_t)(g_fx.sim_time * 32.0f) ^ (uint32_t)(e->key * 7919);
             vec3_t prev;
             VectorCopy(e->origin, prev);
+            const float packed_bolt = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, R_FX_TILE_RIBBON_ARC,
+                                                            R_FX_TILE_RIBBON_ARC,
+                                                            R_FX_FLAG_PROCEDURAL_BEAM | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
             for (int s = 1; s <= segs; s++) {
                 float t = (float)s / (float)segs;
                 vec3_t cur;
@@ -4439,8 +4710,9 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     VectorMA(cur, j2, v_ax, cur);
                 }
                 vec3_t mid; VectorAvg(prev, cur, mid);
+                float seg_r = 0.5f * (fabsf(cur[0] - prev[0]) + fabsf(cur[1] - prev[1]) + fabsf(cur[2] - prev[2])) + 16.0f;
                 float depth = 0.0f;
-                if (fx_cull_sphere(v, mid, 24.0f, &depth)) {
+                if (fx_cull_sphere(v, mid, seg_r, &depth)) {
                     r_gpu_fx_instance_t inst;
                     memset(&inst, 0, sizeof(inst));
                     VectorCopy(prev, inst.p0_s0); inst.p0_s0[3] = 3.2f;
@@ -4448,10 +4720,8 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     VectorScale(e->color, 0.35f, inst.color0); inst.color0[3] = 0.90f;
                     VectorScale(e->color, 2.95f, inst.emissive_fade); inst.emissive_fade[3] = 0.90f;
                     inst.meta[0] = (float)(s - 1); inst.meta[1] = (float)s; inst.meta[2] = 0.2f;
-                    inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, R_FX_TILE_RIBBON_ARC,
-                                                         R_FX_TILE_RIBBON_ARC,
-                                                         R_FX_FLAG_PROCEDURAL_BEAM | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                    fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                    inst.meta[3] = packed_bolt;
+                    fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
                 }
                 VectorCopy(cur, prev);
             }
@@ -4478,14 +4748,29 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, R_FX_TILE_RIBBON_ENERGY,
                                                      R_FX_TILE_RIBBON_ENERGY,
                                                      R_FX_FLAG_PROCEDURAL_BEAM | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
                 /* White-hot inner core */
                 inst.p0_s0[3] = hw * 0.38f;
                 inst.p1_s1[3] = hw * 0.38f;
                 VectorSet(inst.emissive_fade, 1.8f + e->color[0] * 1.4f,
                                               1.8f + e->color[1] * 1.4f,
                                               1.8f + e->color[2] * 1.4f);
-                fx_emit_attached_inst(v, &inst, max(depth - 0.5f, 1.0f), io_count, max_count);
+                fx_emit_attached_inst(&inst, max(depth - 0.5f, 1.0f), inv_far_65535, io_count, max_count);
+                /* Optional refractive heat/microwave wake along energy beam */
+                if ((e->flags & 1) && cfg->distortion_enabled && g_fx.out_distort &&
+                    io_dist_count && *io_dist_count < dist_cap) {
+                    r_gpu_fx_distort_instance_t *dst = &g_fx.out_distort[(*io_dist_count)++];
+                    VectorCopy(e->origin, dst->p0_s0); dst->p0_s0[3] = hw * 2.2f;
+                    VectorCopy(e->end_pos, dst->p1_s1); dst->p1_s1[3] = hw * 2.2f;
+                    dst->params[0] = 0.52f;
+                    dst->params[1] = 0.25f;
+                    dst->params[2] = g_fx.sim_time * 5.0f;
+                    dst->params[3] = g_fx.sim_time * 5.0f + len * 0.02f;
+                    VectorCopy(e->color, dst->tint_meta);
+                    uint32_t dflags = R_FX_DISTORT_FLAG_SOFT_DEPTH | R_FX_DISTORT_FLAG_NO_NEAR_FADE |
+                                      (cfg->distortion_chromatic ? R_FX_DISTORT_FLAG_CHROMATIC : 0u);
+                    dst->tint_meta[3] = R_FxDistortion_PackMeta(R_FX_DISTORT_MODE_RIBBON, 0.72f, 0.72f, dflags);
+                }
             }
         } else if (e->cat == FX_EMIT_CAT_BEAM_MUZZLE) {
             /* Glowing beam/heatbeam/Sunstaff muzzle corona & core flare */
@@ -4500,9 +4785,11 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 inst.meta[1] = 1.0f / 8.0f;
                 inst.meta[2] = 0.2f;
                 uint32_t tile = e->kind ? R_FX_TILE_MUZZLE_PLASMA : R_FX_TILE_FLASH_STAR;
+                uint32_t vm = (e->flags & CL_FX_MUZZLE_FIRST_PERSON) && !v->is_mirror_subview
+                    ? R_FX_FLAG_VIEW_MODEL : 0u;
                 inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, tile, tile,
-                                                     R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                                                     vm | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
             }
         } else if (e->cat == FX_EMIT_CAT_MUZZLE) {
             if (e->kind == CL_FX_MUZZLE_CO2_PUFF)
@@ -4566,7 +4853,7 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                                               : ((c & 1) ? R_FX_TILE_FLAME_JET_B : R_FX_TILE_FLAME_JET);
                     card.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_AXIS_CARD, tile, tile,
                                                          vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                    fx_emit_attached_inst(v, &card, depth, io_count, max_count);
+                    fx_emit_attached_inst(&card, depth, inv_far_65535, io_count, max_count);
                 }
 
                 /* Down-the-barrel organic muzzle crown disc */
@@ -4585,7 +4872,7 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                                            : ((e->seed & 1u) ? R_FX_TILE_FLASH_STAR_B : R_FX_TILE_FLASH_STAR);
                 crown.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_SURFACE_RING, ctile, ctile,
                                                       vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                fx_emit_attached_inst(v, &crown, depth, io_count, max_count);
+                fx_emit_attached_inst(&crown, depth, inv_far_65535, io_count, max_count);
 
                 /* Compensator angled side jets on machinegun/chaingun */
                 if (has_vents) {
@@ -4607,7 +4894,7 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                         vent.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_AXIS_CARD, R_FX_TILE_FLAME_JET,
                                                              R_FX_TILE_FLAME_JET,
                                                              vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                        fx_emit_attached_inst(v, &vent, depth, io_count, max_count);
+                        fx_emit_attached_inst(&vent, depth, inv_far_65535, io_count, max_count);
                     }
                 }
             }
@@ -4628,10 +4915,74 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
         return;
 
     uint32_t fx_count = 0;
-    const uint32_t fx_cap = min(cfg.max_particles, (uint32_t)FX_MAX_PARTICLES);
-    const fx_particle_pool_t *p = g_fx.pool;
+    uint32_t dist_count = 0;
+    const uint32_t fx_cap = min(cfg.max_particles, g_fx.pool_fx_cap);
+    const uint32_t dist_cap = (cfg.distortion_enabled && g_fx.out_distort)
+        ? min(cfg.max_distort_instances, (uint32_t)R_FX_MAX_GPU_DISTORT) : 0u;
+    const float inv_far_65535 = 65535.0f / max(view->far_z, 64.0f);
+    bool has_lit = false;
 
-    /* 1. Frustum cull & pack active particles */
+    /* 1. Pack high-priority zero-lag attached emitters FIRST (muzzle flashes, beams, orbs)
+     * so particle floods never drop first-person weapon flashes or active lightning beams. */
+    fx_build_attached_emitters(view, &cfg, inv_far_65535, &fx_count, fx_cap, &dist_count, dist_cap);
+
+    /* 2. Pack active continuous ribbon segments */
+    const uint32_t rib_scan = min(g_fx.active_ribbon_hwm, g_fx.pool_ribbon_cap);
+    for (uint32_t ri = 0; ri < rib_scan && fx_count < fx_cap; ri++) {
+        const fx_ribbon_t *r = &g_fx.ribbons[ri];
+        if (!r->active || r->count < 2)
+            continue;
+        const float inv_life = 1.0f / max(r->point_life, 0.01f);
+        const float cr = r->color[0] * r->baked[0];
+        const float cg = r->color[1] * r->baked[1];
+        const float cb = r->color[2] * r->baked[2];
+        const float packed_meta = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, r->tile, r->tile, r->flags);
+        const bool rib_lit = (r->flags & R_FX_FLAG_LIT) != 0;
+        for (uint16_t s = 0; s + 1u < r->count && fx_count < fx_cap; s++) {
+            const fx_ribbon_pt_t *p0 = &r->pts[(r->head + s) % FX_RIBBON_MAX_POINTS];
+            const fx_ribbon_pt_t *p1 = &r->pts[(r->head + s + 1u) % FX_RIBBON_MAX_POINTS];
+            float age0 = Q_clipf((g_fx.sim_time - p0->birth_time) * inv_life, 0.0f, 1.0f);
+            float age1 = Q_clipf((g_fx.sim_time - p1->birth_time) * inv_life, 0.0f, 1.0f);
+            float a0 = (1.0f - age0) * r->alpha * p0->alpha_scale;
+            float a1 = (1.0f - age1) * r->alpha * p1->alpha_scale;
+            if (a0 <= 0.004f && a1 <= 0.004f)
+                continue;
+            vec3_t mid; VectorAvg(p0->pos, p1->pos, mid);
+            float w0 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age0) * p0->width_scale;
+            float w1 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age1) * p1->width_scale;
+            float seg_half = 0.5f * (fabsf(p1->pos[0] - p0->pos[0]) +
+                                     fabsf(p1->pos[1] - p0->pos[1]) +
+                                     fabsf(p1->pos[2] - p0->pos[2]));
+            float depth = 0.0f;
+            if (!fx_cull_sphere(view, mid, max(w0, w1) + seg_half + 12.0f, &depth))
+                continue;
+
+            uint32_t idx = fx_count++;
+            r_gpu_fx_instance_t *inst = &g_fx.scratch_fx[idx];
+            VectorCopy(p0->pos, inst->p0_s0); inst->p0_s0[3] = w0;
+            VectorCopy(p1->pos, inst->p1_s1); inst->p1_s1[3] = w1;
+            inst->color0[0] = cr;
+            inst->color0[1] = cg;
+            inst->color0[2] = cb;
+            inst->color0[3] = a0;
+            float avg_age = 0.5f * (age0 + age1);
+            float em_fade = 1.0f - avg_age;
+            inst->emissive_fade[0] = r->emissive[0] * em_fade;
+            inst->emissive_fade[1] = r->emissive[1] * em_fade;
+            inst->emissive_fade[2] = r->emissive[2] * em_fade;
+            inst->emissive_fade[3] = a1;
+            inst->meta[0] = p0->u_coord;
+            inst->meta[1] = p1->u_coord;
+            inst->meta[2] = avg_age;
+            inst->meta[3] = packed_meta;
+            g_fx.sort_a[idx].key = fx_depth_sort_key_inv(depth, inv_far_65535);
+            g_fx.sort_a[idx].idx = idx;
+            if (rib_lit) has_lit = true;
+        }
+    }
+
+    /* 3. Frustum cull & pack active SoA particles directly into scratch_fx */
+    const fx_particle_pool_t *p = g_fx.pool;
     for (uint32_t i = 0; i < p->count && fx_count < fx_cap; i++) {
         float t = Q_clipf(p->age[i], 0.0f, 1.0f);
         float size = p->size_start[i] + (p->size_end[i] - p->size_start[i]) * t;
@@ -4647,10 +4998,11 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
         if (alpha <= 0.003f)
             continue;
 
+        const uint16_t flags = p->flags[i];
         uint32_t t0 = p->tile_base[i];
         uint32_t t1 = t0;
         float flip_blend = 0.0f;
-        if ((p->flags[i] & R_FX_FLAG_FLIPBOOK) && p->tile_count[i] > 1u) {
+        if ((flags & R_FX_FLAG_FLIPBOOK) && p->tile_count[i] > 1u) {
             float ff = t * (float)(p->tile_count[i] - 1u);
             uint32_t fi = (uint32_t)ff;
             if (fi >= p->tile_count[i] - 1u) {
@@ -4663,75 +5015,45 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
             }
         }
 
-        float em_scale = powf(max(1.0f - t, 0.0f), p->emissive_decay[i]);
-        r_gpu_fx_instance_t inst;
-        inst.p0_s0[0] = pos[0]; inst.p0_s0[1] = pos[1]; inst.p0_s0[2] = pos[2]; inst.p0_s0[3] = size;
+        const float er = p->emissive_r[i], eg = p->emissive_g[i], eb = p->emissive_b[i];
+        float em_scale = 0.0f;
+        if (er > 0.0f || eg > 0.0f || eb > 0.0f) {
+            float rem = 1.0f - t;
+            float dec = p->emissive_decay[i];
+            if (dec == 1.0f) em_scale = rem;
+            else if (dec == 2.0f) em_scale = rem * rem;
+            else em_scale = (rem > 0.0f) ? powf(rem, dec) : 0.0f;
+        }
+
+        uint32_t idx = fx_count++;
+        r_gpu_fx_instance_t *inst = &g_fx.scratch_fx[idx];
+        inst->p0_s0[0] = pos[0]; inst->p0_s0[1] = pos[1]; inst->p0_s0[2] = pos[2]; inst->p0_s0[3] = size;
         if (p->mode[i] == R_FX_MODE_VELOCITY_STRETCH) {
-            inst.p1_s1[0] = p->vel_x[i] * p->stretch_scale[i];
-            inst.p1_s1[1] = p->vel_y[i] * p->stretch_scale[i];
-            inst.p1_s1[2] = p->vel_z[i] * p->stretch_scale[i];
-            inst.p1_s1[3] = 1.8f;
+            float ss = p->stretch_scale[i];
+            inst->p1_s1[0] = p->vel_x[i] * ss;
+            inst->p1_s1[1] = p->vel_y[i] * ss;
+            inst->p1_s1[2] = p->vel_z[i] * ss;
+            inst->p1_s1[3] = 1.8f;
         } else {
-            inst.p1_s1[0] = p->aux_x[i]; inst.p1_s1[1] = p->aux_y[i]; inst.p1_s1[2] = p->aux_z[i];
-            inst.p1_s1[3] = 1.0f;
+            inst->p1_s1[0] = p->aux_x[i]; inst->p1_s1[1] = p->aux_y[i]; inst->p1_s1[2] = p->aux_z[i];
+            inst->p1_s1[3] = 1.0f;
         }
-        inst.color0[0] = p->color_r[i] * p->baked_r[i];
-        inst.color0[1] = p->color_g[i] * p->baked_g[i];
-        inst.color0[2] = p->color_b[i] * p->baked_b[i];
-        inst.color0[3] = alpha;
-        inst.emissive_fade[0] = p->emissive_r[i] * em_scale;
-        inst.emissive_fade[1] = p->emissive_g[i] * em_scale;
-        inst.emissive_fade[2] = p->emissive_b[i] * em_scale;
-        inst.emissive_fade[3] = flip_blend;
-        inst.meta[0] = p->roll[i];
-        inst.meta[1] = p->inv_softness[i];
-        inst.meta[2] = t;
-        inst.meta[3] = R_EnhancedFX_PackMeta(p->mode[i], t0, t1, p->flags[i]);
-        fx_emit_attached_inst(view, &inst, depth, &fx_count, fx_cap);
+        inst->color0[0] = p->color_r[i] * p->baked_r[i];
+        inst->color0[1] = p->color_g[i] * p->baked_g[i];
+        inst->color0[2] = p->color_b[i] * p->baked_b[i];
+        inst->color0[3] = alpha;
+        inst->emissive_fade[0] = er * em_scale;
+        inst->emissive_fade[1] = eg * em_scale;
+        inst->emissive_fade[2] = eb * em_scale;
+        inst->emissive_fade[3] = flip_blend;
+        inst->meta[0] = p->roll[i];
+        inst->meta[1] = p->inv_softness[i];
+        inst->meta[2] = t;
+        inst->meta[3] = R_EnhancedFX_PackMeta(p->mode[i], t0, t1, flags);
+        g_fx.sort_a[idx].key = fx_depth_sort_key_inv(depth, inv_far_65535);
+        g_fx.sort_a[idx].idx = idx;
+        if (flags & R_FX_FLAG_LIT) has_lit = true;
     }
-
-    /* 2. Pack active continuous ribbon segments */
-    for (uint32_t ri = 0; ri < FX_MAX_RIBBONS && fx_count < fx_cap; ri++) {
-        const fx_ribbon_t *r = &g_fx.ribbons[ri];
-        if (!r->active || r->count < 2)
-            continue;
-        for (uint16_t s = 0; s + 1u < r->count && fx_count < fx_cap; s++) {
-            const fx_ribbon_pt_t *p0 = &r->pts[(r->head + s) % FX_RIBBON_MAX_POINTS];
-            const fx_ribbon_pt_t *p1 = &r->pts[(r->head + s + 1u) % FX_RIBBON_MAX_POINTS];
-            float age0 = Q_clipf((g_fx.sim_time - p0->birth_time) / max(r->point_life, 0.01f), 0.0f, 1.0f);
-            float age1 = Q_clipf((g_fx.sim_time - p1->birth_time) / max(r->point_life, 0.01f), 0.0f, 1.0f);
-            float a0 = (1.0f - age0) * r->alpha * p0->alpha_scale;
-            float a1 = (1.0f - age1) * r->alpha * p1->alpha_scale;
-            if (a0 <= 0.004f && a1 <= 0.004f)
-                continue;
-            vec3_t mid; VectorAvg(p0->pos, p1->pos, mid);
-            float w0 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age0) * p0->width_scale;
-            float w1 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age1) * p1->width_scale;
-            float depth = 0.0f;
-            if (!fx_cull_sphere(view, mid, max(w0, w1) + 24.0f, &depth))
-                continue;
-
-            r_gpu_fx_instance_t inst;
-            VectorCopy(p0->pos, inst.p0_s0); inst.p0_s0[3] = w0;
-            VectorCopy(p1->pos, inst.p1_s1); inst.p1_s1[3] = w1;
-            inst.color0[0] = r->color[0] * r->baked[0];
-            inst.color0[1] = r->color[1] * r->baked[1];
-            inst.color0[2] = r->color[2] * r->baked[2];
-            inst.color0[3] = a0;
-            inst.emissive_fade[0] = r->emissive[0] * (1.0f - 0.5f * (age0 + age1));
-            inst.emissive_fade[1] = r->emissive[1] * (1.0f - 0.5f * (age0 + age1));
-            inst.emissive_fade[2] = r->emissive[2] * (1.0f - 0.5f * (age0 + age1));
-            inst.emissive_fade[3] = a1;
-            inst.meta[0] = p0->u_coord;
-            inst.meta[1] = p1->u_coord;
-            inst.meta[2] = 0.5f * (age0 + age1);
-            inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, r->tile, r->tile, r->flags);
-            fx_emit_attached_inst(view, &inst, depth, &fx_count, fx_cap);
-        }
-    }
-
-    /* 3. Pack zero-lag attached emitters (BFG/Phalanx orbs, lightning, 3D muzzle flashes) */
-    fx_build_attached_emitters(view, &cfg, &fx_count, fx_cap);
 
     /* 4. O(N) back-to-front 16-bit radix sort into out_fx */
     if (fx_count > 1u) {
@@ -4742,11 +5064,10 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     }
     out_batch->fx_instances = g_fx.out_fx;
     out_batch->fx_count = fx_count;
+    out_batch->has_lit_fx = has_lit;
 
     /* 5. Pack distortion batch (returns 0 when none visible -> 0 scene-copy cost!) */
-    uint32_t dist_count = 0;
-    const uint32_t dist_cap = min(cfg.max_distort_instances, (uint32_t)R_FX_MAX_GPU_DISTORT);
-    if (cfg.distortion_enabled && dist_cap > 0) {
+    if (dist_cap > 0 && g_fx.distort_rings && g_fx.distort_ribbons) {
         for (uint32_t i = 0; i < FX_MAX_DISTORT_RINGS && dist_count < dist_cap; i++) {
             const fx_distort_ring_t *d = &g_fx.distort_rings[i];
             if (!d->active) continue;
@@ -4769,19 +5090,23 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
         for (uint32_t ri = 0; ri < FX_MAX_DISTORT_RIBBONS && dist_count < dist_cap; ri++) {
             const fx_distort_ribbon_t *r = &g_fx.distort_ribbons[ri];
             if (!r->active || r->count < 2) continue;
+            const float inv_life = 1.0f / max(r->point_life, 0.01f);
             for (uint16_t s = 0; s + 1u < r->count && dist_count < dist_cap; s++) {
                 const fx_ribbon_pt_t *p0 = &r->pts[(r->head + s) % FX_RIBBON_MAX_POINTS];
                 const fx_ribbon_pt_t *p1 = &r->pts[(r->head + s + 1u) % FX_RIBBON_MAX_POINTS];
-                float age0 = Q_clipf((g_fx.sim_time - p0->birth_time) / max(r->point_life, 0.01f), 0.0f, 1.0f);
-                float age1 = Q_clipf((g_fx.sim_time - p1->birth_time) / max(r->point_life, 0.01f), 0.0f, 1.0f);
+                float age0 = Q_clipf((g_fx.sim_time - p0->birth_time) * inv_life, 0.0f, 1.0f);
+                float age1 = Q_clipf((g_fx.sim_time - p1->birth_time) * inv_life, 0.0f, 1.0f);
                 float a0 = (1.0f - age0) * p0->alpha_scale;
                 float a1 = (1.0f - age1) * p1->alpha_scale;
                 if (a0 <= 0.01f && a1 <= 0.01f) continue;
                 vec3_t mid; VectorAvg(p0->pos, p1->pos, mid);
                 float w0 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age0);
                 float w1 = r->half_width * (1.0f + (r->width_end_scale - 1.0f) * age1);
+                float seg_half = 0.5f * (fabsf(p1->pos[0] - p0->pos[0]) +
+                                         fabsf(p1->pos[1] - p0->pos[1]) +
+                                         fabsf(p1->pos[2] - p0->pos[2]));
                 float depth = 0.0f;
-                if (!fx_cull_sphere(view, mid, max(w0, w1) + 24.0f, &depth)) continue;
+                if (!fx_cull_sphere(view, mid, max(w0, w1) + seg_half + 12.0f, &depth)) continue;
                 r_gpu_fx_distort_instance_t *dst = &g_fx.out_distort[dist_count++];
                 VectorCopy(p0->pos, dst->p0_s0); dst->p0_s0[3] = w0;
                 VectorCopy(p1->pos, dst->p1_s1); dst->p1_s1[3] = w1;
@@ -4797,9 +5122,10 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     out_batch->distort_instances = g_fx.out_distort;
     out_batch->distort_count = dist_count;
 
-    /* 6. Pack PBR wet-blood (or Paintball 2 paint splatter) decal vertex buffer */
+    /* 6. Pack PBR wet-blood (or Paintball 2 paint splatter) decal vertex buffer lazily */
     uint32_t blood_verts = 0;
-    if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && g_fx.out_blood) {
+    if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && R_BloodDecals_GetActiveCount() > 0 &&
+        fx_ensure_blood_out_buf()) {
         blood_verts = R_BloodDecals_BuildPbrVertices(view, g_fx.out_blood, R_FX_MAX_BLOOD_VERTICES);
     }
     out_batch->blood_verts = g_fx.out_blood;

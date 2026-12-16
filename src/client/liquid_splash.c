@@ -142,46 +142,61 @@ cl_projectile_splash_profile_t CL_LiquidSplash_ClassifyProjectile(uint64_t effec
         out.scale = 0.74f; out.ripple_strength = 0.92f; out.min_speed = 90.0f;
         return out;
     }
-    if (model_name && cl_contains_nocase(model_name, "models/paint/ball")) {
+    if (!model_name || !model_name[0] || model_name[0] == '*')
+        return out;
+
+    /* Fast prefix check eliminates ~27 substring scans on non-projectile player/monster/prop models */
+    const bool is_progs = (model_name[0] == 'p' || model_name[0] == 'P') &&
+                          cl_contains_nocase(model_name, "progs/");
+    const bool is_models = !is_progs &&
+                           (model_name[0] == 'm' || model_name[0] == 'M') &&
+                           cl_contains_nocase(model_name, "models/");
+    if (is_models && cl_contains_nocase(model_name, "models/paint/ball")) {
         out.active = true;
         out.scale = 0.42f; out.ripple_strength = 0.48f; out.min_speed = 45.0f;
         return out;
     }
-    if (model_name &&
-        (cl_contains_nocase(model_name, "models/proj/") ||
-         cl_contains_nocase(model_name, "models/projectiles/") ||
-         cl_contains_nocase(model_name, "models/we_") ||
-         cl_contains_nocase(model_name, "flechette") ||
-         cl_contains_nocase(model_name, "progs/spike") ||
-         cl_contains_nocase(model_name, "progs/s_spike") ||
-         cl_contains_nocase(model_name, "progs/missile") ||
-         cl_contains_nocase(model_name, "progs/grenade") ||
-         cl_contains_nocase(model_name, "progs/w_spike") ||
-         cl_contains_nocase(model_name, "progs/k_spike") ||
-         cl_contains_nocase(model_name, "progs/v_spike") ||
-         cl_contains_nocase(model_name, "progs/lavaball") ||
-         cl_contains_nocase(model_name, "progs/laser") ||
-         cl_contains_nocase(model_name, "progs/gib") ||
-         cl_contains_nocase(model_name, "progs/h_") ||
-         cl_contains_nocase(model_name, "models/fireball") ||
-         cl_contains_nocase(model_name, "models/iceshot") ||
-         cl_contains_nocase(model_name, "models/icestaff") ||
-         cl_contains_nocase(model_name, "models/magicmis") ||
-         cl_contains_nocase(model_name, "models/boneshrd") ||
-         cl_contains_nocase(model_name, "models/acid") ||
-         cl_contains_nocase(model_name, "models/arrow") ||
-         cl_contains_nocase(model_name, "models/axe") ||
-         cl_contains_nocase(model_name, "models/meteor") ||
-         cl_contains_nocase(model_name, "models/raven") ||
-         cl_contains_nocase(model_name, "models/bolt"))) {
+    bool matched = false;
+    if (is_progs) {
+        matched = cl_contains_nocase(model_name, "progs/spike") ||
+                  cl_contains_nocase(model_name, "progs/s_spike") ||
+                  cl_contains_nocase(model_name, "progs/missile") ||
+                  cl_contains_nocase(model_name, "progs/grenade") ||
+                  cl_contains_nocase(model_name, "progs/w_spike") ||
+                  cl_contains_nocase(model_name, "progs/k_spike") ||
+                  cl_contains_nocase(model_name, "progs/v_spike") ||
+                  cl_contains_nocase(model_name, "progs/lavaball") ||
+                  cl_contains_nocase(model_name, "progs/laser") ||
+                  cl_contains_nocase(model_name, "progs/gib") ||
+                  cl_contains_nocase(model_name, "progs/h_");
+    } else if (is_models) {
+        matched = cl_contains_nocase(model_name, "models/proj/") ||
+                  cl_contains_nocase(model_name, "models/projectiles/") ||
+                  cl_contains_nocase(model_name, "models/we_") ||
+                  cl_contains_nocase(model_name, "models/fireball") ||
+                  cl_contains_nocase(model_name, "models/iceshot") ||
+                  cl_contains_nocase(model_name, "models/icestaff") ||
+                  cl_contains_nocase(model_name, "models/magicmis") ||
+                  cl_contains_nocase(model_name, "models/boneshrd") ||
+                  cl_contains_nocase(model_name, "models/acid") ||
+                  cl_contains_nocase(model_name, "models/arrow") ||
+                  cl_contains_nocase(model_name, "models/axe") ||
+                  cl_contains_nocase(model_name, "models/meteor") ||
+                  cl_contains_nocase(model_name, "models/raven") ||
+                  cl_contains_nocase(model_name, "models/bolt") ||
+                  cl_contains_nocase(model_name, "flechette");
+    } else {
+        matched = cl_contains_nocase(model_name, "flechette");
+    }
+    if (matched) {
         out.active = true;
         out.hot_steam = cl_contains_nocase(model_name, "missile") ||
                         cl_contains_nocase(model_name, "fireball") ||
                         cl_contains_nocase(model_name, "lavaball") ||
                         cl_contains_nocase(model_name, "meteor") ||
                         cl_contains_nocase(model_name, "laser");
-        out.is_gib = cl_contains_nocase(model_name, "progs/gib") ||
-                     cl_contains_nocase(model_name, "progs/h_");
+        out.is_gib = is_progs && (cl_contains_nocase(model_name, "progs/gib") ||
+                                  cl_contains_nocase(model_name, "progs/h_"));
         out.scale = out.hot_steam ? 0.88f : 0.65f;
         out.ripple_strength = out.hot_steam ? 1.05f : 0.78f;
         out.min_speed = out.is_gib ? 85.0f : 35.0f;
@@ -233,6 +248,7 @@ bool CL_SplashSoundGate_TryConsume(cl_splash_sound_gate_t *gate,
 #ifndef FNTECH2_JOBS_TEST_ONLY
 
 #define CL_LIQUID_TRACK_SLOTS 256u
+#define CL_LIQUID_CLASS_CACHE 64u
 
 typedef struct {
     bool                           active;
@@ -245,13 +261,24 @@ typedef struct {
     cl_projectile_splash_profile_t profile;
 } cl_liquid_track_t;
 
-static cl_liquid_track_t      cl_liquid_tracks[CL_LIQUID_TRACK_SLOTS];
-static cl_splash_sound_gate_t cl_splash_sound_gate;
-static bool                   cl_splash_inited;
-static qhandle_t              cl_sfx_splash_light;
-static qhandle_t              cl_sfx_splash_heavy;
-static qhandle_t              cl_sfx_splash_lava;
-static bool                   cl_splash_sfx_loaded;
+typedef struct {
+    bool                           valid;
+    const char                    *model_ptr;
+    uint64_t                       ef_bits;
+    uint32_t                       rf_bits;
+    cl_projectile_splash_profile_t prof;
+} cl_liquid_class_cache_t;
+
+static cl_liquid_track_t       cl_liquid_tracks[CL_LIQUID_TRACK_SLOTS];
+static uint16_t                cl_liquid_active_idx[CL_LIQUID_TRACK_SLOTS];
+static uint32_t                cl_liquid_active_count;
+static cl_liquid_class_cache_t cl_liquid_class_cache[CL_LIQUID_CLASS_CACHE];
+static cl_splash_sound_gate_t  cl_splash_sound_gate;
+static bool                    cl_splash_inited;
+static qhandle_t               cl_sfx_splash_light;
+static qhandle_t               cl_sfx_splash_heavy;
+static qhandle_t               cl_sfx_splash_lava;
+static bool                    cl_splash_sfx_loaded;
 
 static void cl_splash_ensure_sfx(void)
 {
@@ -266,7 +293,9 @@ static void cl_splash_ensure_sfx(void)
         cl_sfx_splash_light = S_RegisterSound("misc/h2ohit1.wav");
         cl_sfx_splash_heavy = S_RegisterSound("player/inh2o.wav");
         cl_sfx_splash_lava = S_RegisterSound("player/inlava.wav");
-    } else if (Com_GameIsPaintball2() || Com_GameIsAnachronox() || Com_GameIsSoF()) {
+    } else if (Com_GameIsPaintball2() || Com_GameIsAnachronox() || Com_GameIsSoF() ||
+               Com_GameIsDaikatana() || Com_GameIsHeretic2() || Com_GameIsKingpin() ||
+               Com_GameIsSiN()) {
         cl_sfx_splash_light = 0;
         cl_sfx_splash_heavy = 0;
         cl_sfx_splash_lava = 0;
@@ -325,13 +354,16 @@ static uint32_t cl_liquid_query_contents(const vec3_t pos)
 }
 
 static bool cl_find_liquid_crossing(const vec3_t a, const vec3_t b,
-                                    int want_liquid, vec3_t out_pos,
+                                    int want_liquid, bool exiting, vec3_t out_pos,
                                     vec3_t out_normal, bool *out_brown)
 {
-    /* Trace against liquid brushes first for exact surface plane & texture name (Q2/Q2RE) */
+    /* Trace against liquid brushes first for exact surface plane & texture name (Q2/Q2RE).
+     * When exiting liquid (a inside, b outside), trace backwards (b -> a) to avoid startsolid. */
     if (!cl_liquid_point_contents_hook && cl.bsp && cl.bsp->nodes) {
         trace_t tr;
-        CM_BoxTrace(&tr, a, b, vec3_origin, vec3_origin, cl.bsp->nodes,
+        const float *t_start = exiting ? b : a;
+        const float *t_end = exiting ? a : b;
+        CM_BoxTrace(&tr, t_start, t_end, vec3_origin, vec3_origin, cl.bsp->nodes,
                     MASK_WATER, false);
         if (tr.fraction < 1.0f && !tr.startsolid) {
             VectorCopy(tr.endpos, out_pos);
@@ -372,9 +404,34 @@ static bool cl_find_liquid_crossing(const vec3_t a, const vec3_t b,
 void CL_LiquidSplash_Reset(void)
 {
     memset(cl_liquid_tracks, 0, sizeof(cl_liquid_tracks));
+    memset(cl_liquid_class_cache, 0, sizeof(cl_liquid_class_cache));
+    cl_liquid_active_count = 0;
     CL_SplashSoundGate_Reset(&cl_splash_sound_gate);
     cl_splash_inited = true;
     cl_splash_sfx_loaded = false;
+}
+
+static cl_projectile_splash_profile_t cl_classify_cached(uint64_t effects, uint32_t renderfx,
+                                                         const char *model_name)
+{
+    static const uint64_t k_ef_mask = EF_ROTATE | EF_FLAG1 | EF_FLAG2 | EF_BFG | EF_ANIM_ALLFAST |
+                                      EF_ROCKET | EF_GIB | EF_GREENGIB | EF_GRENADE | EF_PLASMA |
+                                      EF_IONRIPPER | EF_BLASTER | EF_HYPERBLASTER | EF_BLUEHYPERBLASTER |
+                                      EF_TRACKER | EF_TRACKERTRAIL | EF_TRAP;
+    const uint64_t ef_bits = effects & k_ef_mask;
+    const uint32_t rf_bits = renderfx & RF_BEAM;
+    uintptr_t mp = (uintptr_t)model_name;
+    uint32_t h = (uint32_t)((mp >> 4) ^ (mp >> 11) ^ (uint32_t)ef_bits ^ ((uint32_t)(ef_bits >> 32) * 31u) ^ rf_bits);
+    cl_liquid_class_cache_t *ce = &cl_liquid_class_cache[h & (CL_LIQUID_CLASS_CACHE - 1u)];
+    if (ce->valid && ce->model_ptr == model_name && ce->ef_bits == ef_bits && ce->rf_bits == rf_bits)
+        return ce->prof;
+    cl_projectile_splash_profile_t p = CL_LiquidSplash_ClassifyProjectile(effects, renderfx, model_name);
+    ce->valid = true;
+    ce->model_ptr = model_name;
+    ce->ef_bits = ef_bits;
+    ce->rf_bits = rf_bits;
+    ce->prof = p;
+    return p;
 }
 
 void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx,
@@ -386,26 +443,30 @@ void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx
     if (!cl_splash_inited)
         CL_LiquidSplash_Reset();
 
-    cl_projectile_splash_profile_t prof =
-        CL_LiquidSplash_ClassifyProjectile(effects, renderfx, model_name);
+    cl_projectile_splash_profile_t prof = cl_classify_cached(effects, renderfx, model_name);
     if (!prof.active)
         return;
 
-    cl_liquid_track_t *slot = NULL;
-    cl_liquid_track_t *free_slot = NULL;
-    for (uint32_t i = 0; i < CL_LIQUID_TRACK_SLOTS; i++) {
-        if (cl_liquid_tracks[i].active && cl_liquid_tracks[i].entnum == entnum) {
-            slot = &cl_liquid_tracks[i];
+    /* Open-addressed hash probe keyed on entnum (O(1) steady-state) */
+    const uint32_t base = (uint32_t)entnum & (CL_LIQUID_TRACK_SLOTS - 1u);
+    int slot_idx = -1;
+    int free_idx = -1;
+    for (uint32_t probe = 0; probe < 16u; probe++) {
+        uint32_t idx = (base + probe) & (CL_LIQUID_TRACK_SLOTS - 1u);
+        if (cl_liquid_tracks[idx].active && cl_liquid_tracks[idx].entnum == entnum) {
+            slot_idx = (int)idx;
             break;
         }
-        if (!free_slot && !cl_liquid_tracks[i].active)
-            free_slot = &cl_liquid_tracks[i];
+        if (free_idx < 0 && !cl_liquid_tracks[idx].active)
+            free_idx = (int)idx;
     }
 
     const int cur_liq = CL_LiquidSplash_KindFromContents(cl_liquid_query_contents(cur_origin));
 
-    if (!slot) {
-        slot = free_slot ? free_slot : &cl_liquid_tracks[(uint32_t)entnum % CL_LIQUID_TRACK_SLOTS];
+    if (slot_idx < 0) {
+        uint32_t dst_idx = (free_idx >= 0) ? (uint32_t)free_idx : base;
+        cl_liquid_track_t *slot = &cl_liquid_tracks[dst_idx];
+        const bool was_active = slot->active;
         memset(slot, 0, sizeof(*slot));
         slot->active = true;
         slot->entnum = entnum;
@@ -414,8 +475,12 @@ void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx
         VectorCopy(cur_origin, slot->last_origin);
         slot->last_time = now_sec;
         slot->profile = prof;
+        if (!was_active && cl_liquid_active_count < CL_LIQUID_TRACK_SLOTS)
+            cl_liquid_active_idx[cl_liquid_active_count++] = (uint16_t)dst_idx;
         return;
     }
+
+    cl_liquid_track_t *slot = &cl_liquid_tracks[slot_idx];
 
     vec3_t delta;
     VectorSubtract(cur_origin, slot->last_origin, delta);
@@ -432,18 +497,22 @@ void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx
         return;
     }
 
+    float speed;
     if (dt > 0.0005f) {
         VectorScale(delta, 1.0f / dt, slot->last_vel);
+        speed = dist / dt;
+    } else {
+        /* Sub-millisecond frame (>1000 FPS): keep prior velocity magnitude so crossings aren't dropped */
+        speed = VectorLength(slot->last_vel);
     }
 
-    const float speed = (dt > 0.0005f) ? (dist / dt) : 0.0f;
     if (cur_liq != slot->last_liquid && speed >= prof.min_speed && dist > 1.0f) {
         const bool exiting = (cur_liq == CL_LIQUID_NONE);
         const int liq_kind = exiting ? slot->last_liquid : cur_liq;
         vec3_t cross_pos, cross_n, dir;
         bool brown = false;
         VectorScale(delta, 1.0f / dist, dir);
-        if (cl_find_liquid_crossing(slot->last_origin, cur_origin, liq_kind,
+        if (cl_find_liquid_crossing(slot->last_origin, cur_origin, liq_kind, exiting,
                                     cross_pos, cross_n, &brown)) {
             cl_emit_crossing_splash(cross_pos, cross_n, dir, liq_kind, brown,
                                     prof.scale * (exiting ? 0.78f : 1.0f),
@@ -461,12 +530,18 @@ void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx
 
 void CL_LiquidSplash_FinishFrame(int frame_id, float now_sec)
 {
-    if (!cl_splash_inited || !cl_liquid_splash_active())
+    if (!cl_splash_inited || cl_liquid_active_count == 0 || !cl_liquid_splash_active())
         return;
-    for (uint32_t i = 0; i < CL_LIQUID_TRACK_SLOTS; i++) {
-        cl_liquid_track_t *s = &cl_liquid_tracks[i];
-        if (!s->active || s->last_frame_id == frame_id)
+    uint32_t kept = 0;
+    for (uint32_t k = 0; k < cl_liquid_active_count; k++) {
+        uint16_t idx = cl_liquid_active_idx[k];
+        cl_liquid_track_t *s = &cl_liquid_tracks[idx];
+        if (!s->active)
             continue;
+        if (s->last_frame_id == frame_id) {
+            cl_liquid_active_idx[kept++] = idx;
+            continue;
+        }
         /* Sweeps airborne projectiles that disappeared into a PVS-culled liquid leaf */
         if (s->last_liquid == CL_LIQUID_NONE && !cl_liquid_point_contents_hook && cl.bsp && cl.bsp->nodes) {
             float spd = VectorLength(s->last_vel);
@@ -497,6 +572,7 @@ void CL_LiquidSplash_FinishFrame(int frame_id, float now_sec)
         }
         s->active = false;
     }
+    cl_liquid_active_count = kept;
 }
 
 void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now_sec)
@@ -521,16 +597,17 @@ void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now
         vec3_t prev_p;
         VectorCopy(start, prev_p);
         int crossings = 0;
-        for (float d = 24.0f; d <= total_len && crossings < 3; d += 24.0f) {
+        for (float d = 24.0f; crossings < 3; ) {
+            const float sample_d = (d < total_len) ? d : total_len;
             vec3_t cur_p;
-            VectorMA(start, d, dir, cur_p);
+            VectorMA(start, sample_d, dir, cur_p);
             int cur_liq = CL_LiquidSplash_KindFromContents(cl_liquid_query_contents(cur_p));
             if (cur_liq != prev_liq) {
                 const bool exiting = (cur_liq == CL_LIQUID_NONE);
                 const int lk = exiting ? prev_liq : cur_liq;
                 vec3_t cp, cn;
                 bool brown = false;
-                if (cl_find_liquid_crossing(prev_p, cur_p, lk, cp, cn, &brown)) {
+                if (cl_find_liquid_crossing(prev_p, cur_p, lk, exiting, cp, cn, &brown)) {
                     cl_emit_crossing_splash(cp, cn, dir, lk, brown,
                                             exiting ? 0.80f : 1.05f, 1.15f,
                                             !exiting, !exiting, exiting, now_sec);
@@ -539,6 +616,9 @@ void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now
             }
             VectorCopy(cur_p, prev_p);
             prev_liq = cur_liq;
+            if (sample_d >= total_len)
+                break;
+            d += 24.0f;
         }
         return;
     }
@@ -575,7 +655,7 @@ void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now
             if (next_liq == CL_LIQUID_NONE) {
                 vec3_t cpos, cn;
                 bool brown = false;
-                if (cl_find_liquid_crossing(cur, nxt, cur_liq, cpos, cn, &brown)) {
+                if (cl_find_liquid_crossing(cur, nxt, cur_liq, false, cpos, cn, &brown)) {
                     cl_emit_crossing_splash(cpos, cn, dir, cur_liq, brown,
                                             1.05f, 1.25f, false, false, true, now_sec);
                     crossings++;

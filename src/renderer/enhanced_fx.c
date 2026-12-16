@@ -180,9 +180,16 @@ static void R_EnhancedFX_Clear_f(void)
 }
 #endif
 
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static bool               r_fx_cfg_cache_valid;
+static uint32_t           r_fx_cfg_cache_stamp;
+static r_effects_config_t r_fx_cfg_cache;
+#endif
+
 void R_EnhancedFX_Init(void)
 {
 #ifndef FNTECH2_JOBS_TEST_ONLY
+    r_fx_cfg_cache_valid = false;
     r_effects_quality_cv = Cvar_Get("r_effects_quality", "2", CVAR_ARCHIVE);
     r_effects_quality_cv->changed = r_fx_quality_changed;
 
@@ -224,6 +231,7 @@ void R_EnhancedFX_Shutdown(void)
     memset(&r_fx_telemetry, 0, sizeof(r_fx_telemetry));
     r_fx_has_vm_fov = false;
 #ifndef FNTECH2_JOBS_TEST_ONLY
+    r_fx_cfg_cache_valid = false;
     if (r_fx_cmds_registered) {
         Cmd_RemoveCommand("fx_stats");
         Cmd_RemoveCommand("fx_clear");
@@ -432,35 +440,46 @@ void R_EnhancedFX_GetConfig(r_effects_config_t *out)
         return;
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
+    if (r_effects_quality_cv && r_effects_quality_cv->modified_count != r_fx_synced_quality_mod)
+        r_fx_sync_legacy_baselines();
+    const uint32_t stamp = R_EnhancedFX_ConfigStamp();
+    if (r_fx_cfg_cache_valid && r_fx_cfg_cache_stamp == stamp) {
+        *out = r_fx_cfg_cache;
+        return;
+    }
+
     int q = R_EnhancedFX_GetQuality();
     bool gore = !r_effects_gore_cv || (r_effects_gore_cv->integer != 0);
     float gore_life = R_EnhancedFX_GoreLifetime();
     bool team_col = R_EnhancedFX_TeamWeaponColors();
     R_EnhancedFX_BuildQualityConfig(q, gore, gore_life, team_col, r_fx_is_32bit_host(), out);
 
-    if (!out->enabled)
-        return;
+    if (out->enabled) {
+        /* Honor explicit Q2REX bridge overrides only if modified after r_effects_quality */
+        if (r_enhanced_effects_softness_cv &&
+            r_enhanced_effects_softness_cv->modified_count != r_fx_leg_softness_mod) {
+            out->softness_scale = r_fx_clamp_finite(r_enhanced_effects_softness_cv->value, 0.0f, 2.0f, 1.0f);
+        }
+        if (r_enhanced_effects_lighting_cv &&
+            r_enhanced_effects_lighting_cv->modified_count != r_fx_leg_lighting_mod) {
+            out->lighting_enabled = (r_enhanced_effects_lighting_cv->integer != 0);
+        }
+        if (r_enhanced_effects_physics_cv &&
+            r_enhanced_effects_physics_cv->modified_count != r_fx_leg_physics_mod) {
+            out->physics_enabled = (r_enhanced_effects_physics_cv->integer != 0);
+            if (!out->physics_enabled)
+                out->max_traces_per_tick = 0u;
+        }
+        if (r_enhanced_effects_density_cv &&
+            r_enhanced_effects_density_cv->modified_count != r_fx_leg_density_mod) {
+            float mul = r_fx_clamp_finite(r_enhanced_effects_density_cv->value, 0.25f, 2.0f, 1.0f);
+            out->density_scale = Q_clipf(out->density_scale * mul, 0.20f, 2.0f);
+        }
+    }
 
-    /* Honor explicit Q2REX bridge overrides only if modified after r_effects_quality */
-    if (r_enhanced_effects_softness_cv &&
-        r_enhanced_effects_softness_cv->modified_count != r_fx_leg_softness_mod) {
-        out->softness_scale = r_fx_clamp_finite(r_enhanced_effects_softness_cv->value, 0.0f, 2.0f, 1.0f);
-    }
-    if (r_enhanced_effects_lighting_cv &&
-        r_enhanced_effects_lighting_cv->modified_count != r_fx_leg_lighting_mod) {
-        out->lighting_enabled = (r_enhanced_effects_lighting_cv->integer != 0);
-    }
-    if (r_enhanced_effects_physics_cv &&
-        r_enhanced_effects_physics_cv->modified_count != r_fx_leg_physics_mod) {
-        out->physics_enabled = (r_enhanced_effects_physics_cv->integer != 0);
-        if (!out->physics_enabled)
-            out->max_traces_per_tick = 0u;
-    }
-    if (r_enhanced_effects_density_cv &&
-        r_enhanced_effects_density_cv->modified_count != r_fx_leg_density_mod) {
-        float mul = r_fx_clamp_finite(r_enhanced_effects_density_cv->value, 0.25f, 2.0f, 1.0f);
-        out->density_scale = Q_clipf(out->density_scale * mul, 0.20f, 2.0f);
-    }
+    r_fx_cfg_cache = *out;
+    r_fx_cfg_cache_stamp = stamp;
+    r_fx_cfg_cache_valid = true;
 #else
     R_EnhancedFX_BuildQualityConfig(R_FX_QUALITY_CLASSIC, false, 60.0f, false, r_fx_is_32bit_host(), out);
 #endif
@@ -478,6 +497,14 @@ uint32_t R_EnhancedFX_ConfigStamp(void)
         stamp ^= (uint32_t)r_effects_gore_lifetime_cv->modified_count * 3266489917u;
     if (r_team_weapon_colors_cv)
         stamp ^= (uint32_t)r_team_weapon_colors_cv->modified_count * 668265263u;
+    if (r_enhanced_effects_softness_cv)
+        stamp ^= (uint32_t)r_enhanced_effects_softness_cv->modified_count * 374761393u;
+    if (r_enhanced_effects_lighting_cv)
+        stamp ^= (uint32_t)r_enhanced_effects_lighting_cv->modified_count * 1597334677u;
+    if (r_enhanced_effects_physics_cv)
+        stamp ^= (uint32_t)r_enhanced_effects_physics_cv->modified_count * 2869860233u;
+    if (r_enhanced_effects_density_cv)
+        stamp ^= (uint32_t)r_enhanced_effects_density_cv->modified_count * 3812015801u;
 #endif
     return stamp;
 }
@@ -589,6 +616,20 @@ void R_EnhancedFX_UpdateRenderStats(uint32_t fx_instances,
     r_fx_telemetry.gpu_fx_ms = gpu_fx_ms;
     r_fx_telemetry.gpu_distort_ms = gpu_distort_ms;
     r_fx_telemetry.gpu_blood_ms = gpu_blood_ms;
+}
+
+void R_EnhancedFX_UpdatePassStat(int pass_kind, uint32_t count, float ms)
+{
+    if (pass_kind == 0) {
+        r_fx_telemetry.submitted_fx_instances = count;
+        r_fx_telemetry.gpu_fx_ms = ms;
+    } else if (pass_kind == 1) {
+        r_fx_telemetry.submitted_distort_instances = count;
+        r_fx_telemetry.gpu_distort_ms = ms;
+    } else if (pass_kind == 2) {
+        r_fx_telemetry.submitted_blood_verts = count;
+        r_fx_telemetry.gpu_blood_ms = ms;
+    }
 }
 
 void R_EnhancedFX_ReportAtlasVram(uint64_t vram_bytes)

@@ -39,9 +39,26 @@ void main() {
 
     v_world_pos = a_efx_0.xyz;
     v_weight = a_efx_0.w;
-    v_uv_local = a_efx_1;
+    uint pkd = floatBitsToUint(a_efx_4.w);
+    uint style = pkd & 0xFu;
+    float seed = float((pkd >> 8u) & 0xFFu) * (1.0 / 255.0);
+    float age = max(a_efx_2.w, 0.0);
+    float anim_t = 1.0;
+    float prog = 1.0;
+    if (style == 3u) {
+        anim_t = clamp(age / (1.35 + seed * 0.95), 0.0, 1.0);
+        prog = 0.16 + 0.86 * (1.0 - pow(1.0 - anim_t, 2.35));
+    } else if (style == 2u) {
+        anim_t = clamp(age / (1.95 + seed * 1.85), 0.0, 1.0);
+        prog = 0.15 + 0.87 * (1.0 - pow(1.0 - anim_t, 1.85));
+    } else {
+        float dur = (style == 1u || style == 5u) ? 0.11 : 0.065;
+        anim_t = clamp(age / dur, 0.0, 1.0);
+        prog = 0.22 + 0.82 * anim_t;
+    }
+    v_uv_local = vec4(a_efx_1.xy, prog, anim_t);
     v_normal_age = a_efx_2;
     v_tangent_sign = a_efx_3;
     v_baked_light = a_efx_4.rgb;
-    v_packed_meta = floatBitsToUint(a_efx_4.w);
+    v_packed_meta = pkd;
 }

@@ -1103,7 +1103,7 @@ static void kp_parse_temp_entity(bool seeking)
             if (R_EnhancedFX_IsEnabled()) {
                 vec3_t box = { (float)sx, (float)sy, (float)sz };
                 CL_EnhancedFX_SpawnSpecial(pos, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                           CL_FX_PACK_RGB(230, 238, 248), n, 1.0f, 0.0f);
+                                           CL_FX_PACK_RGB(230, 238, 248), n, 1.0f, 1.0f);
             } else {
                 for (int i = 0; i < n; i++) {
                     cparticle_t *p = CL_AllocParticle();
@@ -1139,7 +1139,7 @@ static void kp_parse_temp_entity(bool seeking)
             if (R_EnhancedFX_IsEnabled()) {
                 vec3_t box = { (float)sx, (float)sy, (float)sz };
                 CL_EnhancedFX_SpawnSpecial(pos, box, CL_FX_SPECIAL_WEATHER_DROP,
-                                           CL_FX_PACK_RGB(170, 192, 215), n, 1.0f, 1.0f);
+                                           CL_FX_PACK_RGB(170, 192, 215), n, 1.0f, 0.0f);
             } else {
                 for (int i = 0; i < n; i++) {
                     cparticle_t *p = CL_AllocParticle();

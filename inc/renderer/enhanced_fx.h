@@ -273,6 +273,7 @@ typedef struct {
     float                              viewmodel_fov_x;
     float                              viewmodel_fov_y;
     bool                               has_viewmodel_fov;
+    bool                               has_lit_fx;
 } r_fx_frame_batch_t;
 
 typedef struct {
@@ -382,6 +383,7 @@ void R_EnhancedFX_UpdateRenderStats(uint32_t fx_instances,
                                     float gpu_fx_ms,
                                     float gpu_distort_ms,
                                     float gpu_blood_ms);
+void R_EnhancedFX_UpdatePassStat(int pass_kind, uint32_t count, float ms);
 void R_EnhancedFX_ReportAtlasVram(uint64_t vram_bytes);
 void R_EnhancedFX_GetTelemetry(r_fx_telemetry_t *out);
 size_t R_EnhancedFX_FormatTelemetryJson(char *buf, size_t buf_size);
@@ -399,6 +401,8 @@ const byte *R_EnhancedFX_Atlas_Acquire(r_fx_atlas_kind_t kind,
                                        int *out_width,
                                        int *out_height,
                                        uint32_t *out_generation);
+uint32_t R_EnhancedFX_Atlas_PeekGeneration(r_fx_atlas_kind_t kind, int requested_dim);
+void R_EnhancedFX_Atlas_ReleaseCpuPixels(void);
 void R_EnhancedFX_Atlas_Invalidate(void);
 void R_EnhancedFX_Atlas_Shutdown(void);
 uint64_t R_EnhancedFX_Atlas_GetRamBytes(void);

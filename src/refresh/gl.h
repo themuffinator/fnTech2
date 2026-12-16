@@ -234,8 +234,14 @@ typedef struct {
     uint64_t        efx_atlas_vram_bytes;
     GLuint          efx_vbo[GL_RING_FRAMES];
     size_t          efx_vbo_size[GL_RING_FRAMES];
+    GLuint          efx_distort_vbo[GL_RING_FRAMES];
+    size_t          efx_distort_vbo_size[GL_RING_FRAMES];
     GLuint          efx_blood_vbo[GL_RING_FRAMES];
     size_t          efx_blood_vbo_size[GL_RING_FRAMES];
+    GLuint          efx_fx_ssbo[GL_RING_FRAMES];
+    size_t          efx_fx_ssbo_size[GL_RING_FRAMES];
+    GLuint          efx_distort_ssbo[GL_RING_FRAMES];
+    size_t          efx_distort_ssbo_size[GL_RING_FRAMES];
     GLuint          mdi_cull_program;
     GLuint          hiz_build_program;
     GLuint          hiz_mip_program;

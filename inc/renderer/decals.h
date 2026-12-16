@@ -76,6 +76,7 @@ typedef struct {
     vec3_t          glow_rgb;       /* brief hot burn tint (blaster/rail/explosion/BFG) */
     float           glow_seconds;   /* 0 => no hot burn glow */
     uint8_t         atlas_tile;     /* 0..15 for enhanced 4x4 multi-variant atlas */
+    uint8_t         impact_kind;    /* r_impact_decal_kind_t (or 0xFF for legacy R_Decals_Add) */
     bool            use_enhanced_atlas;
     uint32_t        num_verts;
     r_decal_vert_t  verts[R_DECAL_MAX_VERTS_PER_POLY];

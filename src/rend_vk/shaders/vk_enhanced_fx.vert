@@ -52,6 +52,12 @@ const vec2 k_fx_corners[6] = vec2[6](
     vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
 );
 
+vec3 efx_vs_srgb_to_lin(vec3 c) {
+    vec3 a = max(c, vec3(0.0));
+    return mix(a * (1.0 / 12.92), pow((a + 0.055) * (1.0 / 1.055), vec3(2.4)),
+               step(vec3(0.04045), a));
+}
+
 void main() {
     EfxInst inst = b_efx[gl_InstanceIndex];
     vec4 p0_s0 = inst.p0_s0;
@@ -73,8 +79,14 @@ void main() {
     float z_near = max(u_efx.efx_screen.z, 0.5);
 
     vec3 world_pos = p0_s0.xyz;
+    bool is_lin = (u_efx.liquid_surface.x > 0.5);
+    vec3 base_rgb = is_lin ? efx_vs_srgb_to_lin(color0.rgb) : color0.rgb;
     float opacity = color0.a;
-    vec3 emissive_rgb = emissive_fade.rgb;
+    vec3 emissive_rgb = max(emissive_fade.rgb, vec3(0.0));
+    if (is_lin) {
+        float eg = max(max(emissive_rgb.r, emissive_rgb.g), max(emissive_rgb.b, 1.0));
+        emissive_rgb = efx_vs_srgb_to_lin(emissive_rgb / eg) * (eg * 1.25);
+    }
     float flip_blend = emissive_fade.a;
     float inv_soft = meta.y;
     float cos_r = 1.0, sin_r = 0.0;
@@ -167,7 +179,8 @@ void main() {
         vec3 to_cam = cam_org - mpos;
         float tc_len = length(to_cam);
         vec3 vdir = tc_len > 1e-4 ? (to_cam / tc_len) : vec3(0.0, 0.0, 1.0);
-        float fac = smoothstep(0.06, 0.36, abs(dot(cnorm, vdir)));
+        float fac = is_vm ? smoothstep(0.01, 0.14, abs(dot(cnorm, vdir)))
+                          : smoothstep(0.06, 0.36, abs(dot(cnorm, vdir)));
         opacity *= fac; emissive_rgb *= fac;
         world_pos = bpos + adir * (local_uv.x * clen) + cside * (corner.y * hw);
         if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {
@@ -227,13 +240,17 @@ void main() {
         clip.x *= u_efx.efx_viewmodel.x;
         clip.y *= u_efx.efx_viewmodel.y;
     }
-    clip.z = (clip.z + clip.w) * 0.5;
+    if (is_vm && u_efx.view_flags.x < 0.5 && u_efx.view_flags.w < 0.5) {
+        clip.z = (clip.z + clip.w) * 0.125;
+    } else {
+        clip.z = (clip.z + clip.w) * 0.5;
+    }
     gl_Position = clip;
 
     v_world_pos = world_pos;
     v_eye_depth = max(dot(world_pos - cam_org, cam_fwd), z_near);
     v_uv_params = vec4(local_uv, inv_soft, meta.z);
-    v_base_color = vec4(color0.rgb, opacity);
+    v_base_color = vec4(base_rgb, opacity);
     v_emissive = vec4(emissive_rgb, flip_blend);
     v_roll_ribbon = vec4(cos_r, sin_r, ribbon_u, sphere_r);
     v_packed_meta = pkd;

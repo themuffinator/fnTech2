@@ -7424,6 +7424,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         VK_World_HasVolComposite();
+    const bool fx_has_blood = !entity_overlay && draw_world &&
+        VK_EnhancedFX_HasBloodDecals();
     const bool fx_has_distort = !entity_overlay && draw_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
@@ -7436,6 +7438,20 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool fx_post_pass = (fx_has_distort || fx_has_particles) &&
         ctx->scene_load_render_pass != VK_NULL_HANDLE;
     VK_PostProcess_SetVolOpaqueComposited(vol_opaque_composite);
+    /* Bind Enhanced FX UBO and scene views ONCE before any render pass begins so
+     * descriptor sets shared across Blood Decals, Distortion, and FX passes are
+     * never mutated mid-command-buffer (VUID-vkUpdateDescriptorSets-None-03047). */
+    if (fx_has_blood || fx_post_pass) {
+        VkImageView fx_color_view = fx_has_distort
+            ? (linear_scene ? frame->linear_scene_copy_base_view : frame->liquid_scene_view)
+            : VK_NULL_HANDLE;
+        VkImageView fx_depth_view = fx_needs_depth_copy
+            ? frame->liquid_depth_view
+            : VK_NULL_HANDLE;
+        VK_EnhancedFX_BindSceneViews(ctx, ctx->current_frame,
+                                     fx_color_view, fx_depth_view,
+                                     fx_needs_depth_copy, vol_opaque_composite);
+    }
     const bool split_for_liquids = liquid_refraction || deferred_caustics ||
                                    vol_opaque_composite;
     const bool direct_linear_presentation = linear_scene &&
@@ -7629,7 +7645,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if (draw_entities) {
         if (vol_opaque_composite) {
             VK_Entity_RecordOpaqueOnly(cmd, &ctx->scene_extent);
-        } else if (transparent_world) {
+        } else if (transparent_world || fx_post_pass) {
             VK_Entity_RecordBeforeLiquid(cmd, &ctx->scene_extent);
         } else {
             VK_Entity_Record(cmd, &ctx->scene_extent);
@@ -7643,11 +7659,17 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         if (transparent_world) {
             VK_World_RecordAlpha(cmd, &ctx->scene_extent, reflect_scene_set);
         }
-        if (draw_entities && transparent_world) {
-            VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+        if (draw_entities && (transparent_world || fx_post_pass)) {
+            if (fx_post_pass) {
+                VK_Entity_RecordPostLiquid(cmd, &ctx->scene_extent);
+            } else {
+                VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+            }
         }
-        VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
-        VK_Debug_Record(cmd, &ctx->scene_extent);
+        if (!fx_post_pass) {
+            VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+            VK_Debug_Record(cmd, &ctx->scene_extent);
+        }
         if (!final_postprocess && !linear_scene && !fx_post_pass &&
             (!vk_draw_ui || vk_draw_ui->integer)) {
             VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
@@ -7674,8 +7696,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
 
+    bool depth_copied_current = false;
     if (split_for_liquids) {
         VK_LiquidDepthCopy_Record(cmd, frame);
+        depth_copied_current = true;
         if (deferred_caustics || vol_opaque_composite) {
             if (!linear_scene) {
                 VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
@@ -7707,12 +7731,19 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 if (transparent_world) {
                     VK_World_RecordAlpha(cmd, &ctx->scene_extent,
                                          reflect_scene_set);
+                    depth_copied_current = false;
                 }
-                if (draw_entities && (transparent_world || vol_opaque_composite)) {
-                    VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+                if (draw_entities && (transparent_world || vol_opaque_composite || fx_post_pass)) {
+                    if (fx_post_pass) {
+                        VK_Entity_RecordPostLiquid(cmd, &ctx->scene_extent);
+                    } else {
+                        VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+                    }
                 }
-                VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
-                VK_Debug_Record(cmd, &ctx->scene_extent);
+                if (!fx_post_pass) {
+                    VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+                    VK_Debug_Record(cmd, &ctx->scene_extent);
+                }
                 if (!final_postprocess && !linear_scene && !fx_post_pass &&
                     (!vk_draw_ui || vk_draw_ui->integer)) {
                     VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
@@ -7738,6 +7769,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_World_RecordAlpha(cmd, &ctx->scene_extent,
                                  reflect_scene_set ? reflect_scene_set
                                                    : liquid_scene_descriptor_set);
+            depth_copied_current = false;
             if (lava_heat_haze) {
                 vkCmdEndRenderPass(cmd);
                 if (linear_scene) {
@@ -7746,16 +7778,23 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                     VK_SceneCopy_Record(cmd, image_index, 1u);
                 }
                 VK_LiquidDepthCopy_Record(cmd, frame);
+                depth_copied_current = true;
                 VK_DepthAttachmentBarrier(cmd, frame);
                 vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
                 VK_World_RecordLavaHeatHaze(cmd, &ctx->scene_extent,
                                             liquid_scene_descriptor_set);
             }
             if (!vk_draw_entities || vk_draw_entities->integer) {
-                VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+                if (fx_post_pass) {
+                    VK_Entity_RecordPostLiquid(cmd, &ctx->scene_extent);
+                } else {
+                    VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+                }
             }
-            VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
-            VK_Debug_Record(cmd, &ctx->scene_extent);
+            if (!fx_post_pass) {
+                VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+                VK_Debug_Record(cmd, &ctx->scene_extent);
+            }
             if (!final_postprocess && !linear_scene && !fx_post_pass &&
                 (!vk_draw_ui || vk_draw_ui->integer)) {
                 VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
@@ -7781,16 +7820,14 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         }
-        VkImageView fx_depth_view = VK_NULL_HANDLE;
-        if (fx_needs_depth_copy) {
+        bool depth_copied_now = false;
+        if (fx_needs_depth_copy && !depth_copied_current) {
             VK_LiquidDepthCopy_Record(cmd, frame);
-            VK_DepthAttachmentBarrier(cmd, frame);
-            fx_depth_view = frame->liquid_depth_view;
+            depth_copied_now = true;
         }
-        VkImageView fx_color_view = fx_has_distort
-            ? (linear_scene ? frame->linear_scene_copy_base_view : frame->liquid_scene_view)
-            : VK_NULL_HANDLE;
-        VK_EnhancedFX_BindSceneViews(ctx, ctx->current_frame, fx_color_view, fx_depth_view);
+        if (scene_multisampled || !depth_copied_now) {
+            VK_DepthAttachmentBarrier(cmd, frame);
+        }
 
         VkRenderPassBeginInfo fx_info = render_info;
         fx_info.renderPass = ctx->scene_single_sample_active
@@ -7803,6 +7840,11 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         if (fx_has_particles) {
             VK_EnhancedFX_RecordFX(cmd, &ctx->scene_extent);
         }
+        if (draw_entities) {
+            VK_Entity_RecordAlphaFront(cmd, &ctx->scene_extent);
+        }
+        VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+        VK_Debug_Record(cmd, &ctx->scene_extent);
         if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
             VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
         }
@@ -9371,7 +9413,7 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
 
     /* Refresh lightpoint cache for client V_SetLightLevel without stalling main thread */
     vec3_t lp_color;
-    VK_World_LightPoint(snap->fd.vieworg, lp_color);
+    VK_World_LightPointStatic(snap->fd.vieworg, lp_color);
     R_RenderQueue_CacheLightPoint(snap->fd.vieworg, lp_color, snap->frame_id);
 }
 
@@ -9584,7 +9626,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
 
 static void VK_R_LightPoint(const vec3_t origin, vec3_t light)
 {
-    VK_World_LightPoint(origin, light);
+    VK_World_LightPointStatic(origin, light);
 }
 
 static void VK_R_SetClipRect(const clipRect_t *clip)

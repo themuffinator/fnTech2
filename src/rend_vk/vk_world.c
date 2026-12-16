@@ -11653,19 +11653,42 @@ void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
     VK_World_RecordAlpha(cmd, extent, VK_NULL_HANDLE);
 }
 
+static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
+                                        bool apply_entity_adjust,
+                                        bool include_dynamic_lights,
+                                        bool *out_has_static_light);
+
 void VK_World_LightPoint(const vec3_t origin, vec3_t light)
 {
-    VK_World_LightPointEx(origin, light, true, NULL);
+    VK_World_LightPointInternal(origin, light, true, true, NULL);
+}
+
+// Mirrors GL_R_LightPoint when per-pixel dynamic lighting is active: applies
+// static lightgrid/lightmap + entity modulate/brightness/saturation without
+// baking dynamic lights on the CPU (preventing double-counted dlights on GPU-lit
+// Enhanced FX & decals).
+void VK_World_LightPointStatic(const vec3_t origin, vec3_t light)
+{
+    VK_World_LightPointInternal(origin, light, true, false, NULL);
 }
 
 // include_dynamic_lights=true produces a complete CPU result with dynamic
-// lights and the entity modulate applied (the R_LightPoint contract).
+// lights and the entity modulate applied.
 // include_dynamic_lights=false produces unmodulated static light for entity
 // vertex colors; the entity shader applies dynamic lights and the entity
 // modulate so values above 1.0 survive the UNORM vertex encoding.
 void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                            bool include_dynamic_lights,
                            bool *out_has_static_light)
+{
+    VK_World_LightPointInternal(origin, light, include_dynamic_lights,
+                                include_dynamic_lights, out_has_static_light);
+}
+
+static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
+                                        bool apply_entity_adjust,
+                                        bool include_dynamic_lights,
+                                        bool *out_has_static_light)
 {
     if (out_has_static_light) {
         *out_has_static_light = false;
@@ -11709,7 +11732,7 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                 }
             }
             VK_World_AdjustLightColor(light);
-            if (include_dynamic_lights) {
+            if (apply_entity_adjust) {
                 VK_World_AdjustEntityLightColor(light);
             }
             has_light = true;
@@ -11806,7 +11829,7 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
 
                 LerpVector2(lerp_y[0], lerp_y[1], bz, fz, light);
                 VK_World_AdjustLightColor(light);
-                if (include_dynamic_lights) {
+                if (apply_entity_adjust) {
                     VK_World_AdjustEntityLightColor(light);
                 }
             }
@@ -11874,7 +11897,7 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
         vk_world.last_ground_point = point;
         vk_world.last_ground_valid = true;
         if (point.surf && VK_World_SampleFaceLightmap(point.surf, point.s, point.t, light)) {
-            if (include_dynamic_lights) {
+            if (apply_entity_adjust) {
                 VK_World_AdjustEntityLightColor(light);
             }
             has_light = true;

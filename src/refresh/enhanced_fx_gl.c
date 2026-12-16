@@ -36,6 +36,12 @@ static r_fx_frame_batch_t gl_efx_batch;
 static r_effects_config_t gl_efx_cfg;
 static bool               gl_efx_batch_ready;
 
+/* Persistent Tier-1 VBO scratch arrays (eliminates up to 7.8 MB/frame malloc/free) */
+static r_gpu_fx_instance_t         *gl_efx_expand_fx;
+static uint32_t                     gl_efx_expand_fx_cap;
+static r_gpu_fx_distort_instance_t *gl_efx_expand_dist;
+static uint32_t                     gl_efx_expand_dist_cap;
+
 static bool gl_efx_ensure_vbo(GLuint ring_bufs[GL_RING_FRAMES],
                               size_t ring_sizes[GL_RING_FRAMES],
                               size_t required_bytes,
@@ -57,6 +63,33 @@ static bool gl_efx_ensure_vbo(GLuint ring_bufs[GL_RING_FRAMES],
         if (ring_sizes[slot] > 0 && alloc < ring_sizes[slot] * 2u)
             alloc = ring_sizes[slot] * 2u;
         qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)alloc, NULL, GL_STREAM_DRAW);
+        ring_sizes[slot] = alloc;
+    }
+    *out_buf = buf;
+    return true;
+}
+
+static bool gl_efx_ensure_ssbo(GLuint ring_bufs[GL_RING_FRAMES],
+                               size_t ring_sizes[GL_RING_FRAMES],
+                               size_t required_bytes,
+                               GLuint *out_buf)
+{
+    if (!required_bytes || !out_buf)
+        return false;
+    const unsigned slot = glr.drawframe % GL_RING_FRAMES;
+    if (!ring_bufs[0]) {
+        qglGenBuffers(GL_RING_FRAMES, ring_bufs);
+    }
+    GLuint buf = ring_bufs[slot];
+    if (!buf)
+        return false;
+
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    if (ring_sizes[slot] < required_bytes) {
+        size_t alloc = max(required_bytes, (size_t)65536u);
+        if (ring_sizes[slot] > 0 && alloc < ring_sizes[slot] * 2u)
+            alloc = ring_sizes[slot] * 2u;
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)alloc, NULL, GL_STREAM_DRAW);
         ring_sizes[slot] = alloc;
     }
     *out_buf = buf;
@@ -103,7 +136,7 @@ static void gl_efx_setup_frame_uniforms(const r_effects_config_t *cfg,
     gls.u_block.efx_params[3] = cfg->lighting_enabled ? 1.0f : 0.0f;
 
     float vm_sx = 0.0f, vm_sy = 0.0f;
-    if (batch && batch->has_viewmodel_fov &&
+    if (!glr.in_reflection_pass && batch && batch->has_viewmodel_fov &&
         batch->viewmodel_fov_x > 1.0f && batch->viewmodel_fov_y > 1.0f &&
         glr.fd.fov_x > 1.0f && glr.fd.fov_y > 1.0f) {
         const float tan_main_x = tanf(DEG2RAD(glr.fd.fov_x * 0.5f));
@@ -210,22 +243,19 @@ void GL_DrawBloodDecals(void)
 
     const bool use_bloom = glr.framebuffer_bound && gl_bloom && gl_bloom->integer &&
                            gl_static.postfx_bloom_mrt && gl_efx_cfg.bloom_mrt_enabled;
-    const bool use_vol = gl_efx_cfg.volumetric_fog_enabled && gls.volumetric_fog_active && qglTexImage3D;
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
-    gl_efx_setup_frame_uniforms(&gl_efx_cfg, &gl_efx_batch);
     GL_LoadUniforms();
 
     GL_BindTexture(TMU_BLOOD_ATLAS, TEXNUM_BLOOD_ATLAS_COLOR);
     GL_BindSampler(TMU_BLOOD_ATLAS, 0);
     GL_BindTexture(TMU_BLOOD_NORMAL, TEXNUM_BLOOD_ATLAS_NORMAL);
     GL_BindSampler(TMU_BLOOD_NORMAL, 0);
-    if (use_vol)
-        GL_Volumetrics_BindForScene();
 
     glDebugGroup_t dbg = GL_DebugGroupBegin("REND-22 PBR blood decals");
     const uint64_t saved_ext = gls.ext_bits;
-    GL_ExtBits(GLSEXT_BLOOD_DECALS | (use_vol ? GLSEXT_VOLUMETRIC_FOG : 0ULL));
+    /* Blood decals render in the opaque pass before GL_Volumetrics_CompositeOpaque */
+    GL_ExtBits(GLSEXT_BLOOD_DECALS);
     GL_StateBits(GLS_BLEND_PREMUL | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE |
                  glr.fog_bits | (use_dlights ? glr.ppl_bits : 0ULL) |
                  (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
@@ -245,11 +275,7 @@ void GL_DrawBloodDecals(void)
     GL_DebugGroupEnd(&dbg);
 
     const float ms = (float)((double)(Sys_Microseconds() - t0) / 1000.0);
-    r_fx_telemetry_t cur;
-    R_EnhancedFX_GetTelemetry(&cur);
-    R_EnhancedFX_UpdateRenderStats(cur.submitted_fx_instances,
-                                   cur.submitted_distort_instances,
-                                   vcount, cur.gpu_fx_ms, cur.gpu_distort_ms, ms);
+    R_EnhancedFX_UpdatePassStat(2, vcount, ms);
 }
 
 void GL_DrawFXDistortion(void)
@@ -295,36 +321,41 @@ void GL_DrawFXDistortion(void)
     GLuint vbo = 0;
     if (use_ssbo) {
         const size_t bytes = (size_t)count * sizeof(r_gpu_fx_distort_instance_t);
-        if (!GL_EnsureInstanceSsbo(bytes))
+        GLuint ssbo = 0;
+        if (!gl_efx_ensure_ssbo(gl_static.efx_distort_ssbo,
+                                gl_static.efx_distort_ssbo_size, bytes, &ssbo))
             return;
-        GLuint ssbo = GL_CurrentInstanceSsbo();
-        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
         qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes,
                          gl_efx_batch.distort_instances);
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, ssbo);
         qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         c.streamedVertexBytes += bytes;
     } else {
-        const size_t bytes = (size_t)count * 6u * sizeof(r_gpu_fx_distort_instance_t);
-        r_gpu_fx_distort_instance_t *expanded = (r_gpu_fx_distort_instance_t *)malloc(bytes);
-        if (!expanded)
-            return;
+        const uint32_t verts_needed = count * 6u;
+        if (verts_needed > gl_efx_expand_dist_cap) {
+            uint32_t ncap = max(verts_needed, 256u * 6u);
+            r_gpu_fx_distort_instance_t *nb = (r_gpu_fx_distort_instance_t *)realloc(
+                gl_efx_expand_dist, (size_t)ncap * sizeof(*nb));
+            if (!nb)
+                return;
+            gl_efx_expand_dist = nb;
+            gl_efx_expand_dist_cap = ncap;
+        }
+        const size_t bytes = (size_t)verts_needed * sizeof(r_gpu_fx_distort_instance_t);
         for (uint32_t i = 0; i < count; i++) {
-            for (int k = 0; k < 6; k++)
-                expanded[i * 6u + (uint32_t)k] = gl_efx_batch.distort_instances[i];
+            const r_gpu_fx_distort_instance_t inst = gl_efx_batch.distort_instances[i];
+            r_gpu_fx_distort_instance_t *dst = &gl_efx_expand_dist[i * 6u];
+            dst[0] = inst; dst[1] = inst; dst[2] = inst;
+            dst[3] = inst; dst[4] = inst; dst[5] = inst;
         }
-        bool ok = gl_efx_ensure_vbo(gl_static.efx_vbo, gl_static.efx_vbo_size, bytes, &vbo);
-        if (ok) {
-            qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, expanded);
-            c.streamedVertexBytes += bytes;
-        }
-        free(expanded);
-        if (!ok)
+        if (!gl_efx_ensure_vbo(gl_static.efx_distort_vbo,
+                               gl_static.efx_distort_vbo_size, bytes, &vbo))
             return;
+        qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, gl_efx_expand_dist);
+        c.streamedVertexBytes += bytes;
     }
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
-    gl_efx_setup_frame_uniforms(&gl_efx_cfg, &gl_efx_batch);
     GL_LoadUniforms();
 
     GL_BindTexture(TMU_REFRACT, TEXNUM_PP_REFRACT);
@@ -341,7 +372,8 @@ void GL_DrawFXDistortion(void)
     const uint64_t saved_ext = gls.ext_bits;
     GL_ExtBits(GLSEXT_FX_DISTORTION);
     GL_StateBits(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE |
-                 GLS_BLEND_PREMUL | (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
+                 GLS_BLEND_PREMUL | (glr.fog_bits & GLS_FOG_GLOBAL) |
+                 (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
 
     if (use_ssbo) {
         GL_ArrayBits(GLA_NONE);
@@ -360,11 +392,7 @@ void GL_DrawFXDistortion(void)
     GL_DebugGroupEnd(&dbg);
 
     const float ms = (float)((double)(Sys_Microseconds() - t0) / 1000.0);
-    r_fx_telemetry_t cur;
-    R_EnhancedFX_GetTelemetry(&cur);
-    R_EnhancedFX_UpdateRenderStats(cur.submitted_fx_instances, count,
-                                   cur.submitted_blood_verts,
-                                   cur.gpu_fx_ms, ms, cur.gpu_blood_ms);
+    R_EnhancedFX_UpdatePassStat(1, count, ms);
 }
 
 void GL_DrawEnhancedFX(void)
@@ -412,35 +440,40 @@ void GL_DrawEnhancedFX(void)
     GLuint vbo = 0;
     if (use_ssbo) {
         const size_t bytes = (size_t)count * sizeof(r_gpu_fx_instance_t);
-        if (!GL_EnsureInstanceSsbo(bytes))
+        GLuint ssbo = 0;
+        if (!gl_efx_ensure_ssbo(gl_static.efx_fx_ssbo,
+                                gl_static.efx_fx_ssbo_size, bytes, &ssbo))
             return;
-        GLuint ssbo = GL_CurrentInstanceSsbo();
-        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
         qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes,
                          batch->fx_instances);
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, ssbo);
         qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         c.streamedVertexBytes += bytes;
     } else {
-        const size_t bytes = (size_t)count * 6u * sizeof(r_gpu_fx_instance_t);
-        r_gpu_fx_instance_t *expanded = (r_gpu_fx_instance_t *)malloc(bytes);
-        if (!expanded)
-            return;
+        const uint32_t verts_needed = count * 6u;
+        if (verts_needed > gl_efx_expand_fx_cap) {
+            uint32_t ncap = max(verts_needed, 1024u * 6u);
+            r_gpu_fx_instance_t *nb = (r_gpu_fx_instance_t *)realloc(
+                gl_efx_expand_fx, (size_t)ncap * sizeof(*nb));
+            if (!nb)
+                return;
+            gl_efx_expand_fx = nb;
+            gl_efx_expand_fx_cap = ncap;
+        }
+        const size_t bytes = (size_t)verts_needed * sizeof(r_gpu_fx_instance_t);
         for (uint32_t i = 0; i < count; i++) {
-            for (int k = 0; k < 6; k++)
-                expanded[i * 6u + (uint32_t)k] = batch->fx_instances[i];
+            const r_gpu_fx_instance_t inst = batch->fx_instances[i];
+            r_gpu_fx_instance_t *dst = &gl_efx_expand_fx[i * 6u];
+            dst[0] = inst; dst[1] = inst; dst[2] = inst;
+            dst[3] = inst; dst[4] = inst; dst[5] = inst;
         }
-        bool ok = gl_efx_ensure_vbo(gl_static.efx_vbo, gl_static.efx_vbo_size, bytes, &vbo);
-        if (ok) {
-            qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, expanded);
-            c.streamedVertexBytes += bytes;
-        }
-        free(expanded);
-        if (!ok)
+        if (!gl_efx_ensure_vbo(gl_static.efx_vbo, gl_static.efx_vbo_size, bytes, &vbo))
             return;
+        qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, gl_efx_expand_fx);
+        c.streamedVertexBytes += bytes;
     }
 
-    const bool use_dlights = gl_efx_cfg.lighting_enabled && glr.ppl_bits &&
+    const bool use_dlights = gl_efx_cfg.lighting_enabled && batch->has_lit_fx && glr.ppl_bits &&
                              (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Lighting_HasActivePass());
     if (use_dlights) {
         const int nl = min(64, glr.fd.num_dlights);
@@ -456,9 +489,15 @@ void GL_DrawEnhancedFX(void)
                          gls.volumetric_fog_active && qglTexImage3D;
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
-    gl_efx_setup_frame_uniforms(&gl_efx_cfg, batch);
-    gls.u_block.liquid_flags[0] = depth_ok ? 1.0f : 0.0f;
-    gls.u_block_dirty = true;
+    if (glr.in_reflection_pass) {
+        gl_efx_setup_frame_uniforms(&gl_efx_cfg, batch);
+    }
+    const float saved_liquid_flag0 = gls.u_block.liquid_flags[0];
+    const float want_depth_flag = depth_ok ? 1.0f : 0.0f;
+    if (saved_liquid_flag0 != want_depth_flag) {
+        gls.u_block.liquid_flags[0] = want_depth_flag;
+        gls.u_block_dirty = true;
+    }
     GL_LoadUniforms();
 
     GL_BindTexture(TMU_FX_ATLAS, TEXNUM_FX_ATLAS_COLOR);
@@ -505,17 +544,17 @@ void GL_DrawEnhancedFX(void)
     c.trisDrawn += (int)(count * 2u);
     c.batchesDrawn++;
 
+    if (gls.u_block.liquid_flags[0] != saved_liquid_flag0) {
+        gls.u_block.liquid_flags[0] = saved_liquid_flag0;
+        gls.u_block_dirty = true;
+    }
     GL_ExtBits(saved_ext);
     GL_BindArrays(VA_3D);
     GL_DebugGroupEnd(&dbg);
 
     if (!glr.in_reflection_pass) {
         const float ms = (float)((double)(Sys_Microseconds() - t0) / 1000.0);
-        r_fx_telemetry_t cur;
-        R_EnhancedFX_GetTelemetry(&cur);
-        R_EnhancedFX_UpdateRenderStats(count, cur.submitted_distort_instances,
-                                       cur.submitted_blood_verts,
-                                       ms, cur.gpu_distort_ms, cur.gpu_blood_ms);
+        R_EnhancedFX_UpdatePassStat(0, count, ms);
     }
 }
 
@@ -524,9 +563,24 @@ void GL_EnhancedFX_Shutdown(void)
     GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_vbo);
     memset(gl_static.efx_vbo, 0, sizeof(gl_static.efx_vbo));
     memset(gl_static.efx_vbo_size, 0, sizeof(gl_static.efx_vbo_size));
+    GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_distort_vbo);
+    memset(gl_static.efx_distort_vbo, 0, sizeof(gl_static.efx_distort_vbo));
+    memset(gl_static.efx_distort_vbo_size, 0, sizeof(gl_static.efx_distort_vbo_size));
     GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_blood_vbo);
     memset(gl_static.efx_blood_vbo, 0, sizeof(gl_static.efx_blood_vbo));
     memset(gl_static.efx_blood_vbo_size, 0, sizeof(gl_static.efx_blood_vbo_size));
+    GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_fx_ssbo);
+    memset(gl_static.efx_fx_ssbo, 0, sizeof(gl_static.efx_fx_ssbo));
+    memset(gl_static.efx_fx_ssbo_size, 0, sizeof(gl_static.efx_fx_ssbo_size));
+    GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_distort_ssbo);
+    memset(gl_static.efx_distort_ssbo, 0, sizeof(gl_static.efx_distort_ssbo));
+    memset(gl_static.efx_distort_ssbo_size, 0, sizeof(gl_static.efx_distort_ssbo_size));
+    free(gl_efx_expand_fx);
+    gl_efx_expand_fx = NULL;
+    gl_efx_expand_fx_cap = 0;
+    free(gl_efx_expand_dist);
+    gl_efx_expand_dist = NULL;
+    gl_efx_expand_dist_cap = 0;
     GL_ReleaseEnhancedFXAtlases();
     gl_efx_batch_ready = false;
 }

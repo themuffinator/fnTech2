@@ -1677,10 +1677,14 @@ static void CL_AddPacketEntities(void)
         }
 
         if (effects & EF_HOLOGRAM) {
-            if (efx_on)
-                CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_HOLOGRAM_SHELL, 0, 1, 1.0f, 0.0f);
-            else
+            if (efx_on) {
+                if (cl.time >= cent->trailcount || cl.time + 500 < cent->trailcount) {
+                    cent->trailcount = cl.time + 50;
+                    CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_HOLOGRAM_SHELL, 0, 1, 1.0f, 0.0f);
+                }
+            } else {
                 CL_HologramParticles(ent.origin);
+            }
         }
 
         // add automatic particle trails
@@ -2176,8 +2180,15 @@ static void CL_AddViewWeapon(void)
     if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
         vec3_t g_fwd, g_right, g_up, barrel_tip;
         AngleVectors(gun.angles, g_fwd, g_right, g_up);
-        const float hand_sign = (info_hand && info_hand->integer == 1) ? -1.0f :
-                                (info_hand && info_hand->integer == 2) ?  0.0f : 1.0f;
+        float hand_sign = 1.0f;
+        if (cl_gun && cl_gun->integer == 3)
+            hand_sign = -1.0f;
+        else if (cl_gun && cl_gun->integer == 2)
+            hand_sign = 1.0f;
+        else if (info_hand && info_hand->integer == 1)
+            hand_sign = -1.0f;
+        else if (info_hand && info_hand->integer == 2)
+            hand_sign = 0.0f;
         const bool has_mz_ofs = (cl.weapon.muzzle.time > 0 && cl.time - cl.weapon.muzzle.time <= 150);
         const float ofx = has_mz_ofs ? cl.weapon.muzzle.offset[0] : 22.0f;
         const float ofy = (has_mz_ofs ? cl.weapon.muzzle.offset[1] : 6.0f) * hand_sign;
@@ -2186,8 +2197,9 @@ static void CL_AddViewWeapon(void)
         VectorMA(barrel_tip, ofx, g_fwd, barrel_tip);
         VectorMA(barrel_tip, ofy, g_right, barrel_tip);
         VectorMA(barrel_tip, ofz, g_up, barrel_tip);
+        /* Keep world_origin NULL so mirrors/third-person keep dl->origin untouched */
         CL_EnhancedFX_TrackViewMuzzleFlash(cl.frame.clientNum + 1,
-                                           barrel_tip, g_fwd, g_right, barrel_tip);
+                                           barrel_tip, g_fwd, g_right, NULL);
         return;
     }
 

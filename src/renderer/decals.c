@@ -190,14 +190,14 @@ bool R_Decal_ClipToConvexFace(const vec3_t impact_origin,
         dst = tmp;
     }
 
-    /* Check non-degenerate area. */
+    /* Check non-degenerate area (coplanar with face_normal -> dot avoids sqrtf). */
     float area2 = 0.0f;
     for (int i = 1; i + 1 < count; i++) {
         vec3_t e1, e2, cross;
         VectorSubtract(src[i], src[0], e1);
         VectorSubtract(src[i + 1], src[0], e2);
         CrossProduct(e1, e2, cross);
-        area2 += VectorLength(cross);
+        area2 += fabsf(DotProduct(cross, face_normal));
     }
     if (area2 < 0.05f)
         return false;
@@ -313,7 +313,7 @@ bool R_Decal_ClipToConvexFaceAniso(const vec3_t impact_origin,
         VectorSubtract(src[i], src[0], e1);
         VectorSubtract(src[i + 1], src[0], e2);
         CrossProduct(e1, e2, cross);
-        area2 += VectorLength(cross);
+        area2 += fabsf(DotProduct(cross, face_normal));
     }
     if (area2 < 0.05f)
         return false;
@@ -366,7 +366,7 @@ void R_Decal_Grid4x4TileUV(uint32_t tile, float local_u, float local_v,
 
 static float R_Decal_Hash2D(int x, int y, uint32_t seed)
 {
-    uint32_t h = (uint32_t)(x * 374761393) ^ (uint32_t)(y * 668265263) ^ (seed * 1274126177u);
+    uint32_t h = ((uint32_t)x * 374761393u) ^ ((uint32_t)y * 668265263u) ^ (seed * 1274126177u);
     h = (h ^ (h >> 13)) * 1274126177u;
     h ^= (h >> 16);
     return (float)(h & 0xffffu) * (1.0f / 65535.0f);
@@ -548,7 +548,7 @@ bool R_Decals_Enabled(void)
 
 static bool R_Decals_FaceEligible(const mface_t *face)
 {
-    if (!face || !face->plane || !face->texinfo || face->numsurfedges < 3)
+    if (!face || !face->plane || !face->texinfo || !face->firstsurfedge || face->numsurfedges < 3)
         return false;
     const int bad_flags = SURF_SKY | SURF_NODRAW | SURF_WARP | SURF_TRANS_MASK | SURF_FLOWING;
     if ((face->drawflags & bad_flags) || (face->texinfo->draw_flags & bad_flags))
@@ -561,7 +561,7 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
                                       float radius, float angle_rad,
                                       r_decal_kind_t kind, color_t color,
                                       float now_time, float lifetime,
-                                      int *emitted)
+                                      int *emitted, int emitted_faces[8])
 {
     if (!node || *emitted >= 8)
         return;
@@ -579,6 +579,33 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
 
             int face_idx = (int)(face - bsp->faces);
             if (face_idx < 0 || face_idx >= bsp->numfaces)
+                continue;
+
+            /* Fast duplicate face check across multi-leaf BSP faces BEFORE vertex extraction. */
+            bool dup = false;
+            for (int k = 0; k < *emitted; k++) {
+                if (emitted_faces[k] == face_idx) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+
+            /* Fast plane alignment & distance cull BEFORE extracting face vertices. */
+            vec3_t fn;
+            float fd;
+            if (face->drawflags & DSURF_PLANEBACK) {
+                VectorNegate(face->plane->normal, fn);
+                fd = -face->plane->dist;
+            } else {
+                VectorCopy(face->plane->normal, fn);
+                fd = face->plane->dist;
+            }
+            if (DotProduct(fn, normal) < 0.25f)
+                continue;
+            const float plane_delta = DotProduct(origin, fn) - fd;
+            if (fabsf(plane_delta) > radius * 0.75f + 2.5f)
                 continue;
 
             /* Extract face polygon vertices (bounded to stack buffer). */
@@ -603,16 +630,6 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
             if (!ok)
                 continue;
 
-            vec3_t fn;
-            float fd;
-            if (face->drawflags & DSURF_PLANEBACK) {
-                VectorNegate(face->plane->normal, fn);
-                fd = -face->plane->dist;
-            } else {
-                VectorCopy(face->plane->normal, fn);
-                fd = face->plane->dist;
-            }
-
             vec3_t clipped_pos[R_DECAL_MAX_VERTS_PER_POLY];
             vec2_t clipped_uv[R_DECAL_MAX_VERTS_PER_POLY];
             int clipped_count = 0;
@@ -623,21 +640,6 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
                                           &clipped_count)) {
                 continue;
             }
-
-            /* Avoid duplicate projection onto the same face within the same impact call. */
-            bool dup = false;
-            const uint32_t check_n = min((uint32_t)(*emitted), r_decal_state.ring_capacity);
-            for (uint32_t k = 0; k < check_n; k++) {
-                uint32_t prev_slot = (r_decal_state.ring_head + r_decal_state.ring_capacity - 1u - k) %
-                                     r_decal_state.ring_capacity;
-                if (r_decal_state.ring[prev_slot].face_index == face_idx &&
-                    r_decal_state.ring[prev_slot].spawn_time == now_time) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup)
-                continue;
 
             r_decal_poly_t *dst = &r_decal_state.ring[r_decal_state.ring_head];
             r_decal_state.ring_head = (r_decal_state.ring_head + 1u) % r_decal_state.ring_capacity;
@@ -656,6 +658,7 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
             VectorClear(dst->glow_rgb);
             dst->glow_seconds = 0.0f;
             dst->atlas_tile = 0u;
+            dst->impact_kind = 0xFFu;
             dst->use_enhanced_atlas = false;
             dst->num_verts = (uint32_t)clipped_count;
 
@@ -669,7 +672,7 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
                 dst->verts[v].lm_local[0] = ls + 0.5f;
                 dst->verts[v].lm_local[1] = lt + 0.5f;
             }
-            (*emitted)++;
+            emitted_faces[(*emitted)++] = face_idx;
         }
         return;
     }
@@ -678,49 +681,58 @@ static void R_Decals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
     if (dist > -radius - 4.0f) {
         R_Decals_CollectNodeFaces(bsp, node->children[0], origin, normal,
                                   radius, angle_rad, kind, color,
-                                  now_time, lifetime, emitted);
+                                  now_time, lifetime, emitted, emitted_faces);
     }
     if (dist < radius + 4.0f) {
         R_Decals_CollectNodeFaces(bsp, node->children[1], origin, normal,
                                   radius, angle_rad, kind, color,
-                                  now_time, lifetime, emitted);
+                                  now_time, lifetime, emitted, emitted_faces);
     }
+}
+
+static int R_Decals_AddInternal(const vec3_t origin, const vec3_t normal, float radius,
+                                float angle_rad, r_decal_kind_t kind, color_t color,
+                                float now_time)
+{
+    if (!r_decal_state.initialized)
+        R_Decals_Init();
+    if (!r_decals || r_decals->integer <= 0)
+        return 0;
+    if (!r_decal_state.world || !r_decal_state.world->nodes || !origin || !normal)
+        return 0;
+
+    int req_max = r_decal_max ? Q_clip(r_decal_max->integer, 0, R_DECAL_RING_HARD_LIMIT)
+                              : R_DECAL_DEFAULT_MAX;
+    if (req_max <= 0)
+        return 0;
+    if (req_max < 8)
+        req_max = 8;
+
+    R_Decals_EnsureCapacity((uint32_t)req_max);
+    if (!r_decal_state.ring || !r_decal_state.ring_capacity)
+        return 0;
+
+    vec3_t n;
+    VectorCopy(normal, n);
+    if (VectorNormalize(n) < 1e-4f)
+        return 0;
+
+    float lifetime = r_decal_time ? Q_clipf(r_decal_time->value, 0.0f, 600.0f)
+                                  : R_DECAL_DEFAULT_TIME;
+
+    int emitted = 0;
+    int emitted_faces[8];
+    R_Decals_CollectNodeFaces(r_decal_state.world, r_decal_state.world->nodes,
+                              origin, n, radius, angle_rad, kind, color,
+                              now_time, lifetime, &emitted, emitted_faces);
+    return emitted;
 }
 
 void R_Decals_Add(const vec3_t origin, const vec3_t normal, float radius,
                   float angle_rad, r_decal_kind_t kind, color_t color,
                   float now_time)
 {
-    if (!r_decal_state.initialized)
-        R_Decals_Init();
-    if (!r_decals || r_decals->integer <= 0)
-        return;
-    if (!r_decal_state.world || !r_decal_state.world->nodes || !origin || !normal)
-        return;
-
-    int req_max = r_decal_max ? Q_clip(r_decal_max->integer, 0, R_DECAL_RING_HARD_LIMIT)
-                              : R_DECAL_DEFAULT_MAX;
-    if (req_max <= 0)
-        return;
-    if (req_max < 8)
-        req_max = 8;
-
-    R_Decals_EnsureCapacity((uint32_t)req_max);
-    if (!r_decal_state.ring || !r_decal_state.ring_capacity)
-        return;
-
-    vec3_t n;
-    VectorCopy(normal, n);
-    if (VectorNormalize(n) < 1e-4f)
-        return;
-
-    float lifetime = r_decal_time ? Q_clipf(r_decal_time->value, 0.0f, 600.0f)
-                                  : R_DECAL_DEFAULT_TIME;
-
-    int emitted = 0;
-    R_Decals_CollectNodeFaces(r_decal_state.world, r_decal_state.world->nodes,
-                              origin, n, radius, angle_rad, kind, color,
-                              now_time, lifetime, &emitted);
+    (void)R_Decals_AddInternal(origin, normal, radius, angle_rad, kind, color, now_time);
 }
 
 uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
@@ -735,13 +747,15 @@ uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
         return 0;
     }
 
+    /* Iterate newest-to-oldest so recent combat marks are never dropped when count > max_out,
+     * then reverse the collected slice to preserve oldest-to-newest painter's order. */
     uint32_t written = 0;
     const uint32_t cap = r_decal_state.ring_capacity;
     const uint32_t count = r_decal_state.ring_count;
-    const uint32_t start = (r_decal_state.ring_head + cap - count) % cap;
 
     for (uint32_t i = 0; i < count && written < max_out; i++) {
-        const r_decal_poly_t *p = &r_decal_state.ring[(start + i) % cap];
+        uint32_t slot = (r_decal_state.ring_head + cap - 1u - i) % cap;
+        const r_decal_poly_t *p = &r_decal_state.ring[slot];
         if (p->generation != r_decal_state.world_generation || p->num_verts < 3)
             continue;
         if (p->face_index < 0 || p->face_index >= bsp->numfaces)
@@ -766,6 +780,15 @@ uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
         out_polys[written] = p;
         out_alphas[written] = alpha;
         written++;
+    }
+
+    for (uint32_t l = 0, r = written; l + 1u < r; l++, r--) {
+        const r_decal_poly_t *tp = out_polys[l];
+        out_polys[l] = out_polys[r - 1u];
+        out_polys[r - 1u] = tp;
+        float ta = out_alphas[l];
+        out_alphas[l] = out_alphas[r - 1u];
+        out_alphas[r - 1u] = ta;
     }
 
     return written;
@@ -806,7 +829,8 @@ static const r_impact_style_t k_impact_styles[R_IMPACT_DECAL_KIND_COUNT] = {
     /* BFG */           {  4u, 4u, 36.0f, 44.0f, { 0.35f, 1.0f,  0.32f }, 2.5f, R_DECAL_SCORCH  },
 };
 
-static bool R_Decals_TryCoalesceImpact(const vec3_t origin, r_decal_kind_t legacy_kind,
+static bool R_Decals_TryCoalesceImpact(const vec3_t origin, const vec3_t normal,
+                                       r_impact_decal_kind_t kind,
                                        float radius, const vec3_t glow_rgb,
                                        float glow_seconds, float now_time)
 {
@@ -814,11 +838,16 @@ static bool R_Decals_TryCoalesceImpact(const vec3_t origin, r_decal_kind_t legac
         return false;
     const uint32_t cap = r_decal_state.ring_capacity;
     const uint32_t count = r_decal_state.ring_count;
-    const uint32_t start = (r_decal_state.ring_head + cap - count) % cap;
     const float merge_dist_sq = (radius * 0.45f) * (radius * 0.45f);
+    bool merged = false;
     for (uint32_t i = 0; i < count; i++) {
-        r_decal_poly_t *p = &r_decal_state.ring[(start + i) % cap];
-        if (p->generation != r_decal_state.world_generation || p->kind != legacy_kind)
+        uint32_t slot = (r_decal_state.ring_head + cap - 1u - i) % cap;
+        r_decal_poly_t *p = &r_decal_state.ring[slot];
+        if (p->generation != r_decal_state.world_generation || p->impact_kind != (uint8_t)kind)
+            continue;
+        if (p->lifetime > 0.0f && (now_time - p->spawn_time) >= p->lifetime)
+            continue;
+        if (DotProduct(normal, p->normal) < 0.70f)
             continue;
         vec3_t d;
         VectorSubtract(origin, p->origin, d);
@@ -828,10 +857,10 @@ static bool R_Decals_TryCoalesceImpact(const vec3_t origin, r_decal_kind_t legac
                 VectorCopy(glow_rgb, p->glow_rgb);
                 p->glow_seconds = glow_seconds;
             }
-            return true;
+            merged = true;
         }
     }
-    return false;
+    return merged;
 }
 
 bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
@@ -845,6 +874,11 @@ bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
         return false;
     }
 
+    vec3_t norm_n;
+    VectorCopy(normal, norm_n);
+    if (VectorNormalize(norm_n) < 1e-4f)
+        return false;
+
     const r_impact_style_t *st = &k_impact_styles[kind];
     const float radius = st->radius_min + R_Decal_Rand01() * (st->radius_max - st->radius_min);
     vec3_t use_glow;
@@ -854,30 +888,31 @@ bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
         VectorCopy(st->glow_rgb, use_glow);
     }
 
-    /* Refresh an overlapping mark of the same kind instead of piling up quads */
-    if (R_Decals_TryCoalesceImpact(origin, st->legacy_kind, radius, use_glow,
+    /* Refresh overlapping live mark(s) of the exact same kind & surface orientation */
+    if (R_Decals_TryCoalesceImpact(origin, norm_n, kind, radius, use_glow,
                                    st->glow_seconds, now_time)) {
         return true;
     }
 
     uint32_t before_head = r_decal_state.ring_head;
-    uint32_t before_count = r_decal_state.ring_count;
     float angle = R_Decal_Rand01() * (float)(2.0 * M_PI);
-    R_Decals_Add(origin, normal, radius, angle, st->legacy_kind, COLOR_WHITE, now_time);
-
-    uint32_t added = (r_decal_state.ring_head + r_decal_state.ring_capacity - before_head) %
-                     max(r_decal_state.ring_capacity, 1u);
-    if (added == 0 && r_decal_state.ring_count == before_count)
+    int emitted = R_Decals_AddInternal(origin, norm_n, radius, angle, st->legacy_kind, COLOR_WHITE, now_time);
+    if (emitted <= 0 || !r_decal_state.ring_capacity)
         return false;
 
-    const bool use_enhanced = R_EnhancedFX_IsEnabled();
+    r_effects_config_t cfg;
+    R_EnhancedFX_GetConfig(&cfg);
+    const bool use_enhanced = cfg.enabled;
+    const float tile_dim = cfg.decal_atlas_dim > 0 ? ((float)cfg.decal_atlas_dim * 0.25f) : 256.0f;
     const uint8_t tile = (uint8_t)(st->tile_base + (uint32_t)(R_Decal_Rand01() * (float)st->variants) % st->variants);
-    for (uint32_t k = 0; k < added && k < r_decal_state.ring_capacity; k++) {
+    const uint32_t added = min((uint32_t)emitted, r_decal_state.ring_capacity);
+    for (uint32_t k = 0; k < added; k++) {
         uint32_t slot = (before_head + k) % r_decal_state.ring_capacity;
         r_decal_poly_t *p = &r_decal_state.ring[slot];
         VectorCopy(use_glow, p->glow_rgb);
         p->glow_seconds = st->glow_seconds;
         p->atlas_tile = tile;
+        p->impact_kind = (uint8_t)kind;
         p->use_enhanced_atlas = use_enhanced;
         if (use_enhanced) {
             /* Remap vertex UVs onto the 4x4 multi-variant impact atlas while preserving local coords */
@@ -889,7 +924,7 @@ bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
                 VectorSubtract(p->verts[v].pos, origin, rel);
                 float lu = DotProduct(rel, right) * inv_2r + 0.5f;
                 float lv = DotProduct(rel, up) * inv_2r + 0.5f;
-                R_Decal_Grid4x4TileUV(tile, lu, lv, 2.0f, 256.0f,
+                R_Decal_Grid4x4TileUV(tile, lu, lv, 2.0f, tile_dim,
                                       &p->verts[v].tc[0], &p->verts[v].tc[1]);
             }
         }
@@ -927,6 +962,8 @@ typedef struct {
     uint32_t              capacity;
     uint32_t              head;
     uint32_t              count;
+    uint32_t              paint_count;
+    uint32_t              paint_generation;
 } r_blood_decal_state_t;
 
 static r_blood_decal_state_t r_blood_state;
@@ -959,6 +996,7 @@ static void R_BloodDecals_EnsureCapacity(uint32_t cap)
     r_blood_state.capacity = 0;
     r_blood_state.head = 0;
     r_blood_state.count = 0;
+    r_blood_state.paint_count = 0;
     if (cap > 0) {
         r_blood_state.ring = (r_blood_decal_poly_t *)calloc(cap, sizeof(*r_blood_state.ring));
         if (r_blood_state.ring)
@@ -970,6 +1008,7 @@ void R_BloodDecals_Clear(void)
 {
     r_blood_state.head = 0;
     r_blood_state.count = 0;
+    r_blood_state.paint_count = 0;
     if (!R_EnhancedFX_IsEnabled()) {
         free(r_blood_state.ring);
         r_blood_state.ring = NULL;
@@ -984,18 +1023,9 @@ uint32_t R_BloodDecals_GetActiveCount(void)
 
 bool R_BloodDecals_HasPaint(void)
 {
-    if (!r_blood_state.ring || r_blood_state.count == 0 || r_blood_state.capacity == 0)
-        return false;
-    const uint32_t cap = r_blood_state.capacity;
-    const uint32_t start = (r_blood_state.head + cap - r_blood_state.count) % cap;
-    for (uint32_t i = 0; i < r_blood_state.count; i++) {
-        const r_blood_decal_poly_t *p = &r_blood_state.ring[(start + i) % cap];
-        if (p->generation == r_decal_state.world_generation &&
-            p->num_verts >= 3 && (p->flags & R_BLOOD_FLAG_PAINT)) {
-            return true;
-        }
-    }
-    return false;
+    return r_blood_state.paint_count > 0 &&
+           r_blood_state.count > 0 &&
+           r_blood_state.paint_generation == r_decal_state.world_generation;
 }
 
 static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
@@ -1004,7 +1034,9 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
                                            float ru, float rv, uint8_t tile,
                                            r_blood_decal_style_t style, uint32_t flags,
                                            float alpha, float now_time, float lifetime,
-                                           const vec3_t baked_light, int *emitted)
+                                           float blood_tile_dim,
+                                           const vec3_t baked_light, int *emitted,
+                                           int emitted_faces[6])
 {
     if (!node || *emitted >= 6)
         return;
@@ -1018,6 +1050,37 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
         for (int i = 0; i < leaf->numleaffaces && *emitted < 6; i++) {
             const mface_t *face = leaf->firstleafface[i];
             if (!R_Decals_FaceEligible(face))
+                continue;
+
+            int face_idx = (int)(face - bsp->faces);
+            if (face_idx < 0 || face_idx >= bsp->numfaces)
+                continue;
+
+            /* Deduplicate BSP faces spanning multiple leaves BEFORE vertex extraction */
+            bool dup = false;
+            for (int k = 0; k < *emitted; k++) {
+                if (emitted_faces[k] == face_idx) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+
+            /* Fast plane alignment & distance cull BEFORE extracting vertices */
+            vec3_t fn;
+            float fd;
+            if (face->drawflags & DSURF_PLANEBACK) {
+                VectorNegate(face->plane->normal, fn);
+                fd = -face->plane->dist;
+            } else {
+                VectorCopy(face->plane->normal, fn);
+                fd = face->plane->dist;
+            }
+            if (DotProduct(fn, normal) < 0.25f)
+                continue;
+            const float plane_delta = DotProduct(origin, fn) - fd;
+            if (fabsf(plane_delta) > max_r * 0.75f + 2.5f)
                 continue;
 
             vec3_t face_verts[64];
@@ -1035,16 +1098,6 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
             if (!ok)
                 continue;
 
-            vec3_t fn;
-            float fd;
-            if (face->drawflags & DSURF_PLANEBACK) {
-                VectorNegate(face->plane->normal, fn);
-                fd = -face->plane->dist;
-            } else {
-                VectorCopy(face->plane->normal, fn);
-                fd = face->plane->dist;
-            }
-
             vec3_t clipped_pos[R_DECAL_MAX_VERTS_PER_POLY];
             vec2_t clipped_uv[R_DECAL_MAX_VERTS_PER_POLY];
             int clipped_count = 0;
@@ -1056,7 +1109,18 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
                 continue;
             }
 
+            if (r_blood_state.paint_generation != r_decal_state.world_generation) {
+                r_blood_state.paint_count = 0;
+                r_blood_state.paint_generation = r_decal_state.world_generation;
+            }
+
             r_blood_decal_poly_t *dst = &r_blood_state.ring[r_blood_state.head];
+            if (r_blood_state.count == r_blood_state.capacity &&
+                dst->generation == r_decal_state.world_generation &&
+                dst->num_verts >= 3 && (dst->flags & R_BLOOD_FLAG_PAINT) &&
+                r_blood_state.paint_count > 0) {
+                r_blood_state.paint_count--;
+            }
             r_blood_state.head = (r_blood_state.head + 1u) % r_blood_state.capacity;
             if (r_blood_state.count < r_blood_state.capacity)
                 r_blood_state.count++;
@@ -1078,7 +1142,6 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
             float sign = (DotProduct(cross_nt, face_b) < 0.0f) ? -1.0f : 1.0f;
 
             uint32_t out_flags = flags;
-            /* Check if face has outdoor sky exposure (lm.a > 0 proxy via SURF_SKY/upward check) */
             if (fn[2] > 0.35f)
                 out_flags |= R_BLOOD_FLAG_OUTDOOR;
 
@@ -1101,16 +1164,18 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
             dst->style = (uint8_t)style;
             dst->flags = (uint8_t)(out_flags & 0xF0u);
             dst->num_verts = (uint32_t)clipped_count;
+            if (dst->flags & R_BLOOD_FLAG_PAINT)
+                r_blood_state.paint_count++;
 
             for (int v = 0; v < clipped_count; v++) {
                 VectorMA(clipped_pos[v], 0.10f, fn, dst->pos[v]);
                 dst->local_uv[v][0] = clipped_uv[v][0];
                 dst->local_uv[v][1] = clipped_uv[v][1];
                 R_Decal_Grid4x4TileUV(tile, clipped_uv[v][0], clipped_uv[v][1],
-                                      2.0f, 512.0f,
+                                      2.0f, blood_tile_dim,
                                       &dst->atlas_uv[v][0], &dst->atlas_uv[v][1]);
             }
-            (*emitted)++;
+            emitted_faces[(*emitted)++] = face_idx;
         }
         return;
     }
@@ -1119,12 +1184,14 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
     if (dist > -max_r - 4.0f) {
         R_BloodDecals_CollectNodeFaces(bsp, node->children[0], origin, normal,
                                        tan_u, bitan_v, ru, rv, tile, style, flags,
-                                       alpha, now_time, lifetime, baked_light, emitted);
+                                       alpha, now_time, lifetime, blood_tile_dim,
+                                       baked_light, emitted, emitted_faces);
     }
     if (dist < max_r + 4.0f) {
         R_BloodDecals_CollectNodeFaces(bsp, node->children[1], origin, normal,
                                        tan_u, bitan_v, ru, rv, tile, style, flags,
-                                       alpha, now_time, lifetime, baked_light, emitted);
+                                       alpha, now_time, lifetime, blood_tile_dim,
+                                       baked_light, emitted, emitted_faces);
     }
 }
 
@@ -1183,11 +1250,13 @@ bool R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
     }
 
     uint8_t tile = (uint8_t)(st->tile_base + (uint32_t)(R_Decal_Rand01() * (float)st->variants) % st->variants);
+    const float blood_tile_dim = cfg.blood_atlas_dim > 0 ? ((float)cfg.blood_atlas_dim * 0.25f) : 256.0f;
     int emitted = 0;
+    int emitted_faces[6];
     R_BloodDecals_CollectNodeFaces(r_decal_state.world, r_decal_state.world->nodes,
                                    origin, n, tan_u, bitan_v, ru, rv, tile, style,
                                    flags, st->alpha, now_time, cfg.gore_lifetime,
-                                   baked_light_rgb, &emitted);
+                                   blood_tile_dim, baked_light_rgb, &emitted, emitted_faces);
     return emitted > 0;
 }
 
@@ -1201,11 +1270,12 @@ uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
     uint32_t written = 0;
     const uint32_t cap = r_blood_state.capacity;
     const uint32_t count = r_blood_state.count;
-    const uint32_t start = (r_blood_state.head + cap - count) % cap;
     const float now = view->time_seconds;
 
+    /* Iterate newest-to-oldest so recent combat spatters/paint are never dropped on buffer cap */
     for (uint32_t i = 0; i < count; i++) {
-        const r_blood_decal_poly_t *p = &r_blood_state.ring[(start + i) % cap];
+        uint32_t slot = (r_blood_state.head + cap - 1u - i) % cap;
+        const r_blood_decal_poly_t *p = &r_blood_state.ring[slot];
         if (p->generation != r_decal_state.world_generation || p->num_verts < 3)
             continue;
 
