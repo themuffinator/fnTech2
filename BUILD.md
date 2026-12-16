@@ -239,9 +239,11 @@ The fnTech2-specific options are:
 
 Pre-compiled SPIR-V bytecode headers (`src/rend_vk/vk_*_spv.h`) are checked into
 the repository so normal builds only require Vulkan C headers and do not need
-`glslangValidator` or `spirv-val` at build time. When editing GLSL sources under
-`src/rend_vk/shaders/`, regenerate and verify the embedded SPIR-V headers with
-the Vulkan SDK shader tools installed:
+`glslangValidator` or `spirv-val` at build time. The shallow-water and subsurface
+flow solvers run on the CPU in the shared client. They require no GPU compute
+extensions. When editing GLSL
+sources under `src/rend_vk/shaders/` or the shared `src/renderer/liquid_*.glsl`
+includes, use the Vulkan SDK tools to regenerate and verify embedded SPIR-V.
 
 ```sh
 python scripts/gen_vk_shaders.py --write

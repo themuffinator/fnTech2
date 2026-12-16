@@ -73,7 +73,7 @@ void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, floa
     if (!origin)
         return;
 
-    /* Feed the 2D damped wave-equation ripple solver directly */
+    /* Queue the impact for the shared shallow-water grid */
     R_Liquids_InjectRippleImpulse(origin, radius, strength);
 
     RIPPLES_LOCK();
@@ -95,6 +95,7 @@ void R_LiquidRipples_Add(const vec3_t origin, float radius, float strength, floa
     r_ripple_cursor++;
     VectorCopy(origin, slot->origin);
     slot->birth_time = now_time;
+    R_Liquids_Splash(origin, strength, now_time);
     slot->duration = 1.6f;
     slot->radius = Q_clipf(radius, 16.0f, 320.0f);
     slot->strength = Q_clipf(strength, 0.05f, 2.0f);
@@ -204,6 +205,22 @@ void R_Underwater_Update(bool submerged, r_liquid_type_t type, float dt,
         break;
     }
 
+    // The depth pass applies path-dependent extinction. Keep the close
+    // field clear, and preserve the last medium through the exit fade.
+    const r_liquid_banks_t *banks = R_Liquids_Banks();
+    if (submerged && banks->info[3] > 0.0f) {
+        float depth = banks->info[2];
+        float haze = 0.009f + 0.047f * (1.0f - expf(-depth * 0.009f));
+        VectorScale(r_uw_state.absorption_rgb, haze, r_uw_state.inscatter);
+        r_uw_state.inscatter[3] = depth;
+    } else if (submerged || r_uw_state.blend <= 0.0f) {
+        Vector4Clear(r_uw_state.inscatter);
+    }
+    if (r_uw_state.inscatter[3] > 0.0f) {
+        for (int i = 0; i < 3; ++i)
+            r_uw_state.absorption_rgb[i] = 0.66f + 0.34f * r_uw_state.absorption_rgb[i];
+        r_uw_state.dispersion *= 0.55f;
+    }
     if (out)
         *out = r_uw_state;
 }
@@ -486,6 +503,7 @@ void R_MapLights_ExtractSurfaceProxies(const bsp_t *bsp, r_map_light_set_t *out,
 void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
 {
     R_LiquidRipples_Clear();
+    R_Underwater_Reset();
     R_Liquids_ResetMap();
     memset(&r_map_lights, 0, sizeof(r_map_lights));
 

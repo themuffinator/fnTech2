@@ -73,6 +73,31 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-16 (Subsurface flow)**. High and Ultra completed 228 paired
+  OpenGL and Vulkan motion samples on Windows x64 `q2re` across `cool1`,
+  `waste2` and `fact1`. Eight paused Classic round trips were pixel-identical.
+  Windows x86 `q2` completed three paired still views on `cool1`. No gate changes
+  ([record](2026-12-16-liquid-volume.md),
+  [JSON](2026-12-16-liquid-volume.json)).
+- **2026-12-16 (Shallow water)**. Windows x64 `q2re` ran motion sequences
+  on `cool1`, `waste2` and `fact1` with OpenGL and Vulkan. Windows x86
+  `q2` ran a static `cool1` comparison. All eight paused Classic round trips
+  were pixel-identical. No gate changes
+  ([record](2026-12-16-shallow-water.md),
+  [JSON](2026-12-16-shallow-water.json)).
+- **2026-12-16 (Enhanced liquids)**. Windows x64 `q2re` and x86 `q2`
+  completed 57 paired OpenGL and Vulkan views. Switching back to Classic
+  restored all pixels in eight paused comparisons. The record includes
+  remaining color differences and map-return checks. No gate changes
+  ([record](2026-12-16-liquid-scene.md),
+  [JSON](2026-12-16-liquid-scene.json)).
+- **2026-12-16 (Local map transitions and `cool1` sky)**. Windows x86
+  `q2` and x64 `q2re` completed four-map scripts on OpenGL and Vulkan.
+  In the sampled `q2re` sky region, mean channel differences fell below one
+  level out of 255 across linear and legacy color modes with fog on and off.
+  This adds bounded live evidence with no gate status changes
+  ([record](2026-12-16-map-transitions-and-sky.md),
+  [JSON](2026-12-16-map-transitions-and-sky.json)).
 - **2026-12-15 (Cross-platform qualification, Linux x64/ARM64 & native POSIX companion modules — `PLAT-01`, `PLAT-02`)**:
   Verified clean `-Dwerror=true` builds and full automated test suites across
   **five configurations**: Windows x64 MSVC (`40 / 40`), Windows x86 MSVC

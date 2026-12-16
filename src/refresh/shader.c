@@ -27,7 +27,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "common/sizebuf.h"
 
-#define MAX_SHADER_CHARS 65536
+extern const char gl_liquid_ripples[];
+extern const size_t gl_liquid_ripples_size;
+extern const char gl_liquid_medium[];
+extern const size_t gl_liquid_medium_size;
+extern const char gl_liquid_surface[];
+extern const size_t gl_liquid_surface_size;
+
+#define MAX_SHADER_CHARS 98304
 
 #define GLSL(x) SZ_Write(buf, CONST_STR_LEN(#x "\n"));
 #define GLSF(x) SZ_Write(buf, CONST_STR_LEN(x))
@@ -41,7 +48,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         13u
+#define GL_SHADER_CACHE_VERSION         14u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -582,7 +589,9 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_liquid_vol_min[8]; vec4 u_liquid_vol_max[8];
        vec4 u_liquid_vol_info;
        vec4 u_liquid_haze_grid; vec4 u_liquid_haze_params;
-       vec4 u_motion_blur;)
+       vec4 u_motion_blur;
+       vec4 bank_info; vec4 bank_edges[32]; vec4 pool_grids[4];
+       vec4 sheet_bounds[8]; vec4 sheet_flux[64]; vec4 u_uw_inscatter;)
   GLSF("};\n");
 }
 
@@ -1801,6 +1810,8 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   }
   if (warp_world) {
     GLSL(uniform sampler2D u_liquid_ripple;)
+    GLSF("#define liquid_ripple_sampler u_liquid_ripple\n");
+    SZ_Write(buf, gl_liquid_ripples, gl_liquid_ripples_size);
     GLSF("float eval_liquid_wave_height(vec3 wp, float time_sec, float freq, float speed, float kind) {\n"
          "  float kscale = (kind > 1.5 && kind < 2.5) ? 0.72 : ((kind > 0.5 && kind < 1.5) ? 0.68 : 1.00);\n"
          "  float sscale = (kind > 1.5 && kind < 2.5) ? 0.42 : ((kind > 0.5 && kind < 1.5) ? 0.58 : 1.00);\n"
@@ -1838,21 +1849,18 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     GLSL(vec4 world_pos = m_model * a_pos;)
     if (warp_world) {
       GLSL(float liq_wave_w = clamp(length(a_norm) - 1.0, 0.0, 1.0);
-           if (liq_wave_w > 0.001 && u_liquid_view_right.w > 0.001) {
+           if (liq_wave_w > 0.001 && (u_liquid_view_right.w > 0.001 || bank_info.y > 0.5)) {
              float lk = u_liquid_flags.w;
-             float lh_scale = (lk > 1.5 && lk < 2.5) ? 0.75 : ((lk > 0.5 && lk < 1.5) ? 0.60 : 1.0);
-             float h_disp = eval_liquid_wave_height(world_pos.xyz, u_liquid_wave.x,
-                                                    u_liquid_wave.z, u_liquid_wave.w, lk) *
-                            u_liquid_view_right.w * lh_scale;
-             if (u_ripple_pos[0].w > 0.001) {
-               vec2 ruv = (world_pos.xy - u_ripple_pos[0].xy) * u_ripple_pos[0].z;
-               if (ruv.x > 0.01 && ruv.x < 0.99 && ruv.y > 0.01 && ruv.y < 0.99) {
-                 float rfade = smoothstep(0.0, 0.08, min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
-                 float rh = (textureLod(u_liquid_ripple, ruv, 0.0).b * 2.0 - 1.0) * 3.0 * u_ripple_pos[0].w * rfade;
-                 h_disp += rh;
-               }
+             if (lk > 4.5) {
+               world_pos.xy += liq_sheet(world_pos.xyz).xy * liq_wave_w;
+             } else {
+               float lh_scale = (lk > 1.5 && lk < 2.5) ? 0.70 : ((lk > 0.5 && lk < 1.5) ? 0.60 : 1.0);
+               float h_disp = eval_liquid_wave_height(world_pos.xyz, u_liquid_wave.x,
+                                                      u_liquid_wave.z, u_liquid_wave.w, lk) *
+                              u_liquid_view_right.w * lh_scale;
+               h_disp += 3.0 * liq_ripple(world_pos.xyz, a_norm).z;
+               world_pos.z += h_disp * liq_wave_w;
              }
-             world_pos.z += h_disp * liq_wave_w;
            })
     }
     GLSL(v_world_pos = world_pos.xyz;)
@@ -2132,7 +2140,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "        vec2 n1 = texture(u_liquid_atlas, vec3(t_uv1, 0.0)).rg * 2.0 - 1.0;\n"
          "        vec2 n2 = texture(u_liquid_atlas, vec3(t_uv2, 2.0)).ba * 2.0 - 1.0;\n"
          "        vec2 wave = n1 * 0.65 + n2 * 0.45;\n"
-         "        float step_w = local_d * (dt / 108.0);\n"
+         "        float step_w = local_d * (dt / 108.0) * (0.75 + 0.52 * sin(rise1 * 0.64 + dot(p.xy, vec2(0.037, 0.024))));\n"
          "        accum_disp += wave * (step_w * clamp(150.0 / max(t, 45.0), 0.38, 1.65));\n"
          "        accum_dens += step_w;\n"
          "        float low_heat = clamp(1.0 - h / 78.0, 0.0, 1.0);\n"
@@ -2193,68 +2201,21 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     if (gl_config.ver_es)
       GLSL(layout(location = 0))
     GLSL(out vec4 o_color;)
-    GLSF("vec3 sample_domain_caustics(vec3 wp, vec3 N, vec3 L, float t, float kind) {\n"
-         "  vec3 ref_a = (abs(L.z) < 0.95) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
-         "  vec3 cx = normalize(cross(ref_a, L));\n"
-         "  vec3 cy = cross(L, cx);\n"
-         "  vec2 uv = vec2(dot(wp, cx), dot(wp, cy)) * 0.0085;\n"
-         "  vec2 dw1 = texture(u_liquid_atlas, vec3(uv * 0.65 + vec2(t * 0.032, -t * 0.024), 2.0)).ba * 2.0 - 1.0;\n"
-         "  vec2 dw2 = texture(u_liquid_atlas, vec3(uv * 1.15 + vec2(-t * 0.028, t * 0.036), 2.0)).ba * 2.0 - 1.0;\n"
-         "  vec2 u1 = uv + dw1 * 0.075 + vec2(t * 0.045, t * 0.026);\n"
-         "  vec2 u2 = mat2(0.83147, 0.55557, -0.55557, 0.83147) * (uv * 1.38) + dw2 * 0.065 + vec2(-t * 0.038, t * 0.042);\n"
-         "  float cr = texture(u_liquid_atlas, vec3(u1 + vec2(0.006, 0.0), 2.0)).r +\n"
-         "             texture(u_liquid_atlas, vec3(u2 - vec2(0.005, 0.0), 2.0)).r;\n"
-         "  float cg = texture(u_liquid_atlas, vec3(u1, 2.0)).r +\n"
-         "             texture(u_liquid_atlas, vec3(u2, 2.0)).r;\n"
-         "  float cb = texture(u_liquid_atlas, vec3(u1 - vec2(0.006, 0.0), 2.0)).r +\n"
-         "             texture(u_liquid_atlas, vec3(u2 + vec2(0.005, 0.0), 2.0)).r;\n"
-         "  vec3 c = pow(clamp(vec3(cr, cg, cb) * 0.62, 0.0, 1.5), vec3(1.45));\n"
-         "  vec3 tint = (kind > 2.5) ? vec3(0.65, 0.14, 0.12)\n"
-         "            : ((kind > 0.5) ? vec3(0.42, 1.0, 0.25) : vec3(0.76, 0.94, 1.0));\n"
-         "  return c * tint;\n"
-         "}\n"
-         "void main() {\n"
-         "  vec2 uv = clamp(v_tc, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
-         "  float raw_d = texture(u_liquid_depth, uv).r;\n"
-         "  if (raw_d >= 0.99995) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-         "  vec4 clip = vec4(v_tc * 2.0 - 1.0, raw_d * 2.0 - 1.0, 1.0);\n"
-         "  vec4 w4 = m_inv_view_proj * clip;\n"
-         "  if (abs(w4.w) < 1e-6) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-         "  vec3 wp = w4.xyz / w4.w;\n"
-         "  vec3 dpx = dFdx(wp);\n"
-         "  vec3 dpy = dFdy(wp);\n"
-         "  vec3 cr = cross(dpx, dpy);\n"
-         "  float cl2 = dot(cr, cr);\n"
-         "  vec3 N = (cl2 > 1e-10) ? (cr * inversesqrt(cl2)) : vec3(0.0, 0.0, 1.0);\n"
-         "  if (dot(N, u_vieworg.xyz - wp) < 0.0) N = -N;\n"
-         "  int cnt = int(u_liquid_vol_info.x + 0.5);\n"
-         "  float best_depth = -1.0;\n"
-         "  float best_kind = 0.0;\n"
-         "  for (int i = 0; i < 8; ++i) {\n"
-         "    if (i >= cnt) break;\n"
-         "    vec3 vmin = u_liquid_vol_min[i].xyz;\n"
-         "    vec3 vmax = u_liquid_vol_max[i].xyz;\n"
-         "    if (wp.x >= vmin.x - 1.0 && wp.x <= vmax.x + 1.0 &&\n"
-         "        wp.y >= vmin.y - 1.0 && wp.y <= vmax.y + 1.0 &&\n"
-         "        wp.z >= vmin.z && wp.z < vmax.z - 0.5) {\n"
-         "      float db = vmax.z - wp.z;\n"
-         "      if (best_depth < 0.0 || db < best_depth) {\n"
-         "        best_depth = db;\n"
-         "        best_kind = u_liquid_vol_max[i].w;\n"
-         "      }\n"
-         "    }\n"
-         "  }\n"
-         "  if (best_depth < 0.0) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-         "  vec3 L = (u_r11_sun_color.a > 0.001) ? normalize(-u_r11_sun_dir.xyz) : normalize(vec3(0.22, 0.18, 0.96));\n"
-         "  float ndl = pow(max(dot(N, L), 0.0), 0.85);\n"
-         "  float surf_fade = smoothstep(0.0, 6.0, best_depth);\n"
-         "  float deep_atten = exp(-best_depth * 0.0075);\n"
-         "  float cam_d = length(u_vieworg.xyz - wp);\n"
-         "  float dist_fade = 1.0 - smoothstep(420.0, 1180.0, cam_d);\n"
-         "  float w = ndl * surf_fade * deep_atten * dist_fade * u_liquid_vol_info.y;\n"
-         "  vec3 caus = (w > 0.002) ? sample_domain_caustics(wp, N, L, u_time, best_kind) * (w * 0.82) : vec3(0.0);\n"
-         "  o_color = vec4(caus, 1.0);\n"
-         "}\n");
+    GLSF("#define MEDIUM_Y 1.0\n"
+         "#define MEDIUM_TIME u_time\n"
+         "#define MEDIUM_EYE u_vieworg.xyz\n"
+         "#define liquid_bounds u_liquid_bounds\n"
+         "#define liquid_inv_view_proj m_inv_view_proj\n"
+         "#define liquid_vol_info u_liquid_vol_info\n"
+         "#define liquid_vol_min u_liquid_vol_min\n"
+         "#define liquid_vol_max u_liquid_vol_max\n"
+         "#define liquid_atlas_sampler u_liquid_atlas\n"
+         "#define liquid_depth_sampler u_liquid_depth\n"
+         "#define r11_sun_color u_r11_sun_color\n"
+         "#define r11_sun_dir u_r11_sun_dir\n"
+         "#define in_uv v_tc\n"
+         "#define out_color o_color\n");
+    SZ_Write(buf, gl_liquid_medium, gl_liquid_medium_size);
     return;
   }
 
@@ -2715,158 +2676,31 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   }
 
   if (warp_world_fs) {
-    GLSF("float liq_sg_fresnel(float f0, float ndv) {\n"
-         "  return f0 + (1.0 - f0) * exp2((-5.55473 * ndv - 6.98316) * ndv);\n"
-         "}\n"
-         "float liq_env_fresnel(float f0, float rough, float ndv) {\n"
-         "  float fmax = max(1.0 - rough, f0);\n"
-         "  return f0 + (fmax - f0) * exp2((-5.55473 * ndv - 6.98316) * ndv);\n"
-         "}\n"
-         "float liq_ggx_spec(vec3 N, vec3 V, vec3 L, float rough, float f0) {\n"
-         "  float ndl = max(dot(N, L), 0.0);\n"
-         "  if (ndl <= 0.0001) return 0.0;\n"
-         "  float ndv = max(dot(N, V), 0.001);\n"
-         "  vec3 H = normalize(V + L);\n"
-         "  float ndh = max(dot(N, H), 0.0);\n"
-         "  float vdh = max(dot(V, H), 0.0);\n"
-         "  float a = max(rough * rough, 0.0016);\n"
-         "  float a2 = a * a;\n"
-         "  float denom = (ndh * ndh) * (a2 - 1.0) + 1.0;\n"
-         "  float D = a2 / max(3.14159265 * denom * denom, 1e-6);\n"
-         "  float D4 = min(D * 0.25, 32.0);\n"
-         "  float k = a * 0.5;\n"
-         "  float gv = ndv * (1.0 - k) + k;\n"
-         "  float gl = ndl * (1.0 - k) + k;\n"
-         "  float V_vis = 1.0 / max(gv * gl, 1e-4);\n"
-         "  float F = liq_sg_fresnel(f0, vdh);\n"
-         "  return D4 * V_vis * F * ndl;\n"
-         "}\n");
-    if (qglTexImage3D) {
-      GLSF("void liq_eval_wave_octaves(vec2 uv0, float t, float speed, float qual,\n"
-           "                           int kind, out vec2 n_xy, out float h_val) {\n"
-           "  const mat2 R33 = mat2(0.83147, 0.55557, -0.55557, 0.83147);\n"
-           "  float kfreq = (kind == 2) ? 0.78 : ((kind == 1) ? 0.74 : 1.0);\n"
-           "  float kspd  = (kind == 2) ? 0.35 : ((kind == 1) ? 0.52 : 1.0);\n"
-           "  vec2 u = uv0 * kfreq;\n"
-           "  float ts = t * speed * kspd;\n"
-           "  vec4 s0 = texture(u_liquid_atlas, vec3(u * 1.00 + vec2( ts * 0.042,  ts * 0.028), 0.0));\n"
-           "  vec2 n0 = s0.xy * 2.0 - 1.0;\n"
-           "  vec2 u1 = R33 * u;\n"
-           "  vec4 s1 = texture(u_liquid_atlas, vec3(u1 * 1.72 + vec2(-ts * 0.056,  ts * 0.044), 0.0));\n"
-           "  vec2 n1 = transpose(R33) * (s1.xy * 2.0 - 1.0);\n"
-           "  vec2 acc_n = n0 * 0.48 + n1 * 0.34;\n"
-           "  float acc_h = s0.a * 0.55 + s1.a * 0.45;\n"
-           "  if (qual >= 1.5) {\n"
-           "    vec2 u2 = R33 * u1;\n"
-           "    mat2 R67 = R33 * R33;\n"
-           "    vec4 s2 = texture(u_liquid_atlas, vec3(u2 * 3.05 + vec2( ts * 0.078, -ts * 0.062), 0.0));\n"
-           "    vec2 n2 = transpose(R67) * (s2.xy * 2.0 - 1.0);\n"
-           "    vec2 u3 = R33 * u2;\n"
-           "    mat2 R101 = R67 * R33;\n"
-           "    vec4 s3 = texture(u_liquid_atlas, vec3(u3 * 5.40 + vec2(-ts * 0.095, -ts * 0.084), 0.0));\n"
-           "    vec2 n3 = transpose(R101) * (s3.xy * 2.0 - 1.0);\n"
-           "    acc_n = n0 * 0.40 + n1 * 0.28 + n2 * 0.20 + n3 * 0.12;\n"
-           "    acc_h = s0.a * 0.42 + s1.a * 0.30 + s2.a * 0.18 + s3.a * 0.10;\n"
-           "  }\n"
-           "  n_xy = acc_n;\n"
-           "  h_val = acc_h * 2.0 - 1.0;\n"
-           "}\n"
-           "vec4 liq_sample_foam(vec2 uv, float t, bool four_cell) {\n"
-           "  vec4 f0 = texture(u_liquid_atlas, vec3(uv * 1.0 + vec2(t * 0.024, -t * 0.018), 1.0));\n"
-           "  vec4 f1 = texture(u_liquid_atlas, vec3(uv * 1.65 + vec2(-t * 0.031, t * 0.022), 1.0));\n"
-           "  if (!four_cell) {\n"
-           "    return vec4(mix(f0.r, f1.r, 0.45), mix(f0.g, f1.g, 0.5), mix(f0.ba, f1.ba, 0.45));\n"
-           "  }\n"
-           "  float ph0 = fract(t * 0.24);\n"
-           "  float ph1 = fract(t * 0.24 + 0.5);\n"
-           "  float bw = abs(2.0 * ph0 - 1.0);\n"
-           "  vec2 d0 = (f0.ba * 2.0 - 1.0) * (ph0 - 0.5) * 0.22;\n"
-           "  vec2 d1 = (f1.ba * 2.0 - 1.0) * (ph1 - 0.5) * 0.22;\n"
-           "  vec4 c0 = texture(u_liquid_atlas, vec3(uv * 1.15 + d0 + vec2(t * 0.018, 0.0), 1.0));\n"
-           "  vec4 c1 = texture(u_liquid_atlas, vec3(uv * 1.15 + d1 + vec2(-t * 0.014, t * 0.016), 1.0));\n"
-           "  vec4 c2 = texture(u_liquid_atlas, vec3(uv * 2.15 - d0, 1.0));\n"
-           "  vec4 c3 = texture(u_liquid_atlas, vec3(uv * 2.15 - d1, 1.0));\n"
-           "  vec4 a = mix(c0, c1, bw);\n"
-           "  vec4 b = mix(c2, c3, bw);\n"
-           "  return mix(a, b, 0.36);\n"
-           "}\n");
-    } else {
-      GLSF("void liq_eval_wave_octaves(vec2 uv0, float t, float speed, float qual,\n"
-           "                           int kind, out vec2 n_xy, out float h_val) {\n"
-           "  float ts = t * speed;\n"
-           "  n_xy = vec2(sin(uv0.x * 12.0 + ts), cos(uv0.y * 12.0 - ts)) * 0.35;\n"
-           "  h_val = sin(uv0.x * 8.0 + uv0.y * 7.0 + ts) * 0.5;\n"
-           "}\n"
-           "vec4 liq_sample_foam(vec2 uv, float t, bool four_cell) {\n"
-           "  return vec4(0.5, 0.5, 0.5, 0.5);\n"
-           "}\n");
-    }
-    if (bits & GLS_REFRACT_ENABLE) {
-      GLSF("vec2 liquid_valid_refract_uv(vec2 base_uv, vec2 ofs, float water_d, float base_thick,\n"
-           "                             float z_near, float z_far, out float sample_thick) {\n"
-           "  vec2 uv = clamp(base_uv + ofs, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
-           "  sample_thick = base_thick;\n"
-           "  if (u_liquid_flags.x > 0.5) {\n"
-           "    vec2 px = u_ripple_params[1].xy * 1.5;\n"
-           "    float d0 = linearize_depth(z_near, z_far, texture(u_liquid_depth, uv).r) * z_far;\n"
-           "    float d1 = linearize_depth(z_near, z_far, texture(u_liquid_depth, clamp(uv + vec2( px.x,  px.y), u_liquid_bounds.xy, u_liquid_bounds.zw)).r) * z_far;\n"
-           "    float d2 = linearize_depth(z_near, z_far, texture(u_liquid_depth, clamp(uv + vec2(-px.x,  px.y), u_liquid_bounds.xy, u_liquid_bounds.zw)).r) * z_far;\n"
-           "    float d3 = linearize_depth(z_near, z_far, texture(u_liquid_depth, clamp(uv + vec2( px.x, -px.y), u_liquid_bounds.xy, u_liquid_bounds.zw)).r) * z_far;\n"
-           "    float d4 = linearize_depth(z_near, z_far, texture(u_liquid_depth, clamp(uv + vec2(-px.x, -px.y), u_liquid_bounds.xy, u_liquid_bounds.zw)).r) * z_far;\n"
-           "    float min_sd = min(d0, min(min(d1, d2), min(d3, d4)));\n"
-           "    if (min_sd < water_d - 1.5) {\n"
-           "      return base_uv;\n"
-           "    }\n"
-           "    float cand_thick = max(d0 - water_d, 0.0);\n"
-           "    if (abs(cand_thick - base_thick) > 220.0 && base_thick < 160.0) {\n"
-           "      return base_uv;\n"
-           "    }\n"
-           "    sample_thick = cand_thick;\n"
-           "  }\n"
-           "  return uv;\n"
-           "}\n"
-           "vec3 liq_eval_ssr(vec3 wp, vec3 R, float rough, float z_near, float z_far, out float ssr_conf) {\n"
-           "  ssr_conf = 0.0;\n"
-           "  float r_fade = clamp(-6.6667 * rough + 2.6667, 0.0, 1.0);\n"
-           "  if (r_fade <= 0.01 || u_liquid_flags.x < 0.5) return vec3(0.0);\n"
-           "  float step_len = 16.0;\n"
-           "  float prev_t = 4.0;\n"
-           "  for (int si = 1; si <= 16; ++si) {\n"
-           "    float cur_t = prev_t + step_len;\n"
-           "    vec3 sp = wp + R * cur_t;\n"
-           "    vec4 sc = m_view_proj * vec4(sp, 1.0);\n"
-           "    if (sc.w <= z_near) break;\n"
-           "    vec2 suv = (sc.xy / sc.w) * 0.5 + 0.5;\n"
-           "    if (suv.x < u_liquid_bounds.x || suv.x > u_liquid_bounds.z ||\n"
-           "        suv.y < u_liquid_bounds.y || suv.y > u_liquid_bounds.w) break;\n"
-           "    float ray_d = linearize_depth(z_near, z_far, clamp(sc.z / sc.w * 0.5 + 0.5, 0.0, 1.0)) * z_far;\n"
-           "    float scene_d = linearize_depth(z_near, z_far, texture(u_liquid_depth, suv).r) * z_far;\n"
-           "    float dz = ray_d - scene_d;\n"
-           "    if (dz > 0.5 && dz < max(step_len * 2.4, 28.0)) {\n"
-           "      float lo = prev_t, hi = cur_t;\n"
-           "      vec2 hit_uv = suv;\n"
-           "      for (int bi = 0; bi < 3; ++bi) {\n"
-           "        float mid = 0.5 * (lo + hi);\n"
-           "        vec4 mc = m_view_proj * vec4(wp + R * mid, 1.0);\n"
-           "        vec2 muv = clamp((mc.xy / max(mc.w, 1e-4)) * 0.5 + 0.5, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
-           "        float md = linearize_depth(z_near, z_far, clamp(mc.z / max(mc.w, 1e-4) * 0.5 + 0.5, 0.0, 1.0)) * z_far;\n"
-           "        float ms = linearize_depth(z_near, z_far, texture(u_liquid_depth, muv).r) * z_far;\n"
-           "        if (md > ms) { hi = mid; hit_uv = muv; } else { lo = mid; }\n"
-           "      }\n"
-           "      vec2 edge = min(hit_uv - u_liquid_bounds.xy, u_liquid_bounds.zw - hit_uv) /\n"
-           "                  max(u_liquid_bounds.zw - u_liquid_bounds.xy, vec2(1e-4));\n"
-           "      float ef = smoothstep(0.0, 0.12, min(edge.x, edge.y));\n"
-           "      float dist_f = 1.0 - smoothstep(260.0, 560.0, hi);\n"
-           "      float lod = clamp(rough * 3.5 + hi * 0.0018, 0.0, u_liquid_view_up.w);\n"
-           "      ssr_conf = ef * dist_f * r_fade;\n"
-           "      return textureLod(u_refract, hit_uv, lod).rgb;\n"
-           "    }\n"
-           "    prev_t = cur_t;\n"
-           "    step_len *= 1.18;\n"
-           "  }\n"
-           "  return vec3(0.0);\n"
-           "}\n");
-    }
+    // Map the shared liquid shader onto the existing GL uniform block.
+    GLSF("#define LIQ_SCREEN_Y 1.0\n"
+         "#define LIQ_BASE(uv) texture(u_texture, uv)\n"
+         "#define LIQ_EYE u_vieworg.xyz\n"
+         "#define liquid_wave u_liquid_wave\n"
+         "#define liquid_flags u_liquid_flags\n"
+         "#define liquid_surface u_liquid_surface\n"
+         "#define liquid_optics u_liquid_optics\n"
+         "#define liquid_bounds u_liquid_bounds\n"
+         "#define liquid_view_proj m_view_proj\n"
+         "#define liquid_view_right u_liquid_view_right\n"
+         "#define liquid_view_up u_liquid_view_up\n"
+         "#define liquid_ripple_sampler u_liquid_ripple\n"
+         "#define ripple_pos u_ripple_pos\n"
+         "#define ripple_params u_ripple_params\n"
+         "#define r11_sun_dir u_r11_sun_dir\n"
+         "#define r11_sun_color u_r11_sun_color\n");
+    if (qglTexImage3D)
+      GLSF("#define LIQ_ATLAS\n#define liquid_atlas_sampler u_liquid_atlas\n");
+    if (bits & GLS_REFRACT_ENABLE)
+      GLSF("#define LIQ_REFRACT\n#define liquid_depth_sampler u_liquid_depth\n#define refract_sampler u_refract\n");
+    if (bits & GLS_REFLECT_ENABLE)
+      GLSF("#define LIQ_PLANAR\n#define reflect_sampler u_reflect\n");
+    SZ_Write(buf, gl_liquid_ripples, gl_liquid_ripples_size);
+    SZ_Write(buf, gl_liquid_surface, gl_liquid_surface_size);
   }
 
   if (retro_3d_tex) {
@@ -3882,6 +3716,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         GLSL(vec3 liq_ng = (dot(v_norm, v_norm) > 1e-6) ? normalize(v_norm) : vec3(0.0, 0.0, 1.0);
              int liq_kind = int(u_liquid_flags.w + 0.5);
              float liq_qual = u_liquid_optics.w;
+             bool liq_fall = liq_kind == 5 && liq_qual >= 1.5;
+             if (liq_kind == 5) liq_kind = 0;
              vec3 liq_wp = v_world_pos;
              vec3 liq_flow_dir = (abs(liq_ng.z) < 0.5) ? vec3(0.0, 0.0, -1.0) : vec3(1.0, 0.0, 0.0);
              bool liq_is_flowing = false;)
@@ -3913,32 +3749,23 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
              vec2 liq_uv = liq_uv_world * (u_liquid_wave.z * 0.145);
              vec2 liq_n_xy = vec2(0.0);
              float liq_wave_h = 0.0;
-             vec2 liq_rip_xy = vec2(0.0);
-             float liq_rip_h = 0.0;
+             vec4 liq_rip = vec4(0.0);
              if (liq_qual > 0.5) {
                liq_eval_wave_octaves(liq_uv, u_liquid_wave.x, u_liquid_wave.w, liq_qual,
                                      liq_kind, liq_n_xy, liq_wave_h);
-               if (u_ripple_pos[0].w > 0.001) {
-                 vec2 ruv = (v_world_pos.xy - u_ripple_pos[0].xy) * u_ripple_pos[0].z;
-                 if (ruv.x > 0.01 && ruv.x < 0.99 && ruv.y > 0.01 && ruv.y < 0.99) {
-                   float rfade = smoothstep(0.0, 0.08, min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
-                   vec4 rd = texture(u_liquid_ripple, ruv);
-                   liq_rip_xy = (rd.rg * 2.0 - 1.0) * (1.85 * u_ripple_pos[0].w * rfade);
-                   liq_rip_h = (rd.b * 2.0 - 1.0) * u_ripple_pos[0].w * rfade;
-                   liq_n_xy += liq_rip_xy;
-                 }
-               }
+               liq_rip = liq_ripple(v_world_pos, liq_ng);
+               if (liq_fall)
+                   liq_fall_normal(v_world_pos, normalize(cross(vec3(0.0, 0.0, 1.0), liq_ng)), liq_n_xy, liq_wave_h);
+               liq_n_xy += liq_rip.xy;
+               tc += liq_rip.xy * 0.025;
              }
              vec3 liq_V_pre = normalize(u_vieworg.xyz - v_world_pos);
              float liq_cam_dist = length(u_vieworg.xyz - v_world_pos);
-             float liq_dist_fade = mix(1.0, 0.22, smoothstep(140.0, 900.0, liq_cam_dist));
-             float liq_graze_lift = mix(1.0, 1.38, pow(1.0 - clamp(abs(dot(liq_ng, liq_V_pre)), 0.0, 1.0), 2.0));
-             float liq_namp = ((liq_kind == 2) ? 0.46 : ((liq_kind == 1) ? 0.42 : 0.58)) * liq_dist_fade * liq_graze_lift;
+             float liq_dist_fade = mix(1.0, 0.32, smoothstep(170.0, 1050.0, liq_cam_dist));
+             float liq_graze_fade = mix(1.0, 0.78, pow(1.0 - clamp(abs(dot(liq_ng, liq_V_pre)), 0.0, 1.0), 2.0));
+             float liq_namp = ((liq_kind == 2) ? 0.46 : ((liq_kind == 1) ? 0.52 : 0.86)) * liq_dist_fade * liq_graze_fade;
              vec3 liq_wave_grad = (liq_T * liq_n_xy.x + liq_B * liq_n_xy.y);
-             vec3 liq_N = (liq_qual > 0.5) ? normalize(liq_ng + liq_wave_grad * liq_namp) : liq_ng;
-             if (liq_qual > 0.5) {
-               tc += liq_rip_xy * 0.025;
-             })
+             vec3 liq_N = (liq_qual > 0.5) ? normalize(liq_ng + liq_wave_grad * liq_namp) : liq_ng;)
       }
     }
 
@@ -4674,9 +4501,17 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          float liq_planar_w = 0.0;
          vec3 liq_planar_col = vec3(0.0);
          vec3 liq_bloom_emit = vec3(0.0);
-         float liq_rough = (liq_kind == 1) ? 0.16 : ((liq_kind == 3) ? 0.06 : ((liq_kind == 4) ? 0.04 : 0.055));
+         float liq_exposed = liq_exposure(liq_surf_col, liq_is_lin, liq_is_flowing);
+         if (liq_kind == 0 && liq_qual >= 1.5) {
+           liq_N = normalize(mix(liq_ng, liq_N, mix(0.56, 1.04, liq_exposed)));
+           liq_Nf = dot(liq_N, liq_V) >= 0.0 ? liq_N : -liq_N;
+           liq_ndv = clamp(dot(liq_Nf, liq_V), 0.001, 1.0);
+         }
+         float liq_rough = liq_roughness(liq_kind, liq_N);
+        if (liq_kind == 0 && liq_qual >= 1.5)
+            liq_rough = max(liq_rough, mix(0.11, 0.068, liq_exposed));
          float liq_f0 = (liq_kind == 1) ? 0.032 : ((liq_kind == 3) ? 0.026 : ((liq_kind == 2) ? 0.04 : 0.02));
-         float liq_fresnel = (liq_qual > 0.5) ? liq_env_fresnel(liq_f0, liq_rough, liq_ndv) : 0.0;
+         float liq_fresnel = (liq_qual > 0.5) ? liq_env_fresnel(liq_f0, liq_rough, liq_ndv) * u_ripple_params[0].w : 0.0;
          float liq_lava_crust = 0.0;
          vec3 liq_lava_color = diffuse.rgb;
          if (liq_qual > 0.5) {
@@ -4704,61 +4539,11 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
            /* 2. Lava dual-phase Vlachos flow mapping + volcanic basalt crust PBR vs molten fissures */
            if (liq_kind == 2) {
-             vec2 luv = liq_uv_world * (1.0 / 96.0);
-             vec2 fdir2 = vec2(dot(liq_flow_dir, liq_T), dot(liq_flow_dir, liq_B));
-             if (!liq_is_flowing) fdir2 = vec2(0.35, 0.20);
-             float flow_t = u_liquid_wave.x * 0.20 * max(u_liquid_wave.w, 0.25);
-             vec4 lava_c;
-             vec3 base_lava = diffuse.rgb;
-             if (liq_qual >= 1.5) {
-               float p0 = fract(flow_t);
-               float p1 = fract(flow_t + 0.5);
-               float bw = abs(2.0 * p0 - 1.0);)
-    if (qglTexImage3D) {
-      GLSL(    vec4 c_flow = texture(u_liquid_atlas, vec3(luv * 0.5 + vec2(flow_t * 0.05, -flow_t * 0.04), 3.0));
-               vec2 curl_f = (c_flow.rg * 2.0 - 1.0) * 0.45 + fdir2 * 0.55;
-               vec2 uv_a = tc_base - curl_f * ((p0 - 0.5) * 0.24);
-               vec2 uv_b = tc_base - curl_f * ((p1 - 0.5) * 0.24);
-               base_lava = mix(texture(u_texture, uv_a).rgb, texture(u_texture, uv_b).rgb, bw);
-               vec4 ca = texture(u_liquid_atlas, vec3(luv - curl_f * ((p0 - 0.5) * 0.32), 3.0));
-               vec4 cb = texture(u_liquid_atlas, vec3(luv - curl_f * ((p1 - 0.5) * 0.32), 3.0));
-               lava_c = mix(ca, cb, bw);)
-    } else {
-      GLSL(    lava_c = vec4(0.5, 0.5, 0.55, 0.5);)
-    }
-    GLSL(    } else {)
-    if (qglTexImage3D) {
-      GLSL(    lava_c = texture(u_liquid_atlas, vec3(luv + fdir2 * (flow_t * 0.25), 3.0));)
-    } else {
-      GLSL(    lava_c = vec4(0.5, 0.5, 0.55, 0.5);)
-    }
-    GLSL(    }
-             vec2 crust_nxy = (lava_c.rg * 2.0 - 1.0) * 0.62;
-             liq_N = normalize(liq_ng + (liq_T * crust_nxy.x + liq_B * crust_nxy.y) + liq_wave_grad * 0.16);
-             liq_Nf = (dot(liq_N, liq_V) >= 0.0) ? liq_N : -liq_N;
-             liq_ndv = clamp(dot(liq_Nf, liq_V), 0.001, 1.0);
-             vec3 base_srgb = liq_is_lin ? pbr_lin_to_srgb(max(base_lava, vec3(0.0))) : clamp(base_lava, vec3(0.0), vec3(1.0));
-             float tex_heat = clamp(dot(base_srgb, vec3(0.64, 0.28, 0.08)) * 1.20, 0.0, 1.0);
-             float plate_mask = lava_c.b;
-             float heat_noise = lava_c.a;
-             float pulse = 0.5 + 0.5 * sin(u_liquid_wave.x * 1.15 + heat_noise * 6.2831853 + liq_wave_h * 2.0);
-             float fissure = clamp(tex_heat * 1.04 + (1.0 - plate_mask) * 0.28 + (pulse - 0.5) * 0.16 + liq_wave_h * 0.08 - 0.22, 0.0, 1.0);
-             float molten = smoothstep(0.10, 0.82, fissure);
-             float hot_vein = smoothstep(0.60, 0.96, fissure) * (0.50 + 0.50 * (1.0 - plate_mask));
-             liq_lava_crust = 1.0 - molten;
-             vec3 warm_env = liq_env_col * vec3(1.0, 0.45, 0.20);
-             vec3 basalt_albedo = base_lava * (liq_is_lin ? vec3(0.14, 0.042, 0.014) : vec3(0.20, 0.085, 0.042))
-                                + (liq_is_lin ? vec3(0.010, 0.0018, 0.0005) : vec3(0.055, 0.014, 0.006));
-             float crust_fres = liq_env_fresnel(0.035, 0.78, liq_ndv);
-             vec3 crust_col = basalt_albedo * (0.55 + 0.45 * max(liq_Nf.z, 0.0)) + warm_env * (crust_fres * 0.10);
-             vec3 deep_magma = liq_is_lin ? vec3(0.76, 0.052, 0.003) : vec3(0.86, 0.18, 0.024);
-             vec3 bright_magma = liq_is_lin ? vec3(1.70, 0.28, 0.015) : vec3(1.20, 0.46, 0.068);
-             vec3 vein_core = liq_is_lin ? vec3(2.20, 0.50, 0.038) : vec3(1.40, 0.65, 0.13);
-             vec3 base_tint = mix(vec3(1.0), clamp(base_lava * (liq_is_lin ? 1.90 : 1.38), vec3(0.42, 0.10, 0.025), vec3(1.48, 1.15, 0.88)), 0.62);
-             vec3 molten_col = mix(deep_magma, bright_magma, pow(molten, 1.30)) * base_tint + vein_core * (hot_vein * 0.45);
-             liq_lava_color = mix(crust_col, molten_col, molten);
-             liq_bloom_emit = molten_col * (smoothstep(0.48, 0.95, molten) * 0.50 + hot_vein * 0.34);
-             liq_rough = mix(0.32, 0.82, liq_lava_crust);
+             vec2 flow = liq_is_flowing ? vec2(dot(liq_flow_dir, liq_T), dot(liq_flow_dir, liq_B))
+                                       : vec2(0.35, 0.20);
+             liq_lava_color = liq_lava(liq_uv_world, tc_base, flow, liq_wave_h, liq_surf_col,
+                 liq_V, liq_ng, liq_T, liq_B, liq_wave_grad, liq_env_col, liq_is_lin,
+                 liq_Nf, liq_lava_crust, liq_bloom_emit);
            }
 
            /* 3. Direct GGX microfacet specular (Medium+): sun (shadowed via CSM) + dynamic lights */
@@ -4775,10 +4560,6 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(      float sun_sp = liq_ggx_spec(liq_Nf, liq_V, sun_L, ggx_rough, liq_f0);
                vec3 sun_rad = u_r11_sun_color.rgb * clamp(u_r11_sun_color.a, 0.25, 3.0);
                liq_surf_add += sun_rad * (sun_sp * sun_vis);
-             } else if (!liq_exit_to_air && liq_kind != 2) {
-               vec3 key_L = normalize(vec3(0.18, 0.14, 0.97));
-               float key_sp = liq_ggx_spec(liq_Nf, liq_V, key_L, max(liq_rough, 0.065), liq_f0);
-               liq_surf_add += (liq_surf_col * 0.85 + liq_env_col * 0.35) * (key_sp * 0.42);
              }
            })
     if (bits & GLS_DYNAMIC_LIGHTS) {
@@ -4954,12 +4735,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         if (warp_world_fs) {
           GLSL(if (!liq_exit_to_air && liq_kind != 2 && liq_ng.z > 0.75 &&
                    abs(v_world_pos.z - u_fx_params.w) < 8.0) {
-                 ripple = vec2(dot(liq_wave_grad, u_liquid_view_right.xyz),
-                               dot(liq_wave_grad, u_liquid_view_up.xyz)) * (0.028 * liq_dist_fade);
-                 ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
-                 vec2 edge_p = min(ruv, vec2(1.0) - ruv);
-                 liq_planar_col = texture(u_reflect, ruv).rgb;
-                 liq_planar_w = smoothstep(0.004, 0.05, min(edge_p.x, edge_p.y)) * clamp(u_fx_params.y, 0.0, 1.0) * ((liq_kind == 1) ? 0.28 : 1.0);
+                 vec4 planar = liq_planar(ruv, liq_V, liq_ng, liq_Nf, u_fx_params.y, liq_kind);
+                 liq_planar_col = planar.rgb;
+                 liq_planar_w = planar.a;
                })
         } else {
           GLSL(ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
@@ -5063,239 +4841,45 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
     GLSL(})
   }
-if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
-  GLSL(if (u_liquid_wave.y > 0.0 && liq_qual > 0.5) {
-    vec2 base_tc = clamp(gl_FragCoord.xy * u_crt_texel.xy,
-                         u_liquid_bounds.xy, u_liquid_bounds.zw);
-    float z_near = max(u_ripple_params[0].x, 0.5);
-    float z_far = max(u_liquid_flags.z, z_near + 16.0);
-    float water_d = linearize_depth(z_near, z_far, gl_FragCoord.z) * z_far;
-    float base_thick = 64.0;
-    float soft_z = 1.0;
-    if (u_liquid_flags.x > 0.5) {
-      float base_sd = linearize_depth(z_near, z_far, texture(u_liquid_depth, base_tc).r) * z_far;
-      base_thick = max(base_sd - water_d, 0.0);
-      soft_z = smoothstep(0.0, 4.5, base_thick);
-    }
-
-    if (liq_kind == 2) {
-      /* Volcanic Lava: basalt crust vs molten fissures + QC depth-based fiery stonework shoreline glow */
-      vec3 desired = liq_lava_color + liq_surf_add;
-      if (u_liquid_flags.x > 0.5 && base_thick < 16.0) {
-        float shore_e = 1.0 - clamp(base_thick / 12.0, 0.0, 1.0);
-        float shore_glow = shore_e * shore_e;
-        vec3 edge_col = liq_is_lin ? vec3(1.35, 0.18, 0.012) : vec3(0.95, 0.28, 0.035);
-        desired += edge_col * (shore_glow * 0.65);
-        liq_bloom_emit += edge_col * (shore_glow * 0.48);
-      }
-      desired = desired * liq_fog_atten + liq_fog_inscatter;
-      diffuse = vec4(desired, 1.0);)
-  if (bits & GLS_BLOOM_GENERATE) {
-    GLSL(bloom.rgb = max(liq_bloom_emit, vec3(0.0)) * liq_fog_atten;
-         bloom.a = 1.0;)
-  }
-  GLSL(} else {
-      /* Water / Slime / Blood / Teleporter: QC optical pipeline */
-      float shallow_damp = (u_liquid_flags.x > 0.5) ? pow(clamp(base_thick / 42.0, 0.0, 1.0), 0.65) : 1.0;
-      vec3 t_right = u_liquid_view_right.xyz - liq_ng * dot(u_liquid_view_right.xyz, liq_ng);
-      vec3 t_up    = u_liquid_view_up.xyz    - liq_ng * dot(u_liquid_view_up.xyz,    liq_ng);
-      float tr_len = length(t_right);
-      float tu_len = length(t_up);
-      t_right = (tr_len > 1e-4) ? (t_right / tr_len) : u_liquid_view_right.xyz;
-      t_up    = (tu_len > 1e-4) ? (t_up    / tu_len) : u_liquid_view_up.xyz;
-      vec2 disp_view = vec2(dot(-liq_wave_grad, t_right),
-                            dot(-liq_wave_grad, t_up));
-      float clip_w = max(dot(v_world_pos - u_vieworg.xyz, u_viewdir.xyz), 1.0);
-      vec2 offset = disp_view * (u_liquid_wave.y * shallow_damp) * u_liquid_surface.zw / clip_w;
-      float ofs_len = length(offset);
-      if (ofs_len > u_liquid_optics.x && ofs_len > 1e-6) {
-        offset *= u_liquid_optics.x / ofs_len;
-      }
-
-      float refr_thick = base_thick;
-      vec2 uv_g = liquid_valid_refract_uv(base_tc, offset,
-                                          water_d, base_thick, z_near, z_far, refr_thick);
-      float blur_rate = (liq_kind == 1) ? 0.018 : ((liq_kind == 3) ? 0.022 : 0.0075);
-      float refr_lod = liq_exit_to_air
-          ? min(u_liquid_view_up.w, 0.30)
-          : ((u_liquid_flags.x > 0.5)
-              ? (clamp(refr_thick * blur_rate, 0.0, 1.0) * u_liquid_view_up.w)
-              : 0.0);
-      vec3 refr_rgb = textureLod(u_refract, uv_g, refr_lod).rgb;
-      float disp_amt = (liq_kind == 0 || liq_kind == 4) ? u_liquid_optics.y : 0.0;
-      if (disp_amt > 0.001 && liq_qual >= 1.5) {
-        float t_unused;
-        vec2 uv_r = liquid_valid_refract_uv(base_tc, offset * (1.0 - disp_amt),
-                                            water_d, base_thick, z_near, z_far, t_unused);
-        vec2 uv_b = liquid_valid_refract_uv(base_tc, offset * (1.0 + disp_amt),
-                                            water_d, base_thick, z_near, z_far, t_unused);
-        refr_rgb.r = textureLod(u_refract, uv_r, refr_lod).r;
-        refr_rgb.b = textureLod(u_refract, uv_b, refr_lod).b;
-      }
-
-      float orig_alpha = clamp(diffuse.a, 0.0, 1.0);
-      vec3 under = refr_rgb;
-      if (!liq_exit_to_air) {
-        if (u_liquid_optics.z > 0.001 && u_liquid_flags.x > 0.5 && refr_thick < z_far * 0.85) {
-          float abs_thick = min(refr_thick, 512.0);
-          vec3 sigma = (liq_kind == 1) ? vec3(0.026, 0.0075, 0.036)
-                     : ((liq_kind == 3) ? vec3(0.007, 0.048, 0.056)
-                     : ((liq_kind == 4) ? vec3(0.003, 0.002, 0.0015)
-                                        : vec3(0.0115, 0.0044, 0.0029)));
-          vec3 vol_fog = (liq_kind == 1) ? vec3(0.05, 0.30, 0.035)
-                       : ((liq_kind == 3) ? vec3(0.095, 0.008, 0.008)
-                       : ((liq_kind == 4) ? vec3(0.08, 0.05, 0.16)
-                                          : vec3(0.016, 0.062, 0.088)));
-          if (liq_is_lin) {
-            vol_fog = pow(vol_fog, vec3(2.2));
-          }
-          float fog_lit = (liq_kind == 1 || liq_kind == 4) ? 1.0 : clamp(liq_luma * 1.10, 0.08, 1.25);
-          float fog_dens = (liq_kind == 1) ? 0.0155 : ((liq_kind == 3) ? 0.0185 : 0.0058);
-          /* Step 1: Beer-Lambert spectral absorption */
-          vec3 trans = exp(-abs_thick * sigma * u_liquid_optics.z);
-          under = under * trans;
-          /* Step 2: Volume fog scaled by local room lighting (emissive for Slime/Acid) + surface atmospheric fog */
-          float fog_t = exp(-abs_thick * fog_dens * u_liquid_optics.z);
-          vec3 vol_fog_fogged = (vol_fog * fog_lit) * liq_fog_atten + liq_fog_inscatter;
-          under = mix(vol_fog_fogged, under, fog_t);
-
-          /* Slime/Acid subsurface glowing parallax caustic mud (1 layer Medium/High, 2 layers Ultra) */
-          if (liq_kind == 1 && liq_qual >= 1.5) {)
-  if (qglTexImage3D) {
-    GLSL(     vec2 v_ts = vec2(dot(liq_V, liq_T), dot(liq_V, liq_B));
-              float vz = max(abs(dot(liq_V, liq_ng)) + 0.38, 0.38);
-              vec2 p_shift = (v_ts / vz);
-              vec2 muv1 = (liq_uv_world - p_shift * 14.0) * 0.0095 + vec2(u_liquid_wave.x * 0.018, -u_liquid_wave.x * 0.013);
-              vec2 mdw = texture(u_liquid_atlas, vec3(muv1 * 0.8, 2.0)).ba * 2.0 - 1.0;
-              float mud1 = texture(u_liquid_atlas, vec3(muv1 + mdw * 0.08, 2.0)).r;
-              float mud_val = mud1;
-              if (liq_qual >= 3.5) {
-                vec2 muv2 = (liq_uv_world - p_shift * 34.0) * 0.0145 + vec2(-u_liquid_wave.x * 0.015, u_liquid_wave.x * 0.021);
-                float mud2 = texture(u_liquid_atlas, vec3(muv2 - mdw * 0.06, 2.0)).r;
-                mud_val = mud1 * 0.62 + mud2 * 0.55;
-              }
-              float mud_mask = smoothstep(2.0, 22.0, abs_thick) * (0.45 + 0.55 * (1.0 - fog_t));
-              vec3 acid_glow = (liq_is_lin ? vec3(0.14, 0.95, 0.08) : vec3(0.32, 0.98, 0.20)) * (pow(clamp(mud_val, 0.0, 1.4), 1.35) * mud_mask);
-              under += acid_glow * (0.72 * liq_fog_atten);
-              liq_bloom_emit += acid_glow * 0.42;)
-  }
-  GLSL(     }
-        }
-        /* Blend subtle base liquid tint (energy-conserving, never milky) */
-        float tint_a = (liq_kind == 1) ? clamp(orig_alpha * 0.48, 0.14, 0.52)
-                     : ((liq_kind == 3) ? clamp(orig_alpha * 0.55, 0.18, 0.58)
-                     : ((liq_kind == 4) ? clamp(orig_alpha * 0.35, 0.08, 0.40)
-                                        : clamp(orig_alpha * 0.28, 0.06, 0.30)));
-        under = mix(under, diffuse.rgb, tint_a * soft_z);
+  if ((bits & GLS_REFRACT_ENABLE) && warp_world_fs) {
+    GLSL(if (u_liquid_wave.y > 0.0 && liq_qual > 0.5) {
+      vec2 base_tc = clamp(gl_FragCoord.xy * u_crt_texel.xy,
+                           u_liquid_bounds.xy, u_liquid_bounds.zw);
+      vec3 desired;
+      if (liq_kind == 2) {
+        vec3 lava = liq_lava_edge(liq_lava_color + liq_surf_add, base_tc, liq_bloom_emit);
+        desired = lava * liq_fog_atten + liq_fog_inscatter;
       } else {
-        /* Underwater looking up into air: physical Snell's window TIR (critical angle ~48.6 deg) */
-        float tir = smoothstep(0.68, 0.44, liq_ndv) * 0.84;
-        vec3 uw_tir = (liq_kind == 1) ? vec3(0.05, 0.24, 0.04)
-                    : ((liq_kind == 3) ? vec3(0.08, 0.01, 0.01)
-                                       : vec3(0.02, 0.10, 0.14));
-        if (liq_is_lin) uw_tir = pow(uw_tir, vec3(2.2));
-        vec3 uw_tir_fogged = (uw_tir * max(liq_luma, 0.22)) * liq_fog_atten + liq_fog_inscatter;
-        under = mix(under, uw_tir_fogged, tir);
+        LiquidInterface s = LiquidInterface(v_world_pos, liq_V, liq_ng, liq_Nf, liq_T, liq_B,
+            liq_uv_world, vec3(liq_wave_h, liq_rip.zw), liq_kind, liq_is_lin, liq_exit_to_air, liq_exposed, liq_fall);
+        desired = liq_resolve(s, base_tc, vec4(liq_surf_col, diffuse.a), liq_env_col,
+            vec4(liq_planar_col, liq_planar_w), liq_fresnel, liq_rough, liq_surf_add,
+            liq_fog_atten, liq_fog_inscatter, liq_bloom_emit);
       }
-
-      /* Hybrid reflection hierarchy: Planar (primary plane) -> Forward+ Liquid SSR -> Box-Parallax Probes + Sky IBL */
-      vec3 refl_final = liq_env_col;
-      if (!liq_exit_to_air && liq_qual >= 2.5 && u_ripple_params[0].z > 0.5 && liq_planar_w < 0.98) {
-        float ssr_c = 0.0;
-        vec3 ssr_rgb = liq_eval_ssr(v_world_pos, reflect(-liq_V, liq_Nf), liq_rough, z_near, z_far, ssr_c);
-        refl_final = mix(refl_final, ssr_rgb, ssr_c * 0.92);
-      }
-      if (liq_planar_w > 0.001) {
-        refl_final = mix(refl_final, liq_planar_col, liq_planar_w);
-      }
-      vec3 refl_fogged = refl_final * liq_fog_atten + liq_fog_inscatter;
-
-      /* Energy-conserving Fresnel reflection + GGX direct glints (softZ feathered at waterline) */
-      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel * soft_z, 0.0, 0.96);
-      vec3 desired = under * (1.0 - eff_fres) + refl_fogged * eff_fres;
-      desired += liq_surf_add * (soft_z * liq_fog_atten);
-
-      /* Cellular textured animated shoreline & steep wave-crest foam (Medium+, 4-cell + normals High+) */
-      if (!liq_exit_to_air && liq_qual >= 1.5 && liq_kind != 4 && u_liquid_surface.x > 0.001) {
-        float shore_band = 0.0;
-        if (u_liquid_flags.x > 0.5) {
-          float vert_depth = base_thick * max(abs(liq_V.z), 0.30);
-          if (vert_depth < 18.0) {
-            shore_band = smoothstep(0.0, 3.8, vert_depth) * (1.0 - smoothstep(3.2, 16.0, vert_depth));
-          }
-        }
-        float crest_band = smoothstep(0.68, 0.96, liq_wave_h + abs(liq_rip_h) * 0.9) * soft_z * 0.32;
-        float foam_env = clamp(shore_band + crest_band, 0.0, 1.0);
-        if (foam_env > 0.005) {
-          vec4 fm = liq_sample_foam(liq_uv * 2.45, u_liquid_wave.x, u_ripple_params[1].w > 0.5);
-          float lacy = smoothstep(0.34, 0.78, fm.r * 0.80 + fm.g * 0.30);
-          float foam_w = clamp(foam_env * lacy * soft_z * u_liquid_surface.x * 0.72, 0.0, 0.75);
-          vec3 foam_base = (liq_kind == 1) ? vec3(0.46, 0.94, 0.28)
-                         : ((liq_kind == 3) ? vec3(0.42, 0.09, 0.08)
-                                            : vec3(0.86, 0.92, 0.95));
-          if (liq_is_lin) foam_base = pow(foam_base, vec3(2.2));
-          vec3 foam_illum = (liq_kind == 1)
-              ? vec3(0.95)
-              : clamp(liq_surf_col * 1.15 + liq_env_col * 0.22,
-                      vec3(liq_is_lin ? 0.008 : 0.05), vec3(1.15));
-          if (u_ripple_params[1].w > 0.5) {
-            vec2 fn2 = (fm.ba * 2.0 - 1.0) * 0.45;
-            vec3 fN = normalize(liq_Nf + liq_T * fn2.x + liq_B * fn2.y);
-            vec3 fL = (u_r11_sun_color.a > 0.001) ? normalize(-u_r11_sun_dir.xyz) : vec3(0.0, 0.0, 1.0);
-            foam_illum *= (0.78 + 0.32 * max(dot(fN, fL), 0.0));
-          }
-          vec3 foam_fogged = (foam_base * foam_illum) * liq_fog_atten + liq_fog_inscatter;
-          desired = mix(desired, foam_fogged, foam_w);
-          if (liq_kind == 1) {
-            liq_bloom_emit += foam_base * (foam_w * 0.35);
-          }
-        }
-      }
-
-      /* Exact zero-ghost HDR-preserving overwrite on attachment 0 */
       diffuse = vec4(desired, 1.0);)
-  if (bits & GLS_BLOOM_GENERATE) {
-    GLSL(if (dot(liq_bloom_emit, vec3(1.0)) > 0.001) {
-           bloom.rgb = liq_bloom_emit * liq_fog_atten;
-           bloom.a = clamp(max(liq_bloom_emit.r, max(liq_bloom_emit.g, liq_bloom_emit.b)), 0.0, 1.0);
-         } else {
-           bloom = vec4(0.0);
-         })
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSL(bloom.rgb = max(liq_bloom_emit, vec3(0.0)) * liq_fog_atten;
+           bloom.a = liq_kind == 2 ? 1.0 : clamp(max(liq_bloom_emit.r, max(liq_bloom_emit.g, liq_bloom_emit.b)), 0.0, 1.0);)
+    }
+    GLSL(} else)
   }
-  GLSL(}
-  } else if (liq_qual > 0.5) {
-    if (liq_kind == 2) {
-      diffuse.rgb = (liq_lava_color + liq_surf_add) * liq_fog_atten + liq_fog_inscatter;
-    } else {
-      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel, 0.0, 0.92);
-      vec3 refl_c = ((liq_planar_w > 0.001) ? mix(liq_env_col, liq_planar_col, liq_planar_w) : liq_env_col)
-                    * liq_fog_atten + liq_fog_inscatter;
-      diffuse.rgb = diffuse.rgb * (1.0 - eff_fres) + refl_c * eff_fres + liq_surf_add * liq_fog_atten;
-    })
-  if (bits & GLS_BLOOM_GENERATE) {
-    GLSL(if (dot(liq_bloom_emit, vec3(1.0)) > 0.001) {
-           bloom.rgb = liq_bloom_emit * liq_fog_atten;
-           bloom.a = 1.0;
-         })
+  if (warp_world_fs) {
+    GLSL(if (liq_qual > 0.5) {
+      if (liq_kind == 2) {
+        diffuse.rgb = (liq_lava_color + liq_surf_add) * liq_fog_atten + liq_fog_inscatter;
+      } else {
+        float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel, 0.0, 0.92);
+        diffuse.rgb = liq_composite(diffuse.rgb, liq_env_col * liq_fog_atten + liq_fog_inscatter,
+            vec4(liq_planar_col, liq_planar_w), eff_fres, liq_surf_add, liq_fog_atten);
+      })
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSL(if (dot(liq_bloom_emit, vec3(1.0)) > 0.001) {
+             bloom.rgb = liq_bloom_emit * liq_fog_atten;
+             bloom.a = 1.0;
+           })
+    }
+    GLSL(})
   }
-  GLSL(})
-} else if (warp_world_fs) {
-  GLSL(if (liq_qual > 0.5) {
-    if (liq_kind == 2) {
-      diffuse.rgb = liq_lava_color + liq_surf_add * liq_fog_atten;
-    } else {
-      float eff_fres = liq_exit_to_air ? 0.0 : clamp(liq_fresnel * liq_fog_atten, 0.0, 0.92);
-      vec3 refl_c = (liq_planar_w > 0.001) ? mix(liq_env_col, liq_planar_col, liq_planar_w) : liq_env_col;
-      diffuse.rgb = diffuse.rgb * (1.0 - eff_fres) + refl_c * eff_fres + liq_surf_add * liq_fog_atten;
-    })
-  if (bits & GLS_BLOOM_GENERATE) {
-    GLSL(if (dot(liq_bloom_emit, vec3(1.0)) > 0.001) {
-           bloom.rgb = liq_bloom_emit * liq_fog_atten;
-           bloom.a = 1.0;
-         })
-  }
-  GLSL(})
-}
 
 if ((bits & GLS_BLOOM_OUTPUT) && !(bits & GLS_POSTFX)) {
   GLSL(vec3 bloom_sample = max(texture(u_bloom, tc).rgb, vec3(0.0));
@@ -5381,6 +4965,7 @@ if (bits & GLS_POSTFX) {
                           src_rgb.g,
                           mix(src_rgb.b, uw_bch, 0.75 * uw_b));
            src_rgb *= mix(vec3(1.0), u_present_fx2.rgb, uw_b);
+           src_rgb += u_uw_inscatter.rgb * (uw_b * (u_hdr_out_params.x > 0.5 ? 1.0 : 2.2));
          }
          vec2 scene_tx = postfx_scene_texel();
          if (u_r19_taa.x > 0.5) {
@@ -5582,7 +5167,9 @@ static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
       qglBindAttribLocation(program, VERT_ATTR_LMTC, "a_lmtc");
     if (!(bits & GLS_TEXTURE_REPLACE))
       qglBindAttribLocation(program, VERT_ATTR_COLOR, "a_color");
-    if (bits & GLS_DYNAMIC_LIGHTS)
+    // Mirror the world vertex shader. Otherwise unlit liquids may read
+    // vertex color as their normal and project the waves onto a tilted plane.
+    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | GLS_WARP_ENABLE))
       qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm");
   }
 

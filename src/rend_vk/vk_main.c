@@ -7408,7 +7408,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool deferred_caustics = !entity_overlay && draw_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
-        R_Liquids_WantsDeferredCaustics() &&
+        R_Liquids_WantsMediumPass() &&
         VK_World_HasDeferredCausticVolumes();
     const bool lava_heat_haze = !entity_overlay && draw_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
@@ -9344,6 +9344,14 @@ static void VK_FinishPendingThreadedFrame(void)
 static void VK_R_RenderFrame(const refdef_t *fd)
 {
     VK_FinishPendingThreadedFrame();
+    refdef_t liquid_view;
+    if (fd && !(fd->rdflags & RDF_NOWORLDMODEL)) {
+        liquid_view = *fd;
+        r_liquid_config_t liquid_cfg;
+        R_Liquids_GetConfig(0.1f, &liquid_cfg);
+        R_Liquids_PrepareScene(VK_World_GetBsp(), &liquid_view, &liquid_cfg, VK_ShadowResolveCasterBounds);
+        fd = &liquid_view;
+    }
     R_BlueNoise_AdvanceFrame();
     R_Material_TickWeather(fd ? fd->frametime : 0.0f);
     VK_PBR_BeginFrame(fd ? fd->time : 0.0f);

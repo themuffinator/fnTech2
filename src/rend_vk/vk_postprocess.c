@@ -206,10 +206,11 @@ typedef struct {
     float uw_warp[4];
     // Depth-reprojected camera motion blur controls.
     float motion_blur[4];
+    float uw_inscatter[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 24) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 25) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -920,6 +921,7 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->r19_reproj));
     memcpy(mapped->uw_warp, vk_postprocess.uw_warp_controls,
            sizeof(mapped->uw_warp));
+    Vector4Copy(vk_postprocess.uw_state.inscatter, mapped->uw_inscatter);
     memcpy(mapped->motion_blur, vk_postprocess.motion_blur_controls,
            sizeof(mapped->motion_blur));
 
@@ -3351,20 +3353,9 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         R_MotionBlur_Reset(&vk_postprocess.mb_state);
     }
 
-    r_liquid_type_t uw_type = R_LIQUID_TYPE_NONE;
-    const bool submerged = allow_world_postfx && fd && ((fd->rdflags & RDF_UNDERWATER) != 0);
-    if (submerged) {
-        uw_type = R_LIQUID_TYPE_WATER;
-        if (rl_bsp && rl_bsp->nodes) {
-            const mleaf_t *leaf = BSP_PointLeaf(rl_bsp->nodes, fd->vieworg);
-            if (leaf) {
-                if (leaf->contents[0] & CONTENTS_LAVA)
-                    uw_type = R_LIQUID_TYPE_LAVA;
-                else if (leaf->contents[0] & CONTENTS_SLIME)
-                    uw_type = R_LIQUID_TYPE_SLIME;
-            }
-        }
-    }
+    const r_liquid_type_t uw_type = allow_world_postfx
+        ? R_Liquids_CameraMedium(rl_bsp, fd) : R_LIQUID_TYPE_NONE;
+    const bool submerged = uw_type != R_LIQUID_TYPE_NONE;
     if (allow_world_postfx && R_Liquids_WantsUnderwaterFX()) {
         R_Underwater_Update(submerged, uw_type, fd ? fd->frametime : 0.0f,
                             &vk_postprocess.uw_state);
@@ -4115,6 +4106,7 @@ void VK_PostProcess_PrepareFrame(void)
         memcpy(km->r14_ssr, vk_postprocess.r14_ssr_controls, sizeof(km->r14_ssr));
         memcpy(km->r19_taa, vk_postprocess.r19_taa_controls, sizeof(km->r19_taa));
         memcpy(km->r19_reproj, vk_postprocess.r19_reproj_controls, sizeof(km->r19_reproj));
+        Vector4Copy(vk_postprocess.uw_state.inscatter, km->uw_inscatter);
         memcpy(km->motion_blur, vk_postprocess.motion_blur_controls, sizeof(km->motion_blur));
         memcpy(km->vol, vk_postprocess.vol_controls, sizeof(km->vol));
         memcpy(km->vol2, vk_postprocess.vol2_controls, sizeof(km->vol2));

@@ -52,6 +52,7 @@ typedef struct {
     float           blend;       /* smooth [0..1] over 200ms */
     r_liquid_type_t liquid_type;
     vec3_t          absorption_rgb;
+    vec4_t          inscatter;   /* linear radiance and water-column depth */
     float           dispersion;  /* subtle chromatic offset */
     float           vignette;
 } r_underwater_state_t;

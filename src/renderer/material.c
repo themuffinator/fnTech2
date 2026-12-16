@@ -353,7 +353,10 @@ void R_Material_Shutdown(void)
 
 void R_Material_ResetForMap(void)
 {
-    memset(&r_pbr_probes, 0, sizeof(r_pbr_probes));
+    // GPU probe buffers outlive a map. Zeroing the serial here would
+    // make every rebuilt set generation 1, retaining the previous room's
+    // lighting in water reflections. Publish an empty generation instead.
+    R_Probes_BuildFromBsp(NULL, &r_pbr_probes);
     /* Do NOT reset r_pbr_ext_table across map transitions: PERF-11 cross-map
      * texture LRU retains ORM textures whose alpha channel carries deduplicated
      * slot indices into r_pbr_ext_table. Table resets only on full shutdown. */

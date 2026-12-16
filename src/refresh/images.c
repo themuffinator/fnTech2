@@ -2698,8 +2698,16 @@ static image_t *find_or_load_image(const char *name, size_t len,
 
     hash = FS_HashPathLen(name, baselen, RIMAGES_HASH);
 
-    // look for it
-    if ((image = lookup_image(name, type, hash, baselen)) != NULL) {
+    image = lookup_image(name, type, hash, baselen);
+    // GL_UploadSkyboxSide writes into one shared cubemap. Its six cache
+    // entries own no texture. Another map (or a console sky change) can
+    // replace the pixels while these entries are still in the image LRU.
+    const imageflags_t side = IF_CUBEMAP | IF_TURBULENT;
+    if (image && type == IT_SKY && (flags & side) == side &&
+        (image->flags & side) == side && !image->texnum && image->upload_width) {
+        List_Remove(&image->entry);
+        memset(image, 0, sizeof(*image));
+    } else if (image) {
         if (image->registration_sequence != r_registration_sequence &&
             image->upload_width && image->upload_height) {
             R_LoadPerf_RecordLruHit(true);
@@ -2713,8 +2721,8 @@ static image_t *find_or_load_image(const char *name, size_t len,
     }
     R_LoadPerf_RecordLruHit(false);
 
-    // allocate image slot
-    image = alloc_image();
+    if (!image)
+        image = alloc_image();
     if (!image) {
         ret = Q_ERR_OUT_OF_SLOTS;
         goto fail;

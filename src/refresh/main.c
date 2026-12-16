@@ -2710,7 +2710,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   bool dof_fb_needed =
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
       (refract_active && allow_world_postfx) ||
-      (R_Liquids_WantsDeferredCaustics() && allow_world_postfx) ||
+      (R_Liquids_WantsMediumPass() && allow_world_postfx) ||
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
       (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
@@ -3311,6 +3311,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   glr.drawframe++;
 
   glr.fd = *fd;
+  if (gl_static.use_shaders && !(fd->rdflags & RDF_NOWORLDMODEL)) {
+    r_liquid_config_t liquid_cfg;
+    R_Liquids_GetConfig(0.1f, &liquid_cfg);
+    R_Liquids_PrepareScene(gl_static.world.cache, &glr.fd, &liquid_cfg, GL_ShadowResolveCasterBounds);
+    gls.u_block.banks = *R_Liquids_Banks();
+  }
   glr.ppl_bits = 0;
   GL_UpdateResolutionScale();
 
@@ -3605,20 +3611,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.present_fx[1] = 0.0f;
     Vector4Clear(gls.u_block.motion_blur);
 
-    r_liquid_type_t uw_type = R_LIQUID_TYPE_NONE;
-    const bool submerged = world_view && ((glr.fd.rdflags & RDF_UNDERWATER) != 0);
-    if (submerged) {
-      uw_type = R_LIQUID_TYPE_WATER;
-      if (gl_static.world.cache && gl_static.world.cache->nodes) {
-        const mleaf_t *leaf = BSP_PointLeaf(gl_static.world.cache->nodes, glr.fd.vieworg);
-        if (leaf) {
-          if (leaf->contents[0] & CONTENTS_LAVA)
-            uw_type = R_LIQUID_TYPE_LAVA;
-          else if (leaf->contents[0] & CONTENTS_SLIME)
-            uw_type = R_LIQUID_TYPE_SLIME;
-        }
-      }
-    }
+    const r_liquid_type_t uw_type = world_view
+        ? R_Liquids_CameraMedium(gl_static.world.cache, &glr.fd) : R_LIQUID_TYPE_NONE;
+    const bool submerged = uw_type != R_LIQUID_TYPE_NONE;
     if (world_view && R_Liquids_WantsUnderwaterFX()) {
       R_Underwater_Update(submerged, uw_type, glr.fd.frametime, &gl_uw_state);
     } else {
@@ -3638,6 +3633,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.present_fx2[1] = gl_uw_state.absorption_rgb[1];
     gls.u_block.present_fx2[2] = gl_uw_state.absorption_rgb[2];
     gls.u_block.present_fx2[3] = gl_uw_state.blend;
+    Vector4Copy(gl_uw_state.inscatter, gls.u_block.uw_inscatter);
 
     const bool liquid_on = world_view && R_Liquids_GetQuality() >= R_LIQUID_QUALITY_LOW;
     gls.u_block.present_fx3[0] = gl_uw_state.dispersion;
@@ -3645,17 +3641,6 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     gls.u_block.present_fx3[2] = liquid_on ? 1.0f : 0.0f;
     gls.u_block.present_fx3[3] = znear;
 
-    bool cam_in_liquid = submerged;
-    if (!cam_in_liquid && world_view && gl_static.world.cache && gl_static.world.cache->nodes) {
-      const mleaf_t *leaf = BSP_PointLeaf(gl_static.world.cache->nodes, glr.fd.vieworg);
-      if (leaf && (leaf->contents[0] & MASK_WATER))
-        cam_in_liquid = true;
-    }
-
-    if (liquid_on && R_Liquids_WantsInteractiveRipples()) {
-      R_Liquids_UpdateCameraRipples(gl_static.world.cache, glr.fd.vieworg,
-                                    cam_in_liquid, glr.fd.time);
-    }
     memset(gls.u_block.ripple_pos, 0, sizeof(gls.u_block.ripple_pos));
     memset(gls.u_block.ripple_params, 0, sizeof(gls.u_block.ripple_params));
 
@@ -3682,7 +3667,6 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       memcpy(gls.u_block.liquid_flags, liq_u.flags, sizeof(gls.u_block.liquid_flags));
       memcpy(gls.u_block.liquid_view_right, liq_u.view_right, sizeof(gls.u_block.liquid_view_right));
       memcpy(gls.u_block.liquid_view_up, liq_u.view_up, sizeof(gls.u_block.liquid_view_up));
-      memcpy(gls.u_block.ripple_pos[0], liq_u.ripple_grid, sizeof(liq_u.ripple_grid));
       memcpy(gls.u_block.ripple_params[0], liq_u.aux_params, sizeof(liq_u.aux_params));
       memcpy(gls.u_block.ripple_params[1], liq_u.texel_info, sizeof(liq_u.texel_info));
     }

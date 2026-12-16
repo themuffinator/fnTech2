@@ -20,6 +20,7 @@ GNU General Public License for more details.
 #endif
 #include "q1/q1_bsp.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,7 +82,8 @@ typedef struct {
 } r_liquid_camera_wake_t;
 
 typedef struct {
-    vec3_t origin;
+    enum { LIQ_IMPACT, LIQ_BODY, LIQ_FLOW, LIQ_DIVE } kind;
+    vec3_t origin, from;
     float  radius;
     float  strength;
 } r_liquid_pending_impulse_t;
@@ -89,7 +91,16 @@ typedef struct {
 #define R_LIQUID_MAX_PENDING_IMPULSES 32
 
 static r_liquid_camera_wake_t     r_cam_wake;
-static r_liquid_ripple_sim_t      r_global_ripple_sim;
+typedef struct {
+    r_liquid_ripple_sim_t sim;
+    int pool;
+    uint32_t last_use;
+} r_pool_tile_t;
+
+static r_pool_tile_t r_pool_tiles[R_LIQUID_TILES];
+static byte *r_pool_atlas;
+static int r_pool_dim;
+static uint32_t r_pool_gen, r_pool_clock;
 static r_liquid_pending_impulse_t r_pending_impulses[R_LIQUID_MAX_PENDING_IMPULSES];
 static int                        r_pending_impulse_count;
 static r_liquid_volume_t          r_visible_volumes[R_LIQUID_MAX_VOLUMES];
@@ -114,12 +125,6 @@ static uint32_t r_liquids_hash32(uint32_t x)
     x *= 0x846ca68bu;
     x ^= x >> 16;
     return x;
-}
-
-static float r_liquids_rand01(uint32_t *state)
-{
-    *state = (*state) * 1664525u + 1013904223u;
-    return (float)((*state >> 8) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
 static float r_liquids_smoothstep(float e0, float e1, float x)
@@ -155,6 +160,7 @@ static void r_liquids_quality_changed(cvar_t *self)
 {
     (void)self;
     r_liquids_sync_legacy_baselines();
+    R_Liquids_ResetRippleSim();
 }
 #endif
 
@@ -197,7 +203,8 @@ void R_Liquids_Init(void)
 
 void R_Liquids_Shutdown(void)
 {
-    R_Liquids_RippleSim_Shutdown(&r_global_ripple_sim);
+    R_Liquids_ClearScene();
+    R_Liquids_ResetRippleSim();
     free(r_procedural_atlas_cache);
     r_procedural_atlas_cache = NULL;
     r_pending_impulse_count = 0;
@@ -208,13 +215,14 @@ void R_Liquids_Shutdown(void)
 
 void R_Liquids_ResetMap(void)
 {
+    R_Liquids_ClearScene();
     memset(&r_cam_wake, 0, sizeof(r_cam_wake));
     r_pending_impulse_count = 0;
     r_visible_volume_count = 0;
     r_visible_lava_count = 0;
     r_global_lava_haze.valid = false;
     r_global_lava_haze.cache_hash = 0;
-    R_Liquids_RippleSim_Reset(&r_global_ripple_sim);
+    R_Liquids_ResetRippleSim();
 }
 
 void R_Liquids_BuildQualityConfig(int quality, bool liquid_lightmaps,
@@ -272,7 +280,7 @@ void R_Liquids_BuildQualityConfig(int quality, bool liquid_lightmaps,
 
     if (q >= R_LIQUID_QUALITY_HIGH) {
         /* High (3): Medium + shoreline-pinned 3D vertex waves, 4-cell animated foam
-         * with foam normals, hybrid SSR + IBL + planar reflection, 128x128 2D wave solver. */
+         * with foam normals, hybrid SSR + IBL + planar reflection, 128x128 shallow-water grids. */
         out->waves_3d_enabled = true;
         out->wave_strength = R_LIQUIDS_DEFAULT_WAVES;
         out->foam_4cell_normals = true;
@@ -283,7 +291,7 @@ void R_Liquids_BuildQualityConfig(int quality, bool liquid_lightmaps,
     }
 
     if (q >= R_LIQUID_QUALITY_ULTRA) {
-        /* Ultra (4): High + 256x256 wave solver with ambient flowing splashes,
+        /* Ultra (4): High + 256x256 shallow-water grids with ambient flowing splashes,
          * deferred screen-space underwater caustics (world + bmodels + models),
          * 2-layer parallax acid mud caustics. */
         out->ripple_grid_dim = R_LIQUID_RIPPLE_DIM_ULTRA;
@@ -385,6 +393,8 @@ void R_Liquids_GetConfig(float legacy_warp_refraction, r_liquid_config_t *out)
             r_liquid_foam_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FOAM);
         out->foam_enabled = out->foam_strength > 0.001f;
     }
+    if (r_skipUnderWaterFX_cv && r_skipUnderWaterFX_cv->integer)
+        out->underwater_fx = false;
     if (r_liquid_absorption_cv && r_liquid_absorption_cv->modified_count != r_leg_abs_mod) {
         out->absorption_strength = r_liquids_clamp_finite(
             r_liquid_absorption_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_ABSORPTION);
@@ -778,17 +788,12 @@ void R_Liquids_PackUniformsFromConfig(const r_liquid_config_t *cfg,
     out->view_up[2] = axis[2][2];
     out->view_up[3] = (cfg->refract_mip_levels > 1) ? (float)(cfg->refract_mip_levels - 1) : 0.0f;
 
-    /* Active 2D wave-equation ripple grid uniform */
-    if (cfg->ripples_enabled && r_global_ripple_sim.initialized) {
-        R_Liquids_RippleSim_GetUniform(&r_global_ripple_sim, out->ripple_grid);
-    } else {
-        Vector4Clear(out->ripple_grid);
-    }
-
     out->aux_params[0] = r_liquids_clamp_finite(z_near, 0.5f, 64.0f, 4.0f);
     out->aux_params[1] = cfg->forward_caustics ? 1.0f : 0.0f;
     out->aux_params[2] = cfg->ssr_enabled ? 1.0f : 0.0f;
-    out->aux_params[3] = cfg->ibl_enabled ? 1.0f : 0.0f;
+    out->aux_params[3] = cfg->ibl_enabled
+        ? r_liquids_clamp_finite(cfg->fresnel_strength, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FRESNEL)
+        : 0.0f;
 
     out->texel_info[0] = (target_width > 0) ? (1.0f / (float)target_width) : (1.0f / 1280.0f);
     out->texel_info[1] = (target_height > 0) ? (1.0f / (float)target_height) : (1.0f / 720.0f);
@@ -884,17 +889,12 @@ static byte r_liq_pack_u8(float v)
     return (byte)Q_clip((int)floorf(Q_clipf(v, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
 }
 
-typedef struct {
-    byte *out_rgba;
-    int   dim;
-} r_liq_atlas_job_t;
-
-static void r_liq_build_layer0(byte *out_rgba, int dim)
+static bool r_liq_build_layer0(byte *out_rgba, int dim)
 {
     const size_t plane_px = (size_t)dim * (size_t)dim;
     float *hbuf = (float *)malloc(plane_px * sizeof(float));
     if (!hbuf)
-        return;
+        return false;
 
     const float inv_dim = 1.0f / (float)dim;
     const float two_pi = 2.0f * M_PIf;
@@ -980,9 +980,10 @@ static void r_liq_build_layer0(byte *out_rgba, int dim)
         }
     }
     free(hbuf);
+    return true;
 }
 
-static void r_liq_build_layer1(byte *out_rgba, int dim)
+static bool r_liq_build_layer1(byte *out_rgba, int dim)
 {
     const size_t plane_px = (size_t)dim * (size_t)dim;
     float *hbuf = (float *)malloc(plane_px * sizeof(float));
@@ -990,7 +991,7 @@ static void r_liq_build_layer1(byte *out_rgba, int dim)
     if (!hbuf || !aux) {
         free(hbuf);
         free(aux);
-        return;
+        return false;
     }
 
     const float inv_dim = 1.0f / (float)dim;
@@ -1033,9 +1034,10 @@ static void r_liq_build_layer1(byte *out_rgba, int dim)
     }
     free(hbuf);
     free(aux);
+    return true;
 }
 
-static void r_liq_build_layer2(byte *out_rgba, int dim)
+static bool r_liq_build_layer2(byte *out_rgba, int dim)
 {
     const size_t plane_px = (size_t)dim * (size_t)dim;
     float *aux  = (float *)calloc(plane_px, sizeof(float));
@@ -1043,7 +1045,7 @@ static void r_liq_build_layer2(byte *out_rgba, int dim)
     if (!aux || !aux2) {
         free(aux);
         free(aux2);
-        return;
+        return false;
     }
 
     const float inv_dim = 1.0f / (float)dim;
@@ -1156,9 +1158,10 @@ static void r_liq_build_layer2(byte *out_rgba, int dim)
     }
     free(aux);
     free(aux2);
+    return true;
 }
 
-static void r_liq_build_layer3(byte *out_rgba, int dim)
+static bool r_liq_build_layer3(byte *out_rgba, int dim)
 {
     const size_t plane_px = (size_t)dim * (size_t)dim;
     float *hbuf = (float *)malloc(plane_px * sizeof(float));
@@ -1168,7 +1171,7 @@ static void r_liq_build_layer3(byte *out_rgba, int dim)
         free(hbuf);
         free(aux);
         free(aux2);
-        return;
+        return false;
     }
 
     const float inv_dim = 1.0f / (float)dim;
@@ -1221,22 +1224,27 @@ static void r_liq_build_layer3(byte *out_rgba, int dim)
     free(hbuf);
     free(aux);
     free(aux2);
+    return true;
 }
 
+static bool (*const r_liq_atlas_builders[])(byte *, int) = {
+    r_liq_build_layer0, r_liq_build_layer1, r_liq_build_layer2, r_liq_build_layer3
+};
+_Static_assert(q_countof(r_liq_atlas_builders) == R_LIQUID_ATLAS_LAYERS, "Missing liquid atlas layer");
+
 #ifndef FNTECH2_JOBS_TEST_ONLY
+typedef struct {
+    byte *out_rgba;
+    int   dim;
+    bool  completed[R_LIQUID_ATLAS_LAYERS];
+} r_liq_atlas_job_t;
+
 static void r_liq_atlas_layer_job(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
 {
-    const r_liq_atlas_job_t *j = (const r_liq_atlas_job_t *)user;
+    r_liq_atlas_job_t *j = user;
     (void)ctx;
-    for (uint32_t layer = begin; layer < end; ++layer) {
-        switch (layer) {
-        case 0: r_liq_build_layer0(j->out_rgba, j->dim); break;
-        case 1: r_liq_build_layer1(j->out_rgba, j->dim); break;
-        case 2: r_liq_build_layer2(j->out_rgba, j->dim); break;
-        case 3: r_liq_build_layer3(j->out_rgba, j->dim); break;
-        default: break;
-        }
-    }
+    for (uint32_t layer = begin; layer < end; ++layer)
+        j->completed[layer] = r_liq_atlas_builders[layer](j->out_rgba, j->dim);
 }
 #endif
 
@@ -1248,15 +1256,17 @@ bool R_Liquids_BuildProceduralAtlas(byte *out_rgba, int dim, int layers)
 #ifndef FNTECH2_JOBS_TEST_ONLY
     if (Jobs_IsThreaded() && dim >= 64) {
         r_liq_atlas_job_t job = { .out_rgba = out_rgba, .dim = dim };
-        Jobs_ParallelFor("liquid_atlas", 4u, 1u, JOB_PRIORITY_HIGH,
+        Jobs_ParallelFor("liquid_atlas", R_LIQUID_ATLAS_LAYERS, 1u, JOB_PRIORITY_HIGH,
                          r_liq_atlas_layer_job, &job, NULL);
+        for (int i = 0; i < R_LIQUID_ATLAS_LAYERS; ++i)
+            if (!job.completed[i])
+                return false;
         return true;
     }
 #endif
-    r_liq_build_layer0(out_rgba, dim);
-    r_liq_build_layer1(out_rgba, dim);
-    r_liq_build_layer2(out_rgba, dim);
-    r_liq_build_layer3(out_rgba, dim);
+    for (int i = 0; i < R_LIQUID_ATLAS_LAYERS; ++i)
+        if (!r_liq_atlas_builders[i](out_rgba, dim))
+            return false;
     return true;
 }
 
@@ -1282,12 +1292,12 @@ const byte *R_Liquids_GetProceduralAtlasRgba(int *out_dim, int *out_layers)
 }
 
 /* =========================================================================
- * 2D Damped Wave-Equation Interactive Ripple Heightfield Solver
+ * Shallow-water tile lifecycle, publication and scene inputs
  * ========================================================================= */
 
 static void r_liq_ripple_pack_rgba(r_liquid_ripple_sim_t *sim)
 {
-    if (!sim || !sim->rgba_out || !sim->h_curr || !sim->h_prev || sim->dim < 4)
+    if (!sim || !sim->rgba_out || !sim->h_curr || !sim->motion || sim->dim < 4)
         return;
 
     const int n = sim->dim;
@@ -1303,17 +1313,25 @@ static void r_liq_ripple_pack_rgba(r_liquid_ripple_sim_t *sim)
             const int xm = max(x - 1, 0);
             const int xp = min(x + 1, n - 1);
             const int idx = y * n + x;
-            const float h = sim->h_curr[idx] * w;
-            const float hp = sim->h_prev[idx] * w;
-            const float dx = (sim->h_curr[y * n + xp] - sim->h_curr[y * n + xm]) * 1.65f * w;
-            const float dy = (sim->h_curr[yp * n + x] - sim->h_curr[ym * n + x]) * 1.65f * w;
+            byte *px = sim->rgba_out + idx * 4;
+            if (sim->obstacle[idx]) {
+                px[0] = px[1] = px[2] = 128;
+                px[3] = 0;
+                continue;
+            }
+            const float h = sim->h_curr[idx] * (w / 3.0f);
+            // A reflecting bank has zero normal slope on the dry side.
+            const float gain = 0.85f * w / sim->cell_size;
+            const float dx = !sim->obstacle[y*n+xp] && !sim->obstacle[y*n+xm]
+                ? (sim->h_curr[y*n+xp] - sim->h_curr[y*n+xm]) * gain : 0;
+            const float dy = !sim->obstacle[yp*n+x] && !sim->obstacle[ym*n+x]
+                ? (sim->h_curr[yp*n+x] - sim->h_curr[ym*n+x]) * gain : 0;
             const float nx = Q_clipf(-dx, -1.0f, 1.0f);
             const float ny = Q_clipf(-dy, -1.0f, 1.0f);
-            byte *px = sim->rgba_out + (size_t)idx * 4u;
             px[0] = r_liq_pack_u8(nx * 0.5f + 0.5f);
             px[1] = r_liq_pack_u8(ny * 0.5f + 0.5f);
             px[2] = r_liq_pack_u8(Q_clipf(h, -1.0f, 1.0f) * 0.5f + 0.5f);
-            px[3] = r_liq_pack_u8(Q_clipf(hp, -1.0f, 1.0f) * 0.5f + 0.5f);
+            px[3] = r_liq_pack_u8(sim->motion[idx].foam * w);
         }
     }
 }
@@ -1359,17 +1377,19 @@ static void r_liq_ripple_probe_obstacles_rect(r_liquid_ripple_sim_t *sim,
 
 bool R_Liquids_RippleSim_Init(r_liquid_ripple_sim_t *sim, int dim, float world_size)
 {
-    if (!sim || dim < 16 || dim > R_LIQUID_RIPPLE_MAX_DIM || world_size < 32.0f)
+    if (!sim || dim < 16 || dim > R_LIQUID_RIPPLE_MAX_DIM ||
+        !isfinite(world_size) || world_size < 32.0f)
         return false;
 
     R_Liquids_RippleSim_Shutdown(sim);
     const size_t cells = (size_t)dim * (size_t)dim;
     sim->h_curr   = calloc(cells, sizeof(float));
-    sim->h_prev   = calloc(cells, sizeof(float));
-    sim->h_next   = calloc(cells, sizeof(float));
+    sim->motion   = calloc(cells, sizeof(*sim->motion));
+    sim->next     = calloc(cells, sizeof(*sim->next));
+    sim->flow_scale = 1.0f;
     sim->obstacle = calloc(cells, sizeof(uint8_t));
     sim->rgba_out = malloc(cells * 4u);
-    if (!sim->h_curr || !sim->h_prev || !sim->h_next || !sim->obstacle || !sim->rgba_out) {
+    if (!sim->h_curr || !sim->motion || !sim->next || !sim->obstacle || !sim->rgba_out) {
         R_Liquids_RippleSim_Shutdown(sim);
         return false;
     }
@@ -1377,7 +1397,6 @@ bool R_Liquids_RippleSim_Init(r_liquid_ripple_sim_t *sim, int dim, float world_s
     sim->dim = dim;
     sim->world_size = world_size;
     sim->cell_size = world_size / (float)dim;
-    sim->rng_state = 0x51A7F00Du;
     sim->generation = 1u;
     sim->initialized = false;
     r_liq_ripple_pack_rgba(sim);
@@ -1389,8 +1408,11 @@ void R_Liquids_RippleSim_Shutdown(r_liquid_ripple_sim_t *sim)
     if (!sim)
         return;
     free(sim->h_curr);
-    free(sim->h_prev);
-    free(sim->h_next);
+    free(sim->motion);
+    free(sim->next);
+    free(sim->drive);
+    free(sim->columns);
+    free(sim->volume);
     free(sim->obstacle);
     free(sim->rgba_out);
     memset(sim, 0, sizeof(*sim));
@@ -1402,12 +1424,21 @@ void R_Liquids_RippleSim_Reset(r_liquid_ripple_sim_t *sim)
         return;
     const size_t cells = (size_t)sim->dim * (size_t)sim->dim;
     if (sim->h_curr)   memset(sim->h_curr, 0, cells * sizeof(float));
-    if (sim->h_prev)   memset(sim->h_prev, 0, cells * sizeof(float));
-    if (sim->h_next)   memset(sim->h_next, 0, cells * sizeof(float));
+    if (sim->motion)   memset(sim->motion, 0, cells * sizeof(*sim->motion));
+    if (sim->next)     memset(sim->next, 0, cells * sizeof(*sim->next));
+    free(sim->drive);
+    sim->drive = NULL;
+    free(sim->columns);
+    free(sim->volume);
+    sim->columns = NULL;
+    sim->volume = NULL;
+    sim->tick = 0;
+    sim->flow_scale = 1.0f;
     if (sim->obstacle) memset(sim->obstacle, 0, cells * sizeof(uint8_t));
     sim->initialized = false;
+    sim->active = false;
+    sim->dirty = false;
     sim->accum_dt = 0.0f;
-    sim->ambient_timer = 0.0f;
     sim->generation++;
     if (!sim->generation)
         sim->generation = 1u;
@@ -1420,16 +1451,21 @@ void R_Liquids_RippleSim_SetObstacle(r_liquid_ripple_sim_t *sim, int x, int y, b
         return;
     const int idx = y * sim->dim + x;
     sim->obstacle[idx] = solid ? 1u : 0u;
-    if (solid && sim->h_curr && sim->h_prev) {
+    if (solid) {
+        sim->dirty |= sim->active;
         sim->h_curr[idx] = 0.0f;
-        sim->h_prev[idx] = 0.0f;
+        sim->motion[idx] = (r_liquid_motion_t){0};
+        if (x > 0) sim->motion[idx - 1].u = 0.0f;
+        if (y > 0) sim->motion[idx - sim->dim].v = 0.0f;
+        if (sim->drive) sim->drive[idx] = (r_liquid_drive_t){0};
     }
 }
 
 void R_Liquids_RippleSim_Inject(r_liquid_ripple_sim_t *sim, const vec3_t world_pos,
                                 float radius, float strength)
 {
-    if (!sim || !sim->h_curr || !world_pos || sim->dim <= 0)
+    if (!sim || !sim->h_curr || !world_pos || sim->dim <= 0 ||
+        !isfinite(radius) || !isfinite(strength) || radius <= 0.0f || strength == 0.0f)
         return;
 
     const float min_wx = (float)sim->origin_ix * sim->cell_size;
@@ -1437,14 +1473,14 @@ void R_Liquids_RippleSim_Inject(r_liquid_ripple_sim_t *sim, const vec3_t world_p
     const float gx = (world_pos[0] - min_wx) / sim->cell_size;
     const float gy = (world_pos[1] - min_wy) / sim->cell_size;
     const float rad_cells = Q_clipf(radius / max(sim->cell_size, 0.5f), 1.5f, (float)sim->dim * 0.12f);
+    if (!isfinite(gx) || !isfinite(gy) || gx < -rad_cells || gy < -rad_cells ||
+        gx > sim->dim + rad_cells || gy > sim->dim + rad_cells)
+        return;
     const int r_i = (int)ceilf(rad_cells);
     const int cx = (int)floorf(gx);
     const int cy = (int)floorf(gy);
-    if (cx + r_i < 1 || cx - r_i >= sim->dim - 1 ||
-        cy + r_i < 1 || cy - r_i >= sim->dim - 1)
-        return;
 
-    const float amp = Q_clipf(strength * 0.42f, -0.95f, 0.95f);
+    const float amp = Q_clipf(strength * 1.48f, -2.1f, 2.1f);
     const int y0 = max(cy - r_i, 1);
     const int y1 = min(cy + r_i, sim->dim - 2);
     const int x0 = max(cx - r_i, 1);
@@ -1461,9 +1497,13 @@ void R_Liquids_RippleSim_Inject(r_liquid_ripple_sim_t *sim, const vec3_t world_p
             const float d2 = (dx * dx + dy * dy) * inv_r2;
             if (d2 >= 1.0f)
                 continue;
-            /* Cosine-bell radial displacement */
-            const float w = 0.5f * (1.0f + cosf(sqrtf(d2) * M_PIf));
-            sim->h_curr[idx] = Q_clipf(sim->h_curr[idx] - amp * w, -1.0f, 1.0f);
+            // Move water from the centre to a compensating rim. The
+            // pressure gradient launches the wave on the next fixed tick.
+            float w = (1.0f - d2) * (1.0f - d2) * (1.0f - 4.0f * d2);
+            sim->h_curr[idx] = Q_clipf(sim->h_curr[idx] - amp * w, -2.4f, 2.4f);
+            float froth = fabsf(amp) * (1.0f - d2) * d2 * .92f;
+            sim->motion[idx].foam = min(1.0f, sim->motion[idx].foam + froth);
+            sim->active = sim->dirty = true;
         }
     }
 }
@@ -1476,26 +1516,35 @@ static void r_liq_ripple_scroll(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
     const int dy = new_iy - sim->origin_iy;
     const bool z_changed = fabsf(water_z - sim->water_z) > 12.0f;
 
-    if (!sim->initialized || abs(dx) >= n || abs(dy) >= n) {
+    if (dx || dy || z_changed) {
+        free(sim->columns);
+        free(sim->volume);
+        sim->columns = NULL;
+        sim->volume = NULL;
+    }
+    if (!sim->initialized || z_changed || abs(dx) >= n || abs(dy) >= n) {
+        sim->dirty |= sim->active;
+        sim->active = false;
+        sim->accum_dt = 0.0;
         sim->origin_ix = new_ix;
         sim->origin_iy = new_iy;
         sim->water_z = water_z;
         sim->initialized = true;
         memset(sim->h_curr, 0, (size_t)n * (size_t)n * sizeof(float));
-        memset(sim->h_prev, 0, (size_t)n * (size_t)n * sizeof(float));
+        memset(sim->motion, 0, (size_t)n * n * sizeof(*sim->motion));
+        memset(sim->next, 0, (size_t)n * n * sizeof(*sim->next));
+        free(sim->drive);
+        sim->drive = NULL;
+        sim->tick = 0;
         r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
         return;
     }
 
-    if (dx == 0 && dy == 0) {
-        if (z_changed) {
-            sim->water_z = water_z;
-            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
-        }
+    if (dx == 0 && dy == 0)
         return;
-    }
+    sim->dirty |= sim->active;
 
-    /* Shift heightfields + obstacle mask cleanly by integer (-dx, -dy) */
+    /* Shift all persistent fields by integer (-dx, -dy). */
     const int y_start = (dy >= 0) ? 0 : (n - 1);
     const int y_end   = (dy >= 0) ? n : -1;
     const int y_step  = (dy >= 0) ? 1 : -1;
@@ -1508,14 +1557,17 @@ static void r_liq_ripple_scroll(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
         for (int x = x_start; x != x_end; x += x_step) {
             const int sx = x + dx;
             const int dst = y * n + x;
-            if (sx >= 0 && sx < n && sy >= 0 && sy < n) {
+            if (x > 0 && y > 0 && x < n-1 && y < n-1 &&
+                sx > 0 && sx < n-1 && sy > 0 && sy < n-1) {
                 const int src = sy * n + sx;
                 sim->h_curr[dst]   = sim->h_curr[src];
-                sim->h_prev[dst]   = sim->h_prev[src];
+                sim->motion[dst] = sim->motion[src];
+                if (sim->drive) sim->drive[dst] = sim->drive[src];
                 sim->obstacle[dst] = sim->obstacle[src];
             } else {
                 sim->h_curr[dst]   = 0.0f;
-                sim->h_prev[dst]   = 0.0f;
+                sim->motion[dst] = (r_liquid_motion_t){0};
+                if (sim->drive) sim->drive[dst] = (r_liquid_drive_t){0};
                 sim->obstacle[dst] = 0u;
             }
         }
@@ -1525,112 +1577,58 @@ static void r_liq_ripple_scroll(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
     sim->origin_iy = new_iy;
     sim->water_z = water_z;
 
-    if (z_changed) {
-        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, n);
-    } else {
-        if (dx > 0)
-            r_liq_ripple_probe_obstacles_rect(sim, bsp, n - dx, 0, n, n);
-        else if (dx < 0)
-            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, -dx, n);
-        if (dy > 0)
-            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, n - dy, n, n);
-        else if (dy < 0)
-            r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, -dy);
-    }
+    if (dx > 0)
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, n - dx, 0, n, n);
+    else if (dx < 0)
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, -dx, n);
+    if (dy > 0)
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, n - dy, n, n);
+    else if (dy < 0)
+        r_liq_ripple_probe_obstacles_rect(sim, bsp, 0, 0, n, -dy);
 }
 
-static void r_liq_ripple_step_once(r_liquid_ripple_sim_t *sim)
+static const double ripple_tick = 1.0 / 60.0;
+
+static bool r_liq_ripple_center(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
+                                const vec3_t center, float water_z)
 {
-    const int n = sim->dim;
-    const float *hc = sim->h_curr;
-    const float *hp = sim->h_prev;
-    const uint8_t *obs = sim->obstacle;
-    float *hn = sim->h_next;
-
-    /* Isotropic 8-neighbor damped wave equation (CFL-stable c2 = 0.36) */
-    const float c2 = 0.36f;
-    const float damp = 0.974f;
-
-    memset(hn, 0, (size_t)n * sizeof(float));
-    memset(hn + (size_t)(n - 1) * (size_t)n, 0, (size_t)n * sizeof(float));
-
-    for (int y = 1; y < n - 1; ++y) {
-        const int row = y * n;
-        hn[row] = 0.0f;
-        hn[row + n - 1] = 0.0f;
-        for (int x = 1; x < n - 1; ++x) {
-            const int idx = row + x;
-            if (obs[idx]) {
-                hn[idx] = 0.0f;
-                continue;
-            }
-            const float c = hc[idx];
-            const float card = hc[idx - 1] + hc[idx + 1] + hc[idx - n] + hc[idx + n];
-            const float diag = hc[idx - n - 1] + hc[idx - n + 1] + hc[idx + n - 1] + hc[idx + n + 1];
-            const float avg = card * 0.20f + diag * 0.05f;
-            float v = ((2.0f * c - hp[idx]) + c2 * (avg - c)) * damp;
-            if (fabsf(v) < 1e-5f)
-                v = 0.0f;
-            hn[idx] = Q_clipf(v, -1.0f, 1.0f);
-        }
-    }
-
-    /* Rotate buffers: prev <- curr <- next */
-    float *old_prev = sim->h_prev;
-    sim->h_prev = sim->h_curr;
-    sim->h_curr = sim->h_next;
-    sim->h_next = old_prev;
-}
-
-void R_Liquids_RippleSim_Step(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
-                              const vec3_t center_xy, float water_z,
-                              float dt, bool ambient_splashes)
-{
-    if (!sim || !sim->h_curr || sim->dim <= 0)
-        return;
-
-    if (center_xy) {
+    if (!isfinite(water_z))
+        return false;
+    if (center) {
         const float half_w = sim->world_size * 0.5f;
-        const int new_ix = (int)floorf((center_xy[0] - half_w) / sim->cell_size);
-        const int new_iy = (int)floorf((center_xy[1] - half_w) / sim->cell_size);
-        r_liq_ripple_scroll(sim, bsp, new_ix, new_iy, water_z);
+        const float ix = floorf((center[0] - half_w) / sim->cell_size);
+        const float iy = floorf((center[1] - half_w) / sim->cell_size);
+        // Leave enough headroom for signed grid deltas on a teleport.
+        if (!isfinite(ix) || !isfinite(iy) || fabsf(ix) > INT_MAX / 4 || fabsf(iy) > INT_MAX / 4)
+            return false;
+        r_liq_ripple_scroll(sim, bsp, (int)ix, (int)iy, water_z);
     } else if (!sim->initialized) {
         sim->initialized = true;
         sim->water_z = water_z;
     }
+    return true;
+}
 
-    const float safe_dt = (isfinite(dt) && dt > 0.0f) ? Q_clipf(dt, 0.0f, 0.08f) : (1.0f / 60.0f);
+void R_Liquids_RippleSim_Step(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
+                              const vec3_t center_xy, float water_z,
+                              float dt)
+{
+    if (!sim || !sim->h_curr || !r_liq_ripple_center(sim, bsp, center_xy, water_z))
+        return;
 
-    if (ambient_splashes && r_visible_volume_count > 0) {
-        sim->ambient_timer += safe_dt;
-        if (sim->ambient_timer >= 0.14f) {
-            sim->ambient_timer = 0.0f;
-            for (int vi = 0; vi < r_visible_volume_count; ++vi) {
-                const r_liquid_volume_t *vol = &r_visible_volumes[vi];
-                if (!vol->flowing)
-                    continue;
-                vec3_t pt;
-                pt[0] = vol->mins[0] + (vol->maxs[0] - vol->mins[0]) * r_liquids_rand01(&sim->rng_state);
-                pt[1] = vol->mins[1] + (vol->maxs[1] - vol->mins[1]) * r_liquids_rand01(&sim->rng_state);
-                pt[2] = vol->maxs[2];
-                R_Liquids_RippleSim_Inject(sim, pt, 14.0f, 0.38f);
-            }
-        }
+    // Retain fractional ticks across draws. Limit hitch recovery to four
+    // ticks, and publish edits immediately even on a sub-tick frame.
+    if (isfinite(dt) && dt > 0.0f)
+        sim->accum_dt += min((double)dt, 4.0 * ripple_tick);
+    while (sim->accum_dt + 1e-9 >= ripple_tick) {
+        sim->accum_dt -= ripple_tick;
+        if (sim->active)
+            R_Liquids_FlowStep(sim, (float)ripple_tick);
     }
 
-    const float fixed_step = 1.0f / 60.0f;
-    sim->accum_dt = min(sim->accum_dt + safe_dt, fixed_step * 2.5f);
-    int steps = 0;
-    while (sim->accum_dt >= fixed_step && steps < 2) {
-        r_liq_ripple_step_once(sim);
-        sim->accum_dt -= fixed_step;
-        steps++;
-    }
-    if (steps == 0) {
-        /* Always advance at least 1 subtle step if dt was tiny to flush impulses */
-        r_liq_ripple_step_once(sim);
-    }
-
+    if (!sim->dirty)
+        return;
+    sim->dirty = false;
     r_liq_ripple_pack_rgba(sim);
     sim->generation++;
     if (!sim->generation)
@@ -1648,25 +1646,74 @@ void R_Liquids_RippleSim_GetUniform(const r_liquid_ripple_sim_t *sim, vec4_t out
     out_grid[0] = (float)sim->origin_ix * sim->cell_size;
     out_grid[1] = (float)sim->origin_iy * sim->cell_size;
     out_grid[2] = 1.0f / sim->world_size;
-    out_grid[3] = 1.0f;
+    out_grid[3] = sim->active ? 1.0f : 0.0f;
 }
 
 void R_Liquids_ResetRippleSim(void)
 {
     r_pending_impulse_count = 0;
-    R_Liquids_RippleSim_Reset(&r_global_ripple_sim);
+    for (int i = 0; i < R_LIQUID_TILES; ++i)
+        R_Liquids_RippleSim_Shutdown(&r_pool_tiles[i].sim);
+    memset(r_pool_tiles, 0, sizeof(r_pool_tiles));
+    r_pool_clock = 0;
+    free(r_pool_atlas);
+    r_pool_atlas = NULL;
+    r_pool_dim = 0;
+}
+
+static r_liquid_pending_impulse_t *queue_liquid_event(const vec3_t pos)
+{
+    if (!pos || !isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2]) ||
+        r_pending_impulse_count >= R_LIQUID_MAX_PENDING_IMPULSES)
+        return NULL;
+    r_liquid_pending_impulse_t *imp = &r_pending_impulses[r_pending_impulse_count++];
+    *imp = (r_liquid_pending_impulse_t){0};
+    VectorCopy(pos, imp->origin);
+    return imp;
 }
 
 void R_Liquids_InjectRippleImpulse(const vec3_t world_pos, float radius, float strength)
 {
-    if (!world_pos)
+    if (!isfinite(radius) || !isfinite(strength))
         return;
-    if (r_pending_impulse_count < R_LIQUID_MAX_PENDING_IMPULSES) {
-        r_liquid_pending_impulse_t *imp = &r_pending_impulses[r_pending_impulse_count++];
-        VectorCopy(world_pos, imp->origin);
+    r_liquid_pending_impulse_t *imp = queue_liquid_event(world_pos);
+    if (imp) {
         imp->radius = Q_clipf(radius, 8.0f, 256.0f);
         imp->strength = Q_clipf(strength, -2.0f, 2.0f);
     }
+}
+
+void R_Liquids_DisplaceBody(const vec3_t from, const vec3_t to, float radius, float draft)
+{
+    if (!from || !isfinite(from[0]) || !isfinite(from[1]) ||
+        !isfinite(radius) || !isfinite(draft))
+        return;
+    r_liquid_pending_impulse_t *imp = queue_liquid_event(to);
+    if (imp) {
+        imp->kind = LIQ_BODY;
+        VectorCopy(from, imp->from);
+        imp->radius = radius;
+        imp->strength = draft;
+    }
+}
+
+void R_Liquids_Swim(const vec3_t from, const vec3_t to, float radius)
+{
+    if (!from || !to || !(radius > 0 && radius <= 64) || !(DistanceSquared(from, to) <= 96*96))
+        return;
+    r_liquid_pending_impulse_t *imp = queue_liquid_event(to);
+    if (imp) {
+        imp->kind = LIQ_DIVE;
+        VectorCopy(from, imp->from);
+        imp->radius = radius;
+    }
+}
+
+void R_Liquids_ActivateFlow(const vec3_t point)
+{
+    r_liquid_pending_impulse_t *imp = queue_liquid_event(point);
+    if (imp)
+        imp->kind = LIQ_FLOW;
 }
 
 void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
@@ -1705,11 +1752,13 @@ void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
         r_cam_wake.last_entry_time = time_sec;
         VectorCopy(vieworg, r_cam_wake.last_wake_origin);
         r_cam_wake.last_wake_time = time_sec;
-    } else if (feet_in_liquid && !submerged &&
-               horiz_dist2 >= (10.0f * 10.0f) &&
-               (time_sec - r_cam_wake.last_wake_time) >= 0.08f) {
-        vec3_t wake_pos = { vieworg[0], vieworg[1], vieworg[2] - 20.0f };
-        R_LiquidRipples_Add(wake_pos, 22.0f, 0.72f, time_sec);
+    } else if (feet_in_liquid && time_sec > r_cam_wake.last_wake_time &&
+               (submerged ? DistanceSquared(vieworg, r_cam_wake.last_wake_origin) : horiz_dist2) >= 4.0f) {
+        vec3_t wake_pos = {vieworg[0], vieworg[1], vieworg[2] - (submerged ? 0.0f : 20.0f)};
+        if (submerged)
+            R_Liquids_Swim(r_cam_wake.last_wake_origin, wake_pos, 24);
+        if (!submerged || R_Liquids_PoolAbove(wake_pos, 16.0f, NULL, NULL) >= 0)
+            R_Liquids_DisplaceBody(r_cam_wake.last_wake_origin, wake_pos, 14.0f, 1.35f);
         VectorCopy(vieworg, r_cam_wake.last_wake_origin);
         r_cam_wake.last_wake_time = time_sec;
     }
@@ -1737,81 +1786,174 @@ void R_Liquids_UpdateCameraRipples(const bsp_t *bsp, const vec3_t vieworg,
     R_Liquids_UpdateCameraRipplesState(vieworg, submerged, feet_in_liquid, time_sec);
 }
 
-void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const vec3_t vieworg,
-                               float dt, float time_sec)
+// A tile stays in world space when the view changes height. Only a new
+// disturbance in the same connected body can scroll it. Allocate on demand
+// and recycle sleeping tiles first, then the least recently disturbed one.
+static int r_pool_slot(int pool, int count, unsigned used)
 {
-    (void)time_sec;
-    r_liquid_config_t cfg;
-    R_Liquids_GetConfig(0.1f, &cfg);
-    if (!cfg.ripples_enabled || cfg.ripple_grid_dim <= 0) {
+    int pick = -1;
+    for (int i = 0; i < count; ++i) {
+        const r_pool_tile_t *t = &r_pool_tiles[i];
+        if (t->pool == pool && t->sim.initialized)
+            return i;
+        if (used & (1u << i))
+            continue;
+        if (pick < 0 || (!t->sim.active && r_pool_tiles[pick].sim.active) ||
+            (t->sim.active == r_pool_tiles[pick].sim.active &&
+             r_pool_clock - t->last_use > r_pool_clock - r_pool_tiles[pick].last_use))
+            pick = i;
+    }
+    return pick;
+}
+
+static void r_pool_publish(int slot, const r_liquid_ripple_sim_t *sim)
+{
+    int n = sim->dim;
+    int x = (slot & 1) * n, y = (slot >> 1) * n;
+    for (int row = 0; row < n; ++row)
+        memcpy(r_pool_atlas + ((row + y) * 2 * n + x) * 4,
+               sim->rgba_out + row * n * 4, (size_t)n * 4);
+    if (!++r_pool_gen)
+        ++r_pool_gen;
+}
+
+void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const refdef_t *fd,
+                               const r_liquid_config_t *cfg, r_liquid_banks_t *out)
+{
+    if (!out)
+        return;
+    out->info[1] = 0;
+    memset(out->grids, 0, sizeof(out->grids));
+    if (!cfg || !fd)
+        return;
+    const int n = cfg->ripple_grid_dim;
+    if (cfg->quality == R_LIQUID_QUALITY_CLASSIC || !cfg->ripples_enabled ||
+        (n != R_LIQUID_RIPPLE_DIM_HIGH && n != R_LIQUID_RIPPLE_DIM_ULTRA)) {
+        if (r_pool_dim)
+            R_Liquids_ResetRippleSim();
         r_pending_impulse_count = 0;
         return;
     }
-
-    const int target_dim = (cfg.ripple_grid_dim >= R_LIQUID_RIPPLE_DIM_ULTRA)
-        ? R_LIQUID_RIPPLE_DIM_ULTRA : R_LIQUID_RIPPLE_DIM_HIGH;
-    const float target_world = (target_dim >= R_LIQUID_RIPPLE_DIM_ULTRA)
-        ? R_LIQUID_RIPPLE_WORLD_ULTRA : R_LIQUID_RIPPLE_WORLD_HIGH;
-
-    if (r_global_ripple_sim.dim != target_dim) {
-        if (!R_Liquids_RippleSim_Init(&r_global_ripple_sim, target_dim, target_world)) {
-            r_pending_impulse_count = 0;
-            return;
-        }
+    const bool ultra = n == R_LIQUID_RIPPLE_DIM_ULTRA;
+    const int count = ultra ? R_LIQUID_TILES : 2;
+    const float width = ultra ? R_LIQUID_RIPPLE_WORLD_ULTRA : R_LIQUID_RIPPLE_WORLD_HIGH;
+    if (r_pool_dim && r_pool_dim != n) {
+        int pending = r_pending_impulse_count;
+        R_Liquids_ResetRippleSim();
+        r_pending_impulse_count = pending;
     }
-
-    /* Choose nearest visible liquid pool's Z plane for shoreline solid probing */
-    float active_z = vieworg ? (vieworg[2] - 24.0f) : 0.0f;
-    if (vieworg && r_visible_volume_count > 0) {
-        float best_d2 = 1e18f;
-        for (int i = 0; i < r_visible_volume_count; ++i) {
-            const r_liquid_volume_t *v = &r_visible_volumes[i];
-            const float cx = 0.5f * (v->mins[0] + v->maxs[0]);
-            const float cy = 0.5f * (v->mins[1] + v->maxs[1]);
-            const float d2 = (cx - vieworg[0]) * (cx - vieworg[0]) +
-                             (cy - vieworg[1]) * (cy - vieworg[1]);
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                active_z = v->maxs[2];
+    unsigned used = 0;
+    for (int i = 0; i < r_pending_impulse_count; ++i) {
+        const r_liquid_pending_impulse_t *imp = &r_pending_impulses[i];
+        if (DistanceSquared(imp->origin, fd->vieworg) > 1050.0f * 1050.0f)
+            continue;
+        float z;
+        r_liquid_type_t type;
+        float reach = Q_clipf(imp->radius, 32.0f, 96.0f);
+        int pool = imp->kind == LIQ_DIVE ? R_Liquids_PoolAbove(imp->origin, width*(6.0f/32), &z, &type)
+                                         : R_Liquids_FindPool(imp->origin, reach, &z, &type);
+        if (pool < 0 && imp->kind == LIQ_DIVE)
+            continue;
+        if (pool < 0 && !R_Liquids_HasStaticPools()) {
+            // Conservative fallback on maps without static pool polygons.
+            // A merged volume must never fill a dry gap in a known pool.
+            for (int j = 0; j < r_visible_volume_count; ++j) {
+                const r_liquid_volume_t *v = &r_visible_volumes[j];
+                if (imp->origin[0] < v->mins[0] || imp->origin[0] > v->maxs[0] ||
+                    imp->origin[1] < v->mins[1] || imp->origin[1] > v->maxs[1] ||
+                    fabsf(imp->origin[2] - v->maxs[2]) > reach)
+                    continue;
+                z = v->maxs[2];
+                reach = fabsf(imp->origin[2] - z);
+                type = v->type;
+                pool = -2 - j;
             }
         }
-    }
-
-    /* Scroll first so newly injected impulses land in the updated frame grid */
-    if (vieworg) {
-        const float half_w = r_global_ripple_sim.world_size * 0.5f;
-        const int new_ix = (int)floorf((vieworg[0] - half_w) / r_global_ripple_sim.cell_size);
-        const int new_iy = (int)floorf((vieworg[1] - half_w) / r_global_ripple_sim.cell_size);
-        r_liq_ripple_scroll(&r_global_ripple_sim, bsp, new_ix, new_iy, active_z);
-    }
-
-    for (int i = 0; i < r_pending_impulse_count; ++i) {
-        R_Liquids_RippleSim_Inject(&r_global_ripple_sim,
-                                   r_pending_impulses[i].origin,
-                                   r_pending_impulses[i].radius,
-                                   r_pending_impulses[i].strength);
+        if (pool == -1 || type == R_LIQUID_TYPE_LAVA)
+            continue;
+        int slot = r_pool_slot(pool, count, used);
+        if (slot < 0)
+            continue;
+        if (!r_pool_atlas) {
+            size_t size = (size_t)n * n * 16;
+            r_pool_atlas = malloc(size);
+            if (!r_pool_atlas)
+                break;
+            memset(r_pool_atlas, 128, size);
+            for (size_t j = 3; j < size; j += 4)
+                r_pool_atlas[j] = 0;
+            r_pool_dim = n;
+        }
+        r_pool_tile_t *tile = &r_pool_tiles[slot];
+        r_liquid_ripple_sim_t *sim = &tile->sim;
+        if (!sim->h_curr && !R_Liquids_RippleSim_Init(sim, n, width))
+            continue;
+        if (sim->initialized && (tile->pool != pool || fabsf(z - sim->water_z) > 1.0f))
+            R_Liquids_RippleSim_Reset(sim);
+        tile->pool = pool;
+        sim->viscous = type == R_LIQUID_TYPE_SLIME || type == R_LIQUID_TYPE_BLOOD;
+        float dx = imp->origin[0] - sim->origin_ix * sim->cell_size - width * 0.5f;
+        float dy = imp->origin[1] - sim->origin_iy * sim->cell_size - width * 0.5f;
+        // Flow events follow the local disturbances in the queue. Never
+        // scroll the camera's wake away to recenter a distant source.
+        if (imp->kind == LIQ_FLOW && (used & (1u << slot)))
+            continue;
+        if (!sim->initialized || max(fabsf(dx), fabsf(dy)) > width * 0.34f) {
+            if (!r_liq_ripple_center(sim, pool >= 0 ? NULL : bsp, imp->origin, z))
+                continue;
+            if (pool >= 0) {
+                R_Liquids_MaskPool(pool, sim);
+                R_Liquids_BuildVolume(sim, bsp);
+            }
+        }
+        if (imp->kind == LIQ_FLOW && sim->drive)
+            sim->active = true;
+        else if (imp->kind == LIQ_DIVE)
+            R_Liquids_SubmergedWake(sim, imp->from, imp->origin, imp->radius);
+        else if (imp->kind == LIQ_BODY)
+            R_Liquids_RippleSim_Displace(sim, imp->from, imp->origin, imp->radius, imp->strength);
+        else if (imp->kind == LIQ_IMPACT)
+            R_Liquids_RippleSim_Inject(sim, imp->origin, imp->radius, imp->strength);
+        tile->last_use = ++r_pool_clock;
+        used |= 1u << slot;
     }
     r_pending_impulse_count = 0;
-
-    R_Liquids_RippleSim_Step(&r_global_ripple_sim, bsp, vieworg, active_z,
-                             dt, cfg.ambient_flow_splashes);
+    for (int i = 0; i < count; ++i) {
+        r_liquid_ripple_sim_t *sim = &r_pool_tiles[i].sim;
+        if (!sim->initialized || (!sim->active && !sim->dirty))
+            continue;
+        // Stop feeding unobserved sources but let existing wakes drain
+        // normally. Turning off mapped flow must not discard body motion.
+        sim->flow_scale = (used & (1u << i)) ? cfg->flow_advection : 0;
+        R_Liquids_ApplyBodies(sim, r_pool_tiles[i].pool);
+        uint32_t gen = sim->generation;
+        R_Liquids_RippleSim_Step(sim, NULL, NULL, sim->water_z, fd->frametime);
+        if (sim->generation != gen)
+            r_pool_publish(i, sim);
+        if (sim->active) {
+            R_Liquids_RippleSim_GetUniform(sim, out->grids[i]);
+            out->grids[i][3] = sim->water_z;
+            out->info[1] += 1.0f;
+        }
+    }
 }
 
-const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen,
-                                           vec4_t out_grid)
+bool R_Liquids_WaterVelocity(int pool, const vec3_t pos, vec3_t out)
 {
-    if (out_dim)
-        *out_dim = r_global_ripple_sim.initialized ? r_global_ripple_sim.dim : 0;
-    if (out_gen)
-        *out_gen = r_global_ripple_sim.generation;
-    if (out_grid)
-        R_Liquids_RippleSim_GetUniform(&r_global_ripple_sim, out_grid);
-    return r_global_ripple_sim.initialized ? r_global_ripple_sim.rgba_out : NULL;
+    for (int i = 0; i < R_LIQUID_TILES; i++) {
+        const r_pool_tile_t *t = &r_pool_tiles[i];
+        if (t->pool == pool && t->sim.active && R_Liquids_SampleVelocity(&t->sim, pos, out))
+            return true;
+    }
+    return false;
 }
 
-/* =========================================================================
- * Per-Frame Visible Liquid Volume Tracker (for Deferred Caustics & Ripples)
- * ========================================================================= */
+const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen)
+{
+    if (out_dim) *out_dim = r_pool_dim * 2;
+    if (out_gen) *out_gen = r_pool_gen;
+    return r_pool_atlas;
+}
 
 void R_Liquids_BeginFrameVolumes(void)
 {
@@ -2658,6 +2800,62 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
     out->num_verts = vcnt;
     out->indices = indices;
     out->num_indices = icnt;
+    return true;
+}
+
+// Reuse the convex polygon clipper in the sheet's own (span, fall)
+// plane. Retain the third component so a sloping face reconstructs
+// exactly. Every original boundary stays pinned, including split faces.
+bool R_Liquids_SubdivideFall(const vec3_t *points, int count, const vec3_t normal,
+                            r_liquid_subdiv_mesh_t *out)
+{
+    if (!out)
+        return false;
+    memset(out, 0, sizeof(*out));
+    if (!points || !normal || count < 3 || count > 64 || !isfinite(normal[2]) ||
+        fabsf(normal[2]) > .70f)
+        return false;
+    float len = sqrtf(normal[0]*normal[0] + normal[1]*normal[1]);
+    if (!isfinite(len) || len < .01f)
+        return false;
+    float nx = normal[0]/len, ny = normal[1]/len;
+    const vec3_t up = {0,0,1};
+    vec3_t local[64];
+    for (int i = 0; i < count; i++) {
+        const float *p = points[i];
+        for (int k = 0; k < 3; k++)
+            if (!isfinite(p[k]) || fabsf(p[k]) > 1048576)
+                return false;
+        VectorSet(local[i], 3*(p[1]*nx - p[0]*ny), 3*p[2], p[0]*nx + p[1]*ny);
+    }
+    if (!R_Liquids_SubdividePoly(local, count, up, NULL, false, out))
+        return false;
+    for (uint32_t i = 0; i < out->num_verts; i++) {
+        float *p = out->verts[i].pos;
+        float span = p[0]/3, z = p[1]/3, offset = p[2];
+        VectorSet(p, offset*nx-span*ny, offset*ny+span*nx, z);
+    }
+    // Keep the original fan as a prefix. A quality switch can now bypass
+    // the deformed triangles without rebuilding the world vertex buffer.
+    size_t total = (size_t)out->num_verts + count;
+    if (out->num_indices < (uint32_t)(count-2)*3) {
+        R_Liquids_FreeSubdivMesh(out);
+        return false;
+    }
+    r_liquid_subdiv_vert_t *verts = realloc(out->verts, total * sizeof(*verts));
+    if (!verts) {
+        R_Liquids_FreeSubdivMesh(out);
+        return false;
+    }
+    memmove(verts+count, verts, out->num_verts * sizeof(*verts));
+    for (int i = 0; i < count; i++) {
+        VectorCopy(points[i], verts[i].pos);
+        verts[i].wave_weight = 0;
+    }
+    for (uint32_t i = 0; i < out->num_indices; i++)
+        out->indices[i] += count;
+    out->verts = verts;
+    out->num_verts = (uint32_t)total;
     return true;
 }
 

@@ -224,7 +224,15 @@ typedef struct {
     float liquid_vol_info[4];
     float liquid_haze_grid[4];
     float liquid_haze_params[4];
+    r_liquid_banks_t banks;
 } vk_shadow_uniform_t;
+
+_Static_assert(offsetof(vk_shadow_uniform_t, banks) + offsetof(r_liquid_banks_t, sheets) == 13408,
+               "vk_world.vert falling film offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, banks) + offsetof(r_liquid_banks_t, grids) == 13344,
+               "vk_world.vert ripple tile offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, banks) == 12816,
+               "liquid shoreline shader offset mismatch");
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
                "ShadowPages UBO must fit within Vulkan 1.0 16 KiB minimum");
@@ -5517,8 +5525,7 @@ void VK_Shadow_SetLiquidParams(const r_liquid_uniforms_t *liquids,
                sizeof(vk_shadow.uniform.liquid_view_right));
         memcpy(vk_shadow.uniform.liquid_view_up, liquids->view_up,
                sizeof(vk_shadow.uniform.liquid_view_up));
-        memcpy(vk_shadow.uniform.ripple_pos[0], liquids->ripple_grid,
-               sizeof(vk_shadow.uniform.ripple_pos[0]));
+        vk_shadow.uniform.banks = *R_Liquids_Banks();
         vk_shadow.uniform.ripple_pos[1][0] = reflect_plane_z;
         vk_shadow.uniform.ripple_pos[1][1] = crop_x;
         vk_shadow.uniform.ripple_pos[1][2] = crop_y;
@@ -7015,9 +7022,11 @@ static void VK_Shadow_RecordRippleUpload(VkCommandBuffer cmd)
         vk_shadow.ctx->current_frame >= VK_MAX_FRAMES_IN_FLIGHT) {
         return;
     }
+    if (R_Liquids_Banks()->info[1] < 0.5f)
+        return;
     int rip_dim = 0;
     uint32_t rip_gen = 0;
-    const byte *rip_rgba = R_Liquids_GetRippleTextureData(&rip_dim, &rip_gen, NULL);
+    const byte *rip_rgba = R_Liquids_GetRippleTextureData(&rip_dim, &rip_gen);
     if (!rip_rgba || rip_dim <= 0) {
         return;
     }

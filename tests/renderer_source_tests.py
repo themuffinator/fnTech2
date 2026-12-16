@@ -216,6 +216,19 @@ def test_q2re_fog_model_parity_contracts():
     assert "(in_flags & VK_WORLD_VERTEX_SKY) == 0u" in sky_frag
 
 
+def test_vulkan_sky_array_keeps_the_face_color_format():
+    """Copying an sRGB sky into UNORM would bypass decoding in the linear pipeline."""
+    world = (REPO_ROOT / "src/rend_vk/vk_world.c").read_text(encoding="utf-8")
+    sky = world.split("static bool VK_World_CreateSkyTextureArray(void)\n{", 1)[1].split("\n}", 1)[0]
+    assert "VK_UI_GetImageFormat(image)" in sky
+    assert "face_format == VK_FORMAT_UNDEFINED" in sky
+    assert "face_format != format" in sky
+    assert "format = face_format;" in sky
+    assert ".format = format," in sky
+    assert ".format = image_info.format," in sky
+    assert "VK_FORMAT_R8G8B8A8_UNORM" not in sky
+
+
 def test_bloom_pyramid_and_parity_contracts():
     bloom_h = (REPO_ROOT / "inc" / "renderer" / "bloom_params.h").read_text(encoding="utf-8")
     gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
@@ -1024,9 +1037,56 @@ def test_rend14_to_20_and_perf13_parity_contracts():
         assert f'"{cvar}"' in rml_cpp
 
 
+def test_shared_skybox_faces_are_reuploaded_on_map_return():
+    images = (REPO_ROOT / "src/refresh/images.c").read_text(encoding="utf-8")
+    texture = (REPO_ROOT / "src/refresh/texture.c").read_text(encoding="utf-8")
+    upload = texture.split("static bool GL_UploadSkyboxSide(", 1)[1].split("return true;", 1)[0]
+    assert "GL_ForceCubemap(TEXNUM_CUBEMAP_DEFAULT)" in upload
+    lookup = images.split("image = lookup_image(name, type, hash, baselen);", 1)[1]
+    lookup = lookup.split("R_LoadPerf_RecordLruHit(false)", 1)[0]
+    assert "IF_CUBEMAP | IF_TURBULENT" in lookup and "!image->texnum" in lookup
+    assert lookup.index("List_Remove(&image->entry)") < lookup.index("return image;")
+
+
+def test_liquid_include_affects_only_liquid_shader_provenance():
+    gen = _load_gen_vk_shaders()
+    variants = [entry for _, group in gen.SHADER_GROUPS for entry in group
+                if entry[0] == "vk_world_shadow.frag"]
+    original = gen.canonical_source_bytes
+    baseline = [gen.module_provenance(entry) for entry in variants]
+    gen.canonical_source_bytes = lambda name: (
+        original(name) + (b"\n// edited" if name.endswith("liquid_surface.glsl") else b"")
+    )
+    changed = [entry[1] for entry, before in zip(variants, baseline)
+               if gen.module_provenance(entry) != before]
+    assert changed
+    assert changed == [entry[1] for entry in variants if entry[1].startswith("vk_world_liquid_")]
+
+
+def test_liquid_medium_and_ripple_shader_provenance():
+    gen = _load_gen_vk_shaders()
+    variants = [entry for _, group in gen.SHADER_GROUPS for entry in group
+                if entry[0] in ("vk_world_shadow.frag", "vk_world.vert", "vk_liquid_caustics.frag")]
+    original = gen.canonical_source_bytes
+    baseline = [gen.module_provenance(entry) for entry in variants]
+    for include in ("liquid_medium.glsl", "liquid_ripples.glsl"):
+        gen.canonical_source_bytes = lambda name: (
+            original(name) + (b"\\n// edited" if name.endswith(include) else b"")
+        )
+        changed = [entry[1] for entry, before in zip(variants, baseline)
+                   if gen.module_provenance(entry) != before]
+        assert changed
+        if include == "liquid_medium.glsl":
+            assert changed == [v[1] for v in variants if v[0] == "vk_liquid_caustics.frag"]
+        else:
+            assert changed == [v[1] for v in variants if v[0] == "vk_world.vert"
+                               or v[1].startswith("vk_world_liquid_")]
+
+
 def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     liq_h = (REPO_ROOT / "inc" / "renderer" / "liquids.h").read_text(encoding="utf-8")
     liq_c = (REPO_ROOT / "src" / "renderer" / "liquids.c").read_text(encoding="utf-8")
+    surface = (REPO_ROOT / "src" / "renderer" / "liquid_surface.glsl").read_text(encoding="utf-8")
     gl_surf = (REPO_ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
     gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
     gl_tess = (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
@@ -1080,13 +1140,42 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "R_Liquids_GetUnderwaterWarp" in gl_main and "R_Liquids_GetUnderwaterWarp" in gl_shader
     assert "R_Liquids_GetUnderwaterWarp" in vk_post_c and "post_controls.uw_warp" in vk_post_frag
     assert "R_Liquids_PackUniforms" in gl_main and "R_Liquids_PackUniforms" in vk_world
-    assert "R_Liquids_UpdateCameraRipples" in gl_main and "R_Liquids_UpdateCameraRipples" in vk_world
+    scene = (REPO_ROOT / "src/renderer/liquid_scene.c").read_text(encoding="utf-8")
+    assert "R_Liquids_PrepareScene" in gl_main and "R_Liquids_PrepareScene" in vk_main
+    assert "R_Liquids_UpdateCameraRipples" in scene and "R_Liquids_UpdateRippleSim" in scene
+    assert "R_Liquids_IsWaterfall" in gl_tess and "R_Liquids_IsWaterfall" in vk_world
+    gl_surf = (REPO_ROOT / "src/refresh/surf.c").read_text(encoding="utf-8")
+    assert "R_Liquids_SubdivideFall" in gl_surf and "R_Liquids_SubdivideFall" in vk_world
+    assert "R_Liquids_UseFlatFall" in gl_tess and "R_Liquids_UseFlatFall" in vk_world
+    for shader in (gl_shader, vk_world_vert, vk_world_frag):
+        assert "sheet_bounds[8]" in shader and "sheet_flux[64]" in shader
+    assert "liq_sheet(world_pos" in gl_shader and "liq_sheet(world_pos" in vk_world_vert
+    assert "liq_sheet(pos)" in surface
+    assert "R_Liquids_ApplyBodies" in scene and "R_Liquids_WaterVelocity" in scene
+    assert 'GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | GLS_WARP_ENABLE))\n      qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm")' in gl_shader
+    assert "liq_fall_normal" in gl_shader and "liq_fall_normal" in vk_world_frag
+    assert "gl_liquid_medium_size" in gl_shader and "liquid_medium.glsl" in vk_caustics_frag
     assert "VK_Shadow_SetLiquidParams" in vk_shadow and "VK_Shadow_SetLiquidParams" in vk_world
     assert "GL_CopySceneDepthForFX" in gl_tess
     assert "VK_LiquidDepthCopy_Record" in vk_main
-    assert "liq_eval_wave_octaves" in gl_shader and "liq_eval_wave_octaves" in vk_world_frag
-    assert "liq_eval_ssr" in gl_shader and "liq_eval_ssr" in vk_world_frag
-    assert "liquid_valid_refract_uv" in gl_shader and "liquid_valid_refract_uv" in vk_world_frag
+    assert "SZ_Write(buf, gl_liquid_surface, gl_liquid_surface_size)" in gl_shader
+    assert '#include "../../renderer/liquid_surface.glsl"' in vk_world_frag
+    for fn in ("liq_eval_wave_octaves", "liq_fall_normal", "liq_lava", "liq_planar", "liq_resolve", "liq_composite"):
+        assert fn in gl_shader and fn in vk_world_frag and fn in surface
+    assert "liq_eval_ssr" in surface and "liquid_valid_refract_uv" in surface
+    assert "LIQ_SCREEN_Y 1.0" in gl_shader and "LIQ_SCREEN_Y -1.0" in vk_world_frag
+    assert gl_shader.count("SZ_Write(buf, gl_liquid_ripples, gl_liquid_ripples_size)") == 2
+    for shader in (vk_world_vert, vk_world_frag):
+        assert "liquid_ripples.glsl" in shader and "pool_grids[4]" in shader
+    ripples = (REPO_ROOT / "src/renderer/liquid_ripples.glsl").read_text(encoding="utf-8")
+    assert "vec4 liq_ripple(" in ripples and "256.0 / 255.0, r.a" in ripples
+    for shader in (gl_shader, vk_world_frag):
+        assert "vec3(liq_wave_h, liq_rip.zw)" in shader
+    assert "vec3 heights;" in surface and "s.heights.z" in surface
+    assert "R_Liquids_Banks()" in gl_main and "R_Liquids_Banks()" in vk_shadow
+    assert "13344" in vk_world_vert and "13344" in vk_shadow
+    assert "R_Liquids_CameraMedium" in gl_main and "R_Liquids_CameraMedium" in vk_post_c
+    assert "uw_inscatter" in gl_shader and "uw_inscatter" in vk_post_frag
     assert "GLSEXT_DEFERRED_CAUSTICS" in gl_shader
     assert "GLSEXT_LAVA_HEAT_HAZE" in gl_shader and "GL_DrawLavaHeatHaze" in gl_tess and "GL_DrawLavaHeatHaze" in gl_main
     assert "VK_WORLD_LIQUID" in vk_world_frag
@@ -1098,7 +1187,8 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     assert "diffuse = vec4(desired, 1.0);" in gl_shader
     assert "color = vec4(desired, 1.0);" in vk_world_frag
     # Ensure previous non-physical milky/soapy hacks and double-blending hacks stay removed
-    assert "sheen_ceil" not in gl_shader and "sheen_ceil" not in vk_world_frag
+    assert "sheen_ceil" not in gl_shader + vk_world_frag + surface
+    assert "clamp((desired - scene_base" not in surface
     assert "clamp((desired - scene_base" not in gl_shader
     assert "clamp((desired - scene_base" not in vk_world_frag
     assert "8192u" in vk_world_vert and "4096u" in vk_world_vert

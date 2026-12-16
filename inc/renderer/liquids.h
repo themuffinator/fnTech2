@@ -21,27 +21,19 @@ GNU General Public License for more details.
 #include "renderer/presentation_fx.h"
 
 /*
- * Unified Quake Champions-grade liquid rendering frontend shared 1:1 by
- * OpenGL and Vulkan across all 22 id Tech 2 game profiles.
+ * Shared liquid presentation for OpenGL and Vulkan.
  *
- * Driven by a single tiered preset cvar: `r_liquid_quality` (0..4):
- *   0 = Classic : Vanilla SURF_WARP sinusoidal warp, flat mesh, zero extra passes.
- *   1 = Low     : Safe liquid lightmaps, depth-validated mip-0 refraction,
- *                 2-octave normal-map waves, Beer-Lambert absorption, physical
- *                 Fresnel (F0=0.02) + sky/probe IBL, softZ edge feathering,
- *                 volcanic lava crust/glow.
- *   2 = Medium  : 4-octave rotated wave normals + distance fade, 5-mip blurred
- *                 depth-corrected refraction, GGX direct sun/dlight specular
- *                 glints, cellular shoreline foam, dual-phase Vlachos lava +
- *                 out_bloom MRT + shoreline glow, glowing acid subsurface mud,
- *                 domain-warped world caustics, smooth underwater FX.
- *   3 = High    : Medium + shoreline-pinned 3D vertex waves, 4-cell animated
- *                 foam with foam normals, hybrid planar + SSR + IBL reflections,
- *                 128x128 2D damped wave-equation interactive ripples.
- *   4 = Ultra   : High + 256x256 wave-equation ripples with ambient flowing
- *                 splashes, deferred screen-space underwater caustics (hitting
- *                 world brushes, bmodels, and models before refraction),
- *                 2-layer parallax acid mud caustics, full HDR bloom & reflections.
+ * r_liquid_quality tiers are cumulative.
+ *   0 Classic  Original SURF_WARP, flat mesh and no extra passes.
+ *   1 Low      Two wave layers, filtered refraction, attenuation, Fresnel,
+ *              environment reflections and a basic lava crust.
+ *   2 Medium   Four wave layers, depth-dependent blur, local highlights,
+ *              foam, waterfalls, slime film, molten fissures, caustics.
+ *   3 High     Shoreline contact, pinned vertex waves, planar reflections,
+ *              SSR, spray, depth-dependent underwater scattering and
+ *              two independent 128x128 shallow-water grids.
+ *   4 Ultra    Up to four 256x256 grids, extra waterfall spray, suspended
+ *              particles, deferred caustics and a second slime layer.
  *
  * Orthogonal user toggles kept independent:
  *   - `r_liquid_lightmaps` (live toggle for baked lighting on lightmapped BSPs)
@@ -89,7 +81,7 @@ typedef enum {
 /* 5-mip scene refraction pyramid (mip 0..4) */
 #define R_LIQUID_REFRACT_MIP_LEVELS      5
 
-/* 2D damped wave-equation interactive ripple heightfield */
+/* Local shallow-water grids for surface displacement and foam */
 #define R_LIQUID_RIPPLE_DIM_HIGH         128
 #define R_LIQUID_RIPPLE_DIM_ULTRA        256
 #define R_LIQUID_RIPPLE_MAX_DIM          256
@@ -171,9 +163,7 @@ typedef struct {
 
 /*
  * Packed liquid shader uniforms (strictly matching both GLSL UBOs).
- * Note: wave_grid & feature_flags ride cleanly inside the retired 4-ring
- * ripple UBO slots (`ripple_pos[0]` / `ripple_params[0]`) so no existing UBO
- * layout offsets shift.
+ * The shared ripple atlas is described separately by r_liquid_banks_t.
  */
 typedef struct {
     /* wave: x = time_sec, y = world displacement units (0 = refraction off),
@@ -195,15 +185,35 @@ typedef struct {
     vec4_t view_right;
     /* view_up: xyz = world camera up, w = refraction max mip LOD (0 at Low, 4 at Medium+) */
     vec4_t view_up;
-    /* ripple_grid (stored in ripple_pos[0]): xy = grid_min_xy, z = inv_world_size, w = ripple_strength */
-    vec4_t ripple_grid;
-    /* aux_params (stored in ripple_params[0]): x = z_near, y = forward_caustics_str, z = ssr_on, w = ibl_on */
+    /* aux_params (stored in ripple_params[0]): x = z_near, y = forward_caustics_str, z = ssr_on, w = Fresnel strength */
     vec4_t aux_params;
     /* texel_info (stored in ripple_params[1]): xy = inv_refract_size, z = planar_reflect_w, w = foam_4cell_on */
     vec4_t texel_info;
 } r_liquid_uniforms_t;
 
-/* Pure standalone 2D damped wave-equation heightfield solver (unit-testable) */
+/* Staggered shallow water. Elevation and foam live at cell centres, u/v
+ * on the positive X/Y faces. Velocities are in world units per second. */
+typedef struct {
+    float u, v, foam;
+} r_liquid_motion_t;
+
+typedef struct {
+    float u, v, curl;
+} r_liquid_predictor_t;
+
+typedef struct {
+    float u, v;             /* imposed stream velocity or discharge jet */
+    float supply;           /* waterfall depth per second, zero for streams */
+    uint16_t sheet;         /* nonzero falling film index + 1 */
+    float across;           /* position along the receiving strip */
+} r_liquid_drive_t;
+
+typedef struct r_liquid_volume_grid_s r_liquid_volume_grid_t;
+typedef struct {
+    byte depth;             /* depth to the first dry layer in world units */
+    byte cover;             /* fractional occupation at the waterline */
+} r_liquid_column_t;
+
 typedef struct {
     int       dim;            /* 128 or 256 */
     float     world_size;     /* 512 or 640 */
@@ -212,15 +222,22 @@ typedef struct {
     int       origin_iy;      /* snapped world integer grid origin Y */
     float     water_z;        /* active liquid surface Z for solid probing */
     bool      initialized;
-    float     accum_dt;
-    float     ambient_timer;
-    uint32_t  rng_state;
+    bool      active;         /* nonzero height or velocity in the grid */
+    bool      dirty;          /* pending edit or scroll since last GPU packing */
+    double    accum_dt;
+    bool      viscous;        /* slower, shorter waves on slime and blood */
     uint32_t  generation;
-    float    *h_curr;
-    float    *h_prev;
-    float    *h_next;
-    uint8_t  *obstacle;       /* 1 = solid wall (Dirichlet reflection), 0 = open */
-    byte     *rgba_out;       /* dim * dim * 4: RG=normal, B=h_curr, A=h_prev */
+    float    *h_curr;         /* free surface relative to the BSP plane */
+    r_liquid_motion_t *motion;
+    r_liquid_predictor_t *next;
+    r_liquid_drive_t *drive;  /* optional, only for channels and falls */
+    bool covered;
+    r_liquid_column_t *columns;
+    r_liquid_volume_grid_t *volume;
+    float flow_scale;
+    uint32_t tick;
+    uint8_t  *obstacle;       /* solid cells have no flow through any face */
+    byte     *rgba_out;       /* RG=slope, B=elevation, A=transported foam */
 } r_liquid_ripple_sim_t;
 
 typedef struct {
@@ -304,29 +321,75 @@ void R_Liquids_PackUniforms(float legacy_warp_refraction,
 const byte *R_Liquids_GetProceduralAtlasRgba(int *out_dim, int *out_layers);
 bool R_Liquids_BuildProceduralAtlas(byte *out_rgba, int dim, int layers);
 
-/* 2D damped wave-equation interactive ripple solver */
+/* Shallow-water grid and renderer-facing ripple atlas */
 bool R_Liquids_RippleSim_Init(r_liquid_ripple_sim_t *sim, int dim, float world_size);
 void R_Liquids_RippleSim_Shutdown(r_liquid_ripple_sim_t *sim);
 void R_Liquids_RippleSim_Reset(r_liquid_ripple_sim_t *sim);
 void R_Liquids_RippleSim_SetObstacle(r_liquid_ripple_sim_t *sim, int x, int y, bool solid);
 void R_Liquids_RippleSim_Inject(r_liquid_ripple_sim_t *sim, const vec3_t world_pos,
                                 float radius, float strength);
+void R_Liquids_RippleSim_Displace(r_liquid_ripple_sim_t *sim, const vec3_t from,
+                                  const vec3_t to, float radius, float draft);
+void R_Liquids_RippleSim_SetDrive(r_liquid_ripple_sim_t *sim, int x, int y,
+                                 float u, float v, float supply);
+/* A local volume is optional. Without it the surface still runs. */
+void R_Liquids_BuildVolume(r_liquid_ripple_sim_t *sim, const bsp_t *bsp);
+void R_Liquids_SubmergedWake(r_liquid_ripple_sim_t *sim, const vec3_t from, const vec3_t to, float radius);
+void R_Liquids_Swim(const vec3_t from, const vec3_t to, float radius);
+int R_Liquids_PoolAbove(const vec3_t p, float reach, float *z, r_liquid_type_t *type);
+float R_Liquids_VolumeStep(r_liquid_ripple_sim_t *sim, float dt);
+bool R_Liquids_SampleVelocity(const r_liquid_ripple_sim_t *sim, const vec3_t pos, vec3_t out);
+bool R_Liquids_WaterVelocity(int pool, const vec3_t pos, vec3_t out);
+void R_Liquids_ApplyBodies(r_liquid_ripple_sim_t *sim, int pool);
+void R_Liquids_FlowStep(r_liquid_ripple_sim_t *sim, float dt);
 void R_Liquids_RippleSim_Step(r_liquid_ripple_sim_t *sim, const bsp_t *bsp,
                               const vec3_t center_xy, float water_z,
-                              float dt, bool ambient_splashes);
+                              float dt);
 void R_Liquids_RippleSim_GetUniform(const r_liquid_ripple_sim_t *sim, vec4_t out_grid);
 
-/* Global active ripple simulator & camera wake integration */
+/* Per-pool ripple atlas and camera wakes */
 void R_Liquids_ResetRippleSim(void);
 void R_Liquids_InjectRippleImpulse(const vec3_t world_pos, float radius, float strength);
+void R_Liquids_DisplaceBody(const vec3_t from, const vec3_t to, float radius, float draft);
+void R_Liquids_ActivateFlow(const vec3_t point);
 void R_Liquids_UpdateCameraRipplesState(const vec3_t vieworg, bool submerged,
                                         bool feet_in_liquid, float time_sec);
 void R_Liquids_UpdateCameraRipples(const bsp_t *bsp, const vec3_t vieworg,
                                    bool submerged, float time_sec);
-void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const vec3_t vieworg,
-                               float dt, float time_sec);
-const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen,
-                                           vec4_t out_grid);
+const byte *R_Liquids_GetRippleTextureData(int *out_dim, uint32_t *out_gen);
+
+/* Static world shore segments, ranked once per frame for the nearby waterline.
+ * Each pair holds the XY endpoints and (height, material, agitation, 1/length^2). */
+#define R_LIQUID_BANKS 16
+#define R_LIQUID_TILES 4
+#define R_LIQUID_SHEETS 4
+#define R_LIQUID_FILM_DIM 8
+typedef struct {
+    vec4_t info; /* bank count, active ripple count, camera depth, medium kind */
+    vec4_t segment[R_LIQUID_BANKS * 2];
+    vec4_t grids[R_LIQUID_TILES]; /* xy = min, z = 1/width (zero if idle), w = surface Z */
+    vec4_t sheets[R_LIQUID_SHEETS * 2]; /* XY endpoints, base Z, top Z, normal XY */
+    vec4_t thickness[R_LIQUID_SHEETS * R_LIQUID_FILM_DIM * R_LIQUID_FILM_DIM / 4];
+} r_liquid_banks_t;
+float R_Liquids_Discharge(const r_liquid_drive_t *drive);
+bool R_Liquids_UseFlatFall(const mface_t *face);
+bool R_Liquids_SubdivideFall(const vec3_t *points, int count, const vec3_t normal,
+                            r_liquid_subdiv_mesh_t *out);
+bool R_Liquids_HasStaticPools(void);
+void R_Liquids_MaskPool(int pool, r_liquid_ripple_sim_t *sim);
+void R_Liquids_UpdateRippleSim(const bsp_t *bsp, const refdef_t *fd,
+                               const r_liquid_config_t *cfg, r_liquid_banks_t *out);
+void R_Liquids_ClearScene(void);
+bool R_Liquids_IsWaterfall(const mface_t *face);
+int R_Liquids_FindPool(const vec3_t position, float tolerance, float *surface_z,
+                       r_liquid_type_t *type);
+void R_Liquids_Splash(const vec3_t pos, float strength, float time);
+r_liquid_type_t R_Liquids_CameraMedium(const bsp_t *bsp, const refdef_t *fd);
+typedef bool (*r_liquid_bounds_fn)(void *, const entity_t *, const bsp_t *, vec3_t, vec3_t);
+void R_Liquids_PrepareScene(const bsp_t *bsp, refdef_t *fd, const r_liquid_config_t *cfg,
+                            r_liquid_bounds_fn bounds);
+const r_liquid_banks_t *R_Liquids_Banks(void);
+bool R_Liquids_WantsMediumPass(void);
 
 /* Per-frame visible liquid volume boxes (deferred caustics, ripples & lava heat haze) */
 void R_Liquids_BeginFrameVolumes(void);

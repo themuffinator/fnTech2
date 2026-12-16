@@ -5494,7 +5494,12 @@ static int test_adversarial_regressions_rend14_to_perf13(void)
     ext_in.p2[0] = 11.0f; /* mask */
     byte slot_before = R_Material_AllocExtSlot(&ext_in);
     CHECK(slot_before >= 1);
+    R_Material_BuildProbesForBsp(NULL);
+    uint32_t previous_probes = R_Material_GetProbes()->generation;
     R_Material_ResetForMap();
+    CHECK(R_Material_GetProbes()->count == 0);
+    R_Material_BuildProbesForBsp(NULL);
+    CHECK(R_Material_GetProbes()->generation != previous_probes);
     const r_pbr_ext_mat_table_t *ext_tbl = R_Material_GetExtTable();
     CHECK(ext_tbl != NULL);
     CHECK(ext_tbl->count > (uint32_t)slot_before);
@@ -6102,6 +6107,414 @@ static int mock_lava_room_contents(const vec3_t p)
     return 0;
 }
 
+static bool mock_liquid_body(void *data, const entity_t *entity, const bsp_t *bsp, vec3_t lo, vec3_t hi)
+{
+    VectorSet(lo, -20, -6, -12);
+    VectorSet(hi, 20, 6, 12);
+    return true;
+}
+
+static int test_liquid_scene(void)
+{
+    // A square with a shared diagonal, another directly overhead, and a
+    // separate triangular pool on the same floor. Only texinfo has flags.
+    mvertex_t vertices[] = {
+        {{-64,-64,0}}, {{64,-64,0}}, {{64,64,0}}, {{-64,64,0}},
+        {{-64,-64,80}}, {{64,-64,80}}, {{64,64,80}}, {{-64,64,80}},
+        {{128,0,0}}, {{208,0,0}}, {{128,80,0}},
+    };
+    medge_t edges[] = {
+        {{0,1}}, {{1,2}}, {{2,0}}, {{2,3}}, {{3,0}},
+        {{4,5}}, {{5,6}}, {{6,7}}, {{7,4}}, {{8,9}}, {{9,10}}, {{10,8}},
+        {{3,7}}, {{4,0}},
+    };
+    msurfedge_t surfedges[] = {
+        {0,0}, {1,0}, {2,0}, {2,1}, {3,0}, {4,0}, {5,0}, {6,0}, {7,0}, {8,0},
+        {9,0}, {10,0}, {11,0},
+        {4,1}, {12,0}, {8,0}, {13,0},
+    };
+    cplane_t up = { .normal = {0,0,1} }, side = { .normal = {1,0,0} };
+    mtexinfo_t water = { .name = "water", .draw_flags = SURF_WARP };
+    mtexinfo_t fall = { .name = "waterfall", .draw_flags = SURF_WARP | SURF_FLOWING };
+    mface_t faces[] = {
+        { .plane = &up, .texinfo = &water, .firstsurfedge = surfedges, .numsurfedges = 3 },
+        { .plane = &up, .texinfo = &water, .firstsurfedge = surfedges + 3, .numsurfedges = 3 },
+        { .plane = &up, .texinfo = &water, .firstsurfedge = surfedges + 6, .numsurfedges = 4 },
+        { .plane = &up, .texinfo = &water, .firstsurfedge = surfedges + 10, .numsurfedges = 3 },
+        { .plane = &side, .texinfo = &fall, .firstsurfedge = surfedges + 13, .numsurfedges = 4 },
+    };
+    static bsp_t bsp;
+    bsp = (bsp_t){ .faces = faces, .numfaces = q_countof(faces)-1,
+                   .vertices = vertices, .numvertices = q_countof(vertices),
+                   .edges = edges, .numedges = q_countof(edges) };
+    particle_t original = { .alpha = 0.25f };
+    refdef_t fd = { .time = 1.0f, .frametime = 1.0f / 60.0f, .vieworg = { 0,0,32 },
+                    .num_particles = 1, .particles = &original };
+    vec3_t lower = {0,0,0}, upper = {0,0,80}, wedge = {148,20,0}, dry = {190,60,0};
+    R_Liquids_ResetMap();
+    r_liquid_config_t cfg;
+    R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_CLASSIC, true, &cfg);
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(!R_Liquids_Banks()->info[0] && fd.particles == &original);
+    CHECK(R_Liquids_FindPool(lower, 1, NULL, NULL) == -1);
+    R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_HIGH, true, &cfg);
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Banks()->info[0] == 11);
+    int pool = R_Liquids_FindPool(lower, 1, NULL, NULL);
+    vec3_t left = {-20,10,0}, right = {20,10,0};
+    CHECK(pool >= 0 && R_Liquids_FindPool(left, 1, NULL, NULL) == pool);
+    CHECK(R_Liquids_FindPool(right, 1, NULL, NULL) == pool);
+    CHECK(R_Liquids_FindPool(upper, 1, NULL, NULL) != pool);
+    vec3_t swimmer = {0,0,14};
+    CHECK(R_Liquids_PoolAbove(swimmer, 96, NULL, NULL) == R_Liquids_FindPool(upper, 1, NULL, NULL));
+    CHECK(R_Liquids_PoolAbove(swimmer, 60, NULL, NULL) == -1);
+    CHECK(R_Liquids_FindPool(wedge, 1, NULL, NULL) != pool);
+    CHECK(R_Liquids_FindPool(dry, 1, NULL, NULL) == -1);
+    CHECK(R_Liquids_FindPool(left, NAN, NULL, NULL) == -1);
+
+    R_Liquids_Splash(lower, 1.0f, fd.time);
+    fd.time += 0.05f;
+    R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_HIGH, true, &cfg);
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(fd.num_particles > 1 && fd.particles != &original);
+    CHECK(fd.particles[0].alpha == original.alpha && fd.particles[1].origin[2] > 0);
+
+    vec3_t mins = {128,0,-512}, maxs = {208,80,0};
+    R_Liquids_AddVisibleVolume(mins, maxs, R_LIQUID_TYPE_WATER, false);
+    r_liquid_banks_t banks = {0};
+    int dim;
+    uint32_t generation;
+    for (int q = R_LIQUID_QUALITY_HIGH; q <= R_LIQUID_QUALITY_ULTRA; ++q) {
+        R_Liquids_BuildQualityConfig(q, true, &cfg);
+        R_Liquids_InjectRippleImpulse(dry, 24, 1);
+        R_Liquids_InjectRippleImpulse(lower, 24, 1);
+        R_Liquids_InjectRippleImpulse(upper, 24, 1);
+        R_Liquids_InjectRippleImpulse(wedge, 24, 1);
+        R_Liquids_UpdateRippleSim(&bsp, &fd, &cfg, &banks);
+        CHECK(banks.info[1] == (q == R_LIQUID_QUALITY_HIGH ? 2 : 3));
+        CHECK(banks.grids[0][3] == 0 && banks.grids[1][3] == 80);
+        const byte *atlas = R_Liquids_GetRippleTextureData(&dim, &generation);
+        CHECK(atlas && dim == cfg.ripple_grid_dim * 2 && generation != 0);
+        int center = (dim / 4) * dim + dim / 4;
+        CHECK(atlas[center * 4 + 2] != 128 && atlas[(center + dim / 2) * 4 + 2] != 128);
+        fd.vieworg[2] += 64.0f;
+        R_Liquids_UpdateRippleSim(&bsp, &fd, &cfg, &banks);
+        CHECK(banks.grids[0][2] > 0 && banks.grids[1][2] > 0);
+    }
+    // Only the upper pool contributes to the submerged camera's column.
+    fd = (refdef_t){ .time = 2.0f, .vieworg = {0,0,60}, .rdflags = RDF_UNDERWATER };
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Banks()->info[2] == 20 && R_Liquids_Banks()->info[3] == 1);
+    r_underwater_state_t uw;
+    R_Underwater_Reset();
+    R_Underwater_Update(true, R_LIQUID_TYPE_WATER, 0.1f, &uw);
+    CHECK(uw.inscatter[2] > uw.inscatter[0] && uw.inscatter[3] == 20);
+    cfg.underwater_fx = false;
+    fd.particles = NULL;
+    fd.num_particles = 0;
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Banks()->info[3] == 0);
+    R_Underwater_Update(true, R_LIQUID_TYPE_WATER, 0.1f, &uw);
+    CHECK(uw.inscatter[2] == 0 && uw.inscatter[3] == 0);
+    R_Underwater_Reset();
+    R_Liquids_ResetMap();
+    CHECK(!R_Liquids_GetRippleTextureData(&dim, NULL) && !dim);
+    CHECK(R_Liquids_FindPool(lower, 1, NULL, NULL) == -1);
+    // A tracked model crossing the lower pool must displace it without
+    // injecting a splash or touching the overhead surface.
+    entity_t actor = { .id = 3, .model = 1, .origin = {-12,0,0} };
+    fd = (refdef_t){ .time = 3, .frametime = 1.0f/60, .num_entities = 1, .entities = &actor };
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(!R_Liquids_Banks()->info[1]);
+    fd.time += .1f;
+    actor.origin[0] = 12;
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Banks()->info[1] == 1 && R_Liquids_Banks()->grids[0][3] == 0);
+    const byte *trail = R_Liquids_GetRippleTextureData(&dim, NULL);
+    CHECK(trail && trail[((dim/4)*dim + dim/4 - 5)*4 + 3] > 0);
+
+    // Stamp a rotated channel and the receiving strip of a vertical fall.
+    // The fall's bottom edge abuts the lower pool only.
+    R_Liquids_ResetMap();
+    bsp.numfaces++;
+    water.draw_flags |= SURF_FLOWING;
+    water.axis[0][1] = -1;
+    fd = (refdef_t){ .time = 4, .frametime = 1.0f/60 };
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Banks()->info[1] == 3);
+    r_liquid_ripple_sim_t grid = {0};
+    CHECK(R_Liquids_RippleSim_Init(&grid, 64, 256));
+    R_Liquids_RippleSim_Step(&grid, NULL, lower, 0, 0);
+    R_Liquids_MaskPool(R_Liquids_FindPool(lower, 1, NULL, NULL), &grid);
+    CHECK(grid.drive && grid.drive[32*64+32].v < 0 && grid.drive[32*64+32].u == 0);
+    CHECK(grid.drive[32*64+17].supply > 0 && grid.drive[32*64+17].u > 0);
+    CHECK(!grid.drive[32*64+15].supply && grid.obstacle[32*64+15]);
+    CHECK(grid.drive[32*64+17].sheet == 1);
+    CHECK(R_Liquids_Banks()->sheets[1][1] == 80);
+    float initial = R_Liquids_Discharge(&grid.drive[32*64+17]);
+    fd.frametime = 0;
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_Discharge(&grid.drive[32*64+17]) == initial);
+    fd.frametime = 1.0f/30;
+    for (int i = 0; i < 16; i++) {
+        fd.time += fd.frametime;
+        R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    }
+    CHECK(fabsf(R_Liquids_Discharge(&grid.drive[32*64+17]) - initial) > .001f);
+
+    pool = R_Liquids_FindPool(lower, 1, NULL, NULL);
+    R_Liquids_BuildVolume(&grid, NULL);
+    CHECK(grid.columns && grid.volume);
+    fd.entities = &actor;
+    fd.num_entities = 1;
+    VectorClear(actor.origin);
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, mock_liquid_body);
+    R_Liquids_ApplyBodies(&grid, pool);
+    CHECK(grid.covered && grid.columns[32*64+32].cover == 255);
+    CHECK(grid.columns[32*64+35].cover > 0 && grid.columns[35*64+32].cover == 0);
+    actor.angles[1] = 90;
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, mock_liquid_body);
+    R_Liquids_ApplyBodies(&grid, pool);
+    CHECK(grid.columns[32*64+35].cover == 0 && grid.columns[35*64+32].cover > 0);
+    fd.num_entities = 0;
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, mock_liquid_body);
+    R_Liquids_ApplyBodies(&grid, pool);
+    CHECK(!grid.covered && grid.columns[32*64+32].cover == 0);
+    R_Liquids_MaskPool(R_Liquids_FindPool(upper, 1, NULL, NULL), &grid);
+    CHECK(grid.drive && !grid.drive[32*64+17].supply);
+    R_Liquids_RippleSim_Shutdown(&grid);
+    R_Liquids_ResetMap();
+    bsp.numfaces--;
+    water.draw_flags = SURF_WARP;
+    surfedges[0].edge = 1234;
+    fd = (refdef_t){0};
+    R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_HIGH, true, &cfg);
+    R_Liquids_PrepareScene(&bsp, &fd, &cfg, NULL);
+    CHECK(R_Liquids_FindPool(right, 1, NULL, NULL) == -1);
+    CHECK(R_Liquids_FindPool(left, 1, NULL, NULL) >= 0);
+    water.draw_flags |= SURF_FLOWING;
+    CHECK(!R_Liquids_IsWaterfall(faces));
+    faces[0].plane = &side;
+    CHECK(R_Liquids_IsWaterfall(faces));
+    strcpy(water.name, "redfield");
+    CHECK(!R_Liquids_IsWaterfall(faces));
+    R_Liquids_ResetMap();
+    return 0;
+}
+
+static int mock_liquid_floor(const vec3_t p)
+{
+    // A shallow shelf above a second, disconnected body of water.
+    if (p[0] < -40 && p[2] <= -8 && p[2] > -16)
+        return CONTENTS_SOLID;
+    return CONTENTS_WATER;
+}
+
+static int test_liquid_volume(void)
+{
+    enum { n = 64 };
+    static bsp_t bsp;
+    static mnode_t node;
+    bsp.nodes = &node;
+    r_liquid_ripple_sim_t sim = {0};
+    vec3_t center = {0}, deep = {4,4,-28}, shallow = {-60,4,-22}, v;
+    const float dt = 1.0f/60;
+    CHECK(!R_Liquids_SampleVelocity(&sim, deep, v));
+    CHECK(R_Liquids_RippleSim_Init(&sim, n, 256));
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 0, 0);
+    mock_bsp_contents_fn = mock_liquid_floor;
+    R_Liquids_BuildVolume(&sim, &bsp);
+    mock_bsp_contents_fn = NULL;
+    CHECK(sim.columns && sim.volume && sim.columns[32*n+17].depth == 8);
+    CHECK(!R_Liquids_SampleVelocity(&sim, shallow, v));
+    CHECK(R_Liquids_SampleVelocity(&sim, deep, v) && DotProduct(v,v) == 0);
+    CHECK(R_Liquids_VolumeStep(&sim, dt) == 0);
+    CHECK(R_Liquids_VolumeStep(&sim, NAN) == 0);
+    vec3_t from = {0,4,-22};
+    R_Liquids_SubmergedWake(&sim, from, deep, 14);
+    CHECK(sim.active && R_Liquids_SampleVelocity(&sim, deep, v) && v[0] > 0 && v[2] < 0);
+    R_Liquids_RippleSim_Step(&sim, NULL, NULL, 0, dt);
+    CHECK(sim.active && R_Liquids_SampleVelocity(&sim, deep, v) && v[2] < 0);
+    // A plunging stream must generate both a sinking core and a rising return flow.
+    R_Liquids_BuildVolume(&sim, &bsp);
+    for (int y = 30; y < 34; y++)
+        for (int x = 30; x < 34; x++)
+            R_Liquids_RippleSim_SetDrive(&sim, x, y, 0, 0, 8);
+    for (int i = 0; i < 50; i++)
+        R_Liquids_RippleSim_Step(&sim, NULL, NULL, 0, dt);
+    vec3_t core = {4,4,-12};
+    CHECK(R_Liquids_SampleVelocity(&sim, core, v) && v[2] < -1);
+    float rising = 0;
+    for (int x = 12; x < 112; x += 8) {
+        vec3_t flank = {x,4,-12};
+        CHECK(R_Liquids_SampleVelocity(&sim, flank, v));
+        rising = max(rising, v[2]);
+    }
+    CHECK(rising > .01f);
+    R_Liquids_RippleSim_Reset(&sim);
+    CHECK(!sim.volume && !sim.columns && !sim.active);
+    // Six layers at this spacing end before the rounded column limit of 7.
+    CHECK(R_Liquids_RippleSim_Init(&sim, n, 33));
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 0, 0);
+    R_Liquids_BuildVolume(&sim, NULL);
+    vec3_t edge = {0,0,-6.1875f};
+    CHECK(R_Liquids_SampleVelocity(&sim, edge, v));
+    edge[2] = -6.9f;
+    CHECK(!R_Liquids_SampleVelocity(&sim, edge, v));
+    R_Liquids_RippleSim_Shutdown(&sim);
+    return 0;
+}
+
+static int test_liquid_flow(void)
+{
+    enum { n = 64, mid = 32*n + 32 };
+    r_liquid_ripple_sim_t sim = {0};
+    const vec3_t center = {0,0,0}, start = {-12,0,0}, end = {12,0,0};
+    const float dt = 1.0f / 60.0f;
+    CHECK(R_Liquids_RippleSim_Init(&sim, n, 160));
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 0, 0);
+    R_Liquids_RippleSim_SetDrive(&sim, n, 0, 4, 0, 0);
+    R_Liquids_RippleSim_SetDrive(&sim, 4, 5, NAN, 0, 0);
+    R_Liquids_RippleSim_Displace(&sim, start, end, INFINITY, 1);
+    R_Liquids_RippleSim_Displace(&sim, start, start, 12, 1);
+    CHECK(!sim.active && !sim.drive);
+
+    // Moving a body exchanges volume between bow and stern. It also
+    // imparts forward momentum and splits the flow around its shoulders.
+    R_Liquids_RippleSim_Displace(&sim, start, end, 13, 1);
+    CHECK(sim.h_curr[mid-5] < -.5f && sim.h_curr[mid+4] > .5f);
+    CHECK(sim.motion[mid].u > 1);
+    CHECK(sim.motion[mid+2*n].v > 0 && sim.motion[mid-2*n].v < 0);
+    for (int f = 0; f < 30; f++)
+        R_Liquids_RippleSim_Step(&sim, NULL, center, 0, dt);
+    float volume = 0, pos = 0, neg = 0;
+    for (int i = 0; i < n*n; i++) {
+        volume += sim.h_curr[i];
+        pos = max(pos, sim.next[i].curl);
+        neg = min(neg, sim.next[i].curl);
+        CHECK(isfinite(sim.motion[i].u) && isfinite(sim.motion[i].v));
+    }
+    CHECK(fabsf(volume) < .01f);
+    CHECK(pos > .3f && neg < -.3f);
+    CHECK(sim.rgba_out[mid*4 + 3] > 0);
+
+    // A passive tracer released into a uniform current travels downstream
+    // and decays. A full-height wall must block pressure, momentum and foam.
+    R_Liquids_RippleSim_Reset(&sim);
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 0, 0);
+    for (int y = 1; y < n-1; y++) {
+        R_Liquids_RippleSim_SetObstacle(&sim, 48, y, true);
+        for (int x = 1; x < 48; x++)
+            R_Liquids_RippleSim_SetDrive(&sim, x, y, 16, 0, 0);
+    }
+    for (int f = 0; f < 60; f++)
+        R_Liquids_RippleSim_Step(&sim, NULL, center, 0, dt);
+    CHECK(sim.motion[mid].u > 10);
+    for (int i = 0; i < n*n; i++)
+        sim.motion[i].foam = 0;
+    sim.motion[mid].foam = 1;
+    for (int f = 0; f < 30; f++)
+        R_Liquids_RippleSim_Step(&sim, NULL, center, 0, dt);
+    float weight = 0, moment = 0;
+    for (int x = 18; x < 45; x++) {
+        float foam = sim.motion[32*n+x].foam;
+        weight += foam;
+        moment += (x-32)*foam;
+    }
+    CHECK(weight > .5f && weight < .9f && moment/weight > 2);
+    for (int y = 1; y < n-1; y++) {
+        CHECK(sim.motion[y*n+47].u == 0);
+        for (int x = 48; x < n; x++) {
+            int i = y*n+x;
+            CHECK(!sim.h_curr[i] && !sim.motion[i].foam && !sim.motion[i].u && !sim.motion[i].v);
+        }
+    }
+    // Scrolling preserves world-space motion. Changing floors clears it.
+    const vec3_t shifted = {10,0,0};
+    float u = sim.motion[mid].u;
+    R_Liquids_RippleSim_Step(&sim, NULL, shifted, 0, 0);
+    CHECK(sim.motion[mid-4].u == u && sim.drive[mid-4].u == 16);
+    R_Liquids_RippleSim_Step(&sim, NULL, shifted, 64, 0);
+    CHECK(!sim.active && !sim.drive && !sim.motion[mid-4].u);
+
+    // Discharge adds actual depth, carries foam out of the landing zone
+    // and drains when the feed is cut, including after prolonged forcing.
+    for (int y = 26; y < 38; y++)
+        for (int x = 10; x < 14; x++)
+            R_Liquids_RippleSim_SetDrive(&sim, x, y, 14, 0, 7);
+    for (int f = 0; f < 240; f++)
+        R_Liquids_RippleSim_Step(&sim, NULL, shifted, 64, dt);
+    float stored = 0;
+    for (int i = 0; i < n*n; i++) {
+        CHECK(isfinite(sim.h_curr[i]) && fabsf(sim.h_curr[i]) <= 2.4f);
+        CHECK(sim.motion[i].foam >= 0 && sim.motion[i].foam <= 1);
+        stored += sim.h_curr[i];
+    }
+    CHECK(stored > 10 && sim.motion[32*n+14].foam > .02f);
+    sim.flow_scale = 0;
+    for (int f = 0; f < 240; f++)
+        R_Liquids_RippleSim_Step(&sim, NULL, shifted, 64, dt);
+    float drained = 0;
+    for (int i = 0; i < n*n; i++)
+        drained += sim.h_curr[i];
+    CHECK(fabsf(drained) < stored*.1f);
+    R_Liquids_RippleSim_Shutdown(&sim);
+    return 0;
+}
+
+static int test_liquid_ripple_timing(void)
+{
+    const vec3_t center = { 0.0f, 0.0f, 32.0f };
+    const int rates[] = { 60, 30, 144, 240 };
+    r_liquid_ripple_sim_t sim = { 0 };
+    byte reference[64 * 64 * 4];
+    CHECK(!R_Liquids_RippleSim_Init(&sim, 64, NAN));
+    CHECK(R_Liquids_RippleSim_Init(&sim, 64, 256.0f));
+    for (size_t i = 0; i < q_countof(rates); ++i) {
+        R_Liquids_RippleSim_Reset(&sim);
+        R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, 0.0f);
+        uint32_t initial = sim.generation;
+        R_Liquids_RippleSim_Inject(&sim, center, 18.0f, 1.0f);
+        for (int f = 0; f < rates[i] / 2; ++f)
+            R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, 1.0f / rates[i]);
+        CHECK(sim.active);
+        CHECK(sim.generation > initial && sim.generation - initial <= 31);
+        if (i == 0)
+            memcpy(reference, sim.rgba_out, sizeof(reference));
+        else
+            CHECK(memcmp(reference, sim.rgba_out, sizeof(reference)) == 0);
+    }
+
+    // Pauses and sub-tick frames must neither propagate nor re-upload waves.
+    uint32_t gen = sim.generation;
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, 0.0f);
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, NAN);
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, 0.002f);
+    CHECK(sim.generation == gen);
+    CHECK(memcmp(reference, sim.rgba_out, sizeof(reference)) == 0);
+    // A real edit is visible on the very next draw, even before another tick.
+    R_Liquids_RippleSim_Inject(&sim, center, 16.0f, 0.8f);
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 32.0f, 0.002f);
+    CHECK(sim.generation == gen + 1);
+    CHECK(memcmp(reference, sim.rgba_out, sizeof(reference)) != 0);
+
+    // A vertically stacked pool must start with flat water, including the
+    // foam channel. The resting grid should then stay asleep.
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 128.0f, 0.0f);
+    CHECK(!sim.active && sim.water_z == 128.0f);
+    for (size_t i = 0; i < sizeof(reference); ++i)
+        CHECK(sim.rgba_out[i] == (i % 4 == 3 ? 0 : 128));
+    gen = sim.generation;
+    const vec3_t bad = { NAN, 1.0f, 0.0f };
+    R_Liquids_RippleSim_Inject(&sim, bad, 18.0f, 1.0f);
+    R_Liquids_RippleSim_Inject(&sim, center, INFINITY, 1.0f);
+    R_Liquids_RippleSim_Step(&sim, NULL, bad, 128.0f, 1.0f);
+    R_Liquids_RippleSim_Step(&sim, NULL, center, 128.0f, 1.0f);
+    CHECK(!sim.active && sim.generation == gen);
+    R_Liquids_RippleSim_Shutdown(&sim);
+    return 0;
+}
+
 static int test_enhanced_liquids_and_refraction(void)
 {
     /* 1. Tiered r_liquid_quality (0..4) feature derivation contract */
@@ -6273,8 +6686,12 @@ static int test_enhanced_liquids_and_refraction(void)
     CHECK_NEAR(u1.view_up[3], 0.0, 1e-6);   /* max mip LOD = 0 */
     CHECK_NEAR(u1.surface[0], 0.0, 1e-6);   /* foam off */
     CHECK_NEAR(u1.view_right[3], 0.0, 1e-6);
-    CHECK(u1.aux_params[3] > 0.5f);         /* IBL on */
+    CHECK_NEAR(u1.aux_params[3], 1.0, 1e-6); /* Fresnel strength */
     CHECK(u1.aux_params[2] < 0.5f);         /* SSR off */
+    c1.fresnel_strength = 0.35f;
+    R_Liquids_PackUniformsFromConfig(&c1, &fd, 1.0f, 1280, 720, 0, 0, 1280, 720,
+                                     false, true, 4.0f, 4096.0f, &u1);
+    CHECK_NEAR(u1.aux_params[3], 0.35, 1e-6);
 
     /* Medium enables 5-mip refraction (max LOD 4.0), cellular foam, forward caustics */
     CHECK_NEAR(u2.optics[3], 2.0, 1e-6);
@@ -6319,6 +6736,9 @@ static int test_enhanced_liquids_and_refraction(void)
         byte *a1 = (byte *)calloc(sz, 1);
         byte *a2 = (byte *)calloc(sz, 1);
         CHECK(a1 && a2);
+        CHECK(!R_Liquids_BuildProceduralAtlas(NULL, dim, R_LIQUID_ATLAS_LAYERS));
+        CHECK(!R_Liquids_BuildProceduralAtlas(a1, dim, R_LIQUID_ATLAS_LAYERS - 1));
+        CHECK(!R_Liquids_BuildProceduralAtlas(a1, 8, R_LIQUID_ATLAS_LAYERS));
         CHECK(R_Liquids_BuildProceduralAtlas(a1, dim, R_LIQUID_ATLAS_LAYERS));
         CHECK(R_Liquids_BuildProceduralAtlas(a2, dim, R_LIQUID_ATLAS_LAYERS));
         CHECK(memcmp(a1, a2, sz) == 0); /* strictly deterministic */
@@ -6343,13 +6763,13 @@ static int test_enhanced_liquids_and_refraction(void)
         free(a2);
     }
 
-    /* 7. 2D damped wave-equation interactive ripple solver (propagation, stability & wall clamp) */
+    /* 7. Shallow-water solver (propagation, stability & wall clamp) */
     {
         r_liquid_ripple_sim_t sim;
         memset(&sim, 0, sizeof(sim));
         CHECK(R_Liquids_RippleSim_Init(&sim, 64, 256.0f));
         vec3_t center = { 0.0f, 0.0f, 16.0f };
-        R_Liquids_RippleSim_Step(&sim, NULL, center, 16.0f, 0.016f, false);
+        R_Liquids_RippleSim_Step(&sim, NULL, center, 16.0f, 0.016f);
 
         /* Place a solid obstacle strip on the +X side of center */
         for (int y = 0; y < 64; ++y) {
@@ -6362,7 +6782,7 @@ static int test_enhanced_liquids_and_refraction(void)
         /* Advance 40 frames and assert propagation, stability (bounded, no NaN), and wall clamp */
         float peak_away = 0.0f;
         for (int f = 0; f < 40; ++f) {
-            R_Liquids_RippleSim_Step(&sim, NULL, center, 16.0f, 0.016f, false);
+            R_Liquids_RippleSim_Step(&sim, NULL, center, 16.0f, 0.016f);
             for (int y = 0; y < 64; ++y) {
                 /* Obstacle column MUST stay clamped to 0 */
                 CHECK(fabsf(sim.h_curr[y * 64 + 36]) < 1e-6f);
@@ -6379,7 +6799,7 @@ static int test_enhanced_liquids_and_refraction(void)
 
         /* Scrolling snaps by integer texels cleanly without divergence */
         vec3_t shifted = { 64.0f, 32.0f, 16.0f };
-        R_Liquids_RippleSim_Step(&sim, NULL, shifted, 16.0f, 0.016f, false);
+        R_Liquids_RippleSim_Step(&sim, NULL, shifted, 16.0f, 0.016f);
         vec4_t grid_u;
         R_Liquids_RippleSim_GetUniform(&sim, grid_u);
         CHECK_NEAR(grid_u[2], 1.0 / 256.0, 1e-6);
@@ -6442,11 +6862,22 @@ static int test_enhanced_liquids_and_refraction(void)
     R_LiquidRipples_PackUniforms(p0, 1.42f, &ru);
     CHECK(ru.params[0][3] > 0.5f);
 
-    /* Wading motion >= 18 units after rate-limit emits trailing wake ripple */
+    /* Wading displaces the entire path, independently of entry rings. */
     R_LiquidRipples_Clear();
+    R_Liquids_ResetRippleSim();
+    vec3_t pool_min = {-64,-64,-32}, pool_max = {64,64,12};
+    R_Liquids_AddVisibleVolume(pool_min, pool_max, R_LIQUID_TYPE_WATER, false);
     R_Liquids_UpdateCameraRipplesState(p1, false, true, 1.7f);
+    r_liquid_banks_t wake = {0};
+    refdef_t wader = { .time = 1.7f, .frametime = 1.0f / 60.0f };
+    R_Liquids_UpdateRippleSim(NULL, &wader, &c4, &wake);
+    CHECK(wake.info[1] == 1);
+    int wake_dim;
+    const byte *wake_pixels = R_Liquids_GetRippleTextureData(&wake_dim, NULL);
+    int wake_mid = (wake_dim/4)*wake_dim + wake_dim/4 - 8;
+    CHECK(wake_pixels && wake_pixels[wake_mid*4 + 3] > 0);
     R_LiquidRipples_PackUniforms(p1, 1.72f, &ru);
-    CHECK(ru.params[0][3] > 0.5f);
+    CHECK(ru.params[0][3] < 0.5f);
 
     /* Teleport > 256 units does not emit a wake ripple */
     R_LiquidRipples_Clear();
@@ -6490,7 +6921,7 @@ static int test_enhanced_liquids_and_refraction(void)
         R_Liquids_FreeSubdivMesh(&mesh);
         CHECK(mesh.verts == NULL && mesh.indices == NULL && mesh.num_verts == 0);
 
-        /* Vertical waterfall quad and tiny puddle are rejected cleanly */
+        /* Only the falling-sheet path accepts vertical faces. */
         vec3_t wall_quad[4] = {
             { 0.0f, 0.0f, 0.0f },
             { 128.0f, 0.0f, 0.0f },
@@ -6499,6 +6930,21 @@ static int test_enhanced_liquids_and_refraction(void)
         };
         vec3_t wall_n = { 0.0f, 1.0f, 0.0f };
         CHECK(!R_Liquids_SubdividePoly(wall_quad, 4, wall_n, NULL, false, &mesh));
+        CHECK(R_Liquids_SubdivideFall(wall_quad, 4, wall_n, &mesh));
+        for (int i = 0; i < 4; i++)
+            CHECK(VectorCompare(wall_quad[i], mesh.verts[i].pos) && mesh.verts[i].wave_weight == 0);
+        for (uint32_t i = 0; i < mesh.num_indices; i++)
+            CHECK(mesh.indices[i] >= 4 && mesh.indices[i] < mesh.num_verts);
+        saw_interior_wave = false;
+        for (uint32_t i = 0; i < mesh.num_verts; ++i) {
+            const float *p = mesh.verts[i].pos;
+            CHECK_NEAR(p[1], 0, 1e-5);
+            if (p[0] == 0 || p[2] == 0 || p[0] == 128 || p[2] == 128)
+                CHECK(mesh.verts[i].wave_weight == 0);
+            saw_interior_wave |= mesh.verts[i].wave_weight > .9f;
+        }
+        CHECK(saw_interior_wave);
+        R_Liquids_FreeSubdivMesh(&mesh);
 
         vec3_t tiny_quad[4] = {
             { 0.0f, 0.0f, 0.0f },
@@ -7611,6 +8057,14 @@ int main(void)
     if (test_adversarial_regressions_rend14_to_perf13())
         return 1;
     if (test_player_visibility_outlines_and_rimlights())
+        return 1;
+    if (test_liquid_scene())
+        return 1;
+    if (test_liquid_volume())
+        return 1;
+    if (test_liquid_flow())
+        return 1;
+    if (test_liquid_ripple_timing())
         return 1;
     if (test_enhanced_liquids_and_refraction())
         return 1;

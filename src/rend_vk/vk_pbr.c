@@ -1009,7 +1009,7 @@ static bool vk_pbr_init_dummy_textures(vk_context_t *ctx)
         0,   0,   128, 128,
         128, 128, 128, 128,
     };
-    static const byte dummy_ripple[4] = { 128, 128, 128, 128 };
+    static const byte dummy_ripple[4] = { 128, 128, 128, 0 };
     uint16_t dummy_half[4] = {
         vk_pbr_float_to_half(0.5f), vk_pbr_float_to_half(0.0f),
         vk_pbr_float_to_half(0.0f), vk_pbr_float_to_half(1.0f)

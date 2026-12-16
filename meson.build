@@ -372,6 +372,9 @@ refresh_src = [
   'src/renderer/ktx2.c',
   'src/renderer/light_cluster.c',
   'src/renderer/light_cookies.c',
+  'src/renderer/liquid_flow.c',
+  'src/renderer/liquid_volume.c',
+  'src/renderer/liquid_scene.c',
   'src/renderer/liquids.c',
   'src/renderer/load_profiler.c',
   'src/renderer/map_lights.c',
@@ -1309,6 +1312,26 @@ bot_dep = declare_dependency(
 subdir('src/ufoai')
 
 if get_option('build-client')
+  # OpenGL assembles variants at runtime. Vulkan includes the same GLSL at
+  # SPIR-V generation time. Neither backend needs loose shader files at runtime.
+  refresh_src += custom_target(
+    'liquid_surface.glsl.c',
+    input: 'src/renderer/liquid_surface.glsl',
+    output: 'liquid_surface.glsl.c',
+    command: [find_program('embed.py'), '@INPUT@', '@OUTPUT@', 'gl_liquid_surface'],
+  )
+  refresh_src += custom_target(
+    'liquid_medium.glsl.c',
+    input: 'src/renderer/liquid_medium.glsl',
+    output: 'liquid_medium.glsl.c',
+    command: [find_program('embed.py'), '@INPUT@', '@OUTPUT@', 'gl_liquid_medium'],
+  )
+  refresh_src += custom_target(
+    'liquid_ripples.glsl.c',
+    input: 'src/renderer/liquid_ripples.glsl',
+    output: 'liquid_ripples.glsl.c',
+    command: [find_program('embed.py'), '@INPUT@', '@OUTPUT@', 'gl_liquid_ripples'],
+  )
   executable('fntech2', common_src, client_src, refresh_src,
     dependencies:          common_deps + client_deps + [bot_dep, ufoai_client_dep],
     include_directories:   ['inc', 'q2proto/inc', 'version'],
@@ -1883,6 +1906,9 @@ if get_option('unit-tests')
     'src/renderer/ktx2.c',
     'src/renderer/light_cluster.c',
     'src/renderer/light_cookies.c',
+    'src/renderer/liquid_flow.c',
+    'src/renderer/liquid_volume.c',
+    'src/renderer/liquid_scene.c',
     'src/renderer/liquids.c',
     'src/renderer/map_lights.c',
     'src/renderer/material.c',

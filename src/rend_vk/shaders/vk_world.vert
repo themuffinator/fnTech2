@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
 
@@ -9,11 +10,15 @@ layout(push_constant) uniform Push {
 
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
     layout(offset = 48) vec4 shadow_glowmap_tuning;
-    layout(offset = 11632) vec4 ripple_pos0;
     layout(offset = 12272) vec4 liquid_wave;
     layout(offset = 12352) vec4 liquid_view_right;
+    layout(offset = 12816) vec4 bank_info;
+    layout(offset = 13344) vec4 pool_grids[4];
+    vec4 sheet_bounds[8];
+    vec4 sheet_flux[64];
 };
 layout(set = 2, binding = 14) uniform sampler2D liquid_ripple_sampler;
+#include "../../renderer/liquid_ripples.glsl"
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec2 in_uv;
@@ -63,6 +68,7 @@ void main() {
     const uint VK_WORLD_VERTEX_LIQUID_LAVA = 2048u;
     const uint VK_WORLD_VERTEX_LIQUID_BLOOD = 16384u;
     const uint VK_WORLD_VERTEX_LIQUID_TELE = 32768u;
+    const uint VK_WORLD_VERTEX_WATERFALL = 65536u;
     vec3 world_pos = in_pos;
     vec4 clip;
     if ((in_flags & VK_WORLD_VERTEX_SKY) != 0u) {
@@ -76,9 +82,11 @@ void main() {
         world_pos = sky_pos;
     } else {
         if ((in_flags & VK_WORLD_VERTEX_WARP) != 0u && in_effects_enabled != 0u &&
-            (liquid_view_right.w > 0.001 || ripple_pos0.w > 0.001)) {
+            (liquid_view_right.w > 0.001 || bank_info.y > 0.5)) {
             float liq_wave_w = clamp(length(in_normal) - 1.0, 0.0, 1.0);
-            if (liq_wave_w > 0.001) {
+            if (liq_wave_w > 0.001 && (in_flags & VK_WORLD_VERTEX_WATERFALL) != 0u) {
+                world_pos.xy += liq_sheet(world_pos).xy * liq_wave_w;
+            } else if (liq_wave_w > 0.001) {
                 float lk = ((in_flags & VK_WORLD_VERTEX_LIQUID_TELE) != 0u) ? 4.0
                          : (((in_flags & VK_WORLD_VERTEX_LIQUID_BLOOD) != 0u) ? 3.0
                          : (((in_flags & VK_WORLD_VERTEX_LIQUID_LAVA) != 0u) ? 2.0
@@ -90,16 +98,7 @@ void main() {
                                                       liquid_wave.z, liquid_wave.w, lk) *
                               liquid_view_right.w * lh_scale;
                 }
-                if (ripple_pos0.w > 0.001) {
-                    vec2 ruv = (world_pos.xy - ripple_pos0.xy) * ripple_pos0.z;
-                    if (ruv.x > 0.01 && ruv.x < 0.99 && ruv.y > 0.01 && ruv.y < 0.99) {
-                        float rfade = smoothstep(0.0, 0.08,
-                                                 min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
-                        float rh = (textureLod(liquid_ripple_sampler, ruv, 0.0).b * 2.0 - 1.0) *
-                                   3.0 * ripple_pos0.w * rfade;
-                        h_disp += rh;
-                    }
-                }
+                h_disp += 3.0 * liq_ripple(world_pos, in_normal).z;
                 world_pos.z += h_disp * liq_wave_w;
             }
         }

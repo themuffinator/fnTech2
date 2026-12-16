@@ -1991,15 +1991,14 @@ void GL_EnsureLiquidRippleTexture(void)
 
     int dim = 0;
     uint32_t gen = 0;
-    vec4_t grid;
     const byte *rgba = R_Liquids_WantsInteractiveRipples()
-        ? R_Liquids_GetRippleTextureData(&dim, &gen, grid)
+        ? R_Liquids_GetRippleTextureData(&dim, &gen)
         : NULL;
 
     if (!rgba || dim <= 0) {
         if (gl_static.liquid_ripple_dim == 1)
             return;
-        static const byte flat[4] = { 128, 128, 128, 128 };
+        static const byte flat[4] = { 128, 128, 128, 0 };
         GL_ForceTexture(TMU_LIQUID_RIPPLE, TEXNUM_LIQUID_RIPPLE);
         qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, flat);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

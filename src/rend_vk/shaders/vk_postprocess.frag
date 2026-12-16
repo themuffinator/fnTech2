@@ -35,6 +35,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     mat4 r19_reproj;   // prev_vp * inv(cur_vp)
     vec4 uw_warp;      // xy = amp_x/amp_y, zw = phase_x/phase_y
     vec4 motion_blur;  // x = shutter_scale, y = max_radius, z = sample_count, w = depth_reproj (0/1)
+    vec4 uw_inscatter;
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -779,6 +780,7 @@ vec4 grade_sample_color(vec2 tc, vec4 color) {
                          color.rgb.g,
                          mix(color.rgb.b, uw_bch, 0.75 * uw_b));
         color.rgb *= mix(vec3(1.0), post_controls.present_fx2.rgb, uw_b);
+        color.rgb += post_controls.uw_inscatter.rgb * (uw_b * (post_controls.hdr_out.x > 0.5 ? 1.0 : 2.2));
     }
     color.rgb = sanitize_hdr(color.rgb);
     if (post_controls.hdr.w > 0.5) {

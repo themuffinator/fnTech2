@@ -177,6 +177,7 @@ enum {
     VK_WORLD_VERTEX_SCROLL_FLIP = BIT(13),
     VK_WORLD_VERTEX_LIQUID_BLOOD = BIT(14),
     VK_WORLD_VERTEX_LIQUID_TELE = BIT(15),
+    VK_WORLD_VERTEX_WATERFALL = BIT(16),
 };
 
 enum {
@@ -1488,16 +1489,21 @@ static bool VK_World_CreateSkyTextureArray(void)
     (void)VK_UI_DrainUploadBatch();
 
     VkImage source_images[VK_WORLD_SKY_FACE_COUNT] = { VK_NULL_HANDLE };
+    // A transfer copies the encoded texels. Preserve the source format so
+    // sampling the array performs the same sRGB decode as the six faces.
+    VkFormat format = VK_FORMAT_UNDEFINED;
     int width = 0;
     int height = 0;
     for (int face = 0; face < VK_WORLD_SKY_FACE_COUNT; face++) {
         qhandle_t image = vk_world.sky_images[face];
         int face_width = 0;
         int face_height = 0;
+        const VkFormat face_format = VK_UI_GetImageFormat(image);
         source_images[face] = VK_UI_GetImage(image);
         VK_UI_GetUploadSize(&face_width, &face_height, image);
         if (!source_images[face] || face_width <= 0 || face_height <= 0 ||
-            (face && (face_width != width || face_height != height))) {
+            face_format == VK_FORMAT_UNDEFINED ||
+            (face && (face_width != width || face_height != height || face_format != format))) {
             return false;
         }
         for (int previous = 0; previous < face; previous++) {
@@ -1505,6 +1511,7 @@ static bool VK_World_CreateSkyTextureArray(void)
                 return false;
             }
         }
+        format = face_format;
         width = face_width;
         height = face_height;
     }
@@ -1514,7 +1521,7 @@ static bool VK_World_CreateSkyTextureArray(void)
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .format = format,
         .extent = { .width = (uint32_t)width, .height = (uint32_t)height, .depth = 1 },
         .mipLevels = 1,
         .arrayLayers = VK_WORLD_SKY_FACE_COUNT,
@@ -1541,7 +1548,7 @@ static bool VK_World_CreateSkyTextureArray(void)
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = vk_world.sky_array_image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .format = image_info.format,
         .subresourceRange = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .levelCount = 1,
@@ -4782,8 +4789,11 @@ static void vk_liquid_subdiv_worker(void *ctx_ptr, uint32_t begin, uint32_t end,
             uint32_t vi = VK_World_SurfEdgeVertexIndex(bsp, &face->firstsurfedge[e]);
             VectorCopy(bsp->vertices[vi].point, pts[e]);
         }
-        (void)R_Liquids_SubdividePoly(pts, face->numsurfedges, fn,
-                                      bsp, true, &c->subdiv_meshes[i]);
+        if (fabsf(fn[2]) <= .70f && R_Liquids_IsWaterfall(face))
+            (void)R_Liquids_SubdivideFall(pts, face->numsurfedges, fn, &c->subdiv_meshes[i]);
+        else
+            (void)R_Liquids_SubdividePoly(pts, face->numsurfedges, fn,
+                                          bsp, true, &c->subdiv_meshes[i]);
         if (pts != stack_pts) {
             free(pts);
         }
@@ -4837,7 +4847,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
         if (face->texinfo && (face->texinfo->draw_flags & SURF_WARP) &&
             face->plane && face->numsurfedges >= 3 &&
-            fabsf(face->plane->normal[2]) > 0.70f) {
+            (fabsf(face->plane->normal[2]) > 0.70f || R_Liquids_IsWaterfall(face))) {
             if (liquid_face_count >= liquid_face_cap) {
                 uint32_t next_cap = liquid_face_cap ? liquid_face_cap * 2u : 64u;
                 int *grown = realloc(liquid_faces, (size_t)next_cap * sizeof(*grown));
@@ -5090,6 +5100,8 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (surf_flags & SURF_WARP) {
             vertex_flags |= VK_WORLD_VERTEX_WARP;
             lkind = R_Liquids_ClassifySurface(bsp, face);
+            if (R_Liquids_IsWaterfall(face))
+                vertex_flags |= VK_WORLD_VERTEX_WATERFALL;
             if (lkind == R_LIQUID_TYPE_SLIME) {
                 vertex_flags |= VK_WORLD_VERTEX_LIQUID_SLIME;
             } else if (lkind == R_LIQUID_TYPE_LAVA) {
@@ -6938,7 +6950,7 @@ static bool VK_World_CreateDeferredCausticsPipeline(vk_context_t *ctx)
     VkPipelineColorBlendAttachmentState att = {
         .blendEnable = VK_TRUE,
         .srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR,
-        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR,
         .colorBlendOp = VK_BLEND_OP_ADD,
         .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
@@ -8869,6 +8881,24 @@ static int VK_World_CompareAlphaFaces(const void *left, const void *right)
     return left_index < right_index ? -1 : left_index > right_index;
 }
 
+static inline uint32_t VK_World_EmitFaceIndices(uint32_t fi, uint32_t *dst, uint32_t idx_out)
+{
+    const vk_world_face_info_t *info = &vk_world.face_infos[fi];
+    const mface_t *face = &vk_world.bsp->faces[fi];
+    if (info->subdiv_index_count >= 3 && vk_world.subdiv_indices && !R_Liquids_UseFlatFall(face)) {
+        memcpy(dst + idx_out, vk_world.subdiv_indices + info->first_subdiv_index,
+               (size_t)info->subdiv_index_count * sizeof(uint32_t));
+        return idx_out + info->subdiv_index_count;
+    }
+    const uint32_t fv = info->first_vertex;
+    for (uint32_t j = 1; j + 1 < face->numsurfedges; ++j) {
+        dst[idx_out++] = fv;
+        dst[idx_out++] = fv + j;
+        dst[idx_out++] = fv + j + 1u;
+    }
+    return idx_out;
+}
+
 static inline uint32_t VK_World_EmitFaceListIndices(int32_t head,
                                                     uint32_t *dst,
                                                     uint32_t idx_out,
@@ -8879,19 +8909,7 @@ static inline uint32_t VK_World_EmitFaceListIndices(int32_t head,
         if (idx_out + info->num_indices > cap) {
             break;
         }
-        if (info->subdiv_index_count >= 3 && vk_world.subdiv_indices) {
-            memcpy(dst + idx_out,
-                   vk_world.subdiv_indices + info->first_subdiv_index,
-                   (size_t)info->subdiv_index_count * sizeof(uint32_t));
-            idx_out += info->subdiv_index_count;
-        } else {
-            const uint32_t fv = info->first_vertex;
-            for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
-                dst[idx_out++] = fv;
-                dst[idx_out++] = fv + j;
-                dst[idx_out++] = fv + j + 1u;
-            }
-        }
+        idx_out = VK_World_EmitFaceIndices(fi, dst, idx_out);
     }
     return idx_out;
 }
@@ -9053,19 +9071,7 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
             vk_world.frame_has_trans_warp = true;
         }
         const uint32_t start = idx_out;
-        if (info->subdiv_index_count >= 3 && vk_world.subdiv_indices) {
-            memcpy(dst + idx_out,
-                   vk_world.subdiv_indices + info->first_subdiv_index,
-                   (size_t)info->subdiv_index_count * sizeof(uint32_t));
-            idx_out += info->subdiv_index_count;
-        } else {
-            const uint32_t fv = info->first_vertex;
-            for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
-                dst[idx_out++] = fv;
-                dst[idx_out++] = fv + j;
-                dst[idx_out++] = fv + j + 1u;
-            }
-        }
+        idx_out = VK_World_EmitFaceIndices(vk_world.visible_alpha_faces[i], dst, idx_out);
         const uint32_t count = idx_out - start;
         if (count == 0 || !vk_world.alpha_runs) {
             continue;
@@ -9708,12 +9714,6 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         ? (float)Q_clip(cv_cel->integer, 2, 8) : 0.0f;
     const float df_inv = (cv_df && cv_df->integer > 0)
         ? (1.0f / max(cv_dfs ? cv_dfs->value : 18.0f, 1.0f)) : 0.0f;
-    if (R_Liquids_WantsInteractiveRipples()) {
-      R_Liquids_UpdateCameraRipples(vk_world.bsp, fd->vieworg,
-                                    cam_in_liquid, fd->time);
-      R_Liquids_UpdateRippleSim(vk_world.bsp, fd->vieworg,
-                                fd->frametime, fd->time);
-    }
     VK_Shadow_SetPresentationParams(VK_IsLinearPipeline(),
                                     vk_world.lightmap_is_hdr,
                                     cel_steps, liq_on, df_inv,
@@ -11798,8 +11798,9 @@ bool VK_World_UsesRefraction(void)
 bool VK_World_HasDeferredCausticVolumes(void)
 {
     if (!vk_world.frame_active ||
-        vk_world.frame_caustic_volume_count <= 0 ||
-        !R_Liquids_WantsDeferredCaustics()) {
+        (vk_world.frame_caustic_volume_count <= 0 && R_Liquids_Banks()->info[0] <= 0.0f &&
+         R_Liquids_Banks()->info[3] <= 0.0f) ||
+        !R_Liquids_WantsMediumPass()) {
         return false;
     }
     if (!vk_world.pipeline_deferred_caustics && !vk_world.deferred_caustics_attempted &&
@@ -11816,7 +11817,8 @@ void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *exte
     if (!cmd || !extent || !extent->width || !extent->height ||
         !vk_world.initialized || !vk_world.swapchain_ready ||
         !vk_world.pipeline_deferred_caustics || !scene_descriptor_set ||
-        vk_world.frame_caustic_volume_count <= 0) {
+        (vk_world.frame_caustic_volume_count <= 0 && R_Liquids_Banks()->info[0] <= 0.0f &&
+         R_Liquids_Banks()->info[3] <= 0.0f)) {
         return;
     }
     VkPipeline target_pipe = VK_SelectScenePipeline(

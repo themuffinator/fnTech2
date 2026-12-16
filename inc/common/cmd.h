@@ -45,7 +45,7 @@ typedef struct cmdbuf_s {
     int         waitCount;
     int         aliasCount; // for detecting runaway loops
     void        (*exec)(struct cmdbuf_s *, const char *);
-    char        defer[MAX_STRING_CHARS]; // will be null terminated
+    char        *defer; // owned, NUL-terminated commands waiting for map activation
 } cmdbuf_t;
 
 // generic console buffer

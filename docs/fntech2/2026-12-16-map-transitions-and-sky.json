@@ -1,0 +1,334 @@
+{
+  "record": "2026-12-16-map-transitions-and-sky",
+  "date": "2026-12-16",
+  "base_commit": "1a8895861c6895d0eeed3cc165e9d8b834943953",
+  "working_tree": "Incremental builds with uncommitted changes, including enhanced liquids",
+  "platform": "Windows",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "evidence": "Live",
+  "gate_changes": [],
+  "profiles": {
+    "q2re": {
+      "arch": "x64",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "sha256": "4d6eb1cf7bd2f328c007c1a0391634c792091c3ac3036a15faab38780d840023",
+      "module": "baseq2/game_x64.dll",
+      "module_sha256": "1ea8e7a8f76ceeec2d72bffdfc190ea9a92ef11441d394ba877a1c47636be34c"
+    },
+    "q2": {
+      "arch": "x86",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "sha256": "0db072a7cb391274613b5a10da4a454c44f808f9f104878e277695505341e82f",
+      "module": "baseq2/gamex86.dll",
+      "module_sha256": "1717a767c1033f4abca205fc87df58a0299a07138449560f8e2be78936cabf5c"
+    }
+  },
+  "environment": {
+    "FNTECH2_HEADLESS": "1"
+  },
+  "command_template": "<executable> +set com_gameProfile <profile> +set basedir \"<installation>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer <renderer> +set vid_fullscreen 0 +set vid_geometry 1024x576 +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set s_enable 0 +set cl_gun 0 +set scr_draw2d 0 +set ch_crosshair 0 +set con_notifytime 0 +set logfile 2 +set logfile_flush 1 +set logfile_name trace +set deathmatch 0 +set sv_cheats 1 +set r_colorPipeline <pipeline> +set r_liquid_quality 2 +set r_liquid_lightmaps 1 +set r_pbr 0 +set r_shadowmaps 0 +set gl_bloom 1 +set vk_bloom 1 +set gl_fog <fog> +set vk_fog <fog> +exec audit.cfg",
+  "renderers": [
+    "opengl",
+    "vulkan"
+  ],
+  "transitions": {
+    "pipeline": "linear",
+    "fog": 0,
+    "q2re": {
+      "maps": [
+        "q2dm1",
+        "base1",
+        "waste1",
+        "q2dm3"
+      ],
+      "captures_per_renderer": 18,
+      "exit_code": 0,
+      "audit_cfg": [
+        "r_maxfps 60",
+        "cl_maxfps 62",
+        "map q2dm1",
+        "wait 42",
+        "god; notarget; noclip",
+        "wait 12",
+        "teleport 310 565 360 23 85 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 0",
+        "wait 10",
+        "screenshotpng pool_0",
+        "wait 5",
+        "r_liquid_quality 1",
+        "wait 10",
+        "screenshotpng pool_1",
+        "wait 5",
+        "r_liquid_quality 2",
+        "wait 10",
+        "screenshotpng pool_2",
+        "wait 5",
+        "r_liquid_quality 3",
+        "wait 10",
+        "screenshotpng pool_3",
+        "wait 5",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng pool_4",
+        "wait 5",
+        "teleport 307 625 321 8 95 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 2",
+        "wait 10",
+        "screenshotpng low_2",
+        "wait 5",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng low_4",
+        "wait 5",
+        "teleport 310 660 275 -52 90 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng under_4",
+        "wait 5",
+        "map base1",
+        "wait 42",
+        "god; notarget; noclip",
+        "wait 12",
+        "teleport 350 560 -205 24 90 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 0",
+        "wait 10",
+        "screenshotpng canal_0",
+        "wait 5",
+        "r_liquid_quality 2",
+        "wait 10",
+        "screenshotpng canal_2",
+        "wait 5",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng canal_4",
+        "wait 5",
+        "teleport 352 664 -260 10 90 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng wake_4",
+        "wait 5",
+        "map waste1",
+        "wait 42",
+        "god; notarget; noclip",
+        "wait 12",
+        "teleport -140 2160 -282 20 110 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 0",
+        "wait 10",
+        "screenshotpng slime_0",
+        "wait 5",
+        "r_liquid_quality 2",
+        "wait 10",
+        "screenshotpng slime_2",
+        "wait 5",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng slime_4",
+        "wait 5",
+        "map q2dm3",
+        "wait 42",
+        "god; notarget; noclip",
+        "wait 12",
+        "teleport 30 -255 -28 18 95 0",
+        "wait 12",
+        "viewpos",
+        "r_liquid_quality 0",
+        "wait 10",
+        "screenshotpng lava_0",
+        "wait 5",
+        "r_liquid_quality 2",
+        "wait 10",
+        "screenshotpng lava_2",
+        "wait 5",
+        "r_liquid_quality 4",
+        "wait 10",
+        "screenshotpng lava_4",
+        "wait 5",
+        "wait 10",
+        "echo done_multi",
+        "quit"
+      ]
+    },
+    "q2": {
+      "maps": [
+        "q2dm1",
+        "base1",
+        "cool1",
+        "q2dm1"
+      ],
+      "captures_per_renderer": 4,
+      "exit_code": 0,
+      "audit_cfg": [
+        "r_maxfps 60",
+        "cl_maxfps 62",
+        "echo opening_q2dm1",
+        "map q2dm1",
+        "wait 42",
+        "echo ready_q2dm1",
+        "viewpos",
+        "screenshotpng map_q2dm12",
+        "wait 8",
+        "echo opening_base1",
+        "map base1",
+        "wait 42",
+        "echo ready_base1",
+        "viewpos",
+        "screenshotpng map_base19",
+        "wait 8",
+        "echo opening_cool1",
+        "map cool1",
+        "wait 42",
+        "echo ready_cool1",
+        "viewpos",
+        "screenshotpng map_cool116",
+        "wait 8",
+        "echo opening_q2dm1",
+        "map q2dm1",
+        "wait 42",
+        "echo ready_q2dm1",
+        "viewpos",
+        "screenshotpng map_q2dm123",
+        "wait 8",
+        "wait 10",
+        "echo done_simple",
+        "quit"
+      ]
+    },
+    "q2re_extra_opengl": {
+      "long_script_bytes": 60275,
+      "markers_recovered": 90,
+      "markers_queued": 90,
+      "rapid_map_loads": 4,
+      "cycle_map_loads": 12,
+      "gamemap_transitions": 3,
+      "exit_code": 0
+    }
+  },
+  "sky": {
+    "profile": "q2re",
+    "map": "cool1",
+    "audit_cfg": [
+      "r_maxfps 60",
+      "cl_maxfps 62",
+      "map cool1",
+      "wait 42",
+      "god; notarget; noclip",
+      "wait 12",
+      "teleport 166 -712 9 15 90 0",
+      "wait 12",
+      "viewpos",
+      "r_liquid_quality 0",
+      "wait 10",
+      "screenshotpng sky15_0",
+      "wait 5",
+      "r_liquid_quality 4",
+      "wait 10",
+      "screenshotpng sky15_4",
+      "wait 5",
+      "teleport 166 -712 9 -24 90 0",
+      "wait 12",
+      "viewpos",
+      "r_liquid_quality 0",
+      "wait 10",
+      "screenshotpng sky-24_0",
+      "wait 5",
+      "teleport 166 -712 9 -60 90 0",
+      "wait 12",
+      "viewpos",
+      "r_liquid_quality 0",
+      "wait 10",
+      "screenshotpng sky-60_0",
+      "wait 5",
+      "wait 10",
+      "echo done_sky",
+      "quit"
+    ],
+    "sky_rgb_roi_xyxy_exclusive": [
+      200,
+      20,
+      380,
+      145
+    ],
+    "before_linear_fog": {
+      "opengl": [
+        188.2,
+        99.96,
+        65.35
+      ],
+      "vulkan": [
+        217.45,
+        157.9,
+        69.45
+      ]
+    },
+    "after": [
+      {
+        "pipeline": "linear",
+        "fog": 1,
+        "opengl": [
+          188.2,
+          99.96,
+          65.35
+        ],
+        "vulkan": [
+          188.2,
+          99.96,
+          65.35
+        ]
+      },
+      {
+        "pipeline": "linear",
+        "fog": 0,
+        "opengl": [
+          201.03,
+          82.75,
+          1.72
+        ],
+        "vulkan": [
+          200.98,
+          82.73,
+          1.71
+        ]
+      },
+      {
+        "pipeline": "legacy",
+        "fog": 1,
+        "opengl": [
+          178.56,
+          96.38,
+          24.55
+        ],
+        "vulkan": [
+          178.41,
+          96.29,
+          24.51
+        ]
+      },
+      {
+        "pipeline": "legacy",
+        "fog": 0,
+        "opengl": [
+          210.65,
+          86.75,
+          1.79
+        ],
+        "vulkan": [
+          210.37,
+          86.57,
+          1.78
+        ]
+      }
+    ]
+  }
+}

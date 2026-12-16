@@ -443,6 +443,20 @@ def update_digest_for_entry(
         digest.update(encoded)
     digest.update(len(source_payload).to_bytes(8, "big"))
     digest.update(source_payload)
+    # Only liquid variants compile the shared surface include. Changes to its
+    # contents must invalidate their embedded modules even on machines without GLSL tools.
+    if "VK_WORLD_LIQUID=1" in defines:
+        surface = canonical_source_bytes("../../renderer/liquid_surface.glsl")
+        digest.update(len(surface).to_bytes(8, "big"))
+        digest.update(surface)
+    if "VK_WORLD_LIQUID=1" in defines or source_name == "vk_world.vert":
+        ripples = canonical_source_bytes("../../renderer/liquid_ripples.glsl")
+        digest.update(len(ripples).to_bytes(8, "big"))
+        digest.update(ripples)
+    if source_name == "vk_liquid_caustics.frag":
+        medium = canonical_source_bytes("../../renderer/liquid_medium.glsl")
+        digest.update(len(medium).to_bytes(8, "big"))
+        digest.update(medium)
 
 
 def input_digest(shaders: tuple[tuple[object, ...], ...]) -> str:

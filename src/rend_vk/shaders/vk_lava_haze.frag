@@ -102,7 +102,7 @@ void main() {
                 vec2 n1 = texture(liquid_atlas_sampler, vec3(t_uv1, 0.0)).rg * 2.0 - 1.0;
                 vec2 n2 = texture(liquid_atlas_sampler, vec3(t_uv2, 2.0)).ba * 2.0 - 1.0;
                 vec2 wave = n1 * 0.65 + n2 * 0.45;
-                float step_w = local_d * (dt / 108.0);
+                float step_w = local_d * (dt / 108.0) * (0.75 + 0.52 * sin(rise1 * 0.64 + dot(p.xy, vec2(0.037, 0.024))));
                 accum_disp += wave * (step_w * clamp(150.0 / max(t, 45.0), 0.38, 1.65));
                 accum_dens += step_w;
                 float low_heat = clamp(1.0 - h / 78.0, 0.0, 1.0);

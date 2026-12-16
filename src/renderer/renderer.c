@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/light_cookies.h"
+#include "renderer/liquids.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/model_subdiv.h"
@@ -201,6 +202,7 @@ void R_Shutdown(bool total)
         R_AssetResidency_Shutdown();
         R_LightCookies_Shutdown();
         R_BlueNoise_Shutdown();
+        R_Liquids_Shutdown();
         R_Material_Shutdown();
         R_Volumetrics_Shutdown();
         R_MapLights_Shutdown();

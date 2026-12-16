@@ -79,6 +79,26 @@ def test_profile_protocol_and_abi_boundaries() -> None:
     assert "Com_ProbeBinaryArchitecture(" in gamedll_c
 
 
+def test_local_map_restart_preserves_pending_commands_until_activation() -> None:
+    client = (ROOT / "src/client/main.c").read_text(encoding="utf-8")
+    entities = (ROOT / "src/client/entities.c").read_text(encoding="utf-8")
+    commands = (ROOT / "src/common/cmd.c").read_text(encoding="utf-8")
+    disconnect = client.split("void CL_Disconnect(error_type_t type)", 1)[1].split("\n}", 1)[0]
+    # Only a live loopback restart can retain the local map's queued tail.
+    assert re.search(
+        r"if \(type != ERR_RECONNECT \|\| cls.serverAddress.type != NA_LOOPBACK \|\|\s*"
+        r"!sv_running \|\| sv_running->integer <= ss_loading\)\s*"
+        r"Cbuf_ClearDeferred\(&cmd_buffer\);", disconnect
+    )
+    assert "Cbuf_ExecuteDeferred(&cmd_buffer);" in entities
+    # A config can contain many individual commands below the per-line limit.
+    defer = commands.split("void Cbuf_Defer(cmdbuf_t *buf)", 1)[1].split("\n}", 1)[0]
+    assert "Cmd_Malloc(buf->cursize + 1)" in defer
+    assert "memcpy(buf->defer, buf->text, buf->cursize)" in defer
+    resume = commands.split("void Cbuf_ExecuteDeferred(cmdbuf_t *buf)", 1)[1].split("\n}", 1)[0]
+    assert resume.index("Cbuf_ClearDeferred(buf);") < resume.index("Cbuf_Execute(buf);")
+
+
 def test_core03_qol_contracts() -> None:
     cl_main_c = (ROOT / "src" / "client" / "main.c").read_text(encoding="utf-8")
     assert '"cl_pause_on_unfocus"' in cl_main_c

@@ -3551,8 +3551,10 @@ static void gl_liquid_subdiv_worker(void *userdata, uint32_t begin, uint32_t end
         }
         const bool is_worldspawn = (fi < ctx->world_face_end);
         r_liquid_subdiv_mesh_t mesh;
-        if (R_Liquids_SubdividePoly(poly_pts, surf->numsurfedges, face_normal,
-                                    bsp, is_worldspawn, &mesh)) {
+        bool sheet = is_worldspawn && fabsf(face_normal[2]) <= .70f && R_Liquids_IsWaterfall(surf);
+        if (sheet ? R_Liquids_SubdivideFall(poly_pts, surf->numsurfedges, face_normal, &mesh)
+                  : R_Liquids_SubdividePoly(poly_pts, surf->numsurfedges, face_normal,
+                                             bsp, is_worldspawn, &mesh)) {
             if (mesh.num_verts <= TESS_MAX_VERTICES && mesh.num_indices <= TESS_MAX_INDICES) {
                 ctx->meshes[fi] = mesh;
                 surf->subdiv_num_verts = mesh.num_verts;
@@ -4030,7 +4032,7 @@ void GL_LoadWorld(const char *name)
         !bsp->is_sof_bsp && !Com_GameIsKingpin() && !Com_GameIsHeretic2() && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
-    // Subdivide horizontal SURF_WARP faces on a world-aligned grid for seamless 3D waves.
+    // Subdivide horizontal pools and recognized waterfall sheets for displacement.
     // Parallelize across worker threads when multiple horizontal warp faces exist.
     r_liquid_subdiv_mesh_t *liquid_meshes = NULL;
     if (gl_static.use_shaders && bsp->numfaces > 0) {
@@ -4051,12 +4053,14 @@ void GL_LoadWorld(const char *name)
                 surf->numsurfedges < 3 || surf->numsurfedges > 64) {
                 continue;
             }
-            if (fabsf(surf->plane->normal[2]) <= 0.70f)
+            if (fabsf(surf->plane->normal[2]) <= 0.70f && !R_Liquids_IsWaterfall(surf))
                 continue;
             warp_face_count++;
         }
         if (warp_face_count > 0) {
             warp_face_ids = malloc((size_t)warp_face_count * sizeof(int));
+            if (!warp_face_ids)
+                warp_face_count = 0;
             uint32_t wi = 0;
             for (i = 0, surf = bsp->faces; i < bsp->numfaces && wi < warp_face_count; i++, surf++) {
                 if ((surf->drawflags & (SURF_NODRAW | SURF_SKY)) ||
@@ -4064,7 +4068,7 @@ void GL_LoadWorld(const char *name)
                     surf->numsurfedges < 3 || surf->numsurfedges > 64) {
                     continue;
                 }
-                if (fabsf(surf->plane->normal[2]) <= 0.70f)
+                if (fabsf(surf->plane->normal[2]) <= 0.70f && !R_Liquids_IsWaterfall(surf))
                     continue;
                 warp_face_ids[wi++] = i;
             }

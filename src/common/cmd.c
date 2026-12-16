@@ -294,14 +294,15 @@ Cbuf_Defer
 */
 void Cbuf_Defer(cmdbuf_t *buf)
 {
-    size_t copy_len = min(buf->cursize, sizeof(buf->defer) - 1);
-    if (copy_len < buf->cursize) {
-        Com_WPrintf("Cbuf_Defer: deferred command text truncated (%zu -> %zu)\n",
-                    buf->cursize, copy_len);
+    // The pending text can contain many commands. MAX_STRING_CHARS limits
+    // one line in Cbuf_Execute, not the remainder of an exec file.
+    Q_assert(buf->cursize <= buf->maxsize);
+    Cbuf_ClearDeferred(buf);
+    if (buf->cursize) {
+        buf->defer = Cmd_Malloc(buf->cursize + 1);
+        memcpy(buf->defer, buf->text, buf->cursize);
+        buf->defer[buf->cursize] = '\0';
     }
-    if (copy_len)
-        memcpy(buf->defer, buf->text, copy_len);
-    buf->defer[copy_len] = '\0';
     Cbuf_Clear(buf);
 }
 
@@ -312,8 +313,11 @@ Cbuf_ExecuteDeferred
 */
 void Cbuf_ExecuteDeferred(cmdbuf_t *buf)
 {
-    Cbuf_AddText(buf, buf->defer);
-    Cbuf_ClearDeferred(buf);
+    if (buf->defer) {
+        Cbuf_AddText(buf, buf->defer);
+        // Release before executing, since another map can immediately defer again.
+        Cbuf_ClearDeferred(buf);
+    }
     Cbuf_Execute(buf);
 }
 
@@ -324,7 +328,7 @@ Cbuf_ClearDeferred
 */
 void Cbuf_ClearDeferred(cmdbuf_t *buf)
 {
-    buf->defer[0] = '\0';
+    Z_Freep(&buf->defer);
 }
 
 /*

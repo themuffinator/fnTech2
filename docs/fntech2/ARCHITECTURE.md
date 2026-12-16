@@ -316,6 +316,19 @@ engine-only distributions (maintainer details in
 
 ### Renderer, UI, audio, input, and desktop runtime
 
+- **Enhanced liquids** use a shared, fixed-step shallow-water solver on
+  High and Ultra. `liquid_scene.c` groups connected BSP faces and identifies
+  stream directions and waterfall outlets. `liquid_flow.c` evolves elevation,
+  horizontal velocities and foam inside each wet mask. `liquid_volume.c`
+  samples the bed and couples a local 32 × 32 × 6 pressure-projected grid to
+  the fine surface. Submerged motion and falling water drive circulation.
+  `liquid_scene.c` transports discharge down each active fall, resolves
+  waterline obstacles from renderer bounds and advances suspended particles.
+  Both renderers read the same slope, elevation and foam atlas and falling
+  sheet data. Classic bypasses the simulation. Module physics, collision and
+  water levels stay independent. See the [surface tests](2026-12-16-shallow-water.md)
+  and [subsurface tests](2026-12-16-liquid-volume.md).
+
 - **Renderer (`PERF-01`–`PERF-13`, `REND-01`–`REND-04`, `REND-06`–`REND-20`)**: `src/renderer/` provides the modular
   in-process `refexport_t` dispatch layer (`r_renderer` = `opengl` or `vulkan`,
   selectable from Video Setup or console with live switching and automatic

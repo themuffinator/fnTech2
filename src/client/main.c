@@ -919,8 +919,14 @@ void CL_Disconnect(error_type_t type)
             OGG_Play();
         }
         UI_OpenMenu(UIMENU_NONE);
-        Cbuf_ClearDeferred(&cmd_buffer);
     }
+
+    // A local map restart can deliver the old server's reconnect packet
+    // after SV_SpawnServer has deferred commands for the new map. Leave
+    // those commands for set_active_state on the replacement loopback server.
+    if (type != ERR_RECONNECT || cls.serverAddress.type != NA_LOOPBACK ||
+        !sv_running || sv_running->integer <= ss_loading)
+        Cbuf_ClearDeferred(&cmd_buffer);
 
     CL_CheckForPause();
 

@@ -23,6 +23,14 @@ Windows x64, while every other profile still carries open or partial gates) —
 see the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
 behind each gate.
 
+On compatible BSP liquid surfaces, select `r_liquid_quality 3` (High) or
+`4` (Ultra) for flowing water, wakes, eddies and foam that drifts downstream.
+Swimmers stir currents below the surface. Waterfalls flex as the flow changes
+and drive currents in the pool below. Ultra also carries bubbles and suspended
+particles with those currents. Both renderers use the same simulation. Use `r_liquid_quality 0` for Classic.
+Swimming, collision and map water levels follow the selected game throughout.
+See the [liquid settings](CVARS.md) for overrides.
+
 ## At a glance: lineage and module boundaries
 
 | Lineage | Profile | Base dir | Module model / retail Windows arch | Quick jump |

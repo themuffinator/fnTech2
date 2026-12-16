@@ -167,7 +167,8 @@ reads them without modifying them.
   (`r_resolutionscale_filter 2`) & strictly opt-in Halton-jittered TAA/TAAU
   (`r_taa`), bloom, optical bokeh DOF, optional lit & reactive BSP decals,
   environment-aware lit smoke, caustics, planar reflections, soft particles,
-  MSAA A2C, liquid ripples, cinematic underwater, camera motion blur, full cel
+  MSAA A2C, waterfall sheets, wakes and underwater currents on High and Ultra,
+  cinematic underwater, camera motion blur, full cel
   shading, player highlights, crease-preserving load-time Phong model
   subdivision (`r_model_subdivision`), clean-room `glTF 2.0` (`.gltf`/`.glb`)
   replacement models, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`)
