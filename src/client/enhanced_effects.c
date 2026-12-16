@@ -227,6 +227,7 @@ typedef enum {
     FX_EMIT_CAT_MUZZLE,
     FX_EMIT_CAT_LIGHTNING,
     FX_EMIT_CAT_BEAM_MUZZLE,
+    FX_EMIT_CAT_ENERGY_BEAM,
 } fx_emitter_cat_t;
 
 typedef struct {
@@ -297,6 +298,13 @@ typedef struct {
     uint32_t idx;
 } fx_sort_item_t;
 
+#define FX_MAX_GIB_DEDUP 64u
+
+typedef struct {
+    int   entity_num;
+    float time;
+} fx_gib_dedup_t;
+
 typedef struct {
     bool                        initialized;
     bool                        has_time;
@@ -320,6 +328,8 @@ typedef struct {
     uint32_t                    impact_count;
     fx_blood_stream_t           blood_streams[FX_MAX_BLOOD_STREAMS];
     fx_ceiling_dripper_t        ceil_drippers[FX_MAX_CEIL_DRIPPERS];
+    fx_gib_dedup_t              gib_dedup[FX_MAX_GIB_DEDUP];
+    uint32_t                    gib_dedup_cursor;
     /* Per-frame output buffers (reused with zero per-frame allocations) */
     r_gpu_fx_instance_t        *out_fx;
     r_gpu_fx_instance_t        *scratch_fx;
@@ -636,6 +646,8 @@ void CL_EnhancedFX_Clear(void)
     g_fx.impact_count = 0;
     memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
     memset(g_fx.ceil_drippers, 0, sizeof(g_fx.ceil_drippers));
+    memset(g_fx.gib_dedup, 0, sizeof(g_fx.gib_dedup));
+    g_fx.gib_dedup_cursor = 0;
     g_fx.has_time = false;
     g_fx.sim_time = 0.0f;
     R_BloodDecals_Clear();
@@ -1073,8 +1085,9 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
     if (!cfg.enabled || !fx_ensure_pools())
         return;
 
-    const float sc = Q_clipf(scale > 0.0f ? scale : 1.0f, 0.25f, 4.0f) *
-                     (style == CL_FX_EXPLO_BIG ? 1.85f : 1.0f);
+    const float raw_sc = Q_clipf(scale > 0.0f ? scale : 1.0f, 0.25f, 4.0f);
+    /* Avoid double-scaling callers that already pass > 1.35f for BIG explosions */
+    const float sc = (style == CL_FX_EXPLO_BIG && raw_sc <= 1.25f) ? (raw_sc * 1.60f) : raw_sc;
     const bool underwater = (style == CL_FX_EXPLO_WATER) || fx_is_submerged(origin);
 
     /* Probe 6 directions (BlastSurroundings) so blasts flatten cleanly against
@@ -1280,10 +1293,324 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
         return;
     }
 
-    /* Standard / Rocket / Grenade / Big / Custom RGB BSE Mushroom Cloud */
+    /* Thermonuclear Blue-White Plasma Dome (Rogue TE_NUKEBLAST / SiN Nuke) */
+    if (style == CL_FX_EXPLO_NUKE) {
+        const float nsc = sc * 1.45f;
+        /* Blinding white-cyan plasma core + expanding shock dome */
+        for (int layer = 0; layer < 2; layer++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            VectorCopy(origin, d.pos);
+            d.life = layer == 0 ? 0.85f : 0.65f;
+            d.size_start = (layer == 0 ? 28.0f : 20.0f) * nsc;
+            d.size_end = (layer == 0 ? 150.0f : 185.0f) * nsc;
+            d.roll = fx_rand01() * 6.283f;
+            d.roll_vel = layer == 0 ? 1.2f : -2.2f;
+            d.alpha_start = 0.94f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 26.0f;
+            VectorSet(d.color, 0.16f, 0.32f, 0.56f);
+            VectorSet(d.emissive, 2.2f, 3.0f, 4.0f);
+            d.emissive_decay = 1.15f;
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = layer == 0 ? R_FX_TILE_PLASMA_CORE_BASE : R_FX_TILE_ELECTRIC_CORONA_BASE;
+            d.tile_count = 4u;
+            d.flags = (uint16_t)(R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_FLIPBOOK |
+                                 (layer == 0 ? R_FX_FLAG_PLASMA_ORB : 0u));
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        /* Concentric ground & air plasma shock rings */
+        for (int ri = 0; ri < 2; ri++) {
+            fx_particle_desc_t r;
+            memset(&r, 0, sizeof(r));
+            VectorCopy(origin, r.pos);
+            VectorCopy(wall_normal, r.aux);
+            r.life = 0.68f + 0.18f * (float)ri;
+            r.size_start = 18.0f * nsc;
+            r.size_end = (180.0f + 55.0f * (float)ri) * nsc;
+            r.alpha_start = 0.88f; r.alpha_end = 0.0f;
+            r.inv_softness = 1.0f / 18.0f;
+            VectorSet(r.emissive, 1.35f, 2.35f, 3.6f);
+            r.mode = (ri == 0 && has_surface) ? R_FX_MODE_SURFACE_RING : R_FX_MODE_BILLBOARD;
+            r.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_RING | R_FX_FLAG_SOFT_DEPTH);
+            r.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&r, &cfg);
+        }
+        int spk_n = fx_scale_count(42, 14, &cfg);
+        for (int i = 0; i < spk_n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(6.0f, 26.0f) * nsc, rv, d.pos);
+            VectorScale(rv, fx_rand_range(160.0f, 440.0f) * nsc, d.vel);
+            d.drag = 1.2f;
+            d.life = fx_rand_range(0.55f, 1.30f);
+            d.size_start = 2.6f * nsc; d.size_end = 0.7f;
+            d.alpha_start = 0.95f; d.alpha_end = 0.0f;
+            d.stretch_scale = 0.048f; d.inv_softness = 1.0f / 10.0f;
+            VectorSet(d.emissive, 1.6f, 2.6f, 3.8f);
+            d.mode = R_FX_MODE_VELOCITY_STRETCH;
+            d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        vec3_t sheen = { 0.55f, 0.88f, 1.0f };
+        fx_spawn_distort_ring(origin, wall_normal, 20.0f * nsc, 210.0f * nsc, 0.72f, 1.35f,
+                              sheen, R_FX_DISTORT_MODE_RING_BILLBOARD,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH | R_FX_DISTORT_FLAG_DOUBLE_RING, &cfg);
+        return;
+    }
+
+    /* Multi-Spectral Widowmaker Teleport Detonation (Rogue TE_WIDOWSPLASH) */
+    if (style == CL_FX_EXPLO_WIDOW) {
+        static const vec3_t k_widow_cols[4] = {
+            { 1.0f, 0.25f, 0.18f }, { 1.0f, 0.82f, 0.22f },
+            { 0.30f, 0.85f, 1.0f }, { 0.85f, 0.30f, 1.0f }
+        };
+        int n = fx_scale_count(36, 12, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(8.0f, 34.0f) * sc, rv, d.pos);
+            VectorScale(rv, fx_rand_range(90.0f, 280.0f) * sc, d.vel);
+            d.drag = 1.5f;
+            d.life = fx_rand_range(0.45f, 1.05f);
+            d.size_start = fx_rand_range(3.5f, 8.5f) * sc; d.size_end = 1.2f;
+            d.alpha_start = 0.94f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 10.0f;
+            VectorScale(k_widow_cols[i & 3], 2.6f, d.emissive);
+            d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
+            d.stretch_scale = 0.038f;
+            d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_SOFT_DEPTH | ((i & 1) ? R_FX_FLAG_PROCEDURAL_SPARK : 0u));
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        vec3_t sheen = { 0.85f, 0.48f, 1.0f };
+        fx_spawn_distort_ring(origin, wall_normal, 12.0f * sc, 118.0f * sc, 0.52f, 1.15f,
+                              sheen, R_FX_DISTORT_MODE_RING_BILLBOARD,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH | R_FX_DISTORT_FLAG_DOUBLE_RING, &cfg);
+        return;
+    }
+
+    /* Shattering Arcane Ice / Cryo Detonation (Hexen II / Anachronox / Daikatana Kineticore) */
+    if (style == CL_FX_EXPLO_ARCANE_ICE) {
+        int n = fx_scale_count(28, 10, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(2.0f, 12.0f) * sc, rv, d.pos);
+            VectorScale(rv, fx_rand_range(70.0f, 240.0f) * sc, d.vel);
+            d.vel[2] += 45.0f;
+            VectorSet(d.accel, 0, 0, -520.0f);
+            d.drag = 0.6f;
+            d.life = fx_rand_range(0.45f, 1.15f);
+            d.size_start = fx_rand_range(2.4f, 5.2f) * sc; d.size_end = 1.0f;
+            d.roll = fx_rand01() * 6.283f; d.roll_vel = fx_rand_signed() * 11.0f;
+            d.alpha_start = 0.94f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 8.0f;
+            VectorSet(d.color, 0.72f, 0.94f, 1.0f);
+            VectorSet(d.emissive, 0.85f, 1.95f, 2.85f);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = (uint8_t)(R_FX_TILE_DEBRIS_BASE + (fx_rng_u32() & 3u));
+            d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_EXPLO;
+            d.phys_mode = FX_PHYS_BOUNCE; d.bounces = 2u;
+            fx_spawn_particle(&d, &cfg);
+        }
+        int mist_n = fx_scale_count(10, 4, &cfg);
+        for (int i = 0; i < mist_n; i++) {
+            fx_particle_desc_t m;
+            memset(&m, 0, sizeof(m));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(4.0f, 16.0f) * sc, rv, m.pos);
+            VectorScale(rv, fx_rand_range(18.0f, 56.0f) * sc, m.vel);
+            m.vel[2] -= 10.0f; /* Cold frost sinks gently */
+            m.drag = 2.2f;
+            m.life = fx_rand_range(0.65f, 1.35f);
+            m.size_start = 10.0f * sc; m.size_end = 34.0f * sc;
+            m.alpha_start = 0.58f; m.alpha_end = 0.0f;
+            m.inv_softness = 1.0f / 16.0f;
+            VectorSet(m.color, 0.72f, 0.92f, 1.0f);
+            VectorSet(m.emissive, 0.25f, 0.65f, 1.15f);
+            m.mode = R_FX_MODE_BILLBOARD;
+            m.tile_base = R_FX_TILE_SMOKE_BASE; m.tile_count = 16u;
+            m.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            m.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&m, &cfg);
+        }
+        vec3_t sheen = { 0.55f, 0.92f, 1.0f };
+        fx_spawn_distort_ring(origin, wall_normal, 8.0f * sc, 64.0f * sc, 0.36f, 0.78f,
+                              sheen, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
+        return;
+    }
+
+    /* Corrosive Acid / Mutagen / Venom Detonation (Hexen II / Heretic II / Daikatana / SiN) */
+    if (style == CL_FX_EXPLO_ACID) {
+        int n = fx_scale_count(24, 8, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(2.0f, 12.0f) * sc, rv, d.pos);
+            VectorScale(rv, fx_rand_range(60.0f, 210.0f) * sc, d.vel);
+            d.vel[2] += 40.0f;
+            VectorSet(d.accel, 0, 0, -480.0f);
+            d.drag = 1.1f;
+            d.life = fx_rand_range(0.35f, 0.85f);
+            d.size_start = fx_rand_range(2.8f, 5.8f) * sc; d.size_end = 1.4f;
+            d.alpha_start = 0.92f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 8.0f;
+            VectorSet(d.color, 0.22f, 0.92f, 0.16f);
+            VectorSet(d.emissive, 0.38f, 1.95f, 0.24f);
+            d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
+            d.stretch_scale = 0.035f;
+            d.tile_base = (uint8_t)(R_FX_TILE_MIST_BASE + (fx_rng_u32() & 3u));
+            d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        int fume_n = fx_scale_count(10, 4, &cfg);
+        for (int i = 0; i < fume_n; i++) {
+            fx_particle_desc_t m;
+            memset(&m, 0, sizeof(m));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(4.0f, 18.0f) * sc, rv, m.pos);
+            VectorScale(rv, fx_rand_range(16.0f, 54.0f) * sc, m.vel);
+            m.vel[2] += 26.0f;
+            m.drag = 2.0f;
+            m.life = fx_rand_range(0.75f, 1.55f);
+            m.size_start = 10.0f * sc; m.size_end = 36.0f * sc;
+            m.alpha_start = 0.62f; m.alpha_end = 0.0f;
+            m.inv_softness = 1.0f / 16.0f;
+            VectorSet(m.color, 0.24f, 0.72f, 0.18f);
+            VectorSet(m.emissive, 0.24f, 0.85f, 0.14f);
+            m.mode = R_FX_MODE_BILLBOARD;
+            m.tile_base = R_FX_TILE_SMOKE_BASE; m.tile_count = 16u;
+            m.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            m.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&m, &cfg);
+        }
+        return;
+    }
+
+    /* Blinding Magnesium Flashbang (SoF Flashpak / UFO:AI) */
+    if (style == CL_FX_EXPLO_FLASHBANG) {
+        fx_particle_desc_t fl;
+        memset(&fl, 0, sizeof(fl));
+        VectorCopy(origin, fl.pos);
+        fl.life = 0.24f;
+        fl.size_start = 32.0f * sc; fl.size_end = 115.0f * sc;
+        fl.alpha_start = 0.96f; fl.alpha_end = 0.0f;
+        fl.inv_softness = 1.0f / 22.0f;
+        VectorSet(fl.emissive, 4.5f, 4.5f, 4.8f);
+        fl.emissive_decay = 1.6f;
+        fl.mode = R_FX_MODE_BILLBOARD;
+        fl.tile_base = R_FX_TILE_FLASH_STAR; fl.tile_count = 1u;
+        fl.flags = R_FX_FLAG_SOFT_DEPTH;
+        fl.priority = FX_PRIO_EXPLO;
+        fx_spawn_particle(&fl, &cfg);
+
+        int sm_n = fx_scale_count(8, 3, &cfg);
+        for (int i = 0; i < sm_n; i++) {
+            fx_particle_desc_t sm;
+            memset(&sm, 0, sizeof(sm));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorCopy(origin, sm.pos);
+            VectorScale(rv, fx_rand_range(24.0f, 75.0f) * sc, sm.vel);
+            sm.drag = 2.6f;
+            sm.life = fx_rand_range(0.65f, 1.35f);
+            sm.size_start = 8.0f * sc; sm.size_end = 34.0f * sc;
+            sm.alpha_start = 0.55f; sm.alpha_end = 0.0f;
+            sm.inv_softness = 1.0f / 14.0f;
+            VectorSet(sm.color, 0.88f, 0.90f, 0.94f);
+            sm.mode = R_FX_MODE_BILLBOARD;
+            sm.tile_base = R_FX_TILE_SMOKE_BASE; sm.tile_count = 16u;
+            sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            sm.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&sm, &cfg);
+        }
+        return;
+    }
+
+    /* Non-Lethal Paintball 2 Pressurized Paint Grenade Cloud + Radial Splatters */
+    if (style == CL_FX_EXPLO_PAINT_GRENADE) {
+        vec3_t pcol = { 0.95f, 0.20f, 0.18f };
+        if (custom_rgb) VectorCopy(custom_rgb, pcol);
+        int mist_n = fx_scale_count(18, 6, &cfg);
+        for (int i = 0; i < mist_n; i++) {
+            fx_particle_desc_t m;
+            memset(&m, 0, sizeof(m));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(2.0f, 12.0f) * sc, rv, m.pos);
+            VectorScale(rv, fx_rand_range(45.0f, 165.0f) * sc, m.vel);
+            m.vel[2] += fx_rand_range(15.0f, 55.0f);
+            m.drag = 2.4f;
+            m.life = fx_rand_range(0.45f, 1.05f);
+            m.size_start = 7.0f * sc; m.size_end = 28.0f * sc;
+            m.alpha_start = 0.82f; m.alpha_end = 0.0f;
+            m.inv_softness = 1.0f / 14.0f;
+            VectorCopy(pcol, m.color);
+            m.mode = R_FX_MODE_BILLBOARD;
+            m.tile_base = R_FX_TILE_SMOKE_BASE; m.tile_count = 16u;
+            m.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            m.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&m, &cfg);
+        }
+        int drop_n = fx_scale_count(36, 12, &cfg);
+        for (int i = 0; i < drop_n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorCopy(origin, d.pos);
+            VectorScale(rv, fx_rand_range(95.0f, 320.0f) * sc, d.vel);
+            d.vel[2] += fx_rand_range(20.0f, 90.0f);
+            VectorSet(d.accel, 0, 0, -540.0f);
+            d.drag = 0.85f;
+            d.life = fx_rand_range(0.35f, 0.85f);
+            d.size_start = fx_rand_range(2.2f, 4.8f) * sc; d.size_end = 1.2f;
+            d.alpha_start = 0.96f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 6.0f;
+            VectorCopy(pcol, d.color);
+            d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
+            d.stretch_scale = 0.032f;
+            d.tile_base = (uint8_t)(R_FX_TILE_MIST_BASE + (fx_rng_u32() & 3u));
+            d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        /* Stamp omnidirectional glossy paint splatters on nearby surfaces */
+        if (g_fx.hooks.spawn_blood_decal) {
+            for (int a = 0; a < 6; a++) {
+                vec3_t end;
+                VectorMA(origin, 72.0f * sc, k_axes[a], end);
+                cl_fx_trace_hit_t hit;
+                if (fx_trace_ray(origin, end, &hit)) {
+                    g_fx.hooks.spawn_blood_decal(hit.endpos, hit.normal, k_axes[a],
+                                                 R_BLOOD_DECAL_BURST, R_BLOOD_FLAG_PAINT,
+                                                 1.15f * sc, pcol);
+                }
+            }
+        }
+        return;
+    }
+
+    /* Standard / Rocket / Grenade / Big / Plasma / Tactical Dust / Custom RGB BSE Mushroom Cloud */
+    const bool is_plasma = (style == CL_FX_EXPLO_PLASMA);
+    const bool is_tactical = (style == CL_FX_EXPLO_TACTICAL_DUST);
     vec3_t fire_tint = { 1.0f, 1.0f, 1.0f };
     if (style == CL_FX_EXPLO_CUSTOM_RGB && custom_rgb) {
         VectorCopy(custom_rgb, fire_tint);
+    } else if (is_plasma) {
+        if (custom_rgb) VectorCopy(custom_rgb, fire_tint);
+        else VectorSet(fire_tint, 1.0f, 0.72f, 0.30f);
+    } else if (is_tactical) {
+        VectorSet(fire_tint, 0.92f, 0.62f, 0.28f);
     }
 
     /* 1. Initial blinding core flash */
@@ -1365,13 +1692,17 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
                              R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
         d.priority = FX_PRIO_EXPLO;
         fx_spawn_particle(&d, &cfg);
+        if (style == CL_FX_EXPLO_PLAIN) {
+            /* Compact plain blast: brief smoke & subtle heat shimmer without giant debris shower */
+            vec3_t sheen = { 1.0f * fire_tint[0], 0.62f * fire_tint[1], 0.24f * fire_tint[2] };
+            fx_spawn_distort_ring(origin, wall_normal, 10.0f * sc, 62.0f * sc, 0.32f, 0.68f,
+                                  sheen, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
+            return;
+        }
     }
 
-    if (style == CL_FX_EXPLO_PLAIN)
-        return;
-
-    /* 3. Lingering dark drifting smoke billows (curl-noise advected at Ultra) */
-    int smoke_n = fx_scale_count(10, 4, &cfg);
+    /* 3. Lingering dark drifting smoke billows (dusty brown-gray for D-Day/SoF tactical blasts!) */
+    int smoke_n = fx_scale_count(is_tactical ? 16 : (is_plasma ? 6 : 10), 4, &cfg);
     for (int i = 0; i < smoke_n; i++) {
         fx_particle_desc_t d;
         memset(&d, 0, sizeof(d));
@@ -1380,21 +1711,26 @@ void CL_EnhancedFX_SpawnExplosion(const float origin[3],
         VectorMA(origin, fx_rand_range(6.0f, 22.0f) * sc, rv, d.pos);
         d.vel[0] = rv[0] * 32.0f * sc + lean_x;
         d.vel[1] = rv[1] * 32.0f * sc + lean_y;
-        d.vel[2] = fx_rand_range(26.0f, 62.0f) * sc * rise_scale;
-        VectorSet(d.accel, 0.0f, 0.0f, 14.0f * rise_scale);
+        d.vel[2] = fx_rand_range(26.0f, is_tactical ? 86.0f : 62.0f) * sc * rise_scale;
+        VectorSet(d.accel, 0.0f, 0.0f, (is_tactical ? -18.0f : 14.0f) * rise_scale);
         d.drag = 1.6f;
-        d.life = fx_rand_range(1.45f, 2.65f);
+        d.life = fx_rand_range(1.45f, is_tactical ? 3.1f : 2.65f);
         d.size_start = fx_rand_range(16.0f, 24.0f) * sc;
-        d.size_end = fx_rand_range(44.0f, 72.0f) * sc;
+        d.size_end = fx_rand_range(44.0f, is_tactical ? 82.0f : 72.0f) * sc;
         d.roll = fx_rand01() * 6.283f;
         d.roll_vel = fx_rand_signed() * 0.8f;
-        d.alpha_start = 0.56f;
+        d.alpha_start = is_tactical ? 0.72f : 0.56f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.16f;
+        d.fade_in_frac = 0.14f;
         d.inv_softness = 1.0f / (20.0f * sc);
         d.curl_amp = (cfg.quality >= R_FX_QUALITY_ULTRA) ? 24.0f : 8.0f;
         float shade = fx_rand_range(0.14f, 0.24f);
-        VectorSet(d.color, shade, shade * 0.98f, shade * 0.96f);
+        if (is_tactical) {
+            float dust = fx_rand_range(0.28f, 0.42f);
+            VectorSet(d.color, dust * 1.06f, dust * 0.94f, dust * 0.78f);
+        } else {
+            VectorSet(d.color, shade, shade * 0.98f, shade * 0.96f);
+        }
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = R_FX_TILE_SMOKE_BASE;
         d.tile_count = 16u;
@@ -1531,40 +1867,61 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         }
     }
 
-    /* Paintball 2 paint splatter override (non-gore vivid paint!) */
+    /* Paintball 2 paint splatter override (non-gore vivid glossy paint + persistent decals!) */
     if (kind == CL_FX_IMPACT_PAINT) {
         vec3_t pcol;
         fx_unpack_palette_rgb(color, pcol);
-        int sp = fx_scale_count(10, 4, &cfg);
+        int sp = fx_scale_count(max(count / 2, 10), 4, &cfg);
         for (int i = 0; i < sp; i++) {
             fx_particle_desc_t d;
             memset(&d, 0, sizeof(d));
             vec3_t rv;
             fx_rand_unit_vec(rv);
-            VectorMA(n, 0.75f, rv, d.vel);
+            VectorMA(n, 0.78f, rv, d.vel);
             VectorNormalize(d.vel);
-            VectorScale(d.vel, fx_rand_range(50.0f, 175.0f), d.vel);
+            VectorScale(d.vel, fx_rand_range(55.0f, 195.0f), d.vel);
             VectorCopy(origin, d.pos);
-            VectorSet(d.accel, 0, 0, -480.0f);
-            d.drag = 1.6f;
-            d.life = fx_rand_range(0.28f, 0.58f);
+            VectorSet(d.accel, 0, 0, -500.0f);
+            d.drag = 1.4f;
+            d.life = fx_rand_range(0.28f, 0.62f);
             d.size_start = fx_rand_range(2.2f, 5.2f);
-            d.size_end = d.size_start * 1.4f;
-            d.alpha_start = 0.92f; d.alpha_end = 0.0f;
+            d.size_end = d.size_start * 1.25f;
+            d.alpha_start = 0.95f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 8.0f;
             VectorCopy(pcol, d.color);
-            d.mode = R_FX_MODE_BILLBOARD;
+            d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
+            d.stretch_scale = 0.032f;
             d.tile_base = (uint8_t)(R_FX_TILE_MIST_BASE + (fx_rng_u32() & 3u));
             d.tile_count = 1u;
             d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
             d.priority = FX_PRIO_IMPACT;
             fx_spawn_particle(&d, &cfg);
         }
+        /* Stamp persistent glossy colored paint splatter decal on the impacted wall/floor */
+        if (g_fx.hooks.spawn_blood_decal) {
+            vec3_t p0, p1;
+            VectorMA(origin, 4.0f, n, p0);
+            VectorMA(origin, -10.0f, n, p1);
+            cl_fx_trace_hit_t hit;
+            if (fx_trace_ray(p0, p1, &hit)) {
+                r_blood_decal_style_t pst = (fabsf(hit.normal[2]) < 0.45f && fx_rand01() < 0.25f)
+                    ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_BURST;
+                g_fx.hooks.spawn_blood_decal(hit.endpos, hit.normal, n,
+                                             pst, R_BLOOD_FLAG_PAINT,
+                                             fx_rand_range(0.62f, 0.95f), pcol);
+            }
+        }
         return;
     }
 
-    /* Blood & Enhanced Gore Impacts */
+    /* Blood & Enhanced Gore Impacts (never emit blood on non-gory Paintball 2 or Anachronox!) */
     if (kind == CL_FX_IMPACT_BLOOD || kind == CL_FX_IMPACT_GREENBLOOD) {
+#ifndef FNTECH2_JOBS_TEST_ONLY
+        if (Com_GameIsPaintball2() || Com_GameIsAnachronox())
+            return;
+        if (!cfg.gore_enabled)
+            return;
+#endif
         bool green = (kind == CL_FX_IMPACT_GREENBLOOD);
         uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
         if (fx_is_submerged(origin)) {
@@ -1680,13 +2037,28 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
     }
 
     vec3_t base_rgb = { 1.0f, 0.72f, 0.25f };
-    if (kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_SHIELD || kind == CL_FX_IMPACT_SPLASH || kind == CL_FX_IMPACT_GENERIC) {
+    const bool has_custom_color = (color != 0 && color != 0xe0);
+    if (kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_SHIELD ||
+        kind == CL_FX_IMPACT_SPLASH || kind == CL_FX_IMPACT_GENERIC ||
+        kind == CL_FX_IMPACT_FLECHETTE ||
+        ((kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING) && has_custom_color)) {
         fx_unpack_palette_rgb(color, base_rgb);
+        /* Avoid pitch-black emissive if caller passed index 0 for generic/shield */
+        if (base_rgb[0] + base_rgb[1] + base_rgb[2] < 0.08f) {
+            if (kind == CL_FX_IMPACT_SHIELD) VectorSet(base_rgb, 0.32f, 0.78f, 1.0f);
+            else if (kind == CL_FX_IMPACT_FLECHETTE) VectorSet(base_rgb, 0.58f, 0.76f, 0.96f);
+            else VectorSet(base_rgb, 1.0f, 0.72f, 0.25f);
+        }
     }
+    const bool use_colored_emissive = (kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_SHIELD ||
+                                       kind == CL_FX_IMPACT_FLECHETTE || kind == CL_FX_IMPACT_GENERIC ||
+                                       ((kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING) && has_custom_color));
+    const bool is_tunnel_up = (kind == CL_FX_IMPACT_SPARKS && subtype == 3);
 
     /* Surface impact flash */
     if (kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SHOTGUN ||
-        kind == CL_FX_IMPACT_SHIELD || kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING) {
+        kind == CL_FX_IMPACT_SHIELD || kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING ||
+        kind == CL_FX_IMPACT_FLECHETTE) {
         fx_particle_desc_t fl;
         memset(&fl, 0, sizeof(fl));
         VectorMA(origin, 1.5f, n, fl.pos);
@@ -1695,10 +2067,8 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         fl.size_end = fl.size_start * 1.65f;
         fl.alpha_start = 0.88f; fl.alpha_end = 0.0f;
         fl.inv_softness = 1.0f / 8.0f;
-        if (kind == CL_FX_IMPACT_SHIELD)
-            VectorSet(fl.emissive, 0.45f, 1.4f, 2.4f);
-        else if (kind == CL_FX_IMPACT_BLASTER)
-            VectorScale(base_rgb, 2.5f, fl.emissive);
+        if (use_colored_emissive)
+            VectorScale(base_rgb, 2.45f, fl.emissive);
         else
             VectorSet(fl.emissive, 2.4f, 1.55f, 0.65f);
         fl.mode = R_FX_MODE_BILLBOARD;
@@ -1713,7 +2083,8 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
     int spk_base = (kind == CL_FX_IMPACT_SHOTGUN) ? 4 :
                    (kind == CL_FX_IMPACT_GUNSHOT) ? (mat == CL_FX_MAT_METAL ? 10 : 6) :
                    (kind == CL_FX_IMPACT_BLASTER) ? 12 :
-                   (kind == CL_FX_IMPACT_WELDING) ? 14 : 8;
+                   (kind == CL_FX_IMPACT_WELDING) ? 14 :
+                   (count > 24 ? 14 : 8);
     int spk_n = fx_scale_count(spk_base, 2, &cfg);
     for (int i = 0; i < spk_n; i++) {
         fx_particle_desc_t d;
@@ -1724,7 +2095,7 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         VectorMA(n, 0.85f, rv, d.vel);
         VectorNormalize(d.vel);
         VectorScale(d.vel, fx_rand_range(80.0f, 260.0f), d.vel);
-        VectorSet(d.accel, 0, 0, -480.0f);
+        VectorSet(d.accel, 0, 0, is_tunnel_up ? 140.0f : -480.0f);
         d.drag = 1.0f;
         d.life = fx_rand_range(0.18f, 0.52f);
         d.size_start = fx_rand_range(0.85f, 1.65f);
@@ -1732,10 +2103,8 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         d.stretch_scale = 0.036f;
         d.alpha_start = 0.95f; d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 6.0f;
-        if (kind == CL_FX_IMPACT_SHIELD)
-            VectorSet(d.emissive, 0.55f, 1.85f, 3.0f);
-        else if (kind == CL_FX_IMPACT_BLASTER)
-            VectorScale(base_rgb, 2.8f, d.emissive);
+        if (use_colored_emissive)
+            VectorScale(base_rgb, 2.85f, d.emissive);
         else
             VectorSet(d.emissive, 2.9f, 1.85f, 0.55f);
         d.mode = R_FX_MODE_VELOCITY_STRETCH;
@@ -1744,6 +2113,11 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         d.phys_mode = FX_PHYS_BOUNCE;
         d.bounces = 1u;
         fx_spawn_particle(&d, &cfg);
+    }
+    if (kind == CL_FX_IMPACT_SHIELD) {
+        fx_spawn_distort_ring(origin, n, 4.0f, 28.0f, 0.24f, 0.65f,
+                              base_rgb, R_FX_DISTORT_MODE_SURFACE_RING,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
     }
 
     /* Dust / smoke puff on stone, dirt, wood, gunshot, shotgun, flechette */
@@ -2212,18 +2586,23 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
     vec3_t tint = { 1.0f, 0.78f, 0.28f };
     if (team_color && (team_color[0] + team_color[1] + team_color[2]) > 0.01f) {
         VectorCopy(team_color, tint);
-    } else if (kind == CL_FX_TRAIL_HYPERBLASTER || kind == CL_FX_TRAIL_BLASTER) {
+    } else if (kind == CL_FX_TRAIL_HYPERBLASTER || kind == CL_FX_TRAIL_BLASTER ||
+               kind == CL_FX_TRAIL_FLAG || kind == CL_FX_TRAIL_TAG ||
+               kind == CL_FX_TRAIL_MAGIC) {
         fx_unpack_palette_rgb(color, tint);
+        if (tint[0] + tint[1] + tint[2] < 0.08f)
+            VectorSet(tint, 1.0f, 0.78f, 0.28f);
     } else if (kind == CL_FX_TRAIL_IONRIPPER) {
         VectorSet(tint, 1.0f, 0.76f, 0.26f);
     } else if (kind == CL_FX_TRAIL_BFG) {
         VectorSet(tint, 0.32f, 1.0f, 0.38f);
     } else if (kind == CL_FX_TRAIL_PLASMA) {
-        VectorSet(tint, 0.35f, 0.86f, 1.0f);
+        if (color != 0) fx_unpack_palette_rgb(color, tint);
+        else VectorSet(tint, 1.0f, 0.56f, 0.18f); /* Phalanx warm solar-orange plasma */
     } else if (kind == CL_FX_TRAIL_TRACKER) {
         VectorSet(tint, 0.58f, 0.16f, 1.0f);
-    } else if (kind == CL_FX_TRAIL_MAGIC) {
-        fx_unpack_palette_rgb(color, tint);
+    } else if (kind == CL_FX_TRAIL_FIREBALL) {
+        VectorSet(tint, 1.0f, 0.48f, 0.12f);
     }
 
     fx_ribbon_t *r = fx_alloc_ribbon(entity_num, (int)kind, &cfg);
@@ -2308,9 +2687,10 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         }
     }
 
-    /* Volumetric rolling cauliflower smoke puffs for rocket & grenade trails */
-    if ((kind == CL_FX_TRAIL_ROCKET || kind == CL_FX_TRAIL_GRENADE) &&
-        fx_rand01() < (kind == CL_FX_TRAIL_ROCKET ? 0.85f : 0.55f) * cfg.density_scale) {
+    /* Volumetric rolling cauliflower smoke & flame puffs for rocket, grenade & fireball trails */
+    if ((kind == CL_FX_TRAIL_ROCKET || kind == CL_FX_TRAIL_GRENADE || kind == CL_FX_TRAIL_FIREBALL) &&
+        fx_rand01() < (kind == CL_FX_TRAIL_GRENADE ? 0.55f : 0.85f) * cfg.density_scale) {
+        const bool is_fire = (kind == CL_FX_TRAIL_FIREBALL);
         fx_particle_desc_t sm;
         memset(&sm, 0, sizeof(sm));
         VectorCopy(end, sm.pos);
@@ -2320,25 +2700,52 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         VectorSet(sm.vel, fx_rand_signed() * 14.0f, fx_rand_signed() * 14.0f, fx_rand_range(10.0f, 24.0f));
         sm.drag = 2.2f;
         sm.curl_amp = 18.0f;
-        sm.life = (kind == CL_FX_TRAIL_ROCKET) ? fx_rand_range(0.55f, 0.95f) : fx_rand_range(0.45f, 0.80f);
-        sm.size_start = (kind == CL_FX_TRAIL_ROCKET) ? 4.2f : 3.2f;
-        sm.size_end = (kind == CL_FX_TRAIL_ROCKET) ? 16.5f : 12.0f;
+        sm.life = (kind == CL_FX_TRAIL_GRENADE) ? fx_rand_range(0.45f, 0.80f) : fx_rand_range(0.55f, 0.95f);
+        sm.size_start = is_fire ? 5.6f : ((kind == CL_FX_TRAIL_ROCKET) ? 4.2f : 3.2f);
+        sm.size_end = is_fire ? 18.0f : ((kind == CL_FX_TRAIL_ROCKET) ? 16.5f : 12.0f);
         sm.roll = fx_rand01() * 6.283f;
         sm.roll_vel = fx_rand_signed() * 1.4f;
-        sm.alpha_start = (kind == CL_FX_TRAIL_ROCKET) ? 0.42f : 0.34f;
+        sm.alpha_start = is_fire ? 0.72f : ((kind == CL_FX_TRAIL_ROCKET) ? 0.42f : 0.34f);
         sm.alpha_end = 0.0f;
         sm.fade_in_frac = 0.14f;
         sm.inv_softness = 1.0f / 14.0f;
-        VectorSet(sm.color, 0.58f, 0.56f, 0.54f);
-        if (kind == CL_FX_TRAIL_ROCKET) {
-            VectorSet(sm.emissive, 0.85f, 0.36f, 0.06f);
-            sm.emissive_decay = 3.2f;
+        VectorSet(sm.color, is_fire ? 0.25f : 0.58f, is_fire ? 0.22f : 0.56f, is_fire ? 0.20f : 0.54f);
+        if (is_fire) {
+            VectorSet(sm.emissive, 1.85f, 0.75f, 0.14f);
+            sm.emissive_decay = 1.8f;
+            sm.tile_base = R_FX_TILE_FIRE_BASE;
+            sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FIRE_RAMP | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+        } else {
+            if (kind == CL_FX_TRAIL_ROCKET) {
+                VectorSet(sm.emissive, 0.85f, 0.36f, 0.06f);
+                sm.emissive_decay = 3.2f;
+            }
+            sm.tile_base = R_FX_TILE_SMOKE_BASE;
+            sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
         }
         sm.mode = R_FX_MODE_BILLBOARD;
-        sm.tile_base = R_FX_TILE_SMOKE_BASE; sm.tile_count = 16u;
-        sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+        sm.tile_count = 16u;
         sm.priority = FX_PRIO_TRAIL;
         fx_spawn_particle(&sm, &cfg);
+    }
+
+    /* Arcane / elemental sparkle motes along magic trails */
+    if (kind == CL_FX_TRAIL_MAGIC && fx_rand01() < 0.65f * cfg.density_scale) {
+        fx_particle_desc_t sp;
+        memset(&sp, 0, sizeof(sp));
+        VectorCopy(end, sp.pos);
+        VectorSet(sp.vel, fx_rand_signed() * 22.0f, fx_rand_signed() * 22.0f, fx_rand_range(-10.0f, 24.0f));
+        sp.drag = 2.0f;
+        sp.life = fx_rand_range(0.32f, 0.68f);
+        sp.size_start = fx_rand_range(2.2f, 4.4f); sp.size_end = 0.6f;
+        sp.alpha_start = 0.88f; sp.alpha_end = 0.0f;
+        sp.inv_softness = 1.0f / 8.0f;
+        VectorScale(tint, 2.35f, sp.emissive);
+        sp.mode = R_FX_MODE_BILLBOARD;
+        sp.tile_base = R_FX_TILE_GLOW; sp.tile_count = 1u;
+        sp.flags = R_FX_FLAG_SOFT_DEPTH;
+        sp.priority = FX_PRIO_TRAIL;
+        fx_spawn_particle(&sp, &cfg);
     }
 
     /* Rocket slowly falling gold embers */
@@ -2391,13 +2798,32 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
 
 void CL_EnhancedFX_NoteGibEvent(int entity_num, const float origin[3], bool green)
 {
-    (void)entity_num;
     if (!origin)
         return;
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (Com_GameIsPaintball2() || Com_GameIsAnachronox())
+        return;
+#endif
     r_effects_config_t cfg;
     R_EnhancedFX_GetConfig(&cfg);
     if (!cfg.enabled || !cfg.gore_enabled || !fx_ensure_pools())
         return;
+
+    /* Per-entity deduplication so flying gib entities trigger their initial arterial burst
+     * once (not every render frame while airborne!). */
+    if (entity_num > 0) {
+        for (uint32_t i = 0; i < FX_MAX_GIB_DEDUP; i++) {
+            if (g_fx.gib_dedup[i].entity_num == entity_num &&
+                g_fx.sim_time >= g_fx.gib_dedup[i].time &&
+                (g_fx.sim_time - g_fx.gib_dedup[i].time) < 2.25f) {
+                return;
+            }
+        }
+        fx_gib_dedup_t *slot = &g_fx.gib_dedup[g_fx.gib_dedup_cursor % FX_MAX_GIB_DEDUP];
+        g_fx.gib_dedup_cursor++;
+        slot->entity_num = entity_num;
+        slot->time = g_fx.sim_time;
+    }
 
     uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
     if (fx_is_submerged(origin)) {
@@ -2512,33 +2938,43 @@ void CL_EnhancedFX_SpawnTeleporter(const float origin[3], cl_fx_teleport_kind_t 
     else if (kind == CL_FX_TELEPORT_LOGOUT) VectorSet(col, 1.0f, 0.35f, 0.25f);
     else if (kind == CL_FX_TELEPORT_RESPAWN || kind == CL_FX_TELEPORT_ITEM_RESPAWN) VectorSet(col, 1.0f, 0.85f, 0.30f);
 
-    int n = fx_scale_count(kind == CL_FX_TELEPORT_PAD ? 8 : 24, 4, &cfg);
+    const bool is_boss = (kind == CL_FX_TELEPORT_BOSS);
+    const bool is_pad = (kind == CL_FX_TELEPORT_PAD || kind == CL_FX_TELEPORT_PAD2);
+    static const vec3_t k_boss_cols[4] = {
+        { 0.35f, 0.88f, 1.0f }, { 1.0f, 0.78f, 0.25f },
+        { 0.95f, 0.32f, 0.92f }, { 0.35f, 1.0f, 0.55f }
+    };
+    int n = fx_scale_count(is_boss ? 72 : (is_pad ? 8 : 24), 4, &cfg);
     for (int i = 0; i < n; i++) {
         fx_particle_desc_t d;
         memset(&d, 0, sizeof(d));
         float a = fx_rand01() * 6.283f;
-        float r = fx_rand_range(4.0f, 22.0f);
+        float r = is_boss ? fx_rand_range(8.0f, 56.0f) : fx_rand_range(4.0f, 22.0f);
         d.pos[0] = origin[0] + cosf(a) * r;
         d.pos[1] = origin[1] + sinf(a) * r;
-        d.pos[2] = origin[2] + fx_rand_range(-16.0f, 24.0f);
-        VectorSet(d.vel, cosf(a) * 18.0f, sinf(a) * 18.0f, fx_rand_range(30.0f, 80.0f));
-        d.drag = 1.6f;
-        d.life = fx_rand_range(0.35f, 0.78f);
-        d.size_start = fx_rand_range(2.2f, 5.2f);
+        d.pos[2] = origin[2] + (is_boss ? fx_rand_range(-24.0f, 64.0f) : fx_rand_range(-16.0f, 24.0f));
+        VectorSet(d.vel, cosf(a) * (is_boss ? 54.0f : 18.0f), sinf(a) * (is_boss ? 54.0f : 18.0f),
+                  is_boss ? fx_rand_range(50.0f, 160.0f) : fx_rand_range(30.0f, 80.0f));
+        d.drag = 1.5f;
+        d.life = is_boss ? fx_rand_range(0.65f, 1.45f) : fx_rand_range(0.35f, 0.78f);
+        d.size_start = is_boss ? fx_rand_range(4.2f, 9.5f) : fx_rand_range(2.2f, 5.2f);
         d.size_end = 0.8f;
-        d.alpha_start = 0.88f; d.alpha_end = 0.0f;
+        d.alpha_start = 0.90f; d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 10.0f;
-        VectorScale(col, 2.2f, d.emissive);
+        const vec3_t *pcol = is_boss ? &k_boss_cols[i & 3] : &col;
+        VectorScale(*pcol, is_boss ? 2.65f : 2.2f, d.emissive);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
         d.flags = R_FX_FLAG_SOFT_DEPTH;
         d.priority = FX_PRIO_IMPACT;
         fx_spawn_particle(&d, &cfg);
     }
-    if (kind != CL_FX_TELEPORT_PAD) {
+    if (!is_pad) {
         vec3_t up = { 0, 0, 1 };
-        fx_spawn_distort_ring(origin, up, 6.0f, 56.0f, 0.40f, 0.82f,
-                              col, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
+        fx_spawn_distort_ring(origin, up, is_boss ? 16.0f : 6.0f, is_boss ? 148.0f : 56.0f,
+                              is_boss ? 0.85f : 0.40f, is_boss ? 1.25f : 0.82f,
+                              col, R_FX_DISTORT_MODE_RING_BILLBOARD,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH | (is_boss ? R_FX_DISTORT_FLAG_DOUBLE_RING : 0u), &cfg);
     }
 }
 
@@ -2552,15 +2988,20 @@ cl_fx_muzzle_style_t CL_EnhancedFX_MuzzleStyleForPlayerFlash(int weapon_mz)
     case MZ_BLASTER2:
     case MZ_HYPERBLASTER:
     case MZ_BLUEHYPERBLASTER:
+    case 40: /* KMQ2_MZ_BLUEBLASTER */
+    case 41: /* KMQ2_MZ_GREENHYPERBLASTER */
+    case 42: /* KMQ2_MZ_REDBLASTER */
+    case 43: /* KMQ2_MZ_REDHYPERBLASTER */
         return CL_FX_MUZZLE_BLASTER;
     case MZ_MACHINEGUN:
     case MZ_CHAINGUN1:
     case MZ_CHAINGUN2:
     case MZ_CHAINGUN3:
-        return CL_FX_MUZZLE_BULLET;
+        return (weapon_mz & MZ_SILENCED) ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_BULLET;
     case MZ_SHOTGUN:
+        return (weapon_mz & MZ_SILENCED) ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_SHOTGUN;
     case MZ_SHOTGUN2:
-        return CL_FX_MUZZLE_SHOTGUN;
+        return (weapon_mz & MZ_SILENCED) ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_SHOTGUN;
     case MZ_SSHOTGUN:
         return CL_FX_MUZZLE_SUPER_SHOTGUN;
     case MZ_ROCKET:
@@ -2625,6 +3066,10 @@ static void fx_muzzle_default_color(cl_fx_muzzle_style_t style, vec3_t out)
     case CL_FX_MUZZLE_RIPPER:    VectorSet(out, 1.0f,  0.74f, 0.22f); break;
     case CL_FX_MUZZLE_PHALANX:   VectorSet(out, 1.0f,  0.48f, 0.16f); break;
     case CL_FX_MUZZLE_BLASTER:   VectorSet(out, 1.0f,  0.80f, 0.22f); break;
+    case CL_FX_MUZZLE_CO2_PUFF:  VectorSet(out, 0.88f, 0.94f, 1.0f); break;
+    case CL_FX_MUZZLE_SILENCED:  VectorSet(out, 0.72f, 0.56f, 0.34f); break;
+    case CL_FX_MUZZLE_FLAME:     VectorSet(out, 1.0f,  0.54f, 0.14f); break;
+    case CL_FX_MUZZLE_MAGIC:     VectorSet(out, 0.48f, 0.82f, 1.0f); break;
     default:                     VectorSet(out, 1.0f,  0.72f, 0.28f); break;
     }
 }
@@ -2660,10 +3105,46 @@ void CL_EnhancedFX_SpawnMuzzleFlash(int entity_num, int owner_view,
         VectorSet(e->end_pos, 1, 0, 0);
     vec3_t u_tmp;
     fx_make_ortho(e->end_pos, e->right, u_tmp);
-    if (tint) VectorCopy(tint, e->color); else fx_muzzle_default_color(style, e->color);
+    /* Sanitize negative dlight colors (e.g. Q2 MZ_TRACKER uses {-1,-1,-1}) */
+    if (tint && (tint[0] > 0.01f || tint[1] > 0.01f || tint[2] > 0.01f)) {
+        e->color[0] = max(tint[0], 0.0f);
+        e->color[1] = max(tint[1], 0.0f);
+        e->color[2] = max(tint[2], 0.0f);
+    } else {
+        fx_muzzle_default_color(style, e->color);
+    }
+
+    /* Non-lethal CO2 compressed gas puff for Paintball 2 markers (zero fire!) */
+    if (style == CL_FX_MUZZLE_CO2_PUFF) {
+        int pn = fx_scale_count(3, 1, &cfg);
+        for (int i = 0; i < pn; i++) {
+            fx_particle_desc_t sm;
+            memset(&sm, 0, sizeof(sm));
+            VectorMA(origin, (4.0f + 2.0f * (float)i) * e->scale, e->end_pos, sm.pos);
+            VectorScale(e->end_pos, fx_rand_range(55.0f, 110.0f), sm.vel);
+            sm.vel[0] += fx_rand_signed() * 14.0f;
+            sm.vel[1] += fx_rand_signed() * 14.0f;
+            sm.vel[2] += fx_rand_range(4.0f, 16.0f);
+            sm.drag = 4.2f;
+            sm.life = fx_rand_range(0.18f, 0.34f);
+            sm.size_start = 2.4f * e->scale;
+            sm.size_end = 9.5f * e->scale;
+            sm.alpha_start = 0.42f; sm.alpha_end = 0.0f;
+            sm.fade_in_frac = 0.10f;
+            sm.inv_softness = 1.0f / 10.0f;
+            VectorSet(sm.color, 0.90f, 0.95f, 1.0f);
+            sm.mode = R_FX_MODE_BILLBOARD;
+            sm.tile_base = R_FX_TILE_STEAM; sm.tile_count = 1u;
+            sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE);
+            sm.priority = FX_PRIO_MUZZLE;
+            fx_spawn_particle(&sm, &cfg);
+        }
+        return;
+    }
 
     /* Gun barrel smoke wisp & fleeting sparks released once */
-    if (style != CL_FX_MUZZLE_BLASTER && style != CL_FX_MUZZLE_DISRUPTOR) {
+    if (style != CL_FX_MUZZLE_BLASTER && style != CL_FX_MUZZLE_DISRUPTOR &&
+        style != CL_FX_MUZZLE_MAGIC) {
         fx_particle_desc_t sm;
         memset(&sm, 0, sizeof(sm));
         VectorMA(origin, 6.0f * e->scale, e->end_pos, sm.pos);
@@ -2671,11 +3152,12 @@ void CL_EnhancedFX_SpawnMuzzleFlash(int entity_num, int owner_view,
         sm.vel[2] += fx_rand_range(12.0f, 24.0f);
         sm.drag = 3.2f;
         sm.life = fx_rand_range(0.32f, 0.58f);
-        sm.size_start = 3.0f * e->scale;
-        sm.size_end = 11.0f * e->scale;
+        sm.size_start = (style == CL_FX_MUZZLE_SILENCED ? 1.8f : 3.0f) * e->scale;
+        sm.size_end = (style == CL_FX_MUZZLE_SILENCED ? 6.5f : 11.0f) * e->scale;
         sm.roll = fx_rand01() * 6.283f;
         sm.roll_vel = fx_rand_signed() * 1.6f;
-        sm.alpha_start = 0.34f; sm.alpha_end = 0.0f;
+        sm.alpha_start = (style == CL_FX_MUZZLE_SILENCED) ? 0.22f : 0.34f;
+        sm.alpha_end = 0.0f;
         sm.fade_in_frac = 0.12f;
         sm.inv_softness = 1.0f / 10.0f;
         VectorSet(sm.color, 0.72f, 0.72f, 0.75f);
@@ -2721,7 +3203,12 @@ void CL_EnhancedFX_SpawnEntityMuzzleFlash(int entity_num,
     }
     vec3_t u_tmp;
     fx_make_ortho(e->end_pos, e->right, u_tmp);
-    if (tint) VectorCopy(tint, e->color); else fx_muzzle_default_color(style, e->color);
+    if (tint && tint[0] >= 0.0f && tint[1] >= 0.0f && tint[2] >= 0.0f &&
+        (tint[0] + tint[1] + tint[2]) > 0.01f) {
+        VectorCopy(tint, e->color);
+    } else {
+        fx_muzzle_default_color(style, e->color);
+    }
 }
 
 bool CL_EnhancedFX_TrackEntityMuzzleFlashes(int entity_num,
@@ -2911,6 +3398,25 @@ void CL_EnhancedFX_UpdateColoredLightningBeam(int key, const float start[3],
     e->last_touch_time = g_fx.sim_time;
 }
 
+void CL_EnhancedFX_UpdateEnergyBeam(int key, const float start[3],
+                                    const float end[3], const float rgb[3],
+                                    float half_width, bool distortion)
+{
+    if (!start || !end) return;
+    r_effects_config_t cfg;
+    R_EnhancedFX_GetConfig(&cfg);
+    if (!cfg.enabled) return;
+    fx_emitter_t *e = fx_alloc_emitter(FX_EMIT_CAT_ENERGY_BEAM, key, true);
+    if (!e) return;
+    VectorCopy(start, e->origin);
+    VectorCopy(end, e->end_pos);
+    if (rgb) VectorCopy(rgb, e->color); else VectorSet(e->color, 1.0f, 0.82f, 0.32f);
+    e->scale = Q_clipf(half_width > 0.0f ? half_width : 3.2f, 0.5f, 24.0f);
+    e->flags = distortion ? 1 : 0;
+    e->life = 0.08f;
+    e->last_touch_time = g_fx.sim_time;
+}
+
 void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
                                 cl_fx_special_kind_t kind, int32_t color,
                                 int count, float magnitude, float param_f)
@@ -2920,13 +3426,24 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
     R_EnhancedFX_GetConfig(&cfg);
     if (!cfg.enabled || !fx_ensure_pools()) return;
 
-    if (kind == CL_FX_SPECIAL_NUKEBLAST || kind == CL_FX_SPECIAL_WIDOW_SPLASH) {
-        CL_EnhancedFX_SpawnExplosion(origin, CL_FX_EXPLO_BIG, 1.4f, NULL);
+    vec3_t col = { 1.0f, 0.78f, 0.30f };
+    if (color != 0) {
+        fx_unpack_palette_rgb(color, col);
+        if (col[0] + col[1] + col[2] < 0.06f)
+            VectorSet(col, 0.82f, 0.85f, 0.88f);
+    }
+
+    if (kind == CL_FX_SPECIAL_NUKEBLAST) {
+        CL_EnhancedFX_SpawnExplosion(origin, CL_FX_EXPLO_NUKE, magnitude > 0.1f ? magnitude : 1.0f, NULL);
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_WIDOW_SPLASH) {
+        CL_EnhancedFX_SpawnExplosion(origin, CL_FX_EXPLO_WIDOW, magnitude > 0.1f ? magnitude : 1.15f, NULL);
         return;
     }
     if (kind == CL_FX_SPECIAL_LAVASPLASH) {
         vec3_t up = { 0, 0, 1 };
-        CL_EnhancedFX_SpawnLiquidSplash(origin, up, NULL, 3, false, 1.6f, false, false);
+        CL_EnhancedFX_SpawnLiquidSplash(origin, up, NULL, 3, false, magnitude > 0.1f ? magnitude : 1.6f, false, false);
         return;
     }
     if (kind == CL_FX_SPECIAL_STEAM || kind == CL_FX_SPECIAL_CHAINFIST_SMOKE || kind == CL_FX_SPECIAL_BARREL_VENT) {
@@ -2934,6 +3451,9 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         vec3_t dir = { 0, 0, 1 };
         if (aux_vec) { VectorCopy(aux_vec, dir); if (VectorNormalize(dir) < 1e-4f) VectorSet(dir, 0, 0, 1); }
         float mag = magnitude > 1.0f ? magnitude : 60.0f;
+        const bool is_hot = (color == 0xE0 || color == 0xE8 || kind == CL_FX_SPECIAL_BARREL_VENT);
+        vec3_t scol = { 0.82f, 0.85f, 0.88f };
+        if (color != 0) VectorCopy(col, scol);
         for (int i = 0; i < n; i++) {
             fx_particle_desc_t d;
             memset(&d, 0, sizeof(d));
@@ -2944,13 +3464,44 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
             d.drag = 2.0f;
             d.life = fx_rand_range(0.45f, 0.95f);
             d.size_start = 4.0f; d.size_end = 16.0f;
-            d.alpha_start = 0.50f; d.alpha_end = 0.0f;
+            d.alpha_start = 0.52f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 12.0f;
-            VectorSet(d.color, 0.82f, 0.85f, 0.88f);
+            VectorCopy(scol, d.color);
+            if (is_hot) {
+                VectorScale(scol, 1.25f, d.emissive);
+                d.emissive_decay = 2.4f;
+            }
             d.mode = R_FX_MODE_BILLBOARD;
             d.tile_base = R_FX_TILE_STEAM; d.tile_count = 1u;
             d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE);
             d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_HEATBEAM_SPARKS) {
+        vec3_t dir = { 0, 0, 1 };
+        if (aux_vec) { VectorCopy(aux_vec, dir); if (VectorNormalize(dir) < 1e-4f) VectorSet(dir, 0, 0, 1); }
+        int n = fx_scale_count(max(count / 3, 10), 4, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorCopy(origin, d.pos);
+            VectorMA(dir, 0.85f, rv, d.vel);
+            VectorNormalize(d.vel);
+            VectorScale(d.vel, fx_rand_range(90.0f, 240.0f), d.vel);
+            VectorSet(d.accel, 0, 0, -420.0f);
+            d.drag = 1.2f;
+            d.life = fx_rand_range(0.16f, 0.42f);
+            d.size_start = fx_rand_range(1.1f, 2.2f); d.size_end = 0.35f;
+            d.stretch_scale = 0.042f;
+            d.alpha_start = 0.95f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 6.0f;
+            VectorSet(d.emissive, 3.2f, 2.8f, 1.9f);
+            d.mode = R_FX_MODE_VELOCITY_STRETCH;
+            d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_IMPACT;
             fx_spawn_particle(&d, &cfg);
         }
         return;
@@ -2960,10 +3511,447 @@ void CL_EnhancedFX_SpawnSpecial(const float origin[3], const float aux_vec[3],
         CL_EnhancedFX_UpdateColoredLightningBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, em);
         return;
     }
-    vec3_t col;
-    fx_unpack_palette_rgb(color, col);
+    if ((kind == CL_FX_SPECIAL_HEATBEAM || kind == CL_FX_SPECIAL_ENERGY_BEAM) && aux_vec) {
+        vec3_t bcol = { 1.0f, 0.84f, 0.34f };
+        if (color != 0) VectorCopy(col, bcol);
+        CL_EnhancedFX_UpdateEnergyBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, bcol,
+                                       magnitude > 0.2f ? magnitude : 3.2f, param_f > 0.5f);
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_FORCEWALL && aux_vec) {
+        vec3_t delta;
+        VectorSubtract(aux_vec, origin, delta);
+        float len = VectorLength(delta);
+        if (len < 2.0f) return;
+        int steps = fx_scale_count(Q_clip((int)(len / 18.0f), 6, 36), 4, &cfg);
+        for (int i = 0; i < steps; i++) {
+            float frac = fx_rand01();
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            VectorMA(origin, frac, delta, d.pos);
+            d.pos[0] += fx_rand_signed() * 2.0f;
+            d.pos[1] += fx_rand_signed() * 2.0f;
+            VectorSet(d.vel, 0.0f, 0.0f, fx_rand_range(-85.0f, -35.0f));
+            d.life = fx_rand_range(0.35f, 0.72f);
+            d.size_start = 2.6f; d.size_end = 1.6f;
+            d.stretch_scale = 0.08f;
+            d.alpha_start = 0.72f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 8.0f;
+            VectorScale(col, 2.2f, d.emissive);
+            d.mode = R_FX_MODE_VELOCITY_STRETCH;
+            d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_BERSERK_SLAM) {
+        vec3_t up = { 0, 0, 1 };
+        if (aux_vec) { VectorCopy(aux_vec, up); if (VectorNormalize(up) < 1e-4f) VectorSet(up, 0, 0, 1); }
+        vec3_t bcol = { 0.35f, 0.78f, 1.0f };
+        if (color != 0) VectorCopy(col, bcol);
+        /* Ground electric shockwave ring + distortion */
+        fx_particle_desc_t r;
+        memset(&r, 0, sizeof(r));
+        VectorMA(origin, 2.0f, up, r.pos);
+        VectorCopy(up, r.aux);
+        r.life = 0.42f;
+        r.size_start = 8.0f; r.size_end = 96.0f;
+        r.alpha_start = 0.92f; r.alpha_end = 0.0f;
+        r.inv_softness = 1.0f / 12.0f;
+        VectorScale(bcol, 2.8f, r.emissive);
+        r.mode = R_FX_MODE_SURFACE_RING;
+        r.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_RING | R_FX_FLAG_SOFT_DEPTH);
+        r.priority = FX_PRIO_EXPLO;
+        fx_spawn_particle(&r, &cfg);
+
+        int spk = fx_scale_count(28, 10, &cfg);
+        for (int i = 0; i < spk; i++) {
+            float a = (float)i / (float)spk * 6.283185f + fx_rand_signed() * 0.2f;
+            vec3_t t1, t2; fx_make_ortho(up, t1, t2);
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            VectorMA(origin, 4.0f, up, d.pos);
+            float spd = fx_rand_range(140.0f, 320.0f);
+            for (int k = 0; k < 3; k++)
+                d.vel[k] = (t1[k] * cosf(a) + t2[k] * sinf(a)) * spd + up[k] * fx_rand_range(40.0f, 120.0f);
+            VectorSet(d.accel, 0, 0, -480.0f);
+            d.drag = 1.4f;
+            d.life = fx_rand_range(0.28f, 0.65f);
+            d.size_start = 2.0f; d.size_end = 0.5f;
+            d.stretch_scale = 0.042f;
+            d.alpha_start = 0.95f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 6.0f;
+            VectorScale(bcol, 3.0f, d.emissive);
+            d.mode = R_FX_MODE_VELOCITY_STRETCH;
+            d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&d, &cfg);
+        }
+        fx_spawn_distort_ring(origin, up, 10.0f, 92.0f, 0.38f, 0.95f, bcol,
+                              R_FX_DISTORT_MODE_SURFACE_RING,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH | R_FX_DISTORT_FLAG_DOUBLE_RING, &cfg);
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_WIDOW_BEAMOUT) {
+        static const vec3_t k_wcols[4] = {
+            { 1.0f, 0.25f, 0.20f }, { 1.0f, 0.80f, 0.22f },
+            { 0.30f, 0.86f, 1.0f }, { 0.88f, 0.34f, 1.0f }
+        };
+        vec3_t up = { 0, 0, 1 };
+        for (int ring = 0; ring < 3; ring++) {
+            fx_particle_desc_t r;
+            memset(&r, 0, sizeof(r));
+            VectorCopy(origin, r.pos);
+            r.pos[2] += (float)(ring - 1) * 14.0f;
+            VectorCopy(up, r.aux);
+            r.life = 0.55f + 0.12f * (float)ring;
+            r.size_start = 12.0f; r.size_end = 96.0f + 24.0f * (float)ring;
+            r.alpha_start = 0.82f; r.alpha_end = 0.0f;
+            r.inv_softness = 1.0f / 12.0f;
+            VectorScale(k_wcols[ring & 3], 2.5f, r.emissive);
+            r.mode = R_FX_MODE_SURFACE_RING;
+            r.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_RING | R_FX_FLAG_SOFT_DEPTH);
+            r.priority = FX_PRIO_EXPLO;
+            fx_spawn_particle(&r, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_TRACKER_SHELL) {
+        int n = fx_scale_count(6, 2, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(10.0f, 22.0f), rv, d.pos);
+            VectorScale(rv, -28.0f, d.vel);
+            d.life = fx_rand_range(0.18f, 0.34f);
+            d.size_start = 5.5f; d.size_end = 2.0f;
+            d.alpha_start = 0.88f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 10.0f;
+            VectorSet(d.emissive, 0.52f, 0.14f, 1.35f);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_SMOKE_BASE; d.tile_count = 16u;
+            d.flags = (uint16_t)(R_FX_FLAG_DARK_VOID | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_HOLOGRAM_SHELL) {
+        int n = fx_scale_count(5, 2, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            d.pos[0] = origin[0] + fx_rand_signed() * 14.0f;
+            d.pos[1] = origin[1] + fx_rand_signed() * 14.0f;
+            d.pos[2] = origin[2] + fx_rand_range(-20.0f, 28.0f);
+            VectorSet(d.vel, 0, 0, fx_rand_range(12.0f, 36.0f));
+            d.life = fx_rand_range(0.14f, 0.32f);
+            d.size_start = 2.0f; d.size_end = 0.8f;
+            d.alpha_start = 0.72f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 8.0f;
+            VectorSet(d.emissive, 0.32f, 0.92f, 1.85f);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
+            d.flags = R_FX_FLAG_SOFT_DEPTH;
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_FLIES) {
+        /* Subtle dark buzzing fly specks orbiting corpses (never bright orange sparks!) */
+        if (fx_rand01() > 0.35f * cfg.density_scale)
+            return;
+        int n = fx_scale_count(2, 1, &cfg);
+        for (int i = 0; i < n; i++) {
+            float a = g_fx.sim_time * 5.0f + fx_rand01() * 6.283f;
+            float r = fx_rand_range(8.0f, 22.0f);
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            d.pos[0] = origin[0] + cosf(a) * r;
+            d.pos[1] = origin[1] + sinf(a) * r;
+            d.pos[2] = origin[2] + fx_rand_range(4.0f, 26.0f);
+            VectorSet(d.vel, -sinf(a) * 24.0f, cosf(a) * 24.0f, fx_rand_signed() * 14.0f);
+            d.life = fx_rand_range(0.22f, 0.42f);
+            d.size_start = 1.1f; d.size_end = 0.9f;
+            d.alpha_start = 0.85f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 4.0f;
+            VectorSet(d.color, 0.06f, 0.06f, 0.05f);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_DEBRIS_BASE; d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_MONSTER_PLASMA) {
+        int n = fx_scale_count(8, 3, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(6.0f, 18.0f), rv, d.pos);
+            VectorScale(rv, -22.0f, d.vel);
+            d.life = fx_rand_range(0.16f, 0.34f);
+            d.size_start = 3.2f; d.size_end = 1.2f;
+            d.alpha_start = 0.85f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 8.0f;
+            VectorSet(d.emissive, 2.4f, 1.85f, 0.55f);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
+            d.flags = R_FX_FLAG_SOFT_DEPTH;
+            d.priority = FX_PRIO_IMPACT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_POWER_SPLASH_LINKED || kind == CL_FX_SPECIAL_POWER_SPLASH_SHELL) {
+        vec3_t pcol = { 0.32f, 0.92f, 0.52f };
+        if (color != 0) VectorCopy(col, pcol);
+        if (kind == CL_FX_SPECIAL_POWER_SPLASH_LINKED && aux_vec) {
+            CL_EnhancedFX_UpdateEnergyBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, pcol, 4.0f, true);
+        }
+        int n = fx_scale_count(18, 6, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorMA(origin, fx_rand_range(4.0f, 20.0f), rv, d.pos);
+            VectorScale(rv, fx_rand_range(45.0f, 140.0f), d.vel);
+            d.drag = 2.0f;
+            d.life = fx_rand_range(0.28f, 0.58f);
+            d.size_start = 3.4f; d.size_end = 1.0f;
+            d.alpha_start = 0.90f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 10.0f;
+            VectorScale(pcol, 2.5f, d.emissive);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
+            d.flags = R_FX_FLAG_SOFT_DEPTH;
+            d.priority = FX_PRIO_IMPACT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_FLAME_STREAM) {
+        /* Volumetric billowing flamethrower / firewall / torch flame stream */
+        vec3_t dir = { 0, 0, 1 };
+        if (aux_vec) { VectorCopy(aux_vec, dir); if (VectorNormalize(dir) < 1e-4f) VectorSet(dir, 0, 0, 1); }
+        float mag = magnitude > 1.0f ? magnitude : 180.0f;
+        float sc = param_f > 0.1f ? param_f : 1.0f;
+        int n = fx_scale_count(max(count, 4), 2, &cfg);
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            VectorCopy(origin, d.pos);
+            d.pos[0] += fx_rand_signed() * 3.0f * sc;
+            d.pos[1] += fx_rand_signed() * 3.0f * sc;
+            d.pos[2] += fx_rand_signed() * 3.0f * sc;
+            VectorScale(dir, mag * fx_rand_range(0.75f, 1.18f), d.vel);
+            d.vel[0] += fx_rand_signed() * 24.0f * sc;
+            d.vel[1] += fx_rand_signed() * 24.0f * sc;
+            d.vel[2] += fx_rand_range(16.0f, 44.0f) * sc;
+            VectorSet(d.accel, 0, 0, 38.0f * sc);
+            d.drag = 2.2f;
+            d.life = fx_rand_range(0.32f, 0.72f);
+            d.size_start = 5.5f * sc; d.size_end = 22.0f * sc;
+            d.roll = fx_rand01() * 6.283f; d.roll_vel = fx_rand_signed() * 2.2f;
+            d.alpha_start = 0.88f; d.alpha_end = 0.0f;
+            d.fade_in_frac = 0.08f;
+            d.inv_softness = 1.0f / (14.0f * sc);
+            d.curl_amp = 16.0f;
+            VectorSet(d.color, 0.16f, 0.14f, 0.13f);
+            if (color != 0) VectorScale(col, 1.55f, d.emissive);
+            else VectorSet(d.emissive, 1.65f, 1.15f, 0.65f);
+            d.emissive_decay = 1.15f;
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_FIRE_BASE; d.tile_count = 16u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FIRE_RAMP | R_FX_FLAG_FLIPBOOK |
+                                 R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            d.priority = FX_PRIO_IMPACT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        if (cfg.distortion_enabled && fx_rand01() < 0.35f) {
+            vec3_t sheen = { 1.0f, 0.58f, 0.22f };
+            fx_spawn_distort_ring(origin, dir, 4.0f * sc, 24.0f * sc, 0.32f, 0.52f,
+                                  sheen, R_FX_DISTORT_MODE_RING_BILLBOARD, R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_ARCANE_RING) {
+        /* Heretic II Ring of Repulsion / Shrine Aura / Anachronox Heal / Daikatana Hammer */
+        vec3_t up = { 0, 0, 1 };
+        if (aux_vec) { VectorCopy(aux_vec, up); if (VectorNormalize(up) < 1e-4f) VectorSet(up, 0, 0, 1); }
+        float rmax = magnitude > 4.0f ? magnitude : 72.0f;
+        fx_particle_desc_t r;
+        memset(&r, 0, sizeof(r));
+        VectorCopy(origin, r.pos);
+        VectorCopy(up, r.aux);
+        r.life = param_f > 0.05f ? param_f : 0.48f;
+        r.size_start = 8.0f; r.size_end = rmax;
+        r.alpha_start = 0.88f; r.alpha_end = 0.0f;
+        r.inv_softness = 1.0f / 12.0f;
+        VectorScale(col, 2.45f, r.emissive);
+        r.mode = R_FX_MODE_SURFACE_RING;
+        r.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_RING | R_FX_FLAG_SOFT_DEPTH);
+        r.priority = FX_PRIO_IMPACT;
+        fx_spawn_particle(&r, &cfg);
+
+        int motes = fx_scale_count(max(count, 10), 4, &cfg);
+        for (int i = 0; i < motes; i++) {
+            float a = fx_rand01() * 6.283f;
+            float rad = fx_rand_range(4.0f, rmax * 0.45f);
+            fx_particle_desc_t m;
+            memset(&m, 0, sizeof(m));
+            m.pos[0] = origin[0] + cosf(a) * rad;
+            m.pos[1] = origin[1] + sinf(a) * rad;
+            m.pos[2] = origin[2] + fx_rand_range(-4.0f, 16.0f);
+            VectorSet(m.vel, cosf(a) * 24.0f, sinf(a) * 24.0f, fx_rand_range(28.0f, 72.0f));
+            m.drag = 1.6f;
+            m.life = fx_rand_range(0.38f, 0.85f);
+            m.size_start = fx_rand_range(2.2f, 4.6f); m.size_end = 0.6f;
+            m.alpha_start = 0.90f; m.alpha_end = 0.0f;
+            m.inv_softness = 1.0f / 8.0f;
+            VectorScale(col, 2.3f, m.emissive);
+            m.mode = R_FX_MODE_BILLBOARD;
+            m.tile_base = R_FX_TILE_GLOW; m.tile_count = 1u;
+            m.flags = R_FX_FLAG_SOFT_DEPTH;
+            m.priority = FX_PRIO_IMPACT;
+            fx_spawn_particle(&m, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_GRAVITY_WELL) {
+        /* Swirling vortex funnel (Hexen II Gravity Well / Xatrix Trap) */
+        int n = fx_scale_count(max(count, 10), 4, &cfg);
+        float rad = magnitude > 4.0f ? magnitude : 36.0f;
+        for (int i = 0; i < n; i++) {
+            float a = fx_rand01() * 6.283f;
+            float r = fx_rand_range(rad * 0.35f, rad);
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            d.pos[0] = origin[0] + cosf(a) * r;
+            d.pos[1] = origin[1] + sinf(a) * r;
+            d.pos[2] = origin[2] + fx_rand_range(-16.0f, 36.0f);
+            VectorSet(d.vel, (-cosf(a) * 45.0f - sinf(a) * 65.0f),
+                             (-sinf(a) * 45.0f + cosf(a) * 65.0f), fx_rand_range(-18.0f, 24.0f));
+            d.life = fx_rand_range(0.28f, 0.58f);
+            d.size_start = 3.2f; d.size_end = 1.0f;
+            d.alpha_start = 0.85f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 10.0f;
+            VectorScale(col, 2.2f, d.emissive);
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = R_FX_TILE_GLOW; d.tile_count = 1u;
+            d.flags = R_FX_FLAG_SOFT_DEPTH;
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_MATERIAL_CHUNKS) {
+        /* Typed physical material chunks (glass/stone/wood/metal/flesh/ice/bone/leaves/acid/meteor) */
+        const int mtype = (int)lroundf(param_f);
+        vec3_t dir = { 0, 0, 1 };
+        if (aux_vec) { VectorCopy(aux_vec, dir); if (VectorNormalize(dir) < 1e-4f) VectorSet(dir, 0, 0, 1); }
+        if (mtype == 0) {
+            CL_EnhancedFX_SpawnGlassImpact(origin, dir, magnitude > 0.1f ? magnitude : 1.0f, false, color != 0 ? col : NULL);
+            return;
+        }
+        if (mtype == 4 || mtype == 10) {
+            CL_EnhancedFX_SpawnImpact(origin, dir, mtype == 10 ? CL_FX_IMPACT_GREENBLOOD : CL_FX_IMPACT_BLOOD,
+                                      mtype == 10 ? 0xdf : 0xe8, max(count * 3, 18), 0);
+            return;
+        }
+        if (mtype == 3) {
+            CL_EnhancedFX_SpawnImpact(origin, dir, CL_FX_IMPACT_SPARKS, color != 0 ? color : 0xe0, max(count * 2, 12), 0);
+        }
+        int n = fx_scale_count(max(count, 8), 3, &cfg);
+        float sc = magnitude > 0.1f ? magnitude : 1.0f;
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            vec3_t rv; fx_rand_unit_vec(rv);
+            VectorCopy(origin, d.pos);
+            VectorMA(dir, 0.85f, rv, d.vel);
+            VectorNormalize(d.vel);
+            VectorScale(d.vel, fx_rand_range(75.0f, 225.0f) * sc, d.vel);
+            d.vel[2] += fx_rand_range(35.0f, 110.0f);
+            VectorSet(d.accel, 0, 0, (mtype == 7 || mtype == 11) ? -140.0f : -620.0f);
+            d.drag = (mtype == 7 || mtype == 11) ? 2.4f : 0.4f;
+            d.life = fx_rand_range(0.55f, 1.45f);
+            d.size_start = fx_rand_range(2.2f, 4.8f) * sc; d.size_end = d.size_start * 0.8f;
+            d.roll = fx_rand01() * 6.283f; d.roll_vel = fx_rand_signed() * 10.0f;
+            d.alpha_start = 0.94f; d.alpha_end = 0.0f;
+            d.inv_softness = 1.0f / 6.0f;
+            if (mtype == 5) { VectorSet(d.color, 0.72f, 0.94f, 1.0f); VectorSet(d.emissive, 0.65f, 1.45f, 2.2f); }
+            else if (mtype == 6) { VectorSet(d.color, 0.94f, 0.90f, 0.80f); }
+            else if (mtype == 2) { VectorSet(d.color, 0.56f, 0.38f, 0.22f); }
+            else if (mtype == 7) { VectorSet(d.color, 0.34f, 0.52f, 0.24f); }
+            else if (mtype == 8) { VectorSet(d.color, 0.24f, 0.92f, 0.18f); VectorSet(d.emissive, 0.35f, 1.45f, 0.22f); }
+            else if (mtype == 9) { VectorSet(d.color, 0.32f, 0.22f, 0.18f); VectorSet(d.emissive, 2.2f, 0.95f, 0.20f); }
+            else if (mtype == 11) { VectorSet(d.color, 0.88f, 0.88f, 0.90f); }
+            else if (color != 0) { VectorCopy(col, d.color); }
+            else { VectorSet(d.color, 0.45f, 0.44f, 0.42f); }
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = (mtype == 6) ? R_FX_GORE_TILE_BONE_BASE
+                                       : (uint8_t)(R_FX_TILE_DEBRIS_BASE + (fx_rng_u32() & 3u));
+            d.tile_count = 1u;
+            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH |
+                                 (mtype == 6 && cfg.gore_enabled ? R_FX_FLAG_WET_BLOOD : 0u));
+            d.priority = FX_PRIO_IMPACT;
+            d.phys_mode = FX_PHYS_BOUNCE; d.bounces = 2u;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_WEATHER_DROP) {
+        /* Stretched night rain streak or softly drifting snow / ash flake (param_f >= 0.5 -> snow) */
+        const bool is_snow = (param_f >= 0.5f);
+        int n = fx_scale_count(max(count, 4), 2, &cfg);
+        vec3_t ext = { 96.0f, 96.0f, 32.0f };
+        if (aux_vec && (fabsf(aux_vec[0]) + fabsf(aux_vec[1]) + fabsf(aux_vec[2])) > 1.0f) {
+            VectorCopy(aux_vec, ext);
+        }
+        for (int i = 0; i < n; i++) {
+            fx_particle_desc_t d;
+            memset(&d, 0, sizeof(d));
+            d.pos[0] = origin[0] + fx_rand_signed() * ext[0];
+            d.pos[1] = origin[1] + fx_rand_signed() * ext[1];
+            d.pos[2] = origin[2] + fx_rand_signed() * ext[2];
+            if (is_snow) {
+                VectorSet(d.vel, fx_rand_signed() * 24.0f, fx_rand_signed() * 24.0f, fx_rand_range(-58.0f, -30.0f));
+                d.curl_amp = 14.0f;
+                d.life = fx_rand_range(1.6f, 3.2f);
+                d.size_start = fx_rand_range(1.4f, 2.8f); d.size_end = d.size_start;
+                d.alpha_start = 0.72f; d.alpha_end = 0.0f;
+                VectorSet(d.color, 0.92f, 0.95f, 1.0f);
+                d.mode = R_FX_MODE_BILLBOARD;
+                d.tile_base = R_FX_TILE_MIST_BASE; d.tile_count = 1u;
+                d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH);
+            } else {
+                VectorSet(d.vel, fx_rand_signed() * 14.0f, fx_rand_signed() * 14.0f, fx_rand_range(-520.0f, -380.0f));
+                d.life = fx_rand_range(0.45f, 0.95f);
+                d.size_start = 0.75f; d.size_end = 0.65f;
+                d.stretch_scale = 0.032f;
+                d.alpha_start = 0.42f; d.alpha_end = 0.0f;
+                VectorSet(d.color, 0.76f, 0.84f, 0.92f);
+                VectorSet(d.emissive, 0.14f, 0.18f, 0.24f);
+                d.mode = R_FX_MODE_VELOCITY_STRETCH;
+                d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
+            }
+            d.inv_softness = 1.0f / 8.0f;
+            d.priority = FX_PRIO_AMBIENT;
+            fx_spawn_particle(&d, &cfg);
+        }
+        return;
+    }
+    if (kind == CL_FX_SPECIAL_DEBUG_TRAIL && aux_vec) {
+        CL_EnhancedFX_UpdateEnergyBeam((int)(fx_rng_u32() & 0x7FFF), origin, aux_vec, col, 1.4f, false);
+        return;
+    }
     CL_EnhancedFX_SpawnImpact(origin, aux_vec, CL_FX_IMPACT_GENERIC, color, max(count, 6), 0);
-    (void)param_f;
 }
 
 void CL_EnhancedFX_SpawnBoxShell(const float origin[3], const float mins[3],
@@ -2985,19 +3973,40 @@ void CL_EnhancedFX_SpawnBoxShell(const float origin[3], const float mins[3],
 void CL_EnhancedFX_StampImpactDecal(const float pos[3], const float dir[3],
                                     r_impact_decal_kind_t kind, const float *glow_rgb)
 {
-    if (!pos || !dir || !R_Decals_Enabled())
+    if (!pos || !R_Decals_Enabled())
         return;
-    vec3_t n;
-    VectorCopy(dir, n);
-    if (VectorNormalize(n) < 1e-4f)
-        return;
-    vec3_t p0, p1;
-    VectorMA(pos, 4.0f, n, p0);
-    VectorMA(pos, -7.0f, n, p1);
     cl_fx_trace_hit_t hit;
-    if (!fx_trace_ray(p0, p1, &hit))
-        return;
-    R_Decals_AddImpact(hit.endpos, hit.normal, kind, glow_rgb, g_fx.sim_time);
+    memset(&hit, 0, sizeof(hit));
+    if (dir) {
+        vec3_t n;
+        VectorCopy(dir, n);
+        if (VectorNormalize(n) >= 1e-4f) {
+            vec3_t p0, p1;
+            VectorMA(pos, 4.0f, n, p0);
+            VectorMA(pos, -8.0f, n, p1);
+            if (fx_trace_ray(p0, p1, &hit)) {
+                R_Decals_AddImpact(hit.endpos, hit.normal, kind, glow_rgb, g_fx.sim_time);
+                return;
+            }
+        }
+    }
+    /* 6-axis proximity probe fallback (essential for Q1/QW/H2/HW impacts with no normal!) */
+    static const vec3_t k_axes[6] = {
+        { 1, 0, 0 }, {-1, 0, 0 }, { 0, 1, 0 }, { 0,-1, 0 }, { 0, 0,-1 }, { 0, 0, 1 }
+    };
+    cl_fx_trace_hit_t best;
+    memset(&best, 0, sizeof(best));
+    best.fraction = 2.0f;
+    for (int i = 0; i < 6; i++) {
+        vec3_t p0, p1;
+        VectorMA(pos, -4.0f, k_axes[i], p0);
+        VectorMA(pos, 14.0f, k_axes[i], p1);
+        if (fx_trace_ray(p0, p1, &hit) && hit.fraction < best.fraction)
+            best = hit;
+    }
+    if (best.hit) {
+        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, g_fx.sim_time);
+    }
 }
 
 void CL_EnhancedFX_StampExplosionDecal(const float pos[3],
@@ -3446,7 +4455,58 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 }
                 VectorCopy(cur, prev);
             }
+        } else if (e->cat == FX_EMIT_CAT_ENERGY_BEAM) {
+            /* Continuous smooth luminous energy / laser / heatbeam / Sunstaff / MPG ribbon */
+            vec3_t delta, mid;
+            VectorSubtract(e->end_pos, e->origin, delta);
+            float len = VectorLength(delta);
+            if (len < 2.0f) continue;
+            VectorAvg(e->origin, e->end_pos, mid);
+            float depth = 0.0f;
+            if (fx_cull_sphere(v, mid, len * 0.55f + 16.0f, &depth)) {
+                const float hw = e->scale > 0.2f ? e->scale : 3.2f;
+                /* Outer glowing energy sheath */
+                r_gpu_fx_instance_t inst;
+                memset(&inst, 0, sizeof(inst));
+                VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = hw;
+                VectorCopy(e->end_pos, inst.p1_s1); inst.p1_s1[3] = hw;
+                VectorScale(e->color, 0.35f, inst.color0); inst.color0[3] = 0.85f;
+                VectorScale(e->color, 2.75f, inst.emissive_fade); inst.emissive_fade[3] = 0.85f;
+                inst.meta[0] = g_fx.sim_time * 8.0f;
+                inst.meta[1] = g_fx.sim_time * 8.0f + len * 0.025f;
+                inst.meta[2] = 0.2f;
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_RIBBON_SEGMENT, R_FX_TILE_RIBBON_ENERGY,
+                                                     R_FX_TILE_RIBBON_ENERGY,
+                                                     R_FX_FLAG_PROCEDURAL_BEAM | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+                /* White-hot inner core */
+                inst.p0_s0[3] = hw * 0.38f;
+                inst.p1_s1[3] = hw * 0.38f;
+                VectorSet(inst.emissive_fade, 1.8f + e->color[0] * 1.4f,
+                                              1.8f + e->color[1] * 1.4f,
+                                              1.8f + e->color[2] * 1.4f);
+                fx_emit_attached_inst(v, &inst, max(depth - 0.5f, 1.0f), io_count, max_count);
+            }
+        } else if (e->cat == FX_EMIT_CAT_BEAM_MUZZLE) {
+            /* Glowing beam/heatbeam/Sunstaff muzzle corona & core flare */
+            float depth = 0.0f;
+            if (fx_cull_sphere(v, e->origin, 20.0f * e->scale, &depth)) {
+                r_gpu_fx_instance_t inst;
+                memset(&inst, 0, sizeof(inst));
+                VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = 10.5f * e->scale;
+                VectorScale(e->color, 0.30f, inst.color0); inst.color0[3] = 0.30f;
+                VectorScale(e->color, 2.85f, inst.emissive_fade);
+                inst.meta[0] = g_fx.sim_time * 4.5f;
+                inst.meta[1] = 1.0f / 8.0f;
+                inst.meta[2] = 0.2f;
+                uint32_t tile = e->kind ? R_FX_TILE_MUZZLE_PLASMA : R_FX_TILE_FLASH_STAR;
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, tile, tile,
+                                                     R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                fx_emit_attached_inst(v, &inst, depth, io_count, max_count);
+            }
         } else if (e->cat == FX_EMIT_CAT_MUZZLE) {
+            if (e->kind == CL_FX_MUZZLE_CO2_PUFF)
+                continue; /* CO2 gas puff is purely particle-based, zero fire cards! */
             /* 3D weapon-shaped muzzle flash (cross-axial flame cards + crown + side jets) */
             const bool want_fp = (e->flags & CL_FX_MUZZLE_FIRST_PERSON) &&
                                  (e->owner_view == v->view_index) && !v->is_mirror_subview;
@@ -3466,14 +4526,19 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 continue;
 
             const uint32_t vm_flag = want_fp ? R_FX_FLAG_VIEW_MODEL : 0u;
+            const bool is_silenced = (e->kind == CL_FX_MUZZLE_SILENCED);
             const bool is_energy = (e->kind == CL_FX_MUZZLE_BLASTER || e->kind == CL_FX_MUZZLE_RAIL ||
                                     e->kind == CL_FX_MUZZLE_BFG || e->kind == CL_FX_MUZZLE_DISRUPTOR ||
-                                    e->kind == CL_FX_MUZZLE_RIPPER || e->kind == CL_FX_MUZZLE_PHALANX);
+                                    e->kind == CL_FX_MUZZLE_RIPPER || e->kind == CL_FX_MUZZLE_PHALANX ||
+                                    e->kind == CL_FX_MUZZLE_MAGIC);
             const bool is_twin = (e->kind == CL_FX_MUZZLE_SUPER_SHOTGUN || e->kind == CL_FX_MUZZLE_PHALANX);
             const bool has_vents = (e->kind == CL_FX_MUZZLE_BULLET);
-            const float len = (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_BFG) ? 16.0f :
+            const float em_mult = is_silenced ? 0.45f : 1.0f;
+            const float len = is_silenced ? 5.5f :
+                              (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_BFG || e->kind == CL_FX_MUZZLE_FLAME) ? 16.0f :
                               (e->kind == CL_FX_MUZZLE_SHOTGUN || is_twin) ? 14.0f : 11.5f;
-            const float hw = (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_SHOTGUN) ? 5.2f : 3.8f;
+            const float hw = is_silenced ? 2.2f :
+                             (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_SHOTGUN || e->kind == CL_FX_MUZZLE_FLAME) ? 5.2f : 3.8f;
             const int barrels = is_twin ? 2 : 1;
 
             for (int b = 0; b < barrels; b++) {
@@ -3492,8 +4557,8 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     card.p0_s0[3] = len * e->scale * (0.75f + 0.35f * (1.0f - age));
                     VectorCopy(e->end_pos, card.p1_s1);
                     card.p1_s1[3] = hw * e->scale;
-                    VectorScale(e->color, 0.22f, card.color0); card.color0[3] = 0.22f * fade;
-                    VectorScale(e->color, 2.15f * fade, card.emissive_fade);
+                    VectorScale(e->color, 0.22f * em_mult, card.color0); card.color0[3] = 0.22f * fade * em_mult;
+                    VectorScale(e->color, 2.15f * fade * em_mult, card.emissive_fade);
                     card.meta[0] = base_roll + (float)c * 1.0472f;
                     card.meta[1] = 1.0f / 8.0f;
                     card.meta[2] = age;
@@ -3511,8 +4576,8 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 crown.p0_s0[3] = hw * 1.45f * e->scale;
                 VectorCopy(e->end_pos, crown.p1_s1);
                 crown.p1_s1[3] = 0.0f; /* free-floating disc mode */
-                VectorScale(e->color, 0.25f, crown.color0); crown.color0[3] = 0.25f * fade;
-                VectorScale(e->color, 2.65f * fade, crown.emissive_fade);
+                VectorScale(e->color, 0.25f * em_mult, crown.color0); crown.color0[3] = 0.25f * fade * em_mult;
+                VectorScale(e->color, 2.65f * fade * em_mult, crown.emissive_fade);
                 crown.meta[0] = base_roll;
                 crown.meta[1] = 1.0f / 8.0f;
                 crown.meta[2] = age;
@@ -3535,8 +4600,8 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                         vent.p0_s0[3] = 8.5f * e->scale;
                         VectorCopy(vdir, vent.p1_s1);
                         vent.p1_s1[3] = 3.2f * e->scale;
-                        VectorScale(e->color, 0.2f, vent.color0); vent.color0[3] = 0.22f * fade;
-                        VectorScale(e->color, 2.3f * fade, vent.emissive_fade);
+                        VectorScale(e->color, 0.2f * em_mult, vent.color0); vent.color0[3] = 0.22f * fade * em_mult;
+                        VectorScale(e->color, 2.3f * fade * em_mult, vent.emissive_fade);
                         vent.meta[0] = base_roll + 0.5f;
                         vent.meta[1] = 1.0f / 6.0f; vent.meta[2] = age;
                         vent.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_AXIS_CARD, R_FX_TILE_FLAME_JET,
@@ -3732,9 +4797,9 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     out_batch->distort_instances = g_fx.out_distort;
     out_batch->distort_count = dist_count;
 
-    /* 6. Pack PBR wet-blood decal vertex buffer */
+    /* 6. Pack PBR wet-blood (or Paintball 2 paint splatter) decal vertex buffer */
     uint32_t blood_verts = 0;
-    if (cfg.gore_enabled && g_fx.out_blood) {
+    if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && g_fx.out_blood) {
         blood_verts = R_BloodDecals_BuildPbrVertices(view, g_fx.out_blood, R_FX_MAX_BLOOD_VERTICES);
     }
     out_batch->blood_verts = g_fx.out_blood;

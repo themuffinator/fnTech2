@@ -22,12 +22,15 @@ version.
 #include "q1/q1_model.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
+#include "renderer/decals.h"
 #include "renderer/fog_params.h"
 #include "renderer/material.h"
 #include "renderer/player_visibility.h"
+#include "renderer/presentation_fx.h"
 #include "client/client.h"
 #include "client/enhanced_effects.h"
 #include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/aspect.h"
@@ -43,6 +46,7 @@ version.
 #include "system/system.h"
 
 void Con_RegisterMedia(void);
+static void Q1_CL_InstallEnhancedFXHooks(void);
 
 #include <math.h>
 #include <stdio.h>
@@ -736,6 +740,7 @@ void Q1_CL_OnGameChanged(void)
     Q1_EffectInfo_LoadFromVFS();
     Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
+    Q1_CL_InstallEnhancedFXHooks();
     if (Com_GameIsQW()) {
         QW_CL_OnGameChanged();
     } else if (Com_GameIsHexenWorld()) {
@@ -1440,9 +1445,12 @@ void Q1_CL_CustomFlash(const vec3_t org, float radius, float lifetime, const vec
     }
 }
 
-static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org, const vec3_t vel, int mult)
+static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org, const vec3_t vel, int mult, bool is_gore_effect)
 {
     if (!st) {
+        return;
+    }
+    if (is_gore_effect && R_EnhancedFX_IsEnabled() && !R_EnhancedFX_GoreEnabled()) {
         return;
     }
     if (st->light_radius > 1.0f) {
@@ -1465,13 +1473,22 @@ static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org
         if (VectorNormalize(normal) < 0.001f) {
             return;
         }
-        q1_particle_t *p = Q1_AllocParticle();
         float frac = (float)(rand() & 255) / 255.0f;
         byte r = (byte)Q_clip((int)(st->color_min[0] + frac * (float)(st->color_max[0] - st->color_min[0])), 0, 255);
         byte g = (byte)Q_clip((int)(st->color_min[1] + frac * (float)(st->color_max[1] - st->color_min[1])), 0, 255);
         byte b = (byte)Q_clip((int)(st->color_min[2] + frac * (float)(st->color_max[2] - st->color_min[2])), 0, 255);
         float a_val = st->alpha_min + frac * (st->alpha_max - st->alpha_min);
         float life = (st->alpha_fade > 0.5f) ? (a_val / st->alpha_fade) : 10.0f;
+        vec3_t dpos;
+        VectorAdd(org, st->origin_offset, dpos);
+        if (R_EnhancedFX_IsEnabled() && R_Decals_Enabled()) {
+            r_decal_kind_t dkind = is_gore_effect ? R_DECAL_BLOOD : R_DECAL_SCORCH;
+            float rad = Q_clipf(0.5f * (st->size_min + st->size_max), 3.0f, 48.0f);
+            R_Decals_Add(dpos, normal, rad, frand() * (2.0f * M_PIf),
+                         dkind, COLOR_RGBA(r, g, b, (byte)Q_clip((int)a_val, 40, 255)), (float)q1_cl.time);
+            return;
+        }
+        q1_particle_t *p = Q1_AllocParticle();
         p->use_rgba = true;
         p->rgba = COLOR_RGBA(r, g, b, 255).u32;
         p->alpha = Q_clipf(a_val / 255.0f, 0.15f, 1.0f);
@@ -1479,7 +1496,7 @@ static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org
         p->die = q1_cl.time + (double)Q_clipf(life, 1.0f, 30.0f);
         p->type = Q1_PT_STATIC;
         p->part_flags = PART_FLAG_DECAL | (st->blend_add ? PART_FLAG_ADDITIVE : 0);
-        VectorAdd(org, st->origin_offset, p->org);
+        VectorCopy(dpos, p->org);
         VectorClear(p->vel);
         VectorCopy(normal, p->dir);
         p->angle = (float)(rand() % 360);
@@ -1522,10 +1539,13 @@ void Q1_CL_PointParticles(int effectnum, const vec3_t org, const vec3_t vel, int
 {
     const q1_effect_def_t *def = Q1_EffectInfo_Get(effectnum);
     if (def && def->first_stage >= 0) {
+        const bool is_gore = (Q_stristr(def->name, "blood") != NULL ||
+                              Q_stristr(def->name, "gib") != NULL ||
+                              Q_stristr(def->name, "gore") != NULL);
         for (int si = def->first_stage; si >= 0; ) {
             const q1_effect_stage_t *st = Q1_EffectInfo_GetStage(si);
             if (!st) break;
-            Q1_CL_SpawnEffectStage(st, org, vel, count);
+            Q1_CL_SpawnEffectStage(st, org, vel, count, is_gore);
             si = st->next_stage;
         }
         return;
@@ -1689,20 +1709,85 @@ static void Q1_CL_RelinkEntities(float frac)
             }
         }
 
+        const bool efx_on = R_EnhancedFX_IsEnabled();
+        const bool is_h2 = Com_GameIsHexen2Family();
+        const char *mname = (ent->modelindex > 0 && ent->modelindex < Q1_MAX_MODELS)
+                                ? q1_cl.model_names[ent->modelindex]
+                                : "";
+
+        if (efx_on) {
+            float ent_s = (ent->scale && ent->scale != Q1_ENTSCALE_DEFAULT)
+                              ? ((float)ent->scale / 16.0f) : 1.0f;
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(i, ent->origin, ent->angles, ent_s, NULL);
+            CL_LiquidSplash_TrackEntity(i, (uint32_t)ent->effects, 0u, mname,
+                                        ent->origin, (int)(q1_cl.mtime[0] * 100.0), (float)q1_cl.time);
+        }
+
         if (ent->effects & Q1_EF_BRIGHTFIELD) {
-            Q1_CL_EntityParticles(ent->origin);
+            if (efx_on)
+                CL_EnhancedFX_SpawnTeleporter(ent->origin, CL_FX_TELEPORT_ITEM_RESPAWN);
+            else
+                Q1_CL_EntityParticles(ent->origin);
         }
         if (ent->effects & Q1_EF_MUZZLEFLASH) {
             q1_dlight_t *dl = Q1_CL_AllocDlight(i);
+            vec3_t fv, rv, uv, morg;
+            AngleVectors(ent->angles, fv, rv, uv);
+            VectorMA(ent->origin, 18.0f, fv, morg);
+            morg[2] += 16.0f;
             if (dl) {
-                vec3_t fv, rv, uv;
-                AngleVectors(ent->angles, fv, rv, uv);
-                VectorMA(ent->origin, 18.0f, fv, dl->origin);
-                dl->origin[2] += 16.0f;
+                VectorCopy(morg, dl->origin);
                 dl->radius = 200.0f + (float)(rand() & 31);
                 dl->minlight = 32.0f;
                 dl->die = q1_cl.time + 0.1;
                 VectorSet(dl->color, 1.0f, 0.85f, 0.55f);
+            }
+            if (efx_on) {
+                const bool is_local_player = (i == q1_cl.viewentity);
+                const bool thirdperson = (q1_chase_active && q1_chase_active->integer != 0);
+                cl_fx_muzzle_style_t mstyle = is_h2 ? CL_FX_MUZZLE_MAGIC : CL_FX_MUZZLE_BULLET;
+                vec3_t mtint = { 1.0f, 0.82f, 0.38f };
+                float mscale = 0.95f;
+                int bullets = 0;
+                if (is_local_player) {
+                    if (is_h2) {
+                        mstyle = CL_FX_MUZZLE_MAGIC;
+                        VectorSet(mtint, 0.55f, 0.78f, 1.0f);
+                    } else {
+                        int aw = q1_cl.stats[Q1_STAT_ACTIVEWEAPON];
+                        if (aw == Q1_IT_SHOTGUN)             { mstyle = CL_FX_MUZZLE_SHOTGUN; bullets = 6; }
+                        else if (aw == Q1_IT_SUPER_SHOTGUN)  { mstyle = CL_FX_MUZZLE_SUPER_SHOTGUN; mscale = 1.15f; bullets = 10; }
+                        else if (aw == Q1_IT_NAILGUN || aw == Q1_IT_SUPER_NAILGUN) { mstyle = CL_FX_MUZZLE_BULLET; mscale = 0.85f; }
+                        else if (aw == Q1_IT_GRENADE_LAUNCHER) { mstyle = CL_FX_MUZZLE_GRENADE; VectorSet(mtint, 1.0f, 0.60f, 0.20f); }
+                        else if (aw == Q1_IT_ROCKET_LAUNCHER)  { mstyle = CL_FX_MUZZLE_ROCKET; mscale = 1.15f; VectorSet(mtint, 1.0f, 0.55f, 0.18f); }
+                        else if (aw == Q1_IT_LIGHTNING)      { mstyle = CL_FX_MUZZLE_HEATBEAM; VectorSet(mtint, 0.55f, 0.85f, 1.0f); }
+                    }
+                    if (!thirdperson) {
+                        vec3_t vf, vr, vu, vp;
+                        AngleVectors(q1_cl.refdef_viewangles, vf, vr, vu);
+                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
+                        VectorMA(vp, -5.5f, vu, vp);
+                        CL_EnhancedFX_SpawnMuzzleFlash(i, 0, vp, vf, mstyle, mtint, mscale, CL_FX_MUZZLE_FIRST_PERSON);
+                        if (bullets > 0) CL_EnhancedFX_NoteBulletShot(vp, vf, bullets, 0);
+                    } else {
+                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+                        CL_EnhancedFX_SpawnEntityMuzzleFlash(i, morg, fv, lo, mstyle, mtint, mscale);
+                    }
+                } else {
+                    if (!is_h2) {
+                        if (Q_stristr(mname, "enforcer"))      { mstyle = CL_FX_MUZZLE_BLASTER; VectorSet(mtint, 1.0f, 0.90f, 0.25f); }
+                        else if (Q_stristr(mname, "soldier") || Q_stristr(mname, "army")) { mstyle = CL_FX_MUZZLE_SHOTGUN; bullets = 4; }
+                        else if (Q_stristr(mname, "ogre"))     { mstyle = CL_FX_MUZZLE_GRENADE; VectorSet(mtint, 1.0f, 0.60f, 0.20f); }
+                        else if (Q_stristr(mname, "shambler") || Q_stristr(mname, "wizard") || Q_stristr(mname, "shalrath")) {
+                            mstyle = CL_FX_MUZZLE_MAGIC; VectorSet(mtint, 0.65f, 0.82f, 1.0f);
+                        }
+                    } else {
+                        VectorSet(mtint, 0.55f, 0.78f, 1.0f);
+                    }
+                    static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+                    CL_EnhancedFX_SpawnEntityMuzzleFlash(i, morg, fv, lo, mstyle, mtint, mscale);
+                    if (bullets > 0) CL_EnhancedFX_NoteBulletShot(morg, fv, bullets, 0);
+                }
             }
         }
         if (ent->effects & Q1_EF_BRIGHTLIGHT) {
@@ -1724,7 +1809,33 @@ static void Q1_CL_RelinkEntities(float frac)
                 VectorSet(dl->color, 0.85f, 0.9f, 1.0f);
             }
         }
-        if (ent->effects & (Q1_EF_RED | Q1_EF_BLUE)) {
+        if (is_h2) {
+            /* Hexen II EF_DARKLIGHT(16) / EF_DARKFIELD(32) / EF_LIGHT(64) collide with Q1_EF_BLUE/RED/ADDITIVE! */
+            if (ent->effects & H2_EF_DARKLIGHT) {
+                q1_dlight_t *dl = Q1_CL_AllocDlight(i);
+                if (dl) {
+                    VectorCopy(ent->origin, dl->origin);
+                    dl->radius = 200.0f;
+                    dl->die = q1_cl.time + 0.05;
+                    VectorSet(dl->color, -0.75f, -0.75f, -0.75f);
+                }
+            }
+            if (ent->effects & H2_EF_DARKFIELD) {
+                if (efx_on)
+                    CL_EnhancedFX_SpawnSpecial(ent->origin, vec3_origin, CL_FX_SPECIAL_TRACKER_SHELL, 0, 2, 0.85f, 0.0f);
+                else
+                    Q1_CL_RunParticleEffect(ent->origin, vec3_origin, 0, 4);
+            }
+            if (ent->effects & H2_EF_LIGHT) {
+                q1_dlight_t *dl = Q1_CL_AllocDlight(i);
+                if (dl) {
+                    VectorCopy(ent->origin, dl->origin);
+                    dl->radius = 200.0f;
+                    dl->die = q1_cl.time + 0.05;
+                    VectorSet(dl->color, 1.0f, 0.88f, 0.60f);
+                }
+            }
+        } else if (ent->effects & (Q1_EF_RED | Q1_EF_BLUE)) {
             q1_dlight_t *dl = Q1_CL_AllocDlight(i);
             if (dl) {
                 VectorCopy(ent->origin, dl->origin);
@@ -1752,34 +1863,56 @@ static void Q1_CL_RelinkEntities(float frac)
             }
         }
 
-        /* Model-flag particle trails (rockets, grenades, gibs, wizard/knight tracers) */
-        const char *mname = (ent->modelindex > 0 && ent->modelindex < Q1_MAX_MODELS)
-                                ? q1_cl.model_names[ent->modelindex]
-                                : "";
+        /* Model-flag particle trails (Q1 rockets, grenades, gibs, wizard/knight/vore tracers,
+         * Enforcer lasers, plus all 11 Hexen II / HexenWorld elemental H2_MF_* trails) */
         int mflags = Q1_ModelMeta_Flags(mname);
-        if (mflags & (Q1_MF_ROCKET | Q1_MF_GRENADE | Q1_MF_GIB | Q1_MF_TRACER |
-                      Q1_MF_ZOMGIB | Q1_MF_TRACER2 | Q1_MF_TRACER3)) {
+        const bool is_q1_laser = (!is_h2 && Q_stristr(mname, "laser.mdl") != NULL);
+        const uint32_t h2_trail_mask = is_h2 ? (H2_MF_FIREBALL | H2_MF_ICE | H2_MF_SPIT | H2_MF_SPELL |
+                                                H2_MF_VORP_MISSILE | H2_MF_SET_STAFF | H2_MF_MAGICMISSILE |
+                                                H2_MF_BONESHARD | H2_MF_SCARAB | H2_MF_ACIDBALL | H2_MF_BLOODSHOT) : 0u;
+        if ((mflags & (Q1_MF_ROCKET | Q1_MF_GRENADE | Q1_MF_GIB | Q1_MF_TRACER |
+                       Q1_MF_ZOMGIB | Q1_MF_TRACER2 | Q1_MF_TRACER3)) ||
+            ((uint32_t)mflags & h2_trail_mask) || is_q1_laser) {
             if (ent->trail_valid && VectorDistance(ent->trail_origin, ent->origin) < 256.0f &&
                 VectorDistance(ent->trail_origin, ent->origin) > 1.0f) {
-                const bool efx_on = R_EnhancedFX_IsEnabled();
-                if (mflags & Q1_MF_GIB) {
-                    if (efx_on && R_EnhancedFX_GoreEnabled()) {
-                        CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
-                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+                if (is_q1_laser) {
+                    if (efx_on) {
+                        static const float lcol[3] = { 1.0f, 0.85f, 0.22f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_BLASTER, 232, 1.0f, lcol);
+                        CL_EnhancedFX_UpdateEntityEmitter(i, ent->origin, CL_FX_EMITTER_BLASTER_GLOW, lcol);
+                    }
+                } else if (mflags & Q1_MF_GIB) {
+                    if (efx_on) {
+                        if (R_EnhancedFX_GoreEnabled()) {
+                            CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
+                            CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+                        }
                     } else {
                         Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 2);
                     }
                 } else if (mflags & Q1_MF_ZOMGIB) {
-                    if (efx_on && R_EnhancedFX_GoreEnabled()) {
-                        CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
-                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 0.7f, NULL);
+                    if (efx_on) {
+                        if (R_EnhancedFX_GoreEnabled()) {
+                            CL_EnhancedFX_NoteGibEvent(i, ent->origin, false);
+                            CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 0.7f, NULL);
+                        }
                     } else {
                         Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 4);
                     }
                 } else if (mflags & Q1_MF_TRACER) {
-                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 3);
+                    if (efx_on) {
+                        static const float wiz_rgb[3] = { 0.45f, 0.95f, 0.28f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, 52, 1.0f, wiz_rgb);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 3);
+                    }
                 } else if (mflags & Q1_MF_TRACER2) {
-                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 5);
+                    if (efx_on) {
+                        static const float hk_rgb[3] = { 1.0f, 0.58f, 0.14f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_FIREBALL, 232, 0.85f, hk_rgb);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 5);
+                    }
                 } else if (mflags & Q1_MF_ROCKET) {
                     if (efx_on) {
                         CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_ROCKET, 0, 1.0f, NULL);
@@ -1801,12 +1934,43 @@ static void Q1_CL_RelinkEntities(float frac)
                         Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 1);
                     }
                 } else if (mflags & Q1_MF_TRACER3) {
-                    Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 6);
+                    if (efx_on) {
+                        static const float vore_rgb[3] = { 0.72f, 0.28f, 1.0f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, 140, 1.0f, vore_rgb);
+                    } else {
+                        Q1_CL_RocketTrail(ent->trail_origin, ent->origin, 6);
+                    }
+                } else if (is_h2 && efx_on) {
+                    if (mflags & H2_MF_FIREBALL) {
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_FIREBALL, 0, 1.0f, NULL);
+                        CL_EnhancedFX_UpdateEntityEmitter(i, ent->origin, CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                    } else if (mflags & H2_MF_ICE) {
+                        static const float ice_rgb[3] = { 0.45f, 0.85f, 1.0f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, CL_FX_PACK_RGB(115, 220, 255), 1.0f, ice_rgb);
+                    } else if (mflags & (H2_MF_ACIDBALL | H2_MF_SPIT)) {
+                        static const float acid_rgb[3] = { 0.28f, 0.96f, 0.24f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, CL_FX_PACK_RGB(70, 245, 60), 0.9f, acid_rgb);
+                    } else if (mflags & H2_MF_BLOODSHOT) {
+                        if (R_EnhancedFX_GoreEnabled())
+                            CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_GIB, 0, 0.85f, NULL);
+                    } else if (mflags & H2_MF_BONESHARD) {
+                        static const float bone_rgb[3] = { 0.92f, 0.88f, 0.74f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, CL_FX_PACK_RGB(235, 225, 190), 0.75f, bone_rgb);
+                    } else if (mflags & (H2_MF_VORP_MISSILE | H2_MF_MAGICMISSILE | H2_MF_SPELL)) {
+                        static const float arcane_rgb[3] = { 0.42f, 0.65f, 1.0f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, CL_FX_PACK_RGB(110, 165, 255), 1.0f, arcane_rgb);
+                    } else if (mflags & (H2_MF_SET_STAFF | H2_MF_SCARAB)) {
+                        static const float gold_rgb[3] = { 1.0f, 0.78f, 0.24f };
+                        CL_EnhancedFX_UpdateEntityTrail(i, ent->trail_origin, ent->origin, CL_FX_TRAIL_MAGIC, CL_FX_PACK_RGB(255, 200, 60), 0.95f, gold_rgb);
+                    }
                 }
             }
             VectorCopy(ent->origin, ent->trail_origin);
             ent->trail_valid = true;
         }
+    }
+    if (R_EnhancedFX_IsEnabled()) {
+        CL_LiquidSplash_FinishFrame((int)(q1_cl.mtime[0] * 100.0), (float)q1_cl.time);
     }
 }
 
@@ -2418,6 +2582,10 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
 
     /* Alpha translucency (FitzQuake/RMQ U_ALPHA or Hexen II DRF_TRANSLUCENT / MLS_*) */
     if (Com_GameIsHexen2Family()) {
+        if (src->effects & H2_EF_NODRAW) {
+            (*out_count)--;
+            return;
+        }
         if (src->drawflags & H2_DRF_TRANSLUCENT) {
             re->flags |= RF_TRANSLUCENT;
             re->alpha = 0.6f;
@@ -2425,6 +2593,11 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
         int mls = src->drawflags & H2_MLS_MASK;
         if (mls == H2_MLS_FULLBRIGHT || mls == H2_MLS_TORCH || mls == H2_MLS_FIREFLICKER) {
             re->flags |= RF_FULLBRIGHT;
+            if ((mls == H2_MLS_TORCH || mls == H2_MLS_FIREFLICKER) && R_EnhancedFX_IsEnabled() &&
+                ((int)(q1_cl.time * 16.0) + ent_id) % 5 == 0) {
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                CL_EnhancedFX_SpawnSpecial(src->origin, up, CL_FX_SPECIAL_FLAME_STREAM, 232, 2, 0.42f, 0.0f);
+            }
         } else if (mls == H2_MLS_ABSLIGHT && src->abslight > 0) {
             re->flags |= RF_FULLBRIGHT;
             byte l = src->abslight;
@@ -2446,12 +2619,14 @@ static void Q1_AddRenderEntity(int *out_count, int max_ents,
                         : ((float)(src->alpha - 1) / 254.0f);
     }
 
-    /* DP_EF_* render flags & DP_ENT_COLORMOD tinting */
-    if (src->effects & Q1_EF_FULLBRIGHT) {
-        re->flags |= RF_FULLBRIGHT;
-    }
-    if (src->effects & Q1_EF_ADDITIVE) {
-        re->flags |= RF_TRANSLUCENT | RF_TRANS_ADDITIVE;
+    /* DP_EF_* render flags & DP_ENT_COLORMOD tinting (guard against Hexen II EF_LIGHT/EF_NODRAW collision!) */
+    if (!Com_GameIsHexen2Family()) {
+        if (src->effects & Q1_EF_FULLBRIGHT) {
+            re->flags |= RF_FULLBRIGHT;
+        }
+        if (src->effects & Q1_EF_ADDITIVE) {
+            re->flags |= RF_TRANSLUCENT | RF_TRANS_ADDITIVE;
+        }
     }
     if (src->effects & Q1_EF_NOSHADOW) {
         re->flags |= RF_NOSHADOW;
@@ -2755,10 +2930,38 @@ void Q1_CL_RenderScene(void)
         if (!b->model || b->endtime < q1_cl.time) continue;
 
         vec3_t start;
-        if (b->entity == q1_cl.viewentity && q1_cl.viewentity > 0 && q1_cl.viewentity < q1_cl.entities_cap) {
+        const bool is_local_beam = (b->entity == q1_cl.viewentity);
+        if (is_local_beam && q1_cl.viewentity > 0 && q1_cl.viewentity < q1_cl.entities_cap) {
             VectorCopy(q1_cl.entities[q1_cl.viewentity].origin, start);
+            if (R_EnhancedFX_IsEnabled() && !thirdperson) {
+                vec3_t bf, br, bu;
+                AngleVectors(q1_cl.refdef_viewangles, bf, br, bu);
+                VectorCopy(q1_cl.refdef_vieworg, start);
+                VectorMA(start, 20.0f, bf, start);
+                VectorMA(start, -7.0f, bu, start);
+            }
         } else {
             VectorCopy(b->start, start);
+        }
+
+        if (R_EnhancedFX_IsEnabled()) {
+            if (b->model == q1_cl.beam_models[3] && q1_cl.beam_models[3] != q1_cl.beam_models[1]) {
+                static const float grapple_rgb[3] = { 0.88f, 0.72f, 0.35f };
+                CL_EnhancedFX_UpdateEnergyBeam(1000 + i, start, b->end, grapple_rgb, 4.0f, 0.9f);
+            } else {
+                static const float bolt_shambler[3] = { 0.82f, 0.65f, 1.0f };
+                static const float bolt_shaft[3]    = { 0.55f, 0.86f, 1.0f };
+                const float *bcol = (b->model == q1_cl.beam_models[0]) ? bolt_shambler : bolt_shaft;
+                CL_EnhancedFX_UpdateColoredLightningBeam(1000 + i, start, b->end, bcol);
+                CL_EnhancedFX_UpdateBeamMuzzle(1000 + i, start, b->end, 0x74, 0.9f, is_local_beam && !thirdperson);
+                if ((int)(q1_cl.time * 30.0) != (int)(q1_cl.oldtime * 30.0)) {
+                    vec3_t bdir;
+                    VectorSubtract(start, b->end, bdir);
+                    VectorNormalize(bdir);
+                    CL_EnhancedFX_SpawnImpact(b->end, bdir, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(150, 225, 255), 5, 2);
+                }
+            }
+            continue;
         }
 
         vec3_t dist;
@@ -2888,6 +3091,13 @@ void Q1_CL_RenderScene(void)
                 if (ring_alpha < 1.0f) {
                     vm->flags |= RF_TRANSLUCENT;
                     vm->alpha *= ring_alpha;
+                }
+                if (R_EnhancedFX_IsEnabled() && q1_cl.viewentity > 0) {
+                    vec3_t barrel_tip;
+                    VectorCopy(vm->origin, barrel_tip);
+                    VectorMA(barrel_tip, 24.0f, fwd, barrel_tip);
+                    VectorMA(barrel_tip, -5.0f, up, barrel_tip);
+                    CL_EnhancedFX_TrackViewMuzzleFlash(q1_cl.viewentity, barrel_tip, fwd, right, barrel_tip);
                 }
             }
         }
@@ -4246,6 +4456,7 @@ void Q1_CL_Init(void)
     Q1_EffectInfo_LoadFromVFS();
     Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
+    Q1_CL_InstallEnhancedFXHooks();
 
     if (Com_GameIsQW() || Com_GameIsHexenWorld()) {
         Cmd_RemoveCommand("cmd");
@@ -4349,6 +4560,110 @@ bool Q1_CL_IsListenerUnderwater(void)
     if (!Q1_CL_IsActive())
         return false;
     return Q1_CL_AudioPointContents(q1_cl.refdef_vieworg) != 0;
+}
+
+static bool q1_fx_trace_ray(const float start[3], const float end[3], cl_fx_trace_hit_t *out_hit)
+{
+    if (!out_hit)
+        return false;
+    memset(out_hit, 0, sizeof(*out_hit));
+    out_hit->fraction = 1.0f;
+    VectorCopy(end, out_hit->endpos);
+
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->q1_data ||
+        q1_cl.worldmodel->q1_data->num_submodels <= 0 ||
+        !q1_cl.worldmodel->q1_data->submodels)
+        return false;
+
+    const q1_hull_t *hull = &q1_cl.worldmodel->q1_data->submodels[0].hulls[0];
+    if (!hull->clipnodes || !hull->planes)
+        return false;
+
+    q1_trace_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.fraction = 1.0f;
+    tr.allsolid = true;
+    VectorCopy(end, tr.endpos);
+
+    Q1_SV_RecursiveHullCheck(hull, hull->firstclipnode, 0.0f, 1.0f, start, end, &tr);
+    if (tr.fraction < 1.0f && !tr.startsolid) {
+        out_hit->hit = true;
+        out_hit->fraction = tr.fraction;
+        VectorCopy(tr.endpos, out_hit->endpos);
+        VectorCopy(tr.plane.normal, out_hit->normal);
+        if (VectorLength(out_hit->normal) < 0.01f) {
+            VectorSubtract(start, end, out_hit->normal);
+            if (VectorNormalize(out_hit->normal) < 0.01f)
+                VectorSet(out_hit->normal, 0.0f, 0.0f, 1.0f);
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool q1_fx_sample_baked_light(const float origin[3], float out_rgb[3])
+{
+    if (!q1_cl.worldmodel || !out_rgb)
+        return false;
+    R_LightPoint(origin, out_rgb);
+    return true;
+}
+
+static uint32_t q1_fx_resolve_palette_rgba(int32_t color_index_or_direct)
+{
+    if (color_index_or_direct < 0)
+        return ((uint32_t)(color_index_or_direct & 0x00FFFFFF) | 0xFF000000u);
+    const uint32_t *pal = Q1_Palette_RGBA_Opaque();
+    return pal[color_index_or_direct & 255];
+}
+
+static bool q1_fx_is_submerged(const float origin[3])
+{
+    return Q1_CL_AudioPointContents(origin) != 0;
+}
+
+static uint32_t q1_fx_liquid_contents(const float origin[3])
+{
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->nodes || !q1_cl.worldmodel->q1_data ||
+        !q1_cl.worldmodel->q1_data->leaf_contents)
+        return 0u;
+    const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, origin);
+    if (!leaf)
+        return 0u;
+    int idx = (int)(leaf - q1_cl.worldmodel->leafs);
+    if (idx < 0 || idx >= q1_cl.worldmodel->numleafs)
+        return 0u;
+    int c = q1_cl.worldmodel->q1_data->leaf_contents[idx];
+    if (c == Q1_CONTENTS_LAVA)  return CONTENTS_LAVA;
+    if (c == Q1_CONTENTS_SLIME) return CONTENTS_SLIME;
+    if (c == Q1_CONTENTS_WATER) return CONTENTS_WATER;
+    return 0u;
+}
+
+static void q1_fx_spawn_blood_decal(const float origin[3], const float normal[3],
+                                    const float vel[3], r_blood_decal_style_t style,
+                                    uint32_t flags, float scale, const float baked_light[3])
+{
+    R_BloodDecals_Add(origin, normal, vel, style, flags, scale, (float)q1_cl.time, baked_light);
+}
+
+static void q1_fx_add_liquid_ripple(const float origin[3], float radius, float strength)
+{
+    R_LiquidRipples_Add(origin, radius, strength, (float)q1_cl.time);
+}
+
+static void Q1_CL_InstallEnhancedFXHooks(void)
+{
+    cl_fx_runtime_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.trace_ray = q1_fx_trace_ray;
+    hooks.sample_baked_light = q1_fx_sample_baked_light;
+    hooks.resolve_palette_rgba = q1_fx_resolve_palette_rgba;
+    hooks.is_submerged = q1_fx_is_submerged;
+    hooks.spawn_blood_decal = q1_fx_spawn_blood_decal;
+    hooks.add_liquid_ripple = q1_fx_add_liquid_ripple;
+    CL_EnhancedFX_SetRuntimeHooks(&hooks);
+    CL_LiquidSplash_SetPointContentsHook(q1_fx_liquid_contents);
 }
 
 bool Q1_CL_GetEntitySnapshotVelocity(int entnum, vec3_t out_vel)

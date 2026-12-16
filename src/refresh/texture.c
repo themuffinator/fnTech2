@@ -2172,9 +2172,10 @@ void GL_EnsureEnhancedFXAtlases(bool need_main, bool need_gore,
         gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_COLOR, cfg.gore_atlas_dim, false);
         gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_NORMAL, cfg.gore_atlas_dim, false);
     }
-    if (need_blood && cfg.gore_enabled) {
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_COLOR, cfg.blood_atlas_dim, true);
-        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_NORMAL, cfg.blood_atlas_dim, true);
+    if (need_blood && (cfg.gore_enabled || R_BloodDecals_HasPaint())) {
+        const int bdim = cfg.blood_atlas_dim > 0 ? cfg.blood_atlas_dim : cfg.fx_atlas_dim;
+        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_COLOR, bdim, true);
+        gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_NORMAL, bdim, true);
     }
     if (need_impact_decal) {
         gl_efx_upload_atlas_slot(R_FX_ATLAS_DECAL_COLOR, cfg.decal_atlas_dim, true);

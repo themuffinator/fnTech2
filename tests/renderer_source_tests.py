@@ -1340,3 +1340,67 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert presets_c.count('"r_effects_quality"') == 14
 
 
+def test_rend22_all_games_effects_coverage():
+    """Verify design-intent enhanced effects coverage across all 22 id Tech 2 profiles."""
+    efx_c = (REPO_ROOT / "src" / "client" / "enhanced_effects.c").read_text(encoding="utf-8")
+    decals_c = (REPO_ROOT / "src" / "renderer" / "decals.c").read_text(encoding="utf-8")
+    effects_c = (REPO_ROOT / "src" / "client" / "effects.c").read_text(encoding="utf-8")
+    tent_c = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
+    entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    kmq2_proxy = (REPO_ROOT / "src" / "server" / "kmq2_proxy" / "kmq2_proxy.c").read_text(encoding="utf-8")
+    q1_main = (REPO_ROOT / "src" / "q1" / "q1_cl_main.c").read_text(encoding="utf-8")
+    q1_parse = (REPO_ROOT / "src" / "q1" / "q1_cl_parse.c").read_text(encoding="utf-8")
+    qw_cl = (REPO_ROOT / "src" / "q1" / "qw_cl.c").read_text(encoding="utf-8")
+    h2_fx = (REPO_ROOT / "src" / "q1" / "h2_effects.c").read_text(encoding="utf-8")
+    hw_cl = (REPO_ROOT / "src" / "q1" / "hw_cl.c").read_text(encoding="utf-8")
+    heretic2_proxy = (REPO_ROOT / "src" / "server" / "heretic2_proxy" / "heretic2_proxy.c").read_text(encoding="utf-8")
+    heretic2_cl = (REPO_ROOT / "src" / "client" / "heretic2_client.c").read_text(encoding="utf-8")
+    kingpin_cl = (REPO_ROOT / "src" / "client" / "kingpin_client.c").read_text(encoding="utf-8")
+    sin_proxy = (REPO_ROOT / "src" / "server" / "sin_proxy" / "sin_proxy.c").read_text(encoding="utf-8")
+    dk_weap = (REPO_ROOT / "src" / "daikatana" / "dk_weapons.c").read_text(encoding="utf-8")
+    dk_ent = (REPO_ROOT / "src" / "daikatana" / "dk_entities.c").read_text(encoding="utf-8")
+    sof_game = (REPO_ROOT / "src" / "sof" / "sof_game.c").read_text(encoding="utf-8")
+    anox_rpg = (REPO_ROOT / "src" / "anachronox" / "anox_rpg.c").read_text(encoding="utf-8")
+    anox_ent = (REPO_ROOT / "src" / "anachronox" / "anox_entities.c").read_text(encoding="utf-8")
+    ufo_ptl = (REPO_ROOT / "src" / "ufoai" / "client" / "battlescape" / "cl_particle.cpp").read_text(encoding="utf-8")
+    ufo_rend = (REPO_ROOT / "src" / "ufoai" / "client" / "renderer" / "r_fntech2.cpp").read_text(encoding="utf-8")
+
+    # Core: paint decals independent of gore, zero-gore guards for Paintball 2 & Anachronox
+    assert "R_BloodDecals_HasPaint" in decals_c
+    assert "Com_GameIsPaintball2() || Com_GameIsAnachronox()" in efx_c
+    assert "CL_EnhancedFX_UpdateEnergyBeam" in efx_c
+
+    # Q2 / Q2RE / KMQ2 / Blendo / D-Day / AQtion / Paintball 2
+    assert "CL_FX_MUZZLE_CO2_PUFF" in effects_c
+    assert "MZ2_CARRIER_ROCKET_2" in effects_c
+    assert "CL_FX_EXPLO_PAINT_GRENADE" in tent_c
+    assert "KMQ2_TE_SPLASH_MAGIC_RAIL_RGB" in kmq2_proxy and "KMQ2_TE_SPLASH_MAGIC_RAIL_RGB" in tent_c
+    assert "!Com_GameIsBlendo()" in effects_c and "!Com_GameIsBlendo()" in entities_c
+
+    # Quake 1 / Q1RE / QuakeWorld / Hexen II / HexenWorld
+    assert "Q1_CL_InstallEnhancedFXHooks" in q1_main
+    assert "CL_LiquidSplash_SetPointContentsHook" in q1_main
+    assert "H2_TE_STREAM_COLORBEAM" in q1_parse and "SZ_ReadByte(msg)" in q1_parse
+    assert "HW_TE_STREAM_COLORBEAM" in hw_cl and "CL_EnhancedFX_SpawnExplosion" in hw_cl
+    assert "CL_FX_EXPLO_ACID" in h2_fx and "CL_FX_SPECIAL_MATERIAL_CHUNKS" in h2_fx
+    assert "CL_FX_TELEPORT_PLAYER" in qw_cl
+
+    # Commercial Licensees: Heretic II, Kingpin, SiN, Daikatana, SoF, Anachronox
+    assert "s->s.effects = (effects_t)0;" in heretic2_proxy
+    assert "CL_FX_SPECIAL_ARCANE_RING" in heretic2_cl
+    assert "KP_TE_CONCUSSION_EXPLOSION_BIG" in kingpin_cl and "R_Material_NotifyRainActivity" in kingpin_cl
+    assert "SIN_TE_SPLASH_MAGIC" in sin_proxy and "SIN_TE_SPLASH_MAGIC" in tent_c
+    assert "EF_BFG | EF_ANIM_ALLFAST" in sin_proxy and "EF_BFG | EF_ANIM_ALLFAST" in dk_weap
+    assert "DK_IsRoboticMonster" in dk_ent and "DK_TE_SPLASH_MAGIC" in dk_ent
+    assert "SOF_TE_SPLASH_MAGIC" in sof_game and "Com_GameIsSoF()" in tent_c
+    assert "ANOX_TE_SPLASH_MAGIC" in anox_rpg and "RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE" in anox_ent
+
+    # UFO:AI: fixed trig ops, all 6 style_t modes, sustained lights, and surface flares
+    assert "cos(*(float*) cmdData" in ufo_ptl
+    assert "tan(*(float*) cmdData" in ufo_ptl
+    for sym in ("STYLE_BEAM", "STYLE_LINE", "STYLE_AXIS", "STYLE_ROTATED", "STYLE_CIRCLE",
+                "R_UpdateSustainedLights()", "R_DrawFlares()", "R_EnhancedFX_IsEnabled()"):
+        assert sym in ufo_rend
+
+
+

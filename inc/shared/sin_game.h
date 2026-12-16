@@ -215,6 +215,19 @@ enum sin_temp_event_e {
     SIN_TE_TRACER
 };
 
+/*
+ * Engine-internal TE_SPLASH magic color discriminator for forwarding
+ * SiN-specific flame/hoverbooster/decal/particle temp entities cleanly over
+ * standard Protocol 34 without modifying q2proto.
+ */
+#define SIN_TE_SPLASH_MAGIC         0xFA
+#define SIN_TE_SPLASH_FLAME         1
+#define SIN_TE_SPLASH_HOVER         2
+#define SIN_TE_SPLASH_BURNWALL      3
+#define SIN_TE_SPLASH_DAMAGEWALL    4
+#define SIN_TE_SPLASH_PARTICLES     5
+#define SIN_TE_SPLASH_DLIGHT        6
+
 /* SiN pmove types & flags */
 typedef enum sin_pmtype_e {
     SIN_PM_NORMAL = 0,

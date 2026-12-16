@@ -20,10 +20,13 @@ version.
 
 #include "client.h"
 #include "client/enhanced_effects.h"
+#include "client/gamepad.h"
 #include "client/heretic2_client.h"
 #include "client/liquid_splash.h"
 #include "common/game_profile.h"
 #include "format/heretic2.h"
+#include "renderer/decals.h"
+#include "renderer/liquids.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -390,27 +393,53 @@ void H2_CL_ParseEffectBridge(int entity1, int entity2, const vec3_t pos1, const 
         fx->end_time = cl.time + duration;
 
         /* Immediate burst feedback on transient spawn */
+        vec3_t fx_dir = { 0.0f, 0.0f, 1.0f };
+        if (VectorLength(pos2) > 0.01f && VectorLength(pos2) < 4096.0f) {
+            VectorCopy(pos2, fx_dir);
+            VectorNormalize(fx_dir);
+        }
         vec3_t up_dir = { 0.0f, 0.0f, 1.0f };
         if (R_EnhancedFX_IsEnabled()) {
             if (fx_type == H2_FX_BLOOD_SPLAT || fx_type == H2_FX_CORPSE_GIB) {
-                CL_EnhancedFX_SpawnImpact(pos1, up_dir, CL_FX_IMPACT_BLOOD, 0xE8, 32, 0);
+                int count = (fx_type == H2_FX_CORPSE_GIB) ? 48 : 28;
+                CL_EnhancedFX_SpawnImpact(pos1, fx_dir, CL_FX_IMPACT_BLOOD, 0xE8, count, 0);
             } else if (fx_type == H2_FX_TELEPORT_IN || fx_type == H2_FX_TELEPORT_OUT) {
                 CL_EnhancedFX_SpawnTeleporter(pos1, CL_FX_TELEPORT_PLAYER);
+                CL_EnhancedFX_SpawnSpecial(pos1, up_dir, CL_FX_SPECIAL_ARCANE_RING,
+                                           CL_FX_PACK_RGB(64, 230, 175), 24, 1.15f, 0.0f);
             } else if (fx_type == H2_FX_WATER_RIPPLE || fx_type == H2_FX_WATER_DRIP) {
+                R_LiquidRipples_Add(pos1, 72.0f, 0.85f, (float)cl.time * 0.001f);
                 CL_EnhancedFX_SpawnLiquidSplash(pos1, up_dir, vec3_origin, CL_LIQUID_WATER,
                                                 false, 0.75f, false, false);
+            } else if (fx_type == H2_FX_TORCH_FLAME || fx_type == H2_FX_FIRE || fx_type == H2_FX_FLAME_JET) {
+                float mag = (fx_type == H2_FX_FLAME_JET) ? 1.35f : 0.95f;
+                CL_EnhancedFX_SpawnSpecial(pos1, fx_dir, CL_FX_SPECIAL_FLAME_STREAM,
+                                           CL_FX_PACK_RGB(255, 148, 36), 18, mag, 0.0f);
+            } else if (fx_type == H2_FX_SMOKE || fx_type == H2_FX_ENV_MIST || fx_type == H2_FX_AMBIENT_PARTICLES) {
+                CL_EnhancedFX_SpawnSpecial(pos1, up_dir, CL_FX_SPECIAL_STEAM,
+                                           CL_FX_PACK_RGB(175, 185, 195), 14, 0.9f, 0.0f);
             } else {
-                CL_EnhancedFX_SpawnImpact(pos1, up_dir, CL_FX_IMPACT_SPARKS, 0xE0, 14, 0);
+                /* Spell / weapon / dark-fantasy arcane transient burst */
+                static const int32_t h2_arcane_cols[4] = {
+                    CL_FX_PACK_RGB(95, 185, 255),   /* Sidhe azure */
+                    CL_FX_PACK_RGB(255, 155, 45),   /* Phoenix / Fireball amber */
+                    CL_FX_PACK_RGB(120, 240, 160),  /* Storm / Viridian arcane */
+                    CL_FX_PACK_RGB(235, 95, 210),   /* Hellstaff magenta-crimson */
+                };
+                int32_t col = h2_arcane_cols[fx_type & 3u];
+                CL_EnhancedFX_SpawnImpact(pos1, fx_dir, CL_FX_IMPACT_BLASTER, col, 22, 0);
+                CL_EnhancedFX_SpawnSpecial(pos1, fx_dir, CL_FX_SPECIAL_ARCANE_RING, col, 14, 0.75f, 0.0f);
+                CL_EnhancedFX_StampImpactDecal(pos1, NULL, R_IMPACT_DECAL_BLASTER, NULL);
             }
         } else {
             if (fx_type == H2_FX_BLOOD_SPLAT || fx_type == H2_FX_CORPSE_GIB) {
-                CL_ParticleEffect(pos1, up_dir, 0xE8, 28);
+                CL_ParticleEffect(pos1, fx_dir, 0xE8, 28);
             } else if (fx_type == H2_FX_TELEPORT_IN || fx_type == H2_FX_TELEPORT_OUT) {
                 CL_ParticleEffect(pos1, up_dir, 0xD0, 36);
             } else if (fx_type == H2_FX_WATER_RIPPLE || fx_type == H2_FX_WATER_DRIP) {
                 CL_ParticleEffect(pos1, up_dir, 0xB0, 12);
             } else {
-                CL_ParticleEffect(pos1, up_dir, 0xE0, 10);
+                CL_ParticleEffect(pos1, fx_dir, 0xE0, 10);
             }
         }
     }
@@ -454,12 +483,33 @@ void H2_CL_AddEffects(void)
 
         float phase = t_sec * 12.0f + (float)i * 1.37f;
         float flicker = 0.85f + 0.15f * sinf(phase * 1.9f);
+        const bool efx_on = R_EnhancedFX_IsEnabled();
 
         switch (fx->fx_type) {
         case H2_FX_TORCH_FLAME:
         case H2_FX_FIRE:
         case H2_FX_FLAME_JET:
-            if (h2_mod_fire) {
+            if (efx_on) {
+                if (cl.time >= fx->last_particle_time + 95u) {
+                    fx->last_particle_time = cl.time;
+                    vec3_t fdir = { 0.0f, 0.0f, 1.0f };
+                    if (fx->fx_type == H2_FX_FLAME_JET && VectorLength(fx->aux) > 0.01f) {
+                        VectorCopy(fx->aux, fdir);
+                        VectorNormalize(fdir);
+                    }
+                    float fmag = (fx->fx_type == H2_FX_FLAME_JET) ? 1.15f : 0.72f;
+                    CL_EnhancedFX_SpawnSpecial(pos, fdir, CL_FX_SPECIAL_FLAME_STREAM,
+                                               CL_FX_PACK_RGB(255, 142, 32), 6, fmag, 0.0f);
+                }
+                if (h2_mod_fire) {
+                    ent.model = h2_mod_fire;
+                    ent.frame = (int)(cl.time / 75u + (unsigned)i) & 7;
+                    ent.alpha = 0.42f * flicker;
+                    float sc = (fx->fx_type == H2_FX_FLAME_JET) ? 0.90f : 0.56f;
+                    VectorSet(ent.scale, sc, sc, sc);
+                    V_AddEntity(&ent);
+                }
+            } else if (h2_mod_fire) {
                 ent.model = h2_mod_fire;
                 ent.frame = (int)(cl.time / 75u + (unsigned)i) & 7;
                 ent.alpha = 0.90f * flicker;
@@ -467,17 +517,23 @@ void H2_CL_AddEffects(void)
                 VectorSet(ent.scale, sc, sc, sc);
                 V_AddEntity(&ent);
             }
-            V_AddLight(pos, 150.0f * flicker, 1.0f, 0.62f, 0.22f);
+            V_AddLight(pos, (efx_on ? 175.0f : 150.0f) * flicker, 1.0f, 0.62f, 0.22f);
             break;
 
         case H2_FX_SHRINE_AURA:
+            if (efx_on && cl.time >= fx->last_particle_time + 260u) {
+                fx->last_particle_time = cl.time;
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                CL_EnhancedFX_SpawnSpecial(pos, up, CL_FX_SPECIAL_ARCANE_RING,
+                                           CL_FX_PACK_RGB(88, 215, 255), 10, 0.95f, 0.0f);
+            }
             if (h2_mod_haloblue) {
                 ent.model = h2_mod_haloblue;
-                ent.alpha = 0.75f * flicker;
+                ent.alpha = (efx_on ? 0.52f : 0.75f) * flicker;
                 VectorSet(ent.scale, 1.1f, 1.1f, 1.1f);
                 V_AddEntity(&ent);
             }
-            V_AddLight(pos, 140.0f * flicker, 0.35f, 0.85f, 1.0f);
+            V_AddLight(pos, 145.0f * flicker, 0.35f, 0.85f, 1.0f);
             break;
 
         case H2_FX_TELEPORT_IN:
@@ -486,7 +542,7 @@ void H2_CL_AddEffects(void)
                 ? 1.0f - (float)(cl.time - fx->start_time) / (float)(fx->end_time - fx->start_time)
                 : 0.5f;
             frac = Q_clipf(frac, 0.0f, 1.0f);
-            if (h2_mod_halogreen) {
+            if (!efx_on && h2_mod_halogreen) {
                 ent.model = h2_mod_halogreen;
                 ent.alpha = 0.9f * frac;
                 float sc = 1.6f * (1.2f - 0.4f * frac);
@@ -503,22 +559,34 @@ void H2_CL_AddEffects(void)
             if (cl.time >= fx->last_particle_time + 220u) {
                 fx->last_particle_time = cl.time;
                 vec3_t drift = { 0.0f, 0.0f, 0.8f };
-                CL_ParticleEffect(pos, drift, 0x06, 2);
+                if (efx_on) {
+                    int32_t col = (fx->fx_type == H2_FX_ENV_MIST)
+                        ? CL_FX_PACK_RGB(165, 190, 205) : CL_FX_PACK_RGB(145, 140, 135);
+                    CL_EnhancedFX_SpawnSpecial(pos, drift, CL_FX_SPECIAL_STEAM, col, 4, 0.75f, 0.0f);
+                } else {
+                    CL_ParticleEffect(pos, drift, 0x06, 2);
+                }
             }
             break;
 
         case H2_FX_WATER_RIPPLE:
         case H2_FX_WATER_DRIP:
-            if (h2_mod_bubble && cl.time >= fx->last_particle_time + 250u) {
+            if (cl.time >= fx->last_particle_time + 250u) {
                 fx->last_particle_time = cl.time;
                 vec3_t up = { 0.0f, 0.0f, 1.0f };
-                CL_ParticleEffect(pos, up, 0xB0, 3);
+                if (efx_on) {
+                    R_LiquidRipples_Add(pos, 60.0f, 0.65f, t_sec);
+                    CL_EnhancedFX_SpawnLiquidSplash(pos, up, vec3_origin, CL_LIQUID_WATER,
+                                                    false, 0.55f, false, false);
+                } else if (h2_mod_bubble) {
+                    CL_ParticleEffect(pos, up, 0xB0, 3);
+                }
             }
             break;
 
         case H2_FX_BLOOD_SPLAT:
         case H2_FX_CORPSE_GIB:
-            if (h2_mod_blood) {
+            if (!efx_on && h2_mod_blood) {
                 float frac = fx->end_time > fx->start_time
                     ? 1.0f - (float)(cl.time - fx->start_time) / (float)(fx->end_time - fx->start_time)
                     : 0.5f;
@@ -533,7 +601,7 @@ void H2_CL_AddEffects(void)
         case H2_FX_LIGHT_BEAM:
             if (h2_mod_halo) {
                 ent.model = h2_mod_halo;
-                ent.alpha = 0.45f;
+                ent.alpha = efx_on ? 0.35f : 0.45f;
                 VectorSet(ent.scale, 1.4f, 1.4f, 1.4f);
                 V_AddEntity(&ent);
             }
@@ -541,14 +609,17 @@ void H2_CL_AddEffects(void)
             break;
 
         default:
-            if (!fx->persistent && h2_mod_halo) {
+            if (!fx->persistent) {
                 float frac = fx->end_time > fx->start_time
                     ? 1.0f - (float)(cl.time - fx->start_time) / (float)(fx->end_time - fx->start_time)
                     : 0.6f;
-                ent.model = h2_mod_bluestar ? h2_mod_bluestar : h2_mod_halo;
-                ent.alpha = Q_clipf(frac, 0.0f, 1.0f);
-                VectorSet(ent.scale, 0.9f, 0.9f, 0.9f);
-                V_AddEntity(&ent);
+                frac = Q_clipf(frac, 0.0f, 1.0f);
+                if (!efx_on && h2_mod_halo) {
+                    ent.model = h2_mod_bluestar ? h2_mod_bluestar : h2_mod_halo;
+                    ent.alpha = frac;
+                    VectorSet(ent.scale, 0.9f, 0.9f, 0.9f);
+                    V_AddEntity(&ent);
+                }
                 V_AddLight(pos, 120.0f * frac, 0.65f, 0.82f, 1.0f);
             }
             break;

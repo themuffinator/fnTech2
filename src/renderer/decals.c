@@ -982,6 +982,22 @@ uint32_t R_BloodDecals_GetActiveCount(void)
     return r_blood_state.count;
 }
 
+bool R_BloodDecals_HasPaint(void)
+{
+    if (!r_blood_state.ring || r_blood_state.count == 0 || r_blood_state.capacity == 0)
+        return false;
+    const uint32_t cap = r_blood_state.capacity;
+    const uint32_t start = (r_blood_state.head + cap - r_blood_state.count) % cap;
+    for (uint32_t i = 0; i < r_blood_state.count; i++) {
+        const r_blood_decal_poly_t *p = &r_blood_state.ring[(start + i) % cap];
+        if (p->generation == r_decal_state.world_generation &&
+            p->num_verts >= 3 && (p->flags & R_BLOOD_FLAG_PAINT)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node,
                                            const vec3_t origin, const vec3_t normal,
                                            const vec3_t tan_u, const vec3_t bitan_v,

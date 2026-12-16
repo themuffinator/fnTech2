@@ -157,3 +157,4 @@ uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
                                         r_blood_decal_vertex_t *out_verts,
                                         uint32_t max_verts);
 uint32_t R_BloodDecals_GetActiveCount(void);
+bool     R_BloodDecals_HasPaint(void);

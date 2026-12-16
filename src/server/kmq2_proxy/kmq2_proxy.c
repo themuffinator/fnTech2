@@ -480,10 +480,49 @@ static bool flush_staged_ops_to_engine(void)
 
                 if (te == KMQ2_STD_TE_RAILTRAIL_COLORED && num_staged_ops >= 4 &&
                     staged_ops[2].type == KMQ2_OP_POS && staged_ops[3].type == KMQ2_OP_POS) {
+                    if (num_staged_ops >= 7) {
+                        int r = Q_clip(staged_ops[4].i, 0, 255);
+                        int g = Q_clip(staged_ops[5].i, 0, 255);
+                        int b = Q_clip(staged_ops[6].i, 0, 255);
+                        int rgb332 = ((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6);
+                        static const vec3_t up_dir = { 0.0f, 0.0f, 1.0f };
+                        game_import.WriteByte(svc_temp_entity);
+                        game_import.WriteByte(TE_SPLASH);
+                        game_import.WriteByte(rgb332);
+                        game_import.WritePosition(staged_ops[2].v);
+                        game_import.WriteDir(up_dir);
+                        game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC_RAIL_RGB);
+                    }
                     game_import.WriteByte(svc_temp_entity);
                     game_import.WriteByte(TE_RAILTRAIL);
                     game_import.WritePosition(staged_ops[2].v);
                     game_import.WritePosition(staged_ops[3].v);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                if (te == KMQ2_TE_FLAMEBURST && num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS) {
+                    vec3_t dir = { 0.0f, 0.0f, 1.0f };
+                    if (num_staged_ops >= 4 && staged_ops[3].type == KMQ2_OP_DIR)
+                        VectorCopy(staged_ops[3].v, dir);
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_SPLASH);
+                    game_import.WriteByte(TE_FLAME);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WriteDir(dir);
+                    game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC);
+                    clear_staged_ops();
+                    return true;
+                }
+
+                if (te == KMQ2_TE_POWER_SPLASH && num_staged_ops >= 3 && staged_ops[2].type == KMQ2_OP_POS) {
+                    static const vec3_t up_dir = { 0.0f, 0.0f, 1.0f };
+                    game_import.WriteByte(svc_temp_entity);
+                    game_import.WriteByte(TE_SPLASH);
+                    game_import.WriteByte(KMQ2_TE_POWER_SPLASH);
+                    game_import.WritePosition(staged_ops[2].v);
+                    game_import.WriteDir(up_dir);
+                    game_import.WriteByte(KMQ2_TE_SPLASH_MAGIC);
                     clear_staged_ops();
                     return true;
                 }

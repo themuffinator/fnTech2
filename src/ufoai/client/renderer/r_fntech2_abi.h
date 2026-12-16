@@ -150,4 +150,7 @@ void            R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t 
                                        const float color[4]);
 void            R_Mesh3D_EndView(void);
 
+bool            R_EnhancedFX_IsEnabled(void);
+bool            R_EnhancedFX_GoreEnabled(void);
+
 } // extern "C"

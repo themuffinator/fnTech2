@@ -32,6 +32,7 @@ version.
 #include "r_font.h"
 #include "r_geoscape.h"
 #include "r_grass.h"
+#include "r_light.h"
 #include "r_main.h"
 #include "r_matrix.h"
 #include "r_mesh.h"
@@ -1512,18 +1513,66 @@ void R_RenderBlendBspRRefs(void) {
 void R_RenderBlendWarpBspRRefs(void) {}
 
 /* =========================================================================
- * 3D Particles, Coronas, Bounding Boxes
+ * 3D Particles, Coronas, Surface Flares, Bounding Boxes
  * ========================================================================= */
+
+struct UfoSurfaceFlare {
+    vec3_t origin;
+    vec3_t normal;
+    vec3_t color;
+    float  radius;
+    int    tile;
+};
+static std::vector<UfoSurfaceFlare> g_surface_flares;
+
+static uint32_t ufo_pack_rgba(const float c[4]) {
+    auto to_u8 = [](float f) -> uint32_t {
+        if (f <= 0.0f) return 0u;
+        if (f >= 1.0f) return 255u;
+        return (uint32_t)(f * 255.0f + 0.5f);
+    };
+    return to_u8(c[0]) | (to_u8(c[1]) << 8u) | (to_u8(c[2]) << 16u) | (to_u8(c[3]) << 24u);
+}
+
+static bool ufo_particle_is_tactical_ui(const ptl_t* p) {
+    if (!p || !p->ctrl || !p->ctrl->name[0]) return false;
+    const char* n = p->ctrl->name;
+    return strstr(n, "cross") != nullptr ||
+           strstr(n, "blocked") != nullptr ||
+           strstr(n, "Tracer") != nullptr ||
+           strstr(n, "tracer") != nullptr ||
+           strstr(n, "cursor") != nullptr ||
+           strstr(n, "circle") != nullptr ||
+           strstr(n, "rescue") != nullptr ||
+           strstr(n, "move") != nullptr ||
+           strstr(n, "select") != nullptr;
+}
+
+static bool ufo_particle_is_blood(const ptl_t* p) {
+    if (!p || !p->ctrl || !p->ctrl->name[0]) return false;
+    return strstr(p->ctrl->name, "blood") != nullptr ||
+           strstr(p->ctrl->name, "Blood") != nullptr;
+}
 
 void R_DrawParticles(void) {
     if (r_particles && !r_particles->integer) return;
-    static const uint32_t qidx[6] = { 0, 1, 2, 0, 2, 3 };
-    Mat4 id = mat4_identity();
+    const bool efx_on = ::R_EnhancedFX_IsEnabled();
+    const bool gore_ok = !efx_on || ::R_EnhancedFX_GoreEnabled();
+
+    struct SortItem {
+        int   idx;
+        float dist2;
+    };
+    static std::vector<SortItem> order;
+    order.clear();
+    order.reserve((size_t)std::max(r_numParticles, 0));
 
     for (int i = 0; i < r_numParticles; ++i) {
         const ptl_t* p = &r_particleArray[i];
         if (!p->inuse || p->invis) continue;
+        if (p->levelFlags && !(p->levelFlags & (1 << refdef.worldlevel))) continue;
         if (p->autohide && p->s[2] > (refdef.worldlevel + 1) * UNIT_HEIGHT) continue;
+        if (!gore_ok && ufo_particle_is_blood(p)) continue;
 
         if (p->model && p->model->art.model) {
             modelInfo_t mi;
@@ -1539,42 +1588,229 @@ void R_DrawParticles(void) {
             continue;
         }
 
-        if (!p->pic || !p->pic->art.image || !p->pic->art.image->texnum) continue;
-        uint32_t tex = p->pic->art.image->texnum;
-        float hw = p->size[0] * 0.5f;
-        float hh = p->size[1] * 0.5f;
-        if (hw <= 0.0f) hw = 8.0f;
-        if (hh <= 0.0f) hh = 8.0f;
+        if (p->style != STYLE_LINE && (!p->pic || !p->pic->art.image || !p->pic->art.image->texnum))
+            continue;
 
-        vec3_t r, u;
-        VectorScale(r_locals.right, hw, r);
-        VectorScale(r_locals.up, hh, u);
+        vec3_t diff;
+        VectorSubtract(p->s, refdef.viewOrigin, diff);
+        order.push_back({ i, DotProduct(diff, diff) });
+    }
 
-        ::r_mesh3d_vertex_t v[4];
-        memset(v, 0, sizeof(v));
-        for (int k = 0; k < 3; ++k) {
-            v[0].pos[k] = p->s[k] - r[k] + u[k];
-            v[1].pos[k] = p->s[k] + r[k] + u[k];
-            v[2].pos[k] = p->s[k] + r[k] - u[k];
-            v[3].pos[k] = p->s[k] - r[k] - u[k];
-        }
-        v[0].uv[0] = 0; v[0].uv[1] = 0;
-        v[1].uv[0] = 1; v[1].uv[1] = 0;
-        v[2].uv[0] = 1; v[2].uv[1] = 1;
-        v[3].uv[0] = 0; v[3].uv[1] = 1;
-        for (int k = 0; k < 4; ++k) {
-            v[k].normal[2] = 1.0f;
-            v[k].rgba = 0xFFFFFFFFu;
-        }
+    if (order.empty()) return;
+
+    /* Back-to-front depth sort for clean translucent layering */
+    std::sort(order.begin(), order.end(), [](const SortItem& a, const SortItem& b) {
+        return a.dist2 > b.dist2;
+    });
+
+    Mat4 id = mat4_identity();
+    static const float white4[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static std::vector<::r_mesh3d_vertex_t> batch_verts;
+    static std::vector<uint32_t> batch_idx;
+    batch_verts.clear();
+    batch_idx.clear();
+
+    uint32_t cur_tex = 0;
+    uint32_t cur_flags = 0;
+
+    auto flush = [&]() {
+        if (batch_idx.empty()) return;
+        ::R_Mesh3D_DrawImmediate(batch_verts.data(), (uint32_t)batch_verts.size(),
+                                 batch_idx.data(), (uint32_t)batch_idx.size(),
+                                 id.m, (::qhandle_t)(cur_tex ? cur_tex : g_white_tex),
+                                 (::qhandle_t)g_white_tex, cur_flags, white4);
+        batch_verts.clear();
+        batch_idx.clear();
+        refdef.batchCount++;
+    };
+
+    for (const auto& item : order) {
+        const ptl_t* p = &r_particleArray[item.idx];
+        uint32_t tex = (p->pic && p->pic->art.image && p->pic->art.image->texnum)
+            ? p->pic->art.image->texnum : g_white_tex;
 
         uint32_t flags = R_M3D_DEPTH_TEST;
-        if (p->blend == BLEND_ADD || p->blend == BLEND_ONE) flags |= R_M3D_BLEND_ADD;
-        else if (p->blend == BLEND_FILTER) flags |= R_M3D_BLEND_FILTER;
-        else flags |= R_M3D_BLEND_ALPHA;
+        if (p->style == STYLE_LINE)
+            flags |= R_M3D_LINES;
+        if (p->blend == BLEND_ADD || p->blend == BLEND_ONE)
+            flags |= R_M3D_BLEND_ADD;
+        else if (p->blend == BLEND_FILTER || p->blend == BLEND_INVFILTER)
+            flags |= R_M3D_BLEND_FILTER;
+        else if (p->blend == BLEND_REPLACE)
+            flags |= R_M3D_ALPHA_TEST | R_M3D_DEPTH_WRITE;
+        else
+            flags |= R_M3D_BLEND_ALPHA;
 
-        ::R_Mesh3D_DrawImmediate(v, 4, qidx, 6, id.m, (::qhandle_t)tex, (::qhandle_t)g_white_tex,
-                                 flags, p->color);
+        /* Non-destructive Enhanced FX glow corona for bright combat weapons/plasma/explosions */
+        if (efx_on && (p->blend == BLEND_ADD || p->blend == BLEND_ONE) &&
+            !ufo_particle_is_tactical_ui(p)) {
+            float lum = p->color[0] * 0.30f + p->color[1] * 0.59f + p->color[2] * 0.11f;
+            float alpha = p->color[3];
+            if (lum * alpha > 0.35f && (p->lightIntensity > 0.0f || p->size[0] >= 12.0f)) {
+                vec3_t ccol = { p->color[0] * alpha * 0.45f,
+                                p->color[1] * alpha * 0.45f,
+                                p->color[2] * alpha * 0.45f };
+                float crad = std::min(std::max(p->size[0] * 1.4f, 14.0f), 96.0f);
+                R_AddCorona(p->s, crad, ccol);
+            }
+        }
+
+        if (!batch_idx.empty() && (tex != cur_tex || flags != cur_flags || batch_verts.size() > 16000)) {
+            flush();
+        }
+        cur_tex = tex;
+        cur_flags = flags;
+
+        const uint32_t packed_rgba = ufo_pack_rgba(p->color);
+        const float u0 = p->scrollS * p->t;
+        const float v0 = p->scrollT * p->t;
+        const float hw = (p->size[0] > 0.0f ? p->size[0] : 16.0f) * 0.5f;
+        const float hh = (p->size[1] > 0.0f ? p->size[1] : p->size[0] > 0.0f ? p->size[0] : 16.0f) * 0.5f;
+
+        /* Apply world/local offset when provided */
+        vec3_t pos;
+        VectorAdd(p->s, p->offset, pos);
+
+        if (p->style == STYLE_LINE) {
+            uint32_t base_v = (uint32_t)batch_verts.size();
+            ::r_mesh3d_vertex_t lv[2];
+            memset(lv, 0, sizeof(lv));
+            VectorCopy(p->origin, lv[0].pos);
+            VectorCopy(pos, lv[1].pos);
+            lv[0].normal[2] = lv[1].normal[2] = 1.0f;
+            lv[0].rgba = lv[1].rgba = packed_rgba;
+            batch_verts.push_back(lv[0]);
+            batch_verts.push_back(lv[1]);
+            batch_idx.push_back(base_v);
+            batch_idx.push_back(base_v + 1u);
+            continue;
+        }
+
+        vec3_t qpos[4];
+        float u1 = u0 + 1.0f;
+        float v1 = v0 + 1.0f;
+
+        if (p->style == STYLE_BEAM) {
+            /* Camera-oriented ribbon spanning p->origin -> p->s */
+            vec3_t seg, mid, to_eye, side;
+            VectorSubtract(pos, p->origin, seg);
+            float seg_len = VectorLength(seg);
+            if (seg_len < 0.01f) continue;
+            VectorScale(seg, 1.0f / seg_len, seg);
+            for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (p->origin[k] + pos[k]);
+            VectorSubtract(refdef.viewOrigin, mid, to_eye);
+            CrossProduct(seg, to_eye, side);
+            if (VectorLength(side) < 1e-4f)
+                VectorCopy(r_locals.right, side);
+            else
+                VectorNormalizeFast(side);
+            VectorScale(side, hw, side);
+
+            for (int k = 0; k < 3; ++k) {
+                qpos[0][k] = p->origin[k] - side[k];
+                qpos[1][k] = pos[k] - side[k];
+                qpos[2][k] = pos[k] + side[k];
+                qpos[3][k] = p->origin[k] + side[k];
+            }
+            if (p->size[1] > 1.0f) {
+                u1 = u0 + std::max(1.0f, seg_len / p->size[1]);
+            }
+        } else if (p->style == STYLE_AXIS) {
+            /* Velocity- or angle-aligned stretched ribbon */
+            vec3_t axis;
+            if (VectorLength(p->v) > 0.1f) {
+                VectorCopy(p->v, axis);
+            } else {
+                AngleVectors(p->angles, axis, nullptr, nullptr);
+            }
+            if (VectorLength(axis) < 1e-4f)
+                VectorSet(axis, 0.0f, 0.0f, 1.0f);
+            else
+                VectorNormalizeFast(axis);
+            vec3_t to_eye, side, along;
+            VectorSubtract(refdef.viewOrigin, pos, to_eye);
+            CrossProduct(axis, to_eye, side);
+            if (VectorLength(side) < 1e-4f)
+                VectorCopy(r_locals.right, side);
+            else
+                VectorNormalizeFast(side);
+            VectorScale(side, hw, side);
+            VectorScale(axis, hh, along);
+            for (int k = 0; k < 3; ++k) {
+                qpos[0][k] = pos[k] - side[k] + along[k];
+                qpos[1][k] = pos[k] + side[k] + along[k];
+                qpos[2][k] = pos[k] + side[k] - along[k];
+                qpos[3][k] = pos[k] - side[k] - along[k];
+            }
+        } else if (p->style == STYLE_ROTATED) {
+            /* World-oriented quad driven by p->angles */
+            vec3_t fwd, right, up;
+            AngleVectors(p->angles, fwd, right, up);
+            VectorScale(right, hw, right);
+            VectorScale(up, hh, up);
+            for (int k = 0; k < 3; ++k) {
+                qpos[0][k] = pos[k] - right[k] + up[k];
+                qpos[1][k] = pos[k] + right[k] + up[k];
+                qpos[2][k] = pos[k] + right[k] - up[k];
+                qpos[3][k] = pos[k] - right[k] - up[k];
+            }
+        } else if (p->style == STYLE_CIRCLE) {
+            /* Ground-aligned XY tactical disc / shockwave ring */
+            float yaw = p->angles[YAW] * (float)(M_PI / 180.0);
+            float cy = cosf(yaw), sy = sinf(yaw);
+            vec3_t right = { cy * hw, sy * hw, 0.0f };
+            vec3_t up    = { -sy * hh, cy * hh, 0.0f };
+            for (int k = 0; k < 3; ++k) {
+                qpos[0][k] = pos[k] - right[k] + up[k];
+                qpos[1][k] = pos[k] + right[k] + up[k];
+                qpos[2][k] = pos[k] + right[k] - up[k];
+                qpos[3][k] = pos[k] - right[k] - up[k];
+            }
+        } else {
+            /* STYLE_FACING: camera-facing billboard with optional roll spin */
+            vec3_t r, u;
+            if (fabsf(p->angles[ROLL]) > 0.01f) {
+                float rad = p->angles[ROLL] * (float)(M_PI / 180.0);
+                float cr = cosf(rad), sr = sinf(rad);
+                for (int k = 0; k < 3; ++k) {
+                    r[k] = (r_locals.right[k] * cr + r_locals.up[k] * sr) * hw;
+                    u[k] = (-r_locals.right[k] * sr + r_locals.up[k] * cr) * hh;
+                }
+            } else {
+                VectorScale(r_locals.right, hw, r);
+                VectorScale(r_locals.up, hh, u);
+            }
+            for (int k = 0; k < 3; ++k) {
+                qpos[0][k] = pos[k] - r[k] + u[k];
+                qpos[1][k] = pos[k] + r[k] + u[k];
+                qpos[2][k] = pos[k] + r[k] - u[k];
+                qpos[3][k] = pos[k] - r[k] - u[k];
+            }
+        }
+
+        uint32_t base_v = (uint32_t)batch_verts.size();
+        ::r_mesh3d_vertex_t v[4];
+        memset(v, 0, sizeof(v));
+        for (int k = 0; k < 4; ++k) {
+            VectorCopy(qpos[k], v[k].pos);
+            v[k].normal[2] = 1.0f;
+            v[k].rgba = packed_rgba;
+        }
+        v[0].uv[0] = u0; v[0].uv[1] = v0;
+        v[1].uv[0] = u1; v[1].uv[1] = v0;
+        v[2].uv[0] = u1; v[2].uv[1] = v1;
+        v[3].uv[0] = u0; v[3].uv[1] = v1;
+
+        for (int k = 0; k < 4; ++k) batch_verts.push_back(v[k]);
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 1u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 0u);
+        batch_idx.push_back(base_v + 2u);
+        batch_idx.push_back(base_v + 3u);
     }
+
+    flush();
 }
 
 void R_AddCorona(const vec3_t org, float radius, const vec3_t color) {
@@ -1615,8 +1851,73 @@ void R_DrawCoronas(void) {
     }
 }
 
-void R_CreateSurfaceFlare(mBspSurface_t* /*surf*/) {}
-void R_DrawFlares(void) {}
+void R_CreateSurfaceFlare(mBspSurface_t* surf) {
+    if (!surf || !surf->texinfo || !(surf->texinfo->flags & SURF_LIGHT))
+        return;
+    if (g_surface_flares.size() >= 256)
+        return;
+
+    UfoSurfaceFlare fl;
+    VectorCopy(surf->center, fl.origin);
+    VectorCopy(surf->normal, fl.normal);
+    VectorMA(fl.origin, 2.0f, fl.normal, fl.origin);
+    float r = std::max(0.25f, surf->lightColor[0]);
+    float g = std::max(0.25f, surf->lightColor[1]);
+    float b = std::max(0.25f, surf->lightColor[2]);
+    VectorSet(fl.color, r, g, b);
+    float ext = sqrtf(surf->stextents[0] * surf->stextents[0] + surf->stextents[1] * surf->stextents[1]);
+    fl.radius = std::min(std::max(ext * 0.45f, 18.0f), 64.0f);
+    fl.tile = surf->tile;
+    g_surface_flares.push_back(fl);
+}
+
+void R_DrawFlares(void) {
+    if ((r_flares && !r_flares->integer) || g_surface_flares.empty())
+        return;
+    image_t* img = R_FindImage("pics/sfx/corona", it_effect);
+    if (!img || !img->texnum)
+        return;
+
+    const float max_z = (float)(refdef.worldlevel + 1) * (float)UNIT_HEIGHT;
+    const float intensity = ::R_EnhancedFX_IsEnabled() ? 0.55f : 0.35f;
+    static const uint32_t qidx[6] = { 0, 1, 2, 0, 2, 3 };
+    Mat4 id = mat4_identity();
+
+    for (const auto& fl : g_surface_flares) {
+        if (fl.origin[2] > max_z) continue;
+        vec3_t to_cam;
+        VectorSubtract(refdef.viewOrigin, fl.origin, to_cam);
+        float dist = VectorLength(to_cam);
+        if (dist < 16.0f || dist > 1600.0f) continue;
+        VectorScale(to_cam, 1.0f / dist, to_cam);
+        float facing = DotProduct(to_cam, fl.normal);
+        if (facing <= 0.05f) continue;
+
+        float atten = facing * (1.0f - dist / 1600.0f) * intensity;
+        if (atten <= 0.02f) continue;
+
+        vec3_t r, u;
+        VectorScale(r_locals.right, fl.radius, r);
+        VectorScale(r_locals.up, fl.radius, u);
+        ::r_mesh3d_vertex_t v[4];
+        memset(v, 0, sizeof(v));
+        for (int k = 0; k < 3; ++k) {
+            v[0].pos[k] = fl.origin[k] - r[k] + u[k];
+            v[1].pos[k] = fl.origin[k] + r[k] + u[k];
+            v[2].pos[k] = fl.origin[k] + r[k] - u[k];
+            v[3].pos[k] = fl.origin[k] - r[k] - u[k];
+        }
+        v[0].uv[0] = 0; v[0].uv[1] = 0;
+        v[1].uv[0] = 1; v[1].uv[1] = 0;
+        v[2].uv[0] = 1; v[2].uv[1] = 1;
+        v[3].uv[0] = 0; v[3].uv[1] = 1;
+        for (int k = 0; k < 4; ++k) v[k].rgba = 0xFFFFFFFFu;
+        float col[4] = { fl.color[0] * atten, fl.color[1] * atten, fl.color[2] * atten, atten };
+        ::R_Mesh3D_DrawImmediate(v, 4, qidx, 6, id.m, (::qhandle_t)img->texnum,
+                                 (::qhandle_t)g_white_tex,
+                                 R_M3D_DEPTH_TEST | R_M3D_BLEND_ADD, col);
+    }
+}
 
 struct BatchedBox {
     AABB box;
@@ -2064,6 +2365,18 @@ void R_RenderFrame(void) {
     if (vw <= 0 || vh <= 0) return;
 
     R_SetupFrustum();
+    R_UpdateSustainedLights();
+
+    /* Promote active sustained / dynamic combat lights into soft coronas when Enhanced FX is active */
+    if (::R_EnhancedFX_IsEnabled()) {
+        for (int li = 0; li < refdef.numDynamicLights; ++li) {
+            const light_t* dl = &refdef.dynamicLights[li];
+            if (dl->radius > 8.0f) {
+                vec3_t ccol = { dl->color[0] * 0.55f, dl->color[1] * 0.55f, dl->color[2] * 0.55f };
+                R_AddCorona(dl->origin, std::min(dl->radius * 0.35f, 80.0f), ccol);
+            }
+        }
+    }
 
     ::r_mesh3d_view_t mv;
     memset(&mv, 0, sizeof(mv));
@@ -2146,6 +2459,7 @@ void R_RenderFrame(void) {
 
     R_DrawParticles();
     R_DrawCoronas();
+    R_DrawFlares();
     R_DrawBoundingBoxes();
 
     ::R_Mesh3D_EndView();
@@ -2293,7 +2607,7 @@ void R_UseParticleProgram(r_program_t*) {}
 r_program_t* R_LoadProgram(const char*, programInitFunc_t, programUseFunc_t) { return nullptr; }
 void R_RestartPrograms_f(void) {}
 
-void R_ClearGrass() {}
+void R_ClearGrass() { g_surface_flares.clear(); }
 void R_GenerateGrass() {}
 void R_DrawGrass() {}
 
@@ -2592,6 +2906,7 @@ bool R_Init(void) {
 }
 
 void R_Shutdown(void) {
+    g_surface_flares.clear();
     if (g_earth_geom.handle) {
         ::R_Mesh3D_Release(g_earth_geom);
         g_earth_geom.handle = 0;

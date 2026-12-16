@@ -249,10 +249,11 @@ static void vk_efx_ensure_atlases(bool need_fx, bool need_gore,
 
     r_effects_config_t cfg;
     R_EnhancedFX_GetConfig(&cfg);
+    const int blood_dim = cfg.blood_atlas_dim > 0 ? cfg.blood_atlas_dim : cfg.fx_atlas_dim;
     int dims[R_FX_ATLAS_COUNT] = {
         cfg.fx_atlas_dim, cfg.fx_atlas_dim,
         cfg.gore_atlas_dim, cfg.gore_atlas_dim,
-        cfg.blood_atlas_dim, cfg.blood_atlas_dim,
+        blood_dim, blood_dim,
         cfg.decal_atlas_dim,
     };
 
@@ -941,9 +942,11 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
     vk_efx.extent = *extent;
 
     /* Lazily register only the atlases actually needed this frame (before VK_UI_RecordUploads). */
+    const bool has_paint  = R_BloodDecals_HasPaint();
+    const bool allow_bld  = vk_efx.cfg.gore_enabled || has_paint;
     const bool need_fx    = (vk_efx.batch.fx_count > 0);
     const bool need_gore  = need_fx && vk_efx.cfg.gore_enabled;
-    const bool need_blood = (vk_efx.batch.blood_vert_count >= 3u) && vk_efx.cfg.gore_enabled;
+    const bool need_blood = (vk_efx.batch.blood_vert_count >= 3u) && allow_bld;
     vk_efx_ensure_atlases(need_fx, need_gore, need_blood, false);
 
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
@@ -971,8 +974,7 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
             resized |= r;
         }
     }
-    if (vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u &&
-        vk_efx.cfg.gore_enabled) {
+    if (vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u && allow_bld) {
         const uint32_t cnt = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
         const VkDeviceSize bytes = (VkDeviceSize)cnt * sizeof(r_blood_decal_vertex_t);
         if (vk_efx_ensure_buf(ctx, &fr->blood_vbo, bytes,
@@ -988,14 +990,16 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
     R_EnhancedFX_UpdateRenderStats(
         vk_efx.batch.fx_count,
         vk_efx.cfg.distortion_enabled ? vk_efx.batch.distort_count : 0u,
-        vk_efx.cfg.gore_enabled ? vk_efx.batch.blood_vert_count : 0u,
+        allow_bld ? vk_efx.batch.blood_vert_count : 0u,
         0.0f, 0.0f, 0.0f);
 }
 
 bool VK_EnhancedFX_HasBloodDecals(void)
 {
+    const bool has_paint = R_BloodDecals_HasPaint();
     return vk_efx.initialized && vk_efx.frame_ready && vk_efx.cfg.enabled &&
-           vk_efx.cfg.gore_enabled && vk_efx.pipe_blood &&
+           (vk_efx.cfg.gore_enabled || has_paint) &&
+           (R_Decals_Enabled() || has_paint) && vk_efx.pipe_blood &&
            vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u;
 }
 

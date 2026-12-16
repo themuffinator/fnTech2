@@ -64,7 +64,8 @@ bool CL_SplashSoundGate_TryConsume(cl_splash_sound_gate_t *gate,
                                    float min_global_dt, float min_local_dt,
                                    float local_radius);
 
-/* Runtime client liquid penetration tracking (works across Q2, Q2RE, Q1, Hexen II) */
+/* Runtime client liquid penetration tracking (works across Q2, Q2RE, Q1, QW, Hexen II, HW, licensees) */
+void CL_LiquidSplash_SetPointContentsHook(uint32_t (*fn)(const float pos[3]));
 void CL_LiquidSplash_Reset(void);
 void CL_LiquidSplash_TrackEntity(int entnum, uint64_t effects, uint32_t renderfx,
                                  const char *model_name, const vec3_t cur_origin,

@@ -205,6 +205,100 @@ static void DK_SendTempEntityPos(int te, const vec3_t pos, const vec3_t normal)
     dk_gi.multicast(pos, MULTICAST_PVS, false);
 }
 
+static void DK_SendTempEntityBeam(int te, const vec3_t start, const vec3_t end)
+{
+    dk_gi.WriteByte(svc_temp_entity);
+    dk_gi.WriteByte(te);
+    dk_gi.WritePosition(start);
+    dk_gi.WritePosition(end);
+    dk_gi.multicast(start, MULTICAST_PHS, false);
+}
+
+static void DK_SendMuzzleFlash(dk_edict_t *player, int weapon_id)
+{
+    int mz = -1;
+    switch (weapon_id) {
+    case DK_WEAP_IONBLASTER:
+    case DK_WEAP_TRIDENT:
+    case DK_WEAP_VENOMOUS:
+        mz = MZ_BLASTER2;
+        break;
+    case DK_WEAP_C4:
+    case DK_WEAP_SUNFLARE:
+    case DK_WEAP_STAVROS:
+        mz = MZ_GRENADE;
+        break;
+    case DK_WEAP_SHOTCYCLER:
+    case DK_WEAP_SLUGGER:
+        mz = MZ_SSHOTGUN;
+        break;
+    case DK_WEAP_SIDEWINDER:
+    case DK_WEAP_BALLISTA:
+        mz = MZ_ROCKET;
+        break;
+    case DK_WEAP_SHOCKWAVE:
+    case DK_WEAP_WYNDRAX:
+    case DK_WEAP_NIGHTMARE:
+        mz = MZ_BFG;
+        break;
+    case DK_WEAP_ZEUS:
+    case DK_WEAP_NOVABEAM:
+    case DK_WEAP_METAMASER:
+    case DK_WEAP_KINETICORE:
+        mz = MZ_RAILGUN;
+        break;
+    case DK_WEAP_GLOCK:
+    case DK_WEAP_BOLTER:
+        mz = MZ_MACHINEGUN;
+        break;
+    case DK_WEAP_RIPGUN:
+        mz = MZ_CHAINGUN2;
+        break;
+    case DK_WEAP_DISCUS:
+        mz = MZ_BLASTER;
+        break;
+    default:
+        return; /* Pure melee weapons (Disruptor, Hammer, Silverclaw, Daikatana) skip gun flash */
+    }
+    dk_gi.WriteByte(svc_muzzleflash);
+    dk_gi.WriteShort(player->e.s.number);
+    dk_gi.WriteByte(mz);
+    dk_gi.multicast(player->e.s.origin, MULTICAST_PVS, false);
+}
+
+static int DK_ExplosionTEForWeapon(int weapon_id)
+{
+    switch (weapon_id) {
+    case DK_WEAP_SHOCKWAVE:
+    case DK_WEAP_WYNDRAX:
+    case DK_WEAP_NIGHTMARE:
+        return TE_PLASMA_EXPLOSION;
+    case DK_WEAP_C4:
+    case DK_WEAP_SUNFLARE:
+    case DK_WEAP_STAVROS:
+        return TE_GRENADE_EXPLOSION;
+    case DK_WEAP_SIDEWINDER:
+    case DK_WEAP_BALLISTA:
+        return TE_ROCKET_EXPLOSION;
+    default:
+        return TE_EXPLOSION1;
+    }
+}
+
+static int DK_ImpactTEForWeapon(int weapon_id)
+{
+    switch (weapon_id) {
+    case DK_WEAP_IONBLASTER:
+    case DK_WEAP_TRIDENT:
+    case DK_WEAP_KINETICORE:
+        return TE_BLUEHYPERBLASTER_2;
+    case DK_WEAP_VENOMOUS:
+        return TE_BLASTER2;
+    default:
+        return TE_BLASTER;
+    }
+}
+
 static void DK_VecToAngles(const vec3_t v, vec3_t angles)
 {
     float yaw, pitch;
@@ -230,7 +324,7 @@ static void DK_ProjThink(dk_edict_t *self)
     if (dk_level.time >= self->remove_time) {
         if (self->splash_radius > 0.0f) {
             DK_RadiusDamage(self, self->attacker, (float)self->damage, NULL, self->splash_radius);
-            DK_SendTempEntityPos(TE_EXPLOSION1, self->e.s.origin, NULL);
+            DK_SendTempEntityPos(DK_ExplosionTEForWeapon(self->proj_weapon_id), self->e.s.origin, NULL);
         }
         DK_FreeEdict(self);
         return;
@@ -261,9 +355,9 @@ static void DK_ProjThink(dk_edict_t *self)
             if (self->splash_radius > 0.0f) {
                 DK_RadiusDamage(self, self->attacker, (float)self->damage * 0.75f,
                                 hit, self->splash_radius);
-                DK_SendTempEntityPos(TE_EXPLOSION1, tr.endpos, NULL);
+                DK_SendTempEntityPos(DK_ExplosionTEForWeapon(self->proj_weapon_id), tr.endpos, NULL);
             } else {
-                DK_SendTempEntityPos(TE_BLASTER, tr.endpos, tr.plane.normal);
+                DK_SendTempEntityPos(DK_ImpactTEForWeapon(self->proj_weapon_id), tr.endpos, tr.plane.normal);
             }
             DK_FreeEdict(self);
             return;
@@ -283,9 +377,9 @@ static void DK_ProjThink(dk_edict_t *self)
 
         if (self->splash_radius > 0.0f && !(tr.surface && (tr.surface->flags & SURF_SKY))) {
             DK_RadiusDamage(self, self->attacker, (float)self->damage, NULL, self->splash_radius);
-            DK_SendTempEntityPos(TE_EXPLOSION1, tr.endpos, NULL);
+            DK_SendTempEntityPos(DK_ExplosionTEForWeapon(self->proj_weapon_id), tr.endpos, NULL);
         } else if (!(tr.surface && (tr.surface->flags & SURF_SKY))) {
-            DK_SendTempEntityPos(TE_BLASTER, tr.endpos, tr.plane.normal);
+            DK_SendTempEntityPos(DK_ImpactTEForWeapon(self->proj_weapon_id), tr.endpos, tr.plane.normal);
         }
         DK_FreeEdict(self);
         return;
@@ -322,12 +416,17 @@ static void DK_FireProjectile(dk_edict_t *player, const dk_weapon_runtime_t *w,
     proj->remove_time = dk_level.time + max(2.0f, min(w->lifetime, 8.0f));
     proj->bounces_left = (w->info.id == DK_WEAP_IONBLASTER || w->info.id == DK_WEAP_DISCUS) ? 3 : 0;
 
-    if (w->info.id == DK_WEAP_IONBLASTER || w->info.id == DK_WEAP_TRIDENT) {
-        proj->e.s.effects = EF_BLASTER | EF_HYPERBLASTER;
-    } else if (w->info.id == DK_WEAP_SHOCKWAVE || w->info.id == DK_WEAP_WYNDRAX) {
-        proj->e.s.effects = EF_BFG;
+    if (w->info.id == DK_WEAP_IONBLASTER || w->info.id == DK_WEAP_TRIDENT ||
+        w->info.id == DK_WEAP_KINETICORE) {
+        proj->e.s.effects = EF_BLUEHYPERBLASTER;
+    } else if (w->info.id == DK_WEAP_SHOCKWAVE || w->info.id == DK_WEAP_WYNDRAX ||
+               w->info.id == DK_WEAP_NIGHTMARE) {
+        proj->e.s.effects = EF_BFG | EF_ANIM_ALLFAST;
+    } else if (w->info.id == DK_WEAP_VENOMOUS) {
+        proj->e.s.effects = EF_PLASMA | EF_ANIM_ALLFAST;
     } else if (w->info.id == DK_WEAP_SIDEWINDER || w->info.id == DK_WEAP_C4 ||
-               w->info.id == DK_WEAP_STAVROS || w->info.id == DK_WEAP_SUNFLARE) {
+               w->info.id == DK_WEAP_STAVROS || w->info.id == DK_WEAP_SUNFLARE ||
+               w->info.id == DK_WEAP_BALLISTA) {
         proj->e.s.effects = EF_ROCKET;
     } else {
         proj->e.s.effects = EF_BLASTER;
@@ -368,6 +467,7 @@ static void DK_FireCurrentWeapon(dk_edict_t *player)
         fire_snd = DK_SafeSoundIndex("global/we_zapa.wav");
     if (fire_snd)
         dk_gi.sound(&player->e, CHAN_WEAPON, fire_snd, 1.0f, ATTN_NORM, 0.0f);
+    DK_SendMuzzleFlash(player, cl->weapon);
 
     vec3_t forward, right, up, start;
     AngleVectors(cl->v_angle, forward, right, up);
@@ -411,16 +511,23 @@ static void DK_FireCurrentWeapon(dk_edict_t *player)
             VectorMA(start, max(w->range, 1024.0f), dir, end);
 
             trace_t tr = dk_gi.trace(start, NULL, NULL, end, &player->e, MASK_SHOT);
+            if (w->info.fire_mode == DK_FIRE_BEAM) {
+                int beam_te = (w->info.id == DK_WEAP_ZEUS || w->info.id == DK_WEAP_NOVABEAM)
+                    ? TE_RAILTRAIL2 : TE_RAILTRAIL;
+                DK_SendTempEntityBeam(beam_te, start, tr.endpos);
+            }
             if (tr.fraction < 1.0f) {
                 dk_edict_t *hit = (dk_edict_t *)tr.ent;
                 if (hit && hit->takedamage) {
                     DK_Damage(hit, player, player, dir, tr.endpos, per_pellet, 25.0f);
                 } else if (!(tr.surface && (tr.surface->flags & SURF_SKY))) {
-                    DK_SendTempEntityPos(TE_GUNSHOT, tr.endpos, tr.plane.normal);
+                    int impact_te = (w->info.fire_mode == DK_FIRE_BEAM) ? TE_ELECTRIC_SPARKS
+                                    : (pellets > 1 ? TE_SHOTGUN : TE_GUNSHOT);
+                    DK_SendTempEntityPos(impact_te, tr.endpos, tr.plane.normal);
                 }
                 if (w->info.splash_radius > 0.0f) {
                     DK_RadiusDamage(player, player, (float)damage * 0.6f, hit, w->info.splash_radius);
-                    DK_SendTempEntityPos(TE_EXPLOSION1, tr.endpos, NULL);
+                    DK_SendTempEntityPos(DK_ExplosionTEForWeapon(w->info.id), tr.endpos, NULL);
                 }
             }
         }

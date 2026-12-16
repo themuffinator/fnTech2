@@ -575,9 +575,24 @@ static bool flush_staged_ops_to_engine(void)
 
     if (svc == SIN_SVC_MUZZLEFLASH || svc == SIN_SVC_MUZZLEFLASH2) {
         if (num_staged_ops >= 3 && staged_ops[1].type == SIN_OP_SHORT && staged_ops[2].type == SIN_OP_BYTE) {
+            int raw_mz = staged_ops[2].i;
+            int out_mz = raw_mz;
+            if (svc == SIN_SVC_MUZZLEFLASH) {
+                /* Remap SiN weapon flash indices that collide with Q2 teleport/nuke/special IDs
+                 * (MZ_LOGIN 14..MZ_RESPAWN 16, MZ_NUKE1 25..28) to authentic weapon flash styles. */
+                int silenced = raw_mz & MZ_SILENCED;
+                int base_mz = raw_mz & ~MZ_SILENCED;
+                if (base_mz == MZ_LOGIN || base_mz == MZ_LOGOUT || base_mz == MZ_RESPAWN)
+                    base_mz = MZ_MACHINEGUN;
+                else if (base_mz >= MZ_NUKE1 && base_mz <= MZ_NUKE8)
+                    base_mz = MZ_BFG;
+                else if (base_mz > MZ_TRACKER)
+                    base_mz = MZ_HYPERBLASTER;
+                out_mz = base_mz | silenced;
+            }
             game_import.WriteByte(svc == SIN_SVC_MUZZLEFLASH ? svc_muzzleflash : svc_muzzleflash2);
             game_import.WriteShort(staged_ops[1].i);
-            game_import.WriteByte(staged_ops[2].i);
+            game_import.WriteByte(out_mz);
             clear_staged_ops();
             return true;
         }
@@ -614,6 +629,8 @@ static bool flush_staged_ops_to_engine(void)
 
     if (svc == SIN_SVC_TEMP_ENTITY && num_staged_ops >= 2 && staged_ops[1].type == SIN_OP_BYTE) {
         int te = staged_ops[1].i;
+        vec3_t default_up = { 0.0f, 0.0f, 1.0f };
+
         if (te == SIN_TE_GUNSHOT && num_staged_ops >= 4 &&
             staged_ops[2].type == SIN_OP_POS && staged_ops[3].type == SIN_OP_DIR) {
             game_import.WriteByte(svc_temp_entity);
@@ -623,12 +640,48 @@ static bool flush_staged_ops_to_engine(void)
             clear_staged_ops();
             return true;
         }
-        if ((te == SIN_TE_ROCKET_EXPLOSION || te == SIN_TE_SCALED_EXPLOSION ||
-             te == SIN_TE_PULSE_EXPLOSION || te == SIN_TE_NUKE_EXPLOSION ||
-             te == SIN_TE_BOW_EXPLOSION) &&
-            num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+        if (te == SIN_TE_BULLET_SPRAY && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            const float *dir = (num_staged_ops >= 4 && staged_ops[3].type == SIN_OP_DIR)
+                ? staged_ops[3].v : default_up;
             game_import.WriteByte(svc_temp_entity);
-            game_import.WriteByte(TE_EXPLOSION1);
+            game_import.WriteByte(TE_SHOTGUN);
+            game_import.WritePosition(staged_ops[2].v);
+            game_import.WriteDir(dir);
+            clear_staged_ops();
+            return true;
+        }
+        if (te == SIN_TE_ROCKET_EXPLOSION && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_ROCKET_EXPLOSION);
+            game_import.WritePosition(staged_ops[2].v);
+            clear_staged_ops();
+            return true;
+        }
+        if (te == SIN_TE_BOW_EXPLOSION && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_GRENADE_EXPLOSION);
+            game_import.WritePosition(staged_ops[2].v);
+            clear_staged_ops();
+            return true;
+        }
+        if (te == SIN_TE_PULSE_EXPLOSION && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_PLASMA_EXPLOSION);
+            game_import.WritePosition(staged_ops[2].v);
+            clear_staged_ops();
+            return true;
+        }
+        if (te == SIN_TE_NUKE_EXPLOSION && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_NUKEBLAST);
+            game_import.WritePosition(staged_ops[2].v);
+            clear_staged_ops();
+            return true;
+        }
+        if (te == SIN_TE_SCALED_EXPLOSION && num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            bool is_big = (num_staged_ops >= 4 && staged_ops[3].type == SIN_OP_BYTE && staged_ops[3].i >= 140);
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(is_big ? TE_EXPLOSION1_BIG : TE_EXPLOSION1);
             game_import.WritePosition(staged_ops[2].v);
             clear_staged_ops();
             return true;
@@ -640,17 +693,77 @@ static bool flush_staged_ops_to_engine(void)
             clear_staged_ops();
             return true;
         }
-        if ((te == SIN_TE_LASER || te == SIN_TE_BEAM || te == SIN_TE_TRACER) &&
+        if ((te == SIN_TE_LASER || te == SIN_TE_BEAM) &&
             num_staged_ops >= 4 &&
             staged_ops[2].type == SIN_OP_POS && staged_ops[3].type == SIN_OP_POS) {
+            /* Forward SiN laser/energy beams via TE_DEBUGTRAIL (Protocol 34 pos1+pos2,
+             * decoded into styled SiN energy beams in tent.c without BFG-green coloring). */
             game_import.WriteByte(svc_temp_entity);
-            game_import.WriteByte(TE_BFG_LASER);
+            game_import.WriteByte(TE_DEBUGTRAIL);
             game_import.WritePosition(staged_ops[2].v);
             game_import.WritePosition(staged_ops[3].v);
             clear_staged_ops();
             return true;
         }
-        /* Discard remaining SiN-only particle/decal TEs cleanly rather than corrupting q2proto. */
+        if (te == SIN_TE_TRACER && num_staged_ops >= 4 &&
+            staged_ops[2].type == SIN_OP_POS && staged_ops[3].type == SIN_OP_POS) {
+            vec3_t tdir;
+            VectorSubtract(staged_ops[3].v, staged_ops[2].v, tdir);
+            if (VectorNormalize(tdir) < 0.01f)
+                VectorCopy(default_up, tdir);
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_SPARKS);
+            game_import.WritePosition(staged_ops[3].v);
+            game_import.WriteDir(tdir);
+            clear_staged_ops();
+            return true;
+        }
+        if ((te == SIN_TE_FLAMETHROWER || te == SIN_TE_FLAMETHROWERROW ||
+             te == SIN_TE_FLAMETHROWERHIT || te == SIN_TE_FLAME ||
+             te == SIN_TE_HOVERBOOSTER || te == SIN_TE_BURNWALL ||
+             te == SIN_TE_DAMAGE_WALL || te == SIN_TE_DLIGHT ||
+             te == SIN_TE_PARTICLES || te == SIN_TE_RANDOM_PARTICLES ||
+             te == SIN_TE_SIZED_PARTICLES || te == SIN_TE_RANDOM_SIZED_PARTICLES ||
+             te == SIN_TE_PARTICLES_FULL || te == SIN_TE_RANDOM_PARTICLES_FULL ||
+             te == SIN_TE_TESSELATE || te == SIN_TE_STRIKE) &&
+            num_staged_ops >= 3 && staged_ops[2].type == SIN_OP_POS) {
+            int sub = SIN_TE_SPLASH_PARTICLES;
+            if (te == SIN_TE_FLAMETHROWER || te == SIN_TE_FLAMETHROWERROW ||
+                te == SIN_TE_FLAMETHROWERHIT || te == SIN_TE_FLAME)
+                sub = SIN_TE_SPLASH_FLAME;
+            else if (te == SIN_TE_HOVERBOOSTER)
+                sub = SIN_TE_SPLASH_HOVER;
+            else if (te == SIN_TE_BURNWALL)
+                sub = SIN_TE_SPLASH_BURNWALL;
+            else if (te == SIN_TE_DAMAGE_WALL)
+                sub = SIN_TE_SPLASH_DAMAGEWALL;
+            else if (te == SIN_TE_DLIGHT)
+                sub = SIN_TE_SPLASH_DLIGHT;
+
+            vec3_t dir;
+            VectorCopy(default_up, dir);
+            for (int oi = 3; oi < num_staged_ops; oi++) {
+                if (staged_ops[oi].type == SIN_OP_DIR) {
+                    VectorCopy(staged_ops[oi].v, dir);
+                    break;
+                }
+                if (staged_ops[oi].type == SIN_OP_POS && oi == 3) {
+                    VectorSubtract(staged_ops[oi].v, staged_ops[2].v, dir);
+                    if (VectorNormalize(dir) < 0.01f)
+                        VectorCopy(default_up, dir);
+                    break;
+                }
+            }
+            game_import.WriteByte(svc_temp_entity);
+            game_import.WriteByte(TE_SPLASH);
+            game_import.WriteByte(sub);
+            game_import.WritePosition(staged_ops[2].v);
+            game_import.WriteDir(dir);
+            game_import.WriteByte(SIN_TE_SPLASH_MAGIC);
+            clear_staged_ops();
+            return true;
+        }
+        /* Discard remaining SiN-only tempmodels cleanly rather than corrupting q2proto. */
         clear_staged_ops();
         return false;
     }
@@ -1720,9 +1833,11 @@ static effects_t translate_sin_effects_to_server(int sin_ef)
     if (sin_ef & (SIN_EF_FLAMES | SIN_EF_DEATHFLAMES))
         out |= EF_ROCKET;
     if (sin_ef & (SIN_EF_PLASMATRAIL1 | SIN_EF_PLASMATRAIL2))
-        out |= EF_BLASTER;
+        out |= EF_PLASMA | EF_ANIM_ALLFAST;
     if (sin_ef & SIN_EF_NUKETRAIL)
-        out |= EF_BFG;
+        out |= EF_BFG | EF_ANIM_ALLFAST;
+    if (sin_ef & (SIN_EF_HOVERTHRUST | SIN_EF_HOVERTURBO))
+        out |= EF_BLUEHYPERBLASTER;
     if (sin_ef & SIN_EF_BEAMEFFECT)
         out |= EF_HYPERBLASTER;
     return out;

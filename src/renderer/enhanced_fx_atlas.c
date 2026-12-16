@@ -20,6 +20,7 @@ GNU General Public License for more details.
  */
 
 #include "renderer/enhanced_fx.h"
+#include "renderer/decals.h"
 #include "common/common.h"
 #include "common/crc.h"
 #include "common/jobs.h"
@@ -1335,9 +1336,11 @@ const byte *R_EnhancedFX_Atlas_Acquire(r_fx_atlas_kind_t kind,
         return NULL;
     if (!R_EnhancedFX_IsEnabled())
         return NULL;
-    if ((kind == R_FX_ATLAS_GORE_COLOR || kind == R_FX_ATLAS_GORE_NORMAL ||
-         kind == R_FX_ATLAS_BLOOD_COLOR || kind == R_FX_ATLAS_BLOOD_NORMAL) &&
+    if ((kind == R_FX_ATLAS_GORE_COLOR || kind == R_FX_ATLAS_GORE_NORMAL) &&
         !R_EnhancedFX_GoreEnabled())
+        return NULL;
+    if ((kind == R_FX_ATLAS_BLOOD_COLOR || kind == R_FX_ATLAS_BLOOD_NORMAL) &&
+        !R_EnhancedFX_GoreEnabled() && !R_BloodDecals_HasPaint())
         return NULL;
 
     int dim = Q_clip(requested_dim, 128, 2048);

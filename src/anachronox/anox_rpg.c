@@ -442,7 +442,55 @@ void Anox_UpdateClientHudState(anox_edict_t *player)
     ps->stats[ANOX_STAT_INTERACT_KIND]   = (short)ikind;
 }
 
-static void anox_damage_monster(anox_edict_t *player, anox_edict_t *enemy, int dmg, const char *verb)
+static void anox_send_te_magic(int subcode, const vec3_t pos, const vec3_t dir)
+{
+    vec3_t ndir = { 0.0f, 0.0f, 1.0f };
+    if (dir && VectorLength(dir) > 0.01f) {
+        VectorCopy(dir, ndir);
+        VectorNormalize(ndir);
+    }
+    anox_gi.WriteByte(svc_temp_entity);
+    anox_gi.WriteByte(TE_SPLASH);
+    anox_gi.WriteByte(subcode);
+    anox_gi.WritePosition(pos);
+    anox_gi.WriteDir(ndir);
+    anox_gi.WriteByte(ANOX_TE_SPLASH_MAGIC);
+    anox_gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void anox_send_te_pos(int te, const vec3_t pos)
+{
+    anox_gi.WriteByte(svc_temp_entity);
+    anox_gi.WriteByte(te);
+    anox_gi.WritePosition(pos);
+    anox_gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void anox_send_te_pos_dir(int te, const vec3_t pos, const vec3_t dir)
+{
+    vec3_t ndir = { 0.0f, 0.0f, 1.0f };
+    if (dir && VectorLength(dir) > 0.01f) {
+        VectorCopy(dir, ndir);
+        VectorNormalize(ndir);
+    }
+    anox_gi.WriteByte(svc_temp_entity);
+    anox_gi.WriteByte(te);
+    anox_gi.WritePosition(pos);
+    anox_gi.WriteDir(ndir);
+    anox_gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void anox_send_te_beam(const vec3_t start, const vec3_t end)
+{
+    anox_gi.WriteByte(svc_temp_entity);
+    anox_gi.WriteByte(TE_DEBUGTRAIL);
+    anox_gi.WritePosition(start);
+    anox_gi.WritePosition(end);
+    anox_gi.multicast(start, MULTICAST_PHS, false);
+}
+
+static void anox_damage_monster(anox_edict_t *player, anox_edict_t *enemy, int dmg,
+                                const char *verb, int shell_rf)
 {
     anox_client_t *cl = (anox_client_t *)player->base.client;
     if (!cl || !enemy || enemy->hp <= 0)
@@ -452,6 +500,8 @@ static void anox_damage_monster(anox_edict_t *player, anox_edict_t *enemy, int d
     enemy->hp = max(0, enemy->hp - dmg);
     enemy->hurt_flash = 0.25f;
     enemy->base.s.effects |= EF_COLOR_SHELL;
+    enemy->base.s.renderfx = (renderfx_t)((enemy->base.s.renderfx & ~(RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE)) |
+                                          (shell_rf ? shell_rf : RF_SHELL_RED));
 
     if (anox_level.sound_hit > 0)
         anox_gi.sound(&enemy->base, CHAN_BODY, anox_level.sound_hit, 0.9f, ATTN_NORM, 0.0f);
@@ -462,6 +512,11 @@ static void anox_damage_monster(anox_edict_t *player, anox_edict_t *enemy, int d
                             enemy->display_name, dmg, enemy->hp, enemy->max_hp));
 
     if (enemy->hp <= 0) {
+        /* Stylized non-gory holographic dissolve on enemy defeat */
+        vec3_t fxpos;
+        VectorCopy(enemy->base.s.origin, fxpos);
+        fxpos[2] += 28.0f;
+        anox_send_te_pos(TE_TELEPORT_EFFECT, fxpos);
         cl->combat_ent = 0;
         cl->defeated_count++;
         anox_award_xp_and_loot(player, enemy->xp_reward, enemy->money_reward);
@@ -504,6 +559,7 @@ void Anox_ClientInteract(anox_edict_t *player)
         cl->potions++;
         if (anox_level.sound_pickup > 0)
             anox_gi.sound(&player->base, CHAN_ITEM, anox_level.sound_pickup, 0.9f, ATTN_NONE, 0.0f);
+        anox_send_te_magic(ANOX_TE_SPLASH_CHIME, ent->base.s.origin, NULL);
         Anox_OpenDialogue(cl, ent->display_name,
                           va("Found $%d and a Heal Booster inside %s!",
                              ent->money_reward, ent->display_name),
@@ -562,7 +618,30 @@ void Anox_ClientAttack(anox_edict_t *player)
     int dmg = ldr->atk + ldr->level * 4;
     const char *weapon = (ldr->id == ANOX_CHAR_BOOTS) ? "Pistol Shot" :
                          (ldr->id == ANOX_CHAR_PAL)   ? "Arc Zap" : "Twin Daggers";
-    anox_damage_monster(player, target, dmg, weapon);
+    vec3_t src, dst, to_t;
+    VectorCopy(player->base.s.origin, src);
+    src[2] += 26.0f;
+    VectorCopy(target->base.s.origin, dst);
+    dst[2] += 28.0f;
+    VectorSubtract(src, dst, to_t);
+    VectorNormalize(to_t);
+
+    int shell_rf = RF_SHELL_RED;
+    if (ldr->id == ANOX_CHAR_BOOTS) {
+        anox_gi.WriteByte(svc_muzzleflash);
+        anox_gi.WriteShort(player->base.s.number);
+        anox_gi.WriteByte(MZ_BLASTER);
+        anox_gi.multicast(player->base.s.origin, MULTICAST_PVS, false);
+        anox_send_te_pos_dir(TE_BLASTER, dst, to_t);
+    } else if (ldr->id == ANOX_CHAR_PAL) {
+        anox_send_te_beam(src, dst);
+        anox_send_te_pos_dir(TE_ELECTRIC_SPARKS, dst, to_t);
+        shell_rf = RF_SHELL_BLUE;
+    } else {
+        anox_send_te_pos_dir(TE_SPARKS, dst, to_t);
+        shell_rf = RF_SHELL_GREEN;
+    }
+    anox_damage_monster(player, target, dmg, weapon, shell_rf);
 }
 
 void Anox_ClientCastMysTech(anox_edict_t *player)
@@ -589,6 +668,7 @@ void Anox_ClientCastMysTech(anox_edict_t *player)
             cl->party[i].hp = min(cl->party[i].max_hp, cl->party[i].hp + 50);
         if (anox_level.sound_mystech > 0)
             anox_gi.sound(&player->base, CHAN_ITEM, anox_level.sound_mystech, 0.9f, ATTN_NONE, 0.0f);
+        anox_send_te_magic(ANOX_TE_SPLASH_HEAL, player->base.s.origin, NULL);
         anox_gi.Client_Print(&player->base, PRINT_HIGH, "MysTech Heal Aura restored party HP and raised Shield!\n");
         return;
     }
@@ -614,7 +694,29 @@ void Anox_ClientCastMysTech(anox_edict_t *player)
     int dmg = 34 + m * 10 + ldr->level * 6;
     if (anox_level.sound_mystech > 0)
         anox_gi.sound(&player->base, CHAN_WEAPON, anox_level.sound_mystech, 0.9f, ATTN_NORM, 0.0f);
-    anox_damage_monster(player, target, dmg, anox_mystech_names[m]);
+
+    vec3_t src, dst;
+    VectorCopy(player->base.s.origin, src);
+    src[2] += 26.0f;
+    VectorCopy(target->base.s.origin, dst);
+    dst[2] += 28.0f;
+
+    int shell_rf = RF_SHELL_RED;
+    if (m == 1) {
+        /* Firebolt: incandescent cyberpunk fire blast */
+        anox_send_te_magic(ANOX_TE_SPLASH_FIREBOLT, dst, NULL);
+        shell_rf = RF_SHELL_RED;
+    } else if (m == 2) {
+        /* Cryo Shard: crystalline arcane frost burst */
+        anox_send_te_magic(ANOX_TE_SPLASH_CRYO, dst, NULL);
+        shell_rf = RF_SHELL_BLUE;
+    } else {
+        /* Ion Surge: high-voltage cyan beam + plasma arc */
+        anox_send_te_beam(src, dst);
+        anox_send_te_magic(ANOX_TE_SPLASH_ION, dst, NULL);
+        shell_rf = RF_SHELL_BLUE | RF_SHELL_GREEN;
+    }
+    anox_damage_monster(player, target, dmg, anox_mystech_names[m], shell_rf);
 }
 
 void Anox_ClientUsePotion(anox_edict_t *player)
@@ -633,6 +735,7 @@ void Anox_ClientUsePotion(anox_edict_t *player)
     }
     if (anox_level.sound_pickup > 0)
         anox_gi.sound(&player->base, CHAN_ITEM, anox_level.sound_pickup, 0.9f, ATTN_NONE, 0.0f);
+    anox_send_te_magic(ANOX_TE_SPLASH_HEAL, player->base.s.origin, NULL);
     anox_gi.Client_Print(&player->base, PRINT_HIGH,
                          va("Used Heal Booster! Party fully restored (%d left).\n", cl->potions));
 }

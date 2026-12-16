@@ -19,6 +19,8 @@ version.
 #include "q1/q1_wad.h"
 #include "client/client.h"
 #include "client/enhanced_effects.h"
+#include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/bsp.h"
@@ -1156,13 +1158,17 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
     int type = SZ_ReadByte(msg);
     if (type < 0) return;
 
+    const bool efx_on = R_EnhancedFX_IsEnabled();
     vec3_t pos;
     switch (type) {
     case QW_TE_WIZSPIKE:
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 20, 30);
+        if (efx_on)
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(115, 235, 72), 28, 0);
+        else
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 20, 30);
         if (q1_cl.sfx_wizhit) S_StartSound(pos, 0, 0, q1_cl.sfx_wizhit, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1170,7 +1176,10 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 226, 20);
+        if (efx_on)
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLASTER, CL_FX_PACK_RGB(255, 165, 45), 24, 0);
+        else
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 226, 20);
         if (q1_cl.sfx_knighthit) S_StartSound(pos, 0, 0, q1_cl.sfx_knighthit, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1179,7 +1188,12 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == QW_TE_SUPERSPIKE) ? 20 : 10);
+        if (efx_on) {
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, 0, (type == QW_TE_SUPERSPIKE) ? 20 : 10, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == QW_TE_SUPERSPIKE) ? 20 : 10);
+        }
         if (q1_cl.sfx_tink1) {
             qhandle_t sfx = (rand() % 5) ? q1_cl.sfx_tink1 : q1_cl.sfx_ric1;
             if (sfx) S_StartSound(pos, 0, 0, sfx, 1.0f, 1.0f, 0.0f);
@@ -1193,7 +1207,12 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
         if (cnt > 0) {
-            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20 * min(cnt, 16));
+            if (efx_on) {
+                CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_GUNSHOT, 0, 20 * min(cnt, 16), 0);
+                CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+            } else {
+                Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20 * min(cnt, 16));
+            }
         }
         break;
     }
@@ -1204,9 +1223,8 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
         if (cnt > 0) {
-            if (R_EnhancedFX_IsEnabled()) {
-                vec3_t up = { 0.0f, 0.0f, 1.0f };
-                CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 20 * min(cnt, 16), 0);
+            if (efx_on) {
+                CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLOOD, 73, 20 * min(cnt, 16), 0);
             } else {
                 Q1_CL_RunParticleEffect(pos, vec3_origin, 73, 20 * min(cnt, 16));
             }
@@ -1218,9 +1236,10 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        if (R_EnhancedFX_IsEnabled()) {
-            vec3_t up = { 0.0f, 0.0f, 1.0f };
-            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 50, 0);
+        if (efx_on) {
+            /* Preserve QuakeWorld's signature electric yellow-cyan Shaft blood fusion */
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(255, 225, 110), 26, 2);
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLOOD, 73, 30, 0);
         } else {
             Q1_CL_RunParticleEffect(pos, vec3_origin, 225, 50);
         }
@@ -1230,23 +1249,26 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        if (R_EnhancedFX_IsEnabled()) {
+        if (efx_on) {
+            static const float eglow[3] = { 1.0f, 0.45f, 0.12f };
             CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, eglow);
         } else {
             Q1_CL_ParticleExplosion(pos);
         }
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
-            VectorCopy(pos, dl->origin);
+            Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
             dl->radius = 350.0f;
             dl->die = q1_cl.time + 0.5;
             dl->decay = 300.0f;
             VectorSet(dl->color, 1.0f, 0.7f, 0.35f);
         }
+        IN_Gamepad_HapticExplosion(Distance(pos, q1_cl.refdef_vieworg), 700.0f, 0.95f);
         if (q1_cl.sfx_r_exp3) {
             S_StartSound(pos, 0, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         }
-        if (!R_EnhancedFX_IsEnabled()) {
+        if (!efx_on) {
             QW_CL_SpawnExplosion(pos);
         }
         break;
@@ -1256,7 +1278,12 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_BlobExplosion(pos);
+        if (efx_on) {
+            static const float tar_rgb[3] = { 0.65f, 0.22f, 0.95f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.0f, tar_rgb);
+        } else {
+            Q1_CL_BlobExplosion(pos);
+        }
         if (q1_cl.sfx_r_exp3) {
             S_StartSound(pos, 0, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         }
@@ -1276,14 +1303,20 @@ static void QW_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_LavaSplash(pos);
+        if (efx_on)
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_LAVASPLASH, 0, 64, 1.0f, 0.0f);
+        else
+            Q1_CL_LavaSplash(pos);
         break;
 
     case QW_TE_TELEPORT:
         pos[0] = Q1_MSG_ReadCoord(msg, 0u);
         pos[1] = Q1_MSG_ReadCoord(msg, 0u);
         pos[2] = Q1_MSG_ReadCoord(msg, 0u);
-        Q1_CL_TeleportSplash(pos);
+        if (efx_on)
+            CL_EnhancedFX_SpawnTeleporter(pos, CL_FX_TELEPORT_PLAYER);
+        else
+            Q1_CL_TeleportSplash(pos);
         break;
 
     default:
@@ -1828,6 +1861,20 @@ static void QW_CL_ParseServerMessage(sizebuf_t *msg)
                 dl->minlight = 32.0f;
                 dl->die = q1_cl.time + 0.1;
                 VectorSet(dl->color, 1.0f, 0.85f, 0.5f);
+                if (R_EnhancedFX_IsEnabled()) {
+                    const bool is_local = (ent == q1_cl.viewentity);
+                    vec3_t vf, vr, vu, vp;
+                    AngleVectors(is_local ? q1_cl.refdef_viewangles : q1_cl.entities[ent].angles, vf, vr, vu);
+                    if (is_local) {
+                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
+                        VectorMA(vp, -5.5f, vu, vp);
+                        CL_EnhancedFX_SpawnMuzzleFlash(ent, 0, vp, vf, CL_FX_MUZZLE_BULLET, dl->color, 0.85f,
+                                                       CL_FX_MUZZLE_FIRST_PERSON);
+                    } else {
+                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+                        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent, dl->origin, vf, lo, CL_FX_MUZZLE_BULLET, dl->color, 0.85f);
+                    }
+                }
             }
             break;
         }
@@ -2182,8 +2229,14 @@ void QW_CL_SyncRenderEntities(void)
         ent->msgtime = q1_cl.mtime[0];
 
         if (had_prev && st->modelindex > 1 && st->modelindex < QW_MAX_MODELS) {
-            int mf = Q1_ModelMeta_Flags(q1_cl.model_names[st->modelindex]);
+            const char *mname = q1_cl.model_names[st->modelindex];
+            int mf = Q1_ModelMeta_Flags(mname);
             const bool efx_on = R_EnhancedFX_IsEnabled();
+            if (efx_on) {
+                CL_EnhancedFX_TrackEntityMuzzleFlashes(st->number, ent->origin, ent->angles, 1.0f, NULL);
+                CL_LiquidSplash_TrackEntity(st->number, (uint32_t)st->effects, 0u, mname,
+                                            ent->origin, qw_cl.validsequence, (float)q1_cl.time);
+            }
             if (mf & Q1_MF_ROCKET) {
                 if (efx_on) {
                     CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_ROCKET, 0, 1.0f, NULL);
@@ -2203,15 +2256,42 @@ void QW_CL_SyncRenderEntities(void)
                     CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GRENADE, 0, 1.0f, NULL);
                 else
                     Q1_CL_RocketTrail(old_org, ent->origin, 1);
-            } else if (mf & Q1_MF_GIB) {
-                if (efx_on && R_EnhancedFX_GoreEnabled()) {
-                    CL_EnhancedFX_NoteGibEvent(st->number, ent->origin, false);
-                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+            } else if (mf & (Q1_MF_GIB | Q1_MF_ZOMGIB)) {
+                if (efx_on) {
+                    if (R_EnhancedFX_GoreEnabled()) {
+                        CL_EnhancedFX_NoteGibEvent(st->number, ent->origin, false);
+                        CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GIB, 0,
+                                                        (mf & Q1_MF_ZOMGIB) ? 0.7f : 1.0f, NULL);
+                    }
                 } else {
-                    Q1_CL_RocketTrail(old_org, ent->origin, 2);
+                    Q1_CL_RocketTrail(old_org, ent->origin, (mf & Q1_MF_ZOMGIB) ? 4 : 2);
+                }
+            } else if (mf & Q1_MF_TRACER) {
+                if (efx_on) {
+                    static const float wiz_rgb[3] = { 0.45f, 0.95f, 0.28f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC, 52, 1.0f, wiz_rgb);
+                } else {
+                    Q1_CL_RocketTrail(old_org, ent->origin, 3);
+                }
+            } else if (mf & Q1_MF_TRACER2) {
+                if (efx_on) {
+                    static const float hk_rgb[3] = { 1.0f, 0.58f, 0.14f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_FIREBALL, 232, 0.85f, hk_rgb);
+                } else {
+                    Q1_CL_RocketTrail(old_org, ent->origin, 5);
+                }
+            } else if (mf & Q1_MF_TRACER3) {
+                if (efx_on) {
+                    static const float vore_rgb[3] = { 0.72f, 0.28f, 1.0f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC, 140, 1.0f, vore_rgb);
+                } else {
+                    Q1_CL_RocketTrail(old_org, ent->origin, 6);
                 }
             }
         }
+    }
+    if (R_EnhancedFX_IsEnabled()) {
+        CL_LiquidSplash_FinishFrame(qw_cl.validsequence, (float)q1_cl.time);
     }
 
     /* 3. Sync packed nails into slots 512..543 */

@@ -132,3 +132,9 @@ int DK_FindWeaponForEpisodeSlot(int episode, int slot);
 
 /* Entry point for fnTech2's built-in clean-room Daikatana server runtime. */
 game_export_t *DK_GetGameAPI(game_import_t *import);
+
+/* Engine-internal TE_SPLASH magic color for Daikatana weather & episode ambience */
+#define DK_TE_SPLASH_MAGIC      0xFB
+#define DK_TE_SPLASH_RAIN       1
+#define DK_TE_SPLASH_SNOW       2
+#define DK_TE_SPLASH_COMPLEX    3

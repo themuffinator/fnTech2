@@ -34,8 +34,21 @@ typedef enum {
     CL_FX_EXPLO_BFG,
     CL_FX_EXPLO_TRACKER,
     CL_FX_EXPLO_PLAIN,
-    CL_FX_EXPLO_CUSTOM_RGB, /* Q1 TE_EXPLOSIONRGB / Hexen II / Heretic II / licensees */
+    CL_FX_EXPLO_CUSTOM_RGB,    /* Q1 TE_EXPLOSIONRGB / Hexen II / Heretic II / licensees */
+    CL_FX_EXPLO_PLASMA,        /* Phalanx / sci-fi incandescent plasma detonation */
+    CL_FX_EXPLO_NUKE,          /* Rogue TE_NUKEBLAST / SiN nuke thermonuclear plasma dome */
+    CL_FX_EXPLO_WIDOW,         /* Rogue TE_WIDOWSPLASH multi-spectral teleport burst */
+    CL_FX_EXPLO_ARCANE_ICE,    /* Hexen II / Anachronox Cryo / Daikatana Kineticore frost burst */
+    CL_FX_EXPLO_ACID,          /* Hexen II / Heretic II / Daikatana Venomous / SiN mutagen */
+    CL_FX_EXPLO_TACTICAL_DUST, /* D-Day artillery/mortar & SoF military dusty shrapnel blast */
+    CL_FX_EXPLO_FLASHBANG,     /* SoF Flashpak / UFO:AI blinding magnesium flash */
+    CL_FX_EXPLO_PAINT_GRENADE, /* Paintball 2 non-lethal pressurized paint cloud + decals */
 } cl_fx_explosion_style_t;
+
+/* Pack an explicit 24-bit RGB color (high byte 0xFF -> negative int32_t) for palette-or-RGB args */
+#define CL_FX_PACK_RGB(r, g, b) \
+    ((int32_t)(0xFF000000u | (((uint32_t)(b) & 0xFFu) << 16u) | \
+               (((uint32_t)(g) & 0xFFu) << 8u) | ((uint32_t)(r) & 0xFFu)))
 
 typedef enum {
     CL_FX_IMPACT_GUNSHOT = 0,
@@ -110,6 +123,13 @@ typedef enum {
     CL_FX_SPECIAL_MONSTER_PLASMA,
     CL_FX_SPECIAL_LAVASPLASH,
     CL_FX_SPECIAL_DEBUG_TRAIL,
+    CL_FX_SPECIAL_HEATBEAM_SPARKS,
+    CL_FX_SPECIAL_FLAME_STREAM,
+    CL_FX_SPECIAL_ARCANE_RING,
+    CL_FX_SPECIAL_GRAVITY_WELL,
+    CL_FX_SPECIAL_MATERIAL_CHUNKS,
+    CL_FX_SPECIAL_WEATHER_DROP,
+    CL_FX_SPECIAL_ENERGY_BEAM,
 } cl_fx_special_kind_t;
 
 typedef enum {
@@ -137,6 +157,10 @@ typedef enum {
     CL_FX_MUZZLE_FLECHETTE,
     CL_FX_MUZZLE_RIPPER,
     CL_FX_MUZZLE_PHALANX,
+    CL_FX_MUZZLE_CO2_PUFF,   /* Paintball 2 non-lethal compressed CO2 gas puff */
+    CL_FX_MUZZLE_SILENCED,   /* AQtion / Kingpin / SoF / Q2 muffled silenced puff */
+    CL_FX_MUZZLE_FLAME,      /* Kingpin / HW Dwarf / SoF / D-Day / SiN flamethrower jet */
+    CL_FX_MUZZLE_MAGIC,      /* Hexen II / Heretic II / Daikatana / Anachronox spell cast */
 } cl_fx_muzzle_style_t;
 
 #define CL_FX_MUZZLE_THIRD_PERSON 0x1
@@ -252,6 +276,10 @@ void CL_EnhancedFX_UpdateLightningBeam(int key, const float start[3],
 void CL_EnhancedFX_UpdateColoredLightningBeam(int key, const float start[3],
                                               const float end[3],
                                               const float rgb[3]);
+void CL_EnhancedFX_UpdateEnergyBeam(int key, const float start[3],
+                                    const float end[3],
+                                    const float rgb[3],
+                                    float half_width, bool distortion);
 void CL_EnhancedFX_SpawnBoxShell(const float origin[3], const float mins[3],
                                  const float maxs[3], const float angles[3],
                                  cl_fx_special_kind_t kind);

@@ -21,7 +21,11 @@ version.
 #include "q1/q1_server.h"
 #include "q1/q1_wad.h"
 #include "client/client.h"
+#include "client/enhanced_effects.h"
+#include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "client/sound/sound.h"
+#include "renderer/material.h"
 #include "common/bsp.h"
 #include "common/cmd.h"
 #include "common/common.h"
@@ -1274,6 +1278,7 @@ static void HW_CL_ParseSound(sizebuf_t *msg)
 static void HW_CL_ParseTempEntity(sizebuf_t *msg)
 {
     int type = SZ_ReadByte(msg);
+    const bool efx_on = R_EnhancedFX_IsEnabled();
     vec3_t pos, pos2;
     switch (type) {
     case HW_TE_SPIKE:
@@ -1307,10 +1312,87 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
     case HW_TE_CATAPULT_EXPLODE:
     case HW_TE_PURIFY1_HIT:
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
-        if (type == HW_TE_EXPLOSION || type == HW_TE_SWORD_EXPLOSION || type == HW_TE_BARREL_EXPLODE) {
-            Q1_CL_ParticleExplosion(pos);
-        } else {
-            Q1_CL_RunParticleEffect(pos, vec3_origin, 73, 18);
+        if (!efx_on) {
+            if (type == HW_TE_EXPLOSION || type == HW_TE_SWORD_EXPLOSION || type == HW_TE_BARREL_EXPLODE ||
+                type == HW_TE_CATAPULT_EXPLODE || type == HW_TE_BIGGRENADE) {
+                Q1_CL_ParticleExplosion(pos);
+            } else {
+                Q1_CL_RunParticleEffect(pos, vec3_origin, 73, 18);
+            }
+            break;
+        }
+        switch (type) {
+        case HW_TE_EXPLOSION:
+        case HW_TE_SWORD_EXPLOSION:
+        case HW_TE_BARREL_EXPLODE:
+        case HW_TE_FIREWALL_IMPACT:
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            break;
+        case HW_TE_BIGGRENADE:
+        case HW_TE_CATAPULT_EXPLODE:
+        case HW_TE_METEORHIT:
+        case HW_TE_METEOR_CRUSH:
+        case HW_TE_TIME_BOMB:
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_BIG, 1.35f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_BIG_EXPLOSION, NULL);
+            IN_Gamepad_HapticExplosion(Distance(pos, q1_cl.refdef_vieworg), 850.0f, 1.0f);
+            break;
+        case HW_TE_ICEHIT:
+        case HW_TE_ICESTORM: {
+            static const float ice_rgb[3] = { 0.48f, 0.88f, 1.0f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ARCANE_ICE,
+                                         (type == HW_TE_ICESTORM) ? 1.15f : 0.72f, ice_rgb);
+            break;
+        }
+        case HW_TE_PURIFY1_EFFECT:
+        case HW_TE_PURIFY1_HIT:
+        case HW_TE_PURIFY2_EXPLODE:
+        case HW_TE_HWMISSILEFLASH: {
+            static const float holy_rgb[3] = { 1.0f, 0.88f, 0.38f };
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_ARCANE_RING,
+                                       CL_FX_PACK_RGB(255, 225, 95), 24, 1.0f, 0.0f);
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB,
+                                         (type == HW_TE_PURIFY2_EXPLODE) ? 1.15f : 0.75f, holy_rgb);
+            break;
+        }
+        case HW_TE_HWRAVENDIE:
+        case HW_TE_HWRAVENEXPLODE:
+        case HW_TE_TAREXPLOSION: {
+            static const float raven_rgb[3] = { 0.62f, 0.25f, 0.92f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 0.95f, raven_rgb);
+            break;
+        }
+        case HW_TE_LAVASPLASH:
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_LAVASPLASH, 0, 56, 1.0f, 0.0f);
+            break;
+        case HW_TE_TELEPORT:
+        case HW_TE_HWTELEPORT:
+        case HW_TE_TELEPORT_LINGER:
+            CL_EnhancedFX_SpawnTeleporter(pos, CL_FX_TELEPORT_PLAYER);
+            break;
+        case HW_TE_LIGHTNINGBLOOD:
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(160, 225, 255), 24, 2);
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLOOD, 73, 28, 0);
+            break;
+        case HW_TE_PLAYER_DEATH:
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLOOD, 73, 48, 1);
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_ARCANE_RING,
+                                       CL_FX_PACK_RGB(205, 55, 55), 20, 0.9f, 0.0f);
+            break;
+        case HW_TE_AXE_BOUNCE:
+        case HW_TE_AXE_EXPLODE:
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(255, 195, 85),
+                                      (type == HW_TE_AXE_EXPLODE) ? 32 : 16, 0);
+            if (type == HW_TE_AXE_EXPLODE)
+                CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_GRENADE, 0.85f, NULL);
+            break;
+        default: /* SPIKE, SUPERSPIKE, WIZSPIKE, KNIGHTSPIKE */
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS,
+                                      (type == HW_TE_WIZSPIKE) ? CL_FX_PACK_RGB(115, 235, 72) : CL_FX_PACK_RGB(255, 195, 85),
+                                      20, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+            break;
         }
         break;
 
@@ -1318,7 +1400,16 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
     case HW_TE_BLOOD: {
         int cnt = SZ_ReadByte(msg);
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, (type == HW_TE_BLOOD) ? 73 : 0, cnt * 8);
+        if (efx_on) {
+            if (type == HW_TE_BLOOD)
+                CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLOOD, 73, max(cnt * 8, 8), 0);
+            else {
+                CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_GUNSHOT, 0, max(cnt * 8, 8), 0);
+                CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+            }
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, (type == HW_TE_BLOOD) ? 73 : 0, cnt * 8);
+        }
         break;
     }
 
@@ -1327,12 +1418,31 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
     case HW_TE_LIGHTNING3:
     case HW_TE_LINE_EXPLOSION:
     case HW_TE_SUNSTAFF_CHEAT:
-    case HW_TE_SUNSTAFF_POWER:
-        if (type <= HW_TE_LIGHTNING3) (void)SZ_ReadShort(msg);
+    case HW_TE_SUNSTAFF_POWER: {
+        int ent = (type <= HW_TE_LIGHTNING3) ? SZ_ReadShort(msg) : 0;
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
-        Q1_CL_RunParticleEffect(pos2, vec3_origin, 225, 12);
+        if (efx_on) {
+            int key = 3000 + (ent & 255) + type;
+            if (type == HW_TE_SUNSTAFF_CHEAT || type == HW_TE_SUNSTAFF_POWER) {
+                static const float sun_rgb[3] = { 1.0f, 0.85f, 0.25f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, sun_rgb, 6.5f, 1.0f);
+                CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_PLASMA, 0.65f, sun_rgb);
+            } else if (type == HW_TE_LINE_EXPLOSION) {
+                vec3_t mid;
+                VectorAvg(pos, pos2, mid);
+                CL_EnhancedFX_SpawnExplosion(mid, CL_FX_EXPLO_ROCKET, 0.9f, NULL);
+                CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_ROCKET, 0.8f, NULL);
+            } else {
+                static const float lrgb[3] = { 0.55f, 0.86f, 1.0f };
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, pos, pos2, lrgb);
+                CL_EnhancedFX_SpawnImpact(pos2, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(150, 225, 255), 10, 2);
+            }
+        } else {
+            Q1_CL_RunParticleEffect(pos2, vec3_origin, 225, 12);
+        }
         break;
+    }
 
     case HW_TE_STREAM_CHAIN:
     case HW_TE_STREAM_SUNSTAFF1:
@@ -1342,14 +1452,47 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
     case HW_TE_STREAM_COLORBEAM:
     case HW_TE_STREAM_ICECHUNKS:
     case HW_TE_STREAM_GAZE:
-    case HW_TE_STREAM_FAMINE:
-        (void)SZ_ReadShort(msg); /* ent */
-        (void)SZ_ReadByte(msg);  /* tag + flags */
+    case HW_TE_STREAM_FAMINE: {
+        int ent = SZ_ReadShort(msg); /* ent */
+        int tag_flags = SZ_ReadByte(msg);  /* tag + flags */
         (void)SZ_ReadByte(msg);  /* duration */
+        int beam_skin = (type == HW_TE_STREAM_COLORBEAM) ? SZ_ReadByte(msg) : 0;
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
-        Q1_CL_RunParticleEffect(pos2, vec3_origin, 144, 10);
+        if (efx_on) {
+            int key = 3200 + ((ent & 0xff) * 8) + (tag_flags & 7);
+            if (type == HW_TE_STREAM_LIGHTNING || type == HW_TE_STREAM_LIGHTNING_SMALL) {
+                static const float lrgb[3] = { 0.55f, 0.85f, 1.0f };
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, pos, pos2, lrgb);
+            } else if (type == HW_TE_STREAM_SUNSTAFF1 || type == HW_TE_STREAM_SUNSTAFF2) {
+                static const float sun_rgb[3] = { 1.0f, 0.84f, 0.25f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, sun_rgb,
+                                               (type == HW_TE_STREAM_SUNSTAFF2) ? 7.5f : 5.0f, 1.0f);
+            } else if (type == HW_TE_STREAM_ICECHUNKS) {
+                static const float ice_rgb[3] = { 0.45f, 0.86f, 1.0f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_ARCANE_ICE, 0.45f, ice_rgb);
+            } else if (type == HW_TE_STREAM_COLORBEAM) {
+                static const float cbeam_pal[5][3] = {
+                    { 0.95f, 0.25f, 0.25f }, { 0.25f, 0.55f, 1.0f },
+                    { 0.25f, 0.95f, 0.35f }, { 0.95f, 0.85f, 0.20f },
+                    { 0.82f, 0.35f, 0.98f }
+                };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, cbeam_pal[(unsigned)beam_skin % 5u], 5.0f, 1.0f);
+            } else if (type == HW_TE_STREAM_CHAIN) {
+                static const float chain_rgb[3] = { 0.78f, 0.82f, 0.88f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, chain_rgb, 3.8f, 0.85f);
+            } else {
+                static const float gaze_rgb[3] = { 0.96f, 0.20f, 0.32f };
+                static const float fam_rgb[3]  = { 0.38f, 0.95f, 0.26f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2,
+                                               (type == HW_TE_STREAM_FAMINE) ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+            }
+        } else {
+            Q1_CL_RunParticleEffect(pos2, vec3_origin, 144, 10);
+        }
         break;
+    }
 
     default:
         /* Drain unknown/extended HW_TE_* gracefully without tearing down connection */
@@ -1780,6 +1923,21 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
                     dl->die = q1_cl.time + 0.1;
                     VectorSet(dl->color, 1.0f, 0.8f, 0.4f);
                 }
+                if (R_EnhancedFX_IsEnabled()) {
+                    const bool is_local = (ent == q1_cl.viewentity);
+                    vec3_t vf, vr, vu, vp;
+                    AngleVectors(is_local ? q1_cl.refdef_viewangles : ps->viewangles, vf, vr, vu);
+                    static const float mtint[3] = { 0.85f, 0.72f, 1.0f };
+                    if (is_local) {
+                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
+                        VectorMA(vp, -5.0f, vu, vp);
+                        CL_EnhancedFX_SpawnMuzzleFlash(ent, 0, vp, vf, CL_FX_MUZZLE_MAGIC, mtint, 0.90f,
+                                                       CL_FX_MUZZLE_FIRST_PERSON);
+                    } else {
+                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+                        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent, ps->origin, vf, lo, CL_FX_MUZZLE_MAGIC, mtint, 0.90f);
+                    }
+                }
             }
             break;
         }
@@ -1938,9 +2096,20 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             vec3_t org;
             for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, 0);
             int color = SZ_ReadShort(msg);
-            (void)SZ_ReadShort(msg);
+            int radius = SZ_ReadShort(msg);
             int count = SZ_ReadShort(msg);
-            Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, count);
+            if (R_EnhancedFX_IsEnabled()) {
+                const uint32_t rgba = Q1_Palette_RGBA_Opaque()[color & 0xff];
+                float rgb[3] = {
+                    (float)(rgba & 0xffu) / 255.0f,
+                    (float)((rgba >> 8) & 0xffu) / 255.0f,
+                    (float)((rgba >> 16) & 0xffu) / 255.0f
+                };
+                float sc = Q_clipf(radius > 0 ? ((float)radius / 48.0f) : 0.9f, 0.45f, 1.6f);
+                CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_CUSTOM_RGB, sc, rgb);
+            } else {
+                Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, count);
+            }
             break;
         }
 
@@ -1950,7 +2119,10 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             for (int i = 0; i < 3; i++) dir[i] = (float)Q1_MSG_ReadChar(msg) * 0.0625f;
             int cnt = SZ_ReadByte(msg);
             int col = SZ_ReadByte(msg);
-            Q1_CL_RunParticleEffect(org, dir, col, cnt);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(org, dir, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
+            else
+                Q1_CL_RunParticleEffect(org, dir, col, cnt);
             break;
         }
 
@@ -1961,7 +2133,10 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             int col = SZ_ReadShort(msg);
             int cnt = SZ_ReadByte(msg);
             (void)SZ_ReadByte(msg);
-            Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, cnt);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
+            else
+                Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, cnt);
             break;
         }
 
@@ -1972,7 +2147,10 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             int col = SZ_ReadByte(msg);
             (void)SZ_ReadByte(msg);
             int cnt = SZ_ReadByte(msg);
-            Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
+            else
+                Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
             break;
         }
 
@@ -1983,19 +2161,31 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             int col = SZ_ReadByte(msg);
             (void)SZ_ReadByte(msg);
             int cnt = SZ_ReadByte(msg);
-            Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
+            else
+                Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
             break;
         }
 
         case HW_SVC_RAINEFFECT: {
-            vec3_t org;
+            vec3_t org, e_size;
             for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, 0);
-            for (int i = 0; i < 3; i++) (void)Q1_MSG_ReadCoord(msg, 0);
+            for (int i = 0; i < 3; i++) e_size[i] = Q1_MSG_ReadCoord(msg, 0);
             (void)Q1_MSG_ReadAngle(msg, 0);
             (void)Q1_MSG_ReadAngle(msg, 0);
             int col = SZ_ReadShort(msg);
             int cnt = SZ_ReadShort(msg);
-            Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, min(cnt, 32));
+            R_Material_NotifyRainActivity((float)q1_cl.time);
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t drop_dir = { 0.0f, 0.0f, -240.0f };
+                vec3_t mid;
+                VectorMA(org, 0.5f, e_size, mid);
+                CL_EnhancedFX_SpawnSpecial(mid, drop_dir, CL_FX_SPECIAL_WEATHER_DROP,
+                                           CL_FX_PACK_RGB(175, 200, 225), Q_clip(cnt, 4, 32), 1.0f, 0.0f);
+            } else {
+                Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, min(cnt, 32));
+            }
             break;
         }
 
@@ -2232,12 +2422,17 @@ void HW_CL_SyncRenderEntities(void)
     }
 
     /* 2. Sync packet entities (slots 33..511) */
+    const bool efx_on = R_EnhancedFX_IsEnabled();
     const hw_packet_entities_t *pe_list = &frame->packet_entities;
     for (int i = 0; i < pe_list->num_entities; i++) {
         const hw_entity_state_t *st = &pe_list->entities[i];
         if (st->number <= HW_MAX_CLIENTS || st->number >= HW_MAX_WIRE_EDICTS) continue;
         q1_cl_entity_t *ent = Q1_CL_EnsureEntity(st->number);
         if (!ent) continue;
+
+        vec3_t old_org;
+        VectorCopy(ent->origin, old_org);
+        bool had_prev = (ent->msgtime == q1_cl.mtime[1]);
 
         VectorCopy(st->origin, ent->origin);
         VectorCopy(st->angles, ent->angles);
@@ -2255,6 +2450,37 @@ void HW_CL_SyncRenderEntities(void)
         ent->drawflags = st->drawflags;
         ent->abslight  = st->abslight;
         ent->msgtime   = q1_cl.mtime[0];
+
+        if (efx_on && st->modelindex > 1 && st->modelindex < HW_MAX_MODELS) {
+            const char *mname = q1_cl.model_names[st->modelindex];
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(st->number, ent->origin, ent->angles,
+                                                   ent->scale ? ((float)ent->scale / 16.0f) : 1.0f, NULL);
+            CL_LiquidSplash_TrackEntity(st->number, (uint32_t)st->effects, 0u, mname,
+                                        ent->origin, hw_cl.validsequence, (float)q1_cl.time);
+            if (had_prev && VectorDistance(old_org, ent->origin) > 1.0f && VectorDistance(old_org, ent->origin) < 256.0f) {
+                uint32_t mf = (uint32_t)Q1_ModelMeta_Flags(mname);
+                if (mf & H2_MF_FIREBALL) {
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_FIREBALL, 0, 1.0f, NULL);
+                    CL_EnhancedFX_UpdateEntityEmitter(st->number, ent->origin, CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                } else if (mf & H2_MF_ICE) {
+                    static const float ice_rgb[3] = { 0.45f, 0.86f, 1.0f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC,
+                                                    CL_FX_PACK_RGB(115, 220, 255), 1.0f, ice_rgb);
+                } else if (mf & (H2_MF_ACIDBALL | H2_MF_SPIT)) {
+                    static const float acid_rgb[3] = { 0.28f, 0.96f, 0.24f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC,
+                                                    CL_FX_PACK_RGB(70, 245, 60), 0.9f, acid_rgb);
+                } else if (mf & (H2_MF_VORP_MISSILE | H2_MF_MAGICMISSILE | H2_MF_SPELL)) {
+                    static const float arcane_rgb[3] = { 0.42f, 0.65f, 1.0f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC,
+                                                    CL_FX_PACK_RGB(110, 165, 255), 1.0f, arcane_rgb);
+                } else if (mf & (H2_MF_SET_STAFF | H2_MF_SCARAB)) {
+                    static const float gold_rgb[3] = { 1.0f, 0.78f, 0.24f };
+                    CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_MAGIC,
+                                                    CL_FX_PACK_RGB(255, 200, 60), 0.95f, gold_rgb);
+                }
+            }
+        }
     }
 
     /* 3. Sync packed missiles / ravens into transient entity slots 512.. */
@@ -2266,12 +2492,26 @@ void HW_CL_SyncRenderEntities(void)
         if (midx <= 0) continue;
         q1_cl_entity_t *ent = Q1_CL_EnsureEntity(HW_MAX_WIRE_EDICTS + i);
         if (!ent) continue;
+        vec3_t prev_m;
+        VectorCopy(ent->origin, prev_m);
+        bool had_m = (ent->msgtime == q1_cl.mtime[1]);
         VectorCopy(m->origin, ent->origin);
         VectorCopy(m->angles, ent->angles);
         ent->modelindex = midx;
         ent->frame = m->frame;
         ent->scale = HW_ScaleToQ1((m->type == 1) ? 10 : 100);
         ent->msgtime = q1_cl.mtime[0];
+        if (efx_on && had_m && VectorDistance(prev_m, ent->origin) > 1.0f && VectorDistance(prev_m, ent->origin) < 192.0f) {
+            static const float ice_rgb[3]    = { 0.48f, 0.88f, 1.0f };
+            static const float magic_rgb[3]  = { 0.42f, 0.65f, 1.0f };
+            static const float raven_rgb[3]  = { 0.65f, 0.30f, 0.92f };
+            const float *tcol = (m->type == 1) ? ice_rgb : (m->type == 2 ? magic_rgb : raven_rgb);
+            CL_EnhancedFX_UpdateEntityTrail(HW_MAX_WIRE_EDICTS + i, prev_m, ent->origin,
+                                            CL_FX_TRAIL_MAGIC, 0, 0.85f, tcol);
+        }
+    }
+    if (efx_on) {
+        CL_LiquidSplash_FinishFrame(hw_cl.validsequence, (float)q1_cl.time);
     }
 }
 

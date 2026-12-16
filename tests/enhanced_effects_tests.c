@@ -77,6 +77,17 @@ static cvar_t stub_cvars[128];
 static int    stub_cvar_count;
 static int    stub_ripple_count;
 static int    stub_sound_count;
+static bool   stub_is_paintball2;
+static bool   stub_is_anachronox;
+static bool   stub_is_hexen2_or_hw;
+static bool   stub_is_sof;
+static bool   stub_uses_q1_runtime;
+
+bool Com_GameIsPaintball2(void) { return stub_is_paintball2; }
+bool Com_GameIsAnachronox(void) { return stub_is_anachronox; }
+bool Com_GameIsHexen2Family(void) { return stub_is_hexen2_or_hw; }
+bool Com_GameIsSoF(void)        { return stub_is_sof; }
+bool Com_GameUsesQ1Runtime(void){ return stub_uses_q1_runtime; }
 
 uint64_t Sys_Microseconds(void)
 {
@@ -597,7 +608,7 @@ static int test_simulation_engine(void)
 
     CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
     CL_EnhancedFX_SpawnRailTrail(rstart, rend, false, NULL);
-    CL_EnhancedFX_SpawnMuzzleFlash(1, 1, rstart, vf, CL_FX_MUZZLE_ROCKET, tint, 1.0f,
+    CL_EnhancedFX_SpawnMuzzleFlash(1, 0, rstart, vf, CL_FX_MUZZLE_ROCKET, tint, 1.0f,
                                    CL_FX_MUZZLE_FIRST_PERSON);
     CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, 40, 0);
 
@@ -618,6 +629,19 @@ static int test_simulation_engine(void)
     R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &main_batch);
     CHECK(main_batch.fx_count > 10u);
     CHECK(main_batch.distort_count > 0u);
+
+    /* Main view (view_index == 0) MUST include first-person viewmodel flashes (owner_view == 0) */
+    bool found_fp_muzzle_in_main = false;
+    for (uint32_t i = 0; i < main_batch.fx_count; i++) {
+        uint32_t bits = 0;
+        memcpy(&bits, &main_batch.fx_instances[i].meta[3], sizeof(bits));
+        uint32_t flags = ((bits >> 20u) & 0xFFFu) | (((bits >> 18u) & 0x3u) << 12u);
+        if (flags & R_FX_FLAG_VIEW_MODEL) {
+            found_fp_muzzle_in_main = true;
+            break;
+        }
+    }
+    CHECK(found_fp_muzzle_in_main);
 
     /* Mirror subviews must suppress first-person viewmodel flashes while keeping world FX */
     R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 1, true, &mirror_batch);
@@ -641,6 +665,190 @@ static int test_simulation_engine(void)
     return 0;
 }
 
+/* -------------------------------------------------------------------------
+ * 6. All-Games Enhanced FX Contracts (Multi-Barrel, Paint/Zero-Gore, Styles,
+ *    6-Axis Decal Probe, Energy Beam, and Liquid PointContents Hook)
+ * ------------------------------------------------------------------------- */
+static uint32_t stub_custom_contents_calls;
+static uint32_t stub_custom_contents(const float pos[3])
+{
+    stub_custom_contents_calls++;
+    return (pos && pos[2] < 10.0f) ? CONTENTS_LAVA : 0u;
+}
+
+static int test_all_games_effects_contracts(void)
+{
+    R_Decals_Init();
+    R_EnhancedFX_Init();
+    CL_EnhancedFX_Init();
+
+    cvar_t *qvar = Cvar_FindVar("r_effects_quality");
+    cvar_t *gore = Cvar_FindVar("r_effects_gore");
+    CHECK(qvar != NULL && gore != NULL);
+    Cvar_SetByVar(qvar, "3", FROM_CONSOLE);
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+
+    /* 1. Multi-barrel entity muzzle flashes with negative-tint sanitization */
+    CL_EnhancedFX_Clear();
+    float ent_pos[3] = { 100.0f, 0.0f, 32.0f };
+    float ent_ang[3] = { 0.0f, 0.0f, 0.0f };
+    float fwd[3]     = { 1.0f, 0.0f, 0.0f };
+    float ofs_l[3]   = { 24.0f, -14.0f, 12.0f };
+    float ofs_r[3]   = { 24.0f,  14.0f, 12.0f };
+    float neg_tint[3]= { -1.0f, -1.0f, -1.0f };
+    CL_EnhancedFX_SpawnEntityMuzzleFlash(42, ent_pos, fwd, ofs_l, CL_FX_MUZZLE_DISRUPTOR, neg_tint, 1.0f);
+    CL_EnhancedFX_SpawnEntityMuzzleFlash(42, ent_pos, fwd, ofs_r, CL_FX_MUZZLE_DISRUPTOR, neg_tint, 1.0f);
+    float last_m[3] = { 0.0f, 0.0f, 0.0f };
+    CHECK(CL_EnhancedFX_TrackEntityMuzzleFlashes(42, ent_pos, ent_ang, 1.0f, last_m));
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, -64.0f, 0.0f, 32.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f; fd.fov_y = 60.0f; fd.width = 1280; fd.height = 720; fd.time = 2.016f;
+    CL_EnhancedFX_Tick(2000, false);
+    CL_EnhancedFX_Tick(2016, false);
+    r_fx_frame_batch_t batch;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count > 0u);
+    for (uint32_t i = 0; i < batch.fx_count; i++) {
+        CHECK(batch.fx_instances[i].color0[0] >= 0.0f &&
+              batch.fx_instances[i].color0[1] >= 0.0f &&
+              batch.fx_instances[i].color0[2] >= 0.0f);
+    }
+
+    /* 2. Paintball 2: paint decals persist with r_effects_gore 0 AND blood is strictly blocked */
+    /* Build a minimal 1-leaf, 1-face synthetic BSP floor at z=0 so decal clipping runs end-to-end */
+    bsp_t synth_bsp;
+    mvertex_t synth_verts[4];
+    medge_t synth_edges[4];
+    msurfedge_t synth_sedges[4];
+    cplane_t synth_plane;
+    mtexinfo_t synth_tex;
+    mface_t synth_face;
+    mface_t *synth_leaffaces[1] = { &synth_face };
+    mleaf_t synth_leaf;
+    memset(&synth_bsp, 0, sizeof(synth_bsp));
+    memset(synth_verts, 0, sizeof(synth_verts));
+    memset(synth_edges, 0, sizeof(synth_edges));
+    memset(synth_sedges, 0, sizeof(synth_sedges));
+    memset(&synth_plane, 0, sizeof(synth_plane));
+    memset(&synth_tex, 0, sizeof(synth_tex));
+    memset(&synth_face, 0, sizeof(synth_face));
+    memset(&synth_leaf, 0, sizeof(synth_leaf));
+    VectorSet(synth_verts[0].point, -256.0f, -256.0f, 0.0f);
+    VectorSet(synth_verts[1].point,  256.0f, -256.0f, 0.0f);
+    VectorSet(synth_verts[2].point,  256.0f,  256.0f, 0.0f);
+    VectorSet(synth_verts[3].point, -256.0f,  256.0f, 0.0f);
+    for (int ei = 0; ei < 4; ei++) {
+        synth_edges[ei].v[0] = (uint32_t)ei;
+        synth_edges[ei].v[1] = (uint32_t)((ei + 1) & 3);
+        synth_sedges[ei].edge = (uint32_t)ei;
+        synth_sedges[ei].vert = 0;
+    }
+    VectorSet(synth_plane.normal, 0.0f, 0.0f, 1.0f);
+    synth_plane.dist = 0.0f;
+    synth_face.plane = &synth_plane;
+    synth_face.texinfo = &synth_tex;
+    synth_face.firstsurfedge = synth_sedges;
+    synth_face.numsurfedges = 4;
+    synth_leaf.plane = NULL;
+    synth_leaf.firstleafface = synth_leaffaces;
+    synth_leaf.numleaffaces = 1;
+    synth_bsp.vertices = synth_verts;
+    synth_bsp.numvertices = 4;
+    synth_bsp.edges = synth_edges;
+    synth_bsp.numedges = 4;
+    synth_bsp.faces = &synth_face;
+    synth_bsp.numfaces = 1;
+    synth_bsp.nodes = (mnode_t *)&synth_leaf;
+    R_Decals_SetWorld(&synth_bsp);
+
+    CL_EnhancedFX_Clear();
+    R_BloodDecals_Clear();
+    Cvar_SetByVar(gore, "0", FROM_CONSOLE);
+    stub_is_paintball2 = true;
+    float ppos[3] = { 128.0f, 0.0f, 0.0f };
+    float pdir[3] = { 0.0f, 0.0f, 1.0f };
+    CL_EnhancedFX_SpawnImpact(ppos, pdir, CL_FX_IMPACT_PAINT, CL_FX_PACK_RGB(255, 40, 180), 20, 0);
+    CL_EnhancedFX_Tick(2032, false);
+    CL_EnhancedFX_Tick(2048, false);
+    float fake_vel[3] = { 0.0f, 0.0f, -80.0f };
+    CHECK(R_BloodDecals_Add(ppos, pdir, fake_vel, R_BLOOD_DECAL_DRIP, R_BLOOD_FLAG_PAINT, 1.0f, 2.048f, NULL));
+    CHECK(R_BloodDecals_HasPaint());
+    CHECK(R_BloodDecals_GetActiveCount() > 0u);
+    uint32_t before_blood = R_BloodDecals_GetActiveCount();
+    CL_EnhancedFX_SpawnImpact(ppos, pdir, CL_FX_IMPACT_BLOOD, 0xe8, 40, 0);
+    CL_EnhancedFX_NoteGibEvent(7, ppos, false);
+    CHECK(R_BloodDecals_GetActiveCount() == before_blood);
+    stub_is_paintball2 = false;
+
+    /* 3. Anachronox: strictly zero blood even when r_effects_gore 1 */
+    CL_EnhancedFX_Clear();
+    R_BloodDecals_Clear();
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+    stub_is_anachronox = true;
+    CL_EnhancedFX_SpawnImpact(ppos, pdir, CL_FX_IMPACT_BLOOD, 0xe8, 40, 0);
+    CL_EnhancedFX_Tick(2064, false);
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count == 0u);
+    CHECK(R_BloodDecals_GetActiveCount() == 0u);
+    stub_is_anachronox = false;
+
+    /* 4. All new explosion, muzzle, special, and energy-beam styles exercise cleanly */
+    CL_EnhancedFX_Clear();
+    static const cl_fx_explosion_style_t new_explos[] = {
+        CL_FX_EXPLO_PLASMA, CL_FX_EXPLO_NUKE, CL_FX_EXPLO_WIDOW,
+        CL_FX_EXPLO_ARCANE_ICE, CL_FX_EXPLO_ACID, CL_FX_EXPLO_TACTICAL_DUST,
+        CL_FX_EXPLO_FLASHBANG, CL_FX_EXPLO_PAINT_GRENADE
+    };
+    for (size_t i = 0; i < q_countof(new_explos); i++)
+        CL_EnhancedFX_SpawnExplosion(ent_pos, new_explos[i], 1.0f, NULL);
+
+    static const cl_fx_muzzle_style_t new_muzzles[] = {
+        CL_FX_MUZZLE_CO2_PUFF, CL_FX_MUZZLE_SILENCED, CL_FX_MUZZLE_FLAME, CL_FX_MUZZLE_MAGIC
+    };
+    for (size_t i = 0; i < q_countof(new_muzzles); i++)
+        CL_EnhancedFX_SpawnMuzzleFlash(10 + (int)i, -1, ent_pos, fwd, new_muzzles[i], NULL, 1.0f,
+                                       CL_FX_MUZZLE_THIRD_PERSON);
+
+    static const cl_fx_special_kind_t new_specials[] = {
+        CL_FX_SPECIAL_HEATBEAM_SPARKS, CL_FX_SPECIAL_FLAME_STREAM, CL_FX_SPECIAL_ARCANE_RING,
+        CL_FX_SPECIAL_GRAVITY_WELL, CL_FX_SPECIAL_MATERIAL_CHUNKS, CL_FX_SPECIAL_WEATHER_DROP,
+        CL_FX_SPECIAL_ENERGY_BEAM
+    };
+    float aux[3] = { 180.0f, 16.0f, 48.0f };
+    for (size_t i = 0; i < q_countof(new_specials); i++)
+        CL_EnhancedFX_SpawnSpecial(ent_pos, aux, new_specials[i], CL_FX_PACK_RGB(120, 210, 255), 12, 1.0f, 1.0f);
+
+    float beam_rgb[3] = { 0.4f, 0.85f, 1.0f };
+    CL_EnhancedFX_UpdateEnergyBeam(0x6001, ent_pos, aux, beam_rgb, 3.0f, true);
+    CL_EnhancedFX_Tick(2100, false);
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count > 20u);
+
+    /* 5. 6-axis StampImpactDecal(pos, NULL, ...) probes floor at z=0 cleanly */
+    float near_floor[3] = { 64.0f, 0.0f, 6.0f };
+    CL_EnhancedFX_StampImpactDecal(near_floor, NULL, R_IMPACT_DECAL_BULLET, NULL);
+
+    /* 6. Custom liquid point-contents hook for Q1/Hexen II runtimes */
+    stub_custom_contents_calls = 0;
+    CL_LiquidSplash_Reset();
+    CL_LiquidSplash_SetPointContentsHook(stub_custom_contents);
+    float above[3] = { 0.0f, 0.0f, 24.0f };
+    float below[3] = { 0.0f, 0.0f, -8.0f };
+    CL_LiquidSplash_TrackEntity(99, EF_ROCKET, 0u, "progs/missile.mdl", above, 1, 1.0f);
+    CL_LiquidSplash_TrackEntity(99, EF_ROCKET, 0u, "progs/missile.mdl", below, 2, 1.1f);
+    CL_LiquidSplash_FinishFrame(2, 1.1f);
+    CHECK(stub_custom_contents_calls >= 2u);
+    CL_LiquidSplash_SetPointContentsHook(NULL);
+
+    CL_EnhancedFX_Shutdown();
+    R_EnhancedFX_Shutdown();
+    R_Decals_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_tiers_and_packing() != 0)
@@ -652,6 +860,8 @@ int main(void)
     if (test_liquid_splashes() != 0)
         return 1;
     if (test_simulation_engine() != 0)
+        return 1;
+    if (test_all_games_effects_contracts() != 0)
         return 1;
 
     printf("enhanced_effects_tests: ALL PASSED\n");
