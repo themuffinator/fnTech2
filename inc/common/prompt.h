@@ -33,20 +33,30 @@ typedef struct {
 
     inputField_t inputLine;
     char        *history[HISTORY_SIZE];
+    char        *draft;
     char        *search;
 
     int         widthInChars;
     bool        tooMany;
+    struct prompt_cycle_s *cycle;
 
     void        (* q_printf(1, 2) printf)(const char *fmt, ...);
 } commandPrompt_t;
 
 void Prompt_Init(void);
 void Prompt_AddMatch(genctx_t *ctx, const char *s);
-void Prompt_CompleteCommand(commandPrompt_t *prompt, bool backslash);
+void Prompt_GenerateArguments(genctx_t *ctx, const char *line, completion_span_t span, bool all);
+void Prompt_CompleteCommand(commandPrompt_t *prompt, bool backslash, bool reverse);
+void Prompt_ClearCompletion(commandPrompt_t *prompt);
 void Prompt_CompleteHistory(commandPrompt_t *prompt, bool forward);
 void Prompt_ClearState(commandPrompt_t *prompt);
-char *Prompt_Action(commandPrompt_t *prompt);
+typedef struct {
+    char text[MAX_FIELD_TEXT];
+    bool is_private;
+} prompt_submission_t;
+
+// Return the safe echo or NULL. Only the caller receives the executable text.
+const char *Prompt_Action(commandPrompt_t *prompt, prompt_submission_t *out);
 void Prompt_HistoryUp(commandPrompt_t *prompt);
 void Prompt_HistoryDown(commandPrompt_t *prompt);
 void Prompt_Clear(commandPrompt_t *prompt);

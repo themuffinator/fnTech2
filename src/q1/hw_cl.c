@@ -2659,7 +2659,8 @@ static void HW_Cmd_Reconnect_f(void)
 static void HW_Cmd_SetInfo_f(void)
 {
     if (Cmd_Argc() == 1) {
-        Com_Printf("HexenWorld userinfo: %s\n", hw_cl.userinfo);
+        Com_Printf("HexenWorld userinfo:\n");
+        Info_Print(hw_cl.userinfo);
         return;
     }
     if (Cmd_Argc() != 3) {

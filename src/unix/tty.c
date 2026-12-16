@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/field.h"
 #include "common/net/net.h"
 #include "common/prompt.h"
+#include "common/console_privacy.h"
 #include "system/system.h"
 #include "tty.h"
 
@@ -151,7 +152,10 @@ static void tty_show_input(void)
     if (tty_hidden && !--tty_hidden) {
         inputField_t *f = &tty_prompt.inputLine;
         size_t pos = f->cursorPos;
-        char *text = f->text;
+        char visible[MAX_FIELD_TEXT];
+        Q_strlcpy(visible, f->text, sizeof(visible));
+        Console_MaskInput(visible);
+        char *text = visible;
 
         // update line width after resize
         if (!f->visibleChars) {
@@ -235,10 +239,14 @@ static void tty_parse_input(const char *text)
     inputField_t *f = &tty_prompt.inputLine;
     size_t pos;
     int key;
+    prompt_submission_t submission;
     char *s;
+    const char *echo;
 
     while (*text) {
         key = *text++;
+        if (key != TAB && !(key == ESC && text[0] == '[' && text[1] == 'Z'))
+            Prompt_ClearCompletion(&tty_prompt);
 
         switch (key) {
         case CTRL_A:
@@ -334,37 +342,26 @@ static void tty_parse_input(const char *text)
             break;
 
         case SPACE ... DEL - 1:
+            tty_hide_input();
             if (f->cursorPos == f->maxChars - 1) {
-                // buffer limit reached, replace the character under cursor.
-                // when cursor is at the rightmost column, terminal may or may
-                // not advance it. force absolute position to keep it in the
-                // same place.
-                tty_printf("%c\r\033[%zuC", key, f->cursorPos + 1);
+                // Buffer limit reached, replace the character under cursor.
                 f->text[f->cursorPos + 0] = key;
                 f->text[f->cursorPos + 1] = 0;
-            } else if (f->text[f->cursorPos] == 0 && f->cursorPos + 1 < f->visibleChars) {
-                tty_write(&(char){ key }, 1);
-                f->text[f->cursorPos + 0] = key;
-                f->text[f->cursorPos + 1] = 0;
-                f->cursorPos++;
             } else {
-                tty_hide_input();
                 memmove(f->text + f->cursorPos + 1, f->text + f->cursorPos, sizeof(f->text) - f->cursorPos - 1);
                 f->text[f->cursorPos++] = key;
                 f->text[f->maxChars] = 0;
-                tty_show_input();
             }
+            tty_show_input();
             break;
 
         case ENTER:
             tty_hide_input();
-            s = Prompt_Action(&tty_prompt);
-            if (s) {
-                if (*s == '\\' || *s == '/') {
-                    s++;
-                }
-                Sys_Printf("]%s\n", s);
-                Cbuf_AddText(&cmd_buffer, s);
+            echo = Prompt_Action(&tty_prompt, &submission);
+            if (echo) {
+                const char *command = submission.text;
+                Sys_Printf("]%s\n", echo + (*echo == '\\' || *echo == '/'));
+                Cbuf_AddText(&cmd_buffer, command + (*command == '\\' || *command == '/'));
                 Cbuf_AddText(&cmd_buffer, "\n");
             } else {
                 tty_write("]\n", 2);
@@ -374,7 +371,7 @@ static void tty_parse_input(const char *text)
 
         case TAB:
             tty_hide_input();
-            Prompt_CompleteCommand(&tty_prompt, false);
+            Prompt_CompleteCommand(&tty_prompt, false, false);
             tty_show_input();
             break;
 
@@ -435,6 +432,11 @@ static void tty_parse_input(const char *text)
                     return;
                 key = Q_toupper(*text++);
                 switch (key) {
+                case 'Z': // Shift+Tab
+                    tty_hide_input();
+                    Prompt_CompleteCommand(&tty_prompt, false, true);
+                    tty_show_input();
+                    break;
                 case 'A':
                     tty_history_up();
                     break;
@@ -600,6 +602,7 @@ void Sys_SaveHistory(void)
     if (tty_enabled && sys_history && sys_history->integer > 0) {
         Prompt_SaveHistory(&tty_prompt, SYS_HISTORYFILE_NAME, sys_history->integer);
     }
+    Prompt_Clear(&tty_prompt);
 }
 
 void Sys_RunConsole(void)

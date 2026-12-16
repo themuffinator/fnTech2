@@ -1525,7 +1525,7 @@ static void CGC_NotifyMessage(int32_t isplit, const char *msg, bool is_chat)
     Con_SkipNotify(false);
     if (is_chat)
         Con_SetColor(COLOR_INDEX_ALT);
-    Con_Print(msg);
+    Con_Printf("%s", msg);
     if (is_chat)
         Con_SetColor(COLOR_INDEX_NONE);
     Con_SkipNotify(true);

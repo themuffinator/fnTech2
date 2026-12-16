@@ -22,7 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // field.h -- line editing
 //
 
-#define MAX_FIELD_TEXT  256
+#include "common/completion.h"
 
 typedef struct {
     char    text[MAX_FIELD_TEXT];

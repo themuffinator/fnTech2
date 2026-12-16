@@ -111,6 +111,7 @@ then searches for a command or variable that matches the first token.
 
 typedef struct genctx_s {
     const char  *partial;
+    const char *const *argv; // preceding tokens of this completion, independent of Cmd_Argv
     size_t length;
     int argnum;
     char **matches;

@@ -3052,7 +3052,7 @@ static void OGG_Cmd_c(genctx_t *ctx, int argnum)
         return;
     }
 
-    if (argnum == 2 && !strcmp(Cmd_Argv(1), "play")) {
+    if (argnum == 2 && !strcmp(ctx->argv[ctx->argnum - 1], "play")) {
         ogg_ensure_tracks_loaded();
         ctx->ignorecase = true;
         for (int i = 0; i < trackcount; i++)

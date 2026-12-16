@@ -781,7 +781,7 @@ static void CL_Rcon_f(void)
             return;
         }
         if (!NET_StringToAdr(rcon_address->string, &address, NET_DefaultPort())) {
-            Com_Printf("Bad address: %s\n", rcon_address->string);
+            Com_Printf("Invalid rcon_address.\n");
             return;
         }
     }

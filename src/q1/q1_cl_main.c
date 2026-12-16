@@ -3470,7 +3470,7 @@ void Q1_CL_Rcon_f(void)
             Com_Printf("%s", reply);
         }
     } else {
-        Com_Printf("Q1 rcon: no response from %s\n", target);
+        Com_Printf("Q1 rcon: no response from server.\n");
     }
 }
 

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "common/console_privacy.h"
 #include "kingpin_proxy/kingpin_proxy.h"
 
 /*
@@ -1637,7 +1638,7 @@ usage:
         if (!Q_stricmp(ban->var, Cmd_Argv(1)) &&
             !Q_stricmp(ban->match, Cmd_Argv(2)) &&
             ban->action == action) {
-            Com_Printf("%sban already exists: %s\n", what, Cmd_ArgsRange(1, 3));
+            Com_Printf("%sban already exists: %s\n", what, Console_PublicCommand(Cmd_ArgsRange(1, 3)));
             return;
         }
     }
@@ -1730,8 +1731,8 @@ static void SV_ListCvarBans(list_t *list, const char *what)
                "-- ---------------- ---------------- ------ -------\n");
     LIST_FOR_EACH(cvarban_t, ban, list, entry) {
         Com_Printf("%-2d %-16s %-16s %-6s %s\n", ++id,
-                   ban->var, ban->match, filteractions[ban->action],
-                   ban->comment ? ban->comment : "");
+                   ban->var, Console_PrivateName(ban->var) ? "<redacted>" : ban->match,
+                   filteractions[ban->action], ban->comment ? Console_PublicCommand(ban->comment) : "");
     }
 }
 

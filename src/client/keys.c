@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client.h"
+#include "common/console_privacy.h"
 #include "client/input_policy.h"
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
@@ -669,7 +670,7 @@ static void Key_Bind_f(void)
 
     if (c == 2) {
         if (keybindings[b])
-            Com_Printf("\"%s\" = \"%s\"\n", Cmd_Argv(1), keybindings[b]);
+            Com_Printf("\"%s\" = \"%s\"\n", Cmd_Argv(1), Console_PublicCommand(keybindings[b]));
         else
             Com_Printf("\"%s\" is not bound\n", Cmd_Argv(1));
         return;
@@ -712,7 +713,7 @@ static void Key_Bindlist_f(void)
     for (i = 0; i < K_MAX_KEYS; i++) {
         if (keybindings[i] && keybindings[i][0]) {
             Com_Printf("%s \"%s\"\n", Key_KeynumToString(i),
-                       keybindings[i]);
+                       Console_PublicCommand(keybindings[i]));
         }
     }
 }
@@ -929,7 +930,7 @@ void Key_CharEvent(int key)
         return;
     }
 
-    if (in_keyboardDebug && in_keyboardDebug->integer) {
+    if (in_keyboardDebug && in_keyboardDebug->integer && !(cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE))) {
         Com_Printf("Key_CharEvent: U+%04X ('%c') dest=%u\n",
                    (unsigned)key,
                    (key >= 32 && key < 127) ? (char)key : '?',
@@ -976,7 +977,7 @@ void Key_Event(unsigned key, bool down, unsigned time)
     Com_DDDPrintf("%u: %c%s\n", time,
                   down ? '+' : '-', Key_KeynumToString(key));
 
-    if (in_keyboardDebug && in_keyboardDebug->integer) {
+    if (in_keyboardDebug && in_keyboardDebug->integer && !(cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE))) {
         Com_Printf("Key_Event: key=%u (%s) %s time=%u dest=%u\n",
                    key, Key_KeynumToString(key),
                    down ? "DOWN" : "UP", time, (unsigned)cls.key_dest);

@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
+#include "common/console_privacy.h"
 #include "common/utils.h"
 #include "client/client.h"
 #if USE_CLIENT
@@ -380,6 +381,8 @@ char *Cmd_AliasCommand(const char *name)
 {
     cmdalias_t *a;
 
+    if (!cmd_alias.next)
+        return NULL;
     a = Cmd_AliasFind(name);
     if (!a) {
         return NULL;
@@ -441,7 +444,7 @@ void Cmd_Alias_f(void)
         }
         Com_Printf("Registered alias commands:\n");
         FOR_EACH_ALIAS(a) {
-            Com_Printf("\"%s\" = \"%s\"\n", a->name, a->value);
+            Com_Printf("\"%s\" = \"%s\"\n", a->name, Console_PublicCommand(a->value));
         }
         return;
     }
@@ -460,7 +463,7 @@ void Cmd_Alias_f(void)
     if (Cmd_Argc() < 3) {
         a = Cmd_AliasFind(s);
         if (a) {
-            Com_Printf("\"%s\" = \"%s\"\n", a->name, a->value);
+            Com_Printf("\"%s\" = \"%s\"\n", a->name, Console_PublicCommand(a->value));
         } else {
             Com_Printf("\"%s\" is undefined\n", s);
         }
@@ -598,7 +601,7 @@ static void list_triggers(void)
 
     Com_Printf("Current message triggers:\n");
     FOR_EACH_TRIGGER(trigger) {
-        Com_Printf("\"%s\" = \"%s\"\n", trigger->command, trigger->match);
+        Com_Printf("\"%s\" = \"%s\"\n", Console_PublicCommand(trigger->command), Console_PublicCommand(trigger->match));
     }
 }
 
@@ -684,7 +687,7 @@ static void Cmd_UnTrigger_f(void)
 
     trigger = find_trigger(command, match);
     if (!trigger) {
-        Com_Printf("Can't find trigger \"%s\" = \"%s\"\n", command, match);
+        Com_Printf("Can't find trigger \"%s\" = \"%s\"\n", Console_PublicCommand(command), Console_PublicCommand(match));
         return;
     }
 
@@ -1231,8 +1234,8 @@ void Cmd_Option_c(const cmd_option_t *opt, xgenerator_t g, genctx_t *ctx, int ar
 {
     int i;
 
-    for (i = 1; i < argnum; i++) {
-        if (!strcmp(cmd_argv[i], "--")) {
+    for (i = ctx->argnum - argnum + 1; i < ctx->argnum; i++) {
+        if (!strcmp(ctx->argv[i], "--")) {
             if (g)
                 g(ctx);
             return;
@@ -1320,7 +1323,7 @@ static char *expand_normal(char *buf, int remaining)
 
     // than variables
     var = Cvar_FindVar(buf);
-    if (var && !(var->flags & CVAR_PRIVATE))
+    if (var && !Console_PrivateCvar(var))
         return var->string;
 
     // then keywords
@@ -1857,7 +1860,7 @@ Just prints the rest of the line to the console
 */
 static void Cmd_Echo_f(void)
 {
-    Com_Printf("%s\n", Cmd_Args());
+    Com_Printf("%s\n", Console_PublicCommand(Cmd_Args()));
 }
 
 static const cmd_option_t o_echo[] = {
@@ -1968,7 +1971,7 @@ static void Cmd_EchoEx_f(void)
     }
 
     Com_SetColor(color);
-    Com_LPrintf(level, "%s%s", s, newline);
+    Com_LPrintf(level, "%s%s", Console_PublicCommand(s), newline);
     Com_SetColor(COLOR_INDEX_NONE);
 }
 

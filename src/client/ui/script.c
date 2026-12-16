@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "common/console_privacy.h"
 #include "common/files.h"
 #include "common/game_profile.h"
 
@@ -89,7 +90,7 @@ static void add_expand(menuSpinControl_t *s, const char *tok)
         }
     } else {
         cvar_t *var = Cvar_FindVar(tok);
-        if (var && !(var->flags & CVAR_PRIVATE))
+        if (var && !Console_PrivateCvar(var))
             data = var->string;
         else
             return;

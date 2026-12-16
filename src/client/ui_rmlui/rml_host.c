@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "../ui/ui.h"
 #include "../client.h"
+#include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "client/save_ui.h"
 #include "client/ui_modern.h"
@@ -1414,6 +1415,8 @@ static void Host_ConGetState(rml_bridge_console_state_t *out)
     out->show_version = st.show_version;
     out->no_print = st.no_print;
     out->completion_popup = st.completion_popup;
+    out->command_prefix = st.command_prefix;
+    out->private_start = st.private_start;
     out->scroll_smooth = st.scroll_smooth;
     out->scroll_smooth_speed = st.scroll_smooth_speed;
     out->scroll_lines = st.scroll_lines;
@@ -1530,51 +1533,38 @@ static void Host_ConEnumCommands(void (*sink)(const char *name, void *ctx), void
     Z_Free(g.matches);
 }
 
+static bool Host_ConCvarInfo(const cvar_t *v, rml_bridge_cvar_info_t *out)
+{
+    if (!v || !v->name || !v->name[0] || (v->flags & CVAR_WEAK))
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->name = v->name;
+    out->flags = (uint32_t)v->flags;
+    out->is_private = Console_PrivateCvar(v);
+    if (out->is_private) {
+        out->value = "<redacted>";
+        out->default_value = "";
+    } else {
+        out->value = v->string ? v->string : "";
+        out->default_value = v->default_string ? v->default_string : "";
+        out->modified = strcmp(out->value, out->default_value) != 0;
+        out->default_generator = !(v->flags & CVAR_ROM) && v->generator == Cvar_Default_g;
+    }
+    return true;
+}
+
 static void Host_ConEnumCvars(void (*sink)(const rml_bridge_cvar_info_t *info, void *ctx), void *ctx)
 {
     if (!sink) return;
     for (cvar_t *v = cvar_vars; v; v = v->next) {
-        if (!v->name || !v->name[0]) continue;
-        if (v->flags & CVAR_WEAK) continue;
         rml_bridge_cvar_info_t info;
-        memset(&info, 0, sizeof(info));
-        info.name = v->name;
-        info.flags = (uint32_t)v->flags;
-        info.is_private = (v->flags & CVAR_PRIVATE) != 0;
-        if (info.is_private) {
-            info.value = "<redacted>";
-            info.default_value = "";
-            info.modified = false;
-        } else {
-            info.value = v->string ? v->string : "";
-            info.default_value = v->default_string ? v->default_string : "";
-            info.modified = (v->default_string && v->string && strcmp(v->string, v->default_string) != 0);
-        }
-        sink(&info, ctx);
+        if (Host_ConCvarInfo(v, &info)) sink(&info, ctx);
     }
 }
 
 static bool Host_ConFindCvar(const char *name, rml_bridge_cvar_info_t *out)
 {
-    if (!name || !name[0] || !out)
-        return false;
-    cvar_t *v = Cvar_FindVar(name);
-    if (!v || (v->flags & CVAR_WEAK))
-        return false;
-    memset(out, 0, sizeof(*out));
-    out->name = v->name;
-    out->flags = (uint32_t)v->flags;
-    out->is_private = (v->flags & CVAR_PRIVATE) != 0;
-    if (out->is_private) {
-        out->value = "<redacted>";
-        out->default_value = "";
-        out->modified = false;
-    } else {
-        out->value = v->string ? v->string : "";
-        out->default_value = v->default_string ? v->default_string : "";
-        out->modified = (v->default_string && v->string && strcmp(v->string, v->default_string) != 0);
-    }
-    return true;
+    return name && *name && out && Host_ConCvarInfo(Cvar_FindVar(name), out);
 }
 
 static void Host_ConEnumAliases(void (*sink)(const char *name, void *ctx), void *ctx)
@@ -1594,47 +1584,16 @@ static void Host_ConEnumAliases(void (*sink)(const char *name, void *ctx), void 
     Z_Free(g.matches);
 }
 
-static void Host_ConEnumArgCompletions(const char *cmd_line, int cursor_offset,
+static void Host_ConEnumArgCompletions(const char *cmd_line, int cursor_offset, bool *strip_quotes,
                                        void (*sink)(const char *match, void *ctx), void *ctx)
 {
     if (!cmd_line || !sink) return;
 
-    char work[MAX_FIELD_TEXT];
-    Q_strlcpy(work, cmd_line, sizeof(work));
-    int len = (int)strlen(work);
-    int pos = Q_clip(cursor_offset, 0, len);
-
-    const char *seg = work;
-    int seg_start = 0;
-    bool in_q = false;
-    for (int i = 0; i < pos; ++i) {
-        if (work[i] == '"') in_q = !in_q;
-        else if (!in_q && work[i] == ';') seg_start = i + 1;
-    }
-    seg += seg_start;
-    pos -= seg_start;
-    while (*seg == ' ' || *seg == '\t') {
-        seg++;
-        if (pos > 0) pos--;
-    }
-    if (*seg == '/' || *seg == '\\') {
-        seg++;
-        if (pos > 0) pos--;
-    }
-
-    Cmd_TokenizeString(seg, false);
-    int argnum = Cmd_FindArgForOffset(pos);
-    if (argnum <= 0) return;
-
-    genctx_t g;
-    memset(&g, 0, sizeof(g));
-    g.partial = "";
-    g.length = 0;
-    g.argnum = argnum;
+    genctx_t g = { 0 };
     g.size = MAX_MATCHES;
     g.ignorecase = true;
-    g.ignoredups = true;
-    Com_Generic_c(&g, argnum);
+    Prompt_GenerateArguments(&g, cmd_line, Completion_Span(cmd_line, cursor_offset), true);
+    *strip_quotes = g.stripquotes;
 
     for (int i = 0; i < g.count; ++i) {
         if (g.matches[i]) sink(g.matches[i], ctx);

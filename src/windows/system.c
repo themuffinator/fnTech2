@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_icon.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
+#include "common/console_privacy.h"
 #include "common/steam.h"
 #include "shared/atomic.h"
 
@@ -111,7 +112,10 @@ static void show_console_input(void)
     if (sys_hidden && !--sys_hidden && GetConsoleScreenBufferInfo(houtput, &info)) {
         inputField_t *f = &sys_con.inputLine;
         size_t pos = f->cursorPos;
-        char *text = f->text;
+        char visible[MAX_FIELD_TEXT];
+        Q_strlcpy(visible, f->text, sizeof(visible));
+        Console_MaskInput(visible);
+        char *text = visible;
 
         // update line width after resize
         f->visibleChars = info.dwSize.X - 1;
@@ -169,15 +173,6 @@ static void console_move_left(inputField_t *f)
     }
 }
 
-static void console_replace_char(inputField_t *f, int ch)
-{
-    CONSOLE_SCREEN_BUFFER_INFO info;
-    if (GetConsoleScreenBufferInfo(houtput, &info)) {
-        DWORD res;
-        FillConsoleOutputCharacter(houtput, ch, 1, info.dwCursorPosition, &res);
-    }
-}
-
 static void scroll_console_window(int key)
 {
     CONSOLE_SCREEN_BUFFER_INFO info;
@@ -225,7 +220,8 @@ void Sys_RunConsole(void)
     int             i, ch;
     DWORD           numread, numevents;
     inputField_t    *f = &sys_con.inputLine;
-    char            *s;
+    prompt_submission_t submission;
+    const char      *echo;
 
     if (hinput == INVALID_HANDLE_VALUE) {
         return;
@@ -285,6 +281,9 @@ void Sys_RunConsole(void)
             WORD key = recs[i].Event.KeyEvent.wVirtualKeyCode;
             DWORD mod = recs[i].Event.KeyEvent.dwControlKeyState;
             size_t pos;
+
+            if (key != VK_TAB && key != VK_SHIFT)
+                Prompt_ClearCompletion(&sys_con);
 
             if (mod & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) {
                 switch (key) {
@@ -426,13 +425,11 @@ void Sys_RunConsole(void)
 
             case VK_RETURN:
                 hide_console_input();
-                s = Prompt_Action(&sys_con);
-                if (s) {
-                    if (*s == '\\' || *s == '/') {
-                        s++;
-                    }
-                    Sys_Printf("]%s\n", s);
-                    Cbuf_AddText(&cmd_buffer, s);
+                echo = Prompt_Action(&sys_con, &submission);
+                if (echo) {
+                    const char *command = submission.text;
+                    Sys_Printf("]%s\n", echo + (*echo == '\\' || *echo == '/'));
+                    Cbuf_AddText(&cmd_buffer, command + (*command == '\\' || *command == '/'));
                     Cbuf_AddText(&cmd_buffer, "\n");
                 } else {
                     write_console_data("]\n", 2);
@@ -474,7 +471,7 @@ void Sys_RunConsole(void)
 
             case VK_TAB:
                 hide_console_input();
-                Prompt_CompleteCommand(&sys_con, false);
+                Prompt_CompleteCommand(&sys_con, false, (mod & SHIFT_PRESSED) != 0);
                 show_console_input();
                 break;
 
@@ -483,25 +480,19 @@ void Sys_RunConsole(void)
                 if (ch < 32) {
                     break;
                 }
+                hide_console_input();
                 if (f->cursorPos == f->maxChars - 1) {
                     // buffer limit reached, replace the character under
                     // cursor. replace without moving cursor to prevent
                     // newline when cursor is at the rightmost column.
-                    console_replace_char(f, ch);
                     f->text[f->cursorPos + 0] = ch;
                     f->text[f->cursorPos + 1] = 0;
-                } else if (f->text[f->cursorPos] == 0 && f->cursorPos + 1 < f->visibleChars) {
-                    write_console_data(&(char){ ch }, 1);
-                    f->text[f->cursorPos + 0] = ch;
-                    f->text[f->cursorPos + 1] = 0;
-                    f->cursorPos++;
                 } else {
-                    hide_console_input();
                     memmove(f->text + f->cursorPos + 1, f->text + f->cursorPos, sizeof(f->text) - f->cursorPos - 1);
                     f->text[f->cursorPos++] = ch;
                     f->text[f->maxChars] = 0;
-                    show_console_input();
                 }
+                show_console_input();
                 break;
             }
         }
@@ -520,6 +511,7 @@ void Sys_SaveHistory(void)
     if (gotConsole && sys_history && sys_history->integer > 0) {
         Prompt_SaveHistory(&sys_con, SYS_HISTORYFILE_NAME, sys_history->integer);
     }
+    Prompt_Clear(&sys_con);
 }
 
 #define FOREGROUND_BLACK    0

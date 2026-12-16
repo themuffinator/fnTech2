@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "rml_console_osk.hpp"
+#include "rml_settings_catalog.hpp"
 
 #include <RmlUi/Core/ElementText.h>
 #include <RmlUi/Core/ElementUtilities.h>
@@ -303,9 +304,10 @@ struct RetainedConsoleOsk::Impl {
     int last_ptr_y = -9999;
     float cached_log_char_adv = 0.0f;
     float cached_edit_char_adv = 0.0f;
-    std::string cached_arg_cmd;
-    int cached_arg_index = -1;
+    std::string cached_arg_context;
+    bool cached_strip_quotes = false;
     std::vector<std::string> cached_arg_list;
+    std::unordered_map<std::string, const char *> cached_arg_labels;
     std::vector<uint8_t> comp_scratch_mask;
     std::string wrap_scratch_plain;
     std::vector<uint32_t> wrap_scratch_cols;
@@ -327,7 +329,7 @@ struct RetainedConsoleOsk::Impl {
     double now_sec = 0.0;
 
     /* Completion popup state */
-    ConSegmentInfo comp_seg;
+    ConSegmentInfo comp_seg{};
     std::string comp_query_edit;
     int comp_query_cursor = -1;
     std::vector<ConCompletionItem> comp_items;
@@ -336,7 +338,9 @@ struct RetainedConsoleOsk::Impl {
     int comp_hovered = -1;
     int comp_visible_rows = 0;
     bool comp_open = false;
-    bool comp_dismissed = false;
+    bool comp_cycling = false;
+    bool comp_dragging = false;
+    bool comp_choice_arg = false;
     bool comp_user_navigated = false;
     bool comp_has_fuzzy = false;
     std::string comp_ghost_suffix;
@@ -831,199 +835,250 @@ struct RetainedConsoleOsk::Impl {
      * Completion Engine Wiring
      * ======================================================================== */
 
-    void InvalidateCompletion(bool clear_dismiss)
+    void InvalidateCompletion()
     {
         comp_query_cursor = -1;
-        if (clear_dismiss) comp_dismissed = false;
-        comp_user_navigated = false;
+        DismissCompletions();
+    }
+
+    void DismissCompletions()
+    {
+        // Leave the snapshot valid until the caret or text changes.
+        comp_open = comp_cycling = comp_user_navigated = false;
+        comp_dragging = false;
         comp_hovered = -1;
+        comp_ghost_suffix.clear();
         con_dirty = true;
+    }
+
+    void ClearArgumentCache()
+    {
+        cached_arg_context.clear();
+        cached_arg_list.clear();
+        cached_arg_labels.clear();
+        cached_strip_quotes = false;
+    }
+
+    // Only supplement the generic current/default-value generator. Custom
+    // generators know which backends, devices or files are actually available.
+    void AddSettingChoices(const std::string &name)
+    {
+        const auto *spec = host.get_profile_key ? Com_GameUI_SpecByKey(host.get_profile_key().c_str()) : nullptr;
+        for (const auto &setting : GetSettingDefs()) {
+            if (name != setting.key || !IsSettingVisibleForCaps(setting, spec ? spec->caps : FNTECH2_UICAP_NONE))
+                continue;
+            for (const auto &choice : setting.choices) {
+                cached_arg_labels.emplace(choice.first, choice.second);
+                cached_arg_list.emplace_back(choice.first);
+            }
+            break;
+        }
+    }
+
+    bool FindCompletionCvar(const std::string &name, ConsoleCvarEntry &out) const
+    {
+        if (name.empty()) return false;
+        if (host.con_find_cvar) return host.con_find_cvar(name, out);
+        if (host.con_enum_cvars) {
+            for (const auto &cv : host.con_enum_cvars()) {
+                if (cv.name == name) {
+                    out = cv;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool CurrentTokenIs(const std::string &value) const
+    {
+        int start = comp_seg.token_start;
+        int end = comp_seg.token_end;
+        if (end > start && con_state.text[start] == '"') {
+            if (end - start < 2 || con_state.text[end - 1] != '"') return false;
+            ++start;
+            --end;
+        }
+        return con_state.text.compare(start, end - start, value) == 0;
     }
 
     void RebuildCompletions(bool force_open)
     {
-        if (!con_state.open) {
-            comp_open = false;
-            comp_items.clear();
-            comp_ghost_suffix.clear();
+        if (!con_state.open || con_state.private_start >= 0 || (!force_open && (!con_state.completion_popup ||
+                                                con_state.sel_start < con_state.sel_end))) {
+            if (comp_open || comp_query_cursor >= 0) InvalidateCompletion();
             return;
         }
-        if (!force_open && (!con_state.completion_popup || comp_dismissed)) {
-            comp_open = false;
-            comp_ghost_suffix.clear();
+        if (!force_open && con_state.text == comp_query_edit && con_state.cursor_pos == comp_query_cursor)
             return;
-        }
-        if (!force_open && con_state.text == comp_query_edit && con_state.cursor_pos == comp_query_cursor) {
-            return;
-        }
 
-        comp_query_edit = con_state.text;
+        InvalidateCompletion();
         comp_query_cursor = con_state.cursor_pos;
         comp_seg = ConAnalyzeEditLine(con_state.text, con_state.cursor_pos);
         comp_items.clear();
-        comp_selected = 0;
-        comp_scroll = 0;
-        comp_hovered = -1;
-        comp_user_navigated = false;
-        comp_has_fuzzy = false;
+        comp_selected = comp_scroll = 0;
 
-        /* Do not pop up automatically on an empty line unless explicitly Tab-triggered */
-        if (!force_open && comp_seg.arg_index == 0 && comp_seg.partial.empty()) {
-            comp_open = false;
-            comp_ghost_suffix.clear();
+        const auto &cmd = comp_seg.command_name;
+        const auto &needle = comp_seg.partial;
+        const bool argument = comp_seg.arg_index > 0;
+        const bool set = cmd == "set" || cmd == "seta" || cmd == "setu" || cmd == "sets";
+        const bool cvar_name = comp_seg.arg_index == 1 &&
+            (set || cmd == "toggle" || cmd == "inc" || cmd == "dec");
+        comp_choice_arg = cvar_name;
+        ConsoleCvarEntry cv;
+        const auto &target = (set || cmd == "toggle") ? comp_seg.first_arg : cmd;
+        const bool variable = argument && !cvar_name && FindCompletionCvar(target, cv);
+        if (variable && cv.is_private) {
+            ClearArgumentCache();
+            comp_query_edit.clear();
+            comp_seg = {};
             return;
         }
+        comp_query_edit = con_state.text;
+        const bool wildcard = needle.find_first_of("*?") != std::string::npos;
+        const bool allow_fuzzy = wildcard || (needle.size() >= 2 && !(argument && ConNumericArgument(needle)));
+        bool have_prefix = false;
 
-        auto add_candidate = [&](const std::string &name, ConCandidateKind kind,
-                                 const std::string &val, const std::string &def_val,
-                                 uint32_t flags, const char *static_desc,
-                                 bool lookup_desc, bool modified) {
+        auto add = [&](const std::string &name, ConCandidateKind kind,
+                       const ConsoleCvarEntry *entry = nullptr, bool active = false) {
+            if (name.empty() || name.find_first_of("\"\r\n") != std::string::npos) return;
             int score = 0;
             bool fuzzy = false;
-            comp_scratch_mask.clear();
-            if (!ConScoreCompletionCandidate(name, comp_seg.partial, score, fuzzy, comp_scratch_mask)) {
-                return;
-            }
+            if (!ConScoreCompletionCandidate(name, needle, score, fuzzy, comp_scratch_mask,
+                                             allow_fuzzy && !have_prefix)) return;
+            if (!fuzzy) have_prefix = true;
             ConCompletionItem item;
             item.text = name;
             item.kind = kind;
-            item.value = val;
-            item.def_value = def_val;
-            if (flags) item.flags_str = FormatCvarFlags(flags);
-            if (lookup_desc && lookup_cvar_desc) item.description = lookup_cvar_desc(name);
-            else if (static_desc && static_desc[0]) item.description = static_desc;
-            item.value_modified = modified;
+            if (entry) {
+                item.value = entry->is_private ? "<redacted>" : entry->value;
+                if (!entry->is_private) item.def_value = entry->default_value;
+                if (entry->flags) item.flags_str = FormatCvarFlags(entry->flags);
+                item.value_modified = !entry->is_private && entry->modified;
+            } else if (kind == ConCandidateKind::Arg) {
+                auto label = cached_arg_labels.find(name);
+                if (label != cached_arg_labels.end()) item.value = label->second;
+                if (active) item.value = item.value.empty() ? "*" : "* " + item.value;
+            }
             item.is_fuzzy = fuzzy;
             item.score = score;
             item.match_mask = comp_scratch_mask;
-            if (fuzzy) comp_has_fuzzy = true;
             comp_items.push_back(std::move(item));
         };
 
-        if (comp_seg.arg_index == 0) {
-            cached_arg_cmd.clear();
-            cached_arg_index = -1;
-            cached_arg_list.clear();
-            if (host.con_enum_commands) {
-                for (const auto &cmd : host.con_enum_commands()) {
-                    add_candidate(cmd, ConCandidateKind::Command, "", "", 0, nullptr, false, false);
-                }
+        if (!argument || cvar_name) {
+            ClearArgumentCache();
+            if (!argument && needle.empty() && !force_open) return;
+            if (!argument && host.con_enum_commands) {
+                for (const auto &name : host.con_enum_commands())
+                    add(name, ConCandidateKind::Command);
             }
             if (host.con_enum_cvars) {
-                for (const auto &cv : host.con_enum_cvars()) {
-                    add_candidate(cv.name, ConCandidateKind::Cvar, cv.value, cv.default_value,
-                                  cv.flags, nullptr, true, cv.modified);
-                }
+                for (const auto &entry : host.con_enum_cvars())
+                    add(entry.name, ConCandidateKind::Cvar, &entry);
             }
-            if (host.con_enum_aliases) {
-                for (const auto &al : host.con_enum_aliases()) {
-                    add_candidate(al, ConCandidateKind::Alias, "", "", 0, "User command alias", false, false);
-                }
+            if (!argument && host.con_enum_aliases) {
+                for (const auto &name : host.con_enum_aliases())
+                    add(name, ConCandidateKind::Alias);
             }
-        } else {
-            /* Argument completion: query O(1) CVar lookup (falling back to enum) and cached arg list */
-            std::string active_cvar_val;
-            bool is_cvar_cmd = false;
-            if (!comp_seg.command_name.empty()) {
-                ConsoleCvarEntry found;
-                if (host.con_find_cvar) {
-                    if (host.con_find_cvar(comp_seg.command_name, found)) {
-                        is_cvar_cmd = true;
-                        active_cvar_val = found.is_private ? "" : found.value;
-                    }
-                } else if (host.con_enum_cvars) {
-                    for (const auto &cv : host.con_enum_cvars()) {
-                        if (cv.name.size() == comp_seg.command_name.size()) {
-                            bool eq = true;
-                            for (size_t i = 0; i < cv.name.size(); ++i) {
-                                if (ConLowerChar(static_cast<unsigned char>(cv.name[i])) !=
-                                    ConLowerChar(static_cast<unsigned char>(comp_seg.command_name[i]))) {
-                                    eq = false;
-                                    break;
-                                }
-                            }
-                            if (eq) {
-                                is_cvar_cmd = true;
-                                active_cvar_val = cv.is_private ? "" : cv.value;
-                                break;
-                            }
-                        }
-                    }
-                }
+        } else if (host.con_enum_arg_completions) {
+            // Generators can depend on earlier arguments (set, bind, alias,
+            // toggle, options). Reuse the expensive file list while typing.
+            std::string context = con_state.text.substr(comp_seg.cmd_start,
+                                                       comp_seg.token_start - comp_seg.cmd_start);
+            if (!needle.empty() && needle.front() == '-') context += '-';
+            if (context != cached_arg_context) {
+                ClearArgumentCache();
+                cached_arg_context = std::move(context);
+                cached_arg_list = host.con_enum_arg_completions(con_state.text, con_state.cursor_pos,
+                                                               cached_strip_quotes);
+                if (variable && cv.default_generator &&
+                    (comp_seg.arg_index == (set ? 2 : 1) || cmd == "toggle"))
+                    AddSettingChoices(cv.name);
             }
 
-            if (host.con_enum_arg_completions) {
-                if (cached_arg_cmd != comp_seg.command_name || cached_arg_index != comp_seg.arg_index) {
-                    cached_arg_cmd = comp_seg.command_name;
-                    cached_arg_index = comp_seg.arg_index;
-                    cached_arg_list = host.con_enum_arg_completions(con_state.text, con_state.cursor_pos);
+            const bool paths = !wildcard && (cmd == "exec" || cmd == "map" || cmd == "gamemap" ||
+                cmd == "demomap" || cmd == "changelevel" || cmd == "demo" || cmd == "play" ||
+                cmd == "writeconfig" || cmd == "mvdplay");
+            comp_choice_arg = paths || (variable && (!cv.default_generator || !cached_arg_labels.empty()));
+            for (const auto &a : cached_arg_list) {
+                // The VFS supplies recursive paths. Show one level at a time
+                // for a path prefix, but allow a fuzzy search by basename.
+                if (paths && a.size() > needle.size() &&
+                    std::equal(needle.begin(), needle.end(), a.begin(), [](char x, char y) {
+                        return ConLowerChar(x) == ConLowerChar(y);
+                    })) {
+                    size_t slash = a.find('/', needle.size());
+                    if (slash != std::string::npos) {
+                        add(a.substr(0, slash + 1), ConCandidateKind::Arg);
+                        continue;
+                    }
                 }
-                for (const auto &a : cached_arg_list) {
-                    bool is_cur = is_cvar_cmd && !active_cvar_val.empty() && (a == active_cvar_val);
-                    add_candidate(a, ConCandidateKind::Arg, is_cur ? "*" : "", "", 0, nullptr, false, is_cur);
-                }
+                add(a, ConCandidateKind::Arg, nullptr, variable && a == cv.value);
             }
         }
 
         ConSortCompletionItems(comp_items);
-        if (comp_items.size() > 128) {
+        if (comp_items.empty()) return;
+        comp_has_fuzzy = comp_items.front().is_fuzzy;
+        if (comp_has_fuzzy && !wildcard && comp_items.size() > 128)
             comp_items.resize(128);
-        }
 
-        /* Hide automatically when there's only 1 exact match already typed (unless Tab forced) */
-        if (!force_open && comp_items.size() == 1 && !comp_items[0].is_fuzzy &&
-            comp_items[0].text.size() == comp_seg.partial.size()) {
-            comp_open = false;
-            comp_ghost_suffix.clear();
-            return;
+        for (size_t i = 0; i < comp_items.size(); ++i) {
+            if (CurrentTokenIs(comp_items[i].text)) {
+                comp_selected = static_cast<int>(i);
+                if (!force_open && comp_items.size() == 1 && con_state.cursor_pos == comp_seg.token_end &&
+                    !Completion_IsDirectory(comp_items[i].text.c_str()))
+                    return;
+                break;
+            }
         }
-
-        comp_open = !comp_items.empty();
+        comp_open = true;
         UpdateGhostSuffix();
-        con_dirty = true;
     }
 
     void UpdateGhostSuffix()
     {
-        if (!comp_open || comp_items.empty() || comp_selected < 0 ||
-            comp_selected >= static_cast<int>(comp_items.size())) {
-            comp_ghost_suffix.clear();
-            return;
-        }
-        bool caret_at_end = (con_state.cursor_pos == static_cast<int>(con_state.text.size()));
-        comp_ghost_suffix = ConComputeGhostSuffix(comp_seg.partial,
-                                                  comp_items[static_cast<size_t>(comp_selected)].text,
-                                                  caret_at_end);
+        comp_ghost_suffix.clear();
+        if (!comp_open || comp_cycling || comp_has_fuzzy || comp_items.empty() ||
+            con_state.cursor_pos != static_cast<int>(con_state.text.size()) ||
+            comp_seg.partial_end != con_state.cursor_pos) return;
+        comp_ghost_suffix = ConComputeGhostSuffix(comp_seg.partial, comp_items[comp_selected].text, true);
     }
 
-    void ApplyCompletionText(const std::string &replacement, bool append_space)
+    void ApplyCompletionText(const std::string &value, completion_edit_t edit)
     {
-        if (!host.con_set_edit) return;
-        std::string cur = con_state.text;
-        int ts = std::clamp(comp_seg.token_start, 0, static_cast<int>(cur.size()));
-        int te = std::clamp(comp_seg.token_end, ts, static_cast<int>(cur.size()));
-
-        bool needs_quote = (replacement.find(' ') != std::string::npos ||
-                            replacement.find(';') != std::string::npos);
-        std::string ins = needs_quote ? ("\"" + replacement + "\"") : replacement;
-
-        std::string next = cur.substr(0, static_cast<size_t>(ts)) + ins;
-        int new_cur = static_cast<int>(next.size());
-        std::string tail = cur.substr(static_cast<size_t>(te));
-        if (append_space && (tail.empty() || tail[0] != ' ')) {
-            next.push_back(' ');
-            new_cur++;
-        }
-        next += tail;
-
-        host.con_set_edit(next, new_cur, -1);
-        if (host.con_get_state) host.con_get_state(con_state);
-        comp_open = false;
-        comp_user_navigated = false;
+        if (!host.con_set_edit || !host.con_get_state) return;
+        char next[MAX_FIELD_TEXT];
+        int cursor = Completion_Replace(next, MAX_FIELD_TEXT - 1, con_state.text.c_str(), comp_seg,
+                                        value.c_str(), edit, con_state.command_prefix, cached_strip_quotes);
+        if (cursor < 0) return;
+        const bool directory = Completion_IsDirectory(value.c_str());
+        const auto tail = con_state.text.size() - comp_seg.token_end;
+        const bool prefixed = con_state.command_prefix && con_state.text[0] != '/' && con_state.text[0] != '\\';
+        host.con_set_edit(next, cursor, -1);
+        host.con_get_state(con_state);
+        log_sel_active = false;
         comp_ghost_suffix.clear();
-        comp_query_edit = con_state.text;
-        comp_query_cursor = con_state.cursor_pos;
         con_dirty = true;
+        if (edit == COMPLETION_CYCLE) {
+            // Keep the siblings and the original highlighting even across
+            // render frames. Only the range occupied by this choice changes.
+            comp_seg.token_start += prefixed;
+            comp_seg.token_end = static_cast<int>(con_state.text.size() - tail);
+            comp_query_edit = con_state.text;
+            comp_query_cursor = con_state.cursor_pos;
+            comp_cycling = true;
+            return;
+        }
+        if (edit == COMPLETION_EXTEND || directory) {
+            RebuildCompletions(true);
+        } else {
+            DismissCompletions();
+            comp_query_edit = con_state.text;
+            comp_query_cursor = con_state.cursor_pos;
+            ClearArgumentCache();
+        }
     }
 
     void MoveCompletionSelection(int delta)
@@ -1033,43 +1088,84 @@ struct RetainedConsoleOsk::Impl {
         comp_selected = ((comp_selected + delta) % n + n) % n;
         comp_user_navigated = true;
         int vis = std::max(1, comp_visible_rows);
-        if (comp_selected < comp_scroll) {
-            comp_scroll = comp_selected;
-        } else if (comp_selected >= comp_scroll + vis) {
-            comp_scroll = comp_selected - vis + 1;
-        }
-        comp_scroll = std::clamp(comp_scroll, 0, std::max(0, n - vis));
+        comp_scroll = std::clamp(comp_scroll, std::max(0, comp_selected - vis + 1), comp_selected);
+        UpdateGhostSuffix();
+        con_dirty = true;
+    }
+
+    void ScrollCompletionTo(int y)
+    {
+        auto *track = el_con_comp_scroll_track;
+        if (!track || !comp_open || comp_visible_rows < 1) return;
+        int limit = static_cast<int>(comp_items.size()) - comp_visible_rows;
+        if (limit <= 0) return;
+        float top = track->GetAbsoluteOffset(Rml::BoxArea::Border).y;
+        float size = track->GetBox().GetSize(Rml::BoxArea::Border).y;
+        float frac = std::clamp((y - top) / std::max(size, 1.0f), 0.0f, 1.0f);
+        comp_scroll = static_cast<int>(frac * limit + 0.5f);
+        // Move the selection into the new viewport so publishing the card
+        // cannot snap the thumb back to the old selection on the next frame.
+        comp_selected = std::clamp(comp_selected, comp_scroll, comp_scroll + comp_visible_rows - 1);
+        comp_hovered = -1;
+        comp_user_navigated = true;
         UpdateGhostSuffix();
         con_dirty = true;
     }
 
     void TriggerTabCompletion(int direction)
     {
-        if (!comp_open) {
-            comp_dismissed = false;
-            RebuildCompletions(true);
-            if (comp_items.empty()) return;
-            if (comp_items.size() == 1) {
-                ApplyCompletionText(comp_items[0].text, true);
-                return;
-            }
-            std::string lcp = ConLongestCommonPrefix(comp_items);
-            if (lcp.size() > comp_seg.partial.size()) {
-                ApplyCompletionText(lcp, false);
-                RebuildCompletions(true);
-                return;
-            }
-            comp_user_navigated = true;
-            con_dirty = true;
+        RebuildCompletions(false);
+        if (!comp_open) RebuildCompletions(true);
+        if (!comp_open) return;
+        const int count = static_cast<int>(comp_items.size());
+        if (count == 1 || comp_user_navigated) {
+            ApplyCompletionText(comp_items[comp_selected].text, COMPLETION_ACCEPT);
             return;
         }
-
-        if (comp_items.size() == 1) {
-            ApplyCompletionText(comp_items[0].text, true);
-            return;
+        if (direction > 0 && !comp_cycling && !comp_has_fuzzy) {
+            std::string common = ConLongestCommonPrefix(comp_items);
+            if (common.size() > comp_seg.partial.size()) {
+                ApplyCompletionText(common, COMPLETION_EXTEND);
+                return;
+            }
         }
+        if (comp_cycling || CurrentTokenIs(comp_items[comp_selected].text))
+            comp_selected = (comp_selected + direction + count) % count;
+        else
+            comp_selected = direction < 0 ? count - 1 : 0;
+        ApplyCompletionText(comp_items[comp_selected].text, COMPLETION_CYCLE);
+    }
 
-        MoveCompletionSelection(direction >= 0 ? 1 : -1);
+    bool AcceptGhost()
+    {
+        RebuildCompletions(false);
+        if (comp_ghost_suffix.empty()) return false;
+        ApplyCompletionText(comp_items[comp_selected].text, COMPLETION_ACCEPT);
+        return true;
+    }
+
+    bool AcceptOnEnter()
+    {
+        RebuildCompletions(false);
+        if (!comp_open) return false;
+        const auto &value = comp_items[comp_selected].text;
+        // Preserve literal numbers, free-form input and empty arguments.
+        // A highlighted choice already on the line must run on this Enter.
+        if (comp_cycling && Completion_IsDirectory(value.c_str())) {
+            ApplyCompletionText(value, COMPLETION_ACCEPT);
+            return true;
+        }
+        bool chat = con_state.command_prefix && con_state.text[0] != '/' && con_state.text[0] != '\\';
+        bool typed_prefix = !chat && !comp_has_fuzzy && !comp_seg.partial.empty() &&
+                            con_state.cursor_pos == comp_seg.token_end;
+        if (!CurrentTokenIs(value) && (comp_user_navigated || (typed_prefix &&
+            (!comp_seg.arg_index || (comp_choice_arg && !ConNumericArgument(comp_seg.partial)))))) {
+            ApplyCompletionText(value, COMPLETION_ACCEPT);
+            return true;
+        }
+        InvalidateCompletion();
+        ClearArgumentCache();
+        return false;
     }
 
     /* ========================================================================
@@ -1463,11 +1559,15 @@ struct RetainedConsoleOsk::Impl {
         }
 
         /* 6. Edit line, horizontal scroll, selection band, ghost text & caret */
-        if (cached_edit_text != con_state.text || edit_carets.size() != con_state.text.size() + 1) {
-            cached_edit_text = con_state.text;
+        std::string visible = con_state.text;
+        if (con_state.private_start >= 0 && static_cast<size_t>(con_state.private_start) < visible.size())
+            std::fill(visible.begin() + con_state.private_start, visible.end(), '*');
+        if (cached_edit_text != visible || edit_carets.size() != visible.size() + 1) {
+            cached_edit_text = std::move(visible);
             MeasureCarets(el_con_edit_text, cached_edit_text, edit_carets);
             RebuildCompletions(false);
-        } else if (con_state.cursor_pos != comp_query_cursor) {
+        } else if (con_state.cursor_pos != comp_query_cursor || !con_state.completion_popup ||
+                   con_state.sel_start < con_state.sel_end) {
             RebuildCompletions(false);
         }
 
@@ -1574,7 +1674,7 @@ struct RetainedConsoleOsk::Impl {
         int fit_rows = 0;
 
         if (show_card) {
-            float avail_h_dp = panel_h_dp - 28.0f - 44.0f - 8.0f;
+            float avail_h_dp = panel_h_dp - 28.0f - 44.0f - 4.0f;
             int max_r = std::min(kConMaxCompletionRows, static_cast<int>(comp_items.size()));
             fit_rows = ConClampCompletionRows(avail_h_dp, true, max_r, show_footer);
             if (fit_rows <= 0) {
@@ -1658,7 +1758,7 @@ struct RetainedConsoleOsk::Impl {
 
             int vcls = 0;
             if (it.value == "<redacted>") vcls = 3;
-            else if (it.value == "*") vcls = 2;
+            else if (it.kind == ConCandidateKind::Arg && !it.value.empty() && it.value.front() == '*') vcls = 2;
             else if (it.value_modified) vcls = 1;
 
             if (cr.val_text != it.value || cr.val_class != vcls) {
@@ -1713,7 +1813,10 @@ struct RetainedConsoleOsk::Impl {
                 meta = "CVar";
                 if (!sel.flags_str.empty()) meta += " | " + sel.flags_str;
                 if (!sel.def_value.empty()) meta += " | default: " + sel.def_value;
-                if (!sel.description.empty()) meta += " - " + sel.description;
+                if (lookup_cvar_desc) {
+                    auto desc = lookup_cvar_desc(sel.text);
+                    if (!desc.empty()) meta += " - " + desc;
+                }
                 break;
             case ConCandidateKind::Command:
                 meta = "Command";
@@ -2033,7 +2136,7 @@ struct RetainedConsoleOsk::Impl {
                 if (cp >= 32 && cp < 127) {
                     std::string s(1, static_cast<char>(cp));
                     if (host.con_insert_text) host.con_insert_text(s);
-                    InvalidateCompletion(true);
+                    InvalidateCompletion();
                     if (osk_shift) {
                         osk_shift = false;
                         osk_dirty = true;
@@ -2043,7 +2146,7 @@ struct RetainedConsoleOsk::Impl {
             }
             if (action == "space") {
                 if (host.con_insert_text) host.con_insert_text(" ");
-                InvalidateCompletion(true);
+                InvalidateCompletion();
                 return;
             }
             if (action == "delete") {
@@ -2056,7 +2159,7 @@ struct RetainedConsoleOsk::Impl {
                     next.erase(static_cast<size_t>(con_state.cursor_pos - 1), 1);
                     host.con_set_edit(next, con_state.cursor_pos - 1, -1);
                 }
-                InvalidateCompletion(true);
+                InvalidateCompletion();
                 return;
             }
             if (action == "left") {
@@ -2067,11 +2170,7 @@ struct RetainedConsoleOsk::Impl {
                 return;
             }
             if (action == "right") {
-                if (!comp_ghost_suffix.empty() && con_state.cursor_pos == static_cast<int>(con_state.text.size())) {
-                    if (host.con_insert_text) host.con_insert_text(comp_ghost_suffix);
-                    InvalidateCompletion(true);
-                    return;
-                }
+                if (AcceptGhost()) return;
                 if (con_state.cursor_pos < static_cast<int>(con_state.text.size()) && host.con_set_edit) {
                     host.con_set_edit(con_state.text, con_state.cursor_pos + 1, -1);
                 }
@@ -2079,21 +2178,14 @@ struct RetainedConsoleOsk::Impl {
                 return;
             }
             if (action == "done") {
-                if (comp_open && comp_user_navigated && comp_selected >= 0 &&
-                    comp_selected < static_cast<int>(comp_items.size())) {
-                    ApplyCompletionText(comp_items[static_cast<size_t>(comp_selected)].text, true);
-                    return;
-                }
+                if (AcceptOnEnter()) return;
                 if (host.con_submit) host.con_submit();
-                InvalidateCompletion(true);
+                InvalidateCompletion();
                 return;
             }
             if (action == "cancel") {
                 if (comp_open) {
-                    comp_open = false;
-                    comp_dismissed = true;
-                    comp_ghost_suffix.clear();
-                    con_dirty = true;
+                    DismissCompletions();
                 } else if (host.con_close) {
                     host.con_close();
                 }
@@ -2108,7 +2200,7 @@ struct RetainedConsoleOsk::Impl {
                     MoveCompletionSelection(-1);
                 } else if (host.con_history_step) {
                     host.con_history_step(-1);
-                    InvalidateCompletion(true);
+                    InvalidateCompletion();
                 }
                 return;
             }
@@ -2117,7 +2209,7 @@ struct RetainedConsoleOsk::Impl {
                     MoveCompletionSelection(1);
                 } else if (host.con_history_step) {
                     host.con_history_step(1);
-                    InvalidateCompletion(true);
+                    InvalidateCompletion();
                 }
                 return;
             }
@@ -2329,7 +2421,7 @@ struct RetainedConsoleOsk::Impl {
         if (host.con_set_caret) {
             host.con_set_caret(cursor_pos, sel_anchor);
         } else if (host.con_set_edit) {
-            host.con_set_edit(cached_edit_text, cursor_pos, sel_anchor);
+            host.con_set_edit(con_state.text, cursor_pos, sel_anchor);
         }
     }
 };
@@ -2591,9 +2683,11 @@ void RetainedConsoleOsk::OnConsoleOpenStateChanged(bool open)
     impl_->con_state.open = open;
     if (!open) {
         impl_->osk_console_pref = 0;
-        impl_->comp_open = false;
-        impl_->comp_dismissed = false;
-        impl_->comp_ghost_suffix.clear();
+        impl_->InvalidateCompletion();
+        impl_->ClearArgumentCache();
+        impl_->comp_query_edit.clear();
+        impl_->comp_items.clear();
+        impl_->comp_seg = {};
         impl_->log_sel_active = false;
         impl_->log_dragging = false;
         impl_->dragging_log_to_edit = false;
@@ -2601,8 +2695,7 @@ void RetainedConsoleOsk::OnConsoleOpenStateChanged(bool open)
         impl_->edit_dragging = false;
         impl_->pointer_test_active = false;
     } else {
-        impl_->comp_dismissed = false;
-        impl_->comp_query_cursor = -1;
+        impl_->InvalidateCompletion();
     }
     impl_->con_dirty = true;
     impl_->osk_dirty = true;
@@ -2656,20 +2749,26 @@ bool RetainedConsoleOsk::OnConsoleKeyEvent(int rml_key, int modifiers, bool down
         }
     }
 
+    if (!impl_->con_state.completion_popup || impl_->con_doc_failed) {
+        impl_->InvalidateCompletion();
+        return false; // the classic prompt owns Tab when the popup is disabled
+    }
+    if (rml_key == Rml::Input::KI_SPACE && ctrl) {
+        impl_->RebuildCompletions(true);
+        return true;
+    }
     if (rml_key == Rml::Input::KI_TAB) {
         impl_->TriggerTabCompletion(shift ? -1 : 1);
         return true;
     }
+    if (rml_key == Rml::Input::KI_RIGHT && !shift && !ctrl && !(modifiers & Rml::Input::KM_ALT))
+        return impl_->AcceptGhost();
+    if (rml_key == Rml::Input::KI_RETURN || rml_key == Rml::Input::KI_NUMPADENTER)
+        return !ctrl && impl_->AcceptOnEnter();
 
-    if (rml_key == Rml::Input::KI_RIGHT && !shift && !ctrl) {
-        if (!impl_->comp_ghost_suffix.empty() &&
-            impl_->con_state.cursor_pos == static_cast<int>(impl_->con_state.text.size())) {
-            if (impl_->host.con_insert_text) impl_->host.con_insert_text(impl_->comp_ghost_suffix);
-            impl_->InvalidateCompletion(true);
-            return true;
-        }
-    }
-
+    if (rml_key == Rml::Input::KI_UP || rml_key == Rml::Input::KI_DOWN ||
+        rml_key == Rml::Input::KI_PRIOR || rml_key == Rml::Input::KI_NEXT)
+        impl_->RebuildCompletions(false);
     if (impl_->comp_open) {
         if (rml_key == Rml::Input::KI_UP && !ctrl) {
             impl_->MoveCompletionSelection(-1);
@@ -2687,20 +2786,6 @@ bool RetainedConsoleOsk::OnConsoleKeyEvent(int rml_key, int modifiers, bool down
             impl_->MoveCompletionSelection(std::max(1, impl_->comp_visible_rows));
             return true;
         }
-        if (rml_key == Rml::Input::KI_RETURN || rml_key == Rml::Input::KI_NUMPADENTER) {
-            if (impl_->comp_user_navigated && impl_->comp_selected >= 0 &&
-                impl_->comp_selected < static_cast<int>(impl_->comp_items.size())) {
-                const auto &cand = impl_->comp_items[static_cast<size_t>(impl_->comp_selected)];
-                if (cand.text != impl_->comp_seg.partial) {
-                    impl_->ApplyCompletionText(cand.text, true);
-                    return true;
-                }
-            }
-            impl_->comp_open = false;
-            impl_->comp_ghost_suffix.clear();
-            impl_->con_dirty = true;
-            return false; /* Let console.c run the line */
-        }
     }
 
     /* Any editing or history-navigation key clears dismissed flag so popup refreshes cleanly */
@@ -2709,9 +2794,7 @@ bool RetainedConsoleOsk::OnConsoleKeyEvent(int rml_key, int modifiers, bool down
         (ctrl && (rml_key == Rml::Input::KI_V || rml_key == Rml::Input::KI_X ||
                   rml_key == Rml::Input::KI_P || rml_key == Rml::Input::KI_N ||
                   rml_key == Rml::Input::KI_R || rml_key == Rml::Input::KI_S))) {
-        impl_->comp_dismissed = false;
-        impl_->comp_query_cursor = -1;
-        impl_->con_dirty = true;
+        impl_->InvalidateCompletion();
     }
 
     return false;
@@ -2720,20 +2803,14 @@ bool RetainedConsoleOsk::OnConsoleKeyEvent(int rml_key, int modifiers, bool down
 void RetainedConsoleOsk::OnConsoleCharEvent(uint32_t codepoint)
 {
     (void)codepoint;
-    impl_->comp_dismissed = false;
-    impl_->comp_query_cursor = -1;
+    impl_->InvalidateCompletion();
     impl_->log_sel_active = false;
-    impl_->con_dirty = true;
 }
 
 bool RetainedConsoleOsk::OnConsoleEscape()
 {
     if (impl_->comp_open) {
-        impl_->comp_open = false;
-        impl_->comp_dismissed = true;
-        impl_->comp_user_navigated = false;
-        impl_->comp_ghost_suffix.clear();
-        impl_->con_dirty = true;
+        impl_->DismissCompletions();
         return true;
     }
     return false;
@@ -2752,6 +2829,10 @@ void RetainedConsoleOsk::OnConsoleMouseMove(int x, int y)
     if (!impl_->con_doc || !impl_->con_state.open) return;
 
     /* Active scrollbar drag */
+    if (impl_->comp_dragging) {
+        impl_->ScrollCompletionTo(y);
+        return;
+    }
     if (impl_->sb_dragging && impl_->el_con_sb_track && impl_->host.con_scroll_to_frac) {
         Rml::Vector2f off = impl_->el_con_sb_track->GetAbsoluteOffset(Rml::BoxArea::Border);
         Rml::Vector2f sz = impl_->el_con_sb_track->GetBox().GetSize(Rml::BoxArea::Border);
@@ -2837,12 +2918,13 @@ bool RetainedConsoleOsk::OnConsoleMouseButton(int button, bool down)
                         int col = impl_->EditPointToCol(impl_->mouse_x);
                         impl_->SetCaretOnly(col, -1);
                         impl_->host.con_insert_text(txt);
-                        impl_->InvalidateCompletion(true);
+                        impl_->InvalidateCompletion();
                     }
                 } else {
                     impl_->log_sel_active = false;
                 }
             }
+            impl_->comp_dragging = false;
             impl_->sb_dragging = false;
             impl_->edit_dragging = false;
             impl_->log_dragging = false;
@@ -2854,7 +2936,7 @@ bool RetainedConsoleOsk::OnConsoleMouseButton(int button, bool down)
     /* Middle click pastes clipboard */
     if (button == 2) {
         if (impl_->host.con_paste) impl_->host.con_paste();
-        impl_->InvalidateCompletion(true);
+        impl_->InvalidateCompletion();
         return true;
     }
 
@@ -2875,13 +2957,15 @@ bool RetainedConsoleOsk::OnConsoleMouseButton(int button, bool down)
 
     /* 2. Floating completion card */
     if (impl_->comp_open && PointInElement(impl_->el_con_comp_card, x, y)) {
+        if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
+        if (impl_->con_state.text != impl_->comp_query_edit ||
+            impl_->con_state.cursor_pos != impl_->comp_query_cursor) {
+            impl_->RebuildCompletions(false);
+            return true;
+        }
         if (PointInElement(impl_->el_con_comp_scroll_track, x, y)) {
-            Rml::Vector2f off = impl_->el_con_comp_scroll_track->GetAbsoluteOffset(Rml::BoxArea::Border);
-            Rml::Vector2f sz = impl_->el_con_comp_scroll_track->GetBox().GetSize(Rml::BoxArea::Border);
-            float frac = (sz.y > 1.0f) ? std::clamp((static_cast<float>(y) - off.y) / sz.y, 0.0f, 1.0f) : 0.0f;
-            int max_sc = std::max(0, static_cast<int>(impl_->comp_items.size()) - std::max(1, impl_->comp_visible_rows));
-            impl_->comp_scroll = static_cast<int>(frac * static_cast<float>(max_sc) + 0.5f);
-            impl_->con_dirty = true;
+            impl_->comp_dragging = true;
+            impl_->ScrollCompletionTo(y);
             return true;
         }
         for (int r = 0; r < impl_->comp_visible_rows; ++r) {
@@ -2889,13 +2973,16 @@ bool RetainedConsoleOsk::OnConsoleMouseButton(int button, bool down)
                 int idx = impl_->comp_scroll + r;
                 if (idx >= 0 && idx < static_cast<int>(impl_->comp_items.size())) {
                     impl_->comp_selected = idx;
-                    impl_->ApplyCompletionText(impl_->comp_items[static_cast<size_t>(idx)].text, true);
+                    impl_->ApplyCompletionText(impl_->comp_items[static_cast<size_t>(idx)].text,
+                                               COMPLETION_ACCEPT);
                 }
                 return true;
             }
         }
         return true;
     }
+
+    if (impl_->comp_open) impl_->DismissCompletions();
 
     /* 3. Scrollbar track / thumb */
     if (PointInElement(impl_->el_con_sb_track, x, y)) {
@@ -3072,6 +3159,7 @@ bool RetainedConsoleOsk::OnOskMouseButton(int button, bool down)
     if (!impl_->osk_active || !IsPointerOverOsk()) return false;
     if (button != 0 || !down) {
         if (!down && button == 0) {
+            impl_->comp_dragging = false;
             impl_->sb_dragging = false;
             impl_->edit_dragging = false;
             impl_->log_dragging = false;

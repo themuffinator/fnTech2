@@ -68,6 +68,7 @@ struct MockHost {
     std::vector<ConsoleCvarEntry> con_cvars;
     std::vector<std::string> con_aliases;
     std::vector<std::string> con_arg_completions;
+    int con_arg_queries = 0;
 
     void PushConLine(const std::string &txt, uint8_t color = 7, const std::string &ts = "")
     {
@@ -232,7 +233,10 @@ struct MockHost {
         cb.con_enum_commands = [this]() { return con_commands; };
         cb.con_enum_cvars = [this]() { return con_cvars; };
         cb.con_enum_aliases = [this]() { return con_aliases; };
-        cb.con_enum_arg_completions = [this](const std::string &, int) { return con_arg_completions; };
+        cb.con_enum_arg_completions = [this](const std::string &, int, bool &) {
+            ++con_arg_queries;
+            return con_arg_completions;
+        };
         cb.compile_geometry = [this](const Vertex2D *, uint32_t, const uint32_t *, uint32_t) -> uint32_t {
             uint32_t h = next_geom++;
             live_geoms.insert(h);
@@ -753,6 +757,181 @@ int TestConsoleModelAndCompletion()
     CHECK(ConComputeGhostSuffix("r_sh", "r_shadowmaps", true) == "adowmaps");
     CHECK(ConComputeGhostSuffix("r_sh", "r_shadowmaps", false).empty());
     CHECK(ConComputeGhostSuffix("x", "r_shadowmaps", true).empty());
+    return 0;
+}
+
+int TestConsoleCompletionEdits()
+{
+    using namespace Rml::Input;
+    MockHost host;
+    host.cvars["ui_onScreenKeyboard"] = "0";
+    host.con_commands = { "map", "maps", "quit", "screenshot", "screenshot", "capture_screenshot",
+                          "set", "seta", "toggle", "exec", "bind" };
+    host.con_cvars = { { "r_shadowB", "1", "0" }, { "r_shadowA", "0", "0" },
+                       { "r_renderer", "opengl", "opengl" }, { "cl_maxfps", "60", "60" },
+                       { "con_retained", "1", "1", 0, false, false, true },
+                       { "password", "secret", "secret", 64, false, true } };
+    host.con_aliases = { "r_shadowC" };
+    auto &s = host.con_state;
+    s.open = true;
+    s.current_height = s.dest_height = 0.5f;
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(1280, 720, 1.0f));
+    rt.OnConsoleOpenStateChanged(true);
+    auto render = [&]() {
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        return rt.RenderConsole();
+    };
+    auto edit = [&](const std::string &line, int cursor = -1) {
+        s.text = line;
+        s.cursor_pos = cursor < 0 ? static_cast<int>(line.size()) : cursor;
+        s.sel_start = s.sel_end = s.cursor_pos;
+        rt.OnConsoleCharEvent('x');
+    };
+    auto key = [&](int k, int mods = 0) {
+        return rt.OnConsoleKeyEvent(k, mods, true, GamepadButton::None);
+    };
+    auto popup = [&]() {
+        return rt.FormatConsoleReport().find("completion_open=1") != std::string::npos;
+    };
+
+    // Live popup, common prefix first, then actual edits across render frames.
+    edit("R_sh");
+    CHECK(render() && popup());
+    CHECK(key(KI_TAB) && s.text == "r_shadow");
+    CHECK(render() && popup());
+    CHECK(key(KI_TAB) && s.text == "r_shadowA");
+    CHECK(render() && popup());
+    CHECK(key(KI_TAB, KM_SHIFT) && s.text == "r_shadowC");
+    CHECK(key(KI_TAB) && s.text == "r_shadowA");
+    CHECK(key(KI_TAB) && s.text == "r_shadowB");
+    CHECK(!key(KI_RETURN)); // already on the line, run it
+    edit("r_sh");
+    CHECK(key(KI_TAB, KM_SHIFT) && s.text == "r_shadowC");
+    CHECK(key(KI_UP) && key(KI_RETURN) && s.text == "r_shadowB ");
+
+    // Extra fuzzy hits and duplicate registrations cannot mask a unique prefix.
+    edit("scree");
+    CHECK(render() && popup());
+    CHECK(key(KI_TAB) && s.text == "screenshot " && s.cursor_pos == 11);
+    edit("screenshot");
+    CHECK(render() && !popup());
+    CHECK(!key(KI_RETURN));
+    CHECK(key(KI_TAB) && s.text == "screenshot ");
+    edit("map");
+    CHECK(render() && popup());
+    CHECK(!key(KI_RETURN) && s.text == "map");
+    edit("map");
+    CHECK(key(KI_TAB) && s.text == "maps");
+    edit("qu");
+    CHECK(key(KI_RETURN) && s.text == "quit ");
+    CHECK(!key(KI_RETURN));
+
+    // Key events may arrive before the next render. Never accept the old ghost.
+    edit("r_sh");
+    CHECK(render());
+    edit("qu");
+    CHECK(key(KI_RIGHT) && s.text == "quit ");
+    edit("r_sh");
+    CHECK(render());
+    edit("scree");
+    CHECK(key(KI_TAB) && s.text == "screenshot ");
+    edit("r_sh");
+    CHECK(render() && rt.OnConsoleEscape() && render() && !popup());
+    CHECK(key(KI_SPACE, KM_CTRL) && popup());
+    CHECK(key(KI_DOWN) && key(KI_TAB) && s.text == "r_shadowB ");
+    edit("r_sh");
+    s.sel_start = 0;
+    CHECK(render() && !popup() && !key(KI_RIGHT));
+
+    // Replace the whole token using just the prefix left of the caret.
+    edit("echo \"hi;there\"; /quxx;\tmap demo", 20);
+    CHECK(key(KI_TAB) && s.text == "echo \"hi;there\"; /quit;\tmap demo" && s.cursor_pos == 22);
+    edit("\\quxx  trailing", 3);
+    CHECK(key(KI_TAB) && s.text == "\\quit  trailing" && s.cursor_pos == 5);
+    edit("bind f \t qu", 7);
+    auto gap = ConAnalyzeEditLine(s.text, s.cursor_pos);
+    CHECK(gap.arg_index == 2 && gap.token_start == gap.token_end);
+    edit("qu" + std::string(250, ' ') + ";x", 2);
+    auto full = s.text;
+    CHECK(key(KI_TAB) && s.text == full && s.cursor_pos == 2);
+
+    // Reuse an argument list only while the command and earlier arguments agree.
+    host.con_arg_completions = { "vulkan", "opengl" };
+    edit("set r_r");
+    CHECK(key(KI_TAB) && s.text == "set r_renderer ");
+    edit("set r_renderer v");
+    CHECK(render() && popup());
+    int queries = host.con_arg_queries;
+    edit("set r_renderer vu");
+    CHECK(render() && host.con_arg_queries == queries);
+    CHECK(key(KI_RETURN) && s.text == "set r_renderer vulkan ");
+    edit("set r_renderer v");
+    CHECK(render());
+    queries = host.con_arg_queries;
+    host.con_arg_completions = { "60", "600", "120" };
+    edit("set cl_maxfps 60");
+    CHECK(render() && host.con_arg_queries == queries + 1);
+    CHECK(!key(KI_RETURN) && s.text == "set cl_maxfps 60");
+    edit("cl_maxfps 2");
+    CHECK(render() && !popup() && !key(KI_RETURN));
+    // The catalog augments only the default generator, never a filtered list.
+    host.con_arg_completions = { "1" };
+    edit("set con_retained 0");
+    CHECK(key(KI_TAB) && s.text == "set con_retained 0 ");
+    host.con_arg_completions = { "opengl" };
+    edit("r_renderer v");
+    CHECK(render() && !popup() && key(KI_TAB) && s.text == "r_renderer v");
+    host.con_arg_completions = { "secret" };
+    queries = host.con_arg_queries;
+    for (const char *line : { "password ", "set password ", "seta password s", "toggle password " }) {
+        edit(line);
+        CHECK(render() && !popup() && !key(KI_RIGHT));
+        CHECK(key(KI_TAB) && s.text == line && host.con_arg_queries == queries);
+        CHECK(rt.FormatConsoleReport().find("secret") == std::string::npos);
+    }
+
+    edit("login secret; map le");
+    s.private_start = 6;
+    CHECK(render() && !popup() && key(KI_TAB));
+    CHECK(host.con_arg_queries == queries && s.text == "login secret; map le");
+    CHECK(rt.FormatConsoleReport().find("secret") == std::string::npos);
+    s.private_start = -1;
+    host.con_arg_completions = { "levels/test map", "levels/test;two", "levels/$secret" };
+    edit("map le");
+    CHECK(key(KI_TAB) && s.text == "map levels/" && popup());
+    edit("map \"levels/test m");
+    CHECK(key(KI_RIGHT) && s.text == "map \"levels/test map\" ");
+    edit("map levels/$");
+    CHECK(key(KI_TAB) && s.text == "map \"levels/$secret\" ");
+    edit("map \"levels/test;xx\";quit", 17);
+    CHECK(key(KI_TAB) && s.text == "map \"levels/test;two\";quit");
+    edit("map \"levels/t");
+    CHECK(key(KI_TAB) && s.text == "map \"levels/test");
+    CHECK(key(KI_TAB) && s.text == "map \"levels/test map\"");
+    CHECK(key(KI_TAB) && s.text == "map \"levels/test;two\"");
+    edit("map *map");
+    CHECK(key(KI_TAB) && s.text == "map \"levels/test map\" ");
+    edit("rshB");
+    CHECK(key(KI_TAB) && s.text == "r_shadowB ");
+    edit("no_such_command");
+    CHECK(key(KI_TAB) && s.text == "no_such_command" && !popup());
+
+    // No common-prefix inference from a truncated first page.
+    for (int i = 0; i < 150; ++i) host.con_commands.push_back("long_alpha" + std::to_string(i));
+    host.con_commands.push_back("long_beta");
+    edit("lon");
+    CHECK(key(KI_TAB) && s.text == "long_");
+    CHECK(key(KI_TAB, KM_SHIFT) && s.text == "long_beta");
+    s.command_prefix = true;
+    edit("qu");
+    CHECK(!key(KI_RETURN) && s.text == "qu");
+    CHECK(key(KI_TAB) && s.text == "\\quit ");
+    s.completion_popup = false;
+    edit("r_sh");
+    CHECK(render() && !popup() && !key(KI_TAB) && s.text == "r_sh");
+    rt.Shutdown();
     return 0;
 }
 
@@ -2530,6 +2709,7 @@ int main()
     if (TestResponsiveLayoutsAndAccessibility() != 0) return 1;
     if (TestOskLayoutAndCursor() != 0) return 1;
     if (TestConsoleModelAndCompletion() != 0) return 1;
+    if (TestConsoleCompletionEdits() != 0) return 1;
     if (TestRetainedConsoleIntegration() != 0) return 1;
     if (TestRetainedOskIntegration() != 0) return 1;
     if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;

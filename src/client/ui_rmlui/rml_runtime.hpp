@@ -274,6 +274,8 @@ struct ConsoleStateSnapshot {
     bool show_version = true;
     bool no_print = false;
     bool completion_popup = true;
+    bool command_prefix = false;
+    int private_start = -1;
     bool scroll_smooth = true;
     float scroll_smooth_speed = 24.0f;
     int scroll_lines = 6;
@@ -295,6 +297,7 @@ struct ConsoleCvarEntry {
     uint32_t flags = 0;
     bool modified = false;
     bool is_private = false;
+    bool default_generator = false;
 };
 
 /* Engine-neutral gamepad/console/OSK action tokens for RmlRuntime */
@@ -415,7 +418,7 @@ struct HostCallbacks {
     std::function<std::vector<ConsoleCvarEntry>()> con_enum_cvars;
     std::function<bool(const std::string &name, ConsoleCvarEntry &out)> con_find_cvar;
     std::function<std::vector<std::string>()> con_enum_aliases;
-    std::function<std::vector<std::string>(const std::string &cmd_line, int cursor_offset)> con_enum_arg_completions;
+    std::function<std::vector<std::string>(const std::string &cmd_line, int cursor_offset, bool &strip_quotes)> con_enum_arg_completions;
 
     /* Optional rerelease online services callbacks (q1re, q2re) */
     std::function<bool(OnlineSnapshot &out)> online_get_snapshot;

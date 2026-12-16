@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "common/console_privacy.h"
 #include "kingpin_proxy/kingpin_proxy.h"
 #include "common/online.h"
 #include "server/bot.h"
@@ -769,7 +770,8 @@ static bool handle_cvar_ban(const cvarban_t *ban, const char *v)
 
     if (ban->action == FA_LOG || ban->action == FA_KICK)
         Com_Printf("%s[%s]: matched cvarban: \"%s\" is \"%s\"\n", sv_client->name,
-                   NET_AdrToString(&sv_client->netchan.remote_address), ban->var, v);
+                   NET_AdrToString(&sv_client->netchan.remote_address), ban->var,
+                   Console_PrivateName(ban->var) ? "<redacted>" : v);
 
     if (ban->action == FA_LOG)
         return false;
@@ -1346,8 +1348,7 @@ static void SV_ParseFullUserinfo(const q2proto_clc_userinfo_t *userinfo)
     }
     q2pslcpy(sv_client->userinfo, sizeof(sv_client->userinfo), &userinfo->str);
 
-    Com_DDPrintf("%s(%s): %s [%d]\n", __func__,
-                 sv_client->name, Com_MakePrintable(sv_client->userinfo), userinfoUpdateCount);
+    Com_DDPrintf("%s(%s): userinfo update [%d]\n", __func__, sv_client->name, userinfoUpdateCount);
 
     SV_UpdateUserinfo();
     userinfoUpdateCount++;
@@ -1380,7 +1381,7 @@ static void SV_ParseDeltaUserinfo(const q2proto_clc_userinfo_delta_t *userinfo_d
         }
 
         Com_DDPrintf("%s(%s): %s %s [%d]\n", __func__,
-                        sv_client->name, key, value, userinfoUpdateCount);
+                        sv_client->name, key, Console_PrivateName(key) ? "<redacted>" : value, userinfoUpdateCount);
 
         userinfoUpdateCount++;
     } else {
@@ -1468,7 +1469,7 @@ static void SV_ParseClientCommand(const q2proto_clc_stringcmd_t *stringcmd)
         return;
     }
 
-    Com_DDPrintf("%s(%s): %s\n", __func__, sv_client->name, Com_MakePrintable(buffer));
+    Com_DDPrintf("%s(%s): %s\n", __func__, sv_client->name, Com_MakePrintable(Console_PublicCommand(buffer)));
 
     SV_ExecuteUserCommand(buffer);
     stringCmdCount++;

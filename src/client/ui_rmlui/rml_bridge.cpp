@@ -675,6 +675,8 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         out.show_version = raw.show_version;
         out.no_print = raw.no_print;
         out.completion_popup = raw.completion_popup;
+        out.command_prefix = raw.command_prefix;
+        out.private_start = raw.private_start;
         out.scroll_smooth = raw.scroll_smooth;
         out.scroll_smooth_speed = raw.scroll_smooth_speed;
         out.scroll_lines = raw.scroll_lines;
@@ -755,6 +757,7 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
                 e.flags = info->flags;
                 e.modified = info->modified;
                 e.is_private = info->is_private;
+                e.default_generator = info->default_generator;
                 static_cast<std::vector<ConsoleCvarEntry> *>(ctx)->push_back(std::move(e));
             }, &out);
         }
@@ -770,6 +773,7 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         out.flags = info.flags;
         out.modified = info.modified;
         out.is_private = info.is_private;
+        out.default_generator = info.default_generator;
         return true;
     };
     cb.con_enum_aliases = [h]() -> std::vector<std::string> {
@@ -781,10 +785,10 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         }
         return out;
     };
-    cb.con_enum_arg_completions = [h](const std::string &cmd_line, int cursor_offset) -> std::vector<std::string> {
+    cb.con_enum_arg_completions = [h](const std::string &cmd_line, int cursor_offset, bool &strip_quotes) -> std::vector<std::string> {
         std::vector<std::string> out;
         if (h.con_enum_arg_completions) {
-            h.con_enum_arg_completions(cmd_line.c_str(), cursor_offset, [](const char *match, void *ctx) {
+            h.con_enum_arg_completions(cmd_line.c_str(), cursor_offset, &strip_quotes, [](const char *match, void *ctx) {
                 if (match && *match) static_cast<std::vector<std::string> *>(ctx)->emplace_back(match);
             }, &out);
         }

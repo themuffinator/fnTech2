@@ -79,7 +79,7 @@ void Cvar_WriteVariables(qhandle_t f, int mask, bool modified);
 size_t Cvar_BitInfo(char *info, int bit);
 
 cvar_t *Cvar_FindVar(const char *var_name);
-xgenerator_t Cvar_FindGenerator(const char *var_name);
+void Cvar_CompleteValue(genctx_t *ctx, const char *var_name);
 bool Cvar_Exists(const char *name, bool weak);
 
 cvar_t *Cvar_Get(const char *var_name, const char *value, int flags);

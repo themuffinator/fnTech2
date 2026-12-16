@@ -24,6 +24,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  * command completion ranking with match-highlight spans & inline ghost text.
  */
 
+#include "common/completion.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -230,14 +232,10 @@ inline int ConClampCompletionRows(float avail_height_dp, bool want_footer,
  * match highlight masks, LCP, and inline ghost text.
  * ============================================================================ */
 
-struct ConSegmentInfo {
-    int cmd_start = 0;       /* Start of active command segment (after leading / or ;) */
-    int token_start = 0;     /* Start of active token inside full edit line */
-    int token_end = 0;       /* End of active token inside full edit line */
-    int arg_index = 0;       /* 0 = command/cvar/alias name, >= 1 = argument index */
-    bool in_quotes = false;
-    std::string command_name; /* Token 0 (when arg_index >= 1) */
-    std::string partial;      /* Typed prefix of active token (up to caret) */
+struct ConSegmentInfo : completion_span_t {
+    std::string command_name;
+    std::string first_arg;
+    std::string partial;
 };
 
 inline unsigned char ConLowerChar(unsigned char c)
@@ -247,98 +245,19 @@ inline unsigned char ConLowerChar(unsigned char c)
 
 inline ConSegmentInfo ConAnalyzeEditLine(const std::string &line, int cursor_pos)
 {
-    ConSegmentInfo info;
-    const int len = static_cast<int>(line.size());
-    cursor_pos = std::clamp(cursor_pos, 0, len);
-
-    /* Find the last unquoted ';' before cursor_pos */
-    int seg_start = 0;
-    bool q = false;
-    for (int i = 0; i < cursor_pos; ++i) {
-        if (line[i] == '"') {
-            q = !q;
-        } else if (!q && line[i] == ';') {
-            seg_start = i + 1;
-        }
-    }
-    while (seg_start < len && (line[seg_start] == ' ' || line[seg_start] == '\t')) {
-        ++seg_start;
-    }
-    if (seg_start < len && (line[seg_start] == '/' || line[seg_start] == '\\')) {
-        ++seg_start;
-    }
-    info.cmd_start = seg_start;
-
-    /* Find end of current command segment (next unquoted ';') */
-    int seg_end = len;
-    q = false;
-    for (int i = seg_start; i < len; ++i) {
-        if (line[i] == '"') {
-            q = !q;
-        } else if (!q && line[i] == ';') {
-            seg_end = i;
-            break;
-        }
-    }
-
-    /* Tokenize segment tracking each token's span */
-    struct TokSpan { int start; int end; int text_start; int text_end; bool quoted; };
-    std::vector<TokSpan> toks;
-    int i = seg_start;
-    while (i < seg_end) {
-        while (i < seg_end && (line[i] == ' ' || line[i] == '\t')) ++i;
-        if (i >= seg_end) break;
-        TokSpan t{};
-        t.start = i;
-        if (line[i] == '"') {
-            t.quoted = true;
-            ++i;
-            t.text_start = i;
-            while (i < seg_end && line[i] != '"') ++i;
-            t.text_end = i;
-            if (i < seg_end && line[i] == '"') ++i;
-            t.end = i;
-        } else {
-            t.quoted = false;
-            t.text_start = i;
-            while (i < seg_end && line[i] != ' ' && line[i] != '\t') ++i;
-            t.text_end = i;
-            t.end = i;
-        }
-        toks.push_back(t);
-    }
-
-    if (!toks.empty()) {
-        info.command_name = line.substr(toks[0].text_start,
-                                        static_cast<size_t>(toks[0].text_end - toks[0].text_start));
-    }
-
-    /* Determine which token contains cursor_pos (or if starting a new trailing token) */
-    for (size_t idx = 0; idx < toks.size(); ++idx) {
-        const TokSpan &t = toks[idx];
-        if (cursor_pos >= t.start && cursor_pos <= t.end) {
-            info.arg_index = static_cast<int>(idx);
-            info.token_start = t.start;
-            info.token_end = t.end;
-            info.in_quotes = t.quoted;
-            int p_end = std::clamp(cursor_pos, t.text_start, t.text_end);
-            info.partial = line.substr(t.text_start, static_cast<size_t>(p_end - t.text_start));
-            return info;
-        }
-        if (cursor_pos < t.start) {
-            info.arg_index = static_cast<int>(idx);
-            info.token_start = cursor_pos;
-            info.token_end = cursor_pos;
-            info.partial.clear();
-            return info;
-        }
-    }
-
-    info.arg_index = static_cast<int>(toks.size());
-    info.token_start = cursor_pos;
-    info.token_end = cursor_pos;
-    info.partial.clear();
+    ConSegmentInfo info{};
+    static_cast<completion_span_t &>(info) = Completion_Span(line.c_str(), cursor_pos);
+    int name = info.cmd_start + (line[info.cmd_start] == '"');
+    info.command_name = line.substr(name, info.cmd_end - name);
+    info.first_arg = line.substr(info.first_start, info.first_end - info.first_start);
+    info.partial = line.substr(info.partial_start, info.partial_end - info.partial_start);
     return info;
+}
+
+inline bool ConNumericArgument(const std::string &token)
+{
+    return token.find_first_of("0123456789") != std::string::npos &&
+           token.find_first_not_of("0123456789.+-eE") == std::string::npos;
 }
 
 enum class ConCandidateKind : int {
@@ -367,7 +286,8 @@ inline bool ConScoreCompletionCandidate(const std::string &candidate,
                                         const std::string &needle,
                                         int &out_score,
                                         bool &out_fuzzy,
-                                        std::vector<uint8_t> &out_mask)
+                                        std::vector<uint8_t> &out_mask,
+                                        bool allow_fuzzy = true)
 {
     out_mask.assign(candidate.size(), 0u);
     if (needle.empty()) {
@@ -384,7 +304,7 @@ inline bool ConScoreCompletionCandidate(const std::string &candidate,
     if (has_wild) {
         size_t ci = 0, ni = 0, star_ni = std::string::npos, star_ci = 0;
         while (ci < clen) {
-            if (ni < nlen && (needle[ni] == '?' ||
+            if (ni < nlen && needle[ni] != '*' && (needle[ni] == '?' ||
                               ConLowerChar(static_cast<unsigned char>(candidate[ci])) ==
                               ConLowerChar(static_cast<unsigned char>(needle[ni])))) {
                 if (needle[ni] != '?') out_mask[ci] = 1u;
@@ -395,6 +315,8 @@ inline bool ConScoreCompletionCandidate(const std::string &candidate,
                 star_ci = ci;
             } else if (star_ni != std::string::npos) {
                 ni = star_ni + 1;
+                // Drop highlights from the failed suffix of this wildcard.
+                std::fill(out_mask.begin() + star_ci, out_mask.begin() + ci, 0u);
                 ci = ++star_ci;
             } else {
                 return false;
@@ -424,6 +346,8 @@ inline bool ConScoreCompletionCandidate(const std::string &candidate,
             return true;
         }
     }
+
+    if (!allow_fuzzy) return false;
 
     /* 2. Contiguous substring match (word-boundary preferred) */
     if (clen >= nlen) {
@@ -490,18 +414,26 @@ inline bool ConScoreCompletionCandidate(const std::string &candidate,
 
 inline void ConSortCompletionItems(std::vector<ConCompletionItem> &items)
 {
+    // A fuzzy hit must never turn a unique prefix into an ambiguous completion.
+    if (std::any_of(items.begin(), items.end(), [](const auto &it) { return !it.is_fuzzy; })) {
+        items.erase(std::remove_if(items.begin(), items.end(),
+                    [](const auto &it) { return it.is_fuzzy; }), items.end());
+    }
     std::sort(items.begin(), items.end(), [](const ConCompletionItem &a, const ConCompletionItem &b) {
-        if (a.is_fuzzy != b.is_fuzzy) return !a.is_fuzzy;
-        if (a.score != b.score) return a.score < b.score;
-        /* Case-insensitive alphabetical tie-breaker */
+        if (a.is_fuzzy && a.score != b.score) return a.score < b.score;
         size_t n = std::min(a.text.size(), b.text.size());
         for (size_t i = 0; i < n; ++i) {
             unsigned char ca = ConLowerChar(static_cast<unsigned char>(a.text[i]));
             unsigned char cb = ConLowerChar(static_cast<unsigned char>(b.text[i]));
             if (ca != cb) return ca < cb;
         }
-        return a.text.size() < b.text.size();
+        if (a.text.size() != b.text.size()) return a.text.size() < b.text.size();
+        // Console identifiers can differ only in case. Keep both spellings.
+        if (a.text != b.text) return a.text < b.text;
+        return a.kind < b.kind;
     });
+    items.erase(std::unique(items.begin(), items.end(),
+                [](const auto &a, const auto &b) { return a.text == b.text; }), items.end());
 }
 
 /* Computes longest common prefix among prefix matches (empty if none or fuzzy-only). */

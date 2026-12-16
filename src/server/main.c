@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "common/console_privacy.h"
 #include "common/online.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
@@ -1412,9 +1413,10 @@ static void SVC_RemoteCommand(void)
 
     type = rcon_validate();
     s = Cmd_RawArgsFrom(2);
+    const char *display = Console_PublicCommand(s);
     if (type == RCON_BAD) {
         Com_Printf("Invalid rcon from %s:\n%s\n",
-                   NET_AdrToString(&net_from), s);
+                   NET_AdrToString(&net_from), display);
         OOB_PRINT(NS_SERVER, &net_from, "print\nBad rcon_password.\n");
         return;
     }
@@ -1424,7 +1426,7 @@ static void SVC_RemoteCommand(void)
 
     if (type == RCON_LIMITED && lrcon_validate(s) == false) {
         Com_Printf("Invalid limited rcon from %s:\n%s\n",
-                   NET_AdrToString(&net_from), s);
+                   NET_AdrToString(&net_from), display);
         OOB_PRINT(NS_SERVER, &net_from,
                   "print\nThis command is not permitted.\n");
         return;
@@ -1432,10 +1434,10 @@ static void SVC_RemoteCommand(void)
 
     if (type == RCON_LIMITED) {
         Com_NPrintf("Limited rcon from %s:\n%s\n",
-                    NET_AdrToString(&net_from), s);
+                    NET_AdrToString(&net_from), display);
     } else {
         Com_NPrintf("Rcon from %s:\n%s\n",
-                    NET_AdrToString(&net_from), s);
+                    NET_AdrToString(&net_from), display);
     }
 
     SV_PacketRedirect();

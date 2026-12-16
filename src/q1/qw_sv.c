@@ -20,6 +20,7 @@ version.
 #include "common/bsp.h"
 #include "common/cmd.h"
 #include "common/common.h"
+#include "common/console_privacy.h"
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/game_profile.h"
@@ -2499,7 +2500,7 @@ static void QW_SVC_RemoteCommand(const char *raw_line)
         return;
     }
 
-    Com_Printf("QW rcon from %s: %s\n", QW_NET_AdrToString(&qw_net_from), cmd_text);
+    Com_Printf("QW rcon from %s: %s\n", QW_NET_AdrToString(&qw_net_from), Console_PublicCommand(cmd_text));
     Cmd_ExecuteString(&cmd_buffer, cmd_text);
     QW_Netchan_OutOfBandPrint(QW_NS_SERVER, &qw_net_from, "%cExecuted: %s\n", QW_A2C_PRINT, cmd_text);
 }

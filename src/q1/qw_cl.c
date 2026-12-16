@@ -2694,7 +2694,8 @@ static void QW_Cmd_Reconnect_f(void)
 static void QW_Cmd_SetInfo_f(void)
 {
     if (Cmd_Argc() == 1) {
-        Com_Printf("User info settings:\n%s\n", qw_cl.userinfo);
+        Com_Printf("User info settings:\n");
+        Info_Print(qw_cl.userinfo);
         return;
     }
     if (Cmd_Argc() != 3) {

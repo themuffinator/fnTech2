@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_parse.c  -- parse a message received from the server
 
 #include "client.h"
+#include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "kingpin_client.h"
 #include "common/online.h"
@@ -1296,7 +1297,7 @@ static void CL_ParseStuffText(const q2proto_svc_stufftext_t *stufftext)
     char s[MAX_STRING_CHARS];
 
     q2pslcpy(s, sizeof(s), &stufftext->string);
-    SHOWNET(3, "    \"%s\"\n", Com_MakePrintable(s));
+    SHOWNET(3, "    \"%s\"\n", Com_MakePrintable(Console_PublicCommand(s)));
     Cbuf_AddText(&cl_cmdbuf, s);
 }
 

@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/prompt.h"
+#include "common/console_privacy.h"
 #include "common/utils.h"
 #include "common/zone.h"
 #include "client/client.h"
@@ -58,11 +59,15 @@ cvar_t *Cvar_FindVar(const char *var_name)
     return NULL;
 }
 
-xgenerator_t Cvar_FindGenerator(const char *var_name)
+void Cvar_CompleteValue(genctx_t *ctx, const char *var_name)
 {
     cvar_t *var = Cvar_FindVar(var_name);
 
-    return var ? var->generator : NULL;
+    // A generator can expose both the current value and the default.
+    if (!var || Console_PrivateCvar(var) || (var->flags & (CVAR_WEAK | CVAR_ROM)) || !var->generator)
+        return;
+    ctx->data = var;
+    var->generator(ctx);
 }
 
 /*
@@ -135,14 +140,15 @@ void Cvar_Variable_g(genctx_t *ctx)
     cvar_t *c;
 
     for (c = cvar_vars; c; c = c->next)
-        Prompt_AddMatch(ctx, c->name);
+        if (!(c->flags & CVAR_WEAK))
+            Prompt_AddMatch(ctx, c->name);
 }
 
 void Cvar_Default_g(genctx_t *ctx)
 {
     cvar_t *c = ctx->data;
 
-    if (c) {
+    if (c && !Console_PrivateCvar(c)) {
         if (strcmp(c->string, c->default_string)) {
             Prompt_AddMatch(ctx, c->string);
         }
@@ -172,7 +178,7 @@ static void parse_string_value(cvar_t *var)
 static void change_string_value(cvar_t *var, const char *value, from_t from)
 {
     // free the old value string
-    Z_Free(var->string);
+    Z_Freep(&var->string);
 
     var->string = Z_CvarCopyString(value);
     parse_string_value(var);
@@ -221,7 +227,7 @@ static void get_engine_cvar(cvar_t *var, const char *var_value, int flags)
 {
     if (var->flags & (CVAR_CUSTOM | CVAR_WEAK)) {
         // update default string if cvar was set from command line
-        Z_Free(var->default_string);
+        Z_Freep(&var->default_string);
         var->default_string = Z_CvarCopyString(var_value);
 
         // see if it was changed from it's default value
@@ -284,6 +290,7 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     if (var) {
         if (!(flags & (CVAR_WEAK | CVAR_CUSTOM))) {
             get_engine_cvar(var, var_value, flags);
+            Console_RegisterCvar(var);
         }
         return var;
     }
@@ -318,6 +325,7 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     hash = Com_HashString(var_name, CVARHASH_SIZE);
     var->hashNext = cvarHash[hash];
     cvarHash[hash] = var;
+    Console_RegisterCvar(var);
 
     return var;
 }
@@ -393,7 +401,7 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
                 return; // latched string not changed
             }
             Com_Printf("%s will be changed for next game.\n", var->name);
-            Z_Free(var->latched_string);
+            Z_Freep(&var->latched_string);
             var->latched_string = Z_CvarCopyString(value);
             return;
         }
@@ -450,6 +458,7 @@ cvar_t *Cvar_FullSet(const char *var_name, const char *value, int flags, from_t 
 
     var->flags &= ~CVAR_INFOMASK;
     var->flags |= flags;
+    Console_RegisterCvar(var);
 
     if (flags & CVAR_NOARCHIVEMASK)
         var->flags &= ~CVAR_ARCHIVE;
@@ -658,6 +667,10 @@ void Cvar_Command(cvar_t *v)
 {
 // perform a variable print or set
     if (Cmd_Argc() < 2) {
+        if (Console_PrivateCvar(v)) {
+            Com_Printf("\"%s\" is <redacted>\n", v->name);
+            return;
+        }
         Com_Printf("\"%s\" is \"%s\"", v->name, v->string);
         if (strcmp(v->string, v->default_string)) {
             Com_Printf("  default: \"%s\"", v->default_string);
@@ -673,22 +686,10 @@ void Cvar_Command(cvar_t *v)
 
 static void Cvar_Set_c(genctx_t *ctx, int argnum)
 {
-    char *s;
-    cvar_t *var;
-    xgenerator_t g;
-
-    if (argnum == 1) {
+    if (argnum == 1)
         Cvar_Variable_g(ctx);
-    } else if (argnum == 2) {
-        s = Cmd_Argv(ctx->argnum - 1);
-        if ((var = Cvar_FindVar(s)) != NULL) {
-            g = var->generator;
-            if (g) {
-                ctx->data = var;
-                g(ctx);
-            }
-        }
-    }
+    else if (argnum == 2)
+        Cvar_CompleteValue(ctx, ctx->argv[ctx->argnum - 1]);
 }
 
 
@@ -783,7 +784,7 @@ void Cvar_WriteVariables(qhandle_t f, int mask, bool modified)
     const char  *s, *a;
 
     for (var = cvar_vars; var; var = var->next) {
-        if (var->flags & CVAR_NOARCHIVEMASK)
+        if ((var->flags & CVAR_NOARCHIVEMASK) || Console_PrivateCvar(var))
             continue;
         if (!(var->flags & mask))
             continue;
@@ -824,6 +825,11 @@ static const cmd_option_t o_cvarlist[] = {
 static void Cvar_List_c(genctx_t *ctx, int argnum)
 {
     Cmd_Option_c(o_cvarlist, NULL, ctx, argnum);
+}
+
+static const char *Cvar_DisplayValue(const cvar_t *var)
+{
+    return Console_PrivateCvar(var) ? "<redacted>" : var->string;
 }
 
 static void Cvar_List_f(void)
@@ -932,7 +938,7 @@ static void Cvar_List_f(void)
             Com_Printf("%.4s ", buffer);
         }
 
-        Com_Printf("%s \"%s\"\n", var->name, var->string);
+        Com_Printf("%s \"%s\"\n", var->name, Cvar_DisplayValue(var));
 
         i++;
     }
@@ -967,7 +973,7 @@ static void Cvar_Toggle_f(void)
             Cvar_SetByVar(var, "0", Cmd_From());
         } else {
             Com_Printf("\"%s\" is \"%s\", can't toggle\n",
-                       var->name, var->string);
+                       var->name, Cvar_DisplayValue(var));
         }
         return;
     }
@@ -980,22 +986,15 @@ static void Cvar_Toggle_f(void)
         }
     }
 
-    Com_Printf("\"%s\" is \"%s\", can't cycle\n", var->name, var->string);
+    Com_Printf("\"%s\" is \"%s\", can't cycle\n", var->name, Cvar_DisplayValue(var));
 }
 
 static void Cvar_Toggle_c(genctx_t *ctx, int argnum)
 {
-    char *s;
-    xgenerator_t g;
-
-    if (argnum == 1) {
+    if (argnum == 1)
         Cvar_Variable_g(ctx);
-    } else {
-        s = Cmd_Argv(ctx->argnum - argnum + 1);
-        if ((g = Cvar_FindGenerator(s)) != NULL) {
-            g(ctx);
-        }
-    }
+    else
+        Cvar_CompleteValue(ctx, ctx->argv[ctx->argnum - argnum + 1]);
 }
 
 /*
@@ -1021,7 +1020,7 @@ static void Cvar_Inc_f(void)
 
     if (!COM_IsFloat(var->string)) {
         Com_Printf("\"%s\" is \"%s\", can't %s\n",
-                   var->name, var->string, Cmd_Argv(0));
+                   var->name, Cvar_DisplayValue(var), Cmd_Argv(0));
         return;
     }
 

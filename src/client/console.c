@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // console.c
 
 #include "client.h"
+#include "common/console_privacy.h"
 #include "client/heretic2_client.h"
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
@@ -868,6 +869,7 @@ void Con_Printf(const char *fmt, ...)
     Q_vsnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
 
+    Console_RedactValues(msg);
     Con_Print(msg);
 }
 
@@ -1055,7 +1057,9 @@ static void Con_DrawChatPrompt(int v)
     R_DrawString(CONCHAR_WIDTH, v, 0, MAX_STRING_CHARS, text,
                  COLOR_WHITE, con.charsetImage);
     con.chatPrompt.inputLine.visibleChars = con.linewidth - skip + 1;
-    IF_Draw(&con.chatPrompt.inputLine, skip * CONCHAR_WIDTH, v,
+    inputField_t visible = con.chatPrompt.inputLine;
+    Console_MaskInput(visible.text);
+    IF_Draw(&visible, skip * CONCHAR_WIDTH, v,
             UI_DRAWCURSOR, con.charsetImage);
 }
 
@@ -1276,7 +1280,9 @@ static void Con_DrawSolidConsole(void)
         R_DrawChar(CONCHAR_WIDTH, y, 0, i, COLOR_YELLOW, con.charsetImage);
 
         // draw input line
-        x = IF_Draw(&con.prompt.inputLine, 2 * CONCHAR_WIDTH, y,
+        inputField_t visible = con.prompt.inputLine;
+        Console_MaskInput(visible.text);
+        x = IF_Draw(&visible, 2 * CONCHAR_WIDTH, y,
                     UI_DRAWCURSOR, con.charsetImage);
     }
 
@@ -1519,6 +1525,7 @@ void Con_GetRetainedState(con_retained_state_t *out)
     Con_GetEditSelectionRange(&sel_s, &sel_e);
 
     out->text = con.prompt.inputLine.text;
+    out->private_start = Console_PrivateOffset(out->text);
     out->cursor_pos = (int)con.prompt.inputLine.cursorPos;
     out->sel_start = sel_s;
     out->sel_end = sel_e;
@@ -1535,6 +1542,8 @@ void Con_GetRetainedState(con_retained_state_t *out)
     out->show_version = (!con_version || con_version->integer != 0);
     out->no_print = (con_noPrint && con_noPrint->integer != 0);
     out->completion_popup = (!con_completionPopup || con_completionPopup->integer != 0);
+    out->command_prefix = cls.state == ca_active && con.mode != CON_REMOTE && con_auto_chat &&
+                          (con_auto_chat->integer == CHAT_DEFAULT || con_auto_chat->integer == CHAT_TEAM);
     out->scroll_smooth = (!con_scrollSmooth || con_scrollSmooth->integer != 0);
     out->scroll_smooth_speed = con_scrollSmoothSpeed ? Cvar_ClampValue(con_scrollSmoothSpeed, 1.0f, 96.0f) : 24.0f;
     out->scroll_lines = con_scrollLines ? Cvar_ClampInteger(con_scrollLines, 1, 64) : 6;
@@ -1782,24 +1791,30 @@ static void Con_InteractiveMode(void)
 
 static void Con_Action(void)
 {
-    const char *cmd = Prompt_Action(&con.prompt);
+    prompt_submission_t submission;
+    const char *echo = Prompt_Action(&con.prompt, &submission);
 
     con.editSelAnchor = -1;
     Con_ScrollToEdge(true);
     Con_InteractiveMode();
 
-    if (!cmd) {
+    if (!echo) {
         Con_Printf("]\n");
         return;
     }
 
     // backslash text are commands, else chat
+    const char *cmd = submission.text;
     int backslash = cmd[0] == '\\' || cmd[0] == '/';
 
     if (con.mode == CON_REMOTE) {
         CL_SendRcon(&con.remoteAddress, con.remotePassword, cmd + backslash);
     } else {
         if (!backslash && cls.state == ca_active) {
+            if (submission.is_private && (con_auto_chat->integer == CHAT_DEFAULT || con_auto_chat->integer == CHAT_TEAM)) {
+                Con_Printf("Private input withheld from chat. Prefix commands with / or \\.\n");
+                return;
+            }
             switch (con_auto_chat->integer) {
             case CHAT_DEFAULT:
                 Cbuf_AddText(&cmd_buffer, "cmd say ");
@@ -1813,7 +1828,7 @@ static void Con_Action(void)
         Cbuf_AddText(&cmd_buffer, "\n");
     }
 
-    Con_Printf("]%s\n", cmd);
+    Con_Printf("]%s\n", echo);
 
     if (cls.state == ca_disconnected) {
         // force an update, because the command may take some time
@@ -1838,6 +1853,7 @@ static void Con_Paste(char *(*func)(void))
 
     Con_DeleteEditSelection();
 
+    Prompt_ClearState(&con.prompt);
     s = cbd;
     while (*s) {
         unsigned char c = (unsigned char)*s++;
@@ -1995,7 +2011,7 @@ void Key_Console(int key)
         con.editSelAnchor = -1;
         if (con_timestamps->integer)
             Con_CheckResize();
-        Prompt_CompleteCommand(&con.prompt, true);
+        Prompt_CompleteCommand(&con.prompt, true, Key_IsDown(K_SHIFT));
         goto scroll;
     }
 
@@ -2139,10 +2155,12 @@ void Key_Message(int key)
     }
 
     if (key == K_ENTER || key == K_KP_ENTER) {
-        const char *cmd = Prompt_Action(&con.chatPrompt);
-
-        if (cmd) {
-            Con_Say(cmd);
+        prompt_submission_t submission;
+        if (Prompt_Action(&con.chatPrompt, &submission)) {
+            if (submission.is_private)
+                Con_Printf("Private input withheld from chat.\n");
+            else
+                Con_Say(submission.text);
         }
         Key_SetDest(cls.key_dest & ~KEY_MESSAGE);
         return;

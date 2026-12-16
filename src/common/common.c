@@ -54,6 +54,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/net/net.h"
 #include "common/pmove.h"
 #include "common/prompt.h"
+#include "common/console_privacy.h"
 #include "common/protocol.h"
 #include "common/tests.h"
 #include "common/utils.h"
@@ -464,6 +465,7 @@ void Sys_Printf(const char *fmt, ...)
     len = Q_vscnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
 
+    Console_RedactValues(msg);
     Sys_ConsoleOutput(msg, len);
 }
 #endif
@@ -532,6 +534,7 @@ void Com_LPrintf(print_type_t type, const char *fmt, ...)
     va_start(argptr, fmt);
     len = Q_vscnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
+    Console_RedactValues(msg);
 
     if (type == PRINT_ERROR && !com_errorEntered && len) {
         size_t errlen = min(len, sizeof(com_errorMsg) - 1);
@@ -625,6 +628,7 @@ void Com_Error(error_type_t code, const char *fmt, ...)
     va_start(argptr, fmt);
     len = Q_vscnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
+    Console_RedactValues(msg);
 
     // save error msg
     // can't print into it directly since it may
@@ -887,9 +891,7 @@ void Com_Address_g(genctx_t *ctx)
 void Com_Generic_c(genctx_t *ctx, int argnum)
 {
     xcompleter_t c;
-    xgenerator_t g;
-    cvar_t *var;
-    char *s;
+    const char *s;
 
     // complete command, alias or cvar name
     if (!argnum) {
@@ -899,20 +901,15 @@ void Com_Generic_c(genctx_t *ctx, int argnum)
         return;
     }
 
-    // protect against possible duplicates
-    ctx->ignoredups = true;
-
-    s = Cmd_Argv(ctx->argnum - argnum);
+    // Both prompt frontends remove duplicates after sorting. Scanning the
+    // growing list here would make large command and variable lists quadratic.
+    s = ctx->argv[ctx->argnum - argnum];
 
     // complete command argument or cvar value
     if ((c = Cmd_FindCompleter(s)) != NULL) {
         c(ctx, argnum);
-    } else if (argnum == 1 && (var = Cvar_FindVar(s)) != NULL) {
-        g = var->generator;
-        if (g) {
-            ctx->data = var;
-            g(ctx);
-        }
+    } else if (argnum == 1) {
+        Cvar_CompleteValue(ctx, s);
     }
 }
 

@@ -15,6 +15,7 @@ common_src = [
   'src/common/cmd.c',
   'src/common/cmodel.c',
   'src/common/common.c',
+  'src/common/console_privacy.c',
   'src/common/crc.c',
   'src/common/cvar.c',
   'src/common/error.c',
@@ -2151,6 +2152,19 @@ if get_option('unit-tests')
     install: false,
   )
   test('core_features_tests', core_features_tests)
+
+  prompt_tests = executable('prompt_tests',
+    'tests/prompt_tests.c',
+    'src/common/console_privacy.c',
+    'src/common/prompt.c',
+    'src/common/field.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('prompt_tests', prompt_tests)
 
   sidecar_pkg_deps = [cc.find_library('m', required: false)]
   sidecar_pkg_c_args = common_args + ['-DFNTECH2_SIDECAR_TEST_ONLY=1']

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "shared/shared.h"
+#include "common/console_privacy.h"
 
 const vec3_t vec3_origin = { 0, 0, 0 };
 
@@ -1442,7 +1443,7 @@ void Info_Print(const char *infostring)
         if (!value[0])
             strcpy(value, "<MISSING VALUE>");
 
-        Com_Printf("%-20s %s\n", key, value);
+        Com_Printf("%-20s %s\n", key, Console_PrivateName(key) ? "<redacted>" : value);
     }
 }
 

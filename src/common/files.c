@@ -5072,7 +5072,8 @@ void FS_File_g(const char *path, const char *ext, unsigned flags, genctx_t *ctx)
 
     for (i = 0; i < numFiles; i++) {
         s = list[i];
-        if (ctx->count < ctx->size && !strncmp(s, ctx->partial, ctx->length)) {
+        if (ctx->count < ctx->size &&
+            !(ctx->ignorecase ? Q_strncasecmp(s, ctx->partial, ctx->length) : strncmp(s, ctx->partial, ctx->length))) {
             ctx->matches = Z_Realloc(ctx->matches, Q_ALIGN(ctx->count + 1, MIN_MATCHES) * sizeof(char *));
             ctx->matches[ctx->count++] = s;
         } else {
@@ -5418,7 +5419,7 @@ static void FS_Link_g(genctx_t *ctx)
     list_t *list;
     symlink_t *link;
 
-    if (!strncmp(Cmd_Argv(ctx->argnum - 1), "soft", 4))
+    if (!strncmp(ctx->argv[ctx->argnum - 1], "soft", 4))
         list = &fs_soft_links;
     else
         list = &fs_hard_links;

@@ -1243,6 +1243,8 @@ typedef struct {
     bool        show_version;
     bool        no_print;
     bool        completion_popup;
+    bool        command_prefix;
+    int         private_start;
     bool        scroll_smooth;
     float       scroll_smooth_speed;
     int         scroll_lines;

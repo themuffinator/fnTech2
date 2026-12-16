@@ -123,6 +123,8 @@ typedef struct {
     bool        show_version;
     bool        no_print;
     bool        completion_popup;
+    bool        command_prefix;
+    int         private_start;
     bool        scroll_smooth;
     float       scroll_smooth_speed;
     int         scroll_lines;
@@ -144,6 +146,7 @@ typedef struct {
     uint32_t    flags;
     bool        modified;
     bool        is_private;
+    bool        default_generator;
 } rml_bridge_cvar_info_t;
 
 typedef struct {
@@ -326,7 +329,7 @@ typedef struct {
     void        (*con_enum_cvars)(void (*sink)(const rml_bridge_cvar_info_t *info, void *ctx), void *ctx);
     bool        (*con_find_cvar)(const char *name, rml_bridge_cvar_info_t *out);
     void        (*con_enum_aliases)(void (*sink)(const char *name, void *ctx), void *ctx);
-    void        (*con_enum_arg_completions)(const char *cmd_line, int cursor_offset,
+    void        (*con_enum_arg_completions)(const char *cmd_line, int cursor_offset, bool *strip_quotes,
                                             void (*sink)(const char *match, void *ctx), void *ctx);
 
     /* Optional rerelease online services bridge (q1re, q2re only; quiet when absent) */

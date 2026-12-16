@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "server.h"
+#include "common/console_privacy.h"
 #include "server/mvd/protocol.h"
 
 #define FOR_EACH_GTV(client) \
@@ -160,7 +161,7 @@ static void dummy_forward_f(void)
 {
     Cmd_Shift();
     if (Cmd_Argc() > 0) {
-        Com_DPrintf("dummy cmd: %s\n", Cmd_ArgsFrom(0));
+        Com_DPrintf("dummy cmd: %s\n", Console_PublicCommand(Cmd_ArgsFrom(0)));
         dummy_command();
     }
 }
@@ -267,7 +268,7 @@ static void dummy_exec_string(cmdbuf_t *buf, const char *line)
         return;
     }
 
-    Com_DPrintf("dummy forward: %s\n", line);
+    Com_DPrintf("dummy forward: %s\n", Console_PublicCommand(line));
     dummy_command();
 }
 
@@ -289,7 +290,7 @@ static void dummy_add_message(client_t *client, const byte *data,
     memcpy(text, data + 1, length - 1);
     text[length - 1] = 0;
 
-    Com_DPrintf("dummy stufftext: %s\n", Com_MakePrintable(text));
+    Com_DPrintf("dummy stufftext: %s\n", Com_MakePrintable(Console_PublicCommand(text)));
     Cbuf_AddText(&dummy_buffer, text);
 }
 
@@ -1627,7 +1628,7 @@ static void parse_stringcmd(gtv_client_t *client)
     Cmd_TokenizeString(string, false);
 
     Com_DPrintf("dummy stringcmd from %s[%s]: %s\n", client->name,
-                NET_AdrToString(&client->stream.address), Com_MakePrintable(string));
+                NET_AdrToString(&client->stream.address), Com_MakePrintable(Console_PublicCommand(string)));
     dummy_command();
 }
 
