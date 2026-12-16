@@ -20,6 +20,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 
 #include <RmlUi/Core/Factory.h>
+#include <RmlUi/Core/Transform.h>
+#include <RmlUi/Core/TransformPrimitive.h>
 
 #include <algorithm>
 #include <cctype>
@@ -108,10 +110,123 @@ void RmlRuntime::Impl::SetCvar(const char *name, const char *val)
     if (host.set_cvar) host.set_cvar(name, val);
 }
 
+    class AnimationEndCleaner final : public Rml::EventListener {
+    public:
+        void ProcessEvent(Rml::Event &ev) override
+        {
+            Rml::Element *target = ev.GetTargetElement();
+            if (!target) return;
+            Rml::String prop = ev.GetParameter<Rml::String>("property", "");
+            if (prop == "transform") {
+                target->RemoveProperty(Rml::PropertyId::Transform);
+            } else if (prop == "opacity") {
+                target->RemoveProperty(Rml::PropertyId::Opacity);
+            }
+        }
+    };
+
 void RmlRuntime::Impl::PlayMenuSound(const char *sound)
 {
     if (host.play_sound && sound && sound[0]) {
         host.play_sound(sound);
+    }
+}
+
+void RmlRuntime::Impl::AnimateEntrance(Rml::Element *el, float dx_dp, float dy_dp,
+                                       float start_scale, float start_opacity,
+                                       float duration_sec, float delay_sec)
+{
+    if (!el) return;
+    if (reduced_motion || duration_sec <= 0.0f) {
+        el->RemoveProperty(Rml::PropertyId::Opacity);
+        el->RemoveProperty(Rml::PropertyId::Transform);
+        return;
+    }
+
+    const Rml::Tween ease(Rml::Tween::Cubic, Rml::Tween::Out);
+    if (!anim_end_listener) {
+        anim_end_listener = std::make_unique<AnimationEndCleaner>();
+    }
+    el->RemoveEventListener(Rml::EventId::Animationend, anim_end_listener.get());
+    el->AddEventListener(Rml::EventId::Animationend, anim_end_listener.get());
+    if (start_opacity < 0.999f) {
+        Rml::Property op_start(std::clamp(start_opacity, 0.0f, 1.0f), Rml::Unit::NUMBER);
+        Rml::Property op_end(1.0f, Rml::Unit::NUMBER);
+        el->Animate(Rml::PropertyId::Opacity, op_end, duration_sec, ease, 1, false, delay_sec, &op_start);
+    }
+
+    const bool has_move = (std::fabs(dx_dp) > 0.01f || std::fabs(dy_dp) > 0.01f);
+    const bool has_scale = (std::fabs(start_scale - 1.0f) > 0.001f);
+    if (has_move || has_scale) {
+        Rml::Transform::PrimitiveList p_start;
+        Rml::Transform::PrimitiveList p_end;
+        if (has_move) {
+            p_start.emplace_back(Rml::Transforms::Translate2D(dx_dp, dy_dp, Rml::Unit::DP));
+            p_end.emplace_back(Rml::Transforms::Translate2D(0.0f, 0.0f, Rml::Unit::DP));
+        }
+        if (has_scale) {
+            p_start.emplace_back(Rml::Transforms::Scale2D(start_scale, start_scale));
+            p_end.emplace_back(Rml::Transforms::Scale2D(1.0f, 1.0f));
+        }
+        Rml::Property xf_start = Rml::Transform::MakeProperty(std::move(p_start));
+        Rml::Property xf_end = Rml::Transform::MakeProperty(std::move(p_end));
+        el->Animate(Rml::PropertyId::Transform, xf_end, duration_sec, ease, 1, false, delay_sec, &xf_start);
+    }
+}
+
+void RmlRuntime::Impl::TriggerScreenEntrance(Rml::ElementDocument *doc, const std::string &screen, bool is_back)
+{
+    if (!doc) return;
+    /* Single-quad backdrop scrim fades opacity cleanly (zero child geometry recompilation). */
+    if (Rml::Element *backdrop = doc->GetElementById("shell-backdrop")) {
+        AnimateEntrance(backdrop, 0.0f, 0.0f, 1.0f, 0.0f, 0.16f, 0.0f);
+    }
+    /* Rich containers animate pure GPU Transform (Translate2D) so all child text/SDF
+     * geometry stays compiled & coalesced with zero per-frame vertex rebuilds. */
+    if (screen == "title") {
+        Rml::ElementList rails;
+        doc->GetElementsByClassName(rails, "title-rail");
+        for (Rml::Element *el : rails) {
+            AnimateEntrance(el, -22.0f, 0.0f, 1.0f, 1.0f, 0.20f, 0.0f);
+        }
+        Rml::ElementList plinths;
+        doc->GetElementsByClassName(plinths, "title-plinth");
+        for (Rml::Element *el : plinths) {
+            AnimateEntrance(el, 0.0f, 14.0f, 1.0f, 1.0f, 0.22f, 0.03f);
+        }
+    } else if (screen == "saves") {
+        /* Keep scrolled saves list ancestor untransformed so hardware scissor clipping
+         * stays razor-sharp even on frame 1 of the entrance slide. */
+        Rml::ElementList headers;
+        doc->GetElementsByClassName(headers, "header");
+        const float dir_x = is_back ? -14.0f : 14.0f;
+        for (Rml::Element *el : headers) {
+            AnimateEntrance(el, dir_x, 0.0f, 1.0f, 1.0f, 0.16f, 0.0f);
+        }
+    } else {
+        Rml::ElementList shells;
+        doc->GetElementsByClassName(shells, "shell");
+        const float dir_x = is_back ? -16.0f : 16.0f;
+        for (Rml::Element *el : shells) {
+            AnimateEntrance(el, dir_x, 0.0f, 1.0f, 1.0f, 0.17f, 0.0f);
+        }
+    }
+}
+
+void RmlRuntime::Impl::TriggerPaneEntrance(Rml::Element *pane, float dx_dp, float dy_dp)
+{
+    if (!pane) return;
+    /* Pure 2D translation keeps draw-call coalescing & compiled child geometry 100% intact. */
+    AnimateEntrance(pane, dx_dp, dy_dp, 1.0f, 1.0f, 0.13f, 0.0f);
+}
+
+void RmlRuntime::Impl::TriggerModalEntrance(Rml::ElementDocument *doc)
+{
+    if (!doc) return;
+    Rml::ElementList boxes;
+    doc->GetElementsByClassName(boxes, "modal-box");
+    for (Rml::Element *el : boxes) {
+        AnimateEntrance(el, 0.0f, 10.0f, 0.96f, 1.0f, 0.16f, 0.0f);
     }
 }
 
@@ -343,6 +458,20 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
     SetBound(has_brand_emblem, emblem_ok, "has_brand_emblem");
     SetBound(emblem_src, emblem_ok ? std::string("emblem://profile") : std::string(), "emblem_src");
 
+    int lw = 0, lh = 0;
+    const bool logo_ok = emblem_ok && host.get_game_logo_size && host.get_game_logo_size(lw, lh) && lw > 0 && lh > 0;
+    SetBound(has_game_logo, logo_ok, "has_game_logo");
+    SetBound(logo_src, logo_ok ? std::string("logo://profile") : std::string(), "logo_src");
+    if (logo_ok) {
+        const float max_w = 356.0f;
+        const float max_h = 104.0f;
+        const float s = std::min(max_w / static_cast<float>(lw), max_h / static_cast<float>(lh));
+        int dw = std::max(48, static_cast<int>(std::lround(static_cast<float>(lw) * s)));
+        int dh = std::max(28, static_cast<int>(std::lround(static_cast<float>(lh) * s)));
+        SetBound(logo_w_dp, std::to_string(dw) + "dp", "logo_w_dp");
+        SetBound(logo_h_dp, std::to_string(dh) + "dp", "logo_h_dp");
+    }
+
     RefreshSkillLabels();
 
     /* Theme synthesis + live reload on `ui_theme` change */
@@ -503,6 +632,8 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
     Rml::ElementDocument *doc = LoadOrGetDocument(screen);
     if (!doc) return false;
 
+    const bool was_open = menu_open;
+    const std::string prev_screen = active_screen;
     if (!active_screen.empty() && active_screen != screen) {
         auto prev_it = docs.find(active_screen);
         if (prev_it != docs.end() && prev_it->second) {
@@ -514,7 +645,17 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
     active_screen = screen;
     menu_open = true;
     RefreshScreenData(screen);
+    if (sys_iface) sys_iface->SyncClockToHost();
     doc->Show();
+    if (!was_open || prev_screen != screen) {
+        const bool is_back = (!push_history && !prev_screen.empty() && prev_screen != screen);
+        TriggerScreenEntrance(doc, screen, is_back);
+        if (ui_spec && !was_open) {
+            PlayMenuSound(ui_spec->menu_sound_open);
+        } else if (ui_spec && push_history) {
+            PlayMenuSound(ui_spec->menu_sound_select);
+        }
+    }
     dirty_layout = true;
     last_activity_sec = host.get_time_sec ? host.get_time_sec() : 0.0;
     double t1 = last_activity_sec;
@@ -590,6 +731,10 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("theme_family_label", &theme_family_label);
     ctor.Bind("has_brand_emblem", &has_brand_emblem);
     ctor.Bind("emblem_src", &emblem_src);
+    ctor.Bind("has_game_logo", &has_game_logo);
+    ctor.Bind("logo_src", &logo_src);
+    ctor.Bind("logo_w_dp", &logo_w_dp);
+    ctor.Bind("logo_h_dp", &logo_h_dp);
     ctor.Bind("renderer_label", &renderer_label);
     ctor.Bind("version_str", &version_str);
     ctor.Bind("resolution_label", &resolution_label);
@@ -846,7 +991,9 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
             SetBound(bind_capture_active, false, "bind_capture_active");
-            settings_tab = std::clamp(args[0].Get<int>(), 0, static_cast<int>(kSettingsTotalTabs) - 1);
+            int next_tab = std::clamp(args[0].Get<int>(), 0, static_cast<int>(kSettingsTotalTabs) - 1);
+            if (next_tab != settings_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+            settings_tab = next_tab;
             if (settings_tab == 1) RefreshDisplayList();
             if (settings_tab == 3) RefreshAudioStatus();
             if (settings_tab == 4) RefreshGamepadStatus(true);
@@ -860,6 +1007,7 @@ void RmlRuntime::Impl::RegisterDataModel()
         if (args.size() < 2) return;
         int tab = std::clamp(args[0].Get<int>(), 1, 5);
         std::string cat = args[1].Get<Rml::String>();
+        if (ui_spec && tab_subcats[tab] != cat) PlayMenuSound(ui_spec->menu_sound_move);
         char vname[16];
         std::snprintf(vname, sizeof(vname), "subcat_%d", tab);
         SetBound(tab_subcats[tab], cat, vname);
@@ -873,14 +1021,20 @@ void RmlRuntime::Impl::RegisterDataModel()
             }
         }
         RebuildSettingsGroup(tab, true);
+        if (tab >= 0 && tab < static_cast<int>(kSettingsTotalTabs) && settings_panes[tab]) {
+            TriggerPaneEntrance(settings_panes[tab], 6.0f, 0.0f);
+        }
         dirty_layout = true;
     });
     ctor.BindEventCallback("set_keybind_cat", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.empty()) return;
         SetBound(bind_capture_active, false, "bind_capture_active");
-        SetBound(keybind_cat, args[0].Get<Rml::String>(), "keybind_cat");
+        std::string next_cat = args[0].Get<Rml::String>();
+        if (ui_spec && keybind_cat != next_cat) PlayMenuSound(ui_spec->menu_sound_move);
+        SetBound(keybind_cat, next_cat, "keybind_cat");
         keybind_offset = 0;
         RebuildKeyBinds();
+        if (settings_panes[8]) TriggerPaneEntrance(settings_panes[8], 6.0f, 0.0f);
         dirty_layout = true;
     });
     ctor.BindEventCallback("start_keybind_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -1082,8 +1236,18 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
             int t = std::clamp(args[0].Get<int>(), 0, 2);
+            if (t != mp_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
             SetBound(mp_tab, t, "mp_tab");
             if (t == 2) RefreshFavorites();
+            auto it = docs.find("multiplayer");
+            if (it != docs.end() && it->second) {
+                Rml::ElementList panes;
+                it->second->GetElementsByClassName(panes, "content-pane-fixed");
+                for (Rml::Element *el : panes) TriggerPaneEntrance(el, 8.0f, 0.0f);
+                Rml::ElementList hosts;
+                it->second->GetElementsByClassName(hosts, "host-grid");
+                for (Rml::Element *el : hosts) TriggerPaneEntrance(el, 8.0f, 0.0f);
+            }
         }
     });
     ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -1371,6 +1535,7 @@ void RmlRuntime::Shutdown()
         impl_->rml_global_init = false;
     }
     impl_->sdf_instancer.reset();
+    impl_->anim_end_listener.reset();
     Rml::SetRenderInterface(nullptr);
     Rml::SetFileInterface(nullptr);
     Rml::SetSystemInterface(nullptr);
@@ -1451,6 +1616,7 @@ std::string RmlRuntime::ActiveScreen() const { return impl_->active_screen; }
 void RmlRuntime::Tick(double now_sec)
 {
     if (!impl_->initialized || !impl_->context) return;
+    if (impl_->sys_iface) impl_->sys_iface->SetClockSec(now_sec);
 
     impl_->stats.layout_passes = 0;
     impl_->stats.cpu_update_ms = 0.0;
@@ -1525,12 +1691,17 @@ void RmlRuntime::Tick(double now_sec)
     double next_delay = impl_->context->GetNextUpdateDelay();
     bool rml_due = (next_delay <= 0.0);
 
-    if (impl_->dirty_layout || impl_->pointer_down || editing_text || rml_due) {
+    const bool needs_layout_update = (impl_->dirty_layout || impl_->pointer_down || editing_text);
+    if (needs_layout_update || rml_due) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
         impl_->context->Update();
         double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
         impl_->stats.cpu_update_ms = (t1 - t0) * 1000.0;
-        impl_->stats.layout_passes = 1;
+        /* Pure visual opacity/transform animations do not trigger RmlUi layout reflow;
+         * only attribute layout_passes when layout or interactive state was dirtied. */
+        if (needs_layout_update) {
+            impl_->stats.layout_passes = 1;
+        }
         impl_->dirty_layout = false;
     }
 }
@@ -2264,6 +2435,26 @@ uint32_t RmlRuntime::ConsoleLayoutPasses() const
 uint32_t RmlRuntime::OskLayoutPasses() const
 {
     return (impl_->initialized && impl_->con_osk) ? impl_->con_osk->OskLayoutPasses() : 0u;
+}
+
+bool RmlRuntime::HasGameLogoForTest() const
+{
+    return impl_->has_game_logo;
+}
+
+std::string RmlRuntime::LogoWidthDpForTest() const
+{
+    return impl_->logo_w_dp;
+}
+
+std::string RmlRuntime::LogoHeightDpForTest() const
+{
+    return impl_->logo_h_dp;
+}
+
+bool RmlRuntime::HasPendingAnimationForTest() const
+{
+    return (impl_->initialized && impl_->context) ? (impl_->context->GetNextUpdateDelay() <= 0.0) : false;
 }
 
 } // namespace fntech2::ui

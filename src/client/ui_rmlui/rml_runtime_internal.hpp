@@ -215,6 +215,7 @@ struct RmlRuntime::Impl {
     std::unique_ptr<FnFileInterface> file_iface;
     std::unique_ptr<FnRenderInterface> render_iface;
     std::unique_ptr<DecoratorSdfPanelInstancer> sdf_instancer;
+    std::unique_ptr<Rml::EventListener> anim_end_listener;
 
     /* Active profile spec & resolved theme tokens */
     const fntech2_game_ui_spec_t *ui_spec = nullptr;
@@ -317,6 +318,10 @@ struct RmlRuntime::Impl {
     std::string theme_family_label = "Industrial";
     bool has_brand_emblem = false;
     std::string emblem_src;
+    bool has_game_logo = false;
+    std::string logo_src;
+    std::string logo_w_dp = "320dp";
+    std::string logo_h_dp = "96dp";
     std::string renderer_label = "OpenGL";
     std::string version_str = "fnTech2";
     std::string resolution_label = "1280x720";
@@ -603,6 +608,11 @@ struct RmlRuntime::Impl {
     void RefreshSkillLabels();
     void RefreshCoreState();
     void PlayMenuSound(const char *sound);
+    void AnimateEntrance(Rml::Element *el, float dx_dp, float dy_dp, float start_scale,
+                         float start_opacity, float duration_sec, float delay_sec = 0.0f);
+    void TriggerScreenEntrance(Rml::ElementDocument *doc, const std::string &screen, bool is_back);
+    void TriggerPaneEntrance(Rml::Element *pane, float dx_dp = 10.0f, float dy_dp = 0.0f);
+    void TriggerModalEntrance(Rml::ElementDocument *doc);
 
     /* Screen controllers & DOM population (rml_screens.cpp) */
     std::vector<std::pair<std::string, std::string>> ChoicesForSetting(const SettingDef &def, const std::string &cur) const;

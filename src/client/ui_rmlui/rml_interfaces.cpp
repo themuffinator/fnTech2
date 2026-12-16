@@ -192,7 +192,11 @@ public:
         if (Rml::Context *ctx = element->GetContext()) {
             dp = ctx->GetDensityIndependentPixelRatio();
         }
-        float opacity = std::clamp(element->GetComputedValues().opacity(), 0.0f, 1.0f);
+        float opacity = 1.0f;
+        for (Rml::Element *cur = element; cur; cur = cur->GetParentNode()) {
+            opacity *= std::clamp(cur->GetComputedValues().opacity(), 0.0f, 1.0f);
+            if (opacity <= 0.001f) return;
+        }
         auto pack = [opacity](Rml::Colourb c) -> uint32_t {
             uint32_t a = static_cast<uint32_t>(std::lround(static_cast<float>(c.alpha) * opacity));
             if (a > 255u) a = 255u;
@@ -470,8 +474,25 @@ FnSystemInterface::FnSystemInterface(const HostCallbacks &host)
 {
 }
 
+void FnSystemInterface::SetClockSec(double now_sec)
+{
+    clock_sec_ = now_sec;
+    has_clock_ = true;
+}
+
+void FnSystemInterface::SyncClockToHost()
+{
+    if (host_.get_time_sec) {
+        clock_sec_ = host_.get_time_sec();
+        has_clock_ = true;
+    } else {
+        has_clock_ = false;
+    }
+}
+
 double FnSystemInterface::GetElapsedTime()
 {
+    if (has_clock_) return clock_sec_;
     return host_.get_time_sec ? host_.get_time_sec() : 0.0;
 }
 
@@ -696,6 +717,9 @@ void FnRenderInterface::BeginFrame()
     prev_was_sdf_ = false;
     scissor_enabled_ = false;
     has_transform_ = false;
+    has_translate_only_ = false;
+    tx_off_ = 0.0f;
+    ty_off_ = 0.0f;
     layer_depth_ = 0;
     queued_draws_.clear();
     head_ = -1;
@@ -716,9 +740,27 @@ void FnRenderInterface::EmitSdfPanel(float x, float y, float w, float h,
     if (w <= 0.5f || h <= 0.5f) return;
     RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
 
+    if (has_translate_only_) {
+        x += tx_off_;
+        y += ty_off_;
+    }
+
     if (has_transform_) {
+        const float *m = transform_.data();
+        const float x0 = m[0] * x + m[4] * y + m[12];
+        const float y0 = m[1] * x + m[5] * y + m[13];
+        const float x1 = m[0] * (x + w) + m[4] * (y + h) + m[12];
+        const float y1 = m[1] * (x + w) + m[5] * (y + h) + m[13];
+        const float tx = std::min(x0, x1);
+        const float ty = std::min(y0, y1);
+        const float tw = std::fabs(x1 - x0);
+        const float th = std::fabs(y1 - y0);
+        const float sx = std::sqrt(m[0] * m[0] + m[1] * m[1]);
+        const float sy = std::sqrt(m[4] * m[4] + m[5] * m[5]);
+        const float smin = std::min(sx, sy);
+        if (tw <= 0.5f || th <= 0.5f) return;
         FlushQueuedDraws();
-        EmitSdfNow(x, y, w, h, radius, border_width,
+        EmitSdfNow(tx, ty, tw, th, radius * smin, border_width * smin,
                    fill_rgba, border_rgba, glow_rgba, scissor_enabled_, cur_sc);
         return;
     }
@@ -864,6 +906,11 @@ void FnRenderInterface::RenderGeometry(Rml::CompiledGeometryHandle geometry,
         return;
     }
 
+    if (has_translate_only_) {
+        translation.x += tx_off_;
+        translation.y += ty_off_;
+    }
+
     float min_x = translation.x, min_y = translation.y;
     float max_x = translation.x, max_y = translation.y;
     if (g < geom_meta_.size() && geom_meta_[g].alive) {
@@ -969,10 +1016,31 @@ void FnRenderInterface::SetTransform(const Rml::Matrix4f *transform)
 {
     if (!transform) {
         has_transform_ = false;
+        has_translate_only_ = false;
+        tx_off_ = 0.0f;
+        ty_off_ = 0.0f;
         return;
     }
+    const float *m = transform->data();
+    /* Pure 2D translation (including identity) stays on the draw-coalescing fast path
+     * by folding (m[12], m[13]) into geometry & SDF coordinates with zero batch breaks. */
+    const bool is_affine_translate =
+        std::fabs(m[0] - 1.0f) < 1e-4f && std::fabs(m[1]) < 1e-4f && std::fabs(m[2]) < 1e-4f && std::fabs(m[3]) < 1e-4f &&
+        std::fabs(m[4]) < 1e-4f && std::fabs(m[5] - 1.0f) < 1e-4f && std::fabs(m[6]) < 1e-4f && std::fabs(m[7]) < 1e-4f &&
+        std::fabs(m[8]) < 1e-4f && std::fabs(m[9]) < 1e-4f && std::fabs(m[10] - 1.0f) < 1e-4f && std::fabs(m[11]) < 1e-4f &&
+        std::fabs(m[14]) < 1e-4f && std::fabs(m[15] - 1.0f) < 1e-4f;
+    if (is_affine_translate) {
+        has_transform_ = false;
+        tx_off_ = m[12];
+        ty_off_ = m[13];
+        has_translate_only_ = (std::fabs(tx_off_) >= 1e-3f || std::fabs(ty_off_) >= 1e-3f);
+        return;
+    }
+    has_translate_only_ = false;
+    tx_off_ = 0.0f;
+    ty_off_ = 0.0f;
     has_transform_ = true;
-    std::memcpy(transform_.data(), transform->data(), sizeof(float) * 16);
+    std::memcpy(transform_.data(), m, sizeof(float) * 16);
 }
 
 void FnRenderInterface::EnqueueDraw(QueuedDraw qd)

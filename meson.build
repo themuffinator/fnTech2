@@ -1097,6 +1097,34 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       input:   rmlui_asset_files,
       command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_assets.py', '@OUTPUT@', '@INPUT@'],
     )
+    rmlui_logo_files = files(
+      'src/client/ui_rmlui/assets/logos/q1.png',
+      'src/client/ui_rmlui/assets/logos/q1re.png',
+      'src/client/ui_rmlui/assets/logos/qw.png',
+      'src/client/ui_rmlui/assets/logos/hexen2.png',
+      'src/client/ui_rmlui/assets/logos/hw.png',
+      'src/client/ui_rmlui/assets/logos/q2.png',
+      'src/client/ui_rmlui/assets/logos/q2re.png',
+      'src/client/ui_rmlui/assets/logos/kmq2.png',
+      'src/client/ui_rmlui/assets/logos/sin.png',
+      'src/client/ui_rmlui/assets/logos/heretic2.png',
+      'src/client/ui_rmlui/assets/logos/kingpin.png',
+      'src/client/ui_rmlui/assets/logos/daikatana.png',
+      'src/client/ui_rmlui/assets/logos/sof.png',
+      'src/client/ui_rmlui/assets/logos/anachronox.png',
+      'src/client/ui_rmlui/assets/logos/gravitybone.png',
+      'src/client/ui_rmlui/assets/logos/tfol.png',
+      'src/client/ui_rmlui/assets/logos/aqtion.png',
+      'src/client/ui_rmlui/assets/logos/dday.png',
+      'src/client/ui_rmlui/assets/logos/paintball2.png',
+      'src/client/ui_rmlui/assets/logos/ufoai.png',
+    )
+    rmlui_logos_c = custom_target(
+      'rml_logos_embed.c',
+      output:  'rml_logos_embed.c',
+      input:   rmlui_logo_files,
+      command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_logos.py', '@OUTPUT@', '@INPUT@'],
+    )
     rmlui_cpp_args = ['-DHAVE_CONFIG_H']
     if win32
       rmlui_cpp_args += '-D_USE_MATH_DEFINES'
@@ -1128,6 +1156,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
     client_src += [
       'src/client/ui_rmlui/rml_bridge.cpp',
       'src/client/ui_rmlui/rml_host.c',
+      rmlui_logos_c,
     ]
     client_deps += [rmlui_runtime_dep]
     config.set10('USE_RMLUI', true)

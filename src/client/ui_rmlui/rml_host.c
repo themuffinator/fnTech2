@@ -45,6 +45,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #if USE_RMLUI
 
+#if USE_PNG
+#include <png.h>
+#include <setjmp.h>
+#endif
+
+extern bool RmlLogos_Find(const char *profile_key, const uint8_t **out_png, size_t *out_size);
+
 static void     *g_rml;
 static uint32_t g_tex_seq;
 static bool     g_initialized;
@@ -350,9 +357,199 @@ static uint32_t Host_CreateTexture(const uint8_t *rgba, int w, int h)
     return (uint32_t)handle;
 }
 
+static bool Host_ReadPngHeaderSize(const uint8_t *png_data, size_t png_size, int *out_w, int *out_h)
+{
+    static const uint8_t kPngSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    if (!png_data || png_size < 24u) return false;
+    if (memcmp(png_data, kPngSig, 8u) != 0) return false;
+    if (memcmp(png_data + 12u, "IHDR", 4u) != 0) return false;
+    uint32_t w = ((uint32_t)png_data[16] << 24) | ((uint32_t)png_data[17] << 16) |
+                 ((uint32_t)png_data[18] << 8)  | (uint32_t)png_data[19];
+    uint32_t h = ((uint32_t)png_data[20] << 24) | ((uint32_t)png_data[21] << 16) |
+                 ((uint32_t)png_data[22] << 8)  | (uint32_t)png_data[23];
+    if (w == 0u || h == 0u || w > 4096u || h > 4096u) return false;
+    if (out_w) *out_w = (int)w;
+    if (out_h) *out_h = (int)h;
+    return true;
+}
+
+#if USE_PNG
+typedef struct {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+} rml_png_mem_t;
+
+static void Host_PngReadMem(png_structp png_ptr, png_bytep out, png_size_t len)
+{
+    rml_png_mem_t *src = (rml_png_mem_t *)png_get_io_ptr(png_ptr);
+    if (!src || src->pos + len > src->size) {
+        png_error(png_ptr, "PNG buffer truncated");
+        return;
+    }
+    memcpy(out, src->data + src->pos, len);
+    src->pos += len;
+}
+
+static bool Host_DecodePngPremulRGBA(const uint8_t *png_data, size_t png_size,
+                                     byte **out_rgba, int *out_w, int *out_h)
+{
+    if (!png_data || png_size < 24u || !out_rgba || !out_w || !out_h)
+        return false;
+    if (png_sig_cmp((png_const_bytep)png_data, 0, 8) != 0)
+        return false;
+
+    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png_ptr) return false;
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_read_struct(&png_ptr, NULL, NULL);
+        return false;
+    }
+
+    byte *volatile rgba = NULL;
+    png_bytep *volatile rows = NULL;
+    if (setjmp(png_jmpbuf(png_ptr))) {
+        if (rows) Z_Free((void *)rows);
+        if (rgba) Z_Free((void *)rgba);
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return false;
+    }
+
+    rml_png_mem_t mem = { png_data, png_size, 0 };
+    png_set_read_fn(png_ptr, &mem, Host_PngReadMem);
+    png_read_info(png_ptr, info_ptr);
+
+    png_uint_32 pw = png_get_image_width(png_ptr, info_ptr);
+    png_uint_32 ph = png_get_image_height(png_ptr, info_ptr);
+    int color_type = png_get_color_type(png_ptr, info_ptr);
+    int bit_depth  = png_get_bit_depth(png_ptr, info_ptr);
+    if (pw == 0u || ph == 0u || pw > 2048u || ph > 2048u) {
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return false;
+    }
+
+    if (bit_depth == 16)
+        png_set_strip_16(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_PALETTE)
+        png_set_palette_to_rgb(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8)
+        png_set_expand_gray_1_2_4_to_8(png_ptr);
+    if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS))
+        png_set_tRNS_to_alpha(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
+        png_set_gray_to_rgb(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_RGB || color_type == PNG_COLOR_TYPE_GRAY ||
+        color_type == PNG_COLOR_TYPE_PALETTE)
+        png_set_filler(png_ptr, 0xFF, PNG_FILLER_AFTER);
+    png_read_update_info(png_ptr, info_ptr);
+
+    size_t rowbytes = (size_t)pw * 4u;
+    rgba = Z_TagMalloc(rowbytes * (size_t)ph, TAG_UI);
+    rows = Z_TagMalloc(sizeof(png_bytep) * (size_t)ph, TAG_UI);
+    if (!rgba || !rows) {
+        if (rows) Z_Free((void *)rows);
+        if (rgba) Z_Free((void *)rgba);
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return false;
+    }
+    for (png_uint_32 y = 0; y < ph; ++y)
+        rows[y] = rgba + (size_t)y * rowbytes;
+
+    png_read_image(png_ptr, rows);
+    png_read_end(png_ptr, NULL);
+    Z_Free((void *)rows);
+    rows = NULL;
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+
+    /* Premultiply RGB by Alpha so R_UI_BLEND_PREMUL renders halo-free edges */
+    size_t total_px = (size_t)pw * (size_t)ph;
+    byte *px = rgba;
+    for (size_t i = 0; i < total_px; ++i, px += 4) {
+        unsigned a = px[3];
+        if (a == 0u) {
+            px[0] = px[1] = px[2] = 0u;
+        } else if (a < 255u) {
+            px[0] = (byte)((px[0] * a + 127u) / 255u);
+            px[1] = (byte)((px[1] * a + 127u) / 255u);
+            px[2] = (byte)((px[2] * a + 127u) / 255u);
+        }
+    }
+
+    *out_rgba = rgba;
+    *out_w = (int)pw;
+    *out_h = (int)ph;
+    return true;
+}
+#endif
+
+static bool Host_GetGameLogoSize(int *out_w, int *out_h)
+{
+#if USE_PNG
+    void *vfs_buf = NULL;
+    int vfs_len = FS_LoadFile("ui/logo.png", &vfs_buf);
+    if (vfs_buf && vfs_len >= 24) {
+        bool ok = Host_ReadPngHeaderSize((const uint8_t *)vfs_buf, (size_t)vfs_len, out_w, out_h);
+        FS_FreeFile(vfs_buf);
+        if (ok) return true;
+    } else if (vfs_buf) {
+        FS_FreeFile(vfs_buf);
+    }
+
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const uint8_t *png_data = NULL;
+    size_t png_size = 0;
+    if (prof && prof->key && RmlLogos_Find(prof->key, &png_data, &png_size)) {
+        return Host_ReadPngHeaderSize(png_data, png_size, out_w, out_h);
+    }
+#endif
+    (void)out_w;
+    (void)out_h;
+    return false;
+}
+
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 {
     if (!source || !*source) return 0;
+
+    /* High-craft per-profile Hero Game Logo ("logo://profile") — checks VFS
+     * ui/logo.png override first, then decodes embedded profile PNG via libpng. */
+    if (!Q_strncasecmp(source, "logo://", 7)) {
+#if USE_PNG
+        byte *rgba = NULL;
+        int w = 0, h = 0;
+        void *vfs_buf = NULL;
+        int vfs_len = FS_LoadFile("ui/logo.png", &vfs_buf);
+        if (vfs_buf && vfs_len >= 24) {
+            Host_DecodePngPremulRGBA((const uint8_t *)vfs_buf, (size_t)vfs_len, &rgba, &w, &h);
+        }
+        if (vfs_buf) FS_FreeFile(vfs_buf);
+
+        if (!rgba) {
+            const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+            const uint8_t *png_data = NULL;
+            size_t png_size = 0;
+            if (prof && prof->key && RmlLogos_Find(prof->key, &png_data, &png_size)) {
+                Host_DecodePngPremulRGBA(png_data, png_size, &rgba, &w, &h);
+            }
+        }
+        if (!rgba) return 0;
+
+        char name[64];
+        Q_snprintf(name, sizeof(name), "**rml_logo_%u**", ++g_tex_seq);
+        qhandle_t handle = R_RegisterRawImage(
+            name, w, h, rgba, IT_PIC,
+            (imageflags_t)(IF_PERMANENT | IF_NOSCRAP | IF_NO_COLOR_ADJUST | IF_EXACT | IF_LINEAR));
+        Z_Free(rgba);
+        if (!handle) return 0;
+        Host_TrackOwnedTexture(handle);
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
+        return (uint32_t)handle;
+#else
+        return 0;
+#endif
+    }
 
     /* Procedural per-profile brand emblem ("emblem://profile") rendered once from
      * Com_GameIcon_RenderRGBA() with zero retail asset dependency. */
@@ -561,7 +758,12 @@ static void Host_EnumEpisodes(void (*sink)(const char *id, const char *name,
 {
     if (!sink) return;
     const mapdb_t *db = MapDB_Get();
-    if (db && db->num_episodes > 0) {
+    /* Official multi-episode databases (e.g. Q2RE mapdb.json with 5 campaigns) win outright.
+     * When MapDB only holds a single generic entry for Q1 or Hexen II, synthesize the full
+     * official Episodes / Hubs list from VFS maps so players can jump straight into any episode. */
+    bool prefer_synth_q1_h2 = (Com_GameIsQ1() || (Com_GameIsHexen2() && !Com_GameIsHexenWorld())) &&
+                              (!db || db->num_episodes <= 1);
+    if (db && db->num_episodes > 0 && !prefer_synth_q1_h2) {
         for (size_t i = 0; i < db->num_episodes; ++i) {
             const mapdb_episode_t *ep = &db->episodes[i];
             if (!ep->name[0] || !ep->command[0]) continue;
@@ -571,9 +773,10 @@ static void Host_EnumEpisodes(void (*sink)(const char *id, const char *name,
     }
 
     /* Synthesize standard official campaign episodes when maps exist in VFS (Q1/Q2/Hexen II) */
+    int emitted = 0;
     if (Com_GameIsQ1()) {
         static const struct { const char *id; const char *name; const char *bsp; } kQ1Eps[] = {
-            { "start", "Dimension of the Doomed (Hub)", "start" },
+            { "start", "Start Hall (Hub)",              "start" },
             { "e1",    "Ep. 1: Dimension of the Doomed", "e1m1" },
             { "e2",    "Ep. 2: Realm of Black Magic",    "e2m1" },
             { "e3",    "Ep. 3: The Netherworld",         "e3m1" },
@@ -586,16 +789,17 @@ static void Host_EnumEpisodes(void (*sink)(const char *id, const char *name,
                 char cmd[64];
                 Q_snprintf(cmd, sizeof(cmd), "map %s", kQ1Eps[i].bsp);
                 sink(kQ1Eps[i].id, kQ1Eps[i].name, cmd, true, ctx);
+                emitted++;
             }
         }
     } else if (Com_GameIsHexen2() && !Com_GameIsHexenWorld()) {
         static const struct { const char *id; const char *name; const char *bsp; } kH2Eps[] = {
-            { "h1", "Hub 1: Blackmarsh",  "demo1" },
-            { "h2", "Hub 2: Mazaera",     "meso2" },
-            { "h3", "Hub 3: Thysis",      "egypt4" },
-            { "h4", "Hub 4: Septimus",    "romeric1" },
+            { "h1", "Hub 1: Blackmarsh",     "demo1" },
+            { "h2", "Hub 2: Mazaera",        "meso2" },
+            { "h3", "Hub 3: Thysis",         "egypt4" },
+            { "h4", "Hub 4: Septimus",       "romeric1" },
             { "h5", "Hub 5: Eidolon's Lair", "cath" },
-            { "po", "Portal of Praevus",  "keep1" },
+            { "po", "Portal of Praevus",     "keep1" },
         };
         for (size_t i = 0; i < q_countof(kH2Eps); ++i) {
             char vpath[MAX_QPATH];
@@ -604,10 +808,20 @@ static void Host_EnumEpisodes(void (*sink)(const char *id, const char *name,
                 char cmd[64];
                 Q_snprintf(cmd, sizeof(cmd), "map %s", kH2Eps[i].bsp);
                 sink(kH2Eps[i].id, kH2Eps[i].name, cmd, true, ctx);
+                emitted++;
             }
         }
     } else if (FS_FileExists("maps/base1.bsp")) {
         sink("baseq2", "Quake II: Operation Alien Overlord", "newgame", true, ctx);
+        emitted++;
+    }
+
+    if (emitted == 0 && db && db->num_episodes > 0) {
+        for (size_t i = 0; i < db->num_episodes; ++i) {
+            const mapdb_episode_t *ep = &db->episodes[i];
+            if (!ep->name[0] || !ep->command[0]) continue;
+            sink(ep->id, ep->name, ep->command, ep->needsSkillSelect, ctx);
+        }
     }
 }
 
@@ -1319,6 +1533,7 @@ static bool EnsureRuntime(void)
     host.create_texture         = Host_CreateTexture;
     host.load_texture           = Host_LoadTexture;
     host.release_texture        = Host_ReleaseTexture;
+    host.get_game_logo_size     = Host_GetGameLogoSize;
     host.render_sdf_panel       = Host_RenderSdfPanel;
     host.push_layer             = Host_PushLayer;
     host.composite_layer        = Host_CompositeLayer;

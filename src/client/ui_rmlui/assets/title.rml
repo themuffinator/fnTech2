@@ -8,7 +8,13 @@
         <!-- Left Cinematic Game Title & Navigation Column -->
         <div class="title-rail">
             <div class="title-lockup">
-                <div class="title-brand-row">
+                <!-- Bespoke High-Craft Hero Game Logo (with automatic emblem+text fallback) -->
+                <div class="title-logo-wrap" data-class-hidden="!has_game_logo">
+                    <img class="title-logo" data-attr-src="logo_src" data-style-width="logo_w_dp" data-style-height="logo_h_dp" />
+                    <div class="title-eyebrow" data-if="in_game">PAUSED  &#183;  IN SESSION</div>
+                    <div class="title-eyebrow" data-if="!in_game">{{brand_subtitle}}</div>
+                </div>
+                <div class="title-brand-row" data-class-hidden="has_game_logo">
                     <img class="title-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
                     <div class="title-heading-col">
                         <div class="title-eyebrow" data-if="in_game">PAUSED  &#183;  IN SESSION</div>

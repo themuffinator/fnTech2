@@ -180,6 +180,7 @@ typedef struct {
     uint32_t    (*create_texture)(const uint8_t *rgba, int w, int h);
     uint32_t    (*load_texture)(const char *source, int *out_w, int *out_h);
     void        (*release_texture)(uint32_t tex);
+    bool        (*get_game_logo_size)(int *out_w, int *out_h);
     void        (*render_sdf_panel)(float x, float y, float w, float h,
                                     float radius, float border_width,
                                     uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,

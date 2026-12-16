@@ -61,6 +61,9 @@ class FnSystemInterface final : public Rml::SystemInterface {
 public:
     explicit FnSystemInterface(const HostCallbacks &host);
 
+    void SetClockSec(double now_sec);
+    void SyncClockToHost();
+
     double GetElapsedTime() override;
     bool LogMessage(Rml::Log::Type type, const Rml::String &message) override;
     void SetClipboardText(const Rml::String &text) override;
@@ -68,6 +71,8 @@ public:
 
 private:
     const HostCallbacks &host_;
+    bool has_clock_ = false;
+    double clock_sec_ = 0.0;
 };
 
 class FnFileInterface final : public Rml::FileInterface {
@@ -187,6 +192,9 @@ private:
     bool scissor_enabled_ = false;
     RectPx scissor_;
     bool has_transform_ = false;
+    bool has_translate_only_ = false;
+    float tx_off_ = 0.0f;
+    float ty_off_ = 0.0f;
     std::array<float, 16> transform_{};
     bool has_prev_batch_ = false;
     bool prev_was_sdf_ = false;

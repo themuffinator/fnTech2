@@ -812,8 +812,10 @@ void RmlRuntime::Impl::SyncSettingsTabVisibility(bool force_all)
             settings_tab_btns[target_btn]->SetClass("active", true);
         if (active_settings_pane >= 0 && active_settings_pane <= kSearchPane && settings_panes[active_settings_pane])
             settings_panes[active_settings_pane]->SetProperty("visibility", "hidden");
-        if (target_pane >= 0 && target_pane <= kSearchPane && settings_panes[target_pane])
+        if (target_pane >= 0 && target_pane <= kSearchPane && settings_panes[target_pane]) {
             settings_panes[target_pane]->SetProperty("visibility", "visible");
+            TriggerPaneEntrance(settings_panes[target_pane], 10.0f, 0.0f);
+        }
     }
     active_settings_pane = target_pane;
     active_settings_btn = target_btn;
@@ -1882,6 +1884,8 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         if (host.on_switch_classic) host.on_switch_classic();
     } else if (act == "prompt_quit") {
         SetBound(quit_modal_open, true, "quit_modal_open");
+        auto it = docs.find("title");
+        if (it != docs.end() && it->second) TriggerModalEntrance(it->second);
     } else if (act == "cancel_quit") {
         SetBound(quit_modal_open, false, "quit_modal_open");
     } else if (act == "confirm_quit") {

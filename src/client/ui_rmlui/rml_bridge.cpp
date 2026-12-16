@@ -359,6 +359,10 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.queue_async_work = [h](void (*fn)(void *ctx), void *ctx) -> bool {
         return h.queue_async_work ? h.queue_async_work(fn, ctx) : false;
     };
+    cb.get_game_logo_size = [h](int &out_w, int &out_h) -> bool {
+        out_w = 0; out_h = 0;
+        return h.get_game_logo_size ? h.get_game_logo_size(&out_w, &out_h) : false;
+    };
 
     cb.fetch_maps = [h]() -> std::vector<MapItem> {
         std::vector<MapItem> out;

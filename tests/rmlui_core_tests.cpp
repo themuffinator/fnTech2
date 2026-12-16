@@ -1884,6 +1884,68 @@ int TestMenuRefinementCoverage()
     return 0;
 }
 
+static int TestGameLogosAndTransitions()
+{
+    /* 1. Hero Game Logo aspect-locked sizing, entrance transitions, settle, and reduced motion */
+    {
+        MockHost mh;
+        mh.profile_key = "q2";
+        mh.profile_title = "Quake II";
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.load_texture = [](const std::string &, int &w, int &h) -> uint32_t {
+            w = 440; h = 140; return 77u;
+        };
+        cb.get_game_logo_size = [](int &w, int &h) -> bool {
+            w = 440; h = 140; return true;
+        };
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.HasGameLogoForTest());
+        /* 440x140 fitted into max 356x104 -> scale = 104/140 -> 327dp x 104dp */
+        CHECK(rt.LogoWidthDpForTest() == "327dp");
+        CHECK(rt.LogoHeightDpForTest() == "104dp");
+
+        double t = 10.0;
+        mh.now_sec = t;
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(t);
+        rt.RenderMenu();
+        CHECK(rt.HasPendingAnimationForTest());
+
+        /* Step realistic 60 Hz frames (~320ms) until the 220ms entrance finishes cleanly */
+        for (int i = 1; i <= 20; ++i) {
+            rt.Tick(t + i * 0.016);
+            rt.RenderMenu();
+        }
+        CHECK(!rt.HasPendingAnimationForTest());
+
+        /* Subsequent resting frame must perform 0 layout passes */
+        rt.Tick(t + 0.40);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        /* Reduced motion disables entrance animations & CSS transitions */
+        mh.cvars["ui_reduced_motion"] = "1";
+        rt.SyncFromCvars();
+        CHECK(rt.ActiveThemeRcssForTest().find("transition: none;") != std::string::npos);
+        t += 1.0;
+        mh.now_sec = t;
+        CHECK(rt.OpenScreen("settings"));
+        rt.Tick(t);
+        CHECK(!rt.HasPendingAnimationForTest());
+        rt.Shutdown();
+    }
+
+    /* 2. Graceful fallback when no game logo provider is available */
+    {
+        MockHost mh;
+        RmlRuntime rt(mh.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(!rt.HasGameLogoForTest());
+        rt.Shutdown();
+    }
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1905,6 +1967,7 @@ int main()
     if (TestUxln11LiveThemeSwitchAndOverride() != 0) return 1;
     if (TestUxln11ProfileAdaptationsAndGating() != 0) return 1;
     if (TestMenuRefinementCoverage() != 0) return 1;
+    if (TestGameLogosAndTransitions() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

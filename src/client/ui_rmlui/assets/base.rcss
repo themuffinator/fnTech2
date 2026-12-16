@@ -89,8 +89,20 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 .title-lockup {
     display: flex;
     flex-direction: column;
-    gap: 10dp;
-    margin-bottom: 14dp;
+    gap: 8dp;
+    margin-bottom: 12dp;
+}
+
+.title-logo-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8dp;
+}
+
+.title-logo {
+    display: block;
+    flex-shrink: 0;
 }
 
 .title-brand-row {
@@ -157,6 +169,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     font-size: 17dp;
     font-weight: bold;
     letter-spacing: 0.7dp;
+    transition: transform 0.14s cubic-out, color 0.12s quadratic-out, border-left-color 0.12s quadratic-out;
     tab-index: auto;
     nav-up: auto;
     nav-down: auto;
@@ -168,6 +181,11 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     border-left-color: var(--ui-accent);
     decorator: horizontal-gradient(var(--ui-nav-sweep) var(--ui-nav-sweep-end));
     color: var(--ui-text-bright);
+    transform: translateX(6dp);
+}
+
+.menu-item:active {
+    transform: translateX(4dp);
 }
 
 .menu-item-primary {
@@ -519,6 +537,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     font-size: 14dp;
     font-weight: bold;
     letter-spacing: 0.5dp;
+    transition: transform 0.12s cubic-out, color 0.11s quadratic-out, border-left-color 0.11s quadratic-out;
     tab-index: auto;
     nav-up: auto;
     nav-down: auto;
@@ -530,6 +549,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     border-left-color: var(--ui-accent);
     decorator: horizontal-gradient(var(--ui-nav-sweep) var(--ui-nav-sweep-end));
     color: var(--ui-text-bright);
+    transform: translateX(3dp);
 }
 
 .tab-btn.active {
@@ -577,7 +597,12 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     font-size: 12dp;
     font-weight: bold;
     letter-spacing: 0.4dp;
+    transition: background-color 0.11s quadratic-out, color 0.11s quadratic-out, border-bottom-color 0.12s quadratic-out, transform 0.09s cubic-out;
     tab-index: auto;
+}
+
+.subcat-chip:active {
+    transform: scale(0.97);
 }
 
 .subcat-chip:hover, .subcat-chip:focus {
@@ -618,11 +643,16 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     font-size: 13dp;
     font-weight: bold;
     letter-spacing: 0.5dp;
+    transition: transform 0.09s cubic-out, color 0.10s quadratic-out;
     tab-index: auto;
     nav-up: auto;
     nav-down: auto;
     nav-left: auto;
     nav-right: auto;
+}
+
+.btn:active {
+    transform: scale(0.975);
 }
 
 .nav-btn:hover, .nav-btn:focus,
@@ -677,11 +707,13 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     gap: 4dp;
     padding: 11dp 13dp;
     decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
+    transition: transform 0.12s cubic-out;
     tab-index: auto;
 }
 
 .preset-card:hover, .preset-card:focus {
     decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-hover) var(--ui-accent) var(--ui-glow));
+    transform: translateY(-2dp);
 }
 
 .preset-card.active {
@@ -714,13 +746,14 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     padding: 0dp 14dp;
     margin-bottom: 4dp;
     overflow: hidden;
-    border-left: 2dp transparent;
+    border-left: 3dp transparent;
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
+    transition: border-left-color 0.11s quadratic-out;
     gap: 10dp;
 }
 
-.setting-row:hover {
-    border-left-color: var(--ui-accent-line);
+.setting-row:hover, .setting-row:focus {
+    border-left-color: var(--ui-accent);
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-hover) var(--ui-border) var(--ui-glow-none));
 }
 
@@ -888,7 +921,12 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     color: var(--ui-text-muted);
     font-size: 11.5dp;
     font-weight: bold;
+    transition: background-color 0.11s quadratic-out, color 0.11s quadratic-out, border-color 0.11s quadratic-out, transform 0.09s cubic-out;
     tab-index: auto;
+}
+
+.flag-chip:active {
+    transform: scale(0.97);
 }
 
 .flag-chip:hover, .flag-chip:focus {
@@ -932,6 +970,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
     font-size: 13dp;
     color: var(--ui-text);
+    transition: border-left-color 0.11s quadratic-out, color 0.11s quadratic-out;
     tab-index: auto;
 }
 
@@ -1188,16 +1227,20 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     color: var(--ui-text);
 }
 
-/* Scrollbar styling */
+/* Scrollbar styling (sleek understated game-menu rail) */
 scrollbarvertical {
-    width: 8dp;
-    background-color: var(--ui-surface-input);
-    border-radius: var(--ui-radius-chip);
+    width: 6dp;
+    background-color: rgba(255, 255, 255, 10);
+    border-radius: 3dp;
 }
 
 scrollbarvertical sliderbar {
-    background-color: var(--ui-accent-line);
-    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-border);
+    border-radius: 3dp;
+}
+
+scrollbarvertical sliderbar:hover {
+    background-color: var(--ui-accent);
 }
 
 scrollbarvertical sliderarrowdec,
@@ -2208,6 +2251,8 @@ scrollbarvertical sliderarrowinc {
 .setting-row.hidden,
 .menu-item.hidden,
 .menu-divider.hidden,
+.title-logo-wrap.hidden,
+.title-brand-row.hidden,
 .title-emblem.hidden,
 .keybind-banner.hidden,
 .subcat-bar.hidden,

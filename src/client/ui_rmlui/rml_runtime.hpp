@@ -274,6 +274,7 @@ struct HostCallbacks {
     std::function<uint32_t(const uint8_t *rgba, int w, int h)> create_texture;
     std::function<uint32_t(const std::string &source, int &out_w, int &out_h)> load_texture;
     std::function<void(uint32_t tex)> release_texture;
+    std::function<bool(int &out_w, int &out_h)> get_game_logo_size;
     std::function<void(float x, float y, float w, float h,
                        float radius, float border_width,
                        uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba,
@@ -399,6 +400,10 @@ public:
     int HudSlotCountForTest() const;
     std::string HudSlotLabelForTest(int idx) const;
     std::string HudSlotValueForTest(int idx) const;
+    bool HasGameLogoForTest() const;
+    std::string LogoWidthDpForTest() const;
+    std::string LogoHeightDpForTest() const;
+    bool HasPendingAnimationForTest() const;
 
     /* Telemetry & diagnostics */
     const PerfStats &Stats() const;

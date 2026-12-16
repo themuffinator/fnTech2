@@ -471,6 +471,15 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "    body {\n"
            "        --ui-glow: rgba(0, 0, 0, 0);\n"
            "    }\n"
+           "    .menu-item, .tab-btn, .btn, .nav-btn, .subcat-chip, .flag-chip, .preset-card, .setting-row, .table-row {\n"
+           "        transition: none;\n"
+           "    }\n"
+           "    .menu-item:hover, .menu-item:focus, .menu-item:active,\n"
+           "    .tab-btn:hover, .tab-btn:focus,\n"
+           "    .btn:active, .subcat-chip:active, .flag-chip:active,\n"
+           "    .preset-card:hover, .preset-card:focus {\n"
+           "        transform: none;\n"
+           "    }\n"
            "}\n";
 
     return css;
