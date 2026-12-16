@@ -18,7 +18,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_ents.c -- entity parsing and management
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
 #include "sound/qal_hotplug.h"
 #include "kingpin_client.h"
@@ -372,17 +374,30 @@ static void parse_entity_update(const entity_state_t *state)
 static void parse_entity_event(int number)
 {
     const centity_t *cent = &cl_entities[number];
+    const bool efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
 
     if (CL_FRAMESYNC) {
         // EF_TELEPORTER acts like an event, but is not cleared each frame
-        if (cent->current.effects & EF_TELEPORTER)
-            CL_TeleporterParticles(cent->current.origin);
+        if (cent->current.effects & EF_TELEPORTER) {
+            if (efx_on)
+                CL_EnhancedFX_SpawnTeleporter(cent->current.origin, CL_FX_TELEPORT_PAD);
+            else
+                CL_TeleporterParticles(cent->current.origin);
+        }
 
-        if (cent->current.effects & EF_TELEPORTER2)
-            CL_TeleporterParticles2(cent->current.origin);
+        if (cent->current.effects & EF_TELEPORTER2) {
+            if (efx_on)
+                CL_EnhancedFX_SpawnTeleporter(cent->current.origin, CL_FX_TELEPORT_PAD2);
+            else
+                CL_TeleporterParticles2(cent->current.origin);
+        }
 
-        if (cent->current.effects & EF_BARREL_EXPLODING)
-            CL_BarrelExplodingParticles(cent->current.origin);
+        if (cent->current.effects & EF_BARREL_EXPLODING) {
+            if (efx_on)
+                CL_EnhancedFX_SpawnSpecial(cent->current.origin, vec3_origin, CL_FX_SPECIAL_BARREL_VENT, 0, 16, 1.0f, 0.0f);
+            else
+                CL_BarrelExplodingParticles(cent->current.origin);
+        }
     }
 
 #if USE_FPS
@@ -413,11 +428,17 @@ static void parse_entity_event(int number)
     switch (cent->current.event) {
     case EV_ITEM_RESPAWN:
         S_StartSound(NULL, number, CHAN_WEAPON, S_RegisterSound("items/respawn1.wav"), 1, ATTN_IDLE, 0);
-        CL_ItemRespawnParticles(cent->current.origin);
+        if (efx_on)
+            CL_EnhancedFX_SpawnTeleporter(cent->current.origin, CL_FX_TELEPORT_ITEM_RESPAWN);
+        else
+            CL_ItemRespawnParticles(cent->current.origin);
         break;
     case EV_PLAYER_TELEPORT:
         S_StartSound(NULL, number, CHAN_WEAPON, S_RegisterSound("misc/tele1.wav"), 1, ATTN_IDLE, 0);
-        CL_TeleportParticles(cent->current.origin);
+        if (efx_on)
+            CL_EnhancedFX_SpawnTeleporter(cent->current.origin, CL_FX_TELEPORT_PLAYER);
+        else
+            CL_TeleportParticles(cent->current.origin);
         break;
     case EV_FOOTSTEP:
         if (cl_footsteps->integer)
@@ -1645,8 +1666,26 @@ static void CL_AddPacketEntities(void)
             }
         }
 
-        if (effects & EF_HOLOGRAM)
-            CL_HologramParticles(ent.origin);
+        const bool efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
+        if (efx_on && s1->number > 0) {
+            float ent_s = ent.scale[0] > 0.01f ? ent.scale[0] : 1.0f;
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(s1->number, ent.origin, ent.angles, ent_s, NULL);
+            const char *mname = (s1->modelindex > 0 && s1->modelindex < cl.csr.max_models)
+                ? cl.configstrings[cl.csr.models + s1->modelindex] : NULL;
+            CL_LiquidSplash_TrackEntity(s1->number, effects, renderfx, mname,
+                                        ent.origin, cl.frame.number, cl.time * 0.001f);
+        }
+
+        if (effects & EF_HOLOGRAM) {
+            if (efx_on) {
+                if (cl.time >= cent->trailcount || cl.time + 500 < cent->trailcount) {
+                    cent->trailcount = cl.time + 50;
+                    CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_HOLOGRAM_SHELL, 0, 1, 1.0f, 0.0f);
+                }
+            } else {
+                CL_HologramParticles(ent.origin);
+            }
+        }
 
         // add automatic particle trails
         if (!(effects & EF_TRAIL_MASK))
@@ -1654,10 +1693,26 @@ static void CL_AddPacketEntities(void)
 
         if (effects & EF_ROCKET) {
             if (cl.csr.extended && effects & EF_GIB) {
-                CL_DiminishingTrail(cent, ent.origin, DT_FIREBALL);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_FIREBALL, 0, 1.0f, NULL);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_DiminishingTrail(cent, ent.origin, DT_FIREBALL);
+                }
                 has_trail = true;
             } else if (!(cl_disable_particles->integer & NOPART_ROCKET_TRAIL)) {
-                CL_DiminishingTrail(cent, ent.origin, DT_ROCKET);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_ROCKET, 0, 1.0f, NULL);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_ROCKET_GLOW, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_DiminishingTrail(cent, ent.origin, DT_ROCKET);
+                }
                 has_trail = true;
             }
             if (cl_dlight_hacks->integer & DLHACK_ROCKET_COLOR)
@@ -1666,55 +1721,152 @@ static void CL_AddPacketEntities(void)
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
         } else if (effects & EF_BLASTER) {
             if (effects & EF_TRACKER) {
-                if (Com_GameIsBlendo())
+                if (Com_GameIsBlendo()) {
                     CL_BlendoBlasterTrail(cent, ent.origin, 50, 235, 50, -10, 0, -10);
-                else
+                } else if (efx_on) {
+                    static const float gcol[3] = { 0.18f, 1.0f, 0.20f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_BLASTER, 0xd0, 1.0f, gcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_BLASTER_GLOW, gcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
                     CL_BlasterTrail2(cent, ent.origin);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 1, 0.15f);
                 has_trail = true;
-            } else if (Com_GameIsBlendo() && (effects & EF_BLUEHYPERBLASTER)) {
-                CL_BlendoBlasterTrail(cent, ent.origin, 50, 50, 235, -10, 0, -10);
+            } else if (Com_GameIsKMQ2() && (effects & EF_BLUEHYPERBLASTER)) {
+                if (Com_GameIsBlendo()) {
+                    CL_BlendoBlasterTrail(cent, ent.origin, 50, 50, 235, -10, 0, -10);
+                } else if (efx_on) {
+                    static const float bcol[3] = { 0.20f, 0.45f, 1.0f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_BLASTER, 0xb0, 1.0f, bcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_BLASTER_GLOW, bcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_BlasterTrail2(cent, ent.origin);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 0.15f, 1);
                 has_trail = true;
-            } else if (Com_GameIsBlendo() && (effects & EF_IONRIPPER)) {
-                CL_BlendoBlasterTrail(cent, ent.origin, 235, 50, 50, 0, -90, -30);
+            } else if (Com_GameIsKMQ2() && (effects & EF_IONRIPPER)) {
+                if (Com_GameIsBlendo()) {
+                    CL_BlendoBlasterTrail(cent, ent.origin, 235, 50, 50, 0, -90, -30);
+                } else if (efx_on) {
+                    static const float rcol[3] = { 1.0f, 0.22f, 0.18f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_BLASTER, 0xe8, 1.0f, rcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_BLASTER_GLOW, rcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_BlasterTrail2(cent, ent.origin);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 0.15f, 0.15f);
                 has_trail = true;
-            } else if (Com_GameIsBlendo() && (effects & EF_GREENGIB)) {
-                CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
+            } else if (Com_GameIsKMQ2() && (effects & EF_GREENGIB)) {
+                if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_GREENGIB, 0xdf, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0.15f);
                 has_trail = true;
             } else {
                 if (!(cl_disable_particles->integer & NOPART_BLASTER_TRAIL)) {
-                    if (Com_GameIsBlendo())
+                    if (Com_GameIsBlendo()) {
                         CL_BlendoBlasterTrail(cent, ent.origin, 255, 150, 50, 0, -90, -30);
-                    else
+                    } else if (efx_on) {
+                        static const float bcol[3] = { 1.0f, 0.85f, 0.18f };
+                        CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                        CL_FX_TRAIL_BLASTER, 0xe0, 1.0f, bcol);
+                        CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                          CL_FX_EMITTER_BLASTER_GLOW, bcol);
+                        VectorCopy(ent.origin, cent->lerp_origin);
+                    } else {
                         CL_BlasterTrail(cent, ent.origin);
+                    }
                     has_trail = true;
                 }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, Com_GameIsBlendo() ? 0.15f : 0);
             }
         } else if (effects & EF_HYPERBLASTER) {
-            if (effects & EF_TRACKER)
+            if (effects & EF_TRACKER) {
+                if (efx_on) {
+                    static const float gcol[3] = { 0.18f, 1.0f, 0.20f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_HYPERBLASTER, 0xd0, 1.0f, gcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_HYPERBLASTER_GLOW, gcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                    has_trail = true;
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 1, 0.15f);
-            else if (Com_GameIsBlendo() && (effects & EF_IONRIPPER))
+            } else if (Com_GameIsKMQ2() && (effects & EF_IONRIPPER)) {
+                if (efx_on) {
+                    static const float rcol[3] = { 1.0f, 0.22f, 0.18f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_HYPERBLASTER, 0xe8, 1.0f, rcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_HYPERBLASTER_GLOW, rcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                    has_trail = true;
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 0.15f, 0.15f);
-            else
+            } else {
+                if (efx_on) {
+                    static const float hcol[3] = { 1.0f, 0.86f, 0.20f };
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_HYPERBLASTER, 0xe0, 1.0f, hcol);
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_HYPERBLASTER_GLOW, hcol);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                    has_trail = true;
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, Com_GameIsBlendo() ? 0.15f : 0);
+            }
         } else if (effects & EF_GIB) {
-            CL_DiminishingTrail(cent, ent.origin, DT_GIB);
+            if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, false);
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_GIB, 0xe8, 1.0f, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_DiminishingTrail(cent, ent.origin, DT_GIB);
+            }
             has_trail = true;
         } else if (effects & EF_GRENADE) {
             if (!(cl_disable_particles->integer & NOPART_GRENADE_TRAIL)) {
-                CL_DiminishingTrail(cent, ent.origin, DT_GRENADE);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_GRENADE, 0, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_DiminishingTrail(cent, ent.origin, DT_GRENADE);
+                }
                 has_trail = true;
             }
         } else if (effects & EF_FLIES) {
-            CL_FlyEffect(cent, ent.origin);
+            if (efx_on)
+                CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_FLIES, 0, 8, 1.0f, 0.0f);
+            else
+                CL_FlyEffect(cent, ent.origin);
         } else if (effects & EF_BFG) {
             static const uint16_t bfg_lightramp[6] = {300, 400, 600, 300, 150, 75};
             if (effects & EF_ANIM_ALLFAST) {
-                CL_BfgParticles(&ent);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_BFG_ORB, NULL);
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_BFG, 0xd0, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                    has_trail = true;
+                } else {
+                    CL_BfgParticles(&ent);
+                }
                 i = 200;
             } else if (cl.csr.extended || cl_smooth_explosions->integer) {
                 i = bfg_lightramp[Q_clip(ent.oldframe, 0, 5)] * ent.backlerp +
@@ -1725,24 +1877,55 @@ static void CL_AddPacketEntities(void)
             CL_AddEntityLight(s1, effects, ent.origin, i, 0, 1, 0);
         } else if (effects & EF_TRAP) {
             ent.origin[2] += 32;
-            CL_TrapParticles(cent, ent.origin);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                  CL_FX_EMITTER_TRAP_VORTEX, NULL);
+                if (CL_FRAMESYNC)
+                    CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_GRAVITY_WELL, 0xe0, 6, 1.0f, 0.0f);
+            } else {
+                CL_TrapParticles(cent, ent.origin);
+            }
             i = (Com_SlowRand() % 100) + 100;
             CL_AddEntityLight(s1, effects, ent.origin, i, 1, 0.8f, 0.1f);
         } else if (effects & EF_FLAG1) {
-            if (Com_GameIsBlendo() && (effects & EF_FLAG2)) {
-                CL_FlagTrail(cent, ent.origin, 209);
+            if (Com_GameIsKMQ2() && (effects & EF_FLAG2)) {
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_FLAG, 209, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_FlagTrail(cent, ent.origin, 209);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 255, 0.1f, 1.0f, 0.1f);
             } else {
-                CL_FlagTrail(cent, ent.origin, 242);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_FLAG, 242, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_FlagTrail(cent, ent.origin, 242);
+                }
                 CL_AddEntityLight(s1, effects, ent.origin, 225, 1, 0.1f, 0.1f);
             }
             has_trail = true;
         } else if (effects & EF_FLAG2) {
-            CL_FlagTrail(cent, ent.origin, 115);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_FLAG, 115, 1.0f, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_FlagTrail(cent, ent.origin, 115);
+            }
             CL_AddEntityLight(s1, effects, ent.origin, 225, 0.1f, 0.1f, 1);
             has_trail = true;
         } else if (effects & EF_TAGTRAIL) {
-            CL_TagTrail(cent, ent.origin, 220);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_TAG, 220, 1.0f, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_TagTrail(cent, ent.origin, 220);
+            }
             CL_AddEntityLight(s1, effects, ent.origin, 225, 1.0f, 1.0f, 0.0f);
             has_trail = true;
         } else if (effects & EF_TRACKERTRAIL) {
@@ -1750,25 +1933,66 @@ static void CL_AddPacketEntities(void)
                 float intensity = 50 + (500 * (sinf(cl.time / 500.0f) + 1.0f));
                 CL_AddEntityLight(s1, effects, ent.origin, intensity, -1.0f, -1.0f, -1.0f);
             } else {
-                CL_Tracker_Shell(cent, ent.origin);
+                if (efx_on)
+                    CL_EnhancedFX_SpawnSpecial(ent.origin, vec3_origin, CL_FX_SPECIAL_TRACKER_SHELL, 0, 1, 1.0f, 0.0f);
+                else
+                    CL_Tracker_Shell(cent, ent.origin);
                 CL_AddEntityLight(s1, effects, ent.origin, 155, -1.0f, -1.0f, -1.0f);
             }
         } else if (effects & EF_TRACKER) {
-            CL_TrackerTrail(cent, ent.origin);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_TRACKER, 0, 1.0f, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_TrackerTrail(cent, ent.origin);
+            }
             CL_AddEntityLight(s1, effects, ent.origin, 200, -1, -1, -1);
             has_trail = true;
         } else if (effects & EF_GREENGIB) {
-            CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
+            if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, true);
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_GREENGIB, 0xdf, 1.0f, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
+            }
             has_trail = true;
         } else if (effects & EF_IONRIPPER) {
-            CL_IonripperTrail(cent, ent.origin);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_IONRIPPER, 0xe4, 1.0f, NULL);
+                CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                  CL_FX_EMITTER_IONRIPPER_GLOW, NULL);
+                VectorCopy(ent.origin, cent->lerp_origin);
+            } else {
+                CL_IonripperTrail(cent, ent.origin);
+            }
             CL_AddEntityLight(s1, effects, ent.origin, 100, 1, 0.5f, 0.5f);
             has_trail = true;
         } else if (effects & EF_BLUEHYPERBLASTER) {
+            if (efx_on) {
+                static const float bluec[3] = { 0.20f, 0.45f, 1.0f };
+                CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                CL_FX_TRAIL_HYPERBLASTER, 0xb0, 1.0f, bluec);
+                CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                  CL_FX_EMITTER_HYPERBLASTER_GLOW, bluec);
+                VectorCopy(ent.origin, cent->lerp_origin);
+                has_trail = true;
+            }
             CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 0, 1);
         } else if (effects & EF_PLASMA) {
             if (effects & EF_ANIM_ALLFAST) {
-                CL_BlasterTrail(cent, ent.origin);
+                if (efx_on) {
+                    CL_EnhancedFX_UpdateEntityEmitter(s1->number, ent.origin,
+                                                      CL_FX_EMITTER_PHALANX_ORB, NULL);
+                    CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
+                                                    CL_FX_TRAIL_PLASMA, 0xe0, 1.0f, NULL);
+                    VectorCopy(ent.origin, cent->lerp_origin);
+                } else {
+                    CL_BlasterTrail(cent, ent.origin);
+                }
                 has_trail = true;
             }
             CL_AddEntityLight(s1, effects, ent.origin, 130, 1, 0.5f, 0.5f);
@@ -1777,6 +2001,9 @@ static void CL_AddPacketEntities(void)
 skip:
         if (!has_trail)
             VectorCopy(ent.origin, cent->lerp_origin);
+    }
+    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+        CL_LiquidSplash_FinishFrame(cl.frame.number, cl.time * 0.001f);
     }
 }
 
@@ -1949,7 +2176,34 @@ static void CL_AddViewWeapon(void)
         V_AddEntity(&gun);
     }
 
-    // add muzzle flash
+    // Track first-person weapon barrel tip for 3D viewmodel muzzle flashes
+    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo()) {
+        vec3_t g_fwd, g_right, g_up, barrel_tip;
+        AngleVectors(gun.angles, g_fwd, g_right, g_up);
+        float hand_sign = 1.0f;
+        if (cl_gun && cl_gun->integer == 3)
+            hand_sign = -1.0f;
+        else if (cl_gun && cl_gun->integer == 2)
+            hand_sign = 1.0f;
+        else if (info_hand && info_hand->integer == 1)
+            hand_sign = -1.0f;
+        else if (info_hand && info_hand->integer == 2)
+            hand_sign = 0.0f;
+        const bool has_mz_ofs = (cl.weapon.muzzle.time > 0 && cl.time - cl.weapon.muzzle.time <= 150);
+        const float ofx = has_mz_ofs ? cl.weapon.muzzle.offset[0] : 22.0f;
+        const float ofy = (has_mz_ofs ? cl.weapon.muzzle.offset[1] : 6.0f) * hand_sign;
+        const float ofz = has_mz_ofs ? cl.weapon.muzzle.offset[2] : -6.5f;
+        VectorCopy(gun.origin, barrel_tip);
+        VectorMA(barrel_tip, ofx, g_fwd, barrel_tip);
+        VectorMA(barrel_tip, ofy, g_right, barrel_tip);
+        VectorMA(barrel_tip, ofz, g_up, barrel_tip);
+        /* Keep world_origin NULL so mirrors/third-person keep dl->origin untouched */
+        CL_EnhancedFX_TrackViewMuzzleFlash(cl.frame.clientNum + 1,
+                                           barrel_tip, g_fwd, g_right, NULL);
+        return;
+    }
+
+    // add muzzle flash (Classic mode legacy 2D sprite)
     if (!cl.weapon.muzzle.model)
         return;
 

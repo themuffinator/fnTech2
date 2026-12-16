@@ -332,6 +332,14 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "retro" },
 
         /* Visibility, Particles, Decals & Railgun FX */
+        { "r_effects_quality", "Enhanced Effects Quality", "Tiered explosions, 3D muzzle flashes, railgun wake distortion, liquid splashes & wet blood: Classic (0 B VRAM), Low, Medium, High, Ultra", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Classic" }, { "1", "Low" }, { "2", "Medium" }, { "3", "High" }, { "4", "Ultra" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
+        { "r_effects_gore", "Enhanced Gore & Wet Blood", "PBR wet blood spatters, creeping wall drips, oozing floor pools, ceiling drippers, and underwater blood plumes", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
+        { "r_effects_gore_lifetime", "Blood Decal Lifetime", "How long wet blood spatters, wall drips, and floor pools persist before fading", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "15", "15 sec" }, { "30", "30 sec" }, { "60", "60 sec (Default)" }, { "120", "2 min" }, { "300", "5 min" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
+        { "r_team_weapon_colors", "Team Weapon Effect Colors", "Tint multiplayer railgun trails, blaster bolts, and muzzle flashes by player team color", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_MULTIPLAYER, FNTECH2_UICAP_NONE, "visibility" },
         { "r_particles_style", "Particle Style", "1997 square pixels, smooth soft dots, or enhanced procedural GPU atlas", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Classic (1997)" }, { "1", "Soft" }, { "2", "Enhanced" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
         { "r_depthFade", "Depth-Fade Soft Particles", "Smoothly fade smoke and explosions near world geometry intersections", 2, false, false, SETTINGS_DEP_ALWAYS,

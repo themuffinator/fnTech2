@@ -162,14 +162,52 @@ void DK_UseTargets(dk_edict_t *ent, dk_edict_t *activator)
 
 /* ---------- Damage & Explosions ---------- */
 
+static bool DK_IsRoboticMonster(const char *classname)
+{
+    if (!classname || !classname[0])
+        return false;
+    return Q_stristr(classname, "robo") != NULL ||
+           Q_stristr(classname, "cambot") != NULL ||
+           Q_stristr(classname, "lasergat") != NULL ||
+           Q_stristr(classname, "protopod") != NULL ||
+           Q_stristr(classname, "ragemaster") != NULL ||
+           Q_stristr(classname, "battleboar") != NULL ||
+           Q_stristr(classname, "turret") != NULL ||
+           Q_stristr(classname, "inmater") != NULL ||
+           Q_stristr(classname, "sludge") != NULL;
+}
+
+static void DK_EmitHitBurst(const vec3_t pos, const vec3_t dir, bool robotic, bool heavy)
+{
+    vec3_t ndir;
+    if (dir && VectorLength(dir) > 0.01f) {
+        VectorScale(dir, -1.0f, ndir);
+        VectorNormalize(ndir);
+    } else {
+        VectorSet(ndir, 0.0f, 0.0f, 1.0f);
+    }
+    dk_gi.WriteByte(svc_temp_entity);
+    dk_gi.WriteByte(robotic ? TE_ELECTRIC_SPARKS : (heavy ? TE_MOREBLOOD : TE_BLOOD));
+    dk_gi.WritePosition(pos);
+    dk_gi.WriteDir(ndir);
+    dk_gi.multicast(pos, MULTICAST_PVS, false);
+}
+
 void DK_Damage(dk_edict_t *targ, dk_edict_t *inflictor, dk_edict_t *attacker,
                const vec3_t dir, const vec3_t point, int dmg, float knockback)
 {
     (void)inflictor;
-    (void)point;
 
     if (!targ || !targ->e.inuse || !targ->takedamage || dmg <= 0)
         return;
+
+    vec3_t hit_pos;
+    if (point)
+        VectorCopy(point, hit_pos);
+    else {
+        VectorCopy(targ->e.s.origin, hit_pos);
+        hit_pos[2] += 18.0f;
+    }
 
     if (targ->kind == DK_ENT_PLAYER && targ->e.client) {
         dk_client_t *cl = (dk_client_t *)targ->e.client;
@@ -202,6 +240,10 @@ void DK_Damage(dk_edict_t *targ, dk_edict_t *inflictor, dk_edict_t *attacker,
     }
 
     targ->health -= dmg;
+    if (targ->kind == DK_ENT_MONSTER || targ->kind == DK_ENT_SIDEKICK) {
+        bool robotic = (targ->kind == DK_ENT_MONSTER) && DK_IsRoboticMonster(targ->classname);
+        DK_EmitHitBurst(hit_pos, dir, robotic, targ->health <= 0);
+    }
     if (targ->kind == DK_ENT_MONSTER && attacker && attacker->kind == DK_ENT_PLAYER) {
         targ->enemy = attacker;
         if (targ->ai_state != DK_AI_DEAD && targ->health > 0) {
@@ -853,6 +895,15 @@ static void DK_MonsterDie(dk_edict_t *self, dk_edict_t *attacker, int dmg)
     dk_gi.linkentity(&self->e);
 
     if (self->kind == DK_ENT_MONSTER) {
+        if (DK_IsRoboticMonster(self->classname)) {
+            vec3_t burst_pos;
+            VectorCopy(self->e.s.origin, burst_pos);
+            burst_pos[2] += 16.0f;
+            dk_gi.WriteByte(svc_temp_entity);
+            dk_gi.WriteByte(TE_EXPLOSION1);
+            dk_gi.WritePosition(burst_pos);
+            dk_gi.multicast(burst_pos, MULTICAST_PVS, false);
+        }
         dk_level.monsters_killed++;
         if (attacker && attacker->kind == DK_ENT_PLAYER) {
             int xp = max(15, self->max_health / 2);
@@ -1126,6 +1177,35 @@ static void DK_DropToFloor(dk_edict_t *ent)
     }
 }
 
+static void DK_WeatherThink(dk_edict_t *self)
+{
+    dk_edict_t *p = DK_FindNearestPlayer(self->e.s.origin, 1400.0f, false);
+    if (p) {
+        int sub = DK_TE_SPLASH_COMPLEX;
+        if (!Q_stricmp(self->classname, "effect_rain"))
+            sub = DK_TE_SPLASH_RAIN;
+        else if (!Q_stricmp(self->classname, "effect_snow"))
+            sub = DK_TE_SPLASH_SNOW;
+
+        vec3_t pos;
+        if (sub == DK_TE_SPLASH_RAIN || sub == DK_TE_SPLASH_SNOW) {
+            VectorCopy(p->e.s.origin, pos);
+            pos[2] += 180.0f;
+        } else {
+            VectorCopy(self->e.s.origin, pos);
+        }
+        vec3_t dir = { 0.0f, 0.0f, (sub == DK_TE_SPLASH_COMPLEX) ? 1.0f : -1.0f };
+        dk_gi.WriteByte(svc_temp_entity);
+        dk_gi.WriteByte(TE_SPLASH);
+        dk_gi.WriteByte(sub);
+        dk_gi.WritePosition(pos);
+        dk_gi.WriteDir(dir);
+        dk_gi.WriteByte(DK_TE_SPLASH_MAGIC);
+        dk_gi.multicast(pos, MULTICAST_PVS, false);
+    }
+    self->nextthink = dk_level.time + 0.35f;
+}
+
 static void DK_SpawnSingleEntity(const dk_kv_t *kvs, int nkv)
 {
     const char *classname = DK_KvGet(kvs, nkv, "classname");
@@ -1203,9 +1283,6 @@ static void DK_SpawnSingleEntity(const dk_kv_t *kvs, int nkv)
         !Q_stricmp(classname, "info_not_null") ||
         !Q_stricmp(classname, "monster_path_corner") ||
         !Q_stricmp(classname, "path_corner_train") ||
-        !Q_stricmp(classname, "effect_rain") ||
-        !Q_stricmp(classname, "effect_snow") ||
-        !Q_stricmp(classname, "sfx_complex_particle") ||
         !Q_stricmp(classname, "trigger_script") ||
         !Q_stricmp(classname, "func_event_generator")) {
         return;
@@ -1258,6 +1335,17 @@ static void DK_SpawnSingleEntity(const dk_kv_t *kvs, int nkv)
     if (!Q_stricmp(classname, "info_teleport_destination")) {
         ent->kind = DK_ENT_TELEPORT_DEST;
         ent->e.svflags = SVF_NOCLIENT;
+        return;
+    }
+
+    /* Atmospheric weather & complex particle emitters (rainy Tokyo 2455, snowy Norway, etc.) */
+    if (!Q_stricmp(classname, "effect_rain") ||
+        !Q_stricmp(classname, "effect_snow") ||
+        !Q_stricmp(classname, "sfx_complex_particle")) {
+        ent->kind = DK_ENT_WEATHER;
+        ent->e.svflags = SVF_NOCLIENT;
+        ent->think = DK_WeatherThink;
+        ent->nextthink = dk_level.time + 0.4f + (float)(ent->e.s.number & 7) * 0.08f;
         return;
     }
 

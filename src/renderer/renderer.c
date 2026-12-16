@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/enhanced_fx.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/light_cookies.h"
 #include "renderer/liquids.h"
@@ -172,6 +173,7 @@ bool R_Init(bool total)
         R_MotionBlur_RegisterCvars();
         R_Portals_RegisterCvars();
         R_ModelSubdiv_RegisterCvars();
+        R_EnhancedFX_Init();
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
         if (!r_render_queue_cmd_registered) {
             Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
@@ -199,6 +201,7 @@ void R_Shutdown(bool total)
             r_render_queue_cmd_registered = false;
         }
         R_RenderQueue_Shutdown();
+        R_EnhancedFX_Shutdown();
         R_AssetResidency_Shutdown();
         R_LightCookies_Shutdown();
         R_BlueNoise_Shutdown();
@@ -212,6 +215,7 @@ void R_Shutdown(bool total)
 void R_BeginRegistration(const char *map)
 {
     FS_Storage_SetActiveMapName(map);
+    R_EnhancedFX_ResetMap();
     R_RenderQueue_WaitIdle();
     R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();

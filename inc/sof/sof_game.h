@@ -122,6 +122,15 @@ const char *SoF_HitZoneName(sof_hitzone_t zone);
 /* Server entry point for FNTECH2_MODULE_ABI_SOF */
 const game_export_t *GetSoFGameAPI(const game_import_t *import);
 
+/* Engine-internal TE_SPLASH magic color for SoF tactical/equipment/weather effects */
+#define SOF_TE_SPLASH_MAGIC     0xFC
+#define SOF_TE_SPLASH_FLASHPAK  1
+#define SOF_TE_SPLASH_FLAME     2
+#define SOF_TE_SPLASH_GLASS     3
+#define SOF_TE_SPLASH_RAIN      4
+#define SOF_TE_SPLASH_SNOW      5
+#define SOF_TE_SPLASH_STEAM     6
+
 #ifdef __cplusplus
 }
 #endif

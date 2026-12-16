@@ -1094,8 +1094,10 @@ void Anox_RunWorldEntities(float dt)
 
         if (ent->hurt_flash > 0.0f) {
             ent->hurt_flash -= dt;
-            if (ent->hurt_flash <= 0.0f)
+            if (ent->hurt_flash <= 0.0f) {
                 ent->base.s.effects &= ~EF_COLOR_SHELL;
+                ent->base.s.renderfx &= ~(RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE);
+            }
         }
 
         if (ent->kind == ANOX_ENT_ROTATING || (ent->kind == ANOX_ENT_PROP && !VectorEmpty(ent->avelocity))) {
@@ -1189,6 +1191,16 @@ void Anox_RunWorldEntities(float dt)
                                                     ent->display_name, ldr->short_name, dmg));
                             if (anox_level.sound_hit > 0)
                                 anox_gi.sound(&ent->base, CHAN_WEAPON, anox_level.sound_hit, 0.8f, ATTN_NORM, 0.0f);
+                            {
+                                vec3_t hitp, hitd = { 0.0f, 0.0f, 1.0f };
+                                VectorCopy(player->base.s.origin, hitp);
+                                hitp[2] += 24.0f;
+                                anox_gi.WriteByte(svc_temp_entity);
+                                anox_gi.WriteByte(pcl->shield_ticks > 0 ? TE_SHIELD_SPARKS : TE_SPARKS);
+                                anox_gi.WritePosition(hitp);
+                                anox_gi.WriteDir(hitd);
+                                anox_gi.multicast(hitp, MULTICAST_PVS, false);
+                            }
                             anox_advance_anim(ent, ent->anim.attack_first, ent->anim.attack_count, 12.0f, dt);
                             attacking = true;
                         }

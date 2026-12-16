@@ -94,6 +94,14 @@ enum {
 /* Server-side built-in game API entry point (architecture-independent). */
 const game_export_t *Anox_GetGameAPI(const game_import_t *import);
 
+/* Engine-internal TE_SPLASH magic color for Anachronox cyberpunk MysTech & RPG FX (zero gore) */
+#define ANOX_TE_SPLASH_MAGIC    0xFD
+#define ANOX_TE_SPLASH_HEAL     1
+#define ANOX_TE_SPLASH_FIREBOLT 2
+#define ANOX_TE_SPLASH_CRYO     3
+#define ANOX_TE_SPLASH_ION      4
+#define ANOX_TE_SPLASH_CHIME    5
+
 #if USE_CLIENT
 /* Client-side native Anachronox HUD & configstring hooks. */
 void Anox_TouchHudPics(void);

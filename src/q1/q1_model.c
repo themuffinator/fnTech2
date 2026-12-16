@@ -64,6 +64,8 @@ typedef struct {
     int                 skin_h;
     int                 num_indexed_skins;
     byte                **indexed_skins;
+    bool                has_muzzle_tip;
+    vec3_t              muzzle_tip;
 } q1_model_meta_t;
 
 static q1_model_meta_t  q1_meta[Q1_MAX_META_MODELS];
@@ -112,6 +114,8 @@ static q1_model_meta_t *Q1_ModelMeta_FindOrAlloc(const char *name)
             q1_meta[i].has_weapon_submeshes = false;
             q1_meta[i].gun_mesh_index = -1;
             q1_meta[i].axe_mesh_index = -1;
+            q1_meta[i].has_muzzle_tip = false;
+            VectorClear(q1_meta[i].muzzle_tip);
             return &q1_meta[i];
         }
     }
@@ -218,6 +222,18 @@ bool Q1_ModelMeta_IsDeathFrame(const char *model_name, int flat_frame)
         return false;
     }
     return (m->frame_flags[flat_frame] & Q1_FRAME_FLAG_DEATH) != 0;
+}
+
+bool Q1_ModelMeta_GetMuzzleTip(const char *model_name, vec3_t out_tip)
+{
+    const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
+    if (!m || !m->has_muzzle_tip) {
+        return false;
+    }
+    if (out_tip) {
+        VectorCopy(m->muzzle_tip, out_tip);
+    }
+    return true;
 }
 
 static uint8_t Q1_ClassifyFrameNameFlags(const byte *raw_name16)
@@ -927,6 +943,30 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         fradius[f] = RadiusFromBounds(mins, maxs);
     }
 
+    /* Extract geometric frame-0 front muzzle tip (MDL local x_fwd, y_left, z_up)
+     * as an automatic barrel-tip fallback for custom mod viewmodels. */
+    bool has_mdl_tip = false;
+    vec3_t mdl_tip = { 0.0f, 0.0f, 0.0f };
+    if (total_frames > 0 && out_num_verts > 0 && fmaxs[0][0] > 4.0f) {
+        const float max_x = fmaxs[0][0];
+        const float thresh_x = max_x - 2.5f;
+        double sum_y = 0.0, sum_z = 0.0;
+        uint32_t front_cnt = 0;
+        for (uint32_t v = 0; v < out_num_verts; v++) {
+            if (positions[v][0] >= thresh_x) {
+                sum_y += (double)positions[v][1];
+                sum_z += (double)positions[v][2];
+                front_cnt++;
+            }
+        }
+        if (front_cnt > 0) {
+            mdl_tip[0] = max_x;
+            mdl_tip[1] = (float)(sum_y / (double)front_cnt);
+            mdl_tip[2] = (float)(sum_z / (double)front_cnt);
+            has_mdl_tip = true;
+        }
+    }
+
     // Unpack embedded skins (Q1 opaque or MF_HOLEY index-255 alpha-test, or Hexen II T7G1/T4A4/Holey)
     q1_baked_skin_t *skins = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)total_skins);
     const bool use_h2_trans = (Com_GameIsHexen2Family() || is_rapo) &&
@@ -997,6 +1037,8 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             meta->has_weapon_submeshes = split_weapon_meshes;
             meta->gun_mesh_index = gun_mesh_idx;
             meta->axe_mesh_index = axe_mesh_idx;
+            meta->has_muzzle_tip = has_mdl_tip;
+            VectorCopy(mdl_tip, meta->muzzle_tip);
             pose_groups = NULL;
             skin_groups = NULL;
             frame_flags = NULL;

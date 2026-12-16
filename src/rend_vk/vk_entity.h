@@ -96,6 +96,8 @@ void VK_Entity_RecordReflection(VkCommandBuffer cmd, const VkExtent2D *extent,
 void VK_Entity_RecordOpaqueOnly(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordAlphaBack(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordBeforeLiquid(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_Entity_RecordPostLiquid(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_Entity_RecordAlphaFront(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordAfterLiquid(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent,
                                    bool before_liquid, bool sampled_depth_rim);

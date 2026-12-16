@@ -155,6 +155,7 @@ typedef enum {
  * custom temp entities cleanly through unmodified q2proto. */
 #define KMQ2_TE_SPLASH_MAGIC        0xF0
 #define KMQ2_TE_SPLASH_MAGIC_RGB    0xF1
+#define KMQ2_TE_SPLASH_MAGIC_RAIL_RGB 0xF2
 
 /* KMQuake2 svc_fog & optional svc_sky opcodes (game DLL wire values) */
 #define KMQ2_SVC_FOG                21

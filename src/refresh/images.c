@@ -34,6 +34,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/jobs.h"
 #include "common/sizebuf.h"
 #include "renderer/asset_residency.h"
+#include "renderer/enhanced_fx.h"
 #include "system/system.h"
 #include "format/heretic2.h"
 #include "format/daikatana.h"
@@ -4041,7 +4042,10 @@ void IMG_UpdateAssetResidency(uint32_t evictions)
     }
     r_mip_stream_stats_t ms;
     R_MipStream_GetStats(&ms);
-    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, vram, cnt,
+    r_fx_telemetry_t efx_t;
+    R_EnhancedFX_GetTelemetry(&efx_t);
+    vram += efx_t.atlas_vram_bytes;
+    R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, efx_t.atlas_ram_bytes, vram, cnt,
                                  gl_tex_evictions_total + ms.demotion_count,
                                  R_MipStream_GetBudgetBytes());
 }

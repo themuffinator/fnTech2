@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_fx.c -- entity effects parsing and management
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
@@ -309,6 +310,7 @@ void CL_MuzzleFlash(void)
     case MZ_BLUEHYPERBLASTER:
         VectorSet(dl->color, 0, 0, 1);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
+        CL_AddWeaponMuzzleFX(MFLASH_BLAST, (const vec3_t) { 23.5f, 6.0f, -6.0f }, 9.0f);
         break;
     case MZ_HYPERBLASTER:
         VectorSet(dl->color, 1, 1, 0);
@@ -390,17 +392,26 @@ void CL_MuzzleFlash(void)
     case MZ_LOGIN:
         VectorSet(dl->color, 0, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0xd0);  // green
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGIN);
+        else
+            CL_LogoutEffect(pl->current.origin, 0xd0);  // green
         break;
     case MZ_LOGOUT:
         VectorSet(dl->color, 1, 0, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0x40);  // red
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_LOGOUT);
+        else
+            CL_LogoutEffect(pl->current.origin, 0x40);  // red
         break;
     case MZ_RESPAWN:
         VectorSet(dl->color, 1, 1, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/grenlf1a.wav"), 1, ATTN_NORM, 0);
-        CL_LogoutEffect(pl->current.origin, 0xe0);  // yellow
+        if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo())
+            CL_EnhancedFX_SpawnTeleporter(pl->current.origin, CL_FX_TELEPORT_RESPAWN);
+        else
+            CL_LogoutEffect(pl->current.origin, 0xe0);  // yellow
         break;
     case MZ_PHALANX:
         VectorSet(dl->color, 1, 0.5f, 0.5f);
@@ -448,6 +459,7 @@ void CL_MuzzleFlash(void)
         VectorSet(dl->color, 0, 1, 0);
         // FIXME - different sound for blaster2 ??
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/blastf1a.wav"), volume, ATTN_NORM, 0);
+        CL_AddWeaponMuzzleFX(MFLASH_BLAST, (const vec3_t) { 27.0f, 7.4f, -6.6f }, 8.0f);
         break;
     case MZ_TRACKER:
         // negative flashes handled the same in gl/soft until CL_AddDLights
@@ -495,6 +507,75 @@ void CL_MuzzleFlash(void)
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
         }
         break;
+    }
+
+    if (R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo() &&
+        (!cl_muzzleflashes || cl_muzzleflashes->integer)) {
+        cl_fx_muzzle_style_t mstyle;
+        if (Com_GameIsPaintball2()) {
+            /* Paintball 2 markers propel paintballs with compressed CO2, never muzzle fire. */
+            mstyle = (mz.weapon == MZ_LOGIN || mz.weapon == MZ_LOGOUT || mz.weapon == MZ_RESPAWN)
+                     ? CL_FX_MUZZLE_NONE : CL_FX_MUZZLE_CO2_PUFF;
+        } else if (cl.csr.extended && (mz.weapon == MZ_BFG || mz.weapon == MZ_PHALANX)) {
+            /* Remaster splits charge (MZ_BFG/MZ_PHALANX) and discharge (MZ_BFG2/MZ_PHALANX2). */
+            mstyle = CL_FX_MUZZLE_NONE;
+        } else if (cl.csr.extended && mz.weapon == MZ_SHOTGUN2) {
+            /* Remaster overloads MZ_SHOTGUN2 as MZ_ETF_RIFLE_2 (flechette). */
+            mstyle = mz.silenced ? CL_FX_MUZZLE_SILENCED : CL_FX_MUZZLE_FLECHETTE;
+        } else {
+            mstyle = CL_EnhancedFX_MuzzleStyleForPlayerFlash(mz.weapon | (mz.silenced ? MZ_SILENCED : 0));
+        }
+        if (mstyle != CL_FX_MUZZLE_NONE) {
+            const bool is_local = (mz.entity == cl.frame.clientNum + 1);
+            const bool show_fp = is_local && (!cl_gun || cl_gun->integer != 0);
+            vec3_t m_org, m_fwd;
+            if (is_local) {
+                vec3_t vf, vr, vu;
+                AngleVectors(cl.refdef.viewangles, vf, vr, vu);
+                float hs = 1.0f;
+                if (cl_gun && cl_gun->integer == 3)
+                    hs = -1.0f;
+                else if (cl_gun && cl_gun->integer == 2)
+                    hs = 1.0f;
+                else if (info_hand && info_hand->integer == 1)
+                    hs = -1.0f;
+                else if (info_hand && info_hand->integer == 2)
+                    hs = 0.0f;
+                const bool has_ofs = (cl.weapon.muzzle.time > 0 && cl.time - cl.weapon.muzzle.time <= 150);
+                VectorCopy(cl.refdef.vieworg, m_org);
+                VectorMA(m_org, has_ofs ? cl.weapon.muzzle.offset[0] : 22.0f, vf, m_org);
+                VectorMA(m_org, (has_ofs ? cl.weapon.muzzle.offset[1] : 6.0f) * hs, vr, m_org);
+                VectorMA(m_org, has_ofs ? cl.weapon.muzzle.offset[2] : -6.5f, vu, m_org);
+                VectorCopy(vf, m_fwd);
+            } else {
+                VectorCopy(dl->origin, m_org);
+                VectorCopy(fv, m_fwd);
+            }
+            const float mscale = (mz.weapon == MZ_CHAINGUN3 || mz.weapon == MZ_BFG2) ? 1.25f :
+                                 (mz.weapon == MZ_CHAINGUN2 || mz.weapon == MZ_SSHOTGUN) ? 1.12f :
+                                 (mz.silenced ? 0.65f : 1.0f);
+            /* owner_view == 0 matches main camera view_index == 0; pass BOTH FP+TP for local
+             * player so reflections/mirrors still render the world-space flash cleanly. */
+            const int mflags = is_local
+                ? ((show_fp ? CL_FX_MUZZLE_FIRST_PERSON : 0) | CL_FX_MUZZLE_THIRD_PERSON)
+                : CL_FX_MUZZLE_THIRD_PERSON;
+            CL_EnhancedFX_SpawnMuzzleFlash(mz.entity, is_local ? 0 : -1,
+                                           is_local ? dl->origin : m_org, m_fwd, mstyle, dl->color, mscale, mflags);
+            if (show_fp) {
+                CL_EnhancedFX_TrackViewMuzzleFlash(mz.entity, m_org, m_fwd, NULL, NULL);
+            }
+            if (!mz.silenced && !Com_GameIsPaintball2()) {
+                int bullets = 0;
+                if (mz.weapon == MZ_MACHINEGUN || mz.weapon == MZ_CHAINGUN1) bullets = 1;
+                else if (mz.weapon == MZ_CHAINGUN2) bullets = 2;
+                else if (mz.weapon == MZ_CHAINGUN3) bullets = 3;
+                else if (mz.weapon == MZ_SHOTGUN) bullets = 6;
+                else if (mz.weapon == MZ_SSHOTGUN) bullets = 10;
+                if (bullets > 0) {
+                    CL_EnhancedFX_NoteBulletShot(m_org, m_fwd, bullets, 0);
+                }
+            }
+        }
     }
 
     if (cl_dlight_hacks->integer & DLHACK_NO_MUZZLEFLASH) {
@@ -553,6 +634,8 @@ void CL_MuzzleFlash2(void)
     dl->radius = 200 + (Q_rand() & 31);
     dl->die = cl.time + Cvar_ClampInteger(cl_muzzlelight_time, 0, 1000);
 
+    const bool efx_on = R_EnhancedFX_IsEnabled() && !Com_GameIsBlendo();
+
     switch (mz.weapon) {
     case MZ2_INFANTRY_MACHINEGUN_1:
     case MZ2_INFANTRY_MACHINEGUN_2:
@@ -577,8 +660,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_INFANTRY_MACHINEGUN_21:
     case MZ2_INFANTRY_MACHINEGUN_22:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("infantry/infatck1.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 18.0f * scale);
         break;
@@ -593,8 +680,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_SOLDIER_MACHINEGUN_8:
     case MZ2_SOLDIER_MACHINEGUN_9:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("soldier/solatck3.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 13.0f * scale);
         break;
@@ -612,8 +703,12 @@ void CL_MuzzleFlash2(void)
             CL_BlendoGunSmokeEffect(origin, vec3_origin);
             break;
         }
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("gunner/gunatck2.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 24.0f * scale);
         break;
@@ -627,8 +722,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_SUPERTANK_MACHINEGUN_6:
     case MZ2_TURRET_MACHINEGUN:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("infantry/infatck1.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 32.0f * scale);
         break;
@@ -645,8 +744,12 @@ void CL_MuzzleFlash2(void)
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("flyer/flyatck3.wav"), 1, ATTN_NONE, 0);
             CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_BLAST, 0, 12.0f * scale);
         } else {
-            CL_ParticleEffect(origin, vec3_origin, 0, 40);
-            CL_SmokeAndFlash(origin);
+            if (efx_on) {
+                CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+            } else {
+                CL_ParticleEffect(origin, vec3_origin, 0, 40);
+                CL_SmokeAndFlash(origin);
+            }
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("infantry/infatck1.wav"), 1, ATTN_NONE, 0);
             CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 32.0f * scale);
         }
@@ -715,7 +818,10 @@ void CL_MuzzleFlash2(void)
     case MZ2_SOLDIER_SHOTGUN_8:
     case MZ2_SOLDIER_SHOTGUN_9:
         VectorSet(dl->color, 1, 1, 0);
-        CL_SmokeAndFlash(origin);
+        if (efx_on)
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 5, 0);
+        else
+            CL_SmokeAndFlash(origin);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("soldier/solatck1.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_SHOTG, 0, 17.0f * scale);
         break;
@@ -748,8 +854,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_TANK_MACHINEGUN_18:
     case MZ2_TANK_MACHINEGUN_19:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         Q_snprintf(soundname, sizeof(soundname), "tank/tnkatk2%c.wav", 'a' + Q_rand() % 5);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound(soundname), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 20.0f * scale);
@@ -778,9 +888,9 @@ void CL_MuzzleFlash2(void)
     case MZ2_BOSS2_ROCKET_3:
     case MZ2_BOSS2_ROCKET_4:
     case MZ2_CARRIER_ROCKET_1:
-//  case MZ2_CARRIER_ROCKET_2:
-//  case MZ2_CARRIER_ROCKET_3:
-//  case MZ2_CARRIER_ROCKET_4:
+    case MZ2_CARRIER_ROCKET_2:
+    case MZ2_CARRIER_ROCKET_3:
+    case MZ2_CARRIER_ROCKET_4:
         VectorSet(dl->color, 1, 0.5f, 0.2f);
         if (Com_GameIsBlendo())
             break;
@@ -798,6 +908,7 @@ void CL_MuzzleFlash2(void)
     case MZ2_GUNNER_GRENADE2_4:
     case MZ2_SUPERTANK_GRENADE_1:
     case MZ2_SUPERTANK_GRENADE_2:
+    case MZ2_CARRIER_GRENADE:
         VectorSet(dl->color, 1, 0.5f, 0);
         if (Com_GameIsBlendo())
             break;
@@ -808,6 +919,8 @@ void CL_MuzzleFlash2(void)
     case MZ2_GLADIATOR_RAILGUN_1:
     case MZ2_CARRIER_RAILGUN:
     case MZ2_WIDOW_RAIL:
+    case MZ2_WIDOW_RAIL_LEFT:
+    case MZ2_WIDOW_RAIL_RIGHT:
     case MZ2_MAKRON_RAILGUN_1:
     case MZ2_ARACHNID_RAIL1:
     case MZ2_ARACHNID_RAIL2:
@@ -852,8 +965,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_JORG_MACHINEGUN_L5:
     case MZ2_JORG_MACHINEGUN_L6:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("boss3/xfire.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 32.0f * scale);
         break;
@@ -865,8 +982,12 @@ void CL_MuzzleFlash2(void)
     case MZ2_JORG_MACHINEGUN_R5:
     case MZ2_JORG_MACHINEGUN_R6:
         VectorSet(dl->color, 1, 1, 0);
-        CL_ParticleEffect(origin, vec3_origin, 0, 40);
-        CL_SmokeAndFlash(origin);
+        if (efx_on) {
+            CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+        } else {
+            CL_ParticleEffect(origin, vec3_origin, 0, 40);
+            CL_SmokeAndFlash(origin);
+        }
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 32.0f * scale);
         break;
 
@@ -882,13 +1003,17 @@ void CL_MuzzleFlash2(void)
     case MZ2_BOSS2_MACHINEGUN_R5:
     case MZ2_CARRIER_MACHINEGUN_R1:
     case MZ2_CARRIER_MACHINEGUN_R2:
+        VectorSet(dl->color, 1, 1, 0);
         if (cl.csr.extended && mz.weapon == MZ2_BOSS2_MACHINEGUN_R2) {
             S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("flyer/flyatck3.wav"), 1, ATTN_NONE, 0);
             CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_BLAST, 0, 12.0f * scale);
         } else {
-            VectorSet(dl->color, 1, 1, 0);
-            CL_ParticleEffect(origin, vec3_origin, 0, 40);
-            CL_SmokeAndFlash(origin);
+            if (efx_on) {
+                CL_EnhancedFX_NoteBulletShot(flash_origin, forward, 1, 0);
+            } else {
+                CL_ParticleEffect(origin, vec3_origin, 0, 40);
+                CL_SmokeAndFlash(origin);
+            }
             CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_MACHN, 0, 32.0f * scale);
         }
         break;
@@ -1026,6 +1151,9 @@ void CL_MuzzleFlash2(void)
     case MZ2_GUNCMDR_GRENADE_FRONT_1:
     case MZ2_GUNCMDR_GRENADE_FRONT_2:
     case MZ2_GUNCMDR_GRENADE_FRONT_3:
+    case MZ2_GUNCMDR_GRENADE_CROUCH_1:
+    case MZ2_GUNCMDR_GRENADE_CROUCH_2:
+    case MZ2_GUNCMDR_GRENADE_CROUCH_3:
         VectorSet(dl->color, 1, 0.5f, 0);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("guncmdr/gcdratck3.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_LAUNCH, 0, 18.0f * scale);

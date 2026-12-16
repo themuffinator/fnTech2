@@ -319,7 +319,10 @@ static void sync_single_edict_game_to_server(int idx)
 
     s->s.frame = g->s.frame;
     s->s.skinnum = g->s.skinnum;
-    s->s.effects = g->s.effects;
+    /* Heretic II's s.effects bitmask does not match Q2's EF_* semantics (it
+     * drives every visual effect via CreateEffect/PersistantEffect). Keep Q2
+     * s.effects clear so actors/props never sprout spurious Q2 trails or shells. */
+    s->s.effects = (effects_t)0;
     s->s.renderfx = g->s.renderfx;
     s->s.solid = g->s.solid;
     s->s.sound = g->s.sound;

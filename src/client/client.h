@@ -702,6 +702,7 @@ extern char         cl_cmdbuf_text[MAX_STRING_CHARS];
 // cvars
 //
 extern cvar_t   *cl_gun;
+extern cvar_t   *cl_muzzleflashes;
 extern cvar_t   *cl_gunalpha;
 extern cvar_t   *cl_gunfov;
 extern cvar_t   *cl_adjustfov;
@@ -1042,6 +1043,7 @@ void CL_PredictAngles(void);
 void CL_PredictMovement(void);
 void CL_CheckPredictionError(void);
 void CL_Trace(trace_t *tr, const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs, const struct edict_s *passent, contents_t contentmask);
+contents_t CL_PointContents(const vec3_t point);
 
 
 //

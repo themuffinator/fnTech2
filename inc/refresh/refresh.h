@@ -292,6 +292,7 @@ typedef enum {
     IF_NO_COLOR_ADJUST  = BIT(22),  // skip gamma/saturation adjustments
     IF_NOSCRAP          = BIT(23),  // never place in the scrap atlas
     IF_LINEAR           = BIT(24),  // force bilinear sampling (modern UI/fonts)
+    IF_MIPMAP           = BIT(25),  // generate full mip chain even for IT_SPRITE atlases
 } imageflags_t;
 
 typedef enum {

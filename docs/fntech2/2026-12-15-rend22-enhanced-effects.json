@@ -1,0 +1,65 @@
+{
+  "record": "2026-12-15-rend22-enhanced-effects",
+  "date": "2026-12-15",
+  "gates_closed": [
+    "REND-22"
+  ],
+  "status": "passed",
+  "branch": "feat/enhanced-effects",
+  "base_commit": "122470fa",
+  "host": {
+    "os": "Windows 11",
+    "architectures": [
+      "win64-x86_64",
+      "win32-x86",
+      "linux64-gcc-unit"
+    ],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "automated_tests": {
+    "win64_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.50.35724)",
+    "win32_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.44.35222)",
+    "linux64_gcc_rend22_objects_and_tests": "3/3 passed (-Wall -Werror, GCC 13.3.0)",
+    "pytest_full_suite": "176/176 passed",
+    "vulkan_spirv_modules_validated": 115,
+    "vulkan_spirv_headers": 11
+  },
+  "live_verification": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "live_gl_vk_switch": true,
+    "classic_tier0_vram_bytes": 0,
+    "paired_ultra_rail_parity": {
+      "gl_submitted_fx": 50,
+      "gl_submitted_distort": 10,
+      "vk_submitted_fx": 50,
+      "vk_submitted_distort": 10,
+      "atlas_ram_mib": 20.0,
+      "atlas_vram_mib": 26.67
+    },
+    "profiles_smoke_tested": [
+      "q2re (win64 OpenGL & Vulkan)",
+      "q2 (win32 x86 retail gamex86.dll Vulkan, 32-bit VA caps verified)",
+      "q1 (win64 OpenGL e1m1)"
+    ],
+    "perf01_q2re_base1_uncontended": {
+      "opengl": {
+        "tier0_classic": { "samples": 33, "med_cpu_ms": 1.549, "med_gpu_ms": 0.748, "peak_fx": 0, "peak_distort": 0, "ram_mib": 0.0, "vram_mib": 0.0 },
+        "tier1_low":     { "samples": 30, "med_cpu_ms": 1.615, "med_gpu_ms": 0.802, "peak_fx": 71, "peak_distort": 0, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier2_medium":  { "samples": 29, "med_cpu_ms": 1.778, "med_gpu_ms": 0.777, "peak_fx": 119, "peak_distort": 1, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier3_high":    { "samples": 33, "med_cpu_ms": 1.470, "med_gpu_ms": 0.687, "peak_fx": 230, "peak_distort": 1, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier4_ultra":   { "samples": 33, "med_cpu_ms": 1.407, "med_gpu_ms": 0.697, "peak_fx": 195, "peak_distort": 2, "ram_mib": 16.0, "vram_mib": 21.33 }
+      },
+      "vulkan": {
+        "tier0_classic": { "samples": 34, "med_cpu_ms": 1.468, "med_gpu_ms": 0.904, "peak_fx": 0, "peak_distort": 0, "ram_mib": 0.0, "vram_mib": 0.0 },
+        "tier1_low":     { "samples": 35, "med_cpu_ms": 1.761, "med_gpu_ms": 0.866, "peak_fx": 107, "peak_distort": 0, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier2_medium":  { "samples": 35, "med_cpu_ms": 1.457, "med_gpu_ms": 0.866, "peak_fx": 145, "peak_distort": 1, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier3_high":    { "samples": 33, "med_cpu_ms": 1.239, "med_gpu_ms": 0.842, "peak_fx": 184, "peak_distort": 1, "ram_mib": 16.0, "vram_mib": 21.33 },
+        "tier4_ultra":   { "samples": 28, "med_cpu_ms": 1.777, "med_gpu_ms": 0.931, "peak_fx": 190, "peak_distort": 2, "ram_mib": 16.0, "vram_mib": 21.33 }
+      }
+    }
+  }
+}

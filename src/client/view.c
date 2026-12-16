@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_view.c -- player rendering positioning
 
 #include "client.h"
+#include "client/enhanced_effects.h"
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
@@ -1152,6 +1153,19 @@ void V_RenderView(void)
         Cvar_SetInteger(cl_dlight_debug_shadow_requested, r_dlight_shadow_requested, FROM_CODE);
     if (cl_dlight_debug_shadow_strict_requested)
         Cvar_SetInteger(cl_dlight_debug_shadow_strict_requested, r_dlight_shadow_strict_requested, FROM_CODE);
+
+    if (cl_gunfov && cl_gunfov->value > 0.0f) {
+        float gun_base = Cvar_ClampValue(cl_gunfov, 30.0f, 160.0f);
+        float gun_fov_x = cl.refdef.fov_x, gun_fov_y = cl.refdef.fov_y;
+        float vw = cl.refdef.width > 0 ? (float)cl.refdef.width : ASPECT_REF_WIDTH;
+        float vh = cl.refdef.height > 0 ? (float)cl.refdef.height : ASPECT_REF_HEIGHT;
+        Aspect_CalcViewportFov(gun_base, vw, vh, cl_adjustfov->integer,
+                               &gun_fov_x, &gun_fov_y);
+        R_EnhancedFX_SetViewModelFov(gun_fov_x, gun_fov_y);
+    } else {
+        R_EnhancedFX_SetViewModelFov(cl.refdef.fov_x, cl.refdef.fov_y);
+    }
+    CL_EnhancedFX_Tick(cl.time, sv_paused->integer != 0);
 
     R_RenderFrame(&cl.refdef);
 #if USE_DEBUG

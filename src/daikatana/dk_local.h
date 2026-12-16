@@ -70,7 +70,8 @@ typedef enum {
     DK_ENT_MONSTER,
     DK_ENT_SIDEKICK,
     DK_ENT_PROJECTILE,
-    DK_ENT_SPAWN_POINT
+    DK_ENT_SPAWN_POINT,
+    DK_ENT_WEATHER
 } dk_ent_kind_t;
 
 typedef enum {

@@ -20,10 +20,16 @@ version.
 */
 
 #include "client.h"
+#include "client/enhanced_effects.h"
+#include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/utils.h"
+#include "renderer/decals.h"
+#include "renderer/liquids.h"
+#include "renderer/material.h"
 #include "../server/kingpin_proxy/kingpin_proxy.h"
 #include "shared/m_flash.h"
 
@@ -723,7 +729,10 @@ static void kp_parse_temp_entity(bool seeking)
         int dmg = MSG_ReadByte();
         if (!seeking) {
             VectorSet(dir, 0.0f, 0.0f, 1.0f);
-            CL_ParticleEffect(pos, dir, 0xe8, Q_clip(dmg * 3, 6, 40));
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, Q_clip(dmg * 3, 6, 40), 0);
+            else
+                CL_ParticleEffect(pos, dir, 0xe8, Q_clip(dmg * 3, 6, 40));
         }
         break;
     }
@@ -740,9 +749,18 @@ static void kp_parse_temp_entity(bool seeking)
         if (!seeking) {
             int pcol = (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE) ? 0x00 : 0xe0;
             int pcnt = (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE) ? 24 : 10;
-            CL_ParticleEffect(pos, dir, pcol, pcnt);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnImpact(pos, dir,
+                    (type == KP_TE_GUNSHOT || type == KP_TE_GUNSHOT_VISIBLE)
+                        ? CL_FX_IMPACT_GUNSHOT : CL_FX_IMPACT_SPARKS, pcol, pcnt, 0);
+                if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION)
+                    CL_EnhancedFX_StampImpactDecal(pos, dir, R_IMPACT_DECAL_BULLET, NULL);
+            } else {
+                CL_ParticleEffect(pos, dir, pcol, pcnt);
+                if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION)
+                    CL_SmokeAndFlash(pos);
+            }
             if (type != KP_TE_SPARKS && type != KP_TE_IMPACT_CONCUSSION) {
-                CL_SmokeAndFlash(pos);
                 int roll = Q_rand() & 15;
                 if (roll >= 1 && roll <= 3 && cl_kp.sfx_ric[roll - 1]) {
                     S_StartSound(pos, 0, 0, cl_kp.sfx_ric[roll - 1], 1.0f, ATTN_NORM, 0.0f);
@@ -755,8 +773,13 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_pos(pos);
         kp_read_dir(dir);
         if (!seeking) {
-            CL_ParticleEffect(pos, dir, 0x00, 16);
-            CL_SmokeAndFlash(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_SHOTGUN, 0x00, 18, 0);
+                CL_EnhancedFX_StampImpactDecal(pos, dir, R_IMPACT_DECAL_PELLET, NULL);
+            } else {
+                CL_ParticleEffect(pos, dir, 0x00, 16);
+                CL_SmokeAndFlash(pos);
+            }
         }
         break;
 
@@ -769,7 +792,18 @@ static void kp_parse_temp_entity(bool seeking)
         if (!seeking) {
             int pcol = (type == KP_TE_BLOOD_POOL) ? 0xe8 :
                        (type == KP_TE_GREENBLOOD ? 0xd0 : (type == KP_TE_SCREEN_SPARKS ? 0xd0 : 0xb0));
-            CL_ParticleEffect(pos, dir, pcol, 24);
+            if (R_EnhancedFX_IsEnabled()) {
+                if (type == KP_TE_BLOOD_POOL) {
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, 28, 0);
+                } else if (type == KP_TE_GREENBLOOD) {
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_GREENBLOOD, 0xd0, 24, 0);
+                } else {
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_SHIELD, pcol, 24,
+                                              type == KP_TE_SHIELD_SPARKS ? 1 : 0);
+                }
+            } else {
+                CL_ParticleEffect(pos, dir, pcol, 24);
+            }
         }
         break;
 
@@ -781,7 +815,23 @@ static void kp_parse_temp_entity(bool seeking)
         r = MSG_ReadByte();
         if (!seeking) {
             color = (r >= 0 && r < 7) ? splash_col[r] : 0x00;
-            CL_ParticleEffect(pos, dir, color, Q_clip(cnt, 1, 40));
+            if (R_EnhancedFX_IsEnabled()) {
+                if (r == SPLASH_BLUE_WATER || r == SPLASH_BROWN_WATER ||
+                    r == SPLASH_SLIME || r == SPLASH_LAVA) {
+                    int lkind = (r == SPLASH_LAVA) ? CL_LIQUID_LAVA :
+                                (r == SPLASH_SLIME) ? CL_LIQUID_SLIME : CL_LIQUID_WATER;
+                    bool brown = (r == SPLASH_BROWN_WATER);
+                    float sc = Q_clipf((float)cnt / 24.0f, 0.55f, 1.35f);
+                    CL_EnhancedFX_SpawnLiquidSplash(pos, dir, vec3_origin, lkind, brown, sc, false, false);
+                    R_LiquidRipples_Add(pos, 64.0f * sc, 0.9f, (float)cl.time * 0.001f);
+                } else if (r == SPLASH_BLOOD) {
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, Q_clip(cnt, 6, 40), 0);
+                } else {
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_SPARKS, color, Q_clip(cnt, 4, 40), 0);
+                }
+            } else {
+                CL_ParticleEffect(pos, dir, color, Q_clip(cnt, 1, 40));
+            }
             if (r == SPLASH_SPARKS) {
                 int s = Q_rand() % 3;
                 if (cl_kp.sfx_spark[s]) {
@@ -800,7 +850,13 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_dir(dir);
         color = MSG_ReadByte();
         if (!seeking) {
-            CL_ParticleEffect2(pos, dir, color, Q_clip(cnt, 1, 64));
+            if (R_EnhancedFX_IsEnabled()) {
+                cl_fx_impact_kind_t ik = (type == KP_TE_WELDING_SPARKS) ? CL_FX_IMPACT_WELDING : CL_FX_IMPACT_SPARKS;
+                int sub = (type == KP_TE_TUNNEL_SPARKS) ? 3 : (type == KP_TE_LASER_SPARKS ? 1 : 0);
+                CL_EnhancedFX_SpawnImpact(pos, dir, ik, color, Q_clip(cnt, 4, 64), sub);
+            } else {
+                CL_ParticleEffect2(pos, dir, color, Q_clip(cnt, 1, 64));
+            }
         }
         break;
 
@@ -809,7 +865,14 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_pos(pos);
         kp_read_dir(dir);
         if (!seeking) {
-            CL_BlasterParticles(pos, dir);
+            if (R_EnhancedFX_IsEnabled()) {
+                int bcol = (type == KP_TE_BLUEHYPERBLASTER) ? 0xb0 : 0xe0;
+                CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLASTER, bcol, 32,
+                                          type == KP_TE_BLUEHYPERBLASTER ? 2 : 0);
+                CL_EnhancedFX_StampImpactDecal(pos, dir, R_IMPACT_DECAL_BLASTER, NULL);
+            } else {
+                CL_BlasterParticles(pos, dir);
+            }
         }
         break;
 
@@ -819,7 +882,12 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_pos(pos2);
         kp_read_dir(dir);
         if (!seeking) {
-            CL_DebugTrail(pos, pos2);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnRailTrail(pos, pos2, false, NULL);
+                CL_EnhancedFX_StampRailDecal(pos, pos2, NULL);
+            } else {
+                CL_DebugTrail(pos, pos2);
+            }
         }
         break;
 
@@ -831,7 +899,14 @@ static void kp_parse_temp_entity(bool seeking)
         int dmg = MSG_ReadByte();
         (void)MSG_ReadByte(); // fxdensity
         if (!seeking) {
-            CL_ExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                float escale = Q_clipf(0.85f + (float)dmg * 0.004f, 0.85f, 1.50f);
+                CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, escale, NULL);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                CL_ExplosionParticles(pos);
+            }
+            IN_Gamepad_HapticExplosion(Distance(pos, cl.refdef.vieworg), 640.0f, 0.90f);
             cdlight_t *dl = CL_AllocDlight(0);
             VectorCopy(pos, dl->origin);
             dl->radius = 220.0f + (float)dmg * 2.0f;
@@ -852,7 +927,19 @@ static void kp_parse_temp_entity(bool seeking)
     case KP_TE_PLASMA_EXPLOSION:
         kp_read_pos(pos);
         if (!seeking) {
-            CL_ExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                cl_fx_explosion_style_t estyle =
+                    (type == KP_TE_GRENADE_EXPLOSION_WATER || type == KP_TE_ROCKET_EXPLOSION_WATER)
+                        ? CL_FX_EXPLO_WATER
+                        : (type == KP_TE_PLASMA_EXPLOSION ? CL_FX_EXPLO_PLASMA
+                           : ((type == KP_TE_GRENADE_EXPLOSION || type == KP_TE_EXPLOSION2)
+                                  ? CL_FX_EXPLO_GRENADE : CL_FX_EXPLO_ROCKET));
+                CL_EnhancedFX_SpawnExplosion(pos, estyle, 1.0f, NULL);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                CL_ExplosionParticles(pos);
+            }
+            IN_Gamepad_HapticExplosion(Distance(pos, cl.refdef.vieworg), 640.0f, 0.95f);
             cdlight_t *dl = CL_AllocDlight(0);
             VectorCopy(pos, dl->origin);
             dl->radius = 300.0f;
@@ -876,7 +963,18 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_dir(dir);
         int dmg = MSG_ReadByte();
         if (!seeking) {
-            CL_ExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                cl_fx_explosion_style_t estyle =
+                    (type == KP_TE_CONCUSSION_EXPLOSION_WATER) ? CL_FX_EXPLO_WATER :
+                    (type == KP_TE_CONCUSSION_EXPLOSION_BIG ? CL_FX_EXPLO_BIG : CL_FX_EXPLO_ROCKET);
+                float escale = Q_clipf(0.85f + (float)dmg * 0.004f, 0.85f, 1.60f);
+                CL_EnhancedFX_SpawnExplosion(pos, estyle, escale, NULL);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                CL_ExplosionParticles(pos);
+            }
+            IN_Gamepad_HapticExplosion(Distance(pos, cl.refdef.vieworg), 700.0f,
+                                       type == KP_TE_CONCUSSION_EXPLOSION_BIG ? 1.0f : 0.90f);
             cdlight_t *dl = CL_AllocDlight(0);
             VectorCopy(pos, dl->origin);
             dl->radius = 250.0f + (float)dmg * 1.5f;
@@ -895,7 +993,12 @@ static void kp_parse_temp_entity(bool seeking)
     case KP_TE_BFG_BIGEXPLOSION:
         kp_read_pos(pos);
         if (!seeking) {
-            CL_BFGExplosionParticles(pos);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_BFG,
+                                             type == KP_TE_BFG_BIGEXPLOSION ? 1.35f : 0.95f, NULL);
+            } else {
+                CL_BFGExplosionParticles(pos);
+            }
         }
         break;
 
@@ -905,9 +1008,15 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_pos(pos2);
         if (!seeking) {
             if (type == KP_TE_BUBBLETRAIL) {
-                CL_BubbleTrail(pos, pos2);
+                if (R_EnhancedFX_IsEnabled())
+                    CL_EnhancedFX_SpawnBubbleTrail(pos, pos2, false);
+                else
+                    CL_BubbleTrail(pos, pos2);
             } else {
-                CL_DebugTrail(pos, pos2);
+                if (R_EnhancedFX_IsEnabled())
+                    CL_EnhancedFX_SpawnSpecial(pos, pos2, CL_FX_SPECIAL_ENERGY_BEAM, 0xd0, 12, 1.0f, 0.0f);
+                else
+                    CL_DebugTrail(pos, pos2);
             }
         }
         break;
@@ -929,7 +1038,10 @@ static void kp_parse_temp_entity(bool seeking)
     case KP_TE_BOSSTPORT:
         kp_read_pos(pos);
         if (!seeking) {
-            CL_BigTeleportParticles(pos);
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnTeleporter(pos, CL_FX_TELEPORT_BOSS);
+            else
+                CL_BigTeleportParticles(pos);
         }
         break;
 
@@ -940,14 +1052,23 @@ static void kp_parse_temp_entity(bool seeking)
         int arg1 = MSG_ReadByte();
         (void)MSG_ReadByte();
         if (!seeking) {
+            VectorSet(dir, 0.0f, 0.0f, 1.0f);
             if (type == KP_TE_SFXSMOKE) {
-                VectorSet(dir, 0.0f, 0.0f, 1.0f);
-                CL_ParticleSmokeEffect(pos, dir, 0x06, 6, 20);
+                if (R_EnhancedFX_IsEnabled())
+                    CL_EnhancedFX_SpawnSpecial(pos, dir, CL_FX_SPECIAL_STEAM, 0x06, 8, 0.85f, 0.0f);
+                else
+                    CL_ParticleSmokeEffect(pos, dir, 0x06, 6, 20);
             } else {
-                kp_spawn_fire_particles(pos, 6, 6.0f + (float)(arg1 & 7));
+                if (R_EnhancedFX_IsEnabled()) {
+                    float fmag = 0.75f + (float)(arg1 & 7) * 0.12f;
+                    CL_EnhancedFX_SpawnSpecial(pos, dir, CL_FX_SPECIAL_FLAME_STREAM,
+                                               CL_FX_PACK_RGB(255, 138, 30), 10, fmag, 0.0f);
+                } else {
+                    kp_spawn_fire_particles(pos, 6, 6.0f + (float)(arg1 & 7));
+                }
                 cdlight_t *dl = CL_AllocDlight(0);
                 VectorCopy(pos, dl->origin);
-                dl->radius = 120.0f;
+                dl->radius = 135.0f;
                 VectorSet(dl->color, 1.0f, 0.55f, 0.15f);
                 dl->die = cl.time + 150;
             }
@@ -959,7 +1080,14 @@ static void kp_parse_temp_entity(bool seeking)
         kp_read_pos(pos);
         int scale = MSG_ReadByte();
         if (!seeking) {
-            kp_spawn_fire_particles(pos, 8, (float)scale * 0.6f + 4.0f);
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                float fmag = Q_clipf(0.75f + (float)scale * 0.08f, 0.75f, 2.0f);
+                CL_EnhancedFX_SpawnSpecial(pos, up, CL_FX_SPECIAL_FLAME_STREAM,
+                                           CL_FX_PACK_RGB(255, 132, 26), 12, fmag, 0.0f);
+            } else {
+                kp_spawn_fire_particles(pos, 8, (float)scale * 0.6f + 4.0f);
+            }
         }
         break;
     }
@@ -972,21 +1100,27 @@ static void kp_parse_temp_entity(bool seeking)
         int sz = MSG_ReadShort();
         if (!seeking && density > 0) {
             int n = Q_clip(density, 1, 16);
-            for (int i = 0; i < n; i++) {
-                cparticle_t *p = CL_AllocParticle();
-                if (!p) break;
-                p->time = cl.time;
-                p->color = 0x0f;
-                p->org[0] = pos[0] + crand() * (float)sx * 0.5f;
-                p->org[1] = pos[1] + crand() * (float)sy * 0.5f;
-                p->org[2] = pos[2] + frand() * (float)sz * 0.5f;
-                p->vel[0] = crand() * 12.0f;
-                p->vel[1] = crand() * 12.0f;
-                p->vel[2] = -45.0f - frand() * 20.0f;
-                p->accel[0] = p->accel[1] = p->accel[2] = 0.0f;
-                p->alpha = 0.8f;
-                p->alphavel = -0.25f;
-                p->scale = 1.5f;
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t box = { (float)sx, (float)sy, (float)sz };
+                CL_EnhancedFX_SpawnSpecial(pos, box, CL_FX_SPECIAL_WEATHER_DROP,
+                                           CL_FX_PACK_RGB(230, 238, 248), n, 1.0f, 1.0f);
+            } else {
+                for (int i = 0; i < n; i++) {
+                    cparticle_t *p = CL_AllocParticle();
+                    if (!p) break;
+                    p->time = cl.time;
+                    p->color = 0x0f;
+                    p->org[0] = pos[0] + crand() * (float)sx * 0.5f;
+                    p->org[1] = pos[1] + crand() * (float)sy * 0.5f;
+                    p->org[2] = pos[2] + frand() * (float)sz * 0.5f;
+                    p->vel[0] = crand() * 12.0f;
+                    p->vel[1] = crand() * 12.0f;
+                    p->vel[2] = -45.0f - frand() * 20.0f;
+                    p->accel[0] = p->accel[1] = p->accel[2] = 0.0f;
+                    p->alpha = 0.8f;
+                    p->alphavel = -0.25f;
+                    p->scale = 1.5f;
+                }
             }
         }
         break;
@@ -1001,40 +1135,59 @@ static void kp_parse_temp_entity(bool seeking)
         (void)MSG_ReadShort(); // firetype
         if (!seeking && density > 0) {
             int n = Q_clip(density, 1, 20);
-            for (int i = 0; i < n; i++) {
-                cparticle_t *p = CL_AllocParticle();
-                if (!p) break;
-                p->time = cl.time;
-                p->color = 0x08;
-                p->org[0] = pos[0] + crand() * (float)sx * 0.5f;
-                p->org[1] = pos[1] + crand() * (float)sy * 0.5f;
-                p->org[2] = pos[2] + frand() * (float)sz * 0.5f;
-                p->vel[0] = 0.0f;
-                p->vel[1] = 0.0f;
-                p->vel[2] = -260.0f;
-                p->accel[0] = p->accel[1] = p->accel[2] = 0.0f;
-                p->alpha = 0.5f;
-                p->alphavel = -0.6f;
-                p->scale = 1.0f;
+            R_Material_NotifyRainActivity(1.0f);
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t box = { (float)sx, (float)sy, (float)sz };
+                CL_EnhancedFX_SpawnSpecial(pos, box, CL_FX_SPECIAL_WEATHER_DROP,
+                                           CL_FX_PACK_RGB(170, 192, 215), n, 1.0f, 0.0f);
+            } else {
+                for (int i = 0; i < n; i++) {
+                    cparticle_t *p = CL_AllocParticle();
+                    if (!p) break;
+                    p->time = cl.time;
+                    p->color = 0x08;
+                    p->org[0] = pos[0] + crand() * (float)sx * 0.5f;
+                    p->org[1] = pos[1] + crand() * (float)sy * 0.5f;
+                    p->org[2] = pos[2] + frand() * (float)sz * 0.5f;
+                    p->vel[0] = 0.0f;
+                    p->vel[1] = 0.0f;
+                    p->vel[2] = -260.0f;
+                    p->accel[0] = p->accel[1] = p->accel[2] = 0.0f;
+                    p->alpha = 0.5f;
+                    p->alphavel = -0.6f;
+                    p->scale = 1.0f;
+                }
             }
         }
         break;
     }
 
     case KP_TE_SURFACE_SPRITE_ENTITY: {
-        (void)MSG_ReadByte(); // surf_sfx
+        int surf_sfx = MSG_ReadByte();
         (void)MSG_ReadByte(); // width
         (void)MSG_ReadByte(); // height
         kp_read_pos(pos);
         (void)MSG_ReadByte(); // angle 0
         (void)MSG_ReadByte(); // angle 1
+        if (!seeking && R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_StampImpactDecal(pos, NULL,
+                                           (surf_sfx & 1) ? R_IMPACT_DECAL_BULLET : R_IMPACT_DECAL_EXPLOSION,
+                                           NULL);
+        }
         break;
     }
 
     case KP_TE_BURN_TO_A_CRISP:
         kp_read_pos(pos);
         if (!seeking) {
-            kp_spawn_fire_particles(pos, 18, 12.0f);
+            if (R_EnhancedFX_IsEnabled()) {
+                vec3_t up = { 0.0f, 0.0f, 1.0f };
+                CL_EnhancedFX_SpawnSpecial(pos, up, CL_FX_SPECIAL_FLAME_STREAM,
+                                           CL_FX_PACK_RGB(255, 118, 22), 20, 1.35f, 0.0f);
+                CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, NULL);
+            } else {
+                kp_spawn_fire_particles(pos, 18, 12.0f);
+            }
         }
         break;
 
@@ -1047,7 +1200,12 @@ static void kp_parse_temp_entity(bool seeking)
         (void)MSG_ReadByte(); // end size
         (void)MSG_ReadByte(); // alpha
         if (!seeking) {
-            CL_ParticleSteamEffect(pos, dir, 0x07, Q_clip(puffs, 2, 16), Q_clip(length * 2, 20, 120));
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnSpecial(pos, dir, CL_FX_SPECIAL_STEAM, 0x07,
+                                           Q_clip(puffs, 3, 18), Q_clipf((float)length * 0.025f, 0.5f, 2.0f), 0.0f);
+            } else {
+                CL_ParticleSteamEffect(pos, dir, 0x07, Q_clip(puffs, 2, 16), Q_clip(length * 2, 20, 120));
+            }
         }
         break;
     }
@@ -1061,7 +1219,12 @@ static void kp_parse_temp_entity(bool seeking)
         (void)MSG_ReadByte(); // alphalevel
         if (!seeking) {
             VectorSet(dir, 0.0f, 0.0f, 1.0f);
-            CL_ParticleSmokeEffect(pos, dir, 0x06, Q_clip(fxdensity, 2, 12), 24);
+            if (R_EnhancedFX_IsEnabled()) {
+                CL_EnhancedFX_SpawnSpecial(pos, dir, CL_FX_SPECIAL_STEAM, 0x06,
+                                           Q_clip(fxdensity, 3, 14), 1.0f, 0.0f);
+            } else {
+                CL_ParticleSmokeEffect(pos, dir, 0x06, Q_clip(fxdensity, 2, 12), 24);
+            }
         }
         break;
     }
@@ -1074,6 +1237,9 @@ static void kp_parse_temp_entity(bool seeking)
         (void)MSG_ReadByte();
         (void)MSG_ReadByte();
         (void)MSG_ReadByte();
+        if (!seeking && R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_EXPLOSION, NULL);
+        }
         break;
     }
 
@@ -1090,7 +1256,10 @@ static void kp_parse_temp_entity(bool seeking)
         (void)MSG_ReadByte(); // random offset
         (void)MSG_ReadByte(); // velocity scale
         if (!seeking) {
-            CL_ParticleEffect(pos, dir, 0xe8, Q_clip(num * 3, 6, 48));
+            if (R_EnhancedFX_IsEnabled())
+                CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, Q_clip(num * 3, 8, 48), 0);
+            else
+                CL_ParticleEffect(pos, dir, 0xe8, Q_clip(num * 3, 6, 48));
         }
         break;
     }
@@ -1184,10 +1353,75 @@ static void kp_parse_muzzleflash(bool seeking)
     case MZ_RESPAWN:
         VectorSet(dl->color, 0.2f, 1.0f, 0.2f);
         dl->die = cl.time + 500;
-        CL_TeleportParticles(pl->origin);
+        if (R_EnhancedFX_IsEnabled()) {
+            cl_fx_teleport_kind_t tk = (weapon == MZ_LOGIN) ? CL_FX_TELEPORT_LOGIN :
+                                       (weapon == MZ_LOGOUT ? CL_FX_TELEPORT_LOGOUT : CL_FX_TELEPORT_RESPAWN);
+            CL_EnhancedFX_SpawnTeleporter(pl->origin, tk);
+        } else {
+            CL_TeleportParticles(pl->origin);
+        }
         break;
     default:
         break;
+    }
+
+    if (R_EnhancedFX_IsEnabled() && dl->radius > 0.0f &&
+        weapon != MZ_LOGIN && weapon != MZ_LOGOUT && weapon != MZ_RESPAWN) {
+        cl_fx_muzzle_style_t mstyle = CL_FX_MUZZLE_NONE;
+        float mscale = 1.0f;
+        int pellets = 0;
+
+        if (silenced || weapon == KP_MZ_SPISTOL) {
+            mstyle = CL_FX_MUZZLE_SILENCED;
+            mscale = 0.80f;
+        } else {
+            switch (weapon) {
+            case KP_MZ_PISTOL:
+            case KP_MZ_PISTOL_DAMAGE_MOD:
+                mstyle = CL_FX_MUZZLE_BULLET; mscale = 0.90f; pellets = 1; break;
+            case MZ_MACHINEGUN:
+            case MZ_CHAINGUN1:
+            case MZ_CHAINGUN2:
+            case MZ_CHAINGUN3:
+                mstyle = CL_FX_MUZZLE_BULLET; mscale = 1.05f; pellets = 1; break;
+            case KP_MZ_BARMACHINEGUN:
+                mstyle = CL_FX_MUZZLE_BULLET; mscale = 1.35f; pellets = 1; break;
+            case MZ_SHOTGUN:
+                mstyle = CL_FX_MUZZLE_SHOTGUN; mscale = 1.10f; pellets = 6; break;
+            case MZ_SSHOTGUN:
+                mstyle = CL_FX_MUZZLE_SUPER_SHOTGUN; mscale = 1.25f; pellets = 10; break;
+            case MZ_ROCKET:
+                mstyle = CL_FX_MUZZLE_ROCKET; mscale = 1.15f; break;
+            case MZ_GRENADE:
+                mstyle = CL_FX_MUZZLE_GRENADE; mscale = 1.05f; break;
+            default:
+                break;
+            }
+        }
+
+        if (mstyle != CL_FX_MUZZLE_NONE) {
+            bool is_local = (ent == cl.frame.clientNum + 1) && !cl.thirdPersonView;
+            int mflags = is_local ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
+            vec3_t mpos, mdir;
+            if (is_local) {
+                vec3_t vf, vr, vu;
+                AngleVectors(cl.refdef.viewangles, vf, vr, vu);
+                float hsign = (info_hand && info_hand->integer == 1) ? -1.0f :
+                              ((info_hand && info_hand->integer == 2) ? 0.0f : 1.0f);
+                VectorCopy(cl.refdef.vieworg, mpos);
+                VectorMA(mpos, 18.0f, vf, mpos);
+                VectorMA(mpos, 6.0f * hsign, vr, mpos);
+                VectorMA(mpos, -6.0f, vu, mpos);
+                VectorCopy(vf, mdir);
+            } else {
+                VectorCopy(dl->origin, mpos);
+                VectorCopy(fv, mdir);
+            }
+            CL_EnhancedFX_SpawnMuzzleFlash(ent, is_local ? 0 : -1, mpos, mdir,
+                                           mstyle, dl->color, mscale, mflags);
+            if (pellets > 0)
+                CL_EnhancedFX_NoteBulletShot(mpos, mdir, pellets, 0);
+        }
     }
 }
 
@@ -1214,20 +1448,36 @@ static void kp_parse_muzzleflash2(bool seeking)
     dl->die = cl.time + 80;
 
     char sname[64];
+    cl_fx_muzzle_style_t mstyle = CL_FX_MUZZLE_BULLET;
+    int pellets = 1;
     // Kingpin cast weapons reuse MZ2 slots for pistol/shotgun/tommygun/HMG/RL/GL
     if (flash == MZ2_SOLDIER_SHOTGUN_1 || flash == MZ2_SOLDIER_SHOTGUN_2 ||
         flash == MZ2_SOLDIER_SHOTGUN_3 || flash == MZ2_SOLDIER_SHOTGUN_4) {
         S_StartSound(NULL, ent, CHAN_WEAPON, S_RegisterSound("weapons/shotgun/shotgf1b.wav"), 1.0f, ATTN_NORM, 0.0f);
+        mstyle = CL_FX_MUZZLE_SHOTGUN;
+        pellets = 5;
     } else if (flash == MZ2_TANK_ROCKET_1 || flash == MZ2_CHICK_ROCKET_1) {
         S_StartSound(NULL, ent, CHAN_WEAPON, S_RegisterSound("weapons/rocket_launcher/rl_fire.wav"), 1.0f, ATTN_NORM, 0.0f);
+        mstyle = CL_FX_MUZZLE_ROCKET;
+        pellets = 0;
     } else if (flash == MZ2_GUNNER_GRENADE_1) {
         S_StartSound(NULL, ent, CHAN_WEAPON, S_RegisterSound("weapons/grenade_launcher/gl_fire.wav"), 1.0f, ATTN_NORM, 0.0f);
+        mstyle = CL_FX_MUZZLE_GRENADE;
+        pellets = 0;
     } else if (flash >= MZ2_SOLDIER_BLASTER_1 && flash <= MZ2_SOLDIER_BLASTER_8) {
         Q_snprintf(sname, sizeof(sname), "weapons/pistol/pistolf%d.wav", (Q_rand() % 4) + 1);
         S_StartSound(NULL, ent, CHAN_WEAPON, S_RegisterSound(sname), 1.0f, ATTN_NORM, 0.0f);
     } else {
         Q_snprintf(sname, sizeof(sname), "weapons/machinegun/machgf%db.wav", (Q_rand() % 5) + 1);
         S_StartSound(NULL, ent, CHAN_WEAPON, S_RegisterSound(sname), 1.0f, ATTN_NORM, 0.0f);
+    }
+
+    if (R_EnhancedFX_IsEnabled()) {
+        vec3_t local_ofs = { 20.0f, 0.0f, 16.0f };
+        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent, dl->origin, fv, local_ofs,
+                                             mstyle, dl->color, 1.0f);
+        if (pellets > 0)
+            CL_EnhancedFX_NoteBulletShot(dl->origin, fv, pellets, CL_FX_SHOT_YAW_ONLY);
     }
 }
 
@@ -1246,6 +1496,11 @@ static void kp_parse_muzzleflash3(bool seeking)
         if (s) {
             S_StartSound(NULL, ent, CHAN_AUTO, s, 0.8f, ATTN_NORM, 0.0f);
         }
+        if (R_EnhancedFX_IsEnabled()) {
+            vec3_t up = { 0.0f, 0.0f, 1.0f };
+            CL_EnhancedFX_SpawnImpact(cl_kp.current_ent[ent].origin, up,
+                                      CL_FX_IMPACT_SPARKS, 0xe0, 14, 1);
+        }
     }
 }
 
@@ -1257,10 +1512,16 @@ void CL_KP_EntityEvent(int entnum)
     const kp_net_entity_t *ent = &cl_kp.current_ent[entnum];
     switch (ent->event) {
     case KP_EV_ITEM_RESPAWN:
-        CL_ItemRespawnParticles(ent->origin);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(ent->origin, CL_FX_TELEPORT_ITEM_RESPAWN);
+        else
+            CL_ItemRespawnParticles(ent->origin);
         break;
     case KP_EV_PLAYER_TELEPORT:
-        CL_TeleportParticles(ent->origin);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(ent->origin, CL_FX_TELEPORT_PLAYER);
+        else
+            CL_TeleportParticles(ent->origin);
         break;
     case KP_EV_FOOTSTEP0:
     case KP_EV_FOOTSTEP1:
@@ -2388,17 +2649,59 @@ void CL_KP_AddPacketEntities(void)
             }
         }
 
-        // Dynamic lights & flame effects
+        // Dynamic lights, flame effects, projectile trails, liquid crossings & NPC muzzle tracking
+        const bool efx_on = R_EnhancedFX_IsEnabled();
         if ((effects & KP_EF_FLAMETHROWER) || (renderfx2 & KP_RF2_FLAMETHROWER)) {
-            kp_spawn_fire_particles(ent.origin, 3, 6.0f);
+            if (efx_on) {
+                vec3_t fdir;
+                AngleVectors(ent.angles, fdir, NULL, NULL);
+                CL_EnhancedFX_SpawnSpecial(ent.origin, fdir, CL_FX_SPECIAL_FLAME_STREAM,
+                                           CL_FX_PACK_RGB(255, 130, 24), 5, 1.05f, 0.0f);
+            } else {
+                kp_spawn_fire_particles(ent.origin, 3, 6.0f);
+            }
             V_AddLight(ent.origin, 180.0f, 1.0f, 0.55f, 0.15f);
         }
         if (effects & EF_ROCKET) {
             V_AddLight(ent.origin, 200.0f, 1.0f, 0.7f, 0.2f);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
+                                                CL_FX_TRAIL_ROCKET, 0x00, 1.0f, NULL);
+                CL_EnhancedFX_UpdateEntityEmitter(entnum, ent.origin, CL_FX_EMITTER_ROCKET_GLOW, NULL);
+            }
+        } else if (effects & EF_GRENADE) {
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
+                                                CL_FX_TRAIL_GRENADE, 0x00, 1.0f, NULL);
+            }
+        } else if (effects & EF_GIB) {
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
+                                                CL_FX_TRAIL_GIB, 0xe8, 1.0f, NULL);
+                CL_EnhancedFX_NoteGibEvent(entnum, ent.origin, false);
+            }
         } else if (effects & EF_BLASTER) {
             V_AddLight(ent.origin, 180.0f, 1.0f, 0.85f, 0.2f);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
+                                                CL_FX_TRAIL_BLASTER, 0xe0, 1.0f, NULL);
+            }
         } else if (effects & EF_HYPERBLASTER) {
             V_AddLight(ent.origin, 180.0f, 1.0f, 0.85f, 0.2f);
+            if (efx_on) {
+                CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
+                                                CL_FX_TRAIL_HYPERBLASTER, 0xe0, 1.0f, NULL);
+            }
+        }
+        if (efx_on) {
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(entnum, ent.origin, ent.angles, scale, NULL);
+            if (effects & (EF_ROCKET | EF_GRENADE | EF_GIB)) {
+                const char *mname = (s1->modelindex > 0 && s1->modelindex < KP_MAX_MODELS)
+                    ? cl.configstrings[KP_CS_MODELS + s1->modelindex] : NULL;
+                CL_LiquidSplash_TrackEntity(entnum, (uint64_t)effects, (uint32_t)renderfx,
+                                            mname, ent.origin, cl.frame.number,
+                                            (float)cl.time * 0.001f);
+            }
         }
 
         // Skip drawing local player body in first-person
@@ -2494,6 +2797,10 @@ void CL_KP_AddPacketEntities(void)
         VectorCopy(ent.origin, cl_kp.ent_lerp_origin[entnum]);
     }
 
+    if (R_EnhancedFX_IsEnabled()) {
+        CL_LiquidSplash_FinishFrame(cl.frame.number, (float)cl.time * 0.001f);
+    }
+
     kp_add_lightflares_and_juniors();
 }
 
@@ -2586,7 +2893,17 @@ void CL_KP_AddViewWeapon(void)
         drew_any = true;
     }
 
-    (void)drew_any;
+    if (drew_any && R_EnhancedFX_IsEnabled()) {
+        vec3_t vf, vr, vu, barrel_tip;
+        AngleVectors(base.angles, vf, vr, vu);
+        float hsign = (info_hand && info_hand->integer == 1) ? -1.0f :
+                      ((info_hand && info_hand->integer == 2) ? 0.0f : 1.0f);
+        VectorCopy(base.origin, barrel_tip);
+        VectorMA(barrel_tip, 18.0f, vf, barrel_tip);
+        VectorMA(barrel_tip, 6.0f * hsign, vr, barrel_tip);
+        VectorMA(barrel_tip, -6.0f, vu, barrel_tip);
+        CL_EnhancedFX_TrackViewMuzzleFlash(cl.frame.clientNum + 1, barrel_tip, vf, vr, cl.playerEntityOrigin);
+    }
 }
 
 /* =========================================================================

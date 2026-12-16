@@ -1373,3 +1373,129 @@ def test_rend_perf_polish_parity_and_safety_contracts():
     # Sound asset residency passes (evicted_count, budget_bytes) in parameter order.
     assert "st.evicted_count, (uint64_t)st.budget_bytes" in snd_main
 
+
+def test_rend22_enhanced_effects_parity_contracts():
+    efx_h = (REPO_ROOT / "inc" / "renderer" / "enhanced_fx.h").read_text(encoding="utf-8")
+    efx_c = (REPO_ROOT / "src" / "renderer" / "enhanced_fx.c").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_efx = (REPO_ROOT / "src" / "refresh" / "enhanced_fx_gl.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_profile = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_efx = (REPO_ROOT / "src" / "rend_vk" / "vk_enhanced_fx.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+
+    # 1. Unified tiered cvar + orthogonal toggles + Q2REX bridges
+    assert "r_effects_quality" in efx_c
+    assert "r_effects_gore" in efx_c
+    assert "r_effects_gore_lifetime" in efx_c
+    assert "r_team_weapon_colors" in efx_c
+    assert "r_enhanced_effects" in efx_c
+    assert "sizeof(r_gpu_fx_instance_t) == 80" in efx_h
+    assert "sizeof(r_gpu_fx_distort_instance_t) == 64" in efx_h
+    assert "sizeof(r_blood_decal_vertex_t) == 80" in efx_h
+
+    # 2. OpenGL parity: strict <= 16 TMUs, SSBO + Tier 1 VBO fallback, 0-cost skip, mirror reflection
+    tmu_block = gl_h.split("typedef enum {", 1)[1].split("} glTmu_t;", 1)[0]
+    tmu_before_max = [
+        line.strip() for line in tmu_block.split("MAX_TMUS,", 1)[0].splitlines()
+        if line.strip().startswith("TMU_")
+    ]
+    assert len(tmu_before_max) <= 16, f"OpenGL TMU count exceeded 16: {len(tmu_before_max)}"
+    assert "TMU_FX_ATLAS" in tmu_block.split("MAX_TMUS,", 1)[1]
+    assert "TMU_BLOOD_NORMAL" in tmu_block.split("MAX_TMUS,", 1)[1]
+    assert "write_enhanced_fx_vs" in gl_shader
+    assert "write_fx_distortion_fs" in gl_shader
+    assert "write_blood_decals_fs" in gl_shader
+    assert "GL_DrawBloodDecals();" in gl_main
+    assert "GL_DrawFXDistortion();" in gl_main
+    assert "GL_DrawEnhancedFX();" in gl_main
+    assert "GL_ReleaseEnhancedFXAtlases();" in gl_efx
+    assert "R_EnhancedFX_FormatTelemetryJson" in gl_profile
+
+    # 3. Vulkan parity: embedded SPIR-V header, premultiplied MRT without independentBlend, 0-cost skip
+    assert '#include "vk_enhanced_fx_spv.h"' in vk_efx
+    assert "VK_EnhancedFX_PrepareFrame" in vk_main
+    assert "VK_EnhancedFX_RecordBloodDecals" in vk_main
+    assert "VK_EnhancedFX_RecordDistortion" in vk_main
+    assert "VK_EnhancedFX_RecordFX" in vk_main
+    assert "VK_EnhancedFX_RecordReflection" in vk_main
+    assert "VK_EnhancedFX_GetImpactDecalAtlasSet" in vk_world
+    assert "R_EnhancedFX_FormatTelemetryJson" in vk_debug
+
+    # 4. Menus and all 14 experience presets
+    assert "begin effects_enhanced" in q2pro_menu
+    assert 'values "effects quality" r_effects_quality' in q2pro_menu
+    assert '"r_effects_quality"' in rml_cpp
+    assert presets_c.count('"r_effects_quality"') == 14
+
+
+def test_rend22_all_games_effects_coverage():
+    """Verify design-intent enhanced effects coverage across all 22 id Tech 2 profiles."""
+    efx_c = (REPO_ROOT / "src" / "client" / "enhanced_effects.c").read_text(encoding="utf-8")
+    decals_c = (REPO_ROOT / "src" / "renderer" / "decals.c").read_text(encoding="utf-8")
+    effects_c = (REPO_ROOT / "src" / "client" / "effects.c").read_text(encoding="utf-8")
+    tent_c = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
+    entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    kmq2_proxy = (REPO_ROOT / "src" / "server" / "kmq2_proxy" / "kmq2_proxy.c").read_text(encoding="utf-8")
+    q1_main = (REPO_ROOT / "src" / "q1" / "q1_cl_main.c").read_text(encoding="utf-8")
+    q1_parse = (REPO_ROOT / "src" / "q1" / "q1_cl_parse.c").read_text(encoding="utf-8")
+    qw_cl = (REPO_ROOT / "src" / "q1" / "qw_cl.c").read_text(encoding="utf-8")
+    h2_fx = (REPO_ROOT / "src" / "q1" / "h2_effects.c").read_text(encoding="utf-8")
+    hw_cl = (REPO_ROOT / "src" / "q1" / "hw_cl.c").read_text(encoding="utf-8")
+    heretic2_proxy = (REPO_ROOT / "src" / "server" / "heretic2_proxy" / "heretic2_proxy.c").read_text(encoding="utf-8")
+    heretic2_cl = (REPO_ROOT / "src" / "client" / "heretic2_client.c").read_text(encoding="utf-8")
+    kingpin_cl = (REPO_ROOT / "src" / "client" / "kingpin_client.c").read_text(encoding="utf-8")
+    sin_proxy = (REPO_ROOT / "src" / "server" / "sin_proxy" / "sin_proxy.c").read_text(encoding="utf-8")
+    dk_weap = (REPO_ROOT / "src" / "daikatana" / "dk_weapons.c").read_text(encoding="utf-8")
+    dk_ent = (REPO_ROOT / "src" / "daikatana" / "dk_entities.c").read_text(encoding="utf-8")
+    sof_game = (REPO_ROOT / "src" / "sof" / "sof_game.c").read_text(encoding="utf-8")
+    anox_rpg = (REPO_ROOT / "src" / "anachronox" / "anox_rpg.c").read_text(encoding="utf-8")
+    anox_ent = (REPO_ROOT / "src" / "anachronox" / "anox_entities.c").read_text(encoding="utf-8")
+    ufo_ptl = (REPO_ROOT / "src" / "ufoai" / "client" / "battlescape" / "cl_particle.cpp").read_text(encoding="utf-8")
+    ufo_rend = (REPO_ROOT / "src" / "ufoai" / "client" / "renderer" / "r_fntech2.cpp").read_text(encoding="utf-8")
+
+    # Core: paint decals independent of gore, zero-gore guards for Paintball 2 & Anachronox
+    assert "R_BloodDecals_HasPaint" in decals_c
+    assert "Com_GameIsPaintball2() || Com_GameIsAnachronox()" in efx_c
+    assert "CL_EnhancedFX_UpdateEnergyBeam" in efx_c
+
+    # Q2 / Q2RE / KMQ2 / Blendo / D-Day / AQtion / Paintball 2
+    assert "CL_FX_MUZZLE_CO2_PUFF" in effects_c
+    assert "MZ2_CARRIER_ROCKET_2" in effects_c
+    assert "CL_FX_EXPLO_PAINT_GRENADE" in tent_c
+    assert "KMQ2_TE_SPLASH_MAGIC_RAIL_RGB" in kmq2_proxy and "KMQ2_TE_SPLASH_MAGIC_RAIL_RGB" in tent_c
+    assert "!Com_GameIsBlendo()" in effects_c and "!Com_GameIsBlendo()" in entities_c
+
+    # Quake 1 / Q1RE / QuakeWorld / Hexen II / HexenWorld
+    assert "Q1_CL_InstallEnhancedFXHooks" in q1_main
+    assert "CL_LiquidSplash_SetPointContentsHook" in q1_main
+    assert "H2_TE_STREAM_COLORBEAM" in q1_parse and "SZ_ReadByte(msg)" in q1_parse
+    assert "HW_TE_STREAM_COLORBEAM" in hw_cl and "CL_EnhancedFX_SpawnExplosion" in hw_cl
+    assert "CL_FX_EXPLO_ACID" in h2_fx and "CL_FX_SPECIAL_MATERIAL_CHUNKS" in h2_fx
+    assert "CL_FX_TELEPORT_PLAYER" in qw_cl
+
+    # Commercial Licensees: Heretic II, Kingpin, SiN, Daikatana, SoF, Anachronox
+    assert "s->s.effects = (effects_t)0;" in heretic2_proxy
+    assert "CL_FX_SPECIAL_ARCANE_RING" in heretic2_cl
+    assert "KP_TE_CONCUSSION_EXPLOSION_BIG" in kingpin_cl and "R_Material_NotifyRainActivity" in kingpin_cl
+    assert "SIN_TE_SPLASH_MAGIC" in sin_proxy and "SIN_TE_SPLASH_MAGIC" in tent_c
+    assert "EF_BFG | EF_ANIM_ALLFAST" in sin_proxy and "EF_BFG | EF_ANIM_ALLFAST" in dk_weap
+    assert "DK_IsRoboticMonster" in dk_ent and "DK_TE_SPLASH_MAGIC" in dk_ent
+    assert "SOF_TE_SPLASH_MAGIC" in sof_game and "Com_GameIsSoF()" in tent_c
+    assert "ANOX_TE_SPLASH_MAGIC" in anox_rpg and "RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE" in anox_ent
+
+    # UFO:AI: fixed trig ops, all 6 style_t modes, sustained lights, and surface flares
+    assert "cos(*(float*) cmdData" in ufo_ptl
+    assert "tan(*(float*) cmdData" in ufo_ptl
+    for sym in ("STYLE_BEAM", "STYLE_LINE", "STYLE_AXIS", "STYLE_ROTATED", "STYLE_CIRCLE",
+                "R_UpdateSustainedLights()", "R_DrawFlares()", "R_EnhancedFX_IsEnabled()"):
+        assert sym in ufo_rend
+
+
+

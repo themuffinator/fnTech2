@@ -2069,6 +2069,129 @@ void GL_EnsureLiquidHazeTexture(void)
     gl_static.liquid_haze_gen = gen;
 }
 
+static GLuint gl_efx_texnum_for_kind(r_fx_atlas_kind_t kind)
+{
+    switch (kind) {
+    case R_FX_ATLAS_MAIN_COLOR:   return TEXNUM_FX_ATLAS_COLOR;
+    case R_FX_ATLAS_MAIN_NORMAL:  return TEXNUM_FX_ATLAS_NORMAL;
+    case R_FX_ATLAS_GORE_COLOR:   return TEXNUM_GORE_ATLAS_COLOR;
+    case R_FX_ATLAS_GORE_NORMAL:  return TEXNUM_GORE_ATLAS_NORMAL;
+    case R_FX_ATLAS_BLOOD_COLOR:  return TEXNUM_BLOOD_ATLAS_COLOR;
+    case R_FX_ATLAS_BLOOD_NORMAL: return TEXNUM_BLOOD_ATLAS_NORMAL;
+    case R_FX_ATLAS_DECAL_COLOR:  return TEXNUM_IMPACT_DECAL_ATLAS;
+    default:                      return 0;
+    }
+}
+
+static uint64_t gl_efx_slot_vram[R_FX_ATLAS_COUNT];
+
+void GL_ReleaseEnhancedFXAtlases(void)
+{
+    bool released = false;
+    for (int i = 0; i < R_FX_ATLAS_COUNT; i++) {
+        GLuint tex = gl_efx_texnum_for_kind((r_fx_atlas_kind_t)i);
+        if (tex && (gl_static.efx_atlas_gen[i] != 0 || gl_efx_slot_vram[i] != 0)) {
+            GL_ForceTexture(TMU_TEXTURE, tex);
+            qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            gl_static.efx_atlas_gen[i] = 0;
+            gl_efx_slot_vram[i] = 0;
+            released = true;
+        }
+    }
+    gl_static.efx_atlas_vram_bytes = 0;
+    R_EnhancedFX_ReportAtlasVram(0);
+    if (released) {
+        IMG_UpdateAssetResidency(0);
+    }
+}
+
+static bool gl_efx_upload_atlas_slot(r_fx_atlas_kind_t kind, int req_dim, bool want_aniso)
+{
+    GLuint tex = gl_efx_texnum_for_kind(kind);
+    if (!tex)
+        return false;
+
+    const uint32_t peek_gen = R_EnhancedFX_Atlas_PeekGeneration(kind, req_dim);
+    if (peek_gen != 0u && gl_static.efx_atlas_gen[kind] == peek_gen &&
+        gl_efx_slot_vram[kind] > 0) {
+        return false;
+    }
+
+    int w = 0, h = 0;
+    uint32_t gen = 0;
+    const byte *rgba = R_EnhancedFX_Atlas_Acquire(kind, req_dim, &w, &h, &gen);
+    if (!rgba || w <= 0 || h <= 0 || gen == 0)
+        return false;
+
+    if (gl_static.efx_atlas_gen[kind] == gen && gl_efx_slot_vram[kind] > 0)
+        return false;
+
+    /* Clamp to GL max texture size while keeping power-of-two if needed */
+    const bool use_mips = (qglGenerateMipmap != NULL);
+    GL_ForceTexture(TMU_TEXTURE, tex);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (use_mips) {
+        qglGenerateMipmap(GL_TEXTURE_2D);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    } else {
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (want_aniso && (gl_config.caps & QGL_CAP_TEXTURE_ANISOTROPY)) {
+        qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY,
+                         min(gl_filter_anisotropy, 4.0f));
+    }
+
+    gl_static.efx_atlas_gen[kind] = gen;
+    uint64_t bytes = (uint64_t)w * (uint64_t)h * 4ULL;
+    if (use_mips)
+        bytes = (bytes * 4ULL) / 3ULL;
+    gl_efx_slot_vram[kind] = bytes;
+
+    uint64_t total_vram = 0;
+    for (int i = 0; i < R_FX_ATLAS_COUNT; i++)
+        total_vram += gl_efx_slot_vram[i];
+    gl_static.efx_atlas_vram_bytes = total_vram;
+    R_EnhancedFX_ReportAtlasVram(total_vram);
+    IMG_UpdateAssetResidency(0);
+    return true;
+}
+
+void GL_EnsureEnhancedFXAtlases(bool need_main, bool need_gore,
+                                bool need_blood, bool need_impact_decal)
+{
+    r_effects_config_t cfg;
+    R_EnhancedFX_GetConfig(&cfg);
+    if (!cfg.enabled) {
+        if (gl_static.efx_atlas_vram_bytes > 0)
+            GL_ReleaseEnhancedFXAtlases();
+        return;
+    }
+
+    bool any_uploaded = false;
+    if (need_main) {
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_COLOR, cfg.fx_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_MAIN_NORMAL, cfg.fx_atlas_dim, false);
+    }
+    if (need_gore && cfg.gore_enabled) {
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_COLOR, cfg.gore_atlas_dim, false);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_GORE_NORMAL, cfg.gore_atlas_dim, false);
+    }
+    if (need_blood && (cfg.gore_enabled || R_BloodDecals_HasPaint())) {
+        const int bdim = cfg.blood_atlas_dim > 0 ? cfg.blood_atlas_dim : cfg.fx_atlas_dim;
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_COLOR, bdim, true);
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_BLOOD_NORMAL, bdim, true);
+    }
+    if (need_impact_decal) {
+        any_uploaded |= gl_efx_upload_atlas_slot(R_FX_ATLAS_DECAL_COLOR, cfg.decal_atlas_dim, true);
+    }
+    if (any_uploaded) {
+        R_EnhancedFX_Atlas_ReleaseCpuPixels();
+    }
+}
+
 static void GL_InitWhiteImage(void)
 {
     uint32_t pixel;
@@ -3572,6 +3695,10 @@ void GL_ShutdownImages(void)
     gl_static.liquid_ripple_dim = 0;
     gl_static.liquid_ripple_gen = 0;
     gl_static.refract_has_mips = false;
+    memset(gl_static.efx_atlas_gen, 0, sizeof(gl_static.efx_atlas_gen));
+    memset(gl_efx_slot_vram, 0, sizeof(gl_efx_slot_vram));
+    gl_static.efx_atlas_vram_bytes = 0;
+    R_EnhancedFX_ReportAtlasVram(0);
     if (gl_static.lm_nearest_sampler) {
         if (qglBindSampler)
             qglBindSampler(TMU_LIGHTMAP, 0);

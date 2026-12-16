@@ -1,0 +1,85 @@
+{
+  "record": "2026-12-16-rend22-all-games-effects-coverage",
+  "date": "2026-12-16",
+  "owning_tasks": [
+    "REND-22"
+  ],
+  "status": "passed",
+  "branch": "feat/enhanced-effects",
+  "base_commit": "123fd8f9",
+  "profiles_covered": 22,
+  "titles_covered": 19,
+  "host": {
+    "os": "Windows 11",
+    "architectures": [
+      "win64-x86_64",
+      "win32-x86",
+      "linux64-gcc-wsl2"
+    ],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "automated_tests": {
+    "win64_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.50.35724)",
+    "win32_meson_tests": "42/42 passed (-Dwerror=true, MSVC 19.44.35222)",
+    "linux64_gcc_objects": "27/27 touched C/C++ objects compiled with 0 warnings (-Wall -Werror, GCC 13.3.0)",
+    "linux64_gcc_tests": "14/14 C test suites passed",
+    "pytest_full_suite": "177/177 passed",
+    "vulkan_spirv_modules_validated": 115
+  },
+  "live_captures": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "captures": [
+      {
+        "profile": "q2re",
+        "arch": "win64",
+        "renderer": "opengl",
+        "map": "base1",
+        "cvars": "r_effects_quality 4, r_effects_gore 1",
+        "verified": "Chaingun barrel gunsmoke, wall sparks, and doorway impact flash; 0 GL errors"
+      },
+      {
+        "profile": "q2re",
+        "arch": "win64",
+        "renderer": "vulkan",
+        "map": "base1",
+        "cvars": "r_effects_quality 4, r_effects_gore 1, vk_validation 1",
+        "verified": "3D FP Chaingun muzzle flash (owner_view == 0 fix), gunsmoke, sparks, and Rocket Launcher backblast flare; 0 Vulkan VUIDs"
+      },
+      {
+        "profile": "q1",
+        "arch": "win64",
+        "renderer": "opengl",
+        "map": "e1m1",
+        "cvars": "r_effects_quality 4, r_effects_gore 1",
+        "verified": "Volumetric Thunderbolt/Shaft lightning beam + swirling arcane muzzle flash and Rocket Launcher plume; 0 GL errors"
+      },
+      {
+        "profile": "paintball2",
+        "arch": "win32",
+        "renderer": "opengl",
+        "map": "arenaball",
+        "cvars": "r_effects_quality 4, r_effects_gore 0",
+        "verified": "Glossy wet PBR blue paint splatter decal on stone wall under r_effects_gore 0 (R_BloodDecals_HasPaint), zero blood, zero firearm muzzle flame; 0 GL errors"
+      },
+      {
+        "profile": "heretic2",
+        "arch": "win32",
+        "renderer": "opengl",
+        "map": "ssdocks",
+        "cvars": "r_effects_quality 4, r_effects_gore 1",
+        "verified": "Clean third-person Corvus with zero Q2 trail/shell leaks (s->s.effects cleared in heretic2_proxy); 0 GL errors"
+      },
+      {
+        "profile": "gravitybone",
+        "arch": "win32",
+        "renderer": "opengl",
+        "map": "hof1",
+        "cvars": "r_effects_quality 4, r_effects_gore 1",
+        "verified": "Stylized Blendo presentation preserved intact (!Com_GameIsBlendo guard); 0 GL errors"
+      }
+    ]
+  }
+}

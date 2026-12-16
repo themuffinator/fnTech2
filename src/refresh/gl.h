@@ -36,6 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
 #include "renderer/hdr_output.h"
+#include "renderer/enhanced_fx.h"
 #include "renderer/liquids.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/gpu_driven.h"
@@ -73,7 +74,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       41
+#define NUM_AUTO_TEXTURES       48
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -117,6 +118,13 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_LIQUID_ATLAS     AUTO_TEX(38)
 #define TEXNUM_LIQUID_RIPPLE    AUTO_TEX(39)
 #define TEXNUM_LIQUID_HAZE      AUTO_TEX(40)
+#define TEXNUM_FX_ATLAS_COLOR   AUTO_TEX(41)
+#define TEXNUM_FX_ATLAS_NORMAL  AUTO_TEX(42)
+#define TEXNUM_GORE_ATLAS_COLOR AUTO_TEX(43)
+#define TEXNUM_GORE_ATLAS_NORMAL AUTO_TEX(44)
+#define TEXNUM_BLOOD_ATLAS_COLOR AUTO_TEX(45)
+#define TEXNUM_BLOOD_ATLAS_NORMAL AUTO_TEX(46)
+#define TEXNUM_IMPACT_DECAL_ATLAS AUTO_TEX(47)
 
 // framebuffers
 #define FBO_COUNT       20
@@ -222,6 +230,18 @@ typedef struct {
     int             liquid_haze_dim;
     uint32_t        liquid_haze_gen;
     bool            refract_has_mips;
+    uint32_t        efx_atlas_gen[R_FX_ATLAS_COUNT];
+    uint64_t        efx_atlas_vram_bytes;
+    GLuint          efx_vbo[GL_RING_FRAMES];
+    size_t          efx_vbo_size[GL_RING_FRAMES];
+    GLuint          efx_distort_vbo[GL_RING_FRAMES];
+    size_t          efx_distort_vbo_size[GL_RING_FRAMES];
+    GLuint          efx_blood_vbo[GL_RING_FRAMES];
+    size_t          efx_blood_vbo_size[GL_RING_FRAMES];
+    GLuint          efx_fx_ssbo[GL_RING_FRAMES];
+    size_t          efx_fx_ssbo_size[GL_RING_FRAMES];
+    GLuint          efx_distort_ssbo[GL_RING_FRAMES];
+    size_t          efx_distort_ssbo_size[GL_RING_FRAMES];
     GLuint          mdi_cull_program;
     GLuint          hiz_build_program;
     GLuint          hiz_mip_program;
@@ -714,6 +734,14 @@ void GL_EnsureParticleAtlas(void);
 void GL_EnsureLiquidAtlas(void);
 void GL_EnsureLiquidRippleTexture(void);
 void GL_EnsureLiquidHazeTexture(void);
+void GL_EnsureEnhancedFXAtlases(bool need_main, bool need_gore,
+                                bool need_blood, bool need_impact_decal);
+void GL_ReleaseEnhancedFXAtlases(void);
+void GL_EnhancedFX_BeginFrame(void);
+void GL_DrawBloodDecals(void);
+void GL_DrawFXDistortion(void);
+void GL_DrawEnhancedFX(void);
+void GL_EnhancedFX_Shutdown(void);
 bool GL_EnsureReflectTarget(int w, int h);
 void GL_DrawDecals(void);
 void GL_RebuildGammaTables(void);
@@ -1259,6 +1287,15 @@ typedef enum {
     // MD5 (buffer textures; MD5 never uses lightmaps or refraction, avoiding PBR TMU_ORMMAP/TMU_DELUXEMAP collision)
     TMU_SKEL_WEIGHTS  = TMU_LIGHTMAP,
     TMU_SKEL_JOINTNUMS = TMU_REFRACT,
+
+    // REND-22 Enhanced Effects & PBR Blood Decal aliases (strictly <= 16 TMUs)
+    TMU_FX_ATLAS      = TMU_TEXTURE,
+    TMU_FX_NORMAL     = TMU_LIGHTMAP,
+    TMU_GORE_ATLAS    = TMU_GLOWMAP,
+    TMU_GORE_NORMAL   = TMU_REFRACT,
+    TMU_FX_DEPTH      = TMU_REFLECT,
+    TMU_BLOOD_ATLAS   = TMU_TEXTURE,
+    TMU_BLOOD_NORMAL  = TMU_NORMALMAP,
 } glTmu_t;
 
 typedef enum {
@@ -1462,6 +1499,10 @@ typedef struct {
     vec4_t      motion_blur;       // x = shutter_scale, y = max_radius, z = sample_count, w = depth_reproj (0/1)
     r_liquid_banks_t banks;
     vec4_t      uw_inscatter;
+    /* REND-22: Enhanced Effects, FX Distortion, and PBR Wet-Blood Decals */
+    vec4_t      efx_params;        // x = softness_scale, y = lighting_tier (0..3), z = quality (0..4), w = lighting_enabled (0/1)
+    vec4_t      efx_viewmodel;     // x = vm_proj_00 (0 = inactive), y = vm_proj_11, z = chromatic_strength, w = distort_max_uv
+    vec4_t      efx_screen;        // x = inv_w, y = inv_h, z = z_near, w = z_far
 } glUniformBlock_t;
 
 typedef struct {

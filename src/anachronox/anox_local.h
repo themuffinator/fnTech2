@@ -19,6 +19,7 @@ version.
 #include "common/common.h"
 #include "common/files.h"
 #include "common/pmove.h"
+#include "common/protocol.h"
 
 #define ANOX_MAX_EDICTS       4096
 #define ANOX_MAX_CLIENTS      16

@@ -13,6 +13,7 @@ GNU General Public License for more details.
 */
 
 #include "renderer/presentation_fx.h"
+#include "renderer/enhanced_fx.h"
 #include "renderer/light_cookies.h"
 #include "renderer/liquids.h"
 #include "renderer/map_lights.h"
@@ -56,6 +57,7 @@ void R_PresentationFX_Init(void)
     R_LiquidRipples_Clear();
     R_Underwater_Reset();
     R_Liquids_Init();
+    R_EnhancedFX_Init();
     memset(&r_map_lights, 0, sizeof(r_map_lights));
 }
 

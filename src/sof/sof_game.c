@@ -33,7 +33,9 @@ version.
 #include "common/files.h"
 #include "common/math.h"
 #include "common/pmove.h"
+#include "common/protocol.h"
 #include "common/zone.h"
+#include "shared/m_flash.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -148,7 +150,8 @@ typedef enum {
     SOF_ENT_EXPLOSIVE_PROP,
     SOF_ENT_PROP,
     SOF_ENT_ENEMY,
-    SOF_ENT_HOSTAGE
+    SOF_ENT_HOSTAGE,
+    SOF_ENT_FX_EMITTER
 } sof_ent_kind_t;
 
 typedef struct sof_client_s {
@@ -652,6 +655,76 @@ static sof_hitzone_t sof_classify_hitzone(const sof_edict_t *target, const vec3_
 
 static void sof_activate_targets(const char *target_name, sof_edict_t *activator);
 
+static void sof_send_te_pos(int te, const vec3_t pos)
+{
+    g_sof.gi.WriteByte(svc_temp_entity);
+    g_sof.gi.WriteByte(te);
+    g_sof.gi.WritePosition(pos);
+    g_sof.gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void sof_send_te_pos_dir(int te, const vec3_t pos, const vec3_t dir)
+{
+    vec3_t ndir = { 0.0f, 0.0f, 1.0f };
+    if (dir && VectorLength(dir) > 0.01f) {
+        VectorCopy(dir, ndir);
+        VectorNormalize(ndir);
+    }
+    g_sof.gi.WriteByte(svc_temp_entity);
+    g_sof.gi.WriteByte(te);
+    g_sof.gi.WritePosition(pos);
+    g_sof.gi.WriteDir(ndir);
+    g_sof.gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void sof_send_te_beam(int te, const vec3_t start, const vec3_t end)
+{
+    g_sof.gi.WriteByte(svc_temp_entity);
+    g_sof.gi.WriteByte(te);
+    g_sof.gi.WritePosition(start);
+    g_sof.gi.WritePosition(end);
+    g_sof.gi.multicast(start, MULTICAST_PHS, false);
+}
+
+static void sof_send_te_magic(int subcode, const vec3_t pos, const vec3_t dir)
+{
+    vec3_t ndir = { 0.0f, 0.0f, 1.0f };
+    if (dir && VectorLength(dir) > 0.01f) {
+        VectorCopy(dir, ndir);
+        VectorNormalize(ndir);
+    }
+    g_sof.gi.WriteByte(svc_temp_entity);
+    g_sof.gi.WriteByte(TE_SPLASH);
+    g_sof.gi.WriteByte(subcode);
+    g_sof.gi.WritePosition(pos);
+    g_sof.gi.WriteDir(ndir);
+    g_sof.gi.WriteByte(SOF_TE_SPLASH_MAGIC);
+    g_sof.gi.multicast(pos, MULTICAST_PVS, false);
+}
+
+static void sof_send_muzzleflash(sof_edict_t *player, sof_weapon_id_t weap, bool alt_fire)
+{
+    int mz = -1;
+    switch (weap) {
+    case SOF_WEAP_PISTOL1:    mz = MZ_MACHINEGUN; break;
+    case SOF_WEAP_PISTOL2:    mz = MZ_SHOTGUN; break;
+    case SOF_WEAP_SHOTGUN:    mz = MZ_SSHOTGUN; break;
+    case SOF_WEAP_SMG:        mz = MZ_MACHINEGUN | MZ_SILENCED; break;
+    case SOF_WEAP_ASSAULT:    mz = alt_fire ? MZ_GRENADE : MZ_CHAINGUN2; break;
+    case SOF_WEAP_SNIPER:     mz = MZ_RAILGUN | MZ_SILENCED; break;
+    case SOF_WEAP_SLUGGER:    mz = MZ_SSHOTGUN; break;
+    case SOF_WEAP_MPG:        mz = MZ_HYPERBLASTER; break;
+    case SOF_WEAP_FLAMEGUN:   mz = MZ_HEATBEAM; break;
+    case SOF_WEAP_ROCKET:     mz = MZ_ROCKET; break;
+    case SOF_WEAP_MACHINEGUN: mz = MZ_CHAINGUN3; break;
+    default: return;
+    }
+    g_sof.gi.WriteByte(svc_muzzleflash);
+    g_sof.gi.WriteShort(player->e.s.number);
+    g_sof.gi.WriteByte(mz);
+    g_sof.gi.multicast(player->e.s.origin, MULTICAST_PVS, false);
+}
+
 static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
                               int base_dmg, const vec3_t hit_pos, bool explosive)
 {
@@ -696,6 +769,10 @@ static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
     if (target->kind == SOF_ENT_BREAKABLE) {
         target->health -= base_dmg;
         if (target->health <= 0) {
+            vec3_t center;
+            VectorAvg(target->e.absmin, target->e.absmax, center);
+            sof_send_te_magic(SOF_TE_SPLASH_GLASS, center, NULL);
+            sof_send_te_pos_dir(TE_SPARKS, center, NULL);
             sof_play_sound(target, CHAN_AUTO, g_sof.snd_glass, 0.9f);
             if (target->target[0])
                 sof_activate_targets(target->target, attacker);
@@ -709,6 +786,7 @@ static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
         if (target->health <= 0) {
             vec3_t origin;
             VectorCopy(target->e.s.origin, origin);
+            sof_send_te_pos(TE_ROCKET_EXPLOSION, origin);
             sof_play_sound(target, CHAN_AUTO, g_sof.snd_explode, 1.0f);
             sof_free_edict(target);
             /* Splash damage to nearby entities */
@@ -744,6 +822,23 @@ static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
 
         target->health -= final_dmg;
         target->alerted = true;
+
+        /* Regional GHOUL arterial gore burst (head/neck/lethal triggers heavier spray) */
+        vec3_t bpos, bdir;
+        if (hit_pos)
+            VectorCopy(hit_pos, bpos);
+        else {
+            VectorCopy(target->e.s.origin, bpos);
+            bpos[2] += 18.0f;
+        }
+        if (attacker) {
+            VectorSubtract(bpos, attacker->e.s.origin, bdir);
+            VectorNormalize(bdir);
+        } else {
+            VectorSet(bdir, 0.0f, 0.0f, 1.0f);
+        }
+        bool heavy_gore = (zone == SOF_HITZONE_HEAD || zone == SOF_HITZONE_NECK || target->health <= 0);
+        sof_send_te_pos_dir(heavy_gore ? TE_MOREBLOOD : TE_BLOOD, bpos, bdir);
 
         if (attacker && attacker->kind == SOF_ENT_PLAYER && attacker->e.client) {
             sof_client_t *acl = (sof_client_t *)attacker->e.client;
@@ -851,6 +946,7 @@ static void sof_fire_weapon(sof_edict_t *player, sof_client_t *cl, bool alt_fire
     else if (def->id == SOF_WEAP_ROCKET || (alt_fire && def->id == SOF_WEAP_ASSAULT)) snd = g_sof.snd_rocket;
     else if (def->id >= SOF_WEAP_SMG) snd = g_sof.snd_rifle;
     sof_play_sound(player, CHAN_WEAPON, snd, 0.9f);
+    sof_send_muzzleflash(player, def->id, alt_fire);
 
     /* Raycast fire (hitscan / melee / explosive impact) */
     vec3_t forward, right, up, start, end;
@@ -858,7 +954,14 @@ static void sof_fire_weapon(sof_edict_t *player, sof_client_t *cl, bool alt_fire
     VectorCopy(player->e.s.origin, start);
     start[2] += cl->gc.ps.viewoffset[2];
 
-    float range = (def->id == SOF_WEAP_KNIFE && !alt_fire) ? 72.0f : 4096.0f;
+    if (def->id == SOF_WEAP_FLAMEGUN) {
+        vec3_t nozzle;
+        VectorMA(start, 22.0f, forward, nozzle);
+        sof_send_te_magic(SOF_TE_SPLASH_FLAME, nozzle, forward);
+    }
+
+    float range = (def->id == SOF_WEAP_KNIFE && !alt_fire) ? 72.0f :
+                  (def->id == SOF_WEAP_FLAMEGUN ? 320.0f : 4096.0f);
     bool is_explosive = def->is_explosive || (alt_fire && def->id == SOF_WEAP_ASSAULT);
     int pellets = def->pellets > 0 ? def->pellets : 1;
 
@@ -875,8 +978,15 @@ static void sof_fire_weapon(sof_edict_t *player, sof_client_t *cl, bool alt_fire
         VectorMA(start, range, dir, end);
 
         trace_t tr = g_sof.gi.trace(start, vec3_origin, vec3_origin, end, &player->e, MASK_SHOT);
+        if (def->id == SOF_WEAP_MPG) {
+            vec3_t muzzle;
+            VectorMA(start, 18.0f, forward, muzzle);
+            sof_send_te_beam(TE_DEBUGTRAIL, muzzle, tr.endpos);
+        }
         if (tr.fraction < 1.0f) {
             if (is_explosive) {
+                sof_send_te_pos(def->id == SOF_WEAP_ROCKET ? TE_ROCKET_EXPLOSION : TE_GRENADE_EXPLOSION,
+                                tr.endpos);
                 sof_play_sound(player, CHAN_AUTO, g_sof.snd_explode, 1.0f);
                 for (int i = 1; i < g_sof.ge.num_edicts; i++) {
                     sof_edict_t *other = &g_sof.edicts[i];
@@ -892,6 +1002,16 @@ static void sof_fire_weapon(sof_edict_t *player, sof_client_t *cl, bool alt_fire
             } else if (tr.ent && tr.ent != &g_sof.edicts[0].e) {
                 sof_edict_t *hit = (sof_edict_t *)tr.ent;
                 sof_damage_entity(hit, player, def->damage, tr.endpos, false);
+            } else if (!(tr.surface && (tr.surface->flags & SURF_SKY))) {
+                if (def->id == SOF_WEAP_KNIFE) {
+                    sof_send_te_pos_dir(TE_SPARKS, tr.endpos, tr.plane.normal);
+                } else if (def->id == SOF_WEAP_FLAMEGUN) {
+                    sof_send_te_magic(SOF_TE_SPLASH_FLAME, tr.endpos, tr.plane.normal);
+                } else if (def->id == SOF_WEAP_MPG) {
+                    sof_send_te_pos_dir(TE_ELECTRIC_SPARKS, tr.endpos, tr.plane.normal);
+                } else {
+                    sof_send_te_pos_dir(pellets > 1 ? TE_SHOTGUN : TE_GUNSHOT, tr.endpos, tr.plane.normal);
+                }
             }
         }
     }
@@ -926,6 +1046,11 @@ static void sof_use_item(sof_edict_t *player, sof_client_t *cl)
         sof_play_sound(player, CHAN_ITEM, g_sof.snd_pickup, 0.9f);
     } else if (item == SOF_ITEM_FLASHPAK) {
         cl->item_counts[item]--;
+        vec3_t forward, fpos;
+        AngleVectors(cl->viewangles, forward, NULL, NULL);
+        VectorMA(player->e.s.origin, 110.0f, forward, fpos);
+        fpos[2] += 16.0f;
+        sof_send_te_magic(SOF_TE_SPLASH_FLASHPAK, fpos, NULL);
         sof_play_sound(player, CHAN_AUTO, g_sof.snd_explode, 0.8f);
         for (int i = g_sof.max_clients + 1; i < g_sof.ge.num_edicts; i++) {
             sof_edict_t *other = &g_sof.edicts[i];
@@ -939,6 +1064,7 @@ static void sof_use_item(sof_edict_t *player, sof_client_t *cl)
         vec3_t forward, blast;
         AngleVectors(cl->viewangles, forward, NULL, NULL);
         VectorMA(player->e.s.origin, 140.0f, forward, blast);
+        sof_send_te_pos(item == SOF_ITEM_C4 ? TE_EXPLOSION1_BIG : TE_GRENADE_EXPLOSION, blast);
         sof_play_sound(player, CHAN_AUTO, g_sof.snd_explode, 1.0f);
         for (int i = 1; i < g_sof.ge.num_edicts; i++) {
             sof_edict_t *other = &g_sof.edicts[i];
@@ -1244,6 +1370,21 @@ static void sof_spawn_entity(const sof_kv_t *kvs, int kv_count)
         }
         sof_free_edict(ent);
         return;
+    }
+
+    /* Ambient map weather / fire / steam / spark emitters (fx_*) */
+    if (!Q_strncasecmp(cn, "fx_", 3)) {
+        if (strstr(cn, "rain"))        ent->item_subtype = SOF_TE_SPLASH_RAIN;
+        else if (strstr(cn, "snow"))   ent->item_subtype = SOF_TE_SPLASH_SNOW;
+        else if (strstr(cn, "fire") || strstr(cn, "flame")) ent->item_subtype = SOF_TE_SPLASH_FLAME;
+        else if (strstr(cn, "steam") || strstr(cn, "smoke")) ent->item_subtype = SOF_TE_SPLASH_STEAM;
+        else                           ent->item_subtype = 0;
+        if (ent->item_subtype > 0 || strstr(cn, "spark")) {
+            ent->kind = SOF_ENT_FX_EMITTER;
+            ent->e.svflags = SVF_NOCLIENT;
+            ent->next_think_ms = g_sof.time_ms + 400 + (ent->e.s.number & 7) * 70;
+            return;
+        }
     }
 
     /* Enemies, SWAT allies, and civilian hostages (m_*) */
@@ -2012,11 +2153,42 @@ static void SoF_RunFrame(bool main_loop)
                         if (dist < 520.0f) {
                             g_sof.music_last_combat_ms = g_sof.time_ms;
                             sof_play_sound(ent, CHAN_WEAPON, g_sof.snd_pistol, 0.7f);
+                            g_sof.gi.WriteByte(svc_muzzleflash2);
+                            g_sof.gi.WriteShort(ent->e.s.number);
+                            g_sof.gi.WriteByte(MZ2_SOLDIER_MACHINEGUN_1);
+                            g_sof.gi.multicast(ent->e.s.origin, MULTICAST_PVS, false);
                             if ((rand() % 100) < 35)
                                 sof_damage_entity(player, ent, 6, player->e.s.origin, false);
                         }
                         ent->next_think_ms = g_sof.time_ms + 1100;
                     }
+                }
+            }
+        }
+
+        /* Ambient fire, burning barrels, steam, sparks, rain & snow */
+        if ((ent->kind == SOF_ENT_FX_EMITTER ||
+             (ent->kind == SOF_ENT_EXPLOSIVE_PROP && strstr(ent->classname, "burning"))) &&
+            player && g_sof.time_ms >= ent->next_think_ms) {
+            ent->next_think_ms = g_sof.time_ms + 320;
+            if (Distance(ent->e.s.origin, player->e.s.origin) < 1200.0f) {
+                int sub = (ent->kind == SOF_ENT_FX_EMITTER) ? ent->item_subtype : SOF_TE_SPLASH_FLAME;
+                if (sub == SOF_TE_SPLASH_RAIN || sub == SOF_TE_SPLASH_SNOW) {
+                    vec3_t wpos;
+                    VectorCopy(player->e.s.origin, wpos);
+                    wpos[2] += 180.0f;
+                    vec3_t down = { 0.0f, 0.0f, -1.0f };
+                    sof_send_te_magic(sub, wpos, down);
+                } else if (sub > 0) {
+                    vec3_t fpos;
+                    VectorCopy(ent->e.s.origin, fpos);
+                    if (ent->kind == SOF_ENT_EXPLOSIVE_PROP)
+                        fpos[2] += 36.0f;
+                    vec3_t up = { 0.0f, 0.0f, 1.0f };
+                    sof_send_te_magic(sub, fpos, up);
+                } else {
+                    vec3_t up = { 0.0f, 0.0f, 1.0f };
+                    sof_send_te_pos_dir(TE_SPARKS, ent->e.s.origin, up);
                 }
             }
         }

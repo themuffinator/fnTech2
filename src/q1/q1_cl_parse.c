@@ -21,7 +21,9 @@ version.
 #include "q1/q1_online.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
+#include "client/enhanced_effects.h"
 #include "client/gamepad.h"
+#include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
 #include "client/sound/sound.h"
 #include "common/cmd.h"
@@ -257,6 +259,8 @@ void Q1_CL_ClearState(void)
 
     SZ_Clear(&q1_cls.message);
     H2_CL_ClearEffects();
+    CL_EnhancedFX_Clear();
+    CL_LiquidSplash_Reset();
     S_StopAllSounds();
     Q1_CL_StopCDTrack();
     CL_Q1_SetUnderwater(false);
@@ -627,6 +631,8 @@ bool Q1_CL_DemoSeek(double target_time)
         if (FS_Seek(q1_cls.demofile, q1_cls.demo_data_offset, SEEK_SET) < 0) {
             return false;
         }
+        CL_EnhancedFX_Clear();
+        CL_LiquidSplash_Reset();
         q1_cls.signon = 0;
         Q1_CL_ClearState();
     }
@@ -1348,12 +1354,73 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
         int ent = SZ_ReadShort(msg);
         int tag_flags = SZ_ReadByte(msg);
         int dur = SZ_ReadByte(msg);
+        int beam_skin = 0;
+        if (type == H2_TE_STREAM_COLORBEAM) {
+            beam_skin = SZ_ReadByte(msg);
+        }
         vec3_t start, end;
         for (int i = 0; i < 3; i++) start[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) end[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        (void)ent;
         (void)tag_flags;
         (void)dur;
+        if (R_EnhancedFX_IsEnabled()) {
+            const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
+                                   !(Cvar_VariableInteger("chase_active")));
+            vec3_t bstart;
+            VectorCopy(start, bstart);
+            if (local_fp) {
+                Q1_CL_GetViewmodelBarrelTip(bstart, NULL, NULL);
+            }
+            const int bm_flags = local_fp ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
+            int key = 2000 + ((ent & 0xff) * 8) + (tag_flags & 7);
+            if (type == H2_TE_STREAM_LIGHTNING || type == H2_TE_STREAM_LIGHTNING_SMALL) {
+                static const float lrgb[3] = { 0.55f, 0.85f, 1.0f };
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, bstart, end, lrgb);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(140, 220, 255),
+                                               (type == H2_TE_STREAM_LIGHTNING) ? 1.05f : 0.80f, false, bm_flags);
+                CL_EnhancedFX_SpawnImpact(end, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(145, 220, 255), 8, 2);
+            } else if (type == H2_TE_STREAM_SUNSTAFF1 || type == H2_TE_STREAM_SUNSTAFF2) {
+                static const float sun_rgb[3] = { 1.0f, 0.84f, 0.25f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, sun_rgb,
+                                               (type == H2_TE_STREAM_SUNSTAFF2) ? 7.5f : 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(255, 218, 66),
+                                               (type == H2_TE_STREAM_SUNSTAFF2) ? 1.25f : 1.0f, true, bm_flags);
+                CL_EnhancedFX_SpawnImpact(end, NULL, CL_FX_IMPACT_BLASTER, CL_FX_PACK_RGB(255, 215, 70), 10, 0);
+            } else if (type == H2_TE_STREAM_ICECHUNKS) {
+                static const float ice_rgb[3] = { 0.45f, 0.86f, 1.0f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(115, 224, 255),
+                                               0.95f, true, bm_flags);
+                CL_EnhancedFX_SpawnExplosion(end, CL_FX_EXPLO_ARCANE_ICE, 0.45f, ice_rgb);
+            } else if (type == H2_TE_STREAM_COLORBEAM) {
+                static const float cbeam_pal[5][3] = {
+                    { 0.95f, 0.25f, 0.25f }, { 0.25f, 0.55f, 1.0f },
+                    { 0.25f, 0.95f, 0.35f }, { 0.95f, 0.85f, 0.20f },
+                    { 0.82f, 0.35f, 0.98f }
+                };
+                const float *rgb = cbeam_pal[(unsigned)beam_skin % 5u];
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, rgb, 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end,
+                                               CL_FX_PACK_RGB((int)(rgb[0] * 255.0f), (int)(rgb[1] * 255.0f), (int)(rgb[2] * 255.0f)),
+                                               0.95f, true, bm_flags);
+            } else if (type == H2_TE_STREAM_CHAIN) {
+                static const float chain_rgb[3] = { 0.96f, 0.84f, 0.24f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, chain_rgb, 3.8f, 0.85f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(245, 214, 62),
+                                               0.95f, true, bm_flags);
+            } else {
+                /* H2_TE_STREAM_GAZE / H2_TE_STREAM_FAMINE */
+                static const float gaze_rgb[3] = { 0.96f, 0.20f, 0.32f };
+                static const float fam_rgb[3]  = { 0.38f, 0.95f, 0.26f };
+                const bool is_fam = (type == H2_TE_STREAM_FAMINE);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end,
+                                               is_fam ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end,
+                                               is_fam ? CL_FX_PACK_RGB(96, 242, 66) : CL_FX_PACK_RGB(245, 52, 82),
+                                               1.0f, true, bm_flags);
+            }
+            return true;
+        }
         int color = 208;
         if (type == H2_TE_STREAM_SUNSTAFF1 || type == H2_TE_STREAM_SUNSTAFF2) color = 168;
         else if (type == H2_TE_STREAM_ICECHUNKS) color = 144;
@@ -1378,8 +1445,18 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
         int color = SZ_ReadShort(msg);
         int radius = SZ_ReadShort(msg);
         int count = SZ_ReadShort(msg);
-        (void)radius;
-        Q1_CL_ParticleExplosion2(pos, color & 0xff, max(count, 1));
+        if (R_EnhancedFX_IsEnabled()) {
+            const uint32_t rgba = Q1_Palette_RGBA_Opaque()[color & 0xff];
+            float rgb[3] = {
+                (float)(rgba & 0xffu) / 255.0f,
+                (float)((rgba >> 8) & 0xffu) / 255.0f,
+                (float)((rgba >> 16) & 0xffu) / 255.0f
+            };
+            float sc = Q_clipf(radius > 0 ? ((float)radius / 48.0f) : 0.9f, 0.45f, 1.65f);
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, sc, rgb);
+        } else {
+            Q1_CL_ParticleExplosion2(pos, color & 0xff, max(count, 1));
+        }
         return true;
     }
     return false;
@@ -1399,7 +1476,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 20, 30);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(115, 235, 72), 28, 0);
+        else
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 20, 30);
         if (q1_cl.sfx_wizhit) S_StartSound(pos, -1, 0, q1_cl.sfx_wizhit, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1407,7 +1487,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 226, 20);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_BLASTER, CL_FX_PACK_RGB(255, 165, 45), 24, 0);
+        else
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 226, 20);
         if (q1_cl.sfx_knighthit) S_StartSound(pos, -1, 0, q1_cl.sfx_knighthit, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1416,8 +1499,14 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
-        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, 0,
+                                      (type == Q1_TE_SUPERSPIKE) ? 20 : 10, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
+            Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        }
         int r = rand() % 5;
         if (r == 0 && q1_cl.sfx_tink1) {
             S_StartSound(pos, -1, 0, q1_cl.sfx_tink1, 1.0f, 1.0f, 0.0f);
@@ -1433,16 +1522,27 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
-        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_GUNSHOT, 0, 20, 0);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, NULL);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
+            Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
+        }
         break;
 
     case Q1_TE_EXPLOSION: {
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_ParticleExplosion(pos);
-        Q1_CL_AddWorldDecal(pos, 30.0f, R_DECAL_SCORCH);
+        if (R_EnhancedFX_IsEnabled()) {
+            static const float eglow[3] = { 1.0f, 0.45f, 0.12f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, eglow);
+        } else {
+            Q1_CL_ParticleExplosion(pos);
+            Q1_CL_AddWorldDecal(pos, 30.0f, R_DECAL_SCORCH);
+        }
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
             Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
@@ -1459,7 +1559,12 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_BlobExplosion(pos);
+        if (R_EnhancedFX_IsEnabled()) {
+            static const float tar_rgb[3] = { 0.65f, 0.22f, 0.95f };
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.05f, tar_rgb);
+        } else {
+            Q1_CL_BlobExplosion(pos);
+        }
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
 
@@ -1480,14 +1585,20 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_LavaSplash(pos);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnSpecial(pos, vec3_origin, CL_FX_SPECIAL_LAVASPLASH, 0, 64, 1.0f, 0.0f);
+        else
+            Q1_CL_LavaSplash(pos);
         break;
 
     case Q1_TE_TELEPORT:
         pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_TeleportSplash(pos);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnTeleporter(pos, CL_FX_TELEPORT_PLAYER);
+        else
+            Q1_CL_TeleportSplash(pos);
         break;
 
     case Q1_TE_EXPLOSION2: {
@@ -1496,15 +1607,27 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         int cstart = SZ_ReadByte(msg);
         int clen   = SZ_ReadByte(msg);
-        Q1_CL_ParticleExplosion2(pos, cstart, clen);
+        const uint32_t rgba = Q1_Palette_RGBA_Opaque()[cstart & 255];
+        float rgb[3] = {
+            (float)(rgba & 0xffu) / 255.0f,
+            (float)((rgba >> 8) & 0xffu) / 255.0f,
+            (float)((rgba >> 16) & 0xffu) / 255.0f
+        };
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.05f, rgb);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, rgb);
+        } else {
+            Q1_CL_ParticleExplosion2(pos, cstart, clen);
+        }
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
             Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
             dl->radius = 350.0f;
             dl->die = q1_cl.time + 0.5;
             dl->decay = 300.0f;
-            VectorSet(dl->color, 1.0f, 0.7f, 0.3f);
+            VectorCopy(rgb, dl->color);
         }
+        IN_Gamepad_HapticExplosion(Distance(pos, q1_cl.refdef_vieworg), 700.0f, 0.92f);
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
     }
@@ -1514,7 +1637,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
         int count = SZ_ReadByte(msg);
-        Q1_CL_BloodEffect(pos, dir, count);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 73, count, 0);
+        else
+            Q1_CL_BloodEffect(pos, dir, count);
         break;
     }
 
@@ -1523,7 +1649,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
         int count = SZ_ReadByte(msg);
-        Q1_CL_SparkEffect(pos, dir, count);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_SPARKS, 232, count, 0);
+        else
+            Q1_CL_SparkEffect(pos, dir, count);
         break;
     }
 
@@ -1533,8 +1662,14 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         float speed = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         int count = SZ_ReadWord(msg);
-        vec3_t vel = { 0.0f, 0.0f, speed * 0.25f };
-        Q1_CL_ParticleCube(bmins, bmaxs, vel, count, 67, true, speed * 0.5f);
+        if (R_EnhancedFX_IsEnabled()) {
+            vec3_t mid, up = { 0.0f, 0.0f, 1.0f };
+            VectorAvg(bmins, bmaxs, mid);
+            CL_EnhancedFX_SpawnImpact(mid, up, CL_FX_IMPACT_BLOOD, 73, Q_clip(count, 24, 160), 1);
+        } else {
+            vec3_t vel = { 0.0f, 0.0f, speed * 0.25f };
+            Q1_CL_ParticleCube(bmins, bmaxs, vel, count, 67, true, speed * 0.5f);
+        }
         break;
     }
 
@@ -1544,7 +1679,21 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
         rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
         rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
-        Q1_CL_ExplosionRGB(pos, rgb);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.05f, rgb);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, rgb);
+            q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+            if (dl) {
+                Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
+                dl->radius = 350.0f;
+                dl->die = q1_cl.time + 0.5;
+                dl->decay = 300.0f;
+                VectorCopy(rgb, dl->color);
+            }
+            IN_Gamepad_HapticExplosion(Distance(pos, q1_cl.refdef_vieworg), 700.0f, 0.95f);
+        } else {
+            Q1_CL_ExplosionRGB(pos, rgb);
+        }
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
     }
@@ -1578,14 +1727,35 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
     case Q1_TE_SPIKEQUAD:
     case Q1_TE_SUPERSPIKEQUAD: {
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, (type == Q1_TE_SPIKEQUAD) ? 14 : 24);
+        if (R_EnhancedFX_IsEnabled()) {
+            static const float qrgb[3] = { 0.35f, 0.62f, 1.0f };
+            CL_EnhancedFX_SpawnImpact(pos, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(90, 160, 255),
+                                      (type == Q1_TE_SPIKEQUAD) ? 18 : 30, 2);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BULLET, qrgb);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 208, (type == Q1_TE_SPIKEQUAD) ? 14 : 24);
+        }
         break;
     }
 
     case Q1_TE_EXPLOSIONQUAD: {
         vec3_t blue = { 0.35f, 0.55f, 1.0f };
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
-        Q1_CL_ExplosionRGB(pos, blue);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_CUSTOM_RGB, 1.18f, blue);
+            CL_EnhancedFX_StampExplosionDecal(pos, R_IMPACT_DECAL_EXPLOSION, blue);
+            q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+            if (dl) {
+                Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
+                dl->radius = 400.0f;
+                dl->die = q1_cl.time + 0.5;
+                dl->decay = 300.0f;
+                VectorCopy(blue, dl->color);
+            }
+            IN_Gamepad_HapticExplosion(Distance(pos, q1_cl.refdef_vieworg), 780.0f, 1.0f);
+        } else {
+            Q1_CL_ExplosionRGB(pos, blue);
+        }
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
         break;
     }
@@ -1614,7 +1784,10 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) dir[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         int count = SZ_ReadByte(msg);
-        Q1_CL_RunParticleEffect(pos, dir, 232, count);
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnSpecial(pos, dir, CL_FX_SPECIAL_FLAME_STREAM, 232, max(count, 10), 1.0f, 0.0f);
+        else
+            Q1_CL_RunParticleEffect(pos, dir, 232, count);
         break;
     }
 
@@ -1622,7 +1795,12 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         vec3_t cyan = { 0.4f, 0.7f, 1.0f };
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         Q1_CL_CustomFlash(pos, 180.0f, 0.25f, cyan);
-        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, 24);
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_PLASMA, 0.70f, cyan);
+            CL_EnhancedFX_StampImpactDecal(pos, NULL, R_IMPACT_DECAL_BLASTER, cyan);
+        } else {
+            Q1_CL_RunParticleEffect(pos, vec3_origin, 208, 24);
+        }
         break;
     }
 
@@ -1700,7 +1878,7 @@ void H2_CL_ParseInventoryUpdate(sizebuf_t *msg)
     if (sc2 & (1u <<  7)) q1_cl.stats[H2_STAT_TURNING_T]       = SZ_ReadByte(msg);
     if (sc2 & (1u <<  8)) q1_cl.stats[H2_STAT_REGEN_T]         = SZ_ReadByte(msg);
     if (sc2 & (1u <<  9)) (void)Q1_MSG_ReadFloat(msg); /* haste_t */
-    if (sc2 & (1u << 10)) (void)Q1_MSG_ReadFloat(msg); /* tomb_t */
+    if (sc2 & (1u << 10)) q1_cl.h2_tome_time = (double)Q1_MSG_ReadFloat(msg); /* tome_t */
     for (int i = 0; i < 8; i++) {
         if (sc2 & (1u << (11 + i))) {
             Q1_MSG_ReadString(msg, q1_cl.h2_puzzles[i], sizeof(q1_cl.h2_puzzles[i]));
@@ -1859,7 +2037,15 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         (void)effect;
         vec3_t avg_dir;
         for (int i = 0; i < 3; i++) avg_dir[i] = 0.5f * (dmin[i] + dmax[i]);
-        Q1_CL_RunParticleEffect(org, avg_dir, color & 0xff, max(count, 1));
+        if (R_EnhancedFX_IsEnabled()) {
+            int ci = color & 0xff;
+            if (ci >= 256 - 24 || (ci >= 136 && ci <= 151))
+                CL_EnhancedFX_SpawnImpact(org, avg_dir, CL_FX_IMPACT_BLOOD, ci, max(count, 6), 0);
+            else
+                CL_EnhancedFX_SpawnImpact(org, avg_dir, CL_FX_IMPACT_SPARKS, ci, max(count, 6), 0);
+        } else {
+            Q1_CL_RunParticleEffect(org, avg_dir, color & 0xff, max(count, 1));
+        }
         return true;
     }
 
@@ -1900,7 +2086,10 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         int effect = SZ_ReadByte(msg);
         int count  = SZ_ReadByte(msg);
         (void)effect;
-        Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, max(count, 1));
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, color & 0xff, max(count, 6), 0);
+        else
+            Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, max(count, 1));
         return true;
     }
 
@@ -1912,7 +2101,10 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         int effect = SZ_ReadByte(msg);
         int count  = SZ_ReadByte(msg);
         (void)effect;
-        Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, max(count, 1));
+        if (R_EnhancedFX_IsEnabled())
+            CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, color & 0xff, max(count, 6), 0);
+        else
+            Q1_CL_RunParticleEffect(org, vec3_origin, color & 0xff, max(count, 1));
         return true;
     }
 
@@ -1949,8 +2141,18 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         int color  = SZ_ReadShort(msg);
         int radius = SZ_ReadShort(msg);
         int count  = SZ_ReadShort(msg);
-        (void)radius;
-        Q1_CL_ParticleExplosion2(org, color & 0xff, max(count, 1));
+        if (R_EnhancedFX_IsEnabled()) {
+            const uint32_t rgba = Q1_Palette_RGBA_Opaque()[color & 0xff];
+            float rgb[3] = {
+                (float)(rgba & 0xffu) / 255.0f,
+                (float)((rgba >> 8) & 0xffu) / 255.0f,
+                (float)((rgba >> 16) & 0xffu) / 255.0f
+            };
+            float sc = Q_clipf(radius > 0 ? ((float)radius / 48.0f) : 0.9f, 0.45f, 1.65f);
+            CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_CUSTOM_RGB, sc, rgb);
+        } else {
+            Q1_CL_ParticleExplosion2(org, color & 0xff, max(count, 1));
+        }
         return true;
     }
 
@@ -2272,7 +2474,21 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             for (int i = 0; i < 3; i++) dir[i] = (float)Q1_MSG_ReadChar(msg) * (1.0f / 16.0f);
             int count = SZ_ReadByte(msg);
             int color = SZ_ReadByte(msg);
-            if (count == 255) {
+            if (R_EnhancedFX_IsEnabled()) {
+                if (count == 255) {
+                    static const float eglow[3] = { 1.0f, 0.45f, 0.12f };
+                    CL_EnhancedFX_SpawnExplosion(org, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+                    CL_EnhancedFX_StampExplosionDecal(org, R_IMPACT_DECAL_EXPLOSION, eglow);
+                } else if ((color >= 64 && color <= 79) || (color >= 224 && color <= 231)) {
+                    /* Vanilla Quake 1 sends ALL hit blood via SVC_PARTICLE (color 73 / 64..79)! */
+                    CL_EnhancedFX_SpawnImpact(org, dir, CL_FX_IMPACT_BLOOD, color, max(count, 8), 0);
+                } else if (color >= 232 && color <= 239) {
+                    /* Enforcer laser / fire hits */
+                    CL_EnhancedFX_SpawnImpact(org, dir, CL_FX_IMPACT_BLASTER, color, max(count, 10), 0);
+                } else {
+                    CL_EnhancedFX_SpawnImpact(org, dir, CL_FX_IMPACT_SPARKS, color, max(count, 6), 0);
+                }
+            } else if (count == 255) {
                 Q1_CL_ParticleExplosion(org);
             } else {
                 Q1_CL_RunParticleEffect(org, dir, color, count);

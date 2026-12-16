@@ -122,7 +122,8 @@ static bool CL_TryReadPaintball2TempEntity(q2proto_svc_message_t *svc_msg)
         VectorCopy(pos, svc_msg->temp_entity.position1);
         VectorCopy(dir, svc_msg->temp_entity.direction);
         svc_msg->temp_entity.color = (uint8_t)color;
-        svc_msg->temp_entity.count = (uint8_t)(cnt > 0 ? cnt : 40);
+        /* Preserve >= 40 marker so tent.c distinguishes paint grenades from single paintball hits (15/16) */
+        svc_msg->temp_entity.count = (uint8_t)(cnt >= 40 ? cnt : 40);
         return true;
     }
 

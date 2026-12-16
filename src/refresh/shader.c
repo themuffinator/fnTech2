@@ -514,7 +514,11 @@ static void write_header(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) 
 #endif
       ((bits & (GLS_CLUSTERED_LIGHTS | GLS_DYNAMIC_LIGHTS)) &&
        (gl_config.caps & QGL_CAP_SHADER_STORAGE)) ||
-      ((ext_bits & (GLSEXT_INSTANCED_MESH | GLSEXT_INSTANCED_PARTICLE)) != 0);
+      ((ext_bits & (GLSEXT_INSTANCED_MESH | GLSEXT_INSTANCED_PARTICLE)) != 0) ||
+      (((ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION)) != 0) &&
+       ((gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0));
+  const bool need_float_bits =
+      (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION | GLSEXT_BLOOD_DECALS)) != 0;
   if (need_ssbo) {
     if (gl_config.ver_es)
       GLSF("#version 310 es\n");
@@ -522,6 +526,8 @@ static void write_header(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) 
       GLSF("#version 430\n");
   } else if (gl_config.ver_es) {
     GLSF("#version 300 es\n");
+  } else if (need_float_bits && gl_config.ver_sl >= QGL_VER(3, 30)) {
+    GLSF("#version 330\n");
   } else if (gl_config.ver_sl >= QGL_VER(1, 40)) {
     GLSF("#version 140\n");
   } else {
@@ -591,7 +597,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_liquid_haze_grid; vec4 u_liquid_haze_params;
        vec4 u_motion_blur;
        vec4 bank_info; vec4 bank_edges[32]; vec4 pool_grids[4];
-       vec4 sheet_bounds[8]; vec4 sheet_flux[64]; vec4 u_uw_inscatter;)
+       vec4 sheet_bounds[8]; vec4 sheet_flux[64]; vec4 u_uw_inscatter;
+       vec4 u_efx_params; vec4 u_efx_viewmodel; vec4 u_efx_screen;)
   GLSF("};\n");
 }
 
@@ -1736,10 +1743,440 @@ static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits, 
   GLSF("}\n");
 }
 
+static void write_enhanced_fx_vs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  (void)bits; (void)ext_bits;
+  const bool use_ssbo = (gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0;
+  GLSF("#define FX_MODE_BILLBOARD        0u\n"
+       "#define FX_MODE_VELOCITY_STRETCH 1u\n"
+       "#define FX_MODE_SURFACE_RING     2u\n"
+       "#define FX_MODE_RIBBON_SEGMENT   3u\n"
+       "#define FX_MODE_AXIS_CARD        4u\n"
+       "#define FX_FLAG_NO_NEAR_FADE     (1u << 7u)\n"
+       "#define FX_FLAG_PROCEDURAL_RING  (1u << 5u)\n"
+       "#define FX_FLAG_VIEW_MODEL       (1u << 12u)\n");
+  if (use_ssbo) {
+    GLSF("struct EfxInst {\n"
+         "  vec4 p0_s0; vec4 p1_s1; vec4 color0; vec4 emissive_fade; vec4 meta;\n"
+         "};\n"
+         "layout(std430, binding = 7) readonly buffer EfxBatch {\n"
+         "  EfxInst b_efx[];\n"
+         "};\n");
+  } else {
+    GLSF("in vec4 a_efx_0;\n"
+         "in vec4 a_efx_1;\n"
+         "in vec4 a_efx_2;\n"
+         "in vec4 a_efx_3;\n"
+         "in vec4 a_efx_4;\n");
+  }
+  GLSF("out vec3 v_world_pos;\n"
+       "out float v_eye_depth;\n"
+       "out vec4 v_uv_params;\n"
+       "out vec4 v_base_color;\n"
+       "out vec4 v_emissive;\n"
+       "out vec4 v_roll_ribbon;\n"
+       "flat out uint v_packed_meta;\n"
+       "const vec2 k_fx_corners[6] = vec2[6](\n"
+       "  vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),\n"
+       "  vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)\n"
+       ");\n"
+       "vec3 efx_vs_srgb_to_lin(vec3 c) {\n"
+       "  vec3 s = max(c, vec3(0.0));\n"
+       "  bvec3 lo = lessThanEqual(s, vec3(0.04045));\n"
+       "  return mix(pow((s + vec3(0.055)) / 1.055, vec3(2.4)), s / 12.92, lo);\n"
+       "}\n"
+       "void main() {\n");
+  if (use_ssbo) {
+    GLSF("  EfxInst inst = b_efx[gl_InstanceID];\n"
+         "  vec4 p0_s0 = inst.p0_s0;\n"
+         "  vec4 p1_s1 = inst.p1_s1;\n"
+         "  vec4 color0 = inst.color0;\n"
+         "  vec4 emissive_fade = inst.emissive_fade;\n"
+         "  vec4 meta = inst.meta;\n"
+         "  vec2 corner = k_fx_corners[gl_VertexID % 6];\n");
+  } else {
+    GLSF("  vec4 p0_s0 = a_efx_0;\n"
+         "  vec4 p1_s1 = a_efx_1;\n"
+         "  vec4 color0 = a_efx_2;\n"
+         "  vec4 emissive_fade = a_efx_3;\n"
+         "  vec4 meta = a_efx_4;\n"
+         "  vec2 corner = k_fx_corners[gl_VertexID % 6];\n");
+  }
+  GLSF("  uint pkd = floatBitsToUint(meta.w);\n"
+       "  uint mode = pkd & 0xFu;\n"
+       "  uint flags = ((pkd >> 20u) & 0xFFFu) | (((pkd >> 18u) & 0x3u) << 12u);\n"
+       "  bool is_vm = (flags & FX_FLAG_VIEW_MODEL) != 0u;\n"
+       "  vec2 local_uv = corner * 0.5 + 0.5;\n"
+       "  vec3 cam_right = normalize(u_liquid_view_right.xyz);\n"
+       "  vec3 cam_up = normalize(u_liquid_view_up.xyz);\n"
+       "  vec3 cam_fwd = normalize(u_viewdir.xyz);\n"
+       "  float z_near = max(u_efx_screen.z, 0.5);\n"
+       "  vec3 world_pos = p0_s0.xyz;\n"
+       "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
+       "  vec3 base_rgb = is_lin ? efx_vs_srgb_to_lin(color0.rgb) : color0.rgb;\n"
+       "  float opacity = color0.a;\n"
+       "  vec3 emissive_rgb = max(emissive_fade.rgb, vec3(0.0));\n"
+       "  if (is_lin) {\n"
+       "    float eg = max(max(emissive_rgb.r, emissive_rgb.g), max(emissive_rgb.b, 1.0));\n"
+       "    emissive_rgb = efx_vs_srgb_to_lin(emissive_rgb / eg) * (eg * 1.25);\n"
+       "  }\n"
+       "  float flip_blend = emissive_fade.a;\n"
+       "  float inv_soft = meta.y;\n"
+       "  float cos_r = 1.0, sin_r = 0.0;\n"
+       "  float ribbon_u = local_uv.x;\n"
+       "  float sphere_r = 0.0;\n"
+       "  bool valid = true;\n"
+       "  if (mode == FX_MODE_BILLBOARD) {\n"
+       "    float roll = meta.x;\n"
+       "    cos_r = cos(roll); sin_r = sin(roll);\n"
+       "    vec3 center = p0_s0.xyz;\n"
+       "    float cdepth = dot(center - u_vieworg.xyz, cam_fwd);\n"
+       "    if (cdepth <= z_near * 0.5) {\n"
+       "      valid = false;\n"
+       "    } else {\n"
+       "      float max_r = max(cdepth * (is_vm ? 0.65 : 0.40), 2.0);\n"
+       "      float hs = min(p0_s0.w, max_r);\n"
+       "      sphere_r = hs;\n"
+       "      vec3 ax = cam_right * cos_r + cam_up * sin_r;\n"
+       "      vec3 ay = -cam_right * sin_r + cam_up * cos_r;\n"
+       "      world_pos = center + ax * (corner.x * hs) + ay * (corner.y * hs);\n"
+       "      if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {\n"
+       "        float nf = clamp((cdepth - 8.0) / 20.0, 0.0, 1.0);\n"
+       "        opacity *= nf; emissive_rgb *= nf;\n"
+       "      }\n"
+       "    }\n"
+       "  } else if (mode == FX_MODE_VELOCITY_STRETCH) {\n"
+       "    vec3 center = p0_s0.xyz;\n"
+       "    vec3 to_cam = u_vieworg.xyz - center;\n"
+       "    float tc_len = length(to_cam);\n"
+       "    float want_hw = max(p0_s0.w, 0.25);\n"
+       "    float hw = max(want_hw, tc_len * 0.0035);\n"
+       "    float cov = clamp(want_hw / hw, 0.0, 1.0);\n"
+       "    opacity *= cov; emissive_rgb *= cov;\n"
+       "    vec3 vdir = tc_len > 1e-4 ? (to_cam / tc_len) : vec3(0.0, 0.0, 1.0);\n"
+       "    vec3 vvec = p1_s1.xyz;\n"
+       "    vec3 vproj = vvec - vdir * dot(vvec, vdir);\n"
+       "    float vplen = length(vproj);\n"
+       "    vec3 ax = vplen > 1e-4 ? (vproj / vplen) : cam_right;\n"
+       "    float hlen = max(hw * max(p1_s1.w, 1.0), vplen);\n"
+       "    vec3 ay = cross(vdir, ax);\n"
+       "    float aylen = length(ay);\n"
+       "    ay = aylen > 1e-4 ? (ay / aylen) : cam_up;\n"
+       "    world_pos = center + ax * (corner.x * hlen) + ay * (corner.y * hw);\n"
+       "    if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {\n"
+       "      float cd = dot(center - u_vieworg.xyz, cam_fwd);\n"
+       "      float nf = clamp((cd - 6.0) / 16.0, 0.0, 1.0);\n"
+       "      opacity *= nf; emissive_rgb *= nf;\n"
+       "    }\n"
+       "  } else if (mode == FX_MODE_SURFACE_RING) {\n"
+       "    vec3 center = p0_s0.xyz;\n"
+       "    float rad = max(p0_s0.w, 0.5);\n"
+       "    vec3 nrm = p1_s1.xyz;\n"
+       "    float nlen = length(nrm);\n"
+       "    nrm = nlen > 1e-4 ? (nrm / nlen) : vec3(0.0, 0.0, 1.0);\n"
+       "    vec3 ref_a = abs(nrm.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+       "    vec3 tang = normalize(cross(ref_a, nrm));\n"
+       "    vec3 bitang = cross(nrm, tang);\n"
+       "    float roll = meta.x;\n"
+       "    cos_r = cos(roll); sin_r = sin(roll);\n"
+       "    vec3 ax = tang * cos_r + bitang * sin_r;\n"
+       "    vec3 ay = -tang * sin_r + bitang * cos_r;\n"
+       "    float lift = p1_s1.w * 2.2;\n"
+       "    world_pos = center + nrm * lift + ax * (corner.x * rad) + ay * (corner.y * rad);\n"
+       "    if (p1_s1.w > 0.5) {\n"
+       "      inv_soft = 0.65;\n"
+       "    } else {\n"
+       "      vec3 to_cam = u_vieworg.xyz - center;\n"
+       "      float tc_len = length(to_cam);\n"
+       "      vec3 vdir = tc_len > 1e-4 ? (to_cam / tc_len) : vec3(0.0, 0.0, 1.0);\n"
+       "      bool pring = (flags & FX_FLAG_PROCEDURAL_RING) != 0u;\n"
+       "      float df = smoothstep(pring ? 0.04 : 0.10, pring ? 0.22 : 0.42, abs(dot(nrm, vdir)));\n"
+       "      opacity *= df; emissive_rgb *= df; sphere_r = 2.2;\n"
+       "    }\n"
+       "  } else if (mode == FX_MODE_AXIS_CARD) {\n"
+       "    vec3 bpos = p0_s0.xyz;\n"
+       "    float clen = max(p0_s0.w, 0.25);\n"
+       "    vec3 adir = p1_s1.xyz;\n"
+       "    float alen = length(adir);\n"
+       "    adir = alen > 1e-4 ? (adir / alen) : vec3(1.0, 0.0, 0.0);\n"
+       "    float hw = max(p1_s1.w, 0.25);\n"
+       "    vec3 ref_a = abs(adir.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+       "    vec3 ou = normalize(cross(ref_a, adir));\n"
+       "    vec3 ov = cross(adir, ou);\n"
+       "    float roll = meta.x;\n"
+       "    cos_r = cos(roll); sin_r = sin(roll);\n"
+       "    vec3 cside = ou * cos_r + ov * sin_r;\n"
+       "    vec3 cnorm = -ou * sin_r + ov * cos_r;\n"
+       "    vec3 mpos = bpos + adir * (clen * 0.5);\n"
+       "    vec3 to_cam = u_vieworg.xyz - mpos;\n"
+       "    float tc_len = length(to_cam);\n"
+       "    vec3 vdir = tc_len > 1e-4 ? (to_cam / tc_len) : vec3(0.0, 0.0, 1.0);\n"
+       "    float fac = is_vm ? smoothstep(0.01, 0.14, abs(dot(cnorm, vdir)))\n"
+       "                      : smoothstep(0.06, 0.36, abs(dot(cnorm, vdir)));\n"
+       "    opacity *= fac; emissive_rgb *= fac;\n"
+       "    world_pos = bpos + adir * (local_uv.x * clen) + cside * (corner.y * hw);\n"
+       "    if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {\n"
+       "      float cd = dot(mpos - u_vieworg.xyz, cam_fwd);\n"
+       "      float nf = clamp((cd - 6.0) / 16.0, 0.0, 1.0);\n"
+       "      opacity *= nf; emissive_rgb *= nf;\n"
+       "    }\n"
+       "  } else {\n"
+       "    vec3 p0 = p0_s0.xyz; vec3 p1 = p1_s1.xyz;\n"
+       "    vec3 svec = p1 - p0;\n"
+       "    float slen = length(svec);\n"
+       "    if (slen < 1e-4) {\n"
+       "      valid = false;\n"
+       "    } else {\n"
+       "      float t = local_uv.x;\n"
+       "      vec3 anchor = mix(p0, p1, t);\n"
+       "      vec3 mid = (p0 + p1) * 0.5;\n"
+       "      vec3 tang = svec / slen;\n"
+       "      vec3 mtc = u_vieworg.xyz - mid;\n"
+       "      float mdist = length(mtc);\n"
+       "      vec3 vdir = mdist > 1e-4 ? (mtc / mdist) : vec3(0.0, 0.0, 1.0);\n"
+       "      float adist = max(length(u_vieworg.xyz - anchor), z_near);\n"
+       "      float min_hw = max(0.20, adist * 0.0040);\n"
+       "      float max_hw = max(adist * (is_vm ? 0.55 : 0.14), 0.6);\n"
+       "      float want_hw = mix(p0_s0.w, p1_s1.w, t);\n"
+       "      float hw = clamp(want_hw, min_hw, max_hw);\n"
+       "      float cov = clamp(want_hw / max(hw, 1e-4), 0.0, 1.0);\n"
+       "      vec3 side = cross(tang, vdir);\n"
+       "      float sidelen = length(side);\n"
+       "      side = sidelen > 1e-4 ? (side / sidelen) : cam_right;\n"
+       "      float end_on = smoothstep(0.08, 0.30, sidelen);\n"
+       "      world_pos = anchor + side * (corner.y * hw);\n"
+       "      ribbon_u = mix(meta.x, meta.y, t);\n"
+       "      float a0 = color0.a; float a1 = emissive_fade.a;\n"
+       "      opacity = mix(a0, a1, t) * cov * end_on;\n"
+       "      float es = a0 > 1e-4 ? clamp(a1 / a0, 0.0, 1.0) : 0.0;\n"
+       "      emissive_rgb *= mix(1.0, es, t) * cov * end_on;\n"
+       "      if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {\n"
+       "        float nf = clamp((adist - 16.0) / 26.0, 0.0, 1.0);\n"
+       "        opacity *= nf; emissive_rgb *= nf;\n"
+       "      }\n"
+       "      flip_blend = 0.0; inv_soft = 0.25;\n"
+       "    }\n"
+       "  }\n"
+       "  if (!valid) {\n"
+       "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+       "    v_world_pos = vec3(0.0); v_eye_depth = 0.0;\n"
+       "    v_uv_params = vec4(0.0); v_base_color = vec4(0.0);\n"
+       "    v_emissive = vec4(0.0); v_roll_ribbon = vec4(1.0, 0.0, 0.0, 0.0);\n"
+       "    v_packed_meta = 0u;\n"
+       "    return;\n"
+       "  }\n"
+       "  vec4 clip = m_view_proj * vec4(world_pos, 1.0);\n"
+       "  if (is_vm && u_efx_viewmodel.x > 0.001) {\n"
+       "    clip.x *= u_efx_viewmodel.x;\n"
+       "    clip.y *= u_efx_viewmodel.y;\n"
+       "  }\n"
+       "  if (is_vm && u_liquid_flags.x < 0.5) {\n"
+       "    clip.z = clip.z * 0.25 - clip.w * 0.75;\n"
+       "  }\n"
+       "  gl_Position = clip;\n"
+       "  v_world_pos = world_pos;\n"
+       "  v_eye_depth = max(dot(world_pos - u_vieworg.xyz, cam_fwd), z_near);\n"
+       "  v_uv_params = vec4(local_uv, inv_soft, meta.z);\n"
+       "  v_base_color = vec4(base_rgb, opacity);\n"
+       "  v_emissive = vec4(emissive_rgb, flip_blend);\n"
+       "  v_roll_ribbon = vec4(cos_r, sin_r, ribbon_u, sphere_r);\n"
+       "  v_packed_meta = pkd;\n"
+       "}\n");
+}
+
+static void write_fx_distortion_vs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  (void)bits; (void)ext_bits;
+  const bool use_ssbo = (gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0;
+  GLSF("#define FX_DISTORT_MODE_RIBBON         0u\n"
+       "#define FX_DISTORT_MODE_RING_BILLBOARD 1u\n"
+       "#define FX_DISTORT_MODE_SURFACE_RING   2u\n"
+       "#define FX_DISTORT_FLAG_NO_NEAR_FADE   (1u << 2u)\n");
+  if (use_ssbo) {
+    GLSF("struct EfxDistInst {\n"
+         "  vec4 p0_s0; vec4 p1_s1; vec4 params; vec4 tint_meta;\n"
+         "};\n"
+         "layout(std430, binding = 7) readonly buffer EfxDistBatch {\n"
+         "  EfxDistInst b_dist[];\n"
+         "};\n");
+  } else {
+    GLSF("in vec4 a_efx_0;\n"
+         "in vec4 a_efx_1;\n"
+         "in vec4 a_efx_2;\n"
+         "in vec4 a_efx_3;\n");
+  }
+  GLSF("out vec3 v_world_pos;\n"
+       "out float v_eye_depth;\n"
+       "out vec4 v_uv_params;\n"
+       "out vec4 v_distort_arg;\n"
+       "out vec4 v_axis_basis;\n"
+       "out vec3 v_sheen_tint;\n"
+       "flat out uint v_packed_meta;\n"
+       "const vec2 k_fx_corners[6] = vec2[6](\n"
+       "  vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),\n"
+       "  vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)\n"
+       ");\n"
+       "void main() {\n");
+  if (use_ssbo) {
+    GLSF("  EfxDistInst inst = b_dist[gl_InstanceID];\n"
+         "  vec4 p0_s0 = inst.p0_s0; vec4 p1_s1 = inst.p1_s1;\n"
+         "  vec4 params = inst.params; vec4 tint_meta = inst.tint_meta;\n");
+  } else {
+    GLSF("  vec4 p0_s0 = a_efx_0; vec4 p1_s1 = a_efx_1;\n"
+         "  vec4 params = a_efx_2; vec4 tint_meta = a_efx_3;\n");
+  }
+  GLSF("  vec2 corner = k_fx_corners[gl_VertexID % 6];\n"
+       "  vec2 local_uv = corner * 0.5 + 0.5;\n"
+       "  uint pkd = floatBitsToUint(tint_meta.w);\n"
+       "  uint mode = pkd & 0xFu;\n"
+       "  float a0 = float((pkd >> 4u) & 0xFFu) * (1.0 / 255.0);\n"
+       "  float a1 = float((pkd >> 12u) & 0xFFu) * (1.0 / 255.0);\n"
+       "  uint flags = (pkd >> 20u) & 0xFFFu;\n"
+       "  vec3 cam_right = normalize(u_liquid_view_right.xyz);\n"
+       "  vec3 cam_up = normalize(u_liquid_view_up.xyz);\n"
+       "  vec3 cam_fwd = normalize(u_viewdir.xyz);\n"
+       "  float z_near = max(u_efx_screen.z, 0.5);\n"
+       "  vec3 world_pos = p0_s0.xyz;\n"
+       "  float strength = params.x;\n"
+       "  float age = clamp(params.y, 0.0, 1.0);\n"
+       "  float fade_a = a0;\n"
+       "  float inv_soft = params.w;\n"
+       "  float rib_roll = params.z;\n"
+       "  vec4 basis = vec4(1.0, 0.0, 0.0, 1.0);\n"
+       "  bool valid = true;\n"
+       "  if (mode == FX_DISTORT_MODE_RIBBON) {\n"
+       "    vec3 p0 = p0_s0.xyz; vec3 p1 = p1_s1.xyz;\n"
+       "    vec3 sv = p1 - p0;\n"
+       "    float sl = length(sv);\n"
+       "    if (sl < 1e-4) { valid = false; } else {\n"
+       "      float t = local_uv.x;\n"
+       "      vec3 anc = mix(p0, p1, t);\n"
+       "      vec3 mid = (p0 + p1) * 0.5;\n"
+       "      vec3 tang = sv / sl;\n"
+       "      vec3 mtc = u_vieworg.xyz - mid;\n"
+       "      float md = length(mtc);\n"
+       "      vec3 vdir = md > 1e-4 ? (mtc / md) : vec3(0.0, 0.0, 1.0);\n"
+       "      float ad = max(length(u_vieworg.xyz - anc), z_near);\n"
+       "      float hw = clamp(mix(p0_s0.w, p1_s1.w, t), 0.35, max(ad * 0.24, 1.0));\n"
+       "      vec3 side = cross(tang, vdir);\n"
+       "      float sidelen = length(side);\n"
+       "      side = sidelen > 1e-4 ? (side / sidelen) : cam_right;\n"
+       "      world_pos = anc + side * (corner.y * hw);\n"
+       "      rib_roll = mix(params.z, params.w, t);\n"
+       "      fade_a = mix(a0, a1, t);\n"
+       "      if ((flags & FX_DISTORT_FLAG_NO_NEAR_FADE) == 0u)\n"
+       "        fade_a *= clamp((ad - 12.0) / 24.0, 0.0, 1.0);\n"
+       "      vec2 vs = vec2(dot(side, cam_right), dot(side, cam_up));\n"
+       "      float vsl = length(vs);\n"
+       "      vec2 sd = vsl > 1e-4 ? (vs / vsl) : vec2(0.0, 1.0);\n"
+       "      basis = vec4(sd, -sd.y, sd.x);\n"
+       "      inv_soft = 0.125;\n"
+       "    }\n"
+       "  } else if (mode == FX_DISTORT_MODE_RING_BILLBOARD) {\n"
+       "    float cr = cos(params.z), sr = sin(params.z);\n"
+       "    basis = vec4(cr, sr, -sr, cr);\n"
+       "    vec3 center = p0_s0.xyz;\n"
+       "    float cd = dot(center - u_vieworg.xyz, cam_fwd);\n"
+       "    if (cd <= z_near * 0.5) { valid = false; } else {\n"
+       "      float hs = min(max(p0_s0.w, 0.5), max(cd * 0.38, 2.0));\n"
+       "      vec3 ax = cam_right * cr + cam_up * sr;\n"
+       "      vec3 ay = -cam_right * sr + cam_up * cr;\n"
+       "      world_pos = center + ax * (corner.x * hs) + ay * (corner.y * hs);\n"
+       "      if ((flags & FX_DISTORT_FLAG_NO_NEAR_FADE) == 0u)\n"
+       "        fade_a *= clamp((cd - 10.0) / 22.0, 0.0, 1.0);\n"
+       "    }\n"
+       "  } else {\n"
+       "    vec3 center = p0_s0.xyz;\n"
+       "    float rad = max(p0_s0.w, 0.5);\n"
+       "    vec3 nrm = p1_s1.xyz;\n"
+       "    float nl = length(nrm);\n"
+       "    nrm = nl > 1e-4 ? (nrm / nl) : vec3(0.0, 0.0, 1.0);\n"
+       "    vec3 ra = abs(nrm.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n"
+       "    vec3 tang = normalize(cross(ra, nrm));\n"
+       "    vec3 bitang = cross(nrm, tang);\n"
+       "    float cr = cos(params.z), sr = sin(params.z);\n"
+       "    vec3 ax = tang * cr + bitang * sr;\n"
+       "    vec3 ay = -tang * sr + bitang * cr;\n"
+       "    basis = vec4(dot(ax, cam_right), dot(ax, cam_up), dot(ay, cam_right), dot(ay, cam_up));\n"
+       "    world_pos = center + nrm * 2.5 + ax * (corner.x * rad) + ay * (corner.y * rad);\n"
+       "    inv_soft = 0.65;\n"
+       "  }\n"
+       "  if (!valid) {\n"
+       "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+       "    v_world_pos = vec3(0.0); v_eye_depth = 0.0; v_uv_params = vec4(0.0);\n"
+       "    v_distort_arg = vec4(0.0); v_axis_basis = vec4(1.0, 0.0, 0.0, 1.0);\n"
+       "    v_sheen_tint = vec3(0.0); v_packed_meta = 0u;\n"
+       "    return;\n"
+       "  }\n"
+       "  gl_Position = m_view_proj * vec4(world_pos, 1.0);\n"
+       "  v_world_pos = world_pos;\n"
+       "  v_eye_depth = max(dot(world_pos - u_vieworg.xyz, cam_fwd), z_near);\n"
+       "  v_uv_params = vec4(local_uv, inv_soft, age);\n"
+       "  v_distort_arg = vec4(strength, fade_a, rib_roll, 0.0);\n"
+       "  v_axis_basis = basis;\n"
+       "  v_sheen_tint = tint_meta.rgb;\n"
+       "  v_packed_meta = pkd;\n"
+       "}\n");
+}
+
+static void write_blood_decals_vs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  (void)bits; (void)ext_bits;
+  GLSF("in vec4 a_efx_0;\n"
+       "in vec4 a_efx_1;\n"
+       "in vec4 a_efx_2;\n"
+       "in vec4 a_efx_3;\n"
+       "in vec4 a_efx_4;\n"
+       "out vec3 v_world_pos;\n"
+       "out float v_weight;\n"
+       "out vec4 v_uv_local;\n"
+       "out vec4 v_normal_age;\n"
+       "out vec4 v_tangent_sign;\n"
+       "out vec3 v_baked_light;\n"
+       "flat out uint v_packed_meta;\n"
+       "void main() {\n"
+       "  gl_Position = m_view_proj * vec4(a_efx_0.xyz, 1.0);\n"
+       "  v_world_pos = a_efx_0.xyz;\n"
+       "  v_weight = a_efx_0.w;\n"
+       "  uint pkd = floatBitsToUint(a_efx_4.w);\n"
+       "  uint style = pkd & 0xFu;\n"
+       "  float seed = float((pkd >> 8u) & 0xFFu) * (1.0 / 255.0);\n"
+       "  float age = max(a_efx_2.w, 0.0);\n"
+       "  float anim_t = 1.0;\n"
+       "  float prog = 1.0;\n"
+       "  if (style == 3u) {\n"
+       "    anim_t = clamp(age / (1.35 + seed * 0.95), 0.0, 1.0);\n"
+       "    prog = 0.16 + 0.86 * (1.0 - pow(1.0 - anim_t, 2.35));\n"
+       "  } else if (style == 2u) {\n"
+       "    anim_t = clamp(age / (1.95 + seed * 1.85), 0.0, 1.0);\n"
+       "    prog = 0.15 + 0.87 * (1.0 - pow(1.0 - anim_t, 1.85));\n"
+       "  } else {\n"
+       "    float dur = (style == 1u || style == 5u) ? 0.11 : 0.065;\n"
+       "    anim_t = clamp(age / dur, 0.0, 1.0);\n"
+       "    prog = 0.22 + 0.82 * anim_t;\n"
+       "  }\n"
+       "  v_uv_local = vec4(a_efx_1.xy, prog, anim_t);\n"
+       "  v_normal_age = a_efx_2;\n"
+       "  v_tangent_sign = a_efx_3;\n"
+       "  v_baked_light = a_efx_4.rgb;\n"
+       "  v_packed_meta = pkd;\n"
+       "}\n");
+}
+
 static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
   const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
   write_header(buf, bits, ext_bits);
   write_block(buf, bits);
+
+  if (ext_bits & GLSEXT_ENHANCED_FX) {
+    write_enhanced_fx_vs(buf, bits, ext_bits);
+    return;
+  }
+  if (ext_bits & GLSEXT_FX_DISTORTION) {
+    write_fx_distortion_vs(buf, bits, ext_bits);
+    return;
+  }
+  if (ext_bits & GLSEXT_BLOOD_DECALS) {
+    write_blood_decals_vs(buf, bits, ext_bits);
+    return;
+  }
 
 #if USE_MD5
   if (bits & GLS_MESH_MD5) {
@@ -1977,7 +2414,1038 @@ static void write_height_fog(sizebuf_t *buf, glStateBits_t bits,
   })
 }
 
+static void write_efx_srgb_helpers(sizebuf_t *buf) {
+  GLSF("vec3 efx_srgb_to_lin(vec3 c) {\n"
+       "  vec3 s = max(c, vec3(0.0));\n"
+       "  bvec3 lo = lessThanEqual(s, vec3(0.04045));\n"
+       "  return mix(pow((s + vec3(0.055)) / 1.055, vec3(2.4)), s / 12.92, lo);\n"
+       "}\n"
+       "float efx_lin_depth(float zn, float zf, float raw_d) {\n"
+       "  float ndc = raw_d * 2.0 - 1.0;\n"
+       "  return (2.0 * zn * zf) / max(zf + zn - ndc * (zf - zn), 1e-4);\n"
+       "}\n");
+}
+
+static void write_efx_vol_fog_apply(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits,
+                                    bool guard_viewmodel) {
+  const bool has_vol = ((ext_bits & GLSEXT_VOLUMETRIC_FOG) != 0) && qglTexImage3D;
+  const bool any_fog = ((bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT)) != 0) || has_vol;
+  if (!any_fog)
+    return;
+  if (guard_viewmodel)
+    GLSF("  if ((flags & FX_FLAG_VIEW_MODEL) == 0u) {\n");
+  if (bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT)) {
+    if (bits & GLS_FOG_RADIAL)
+      GLSF("  float frag_depth = length(v_world_pos - u_vieworg.xyz);\n");
+    else
+      GLSF("  float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);\n");
+  }
+  if (bits & GLS_FOG_GLOBAL) {
+    GLSF("  { float fd = u_fog_color.a * frag_depth;\n"
+         "    float fg = 1.0 - exp(-(fd * fd));\n"
+         "    out_col.rgb = out_col.rgb * (1.0 - fg) + u_fog_color.rgb * (fg * out_col.a);\n"
+         "    bloom_emit *= (1.0 - fg); }\n");
+  }
+  if (bits & GLS_FOG_HEIGHT) {
+    GLSF("  { vec3 hfd = v_world_pos - u_vieworg.xyz;\n"
+         "    float hdist = length(hfd);\n"
+         "    float heye = u_vieworg.z - u_heightfog_start.w;\n"
+         "    float hpos = v_world_pos.z - u_heightfog_start.w;\n"
+         "    float hk = u_heightfog_falloff;\n"
+         "    float hm = clamp(-hk * min(heye, hpos), -80.0, 40.0);\n"
+         "    float hu = hk * abs(hfd.z);\n"
+         "    float hrat = (hu > 1e-3) ? ((1.0 - exp(-hu)) / hu) : (1.0 - hu * (0.5 - hu * (1.0 / 6.0)));\n"
+         "    float hext = 1.0 - exp(-max(hdist * exp(hm) * hrat, 0.0));\n"
+         "    float hspan = u_heightfog_end.w - u_heightfog_start.w;\n"
+         "    float hfrac = (abs(hspan) > 1e-4) ? clamp(hpos / hspan, 0.0, 1.0) : 0.0;\n"
+         "    vec3 hcol = mix(u_heightfog_start.rgb, u_heightfog_end.rgb, hfrac) * hext;\n"
+         "    if (u_hdr_out_params.x > 0.5) hcol = efx_srgb_to_lin(hcol);\n"
+         "    float hfog = (1.0 - exp(-(u_heightfog_density * frag_depth))) * hext;\n"
+         "    out_col.rgb = out_col.rgb * (1.0 - hfog) + hcol * (hfog * out_col.a);\n"
+         "    bloom_emit *= (1.0 - hfog); }\n");
+  }
+  if (has_vol) {
+    GLSF("  if (u_r12_vol.x > 1.5 && u_r12_vol.y < 0.5) {\n"
+         "    vec2 vuv = clamp(gl_FragCoord.xy * u_efx_screen.xy, vec2(0.001), vec2(0.999));\n"
+         "    float vdepth = max(dot(v_world_pos - u_vieworg.xyz, u_viewdir.xyz), u_r12_vol.z);\n"
+         "    float vsl = clamp(log2(max(vdepth, u_r12_vol.z)) * u_r12_vol2.x + u_r12_vol2.y, 0.0, 1.0);\n"
+         "    vec4 vf = texture(u_volumetric_3d, vec3(vuv, vsl));\n"
+         "    float vt = clamp(vf.a, 0.0, 1.0);\n"
+         "    vec3 vs = max(vf.rgb, vec3(0.0));\n"
+         "    if (u_r12_vol2.w < 0.0 && u_r12_vol2.z > 1e-6 && vdepth > u_r12_vol.w) {\n"
+         "      float extra_t = exp(-u_r12_vol2.z * (vdepth - u_r12_vol.w));\n"
+         "      vs += vt * (1.0 - extra_t) * u_fog_color.rgb;\n"
+         "      vt *= extra_t;\n"
+         "    }\n"
+         "    out_col.rgb = out_col.rgb * vt + vs * out_col.a;\n"
+         "    bloom_emit *= vt;\n"
+         "  }\n");
+  }
+  if (guard_viewmodel)
+    GLSF("  }\n");
+}
+
+static void write_enhanced_fx_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  write_header(buf, bits, ext_bits);
+  write_block(buf, bits);
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    write_dynamic_light_block(buf, bits);
+    write_shadow_page_block(buf, bits);
+  }
+  GLSF("#define FX_MODE_BILLBOARD        0u\n"
+       "#define FX_MODE_VELOCITY_STRETCH 1u\n"
+       "#define FX_MODE_SURFACE_RING     2u\n"
+       "#define FX_MODE_RIBBON_SEGMENT   3u\n"
+       "#define FX_MODE_AXIS_CARD        4u\n"
+       "#define FX_FLAG_LIT              (1u << 0u)\n"
+       "#define FX_FLAG_FIRE_RAMP        (1u << 1u)\n"
+       "#define FX_FLAG_DISSOLVE         (1u << 2u)\n"
+       "#define FX_FLAG_SOFT_DEPTH       (1u << 3u)\n"
+       "#define FX_FLAG_PROCEDURAL_SPARK (1u << 4u)\n"
+       "#define FX_FLAG_PROCEDURAL_RING  (1u << 5u)\n"
+       "#define FX_FLAG_RIBBON_SCROLL    (1u << 6u)\n"
+       "#define FX_FLAG_DARK_VOID        (1u << 8u)\n"
+       "#define FX_FLAG_FLIPBOOK         (1u << 9u)\n"
+       "#define FX_FLAG_PROCEDURAL_BEAM  (1u << 10u)\n"
+       "#define FX_FLAG_PLASMA_ORB       (1u << 11u)\n"
+       "#define FX_FLAG_VIEW_MODEL       (1u << 12u)\n"
+       "#define FX_FLAG_WET_BLOOD        (1u << 13u)\n");
+  GLSL(uniform sampler2D u_fx_atlas;)
+  GLSL(uniform sampler2D u_fx_normal;)
+  GLSL(uniform sampler2D u_gore_atlas;)
+  GLSL(uniform sampler2D u_gore_normal;)
+  GLSL(uniform sampler2D u_scene_depth;)
+  if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D)
+    GLSL(uniform sampler3D u_volumetric_3d;)
+  GLSF("in vec3 v_world_pos;\n"
+       "in float v_eye_depth;\n"
+       "in vec4 v_uv_params;\n"
+       "in vec4 v_base_color;\n"
+       "in vec4 v_emissive;\n"
+       "in vec4 v_roll_ribbon;\n"
+       "flat in uint v_packed_meta;\n");
+  if (gl_config.ver_es)
+    GLSL(layout(location = 0))
+  GLSL(out vec4 o_color;)
+  if (bits & GLS_BLOOM_GENERATE) {
+    if (gl_config.ver_es)
+      GLSL(layout(location = 1))
+    GLSL(out vec4 o_bloom;)
+  }
+  if (bits & GLS_DYNAMIC_LIGHTS)
+    write_dynamic_lights(buf, bits, false);
+  write_efx_srgb_helpers(buf);
+  GLSF("vec2 efx_tile_uv(uint ti, vec2 luv) {\n"
+       "  uint col = ti & 7u; uint row = (ti >> 3u) & 7u;\n"
+       "  vec2 ins = mix(vec2(0.005), vec2(0.995), luv);\n"
+       "  return (vec2(float(col), float(row)) + ins) * 0.125;\n"
+       "}\n"
+       "vec2 efx_gore_uv(uint ti, vec2 luv) {\n"
+       "  uint col = ti & 3u; uint row = (ti >> 2u) & 3u;\n"
+       "  vec2 ins = mix(vec2(0.004), vec2(0.996), luv);\n"
+       "  return (vec2(float(col), float(row)) + ins) * 0.25;\n"
+       "}\n"
+       "vec3 efx_blackbody(float temp) {\n"
+       "  float t = clamp(temp, 0.0, 1.0);\n"
+       "  vec3 c0 = vec3(0.06, 0.02, 0.01);\n"
+       "  vec3 c1 = vec3(1.05, 0.12, 0.01);\n"
+       "  vec3 c2 = vec3(1.88, 0.46, 0.04);\n"
+       "  vec3 c3 = vec3(2.55, 1.26, 0.26);\n"
+       "  vec3 c4 = vec3(3.15, 2.68, 1.92);\n"
+       "  if (t < 0.25) return mix(c0, c1, t * 4.0);\n"
+       "  if (t < 0.55) return mix(c1, c2, (t - 0.25) / 0.30);\n"
+       "  if (t < 0.85) return mix(c2, c3, (t - 0.55) / 0.30);\n"
+       "  return mix(c3, c4, (t - 0.85) / 0.15);\n"
+       "}\n");
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    const bool clustered = (bits & GLS_CLUSTERED_LIGHTS) && (gl_config.caps & QGL_CAP_SHADER_STORAGE);
+    const bool fast_1tap = ((bits & GLS_SHADOW_FILTER_MASK) != GLS_SHADOW_FILTER_MOMENT);
+    if (fast_1tap) {
+      GLSF("float efx_shadow_page_fast(float page_value, vec3 wp, vec3 N, out float covered) {\n"
+           "  covered = 0.0;\n"
+           "  if (page_value < 0.0) return 1.0;\n"
+           "  int page = int(page_value + 0.5);\n"
+           "  if (page >= int(shadow_global.x)) return 1.0;\n"
+           "  shadow_page_t sp = shadow_get_page(page);\n"
+           "  vec4 clip = sp.matrix * vec4(wp + N * sp.params.w, 1.0);\n"
+           "  if (clip.w <= 0.0) return 1.0;\n"
+           "  vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);\n"
+           "  if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;\n"
+           "  covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));\n"
+           "  float uv_scale = sp.location.y > 0.0 ? sp.location.y : 1.0;\n"
+           "  float texel_uv = sp.params.y;\n"
+           "  vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));\n"
+           "  vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));\n"
+           "  float bias = sp.params.z;\n"
+           "  if (sp.location.w > 0.0 && bias > 0.0) {\n"
+           "    float nz = sp.location.z;\n"
+           "    bias = clamp(bias * (nz / max(clip.w * clip.w, nz * nz)), 0.000004, 0.004);\n"
+           "  }\n"
+           "  float res = shadow_compare_depth(sp.location.x, clamp(tc.xy * uv_scale, uv_min, uv_max), tc.z - bias);\n"
+           "  return mix(1.0, clamp(res, 0.0, 1.0), clamp(shadow_global.y, 0.0, 1.0));\n"
+           "}\n"
+           "float efx_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) {\n"
+           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+           "  float kind = dl.shadow_pages1.z;\n"
+           "  if (kind < 0.5) return 1.0;\n"
+           "  float page = kind < 1.5 ? shadow_point_page(dl, wp - dl.position) : dl.shadow_pages0.x;\n"
+           "  float cov = 0.0;\n"
+           "  return efx_shadow_page_fast(page, wp, N, cov);\n"
+           "}\n"
+           "float efx_shadow_sun_fast(vec3 wp, vec3 N) {\n"
+           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+           "  if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;\n"
+           "  int first_page = int(shadow_sun.x + 0.5);\n"
+           "  int page_count = int(shadow_sun.y + 0.5);\n"
+           "  for (int i = 0; i < 4; i++) {\n"
+           "    if (i >= page_count) break;\n"
+           "    float cov = 0.0;\n"
+           "    float v = efx_shadow_page_fast(float(first_page + i), wp, N, cov);\n"
+           "    if (cov > 0.0) return mix(1.0, v, smoothstep(0.0, 0.08, cov));\n"
+           "  }\n"
+           "  return 1.0;\n"
+           "}\n");
+    } else {
+      GLSF("float efx_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) { return shadow_factor_for_light(dl, wp, N); }\n"
+           "float efx_shadow_sun_fast(vec3 wp, vec3 N) { return shadow_sun_factor(wp, N); }\n");
+    }
+    GLSF("void efx_eval_dlight_single(dlight_t dl, vec3 N, vec3 V, vec3 cam_fwd,\n"
+         "                             float tier, bool wet, float thickness, float sss_mask,\n"
+         "                             float spec_pow, float spec_gain, bool use_shad,\n"
+         "                             inout vec3 diff_acc, inout vec3 spec_acc) {\n"
+         "  vec3 to_l = dl.position - v_world_pos;\n"
+         "  float r = max(dl.radius, 1.0);\n"
+         "  float d2 = dot(to_l, to_l);\n"
+         "  if (d2 >= r * r) return;\n"
+         "  float inv_d = inversesqrt(max(d2, 1.0));\n"
+         "  float atten = clamp(1.0 - (d2 * inv_d) / r, 0.0, 1.0);\n"
+         "  atten *= atten;\n"
+         "  if (atten <= 0.001) return;\n"
+         "  vec3 L = to_l * inv_d;\n"
+         "  float spot = 1.0;\n"
+         "  if (dl.cone.w != 0.0) {\n"
+         "    float mag = -dot(L, dl.cone.xyz);\n"
+         "    float cc = clamp(dl.cone.w, -1.0, 0.9999);\n"
+         "    spot = clamp((mag - cc) / max(1.0 - cc, 1e-4), 0.0, 1.0);\n"
+         "    if (spot <= 0.0) return;\n"
+         "  }\n"
+         "  float vis = use_shad ? efx_shadow_light_fast(dl, v_world_pos, N) : 1.0;\n"
+         "  vec3 lcol = max(dl.color.rgb, vec3(0.0)) * (max(dl.color.a, 0.0) * atten * spot * vis);\n"
+         "  if (wet) {\n"
+         "    float wrap = (tier >= 0.5) ? clamp(dot(N, L) * 0.58 + 0.42, 0.0, 1.0) : 0.72;\n"
+         "    float bscat = (tier >= 1.5) ? (pow(clamp(dot(-V, L), 0.0, 1.0), 2.2) * sss_mask * 0.90) : (sss_mask * 0.22);\n"
+         "    diff_acc += lcol * ((wrap * 1.35 + bscat) * 1.15);\n"
+         "    if (tier >= 0.5) {\n"
+         "      vec3 H = normalize(V + L);\n"
+         "      spec_acc += lcol * (pow(clamp(dot(N, H), 0.0, 1.0), spec_pow) * spec_gain * 1.45);\n"
+         "    }\n"
+         "  } else {\n"
+         "    float wrap = (tier >= 0.5) ? clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0) : 0.75;\n"
+         "    float rim = (tier >= 1.5) ? (clamp(dot(-cam_fwd, L) * 0.5 + 0.5, 0.0, 1.0) * (1.0 - thickness) * 0.45) : 0.0;\n"
+         "    diff_acc += lcol * ((wrap + rim) * 1.45);\n"
+         "  }\n"
+         "}\n"
+         "void efx_accum_dlights(vec3 N, vec3 V, vec3 cam_fwd, float tier, bool wet,\n"
+         "                       float thickness, float sss_mask, float spec_pow, float spec_gain,\n"
+         "                       out vec3 diff_acc, out vec3 spec_acc) {\n"
+         "  diff_acc = vec3(0.0); spec_acc = vec3(0.0);\n"
+         "  bool use_shad = (tier >= 2.5);\n"
+         "  if (use_shad && shadow_sun.y > 0.5 && u_r11_sun_color.a > 0.001) {\n"
+         "    vec3 sdir = normalize(-u_r11_sun_dir.xyz);\n"
+         "    float svis = efx_shadow_sun_fast(v_world_pos, N);\n"
+         "    float swrap = clamp(dot(N, sdir) * 0.55 + 0.45, 0.0, 1.0);\n"
+         "    diff_acc += u_r11_sun_color.rgb * (u_r11_sun_color.a * swrap * svis * 0.55);\n"
+         "  }\n"
+         "  if (use_shad && u_r11_lighting.y > 0.5) {\n"
+         "    vec4 gi = r11_sample_gi_grid(v_world_pos);\n"
+         "    diff_acc += gi.rgb * (max(u_r11_lighting.z, 0.0) * 0.40);\n"
+         "  }\n"
+         "  if (num_dlights <= 0) return;\n");
+    if (clustered) {
+      GLSF("  int tx = clamp(int((gl_FragCoord.x - cluster_viewport.x) * cluster_viewport.z * 16.0), 0, 15);\n"
+           "  int ty = clamp(int((gl_FragCoord.y - cluster_viewport.y) * cluster_viewport.w * 8.0), 0, 7);\n"
+           "  int tz = clamp(int(floor(log2(max(v_eye_depth, cluster_depth.x)) * cluster_depth.z + cluster_depth.w)), 0, 23);\n"
+           "  int base = (tx + ty * 16 + tz * 128) * 2;\n"
+           "  uvec4 m0 = b_light_clusters[base];\n"
+           "  uvec4 m1 = b_light_clusters[base + 1];\n"
+           "  while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {\n"
+           "    int idx;\n"
+           "    if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }\n"
+           "    else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }\n"
+           "    else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }\n"
+           "    else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }\n"
+           "    else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }\n"
+           "    else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }\n"
+           "    else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }\n"
+           "    else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }\n"
+           "    if (idx < num_dlights) {\n"
+           "      efx_eval_dlight_single(b_light_records[idx], N, V, cam_fwd, tier, wet,\n"
+           "                             thickness, sss_mask, spec_pow, spec_gain, use_shad, diff_acc, spec_acc);\n"
+           "    }\n"
+           "  }\n"
+           "}\n");
+    } else {
+      GLSF("  int nl = min(num_dlights, 16);\n"
+           "  for (int i = 0; i < 16; i++) {\n"
+           "    if (i >= nl) break;\n"
+           "    efx_eval_dlight_single(dlights[i], N, V, cam_fwd, tier, wet,\n"
+           "                           thickness, sss_mask, spec_pow, spec_gain, use_shad, diff_acc, spec_acc);\n"
+           "  }\n"
+           "}\n");
+    }
+  }
+  GLSF("void main() {\n"
+       "  uint pkd = v_packed_meta;\n"
+       "  uint mode = pkd & 0xFu;\n"
+       "  uint tile0 = (pkd >> 4u) & 0xFFu;\n"
+       "  uint tile1 = (pkd >> 12u) & 0x3Fu;\n"
+       "  uint flags = ((pkd >> 20u) & 0xFFFu) | (((pkd >> 18u) & 0x3u) << 12u);\n"
+       "  vec2 luv = v_uv_params.xy;\n"
+       "  if ((flags & FX_FLAG_PROCEDURAL_RING) != 0u) {\n"
+       "    vec2 qp = luv * 2.0 - 1.0;\n"
+       "    if (dot(qp, qp) >= 1.0) discard;\n"
+       "  } else if ((flags & FX_FLAG_PROCEDURAL_BEAM) != 0u) {\n"
+       "    float qy = luv.y * 2.0 - 1.0;\n"
+       "    if (qy * qy >= 1.0) discard;\n"
+       "  }\n"
+       "  float age = clamp(v_uv_params.w, 0.0, 1.0);\n"
+       "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
+       "  float z_near = max(u_efx_screen.z, 0.5);\n"
+       "  float z_far = max(u_efx_screen.w, z_near + 16.0);\n"
+       "  float soft_fade = 1.0;\n"
+       "  if (u_liquid_flags.x > 0.5) {\n"
+       "    vec2 suv = clamp(gl_FragCoord.xy * u_efx_screen.xy, vec2(0.0005), vec2(0.9995));\n"
+       "    float dev_d = texture(u_scene_depth, suv).r;\n"
+       "    float scene_d;\n"
+       "    if ((flags & FX_FLAG_VIEW_MODEL) != 0u) {\n"
+       "      if (dev_d <= 0.2505) {\n"
+       "        float gd = clamp(dev_d / 0.25, 0.0, 1.0);\n"
+       "        scene_d = efx_lin_depth(z_near, z_far, gd);\n"
+       "      } else { scene_d = z_far; }\n"
+       "    } else {\n"
+       "      scene_d = (dev_d <= 0.2505) ? (z_near * 0.5) : efx_lin_depth(z_near, z_far, dev_d);\n"
+       "    }\n"
+       "    float sbias = 0.0;\n"
+       "    if (mode == FX_MODE_BILLBOARD && v_roll_ribbon.w > 0.0) {\n"
+       "      vec2 q = luv * 2.0 - 1.0;\n"
+       "      sbias = min(v_roll_ribbon.w * 0.5, 14.0) * sqrt(max(0.0, 1.0 - min(dot(q, q), 1.0)));\n"
+       "    } else if ((flags & FX_FLAG_VIEW_MODEL) != 0u || mode == FX_MODE_AXIS_CARD) {\n"
+       "      sbias = 2.5;\n"
+       "    } else if (mode == FX_MODE_SURFACE_RING && v_roll_ribbon.w > 0.0) {\n"
+       "      sbias = v_roll_ribbon.w;\n"
+       "    }\n"
+       "    float ddiff = scene_d - (v_eye_depth - sbias);\n"
+       "    if (ddiff <= 0.0) discard;\n"
+       "    if ((flags & FX_FLAG_SOFT_DEPTH) != 0u && v_uv_params.z > 0.0 && u_efx_params.x > 1e-4) {\n"
+       "      soft_fade = clamp((ddiff * v_uv_params.z) / u_efx_params.x, 0.0, 1.0);\n"
+       "      soft_fade = soft_fade * soft_fade * (3.0 - 2.0 * soft_fade);\n"
+       "    }\n"
+       "  }\n"
+       "  vec3 base_rgb = v_base_color.rgb;\n"
+       "  vec3 emis_rgb = v_emissive.rgb;\n"
+       "  vec4 out_col = vec4(0.0);\n"
+       "  vec3 bloom_emit = vec3(0.0);\n"
+       "  if ((flags & FX_FLAG_PROCEDURAL_SPARK) != 0u) {\n"
+       "    vec2 p = luv * 2.0 - 1.0;\n"
+       "    float cd2 = p.x * p.x * 1.1025 + p.y * p.y * 2.1025;\n"
+       "    float streak = exp(-cd2 * 5.2);\n"
+       "    vec2 hp = vec2(p.x - 0.35, p.y * 1.8);\n"
+       "    float hhead = exp(-dot(hp, hp) * 12.0);\n"
+       "    float shp = clamp(streak + hhead * 0.9, 0.0, 1.0);\n"
+       "    if (shp < 0.01) discard;\n"
+       "    float a = clamp(v_base_color.a * shp * soft_fade, 0.0, 1.0);\n"
+       "    vec3 em = emis_rgb * ((shp + hhead * 0.65) * soft_fade);\n"
+       "    out_col = vec4(em + base_rgb * a, a * 0.35);\n"
+       "    bloom_emit = em * 0.65;\n"
+       "  } else if ((flags & FX_FLAG_PROCEDURAL_RING) != 0u) {\n"
+       "    vec2 p = luv * 2.0 - 1.0;\n"
+       "    float r = length(p);\n"
+       "    float rc = mix(0.54, 0.84, sqrt(age));\n"
+       "    float th = mix(0.22, 0.085, age);\n"
+       "    float d1 = (r - rc) / max(th, 0.02);\n"
+       "    float ring = exp(-d1 * d1 * 3.8);\n"
+       "    float d2 = (r - rc * 0.68) / max(th * 0.85, 0.02);\n"
+       "    float ring2 = exp(-d2 * d2 * 5.2) * 0.34 * (1.0 - age);\n"
+       "    float ig = clamp(1.0 - r, 0.0, 1.0) * 0.16 * (1.0 - age);\n"
+       "    float ang = atan(p.y, p.x);\n"
+       "    float rip = 0.86 + 0.14 * sin(ang * 7.0 + u_time * 10.0);\n"
+       "    float shp = clamp(((ring + ring2) * rip + ig) * (1.0 - r * r), 0.0, 1.0);\n"
+       "    if (shp < 0.005) discard;\n"
+       "    float a = clamp(v_base_color.a * shp * soft_fade, 0.0, 1.0);\n"
+       "    vec3 em = emis_rgb * (shp * soft_fade);\n"
+       "    out_col = vec4(em + base_rgb * a, a * 0.5);\n"
+       "    bloom_emit = em * 0.55;\n"
+       "  } else if ((flags & FX_FLAG_PROCEDURAL_BEAM) != 0u) {\n"
+       "    float y = luv.y * 2.0 - 1.0; float y2 = y * y;\n"
+       "    float halo = exp(-y2 * 4.0) * clamp(1.0 - y2, 0.0, 1.0);\n"
+       "    float core = exp(-y2 * 30.0);\n"
+       "    float rip = 0.90 + 0.10 * sin(v_roll_ribbon.z * 18.85 - u_time * 30.0);\n"
+       "    float shp = clamp(halo * rip + core, 0.0, 1.0);\n"
+       "    if (shp < 0.004) discard;\n"
+       "    float lum = dot(emis_rgb, vec3(0.3333));\n"
+       "    vec3 crgb = mix(emis_rgb, vec3(lum * 1.25), 0.8);\n"
+       "    float a = clamp(v_base_color.a * halo * soft_fade, 0.0, 1.0);\n"
+       "    vec3 em = (emis_rgb * halo * rip + crgb * core) * soft_fade;\n"
+       "    out_col = vec4(em + base_rgb * a, a);\n"
+       "    bloom_emit = em * 0.72;\n"
+       "  } else {\n"
+       "    bool is_wet = (flags & FX_FLAG_WET_BLOOD) != 0u;\n"
+       "    vec2 tscale = is_wet ? vec2(0.25) : vec2(0.125);\n"
+       "    vec2 suv = luv;\n"
+       "    vec2 guv = luv * tscale;\n"
+       "    if (mode == FX_MODE_RIBBON_SEGMENT) {\n"
+       "      float spd = is_wet ? 3.2 : 2.4;\n"
+       "      float scr = ((flags & FX_FLAG_RIBBON_SCROLL) != 0u) ? (u_time * spd) : 0.0;\n"
+       "      float ru = v_roll_ribbon.z - scr;\n"
+       "      suv.x = fract(ru);\n"
+       "      guv = vec2(ru, luv.y) * tscale;\n"
+       "    }\n"
+       "    vec2 duvx = dFdx(guv); vec2 duvy = dFdy(guv);\n"
+       "    bool do_flip = ((flags & FX_FLAG_FLIPBOOK) != 0u && tile1 != tile0);\n"
+       "    float fb = do_flip ? clamp(v_emissive.a, 0.0, 1.0) : 0.0;\n"
+       "    vec2 u0 = is_wet ? efx_gore_uv(tile0, suv) : efx_tile_uv(tile0, suv);\n"
+       "    vec2 u1 = do_flip ? (is_wet ? efx_gore_uv(tile1, suv) : efx_tile_uv(tile1, suv)) : u0;\n"
+       "    vec4 acol = is_wet ? textureGrad(u_gore_atlas, u0, duvx, duvy)\n"
+       "                       : textureGrad(u_fx_atlas, u0, duvx, duvy);\n"
+       "    if (do_flip) {\n"
+       "      vec4 acol1 = is_wet ? textureGrad(u_gore_atlas, u1, duvx, duvy)\n"
+       "                          : textureGrad(u_fx_atlas, u1, duvx, duvy);\n"
+       "      acol = mix(acol, acol1, fb);\n"
+       "    }\n"
+       "    if (mode == FX_MODE_RIBBON_SEGMENT) {\n"
+       "      float edge = 1.0 - abs(luv.y * 2.0 - 1.0);\n"
+       "      acol.a *= smoothstep(0.0, is_wet ? 0.06 : 0.14, edge);\n"
+       "      if ((flags & FX_FLAG_RIBBON_SCROLL) != 0u && !is_wet)\n"
+       "        acol.rgb *= 0.90 + 0.15 * sin(v_roll_ribbon.z * 9.0 - u_time * 18.0);\n"
+       "    }\n"
+       "    if (acol.a * soft_fade < 0.004) discard;\n"
+       "    bool need_nrm = is_wet ||\n"
+       "        ((flags & (FX_FLAG_DISSOLVE | FX_FLAG_LIT | FX_FLAG_DARK_VOID |\n"
+       "                   FX_FLAG_FIRE_RAMP | FX_FLAG_PLASMA_ORB)) != 0u);\n"
+       "    vec4 anrm = vec4(0.5, 0.5, 0.5, 1.0);\n"
+       "    if (need_nrm) {\n"
+       "      anrm = is_wet ? textureGrad(u_gore_normal, u0, duvx, duvy)\n"
+       "                    : textureGrad(u_fx_normal, u0, duvx, duvy);\n"
+       "      if (do_flip) {\n"
+       "        vec4 anrm1 = is_wet ? textureGrad(u_gore_normal, u1, duvx, duvy)\n"
+       "                            : textureGrad(u_fx_normal, u1, duvx, duvy);\n"
+       "        anrm = mix(anrm, anrm1, fb);\n"
+       "      }\n"
+       "    }\n"
+       "    float dm = 1.0;\n"
+       "    if ((flags & FX_FLAG_DISSOLVE) != 0u) {\n"
+       "      bool fball = (flags & FX_FLAG_FIRE_RAMP) != 0u;\n"
+       "      bool wbead = is_wet && tile0 >= 4u;\n"
+       "      float erode = fball ? (age * age * age * 0.75) : (wbead ? (age * age * 0.88) : (age * age * 0.85));\n"
+       "      float sband = wbead ? 0.16 : 0.28;\n"
+       "      float rdis = smoothstep(erode, erode + sband, anrm.a * acol.a);\n"
+       "      float onset = fball ? smoothstep(0.35, 0.75, age) : smoothstep(0.14, 0.48, age);\n"
+       "      dm = mix(1.0, rdis, onset);\n"
+       "    }\n"
+       "    float sa = acol.a * dm * soft_fade;\n"
+       "    if (sa < 0.004) discard;\n"
+       "    float thickness = anrm.b;\n"
+       "    float tier = u_efx_params.y;\n"
+       "    vec3 cam_fwd = normalize(u_viewdir.xyz);\n"
+       "    vec3 wn = -cam_fwd;\n"
+       "    if (is_wet || ((flags & FX_FLAG_LIT) != 0u && u_efx_params.w > 0.5)) {\n"
+       "      vec3 cam_right = normalize(u_liquid_view_right.xyz);\n"
+       "      vec3 cam_up = normalize(u_liquid_view_up.xyz);\n"
+       "      vec2 nxy = anrm.xy * 2.0 - 1.0;\n"
+       "      vec2 rn = vec2(nxy.x * v_roll_ribbon.x - nxy.y * v_roll_ribbon.y,\n"
+       "                     nxy.x * v_roll_ribbon.y + nxy.y * v_roll_ribbon.x);\n"
+       "      float nz = sqrt(clamp(1.0 - dot(rn, rn), 0.0, 1.0));\n"
+       "      wn = normalize(cam_right * rn.x + cam_up * rn.y - cam_fwd * nz);\n"
+       "    }\n"
+       "    if (is_wet) {\n"
+       "      bool is_mist = tile0 <= 3u;\n"
+       "      bool is_chunk = (tile0 >= 10u && tile0 <= 14u);\n"
+       "      bool is_bone = (tile0 >= 13u && tile0 <= 14u);\n"
+       "      vec3 to_eye = u_vieworg.xyz - v_world_pos;\n"
+       "      float el2 = dot(to_eye, to_eye);\n"
+       "      vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : (-cam_fwd);\n"
+       "      float ndv = max(dot(wn, V), 0.001);\n"
+       "      vec3 al_tex = is_lin ? efx_srgb_to_lin(acol.rgb) : acol.rgb;\n"
+       "      vec3 alb = base_rgb * al_tex;\n"
+       "      if (!is_chunk) alb *= mix(is_mist ? 1.24 : 1.18, is_mist ? 0.56 : 0.34, smoothstep(0.14, 0.90, thickness));\n"
+       "      else if (!is_bone) alb *= mix(1.08, 0.78, thickness);\n"
+       "      vec3 kdir = normalize(vec3(0.24, 0.18, 0.95) + V * 0.20);\n"
+       "      float kwrap = 0.68 + 0.32 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0);\n"
+       "      vec3 dacc = alb * kwrap;\n"
+       "      float sss_m = is_mist ? (1.0 - thickness * 0.50) : (is_bone ? 0.06 : (is_chunk ? 0.14 : (1.0 - thickness * 0.70)));\n"
+       "      float spow = is_mist ? 44.0 : (is_chunk ? (is_bone ? 32.0 : 46.0) : 76.0);\n"
+       "      float sgain = is_mist ? (0.26 * smoothstep(0.32, 0.85, thickness)) : (is_bone ? 0.34 : (is_chunk ? 0.62 : 0.96));\n"
+       "      float kspec = pow(clamp(dot(wn, normalize(V + kdir)), 0.0, 1.0), spow) * sgain;\n"
+       "      float fres = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6);\n"
+       "      float rlum = max(dot(max(base_rgb, vec3(0.18)), vec3(0.299, 0.587, 0.114)), 0.14);\n"
+       "      vec3 sacc = vec3(rlum, rlum * 0.94, rlum * 0.92) * (kspec * 0.65 + fres * (is_mist ? 0.04 : 0.24));\n");
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    GLSF("      if ((flags & FX_FLAG_LIT) != 0u && u_efx_params.w > 0.5) {\n"
+         "        vec3 dl_d, dl_s;\n"
+         "        efx_accum_dlights(wn, V, cam_fwd, tier, true, thickness, sss_m, spow, sgain, dl_d, dl_s);\n"
+         "        dacc += alb * dl_d;\n"
+         "        sacc += dl_s;\n"
+         "      }\n");
+  }
+  GLSF("      float a = clamp(v_base_color.a * sa, 0.0, 1.0);\n"
+       "      float smask = smoothstep(0.08, 0.40, a) * soft_fade;\n"
+       "      vec3 em = emis_rgb * al_tex * sa;\n"
+       "      out_col = vec4(dacc * a + sacc * smask + em, a);\n"
+       "      bloom_emit = em * 0.45;\n"
+       "    } else {\n"
+       "      vec3 lit_col = base_rgb;\n"
+       "      if ((flags & FX_FLAG_LIT) != 0u && u_efx_params.w > 0.5) {\n"
+       "        float hemi = 0.78 + 0.22 * (wn.z * 0.5 + 0.5);\n"
+       "        vec3 acc = base_rgb * hemi;\n");
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    GLSF("        vec3 dl_d, dl_s;\n"
+         "        efx_accum_dlights(wn, -cam_fwd, cam_fwd, tier, false, thickness, 0.0, 16.0, 0.0, dl_d, dl_s);\n"
+         "        acc += base_rgb * dl_d;\n");
+  }
+  GLSF("        lit_col = acc;\n"
+       "      }\n"
+       "      if ((flags & FX_FLAG_DARK_VOID) != 0u) {\n"
+       "        float a = clamp(v_base_color.a * sa, 0.0, 1.0);\n"
+       "        float rg = clamp((1.0 - thickness) * sa, 0.0, 1.0) * (1.0 - age);\n"
+       "        vec3 em = emis_rgb * (rg * 0.45);\n"
+       "        out_col = vec4(vec3(0.02, 0.01, 0.04) * a + em, a);\n"
+       "        bloom_emit = em * 0.55;\n"
+       "      } else if ((flags & FX_FLAG_FIRE_RAMP) != 0u) {\n"
+       "        float heat = acol.r; float soot = acol.g; float embers = acol.b;\n"
+       "        float cool = clamp(1.36 - age * 1.22, 0.0, 1.0);\n"
+       "        float temp = clamp(heat * cool, 0.0, 1.0);\n"
+       "        float fmask = smoothstep(0.06, 0.46, temp) * sa;\n"
+       "        vec3 frgb = efx_blackbody(temp) * emis_rgb * (fmask * 1.48);\n"
+       "        vec3 ergb = vec3(2.65, 1.20, 0.32) * emis_rgb * (embers * clamp(1.0 - age * 0.68, 0.0, 1.0) * sa);\n"
+       "        float sbody = smoothstep(0.05, 0.52, soot);\n"
+       "        float sramp = mix(0.85, 1.55, smoothstep(0.08, 0.42, age));\n"
+       "        float sa_s = clamp(sbody * sa * v_base_color.a * sramp, 0.0, 1.0);\n"
+       "        float iscat = (tier >= 0.5) ? (clamp(heat * 1.05 + (1.0 - thickness) * 0.38, 0.0, 1.0) *\n"
+       "                      clamp(1.05 - age * 0.96, 0.0, 1.0) * ((tier >= 1.5) ? 0.72 : 0.40)) : 0.0;\n"
+       "        vec3 wback = vec3(1.45, 0.28, 0.04) * emis_rgb * (iscat * sa_s);\n"
+       "        out_col = vec4(lit_col * sa_s + wback + frgb + ergb, sa_s);\n"
+       "        bloom_emit = (frgb + ergb) * 0.52;\n"
+       "      } else if ((flags & FX_FLAG_PLASMA_ORB) != 0u) {\n"
+       "        float energy = acol.r; float body = acol.g; float elec = acol.b;\n"
+       "        vec2 pn = anrm.xy * 2.0 - 1.0;\n"
+       "        float pnz = sqrt(clamp(1.0 - dot(pn, pn), 0.0, 1.0));\n"
+       "        float fres = pow(clamp(1.0 - pnz, 0.0, 1.0), 2.4);\n"
+       "        float ba = clamp(smoothstep(0.06, 0.65, body) * sa * v_base_color.a, 0.0, 1.0);\n"
+       "        vec3 brgb = lit_col * ((0.42 + 0.58 * pnz) * ba);\n"
+       "        float fis = smoothstep(0.14, 0.88, energy);\n"
+       "        float hc = energy * energy * energy;\n"
+       "        float pulse = 0.90 + 0.20 * age;\n"
+       "        float elum = max(dot(emis_rgb, vec3(0.299, 0.587, 0.114)), 0.25);\n"
+       "        vec3 dtint = emis_rgb * 0.85;\n"
+       "        vec3 hwhite = mix(emis_rgb, vec3(elum * 1.45), 0.55);\n"
+       "        vec3 prgb = (dtint * fis * (0.48 + 0.52 * thickness) + hwhite * hc * 0.65 +\n"
+       "                     emis_rgb * fres * (0.40 + 0.60 * body) * 0.42) * (sa * pulse);\n"
+       "        float emask = smoothstep(0.12, 0.86, elec);\n"
+       "        float ecore = smoothstep(0.58, 0.96, elec);\n"
+       "        vec3 ewhite = mix(emis_rgb, vec3(elum * 1.75), 0.72);\n"
+       "        vec3 ergb = (emis_rgb * (emask * 0.65) + ewhite * (ecore * 0.85)) * sa;\n"
+       "        out_col = vec4(brgb + prgb + ergb, ba);\n"
+       "        bloom_emit = (prgb + ergb) * 0.65;\n"
+       "      } else {\n"
+       "        vec3 al_tex = is_lin ? efx_srgb_to_lin(acol.rgb) : acol.rgb;\n"
+       "        float a = clamp(v_base_color.a * sa, 0.0, 1.0);\n"
+       "        vec3 em = emis_rgb * al_tex * sa;\n"
+       "        out_col = vec4(lit_col * al_tex * a + em, a);\n"
+       "        bloom_emit = em * 0.55;\n"
+       "      }\n"
+       "    }\n"
+       "  }\n");
+  write_efx_vol_fog_apply(buf, bits, ext_bits, true);
+  if (bits & GLS_BLOOM_GENERATE) {
+    GLSF("  o_bloom = vec4(max(bloom_emit, vec3(0.0)), out_col.a);\n");
+  }
+  GLSF("  o_color = out_col;\n"
+       "}\n");
+}
+
+static void write_fx_distortion_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  write_header(buf, bits, ext_bits);
+  write_block(buf, bits);
+  GLSF("#define FX_DISTORT_MODE_RIBBON         0u\n"
+       "#define FX_DISTORT_FLAG_SOFT_DEPTH     (1u << 0u)\n"
+       "#define FX_DISTORT_FLAG_CHROMATIC      (1u << 1u)\n"
+       "#define FX_DISTORT_FLAG_DOUBLE_RING    (1u << 3u)\n");
+  GLSL(uniform sampler2D u_refract;)
+  GLSL(uniform sampler2D u_liquid_depth;)
+  GLSF("in vec3 v_world_pos;\n"
+       "in float v_eye_depth;\n"
+       "in vec4 v_uv_params;\n"
+       "in vec4 v_distort_arg;\n"
+       "in vec4 v_axis_basis;\n"
+       "in vec3 v_sheen_tint;\n"
+       "flat in uint v_packed_meta;\n");
+  if (gl_config.ver_es)
+    GLSL(layout(location = 0))
+  GLSL(out vec4 o_color;)
+  if (bits & GLS_BLOOM_GENERATE) {
+    if (gl_config.ver_es)
+      GLSL(layout(location = 1))
+    GLSL(out vec4 o_bloom;)
+  }
+  write_efx_srgb_helpers(buf);
+  GLSF("vec3 dist_sample_safe(vec2 base_uv, vec2 ofs, float min_raw_d) {\n"
+       "  vec2 cuv = clamp(base_uv + ofs, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+       "  float rd = texture(u_liquid_depth, cuv).r;\n"
+       "  if (rd <= 0.2505 || rd < min_raw_d) {\n"
+       "    vec2 huv = clamp(base_uv + ofs * 0.4, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+       "    float hrd = texture(u_liquid_depth, huv).r;\n"
+       "    cuv = (hrd <= 0.2505 || hrd < min_raw_d) ? base_uv : huv;\n"
+       "  }\n"
+       "  return textureLod(u_refract, cuv, 0.0).rgb;\n"
+       "}\n"
+       "void main() {\n"
+       "  uint pkd = v_packed_meta;\n"
+       "  uint mode = pkd & 0xFu;\n"
+       "  uint flags = (pkd >> 20u) & 0xFFFu;\n"
+       "  vec2 luv = v_uv_params.xy;\n"
+       "  float age = clamp(v_uv_params.w, 0.0, 1.0);\n"
+       "  float fade_a = clamp(v_distort_arg.y, 0.0, 1.0);\n"
+       "  if (fade_a <= 0.003) discard;\n"
+       "  if (mode == FX_DISTORT_MODE_RIBBON) {\n"
+       "    float qy = luv.y * 2.0 - 1.0;\n"
+       "    if (qy * qy >= 1.0) discard;\n"
+       "  } else {\n"
+       "    vec2 qp = luv * 2.0 - 1.0;\n"
+       "    float r2 = dot(qp, qp);\n"
+       "    if (r2 >= 1.0 || r2 < 1e-6) discard;\n"
+       "  }\n"
+       "  float zn = max(u_efx_screen.z, 0.5);\n"
+       "  float zf = max(u_efx_screen.w, zn + 16.0);\n"
+       "  vec2 base_uv = clamp(gl_FragCoord.xy * u_efx_screen.xy, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+       "  float raw_base_d = texture(u_liquid_depth, base_uv).r;\n"
+       "  if (raw_base_d <= 0.2505) discard;\n"
+       "  float scene_d = efx_lin_depth(zn, zf, raw_base_d);\n"
+       "  float ddiff = scene_d - v_eye_depth;\n"
+       "  if (ddiff <= 0.0) discard;\n"
+       "  float soft_fade = 1.0;\n"
+       "  if ((flags & FX_DISTORT_FLAG_SOFT_DEPTH) != 0u && v_uv_params.z > 0.0 && u_efx_params.x > 1e-4) {\n"
+       "    soft_fade = clamp((ddiff * v_uv_params.z) / u_efx_params.x, 0.0, 1.0);\n"
+       "    soft_fade = soft_fade * soft_fade * (3.0 - 2.0 * soft_fade);\n"
+       "  }\n"
+       "  vec2 dn = vec2(0.0); float mask = 0.0; float sheen = 0.0;\n"
+       "  if (mode == FX_DISTORT_MODE_RIBBON) {\n"
+       "    float y = luv.y * 2.0 - 1.0; float y2 = y * y;\n"
+       "    float u = v_distort_arg.z;\n"
+       "    vec2 sdir = v_axis_basis.xy;\n"
+       "    vec2 adir = vec2(-sdir.y, sdir.x);\n"
+       "    float cyl = sin(y * 3.14159265) * (1.0 - y2);\n"
+       "    float w1 = sin(u * 8.5 - u_time * 14.0 + y * 3.2);\n"
+       "    float w2 = sin(u * 16.5 + u_time * 18.5 - y * 5.2) * 0.55;\n"
+       "    float w3 = cos(u * 6.0 - u_time * 10.5 + y * 4.0);\n"
+       "    float sw = clamp(1.0 - age * 1.35, 0.0, 1.0);\n"
+       "    float hw = 0.45 + 0.55 * smoothstep(0.06, 0.55, age);\n"
+       "    dn = sdir * (cyl * (1.05 * sw + 0.36) + (w1 + w2) * 0.44 * hw) + adir * ((w3 - w2 * 0.65) * 0.28 * hw);\n"
+       "    float renv = pow(clamp(1.0 - y2, 0.0, 1.0), 1.25);\n"
+       "    mask = clamp(renv * fade_a * soft_fade, 0.0, 1.0);\n"
+       "    sheen = abs(cyl) * sw * renv * 0.14;\n"
+       "  } else {\n"
+       "    vec2 p = luv * 2.0 - 1.0; float r = length(p);\n"
+       "    vec2 sr = p.x * v_axis_basis.xy + p.y * v_axis_basis.zw;\n"
+       "    float srl = length(sr);\n"
+       "    vec2 rdir = srl > 1e-4 ? (sr / srl) : (p / r);\n"
+       "    float rc = mix(0.22, 0.76, sqrt(age));\n"
+       "    float rw = mix(0.22, 0.11, age);\n"
+       "    float d1 = (r - rc) / max(rw, 0.03);\n"
+       "    float e1 = exp(-d1 * d1 * 2.2);\n"
+       "    float slope = -d1 * e1;\n"
+       "    float renv = exp(-d1 * d1 * 1.35);\n"
+       "    if ((flags & FX_DISTORT_FLAG_DOUBLE_RING) != 0u) {\n"
+       "      float d2 = (r - rc * 0.62) / max(rw * 0.85, 0.03);\n"
+       "      float e2 = exp(-d2 * d2 * 2.8) * (1.0 - age);\n"
+       "      slope += -0.45 * d2 * e2; renv += 0.38 * e2;\n"
+       "    }\n"
+       "    float ang = atan(p.y, p.x);\n"
+       "    float rm = 0.86 + 0.14 * sin(ang * 5.0 + v_distort_arg.z * 2.0 + u_time * 8.0);\n"
+       "    float ef = smoothstep(1.0, 0.70, r) * smoothstep(0.0, 0.08, r);\n"
+       "    dn = rdir * (slope * rm * ef);\n"
+       "    mask = clamp(renv * ef * fade_a * soft_fade, 0.0, 1.0);\n"
+       "    sheen = exp(-d1 * d1 * 4.5) * ef * (1.0 - age) * 0.16;\n"
+       "  }\n"
+       "  if (mask < 0.004) discard;\n"
+       "  vec2 edge_d = min(base_uv - u_liquid_bounds.xy, u_liquid_bounds.zw - base_uv);\n"
+       "  float efade = smoothstep(0.0, 0.025, min(edge_d.x, edge_d.y));\n"
+       "  vec2 focal = u_liquid_surface.zw;\n"
+       "  float edist = max(v_eye_depth, 36.0);\n"
+       "  float max_uv = max(u_efx_viewmodel.w, 0.025);\n"
+       "  vec2 ofs = clamp(dn * (v_distort_arg.x * mask * efade) * focal / edist, vec2(-max_uv), vec2(max_uv));\n"
+       "  float min_d = max(v_eye_depth - 1.5, zn);\n"
+       "  float min_raw_d = ((zn + zf) - (2.0 * zn * zf) / min_d) / max(zf - zn, 1e-4) * 0.5 + 0.5;\n"
+       "  vec3 refr;\n"
+       "  if ((flags & FX_DISTORT_FLAG_CHROMATIC) != 0u && u_efx_viewmodel.z > 0.001 && dot(ofs, ofs) > 1e-7) {\n"
+       "    float chr = u_efx_viewmodel.z * clamp(1.0 - age * 0.65, 0.0, 1.0);\n"
+       "    vec2 uv_r = clamp(base_uv + ofs * (1.0 + chr), u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
+       "    float rd_r = texture(u_liquid_depth, uv_r).r;\n"
+       "    if (rd_r <= 0.2505 || rd_r < min_raw_d) {\n"
+       "      refr = dist_sample_safe(base_uv, ofs, min_raw_d);\n"
+       "    } else {\n"
+       "      refr.r = textureLod(u_refract, uv_r, 0.0).r;\n"
+       "      refr.g = dist_sample_safe(base_uv, ofs, min_raw_d).g;\n"
+       "      refr.b = dist_sample_safe(base_uv, ofs * (1.0 - chr), min_raw_d).b;\n"
+       "    }\n"
+       "  } else {\n"
+       "    refr = dist_sample_safe(base_uv, ofs, min_raw_d);\n"
+       "  }\n"
+       "  float ba = smoothstep(0.0, 0.12, mask);\n"
+       "  vec3 st = (u_hdr_out_params.x > 0.5) ? efx_srgb_to_lin(v_sheen_tint) : v_sheen_tint;\n"
+       "  vec3 srgb = st * (sheen * soft_fade * fade_a);\n");
+  if (bits & GLS_FOG_GLOBAL) {
+    GLSF("  { float sfd = u_fog_color.a * length(v_world_pos - u_vieworg.xyz);\n"
+         "    srgb *= exp(-(sfd * sfd)); }\n");
+  }
+  GLSF("  o_color = vec4(refr * ba + srgb, ba);\n");
+  if (bits & GLS_BLOOM_GENERATE) {
+    GLSF("  o_bloom = vec4(srgb * 0.45, 0.0);\n");
+  }
+  GLSF("}\n");
+}
+
+static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  write_header(buf, bits, ext_bits);
+  write_block(buf, bits);
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    write_dynamic_light_block(buf, bits);
+    write_shadow_page_block(buf, bits);
+  }
+  GLSF("#define BLOOD_STYLE_BURST   0u\n"
+       "#define BLOOD_STYLE_STREAK  1u\n"
+       "#define BLOOD_STYLE_DRIP    2u\n"
+       "#define BLOOD_STYLE_POOL    3u\n"
+       "#define BLOOD_STYLE_DROPLET 4u\n"
+       "#define BLOOD_STYLE_SKID    5u\n"
+       "#define BLOOD_FLAG_GREEN    (1u << 4u)\n"
+       "#define BLOOD_FLAG_OUTDOOR  (1u << 5u)\n"
+       "#define BLOOD_FLAG_PAINT    (1u << 6u)\n");
+  GLSL(uniform sampler2D u_blood_atlas;)
+  GLSL(uniform sampler2D u_blood_normal;)
+  GLSL(uniform sampler2D u_ibl_env;)
+  if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D)
+    GLSL(uniform sampler3D u_volumetric_3d;)
+  GLSF("struct PbrProbe {\n"
+       "  vec4 mins_weight; vec4 maxs_pad; vec4 center_radius; vec4 faces[6];\n"
+       "};\n"
+       "layout(std140) uniform PbrProbes {\n"
+       "  vec4 u_pbr_probe_hdr;\n"
+       "  PbrProbe u_pbr_probes[32];\n"
+       "};\n"
+       "in vec3 v_world_pos;\n"
+       "in float v_weight;\n"
+       "in vec4 v_uv_local;\n"
+       "in vec4 v_normal_age;\n"
+       "in vec4 v_tangent_sign;\n"
+       "in vec3 v_baked_light;\n"
+       "flat in uint v_packed_meta;\n");
+  if (gl_config.ver_es)
+    GLSL(layout(location = 0))
+  GLSL(out vec4 o_color;)
+  if (bits & GLS_BLOOM_GENERATE) {
+    if (gl_config.ver_es)
+      GLSL(layout(location = 1))
+    GLSL(out vec4 o_bloom;)
+  }
+  if (bits & GLS_DYNAMIC_LIGHTS)
+    write_dynamic_lights(buf, bits, false);
+  write_efx_srgb_helpers(buf);
+  GLSF("float bld_ggx(float ndh, float rough) {\n"
+       "  float a = rough * rough; float a2 = a * a;\n"
+       "  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;\n"
+       "  return a2 / max(3.14159265 * d * d, 1e-4);\n"
+       "}\n"
+       "float bld_spec(vec3 N, vec3 V, vec3 L, float rough, float F0) {\n"
+       "  float ndl = clamp(dot(N, L), 0.0, 1.0);\n"
+       "  if (ndl <= 1e-4) return 0.0;\n"
+       "  vec3 H = normalize(V + L);\n"
+       "  float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
+       "  float vdh = clamp(dot(V, H), 0.0, 1.0);\n"
+       "  float ndv = max(dot(N, V), 0.04);\n"
+       "  float D = bld_ggx(ndh, rough);\n"
+       "  float f1 = 1.0 - vdh; float f2 = f1 * f1;\n"
+       "  float F = F0 + (1.0 - F0) * (f2 * f2 * f1);\n"
+       "  float k = (rough + 1.0); k = (k * k) * 0.125;\n"
+       "  float dv = ndv * (1.0 - k) + k;\n"
+       "  float dl_k = ndl * (1.0 - k) + k;\n"
+       "  return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 6.0);\n"
+       "}\n"
+       "vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier) {\n"
+       "  float up = clamp(R.z * 0.5 + 0.5, 0.0, 1.0);\n"
+       "  vec3 grad = mix(room_l * 0.32, room_l * 0.95 + vec3(0.08), pow(up, 0.7));\n"
+       "  if (tier < 1.5) return grad;\n"
+       "  int cnt = int(u_pbr_probe_hdr.x + 0.5);\n"
+       "  vec3 psum = vec3(0.0); float wsum = 0.0;\n"
+       "  vec3 sq = R * R;\n"
+       "  for (int i = 0; i < 32; ++i) {\n"
+       "    if (i >= cnt) break;\n"
+       "    vec3 c = u_pbr_probes[i].center_radius.xyz;\n"
+       "    float rmax = max(u_pbr_probes[i].center_radius.w, 16.0) * 1.6;\n"
+       "    vec3 dv = wp - c;\n"
+       "    float d2 = dot(dv, dv);\n"
+       "    if (d2 >= rmax * rmax) continue;\n"
+       "    float w = clamp(1.0 - sqrt(d2) / rmax, 0.0, 1.0); w *= w;\n"
+       "    vec3 col = sq.x * (R.x >= 0.0 ? u_pbr_probes[i].faces[0].rgb : u_pbr_probes[i].faces[1].rgb)\n"
+       "             + sq.y * (R.y >= 0.0 ? u_pbr_probes[i].faces[2].rgb : u_pbr_probes[i].faces[3].rgb)\n"
+       "             + sq.z * (R.z >= 0.0 ? u_pbr_probes[i].faces[4].rgb : u_pbr_probes[i].faces[5].rgb);\n"
+       "    psum += col * w; wsum += w;\n"
+       "  }\n"
+       "  vec3 env;\n"
+       "  if (wsum >= 0.999) {\n"
+       "    env = psum / wsum;\n"
+       "  } else {\n"
+       "    vec3 d = normalize(R);\n"
+       "    vec2 iuv = vec2(atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265);\n"
+       "    vec3 sky = textureLod(u_ibl_env, iuv, clamp(rough, 0.0, 1.0) * 4.0).rgb;\n"
+       "    env = (wsum > 1e-4) ? mix(sky, psum / wsum, clamp(wsum, 0.0, 1.0)) : sky;\n"
+       "  }\n"
+       "  float rlum = clamp(max(room_l.r, max(room_l.g, room_l.b)) * 1.15, 0.0, 1.0);\n"
+       "  return mix(grad, env * (0.35 + 0.65 * rlum), 0.52);\n"
+       "}\n");
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    const bool clustered = (bits & GLS_CLUSTERED_LIGHTS) && (gl_config.caps & QGL_CAP_SHADER_STORAGE);
+    const bool fast_1tap = ((bits & GLS_SHADOW_FILTER_MASK) != GLS_SHADOW_FILTER_MOMENT);
+    if (fast_1tap) {
+      GLSF("float bld_shadow_page_fast(float page_value, vec3 wp, vec3 N, out float covered) {\n"
+           "  covered = 0.0;\n"
+           "  if (page_value < 0.0) return 1.0;\n"
+           "  int page = int(page_value + 0.5);\n"
+           "  if (page >= int(shadow_global.x)) return 1.0;\n"
+           "  shadow_page_t sp = shadow_get_page(page);\n"
+           "  vec4 clip = sp.matrix * vec4(wp + N * sp.params.w, 1.0);\n"
+           "  if (clip.w <= 0.0) return 1.0;\n"
+           "  vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);\n"
+           "  if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;\n"
+           "  covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));\n"
+           "  float uv_scale = sp.location.y > 0.0 ? sp.location.y : 1.0;\n"
+           "  float texel_uv = sp.params.y;\n"
+           "  vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));\n"
+           "  vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));\n"
+           "  float bias = sp.params.z;\n"
+           "  if (sp.location.w > 0.0 && bias > 0.0) {\n"
+           "    float nz = sp.location.z;\n"
+           "    bias = clamp(bias * (nz / max(clip.w * clip.w, nz * nz)), 0.000004, 0.004);\n"
+           "  }\n"
+           "  float res = shadow_compare_depth(sp.location.x, clamp(tc.xy * uv_scale, uv_min, uv_max), tc.z - bias);\n"
+           "  return mix(1.0, clamp(res, 0.0, 1.0), clamp(shadow_global.y, 0.0, 1.0));\n"
+           "}\n"
+           "float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) {\n"
+           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+           "  float kind = dl.shadow_pages1.z;\n"
+           "  if (kind < 0.5) return 1.0;\n"
+           "  float page = kind < 1.5 ? shadow_point_page(dl, wp - dl.position) : dl.shadow_pages0.x;\n"
+           "  float cov = 0.0;\n"
+           "  return bld_shadow_page_fast(page, wp, N, cov);\n"
+           "}\n"
+           "float bld_shadow_sun_fast(vec3 wp, vec3 N) {\n"
+           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+           "  if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;\n"
+           "  int first_page = int(shadow_sun.x + 0.5);\n"
+           "  int page_count = int(shadow_sun.y + 0.5);\n"
+           "  for (int i = 0; i < 4; i++) {\n"
+           "    if (i >= page_count) break;\n"
+           "    float cov = 0.0;\n"
+           "    float v = bld_shadow_page_fast(float(first_page + i), wp, N, cov);\n"
+           "    if (cov > 0.0) return mix(1.0, v, smoothstep(0.0, 0.08, cov));\n"
+           "  }\n"
+           "  return 1.0;\n"
+           "}\n");
+    } else {
+      GLSF("float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) { return shadow_factor_for_light(dl, wp, N); }\n"
+           "float bld_shadow_sun_fast(vec3 wp, vec3 N) { return shadow_sun_factor(wp, N); }\n");
+    }
+    GLSF("void bld_eval_dlight(dlight_t dl, vec3 N, vec3 V, float rough, float F0, float wet, bool use_shad,\n"
+         "                     inout vec3 dacc, inout vec3 sacc) {\n"
+         "  vec3 to_l = dl.position - v_world_pos;\n"
+         "  float r = max(dl.radius, 1.0);\n"
+         "  float d2 = dot(to_l, to_l);\n"
+         "  if (d2 >= r * r) return;\n"
+         "  float inv_d = inversesqrt(max(d2, 1.0));\n"
+         "  float atten = clamp(1.0 - (d2 * inv_d) / r, 0.0, 1.0); atten *= atten;\n"
+         "  if (atten <= 0.001) return;\n"
+         "  vec3 L = to_l * inv_d;\n"
+         "  float spot = 1.0;\n"
+         "  if (dl.cone.w != 0.0) {\n"
+         "    float mag = -dot(L, dl.cone.xyz);\n"
+         "    float cc = clamp(dl.cone.w, -1.0, 0.9999);\n"
+         "    spot = clamp((mag - cc) / max(1.0 - cc, 1e-4), 0.0, 1.0);\n"
+         "    if (spot <= 0.0) return;\n"
+         "  }\n"
+         "  float vis = use_shad ? bld_shadow_light_fast(dl, v_world_pos, N) : 1.0;\n"
+         "  vec3 lcol = max(dl.color.rgb, vec3(0.0)) * (max(dl.color.a, 0.0) * atten * spot * vis);\n"
+         "  float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);\n"
+         "  dacc += lcol * (ndl * 1.35);\n"
+         "  sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);\n"
+         "}\n"
+         "void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float tier,\n"
+         "                       out vec3 dacc, out vec3 sacc) {\n"
+         "  dacc = vec3(0.0); sacc = vec3(0.0);\n"
+         "  bool use_shad = (tier >= 2.5);\n"
+         "  if (use_shad && shadow_sun.y > 0.5 && u_r11_sun_color.a > 0.001) {\n"
+         "    vec3 sdir = normalize(-u_r11_sun_dir.xyz);\n"
+         "    float svis = bld_shadow_sun_fast(v_world_pos, N);\n"
+         "    float sndl = clamp(dot(N, sdir) * 0.72 + 0.28, 0.0, 1.0);\n"
+         "    vec3 scol = u_r11_sun_color.rgb * (u_r11_sun_color.a * svis * 0.65);\n"
+         "    dacc += scol * sndl;\n"
+         "    sacc += scol * (bld_spec(N, V, sdir, rough, F0) * wet * 1.15);\n"
+         "  }\n"
+         "  if (use_shad && u_r11_lighting.y > 0.5) {\n"
+         "    dacc += r11_sample_gi_grid(v_world_pos).rgb * (max(u_r11_lighting.z, 0.0) * 0.35);\n"
+         "  }\n"
+         "  if (num_dlights <= 0) return;\n");
+    if (clustered) {
+      GLSF("  int tx = clamp(int((gl_FragCoord.x - cluster_viewport.x) * cluster_viewport.z * 16.0), 0, 15);\n"
+           "  int ty = clamp(int((gl_FragCoord.y - cluster_viewport.y) * cluster_viewport.w * 8.0), 0, 7);\n"
+           "  float dep = 1.0 / max(gl_FragCoord.w, 1e-6);\n"
+           "  int tz = clamp(int(floor(log2(max(dep, cluster_depth.x)) * cluster_depth.z + cluster_depth.w)), 0, 23);\n"
+           "  int base = (tx + ty * 16 + tz * 128) * 2;\n"
+           "  uvec4 m0 = b_light_clusters[base];\n"
+           "  uvec4 m1 = b_light_clusters[base + 1];\n"
+           "  while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {\n"
+           "    int idx;\n"
+           "    if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }\n"
+           "    else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }\n"
+           "    else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }\n"
+           "    else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }\n"
+           "    else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }\n"
+           "    else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }\n"
+           "    else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }\n"
+           "    else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }\n"
+           "    if (idx < num_dlights) {\n"
+           "      bld_eval_dlight(b_light_records[idx], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
+           "    }\n"
+           "  }\n"
+           "}\n");
+    } else {
+      GLSF("  int nl = min(num_dlights, 16);\n"
+           "  for (int i = 0; i < 16; i++) {\n"
+           "    if (i >= nl) break;\n"
+           "    bld_eval_dlight(dlights[i], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
+           "  }\n"
+           "}\n");
+    }
+  }
+  GLSF("void main() {\n"
+       "  uint pkd = v_packed_meta;\n"
+       "  uint style = pkd & 0xFu;\n"
+       "  bool is_green = (pkd & BLOOD_FLAG_GREEN) != 0u;\n"
+       "  bool is_outdoor = (pkd & BLOOD_FLAG_OUTDOOR) != 0u;\n"
+       "  bool is_paint = (pkd & BLOOD_FLAG_PAINT) != 0u;\n"
+       "  float seed = float((pkd >> 8u) & 0xFFu) * (1.0 / 255.0);\n"
+       "  float dalpha = float((pkd >> 16u) & 0xFFu) * (1.0 / 255.0);\n"
+       "  float fweight = clamp(v_weight, 0.0, 1.0);\n"
+       "  if (fweight <= 0.003 || dalpha <= 0.003) discard;\n"
+       "  vec4 btex = texture(u_blood_atlas, v_uv_local.xy);\n"
+       "  float thickness = btex.r; float mottle = btex.g; float arrival = btex.b; float ba = btex.a;\n"
+       "  if (ba < 0.008) discard;\n"
+       "  float age = max(v_normal_age.w, 0.0);\n"
+       "  float prog = v_uv_local.z; float anim_t = v_uv_local.w;\n"
+       "  float fmask = 1.0; float lbead = 0.0; float lslope = 0.0; float fbead = 0.0;\n"
+       "  if (style == BLOOD_STYLE_POOL) {\n"
+       "    fmask = smoothstep(prog + 0.04, prog - 0.05, arrival);\n"
+       "    fbead = smoothstep(0.085, 0.0, abs(arrival - prog)) * (1.0 - anim_t) * step(0.15, arrival);\n"
+       "    thickness *= mix(0.55, 1.0, smoothstep(prog + 0.04, prog - 0.22, arrival));\n"
+       "  } else if (style == BLOOD_STYLE_DRIP) {\n"
+       "    fmask = smoothstep(prog + 0.025, prog - 0.028, arrival);\n"
+       "    float td = prog - arrival;\n"
+       "    float mov = 1.0 - smoothstep(0.86, 1.0, anim_t);\n"
+       "    float tofs = (td - 0.024) / 0.028;\n"
+       "    lbead = exp(-tofs * tofs) * step(0.15, arrival) * mov;\n"
+       "    lslope = clamp(-tofs, -1.0, 1.0) * lbead;\n"
+       "  } else {\n"
+       "    fmask = smoothstep(prog + 0.06, prog - 0.05, arrival);\n"
+       "  }\n"
+       "  float rain_w = (is_outdoor && u_efx_params.z >= 3.5) ? clamp(u_r16_pbr_ext.z, 0.0, 1.0) : 0.0;\n"
+       "  float alpha = clamp(ba * fmask * fweight * dalpha * (1.0 - rain_w * 0.32), 0.0, 1.0);\n"
+       "  if (alpha < 0.008) discard;\n"
+       "  vec4 ntex = texture(u_blood_normal, v_uv_local.xy);\n"
+       "  float dry_rate = mix(0.016, 0.082, ntex.a);\n"
+       "  float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.25, 2.6, age) * (1.0 - rain_w * 0.85);\n"
+       "  float odepth = clamp(thickness * (0.76 + 0.46 * mottle) + fbead * 0.26 + lbead * 0.36, 0.0, 1.0);\n"
+       "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
+       "  vec3 albedo; vec3 acid_em = vec3(0.0);\n"
+       "  if (is_paint) {\n"
+       "    albedo = max(v_baked_light, vec3(0.08));\n"
+       "  } else if (is_green) {\n"
+       "    vec3 fy = mix(vec3(0.95, 0.90, 0.04), vec3(0.68, 0.62, 0.015), smoothstep(0.12, 0.86, odepth));\n"
+       "    albedo = mix(fy, vec3(0.46, 0.40, 0.025), dry * 0.74);\n"
+       "    float bp = 0.82 + 0.18 * sin(u_time * 3.8 + seed * 12.0 + mottle * 9.0);\n"
+       "    acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;\n"
+       "    if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;\n"
+       "  } else {\n"
+       "    float hs = (seed - 0.5) * 0.03;\n"
+       "    vec3 fr = mix(vec3(0.42 + hs, 0.014, 0.010), vec3(0.22 + hs * 0.25, 0.0055, 0.0045), smoothstep(0.14, 0.84, odepth));\n"
+       "    albedo = mix(fr, vec3(0.135, 0.015, 0.011), dry * 0.80);\n"
+       "    albedo *= mix(1.0, 0.78 + 0.40 * mottle, 0.30 + 0.35 * dry);\n"
+       "  }\n"
+       "  if (is_lin) albedo = efx_srgb_to_lin(albedo);\n"
+       "  vec3 gn = normalize(v_normal_age.xyz);\n"
+       "  vec3 T = v_tangent_sign.xyz - gn * dot(v_tangent_sign.xyz, gn);\n"
+       "  float tl2 = dot(T, T);\n"
+       "  T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));\n"
+       "  vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);\n"
+       "  float imask = smoothstep(0.18, 0.58, thickness) * smoothstep(0.24, 0.72, alpha);\n"
+       "  vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.76, 0.32, dry) * imask);\n"
+       "  nxy.y += lslope * 0.42 * smoothstep(0.18, 0.55, alpha);\n"
+       "  if (style == BLOOD_STYLE_POOL) {\n"
+       "    float pw = smoothstep(0.30, 0.78, thickness) * (1.0 - dry * 0.85);\n"
+       "    nxy += vec2(sin(v_world_pos.x * 0.22 + mottle * 6.2831), cos(v_world_pos.y * 0.22 - mottle * 4.7123)) * (0.09 * pw);\n"
+       "  }\n"
+       "  float nl2 = dot(nxy, nxy); if (nl2 > 0.49) nxy *= inversesqrt(nl2) * 0.70;\n"
+       "  vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));\n"
+       "  vec3 to_eye = u_vieworg.xyz - v_world_pos;\n"
+       "  float el2 = dot(to_eye, to_eye);\n"
+       "  vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;\n"
+       "  float fres_ndv = max(dot(normalize(mix(gn, N, 0.16)), V), 0.04);\n"
+       "  float tier = u_efx_params.y;\n"
+       "  float wet = clamp((1.0 - dry * 0.86) * (0.36 + 0.64 * ntex.b) + lbead * 0.38 + fbead * 0.26 + rain_w * 0.45, 0.0, 1.0);\n"
+       "  float rough = mix(0.74, 0.09, wet);\n"
+       "  const float F0 = 0.028;\n"
+       "  vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));\n"
+       "  float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));\n"
+       "  vec3 kdir = normalize(vec3(0.24, 0.18, 0.95) + V * 0.22);\n"
+       "  vec3 diff_l = room_l * (0.78 + 0.22 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));\n"
+       "  float smask = (alpha * alpha) * smoothstep(0.28, 0.72, thickness) * fweight;\n"
+       "  vec3 sacc = room_l * (bld_spec(N, V, kdir, rough, F0) * wet * ((tier >= 1.5) ? 0.95 : 0.70));\n"
+       "  if (tier >= 0.5) {\n"
+       "    float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;\n"
+       "    float fres = F0 + (1.0 - F0) * (ff2 * ff2 * ff1);\n"
+       "    vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier);\n"
+       "    float eb = mix(0.03, 0.26, wet) * ((tier >= 1.5) ? 1.0 : 0.70);\n"
+       "    sacc += env * (fres * eb * imask * (0.40 + 0.60 * clamp(rlum * 2.0, 0.0, 1.0)));\n"
+       "  }\n");
+  if (bits & GLS_DYNAMIC_LIGHTS) {
+    GLSF("  if (u_efx_params.w > 0.5) {\n"
+         "    vec3 dl_d, dl_s;\n"
+         "    bld_accum_dlights(N, V, rough, F0, wet, tier, dl_d, dl_s);\n"
+         "    diff_l += dl_d; sacc += dl_s;\n"
+         "  }\n");
+  }
+  GLSF("  vec3 wtint = is_paint ? vec3(0.95) : (is_green ? vec3(1.0, 0.97, 0.56) : vec3(0.92, 0.76, 0.74));\n"
+       "  float emask = alpha * smoothstep(0.14, 0.54, alpha);\n"
+       "  vec3 bloom_emit = acid_em * (emask * 0.75);\n"
+       "  vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, alpha);\n");
+  write_efx_vol_fog_apply(buf, bits, ext_bits, false);
+  if (bits & GLS_BLOOM_GENERATE) {
+    GLSF("  o_bloom = vec4(max(bloom_emit, vec3(0.0)), out_col.a);\n");
+  }
+  GLSF("  o_color = out_col;\n"
+       "}\n");
+}
+
 static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  if (ext_bits & GLSEXT_ENHANCED_FX) {
+    write_enhanced_fx_fs(buf, bits, ext_bits);
+    return;
+  }
+  if (ext_bits & GLSEXT_FX_DISTORTION) {
+    write_fx_distortion_fs(buf, bits, ext_bits);
+    return;
+  }
+  if (ext_bits & GLSEXT_BLOOD_DECALS) {
+    write_blood_decals_fs(buf, bits, ext_bits);
+    return;
+  }
   glStateBits_t non_3d_tex_mask =
       GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
       GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
@@ -5145,6 +6613,12 @@ static void bind_texture_unit(GLuint program, const char *name, GLuint tmu) {
   qglUniform1i(loc, tmu);
 }
 
+static void bind_texture_unit_opt(GLuint program, const char *name, GLuint tmu) {
+  GLint loc = qglGetUniformLocation(program, name);
+  if (loc != -1)
+    qglUniform1i(loc, tmu);
+}
+
 static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
                                          uint64_t ext_bits) {
 #if USE_MD5
@@ -5159,6 +6633,18 @@ static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
     if (bits & GLS_MESH_LERP)
       qglBindAttribLocation(program, VERT_ATTR_MESH_OLD_POS, "a_old_pos");
     qglBindAttribLocation(program, VERT_ATTR_MESH_NEW_POS, "a_new_pos");
+  } else if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION | GLSEXT_BLOOD_DECALS)) {
+    const bool uses_vbo_attrs =
+        ((ext_bits & GLSEXT_BLOOD_DECALS) != 0) ||
+        !(gl_config.caps & QGL_CAP_SHADER_STORAGE);
+    if (uses_vbo_attrs) {
+      qglBindAttribLocation(program, 0, "a_efx_0");
+      qglBindAttribLocation(program, 1, "a_efx_1");
+      qglBindAttribLocation(program, 2, "a_efx_2");
+      qglBindAttribLocation(program, 3, "a_efx_3");
+      if (!(ext_bits & GLSEXT_FX_DISTORTION))
+        qglBindAttribLocation(program, 4, "a_efx_4");
+    }
   } else if (!(ext_bits & GLSEXT_INSTANCED_PARTICLE)) {
     qglBindAttribLocation(program, VERT_ATTR_POS, "a_pos");
     if (!(bits & GLS_SKY_MASK))
@@ -5212,6 +6698,64 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     if (qglTexImage3D)
       bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
+    return true;
+  }
+
+  if (ext_bits & GLSEXT_FX_DISTORTION) {
+    qglUseProgram(program);
+    bind_texture_unit(program, "u_refract", TMU_REFRACT);
+    bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
+    return true;
+  }
+
+  if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_BLOOD_DECALS)) {
+    if (bits & GLS_DYNAMIC_LIGHTS) {
+      if (!bind_uniform_block(program, "DynamicLights", sizeof(gls.u_dlights),
+                              UBO_DLIGHTS))
+        return false;
+      if (!bind_uniform_block(program, "ShadowPages", sizeof(gls.u_shadows),
+                              UBO_SHADOWS))
+        return false;
+    }
+    if (ext_bits & GLSEXT_BLOOD_DECALS) {
+      const size_t pbr_probes_ubo_size =
+          sizeof(vec4_t) + sizeof(r_pbr_probe_gpu_t) * R_PBR_MAX_PROBES;
+      if (!bind_uniform_block(program, "PbrProbes", pbr_probes_ubo_size,
+                              UBO_PBR_PROBES))
+        return false;
+    }
+    qglUseProgram(program);
+    if (ext_bits & GLSEXT_ENHANCED_FX) {
+      bind_texture_unit(program, "u_fx_atlas", TMU_FX_ATLAS);
+      bind_texture_unit(program, "u_fx_normal", TMU_FX_NORMAL);
+      bind_texture_unit(program, "u_gore_atlas", TMU_GORE_ATLAS);
+      bind_texture_unit(program, "u_gore_normal", TMU_GORE_NORMAL);
+      bind_texture_unit(program, "u_scene_depth", TMU_FX_DEPTH);
+    } else {
+      bind_texture_unit(program, "u_blood_atlas", TMU_BLOOD_ATLAS);
+      bind_texture_unit(program, "u_blood_normal", TMU_BLOOD_NORMAL);
+      bind_texture_unit(program, "u_ibl_env", TMU_IBL_ENV);
+    }
+    if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D)
+      bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
+    if (bits & GLS_DYNAMIC_LIGHTS) {
+      const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
+      const bool hw_cmp = GL_Shadow_HasHardwareCompare();
+      bind_texture_unit_opt(program, "u_gi_grid", TMU_GI_GRID);
+      bind_texture_unit_opt(program, "u_light_cookies", TMU_LIGHT_COOKIES);
+      if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
+        bind_texture_unit_opt(program, "u_shadowmoments", TMU_SHADOW_MOMENT);
+      } else if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
+        bind_texture_unit_opt(program, "u_shadowmap", TMU_SHADOW);
+        if (hw_cmp)
+          bind_texture_unit_opt(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
+      } else {
+        if (hw_cmp)
+          bind_texture_unit_opt(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
+        else
+          bind_texture_unit_opt(program, "u_shadowmap", TMU_SHADOW);
+      }
+    }
     return true;
   }
 
@@ -5487,6 +7031,15 @@ static void shader_use_program_key(glProgramKey_t pkey) {
   } else if (pkey.ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
     pkey.core_bits &= GLS_BLOOM_GENERATE;
     pkey.ext_bits = GLSEXT_VOLUMETRIC_OPAQUE;
+  } else if (pkey.ext_bits & GLSEXT_FX_DISTORTION) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_FOG_GLOBAL);
+    pkey.ext_bits = GLSEXT_FX_DISTORTION;
+  } else if (pkey.ext_bits & GLSEXT_ENHANCED_FX) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
+    pkey.ext_bits &= (GLSEXT_ENHANCED_FX | GLSEXT_VOLUMETRIC_FOG);
+  } else if (pkey.ext_bits & GLSEXT_BLOOD_DECALS) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
+    pkey.ext_bits = GLSEXT_BLOOD_DECALS;
   }
   if (pkey.ext_bits & (GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL)) {
     glStateBits_t non_3d_mask =
@@ -5500,7 +7053,8 @@ static void shader_use_program_key(glProgramKey_t pkey) {
       pkey.ext_bits &= ~(GLSEXT_RETRO_3D | GLSEXT_VOLUMETRIC_FOG | GLSEXT_PBR_MATERIAL);
     }
     if ((pkey.ext_bits & GLSEXT_VOLUMETRIC_FOG) &&
-        (!(pkey.core_bits & GLS_BLEND_MASK) || !qglTexImage3D)) {
+        ((!(pkey.core_bits & GLS_BLEND_MASK) && !(pkey.ext_bits & GLSEXT_ENHANCED_FX)) ||
+         !qglTexImage3D)) {
       pkey.ext_bits &= ~GLSEXT_VOLUMETRIC_FOG;
     }
     if (pkey.ext_bits & GLSEXT_PBR_MATERIAL) {
@@ -6342,6 +7896,15 @@ static glProgramKey_t shader_canonicalize_key(glProgramKey_t pkey) {
   } else if (pkey.ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
     pkey.core_bits &= GLS_BLOOM_GENERATE;
     pkey.ext_bits = GLSEXT_VOLUMETRIC_OPAQUE;
+  } else if (pkey.ext_bits & GLSEXT_FX_DISTORTION) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_FOG_GLOBAL);
+    pkey.ext_bits = GLSEXT_FX_DISTORTION;
+  } else if (pkey.ext_bits & GLSEXT_ENHANCED_FX) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
+    pkey.ext_bits &= (GLSEXT_ENHANCED_FX | GLSEXT_VOLUMETRIC_FOG);
+  } else if (pkey.ext_bits & GLSEXT_BLOOD_DECALS) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
+    pkey.ext_bits = GLSEXT_BLOOD_DECALS;
   }
   pkey.key_version = GL_PROGRAM_KEY_VERSION;
   return pkey;
