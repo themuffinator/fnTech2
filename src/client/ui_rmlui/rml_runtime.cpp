@@ -470,8 +470,9 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
              "mp_host_subtitle");
 
     const bool emblem_ok = (host.load_texture != nullptr);
+    const int icon_mode = std::clamp(std::atoi(GetCvar("cl_gameIcon", "1").c_str()), 0, 2);
     SetBound(has_brand_emblem, emblem_ok, "has_brand_emblem");
-    SetBound(emblem_src, emblem_ok ? std::string("emblem://profile") : std::string(), "emblem_src");
+    SetBound(emblem_src, emblem_ok ? ("emblem://profile/" + std::to_string(icon_mode)) : std::string(), "emblem_src");
 
     int lw = 0, lh = 0;
     const bool logo_ok = emblem_ok && host.get_game_logo_size && host.get_game_logo_size(lw, lh) && lw > 0 && lh > 0;

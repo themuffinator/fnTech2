@@ -238,11 +238,44 @@ static int test_game_icons_and_themes(void)
         CHECK(strstr(appid, "fntech2") != NULL);
     }
 
-    /* Q2 and Q1 remade icons must visibly differ */
-    uint8_t q2_rgba[64 * 64 * 4], q1_rgba[64 * 64 * 4];
-    Com_GameIcon_RenderRGBA(Com_FindGameProfile("q2"), FNTECH2_ICON_MODE_BUILTIN, NULL, 64, q2_rgba);
-    Com_GameIcon_RenderRGBA(Com_FindGameProfile("q1"), FNTECH2_ICON_MODE_BUILTIN, NULL, 64, q1_rgba);
-    CHECK(memcmp(q2_rgba, q1_rgba, sizeof(q2_rgba)) != 0);
+    /* Faithful remasters must visibly differ across sibling profiles and engine emblem */
+    static const char *const kDistinctPairs[][2] = {
+        { "q2", "q1" },
+        { "q1", "q1re" },
+        { "q1", "qw" },
+        { "q2", "q2re" },
+        { "q2", "q2-demo" },
+        { "q2", "q2-test" },
+        { "q2", "kmq2" },
+        { "hexen2", "hw" },
+        { "gravitybone", "tfol" },
+    };
+    uint8_t lhs_rgba[64 * 64 * 4], rhs_rgba[64 * 64 * 4];
+    for (size_t pi = 0; pi < sizeof(kDistinctPairs) / sizeof(kDistinctPairs[0]); pi++) {
+        const fntech2_game_profile_t *pa = Com_FindGameProfile(kDistinctPairs[pi][0]);
+        const fntech2_game_profile_t *pb = Com_FindGameProfile(kDistinctPairs[pi][1]);
+        CHECK(pa != NULL && pb != NULL);
+        CHECK(Com_GameIcon_RenderRGBA(pa, FNTECH2_ICON_MODE_BUILTIN, NULL, 64, lhs_rgba) == FNTECH2_ICON_SRC_BUILTIN);
+        CHECK(Com_GameIcon_RenderRGBA(pb, FNTECH2_ICON_MODE_BUILTIN, NULL, 64, rhs_rgba) == FNTECH2_ICON_SRC_BUILTIN);
+        CHECK(memcmp(lhs_rgba, rhs_rgba, sizeof(lhs_rgba)) != 0);
+        /* Clean rounded-icon alpha corners */
+        CHECK(lhs_rgba[3] < 32);
+        CHECK(rhs_rgba[3] < 32);
+    }
+
+    /* Multi-size resample fidelity (16, 32, 128, 256) */
+    static const int kTestSizes[] = { 16, 32, 128, 256 };
+    for (size_t si = 0; si < sizeof(kTestSizes) / sizeof(kTestSizes[0]); si++) {
+        int sz = kTestSizes[si];
+        uint8_t *tmp = malloc((size_t)sz * (size_t)sz * 4u);
+        CHECK(tmp != NULL);
+        CHECK(Com_GameIcon_RenderRGBA(Com_FindGameProfile("q2"), FNTECH2_ICON_MODE_BUILTIN, NULL, sz, tmp) == FNTECH2_ICON_SRC_BUILTIN);
+        int center_idx = ((sz / 2) * sz + (sz / 2)) * 4;
+        CHECK(tmp[center_idx + 3] > 200);
+        CHECK(Com_GameIcon_RenderRGBA(NULL, FNTECH2_ICON_MODE_ENGINE, NULL, sz, tmp) == FNTECH2_ICON_SRC_ENGINE);
+        CHECK(tmp[center_idx + 3] > 200);
+        free(tmp);
+    }
 
     return 0;
 }

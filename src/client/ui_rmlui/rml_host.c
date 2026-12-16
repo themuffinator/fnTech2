@@ -677,18 +677,34 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
         return (uint32_t)handle;
     }
 
-    /* Procedural per-profile brand emblem ("emblem://profile") rendered once from
-     * Com_GameIcon_RenderRGBA() with zero retail asset dependency. */
+    /* Faithful remastered per-profile brand emblem ("emblem://profile[/<mode>]" or
+     * "emblem://engine") rendered at native 128x128 from Com_GameIcon_RenderRGBA()
+     * with premultiplied alpha for crisp anti-aliased edges in RmlUi. */
     if (!Q_strncasecmp(source, "emblem://", 9)) {
-        enum { EMBLEM_PX = 96 };
+        enum { EMBLEM_PX = 128 };
         byte *rgba = Z_TagMalloc((size_t)EMBLEM_PX * EMBLEM_PX * 4u, TAG_UI);
         if (!rgba) return 0;
         const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
         const char *target = source + 9;
-        int mode = (!Q_stricmp(target, "engine")) ? FNTECH2_ICON_MODE_ENGINE : FNTECH2_ICON_MODE_BUILTIN;
-        fntech2_game_icon_source_t src = Com_GameIcon_RenderRGBA(prof, mode, NULL, EMBLEM_PX, rgba);
+        int mode = cl_gameIcon ? Q_clip(cl_gameIcon->integer, 0, 2) : FNTECH2_ICON_MODE_BUILTIN;
+        if (!Q_stricmp(target, "engine")) {
+            mode = FNTECH2_ICON_MODE_ENGINE;
+        } else if (!Q_strncasecmp(target, "profile/", 8)) {
+            mode = Q_clip(Q_atoi(target + 8), 0, 2);
+        }
+        const char *install_dir = (mode == FNTECH2_ICON_MODE_INSTALL && sys_basedir && sys_basedir->string[0])
+                                      ? sys_basedir->string
+                                      : NULL;
+        fntech2_game_icon_source_t src = Com_GameIcon_RenderRGBA(prof, mode, install_dir, EMBLEM_PX, rgba);
         qhandle_t handle = 0;
         if (src != FNTECH2_ICON_SRC_NONE) {
+            const size_t npx = (size_t)EMBLEM_PX * (size_t)EMBLEM_PX;
+            for (size_t i = 0; i < npx; ++i) {
+                unsigned a = rgba[i * 4 + 3];
+                rgba[i * 4 + 0] = (byte)((rgba[i * 4 + 0] * a + 127u) / 255u);
+                rgba[i * 4 + 1] = (byte)((rgba[i * 4 + 1] * a + 127u) / 255u);
+                rgba[i * 4 + 2] = (byte)((rgba[i * 4 + 2] * a + 127u) / 255u);
+            }
             char name[64];
             Q_snprintf(name, sizeof(name), "**rml_emblem_%u**", ++g_tex_seq);
             handle = R_RegisterRawImage(

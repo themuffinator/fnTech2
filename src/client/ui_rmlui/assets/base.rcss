@@ -332,8 +332,8 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 }
 
 .brand-emblem {
-    width: 34dp;
-    height: 34dp;
+    width: 38dp;
+    height: 38dp;
     flex-shrink: 0;
 }
 

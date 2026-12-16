@@ -13,6 +13,8 @@ General Public License, version 2 or (at your option) any later version.
 #include "common/game_icon.h"
 #include "common/game_theme_palette.h"
 
+extern "C" bool Com_GameIcon_FindEmbeddedQoi(const char *key, const uint8_t **out_qoi, size_t *out_size);
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -769,6 +771,232 @@ uint8_t ToByte(float v)
     return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
 }
 
+const char *EmbeddedIconKeyForProfileId(fntech2_profile_id_t id)
+{
+    switch (id) {
+    case FNTECH2_PROFILE_Q2:          return "q2";
+    case FNTECH2_PROFILE_Q2_DEMO:     return "q2-demo";
+    case FNTECH2_PROFILE_Q2_TEST:     return "q2-test";
+    case FNTECH2_PROFILE_Q2RE:        return "q2re";
+    case FNTECH2_PROFILE_GRAVITYBONE: return "gravitybone";
+    case FNTECH2_PROFILE_TFOL:        return "tfol";
+    case FNTECH2_PROFILE_AQTION:      return "aqtion";
+    case FNTECH2_PROFILE_DDAY:        return "dday";
+    case FNTECH2_PROFILE_PAINTBALL2:  return "paintball2";
+    case FNTECH2_PROFILE_KINGPIN:     return "kingpin";
+    case FNTECH2_PROFILE_SIN:         return "sin";
+    case FNTECH2_PROFILE_HERETIC2:    return "heretic2";
+    case FNTECH2_PROFILE_DAIKATANA:   return "daikatana";
+    case FNTECH2_PROFILE_ANACHRONOX:  return "anachronox";
+    case FNTECH2_PROFILE_UFOAI:       return "ufoai";
+    case FNTECH2_PROFILE_Q1:          return "q1";
+    case FNTECH2_PROFILE_Q1RE:        return "q1re";
+    case FNTECH2_PROFILE_QW:          return "qw";
+    case FNTECH2_PROFILE_SOF:         return "sof";
+    case FNTECH2_PROFILE_HEXEN2:      return "hexen2";
+    case FNTECH2_PROFILE_HEXENWORLD:  return "hw";
+    case FNTECH2_PROFILE_KMQ2:        return "kmq2";
+    default:                          return "engine";
+    }
+}
+
+bool DecodeQoiRGBA(const uint8_t *data, size_t size,
+                   std::vector<uint8_t> &out_rgba, int &out_w, int &out_h)
+{
+    if (!data || size < 22u)
+        return false;
+    if (data[0] != 'q' || data[1] != 'o' || data[2] != 'i' || data[3] != 'f')
+        return false;
+
+    const uint32_t w = (static_cast<uint32_t>(data[4]) << 24) |
+                       (static_cast<uint32_t>(data[5]) << 16) |
+                       (static_cast<uint32_t>(data[6]) << 8)  |
+                        static_cast<uint32_t>(data[7]);
+    const uint32_t h = (static_cast<uint32_t>(data[8]) << 24) |
+                       (static_cast<uint32_t>(data[9]) << 16) |
+                       (static_cast<uint32_t>(data[10]) << 8) |
+                        static_cast<uint32_t>(data[11]);
+    if (w == 0u || h == 0u || w > 512u || h > 512u)
+        return false;
+
+    const size_t total_pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+    out_rgba.resize(total_pixels * 4u);
+
+    uint8_t index[64][4];
+    std::memset(index, 0, sizeof(index));
+    uint8_t r = 0, g = 0, b = 0, a = 255;
+    size_t pos = 14u;
+    const size_t end = size - 8u;
+    int run = 0;
+
+    for (size_t px = 0; px < total_pixels; ++px) {
+        if (run > 0) {
+            --run;
+        } else if (pos < end) {
+            const uint8_t b1 = data[pos++];
+            if (b1 == 0xFEu) {
+                if (pos + 3u > end) return false;
+                r = data[pos++];
+                g = data[pos++];
+                b = data[pos++];
+            } else if (b1 == 0xFFu) {
+                if (pos + 4u > end) return false;
+                r = data[pos++];
+                g = data[pos++];
+                b = data[pos++];
+                a = data[pos++];
+            } else if ((b1 & 0xC0u) == 0x00u) {
+                const uint8_t *slot = index[b1 & 63u];
+                r = slot[0]; g = slot[1]; b = slot[2]; a = slot[3];
+            } else if ((b1 & 0xC0u) == 0x40u) {
+                r = static_cast<uint8_t>(r + static_cast<int>((b1 >> 4) & 3u) - 2);
+                g = static_cast<uint8_t>(g + static_cast<int>((b1 >> 2) & 3u) - 2);
+                b = static_cast<uint8_t>(b + static_cast<int>(b1 & 3u) - 2);
+            } else if ((b1 & 0xC0u) == 0x80u) {
+                if (pos + 1u > end) return false;
+                const uint8_t b2 = data[pos++];
+                const int vg = static_cast<int>(b1 & 0x3Fu) - 32;
+                r = static_cast<uint8_t>(r + vg - 8 + static_cast<int>((b2 >> 4) & 0x0Fu));
+                g = static_cast<uint8_t>(g + vg);
+                b = static_cast<uint8_t>(b + vg - 8 + static_cast<int>(b2 & 0x0Fu));
+            } else {
+                run = static_cast<int>(b1 & 0x3Fu);
+            }
+            const size_t hidx = (static_cast<size_t>(r) * 3u + static_cast<size_t>(g) * 5u +
+                                 static_cast<size_t>(b) * 7u + static_cast<size_t>(a) * 11u) & 63u;
+            index[hidx][0] = r;
+            index[hidx][1] = g;
+            index[hidx][2] = b;
+            index[hidx][3] = a;
+        }
+        uint8_t *dst = &out_rgba[px * 4u];
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+        dst[3] = a;
+    }
+
+    out_w = static_cast<int>(w);
+    out_h = static_cast<int>(h);
+    return true;
+}
+
+void ResamplePremulRGBA(const uint8_t *src, int sw, int sh,
+                        uint8_t *dst, int dw, int dh)
+{
+    if (sw == dw && sh == dh) {
+        std::memcpy(dst, src, static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4u);
+        return;
+    }
+
+    if (dw <= sw && dh <= sh) {
+        // Exact premultiplied-alpha area averaging (eliminates dark border halos on 16..64px icons)
+        const float sx_scale = static_cast<float>(sw) / static_cast<float>(dw);
+        const float sy_scale = static_cast<float>(sh) / static_cast<float>(dh);
+        for (int dy = 0; dy < dh; ++dy) {
+            const float fy0 = static_cast<float>(dy) * sy_scale;
+            const float fy1 = static_cast<float>(dy + 1) * sy_scale;
+            const int iy0 = std::max(0, static_cast<int>(std::floor(fy0)));
+            const int iy1 = std::min(sh, static_cast<int>(std::ceil(fy1)));
+            for (int dx = 0; dx < dw; ++dx) {
+                const float fx0 = static_cast<float>(dx) * sx_scale;
+                const float fx1 = static_cast<float>(dx + 1) * sx_scale;
+                const int ix0 = std::max(0, static_cast<int>(std::floor(fx0)));
+                const int ix1 = std::min(sw, static_cast<int>(std::ceil(fx1)));
+
+                float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f, wsum = 0.0f;
+                for (int sy = iy0; sy < iy1; ++sy) {
+                    const float wy = std::min(fy1, static_cast<float>(sy + 1)) -
+                                     std::max(fy0, static_cast<float>(sy));
+                    if (wy <= 0.0f) continue;
+                    const uint8_t *row = src + static_cast<size_t>(sy) * static_cast<size_t>(sw) * 4u;
+                    for (int sx = ix0; sx < ix1; ++sx) {
+                        const float wx = std::min(fx1, static_cast<float>(sx + 1)) -
+                                         std::max(fx0, static_cast<float>(sx));
+                        if (wx <= 0.0f) continue;
+                        const float w = wx * wy;
+                        const uint8_t *p = row + static_cast<size_t>(sx) * 4u;
+                        const float a = static_cast<float>(p[3]) * (1.0f / 255.0f);
+                        pr += static_cast<float>(p[0]) * a * w;
+                        pg += static_cast<float>(p[1]) * a * w;
+                        pb += static_cast<float>(p[2]) * a * w;
+                        pa += a * w;
+                        wsum += w;
+                    }
+                }
+                uint8_t *o = dst + (static_cast<size_t>(dy) * static_cast<size_t>(dw) + static_cast<size_t>(dx)) * 4u;
+                if (wsum > 1e-6f && pa > 1e-5f) {
+                    const float inv_a = 1.0f / pa;
+                    o[0] = static_cast<uint8_t>(std::clamp(std::lround(pr * inv_a), 0l, 255l));
+                    o[1] = static_cast<uint8_t>(std::clamp(std::lround(pg * inv_a), 0l, 255l));
+                    o[2] = static_cast<uint8_t>(std::clamp(std::lround(pb * inv_a), 0l, 255l));
+                    o[3] = static_cast<uint8_t>(std::clamp(std::lround((pa / wsum) * 255.0f), 0l, 255l));
+                } else {
+                    o[0] = o[1] = o[2] = o[3] = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    // Premultiplied-alpha bilinear upsampling
+    for (int dy = 0; dy < dh; ++dy) {
+        const float fy = ((static_cast<float>(dy) + 0.5f) * static_cast<float>(sh) / static_cast<float>(dh)) - 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, sh - 1);
+        const int y1 = std::min(y0 + 1, sh - 1);
+        const float ty = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+        for (int dx = 0; dx < dw; ++dx) {
+            const float fx = ((static_cast<float>(dx) + 0.5f) * static_cast<float>(sw) / static_cast<float>(dw)) - 0.5f;
+            const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, sw - 1);
+            const int x1 = std::min(x0 + 1, sw - 1);
+            const float tx = std::clamp(fx - static_cast<float>(x0), 0.0f, 1.0f);
+
+            const float w00 = (1.0f - tx) * (1.0f - ty);
+            const float w10 = tx * (1.0f - ty);
+            const float w01 = (1.0f - tx) * ty;
+            const float w11 = tx * ty;
+
+            const uint8_t *p00 = src + (static_cast<size_t>(y0) * static_cast<size_t>(sw) + static_cast<size_t>(x0)) * 4u;
+            const uint8_t *p10 = src + (static_cast<size_t>(y0) * static_cast<size_t>(sw) + static_cast<size_t>(x1)) * 4u;
+            const uint8_t *p01 = src + (static_cast<size_t>(y1) * static_cast<size_t>(sw) + static_cast<size_t>(x0)) * 4u;
+            const uint8_t *p11 = src + (static_cast<size_t>(y1) * static_cast<size_t>(sw) + static_cast<size_t>(x1)) * 4u;
+
+            const float a00 = p00[3] * (1.0f / 255.0f), a10 = p10[3] * (1.0f / 255.0f);
+            const float a01 = p01[3] * (1.0f / 255.0f), a11 = p11[3] * (1.0f / 255.0f);
+            const float a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+            uint8_t *o = dst + (static_cast<size_t>(dy) * static_cast<size_t>(dw) + static_cast<size_t>(dx)) * 4u;
+            if (a > 1e-5f) {
+                const float inv_a = 1.0f / a;
+                const float pr = p00[0] * a00 * w00 + p10[0] * a10 * w10 + p01[0] * a01 * w01 + p11[0] * a11 * w11;
+                const float pg = p00[1] * a00 * w00 + p10[1] * a10 * w10 + p01[1] * a01 * w01 + p11[1] * a11 * w11;
+                const float pb = p00[2] * a00 * w00 + p10[2] * a10 * w10 + p01[2] * a01 * w01 + p11[2] * a11 * w11;
+                o[0] = static_cast<uint8_t>(std::clamp(std::lround(pr * inv_a), 0l, 255l));
+                o[1] = static_cast<uint8_t>(std::clamp(std::lround(pg * inv_a), 0l, 255l));
+                o[2] = static_cast<uint8_t>(std::clamp(std::lround(pb * inv_a), 0l, 255l));
+                o[3] = static_cast<uint8_t>(std::clamp(std::lround(a * 255.0f), 0l, 255l));
+            } else {
+                o[0] = o[1] = o[2] = o[3] = 0;
+            }
+        }
+    }
+}
+
+void RenderRemasteredRGBA(fntech2_profile_id_t id, int size, uint8_t *out_rgba)
+{
+    const char *key = EmbeddedIconKeyForProfileId(id);
+    const uint8_t *qoi = nullptr;
+    size_t qoi_size = 0u;
+    if (Com_GameIcon_FindEmbeddedQoi(key, &qoi, &qoi_size) && qoi && qoi_size > 0u) {
+        std::vector<uint8_t> decoded;
+        int sw = 0, sh = 0;
+        if (DecodeQoiRGBA(qoi, qoi_size, decoded, sw, sh)) {
+            ResamplePremulRGBA(decoded.data(), sw, sh, out_rgba, size, size);
+            return;
+        }
+    }
+    RenderProceduralRGBA(id, size, out_rgba);
+}
+
 } // namespace
 
 extern "C" {
@@ -783,7 +1011,7 @@ fntech2_game_icon_source_t Com_GameIcon_RenderRGBA(const fntech2_game_profile_t 
         return FNTECH2_ICON_SRC_NONE;
 
     if (mode <= FNTECH2_ICON_MODE_ENGINE || !profile) {
-        RenderProceduralRGBA(FNTECH2_PROFILE_INVALID, size, out_rgba);
+        RenderRemasteredRGBA(FNTECH2_PROFILE_INVALID, size, out_rgba);
         return FNTECH2_ICON_SRC_ENGINE;
     }
 
@@ -796,7 +1024,7 @@ fntech2_game_icon_source_t Com_GameIcon_RenderRGBA(const fntech2_game_profile_t 
     (void)install_dir;
 #endif
 
-    RenderProceduralRGBA(profile->id, size, out_rgba);
+    RenderRemasteredRGBA(profile->id, size, out_rgba);
     return FNTECH2_ICON_SRC_BUILTIN;
 }
 

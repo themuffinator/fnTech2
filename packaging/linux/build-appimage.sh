@@ -46,6 +46,10 @@ cp "$REPO_ROOT/docs/MIGRATION.md" "$APPDIR/usr/share/doc/fntech2/MIGRATION.md"
 
 cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.desktop" "$APPDIR/io.github.themuffinator.fnTech2.desktop"
 cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.desktop" "$APPDIR/usr/share/applications/"
+mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.png" "$APPDIR/io.github.themuffinator.fnTech2.png"
+cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.png" "$APPDIR/.DirIcon"
+cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/io.github.themuffinator.fnTech2.png"
 cp "$REPO_ROOT/packaging/flatpak/io.github.themuffinator.fnTech2.metainfo.xml" "$APPDIR/usr/share/metainfo/"
 
 cat > "$APPDIR/AppRun" <<'EOF'

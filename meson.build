@@ -1065,6 +1065,40 @@ if get_option('client-ui')
   config.set10('USE_UI', true)
 endif
 
+prog_pack_icons = find_program('python3', 'python')
+game_icon_files = files(
+  'src/common/assets/icons/engine.png',
+  'src/common/assets/icons/q1.png',
+  'src/common/assets/icons/q1re.png',
+  'src/common/assets/icons/qw.png',
+  'src/common/assets/icons/hexen2.png',
+  'src/common/assets/icons/hw.png',
+  'src/common/assets/icons/q2.png',
+  'src/common/assets/icons/q2re.png',
+  'src/common/assets/icons/q2-demo.png',
+  'src/common/assets/icons/q2-test.png',
+  'src/common/assets/icons/kmq2.png',
+  'src/common/assets/icons/sin.png',
+  'src/common/assets/icons/heretic2.png',
+  'src/common/assets/icons/kingpin.png',
+  'src/common/assets/icons/daikatana.png',
+  'src/common/assets/icons/sof.png',
+  'src/common/assets/icons/anachronox.png',
+  'src/common/assets/icons/gravitybone.png',
+  'src/common/assets/icons/tfol.png',
+  'src/common/assets/icons/aqtion.png',
+  'src/common/assets/icons/dday.png',
+  'src/common/assets/icons/paintball2.png',
+  'src/common/assets/icons/ufoai.png',
+)
+game_icons_embed_c = custom_target(
+  'game_icons_embed.c',
+  output:  'game_icons_embed.c',
+  input:   game_icon_files,
+  command: [prog_pack_icons, meson.current_source_dir() / 'scripts/pack_game_icons.py', '@OUTPUT@', '@INPUT@'],
+)
+common_src += [game_icons_embed_c]
+
 rmlui_opt = get_option('rmlui')
 rmlui_built = false
 rmlui_runtime_dep = disabler()
@@ -1312,6 +1346,7 @@ endif
 
 launcher_core_src = [
   'src/common/game_icon.cpp',
+  game_icons_embed_c,
   'src/common/game_profile.cpp',
   'src/common/game_theme_palette.c',
   'src/common/game_ui_spec.c',
@@ -1349,6 +1384,7 @@ if not launcher_opt.disabled() and sdl3.found()
     endif
     if win32
       launcher_src += windows.compile_resources('src/launcher/launcher.rc',
+        depend_files:        ['src/windows/res/q2pro.ico', 'src/windows/res/q2pro.exe.manifest', 'version/fntech2_version.h'],
         include_directories: ['version', 'src/windows/res'],
       )
       launcher_deps += cc.find_library('advapi32')
@@ -2074,6 +2110,7 @@ if get_option('unit-tests')
     'src/common/cmodel.c',
     'src/common/crc.c',
     'src/common/game_icon.cpp',
+    game_icons_embed_c,
     'src/common/game_profile.cpp',
     'src/common/game_theme_palette.c',
     'src/common/math.c',

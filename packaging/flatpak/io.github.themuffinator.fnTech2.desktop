@@ -4,6 +4,7 @@ Name=fnTech2
 GenericName=Unified id Tech 2 Engine
 Comment=Unified id Tech 2 engine for purists and modern players alike (Quake, Hexen II, Quake II, Rereleases & licensees)
 Exec=fntech2-launcher %U
+Icon=io.github.themuffinator.fnTech2
 Terminal=false
 Categories=Game;ActionGame;
 Keywords=Quake;Quake2;Hexen2;Heretic2;Kingpin;SiN;Daikatana;Anachronox;SoldierOfFortune;idTech2;FPS;Shooter;

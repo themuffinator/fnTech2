@@ -568,20 +568,28 @@ static void Win_DownsampleIconRGBA(const uint8_t *src, int src_size,
             if (x1 <= x0) x1 = x0 + 1;
             if (x1 > src_size) x1 = src_size;
 
-            uint32_t sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+            uint32_t pr = 0, pg = 0, pb = 0, sa = 0, cnt = 0;
             for (int sy = y0; sy < y1; sy++) {
                 const uint8_t *row = src + (size_t)sy * (size_t)src_size * 4u;
                 for (int sx = x0; sx < x1; sx++) {
                     const uint8_t *p = row + (size_t)sx * 4u;
-                    sr += p[0]; sg += p[1]; sb += p[2]; sa += p[3];
+                    uint32_t a = p[3];
+                    pr += (uint32_t)p[0] * a;
+                    pg += (uint32_t)p[1] * a;
+                    pb += (uint32_t)p[2] * a;
+                    sa += a;
                     cnt++;
                 }
             }
             uint8_t *o = dst + ((size_t)y * (size_t)dst_size + (size_t)x) * 4u;
-            o[0] = (uint8_t)((sr + (cnt >> 1)) / cnt);
-            o[1] = (uint8_t)((sg + (cnt >> 1)) / cnt);
-            o[2] = (uint8_t)((sb + (cnt >> 1)) / cnt);
-            o[3] = (uint8_t)((sa + (cnt >> 1)) / cnt);
+            if (sa > 0) {
+                o[0] = (uint8_t)((pr + (sa >> 1)) / sa);
+                o[1] = (uint8_t)((pg + (sa >> 1)) / sa);
+                o[2] = (uint8_t)((pb + (sa >> 1)) / sa);
+                o[3] = (uint8_t)((sa + (cnt >> 1)) / cnt);
+            } else {
+                o[0] = o[1] = o[2] = o[3] = 0;
+            }
         }
     }
 }
