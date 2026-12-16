@@ -81,6 +81,7 @@ typedef struct {
     bool                is_step;
     vec3_t              trail_origin;
     bool                trail_valid;
+    double              last_muzzle_mtime;
 } q1_cl_entity_t;
 
 typedef struct {
@@ -371,6 +372,7 @@ typedef struct {
     double              h2_plaque_time;
     int                 h2_view_flags;
     byte                h2_view_tint;
+    double              h2_tome_time;
     int                 h2_kingofhill;
     bool                h2_statbar_hidden;
 } q1_client_state_t;
@@ -396,6 +398,11 @@ void Q1_Cmd_ForwardToServer(void);
 /* Scene & 2D rendering */
 void Q1_CL_RenderScene(void);
 void Q1_CL_Draw2D(void);
+
+/* Shared Quake-family enhanced muzzle flash helpers (Q1, Q1RE, QW, Hexen II, HW) */
+bool Q1_CL_GetViewmodelBarrelTip(vec3_t out_tip, vec3_t out_fwd, vec3_t out_right);
+void Q1_CL_SpawnMuzzleFlash(int ent_num, const vec3_t ent_origin, const vec3_t ent_angles,
+                            const char *model_name, q1_dlight_t *dl);
 
 /* Protocol & demo parsing (q1_cl_parse.c) */
 void Q1_CL_ClearState(void);

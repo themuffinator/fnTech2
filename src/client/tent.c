@@ -1217,7 +1217,7 @@ static void CL_AddPlayerBeams(void)
                     vec3_t bend;
                     VectorAdd(org, dist, bend);
                     CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, bend, heat_rgb, 6.0f, true);
-                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, bend, 0xe0, 1.0f, true);
+                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, bend, 0xe0, 1.0f, true, CL_FX_MUZZLE_FIRST_PERSON);
                 } else {
                     CL_Heatbeam(org, dist);
                 }
@@ -1225,7 +1225,7 @@ static void CL_AddPlayerBeams(void)
                 vec3_t bend;
                 VectorAdd(org, dist, bend);
                 CL_EnhancedFX_UpdateLightningBeam(b->entity + 2048, org, bend);
-                CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, bend, 0x74, 0.85f, false);
+                CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, bend, 0x74, 0.85f, false, CL_FX_MUZZLE_FIRST_PERSON);
             }
 
             framenum = 1;
@@ -1268,10 +1268,10 @@ static void CL_AddPlayerBeams(void)
                 if (b->model == cl_mod_heatbeam) {
                     static const float heat_rgb[3] = { 1.0f, 0.85f, 0.30f };
                     CL_EnhancedFX_UpdateEnergyBeam(b->entity + 1024, org, b->end, heat_rgb, 6.5f, true);
-                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, b->end, 0xe0, 1.0f, true);
+                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 1024, org, b->end, 0xe0, 1.0f, true, CL_FX_MUZZLE_THIRD_PERSON);
                 } else if (b->model == cl_mod_lightning) {
                     CL_EnhancedFX_UpdateLightningBeam(b->entity + 2048, org, b->end);
-                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, b->end, 0x74, 0.85f, false);
+                    CL_EnhancedFX_UpdateBeamMuzzle(b->entity + 2048, org, b->end, 0x74, 0.85f, false, CL_FX_MUZZLE_THIRD_PERSON);
                 }
             }
 

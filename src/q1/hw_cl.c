@@ -1423,10 +1423,20 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
         if (efx_on) {
+            const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
+                                   !(Cvar_VariableInteger("chase_active")));
+            vec3_t bstart;
+            VectorCopy(pos, bstart);
+            if (local_fp) {
+                Q1_CL_GetViewmodelBarrelTip(bstart, NULL, NULL);
+            }
+            const int bm_flags = local_fp ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
             int key = 3000 + (ent & 255) + type;
             if (type == HW_TE_SUNSTAFF_CHEAT || type == HW_TE_SUNSTAFF_POWER) {
                 static const float sun_rgb[3] = { 1.0f, 0.85f, 0.25f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, sun_rgb, 6.5f, 1.0f);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, sun_rgb, 6.5f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(255, 220, 68),
+                                               (type == HW_TE_SUNSTAFF_POWER) ? 1.25f : 1.0f, true, bm_flags);
                 CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_PLASMA, 0.65f, sun_rgb);
             } else if (type == HW_TE_LINE_EXPLOSION) {
                 vec3_t mid;
@@ -1435,7 +1445,9 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
                 CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_ROCKET, 0.8f, NULL);
             } else {
                 static const float lrgb[3] = { 0.55f, 0.86f, 1.0f };
-                CL_EnhancedFX_UpdateColoredLightningBeam(key, pos, pos2, lrgb);
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, bstart, pos2, lrgb);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(140, 220, 255),
+                                               1.0f, false, bm_flags);
                 CL_EnhancedFX_SpawnImpact(pos2, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(150, 225, 255), 10, 2);
             }
         } else {
@@ -1460,17 +1472,31 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
         if (efx_on) {
+            const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
+                                   !(Cvar_VariableInteger("chase_active")));
+            vec3_t bstart;
+            VectorCopy(pos, bstart);
+            if (local_fp) {
+                Q1_CL_GetViewmodelBarrelTip(bstart, NULL, NULL);
+            }
+            const int bm_flags = local_fp ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
             int key = 3200 + ((ent & 0xff) * 8) + (tag_flags & 7);
             if (type == HW_TE_STREAM_LIGHTNING || type == HW_TE_STREAM_LIGHTNING_SMALL) {
                 static const float lrgb[3] = { 0.55f, 0.85f, 1.0f };
-                CL_EnhancedFX_UpdateColoredLightningBeam(key, pos, pos2, lrgb);
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, bstart, pos2, lrgb);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(140, 220, 255),
+                                               (type == HW_TE_STREAM_LIGHTNING) ? 1.05f : 0.80f, false, bm_flags);
             } else if (type == HW_TE_STREAM_SUNSTAFF1 || type == HW_TE_STREAM_SUNSTAFF2) {
                 static const float sun_rgb[3] = { 1.0f, 0.84f, 0.25f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, sun_rgb,
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, sun_rgb,
                                                (type == HW_TE_STREAM_SUNSTAFF2) ? 7.5f : 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(255, 218, 66),
+                                               (type == HW_TE_STREAM_SUNSTAFF2) ? 1.25f : 1.0f, true, bm_flags);
             } else if (type == HW_TE_STREAM_ICECHUNKS) {
                 static const float ice_rgb[3] = { 0.45f, 0.86f, 1.0f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(115, 224, 255),
+                                               0.95f, true, bm_flags);
                 CL_EnhancedFX_SpawnExplosion(pos2, CL_FX_EXPLO_ARCANE_ICE, 0.45f, ice_rgb);
             } else if (type == HW_TE_STREAM_COLORBEAM) {
                 static const float cbeam_pal[5][3] = {
@@ -1478,15 +1504,24 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
                     { 0.25f, 0.95f, 0.35f }, { 0.95f, 0.85f, 0.20f },
                     { 0.82f, 0.35f, 0.98f }
                 };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, cbeam_pal[(unsigned)beam_skin % 5u], 5.0f, 1.0f);
+                const float *rgb = cbeam_pal[(unsigned)beam_skin % 5u];
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, rgb, 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2,
+                                               CL_FX_PACK_RGB((int)(rgb[0] * 255.0f), (int)(rgb[1] * 255.0f), (int)(rgb[2] * 255.0f)),
+                                               0.95f, true, bm_flags);
             } else if (type == HW_TE_STREAM_CHAIN) {
-                static const float chain_rgb[3] = { 0.78f, 0.82f, 0.88f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2, chain_rgb, 3.8f, 0.85f);
+                static const float chain_rgb[3] = { 0.96f, 0.84f, 0.24f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, chain_rgb, 3.8f, 0.85f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2, CL_FX_PACK_RGB(245, 214, 62),
+                                               0.95f, true, bm_flags);
             } else {
                 static const float gaze_rgb[3] = { 0.96f, 0.20f, 0.32f };
                 static const float fam_rgb[3]  = { 0.38f, 0.95f, 0.26f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, pos, pos2,
-                                               (type == HW_TE_STREAM_FAMINE) ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+                const bool is_fam = (type == HW_TE_STREAM_FAMINE);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, pos2, is_fam ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, pos2,
+                                               is_fam ? CL_FX_PACK_RGB(96, 242, 66) : CL_FX_PACK_RGB(245, 52, 82),
+                                               1.0f, true, bm_flags);
             }
         } else {
             Q1_CL_RunParticleEffect(pos2, vec3_origin, 144, 10);
@@ -1925,18 +1960,11 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
                 }
                 if (R_EnhancedFX_IsEnabled()) {
                     const bool is_local = (ent == q1_cl.viewentity);
-                    vec3_t vf, vr, vu, vp;
-                    AngleVectors(is_local ? q1_cl.refdef_viewangles : ps->viewangles, vf, vr, vu);
-                    static const float mtint[3] = { 0.85f, 0.72f, 1.0f };
-                    if (is_local) {
-                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
-                        VectorMA(vp, -5.0f, vu, vp);
-                        CL_EnhancedFX_SpawnMuzzleFlash(ent, 0, vp, vf, CL_FX_MUZZLE_MAGIC, mtint, 0.90f,
-                                                       CL_FX_MUZZLE_FIRST_PERSON);
-                    } else {
-                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
-                        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent, ps->origin, vf, lo, CL_FX_MUZZLE_MAGIC, mtint, 0.90f);
-                    }
+                    const char *mname = (ps->modelindex > 0 && ps->modelindex < Q1_MAX_MODELS)
+                                            ? q1_cl.model_names[ps->modelindex] : "";
+                    Q1_CL_SpawnMuzzleFlash(ent, ps->origin,
+                                           is_local ? q1_cl.refdef_viewangles : ps->viewangles,
+                                           mname, dl);
                 }
             }
             break;
@@ -2419,6 +2447,10 @@ void HW_CL_SyncRenderEntities(void)
         ent->drawflags = (byte)ps->drawflags;
         ent->abslight  = ps->abslight;
         ent->msgtime   = q1_cl.mtime[0];
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(i + 1, ent->origin, ent->angles,
+                                                   ent->scale ? ((float)ent->scale / 16.0f) : 1.0f, NULL);
+        }
     }
 
     /* 2. Sync packet entities (slots 33..511) */

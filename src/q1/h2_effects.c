@@ -197,7 +197,31 @@ void H2_CL_ParseStartEffectMsg(sizebuf_t *msg)
             if (type == H2_CE_FLAMESTREAM || type == H2_CE_FLAMEWALL ||
                 type == H2_CE_FLAMEWALL2 || type == H2_CE_ONFIRE) {
                 CL_EnhancedFX_SpawnSpecial(org, dir, CL_FX_SPECIAL_FLAME_STREAM, 250, 18, 1.0f, 0.0f);
-            } else if (type == H2_CE_GREEN_SMOKE || type == H2_CE_ACID_MUZZFL) {
+            } else if (type == H2_CE_ACID_MUZZFL) {
+                /* Portal of Praevus Demoness Acid Rune corrosive emerald 3D muzzle flash + vapor */
+                static const float acid_rgb[3] = { 0.34f, 1.0f, 0.24f };
+                vec3_t mdir;
+                VectorCopy(dir, mdir);
+                if (VectorNormalize(mdir) < 1e-4f) {
+                    AngleVectors(q1_cl.refdef_viewangles, mdir, NULL, NULL);
+                }
+                const bool near_local = (q1_cl.viewentity > 0 &&
+                                         Distance(org, q1_cl.refdef_vieworg) < 72.0f &&
+                                         !(Cvar_VariableInteger("chase_active")));
+                if (near_local) {
+                    vec3_t fp_tip, fp_fwd, fp_right;
+                    Q1_CL_GetViewmodelBarrelTip(fp_tip, fp_fwd, fp_right);
+                    CL_EnhancedFX_SpawnMuzzleFlash(q1_cl.viewentity, 0, org, fp_fwd,
+                                                   CL_FX_MUZZLE_MAGIC, acid_rgb, 1.06f,
+                                                   CL_FX_MUZZLE_FIRST_PERSON | CL_FX_MUZZLE_THIRD_PERSON);
+                    CL_EnhancedFX_TrackViewMuzzleFlash(q1_cl.viewentity, fp_tip, fp_fwd, fp_right, NULL);
+                } else {
+                    CL_EnhancedFX_SpawnMuzzleFlash(0, -1, org, mdir,
+                                                   CL_FX_MUZZLE_MAGIC, acid_rgb, 1.04f,
+                                                   CL_FX_MUZZLE_THIRD_PERSON);
+                }
+                CL_EnhancedFX_SpawnSpecial(org, dir, CL_FX_SPECIAL_STEAM, CL_FX_PACK_RGB(90, 230, 80), 14, 48.0f, 0.0f);
+            } else if (type == H2_CE_GREEN_SMOKE) {
                 CL_EnhancedFX_SpawnSpecial(org, dir, CL_FX_SPECIAL_STEAM, CL_FX_PACK_RGB(90, 230, 80), 16, 48.0f, 0.0f);
             } else if (type == H2_CE_RED_SMOKE || type == H2_CE_REDCLOUD) {
                 CL_EnhancedFX_SpawnSpecial(org, dir, CL_FX_SPECIAL_STEAM, CL_FX_PACK_RGB(230, 65, 55), 18, 52.0f, 0.0f);

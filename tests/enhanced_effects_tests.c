@@ -38,6 +38,11 @@ version.
 #include "renderer/liquids.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/renderer_backend.h"
+#include "q1/q1_defs.h"
+#include "q1/h2_defs.h"
+#include "q1/hw_defs.h"
+#include "q1/q1_muzzle.h"
+#include "client/pickup_visibility.h"
 
 #include "../src/client/client.h"
 
@@ -1086,6 +1091,211 @@ static int test_refinement_regressions(void)
     return 0;
 }
 
+/* -------------------------------------------------------------------------
+ * 8. Quake Family Advanced Muzzle Flashes (Q1, Q1RE, QW, Hipnotic, Rogue,
+ *    Arcane Dimensions, Hexen II, Portal of Praevus, HexenWorld Siege)
+ * ------------------------------------------------------------------------- */
+static int test_quake_family_muzzle_flashes(void)
+{
+    q1_weapon_muzzle_info_t info;
+
+    /* 1. Stock Quake (id1 / q1re / qw) via viewmodel stems */
+    CHECK(!Q1_ResolveWeaponMuzzle(false, "progs/v_axe.mdl", Q1_IT_AXE, 1, 0, false, NULL, &info));
+    CHECK(info.is_melee && info.style == CL_FX_MUZZLE_NONE);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_shot.mdl", Q1_IT_SHOTGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_SHOTGUN && info.bullet_tracers == 6 && info.barrel_ofs[0] > 20.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_shot2.mdl", Q1_IT_SUPER_SHOTGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_SUPER_SHOTGUN && info.bullet_tracers == 10 && info.barrel_ofs[0] < 17.0f);
+
+    /* Nailgun alternating right (odd frame) vs left (even frame) barrels */
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_nail.mdl", Q1_IT_NAILGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_NAILGUN && info.barrel_ofs[1] > 3.0f);
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_nail.mdl", Q1_IT_NAILGUN, 2, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_NAILGUN && info.barrel_ofs[1] < -3.0f);
+
+    /* Super Nailgun rotating 4-barrel gatling shifts across frames 1..8 */
+    q1_weapon_muzzle_info_t sng_f1, sng_f4, sng_f8;
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_nail2.mdl", Q1_IT_SUPER_NAILGUN, 1, 0, false, NULL, &sng_f1));
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_nail2.mdl", Q1_IT_SUPER_NAILGUN, 4, 0, false, NULL, &sng_f4));
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_nail2.mdl", Q1_IT_SUPER_NAILGUN, 8, 0, false, NULL, &sng_f8));
+    CHECK(sng_f1.style == CL_FX_MUZZLE_NAILGUN && sng_f4.barrel_ofs[2] > sng_f8.barrel_ofs[2] + 5.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_rock.mdl", Q1_IT_GRENADE_LAUNCHER, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_GRENADE);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_rock2.mdl", Q1_IT_ROCKET_LAUNCHER, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_ROCKET && info.barrel_ofs[0] > 45.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_light.mdl", Q1_IT_LIGHTNING, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING && info.tint[2] > 0.9f);
+
+    /* 2. Scourge of Armagon (hipnotic) & MG3 weapons */
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_laserg.mdl", Q1_HIT_LASER_CANNON, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LASER && (info.muzzle_flags & CL_FX_MUZZLE_TWIN) != 0);
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_laserg.mdl", Q1_HIT_LASER_CANNON, 4, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LASER && (info.muzzle_flags & CL_FX_MUZZLE_TWIN) == 0 && info.barrel_ofs[2] > -8.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_prox.mdl", Q1_HIT_PROXIMITY_GUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_GRENADE);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_hammer.mdl", Q1_HIT_MJOLNIR, 4, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING);
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_hammer_glow.mdl", Q1_HIT_MJOLNIR, 4, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING);
+
+    /* 3. Dissolution of Eternity (rogue) weapons (including colliding bit 4096) */
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_lava.mdl", Q1_RIT_LAVA_NAILGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LAVA_NAIL && info.barrel_ofs[1] > 3.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_lava2.mdl", Q1_RIT_LAVA_SUPER_NAILGUN, 6, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LAVA_NAIL && info.barrel_ofs[1] > 3.0f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_multi.mdl", Q1_RIT_MULTI_GRENADE, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_GRENADE);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_multi2.mdl", Q1_RIT_MULTI_ROCKET, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_ROCKET && (info.muzzle_flags & CL_FX_MUZZLE_TWIN) != 0);
+
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_plasma.mdl", Q1_RIT_PLASMA_GUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_PLASMA && info.tint[2] > 0.9f);
+
+    /* 4. Arcane Dimensions & custom mod fallback MDL tip */
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_shot3.mdl", Q1_IT_SUPER_SHOTGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_TRIPLE_SHOTGUN && info.bullet_tracers == 12);
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_bloodshot2.mdl", Q1_IT_SUPER_SHOTGUN, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_SUPER_SHOTGUN);
+
+    float custom_tip[3] = { 33.0f, 4.0f, -12.0f };
+    CHECK(Q1_ResolveWeaponMuzzle(false, "progs/v_customgun.mdl", Q1_IT_SHOTGUN, 1, 0, false, custom_tip, &info));
+    CHECK(info.style == CL_FX_MUZZLE_SHOTGUN &&
+          fabsf(info.barrel_ofs[0] - 33.0f) < 0.01f &&
+          fabsf(info.barrel_ofs[1] - (-4.0f)) < 0.01f &&
+          fabsf(info.barrel_ofs[2] - (-12.0f)) < 0.01f);
+
+    /* QuakeWorld bit-only fallback (empty viewmodel name) */
+    CHECK(Q1_ResolveWeaponMuzzle(false, "", Q1_IT_LIGHTNING, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING);
+    CHECK(Q1_ResolveWeaponMuzzle(false, "", Q1_IT_ROCKET_LAUNCHER, 1, 0, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_ROCKET);
+
+    /* 5. Hexen II / Portal of Praevus / HexenWorld (all 6 classes + Tome of Power) */
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/vorpal.mdl", 2, 1, H2_CLASS_PALADIN, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/purifier.mdl", 8, 1, H2_CLASS_PALADIN, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && (info.muzzle_flags & CL_FX_MUZZLE_TWIN) != 0);
+    float base_purifier_scale = info.scale;
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/purifier.mdl", 8, 1, H2_CLASS_PALADIN, true, NULL, &info));
+    CHECK(info.scale > base_purifier_scale + 0.15f);
+
+    CHECK(!Q1_ResolveWeaponMuzzle(true, "models/warhamer.mdl", 1, 1, H2_CLASS_CRUSADER, false, NULL, &info));
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/warhamer.mdl", 1, 1, H2_CLASS_CRUSADER, true, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/icestaff.mdl", 2, 1, H2_CLASS_CRUSADER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/meteor.mdl", 4, 1, H2_CLASS_CRUSADER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_FLAME);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/sunstaff.mdl", 8, 1, H2_CLASS_CRUSADER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_HEATBEAM);
+
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/spllbook.mdl", 2, 1, H2_CLASS_NECROMANCER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && info.tint[2] > info.tint[0]);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/spllbook.mdl", 4, 1, H2_CLASS_NECROMANCER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && info.tint[0] > 0.7f);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/ravenstf.mdl", 8, 1, H2_CLASS_NECROMANCER, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && info.tint[2] > 0.9f && info.tint[0] > 0.6f);
+
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/crossbow.mdl", 2, 1, H2_CLASS_ASSASSIN, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_FLECHETTE);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/v_assgr.mdl", 4, 1, H2_CLASS_ASSASSIN, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && info.tint[1] > 0.9f);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/scarabst.mdl", 8, 1, H2_CLASS_ASSASSIN, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_PLASMA);
+
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/sucwp1.mdl", 1, 1, H2_CLASS_DEMONESS, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_FLAME);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/sucwp2.mdl", 2, 1, H2_CLASS_DEMONESS, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_MAGIC && info.tint[1] > 0.9f);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/sucwp3.mdl", 4, 1, H2_CLASS_DEMONESS, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_FLAME);
+    CHECK(Q1_ResolveWeaponMuzzle(true, "models/sucwp4.mdl", 8, 1, H2_CLASS_DEMONESS, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_LIGHTNING);
+
+    CHECK(Q1_ResolveWeaponMuzzle(true, "", 4, 1, HW_CLASS_DWARF, false, NULL, &info));
+    CHECK(info.style == CL_FX_MUZZLE_FLAME);
+
+    /* 6. Monster & remote multiplayer player resolution */
+    CHECK(Q1_ResolveMonsterMuzzle(false, "progs/shambler.mdl", 0u, &info) && info.style == CL_FX_MUZZLE_LIGHTNING);
+    CHECK(Q1_ResolveMonsterMuzzle(false, "progs/armagon.mdl", 0u, &info) && info.style == CL_FX_MUZZLE_LASER);
+    CHECK(Q1_ResolveMonsterMuzzle(false, "progs/player.mdl", (uint8_t)PICKUP_VISIBILITY_FAMILY_WEAPON_PLASMA_BEAM, &info) &&
+          info.style == CL_FX_MUZZLE_LIGHTNING);
+
+    /* 7. Left-handed viewmodel barrel-tip reflection */
+    vec3_t vo = { 0, 0, 22 }, vm_o = { 0, -3.5f, 25 }, fwd = { 1, 0, 0 }, rgt = { 0, -1, 0 }, up = { 0, 0, 1 };
+    vec3_t bofs = { 30.0f, 3.85f, -13.0f }, tip_r, tip_l, out_r;
+    Q1_ComputeViewmodelBarrelTip(vo, vm_o, fwd, rgt, up, bofs, false, tip_r, out_r);
+    Q1_ComputeViewmodelBarrelTip(vo, vm_o, fwd, rgt, up, bofs, true, tip_l, out_r);
+    CHECK(fabsf(tip_r[0] - tip_l[0]) < 0.01f);
+    CHECK(fabsf(tip_r[1] + tip_l[1]) < 0.01f);
+    CHECK(out_r[1] > 0.5f);
+
+    /* 8. Live GPU batch emission for all 6 new muzzle styles + 3D FP beam muzzle */
+    R_Decals_Init();
+    R_EnhancedFX_Init();
+    CL_EnhancedFX_Init();
+    cvar_t *qvar = Cvar_FindVar("r_effects_quality");
+    CHECK(qvar != NULL);
+    Cvar_SetByVar(qvar, "4", FROM_CONSOLE);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.width = 1280; fd.height = 720; fd.fov_x = 90.0f; fd.fov_y = 60.0f;
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 22.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+
+    static const cl_fx_muzzle_style_t q1_styles[] = {
+        CL_FX_MUZZLE_NAILGUN, CL_FX_MUZZLE_LAVA_NAIL, CL_FX_MUZZLE_LIGHTNING,
+        CL_FX_MUZZLE_PLASMA, CL_FX_MUZZLE_LASER, CL_FX_MUZZLE_TRIPLE_SHOTGUN
+    };
+    float mpos[3] = { 30.0f, 0.0f, 14.0f };
+    float mend[3] = { 260.0f, 0.0f, 14.0f };
+    for (size_t i = 0; i < q_countof(q1_styles); i++) {
+        CL_EnhancedFX_Clear();
+        CL_EnhancedFX_SpawnMuzzleFlash(1, 0, mpos, fwd, q1_styles[i], NULL, 1.0f,
+                                       CL_FX_MUZZLE_FIRST_PERSON | CL_FX_MUZZLE_THIRD_PERSON |
+                                       ((q1_styles[i] == CL_FX_MUZZLE_LASER) ? CL_FX_MUZZLE_TWIN : 0));
+        CL_EnhancedFX_TrackViewMuzzleFlash(1, mpos, fwd, rgt, NULL);
+        CL_EnhancedFX_Tick(4000 + (int64_t)(i * 16), false);
+        fd.time = 4.0f + (float)i * 0.016f;
+        r_fx_frame_batch_t batch;
+        R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+        /* Every advanced muzzle emits >= 5 attached cards (3 axial + crown + core) + sparks/smoke */
+        CHECK(batch.fx_count >= 5u);
+    }
+
+    /* FP beam muzzle sets R_FX_FLAG_VIEW_MODEL on all 4 beam-muzzle instances (corona + core + 2 lances) */
+    CL_EnhancedFX_Clear();
+    CL_EnhancedFX_UpdateBeamMuzzle(1001, mpos, mend, CL_FX_PACK_RGB(132, 224, 255), 1.0f, false,
+                                   CL_FX_MUZZLE_FIRST_PERSON);
+    CL_EnhancedFX_Tick(4200, false);
+    fd.time = 4.2f;
+    r_fx_frame_batch_t bbatch;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &bbatch);
+    CHECK(bbatch.fx_count == 4u);
+    for (uint32_t k = 0; k < bbatch.fx_count; k++) {
+        uint32_t bits = 0;
+        memcpy(&bits, &bbatch.fx_instances[k].meta[3], sizeof(bits));
+        uint32_t fl = ((bits >> 20u) & 0xFFFu) | (((bits >> 18u) & 0x3u) << 12u);
+        CHECK((fl & R_FX_FLAG_VIEW_MODEL) != 0u);
+    }
+
+    CL_EnhancedFX_Shutdown();
+    R_EnhancedFX_Shutdown();
+    R_Decals_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_tiers_and_packing() != 0)
@@ -1101,6 +1311,8 @@ int main(void)
     if (test_all_games_effects_contracts() != 0)
         return 1;
     if (test_refinement_regressions() != 0)
+        return 1;
+    if (test_quake_family_muzzle_flashes() != 0)
         return 1;
 
     printf("enhanced_effects_tests: ALL PASSED\n");

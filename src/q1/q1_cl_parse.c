@@ -1354,19 +1354,33 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
         (void)tag_flags;
         (void)dur;
         if (R_EnhancedFX_IsEnabled()) {
+            const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
+                                   !(Cvar_VariableInteger("chase_active")));
+            vec3_t bstart;
+            VectorCopy(start, bstart);
+            if (local_fp) {
+                Q1_CL_GetViewmodelBarrelTip(bstart, NULL, NULL);
+            }
+            const int bm_flags = local_fp ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
             int key = 2000 + ((ent & 0xff) * 8) + (tag_flags & 7);
             if (type == H2_TE_STREAM_LIGHTNING || type == H2_TE_STREAM_LIGHTNING_SMALL) {
                 static const float lrgb[3] = { 0.55f, 0.85f, 1.0f };
-                CL_EnhancedFX_UpdateColoredLightningBeam(key, start, end, lrgb);
+                CL_EnhancedFX_UpdateColoredLightningBeam(key, bstart, end, lrgb);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(140, 220, 255),
+                                               (type == H2_TE_STREAM_LIGHTNING) ? 1.05f : 0.80f, false, bm_flags);
                 CL_EnhancedFX_SpawnImpact(end, NULL, CL_FX_IMPACT_SPARKS, CL_FX_PACK_RGB(145, 220, 255), 8, 2);
             } else if (type == H2_TE_STREAM_SUNSTAFF1 || type == H2_TE_STREAM_SUNSTAFF2) {
                 static const float sun_rgb[3] = { 1.0f, 0.84f, 0.25f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, start, end, sun_rgb,
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, sun_rgb,
                                                (type == H2_TE_STREAM_SUNSTAFF2) ? 7.5f : 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(255, 218, 66),
+                                               (type == H2_TE_STREAM_SUNSTAFF2) ? 1.25f : 1.0f, true, bm_flags);
                 CL_EnhancedFX_SpawnImpact(end, NULL, CL_FX_IMPACT_BLASTER, CL_FX_PACK_RGB(255, 215, 70), 10, 0);
             } else if (type == H2_TE_STREAM_ICECHUNKS) {
                 static const float ice_rgb[3] = { 0.45f, 0.86f, 1.0f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, start, end, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, ice_rgb, 5.5f, 0.9f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(115, 224, 255),
+                                               0.95f, true, bm_flags);
                 CL_EnhancedFX_SpawnExplosion(end, CL_FX_EXPLO_ARCANE_ICE, 0.45f, ice_rgb);
             } else if (type == H2_TE_STREAM_COLORBEAM) {
                 static const float cbeam_pal[5][3] = {
@@ -1375,16 +1389,25 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
                     { 0.82f, 0.35f, 0.98f }
                 };
                 const float *rgb = cbeam_pal[(unsigned)beam_skin % 5u];
-                CL_EnhancedFX_UpdateEnergyBeam(key, start, end, rgb, 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, rgb, 5.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end,
+                                               CL_FX_PACK_RGB((int)(rgb[0] * 255.0f), (int)(rgb[1] * 255.0f), (int)(rgb[2] * 255.0f)),
+                                               0.95f, true, bm_flags);
             } else if (type == H2_TE_STREAM_CHAIN) {
-                static const float chain_rgb[3] = { 0.78f, 0.82f, 0.88f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, start, end, chain_rgb, 3.8f, 0.85f);
+                static const float chain_rgb[3] = { 0.96f, 0.84f, 0.24f };
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end, chain_rgb, 3.8f, 0.85f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end, CL_FX_PACK_RGB(245, 214, 62),
+                                               0.95f, true, bm_flags);
             } else {
                 /* H2_TE_STREAM_GAZE / H2_TE_STREAM_FAMINE */
                 static const float gaze_rgb[3] = { 0.96f, 0.20f, 0.32f };
                 static const float fam_rgb[3]  = { 0.38f, 0.95f, 0.26f };
-                CL_EnhancedFX_UpdateEnergyBeam(key, start, end,
-                                               (type == H2_TE_STREAM_FAMINE) ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+                const bool is_fam = (type == H2_TE_STREAM_FAMINE);
+                CL_EnhancedFX_UpdateEnergyBeam(key, bstart, end,
+                                               is_fam ? fam_rgb : gaze_rgb, 6.0f, 1.0f);
+                CL_EnhancedFX_UpdateBeamMuzzle(key, bstart, end,
+                                               is_fam ? CL_FX_PACK_RGB(96, 242, 66) : CL_FX_PACK_RGB(245, 52, 82),
+                                               1.0f, true, bm_flags);
             }
             return true;
         }
@@ -1845,7 +1868,7 @@ void H2_CL_ParseInventoryUpdate(sizebuf_t *msg)
     if (sc2 & (1u <<  7)) q1_cl.stats[H2_STAT_TURNING_T]       = SZ_ReadByte(msg);
     if (sc2 & (1u <<  8)) q1_cl.stats[H2_STAT_REGEN_T]         = SZ_ReadByte(msg);
     if (sc2 & (1u <<  9)) (void)Q1_MSG_ReadFloat(msg); /* haste_t */
-    if (sc2 & (1u << 10)) (void)Q1_MSG_ReadFloat(msg); /* tomb_t */
+    if (sc2 & (1u << 10)) q1_cl.h2_tome_time = (double)Q1_MSG_ReadFloat(msg); /* tome_t */
     for (int i = 0; i < 8; i++) {
         if (sc2 & (1u << (11 + i))) {
             Q1_MSG_ReadString(msg, q1_cl.h2_puzzles[i], sizeof(q1_cl.h2_puzzles[i]));

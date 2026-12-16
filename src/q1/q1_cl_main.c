@@ -20,6 +20,7 @@ version.
 #include "q1/q1_effectinfo.h"
 #include "q1/q1_loc.h"
 #include "q1/q1_model.h"
+#include "q1/q1_muzzle.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
 #include "renderer/decals.h"
@@ -1653,6 +1654,154 @@ static float Q1_CL_LerpPoint(void)
                                  use_local_phase, sv_accum, sv_step);
 }
 
+static bool Q1_CL_IsTomeActive(void)
+{
+    if (!Com_GameIsHexen2Family()) {
+        return false;
+    }
+    return ((q1_cl.h2_view_flags & (int)H2_MLS_MASK) == (int)H2_MLS_POWERMODE) ||
+           (q1_cl.h2_tome_time > q1_cl.time);
+}
+
+static void Q1_CL_CalcViewmodelOrigin(vec3_t out_vm_origin,
+                                      vec3_t out_fwd, vec3_t out_right, vec3_t out_up,
+                                      bool *out_mirror_x)
+{
+    vec3_t fwd, right, up, origin;
+    AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
+    VectorCopy(q1_cl.refdef_vieworg, origin);
+    VectorMA(origin, q1_cl.bob * 0.4f, fwd, origin);
+
+    int vs = q1_viewsize ? q1_viewsize->integer : 100;
+    float z_fudge = 0.0f;
+    if (vs <= 100)      z_fudge = 3.0f;
+    else if (vs == 110) z_fudge = 1.5f;
+    VectorMA(origin, z_fudge, up, origin);
+
+    cvar_t *hand_cv = Cvar_FindVar("hand");
+    cvar_t *gun_cv = Cvar_FindVar("cl_gun");
+    int hand_mode = hand_cv ? hand_cv->integer : 2;
+    int gun_mode = gun_cv ? gun_cv->integer : 1;
+    vec3_t vm_ofs;
+    Q1_CalcViewmodelOffset(hand_mode,
+                           q1_cl_gunx ? q1_cl_gunx->value : 0.0f,
+                           q1_cl_guny ? q1_cl_guny->value : 0.0f,
+                           q1_cl_gunz ? q1_cl_gunz->value : 0.0f,
+                           q1_cl_bobmodel && q1_cl_bobmodel->integer != 0,
+                           q1_cl.time, q1_cl.velocity, q1_cl.onground,
+                           vm_ofs);
+    VectorMA(origin, vm_ofs[0], fwd, origin);
+    VectorMA(origin, vm_ofs[1], right, origin);
+    VectorMA(origin, vm_ofs[2], up, origin);
+
+    if (out_vm_origin) VectorCopy(origin, out_vm_origin);
+    if (out_fwd)       VectorCopy(fwd, out_fwd);
+    if (out_right)     VectorCopy(right, out_right);
+    if (out_up)        VectorCopy(up, out_up);
+    if (out_mirror_x) {
+        *out_mirror_x = ((hand_mode == 1 && gun_mode == 1) || gun_mode == 3);
+    }
+}
+
+static bool Q1_CL_ResolveLocalWeaponMuzzle(q1_weapon_muzzle_info_t *out_info)
+{
+    const char *vname = (q1_cl.viewmodel_index > 1 && q1_cl.viewmodel_index < Q1_MAX_MODELS)
+                            ? q1_cl.model_names[q1_cl.viewmodel_index]
+                            : "";
+    vec3_t mdl_tip;
+    const float *tip_ptr = (vname[0] && Q1_ModelMeta_GetMuzzleTip(vname, mdl_tip)) ? mdl_tip : NULL;
+    return Q1_ResolveWeaponMuzzle(Com_GameIsHexen2Family(),
+                                  vname,
+                                  q1_cl.stats[Q1_STAT_ACTIVEWEAPON],
+                                  q1_cl.viewmodel_frame,
+                                  q1_cl.stats[H2_STAT_PLAYERCLASS],
+                                  Q1_CL_IsTomeActive(),
+                                  tip_ptr,
+                                  out_info);
+}
+
+bool Q1_CL_GetViewmodelBarrelTip(vec3_t out_tip, vec3_t out_fwd, vec3_t out_right)
+{
+    q1_weapon_muzzle_info_t info;
+    Q1_CL_ResolveLocalWeaponMuzzle(&info);
+    vec3_t vm_org, fwd, right, up;
+    bool mirror_x = false;
+    Q1_CL_CalcViewmodelOrigin(vm_org, fwd, right, up, &mirror_x);
+    vm_org[2] += q1_cl.bob;
+    Q1_ComputeViewmodelBarrelTip(q1_cl.refdef_vieworg, vm_org, fwd, right, up,
+                                 info.barrel_ofs, mirror_x, out_tip, out_right);
+    if (out_fwd) {
+        VectorCopy(fwd, out_fwd);
+    }
+    return true;
+}
+
+void Q1_CL_SpawnMuzzleFlash(int ent_num, const vec3_t ent_origin, const vec3_t ent_angles,
+                            const char *model_name, q1_dlight_t *dl)
+{
+    if (!R_EnhancedFX_IsEnabled() || !ent_origin || !ent_angles) {
+        return;
+    }
+    cvar_t *mz_cv = Cvar_FindVar("cl_muzzleflashes");
+    if (mz_cv && !mz_cv->integer) {
+        return;
+    }
+
+    const bool is_h2 = Com_GameIsHexen2Family();
+    const bool is_local_player = (ent_num == q1_cl.viewentity);
+    const bool thirdperson = (q1_chase_active && q1_chase_active->integer != 0);
+
+    vec3_t fv, rv, uv, morg;
+    AngleVectors(ent_angles, fv, rv, uv);
+    VectorMA(ent_origin, 18.0f, fv, morg);
+    morg[2] += 16.0f;
+
+    q1_weapon_muzzle_info_t info;
+    if (is_local_player) {
+        if (!Q1_CL_ResolveLocalWeaponMuzzle(&info)) {
+            return;
+        }
+        if (dl) {
+            VectorCopy(info.dlight_tint, dl->color);
+        }
+        const bool draw_vm = (!thirdperson && (!q1_r_drawviewmodel || q1_r_drawviewmodel->integer != 0));
+        if (draw_vm) {
+            vec3_t fp_tip, fp_fwd, fp_right;
+            Q1_CL_GetViewmodelBarrelTip(fp_tip, fp_fwd, fp_right);
+            int mflags = CL_FX_MUZZLE_FIRST_PERSON | CL_FX_MUZZLE_THIRD_PERSON | info.muzzle_flags;
+            CL_EnhancedFX_SpawnMuzzleFlash(ent_num, 0, morg, fp_fwd, info.style,
+                                           info.tint, info.scale, mflags);
+            CL_EnhancedFX_TrackViewMuzzleFlash(ent_num, fp_tip, fp_fwd, fp_right, NULL);
+            if (info.bullet_tracers > 0) {
+                CL_EnhancedFX_NoteBulletShot(fp_tip, fp_fwd, info.bullet_tracers, 0);
+            }
+        } else {
+            static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+            CL_EnhancedFX_SpawnEntityMuzzleFlash(ent_num, morg, fv, lo, info.style,
+                                                 info.tint, info.scale);
+            if (info.bullet_tracers > 0) {
+                CL_EnhancedFX_NoteBulletShot(morg, fv, info.bullet_tracers, 0);
+            }
+        }
+    } else {
+        uint8_t wfam = (ent_num >= 1 && ent_num <= Q1_MAX_PLAYER_WEAPON_SLOTS)
+                           ? q1_cl.player_weapon_family[ent_num - 1]
+                           : 0u;
+        if (!Q1_ResolveMonsterMuzzle(is_h2, model_name, wfam, &info)) {
+            return;
+        }
+        if (dl) {
+            VectorCopy(info.dlight_tint, dl->color);
+        }
+        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
+        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent_num, morg, fv, lo, info.style,
+                                             info.tint, info.scale);
+        if (info.bullet_tracers > 0) {
+            CL_EnhancedFX_NoteBulletShot(morg, fv, info.bullet_tracers, 0);
+        }
+    }
+}
+
 static void Q1_CL_RelinkEntities(float frac)
 {
     for (int i = 0; i < 3; i++) {
@@ -1730,6 +1879,7 @@ static void Q1_CL_RelinkEntities(float frac)
                 Q1_CL_EntityParticles(ent->origin);
         }
         if (ent->effects & Q1_EF_MUZZLEFLASH) {
+            const bool new_flash_packet = (ent->last_muzzle_mtime != ent->msgtime);
             q1_dlight_t *dl = Q1_CL_AllocDlight(i);
             vec3_t fv, rv, uv, morg;
             AngleVectors(ent->angles, fv, rv, uv);
@@ -1740,54 +1890,13 @@ static void Q1_CL_RelinkEntities(float frac)
                 dl->radius = 200.0f + (float)(rand() & 31);
                 dl->minlight = 32.0f;
                 dl->die = q1_cl.time + 0.1;
-                VectorSet(dl->color, 1.0f, 0.85f, 0.55f);
-            }
-            if (efx_on) {
-                const bool is_local_player = (i == q1_cl.viewentity);
-                const bool thirdperson = (q1_chase_active && q1_chase_active->integer != 0);
-                cl_fx_muzzle_style_t mstyle = is_h2 ? CL_FX_MUZZLE_MAGIC : CL_FX_MUZZLE_BULLET;
-                vec3_t mtint = { 1.0f, 0.82f, 0.38f };
-                float mscale = 0.95f;
-                int bullets = 0;
-                if (is_local_player) {
-                    if (is_h2) {
-                        mstyle = CL_FX_MUZZLE_MAGIC;
-                        VectorSet(mtint, 0.55f, 0.78f, 1.0f);
-                    } else {
-                        int aw = q1_cl.stats[Q1_STAT_ACTIVEWEAPON];
-                        if (aw == Q1_IT_SHOTGUN)             { mstyle = CL_FX_MUZZLE_SHOTGUN; bullets = 6; }
-                        else if (aw == Q1_IT_SUPER_SHOTGUN)  { mstyle = CL_FX_MUZZLE_SUPER_SHOTGUN; mscale = 1.15f; bullets = 10; }
-                        else if (aw == Q1_IT_NAILGUN || aw == Q1_IT_SUPER_NAILGUN) { mstyle = CL_FX_MUZZLE_BULLET; mscale = 0.85f; }
-                        else if (aw == Q1_IT_GRENADE_LAUNCHER) { mstyle = CL_FX_MUZZLE_GRENADE; VectorSet(mtint, 1.0f, 0.60f, 0.20f); }
-                        else if (aw == Q1_IT_ROCKET_LAUNCHER)  { mstyle = CL_FX_MUZZLE_ROCKET; mscale = 1.15f; VectorSet(mtint, 1.0f, 0.55f, 0.18f); }
-                        else if (aw == Q1_IT_LIGHTNING)      { mstyle = CL_FX_MUZZLE_HEATBEAM; VectorSet(mtint, 0.55f, 0.85f, 1.0f); }
-                    }
-                    if (!thirdperson) {
-                        vec3_t vf, vr, vu, vp;
-                        AngleVectors(q1_cl.refdef_viewangles, vf, vr, vu);
-                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
-                        VectorMA(vp, -5.5f, vu, vp);
-                        CL_EnhancedFX_SpawnMuzzleFlash(i, 0, vp, vf, mstyle, mtint, mscale, CL_FX_MUZZLE_FIRST_PERSON);
-                        if (bullets > 0) CL_EnhancedFX_NoteBulletShot(vp, vf, bullets, 0);
-                    } else {
-                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
-                        CL_EnhancedFX_SpawnEntityMuzzleFlash(i, morg, fv, lo, mstyle, mtint, mscale);
-                    }
-                } else {
-                    if (!is_h2) {
-                        if (Q_stristr(mname, "enforcer"))      { mstyle = CL_FX_MUZZLE_BLASTER; VectorSet(mtint, 1.0f, 0.90f, 0.25f); }
-                        else if (Q_stristr(mname, "soldier") || Q_stristr(mname, "army")) { mstyle = CL_FX_MUZZLE_SHOTGUN; bullets = 4; }
-                        else if (Q_stristr(mname, "ogre"))     { mstyle = CL_FX_MUZZLE_GRENADE; VectorSet(mtint, 1.0f, 0.60f, 0.20f); }
-                        else if (Q_stristr(mname, "shambler") || Q_stristr(mname, "wizard") || Q_stristr(mname, "shalrath")) {
-                            mstyle = CL_FX_MUZZLE_MAGIC; VectorSet(mtint, 0.65f, 0.82f, 1.0f);
-                        }
-                    } else {
-                        VectorSet(mtint, 0.55f, 0.78f, 1.0f);
-                    }
-                    static const float lo[3] = { 18.0f, 0.0f, 16.0f };
-                    CL_EnhancedFX_SpawnEntityMuzzleFlash(i, morg, fv, lo, mstyle, mtint, mscale);
-                    if (bullets > 0) CL_EnhancedFX_NoteBulletShot(morg, fv, bullets, 0);
+                if (new_flash_packet || !efx_on) {
+                    VectorSet(dl->color, 1.0f, 0.85f, 0.55f);
                 }
+            }
+            if (efx_on && new_flash_packet) {
+                ent->last_muzzle_mtime = ent->msgtime;
+                Q1_CL_SpawnMuzzleFlash(i, ent->origin, ent->angles, mname, dl);
             }
         }
         if (ent->effects & Q1_EF_BRIGHTLIGHT) {
@@ -2924,21 +3033,19 @@ void Q1_CL_RenderScene(void)
         Q1_AddRenderEntity(&num_ents, Q1_MAX_RENDER_ENTITIES - 1, ent, i, false, &pv_frame);
     }
 
-    /* Lightning beams */
+    /* Lightning beams (Thunderbolt, Hipnotic/MG3 Mjolnir, Shambler, Rogue Grapple) */
     for (int i = 0; i < Q1_MAX_BEAMS; i++) {
         q1_beam_t *b = &q1_cl.beams[i];
         if (!b->model || b->endtime < q1_cl.time) continue;
 
         vec3_t start;
         const bool is_local_beam = (b->entity == q1_cl.viewentity);
+        const bool local_fp_beam = (is_local_beam && !thirdperson &&
+                                    (!q1_r_drawviewmodel || q1_r_drawviewmodel->integer != 0));
         if (is_local_beam && q1_cl.viewentity > 0 && q1_cl.viewentity < q1_cl.entities_cap) {
             VectorCopy(q1_cl.entities[q1_cl.viewentity].origin, start);
-            if (R_EnhancedFX_IsEnabled() && !thirdperson) {
-                vec3_t bf, br, bu;
-                AngleVectors(q1_cl.refdef_viewangles, bf, br, bu);
-                VectorCopy(q1_cl.refdef_vieworg, start);
-                VectorMA(start, 20.0f, bf, start);
-                VectorMA(start, -7.0f, bu, start);
+            if (R_EnhancedFX_IsEnabled() && local_fp_beam) {
+                Q1_CL_GetViewmodelBarrelTip(start, NULL, NULL);
             }
         } else {
             VectorCopy(b->start, start);
@@ -2949,11 +3056,26 @@ void Q1_CL_RenderScene(void)
                 static const float grapple_rgb[3] = { 0.88f, 0.72f, 0.35f };
                 CL_EnhancedFX_UpdateEnergyBeam(1000 + i, start, b->end, grapple_rgb, 4.0f, 0.9f);
             } else {
+                const bool is_shambler = (b->model == q1_cl.beam_models[0]);
                 static const float bolt_shambler[3] = { 0.82f, 0.65f, 1.0f };
                 static const float bolt_shaft[3]    = { 0.55f, 0.86f, 1.0f };
-                const float *bcol = (b->model == q1_cl.beam_models[0]) ? bolt_shambler : bolt_shaft;
+                const float *bcol = is_shambler ? bolt_shambler : bolt_shaft;
+                const int32_t mcol = is_shambler
+                    ? CL_FX_PACK_RGB(208, 168, 255)
+                    : CL_FX_PACK_RGB(132, 224, 255);
+                const int bm_flags = local_fp_beam ? CL_FX_MUZZLE_FIRST_PERSON : CL_FX_MUZZLE_THIRD_PERSON;
+                const char *vname = (is_local_beam && q1_cl.viewmodel_index > 1 && q1_cl.viewmodel_index < Q1_MAX_MODELS)
+                                        ? q1_cl.model_names[q1_cl.viewmodel_index] : "";
+                const bool is_mjolnir = (is_local_beam && vname[0] && Q_stristr(vname, "v_hammer") != NULL);
+                const bool is_local_tbolt = (local_fp_beam && !is_mjolnir);
                 CL_EnhancedFX_UpdateColoredLightningBeam(1000 + i, start, b->end, bcol);
-                CL_EnhancedFX_UpdateBeamMuzzle(1000 + i, start, b->end, 0x74, 0.9f, is_local_beam && !thirdperson);
+                /* Local Thunderbolt already drives a full 3D CL_FX_MUZZLE_LIGHTNING flash via
+                 * Q1_EF_MUZZLEFLASH; keep UpdateBeamMuzzle active for Mjolnir (which never sets
+                 * EF_MUZZLEFLASH), Shambler, and third-person beams without double-stacking HDR. */
+                if (!is_local_tbolt) {
+                    const float bm_scale = is_mjolnir ? 1.05f : 0.88f;
+                    CL_EnhancedFX_UpdateBeamMuzzle(1000 + i, start, b->end, mcol, bm_scale, false, bm_flags);
+                }
                 if ((int)(q1_cl.time * 30.0) != (int)(q1_cl.oldtime * 30.0)) {
                     vec3_t bdir;
                     VectorSubtract(start, b->end, bdir);
@@ -3039,32 +3161,9 @@ void Q1_CL_RenderScene(void)
                 memset(vm, 0, sizeof(*vm));
                 vm->model = q1_cl.model_precache[q1_cl.viewmodel_index];
                 vec3_t fwd, right, up;
-                AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
-                VectorCopy(q1_cl.refdef_vieworg, vm->origin);
-                VectorMA(vm->origin, q1_cl.bob * 0.4f, fwd, vm->origin);
+                bool mirror_x = false;
+                Q1_CL_CalcViewmodelOrigin(vm->origin, fwd, right, up, &mirror_x);
                 vm->origin[2] += q1_cl.bob;
-                {
-                    int vs = q1_viewsize ? q1_viewsize->integer : 100;
-                    float z_fudge = 0.0f;
-                    if (vs <= 100)      z_fudge = 3.0f;
-                    else if (vs == 110) z_fudge = 1.5f;
-                    VectorMA(vm->origin, z_fudge, up, vm->origin);
-                }
-                {
-                    cvar_t *hand_cv = Cvar_FindVar("hand");
-                    int hand_mode = hand_cv ? hand_cv->integer : 2;
-                    vec3_t vm_ofs;
-                    Q1_CalcViewmodelOffset(hand_mode,
-                                           q1_cl_gunx ? q1_cl_gunx->value : 0.0f,
-                                           q1_cl_guny ? q1_cl_guny->value : 0.0f,
-                                           q1_cl_gunz ? q1_cl_gunz->value : 0.0f,
-                                           q1_cl_bobmodel && q1_cl_bobmodel->integer != 0,
-                                           q1_cl.time, q1_cl.velocity, q1_cl.onground,
-                                           vm_ofs);
-                    VectorMA(vm->origin, vm_ofs[0], fwd, vm->origin);
-                    VectorMA(vm->origin, vm_ofs[1], right, vm->origin);
-                    VectorMA(vm->origin, vm_ofs[2], up, vm->origin);
-                }
                 VectorCopy(vm->origin, vm->oldorigin);
                 VectorCopy(q1_cl.refdef_viewangles, vm->angles);
                 VectorSet(vm->scale, 1.0f, 1.0f, 1.0f);
@@ -3093,11 +3192,14 @@ void Q1_CL_RenderScene(void)
                     vm->alpha *= ring_alpha;
                 }
                 if (R_EnhancedFX_IsEnabled() && q1_cl.viewentity > 0) {
-                    vec3_t barrel_tip;
-                    VectorCopy(vm->origin, barrel_tip);
-                    VectorMA(barrel_tip, 24.0f, fwd, barrel_tip);
-                    VectorMA(barrel_tip, -5.0f, up, barrel_tip);
-                    CL_EnhancedFX_TrackViewMuzzleFlash(q1_cl.viewentity, barrel_tip, fwd, right, barrel_tip);
+                    q1_weapon_muzzle_info_t minfo;
+                    if (Q1_CL_ResolveLocalWeaponMuzzle(&minfo)) {
+                        vec3_t barrel_tip, tip_right;
+                        Q1_ComputeViewmodelBarrelTip(q1_cl.refdef_vieworg, vm->origin,
+                                                     fwd, right, up, minfo.barrel_ofs,
+                                                     mirror_x, barrel_tip, tip_right);
+                        CL_EnhancedFX_TrackViewMuzzleFlash(q1_cl.viewentity, barrel_tip, fwd, tip_right, NULL);
+                    }
                 }
             }
         }
@@ -3311,6 +3413,25 @@ void Q1_CL_RenderScene(void)
             wpoly = q1_cl.worldmodel->numfaces;
         }
         q1_cl.last_wpoly = wpoly;
+    }
+
+    /* Keep viewmodel-projected enhanced FX (3D muzzle flashes & beam muzzles)
+     * locked 1:1 to cl_gunfov / cl_adjustfov across OpenGL and Vulkan. */
+    {
+        cvar_t *cv_gunfov = Cvar_FindVar("cl_gunfov");
+        cvar_t *cv_adjustfov = Cvar_FindVar("cl_adjustfov");
+        if (cv_gunfov && cv_gunfov->value > 0.0f) {
+            float gun_base = Cvar_ClampValue(cv_gunfov, 30.0f, 160.0f);
+            float gun_fov_x = fd.fov_x, gun_fov_y = fd.fov_y;
+            float vw = fd.width > 0 ? (float)fd.width : ASPECT_REF_WIDTH;
+            float vh = fd.height > 0 ? (float)fd.height : ASPECT_REF_HEIGHT;
+            Aspect_CalcViewportFov(gun_base, vw, vh,
+                                   cv_adjustfov ? cv_adjustfov->integer : 1,
+                                   &gun_fov_x, &gun_fov_y);
+            R_EnhancedFX_SetViewModelFov(gun_fov_x, gun_fov_y);
+        } else {
+            R_EnhancedFX_SetViewModelFov(fd.fov_x, fd.fov_y);
+        }
     }
 
     CL_EnhancedFX_Tick((int64_t)(q1_cl.time * 1000.0), q1_cl.paused);

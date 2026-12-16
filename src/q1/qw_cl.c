@@ -1855,7 +1855,8 @@ static void QW_CL_ParseServerMessage(sizebuf_t *msg)
             int ent = SZ_ReadWord(msg);
             q1_dlight_t *dl = Q1_CL_AllocDlight(ent);
             if (dl && ent > 0 && ent < q1_cl.entities_cap) {
-                VectorCopy(q1_cl.entities[ent].origin, dl->origin);
+                const q1_cl_entity_t *ce = &q1_cl.entities[ent];
+                VectorCopy(ce->origin, dl->origin);
                 dl->origin[2] += 16.0f;
                 dl->radius = 200.0f + (float)(rand() & 31);
                 dl->minlight = 32.0f;
@@ -1863,17 +1864,11 @@ static void QW_CL_ParseServerMessage(sizebuf_t *msg)
                 VectorSet(dl->color, 1.0f, 0.85f, 0.5f);
                 if (R_EnhancedFX_IsEnabled()) {
                     const bool is_local = (ent == q1_cl.viewentity);
-                    vec3_t vf, vr, vu, vp;
-                    AngleVectors(is_local ? q1_cl.refdef_viewangles : q1_cl.entities[ent].angles, vf, vr, vu);
-                    if (is_local) {
-                        VectorMA(q1_cl.refdef_vieworg, 22.0f, vf, vp);
-                        VectorMA(vp, -5.5f, vu, vp);
-                        CL_EnhancedFX_SpawnMuzzleFlash(ent, 0, vp, vf, CL_FX_MUZZLE_BULLET, dl->color, 0.85f,
-                                                       CL_FX_MUZZLE_FIRST_PERSON);
-                    } else {
-                        static const float lo[3] = { 18.0f, 0.0f, 16.0f };
-                        CL_EnhancedFX_SpawnEntityMuzzleFlash(ent, dl->origin, vf, lo, CL_FX_MUZZLE_BULLET, dl->color, 0.85f);
-                    }
+                    const char *mname = (ce->modelindex > 0 && ce->modelindex < Q1_MAX_MODELS)
+                                            ? q1_cl.model_names[ce->modelindex] : "";
+                    Q1_CL_SpawnMuzzleFlash(ent, ce->origin,
+                                           is_local ? q1_cl.refdef_viewangles : ce->angles,
+                                           mname, dl);
                 }
             }
             break;
@@ -2186,6 +2181,10 @@ void QW_CL_SyncRenderEntities(void)
         ent->skinnum = ps->skinnum;
         ent->effects = ps->effects;
         ent->msgtime = q1_cl.mtime[0];
+
+        if (R_EnhancedFX_IsEnabled()) {
+            CL_EnhancedFX_TrackEntityMuzzleFlashes(i + 1, ent->origin, ent->angles, 1.0f, NULL);
+        }
 
         if (ps->effects & (Q1_EF_BRIGHTLIGHT | Q1_EF_DIMLIGHT | Q1_EF_BLUE | Q1_EF_RED)) {
             q1_dlight_t *dl = Q1_CL_AllocDlight(i + 1);

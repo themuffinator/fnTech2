@@ -99,6 +99,7 @@ int Q1_ModelMeta_ResolveSkin(const char *model_name, int skin, float time);
 bool Q1_ModelMeta_HasWeaponSubmeshes(const char *model_name, int *out_gun_mesh, int *out_axe_mesh);
 bool Q1_ModelMeta_IsAxeFrame(const char *model_name, int flat_frame);
 bool Q1_ModelMeta_IsDeathFrame(const char *model_name, int flat_frame);
+bool Q1_ModelMeta_GetMuzzleTip(const char *model_name, vec3_t out_tip);
 
 /* Build color-translated RGBA32 skin for any cached Q1 MDL and skin index (#57, #71). */
 bool Q1_BuildTranslatedModelSkin(const char *model_name, int skin_index,

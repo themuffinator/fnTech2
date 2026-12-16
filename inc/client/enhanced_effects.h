@@ -157,14 +157,21 @@ typedef enum {
     CL_FX_MUZZLE_FLECHETTE,
     CL_FX_MUZZLE_RIPPER,
     CL_FX_MUZZLE_PHALANX,
-    CL_FX_MUZZLE_CO2_PUFF,   /* Paintball 2 non-lethal compressed CO2 gas puff */
-    CL_FX_MUZZLE_SILENCED,   /* AQtion / Kingpin / SoF / Q2 muffled silenced puff */
-    CL_FX_MUZZLE_FLAME,      /* Kingpin / HW Dwarf / SoF / D-Day / SiN flamethrower jet */
-    CL_FX_MUZZLE_MAGIC,      /* Hexen II / Heretic II / Daikatana / Anachronox spell cast */
+    CL_FX_MUZZLE_CO2_PUFF,        /* Paintball 2 non-lethal compressed CO2 gas puff */
+    CL_FX_MUZZLE_SILENCED,        /* AQtion / Kingpin / SoF / Q2 muffled silenced puff */
+    CL_FX_MUZZLE_FLAME,           /* Kingpin / HW Dwarf / SoF / D-Day / SiN / H2 fire jet */
+    CL_FX_MUZZLE_MAGIC,           /* Hexen II / Heretic II / Daikatana / Anachronox spell cast */
+    CL_FX_MUZZLE_NAILGUN,         /* Quake / QW alternating or rotating nailgun */
+    CL_FX_MUZZLE_LAVA_NAIL,       /* Quake Rogue molten lava nailgun / super nailgun */
+    CL_FX_MUZZLE_LIGHTNING,       /* Quake Thunderbolt / Mjolnir / Shambler / H2 Tempest arc */
+    CL_FX_MUZZLE_PLASMA,          /* Quake Rogue / AD Plasma Gun / H2 Staff of Set plasma */
+    CL_FX_MUZZLE_LASER,           /* Quake Hipnotic Laser Cannon / Armagon laser lance */
+    CL_FX_MUZZLE_TRIPLE_SHOTGUN,  /* Arcane Dimensions Widowmaker 3-barrel shotgun */
 } cl_fx_muzzle_style_t;
 
 #define CL_FX_MUZZLE_THIRD_PERSON 0x1
 #define CL_FX_MUZZLE_FIRST_PERSON 0x2
+#define CL_FX_MUZZLE_TWIN         0x4
 #define CL_FX_SHOT_YAW_ONLY       0x1
 
 typedef struct {
@@ -261,7 +268,7 @@ void CL_EnhancedFX_TrackViewMuzzleFlash(int entity_num,
                                         const float world_origin[3]);
 void CL_EnhancedFX_UpdateBeamMuzzle(int key, const float start[3],
                                     const float end[3], int32_t palette_color,
-                                    float scale, bool heatbeam);
+                                    float scale, bool heatbeam, int flags);
 void CL_EnhancedFX_NoteBulletShot(const float origin[3], const float forward[3],
                                   int bullets, int flags);
 

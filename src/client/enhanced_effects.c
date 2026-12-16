@@ -3250,18 +3250,24 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
 static void fx_muzzle_default_color(cl_fx_muzzle_style_t style, vec3_t out)
 {
     switch (style) {
-    case CL_FX_MUZZLE_RAIL:      VectorSet(out, 0.35f, 0.72f, 1.0f); break;
-    case CL_FX_MUZZLE_BFG:       VectorSet(out, 0.32f, 1.0f,  0.38f); break;
-    case CL_FX_MUZZLE_DISRUPTOR: VectorSet(out, 0.65f, 0.22f, 1.0f); break;
-    case CL_FX_MUZZLE_HEATBEAM:  VectorSet(out, 1.0f,  0.86f, 0.36f); break;
-    case CL_FX_MUZZLE_RIPPER:    VectorSet(out, 1.0f,  0.74f, 0.22f); break;
-    case CL_FX_MUZZLE_PHALANX:   VectorSet(out, 1.0f,  0.48f, 0.16f); break;
-    case CL_FX_MUZZLE_BLASTER:   VectorSet(out, 1.0f,  0.80f, 0.22f); break;
-    case CL_FX_MUZZLE_CO2_PUFF:  VectorSet(out, 0.88f, 0.94f, 1.0f); break;
-    case CL_FX_MUZZLE_SILENCED:  VectorSet(out, 0.72f, 0.56f, 0.34f); break;
-    case CL_FX_MUZZLE_FLAME:     VectorSet(out, 1.0f,  0.54f, 0.14f); break;
-    case CL_FX_MUZZLE_MAGIC:     VectorSet(out, 0.48f, 0.82f, 1.0f); break;
-    default:                     VectorSet(out, 1.0f,  0.72f, 0.28f); break;
+    case CL_FX_MUZZLE_RAIL:           VectorSet(out, 0.35f, 0.72f, 1.0f); break;
+    case CL_FX_MUZZLE_BFG:            VectorSet(out, 0.32f, 1.0f,  0.38f); break;
+    case CL_FX_MUZZLE_DISRUPTOR:      VectorSet(out, 0.65f, 0.22f, 1.0f); break;
+    case CL_FX_MUZZLE_HEATBEAM:       VectorSet(out, 1.0f,  0.86f, 0.36f); break;
+    case CL_FX_MUZZLE_RIPPER:         VectorSet(out, 1.0f,  0.74f, 0.22f); break;
+    case CL_FX_MUZZLE_PHALANX:        VectorSet(out, 1.0f,  0.48f, 0.16f); break;
+    case CL_FX_MUZZLE_BLASTER:        VectorSet(out, 1.0f,  0.80f, 0.22f); break;
+    case CL_FX_MUZZLE_CO2_PUFF:       VectorSet(out, 0.88f, 0.94f, 1.0f); break;
+    case CL_FX_MUZZLE_SILENCED:       VectorSet(out, 0.72f, 0.56f, 0.34f); break;
+    case CL_FX_MUZZLE_FLAME:          VectorSet(out, 1.0f,  0.54f, 0.14f); break;
+    case CL_FX_MUZZLE_MAGIC:          VectorSet(out, 0.48f, 0.82f, 1.0f); break;
+    case CL_FX_MUZZLE_NAILGUN:        VectorSet(out, 1.0f,  0.78f, 0.30f); break;
+    case CL_FX_MUZZLE_LAVA_NAIL:      VectorSet(out, 1.0f,  0.38f, 0.08f); break;
+    case CL_FX_MUZZLE_LIGHTNING:      VectorSet(out, 0.50f, 0.88f, 1.0f); break;
+    case CL_FX_MUZZLE_PLASMA:         VectorSet(out, 0.36f, 0.78f, 1.0f); break;
+    case CL_FX_MUZZLE_LASER:          VectorSet(out, 1.0f,  0.32f, 0.14f); break;
+    case CL_FX_MUZZLE_TRIPLE_SHOTGUN: VectorSet(out, 1.0f,  0.72f, 0.24f); break;
+    default:                          VectorSet(out, 1.0f,  0.72f, 0.28f); break;
     }
 }
 
@@ -3286,7 +3292,18 @@ void CL_EnhancedFX_SpawnMuzzleFlash(int entity_num, int owner_view,
     e->scale = Q_clipf(scale > 0.0f ? scale : 1.0f, 0.25f, 3.0f);
     e->birth_time = g_fx.sim_time;
     e->last_touch_time = g_fx.sim_time;
-    e->life = (style == CL_FX_MUZZLE_BFG || style == CL_FX_MUZZLE_RAIL) ? 0.12f : 0.075f;
+    if (style == CL_FX_MUZZLE_BFG || style == CL_FX_MUZZLE_RAIL ||
+        style == CL_FX_MUZZLE_PLASMA || style == CL_FX_MUZZLE_LIGHTNING) {
+        e->life = 0.115f;
+    } else if (style == CL_FX_MUZZLE_ROCKET || style == CL_FX_MUZZLE_SUPER_SHOTGUN ||
+               style == CL_FX_MUZZLE_TRIPLE_SHOTGUN || style == CL_FX_MUZZLE_MAGIC) {
+        e->life = 0.095f;
+    } else if (style == CL_FX_MUZZLE_NAILGUN || style == CL_FX_MUZZLE_LAVA_NAIL ||
+               style == CL_FX_MUZZLE_LASER) {
+        e->life = 0.068f;
+    } else {
+        e->life = 0.080f;
+    }
     e->seed = fx_rng_u32();
     e->has_view_lock = false;
     e->has_entity_offset = false;
@@ -3333,30 +3350,139 @@ void CL_EnhancedFX_SpawnMuzzleFlash(int entity_num, int owner_view,
         return;
     }
 
-    /* Gun barrel smoke wisp & fleeting sparks released once */
-    if (style != CL_FX_MUZZLE_BLASTER && style != CL_FX_MUZZLE_DISRUPTOR &&
-        style != CL_FX_MUZZLE_MAGIC) {
-        fx_particle_desc_t sm;
-        memset(&sm, 0, sizeof(sm));
-        VectorMA(origin, 6.0f * e->scale, e->end_pos, sm.pos);
-        VectorScale(e->end_pos, fx_rand_range(28.0f, 58.0f), sm.vel);
-        sm.vel[2] += fx_rand_range(12.0f, 24.0f);
-        sm.drag = 3.2f;
-        sm.life = fx_rand_range(0.32f, 0.58f);
-        sm.size_start = (style == CL_FX_MUZZLE_SILENCED ? 1.8f : 3.0f) * e->scale;
-        sm.size_end = (style == CL_FX_MUZZLE_SILENCED ? 6.5f : 11.0f) * e->scale;
-        sm.roll = fx_rand01() * 6.283f;
-        sm.roll_vel = fx_rand_signed() * 1.6f;
-        sm.alpha_start = (style == CL_FX_MUZZLE_SILENCED) ? 0.22f : 0.34f;
-        sm.alpha_end = 0.0f;
-        sm.fade_in_frac = 0.12f;
-        sm.inv_softness = 1.0f / 10.0f;
-        VectorSet(sm.color, 0.72f, 0.72f, 0.75f);
-        sm.mode = R_FX_MODE_BILLBOARD;
-        sm.tile_base = R_FX_TILE_SMOKE_BASE; sm.tile_count = 16u;
-        sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
-        sm.priority = FX_PRIO_MUZZLE;
-        fx_spawn_particle(&sm, &cfg);
+    const bool is_energy_style = (style == CL_FX_MUZZLE_BLASTER || style == CL_FX_MUZZLE_RAIL ||
+                                  style == CL_FX_MUZZLE_BFG || style == CL_FX_MUZZLE_HEATBEAM ||
+                                  style == CL_FX_MUZZLE_DISRUPTOR || style == CL_FX_MUZZLE_RIPPER ||
+                                  style == CL_FX_MUZZLE_PHALANX || style == CL_FX_MUZZLE_LIGHTNING ||
+                                  style == CL_FX_MUZZLE_PLASMA || style == CL_FX_MUZZLE_LASER ||
+                                  style == CL_FX_MUZZLE_MAGIC);
+    const bool is_heavy_ballistic = (style == CL_FX_MUZZLE_SUPER_SHOTGUN ||
+                                     style == CL_FX_MUZZLE_TRIPLE_SHOTGUN ||
+                                     style == CL_FX_MUZZLE_ROCKET ||
+                                     style == CL_FX_MUZZLE_GRENADE);
+
+    /* Gun barrel smoke wisp released once for ballistic / propellant / molten weapons */
+    if (!is_energy_style || style == CL_FX_MUZZLE_RAIL) {
+        const int smoke_n = (is_heavy_ballistic && cfg.quality >= R_FX_QUALITY_MEDIUM) ? 2 : 1;
+        for (int si = 0; si < smoke_n; si++) {
+            fx_particle_desc_t sm;
+            memset(&sm, 0, sizeof(sm));
+            VectorMA(origin, (6.0f + 3.5f * (float)si) * e->scale, e->end_pos, sm.pos);
+            if (smoke_n > 1) {
+                VectorMA(sm.pos, (si == 0 ? -1.8f : 1.8f) * e->scale, e->right, sm.pos);
+            }
+            VectorScale(e->end_pos, fx_rand_range(28.0f, 62.0f), sm.vel);
+            sm.vel[0] += fx_rand_signed() * 12.0f;
+            sm.vel[1] += fx_rand_signed() * 12.0f;
+            sm.vel[2] += fx_rand_range(12.0f, 26.0f);
+            sm.drag = 3.2f;
+            sm.life = fx_rand_range(0.32f, 0.60f);
+            sm.size_start = (style == CL_FX_MUZZLE_SILENCED ? 1.8f : (is_heavy_ballistic ? 3.8f : 2.8f)) * e->scale;
+            sm.size_end = (style == CL_FX_MUZZLE_SILENCED ? 6.5f : (is_heavy_ballistic ? 14.5f : 10.5f)) * e->scale;
+            sm.roll = fx_rand01() * 6.283f;
+            sm.roll_vel = fx_rand_signed() * 1.6f;
+            sm.alpha_start = (style == CL_FX_MUZZLE_SILENCED) ? 0.20f :
+                             (style == CL_FX_MUZZLE_RAIL ? 0.22f : (is_heavy_ballistic ? 0.38f : 0.30f));
+            sm.alpha_end = 0.0f;
+            sm.fade_in_frac = 0.12f;
+            sm.inv_softness = 1.0f / 10.0f;
+            if (style == CL_FX_MUZZLE_RAIL) {
+                VectorCopy(e->color, sm.color);
+                VectorScale(e->color, 0.45f, sm.emissive);
+                sm.emissive_decay = 2.4f;
+            } else if (style == CL_FX_MUZZLE_LAVA_NAIL || style == CL_FX_MUZZLE_ROCKET || style == CL_FX_MUZZLE_FLAME) {
+                VectorSet(sm.color, 0.62f, 0.54f, 0.48f);
+                VectorScale(e->color, 0.35f, sm.emissive);
+                sm.emissive_decay = 3.2f;
+            } else {
+                VectorSet(sm.color, 0.72f, 0.72f, 0.75f);
+            }
+            sm.mode = R_FX_MODE_BILLBOARD;
+            sm.tile_base = R_FX_TILE_SMOKE_BASE; sm.tile_count = 16u;
+            sm.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_DISSOLVE | R_FX_FLAG_SOFT_DEPTH);
+            sm.priority = FX_PRIO_MUZZLE;
+            fx_spawn_particle(&sm, &cfg);
+        }
+    }
+
+    /* Weapon-matched fleeting muzzle sparks, molten embers, or arcane motes */
+    if (style != CL_FX_MUZZLE_SILENCED) {
+        int base_sparks = 0;
+        if (style == CL_FX_MUZZLE_SUPER_SHOTGUN || style == CL_FX_MUZZLE_TRIPLE_SHOTGUN ||
+            style == CL_FX_MUZZLE_ROCKET) {
+            base_sparks = 6;
+        } else if (style == CL_FX_MUZZLE_SHOTGUN || style == CL_FX_MUZZLE_LAVA_NAIL ||
+                   style == CL_FX_MUZZLE_LIGHTNING || style == CL_FX_MUZZLE_PLASMA ||
+                   style == CL_FX_MUZZLE_MAGIC || style == CL_FX_MUZZLE_FLAME) {
+            base_sparks = 4;
+        } else if (style == CL_FX_MUZZLE_NAILGUN || style == CL_FX_MUZZLE_LASER ||
+                   style == CL_FX_MUZZLE_GRENADE || style == CL_FX_MUZZLE_BULLET ||
+                   style == CL_FX_MUZZLE_FLECHETTE) {
+            base_sparks = 3;
+        }
+        int spk_n = (base_sparks > 0) ? fx_scale_count(base_sparks, 1, &cfg) : 0;
+        for (int i = 0; i < spk_n; i++) {
+            fx_particle_desc_t sp;
+            memset(&sp, 0, sizeof(sp));
+            VectorMA(origin, fx_rand_range(3.0f, 8.0f) * e->scale, e->end_pos, sp.pos);
+            float spread = (style == CL_FX_MUZZLE_SUPER_SHOTGUN || style == CL_FX_MUZZLE_TRIPLE_SHOTGUN ||
+                            style == CL_FX_MUZZLE_MAGIC) ? 0.55f : 0.34f;
+            vec3_t dir;
+            VectorCopy(e->end_pos, dir);
+            VectorMA(dir, fx_rand_signed() * spread, e->right, dir);
+            VectorMA(dir, fx_rand_signed() * spread, u_tmp, dir);
+            VectorNormalize(dir);
+
+            if (style == CL_FX_MUZZLE_MAGIC) {
+                VectorScale(dir, fx_rand_range(38.0f, 95.0f), sp.vel);
+                sp.vel[2] += fx_rand_range(6.0f, 22.0f);
+                sp.drag = 3.0f;
+                sp.life = fx_rand_range(0.18f, 0.36f);
+                sp.size_start = fx_rand_range(1.8f, 3.4f) * e->scale;
+                sp.size_end = 0.4f;
+                sp.alpha_start = 0.90f; sp.alpha_end = 0.0f;
+                sp.inv_softness = 1.0f / 6.0f;
+                VectorScale(e->color, 2.35f, sp.emissive);
+                sp.emissive_decay = 1.6f;
+                sp.mode = R_FX_MODE_BILLBOARD;
+                sp.tile_base = R_FX_TILE_GLOW; sp.tile_count = 1u;
+                sp.flags = (uint16_t)(R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+            } else {
+                const bool is_molten = (style == CL_FX_MUZZLE_LAVA_NAIL || style == CL_FX_MUZZLE_ROCKET ||
+                                        style == CL_FX_MUZZLE_FLAME);
+                float spd = is_energy_style ? fx_rand_range(130.0f, 260.0f)
+                                            : fx_rand_range(110.0f, 240.0f);
+                VectorScale(dir, spd, sp.vel);
+                VectorSet(sp.accel, 0.0f, 0.0f, is_energy_style ? -90.0f : (is_molten ? -360.0f : -280.0f));
+                sp.drag = is_energy_style ? 3.5f : 2.2f;
+                sp.life = is_molten ? fx_rand_range(0.16f, 0.34f) : fx_rand_range(0.08f, 0.19f);
+                sp.size_start = fx_rand_range(0.75f, 1.45f) * e->scale;
+                sp.size_end = 0.22f;
+                sp.stretch_scale = is_energy_style ? 0.030f : 0.024f;
+                sp.alpha_start = 0.92f; sp.alpha_end = 0.0f;
+                sp.inv_softness = 1.0f / 6.0f;
+                VectorScale(e->color, is_energy_style ? 2.65f : 2.45f, sp.emissive);
+                sp.emissive_decay = 1.5f;
+                sp.mode = R_FX_MODE_VELOCITY_STRETCH;
+                sp.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+            }
+            sp.priority = FX_PRIO_MUZZLE;
+            fx_spawn_particle(&sp, &cfg);
+        }
+    }
+
+    /* Subtle muzzle-blast air refraction pulse at High/Ultra on heavy or high-energy blasts */
+    if (cfg.distortion_enabled &&
+        (style == CL_FX_MUZZLE_SUPER_SHOTGUN || style == CL_FX_MUZZLE_TRIPLE_SHOTGUN ||
+         style == CL_FX_MUZZLE_ROCKET || style == CL_FX_MUZZLE_BFG ||
+         style == CL_FX_MUZZLE_RAIL || style == CL_FX_MUZZLE_PLASMA ||
+         style == CL_FX_MUZZLE_LIGHTNING || (style == CL_FX_MUZZLE_MAGIC && e->scale >= 1.15f))) {
+        vec3_t rp;
+        VectorMA(origin, 10.0f * e->scale, e->end_pos, rp);
+        fx_spawn_distort_ring(rp, e->end_pos, 3.0f * e->scale, 16.0f * e->scale,
+                              0.14f, 0.42f, e->color,
+                              R_FX_DISTORT_MODE_RING_BILLBOARD,
+                              R_FX_DISTORT_FLAG_SOFT_DEPTH | R_FX_DISTORT_FLAG_NO_NEAR_FADE, &cfg);
     }
 }
 
@@ -3460,7 +3586,7 @@ void CL_EnhancedFX_TrackViewMuzzleFlash(int entity_num,
 
 void CL_EnhancedFX_UpdateBeamMuzzle(int key, const float start[3],
                                     const float end[3], int32_t palette_color,
-                                    float scale, bool heatbeam)
+                                    float scale, bool heatbeam, int flags)
 {
     if (!start || !end) return;
     r_effects_config_t cfg;
@@ -3474,6 +3600,8 @@ void CL_EnhancedFX_UpdateBeamMuzzle(int key, const float start[3],
     fx_unpack_palette_rgb(palette_color, e->color);
     e->scale = Q_clipf(scale > 0.0f ? scale : 1.0f, 0.3f, 2.5f);
     e->kind = heatbeam ? 1 : 0;
+    e->flags = flags;
+    e->owner_view = (flags & CL_FX_MUZZLE_FIRST_PERSON) ? 0 : -1;
     e->life = 0.08f;
     e->last_touch_time = g_fx.sim_time;
 }
@@ -4773,28 +4901,82 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 }
             }
         } else if (e->cat == FX_EMIT_CAT_BEAM_MUZZLE) {
-            /* Glowing beam/heatbeam/Sunstaff muzzle corona & core flare */
-            float depth = 0.0f;
-            if (fx_cull_sphere(v, e->origin, 20.0f * e->scale, &depth)) {
-                r_gpu_fx_instance_t inst;
-                memset(&inst, 0, sizeof(inst));
-                VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = 10.5f * e->scale;
-                VectorScale(e->color, 0.30f, inst.color0); inst.color0[3] = 0.30f;
-                VectorScale(e->color, 2.85f, inst.emissive_fade);
-                inst.meta[0] = g_fx.sim_time * 4.5f;
-                inst.meta[1] = 1.0f / 8.0f;
-                inst.meta[2] = 0.2f;
-                uint32_t tile = e->kind ? R_FX_TILE_MUZZLE_PLASMA : R_FX_TILE_FLASH_STAR;
-                uint32_t vm = (e->flags & CL_FX_MUZZLE_FIRST_PERSON) && !v->is_mirror_subview
-                    ? R_FX_FLAG_VIEW_MODEL : 0u;
-                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, tile, tile,
+            /* Multi-layered 3D beam / Thunderbolt / Mjolnir / Sunstaff / Heatbeam muzzle */
+            const bool has_view_flags = (e->flags & (CL_FX_MUZZLE_FIRST_PERSON | CL_FX_MUZZLE_THIRD_PERSON)) != 0;
+            const bool want_fp = (e->flags & CL_FX_MUZZLE_FIRST_PERSON) &&
+                                 (e->owner_view == v->view_index) && !v->is_mirror_subview;
+            const bool want_tp = (!has_view_flags) ||
+                                 ((e->flags & CL_FX_MUZZLE_THIRD_PERSON) &&
+                                  (v->is_mirror_subview || e->owner_view != v->view_index));
+            if (!want_fp && !want_tp)
+                continue;
+
+            float depth = 8.0f;
+            if (!want_fp && !fx_cull_sphere(v, e->origin, 22.0f * e->scale, &depth))
+                continue;
+
+            const uint32_t vm = want_fp ? R_FX_FLAG_VIEW_MODEL : 0u;
+            const float t = g_fx.sim_time;
+            const uint32_t f0 = (uint32_t)(t * 18.0f) & 3u;
+            const uint32_t f1 = (f0 + 1u) & 3u;
+            const float fblend = (t * 18.0f) - floorf(t * 18.0f);
+
+            /* 1. Swirling plasma or crackling electric muzzle corona */
+            r_gpu_fx_instance_t inst;
+            memset(&inst, 0, sizeof(inst));
+            VectorCopy(e->origin, inst.p0_s0); inst.p0_s0[3] = 7.4f * e->scale;
+            VectorScale(e->color, 0.24f, inst.color0); inst.color0[3] = 0.24f;
+            VectorScale(e->color, 1.65f, inst.emissive_fade);
+            inst.emissive_fade[3] = e->kind ? 0.0f : fblend;
+            inst.meta[0] = t * (e->kind ? 4.5f : -7.5f);
+            inst.meta[1] = 1.0f / 8.0f;
+            inst.meta[2] = 0.2f;
+            if (e->kind) {
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_MUZZLE_PLASMA,
+                                                     R_FX_TILE_MUZZLE_PLASMA,
                                                      vm | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
-                fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
+            } else {
+                inst.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD,
+                                                     R_FX_TILE_ELECTRIC_CORONA_BASE + f0,
+                                                     R_FX_TILE_ELECTRIC_CORONA_BASE + f1,
+                                                     vm | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+            }
+            fx_emit_attached_inst(&inst, depth, inv_far_65535, io_count, max_count);
+
+            /* 2. Crisp bore ignition core (compact so electric tendrils stay sharp under Linear HDR) */
+            r_gpu_fx_instance_t core;
+            memset(&core, 0, sizeof(core));
+            VectorCopy(e->origin, core.p0_s0); core.p0_s0[3] = 2.8f * e->scale;
+            VectorSet(core.color0, 0.85f, 0.90f, 1.0f); core.color0[3] = 0.22f;
+            VectorSet(core.emissive_fade,
+                      0.95f + e->color[0] * 0.95f,
+                      0.95f + e->color[1] * 0.95f,
+                      0.95f + e->color[2] * 0.95f);
+            core.meta[1] = 1.0f / 6.0f;
+            core.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_GLOW, R_FX_TILE_GLOW,
+                                                 vm | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+            fx_emit_attached_inst(&core, max(depth - 0.25f, 1.0f), inv_far_65535, io_count, max_count);
+
+            /* 3. Two crossed forward-projecting energy muzzle lances along the beam axis */
+            for (int c = 0; c < 2; c++) {
+                r_gpu_fx_instance_t lance;
+                memset(&lance, 0, sizeof(lance));
+                VectorCopy(e->origin, lance.p0_s0); lance.p0_s0[3] = 11.5f * e->scale;
+                VectorCopy(e->end_pos, lance.p1_s1); lance.p1_s1[3] = 2.6f * e->scale;
+                VectorScale(e->color, 0.18f, lance.color0); lance.color0[3] = 0.18f;
+                VectorScale(e->color, 1.55f, lance.emissive_fade);
+                lance.meta[0] = t * 9.0f + (float)c * 1.5708f;
+                lance.meta[1] = 1.0f / 8.0f;
+                lance.meta[2] = 0.15f;
+                lance.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_AXIS_CARD, R_FX_TILE_MUZZLE_ARC,
+                                                      R_FX_TILE_MUZZLE_ARC,
+                                                      vm | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                fx_emit_attached_inst(&lance, depth, inv_far_65535, io_count, max_count);
             }
         } else if (e->cat == FX_EMIT_CAT_MUZZLE) {
             if (e->kind == CL_FX_MUZZLE_CO2_PUFF)
                 continue; /* CO2 gas puff is purely particle-based, zero fire cards! */
-            /* 3D weapon-shaped muzzle flash (cross-axial flame cards + crown + side jets) */
+            /* 3D weapon-shaped muzzle flash (cross-axial flame/arc cards + crown + bore core + side jets) */
             const bool want_fp = (e->flags & CL_FX_MUZZLE_FIRST_PERSON) &&
                                  (e->owner_view == v->view_index) && !v->is_mirror_subview;
             const bool want_tp = (e->flags & CL_FX_MUZZLE_THIRD_PERSON) &&
@@ -4813,30 +4995,58 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                 continue;
 
             const uint32_t vm_flag = want_fp ? R_FX_FLAG_VIEW_MODEL : 0u;
-            const bool is_silenced = (e->kind == CL_FX_MUZZLE_SILENCED);
-            const bool is_energy = (e->kind == CL_FX_MUZZLE_BLASTER || e->kind == CL_FX_MUZZLE_RAIL ||
-                                    e->kind == CL_FX_MUZZLE_BFG || e->kind == CL_FX_MUZZLE_DISRUPTOR ||
-                                    e->kind == CL_FX_MUZZLE_RIPPER || e->kind == CL_FX_MUZZLE_PHALANX ||
-                                    e->kind == CL_FX_MUZZLE_MAGIC);
-            const bool is_twin = (e->kind == CL_FX_MUZZLE_SUPER_SHOTGUN || e->kind == CL_FX_MUZZLE_PHALANX);
-            const bool has_vents = (e->kind == CL_FX_MUZZLE_BULLET);
-            const float em_mult = is_silenced ? 0.45f : 1.0f;
-            const float len = is_silenced ? 5.5f :
-                              (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_BFG || e->kind == CL_FX_MUZZLE_FLAME) ? 16.0f :
-                              (e->kind == CL_FX_MUZZLE_SHOTGUN || is_twin) ? 14.0f : 11.5f;
-            const float hw = is_silenced ? 2.2f :
-                             (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_SHOTGUN || e->kind == CL_FX_MUZZLE_FLAME) ? 5.2f : 3.8f;
-            const int barrels = is_twin ? 2 : 1;
+            const bool is_silenced  = (e->kind == CL_FX_MUZZLE_SILENCED);
+            const bool is_lightning = (e->kind == CL_FX_MUZZLE_LIGHTNING);
+            const bool is_plasma    = (e->kind == CL_FX_MUZZLE_PLASMA);
+            const bool is_laser     = (e->kind == CL_FX_MUZZLE_LASER);
+            const bool is_magic     = (e->kind == CL_FX_MUZZLE_MAGIC);
+            const bool is_energy    = (e->kind == CL_FX_MUZZLE_BLASTER || e->kind == CL_FX_MUZZLE_RAIL ||
+                                       e->kind == CL_FX_MUZZLE_BFG || e->kind == CL_FX_MUZZLE_HEATBEAM ||
+                                       e->kind == CL_FX_MUZZLE_DISRUPTOR || e->kind == CL_FX_MUZZLE_RIPPER ||
+                                       e->kind == CL_FX_MUZZLE_PHALANX || is_magic || is_lightning ||
+                                       is_plasma || is_laser);
+            const bool is_triple    = (e->kind == CL_FX_MUZZLE_TRIPLE_SHOTGUN);
+            const bool is_twin      = (!is_triple && (e->kind == CL_FX_MUZZLE_SUPER_SHOTGUN ||
+                                                      e->kind == CL_FX_MUZZLE_PHALANX ||
+                                                      (e->flags & CL_FX_MUZZLE_TWIN) != 0));
+            const bool has_vents    = (e->kind == CL_FX_MUZZLE_BULLET ||
+                                       e->kind == CL_FX_MUZZLE_NAILGUN ||
+                                       e->kind == CL_FX_MUZZLE_LAVA_NAIL);
+            const float em_mult     = is_silenced ? 0.45f : (is_lightning ? 0.68f : ((is_plasma || is_magic) ? 0.80f : 1.0f));
+            const float len         = is_silenced ? 5.5f :
+                                      is_laser ? 17.5f :
+                                      (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_BFG ||
+                                       e->kind == CL_FX_MUZZLE_FLAME) ? 16.5f :
+                                      is_lightning ? 11.5f :
+                                      is_plasma ? 13.5f :
+                                      (e->kind == CL_FX_MUZZLE_SHOTGUN || is_twin || is_triple) ? 14.0f :
+                                      (e->kind == CL_FX_MUZZLE_NAILGUN || e->kind == CL_FX_MUZZLE_LAVA_NAIL) ? 9.8f :
+                                      is_magic ? 12.2f : 11.5f;
+            const float hw          = is_silenced ? 2.2f :
+                                      is_laser ? 2.9f :
+                                      (e->kind == CL_FX_MUZZLE_ROCKET || e->kind == CL_FX_MUZZLE_FLAME) ? 5.4f :
+                                      (e->kind == CL_FX_MUZZLE_SHOTGUN || is_twin || is_triple) ? 5.0f :
+                                      is_lightning ? 3.5f :
+                                      (is_plasma || is_magic) ? 4.2f :
+                                      (e->kind == CL_FX_MUZZLE_NAILGUN || e->kind == CL_FX_MUZZLE_LAVA_NAIL) ? 3.2f : 3.8f;
+            const int barrels       = is_triple ? 3 : (is_twin ? 2 : 1);
+            const float twin_sep    = is_laser ? 3.0f : (e->kind == CL_FX_MUZZLE_SUPER_SHOTGUN ? 1.55f : 2.15f);
+            const uint32_t lf0      = (uint32_t)(g_fx.sim_time * 24.0f + (float)(e->seed & 3u)) & 3u;
+            const uint32_t lf1      = (lf0 + 1u) & 3u;
+            const float lf_blend    = (g_fx.sim_time * 24.0f) - floorf(g_fx.sim_time * 24.0f);
 
             for (int b = 0; b < barrels; b++) {
                 vec3_t bore;
                 VectorCopy(*base_ptr, bore);
-                if (is_twin) {
-                    float side_off = (b == 0 ? -2.2f : 2.2f) * e->scale;
+                if (is_triple) {
+                    float side_off = (b == 0 ? -2.0f : (b == 2 ? 2.0f : 0.0f)) * e->scale;
+                    VectorMA(bore, side_off, e->right, bore);
+                } else if (is_twin) {
+                    float side_off = (b == 0 ? -twin_sep : twin_sep) * e->scale;
                     VectorMA(bore, side_off, e->right, bore);
                 }
-                /* 3 crossed axial flame cards rotated 60 degrees around the barrel axis */
-                float base_roll = (float)(e->seed & 255u) * 0.0245f;
+                /* 3 crossed axial flame/arc cards rotated 60 degrees around the barrel axis */
+                float base_roll = (float)(e->seed & 255u) * 0.0245f + (float)b * 0.42f;
                 for (int c = 0; c < 3; c++) {
                     r_gpu_fx_instance_t card;
                     memset(&card, 0, sizeof(card));
@@ -4845,7 +5055,7 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     VectorCopy(e->end_pos, card.p1_s1);
                     card.p1_s1[3] = hw * e->scale;
                     VectorScale(e->color, 0.22f * em_mult, card.color0); card.color0[3] = 0.22f * fade * em_mult;
-                    VectorScale(e->color, 2.15f * fade * em_mult, card.emissive_fade);
+                    VectorScale(e->color, 2.20f * fade * em_mult, card.emissive_fade);
                     card.meta[0] = base_roll + (float)c * 1.0472f;
                     card.meta[1] = 1.0f / 8.0f;
                     card.meta[2] = age;
@@ -4856,26 +5066,83 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                     fx_emit_attached_inst(&card, depth, inv_far_65535, io_count, max_count);
                 }
 
-                /* Down-the-barrel organic muzzle crown disc */
+                /* Down-the-barrel organic muzzle crown disc (crackling electric corona on lightning) */
                 r_gpu_fx_instance_t crown;
                 memset(&crown, 0, sizeof(crown));
                 VectorMA(bore, 1.5f * e->scale, e->end_pos, crown.p0_s0);
-                crown.p0_s0[3] = hw * 1.45f * e->scale;
+                crown.p0_s0[3] = hw * (is_lightning ? 1.65f : 1.45f) * e->scale;
                 VectorCopy(e->end_pos, crown.p1_s1);
                 crown.p1_s1[3] = 0.0f; /* free-floating disc mode */
                 VectorScale(e->color, 0.25f * em_mult, crown.color0); crown.color0[3] = 0.25f * fade * em_mult;
                 VectorScale(e->color, 2.65f * fade * em_mult, crown.emissive_fade);
+                crown.emissive_fade[3] = is_lightning ? lf_blend : 0.0f;
                 crown.meta[0] = base_roll;
                 crown.meta[1] = 1.0f / 8.0f;
                 crown.meta[2] = age;
-                uint32_t ctile = is_energy ? R_FX_TILE_MUZZLE_PLASMA
-                                           : ((e->seed & 1u) ? R_FX_TILE_FLASH_STAR_B : R_FX_TILE_FLASH_STAR);
-                crown.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_SURFACE_RING, ctile, ctile,
-                                                      vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                if (is_lightning) {
+                    crown.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_SURFACE_RING,
+                                                          R_FX_TILE_ELECTRIC_CORONA_BASE + lf0,
+                                                          R_FX_TILE_ELECTRIC_CORONA_BASE + lf1,
+                                                          vm_flag | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                } else {
+                    uint32_t ctile = is_energy ? R_FX_TILE_MUZZLE_PLASMA
+                                               : ((e->seed & 1u) ? R_FX_TILE_FLASH_STAR_B : R_FX_TILE_FLASH_STAR);
+                    crown.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_SURFACE_RING, ctile, ctile,
+                                                          vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                }
                 fx_emit_attached_inst(&crown, depth, inv_far_65535, io_count, max_count);
 
-                /* Compensator angled side jets on machinegun/chaingun */
+                /* White-hot inner bore ignition core (fast cubic decay for crisp frame-0 punch) */
+                if (!is_silenced) {
+                    const float core_fade = fade * (1.0f - age);
+                    if (core_fade > 0.03f) {
+                        r_gpu_fx_instance_t core;
+                        memset(&core, 0, sizeof(core));
+                        VectorMA(bore, 0.9f * e->scale, e->end_pos, core.p0_s0);
+                        core.p0_s0[3] = hw * (is_lightning ? 0.52f : 0.78f) * e->scale;
+                        VectorSet(core.color0, 0.95f, 0.96f, 1.0f);
+                        core.color0[3] = 0.22f * core_fade * em_mult;
+                        VectorSet(core.emissive_fade,
+                                  (1.10f + e->color[0] * 1.05f) * core_fade * em_mult,
+                                  (1.10f + e->color[1] * 1.05f) * core_fade * em_mult,
+                                  (1.10f + e->color[2] * 1.05f) * core_fade * em_mult);
+                        core.meta[1] = 1.0f / 6.0f;
+                        core.meta[2] = age;
+                        core.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_GLOW, R_FX_TILE_GLOW,
+                                                             vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                        fx_emit_attached_inst(&core, max(depth - 0.25f, 1.0f), inv_far_65535, io_count, max_count);
+                    }
+                }
+
+                /* Counter-rotating outer energy halo for Lightning, Plasma, and Arcane Magic */
+                if ((is_lightning || is_plasma || is_magic) && cfg->quality >= R_FX_QUALITY_MEDIUM) {
+                    r_gpu_fx_instance_t halo;
+                    memset(&halo, 0, sizeof(halo));
+                    VectorMA(bore, 2.4f * e->scale, e->end_pos, halo.p0_s0);
+                    halo.p0_s0[3] = hw * 1.40f * e->scale * (0.85f + 0.35f * age);
+                    VectorScale(e->color, 0.14f, halo.color0); halo.color0[3] = 0.14f * fade * em_mult;
+                    VectorScale(e->color, 1.35f * fade * em_mult, halo.emissive_fade);
+                    halo.emissive_fade[3] = is_lightning ? lf_blend : 0.0f;
+                    halo.meta[0] = -base_roll - age * 2.4f;
+                    halo.meta[1] = 1.0f / 8.0f;
+                    halo.meta[2] = age;
+                    if (is_lightning) {
+                        halo.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD,
+                                                             R_FX_TILE_ELECTRIC_CORONA_BASE + lf0,
+                                                             R_FX_TILE_ELECTRIC_CORONA_BASE + lf1,
+                                                             vm_flag | R_FX_FLAG_FLIPBOOK | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                    } else {
+                        halo.meta[3] = R_EnhancedFX_PackMeta(R_FX_MODE_BILLBOARD, R_FX_TILE_MUZZLE_PLASMA,
+                                                             R_FX_TILE_MUZZLE_PLASMA,
+                                                             vm_flag | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_NO_NEAR_FADE);
+                    }
+                    fx_emit_attached_inst(&halo, depth, inv_far_65535, io_count, max_count);
+                }
+
+                /* Compensator angled side jets on machinegun / chaingun / nailguns */
                 if (has_vents) {
+                    const float vent_len = (e->kind == CL_FX_MUZZLE_BULLET) ? 8.5f : 6.4f;
+                    const float vent_hw  = (e->kind == CL_FX_MUZZLE_BULLET) ? 3.2f : 2.3f;
                     for (int s = -1; s <= 1; s += 2) {
                         vec3_t vdir;
                         VectorScale(e->end_pos, 0.35f, vdir);
@@ -4884,9 +5151,9 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                         r_gpu_fx_instance_t vent;
                         memset(&vent, 0, sizeof(vent));
                         VectorMA(bore, 1.2f * e->scale, e->end_pos, vent.p0_s0);
-                        vent.p0_s0[3] = 8.5f * e->scale;
+                        vent.p0_s0[3] = vent_len * e->scale;
                         VectorCopy(vdir, vent.p1_s1);
-                        vent.p1_s1[3] = 3.2f * e->scale;
+                        vent.p1_s1[3] = vent_hw * e->scale;
                         VectorScale(e->color, 0.2f * em_mult, vent.color0); vent.color0[3] = 0.22f * fade * em_mult;
                         VectorScale(e->color, 2.3f * fade * em_mult, vent.emissive_fade);
                         vent.meta[0] = base_roll + 0.5f;
