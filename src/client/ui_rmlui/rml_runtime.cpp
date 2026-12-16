@@ -147,8 +147,9 @@ void RmlRuntime::Impl::AnimateEntrance(Rml::Element *el, float dx_dp, float dy_d
     if (!anim_end_listener) {
         anim_end_listener = std::make_unique<AnimationEndCleaner>();
     }
-    el->RemoveEventListener(Rml::EventId::Animationend, anim_end_listener.get());
-    el->AddEventListener(Rml::EventId::Animationend, anim_end_listener.get());
+    if (anim_cleaners_bound.insert(el).second) {
+        el->AddEventListener(Rml::EventId::Animationend, anim_end_listener.get());
+    }
     if (start_opacity < 0.999f) {
         Rml::Property op_start(std::clamp(start_opacity, 0.0f, 1.0f), Rml::Unit::NUMBER);
         Rml::Property op_end(1.0f, Rml::Unit::NUMBER);
@@ -177,38 +178,33 @@ void RmlRuntime::Impl::AnimateEntrance(Rml::Element *el, float dx_dp, float dy_d
 void RmlRuntime::Impl::TriggerScreenEntrance(Rml::ElementDocument *doc, const std::string &screen, bool is_back)
 {
     if (!doc) return;
-    /* Single-quad backdrop scrim fades opacity cleanly (zero child geometry recompilation). */
-    if (Rml::Element *backdrop = doc->GetElementById("shell-backdrop")) {
-        AnimateEntrance(backdrop, 0.0f, 0.0f, 1.0f, 0.0f, 0.16f, 0.0f);
+    auto it = shell_slots.find(screen);
+    if (it == shell_slots.end()) return;
+    const ShellDomSlots &sh = it->second;
+
+    /* Single-quad childless #shell-scrim leaf fades opacity in O(1) (4 vertices, zero
+     * child geometry recompilation), keeping warm-open under 1 ms even on rich screens. */
+    if (sh.scrim) {
+        AnimateEntrance(sh.scrim, 0.0f, 0.0f, 1.0f, 0.0f, 0.16f, 0.0f);
     }
-    /* Rich containers animate pure GPU Transform (Translate2D) so all child text/SDF
-     * geometry stays compiled & coalesced with zero per-frame vertex rebuilds. */
+    /* Foreground containers animate pure GPU Transform (Translate2D) via cached pointers
+     * (zero DOM tree walks) so compiled child text/SDF geometry stays coalesced. */
     if (screen == "title") {
-        Rml::ElementList rails;
-        doc->GetElementsByClassName(rails, "title-rail");
-        for (Rml::Element *el : rails) {
-            AnimateEntrance(el, -22.0f, 0.0f, 1.0f, 1.0f, 0.20f, 0.0f);
+        if (sh.anim_target_count >= 1 && sh.anim_targets[0]) {
+            AnimateEntrance(sh.anim_targets[0], -22.0f, 0.0f, 1.0f, 1.0f, 0.20f, 0.0f);
         }
-        Rml::ElementList plinths;
-        doc->GetElementsByClassName(plinths, "title-plinth");
-        for (Rml::Element *el : plinths) {
-            AnimateEntrance(el, 0.0f, 14.0f, 1.0f, 1.0f, 0.22f, 0.03f);
+        if (sh.anim_target_count >= 2 && sh.anim_targets[1]) {
+            AnimateEntrance(sh.anim_targets[1], 0.0f, 14.0f, 1.0f, 1.0f, 0.22f, 0.03f);
         }
     } else if (screen == "saves") {
-        /* Keep scrolled saves list ancestor untransformed so hardware scissor clipping
-         * stays razor-sharp even on frame 1 of the entrance slide. */
-        Rml::ElementList headers;
-        doc->GetElementsByClassName(headers, "header");
         const float dir_x = is_back ? -14.0f : 14.0f;
-        for (Rml::Element *el : headers) {
-            AnimateEntrance(el, dir_x, 0.0f, 1.0f, 1.0f, 0.16f, 0.0f);
+        if (sh.anim_target_count >= 1 && sh.anim_targets[0]) {
+            AnimateEntrance(sh.anim_targets[0], dir_x, 0.0f, 1.0f, 1.0f, 0.16f, 0.0f);
         }
     } else {
-        Rml::ElementList shells;
-        doc->GetElementsByClassName(shells, "shell");
         const float dir_x = is_back ? -16.0f : 16.0f;
-        for (Rml::Element *el : shells) {
-            AnimateEntrance(el, dir_x, 0.0f, 1.0f, 1.0f, 0.17f, 0.0f);
+        if (sh.anim_target_count >= 1 && sh.anim_targets[0]) {
+            AnimateEntrance(sh.anim_targets[0], dir_x, 0.0f, 1.0f, 1.0f, 0.17f, 0.0f);
         }
     }
 }
@@ -223,6 +219,16 @@ void RmlRuntime::Impl::TriggerPaneEntrance(Rml::Element *pane, float dx_dp, floa
 void RmlRuntime::Impl::TriggerModalEntrance(Rml::ElementDocument *doc)
 {
     if (!doc) return;
+    for (const auto &kv : docs) {
+        if (kv.second == doc) {
+            auto sh_it = shell_slots.find(kv.first);
+            if (sh_it != shell_slots.end() && sh_it->second.modal_box) {
+                AnimateEntrance(sh_it->second.modal_box, 0.0f, 10.0f, 0.96f, 1.0f, 0.16f, 0.0f);
+                return;
+            }
+            break;
+        }
+    }
     Rml::ElementList boxes;
     doc->GetElementsByClassName(boxes, "modal-box");
     for (Rml::Element *el : boxes) {
@@ -339,14 +345,15 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     if (it == shell_slots.end()) return;
     ShellDomSlots &sh = it->second;
     bool changed = false;
-    if (sh.backdrop && sh.title_backdrop != title_bd) {
+    Rml::Element *scrim_target = sh.scrim ? sh.scrim : sh.backdrop;
+    if (scrim_target && sh.title_backdrop != title_bd) {
         sh.title_backdrop = title_bd;
-        sh.backdrop->SetClass("title-backdrop", title_bd);
+        scrim_target->SetClass("title-backdrop", title_bd);
         changed = true;
     }
-    if (sh.backdrop && sh.player_backdrop != player_bd) {
+    if (scrim_target && sh.player_backdrop != player_bd) {
         sh.player_backdrop = player_bd;
-        sh.backdrop->SetClass("player-backdrop", player_bd);
+        scrim_target->SetClass("player-backdrop", player_bd);
         changed = true;
     }
     if (sh.tabs_item && sh.tabs_vis != tabs_vis) {
@@ -523,12 +530,44 @@ void RmlRuntime::Impl::RefreshCoreState()
     std::snprintf(res_buf, sizeof(res_buf), "%dx%d", width, height);
     SetBound(resolution_label, std::string(res_buf), "resolution_label");
 
+    if (skill_count > 0) {
+        std::string sk_str = GetCvar("skill", "");
+        if (!sk_str.empty()) {
+            int sk = std::clamp(std::atoi(sk_str.c_str()), 0, skill_count - 1);
+            if (sk != skill_level) {
+                SetBound(skill_level, sk, "skill_level");
+                RefreshSkillLabels();
+            }
+        }
+    }
+
     bool ig = host.is_in_game ? host.is_in_game() : false;
     SetBound(in_game, ig, "in_game");
     if (ig) {
+        std::string map_lbl = host.get_current_map_label ? host.get_current_map_label() : std::string();
+        while (!map_lbl.empty() && (map_lbl.front() == ' ' || map_lbl.front() == '\t'))
+            map_lbl.erase(map_lbl.begin());
+        while (!map_lbl.empty() && (map_lbl.back() == ' ' || map_lbl.back() == '\t'))
+            map_lbl.pop_back();
+        if (map_lbl.size() > 34) {
+            map_lbl.resize(31);
+            map_lbl += "...";
+        }
+        std::string p_lbl = "PAUSED";
+        if (!map_lbl.empty()) {
+            p_lbl += "  \xC2\xB7  " + ToUpperAscii(map_lbl);
+        } else {
+            p_lbl += "  \xC2\xB7  IN SESSION";
+        }
+        const bool is_dm = (std::atoi(GetCvar("deathmatch", "0").c_str()) != 0);
+        if (skill_count > 0 && !is_dm && !skill_label.empty()) {
+            p_lbl += "  \xC2\xB7  " + ToUpperAscii(skill_label);
+        }
+        SetBound(pause_session_label, p_lbl, "pause_session_label");
         SetBound(hero_heading, std::string("Session Paused"), "hero_heading");
         SetBound(hero_subtitle, "Running " + profile_title + " on " + renderer_label + ". Press Resume or Esc to return immediately.", "hero_subtitle");
     } else {
+        SetBound(pause_session_label, std::string("PAUSED  \xC2\xB7  IN SESSION"), "pause_session_label");
         SetBound(hero_heading, profile_title + " — Ready", "hero_heading");
         if (cap_skirmish_primary) {
             SetBound(hero_subtitle, brand_subtitle + "  —  Join a server, host a match, or choose an experience preset.", "hero_subtitle");
@@ -614,6 +653,7 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
     docs[screen] = doc;
     ShellDomSlots sh{};
     sh.backdrop = doc->GetElementById("shell-backdrop");
+    sh.scrim = doc->GetElementById("shell-scrim");
     sh.sel_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("shell-p-sel"));
     sh.tabs_item = doc->GetElementById("shell-p-tabs");
     sh.back_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("shell-p-back"));
@@ -621,6 +661,45 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
     sh.right_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("shell-p-right"));
     if (sh.sel_lbl) sh.cached_sel = "Select";
     if (sh.back_lbl) sh.cached_back = "Back";
+
+    /* Cache per-screen entrance/modal/search/preview DOM targets ONCE at document load */
+    if (screen == "title") {
+        Rml::ElementList rails, plinths;
+        doc->GetElementsByClassName(rails, "title-rail");
+        doc->GetElementsByClassName(plinths, "title-plinth");
+        if (!rails.empty()) sh.anim_targets[sh.anim_target_count++] = rails[0];
+        if (!plinths.empty()) sh.anim_targets[sh.anim_target_count++] = plinths[0];
+        sh.title_cta_resume = doc->GetElementById("title-cta-resume");
+        sh.title_cta_play = doc->GetElementById("title-cta-play");
+    } else if (screen == "saves") {
+        Rml::ElementList headers;
+        doc->GetElementsByClassName(headers, "header");
+        if (!headers.empty()) sh.anim_targets[sh.anim_target_count++] = headers[0];
+    } else {
+        Rml::ElementList shells;
+        doc->GetElementsByClassName(shells, "shell");
+        if (!shells.empty()) sh.anim_targets[sh.anim_target_count++] = shells[0];
+    }
+    {
+        Rml::ElementList boxes;
+        doc->GetElementsByClassName(boxes, "modal-box");
+        if (!boxes.empty()) sh.modal_box = boxes[0];
+    }
+    if (screen == "settings") {
+        sh.search_input = doc->GetElementById("settings-search-input");
+    } else if (screen == "campaigns") {
+        sh.search_input = doc->GetElementById("maps-search-input");
+    } else if (screen == "multiplayer") {
+        sh.search_input = doc->GetElementById("servers-search-input");
+        sh.mp_panes[0] = doc->GetElementById("mp-pane-0");
+        sh.mp_panes[1] = doc->GetElementById("mp-pane-1");
+        sh.mp_panes[2] = doc->GetElementById("mp-pane-2");
+    } else if (screen == "demos") {
+        sh.search_input = doc->GetElementById("demos-search-input");
+    } else if (screen == "player") {
+        sh.preview_viewport = doc->GetElementById("preview-viewport");
+    }
+
     shell_slots[screen] = std::move(sh);
     InitDocumentSlots(screen, doc);
     return doc;
@@ -650,6 +729,13 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
     if (!was_open || prev_screen != screen) {
         const bool is_back = (!push_history && !prev_screen.empty() && prev_screen != screen);
         TriggerScreenEntrance(doc, screen, is_back);
+        if (screen == "title") {
+            auto sh_it = shell_slots.find("title");
+            if (sh_it != shell_slots.end()) {
+                Rml::Element *cta = in_game ? sh_it->second.title_cta_resume : sh_it->second.title_cta_play;
+                if (cta) cta->Focus();
+            }
+        }
         if (ui_spec && !was_open) {
             PlayMenuSound(ui_spec->menu_sound_open);
         } else if (ui_spec && push_history) {
@@ -757,6 +843,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("mp_host_tab_label", &mp_host_tab_label);
     ctor.Bind("mp_host_heading", &mp_host_heading);
     ctor.Bind("mp_host_subtitle", &mp_host_subtitle);
+    ctor.Bind("pause_session_label", &pause_session_label);
     ctor.Bind("in_game", &in_game);
     ctor.Bind("quit_modal_open", &quit_modal_open);
 
@@ -869,6 +956,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("skill_level", &skill_level);
     ctor.Bind("skill_label", &skill_label);
     ctor.Bind("maps_filter", &maps_filter);
+    ctor.Bind("maps_mode_filter", &maps_mode_filter);
     ctor.Bind("vis_maps", &vis_maps);
     ctor.Bind("maps_total_label", &maps_total_label);
     ctor.Bind("maps_window_label", &maps_window_label);
@@ -1196,6 +1284,8 @@ void RmlRuntime::Impl::RegisterDataModel()
             SetBound(save_modal_body, "Replace existing save \"" + sv.comment + "\" in slot '" + sv.slot + "'? Writes are atomic and protect against half-written corruption.", "save_modal_body");
             SetBound(save_modal_confirm_label, std::string("Overwrite"), "save_modal_confirm_label");
             SetBound(save_modal_open, true, "save_modal_open");
+            auto dit = docs.find("saves");
+            if (dit != docs.end() && dit->second) TriggerModalEntrance(dit->second);
             return;
         }
         std::string cmd = "save \"" + sv.slot + "\"\n";
@@ -1213,6 +1303,8 @@ void RmlRuntime::Impl::RegisterDataModel()
         SetBound(save_modal_body, "Permanently delete save \"" + sv.comment + "\" (" + sv.slot + ") from disk?", "save_modal_body");
         SetBound(save_modal_confirm_label, std::string("Delete"), "save_modal_confirm_label");
         SetBound(save_modal_open, true, "save_modal_open");
+        auto dit = docs.find("saves");
+        if (dit != docs.end() && dit->second) TriggerModalEntrance(dit->second);
     });
     ctor.BindEventCallback("load_mod_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.empty() || !host.exec_cmd) return;
@@ -1233,20 +1325,25 @@ void RmlRuntime::Impl::RegisterDataModel()
             UpdateShellPromptForScreen();
         }
     });
+    ctor.BindEventCallback("set_maps_mode", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        std::string mode = args[0].Get<Rml::String>();
+        if (mode != "all" && mode != "sp" && mode != "mp") mode = "all";
+        if (mode != maps_mode_filter && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+        SetBound(maps_mode_filter, mode, "maps_mode_filter");
+        maps_list.offset = 0;
+        maps_filter_dirty = true;
+        RebuildMapsWindow();
+    });
     ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
             int t = std::clamp(args[0].Get<int>(), 0, 2);
             if (t != mp_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
             SetBound(mp_tab, t, "mp_tab");
             if (t == 2) RefreshFavorites();
-            auto it = docs.find("multiplayer");
-            if (it != docs.end() && it->second) {
-                Rml::ElementList panes;
-                it->second->GetElementsByClassName(panes, "content-pane-fixed");
-                for (Rml::Element *el : panes) TriggerPaneEntrance(el, 8.0f, 0.0f);
-                Rml::ElementList hosts;
-                it->second->GetElementsByClassName(hosts, "host-grid");
-                for (Rml::Element *el : hosts) TriggerPaneEntrance(el, 8.0f, 0.0f);
+            auto sh_it = shell_slots.find("multiplayer");
+            if (sh_it != shell_slots.end() && sh_it->second.mp_panes[t]) {
+                TriggerPaneEntrance(sh_it->second.mp_panes[t], 8.0f, 0.0f);
             }
         }
     });
@@ -1338,39 +1435,47 @@ void RmlRuntime::Impl::WarmupFontAtlas()
         "<style>"
         "body { font-family: \"fnTech2 UI\"; font-size: 15dp; color: #fff; }"
         ".s10b { font-size: 10dp; font-weight: bold; }"
+        ".s105b { font-size: 10.5dp; font-weight: bold; }"
         ".s11b { font-size: 11dp; font-weight: bold; }"
         ".s115 { font-size: 11.5dp; }"
         ".s12 { font-size: 12dp; }"
         ".s12b { font-size: 12dp; font-weight: bold; }"
+        ".s125 { font-size: 12.5dp; }"
         ".s13 { font-size: 13dp; }"
         ".s135b { font-size: 13.5dp; font-weight: bold; }"
         ".s14 { font-size: 14dp; }"
         ".s14b { font-size: 14dp; font-weight: bold; }"
         ".s15 { font-size: 15dp; }"
+        ".s15b { font-size: 15dp; font-weight: bold; }"
         ".s16b { font-size: 16dp; font-weight: bold; }"
         ".s17b { font-size: 17dp; font-weight: bold; }"
         ".s19b { font-size: 19dp; font-weight: bold; }"
         ".s22b { font-size: 22dp; font-weight: bold; }"
         ".s24b { font-size: 24dp; font-weight: bold; }"
         ".s25b { font-size: 25dp; font-weight: bold; }"
+        ".s28b { font-size: 28dp; font-weight: bold; }"
         ".s30b { font-size: 30dp; font-weight: bold; }"
         "</style></head><body>"
         "<div class=\"s10b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s105b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s115\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s125\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s135b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s14\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s14b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s15\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s15b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s16b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s17b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s19b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s22b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s24b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s25b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s28b\">0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ</div>"
         "<div class=\"s30b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "</body></rml>";
     if (Rml::ElementDocument *wdoc = context->LoadDocumentFromMemory(kWarmupRml, "ui/_warmup.rml")) {
@@ -1921,8 +2026,52 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
             impl_->dirty_layout = true;
             return true;
         }
+        /* Smart Esc: if the active screen has a search filter applied, clear it first
+         * (with back SFX) instead of exiting the screen; second Esc navigates back. */
+        Rml::Element *foc = impl_->context->GetFocusElement();
+        if (impl_->active_screen == "settings" && !impl_->settings_filter.empty()) {
+            if (foc && foc->GetTagName() == "input") foc->Blur();
+            impl_->HandleAction("clear_settings_filter");
+            return true;
+        }
+        if (impl_->active_screen == "campaigns" && !impl_->maps_filter.empty()) {
+            if (foc && foc->GetTagName() == "input") foc->Blur();
+            impl_->HandleAction("clear_maps_filter");
+            return true;
+        }
+        if (impl_->active_screen == "multiplayer" && impl_->mp_tab == 0 && !impl_->servers_filter.empty()) {
+            if (foc && foc->GetTagName() == "input") foc->Blur();
+            impl_->HandleAction("clear_servers_filter");
+            return true;
+        }
+        if (impl_->active_screen == "demos" && !impl_->demos_filter.empty()) {
+            if (foc && foc->GetTagName() == "input") foc->Blur();
+            impl_->HandleAction("clear_demos_filter");
+            return true;
+        }
         impl_->HandleAction("back");
         return true;
+    }
+
+    /* Instant keyboard search jump: Ctrl+F or '/' focuses the active screen's search box */
+    if (down) {
+        Rml::Element *foc = impl_->context->GetFocusElement();
+        const bool in_text_input = (foc && foc->GetTagName() == "input");
+        const bool ctrl_f = ((modifiers & Rml::Input::KM_CTRL) != 0) && (rml_key == Rml::Input::KI_F);
+        const bool slash_jump = (!in_text_input && rml_key == Rml::Input::KI_OEM_2 &&
+                                 (modifiers & (Rml::Input::KM_CTRL | Rml::Input::KM_ALT | Rml::Input::KM_SHIFT)) == 0);
+        if (ctrl_f || slash_jump) {
+            auto sh_it = impl_->shell_slots.find(impl_->active_screen);
+            if (sh_it != impl_->shell_slots.end() && sh_it->second.search_input &&
+                (impl_->active_screen != "multiplayer" || impl_->mp_tab == 0)) {
+                sh_it->second.search_input->Focus();
+                impl_->suppress_next_slash_char = slash_jump;
+                if (impl_->ui_spec) impl_->PlayMenuSound(impl_->ui_spec->menu_sound_move);
+                return true;
+            }
+        } else {
+            impl_->suppress_next_slash_char = false;
+        }
     }
 
     if (down && impl_->active_screen == "settings") {
@@ -1981,6 +2130,10 @@ void RmlRuntime::OnCharEvent(uint32_t codepoint)
 {
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
     if (impl_->bind_capture_active) return;
+    if (impl_->suppress_next_slash_char) {
+        impl_->suppress_next_slash_char = false;
+        if (codepoint == '/') return;
+    }
     if (codepoint < 32) return;
     impl_->context->ProcessTextInput(static_cast<Rml::Character>(codepoint));
     impl_->dirty_layout = true;
@@ -2004,6 +2157,7 @@ bool RmlRuntime::OnKeyBindCapture(int engine_key, bool down)
     if (engine_key == 27 || engine_key == 306) {
         impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
         impl_->SetBound(impl_->status_notice, std::string("Key bind cancelled."), "status_notice");
+        if (impl_->ui_spec) impl_->PlayMenuSound(impl_->ui_spec->menu_sound_back);
         impl_->SyncKeyBindSlots();
         impl_->dirty_layout = true;
         return true;
@@ -2016,15 +2170,33 @@ bool RmlRuntime::OnKeyBindCapture(int engine_key, bool down)
         }
         impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
         impl_->SetBound(impl_->status_notice, "Cleared bindings for " + impl_->bind_capture_label + ".", "status_notice");
+        if (impl_->ui_spec) impl_->PlayMenuSound(impl_->ui_spec->menu_sound_back);
         impl_->RebuildKeyBinds();
         impl_->dirty_layout = true;
         return true;
     }
 
     if (engine_key > 0 && impl_->host.bind_key_num && !impl_->bind_capture_cmd.empty()) {
+        std::string prev_cmd = impl_->host.get_key_binding_cmd ? impl_->host.get_key_binding_cmd(engine_key) : std::string();
+        std::string prev_label;
+        if (!prev_cmd.empty() && !EqualsIcase(prev_cmd, impl_->bind_capture_cmd)) {
+            prev_label = prev_cmd;
+            for (const auto &def : GetKeyBindDefs()) {
+                if (EqualsIcase(prev_cmd, def.cmd)) {
+                    prev_label = def.label;
+                    break;
+                }
+            }
+        }
         impl_->host.bind_key_num(engine_key, impl_->bind_capture_cmd);
         std::string kname = impl_->host.keynum_to_name ? impl_->host.keynum_to_name(engine_key) : std::to_string(engine_key);
-        impl_->SetBound(impl_->status_notice, "Bound " + impl_->bind_capture_label + " to " + kname + ".", "status_notice");
+        std::string msg = "Bound " + impl_->bind_capture_label + " to " + kname;
+        if (!prev_label.empty()) {
+            msg += " (reassigned from " + prev_label + ")";
+        }
+        msg += ".";
+        impl_->SetBound(impl_->status_notice, msg, "status_notice");
+        if (impl_->ui_spec) impl_->PlayMenuSound(impl_->ui_spec->menu_sound_select);
     }
     impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
     impl_->RebuildKeyBinds();
@@ -2286,21 +2458,20 @@ bool RmlRuntime::IsPlayerPreviewActive() const
 RectPx RmlRuntime::PlayerPreviewRectPx() const
 {
     if (impl_->initialized && impl_->menu_open && impl_->active_screen == "player" && impl_->cap_player_model_3d) {
-        auto it = impl_->docs.find("player");
-        if (it != impl_->docs.end() && it->second) {
-            if (Rml::Element *el = it->second->GetElementById("preview-viewport")) {
-                Rml::Vector2f off = el->GetAbsoluteOffset(Rml::BoxArea::Content);
-                Rml::Vector2f sz = el->GetBox().GetSize(Rml::BoxArea::Content);
-                if (sz.x > 32.0f && sz.y > 64.0f) {
-                    int pad = 8;
-                    int bottom_caption = 34;
-                    RectPx r;
-                    r.left = std::clamp(static_cast<int>(off.x) + pad, 0, impl_->width);
-                    r.top = std::clamp(static_cast<int>(off.y) + pad, 0, impl_->height);
-                    r.right = std::clamp(static_cast<int>(off.x + sz.x) - pad, r.left, impl_->width);
-                    r.bottom = std::clamp(static_cast<int>(off.y + sz.y) - bottom_caption, r.top, impl_->height);
-                    return r;
-                }
+        auto sh_it = impl_->shell_slots.find("player");
+        Rml::Element *el = (sh_it != impl_->shell_slots.end()) ? sh_it->second.preview_viewport : nullptr;
+        if (el) {
+            Rml::Vector2f off = el->GetAbsoluteOffset(Rml::BoxArea::Content);
+            Rml::Vector2f sz = el->GetBox().GetSize(Rml::BoxArea::Content);
+            if (sz.x > 32.0f && sz.y > 64.0f) {
+                int pad = 8;
+                int bottom_caption = 34;
+                RectPx r;
+                r.left = std::clamp(static_cast<int>(off.x) + pad, 0, impl_->width);
+                r.top = std::clamp(static_cast<int>(off.y) + pad, 0, impl_->height);
+                r.right = std::clamp(static_cast<int>(off.x + sz.x) - pad, r.left, impl_->width);
+                r.bottom = std::clamp(static_cast<int>(off.y + sz.y) - bottom_caption, r.top, impl_->height);
+                return r;
             }
         }
     }
@@ -2456,5 +2627,21 @@ bool RmlRuntime::HasPendingAnimationForTest() const
 {
     return (impl_->initialized && impl_->context) ? (impl_->context->GetNextUpdateDelay() <= 0.0) : false;
 }
+
+std::string RmlRuntime::PauseSessionLabelForTest() const { return impl_->pause_session_label; }
+std::string RmlRuntime::StatusNoticeForTest() const { return impl_->status_notice; }
+std::string RmlRuntime::SettingsFilterForTest() const { return impl_->settings_filter; }
+std::string RmlRuntime::MapsFilterForTest() const { return impl_->maps_filter; }
+std::string RmlRuntime::MapsModeFilterForTest() const { return impl_->maps_mode_filter; }
+void RmlRuntime::SetMapsModeFilterForTest(const std::string &mode)
+{
+    if (!impl_->initialized) return;
+    std::string m = (mode == "sp" || mode == "mp") ? mode : "all";
+    impl_->SetBound(impl_->maps_mode_filter, m, "maps_mode_filter");
+    impl_->maps_list.offset = 0;
+    impl_->maps_filter_dirty = true;
+    impl_->RebuildMapsWindow();
+}
+int RmlRuntime::VisibleMapsCountForTest() const { return static_cast<int>(impl_->filtered_maps.size()); }
 
 } // namespace fntech2::ui

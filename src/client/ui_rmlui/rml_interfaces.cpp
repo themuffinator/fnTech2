@@ -194,8 +194,23 @@ public:
         }
         float opacity = 1.0f;
         for (Rml::Element *cur = element; cur; cur = cur->GetParentNode()) {
-            opacity *= std::clamp(cur->GetComputedValues().opacity(), 0.0f, 1.0f);
-            if (opacity <= 0.001f) return;
+            const float op = cur->GetComputedValues().opacity();
+            if (op < 0.999f) {
+                opacity *= std::clamp(op, 0.0f, 1.0f);
+                if (opacity <= 0.001f) return;
+            }
+        }
+        auto pack_fast = [](Rml::Colourb c) -> uint32_t {
+            return static_cast<uint32_t>(c.red) |
+                   (static_cast<uint32_t>(c.green) << 8) |
+                   (static_cast<uint32_t>(c.blue) << 16) |
+                   (static_cast<uint32_t>(c.alpha) << 24);
+        };
+        if (opacity >= 0.999f) {
+            ri->EmitSdfPanel(pos.x, pos.y, sz.x, sz.y,
+                             radius_dp_ * dp, border_dp_ * dp,
+                             pack_fast(fill_col_), pack_fast(border_col_), pack_fast(glow_col_));
+            return;
         }
         auto pack = [opacity](Rml::Colourb c) -> uint32_t {
             uint32_t a = static_cast<uint32_t>(std::lround(static_cast<float>(c.alpha) * opacity));

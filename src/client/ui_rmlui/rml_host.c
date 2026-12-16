@@ -201,6 +201,25 @@ static bool Host_IsInGame(void)
     return cls.state == ca_active;
 }
 
+static const char *Host_GetCurrentMapLabel(char *buf, size_t buf_size)
+{
+    if (!buf || buf_size == 0)
+        return "";
+    buf[0] = '\0';
+    if (!Host_IsInGame())
+        return buf;
+    const char *src = NULL;
+    if (Com_GameUsesQ1Runtime()) {
+        src = q1_cl.levelname[0] ? q1_cl.levelname : q1_cl.model_names[1];
+    } else {
+        src = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+    }
+    if (src && *src) {
+        Q_strlcpy(buf, src, buf_size);
+    }
+    return buf;
+}
+
 static bool Host_VulkanCompiled(void)
 {
     return R_VulkanCompiledIn();
@@ -895,6 +914,14 @@ static const char *Host_KeynumToName(int engine_key)
     return Key_KeynumToString(engine_key);
 }
 
+static const char *Host_GetKeyBindingCmd(int engine_key)
+{
+    if (engine_key <= 0 || engine_key >= K_MAX_KEYS)
+        return "";
+    const char *b = Key_GetBindingForKey(engine_key);
+    return b ? b : "";
+}
+
 static void Host_ResetDefaultBinds(void)
 {
     if (FS_FileExists("default.cfg")) {
@@ -1516,6 +1543,7 @@ static bool EnsureRuntime(void)
     host.get_active_game_dir    = Host_GetActiveGameDir;
     host.get_base_game_dir      = Host_GetBaseGameDir;
     host.is_in_game             = Host_IsInGame;
+    host.get_current_map_label  = Host_GetCurrentMapLabel;
     host.vulkan_compiled        = Host_VulkanCompiled;
     host.get_clipboard          = Host_GetClipboard;
     host.free_clipboard         = Host_FreeClipboard;
@@ -1546,6 +1574,7 @@ static bool EnsureRuntime(void)
     host.bind_key_num           = Host_BindKeyNum;
     host.unbind_cmd             = Host_UnbindCmd;
     host.keynum_to_name         = Host_KeynumToName;
+    host.get_key_binding_cmd    = Host_GetKeyBindingCmd;
     host.reset_default_binds    = Host_ResetDefaultBinds;
     host.enum_saves             = Host_EnumSaves;
     host.enum_demos             = Host_EnumDemos;

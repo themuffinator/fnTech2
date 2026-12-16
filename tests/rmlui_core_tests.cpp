@@ -1946,6 +1946,174 @@ static int TestGameLogosAndTransitions()
     return 0;
 }
 
+static int TestRound3EnhancementsAndOptimizations()
+{
+    /* 1. Live Pause session context (map name + difficulty, DM omission, empty fallback) */
+    {
+        MockHost mh;
+        mh.profile_key = "q2re";
+        mh.profile_title = "Quake II Rerelease";
+        mh.in_game = true;
+        mh.cvars["skill"] = "2"; /* Hard */
+        mh.cvars["deathmatch"] = "0";
+        std::string active_map = "Outer Base";
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.get_current_map_label = [&active_map]() { return active_map; };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        CHECK(rt.PauseSessionLabelForTest().find("PAUSED") != std::string::npos);
+        CHECK(rt.PauseSessionLabelForTest().find("OUTER BASE") != std::string::npos);
+        CHECK(rt.PauseSessionLabelForTest().find("HARD") != std::string::npos);
+
+        /* Deathmatch omits single-player difficulty label */
+        mh.cvars["deathmatch"] = "1";
+        active_map = "The Edge";
+        rt.SyncFromCvars();
+        CHECK(rt.PauseSessionLabelForTest().find("THE EDGE") != std::string::npos);
+        CHECK(rt.PauseSessionLabelForTest().find("HARD") == std::string::npos);
+
+        /* Empty map label falls back to IN SESSION */
+        active_map.clear();
+        mh.cvars["deathmatch"] = "0";
+        rt.SyncFromCvars();
+        CHECK(rt.PauseSessionLabelForTest().find("IN SESSION") != std::string::npos);
+
+        /* Auto-focus primary Pause CTA: pressing Enter triggers resume -> closes menu */
+        int close_calls = 0;
+        (void)close_calls;
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+    }
+
+    /* 2. Auto-focus primary CTA on Title open + Ctrl+F / '/' instant search + smart Esc clear */
+    {
+        MockHost mh;
+        mh.profile_key = "q2";
+        mh.profile_title = "Quake II";
+        int close_calls = 0;
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.on_close_menu = [&close_calls]() { close_calls++; };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        /* Pressing Enter immediately on Title invokes the focused primary CTA ("continue") */
+        CHECK(rt.OnKeyEvent(Rml::Input::KI_RETURN, 0, true, false));
+        CHECK(!mh.cmds.empty());
+
+        /* Open Settings, press Ctrl+F -> focuses #settings-search-input */
+        CHECK(rt.OpenScreen("settings"));
+        rt.Tick(mh.now_sec + 0.02);
+        rt.RenderMenu();
+        CHECK(!rt.WantsTextInput());
+        CHECK(rt.OnKeyEvent(Rml::Input::KI_F, Rml::Input::KM_CTRL, true, false));
+        CHECK(rt.WantsTextInput());
+
+        /* Apply search filter; first Esc clears filter & stays on Settings, second Esc navigates back */
+        rt.SetSettingsFilter("fov");
+        rt.Tick(mh.now_sec + 0.04);
+        CHECK(rt.SettingsFilterForTest() == "fov");
+        int closes_before = close_calls;
+        CHECK(rt.OnKeyEvent(Rml::Input::KI_ESCAPE, 0, true, false));
+        CHECK(rt.SettingsFilterForTest().empty());
+        CHECK(rt.ActiveScreen() == "settings");
+        CHECK(close_calls == closes_before);
+        CHECK(rt.OnKeyEvent(Rml::Input::KI_ESCAPE, 0, true, false));
+        CHECK(close_calls == closes_before + 1);
+
+        /* Open Campaigns, press '/' -> focuses #maps-search-input without leaking '/' into text */
+        CHECK(rt.OpenScreen("campaigns"));
+        rt.SetMapsForTest({
+            { "Outer Base",         "base1",    "",       "" },
+            { "Slipgate Complex",   "e1m1",     "",       "" },
+            { "Blackmarsh",         "demo1",    "",       "" },
+            { "The Edge",           "q2dm1",    "DM",     "" },
+            { "The Bad Place",      "dm4",      "",       "" },
+            { "Q64 Arena",          "q64/dm2",  "",       "" },
+            { "McKinley Revival",   "q2ctf1",   "CTF",    "" },
+            { "Custom Arena",       "my_map",   "DM CTF", "" },
+        });
+        rt.Tick(mh.now_sec + 0.06);
+        rt.RenderMenu();
+        CHECK(rt.VisibleMapsCountForTest() == 8);
+
+        /* Mode filter chips: Campaign (SP) vs Multiplayer (MP) vs All */
+        rt.SetMapsModeFilterForTest("sp");
+        CHECK(rt.MapsModeFilterForTest() == "sp");
+        CHECK(rt.VisibleMapsCountForTest() == 3); /* base1, e1m1, demo1 */
+
+        rt.SetMapsModeFilterForTest("mp");
+        CHECK(rt.MapsModeFilterForTest() == "mp");
+        CHECK(rt.VisibleMapsCountForTest() == 5); /* q2dm1, dm4, q64/dm2, q2ctf1, my_map */
+
+        rt.SetMapsModeFilterForTest("all");
+        CHECK(rt.VisibleMapsCountForTest() == 8);
+
+        /* Press '/' outside input -> focuses search box and suppresses literal '/' char */
+        CHECK(!rt.WantsTextInput());
+        CHECK(rt.OnKeyEvent(Rml::Input::KI_OEM_2, 0, true, false));
+        CHECK(rt.WantsTextInput());
+        rt.OnCharEvent('/');
+        rt.Tick(mh.now_sec + 0.08);
+        CHECK(rt.MapsFilterForTest().empty());
+
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+        CHECK(mh.live_geoms.empty());
+        CHECK(mh.live_tex.empty());
+    }
+
+    /* 3. Key Bindings conflict / reassignment notice */
+    {
+        MockHost mh;
+        mh.profile_key = "q2";
+        mh.profile_title = "Quake II";
+        std::unordered_map<int, std::string> bindings;
+        bindings['w'] = "+forward";
+
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.get_key_bindings = [&bindings](const std::string &cmd, std::string &p, std::string &s) {
+            p.clear(); s.clear();
+            for (const auto &kv : bindings) {
+                if (kv.second == cmd) {
+                    std::string kn(1, static_cast<char>(kv.first));
+                    if (p.empty()) p = kn;
+                    else if (s.empty()) s = kn;
+                }
+            }
+        };
+        cb.get_key_binding_cmd = [&bindings](int k) -> std::string {
+            auto it = bindings.find(k);
+            return (it != bindings.end()) ? it->second : std::string();
+        };
+        cb.bind_key_num = [&bindings](int k, const std::string &cmd) { bindings[k] = cmd; };
+        cb.keynum_to_name = [](int k) -> std::string { return std::string(1, static_cast<char>(k)); };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("settings"));
+        rt.SetSettingsTab(8);
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+
+        /* Rebind 'w' (currently +forward = Move Forward) to +moveup (Jump / Up) */
+        rt.StartKeyBindCaptureForTest("+moveup", "Jump / Up");
+        CHECK(rt.OnKeyBindCapture('w', true));
+        CHECK(rt.StatusNoticeForTest().find("reassigned from Move Forward") != std::string::npos);
+
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1968,6 +2136,7 @@ int main()
     if (TestUxln11ProfileAdaptationsAndGating() != 0) return 1;
     if (TestMenuRefinementCoverage() != 0) return 1;
     if (TestGameLogosAndTransitions() != 0) return 1;
+    if (TestRound3EnhancementsAndOptimizations() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

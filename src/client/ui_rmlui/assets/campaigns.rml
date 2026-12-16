@@ -15,7 +15,8 @@
                 <div class="pill">{{maps_total_label}}</div>
             </div>
             <div class="toolbar">
-                <input type="text" class="text-input" data-value="maps_filter" placeholder="Filter levels..." />
+                <input id="maps-search-input" type="text" class="text-input" data-value="maps_filter" placeholder="Filter levels... (/)" />
+                <div class="btn btn-sm" data-if="maps_filter != ''" data-event-click="action('clear_maps_filter')">Clear</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -40,6 +41,11 @@
 
             <!-- Center: Level List -->
             <div class="content-pane-fixed">
+                <div class="subcat-bar">
+                    <div class="subcat-chip" data-class-active="maps_mode_filter == 'all'" data-event-click="set_maps_mode('all')">All Levels</div>
+                    <div class="subcat-chip" data-class-active="maps_mode_filter == 'sp'" data-event-click="set_maps_mode('sp')">Campaign</div>
+                    <div class="subcat-chip" data-class-active="maps_mode_filter == 'mp'" data-event-click="set_maps_mode('mp')">Multiplayer</div>
+                </div>
                 <div class="table-header">
                     <div class="col-grow">LEVEL / MAP</div>
                     <div class="col-md">BSP</div>

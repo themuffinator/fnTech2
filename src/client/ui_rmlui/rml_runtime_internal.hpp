@@ -194,6 +194,15 @@ struct ModSlotDom {
 
 struct ShellDomSlots {
     Rml::Element *backdrop = nullptr;
+    Rml::Element *scrim = nullptr;
+    Rml::Element *anim_targets[2] = {};
+    int anim_target_count = 0;
+    Rml::Element *modal_box = nullptr;
+    Rml::Element *search_input = nullptr;
+    Rml::Element *preview_viewport = nullptr;
+    Rml::Element *title_cta_resume = nullptr;
+    Rml::Element *title_cta_play = nullptr;
+    Rml::Element *mp_panes[3] = {};
     Rml::ElementText *sel_lbl = nullptr;
     Rml::Element *tabs_item = nullptr;
     Rml::ElementText *back_lbl = nullptr;
@@ -216,6 +225,8 @@ struct RmlRuntime::Impl {
     std::unique_ptr<FnRenderInterface> render_iface;
     std::unique_ptr<DecoratorSdfPanelInstancer> sdf_instancer;
     std::unique_ptr<Rml::EventListener> anim_end_listener;
+    std::unordered_set<Rml::Element *> anim_cleaners_bound;
+    bool suppress_next_slash_char = false;
 
     /* Active profile spec & resolved theme tokens */
     const fntech2_game_ui_spec_t *ui_spec = nullptr;
@@ -344,6 +355,7 @@ struct RmlRuntime::Impl {
     std::string mp_host_tab_label = "Create Server & Bots";
     std::string mp_host_heading = "Host Match with Zero-Authoring Recast/Detour Bots";
     std::string mp_host_subtitle = "Configure match rules and runtime bot count/skill without console commands.";
+    std::string pause_session_label = "PAUSED  \xC2\xB7  IN SESSION";
     bool in_game = false;
     bool quit_modal_open = false;
 
@@ -453,6 +465,7 @@ struct RmlRuntime::Impl {
     std::string skill_label = "Medium";
     std::string maps_filter;
     std::string prev_maps_filter;
+    std::string maps_mode_filter = "all";
     std::vector<MapItem> all_maps;
     std::vector<size_t> filtered_maps;
     bool maps_filter_dirty = true;
@@ -630,8 +643,8 @@ struct RmlRuntime::Impl {
     void RebuildKeyBinds();
     void SyncKeyBindSlots();
     void SyncEpisodeSlots();
-    void RefreshFavorites();
-    void SyncFavSlots();
+    bool RefreshFavorites();
+    bool SyncFavSlots();
     void SyncDmFlagsFromInt(int flags);
     void SyncSettingsTabVisibility(bool force_all = false);
     void InitDocumentSlots(const std::string &screen, Rml::ElementDocument *doc);
@@ -641,8 +654,8 @@ struct RmlRuntime::Impl {
     bool SyncMapSlots();
     bool SyncServerSlots();
     bool SyncDemoSlots();
-    void SyncSaveSlots();
-    void SyncModSlots();
+    bool SyncSaveSlots();
+    bool SyncModSlots();
     void RefreshStorageInfo();
     std::string CurrentSettingValue(const SettingDef &def) const;
     void RebuildSettingsGroup(int group, bool force);

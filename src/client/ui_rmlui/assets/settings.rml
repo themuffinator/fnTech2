@@ -16,7 +16,8 @@
                 <div class="pill" data-if="tx_dirty">UNAPPLIED DISPLAY</div>
             </div>
             <div class="toolbar">
-                <input type="text" class="text-input" data-value="settings_filter" placeholder="Search all settings..." />
+                <input id="settings-search-input" type="text" class="text-input" data-value="settings_filter" placeholder="Search settings... (Ctrl+F)" />
+                <div class="btn btn-sm" data-if="settings_filter != ''" data-event-click="action('clear_settings_filter')">Clear</div>
                 <div class="btn btn-primary btn-sm" data-if="tx_dirty" data-event-click="action('tx_apply')">Apply Display</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
@@ -331,7 +332,7 @@
     </div>
 
     <!-- 15-second Keep-or-Revert Display Confirmation Modal -->
-    <div class="modal-scrim" data-if="tx_awaiting_confirm">
+    <div class="modal-scrim" data-class-hidden="!tx_awaiting_confirm">
         <div class="modal-box">
             <div class="card-title">Keep Display Changes?</div>
             <div class="card-meta">Your new display settings are active. Reverting automatically in {{tx_countdown}} seconds unless confirmed.</div>

@@ -23,9 +23,10 @@
         </div>
 
         <!-- TAB 0: SERVER BROWSER -->
-        <div class="content-pane-fixed" data-class-hidden="mp_tab != 0">
+        <div id="mp-pane-0" class="content-pane-fixed" data-class-hidden="mp_tab != 0">
             <div class="toolbar">
-                <input type="text" class="text-input" data-value="servers_filter" placeholder="Filter servers or map..." />
+                <input id="servers-search-input" type="text" class="text-input" data-value="servers_filter" placeholder="Filter servers or map... (/)" />
+                <div class="btn btn-sm" data-if="servers_filter != ''" data-event-click="action('clear_servers_filter')">Clear</div>
                 <div class="chip" data-class-active="srv_non_empty" data-event-click="action('toggle_srv_non_empty')">Non-Empty</div>
                 <div class="chip" data-class-active="srv_not_full" data-event-click="action('toggle_srv_not_full')">Not Full</div>
                 <div class="btn btn-sm" data-event-click="action('refresh_servers')">Refresh</div>
@@ -48,7 +49,7 @@
         </div>
 
         <!-- TAB 1: CREATE SERVER, RULES & BOTS -->
-        <div class="host-grid" data-class-hidden="mp_tab != 1">
+        <div id="mp-pane-1" class="host-grid" data-class-hidden="mp_tab != 1">
             <div class="host-left">
                 <div class="settings-list">
                     <div class="setting-row" data-if="gametype_count > 1">
@@ -181,7 +182,7 @@
         </div>
 
         <!-- TAB 2: FAVORITES / ADDRESS BOOK (adr0..adr15) -->
-        <div class="content-pane-fixed" data-class-hidden="mp_tab != 2">
+        <div id="mp-pane-2" class="content-pane-fixed" data-class-hidden="mp_tab != 2">
             <div class="toolbar">
                 <input type="text" class="text-input" style="width: 280dp;" data-value="fav_new_addr" placeholder="Add server address (host:port)..." />
                 <div class="btn btn-primary btn-sm" data-event-click="action('add_favorite')">Add Favorite</div>

@@ -156,6 +156,7 @@ int TranslateEngineKey(int key, bool &is_gamepad)
     case EK_END:                return Rml::Input::KI_END;
     case EK_PGUP:               return Rml::Input::KI_PRIOR;
     case EK_PGDN:               return Rml::Input::KI_NEXT;
+    case '/':                   return Rml::Input::KI_OEM_2;
 
     /* Standardized SDL3 gamepad navigation */
     case EK_PAD0_SOUTH:         return Rml::Input::KI_RETURN;
@@ -240,6 +241,13 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     };
     cb.is_in_game = [h]() -> bool {
         return h.is_in_game ? h.is_in_game() : false;
+    };
+    cb.get_current_map_label = [h]() -> std::string {
+        if (!h.get_current_map_label) return {};
+        char buf[128];
+        buf[0] = '\0';
+        const char *res = h.get_current_map_label(buf, sizeof(buf));
+        return res ? std::string(res) : std::string();
     };
     cb.vulkan_compiled = [h]() -> bool {
         return h.vulkan_compiled ? h.vulkan_compiled() : false;
@@ -426,6 +434,10 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.keynum_to_name = [h](int engine_key) -> std::string {
         const char *n = h.keynum_to_name ? h.keynum_to_name(engine_key) : nullptr;
         return n ? std::string(n) : std::string();
+    };
+    cb.get_key_binding_cmd = [h](int engine_key) -> std::string {
+        const char *c = h.get_key_binding_cmd ? h.get_key_binding_cmd(engine_key) : nullptr;
+        return c ? std::string(c) : std::string();
     };
     cb.reset_default_binds = [h]() {
         if (h.reset_default_binds) h.reset_default_binds();

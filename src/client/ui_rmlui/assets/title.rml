@@ -11,13 +11,13 @@
                 <!-- Bespoke High-Craft Hero Game Logo (with automatic emblem+text fallback) -->
                 <div class="title-logo-wrap" data-class-hidden="!has_game_logo">
                     <img class="title-logo" data-attr-src="logo_src" data-style-width="logo_w_dp" data-style-height="logo_h_dp" />
-                    <div class="title-eyebrow" data-if="in_game">PAUSED  &#183;  IN SESSION</div>
+                    <div class="title-eyebrow" data-if="in_game">{{pause_session_label}}</div>
                     <div class="title-eyebrow" data-if="!in_game">{{brand_subtitle}}</div>
                 </div>
                 <div class="title-brand-row" data-class-hidden="has_game_logo">
                     <img class="title-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
                     <div class="title-heading-col">
-                        <div class="title-eyebrow" data-if="in_game">PAUSED  &#183;  IN SESSION</div>
+                        <div class="title-eyebrow" data-if="in_game">{{pause_session_label}}</div>
                         <div class="title-eyebrow" data-if="!in_game">{{brand_subtitle}}</div>
                         <div class="title-hero-name">{{profile_title}}</div>
                     </div>
@@ -27,10 +27,10 @@
 
             <div class="title-nav">
                 <!-- Primary Action -->
-                <div class="menu-item menu-item-primary" data-if="in_game" data-event-click="action('resume')">
+                <div id="title-cta-resume" class="menu-item menu-item-primary" data-class-hidden="!in_game" data-event-click="action('resume')">
                     <span>Resume Game</span><span class="menu-item-tag">PLAY</span>
                 </div>
-                <div class="menu-item menu-item-primary" data-if="!in_game" data-event-click="action('continue')">
+                <div id="title-cta-play" class="menu-item menu-item-primary" data-class-hidden="in_game" data-event-click="action('continue')">
                     <span>{{play_cta_label}}</span><span class="menu-item-tag">PLAY</span>
                 </div>
 
@@ -106,7 +106,7 @@
         </div>
     </div>
 
-    <div class="modal-scrim" data-if="quit_modal_open">
+    <div class="modal-scrim" data-class-hidden="!quit_modal_open">
         <div class="modal-box">
             <div class="card-title">Quit {{profile_title}}?</div>
             <div class="card-meta">Unsaved single-player progress in the current session will be lost.</div>

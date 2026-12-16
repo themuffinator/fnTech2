@@ -159,6 +159,7 @@ typedef struct {
     const char  *(*get_active_game_dir)(void);
     const char  *(*get_base_game_dir)(void);
     bool        (*is_in_game)(void);
+    const char  *(*get_current_map_label)(char *buf, size_t buf_size);
     bool        (*vulkan_compiled)(void);
     char        *(*get_clipboard)(void);
     void        (*free_clipboard)(char *ptr);
@@ -202,6 +203,7 @@ typedef struct {
     void        (*bind_key_num)(int engine_key, const char *cmd);
     void        (*unbind_cmd)(const char *cmd);
     const char  *(*keynum_to_name)(int engine_key);
+    const char  *(*get_key_binding_cmd)(int engine_key);
     void        (*reset_default_binds)(void);
     void        (*enum_saves)(void (*sink)(const char *slot, const char *label, const char *comment,
                                            bool occupied, bool writable, bool deletable, void *ctx), void *ctx);

@@ -255,6 +255,7 @@ struct HostCallbacks {
     std::function<std::string()> get_active_game_dir;
     std::function<std::string()> get_base_game_dir;
     std::function<bool()> is_in_game;
+    std::function<std::string()> get_current_map_label;
     std::function<bool()> vulkan_compiled;
     std::function<std::string()> get_clipboard;
     std::function<void(const std::string &)> set_clipboard;
@@ -294,6 +295,7 @@ struct HostCallbacks {
     std::function<void(int engine_key, const std::string &cmd)> bind_key_num;
     std::function<void(const std::string &cmd)> unbind_cmd;
     std::function<std::string(int engine_key)> keynum_to_name;
+    std::function<std::string(int engine_key)> get_key_binding_cmd;
     std::function<void()> reset_default_binds;
     std::function<std::vector<SaveItem>()> fetch_saves;
     std::function<std::vector<DemoItem>()> fetch_demos;
@@ -404,6 +406,13 @@ public:
     std::string LogoWidthDpForTest() const;
     std::string LogoHeightDpForTest() const;
     bool HasPendingAnimationForTest() const;
+    std::string PauseSessionLabelForTest() const;
+    std::string StatusNoticeForTest() const;
+    std::string SettingsFilterForTest() const;
+    std::string MapsFilterForTest() const;
+    std::string MapsModeFilterForTest() const;
+    void SetMapsModeFilterForTest(const std::string &mode);
+    int VisibleMapsCountForTest() const;
 
     /* Telemetry & diagnostics */
     const PerfStats &Stats() const;

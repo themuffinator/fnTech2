@@ -15,7 +15,8 @@
                 <div class="pill pill-accent">{{demos_total_label}}</div>
             </div>
             <div class="toolbar">
-                <input type="text" class="text-input" data-value="demos_filter" placeholder="Filter demos..." />
+                <input id="demos-search-input" type="text" class="text-input" data-value="demos_filter" placeholder="Filter demos... (/)" />
+                <div class="btn btn-sm" data-if="demos_filter != ''" data-event-click="action('clear_demos_filter')">Clear</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>

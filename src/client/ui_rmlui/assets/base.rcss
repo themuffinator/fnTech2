@@ -20,7 +20,9 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     box-sizing: border-box;
 }
 
-/* Full-screen atmospheric directional scrims (live 3D world breathes through) */
+/* Full-screen atmospheric directional scrims (live 3D world breathes through).
+ * The gradient lives on the childless .backdrop-scrim leaf so entrance opacity fades
+ * touch a single 4-vertex quad with zero child geometry recompilation. */
 .backdrop {
     position: absolute;
     top: 0;
@@ -29,18 +31,29 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     bottom: 0;
     display: flex;
     flex-direction: column;
+}
+
+.backdrop-scrim {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
     decorator: vertical-gradient(var(--ui-scrim-top) var(--ui-scrim-bot));
 }
 
-.backdrop.title-backdrop {
+.backdrop-scrim.title-backdrop {
     decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-scrim-fade));
 }
 
-.backdrop.player-backdrop {
+.backdrop-scrim.player-backdrop {
     decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));
 }
 
 .shell-mount {
+    position: relative;
+    z-index: 1;
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -1099,6 +1112,8 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 
 /* Bottom contextual prompt bar (slim understated console legend) */
 .prompt-bar {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -2242,6 +2257,7 @@ scrollbarvertical sliderarrowinc {
 
 /* Must stay last in base.rcss so .hidden always overrides later display: flex rules */
 .hidden,
+.modal-scrim.hidden,
 .card.hidden,
 .settings-list.hidden,
 .slot-list.hidden,

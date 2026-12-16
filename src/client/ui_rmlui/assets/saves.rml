@@ -34,7 +34,7 @@
     </div>
 
     <!-- Save Overwrite / Delete Confirmation Modal -->
-    <div class="modal-scrim" data-if="save_modal_open">
+    <div class="modal-scrim" data-class-hidden="!save_modal_open">
         <div class="modal-box">
             <div class="card-title">{{save_modal_title}}</div>
             <div class="card-meta">{{save_modal_body}}</div>

@@ -5,6 +5,7 @@
 </head>
 <body data-model="ui">
 <div id="shell-backdrop" class="backdrop" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div id="shell-scrim" class="backdrop-scrim"></div>
     <div id="screen-content" class="shell-mount"></div>
     <div class="prompt-bar">
         <div class="prompt-items">
