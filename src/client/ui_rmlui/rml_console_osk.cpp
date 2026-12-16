@@ -203,6 +203,7 @@ struct RetainedConsoleOsk::Impl {
 
     /* Cached console DOM pointers */
     Rml::Element *el_con_panel = nullptr;
+    Rml::Element *el_con_bg = nullptr;
     Rml::Element *el_con_profile_pill = nullptr;
     Rml::Element *el_con_mode_pill = nullptr;
     Rml::Element *el_con_clock = nullptr;
@@ -456,6 +457,7 @@ struct RetainedConsoleOsk::Impl {
         }
 
         el_con_panel = con_doc->GetElementById("con-panel");
+        el_con_bg = con_doc->GetElementById("con-bg");
         el_con_profile_pill = con_doc->GetElementById("con-profile-pill");
         el_con_mode_pill = con_doc->GetElementById("con-mode-pill");
         el_con_clock = con_doc->GetElementById("con-clock");
@@ -1213,7 +1215,15 @@ struct RetainedConsoleOsk::Impl {
             : static_cast<int>(std::clamp(con_state.alpha, 0.25f, 1.0f) * 255.0f + 0.5f);
         if (alpha_q != last_panel_alpha_q) {
             last_panel_alpha_q = alpha_q;
-            if (el_con_panel) {
+            if (el_con_bg) {
+                if (opaque_backing || high_contrast) {
+                    el_con_bg->RemoveProperty("opacity");
+                } else {
+                    char op[16];
+                    std::snprintf(op, sizeof(op), "%.2f", std::clamp(con_state.alpha, 0.25f, 1.0f));
+                    el_con_bg->SetProperty("opacity", op);
+                }
+            } else if (el_con_panel) {
                 if (opaque_backing || high_contrast) {
                     el_con_panel->RemoveProperty("background-color");
                 } else {
@@ -2381,6 +2391,7 @@ void RetainedConsoleOsk::Shutdown()
     }
     impl_->menu_ctx = nullptr;
     impl_->el_con_panel = nullptr;
+    impl_->el_con_bg = nullptr;
     impl_->el_con_profile_pill = nullptr;
     impl_->el_con_mode_pill = nullptr;
     impl_->el_con_clock = nullptr;

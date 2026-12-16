@@ -87,7 +87,8 @@ ResolvedThemeTokens ResolveThemeTokens(const std::string &profile_key,
  * `@media (theme: opaque-backing|high-contrast|reduced-motion)` accessibility blocks.
  */
 std::string SynthesizeThemeRcss(const ResolvedThemeTokens &tokens,
-                                const std::string &override_rcss = {});
+                                const std::string &override_rcss = {},
+                                bool enable_textures = true);
 
 /* Display choices for the Accessibility / Appearance `ui_theme` setting row. */
 std::vector<std::pair<std::string, std::string>> BuildThemeSettingChoices(

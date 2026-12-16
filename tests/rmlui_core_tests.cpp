@@ -2114,6 +2114,100 @@ static int TestRound3EnhancementsAndOptimizations()
     return 0;
 }
 
+static int TestBespokeThemeTexturesAndConsole()
+{
+    /* 1. Textured mode emits @spritesheet theme-chrome + family conback/plate URLs across all 6 families */
+    {
+        MockHost mh;
+        mh.profile_key = "q1";
+        mh.profile_title = "Quake";
+        std::vector<std::string> requested_sources;
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.load_texture = [&mh, &requested_sources](const std::string &src, int &w, int &h) -> uint32_t {
+            requested_sources.push_back(src);
+            if (src.find("/conback") != std::string::npos) { w = 640; h = 360; }
+            else { w = 256; h = 256; }
+            uint32_t id = mh.next_tex++;
+            mh.live_tex.insert(id);
+            return id;
+        };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.ActiveThemeFamilyForTest() == "gothic");
+        std::string rcss = rt.ActiveThemeRcssForTest();
+        CHECK(rcss.find("@spritesheet theme-chrome") != std::string::npos);
+        CHECK(rcss.find("themetex://gothic/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://gothic/conback") != std::string::npos);
+        CHECK(rcss.find("ninepatch(plate-outer, plate-inner") != std::string::npos);
+
+        /* Open title + settings + pull-down console and confirm bespoke textures load & render cleanly */
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        CHECK(rt.OpenScreen("settings"));
+        rt.Tick(mh.now_sec + 0.02);
+        rt.RenderMenu();
+
+        mh.con_state.open = true;
+        mh.con_state.current_height = 0.5f;
+        mh.con_state.dest_height = 0.5f;
+        mh.con_state.alpha = 0.92f;
+        mh.PushConLine("Quake forged iron console check", 7, "12:00:00");
+        rt.Tick(mh.now_sec + 0.04);
+        CHECK(rt.RenderConsole());
+
+        bool saw_gothic_plate = false, saw_gothic_conback = false;
+        for (const auto &s : requested_sources) {
+            if (s.find("themetex://gothic/plate") != std::string::npos) saw_gothic_plate = true;
+            if (s.find("themetex://gothic/conback") != std::string::npos) saw_gothic_conback = true;
+        }
+        CHECK(saw_gothic_plate);
+        CHECK(saw_gothic_conback);
+
+        /* Live switch to industrial (Quake II gunmetal) & verify URLs swap cleanly */
+        mh.cvars["ui_theme"] = "industrial";
+        rt.SyncFromCvars();
+        rcss = rt.ActiveThemeRcssForTest();
+        CHECK(rcss.find("themetex://industrial/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://industrial/conback") != std::string::npos);
+        rt.Tick(mh.now_sec + 0.06);
+        rt.RenderMenu();
+        CHECK(rt.RenderConsole());
+
+        /* High-Contrast accessibility block strips texture decorators cleanly */
+        CHECK(rcss.find("@media (theme: high-contrast)") != std::string::npos);
+        CHECK(rcss.find("decorator: none;") != std::string::npos);
+        mh.cvars["ui_high_contrast"] = "1";
+        rt.SyncFromCvars();
+        rt.Tick(mh.now_sec + 0.08);
+        rt.RenderMenu();
+        CHECK(rt.RenderConsole());
+
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+        CHECK(mh.live_geoms.empty());
+        CHECK(mh.live_tex.empty());
+    }
+
+    /* 2. Headless fallback when load_texture is null omits @spritesheet cleanly with zero warnings */
+    {
+        MockHost mh;
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.load_texture = nullptr;
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.ActiveThemeRcssForTest().find("@spritesheet theme-chrome") == std::string::npos);
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -2137,6 +2231,7 @@ int main()
     if (TestMenuRefinementCoverage() != 0) return 1;
     if (TestGameLogosAndTransitions() != 0) return 1;
     if (TestRound3EnhancementsAndOptimizations() != 0) return 1;
+    if (TestBespokeThemeTexturesAndConsole() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

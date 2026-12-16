@@ -16,6 +16,7 @@
 
     <!-- Pull-down retained console panel -->
     <div id="con-panel" class="con-panel hidden">
+        <div id="con-bg" class="con-bg"></div>
         <div id="con-titlebar" class="con-titlebar">
             <div class="con-title-left">
                 <div class="con-title-marker"></div>

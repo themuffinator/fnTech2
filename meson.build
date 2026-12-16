@@ -1125,6 +1125,26 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       input:   rmlui_logo_files,
       command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_logos.py', '@OUTPUT@', '@INPUT@'],
     )
+    rmlui_theme_files = files(
+      'src/client/ui_rmlui/assets/themes/gothic_conback.png',
+      'src/client/ui_rmlui/assets/themes/gothic_plate.png',
+      'src/client/ui_rmlui/assets/themes/industrial_conback.png',
+      'src/client/ui_rmlui/assets/themes/industrial_plate.png',
+      'src/client/ui_rmlui/assets/themes/noir_cyber_conback.png',
+      'src/client/ui_rmlui/assets/themes/noir_cyber_plate.png',
+      'src/client/ui_rmlui/assets/themes/tactical_conback.png',
+      'src/client/ui_rmlui/assets/themes/tactical_plate.png',
+      'src/client/ui_rmlui/assets/themes/arcade_indie_conback.png',
+      'src/client/ui_rmlui/assets/themes/arcade_indie_plate.png',
+      'src/client/ui_rmlui/assets/themes/engine_conback.png',
+      'src/client/ui_rmlui/assets/themes/engine_plate.png',
+    )
+    rmlui_themes_c = custom_target(
+      'rml_themes_embed.c',
+      output:  'rml_themes_embed.c',
+      input:   rmlui_theme_files,
+      command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_themes.py', '@OUTPUT@', '@INPUT@'],
+    )
     rmlui_cpp_args = ['-DHAVE_CONFIG_H']
     if win32
       rmlui_cpp_args += '-D_USE_MATH_DEFINES'
@@ -1157,6 +1177,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       'src/client/ui_rmlui/rml_bridge.cpp',
       'src/client/ui_rmlui/rml_host.c',
       rmlui_logos_c,
+      rmlui_themes_c,
     ]
     client_deps += [rmlui_runtime_dep]
     config.set10('USE_RMLUI', true)

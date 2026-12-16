@@ -51,6 +51,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 
 extern bool RmlLogos_Find(const char *profile_key, const uint8_t **out_png, size_t *out_size);
+extern bool RmlThemes_Find(const char *family_key, const char *slot, const uint8_t **out_png, size_t *out_size);
 
 static void     *g_rml;
 static uint32_t g_tex_seq;
@@ -530,6 +531,64 @@ static bool Host_GetGameLogoSize(int *out_w, int *out_h)
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 {
     if (!source || !*source) return 0;
+
+    /* Bespoke theme material textures ("themetex://<family>/<slot>") — checks VFS
+     * ui/theme_<slot>.png override first, then decodes embedded family PNG via libpng. */
+    if (!Q_strncasecmp(source, "themetex://", 11)) {
+#if USE_PNG
+        const char *rest = source + 11;
+        const char *slash = strchr(rest, '/');
+        if (!slash || slash == rest || !slash[1]) return 0;
+
+        char family[32];
+        char slot[32];
+        size_t flen = (size_t)(slash - rest);
+        if (flen >= sizeof(family)) flen = sizeof(family) - 1;
+        memcpy(family, rest, flen);
+        family[flen] = '\0';
+        Q_strlcpy(slot, slash + 1, sizeof(slot));
+        for (char *p = family; *p; ++p) *p = Q_tolower(*p);
+        for (char *p = slot; *p; ++p) *p = Q_tolower(*p);
+
+        byte *rgba = NULL;
+        int w = 0, h = 0;
+
+        /* Allow safe VFS mod/user override (ui/theme_conback.png, ui/theme_plate.png) */
+        if (!strcmp(slot, "conback") || !strcmp(slot, "plate")) {
+            char vpath[64];
+            Q_snprintf(vpath, sizeof(vpath), "ui/theme_%s.png", slot);
+            void *vfs_buf = NULL;
+            int vfs_len = FS_LoadFile(vpath, &vfs_buf);
+            if (vfs_buf && vfs_len >= 24) {
+                Host_DecodePngPremulRGBA((const uint8_t *)vfs_buf, (size_t)vfs_len, &rgba, &w, &h);
+            }
+            if (vfs_buf) FS_FreeFile(vfs_buf);
+        }
+
+        if (!rgba) {
+            const uint8_t *png_data = NULL;
+            size_t png_size = 0;
+            if (RmlThemes_Find(family, slot, &png_data, &png_size)) {
+                Host_DecodePngPremulRGBA(png_data, png_size, &rgba, &w, &h);
+            }
+        }
+        if (!rgba) return 0;
+
+        char name[64];
+        Q_snprintf(name, sizeof(name), "**rml_theme_%u**", ++g_tex_seq);
+        qhandle_t handle = R_RegisterRawImage(
+            name, w, h, rgba, IT_PIC,
+            (imageflags_t)(IF_PERMANENT | IF_NOSCRAP | IF_NO_COLOR_ADJUST | IF_EXACT | IF_LINEAR));
+        Z_Free(rgba);
+        if (!handle) return 0;
+        Host_TrackOwnedTexture(handle);
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
+        return (uint32_t)handle;
+#else
+        return 0;
+#endif
+    }
 
     /* High-craft per-profile Hero Game Logo ("logo://profile") — checks VFS
      * ui/logo.png override first, then decodes embedded profile PNG via libpng. */

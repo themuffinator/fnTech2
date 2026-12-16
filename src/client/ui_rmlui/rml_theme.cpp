@@ -308,7 +308,8 @@ ResolvedThemeTokens ResolveThemeTokens(const std::string &profile_key,
 }
 
 std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
-                                const std::string &override_rcss)
+                                const std::string &override_rcss,
+                                bool enable_textures)
 {
     const ThemeRgb kDeep{ 7, 9, 13 };
     const ThemeRgb backdrop_rgb = MixRgb(kDeep, t.bg_bot, 0.72f);
@@ -335,10 +336,19 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
 
     char num[64];
     std::string css;
-    css.reserve(4096 + override_rcss.size());
+    css.reserve(5600 + override_rcss.size());
 
     css += "/* Synthesized fnTech2 theme tokens: profile=" + t.resolved_key +
            " family=" + t.family_key + " */\n";
+    if (enable_textures) {
+        const std::string fam = t.family_key.empty() ? std::string("engine") : t.family_key;
+        css += "@spritesheet theme-chrome {\n"
+               "    src: \"themetex://" + fam + "/plate\";\n"
+               "    resolution: 2x;\n"
+               "    plate-outer: 0px 0px 256px 256px;\n"
+               "    plate-inner: 42px 42px 172px 172px;\n"
+               "}\n\n";
+    }
     css += "body {\n";
     css += "    --ui-backdrop: " + FormatRgba(backdrop_rgb, 210) + ";\n";
     css += "    --ui-backdrop-opaque: " + FormatHex(backdrop_rgb) + ";\n";
@@ -346,6 +356,10 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "    --ui-scrim-fade: " + FormatRgba(backdrop_rgb, 62) + ";\n";
     css += "    --ui-scrim-top: " + FormatRgba(scrim_top_rgb, 204) + ";\n";
     css += "    --ui-scrim-bot: " + FormatRgba(backdrop_rgb, 224) + ";\n";
+    css += "    --ui-scrim-tex-top: " + FormatRgba(scrim_top_rgb, 114) + ";\n";
+    css += "    --ui-scrim-tex-bot: " + FormatRgba(backdrop_rgb, 152) + ";\n";
+    css += "    --ui-con-tint-top: " + FormatRgba(backdrop_rgb, 78) + ";\n";
+    css += "    --ui-con-tint-bot: " + FormatRgba(backdrop_rgb, 122) + ";\n";
     css += "    --ui-surface: " + FormatRgba(t.surface, 222) + ";\n";
     css += "    --ui-surface-glass: " + FormatRgba(t.surface, 192) + ";\n";
     css += "    --ui-surface-elevated: " + FormatRgba(surface_elev, 216) + ";\n";
@@ -402,6 +416,65 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "    --ui-title-tracking: " + std::string(num) + ";\n";
     css += "}\n";
 
+    if (enable_textures) {
+        const std::string fam = t.family_key.empty() ? std::string("engine") : t.family_key;
+        css += "\n/* Bespoke forged-metal / console bulkhead chrome for family=" + fam + " */\n"
+               ".backdrop-scrim {\n"
+               "    decorator: vertical-gradient(var(--ui-scrim-tex-top) var(--ui-scrim-tex-bot)),\n"
+               "               image(\"themetex://" + fam + "/conback\" cover);\n"
+               "    image-color: rgba(255, 255, 255, 226);\n"
+               "}\n"
+               ".backdrop-scrim.title-backdrop {\n"
+               "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-scrim-fade));\n"
+               "}\n"
+               ".backdrop-scrim.player-backdrop {\n"
+               "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));\n"
+               "}\n"
+               ".card, .card-hero, .title-plinth, .levelshot-card {\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 14dp 14dp 14dp 14dp);\n"
+               "    image-color: rgba(244, 244, 244, 238);\n"
+               "    border-left: 0dp transparent;\n"
+               "    padding: 16dp 20dp;\n"
+               "}\n"
+               ".card-compact {\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 11dp 11dp 11dp 11dp);\n"
+               "    padding: 13dp 16dp;\n"
+               "}\n"
+               ".card-hero, .title-plinth {\n"
+               "    image-color: rgba(255, 255, 255, 242);\n"
+               "}\n"
+               ".modal-box {\n"
+               "    background-color: transparent;\n"
+               "    border: 0dp transparent;\n"
+               "    padding: 24dp 26dp;\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 16dp 16dp 16dp 16dp);\n"
+               "    image-color: #ffffff;\n"
+               "}\n"
+               ".con-bg {\n"
+               "    background-color: transparent;\n"
+               "    decorator: vertical-gradient(var(--ui-con-tint-top) var(--ui-con-tint-bot)),\n"
+               "               image(\"themetex://" + fam + "/conback\" cover);\n"
+               "    image-color: #ffffff;\n"
+               "}\n"
+               ".con-titlebar {\n"
+               "    background-color: rgba(0, 0, 0, 108);\n"
+               "    border-bottom: 1dp var(--ui-border);\n"
+               "}\n"
+               ".con-comp-card {\n"
+               "    background-color: transparent;\n"
+               "    border: 0dp transparent;\n"
+               "    padding: 6dp;\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 12dp 12dp 12dp 12dp);\n"
+               "    image-color: #ffffff;\n"
+               "}\n"
+               ".osk-panel {\n"
+               "    background-color: transparent;\n"
+               "    border: 0dp transparent;\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 12dp 12dp 12dp 12dp);\n"
+               "    image-color: #ffffff;\n"
+               "}\n";
+    }
+
     if (!override_rcss.empty()) {
         css += "\n/* Sandboxed user/mod ui/theme_override.rcss */\n";
         css += override_rcss;
@@ -416,8 +489,13 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-scrim-fade: " + FormatHex(backdrop_rgb) + ";\n"
            "        --ui-scrim-top: " + FormatHex(scrim_top_rgb) + ";\n"
            "        --ui-scrim-bot: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-scrim-tex-top: " + FormatRgba(scrim_top_rgb, 145) + ";\n"
+           "        --ui-scrim-tex-bot: " + FormatRgba(backdrop_rgb, 185) + ";\n"
            "        --ui-surface-glass: " + FormatHex(t.surface) + ";\n"
            "        --ui-surface-con: " + FormatHex(surface_con) + ";\n"
+           "    }\n"
+           "    .backdrop-scrim, .card, .card-hero, .title-plinth, .levelshot-card {\n"
+           "        image-color: #ffffff;\n"
            "    }\n"
            "}\n";
 
@@ -429,6 +507,10 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-scrim-fade: #000000;\n"
            "        --ui-scrim-top: #000000;\n"
            "        --ui-scrim-bot: #000000;\n"
+           "        --ui-scrim-tex-top: #000000;\n"
+           "        --ui-scrim-tex-bot: #000000;\n"
+           "        --ui-con-tint-top: #000000;\n"
+           "        --ui-con-tint-bot: #000000;\n"
            "        --ui-surface: #0b0b0b;\n"
            "        --ui-surface-glass: #0b0b0b;\n"
            "        --ui-surface-elevated: #141414;\n"
@@ -464,6 +546,15 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-text-bright: #ffffff;\n"
            "        --ui-text-muted: #e5e7eb;\n"
            "        --ui-border-w: 2dp;\n"
+           "    }\n"
+           "    .backdrop-scrim, .backdrop-scrim.title-backdrop, .backdrop-scrim.player-backdrop, .con-bg {\n"
+           "        decorator: none;\n"
+           "        background-color: #000000;\n"
+           "    }\n"
+           "    .card, .card-hero, .title-plinth, .levelshot-card, .modal-box, .con-comp-card, .osk-panel {\n"
+           "        decorator: none;\n"
+           "        background-color: #0b0b0b;\n"
+           "        border: 2dp #ffffff;\n"
            "    }\n"
            "}\n";
 

@@ -1391,12 +1391,24 @@ scrollbarvertical sliderarrowinc {
     height: 360dp;
     display: flex;
     flex-direction: column;
-    background-color: var(--ui-surface-con);
+    background-color: transparent;
     border-bottom: 1dp var(--ui-border);
     overflow: visible;
 }
 
+.con-bg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+    background-color: var(--ui-surface-con);
+}
+
 .con-titlebar {
+    position: relative;
+    z-index: 1;
     height: 28dp;
     display: flex;
     flex-direction: row;
@@ -1461,6 +1473,8 @@ scrollbarvertical sliderarrowinc {
 }
 
 .con-log-area {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-height: 16dp;
     display: flex;
@@ -1558,6 +1572,7 @@ scrollbarvertical sliderarrowinc {
 
 .con-status-bar {
     position: relative;
+    z-index: 1;
     height: 20dp;
     margin: 0dp 14dp 4dp 14dp;
     border-radius: 3dp;
@@ -1587,6 +1602,8 @@ scrollbarvertical sliderarrowinc {
 }
 
 .con-edit-bar {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -1697,6 +1714,8 @@ scrollbarvertical sliderarrowinc {
 }
 
 .con-foot-rail {
+    position: relative;
+    z-index: 1;
     height: 3dp;
     background-color: var(--ui-accent);
     flex-shrink: 0;

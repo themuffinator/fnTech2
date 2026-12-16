@@ -493,7 +493,8 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
         if (host.load_vfs_file) {
             host.load_vfs_file("ui/theme_override.rcss", override_rcss);
         }
-        std::string synthesized = SynthesizeThemeRcss(active_theme, override_rcss);
+        std::string synthesized = SynthesizeThemeRcss(
+            active_theme, override_rcss, host.load_texture != nullptr);
         if (file_iface) {
             file_iface->SetThemeRcss(std::move(synthesized));
         }
