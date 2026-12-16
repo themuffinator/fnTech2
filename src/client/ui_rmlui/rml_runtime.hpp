@@ -64,6 +64,19 @@ struct MapItem {
     std::string levelshot;
 };
 
+struct EpisodeItem {
+    std::string id;
+    std::string name;
+    std::string command;
+    bool needs_skill = true;
+};
+
+struct DemoStatus {
+    bool recording = false;
+    bool playing = false;
+    bool paused = false;
+};
+
 struct ServerItem {
     std::string name;
     std::string map;
@@ -240,6 +253,7 @@ struct HostCallbacks {
     std::function<std::string()> get_renderer_name;
     std::function<std::string()> get_version_string;
     std::function<std::string()> get_active_game_dir;
+    std::function<std::string()> get_base_game_dir;
     std::function<bool()> is_in_game;
     std::function<bool()> vulkan_compiled;
     std::function<std::string()> get_clipboard;
@@ -273,6 +287,13 @@ struct HostCallbacks {
 
     /* Data providers */
     std::function<std::vector<MapItem>()> fetch_maps;
+    std::function<std::vector<EpisodeItem>()> fetch_episodes;
+    std::function<DemoStatus()> get_demo_status;
+    std::function<void(const std::string &cmd, std::string &primary, std::string &secondary)> get_key_bindings;
+    std::function<void(int engine_key, const std::string &cmd)> bind_key_num;
+    std::function<void(const std::string &cmd)> unbind_cmd;
+    std::function<std::string(int engine_key)> keynum_to_name;
+    std::function<void()> reset_default_binds;
     std::function<std::vector<SaveItem>()> fetch_saves;
     std::function<std::vector<DemoItem>()> fetch_demos;
     std::function<std::vector<ModItem>()> fetch_mods;
@@ -350,6 +371,8 @@ public:
     void OnMouseWheel(float delta_y);
     bool OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamepad);
     void OnCharEvent(uint32_t codepoint);
+    bool IsKeyBindCapturing() const;
+    bool OnKeyBindCapture(int engine_key, bool down);
 
     /* Server browser live updates */
     void ClearServers();
@@ -358,6 +381,9 @@ public:
     void SetDemosForTest(std::vector<DemoItem> demos);
     void SetSettingsFilter(const std::string &filter);
     void SetSettingsTab(int tab);
+    void SetSettingsSubcatForTest(int tab, const std::string &subcat);
+    void StartKeyBindCaptureForTest(const std::string &cmd, const std::string &label);
+    std::string KeyBindPrimaryForTest(const std::string &cmd) const;
     void ScrollList(const std::string &which, int delta);
     void MarkDirty();
     void RefreshDisplays();

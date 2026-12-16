@@ -169,7 +169,7 @@ void RmlRuntime::Impl::UpdatePromptGlyphs()
     } else {
         SetBound(prompt_select, std::string("Enter"), "prompt_select");
         SetBound(prompt_back, std::string("Esc"), "prompt_back");
-        SetBound(prompt_tabs, std::string("1-8"), "prompt_tabs");
+        SetBound(prompt_tabs, std::string("1-9"), "prompt_tabs");
         SetBound(prompt_device, std::string("Keyboard / Mouse"), "prompt_device");
     }
     UpdateShellPromptForScreen();
@@ -177,6 +177,7 @@ void RmlRuntime::Impl::UpdatePromptGlyphs()
 
 void RmlRuntime::Impl::UpdateShellPromptForScreen()
 {
+    const bool title_bd = (active_screen == "title");
     const bool player_bd = (active_screen == "player" && cap_player_model_3d);
     const bool tabs_vis = (active_screen == "settings");
     const bool con_vis = (active_screen == "title");
@@ -223,6 +224,11 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     if (it == shell_slots.end()) return;
     ShellDomSlots &sh = it->second;
     bool changed = false;
+    if (sh.backdrop && sh.title_backdrop != title_bd) {
+        sh.title_backdrop = title_bd;
+        sh.backdrop->SetClass("title-backdrop", title_bd);
+        changed = true;
+    }
     if (sh.backdrop && sh.player_backdrop != player_bd) {
         sh.player_backdrop = player_bd;
         sh.backdrop->SetClass("player-backdrop", player_bd);
@@ -381,6 +387,8 @@ void RmlRuntime::Impl::RefreshCoreState()
     }
     if (host.get_version_string) SetBound(version_str, host.get_version_string(), "version_str");
     if (host.get_active_game_dir) SetBound(active_game_dir, host.get_active_game_dir(), "active_game_dir");
+    if (host.get_base_game_dir) SetBound(base_game_dir, host.get_base_game_dir(), "base_game_dir");
+    SetBound(is_mod_active, !active_game_dir.empty() && !base_game_dir.empty() && !EqualsIcase(active_game_dir, base_game_dir), "is_mod_active");
 
     char res_buf[64];
     std::snprintf(res_buf, sizeof(res_buf), "%dx%d", width, height);
@@ -586,6 +594,8 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("version_str", &version_str);
     ctor.Bind("resolution_label", &resolution_label);
     ctor.Bind("active_game_dir", &active_game_dir);
+    ctor.Bind("base_game_dir", &base_game_dir);
+    ctor.Bind("is_mod_active", &is_mod_active);
     ctor.Bind("preset_key", &preset_key);
     ctor.Bind("preset_badge", &preset_badge);
     ctor.Bind("hud_mode_label", &hud_mode_label);
@@ -641,6 +651,15 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("settings_has_paging", &settings_has_paging);
     ctor.Bind("settings_window_label", &settings_window_label);
     ctor.Bind("visible_settings", &visible_settings);
+    ctor.Bind("subcat_1", &tab_subcats[1]);
+    ctor.Bind("subcat_2", &tab_subcats[2]);
+    ctor.Bind("subcat_3", &tab_subcats[3]);
+    ctor.Bind("subcat_4", &tab_subcats[4]);
+    ctor.Bind("subcat_5", &tab_subcats[5]);
+    ctor.Bind("gp_tester_open", &gp_tester_open);
+    ctor.Bind("keybind_cat", &keybind_cat);
+    ctor.Bind("bind_capture_active", &bind_capture_active);
+    ctor.Bind("bind_capture_label", &bind_capture_label);
     ctor.Bind("now_playing_label", &now_playing_label);
     ctor.Bind("now_playing_paused", &now_playing_paused);
     ctor.Bind("gp_status_title", &gp_status_title);
@@ -714,6 +733,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("selected_map_types", &selected_map_types);
     ctor.Bind("selected_map_levelshot", &selected_map_levelshot);
     ctor.Bind("selected_map_has_levelshot", &selected_map_has_levelshot);
+    ctor.Bind("episodes_count", &episodes_count);
 
     ctor.Bind("mp_tab", &mp_tab);
     ctor.Bind("gametype_count", &gametype_count);
@@ -729,12 +749,30 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("host_map_types", &host_map_types);
     ctor.Bind("host_map_levelshot", &host_map_levelshot);
     ctor.Bind("host_map_has_levelshot", &host_map_has_levelshot);
+    ctor.Bind("host_hostname", &host_hostname);
     ctor.Bind("host_rules_label", &host_rules_label);
     ctor.Bind("host_maxclients", &host_maxclients);
+    ctor.Bind("host_fraglimit_label", &host_fraglimit_label);
+    ctor.Bind("host_timelimit_label", &host_timelimit_label);
+    ctor.Bind("host_dmflags", &host_dmflags);
+    ctor.Bind("dmf_falling", &dmf_falling);
+    ctor.Bind("dmf_weapstay", &dmf_weapstay);
+    ctor.Bind("dmf_instant", &dmf_instant);
+    ctor.Bind("dmf_powerups", &dmf_powerups);
+    ctor.Bind("dmf_health", &dmf_health);
+    ctor.Bind("dmf_armor", &dmf_armor);
+    ctor.Bind("dmf_farthest", &dmf_farthest);
+    ctor.Bind("dmf_samemap", &dmf_samemap);
+    ctor.Bind("dmf_forcerespawn", &dmf_forcerespawn);
+    ctor.Bind("dmf_infammo", &dmf_infammo);
+    ctor.Bind("dmf_fixedfov", &dmf_fixedfov);
+    ctor.Bind("dmf_quaddrop", &dmf_quaddrop);
     ctor.Bind("host_bots", &host_bots);
     ctor.Bind("host_bot_skill", &host_bot_skill);
     ctor.Bind("host_bot_skill_label", &host_bot_skill_label);
     ctor.Bind("host_bot_autofill_label", &host_bot_autofill_label);
+    ctor.Bind("fav_new_addr", &fav_new_addr);
+    ctor.Bind("favs_count", &favs_count);
 
     ctor.Bind("vis_saves", &vis_saves);
     ctor.Bind("save_modal_open", &save_modal_open);
@@ -747,6 +785,10 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("demos_total_label", &demos_total_label);
     ctor.Bind("demos_window_label", &demos_window_label);
     ctor.Bind("demos_visible_count", &demos_visible_count);
+    ctor.Bind("demo_recording", &demo_recording);
+    ctor.Bind("demo_playing", &demo_playing);
+    ctor.Bind("demo_paused", &demo_paused);
+    ctor.Bind("demo_record_name", &demo_record_name);
 
     ctor.Bind("vis_mods", &vis_mods);
     ctor.Bind("mods_visible_count", &mods_visible_count);
@@ -754,8 +796,11 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("player_name", &player_name);
     ctor.Bind("player_model", &player_model);
     ctor.Bind("player_skin", &player_skin);
+    ctor.Bind("player_gender", &player_gender);
+    ctor.Bind("player_vwep_label", &player_vwep_label);
     ctor.Bind("player_hand_label", &player_hand_label);
     ctor.Bind("player_rail_color", &player_rail_color);
+    ctor.Bind("player_rail_spiral_color", &player_rail_spiral_color);
     ctor.Bind("player_q1_shirt_label", &player_q1_shirt_label);
     ctor.Bind("player_q1_pants_label", &player_q1_pants_label);
     ctor.Bind("player_q1_shirt_hex", &player_q1_shirt_hex);
@@ -790,15 +835,124 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.BindEventCallback("apply_preset", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) ApplyPreset(args[0].Get<Rml::String>());
     });
+    ctor.BindEventCallback("step_preset", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        int dir = args.empty() ? 1 : args[0].Get<int>();
+        experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
+        int idx = (pid >= 0 && pid < PRESET_COUNT) ? static_cast<int>(pid) : static_cast<int>(PRESET_BALANCED);
+        idx = (idx + dir + PRESET_COUNT) % PRESET_COUNT;
+        const preset_desc_t *desc = Presets_GetDesc(static_cast<experience_preset_t>(idx));
+        if (desc && desc->key) ApplyPreset(desc->key);
+    });
     ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
-            settings_tab = std::clamp(args[0].Get<int>(), 0, 7);
+            SetBound(bind_capture_active, false, "bind_capture_active");
+            settings_tab = std::clamp(args[0].Get<int>(), 0, static_cast<int>(kSettingsTotalTabs) - 1);
             if (settings_tab == 1) RefreshDisplayList();
             if (settings_tab == 3) RefreshAudioStatus();
             if (settings_tab == 4) RefreshGamepadStatus(true);
             if (settings_tab == 7) RefreshStorageInfo();
+            if (settings_tab == 8) RebuildKeyBinds();
             RebuildSettingsRows();
             dirty_layout = true;
+        }
+    });
+    ctor.BindEventCallback("set_subcat", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.size() < 2) return;
+        int tab = std::clamp(args[0].Get<int>(), 1, 5);
+        std::string cat = args[1].Get<Rml::String>();
+        char vname[16];
+        std::snprintf(vname, sizeof(vname), "subcat_%d", tab);
+        SetBound(tab_subcats[tab], cat, vname);
+        tab_offsets[tab] = 0;
+        if (tab == 4) {
+            if (cat == "gamepad" || cat == "gyro") {
+                SetBound(gp_tester_open, true, "gp_tester_open");
+                RefreshGamepadStatus(true);
+            } else if (cat == "mouse") {
+                SetBound(gp_tester_open, false, "gp_tester_open");
+            }
+        }
+        RebuildSettingsGroup(tab, true);
+        dirty_layout = true;
+    });
+    ctor.BindEventCallback("set_keybind_cat", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        SetBound(bind_capture_active, false, "bind_capture_active");
+        SetBound(keybind_cat, args[0].Get<Rml::String>(), "keybind_cat");
+        keybind_offset = 0;
+        RebuildKeyBinds();
+        dirty_layout = true;
+    });
+    ctor.BindEventCallback("start_keybind_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        size_t idx = static_cast<size_t>(keybind_offset) + static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx >= keybind_rows.size()) return;
+        bind_capture_cmd = keybind_rows[idx].cmd;
+        SetBound(bind_capture_label, keybind_rows[idx].label, "bind_capture_label");
+        SetBound(bind_capture_active, true, "bind_capture_active");
+        SyncKeyBindSlots();
+        dirty_layout = true;
+    });
+    ctor.BindEventCallback("clear_keybind_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        size_t idx = static_cast<size_t>(keybind_offset) + static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx >= keybind_rows.size()) return;
+        SetBound(bind_capture_active, false, "bind_capture_active");
+        if (host.unbind_cmd) host.unbind_cmd(keybind_rows[idx].cmd);
+        SetBound(status_notice, "Cleared bindings for " + keybind_rows[idx].label + ".", "status_notice");
+        RebuildKeyBinds();
+        dirty_layout = true;
+    });
+    ctor.BindEventCallback("launch_episode_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !host.exec_cmd) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx >= episodes.size()) return;
+        std::string cmd;
+        if (cap_player_class_h2) {
+            cmd += "set cl_playerclass " + std::to_string(std::clamp(player_h2_class_id, 1, 6)) + "; ";
+        }
+        cmd += "skill " + std::to_string(std::clamp(skill_level, 0, 3)) + "; deathmatch 0; coop 0; ";
+        cmd += episodes[idx].command + "\n";
+        host.exec_cmd(cmd.c_str());
+        if (host.on_close_menu) host.on_close_menu();
+    });
+    ctor.BindEventCallback("toggle_dmflag", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        int bit = std::clamp(args[0].Get<int>(), 0, 30);
+        int next = host_dmflags ^ (1 << bit);
+        SyncDmFlagsFromInt(next);
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%d", next);
+        SetCvar("dmflags", buf);
+        SetBound(status_notice, "Updated dmflags = " + std::string(buf), "status_notice");
+    });
+    ctor.BindEventCallback("connect_fav_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !host.exec_cmd) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx >= fav_entries.size()) return;
+        std::string safe = SanitizeCmdArg(fav_entries[idx].second);
+        if (!safe.empty()) {
+            std::string cmd = "connect \"" + safe + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            if (host.on_close_menu) host.on_close_menu();
+        }
+    });
+    ctor.BindEventCallback("remove_fav_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx >= fav_entries.size()) return;
+        char cvar_name[16];
+        std::snprintf(cvar_name, sizeof(cvar_name), "adr%d", fav_entries[idx].first);
+        SetCvar(cvar_name, "");
+        SetBound(status_notice, std::string("Removed favorite server."), "status_notice");
+        RefreshFavorites();
+    });
+    ctor.BindEventCallback("set_demo_speed", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        std::string sp = SanitizeCmdArg(args[0].Get<Rml::String>());
+        if (!sp.empty()) {
+            SetCvar("timescale", sp.c_str());
+            SetBound(status_notice, "Demo speed: " + sp + "x", "status_notice");
         }
     });
     ctor.BindEventCallback("open_storage_folder", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -919,14 +1073,18 @@ void RmlRuntime::Impl::RegisterDataModel()
             int s = std::clamp(args[0].Get<int>(), 0, skill_count - 1);
             SetBound(skill_level, s, "skill_level");
             RefreshSkillLabels();
-            char buf[8];
+            char buf[16];
             std::snprintf(buf, sizeof(buf), "%d", s);
             SetCvar("skill", buf);
             UpdateShellPromptForScreen();
         }
     });
     ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-        if (!args.empty()) SetBound(mp_tab, args[0].Get<int>(), "mp_tab");
+        if (!args.empty()) {
+            int t = std::clamp(args[0].Get<int>(), 0, 2);
+            SetBound(mp_tab, t, "mp_tab");
+            if (t == 2) RefreshFavorites();
+        }
     });
     ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.size() < 2) return;
@@ -940,8 +1098,29 @@ void RmlRuntime::Impl::RegisterDataModel()
             const char *lbl = (ui_spec && ui_spec->gametype_labels[host_rules])
                               ? ui_spec->gametype_labels[host_rules] : "Deathmatch";
             SetBound(host_rules_label, std::string(lbl), "host_rules_label");
+        } else if (field == "map" && !all_maps.empty()) {
+            int cur_idx = 0;
+            for (size_t i = 0; i < all_maps.size(); ++i) {
+                if (EqualsIcase(all_maps[i].bsp, host_map)) {
+                    cur_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            int next = (cur_idx + delta) % static_cast<int>(all_maps.size());
+            if (next < 0) next += static_cast<int>(all_maps.size());
+            SetBound(host_map, all_maps[static_cast<size_t>(next)].bsp, "host_map");
+            prev_host_map = host_map;
+            UpdateMapPreviewByBsp(host_map, true);
         } else if (field == "maxclients") {
             SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
+        } else if (field == "fraglimit") {
+            host_fraglimit = std::clamp(host_fraglimit + delta, 0, 200);
+            SetBound(host_fraglimit_label, host_fraglimit <= 0 ? std::string("Unlimited") : std::to_string(host_fraglimit), "host_fraglimit_label");
+            SetCvar("fraglimit", std::to_string(host_fraglimit).c_str());
+        } else if (field == "timelimit") {
+            host_timelimit = std::clamp(host_timelimit + delta, 0, 120);
+            SetBound(host_timelimit_label, host_timelimit <= 0 ? std::string("Unlimited") : (std::to_string(host_timelimit) + " min"), "host_timelimit_label");
+            SetCvar("timelimit", std::to_string(host_timelimit).c_str());
         } else if (field == "bots") {
             SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
         } else if (field == "bot_skill") {
@@ -966,6 +1145,11 @@ void RmlRuntime::Impl::RegisterDataModel()
         if (which == "maps") { maps_list.offset += delta; RebuildMapsWindow(); }
         else if (which == "servers") { servers_list.offset += delta; RebuildServersWindow(); }
         else if (which == "demos") { demos_list.offset += delta; RebuildDemosWindow(); }
+        else if (which == "keybinds") {
+            keybind_offset += delta;
+            SyncKeyBindSlots();
+            dirty_layout = true;
+        }
         else if (which == "settings") {
             int group = !settings_filter.empty() ? 0 : settings_tab;
             if (group >= 0 && group < static_cast<int>(kSettingsTabGroups)) {
@@ -995,25 +1179,35 @@ void RmlRuntime::Impl::WarmupFontAtlas()
         ".s12 { font-size: 12dp; }"
         ".s12b { font-size: 12dp; font-weight: bold; }"
         ".s13 { font-size: 13dp; }"
+        ".s135b { font-size: 13.5dp; font-weight: bold; }"
         ".s14 { font-size: 14dp; }"
         ".s14b { font-size: 14dp; font-weight: bold; }"
         ".s15 { font-size: 15dp; }"
         ".s16b { font-size: 16dp; font-weight: bold; }"
+        ".s17b { font-size: 17dp; font-weight: bold; }"
+        ".s19b { font-size: 19dp; font-weight: bold; }"
         ".s22b { font-size: 22dp; font-weight: bold; }"
         ".s24b { font-size: 24dp; font-weight: bold; }"
+        ".s25b { font-size: 25dp; font-weight: bold; }"
+        ".s30b { font-size: 30dp; font-weight: bold; }"
         "</style></head><body>"
-        "<div class=\"s10b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s115\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s14\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s14b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s15\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s16b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;</div>"
-        "<div class=\"s22b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;</div>"
-        "<div class=\"s24b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;</div>"
+        "<div class=\"s10b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s115\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s13\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s135b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s14\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s14b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s15\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s16b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s17b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s19b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s22b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s24b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s25b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
+        "<div class=\"s30b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "</body></rml>";
     if (Rml::ElementDocument *wdoc = context->LoadDocumentFromMemory(kWarmupRml, "ui/_warmup.rml")) {
         wdoc->Show();
@@ -1311,8 +1505,12 @@ void RmlRuntime::Tick(double now_sec)
         impl_->prev_host_map = impl_->host_map;
         impl_->UpdateMapPreviewByBsp(impl_->host_map, true);
     }
+    if (impl_->host_hostname != impl_->prev_host_hostname) {
+        impl_->prev_host_hostname = impl_->host_hostname;
+        impl_->SetCvar("hostname", impl_->host_hostname.c_str());
+    }
 
-    if (impl_->active_screen == "settings" && impl_->settings_tab == 4 &&
+    if (impl_->active_screen == "settings" && impl_->settings_tab == 4 && impl_->gp_tester_open &&
         (now_sec - impl_->last_gp_poll_sec >= 0.05 || now_sec < impl_->last_gp_poll_sec)) {
         impl_->last_gp_poll_sec = now_sec;
         impl_->RefreshGamepadStatus(false);
@@ -1497,6 +1695,13 @@ void RmlRuntime::OnMouseWheel(float delta_y)
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
     if (delta_y != 0.0f) {
         const int step = (delta_y > 0.0f) ? 3 : -3;
+        if (impl_->active_screen == "settings" && impl_->settings_tab == 8 &&
+            impl_->settings_filter.empty() && impl_->keybind_rows.size() > kMaxKeyBindSlots) {
+            impl_->keybind_offset += step;
+            impl_->SyncKeyBindSlots();
+            impl_->dirty_layout = true;
+            return;
+        }
         if (impl_->active_screen == "settings" &&
             (impl_->settings_tab > 0 || !impl_->settings_filter.empty())) {
             int group = !impl_->settings_filter.empty() ? 0 : impl_->settings_tab;
@@ -1553,23 +1758,32 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
         Rml::Element *foc = impl_->context->GetFocusElement();
         bool in_text_input = (foc && foc->GetTagName() == "input");
         if (!in_text_input) {
-            if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_8) {
-                impl_->settings_tab = rml_key - Rml::Input::KI_1;
+            static const int kTabOrder[kSettingsTotalTabs] = { 0, 1, 2, 3, 4, 8, 5, 6, 7 };
+            if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_9) {
+                impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
+                impl_->settings_tab = kTabOrder[rml_key - Rml::Input::KI_1];
                 if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
                 if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
                 if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
                 if (impl_->settings_tab == 7) impl_->RefreshStorageInfo();
+                if (impl_->settings_tab == 8) impl_->RebuildKeyBinds();
                 impl_->RebuildSettingsRows();
                 impl_->dirty_layout = true;
                 return true;
             }
             if (rml_key == Rml::Input::KI_PRIOR || rml_key == Rml::Input::KI_NEXT) {
+                int cur_pos = 0;
+                for (int i = 0; i < static_cast<int>(kSettingsTotalTabs); ++i) {
+                    if (kTabOrder[i] == impl_->settings_tab) { cur_pos = i; break; }
+                }
                 int delta = (rml_key == Rml::Input::KI_NEXT) ? 1 : -1;
-                impl_->settings_tab = (impl_->settings_tab + delta + 8) % 8;
+                impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
+                impl_->settings_tab = kTabOrder[(cur_pos + delta + static_cast<int>(kSettingsTotalTabs)) % static_cast<int>(kSettingsTotalTabs)];
                 if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
                 if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
                 if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
                 if (impl_->settings_tab == 7) impl_->RefreshStorageInfo();
+                if (impl_->settings_tab == 8) impl_->RebuildKeyBinds();
                 impl_->RebuildSettingsRows();
                 impl_->dirty_layout = true;
                 return true;
@@ -1595,9 +1809,56 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
 void RmlRuntime::OnCharEvent(uint32_t codepoint)
 {
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (impl_->bind_capture_active) return;
     if (codepoint < 32) return;
     impl_->context->ProcessTextInput(static_cast<Rml::Character>(codepoint));
     impl_->dirty_layout = true;
+}
+
+bool RmlRuntime::IsKeyBindCapturing() const
+{
+    return impl_->initialized && impl_->menu_open && impl_->bind_capture_active;
+}
+
+bool RmlRuntime::OnKeyBindCapture(int engine_key, bool down)
+{
+    if (!impl_->initialized || !impl_->menu_open || !impl_->bind_capture_active)
+        return false;
+    if (!down)
+        return true; /* Consume release of button that triggered capture */
+
+    impl_->last_activity_sec = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+
+    /* Escape (27) or Pad Start (306) cancels capture cleanly */
+    if (engine_key == 27 || engine_key == 306) {
+        impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
+        impl_->SetBound(impl_->status_notice, std::string("Key bind cancelled."), "status_notice");
+        impl_->SyncKeyBindSlots();
+        impl_->dirty_layout = true;
+        return true;
+    }
+
+    /* Backspace (8) or Delete (127) clears all bindings for this command */
+    if (engine_key == 8 || engine_key == 127) {
+        if (impl_->host.unbind_cmd && !impl_->bind_capture_cmd.empty()) {
+            impl_->host.unbind_cmd(impl_->bind_capture_cmd);
+        }
+        impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
+        impl_->SetBound(impl_->status_notice, "Cleared bindings for " + impl_->bind_capture_label + ".", "status_notice");
+        impl_->RebuildKeyBinds();
+        impl_->dirty_layout = true;
+        return true;
+    }
+
+    if (engine_key > 0 && impl_->host.bind_key_num && !impl_->bind_capture_cmd.empty()) {
+        impl_->host.bind_key_num(engine_key, impl_->bind_capture_cmd);
+        std::string kname = impl_->host.keynum_to_name ? impl_->host.keynum_to_name(engine_key) : std::to_string(engine_key);
+        impl_->SetBound(impl_->status_notice, "Bound " + impl_->bind_capture_label + " to " + kname + ".", "status_notice");
+    }
+    impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
+    impl_->RebuildKeyBinds();
+    impl_->dirty_layout = true;
+    return true;
 }
 
 void RmlRuntime::ClearServers()
@@ -1650,9 +1911,10 @@ void RmlRuntime::SetSettingsFilter(const std::string &filter)
 
 void RmlRuntime::SetSettingsTab(int tab)
 {
-    int clamped = std::clamp(tab, 0, 7);
+    int clamped = std::clamp(tab, 0, static_cast<int>(kSettingsTotalTabs) - 1);
     if (impl_->settings_tab == clamped && impl_->settings_filter.empty())
         return;
+    impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
     impl_->settings_tab = clamped;
     impl_->SyncSettingsTabVisibility();
     if (clamped == 1) {
@@ -1662,10 +1924,40 @@ void RmlRuntime::SetSettingsTab(int tab)
     if (clamped == 3 && !impl_->tab_populated[3]) impl_->RefreshAudioStatus();
     if (clamped == 4 && !impl_->tab_populated[4]) impl_->RefreshGamepadStatus(true);
     if (clamped == 7 && impl_->storage_rows.empty()) impl_->RefreshStorageInfo();
+    if (clamped == 8) impl_->RebuildKeyBinds();
     if (clamped >= 2 && clamped <= 6 && !impl_->tab_populated[clamped]) {
         impl_->RebuildSettingsGroup(clamped, false);
     }
     impl_->dirty_layout = true;
+}
+
+void RmlRuntime::SetSettingsSubcatForTest(int tab, const std::string &subcat)
+{
+    if (!impl_->initialized || tab < 1 || tab > 5) return;
+    char vname[16];
+    std::snprintf(vname, sizeof(vname), "subcat_%d", tab);
+    impl_->SetBound(impl_->tab_subcats[tab], subcat, vname);
+    impl_->tab_offsets[tab] = 0;
+    impl_->RebuildSettingsGroup(tab, true);
+    impl_->dirty_layout = true;
+}
+
+void RmlRuntime::StartKeyBindCaptureForTest(const std::string &cmd, const std::string &label)
+{
+    if (!impl_->initialized) return;
+    impl_->bind_capture_cmd = cmd;
+    impl_->SetBound(impl_->bind_capture_label, label, "bind_capture_label");
+    impl_->SetBound(impl_->bind_capture_active, true, "bind_capture_active");
+    impl_->SyncKeyBindSlots();
+    impl_->dirty_layout = true;
+}
+
+std::string RmlRuntime::KeyBindPrimaryForTest(const std::string &cmd) const
+{
+    if (!impl_->initialized || !impl_->host.get_key_bindings) return {};
+    std::string p, s;
+    impl_->host.get_key_bindings(cmd, p, s);
+    return p;
 }
 
 void RmlRuntime::ScrollList(const std::string &which, int delta)

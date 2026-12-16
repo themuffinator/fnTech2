@@ -234,6 +234,10 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         const char *s = h.get_active_game_dir ? h.get_active_game_dir() : nullptr;
         return s ? std::string(s) : std::string("baseq2");
     };
+    cb.get_base_game_dir = [h]() -> std::string {
+        const char *s = h.get_base_game_dir ? h.get_base_game_dir() : nullptr;
+        return s ? std::string(s) : std::string("baseq2");
+    };
     cb.is_in_game = [h]() -> bool {
         return h.is_in_game ? h.is_in_game() : false;
     };
@@ -373,6 +377,54 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
             }, &out);
         }
         return out;
+    };
+    cb.fetch_episodes = [h]() -> std::vector<EpisodeItem> {
+        std::vector<EpisodeItem> out;
+        if (h.enum_episodes) {
+            h.enum_episodes([](const char *id, const char *name,
+                               const char *command, bool needs_skill, void *ctx) {
+                auto *vec = static_cast<std::vector<EpisodeItem> *>(ctx);
+                if (name && *name && command && *command) {
+                    EpisodeItem ep;
+                    ep.id = id ? id : "";
+                    ep.name = name;
+                    ep.command = command;
+                    ep.needs_skill = needs_skill;
+                    vec->push_back(std::move(ep));
+                }
+            }, &out);
+        }
+        return out;
+    };
+    cb.get_demo_status = [h]() -> DemoStatus {
+        DemoStatus st{};
+        if (h.get_demo_status) {
+            h.get_demo_status(&st.recording, &st.playing, &st.paused);
+        }
+        return st;
+    };
+    cb.get_key_bindings = [h](const std::string &cmd, std::string &primary, std::string &secondary) {
+        primary.clear();
+        secondary.clear();
+        if (!h.get_key_bindings || cmd.empty()) return;
+        char p[64] = { 0 };
+        char s[64] = { 0 };
+        h.get_key_bindings(cmd.c_str(), p, sizeof(p), s, sizeof(s));
+        primary = p;
+        secondary = s;
+    };
+    cb.bind_key_num = [h](int engine_key, const std::string &cmd) {
+        if (h.bind_key_num && !cmd.empty()) h.bind_key_num(engine_key, cmd.c_str());
+    };
+    cb.unbind_cmd = [h](const std::string &cmd) {
+        if (h.unbind_cmd && !cmd.empty()) h.unbind_cmd(cmd.c_str());
+    };
+    cb.keynum_to_name = [h](int engine_key) -> std::string {
+        const char *n = h.keynum_to_name ? h.keynum_to_name(engine_key) : nullptr;
+        return n ? std::string(n) : std::string();
+    };
+    cb.reset_default_binds = [h]() {
+        if (h.reset_default_binds) h.reset_default_binds();
     };
     cb.fetch_saves = [h]() -> std::vector<SaveItem> {
         std::vector<SaveItem> out;
@@ -857,6 +909,10 @@ bool RmlBridge_OnEngineKey(void *handle, int engine_key, bool shift, bool ctrl, 
 {
     auto *rt = static_cast<RmlRuntime *>(handle);
     if (!rt || !rt->IsMenuOpen()) return false;
+
+    if (rt->IsKeyBindCapturing()) {
+        return rt->OnKeyBindCapture(engine_key, down);
+    }
 
     if (engine_key == EK_MOUSE1) {
         rt->OnMouseButton(0, down);

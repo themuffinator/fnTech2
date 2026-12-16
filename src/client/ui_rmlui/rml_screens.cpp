@@ -111,21 +111,6 @@ std::string CardSummaryForPreset(const preset_desc_t *desc)
     return out;
 }
 
-const char *ShortChipLabelForPreset(const preset_desc_t *desc)
-{
-    if (!desc) return "";
-    switch (desc->id) {
-    case PRESET_VERITE:   return "Verite";
-    case PRESET_MYSTIQUE: return "Mystique";
-    case PRESET_POWERVR:  return "PowerVR";
-    case PRESET_PSX:      return "PSX";
-    case PRESET_N64:      return "N64";
-    case PRESET_BALANCED: return "Balanced";
-    case PRESET_ULTRA:    return "Ultra";
-    default:              return desc->label ? desc->label : desc->key;
-    }
-}
-
 } // namespace
 
 std::vector<std::pair<std::string, std::string>> RmlRuntime::Impl::ChoicesForSetting(
@@ -442,7 +427,6 @@ void RmlRuntime::Impl::ResetAllSlotCaches()
 {
     shell_slots.clear();
     for (int i = 0; i < PRESET_COUNT; ++i) {
-        title_preset_chips[i] = nullptr;
         settings_preset_cards[i] = nullptr;
     }
     active_preset_dom_idx = -1;
@@ -461,6 +445,15 @@ void RmlRuntime::Impl::ResetAllSlotCaches()
     for (auto &p : settings_panes) p = nullptr;
     active_settings_pane = -1;
     active_settings_btn = -1;
+    for (auto &s : keybind_slots) s = KeyBindSlotDom{};
+    keybind_pager = nullptr;
+    keybind_pager_lbl = nullptr;
+    keybind_pager_cache.clear();
+    keybind_pager_vis = false;
+    keybind_slots_inited = false;
+    bind_capture_active = false;
+    for (auto &s : episode_slots) s = EpisodeSlotDom{};
+    for (auto &s : fav_slots) s = FavSlotDom{};
     for (auto &s : storage_slots) s = StorageSlotDom{};
     for (auto &s : map_slots) s = MapSlotDom{};
     for (auto &s : server_slots) s = ServerSlotDom{};
@@ -480,28 +473,6 @@ void RmlRuntime::Impl::ResetSlotBaselines()
     maps_list.ResetBaselines();
     servers_list.ResetBaselines();
     demos_list.ResetBaselines();
-}
-
-void RmlRuntime::Impl::InitPresetChips(Rml::ElementDocument *doc)
-{
-    if (!doc) return;
-    Rml::Element *host_el = doc->GetElementById("title-preset-chips");
-    if (!host_el) return;
-
-    std::string html;
-    html.reserve(PRESET_COUNT * 128);
-    for (int i = 0; i < PRESET_COUNT; ++i) {
-        const preset_desc_t *desc = Presets_GetDesc(static_cast<experience_preset_t>(i));
-        if (!desc || !desc->key) continue;
-        html += "<div id=\"tpc_" + std::to_string(i) + "\" class=\"chip\" data-event-click=\"apply_preset('" +
-                std::string(desc->key) + "')\">" + EscapeRmlText(ShortChipLabelForPreset(desc)) + "</div>";
-    }
-    host_el->SetInnerRML(html);
-    for (int i = 0; i < PRESET_COUNT; ++i) {
-        title_preset_chips[i] = doc->GetElementById("tpc_" + std::to_string(i));
-    }
-    active_preset_dom_idx = -1;
-    SyncActivePresetVisuals();
 }
 
 void RmlRuntime::Impl::InitPresetCards(Rml::ElementDocument *doc)
@@ -539,8 +510,6 @@ void RmlRuntime::Impl::SyncActivePresetVisuals()
 
     for (int i = 0; i < PRESET_COUNT; ++i) {
         const bool is_act = (i == target);
-        if (title_preset_chips[i])
-            title_preset_chips[i]->SetClass("active", is_act);
         if (settings_preset_cards[i])
             settings_preset_cards[i]->SetClass("active", is_act);
     }
@@ -622,20 +591,214 @@ bool RmlRuntime::Impl::EnsureSettingSlotGroup(size_t group)
     return true;
 }
 
+bool RmlRuntime::Impl::EnsureKeyBindSlots()
+{
+    if (keybind_slots_inited) return false;
+    auto it = docs.find("settings");
+    if (it == docs.end() || !it->second) return false;
+    Rml::ElementDocument *doc = it->second;
+
+    keybind_pager = doc->GetElementById("keybind-pager");
+    keybind_pager_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("keybind-pager-lbl"));
+    keybind_pager_vis = false;
+    keybind_pager_cache.clear();
+
+    Rml::Element *host_el = doc->GetElementById("keybind-slot-host");
+    if (!host_el) return false;
+
+    std::string html;
+    html.reserve(kMaxKeyBindSlots * 560);
+    for (size_t i = 0; i < kMaxKeyBindSlots; ++i) {
+        char buf[640];
+        std::snprintf(buf, sizeof(buf),
+            "<div id=\"kb_%zu\" class=\"setting-row slot-empty\">"
+            "<div class=\"setting-info\">"
+            "<div id=\"kb_%zu_l\" class=\"setting-label\"></div>"
+            "<div id=\"kb_%zu_d\" class=\"setting-desc\"></div>"
+            "</div>"
+            "<div class=\"setting-controls\">"
+            "<div id=\"kb_%zu_p\" class=\"keycap\" data-event-click=\"start_keybind_slot(%zu)\"></div>"
+            "<div id=\"kb_%zu_s\" class=\"keycap\" data-event-click=\"start_keybind_slot(%zu)\"></div>"
+            "<div class=\"btn btn-sm\" data-event-click=\"start_keybind_slot(%zu)\">Bind</div>"
+            "<div class=\"btn btn-sm\" data-event-click=\"clear_keybind_slot(%zu)\">Clear</div>"
+            "</div></div>",
+            i, i, i, i, i, i, i, i, i);
+        html += buf;
+    }
+    host_el->SetInnerRML(html);
+    for (size_t i = 0; i < kMaxKeyBindSlots; ++i) {
+        auto &s = keybind_slots[i];
+        s = KeyBindSlotDom{};
+        std::string p = "kb_" + std::to_string(i);
+        s.row = doc->GetElementById(p);
+        s.label = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_l"));
+        s.desc = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_d"));
+        s.pri_el = doc->GetElementById(p + "_p");
+        s.pri_txt = VirtualListSlot::EnsureTextChild(s.pri_el);
+        s.sec_el = doc->GetElementById(p + "_s");
+        s.sec_txt = VirtualListSlot::EnsureTextChild(s.sec_el);
+        s.visible = false;
+    }
+    keybind_slots_inited = true;
+    return true;
+}
+
+void RmlRuntime::Impl::RebuildKeyBinds()
+{
+    EnsureKeyBindSlots();
+    const fntech2_ui_caps_t profile_caps = ui_spec ? ui_spec->caps : FNTECH2_UICAP_NONE;
+
+    keybind_rows.clear();
+    for (const auto &def : GetKeyBindDefs()) {
+        if (!IsKeyBindVisibleForCaps(def, profile_caps)) continue;
+        if (keybind_cat != "all" && def.category && keybind_cat != def.category) continue;
+        KeyBindRowView row;
+        row.cmd = def.cmd;
+        row.label = def.label;
+        row.desc = def.desc;
+        if (host.get_key_bindings) {
+            host.get_key_bindings(def.cmd, row.primary, row.secondary);
+        }
+        keybind_rows.push_back(std::move(row));
+    }
+    SyncKeyBindSlots();
+    dirty_layout = true;
+}
+
+void RmlRuntime::Impl::SyncKeyBindSlots()
+{
+    int total = static_cast<int>(keybind_rows.size());
+    if (keybind_offset < 0) keybind_offset = 0;
+    if (total > 0 && keybind_offset >= total)
+        keybind_offset = std::max(0, total - static_cast<int>(kMaxKeyBindSlots));
+
+    size_t shown = 0;
+    for (size_t i = 0; i < kMaxKeyBindSlots; ++i) {
+        auto &s = keybind_slots[i];
+        if (!s.row) continue;
+        size_t idx = static_cast<size_t>(keybind_offset) + i;
+        if (idx < keybind_rows.size()) {
+            const auto &rv = keybind_rows[idx];
+            VirtualListSlot::SetSlotOccupied(s.row, s.visible, true);
+            VirtualListSlot::SetText(s.label, s.cached_label, rv.label);
+            VirtualListSlot::SetText(s.desc, s.cached_desc, rv.desc);
+
+            const bool is_cap = bind_capture_active && EqualsIcase(rv.cmd, bind_capture_cmd);
+            std::string pri_str = is_cap ? "Press key..." : (rv.primary.empty() ? "---" : rv.primary);
+            std::string sec_str = rv.secondary.empty() ? "---" : rv.secondary;
+            VirtualListSlot::SetText(s.pri_txt, s.cached_pri, pri_str);
+            VirtualListSlot::SetText(s.sec_txt, s.cached_sec, sec_str);
+
+            const bool pri_unb = !is_cap && rv.primary.empty();
+            const bool sec_unb = rv.secondary.empty();
+            if (s.pri_el && s.pri_unbound != pri_unb) {
+                s.pri_unbound = pri_unb;
+                s.pri_el->SetClass("unbound", pri_unb);
+            }
+            if (s.pri_el && s.capturing != is_cap) {
+                s.capturing = is_cap;
+                s.pri_el->SetClass("capturing", is_cap);
+            }
+            if (s.sec_el && s.sec_unbound != sec_unb) {
+                s.sec_unbound = sec_unb;
+                s.sec_el->SetClass("unbound", sec_unb);
+            }
+            shown++;
+        } else {
+            VirtualListSlot::SetSlotOccupied(s.row, s.visible, false);
+        }
+    }
+
+    bool paging = total > static_cast<int>(kMaxKeyBindSlots);
+    VirtualListSlot::SetVisible(keybind_pager, keybind_pager_vis, paging);
+    if (paging) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "Showing %d-%d of %d bindings",
+                      keybind_offset + 1, keybind_offset + static_cast<int>(shown), total);
+        VirtualListSlot::SetText(keybind_pager_lbl, keybind_pager_cache, std::string(buf));
+    }
+}
+
+void RmlRuntime::Impl::SyncEpisodeSlots()
+{
+    for (size_t i = 0; i < kMaxEpisodeSlots; ++i) {
+        auto &s = episode_slots[i];
+        if (!s.btn) continue;
+        if (i < episodes.size()) {
+            VirtualListSlot::SetVisible(s.btn, s.visible, true);
+            VirtualListSlot::SetText(s.label, s.cached_label, episodes[i].name);
+        } else {
+            VirtualListSlot::SetVisible(s.btn, s.visible, false);
+        }
+    }
+    SetBound(episodes_count, static_cast<int>(episodes.size()), "episodes_count");
+}
+
+void RmlRuntime::Impl::RefreshFavorites()
+{
+    fav_entries.clear();
+    for (int i = 0; i < static_cast<int>(kMaxFavSlots); ++i) {
+        char cname[16];
+        std::snprintf(cname, sizeof(cname), "adr%d", i);
+        std::string v = GetCvar(cname, "");
+        if (!v.empty()) {
+            fav_entries.emplace_back(i, v);
+        }
+    }
+    SyncFavSlots();
+    dirty_layout = true;
+}
+
+void RmlRuntime::Impl::SyncFavSlots()
+{
+    for (size_t i = 0; i < kMaxFavSlots; ++i) {
+        auto &s = fav_slots[i];
+        if (!s.row) continue;
+        if (i < fav_entries.size()) {
+            VirtualListSlot::SetVisible(s.row, s.visible, true);
+            std::string sl = "ADR" + std::to_string(fav_entries[i].first);
+            VirtualListSlot::SetText(s.slot_lbl, s.cached_slot, sl);
+            VirtualListSlot::SetText(s.addr, s.cached_addr, fav_entries[i].second);
+        } else {
+            VirtualListSlot::SetVisible(s.row, s.visible, false);
+        }
+    }
+    SetBound(favs_count, static_cast<int>(fav_entries.size()), "favs_count");
+}
+
+void RmlRuntime::Impl::SyncDmFlagsFromInt(int flags)
+{
+    SetBound(host_dmflags, flags, "host_dmflags");
+    SetBound(dmf_falling,      (flags & (1 << 3)) == 0,  "dmf_falling");
+    SetBound(dmf_weapstay,     (flags & (1 << 2)) != 0,  "dmf_weapstay");
+    SetBound(dmf_instant,      (flags & (1 << 4)) != 0,  "dmf_instant");
+    SetBound(dmf_powerups,     (flags & (1 << 1)) == 0,  "dmf_powerups");
+    SetBound(dmf_health,       (flags & (1 << 0)) == 0,  "dmf_health");
+    SetBound(dmf_armor,        (flags & (1 << 11)) == 0, "dmf_armor");
+    SetBound(dmf_farthest,     (flags & (1 << 9)) != 0,  "dmf_farthest");
+    SetBound(dmf_samemap,      (flags & (1 << 5)) != 0,  "dmf_samemap");
+    SetBound(dmf_forcerespawn, (flags & (1 << 10)) != 0, "dmf_forcerespawn");
+    SetBound(dmf_infammo,      (flags & (1 << 13)) != 0, "dmf_infammo");
+    SetBound(dmf_fixedfov,     (flags & (1 << 15)) != 0, "dmf_fixedfov");
+    SetBound(dmf_quaddrop,     (flags & (1 << 14)) != 0, "dmf_quaddrop");
+}
+
 void RmlRuntime::Impl::SyncSettingsTabVisibility(bool force_all)
 {
-    int target_pane = !settings_filter.empty() ? 8 : std::clamp(settings_tab, 0, 7);
-    int target_btn = settings_filter.empty() ? std::clamp(settings_tab, 0, 7) : -1;
+    constexpr int kTabs = static_cast<int>(kSettingsTotalTabs);
+    constexpr int kSearchPane = kTabs;
+    int target_pane = !settings_filter.empty() ? kSearchPane : std::clamp(settings_tab, 0, kTabs - 1);
+    int target_btn = settings_filter.empty() ? std::clamp(settings_tab, 0, kTabs - 1) : -1;
     if (!force_all && target_pane == active_settings_pane && target_btn == active_settings_btn) {
         return;
     }
     if (force_all) {
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < kTabs; ++i) {
             if (settings_tab_btns[i]) {
                 settings_tab_btns[i]->SetClass("active", i == target_btn);
             }
         }
-        for (int i = 0; i < 9; ++i) {
+        for (int i = 0; i <= kSearchPane; ++i) {
             if (settings_panes[i]) {
                 const bool vis = (i == target_pane);
                 settings_panes[i]->SetClass("tab-inactive", false);
@@ -643,13 +806,13 @@ void RmlRuntime::Impl::SyncSettingsTabVisibility(bool force_all)
             }
         }
     } else {
-        if (active_settings_btn >= 0 && active_settings_btn < 8 && settings_tab_btns[active_settings_btn])
+        if (active_settings_btn >= 0 && active_settings_btn < kTabs && settings_tab_btns[active_settings_btn])
             settings_tab_btns[active_settings_btn]->SetClass("active", false);
-        if (target_btn >= 0 && target_btn < 8 && settings_tab_btns[target_btn])
+        if (target_btn >= 0 && target_btn < kTabs && settings_tab_btns[target_btn])
             settings_tab_btns[target_btn]->SetClass("active", true);
-        if (active_settings_pane >= 0 && active_settings_pane < 9 && settings_panes[active_settings_pane])
+        if (active_settings_pane >= 0 && active_settings_pane <= kSearchPane && settings_panes[active_settings_pane])
             settings_panes[active_settings_pane]->SetProperty("visibility", "hidden");
-        if (target_pane >= 0 && target_pane < 9 && settings_panes[target_pane])
+        if (target_pane >= 0 && target_pane <= kSearchPane && settings_panes[target_pane])
             settings_panes[target_pane]->SetProperty("visibility", "visible");
     }
     active_settings_pane = target_pane;
@@ -660,16 +823,16 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
 {
     if (!doc) return;
     if (screen == "title") {
-        InitPresetChips(doc);
+        /* Title screen uses declarative preset plinth with step_preset(-1/1) */
     } else if (screen == "settings") {
         InitPresetCards(doc);
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < static_cast<int>(kSettingsTotalTabs); ++i) {
             settings_tab_btns[i] = doc->GetElementById("tab-btn-" + std::to_string(i));
             settings_panes[i] = doc->GetElementById("pane-tab-" + std::to_string(i));
         }
-        settings_panes[8] = doc->GetElementById("pane-search");
-        /* Settings tab slot groups (0..6) are created lazily on first tab visit or idle
-         * warm-up so cold-opening Settings (Tab 0: Presets) stays well under 5 ms. */
+        settings_panes[kSettingsTotalTabs] = doc->GetElementById("pane-search");
+        /* Settings tab slot groups (0..6) and Key Bindings (Tab 8) are created lazily on first
+         * tab visit or idle warm-up so cold-opening Settings (Tab 0) stays well under 5 ms. */
         SyncSettingsTabVisibility(true);
         if (Rml::Element *host_el = doc->GetElementById("storage-slot-host")) {
             std::string html;
@@ -702,6 +865,26 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
             }
         }
     } else if (screen == "campaigns") {
+        if (Rml::Element *ep_host = doc->GetElementById("episodes-slot-host")) {
+            std::string html;
+            for (size_t i = 0; i < kMaxEpisodeSlots; ++i) {
+                char buf[220];
+                std::snprintf(buf, sizeof(buf),
+                    "<div id=\"ep_%zu\" class=\"tab-btn hidden\" data-event-click=\"launch_episode_slot(%zu)\">"
+                    "<span id=\"ep_%zu_l\"></span><span class=\"tab-num\">PLAY</span></div>",
+                    i, i, i);
+                html += buf;
+            }
+            ep_host->SetInnerRML(html);
+            for (size_t i = 0; i < kMaxEpisodeSlots; ++i) {
+                auto &s = episode_slots[i];
+                s = EpisodeSlotDom{};
+                std::string p = "ep_" + std::to_string(i);
+                s.btn = doc->GetElementById(p);
+                s.label = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_l"));
+                s.visible = false;
+            }
+        }
         if (Rml::Element *host_el = doc->GetElementById("maps-slot-host")) {
             std::string html;
             for (size_t i = 0; i < kMaxVisibleRows; ++i) {
@@ -756,6 +939,31 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
             }
         }
         servers_list.BindLabels(doc, "servers-window-lbl");
+        if (Rml::Element *fav_host = doc->GetElementById("favs-slot-host")) {
+            std::string html;
+            for (size_t i = 0; i < kMaxFavSlots; ++i) {
+                char buf[512];
+                std::snprintf(buf, sizeof(buf),
+                    "<div id=\"fav_%zu\" class=\"table-row hidden\">"
+                    "<div id=\"fav_%zu_s\" class=\"col-sm\" style=\"text-align: left;\"></div>"
+                    "<div id=\"fav_%zu_a\" class=\"col-grow\"></div>"
+                    "<div class=\"col-sm\"><span class=\"btn btn-primary btn-sm\" data-event-click=\"connect_fav_slot(%zu)\">Join</span></div>"
+                    "<div class=\"col-sm\"><span class=\"btn btn-danger btn-sm\" data-event-click=\"remove_fav_slot(%zu)\">Remove</span></div>"
+                    "</div>",
+                    i, i, i, i, i);
+                html += buf;
+            }
+            fav_host->SetInnerRML(html);
+            for (size_t i = 0; i < kMaxFavSlots; ++i) {
+                auto &s = fav_slots[i];
+                s = FavSlotDom{};
+                std::string p = "fav_" + std::to_string(i);
+                s.row = doc->GetElementById(p);
+                s.slot_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_s"));
+                s.addr = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_a"));
+                s.visible = false;
+            }
+        }
     } else if (screen == "demos") {
         if (Rml::Element *host_el = doc->GetElementById("demos-slot-host")) {
             std::string html;
@@ -820,13 +1028,13 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
         if (Rml::Element *host_el = doc->GetElementById("mods-slot-host")) {
             std::string html;
             for (size_t i = 0; i < kMaxVisibleRows; ++i) {
-                char buf[320];
+                char buf[340];
                 std::snprintf(buf, sizeof(buf),
                     "<div id=\"mod_%zu\" class=\"table-row hidden\" data-event-click=\"load_mod_slot(%zu)\">"
                     "<div id=\"mod_%zu_t\" class=\"col-grow\"></div>"
                     "<div id=\"mod_%zu_d\" class=\"col-md\"></div>"
-                    "<div class=\"col-sm\">LOAD &gt;</div></div>",
-                    i, i, i, i);
+                    "<div id=\"mod_%zu_s\" class=\"col-sm\"></div></div>",
+                    i, i, i, i, i);
                 html += buf;
             }
             host_el->SetInnerRML(html);
@@ -837,7 +1045,9 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
                 s.row = doc->GetElementById(p);
                 s.title = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_t"));
                 s.dir = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_d"));
+                s.status = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_s"));
                 s.visible = false;
+                s.active = false;
             }
         }
     }
@@ -996,6 +1206,12 @@ void RmlRuntime::Impl::SyncModSlots()
             VirtualListSlot::SetVisible(s.row, s.visible, true);
             VirtualListSlot::SetText(s.title, s.cached_title, vis_mods[i].title);
             VirtualListSlot::SetText(s.dir, s.cached_dir, vis_mods[i].dir);
+            bool is_act = EqualsIcase(vis_mods[i].dir, active_game_dir);
+            if (s.active != is_act) {
+                s.active = is_act;
+                s.row->SetClass("active-row", is_act);
+            }
+            VirtualListSlot::SetText(s.status, s.cached_status, is_act ? std::string("ACTIVE") : std::string("LOAD >"));
         } else {
             VirtualListSlot::SetVisible(s.row, s.visible, false);
         }
@@ -1063,8 +1279,11 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
 
     std::vector<SettingRowView> next;
     next.reserve(tab_settings[group].size() ? tab_settings[group].size() : 24);
+    const std::string &active_subcat = (!searching && group >= 1 && group < static_cast<int>(kSettingsTabGroups))
+                                       ? tab_subcats[group] : std::string("all");
     for (const auto &def : GetSettingDefs()) {
         if (!searching && def.tab != group) continue;
+        if (!searching && active_subcat != "all" && def.subcat && active_subcat != def.subcat) continue;
         if (!IsSettingVisibleForCaps(def, profile_caps)) continue;
         if (searching && !ContainsIcase(def.label, settings_filter) &&
             !ContainsIcase(def.desc, settings_filter) &&
@@ -1317,6 +1536,7 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         if (settings_tab == 3) RefreshAudioStatus();
         if (settings_tab == 4) RefreshGamepadStatus(true);
         if (settings_tab == 7) RefreshStorageInfo();
+        if (settings_tab == 8) RebuildKeyBinds();
         RebuildSettingsRows();
     } else if (screen == "campaigns") {
         if (cap_player_class_h2) {
@@ -1325,6 +1545,10 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
             SetBound(player_h2_class_id, cls, "player_h2_class_id");
             SetBound(player_h2_class_name, std::string(Com_GameUI_HexenClassName(cls)), "player_h2_class_name");
             RefreshSkillLabels();
+        }
+        if (host.fetch_episodes) {
+            episodes = host.fetch_episodes();
+            SyncEpisodeSlots();
         }
         if (all_maps.empty() && host.fetch_maps) {
             all_maps = host.fetch_maps();
@@ -1341,6 +1565,20 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         } else if (ui_spec && ui_spec->default_mp_map && ui_spec->default_mp_map[0] && host_map.empty()) {
             SetBound(host_map, std::string(ui_spec->default_mp_map), "host_map");
         }
+
+        std::string hn = GetCvar("hostname", "fnTech2 Server");
+        SetBound(host_hostname, hn, "host_hostname");
+        prev_host_hostname = hn;
+
+        int fl = std::clamp(std::atoi(GetCvar("fraglimit", "20").c_str()), 0, 200);
+        host_fraglimit = fl;
+        SetBound(host_fraglimit_label, fl <= 0 ? std::string("Unlimited") : std::to_string(fl), "host_fraglimit_label");
+
+        int tl = std::clamp(std::atoi(GetCvar("timelimit", "15").c_str()), 0, 120);
+        host_timelimit = tl;
+        SetBound(host_timelimit_label, tl <= 0 ? std::string("Unlimited") : (std::to_string(tl) + " min"), "host_timelimit_label");
+
+        SyncDmFlagsFromInt(std::atoi(GetCvar("dmflags", "16").c_str()));
 
         const int gt_count = (ui_spec && ui_spec->gametype_count > 0) ? ui_spec->gametype_count : 1;
         std::string rstr = GetCvar("_ui_start_rules", "");
@@ -1374,6 +1612,7 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         }
         UpdateMapPreviewByBsp(host_map, true);
         prev_host_map = host_map;
+        RefreshFavorites();
         if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
         RebuildServersWindow();
     } else if (screen == "saves") {
@@ -1387,6 +1626,12 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
             dirty_layout = true;
         }
     } else if (screen == "demos") {
+        if (host.get_demo_status) {
+            DemoStatus ds = host.get_demo_status();
+            SetBound(demo_recording, ds.recording, "demo_recording");
+            SetBound(demo_playing, ds.playing, "demo_playing");
+            SetBound(demo_paused, ds.paused, "demo_paused");
+        }
         if (all_demos.empty() && host.fetch_demos) {
             all_demos = host.fetch_demos();
             demos_filter_dirty = true;
@@ -1412,6 +1657,13 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
             }
             if (host.fetch_player_models) player_models = host.fetch_player_models();
             if (host.fetch_player_skins) player_skins = host.fetch_player_skins(player_model);
+
+            std::string g = ToLowerAscii(GetCvar("gender", "male"));
+            if (g != "female" && g != "none" && g != "neutral") g = "male";
+            SetBound(player_gender, g == "female" ? std::string("Female") : (g == "male" ? std::string("Male") : std::string("Neutral")), "player_gender");
+
+            bool vw = std::atoi(GetCvar("cl_vwep", "1").c_str()) != 0;
+            SetBound(player_vwep_label, vw ? std::string("On") : std::string("Off"), "player_vwep_label");
         }
 
         if (cap_player_colors_q1) {
@@ -1450,6 +1702,7 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         const char *hl = (player_hand == 1) ? "Left" : ((player_hand == 2) ? "Center" : "Right");
         SetBound(player_hand_label, std::string(hl), "player_hand_label");
         SetBound(player_rail_color, GetCvar("cl_railcore_color", "blue"), "player_rail_color");
+        SetBound(player_rail_spiral_color, GetCvar("cl_railspiral_color", "blue"), "player_rail_spiral_color");
     }
 
     UpdateShellPromptForScreen();
@@ -1517,6 +1770,88 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         if (host.exec_cmd) host.exec_cmd("quickload\n");
         SetBound(status_notice, std::string("Quickload requested."), "status_notice");
         if (host.on_close_menu) host.on_close_menu();
+    } else if (act == "restart_map") {
+        if (host.exec_cmd) host.exec_cmd("restart\n");
+        SetBound(status_notice, std::string("Restarting current level."), "status_notice");
+        if (host.on_close_menu) host.on_close_menu();
+    } else if (act == "launch_selected_map") {
+        std::string safe_bsp = SanitizeCmdArg(selected_map_bsp);
+        if (!safe_bsp.empty() && host.exec_cmd) {
+            std::string cmd;
+            if (cap_player_class_h2) {
+                cmd += "set cl_playerclass " + std::to_string(std::clamp(player_h2_class_id, 1, 6)) + "; ";
+            }
+            cmd += "skill " + std::to_string(std::clamp(skill_level, 0, 3)) + "; deathmatch 0; coop 0; map \"" + safe_bsp + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            if (host.on_close_menu) host.on_close_menu();
+        }
+    } else if (act == "toggle_gp_tester") {
+        SetBound(gp_tester_open, !gp_tester_open, "gp_tester_open");
+        if (gp_tester_open) RefreshGamepadStatus(true);
+    } else if (act == "cancel_keybind") {
+        SetBound(bind_capture_active, false, "bind_capture_active");
+        SyncKeyBindSlots();
+    } else if (act == "reset_default_binds") {
+        SetBound(bind_capture_active, false, "bind_capture_active");
+        if (host.reset_default_binds) host.reset_default_binds();
+        else if (host.exec_cmd) host.exec_cmd("exec default.cfg\n");
+        SetBound(status_notice, std::string("Restored default key bindings."), "status_notice");
+        RebuildKeyBinds();
+    } else if (act == "add_favorite" || act == "add_favorite_direct") {
+        std::string raw = (act == "add_favorite_direct") ? direct_connect_addr : fav_new_addr;
+        std::string safe = SanitizeCmdArg(raw);
+        if (!safe.empty()) {
+            bool dup = false;
+            for (const auto &fe : fav_entries) {
+                if (EqualsIcase(fe.second, safe)) { dup = true; break; }
+            }
+            if (dup) {
+                SetBound(status_notice, "Already in Favorites: " + safe, "status_notice");
+            } else {
+                bool stored = false;
+                for (int i = 0; i < static_cast<int>(kMaxFavSlots); ++i) {
+                    char cname[16];
+                    std::snprintf(cname, sizeof(cname), "adr%d", i);
+                    if (GetCvar(cname, "").empty()) {
+                        SetCvar(cname, safe.c_str());
+                        stored = true;
+                        break;
+                    }
+                }
+                if (stored) {
+                    SetBound(status_notice, "Saved favorite: " + safe, "status_notice");
+                    if (act == "add_favorite") SetBound(fav_new_addr, std::string(), "fav_new_addr");
+                    RefreshFavorites();
+                } else {
+                    SetBound(status_notice, std::string("Address book full (16/16). Remove a slot first."), "status_notice");
+                }
+            }
+        }
+    } else if (act == "demo_start_record") {
+        std::string safe = SanitizeCmdArg(demo_record_name.empty() ? "demo1" : demo_record_name);
+        if (!safe.empty() && host.exec_cmd) {
+            std::string cmd = "record \"" + safe + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            SetBound(status_notice, "Recording demo: " + safe, "status_notice");
+            if (host.on_close_menu) host.on_close_menu();
+        }
+    } else if (act == "demo_stop_record") {
+        if (host.exec_cmd) host.exec_cmd("stop\n");
+        SetBound(status_notice, std::string("Stopped demo recording."), "status_notice");
+        all_demos.clear();
+        RefreshScreenData("demos");
+    } else if (act == "demo_toggle_pause") {
+        if (host.exec_cmd) host.exec_cmd("demo_pause\n");
+        SetBound(status_notice, std::string("Toggled demo pause."), "status_notice");
+        RefreshScreenData("demos");
+    } else if (act == "return_base_game") {
+        std::string safe_base = SanitizeCmdArg(base_game_dir);
+        if (!safe_base.empty() && host.exec_cmd) {
+            std::string cmd = "mod_switch \"" + safe_base + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            SetBound(status_notice, "Returned to base game (" + safe_base + ").", "status_notice");
+            RefreshScreenData("mods");
+        }
     } else if (act == "cancel_save_modal") {
         SetBound(save_modal_open, false, "save_modal_open");
     } else if (act == "confirm_save_modal") {
@@ -1692,13 +2027,18 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         }
     } else if (act == "start_server") {
         std::string safe_map = SanitizeCmdArg(host_map);
+        std::string safe_host = SanitizeCmdArg(host_hostname.empty() ? "fnTech2 Server" : host_hostname);
         if (host.exec_cmd && !safe_map.empty()) {
             const int gt_count = (ui_spec && ui_spec->gametype_count > 0) ? ui_spec->gametype_count : 1;
             const int rIdx = std::clamp(host_rules, 0, gt_count - 1);
             const char *rk = (ui_spec && ui_spec->gametype_keys[rIdx]) ? ui_spec->gametype_keys[rIdx] : "dm";
+            std::string common_rules = "set hostname \"" + safe_host +
+                "\"; set fraglimit " + std::to_string(host_fraglimit) +
+                "; set timelimit " + std::to_string(host_timelimit) +
+                "; set dmflags " + std::to_string(host_dmflags) + "; ";
             if (cap_bots) {
                 const int needed = std::max(host_maxclients, std::max(host_bots + 1, host_bot_autofill));
-                std::string cmd = "set _ui_nextserver \"" + safe_map +
+                std::string cmd = common_rules + "set _ui_nextserver \"" + safe_map +
                     "\"; set _ui_start_rules \"" + rk +
                     "\"; set maxclients " + std::to_string(needed) +
                     "; set bot_startCount " + std::to_string(host_bots) +
@@ -1709,7 +2049,7 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
             } else {
                 const int is_coop = EqualsIcase(rk, "coop") ? 1 : 0;
                 const int is_dm = is_coop ? 0 : 1;
-                std::string cmd = "set maxclients " + std::to_string(std::clamp(host_maxclients, 2, 32)) +
+                std::string cmd = common_rules + "set maxclients " + std::to_string(std::clamp(host_maxclients, 2, 32)) +
                     "; set deathmatch " + std::to_string(is_dm) +
                     "; set coop " + std::to_string(is_coop) +
                     "; map \"" + safe_map + "\"\n";
@@ -1856,20 +2196,34 @@ void RmlRuntime::Impl::StepPlayer(const std::string &field, int dir)
         std::snprintf(buf, sizeof(buf), "%d", next);
         SetCvar("cl_playerclass", buf);
         RefreshSkillLabels();
+    } else if (field == "gender") {
+        static const char *const kGenders[] = { "male", "female", "none" };
+        std::string cur = ToLowerAscii(GetCvar("gender", "male"));
+        int idx = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (cur == kGenders[i]) { idx = i; break; }
+        }
+        idx = (idx + dir + 3) % 3;
+        SetCvar("gender", kGenders[idx]);
+    } else if (field == "vwep") {
+        bool cur = std::atoi(GetCvar("cl_vwep", "1").c_str()) != 0;
+        SetCvar("cl_vwep", cur ? "0" : "1");
     } else if (field == "hand") {
         player_hand = (player_hand + dir + 3) % 3;
         char buf[8];
         std::snprintf(buf, sizeof(buf), "%d", player_hand);
         SetCvar("hand", buf);
-    } else if (field == "rail") {
+    } else if (field == "rail" || field == "rail_spiral") {
         static const char *const kColors[] = { "blue", "cyan", "green", "yellow", "red", "magenta", "white" };
         int n = static_cast<int>(sizeof(kColors) / sizeof(kColors[0]));
+        const bool is_spiral = (field == "rail_spiral");
+        const std::string &cur = is_spiral ? player_rail_spiral_color : player_rail_color;
         int idx = 0;
         for (int i = 0; i < n; ++i) {
-            if (ToLowerAscii(player_rail_color) == kColors[i]) { idx = i; break; }
+            if (ToLowerAscii(cur) == kColors[i]) { idx = i; break; }
         }
         idx = (idx + dir + n) % n;
-        SetCvar("cl_railcore_color", kColors[idx]);
+        SetCvar(is_spiral ? "cl_railspiral_color" : "cl_railcore_color", kColors[idx]);
     }
     RefreshScreenData(active_screen.empty() ? "player" : active_screen);
 }

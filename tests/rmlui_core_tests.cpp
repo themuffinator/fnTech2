@@ -1700,6 +1700,190 @@ int TestUxln11ProfileAdaptationsAndGating()
     return 0;
 }
 
+int TestMenuRefinementCoverage()
+{
+    /* 1. Interactive Key Bindings capture / cancel / clear / reset & sub-category filtering */
+    {
+        MockHost host;
+        host.profile_key = "q2re";
+        host.profile_title = "Quake II Rerelease";
+        std::unordered_map<int, std::string> bindings;
+        bindings['w'] = "+forward";
+        bindings[200] = "+attack";
+        int reset_calls = 0;
+
+        HostCallbacks cb = host.MakeCallbacks();
+        cb.get_base_game_dir = []() { return std::string("baseq2"); };
+        cb.fetch_episodes = []() {
+            return std::vector<EpisodeItem>{
+                { "baseq2", "Quake II", "newgame", true },
+                { "xatrix", "The Reckoning", "map xswamp", true },
+                { "rogue",  "Ground Zero", "map rmine1", true },
+            };
+        };
+        cb.get_demo_status = []() { return DemoStatus{ false, true, false }; };
+        cb.get_key_bindings = [&bindings](const std::string &cmd, std::string &p, std::string &s) {
+            p.clear(); s.clear();
+            for (const auto &kv : bindings) {
+                if (kv.second == cmd) {
+                    std::string kn = (kv.first == 200) ? "MOUSE1"
+                                   : (kv.first == 201) ? "MOUSE2"
+                                   : std::string(1, static_cast<char>(kv.first));
+                    if (p.empty()) p = kn;
+                    else if (s.empty()) s = kn;
+                }
+            }
+        };
+        cb.bind_key_num = [&bindings](int k, const std::string &cmd) { bindings[k] = cmd; };
+        cb.unbind_cmd = [&bindings](const std::string &cmd) {
+            for (auto it = bindings.begin(); it != bindings.end(); ) {
+                if (it->second == cmd) it = bindings.erase(it);
+                else ++it;
+            }
+        };
+        cb.keynum_to_name = [](int k) -> std::string {
+            if (k == 200) return "MOUSE1";
+            if (k == 201) return "MOUSE2";
+            return std::string(1, static_cast<char>(k));
+        };
+        cb.reset_default_binds = [&bindings, &reset_calls]() {
+            reset_calls++;
+            bindings.clear();
+            bindings['w'] = "+forward";
+            bindings[200] = "+attack";
+        };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("settings"));
+        rt.SetSettingsTab(8); /* Key Bindings tab */
+        rt.Tick(host.now_sec);
+        rt.RenderMenu();
+
+        CHECK(rt.KeyBindPrimaryForTest("+attack") == "MOUSE1");
+        rt.StartKeyBindCaptureForTest("+attack", "Primary Attack");
+        CHECK(rt.IsKeyBindCapturing());
+        /* Key release while capturing is consumed without binding */
+        CHECK(rt.OnKeyBindCapture(201, false));
+        CHECK(rt.IsKeyBindCapturing());
+        /* Escape cancels without altering binding */
+        CHECK(rt.OnKeyBindCapture(27, true));
+        CHECK(!rt.IsKeyBindCapturing());
+        CHECK(rt.KeyBindPrimaryForTest("+attack") == "MOUSE1");
+
+        /* Backspace clears all bindings for command */
+        rt.StartKeyBindCaptureForTest("+attack", "Primary Attack");
+        CHECK(rt.OnKeyBindCapture(8, true));
+        CHECK(!rt.IsKeyBindCapturing());
+        CHECK(rt.KeyBindPrimaryForTest("+attack").empty());
+
+        /* Press MOUSE2 (201) binds +attack to MOUSE2 */
+        rt.StartKeyBindCaptureForTest("+attack", "Primary Attack");
+        CHECK(rt.OnKeyBindCapture(201, true));
+        CHECK(!rt.IsKeyBindCapturing());
+        CHECK(rt.KeyBindPrimaryForTest("+attack") == "MOUSE2");
+
+        /* Reset defaults invokes host callback and restores MOUSE1 */
+        rt.TriggerActionForTest("reset_default_binds");
+        CHECK(reset_calls == 1);
+        CHECK(rt.KeyBindPrimaryForTest("+attack") == "MOUSE1");
+
+        /* Verify newly added settings + sub-category filtering */
+        rt.SetSettingsTab(5);
+        auto all_gp = rt.SettingsRowsForTabForTest(5);
+        bool has_fov = false, has_dl = false, has_ww = false;
+        for (const auto &r : all_gp) {
+            if (r.key == "fov") has_fov = true;
+            if (r.key == "allow_download") has_dl = true;
+            if (r.key == "ww_size") has_ww = true;
+        }
+        CHECK(has_fov && has_dl && has_ww);
+
+        rt.SetSettingsSubcatForTest(5, "camera");
+        auto cam_rows = rt.SettingsRowsForTabForTest(5);
+        CHECK(!cam_rows.empty() && cam_rows.size() < all_gp.size());
+        bool cam_has_fov = false, cam_has_dl = false;
+        for (const auto &r : cam_rows) {
+            if (r.key == "fov") cam_has_fov = true;
+            if (r.key == "allow_download") cam_has_dl = true;
+        }
+        CHECK(cam_has_fov && !cam_has_dl);
+        rt.SetSettingsSubcatForTest(5, "all");
+
+        rt.SetSettingsTab(2);
+        auto all_gfx = rt.SettingsRowsForTabForTest(2);
+        bool has_md5 = false, has_rail = false;
+        for (const auto &r : all_gfx) {
+            if (r.key == "gl_md5_use") has_md5 = true;
+            if (r.key == "cl_railtrail_type") has_rail = true;
+        }
+        CHECK(has_md5 && has_rail);
+        rt.SetSettingsSubcatForTest(2, "retro");
+        auto retro_rows = rt.SettingsRowsForTabForTest(2);
+        CHECK(!retro_rows.empty() && retro_rows.size() < all_gfx.size());
+        rt.SetSettingsSubcatForTest(2, "all");
+
+        /* Pause menu & Restart Level, Campaigns episodes, Multiplayer favorites/rules, Demos, Player */
+        host.in_game = true;
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(host.now_sec + 0.02);
+        rt.RenderMenu();
+        rt.TriggerActionForTest("restart_map");
+        CHECK(!host.cmds.empty() && host.cmds.back().find("restart") != std::string::npos);
+
+        CHECK(rt.OpenScreen("campaigns"));
+        rt.Tick(host.now_sec + 0.04);
+        rt.RenderMenu();
+
+        CHECK(rt.OpenScreen("multiplayer"));
+        rt.Tick(host.now_sec + 0.06);
+        rt.RenderMenu();
+        rt.TriggerActionForTest("add_favorite_direct");
+        CHECK(!host.cvars["adr0"].empty());
+
+        CHECK(rt.OpenScreen("demos"));
+        rt.Tick(host.now_sec + 0.08);
+        rt.RenderMenu();
+        rt.TriggerActionForTest("demo_toggle_pause");
+        CHECK(host.cmds.back().find("demo_pause") != std::string::npos);
+
+        CHECK(rt.OpenScreen("player"));
+        rt.Tick(host.now_sec + 0.10);
+        rt.RenderMenu();
+        rt.StepPlayerForTest("gender", 1);
+        CHECK(host.cvars["gender"] == "female");
+        rt.StepPlayerForTest("vwep", 1);
+        CHECK(host.cvars["cl_vwep"] == "0");
+        rt.StepPlayerForTest("rail_spiral", 1);
+        CHECK(!host.cvars["cl_railspiral_color"].empty());
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+        CHECK(host.live_geoms.empty());
+        CHECK(host.live_tex.empty());
+    }
+
+    /* 2. Heretic II exposes third-person chase camera settings cleanly */
+    {
+        MockHost host;
+        host.profile_key = "heretic2";
+        host.profile_title = "Heretic II";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OpenScreen("settings"));
+        rt.SetSettingsTab(5);
+        bool has_chase = false;
+        for (const auto &r : rt.SettingsRowsForTabForTest(5)) {
+            if (r.key == "cl_camera_fpmode") has_chase = true;
+        }
+        CHECK(has_chase);
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -1720,6 +1904,7 @@ int main()
     if (TestUxln11PaletteAndUiSpecCoverage() != 0) return 1;
     if (TestUxln11LiveThemeSwitchAndOverride() != 0) return 1;
     if (TestUxln11ProfileAdaptationsAndGating() != 0) return 1;
+    if (TestMenuRefinementCoverage() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

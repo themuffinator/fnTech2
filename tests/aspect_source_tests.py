@@ -47,7 +47,10 @@ def test_crop_43_wiring_across_client_menus_and_backends() -> None:
     screen_c = _read("src/client/screen.c")
     ui_c = _read("src/client/ui/ui.c")
     menu = _read("src/client/ui/q2pro.menu")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = "\n".join(
+        _read(f"src/client/ui_rmlui/{name}")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
     gl_main = _read("src/refresh/main.c")
     vk_main = _read("src/rend_vk/vk_main.c")
 

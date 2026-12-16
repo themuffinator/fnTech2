@@ -220,7 +220,10 @@ def test_inp02_gyro_flickstick_haptics_and_ui_contracts() -> None:
     snd_mem = _read("src/client/sound/mem.c")
     snd_main = _read("src/client/sound/main.c")
     q2pro_menu = _read("src/client/ui/q2pro.menu")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = "\n".join(
+        _read(f"src/client/ui_rmlui/{name}")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
     settings_rml = _read("src/client/ui_rmlui/assets/settings.rml")
 
     # SDL3 IMU sensors, impulse triggers, LED, battery, prompt family

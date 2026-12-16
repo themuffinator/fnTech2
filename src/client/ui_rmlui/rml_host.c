@@ -181,6 +181,12 @@ static const char *Host_GetActiveGameDir(void)
     return FS_BaseGame();
 }
 
+static const char *Host_GetBaseGameDir(void)
+{
+    const char *b = FS_BaseGame();
+    return (b && *b) ? b : "baseq2";
+}
+
 static bool Host_IsInGame(void)
 {
     if (Com_GameUsesQ1Runtime())
@@ -548,6 +554,146 @@ static void Host_EnumMaps(void (*sink)(const char *title, const char *bsp,
         }
         FS_FreeList(list);
     }
+}
+
+static void Host_EnumEpisodes(void (*sink)(const char *id, const char *name,
+                                           const char *command, bool needs_skill, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    const mapdb_t *db = MapDB_Get();
+    if (db && db->num_episodes > 0) {
+        for (size_t i = 0; i < db->num_episodes; ++i) {
+            const mapdb_episode_t *ep = &db->episodes[i];
+            if (!ep->name[0] || !ep->command[0]) continue;
+            sink(ep->id, ep->name, ep->command, ep->needsSkillSelect, ctx);
+        }
+        return;
+    }
+
+    /* Synthesize standard official campaign episodes when maps exist in VFS (Q1/Q2/Hexen II) */
+    if (Com_GameIsQ1()) {
+        static const struct { const char *id; const char *name; const char *bsp; } kQ1Eps[] = {
+            { "start", "Dimension of the Doomed (Hub)", "start" },
+            { "e1",    "Ep. 1: Dimension of the Doomed", "e1m1" },
+            { "e2",    "Ep. 2: Realm of Black Magic",    "e2m1" },
+            { "e3",    "Ep. 3: The Netherworld",         "e3m1" },
+            { "e4",    "Ep. 4: The Elder World",         "e4m1" },
+        };
+        for (size_t i = 0; i < q_countof(kQ1Eps); ++i) {
+            char vpath[MAX_QPATH];
+            Q_snprintf(vpath, sizeof(vpath), "maps/%s.bsp", kQ1Eps[i].bsp);
+            if (FS_FileExists(vpath)) {
+                char cmd[64];
+                Q_snprintf(cmd, sizeof(cmd), "map %s", kQ1Eps[i].bsp);
+                sink(kQ1Eps[i].id, kQ1Eps[i].name, cmd, true, ctx);
+            }
+        }
+    } else if (Com_GameIsHexen2() && !Com_GameIsHexenWorld()) {
+        static const struct { const char *id; const char *name; const char *bsp; } kH2Eps[] = {
+            { "h1", "Hub 1: Blackmarsh",  "demo1" },
+            { "h2", "Hub 2: Mazaera",     "meso2" },
+            { "h3", "Hub 3: Thysis",      "egypt4" },
+            { "h4", "Hub 4: Septimus",    "romeric1" },
+            { "h5", "Hub 5: Eidolon's Lair", "cath" },
+            { "po", "Portal of Praevus",  "keep1" },
+        };
+        for (size_t i = 0; i < q_countof(kH2Eps); ++i) {
+            char vpath[MAX_QPATH];
+            Q_snprintf(vpath, sizeof(vpath), "maps/%s.bsp", kH2Eps[i].bsp);
+            if (FS_FileExists(vpath)) {
+                char cmd[64];
+                Q_snprintf(cmd, sizeof(cmd), "map %s", kH2Eps[i].bsp);
+                sink(kH2Eps[i].id, kH2Eps[i].name, cmd, true, ctx);
+            }
+        }
+    } else if (FS_FileExists("maps/base1.bsp")) {
+        sink("baseq2", "Quake II: Operation Alien Overlord", "newgame", true, ctx);
+    }
+}
+
+static void Host_GetDemoStatus(bool *out_recording, bool *out_playing, bool *out_paused)
+{
+    bool rec = false, play = false, paused = false;
+    if (Com_GameUsesQ1Runtime()) {
+        rec = q1_cls.demorecording;
+        play = q1_cls.demoplayback;
+        paused = q1_cls.demo_paused;
+    } else {
+        rec = (cls.demo.recording != 0);
+        play = (cls.demo.playback != 0);
+        paused = cls.demo.paused;
+    }
+    if (out_recording) *out_recording = rec;
+    if (out_playing)   *out_playing = play;
+    if (out_paused)    *out_paused = paused;
+}
+
+static void Host_GetKeyBindings(const char *cmd, char *primary_out, size_t primary_sz,
+                                char *secondary_out, size_t secondary_sz)
+{
+    if (primary_out && primary_sz > 0) primary_out[0] = '\0';
+    if (secondary_out && secondary_sz > 0) secondary_out[0] = '\0';
+    if (!cmd || !cmd[0]) return;
+
+    int found = 0;
+    int k = Key_EnumBindings(0, cmd);
+    while (k != -1 && found < 2) {
+        const char *name = Key_KeynumToString(k);
+        if (name && name[0]) {
+            if (found == 0 && primary_out && primary_sz > 0) {
+                Q_strlcpy(primary_out, name, primary_sz);
+            } else if (found == 1 && secondary_out && secondary_sz > 0) {
+                Q_strlcpy(secondary_out, name, secondary_sz);
+            }
+            found++;
+        }
+        k = Key_EnumBindings(k + 1, cmd);
+    }
+}
+
+static void Host_BindKeyNum(int engine_key, const char *cmd)
+{
+    if (engine_key <= 0 || engine_key >= K_MAX_KEYS || !cmd || !cmd[0])
+        return;
+    /* Keep at most 2 bindings per command (evict oldest if a 3rd would be added) */
+    int first = Key_EnumBindings(0, cmd);
+    int second = (first != -1) ? Key_EnumBindings(first + 1, cmd) : -1;
+    if (first != -1 && second != -1 && first != engine_key && second != engine_key) {
+        Key_SetBinding(first, NULL);
+    }
+    Key_SetBinding(engine_key, cmd);
+}
+
+static void Host_UnbindCmd(const char *cmd)
+{
+    if (!cmd || !cmd[0]) return;
+    int k = Key_EnumBindings(0, cmd);
+    while (k != -1) {
+        Key_SetBinding(k, NULL);
+        k = Key_EnumBindings(k + 1, cmd);
+    }
+}
+
+static const char *Host_KeynumToName(int engine_key)
+{
+    if (engine_key <= 0 || engine_key >= K_MAX_KEYS)
+        return "";
+    return Key_KeynumToString(engine_key);
+}
+
+static void Host_ResetDefaultBinds(void)
+{
+    if (FS_FileExists("default.cfg")) {
+        Cbuf_AddText(&cmd_buffer, "exec default.cfg\n");
+    } else {
+        Cbuf_AddText(&cmd_buffer,
+            "bind w +forward; bind s +back; bind a +moveleft; bind d +moveright; "
+            "bind SPACE +moveup; bind c +movedown; bind SHIFT +speed; "
+            "bind MOUSE1 +attack; bind MOUSE2 +attack2; bind e +use; "
+            "bind MWHEELUP weapprev; bind MWHEELDOWN weapnext; "
+            "bind TAB score; bind t messagemode; bind F6 quicksave; bind F9 quickload\n");
+    }
+    Key_ApplyDefaultUtilityBinds();
 }
 
 static void Host_EnumSaves(void (*sink)(const char *slot, const char *label, const char *comment,
@@ -1154,6 +1300,7 @@ static bool EnsureRuntime(void)
     host.get_renderer_name      = Host_GetRendererName;
     host.get_version_string     = Host_GetVersionString;
     host.get_active_game_dir    = Host_GetActiveGameDir;
+    host.get_base_game_dir      = Host_GetBaseGameDir;
     host.is_in_game             = Host_IsInGame;
     host.vulkan_compiled        = Host_VulkanCompiled;
     host.get_clipboard          = Host_GetClipboard;
@@ -1178,6 +1325,13 @@ static bool EnsureRuntime(void)
     host.pop_layer              = Host_PopLayer;
     host.queue_async_work       = Host_QueueAsyncWork;
     host.enum_maps              = Host_EnumMaps;
+    host.enum_episodes          = Host_EnumEpisodes;
+    host.get_demo_status        = Host_GetDemoStatus;
+    host.get_key_bindings       = Host_GetKeyBindings;
+    host.bind_key_num           = Host_BindKeyNum;
+    host.unbind_cmd             = Host_UnbindCmd;
+    host.keynum_to_name         = Host_KeynumToName;
+    host.reset_default_binds    = Host_ResetDefaultBinds;
     host.enum_saves             = Host_EnumSaves;
     host.enum_demos             = Host_EnumDemos;
     host.enum_mods              = Host_EnumMods;

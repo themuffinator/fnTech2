@@ -44,9 +44,55 @@ namespace fntech2::ui {
 constexpr size_t kMaxVisibleRows = 8;
 constexpr size_t kMaxSettingSlots = 10;
 constexpr size_t kSettingsTabGroups = 7; /* 0 = search, 1..6 = tabs 1..6 */
+constexpr size_t kSettingsTotalTabs = 9; /* 0..7 + 8 = Key Bindings */
+constexpr size_t kMaxKeyBindSlots = 10;
+constexpr size_t kMaxEpisodeSlots = 6;
+constexpr size_t kMaxFavSlots = 16;
 constexpr size_t kMaxStorageSlots = 9;
 constexpr size_t kMaxSaveSlots = 16;
 constexpr double kPrefetchIdleDelaySec = 0.25;
+
+struct KeyBindRowView {
+    std::string cmd;
+    std::string label;
+    std::string desc;
+    std::string primary;
+    std::string secondary;
+};
+
+struct KeyBindSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *label = nullptr;
+    Rml::ElementText *desc = nullptr;
+    Rml::Element *pri_el = nullptr;
+    Rml::ElementText *pri_txt = nullptr;
+    Rml::Element *sec_el = nullptr;
+    Rml::ElementText *sec_txt = nullptr;
+    bool visible = false;
+    bool pri_unbound = false;
+    bool sec_unbound = false;
+    bool capturing = false;
+    std::string cached_label;
+    std::string cached_desc;
+    std::string cached_pri;
+    std::string cached_sec;
+};
+
+struct EpisodeSlotDom {
+    Rml::Element *btn = nullptr;
+    Rml::ElementText *label = nullptr;
+    bool visible = false;
+    std::string cached_label;
+};
+
+struct FavSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *slot_lbl = nullptr;
+    Rml::ElementText *addr = nullptr;
+    bool visible = false;
+    std::string cached_slot;
+    std::string cached_addr;
+};
 
 struct SettingSlotDom {
     Rml::Element *row = nullptr;
@@ -138,9 +184,12 @@ struct ModSlotDom {
     Rml::Element *row = nullptr;
     Rml::ElementText *title = nullptr;
     Rml::ElementText *dir = nullptr;
+    Rml::ElementText *status = nullptr;
     bool visible = false;
+    bool active = false;
     std::string cached_title;
     std::string cached_dir;
+    std::string cached_status;
 };
 
 struct ShellDomSlots {
@@ -150,6 +199,7 @@ struct ShellDomSlots {
     Rml::ElementText *back_lbl = nullptr;
     Rml::Element *con_item = nullptr;
     Rml::ElementText *right_lbl = nullptr;
+    bool title_backdrop = false;
     bool player_backdrop = false;
     bool tabs_vis = false;
     bool con_vis = false;
@@ -173,23 +223,47 @@ struct RmlRuntime::Impl {
     bool theme_initialized = false;
 
     /* Pre-allocated DOM slot handles (zero data-for churn) */
-    Rml::Element *title_preset_chips[PRESET_COUNT] = {};
     Rml::Element *settings_preset_cards[PRESET_COUNT] = {};
     int active_preset_dom_idx = -1;
 
     SettingSlotDom tab_setting_slots[kSettingsTabGroups][kMaxSettingSlots];
-    Rml::Element *settings_tab_btns[8] = {};
-    Rml::Element *settings_panes[9] = {}; /* 0..7 = tabs 0..7, 8 = search */
+    Rml::Element *settings_tab_btns[kSettingsTotalTabs] = {};
+    Rml::Element *settings_panes[kSettingsTotalTabs + 1] = {}; /* 0..8 = tabs, 9 = search */
     Rml::Element *settings_pagers[kSettingsTabGroups] = {};
     Rml::ElementText *settings_pager_lbls[kSettingsTabGroups] = {};
     std::string settings_pager_cache[kSettingsTabGroups];
     bool settings_pager_vis[kSettingsTabGroups] = {};
     std::vector<SettingRowView> tab_settings[kSettingsTabGroups];
+    std::string tab_subcats[kSettingsTabGroups] = { "all", "all", "all", "all", "all", "all", "all" };
     int tab_offsets[kSettingsTabGroups] = {};
     bool tab_populated[kSettingsTabGroups] = {};
     bool tab_slots_inited[kSettingsTabGroups] = {};
     int active_settings_pane = -1;
     int active_settings_btn = -1;
+
+    /* Key Bindings (Tab 8 — lazily initialized 10-slot virtualized list) */
+    KeyBindSlotDom keybind_slots[kMaxKeyBindSlots];
+    Rml::Element *keybind_pager = nullptr;
+    Rml::ElementText *keybind_pager_lbl = nullptr;
+    std::string keybind_pager_cache;
+    bool keybind_pager_vis = false;
+    bool keybind_slots_inited = false;
+    std::string keybind_cat = "all";
+    int keybind_offset = 0;
+    std::vector<KeyBindRowView> keybind_rows;
+    bool bind_capture_active = false;
+    std::string bind_capture_cmd;
+    std::string bind_capture_label;
+
+    /* Episodes (Campaigns) & Favorites (Multiplayer Address Book) */
+    EpisodeSlotDom episode_slots[kMaxEpisodeSlots];
+    std::vector<EpisodeItem> episodes;
+    int episodes_count = 0;
+
+    FavSlotDom fav_slots[kMaxFavSlots];
+    std::vector<std::pair<int, std::string>> fav_entries; /* (adr_idx, addr) */
+    int favs_count = 0;
+    std::string fav_new_addr;
 
     StorageSlotDom storage_slots[kMaxStorageSlots];
     MapSlotDom map_slots[kMaxVisibleRows];
@@ -247,6 +321,8 @@ struct RmlRuntime::Impl {
     std::string version_str = "fnTech2";
     std::string resolution_label = "1280x720";
     std::string active_game_dir = "baseq2";
+    std::string base_game_dir = "baseq2";
+    bool is_mod_active = false;
     std::string preset_key = "balanced";
     std::string preset_badge = "Balanced";
     std::string hud_mode_label = "Classic";
@@ -304,6 +380,7 @@ struct RmlRuntime::Impl {
     int settings_tab = 0;
     std::string settings_filter;
     std::string prev_settings_filter;
+    bool gp_tester_open = false;
     std::vector<SettingRowView> visible_settings;
     std::vector<std::string> audio_devices;
     std::vector<std::string> hrtf_profiles;
@@ -404,9 +481,28 @@ struct RmlRuntime::Impl {
     std::string host_map_levelshot;
     bool host_map_has_levelshot = false;
     std::string prev_host_map;
+    std::string host_hostname = "fnTech2 Server";
+    std::string prev_host_hostname = "fnTech2 Server";
     int host_rules = 0;
     std::string host_rules_label = "Deathmatch";
     int host_maxclients = 8;
+    int host_fraglimit = 20;
+    int host_timelimit = 15;
+    std::string host_fraglimit_label = "20";
+    std::string host_timelimit_label = "15 min";
+    int host_dmflags = 16;
+    bool dmf_falling = true;
+    bool dmf_weapstay = false;
+    bool dmf_instant = true;
+    bool dmf_powerups = true;
+    bool dmf_health = true;
+    bool dmf_armor = true;
+    bool dmf_farthest = false;
+    bool dmf_samemap = false;
+    bool dmf_forcerespawn = false;
+    bool dmf_infammo = false;
+    bool dmf_fixedfov = false;
+    bool dmf_quaddrop = false;
     int host_bots = 4;
     int host_bot_skill = 3;
     std::string host_bot_skill_label = "Veteran (3)";
@@ -431,6 +527,10 @@ struct RmlRuntime::Impl {
     std::vector<DemoItem> vis_demos;
     std::string demos_total_label = "0 demos";
     std::string demos_window_label = "0 / 0";
+    bool demo_recording = false;
+    bool demo_playing = false;
+    bool demo_paused = false;
+    std::string demo_record_name = "demo1";
 
     /* Throttling & HUD value caches */
     double last_gp_poll_sec = -10.0;
@@ -449,9 +549,12 @@ struct RmlRuntime::Impl {
     std::string prev_player_name = "Player";
     std::string player_model = "male";
     std::string player_skin = "grunt";
+    std::string player_gender = "male";
+    std::string player_vwep_label = "On";
     int player_hand = 0;
     std::string player_hand_label = "Right";
     std::string player_rail_color = "blue";
+    std::string player_rail_spiral_color = "blue";
     int player_q1_shirt = 0;
     int player_q1_pants = 0;
     std::string player_q1_shirt_label = "0: Steel";
@@ -508,12 +611,18 @@ struct RmlRuntime::Impl {
     void RefreshGamepadStatus(bool refresh_devices);
     void ResetAllSlotCaches();
     void ResetSlotBaselines();
-    void InitPresetChips(Rml::ElementDocument *doc);
     void InitPresetCards(Rml::ElementDocument *doc);
     void SyncActivePresetVisuals();
     void InitSettingSlotGroup(Rml::ElementDocument *doc, size_t group,
                               const char *host_id, const char *pager_id, const char *pager_lbl_id);
     bool EnsureSettingSlotGroup(size_t group);
+    bool EnsureKeyBindSlots();
+    void RebuildKeyBinds();
+    void SyncKeyBindSlots();
+    void SyncEpisodeSlots();
+    void RefreshFavorites();
+    void SyncFavSlots();
+    void SyncDmFlagsFromInt(int flags);
     void SyncSettingsTabVisibility(bool force_all = false);
     void InitDocumentSlots(const std::string &screen, Rml::ElementDocument *doc);
     void SyncStorageSlots();

@@ -7,12 +7,17 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">{{mp_screen_title}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">{{mp_screen_title}}</div>
+                    <div class="screen-rule"></div>
+                </div>
                 <div class="pill pill-accent">{{servers_total_label}}</div>
             </div>
             <div class="toolbar">
-                <div class="chip" data-class-active="mp_tab == 0" data-event-click="set_mp_tab(0)">Server Browser</div>
-                <div class="chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">{{mp_host_tab_label}}</div>
+                <div class="subcat-chip" data-class-active="mp_tab == 0" data-event-click="set_mp_tab(0)">Server Browser</div>
+                <div class="subcat-chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">{{mp_host_tab_label}}</div>
+                <div class="subcat-chip" data-class-active="mp_tab == 2" data-event-click="set_mp_tab(2)">Favorites</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -24,8 +29,9 @@
                 <div class="chip" data-class-active="srv_non_empty" data-event-click="action('toggle_srv_non_empty')">Non-Empty</div>
                 <div class="chip" data-class-active="srv_not_full" data-event-click="action('toggle_srv_not_full')">Not Full</div>
                 <div class="btn btn-sm" data-event-click="action('refresh_servers')">Refresh</div>
-                <input type="text" class="text-input" data-value="direct_connect_addr" placeholder="host:port" />
+                <input type="text" class="text-input" style="width: 190dp;" data-value="direct_connect_addr" placeholder="host:port" />
                 <div class="btn btn-primary btn-sm" data-event-click="action('direct_connect')">Connect</div>
+                <div class="btn btn-sm" data-event-click="action('add_favorite_direct')">Save Fav</div>
             </div>
             <div class="table-header">
                 <div class="col-grow">SERVER NAME</div>
@@ -41,30 +47,39 @@
             </div>
         </div>
 
-        <!-- TAB 1: CREATE SERVER & BOTS -->
-        <div class="content-pane" data-class-hidden="mp_tab != 1">
-            <div class="card">
-                <div class="card-title">{{mp_host_heading}}</div>
-                <div class="card-meta">{{mp_host_subtitle}}</div>
+        <!-- TAB 1: CREATE SERVER, RULES & BOTS -->
+        <div class="host-grid" data-class-hidden="mp_tab != 1">
+            <div class="host-left">
                 <div class="settings-list">
                     <div class="setting-row" data-if="gametype_count > 1">
                         <div class="setting-info">
-                            <div class="setting-label">Rules</div>
-                            <div class="setting-desc">Match gametype supported by {{profile_title}}</div>
+                            <div class="setting-label">Match Rules</div>
+                            <div class="setting-desc">Gametype supported by {{profile_title}}</div>
                         </div>
                         <div class="setting-controls">
-                            <div class="btn btn-sm" data-event-click="step_host('rules', -1)">-</div>
+                            <div class="btn btn-sm" data-event-click="step_host('rules', -1)">&lt;</div>
                             <div class="setting-val">{{host_rules_label}}</div>
-                            <div class="btn btn-sm" data-event-click="step_host('rules', 1)">+</div>
+                            <div class="btn btn-sm" data-event-click="step_host('rules', 1)">&gt;</div>
                         </div>
                     </div>
                     <div class="setting-row">
                         <div class="setting-info">
-                            <div class="setting-label">Map</div>
-                            <div class="setting-desc">Starting map for the hosted match</div>
+                            <div class="setting-label">Initial Map</div>
+                            <div class="setting-desc">Cycle installed maps or type a BSP name</div>
                         </div>
                         <div class="setting-controls">
-                            <input type="text" class="text-input" data-value="host_map" />
+                            <div class="btn btn-sm" data-event-click="step_host('map', -1)">&lt;</div>
+                            <input type="text" class="text-input" style="width: 180dp;" data-value="host_map" />
+                            <div class="btn btn-sm" data-event-click="step_host('map', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Server Name</div>
+                            <div class="setting-desc">Public hostname shown in server browsers</div>
+                        </div>
+                        <div class="setting-controls">
+                            <input type="text" class="text-input" data-value="host_hostname" />
                         </div>
                     </div>
                     <div class="setting-row">
@@ -78,10 +93,32 @@
                             <div class="btn btn-sm" data-event-click="step_host('maxclients', 2)">+</div>
                         </div>
                     </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Frag Limit</div>
+                            <div class="setting-desc">Frags required to win (0 = unlimited)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('fraglimit', -5)">-</div>
+                            <div class="setting-val">{{host_fraglimit_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('fraglimit', 5)">+</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Time Limit</div>
+                            <div class="setting-desc">Match duration in minutes (0 = unlimited)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('timelimit', -5)">-</div>
+                            <div class="setting-val">{{host_timelimit_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('timelimit', 5)">+</div>
+                        </div>
+                    </div>
                     <div class="setting-row" data-if="cap_bots">
                         <div class="setting-info">
                             <div class="setting-label">Bot Count</div>
-                            <div class="setting-desc">Number of Recast/Detour bots added on map start</div>
+                            <div class="setting-desc">Recast/Detour bots added immediately on match start</div>
                         </div>
                         <div class="setting-controls">
                             <div class="btn btn-sm" data-event-click="step_host('bots', -1)">-</div>
@@ -95,15 +132,15 @@
                             <div class="setting-desc">Skill tier (1 Novice .. 5 Nightmare)</div>
                         </div>
                         <div class="setting-controls">
-                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', -1)">-</div>
+                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', -1)">&lt;</div>
                             <div class="setting-val">{{host_bot_skill_label}}</div>
-                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', 1)">+</div>
+                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', 1)">&gt;</div>
                         </div>
                     </div>
                     <div class="setting-row" data-if="cap_bots">
                         <div class="setting-info">
                             <div class="setting-label">Bot Auto-Fill</div>
-                            <div class="setting-desc">Minimum active players kept filled by bots (bot_minClients)</div>
+                            <div class="setting-desc">Minimum active players kept filled by bots</div>
                         </div>
                         <div class="setting-controls">
                             <div class="btn btn-sm" data-event-click="step_host('bot_autofill', -2)">-</div>
@@ -112,14 +149,54 @@
                         </div>
                     </div>
                 </div>
-                <div class="levelshot-card levelshot-inline" data-if="host_map_has_levelshot">
-                    <img class="levelshot-img" data-attr-src="host_map_levelshot" />
+            </div>
+
+            <div class="host-right">
+                <div class="levelshot-card levelshot-inline">
+                    <img class="levelshot-img" data-class-hidden="!host_map_has_levelshot" data-attr-src="host_map_levelshot" />
+                    <div class="levelshot-empty" data-class-hidden="host_map_has_levelshot">{{host_map}}</div>
                     <div class="levelshot-title">{{host_map_title}}</div>
-                    <div class="levelshot-meta">{{host_map}}  {{host_map_types}}</div>
+                    <div class="levelshot-meta">{{host_map}}  &#183;  {{host_rules_label}}</div>
+                    <div class="btn btn-primary btn-full" data-event-click="action('start_server')">Start Match</div>
                 </div>
-                <div class="toolbar">
-                    <div class="btn btn-primary" data-event-click="action('start_server')">Start Server</div>
+
+                <div class="card card-compact">
+                    <div class="title-plinth-label">DEATHMATCH FLAGS (dmflags {{host_dmflags}})</div>
+                    <div class="flag-grid">
+                        <div class="flag-chip" data-class-active="dmf_falling" data-event-click="toggle_dmflag(3, 1)">Falling Damage</div>
+                        <div class="flag-chip" data-class-active="dmf_weapstay" data-event-click="toggle_dmflag(2, 0)">Weapons Stay</div>
+                        <div class="flag-chip" data-class-active="dmf_instant" data-event-click="toggle_dmflag(4, 0)">Instant Items</div>
+                        <div class="flag-chip" data-class-active="dmf_powerups" data-event-click="toggle_dmflag(1, 1)">Powerups</div>
+                        <div class="flag-chip" data-class-active="dmf_health" data-event-click="toggle_dmflag(0, 1)">Health</div>
+                        <div class="flag-chip" data-class-active="dmf_armor" data-event-click="toggle_dmflag(11, 1)">Armor</div>
+                        <div class="flag-chip" data-class-active="dmf_farthest" data-event-click="toggle_dmflag(9, 0)">Spawn Farthest</div>
+                        <div class="flag-chip" data-class-active="dmf_samemap" data-event-click="toggle_dmflag(5, 0)">Same Map</div>
+                        <div class="flag-chip" data-class-active="dmf_forcerespawn" data-event-click="toggle_dmflag(10, 0)">Force Respawn</div>
+                        <div class="flag-chip" data-class-active="dmf_infammo" data-event-click="toggle_dmflag(13, 0)">Infinite Ammo</div>
+                        <div class="flag-chip" data-class-active="dmf_fixedfov" data-event-click="toggle_dmflag(15, 0)">Fixed FOV</div>
+                        <div class="flag-chip" data-class-active="dmf_quaddrop" data-event-click="toggle_dmflag(14, 0)">Quad Drop</div>
+                    </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- TAB 2: FAVORITES / ADDRESS BOOK (adr0..adr15) -->
+        <div class="content-pane-fixed" data-class-hidden="mp_tab != 2">
+            <div class="toolbar">
+                <input type="text" class="text-input" style="width: 280dp;" data-value="fav_new_addr" placeholder="Add server address (host:port)..." />
+                <div class="btn btn-primary btn-sm" data-event-click="action('add_favorite')">Add Favorite</div>
+                <div class="btn btn-sm" data-event-click="action('refresh_servers')">Ping All Favorites</div>
+            </div>
+            <div class="table-header">
+                <div class="col-sm" style="text-align: left;">SLOT</div>
+                <div class="col-grow">SERVER ADDRESS</div>
+                <div class="col-sm">JOIN</div>
+                <div class="col-sm">REMOVE</div>
+            </div>
+            <div id="favs-slot-host" class="slot-list"></div>
+            <div class="card" data-class-hidden="favs_count != 0">
+                <div class="card-title">No favorite servers saved</div>
+                <div class="card-meta">Enter an IP or hostname above to store it in your classic address book (adr0-adr15).</div>
             </div>
         </div>
     </div>

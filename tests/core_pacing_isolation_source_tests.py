@@ -113,7 +113,10 @@ def test_core03_qol_contracts() -> None:
     assert "ModCfg_FormatDeltaBuffer(" in mod_cfg_c
 
     saves_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "saves.rml").read_text(encoding="utf-8")
-    rml_runtime_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_runtime_cpp = "\n".join(
+        (ROOT / "src" / "client" / "ui_rmlui" / name).read_text(encoding="utf-8")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
     assert "save_modal_open" in saves_rml
     assert "saves-slot-host" in saves_rml
     assert "delete_save_slot(" in rml_runtime_cpp

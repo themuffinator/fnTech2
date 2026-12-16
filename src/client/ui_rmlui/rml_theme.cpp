@@ -117,65 +117,65 @@ void ApplyFamilyGeometry(ResolvedThemeTokens &t)
 {
     switch (t.family) {
     case FNTECH2_UI_FAMILY_INDUSTRIAL:
-        t.radius_card_dp    = 6.0f;
-        t.radius_btn_dp     = 5.0f;
-        t.radius_row_dp     = 4.0f;
-        t.radius_chip_dp    = 4.0f;
-        t.border_w_dp       = 1.0f;
-        t.hero_border_w_dp  = 4.0f;
-        t.title_tracking_dp = 1.4f;
-        t.glow_alpha        = 28;
-        break;
-    case FNTECH2_UI_FAMILY_GOTHIC:
         t.radius_card_dp    = 3.0f;
-        t.radius_btn_dp     = 2.0f;
+        t.radius_btn_dp     = 3.0f;
         t.radius_row_dp     = 2.0f;
         t.radius_chip_dp    = 2.0f;
+        t.border_w_dp       = 1.0f;
+        t.hero_border_w_dp  = 4.0f;
+        t.title_tracking_dp = 1.8f;
+        t.glow_alpha        = 34;
+        break;
+    case FNTECH2_UI_FAMILY_GOTHIC:
+        t.radius_card_dp    = 2.0f;
+        t.radius_btn_dp     = 1.5f;
+        t.radius_row_dp     = 1.5f;
+        t.radius_chip_dp    = 1.5f;
         t.border_w_dp       = 1.5f;
         t.hero_border_w_dp  = 4.0f;
-        t.title_tracking_dp = 1.9f;
-        t.glow_alpha        = 42;
+        t.title_tracking_dp = 2.4f;
+        t.glow_alpha        = 48;
         break;
     case FNTECH2_UI_FAMILY_NOIR_CYBER:
-        t.radius_card_dp    = 5.0f;
-        t.radius_btn_dp     = 4.0f;
+        t.radius_card_dp    = 3.0f;
+        t.radius_btn_dp     = 3.0f;
+        t.radius_row_dp     = 2.0f;
+        t.radius_chip_dp    = 2.0f;
+        t.border_w_dp       = 1.0f;
+        t.hero_border_w_dp  = 4.0f;
+        t.title_tracking_dp = 2.0f;
+        t.glow_alpha        = 72;
+        break;
+    case FNTECH2_UI_FAMILY_TACTICAL:
+        t.radius_card_dp    = 1.5f;
+        t.radius_btn_dp     = 1.5f;
+        t.radius_row_dp     = 1.0f;
+        t.radius_chip_dp    = 1.0f;
+        t.border_w_dp       = 1.0f;
+        t.hero_border_w_dp  = 3.0f;
+        t.title_tracking_dp = 1.6f;
+        t.glow_alpha        = 28;
+        break;
+    case FNTECH2_UI_FAMILY_ARCADE_INDIE:
+        t.radius_card_dp    = 7.0f;
+        t.radius_btn_dp     = 6.0f;
+        t.radius_row_dp     = 5.0f;
+        t.radius_chip_dp    = 6.0f;
+        t.border_w_dp       = 1.5f;
+        t.hero_border_w_dp  = 5.0f;
+        t.title_tracking_dp = 1.1f;
+        t.glow_alpha        = 50;
+        break;
+    case FNTECH2_UI_FAMILY_ENGINE:
+    default:
+        t.radius_card_dp    = 4.0f;
+        t.radius_btn_dp     = 3.0f;
         t.radius_row_dp     = 3.0f;
         t.radius_chip_dp    = 3.0f;
         t.border_w_dp       = 1.0f;
         t.hero_border_w_dp  = 4.0f;
         t.title_tracking_dp = 1.6f;
-        t.glow_alpha        = 68;
-        break;
-    case FNTECH2_UI_FAMILY_TACTICAL:
-        t.radius_card_dp    = 2.0f;
-        t.radius_btn_dp     = 2.0f;
-        t.radius_row_dp     = 2.0f;
-        t.radius_chip_dp    = 2.0f;
-        t.border_w_dp       = 1.0f;
-        t.hero_border_w_dp  = 3.0f;
-        t.title_tracking_dp = 1.3f;
-        t.glow_alpha        = 24;
-        break;
-    case FNTECH2_UI_FAMILY_ARCADE_INDIE:
-        t.radius_card_dp    = 10.0f;
-        t.radius_btn_dp     = 8.0f;
-        t.radius_row_dp     = 6.0f;
-        t.radius_chip_dp    = 8.0f;
-        t.border_w_dp       = 1.5f;
-        t.hero_border_w_dp  = 5.0f;
-        t.title_tracking_dp = 0.8f;
-        t.glow_alpha        = 46;
-        break;
-    case FNTECH2_UI_FAMILY_ENGINE:
-    default:
-        t.radius_card_dp    = 8.0f;
-        t.radius_btn_dp     = 6.0f;
-        t.radius_row_dp     = 4.0f;
-        t.radius_chip_dp    = 4.0f;
-        t.border_w_dp       = 1.0f;
-        t.hero_border_w_dp  = 4.0f;
-        t.title_tracking_dp = 1.3f;
-        t.glow_alpha        = 30;
+        t.glow_alpha        = 32;
         break;
     }
 }
@@ -312,11 +312,12 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
 {
     const ThemeRgb kDeep{ 7, 9, 13 };
     const ThemeRgb backdrop_rgb = MixRgb(kDeep, t.bg_bot, 0.72f);
+    const ThemeRgb scrim_top_rgb = MixRgb(backdrop_rgb, t.bg_top, 0.40f);
     const ThemeRgb surface_elev = MixRgb(t.surface, t.bg_top, 0.42f);
     const ThemeRgb surface_row  = MixRgb(kDeep, t.surface, 0.85f);
     const ThemeRgb surface_hov  = MixRgb(surface_elev, t.accent, 0.24f);
     const ThemeRgb surface_inp  = MixRgb(kDeep, t.bg_bot, 0.55f);
-    const ThemeRgb surface_mod  = MixRgb(kDeep, t.surface, 0.92f);
+    const ThemeRgb surface_mod  = MixRgb(kDeep, t.surface, 0.94f);
     const ThemeRgb surface_prm  = MixRgb(kDeep, t.bg_bot, 0.62f);
     const ThemeRgb surface_con  = MixRgb(kDeep, t.bg_bot, 0.76f);
     const ThemeRgb surface_ctb  = MixRgb(t.surface, t.bg_top, 0.28f);
@@ -334,25 +335,33 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
 
     char num[64];
     std::string css;
-    css.reserve(3072 + override_rcss.size());
+    css.reserve(4096 + override_rcss.size());
 
     css += "/* Synthesized fnTech2 theme tokens: profile=" + t.resolved_key +
            " family=" + t.family_key + " */\n";
     css += "body {\n";
-    css += "    --ui-backdrop: " + FormatRgba(backdrop_rgb, 216) + ";\n";
+    css += "    --ui-backdrop: " + FormatRgba(backdrop_rgb, 210) + ";\n";
     css += "    --ui-backdrop-opaque: " + FormatHex(backdrop_rgb) + ";\n";
-    css += "    --ui-surface: " + FormatRgba(t.surface, 234) + ";\n";
-    css += "    --ui-surface-elevated: " + FormatRgba(surface_elev, 224) + ";\n";
-    css += "    --ui-surface-row: " + FormatRgba(surface_row, 222) + ";\n";
-    css += "    --ui-surface-hover: " + FormatRgba(surface_hov, 242) + ";\n";
-    css += "    --ui-surface-input: " + FormatRgba(surface_inp, 240) + ";\n";
+    css += "    --ui-scrim-strong: " + FormatRgba(backdrop_rgb, 234) + ";\n";
+    css += "    --ui-scrim-fade: " + FormatRgba(backdrop_rgb, 62) + ";\n";
+    css += "    --ui-scrim-top: " + FormatRgba(scrim_top_rgb, 204) + ";\n";
+    css += "    --ui-scrim-bot: " + FormatRgba(backdrop_rgb, 224) + ";\n";
+    css += "    --ui-surface: " + FormatRgba(t.surface, 222) + ";\n";
+    css += "    --ui-surface-glass: " + FormatRgba(t.surface, 192) + ";\n";
+    css += "    --ui-surface-elevated: " + FormatRgba(surface_elev, 216) + ";\n";
+    css += "    --ui-surface-row: " + FormatRgba(surface_row, 206) + ";\n";
+    css += "    --ui-surface-hover: " + FormatRgba(surface_hov, 238) + ";\n";
+    css += "    --ui-surface-input: " + FormatRgba(surface_inp, 236) + ";\n";
     css += "    --ui-surface-modal: " + FormatHex(surface_mod) + ";\n";
-    css += "    --ui-surface-prompt: " + FormatRgba(surface_prm, 242) + ";\n";
+    css += "    --ui-surface-prompt: " + FormatRgba(surface_prm, 228) + ";\n";
     css += "    --ui-surface-hud: " + FormatRgba(backdrop_rgb, 182) + ";\n";
     css += "    --ui-surface-con: " + FormatRgba(surface_con, 242) + ";\n";
     css += "    --ui-surface-con-opaque: " + FormatHex(surface_con) + ";\n";
     css += "    --ui-surface-con-title: " + FormatRgba(surface_ctb, 236) + ";\n";
     css += "    --ui-surface-osk: " + FormatRgba(surface_con, 248) + ";\n";
+    css += "    --ui-nav-sweep: " + FormatRgba(t.accent, 54) + ";\n";
+    css += "    --ui-nav-sweep-pri: " + FormatRgba(t.accent, 88) + ";\n";
+    css += "    --ui-nav-sweep-end: rgba(0, 0, 0, 0);\n";
 
     css += "    --ui-border: " + FormatRgba(border_rgb, 56) + ";\n";
     css += "    --ui-border-subtle: " + FormatRgba(border_rgb, 34) + ";\n";
@@ -403,6 +412,11 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "\n@media (theme: opaque-backing) {\n"
            "    body {\n"
            "        --ui-backdrop: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-scrim-strong: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-scrim-fade: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-scrim-top: " + FormatHex(scrim_top_rgb) + ";\n"
+           "        --ui-scrim-bot: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-surface-glass: " + FormatHex(t.surface) + ";\n"
            "        --ui-surface-con: " + FormatHex(surface_con) + ";\n"
            "    }\n"
            "}\n";
@@ -411,7 +425,12 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "    body {\n"
            "        --ui-backdrop: #000000;\n"
            "        --ui-backdrop-opaque: #000000;\n"
+           "        --ui-scrim-strong: #000000;\n"
+           "        --ui-scrim-fade: #000000;\n"
+           "        --ui-scrim-top: #000000;\n"
+           "        --ui-scrim-bot: #000000;\n"
            "        --ui-surface: #0b0b0b;\n"
+           "        --ui-surface-glass: #0b0b0b;\n"
            "        --ui-surface-elevated: #141414;\n"
            "        --ui-surface-row: #0f0f0f;\n"
            "        --ui-surface-hover: #222222;\n"
@@ -423,6 +442,9 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-surface-con-opaque: #000000;\n"
            "        --ui-surface-con-title: #0d0d0d;\n"
            "        --ui-surface-osk: #000000;\n"
+           "        --ui-nav-sweep: rgba(253, 224, 71, 68);\n"
+           "        --ui-nav-sweep-pri: rgba(253, 224, 71, 96);\n"
+           "        --ui-nav-sweep-end: #000000;\n"
            "        --ui-border: #ffffff;\n"
            "        --ui-border-subtle: #d4d4d4;\n"
            "        --ui-border-strong: #ffffff;\n"

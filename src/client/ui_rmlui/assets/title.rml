@@ -4,90 +4,98 @@
     <link type="text/template" href="shell.rml" />
 </head>
 <body template="menu_shell">
-    <div class="shell">
-        <div class="header">
-            <div class="brand-group">
-                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
-                <div class="brand-title-block">
-                    <div class="brand-engine-tag">FNTECH2  |  {{theme_family_label}}</div>
-                    <div class="brand-title">{{profile_title}}</div>
+    <div class="title-layout">
+        <!-- Left Cinematic Game Title & Navigation Column -->
+        <div class="title-rail">
+            <div class="title-lockup">
+                <div class="title-brand-row">
+                    <img class="title-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                    <div class="title-heading-col">
+                        <div class="title-eyebrow" data-if="in_game">PAUSED  &#183;  IN SESSION</div>
+                        <div class="title-eyebrow" data-if="!in_game">{{brand_subtitle}}</div>
+                        <div class="title-hero-name">{{profile_title}}</div>
+                    </div>
                 </div>
-                <div class="pill pill-accent">{{profile_key}}</div>
-                <div class="pill">{{renderer_label}}</div>
-                <div class="pill pill-ok">{{preset_badge}}</div>
+                <div class="title-rule"></div>
             </div>
-            <div class="pill-row">
-                <div class="subtitle">{{version_str}}</div>
+
+            <div class="title-nav">
+                <!-- Primary Action -->
+                <div class="menu-item menu-item-primary" data-if="in_game" data-event-click="action('resume')">
+                    <span>Resume Game</span><span class="menu-item-tag">PLAY</span>
+                </div>
+                <div class="menu-item menu-item-primary" data-if="!in_game" data-event-click="action('continue')">
+                    <span>{{play_cta_label}}</span><span class="menu-item-tag">PLAY</span>
+                </div>
+
+                <!-- In-Game Pause Actions -->
+                <div class="menu-item" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">
+                    <span>Quick Save</span><span class="menu-item-tag">F6</span>
+                </div>
+                <div class="menu-item" data-if="in_game && cap_quicksave" data-event-click="action('quickload')">
+                    <span>Quick Load</span><span class="menu-item-tag">F9</span>
+                </div>
+                <div class="menu-item" data-if="in_game && cap_campaigns" data-event-click="action('restart_map')">
+                    <span>Restart Level</span>
+                </div>
+
+                <!-- Title & Shared Game Navigation -->
+                <div class="menu-item" data-if="!in_game && cap_multiplayer && cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
+                    <span>{{mp_nav_label}}</span>
+                </div>
+                <div class="menu-item" data-if="!in_game && cap_campaigns" data-event-click="open_screen('campaigns')">
+                    <span>{{campaigns_title}}</span>
+                </div>
+                <div class="menu-item" data-if="!in_game && cap_multiplayer && !cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
+                    <span>{{mp_nav_label}}</span>
+                </div>
+                <div class="menu-item" data-if="cap_saves" data-event-click="open_screen('saves')">
+                    <span data-if="in_game">Save &amp; Load</span>
+                    <span data-if="!in_game">Load Game</span>
+                </div>
+                <div class="menu-item" data-if="cap_player_setup" data-event-click="open_screen('player')">
+                    <span>Player Setup</span>
+                </div>
+                <div class="menu-item" data-if="!in_game && cap_mods" data-event-click="open_screen('mods')">
+                    <span>Mods &amp; Expansions</span>
+                </div>
+                <div class="menu-item" data-if="cap_demos" data-event-click="open_screen('demos')">
+                    <span data-if="in_game">Demos &amp; Recording</span>
+                    <span data-if="!in_game">Demos &amp; Replays</span>
+                </div>
+                <div class="menu-item" data-event-click="open_screen('settings')">
+                    <span>Settings</span>
+                </div>
+
+                <div class="menu-divider"></div>
+
+                <div class="menu-item menu-item-sub" data-if="in_game" data-event-click="action('disconnect')">
+                    <span>Disconnect to Title</span>
+                </div>
+                <div class="menu-item menu-item-sub" data-event-click="action('switch_classic')">
+                    <span>Classic Menu</span>
+                </div>
+                <div class="menu-item menu-item-danger" data-event-click="action('prompt_quit')">
+                    <span>Quit {{profile_title}}</span>
+                </div>
             </div>
         </div>
 
-        <div class="split-main">
-            <div class="nav-rail">
-                <div class="nav-btn btn-primary" data-if="in_game" data-event-click="action('resume')">
-                    <span>Resume Game</span><span>PLAY</span>
-                </div>
-                <div class="nav-btn btn-primary" data-if="!in_game" data-event-click="action('continue')">
-                    <span>{{play_cta_label}}</span><span>PLAY</span>
-                </div>
-                <div class="nav-btn" data-if="cap_multiplayer && cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
-                    <span>{{mp_nav_label}}</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_campaigns" data-event-click="open_screen('campaigns')">
-                    <span>{{campaigns_title}}</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_multiplayer && !cap_skirmish_primary" data-event-click="open_screen('multiplayer')">
-                    <span>{{mp_nav_label}}</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_saves" data-event-click="open_screen('saves')">
-                    <span>Save &amp; Load Game</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_mods" data-event-click="open_screen('mods')">
-                    <span>Mods &amp; Content</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_demos" data-event-click="open_screen('demos')">
-                    <span>Demos &amp; Replays</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-if="cap_player_setup" data-event-click="open_screen('player')">
-                    <span>Player Setup</span><span>&gt;</span>
-                </div>
-                <div class="nav-btn" data-event-click="open_screen('settings')">
-                    <span>Settings &amp; Presets</span><span>&gt;</span>
-                </div>
-                <div class="section-label">INTERFACE</div>
-                <div class="nav-btn" data-event-click="action('switch_classic')">
-                    <span>Switch to Classic Menu</span><span>CLASSIC</span>
-                </div>
-                <div class="nav-btn" data-if="in_game" data-event-click="action('disconnect')">
-                    <span>Disconnect to Title</span><span>MENU</span>
-                </div>
-                <div class="nav-btn btn-danger" data-event-click="action('prompt_quit')">
-                    <span>Quit {{profile_title}}</span><span>EXIT</span>
-                </div>
-            </div>
+        <!-- Open Atmospheric Right Stage (Live 3D World / Attract Demo / Paused Scene) -->
+        <div class="title-stage">
+            <div class="title-watermark">FNTECH2  &#183;  {{renderer_label}}  &#183;  {{resolution_label}}  &#183;  {{version_str}}</div>
 
-            <div class="content-pane">
-                <div class="card card-hero">
-                    <div class="card-title">{{hero_heading}}</div>
-                    <div class="card-meta">{{hero_subtitle}}</div>
-                    <div class="toolbar">
-                        <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('resume')">Resume Session</div>
-                        <div class="btn btn-primary btn-sm" data-if="!in_game" data-event-click="action('continue')">{{play_cta_label}}</div>
-                        <div class="btn btn-sm" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">Quick Save</div>
-                        <div class="btn btn-sm" data-event-click="open_screen('settings')">Configure</div>
-                    </div>
+            <div class="title-plinth">
+                <div class="title-plinth-row">
+                    <div class="title-plinth-label">EXPERIENCE PRESET</div>
+                    <div class="btn btn-sm" data-event-click="open_screen('settings')">All Presets</div>
                 </div>
-
-                <div class="card">
-                    <div class="card-title">Quick Experience Preset (Vanilla to Modern)</div>
-                    <div class="card-meta">One-click experience profiles spanning 1996-1998 purist presentation through modern remastered rendering.</div>
-                    <div id="title-preset-chips" class="toolbar"></div>
+                <div class="title-plinth-row">
+                    <div class="btn btn-sm" data-event-click="step_preset(-1)">&lt;</div>
+                    <div class="title-plinth-val">{{preset_badge}}</div>
+                    <div class="btn btn-sm" data-event-click="step_preset(1)">&gt;</div>
                 </div>
-
-                <div class="card">
-                    <div class="card-title">Active Runtime Profile</div>
-                    <div class="card-meta">{{brand_subtitle}}  |  Renderer: {{renderer_label}}  |  Resolution: {{resolution_label}}  |  HUD: {{hud_mode_label}}</div>
-                    <div class="card-meta">{{status_notice}}</div>
-                </div>
+                <div class="title-plinth-note">{{status_notice}}</div>
             </div>
         </div>
     </div>

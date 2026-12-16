@@ -20,7 +20,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     box-sizing: border-box;
 }
 
-/* Full-screen translucent/opaque backdrop */
+/* Full-screen atmospheric directional scrims (live 3D world breathes through) */
 .backdrop {
     position: absolute;
     top: 0;
@@ -29,11 +29,15 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     bottom: 0;
     display: flex;
     flex-direction: column;
-    background-color: var(--ui-backdrop);
+    decorator: vertical-gradient(var(--ui-scrim-top) var(--ui-scrim-bot));
+}
+
+.backdrop.title-backdrop {
+    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-scrim-fade));
 }
 
 .backdrop.player-backdrop {
-    background-color: rgba(8, 12, 16, 0);
+    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));
 }
 
 .shell-mount {
@@ -55,19 +59,237 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex: 1;
     display: flex;
     flex-direction: column;
-    padding: 24dp 32dp 14dp 32dp;
+    padding: 26dp 38dp 14dp 38dp;
     min-height: 0;
     overflow: hidden;
 }
 
-/* Top header strip */
+/* ============================================================================
+ * Cinematic Game Title / Pause Layout
+ * ============================================================================ */
+.title-layout {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 36dp 44dp 18dp 48dp;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.title-rail {
+    width: 410dp;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
+    flex-shrink: 0;
+}
+
+.title-lockup {
+    display: flex;
+    flex-direction: column;
+    gap: 10dp;
+    margin-bottom: 14dp;
+}
+
+.title-brand-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 16dp;
+}
+
+.title-emblem {
+    width: 56dp;
+    height: 56dp;
+    flex-shrink: 0;
+}
+
+.title-heading-col {
+    display: flex;
+    flex-direction: column;
+    gap: 3dp;
+    min-width: 0;
+}
+
+.title-eyebrow {
+    font-size: 11dp;
+    font-weight: bold;
+    letter-spacing: 2.2dp;
+    color: var(--ui-accent-text);
+}
+
+.title-hero-name {
+    font-size: 30dp;
+    font-weight: bold;
+    letter-spacing: var(--ui-title-tracking);
+    color: var(--ui-text-bright);
+    line-height: 1.06;
+}
+
+.title-rule {
+    width: 78dp;
+    height: 3dp;
+    background-color: var(--ui-accent);
+}
+
+.title-nav {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2dp;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6dp;
+}
+
+.menu-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    height: 36dp;
+    padding: 0dp 14dp 0dp 16dp;
+    border-left: 4dp transparent;
+    color: var(--ui-text);
+    font-size: 17dp;
+    font-weight: bold;
+    letter-spacing: 0.7dp;
+    tab-index: auto;
+    nav-up: auto;
+    nav-down: auto;
+    nav-left: auto;
+    nav-right: auto;
+}
+
+.menu-item:hover, .menu-item:focus {
+    border-left-color: var(--ui-accent);
+    decorator: horizontal-gradient(var(--ui-nav-sweep) var(--ui-nav-sweep-end));
+    color: var(--ui-text-bright);
+}
+
+.menu-item-primary {
+    height: 44dp;
+    font-size: 19dp;
+    letter-spacing: 1.0dp;
+    border-left-color: var(--ui-accent);
+    decorator: horizontal-gradient(var(--ui-nav-sweep-pri) var(--ui-nav-sweep-end));
+    color: var(--ui-text-bright);
+    margin-bottom: 4dp;
+}
+
+.menu-item-primary:hover, .menu-item-primary:focus {
+    border-left-color: var(--ui-accent-bright);
+    decorator: horizontal-gradient(var(--ui-accent-mid) var(--ui-nav-sweep-end));
+    color: var(--ui-text-bright);
+}
+
+.menu-item-tag {
+    font-size: 10.5dp;
+    font-weight: bold;
+    letter-spacing: 1.4dp;
+    color: var(--ui-accent-text);
+}
+
+.menu-item-sub {
+    height: 30dp;
+    font-size: 13.5dp;
+    letter-spacing: 0.5dp;
+    color: var(--ui-text-muted);
+}
+
+.menu-item-sub:hover, .menu-item-sub:focus {
+    color: var(--ui-text-bright);
+}
+
+.menu-item-danger {
+    height: 32dp;
+    font-size: 14dp;
+    letter-spacing: 0.6dp;
+    color: #fca5a5;
+}
+
+.menu-item-danger:hover, .menu-item-danger:focus {
+    border-left-color: #f87171;
+    decorator: horizontal-gradient(rgba(220, 38, 38, 84) var(--ui-nav-sweep-end));
+    color: #ffffff;
+}
+
+.menu-divider {
+    height: 1dp;
+    width: 240dp;
+    margin: 7dp 0dp 7dp 14dp;
+    background-color: var(--ui-border-subtle);
+}
+
+/* Open right stage letting live 3D attract scene / paused level shine */
+.title-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: flex-end;
+    min-width: 0;
+    padding-left: 24dp;
+}
+
+.title-watermark {
+    font-size: 11dp;
+    font-weight: bold;
+    letter-spacing: 1.2dp;
+    color: var(--ui-text-muted);
+    padding: 4dp 10dp;
+    decorator: horizontal-gradient(var(--ui-nav-sweep-end) var(--ui-surface-glass));
+}
+
+.title-plinth {
+    width: 348dp;
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+    padding: 13dp 16dp;
+    border-left: 3dp var(--ui-accent);
+    decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface-glass) var(--ui-border-subtle) var(--ui-glow));
+}
+
+.title-plinth-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8dp;
+}
+
+.title-plinth-label {
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 1.4dp;
+    color: var(--ui-accent-text);
+}
+
+.title-plinth-val {
+    font-size: 15dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+    letter-spacing: 0.4dp;
+}
+
+.title-plinth-note {
+    font-size: 11.5dp;
+    color: var(--ui-text-muted);
+    line-height: 1.3;
+}
+
+/* Top header strip for sub-screens (clean game banner, minimal pills) */
 .header {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    align-items: center;
-    padding-bottom: 14dp;
-    margin-bottom: 16dp;
+    align-items: flex-end;
+    padding-bottom: 12dp;
+    margin-bottom: 14dp;
     border-bottom: 1dp var(--ui-border-subtle);
 }
 
@@ -79,21 +301,21 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 }
 
 .brand-emblem {
-    width: 38dp;
-    height: 38dp;
+    width: 34dp;
+    height: 34dp;
     flex-shrink: 0;
 }
 
 .brand-title-block {
     display: flex;
     flex-direction: column;
-    gap: 1dp;
+    gap: 2dp;
 }
 
 .brand-engine-tag {
     font-size: 10dp;
     font-weight: bold;
-    letter-spacing: 1.6dp;
+    letter-spacing: 1.8dp;
     color: var(--ui-accent-text);
 }
 
@@ -105,17 +327,30 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     line-height: 1.1;
 }
 
+.screen-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+}
+
 .screen-title {
-    font-size: 22dp;
+    font-size: 25dp;
     font-weight: bold;
     letter-spacing: var(--ui-title-tracking);
     color: var(--ui-text-bright);
+    line-height: 1.05;
+}
+
+.screen-rule {
+    width: 46dp;
+    height: 2.5dp;
+    background-color: var(--ui-accent);
 }
 
 .subtitle {
     font-size: 12dp;
     color: var(--ui-text-muted);
-    letter-spacing: 0.6dp;
+    letter-spacing: 0.5dp;
 }
 
 .pill-row {
@@ -127,13 +362,13 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 
 .pill {
     display: inline-block;
-    padding: 3dp 10dp;
+    padding: 3dp 9dp;
     border-radius: var(--ui-radius-chip);
     font-size: 11dp;
     font-weight: bold;
-    letter-spacing: 0.6dp;
+    letter-spacing: 0.7dp;
     background-color: var(--ui-surface-elevated);
-    border: 1dp var(--ui-border);
+    border: 1dp var(--ui-border-subtle);
     color: var(--ui-text);
 }
 
@@ -154,7 +389,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex: 1;
     display: flex;
     flex-direction: row;
-    gap: 24dp;
+    gap: 22dp;
     min-height: 0;
     overflow: hidden;
 }
@@ -163,16 +398,28 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     width: 300dp;
     display: flex;
     flex-direction: column;
-    gap: 5dp;
+    gap: 4dp;
     overflow-y: auto;
     padding-right: 4dp;
 }
 
 .tab-rail {
-    width: 228dp;
+    width: 218dp;
     display: flex;
     flex-direction: column;
-    gap: 5dp;
+    gap: 3dp;
+    overflow-y: auto;
+    padding-right: 6dp;
+    border-right: 1dp var(--ui-border-subtle);
+    flex-shrink: 0;
+}
+
+.showcase-rail {
+    width: 282dp;
+    display: flex;
+    flex-direction: column;
+    gap: 12dp;
+    flex-shrink: 0;
     overflow-y: auto;
 }
 
@@ -180,7 +427,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 14dp;
+    gap: 12dp;
     min-height: 0;
     overflow-y: auto;
     padding-right: 6dp;
@@ -190,10 +437,10 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 10dp;
+    gap: 8dp;
     min-height: 0;
     overflow: hidden;
-    padding-right: 6dp;
+    padding-right: 4dp;
 }
 
 .content-pane-stacked {
@@ -220,17 +467,22 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     pointer-events: none;
 }
 
-/* Surface cards (GPU 2D SDF O(1) rounded panels with tokenized radius/border/glow) */
+/* Surface cards (GPU 2D SDF O(1) panels with game-style crisp borders) */
 .card {
     display: flex;
     flex-direction: column;
     gap: 10dp;
-    padding: 18dp 20dp;
-    decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface) var(--ui-border) var(--ui-glow-none));
+    padding: 15dp 18dp;
+    decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface) var(--ui-border-subtle) var(--ui-glow-none));
+}
+
+.card-compact {
+    padding: 11dp 14dp;
+    gap: 7dp;
 }
 
 .card-hero {
-    padding: 20dp 22dp;
+    padding: 18dp 20dp;
     decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface) var(--ui-accent-dim) var(--ui-glow));
 }
 
@@ -238,30 +490,114 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     font-size: 16dp;
     font-weight: bold;
     color: var(--ui-text-bright);
-    letter-spacing: 0.4dp;
+    letter-spacing: 0.6dp;
 }
 
 .card-meta {
-    font-size: 13dp;
+    font-size: 12.5dp;
     color: var(--ui-text-muted);
 }
 
 .section-label {
-    font-size: 11dp;
+    font-size: 10.5dp;
     font-weight: bold;
-    letter-spacing: 1.2dp;
-    color: var(--ui-text-muted);
-    margin-top: 6dp;
-    margin-bottom: 2dp;
+    letter-spacing: 1.6dp;
+    color: var(--ui-accent-text);
+    margin-top: 8dp;
+    margin-bottom: 3dp;
 }
 
-/* Buttons & navigation rows (GPU 2D SDF O(1) rounded panels) */
-.nav-btn, .tab-btn {
+/* Sleek Game Sidebar Tabs (constant border-width so tab switching causes zero reflow) */
+.tab-btn {
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    padding: 10dp 15dp;
+    padding: 9dp 12dp 9dp 13dp;
+    border-left: 4dp transparent;
+    color: var(--ui-text-muted);
+    font-size: 14dp;
+    font-weight: bold;
+    letter-spacing: 0.5dp;
+    tab-index: auto;
+    nav-up: auto;
+    nav-down: auto;
+    nav-left: auto;
+    nav-right: auto;
+}
+
+.tab-btn:hover, .tab-btn:focus {
+    border-left-color: var(--ui-accent);
+    decorator: horizontal-gradient(var(--ui-nav-sweep) var(--ui-nav-sweep-end));
+    color: var(--ui-text-bright);
+}
+
+.tab-btn.active {
+    border-left-color: var(--ui-accent);
+    decorator: horizontal-gradient(var(--ui-nav-sweep-pri) var(--ui-nav-sweep-end));
+    color: var(--ui-text-bright);
+}
+
+.tab-num {
+    font-size: 10.5dp;
+    color: var(--ui-text-muted);
+    letter-spacing: 0.4dp;
+}
+
+.tab-btn.active .tab-num {
+    color: var(--ui-accent-text);
+}
+
+/* Sub-category filter bar inside Settings tabs */
+.subcat-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6dp;
+    padding-bottom: 8dp;
+    margin-bottom: 8dp;
+    border-bottom: 1dp var(--ui-border-subtle);
+}
+
+.subcat-actions {
+    margin-left: auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+}
+
+.subcat-chip {
+    padding: 5dp 11dp;
+    border-radius: var(--ui-radius-chip);
+    border-bottom: 2dp transparent;
+    background-color: var(--ui-surface-row);
+    color: var(--ui-text-muted);
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.4dp;
+    tab-index: auto;
+}
+
+.subcat-chip:hover, .subcat-chip:focus {
+    background-color: var(--ui-surface-hover);
+    color: var(--ui-text-bright);
+}
+
+.subcat-chip.active {
+    background-color: var(--ui-accent-soft);
+    border-bottom-color: var(--ui-accent);
+    color: var(--ui-accent-text);
+}
+
+/* Buttons & navigation rows (GPU 2D SDF O(1) panels) */
+.nav-btn {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9.5dp 14dp;
     decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-elevated) var(--ui-border-subtle) var(--ui-glow-none));
     color: var(--ui-text);
     font-size: 14dp;
@@ -276,11 +612,12 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 .btn {
     display: inline-block;
     text-align: center;
-    padding: 10dp 15dp;
+    padding: 8dp 14dp;
     decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-elevated) var(--ui-border-subtle) var(--ui-glow-none));
     color: var(--ui-text);
-    font-size: 14dp;
+    font-size: 13dp;
     font-weight: bold;
+    letter-spacing: 0.5dp;
     tab-index: auto;
     nav-up: auto;
     nav-down: auto;
@@ -288,13 +625,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     nav-right: auto;
 }
 
-.nav-btn {
-    padding: 9.5dp 15dp;
-    font-size: 14dp;
-}
-
 .nav-btn:hover, .nav-btn:focus,
-.tab-btn:hover, .tab-btn:focus,
 .btn:hover, .btn:focus {
     decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-hover) var(--ui-accent) var(--ui-glow));
     color: var(--ui-text-bright);
@@ -321,13 +652,14 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 }
 
 .btn-sm {
-    padding: 7dp 12dp;
+    padding: 6dp 11dp;
     font-size: 12dp;
 }
 
-.tab-btn.active {
-    decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-accent-soft) var(--ui-accent) var(--ui-glow));
-    color: var(--ui-accent-text);
+.btn-full {
+    display: block;
+    width: 100%;
+    text-align: center;
 }
 
 /* Preset grid cards */
@@ -335,16 +667,16 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     display: flex;
     flex-direction: row;
     flex-wrap: wrap;
-    gap: 10dp;
+    gap: 8dp;
 }
 
 .preset-card {
-    width: 240dp;
+    width: 244dp;
     display: flex;
     flex-direction: column;
-    gap: 5dp;
-    padding: 13dp 15dp;
-    decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-elevated) var(--ui-border-subtle) var(--ui-glow-none));
+    gap: 4dp;
+    padding: 11dp 13dp;
+    decorator: sdf-panel(var(--ui-radius-btn) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
     tab-index: auto;
 }
 
@@ -378,12 +710,18 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    height: 52dp;
-    padding: 0dp 15dp;
-    margin-bottom: 6dp;
+    height: 46dp;
+    padding: 0dp 14dp;
+    margin-bottom: 4dp;
     overflow: hidden;
+    border-left: 2dp transparent;
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
-    gap: 12dp;
+    gap: 10dp;
+}
+
+.setting-row:hover {
+    border-left-color: var(--ui-accent-line);
+    decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-hover) var(--ui-border) var(--ui-glow-none));
 }
 
 .setting-row.disabled {
@@ -494,29 +832,103 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     color: var(--ui-accent-text);
 }
 
-/* Virtualized data tables */
+/* Keybind capture banner & keycap pills */
+.keybind-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10dp 14dp;
+    margin-bottom: 8dp;
+    border-left: 4dp var(--ui-accent);
+    decorator: sdf-panel(var(--ui-radius-btn) 1.5dp var(--ui-accent-soft) var(--ui-accent) var(--ui-glow));
+    color: var(--ui-text-bright);
+    font-size: 13dp;
+    font-weight: bold;
+}
+
+.keycap {
+    min-width: 88dp;
+    height: 26dp;
+    line-height: 26dp;
+    text-align: center;
+    padding: 0dp 10dp;
+    decorator: sdf-panel(var(--ui-radius-chip) var(--ui-border-w) var(--ui-surface-input) var(--ui-border) var(--ui-glow-none));
+    color: var(--ui-text-bright);
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.keycap.unbound {
+    color: var(--ui-text-muted);
+    decorator: sdf-panel(var(--ui-radius-chip) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
+}
+
+.keycap.capturing {
+    decorator: sdf-panel(var(--ui-radius-chip) 1.5dp var(--ui-accent-mid) var(--ui-accent-bright) var(--ui-glow));
+    color: var(--ui-text-bright);
+}
+
+/* DM flags compact toggle chip grid */
+.flag-grid {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6dp;
+}
+
+.flag-chip {
+    padding: 5dp 10dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-row);
+    border: 1dp var(--ui-border-subtle);
+    color: var(--ui-text-muted);
+    font-size: 11.5dp;
+    font-weight: bold;
+    tab-index: auto;
+}
+
+.flag-chip:hover, .flag-chip:focus {
+    background-color: var(--ui-surface-hover);
+    border: 1dp var(--ui-accent);
+    color: var(--ui-text-bright);
+}
+
+.flag-chip.active {
+    background-color: var(--ui-accent-soft);
+    border: 1dp var(--ui-accent);
+    color: var(--ui-accent-text);
+}
+
+/* Game-styled browser list rows (cleaner than spreadsheet tables) */
 .table-header, .table-row {
     display: flex;
     flex-direction: row;
     align-items: center;
-    padding: 8dp 13dp;
+    padding: 6dp 14dp;
     gap: 10dp;
 }
 
 .table-header {
-    background-color: var(--ui-surface-elevated);
+    background-color: transparent;
     border-bottom: 1dp var(--ui-border);
-    font-size: 11.5dp;
+    font-size: 10.5dp;
     font-weight: bold;
-    letter-spacing: 0.7dp;
-    color: var(--ui-text-muted);
+    letter-spacing: 1.2dp;
+    color: var(--ui-accent-text);
+    padding-bottom: 7dp;
+    margin-bottom: 3dp;
 }
 
 .table-row {
-    height: 34dp;
-    padding: 0dp 13dp;
-    margin-bottom: 5dp;
+    height: 36dp;
+    padding: 0dp 14dp;
+    margin-bottom: 4dp;
     overflow: hidden;
+    border-left: 3dp transparent;
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-row) var(--ui-border-subtle) var(--ui-glow-none));
     font-size: 13dp;
     color: var(--ui-text);
@@ -524,25 +936,46 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 }
 
 .table-row:hover, .table-row:focus, .table-row.selected {
+    border-left-color: var(--ui-accent);
     decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-surface-hover) var(--ui-accent) var(--ui-glow));
+    color: var(--ui-text-bright);
+}
+
+.table-row.active-row {
+    border-left-color: var(--ui-accent);
+    decorator: sdf-panel(var(--ui-radius-row) var(--ui-border-w) var(--ui-accent-soft) var(--ui-accent-line) var(--ui-glow-none));
     color: var(--ui-text-bright);
 }
 
 .col-grow { flex: 1; height: 18dp; line-height: 18dp; white-space: nowrap; overflow: hidden; }
 .col-md   { width: 140dp; height: 18dp; line-height: 18dp; white-space: nowrap; overflow: hidden; }
 .col-sm   { width: 82dp; height: 18dp; line-height: 18dp; text-align: right; white-space: nowrap; overflow: hidden; }
+.col-tag  { width: 104dp; height: 18dp; line-height: 18dp; font-weight: bold; color: var(--ui-accent-text); white-space: nowrap; overflow: hidden; }
 
 /* Player 3D preview transparent cutout & profile-specific player panels */
 .preview-viewport {
-    flex: 1;
+    width: 44%;
     min-height: 0;
     border-radius: var(--ui-radius-card);
-    border: 1dp var(--ui-border);
+    border: 1dp var(--ui-border-subtle);
+    border-bottom: 3dp var(--ui-accent);
     background-color: rgba(6, 10, 14, 0);
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    padding: 12dp;
+    align-items: center;
+    padding: 14dp;
+}
+
+.preview-nameplate {
+    padding: 5dp 14dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-glass);
+    border: 1dp var(--ui-border);
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.8dp;
+    color: var(--ui-text-bright);
 }
 
 .player-side-card {
@@ -625,16 +1058,16 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     margin-top: 6dp;
 }
 
-/* Bottom contextual prompt bar */
+/* Bottom contextual prompt bar (slim understated console legend) */
 .prompt-bar {
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    padding: 10dp 32dp;
+    padding: 8dp 40dp;
     background-color: var(--ui-surface-prompt);
     border-top: 1dp var(--ui-border-subtle);
-    font-size: 12dp;
+    font-size: 11.5dp;
     color: var(--ui-text-muted);
     flex-shrink: 0;
 }
@@ -780,46 +1213,74 @@ scrollbarvertical sliderarrowinc {
 .levelshot-card {
     display: flex;
     flex-direction: column;
-    gap: 6dp;
-    margin-top: 10dp;
-    padding: 8dp;
-    border-radius: var(--ui-radius-btn);
-    background-color: var(--ui-surface);
-    border: 1dp var(--ui-border);
+    gap: 8dp;
+    padding: 10dp;
+    border-left: 3dp var(--ui-accent);
+    decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface) var(--ui-border-subtle) var(--ui-glow-none));
 }
 
 .levelshot-inline {
-    width: 240dp;
+    width: 100%;
 }
 
 .levelshot-img {
     width: 100%;
-    height: 128dp;
+    height: 148dp;
     border-radius: var(--ui-radius-chip);
     border: 1dp var(--ui-border);
 }
 
 .levelshot-empty {
     width: 100%;
-    height: 96dp;
+    height: 128dp;
     display: flex;
     align-items: center;
     justify-content: center;
     font-size: 11dp;
+    letter-spacing: 1.2dp;
     color: var(--ui-text-muted);
     background-color: var(--ui-surface-input);
     border-radius: var(--ui-radius-chip);
+    border: 1dp var(--ui-border-subtle);
 }
 
 .levelshot-title {
-    font-size: 12dp;
+    font-size: 15dp;
     font-weight: bold;
     color: var(--ui-text-bright);
+    letter-spacing: 0.4dp;
 }
 
 .levelshot-meta {
-    font-size: 11dp;
+    font-size: 11.5dp;
     color: var(--ui-accent2);
+}
+
+/* Host match 2-column split inside Multiplayer */
+.host-grid {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    gap: 18dp;
+    min-height: 0;
+}
+
+.host-left {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+    overflow-y: auto;
+    padding-right: 4dp;
+}
+
+.host-right {
+    width: 310dp;
+    display: flex;
+    flex-direction: column;
+    gap: 10dp;
+    flex-shrink: 0;
+    overflow-y: auto;
 }
 
 /* ============================================================================
@@ -1745,6 +2206,17 @@ scrollbarvertical sliderarrowinc {
 .toolbar.hidden,
 .table-row.hidden,
 .setting-row.hidden,
+.menu-item.hidden,
+.menu-divider.hidden,
+.title-emblem.hidden,
+.keybind-banner.hidden,
+.subcat-bar.hidden,
+.subcat-chip.hidden,
+.flag-chip.hidden,
+.levelshot-card.hidden,
+.levelshot-img.hidden,
+.levelshot-empty.hidden,
+.host-grid.hidden,
 .btn.hidden,
 .nav-btn.hidden,
 .tab-btn.hidden,

@@ -7,50 +7,66 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">{{campaigns_title_upper}}</div>
-                <div class="pill pill-accent">{{profile_title}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">{{campaigns_title_upper}}</div>
+                    <div class="screen-rule"></div>
+                </div>
                 <div class="pill">{{maps_total_label}}</div>
             </div>
             <div class="toolbar">
-                <input type="text" class="text-input" data-value="maps_filter" placeholder="Filter maps..." />
+                <input type="text" class="text-input" data-value="maps_filter" placeholder="Filter levels..." />
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
 
         <div class="split-main">
+            <!-- Left Rail: Episodes / Campaigns, Hero Class & Difficulty -->
             <div class="tab-rail">
+                <div class="section-label" data-if="episodes_count > 0">EPISODES</div>
+                <div id="episodes-slot-host" class="slot-list" data-class-hidden="episodes_count == 0"></div>
+
                 <div class="section-label" data-if="cap_player_class_h2">HERO CLASS</div>
-                <div class="tab-btn" data-if="cap_player_class_h2" data-event-click="step_player('h2_class', 1)">
-                    <span>{{player_h2_class_name}}</span><span>&gt;</span>
+                <div class="tab-btn active" data-if="cap_player_class_h2" data-event-click="step_player('h2_class', 1)">
+                    <span>{{player_h2_class_name}}</span><span class="tab-num">NEXT</span>
                 </div>
+
                 <div class="section-label" data-if="skill_count > 0">DIFFICULTY</div>
-                <div class="tab-btn" data-if="skill_count >= 1" data-class-active="skill_level == 0" data-event-click="set_skill(0)"><span>{{skill_label_0}}</span><span>0</span></div>
-                <div class="tab-btn" data-if="skill_count >= 2" data-class-active="skill_level == 1" data-event-click="set_skill(1)"><span>{{skill_label_1}}</span><span>1</span></div>
-                <div class="tab-btn" data-if="skill_count >= 3" data-class-active="skill_level == 2" data-event-click="set_skill(2)"><span>{{skill_label_2}}</span><span>2</span></div>
-                <div class="tab-btn" data-if="skill_count >= 4" data-class-active="skill_level == 3" data-event-click="set_skill(3)"><span>{{skill_label_3}}</span><span>3</span></div>
-                <div class="section-label">SCROLL</div>
-                <div class="btn btn-sm" data-event-click="scroll_list('maps', -8)">Page Up</div>
-                <div class="btn btn-sm" data-event-click="scroll_list('maps', 8)">Page Down</div>
-                <div id="maps-window-lbl" class="subtitle">0 / 0</div>
-                <div class="levelshot-card" data-class-hidden="selected_map_bsp == ''">
-                    <img class="levelshot-img" data-class-hidden="!selected_map_has_levelshot" data-attr-src="selected_map_levelshot" />
-                    <div class="levelshot-empty" data-class-hidden="selected_map_has_levelshot">NO LEVELSHOT</div>
-                    <div class="levelshot-title">{{selected_map_title}}</div>
-                    <div class="levelshot-meta">{{selected_map_bsp}}  {{selected_map_types}}</div>
-                </div>
+                <div class="tab-btn" data-if="skill_count >= 1" data-class-active="skill_level == 0" data-event-click="set_skill(0)"><span>{{skill_label_0}}</span><span class="tab-num">0</span></div>
+                <div class="tab-btn" data-if="skill_count >= 2" data-class-active="skill_level == 1" data-event-click="set_skill(1)"><span>{{skill_label_1}}</span><span class="tab-num">1</span></div>
+                <div class="tab-btn" data-if="skill_count >= 3" data-class-active="skill_level == 2" data-event-click="set_skill(2)"><span>{{skill_label_2}}</span><span class="tab-num">2</span></div>
+                <div class="tab-btn" data-if="skill_count >= 4" data-class-active="skill_level == 3" data-event-click="set_skill(3)"><span>{{skill_label_3}}</span><span class="tab-num">3</span></div>
             </div>
 
+            <!-- Center: Level List -->
             <div class="content-pane-fixed">
                 <div class="table-header">
-                    <div class="col-grow">MAP / EPISODE</div>
-                    <div class="col-md">BSP NAME</div>
+                    <div class="col-grow">LEVEL / MAP</div>
+                    <div class="col-md">BSP</div>
                     <div class="col-sm">MODES</div>
-                    <div class="col-sm">ACTION</div>
+                    <div class="col-sm">LAUNCH</div>
                 </div>
                 <div id="maps-slot-host" class="slot-list"></div>
                 <div class="card" data-class-hidden="maps_visible_count != 0">
                     <div class="card-title">No maps match your filter</div>
                     <div class="card-meta">Verify that your profile basedir contains game archives or clear the search filter.</div>
+                </div>
+                <div class="toolbar">
+                    <div class="btn btn-sm" data-event-click="scroll_list('maps', -8)">Page Up</div>
+                    <div class="btn btn-sm" data-event-click="scroll_list('maps', 8)">Page Down</div>
+                    <div id="maps-window-lbl" class="subtitle">0 / 0</div>
+                </div>
+            </div>
+
+            <!-- Right: Level Showcase Stage -->
+            <div class="showcase-rail">
+                <div class="levelshot-card" data-class-hidden="selected_map_bsp == ''">
+                    <img class="levelshot-img" data-class-hidden="!selected_map_has_levelshot" data-attr-src="selected_map_levelshot" />
+                    <div class="levelshot-empty" data-class-hidden="selected_map_has_levelshot">NO LEVELSHOT PREVIEW</div>
+                    <div class="levelshot-title">{{selected_map_title}}</div>
+                    <div class="levelshot-meta">{{selected_map_bsp}}<span data-if="selected_map_types != ''">  &#183;  {{selected_map_types}}</span></div>
+                    <div class="subtitle" data-if="skill_count > 0">Difficulty: {{skill_label}}</div>
+                    <div class="btn btn-primary btn-full" data-event-click="action('launch_selected_map')">Launch Level</div>
                 </div>
             </div>
         </div>

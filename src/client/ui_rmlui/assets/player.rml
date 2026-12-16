@@ -7,8 +7,11 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">PLAYER SETUP</div>
-                <div class="pill pill-accent">{{profile_title}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">PLAYER SETUP</div>
+                    <div class="screen-rule"></div>
+                </div>
             </div>
             <div class="toolbar">
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
@@ -28,7 +31,7 @@
                         </div>
                     </div>
 
-                    <!-- Quake II / Q2-family 3D Model & Skin -->
+                    <!-- Quake II / Q2-family 3D Model, Skin, Gender & VWeap -->
                     <div class="setting-row" data-if="cap_player_model_3d">
                         <div class="setting-info">
                             <div class="setting-label">Model</div>
@@ -49,6 +52,28 @@
                             <div class="btn btn-sm" data-event-click="step_player('skin', -1)">&lt;</div>
                             <div class="setting-val">{{player_skin}}</div>
                             <div class="btn btn-sm" data-event-click="step_player('skin', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row" data-if="cap_player_model_3d">
+                        <div class="setting-info">
+                            <div class="setting-label">Gender</div>
+                            <div class="setting-desc">Pronouns used in obituaries and announcements</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('gender', -1)">&lt;</div>
+                            <div class="setting-val">{{player_gender}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('gender', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row" data-if="cap_player_model_3d">
+                        <div class="setting-info">
+                            <div class="setting-label">Visible Carried Weapons</div>
+                            <div class="setting-desc">Show active weapon models held by players (cl_vwep)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('vwep', -1)">&lt;</div>
+                            <div class="setting-val">{{player_vwep_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('vwep', 1)">&gt;</div>
                         </div>
                     </div>
 
@@ -89,7 +114,7 @@
                         </div>
                     </div>
 
-                    <!-- Capability-gated Viewmodel Handedness & Railgun Color -->
+                    <!-- Capability-gated Viewmodel Handedness & Railgun Colors -->
                     <div class="setting-row" data-if="cap_player_hand">
                         <div class="setting-info">
                             <div class="setting-label">Handedness</div>
@@ -112,26 +137,38 @@
                             <div class="btn btn-sm" data-event-click="step_player('rail', 1)">&gt;</div>
                         </div>
                     </div>
+                    <div class="setting-row" data-if="cap_player_railcolor">
+                        <div class="setting-info">
+                            <div class="setting-label">Railgun Spiral Color</div>
+                            <div class="setting-desc">Rail trail outer helix ring tint</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('rail_spiral', -1)">&lt;</div>
+                            <div class="setting-val">{{player_rail_spiral_color}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('rail_spiral', 1)">&gt;</div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <!-- Right preview panel: 3D cutout for Q2, Shirt/Pants swatch for Q1, Hero Portrait for Hexen II -->
+            <!-- Right Showcase Stage: Open 3D model cutout (Q2), Tunic preview (Q1), Hero Portrait (Hexen II) -->
             <div id="preview-viewport" class="preview-viewport" data-class-hidden="!cap_player_model_3d">
-                <div class="subtitle">Live 3D Character Preview ({{player_model}}/{{player_skin}})</div>
+                <div class="preview-nameplate">{{player_name}}  &#183;  {{player_model}} / {{player_skin}}</div>
             </div>
 
             <div class="player-side-card" data-class-hidden="!cap_player_colors_q1">
-                <div class="card-title">Quake Ranger Colors</div>
+                <div class="title-plinth-label">QUAKE RANGER TUNIC</div>
                 <div class="q1-avatar-shirt" data-style-background-color="player_q1_shirt_hex"></div>
                 <div class="q1-avatar-pants" data-style-background-color="player_q1_pants_hex"></div>
-                <div class="card-meta">Shirt: {{player_q1_shirt_label}}  |  Pants: {{player_q1_pants_label}}</div>
+                <div class="preview-nameplate">{{player_name}}  &#183;  {{player_q1_shirt_label}} / {{player_q1_pants_label}}</div>
             </div>
 
             <div class="player-side-card" data-class-hidden="!cap_player_class_h2">
+                <div class="title-plinth-label">HEXEN HERO CLASS</div>
                 <div class="card-title">{{player_h2_class_name}}</div>
                 <img class="class-portrait" data-class-hidden="!player_h2_has_portrait" data-attr-src="player_h2_portrait_src" />
                 <div class="class-portrait-fallback" data-class-hidden="player_h2_has_portrait">{{player_h2_class_name}}</div>
-                <div class="card-meta">Class #{{player_h2_class_id}}  |  Difficulty: {{skill_label}}</div>
+                <div class="card-meta">Class #{{player_h2_class_id}}  &#183;  {{skill_label}}</div>
             </div>
         </div>
     </div>

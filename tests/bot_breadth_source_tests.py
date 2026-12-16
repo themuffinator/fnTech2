@@ -27,7 +27,10 @@ def test_startserver_menu_exposes_bot_count_skill_and_autofill() -> None:
 
 def test_rmlui_create_server_uses_bot_startmatch_and_exposes_autofill() -> None:
     rml = _read("src/client/ui_rmlui/assets/multiplayer.rml")
-    cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    cpp = "\n".join(
+        _read(f"src/client/ui_rmlui/{name}")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
 
     assert "host_rules_label" in rml
     assert "host_bot_skill_label" in rml

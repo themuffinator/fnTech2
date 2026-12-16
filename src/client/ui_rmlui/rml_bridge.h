@@ -157,6 +157,7 @@ typedef struct {
     const char  *(*get_renderer_name)(void);
     const char  *(*get_version_string)(void);
     const char  *(*get_active_game_dir)(void);
+    const char  *(*get_base_game_dir)(void);
     bool        (*is_in_game)(void);
     bool        (*vulkan_compiled)(void);
     char        *(*get_clipboard)(void);
@@ -192,6 +193,15 @@ typedef struct {
 
     void        (*enum_maps)(void (*sink)(const char *title, const char *bsp,
                                           const char *types, const char *levelshot, void *ctx), void *ctx);
+    void        (*enum_episodes)(void (*sink)(const char *id, const char *name,
+                                              const char *command, bool needs_skill, void *ctx), void *ctx);
+    void        (*get_demo_status)(bool *out_recording, bool *out_playing, bool *out_paused);
+    void        (*get_key_bindings)(const char *cmd, char *primary_out, size_t primary_sz,
+                                    char *secondary_out, size_t secondary_sz);
+    void        (*bind_key_num)(int engine_key, const char *cmd);
+    void        (*unbind_cmd)(const char *cmd);
+    const char  *(*keynum_to_name)(int engine_key);
+    void        (*reset_default_binds)(void);
     void        (*enum_saves)(void (*sink)(const char *slot, const char *label, const char *comment,
                                            bool occupied, bool writable, bool deletable, void *ctx), void *ctx);
     void        (*enum_demos)(void (*sink)(const char *name, const char *ext, void *ctx), void *ctx);

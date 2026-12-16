@@ -9,6 +9,13 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def _read_rmlui_cpp() -> str:
+    return "\n".join(
+        _read(f"src/client/ui_rmlui/{name}")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
+
+
 def test_shared_window_policy_and_refresh_contracts() -> None:
     video_h = _read("inc/client/video.h")
     vid_policy_c = _read("src/client/vid_policy.c")
@@ -190,7 +197,7 @@ def test_x11_and_wayland_window_management_contracts() -> None:
 
 def test_menus_docs_and_credits_expose_window_controls() -> None:
     q2pro_menu = _read("src/client/ui/q2pro.menu")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = _read_rmlui_cpp()
     cvars_md = _read("docs/CVARS.md")
     getting_started = _read("docs/GETTING_STARTED.md")
     credits_md = _read("CREDITS.md")
@@ -223,7 +230,7 @@ def test_core06_display_ux_vulkan_dpi_linux_and_launcher_contracts() -> None:
     menu_c = _read("src/client/ui/menu.c")
     refresh_c = _read("src/client/refresh.c")
     rml_host_c = _read("src/client/ui_rmlui/rml_host.c")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = _read_rmlui_cpp()
 
     for tok in (
         "SETTINGS_DEP_WINDOWED",
@@ -453,7 +460,7 @@ def test_core07_sleep_inhibit_linux_hints_vulkan_maint1_classic_parity_and_launc
     q2pro_menu = _read("src/client/ui/q2pro.menu")
     menu_c = _read("src/client/ui/menu.c")
     ui_c = _read("src/client/ui/ui.c")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = _read_rmlui_cpp()
     cvars_md = _read("docs/CVARS.md")
 
     assert 'toggle "keep screen awake" r_inhibitScreenSaver' in q2pro_menu
@@ -633,7 +640,7 @@ def test_core08_hdr_power_occlusion_flash_fse_and_launcher_contracts() -> None:
     menu_c = _read("src/client/ui/menu.c")
     q2pro_menu = _read("src/client/ui/q2pro.menu")
     rml_host_c = _read("src/client/ui_rmlui/rml_host.c")
-    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    rml_cpp = _read_rmlui_cpp()
     l_settings_h = _read("src/launcher/launcher_settings.hpp")
     l_launch_cpp = _read("src/launcher/launcher_launch.cpp")
     l_app_cpp = _read("src/launcher/launcher_app.cpp")

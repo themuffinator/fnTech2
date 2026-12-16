@@ -38,10 +38,23 @@ struct SettingDef {
     std::vector<std::pair<const char *, const char *>> choices; /* (value, label) */
     fntech2_ui_caps_t required_caps = FNTECH2_UICAP_NONE;
     fntech2_ui_caps_t excluded_caps = FNTECH2_UICAP_NONE;
+    const char *subcat = "all";
+};
+
+struct KeyBindDef {
+    const char *cmd;
+    const char *label;
+    const char *desc;
+    const char *category; /* "combat", "weapons", "utility", "legacy" */
+    fntech2_ui_caps_t required_caps = FNTECH2_UICAP_NONE;
+    fntech2_ui_caps_t excluded_caps = FNTECH2_UICAP_NONE;
 };
 
 const std::vector<SettingDef> &GetSettingDefs();
 bool IsSettingVisibleForCaps(const SettingDef &def, fntech2_ui_caps_t profile_caps);
 std::string LookupSettingDesc(const std::string &key);
+
+const std::vector<KeyBindDef> &GetKeyBindDefs();
+bool IsKeyBindVisibleForCaps(const KeyBindDef &def, fntech2_ui_caps_t profile_caps);
 
 } // namespace fntech2::ui

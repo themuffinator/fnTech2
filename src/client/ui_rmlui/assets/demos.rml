@@ -7,12 +7,35 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">DEMOS &amp; REPLAYS</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">DEMOS &amp; REPLAYS</div>
+                    <div class="screen-rule"></div>
+                </div>
                 <div class="pill pill-accent">{{demos_total_label}}</div>
             </div>
             <div class="toolbar">
                 <input type="text" class="text-input" data-value="demos_filter" placeholder="Filter demos..." />
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <!-- In-Game Recording & Playback Control Bar -->
+        <div class="card card-compact" data-if="in_game || demo_playing || demo_recording" style="margin-bottom: 10dp;">
+            <div class="toolbar" data-if="in_game && !demo_playing">
+                <div class="pill pill-accent" data-if="demo_recording">RECORDING LIVE</div>
+                <input type="text" class="text-input" data-if="!demo_recording" data-value="demo_record_name" placeholder="Demo filename..." />
+                <div class="btn btn-primary btn-sm" data-if="!demo_recording" data-event-click="action('demo_start_record')">Start Recording</div>
+                <div class="btn btn-danger btn-sm" data-if="demo_recording" data-event-click="action('demo_stop_record')">Stop Recording</div>
+            </div>
+            <div class="toolbar" data-if="demo_playing">
+                <div class="pill pill-accent">PLAYBACK</div>
+                <div class="btn btn-sm" data-event-click="action('demo_toggle_pause')">Pause / Resume</div>
+                <div class="chip" data-event-click="set_demo_speed('0.25')">0.25x</div>
+                <div class="chip" data-event-click="set_demo_speed('0.5')">0.5x</div>
+                <div class="chip" data-event-click="set_demo_speed('1')">1x</div>
+                <div class="chip" data-event-click="set_demo_speed('2')">2x</div>
+                <div class="chip" data-event-click="set_demo_speed('4')">4x</div>
             </div>
         </div>
 

@@ -9,6 +9,13 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _read_rmlui_cpp() -> str:
+    return "\n".join(
+        (REPO_ROOT / "src" / "client" / "ui_rmlui" / name).read_text(encoding="utf-8")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
+
+
 def _load_gen_vk_shaders():
     script = REPO_ROOT / "scripts" / "gen_vk_shaders.py"
     spec = importlib.util.spec_from_file_location("gen_vk_shaders", script)
@@ -308,7 +315,7 @@ def test_hdr_gamma_and_bloom_parity_contracts():
     vk_prefilter = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_prefilter.frag").read_text(encoding="utf-8")
     vk_entity_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
     vk_crt_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_crt.frag").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # Shared HDR / gamma math header and synced cvars.
     assert "R_Hdr_TonemapAgx" in hdr_h
@@ -421,9 +428,7 @@ def test_voodoo2_retro_mode_parity_contracts():
         REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag"
     ).read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(
-        encoding="utf-8"
-    )
+    rml_cpp = _read_rmlui_cpp()
 
     assert "R_Voodoo_BuildParams" in retro_h
     assert '#include "renderer/retro_params.h"' in gl_h
@@ -478,9 +483,7 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
         REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag"
     ).read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(
-        encoding="utf-8"
-    )
+    rml_cpp = _read_rmlui_cpp()
     settings_rml = (
         REPO_ROOT / "src" / "client" / "ui_rmlui" / "assets" / "settings.rml"
     ).read_text(encoding="utf-8")
@@ -572,7 +575,11 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
     assert '"r_ps1"' in gl_main and '"r_ps1"' in vk_post
     assert '"r_lerpmodels"' in gl_main and '"r_lerpmodels"' in vk_entity and '"r_lerpmodels"' in rml_cpp
 
-    # Presets wired into catalog, RmlUi, and classic menu.
+    # Presets wired into catalog, data-driven RmlUi surfaces, and classic menu.
+    assert "settings-preset-cards" in settings_rml
+    assert "step_preset(" in title_rml
+    assert "Presets_GetInfo" in rml_cpp or "preset_cards" in rml_cpp
+    assert "apply_preset" in rml_cpp
     for enum_name, key in (
         ("PRESET_SOFTWARE", "software"),
         ("PRESET_VERITE", "verite"),
@@ -583,8 +590,6 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
     ):
         assert enum_name in presets_c
         assert f'"{key}"' in presets_c
-        assert f"apply_preset('{key}')" in settings_rml
-        assert f"apply_preset('{key}')" in title_rml
         assert key in menu_txt
 
     # REND-13 composable analog / 1998 TFT LCD / Monochrome phosphor stages.
@@ -635,7 +640,7 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
 
 def test_renderer_audit_fixes_contracts():
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     shadow_fe = (REPO_ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
     cvar_sync = (REPO_ROOT / "src" / "renderer" / "cvar_sync.c").read_text(encoding="utf-8")
     hdr_h = (REPO_ROOT / "inc" / "renderer" / "hdr_params.h").read_text(encoding="utf-8")
@@ -723,7 +728,7 @@ def test_rend11_realtime_lighting_and_shadow_contracts():
     vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # 1. Clean-room map-light, sky-exposure & GI pipeline invariants
     for sym in (
@@ -810,7 +815,7 @@ def test_rend12_volumetrics_contracts():
     vk_vol_ray = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_vol_raymarch.frag").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # 1. Shared clean-room frontend & radiometry contracts
     for sym in (
@@ -899,7 +904,7 @@ def test_rend10_pbr_materials_tangents_and_ibl_parity() -> None:
     vk_ent_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # 1. Shared material registry, companion discovery, ORM packing, heuristics, tangents, BRDF, IBL, probes
     for sym in (
@@ -975,7 +980,7 @@ def test_rend14_to_20_and_perf13_parity_contracts():
     vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # OpenGL 16-TMU cap strictly preserved via non-overlapping aliases
     assert "TMU_LIGHT_COOKIES = TMU_VOLUMETRIC_2D" in gl_h
@@ -1036,7 +1041,7 @@ def test_enhanced_liquids_q2rex_port_and_parity_contracts():
     cl_tent = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
     vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
 
@@ -1134,7 +1139,7 @@ def test_fog_heightfog_and_volumetric_replacement_contracts():
     q1_cl_parse = (REPO_ROOT / "src" / "q1" / "q1_cl_parse.c").read_text(encoding="utf-8")
     game3_proxy = (REPO_ROOT / "src" / "server" / "game3_proxy" / "game3_proxy.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     cvars_md = (REPO_ROOT / "docs" / "CVARS.md").read_text(encoding="utf-8")
 
     # 1. Shared overflow-free, pipeline-linearized fog math & Q1RE worldspawn metadata.
@@ -1197,7 +1202,7 @@ def test_camera_motion_blur_depth_reprojection_and_parity_contracts():
     presets_h = (REPO_ROOT / "inc" / "client" / "presets.h").read_text(encoding="utf-8")
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     cvars_md = (REPO_ROOT / "docs" / "CVARS.md").read_text(encoding="utf-8")
     visuals_md = (REPO_ROOT / "docs" / "VISUALS.md").read_text(encoding="utf-8")
 

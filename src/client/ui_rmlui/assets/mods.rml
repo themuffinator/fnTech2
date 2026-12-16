@@ -7,11 +7,15 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">MODS &amp; CONTENT</div>
-                <div class="pill pill-accent">{{profile_title}}</div>
-                <div class="pill">Active: {{active_game_dir}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">MODS &amp; EXPANSIONS</div>
+                    <div class="screen-rule"></div>
+                </div>
+                <div class="pill pill-accent">Active: {{active_game_dir}}</div>
             </div>
             <div class="toolbar">
+                <div class="btn btn-primary btn-sm" data-if="is_mod_active" data-event-click="action('return_base_game')">Return to Base Game</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -20,7 +24,7 @@
             <div class="table-header">
                 <div class="col-grow">MOD / EXPANSION</div>
                 <div class="col-md">DIRECTORY</div>
-                <div class="col-sm">ACTION</div>
+                <div class="col-sm">STATUS</div>
             </div>
             <div id="mods-slot-host" class="slot-list"></div>
             <div class="card" data-class-hidden="mods_visible_count != 0">

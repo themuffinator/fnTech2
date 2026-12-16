@@ -6,6 +6,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _read_rmlui_cpp() -> str:
+    return "\n".join(
+        (ROOT / "src" / "client" / "ui_rmlui" / name).read_text(encoding="utf-8")
+        for name in ("rml_runtime.cpp", "rml_screens.cpp", "rml_settings_catalog.cpp")
+    )
+
+
 def test_openal_wrap_uses_local_packagefiles_overlay() -> None:
     wrap = (ROOT / "subprojects" / "openal-soft.wrap").read_text(encoding="utf-8")
     assert "directory = openal-soft-1.24.3" in wrap
@@ -66,7 +73,7 @@ def test_aud02_openal_hotplug_spatial_and_soundtrack_contracts() -> None:
     ogg_c = (ROOT / "src" / "client" / "sound" / "ogg.c").read_text(encoding="utf-8")
     entities_c = (ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
     menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # Live hotplug extensions and clean unregister on shutdown
     assert "ALC_SOFT_system_events" in qal_c
@@ -101,7 +108,7 @@ def test_aud03_spatial_acoustics_speaker_modes_and_audio_zones_contracts() -> No
     dma_c = (ROOT / "src" / "client" / "sound" / "dma.c").read_text(encoding="utf-8")
     presets_c = (ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     compiler_c = (ROOT / "tools" / "audiozones" / "fntech2_audiozonesc.c").read_text(encoding="utf-8")
 
     # Speaker output modes & named HRTF profiles
@@ -150,7 +157,7 @@ def test_aud04_memory_budget_async_stream_and_subtitles_contracts() -> None:
     screen_c = (ROOT / "src" / "client" / "screen.c").read_text(encoding="utf-8")
     hud_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "hud.rml").read_text(encoding="utf-8")
     menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
 
     # Audio memory budget, listSounds, snd_trim, S_TrimMemory, SDL_EVENT_LOW_MEMORY
     for token in ('Cvar_Get("s_memoryBudgetMB"', 'Cvar_Get("s_dialogueVolume"', '"listSounds"', '"snd_trim"', "S_TrimMemory("):
@@ -264,7 +271,7 @@ def test_aud05_optimizations_mix_quality_and_subtitle_hrtf_contracts() -> None:
     compiler_c = (ROOT / "tools" / "audiozones" / "fntech2_audiozonesc.c").read_text(encoding="utf-8")
     hud_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "hud.rml").read_text(encoding="utf-8")
     menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
-    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
     ci_yml = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     build_md = (ROOT / "BUILD.md").read_text(encoding="utf-8")
 

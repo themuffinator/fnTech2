@@ -7,12 +7,16 @@
     <div class="shell">
         <div class="header">
             <div class="brand-group">
-                <div class="screen-title">SAVE &amp; LOAD GAME</div>
-                <div class="pill pill-accent">{{profile_title}}</div>
+                <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+                <div class="screen-title-wrap">
+                    <div class="screen-title">SAVE &amp; LOAD</div>
+                    <div class="screen-rule"></div>
+                </div>
             </div>
             <div class="toolbar">
                 <div class="btn btn-primary btn-sm" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">Quick Save (F6)</div>
                 <div class="btn btn-sm" data-if="cap_quicksave" data-event-click="action('quickload')">Quick Load (F9)</div>
+                <div class="btn btn-sm" data-if="in_game" data-event-click="action('restart_map')">Restart Level</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -20,7 +24,7 @@
         <div class="content-pane">
             <div class="table-header">
                 <div class="col-md">SLOT</div>
-                <div class="col-grow">MAP / DESCRIPTION</div>
+                <div class="col-grow">LEVEL / TIMESTAMP</div>
                 <div class="col-sm">LOAD</div>
                 <div class="col-sm" data-if="in_game">SAVE</div>
                 <div class="col-sm">DELETE</div>
