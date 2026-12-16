@@ -89,7 +89,13 @@
 
         <!-- Open Atmospheric Right Stage (Live 3D World / Attract Demo / Paused Scene) -->
         <div class="title-stage">
-            <div class="title-watermark">FNTECH2  &#183;  {{renderer_label}}  &#183;  {{resolution_label}}  &#183;  {{version_str}}</div>
+            <div class="title-stage-top">
+                <div class="title-watermark">FNTECH2  &#183;  {{renderer_label}}  &#183;  {{resolution_label}}  &#183;  {{version_str}}</div>
+                <div class="online-title-pill" data-if="cap_online_services && online_any_loaded" data-event-click="action('open_online_hub')">
+                    <span>{{online_title_badge}}</span>
+                    <span class="pill pill-accent" data-if="online_in_lobby">{{online_room_code}}</span>
+                </div>
+            </div>
 
             <div class="title-plinth">
                 <div class="title-plinth-row">

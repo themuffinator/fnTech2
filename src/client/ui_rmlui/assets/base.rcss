@@ -1341,6 +1341,139 @@ scrollbarvertical sliderarrowinc {
     overflow-y: auto;
 }
 
+/* Optional Rerelease Online & Crossplay UI (q1re / q2re) */
+.title-stage-top {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6dp;
+}
+
+.online-title-pill {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    padding: 5dp 12dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-glass);
+    border: 1dp var(--ui-accent-line);
+    color: var(--ui-text-bright);
+    font-size: 11.5dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+    tab-index: auto;
+}
+
+.online-title-pill:hover, .online-title-pill:focus {
+    background-color: var(--ui-surface-hover);
+    border: 1dp var(--ui-accent);
+}
+
+.online-banner-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12dp;
+    padding: 9dp 14dp;
+    decorator: sdf-panel(var(--ui-radius-card) var(--ui-border-w) var(--ui-surface) var(--ui-border) var(--ui-glow-none));
+}
+
+.online-code-pill {
+    padding: 3dp 10dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-accent-soft);
+    border: 1dp var(--ui-accent);
+    color: var(--ui-accent-text);
+    font-size: 12.5dp;
+    font-weight: bold;
+    letter-spacing: 1.8dp;
+}
+
+.online-split-grid {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    gap: 16dp;
+    min-height: 0;
+}
+
+.online-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+    min-width: 0;
+    min-height: 0;
+}
+
+.online-friends-col {
+    width: 340dp;
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+    flex-shrink: 0;
+    min-height: 0;
+}
+
+.online-friend-row {
+    height: 48dp;
+    padding: 6dp 12dp;
+}
+
+.online-friend-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2dp;
+    overflow: hidden;
+}
+
+.online-friend-name {
+    font-size: 13dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+    line-height: 16dp;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.online-friend-presence {
+    font-size: 11.5dp;
+    color: var(--ui-text-muted);
+    line-height: 15dp;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.online-addon-row,
+.online-member-row {
+    height: 42dp;
+}
+
+.online-action-col {
+    width: 110dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6dp;
+    flex-shrink: 0;
+}
+
+.online-member-actions {
+    width: 150dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6dp;
+    flex-shrink: 0;
+}
+
 /* ============================================================================
  * Retained In-Game Pull-Down Console (inherits profile --ui-* tokens)
  * ============================================================================ */
@@ -2330,6 +2463,13 @@ scrollbarvertical sliderarrowinc {
 .osk-panel.hidden,
 .osk-row.hidden,
 .osk-badge.hidden,
-.osk-gp-pill.hidden {
+.osk-gp-pill.hidden,
+.online-banner-bar.hidden,
+.online-split-grid.hidden,
+.online-col.hidden,
+.online-friends-col.hidden,
+.online-code-pill.hidden,
+.online-title-pill.hidden,
+.pill.hidden {
     display: none;
 }

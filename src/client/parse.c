@@ -964,7 +964,20 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
     }
 
     if (Com_GameIsQ2RE() && !cls.demo.playback && !cinematic) {
-        Online_UpdateSessionPresence(levelname, NULL, 1, 1, NULL);
+        const char *gt = (cl.maxclients > 1) ? "Multiplayer" : "Campaign";
+        const char *mod_dir = FS_ServerGameDir();
+        if (!mod_dir || !mod_dir[0]) mod_dir = FS_BaseGame();
+        (void)Online_SyncHostedLobbyMetadata(levelname, gt, mod_dir, 1, cl.maxclients);
+
+        char lobby_conn[FNTECH2_ONLINE_TEXT_CAPACITY];
+        const char *conn_str = NULL;
+        fntech2_online_status_t ost;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK &&
+            ost.in_lobby && ost.active_lobby_id[0] && !strpbrk(ost.active_lobby_id, ";\n\r\"")) {
+            Q_snprintf(lobby_conn, sizeof(lobby_conn), "+connect_lobby %s", ost.active_lobby_id);
+            conn_str = lobby_conn;
+        }
+        Online_UpdateSessionPresence(levelname, gt, 1, cl.maxclients > 0 ? cl.maxclients : 1, conn_str);
     }
 }
 

@@ -106,6 +106,82 @@ struct ModItem {
     std::string dir;
 };
 
+struct OnlineSnapshot {
+    bool profile_supports = false;
+    bool platform_loaded = false;
+    bool platform_logged_on = false;
+    bool overlay_active = false;
+    uint64_t platform_caps = 0;
+    uint64_t account_id = 0;
+    std::string persona_name;
+    std::string platform_social_id;
+    std::string platform_provider;
+
+    bool service_loaded = false;
+    bool signed_in = false;
+    bool crossplay_enabled = false;
+    bool in_lobby = false;
+    bool is_lobby_host = false;
+    bool voice_transmitting = false;
+    uint64_t service_caps = 0;
+    std::string display_name;
+    std::string platform_tag;
+    std::string social_id;
+    std::string service_provider;
+    std::string active_lobby_id;
+    std::string active_room_code;
+    std::string active_server_name;
+    std::string active_map;
+    std::string active_gametype;
+    int active_players = 0;
+    int active_max_players = 0;
+    int active_access = 0;
+};
+
+struct OnlineLobbyItem {
+    std::string lobby_id;
+    std::string room_code;
+    std::string server_name;
+    std::string host_name;
+    std::string map_name;
+    std::string gametype;
+    std::string mod_dir;
+    int current_players = 0;
+    int max_players = 0;
+    bool crossplay = false;
+    bool joinable = true;
+    bool has_password = false;
+};
+
+struct OnlineMemberItem {
+    uint64_t peer_id = 0;
+    std::string display_name;
+    std::string platform_tag;
+    std::string social_id;
+    bool is_host = false;
+    bool is_local = false;
+    bool is_muted = false;
+    bool is_speaking = false;
+};
+
+struct OnlineFriendItem {
+    uint64_t account_id = 0;
+    std::string persona_name;
+    std::string presence;
+    std::string connect_string;
+    int persona_state = 0;
+    bool in_same_game = false;
+};
+
+struct OnlineAddonItem {
+    uint64_t addon_id = 0;
+    uint64_t size_bytes = 0;
+    bool installed = false;
+    std::string slug;
+    std::string title;
+    std::string version;
+};
+
 struct StorageRowView {
     int folder_index = 0;
     std::string label;
@@ -340,6 +416,30 @@ struct HostCallbacks {
     std::function<bool(const std::string &name, ConsoleCvarEntry &out)> con_find_cvar;
     std::function<std::vector<std::string>()> con_enum_aliases;
     std::function<std::vector<std::string>(const std::string &cmd_line, int cursor_offset)> con_enum_arg_completions;
+
+    /* Optional rerelease online services callbacks (q1re, q2re) */
+    std::function<bool(OnlineSnapshot &out)> online_get_snapshot;
+    std::function<bool()> online_sign_in;
+    std::function<void()> online_sign_out;
+    std::function<bool(bool crossplay_only, bool hide_full, const std::string &search_text)> online_search_lobbies;
+    std::function<std::vector<OnlineLobbyItem>()> online_fetch_lobbies;
+    std::function<bool(int access, int max_players, bool allow_crossplay,
+                       const std::string &server_name, const std::string &map_name,
+                       const std::string &gametype)> online_create_lobby;
+    std::function<bool(const std::string &lobby_id)> online_join_lobby_id;
+    std::function<bool(const std::string &room_code)> online_join_lobby_code;
+    std::function<bool()> online_leave_lobby;
+    std::function<std::vector<OnlineMemberItem>()> online_fetch_lobby_members;
+    std::function<bool(uint64_t peer_id)> online_kick_member;
+    std::function<bool(const std::string &message, bool is_team)> online_send_chat;
+    std::function<bool(bool transmitting)> online_set_voice_tx;
+    std::function<bool(uint64_t peer_id, bool muted)> online_set_peer_muted;
+    std::function<std::vector<OnlineFriendItem>()> online_fetch_friends;
+    std::function<bool(uint64_t account_id)> online_invite_friend;
+    std::function<bool(const std::string &dialog, uint64_t subject_id)> online_open_overlay;
+    std::function<bool()> online_query_addons;
+    std::function<std::vector<OnlineAddonItem>()> online_fetch_addons;
+    std::function<bool(uint64_t addon_id)> online_download_addon;
 };
 
 bool IsSafeVirtualPath(const std::string &path);
@@ -384,6 +484,8 @@ public:
     void SetDemosForTest(std::vector<DemoItem> demos);
     void SetSettingsFilter(const std::string &filter);
     void SetSettingsTab(int tab);
+    void SetMultiplayerTab(int tab);
+    void SetModsTab(int tab);
     void SetSettingsSubcatForTest(int tab, const std::string &subcat);
     void StartKeyBindCaptureForTest(const std::string &cmd, const std::string &label);
     std::string KeyBindPrimaryForTest(const std::string &cmd) const;
@@ -397,7 +499,17 @@ public:
     void RevertDisplayTxForTest();
     std::vector<SettingRowView> SettingsRowsForTabForTest(int tab) const;
     std::string ActiveThemeFamilyForTest() const;
+    std::string ActiveThemeTextureKeyForTest() const;
     std::string ActiveThemeRcssForTest() const;
+    bool OnlineAnyLoadedForTest() const;
+    bool OnlineInLobbyForTest() const;
+    std::string OnlineRoomCodeForTest() const;
+    int OnlineLobbiesCountForTest() const;
+    int OnlineFriendsCountForTest() const;
+    int OnlineAddonsCountForTest() const;
+    void SetOnlineJoinCodeForTest(const std::string &code);
+    void SetOnlineChatInputForTest(const std::string &msg);
+    void StepHostForTest(const std::string &field, int dir);
     bool HasCapForTest(uint64_t cap_bit) const;
     int HudSlotCountForTest() const;
     std::string HudSlotLabelForTest(int idx) const;

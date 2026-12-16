@@ -90,6 +90,7 @@ typedef struct {
     const fntech2_online_provider_t *service;
     uint64_t service_caps;
     bool service_started;
+    bool voice_transmitting;
 
     fntech2_online_host_t host;
 
@@ -1383,6 +1384,42 @@ void Online_RemoveEventObserver(fntech2_online_event_observer_fn fn, void *user_
 /* =========================================================================
  * Status snapshots (never synthesize state when absent)
  * ========================================================================= */
+fntech2_online_result_t Online_GetPlatformProviderInfo(fntech2_online_provider_info_t *out_info)
+{
+    if (!out_info) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->size = sizeof(*out_info);
+    if (!Online_PlatformLoaded()) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    *out_info = g_online.platform->info;
+    out_info->size = sizeof(*out_info);
+    out_info->capabilities = g_online.platform_caps;
+    out_info->name[sizeof(out_info->name) - 1u] = '\0';
+    out_info->version[sizeof(out_info->version) - 1u] = '\0';
+    return FNTECH2_ONLINE_RESULT_OK;
+}
+
+fntech2_online_result_t Online_GetServiceProviderInfo(fntech2_online_provider_info_t *out_info)
+{
+    if (!out_info) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->size = sizeof(*out_info);
+    if (!Online_ServiceLoaded()) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    *out_info = g_online.service->info;
+    out_info->size = sizeof(*out_info);
+    out_info->capabilities = g_online.service_caps;
+    out_info->name[sizeof(out_info->name) - 1u] = '\0';
+    out_info->version[sizeof(out_info->version) - 1u] = '\0';
+    return FNTECH2_ONLINE_RESULT_OK;
+}
+
 fntech2_online_result_t Online_GetPlatformStatus(fntech2_platform_status_t *out_status)
 {
     if (!out_status) {
@@ -1443,6 +1480,14 @@ fntech2_online_result_t Online_GetServiceStatus(fntech2_online_status_t *out_sta
 /* =========================================================================
  * Platform API forwarding (quietly blocked when absent)
  * ========================================================================= */
+bool Online_IsSubscribedApp(uint32_t app_id)
+{
+    if (app_id == 0u || !Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_IDENTITY)) {
+        return false;
+    }
+    return g_online.platform->is_subscribed_app(app_id) != 0u;
+}
+
 fntech2_online_result_t Online_UnlockAchievement(const char *achievement_id)
 {
     if (!achievement_id || !achievement_id[0]) {
@@ -1456,6 +1501,97 @@ fntech2_online_result_t Online_UnlockAchievement(const char *achievement_id)
         (void)g_online.platform->store_stats();
     }
     return rc;
+}
+
+fntech2_online_result_t Online_GetAchievement(
+    const char *achievement_id, bool *out_unlocked, uint32_t *out_unlock_time)
+{
+    if (out_unlocked) *out_unlocked = false;
+    if (out_unlock_time) *out_unlock_time = 0u;
+    if (!achievement_id || !achievement_id[0] || !out_unlocked) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_ACHIEVEMENTS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    fntech2_online_bool_t unlocked_raw = 0u;
+    fntech2_online_result_t rc = g_online.platform->get_achievement(
+        achievement_id, &unlocked_raw, out_unlock_time);
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        *out_unlocked = (unlocked_raw != 0u);
+    }
+    return rc;
+}
+
+fntech2_online_result_t Online_ClearAchievement(const char *achievement_id)
+{
+    if (!achievement_id || !achievement_id[0]) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_ACHIEVEMENTS) ||
+        !g_online.platform->clear_achievement) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    fntech2_online_result_t rc = g_online.platform->clear_achievement(achievement_id);
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        (void)g_online.platform->store_stats();
+    }
+    return rc;
+}
+
+fntech2_online_result_t Online_GetStatI32(const char *name, int32_t *out_value)
+{
+    if (!name || !name[0] || !out_value) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    *out_value = 0;
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_STATS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->get_stat_i32(name, out_value);
+}
+
+fntech2_online_result_t Online_SetStatI32(const char *name, int32_t value)
+{
+    if (!name || !name[0]) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_STATS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->set_stat_i32(name, value);
+}
+
+fntech2_online_result_t Online_GetStatF32(const char *name, float *out_value)
+{
+    if (!name || !name[0] || !out_value) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    *out_value = 0.0f;
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_STATS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->get_stat_f32(name, out_value);
+}
+
+fntech2_online_result_t Online_SetStatF32(const char *name, float value)
+{
+    if (!name || !name[0]) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_STATS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->set_stat_f32(name, value);
+}
+
+fntech2_online_result_t Online_StoreStats(void)
+{
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_STATS) &&
+        !Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_ACHIEVEMENTS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->store_stats();
 }
 
 fntech2_online_result_t Online_SetRichPresence(const char *key, const char *value)
@@ -1622,6 +1758,49 @@ void Online_CancelPlatformAuthTicket(uint32_t ticket_handle)
     g_online.platform->cancel_auth_ticket(ticket_handle);
 }
 
+fntech2_online_result_t Online_CloudWrite(
+    const char *relative_name, const void *data, uint32_t data_size)
+{
+    if (!relative_name || !relative_name[0] || online_has_traversal(relative_name) ||
+        (!data && data_size > 0u)) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_CLOUD_STORAGE)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->cloud_write(relative_name, data, data_size);
+}
+
+fntech2_online_result_t Online_CloudRead(
+    const char *relative_name, void *buf, uint32_t capacity, uint32_t *out_size)
+{
+    if (out_size) *out_size = 0u;
+    if (!relative_name || !relative_name[0] || online_has_traversal(relative_name) ||
+        !out_size || (!buf && capacity > 0u)) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_CLOUD_STORAGE)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    fntech2_online_result_t rc = g_online.platform->cloud_read(relative_name, buf, capacity, out_size);
+    if (rc == FNTECH2_ONLINE_RESULT_OK && *out_size > capacity) {
+        *out_size = 0u;
+        return FNTECH2_ONLINE_RESULT_FAILED;
+    }
+    return rc;
+}
+
+fntech2_online_result_t Online_CloudDelete(const char *relative_name)
+{
+    if (!relative_name || !relative_name[0] || online_has_traversal(relative_name)) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_CLOUD_STORAGE)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.platform->cloud_delete(relative_name);
+}
+
 /* =========================================================================
  * Online / crossplay / lobby / relay API forwarding (quietly blocked when absent)
  * ========================================================================= */
@@ -1757,6 +1936,59 @@ fntech2_online_result_t Online_UpdateLobbyProperties(
     return g_online.service->update_lobby_properties(props, prop_count);
 }
 
+fntech2_online_result_t Online_SyncHostedLobbyMetadata(
+    const char *map_name, const char *gametype, const char *mod_dir,
+    int current_players, int max_players)
+{
+    if (!Online_HasServiceCapability(FNTECH2_ONLINE_CAP_LOBBY_HOST_JOIN)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    fntech2_online_status_t st;
+    if (Online_GetServiceStatus(&st) != FNTECH2_ONLINE_RESULT_OK ||
+        !st.in_lobby || !st.is_lobby_host) {
+        return FNTECH2_ONLINE_RESULT_NO_DATA;
+    }
+
+    fntech2_online_kv_t props[5];
+    uint32_t n = 0u;
+    memset(props, 0, sizeof(props));
+
+    if (map_name && map_name[0]) {
+        props[n].size = sizeof(props[n]);
+        online_strlcpy(props[n].key, "map", sizeof(props[n].key));
+        online_strlcpy(props[n].value, map_name, sizeof(props[n].value));
+        n++;
+    }
+    if (gametype && gametype[0]) {
+        props[n].size = sizeof(props[n]);
+        online_strlcpy(props[n].key, "gametype", sizeof(props[n].key));
+        online_strlcpy(props[n].value, gametype, sizeof(props[n].value));
+        n++;
+    }
+    if (mod_dir && mod_dir[0]) {
+        props[n].size = sizeof(props[n]);
+        online_strlcpy(props[n].key, "mod", sizeof(props[n].key));
+        online_strlcpy(props[n].value, mod_dir, sizeof(props[n].value));
+        n++;
+    }
+    if (current_players >= 0) {
+        props[n].size = sizeof(props[n]);
+        online_strlcpy(props[n].key, "players", sizeof(props[n].key));
+        snprintf(props[n].value, sizeof(props[n].value), "%d", current_players);
+        n++;
+    }
+    if (max_players > 0) {
+        props[n].size = sizeof(props[n]);
+        online_strlcpy(props[n].key, "max_players", sizeof(props[n].key));
+        snprintf(props[n].value, sizeof(props[n].value), "%d", max_players);
+        n++;
+    }
+    if (n == 0u) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    return Online_UpdateLobbyProperties(props, n);
+}
+
 fntech2_online_result_t Online_KickLobbyMember(uint64_t peer_id)
 {
     if (peer_id == 0ull) {
@@ -1840,9 +2072,19 @@ fntech2_online_result_t Online_SendLobbyChat(const char *message, bool is_team)
 fntech2_online_result_t Online_SetVoiceTransmit(bool transmitting)
 {
     if (!Online_HasServiceCapability(FNTECH2_ONLINE_CAP_VOICE)) {
+        g_online.voice_transmitting = false;
         return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
     }
-    return g_online.service->set_voice_transmit(transmitting ? 1u : 0u);
+    fntech2_online_result_t rc = g_online.service->set_voice_transmit(transmitting ? 1u : 0u);
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        g_online.voice_transmitting = transmitting;
+    }
+    return rc;
+}
+
+bool Online_IsVoiceTransmitting(void)
+{
+    return Online_HasServiceCapability(FNTECH2_ONLINE_CAP_VOICE) && g_online.voice_transmitting;
 }
 
 fntech2_online_result_t Online_SetPeerMuted(uint64_t peer_id, bool muted)
@@ -1863,6 +2105,55 @@ fntech2_online_result_t Online_ReportMatchDetails(
         return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
     }
     return g_online.service->report_match_details(is_end ? 1u : 0u, payload, payload_size);
+}
+
+fntech2_online_result_t Online_QueryAddons(void)
+{
+    if (!Online_HasServiceCapability(FNTECH2_ONLINE_CAP_ADDONS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.service->query_addons();
+}
+
+fntech2_online_result_t Online_GetAddonResults(
+    fntech2_online_addon_t *out_addons, uint32_t capacity, uint32_t *out_count)
+{
+    if (!out_count || (!out_addons && capacity > 0u)) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    *out_count = 0u;
+    if (!Online_HasServiceCapability(FNTECH2_ONLINE_CAP_ADDONS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    fntech2_online_result_t rc =
+        g_online.service->get_addon_results(out_addons, capacity, out_count);
+    if (rc == FNTECH2_ONLINE_RESULT_OK) {
+        if (*out_count > capacity) {
+            *out_count = 0u;
+            return FNTECH2_ONLINE_RESULT_FAILED;
+        }
+        if (out_addons) {
+            for (uint32_t i = 0; i < *out_count; i++) {
+                out_addons[i].size = sizeof(out_addons[i]);
+                out_addons[i].slug[sizeof(out_addons[i].slug) - 1u] = '\0';
+                out_addons[i].title[sizeof(out_addons[i].title) - 1u] = '\0';
+                out_addons[i].version[sizeof(out_addons[i].version) - 1u] = '\0';
+                out_addons[i].install_dir[sizeof(out_addons[i].install_dir) - 1u] = '\0';
+            }
+        }
+    }
+    return rc;
+}
+
+fntech2_online_result_t Online_DownloadAddon(uint64_t addon_id)
+{
+    if (addon_id == 0ull) {
+        return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (!Online_HasServiceCapability(FNTECH2_ONLINE_CAP_ADDONS)) {
+        return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
+    }
+    return g_online.service->download_addon(addon_id);
 }
 
 /* =========================================================================

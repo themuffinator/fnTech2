@@ -1241,6 +1241,8 @@ void Qcommon_Init(int argc, char **argv)
 
     sys_forcegamelib = Cvar_Get("sys_forcegamelib", "", CVAR_NOSET);
     sys_gamelibpath = Cvar_Get("sys_gamelibpath", "", CVAR_NOSET);
+    Cvar_Get("online_platformLib", "", CVAR_NOSET);
+    Cvar_Get("online_serviceLib", "", CVAR_NOSET);
 
 #if USE_SAVEGAMES
     sys_allow_unsafe_savegames = Cvar_Get("sys_allow_unsafe_savegames", "0", CVAR_NOSET);

@@ -15,11 +15,14 @@ version.
 #include "q1/q1_net.h"
 #include "common/online.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
 #ifndef FNTECH2_ONLINE_TEST_ONLY
 #include "common/cmd.h"
+#include "common/common.h"
+#include "common/files.h"
 #include "common/game_profile.h"
 #endif
 
@@ -63,6 +66,29 @@ static const q1_net_relay_ops_t q1_relay_ops = {
     .close     = q1_relay_close
 };
 
+#ifndef FNTECH2_ONLINE_TEST_ONLY
+static void q1_online_sync_lobby_presence(void)
+{
+    fntech2_online_lobby_info_t info;
+    if (Online_GetActiveLobby(&info, NULL, 0u, NULL) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    char conn[FNTECH2_ONLINE_TEXT_CAPACITY];
+    conn[0] = '\0';
+    if (info.lobby_id[0] && !strpbrk(info.lobby_id, ";\n\r\"")) {
+        snprintf(conn, sizeof(conn), "+connect_lobby %s", info.lobby_id);
+    } else if (info.direct_address[0] && !strpbrk(info.direct_address, ";\n\r\"")) {
+        snprintf(conn, sizeof(conn), "+connect %s", info.direct_address);
+    }
+    (void)Online_UpdateSessionPresence(
+        info.map_name[0] ? info.map_name : NULL,
+        info.gametype[0] ? info.gametype : "Multiplayer",
+        (int)info.current_players,
+        (int)(info.max_players ? info.max_players : 8u),
+        conn[0] ? conn : NULL);
+}
+#endif
+
 static void q1_online_event_observer(const fntech2_online_event_t *event, void *user_data)
 {
     (void)user_data;
@@ -82,6 +108,29 @@ static void q1_online_event_observer(const fntech2_online_event_t *event, void *
         }
     } else if (event->type == FNTECH2_ONLINE_EVENT_JOIN_LOBBY_REQUESTED && event->text[0]) {
         (void)Online_JoinLobbyById(event->text);
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_JOINED) {
+        fntech2_online_status_t ost;
+        fntech2_online_lobby_info_t lobby;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK &&
+            Online_GetActiveLobby(&lobby, NULL, 0u, NULL) == FNTECH2_ONLINE_RESULT_OK) {
+            q1_online_sync_lobby_presence();
+            if (!ost.is_lobby_host) {
+                if (lobby.direct_address[0] && !strpbrk(lobby.direct_address, ";\n\r\"")) {
+                    Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", lobby.direct_address));
+                } else if (lobby.host_peer_id != 0ull && Online_HasRelayTransport()) {
+                    Cbuf_AddText(&cmd_buffer, va("connect \"relay:%016" PRIx64 "\"\n", lobby.host_peer_id));
+                }
+            }
+        }
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CREATED ||
+               event->type == FNTECH2_ONLINE_EVENT_LOBBY_UPDATED) {
+        q1_online_sync_lobby_presence();
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CHAT_MESSAGE && event->text[0]) {
+        if (event->detail[0]) {
+            Com_Printf("%s: %s\n", event->detail, event->text);
+        } else {
+            Com_Printf("%s\n", event->text);
+        }
     }
 #endif
 }
@@ -129,7 +178,20 @@ fntech2_online_result_t Q1_Online_UpdatePresence(
     if (!Com_GameIsQ1RE()) {
         return FNTECH2_ONLINE_RESULT_UNAVAILABLE;
     }
+    const char *mod_dir = FS_ServerGameDir();
+    if (!mod_dir || !mod_dir[0]) mod_dir = FS_BaseGame();
+    (void)Online_SyncHostedLobbyMetadata(map_name, gametype, mod_dir, current_players, max_players);
 #endif
+    char lobby_conn[FNTECH2_ONLINE_TEXT_CAPACITY];
+    const char *effective_conn = connect_addr;
+    if (!effective_conn || !effective_conn[0]) {
+        fntech2_online_status_t ost;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK &&
+            ost.in_lobby && ost.active_lobby_id[0] && !strpbrk(ost.active_lobby_id, ";\n\r\"")) {
+            snprintf(lobby_conn, sizeof(lobby_conn), "+connect_lobby %s", ost.active_lobby_id);
+            effective_conn = lobby_conn;
+        }
+    }
     return Online_UpdateSessionPresence(map_name, gametype, current_players,
-                                        max_players, connect_addr);
+                                        max_players, effective_conn);
 }

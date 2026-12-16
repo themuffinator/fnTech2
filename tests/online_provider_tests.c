@@ -231,8 +231,38 @@ static int test_q2re_dual_slot_flow(const char *plat_lib, const char *onl_lib)
     CHECK(g_observer_events >= 1);
     CHECK(g_last_event_type == FNTECH2_ONLINE_EVENT_PLATFORM_READY);
 
-    /* Achievements & Rich Presence */
+    /* Achievements, Stats, Subscription, Cloud Storage & Rich Presence */
+    fntech2_online_provider_info_t pinfo, sinfo;
+    CHECK(Online_GetPlatformProviderInfo(&pinfo) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(strcmp(pinfo.name, "synthetic-platform-test") == 0);
+    CHECK(Online_GetServiceProviderInfo(&sinfo) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(strcmp(sinfo.name, "synthetic-online-test") == 0);
+
+    CHECK(Online_IsSubscribedApp(2320u));
+    CHECK(!Online_IsSubscribedApp(99999u));
     CHECK(Online_UnlockAchievement("ACH_Q2RE_BASE1") == FNTECH2_ONLINE_RESULT_OK);
+    bool ach_unlocked = false;
+    uint32_t ach_time = 0u;
+    CHECK(Online_GetAchievement("ACH_Q2RE_BASE1", &ach_unlocked, &ach_time) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(ach_unlocked && ach_time == 1700000000u);
+
+    CHECK(Online_SetStatI32("frags", 42) == FNTECH2_ONLINE_RESULT_OK);
+    int32_t stat_i = 0;
+    CHECK(Online_GetStatI32("frags", &stat_i) == FNTECH2_ONLINE_RESULT_OK && stat_i == 42);
+    CHECK(Online_SetStatF32("accuracy", 0.75f) == FNTECH2_ONLINE_RESULT_OK);
+    float stat_f = 0.0f;
+    CHECK(Online_GetStatF32("accuracy", &stat_f) == FNTECH2_ONLINE_RESULT_OK && stat_f > 0.7f);
+    CHECK(Online_StoreStats() == FNTECH2_ONLINE_RESULT_OK);
+
+    /* Cloud storage path traversal rejection + happy path */
+    CHECK(Online_CloudWrite("../escape.sav", "bad", 3u) == FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT);
+    CHECK(Online_CloudWrite("save0/game.sav", "ok", 2u) == FNTECH2_ONLINE_RESULT_OK);
+    uint32_t cread = 99u;
+    char cbuf[8];
+    CHECK(Online_CloudRead("save0/game.sav", cbuf, sizeof(cbuf), &cread) == FNTECH2_ONLINE_RESULT_NO_DATA);
+    CHECK(cread == 0u);
+    CHECK(Online_CloudDelete("save0/game.sav") == FNTECH2_ONLINE_RESULT_OK);
+
     CHECK(Online_UpdateSessionPresence("base1", "Co-op", 2, 4, NULL) == FNTECH2_ONLINE_RESULT_OK);
 
     fntech2_platform_status_t pst;
@@ -273,6 +303,20 @@ static int test_q2re_dual_slot_flow(const char *plat_lib, const char *onl_lib)
     CHECK(mcount == 1u && strcmp(active_members[0].social_id, "ONLINE-SOCIAL-777") == 0);
 
     CHECK(Online_SendLobbyChat("glhf", false) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(Online_SyncHostedLobbyMetadata("q2dm1", "dm", "baseq2", 2, 8) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(!Online_IsVoiceTransmitting());
+    CHECK(Online_SetVoiceTransmit(true) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(Online_IsVoiceTransmitting());
+    CHECK(Online_SetVoiceTransmit(false) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(!Online_IsVoiceTransmitting());
+    CHECK(Online_QueryAddons() == FNTECH2_ONLINE_RESULT_OK);
+    fntech2_online_addon_t addons[4];
+    uint32_t acount = 0u;
+    CHECK(Online_GetAddonResults(addons, 4u, &acount) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(acount == 2u && addons[0].installed == 1u && addons[1].installed == 0u);
+    CHECK(Online_DownloadAddon(addons[1].addon_id) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(Online_GetAddonResults(addons, 4u, &acount) == FNTECH2_ONLINE_RESULT_OK);
+    CHECK(acount == 2u && addons[1].installed == 1u);
     CHECK(Online_ReportMatchDetails(true, "MATCHBLOB", 9u) == FNTECH2_ONLINE_RESULT_OK);
     CHECK(Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK);
     CHECK(strstr(ost.detail, "chat=glhf;reports=1;bytes=9") != NULL);

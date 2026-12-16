@@ -126,7 +126,7 @@ static const fntech2_game_ui_spec_t k_specs[FNTECH2_PROFILE_COUNT] = {
     },
     [FNTECH2_PROFILE_Q2RE] = {
         FNTECH2_PROFILE_Q2RE, "q2re", FNTECH2_UI_FAMILY_INDUSTRIAL,
-        (CAPS_Q2_BASE | FNTECH2_UICAP_MD5_OVERRIDES | FNTECH2_UICAP_WEAPON_WHEEL),
+        (CAPS_Q2_BASE | FNTECH2_UICAP_MD5_OVERRIDES | FNTECH2_UICAP_WEAPON_WHEEL | FNTECH2_UICAP_ONLINE_SERVICES),
         FNTECH2_HUD_SCHEMA_FPS_STANDARD,
         "2023 Remastered Edition", "newgame", "q2dm1", 27910, true,
         SKILLS_Q2, GT_Q2_STD, ".dm2;.mvd2", SND_Q2,
@@ -207,7 +207,7 @@ static const fntech2_game_ui_spec_t k_specs[FNTECH2_PROFILE_COUNT] = {
     },
     [FNTECH2_PROFILE_Q1RE] = {
         FNTECH2_PROFILE_Q1RE, "q1re", FNTECH2_UI_FAMILY_GOTHIC,
-        (CAPS_Q1_BASE | FNTECH2_UICAP_MD5_OVERRIDES), FNTECH2_HUD_SCHEMA_FPS_STANDARD,
+        (CAPS_Q1_BASE | FNTECH2_UICAP_MD5_OVERRIDES | FNTECH2_UICAP_ONLINE_SERVICES), FNTECH2_HUD_SCHEMA_FPS_STANDARD,
         "2021 Remastered Slipgate", "map start", "dm4", 26000, true,
         SKILLS_Q1, GT_Q1_STD, ".dem", SND_Q1,
         "Enter the Slipgate", "Episodes & Dimensions",

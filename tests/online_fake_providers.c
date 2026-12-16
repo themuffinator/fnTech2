@@ -217,7 +217,7 @@ static fntech2_online_result_t FNTECH2_ONLINE_CALL tp_get_friends(
     fntech2_platform_friend_t *friends, uint32_t cap, uint32_t *out_count)
 {
     if (!out_count) return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
-    *out_count = 1u;
+    *out_count = 2u;
     if (friends && cap >= 1u) {
         memset(&friends[0], 0, sizeof(friends[0]));
         friends[0].size = sizeof(friends[0]);
@@ -226,6 +226,18 @@ static fntech2_online_result_t FNTECH2_ONLINE_CALL tp_get_friends(
         friends[0].persona_state = 1;
         t_strlcpy(friends[0].persona_name, "Bitterman", sizeof(friends[0].persona_name));
         t_strlcpy(friends[0].social_id, "PLATFORM-76561198000000099", sizeof(friends[0].social_id));
+        t_strlcpy(friends[0].presence, "Deathmatch - q2dm1 (3/8)", sizeof(friends[0].presence));
+        t_strlcpy(friends[0].connect_string, "+connect_lobby LOBBY-TEST-01", sizeof(friends[0].connect_string));
+    }
+    if (friends && cap >= 2u) {
+        memset(&friends[1], 0, sizeof(friends[1]));
+        friends[1].size = sizeof(friends[1]);
+        friends[1].account_id = 76561198000000105ull;
+        friends[1].app_id = 0u;
+        friends[1].persona_state = 1;
+        t_strlcpy(friends[1].persona_name, "Ranger96", sizeof(friends[1].persona_name));
+        t_strlcpy(friends[1].social_id, "PLATFORM-76561198000000105", sizeof(friends[1].social_id));
+        t_strlcpy(friends[1].presence, "Online", sizeof(friends[1].presence));
     }
     return FNTECH2_ONLINE_RESULT_OK;
 }
@@ -686,22 +698,64 @@ static fntech2_online_result_t FNTECH2_ONLINE_CALL to_report_match(
     return FNTECH2_ONLINE_RESULT_OK;
 }
 
+static bool g_addon_downloaded;
+
 static fntech2_online_result_t FNTECH2_ONLINE_CALL to_query_addons(void)
 {
+    if (!g_started) return FNTECH2_ONLINE_RESULT_NOT_INITIALIZED;
+    if (g_host.emit_event) {
+        fntech2_online_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.size = sizeof(ev);
+        ev.type = FNTECH2_ONLINE_EVENT_ADDON_LIST_COMPLETE;
+        ev.result = FNTECH2_ONLINE_RESULT_OK;
+        ev.value = 2u;
+        g_host.emit_event(g_host.context, &ev);
+    }
     return FNTECH2_ONLINE_RESULT_OK;
 }
 
 static fntech2_online_result_t FNTECH2_ONLINE_CALL to_get_addons(
     fntech2_online_addon_t *out, uint32_t cap, uint32_t *cnt)
 {
-    (void)out; (void)cap;
-    if (cnt) *cnt = 0u;
+    if (!cnt) return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    *cnt = 2u;
+    if (out && cap >= 1u) {
+        memset(&out[0], 0, sizeof(out[0]));
+        out[0].size = sizeof(out[0]);
+        out[0].addon_id = 1001ull;
+        out[0].size_bytes = 28ull * 1024ull * 1024ull;
+        out[0].installed = 1u;
+        t_strlcpy(out[0].slug, g_startup.title_id == FNTECH2_ONLINE_TITLE_Q1RE ? "honey" : "ctf_pack", sizeof(out[0].slug));
+        t_strlcpy(out[0].title, g_startup.title_id == FNTECH2_ONLINE_TITLE_Q1RE ? "Honey" : "Threewave CTF Pack", sizeof(out[0].title));
+        t_strlcpy(out[0].version, "1.2", sizeof(out[0].version));
+    }
+    if (out && cap >= 2u) {
+        memset(&out[1], 0, sizeof(out[1]));
+        out[1].size = sizeof(out[1]);
+        out[1].addon_id = 1002ull;
+        out[1].size_bytes = 64ull * 1024ull * 1024ull;
+        out[1].installed = g_addon_downloaded ? 1u : 0u;
+        t_strlcpy(out[1].slug, g_startup.title_id == FNTECH2_ONLINE_TITLE_Q1RE ? "copper" : "arena_pack", sizeof(out[1].slug));
+        t_strlcpy(out[1].title, g_startup.title_id == FNTECH2_ONLINE_TITLE_Q1RE ? "Copper: Underdark Overbright" : "Stroggos Arena Expansion", sizeof(out[1].title));
+        t_strlcpy(out[1].version, "1.4", sizeof(out[1].version));
+    }
     return FNTECH2_ONLINE_RESULT_OK;
 }
 
 static fntech2_online_result_t FNTECH2_ONLINE_CALL to_dl_addon(uint64_t id)
 {
-    (void)id;
+    if (!g_started || id == 0ull) return FNTECH2_ONLINE_RESULT_INVALID_ARGUMENT;
+    if (id == 1002ull) g_addon_downloaded = true;
+    if (g_host.emit_event) {
+        fntech2_online_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.size = sizeof(ev);
+        ev.type = FNTECH2_ONLINE_EVENT_ADDON_DOWNLOAD_COMPLETE;
+        ev.result = FNTECH2_ONLINE_RESULT_OK;
+        ev.subject_id = id;
+        g_host.emit_event(g_host.context, &ev);
+    }
     return FNTECH2_ONLINE_RESULT_OK;
 }
 

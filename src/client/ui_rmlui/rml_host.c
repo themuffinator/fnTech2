@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_ui_spec.h"
 #include "common/mapdb.h"
 #include "common/net/net.h"
+#include "common/online.h"
 #include "anachronox/anox_game.h"
 #include "q1/h2_defs.h"
 #include "q1/q1_client.h"
@@ -68,6 +69,9 @@ static int      g_hud_frames;
 static unsigned g_last_audio_dev_gen;
 static unsigned g_last_gamepad_gen;
 static uint32_t g_last_save_gen;
+static uint32_t g_online_event_gen;
+static uint32_t g_last_online_event_gen;
+static bool     g_online_observer_attached;
 
 static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
@@ -553,8 +557,8 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
         byte *rgba = NULL;
         int w = 0, h = 0;
 
-        /* Allow safe VFS mod/user override (ui/theme_conback.png, ui/theme_plate.png) */
-        if (!strcmp(slot, "conback") || !strcmp(slot, "plate")) {
+        /* Allow safe VFS mod/user override (ui/theme_conback.png, ui/theme_plate.png, ui/theme_bar.png) */
+        if (!strcmp(slot, "conback") || !strcmp(slot, "plate") || !strcmp(slot, "bar")) {
             char vpath[64];
             Q_snprintf(vpath, sizeof(vpath), "ui/theme_%s.png", slot);
             void *vfs_buf = NULL;
@@ -627,6 +631,50 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 #else
         return 0;
 #endif
+    }
+
+    /* Platform avatar texture ("avatar://<uint64_account_id>") via optional platform provider */
+    if (!Q_strncasecmp(source, "avatar://", 9)) {
+        uint64_t acct = (uint64_t)strtoull(source + 9, NULL, 10);
+        if (acct == 0ull || !Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_AVATARS)) {
+            return 0;
+        }
+        uint32_t aw = 0u, ah = 0u, req = 0u;
+        fntech2_online_result_t rc = Online_GetAvatarRgba(
+            acct, FNTECH2_ONLINE_AVATAR_MEDIUM, NULL, 0u, &aw, &ah, &req);
+        if ((rc != FNTECH2_ONLINE_RESULT_OK && rc != FNTECH2_ONLINE_RESULT_BUFFER_TOO_SMALL) ||
+            req == 0u || req > (512u * 512u * 4u) || aw == 0u || ah == 0u) {
+            return 0;
+        }
+        byte *rgba = Z_TagMalloc(req, TAG_UI);
+        if (!rgba) return 0;
+        if (Online_GetAvatarRgba(acct, FNTECH2_ONLINE_AVATAR_MEDIUM, rgba, req, &aw, &ah, &req) != FNTECH2_ONLINE_RESULT_OK) {
+            Z_Free(rgba);
+            return 0;
+        }
+        size_t total_px = (size_t)aw * (size_t)ah;
+        byte *px = rgba;
+        for (size_t i = 0; i < total_px; ++i, px += 4) {
+            unsigned a = px[3];
+            if (a == 0u) {
+                px[0] = px[1] = px[2] = 0u;
+            } else if (a < 255u) {
+                px[0] = (byte)((px[0] * a + 127u) / 255u);
+                px[1] = (byte)((px[1] * a + 127u) / 255u);
+                px[2] = (byte)((px[2] * a + 127u) / 255u);
+            }
+        }
+        char name[64];
+        Q_snprintf(name, sizeof(name), "**rml_avatar_%u**", ++g_tex_seq);
+        qhandle_t handle = R_RegisterRawImage(
+            name, (int)aw, (int)ah, rgba, IT_PIC,
+            (imageflags_t)(IF_PERMANENT | IF_NOSCRAP | IF_NO_COLOR_ADJUST | IF_EXACT | IF_LINEAR));
+        Z_Free(rgba);
+        if (!handle) return 0;
+        Host_TrackOwnedTexture(handle);
+        if (out_w) *out_w = (int)aw;
+        if (out_h) *out_h = (int)ah;
+        return (uint32_t)handle;
     }
 
     /* Procedural per-profile brand emblem ("emblem://profile") rendered once from
@@ -1579,6 +1627,288 @@ static void Host_ConEnumArgCompletions(const char *cmd_line, int cursor_offset,
     Z_Free(g.matches);
 }
 
+static void Host_OnlineEventObserver(const fntech2_online_event_t *event, void *user_data)
+{
+    (void)event;
+    (void)user_data;
+    g_online_event_gen++;
+}
+
+static bool Host_OnlineGetSnapshot(rml_bridge_online_snapshot_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->profile_supports = Online_ProfileSupportsServices();
+    if (!out->profile_supports) {
+        return true;
+    }
+
+    out->platform_loaded = Online_PlatformLoaded();
+    out->platform_caps = Online_PlatformCapabilities();
+    if (out->platform_loaded) {
+        fntech2_online_provider_info_t pinfo;
+        if (Online_GetPlatformProviderInfo(&pinfo) == FNTECH2_ONLINE_RESULT_OK) {
+            Q_strlcpy(out->platform_provider, pinfo.name, sizeof(out->platform_provider));
+        }
+        fntech2_platform_status_t pst;
+        if (Online_GetPlatformStatus(&pst) == FNTECH2_ONLINE_RESULT_OK) {
+            out->platform_logged_on = (pst.logged_on != 0u);
+            out->overlay_active = (pst.overlay_active != 0u);
+            out->platform_caps = pst.capabilities;
+            out->account_id = pst.account_id;
+            Q_strlcpy(out->persona_name, pst.persona_name, sizeof(out->persona_name));
+            Q_strlcpy(out->platform_social_id, pst.social_id, sizeof(out->platform_social_id));
+        }
+    }
+
+    out->service_loaded = Online_ServiceLoaded();
+    out->service_caps = Online_ServiceCapabilities();
+    out->voice_transmitting = Online_IsVoiceTransmitting();
+    if (out->service_loaded) {
+        fntech2_online_provider_info_t sinfo;
+        if (Online_GetServiceProviderInfo(&sinfo) == FNTECH2_ONLINE_RESULT_OK) {
+            Q_strlcpy(out->service_provider, sinfo.name, sizeof(out->service_provider));
+        }
+        fntech2_online_status_t ost;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK) {
+            out->signed_in = (ost.signed_in != 0u);
+            out->crossplay_enabled = (ost.crossplay_enabled != 0u);
+            out->in_lobby = (ost.in_lobby != 0u);
+            out->is_lobby_host = (ost.is_lobby_host != 0u);
+            out->service_caps = ost.capabilities;
+            Q_strlcpy(out->display_name, ost.display_name, sizeof(out->display_name));
+            Q_strlcpy(out->platform_tag, ost.platform_tag, sizeof(out->platform_tag));
+            Q_strlcpy(out->social_id, ost.social_id, sizeof(out->social_id));
+            Q_strlcpy(out->active_lobby_id, ost.active_lobby_id, sizeof(out->active_lobby_id));
+            Q_strlcpy(out->active_room_code, ost.active_room_code, sizeof(out->active_room_code));
+        }
+        if (out->in_lobby) {
+            fntech2_online_lobby_info_t linfo;
+            if (Online_GetActiveLobby(&linfo, NULL, 0u, NULL) == FNTECH2_ONLINE_RESULT_OK) {
+                if (linfo.lobby_id[0]) Q_strlcpy(out->active_lobby_id, linfo.lobby_id, sizeof(out->active_lobby_id));
+                if (linfo.room_code[0]) Q_strlcpy(out->active_room_code, linfo.room_code, sizeof(out->active_room_code));
+                Q_strlcpy(out->active_server_name, linfo.server_name, sizeof(out->active_server_name));
+                Q_strlcpy(out->active_map, linfo.map_name, sizeof(out->active_map));
+                Q_strlcpy(out->active_gametype, linfo.gametype, sizeof(out->active_gametype));
+                out->active_players = (int)linfo.current_players;
+                out->active_max_players = (int)linfo.max_players;
+                out->active_access = (int)linfo.access;
+            }
+        }
+    }
+    return true;
+}
+
+static bool Host_OnlineSignIn(void)
+{
+    fntech2_online_result_t rc = Online_SignIn();
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static void Host_OnlineSignOut(void)
+{
+    Online_SignOut();
+}
+
+static bool Host_OnlineSearchLobbies(bool crossplay_only, bool hide_full, const char *search_text)
+{
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    fntech2_online_lobby_filter_t filt;
+    memset(&filt, 0, sizeof(filt));
+    filt.size = sizeof(filt);
+    filt.max_results = 32u;
+    filt.protocol_version = prof ? (uint32_t)prof->preferred_protocol : 0u;
+    filt.crossplay_only = crossplay_only ? 1u : 0u;
+    filt.hide_full = hide_full ? 1u : 0u;
+    if (search_text && search_text[0]) {
+        Q_strlcpy(filt.search_text, search_text, sizeof(filt.search_text));
+    }
+    fntech2_online_result_t rc = Online_SearchLobbies(&filt);
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static void Host_OnlineEnumLobbies(void (*sink)(const rml_bridge_online_lobby_t *item, void *ctx), void *ctx)
+{
+    if (!sink || !Online_HasServiceCapability(FNTECH2_ONLINE_CAP_LOBBY_SEARCH)) return;
+    fntech2_online_lobby_info_t buf[32];
+    uint32_t count = 0u;
+    if (Online_GetLobbySearchResults(buf, (uint32_t)q_countof(buf), &count) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        rml_bridge_online_lobby_t row;
+        memset(&row, 0, sizeof(row));
+        Q_strlcpy(row.lobby_id, buf[i].lobby_id, sizeof(row.lobby_id));
+        Q_strlcpy(row.room_code, buf[i].room_code, sizeof(row.room_code));
+        Q_strlcpy(row.server_name, buf[i].server_name, sizeof(row.server_name));
+        Q_strlcpy(row.host_name, buf[i].host_name, sizeof(row.host_name));
+        Q_strlcpy(row.map_name, buf[i].map_name, sizeof(row.map_name));
+        Q_strlcpy(row.gametype, buf[i].gametype, sizeof(row.gametype));
+        Q_strlcpy(row.mod_dir, buf[i].mod_dir, sizeof(row.mod_dir));
+        row.current_players = (int)buf[i].current_players;
+        row.max_players = (int)buf[i].max_players;
+        row.crossplay = (buf[i].crossplay != 0u);
+        row.joinable = (buf[i].joinable != 0u);
+        row.has_password = (buf[i].has_password != 0u);
+        sink(&row, ctx);
+    }
+}
+
+static bool Host_OnlineCreateLobby(int access, int max_players, bool allow_crossplay,
+                                   const char *server_name, const char *map_name, const char *gametype)
+{
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    fntech2_online_lobby_create_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.size = sizeof(cfg);
+    cfg.access = (access == 1) ? FNTECH2_ONLINE_LOBBY_FRIENDS_ONLY
+               : ((access == 2) ? FNTECH2_ONLINE_LOBBY_PRIVATE : FNTECH2_ONLINE_LOBBY_PUBLIC);
+    cfg.max_players = (uint32_t)(max_players >= 2 ? max_players : 8);
+    cfg.protocol_version = prof ? (uint32_t)prof->preferred_protocol : 0u;
+    cfg.allow_crossplay = allow_crossplay ? 1u : 0u;
+    cfg.dedicated = 0u;
+    Q_strlcpy(cfg.server_name, (server_name && server_name[0]) ? server_name : "fnTech2 Lobby", sizeof(cfg.server_name));
+    Q_strlcpy(cfg.map_name, map_name ? map_name : "", sizeof(cfg.map_name));
+    Q_strlcpy(cfg.gametype, gametype ? gametype : "dm", sizeof(cfg.gametype));
+    const char *mod = FS_ServerGameDir();
+    Q_strlcpy(cfg.mod_dir, (mod && mod[0]) ? mod : FS_BaseGame(), sizeof(cfg.mod_dir));
+    fntech2_online_result_t rc = Online_CreateLobby(&cfg);
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static bool Host_OnlineJoinLobbyId(const char *lobby_id)
+{
+    fntech2_online_result_t rc = Online_JoinLobbyById(lobby_id);
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static bool Host_OnlineJoinLobbyCode(const char *room_code)
+{
+    fntech2_online_result_t rc = Online_JoinLobbyByCode(room_code);
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static bool Host_OnlineLeaveLobby(void)
+{
+    return Online_LeaveLobby() == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static void Host_OnlineEnumLobbyMembers(void (*sink)(const rml_bridge_online_member_t *item, void *ctx), void *ctx)
+{
+    if (!sink || !Online_HasServiceCapability(FNTECH2_ONLINE_CAP_LOBBY_HOST_JOIN)) return;
+    fntech2_online_lobby_member_t members[32];
+    uint32_t count = 0u;
+    if (Online_GetActiveLobby(NULL, members, (uint32_t)q_countof(members), &count) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        rml_bridge_online_member_t row;
+        memset(&row, 0, sizeof(row));
+        row.peer_id = members[i].peer_id;
+        Q_strlcpy(row.display_name, members[i].display_name, sizeof(row.display_name));
+        Q_strlcpy(row.platform_tag, members[i].platform_tag, sizeof(row.platform_tag));
+        Q_strlcpy(row.social_id, members[i].social_id, sizeof(row.social_id));
+        row.is_host = (members[i].is_host != 0u);
+        row.is_local = (members[i].is_local != 0u);
+        row.is_muted = (members[i].is_muted != 0u);
+        row.is_speaking = (members[i].is_speaking != 0u);
+        sink(&row, ctx);
+    }
+}
+
+static bool Host_OnlineKickMember(uint64_t peer_id)
+{
+    return Online_KickLobbyMember(peer_id) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static bool Host_OnlineSendChat(const char *message, bool is_team)
+{
+    return Online_SendLobbyChat(message, is_team) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static bool Host_OnlineSetVoiceTx(bool transmitting)
+{
+    return Online_SetVoiceTransmit(transmitting) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static bool Host_OnlineSetPeerMuted(uint64_t peer_id, bool muted)
+{
+    return Online_SetPeerMuted(peer_id, muted) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static void Host_OnlineEnumFriends(void (*sink)(const rml_bridge_online_friend_t *item, void *ctx), void *ctx)
+{
+    if (!sink || !Online_HasPlatformCapability(FNTECH2_PLATFORM_CAP_FRIENDS)) return;
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    uint32_t active_app = (prof && prof->steam_app_id) ? (uint32_t)strtoul(prof->steam_app_id, NULL, 10) : 0u;
+    fntech2_platform_friend_t friends[32];
+    uint32_t count = 0u;
+    if (Online_GetFriends(friends, (uint32_t)q_countof(friends), &count) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        rml_bridge_online_friend_t row;
+        memset(&row, 0, sizeof(row));
+        row.account_id = friends[i].account_id;
+        Q_strlcpy(row.persona_name, friends[i].persona_name, sizeof(row.persona_name));
+        Q_strlcpy(row.presence, friends[i].presence, sizeof(row.presence));
+        Q_strlcpy(row.connect_string, friends[i].connect_string, sizeof(row.connect_string));
+        row.persona_state = (int)friends[i].persona_state;
+        row.in_same_game = (active_app != 0u && friends[i].app_id == active_app);
+        sink(&row, ctx);
+    }
+}
+
+static bool Host_OnlineInviteFriend(uint64_t account_id)
+{
+    char conn[FNTECH2_ONLINE_TEXT_CAPACITY];
+    conn[0] = '\0';
+    fntech2_online_status_t ost;
+    if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK &&
+        ost.in_lobby && ost.active_lobby_id[0] && !strpbrk(ost.active_lobby_id, ";\n\r\"")) {
+        Q_snprintf(conn, sizeof(conn), "+connect_lobby %s", ost.active_lobby_id);
+    }
+    return Online_InviteFriend(account_id, conn) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static bool Host_OnlineOpenOverlay(const char *dialog, uint64_t subject_id)
+{
+    return Online_OpenOverlayDialog(dialog, subject_id) == FNTECH2_ONLINE_RESULT_OK;
+}
+
+static bool Host_OnlineQueryAddons(void)
+{
+    fntech2_online_result_t rc = Online_QueryAddons();
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
+static void Host_OnlineEnumAddons(void (*sink)(const rml_bridge_online_addon_t *item, void *ctx), void *ctx)
+{
+    if (!sink || !Online_HasServiceCapability(FNTECH2_ONLINE_CAP_ADDONS)) return;
+    fntech2_online_addon_t addons[32];
+    uint32_t count = 0u;
+    if (Online_GetAddonResults(addons, (uint32_t)q_countof(addons), &count) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        rml_bridge_online_addon_t row;
+        memset(&row, 0, sizeof(row));
+        row.addon_id = addons[i].addon_id;
+        row.size_bytes = addons[i].size_bytes;
+        row.installed = (addons[i].installed != 0u);
+        Q_strlcpy(row.slug, addons[i].slug, sizeof(row.slug));
+        Q_strlcpy(row.title, addons[i].title, sizeof(row.title));
+        Q_strlcpy(row.version, addons[i].version, sizeof(row.version));
+        sink(&row, ctx);
+    }
+}
+
+static bool Host_OnlineDownloadAddon(uint64_t addon_id)
+{
+    fntech2_online_result_t rc = Online_DownloadAddon(addon_id);
+    return rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING;
+}
+
 static bool EnsureRuntime(void)
 {
     if (g_rml)
@@ -1674,9 +2004,35 @@ static bool EnsureRuntime(void)
     host.con_find_cvar          = Host_ConFindCvar;
     host.con_enum_aliases       = Host_ConEnumAliases;
     host.con_enum_arg_completions = Host_ConEnumArgCompletions;
+    host.online_get_snapshot    = Host_OnlineGetSnapshot;
+    host.online_sign_in         = Host_OnlineSignIn;
+    host.online_sign_out        = Host_OnlineSignOut;
+    host.online_search_lobbies  = Host_OnlineSearchLobbies;
+    host.online_enum_lobbies    = Host_OnlineEnumLobbies;
+    host.online_create_lobby    = Host_OnlineCreateLobby;
+    host.online_join_lobby_id   = Host_OnlineJoinLobbyId;
+    host.online_join_lobby_code = Host_OnlineJoinLobbyCode;
+    host.online_leave_lobby     = Host_OnlineLeaveLobby;
+    host.online_enum_lobby_members = Host_OnlineEnumLobbyMembers;
+    host.online_kick_member     = Host_OnlineKickMember;
+    host.online_send_chat       = Host_OnlineSendChat;
+    host.online_set_voice_tx    = Host_OnlineSetVoiceTx;
+    host.online_set_peer_muted  = Host_OnlineSetPeerMuted;
+    host.online_enum_friends    = Host_OnlineEnumFriends;
+    host.online_invite_friend   = Host_OnlineInviteFriend;
+    host.online_open_overlay    = Host_OnlineOpenOverlay;
+    host.online_query_addons    = Host_OnlineQueryAddons;
+    host.online_enum_addons     = Host_OnlineEnumAddons;
+    host.online_download_addon  = Host_OnlineDownloadAddon;
 
     g_last_audio_dev_gen = S_GetOutputDeviceListGeneration();
     g_last_gamepad_gen = IN_Gamepad_GetTopologyGeneration();
+    g_last_online_event_gen = g_online_event_gen;
+    if (Online_ProfileSupportsServices() &&
+        (Online_PlatformLoaded() || Online_ServiceLoaded()) &&
+        !g_online_observer_attached) {
+        g_online_observer_attached = Online_AddEventObserver(Host_OnlineEventObserver, NULL);
+    }
 
     g_rml = RmlBridge_Create(&host, r_config.width, r_config.height, Host_DpiScale());
     if (!g_rml) {
@@ -1688,6 +2044,10 @@ static bool EnsureRuntime(void)
 
 static void DestroyRuntime(void)
 {
+    if (g_online_observer_attached) {
+        Online_RemoveEventObserver(Host_OnlineEventObserver, NULL);
+        g_online_observer_attached = false;
+    }
     if (g_rml) {
         RmlBridge_Destroy(g_rml);
         g_rml = NULL;
@@ -1859,8 +2219,14 @@ static void UI_ModernOpen_f(void)
         Com_Printf("Could not open modern UI screen '%s'.\n", screen);
         return;
     }
-    if (Cmd_Argc() >= 3 && !Q_stricmp(screen, "settings") && g_rml) {
-        RmlBridge_SetSettingsTab(g_rml, Q_atoi(Cmd_Argv(2)));
+    if (Cmd_Argc() >= 3 && g_rml) {
+        if (!Q_stricmp(screen, "settings")) {
+            RmlBridge_SetSettingsTab(g_rml, Q_atoi(Cmd_Argv(2)));
+        } else if (!Q_stricmp(screen, "multiplayer")) {
+            RmlBridge_SetMultiplayerTab(g_rml, Q_atoi(Cmd_Argv(2)));
+        } else if (!Q_stricmp(screen, "mods")) {
+            RmlBridge_SetModsTab(g_rml, Q_atoi(Cmd_Argv(2)));
+        }
     }
     Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
     Con_Close(true);
@@ -2083,11 +2449,13 @@ void UI_Modern_Frame(int msec)
         unsigned dev_gen = S_GetOutputDeviceListGeneration();
         unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
         uint32_t save_gen = SaveUI_GetGeneration();
+        uint32_t onl_gen = g_online_event_gen;
         if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen ||
-            save_gen != g_last_save_gen) {
+            save_gen != g_last_save_gen || onl_gen != g_last_online_event_gen) {
             g_last_audio_dev_gen = dev_gen;
             g_last_gamepad_gen = gp_gen;
             g_last_save_gen = save_gen;
+            g_last_online_event_gen = onl_gen;
             RmlBridge_SyncFromCvars(g_rml);
         }
     }

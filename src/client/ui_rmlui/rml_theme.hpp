@@ -38,6 +38,8 @@ struct ResolvedThemeTokens {
     std::string family_key = "industrial";
     std::string family_label = "Industrial";
     std::string resolved_key = "q2";
+    std::string texture_key = "q2";
+    bool has_bar_chrome = false;
 
     /* Raw & contrast-checked semantic colors */
     ThemeRgb bg_top{};

@@ -26,6 +26,7 @@ version.
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/online.h"
 #include "common/prompt.h"
 #include "common/zone.h"
 
@@ -1841,6 +1842,9 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
         }
         if (COM_DEDICATED) {
             Com_Printf("%s", msg + 1);
+        }
+        if (Com_GameIsQ1RE() && Online_HasServiceCapability(FNTECH2_ONLINE_CAP_TEXT_CHAT)) {
+            (void)Online_SendLobbyChat(text, teamonly);
         }
         return;
     }

@@ -791,6 +791,163 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         return out;
     };
 
+    cb.online_get_snapshot = [h](OnlineSnapshot &out) -> bool {
+        if (!h.online_get_snapshot) return false;
+        rml_bridge_online_snapshot_t raw{};
+        if (!h.online_get_snapshot(&raw)) return false;
+        out.profile_supports = raw.profile_supports;
+        out.platform_loaded = raw.platform_loaded;
+        out.platform_logged_on = raw.platform_logged_on;
+        out.overlay_active = raw.overlay_active;
+        out.platform_caps = raw.platform_caps;
+        out.account_id = raw.account_id;
+        out.persona_name = raw.persona_name;
+        out.platform_social_id = raw.platform_social_id;
+        out.platform_provider = raw.platform_provider;
+        out.service_loaded = raw.service_loaded;
+        out.signed_in = raw.signed_in;
+        out.crossplay_enabled = raw.crossplay_enabled;
+        out.in_lobby = raw.in_lobby;
+        out.is_lobby_host = raw.is_lobby_host;
+        out.voice_transmitting = raw.voice_transmitting;
+        out.service_caps = raw.service_caps;
+        out.display_name = raw.display_name;
+        out.platform_tag = raw.platform_tag;
+        out.social_id = raw.social_id;
+        out.service_provider = raw.service_provider;
+        out.active_lobby_id = raw.active_lobby_id;
+        out.active_room_code = raw.active_room_code;
+        out.active_server_name = raw.active_server_name;
+        out.active_map = raw.active_map;
+        out.active_gametype = raw.active_gametype;
+        out.active_players = raw.active_players;
+        out.active_max_players = raw.active_max_players;
+        out.active_access = raw.active_access;
+        return true;
+    };
+    cb.online_sign_in = [h]() -> bool { return h.online_sign_in ? h.online_sign_in() : false; };
+    cb.online_sign_out = [h]() { if (h.online_sign_out) h.online_sign_out(); };
+    cb.online_search_lobbies = [h](bool xp, bool hf, const std::string &txt) -> bool {
+        return h.online_search_lobbies ? h.online_search_lobbies(xp, hf, txt.c_str()) : false;
+    };
+    cb.online_fetch_lobbies = [h]() -> std::vector<OnlineLobbyItem> {
+        std::vector<OnlineLobbyItem> out;
+        if (h.online_enum_lobbies) {
+            h.online_enum_lobbies([](const rml_bridge_online_lobby_t *raw, void *ctx) {
+                if (!raw) return;
+                OnlineLobbyItem it;
+                it.lobby_id = raw->lobby_id;
+                it.room_code = raw->room_code;
+                it.server_name = raw->server_name;
+                it.host_name = raw->host_name;
+                it.map_name = raw->map_name;
+                it.gametype = raw->gametype;
+                it.mod_dir = raw->mod_dir;
+                it.current_players = raw->current_players;
+                it.max_players = raw->max_players;
+                it.crossplay = raw->crossplay;
+                it.joinable = raw->joinable;
+                it.has_password = raw->has_password;
+                static_cast<std::vector<OnlineLobbyItem> *>(ctx)->push_back(std::move(it));
+            }, &out);
+        }
+        return out;
+    };
+    cb.online_create_lobby = [h](int access, int max_players, bool allow_crossplay,
+                                 const std::string &server_name, const std::string &map_name,
+                                 const std::string &gametype) -> bool {
+        return h.online_create_lobby
+            ? h.online_create_lobby(access, max_players, allow_crossplay,
+                                    server_name.c_str(), map_name.c_str(), gametype.c_str())
+            : false;
+    };
+    cb.online_join_lobby_id = [h](const std::string &id) -> bool {
+        return h.online_join_lobby_id ? h.online_join_lobby_id(id.c_str()) : false;
+    };
+    cb.online_join_lobby_code = [h](const std::string &code) -> bool {
+        return h.online_join_lobby_code ? h.online_join_lobby_code(code.c_str()) : false;
+    };
+    cb.online_leave_lobby = [h]() -> bool {
+        return h.online_leave_lobby ? h.online_leave_lobby() : false;
+    };
+    cb.online_fetch_lobby_members = [h]() -> std::vector<OnlineMemberItem> {
+        std::vector<OnlineMemberItem> out;
+        if (h.online_enum_lobby_members) {
+            h.online_enum_lobby_members([](const rml_bridge_online_member_t *raw, void *ctx) {
+                if (!raw) return;
+                OnlineMemberItem it;
+                it.peer_id = raw->peer_id;
+                it.display_name = raw->display_name;
+                it.platform_tag = raw->platform_tag;
+                it.social_id = raw->social_id;
+                it.is_host = raw->is_host;
+                it.is_local = raw->is_local;
+                it.is_muted = raw->is_muted;
+                it.is_speaking = raw->is_speaking;
+                static_cast<std::vector<OnlineMemberItem> *>(ctx)->push_back(std::move(it));
+            }, &out);
+        }
+        return out;
+    };
+    cb.online_kick_member = [h](uint64_t peer_id) -> bool {
+        return h.online_kick_member ? h.online_kick_member(peer_id) : false;
+    };
+    cb.online_send_chat = [h](const std::string &msg, bool is_team) -> bool {
+        return h.online_send_chat ? h.online_send_chat(msg.c_str(), is_team) : false;
+    };
+    cb.online_set_voice_tx = [h](bool tx) -> bool {
+        return h.online_set_voice_tx ? h.online_set_voice_tx(tx) : false;
+    };
+    cb.online_set_peer_muted = [h](uint64_t peer_id, bool muted) -> bool {
+        return h.online_set_peer_muted ? h.online_set_peer_muted(peer_id, muted) : false;
+    };
+    cb.online_fetch_friends = [h]() -> std::vector<OnlineFriendItem> {
+        std::vector<OnlineFriendItem> out;
+        if (h.online_enum_friends) {
+            h.online_enum_friends([](const rml_bridge_online_friend_t *raw, void *ctx) {
+                if (!raw) return;
+                OnlineFriendItem it;
+                it.account_id = raw->account_id;
+                it.persona_name = raw->persona_name;
+                it.presence = raw->presence;
+                it.connect_string = raw->connect_string;
+                it.persona_state = raw->persona_state;
+                it.in_same_game = raw->in_same_game;
+                static_cast<std::vector<OnlineFriendItem> *>(ctx)->push_back(std::move(it));
+            }, &out);
+        }
+        return out;
+    };
+    cb.online_invite_friend = [h](uint64_t account_id) -> bool {
+        return h.online_invite_friend ? h.online_invite_friend(account_id) : false;
+    };
+    cb.online_open_overlay = [h](const std::string &dialog, uint64_t subject_id) -> bool {
+        return h.online_open_overlay ? h.online_open_overlay(dialog.c_str(), subject_id) : false;
+    };
+    cb.online_query_addons = [h]() -> bool {
+        return h.online_query_addons ? h.online_query_addons() : false;
+    };
+    cb.online_fetch_addons = [h]() -> std::vector<OnlineAddonItem> {
+        std::vector<OnlineAddonItem> out;
+        if (h.online_enum_addons) {
+            h.online_enum_addons([](const rml_bridge_online_addon_t *raw, void *ctx) {
+                if (!raw) return;
+                OnlineAddonItem it;
+                it.addon_id = raw->addon_id;
+                it.size_bytes = raw->size_bytes;
+                it.installed = raw->installed;
+                it.slug = raw->slug;
+                it.title = raw->title;
+                it.version = raw->version;
+                static_cast<std::vector<OnlineAddonItem> *>(ctx)->push_back(std::move(it));
+            }, &out);
+        }
+        return out;
+    };
+    cb.online_download_addon = [h](uint64_t addon_id) -> bool {
+        return h.online_download_addon ? h.online_download_addon(addon_id) : false;
+    };
+
     return cb;
 }
 
@@ -833,6 +990,20 @@ void RmlBridge_SetSettingsTab(void *handle, int tab)
 {
     if (auto *rt = static_cast<RmlRuntime *>(handle)) {
         rt->SetSettingsTab(tab);
+    }
+}
+
+void RmlBridge_SetMultiplayerTab(void *handle, int tab)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->SetMultiplayerTab(tab);
+    }
+}
+
+void RmlBridge_SetModsTab(void *handle, int tab)
+{
+    if (auto *rt = static_cast<RmlRuntime *>(handle)) {
+        rt->SetModsTab(tab);
     }
 }
 

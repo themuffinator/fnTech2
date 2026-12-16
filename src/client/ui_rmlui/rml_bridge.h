@@ -147,6 +147,82 @@ typedef struct {
 } rml_bridge_cvar_info_t;
 
 typedef struct {
+    bool        profile_supports;
+    bool        platform_loaded;
+    bool        platform_logged_on;
+    bool        overlay_active;
+    uint64_t    platform_caps;
+    uint64_t    account_id;
+    char        persona_name[128];
+    char        platform_social_id[128];
+    char        platform_provider[128];
+
+    bool        service_loaded;
+    bool        signed_in;
+    bool        crossplay_enabled;
+    bool        in_lobby;
+    bool        is_lobby_host;
+    bool        voice_transmitting;
+    uint64_t    service_caps;
+    char        display_name[128];
+    char        platform_tag[32];
+    char        social_id[128];
+    char        service_provider[128];
+    char        active_lobby_id[128];
+    char        active_room_code[32];
+    char        active_server_name[128];
+    char        active_map[64];
+    char        active_gametype[64];
+    int         active_players;
+    int         active_max_players;
+    int         active_access;
+} rml_bridge_online_snapshot_t;
+
+typedef struct {
+    char        lobby_id[128];
+    char        room_code[32];
+    char        server_name[128];
+    char        host_name[128];
+    char        map_name[64];
+    char        gametype[64];
+    char        mod_dir[64];
+    int         current_players;
+    int         max_players;
+    bool        crossplay;
+    bool        joinable;
+    bool        has_password;
+} rml_bridge_online_lobby_t;
+
+typedef struct {
+    uint64_t    peer_id;
+    char        display_name[128];
+    char        platform_tag[32];
+    char        social_id[128];
+    bool        is_host;
+    bool        is_local;
+    bool        is_muted;
+    bool        is_speaking;
+} rml_bridge_online_member_t;
+
+typedef struct {
+    uint64_t    account_id;
+    char        persona_name[128];
+    char        presence[256];
+    char        connect_string[256];
+    int         persona_state;
+    bool        in_same_game;
+} rml_bridge_online_friend_t;
+
+typedef struct {
+    uint64_t    addon_id;
+    uint64_t    size_bytes;
+    bool        installed;
+    char        slug[64];
+    char        title[128];
+    char        version[32];
+} rml_bridge_online_addon_t;
+
+typedef struct {
     double      (*get_time_sec)(void);
     void        (*log)(int level, const char *msg);
     const char  *(*get_cvar)(const char *name, char *buf, size_t buf_size);
@@ -252,6 +328,29 @@ typedef struct {
     void        (*con_enum_aliases)(void (*sink)(const char *name, void *ctx), void *ctx);
     void        (*con_enum_arg_completions)(const char *cmd_line, int cursor_offset,
                                             void (*sink)(const char *match, void *ctx), void *ctx);
+
+    /* Optional rerelease online services bridge (q1re, q2re only; quiet when absent) */
+    bool        (*online_get_snapshot)(rml_bridge_online_snapshot_t *out);
+    bool        (*online_sign_in)(void);
+    void        (*online_sign_out)(void);
+    bool        (*online_search_lobbies)(bool crossplay_only, bool hide_full, const char *search_text);
+    void        (*online_enum_lobbies)(void (*sink)(const rml_bridge_online_lobby_t *item, void *ctx), void *ctx);
+    bool        (*online_create_lobby)(int access, int max_players, bool allow_crossplay,
+                                       const char *server_name, const char *map_name, const char *gametype);
+    bool        (*online_join_lobby_id)(const char *lobby_id);
+    bool        (*online_join_lobby_code)(const char *room_code);
+    bool        (*online_leave_lobby)(void);
+    void        (*online_enum_lobby_members)(void (*sink)(const rml_bridge_online_member_t *item, void *ctx), void *ctx);
+    bool        (*online_kick_member)(uint64_t peer_id);
+    bool        (*online_send_chat)(const char *message, bool is_team);
+    bool        (*online_set_voice_tx)(bool transmitting);
+    bool        (*online_set_peer_muted)(uint64_t peer_id, bool muted);
+    void        (*online_enum_friends)(void (*sink)(const rml_bridge_online_friend_t *item, void *ctx), void *ctx);
+    bool        (*online_invite_friend)(uint64_t account_id);
+    bool        (*online_open_overlay)(const char *dialog, uint64_t subject_id);
+    bool        (*online_query_addons)(void);
+    void        (*online_enum_addons)(void (*sink)(const rml_bridge_online_addon_t *item, void *ctx), void *ctx);
+    bool        (*online_download_addon)(uint64_t addon_id);
 } rml_bridge_host_t;
 
 void    *RmlBridge_Create(const rml_bridge_host_t *host, int width, int height, float dpi_scale);
@@ -259,6 +358,8 @@ void    RmlBridge_Destroy(void *handle);
 void    RmlBridge_Resize(void *handle, int width, int height, float dpi_scale);
 bool    RmlBridge_OpenScreen(void *handle, const char *screen);
 void    RmlBridge_SetSettingsTab(void *handle, int tab);
+void    RmlBridge_SetMultiplayerTab(void *handle, int tab);
+void    RmlBridge_SetModsTab(void *handle, int tab);
 void    RmlBridge_CloseMenu(void *handle);
 bool    RmlBridge_IsMenuOpen(void *handle);
 bool    RmlBridge_IsOpaque(void *handle);

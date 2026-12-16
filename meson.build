@@ -1138,6 +1138,15 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       'src/client/ui_rmlui/assets/themes/arcade_indie_plate.png',
       'src/client/ui_rmlui/assets/themes/engine_conback.png',
       'src/client/ui_rmlui/assets/themes/engine_plate.png',
+      'src/client/ui_rmlui/assets/themes/q1_conback.png',
+      'src/client/ui_rmlui/assets/themes/q1_plate.png',
+      'src/client/ui_rmlui/assets/themes/q1_bar.png',
+      'src/client/ui_rmlui/assets/themes/qw_conback.png',
+      'src/client/ui_rmlui/assets/themes/qw_plate.png',
+      'src/client/ui_rmlui/assets/themes/qw_bar.png',
+      'src/client/ui_rmlui/assets/themes/q2_conback.png',
+      'src/client/ui_rmlui/assets/themes/q2_plate.png',
+      'src/client/ui_rmlui/assets/themes/q2_bar.png',
     )
     rmlui_themes_c = custom_target(
       'rml_themes_embed.c',

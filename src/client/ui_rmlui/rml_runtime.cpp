@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "rml_runtime_internal.hpp"
 #include "common/aspect.h"
+#include "common/online_provider_api.h"
 
 #include <RmlUi/Core/Factory.h>
 #include <RmlUi/Core/Transform.h>
@@ -298,7 +299,8 @@ void RmlRuntime::Impl::UpdatePromptGlyphs()
 
 void RmlRuntime::Impl::UpdateShellPromptForScreen()
 {
-    const bool title_bd = (active_screen == "title");
+    const bool title_bd = (active_screen == "title" && in_game);
+    const bool title_bd_idle = (active_screen == "title" && !in_game);
     const bool player_bd = (active_screen == "player" && cap_player_model_3d);
     const bool tabs_vis = (active_screen == "settings");
     const bool con_vis = (active_screen == "title");
@@ -349,6 +351,11 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     if (scrim_target && sh.title_backdrop != title_bd) {
         sh.title_backdrop = title_bd;
         scrim_target->SetClass("title-backdrop", title_bd);
+        changed = true;
+    }
+    if (scrim_target && sh.title_backdrop_idle != title_bd_idle) {
+        sh.title_backdrop_idle = title_bd_idle;
+        scrim_target->SetClass("title-backdrop-idle", title_bd_idle);
         changed = true;
     }
     if (scrim_target && sh.player_backdrop != player_bd) {
@@ -427,6 +434,7 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
     SetBound(cap_player_class_h2,  (caps & FNTECH2_UICAP_PLAYER_CLASS_H2) != 0ULL,  "cap_player_class_h2");
     SetBound(cap_player_hand,      (caps & FNTECH2_UICAP_PLAYER_HAND) != 0ULL,      "cap_player_hand");
     SetBound(cap_player_railcolor, (caps & FNTECH2_UICAP_PLAYER_RAILCOLOR) != 0ULL, "cap_player_railcolor");
+    SetBound(cap_online_services,  (caps & FNTECH2_UICAP_ONLINE_SERVICES) != 0ULL,  "cap_online_services");
 
     if (ui_spec) {
         SetBound(brand_subtitle, std::string(ui_spec->brand_subtitle ? ui_spec->brand_subtitle : "id Tech 2"), "brand_subtitle");
@@ -629,6 +637,11 @@ void RmlRuntime::Impl::RefreshCoreState()
         SetBound(tx_countdown, rem, "tx_countdown");
     }
 
+    /* Optional rerelease online services status snapshot (q1re, q2re only; quiet when absent) */
+    if (cap_online_services) {
+        RefreshOnlineState(false);
+    }
+
     UpdatePromptGlyphs();
 }
 
@@ -695,6 +708,7 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
         sh.mp_panes[0] = doc->GetElementById("mp-pane-0");
         sh.mp_panes[1] = doc->GetElementById("mp-pane-1");
         sh.mp_panes[2] = doc->GetElementById("mp-pane-2");
+        sh.mp_panes[3] = doc->GetElementById("mp-pane-3");
     } else if (screen == "demos") {
         sh.search_input = doc->GetElementById("demos-search-input");
     } else if (screen == "player") {
@@ -862,6 +876,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("cap_player_class_h2", &cap_player_class_h2);
     ctor.Bind("cap_player_hand", &cap_player_hand);
     ctor.Bind("cap_player_railcolor", &cap_player_railcolor);
+    ctor.Bind("cap_online_services", &cap_online_services);
     ctor.Bind("is_player_3d_screen", &is_player_3d_screen);
 
     ctor.Bind("opaque_backing", &opaque_backing);
@@ -1005,6 +1020,42 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("host_bot_skill", &host_bot_skill);
     ctor.Bind("host_bot_skill_label", &host_bot_skill_label);
     ctor.Bind("host_bot_autofill_label", &host_bot_autofill_label);
+    ctor.Bind("host_lobby_access", &host_lobby_access);
+    ctor.Bind("host_lobby_access_label", &host_lobby_access_label);
+    ctor.Bind("host_lobby_crossplay", &host_lobby_crossplay);
+    ctor.Bind("host_lobby_crossplay_label", &host_lobby_crossplay_label);
+    ctor.Bind("online_any_loaded", &online_any_loaded);
+    ctor.Bind("online_platform_loaded", &online_platform_loaded);
+    ctor.Bind("online_platform_logged_on", &online_platform_logged_on);
+    ctor.Bind("online_service_loaded", &online_service_loaded);
+    ctor.Bind("online_signed_in", &online_signed_in);
+    ctor.Bind("online_in_lobby", &online_in_lobby);
+    ctor.Bind("online_is_host", &online_is_host);
+    ctor.Bind("online_can_signin", &online_can_signin);
+    ctor.Bind("online_can_search_lobbies", &online_can_search_lobbies);
+    ctor.Bind("online_can_host_lobby", &online_can_host_lobby);
+    ctor.Bind("online_has_chat", &online_has_chat);
+    ctor.Bind("online_has_voice", &online_has_voice);
+    ctor.Bind("online_voice_tx", &online_voice_tx);
+    ctor.Bind("online_has_friends", &online_has_friends);
+    ctor.Bind("online_has_overlay", &online_has_overlay);
+    ctor.Bind("online_has_addons", &online_has_addons);
+    ctor.Bind("online_platform_label", &online_platform_label);
+    ctor.Bind("online_session_label", &online_session_label);
+    ctor.Bind("online_title_badge", &online_title_badge);
+    ctor.Bind("online_room_code", &online_room_code);
+    ctor.Bind("online_active_lobby_title", &online_active_lobby_title);
+    ctor.Bind("online_active_lobby_meta", &online_active_lobby_meta);
+    ctor.Bind("online_voice_label", &online_voice_label);
+    ctor.Bind("online_join_code_input", &online_join_code_input);
+    ctor.Bind("online_chat_input", &online_chat_input);
+    ctor.Bind("online_filter_crossplay", &online_filter_crossplay);
+    ctor.Bind("online_filter_not_full", &online_filter_not_full);
+    ctor.Bind("online_lobbies_count", &online_lobbies_count);
+    ctor.Bind("online_members_count", &online_members_count);
+    ctor.Bind("online_friends_count", &online_friends_count);
+    ctor.Bind("online_addons_count", &online_addons_count);
+    ctor.Bind("mods_tab", &mods_tab);
     ctor.Bind("fav_new_addr", &fav_new_addr);
     ctor.Bind("favs_count", &favs_count);
 
@@ -1338,64 +1389,110 @@ void RmlRuntime::Impl::RegisterDataModel()
     });
     ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
-            int t = std::clamp(args[0].Get<int>(), 0, 2);
+            const int max_t = (cap_online_services && online_any_loaded) ? 3 : 2;
+            int t = std::clamp(args[0].Get<int>(), 0, max_t);
             if (t != mp_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
             SetBound(mp_tab, t, "mp_tab");
             if (t == 2) RefreshFavorites();
+            if (t == 3 && cap_online_services && online_any_loaded) RefreshOnlineState(true);
             auto sh_it = shell_slots.find("multiplayer");
             if (sh_it != shell_slots.end() && sh_it->second.mp_panes[t]) {
                 TriggerPaneEntrance(sh_it->second.mp_panes[t], 8.0f, 0.0f);
             }
         }
     });
-    ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-        if (args.size() < 2) return;
-        std::string field = args[0].Get<Rml::String>();
-        int delta = args[1].Get<int>();
-        if (field == "rules") {
-            const int n = std::max(1, gametype_count);
-            int next = (host_rules + delta) % n;
-            if (next < 0) next += n;
-            host_rules = next;
-            const char *lbl = (ui_spec && ui_spec->gametype_labels[host_rules])
-                              ? ui_spec->gametype_labels[host_rules] : "Deathmatch";
-            SetBound(host_rules_label, std::string(lbl), "host_rules_label");
-        } else if (field == "map" && !all_maps.empty()) {
-            int cur_idx = 0;
-            for (size_t i = 0; i < all_maps.size(); ++i) {
-                if (EqualsIcase(all_maps[i].bsp, host_map)) {
-                    cur_idx = static_cast<int>(i);
-                    break;
+    ctor.BindEventCallback("set_mods_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (!args.empty()) {
+            int t = std::clamp(args[0].Get<int>(), 0, (cap_online_services && online_has_addons) ? 1 : 0);
+            if (t != mods_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+            SetBound(mods_tab, t, "mods_tab");
+            if (t == 1 && cap_online_services) {
+                RefreshOnlineState(true);
+            }
+        }
+    });
+    ctor.BindEventCallback("join_online_lobby_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_lobbies.size() && host.online_join_lobby_id) {
+            if (host.online_join_lobby_id(online_lobbies[idx].lobby_id)) {
+                SetBound(status_notice, "Joining lobby: " + online_lobbies[idx].server_name, "status_notice");
+                RefreshOnlineState(true);
+            } else {
+                SetBound(status_notice, std::string("Unable to join lobby."), "status_notice");
+            }
+        }
+    });
+    ctor.BindEventCallback("mute_online_member_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_members.size() && host.online_set_peer_muted && !online_members[idx].is_local) {
+            bool next_mute = !online_members[idx].is_muted;
+            if (host.online_set_peer_muted(online_members[idx].peer_id, next_mute)) {
+                online_members[idx].is_muted = next_mute;
+                SetBound(status_notice, (next_mute ? "Muted " : "Unmuted ") + online_members[idx].display_name, "status_notice");
+                if (SyncOnlineMemberSlots()) dirty_layout = true;
+            }
+        }
+    });
+    ctor.BindEventCallback("kick_online_member_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_members.size() && host.online_kick_member && online_is_host && !online_members[idx].is_local) {
+            if (host.online_kick_member(online_members[idx].peer_id)) {
+                SetBound(status_notice, "Removed " + online_members[idx].display_name + " from lobby.", "status_notice");
+                RefreshOnlineState(true);
+            }
+        }
+    });
+    ctor.BindEventCallback("invite_online_friend_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_friends.size() && host.online_invite_friend) {
+            if (host.online_invite_friend(online_friends[idx].account_id)) {
+                SetBound(status_notice, "Invited " + online_friends[idx].persona_name + ".", "status_notice");
+            } else {
+                SetBound(status_notice, std::string("Unable to send invite right now."), "status_notice");
+            }
+        }
+    });
+    ctor.BindEventCallback("join_online_friend_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_friends.size() && !online_friends[idx].connect_string.empty()) {
+            const std::string &cs = online_friends[idx].connect_string;
+            if (cs.rfind("+connect_lobby ", 0) == 0 && host.online_join_lobby_id) {
+                std::string lid = cs.substr(15);
+                if (!lid.empty() && host.online_join_lobby_id(lid)) {
+                    SetBound(status_notice, "Joining " + online_friends[idx].persona_name + "'s lobby...", "status_notice");
+                    RefreshOnlineState(true);
+                }
+            } else if (host.exec_cmd) {
+                std::string addr = cs;
+                if (addr.rfind("+connect ", 0) == 0) addr = addr.substr(9);
+                if (addr.find_first_of(";\n\r\"") == std::string::npos && !addr.empty()) {
+                    std::string cmd = "connect \"" + addr + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    if (host.on_close_menu) host.on_close_menu();
                 }
             }
-            int next = (cur_idx + delta) % static_cast<int>(all_maps.size());
-            if (next < 0) next += static_cast<int>(all_maps.size());
-            SetBound(host_map, all_maps[static_cast<size_t>(next)].bsp, "host_map");
-            prev_host_map = host_map;
-            UpdateMapPreviewByBsp(host_map, true);
-        } else if (field == "maxclients") {
-            SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
-        } else if (field == "fraglimit") {
-            host_fraglimit = std::clamp(host_fraglimit + delta, 0, 200);
-            SetBound(host_fraglimit_label, host_fraglimit <= 0 ? std::string("Unlimited") : std::to_string(host_fraglimit), "host_fraglimit_label");
-            SetCvar("fraglimit", std::to_string(host_fraglimit).c_str());
-        } else if (field == "timelimit") {
-            host_timelimit = std::clamp(host_timelimit + delta, 0, 120);
-            SetBound(host_timelimit_label, host_timelimit <= 0 ? std::string("Unlimited") : (std::to_string(host_timelimit) + " min"), "host_timelimit_label");
-            SetCvar("timelimit", std::to_string(host_timelimit).c_str());
-        } else if (field == "bots") {
-            SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
-        } else if (field == "bot_skill") {
-            static const char *const kBotSkills[] = {
-                "Novice (1)", "Casual (2)", "Veteran (3)", "Hardcore (4)", "Nightmare (5)"
-            };
-            SetBound(host_bot_skill, std::clamp(host_bot_skill + delta, 1, 5), "host_bot_skill");
-            SetBound(host_bot_skill_label, std::string(kBotSkills[host_bot_skill - 1]), "host_bot_skill_label");
-        } else if (field == "bot_autofill") {
-            host_bot_autofill = std::clamp(host_bot_autofill + delta, 0, 16);
-            std::string lbl = (host_bot_autofill <= 0) ? "Off" : (std::to_string(host_bot_autofill) + " players");
-            SetBound(host_bot_autofill_label, lbl, "host_bot_autofill_label");
         }
+    });
+    ctor.BindEventCallback("download_online_addon_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty() || !cap_online_services) return;
+        size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (idx < online_addons.size() && host.online_download_addon && !online_addons[idx].installed) {
+            if (host.online_download_addon(online_addons[idx].addon_id)) {
+                SetBound(status_notice, "Downloading add-on: " + online_addons[idx].title, "status_notice");
+                RefreshOnlineState(true);
+            } else {
+                SetBound(status_notice, std::string("Add-on download unavailable."), "status_notice");
+            }
+        }
+    });
+    ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.size() < 2) return;
+        StepHostField(args[0].Get<Rml::String>(), args[1].Get<int>());
     });
     ctor.BindEventCallback("step_player", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.size() >= 2) StepPlayer(args[0].Get<Rml::String>(), args[1].Get<int>());
@@ -2275,6 +2372,27 @@ void RmlRuntime::SetSettingsTab(int tab)
     impl_->dirty_layout = true;
 }
 
+void RmlRuntime::SetMultiplayerTab(int tab)
+{
+    if (!impl_->initialized) return;
+    const int max_t = (impl_->cap_online_services && impl_->online_any_loaded) ? 3 : 2;
+    int t = std::clamp(tab, 0, max_t);
+    impl_->SetBound(impl_->mp_tab, t, "mp_tab");
+    if (t == 2) impl_->RefreshFavorites();
+    if (t == 3 && impl_->cap_online_services && impl_->online_any_loaded) impl_->RefreshOnlineState(true);
+    impl_->dirty_layout = true;
+}
+
+void RmlRuntime::SetModsTab(int tab)
+{
+    if (!impl_->initialized) return;
+    const int max_t = (impl_->cap_online_services && impl_->online_has_addons) ? 1 : 0;
+    int t = std::clamp(tab, 0, max_t);
+    impl_->SetBound(impl_->mods_tab, t, "mods_tab");
+    if (t == 1 && impl_->cap_online_services) impl_->RefreshOnlineState(true);
+    impl_->dirty_layout = true;
+}
+
 void RmlRuntime::SetSettingsSubcatForTest(int tab, const std::string &subcat)
 {
     if (!impl_->initialized || tab < 1 || tab > 5) return;
@@ -2381,9 +2499,34 @@ std::string RmlRuntime::ActiveThemeFamilyForTest() const
     return impl_->active_theme.family_key;
 }
 
+std::string RmlRuntime::ActiveThemeTextureKeyForTest() const
+{
+    return impl_->active_theme.texture_key;
+}
+
 std::string RmlRuntime::ActiveThemeRcssForTest() const
 {
     return impl_->file_iface ? impl_->file_iface->ActiveThemeRcss() : std::string();
+}
+
+bool RmlRuntime::OnlineAnyLoadedForTest() const { return impl_->online_any_loaded; }
+bool RmlRuntime::OnlineInLobbyForTest() const { return impl_->online_in_lobby; }
+std::string RmlRuntime::OnlineRoomCodeForTest() const { return impl_->online_room_code; }
+int RmlRuntime::OnlineLobbiesCountForTest() const { return impl_->online_lobbies_count; }
+int RmlRuntime::OnlineFriendsCountForTest() const { return impl_->online_friends_count; }
+int RmlRuntime::OnlineAddonsCountForTest() const { return impl_->online_addons_count; }
+void RmlRuntime::SetOnlineJoinCodeForTest(const std::string &code)
+{
+    impl_->SetBound(impl_->online_join_code_input, code, "online_join_code_input");
+}
+void RmlRuntime::SetOnlineChatInputForTest(const std::string &msg)
+{
+    impl_->SetBound(impl_->online_chat_input, msg, "online_chat_input");
+}
+void RmlRuntime::StepHostForTest(const std::string &field, int dir)
+{
+    if (!impl_->initialized) return;
+    impl_->StepHostField(field, dir);
 }
 
 bool RmlRuntime::HasCapForTest(uint64_t cap_bit) const

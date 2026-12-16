@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "osk_layout.hpp"
 #include "common/game_theme_palette.h"
 #include "common/game_ui_spec.h"
+#include "common/online_provider_api.h"
 
 #include <RmlUi/Core/Input.h>
 
@@ -1354,12 +1355,17 @@ int TestUxln11PaletteAndUiSpecCoverage()
         CHECK(tok.accent_text_contrast >= 4.5f);
     }
 
-    /* Theme choices builder returns curated auto + engine + 5 families, plus any active custom profile */
+    /* Theme choices builder returns curated auto + Quake-family + engine + 5 families, plus any active custom profile */
     auto choices = BuildThemeSettingChoices("auto");
-    CHECK(choices.size() == 7);
+    CHECK(choices.size() == 12);
     CHECK(choices[0].first == "auto");
+    CHECK(choices[1].first == "q1");
+    CHECK(choices[2].first == "q1re");
+    CHECK(choices[3].first == "qw");
+    CHECK(choices[4].first == "q2");
+    CHECK(choices[5].first == "q2re");
     auto custom_choices = BuildThemeSettingChoices("heretic2");
-    CHECK(custom_choices.size() == 8);
+    CHECK(custom_choices.size() == 13);
     CHECK(custom_choices.back().first == "heretic2");
     return 0;
 }
@@ -2116,16 +2122,42 @@ static int TestRound3EnhancementsAndOptimizations()
 
 static int TestBespokeThemeTexturesAndConsole()
 {
-    /* 1. Textured mode emits @spritesheet theme-chrome + family conback/plate URLs across all 6 families */
+    /* 1. Quake-family texture pack resolution (zero-duplication sharing across q1/q1re, qw, q2/q2re/q2-demo/q2-test/kmq2) */
+    {
+        ResolvedThemeTokens t_q1   = ResolveThemeTokens("q1", "auto");
+        ResolvedThemeTokens t_q1re = ResolveThemeTokens("q1re", "auto");
+        ResolvedThemeTokens t_qw   = ResolveThemeTokens("qw", "auto");
+        ResolvedThemeTokens t_q2   = ResolveThemeTokens("q2", "auto");
+        ResolvedThemeTokens t_q2re = ResolveThemeTokens("q2re", "auto");
+        ResolvedThemeTokens t_q2dm = ResolveThemeTokens("q2-demo", "auto");
+        ResolvedThemeTokens t_q2ts = ResolveThemeTokens("q2-test", "auto");
+        ResolvedThemeTokens t_kmq2 = ResolveThemeTokens("kmq2", "auto");
+        ResolvedThemeTokens t_h2   = ResolveThemeTokens("hexen2", "auto");
+        ResolvedThemeTokens t_pb2  = ResolveThemeTokens("paintball2", "auto");
+
+        CHECK(t_q1.texture_key == "q1" && t_q1.has_bar_chrome);
+        CHECK(t_q1re.texture_key == "q1" && t_q1re.has_bar_chrome);
+        CHECK(t_q1.bg_top.b != t_q1re.bg_top.b); /* Distinct remaster palette over shared q1 metal pack */
+        CHECK(t_qw.texture_key == "qw" && t_qw.has_bar_chrome && t_qw.radius_card_dp <= 2.5f);
+        CHECK(t_q2.texture_key == "q2" && t_q2.has_bar_chrome);
+        CHECK(t_q2re.texture_key == "q2" && t_q2re.has_bar_chrome);
+        CHECK(t_q2.bg_top.b != t_q2re.bg_top.b); /* Distinct 2023 remaster palette over shared q2 Stroggos pack */
+        CHECK(t_q2dm.texture_key == "q2" && t_q2ts.texture_key == "q2" && t_kmq2.texture_key == "q2");
+        CHECK(t_h2.texture_key == "gothic" && !t_h2.has_bar_chrome);
+        CHECK(t_pb2.texture_key == "arcade_indie" && !t_pb2.has_bar_chrome);
+    }
+
+    /* 2. Textured mode emits @spritesheet theme-chrome + theme-bar + Quake-family conback/plate/bar URLs */
     {
         MockHost mh;
-        mh.profile_key = "q1";
-        mh.profile_title = "Quake";
+        mh.profile_key = "q1re";
+        mh.profile_title = "Quake Rerelease";
         std::vector<std::string> requested_sources;
         HostCallbacks cb = mh.MakeCallbacks();
         cb.load_texture = [&mh, &requested_sources](const std::string &src, int &w, int &h) -> uint32_t {
             requested_sources.push_back(src);
             if (src.find("/conback") != std::string::npos) { w = 640; h = 360; }
+            else if (src.find("/bar") != std::string::npos) { w = 256; h = 144; }
             else { w = 256; h = 256; }
             uint32_t id = mh.next_tex++;
             mh.live_tex.insert(id);
@@ -2135,11 +2167,16 @@ static int TestBespokeThemeTexturesAndConsole()
         RmlRuntime rt(cb);
         CHECK(rt.Init(1280, 720, 1.0f));
         CHECK(rt.ActiveThemeFamilyForTest() == "gothic");
+        CHECK(rt.ActiveThemeTextureKeyForTest() == "q1");
         std::string rcss = rt.ActiveThemeRcssForTest();
         CHECK(rcss.find("@spritesheet theme-chrome") != std::string::npos);
-        CHECK(rcss.find("themetex://gothic/plate") != std::string::npos);
-        CHECK(rcss.find("themetex://gothic/conback") != std::string::npos);
+        CHECK(rcss.find("@spritesheet theme-bar") != std::string::npos);
+        CHECK(rcss.find("themetex://q1/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://q1/conback") != std::string::npos);
+        CHECK(rcss.find("themetex://q1/bar") != std::string::npos);
         CHECK(rcss.find("ninepatch(plate-outer, plate-inner") != std::string::npos);
+        CHECK(rcss.find("ninepatch(bar-outer, bar-inner") != std::string::npos);
+        CHECK(rcss.find(".backdrop-scrim.title-backdrop-idle") != std::string::npos);
 
         /* Open title + settings + pull-down console and confirm bespoke textures load & render cleanly */
         CHECK(rt.OpenScreen("title"));
@@ -2157,25 +2194,50 @@ static int TestBespokeThemeTexturesAndConsole()
         rt.Tick(mh.now_sec + 0.04);
         CHECK(rt.RenderConsole());
 
-        bool saw_gothic_plate = false, saw_gothic_conback = false;
+        bool saw_q1_plate = false, saw_q1_conback = false, saw_q1_bar = false;
         for (const auto &s : requested_sources) {
-            if (s.find("themetex://gothic/plate") != std::string::npos) saw_gothic_plate = true;
-            if (s.find("themetex://gothic/conback") != std::string::npos) saw_gothic_conback = true;
+            if (s.find("themetex://q1/plate") != std::string::npos) saw_q1_plate = true;
+            if (s.find("themetex://q1/conback") != std::string::npos) saw_q1_conback = true;
+            if (s.find("themetex://q1/bar") != std::string::npos) saw_q1_bar = true;
         }
-        CHECK(saw_gothic_plate);
-        CHECK(saw_gothic_conback);
+        CHECK(saw_q1_plate);
+        CHECK(saw_q1_conback);
+        CHECK(saw_q1_bar);
 
-        /* Live switch to industrial (Quake II gunmetal) & verify URLs swap cleanly */
-        mh.cvars["ui_theme"] = "industrial";
+        /* Live switch to QuakeWorld (qw), Quake II Rerelease (q2re) & generic industrial */
+        mh.cvars["ui_theme"] = "qw";
         rt.SyncFromCvars();
+        CHECK(rt.ActiveThemeTextureKeyForTest() == "qw");
         rcss = rt.ActiveThemeRcssForTest();
-        CHECK(rcss.find("themetex://industrial/plate") != std::string::npos);
-        CHECK(rcss.find("themetex://industrial/conback") != std::string::npos);
+        CHECK(rcss.find("themetex://qw/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://qw/conback") != std::string::npos);
+        CHECK(rcss.find("themetex://qw/bar") != std::string::npos);
+        rt.Tick(mh.now_sec + 0.05);
+        rt.RenderMenu();
+        CHECK(rt.RenderConsole());
+
+        mh.cvars["ui_theme"] = "q2re";
+        rt.SyncFromCvars();
+        CHECK(rt.ActiveThemeTextureKeyForTest() == "q2");
+        rcss = rt.ActiveThemeRcssForTest();
+        CHECK(rcss.find("themetex://q2/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://q2/conback") != std::string::npos);
+        CHECK(rcss.find("themetex://q2/bar") != std::string::npos);
         rt.Tick(mh.now_sec + 0.06);
         rt.RenderMenu();
         CHECK(rt.RenderConsole());
 
-        /* High-Contrast accessibility block strips texture decorators cleanly */
+        mh.cvars["ui_theme"] = "industrial";
+        rt.SyncFromCvars();
+        CHECK(rt.ActiveThemeTextureKeyForTest() == "industrial");
+        rcss = rt.ActiveThemeRcssForTest();
+        CHECK(rcss.find("themetex://industrial/plate") != std::string::npos);
+        CHECK(rcss.find("themetex://industrial/conback") != std::string::npos);
+        rt.Tick(mh.now_sec + 0.07);
+        rt.RenderMenu();
+        CHECK(rt.RenderConsole());
+
+        /* High-Contrast accessibility block strips ALL texture decorators cleanly */
         CHECK(rcss.find("@media (theme: high-contrast)") != std::string::npos);
         CHECK(rcss.find("decorator: none;") != std::string::npos);
         mh.cvars["ui_high_contrast"] = "1";
@@ -2190,7 +2252,7 @@ static int TestBespokeThemeTexturesAndConsole()
         CHECK(mh.live_tex.empty());
     }
 
-    /* 2. Headless fallback when load_texture is null omits @spritesheet cleanly with zero warnings */
+    /* 3. Headless fallback when load_texture is null omits @spritesheet cleanly with zero warnings */
     {
         MockHost mh;
         HostCallbacks cb = mh.MakeCallbacks();
@@ -2198,11 +2260,260 @@ static int TestBespokeThemeTexturesAndConsole()
         RmlRuntime rt(cb);
         CHECK(rt.Init(1280, 720, 1.0f));
         CHECK(rt.ActiveThemeRcssForTest().find("@spritesheet theme-chrome") == std::string::npos);
+        CHECK(rt.ActiveThemeRcssForTest().find("@spritesheet theme-bar") == std::string::npos);
         CHECK(rt.OpenScreen("title"));
         rt.Tick(mh.now_sec);
         rt.RenderMenu();
         rt.Shutdown();
         CHECK(mh.errors == 0);
+    }
+
+    return 0;
+}
+
+static int TestRereleaseOnlineServicesUi()
+{
+    /* 1. Classic profiles (q1, q2) MUST NOT advertise FNTECH2_UICAP_ONLINE_SERVICES */
+    for (const char *classic : { "q1", "qw", "q2", "q2-demo", "q2-test", "hexen2" }) {
+        const fntech2_game_ui_spec_t *sp = Com_GameUI_SpecByKey(classic);
+        CHECK(sp != nullptr);
+        CHECK((sp->caps & FNTECH2_UICAP_ONLINE_SERVICES) == 0ULL);
+    }
+
+    /* 2. Offline q2re & q1re honestly report unavailable without synthesizing state */
+    for (const char *rr : { "q1re", "q2re" }) {
+        MockHost mh;
+        mh.profile_key = rr;
+        mh.profile_title = (std::strcmp(rr, "q1re") == 0) ? "Quake Rerelease" : "Quake II Rerelease";
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.online_get_snapshot = [](OnlineSnapshot &out) -> bool {
+            out = OnlineSnapshot{};
+            out.profile_supports = true;
+            return true;
+        };
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_ONLINE_SERVICES));
+        CHECK(!rt.OnlineAnyLoadedForTest());
+        CHECK(rt.OpenScreen("title"));
+        /* Without a separate online/platform DLL present, Online hub stays hidden & inaccessible */
+        rt.TriggerActionForTest("open_online_hub");
+        CHECK(rt.ActiveScreen() == "title");
+        CHECK(rt.OpenScreen("multiplayer"));
+        rt.SetMultiplayerTab(3);
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        CHECK(!rt.OnlineInLobbyForTest());
+        CHECK(rt.OnlineLobbiesCountForTest() == 0);
+        CHECK(rt.OnlineFriendsCountForTest() == 0);
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+    }
+
+    /* 2b. Single-slot Platform-only DLL (no Online Service DLL): only Platform friends/overlay appear */
+    {
+        MockHost mh;
+        mh.profile_key = "q1re";
+        mh.profile_title = "Quake Rerelease";
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.online_get_snapshot = [](OnlineSnapshot &out) -> bool {
+            out = OnlineSnapshot{};
+            out.profile_supports = true;
+            out.platform_loaded = true;
+            out.platform_logged_on = true;
+            out.platform_caps = FNTECH2_PLATFORM_CAP_CLIENT | FNTECH2_PLATFORM_CAP_IDENTITY |
+                                FNTECH2_PLATFORM_CAP_FRIENDS | FNTECH2_PLATFORM_CAP_OVERLAY;
+            out.persona_name = "PlatformOnlyRanger";
+            return true;
+        };
+        cb.online_fetch_friends = []() -> std::vector<OnlineFriendItem> {
+            OnlineFriendItem f;
+            f.account_id = 76561198000000077ull;
+            f.persona_name = "RangerFriend";
+            f.persona_state = 1;
+            return { f };
+        };
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OnlineAnyLoadedForTest());
+        CHECK(rt.OpenScreen("multiplayer"));
+        rt.SetMultiplayerTab(3);
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+        CHECK(rt.OnlineFriendsCountForTest() == 1);
+        CHECK(rt.OnlineLobbiesCountForTest() == 0);
+        CHECK(rt.OnlineAddonsCountForTest() == 0);
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+    }
+
+    /* 3. Live mock Steam (Platform) + PlayFab (Online) workflow across q2re & q1re */
+    for (const char *rr : { "q2re", "q1re" }) {
+        MockHost mh;
+        mh.profile_key = rr;
+        mh.profile_title = (std::strcmp(rr, "q1re") == 0) ? "Quake Rerelease" : "Quake II Rerelease";
+
+        bool signed_in = false;
+        bool in_lobby = false;
+        bool voice_tx = false;
+        std::string active_code;
+        std::string last_chat;
+        std::string last_overlay;
+        std::string clipboard_copy;
+        uint64_t downloaded_addon = 0;
+        int created_lobbies = 0;
+        bool addon2_installed = false;
+
+        HostCallbacks cb = mh.MakeCallbacks();
+        cb.set_clipboard = [&clipboard_copy](const std::string &s) { clipboard_copy = s; };
+        cb.online_get_snapshot = [&](OnlineSnapshot &out) -> bool {
+            out = OnlineSnapshot{};
+            out.profile_supports = true;
+            out.platform_loaded = true;
+            out.platform_logged_on = true;
+            out.platform_caps = FNTECH2_PLATFORM_CAP_CLIENT | FNTECH2_PLATFORM_CAP_IDENTITY |
+                                FNTECH2_PLATFORM_CAP_ACHIEVEMENTS | FNTECH2_PLATFORM_CAP_RICH_PRESENCE |
+                                FNTECH2_PLATFORM_CAP_OVERLAY | FNTECH2_PLATFORM_CAP_FRIENDS |
+                                FNTECH2_PLATFORM_CAP_AUTH_TICKET;
+            out.account_id = 76561198000000042ull;
+            out.persona_name = "TestRanger";
+            out.service_loaded = true;
+            out.signed_in = signed_in;
+            out.crossplay_enabled = true;
+            out.in_lobby = in_lobby;
+            out.is_lobby_host = in_lobby;
+            out.voice_transmitting = voice_tx;
+            out.service_caps = FNTECH2_ONLINE_CAP_SESSION_AUTH | FNTECH2_ONLINE_CAP_LOBBY_SEARCH |
+                               FNTECH2_ONLINE_CAP_LOBBY_HOST_JOIN | FNTECH2_ONLINE_CAP_RELAY_TRANSPORT |
+                               FNTECH2_ONLINE_CAP_TEXT_CHAT | FNTECH2_ONLINE_CAP_VOICE |
+                               FNTECH2_ONLINE_CAP_MATCH_REPORT | FNTECH2_ONLINE_CAP_ADDONS;
+            out.display_name = "TestRanger";
+            out.platform_tag = "PC";
+            out.active_lobby_id = in_lobby ? "LOBBY-99" : "";
+            out.active_room_code = in_lobby ? active_code : "";
+            out.active_server_name = in_lobby ? "Crossplay Arena" : "";
+            out.active_map = (std::strcmp(rr, "q1re") == 0) ? "dm4" : "q2dm1";
+            out.active_gametype = "dm";
+            out.active_players = in_lobby ? 2 : 0;
+            out.active_max_players = 8;
+            return true;
+        };
+        cb.online_sign_in = [&]() -> bool { signed_in = true; return true; };
+        cb.online_sign_out = [&]() { signed_in = false; in_lobby = false; };
+        cb.online_search_lobbies = [&](bool, bool, const std::string &) -> bool { return true; };
+        cb.online_fetch_lobbies = [&]() -> std::vector<OnlineLobbyItem> {
+            OnlineLobbyItem it;
+            it.lobby_id = "LOBBY-01";
+            it.room_code = "Q2XP99";
+            it.server_name = "Stroggos Crossplay";
+            it.map_name = "q2dm1";
+            it.current_players = 3;
+            it.max_players = 8;
+            it.crossplay = true;
+            return { it };
+        };
+        cb.online_create_lobby = [&](int, int, bool, const std::string &, const std::string &, const std::string &) -> bool {
+            created_lobbies++;
+            in_lobby = true;
+            active_code = "ABCD12";
+            return true;
+        };
+        cb.online_join_lobby_code = [&](const std::string &code) -> bool {
+            in_lobby = true;
+            active_code = code;
+            return true;
+        };
+        cb.online_leave_lobby = [&]() -> bool { in_lobby = false; active_code.clear(); return true; };
+        cb.online_fetch_lobby_members = [&]() -> std::vector<OnlineMemberItem> {
+            if (!in_lobby) return {};
+            OnlineMemberItem m1;
+            m1.peer_id = 0x1001ull; m1.display_name = "TestRanger"; m1.platform_tag = "PC"; m1.is_host = true; m1.is_local = true;
+            OnlineMemberItem m2;
+            m2.peer_id = 0x1002ull; m2.display_name = "Bitterman"; m2.platform_tag = "XBOX"; m2.is_host = false; m2.is_local = false;
+            return { m1, m2 };
+        };
+        cb.online_send_chat = [&](const std::string &msg, bool) -> bool { last_chat = msg; return true; };
+        cb.online_set_voice_tx = [&](bool tx) -> bool { voice_tx = tx; return true; };
+        cb.online_fetch_friends = [&]() -> std::vector<OnlineFriendItem> {
+            OnlineFriendItem f;
+            f.account_id = 76561198000000099ull;
+            f.persona_name = "Bitterman";
+            f.presence = "Deathmatch - q2dm1";
+            f.connect_string = "+connect_lobby LOBBY-01";
+            f.persona_state = 1;
+            f.in_same_game = true;
+            return { f };
+        };
+        cb.online_open_overlay = [&](const std::string &dlg, uint64_t) -> bool { last_overlay = dlg; return true; };
+        cb.online_query_addons = [&]() -> bool { return true; };
+        cb.online_fetch_addons = [&]() -> std::vector<OnlineAddonItem> {
+            OnlineAddonItem a1; a1.addon_id = 1001; a1.title = "Honey"; a1.version = "1.2"; a1.size_bytes = 28000000; a1.installed = true;
+            OnlineAddonItem a2; a2.addon_id = 1002; a2.title = "Copper"; a2.version = "1.4"; a2.size_bytes = 64000000; a2.installed = addon2_installed;
+            return { a1, a2 };
+        };
+        cb.online_download_addon = [&](uint64_t id) -> bool { downloaded_addon = id; addon2_installed = true; return true; };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1280, 720, 1.0f));
+        CHECK(rt.OnlineAnyLoadedForTest());
+        CHECK(rt.OpenScreen("title"));
+        rt.Tick(mh.now_sec);
+        rt.RenderMenu();
+
+        /* Open Online & Crossplay tab directly via title pill action */
+        rt.TriggerActionForTest("open_online_hub");
+        rt.Tick(mh.now_sec + 0.02);
+        rt.RenderMenu();
+        CHECK(rt.ActiveScreen() == "multiplayer");
+        CHECK(rt.OnlineLobbiesCountForTest() == 1);
+        CHECK(rt.OnlineFriendsCountForTest() == 1);
+
+        /* Sign in -> Host lobby -> Copy code -> Voice -> Chat -> Steam Overlay -> Leave */
+        rt.TriggerActionForTest("online_signin");
+        CHECK(signed_in);
+        rt.TriggerActionForTest("online_quick_create_lobby");
+        CHECK(rt.OnlineInLobbyForTest() && rt.OnlineRoomCodeForTest() == "ABCD12");
+        rt.TriggerActionForTest("online_copy_room_code");
+        CHECK(clipboard_copy == "ABCD12");
+        rt.TriggerActionForTest("online_toggle_voice");
+        CHECK(voice_tx);
+        rt.SetOnlineChatInputForTest("glhf crossplay");
+        rt.TriggerActionForTest("online_send_chat");
+        CHECK(last_chat == "glhf crossplay");
+        rt.TriggerActionForTest("online_overlay_achievements");
+        CHECK(last_overlay == "achievements");
+        rt.Tick(mh.now_sec + 0.04);
+        rt.RenderMenu();
+
+        rt.TriggerActionForTest("online_leave_lobby");
+        CHECK(!rt.OnlineInLobbyForTest());
+
+        /* Join by room code */
+        rt.SetOnlineJoinCodeForTest("ROOM77");
+        rt.TriggerActionForTest("online_join_code");
+        CHECK(rt.OnlineInLobbyForTest() && rt.OnlineRoomCodeForTest() == "ROOM77");
+        rt.TriggerActionForTest("online_leave_lobby");
+
+        /* Host Match with Online Lobby enabled auto-publishes PlayFab lobby */
+        rt.SetMultiplayerTab(1);
+        rt.StepHostForTest("lobby_access", 1); /* Public */
+        rt.TriggerActionForTest("start_server");
+        CHECK(created_lobbies == 2);
+
+        /* Mods & Official Add-ons tab */
+        CHECK(rt.OpenScreen("mods"));
+        rt.SetModsTab(1);
+        rt.TriggerActionForTest("online_query_addons");
+        rt.Tick(mh.now_sec + 0.06);
+        rt.RenderMenu();
+        CHECK(rt.OnlineAddonsCountForTest() == 2);
+        CHECK(cb.online_download_addon(1002));
+        CHECK(downloaded_addon == 1002 && addon2_installed);
+
+        rt.Shutdown();
+        CHECK(mh.errors == 0);
+        CHECK(mh.live_geoms.empty());
+        CHECK(mh.live_tex.empty());
     }
 
     return 0;
@@ -2232,6 +2543,7 @@ int main()
     if (TestGameLogosAndTransitions() != 0) return 1;
     if (TestRound3EnhancementsAndOptimizations() != 0) return 1;
     if (TestBespokeThemeTexturesAndConsole() != 0) return 1;
+    if (TestRereleaseOnlineServicesUi() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

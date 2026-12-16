@@ -18,6 +18,7 @@
                 <div class="subcat-chip" data-class-active="mp_tab == 0" data-event-click="set_mp_tab(0)">Server Browser</div>
                 <div class="subcat-chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">{{mp_host_tab_label}}</div>
                 <div class="subcat-chip" data-class-active="mp_tab == 2" data-event-click="set_mp_tab(2)">Favorites</div>
+                <div class="subcat-chip" data-if="cap_online_services && online_any_loaded" data-class-active="mp_tab == 3" data-event-click="set_mp_tab(3)">Online &amp; Crossplay</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -149,6 +150,28 @@
                             <div class="btn btn-sm" data-event-click="step_host('bot_autofill', 2)">+</div>
                         </div>
                     </div>
+                    <div class="setting-row" data-if="cap_online_services && online_can_host_lobby">
+                        <div class="setting-info">
+                            <div class="setting-label">Online Lobby</div>
+                            <div class="setting-desc">Publish a joinable room code &amp; lobby when starting match</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('lobby_access', -1)">&lt;</div>
+                            <div class="setting-val">{{host_lobby_access_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('lobby_access', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row" data-if="cap_online_services && online_can_host_lobby && host_lobby_access > 0">
+                        <div class="setting-info">
+                            <div class="setting-label">Crossplay Access</div>
+                            <div class="setting-desc">Allow players from other platforms to join this lobby</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('lobby_crossplay', -1)">&lt;</div>
+                            <div class="setting-val">{{host_lobby_crossplay_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('lobby_crossplay', 1)">&gt;</div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -198,6 +221,86 @@
             <div class="card" data-class-hidden="favs_count != 0">
                 <div class="card-title">No favorite servers saved</div>
                 <div class="card-meta">Enter an IP or hostname above to store it in your classic address book (adr0-adr15).</div>
+            </div>
+        </div>
+
+        <!-- TAB 3: OPTIONAL ONLINE & CROSSPLAY SERVICES (q1re / q2re ONLY when separate provider DLL is loaded) -->
+        <div id="mp-pane-3" class="content-pane" data-class-hidden="!cap_online_services || !online_any_loaded || mp_tab != 3">
+            <div class="online-banner-bar">
+                <div class="pill-row">
+                    <div class="pill" data-class-hidden="!online_platform_loaded" data-class-pill-ok="online_platform_logged_on">{{online_platform_label}}</div>
+                    <div class="pill" data-class-hidden="!online_service_loaded" data-class-pill-ok="online_signed_in">{{online_session_label}}</div>
+                    <div class="online-code-pill" data-class-hidden="!online_in_lobby">ROOM: {{online_room_code}}</div>
+                </div>
+                <div class="toolbar">
+                    <div class="btn btn-primary btn-sm" data-class-hidden="!online_can_signin || online_signed_in" data-event-click="action('online_signin')">Sign In</div>
+                    <div class="btn btn-sm" data-class-hidden="!online_can_signin || !online_signed_in" data-event-click="action('online_signout')">Sign Out</div>
+                    <div class="btn btn-sm" data-class-hidden="!online_has_overlay" data-event-click="action('online_overlay_friends')">Friends Overlay</div>
+                    <div class="btn btn-sm" data-class-hidden="!online_has_overlay" data-event-click="action('online_overlay_achievements')">Achievements</div>
+                    <div class="btn btn-sm" data-event-click="action('online_refresh')">Refresh</div>
+                </div>
+            </div>
+
+            <div class="card card-compact" data-class-hidden="!online_in_lobby">
+                <div class="toolbar" style="justify-content: space-between;">
+                    <div>
+                        <div class="card-title">{{online_active_lobby_title}}</div>
+                        <div class="card-meta">{{online_active_lobby_meta}}</div>
+                    </div>
+                    <div class="toolbar">
+                        <div class="btn btn-sm" data-class-hidden="online_room_code == ''" data-event-click="action('online_copy_room_code')">Copy Code</div>
+                        <div class="btn btn-sm" data-class-hidden="!online_has_voice" data-class-btn-primary="online_voice_tx" data-event-click="action('online_toggle_voice')">{{online_voice_label}}</div>
+                        <div class="btn btn-sm" data-class-hidden="!online_has_overlay" data-event-click="action('online_overlay_invite')">Invite Overlay</div>
+                        <div class="btn btn-danger btn-sm" data-event-click="action('online_leave_lobby')">Leave Lobby</div>
+                    </div>
+                </div>
+                <div class="table-header">
+                    <div class="col-grow">LOBBY MEMBER</div>
+                    <div class="col-sm">PLATFORM</div>
+                    <div class="col-sm">ROLE</div>
+                    <div class="col-md">CONTROLS</div>
+                </div>
+                <div id="online-members-slot-host" class="slot-list"></div>
+                <div class="toolbar" data-class-hidden="!online_has_chat">
+                    <input type="text" class="text-input" style="flex: 1;" data-value="online_chat_input" placeholder="Send message to lobby chat..." />
+                    <div class="btn btn-primary btn-sm" data-event-click="action('online_send_chat')">Send Chat</div>
+                </div>
+            </div>
+
+            <div class="online-split-grid" data-class-hidden="!online_any_loaded">
+                <div class="online-col" data-class-hidden="!online_service_loaded">
+                    <div class="toolbar">
+                        <input type="text" class="text-input" style="width: 150dp;" data-value="online_join_code_input" placeholder="Room code..." />
+                        <div class="btn btn-primary btn-sm" data-class-hidden="!online_can_host_lobby" data-event-click="action('online_join_code')">Join Code</div>
+                        <div class="btn btn-sm" data-class-hidden="!online_can_search_lobbies" data-event-click="action('online_search_lobbies')">Search Lobbies</div>
+                        <div class="chip" data-class-hidden="!online_can_search_lobbies" data-class-active="online_filter_crossplay" data-event-click="action('online_toggle_crossplay_filter')">Crossplay</div>
+                        <div class="chip" data-class-hidden="!online_can_search_lobbies" data-class-active="online_filter_not_full" data-event-click="action('online_toggle_not_full_filter')">Not Full</div>
+                        <div class="btn btn-sm" data-class-hidden="!online_can_host_lobby || online_in_lobby" data-event-click="action('online_quick_create_lobby')">Host Lobby</div>
+                    </div>
+                    <div class="table-header">
+                        <div class="col-grow">CROSSPLAY LOBBY</div>
+                        <div class="col-md">MAP</div>
+                        <div class="col-sm">PLAYERS</div>
+                        <div class="col-sm">ACTION</div>
+                    </div>
+                    <div id="online-lobbies-slot-host" class="slot-list"></div>
+                    <div class="card card-compact" data-class-hidden="online_lobbies_count != 0">
+                        <div class="card-title">No lobbies listed yet</div>
+                        <div class="card-meta">Click Search Lobbies to query active sessions, enter a room code above, or host a new lobby.</div>
+                    </div>
+                </div>
+
+                <div class="online-friends-col" data-class-hidden="!online_has_friends">
+                    <div class="toolbar" style="justify-content: space-between;">
+                        <div class="section-label" style="margin: 0;">PLATFORM FRIENDS ({{online_friends_count}})</div>
+                        <div class="btn btn-sm" data-event-click="action('online_refresh')">Refresh</div>
+                    </div>
+                    <div id="online-friends-slot-host" class="slot-list"></div>
+                    <div class="card card-compact" data-class-hidden="online_friends_count != 0">
+                        <div class="card-title">No online friends reported</div>
+                        <div class="card-meta">Friends currently online on your platform will appear here for one-click invites or joins.</div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

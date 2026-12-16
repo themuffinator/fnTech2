@@ -44,6 +44,8 @@ bool Online_HasServiceCapability(uint64_t cap_mask);
 bool Online_HasRelayTransport(void);
 
 /* Status snapshots (returns UNAVAILABLE without synthesizing state when absent). */
+fntech2_online_result_t Online_GetPlatformProviderInfo(fntech2_online_provider_info_t *out_info);
+fntech2_online_result_t Online_GetServiceProviderInfo(fntech2_online_provider_info_t *out_info);
 fntech2_online_result_t Online_GetPlatformStatus(fntech2_platform_status_t *out_status);
 fntech2_online_result_t Online_GetServiceStatus(fntech2_online_status_t *out_status);
 
@@ -51,8 +53,17 @@ fntech2_online_result_t Online_GetServiceStatus(fntech2_online_status_t *out_sta
 bool Online_AddEventObserver(fntech2_online_event_observer_fn fn, void *user_data);
 void Online_RemoveEventObserver(fntech2_online_event_observer_fn fn, void *user_data);
 
-/* Platform actions (quietly return UNAVAILABLE when absent). */
+/* Platform actions (quietly return UNAVAILABLE/false when absent). */
+bool Online_IsSubscribedApp(uint32_t app_id);
 fntech2_online_result_t Online_UnlockAchievement(const char *achievement_id);
+fntech2_online_result_t Online_GetAchievement(
+    const char *achievement_id, bool *out_unlocked, uint32_t *out_unlock_time);
+fntech2_online_result_t Online_ClearAchievement(const char *achievement_id);
+fntech2_online_result_t Online_GetStatI32(const char *name, int32_t *out_value);
+fntech2_online_result_t Online_SetStatI32(const char *name, int32_t value);
+fntech2_online_result_t Online_GetStatF32(const char *name, float *out_value);
+fntech2_online_result_t Online_SetStatF32(const char *name, float value);
+fntech2_online_result_t Online_StoreStats(void);
 fntech2_online_result_t Online_SetRichPresence(const char *key, const char *value);
 fntech2_online_result_t Online_ClearRichPresence(void);
 fntech2_online_result_t Online_UpdateSessionPresence(
@@ -71,8 +82,13 @@ fntech2_online_result_t Online_RequestPlatformAuthTicket(
     const char *audience, void *ticket_buf, uint32_t ticket_capacity,
     uint32_t *out_ticket_size, uint32_t *out_ticket_handle);
 void Online_CancelPlatformAuthTicket(uint32_t ticket_handle);
+fntech2_online_result_t Online_CloudWrite(
+    const char *relative_name, const void *data, uint32_t data_size);
+fntech2_online_result_t Online_CloudRead(
+    const char *relative_name, void *buf, uint32_t capacity, uint32_t *out_size);
+fntech2_online_result_t Online_CloudDelete(const char *relative_name);
 
-/* Crossplay / lobby / chat / voice / match-report actions (quietly UNAVAILABLE when absent). */
+/* Crossplay / lobby / chat / voice / match-report / add-on actions (quietly UNAVAILABLE when absent). */
 fntech2_online_result_t Online_SignIn(void);
 void Online_SignOut(void);
 fntech2_online_result_t Online_SearchLobbies(const fntech2_online_lobby_filter_t *filter);
@@ -85,6 +101,9 @@ fntech2_online_result_t Online_JoinLobbyByCode(const char *room_code);
 fntech2_online_result_t Online_LeaveLobby(void);
 fntech2_online_result_t Online_UpdateLobbyProperties(
     const fntech2_online_kv_t *props, uint32_t prop_count);
+fntech2_online_result_t Online_SyncHostedLobbyMetadata(
+    const char *map_name, const char *gametype, const char *mod_dir,
+    int current_players, int max_players);
 fntech2_online_result_t Online_KickLobbyMember(uint64_t peer_id);
 fntech2_online_result_t Online_GetActiveLobby(
     fntech2_online_lobby_info_t *out_info,
@@ -92,9 +111,14 @@ fntech2_online_result_t Online_GetActiveLobby(
     uint32_t *out_member_count);
 fntech2_online_result_t Online_SendLobbyChat(const char *message, bool is_team);
 fntech2_online_result_t Online_SetVoiceTransmit(bool transmitting);
+bool Online_IsVoiceTransmitting(void);
 fntech2_online_result_t Online_SetPeerMuted(uint64_t peer_id, bool muted);
 fntech2_online_result_t Online_ReportMatchDetails(
     bool is_end, const void *payload, uint32_t payload_size);
+fntech2_online_result_t Online_QueryAddons(void);
+fntech2_online_result_t Online_GetAddonResults(
+    fntech2_online_addon_t *out_addons, uint32_t capacity, uint32_t *out_count);
+fntech2_online_result_t Online_DownloadAddon(uint64_t addon_id);
 
 /* Virtual relay packet transport (used by NA_RELAY in net.c and Q1_NET in q1_net.c). */
 fntech2_online_result_t Online_SendRelayPacket(

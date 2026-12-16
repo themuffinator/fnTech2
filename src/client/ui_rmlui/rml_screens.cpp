@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "rml_runtime_internal.hpp"
+#include "common/online_provider_api.h"
 
 #include <algorithm>
 #include <cmath>
@@ -507,6 +508,12 @@ void RmlRuntime::Impl::ResetAllSlotCaches()
     for (auto &s : demo_slots) s = DemoSlotDom{};
     for (auto &s : save_slots) s = SaveSlotDom{};
     for (auto &s : mod_slots) s = ModSlotDom{};
+    for (auto &s : online_lobby_slots) s = OnlineLobbySlotDom{};
+    for (auto &s : online_member_slots) s = OnlineMemberSlotDom{};
+    for (auto &s : online_friend_slots) s = OnlineFriendSlotDom{};
+    for (auto &s : online_addon_slots) s = OnlineAddonSlotDom{};
+    online_mp_slots_inited = false;
+    online_addon_slots_inited = false;
     maps_list.ResetDom();
     servers_list.ResetDom();
     demos_list.ResetDom();
@@ -1285,6 +1292,453 @@ bool RmlRuntime::Impl::SyncModSlots()
     return changed;
 }
 
+bool RmlRuntime::Impl::EnsureOnlineMpSlots()
+{
+    if (online_mp_slots_inited) return false;
+    auto it = docs.find("multiplayer");
+    if (it == docs.end() || !it->second) return false;
+    Rml::ElementDocument *doc = it->second;
+
+    if (Rml::Element *lhost = doc->GetElementById("online-lobbies-slot-host")) {
+        std::string html;
+        html.reserve(kMaxOnlineSlots * 360);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            char buf[420];
+            std::snprintf(buf, sizeof(buf),
+                "<div id=\"olob_%zu\" class=\"table-row hidden\" data-event-click=\"join_online_lobby_slot(%zu)\">"
+                "<div id=\"olob_%zu_n\" class=\"col-grow\"></div>"
+                "<div id=\"olob_%zu_m\" class=\"col-md\"></div>"
+                "<div id=\"olob_%zu_p\" class=\"col-sm\"></div>"
+                "<div id=\"olob_%zu_a\" class=\"col-sm\"></div></div>",
+                i, i, i, i, i, i);
+            html += buf;
+        }
+        lhost->SetInnerRML(html);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            auto &s = online_lobby_slots[i];
+            s = OnlineLobbySlotDom{};
+            std::string p = "olob_" + std::to_string(i);
+            s.row = doc->GetElementById(p);
+            s.name = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_n"));
+            s.map = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_m"));
+            s.players = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_p"));
+            s.action = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_a"));
+        }
+    }
+
+    if (Rml::Element *mhost = doc->GetElementById("online-members-slot-host")) {
+        std::string html;
+        html.reserve(kMaxOnlineSlots * 520);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            char buf[580];
+            std::snprintf(buf, sizeof(buf),
+                "<div id=\"omem_%zu\" class=\"table-row online-member-row hidden\">"
+                "<div id=\"omem_%zu_n\" class=\"col-grow\"></div>"
+                "<div id=\"omem_%zu_p\" class=\"col-sm\"></div>"
+                "<div id=\"omem_%zu_r\" class=\"col-sm\"></div>"
+                "<div class=\"online-member-actions\">"
+                "<div id=\"omem_%zu_mu\" class=\"btn btn-sm hidden\" data-event-click=\"mute_online_member_slot(%zu)\">Mute</div>"
+                "<div id=\"omem_%zu_kk\" class=\"btn btn-danger btn-sm hidden\" data-event-click=\"kick_online_member_slot(%zu)\">Kick</div>"
+                "</div></div>",
+                i, i, i, i, i, i, i, i);
+            html += buf;
+        }
+        mhost->SetInnerRML(html);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            auto &s = online_member_slots[i];
+            s = OnlineMemberSlotDom{};
+            std::string p = "omem_" + std::to_string(i);
+            s.row = doc->GetElementById(p);
+            s.name = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_n"));
+            s.plat = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_p"));
+            s.role = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_r"));
+            s.mute_btn = doc->GetElementById(p + "_mu");
+            s.mute_txt = VirtualListSlot::EnsureTextChild(s.mute_btn);
+            s.kick_btn = doc->GetElementById(p + "_kk");
+        }
+    }
+
+    if (Rml::Element *fhost = doc->GetElementById("online-friends-slot-host")) {
+        std::string html;
+        html.reserve(kMaxOnlineSlots * 520);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            char buf[580];
+            std::snprintf(buf, sizeof(buf),
+                "<div id=\"ofr_%zu\" class=\"table-row online-friend-row hidden\">"
+                "<div class=\"online-friend-info\">"
+                "<div id=\"ofr_%zu_n\" class=\"online-friend-name\"></div>"
+                "<div id=\"ofr_%zu_p\" class=\"online-friend-presence\"></div>"
+                "</div>"
+                "<div class=\"toolbar\">"
+                "<div id=\"ofr_%zu_inv\" class=\"btn btn-sm hidden\" data-event-click=\"invite_online_friend_slot(%zu)\">Invite</div>"
+                "<div id=\"ofr_%zu_jn\" class=\"btn btn-primary btn-sm hidden\" data-event-click=\"join_online_friend_slot(%zu)\">Join</div>"
+                "</div></div>",
+                i, i, i, i, i, i, i);
+            html += buf;
+        }
+        fhost->SetInnerRML(html);
+        for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+            auto &s = online_friend_slots[i];
+            s = OnlineFriendSlotDom{};
+            std::string p = "ofr_" + std::to_string(i);
+            s.row = doc->GetElementById(p);
+            s.name = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_n"));
+            s.presence = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_p"));
+            s.invite_btn = doc->GetElementById(p + "_inv");
+            s.join_btn = doc->GetElementById(p + "_jn");
+        }
+    }
+
+    online_mp_slots_inited = true;
+    return true;
+}
+
+bool RmlRuntime::Impl::EnsureOnlineAddonSlots()
+{
+    if (online_addon_slots_inited) return false;
+    auto it = docs.find("mods");
+    if (it == docs.end() || !it->second) return false;
+    Rml::ElementDocument *doc = it->second;
+    Rml::Element *ahost = doc->GetElementById("addons-slot-host");
+    if (!ahost) return false;
+
+    std::string html;
+    html.reserve(kMaxOnlineSlots * 460);
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+            "<div id=\"oadd_%zu\" class=\"table-row online-addon-row hidden\">"
+            "<div id=\"oadd_%zu_t\" class=\"col-grow\"></div>"
+            "<div id=\"oadd_%zu_v\" class=\"col-sm\"></div>"
+            "<div id=\"oadd_%zu_s\" class=\"col-sm\"></div>"
+            "<div class=\"online-action-col\"><div id=\"oadd_%zu_dl\" class=\"btn btn-primary btn-sm\" data-event-click=\"download_online_addon_slot(%zu)\">Download</div></div>"
+            "</div>",
+            i, i, i, i, i, i);
+        html += buf;
+    }
+    ahost->SetInnerRML(html);
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        auto &s = online_addon_slots[i];
+        s = OnlineAddonSlotDom{};
+        std::string p = "oadd_" + std::to_string(i);
+        s.row = doc->GetElementById(p);
+        s.title = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_t"));
+        s.ver = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_v"));
+        s.size = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_s"));
+        s.dl_btn = doc->GetElementById(p + "_dl");
+        s.dl_txt = VirtualListSlot::EnsureTextChild(s.dl_btn);
+    }
+    online_addon_slots_inited = true;
+    return true;
+}
+
+bool RmlRuntime::Impl::SyncOnlineLobbySlots()
+{
+    bool changed = false;
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        auto &s = online_lobby_slots[i];
+        if (!s.row) continue;
+        if (i < online_lobbies.size()) {
+            const auto &it = online_lobbies[i];
+            if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); changed = true; }
+            std::string nm = it.server_name.empty() ? it.lobby_id : it.server_name;
+            if (it.crossplay) nm += " [XP]";
+            std::string mp = it.map_name.empty() ? "-" : it.map_name;
+            std::string pl = std::to_string(it.current_players) + "/" + std::to_string(std::max(1, it.max_players));
+            std::string ac = !it.room_code.empty() ? (it.room_code + " >") : "JOIN >";
+            if (s.cached_name != nm) { VirtualListSlot::SetText(s.name, s.cached_name, nm); changed = true; }
+            if (s.cached_map != mp) { VirtualListSlot::SetText(s.map, s.cached_map, mp); changed = true; }
+            if (s.cached_players != pl) { VirtualListSlot::SetText(s.players, s.cached_players, pl); changed = true; }
+            if (s.cached_action != ac) { VirtualListSlot::SetText(s.action, s.cached_action, ac); changed = true; }
+        } else {
+            if (s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, false); changed = true; }
+        }
+    }
+    SetBound(online_lobbies_count, static_cast<int>(online_lobbies.size()), "online_lobbies_count");
+    return changed;
+}
+
+bool RmlRuntime::Impl::SyncOnlineMemberSlots()
+{
+    bool changed = false;
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        auto &s = online_member_slots[i];
+        if (!s.row) continue;
+        if (i < online_members.size()) {
+            const auto &m = online_members[i];
+            if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); changed = true; }
+            std::string nm = m.display_name.empty() ? m.social_id : m.display_name;
+            if (m.is_local) nm += " (You)";
+            if (m.is_speaking) nm += " [Speaking]";
+            std::string pt = m.platform_tag.empty() ? "PC" : m.platform_tag;
+            std::string rl = m.is_host ? "HOST" : "MEMBER";
+            const bool show_mute = online_has_voice && !m.is_local;
+            const bool show_kick = online_is_host && !m.is_local;
+            std::string mlbl = m.is_muted ? "Unmute" : "Mute";
+            if (s.cached_name != nm) { VirtualListSlot::SetText(s.name, s.cached_name, nm); changed = true; }
+            if (s.cached_plat != pt) { VirtualListSlot::SetText(s.plat, s.cached_plat, pt); changed = true; }
+            if (s.cached_role != rl) { VirtualListSlot::SetText(s.role, s.cached_role, rl); changed = true; }
+            if (s.mute_vis != show_mute) { VirtualListSlot::SetVisible(s.mute_btn, s.mute_vis, show_mute); changed = true; }
+            if (show_mute && s.cached_mute != mlbl) { VirtualListSlot::SetText(s.mute_txt, s.cached_mute, mlbl); changed = true; }
+            if (s.kick_vis != show_kick) { VirtualListSlot::SetVisible(s.kick_btn, s.kick_vis, show_kick); changed = true; }
+        } else {
+            if (s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, false); changed = true; }
+        }
+    }
+    SetBound(online_members_count, static_cast<int>(online_members.size()), "online_members_count");
+    return changed;
+}
+
+bool RmlRuntime::Impl::SyncOnlineFriendSlots()
+{
+    bool changed = false;
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        auto &s = online_friend_slots[i];
+        if (!s.row) continue;
+        if (i < online_friends.size()) {
+            const auto &f = online_friends[i];
+            if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); changed = true; }
+            std::string pr = !f.presence.empty() ? f.presence
+                           : (f.in_same_game ? ("Playing " + profile_title)
+                                             : (f.persona_state > 0 ? "Online" : "Offline"));
+            const bool can_inv = online_has_friends && (online_in_lobby || in_game);
+            const bool can_jn = !f.connect_string.empty();
+            if (s.cached_name != f.persona_name) { VirtualListSlot::SetText(s.name, s.cached_name, f.persona_name); changed = true; }
+            if (s.cached_presence != pr) { VirtualListSlot::SetText(s.presence, s.cached_presence, pr); changed = true; }
+            if (s.invite_vis != can_inv) { VirtualListSlot::SetVisible(s.invite_btn, s.invite_vis, can_inv); changed = true; }
+            if (s.join_vis != can_jn) { VirtualListSlot::SetVisible(s.join_btn, s.join_vis, can_jn); changed = true; }
+        } else {
+            if (s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, false); changed = true; }
+        }
+    }
+    SetBound(online_friends_count, static_cast<int>(online_friends.size()), "online_friends_count");
+    return changed;
+}
+
+bool RmlRuntime::Impl::SyncOnlineAddonSlots()
+{
+    bool changed = false;
+    for (size_t i = 0; i < kMaxOnlineSlots; ++i) {
+        auto &s = online_addon_slots[i];
+        if (!s.row) continue;
+        if (i < online_addons.size()) {
+            const auto &a = online_addons[i];
+            if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); changed = true; }
+            std::string ver = a.version.empty() ? "1.0" : a.version;
+            char sz_buf[32];
+            if (a.size_bytes >= 1024ull * 1024ull) {
+                std::snprintf(sz_buf, sizeof(sz_buf), "%.1f MB", static_cast<double>(a.size_bytes) / (1024.0 * 1024.0));
+            } else if (a.size_bytes >= 1024ull) {
+                std::snprintf(sz_buf, sizeof(sz_buf), "%u KB", static_cast<unsigned>(a.size_bytes / 1024ull));
+            } else {
+                std::snprintf(sz_buf, sizeof(sz_buf), "%u B", static_cast<unsigned>(a.size_bytes));
+            }
+            std::string dl_lbl = a.installed ? "Installed" : "Download";
+            if (s.cached_title != a.title) { VirtualListSlot::SetText(s.title, s.cached_title, a.title); changed = true; }
+            if (s.cached_ver != ver) { VirtualListSlot::SetText(s.ver, s.cached_ver, ver); changed = true; }
+            if (s.cached_size != sz_buf) { VirtualListSlot::SetText(s.size, s.cached_size, std::string(sz_buf)); changed = true; }
+            if (s.cached_dl != dl_lbl) { VirtualListSlot::SetText(s.dl_txt, s.cached_dl, dl_lbl); changed = true; }
+            if (s.installed != a.installed) {
+                s.installed = a.installed;
+                if (s.dl_btn) s.dl_btn->SetClass("btn-primary", !a.installed);
+                changed = true;
+            }
+        } else {
+            if (s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, false); changed = true; }
+        }
+    }
+    SetBound(online_addons_count, static_cast<int>(online_addons.size()), "online_addons_count");
+    return changed;
+}
+
+void RmlRuntime::Impl::RefreshOnlineState(bool fetch_lists)
+{
+    OnlineSnapshot snap{};
+    if (cap_online_services && host.online_get_snapshot) {
+        host.online_get_snapshot(snap);
+    }
+    online_snap = snap;
+
+    const bool any_loaded = cap_online_services && (snap.platform_loaded || snap.service_loaded);
+    const uint64_t pcaps = snap.platform_loaded ? snap.platform_caps : 0ull;
+    const uint64_t scaps = snap.service_loaded ? snap.service_caps : 0ull;
+
+    SetBound(online_any_loaded, any_loaded, "online_any_loaded");
+    SetBound(online_platform_loaded, snap.platform_loaded, "online_platform_loaded");
+    SetBound(online_platform_logged_on, snap.platform_loaded && snap.platform_logged_on, "online_platform_logged_on");
+    SetBound(online_service_loaded, snap.service_loaded, "online_service_loaded");
+    SetBound(online_signed_in, snap.service_loaded && snap.signed_in, "online_signed_in");
+    SetBound(online_in_lobby, snap.service_loaded && snap.in_lobby, "online_in_lobby");
+    SetBound(online_is_host, snap.service_loaded && snap.in_lobby && snap.is_lobby_host, "online_is_host");
+    SetBound(online_can_signin, (scaps & FNTECH2_ONLINE_CAP_SESSION_AUTH) != 0ull, "online_can_signin");
+    SetBound(online_can_search_lobbies, (scaps & FNTECH2_ONLINE_CAP_LOBBY_SEARCH) != 0ull, "online_can_search_lobbies");
+    SetBound(online_can_host_lobby, (scaps & FNTECH2_ONLINE_CAP_LOBBY_HOST_JOIN) != 0ull, "online_can_host_lobby");
+    SetBound(online_has_chat, (scaps & FNTECH2_ONLINE_CAP_TEXT_CHAT) != 0ull, "online_has_chat");
+    SetBound(online_has_voice, (scaps & FNTECH2_ONLINE_CAP_VOICE) != 0ull, "online_has_voice");
+    SetBound(online_voice_tx, snap.voice_transmitting, "online_voice_tx");
+    SetBound(online_has_friends, (pcaps & FNTECH2_PLATFORM_CAP_FRIENDS) != 0ull, "online_has_friends");
+    SetBound(online_has_overlay, (pcaps & FNTECH2_PLATFORM_CAP_OVERLAY) != 0ull, "online_has_overlay");
+    SetBound(online_has_addons, (scaps & FNTECH2_ONLINE_CAP_ADDONS) != 0ull, "online_has_addons");
+
+    if (!any_loaded && mp_tab == 3) {
+        SetBound(mp_tab, 0, "mp_tab");
+    }
+    if ((!any_loaded || !online_has_addons) && mods_tab == 1) {
+        SetBound(mods_tab, 0, "mods_tab");
+    }
+
+    std::string p_lbl = "Platform: Offline";
+    if (snap.platform_loaded) {
+        if (snap.platform_logged_on && !snap.persona_name.empty()) {
+            p_lbl = "Platform: " + snap.persona_name;
+        } else if (snap.platform_logged_on) {
+            p_lbl = "Platform: Connected";
+        } else {
+            p_lbl = "Platform: Signed Out";
+        }
+    }
+    SetBound(online_platform_label, p_lbl, "online_platform_label");
+
+    std::string s_lbl = "Crossplay: Offline";
+    if (snap.service_loaded) {
+        if (snap.signed_in) {
+            s_lbl = snap.crossplay_enabled ? "Crossplay: Online" : "Online Session: Connected";
+            if (!snap.platform_tag.empty()) s_lbl += " (" + snap.platform_tag + ")";
+        } else {
+            s_lbl = "Crossplay: Signed Out";
+        }
+    }
+    SetBound(online_session_label, s_lbl, "online_session_label");
+
+    std::string badge;
+    if (any_loaded) {
+        const std::string &who = !snap.display_name.empty() ? snap.display_name : snap.persona_name;
+        if (!who.empty()) badge = who + "  \xC2\xB7  ";
+        badge += snap.signed_in ? (snap.crossplay_enabled ? "Crossplay Online" : "Online")
+                                : (snap.platform_logged_on ? "Platform Ready" : "Online Services");
+    }
+    SetBound(online_title_badge, badge, "online_title_badge");
+
+    SetBound(online_room_code, snap.active_room_code, "online_room_code");
+    SetBound(online_voice_label, std::string(snap.voice_transmitting ? "Mic: Live" : "Mic: Muted"), "online_voice_label");
+
+    if (snap.in_lobby) {
+        std::string lt = !snap.active_server_name.empty() ? snap.active_server_name : "Active Online Lobby";
+        SetBound(online_active_lobby_title, lt, "online_active_lobby_title");
+        std::string lm;
+        if (!snap.active_map.empty()) lm += "Map: " + snap.active_map;
+        if (!snap.active_gametype.empty()) {
+            if (!lm.empty()) lm += "  |  ";
+            lm += snap.active_gametype;
+        }
+        if (snap.active_max_players > 0) {
+            if (!lm.empty()) lm += "  |  ";
+            lm += std::to_string(snap.active_players) + "/" + std::to_string(snap.active_max_players) + " players";
+        }
+        if (snap.is_lobby_host) {
+            if (!lm.empty()) lm += "  |  ";
+            lm += "Host";
+        }
+        SetBound(online_active_lobby_meta, lm, "online_active_lobby_meta");
+    } else {
+        SetBound(online_active_lobby_title, std::string("Active Lobby"), "online_active_lobby_title");
+        SetBound(online_active_lobby_meta, std::string(), "online_active_lobby_meta");
+    }
+
+    if (!fetch_lists) return;
+
+    if (any_loaded && docs.count("multiplayer")) {
+        EnsureOnlineMpSlots();
+        if (online_can_search_lobbies && host.online_fetch_lobbies) {
+            online_lobbies = host.online_fetch_lobbies();
+        } else {
+            online_lobbies.clear();
+        }
+        if (online_in_lobby && host.online_fetch_lobby_members) {
+            online_members = host.online_fetch_lobby_members();
+        } else {
+            online_members.clear();
+        }
+        if (online_has_friends && host.online_fetch_friends) {
+            online_friends = host.online_fetch_friends();
+        } else {
+            online_friends.clear();
+        }
+        if (SyncOnlineLobbySlots() | SyncOnlineMemberSlots() | SyncOnlineFriendSlots()) {
+            dirty_layout = true;
+        }
+    }
+
+    if (online_has_addons && docs.count("mods")) {
+        EnsureOnlineAddonSlots();
+        if (host.online_fetch_addons) {
+            online_addons = host.online_fetch_addons();
+        } else {
+            online_addons.clear();
+        }
+        if (SyncOnlineAddonSlots()) {
+            dirty_layout = true;
+        }
+    }
+}
+
+void RmlRuntime::Impl::StepHostField(const std::string &field, int delta)
+{
+    if (field == "rules") {
+        const int n = std::max(1, gametype_count);
+        int next = (host_rules + delta) % n;
+        if (next < 0) next += n;
+        host_rules = next;
+        const char *lbl = (ui_spec && ui_spec->gametype_labels[host_rules])
+                          ? ui_spec->gametype_labels[host_rules] : "Deathmatch";
+        SetBound(host_rules_label, std::string(lbl), "host_rules_label");
+    } else if (field == "map" && !all_maps.empty()) {
+        int cur_idx = 0;
+        for (size_t i = 0; i < all_maps.size(); ++i) {
+            if (EqualsIcase(all_maps[i].bsp, host_map)) {
+                cur_idx = static_cast<int>(i);
+                break;
+            }
+        }
+        int next = (cur_idx + delta) % static_cast<int>(all_maps.size());
+        if (next < 0) next += static_cast<int>(all_maps.size());
+        SetBound(host_map, all_maps[static_cast<size_t>(next)].bsp, "host_map");
+        prev_host_map = host_map;
+        UpdateMapPreviewByBsp(host_map, true);
+    } else if (field == "maxclients") {
+        SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
+    } else if (field == "fraglimit") {
+        host_fraglimit = std::clamp(host_fraglimit + delta, 0, 200);
+        SetBound(host_fraglimit_label, host_fraglimit <= 0 ? std::string("Unlimited") : std::to_string(host_fraglimit), "host_fraglimit_label");
+        SetCvar("fraglimit", std::to_string(host_fraglimit).c_str());
+    } else if (field == "timelimit") {
+        host_timelimit = std::clamp(host_timelimit + delta, 0, 120);
+        SetBound(host_timelimit_label, host_timelimit <= 0 ? std::string("Unlimited") : (std::to_string(host_timelimit) + " min"), "host_timelimit_label");
+        SetCvar("timelimit", std::to_string(host_timelimit).c_str());
+    } else if (field == "bots") {
+        SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
+    } else if (field == "bot_skill") {
+        static const char *const kBotSkills[] = {
+            "Novice (1)", "Casual (2)", "Veteran (3)", "Hardcore (4)", "Nightmare (5)"
+        };
+        SetBound(host_bot_skill, std::clamp(host_bot_skill + delta, 1, 5), "host_bot_skill");
+        SetBound(host_bot_skill_label, std::string(kBotSkills[host_bot_skill - 1]), "host_bot_skill_label");
+    } else if (field == "bot_autofill") {
+        host_bot_autofill = std::clamp(host_bot_autofill + delta, 0, 16);
+        std::string lbl = (host_bot_autofill <= 0) ? "Off" : (std::to_string(host_bot_autofill) + " players");
+        SetBound(host_bot_autofill_label, lbl, "host_bot_autofill_label");
+    } else if (field == "lobby_access") {
+        static const char *const kAccess[] = { "Local Only", "Public", "Friends Only", "Private" };
+        int next = (host_lobby_access + delta) % 4;
+        if (next < 0) next += 4;
+        SetBound(host_lobby_access, next, "host_lobby_access");
+        SetBound(host_lobby_access_label, std::string(kAccess[next]), "host_lobby_access_label");
+    } else if (field == "lobby_crossplay") {
+        SetBound(host_lobby_crossplay, !host_lobby_crossplay, "host_lobby_crossplay");
+        SetBound(host_lobby_crossplay_label, std::string(host_lobby_crossplay ? "Enabled" : "Platform Only"), "host_lobby_crossplay_label");
+    }
+}
+
 void RmlRuntime::Impl::RefreshStorageInfo()
 {
     std::string mode = "normal";
@@ -1680,6 +2134,9 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         UpdateMapPreviewByBsp(host_map, true);
         prev_host_map = host_map;
         RefreshFavorites();
+        if (cap_online_services) {
+            RefreshOnlineState(true);
+        }
         if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
         RebuildServersWindow();
     } else if (screen == "saves") {
@@ -1707,6 +2164,9 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         if (host.fetch_mods) {
             vis_mods = host.fetch_mods();
             if (SyncModSlots()) dirty_layout = true;
+        }
+        if (cap_online_services) {
+            RefreshOnlineState(true);
         }
     } else if (screen == "player") {
         std::string nm = GetCvar("name", "Player");
@@ -2152,7 +2612,118 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
                     "; map \"" + safe_map + "\"\n";
                 host.exec_cmd(cmd.c_str());
             }
+            if (cap_online_services && online_can_host_lobby && host_lobby_access > 0 && host.online_create_lobby) {
+                const int access_code = host_lobby_access - 1; /* 0=Public, 1=Friends, 2=Private */
+                if (host.online_create_lobby(access_code, std::clamp(host_maxclients, 2, 32),
+                                             host_lobby_crossplay, safe_host, safe_map, rk)) {
+                    SetBound(status_notice, "Published online lobby for " + safe_map + ".", "status_notice");
+                    RefreshOnlineState(true);
+                }
+            }
             if (host.on_close_menu) host.on_close_menu();
+        }
+    } else if (act == "open_online_hub") {
+        if (cap_online_services && online_any_loaded) {
+            SetBound(mp_tab, 3, "mp_tab");
+            SwitchScreen("multiplayer", true);
+        }
+    } else if (act == "online_signin") {
+        if (cap_online_services && online_service_loaded && host.online_sign_in && host.online_sign_in()) {
+            SetBound(status_notice, std::string("Signed in to online services."), "status_notice");
+            RefreshOnlineState(true);
+        } else {
+            SetBound(status_notice, std::string("Online sign-in is currently unavailable."), "status_notice");
+        }
+    } else if (act == "online_signout") {
+        if (cap_online_services && host.online_sign_out) {
+            host.online_sign_out();
+            SetBound(status_notice, std::string("Signed out of online services."), "status_notice");
+            RefreshOnlineState(true);
+        }
+    } else if (act == "online_refresh") {
+        if (cap_online_services) {
+            RefreshOnlineState(true);
+            SetBound(status_notice, std::string("Refreshed online status."), "status_notice");
+        }
+    } else if (act == "online_search_lobbies") {
+        if (cap_online_services && host.online_search_lobbies &&
+            host.online_search_lobbies(online_filter_crossplay, online_filter_not_full, "")) {
+            SetBound(status_notice, std::string("Searching crossplay lobbies..."), "status_notice");
+            RefreshOnlineState(true);
+        } else {
+            SetBound(status_notice, std::string("Lobby search unavailable."), "status_notice");
+        }
+    } else if (act == "online_toggle_crossplay_filter") {
+        SetBound(online_filter_crossplay, !online_filter_crossplay, "online_filter_crossplay");
+    } else if (act == "online_toggle_not_full_filter") {
+        SetBound(online_filter_not_full, !online_filter_not_full, "online_filter_not_full");
+    } else if (act == "online_join_code") {
+        std::string safe_code = SanitizeCmdArg(online_join_code_input);
+        if (cap_online_services && !safe_code.empty() && host.online_join_lobby_code &&
+            host.online_join_lobby_code(safe_code)) {
+            SetBound(status_notice, "Joining lobby code " + safe_code + "...", "status_notice");
+            SetBound(online_join_code_input, std::string(), "online_join_code_input");
+            RefreshOnlineState(true);
+        } else {
+            SetBound(status_notice, std::string("Enter a valid room code to join."), "status_notice");
+        }
+    } else if (act == "online_quick_create_lobby") {
+        if (cap_online_services && host.online_create_lobby) {
+            std::string safe_map = SanitizeCmdArg(host_map.empty() ? "dm4" : host_map);
+            std::string safe_host = SanitizeCmdArg(host_hostname.empty() ? (profile_title + " Lobby") : host_hostname);
+            const int gt_count = (ui_spec && ui_spec->gametype_count > 0) ? ui_spec->gametype_count : 1;
+            const int rIdx = std::clamp(host_rules, 0, gt_count - 1);
+            const char *rk = (ui_spec && ui_spec->gametype_keys[rIdx]) ? ui_spec->gametype_keys[rIdx] : "dm";
+            if (host.online_create_lobby(0, std::clamp(host_maxclients, 2, 32),
+                                         host_lobby_crossplay, safe_host, safe_map, rk)) {
+                SetBound(status_notice, std::string("Created crossplay lobby."), "status_notice");
+                RefreshOnlineState(true);
+            } else {
+                SetBound(status_notice, std::string("Could not create online lobby."), "status_notice");
+            }
+        }
+    } else if (act == "online_leave_lobby") {
+        if (cap_online_services && host.online_leave_lobby && host.online_leave_lobby()) {
+            SetBound(status_notice, std::string("Left active lobby."), "status_notice");
+            RefreshOnlineState(true);
+        }
+    } else if (act == "online_copy_room_code") {
+        if (!online_room_code.empty() && host.set_clipboard) {
+            host.set_clipboard(online_room_code);
+            SetBound(status_notice, "Copied room code " + online_room_code + " to clipboard.", "status_notice");
+        }
+    } else if (act == "online_toggle_voice") {
+        if (cap_online_services && host.online_set_voice_tx) {
+            bool next_tx = !online_voice_tx;
+            if (host.online_set_voice_tx(next_tx)) {
+                SetBound(online_voice_tx, next_tx, "online_voice_tx");
+                SetBound(online_voice_label, std::string(next_tx ? "Mic: Live" : "Mic: Muted"), "online_voice_label");
+                SetBound(status_notice, std::string(next_tx ? "Voice microphone live." : "Voice microphone muted."), "status_notice");
+            }
+        }
+    } else if (act == "online_send_chat") {
+        if (cap_online_services && !online_chat_input.empty() && host.online_send_chat) {
+            if (host.online_send_chat(online_chat_input, false)) {
+                SetBound(status_notice, std::string("Sent lobby chat message."), "status_notice");
+                SetBound(online_chat_input, std::string(), "online_chat_input");
+            }
+        }
+    } else if (act == "online_overlay_friends") {
+        if (cap_online_services && host.online_open_overlay && host.online_open_overlay("friends", 0ull)) {
+            SetBound(status_notice, std::string("Opened platform friends overlay."), "status_notice");
+        }
+    } else if (act == "online_overlay_achievements") {
+        if (cap_online_services && host.online_open_overlay && host.online_open_overlay("achievements", 0ull)) {
+            SetBound(status_notice, std::string("Opened platform achievements overlay."), "status_notice");
+        }
+    } else if (act == "online_overlay_invite") {
+        if (cap_online_services && host.online_open_overlay && host.online_open_overlay("lobbyinvite", 0ull)) {
+            SetBound(status_notice, std::string("Opened platform invite overlay."), "status_notice");
+        }
+    } else if (act == "online_query_addons") {
+        if (cap_online_services && host.online_query_addons && host.online_query_addons()) {
+            SetBound(status_notice, std::string("Queried online add-ons catalog."), "status_notice");
+            RefreshOnlineState(true);
         }
     }
 }

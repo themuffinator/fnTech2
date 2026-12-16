@@ -115,6 +115,19 @@ fntech2_profile_id_t RepresentativeProfileForFamily(fntech2_ui_theme_family_t fa
 
 void ApplyFamilyGeometry(ResolvedThemeTokens &t)
 {
+    /* QuakeWorld uses crisp competitive forged-steel geometry rather than rounded arcade pills */
+    if (t.resolved_key == "qw") {
+        t.radius_card_dp    = 2.0f;
+        t.radius_btn_dp     = 2.0f;
+        t.radius_row_dp     = 1.5f;
+        t.radius_chip_dp    = 1.5f;
+        t.border_w_dp       = 1.5f;
+        t.hero_border_w_dp  = 4.0f;
+        t.title_tracking_dp = 2.0f;
+        t.glow_alpha        = 42;
+        return;
+    }
+
     switch (t.family) {
     case FNTECH2_UI_FAMILY_INDUSTRIAL:
         t.radius_card_dp    = 3.0f;
@@ -264,6 +277,30 @@ ResolvedThemeTokens ResolveThemeTokens(const std::string &profile_key,
     t.family_label = FamilyDisplayLabel(t.family);
     t.resolved_key = pal->key ? pal->key : "engine";
 
+    /* Resolve bespoke texture pack key (zero-duplication Quake-family sharing:
+     * q1 & q1re share "q1"; qw uses "qw"; q2, q2re, q2-demo, q2-test, kmq2 share "q2";
+     * all other profiles inherit their visual family pack). When a user explicitly
+     * picks a generic visual family override (e.g. "gothic" or "industrial"), honor
+     * that family pack cleanly. */
+    if (family_override < FNTECH2_UI_FAMILY_COUNT) {
+        t.texture_key = t.family_key;
+        t.has_bar_chrome = false;
+    } else if (t.resolved_key == "q1" || t.resolved_key == "q1re") {
+        t.texture_key = "q1";
+        t.has_bar_chrome = true;
+    } else if (t.resolved_key == "qw") {
+        t.texture_key = "qw";
+        t.has_bar_chrome = true;
+    } else if (t.resolved_key == "q2" || t.resolved_key == "q2re" ||
+               t.resolved_key == "q2-demo" || t.resolved_key == "q2-test" ||
+               t.resolved_key == "kmq2") {
+        t.texture_key = "q2";
+        t.has_bar_chrome = true;
+    } else {
+        t.texture_key = t.family_key;
+        t.has_bar_chrome = false;
+    }
+
     t.bg_top  = PaletteToRgb(pal->bg_top);
     t.bg_bot  = PaletteToRgb(pal->bg_bot);
     t.accent  = PaletteToRgb(pal->accent);
@@ -339,15 +376,25 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css.reserve(5600 + override_rcss.size());
 
     css += "/* Synthesized fnTech2 theme tokens: profile=" + t.resolved_key +
-           " family=" + t.family_key + " */\n";
+           " family=" + t.family_key + " pack=" + t.texture_key + " */\n";
     if (enable_textures) {
-        const std::string fam = t.family_key.empty() ? std::string("engine") : t.family_key;
+        const std::string pack = t.texture_key.empty()
+            ? (t.family_key.empty() ? std::string("engine") : t.family_key)
+            : t.texture_key;
         css += "@spritesheet theme-chrome {\n"
-               "    src: \"themetex://" + fam + "/plate\";\n"
+               "    src: \"themetex://" + pack + "/plate\";\n"
                "    resolution: 2x;\n"
                "    plate-outer: 0px 0px 256px 256px;\n"
                "    plate-inner: 42px 42px 172px 172px;\n"
                "}\n\n";
+        if (t.has_bar_chrome) {
+            css += "@spritesheet theme-bar {\n"
+                   "    src: \"themetex://" + pack + "/bar\";\n"
+                   "    resolution: 2x;\n"
+                   "    bar-outer: 0px 0px 256px 144px;\n"
+                   "    bar-inner: 50px 36px 156px 72px;\n"
+                   "}\n\n";
+        }
     }
     css += "body {\n";
     css += "    --ui-backdrop: " + FormatRgba(backdrop_rgb, 210) + ";\n";
@@ -417,15 +464,22 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "}\n";
 
     if (enable_textures) {
-        const std::string fam = t.family_key.empty() ? std::string("engine") : t.family_key;
-        css += "\n/* Bespoke forged-metal / console bulkhead chrome for family=" + fam + " */\n"
+        const std::string pack = t.texture_key.empty()
+            ? (t.family_key.empty() ? std::string("engine") : t.family_key)
+            : t.texture_key;
+        css += "\n/* Bespoke forged-metal / console bulkhead chrome for pack=" + pack + " */\n"
                ".backdrop-scrim {\n"
                "    decorator: vertical-gradient(var(--ui-scrim-tex-top) var(--ui-scrim-tex-bot)),\n"
-               "               image(\"themetex://" + fam + "/conback\" cover);\n"
+               "               image(\"themetex://" + pack + "/conback\" cover);\n"
                "    image-color: rgba(255, 255, 255, 226);\n"
                "}\n"
                ".backdrop-scrim.title-backdrop {\n"
                "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-scrim-fade));\n"
+               "}\n"
+               ".backdrop-scrim.title-backdrop-idle {\n"
+               "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-scrim-tex-bot)),\n"
+               "               image(\"themetex://" + pack + "/conback\" cover);\n"
+               "    image-color: rgba(240, 240, 240, 214);\n"
                "}\n"
                ".backdrop-scrim.player-backdrop {\n"
                "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));\n"
@@ -453,14 +507,31 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
                ".con-bg {\n"
                "    background-color: transparent;\n"
                "    decorator: vertical-gradient(var(--ui-con-tint-top) var(--ui-con-tint-bot)),\n"
-               "               image(\"themetex://" + fam + "/conback\" cover);\n"
+               "               image(\"themetex://" + pack + "/conback\" cover);\n"
                "    image-color: #ffffff;\n"
-               "}\n"
-               ".con-titlebar {\n"
-               "    background-color: rgba(0, 0, 0, 108);\n"
-               "    border-bottom: 1dp var(--ui-border);\n"
-               "}\n"
-               ".con-comp-card {\n"
+               "}\n";
+        if (t.has_bar_chrome) {
+            css += ".con-titlebar {\n"
+                   "    background-color: transparent;\n"
+                   "    decorator: vertical-gradient(var(--ui-con-tint-top) var(--ui-con-tint-bot)),\n"
+                   "               ninepatch(bar-outer, bar-inner, 6dp 16dp 6dp 16dp);\n"
+                   "    image-color: rgba(248, 248, 248, 242);\n"
+                   "    border-bottom: 1dp var(--ui-border-strong);\n"
+                   "}\n"
+                   ".online-banner-bar {\n"
+                   "    background-color: transparent;\n"
+                   "    decorator: vertical-gradient(var(--ui-con-tint-top) var(--ui-con-tint-bot)),\n"
+                   "               ninepatch(bar-outer, bar-inner, 7dp 16dp 7dp 16dp);\n"
+                   "    image-color: rgba(246, 246, 246, 236);\n"
+                   "    padding: 10dp 18dp;\n"
+                   "}\n";
+        } else {
+            css += ".con-titlebar {\n"
+                   "    background-color: rgba(0, 0, 0, 108);\n"
+                   "    border-bottom: 1dp var(--ui-border);\n"
+                   "}\n";
+        }
+        css += ".con-comp-card {\n"
                "    background-color: transparent;\n"
                "    border: 0dp transparent;\n"
                "    padding: 6dp;\n"
@@ -547,9 +618,14 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-text-muted: #e5e7eb;\n"
            "        --ui-border-w: 2dp;\n"
            "    }\n"
-           "    .backdrop-scrim, .backdrop-scrim.title-backdrop, .backdrop-scrim.player-backdrop, .con-bg {\n"
+           "    .backdrop-scrim, .backdrop-scrim.title-backdrop, .backdrop-scrim.title-backdrop-idle, .backdrop-scrim.player-backdrop, .con-bg {\n"
            "        decorator: none;\n"
            "        background-color: #000000;\n"
+           "    }\n"
+           "    .con-titlebar, .online-banner-bar {\n"
+           "        decorator: none;\n"
+           "        background-color: #0d0d0d;\n"
+           "        border: 2dp #ffffff;\n"
            "    }\n"
            "    .card, .card-hero, .title-plinth, .levelshot-card, .modal-box, .con-comp-card, .osk-panel {\n"
            "        decorator: none;\n"
@@ -581,9 +657,14 @@ std::vector<std::pair<std::string, std::string>> BuildThemeSettingChoices(
 {
     std::vector<std::pair<std::string, std::string>> choices = {
         { "auto",         "Auto (Active Game)" },
+        { "q1",           "Quake (Forged Bronze)" },
+        { "q1re",         "Quake Rerelease (Slate Bronze)" },
+        { "qw",           "QuakeWorld (Arena Steel)" },
+        { "q2",           "Quake II (Stroggos Iron)" },
+        { "q2re",         "Quake II Rerelease (Remaster Steel)" },
         { "engine",       "fnTech2 Engine" },
-        { "industrial",   "Industrial (Quake II)" },
-        { "gothic",       "Gothic (Quake / Hexen)" },
+        { "industrial",   "Industrial (Generic)" },
+        { "gothic",       "Gothic (Hexen / Heretic)" },
         { "noir_cyber",   "Noir / Cyber (Anachronox)" },
         { "tactical",     "Tactical (UFO / SoF)" },
         { "arcade_indie", "Arcade / Indie (Paintball)" },

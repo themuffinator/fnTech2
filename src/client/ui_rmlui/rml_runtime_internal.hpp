@@ -50,6 +50,7 @@ constexpr size_t kMaxEpisodeSlots = 6;
 constexpr size_t kMaxFavSlots = 16;
 constexpr size_t kMaxStorageSlots = 9;
 constexpr size_t kMaxSaveSlots = 16;
+constexpr size_t kMaxOnlineSlots = 6;
 constexpr double kPrefetchIdleDelaySec = 0.25;
 
 struct KeyBindRowView {
@@ -192,6 +193,64 @@ struct ModSlotDom {
     std::string cached_status;
 };
 
+struct OnlineLobbySlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *name = nullptr;
+    Rml::ElementText *map = nullptr;
+    Rml::ElementText *players = nullptr;
+    Rml::ElementText *action = nullptr;
+    bool visible = false;
+    std::string cached_name;
+    std::string cached_map;
+    std::string cached_players;
+    std::string cached_action;
+};
+
+struct OnlineMemberSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *name = nullptr;
+    Rml::ElementText *plat = nullptr;
+    Rml::ElementText *role = nullptr;
+    Rml::Element *mute_btn = nullptr;
+    Rml::ElementText *mute_txt = nullptr;
+    Rml::Element *kick_btn = nullptr;
+    bool visible = false;
+    bool mute_vis = false;
+    bool kick_vis = false;
+    std::string cached_name;
+    std::string cached_plat;
+    std::string cached_role;
+    std::string cached_mute;
+};
+
+struct OnlineFriendSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *name = nullptr;
+    Rml::ElementText *presence = nullptr;
+    Rml::Element *invite_btn = nullptr;
+    Rml::Element *join_btn = nullptr;
+    bool visible = false;
+    bool invite_vis = false;
+    bool join_vis = false;
+    std::string cached_name;
+    std::string cached_presence;
+};
+
+struct OnlineAddonSlotDom {
+    Rml::Element *row = nullptr;
+    Rml::ElementText *title = nullptr;
+    Rml::ElementText *ver = nullptr;
+    Rml::ElementText *size = nullptr;
+    Rml::Element *dl_btn = nullptr;
+    Rml::ElementText *dl_txt = nullptr;
+    bool visible = false;
+    bool installed = false;
+    std::string cached_title;
+    std::string cached_ver;
+    std::string cached_size;
+    std::string cached_dl;
+};
+
 struct ShellDomSlots {
     Rml::Element *backdrop = nullptr;
     Rml::Element *scrim = nullptr;
@@ -202,13 +261,14 @@ struct ShellDomSlots {
     Rml::Element *preview_viewport = nullptr;
     Rml::Element *title_cta_resume = nullptr;
     Rml::Element *title_cta_play = nullptr;
-    Rml::Element *mp_panes[3] = {};
+    Rml::Element *mp_panes[4] = {};
     Rml::ElementText *sel_lbl = nullptr;
     Rml::Element *tabs_item = nullptr;
     Rml::ElementText *back_lbl = nullptr;
     Rml::Element *con_item = nullptr;
     Rml::ElementText *right_lbl = nullptr;
     bool title_backdrop = false;
+    bool title_backdrop_idle = false;
     bool player_backdrop = false;
     bool tabs_vis = false;
     bool con_vis = false;
@@ -283,6 +343,12 @@ struct RmlRuntime::Impl {
     DemoSlotDom demo_slots[kMaxVisibleRows];
     SaveSlotDom save_slots[kMaxSaveSlots];
     ModSlotDom mod_slots[kMaxVisibleRows];
+    OnlineLobbySlotDom online_lobby_slots[kMaxOnlineSlots];
+    OnlineMemberSlotDom online_member_slots[kMaxOnlineSlots];
+    OnlineFriendSlotDom online_friend_slots[kMaxOnlineSlots];
+    OnlineAddonSlotDom online_addon_slots[kMaxOnlineSlots];
+    bool online_mp_slots_inited = false;
+    bool online_addon_slots_inited = false;
 
     VirtualListController maps_list;
     VirtualListController servers_list;
@@ -374,6 +440,7 @@ struct RmlRuntime::Impl {
     bool cap_player_class_h2 = false;
     bool cap_player_hand = true;
     bool cap_player_railcolor = true;
+    bool cap_online_services = false;
     bool is_player_3d_screen = false;
 
     /* Accessibility */
@@ -526,6 +593,49 @@ struct RmlRuntime::Impl {
     std::string host_bot_skill_label = "Veteran (3)";
     int host_bot_autofill = 0;
     std::string host_bot_autofill_label = "Off";
+    int host_lobby_access = 0; /* 0=Local Only, 1=Public, 2=Friends Only, 3=Private */
+    std::string host_lobby_access_label = "Local Only";
+    bool host_lobby_crossplay = true;
+    std::string host_lobby_crossplay_label = "Enabled";
+
+    /* Optional rerelease online services state (q1re / q2re) */
+    OnlineSnapshot online_snap{};
+    bool online_any_loaded = false;
+    bool online_platform_loaded = false;
+    bool online_platform_logged_on = false;
+    bool online_service_loaded = false;
+    bool online_signed_in = false;
+    bool online_in_lobby = false;
+    bool online_is_host = false;
+    bool online_can_signin = false;
+    bool online_can_search_lobbies = false;
+    bool online_can_host_lobby = false;
+    bool online_has_chat = false;
+    bool online_has_voice = false;
+    bool online_voice_tx = false;
+    bool online_has_friends = false;
+    bool online_has_overlay = false;
+    bool online_has_addons = false;
+    std::string online_platform_label = "Platform: Offline";
+    std::string online_session_label = "Crossplay: Offline";
+    std::string online_title_badge;
+    std::string online_room_code;
+    std::string online_active_lobby_title = "Active Lobby";
+    std::string online_active_lobby_meta;
+    std::string online_voice_label = "Mic: Muted";
+    std::string online_join_code_input;
+    std::string online_chat_input;
+    bool online_filter_crossplay = false;
+    bool online_filter_not_full = false;
+    std::vector<OnlineLobbyItem> online_lobbies;
+    std::vector<OnlineMemberItem> online_members;
+    std::vector<OnlineFriendItem> online_friends;
+    std::vector<OnlineAddonItem> online_addons;
+    int online_lobbies_count = 0;
+    int online_members_count = 0;
+    int online_friends_count = 0;
+    int online_addons_count = 0;
+    int mods_tab = 0;
 
     /* Saves (virtualized) */
     std::vector<SaveItem> vis_saves;
@@ -656,6 +766,14 @@ struct RmlRuntime::Impl {
     bool SyncDemoSlots();
     bool SyncSaveSlots();
     bool SyncModSlots();
+    void RefreshOnlineState(bool fetch_lists);
+    bool EnsureOnlineMpSlots();
+    bool EnsureOnlineAddonSlots();
+    bool SyncOnlineLobbySlots();
+    bool SyncOnlineMemberSlots();
+    bool SyncOnlineFriendSlots();
+    bool SyncOnlineAddonSlots();
+    void StepHostField(const std::string &field, int delta);
     void RefreshStorageInfo();
     std::string CurrentSettingValue(const SettingDef &def) const;
     void RebuildSettingsGroup(int group, bool force);

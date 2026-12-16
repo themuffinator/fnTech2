@@ -3052,6 +3052,27 @@ static const cmdreg_t c_sof_client[] = {
     { NULL }
 };
 
+static void CL_Q2RE_SyncLobbyPresence(void)
+{
+    fntech2_online_lobby_info_t info;
+    if (Online_GetActiveLobby(&info, NULL, 0u, NULL) != FNTECH2_ONLINE_RESULT_OK) {
+        return;
+    }
+    char conn[FNTECH2_ONLINE_TEXT_CAPACITY];
+    conn[0] = '\0';
+    if (info.lobby_id[0] && !strpbrk(info.lobby_id, ";\n\r\"")) {
+        Q_snprintf(conn, sizeof(conn), "+connect_lobby %s", info.lobby_id);
+    } else if (info.direct_address[0] && !strpbrk(info.direct_address, ";\n\r\"")) {
+        Q_snprintf(conn, sizeof(conn), "+connect %s", info.direct_address);
+    }
+    (void)Online_UpdateSessionPresence(
+        info.map_name[0] ? info.map_name : NULL,
+        info.gametype[0] ? info.gametype : "Multiplayer",
+        (int)info.current_players,
+        (int)(info.max_players ? info.max_players : 8u),
+        conn[0] ? conn : NULL);
+}
+
 static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, void *user_data)
 {
     (void)user_data;
@@ -3064,6 +3085,23 @@ static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, voi
         }
     } else if (event->type == FNTECH2_ONLINE_EVENT_JOIN_LOBBY_REQUESTED && event->text[0]) {
         (void)Online_JoinLobbyById(event->text);
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_JOINED) {
+        fntech2_online_status_t ost;
+        fntech2_online_lobby_info_t lobby;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK &&
+            Online_GetActiveLobby(&lobby, NULL, 0u, NULL) == FNTECH2_ONLINE_RESULT_OK) {
+            CL_Q2RE_SyncLobbyPresence();
+            if (!ost.is_lobby_host) {
+                if (lobby.direct_address[0] && !strpbrk(lobby.direct_address, ";\n\r\"")) {
+                    Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", lobby.direct_address));
+                } else if (lobby.host_peer_id != 0ull && Online_HasRelayTransport()) {
+                    Cbuf_AddText(&cmd_buffer, va("connect \"relay:%016" PRIx64 "\"\n", lobby.host_peer_id));
+                }
+            }
+        }
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CREATED ||
+               event->type == FNTECH2_ONLINE_EVENT_LOBBY_UPDATED) {
+        CL_Q2RE_SyncLobbyPresence();
     } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CHAT_MESSAGE && event->text[0]) {
         if (event->detail[0]) {
             Com_Printf("%s: %s\n", event->detail, event->text);
@@ -3072,6 +3110,118 @@ static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, voi
         }
     }
 }
+
+static void CL_OnlineStatus_f(void)
+{
+    if (!Online_ProfileSupportsServices()) {
+        Com_Printf("Online services are not applicable to this profile.\n");
+        return;
+    }
+    if (!Online_PlatformLoaded() && !Online_ServiceLoaded()) {
+        Com_Printf("Online services: offline (direct UDP/LAN multiplayer available).\n");
+        return;
+    }
+    if (Online_PlatformLoaded()) {
+        fntech2_platform_status_t pst;
+        if (Online_GetPlatformStatus(&pst) == FNTECH2_ONLINE_RESULT_OK) {
+            Com_Printf("Platform: %s (logged_on=%u, caps=0x%" PRIx64 ")\n",
+                       pst.persona_name[0] ? pst.persona_name : "<unnamed>",
+                       (unsigned)pst.logged_on, pst.capabilities);
+        }
+    }
+    if (Online_ServiceLoaded()) {
+        fntech2_online_status_t ost;
+        if (Online_GetServiceStatus(&ost) == FNTECH2_ONLINE_RESULT_OK) {
+            Com_Printf("Crossplay: signed_in=%u crossplay=%u in_lobby=%u host=%u room=%s (caps=0x%" PRIx64 ")\n",
+                       (unsigned)ost.signed_in, (unsigned)ost.crossplay_enabled,
+                       (unsigned)ost.in_lobby, (unsigned)ost.is_lobby_host,
+                       ost.active_room_code[0] ? ost.active_room_code : "-",
+                       ost.capabilities);
+        }
+    }
+}
+
+static void CL_OnlineSignIn_f(void)
+{
+    fntech2_online_result_t rc = Online_SignIn();
+    if (rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING) {
+        Com_Printf("Online sign-in requested.\n");
+    } else {
+        Com_Printf("Online sign-in unavailable.\n");
+    }
+}
+
+static void CL_OnlineSignOut_f(void)
+{
+    Online_SignOut();
+    Com_Printf("Signed out of online session.\n");
+}
+
+static void CL_OnlineLobbyCode_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: online_lobby_code <room_code>\n");
+        return;
+    }
+    fntech2_online_result_t rc = Online_JoinLobbyByCode(Cmd_Argv(1));
+    if (rc == FNTECH2_ONLINE_RESULT_OK || rc == FNTECH2_ONLINE_RESULT_PENDING) {
+        Com_Printf("Joining lobby code %s...\n", Cmd_Argv(1));
+    } else {
+        Com_Printf("Lobby join by code unavailable.\n");
+    }
+}
+
+static void CL_OnlineLobbyLeave_f(void)
+{
+    if (Online_LeaveLobby() == FNTECH2_ONLINE_RESULT_OK) {
+        Com_Printf("Left online lobby.\n");
+    } else {
+        Com_Printf("Not in an active online lobby.\n");
+    }
+}
+
+static void CL_OnlineLobbyChat_f(void)
+{
+    const char *msg = Cmd_Args();
+    if (!msg || !msg[0]) {
+        Com_Printf("Usage: online_lobby_chat <message>\n");
+        return;
+    }
+    if (Online_SendLobbyChat(msg, false) != FNTECH2_ONLINE_RESULT_OK) {
+        Com_Printf("Lobby chat unavailable.\n");
+    }
+}
+
+static void CL_OnlineOverlay_f(void)
+{
+    const char *dlg = (Cmd_Argc() >= 2) ? Cmd_Argv(1) : "friends";
+    if (Online_OpenOverlayDialog(dlg, 0ull) != FNTECH2_ONLINE_RESULT_OK) {
+        Com_Printf("Platform overlay unavailable.\n");
+    }
+}
+
+static void CL_OnlineVoiceDown_f(void)
+{
+    (void)Online_SetVoiceTransmit(true);
+}
+
+static void CL_OnlineVoiceUp_f(void)
+{
+    (void)Online_SetVoiceTransmit(false);
+}
+
+static const cmdreg_t c_online_client[] = {
+    { "online_status",      CL_OnlineStatus_f },
+    { "online_signin",      CL_OnlineSignIn_f },
+    { "online_signout",     CL_OnlineSignOut_f },
+    { "online_lobby_code",  CL_OnlineLobbyCode_f },
+    { "online_lobby_leave", CL_OnlineLobbyLeave_f },
+    { "online_lobby_chat",  CL_OnlineLobbyChat_f },
+    { "online_overlay",     CL_OnlineOverlay_f },
+    { "+voicerecord",       CL_OnlineVoiceDown_f },
+    { "-voicerecord",       CL_OnlineVoiceUp_f },
+    { NULL }
+};
 
 /*
 =================
@@ -3095,7 +3245,7 @@ static void CL_InitLocal(void)
     CL_InitDownloads();
     CL_Wheel_Init();
     CL_GTV_Init();
-    if (Com_GameIsQ2RE()) {
+    if (Com_GameIsQ2RE() && (Online_PlatformLoaded() || Online_ServiceLoaded())) {
         Online_AddEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
     }
     Presets_Init();
@@ -3128,6 +3278,10 @@ static void CL_InitLocal(void)
         } else if (Com_GameIsSoF()) {
             Cmd_Register(c_sof_client);
         }
+    }
+    if (Online_ProfileSupportsServices() &&
+        (Online_PlatformLoaded() || Online_ServiceLoaded())) {
+        Cmd_Register(c_online_client);
     }
 
     for (i = 0; i < MAX_LOCAL_SERVERS; i++) {

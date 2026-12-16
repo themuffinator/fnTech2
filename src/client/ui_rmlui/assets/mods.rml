@@ -15,12 +15,15 @@
                 <div class="pill pill-accent">Active: {{active_game_dir}}</div>
             </div>
             <div class="toolbar">
+                <div class="subcat-chip" data-if="cap_online_services && online_has_addons" data-class-active="mods_tab == 0" data-event-click="set_mods_tab(0)">Installed Mods</div>
+                <div class="subcat-chip" data-if="cap_online_services && online_has_addons" data-class-active="mods_tab == 1" data-event-click="set_mods_tab(1)">Online Add-ons ({{online_addons_count}})</div>
+                <div class="btn btn-sm" data-if="cap_online_services && online_has_addons && mods_tab == 1" data-event-click="action('online_query_addons')">Refresh Add-ons</div>
                 <div class="btn btn-primary btn-sm" data-if="is_mod_active" data-event-click="action('return_base_game')">Return to Base Game</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
 
-        <div class="content-pane">
+        <div class="content-pane" data-class-hidden="mods_tab != 0">
             <div class="table-header">
                 <div class="col-grow">MOD / EXPANSION</div>
                 <div class="col-md">DIRECTORY</div>
@@ -30,6 +33,20 @@
             <div class="card" data-class-hidden="mods_visible_count != 0">
                 <div class="card-title">No additional mods discovered</div>
                 <div class="card-meta">{{mods_empty_hint}}</div>
+            </div>
+        </div>
+
+        <div class="content-pane" data-class-hidden="!cap_online_services || !online_has_addons || mods_tab != 1">
+            <div class="table-header">
+                <div class="col-grow">OFFICIAL / ONLINE ADD-ON</div>
+                <div class="col-sm">VERSION</div>
+                <div class="col-sm">SIZE</div>
+                <div class="col-sm" style="width: 110dp;">ACTION</div>
+            </div>
+            <div id="addons-slot-host" class="slot-list"></div>
+            <div class="card" data-class-hidden="online_addons_count != 0">
+                <div class="card-title">No online add-ons loaded</div>
+                <div class="card-meta">Click Refresh Add-ons to query available curated episodes and content packs.</div>
             </div>
         </div>
     </div>
