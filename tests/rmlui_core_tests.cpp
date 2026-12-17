@@ -16,9 +16,12 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/game_ui_spec.h"
 #include "common/online_provider_api.h"
 
+#include <RmlUi/Core.h>
+#include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Input.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2356,6 +2359,8 @@ static int TestBespokeThemeTexturesAndConsole()
         CHECK(rcss.find("ninepatch(plate-outer, plate-inner") != std::string::npos);
         CHECK(rcss.find("ninepatch(bar-outer, bar-inner") != std::string::npos);
         CHECK(rcss.find(".backdrop-scrim.title-backdrop-idle") != std::string::npos);
+        CHECK(rcss.find(".backdrop-scrim.in-game-backdrop") != std::string::npos);
+        CHECK(rcss.find("--ui-scrim-ingame-top") != std::string::npos);
 
         /* Open title + settings + pull-down console and confirm bespoke textures load & render cleanly */
         CHECK(rt.OpenScreen("title"));
@@ -2698,6 +2703,191 @@ static int TestRereleaseOnlineServicesUi()
     return 0;
 }
 
+int TestRetainedConsoleCaretPlacement()
+{
+    MockHost host;
+    host.cvars["con_retained"] = "1";
+    host.cvars["ui_onScreenKeyboard"] = "0";
+    host.cvars["ui_reduced_motion"] = "1";
+
+    RmlRuntime rt(host.MakeCallbacks());
+    CHECK(rt.Init(1280, 720, 1.0f));
+
+    host.con_state.open = true;
+    host.con_state.current_height = 0.5f;
+    host.con_state.dest_height = 0.5f;
+    host.con_state.text = "-qwertyuiop'asdfghjkl.@z";
+    host.con_state.cursor_pos = static_cast<int>(host.con_state.text.size());
+    rt.OnConsoleOpenStateChanged(true);
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+
+    auto verify_caret = [&](int expected_col, bool overstrike, int w, int h) -> bool {
+        Rml::Context *cctx = Rml::GetContext("fntech2_console");
+        if (!cctx) return false;
+        Rml::ElementDocument *cdoc = cctx->GetDocument(0);
+        if (!cdoc) return false;
+        Rml::Element *field = cdoc->GetElementById("con-edit-field");
+        Rml::Element *etext = cdoc->GetElementById("con-edit-text");
+        Rml::Element *caret = cdoc->GetElementById("con-edit-caret");
+        if (!field || !etext || !caret) return false;
+
+        /* Field strut and text span must share the exact same mono font face */
+        if (field->GetFontFaceHandle() == 0 ||
+            field->GetFontFaceHandle() != etext->GetFontFaceHandle()) {
+            std::fprintf(stderr, "font handle mismatch at %dx%d: field=%zu text=%zu\n",
+                         w, h, static_cast<size_t>(field->GetFontFaceHandle()),
+                         static_cast<size_t>(etext->GetFontFaceHandle()));
+            return false;
+        }
+
+        std::string prefix = host.con_state.text.substr(0, static_cast<size_t>(expected_col));
+        int str_w = Rml::ElementUtilities::GetStringWidth(etext, prefix);
+        if (expected_col > 0 && str_w <= 0) return false;
+
+        Rml::Vector2f field_off = field->GetAbsoluteOffset(Rml::BoxArea::Content);
+        Rml::Vector2f caret_off = caret->GetAbsoluteOffset(Rml::BoxArea::Border);
+        Rml::Vector2f caret_sz = caret->GetBox().GetSize(Rml::BoxArea::Border);
+        float rel_left = caret_off.x - field_off.x;
+
+        if (overstrike) {
+            if (!caret->IsClassSet("overstrike")) return false;
+            if (std::fabs(rel_left - static_cast<float>(str_w)) > 1.5f) {
+                std::fprintf(stderr, "overstrike caret left mismatch at %dx%d: got=%.1f expected=%d\n",
+                             w, h, rel_left, str_w);
+                return false;
+            }
+            int char_w = Rml::ElementUtilities::GetStringWidth(
+                etext,
+                expected_col < static_cast<int>(host.con_state.text.size())
+                    ? host.con_state.text.substr(static_cast<size_t>(expected_col), 1)
+                    : std::string("M"));
+            if (char_w > 0 && std::fabs(caret_sz.x - static_cast<float>(char_w)) > 2.0f) {
+                std::fprintf(stderr, "overstrike caret width mismatch at %dx%d: got=%.1f expected=%d\n",
+                             w, h, caret_sz.x, char_w);
+                return false;
+            }
+        } else {
+            if (caret->IsClassSet("overstrike")) return false;
+            float dpr = cctx->GetDensityIndependentPixelRatio();
+            float expected_left = std::max(0.0f, static_cast<float>(str_w) - 0.5f * (2.0f * dpr));
+            if (std::fabs(rel_left - expected_left) > 1.5f) {
+                std::fprintf(stderr, "insert caret left mismatch at %dx%d (col=%d): got=%.1f expected=%.1f (str_w=%d)\n",
+                             w, h, expected_col, rel_left, expected_left, str_w);
+                return false;
+            }
+            if (std::fabs(caret_sz.x - 2.0f * dpr) > 1.5f) {
+                std::fprintf(stderr, "insert caret width mismatch at %dx%d: got=%.1f expected=%.1f\n",
+                             w, h, caret_sz.x, 2.0f * dpr);
+                return false;
+            }
+        }
+
+        /* Vertical centering check: caret spans the edit text box cleanly */
+        Rml::Vector2f text_off = etext->GetAbsoluteOffset(Rml::BoxArea::Border);
+        Rml::Vector2f text_sz = etext->GetBox().GetSize(Rml::BoxArea::Border);
+        if (text_sz.y > 0.0f) {
+            float text_mid = text_off.y + 0.5f * text_sz.y;
+            float caret_mid = caret_off.y + 0.5f * caret_sz.y;
+            if (!overstrike && std::fabs(text_mid - caret_mid) > 3.0f * cctx->GetDensityIndependentPixelRatio()) {
+                std::fprintf(stderr, "caret vertical misalignment at %dx%d: text_mid=%.1f caret_mid=%.1f\n",
+                             w, h, text_mid, caret_mid);
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /* 1. Baseline 720p end-of-line & mid-line */
+    CHECK(verify_caret(static_cast<int>(host.con_state.text.size()), false, 1280, 720));
+    host.con_state.cursor_pos = 12;
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    CHECK(verify_caret(12, false, 1280, 720));
+
+    /* 2. Live Resize 720p -> 1080p -> 1440p -> 720p (regression for stale pre-resize font handle) */
+    const int kRes[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 1280, 720 } };
+    for (const auto &r : kRes) {
+        host.con_state.cursor_pos = static_cast<int>(host.con_state.text.size());
+        rt.Resize(r[0], r[1], 1.0f);
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        CHECK(rt.RenderConsole());
+        CHECK(verify_caret(static_cast<int>(host.con_state.text.size()), false, r[0], r[1]));
+
+        /* Mouse click hit-testing at column 10 must map accurately after resize */
+        Rml::Context *cctx = Rml::GetContext("fntech2_console");
+        CHECK(cctx != nullptr);
+        Rml::ElementDocument *cdoc = cctx->GetDocument(0);
+        CHECK(cdoc != nullptr);
+        Rml::Element *field = cdoc->GetElementById("con-edit-field");
+        Rml::Element *etext = cdoc->GetElementById("con-edit-text");
+        CHECK(field != nullptr && etext != nullptr);
+        Rml::Vector2f field_off = field->GetAbsoluteOffset(Rml::BoxArea::Content);
+        Rml::Vector2f field_sz = field->GetBox().GetSize(Rml::BoxArea::Content);
+        int click_dx = Rml::ElementUtilities::GetStringWidth(etext, host.con_state.text.substr(0, 10));
+        int click_x = static_cast<int>(field_off.x + static_cast<float>(click_dx) + 0.5f);
+        int click_y = static_cast<int>(field_off.y + 0.5f * field_sz.y);
+        rt.OnConsoleMouseMove(click_x, click_y);
+        CHECK(rt.OnConsoleMouseButton(0, true));
+        CHECK(rt.OnConsoleMouseButton(0, false));
+        CHECK(host.con_state.cursor_pos == 10);
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        CHECK(rt.RenderConsole());
+        CHECK(verify_caret(10, false, r[0], r[1]));
+    }
+
+    /* 3. Overstrike mode width & position, then restore insert mode width */
+    host.con_state.overstrike = true;
+    host.con_state.cursor_pos = 5;
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    CHECK(verify_caret(5, true, 1280, 720));
+
+    host.con_state.overstrike = false;
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    CHECK(verify_caret(5, false, 1280, 720));
+
+    /* 4. Long horizontal scroll keeps caret inside the edit field */
+    host.con_state.text.assign(160, 'w');
+    host.con_state.cursor_pos = 160;
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    {
+        Rml::Context *cctx = Rml::GetContext("fntech2_console");
+        Rml::ElementDocument *cdoc = cctx->GetDocument(0);
+        Rml::Element *field = cdoc->GetElementById("con-edit-field");
+        Rml::Element *caret = cdoc->GetElementById("con-edit-caret");
+        float rel_x = caret->GetAbsoluteOffset(Rml::BoxArea::Border).x -
+                      field->GetAbsoluteOffset(Rml::BoxArea::Content).x;
+        float field_w = field->GetBox().GetSize(Rml::BoxArea::Content).x;
+        CHECK(rel_x > 100.0f && rel_x < field_w);
+    }
+
+    /* 5. Settles to 0 layout passes at rest */
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    for (int i = 0; i < 6; ++i) {
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        CHECK(rt.RenderConsole());
+        CHECK(rt.ConsoleLayoutPasses() == 0);
+    }
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty());
+    CHECK(host.live_tex.empty());
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -2711,6 +2901,7 @@ int main()
     if (TestConsoleModelAndCompletion() != 0) return 1;
     if (TestConsoleCompletionEdits() != 0) return 1;
     if (TestRetainedConsoleIntegration() != 0) return 1;
+    if (TestRetainedConsoleCaretPlacement() != 0) return 1;
     if (TestRetainedOskIntegration() != 0) return 1;
     if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;
     if (TestOptimizationRoundRegressions() != 0) return 1;

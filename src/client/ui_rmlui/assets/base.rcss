@@ -1772,6 +1772,9 @@ scrollbarvertical sliderarrowinc {
     flex: 1;
     height: 22dp;
     line-height: 22dp;
+    font-family: "fnTech2 Mono";
+    font-size: 14dp;
+    white-space: pre;
     overflow: hidden;
 }
 

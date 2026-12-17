@@ -304,6 +304,9 @@ struct RetainedConsoleOsk::Impl {
     int last_ptr_y = -9999;
     float cached_log_char_adv = 0.0f;
     float cached_edit_char_adv = 0.0f;
+    Rml::FontFaceHandle cached_log_font_handle = 0;
+    Rml::FontFaceHandle cached_edit_font_handle = 0;
+    Rml::FontFaceHandle edit_carets_font_handle = 0;
     std::string cached_arg_context;
     bool cached_strip_quotes = false;
     std::vector<std::string> cached_arg_list;
@@ -319,6 +322,7 @@ struct RetainedConsoleOsk::Impl {
     std::vector<float> edit_carets; /* px from edit text start */
     int edit_scroll_col = 0;
     int last_caret_x_px = -9999;
+    int last_caret_w_px = -1;
     bool last_caret_overstrike = false;
     bool last_caret_visible = false;
     std::string last_vis_edit_text;
@@ -604,29 +608,81 @@ struct RetainedConsoleOsk::Impl {
 
     float CharAdvancePx(Rml::Element *el)
     {
-        if (el == con_rows[0].segs[0] && cached_log_char_adv > 0.0f) {
+        const Rml::FontFaceHandle fh = el ? el->GetFontFaceHandle() : 0;
+        if (el == con_rows[0].segs[0] && fh != 0 &&
+            fh == cached_log_font_handle && cached_log_char_adv > 0.0f) {
             return cached_log_char_adv;
         }
-        if (el == el_con_edit_text && cached_edit_char_adv > 0.0f) {
+        if (el == el_con_edit_text && fh != 0 &&
+            fh == cached_edit_font_handle && cached_edit_char_adv > 0.0f) {
             return cached_edit_char_adv;
         }
-        float adv = 8.0f * SafeDpRatio();
-        if (el) {
+        if (el && fh != 0) {
             int w = Rml::ElementUtilities::GetStringWidth(el, "MMMMMMMMMM");
-            if (w > 0) adv = static_cast<float>(w) * 0.1f;
+            if (w > 0) {
+                float adv = static_cast<float>(w) * 0.1f;
+                if (el == con_rows[0].segs[0]) {
+                    cached_log_char_adv = adv;
+                    cached_log_font_handle = fh;
+                } else if (el == el_con_edit_text) {
+                    cached_edit_char_adv = adv;
+                    cached_edit_font_handle = fh;
+                }
+                return adv;
+            }
         }
-        if (el == con_rows[0].segs[0]) cached_log_char_adv = adv;
-        else if (el == el_con_edit_text) cached_edit_char_adv = adv;
-        return adv;
+        return 8.0f * SafeDpRatio();
     }
 
     void MeasureCarets(Rml::Element *el, const std::string &s, std::vector<float> &out)
     {
         out.resize(s.size() + 1);
         out[0] = 0.0f;
+        const Rml::FontFaceHandle fh = el ? el->GetFontFaceHandle() : 0;
+        if (el == el_con_edit_text) {
+            edit_carets_font_handle = fh;
+        }
         if (s.empty()) return;
-        /* Console edit & log fonts use monospace fnTech2 Mono; O(L) advance
-         * eliminates O(L^2) prefix allocations and repeated text shaping. */
+
+        /* Allocation-free O(L) exact glyph advance accumulation: matches RmlUi
+         * text rendering for monospace, proportional fallback, and mixed glyphs. */
+        if (el && fh != 0) {
+            float acc = 0.0f;
+            Rml::Character prior = Rml::Character::Null;
+            size_t i = 0;
+            while (i < s.size()) {
+                unsigned char b = static_cast<unsigned char>(s[i]);
+                size_t len = 1;
+                Rml::Character cp = static_cast<Rml::Character>(b);
+                if ((b & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+                    len = 2;
+                    cp = static_cast<Rml::Character>(((b & 0x1Fu) << 6) |
+                                                     (static_cast<unsigned char>(s[i + 1]) & 0x3Fu));
+                } else if ((b & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+                    len = 3;
+                    cp = static_cast<Rml::Character>(((b & 0x0Fu) << 12) |
+                                                     ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                                                     (static_cast<unsigned char>(s[i + 2]) & 0x3Fu));
+                } else if ((b & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+                    len = 4;
+                    cp = static_cast<Rml::Character>(((b & 0x07u) << 18) |
+                                                     ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                                                     ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                                                     (static_cast<unsigned char>(s[i + 3]) & 0x3Fu));
+                }
+                int step = Rml::ElementUtilities::GetStringWidth(
+                    el, Rml::StringView(s.data() + i, s.data() + i + len), prior);
+                for (size_t k = 1; k < len; ++k) {
+                    out[i + k] = acc;
+                }
+                acc += static_cast<float>(step);
+                out[i + len] = acc;
+                prior = cp;
+                i += len;
+            }
+            return;
+        }
+
         const float adv = CharAdvancePx(el);
         for (size_t i = 1; i <= s.size(); ++i) {
             out[i] = adv * static_cast<float>(i);
@@ -1562,10 +1618,17 @@ struct RetainedConsoleOsk::Impl {
         std::string visible = con_state.text;
         if (con_state.private_start >= 0 && static_cast<size_t>(con_state.private_start) < visible.size())
             std::fill(visible.begin() + con_state.private_start, visible.end(), '*');
-        if (cached_edit_text != visible || edit_carets.size() != visible.size() + 1) {
-            cached_edit_text = std::move(visible);
+        const Rml::FontFaceHandle edit_fh = el_con_edit_text ? el_con_edit_text->GetFontFaceHandle() : 0;
+        const bool text_changed = (cached_edit_text != visible);
+        if (text_changed || edit_carets.size() != visible.size() + 1 ||
+            (edit_fh != 0 && edit_carets_font_handle != edit_fh)) {
+            if (text_changed) {
+                cached_edit_text = std::move(visible);
+            }
             MeasureCarets(el_con_edit_text, cached_edit_text, edit_carets);
-            RebuildCompletions(false);
+            if (text_changed) {
+                RebuildCompletions(false);
+            }
         } else if (con_state.cursor_pos != comp_query_cursor || !con_state.completion_popup ||
                    con_state.sel_start < con_state.sel_end) {
             RebuildCompletions(false);
@@ -1573,16 +1636,30 @@ struct RetainedConsoleOsk::Impl {
 
         float field_w_px = el_con_edit_field
             ? el_con_edit_field->GetBox().GetSize(Rml::BoxArea::Content).x
-            : std::max(120.0f, static_cast<float>(width) - 110.0f * dpr);
-        if (field_w_px < 60.0f) field_w_px = 60.0f;
+            : 0.0f;
+        if (field_w_px < 60.0f) {
+            field_w_px = std::max(120.0f, static_cast<float>(width) - 110.0f * dpr);
+        }
 
         int cur_col = std::clamp(con_state.cursor_pos, 0, static_cast<int>(cached_edit_text.size()));
         if (edit_scroll_col > cur_col) edit_scroll_col = cur_col;
         float adv_edit = CharAdvancePx(el_con_edit_text);
+        float max_visible_w = std::max(16.0f * dpr, field_w_px - 16.0f * dpr);
+        float edit_total_w = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()),
+                                            static_cast<int>(cached_edit_text.size()), adv_edit);
+        if (edit_total_w <= max_visible_w) {
+            edit_scroll_col = 0;
+        } else {
+            while (edit_scroll_col > 0 &&
+                   (edit_total_w - ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()),
+                                                  edit_scroll_col - 1, adv_edit)) <= max_visible_w) {
+                edit_scroll_col--;
+            }
+        }
         while (edit_scroll_col < cur_col &&
                (ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), cur_col, adv_edit) -
                 ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv_edit)) >
-               (field_w_px - 16.0f * dpr)) {
+               max_visible_w) {
             edit_scroll_col++;
         }
 
@@ -1600,13 +1677,30 @@ struct RetainedConsoleOsk::Impl {
 
         float origin_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv_edit);
         float caret_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), cur_col, adv_edit) - origin_px;
-        int caret_x_i = std::max(0, static_cast<int>(caret_px + 0.5f));
+        int caret_x_i = 0;
+        int caret_w_i = -1;
+        if (con_state.overstrike) {
+            caret_x_i = std::max(0, static_cast<int>(std::lround(caret_px)));
+            float cell_w = adv_edit;
+            if (cur_col >= 0 && static_cast<size_t>(cur_col + 1) < edit_carets.size()) {
+                float cw = edit_carets[static_cast<size_t>(cur_col + 1)] - edit_carets[static_cast<size_t>(cur_col)];
+                if (cw > 1.0f) cell_w = cw;
+            }
+            caret_w_i = std::max(3, static_cast<int>(std::lround(cell_w)));
+        } else {
+            /* Center the 2dp insert bar on the glyph boundary so it sits in the
+             * inter-character gap rather than overlapping the next glyph. */
+            float bar_w = 2.0f * dpr;
+            caret_x_i = std::max(0, static_cast<int>(std::lround(caret_px - 0.5f * bar_w)));
+        }
         bool caret_blink = reduced_motion || (static_cast<int>(now_sec * 2.0) % 2 == 0);
         bool caret_vis = con_state.open && caret_blink;
 
-        if (caret_x_i != last_caret_x_px || con_state.overstrike != last_caret_overstrike ||
+        if (caret_x_i != last_caret_x_px || caret_w_i != last_caret_w_px ||
+            con_state.overstrike != last_caret_overstrike ||
             caret_vis != last_caret_visible) {
             last_caret_x_px = caret_x_i;
+            last_caret_w_px = caret_w_i;
             last_caret_overstrike = con_state.overstrike;
             last_caret_visible = caret_vis;
             if (el_con_edit_caret) {
@@ -1615,6 +1709,13 @@ struct RetainedConsoleOsk::Impl {
                 char lbuf[24];
                 std::snprintf(lbuf, sizeof(lbuf), "%dpx", caret_x_i);
                 el_con_edit_caret->SetProperty("left", lbuf);
+                if (caret_w_i > 0) {
+                    char wbuf[24];
+                    std::snprintf(wbuf, sizeof(wbuf), "%dpx", caret_w_i);
+                    el_con_edit_caret->SetProperty("width", wbuf);
+                } else {
+                    el_con_edit_caret->RemoveProperty("width");
+                }
             }
             con_dirty = true;
         }
@@ -2408,6 +2509,11 @@ struct RetainedConsoleOsk::Impl {
     int EditPointToCol(int x)
     {
         if (!el_con_edit_field) return con_state.cursor_pos;
+        const Rml::FontFaceHandle edit_fh = el_con_edit_text ? el_con_edit_text->GetFontFaceHandle() : 0;
+        if (edit_carets.size() != cached_edit_text.size() + 1 ||
+            (edit_fh != 0 && edit_carets_font_handle != edit_fh)) {
+            MeasureCarets(el_con_edit_text, cached_edit_text, edit_carets);
+        }
         Rml::Vector2f off = el_con_edit_field->GetAbsoluteOffset(Rml::BoxArea::Content);
         float adv = CharAdvancePx(el_con_edit_text);
         float origin_px = ConCaretOffset(edit_carets.data(), static_cast<int>(edit_carets.size()), edit_scroll_col, adv);
@@ -2559,6 +2665,14 @@ void RetainedConsoleOsk::Shutdown()
     impl_->last_newest_seq = 0;
     impl_->cached_log_char_adv = 0.0f;
     impl_->cached_edit_char_adv = 0.0f;
+    impl_->cached_log_font_handle = 0;
+    impl_->cached_edit_font_handle = 0;
+    impl_->edit_carets_font_handle = 0;
+    impl_->edit_carets.clear();
+    impl_->last_caret_x_px = -9999;
+    impl_->last_caret_w_px = -1;
+    impl_->last_edit_sel_x = -1;
+    impl_->last_edit_sel_w = -1;
 }
 
 void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
@@ -2575,6 +2689,12 @@ void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
     if (impl_->con_ctx) {
         impl_->con_ctx->SetDimensions(Rml::Vector2i(w, h));
         impl_->con_ctx->SetDensityIndependentPixelRatio(d);
+        if (impl_->con_doc) {
+            /* Recompute DP-scaled font face handles & box metrics now so the
+             * next PublishConsoleDom measures carets and wrapping against the
+             * new resolution instead of the stale pre-resize font handle. */
+            impl_->con_ctx->Update();
+        }
     }
     if (impl_->osk_ctx) {
         impl_->osk_ctx->SetDimensions(Rml::Vector2i(w, h));
@@ -2585,7 +2705,14 @@ void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
     impl_->last_comp_card_x_dp = -9999;
     impl_->cached_log_char_adv = 0.0f;
     impl_->cached_edit_char_adv = 0.0f;
+    impl_->cached_log_font_handle = 0;
+    impl_->cached_edit_font_handle = 0;
+    impl_->edit_carets_font_handle = 0;
     impl_->edit_carets.clear();
+    impl_->last_caret_x_px = -9999;
+    impl_->last_caret_w_px = -1;
+    impl_->last_edit_sel_x = -1;
+    impl_->last_edit_sel_w = -1;
     impl_->con_dirty = true;
     impl_->osk_dirty = true;
 }
@@ -2599,6 +2726,20 @@ void RetainedConsoleOsk::ReloadTheme()
 {
     if (impl_->con_doc) {
         impl_->con_doc->ReloadStyleSheet();
+        if (impl_->con_ctx) {
+            impl_->con_ctx->Update();
+        }
+        impl_->last_wrap_cols = -1;
+        impl_->cached_log_char_adv = 0.0f;
+        impl_->cached_edit_char_adv = 0.0f;
+        impl_->cached_log_font_handle = 0;
+        impl_->cached_edit_font_handle = 0;
+        impl_->edit_carets_font_handle = 0;
+        impl_->edit_carets.clear();
+        impl_->last_caret_x_px = -9999;
+        impl_->last_caret_w_px = -1;
+        impl_->last_edit_sel_x = -1;
+        impl_->last_edit_sel_w = -1;
         impl_->con_dirty = true;
     }
     if (impl_->osk_doc) {
