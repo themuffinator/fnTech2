@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
+#include "renderer/menu_blur.h"
 #include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
 #include "shared/kingpin_game.h"
@@ -35,6 +36,7 @@ static cvar_t   *r_pixel_aspect;
 static cvar_t   *r_borderless_scale;
 static cvar_t   *scr_showpause;
 static cvar_t   *scr_showloading;
+static cvar_t   *cl_menuBlur;
 #if USE_DEBUG
 static cvar_t   *scr_showstats;
 static cvar_t   *scr_showpmove;
@@ -2023,6 +2025,7 @@ void SCR_Init(void)
     r_borderless_scale->changed = scr_borderless_scale_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_showloading = Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
+    cl_menuBlur = Cvar_Get("cl_menuBlur", "1", CVAR_ARCHIVE);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
     scr_font = Cvar_Get("scr_font",
                         Com_GameIsHeretic2() ? "misc/conchars" :
@@ -3478,6 +3481,57 @@ static void SCR_DrawActive(void)
 
 //=======================================================
 
+static bool SCR_MenuBlurSceneActive(void)
+{
+    if (Com_GameIsUfoAI()) {
+        return false;
+    }
+    if (Com_GameUsesQ1Runtime()) {
+        return Q1_CL_IsActive();
+    }
+    return cls.state == ca_active;
+}
+
+static float SCR_UpdateMenuBlurStrength(void)
+{
+    static float    blur_strength = 0.0f;
+    static unsigned blur_last_ms  = 0;
+    static bool     blur_has_time = false;
+    static cvar_t   *reduced_motion_var = NULL;
+
+    if (!SCR_MenuBlurSceneActive() || !UI_Modern_Enabled() ||
+        !UI_Modern_IsTransparent()) {
+        blur_strength = 0.0f;
+        blur_last_ms = cls.realtime;
+        blur_has_time = true;
+        return 0.0f;
+    }
+
+    const bool menu_active = UI_Modern_IsActive() &&
+        ((Key_GetDest() & KEY_MENU) != 0);
+    float target = 0.0f;
+    if (menu_active && cl_menuBlur) {
+        float v = cl_menuBlur->value;
+        if (v == v && v > 0.0f) {
+            target = v > 1.0f ? 1.0f : v;
+        }
+    }
+
+    unsigned dt_ms = 0;
+    if (blur_has_time && cls.realtime >= blur_last_ms) {
+        dt_ms = cls.realtime - blur_last_ms;
+    }
+    blur_last_ms = cls.realtime;
+    blur_has_time = true;
+
+    if (!reduced_motion_var) {
+        reduced_motion_var = Cvar_FindVar("ui_reduced_motion");
+    }
+    const bool instant = reduced_motion_var && reduced_motion_var->integer != 0;
+    blur_strength = R_MenuBlur_StepRamp(blur_strength, target, dt_ms, instant);
+    return blur_strength;
+}
+
 /*
 ==================
 SCR_UpdateScreen
@@ -3522,6 +3576,14 @@ void SCR_UpdateScreen(void)
 
     // do 3D refresh drawing
     SCR_DrawActive();
+
+    // apply soft focus behind retained in-game menus
+    {
+        float menu_blur_strength = SCR_UpdateMenuBlurStrength();
+        if (menu_blur_strength > 0.0f) {
+            R_DrawMenuBlur(menu_blur_strength);
+        }
+    }
 
     // draw main menu
     UI_Draw(cls.realtime);

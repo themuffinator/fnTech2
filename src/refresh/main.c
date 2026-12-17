@@ -37,6 +37,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/load_profiler.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
+#include "renderer/menu_blur.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/portals.h"
 #include "renderer/render_scale.h"
@@ -2527,6 +2528,106 @@ static void GL_SetCrtUniforms(int width, int height,
   gls.u_block.crt_display[3] = (float)(gl_display_signal_frame & 3u);
 
   gls.u_block_dirty = true;
+}
+
+static void GL_R_DrawMenuBlur(float strength) {
+  static const char *last_decline = NULL;
+  r_menu_blur_plan_t plan;
+
+  if (r_config.width <= 0 || r_config.height <= 0 ||
+      !R_MenuBlur_Plan(strength, (uint32_t)r_config.width,
+                       (uint32_t)r_config.height, &plan)) {
+    return;
+  }
+
+  if (!gl_static.use_shaders || !qglBindFramebuffer || !qglBlitFramebuffer) {
+    const char *reason = "framebuffer shader path unavailable";
+    if (last_decline != reason) {
+      Com_DPrintf("OpenGL menu soft focus declined: %s\n", reason);
+      last_decline = reason;
+    }
+    return;
+  }
+
+  GL_Flush2D();
+
+  if (!GL_EnsureMenuBlurFramebuffers((int)plan.half_width, (int)plan.half_height,
+                                     (int)plan.level_width, (int)plan.level_height)) {
+    const char *reason = "pyramid framebuffers unavailable";
+    if (last_decline != reason) {
+      Com_DPrintf("OpenGL menu soft focus declined: %s\n", reason);
+      last_decline = reason;
+    }
+    return;
+  }
+  last_decline = NULL;
+
+  const int phys_h = R_PhysicalHeight();
+  const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+  const int half_w = (int)plan.half_width;
+  const int half_h = (int)plan.half_height;
+  const int level_w = (int)plan.level_width;
+  const int level_h = (int)plan.level_height;
+
+  GL_Setup2D();
+  qglDisable(GL_SCISSOR_TEST);
+  draw.scissor = false;
+
+  /* Exact 2:1 halving: default framebuffer active rect -> half-res pyramid level. */
+  qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_MENU_BLUR_HALF);
+  qglBlitFramebuffer(r_config.crop_x, gl_crop_y,
+                     r_config.crop_x + r_config.width,
+                     gl_crop_y + r_config.height,
+                     0, 0, half_w, half_h,
+                     GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
+  /* Second exact 2:1 halving: half-res -> 1/4-res blur level. */
+  qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_MENU_BLUR_HALF);
+  qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_MENU_BLUR_0);
+  qglBlitFramebuffer(0, 0, half_w, half_h,
+                     0, 0, level_w, level_h,
+                     GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
+  /* Four separable H+V passes at 1/4 resolution with linearly growing sigmas. */
+  qglViewport(0, 0, level_w, level_h);
+  GL_Ortho(0, level_w, level_h, 0, -1, 1);
+
+  for (uint32_t i = 0; i < plan.pass_count; i++) {
+    const float spacing = R_MenuBlur_TapSpacing(
+        plan.pass_sigma[i], R_MENU_BLUR_KERNEL_VARIANCE_LINEAR3);
+    const float tap = spacing * R_MENU_BLUR_LINEAR3_TAP;
+
+    gls.u_block.postfx_bloom_pass[0] = tap / (float)level_w;
+    gls.u_block.postfx_bloom_pass[1] = 0.0f;
+    gls.u_block.postfx_bloom_pass[2] = 1.0f;
+    gls.u_block.postfx_bloom_pass[3] = 0.0f;
+    gls.u_block_dirty = true;
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_MENU_BLUR_0);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_MENU_BLUR_1);
+    GL_PostProcess(GLS_MENU_BLUR, 0, 0, level_w, level_h);
+
+    gls.u_block.postfx_bloom_pass[0] = 0.0f;
+    gls.u_block.postfx_bloom_pass[1] = tap / (float)level_h;
+    gls.u_block.postfx_bloom_pass[2] = 1.0f;
+    gls.u_block.postfx_bloom_pass[3] = 0.0f;
+    gls.u_block_dirty = true;
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_MENU_BLUR_1);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_MENU_BLUR_0);
+    GL_PostProcess(GLS_MENU_BLUR, 0, 0, level_w, level_h);
+  }
+
+  /* Restore default framebuffer 2D viewport/crop and composite soft-focus copy. */
+  qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  GL_Setup2D();
+  gls.u_block.postfx_bloom_pass[0] = 0.0f;
+  gls.u_block.postfx_bloom_pass[1] = 0.0f;
+  gls.u_block.postfx_bloom_pass[2] = plan.alpha;
+  gls.u_block.postfx_bloom_pass[3] = 0.0f;
+  gls.u_block_dirty = true;
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_MENU_BLUR_0);
+  GL_PostProcess(GLS_MENU_BLUR | GLS_BLEND_BLEND, 0, 0,
+                 r_config.width, r_config.height);
 }
 
 static void GL_DrawCrtEndFrame(void) {
@@ -5705,6 +5806,7 @@ static const refexport_t gl_ref_export = {
   .UI_PushLayer             = GL_R_UI_PushLayer,
   .UI_CompositeLayer        = GL_R_UI_CompositeLayer,
   .UI_PopLayer              = GL_R_UI_PopLayer,
+  .DrawMenuBlur             = GL_R_DrawMenuBlur,
   .Mesh3D_BeginView         = GL_R_Mesh3D_BeginView,
   .Mesh3D_Compile           = GL_R_Mesh3D_Compile,
   .Mesh3D_DrawCompiled      = GL_R_Mesh3D_DrawCompiled,

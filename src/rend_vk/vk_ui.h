@@ -32,8 +32,13 @@ void VK_UI_PrefetchImages(const char *const *paths,
                           const imageflags_t *flags_arr,
                           int count);
 void VK_UI_RecordUploads(VkCommandBuffer cmd);
+uint32_t VK_UI_GetDrawCount(void);
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_UI_RecordRange(VkCommandBuffer cmd, const VkExtent2D *extent,
+                       uint32_t first_draw, uint32_t end_draw);
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent);
+void VK_UI_RecordSceneRange(VkCommandBuffer cmd, const VkExtent2D *extent,
+                            uint32_t first_draw, uint32_t end_draw);
 
 float VK_UI_ClampScale(cvar_t *var);
 float VK_UI_GetDisplayGamma(void);

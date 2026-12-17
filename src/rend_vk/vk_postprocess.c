@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_bloom_spv.h"
 #include "vk_crt_spv.h"
 #include "vk_dof_spv.h"
+#include "vk_menu_blur_spv.h"
 #include "vk_debug.h"
 #include "vk_entity.h"
 #include "vk_postprocess_spv.h"
@@ -31,6 +32,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
 #include "renderer/liquids.h"
+#include "renderer/menu_blur.h"
 #include "renderer/render_scale.h"
 #include "renderer/retro_params.h"
 #include "renderer/ssr.h"
@@ -115,12 +117,24 @@ typedef struct {
 } vk_postprocess_bloom_chain_t;
 
 typedef struct {
+    // xy = viewport origin (px), zw = viewport size (px).
+    float rect[4];
+    // xy = UV tap step, z = alpha, w = reserved.
+    float params[4];
+} vk_postprocess_menu_blur_push_t;
+
+typedef struct {
     vk_postprocess_bloom_chain_t bloom_chain;
     vk_postprocess_bloom_image_t bloom_scratch;
     vk_postprocess_bloom_image_t dof_coc;
     vk_postprocess_bloom_image_t dof_ping;
     vk_postprocess_bloom_image_t dof_pong;
     vk_postprocess_bloom_image_t dof_scene;
+    vk_postprocess_bloom_image_t menu_blur_src;
+    vk_postprocess_bloom_image_t menu_blur_half;
+    vk_postprocess_bloom_image_t menu_blur_ping;
+    vk_postprocess_bloom_image_t menu_blur_pong;
+    bool menu_blur_src_initialized;
     VkDescriptorSet final_scene_descriptor_set;
     VkDescriptorSet bloom_scene_descriptor_set;
     VkDescriptorSet bloom_level_descriptor_sets[R_BLOOM_MAX_LEVELS];
@@ -132,6 +146,10 @@ typedef struct {
     VkDescriptorSet dof_composite_descriptor_set;
     VkDescriptorSet auto_exposure_scene_descriptor_set;
     VkDescriptorSet auto_exposure_descriptor_sets[2];
+    VkDescriptorSet menu_blur_src_descriptor_set;
+    VkDescriptorSet menu_blur_half_descriptor_set;
+    VkDescriptorSet menu_blur_ping_descriptor_set;
+    VkDescriptorSet menu_blur_pong_descriptor_set;
     bool descriptor_lut_active;
     bool descriptor_retro_palette_lut_active;
     bool descriptor_bloom_active;
@@ -219,6 +237,7 @@ typedef struct {
     bool swapchain_ready;
     VkPipelineLayout pipeline_layout;
     VkPipelineLayout crt_pipeline_layout;
+    VkPipelineLayout menu_blur_pipeline_layout;
     VkPipeline final_pipeline;
     // Dedicated native pipelines for each progressive dual-filter bloom stage
     // and the optional symmetric separable Gaussian fallback/refinement pass.
@@ -231,16 +250,20 @@ typedef struct {
     VkPipeline dof_half_pipeline;
     VkPipeline dof_pipeline;
     VkPipeline crt_pipeline;
+    VkPipeline menu_blur_pipeline;
+    VkPipeline menu_blur_composite_pipeline;
     VkPipeline auto_exposure_pipeline;
     bool auto_exposure_pipe_attempted;
     bool bloom_pipes_attempted;
     bool dof_pipes_attempted;
     bool crt_pipe_attempted;
+    bool menu_blur_pipes_attempted;
     VkRenderPass working_render_pass;
     VkRenderPass bloom_render_pass;
     VkRenderPass bloom_upsample_render_pass;
     VkRenderPass dof_coc_render_pass;
     VkRenderPass dof_half_render_pass;
+    VkRenderPass menu_blur_render_pass;
     VkFormat bloom_format;
     VkFormat dof_coc_format;
     VkFormat dof_half_format;
@@ -346,6 +369,22 @@ typedef struct {
     bool bloom_authored_emission;
     bool dof_requested;
     bool dof_active;
+    bool menu_blur_requested;
+    bool menu_blur_active;
+    float menu_blur_strength;
+    uint32_t menu_blur_split;
+    r_menu_blur_plan_t menu_blur_plan;
+    uint32_t menu_blur_src_w;
+    uint32_t menu_blur_src_h;
+    uint32_t menu_blur_half_w;
+    uint32_t menu_blur_half_h;
+    uint32_t menu_blur_level_w;
+    uint32_t menu_blur_level_h;
+    bool menu_blur_resources_dirty;
+    bool menu_blur_alloc_failed;
+    uint32_t menu_blur_failed_w;
+    uint32_t menu_blur_failed_h;
+    const char *menu_blur_last_decline;
     bool ssao_requested;
     bool ssao_active;
     bool contact_requested;
@@ -1002,6 +1041,10 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_scene_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
+    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_src_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_half_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_ping_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_pong_descriptor_set);
     frame->descriptor_lut_active = false;
     frame->descriptor_retro_palette_lut_active = false;
     frame->descriptor_bloom_active = false;
@@ -2103,6 +2146,86 @@ static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
     return true;
 }
 
+static void VK_PostProcess_DestroyMenuBlurDescriptors(void)
+{
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_postprocess_frame_resources_t *frame =
+            &vk_postprocess.frame_resources[i];
+        VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_src_descriptor_set);
+        VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_half_descriptor_set);
+        VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_ping_descriptor_set);
+        VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_pong_descriptor_set);
+    }
+}
+
+static void VK_PostProcess_DestroyMenuBlurImages(void)
+{
+    VK_PostProcess_DestroyMenuBlurDescriptors();
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_postprocess_frame_resources_t *frame =
+            &vk_postprocess.frame_resources[i];
+        VK_PostProcess_DestroyBloomImage(&frame->menu_blur_src);
+        VK_PostProcess_DestroyBloomImage(&frame->menu_blur_half);
+        VK_PostProcess_DestroyBloomImage(&frame->menu_blur_ping);
+        VK_PostProcess_DestroyBloomImage(&frame->menu_blur_pong);
+        frame->menu_blur_src_initialized = false;
+    }
+    vk_postprocess.menu_blur_src_w = 0;
+    vk_postprocess.menu_blur_src_h = 0;
+    vk_postprocess.menu_blur_half_w = 0;
+    vk_postprocess.menu_blur_half_h = 0;
+    vk_postprocess.menu_blur_level_w = 0;
+    vk_postprocess.menu_blur_level_h = 0;
+}
+
+static bool VK_PostProcess_CreateMenuBlurImages(uint32_t src_w, uint32_t src_h,
+                                              uint32_t half_w, uint32_t half_h,
+                                              uint32_t level_w, uint32_t level_h)
+{
+    vk_context_t *ctx = vk_postprocess.ctx;
+    if (!ctx || !ctx->device || !ctx->frame_count ||
+        !vk_postprocess.menu_blur_render_pass ||
+        ctx->swapchain.format == VK_FORMAT_UNDEFINED ||
+        !src_w || !src_h || !half_w || !half_h || !level_w || !level_h) {
+        return false;
+    }
+
+    const VkFormat fmt = ctx->swapchain.format;
+    if (!VK_PostProcess_FormatSupportsRenderAndSample(ctx->physical_device, fmt)) {
+        return false;
+    }
+
+    VK_PostProcess_DestroyMenuBlurImages();
+    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
+        vk_postprocess_frame_resources_t *frame =
+            &vk_postprocess.frame_resources[i];
+        if (!VK_PostProcess_CreateTargetImage(
+                src_w, src_h, 1, fmt, vk_postprocess.menu_blur_render_pass,
+                &frame->menu_blur_src) ||
+            !VK_PostProcess_CreateTargetImage(
+                half_w, half_h, 1, fmt, vk_postprocess.menu_blur_render_pass,
+                &frame->menu_blur_half) ||
+            !VK_PostProcess_CreateTargetImage(
+                level_w, level_h, 1, fmt, vk_postprocess.menu_blur_render_pass,
+                &frame->menu_blur_ping) ||
+            !VK_PostProcess_CreateTargetImage(
+                level_w, level_h, 1, fmt, vk_postprocess.menu_blur_render_pass,
+                &frame->menu_blur_pong)) {
+            VK_PostProcess_DestroyMenuBlurImages();
+            return false;
+        }
+        frame->menu_blur_src_initialized = false;
+    }
+
+    vk_postprocess.menu_blur_src_w = src_w;
+    vk_postprocess.menu_blur_src_h = src_h;
+    vk_postprocess.menu_blur_half_w = half_w;
+    vk_postprocess.menu_blur_half_h = half_h;
+    vk_postprocess.menu_blur_level_w = level_w;
+    vk_postprocess.menu_blur_level_h = level_h;
+    return true;
+}
+
 static bool VK_PostProcess_CreateColorRenderPass(vk_context_t *ctx,
                                                  VkFormat format,
                                                  VkAttachmentLoadOp load_op,
@@ -2419,6 +2542,28 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
         VK_PostProcess_DestroyBlurKernelResources();
         return false;
     }
+    VkPushConstantRange menu_blur_push_range = {
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        .offset = 0,
+        .size = sizeof(vk_postprocess_menu_blur_push_t),
+    };
+    VkPipelineLayoutCreateInfo menu_blur_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &scene_set_layout,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &menu_blur_push_range,
+    };
+    if (!VK_PostProcess_Check(vkCreatePipelineLayout(ctx->device, &menu_blur_layout_info, NULL,
+                                                     &vk_postprocess.menu_blur_pipeline_layout),
+                              "vkCreatePipelineLayout(menu blur)")) {
+        vkDestroyPipelineLayout(ctx->device, vk_postprocess.crt_pipeline_layout, NULL);
+        vk_postprocess.crt_pipeline_layout = VK_NULL_HANDLE;
+        vkDestroyPipelineLayout(ctx->device, vk_postprocess.pipeline_layout, NULL);
+        vk_postprocess.pipeline_layout = VK_NULL_HANDLE;
+        VK_PostProcess_DestroyBlurKernelResources();
+        return false;
+    }
     vk_postprocess.initialized = true;
     return true;
 }
@@ -2480,6 +2625,16 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
                           vk_postprocess.crt_pipeline, NULL);
         vk_postprocess.crt_pipeline = VK_NULL_HANDLE;
     }
+    if (vk_postprocess.menu_blur_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.menu_blur_pipeline, NULL);
+        vk_postprocess.menu_blur_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_postprocess.menu_blur_composite_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.menu_blur_composite_pipeline, NULL);
+        vk_postprocess.menu_blur_composite_pipeline = VK_NULL_HANDLE;
+    }
     if (vk_postprocess.auto_exposure_pipeline) {
         vkDestroyPipeline(vk_postprocess.ctx->device,
                           vk_postprocess.auto_exposure_pipeline, NULL);
@@ -2489,11 +2644,18 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
     vk_postprocess.bloom_pipes_attempted = false;
     vk_postprocess.dof_pipes_attempted = false;
     vk_postprocess.crt_pipe_attempted = false;
+    vk_postprocess.menu_blur_pipes_attempted = false;
     VK_PostProcess_DestroyAllExternalDescriptors();
     VK_PostProcess_DestroyAutoExposureImages();
     VK_PostProcess_DestroyTemporalHistImage();
     VK_PostProcess_DestroyBloomImages();
     VK_PostProcess_DestroyDofImages();
+    VK_PostProcess_DestroyMenuBlurImages();
+    if (vk_postprocess.menu_blur_render_pass) {
+        vkDestroyRenderPass(vk_postprocess.ctx->device,
+                            vk_postprocess.menu_blur_render_pass, NULL);
+        vk_postprocess.menu_blur_render_pass = VK_NULL_HANDLE;
+    }
     if (vk_postprocess.dof_coc_render_pass) {
         vkDestroyRenderPass(vk_postprocess.ctx->device,
                             vk_postprocess.dof_coc_render_pass, NULL);
@@ -2536,6 +2698,9 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
     vk_postprocess.show_bloom_active = false;
     vk_postprocess.dof_resources_dirty = true;
     vk_postprocess.dof_active = false;
+    vk_postprocess.menu_blur_resources_dirty = true;
+    vk_postprocess.menu_blur_alloc_failed = false;
+    vk_postprocess.menu_blur_active = false;
     vk_postprocess.swapchain_ready = false;
 }
 
@@ -2814,6 +2979,45 @@ static void VK_PostProcess_EnsureCrtPipeline(void)
         "vkCreateGraphicsPipelines(CRT)");
 }
 
+static void VK_PostProcess_EnsureMenuBlurPipelines(void)
+{
+    if (vk_postprocess.menu_blur_pipes_attempted ||
+        !vk_postprocess.swapchain_ready || !vk_postprocess.ctx) {
+        return;
+    }
+    vk_postprocess.menu_blur_pipes_attempted = true;
+    vk_context_t *ctx = vk_postprocess.ctx;
+    if (!vk_postprocess.menu_blur_render_pass ||
+        !ctx->presentation_overlay_render_pass ||
+        !vk_postprocess.menu_blur_pipeline_layout) {
+        return;
+    }
+    bool ok =
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_menu_blur_frag_spv, vk_menu_blur_frag_spv_size,
+            vk_postprocess.menu_blur_pipeline_layout,
+            vk_postprocess.menu_blur_render_pass, false,
+            &vk_postprocess.menu_blur_pipeline,
+            "vkCreateGraphicsPipelines(menu blur)") &&
+        VK_PostProcess_CreateFullscreenPipeline(
+            ctx, vk_menu_blur_frag_spv, vk_menu_blur_frag_spv_size,
+            vk_postprocess.menu_blur_pipeline_layout,
+            ctx->presentation_overlay_render_pass, true,
+            &vk_postprocess.menu_blur_composite_pipeline,
+            "vkCreateGraphicsPipelines(menu blur composite)");
+    if (!ok) {
+        if (vk_postprocess.menu_blur_pipeline) {
+            vkDestroyPipeline(ctx->device, vk_postprocess.menu_blur_pipeline, NULL);
+            vk_postprocess.menu_blur_pipeline = VK_NULL_HANDLE;
+        }
+        if (vk_postprocess.menu_blur_composite_pipeline) {
+            vkDestroyPipeline(ctx->device,
+                              vk_postprocess.menu_blur_composite_pipeline, NULL);
+            vk_postprocess.menu_blur_composite_pipeline = VK_NULL_HANDLE;
+        }
+    }
+}
+
 bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
 {
     if (!vk_postprocess.initialized || !ctx ||
@@ -2855,6 +3059,15 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             "vkCreateRenderPass(DOF half)")) {
         VK_PostProcess_DestroySwapchainResources(ctx);
         return false;
+    }
+    if (ctx->swapchain.format != VK_FORMAT_UNDEFINED &&
+        VK_PostProcess_FormatSupportsRenderAndSample(ctx->physical_device,
+                                                     ctx->swapchain.format)) {
+        (void)VK_PostProcess_CreateColorRenderPass(
+            ctx, ctx->swapchain.format,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.menu_blur_render_pass,
+            "vkCreateRenderPass(menu blur)");
     }
 
     /* Compile only final_pipeline eagerly at swapchain setup; auto-exposure,
@@ -2915,6 +3128,9 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
         VK_UI_UnregisterImage(vk_postprocess.r18_lut_image);
         vk_postprocess.r18_lut_image = 0;
         vk_postprocess.r18_lut_gen = 0;
+    }
+    if (ctx && ctx->device && vk_postprocess.menu_blur_pipeline_layout) {
+        vkDestroyPipelineLayout(ctx->device, vk_postprocess.menu_blur_pipeline_layout, NULL);
     }
     if (ctx && ctx->device && vk_postprocess.crt_pipeline_layout) {
         vkDestroyPipelineLayout(ctx->device, vk_postprocess.crt_pipeline_layout, NULL);
@@ -3779,11 +3995,168 @@ static void VK_PostProcess_CalcTemporalHistSpec(uint32_t *out_w,
     }
 }
 
+static void VK_PostProcess_GetActiveCropRect(const VkExtent2D *extent,
+                                             uint32_t *out_x, uint32_t *out_y,
+                                             uint32_t *out_w, uint32_t *out_h)
+{
+    const uint32_t cx = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_x, (int)extent->width)) : 0u;
+    const uint32_t cy = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_y, (int)extent->height)) : 0u;
+    const uint32_t cw = (R_CropActive() && r_config.width > 0)
+        ? min((uint32_t)r_config.width, extent->width - cx) : extent->width;
+    const uint32_t ch = (R_CropActive() && r_config.height > 0)
+        ? min((uint32_t)r_config.height, extent->height - cy) : extent->height;
+    if (out_x) *out_x = cx;
+    if (out_y) *out_y = cy;
+    if (out_w) *out_w = cw;
+    if (out_h) *out_h = ch;
+}
+
+static void VK_PostProcess_MenuBlurDeclineOnce(const char *reason)
+{
+    if (reason && vk_postprocess.menu_blur_last_decline != reason) {
+        Com_DPrintf("Vulkan menu soft focus declined: %s\n", reason);
+        vk_postprocess.menu_blur_last_decline = reason;
+    }
+}
+
+static bool VK_PostProcess_MenuBlurResourcesNeedUpdate(void)
+{
+    if (!vk_postprocess.menu_blur_requested || !vk_postprocess.ctx ||
+        !vk_postprocess.ctx->presentation_scene_copy_supported ||
+        !vk_postprocess.menu_blur_render_pass) {
+        return false;
+    }
+    uint32_t cw = 0, ch = 0;
+    VK_PostProcess_GetActiveCropRect(&vk_postprocess.ctx->swapchain.extent,
+                                     NULL, NULL, &cw, &ch);
+    r_menu_blur_plan_t plan;
+    if (!R_MenuBlur_Plan(vk_postprocess.menu_blur_strength, cw, ch, &plan)) {
+        return false;
+    }
+    const bool latched = vk_postprocess.menu_blur_alloc_failed &&
+        !vk_postprocess.menu_blur_resources_dirty &&
+        vk_postprocess.menu_blur_failed_w == cw &&
+        vk_postprocess.menu_blur_failed_h == ch;
+    if (latched) {
+        return false;
+    }
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    return !frame || vk_postprocess.menu_blur_resources_dirty ||
+        !frame->menu_blur_src.image || !frame->menu_blur_half.image ||
+        !frame->menu_blur_ping.image || !frame->menu_blur_pong.image ||
+        vk_postprocess.menu_blur_src_w != cw ||
+        vk_postprocess.menu_blur_src_h != ch ||
+        vk_postprocess.menu_blur_half_w != plan.half_width ||
+        vk_postprocess.menu_blur_half_h != plan.half_height ||
+        vk_postprocess.menu_blur_level_w != plan.level_width ||
+        vk_postprocess.menu_blur_level_h != plan.level_height;
+}
+
+static void VK_PostProcess_PrepareMenuBlur(void)
+{
+    vk_postprocess.menu_blur_active = false;
+    memset(&vk_postprocess.menu_blur_plan, 0, sizeof(vk_postprocess.menu_blur_plan));
+    if (!vk_postprocess.menu_blur_requested || !vk_postprocess.ctx) {
+        return;
+    }
+    if (!vk_postprocess.ctx->presentation_scene_copy_supported) {
+        VK_PostProcess_MenuBlurDeclineOnce("swapchain transfer/linear-sample unsupported");
+        return;
+    }
+    if (!vk_postprocess.menu_blur_render_pass) {
+        VK_PostProcess_MenuBlurDeclineOnce("pyramid render pass unavailable");
+        return;
+    }
+    uint32_t cw = 0, ch = 0;
+    VK_PostProcess_GetActiveCropRect(&vk_postprocess.ctx->swapchain.extent,
+                                     NULL, NULL, &cw, &ch);
+    r_menu_blur_plan_t plan;
+    if (!R_MenuBlur_Plan(vk_postprocess.menu_blur_strength, cw, ch, &plan)) {
+        return;
+    }
+
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (!frame) {
+        return;
+    }
+
+    if (VK_PostProcess_MenuBlurResourcesNeedUpdate()) {
+        if (VK_PostProcess_CreateMenuBlurImages(cw, ch,
+                                                plan.half_width, plan.half_height,
+                                                plan.level_width, plan.level_height)) {
+            vk_postprocess.menu_blur_alloc_failed = false;
+        } else {
+            vk_postprocess.menu_blur_alloc_failed = true;
+            vk_postprocess.menu_blur_failed_w = cw;
+            vk_postprocess.menu_blur_failed_h = ch;
+        }
+        vk_postprocess.menu_blur_resources_dirty = false;
+    }
+
+    if (!frame->menu_blur_src.view || !frame->menu_blur_half.view ||
+        !frame->menu_blur_ping.view || !frame->menu_blur_pong.view ||
+        vk_postprocess.menu_blur_src_w != cw ||
+        vk_postprocess.menu_blur_src_h != ch) {
+        VK_PostProcess_MenuBlurDeclineOnce("pyramid targets unavailable");
+        return;
+    }
+
+    VK_PostProcess_EnsureMenuBlurPipelines();
+    if (!vk_postprocess.menu_blur_pipeline ||
+        !vk_postprocess.menu_blur_composite_pipeline) {
+        VK_PostProcess_MenuBlurDeclineOnce("pipelines unavailable");
+        return;
+    }
+
+    if (!frame->menu_blur_src_descriptor_set) {
+        frame->menu_blur_src_descriptor_set =
+            VK_UI_CreateExternalImageDescriptor(
+                frame->menu_blur_src.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (!frame->menu_blur_half_descriptor_set) {
+        frame->menu_blur_half_descriptor_set =
+            VK_UI_CreateExternalImageDescriptor(
+                frame->menu_blur_half.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (!frame->menu_blur_ping_descriptor_set) {
+        frame->menu_blur_ping_descriptor_set =
+            VK_UI_CreateExternalImageDescriptor(
+                frame->menu_blur_ping.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (!frame->menu_blur_pong_descriptor_set) {
+        frame->menu_blur_pong_descriptor_set =
+            VK_UI_CreateExternalImageDescriptor(
+                frame->menu_blur_pong.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (!frame->menu_blur_src_descriptor_set ||
+        !frame->menu_blur_half_descriptor_set ||
+        !frame->menu_blur_ping_descriptor_set ||
+        !frame->menu_blur_pong_descriptor_set) {
+        VK_PostProcess_MenuBlurDeclineOnce("descriptors unavailable");
+        return;
+    }
+
+    vk_postprocess.menu_blur_last_decline = NULL;
+    vk_postprocess.menu_blur_plan = plan;
+    vk_postprocess.menu_blur_active = true;
+}
+
 bool VK_PostProcess_NeedsSafeResourceUpdate(void)
 {
-    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
-        !VK_PostProcess_CurrentSceneView()) {
+    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready) {
         return false;
+    }
+    const bool menu_blur_needs_update = VK_PostProcess_MenuBlurResourcesNeedUpdate();
+    if (!VK_PostProcess_CurrentSceneView()) {
+        return menu_blur_needs_update;
     }
 
     bool bloom_resources_need_rebuild = false;
@@ -3851,13 +4224,16 @@ bool VK_PostProcess_NeedsSafeResourceUpdate(void)
             vk_postprocess.temporal_hist_format != th_fmt))
         : (vk_postprocess.temporal_hist.image != VK_NULL_HANDLE);
     return bloom_resources_need_rebuild || dof_resources_need_rebuild ||
-           temporal_hist_needs_update;
+           temporal_hist_needs_update || menu_blur_needs_update;
 }
 
 void VK_PostProcess_PrepareFrame(void)
 {
-    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
-        !VK_PostProcess_CurrentSceneView()) {
+    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready) {
+        return;
+    }
+    VK_PostProcess_PrepareMenuBlur();
+    if (!VK_PostProcess_CurrentSceneView()) {
         return;
     }
 
@@ -5117,6 +5493,280 @@ void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
                             vk_postprocess.crt_pipeline_layout, 0,
                             q_countof(sets), sets, 0, NULL);
     vkCmdPushConstants(cmd, vk_postprocess.crt_pipeline_layout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
+}
+
+void VK_PostProcess_ResetMenuBlur(void)
+{
+    vk_postprocess.menu_blur_requested = false;
+    vk_postprocess.menu_blur_active = false;
+    vk_postprocess.menu_blur_strength = 0.0f;
+    vk_postprocess.menu_blur_split = 0u;
+    memset(&vk_postprocess.menu_blur_plan, 0, sizeof(vk_postprocess.menu_blur_plan));
+}
+
+void VK_PostProcess_SetMenuBlur(float strength, uint32_t ui_split_index)
+{
+    if (!vk_postprocess.initialized || !(strength > R_MENU_BLUR_MIN_ALPHA)) {
+        return;
+    }
+    vk_postprocess.menu_blur_requested = true;
+    vk_postprocess.menu_blur_strength = strength > 1.0f ? 1.0f : strength;
+    vk_postprocess.menu_blur_split = ui_split_index;
+}
+
+bool VK_PostProcess_UsesMenuBlur(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
+        vk_postprocess.menu_blur_active && vk_postprocess.menu_blur_plan.enabled &&
+        vk_postprocess.menu_blur_pipeline &&
+        vk_postprocess.menu_blur_composite_pipeline;
+}
+
+uint32_t VK_PostProcess_GetMenuBlurSplit(void)
+{
+    return vk_postprocess.menu_blur_split;
+}
+
+static void VK_PostProcess_RecordMenuBlurPass(
+    VkCommandBuffer cmd, vk_postprocess_bloom_image_t *target,
+    VkDescriptorSet src_descriptor_set, uint32_t width, uint32_t height,
+    float step_x, float step_y)
+{
+    if (!cmd || !target || !target->image || !target->framebuffer ||
+        !src_descriptor_set || !width || !height) {
+        return;
+    }
+
+    VK_PostProcess_ImageBarrier(
+        cmd, target->image,
+        target->initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                            : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        target->initialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        target->initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+    VkRenderPassBeginInfo render_info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = vk_postprocess.menu_blur_render_pass,
+        .framebuffer = target->framebuffer,
+        .renderArea = {
+            .extent = { width, height },
+        },
+    };
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = 0.0f,
+        .width = (float)width,
+        .height = (float)height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .extent = { width, height },
+    };
+    vk_postprocess_menu_blur_push_t push = {
+        .rect = { 0.0f, 0.0f, (float)width, (float)height },
+        .params = { step_x, step_y, 1.0f, 0.0f },
+    };
+
+    vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      vk_postprocess.menu_blur_pipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_postprocess.menu_blur_pipeline_layout, 0, 1,
+                            &src_descriptor_set, 0, NULL);
+    vkCmdPushConstants(cmd, vk_postprocess.menu_blur_pipeline_layout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
+    vkCmdEndRenderPass(cmd);
+    target->initialized = true;
+}
+
+void VK_PostProcess_RecordMenuBlur(VkCommandBuffer cmd, uint32_t image_index)
+{
+    if (!VK_PostProcess_UsesMenuBlur() || !cmd || !vk_postprocess.ctx ||
+        image_index >= vk_postprocess.ctx->swapchain.image_count) {
+        return;
+    }
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (!frame || !frame->menu_blur_src.image || !frame->menu_blur_half.image ||
+        !frame->menu_blur_ping.image || !frame->menu_blur_pong.image ||
+        !frame->menu_blur_src_descriptor_set ||
+        !frame->menu_blur_half_descriptor_set ||
+        !frame->menu_blur_ping_descriptor_set ||
+        !frame->menu_blur_pong_descriptor_set) {
+        return;
+    }
+
+    uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+    VK_PostProcess_GetActiveCropRect(&vk_postprocess.ctx->swapchain.extent,
+                                     &cx, &cy, &cw, &ch);
+    if (!cw || !ch || cw != vk_postprocess.menu_blur_src_w ||
+        ch != vk_postprocess.menu_blur_src_h) {
+        return;
+    }
+
+    VkImage swap_image = vk_postprocess.ctx->swapchain.images[image_index];
+    VkImageMemoryBarrier pre_barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = swap_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = frame->menu_blur_src_initialized
+                ? VK_ACCESS_SHADER_READ_BIT : 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = frame->menu_blur_src_initialized
+                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                : VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->menu_blur_src.image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        },
+    };
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            (frame->menu_blur_src_initialized
+                 ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                 : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+        0, NULL, 0, NULL, q_countof(pre_barriers), pre_barriers);
+
+    VkImageCopy copy = {
+        .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .srcOffset = { (int32_t)cx, (int32_t)cy, 0 },
+        .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .dstOffset = { 0, 0, 0 },
+        .extent = { cw, ch, 1 },
+    };
+    vkCmdCopyImage(cmd, swap_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   frame->menu_blur_src.image,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+    VkImageMemoryBarrier post_barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = swap_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->menu_blur_src.image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        },
+    };
+    vkCmdPipelineBarrier(
+        cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, NULL, 0, NULL, q_countof(post_barriers), post_barriers);
+    frame->menu_blur_src_initialized = true;
+
+    const r_menu_blur_plan_t *plan = &vk_postprocess.menu_blur_plan;
+
+    // Two exact 2:1 box halvings (full -> 1/2 -> 1/4) via bilinear center taps.
+    VK_PostProcess_RecordMenuBlurPass(
+        cmd, &frame->menu_blur_half, frame->menu_blur_src_descriptor_set,
+        plan->half_width, plan->half_height, 0.0f, 0.0f);
+    VK_PostProcess_RecordMenuBlurPass(
+        cmd, &frame->menu_blur_ping, frame->menu_blur_half_descriptor_set,
+        plan->level_width, plan->level_height, 0.0f, 0.0f);
+
+    // Four separable H+V passes at 1/4 resolution with 1:2:3:4 growing sigmas.
+    for (uint32_t i = 0; i < plan->pass_count; ++i) {
+        const float spacing = R_MenuBlur_TapSpacing(
+            plan->pass_sigma[i], R_MENU_BLUR_KERNEL_VARIANCE_LINEAR3);
+        const float tap = spacing * R_MENU_BLUR_LINEAR3_TAP;
+        VK_PostProcess_RecordMenuBlurPass(
+            cmd, &frame->menu_blur_pong, frame->menu_blur_ping_descriptor_set,
+            plan->level_width, plan->level_height,
+            tap / (float)plan->level_width, 0.0f);
+        VK_PostProcess_RecordMenuBlurPass(
+            cmd, &frame->menu_blur_ping, frame->menu_blur_pong_descriptor_set,
+            plan->level_width, plan->level_height,
+            0.0f, tap / (float)plan->level_height);
+    }
+}
+
+void VK_PostProcess_RecordMenuBlurComposite(VkCommandBuffer cmd,
+                                            const VkExtent2D *extent)
+{
+    if (!VK_PostProcess_UsesMenuBlur() || !cmd || !extent) {
+        return;
+    }
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (!frame || !frame->menu_blur_ping_descriptor_set) {
+        return;
+    }
+
+    uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+    VK_PostProcess_GetActiveCropRect(extent, &cx, &cy, &cw, &ch);
+    if (!cw || !ch) {
+        return;
+    }
+
+    VkViewport viewport = {
+        .x = (float)cx,
+        .y = (float)cy,
+        .width = (float)cw,
+        .height = (float)ch,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .offset = { (int32_t)cx, (int32_t)cy },
+        .extent = { cw, ch },
+    };
+    vk_postprocess_menu_blur_push_t push = {
+        .rect = { (float)cx, (float)cy, (float)cw, (float)ch },
+        .params = { 0.0f, 0.0f, vk_postprocess.menu_blur_plan.alpha, 0.0f },
+    };
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      vk_postprocess.menu_blur_composite_pipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_postprocess.menu_blur_pipeline_layout, 0, 1,
+                            &frame->menu_blur_ping_descriptor_set, 0, NULL);
+    vkCmdPushConstants(cmd, vk_postprocess.menu_blur_pipeline_layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(push), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);

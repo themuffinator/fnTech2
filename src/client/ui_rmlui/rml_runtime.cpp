@@ -302,6 +302,7 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     const bool title_bd = (active_screen == "title" && in_game);
     const bool title_bd_idle = (active_screen == "title" && !in_game);
     const bool player_bd = (active_screen == "player" && cap_player_model_3d);
+    const bool ingame_bd = (in_game && !title_bd && !player_bd);
     const bool tabs_vis = (active_screen == "settings");
     const bool con_vis = (active_screen == "title");
 
@@ -361,6 +362,11 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     if (scrim_target && sh.player_backdrop != player_bd) {
         sh.player_backdrop = player_bd;
         scrim_target->SetClass("player-backdrop", player_bd);
+        changed = true;
+    }
+    if (scrim_target && sh.in_game_backdrop != ingame_bd) {
+        sh.in_game_backdrop = ingame_bd;
+        scrim_target->SetClass("in-game-backdrop", ingame_bd);
         changed = true;
     }
     if (sh.tabs_item && sh.tabs_vis != tabs_vis) {

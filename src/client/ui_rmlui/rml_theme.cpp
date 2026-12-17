@@ -403,6 +403,8 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "    --ui-scrim-fade: " + FormatRgba(backdrop_rgb, 62) + ";\n";
     css += "    --ui-scrim-top: " + FormatRgba(scrim_top_rgb, 204) + ";\n";
     css += "    --ui-scrim-bot: " + FormatRgba(backdrop_rgb, 224) + ";\n";
+    css += "    --ui-scrim-ingame-top: " + FormatRgba(scrim_top_rgb, 136) + ";\n";
+    css += "    --ui-scrim-ingame-bot: " + FormatRgba(backdrop_rgb, 174) + ";\n";
     css += "    --ui-scrim-tex-top: " + FormatRgba(scrim_top_rgb, 114) + ";\n";
     css += "    --ui-scrim-tex-bot: " + FormatRgba(backdrop_rgb, 152) + ";\n";
     css += "    --ui-con-tint-top: " + FormatRgba(backdrop_rgb, 78) + ";\n";
@@ -484,6 +486,9 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
                ".backdrop-scrim.player-backdrop {\n"
                "    decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));\n"
                "}\n"
+               ".backdrop-scrim.in-game-backdrop {\n"
+               "    decorator: vertical-gradient(var(--ui-scrim-ingame-top) var(--ui-scrim-ingame-bot));\n"
+               "}\n"
                ".card, .card-hero, .title-plinth, .levelshot-card {\n"
                "    decorator: ninepatch(plate-outer, plate-inner, 14dp 14dp 14dp 14dp);\n"
                "    image-color: rgba(244, 244, 244, 238);\n"
@@ -560,6 +565,8 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-scrim-fade: " + FormatHex(backdrop_rgb) + ";\n"
            "        --ui-scrim-top: " + FormatHex(scrim_top_rgb) + ";\n"
            "        --ui-scrim-bot: " + FormatHex(backdrop_rgb) + ";\n"
+           "        --ui-scrim-ingame-top: " + FormatHex(scrim_top_rgb) + ";\n"
+           "        --ui-scrim-ingame-bot: " + FormatHex(backdrop_rgb) + ";\n"
            "        --ui-scrim-tex-top: " + FormatRgba(scrim_top_rgb, 145) + ";\n"
            "        --ui-scrim-tex-bot: " + FormatRgba(backdrop_rgb, 185) + ";\n"
            "        --ui-surface-glass: " + FormatHex(t.surface) + ";\n"
@@ -578,6 +585,8 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-scrim-fade: #000000;\n"
            "        --ui-scrim-top: #000000;\n"
            "        --ui-scrim-bot: #000000;\n"
+           "        --ui-scrim-ingame-top: #000000;\n"
+           "        --ui-scrim-ingame-bot: #000000;\n"
            "        --ui-scrim-tex-top: #000000;\n"
            "        --ui-scrim-tex-bot: #000000;\n"
            "        --ui-con-tint-top: #000000;\n"
@@ -618,7 +627,7 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        --ui-text-muted: #e5e7eb;\n"
            "        --ui-border-w: 2dp;\n"
            "    }\n"
-           "    .backdrop-scrim, .backdrop-scrim.title-backdrop, .backdrop-scrim.title-backdrop-idle, .backdrop-scrim.player-backdrop, .con-bg {\n"
+           "    .backdrop-scrim, .backdrop-scrim.title-backdrop, .backdrop-scrim.title-backdrop-idle, .backdrop-scrim.player-backdrop, .backdrop-scrim.in-game-backdrop, .con-bg {\n"
            "        decorator: none;\n"
            "        background-color: #000000;\n"
            "    }\n"

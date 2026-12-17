@@ -3449,7 +3449,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   glStateBits_t non_3d_tex_mask =
       GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
       GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
-      GLS_BLUR_MASK | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
+      GLS_BLUR_MASK | GLS_MENU_BLUR | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
 #ifdef GLS_LUMA_DOWNSAMPLE
   non_3d_tex_mask |= GLS_LUMA_DOWNSAMPLE;
 #endif
@@ -5446,6 +5446,12 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           vec4 diffuse = vec4(bloom_vis, 1.0);)
     } else if (bits & GLS_BLUR_MASK)
       GLSL(vec4 diffuse = blur(u_texture, tc, u_postfx_bloom_pass.xy);)
+    else if (bits & GLS_MENU_BLUR)
+      GLSL(vec2 mb_step = u_postfx_bloom_pass.xy;
+           vec3 mb_rgb = texture(u_texture, tc - mb_step).rgb * 0.3125
+                       + texture(u_texture, tc).rgb * 0.375
+                       + texture(u_texture, tc + mb_step).rgb * 0.3125;
+           vec4 diffuse = vec4(max(mb_rgb, vec3(0.0)), u_postfx_bloom_pass.z);)
     else if (bindless_world) {
       if (retro_3d_tex) {
         GLSL(WorldMdiMat mdi_mat = b_world_mats[v_mat_index];
@@ -5474,7 +5480,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
                 GLS_FOG_GLOBAL | GLS_FOG_HEIGHT | GLS_REFLECT_ENABLE)) != 0 ||
        bindless_world || pbr_mat) &&
       !(bits & (GLS_BLEND_MASK | GLS_DEPTHTEST_DISABLE | GLS_POSTFX | GLS_CRT |
-                GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_BLUR_MASK | GLS_DOF_MASK |
+                GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_BLUR_MASK | GLS_MENU_BLUR |
+                GLS_DOF_MASK |
                 GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | GLS_BLOOM_DOWNSAMPLE |
                 GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_EXPOSURE_UPDATE |
                 GLS_LUMA_DOWNSAMPLE));
@@ -7001,7 +7008,7 @@ static glStateBits_t shader_normalize_bits(glStateBits_t key) {
   if ((key & GLS_DYNAMIC_LIGHTS) &&
       (((key & (GLS_SKY_MASK | GLS_POSTFX | GLS_EXPOSURE_UPDATE |
                 GLS_LUMA_DOWNSAMPLE |
-                GLS_DOF_MASK | GLS_BLUR_MASK | GLS_BLOOM_OUTPUT |
+                GLS_DOF_MASK | GLS_BLUR_MASK | GLS_MENU_BLUR | GLS_BLOOM_OUTPUT |
                 GLS_BLOOM_PREFILTER | GLS_BLOOM_DOWNSAMPLE |
                 GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_CRT)) != 0) ||
        (!(key & (GLS_LIGHTMAP_ENABLE | GLS_WARP_ENABLE)) &&
@@ -7045,7 +7052,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
     glStateBits_t non_3d_mask =
         GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
         GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
-        GLS_BLUR_MASK | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
+        GLS_BLUR_MASK | GLS_MENU_BLUR | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
 #ifdef GLS_LUMA_DOWNSAMPLE
     non_3d_mask |= GLS_LUMA_DOWNSAMPLE;
 #endif
@@ -7085,7 +7092,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
     } else {
       const bool non_ssr_pass =
           (pkey.core_bits & (GLS_POSTFX | GLS_CRT | GLS_SKY_MASK | GLS_DEFAULT_FLARE |
-                             GLS_BLUR_MASK | GLS_DOF_MASK | GLS_BLOOM_OUTPUT |
+                             GLS_BLUR_MASK | GLS_MENU_BLUR | GLS_DOF_MASK | GLS_BLOOM_OUTPUT |
                              GLS_BLOOM_PREFILTER | GLS_BLOOM_DOWNSAMPLE |
                              GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
                              GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE)) != 0 ||

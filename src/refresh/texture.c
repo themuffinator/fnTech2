@@ -2358,6 +2358,88 @@ static bool crt_fb_ready;
 static bool GL_CheckFramebufferStatus(bool check, const char *name, int w, int h,
                                       GLenum format, GLenum type, GLenum internal_format);
 
+static int menu_blur_half_w;
+static int menu_blur_half_h;
+static int menu_blur_level_w;
+static int menu_blur_level_h;
+static bool menu_blur_fb_ready;
+
+static bool GL_AllocMenuBlurTarget(GLuint fbo, GLuint tex, int w, int h, const char *name)
+{
+    GL_ForceTexture(TMU_TEXTURE, tex);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                            GL_TEXTURE_2D, tex, 0);
+    return GL_CheckFramebufferStatus(true, name, w, h,
+                                     GL_RGBA, GL_UNSIGNED_BYTE, GL_RGBA8);
+}
+
+bool GL_EnsureMenuBlurFramebuffers(int half_w, int half_h, int level_w, int level_h)
+{
+    if (!gl_static.use_shaders)
+        return false;
+
+    if (half_w <= 0 || half_h <= 0 || level_w <= 0 || level_h <= 0) {
+        if (menu_blur_half_w || menu_blur_half_h ||
+            menu_blur_level_w || menu_blur_level_h || menu_blur_fb_ready) {
+            const GLuint texs[3] = {
+                TEXNUM_PP_MENU_BLUR_HALF,
+                TEXNUM_PP_MENU_BLUR_0,
+                TEXNUM_PP_MENU_BLUR_1,
+            };
+            const GLuint fbos[3] = {
+                FBO_MENU_BLUR_HALF,
+                FBO_MENU_BLUR_0,
+                FBO_MENU_BLUR_1,
+            };
+            for (int i = 0; i < 3; i++) {
+                GL_ForceTexture(TMU_TEXTURE, texs[i]);
+                qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 0,
+                              GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                qglBindFramebuffer(GL_FRAMEBUFFER, fbos[i]);
+                qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                        GL_TEXTURE_2D, GL_NONE, 0);
+            }
+            qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+            menu_blur_half_w = 0;
+            menu_blur_half_h = 0;
+            menu_blur_level_w = 0;
+            menu_blur_level_h = 0;
+            menu_blur_fb_ready = false;
+        }
+        return false;
+    }
+
+    if (menu_blur_fb_ready &&
+        menu_blur_half_w == half_w && menu_blur_half_h == half_h &&
+        menu_blur_level_w == level_w && menu_blur_level_h == level_h) {
+        return true;
+    }
+
+    GL_ClearErrors();
+    bool ok = GL_AllocMenuBlurTarget(FBO_MENU_BLUR_HALF, TEXNUM_PP_MENU_BLUR_HALF,
+                                     half_w, half_h, "FBO_MENU_BLUR_HALF") &&
+              GL_AllocMenuBlurTarget(FBO_MENU_BLUR_0, TEXNUM_PP_MENU_BLUR_0,
+                                     level_w, level_h, "FBO_MENU_BLUR_0") &&
+              GL_AllocMenuBlurTarget(FBO_MENU_BLUR_1, TEXNUM_PP_MENU_BLUR_1,
+                                     level_w, level_h, "FBO_MENU_BLUR_1");
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    menu_blur_half_w = ok ? half_w : 0;
+    menu_blur_half_h = ok ? half_h : 0;
+    menu_blur_level_w = ok ? level_w : 0;
+    menu_blur_level_h = ok ? level_h : 0;
+    menu_blur_fb_ready = ok;
+    return ok;
+}
+
 bool GL_EnsureCrtFramebuffer(int w, int h)
 {
     if (!gl_static.use_shaders)
@@ -3501,6 +3583,11 @@ void GL_InitImages(void)
     crt_hist_fb_width = 0;
     crt_hist_fb_height = 0;
     crt_hist_fb_ready = false;
+    menu_blur_half_w = 0;
+    menu_blur_half_h = 0;
+    menu_blur_level_w = 0;
+    menu_blur_level_h = 0;
+    menu_blur_fb_ready = false;
     gl_exposure_alloc_w = 0;
     gl_exposure_alloc_format = 0;
     gl_bloom_alloc_format = 0;
@@ -3668,6 +3755,11 @@ void GL_ShutdownImages(void)
     crt_hist_fb_width = 0;
     crt_hist_fb_height = 0;
     crt_hist_fb_ready = false;
+    menu_blur_half_w = 0;
+    menu_blur_half_h = 0;
+    menu_blur_level_w = 0;
+    menu_blur_level_h = 0;
+    menu_blur_fb_ready = false;
     gl_exposure_alloc_w = 0;
     gl_exposure_alloc_format = 0;
     gl_bloom_alloc_format = 0;

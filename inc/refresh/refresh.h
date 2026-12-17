@@ -442,6 +442,7 @@ void        R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
                                 r_ui_blend_t blend, float opacity,
                                 const clipRect_t *scissor_px);
 void        R_UI_PopLayer(void);
+void        R_DrawMenuBlur(float strength);
 
 // Unified 3D batched mesh API (OpenGL + Vulkan parity) used by multi-tile
 // tactical/geoscape/UI-3D renderers such as UFO: Alien Invasion.

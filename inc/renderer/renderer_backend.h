@@ -87,6 +87,7 @@ typedef struct refexport_s {
                               r_ui_blend_t blend, float opacity,
                               const clipRect_t *scissor_px);
     void (*UI_PopLayer)(void);
+    void (*DrawMenuBlur)(float strength);
 
     void (*Mesh3D_BeginView)(const r_mesh3d_view_t *view);
     r_mesh3d_geom_t (*Mesh3D_Compile)(const r_mesh3d_vertex_t *verts, uint32_t num_verts,

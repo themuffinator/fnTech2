@@ -74,7 +74,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       48
+#define NUM_AUTO_TEXTURES       51
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -125,9 +125,12 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_BLOOD_ATLAS_COLOR AUTO_TEX(45)
 #define TEXNUM_BLOOD_ATLAS_NORMAL AUTO_TEX(46)
 #define TEXNUM_IMPACT_DECAL_ATLAS AUTO_TEX(47)
+#define TEXNUM_PP_MENU_BLUR_HALF  AUTO_TEX(48)
+#define TEXNUM_PP_MENU_BLUR_0     AUTO_TEX(49)
+#define TEXNUM_PP_MENU_BLUR_1     AUTO_TEX(50)
 
 // framebuffers
-#define FBO_COUNT       20
+#define FBO_COUNT       23
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -148,6 +151,9 @@ typedef uint64_t glStateBits_t;
 #define FBO_REFLECT     gl_static.framebuffers[17]
 #define FBO_DEPTH_COPY  gl_static.framebuffers[18]
 #define FBO_CRT_HIST    gl_static.framebuffers[19]
+#define FBO_MENU_BLUR_HALF gl_static.framebuffers[20]
+#define FBO_MENU_BLUR_0 gl_static.framebuffers[21]
+#define FBO_MENU_BLUR_1 gl_static.framebuffers[22]
 
 typedef struct {
     GLuint query;
@@ -1157,6 +1163,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_CAUSTICS_ENABLE     BIT_ULL(56)
 #define GLS_REFLECT_ENABLE      BIT_ULL(57)
 #define GLS_BLEND_MOD2X         BIT_ULL(59)
+#define GLS_MENU_BLUR           BIT_ULL(60)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -1187,13 +1194,14 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | \
                                  GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
                                  GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | \
-                                 GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE | GLS_BLEND_MASK)
+                                 GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE | GLS_BLEND_MASK | \
+                                 GLS_MENU_BLUR)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_BLUR_MASK | \
                                  GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | \
                                  GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
-                                 GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)
+                                 GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | GLS_MENU_BLUR)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
 
 typedef enum {
@@ -1832,6 +1840,7 @@ bool GL_CopySceneDepthForFX(void);
 void GL_EnsureRefractionTexture(int w, int h);
 bool GL_EnsureCrtFramebuffer(int w, int h);
 bool GL_EnsureCrtHistoryFramebuffer(int w, int h, bool *out_fresh);
+bool GL_EnsureMenuBlurFramebuffers(int half_w, int half_h, int level_w, int level_h);
 
 extern cvar_t *r_resolutionscale;
 extern cvar_t *r_resolutionscale_filter;

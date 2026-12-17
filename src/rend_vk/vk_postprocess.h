@@ -67,3 +67,10 @@ void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
                               VkDescriptorSet scene_descriptor_set,
                               VkDescriptorSet history_descriptor_set,
                               bool history_valid);
+void VK_PostProcess_ResetMenuBlur(void);
+void VK_PostProcess_SetMenuBlur(float strength, uint32_t ui_split_index);
+bool VK_PostProcess_UsesMenuBlur(void);
+uint32_t VK_PostProcess_GetMenuBlurSplit(void);
+void VK_PostProcess_RecordMenuBlur(VkCommandBuffer cmd, uint32_t image_index);
+void VK_PostProcess_RecordMenuBlurComposite(VkCommandBuffer cmd,
+                                            const VkExtent2D *extent);

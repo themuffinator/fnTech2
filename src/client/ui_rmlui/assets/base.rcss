@@ -51,6 +51,10 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     decorator: horizontal-gradient(var(--ui-scrim-strong) var(--ui-nav-sweep-end));
 }
 
+.backdrop-scrim.in-game-backdrop {
+    decorator: vertical-gradient(var(--ui-scrim-ingame-top) var(--ui-scrim-ingame-bot));
+}
+
 .shell-mount {
     position: relative;
     z-index: 1;

@@ -2223,6 +2223,15 @@ if get_option('unit-tests')
   )
   test('window_management_tests', window_management_tests)
 
+  menu_blur_tests = executable('menu_blur_tests',
+    'tests/menu_blur_tests.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('menu_blur_tests', menu_blur_tests)
+
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',
       'tests/rmlui_core_tests.cpp',

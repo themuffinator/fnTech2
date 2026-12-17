@@ -269,6 +269,12 @@ SHADER_GROUPS = (
         ),
     ),
     (
+        REPO_ROOT / "src" / "rend_vk" / "vk_menu_blur_spv.h",
+        (
+            ("vk_menu_blur.frag", "vk_menu_blur_frag_spv"),
+        ),
+    ),
+    (
         REPO_ROOT / "src" / "rend_vk" / "vk_dof_spv.h",
         (
             ("vk_dof.frag", "vk_dof_frag_spv"),

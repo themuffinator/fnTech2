@@ -619,6 +619,14 @@ void R_UI_PopLayer(void)
     }
 }
 
+void R_DrawMenuBlur(float strength)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawMenuBlur) {
+        re->DrawMenuBlur(strength);
+    }
+}
+
 void R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
 {
     const refexport_t *re = R_EnsureBackend();

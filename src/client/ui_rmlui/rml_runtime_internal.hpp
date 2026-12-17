@@ -270,6 +270,7 @@ struct ShellDomSlots {
     bool title_backdrop = false;
     bool title_backdrop_idle = false;
     bool player_backdrop = false;
+    bool in_game_backdrop = false;
     bool tabs_vis = false;
     bool con_vis = false;
     std::string cached_sel;

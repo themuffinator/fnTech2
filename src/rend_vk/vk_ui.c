@@ -6761,6 +6761,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       const VkExtent2D *extent,
                                       bool in_scene_pass,
                                       uint8_t filter_layer_id,
+                                      uint32_t first_draw,
+                                      uint32_t end_draw,
                                       VkPipeline pipeline,
                                       VkPipeline premul_pipeline,
                                       VkPipeline add_pipeline,
@@ -6770,6 +6772,11 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
     vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
     if (!vk_ui.initialized || !vk_ui.swapchain_ready || !pipeline ||
         !extent || !vk_ui.draw_count || !frame) {
+        return;
+    }
+
+    const uint32_t clamped_end = min(end_draw, vk_ui.draw_count);
+    if (first_draw >= clamped_end) {
         return;
     }
 
@@ -6805,7 +6812,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
 
-    for (uint32_t i = 0; i < vk_ui.draw_count; ++i) {
+    for (uint32_t i = first_draw; i < clamped_end; ++i) {
         const vk_ui_draw_t *draw = &vk_ui.draws[i];
         if (draw->layer_id != filter_layer_id) {
             continue;
@@ -6926,7 +6933,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                       showtris_pipeline);
     vkCmdBindVertexBuffers(cmd, 0, 1, &frame->showtris_vertex_buffer,
                            &offset);
-    for (uint32_t i = 0; i < vk_ui.draw_count; ++i) {
+    for (uint32_t i = first_draw; i < clamped_end; ++i) {
         const vk_ui_draw_t *draw = &vk_ui.draws[i];
         if (!draw->showtris_vertex_count ||
             draw->showtris_first_vertex >= vk_ui.showtris_vertex_count ||
@@ -6946,10 +6953,16 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
     }
 }
 
-void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
+uint32_t VK_UI_GetDrawCount(void)
+{
+    return vk_ui.draw_count;
+}
+
+void VK_UI_RecordRange(VkCommandBuffer cmd, const VkExtent2D *extent,
+                       uint32_t first_draw, uint32_t end_draw)
 {
     VK_UI_RecordWithPipelines(cmd, extent,
-                              false, 0,
+                              false, 0, first_draw, end_draw,
                               vk_ui.pipeline,
                               vk_ui.premul_pipeline,
                               vk_ui.add_pipeline,
@@ -6957,19 +6970,30 @@ void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
                               vk_ui.showtris_pipeline);
 }
 
-void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
+void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_UI_RecordRange(cmd, extent, 0u, vk_ui.draw_count);
+}
+
+void VK_UI_RecordSceneRange(VkCommandBuffer cmd, const VkExtent2D *extent,
+                            uint32_t first_draw, uint32_t end_draw)
 {
     const bool use_scene_pipelines = vk_ui.ctx &&
         !vk_ui.ctx->scene_single_sample_active &&
         vk_ui.scene_pipeline != VK_NULL_HANDLE;
     VK_UI_RecordWithPipelines(cmd, extent,
-                              true, 0,
+                              true, 0, first_draw, end_draw,
                               use_scene_pipelines ? vk_ui.scene_pipeline : vk_ui.pipeline,
                               use_scene_pipelines ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
                               use_scene_pipelines ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
                               use_scene_pipelines ? vk_ui.scene_sdf_pipeline : vk_ui.sdf_pipeline,
                               use_scene_pipelines ? vk_ui.scene_showtris_pipeline :
                                                     vk_ui.showtris_pipeline);
+}
+
+void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    VK_UI_RecordSceneRange(cmd, extent, 0u, vk_ui.draw_count);
 }
 
 float VK_UI_ClampScale(cvar_t *var)
@@ -9737,7 +9761,7 @@ static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
         };
         vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
         VkExtent2D ext = { lt->width, lt->height };
-        VK_UI_RecordWithPipelines(cmd, &ext, false, order[oi],
+        VK_UI_RecordWithPipelines(cmd, &ext, false, order[oi], 0u, vk_ui.draw_count,
                                   vk_ui.layer_pipeline, vk_ui.layer_premul_pipeline,
                                   vk_ui.layer_add_pipeline, vk_ui.layer_sdf_pipeline,
                                   VK_NULL_HANDLE);

@@ -750,6 +750,8 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "all" },
         { "ui_opaque_backing", "Opaque Menu Backing", "Replace translucent backdrop with solid dark scrim", 6, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Translucent" }, { "1", "Opaque" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "all" },
+        { "cl_menuBlur", "In-Game Menu Soft Focus", "Softly blur the scene behind retained in-game menus (0 = sharp, 1 = full soft focus)", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "0.35", "Subtle (35%)" }, { "0.65", "Medium (65%)" }, { "1", "Full (100%)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "all" },
         { "ui_high_contrast", "High Contrast Mode", "Solid black backing with bold focus borders", 6, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "all" },
     };

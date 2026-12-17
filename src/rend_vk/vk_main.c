@@ -7267,6 +7267,32 @@ static void VK_RecordTearingDiagnostic(VkCommandBuffer cmd,
     vkCmdEndRenderPass(cmd);
 }
 
+static void VK_RecordMenuBlurOverlayPass(VkCommandBuffer cmd,
+                                         vk_context_t *ctx,
+                                         vk_frame_context_t *frame,
+                                         uint32_t image_index,
+                                         const VkClearValue *overlay_clears,
+                                         uint32_t overlay_clear_count,
+                                         uint32_t menu_blur_split)
+{
+    VK_PostProcess_RecordMenuBlur(cmd, image_index);
+    VkRenderPassBeginInfo mb_overlay_info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = ctx->presentation_overlay_render_pass,
+        .framebuffer = frame->framebuffers[image_index],
+        .renderArea = {
+            .offset = { 0, 0 },
+            .extent = ctx->swapchain.extent,
+        },
+        .clearValueCount = overlay_clear_count,
+        .pClearValues = overlay_clears,
+    };
+    vkCmdBeginRenderPass(cmd, &mb_overlay_info, VK_SUBPASS_CONTENTS_INLINE);
+    VK_PostProcess_RecordMenuBlurComposite(cmd, &ctx->swapchain.extent);
+    VK_UI_RecordRange(cmd, &ctx->swapchain.extent, menu_blur_split, UINT32_MAX);
+    vkCmdEndRenderPass(cmd);
+}
+
 static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 {
     vk_context_t *ctx = &vk_state.ctx;
@@ -7478,6 +7504,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     // CRT pass after its descriptor is available.
     const bool crt_postprocess = VK_PostProcess_UsesCrtPass() &&
         frame->liquid_scene_descriptor_set;
+    const bool ui_enabled = !vk_draw_ui || vk_draw_ui->integer;
+    const bool menu_blur_active = ui_enabled &&
+        ctx->presentation_overlay_render_pass != VK_NULL_HANDLE &&
+        VK_PostProcess_UsesMenuBlur();
+    const uint32_t menu_blur_split = menu_blur_active
+        ? VK_PostProcess_GetMenuBlurSplit() : 0u;
     const bool final_postprocess = ctx->presentation_load_render_pass &&
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
@@ -7686,8 +7718,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_Debug_Record(cmd, &ctx->scene_extent);
         }
         if (!final_postprocess && !linear_scene && !fx_post_pass &&
-            (!vk_draw_ui || vk_draw_ui->integer)) {
-            VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+            ui_enabled) {
+            if (menu_blur_active) {
+                VK_UI_RecordSceneRange(cmd, &ctx->swapchain.extent, 0u,
+                                       menu_blur_split);
+            } else {
+                VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+            }
         }
         if (entity_overlay && !linear_scene && scene_multisampled &&
             (!vk_draw_entities || vk_draw_entities->integer)) {
@@ -7760,8 +7797,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                     VK_Debug_Record(cmd, &ctx->scene_extent);
                 }
                 if (!final_postprocess && !linear_scene && !fx_post_pass &&
-                    (!vk_draw_ui || vk_draw_ui->integer)) {
-                    VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+                    ui_enabled) {
+                    if (menu_blur_active) {
+                        VK_UI_RecordSceneRange(cmd, &ctx->swapchain.extent, 0u,
+                                               menu_blur_split);
+                    } else {
+                        VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+                    }
                 }
             }
             vkCmdEndRenderPass(cmd);
@@ -7811,8 +7853,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 VK_Debug_Record(cmd, &ctx->scene_extent);
             }
             if (!final_postprocess && !linear_scene && !fx_post_pass &&
-                (!vk_draw_ui || vk_draw_ui->integer)) {
-                VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+                ui_enabled) {
+                if (menu_blur_active) {
+                    VK_UI_RecordSceneRange(cmd, &ctx->swapchain.extent, 0u,
+                                           menu_blur_split);
+                } else {
+                    VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+                }
             }
             vkCmdEndRenderPass(cmd);
         }
@@ -7860,8 +7907,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
         VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
         VK_Debug_Record(cmd, &ctx->scene_extent);
-        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
-            VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+        if (!final_postprocess && !linear_scene && ui_enabled) {
+            if (menu_blur_active) {
+                VK_UI_RecordSceneRange(cmd, &ctx->swapchain.extent, 0u,
+                                       menu_blur_split);
+            } else {
+                VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+            }
         }
         vkCmdEndRenderPass(cmd);
     }
@@ -7874,6 +7926,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_SCENE);
     ctx->scene_single_sample_active = false;
+
+    if (!final_postprocess && !linear_scene && menu_blur_active) {
+        VK_RecordMenuBlurOverlayPass(cmd, ctx, frame, image_index,
+                                     overlay_clear_values,
+                                     q_countof(overlay_clear_values),
+                                     menu_blur_split);
+    }
 
     bool ui_recorded = false;
     bool vol_raymarch_marked = false;
@@ -7950,12 +8009,23 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                     ? frame->linear_scene_descriptor_set
                     : scene_descriptor_set,
                 direct_linear_presentation);
-            if (!vk_draw_ui || vk_draw_ui->integer) {
-                VK_UI_Record(cmd, &ctx->swapchain.extent);
+            if (ui_enabled) {
+                if (menu_blur_active) {
+                    VK_UI_RecordRange(cmd, &ctx->swapchain.extent, 0u,
+                                      menu_blur_split);
+                } else {
+                    VK_UI_Record(cmd, &ctx->swapchain.extent);
+                }
             }
             presentation_prepared = true;
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
+            if (menu_blur_active) {
+                VK_RecordMenuBlurOverlayPass(cmd, ctx, frame, image_index,
+                                             overlay_clear_values,
+                                             q_countof(overlay_clear_values),
+                                             menu_blur_split);
+            }
             if (!entity_overlay && VK_PostProcess_UsesTemporalHistory()) {
                 VkImage hist_src = direct_linear_presentation
                     ? frame->linear_scene_image
@@ -7985,10 +8055,21 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         };
         vkCmdBeginRenderPass(cmd, &ui_overlay_info, VK_SUBPASS_CONTENTS_INLINE);
         VK_RecordCropBarsClear(cmd, &ctx->swapchain.extent);
-        if (!vk_draw_ui || vk_draw_ui->integer) {
-            VK_UI_Record(cmd, &ctx->swapchain.extent);
+        if (ui_enabled) {
+            if (menu_blur_active) {
+                VK_UI_RecordRange(cmd, &ctx->swapchain.extent, 0u,
+                                  menu_blur_split);
+            } else {
+                VK_UI_Record(cmd, &ctx->swapchain.extent);
+            }
         }
         vkCmdEndRenderPass(cmd);
+        if (menu_blur_active) {
+            VK_RecordMenuBlurOverlayPass(cmd, ctx, frame, image_index,
+                                         overlay_clear_values,
+                                         q_countof(overlay_clear_values),
+                                         menu_blur_split);
+        }
     }
 
     if (entity_overlay && !linear_scene && !scene_multisampled &&
@@ -9904,6 +9985,14 @@ static void VK_R_UI_PopLayer(void)
     VK_UI_PopLayer();
 }
 
+static void VK_R_DrawMenuBlur(float strength)
+{
+    if (!vk_state.initialized || vk_state.device_lost) {
+        return;
+    }
+    VK_PostProcess_SetMenuBlur(strength, VK_UI_GetDrawCount());
+}
+
 static void VK_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
 {
     VK_Mesh3D_BeginView(view);
@@ -9996,6 +10085,7 @@ static void VK_R_BeginFrame(void)
 
     VK_Debug_BeginFrame();
     VK_Shadow_BeginSwapchainFrame();
+    VK_PostProcess_ResetMenuBlur();
     VK_UI_BeginFrame();
 }
 
@@ -10331,6 +10421,7 @@ static const refexport_t vk_ref_export = {
     .UI_PushLayer = VK_R_UI_PushLayer,
     .UI_CompositeLayer = VK_R_UI_CompositeLayer,
     .UI_PopLayer = VK_R_UI_PopLayer,
+    .DrawMenuBlur = VK_R_DrawMenuBlur,
     .Mesh3D_BeginView = VK_R_Mesh3D_BeginView,
     .Mesh3D_Compile = VK_R_Mesh3D_Compile,
     .Mesh3D_DrawCompiled = VK_R_Mesh3D_DrawCompiled,

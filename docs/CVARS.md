@@ -124,6 +124,7 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `cl_crosshair_vector` | `0` | All | Zero-asset resolution-independent GPU SDF procedural vector crosshair (`0` off, `1` classic cross, `2` dot, `3` circle-dot, `4` T-cross, `5` brackets; tuned with `cl_crosshair_size`, `cl_crosshair_thickness`, `cl_crosshair_gap`, `cl_crosshair_outline`, `cl_crosshair_dot`, `cl_crosshair_color`, `cl_crosshair_alpha`, `cl_crosshair_dynamic`). |
 | `r_screenshot_timestamp` | `1` | All | Auto-name `screenshot` captures as `<profile>_<map>_YYYY-MM-DD_HH-MM-SS.<ext>` (`0` keeps classic sequential `quake000.png` naming). |
 | `ui_onScreenKeyboard` | `1` | All | Enable the built-in controller-driven RmlUi on-screen keyboard (`0` off, `1` auto on gamepad text entry, `2` always show for text fields and console). |
+| `cl_menuBlur` | `1` | All | Soft-focus Gaussian pyramid blur behind retained in-game RmlUi menus (`0` sharp, `0.0`–`1.0` scales blur radius and composite weight together across OpenGL & Vulkan; suppressed under `ui_opaque_backing 1`, `ui_high_contrast 1`, and `ui_backend classic`). |
 | `scr_demobar` / `cl_demo_shortcuts` | `1` / `1` | All | Interactive demo timeline scrubber and unbound keyboard shortcuts (`0`–`9`, `,`/`.`, `Home`/`End`, `[`/`]`, `Space`). |
 | `cl_autorecord` / `cl_autorecord_max` | `0` / `0` | All | Opt-in automatic timestamped demo recording (`auto_<map>_YYYYMMDD_HHMMSS`) with optional pruning cap. |
 | `ui_mouse` | `1` | All | Toggle mouse hover/click/wheel navigation in classic menus. |
