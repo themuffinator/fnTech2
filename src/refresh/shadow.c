@@ -1923,6 +1923,9 @@ static void GL_Shadow_BuildCasterTransform(const entity_t *ent,
     float scale = (isfinite(ent->scale[i]) && ent->scale[i] != 0.0f)
                       ? ent->scale[i]
                       : 1.0f;
+    if (i == 1 && (ent->flags & RF_MIRRORMODEL)) {
+      scale = -scale;
+    }
     VectorScale(out->axis[i], scale, out->axis[i]);
     scale_prod *= scale;
   }

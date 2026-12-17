@@ -1498,4 +1498,37 @@ def test_rend22_all_games_effects_coverage():
         assert sym in ufo_rend
 
 
+def test_own_player_shadowmaps_include_carried_weapon_and_linked_models():
+    """First-person own-player shadow casters must include carried weapon & linked models."""
+    entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    kingpin_c = (REPO_ROOT / "src" / "client" / "kingpin_client.c").read_text(encoding="utf-8")
+    gl_shadow = (REPO_ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    frontend = (REPO_ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
+
+    # Shared modelindex2 (VWep + custom linked weapon) resolver used by both FP shadow & TP paths
+    assert "static qhandle_t CL_ResolveLinkedModel2(" in entities_c
+    fp_start = entities_c.index("if (s1->number == cl.frame.clientNum + 1 && !cl.thirdPersonView)")
+    fp_end = entities_c.index("goto skip;", fp_start)
+    fp_block = entities_c[fp_start:fp_end]
+    assert "shadow_ent.model = CL_ResolveLinkedModel2(s1, NULL);" in fp_block
+    assert "s1->modelindex2" in fp_block
+    assert "s1->modelindex3" in fp_block
+    assert "s1->modelindex4" in fp_block
+    assert "VectorSet(shadow_ent.scale, s1->scale, s1->scale, s1->scale);" in fp_block
+    assert "shadow_ent.hidden_mesh_mask" in fp_block
+    assert "RF_VIEWERMODEL | RF_CASTSHADOW" in fp_block
+
+    # Kingpin first-person shadow caster parity for 3-part body + carried weapon
+    assert "ent.owner_entity = entnum;" in kingpin_c
+    kp_fp = kingpin_c[kingpin_c.index("if (entnum == cl.frame.clientNum + 1 && !cl.thirdPersonView)"):]
+    assert "ent.flags |= RF_VIEWERMODEL | RF_CASTSHADOW;" in kp_fp[:400]
+
+    # RF_MIRRORMODEL consistency across GL, Vulkan CPU fallback, and shadow frontend bounds
+    assert "ent->flags & RF_MIRRORMODEL" in gl_shadow
+    assert "caster->entity.flags & RF_MIRRORMODEL" in vk_shadow
+    assert "ent->flags & RF_MIRRORMODEL" in frontend
+
+
+
 

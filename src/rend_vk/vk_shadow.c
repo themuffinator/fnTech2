@@ -4835,6 +4835,9 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                         caster->entity.scale[axis] != 0.0f)
                 ? caster->entity.scale[axis]
                 : 1.0f;
+            if (axis == 1 && (caster->entity.flags & RF_MIRRORMODEL)) {
+                sc = -sc;
+            }
             scale_prod *= sc;
         }
         const bool cpu_two_sided = !allow_cull || (scale_prod < 0.0f);

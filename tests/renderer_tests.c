@@ -7972,6 +7972,132 @@ static int test_camera_motion_blur(void)
     return 0;
 }
 
+static int test_shadow_frontend_own_player_carried_weapon_and_mirror_bounds(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+    policy.sun_enabled = false;
+
+    // External spotlight (casts own-player body + carried weapon) and player's
+    // own torso flashlight (ignores owner's shadow-only body & weapon casters).
+    dlight_t lights[2];
+    lights[0] = make_spot_dlight(0, -64.0f, 0.0f, 32.0f, 60.0f, 10.0f);
+    lights[1] = make_spot_dlight(1, 0.0f, 0.0f, 16.0f, 45.0f, 10.0f);
+    lights[1].shadow_owner_entity = 1;
+    lights[1].shadow_ignore_owner_casters = true;
+
+    entity_t ents[2];
+    memset(ents, 0, sizeof(ents));
+    // Local player body (RF_VIEWERMODEL | RF_CASTSHADOW)
+    ents[0].id = 1;
+    ents[0].owner_entity = 1;
+    ents[0].model = 10;
+    ents[0].flags = RF_VIEWERMODEL | RF_CASTSHADOW;
+    VectorSet(ents[0].origin, 64.0f, 0.0f, 0.0f);
+    VectorCopy(ents[0].origin, ents[0].oldorigin);
+    VectorSet(ents[0].scale, 1.0f, 1.0f, 1.0f);
+    // Local player carried weapon (same id/owner_entity, distinct weapon model)
+    ents[1] = ents[0];
+    ents[1].model = 11;
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 16.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.dlights = lights;
+    fd.num_dlights = 2;
+    fd.entities = ents;
+    fd.num_entities = 2;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->caster_count == 2);
+    CHECK(state->casters[0].shadow_only);
+    CHECK(state->casters[1].shadow_only);
+    CHECK(state->casters[0].hash64 != state->casters[1].hash64);
+    CHECK(state->view_count == 2);
+
+    int ext_casters = -1;
+    int owner_light_casters = -1;
+    uint64_t ext_dyn_hash_before = 0;
+    for (int i = 0; i < state->view_count; i++) {
+        const shadow_view_desc_t *v = &state->views[i];
+        if (v->light_index == 1u) {
+            owner_light_casters = v->caster_count;
+        } else {
+            ext_casters = v->caster_count;
+            ext_dyn_hash_before = v->dynamic_caster_hash;
+        }
+    }
+    CHECK(ext_casters == 2);
+    CHECK(owner_light_casters == 0);
+    CHECK(state->stats.owner_excluded_casters == 2);
+
+    // Switching carried weapon model must immediately change the external
+    // light's dynamic caster hash and re-render its shadow page.
+    ents[1].model = 12;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    uint64_t ext_dyn_hash_after = 0;
+    for (int i = 0; i < state->view_count; i++) {
+        const shadow_view_desc_t *v = &state->views[i];
+        if (v->light_index == 0u) {
+            ext_dyn_hash_after = v->dynamic_caster_hash;
+        }
+    }
+    CHECK(ext_dyn_hash_after != ext_dyn_hash_before);
+    CHECK(mock.rendered_views >= 1);
+
+    // RF_MIRRORMODEL flips local Y bounds symmetrically across the entity origin.
+    ShadowFrontend_Reset(state);
+    entity_t asym_normal, asym_mirror;
+    memset(&asym_normal, 0, sizeof(asym_normal));
+    asym_normal.id = 20;
+    asym_normal.model = 0;
+    asym_normal.flags = RF_CASTSHADOW;
+    VectorSet(asym_normal.origin, 64.0f, 10.0f, 0.0f);
+    VectorCopy(asym_normal.origin, asym_normal.oldorigin);
+    VectorSet(asym_normal.scale, 1.0f, 2.0f, 1.0f);
+    asym_mirror = asym_normal;
+    asym_mirror.id = 21;
+    asym_mirror.flags |= RF_MIRRORMODEL;
+
+    entity_t mirror_ents[2] = { asym_normal, asym_mirror };
+    fd.dlights = &lights[0];
+    fd.num_dlights = 1;
+    fd.entities = mirror_ents;
+    fd.num_entities = 2;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->caster_count == 2);
+    CHECK(fabsf(state->casters[0].bounds[0][1] - state->casters[1].bounds[0][1]) < 0.01f);
+    CHECK(fabsf(state->casters[0].bounds[1][1] - state->casters[1].bounds[1][1]) < 0.01f);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8015,6 +8141,8 @@ int main(void)
     if (test_shadow_frontend_csm_invariance_lod_hysteresis_and_moving_static_skip())
         return 1;
     if (test_shadow_frontend_hierarchical_cull_pssm_and_cone_guard())
+        return 1;
+    if (test_shadow_frontend_own_player_carried_weapon_and_mirror_bounds())
         return 1;
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;

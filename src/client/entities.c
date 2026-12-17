@@ -871,6 +871,45 @@ CL_AddPacketEntities
 
 ===============
 */
+static qhandle_t CL_ResolveLinkedModel2(const entity_state_t *s1, int *out_raw_vwep_i)
+{
+    int raw_vwep_i = 0;
+    qhandle_t model;
+
+    if (s1->modelindex2 == MODELINDEX_PLAYER) {
+        const clientinfo_t *ci;
+        int i;
+
+        // custom weapon
+        if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+            player_skinnum_t unpacked = { .skinnum = s1->skinnum };
+            ci = &cl.clientinfo[unpacked.client_num];
+            raw_vwep_i = unpacked.vwep_index;
+        } else {
+            ci = &cl.clientinfo[s1->skinnum & 0xff];
+            raw_vwep_i = (s1->skinnum >> 8) & 0xff; // 0 is default weapon model
+        }
+        i = raw_vwep_i;
+        if (i < 0 || i > cl.numWeaponModels - 1)
+            i = 0;
+        model = ci->weaponmodel[i];
+        if (!model) {
+            if (i != 0)
+                model = ci->weaponmodel[0];
+            if (!model)
+                model = cl.baseclientinfo.weaponmodel[i];
+            if (!model && i != 0)
+                model = cl.baseclientinfo.weaponmodel[0];
+        }
+    } else {
+        model = cl.model_draw[s1->modelindex2];
+    }
+
+    if (out_raw_vwep_i)
+        *out_raw_vwep_i = raw_vwep_i;
+    return model;
+}
+
 static void CL_AddPacketEntities(void)
 {
     if (Com_GameIsKingpin()) {
@@ -1312,10 +1351,70 @@ static void CL_AddPacketEntities(void)
                     EF_IONRIPPER | EF_PLASMA | EF_BLUEHYPERBLASTER |
                     EF_GRENADE_LIGHT;
                 entity_t shadow_ent = ent;
-                shadow_ent.flags = renderfx | RF_VIEWERMODEL | RF_CASTSHADOW;
+                renderfx_t shadow_flags = renderfx | RF_VIEWERMODEL | RF_CASTSHADOW;
+                float shadow_alpha = 1.0f;
+
                 if (effects & shadow_skip_effects)
-                    shadow_ent.flags |= RF_NOSHADOW;
+                    shadow_flags |= RF_NOSHADOW;
+                if (shadow_flags & RF_TRANS_ADDITIVE)
+                    shadow_flags |= RF_TRANSLUCENT;
+
+                if (s1->alpha) {
+                    shadow_alpha = lerp_entity_alpha(cent);
+                    if (shadow_alpha == 1.0f)
+                        shadow_flags &= ~RF_TRANSLUCENT;
+                    else
+                        shadow_flags |= RF_TRANSLUCENT;
+                } else if ((renderfx & RF_TRANSLUCENT) && !(renderfx & RF_BEAM)) {
+                    shadow_alpha = 0.70f;
+                }
+
+                VectorSet(shadow_ent.scale, s1->scale, s1->scale, s1->scale);
+                shadow_ent.hidden_mesh_mask = Com_GameIsHeretic2()
+                    ? (uint16_t)(((unsigned)s1->modelindex3 & 0xFFu) |
+                                 (((unsigned)s1->modelindex4 & 0xFFu) << 8))
+                    : 0u;
+                shadow_ent.rgba = COLOR_WHITE;
+                shadow_ent.alpha = shadow_alpha;
+                shadow_ent.flags = shadow_flags;
                 V_AddEntity(&shadow_ent);
+
+                if (!Com_GameIsHeretic2()) {
+                    const renderfx_t linked_base_flags =
+                        (shadow_flags & (RF_TRANSLUCENT | RF_NOSHADOW | RF_MIRRORMODEL)) |
+                        RF_VIEWERMODEL | RF_CASTSHADOW;
+
+                    shadow_ent.skin = 0;
+                    shadow_ent.skinnum = 0;
+                    shadow_ent.hidden_mesh_mask = 0u;
+
+                    if (s1->modelindex2) {
+                        shadow_ent.model = CL_ResolveLinkedModel2(s1, NULL);
+                        shadow_ent.flags = linked_base_flags;
+                        shadow_ent.alpha = shadow_alpha;
+                        if (!Q_strcasecmp(cl.configstrings[cl.csr.models + s1->modelindex2],
+                                          "models/items/shell/tris.md2")) {
+                            shadow_ent.alpha = shadow_alpha * 0.32f;
+                            shadow_ent.flags |= RF_TRANSLUCENT;
+                        }
+                        if (shadow_ent.model)
+                            V_AddEntity(&shadow_ent);
+                    }
+
+                    if (s1->modelindex3 && cl.model_draw[s1->modelindex3]) {
+                        shadow_ent.model = cl.model_draw[s1->modelindex3];
+                        shadow_ent.flags = linked_base_flags;
+                        shadow_ent.alpha = shadow_alpha;
+                        V_AddEntity(&shadow_ent);
+                    }
+
+                    if (s1->modelindex4 && cl.model_draw[s1->modelindex4]) {
+                        shadow_ent.model = cl.model_draw[s1->modelindex4];
+                        shadow_ent.flags = linked_base_flags;
+                        shadow_ent.alpha = shadow_alpha;
+                        V_AddEntity(&shadow_ent);
+                    }
+                }
             }
             goto skip;
         }
@@ -1560,28 +1659,7 @@ static void CL_AddPacketEntities(void)
         if (!Com_GameIsHeretic2() && s1->modelindex2) {
             int raw_vwep_i = 0;
             bool is_player_vwep = (s1->modelindex2 == MODELINDEX_PLAYER);
-            if (is_player_vwep) {
-                // custom weapon
-                if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
-                    player_skinnum_t unpacked = { .skinnum = s1->skinnum };
-                    ci = &cl.clientinfo[unpacked.client_num];
-                    raw_vwep_i = unpacked.vwep_index;
-                } else {
-                    ci = &cl.clientinfo[s1->skinnum & 0xff];
-                    raw_vwep_i = (s1->skinnum >> 8) & 0xff; // 0 is default weapon model
-                }
-                i = raw_vwep_i;
-                if (i < 0 || i > cl.numWeaponModels - 1)
-                    i = 0;
-                ent.model = ci->weaponmodel[i];
-                if (!ent.model) {
-                    if (i != 0)
-                        ent.model = ci->weaponmodel[0];
-                    if (!ent.model)
-                        ent.model = cl.baseclientinfo.weaponmodel[0];
-                }
-            } else
-                ent.model = cl.model_draw[s1->modelindex2];
+            ent.model = CL_ResolveLinkedModel2(s1, &raw_vwep_i);
 
             // PMM - check for the defender sphere shell .. make it translucent
             if (!Q_strcasecmp(cl.configstrings[cl.csr.models + s1->modelindex2], "models/items/shell/tris.md2")) {

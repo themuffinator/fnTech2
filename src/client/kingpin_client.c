@@ -2571,6 +2571,7 @@ void CL_KP_AddPacketEntities(void)
         entity_t ent;
         memset(&ent, 0, sizeof(ent));
         ent.id = (unsigned)entnum;
+        ent.owner_entity = entnum;
         ent.alpha = 1.0f;
 
         // Frame selection
@@ -2704,10 +2705,14 @@ void CL_KP_AddPacketEntities(void)
             }
         }
 
-        // Skip drawing local player body in first-person
+        // Keep local player body & carried weapon out of the main first-person
+        // view while still submitting them as shadowmap casters.
         if (entnum == cl.frame.clientNum + 1 && !cl.thirdPersonView) {
-            VectorCopy(ent.origin, cl_kp.ent_lerp_origin[entnum]);
-            continue;
+            if (renderfx & RF_BEAM) {
+                VectorCopy(ent.origin, cl_kp.ent_lerp_origin[entnum]);
+                continue;
+            }
+            ent.flags |= RF_VIEWERMODEL | RF_CASTSHADOW;
         }
 
         // Case 1: Beam entity
