@@ -27,6 +27,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "common/sizebuf.h"
 
+extern const char gl_blendo_bloom[];
+extern const size_t gl_blendo_bloom_size;
 extern const char gl_liquid_ripples[];
 extern const size_t gl_liquid_ripples_size;
 extern const char gl_liquid_medium[];
@@ -4374,6 +4376,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         })
   }
 
+  if (bits & GLS_BLOOM_PREFILTER)
+    SZ_Write(buf, gl_blendo_bloom, gl_blendo_bloom_size);
+
   if (bits & (GLS_POSTFX | GLS_BLOOM_PREFILTER | GLS_BLOOM_SHOW |
               GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE)) {
     GLSL(
@@ -5346,7 +5351,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
                          : 1.0);
           vec3 bright = vec3(0.0);
           vec3 glow = vec3(0.0);
-          if (step_scale <= 0.0) {
+          if (u_postfx_bloom_pass.w > 0.0) {
+            bright = blendo_bloom(u_texture, tc, u_postfx_bloom_pass.xywz);
+          } else if (step_scale <= 0.0) {
             bright = bloom_prefilter_color(
                 bloom_to_linear(texture(u_texture, tc).rgb, hdr_gamma),
                 threshold, knee_param, firefly);

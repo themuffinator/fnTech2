@@ -59,6 +59,7 @@ enum {
     FNTECH2_UICAP_H2_CLASS_SKILLS    = 1ULL << 24, /* Class-dependent Hexen II difficulty names */
     FNTECH2_UICAP_H2_SIXTH_CLASS     = 1ULL << 25, /* HexenWorld 6th class (Dwarf) */
     FNTECH2_UICAP_ONLINE_SERVICES    = 1ULL << 26, /* Optional rerelease online services (q1re, q2re) */
+    FNTECH2_UICAP_CAREER             = 1ULL << 27, /* Blendo Career menu and item controls */
 };
 
 typedef enum fntech2_ui_hud_schema_e {

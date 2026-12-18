@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/relight.h"
+#include "common/game_profile.h"
 #include "q1/q1_bsp.h"
 
 void GL_SampleLightPoint(vec3_t color)
@@ -268,6 +269,20 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
         BSP_LightPoint(&glr.lightpoint, start, end, bsp->nodes, gl_static.nolm_mask | SURF_TRANS_MASK);
     }
 
+    // Blendo lights actors from one world luxel, even inside a moving lift.
+    // Keep tracing brush entities for planar shadow placement only.
+    const bool blendo = Com_GameIsBlendo() && !bsp->relight;
+    if (blendo) {
+        if (glr.lightpoint.surf) {
+            glr.lightpoint.s = floorf(glr.lightpoint.s);
+            glr.lightpoint.t = floorf(glr.lightpoint.t);
+        }
+        GL_SampleLightPoint(color);
+        GL_AdjustColor(color);
+        if (!need_ground_point)
+            return true;
+    }
+
     // trace to other BSP models
     for (ent = glr.ents.bmodels; ent; ent = ent->next) {
         index = ~ent->model;
@@ -308,6 +323,9 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
     }
 
     LerpVector(start, end, glr.lightpoint.fraction, glr.lightpoint.pos);
+
+    if (blendo)
+        return true;
 
     if (need_ground_point &&
         (GL_RelightGridPoint(bsp, start, color) || GL_LightGridPoint(&bsp->lightgrid, start, color)))

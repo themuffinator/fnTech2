@@ -19,17 +19,38 @@ def _read(relpath: str) -> str:
     return (REPO_ROOT / relpath).read_text(encoding="utf-8")
 
 
-def _parse_menu_blocks(text: str) -> dict[str, list[str]]:
+def _parse_menu_blocks(text: str, profile: str = "q2") -> dict[str, list[str]]:
     # Strip block comments before parsing so header syntax docs are ignored.
     cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     cleaned = re.sub(r"\\\r?\n\s*", " ", cleaned)
 
     menus: dict[str, list[str]] = {}
     current: str | None = None
+    enabled = True
+    branch = False
+    seen_else = False
 
     for raw in cleaned.splitlines():
         line = raw.strip()
         if not line or line.startswith("//"):
+            continue
+        if line.startswith("ifprofile "):
+            assert not branch
+            _, key = line.split()
+            target = key.lstrip("!")
+            matches = profile in {"gravitybone", "tfol"} if target == "blendo" else target == profile
+            enabled = matches != key.startswith("!")
+            branch, seen_else = True, False
+            continue
+        if line == "else":
+            assert branch and not seen_else
+            enabled, seen_else = not enabled, True
+            continue
+        if line == "endif":
+            assert branch
+            branch, enabled = False, True
+            continue
+        if not enabled:
             continue
         if line.startswith("begin "):
             assert current is None, f"Nested 'begin' while inside '{current}'"
@@ -45,6 +66,7 @@ def _parse_menu_blocks(text: str) -> dict[str, list[str]]:
         if current is not None:
             menus[current].append(line)
 
+    assert not branch
     assert current is None, f"Unclosed menu block '{current}'"
     return menus
 
@@ -130,3 +152,59 @@ def test_classic_ui_section_keyword_and_safe_default_focus() -> None:
     assert "Static_Free(" in menu_c
     assert "case MTYPE_STATIC:\n            Static_Free(item);" in menu_c
     assert "if (UI_IsItemSelectable(cand))" in menu_c
+
+
+def test_gravity_bone_retail_menu_routes() -> None:
+    script = _read("src/client/ui/q2pro.menu")
+    menus = _parse_menu_blocks(script, "gravitybone")
+    assert "game" not in menus  # Escape during play uses the retail main menu.
+    assert _pushmenu_targets(menus["main"]) == ["singleplayer", "options", "quit"]
+    assert _pushmenu_targets(menus["singleplayer"]) == ["loadgame", "savegame", "credits"]
+    assert 'action "Start New Game" "forcemenuoff; newgame"' in menus["singleplayer"]
+    assert _pushmenu_targets(menus["options"])[:3] == ["sound", "controls", "video"]
+    assert 'action "Cancel (N)" popmenu' in menus["quit"]
+    retail_keys = [
+        ("Move Forward", "+forward"), ("Move Backwards", "+back"), ("Move Left", "+moveleft"),
+        ("Move Right", "+moveright"), ("Jump", "+moveup"), ("Crouch", "+movedown"),
+        ("Use Item", "+attack"), ("Select Previous Item", "weapprev"), ("Select Next Item", "weapnext"),
+        ("Action", "+use"), ("Center View", "centerview"), ("Quick Save", '"save quick"'),
+        ("Quick Load", '"load quick"'),
+    ]
+    assert [line for line in menus["keys"] if line.startswith("bind ")] == [
+        f'bind "{action}" {cmd}' for action, cmd in retail_keys
+    ]
+    for name in ("sound", "controls"):
+        assert any(line.startswith('action "Reset Defaults"') for line in menus[name])
+    for op in ("loadgame", "savegame"):
+        assert all(f"{op} save{i}" in menus[op] for i in range(1, 20))
+    seen = {"main"}
+    queue = deque(["main"])
+    while queue:
+        page = queue.popleft()
+        for target in _pushmenu_targets(menus[page]):
+            if target not in seen:
+                queue.append(target)
+                seen.add(target)
+    assert not (seen & {"multiplayer", "players", "gameplay", "downloads", "weapons",
+                        "railtrail", "chathud", "skill_select", "mods", "maps", "demos"})
+    for other in ("q2", "kmq2"):
+        sibling = _parse_menu_blocks(script, other)
+        assert "game" in sibling and "skill_select" in sibling
+        assert "savegame save16" not in sibling["savegame"]
+
+def test_thirty_flights_retail_menu_routes() -> None:
+    menus = _parse_menu_blocks(_read("src/client/ui/q2pro.menu"), "tfol")
+    assert "game" not in menus and "skill_select" not in menus
+    assert _pushmenu_targets(menus["main"]) == ["singleplayer", "options", "quit"]
+    starts = [line for line in menus["singleplayer"] if "forcemenuoff" in line]
+    assert len(starts) == 4
+    for i, alias in enumerate(("newgame", "gravitybonegame")):
+        for mode in (0, 1):
+            assert f"set commentary {mode}; set skill 1; {alias}" in starts[2 * i + mode]
+    assert [line for line in menus["savegame"] if line.startswith("savegame ")] == [
+        f"savegame save{i}" for i in range(2, 25)
+    ]
+    assert all(f"loadgame save{i}" in menus["loadgame"] for i in range(25))
+    assert len([line for line in menus["keys"] if line.startswith("bind ")]) == 13
+    assert any("Chris Remo" in line for line in menus["credits"])
+    assert not any("Xavier Cugat" in line for line in menus["credits"])

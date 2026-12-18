@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "client/save_ui.h"
+#include "renderer/image_codec.h"
 #include "client/ui_modern.h"
 #include "client/presets.h"
 #include "client/video.h"
@@ -204,6 +205,8 @@ static bool Host_IsInGame(void)
 {
     if (Com_GameUsesQ1Runtime())
         return Q1_CL_IsActive();
+    if (Com_GameIsBlendo())
+        return cls.state == ca_active && sv_running && sv_running->integer == ss_game;
     return cls.state == ca_active;
 }
 
@@ -398,6 +401,23 @@ static bool Host_ReadPngHeaderSize(const uint8_t *png_data, size_t png_size, int
     return true;
 }
 
+static void Host_Premultiply(byte *rgba, int pw, int ph)
+{
+    /* Premultiply RGB by Alpha so R_UI_BLEND_PREMUL renders halo-free edges */
+    size_t total_px = (size_t)pw * (size_t)ph;
+    byte *px = rgba;
+    for (size_t i = 0; i < total_px; ++i, px += 4) {
+        unsigned a = px[3];
+        if (a == 0u) {
+            px[0] = px[1] = px[2] = 0u;
+        } else if (a < 255u) {
+            px[0] = (byte)((px[0] * a + 127u) / 255u);
+            px[1] = (byte)((px[1] * a + 127u) / 255u);
+            px[2] = (byte)((px[2] * a + 127u) / 255u);
+        }
+    }
+}
+
 #if USE_PNG
 typedef struct {
     const uint8_t *data;
@@ -487,19 +507,7 @@ static bool Host_DecodePngPremulRGBA(const uint8_t *png_data, size_t png_size,
     rows = NULL;
     png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
 
-    /* Premultiply RGB by Alpha so R_UI_BLEND_PREMUL renders halo-free edges */
-    size_t total_px = (size_t)pw * (size_t)ph;
-    byte *px = rgba;
-    for (size_t i = 0; i < total_px; ++i, px += 4) {
-        unsigned a = px[3];
-        if (a == 0u) {
-            px[0] = px[1] = px[2] = 0u;
-        } else if (a < 255u) {
-            px[0] = (byte)((px[0] * a + 127u) / 255u);
-            px[1] = (byte)((px[1] * a + 127u) / 255u);
-            px[2] = (byte)((px[2] * a + 127u) / 255u);
-        }
-    }
+    Host_Premultiply(rgba, pw, ph);
 
     *out_rgba = rgba;
     *out_w = (int)pw;
@@ -507,6 +515,30 @@ static bool Host_DecodePngPremulRGBA(const uint8_t *png_data, size_t png_size,
     return true;
 }
 #endif
+
+// Use the installed plaque, keeping ui/logo.png overrides and the embedded
+// logo fallback. Use the same dimensions as the classic renderer.
+static qhandle_t Host_CareerPlaque(int *out_w, int *out_h)
+{
+    if (!Com_GameIsGravityBone()) return 0;
+    qhandle_t pic = R_RegisterImage("/pics/m_main_plaque.tga", IT_PIC,
+        IF_PERMANENT | IF_OPTIONAL | IF_NO_COLOR_ADJUST | IF_LINEAR);
+    if (pic) R_GetPicSize(out_w, out_h, pic);
+    return pic;
+}
+
+// RmlUi blends premultiplied textures. Preserve the alpha channel in the
+// installed lettering instead of sharing the classic straight-alpha handle.
+static byte *Host_DecodeCareerArt(const char *path, int *w, int *h)
+{
+    void *raw = NULL;
+    int len = FS_LoadFile(path, &raw);
+    byte *rgba = NULL;
+    if (len > 0 && R_ImageCodec_DecodeMemory(raw, (size_t)len, COM_FileExtension(path), w, h, &rgba, NULL))
+        Host_Premultiply(rgba, *w, *h);
+    if (raw) FS_FreeFile(raw);
+    return rgba;
+}
 
 static bool Host_GetGameLogoSize(int *out_w, int *out_h)
 {
@@ -521,16 +553,17 @@ static bool Host_GetGameLogoSize(int *out_w, int *out_h)
         FS_FreeFile(vfs_buf);
     }
 
+    if (Host_CareerPlaque(out_w, out_h)) return true;
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const uint8_t *png_data = NULL;
     size_t png_size = 0;
     if (prof && prof->key && RmlLogos_Find(prof->key, &png_data, &png_size)) {
         return Host_ReadPngHeaderSize(png_data, png_size, out_w, out_h);
     }
-#endif
-    (void)out_w;
-    (void)out_h;
     return false;
+#else
+    return Host_CareerPlaque(out_w, out_h) != 0;
+#endif
 }
 
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
@@ -595,20 +628,43 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
 #endif
     }
 
-    /* High-craft per-profile Hero Game Logo ("logo://profile") — checks VFS
-     * ui/logo.png override first, then decodes embedded profile PNG via libpng. */
-    if (!Q_strncasecmp(source, "logo://", 7)) {
-#if USE_PNG
+    const char *path = source;
+    while (*path == '/' || *path == '\\')
+        path++;
+    if (!*path) return 0;
+
+    const bool logo = !Q_strncasecmp(source, "logo://", 7);
+    const bool career_art = Com_GameIsBlendo() &&
+        (!Q_strncasecmp(path, "pics/m_main_", 12) || !Q_strncasecmp(path, "pics/m_banner_", 14) ||
+         !Q_strncasecmp(path, "pics/c_", 7) || !Q_stricmp(path, "pics/quit.tga") ||
+         !Q_stricmp(path, "pics/quit2.png") || !Q_stricmp(path, "pics/vignette.png")) &&
+        (!COM_CompareExtension(path, ".tga") || !COM_CompareExtension(path, ".png"));
+    if (logo || career_art) {
         byte *rgba = NULL;
         int w = 0, h = 0;
+#if USE_PNG
         void *vfs_buf = NULL;
-        int vfs_len = FS_LoadFile("ui/logo.png", &vfs_buf);
+        int vfs_len = logo ? FS_LoadFile("ui/logo.png", &vfs_buf) : 0;
         if (vfs_buf && vfs_len >= 24) {
             Host_DecodePngPremulRGBA((const uint8_t *)vfs_buf, (size_t)vfs_len, &rgba, &w, &h);
         }
         if (vfs_buf) FS_FreeFile(vfs_buf);
-
-        if (!rgba) {
+#endif
+        if (!rgba && logo && Com_GameIsGravityBone())
+            rgba = Host_DecodeCareerArt("pics/m_main_plaque.tga", &w, &h);
+        if (!rgba && career_art) {
+            // The two games share the bitmap names but ship different formats.
+            char art[MAX_QPATH];
+            if (Q_strlcpy(art, path, sizeof(art)) >= sizeof(art))
+                return 0;
+            if (Com_GameIsTFOL() && !COM_CompareExtension(art, ".tga"))
+                memcpy(COM_FileExtension(art), ".png", sizeof(".png"));
+            rgba = Host_DecodeCareerArt(art, &w, &h);
+            if (!rgba && Com_GameIsTFOL() && !Q_stricmp(path, "pics/m_main_bg.png"))
+                rgba = Host_DecodeCareerArt("pics/m_main_bg.jpg", &w, &h);
+        }
+#if USE_PNG
+        if (!rgba && logo) {
             const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
             const uint8_t *png_data = NULL;
             size_t png_size = 0;
@@ -616,6 +672,7 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
                 Host_DecodePngPremulRGBA(png_data, png_size, &rgba, &w, &h);
             }
         }
+#endif
         if (!rgba) return 0;
 
         char name[64];
@@ -629,9 +686,6 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
         if (out_w) *out_w = w;
         if (out_h) *out_h = h;
         return (uint32_t)handle;
-#else
-        return 0;
-#endif
     }
 
     /* Platform avatar texture ("avatar://<uint64_account_id>") via optional platform provider */
@@ -719,11 +773,6 @@ static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
         if (out_h) *out_h = EMBLEM_PX;
         return (uint32_t)handle;
     }
-
-    const char *path = source;
-    while (*path == '/' || *path == '\\')
-        path++;
-    if (!*path) return 0;
 
     /* RmlUi passes VFS-root paths such as "levelshots/base1.jpg" (after stripping
      * any leading slash during URL resolution).  Try VFS-root ("/<path>") first
@@ -1070,7 +1119,7 @@ static void Host_EnumSaves(void (*sink)(const char *slot, const char *label, con
     bool ready = SaveUI_GetSnapshot(&snap);
     g_last_save_gen = snap.generation;
 
-    if (!ready && snap.count == 0) {
+    if ((!ready && snap.count == 0) || (snap.scanning && Com_GameIsBlendo())) {
         sink("...", "Scanning...", "Scanning save directory...", false, false, false, ctx);
         return;
     }

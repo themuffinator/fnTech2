@@ -19,6 +19,7 @@ Copyright (C) 2026
 #define JSMN_HEADER
 #include "common/jsmn.h"
 #include "renderer/asset_residency.h"
+#include "renderer/blendo_lighting.h"
 #include "renderer/blue_noise.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/gltf_loader.h"
@@ -1357,6 +1358,8 @@ static void VK_Entity_SetupDotShading(const entity_t *ent, bool shell,
     out_shadedir[0] = cp * cy;
     out_shadedir[1] = cp * sy;
     out_shadedir[2] = -sp;
+    if (Com_GameIsBlendo())
+        VectorScale(out_shadedir, R_BLENDO_SHADE_GAIN, out_shadedir);
     *out_enabled = true;
 }
 
@@ -4988,7 +4991,10 @@ static color_t VK_Entity_LitColor(const entity_t *ent, bool fullbright,
         !has_static_light) {
         *out_no_static_lighting = true;
     }
-    if (ent->flags & RF_MINLIGHT) {
+    if ((ent->flags & RF_MINLIGHT) && Com_GameIsBlendo()) {
+        if (max(light[0], max(light[1], light[2])) <= 0.1f)
+            VectorSet(light, 0.1f, 0.1f, 0.1f);
+    } else if (ent->flags & RF_MINLIGHT) {
         light[0] = max(light[0], 0.1f);
         light[1] = max(light[1], 0.1f);
         light[2] = max(light[2], 0.1f);
@@ -9133,6 +9139,7 @@ typedef struct {
     cplane_t plane;
     uint32_t color;
     float z_bias;
+    float slope;
 } vk_planar_shadow_ctx_t;
 
 static bool VK_Entity_EmitPlanarShadowTri(const vec3_t a, const vec3_t b,
@@ -9168,6 +9175,7 @@ static bool VK_Entity_EmitPlanarShadowTri(const vec3_t a, const vec3_t b,
         v->pos[2] = (shadow->plane.dist -
                      shadow->plane.normal[0] * p[0] -
                      shadow->plane.normal[1] * p[1]) * inv_nz + shadow->z_bias;
+        v->pos[0] -= shadow->slope * (p[2] - v->pos[2] + shadow->z_bias);
         v->color = shadow->color;
         v->flags = flags;
         VectorCopy(shadow->plane.normal, v->normal);
@@ -9301,7 +9309,7 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         return true;
     }
 
-    float shadowalpha = 0.5f;
+    float shadowalpha = Com_GameIsBlendo() ? R_BLENDO_SHADOW_ALPHA : 0.5f;
     if (vk_shadows->integer >= 2 && ent->bottom_z) {
         float dist = ent->bottom_z - ground.pos[2];
         if (radius > 0.001f) {
@@ -9336,8 +9344,9 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                                   VK_ENTITY_VERTEX_NO_SHADOW |
                                   VK_ENTITY_VERTEX_NO_DLIGHT;
 
-    // Affine planar projection onto the ground plane:
-    //   P(x, y, z) = (x, y, a*x + b*y + c)
+    const float slope = R_PlanarShadowSlope(Com_GameIsBlendo(), ground.plane.normal);
+
+    // Affine planar projection (including the optional horizontal offset)
     // distributes cleanly across the existing GPU MD2/MD5 instance transform,
     // eliminating CPU vertex skinning and per-frame dynamic VB uploads.
     if (vk_entity.stencil_available && fabsf(ground.plane.normal[2]) >= 0.001f) {
@@ -9352,12 +9361,14 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
             transform.origin[1],
             pa * transform.origin[0] + pb * transform.origin[1] + pc,
         };
+        proj_origin[0] -= slope * (transform.origin[2] - proj_origin[2] + z_bias);
         vec3_t proj_axis[3];
         for (int axis = 0; axis < 3; axis++) {
             proj_axis[axis][0] = transform.scaled_axis[axis][0];
             proj_axis[axis][1] = transform.scaled_axis[axis][1];
             proj_axis[axis][2] = pa * transform.scaled_axis[axis][0] +
                                  pb * transform.scaled_axis[axis][1];
+            proj_axis[axis][0] -= slope * (transform.scaled_axis[axis][2] - proj_axis[axis][2]);
         }
 
         if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
@@ -9488,6 +9499,7 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
                     .plane = ground.plane,
                     .color = shadow_color,
                     .z_bias = z_bias,
+                    .slope = slope,
                 };
                 for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
                     if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
@@ -9519,6 +9531,7 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         .plane = ground.plane,
         .color = shadow_color,
         .z_bias = z_bias,
+        .slope = slope,
     };
 
     if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
@@ -12774,7 +12787,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
         vk_shadows = Cvar_Get("gl_shadows", "2", CVAR_ARCHIVE);
     }
     if (!vk_dotshading) {
-        vk_dotshading = Cvar_Get("gl_dotshading", "0", 0);
+        vk_dotshading = Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0", 0);
     }
 #if USE_MD5
     if (!vk_md5_load) {

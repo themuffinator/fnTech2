@@ -1,0 +1,405 @@
+{
+  "record": "2026-12-18-blendo-lighting",
+  "date": "2026-12-18",
+  "status": "PARTIAL",
+  "evidence": "Live",
+  "commit": "caf6aa34c429ffc24f7437740534e54c92596e63",
+  "working_tree": "Includes local menu and reload changes in both baseline and updated builds.",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "live_arch": "x86",
+  "fixtures": {
+    "gb": {
+      "profile": "gravitybone",
+      "steam_app": 974090,
+      "sha256": {
+        "gravitybone.exe": "62035eab6b69458b666f63926634a9a597cb5549694467a019d4d8a9db2861c5",
+        "baseq2/kmq2gamex86.dll": "a44de35857493d173301d617c6fb757071b7b4a04e02a04f3b21a07274616dbc",
+        "baseq2/pak0.pk3": "8ae29d6624d544beef05a9074657ded3bf390c221173bbd97de5d0ece85e65d7"
+      },
+      "observed_settings": {
+        "r_bloom_fast_sample": "0",
+        "r_bloom_sample_size": "128",
+        "r_bloom_darken": "4",
+        "r_bloom_threshold": "0.08",
+        "r_bloom_intensity": "0.6",
+        "r_bloom_diamond_size": "8",
+        "r_bloom_alpha": "0.2",
+        "r_shadowalpha": "0.4",
+        "r_shadows": "1",
+        "r_model_shading": "2"
+      }
+    },
+    "tf": {
+      "profile": "tfol",
+      "steam_app": 214700,
+      "sha256": {
+        "tfol.exe": "710681add14a1688050c755641d93ce58bafaf85e3cb6f8ded471c0c8a21d272",
+        "baseq2/kmq2gamex86.dll": "2140f8e498fb5151fed12296e15669211584c5f1f899cf3cee083a4cf4242845",
+        "baseq2/pak0.pk3": "aadb1fab6d6e7dfd7bf8a299aab6413c5816dbc3ce22f189cacb5289501188e0",
+        "baseq2/pak1.pk3": "9a12da73669712a7835c6bc0703c94503686c6e261d157aa17b2176b872a469b",
+        "baseq2/pak2.pk3": "4f4bbb143d215707b6cca4fdcec4104bb72f8558aa68dcee2b54f733fdbd47b1",
+        "baseq2/pak3_deck.pk3": "3b4f19b677df51034c351e42d7bd136d4f13687706ae39b69f98a4edf5187ed4",
+        "baseq2/pak4_deck.pk3": "269dce62adb1f11591f2621bc9d0519fbfdffc729f18bfca9798c8400a87dfe6"
+      },
+      "observed_settings": {
+        "r_bloom_fast_sample": "0",
+        "r_bloom_sample_size": "256",
+        "r_bloom_darken": "2",
+        "r_bloom_threshold": "0.68",
+        "r_bloom_intensity": "2",
+        "r_bloom_diamond_size": "8",
+        "r_bloom_alpha": "0.3",
+        "r_shadowalpha": "0.4",
+        "r_shadows": "1",
+        "r_model_shading": "2"
+      }
+    }
+  },
+  "fntech2_sha256": {
+    "before": "bcc8569fdf16e68db4c715ce3cdb7a6882deaac8dfb4042fe2c6303a4d6a7435",
+    "intermediate": "2cd1ba8fe1111e3e60f76c623c0c40345c257da775762731be0ea205a2efe56a",
+    "updated": "b15e8a73e750f9aa873f4b992a6e0e601432b3c136bcf06c39dcbeeb626ac8dc"
+  },
+  "reference": "https://github.com/blendogames/thirtyflightsofloving/tree/245e73bb183396319d75d4ca79e4421670a73be3",
+  "tests": {
+    "windows_x86": {
+      "pass": 44,
+      "fail": 0
+    },
+    "windows_x64": {
+      "pass": 44,
+      "fail": 0
+    },
+    "spirv_modules_validated": 116
+  },
+  "capture_notes": [
+    "ROOT is the checkout. STEAM is the supplied steamapps/common directory. Each capture used +exec light.cfg.",
+    "Retail used copies isolated under .tmp and matching video cvars in the config. Wait counts represent one wait per frame, in blocks of 100 for retail.",
+    "Model studies use a forced model at frame 8. Only level views use the default spawn equipment.",
+    "All listed capture processes exited with status zero.",
+    "Replace <run> with run name, <renderer> with renderer and <renderer_bloom> with gl_bloom or vk_bloom. Execute commands in order, expanding waits for retail."
+  ],
+  "commands": {
+    "fntech2_1": "<ROOT>/meson/build/win32-dev/fntech2.exe +set com_gameProfile gravitybone +set basedir <STEAM>/gravitybone +set homedir <ROOT>/.tmp/blendo-light/<run> +set vid_fullscreen 0 +set vid_geometry 1280x1024 +set in_grab 0 +set in_enable 0 +set ui_mouse 0 +set s_enable 0 +set logfile 2 +set ui_backend modern +set r_renderer <renderer> +set fs_screenshotPath homedir +exec light.cfg",
+    "fntech2_2": "<ROOT>/meson/build/win32-dev/fntech2.exe +set com_gameProfile gravitybone +set basedir <STEAM>/gravitybone +set homedir <ROOT>/.tmp/blendo-light/<run> +set vid_fullscreen 0 +set vid_geometry 1280x720 +set in_grab 0 +set in_enable 0 +set ui_mouse 0 +set s_enable 0 +set logfile 2 +set ui_backend modern +set r_renderer <renderer> +set fs_screenshotPath homedir +exec light.cfg",
+    "retail_3": "<ROOT>/.tmp/blendo-light/gb/gravitybone.exe +set basedir <ROOT>/.tmp/blendo-light/gb +set homedir <ROOT>/.tmp/blendo-light/gb +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set s_musicvolume 0 +set s_volume 0 +set cl_ogg_music 0 +set cd_nocd 1 +set logfile 2 +set s_initsound 0 +set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 +exec light.cfg",
+    "retail_4": "<ROOT>/.tmp/blendo-light/gb/gravitybone.exe +set basedir <ROOT>/.tmp/blendo-light/gb +set homedir <ROOT>/.tmp/blendo-light/gb +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set s_musicvolume 0 +set s_volume 0 +set cl_ogg_music 0 +set cd_nocd 1 +set logfile 2 +set s_initsound 0 +set r_mode 9 +exec light.cfg",
+    "retail_5": "<ROOT>/.tmp/blendo-light/gb/gravitybone.exe +set basedir <ROOT>/.tmp/blendo-light/gb +set homedir <ROOT>/.tmp/blendo-light/gb +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set s_musicvolume 0 +set s_volume 0 +set cl_ogg_music 0 +set cd_nocd 1 +set logfile 2 +set s_initsound 0 +set r_mode -1 +set r_customwidth 1152 +set r_customheight 720 +exec light.cfg",
+    "retail_6": "<ROOT>/.tmp/blendo-light/gb/gravitybone.exe +set basedir <ROOT>/.tmp/blendo-light/gb +set homedir <ROOT>/.tmp/blendo-light/gb +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set s_musicvolume 0 +set s_volume 0 +set cl_ogg_music 0 +set cd_nocd 1 +set logfile 2 +set s_initsound 0 +set r_mode -1 +set r_customwidth 960 +set r_customheight 720 +exec light.cfg",
+    "retail_7": "<ROOT>/.tmp/blendo-light/tf-retail/tfol.exe +set basedir <ROOT>/.tmp/blendo-light/tf-retail +set homedir <ROOT>/.tmp/blendo-light/tf-retail +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set s_musicvolume 0 +set s_volume 0 +set cl_ogg_music 0 +set cd_nocd 1 +set logfile 2 +set s_initsound 1 +set r_mode_desktop 0 +set r_mode 17 +exec light.cfg",
+    "fntech2_8": "<ROOT>/meson/build/win32-dev/fntech2.exe +set com_gameProfile tfol +set basedir <STEAM>/thirty_flights_of_loving +set homedir <ROOT>/.tmp/blendo-light/<run> +set vid_fullscreen 0 +set vid_geometry 1280x720 +set in_grab 0 +set in_enable 0 +set ui_mouse 0 +set s_enable 0 +set logfile 2 +set ui_backend modern +set r_renderer <renderer> +set fs_screenshotPath homedir +exec light.cfg"
+  },
+  "sequences": {
+    "fntech2_1": [
+      "set cl_maxfps 60;set r_screenshot_async 0;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set scr_conspeed 0;forcemenuoff;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map parlo1;wait 820",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;wait 8;screenshotpng parlo1;wait 4",
+      "set cl_gun 0;wait 8;screenshotpng parlo1_off;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 8;screenshotpng parlo1_card;wait 4",
+      "gun_model weapons/hammer;wait 8;screenshotpng parlo1_hammer;wait 4",
+      "gun_model weapons/platter;wait 8;screenshotpng parlo1_platter;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set <renderer_bloom> 0;wait 8;screenshotpng parlo1_plain;wait 4",
+      "set <renderer_bloom> 1;wait 6",
+      "map hof1;wait 530",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;wait 8;screenshotpng hof1;wait 4",
+      "set cl_gun 0;wait 8;screenshotpng hof1_off;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 8;screenshotpng hof1_card;wait 4",
+      "gun_model weapons/hammer;wait 8;screenshotpng hof1_hammer;wait 4",
+      "gun_model weapons/platter;wait 8;screenshotpng hof1_platter;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set <renderer_bloom> 0;wait 8;screenshotpng hof1_plain;wait 4",
+      "set <renderer_bloom> 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_2": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map hof1;wait 4600",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_3": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map parlo1;wait 1750",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "map hof1;wait 1160",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_4": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map hof1;wait 5100",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "set fov 70;wait 95;screenshot;wait 4",
+      "set fov 80;wait 95;screenshot;wait 4",
+      "set fov 85;wait 95;screenshot;wait 4",
+      "set fov 90;wait 95;screenshot;wait 4",
+      "set fov 100;wait 95;screenshot;wait 4",
+      "set fov 110;wait 95;screenshot;wait 4",
+      "set cl_widescreen_fov 0;set fov 80;wait 95;screenshot;wait 4",
+      "echo LIGHT_DONE;quit"
+    ],
+    "fntech2_5": [
+      "set cl_maxfps 60;set r_screenshot_async 0;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set scr_conspeed 0;forcemenuoff;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map hof1;wait 530",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;gun_model weapons/hammer;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;wait 8;screenshotpng game;wait 4",
+      "set r_blendo_bloom 0;wait 8;screenshotpng standard;wait 4",
+      "set <renderer_bloom> 0;wait 8;screenshotpng off;wait 4",
+      "set <renderer_bloom> 1;set r_blendo_bloom 1;wait 8;screenshotpng restored;wait 4",
+      "set gl_dotshading 0;wait 8;screenshotpng flat;wait 4",
+      "set gl_dotshading 1;wait 8;screenshotpng lit;wait 4",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_6": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map parlo1;wait 2320",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "map hof1;wait 1160",
+      "echo CHECK_hof1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_7": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map parlo1;wait 9050",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 120;screenshot;wait 4",
+      "set cl_gun 0;wait 120;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 120;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 120;screenshot;wait 4",
+      "gun_model weapons/platter;wait 120;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 120;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "fntech2_8": [
+      "set cl_maxfps 60;set r_screenshot_async 0;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set scr_conspeed 0;forcemenuoff;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map lob1;wait 170",
+      "echo CHECK_lob1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;wait 8;screenshotpng lob1;wait 4",
+      "set cl_gun 0;wait 8;screenshotpng lob1_off;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/v_machn;wait 8;screenshotpng lob1_v_machn;wait 4",
+      "gun_model weapons/v_orange;wait 8;screenshotpng lob1_v_orange;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set <renderer_bloom> 0;wait 8;screenshotpng lob1_plain;wait 4",
+      "set <renderer_bloom> 1;wait 6",
+      "map bar1;wait 495",
+      "echo CHECK_bar1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;wait 8;screenshotpng bar1;wait 4",
+      "set cl_gun 0;wait 8;screenshotpng bar1_off;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/v_machn;wait 8;screenshotpng bar1_v_machn;wait 4",
+      "gun_model weapons/v_orange;wait 8;screenshotpng bar1_v_orange;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set <renderer_bloom> 0;wait 8;screenshotpng bar1_plain;wait 4",
+      "set <renderer_bloom> 1;wait 6",
+      "map parlo1;wait 820",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;wait 8;screenshotpng parlo1;wait 4",
+      "set cl_gun 0;wait 8;screenshotpng parlo1_off;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 8;screenshotpng parlo1_card;wait 4",
+      "gun_model weapons/hammer;wait 8;screenshotpng parlo1_hammer;wait 4",
+      "gun_model weapons/platter;wait 8;screenshotpng parlo1_platter;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set <renderer_bloom> 0;wait 8;screenshotpng parlo1_plain;wait 4",
+      "set <renderer_bloom> 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "retail_9": [
+      "set cl_maxfps 60;set cl_async 0;set paused 0;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map lob1;wait 520",
+      "echo CHECK_lob1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/v_machn;wait 95;screenshot;wait 4",
+      "gun_model weapons/v_orange;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "map bar1;wait 1700",
+      "echo CHECK_bar1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/v_machn;wait 95;screenshot;wait 4",
+      "gun_model weapons/v_orange;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "map parlo1;wait 3050",
+      "echo CHECK_parlo1;fov;cl_gun;viewpos;r_bloom;r_modulate;vid_gamma;wait 95;screenshot;wait 4",
+      "set cl_gun 0;wait 95;screenshot;wait 4",
+      "set cl_gun 1;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_model weapons/card;wait 95;screenshot;wait 4",
+      "gun_model weapons/hammer;wait 95;screenshot;wait 4",
+      "gun_model weapons/platter;wait 95;screenshot;wait 4",
+      "gun_model;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;gun_prev;set r_bloom 0;wait 95;screenshot;wait 4",
+      "set r_bloom 1;wait 6",
+      "echo LIGHT_DONE;quit"
+    ],
+    "fntech2_10": [
+      "set cl_maxfps 60;set r_screenshot_async 0;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set scr_conspeed 0;forcemenuoff;set con_notifytime 0;set con_notifylines 0;set crosshair 0;map lob1;wait 170",
+      "echo CHECK_lob1;fov;cl_gun;viewpos;cl_gunfov;gl_modulate;gl_modulate_entities;gl_bloom;gl_bloom_intensity;gl_bloom_threshold;vid_gamma;r_lightmap_brightness;gun_model weapons/v_orange;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;gun_next;wait 8;screenshotpng game;wait 4",
+      "set r_blendo_bloom 0;wait 8;screenshotpng standard;wait 4",
+      "set <renderer_bloom> 0;wait 8;screenshotpng off;wait 4",
+      "set <renderer_bloom> 1;set r_blendo_bloom 1;wait 8;screenshotpng restored;wait 4",
+      "set gl_dotshading 0;wait 8;screenshotpng flat;wait 4",
+      "set gl_dotshading 1;wait 8;screenshotpng lit;wait 4",
+      "echo LIGHT_DONE;quit"
+    ]
+  },
+  "runs": {
+    "gb-finish-opengl": ["updated", "opengl", "fntech2_1", "fntech2_1", 12],
+    "gb-finish-vulkan": ["updated", "vulkan", "fntech2_1", "fntech2_1", 12],
+    "gb-fixed-opengl": ["intermediate", "opengl", "fntech2_2", "fntech2_1", 12],
+    "gb-fixed-vulkan": ["intermediate", "vulkan", "fntech2_2", "fntech2_1", 12],
+    "gb-hall-retail": ["retail", "retail", "retail_3", "retail_2", 6],
+    "gb-stock-opengl": ["before", "opengl", "fntech2_1", "fntech2_1", 12],
+    "gb-stock-retail": ["retail", "retail", "retail_4", "retail_3", 12],
+    "gb-stock-vulkan": ["before", "vulkan", "fntech2_1", "fntech2_1", 12],
+    "gb-sweep-retail": ["retail", "retail", "retail_3", "retail_4", 8],
+    "gb-sweep16-retail": ["retail", "retail", "retail_5", "retail_4", 8],
+    "gb-sweep43-retail": ["retail", "retail", "retail_6", "retail_4", 8],
+    "gb-toggle-opengl": ["updated", "opengl", "fntech2_1", "fntech2_5", 6],
+    "gb-toggle-vulkan": ["updated", "vulkan", "fntech2_1", "fntech2_5", 6],
+    "gb-wide-retail": ["retail", "retail", "retail_3", "retail_6", 12],
+    "gb-widefinish-opengl": ["updated", "opengl", "fntech2_2", "fntech2_1", 12],
+    "gb-widefinish-vulkan": ["updated", "vulkan", "fntech2_2", "fntech2_1", 12],
+    "tf-club-retail": ["retail", "retail", "retail_7", "retail_7", 6],
+    "tf-finish-opengl": ["updated", "opengl", "fntech2_8", "fntech2_8", 16],
+    "tf-finish-vulkan": ["updated", "vulkan", "fntech2_8", "fntech2_8", 16],
+    "tf-stock-opengl": ["before", "opengl", "fntech2_8", "fntech2_8", 16],
+    "tf-stock-retail": ["retail", "retail", "retail_7", "retail_9", 16],
+    "tf-stock-vulkan": ["before", "vulkan", "fntech2_8", "fntech2_8", 16],
+    "tf-toggle-opengl": ["updated", "opengl", "fntech2_8", "fntech2_10", 6],
+    "tf-toggle-vulkan": ["updated", "vulkan", "fntech2_8", "fntech2_10", 6]
+  },
+  "run_columns": ["build", "renderer", "command", "sequence", "captures"],
+  "retail_card_widths": {
+    "960x720": {
+      "default": 596,
+      "f70": 713,
+      "f80": 596,
+      "f85": 547,
+      "f90": 501,
+      "f100": 421,
+      "f110": 352,
+      "fixed": 596
+    },
+    "1152x720": {
+      "default": 541,
+      "f70": 666,
+      "f80": 541,
+      "f85": 487,
+      "f90": 437,
+      "f100": 349,
+      "f110": 270,
+      "fixed": 715
+    },
+    "1280x720": {
+      "default": 498,
+      "f70": 630,
+      "f80": 498,
+      "f85": 440,
+      "f90": 387,
+      "f100": 290,
+      "f110": 202,
+      "fixed": 794
+    }
+  },
+  "mae_units": "Mean absolute RGB difference from retail per 8-bit channel, rounded to two decimal places. Omit first 72 rows for 1280x1024. No registration.",
+  "mae_columns": ["earlier_opengl", "updated_opengl", "earlier_vulkan", "updated_vulkan"],
+  "comparison_sets": {
+    "gb720": {
+      "retail": "wide-retail (parlo1), hall-retail (hof1)",
+      "earlier": "fixed",
+      "updated": "widefinish",
+      "mae": {
+        "hof1_hammer": [12.25, 1.62, 12.22, 1.52],
+        "hof1_card": [19.58, 2.19, 19.32, 2.02],
+        "hof1": [12.3, 1.43, 12.3, 1.31],
+        "hof1_platter": [23.15, 2.18, 22.98, 2.12],
+        "hof1_plain": [10.52, 1.16, 10.53, 0.7],
+        "parlo1": [63.39, 4.69, 63.49, 5.26],
+        "parlo1_card": [55.39, 5.22, 55.44, 6.01],
+        "parlo1_hammer": [63.25, 5.22, 63.2, 5.59],
+        "parlo1_platter": [61.62, 5.2, 61.6, 6.01],
+        "parlo1_plain": [61.74, 2.94, 61.7, 3.79]
+      }
+    },
+    "gb1024": {
+      "retail": "stock-retail",
+      "earlier": "stock",
+      "updated": "finish",
+      "mae": {
+        "hof1_hammer": [16.8, 3.04, 16.83, 2.6],
+        "hof1_card": [31.18, 3.92, 31.2, 3.46],
+        "hof1": [16.4, 2.58, 16.43, 2.13],
+        "hof1_platter": [25.2, 2.87, 25.24, 2.37],
+        "hof1_plain": [13.24, 1.5, 13.28, 0.86],
+        "parlo1": [58.85, 4.74, 58.88, 5.2],
+        "parlo1_card": [52.39, 5.41, 52.41, 5.26],
+        "parlo1_hammer": [57.8, 5.35, 57.88, 4.42],
+        "parlo1_platter": [57.03, 5.02, 57.12, 5.39],
+        "parlo1_plain": [57.33, 3.58, 57.34, 3.07]
+      }
+    },
+    "tf720": {
+      "retail": "stock-retail (lob1, bar1), club-retail (parlo1)",
+      "earlier": "stock",
+      "updated": "finish",
+      "mae": {
+        "lob1_v_orange": [25.02, 1.4, 24.85, 1.62],
+        "lob1": [23.03, 1.35, 23.01, 1.5],
+        "lob1_v_machn": [21.92, 1.35, 21.89, 1.5],
+        "lob1_off": [22.37, 1.32, 22.4, 1.4],
+        "lob1_plain": [1.96, 0.89, 1.81, 0.83],
+        "bar1": [2.88, 0.96, 2.89, 0.98],
+        "bar1_v_orange": [3.46, 0.98, 3.46, 1.01],
+        "bar1_v_machn": [2.65, 0.89, 2.66, 0.92],
+        "bar1_plain": [0.82, 0.81, 0.62, 0.64],
+        "parlo1": [32.0, 5.73, 20.83, 5.83],
+        "parlo1_card": [33.65, 5.39, 23.13, 5.3],
+        "parlo1_hammer": [30.83, 5.88, 20.59, 6.41],
+        "parlo1_platter": [31.54, 5.17, 21.1, 5.7],
+        "parlo1_plain": [18.07, 3.97, 7.67, 4.28]
+      }
+    }
+  },
+  "toggle_mae_vs_game": {
+    "gb-toggle-opengl": {
+      "standard": 4.3479,
+      "off": 4.3964,
+      "restored": 0.0,
+      "flat": 1.7199,
+      "lit": 0.0
+    },
+    "gb-toggle-vulkan": {
+      "standard": 4.3101,
+      "off": 4.5156,
+      "restored": 0.0,
+      "flat": 1.6975,
+      "lit": 0.0
+    },
+    "tf-toggle-opengl": {
+      "standard": 22.3587,
+      "off": 23.1279,
+      "restored": 0.0,
+      "flat": 3.0549,
+      "lit": 0.0
+    },
+    "tf-toggle-vulkan": {
+      "standard": 22.1927,
+      "off": 22.9419,
+      "restored": 0.0,
+      "flat": 3.0237,
+      "lit": 0.0
+    }
+  },
+  "limitations": ["JPEG compression, actor motion, lift timing, filtering and approximate glow.", "No campaign, all-event, physical HDR, x64 retail module or other platform sign-off."]
+}

@@ -282,6 +282,26 @@ def test_bloom_pyramid_and_parity_contracts():
     assert "shadow_glowmap_tuning.x" in vk_world_frag
 
 
+def test_blendo_lighting_contracts():
+    def source(name):
+        return (REPO_ROOT / "src" / name).read_text(encoding="utf-8")
+
+    client = source("client/view.c")
+    assert "KMQ2_STAT_BLOOMINTENSITY" in client and "KMQ2_STAT_BLOOMALPHA" in client
+    assert 'Cvar_Get("cl_gunfov", Com_GameIsBlendo() ? "0" : "90"' in source("client/main.c")
+    assert 'Cvar_Get("fov", Com_GameIsGravityBone() ? "80" : "90"' in source("client/main.c")
+    for name in ("refresh/main.c", "rend_vk/vk_entity.c"):
+        assert 'Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0"' in source(name)
+    for name in ("refresh/world.c", "rend_vk/vk_world.c"):
+        assert "Com_GameIsBlendo() && !bsp->relight" in source(name)
+    # Both shader compilers must see the same input, including the cache digest.
+    assert "SZ_Write(buf, gl_blendo_bloom, gl_blendo_bloom_size)" in source("refresh/shader.c")
+    assert '#include "../../renderer/blendo_bloom.glsl"' in source("rend_vk/shaders/vk_bloom_prefilter.frag")
+    assert "blendo_bloom.glsl" in (REPO_ROOT / "scripts/gen_vk_shaders.py").read_text(encoding="utf-8")
+    assert "blendo_bloom[2] > 0.0f && !GL_IsLinearPipeline()" in source("refresh/main.c")
+    assert "blendo_bloom[2] > 0.0f && !linear_pipe" in source("rend_vk/vk_postprocess.c")
+
+
 def test_bmodel_texture_mapping_and_getpicsize_contracts():
     import re
 

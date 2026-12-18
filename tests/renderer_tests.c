@@ -19,6 +19,7 @@ version.
 #include "common/math.h"
 #include "renderer/asset_residency.h"
 #include "renderer/bloom_params.h"
+#include "renderer/blendo_lighting.h"
 #include "renderer/blue_noise.h"
 #include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
@@ -2508,8 +2509,34 @@ static int test_perf07_light_cluster_frustum_and_stress(void)
     return 0;
 }
 
+static int test_blendo_planar_shadows(void)
+{
+    const vec3_t up = { 0, 0, 1 }, down = { 0, 0, -1 }, ramp = { 0.6f, 0, 0.8f };
+    CHECK(R_PlanarShadowSlope(false, up) == 0);
+    CHECK(R_PlanarShadowSlope(true, ramp) == 0);
+    CHECK(R_PlanarShadowSlope(true, up) == R_PlanarShadowSlope(true, down));
+    CHECK(fabsf(64.0f * R_PlanarShadowSlope(true, up) - 45.25483f) < 1e-4f);
+    return 0;
+}
+
 static int test_bloom_params_math(void)
 {
+    // Steam settings and the TFoL target_bloomer peak (560, 240).
+    vec4_t blendo;
+    R_BlendoBloomParams(blendo, true, 1280, 1024, 560, 240);
+    CHECK(blendo[0] == 1.0f / 128 && blendo[1] == 10.0f / 1024);
+    CHECK(blendo[2] == 0.2f && blendo[3] < 0.0f);
+    R_BlendoBloomParams(blendo, false, 1280, 720, 0, 0);
+    CHECK(blendo[0] == 1.0f / 256 && blendo[1] == 5.0f / 720);
+    CHECK(blendo[2] == 0.3f && blendo[3] == 0.0f);
+    R_BlendoBloomParams(blendo, false, 720, 1280, 560, 240);
+    CHECK(blendo[1] == 1.0f / 256 && fabsf(blendo[2] - 0.54f) < 1e-5f);
+    CHECK(fabsf(blendo[3] - 5.6f) < 1e-5f);
+    R_BlendoBloomParams(blendo, false, 1, 1, -32768, 32767);
+    CHECK(blendo[2] == 1.0f && blendo[3] == 0.0f);
+    R_BlendoBloomParams(blendo, false, 1920, 0, 200, 200);
+    CHECK(blendo[0] == 0 && blendo[1] == 0 && blendo[2] == 0 && blendo[3] == 0);
+
     // 1. Mip chain sizing: standard, odd, tiny, and extreme aspect ratios.
     r_bloom_mip_chain_t chain;
     R_Bloom_CalcMipChain(1920, 1080, 2, 5, &chain);
@@ -8109,6 +8136,8 @@ int main(void)
     if (test_dds_decoder())
         return 1;
     if (test_dof_dispatch_math())
+        return 1;
+    if (test_blendo_planar_shadows())
         return 1;
     if (test_bloom_params_math())
         return 1;

@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "../../renderer/blendo_bloom.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D scene_sampler;
 layout(set = 0, binding = 1) uniform sampler2D emission_sampler;
@@ -73,6 +76,10 @@ float karis_weight(vec3 c) {
 void main() {
     vec2 dst_size = max(push_data.sizes.xy, vec2(1.0));
     vec2 tc = gl_FragCoord.xy / dst_size;
+    if (push_data.aux.z > 0.5) {
+        out_color = vec4(blendo_bloom(scene_sampler, tc, push_data.params), 1.0);
+        return;
+    }
     float threshold = max(push_data.params.x, 0.0);
     float knee_param = clamp(push_data.params.y, 0.0, 1.0);
     float firefly = push_data.params.z;

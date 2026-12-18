@@ -321,7 +321,7 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
         sel = "Join / Host";
         right = "Profile: " + profile_key + "  |  " + status_notice;
     } else if (active_screen == "saves") {
-        sel = "Load / Save / Delete";
+        sel = cap_career ? (load_only ? "Load" : "Save") : "Load / Save / Delete";
         right = status_notice;
     } else if (active_screen == "demos") {
         sel = "Play Demo";
@@ -332,6 +332,9 @@ void RmlRuntime::Impl::UpdateShellPromptForScreen()
     } else if (active_screen == "player") {
         sel = "Change Option";
         right = "Player: " + player_name;
+    } else if (cap_career) {
+        back = quit_modal_open ? "Cancel" : (in_game && career_page == "main" ? "Resume" : "Back");
+        right = "fnTech2";
     } else {
         back = "Back / Resume";
         right = "Input: " + prompt_device + "  |  Theme: " + theme_family_label;
@@ -427,6 +430,7 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
     const fntech2_ui_caps_t caps = ui_spec ? ui_spec->caps : FNTECH2_UICAP_NONE;
 
     SetBound(cap_campaigns,        (caps & FNTECH2_UICAP_CAMPAIGNS) != 0ULL,        "cap_campaigns");
+    SetBound(cap_career,           (caps & FNTECH2_UICAP_CAREER) != 0ULL,           "cap_career");
     SetBound(cap_skirmish_primary, (caps & FNTECH2_UICAP_SKIRMISH_PRIMARY) != 0ULL, "cap_skirmish_primary");
     SetBound(cap_multiplayer,      (caps & FNTECH2_UICAP_MULTIPLAYER) != 0ULL,      "cap_multiplayer");
     SetBound(cap_bots,             (caps & FNTECH2_UICAP_BOTS) != 0ULL,             "cap_bots");
@@ -485,9 +489,7 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
     SetBound(has_game_logo, logo_ok, "has_game_logo");
     SetBound(logo_src, logo_ok ? std::string("logo://profile") : std::string(), "logo_src");
     if (logo_ok) {
-        const float max_w = 356.0f;
-        const float max_h = 104.0f;
-        const float s = std::min(max_w / static_cast<float>(lw), max_h / static_cast<float>(lh));
+        const float s = std::min(356.0f / static_cast<float>(lw), 104.0f / static_cast<float>(lh));
         int dw = std::max(48, static_cast<int>(std::lround(static_cast<float>(lw) * s)));
         int dh = std::max(28, static_cast<int>(std::lround(static_cast<float>(lh) * s)));
         SetBound(logo_w_dp, std::to_string(dw) + "dp", "logo_w_dp");
@@ -660,6 +662,8 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
 
     double t0 = host.get_time_sec ? host.get_time_sec() : 0.0;
     std::string path = "ui/" + screen + ".rml";
+    if (cap_career && screen == "title")
+        path = "ui/blendo.rml";
     Rml::ElementDocument *doc = context->LoadDocument(path);
     double t1 = host.get_time_sec ? host.get_time_sec() : 0.0;
     stats.last_page_open_ms = (t1 - t0) * 1000.0;
@@ -675,6 +679,8 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
     ShellDomSlots sh{};
     sh.backdrop = doc->GetElementById("shell-backdrop");
     sh.scrim = doc->GetElementById("shell-scrim");
+    if (sh.scrim && cap_career && profile_key == "tfol")
+        sh.scrim->SetClass("flights-scrim", true);
     sh.sel_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("shell-p-sel"));
     sh.tabs_item = doc->GetElementById("shell-p-tabs");
     sh.back_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("shell-p-back"));
@@ -685,6 +691,20 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
 
     /* Cache per-screen entrance/modal/search/preview DOM targets ONCE at document load */
     if (screen == "title") {
+        if (cap_career) {
+            // Keep a text action whenever an installed bitmap is absent or
+            // undecodable. Image layout alone cannot detect a missing texture.
+            Rml::ElementList images;
+            doc->GetElementsByClassName(images, "career-art");
+            for (auto *img : images) {
+                Rml::Vector2f size{};
+                float ratio = 0.0f;
+                if (img->GetIntrinsicDimensions(size, ratio) && size.x > 0 && size.y > 0)
+                    img->GetParentNode()->SetClass("with-art", true);
+                else
+                    img->SetClass("hidden", true);
+            }
+        }
         Rml::ElementList rails, plinths;
         doc->GetElementsByClassName(rails, "title-rail");
         doc->GetElementsByClassName(plinths, "title-plinth");
@@ -745,13 +765,14 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
 
     active_screen = screen;
     menu_open = true;
+    career_focus_pending = cap_career && screen == "title";
     RefreshScreenData(screen);
     if (sys_iface) sys_iface->SyncClockToHost();
     doc->Show();
     if (!was_open || prev_screen != screen) {
         const bool is_back = (!push_history && !prev_screen.empty() && prev_screen != screen);
         TriggerScreenEntrance(doc, screen, is_back);
-        if (screen == "title") {
+        if (screen == "title" && !cap_career) {
             auto sh_it = shell_slots.find("title");
             if (sh_it != shell_slots.end()) {
                 Rml::Element *cta = in_game ? sh_it->second.title_cta_resume : sh_it->second.title_cta_play;
@@ -870,6 +891,17 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("quit_modal_open", &quit_modal_open);
 
     ctor.Bind("cap_campaigns", &cap_campaigns);
+    ctor.Bind("cap_career", &cap_career);
+    ctor.Bind("career_page", &career_page);
+    ctor.Bind("career_choice", &career_choice);
+    ctor.Bind("career_icon", &career_icon);
+    ctor.Bind("career_effects", &career_effects);
+    ctor.Bind("career_music", &career_music);
+    ctor.Bind("career_sensitivity", &career_sensitivity);
+    ctor.Bind("career_sensitivity_bar", &career_sensitivity_bar);
+    ctor.Bind("career_invert", &career_invert);
+    ctor.Bind("career_gamepad", &career_gamepad);
+    ctor.Bind("load_only", &load_only);
     ctor.Bind("cap_skirmish_primary", &cap_skirmish_primary);
     ctor.Bind("cap_multiplayer", &cap_multiplayer);
     ctor.Bind("cap_bots", &cap_bots);
@@ -1122,7 +1154,13 @@ void RmlRuntime::Impl::RegisterDataModel()
         if (!args.empty()) HandleAction(args[0].Get<Rml::String>());
     });
     ctor.BindEventCallback("open_screen", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-        if (!args.empty()) SwitchScreen(args[0].Get<Rml::String>(), true);
+        if (args.empty()) return;
+        const auto screen = args[0].Get<Rml::String>();
+        if (screen == "settings" && args.size() > 1) {
+            settings_tab = std::clamp(args[1].Get<int>(), 0, static_cast<int>(kSettingsTotalTabs) - 1);
+            SetBound(settings_filter, std::string(), "settings_filter");
+        }
+        SwitchScreen(screen, true);
     });
     ctor.BindEventCallback("apply_preset", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) ApplyPreset(args[0].Get<Rml::String>());
@@ -1326,7 +1364,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.BindEventCallback("load_save_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.empty() || !host.exec_cmd) return;
         size_t slot = static_cast<size_t>(std::max(0, args[0].Get<int>()));
-        if (slot >= vis_saves.size() || !vis_saves[slot].occupied) return;
+        if ((cap_career && !load_only) || slot >= vis_saves.size() || !vis_saves[slot].occupied) return;
         std::string cmd = "load \"" + vis_saves[slot].slot + "\"\n";
         host.exec_cmd(cmd.c_str());
         if (host.on_close_menu) host.on_close_menu();
@@ -1334,7 +1372,7 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.BindEventCallback("write_save_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.empty() || !host.exec_cmd) return;
         size_t idx = static_cast<size_t>(std::max(0, args[0].Get<int>()));
-        if (idx >= vis_saves.size() || !vis_saves[idx].writable) return;
+        if (load_only || idx >= vis_saves.size() || !vis_saves[idx].writable) return;
         const auto &sv = vis_saves[idx];
         if (sv.occupied) {
             save_modal_action = "overwrite";
@@ -1792,9 +1830,33 @@ void RmlRuntime::Resize(int width, int height, float dpi_scale)
 bool RmlRuntime::OpenScreen(const std::string &screen_name)
 {
     if (!impl_->initialized) return false;
+    if (impl_->cap_career && (screen_name == "multiplayer" || screen_name == "startserver" ||
+        screen_name == "player" || screen_name == "mods" || screen_name == "demos"))
+        return false;
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
     impl_->SetBound(impl_->save_modal_open, false, "save_modal_open");
+    if (impl_->cap_career) {
+        std::string page = "main";
+        if (screen_name == "campaigns" || screen_name == "career") page = "career";
+        if (screen_name == "options" || screen_name == "credits" ||
+            screen_name == "sound" || screen_name == "controls") page = screen_name;
+        impl_->SetBound(impl_->career_page, page, "career_page");
+        if (page != "main" || screen_name == "title" || screen_name == "quit") {
+            impl_->SetBound(impl_->quit_modal_open, screen_name == "quit", "quit_modal_open");
+            return impl_->SwitchScreen("title", false);
+        }
+        if (screen_name == "loadgame" || screen_name == "savegame" || screen_name == "saves") {
+            const bool playing = impl_->host.is_in_game && impl_->host.is_in_game();
+            impl_->SetBound(impl_->load_only, !playing || screen_name == "loadgame", "load_only");
+            return impl_->SwitchScreen("saves", false);
+        }
+        if (screen_name == "video" || screen_name == "keys") {
+            impl_->settings_tab = screen_name == "video" ? 1 : 8;
+            impl_->SetBound(impl_->settings_filter, std::string(), "settings_filter");
+            return impl_->SwitchScreen("settings", false);
+        }
+    }
     if (screen_name == "startserver") {
         impl_->SetBound(impl_->mp_tab, 1, "mp_tab");
         return impl_->SwitchScreen("multiplayer", false);
@@ -1848,6 +1910,10 @@ void RmlRuntime::Tick(double now_sec)
     }
 
     if (!impl_->menu_open) return;
+
+    // Reset commands and changes from the console take effect outside RmlUi.
+    if (impl_->cap_career && impl_->active_screen == "title")
+        impl_->RefreshCareerControls();
 
     if (impl_->settings_filter != impl_->prev_settings_filter) {
         impl_->prev_settings_filter = impl_->settings_filter;
@@ -1905,6 +1971,17 @@ void RmlRuntime::Tick(double now_sec)
     if (needs_layout_update || rml_due) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
         impl_->context->Update();
+        // Focus only after data-class-hidden has switched the visible page.
+        const bool focus_page = impl_->career_focus_pending && impl_->active_screen == "title";
+        if (focus_page) {
+            impl_->career_focus_pending = false;
+            impl_->UpdateShellPromptForScreen();
+            std::string id = impl_->quit_modal_open ? "quit-cancel" :
+                impl_->career_page != "main" ? impl_->career_page + "-first" :
+                "title-cta-play";
+            if (auto *target = impl_->docs.at("title")->GetElementById(id))
+                target->Focus();
+        }
         double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
         impl_->stats.cpu_update_ms = (t1 - t0) * 1000.0;
         /* Pure visual opacity/transform animations do not trigger RmlUi layout reflow;
@@ -1912,7 +1989,8 @@ void RmlRuntime::Tick(double now_sec)
         if (needs_layout_update) {
             impl_->stats.layout_passes = 1;
         }
-        impl_->dirty_layout = false;
+        // Apply the focus style next frame even when there is no page animation.
+        impl_->dirty_layout = focus_page;
     }
 }
 
@@ -2125,6 +2203,11 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
     impl_->last_activity_sec = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
     impl_->dirty_layout = true;
 
+    if (down && impl_->cap_career && impl_->quit_modal_open &&
+        (rml_key == Rml::Input::KI_Y || rml_key == Rml::Input::KI_N)) {
+        impl_->HandleAction(rml_key == Rml::Input::KI_Y ? "confirm_quit" : "cancel_quit");
+        return true;
+    }
     if (down && rml_key == Rml::Input::KI_ESCAPE) {
         if (impl_->con_osk && impl_->con_osk->IsOskActive() && !impl_->con_osk->IsOskServingConsole()) {
             impl_->con_osk->ExecOskCommand("cancel", 0);
@@ -2286,7 +2369,7 @@ bool RmlRuntime::OnKeyBindCapture(int engine_key, bool down)
         std::string prev_label;
         if (!prev_cmd.empty() && !EqualsIcase(prev_cmd, impl_->bind_capture_cmd)) {
             prev_label = prev_cmd;
-            for (const auto &def : GetKeyBindDefs()) {
+            for (const auto &def : GetKeyBindDefs(impl_->ui_spec ? impl_->ui_spec->caps : FNTECH2_UICAP_NONE)) {
                 if (EqualsIcase(prev_cmd, def.cmd)) {
                     prev_label = def.label;
                     break;

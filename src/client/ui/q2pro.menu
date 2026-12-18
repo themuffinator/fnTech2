@@ -30,6 +30,7 @@ weapon <model>
 
 color <state> <color>
 
+ifprofile [!]<profile-key>  // non-nesting. "blendo" matches gravitybone and tfol
 begin <menuname>
    title <menutitle>
    banner <image>
@@ -161,9 +162,13 @@ begin effects
     blank
     section "Style, Visibility & Classic FX"
     action "retro displays & cel-shading..." pushmenu effects_retro
+ifprofile blendo
+    action "particles & decals..." pushmenu effects_particles
+else
     action "player & pickup visibility..." pushmenu effects_visibility
     action "particles, decals & explosions..." pushmenu effects_particles
     action "railgun trail setup..." pushmenu railtrail
+endif
 end
 
 begin effects_lighting
@@ -216,8 +221,10 @@ begin effects_materials
     toggle "portals & security cams" r_portals
     blank
     section "Models & Geometry"
+ifprofile !blendo
     toggle "remastered MD5 models" gl_md5_use
     range "MD5 LOD distance" gl_md5_distance 256 4096 256
+endif
     values "model subdivision" r_model_subdivision "off" "4x (level 1)" "16x (level 2)"
     toggle "coplanar Z-fix" gl_zfix
     range "near clip (znear)" gl_znear 0.5 8.0 0.5
@@ -236,7 +243,9 @@ begin effects_enhanced
     toggle "enhanced gore & wet blood" r_effects_gore
     range "blood decal lifetime" r_effects_gore_lifetime 5 300 5
     toggle "impact marks & decals" r_decals
+ifprofile !blendo
     toggle "team weapon colors" r_team_weapon_colors
+endif
 end
 
 begin effects_post
@@ -250,6 +259,9 @@ begin effects_post
     toggle "scotopic dark adapt" r_hdr_scotopic
     section "Post-Processing & Camera"
     toggle "bloom glow" gl_bloom
+ifprofile blendo
+    toggle "Blendo bloom (SDR)" r_blendo_bloom
+endif
     range "glowmap intensity" gl_glowmap_intensity 0.0 2.0 0.1
     toggle "HDR light coronas" r_coronas
     values "camera motion blur" r_motionBlur "off" "low" "medium" "high"
@@ -278,6 +290,7 @@ begin effects_retro
     toggle "world cel outlines" r_celShadingWorld
 end
 
+ifprofile !blendo
 begin effects_visibility
     title "Player & Pickup Visibility"
     section "Player Highlights & Outlines"
@@ -299,6 +312,7 @@ begin effects_visibility
     values "colored held weapons" r_vwep_shading "off" "always" "multiplayer"
     range "held weapon strength" r_vwep_shading_strength 0.0 1.0 0.1
 end
+endif
 
 begin effects_particles
     title "Particles, Decals & Explosions"
@@ -306,15 +320,20 @@ begin effects_particles
     toggle "soft particles" r_depthFade
     toggle "lit & absorbing smoke" r_smoke_lighting
     toggle "world decals" r_decals
+ifprofile !blendo
     toggle "entity glowing" cl_noglow ~
+endif
     toggle "light flares" cl_flares
     range "flare fade speed" gl_flarespeed 1 16 1
+ifprofile !blendo
     toggle "grenade explosions" cl_disable_explosions ~0
     toggle "rocket explosions" cl_disable_explosions ~1
     blank
     action --align "railgun trail setup..." pushmenu railtrail
+endif
 end
 
+ifprofile !blendo
 begin railtrail
     title "Railgun Trail Setup"
     values "rail trail type" cl_railtrail_type \
@@ -327,11 +346,53 @@ begin railtrail
     strings "spiral color" cl_railspiral_color \
         black red green yellow blue cyan magenta white
 end
+endif
 
 // ===================================================================
 // OPTIONS HUB
 // ===================================================================
 
+ifprofile blendo
+begin options
+    banner m_banner_options
+    action "Sound" pushmenu sound
+    action "Controls" pushmenu controls
+    action "Display" pushmenu video
+    blank
+    action "More Options" pushmenu more_options
+    blank
+    action "Main Menu" pushmenu main
+end
+
+begin more_options
+    title "More Options"
+    action "Screen & HUD" pushmenu screen
+    action "Effects & Graphics" pushmenu effects
+    action "Files & Storage" pushmenu storage
+    blank
+    pairs "pause on load" cl_loadpaused Off 0 "During Load" 1 "Until Key" 2
+    toggle "timestamped screenshots" r_screenshot_timestamp
+    toggle "Discord presence" cl_discord_rpc
+    blank
+    pairs "menu style" ui_backend Classic classic Modern modern
+    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "Rendition Verite" verite "Matrox Mystique" mystique "PowerVR PCX2" powervr "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
+    action "Done" popmenu
+end
+
+begin controls
+    banner m_banner_options
+    section "Controls"
+    range "Mouse Sensitivity" sensitivity 0.1 10 0.1
+    toggle "Invert Mouse" m_invert_y
+    toggle "Use Gamepad" in_gamepad
+    blank
+    action "Customize Keys" pushmenu keys
+    action "More Input Settings" pushmenu input
+    blank
+    action "Reset Defaults" "popmenu; reset sensitivity; reset m_invert_y; reset in_gamepad; pushmenu controls"
+    action "Done" popmenu
+end
+else
 begin options
     //title "Options"
     banner m_banner_options
@@ -352,12 +413,28 @@ begin options
     pairs "menu style" ui_backend Classic classic Modern modern
     pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "Rendition Verite" verite "Matrox Mystique" mystique "PowerVR PCX2" powervr "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
 end
+endif
 
 // ===================================================================
 // SOUND & AUDIO
 // ===================================================================
 
+ifprofile blendo
 begin sound
+    banner m_banner_options
+    section "Sound"
+    range "Effects Volume" s_volume 0 1
+    range "Music Volume" ogg_volume 0 1
+    blank
+    action "More Sound Settings" pushmenu sound_advanced
+    action "Reset Defaults" "popmenu; reset s_volume; reset ogg_volume; pushmenu sound"
+    action "Done" popmenu
+end
+
+begin sound_advanced
+else
+begin sound
+endif
     title "Sound Setup"
     section "Device & Output"
     values "sound engine" s_enable "no sound" "software" "OpenAL"
@@ -366,11 +443,15 @@ begin sound
     values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
     audiohrtf "HRTF profile" s_alHrtfId
     blank
+ifprofile !blendo
     section "Volumes & Captions"
     range "sound volume" s_volume 0 1
     range "dialogue volume" s_dialogueVolume 0 2 0.1
     pairs "dialogue ducking" s_dialogueDucking Off 0 Subtle 0.25 Default 0.35 Strong 0.5
     range "music volume" ogg_volume 0 1
+else
+    section "Captions"
+endif
     values "subtitles" cl_subtitles "off" "dialogue" "all captions"
     toggle "directional captions" cl_subtitles_directional
     values "background audio" s_auto_focus "always" "when visible" "when focused"
@@ -401,15 +482,19 @@ begin sound_music
     toggle "enable music" ogg_enable
     pairs "music fade time" s_musicFadeMs Instant 0 "150 ms" 150 "250 ms" 250 "400 ms" 400
     toggle "async music stream" s_asyncStreamDecode
+ifprofile !blendo
     toggle "shuffle tracks" ogg_shuffle
     toggle "ignore track 0" ogg_ignoretrack0
     toggle "remap expansion tracks" ogg_remap_tracks
+endif
     values "now playing HUD" ogg_showtrack "off" "toast" "always"
     blank
     section "Engine & Misc Audio"
     toggle "parallel SFX preload" s_asyncSfxPreload
     values "ambient sounds" s_ambient "no" "yes" "only player's own"
+ifprofile !blendo
     values "chat beep" cl_chat_sound "disabled" "default" "alternative"
+endif
     pairs "audio mem budget" s_memoryBudgetMB Unlimited 0 "16 MB" 16 "32 MB" 32 "64 MB" 64 "128 MB" 128
     range "sound latency" s_mixahead 0.05 0.2
 end
@@ -427,21 +512,27 @@ begin screen
     range "HUD opacity" scr_alpha 0 1
     pairs "HUD aspect anchor" scr_hud_aspect "Auto" auto "4:3" "4:3" "16:9" "16:9" "21:9" "21:9" "Full" full
     range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
+ifprofile !blendo
     toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
     values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
+endif
     pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
     pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
     blank
     action --align "weapon viewmodel..." pushmenu screen_weapon
     action --align "crosshair setup..." pushmenu crosshair
     action --align "counters, console & overlays..." pushmenu screen_overlays
+ifprofile !blendo
     action --align "chat hud..." pushmenu chathud
+endif
 end
 
 begin screen_weapon
     title "Weapon Viewmodel"
     values "weapon model" cl_gun "hidden" "visible" "always"
+ifprofile !blendo
     values "weapon hand" hand "right" "left" "center"
+endif
     range "weapon FOV" cl_gunfov 0 110 5
     range "weapon offset X" cl_gun_x -4 4 0.5
     range "weapon offset Y" cl_gun_y -4 4 0.5
@@ -456,10 +547,12 @@ begin screen_overlays
     toggle "show frame time" scr_showframetime
     toggle "show speedometer" scr_showspeed
     toggle "show level timer" scr_showtimer
+ifprofile !blendo
     toggle "show kills & secrets" scr_showkills
     toggle "ping graph" scr_lag_draw
     values "demo bar" scr_demobar no yes verbose
     toggle "cgame notifications" cl_cgame_notify
+endif
     blank
     section "Console & Menu Input"
     pairs "console scale" con_scale auto 0 1x 1 2x 2 3x 3 4x 4
@@ -494,6 +587,7 @@ begin crosshair_vector
     toggle "vector hit pulse" cl_crosshair_hit_pulse
 end
 
+ifprofile !blendo
 begin chathud
     title "Chat HUD"
     values "use chat hud" scr_chathud "no" "yes" "only switchable"
@@ -530,6 +624,7 @@ begin downloads
     toggle "HTTP downloads" cl_http_downloads
 end
 
+endif
 begin storage
     title "Files & Storage"
     section "Media & Cache Paths"
@@ -551,7 +646,9 @@ begin storage_folders
     action "open configs folder" openConfigFolder
     action "open screenshots folder" openScreenshotsFolder
     action "open videos folder" openVideosFolder
+ifprofile !blendo
     action "open demos folder" openDemosFolder
+endif
     action "open logs folder" openLogsFolder
     action "open crashes folder" openCrashesFolder
     action "open cache folder" openCacheFolder
@@ -657,6 +754,43 @@ begin haptics
     action --align "test rumble" joy_rumble_test
 end
 
+ifprofile blendo
+begin keys
+    banner m_banner_options
+    bind "Move Forward" +forward
+    bind "Move Backwards" +back
+    bind "Move Left" +moveleft
+    bind "Move Right" +moveright
+    bind "Jump" +moveup
+    bind "Crouch" +movedown
+    bind "Use Item" +attack
+    bind "Select Previous Item" weapprev
+    bind "Select Next Item" weapnext
+    bind "Action" +use
+    bind "Center View" centerview
+    bind "Quick Save" "save quick"
+    bind "Quick Load" "load quick"
+    blank
+    action "More Keys" pushmenu keys_utility
+    action "Done" popmenu
+end
+
+begin keys_utility
+    title "More Keys"
+    bind "Pause" pause
+    bind "Effects Volume Down" volume_lower
+    bind "Effects Volume Up" volume_raise
+    bind "Music Volume Down" musicvolume_lower
+    bind "Music Volume Up" musicvolume_raise
+    bind "Screenshot" screenshot
+    bind "Quick Turn" turn180
+    bind "Gyro Aim" +gyro
+    bind "Gyro Ratchet" +gyro_off
+    bind "Reset Gyro Horizon" joy_gyro_reset_horizon
+    action "Legacy Look" pushmenu legacykeys
+    action "Done" popmenu
+end
+else
 begin keys
     title "Key Bindings"
     section "Combat & Movement"
@@ -707,6 +841,7 @@ begin keys_advanced
     bind "gyro ratchet off" +gyro_off
     bind "gyro reset horizon" joy_gyro_reset_horizon
 end
+endif
 
 begin legacykeys
     title "Legacy Key Bindings"
@@ -720,6 +855,85 @@ begin legacykeys
     bind "keyboard look" +klook
 end
 
+ifprofile tfol
+begin singleplayer
+    banner m_banner_game
+    action "1. Thirty Flights of Loving" "forcemenuoff; set commentary 0; set skill 1; newgame"
+    action "   A. Developer Commentary" "forcemenuoff; set commentary 1; set skill 1; newgame"
+    action "2. Gravity Bone" "forcemenuoff; set commentary 0; set skill 1; gravitybonegame"
+    action "   A. Developer Commentary" "forcemenuoff; set commentary 1; set skill 1; gravitybonegame"
+    blank
+    action "Load Game" pushmenu loadgame
+    action "Save Game" pushmenu savegame
+    blank
+    action "Credits" pushmenu credits
+    blank
+    action "Cancel" popmenu
+end
+
+endif
+ifprofile gravitybone
+begin singleplayer
+    banner m_banner_game
+    action "Start New Game" "forcemenuoff; newgame"
+    blank
+    action "Load Game" pushmenu loadgame
+    action "Save Game" pushmenu savegame
+    blank
+    action "Credits" pushmenu credits
+    blank
+    action "Cancel" popmenu
+end
+
+endif
+
+ifprofile tfol
+begin credits
+    title "Thirty Flights of Loving"
+    section "Created by Brendon Chung"
+    section "Blendo Games"
+    blank
+    section "Powered by"
+    section "Lazarus - David Hyde and Mad Dog"
+    section "KMQuake II - Knightmare"
+    section "Quake II - id Software"
+    blank
+    section "Music by Chris Remo"
+    section "Sound library - Soundsnap"
+    section "Additional audio"
+    section "Jared Emerson-Johnson and AJ Locascio"
+    blank
+    section "Special thanks"
+    section "Brian Chan, Dustin Darcy, MJ Kwan"
+    section "Mimi Kwan, Mike Tipul, Neil Mehta"
+    section "Rob MacBride, Robert Yang"
+    section "Sanjay Madhav, Ty Taylor"
+    section "Wallace Huang, Owen Macindoe"
+    blank
+    section "Linux and SDL2 - Ethan Lee"
+    section "Mac - Corwin Light-Williams"
+    section "Gamepad icons - Kenney Input Prompts"
+    action "Back" popmenu
+end
+endif
+ifprofile gravitybone
+begin credits
+    title "Citizen Abel - Gravity Bone"
+    section "Created by"
+    section "Brendon Chung - Blendo Games"
+    blank
+    section "Special Thanks"
+    section "David Hyde & Mad Dog"
+    section "Knightmare"
+    section "id Software"
+    blank
+    section "Music by"
+    section "Xavier Cugat"
+    blank
+    action "Back" popmenu
+end
+endif
+ifprofile !blendo
 begin weapons
     title "Weapon Bindings"
     section "Base Quake II"
@@ -850,6 +1064,7 @@ begin singleplayer
     action "load game..." pushmenu loadgame
     action "save game..." pushmenu savegame
 end
+endif
 
 begin loadgame
     banner m_banner_load_game
@@ -875,13 +1090,34 @@ begin loadgame
     loadgame save13
     loadgame save14
     loadgame save15
+ifprofile blendo
+    loadgame save16
+    loadgame save17
+    loadgame save18
+    loadgame save19
+endif
+ifprofile tfol
+    loadgame save20
+    loadgame save21
+    loadgame save22
+    loadgame save23
+    loadgame save24
+endif
+ifprofile blendo
+    blank
+    action "Cancel" popmenu
+endif
 end
 
 begin savegame
     banner m_banner_save_game
+ifprofile !blendo
     savegame quick
     blank
+endif
+ifprofile !tfol
     savegame save1
+endif
     savegame save2
     savegame save3
     savegame save4
@@ -896,8 +1132,57 @@ begin savegame
     savegame save13
     savegame save14
     savegame save15
+ifprofile blendo
+    savegame save16
+    savegame save17
+    savegame save18
+    savegame save19
+endif
+ifprofile tfol
+    savegame save20
+    savegame save21
+    savegame save22
+    savegame save23
+    savegame save24
+endif
+ifprofile blendo
+    blank
+    action "Cancel" popmenu
+endif
 end
 
+ifprofile tfol
+begin main
+    plaque m_main_bg
+    bitmap m_main_game pushmenu singleplayer
+    bitmap m_main_options pushmenu options
+    bitmap m_main_quit pushmenu quit
+end
+
+begin quit
+    title "Quit Thirty Flights of Loving?"
+    plaque quit quit2
+    action "Cancel (N)" popmenu
+    action "Quit (Y)" quit
+end
+endif
+
+ifprofile gravitybone
+begin main
+    plaque m_main_plaque
+    bitmap m_main_game pushmenu singleplayer
+    bitmap m_main_options pushmenu options
+    bitmap m_main_quit pushmenu quit
+end
+
+begin quit
+    title "Quit Gravity Bone?"
+    plaque quit
+    action "Cancel (N)" popmenu
+    action "Quit (Y)" quit
+end
+endif
+ifprofile !blendo
 begin main
     //title "Main Menu"
     plaque m_main_plaque m_main_logo
@@ -942,3 +1227,4 @@ begin addressbook
     field --width 32 --center adr14
     field --width 32 --center adr15
 end
+endif

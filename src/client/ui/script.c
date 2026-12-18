@@ -559,9 +559,9 @@ static void Parse_Bitmap(menuFrameWork_t *menu)
     b->generic.status = UI_CopyString(status);
     b->cmd = UI_CopyString(Cmd_ArgsFrom(cmd_optind + 1));
     b->pics[0] = pic0;
-    if (!altname)
+    if (!altname && !Com_GameIsBlendo())
         altname = va("%s_sel", pic_name);
-    b->pics[1] = R_RegisterPic(altname);
+    b->pics[1] = altname ? R_RegisterPic(altname) : pic0;
     if (!b->pics[1])
         b->pics[1] = b->pics[0];
     R_GetPicSize(&b->generic.width, &b->generic.height, b->pics[0]);
@@ -898,6 +898,9 @@ static bool Parse_File(const char *path, int depth)
         return false;
     }
 
+    // Profile branches may select whole menus or individual rows. Keep the
+    // grammar flat and evaluate only against the immutable startup profile.
+    bool branch = false, enabled = true, seen_else = false;
     data = raw;
     COM_Compress(data);
 
@@ -912,7 +915,31 @@ static bool Parse_File(const char *path, int depth)
         argc = Cmd_Argc();
         if (argc) {
             cmd = Cmd_Argv(0);
-            if (menu) {
+            if (!strcmp(cmd, "ifprofile")) {
+                if (branch || argc != 2) {
+                    Com_WPrintf("Invalid or nested ifprofile in %s\n", path);
+                    break;
+                }
+                const char *key = Cmd_Argv(1);
+                bool invert = *key == '!';
+                key += invert;
+                bool matches = !Q_stricmp(key, "blendo") ? Com_GameIsBlendo()
+                                                         : !Q_stricmp(Com_ActiveGameProfile()->key, key);
+                enabled = matches != invert;
+                branch = true;
+                seen_else = false;
+            } else if (!strcmp(cmd, "else") || !strcmp(cmd, "endif")) {
+                bool end = !strcmp(cmd, "endif");
+                if (!branch || (!end && seen_else)) {
+                    Com_WPrintf("Unexpected %s in %s\n", cmd, path);
+                    break;
+                }
+                enabled = end || !enabled;
+                branch = !end;
+                seen_else = true;
+            } else if (!enabled) {
+                // Do not register images, cvars or actions for skipped rows.
+            } else if (menu) {
                 if (!strcmp(cmd, "end")) {
                     if (menu->nitems) {
                         List_Append(&ui_menus, &menu->entry);
@@ -1022,7 +1049,9 @@ static bool Parse_File(const char *path, int depth)
                     }
                 } else if (!strcmp(cmd, "font")) {
                     const char *fname = Cmd_Argv(1);
-                    if (Com_GameIsDaikatana() && !Q_stricmp(fname, "conchars"))
+                    if (Com_GameIsBlendo() && !Q_stricmp(fname, "conchars"))
+                        fname = "/fonts/default.tga";
+                    else if (Com_GameIsDaikatana() && !Q_stricmp(fname, "conchars"))
                         fname = "dkchars";
                     else if (Com_GameIsHeretic2() && !Q_stricmp(fname, "conchars"))
                         fname = "misc/conchars";
@@ -1058,6 +1087,8 @@ static bool Parse_File(const char *path, int depth)
 
     FS_FreeFile(raw);
 
+    if (branch)
+        Com_WPrintf("Unterminated ifprofile in %s\n", path);
     if (menu) {
         Com_WPrintf("Menu entry without 'end' terminator\n");
         menu->free(menu);

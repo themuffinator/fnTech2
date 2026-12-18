@@ -1141,7 +1141,11 @@ static void Con_DrawSolidConsole(void)
 // setup transparency
     color_t color = COLOR_WHITE;
 
-    if (cls.state >= ca_active && !(cls.key_dest & KEY_MENU) && con_alpha->value) {
+    const bool flights = Com_GameIsTFOL();
+    const color_t flights_orange = COLOR_RGB(255, 138, 0);
+    if (flights && !Q_stricmp(con_background->string, "conback")) {
+        color.a = (byte)(128 * Cvar_ClampValue(con_alpha, 0, 1));
+    } else if (cls.state >= ca_active && !(cls.key_dest & KEY_MENU) && con_alpha->value) {
         alpha = 0.5f + 0.5f * (con.currentHeight / con_height->value);
         color.a *= alpha * Cvar_ClampValue(con_alpha, 0, 1);
     }
@@ -1158,6 +1162,9 @@ static void Con_DrawSolidConsole(void)
             }
         }
     }
+
+    if (flights)
+        R_DrawFill32(0, vislines - 1, con.vidWidth, 1, flights_orange);
 
 // draw the text
     y = vislines - CON_PRESTEP;
@@ -1276,8 +1283,8 @@ static void Con_DrawSolidConsole(void)
         y = vislines - CON_PRESTEP + CONCHAR_HEIGHT;
 
         // draw command prompt
-        i = con.mode == CON_REMOTE ? '#' : 17;
-        R_DrawChar(CONCHAR_WIDTH, y, 0, i, COLOR_YELLOW, con.charsetImage);
+        i = con.mode == CON_REMOTE ? '#' : flights ? ']' : 17;
+        R_DrawChar(CONCHAR_WIDTH, y, 0, i, flights ? COLOR_WHITE : COLOR_YELLOW, con.charsetImage);
 
         // draw input line
         inputField_t visible = con.prompt.inputLine;
@@ -1313,11 +1320,11 @@ static void Con_DrawSolidConsole(void)
         if (place_top) {
             if (vislines >= CONCHAR_HEIGHT * 3 && con.vidWidth >= VER_WIDTH + CONCHAR_WIDTH) {
                 R_DrawString(con.vidWidth - VER_WIDTH, CONCHAR_HEIGHT / 2, UI_RIGHT,
-                             MAX_STRING_CHARS, APP_VERSION, COLOR_CYAN, con.charsetImage);
+                             MAX_STRING_CHARS, APP_VERSION, flights ? flights_orange : COLOR_CYAN, con.charsetImage);
             }
         } else if (!row || widths[0] + VER_WIDTH + CONCHAR_WIDTH <= con.vidWidth) {
             R_DrawString(con.vidWidth - VER_WIDTH, y, UI_RIGHT,
-                         MAX_STRING_CHARS, APP_VERSION, COLOR_CYAN, con.charsetImage);
+                         MAX_STRING_CHARS, APP_VERSION, flights ? flights_orange : COLOR_CYAN, con.charsetImage);
         }
     }
 }
@@ -1402,6 +1409,11 @@ void Con_RunConsole(void)
     }
 
     CL_AdvanceValue(&con.currentHeight, con.destHeight, con_speed->value);
+}
+
+float Con_VisibleFraction(void)
+{
+    return con.currentHeight;
 }
 
 /*

@@ -186,6 +186,21 @@ void Aspect_CalcViewportFov(float base_fov_x,
                        out_fov_x, out_fov_y);
 }
 
+void Aspect_CalcGravityBoneFov(float base_fov_x, float width, float height,
+                               float *out_fov_x, float *out_fov_y)
+{
+    // Retail card-width sweeps at 4:3, 16:10 and 16:9 show linear angle
+    // scaling. Bound extreme ultrawide projections to the game's FOV limit.
+    if (isfinite(base_fov_x) && base_fov_x > 0.0f && isfinite(width) && width > 0.0f &&
+        isfinite(height) && height > 0.0f) {
+        double ratio = ((double)width * ASPECT_REF_HEIGHT) /
+                       ((double)height * Aspect_GetPixelAspect() * ASPECT_REF_WIDTH);
+        if (ratio > 1.0)
+            base_fov_x = (float)fmin((double)base_fov_x * ratio, 160.0);
+    }
+    Aspect_CalcViewportFov(base_fov_x, width, height, FOV_SCALE_FIXED_HOR, out_fov_x, out_fov_y);
+}
+
 int Aspect_CalcAutoScale(int width, int height, int dpi_scale)
 {
     if (width < 1 || height < 1)

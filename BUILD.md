@@ -54,7 +54,7 @@ libraries so every system gets honest, predictable behavior:
   constraints.
 - **Windows x64 (`win64-dev`)** — runs all architecture-neutral profiles above
   plus 64-bit retail Quake II Rerelease (`game_x64.dll`), 64-bit Thirty Flights
-  of Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day (`gamex86_64.dll`), and
+  of Loving (when `kmq2gamex64.dll` is present), 64-bit AQtion / D-Day (`gamex86_64.dll`), and
   64-bit source-port mods.
 - **Windows x86 (`win32-dev`)** — runs all architecture-neutral profiles above
   plus every 32-bit Windows retail module: original retail Quake II
@@ -67,6 +67,14 @@ libraries so every system gets honest, predictable behavior:
   (`base/gamex86.dll`, `base/Player.dll`, `H2Common.dll` via fnTech2's
   clean-room `quake2.dll` bridge), and official UFO: Alien Invasion 2.5
   (`base/game.dll`).
+  The [tested Thirty Flights of Loving Steam installation](docs/fntech2/2026-12-18-tfol-menus-and-reloads.md)
+  supplied only `kmq2gamex86.dll` and uses this build.
+  The [Gravity Bone reload check](docs/fntech2/2026-12-17-gravitybone-save-relocation.md)
+  uses the Windows x86 client. Both build architectures run the synthetic
+  `kmq2_abi_tests` records without a game installation.
+  The [Blendo rendering checks](docs/fntech2/2026-12-18-blendo-lighting.md) use the same
+  x86 modules. After changing `src/renderer/blendo_bloom.glsl`, regenerate
+  Vulkan shaders and rebuild the client for the OpenGL embed.
 - **Linux (`x86_64` / `aarch64` / `i686`)** — runs all architecture-neutral
   profiles above out of the box plus native client, dedicated server, and
   launcher targets for matching Linux game libraries (including 64-bit
@@ -222,7 +230,7 @@ The fnTech2-specific options are:
 | `-Dbuild-client=true\|false` | `true` | Build the `fntech2` client executable. |
 | `-Dbuild-server=true\|false` | `true` | Build the `fntech2.ded` dedicated server executable. |
 | `-Dlauncher=auto\|enabled\|disabled` | `auto` | Build the native SDL3 + Dear ImGui `fntech2-launcher` executable (uses `subprojects/imgui.wrap` fallback). |
-| `-Drmlui=auto\|enabled\|disabled` | `auto` | Compile in the optional RmlUi `6.3` + FreeType 2 modern client UI (`ui_backend modern`, `USE_RMLUI`, client-only, never linked into `fntech2.ded`; uses `subprojects/rmlui.wrap` and `subprojects/freetype2.wrap` fallbacks). |
+| `-Drmlui=auto\|enabled\|disabled` | `auto` | Compile in the optional RmlUi `6.3` + FreeType 2 modern client UI (`ui_backend modern`, `USE_RMLUI`, client-only, never linked into `fntech2.ded`, uses `subprojects/rmlui.wrap` and `subprojects/freetype2.wrap` fallbacks). Disabling it keeps Gravity Bone's Classic Career menu available. Both menus read game artwork at runtime. |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
 | `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`aspect_tests`, `input_policy_tests`, `game_profile_tests`, `launcher_core_tests`, `kmq2_abi_tests`, `sin_compat_tests`, `q2_classic_compat_tests`, `zaero_juggernaut_compat_tests`, `skm_tests`, `kingpin_compat_tests`, `daikatana_compat_tests`, `q1_compat_tests`, `q1_lightgrid_ref_tests`, `heretic2_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`, `sof_compat_tests`, `hexen2_compat_tests`, `sdl3_tests`, `renderer_tests`, `enhanced_effects_tests`, `jobs_tests`, `perf_loading_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `online_provider_tests`, `presets_tests`, `audio_hotplug_tests`, `gamepad_motion_tests`, `core_features_tests`, `rmlui_core_tests`) plus `rmlui_bench` when `-Drmlui` is enabled. |

@@ -26,6 +26,7 @@ version.
 
 #include "../server.h"
 #include "kmq2_proxy.h"
+#include "gravitybone_save.h"
 #include "server/save_kmq2.h"
 #include "shared/base85.h"
 #include "common/game3_convert.h"
@@ -1782,6 +1783,11 @@ static void wrap_ReadLevelJson(const char *json)
 {
     sync_all_cvars_to_kmq2();
 
+    const bool restore_effects = GB_HasEffectLayout(kmq2_abi_mode, kmq2_export->edict_size);
+    gb_effects_t effects = { 0 };
+    if (restore_effects && !GB_LevelEffects(&effects, kmq2_export, false))
+        Com_Error(ERR_DROP, "Gravity Bone: invalid map effects before level load");
+
     char *save_dir = kmq2_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load level");
@@ -1797,6 +1803,9 @@ static void wrap_ReadLevelJson(const char *json)
     os_unlink(level_fn);
     os_rmdir(save_dir);
     Z_Free(save_dir);
+
+    if (restore_effects && !GB_LevelEffects(&effects, kmq2_export, true))
+        Com_Error(ERR_DROP, "Gravity Bone: saved effects do not match the spawned map");
 
     sync_edicts_game_to_server();
 }

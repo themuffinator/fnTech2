@@ -2,21 +2,34 @@
 <head>
     <title>Save &amp; Load</title>
     <link type="text/template" href="shell.rml" />
+    <style>
+        .career-saves { align-self: center; width: 900dp; max-width: 100%; }
+        .career-saves .header { position: relative; justify-content: center; border-bottom: 0dp; }
+        .career-saves .toolbar { position: absolute; right: 0; top: 10dp; }
+        .career-saves .brand-emblem, .career-saves .screen-rule { display: none; }
+        .career-saves .screen-title { font-size: 36dp; font-weight: bold; letter-spacing: 2dp; }
+        .career-saves .table-row { decorator: none; height: 34dp; margin-bottom: 1dp; letter-spacing: 1dp; }
+        .career-saves .table-row:hover, .career-saves .table-row:focus { background-color: var(--ui-surface-hover); }
+        .career-saves .table-row .col-md { color: var(--ui-accent-text); }
+        .career-saves .col-grow { letter-spacing: 0dp; }
+    </style>
 </head>
 <body template="menu_shell">
-    <div class="shell">
+    <div class="shell" data-class-career-saves="cap_career">
         <div class="header">
             <div class="brand-group">
                 <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
                 <div class="screen-title-wrap">
-                    <div class="screen-title">SAVE &amp; LOAD</div>
+                    <div class="screen-title" data-if="!cap_career">SAVE &amp; LOAD</div>
+                    <div class="screen-title" data-if="cap_career && load_only">LOAD GAME</div>
+                    <div class="screen-title" data-if="cap_career && !load_only">SAVE GAME</div>
                     <div class="screen-rule"></div>
                 </div>
             </div>
             <div class="toolbar">
-                <div class="btn btn-primary btn-sm" data-if="in_game && cap_quicksave" data-event-click="action('quicksave')">Quick Save (F6)</div>
-                <div class="btn btn-sm" data-if="cap_quicksave" data-event-click="action('quickload')">Quick Load (F9)</div>
-                <div class="btn btn-sm" data-if="in_game" data-event-click="action('restart_map')">Restart Level</div>
+                <div class="btn btn-primary btn-sm" data-if="in_game && cap_quicksave && !cap_career" data-event-click="action('quicksave')">Quick Save (F6)</div>
+                <div class="btn btn-sm" data-if="cap_quicksave && !cap_career" data-event-click="action('quickload')">Quick Load (F9)</div>
+                <div class="btn btn-sm" data-if="in_game && !cap_career" data-event-click="action('restart_map')">Restart Level</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -25,8 +38,8 @@
             <div class="table-header">
                 <div class="col-md">SLOT</div>
                 <div class="col-grow">LEVEL / TIMESTAMP</div>
-                <div class="col-sm">LOAD</div>
-                <div class="col-sm" data-if="in_game">SAVE</div>
+                <div class="col-sm"><span data-if="!cap_career || load_only">LOAD</span></div>
+                <div class="col-sm" data-if="in_game && !load_only">SAVE</div>
                 <div class="col-sm">DELETE</div>
             </div>
             <div id="saves-slot-host" class="slot-list"></div>

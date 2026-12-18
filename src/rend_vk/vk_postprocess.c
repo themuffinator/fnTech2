@@ -3932,6 +3932,10 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         ? 1.0f
         : ((vk_postprocess.hdr_active && hdr_gamma > 1.0f) ? hdr_gamma : 1.0f);
     vk_postprocess.bloom_push.aux[2] = 0.0f;
+    if (fd && fd->blendo_bloom[2] > 0.0f && !linear_pipe && !vk_postprocess.hdr_active) {
+        Vector4Copy(fd->blendo_bloom, vk_postprocess.bloom_push.params);
+        vk_postprocess.bloom_push.aux[2] = 1.0f;
+    }
     vk_postprocess.bloom_push.aux[3] = 0.0f;
     /* In single-level mode (active levels == 1), sigma drives the full
      * separable Gaussian width normalized to scene_h; in multi-level pyramid
@@ -4743,6 +4747,8 @@ void VK_PostProcess_RecordBloom(VkCommandBuffer cmd)
         cmd, frame, 0, vk_postprocess.bloom_render_pass,
         vk_postprocess.bloom_prefilter_pipeline,
         frame->bloom_scene_descriptor_set, false, &prefilter_push);
+    if (prefilter_push.aux[2] > 0.5f)
+        return;
 
     if (active_levels > 1u) {
         // Pass 2: Progressive 13-tap Jimenez downsample (mip 0 -> N-1).

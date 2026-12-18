@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "rml_runtime.hpp"
 #include "rml_theme.hpp"
+#include "rml_settings_catalog.hpp"
 #include "rml_interfaces.hpp"
 #include "console_model.hpp"
 #include "osk_layout.hpp"
@@ -1775,22 +1776,143 @@ int TestUxln11ProfileAdaptationsAndGating()
     }
 
     /* 3. Gravity Bone (SP-only Arcade/Indie, 1-slot minimal HUD) */
-    {
+    for (bool flights : {false, true}) {
         MockHost host;
-        host.profile_key = "gravitybone";
-        host.profile_title = "Gravity Bone";
-        RmlRuntime rt(host.MakeCallbacks());
+        host.profile_key = flights ? "tfol" : "gravitybone";
+        host.profile_title = flights ? "Thirty Flights of Loving" : "Gravity Bone";
+        HostCallbacks cb = host.MakeCallbacks();
+        cb.fetch_saves = []() {
+            SaveItem quick;
+            quick.slot = "quick";
+            quick.occupied = true;
+            return std::vector<SaveItem>{quick};
+        };
+        RmlRuntime rt(cb);
         CHECK(rt.Init(1280, 720, 1.0f));
         CHECK(rt.ActiveThemeFamilyForTest() == "arcade_indie");
         CHECK(rt.HasCapForTest(FNTECH2_UICAP_CAMPAIGNS));
         CHECK(rt.HasCapForTest(FNTECH2_UICAP_SAVES));
         CHECK(!rt.HasCapForTest(FNTECH2_UICAP_MULTIPLAYER));
         CHECK(!rt.HasCapForTest(FNTECH2_UICAP_PLAYER_SETUP));
+        CHECK(rt.HasCapForTest(FNTECH2_UICAP_CAREER));
+        CHECK(!rt.HasCapForTest(FNTECH2_UICAP_DEMOS));
+        const auto *gb = Com_GameUI_SpecByKey(host.profile_key.c_str());
+        CHECK(gb && gb->skill_count == 0 && !gb->prefer_latest_save_on_continue);
+        CHECK(std::strcmp(gb->campaigns_title, "Career") == 0);
+        CHECK(std::strcmp(gb->default_mp_map, flights ? "bar1" : "parlo1") == 0);
+        const auto &binds = GetKeyBindDefs(gb->caps);
+        const char *retail[] = { "+forward", "+back", "+moveleft", "+moveright", "+moveup",
+                                 "+movedown", "+attack", "weapprev", "weapnext", "+use",
+                                 "centerview", "save quick", "load quick" };
+        CHECK(binds.size() >= std::size(retail));
+        for (size_t i = 0; i < std::size(retail); ++i)
+            CHECK(std::strcmp(binds[i].cmd, retail[i]) == 0);
+        for (const auto &b : binds) {
+            CHECK(std::strcmp(b.category, "weapons") != 0);
+            CHECK(std::strcmp(b.cmd, "+attack2") != 0);
+        }
+        for (const auto &def : GetSettingDefs()) {
+            if (!IsSettingVisibleForCaps(def, gb->caps)) continue;
+            for (const char *unrelated : {"cl_weapon_bar", "scr_showkills", "cl_chat_sound",
+                                          "cl_railtrail_type", "allow_download", "ogg_remap_tracks",
+                                          "cl_autorecord", "sv_map_fixes", "r_team_weapon_colors"})
+                CHECK(std::strcmp(def.key, unrelated) != 0);
+        }
+        for (const char *key : {"kmq2", "q2"}) {
+            const auto *other = Com_GameUI_SpecByKey(key);
+            CHECK(other && !(other->caps & FNTECH2_UICAP_CAREER));
+            CHECK(other->caps & FNTECH2_UICAP_DEMOS);
+            CHECK(std::strcmp(GetKeyBindDefs(other->caps).front().cmd, "+attack") == 0);
+        }
 
         CHECK(rt.OpenScreen("title"));
         rt.Tick(host.now_sec);
         rt.RenderMenu();
+        rt.TriggerActionForTest("career");
+        rt.TriggerActionForTest("credits");
+        rt.TriggerActionForTest("back");
+        rt.TriggerActionForTest("save_game");
+        CHECK(rt.ActiveScreen() == "title");
+        rt.TriggerActionForTest("load_game");
+        CHECK(rt.ActiveScreen() == "saves");
+        rt.TriggerActionForTest("back");
+        CHECK(rt.ActiveScreen() == "title");
+        CHECK(!rt.OpenScreen("multiplayer"));
+        CHECK(!rt.OpenScreen("startserver"));
+        CHECK(!rt.OpenScreen("mods"));
+        CHECK(!rt.OpenScreen("player"));
+        CHECK(!rt.OpenScreen("demos"));
+        CHECK(rt.OpenScreen("campaigns"));
+        rt.Tick(host.now_sec);
+        rt.TriggerActionForTest("continue");
+        CHECK(host.cmds.size() == 1);
+        CHECK(host.cmds.back() == (flights ? "set commentary 0; set skill 1; newgame\n" : "newgame\n"));
+        if (flights) {
+            rt.TriggerActionForTest("commentary");
+            CHECK(host.cmds.back() == "set commentary 1; set skill 1; newgame\n");
+            rt.TriggerActionForTest("gravitybone_commentary");
+            CHECK(host.cmds.back() == "set commentary 1; set skill 1; gravitybonegame\n");
+            rt.TriggerActionForTest("gravitybone");
+            CHECK(host.cmds.back() == "set commentary 0; set skill 1; gravitybonegame\n");
+        }
+        for (const char *page : {"options", "sound", "controls", "keys", "video", "credits", "quit"}) {
+            CHECK(rt.OpenScreen(page));
+            rt.Tick(host.now_sec);
+            rt.RenderMenu();
+            CHECK(!rt.ScreenHasFallback(page));
+        }
+        rt.TriggerActionForTest("cancel_quit");
+        CHECK(host.cmds.size() == (flights ? 4u : 1u));
+        CHECK(rt.OpenScreen("options"));
+        rt.TriggerActionForTest("sound");
+        CHECK(rt.ActiveScreen() == "title");
+        host.cvars["s_volume"] = "0.0";
+        rt.StepSettingForTest("s_volume", -1);
+        CHECK(host.cvars["s_volume"] == "0.0");
+        rt.StepSettingForTest("s_volume", 1);
+        CHECK(host.cvars["s_volume"] == "0.1");
+        rt.TriggerActionForTest("career_reset");
+        CHECK(host.cmds.back() == "reset s_volume; reset ogg_volume\n");
+        rt.TriggerActionForTest("back");
+        rt.TriggerActionForTest("controls");
+        host.cvars["m_invert_y"] = "0";
+        rt.StepSettingForTest("m_invert_y", 1);
+        CHECK(host.cvars["m_invert_y"] == "1");
+        rt.TriggerActionForTest("career_reset");
+        CHECK(host.cmds.back() == "reset sensitivity; reset m_invert_y; reset in_gamepad\n");
+        rt.TriggerActionForTest("back");
+        CHECK(rt.ActiveScreen() == "title");
+        host.in_game = true;
+        CHECK(rt.OpenScreen("career"));
+        rt.TriggerActionForTest("save_game");
+        CHECK(rt.ActiveScreen() == "saves");
         rt.CloseMenu();
+
+        host.con_state.open = true;
+        host.con_state.current_height = host.con_state.dest_height = 0.5f;
+        host.con_state.alpha = 1.f;
+        host.PushConLine("Friendly Mutton Chops", 7, "");
+        rt.Tick(host.now_sec);
+        CHECK(rt.RenderConsole());
+        auto *console = Rml::GetContext("fntech2_console");
+        CHECK(console && console->GetDocument(0));
+        auto *doc = console->GetDocument(0);
+        auto *prompt = doc->GetElementById("con-prompt-chevron");
+        auto *back = doc->GetElementById("con-bg");
+        auto *profile = doc->GetElementById("con-profile-pill");
+        CHECK(prompt && prompt->GetInnerRML() == "]");
+        CHECK(profile && profile->GetInnerRML().find(flights ? "THIRTY FLIGHTS OF LOVING | " : "GRAVITY BONE | ") == 0);
+        CHECK(back && back->GetComputedValues().background_color() == Rml::Colourb(0, 0, 0, flights ? 128 : 160));
+        host.con_state.remote_mode = true;
+        CHECK(rt.RenderConsole());
+        CHECK(prompt->GetInnerRML() == "#");
+        host.con_state.remote_mode = false;
+        host.cvars["ui_opaque_backing"] = "1";
+        rt.SyncFromCvars();
+        rt.Tick(host.now_sec + 0.1);
+        CHECK(rt.RenderConsole());
+        CHECK(prompt->GetInnerRML() == "]");
+        CHECK(back->GetComputedValues().background_color().alpha == 255);
 
         HudSnapshot hud;
         hud.show_hud = true;
@@ -2327,6 +2449,18 @@ static int TestBespokeThemeTexturesAndConsole()
         CHECK(t_q2dm.texture_key == "q2" && t_q2ts.texture_key == "q2" && t_kmq2.texture_key == "q2");
         CHECK(t_h2.texture_key == "gothic" && !t_h2.has_bar_chrome);
         CHECK(t_pb2.texture_key == "arcade_indie" && !t_pb2.has_bar_chrome);
+        const auto gb = ResolveThemeTokens("gravitybone", "auto");
+        CHECK(gb.radius_btn_dp == 0 && gb.accent.r > gb.accent.g && gb.accent.g > gb.accent.b);
+        CHECK(SynthesizeThemeRcss(gb, "", true).find("themetex://") == std::string::npos);
+        CHECK(SynthesizeThemeRcss(gb, "", false).find("#ff8a00") != std::string::npos);
+        const auto tfol = ResolveThemeTokens("tfol", "auto");
+        const auto flights_css = SynthesizeThemeRcss(tfol, "", true);
+        CHECK(flights_css.find("#ff8a00") != std::string::npos);
+        CHECK(flights_css.find("#ff9a28") != std::string::npos);
+        CHECK(flights_css.find("themetex://") == std::string::npos);
+        CHECK(ResolveThemeTokens("tfol", "engine").resolved_key == "engine");
+        CHECK(ResolveThemeTokens("gravitybone", "engine").resolved_key == "engine");
+        CHECK(tfol.radius_btn_dp == 0.0f);
     }
 
     /* 2. Textured mode emits @spritesheet theme-chrome + theme-bar + Quake-family conback/plate/bar URLs */

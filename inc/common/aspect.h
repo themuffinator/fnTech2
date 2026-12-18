@@ -56,6 +56,10 @@ void Aspect_CalcViewportFov(float base_fov_x,
                             int adjust_mode,
                             float *out_fov_x, float *out_fov_y);
 
+// Gravity Bone widens the horizontal angle itself above 4:3.
+void Aspect_CalcGravityBoneFov(float base_fov_x, float width, float height,
+                               float *out_fov_x, float *out_fov_y);
+
 // Compute rotationally symmetric integer UI auto-scale factor (pixel multiplier >= 1)
 // for a physical framebuffer of (width, height) and display DPI multiplier dpi_scale.
 // Never shrinks the virtual canvas below ASPECT_UI_MIN_WIDTH x ASPECT_UI_MIN_HEIGHT.

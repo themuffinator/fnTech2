@@ -1,0 +1,326 @@
+{
+  "record": "2026-12-17-gravitybone-save-relocation",
+  "date": "2026-12-17",
+  "profile": "gravitybone",
+  "base_commit": "caf6aa34c429ffc24f7437740534e54c92596e63",
+  "changes": "Working tree including Gravity Bone menus, console and effect restoration",
+  "platform": "Windows",
+  "architecture": "x86",
+  "executable": "meson/build/win32-dev/fntech2.exe",
+  "before_sha256": "6AAFDB879650916401A80BA7B50C5ED782BBB4EB9D5F27BFB9DE20DD4E36B4F3",
+  "after_sha256": "1A6E5CA2658173442811EED52A9E8A3709EBD63A7BCDEFF47044CB88493D37E8",
+  "fixture": "Standalone Steam App 974090",
+  "fixture_sha256": {
+    "gravitybone.exe": "62035EAB6B69458B666F63926634A9A597CB5549694467A019D4D8A9DB2861C5",
+    "baseq2/pak0.pk3": "8AE29D6624D544BEEF05A9074657DED3BF390C221173BBD97DE5D0ECE85E65D7",
+    "baseq2/kmq2gamex86.dll": "A44DE35857493D173301D617C6FB757071B7B4A04E02A04F3B21A07274616DBC"
+  },
+  "source_reference": "https://github.com/blendogames/gravitybone/tree/1c8b4c0818c18ba414f39858ab9e7a9b9250f702/game",
+  "evidence": [
+    "Unit",
+    "Build",
+    "Live"
+  ],
+  "command": "meson/build/win32-dev/fntech2.exe +set com_gameProfile gravitybone +set basedir <read-only-install> +set homedir <repo>/.tmp/gb-menu/<run> +set vid_fullscreen 0 +set vid_geometry 1280x720 +set in_grab 0 +set in_enable 0 +set ui_mouse 0 +set s_enable 0 +set logfile 2 +set r_renderer <renderer> +set ui_backend modern +set fs_screenshotPath homedir +exec probe.cfg",
+  "record_layout": {
+    "edict_size": 1892,
+    "inuse": 108,
+    "class_id": 280,
+    "play": 556,
+    "style": 768,
+    "target_effect": 137
+  },
+  "slots": {
+    "showvk-modern": {
+      "level": "parlo1.sav",
+      "sha256": "89C7239C23C330F939EE180E44C256CE0C013F46435C46E756DDB43658B22451",
+      "saved_init": "0x35d739a0",
+      "index": 34,
+      "entity_number": 34,
+      "class_id": 137,
+      "style": 54,
+      "play": "0x35d7b4f0",
+      "decoded_play_offset": 64364
+    },
+    "vktrace1": {
+      "level": "parlo1.sav",
+      "sha256": "4246FA1F0703E87F9FB73A2561BEA57F8CD3D31612DB81537B99353A81002132",
+      "saved_init": "0x2fc439a0",
+      "index": 34,
+      "entity_number": 34,
+      "class_id": 137,
+      "style": 54,
+      "play": "0x2fc4b4f0",
+      "decoded_play_offset": 66289
+    },
+    "fixhofgl": {
+      "level": "hof1.sav",
+      "sha256": "9385FA3C840132702D51EEF4FEA1A43F2CDC1A51E9420A132AB5BD4898E81DBB",
+      "saved_init": "0x200439a0"
+    }
+  },
+  "probes": {
+    "repro": [
+      "forcemenuoff;load save19;wait 90;echo FINISHED;quit"
+    ],
+    "load": [
+      "forcemenuoff;load save19;wait 120;menu_main;wait 10;screenshotpng restored;wait 8;echo FINISHED;quit"
+    ],
+    "mixed": [
+      "set r_screenshot_format png",
+      "set r_screenshot_async 0",
+      "set fs_screenshotPath homedir",
+      "menu_main",
+      "wait 14",
+      "screenshotpng shot0",
+      "wait 3",
+      "menu_game",
+      "wait 14",
+      "screenshotpng shot1",
+      "wait 3",
+      "menu_credits",
+      "wait 14",
+      "screenshotpng shot2",
+      "wait 3",
+      "menu_options",
+      "wait 14",
+      "screenshotpng shot3",
+      "wait 3",
+      "menu_keys",
+      "wait 14",
+      "screenshotpng shot4",
+      "wait 3",
+      "forcemenuoff;newgame;wait 45;menu_main",
+      "wait 14",
+      "screenshotpng shot5",
+      "wait 3",
+      "menu_game",
+      "wait 14",
+      "screenshotpng shot6",
+      "wait 3",
+      "menu_savegame",
+      "wait 14",
+      "screenshotpng shot7",
+      "wait 3",
+      "forcemenuoff;save save19;wait 8;save quick;wait 12;menu_loadgame",
+      "wait 14",
+      "screenshotpng shot8",
+      "wait 3",
+      "forcemenuoff;load save19;wait 45;menu_quit",
+      "wait 14",
+      "screenshotpng shot9",
+      "wait 3",
+      "forcemenuoff;menu_options",
+      "wait 14",
+      "screenshotpng shot10",
+      "wait 3",
+      "menu_controls",
+      "wait 14",
+      "screenshotpng shot11",
+      "wait 3",
+      "menu_sound",
+      "wait 14",
+      "screenshotpng shot12",
+      "wait 3",
+      "menu_video",
+      "wait 14",
+      "screenshotpng shot13",
+      "wait 3",
+      "forcemenuoff",
+      "echo RELOAD-0;load oldslot;wait 100",
+      "echo RELOAD-1;load quick;wait 100",
+      "echo RELOAD-2;load save19;wait 100",
+      "echo RELOAD-3;load oldslot;wait 100",
+      "echo RELOAD-4;load quick;wait 100",
+      "echo RELOAD-5;load save19;wait 100",
+      "echo RELOAD-6;load oldslot;wait 100",
+      "echo RELOAD-7;load quick;wait 100",
+      "echo RELOAD-8;load save19;wait 100",
+      "echo RELOAD-9;load oldslot;wait 100",
+      "echo RELOAD-10;load quick;wait 100",
+      "echo RELOAD-11;load save19;wait 100",
+      "menu_main;wait 10;screenshotpng restored;wait 8;echo FINISHED;quit"
+    ],
+    "second": [
+      "set r_screenshot_async 0;forcemenuoff;map hof1;wait 240;save save19;wait 10;save quick;wait 10;load save19;wait 140;menu_main;wait 15;screenshotpng restored;wait 8;echo FINISHED;quit"
+    ],
+    "play": [
+      "set cl_loadpaused 0;set cl_pause_on_unfocus 0;set cl_maxfps 60;set r_screenshot_async 0;set scr_conspeed 0;forcemenuoff",
+      "load save19;wait 900;screenshotpng club_game;wait 8;menu_main;wait 24;screenshotpng club_pause;wait 8;forcemenuoff;wait 12;toggleconsole;wait 22;clear;echo Gravity Bone;echo Blendo Games;echo Citizen Abel;version;wait 12;screenshotpng club_console;wait 10;toggleconsole;wait 20;save quick;wait 12;load quick;wait 130;screenshotpng club_quick;wait 10",
+      "load save18;wait 900;screenshotpng hof_game;wait 8;menu_main;wait 24;screenshotpng hof_pause;wait 8;forcemenuoff;wait 12;toggleconsole;wait 22;clear;echo Gravity Bone;echo Blendo Games;echo Citizen Abel;version;wait 12;screenshotpng hof_console;wait 10;toggleconsole;wait 20;save quick;wait 12;load quick;wait 130;screenshotpng hof_quick;wait 10",
+      "echo FINISHED;quit"
+    ]
+  },
+  "runs": [
+    {
+      "run": "crossgl",
+      "build": "before",
+      "renderer": "opengl",
+      "probe": "repro",
+      "copied_slots": {
+        "save19": "showvk-modern"
+      },
+      "observed_dll_bases": [
+        "0x20000000"
+      ],
+      "exit": "0xc0000005",
+      "execute_fault_pc": "0x35d7b4f0"
+    },
+    {
+      "run": "crossvk",
+      "build": "before",
+      "renderer": "vulkan",
+      "probe": "repro",
+      "copied_slots": {
+        "save19": "showvk-modern"
+      },
+      "observed_dll_bases": [
+        "0x30a30000"
+      ],
+      "exit": "0xc0000005",
+      "execute_fault_pc": "0x35d7b4f0"
+    },
+    {
+      "run": "glfromvk",
+      "build": "before",
+      "renderer": "opengl",
+      "probe": "repro",
+      "copied_slots": {
+        "save19": "vktrace1"
+      },
+      "observed_dll_bases": [
+        "0x20000000"
+      ],
+      "exit": "0xc0000005",
+      "execute_fault_pc": "0x2fc4b4f0"
+    },
+    {
+      "run": "fixgl",
+      "build": "after",
+      "renderer": "opengl",
+      "probe": "load",
+      "copied_slots": {
+        "save19": "showvk-modern"
+      },
+      "observed_dll_bases": [
+        "0x20000000"
+      ],
+      "exit": "0x0",
+      "connections": 1,
+      "saves": 0,
+      "captures": 1
+    },
+    {
+      "run": "fixvk",
+      "build": "after",
+      "renderer": "vulkan",
+      "probe": "load",
+      "copied_slots": {
+        "save19": "showvk-modern"
+      },
+      "observed_dll_bases": [
+        "0x30cd0000"
+      ],
+      "exit": "0x0",
+      "connections": 1,
+      "saves": 0,
+      "captures": 1
+    },
+    {
+      "run": "fixvk2gl",
+      "build": "after",
+      "renderer": "opengl",
+      "probe": "load",
+      "copied_slots": {
+        "save19": "vktrace1"
+      },
+      "observed_dll_bases": [
+        "0x20000000"
+      ],
+      "exit": "0x0",
+      "connections": 1,
+      "saves": 0,
+      "captures": 1
+    },
+    {
+      "run": "stressvk",
+      "build": "after",
+      "renderer": "vulkan",
+      "probe": "mixed",
+      "copied_slots": {
+        "oldslot": "showvk-modern"
+      },
+      "observed_dll_bases": [
+        "0x35740000"
+      ],
+      "exit": "0x0",
+      "connections": 14,
+      "saves": 2,
+      "captures": 15
+    },
+    {
+      "run": "fixhofgl",
+      "build": "after",
+      "renderer": "opengl",
+      "probe": "second",
+      "copied_slots": {},
+      "observed_dll_bases": [
+        "0x20000000"
+      ],
+      "exit": "0x0",
+      "connections": 2,
+      "saves": 2,
+      "captures": 1
+    },
+    {
+      "run": "fixhofvk",
+      "build": "after",
+      "renderer": "vulkan",
+      "probe": "load",
+      "copied_slots": {
+        "save19": "fixhofgl"
+      },
+      "observed_dll_bases": [
+        "0x312a0000"
+      ],
+      "exit": "0x0",
+      "connections": 1,
+      "saves": 0,
+      "captures": 1
+    },
+    {
+      "run": "longvk",
+      "build": "after",
+      "renderer": "vulkan",
+      "probe": "play",
+      "copied_slots": {
+        "save19": "showvk-modern",
+        "save18": "fixhofgl"
+      },
+      "observed_dll_bases": [
+        "0x30630000",
+        "0x30320000"
+      ],
+      "exit": "0x0",
+      "connections": 4,
+      "saves": 2,
+      "captures": 8
+    }
+  ],
+  "tests": {
+    "win32-dev": {
+      "meson_passed": 44,
+      "loads_retail_x86": true
+    },
+    "win64-dev": {
+      "meson_passed": 44,
+      "loads_retail_x86": false
+    },
+    "command": "meson test -C meson/build/<preset> -j 3 --timeout-multiplier 4 --print-errorlogs",
+    "note": "One concurrent win64-dev run timed out in rmlui_core_tests. Both complete reruns passed."
+  },
+  "limits": [
+    "The first unsymbolized failure has no fault PC. Reproductions used its original save.",
+    "Two standalone mission loads and quicksaves, no complete campaign or retail-engine save exchange."
+  ]
+}

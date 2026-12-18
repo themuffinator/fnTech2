@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "rml_theme.hpp"
 #include "rml_virtual_list.hpp"
 #include "common/game_ui_spec.h"
+#include "client/save_ui.h"
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/DataModelHandle.h>
@@ -49,7 +50,7 @@ constexpr size_t kMaxKeyBindSlots = 10;
 constexpr size_t kMaxEpisodeSlots = 6;
 constexpr size_t kMaxFavSlots = 16;
 constexpr size_t kMaxStorageSlots = 9;
-constexpr size_t kMaxSaveSlots = 16;
+constexpr size_t kMaxSaveSlots = SAVE_UI_MAX_SLOTS;
 constexpr size_t kMaxOnlineSlots = 6;
 constexpr double kPrefetchIdleDelaySec = 0.25;
 
@@ -428,6 +429,15 @@ struct RmlRuntime::Impl {
 
     /* Capability flags bound to RML data model */
     bool cap_campaigns = true;
+    bool cap_career = false;
+    bool career_focus_pending = false;
+    int career_choice = 1;
+    std::string career_icon;
+    std::string career_page = "main";
+    std::string career_effects = "0%", career_music = "0%";
+    std::string career_sensitivity, career_sensitivity_bar = "0%";
+    std::string career_invert, career_gamepad;
+    bool load_only = false;
     bool cap_skirmish_primary = false;
     bool cap_multiplayer = true;
     bool cap_bots = true;
@@ -731,6 +741,7 @@ struct RmlRuntime::Impl {
     void RefreshProfileCapabilitiesAndTheme();
     void RefreshSkillLabels();
     void RefreshCoreState();
+    void RefreshCareerControls();
     void PlayMenuSound(const char *sound);
     void AnimateEntrance(Rml::Element *el, float dx_dp, float dy_dp, float start_scale,
                          float start_opacity, float duration_sec, float delay_sec = 0.0f);

@@ -247,7 +247,7 @@
                         <div class="subcat-chip" data-class-active="subcat_5 == 'all'" data-event-click="set_subcat(5, 'all')">All</div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'camera'" data-event-click="set_subcat(5, 'camera')">Camera &amp; Viewmodel</div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'hud'" data-event-click="set_subcat(5, 'hud')">Crosshair &amp; HUD</div>
-                        <div class="subcat-chip" data-class-active="subcat_5 == 'gameplay'" data-event-click="set_subcat(5, 'gameplay')">Gameplay &amp; Net</div>
+                        <div class="subcat-chip" data-class-active="subcat_5 == 'gameplay'" data-event-click="set_subcat(5, 'gameplay')">Gameplay<span data-if="cap_multiplayer"> &amp; Net</span></div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'console'" data-event-click="set_subcat(5, 'console')">Console &amp; UI</div>
                     </div>
                     <div id="tab5-slot-host" class="settings-list"></div>
@@ -295,10 +295,10 @@
                 <div id="pane-tab-8" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="keybind_cat == 'all'" data-event-click="set_keybind_cat('all')">All</div>
-                        <div class="subcat-chip" data-class-active="keybind_cat == 'combat'" data-event-click="set_keybind_cat('combat')">Combat &amp; Move</div>
-                        <div class="subcat-chip" data-class-active="keybind_cat == 'weapons'" data-event-click="set_keybind_cat('weapons')">Weapons</div>
-                        <div class="subcat-chip" data-class-active="keybind_cat == 'utility'" data-event-click="set_keybind_cat('utility')">Utility &amp; Wheels</div>
-                        <div class="subcat-chip" data-class-active="keybind_cat == 'legacy'" data-event-click="set_keybind_cat('legacy')">Legacy Look</div>
+                        <div class="subcat-chip" data-class-active="keybind_cat == 'combat'" data-event-click="set_keybind_cat('combat')"><span data-if="cap_career">Movement &amp; Items</span><span data-if="!cap_career">Combat &amp; Move</span></div>
+                        <div class="subcat-chip" data-if="!cap_career" data-class-active="keybind_cat == 'weapons'" data-event-click="set_keybind_cat('weapons')">Weapons</div>
+                        <div class="subcat-chip" data-class-active="keybind_cat == 'utility'" data-event-click="set_keybind_cat('utility')">Utility<span data-if="!cap_career"> &amp; Wheels</span></div>
+                        <div class="subcat-chip" data-if="!cap_career" data-class-active="keybind_cat == 'legacy'" data-event-click="set_keybind_cat('legacy')">Legacy Look</div>
                         <div class="subcat-actions">
                             <div class="btn btn-sm" data-event-click="action('reset_default_binds')">Reset Defaults</div>
                             <div class="btn btn-sm" data-event-click="action('joy_bind_defaults')">Default Pad Binds</div>

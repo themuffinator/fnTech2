@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
+#include "server/server.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "ufoai/ufoai_bridge.h"
@@ -37,6 +38,137 @@ static cvar_t    *ui_mouse;
 static bool      ui_classic_loaded;
 static bool      ui_classic_loading;
 
+static qhandle_t career_icons[3];
+static qhandle_t flights_card, flights_vignette;
+
+// The title page and the smaller in-game card use the same three wordmarks.
+// Derive hit targets from the visible sheet, including on ultrawide screens.
+static void FlightsMain_Size(menuFrameWork_t *menu)
+{
+    const int w = min(uis.width, uis.height * 40 / 33);
+    const int h = min(uis.height, w * 33 / 40);
+    const int left = (uis.width - w) / 2, top = (uis.height - h) / 2;
+    const bool card = menu->transparent && flights_card;
+    const int size = h * 35 / 100;
+    menu->plaque_rc = card ? (vrect_t){ left + w * 60 / 100, top + h * 54 / 100, size, size }
+                           : (vrect_t){ left, top, w, h };
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        item->x = left + w * 61 / 100;
+        item->y = top + h * (600 + 84 * i) / 1000;
+        item->width = w * 25 / 100;
+        item->height = h * 8 / 100;
+    }
+}
+
+static void FlightsMain_Draw(menuFrameWork_t *menu)
+{
+    const vrect_t *r = &menu->plaque_rc;
+    const bool card = menu->transparent && flights_card;
+    if (card) {
+        R_DrawFill32(0, 0, uis.width, uis.height, menu->color);
+    } else {
+        R_DrawFill32(0, 0, uis.width, uis.height, COLOR_RGB(52, 47, 0));
+        for (int i = 0; i < 10; ++i)
+            R_DrawFill32(0, i * uis.height / 10, uis.width, uis.height / 15, COLOR_RGBA(0, 0, 0, 64));
+    }
+    R_DrawStretchPic(r->x, r->y, r->width, r->height, COLOR_WHITE, card ? flights_card : menu->plaque);
+    if (!card && flights_vignette)
+        R_DrawStretchPic(0, 0, uis.width, uis.height, COLOR_WHITE, flights_vignette);
+    for (int i = 0; i < menu->nitems; ++i) {
+        menuBitmap_t *item = menu->items[i];
+        const vrect_t *b = &item->generic.rect;
+        bool focus = (item->generic.flags & QMF_HASFOCUS) != 0;
+        R_DrawStretchPic(b->x, b->y, b->width, b->height,
+                         COLOR_RGBA(255, 255, 255, focus ? 255 : 128), item->pics[focus]);
+    }
+}
+
+// The standalone retail plaque is horizontal. Place the three bitmap buttons
+// in a separate column and use their scaled bounds for mouse hit testing too.
+static void CareerMain_Size(menuFrameWork_t *menu)
+{
+    int width = min(uis.width, uis.height * 2);
+    int left = (uis.width - width) / 2;
+    int top = (uis.height - width / 4) / 2;
+    menu->plaque_rc = (vrect_t){ left + width / 16, top, width * 2 / 5, width / 10 };
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        item->x = left + width * 18 / 25;
+        item->y = top + i * width / 16;
+        item->width = width / 5;
+        item->height = width / 20;
+    }
+}
+
+static void CareerMain_Draw(menuFrameWork_t *menu)
+{
+    const vrect_t *r = &menu->plaque_rc;
+    R_DrawFill32(0, 0, uis.width, uis.height, menu->color);
+    R_DrawStretchPic(r->x, r->y, r->width, r->height, COLOR_WHITE, menu->plaque);
+    for (int i = 0; i < menu->nitems; i++) {
+        menuBitmap_t *item = menu->items[i];
+        const vrect_t *b = &item->generic.rect;
+        bool focus = (item->generic.flags & QMF_HASFOCUS) != 0;
+        color_t tint = focus ? COLOR_WHITE : COLOR_RGB(155, 155, 155);
+        R_DrawStretchPic(b->x, b->y, b->width, b->height, tint, item->pics[focus]);
+        if (focus && !menu->transparent && career_icons[i])
+            R_DrawStretchPic(r->x + r->width / 4, r->y + r->height * 3 / 2,
+                             r->width / 2, r->height, COLOR_WHITE, career_icons[i]);
+    }
+}
+
+static void CareerQuit_Size(menuFrameWork_t *menu)
+{
+    // The transparent poster has its Y/N prompt across the middle quarter.
+    int size = min(uis.width, uis.height);
+    menu->plaque_rc = (vrect_t){ (uis.width - size) / 2, (uis.height - size) / 2, size, size };
+    if (Com_GameIsTFOL()) {
+        int w = min(uis.width, size * 4 / 5);
+        menu->plaque_rc = (vrect_t){ (uis.width - w) / 2, (uis.height / 2) - w / 8, w, w / 8 };
+        menu->logo_rc = (vrect_t){ (uis.width - w) / 2, uis.height / 2, w, w / 8 };
+    }
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        item->x = uis.width / 2;
+        item->y = uis.height / 2 + size / 6 + i * MENU_SPACING;
+    }
+}
+
+static void CareerMenus_Init(void)
+{
+    menuFrameWork_t *menu = UI_FindMenu("quit");
+    if (menu && menu->plaque && menu->nitems == 2) {
+        Z_Free(menu->title);
+        menu->title = NULL;
+        menu->size = CareerQuit_Size;
+    }
+
+    menu = UI_FindMenu("main");
+    if (!menu || !menu->plaque || menu->nitems != q_countof(career_icons))
+        return;
+    for (int i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        if (item->type != MTYPE_BITMAP) return; // text fallback or custom menu
+    }
+    if (Com_GameIsTFOL()) {
+        flights_card = R_RegisterPic("m_main_minibox");
+        flights_vignette = R_RegisterPic("vignette");
+        menu->size = FlightsMain_Size;
+        menu->draw = FlightsMain_Draw;
+        return;
+    }
+    for (int i = 0; i < menu->nitems; i++)
+        career_icons[i] = R_RegisterImage(va("/pics/m_icon%d.jpg", i + 1), IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+    menu->size = CareerMain_Size;
+    menu->draw = CareerMain_Draw;
+}
+
+static bool CareerInGame(void)
+{
+    return sv_running && sv_running->integer == ss_game;
+}
+
 static void UI_EnsureClassicLoaded(void)
 {
     if (ui_classic_loaded || ui_classic_loading || !uis.initialized) {
@@ -48,7 +180,7 @@ static void UI_EnsureClassicLoaded(void)
 
     ui_classic_loading = true;
 
-    if (!Com_GameIsSoF()) {
+    if (!Com_GameIsSoF() && !Com_GameIsBlendo()) {
         for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {
             uis.bitmapCursors[i] = R_RegisterPic(va("m_cursor%d", i));
         }
@@ -58,11 +190,15 @@ static void UI_EnsureClassicLoaded(void)
     UI_LoadScript();
 
     // load built-in menus
-    M_Menu_PlayerConfig();
-    M_Menu_Servers();
-    M_Menu_Demos();
-    M_Menu_Mods();
-    M_Menu_Maps();
+    if (Com_GameIsBlendo()) {
+        CareerMenus_Init();
+    } else {
+        M_Menu_PlayerConfig();
+        M_Menu_Servers();
+        M_Menu_Demos();
+        M_Menu_Mods();
+        M_Menu_Maps();
+    }
 
     Com_DPrintf("Registered %d menus.\n", List_Count(&ui_menus));
 
@@ -83,6 +219,28 @@ void UI_PushMenu(menuFrameWork_t *menu)
 
     if (!menu) {
         return;
+    }
+
+    if (Com_GameIsBlendo()) {
+        bool playing = CareerInGame();
+        if (!playing && !strcmp(menu->name, "savegame")) return;
+        if (Com_GameIsTFOL() && !menu->image) {
+            // Retail leaves 40% of the scene visible behind its menus.
+            menu->transparent = playing;
+            menu->color = COLOR_RGBA(0, 0, 0, playing ? 153 : 255);
+        } else if (menu->draw == CareerMain_Draw) {
+            menu->transparent = playing;
+            menu->color = COLOR_RGBA(0, 0, 0, playing ? 150 : 255);
+        }
+        if (!strcmp(menu->name, "singleplayer")) {
+            for (int k = 0; k < menu->nitems; k++) {
+                menuCommon_t *item = menu->items[k];
+                if (item->type == MTYPE_ACTION && !strcmp(((menuAction_t *)item)->cmd, "pushmenu savegame")) {
+                    if (playing) item->flags &= ~QMF_GRAYED;
+                    else item->flags = (item->flags & ~QMF_HASFOCUS) | QMF_GRAYED;
+                }
+            }
+        }
     }
 
     // if this menu is already present, drop back to that level
@@ -144,6 +302,9 @@ static void UI_Resize(void)
     }
 
     uis.scale = R_ClampScale(ui_scale);
+    // Keep both bindings and the longest retail item names on screen at 640x480.
+    if (Com_GameIsBlendo() && !ui_scale->value)
+        uis.scale = max(uis.scale, 1.0f / max(1, r_config.width / 480));
     uis.width = max(1, Q_rint(r_config.width * uis.scale));
     uis.height = max(1, Q_rint(r_config.height * uis.scale));
 
@@ -411,6 +572,10 @@ bool UI_CursorInRect(const vrect_t *rect)
 // nb: all UI strings are drawn at full alpha
 void UI_DrawString(int x, int y, int flags, color_t color, const char *string)
 {
+    if ((flags & UI_ALTCOLOR) && Com_GameIsBlendo()) {
+        flags &= ~UI_ALTCOLOR;
+        color = COLOR_RGB(219, 180, 98);
+    }
     if ((flags & UI_CENTER) == UI_CENTER) {
         x -= strlen(string) * CONCHAR_WIDTH / 2;
     } else if (flags & UI_RIGHT) {
@@ -759,6 +924,13 @@ void UI_KeyEvent(int key, bool down)
         return;
     }
 
+    if (Com_GameIsBlendo() && !strcmp(uis.activeMenu->name, "quit")) {
+        if (key == 'y' || key == 'Y') {
+            Cbuf_AddText(&cmd_buffer, "quit\n");
+            return;
+        }
+        if (key == 'n' || key == 'N') key = K_ESCAPE;
+    }
     sound = Menu_Keydown(uis.activeMenu, key);
 
     UI_StartSound(sound);
@@ -866,11 +1038,33 @@ static void UI_MenuGame_f(void)
     }
     UI_OpenNamedMenu(UI_FindMenu("singleplayer") ? "singleplayer" : "game");
 }
-static void UI_MenuLoadGame_f(void) { UI_OpenModernOrClassic("saves", "loadgame"); }
-static void UI_MenuSaveGame_f(void) { UI_OpenModernOrClassic("saves", "savegame"); }
-static void UI_MenuOptions_f(void)  { UI_OpenModernOrClassic("settings", "options"); }
-static void UI_MenuVideo_f(void)    { UI_OpenModernOrClassic("settings", "video"); }
-static void UI_MenuQuit_f(void)     { Cbuf_AddText(&cmd_buffer, "quit\n"); }
+static void UI_MenuLoadGame_f(void) { UI_OpenModernOrClassic(Com_GameIsBlendo() ? "loadgame" : "saves", "loadgame"); }
+static void UI_MenuSaveGame_f(void)
+{
+    if (Com_GameIsBlendo() && !CareerInGame()) return;
+    UI_OpenModernOrClassic(Com_GameIsBlendo() ? "savegame" : "saves", "savegame");
+}
+static void UI_MenuOptions_f(void)  { UI_OpenModernOrClassic(Com_GameIsBlendo() ? "options" : "settings", "options"); }
+static void UI_MenuVideo_f(void)    { UI_OpenModernOrClassic(Com_GameIsBlendo() ? "video" : "settings", "video"); }
+static void UI_MenuQuit_f(void)
+{
+    if (Com_GameIsBlendo()) UI_OpenModernOrClassic("quit", "quit");
+    else Cbuf_AddText(&cmd_buffer, "quit\n");
+}
+
+static void UI_CareerMenu_f(void)
+{
+    const char *page = Cmd_Argv(0) + strlen("menu_");
+    UI_OpenModernOrClassic(page, page);
+}
+
+static const cmdreg_t c_career[] = {
+    { "menu_credits", UI_CareerMenu_f },
+    { "menu_sound", UI_CareerMenu_f },
+    { "menu_controls", UI_CareerMenu_f },
+    { "menu_keys", UI_CareerMenu_f },
+    { NULL }
+};
 
 static const cmdreg_t c_ui[] = {
     { "forcemenuoff", UI_ForceMenuOff },
@@ -946,6 +1140,7 @@ void UI_Init(void)
     }
 
     Cmd_Register(c_ui);
+    if (Com_GameIsBlendo()) Cmd_Register(c_career);
 
     ui_debug = Cvar_Get("ui_debug", "0", 0);
     ui_open = Cvar_Get("ui_open", "0", 0);
@@ -964,7 +1159,9 @@ void UI_Init(void)
         uis.cursorHeight = 0;
         memset(uis.bitmapCursors, 0, sizeof(uis.bitmapCursors));
     } else {
-        if (Com_GameIsHeretic2()) {
+        if (Com_GameIsBlendo()) {
+            uis.fontHandle = R_RegisterFont("/fonts/default.tga");
+        } else if (Com_GameIsHeretic2()) {
             uis.fontHandle = R_RegisterFont("misc/conchars");
         } else if (Com_GameIsDaikatana()) {
             uis.fontHandle = R_RegisterFont("dkchars");
@@ -1039,6 +1236,7 @@ void UI_Shutdown(void)
     ui_classic_loading = false;
 
     Cmd_Deregister(c_ui);
+    if (Com_GameIsBlendo()) Cmd_Deregister(c_career);
 
     memset(&uis, 0, sizeof(uis));
 

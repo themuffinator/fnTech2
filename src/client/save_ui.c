@@ -22,6 +22,8 @@ General Public License, version 2 or (at your option) any later version.
 typedef struct {
     save_ui_snapshot_t result;
     bool               is_q1;
+    int                first_manual_slot;
+    int                last_manual_slot;
     int                quick_slots;
     int                auto_slots;
     char               gamedir[MAX_OSPATH];
@@ -272,8 +274,12 @@ static void save_ui_scan_worker(void *arg)
             add_entry(snap, job->gamedir, false, "save0", "Level Entry (save0)", comment, occ, false, true, false, true);
         }
 
-        // Manual slots save1..save15 (unified across Classic and Modern UIs)
-        for (int i = 1; i <= 15; i++) {
+        if (job->first_manual_slot == 2) {
+            char comment[128];
+            bool occ = probe_q2_save_on_disk(job->gamedir, "save1", comment);
+            add_entry(snap, job->gamedir, false, "save1", "Checkpoint (save1)", comment, occ, false, true, false, true);
+        }
+        for (int i = job->first_manual_slot; i <= job->last_manual_slot; i++) {
             char slot[32], label[64], comment[128];
             Q_snprintf(slot, sizeof(slot), "save%d", i);
             Q_snprintf(label, sizeof(label), "Slot %d", i);
@@ -357,6 +363,9 @@ void SaveUI_RequestScan(void)
 
     save_ui_job_t *job = Z_Mallocz(sizeof(*job));
     job->is_q1       = Com_GameUsesQ1Runtime();
+    // TFoL reserves save1 for checkpoints. Its 23 manual rows start at save2.
+    job->first_manual_slot = Com_GameIsTFOL() ? 2 : 1;
+    job->last_manual_slot = Com_GameIsTFOL() ? 24 : Com_GameIsGravityBone() ? 19 : 15;
     job->quick_slots = SV_GetQuicksaveSlots();
     job->auto_slots  = SV_GetAutosaveSlots();
     Q_strlcpy(job->gamedir, fs_gamedir, sizeof(job->gamedir));
@@ -393,6 +402,11 @@ bool SaveUI_FindSlot(const char *slot, save_ui_entry_t *out)
 
     if (g_dirty && !g_in_flight)
         SaveUI_RequestScan();
+
+    // A stale "empty" result could bypass overwrite confirmation. Classic
+    // menus can query SV_GetSaveInfo directly until the new scan finishes.
+    if (g_in_flight || g_dirty)
+        return false;
 
     for (int i = 0; i < g_cache.count; i++) {
         if (!Q_stricmp(g_cache.entries[i].slot, slot)) {

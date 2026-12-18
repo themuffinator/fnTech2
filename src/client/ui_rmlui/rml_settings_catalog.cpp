@@ -238,6 +238,8 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "post" },
         { "gl_bloom", "Bloom Post-Processing", "Soft glow on bright emissive surfaces", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "post" },
+        { "r_blendo_bloom", "Blendo Bloom (SDR)", "Use the game's color glow and scripted flashes in the legacy color pipeline", 2, false, false, SETTINGS_DEP_BLOOM,
+          { { "0", "Standard" }, { "1", "Game" } }, FNTECH2_UICAP_CAREER, FNTECH2_UICAP_NONE, "post" },
         { "gl_glowmap_intensity", "Emissive Glowmap Strength", "Intensity multiplier for fullbright glow textures and lava/lights", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "0.5", "50%" }, { "1", "100% (Default)" }, { "1.5", "150%" }, { "2", "200%" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "post" },
         { "r_coronas", "HDR Light Coronas", "Depth-occluded linear HDR light halos with smooth near-camera fade", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -349,7 +351,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "r_decals", "Lit World Decals", "BSP-clipped bullet holes, scorch marks, blaster/rail burns, and blood splatters", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
         { "cl_noglow", "Entity Powerup Glow", "Render powerup & quad/invulnerability shell glow around entities", 2, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "On (Default)" }, { "1", "Off (No Glow)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
+          { { "0", "On (Default)" }, { "1", "Off (No Glow)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_CAREER, "visibility" },
         { "cl_flares", "Light Flares", "Render additive sprite flares on light fixtures", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "visibility" },
         { "gl_flarespeed", "Flare Fade Speed", "Speed at which light flares fade in and out of sight", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -463,11 +465,11 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "s_asyncSfxPreload", "Parallel SFX Preload", "Decode level SFX in parallel across background worker threads", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off (Sequential)" }, { "1", "On (Parallel Workers)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "music" },
         { "ogg_shuffle", "Shuffle Soundtrack", "Randomize discovered music tracks during gameplay", 3, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "music" },
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_CAREER, "music" },
         { "ogg_ignoretrack0", "Keep Music on Track 0", "Continue playing soundtrack on maps that request track 0", 3, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "music" },
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_CAREER, "music" },
         { "ogg_remap_tracks", "Remap Expansion Tracks", "Map mission-pack track numbers onto authentic soundtrack slots", 3, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "music" },
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_CAREER, "music" },
         { "ogg_showtrack", "Now Playing Indicator", "Show track name toast or corner badge when music plays", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "Toast" }, { "2", "Always On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "music" },
         { "s_ambient", "Ambient World Sounds", "Play looping map ambient machinery and environment audio", 3, false, false, SETTINGS_DEP_ALWAYS,
@@ -588,14 +590,14 @@ const std::vector<SettingDef> &GetSettingDefs()
          * ===================================================================== */
         /* Camera & Viewmodel */
         { "fov", "Field of View (FOV)", "Horizontal field of view in degrees (auto-scaled on widescreen via cl_adjustfov)", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "75", "75 deg" }, { "80", "80 deg" }, { "85", "85 deg" }, { "90", "90 deg (Default)" }, { "95", "95 deg" },
+          { { "75", "75 deg" }, { "80", "80 deg" }, { "85", "85 deg" }, { "90", "90 deg" }, { "95", "95 deg" },
             { "100", "100 deg" }, { "105", "105 deg" }, { "110", "110 deg" }, { "115", "115 deg" }, { "120", "120 deg" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "camera" },
         { "cl_gun", "Weapon Viewmodel", "Show, hide, or draw first-person weapon model cleanly", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Hidden" }, { "1", "Visible" }, { "2", "Always Visible" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_THIRD_PERSON, "camera" },
         { "hand", "Weapon Handedness", "Right-handed, left-handed, or centered weapon placement", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Right" }, { "1", "Left" }, { "2", "Center" } }, FNTECH2_UICAP_PLAYER_HAND, FNTECH2_UICAP_NONE, "camera" },
         { "cl_gunfov", "Weapon Viewmodel FOV", "Independent first-person weapon FOV (synced with r_gunfov)", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Match World FOV" }, { "60", "60 deg" }, { "75", "75 deg" }, { "90", "90 deg (Default)" }, { "100", "100 deg" }, { "110", "110 deg" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_THIRD_PERSON, "camera" },
+          { { "0", "Match World FOV" }, { "60", "60 deg" }, { "75", "75 deg" }, { "90", "90 deg" }, { "100", "100 deg" }, { "110", "110 deg" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_THIRD_PERSON, "camera" },
         { "cl_gun_x", "Weapon Offset X (Forward)", "Adjust first-person weapon forward/backward depth", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "-4", "-4" }, { "-2", "-2" }, { "0", "0 (Default)" }, { "2", "+2" }, { "4", "+4" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_THIRD_PERSON, "camera" },
         { "cl_gun_y", "Weapon Offset Y (Side)", "Adjust first-person weapon horizontal offset", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -632,10 +634,10 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "viewsize", "3D Viewport Size", "Classic shrinkable viewport border (100% = full screen)", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "60", "60%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100% (Full)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "hud" },
         { "cl_hud_squeezedigits", "4-Digit HUD Auto-Squeeze", "Auto-squeeze 4+ digit HUD counters cleanly into classic 3-digit slots", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "1", "On (Default)" }, { "0", "Off (Classic Clip)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "hud" },
+          { { "1", "On (Default)" }, { "0", "Off (Classic Clip)" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_CAREER, "hud" },
         { "cl_weapon_bar", "Weapon Bar Mode", "Weapon switcher strip layout", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Disabled" }, { "1", "Static Left" }, { "2", "Static Right" },
-            { "3", "Static Center" }, { "4", "Timed Q3" }, { "5", "Timed Q2R" } }, FNTECH2_UICAP_Q2_FAMILY, FNTECH2_UICAP_NONE, "hud" },
+            { "3", "Static Center" }, { "4", "Timed Q3" }, { "5", "Timed Q2R" } }, FNTECH2_UICAP_Q2_FAMILY, FNTECH2_UICAP_CAREER, "hud" },
         { "ww_size", "Weapon Wheel Size", "Diameter scale of the radial weapon & item wheel", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "75.0", "Compact (75)" }, { "95.0", "Default (95)" }, { "115.0", "Large (115)" }, { "135.0", "Extra Large (135)" } }, FNTECH2_UICAP_WEAPON_WHEEL, FNTECH2_UICAP_NONE, "hud" },
         { "ww_mouse_sensitivity", "Weapon Wheel Mouse Sens", "Cursor travel speed inside the radial weapon wheel", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -675,7 +677,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "scr_showtimer", "HUD Level Timer", "Show elapsed level timer (MM:SS.d)", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "hud" },
         { "scr_showkills", "HUD Kills & Secrets", "Show monster kills and secrets telemetry across profiles", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_CAMPAIGNS, FNTECH2_UICAP_NONE, "hud" },
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_CAMPAIGNS, FNTECH2_UICAP_CAREER, "hud" },
         { "scr_lag_draw", "Network Ping Graph", "Draw real-time latency & packet-loss meter during multiplayer", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_MULTIPLAYER, FNTECH2_UICAP_NONE, "hud" },
         { "scr_demobar", "Demo Progress Bar", "Show playback timeline overlay while watching demos", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -685,7 +687,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "scr_chathud_lines", "Chat HUD Lines", "Maximum visible chat lines in the dedicated chat overlay", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "4", "4 Lines" }, { "5", "5 Lines" }, { "6", "6 Lines" }, { "8", "8 Lines" } }, FNTECH2_UICAP_MULTIPLAYER, FNTECH2_UICAP_NONE, "hud" },
         { "cl_cgame_notify", "CGame Notifications", "Show pickup & objective feed notifications from game module", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_Q2_FAMILY, FNTECH2_UICAP_NONE, "hud" },
+          { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_Q2_FAMILY, FNTECH2_UICAP_CAREER, "hud" },
 
         /* Gameplay, Saves & Network Downloads */
         { "cl_run", "Always Run", "Default movement speed without holding Shift", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -693,7 +695,7 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "cl_loadpaused", "Pause on Save / Level Load", "Prevent unfair hits during load or wait for keypress after load", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off (Retail)" }, { "1", "Pause During Load" }, { "2", "Pause Until Keypress" } }, FNTECH2_UICAP_SAVES, FNTECH2_UICAP_NONE, "gameplay" },
         { "sv_map_fixes", "Classic Map Entity Fixes", "Opt-in CRC-verified fixes for known retail campaign map bugs", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Off (1997 Vanilla)" }, { "1", "On (CRC-Verified)" } }, FNTECH2_UICAP_CAMPAIGNS, FNTECH2_UICAP_NONE, "gameplay" },
+          { { "0", "Off (1997 Vanilla)" }, { "1", "On (CRC-Verified)" } }, FNTECH2_UICAP_CAMPAIGNS, FNTECH2_UICAP_CAREER, "gameplay" },
         { "sv_quicksave_slots", "Rotating Quicksave Slots", "Number of rolling quicksave backups kept on disk", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "1", "1 Slot" }, { "3", "3 Slots (Default)" }, { "5", "5 Slots" }, { "10", "10 Slots" } }, FNTECH2_UICAP_SAVES, FNTECH2_UICAP_NONE, "gameplay" },
         { "sv_autosave_slots", "Rotating Autosave Slots", "Number of rolling autosave backups kept on disk", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -787,8 +789,39 @@ std::string LookupSettingDesc(const std::string &key)
     return (it != kMap.end()) ? it->second : std::string();
 }
 
-const std::vector<KeyBindDef> &GetKeyBindDefs()
+const std::vector<KeyBindDef> &GetKeyBindDefs(fntech2_ui_caps_t caps)
 {
+    if (caps & FNTECH2_UICAP_CAREER) {
+        // Retail menu_keys order and default.cfg commands. Inventory cycling
+        // uses weapnext/weapprev, and F6/F9 are two-word commands.
+        static const std::vector<KeyBindDef> career = {
+            { "+forward", "Move Forward", "Walk forward", "combat" },
+            { "+back", "Move Backwards", "Walk backward", "combat" },
+            { "+moveleft", "Move Left", "Step left", "combat" },
+            { "+moveright", "Move Right", "Step right", "combat" },
+            { "+moveup", "Jump", "Jump over obstacles", "combat" },
+            { "+movedown", "Crouch", "Duck under obstacles", "combat" },
+            { "+attack", "Use Item", "Use the selected item", "combat" },
+            { "weapprev", "Select Previous Item", "Cycle backward through inventory", "combat" },
+            { "weapnext", "Select Next Item", "Cycle forward through inventory", "combat" },
+            { "+use", "Action", "Interact with the world", "combat" },
+            { "centerview", "Center View", "Look straight ahead", "combat" },
+            { "save quick", "Quick Save", "Save current progress", "utility" },
+            { "load quick", "Quick Load", "Load the latest quick save", "utility" },
+            { "pause", "Pause", "Pause or resume play", "utility" },
+            { "volume_lower", "Effects Volume Down", "Lower sound effects volume", "utility" },
+            { "volume_raise", "Effects Volume Up", "Raise sound effects volume", "utility" },
+            { "musicvolume_lower", "Music Volume Down", "Lower music volume", "utility" },
+            { "musicvolume_raise", "Music Volume Up", "Raise music volume", "utility" },
+            { "screenshot", "Screenshot", "Capture the current frame", "utility" },
+            { "toggleconsole", "Console", "Toggle the console", "utility" },
+            { "turn180", "Quick Turn", "Turn around instantly", "utility" },
+            { "+gyro", "Gyro Aim", "Hold to enable gyro aiming", "utility" },
+            { "+gyro_off", "Gyro Ratchet", "Hold to pause gyro aiming", "utility" },
+            { "joy_gyro_reset_horizon", "Reset Gyro Horizon", "Recenter gyro aiming", "utility" },
+        };
+        return career;
+    }
     static const std::vector<KeyBindDef> kBinds = {
         /* Combat & Movement */
         { "+attack",    "Primary Attack",      "Fire primary weapon or melee strike",           "combat" },

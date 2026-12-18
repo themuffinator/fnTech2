@@ -703,7 +703,7 @@ void RmlRuntime::Impl::RebuildKeyBinds()
     const fntech2_ui_caps_t profile_caps = ui_spec ? ui_spec->caps : FNTECH2_UICAP_NONE;
 
     keybind_rows.clear();
-    for (const auto &def : GetKeyBindDefs()) {
+    for (const auto &def : GetKeyBindDefs(profile_caps)) {
         if (!IsKeyBindVisibleForCaps(def, profile_caps)) continue;
         if (keybind_cat != "all" && def.category && keybind_cat != def.category) continue;
         KeyBindRowView row;
@@ -1253,9 +1253,11 @@ bool RmlRuntime::Impl::SyncSaveSlots()
             if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); changed = true; }
             if (s.cached_label != sv.label) { VirtualListSlot::SetText(s.label, s.cached_label, sv.label); changed = true; }
             if (s.cached_comment != sv.comment) { VirtualListSlot::SetText(s.comment, s.cached_comment, sv.comment); changed = true; }
-            if (s.occupied != sv.occupied) { VirtualListSlot::SetVisible(s.load_btn, s.occupied, sv.occupied); changed = true; }
-            if (s.save_col_vis != in_game) { VirtualListSlot::SetVisible(s.save_col, s.save_col_vis, in_game); changed = true; }
-            const bool can_write = in_game && sv.writable;
+            const bool can_load = sv.occupied && (!cap_career || load_only);
+            if (s.occupied != can_load) { VirtualListSlot::SetVisible(s.load_btn, s.occupied, can_load); changed = true; }
+            const bool show_write = in_game && !load_only;
+            if (s.save_col_vis != show_write) { VirtualListSlot::SetVisible(s.save_col, s.save_col_vis, show_write); changed = true; }
+            const bool can_write = show_write && sv.writable;
             if (s.writable != can_write) { VirtualListSlot::SetVisible(s.save_btn, s.writable, can_write); changed = true; }
             if (s.deletable != sv.deletable) { VirtualListSlot::SetVisible(s.del_btn, s.deletable, sv.deletable); changed = true; }
         } else {
@@ -1805,14 +1807,15 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
         if (!searching && def.tab != group) continue;
         if (!searching && active_subcat != "all" && def.subcat && active_subcat != def.subcat) continue;
         if (!IsSettingVisibleForCaps(def, profile_caps)) continue;
-        if (searching && !ContainsIcase(def.label, settings_filter) &&
+        const char *label = cap_career && !strcmp(def.key, "s_volume") ? "Effects Volume" : def.label;
+        if (searching && !ContainsIcase(label, settings_filter) &&
             !ContainsIcase(def.desc, settings_filter) &&
             !ContainsIcase(def.key, settings_filter)) {
             continue;
         }
         SettingRowView row;
         row.key = def.key;
-        row.label = def.label;
+        row.label = label;
         const char *reason = "";
         row.enabled = Settings_EvaluateDependencyWithHost(def.dep, &eff_ph, &reason);
         row.desc = row.enabled ? def.desc : (reason && reason[0] ? std::string(reason) : std::string(def.desc));
@@ -2142,6 +2145,11 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
     } else if (screen == "saves") {
         if (host.fetch_saves) {
             vis_saves = host.fetch_saves();
+            if (cap_career && !load_only) {
+                vis_saves.erase(std::remove_if(vis_saves.begin(), vis_saves.end(), [](const SaveItem &s) {
+                    return s.slot != "..." && (!s.writable || s.slot == "quick");
+                }), vis_saves.end());
+            }
             for (auto &sv : vis_saves) {
                 if (sv.label.empty())
                     sv.label = sv.slot;
@@ -2233,6 +2241,25 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
     UpdateShellPromptForScreen();
 }
 
+void RmlRuntime::Impl::RefreshCareerControls()
+{
+    auto percent = [](const std::string &value, float maximum) {
+        const float v = std::strtof(value.c_str(), nullptr);
+        const float fraction = std::isfinite(v) ? std::clamp(v / maximum, 0.0f, 1.0f) : 0.0f;
+        return std::to_string(std::lround(fraction * 100)) + "%";
+    };
+    if (career_page == "sound") {
+        SetBound(career_effects, percent(GetCvar("s_volume"), 1.f), "career_effects");
+        SetBound(career_music, percent(GetCvar("ogg_volume"), 1.f), "career_music");
+    } else if (career_page == "controls") {
+        const auto sensitivity = GetCvar("sensitivity", "3");
+        SetBound(career_sensitivity, sensitivity, "career_sensitivity");
+        SetBound(career_sensitivity_bar, percent(sensitivity, 10.f), "career_sensitivity_bar");
+        SetBound(career_invert, std::string(std::atoi(GetCvar("m_invert_y").c_str()) ? "On" : "Off"), "career_invert");
+        SetBound(career_gamepad, std::string(std::atoi(GetCvar("in_gamepad").c_str()) ? "On" : "Off"), "career_gamepad");
+    }
+}
+
 void RmlRuntime::Impl::HandleAction(const std::string &act)
 {
     last_activity_sec = host.get_time_sec ? host.get_time_sec() : 0.0;
@@ -2243,7 +2270,29 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         PlayMenuSound(is_back ? ui_spec->menu_sound_back : ui_spec->menu_sound_select);
     }
 
-    if (act == "resume") {
+    if (cap_career && (act == "career" || act == "options" || act == "credits" ||
+                       act == "sound" || act == "controls")) {
+        SetBound(career_page, act, "career_page");
+        career_focus_pending = true;
+        UpdateShellPromptForScreen();
+    } else if (cap_career && act == "career_reset" && host.exec_cmd) {
+        if (career_page == "sound") host.exec_cmd("reset s_volume; reset ogg_volume\n");
+        if (career_page == "controls") host.exec_cmd("reset sensitivity; reset m_invert_y; reset in_gamepad\n");
+    } else if (cap_career && (act == "load_game" || act == "save_game")) {
+        if (act == "save_game" && !in_game) return;
+        SetBound(load_only, act == "load_game", "load_only");
+        SwitchScreen("saves", true);
+    } else if (profile_key == "tfol" && (act == "commentary" || act == "gravitybone" ||
+                                         act == "gravitybone_commentary")) {
+        // Both stories run in the TFoL module. Set the mode before the
+        // shipped alias spawns its first map, including when restarting.
+        if (!host.exec_cmd) return;
+        const char *cmd = act == "commentary" ? "set commentary 1; set skill 1; newgame\n" :
+                          act == "gravitybone" ? "set commentary 0; set skill 1; gravitybonegame\n" :
+                                                 "set commentary 1; set skill 1; gravitybonegame\n";
+        host.exec_cmd(cmd);
+        if (host.on_close_menu) host.on_close_menu();
+    } else if (act == "resume") {
         if (host.on_close_menu) host.on_close_menu();
     } else if (act == "continue") {
         if (cap_skirmish_primary && (!ui_spec || !ui_spec->quick_start_cmd || !ui_spec->quick_start_cmd[0])) {
@@ -2409,10 +2458,12 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         if (host.on_switch_classic) host.on_switch_classic();
     } else if (act == "prompt_quit") {
         SetBound(quit_modal_open, true, "quit_modal_open");
+        career_focus_pending = cap_career;
         auto it = docs.find("title");
         if (it != docs.end() && it->second) TriggerModalEntrance(it->second);
     } else if (act == "cancel_quit") {
         SetBound(quit_modal_open, false, "quit_modal_open");
+        career_focus_pending = cap_career;
     } else if (act == "confirm_quit") {
         if (host.exec_cmd) host.exec_cmd("quit\n");
     } else if (act == "back") {
@@ -2420,6 +2471,13 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
             SetBound(save_modal_open, false, "save_modal_open");
         } else if (quit_modal_open) {
             SetBound(quit_modal_open, false, "quit_modal_open");
+            career_focus_pending = cap_career;
+        } else if (cap_career && active_screen == "title" && career_page != "main") {
+            const bool options_child = career_page == "sound" || career_page == "controls";
+            SetBound(career_page, std::string(career_page == "credits" ? "career" :
+                     options_child ? "options" : "main"), "career_page");
+            career_focus_pending = true;
+            UpdateShellPromptForScreen();
         } else if (!screen_stack.empty()) {
             std::string prev = screen_stack.back();
             screen_stack.pop_back();
@@ -2776,6 +2834,10 @@ void RmlRuntime::Impl::StepSetting(const std::string &key, int dir)
             }
         }
         int next = (idx + dir + static_cast<int>(choices.size())) % static_cast<int>(choices.size());
+        // The simple Career bars have endpoints. Never jump from mute to full volume.
+        if (cap_career && active_screen == "title" &&
+            (key == "s_volume" || key == "ogg_volume" || key == "sensitivity"))
+            next = std::clamp(idx + dir, 0, static_cast<int>(choices.size()) - 1);
         std::string target_cvar = def.key;
         std::string nval = choices[static_cast<size_t>(next)].first;
 

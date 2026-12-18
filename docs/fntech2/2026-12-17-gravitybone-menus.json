@@ -1,0 +1,419 @@
+{
+  "record": "2026-12-17-gravitybone-menus",
+  "date": "2026-12-17",
+  "profile": "gravitybone",
+  "base_commit": "caf6aa34c429ffc24f7437740534e54c92596e63",
+  "changes": "Uncommitted menu work on the base commit",
+  "platform": "Windows",
+  "evidence": [
+    "Unit",
+    "Build",
+    "Live"
+  ],
+  "scope": "Standalone Steam App 974090",
+  "retail": {
+    "architecture": "x86",
+    "fixture_sha256": {
+      "gravitybone.exe": "62035EAB6B69458B666F63926634A9A597CB5549694467A019D4D8A9DB2861C5",
+      "baseq2/pak0.pk3": "8AE29D6624D544BEEF05A9074657DED3BF390C221173BBD97DE5D0ECE85E65D7",
+      "baseq2/kmq2gamex86.dll": "A44DE35857493D173301D617C6FB757071B7B4A04E02A04F3B21A07274616DBC"
+    },
+    "command": "gravitybone.exe +set basedir <isolated_copy> +set homedir <isolated_copy> +set vid_fullscreen 0 +set in_mouse 0 +set in_joystick 0 +set win_noalttab 0 +set gl_mode 4 +set s_initsound 0 +set logfile 2 +exec menu_probe.cfg",
+    "capture": "OpenGL 1280x1024 windowed, screenshot after each menu command across multiple runs",
+    "screens": [
+      "menu_main",
+      "menu_game",
+      "menu_loadgame",
+      "menu_options",
+      "menu_video",
+      "menu_keys",
+      "menu_quit",
+      "menu_credits",
+      "menu_sound",
+      "menu_controls",
+      "newgame",
+      "menu_main",
+      "menu_savegame"
+    ],
+    "observed": {
+      "main": [
+        "Career",
+        "Options",
+        "Quit"
+      ],
+      "career": [
+        "Start New Game",
+        "Load Game",
+        "Save Game",
+        "Credits",
+        "Cancel"
+      ],
+      "options": [
+        "Sound",
+        "Controls",
+        "Display",
+        "Main Menu"
+      ],
+      "bindings": 13,
+      "manual_rows": 19,
+      "additional_load_rows": 2,
+      "first_map": "parlo1"
+    },
+    "level_captures": {
+      "setup": [
+        "set cl_maxfps 60",
+        "set vid_fullscreen 0"
+      ],
+      "timing": "Each wait count is the number of separate wait commands. The first frame shown follows the final pre-menu wait. Two waits separate a screenshot from the next menu command.",
+      "parlo1": {
+        "start": "newgame",
+        "gameplay_waits": [
+          2717
+        ],
+        "menus": [
+          "menu_main",
+          "menu_game",
+          "menu_savegame",
+          "menu_loadgame",
+          "menu_options",
+          "menu_quit"
+        ],
+        "wait_per_menu": 17
+      },
+      "hof1": {
+        "start": "map hof1",
+        "gameplay_waits": [
+          3120,
+          520,
+          640,
+          500
+        ],
+        "menus": [
+          "menu_main",
+          "menu_game",
+          "menu_options",
+          "menu_savegame",
+          "menu_quit"
+        ],
+        "wait_per_menu": 16
+      }
+    },
+    "console": {
+      "title_and_pause": [
+        "set cl_maxfps 60",
+        "set vid_fullscreen 0",
+        "menu_main",
+        "repeat wait 80",
+        "toggleconsole",
+        "repeat wait 200",
+        "clear",
+        "echo Gravity Bone",
+        "echo Blendo Games",
+        "echo Citizen Abel",
+        "version",
+        "repeat wait 20",
+        "screenshot",
+        "repeat wait 4",
+        "toggleconsole",
+        "newgame",
+        "repeat wait 2717",
+        "toggleconsole",
+        "repeat wait 180",
+        "clear",
+        "echo Gravity Bone",
+        "echo Blendo Games",
+        "echo Citizen Abel",
+        "version",
+        "echo Friendly Mutton Chops",
+        "repeat wait 20",
+        "screenshot",
+        "repeat wait 2",
+        "quit"
+      ],
+      "gameplay": [
+        "set cl_maxfps 60",
+        "set vid_fullscreen 0",
+        "newgame",
+        "repeat wait 4490",
+        "toggleconsole",
+        "repeat wait 180",
+        "clear",
+        "echo Gravity Bone",
+        "echo Blendo Games",
+        "echo Citizen Abel",
+        "version",
+        "echo Friendly Mutton Chops",
+        "repeat wait 20",
+        "screenshot",
+        "repeat wait 2",
+        "quit"
+      ],
+      "observed": "Black translucent upper half, white letters, ] prompt, green version, orange lower rule. The pause label is centered below the console in the game view.",
+      "asset_observations": {
+        "pics/conback.jpg": "16x16 black",
+        "pics/pause.tga": "512x128 with 199x40 nontransparent bounds"
+      }
+    }
+  },
+  "client": {
+    "architecture": "x86",
+    "sha256": "8CE85559994849527B8A532C62B3388B01B87F91E490D31301B588E9CAD1A5D9",
+    "command": "meson/build/win32-dev/fntech2.exe +set com_gameProfile gravitybone +set basedir <read_only_install> +set homedir <test_home> +set vid_fullscreen 0 +set vid_geometry <size> +set in_grab 0 +set in_enable 0 +set ui_mouse 0 +set s_enable 0 +set logfile 2 +set r_renderer <renderer> +set ui_backend <backend> +set fs_screenshotPath homedir +exec probe.cfg",
+    "test_home": ".tmp/gb-menu/check<gl|vk>-<backend>",
+    "backends": [
+      "classic",
+      "modern"
+    ],
+    "cases": [
+      {
+        "renderer": "opengl",
+        "size": "640x480"
+      },
+      {
+        "renderer": "vulkan",
+        "size": "1280x720"
+      }
+    ],
+    "probe": {
+      "setup": [
+        "set r_screenshot_format png",
+        "set r_screenshot_async 0",
+        "set fs_screenshotPath homedir"
+      ],
+      "steps": [
+        "menu_main",
+        "menu_game",
+        "menu_credits",
+        "menu_options",
+        "menu_keys",
+        "forcemenuoff;newgame;wait 45;menu_main",
+        "menu_game",
+        "menu_savegame",
+        "forcemenuoff;save save19;wait 8;save quick;wait 12;menu_loadgame",
+        "forcemenuoff;load save19;wait 45;menu_quit",
+        "forcemenuoff;menu_options",
+        "menu_controls",
+        "menu_sound",
+        "menu_video"
+      ],
+      "classic_additional_steps": [
+        "forcemenuoff;menu_controls",
+        "popmenu;reset sensitivity;reset m_invert_y;reset in_gamepad;pushmenu controls",
+        "menu_sound",
+        "popmenu;reset s_volume;reset ogg_volume;pushmenu sound"
+      ],
+      "after_each": [
+        "wait 14",
+        "screenshotpng shot<index>",
+        "wait 3"
+      ],
+      "exit": "quit"
+    },
+    "result": "Both menu backends rendered, started parlo1, wrote save19 and quick and loaded save19 in the same process on each renderer in the initial comparison.",
+    "stage": "Classic and retained menu after the content audit"
+  },
+  "tests": [
+    {
+      "command": "meson test -C meson/build/win32-dev -j 5 --print-errorlogs",
+      "architecture": "x86",
+      "passed": 44,
+      "retail_module_capability": "x86"
+    },
+    {
+      "command": "meson test -C meson/build/win64-dev -j 5 --print-errorlogs",
+      "architecture": "x64",
+      "passed": 44,
+      "retail_module_capability": "Cannot load the x86 DLL",
+      "note": "An earlier launcher_core_tests ZIP install failure passed on isolated rerun and subsequent full runs."
+    }
+  ],
+  "inferences": [
+    "quick and save0 are the two reserved rows",
+    "Options and Quit correspond to the remaining numbered icons"
+  ],
+  "open": [
+    "Hands-on input navigation",
+    "Full playthrough",
+    "Audio balance"
+  ],
+  "comparison": {
+    "stage": "Retained style revision compared with the content audit and retail",
+    "client": "meson/build/win32-dev/fntech2.exe",
+    "architecture": "x86",
+    "sha256": "BCDDD3F1F245464BEE70034E294AF2537E7D30075E311D5B7F1673041347C416",
+    "command": "Same client command, setup, after_each and exit as client.probe, with independent test homes",
+    "captures": [
+      {
+        "renderer": "opengl",
+        "size": "1280x1024",
+        "test_home": ".tmp/gb-menu/showtitle-modern",
+        "steps": [
+          "menu_main",
+          "menu_game",
+          "menu_loadgame",
+          "menu_credits",
+          "menu_options",
+          "menu_sound",
+          "menu_controls",
+          "forcemenuoff;menu_keys",
+          "menu_video",
+          "menu_quit"
+        ],
+        "included_shots": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "retail_shots": [
+          7,
+          1,
+          2,
+          10,
+          3,
+          13,
+          14,
+          5,
+          4,
+          6
+        ]
+      },
+      {
+        "renderer": "opengl",
+        "size": "1280x1024",
+        "test_home": ".tmp/gb-menu/showlevel-modern",
+        "steps": [
+          "menu_main",
+          "forcemenuoff;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set cl_maxfps 60;newgame;wait 600",
+          "wait 320",
+          "menu_main",
+          "menu_game",
+          "menu_savegame",
+          "menu_loadgame",
+          "menu_options",
+          "menu_quit",
+          "forcemenuoff;map hof1;wait 580",
+          "wait 300",
+          "menu_main",
+          "menu_game",
+          "menu_options",
+          "menu_savegame",
+          "menu_quit"
+        ],
+        "included_shots": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "retail_shots": [
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80
+        ]
+      },
+      {
+        "renderer": "opengl",
+        "size": "640x480",
+        "test_home": ".tmp/gb-menu/showgl-modern",
+        "steps": "client.probe.steps"
+      },
+      {
+        "renderer": "vulkan",
+        "size": "1280x720",
+        "test_home": ".tmp/gb-menu/wide-modern",
+        "steps": "client.probe.steps"
+      }
+    ],
+    "result": "23 OpenGL views with retail, Classic, previous retained and revised retained. 14 additional views each for 640x480 OpenGL and 1280x720 Vulkan with the three fnTech2 variants. 176 full frames in 51 comparisons.",
+    "exception": {
+      "test_home": ".tmp/gb-menu/showvk-modern",
+      "renderer": "vulkan",
+      "size": "1280x720",
+      "steps": "client.probe.steps",
+      "observed": "Unhandled exception after load save19 during the second parlo1 spawn, before shot9. The same script passed in wide-modern.",
+      "follow_up": "2026-12-17-gravitybone-save-relocation.json"
+    },
+    "limitations": [
+      "Camera timing, framing and letterboxing differ between runs",
+      "Sound output disabled",
+      "Separate gameplay and menu screenshots, no input automation"
+    ]
+  },
+  "console_comparison": {
+    "architecture": "x86",
+    "platform": "Windows",
+    "renderer": "opengl",
+    "size": "1280x1024",
+    "client": "meson/build/win32-dev/fntech2.exe",
+    "command": "client.command, setup and capture timing as in client.probe, with scr_conspeed 0 to capture the settled panel",
+    "previous_retained": {
+      "test_home": ".tmp/gb-menu/concert-modern",
+      "sha256": "BCDDD3F1F245464BEE70034E294AF2537E7D30075E311D5B7F1673041347C416"
+    },
+    "revised": {
+      "test_homes": [
+        ".tmp/gb-menu/conshow-classic",
+        ".tmp/gb-menu/conshow-modern"
+      ],
+      "sha256": "6AAFDB879650916401A80BA7B50C5ED782BBB4EB9D5F27BFB9DE20DD4E36B4F3"
+    },
+    "steps": [
+      "set scr_conspeed 0;menu_main;wait 15;toggleconsole;wait 15;clear;echo Gravity Bone;echo Blendo Games;echo Citizen Abel;version",
+      "toggleconsole;forcemenuoff;set cl_loadpaused 0;set cl_pause_on_unfocus 0;set cl_maxfps 60;newgame;wait 900;menu_main;wait 15;toggleconsole;wait 15;clear;echo Gravity Bone;echo Blendo Games;echo Citizen Abel;version;echo Friendly Mutton Chops",
+      "toggleconsole;forcemenuoff;wait 10;toggleconsole;wait 15;clear;echo Gravity Bone;echo Blendo Games;echo Citizen Abel;version;echo Friendly Mutton Chops"
+    ],
+    "modern_additional_steps": [
+      "set con_height 0.25;wait 20",
+      "set con_height 1;wait 20",
+      "set con_height 0.5;set ui_opaque_backing 1;wait 30",
+      "set ui_opaque_backing 0;set ui_high_contrast 1;wait 30",
+      "set ui_high_contrast 0;set ui_theme engine;wait 30"
+    ],
+    "retail_shots": [
+      81,
+      82,
+      84
+    ],
+    "included_shots": [
+      0,
+      1,
+      2
+    ],
+    "gallery": "The console chapter adds 3 views and 12 captures for a total of 54 views and 188 frames.",
+    "design_choices": "Use black at 160/255 default alpha, a 4dp orange line, shadowed white output and a lighter green version in the header. Retain keyboard access, completion and explicit user theme and contrast controls. Center the pause image in the remaining space, hiding it when the image no longer fits.",
+    "additional_check": {
+      "renderer": "vulkan",
+      "size": "1280x720",
+      "test_home": ".tmp/gb-menu/conwide-modern",
+      "backend": "modern",
+      "steps": "console_comparison.steps",
+      "result": "All three console views rendered, the in-game pause image appeared below the console and the process exited normally."
+    }
+  }
+}

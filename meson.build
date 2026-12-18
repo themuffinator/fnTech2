@@ -1129,6 +1129,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       'src/client/ui_rmlui/assets/base.rcss',
       'src/client/ui_rmlui/assets/shell.rml',
       'src/client/ui_rmlui/assets/title.rml',
+      'src/client/ui_rmlui/assets/blendo.rml',
       'src/client/ui_rmlui/assets/settings.rml',
       'src/client/ui_rmlui/assets/campaigns.rml',
       'src/client/ui_rmlui/assets/multiplayer.rml',
@@ -1326,6 +1327,12 @@ subdir('src/ufoai')
 if get_option('build-client')
   # OpenGL assembles variants at runtime. Vulkan includes the same GLSL at
   # SPIR-V generation time. Neither backend needs loose shader files at runtime.
+  refresh_src += custom_target(
+    'blendo_bloom.glsl.c',
+    input: 'src/renderer/blendo_bloom.glsl',
+    output: 'blendo_bloom.glsl.c',
+    command: [find_program('embed.py'), '@INPUT@', '@OUTPUT@', 'gl_blendo_bloom'],
+  )
   refresh_src += custom_target(
     'liquid_surface.glsl.c',
     input: 'src/renderer/liquid_surface.glsl',

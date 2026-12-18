@@ -23,6 +23,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/relight.h"
 #include "renderer/fog_params.h"
+#include "renderer/bloom_params.h"
+#include "shared/kmq2_game.h"
 #include "renderer/player_visibility.h"
 
 //=============
@@ -35,6 +37,7 @@ qhandle_t   gun_model;
 //=============
 
 static cvar_t   *cl_add_particles;
+static cvar_t   *r_blendo_bloom;
 static cvar_t   *cl_add_lights;
 static cvar_t   *cl_add_entities;
 static cvar_t   *cl_add_blend;
@@ -798,6 +801,17 @@ float V_CalcFov(float fov_x, float width, float height)
     return Aspect_CalcFov(fov_x, width, height);
 }
 
+static void V_SetViewportFov(void)
+{
+    if (Com_GameIsGravityBone() && cl_adjustfov->integer == FOV_SCALE_AUTO) {
+        Aspect_CalcGravityBoneFov(cl.fov_x, cl.refdef.width, cl.refdef.height,
+                                  &cl.refdef.fov_x, &cl.refdef.fov_y);
+    } else {
+        Aspect_CalcViewportFov(cl.fov_x, cl.refdef.width, cl.refdef.height,
+                               cl_adjustfov->integer, &cl.refdef.fov_x, &cl.refdef.fov_y);
+    }
+}
+
 /*
 ====================
 CL_ServerTime
@@ -1027,12 +1041,7 @@ void V_RenderView(void)
         cl.refdef.height = scr.vrect.height;
 
         // adjust for non-4/3 screens (wide and tall)
-        Aspect_CalcViewportFov(cl.fov_x,
-                               (float)cl.refdef.width,
-                               (float)cl.refdef.height,
-                               cl_adjustfov->integer,
-                               &cl.refdef.fov_x,
-                               &cl.refdef.fov_y);
+        V_SetViewportFov();
 
         cl.refdef.frametime = cls.frametime;
         cl.refdef.time = cl.time * 0.001f;
@@ -1127,12 +1136,7 @@ void V_RenderView(void)
             cl.refdef.y = scr.vrect.y;
             cl.refdef.width = scr.vrect.width;
             cl.refdef.height = scr.vrect.height;
-            Aspect_CalcViewportFov(cl.fov_x,
-                                   (float)cl.refdef.width,
-                                   (float)cl.refdef.height,
-                                   cl_adjustfov->integer,
-                                   &cl.refdef.fov_x,
-                                   &cl.refdef.fov_y);
+            V_SetViewportFov();
         }
     }
 
@@ -1166,6 +1170,13 @@ void V_RenderView(void)
         R_EnhancedFX_SetViewModelFov(cl.refdef.fov_x, cl.refdef.fov_y);
     }
     CL_EnhancedFX_Tick(cl.time, sv_paused->integer != 0);
+
+    Vector4Clear(cl.refdef.blendo_bloom);
+    if (r_blendo_bloom && r_blendo_bloom->integer)
+        R_BlendoBloomParams(cl.refdef.blendo_bloom, Com_GameIsGravityBone(),
+                            cl.refdef.width, cl.refdef.height,
+                            cl.frame.ps.stats[KMQ2_STAT_BLOOMINTENSITY],
+                            cl.frame.ps.stats[KMQ2_STAT_BLOOMALPHA]);
 
     R_RenderFrame(&cl.refdef);
 #if USE_DEBUG
@@ -1297,6 +1308,8 @@ void V_Init(void)
 #endif
 
     cl_add_lights = Cvar_Get("cl_lights", "1", 0);
+    if (Com_GameIsBlendo())
+        r_blendo_bloom = Cvar_Get("r_blendo_bloom", "1", CVAR_ARCHIVE);
     cl_add_particles = Cvar_Get("cl_particles", "1", 0);
     cl_add_entities = Cvar_Get("cl_entities", "1", 0);
     cl_add_blend = Cvar_Get("cl_blend", "1", 0);

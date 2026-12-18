@@ -156,9 +156,14 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   delegating Blendo / KMQuake2 modules (`gravitybone`, `tfol`) through the
   isolated proxy in [`inc/shared/kmq2_game.h`](../../inc/shared/kmq2_game.h)
   and [`src/server/kmq2_proxy/`](../../src/server/kmq2_proxy/kmq2_proxy.c)
-  (handling 59 `game_import_t` entries, shadow `kmq2_cvar_t`, `LARGE_MAP_SIZE`
+  (handling 47 `game_import_t` entries for Gravity Bone and 59 for TFoL,
+  shadow `kmq2_cvar_t`, `LARGE_MAP_SIZE`
   `Kmq2_Pmove` + TFoL 4× fly speed, `svc_fog (21 → 27)` translation, custom
   Blendo TE tunneling, `renderfx` bit remapping, and save/load bridging).
+  For Gravity Bone's [1,892-byte x86 edicts](2026-12-17-gravitybone-save-relocation.md),
+  the proxy records the spawned map's effect callbacks by style and restores
+  them after `ReadLevel`, before the next simulation frame. The disk layout
+  and the shared edict prefix stay unchanged.
 - [`src/server/save_classic.c`](../../src/server/save_classic.c) and
   [`src/server/save.c`](../../src/server/save.c) implement the pure
   bounds-checked retail classic savegame codecs (`server.ssv` and `137,216 B`
@@ -295,6 +300,16 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation
   respectively.
 
+The [Blendo camera and lighting paths](2026-12-18-blendo-lighting.md) use the active
+profile, including when Thirty Flights runs bundled Gravity Bone. The
+client translates the two KMQuake2 bloom stats into bounded render
+parameters. OpenGL embeds `src/renderer/blendo_bloom.glsl` and Vulkan
+includes it in the prefilter shader and its provenance hash. Linear
+and HDR pipelines keep the general bloom chain. On the original maps
+the world supplies model light and the nearest surface receives the
+shadow, so a moving lift can receive shadows without relighting its
+passengers.
+
 ### Protocols and demos (`q2proto`) and optional online boundary
 
 `q2proto/` (`q2proto_proto_vanilla.c`, `q2proto_proto_r1q2.c`,
@@ -424,6 +439,13 @@ engine-only distributions (maintainer details in
   (`src/refresh/draw.c`) and Vulkan (`src/rend_vk/vk_ui.c`) `refexport_t` 2D
   geometry and sub-rect upload hooks ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
   [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).
+  `FNTECH2_UICAP_CAREER` selects `blendo.rml` for `gravitybone` and `tfol`.
+  Classic resolves `ifprofile blendo` for shared rows and tests the individual
+  keys for each game's artwork, commands, credits and save slots.
+  Standalone Gravity Bone offers 19 manual slots. [Thirty Flights](2026-12-18-tfol-menus-and-reloads.md)
+  reserves `save1` for checkpoints and offers 23 manual slots. Its Career menu
+  sets commentary before running the mounted `newgame` or `gravitybonegame`
+  alias. Both stories keep the same TFoL profile and module.
 - **Audio & Input**: `src/client/sound/` provides OpenAL Soft with EFX reverb
   (`al_reverb`), live device hotplug & disconnect recovery (`qal_hotplug.c`),
   selectable output devices, HRTF, Doppler, `s_bsp_soundpos`, classic Software

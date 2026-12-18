@@ -194,6 +194,7 @@ typedef struct {
     bool        fog_sky_brush;      // Q2RE: apply global radial fog to in-place sky brush faces
     float       frametime;          // seconds since last video frame
     float       time;               // time is used to auto animate
+    vec4_t      blendo_bloom;       // SDR sample step, gain (0 = standard bloom), spread
     float       dof_strength;       // wheel/slow-time DoF caller intensity [0..1]
     int         view_count;         // 0 or 1 = single view; >1 = split-screen (skip DoF)
     bool        dof_rect_enabled;   // restrict DOF to a virtual rect

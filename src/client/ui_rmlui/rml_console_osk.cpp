@@ -1390,19 +1390,21 @@ struct RetainedConsoleOsk::Impl {
         /* 3. Title bar pills, clock & version */
         std::string pkey = host.get_profile_key ? host.get_profile_key() : "q2";
         std::string rname = host.get_renderer_name ? host.get_renderer_name() : "opengl";
-        std::string pill = pkey + " | " + rname;
+        const bool blendo = pkey == "gravitybone" || pkey == "tfol";
+        std::string pill = (blendo && host.get_profile_title ? host.get_profile_title() : pkey) + " | " + rname;
         for (char &c : pill) {
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - ('a' - 'A'));
         }
-        if (pill != last_profile_pill) {
+        const bool profile_changed = pill != last_profile_pill;
+        if (profile_changed) {
             last_profile_pill = pill;
             SetElementPlainText(el_con_profile_pill, pill);
             con_dirty = true;
         }
-        if (con_state.remote_mode != last_remote) {
+        if (profile_changed || con_state.remote_mode != last_remote) {
             last_remote = con_state.remote_mode;
             SetHidden(el_con_mode_pill, !con_state.remote_mode);
-            SetElementPlainText(el_con_chevron, con_state.remote_mode ? "#" : ">");
+            SetElementPlainText(el_con_chevron, con_state.remote_mode ? "#" : blendo ? "]" : ">");
             con_dirty = true;
         }
         if (con_state.clock_str != last_clock_str) {
@@ -1517,7 +1519,12 @@ struct RetainedConsoleOsk::Impl {
                         rd.seg_rgb[s] = rgb;
                         if (rd.segs[s]) {
                             SetElementPlainText(rd.segs[s], rd.seg_text[s]);
-                            rd.segs[s]->SetProperty("color", RgbToHex(rgb));
+                            // Let the Blendo themes color ordinary output.
+                            // Reused segments may still have an explicit color from a previous line.
+                            if (blendo && rgb == kDefaultConsoleRgb)
+                                rd.segs[s]->RemoveProperty("color");
+                            else
+                                rd.segs[s]->SetProperty("color", RgbToHex(rgb));
                         }
                         con_dirty = true;
                     }

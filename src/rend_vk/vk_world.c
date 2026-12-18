@@ -12228,12 +12228,16 @@ static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
         vec3_t end = { origin[0], origin[1], origin[2] - 8192.0f };
         int nolm_mask = (bsp->has_bspx ? SURF_NOLM_MASK_REMASTER : SURF_NOLM_MASK_DEFAULT) |
                         SURF_TRANS_MASK;
-        lightpoint_t point;
+        lightpoint_t point = { 0 };
         if (bsp->q1_data) {
             Q1_BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
         } else {
             BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
         }
+        // The moving brush below a Blendo actor receives its shadow, but
+        // the static world below it supplies the actual model light.
+        const bool blendo = Com_GameIsBlendo() && !bsp->relight;
+        const lightpoint_t world_point = point;
         if (vk_world.current_fd && vk_world.current_fd->entities) {
             for (int i = 0; i < vk_world.current_fd->num_entities; i++) {
                 const entity_t *ent = &vk_world.current_fd->entities[i];
@@ -12284,6 +12288,13 @@ static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
         VectorCopy(origin, vk_world.last_ground_origin);
         vk_world.last_ground_point = point;
         vk_world.last_ground_valid = true;
+        if (blendo) {
+            point = world_point;
+            point.s = floorf(point.s);
+            point.t = floorf(point.t);
+            VectorClear(light);
+            has_light = true;
+        }
         if (point.surf && VK_World_SampleFaceLightmap(point.surf, point.s, point.t, light)) {
             if (apply_entity_adjust) {
                 VK_World_AdjustEntityLightColor(light);

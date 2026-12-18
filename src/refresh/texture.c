@@ -659,6 +659,20 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
 
     // don't ever bother with >256 textures
     GL_ClampTextureSize(&scaled_width, &scaled_height);
+
+    // Legacy env/ faces share one cubemap. GL_R_SetSky loads rt (+X) first.
+    // TFoL mountains1 ships 512px walls but 256px caps. An incomplete cube
+    // samples black, so match each following face to the first upload.
+    const imageflags_t side_flags = IF_CUBEMAP | IF_TURBULENT;
+    if (type == IT_SKY && (flags & side_flags) == side_flags && image != R_SKYTEXTURE) {
+        static int side;
+        if (upload_target == GL_TEXTURE_CUBE_MAP_POSITIVE_X)
+            side = scaled_width;
+        else if (side > 0 && (scaled_width != side || scaled_height != side)) {
+            scaled_width = scaled_height = side;
+            power_of_two = false; // the mip-only fast path cannot enlarge a face
+        }
+    }
     upload_width = scaled_width;
     upload_height = scaled_height;
 
@@ -959,8 +973,7 @@ static bool GL_UploadSkyboxSide(image_t *image, byte *pic)
     int height = image->upload_height;
     int i;
 
-    // it should be safe to assume non-cube skyboxes don't exist,
-    // so don't bother with resampling.
+    // The faces may have different resolutions, but each must be square.
     if (width != height)
         return false;
 

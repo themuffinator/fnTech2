@@ -1643,11 +1643,20 @@ static void GL_BuildBloom(void) {
   gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)scene_h;
   gls.u_block.postfx_bloom_pass[2] = R_Bloom_CalcPrefilterSampleStep(downscale);
   gls.u_block.postfx_bloom_pass[3] = 0.0f;
+  const bool blendo = glr.fd.blendo_bloom[2] > 0.0f && !GL_IsLinearPipeline() &&
+                      !(gl_hdr->integer && gl_static.hdr_active);
+  if (blendo) {
+    // Pack gain in w to distinguish this from the standard prefilter.
+    const float *p = glr.fd.blendo_bloom;
+    Vector4Set(gls.u_block.postfx_bloom_pass, p[0], p[1], p[3], p[2]);
+  }
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
   GL_ForceTexture(TMU_LIGHTMAP,
                   gl_static.postfx_bloom_mrt ? TEXNUM_PP_BLOOM : TEXNUM_BLACK);
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
   GL_PostProcess(GLS_BLOOM_PREFILTER, 0, 0, w0, h0);
+  if (blendo)
+    return;
 
   if (chain->level_count > 1u) {
     // Pass 2: Progressive 13-tap Jimenez downsample chain (mip 0 -> N-1)
@@ -4688,7 +4697,7 @@ static void GL_Register(void) {
   gl_partstyle = Cvar_Get("gl_partstyle", "0", 0);
   gl_beamstyle = Cvar_Get("gl_beamstyle", "0", 0);
   gl_celshading = Cvar_Get("gl_celshading", "0", 0);
-  gl_dotshading = Cvar_Get("gl_dotshading", "0", 0);
+  gl_dotshading = Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0", 0);
   gl_shadows = Cvar_Get("gl_shadows", "2", CVAR_ARCHIVE);
   gl_modulate = Cvar_Get("gl_modulate", "2", CVAR_ARCHIVE);
   gl_modulate->changed = gl_modulate_changed;

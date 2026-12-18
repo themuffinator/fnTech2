@@ -15,6 +15,7 @@ version.
 #define USE_SERVER 1
 
 #include "server/kmq2_proxy/kmq2_proxy.h"
+#include "server/kmq2_proxy/gravitybone_save.h"
 #include "server/save_kmq2.h"
 #include "common/arena.h"
 #include "common/kmq2_script.h"
@@ -429,9 +430,58 @@ static void test_arena_parser(void)
     CHECK(bcount == 0);
 }
 
+static void test_gravitybone_level_effects(void)
+{
+    CHECK(GB_HasEffectLayout(KMQ2_ABI_GRAVITYBONE, 1892) == (sizeof(void *) == 4));
+    CHECK(!GB_HasEffectLayout(KMQ2_ABI_TFOL, 1892));
+    CHECK(!GB_HasEffectLayout(KMQ2_ABI_STANDARD, 1892));
+    CHECK(!GB_HasEffectLayout(KMQ2_ABI_GRAVITYBONE, 1896));
+
+    // Synthetic x86 records. Exercise the byte layout on x64 hosts too.
+    uint32_t ent[4][1892 / 4] = { 0 }, expected[4][1892 / 4];
+    kmq2_game_export_t game = {
+        .edicts = (kmq2_edict_t *)ent, .edict_size = sizeof(ent[0]),
+        .num_edicts = 4, .max_edicts = 4
+    };
+    gb_effects_t effects = { 0 };
+    for (int i = 0; i < 4; i++) {
+        ent[i][108 / 4] = i != 3;
+        ent[i][280 / 4] = i ? 137 : 1;
+        ent[i][768 / 4] = i == 1 ? 54 : 5;
+        ent[i][556 / 4] = 0x1000 + i;
+    }
+    CHECK(GB_LevelEffects(&effects, &game, false));
+
+    // Swap styles on load. Only active target_effect.play fields can change.
+    ent[1][768 / 4] = 5;
+    ent[2][768 / 4] = 54;
+    for (int i = 0; i < 4; i++)
+        ent[i][556 / 4] = 0xdeadbeef;
+    memcpy(expected, ent, sizeof(ent));
+    expected[1][556 / 4] = 0x1002;
+    expected[2][556 / 4] = 0x1001;
+    CHECK(GB_LevelEffects(&effects, &game, true));
+    CHECK(!memcmp(expected, ent, sizeof(ent)));
+
+    ent[1][768 / 4] = 55;
+    CHECK(!GB_LevelEffects(&effects, &game, true));
+    ent[1][768 / 4] = UINT32_MAX;
+    CHECK(!GB_LevelEffects(&effects, &game, false));
+    ent[1][768 / 4] = 5;
+    game.num_edicts++;
+    CHECK(!GB_LevelEffects(&effects, &game, true));
+    game.num_edicts--;
+    game.edict_size--;
+    CHECK(!GB_LevelEffects(&effects, &game, false));
+    game.edict_size++;
+    game.edicts = NULL;
+    CHECK(!GB_LevelEffects(&effects, &game, true));
+}
+
 int main(void)
 {
     test_abi_layouts();
+    test_gravitybone_level_effects();
     test_configstring_remap();
     test_kmq2_pmove_large_coords_and_fly_mult();
     test_kmq2_script_parser();

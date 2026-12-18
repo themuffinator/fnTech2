@@ -54,7 +54,7 @@ const std::vector<SettingDef> &GetSettingDefs();
 bool IsSettingVisibleForCaps(const SettingDef &def, fntech2_ui_caps_t profile_caps);
 std::string LookupSettingDesc(const std::string &key);
 
-const std::vector<KeyBindDef> &GetKeyBindDefs();
+const std::vector<KeyBindDef> &GetKeyBindDefs(fntech2_ui_caps_t caps);
 bool IsKeyBindVisibleForCaps(const KeyBindDef &def, fntech2_ui_caps_t profile_caps);
 
 } // namespace fntech2::ui

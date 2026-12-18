@@ -181,6 +181,23 @@ static int test_fov_aspect_invariants_and_clamping(void)
     CHECK_NEAR(pfy, 90.0, 0.01);
     CHECK(pfx > 125.0f);
 
+    // Standalone Gravity Bone scales the angle. TFoL continues to use AUTO.
+    Aspect_CalcGravityBoneFov(80, 1280, 1024, &pfx, &pfy);
+    CHECK_NEAR(pfx, 80.0, 0.01);
+    Aspect_CalcGravityBoneFov(80, 960, 720, &pfx, &pfy);
+    CHECK_NEAR(pfx, 80.0, 0.01);
+    Aspect_CalcGravityBoneFov(80, 1152, 720, &pfx, &pfy);
+    CHECK_NEAR(pfx, 96.0, 0.01);
+    Aspect_CalcGravityBoneFov(80, 1280, 720, &pfx, &pfy);
+    CHECK_NEAR(pfx, 106.66667, 0.01);
+    CHECK_NEAR(pfy, Aspect_CalcFov(pfx, 1280, 720), 0.01);
+    Aspect_CalcGravityBoneFov(110, 1280, 720, &pfx, &pfy);
+    CHECK_NEAR(pfx, 146.66667, 0.01);
+    Aspect_CalcGravityBoneFov(80, 3840, 1080, &pfx, &pfy);
+    CHECK_NEAR(pfx, 160.0, 0.01);
+    Aspect_CalcGravityBoneFov(NAN, 0, 0, &pfx, &pfy);
+    CHECK(isfinite(pfx) && isfinite(pfy));
+
     // Malformed inputs never crash or yield NaN/Inf
     float bad_x = 0.0f, bad_y = 0.0f;
     Aspect_CalcViewportFov(NAN, 0.0f, -10.0f, FOV_SCALE_AUTO, &bad_x, &bad_y);

@@ -104,8 +104,37 @@ static const pad_default_bind_t pad_default_binds[] = {
     { K_PAD0_PADDLE1,           "+gyro_off" },
 };
 
+// The Controls menu's default layout must cycle items using the Blendo games'
+// actual commands. Leave existing custom bindings alone on device arrival.
+static const pad_default_bind_t career_pad_binds[] = {
+    { K_PAD0_RIGHTTRIGGER,      "+attack" },
+    { K_PAD0_LEFTTRIGGER,       "+use" },
+    { K_PAD0_SOUTH,             "+moveup" },
+    { K_PAD0_EAST,              "+movedown" },
+    { K_PAD0_WEST,              "+use" },
+    { K_PAD0_NORTH,             "weapnext" },
+    { K_PAD0_LEFTSHOULDER,      "weapprev" },
+    { K_PAD0_RIGHTSHOULDER,     "weapnext" },
+    { K_PAD0_LEFTSTICK_CLICK,   "+speed" },
+    { K_PAD0_RIGHTSTICK_CLICK,  "turn180" },
+    { K_PAD0_DPAD_UP,           "volume_raise" },
+    { K_PAD0_DPAD_DOWN,         "volume_lower" },
+    { K_PAD0_DPAD_LEFT,         "weapprev" },
+    { K_PAD0_DPAD_RIGHT,        "weapnext" },
+    { K_PAD0_BACK,              "menu_game" },
+    { K_PAD0_START,             "menu_main" },
+    { K_PAD0_PADDLE1,           "+gyro_off" },
+};
+
 static bool IN_Gamepad_HasAnyPadBinding(void)
 {
+    if (Com_GameIsBlendo()) {
+        for (int key = K_PAD0_FIRST; key <= K_PAD0_LAST; key++) {
+            const char *binding = Key_GetBindingForKey(key);
+            if (binding && *binding) return true;
+        }
+        return false;
+    }
     for (size_t i = 0; i < q_countof(pad_default_binds); i++) {
         int found = Key_EnumBindings(K_PAD0_FIRST, pad_default_binds[i].binding);
         if (found >= K_PAD0_FIRST && found <= K_PAD0_LAST)
@@ -119,8 +148,11 @@ static void IN_Gamepad_ApplyDefaultBinds(bool force)
     if (!force && IN_Gamepad_HasAnyPadBinding())
         return;
 
-    for (size_t i = 0; i < q_countof(pad_default_binds); i++) {
-        Key_SetBinding(pad_default_binds[i].key, pad_default_binds[i].binding);
+    const bool career = Com_GameIsBlendo();
+    const pad_default_bind_t *binds = career ? career_pad_binds : pad_default_binds;
+    const size_t count = career ? q_countof(career_pad_binds) : q_countof(pad_default_binds);
+    for (size_t i = 0; i < count; i++) {
+        Key_SetBinding(binds[i].key, binds[i].binding);
     }
 
     Com_Printf("Applied default gamepad bindings (PAD0_*).\n");

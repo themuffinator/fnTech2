@@ -1,0 +1,271 @@
+<rml>
+<head>
+    <title>Citizen Abel</title>
+    <link type="text/template" href="shell.rml" />
+    <style>
+        /* Scale the original two-column composition as one unit, leaving
+           additional room at the edges of very wide displays. */
+        #shell-scrim { decorator: none; background-color: #000000; }
+        #shell-scrim.title-backdrop { background-color: rgba(0,0,0,198); }
+        #shell-scrim.title-backdrop.flights-scrim { background-color: rgba(0,0,0,153); }
+        .prompt-bar { display: none; }
+        #screen-content { align-items: center; justify-content: center; }
+        .stage { position: relative; width: 100%; max-width: 1280dp; height: 100%; max-height: 1024dp; color: #b6b6b6; font-weight: bold; letter-spacing: 3dp; }
+        .stage .hidden, .with-art .fallback { display: none; }
+        .stage img { display: block; width: 100%; height: auto; pointer-events: none; }
+        .stage img.hidden { display: none; }
+        .plaque { position: absolute; left: 5.8%; top: 33.3%; width: 40%; color: #d7a647; font-size: 44dp; }
+        .illustration { position: absolute; left: 12.9%; top: 52.4%; width: 20%; }
+        .actions { position: absolute; top: 29.5%; left: 72.7%; width: 24%; }
+        .wordmark, .choice, .answer {
+            tab-index: auto; nav-up: auto; nav-down: auto;
+            display: flex; align-items: center; color: #b6b6b6;
+        }
+        .wordmark { width: 100%; height: 80dp; opacity: 0.58; font-size: 32dp; letter-spacing: 0dp; color: #ffffff; }
+        .wordmark img { width: 63%; }
+        .wordmark.selected { opacity: 1; transform: translateX(-5dp); }
+        .resume { margin-top: 18dp; }
+        .heading { position: absolute; top: 20.6%; left: 38%; width: 24%; font-size: 46dp; text-align: center; color: #ffffff; }
+        .list { position: absolute; top: 40%; left: 42%; width: 56%; max-height: 58%; overflow-y: auto; }
+        .choice, .unavailable { min-height: 36dp; line-height: 36dp; font-size: 1.2em; }
+        .choice .point { position: relative; width: 9dp; height: 14dp; margin-right: 25dp; visibility: hidden; background-color: #ffffff; }
+        .point .tip { position: absolute; width: 10dp; height: 10dp; left: 4dp; top: 2dp; transform: rotate(45deg); background-color: #ffffff; }
+        .choice:focus, .choice:hover { color: #ffffff; }
+        .choice:focus .point, .choice:hover .point { visibility: visible; }
+        .unavailable { padding-left: 34dp; color: #777777; }
+        .gap { margin-top: 24dp; }
+        .credits { position: absolute; top: 12%; left: 8%; width: 86%; max-height: 84%; overflow-y: auto; display: flex; flex-direction: column; font-size: 1.15em; line-height: 1.7; }
+        .credits > div { flex-shrink: 0; }
+        .credits .label { color: #ffffff; margin: 44dp 0 4dp 0; }
+        .credits .line { display: flex; flex-wrap: wrap; margin-left: 20dp; }
+        .credits .name { width: 38%; min-width: 285dp; }
+        .gold { color: #d7a647; }
+        .quick-options { position: absolute; top: 37%; left: 7%; width: 86%; max-height: 60%; display: flex; flex-direction: column; overflow-y: auto; font-size: 1.1em; }
+        .quick-options > div { flex-shrink: 0; }
+        .section-name { text-align: center; margin-bottom: 22dp; }
+        .adjust { display: flex; align-items: center; height: 38dp; }
+        .setting-name { width: 50%; text-align: right; padding-right: 26dp; color: var(--ui-accent-text); }
+        .step { width: 36dp; line-height: 32dp; font-size: 22dp; text-align: center; tab-index: auto; nav-up: auto; nav-down: auto; nav-left: auto; nav-right: auto; }
+        .step:focus, .step:hover { color: #ffffff; background-color: #463312; }
+        .step.switch { width: 82dp; font-size: 1em; }
+        .meter { width: 20%; max-width: 170dp; height: 16dp; border: 1dp #aaaaaa; padding: 2dp; }
+        .fill { display: block; height: 10dp; background-color: #bbbbbb; }
+        .measure { letter-spacing: 1dp; }
+        .quick-actions { display: flex; flex-direction: column; margin-top: 48dp; margin-left: 32%; }
+        .quick-actions .choice { font-size: 1em; }
+        .poster { position: absolute; width: 47%; left: 26.5%; top: 50%; transform: translateY(-50%); text-align: center; font-size: 32dp; color: #ffffff; }
+        .answers { display: flex; position: absolute; width: 47%; left: 26.5%; top: 50%; }
+        .answer { width: 50%; height: 136dp; justify-content: center; align-items: flex-end; padding-bottom: 5dp; font-size: 1.1em; nav-left: auto; nav-right: auto; }
+        .answer:focus, .answer:hover { color: #ffffff; border-bottom: 2dp #d7a647; }
+        .warning { position: absolute; top: 100%; width: 100%; text-align: center; margin-top: 20dp; letter-spacing: 1dp; }
+        @media (max-width: 800px) {
+            .wordmark { height: 52dp; font-size: 22dp; }
+            .wordmark img { width: 75%; }
+            .choice, .unavailable, .answer { font-size: 1em; letter-spacing: 1dp; }
+            .list { left: 35%; width: 64%; }
+            .credits { letter-spacing: 1dp; }
+            .credits .label { margin-top: 22dp; }
+            .quick-options { letter-spacing: 1dp; }
+            .answer { height: 98dp; }
+        }
+        @media (theme: opaque-backing) { #shell-scrim.title-backdrop, #shell-scrim.title-backdrop.flights-scrim { background-color: #000000; } }
+        @media (theme: high-contrast) {
+            #shell-scrim.title-backdrop, #shell-scrim.title-backdrop.flights-scrim { background-color: #000000; }
+            .choice, .answer, .wordmark { color: #ffffff; opacity: 1; }
+            .choice:focus, .answer:focus, .wordmark.selected { border-left: 4dp #ffff00; }
+        }
+        /* TFoL uses the same three wordmarks on the title sleeve and pause card. */
+        .flights-only, .flights .bone-only { display: none; }
+        .flights .flights-only { display: block; }
+        .flights.stage { max-height: 100%; max-width: 100%; }
+        .flights .page { position: absolute; width: 121.21vh; max-width: 100%; height: 100%; left: 50%; top: 0%; transform: translateX(-50%); }
+        .flights .stripes { position: absolute; width: 100%; height: 100%; background-color: #342f00; }
+        .stripes div { display: block; height: 6.67vh; margin-bottom: 3.33vh; background-color: #272300; }
+        .flights img.sheet, .flights img.shade { position: absolute; width: 100%; height: 100%; }
+        .flights img.pause-sheet { position: absolute; left: 60%; top: 54%; width: 28.875%; height: 35%; }
+        .flights .actions { top: 59.6%; left: 61.6%; width: 24.7%; height: 25.2%; }
+        .flights .wordmark { width: 100%; height: 33.333%; opacity: 0.5; color: #ffffff; font-size: 2.9vh; }
+        .flights .wordmark img { width: 100%; height: 88%; }
+        .flights .wordmark.selected { opacity: 1; transform: none; }
+        .flights .wordmark .fallback { background-color: #222222; padding: 0 6dp; }
+        .flights .resume { margin: 6.5vh auto 0; justify-content: center; color: white; font-size: 2.2vh; }
+        .flights .heading { top: 18%; left: 41%; width: 18%; }
+        .flights .list { left: 42%; top: 40%; width: 57%; }
+        .flights .choice, .flights .unavailable { min-height: 3.7vh; line-height: 3.7vh; font-size: 2.25vh; letter-spacing: 0.53vh; }
+        .flights .sub { margin-left: 1.6vh; }
+        .flights .gap { margin-top: 2.4vh; }
+        .flights .choice .point { width: 1vh; height: 1.5vh; margin-right: 2.4vh; }
+        .flights .tip { width: 1vh; height: 1vh; top: 0.25vh; left: 0.5vh; }
+        .flights .unavailable { padding-left: 3.4vh; }
+        .flights .symbol { position: absolute; left: 27%; top: 37%; width: 15%; }
+        .flights .poster { width: 37%; left: 31.5%; }
+        .flights .answer { height: 15vh; }
+        .credits > .bone-only, .credits > div > div { display: block; }
+        .flights .credits > .bone-only { display: none; }
+        .flights .credits .line { display: flex; }
+        .flights .gold { color: #ff941e; }
+        .flights .credits { top: 3%; max-height: 94%; font-size: 1.9vh; line-height: 1.36; letter-spacing: 0.28vh; }
+        .flights .credits .label { margin: 1.7vh 0 0; }
+        @media (max-width: 800px) {
+            .flights .choice, .flights .unavailable { letter-spacing: 1dp; font-size: 2.5vh; }
+            .flights .list { left: 35%; width: 64%; }
+            .flights .symbol { left: 18%; }
+            .flights .credits { font-size: 2.4vh; }
+        }
+    </style>
+</head>
+<body template="menu_shell">
+    <div class="stage" data-class-flights="profile_key == 'tfol'">
+        <div data-class-hidden="career_page != 'main' || quit_modal_open">
+            <div class="flights-only" data-if="!in_game">
+                <div class="stripes"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+                <div class="page"><img class="sheet" src="/pics/m_main_bg.png" /></div>
+                <img class="shade" src="/pics/vignette.png" />
+            </div>
+            <div class="flights-only" data-if="in_game">
+                <div class="page"><img class="pause-sheet" src="/pics/m_main_minibox.png" /></div>
+            </div>
+            <div class="plaque bone-only">
+                <img data-if="has_game_logo" data-attr-src="logo_src" />
+                <span data-if="!has_game_logo">{{profile_title}}</span>
+            </div>
+            <div class="illustration bone-only" data-class-hidden="in_game">
+                <img src="/pics/m_icon1.jpg" data-class-hidden="career_choice != 1" />
+                <img src="/pics/m_icon2.jpg" data-class-hidden="career_choice != 2" />
+                <img src="/pics/m_icon3.jpg" data-class-hidden="career_choice != 3" />
+            </div>
+            <div class="page">
+                <div class="actions">
+                    <div id="title-cta-play" class="wordmark" data-class-selected="career_choice == 1" data-event-focus="career_choice = 1" data-event-mouseover="career_choice = 1" data-event-click="action('career')">
+                        <img class="career-art" src="/pics/m_main_game.tga" /><span class="fallback">CAREER</span>
+                    </div>
+                    <div class="wordmark" data-class-selected="career_choice == 2" data-event-focus="career_choice = 2" data-event-mouseover="career_choice = 2" data-event-click="action('options')">
+                        <img class="career-art" src="/pics/m_main_options.tga" /><span class="fallback">OPTIONS</span>
+                    </div>
+                    <div class="wordmark" data-class-selected="career_choice == 3" data-event-focus="career_choice = 3" data-event-mouseover="career_choice = 3" data-event-click="action('prompt_quit')">
+                        <img class="career-art" src="/pics/m_main_quit.tga" /><span class="fallback">QUIT</span>
+                    </div>
+                    <div id="title-cta-resume" class="choice resume" data-class-hidden="!in_game" data-event-focus="career_choice = 0" data-event-mouseover="career_choice = 0" data-event-click="action('resume')"><div class="point"><div class="tip"></div></div><span>Resume</span></div>
+                </div>
+            </div>
+        </div>
+        <div data-class-hidden="career_page != 'career'">
+            <div class="heading"><img class="career-art" src="/pics/m_banner_game.tga" /><span class="fallback">CAREER</span></div>
+            <div class="symbol flights-only"><img data-attr-src="career_icon" /></div>
+            <div class="list">
+                <div id="career-first" class="choice" data-event-focus="career_icon = '/pics/c_start.png'" data-event-mouseover="career_icon = '/pics/c_start.png'" data-event-click="action('continue')"><div class="point"><div class="tip"></div></div><span>{{play_cta_label}}</span></div>
+                <div class="flights-only">
+                    <div class="choice sub" data-event-focus="career_icon = '/pics/c_devcommentary.png'" data-event-mouseover="career_icon = '/pics/c_devcommentary.png'" data-event-click="action('commentary')"><div class="point"><div class="tip"></div></div><span>A. Developer Commentary</span></div>
+                    <div class="choice" data-event-focus="career_icon = '/pics/c_gravitybone.png'" data-event-mouseover="career_icon = '/pics/c_gravitybone.png'" data-event-click="action('gravitybone')"><div class="point"><div class="tip"></div></div><span>2. Gravity Bone</span></div>
+                    <div class="choice sub" data-event-focus="career_icon = '/pics/c_devcommentary.png'" data-event-mouseover="career_icon = '/pics/c_devcommentary.png'" data-event-click="action('gravitybone_commentary')"><div class="point"><div class="tip"></div></div><span>A. Developer Commentary</span></div>
+                </div>
+                <div class="choice gap" data-event-focus="career_icon = '/pics/c_load.png'" data-event-mouseover="career_icon = '/pics/c_load.png'" data-event-click="action('load_game')"><div class="point"><div class="tip"></div></div><span>Load Game</span></div>
+                <div class="choice" data-class-hidden="!in_game" data-event-focus="career_icon = '/pics/c_save.png'" data-event-mouseover="career_icon = '/pics/c_save.png'" data-event-click="action('save_game')"><div class="point"><div class="tip"></div></div><span>Save Game</span></div>
+                <div class="unavailable" data-class-hidden="in_game">Save Game</div>
+                <div class="choice gap" data-event-focus="career_icon = '/pics/c_credits.png'" data-event-mouseover="career_icon = '/pics/c_credits.png'" data-event-click="action('credits')"><div class="point"><div class="tip"></div></div><span>Credits</span></div>
+                <div class="choice gap" data-event-focus="career_icon = '/pics/c_cancel.png'" data-event-mouseover="career_icon = '/pics/c_cancel.png'" data-event-click="action('back')"><div class="point"><div class="tip"></div></div><span>Cancel</span></div>
+            </div>
+        </div>
+        <div data-class-hidden="career_page != 'options' && career_page != 'sound' && career_page != 'controls'">
+            <div class="heading"><img class="career-art" src="/pics/m_banner_options.tga" /><span class="fallback">OPTIONS</span></div>
+            <div class="symbol flights-only" data-if="career_page == 'options'"><img data-attr-src="career_icon" /></div>
+            <div class="list" data-class-hidden="career_page != 'options'">
+                <div id="options-first" class="choice" data-event-focus="career_icon = '/pics/c_sound.png'" data-event-mouseover="career_icon = '/pics/c_sound.png'" data-event-click="action('sound')"><div class="point"><div class="tip"></div></div><span>Sound</span></div>
+                <div class="choice" data-event-focus="career_icon = '/pics/c_controls.png'" data-event-mouseover="career_icon = '/pics/c_controls.png'" data-event-click="action('controls')"><div class="point"><div class="tip"></div></div><span>Controls</span></div>
+                <div class="choice" data-event-focus="career_icon = '/pics/c_display.png'" data-event-mouseover="career_icon = '/pics/c_display.png'" data-event-click="open_screen('settings', 1)"><div class="point"><div class="tip"></div></div><span>Display</span></div>
+                <div class="choice" data-event-click="open_screen('settings', 0)"><div class="point"><div class="tip"></div></div><span>More Options</span></div>
+                <div class="choice gap" data-event-focus="career_icon = '/pics/c_cancel.png'" data-event-mouseover="career_icon = '/pics/c_cancel.png'" data-event-click="action('back')"><div class="point"><div class="tip"></div></div><span>Main Menu</span></div>
+            </div>
+        </div>
+        <div class="quick-options" data-class-hidden="career_page != 'sound'">
+            <div class="gold section-name">SOUND</div>
+                <div class="adjust">
+                    <span class="setting-name">Effects Volume</span>
+                    <div id="sound-first" class="step" data-event-click="step_setting('s_volume', -1)">-</div>
+                    <div class="meter"><div class="fill" data-style-width="career_effects"></div></div>
+                    <div class="step" data-event-click="step_setting('s_volume', 1)">+</div>
+                    <span class="measure">{{career_effects}}</span>
+                </div>
+                <div class="adjust">
+                    <span class="setting-name">Music Volume</span>
+                    <div class="step" data-event-click="step_setting('ogg_volume', -1)">-</div>
+                    <div class="meter"><div class="fill" data-style-width="career_music"></div></div>
+                    <div class="step" data-event-click="step_setting('ogg_volume', 1)">+</div>
+                    <span class="measure">{{career_music}}</span>
+                </div>
+            <div class="quick-actions">
+                <div class="choice" data-event-click="open_screen('settings', 3)"><div class="point"><div class="tip"></div></div><span>More Sound Settings</span></div>
+                <div class="choice" data-event-click="action('career_reset')"><div class="point"><div class="tip"></div></div><span>Reset Defaults</span></div>
+                <div class="choice" data-event-click="action('back')"><div class="point"><div class="tip"></div></div><span>Done</span></div>
+            </div>
+        </div>
+        <div class="quick-options" data-class-hidden="career_page != 'controls'">
+            <div class="gold section-name">CONTROLS</div>
+                <div class="adjust">
+                    <span class="setting-name">Mouse Sensitivity</span>
+                    <div id="controls-first" class="step" data-event-click="step_setting('sensitivity', -1)">-</div>
+                    <div class="meter"><div class="fill" data-style-width="career_sensitivity_bar"></div></div>
+                    <div class="step" data-event-click="step_setting('sensitivity', 1)">+</div>
+                    <span class="measure">{{career_sensitivity}}</span>
+                </div>
+                <div class="adjust">
+                    <span class="setting-name">Invert Mouse</span>
+                    <div class="step switch" data-event-click="step_setting('m_invert_y', 1)">{{career_invert}}</div>
+                </div>
+                <div class="adjust">
+                    <span class="setting-name">Use Gamepad</span>
+                    <div class="step switch" data-event-click="step_setting('in_gamepad', 1)">{{career_gamepad}}</div>
+                </div>
+            <div class="quick-actions">
+                <div class="choice" data-event-click="open_screen('settings', 8)"><div class="point"><div class="tip"></div></div><span>Customize Keys</span></div>
+                <div class="choice" data-event-click="open_screen('settings', 4)"><div class="point"><div class="tip"></div></div><span>More Input Settings</span></div>
+                <div class="choice" data-event-click="action('career_reset')"><div class="point"><div class="tip"></div></div><span>Reset Defaults</span></div>
+                <div class="choice" data-event-click="action('back')"><div class="point"><div class="tip"></div></div><span>Done</span></div>
+            </div>
+        </div>
+        <div class="credits" data-class-hidden="career_page != 'credits'">
+            <div class="bone-only">
+                <div>CITIZEN ABEL &#160; <span class="gold">GRAVITY BONE</span></div>
+                <div class="label">CREATED BY</div>
+                <div class="line"><span class="name">Brendon Chung</span><span>blendogames.com</span></div>
+                <div class="label">SPECIAL THANKS TO</div>
+                <div class="line"><span class="name">David Hyde &amp; Mad Dog</span><span>lazarus.planetquake.gamespy.com</span></div>
+                <div class="line"><span class="name">Knightmare</span><span>kmq2.quakedev.com</span></div>
+                <div class="line"><span class="name">id Software</span><span>idsoftware.com</span></div>
+                <div class="label">MUSIC BY</div>
+                <div class="line"><span>Xavier Cugat</span></div>
+            </div>
+            <div class="flights-only">
+                <div>Blendo Games presents CITIZEN ABEL &#160; <span class="gold">THIRTY FLIGHTS OF LOVING</span></div>
+                <div class="label">CREATED BY</div>
+                <div class="line"><span class="name">Brendon Chung</span><span>blendogames.com</span></div>
+                <div class="label">POWERED BY</div>
+                <div class="line"><span class="name">Lazarus</span><span>David Hyde &amp; Mad Dog</span></div>
+                <div class="line"><span class="name">KMQuake II</span><span>markshan.com/knightmare</span></div>
+                <div class="line"><span class="name">Quake II</span><span>idsoftware.com</span></div>
+                <div class="label">MUSIC BY</div>
+                <div class="line"><span class="name">Chris Remo</span><span>about.me/chrisremo</span></div>
+                <div class="label">SOUND LIBRARY</div>
+                <div class="line"><span class="name">Soundsnap</span><span>soundsnap.com</span></div>
+                <div class="label">ADDITIONAL AUDIO</div>
+                <div class="line"><span class="name">Jared Emerson-Johnson</span><span>basound.com</span></div>
+                <div class="line"><span>AJ Locascio</span></div>
+                <div class="label">SPECIAL THANKS</div>
+                <div class="line"><span>Brian Chan, Dustin Darcy, MJ Kwan, Mimi Kwan, Mike Tipul, Neil Mehta</span></div>
+                <div class="line"><span>Rob MacBride, Robert Yang, Sanjay Madhav, Ty Taylor, Wallace Huang, Owen Macindoe</span></div>
+                <div class="label">PORTS AND GAMEPAD ICONS</div>
+                <div class="line"><span>Ethan Lee (Linux, SDL2), Corwin Light-Williams (Mac), Kenney Input Prompts</span></div>
+            </div>
+            <div id="credits-first" class="choice gap" data-event-click="action('back')"><div class="point"><div class="tip"></div></div><span>Back</span></div>
+        </div>
+        <div data-class-hidden="!quit_modal_open">
+            <div class="poster"><img class="career-art" src="/pics/quit.tga" /><img class="flights-only" src="/pics/quit2.png" /><span class="fallback">Quit {{profile_title}}?</span></div>
+            <div class="answers">
+                <div class="answer" data-event-click="action('confirm_quit')"><span>Quit (Y)</span></div>
+                <div id="quit-cancel" class="answer" data-event-click="action('cancel_quit')"><span>Cancel (N)</span></div>
+                <div class="warning" data-if="in_game">Unsaved progress will be lost.</div>
+            </div>
+        </div>
+    </div>
+</body>
+</rml>

@@ -3308,7 +3308,7 @@ static void CL_InitLocal(void)
     cl_gun = Cvar_Get("cl_gun", "1", CVAR_ARCHIVE);
     cl_gun->changed = cl_gun_changed;
     cl_gunalpha = Cvar_Get("cl_gunalpha", "1", CVAR_ARCHIVE);
-    cl_gunfov = Cvar_Get("cl_gunfov", "90", CVAR_ARCHIVE);
+    cl_gunfov = Cvar_Get("cl_gunfov", Com_GameIsBlendo() ? "0" : "90", CVAR_ARCHIVE);
     cl_gunfov->changed = cl_gunfov_changed;
     r_gunfov_alias = Cvar_Get("r_gunfov", cl_gunfov->string, CVAR_NOARCHIVE);
     r_gunfov_alias->changed = cl_gunfov_changed;
@@ -3422,7 +3422,7 @@ static void CL_InitLocal(void)
     info_hand = Cvar_Get("hand", Com_GameUsesQ1Runtime() ? "2" : "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand->changed = info_hand_changed;
     info_bobskip = Cvar_Get("bobskip", "0", CVAR_USERINFO | CVAR_ARCHIVE);
-    info_fov = Cvar_Get("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);
+    info_fov = Cvar_Get("fov", Com_GameIsGravityBone() ? "80" : "90", CVAR_USERINFO | CVAR_ARCHIVE);
     info_gender = Cvar_Get("gender", "male", CVAR_USERINFO | CVAR_ARCHIVE);
     info_gender->modified_count = 0; // clear this so we know when user sets it manually
     info_uf = Cvar_Get("uf", "", CVAR_USERINFO);

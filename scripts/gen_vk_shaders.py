@@ -476,6 +476,10 @@ def update_digest_for_entry(
         ripples = canonical_source_bytes("../../renderer/liquid_ripples.glsl")
         digest.update(len(ripples).to_bytes(8, "big"))
         digest.update(ripples)
+    if source_name == "vk_bloom_prefilter.frag":
+        blendo = canonical_source_bytes("../../renderer/blendo_bloom.glsl")
+        digest.update(len(blendo).to_bytes(8, "big"))
+        digest.update(blendo)
     if source_name == "vk_liquid_caustics.frag":
         medium = canonical_source_bytes("../../renderer/liquid_medium.glsl")
         digest.update(len(medium).to_bytes(8, "big"))

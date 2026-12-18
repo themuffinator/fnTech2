@@ -2025,7 +2025,8 @@ void SCR_Init(void)
     r_borderless_scale->changed = scr_borderless_scale_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_showloading = Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
-    cl_menuBlur = Cvar_Get("cl_menuBlur", "1", CVAR_ARCHIVE);
+    // Gravity Bone dims a sharp view of the level under its pause menu.
+    cl_menuBlur = Cvar_Get("cl_menuBlur", Com_GameIsBlendo() ? "0" : "1", CVAR_ARCHIVE);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
     scr_font = Cvar_Get("scr_font",
                         Com_GameIsHeretic2() ? "misc/conchars" :
@@ -2228,6 +2229,19 @@ static void SCR_DrawPause(color_t base_color)
     }
 
     R_GetPicSize(&w, &h, scr.pause_pic);
+    const float console_height = Com_GameIsBlendo() ? Con_VisibleFraction() : 0;
+    if (!load_waiting && console_height > 0) {
+        // Retail places the pause lettering in the exposed part of the level.
+        // Its 512x128 texture includes a wide transparent margin.
+        int top = (int)(scr.hud_height * console_height);
+        int available = scr.hud_height - top;
+        w /= 2;
+        h /= 2;
+        if (w > 0 && h > 0 && available >= h)
+            R_DrawStretchPic((scr.hud_width - w) / 2, top + (available - h) / 2,
+                             w, h, base_color, scr.pause_pic);
+        return;
+    }
     x = (scr.hud_width - w) / 2;
     y = (scr.hud_height - h) / 2;
 

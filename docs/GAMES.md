@@ -382,20 +382,37 @@ See the [liquid settings](CVARS.md) for overrides.
   `blendfunc`, `twosided`, `noshadow`, `fullbright`, `glow`, `tcmod`), Blendo
   HUD (`STAT_HINTTITLE`, `STAT_HUDMSG`, `STAT_USEABLE`, `STAT_WEAPBOX`,
   viewfinder/photo counter, `picn2`, vignette), and Blendo temp entities.
+- **View and lighting** — Standalone Gravity Bone starts at 80° and widens
+  the angle on wide screens. Set `cl_gunfov 0` to keep items in step with
+  the camera. **Blendo Bloom (SDR)** uses the [game’s colour glow](fntech2/2026-12-18-blendo-lighting.md)
+  on OpenGL and Vulkan. Turn it off to use the general bloom settings.
+- **Menus** — In Classic and Modern, choose **Career → Start New Game** to
+  begin at *Friendly Mutton Chops*. **Load Game** lists quick saves and level
+  entry separately from the 19 manual slots. **Save Game** becomes available
+  during play. **Options** groups Sound, Controls and Display first, with
+  additional fnTech2 settings in **More Options**. Modern uses the game's
+  lettering, illustrations and quit poster. The pause menu dims the level
+  behind it. Set `cl_menuBlur 1` if you prefer a blurred background.
+- **Console** — Modern uses a translucent black console with white text
+  and an orange lower edge. Set `ui_opaque_backing 1` for an opaque
+  background or `con_retained 0` for the Classic console.
+- **Default controls** — Left click uses the selected item. Press **E** to
+  interact, scroll up for the previous item, and scroll down or right click
+  for the next. **F6** quicksaves and **F9** quickloads. To rebind these,
+  open **Options → Controls → Customize Keys** in either menu.
 - **Native module boundary**: Retail Windows Gravity Bone ships 32-bit x86
   `kmq2gamex86.dll` (KMQuake2 API v3 with 47 `game_import_t` entries,
   `LARGE_MAP_SIZE`, `NEW_ENTITY_STATE_MEMBERS`, `NEW_PLAYER_STATE_MEMBERS`,
   isolated through `src/server/kmq2_proxy/`). Loading retail `kmq2gamex86.dll`
   requires a 32-bit Windows x86 build (`win32-dev`).
-- **Known retail module note**: Retail 2008 `kmq2gamex86.dll` serializes some
-  callback pointers without a relocation table; in-session save/load works
-  across both OpenGL and Vulkan, while cross-process load requires the DLL to
-  load at the same base address (if Windows relocates it under a different
-  address layout such as the Vulkan ICD, retail `ReadLevel` fails on restart).
+- **Loading existing saves** — The Windows x86 client restores the first
+  mission's waterfall effect when Windows moves the game DLL. Existing
+  fnTech2 saves work without conversion. [Reload tests](fntech2/2026-12-17-gravitybone-save-relocation.md)
+  covered both missions across OpenGL and Vulkan.
 - **Current status**: Live-verified on Windows x86 (`win32-dev`) across both
   OpenGL and Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`,
   `menu_main`, `STAT_HINTTITLE`, `STAT_WEAPBOX`, `ch1.tga` crosshair, `.script`
-  materials, and in-session save/load). Full end-to-end playthrough and audio
+  materials, and save/load across restarts). Full end-to-end playthrough and audio
   balance sign-off remain open in the ledger.
 
 ## Thirty Flights of Loving (`tfol`)
@@ -415,15 +432,29 @@ See the [liquid settings](CVARS.md) for overrides.
   `TE_BLOODCOUGH`/`TE_LOBBYGLASS`/`TE_SHRED`, and TFoL `TE_HEATBEAM` (music
   notes), `TE_HEATBEAM_SPARKS` (hearts), and `TE_EXPLOSION1_NP` (waterfall)
   effects.
-- **Native module boundary**: Ships 32-bit `kmq2gamex86.dll` and 64-bit
-  `kmq2gamex64.dll` / `kmq2gamex64.so` / `kmq2gamex64.dylib` (KMQuake2 0.20 ABI
-  with 59 `game_import_t` entries and `SAVEGAME_USE_FUNCTION_TABLE`), isolated
-  through `src/server/kmq2_proxy/`.
-- **Current status**: Build, unit tests, and live 64-bit ABI verification
-  against an upstream-header 59-import probe DLL (`com_gameProfile=auto`,
-  `commentary 1`, all 59 imports, `FSeek`/`FTell`, `LARGE_MAP_SIZE` + 4× fly
-  `Pmove`, `svc_fog`, custom TEs) are recorded; live verification against a
-  user-supplied retail Steam/itch.io TFoL installation remains open.
+- **View and lighting** — Both stories use the Thirty Flights camera
+  (90° at 4∶3) and the same [colour glow](fntech2/2026-12-18-blendo-lighting.md) on
+  OpenGL and Vulkan. Set `cl_gunfov 0` for matching item framing. Disable
+  **Blendo Bloom (SDR)** to use the general bloom settings.
+- **Career** — Choose **1. Thirty Flights of Loving** to start Hair Fascinator
+  or **2. Gravity Bone** for the included story. The **Developer Commentary**
+  line beneath each title starts that story with commentary. Choosing the
+  title again starts a normal game. Both Classic and Modern use the small
+  pause card during play. Modern adds **Resume**.
+- **Saves** — **Save Game** is available during play. The 23 manual slots
+  run from `save2` through `save24`. Load Game also lists level entry
+  (`save0`), the checkpoint (`save1`) and quicksaves. **F6** quicksaves
+  and **F9** quickloads.
+- **Controls** — **E** interacts, left click uses an item and the wheel cycles
+  items. Open **Options → Controls → Customize Keys** to change bindings.
+  Set `con_retained 0` for the Classic console.
+- **Native module boundary** — The tested Windows Steam installation contains
+  `baseq2/kmq2gamex86.dll`. Use the Windows x86 client. A 64-bit build requires
+  a matching `kmq2gamex64` module for its platform.
+- **Current status** — [Windows x86 retail checks](fntech2/2026-12-18-tfol-menus-and-reloads.md)
+  covered both menus, the console, both stories with and without commentary
+  and repeated OpenGL and Vulkan loads. The 64-bit module evidence comes from
+  an ABI probe. Full playthroughs, listening checks and hands-on input remain open.
 
 ## AQtion (`aqtion`)
 

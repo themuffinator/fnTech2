@@ -341,6 +341,12 @@ ResolvedThemeTokens ResolveThemeTokens(const std::string &profile_key,
     t.accent_text_contrast = ThemeContrastRatio(t.accent_text, t.surface);
 
     ApplyFamilyGeometry(t);
+    if (t.resolved_key == "gravitybone" || t.resolved_key == "tfol") {
+        t.radius_card_dp = t.radius_btn_dp = t.radius_row_dp = t.radius_chip_dp = 0.0f;
+        t.border_w_dp = 1.0f;
+        t.title_tracking_dp = 3.0f;
+        t.glow_alpha = 0;
+    }
     return t;
 }
 
@@ -348,6 +354,10 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
                                 const std::string &override_rcss,
                                 bool enable_textures)
 {
+    // Both Blendo titles use black fields behind their menus.
+    const bool tfol = t.resolved_key == "tfol";
+    const bool blendo = tfol || t.resolved_key == "gravitybone";
+    if (blendo) enable_textures = false;
     const ThemeRgb kDeep{ 7, 9, 13 };
     const ThemeRgb backdrop_rgb = MixRgb(kDeep, t.bg_bot, 0.72f);
     const ThemeRgb scrim_top_rgb = MixRgb(backdrop_rgb, t.bg_top, 0.40f);
@@ -357,7 +367,7 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     const ThemeRgb surface_inp  = MixRgb(kDeep, t.bg_bot, 0.55f);
     const ThemeRgb surface_mod  = MixRgb(kDeep, t.surface, 0.94f);
     const ThemeRgb surface_prm  = MixRgb(kDeep, t.bg_bot, 0.62f);
-    const ThemeRgb surface_con  = MixRgb(kDeep, t.bg_bot, 0.76f);
+    const ThemeRgb surface_con  = blendo ? ThemeRgb{0, 0, 0} : MixRgb(kDeep, t.bg_bot, 0.76f);
     const ThemeRgb surface_ctb  = MixRgb(t.surface, t.bg_top, 0.28f);
     const ThemeRgb border_rgb   = MixRgb(ThemeRgb{ 186, 198, 214 }, t.rim, 0.48f);
 
@@ -403,8 +413,8 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "    --ui-scrim-fade: " + FormatRgba(backdrop_rgb, 62) + ";\n";
     css += "    --ui-scrim-top: " + FormatRgba(scrim_top_rgb, 204) + ";\n";
     css += "    --ui-scrim-bot: " + FormatRgba(backdrop_rgb, 224) + ";\n";
-    css += "    --ui-scrim-ingame-top: " + FormatRgba(scrim_top_rgb, 136) + ";\n";
-    css += "    --ui-scrim-ingame-bot: " + FormatRgba(backdrop_rgb, 174) + ";\n";
+    css += "    --ui-scrim-ingame-top: " + FormatRgba(scrim_top_rgb, blendo ? 208 : 136) + ";\n";
+    css += "    --ui-scrim-ingame-bot: " + FormatRgba(backdrop_rgb, blendo ? 212 : 174) + ";\n";
     css += "    --ui-scrim-tex-top: " + FormatRgba(scrim_top_rgb, 114) + ";\n";
     css += "    --ui-scrim-tex-bot: " + FormatRgba(backdrop_rgb, 152) + ";\n";
     css += "    --ui-con-tint-top: " + FormatRgba(backdrop_rgb, 78) + ";\n";
@@ -418,7 +428,7 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
     css += "    --ui-surface-modal: " + FormatHex(surface_mod) + ";\n";
     css += "    --ui-surface-prompt: " + FormatRgba(surface_prm, 228) + ";\n";
     css += "    --ui-surface-hud: " + FormatRgba(backdrop_rgb, 182) + ";\n";
-    css += "    --ui-surface-con: " + FormatRgba(surface_con, 242) + ";\n";
+    css += "    --ui-surface-con: " + FormatRgba(surface_con, tfol ? 128 : blendo ? 160 : 242) + ";\n";
     css += "    --ui-surface-con-opaque: " + FormatHex(surface_con) + ";\n";
     css += "    --ui-surface-con-title: " + FormatRgba(surface_ctb, 236) + ";\n";
     css += "    --ui-surface-osk: " + FormatRgba(surface_con, 248) + ";\n";
@@ -549,6 +559,31 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
                "    decorator: ninepatch(plate-outer, plate-inner, 12dp 12dp 12dp 12dp);\n"
                "    image-color: #ffffff;\n"
                "}\n";
+    }
+
+    if (blendo) {
+        // Retail uses a black conback, outlined white type and an orange rule.
+        // Keep the retained completion popup, keyboard button and log metrics.
+        css += ".con-titlebar { background-color: rgba(0, 0, 0, 94); border-bottom: 0dp; }\n"
+               ".con-title-marker { display: none; }\n"
+               "#con-profile-pill { border: 0dp; background-color: transparent; font-size: 12dp; letter-spacing: 1dp; }\n"
+               ".con-version { color: #a2d294; }\n"
+               ".con-log-row { color: #ffffff; }\n"
+               ".con-log-row .con-seg { font-size: 15dp; font-effect: shadow(1dp 1dp #000000); }\n"
+               ".con-edit-trough { border: 0dp; padding: 0dp; background-color: transparent; }\n"
+               ".con-prompt-chevron { color: #ffffff; }\n"
+               ".con-edit-caret { background-color: #ffffff; }\n"
+               ".con-foot-rail { height: 4dp; background-color: #ff8a00; }\n"
+               "@media (theme: high-contrast) {\n"
+               "    .con-version { color: #ffffff; }\n"
+               "    .con-edit-trough { border: 1dp #ffffff; }\n"
+               "    .con-foot-rail { background-color: var(--ui-accent); }\n"
+               "}\n";
+    }
+
+    if (tfol) {
+        css += ".con-version { color: #ff9a28; }\n"
+               ".con-foot-rail { height: 2dp; }\n";
     }
 
     if (!override_rcss.empty()) {

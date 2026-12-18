@@ -137,20 +137,20 @@ static const fntech2_game_ui_spec_t k_specs[FNTECH2_PROFILE_COUNT] = {
     },
     [FNTECH2_PROFILE_GRAVITYBONE] = {
         FNTECH2_PROFILE_GRAVITYBONE, "gravitybone", FNTECH2_UI_FAMILY_ARCADE_INDIE,
-        CAPS_STORY_SP_Q2, FNTECH2_HUD_SCHEMA_MINIMAL_SP,
-        "Blendo Espionage Adventure", "newgame", "parlor", 27910, true,
+        (CAPS_STORY_SP_Q2 & ~FNTECH2_UICAP_DEMOS) | FNTECH2_UICAP_CAREER, FNTECH2_HUD_SCHEMA_MINIMAL_SP,
+        "Citizen Abel", "newgame\n", "parlo1", 27910, false,
         SKILLS_NONE, GT_NONE, ".dm2", SND_Q2,
-        "Play Gravity Bone", "Chapters & Maps",
+        "Start New Game", "Career",
         "Gravity Bone is a standalone single-player story.",
         "Place `.dm2` demo captures under `demos/`.",
         HUD_MINIMAL
     },
     [FNTECH2_PROFILE_TFOL] = {
         FNTECH2_PROFILE_TFOL, "tfol", FNTECH2_UI_FAMILY_ARCADE_INDIE,
-        CAPS_STORY_SP_Q2, FNTECH2_HUD_SCHEMA_MINIMAL_SP,
-        "Blendo Heist Cinema", "newgame", "airport", 27910, true,
+        (CAPS_STORY_SP_Q2 & ~FNTECH2_UICAP_DEMOS) | FNTECH2_UICAP_CAREER, FNTECH2_HUD_SCHEMA_MINIMAL_SP,
+        "Citizen Abel", "set commentary 0; set skill 1; newgame\n", "bar1", 27910, false,
         SKILLS_NONE, GT_NONE, ".dm2", SND_Q2,
-        "Play Thirty Flights", "Chapters & Maps",
+        "1. Thirty Flights of Loving", "Career",
         "Thirty Flights of Loving is a standalone single-player story.",
         "Place `.dm2` demo captures under `demos/`.",
         HUD_MINIMAL

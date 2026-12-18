@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/relight.h"
 #include "renderer/asset_residency.h"
+#include "renderer/blendo_lighting.h"
 #include "renderer/player_visibility.h"
 
 typedef enum {
@@ -80,7 +81,8 @@ static void setup_dotshading(void)
 
     dotshading = false;
 
-    if (!gl_dotshading->integer || (gl_static.use_shaders && gl_per_pixel_lighting->integer))
+    if (!gl_dotshading->integer ||
+        (gl_static.use_shaders && gl_per_pixel_lighting->integer && !Com_GameIsBlendo()))
         return;
 
     if ((glr.ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_BRIGHTSKIN | RF_ITEM_COLORIZE)) ||
@@ -116,6 +118,9 @@ static void setup_dotshading(void)
     shadedir[0] = cp * cy;
     shadedir[1] = cp * sy;
     shadedir[2] = -sp;
+    // KMQ2 model shading 2 scales the signed normal contribution by 1.5.
+    if (Com_GameIsBlendo())
+        VectorScale(shadedir, R_BLENDO_SHADE_GAIN, shadedir);
 }
 
 static inline vec_t shadedot(const vec3_t normal)
@@ -443,7 +448,11 @@ static void setup_color(bool need_ground_point)
             !(flags & (RF_TRANSLUCENT | RF_WEAPONMODEL | RF_NOSHADOW));
         GL_LightPointEx(origin, color, need_shadow_ground);
 
-        if (flags & RF_MINLIGHT) {
+        if ((flags & RF_MINLIGHT) && Com_GameIsBlendo()) {
+            float minimum = 0.1f * gl_static.entity_modulate;
+            if (max(color[0], max(color[1], color[2])) <= minimum)
+                VectorSet(color, minimum, minimum, minimum);
+        } else if (flags & RF_MINLIGHT) {
             f = VectorLength(color);
             if (!f)
                 VectorSet(color, 0.1f, 0.1f, 0.1f);
@@ -611,7 +620,7 @@ static drawshadow_t cull_shadow(const model_t *model, bool *out_color_ready)
 
     radius = (model->frames[newframenum].radius * frontlerp + model->frames[oldframenum].radius * backlerp) * glr.entscale;
 
-    shadowalpha = 0.5f;
+    shadowalpha = Com_GameIsBlendo() ? R_BLENDO_SHADOW_ALPHA : 0.5f;
 
     // check if faded out
     if (gl_shadows->integer >= 2 && glr.ent->bottom_z) {
@@ -667,11 +676,13 @@ static void setup_shadow(void)
     if (!drawshadow)
         return;
 
-    // position fake light source straight over the model
+    // Orient projection according to the receiver winding.
     if (glr.lightpoint.surf->drawflags & DSURF_PLANEBACK)
         VectorSet(dir, 0, 0, -1);
     else
         VectorSet(dir, 0, 0, 1);
+
+    dir[0] = dir[2] * R_PlanarShadowSlope(Com_GameIsBlendo(), glr.lightpoint.plane.normal);
 
     // project shadow on ground plane
     proj_matrix(m_proj, &glr.lightpoint.plane, dir);

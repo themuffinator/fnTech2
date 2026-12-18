@@ -54,6 +54,24 @@ typedef struct {
     float weights[R_BLOOM_GAUSS_MAX_TAPS];
 } r_bloom_gaussian_kernel_t;
 
+// Blendo uses a fixed long edge for the glow buffer. TFoL's target_bloomer
+// sends strength in hundredths and extra additive gain in thousandths.
+// Keep the two profiles distinct even when TFoL runs bundled Gravity Bone.
+static inline void R_BlendoBloomParams(vec4_t params, bool standalone, int width, int height,
+                                      int intensity, int alpha)
+{
+    Vector4Clear(params);
+    if (width <= 0 || height <= 0)
+        return;
+
+    const float edge = standalone ? 128.0f : 256.0f;
+    const float step = max(width, height) / edge;
+    params[0] = step / width;
+    params[1] = step / height;
+    params[2] = standalone ? 0.2f : Q_clipf(0.3f + alpha * 0.001f, 0.0f, 1.0f);
+    params[3] = standalone ? -1.0f : Q_clipf(intensity * 0.01f, 0.0f, 6.0f);
+}
+
 static inline int R_Bloom_ClampDownscale(int downscale)
 {
     if (downscale < 1)

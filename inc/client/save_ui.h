@@ -16,7 +16,8 @@ General Public License, version 2 or (at your option) any later version.
 extern "C" {
 #endif
 
-#define SAVE_UI_MAX_SLOTS 40
+// Two rotations of up to ten, plus TFoL's save0 through save24.
+#define SAVE_UI_MAX_SLOTS (10 + 10 + 25)
 
 typedef struct {
     char slot[32];

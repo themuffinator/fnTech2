@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "server/server.h"
 #include "common/arena.h"
+#include "common/game_profile.h"
 #include "common/files.h"
 #include "client/gamepad.h"
 #include "../sound/qal_hotplug.h"
@@ -268,6 +269,8 @@ static void Keybind_Draw(menuKeybind_t *k)
         strcpy(string, "???");
     }
 
+    if (Com_GameIsBlendo() && !strcmp(string, "<NONE>"))
+        color = COLOR_RGB(220, 50, 46);
     UI_DrawString(k->generic.x + RCOLUMN_OFFSET, k->generic.y,
                   k->generic.uiFlags | UI_LEFT, color, string);
 }
@@ -278,7 +281,7 @@ static void Keybind_Push(menuKeybind_t *k)
 
     k->altbinding[0] = 0;
     if (key == -1) {
-        strcpy(k->binding, "???");
+        Q_strlcpy(k->binding, Com_GameIsBlendo() ? "<NONE>" : "???", sizeof(k->binding));
     } else {
         Q_strlcpy(k->binding, Key_KeynumToString(key), sizeof(k->binding));
         key = Key_EnumBindings(key + 1, k->cmd);
@@ -2401,9 +2404,7 @@ static void Savegame_Push(menuAction_t *a)
                 a->generic.flags |= QMF_GRAYED;
         }
     } else {
-        // First open before background scan completes: query directly once and
-        // schedule async scan so subsequent frames stay non-blocking.
-        SaveUI_RequestScan();
+        // SaveUI_FindSlot schedules the scan. Probe synchronously while it runs.
         char *info = SV_GetSaveInfo(a->cmd);
         if (info) {
             a->generic.name = info;
@@ -2415,6 +2416,15 @@ static void Savegame_Push(menuAction_t *a)
         }
     }
 
+    if (Com_GameIsBlendo() && a->generic.type == MTYPE_LOADGAME) {
+        // Keep the reserved rows, plus any occupied engine rotation slots.
+        a->generic.flags &= ~QMF_HIDDEN;
+        if (a->generic.flags & QMF_GRAYED) {
+            a->generic.flags &= ~QMF_HASFOCUS;
+            if (!strncmp(a->cmd, "auto", 4) || (!strncmp(a->cmd, "quick", 5) && a->cmd[5]))
+                a->generic.flags |= QMF_HIDDEN;
+        }
+    }
     UI_StringDimensions(&a->generic.rect, a->generic.uiFlags, a->generic.name);
 }
 
@@ -2822,6 +2832,11 @@ void Menu_Size(menuFrameWork_t *menu)
 
     // account for banner
     if (menu->banner) {
+        if (Com_GameIsTFOL()) {
+            int width = min(uis.width / 3, uis.height / 3);
+            menu->banner_rc.width = width;
+            menu->banner_rc.height = width / 4;
+        }
         h += GENERIC_SPACING(menu->banner_rc.height);
     }
 
@@ -3219,7 +3234,11 @@ void Menu_Draw(menuFrameWork_t *menu)
     }
 
     if (menu->banner) {
-        R_DrawPic(menu->banner_rc.x, menu->banner_rc.y, color, menu->banner);
+        if (Com_GameIsTFOL())
+            R_DrawStretchPic(menu->banner_rc.x, menu->banner_rc.y,
+                             menu->banner_rc.width, menu->banner_rc.height, color, menu->banner);
+        else
+            R_DrawPic(menu->banner_rc.x, menu->banner_rc.y, color, menu->banner);
     }
     if (menu->plaque) {
         R_DrawStretchPic(menu->plaque_rc.x, menu->plaque_rc.y,
@@ -3227,7 +3246,11 @@ void Menu_Draw(menuFrameWork_t *menu)
                          color, menu->plaque);
     }
     if (menu->logo) {
-        R_DrawPic(menu->logo_rc.x, menu->logo_rc.y, color, menu->logo);
+        if (Com_GameIsTFOL() && !strcmp(menu->name, "quit"))
+            R_DrawStretchPic(menu->logo_rc.x, menu->logo_rc.y,
+                             menu->logo_rc.width, menu->logo_rc.height, color, menu->logo);
+        else
+            R_DrawPic(menu->logo_rc.x, menu->logo_rc.y, color, menu->logo);
     }
 
 //

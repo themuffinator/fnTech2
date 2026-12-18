@@ -1006,6 +1006,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 .col-grow { flex: 1; height: 18dp; line-height: 18dp; white-space: nowrap; overflow: hidden; }
 .col-md   { width: 140dp; height: 18dp; line-height: 18dp; white-space: nowrap; overflow: hidden; }
 .col-sm   { width: 82dp; height: 18dp; line-height: 18dp; text-align: right; white-space: nowrap; overflow: hidden; }
+#saves-slot-host .col-sm { height: 32dp; line-height: 18dp; }
 .col-tag  { width: 104dp; height: 18dp; line-height: 18dp; font-weight: bold; color: var(--ui-accent-text); white-space: nowrap; overflow: hidden; }
 
 /* Player 3D preview transparent cutout & profile-specific player panels */
