@@ -10461,18 +10461,26 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         return;
     }
 
+    uint16_t vis_indices[512];
+    uint32_t vis_count = 0;
     uint32_t total_verts = 0;
     bool any_enhanced = false;
     for (uint32_t i = 0; i < count; ++i) {
-        if (polys[i]->num_verts >= 3u) {
-            uint32_t pv = (polys[i]->num_verts - 2u) * 3u;
+        const r_decal_poly_t *dp = polys[i];
+        if (!dp || dp->num_verts < 3u || dp->face_index >= (uint32_t)vk_world.bsp->numfaces) {
+            continue;
+        }
+        if (vk_world.drawframe && vk_world.bsp->faces[dp->face_index].drawframe != vk_world.drawframe) {
+            continue;
+        }
+        vis_indices[vis_count++] = (uint16_t)i;
+        uint32_t pv = (dp->num_verts - 2u) * 3u;
+        total_verts += pv;
+        if (dp->use_enhanced_atlas)
+            any_enhanced = true;
+        if (dp->glow_seconds > 0.0f &&
+            (vk_world.current_fd->time - dp->spawn_time) < dp->glow_seconds) {
             total_verts += pv;
-            if (polys[i]->use_enhanced_atlas)
-                any_enhanced = true;
-            if (polys[i]->glow_seconds > 0.0f &&
-                (vk_world.current_fd->time - polys[i]->spawn_time) < polys[i]->glow_seconds) {
-                total_verts += pv;
-            }
         }
     }
     if (total_verts == 0 || !VK_World_EnsureDecalAtlas()) {
@@ -10525,8 +10533,30 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         return;
     }
     const bool world_fullbright = VK_World_Fullbright();
+    const float inv_atlas = (vk_world.lightmap_atlas_size > 0)
+        ? (1.0f / (float)vk_world.lightmap_atlas_size) : 0.0f;
     r_rend18_params_t r18_dec_p;
     R_BlueNoise_GetParams(&r18_dec_p);
+
+    /* Partition visible decals into (legacy, enhanced, glow) buckets in a single pass. */
+    uint16_t buckets[3][512];
+    uint32_t bucket_counts[3] = { 0, 0, 0 };
+    for (uint32_t vi = 0; vi < vis_count; ++vi) {
+        const uint16_t idx = vis_indices[vi];
+        const r_decal_poly_t *dp = polys[idx];
+        const bool is_enh = dp->use_enhanced_atlas && enh_decal_set != VK_NULL_HANDLE;
+        buckets[is_enh ? 1 : 0][bucket_counts[is_enh ? 1 : 0]++] = idx;
+        if (dp->glow_seconds > 0.0f) {
+            float age = vk_world.current_fd->time - dp->spawn_time;
+            if (age >= 0.0f && age < dp->glow_seconds) {
+                float heat = 1.0f - age / dp->glow_seconds;
+                if (heat * heat > 0.01f) {
+                    buckets[2][bucket_counts[2]++] = idx;
+                }
+            }
+        }
+    }
+
     uint32_t out_v = 0;
     uint32_t legacy_count = 0;
     uint32_t enhanced_start = 0;
@@ -10538,45 +10568,35 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         if (pass == 1) {
             legacy_count = out_v;
             enhanced_start = out_v;
-            if (!enh_decal_set)
-                continue;
         } else if (pass == 2) {
             enhanced_count = out_v - enhanced_start;
             glow_start = out_v;
         }
-        for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t bcount = bucket_counts[pass];
+        for (uint32_t bi = 0; bi < bcount; ++bi) {
+            const uint32_t i = buckets[pass][bi];
             const r_decal_poly_t *dp = polys[i];
-            if (!dp || dp->num_verts < 3u || dp->face_index >= (uint32_t)vk_world.bsp->numfaces) {
-                continue;
-            }
-            const bool is_enh = dp->use_enhanced_atlas && enh_decal_set != VK_NULL_HANDLE;
-            if (pass == 0 && is_enh)
-                continue;
-            if (pass == 1 && !is_enh)
-                continue;
-
-            const mface_t *face = &vk_world.bsp->faces[dp->face_index];
-            bool has_lm = false;
+            const vk_world_face_lightmap_t *face_lm = NULL;
             uint32_t vflags = VK_WORLD_VERTEX_FULLBRIGHT;
             color_t col;
             if (pass == 2) {
-                if (dp->glow_seconds <= 0.0f)
-                    continue;
                 float age = vk_world.current_fd->time - dp->spawn_time;
-                if (age < 0.0f || age >= dp->glow_seconds)
-                    continue;
                 float heat = 1.0f - age / dp->glow_seconds;
                 heat *= heat;
-                if (heat <= 0.01f)
-                    continue;
                 col.r = (byte)Q_clip((int)(dp->glow_rgb[0] * heat * 255.0f), 0, 255);
                 col.g = (byte)Q_clip((int)(dp->glow_rgb[1] * heat * 255.0f), 0, 255);
                 col.b = (byte)Q_clip((int)(dp->glow_rgb[2] * heat * 255.0f), 0, 255);
                 col.a = (byte)Q_clip((int)(heat * alphas[i] * 220.0f), 0, 255);
                 vflags = VK_WORLD_VERTEX_FULLBRIGHT;
             } else {
-                has_lm = !world_fullbright && vk_world.face_lms &&
-                         vk_world.face_lms[dp->face_index].has_lightmap;
+                const bool has_lm = !world_fullbright && vk_world.face_lms &&
+                                    vk_world.face_lms[dp->face_index].has_lightmap &&
+                                    vk_world.face_lms[dp->face_index].width >= 1 &&
+                                    vk_world.face_lms[dp->face_index].height >= 1 &&
+                                    inv_atlas > 0.0f;
+                if (has_lm) {
+                    face_lm = &vk_world.face_lms[dp->face_index];
+                }
                 vflags = has_lm ? VK_WORLD_VERTEX_LIGHTMAPPED : VK_WORLD_VERTEX_FULLBRIGHT;
                 col = dp->color;
                 col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
@@ -10606,27 +10626,37 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
                 }
             }
 
-            vec2_t lm0 = { 0.0f, 0.0f };
-            if (has_lm) {
-                VK_World_GetFaceLightmapUV(face, dp->verts[0].pos, lm0);
-            }
+            /* Map precomputed lm_local directly into the Vulkan lightmap atlas */
+            const float lm_max_s = face_lm ? (float)(face_lm->width - 1) : 0.0f;
+            const float lm_max_t = face_lm ? (float)(face_lm->height - 1) : 0.0f;
+            const float lm_ox = face_lm ? ((float)face_lm->x + 0.5f) : 0.0f;
+            const float lm_oy = face_lm ? ((float)face_lm->y + 0.5f) : 0.0f;
+            const float lm0_u = face_lm
+                ? (lm_ox + Q_clipf(dp->verts[0].lm_local[0] - 0.5f, 0.0f, lm_max_s)) * inv_atlas
+                : 0.0f;
+            const float lm0_v = face_lm
+                ? (lm_oy + Q_clipf(dp->verts[0].lm_local[1] - 0.5f, 0.0f, lm_max_t)) * inv_atlas
+                : 0.0f;
+
             for (uint32_t t = 1; t + 1 < dp->num_verts; ++t) {
                 const r_decal_vert_t *tri[3] = { &dp->verts[0], &dp->verts[t], &dp->verts[t + 1] };
-                vec2_t lms[3];
-                Vector2Copy(lm0, lms[0]);
-                if (has_lm) {
-                    VK_World_GetFaceLightmapUV(face, tri[1]->pos, lms[1]);
-                    VK_World_GetFaceLightmapUV(face, tri[2]->pos, lms[2]);
-                } else {
-                    lms[1][0] = lms[1][1] = lms[2][0] = lms[2][1] = 0.0f;
-                }
+                const float lms_u[3] = {
+                    lm0_u,
+                    face_lm ? (lm_ox + Q_clipf(tri[1]->lm_local[0] - 0.5f, 0.0f, lm_max_s)) * inv_atlas : 0.0f,
+                    face_lm ? (lm_ox + Q_clipf(tri[2]->lm_local[0] - 0.5f, 0.0f, lm_max_s)) * inv_atlas : 0.0f,
+                };
+                const float lms_v[3] = {
+                    lm0_v,
+                    face_lm ? (lm_oy + Q_clipf(tri[1]->lm_local[1] - 0.5f, 0.0f, lm_max_t)) * inv_atlas : 0.0f,
+                    face_lm ? (lm_oy + Q_clipf(tri[2]->lm_local[1] - 0.5f, 0.0f, lm_max_t)) * inv_atlas : 0.0f,
+                };
                 for (int k = 0; k < 3; ++k) {
                     vk_world_vertex_t *v = &dst[out_v++];
                     VectorCopy(tri[k]->pos, v->pos);
                     v->uv[0] = tri[k]->tc[0];
                     v->uv[1] = tri[k]->tc[1];
-                    v->lm_uv[0] = lms[k][0];
-                    v->lm_uv[1] = lms[k][1];
+                    v->lm_uv[0] = lms_u[k];
+                    v->lm_uv[1] = lms_v[k];
                     v->color = col.u32;
                     VectorCopy(dp->normal, v->normal);
                     v->flags = vflags;
@@ -11795,6 +11825,13 @@ static void VK_World_RecordScripted(VkCommandBuffer cmd, const VkExtent2D *exten
 void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
                           VkDescriptorSet scene_descriptor_set)
 {
+    VK_World_RecordAlphaEx(cmd, extent, scene_descriptor_set, false);
+}
+
+void VK_World_RecordAlphaEx(VkCommandBuffer cmd, const VkExtent2D *extent,
+                            VkDescriptorSet scene_descriptor_set,
+                            bool skip_liquids)
+{
     if (!VK_World_CanRecord(extent) ||
         (!vk_world.alpha_run_count && !vk_world.script_has_alpha_faces)) {
         return;
@@ -11821,7 +11858,7 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     /* Draw refractive/warping liquids first so transparent glass/grates/force
      * fields drawn in pass 1 composite cleanly over the refracted water. */
-    for (int alpha_stage = 0; alpha_stage < 2; ++alpha_stage) {
+    for (int alpha_stage = skip_liquids ? 1 : 0; alpha_stage < 2; ++alpha_stage) {
       for (uint32_t i = 0; i < vk_world.alpha_run_count; ++i) {
         const vk_world_draw_run_t *run = &vk_world.alpha_runs[i];
         if (!run->index_count || !run->descriptor_set) {
@@ -12599,6 +12636,108 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
 const bsp_t *VK_World_GetBsp(void)
 {
     return vk_world.bsp;
+}
+
+VkImageView VK_World_GetLightmapImageView(void)
+{
+    if (!vk_world.lightmap_handle) {
+        return VK_NULL_HANDLE;
+    }
+    return VK_UI_GetImageView(vk_world.lightmap_handle);
+}
+
+bool VK_World_IsLightmapHdr(void)
+{
+    return vk_world.lightmap_is_hdr;
+}
+
+bool VK_World_GetRtSkyInfo(const refdef_t *fd, qhandle_t out_faces[6], float out_axis[3][4])
+{
+    if (out_axis) {
+        memset(out_axis, 0, sizeof(float) * 12u);
+        out_axis[0][0] = 1.0f;
+        out_axis[1][1] = 1.0f;
+        out_axis[2][2] = 1.0f;
+        if (vk_world.sky_enabled && vk_world.sky_rotate != 0.0f) {
+            vec3_t sky_matrix[3];
+            const float degrees = (vk_world.sky_autorotate && fd)
+                ? (fd->time * vk_world.sky_rotate)
+                : vk_world.sky_rotate;
+            SetupRotationMatrix(sky_matrix, vk_world.sky_axis, degrees);
+            for (int row = 0; row < 3; ++row) {
+                out_axis[row][0] = sky_matrix[row][0];
+                out_axis[row][1] = sky_matrix[row][1];
+                out_axis[row][2] = sky_matrix[row][2];
+            }
+        }
+    }
+    bool any = false;
+    if (out_faces) {
+        for (int i = 0; i < 6; ++i) {
+            out_faces[i] = vk_world.sky_enabled ? vk_world.sky_images[i] : 0;
+            if (out_faces[i] != 0) {
+                any = true;
+            }
+        }
+    }
+    return vk_world.sky_enabled && any;
+}
+
+bool VK_World_GetRtFaceInfo(int face_index,
+                            qhandle_t *out_tex_handle,
+                            vec2_t out_inv_size,
+                            uint32_t *out_vertex_flags,
+                            uint8_t *out_liquid_kind)
+{
+    if (out_tex_handle) {
+        *out_tex_handle = 0;
+    }
+    if (out_inv_size) {
+        out_inv_size[0] = 1.0f / 64.0f;
+        out_inv_size[1] = 1.0f / 64.0f;
+    }
+    if (out_vertex_flags) {
+        *out_vertex_flags = 0;
+    }
+    if (out_liquid_kind) {
+        *out_liquid_kind = 0;
+    }
+    if (!vk_world.bsp || !vk_world.face_infos ||
+        face_index < 0 || (uint32_t)face_index >= vk_world.face_info_count) {
+        return false;
+    }
+    const vk_world_face_info_t *fi = &vk_world.face_infos[face_index];
+    if (fi->material_id == UINT32_MAX || fi->material_id >= vk_world.material_count) {
+        return false;
+    }
+    const mface_t *face = &vk_world.bsp->faces[face_index];
+    if (!face->texinfo) {
+        return false;
+    }
+    qhandle_t h = vk_world.materials[fi->material_id].texture_handle;
+    int tex_index = (int)(face->texinfo - vk_world.bsp->texinfo);
+    if (tex_index >= 0 && tex_index < vk_world.texinfo_cache_count &&
+        vk_world.texinfo_inv_sizes) {
+        if (!h && vk_world.texinfo_handles) {
+            h = vk_world.texinfo_handles[tex_index];
+        }
+        if (out_inv_size && vk_world.texinfo_inv_sizes[tex_index][0] > 0.0f &&
+            vk_world.texinfo_inv_sizes[tex_index][1] > 0.0f) {
+            const float n64_scale = (face->texinfo->draw_flags & SURF_N64_UV) ? 0.5f : 1.0f;
+            out_inv_size[0] = vk_world.texinfo_inv_sizes[tex_index][0] * n64_scale;
+            out_inv_size[1] = vk_world.texinfo_inv_sizes[tex_index][1] * n64_scale;
+        }
+    }
+    if (out_tex_handle) {
+        *out_tex_handle = h;
+    }
+    if (out_vertex_flags) {
+        *out_vertex_flags = fi->vertex_flags;
+    }
+    if (out_liquid_kind) {
+        *out_liquid_kind = fi->liquid_kind;
+    }
+    return true;
 }
 
 VkBuffer VK_World_GetStaticVertexBuffer(uint32_t *out_stride)

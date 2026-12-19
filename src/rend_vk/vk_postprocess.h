@@ -40,6 +40,7 @@ bool VK_PostProcess_UsesCompositePass(void);
 // it; all visual post-process controls keep the shader composite path.
 bool VK_PostProcess_AllowsScaledSceneBlit(void);
 bool VK_PostProcess_UsesAutoExposure(void);
+bool VK_PostProcess_UsesHdr(void);
 bool VK_PostProcess_RequiresSceneCopy(void);
 bool VK_PostProcess_UsesCrtPass(void);
 bool VK_PostProcess_UsesDisplayHistory(void);

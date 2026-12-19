@@ -1,0 +1,111 @@
+{
+  "record": "2026-12-19-vulkan-raytracing-lighting-modes",
+  "date": "2026-12-19",
+  "scope": "Vulkan hybrid (rt_hybrid) and full path-traced (rt_full) lighting modes",
+  "roadmap_refs": ["OPT-01", "REND-11"],
+  "spirv_modules_validated": 123,
+  "automated_checks": {
+    "gen_vk_shaders_check": "pass",
+    "win64_msvc_werror_build": "pass",
+    "win64_unit_tests": ["presets_tests", "renderer_tests"],
+    "win32_msvc_werror_build": "pass",
+    "win32_unit_tests": ["presets_tests", "renderer_tests"]
+  },
+  "runtime_matrix": [
+    {
+      "case": "rtx_q2re_base1",
+      "arch": "win64",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "profile": "q2re",
+      "map": "base1",
+      "resolution": "1280x720",
+      "backends": ["hardware (VK_KHR_ray_query)", "compute (SAH BVH)"],
+      "validation_enabled": true,
+      "vuids": 0,
+      "metrics": {
+        "classic_gpu_ms": 0.764,
+        "rt_hybrid_hw_gpu_ms": 5.63,
+        "rt_hybrid_hw_unvalidated_gpu_ms": 4.57,
+        "rt_full_hw_gpu_ms": 9.807,
+        "rt_vram_mib": 149.13,
+        "rollback_vram_mib": 0.0
+      }
+    },
+    {
+      "case": "rtx_q1_e1m1",
+      "arch": "win64",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "profile": "q1",
+      "map": "e1m1",
+      "resolution": "1280x720",
+      "backends": ["hardware (VK_KHR_ray_query)"],
+      "validation_enabled": true,
+      "vuids": 0,
+      "metrics": {
+        "rt_hybrid_hw_gpu_ms": 4.552,
+        "rt_full_hw_gpu_ms": 8.215,
+        "rt_vram_mib": 143.65
+      }
+    },
+    {
+      "case": "rtx_q1_start",
+      "arch": "win64",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "profile": "q1",
+      "map": "start",
+      "resolution": "1280x720",
+      "backends": ["hardware (VK_KHR_ray_query)"],
+      "validation_enabled": true,
+      "vuids": 0,
+      "metrics": {
+        "rt_hybrid_hw_gpu_ms": 4.455,
+        "rt_full_hw_gpu_ms": 7.66,
+        "rt_vram_mib": 142.87
+      }
+    },
+    {
+      "case": "intel_q2re_base1",
+      "arch": "win64",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "profile": "q2re",
+      "map": "base1",
+      "resolution": "800x450",
+      "backends": ["compute (SAH BVH)"],
+      "validation_enabled": true,
+      "vuids": 0,
+      "metrics": {
+        "rt_full_sw_b1_gpu_ms": 26.426,
+        "rt_vram_mib": 61.85
+      }
+    },
+    {
+      "case": "win32_q2_base1",
+      "arch": "win32",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "profile": "q2",
+      "map": "base1",
+      "resolution": "1280x720",
+      "backends": ["compute (SAH BVH)"],
+      "validation_enabled": false,
+      "validation_note": "32-bit VK_LAYER_KHRONOS_validation layer not installed on host; Compute SAH BVH validated with 0 VUIDs on Win64",
+      "metrics": {
+        "rt_hybrid_sw_gpu_ms": 12.464,
+        "rt_full_sw_gpu_ms": 108.45,
+        "rt_vram_mib": 145.68
+      }
+    },
+    {
+      "case": "gl_fallback",
+      "arch": "win64",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "profile": "q2re",
+      "map": "base1",
+      "resolution": "1280x720",
+      "backends": ["opengl-fallback-realtime"],
+      "validation_enabled": false,
+      "metrics": {
+        "rt_vram_mib": 0.0
+      }
+    }
+  ]
+}

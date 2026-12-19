@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "vk_debug.h"
 #include "vk_alloc.h"
+#include "vk_rt.h"
 
 #include "renderer/asset_residency.h"
 #include "renderer/enhanced_fx.h"
@@ -939,11 +940,16 @@ static void VK_Debug_EmitPerfJson(void)
     R_AssetResidency_FormatTelemetryJson(res_json, sizeof(res_json));
     R_Portals_FormatTelemetryJson(portal_json, sizeof(portal_json));
     R_EnhancedFX_FormatTelemetryJson(efx_json, sizeof(efx_json));
+    vk_rt_stats_t rt_st;
+    VK_RT_GetStats(&rt_st);
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
         "\"width\":%u,\"height\":%u,"
         "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
+        "\"raytracing\":{\"mode\":\"%s\",\"backend\":\"%s\",\"hw\":%s,\"compute\":%s,"
+        "\"world_tris\":%u,\"dyn_tris\":%u,\"lights\":%u,\"bounces\":%d,\"denoise\":%d,"
+        "\"still_frames\":%u,\"vram_bytes\":%llu},"
         "\"volumetrics\":{\"mode\":%d,\"quality\":%d,\"grid\":[%u,%u,%u],"
         "\"raymarch_steps\":%u,\"debug\":%d,\"temporal\":%s,"
         "\"lru_slots\":%u,\"lru_allocs\":%llu,\"lru_hits\":%llu,\"vram_bytes\":%llu},"
@@ -966,6 +972,17 @@ static void VK_Debug_EmitPerfJson(void)
         ml ? ml->gi_mode : 0,
         ml ? ml->ssao_mode : 0,
         ml ? ml->injected_light_count : 0u,
+        VK_RT_ModeName(rt_st.active_mode),
+        VK_RT_BackendName(rt_st.active_backend),
+        rt_st.hw_supported ? "true" : "false",
+        rt_st.compute_supported ? "true" : "false",
+        rt_st.world_tris,
+        rt_st.dyn_tris,
+        rt_st.light_count,
+        rt_st.bounces,
+        rt_st.denoise_iterations,
+        rt_st.still_frames,
+        (unsigned long long)rt_st.vram_bytes,
         vt ? vt->effective_mode : 0,
         vt ? vt->quality : 0,
         vt ? vt->grid_w : 0u, vt ? vt->grid_h : 0u, vt ? vt->grid_d : 0u,

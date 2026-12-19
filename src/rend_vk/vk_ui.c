@@ -7700,6 +7700,11 @@ static void VK_UI_PrefetchBatchInternal(const char *const *paths,
         R_LoadPerf_RecordParallelJob();
         R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
 
+        const bool pbr_batched = R_Material_IsActive();
+        if (pbr_batched) {
+            VK_PBR_BeginUploadBatch();
+        }
+
         for (uint32_t i = 0; i < unique; ++i) {
             vk_ui_prefetch_item_t *it = &items[i];
             if (!it->ok) {
@@ -7781,6 +7786,10 @@ static void VK_UI_PrefetchBatchInternal(const char *const *paths,
                 free(it->glow_rgba);
             }
             R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
+        }
+
+        if (pbr_batched) {
+            VK_PBR_FlushUploadBatch();
         }
     }
 
@@ -8438,6 +8447,7 @@ void VK_UI_EnsureAllActiveMaterialsPbr(void)
     }
     const int mode = R_Material_GetMode();
     bool gpu_synced = false;
+    VK_PBR_BeginUploadBatch();
     for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
         vk_ui_image_t *img = &vk_ui.images[i];
         if (!img->in_use || img->internal_glowmap || !img->view) {
@@ -8450,6 +8460,7 @@ void VK_UI_EnsureAllActiveMaterialsPbr(void)
             VK_UI_EnsureImagePbrSynced((qhandle_t)i, NULL, 0, 0, 0, 0, &gpu_synced);
         }
     }
+    VK_PBR_FlushUploadBatch();
 }
 
 qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
@@ -8960,6 +8971,67 @@ bool VK_UI_HasGlowmap(qhandle_t pic)
     vk_ui_image_t *base = VK_UI_ImageForHandle(pic);
     vk_ui_image_t *glow = base ? VK_UI_ImageForHandle(base->glow_image) : NULL;
     return glow && glow->descriptor_set;
+}
+
+bool VK_UI_GetRtImageInfo(qhandle_t pic, vk_ui_rt_image_info_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!vk_ui.initialized) {
+        return false;
+    }
+    VK_UI_EnsureDefaultImages();
+    VK_UI_ResolvePic(&pic);
+
+    vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
+    if (!image || !image->view) {
+        return false;
+    }
+    image->freshly_created = false;
+
+    out->albedo_view = image->view;
+    out->albedo_sampler = VK_UI_SamplerForImage(image);
+    out->normal_view = image->pbr_normal_view;
+    out->orm_view = image->pbr_orm_view;
+    out->format = image->format;
+    out->pbr_flags = image->pbr_flags;
+    out->transparent = image->transparent;
+    out->name = image->name;
+
+    vk_ui_image_t *glow = VK_UI_ImageForHandle(image->glow_image);
+    if (glow && glow->view) {
+        out->glow_view = glow->view;
+        out->has_glowmap = true;
+    }
+    return true;
+}
+
+VkImageView VK_UI_GetWhiteImageView(void)
+{
+    if (!vk_ui.initialized) {
+        return VK_NULL_HANDLE;
+    }
+    VK_UI_EnsureDefaultImages();
+    vk_ui_image_t *white = VK_UI_ImageForHandle(vk_ui.white_image);
+    return white ? white->view : VK_NULL_HANDLE;
+}
+
+VkSampler VK_UI_GetMaterialRepeatSampler(void)
+{
+    if (!vk_ui.initialized) {
+        return VK_NULL_HANDLE;
+    }
+    return vk_ui.sampler_material_repeat ? vk_ui.sampler_material_repeat : vk_ui.sampler_repeat;
+}
+
+VkSampler VK_UI_GetLinearClampSampler(void)
+{
+    if (!vk_ui.initialized) {
+        return VK_NULL_HANDLE;
+    }
+    return vk_ui.sampler_clamp;
 }
 
 bool VK_UI_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic)

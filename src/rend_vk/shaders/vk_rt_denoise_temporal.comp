@@ -1,0 +1,209 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_ubo.glsl"
+
+layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D cur_direct;
+layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D cur_indirect;
+layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D cur_specular;
+layout(set = 2, binding = 3, rgba16f) uniform readonly  image2D cur_nrm_depth;
+layout(set = 2, binding = 4, rgba16f) uniform readonly  image2D prev_direct_hist;
+layout(set = 2, binding = 5, rgba16f) uniform readonly  image2D prev_indirect_hist;
+layout(set = 2, binding = 6, rgba16f) uniform readonly  image2D prev_specular_hist;
+layout(set = 2, binding = 7, rgba16f) uniform readonly  image2D prev_nrm_depth;
+layout(set = 2, binding = 8, rgba16f) uniform readonly  image2D prev_moments;
+layout(set = 2, binding = 9, rgba16f) uniform writeonly image2D out_direct_hist;
+layout(set = 2, binding = 10, rgba16f) uniform writeonly image2D out_indirect_hist;
+layout(set = 2, binding = 11, rgba16f) uniform writeonly image2D out_specular_hist;
+layout(set = 2, binding = 12, rgba16f) uniform writeonly image2D out_moments;
+
+bool sample_valid_history(ivec2 ipx, vec3 cur_n, float cur_d, ivec2 dims,
+                          out vec4 h_dir, out vec4 h_ind, out vec4 h_spec, out vec4 h_mom) {
+    h_dir = vec4(0.0);
+    h_ind = vec4(0.0);
+    h_spec = vec4(0.0);
+    h_mom = vec4(0.0);
+    if (ipx.x < 0 || ipx.y < 0 || ipx.x >= dims.x || ipx.y >= dims.y) {
+        return false;
+    }
+    vec4 pn = imageLoad(prev_nrm_depth, ipx);
+    if (pn.w <= 0.0) {
+        return false;
+    }
+    float depth_diff = abs(pn.w - cur_d) / max(cur_d, 8.0);
+    float ndot = dot(normalize(pn.xyz), cur_n);
+    if (depth_diff > 0.08 || ndot < 0.86) {
+        return false;
+    }
+    h_dir  = imageLoad(prev_direct_hist,   ipx);
+    h_ind  = imageLoad(prev_indirect_hist, ipx);
+    h_spec = imageLoad(prev_specular_hist, ipx);
+    h_mom  = imageLoad(prev_moments,       ipx);
+    return true;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dims = ivec2(u_frame.resolution.xy);
+    if (px.x >= dims.x || px.y >= dims.y) {
+        return;
+    }
+
+    vec4 c_dir  = imageLoad(cur_direct,    px);
+    vec4 c_ind  = imageLoad(cur_indirect,  px);
+    vec4 c_spec = imageLoad(cur_specular,  px);
+    vec4 c_nd   = imageLoad(cur_nrm_depth, px);
+
+    bool denoise_on = (u_frame.flags.x & RT_FLAG_DENOISE) != 0u;
+    bool accum_on   = (u_frame.flags.x & RT_FLAG_ACCUMULATE) != 0u;
+    bool hist_valid = (u_frame.flags.x & RT_FLAG_HIST_VALID) != 0u && (denoise_on || accum_on);
+
+    if (c_nd.w <= 0.0 || !hist_valid) {
+        float ld = rt_luma(c_dir.rgb);
+        float li = rt_luma(c_ind.rgb);
+        imageStore(out_direct_hist,   px, c_dir);
+        imageStore(out_indirect_hist, px, c_ind);
+        imageStore(out_specular_hist, px, c_spec);
+        imageStore(out_moments,       px, vec4(ld, ld * ld, li, 1.0));
+        return;
+    }
+
+    vec2 res = vec2(dims);
+    vec2 uv = (vec2(px) + 0.5) / res;
+    vec3 ray_dir = rt_camera_ray_dir(uv);
+    vec3 world_pos = u_frame.camera_origin.xyz + ray_dir * c_nd.w;
+    vec3 cur_n = normalize(c_nd.xyz);
+
+    // Reproject world position into previous frame coordinates
+    float prev_w = 0.0;
+    vec2 prev_uv = rt_project_prev_uv(world_pos, prev_w);
+    vec2 prev_pos = prev_uv * res - 0.5;
+    ivec2 p0 = ivec2(floor(prev_pos));
+    vec2 f = clamp(prev_pos - vec2(p0), vec2(0.0), vec2(1.0));
+
+    // 2x2 bilateral tap filter with disocclusion rejection
+    vec4 sum_dir  = vec4(0.0);
+    vec4 sum_ind  = vec4(0.0);
+    vec4 sum_spec = vec4(0.0);
+    vec4 sum_mom  = vec4(0.0);
+    float w_total = 0.0;
+
+    if (prev_w > 1e-4 && prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0) {
+        float bw[4] = float[4](
+            (1.0 - f.x) * (1.0 - f.y),
+            f.x * (1.0 - f.y),
+            (1.0 - f.x) * f.y,
+            f.x * f.y
+        );
+        ivec2 off[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+        for (int k = 0; k < 4; ++k) {
+            vec4 hd, hi, hs, hm;
+            if (sample_valid_history(p0 + off[k], cur_n, c_nd.w, dims, hd, hi, hs, hm)) {
+                sum_dir  += hd * bw[k];
+                sum_ind  += hi * bw[k];
+                sum_spec += hs * bw[k];
+                sum_mom  += hm * bw[k];
+                w_total  += bw[k];
+            }
+        }
+    }
+
+    // Virtual reflection point reprojection for glossy specular when moving
+    vec4 spec_hist = vec4(0.0);
+    bool spec_virt_ok = false;
+    if (c_spec.w > 1.0 && u_frame.resolution.w == 0u) {
+        vec3 virt_pos = u_frame.camera_origin.xyz + ray_dir * (c_nd.w + min(c_spec.w, 1024.0));
+        float vpw = 0.0;
+        vec2 vuv = rt_project_prev_uv(virt_pos, vpw);
+        ivec2 vpx = ivec2(vuv * res);
+        if (vpw > 1e-4 && vpx.x >= 0 && vpx.y >= 0 && vpx.x < dims.x && vpx.y < dims.y) {
+            vec4 vpn = imageLoad(prev_nrm_depth, vpx);
+            if (vpn.w > 0.0 && dot(normalize(vpn.xyz), cur_n) > 0.90) {
+                spec_hist = imageLoad(prev_specular_hist, vpx);
+                spec_virt_ok = true;
+            }
+        }
+    }
+
+    // 3x3 neighborhood statistics for firefly clamping during motion
+    vec3 m1_dir = vec3(0.0), m2_dir = vec3(0.0);
+    vec3 m1_ind = vec3(0.0), m2_ind = vec3(0.0);
+    vec3 m1_spc = vec3(0.0), m2_spc = vec3(0.0);
+    float n_cnt = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 sp = clamp(px + ivec2(dx, dy), ivec2(0), dims - ivec2(1));
+            vec4 snd = imageLoad(cur_nrm_depth, sp);
+            if (snd.w > 0.0 && abs(snd.w - c_nd.w) / max(c_nd.w, 8.0) < 0.12 &&
+                dot(normalize(snd.xyz), cur_n) > 0.80) {
+                vec3 d = imageLoad(cur_direct, sp).rgb;
+                vec3 i = imageLoad(cur_indirect, sp).rgb;
+                vec3 s = imageLoad(cur_specular, sp).rgb;
+                m1_dir += d; m2_dir += d * d;
+                m1_ind += i; m2_ind += i * i;
+                m1_spc += s; m2_spc += s * s;
+                n_cnt += 1.0;
+            }
+        }
+    }
+    n_cnt = max(n_cnt, 1.0);
+    vec3 mean_d = m1_dir / n_cnt;
+    vec3 std_d  = sqrt(max(m2_dir / n_cnt - mean_d * mean_d, vec3(0.0)));
+    vec3 mean_i = m1_ind / n_cnt;
+    vec3 std_i  = sqrt(max(m2_ind / n_cnt - mean_i * mean_i, vec3(0.0)));
+    vec3 mean_s = m1_spc / n_cnt;
+    vec3 std_s  = sqrt(max(m2_spc / n_cnt - mean_s * mean_s, vec3(0.0)));
+
+    float ld = rt_luma(c_dir.rgb);
+    float li = rt_luma(c_ind.rgb);
+
+    if (w_total > 0.01) {
+        vec4 hd = sum_dir / w_total;
+        vec4 hi = sum_ind / w_total;
+        vec4 hs = spec_virt_ok ? spec_hist : (sum_spec / w_total);
+        vec4 hm = sum_mom / w_total;
+
+        float hist_len = min(hm.w + 1.0, 512.0);
+        bool still = (u_frame.resolution.w > 0u) && accum_on;
+
+        float alpha_dir, alpha_ind, alpha_spc, alpha_mom;
+        if (still) {
+            // Unbiased progressive Monte Carlo still-camera convergence
+            float inv_n = 1.0 / hist_len;
+            alpha_dir = inv_n;
+            alpha_ind = inv_n;
+            alpha_spc = inv_n;
+            alpha_mom = max(inv_n, 0.05);
+        } else {
+            // Responsive moving-camera SVGF clamping + temporal EMA
+            float clamp_k = 3.0;
+            hd.rgb = clamp(hd.rgb, max(mean_d - std_d * clamp_k, vec3(0.0)), mean_d + std_d * clamp_k + vec3(0.05));
+            hi.rgb = clamp(hi.rgb, max(mean_i - std_i * clamp_k, vec3(0.0)), mean_i + std_i * clamp_k + vec3(0.05));
+            hs.rgb = clamp(hs.rgb, max(mean_s - std_s * clamp_k, vec3(0.0)), mean_s + std_s * clamp_k + vec3(0.10));
+
+            alpha_dir = max(1.0 / hist_len, 0.12);
+            alpha_ind = max(1.0 / hist_len, 0.08);
+            alpha_spc = max(1.0 / hist_len, 0.14);
+            alpha_mom = max(1.0 / hist_len, 0.20);
+        }
+
+        vec4 out_d = mix(hd, c_dir, alpha_dir);
+        vec4 out_i = mix(hi, c_ind, alpha_ind);
+        vec4 out_s = mix(hs, c_spec, alpha_spc);
+        float m1 = mix(hm.x, ld, alpha_mom);
+        float m2 = mix(hm.y, ld * ld, alpha_mom);
+        float mi = mix(hm.z, li, alpha_mom);
+
+        imageStore(out_direct_hist,   px, vec4(rt_sanitize(out_d.rgb), out_d.a));
+        imageStore(out_indirect_hist, px, vec4(rt_sanitize(out_i.rgb), out_i.a));
+        imageStore(out_specular_hist, px, vec4(rt_sanitize(out_s.rgb), out_s.a));
+        imageStore(out_moments,       px, vec4(m1, m2, mi, hist_len));
+    } else {
+        imageStore(out_direct_hist,   px, c_dir);
+        imageStore(out_indirect_hist, px, c_ind);
+        imageStore(out_specular_hist, px, c_spec);
+        imageStore(out_moments,       px, vec4(ld, ld * ld, li, 1.0));
+    }
+}

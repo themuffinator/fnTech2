@@ -36,7 +36,17 @@ cost nothing when disabled:
 
 - **Lighting modes (`r_lighting_mode`):** Choose `classic` (authentic lightmaps
   plus dynamic lights), `hybrid` (lightmaps enhanced with modern shadow-casting
-  lights and sun shadows), or `realtime`.
+  lights and sun shadows), `realtime` (physically-attenuated clustered
+  shadowmapped lighting), `rt_hybrid` (Vulkan hybrid raytracing: raster primary
+  visibility with raytraced soft sun & RIS local/dynamic light shadows,
+  1-bounce colored diffuse GI, RTAO, off-screen GGX glossy reflections, and SVGF
+  denoising), or `rt_full` (Vulkan full path tracing: raytraced primary
+  visibility, alpha cutouts, optical Fresnel/Snell liquids, multi-bounce GI &
+  reflections, SVGF denoising, and progressive still-camera convergence). Both
+  raytracing modes run on hardware `VK_KHR_ray_query` when supported and fall
+  back automatically to a compute-shader binned-SAH BVH on non-HW-RT GPUs and
+  Win32 x86 (`r_rt_backend 0|1|2`), allocate `0 B` of VRAM when disabled, and
+  fall back cleanly to `realtime` on OpenGL.
 - **Enhanced liquids (`r_liquid_quality 0..4`, `r_liquid_lightmaps`):**
   Tiered water, slime, and volcanic lava rendering across OpenGL and Vulkan —
   perspective-correct 3D wave refraction with chromatic dispersion, Beer-Lambert

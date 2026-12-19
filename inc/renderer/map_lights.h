@@ -38,10 +38,17 @@ extern "C" {
 #endif
 
 typedef enum {
-    R_LIGHTING_CLASSIC  = 0,
-    R_LIGHTING_HYBRID   = 1,
-    R_LIGHTING_REALTIME = 2,
+    R_LIGHTING_CLASSIC   = 0,
+    R_LIGHTING_HYBRID    = 1,
+    R_LIGHTING_REALTIME  = 2,
+    R_LIGHTING_RT_HYBRID = 3,
+    R_LIGHTING_RT_FULL   = 4,
 } r_lighting_mode_t;
+
+static inline bool R_LightingMode_IsRaytraced(r_lighting_mode_t mode)
+{
+    return mode == R_LIGHTING_RT_HYBRID || mode == R_LIGHTING_RT_FULL;
+}
 
 typedef enum {
     R_SUN_SRC_NONE             = 0,

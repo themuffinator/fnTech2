@@ -38,6 +38,28 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
                                 vk_entity_shadow_emit_triangle_fn emit,
                                 void *userdata);
 
+typedef struct {
+    vec3_t      pos[3];
+    vec3_t      normal[3];
+    vec2_t      uv[3];
+    vec2_t      lm_uv[3];
+    qhandle_t   skin;
+    surfflags_t surf_flags;
+    uint32_t    entity_flags;
+    uint32_t    color_u32;
+    bool        has_lightmap;
+    bool        is_alphatest;
+    bool        is_fullbright;
+    bool        is_twosided;
+    bool        is_viewer_body;
+    bool        is_no_shadow;
+} vk_entity_rt_tri_t;
+
+typedef bool (*vk_entity_rt_emit_tri_fn)(const vk_entity_rt_tri_t *tri, void *userdata);
+
+bool VK_Entity_EmitRtGeometry(const refdef_t *fd, const bsp_t *world_bsp,
+                              vk_entity_rt_emit_tri_fn emit, void *userdata);
+
 #define VK_SHADOW_MAX_ENTITY_MESHES 32
 
 typedef enum {

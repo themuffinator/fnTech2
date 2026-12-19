@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_mesh3d.h"
 #include "vk_pbr.h"
 #include "vk_postprocess.h"
+#include "vk_rt.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_volumetrics.h"
@@ -39,6 +40,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_wad.h"
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
+#include "renderer/fog_params.h"
 #include "renderer/portals.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
@@ -1177,13 +1179,28 @@ static bool VK_CreateInstance(void)
     if (!have_extensions)
         return false;
 
+    uint32_t target_api_version = VK_API_VERSION_1_0;
+#ifdef VK_API_VERSION_1_2
+    {
+        PFN_vkEnumerateInstanceVersion enum_inst_ver =
+            (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(
+                NULL, "vkEnumerateInstanceVersion");
+        uint32_t loader_version = VK_API_VERSION_1_0;
+        if (enum_inst_ver && enum_inst_ver(&loader_version) == VK_SUCCESS &&
+            loader_version >= VK_API_VERSION_1_2) {
+            target_api_version = VK_API_VERSION_1_2;
+        }
+    }
+#endif
+    vk_state.ctx.instance_api_version = target_api_version;
+
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = PRODUCT,
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "fnTech2",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = VK_API_VERSION_1_0,
+        .apiVersion = target_api_version,
     };
 
     VkInstanceCreateInfo create_info = {
@@ -1624,7 +1641,7 @@ static bool VK_CreateDevice(void)
         .pQueuePriorities = &queue_priority,
     };
 
-    const char *extensions[28] = {
+    const char *extensions[40] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
     uint32_t enabled_ext_count = 1;
@@ -1680,11 +1697,29 @@ static bool VK_CreateDevice(void)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
     };
 #endif
+#if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
+    VkPhysicalDeviceBufferDeviceAddressFeaturesKHR bda_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    };
+    VkPhysicalDeviceRayQueryFeaturesKHR rq_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    };
+#endif
     void *device_pnext = NULL;
 
     vk_state.ctx.descriptor_indexing_supported = false;
     vk_state.ctx.descriptor_indexing_update_after_bind_supported = false;
     vk_state.ctx.max_bindless_sampled_images = 0;
+    vk_state.ctx.buffer_device_address_supported = false;
+    vk_state.ctx.rt_acceleration_structure_supported = false;
+    vk_state.ctx.rt_ray_query_supported = false;
+    vk_state.ctx.rt_compute_supported = false;
+    vk_state.ctx.rt_min_scratch_alignment = 256u;
+    vk_state.ctx.rt_max_primitive_count = 0;
+    vk_state.ctx.rt_max_instance_count = 0;
     vk_state.ctx.dynamic_rendering_supported = false;
     vk_state.ctx.draw_indirect_count_supported = false;
     vk_state.ctx.swapchain_maintenance1_supported = false;
@@ -1852,6 +1887,103 @@ static bool VK_CreateDevice(void)
     }
 #endif
 
+    /* Probe optional Vulkan Ray Tracing (VK_KHR_acceleration_structure + VK_KHR_ray_query)
+     * and compute-shader SAH BVH fallback capability (requires Vulkan 1.2 + descriptor indexing).
+     * Enabling these device extensions allocates zero GPU memory until r_lighting_mode
+     * enters rt_hybrid or rt_full, enabling live mode switching without vid_restart. */
+#ifdef VK_API_VERSION_1_2
+    {
+        VkFormatProperties rt_fmt_props;
+        vkGetPhysicalDeviceFormatProperties(vk_state.ctx.physical_device,
+                                            VK_FORMAT_R16G16B16A16_SFLOAT,
+                                            &rt_fmt_props);
+        const bool rt_rgba16f_storage =
+            (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 &&
+            (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+        if (vk_state.ctx.instance_api_version >= VK_API_VERSION_1_2 &&
+            vk_state.ctx.api_version >= VK_API_VERSION_1_2 &&
+            vk_state.ctx.compute_supported &&
+            vk_state.ctx.descriptor_indexing_supported &&
+            rt_rgba16f_storage) {
+            vk_state.ctx.rt_compute_supported = true;
+
+#if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
+            if (get_feat2 &&
+                VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                                      VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                                      VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                                      VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                enabled_ext_count + 5u <= q_countof(extensions)) {
+                VkPhysicalDeviceRayQueryFeaturesKHR q_rq = {
+                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+                };
+                VkPhysicalDeviceAccelerationStructureFeaturesKHR q_as = {
+                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+                    .pNext = &q_rq,
+                };
+                VkPhysicalDeviceBufferDeviceAddressFeaturesKHR q_bda = {
+                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+                    .pNext = &q_as,
+                };
+                VkPhysicalDeviceFeatures2KHR feat2 = {
+                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+                    .pNext = &q_bda,
+                };
+                get_feat2(vk_state.ctx.physical_device, &feat2);
+                if (q_bda.bufferDeviceAddress && q_as.accelerationStructure && q_rq.rayQuery) {
+                    extensions[enabled_ext_count++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+                    extensions[enabled_ext_count++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+                    extensions[enabled_ext_count++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+#ifdef VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME
+                    if (VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                                              VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
+                        extensions[enabled_ext_count++] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
+                    }
+#endif
+                    bda_features.bufferDeviceAddress = VK_TRUE;
+                    bda_features.pNext = device_pnext;
+                    device_pnext = &bda_features;
+
+                    as_features.accelerationStructure = VK_TRUE;
+                    as_features.pNext = device_pnext;
+                    device_pnext = &as_features;
+
+                    rq_features.rayQuery = VK_TRUE;
+                    rq_features.pNext = device_pnext;
+                    device_pnext = &rq_features;
+
+                    vk_state.ctx.buffer_device_address_supported = true;
+                    vk_state.ctx.rt_acceleration_structure_supported = true;
+                    vk_state.ctx.rt_ray_query_supported = true;
+
+                    PFN_vkGetPhysicalDeviceProperties2KHR get_props2 =
+                        (PFN_vkGetPhysicalDeviceProperties2KHR)vkGetInstanceProcAddr(
+                            vk_state.ctx.instance, "vkGetPhysicalDeviceProperties2KHR");
+                    if (get_props2) {
+                        VkPhysicalDeviceAccelerationStructurePropertiesKHR as_props = {
+                            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+                        };
+                        VkPhysicalDeviceProperties2KHR props2 = {
+                            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR,
+                            .pNext = &as_props,
+                        };
+                        get_props2(vk_state.ctx.physical_device, &props2);
+                        if (as_props.minAccelerationStructureScratchOffsetAlignment > 0u) {
+                            vk_state.ctx.rt_min_scratch_alignment =
+                                as_props.minAccelerationStructureScratchOffsetAlignment;
+                        }
+                        vk_state.ctx.rt_max_primitive_count = as_props.maxPrimitiveCount;
+                        vk_state.ctx.rt_max_instance_count = as_props.maxInstanceCount;
+                    }
+                }
+            }
+#endif
+        }
+    }
+#endif
+
     VkPhysicalDeviceFeatures enabled_features = { 0 };
     if (vk_state.ctx.sampler_anisotropy_supported) {
         enabled_features.samplerAnisotropy = VK_TRUE;
@@ -1962,6 +2094,44 @@ static bool VK_CreateDevice(void)
             vk_state.ctx.dynamic_rendering_supported = false;
         }
     }
+#if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
+    if (vk_state.ctx.rt_acceleration_structure_supported &&
+        vk_state.ctx.rt_ray_query_supported) {
+        vk_state.ctx.get_buffer_device_address =
+            (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkGetBufferDeviceAddressKHR");
+        if (!vk_state.ctx.get_buffer_device_address) {
+            vk_state.ctx.get_buffer_device_address =
+                (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(
+                    vk_state.ctx.device, "vkGetBufferDeviceAddress");
+        }
+        vk_state.ctx.create_acceleration_structure =
+            (PFN_vkCreateAccelerationStructureKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkCreateAccelerationStructureKHR");
+        vk_state.ctx.destroy_acceleration_structure =
+            (PFN_vkDestroyAccelerationStructureKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkDestroyAccelerationStructureKHR");
+        vk_state.ctx.get_as_build_sizes =
+            (PFN_vkGetAccelerationStructureBuildSizesKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkGetAccelerationStructureBuildSizesKHR");
+        vk_state.ctx.get_as_device_address =
+            (PFN_vkGetAccelerationStructureDeviceAddressKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkGetAccelerationStructureDeviceAddressKHR");
+        vk_state.ctx.cmd_build_acceleration_structures =
+            (PFN_vkCmdBuildAccelerationStructuresKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkCmdBuildAccelerationStructuresKHR");
+        if (!vk_state.ctx.get_buffer_device_address ||
+            !vk_state.ctx.create_acceleration_structure ||
+            !vk_state.ctx.destroy_acceleration_structure ||
+            !vk_state.ctx.get_as_build_sizes ||
+            !vk_state.ctx.get_as_device_address ||
+            !vk_state.ctx.cmd_build_acceleration_structures) {
+            Com_WPrintf("Vulkan: ray-query entry points incomplete; hardware RT disabled (compute fallback remains available).\n");
+            vk_state.ctx.rt_acceleration_structure_supported = false;
+            vk_state.ctx.rt_ray_query_supported = false;
+        }
+    }
+#endif
 
     if (!VK_Alloc_Init(&vk_state.ctx)) {
         vkDestroyDevice(vk_state.ctx.device, NULL);
@@ -3674,7 +3844,7 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                 VK_IMAGE_USAGE_SAMPLED_BIT,
+                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -4274,6 +4444,7 @@ static VkSwapchainKHR VK_DestroySwapchainDependents(vk_context_t *ctx)
         return VK_NULL_HANDLE;
 
     VK_PostProcess_DestroySwapchainResources(ctx);
+    VK_RT_DestroySwapchainResources(ctx);
     VK_World_DestroySwapchainResources(ctx);
     VK_Entity_DestroySwapchainResources(ctx);
     VK_EnhancedFX_DestroySwapchainResources(ctx);
@@ -4614,6 +4785,7 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
     ctx->scaled_scene_blit_supported = swapchain_supports_transfer_dst &&
         (scene_format_properties.optimalTilingFeatures &
          scaled_scene_blit_required) == scaled_scene_blit_required;
+    ctx->swapchain_transfer_dst_supported = swapchain_supports_transfer_dst;
     ctx->linear_scene_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ctx->linear_scene_supported =
         (linear_scene_format_properties.optimalTilingFeatures &
@@ -4862,10 +5034,12 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height,
     const bool bloom_offscreen = allow_direct_scene &&
         ctx->scene_offscreen_supported &&
         vk_bloom_startup && vk_bloom_startup->integer != 0;
+    const bool rt_offscreen = ctx->scene_offscreen_supported &&
+        VK_RT_RequestedMode() != VK_RT_MODE_OFF;
     const bool offscreen_scene = ctx->scene_is_float ||
         ctx->scene_extent.width != extent.width ||
         ctx->scene_extent.height != extent.height ||
-        bloom_offscreen;
+        bloom_offscreen || rt_offscreen;
     // Allocate up to 5 mip levels for depth-blurred mipmapped liquid refraction.
     ctx->linear_scene_mip_levels = VK_CalcLiquidRefractMipLevels(
         ctx, ctx->scene_format, ctx->scene_extent);
@@ -5586,6 +5760,7 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
         VK_DestroySwapchain(ctx);
         return false;
     }
+    VK_RT_CreateSwapchainResources(ctx);
     VK_SC_LOG_STEP("PostProcess_SwapRes");
 #undef VK_SC_LOG_STEP
 
@@ -6586,6 +6761,63 @@ static void VK_DepthToAttachment(VkCommandBuffer cmd,
                          0, NULL, 0, NULL, 1, &barrier);
 }
 
+static void VK_DepthToComputeRead(VkCommandBuffer cmd,
+                                  const vk_frame_context_t *frame)
+{
+    if (!cmd || !frame || !frame->depth_image || !frame->depth_sample_view) {
+        return;
+    }
+    VkImageMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = frame->depth_image,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT |
+                (VK_DepthFormatHasStencil(vk_state.ctx.swapchain.depth_format)
+                    ? VK_IMAGE_ASPECT_STENCIL_BIT : 0),
+            .levelCount = 1,
+            .layerCount = 1,
+        },
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier);
+}
+
+static void VK_DepthFromComputeToAttachment(VkCommandBuffer cmd,
+                                            const vk_frame_context_t *frame)
+{
+    if (!cmd || !frame || !frame->depth_image || !frame->depth_sample_view) {
+        return;
+    }
+    VkImageMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = frame->depth_image,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT |
+                (VK_DepthFormatHasStencil(vk_state.ctx.swapchain.depth_format)
+                    ? VK_IMAGE_ASPECT_STENCIL_BIT : 0),
+            .levelCount = 1,
+            .layerCount = 1,
+        },
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier);
+}
+
 static void VK_DepthAttachmentBarrier(VkCommandBuffer cmd,
                                       const vk_frame_context_t *frame)
 {
@@ -7440,6 +7672,29 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool draw_world = !vk_draw_world || vk_draw_world->integer;
     const bool draw_entities = (!entity_overlay || linear_scene) &&
         (!vk_draw_entities || vk_draw_entities->integer);
+    const bool rt_can_target = linear_scene
+        ? (frame->linear_scene_image != VK_NULL_HANDLE &&
+           frame->linear_scene_view != VK_NULL_HANDLE &&
+           frame->depth_sample_view != VK_NULL_HANDLE)
+        : (ctx->swapchain_transfer_dst_supported &&
+           frame->liquid_scene_image != VK_NULL_HANDLE &&
+           frame->liquid_scene_view != VK_NULL_HANDLE &&
+           frame->depth_sample_view != VK_NULL_HANDLE);
+    const bool rt_active = !entity_overlay && draw_world && rt_can_target &&
+        ctx->scene_load_render_pass != VK_NULL_HANDLE && VK_RT_IsActive();
+    const bool rt_skip_liquids = rt_active && VK_RT_TracedLiquidsActive();
+    if (rt_active && scene_multisampled &&
+        ctx->scene_single_sample_render_pass != VK_NULL_HANDLE &&
+        ctx->scene_single_sample_load_render_pass != VK_NULL_HANDLE) {
+        VkFramebuffer ss_fb = linear_scene
+            ? frame->linear_scene_single_sample_framebuffer
+            : frame->framebuffers[image_index];
+        if (ss_fb != VK_NULL_HANDLE) {
+            ctx->scene_single_sample_active = true;
+            render_info.renderPass = ctx->scene_single_sample_render_pass;
+            render_info.framebuffer = ss_fb;
+        }
+    }
     const VkDescriptorSet scene_descriptor_set = linear_scene
         ? frame->linear_scene_copy_descriptor_set
         : frame->liquid_scene_descriptor_set;
@@ -7448,15 +7703,18 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         : frame->liquid_scene_descriptor_set;
     const bool transparent_world = draw_world &&
         VK_World_HasTransparentBatches();
-    const bool liquid_refraction = !entity_overlay && transparent_world &&
+    const bool liquid_refraction = !entity_overlay && !rt_skip_liquids &&
+        transparent_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         VK_World_UsesRefraction();
-    const bool deferred_caustics = !entity_overlay && draw_world &&
+    const bool deferred_caustics = !entity_overlay && !rt_skip_liquids &&
+        draw_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         R_Liquids_WantsMediumPass() &&
         VK_World_HasDeferredCausticVolumes();
-    const bool lava_heat_haze = !entity_overlay && draw_world &&
+    const bool lava_heat_haze = !entity_overlay && !rt_skip_liquids &&
+        draw_world &&
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         frame->liquid_depth_view && ctx->depth_transfer_src_supported &&
         VK_World_HasLavaHeatHaze();
@@ -7495,6 +7753,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     }
     const bool split_for_liquids = liquid_refraction || deferred_caustics ||
                                    vol_opaque_composite;
+    const bool split_after_opaque = split_for_liquids || rt_active;
     const bool direct_linear_presentation = linear_scene &&
         (ctx->direct_scene_sample_active ||
          (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
@@ -7536,7 +7795,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     // the expensive sample-zero depth/stencil resolve while retaining the
     // colour resolve and identical scene draws.
     const bool elide_msaa_depth_resolve = scene_multisampled &&
-        !ctx->scene_single_sample_active &&
+        !ctx->scene_single_sample_active && !rt_active &&
         !liquid_refraction && !depth_dof && !bloom_emission &&
         !deferred_caustics && !vol_opaque_composite && !depth_ssao &&
         !depth_vol && !fx_needs_depth_copy &&
@@ -7632,7 +7891,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VkExtent2D reflect_extent = { 0, 0 };
     VkDescriptorSet reflect_scene_set = VK_NULL_HANDLE;
     VkDescriptorSet reflect_opaque_set = VK_NULL_HANDLE;
-    if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
+    if (!rt_active && draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
         VkImageView refract_view = liquid_refraction
             ? (linear_scene ? frame->linear_scene_copy_base_view : frame->liquid_scene_view)
             : VK_NULL_HANDLE;
@@ -7691,7 +7950,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
     if (draw_entities) {
-        if (vol_opaque_composite) {
+        if (vol_opaque_composite || rt_active) {
             VK_Entity_RecordOpaqueOnly(cmd, &ctx->scene_extent);
         } else if (transparent_world || fx_post_pass) {
             VK_Entity_RecordBeforeLiquid(cmd, &ctx->scene_extent);
@@ -7700,7 +7959,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_ENTITY);
-    if (!split_for_liquids) {
+    if (!split_after_opaque) {
         // Preserve OpenGL's transparent sequence even when liquid refraction
         // is disabled: alpha-back entities must be in the scene before world
         // alpha faces, while effects and alpha-front entities remain late.
@@ -7737,6 +7996,62 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
     vkCmdEndRenderPass(cmd);
+
+    if (rt_active) {
+        bool rt_ok = false;
+        if (linear_scene) {
+            VK_ImageBarrier(cmd, frame->linear_scene_image,
+                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            VK_ACCESS_SHADER_READ_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            VK_DepthToComputeRead(cmd, frame);
+            rt_ok = VK_RT_RecordFrame(cmd, ctx->current_frame,
+                                      frame->linear_scene_image,
+                                      frame->linear_scene_view,
+                                      frame->depth_sample_view,
+                                      ctx->scene_format, ctx->scene_extent,
+                                      false);
+            if (!rt_ok) {
+                VK_ImageBarrier(cmd, frame->linear_scene_image,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                VK_ACCESS_SHADER_READ_BIT,
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            }
+            VK_DepthFromComputeToAttachment(cmd, frame);
+        } else {
+            VK_SceneCopy_Record(cmd, image_index, 1u);
+            VK_ImageBarrier(cmd, frame->liquid_scene_image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_SHADER_READ_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            VK_DepthToComputeRead(cmd, frame);
+            rt_ok = VK_RT_RecordFrame(cmd, ctx->current_frame,
+                                      ctx->swapchain.images[image_index],
+                                      frame->liquid_scene_view,
+                                      frame->depth_sample_view,
+                                      ctx->swapchain.format, ctx->swapchain.extent,
+                                      true);
+            if (!rt_ok) {
+                VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                0,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+            }
+            VK_DepthFromComputeToAttachment(cmd, frame);
+        }
+    }
 
     if (bloom_emission) {
         VK_BloomEmission_Record(cmd, frame, &ctx->scene_extent,
@@ -7779,14 +8094,16 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 if (draw_entities) {
                     VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
                 }
+            } else if (rt_active && draw_entities) {
+                VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
             }
             if (!liquid_refraction) {
                 if (transparent_world) {
-                    VK_World_RecordAlpha(cmd, &ctx->scene_extent,
-                                         reflect_scene_set);
+                    VK_World_RecordAlphaEx(cmd, &ctx->scene_extent,
+                                           reflect_scene_set, rt_skip_liquids);
                     depth_copied_current = false;
                 }
-                if (draw_entities && (transparent_world || vol_opaque_composite || fx_post_pass)) {
+                if (draw_entities && (transparent_world || vol_opaque_composite || rt_active || fx_post_pass)) {
                     if (fx_post_pass) {
                         VK_Entity_RecordPostLiquid(cmd, &ctx->scene_extent);
                     } else {
@@ -7824,9 +8141,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 ? ctx->scene_single_sample_load_render_pass
                 : ctx->scene_load_render_pass;
             vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
-            VK_World_RecordAlpha(cmd, &ctx->scene_extent,
-                                 reflect_scene_set ? reflect_scene_set
-                                                   : liquid_scene_descriptor_set);
+            if (rt_active && !deferred_caustics && !vol_opaque_composite && draw_entities) {
+                VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
+            }
+            VK_World_RecordAlphaEx(cmd, &ctx->scene_extent,
+                                   reflect_scene_set ? reflect_scene_set
+                                                     : liquid_scene_descriptor_set,
+                                   rt_skip_liquids);
             depth_copied_current = false;
             if (lava_heat_haze) {
                 vkCmdEndRenderPass(cmd);
@@ -7864,6 +8185,53 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             }
             vkCmdEndRenderPass(cmd);
         }
+    } else if (rt_active) {
+        /* Composite transparent world glass/alpha, alpha entities, particles,
+         * beams, debug overlays, and direct-swapchain UI over the raytraced
+         * opaque scene while preserving the exact opaque depth buffer. */
+        if (!linear_scene) {
+            VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        }
+        VkRenderPassBeginInfo rt_cont_info = render_info;
+        rt_cont_info.renderPass = ctx->scene_single_sample_active
+            ? ctx->scene_single_sample_load_render_pass
+            : ctx->scene_load_render_pass;
+        vkCmdBeginRenderPass(cmd, &rt_cont_info, VK_SUBPASS_CONTENTS_INLINE);
+        if (draw_entities) {
+            VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
+        }
+        if (transparent_world) {
+            VK_World_RecordAlphaEx(cmd, &ctx->scene_extent, reflect_scene_set,
+                                   rt_skip_liquids);
+        }
+        if (draw_entities) {
+            if (fx_post_pass) {
+                VK_Entity_RecordPostLiquid(cmd, &ctx->scene_extent);
+            } else {
+                VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
+            }
+        }
+        if (!fx_post_pass) {
+            VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
+            VK_Debug_Record(cmd, &ctx->scene_extent);
+        }
+        if (!final_postprocess && !linear_scene && !fx_post_pass &&
+            ui_enabled) {
+            if (menu_blur_active) {
+                VK_UI_RecordSceneRange(cmd, &ctx->swapchain.extent, 0u,
+                                       menu_blur_split);
+            } else {
+                VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
+            }
+        }
+        vkCmdEndRenderPass(cmd);
     }
 
     if (fx_post_pass) {
@@ -8244,6 +8612,8 @@ static bool VK_RecreateSceneTargets(void)
         VK_CreateBloomEmissionResources(ctx);
     }
     VK_PostProcess_RefreshSceneResources(ctx);
+    VK_RT_DestroySwapchainResources(ctx);
+    VK_RT_CreateSwapchainResources(ctx);
     return true;
 }
 
@@ -8372,6 +8742,10 @@ static bool VK_DrawFrame(void)
         }
     }
     VK_Volumetrics_SyncResources(ctx);
+    if (VK_RT_RequestedMode() == VK_RT_MODE_OFF) {
+        VK_RT_PrepareFrame(NULL, NULL, NULL, 0.0f, 0.0f, NULL,
+                           false, false, false, NULL, 0.0f);
+    }
     VK_UpdateCrtSceneCopyResources(ctx);
     VK_UpdateDisplayHistoryResources(ctx);
     VK_PostProcess_PrepareFrame();
@@ -8582,6 +8956,7 @@ static void VK_DestroyContext(void)
     }
 
     VK_Debug_Shutdown(ctx);
+    VK_RT_Shutdown(ctx);
     VK_EnhancedFX_Shutdown(ctx);
     VK_Entity_Shutdown(ctx);
     VK_PostProcess_Shutdown(ctx);
@@ -8727,6 +9102,18 @@ static void VK_GfxInfo_f(void)
                    ml ? ml->injected_light_count : 0u,
                    vk_shadow_backend_ops.max_pages,
                    vk_shadow_backend_ops.max_resolution);
+        {
+            vk_rt_stats_t rt_st;
+            VK_RT_GetStats(&rt_st);
+            Com_Printf("RayTracing: mode=%s backend=%s (hw=%s compute=%s) world_tris=%u dyn_tris=%u lights=%u bounces=%d denoise=%d vram=%.2fMiB\n",
+                       VK_RT_ModeName(rt_st.active_mode),
+                       VK_RT_BackendName(rt_st.active_backend),
+                       rt_st.hw_supported ? "yes" : "no",
+                       rt_st.compute_supported ? "yes" : "no",
+                       rt_st.world_tris, rt_st.dyn_tris, rt_st.light_count,
+                       rt_st.bounces, rt_st.denoise_iterations,
+                       (double)rt_st.vram_bytes / (1024.0 * 1024.0));
+        }
         const r_volumetric_telemetry_t *vt = R_Volumetrics_GetTelemetry();
         if (vt) {
             const r_vol_grid_spec_t vspec = R_Volumetrics_GetGridSpec((r_vol_quality_t)vt->quality);
@@ -8959,6 +9346,7 @@ static bool VK_R_Init(bool total)
         ShadowFrontend_RegisterCvars(&vk_shadow_frontend_cvars, "vk");
         vk_shadow_frontend_cvars_registered = true;
     }
+    VK_RT_RegisterCvars();
 
     if (!total) {
         if (!vk_state.initialized) {
@@ -8975,6 +9363,7 @@ static bool VK_R_Init(bool total)
                 !VK_World_Init(ctx) ||
                 !VK_Entity_Init(ctx) ||
                 !VK_EnhancedFX_Init(ctx) ||
+                !VK_RT_Init(ctx) ||
                 !VK_Debug_Init(ctx)) {
                 Com_EPrintf("VK_R_Init(false): failed to reinitialize Vulkan media subsystems\n");
                 return false;
@@ -9139,7 +9528,20 @@ static bool VK_R_Init(bool total)
     }
     VK_INIT_LOG_STEP("EnhancedFX_Init");
 
+    if (!VK_RT_Init(&vk_state.ctx)) {
+        VK_EnhancedFX_Shutdown(&vk_state.ctx);
+        VK_Entity_Shutdown(&vk_state.ctx);
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
+        VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
+        VK_DestroyContext();
+        vid->shutdown();
+        return false;
+    }
+    VK_INIT_LOG_STEP("RT_Init");
+
     if (!VK_Debug_Init(&vk_state.ctx)) {
+        VK_RT_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9164,6 +9566,8 @@ static bool VK_R_Init(bool total)
         Cmd_AddCommand("vk_shadow_report", VK_ShadowReport_f);
         Cmd_AddCommand("r_volumetric_report", VK_Volumetrics_Report_f);
         Cmd_AddCommand("vk_volumetric_report", VK_Volumetrics_Report_f);
+        Cmd_AddCommand("r_rt_report", VK_RT_Report_f);
+        Cmd_AddCommand("vk_rt_report", VK_RT_Report_f);
         Cmd_AddCommand("screenshot", VK_ScreenShot_f);
         Cmd_AddCommand("screenshotpng", VK_ScreenShotPNG_f);
         Cmd_AddCommand("screenshotjpg", VK_ScreenShotJPG_f);
@@ -9208,6 +9612,7 @@ static void VK_R_Shutdown(bool total)
             }
             VK_Shadow_Shutdown(ctx);
             VK_Debug_Shutdown(ctx);
+            VK_RT_Shutdown(ctx);
             VK_EnhancedFX_Shutdown(ctx);
             VK_Entity_Shutdown(ctx);
             VK_PostProcess_Shutdown(ctx);
@@ -9267,6 +9672,8 @@ static void VK_R_Shutdown(bool total)
         Cmd_RemoveCommand("vk_shadow_report");
         Cmd_RemoveCommand("r_volumetric_report");
         Cmd_RemoveCommand("vk_volumetric_report");
+        Cmd_RemoveCommand("r_rt_report");
+        Cmd_RemoveCommand("vk_rt_report");
         Cmd_RemoveCommand("screenshot");
         Cmd_RemoveCommand("screenshotpng");
         Cmd_RemoveCommand("screenshotjpg");
@@ -9339,6 +9746,7 @@ static void VK_R_BeginRegistration(const char *map)
     VK_UI_BeginUploadBatch();
     VK_PBR_BeginUploadBatch();
     VK_Entity_BeginRegistration();
+    VK_RT_OnMapChanged(NULL);
     VK_World_BeginRegistration(map);
 }
 
@@ -9389,6 +9797,7 @@ static void VK_R_SetSky(const char *name, float rotate, bool autorotate, const v
                 axis ? axis[1] : 0.0f,
                 axis ? axis[2] : 0.0f);
     VK_World_SetSky(name, rotate, autorotate, axis);
+    VK_RT_OnSkyChanged();
 }
 
 static void VK_R_EndRegistration(void)
@@ -9402,6 +9811,7 @@ static void VK_R_EndRegistration(void)
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
     VK_UI_EndRegistration();
+    VK_RT_OnMapChanged(VK_World_GetBsp());
     VK_FlushPipelineCacheIfGrown(&vk_state.ctx);
     VK_Alloc_Trim(&vk_state.ctx);
     VK_UpdateMemoryBudgetStats();
@@ -9418,6 +9828,7 @@ typedef struct {
     const r_frame_snapshot_t *snap;
     refdef_t                  shadow_fd;
     shadow_frontend_policy_t  shadow_policy;
+    r_map_lighting_info_t     ml_info;
     bool                      preserve_world_shadows;
     bool                      gl_dynamic_enabled;
     bool                      pending_finish;
@@ -9427,6 +9838,35 @@ typedef struct {
 } vk_threaded_frame_t;
 
 static vk_threaded_frame_t vk_rt_frame;
+
+static void VK_PrepareRayTracingFrame(const refdef_t *fd,
+                                      const r_map_lighting_info_t *ml_info)
+{
+    const refdef_t *view_fd = NULL;
+    float view_vp[16];
+    float view_zfar = 4096.0f;
+    const bool have_view = VK_World_GetCurrentView(&view_fd, view_vp, &view_zfar);
+    const refdef_t *use_fd = fd ? fd : view_fd;
+    bool fog_active = false;
+    vec3_t fog_lin = { 0.0f, 0.0f, 0.0f };
+    float fog_density = 0.0f;
+    if (use_fd && VK_Shadow_FogEnabled() && use_fd->fog.density > 0.0f) {
+        fog_active = true;
+        R_Fog_ColorToPipeline(use_fd->fog.color, true, fog_lin);
+        fog_density = use_fd->fog.density * (1.0f / 64.0f);
+    }
+    VK_RT_PrepareFrame(use_fd,
+                       VK_World_GetBsp(),
+                       have_view ? view_vp : NULL,
+                       VK_GetZNear(),
+                       view_zfar,
+                       ml_info,
+                       vk_state.ctx.scene_is_float,
+                       VK_PostProcess_UsesHdr(),
+                       fog_active,
+                       fog_lin,
+                       fog_density);
+}
 
 static void VK_DiscardPendingThreadedFrame(void)
 {
@@ -9501,6 +9941,10 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
         rt->shadow_policy.sun_enabled = true;
         VectorCopy(ml_info.sun_dir, rt->shadow_policy.sun_direction);
     }
+    rt->ml_info = ml_info;
+    if (world_view && VK_RT_WillBeActive()) {
+        rt->shadow_policy.enabled = false;
+    }
 
     rt->t0 = VK_HighResMicroseconds();
     if (!rt->preserve_world_shadows) {
@@ -9552,6 +9996,7 @@ static void VK_FinishPendingThreadedFrame(void)
                             (uint32_t)max(vk_rt_frame.shadow_fd.num_particles, 0));
     VK_PostProcess_RenderFrame(&snap->fd);
     VK_Entity_RenderFrame(&vk_rt_frame.shadow_fd);
+    VK_PrepareRayTracingFrame(&vk_rt_frame.shadow_fd, &vk_rt_frame.ml_info);
     R_TAA_SetActiveJitter(0.0f, 0.0f);
     const uint64_t t_ent1 = VK_HighResMicroseconds();
 
@@ -9683,6 +10128,9 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         shadow_policy.sun_enabled = true;
         VectorCopy(ml_info.sun_dir, shadow_policy.sun_direction);
     }
+    if (world_view && VK_RT_WillBeActive()) {
+        shadow_policy.enabled = false;
+    }
     const uint64_t t0 = VK_HighResMicroseconds();
     if (!preserve_world_shadows) {
         vec3_t view_fwd;
@@ -9718,6 +10166,11 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     const uint64_t t2 = VK_HighResMicroseconds();
 
     VK_Entity_RenderFrame(&shadow_fd);
+    if (world_view) {
+        VK_PrepareRayTracingFrame(&shadow_fd, &ml_info);
+    } else if (VK_RT_RequestedMode() == VK_RT_MODE_OFF) {
+        VK_PrepareRayTracingFrame(NULL, NULL);
+    }
     R_TAA_SetActiveJitter(0.0f, 0.0f);
     const uint64_t t3 = VK_HighResMicroseconds();
 

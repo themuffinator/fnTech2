@@ -8854,6 +8854,392 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
     return true;
 }
 
+static bool VK_Entity_EmitRtAliasMesh(const entity_t *ent, const refdef_t *fd,
+                                      const vk_md2_t *md2, int subobj_index,
+                                      vk_entity_rt_emit_tri_fn emit, void *userdata)
+{
+    if (!md2 || !md2->positions || !md2->normals || !md2->uv || !md2->indices ||
+        !md2->num_frames || !md2->num_vertices) {
+        return true;
+    }
+
+    uint32_t frame = 0, oldframe = 0;
+    float backlerp = 0.0f, frontlerp = 1.0f;
+    if (!VK_Entity_ResolveAnimationFrames(fd, md2->num_frames, ent->frame, ent->oldframe,
+                                          ent->backlerp, &frame, &oldframe,
+                                          &backlerp, &frontlerp)) {
+        return true;
+    }
+
+    size_t frame_base = 0, oldframe_base = 0;
+    if (!VK_Entity_MD2VectorOffset(md2, frame, 0, &frame_base) ||
+        !VK_Entity_MD2VectorOffset(md2, oldframe, 0, &oldframe_base)) {
+        return true;
+    }
+
+    qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2, subobj_index);
+    const bool is_alphatest = skin && VK_UI_IsImageTransparent(skin);
+    const bool is_fullbright = (ent->flags & RF_FULLBRIGHT) != 0;
+    const bool is_viewer = (ent->flags & RF_VIEWERMODEL) != 0;
+    const bool is_no_shadow = (ent->flags & RF_NOSHADOW) != 0;
+    const bool mirrored = (ent->flags & RF_MIRRORMODEL) != 0;
+
+    vk_entity_transform_t transform;
+    VK_Entity_BuildTransform(ent, &transform);
+
+    const float *fpos = &md2->positions[frame_base];
+    const float *opos = &md2->positions[oldframe_base];
+    const float *fnrm = &md2->normals[frame_base];
+    const float *onrm = &md2->normals[oldframe_base];
+
+    for (uint32_t i = 0; i + 2 < md2->num_indices; i += 3) {
+        uint32_t idx[3] = {
+            md2->indices[i + 0],
+            md2->indices[mirrored ? (i + 2) : (i + 1)],
+            md2->indices[mirrored ? (i + 1) : (i + 2)],
+        };
+        if (idx[0] >= md2->num_vertices || idx[1] >= md2->num_vertices ||
+            idx[2] >= md2->num_vertices) {
+            continue;
+        }
+        vk_entity_rt_tri_t tri;
+        memset(&tri, 0, sizeof(tri));
+        tri.skin = skin;
+        tri.entity_flags = ent->flags;
+        tri.color_u32 = COLOR_WHITE.u32;
+        tri.is_alphatest = is_alphatest;
+        tri.is_fullbright = is_fullbright;
+        tri.is_twosided = is_alphatest;
+        tri.is_viewer_body = is_viewer;
+        tri.is_no_shadow = is_no_shadow;
+
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t v = idx[k];
+            vec3_t lp, ln;
+            if (frame == oldframe) {
+                VectorCopy(&fpos[(size_t)v * 3u], lp);
+                VectorCopy(&fnrm[(size_t)v * 3u], ln);
+            } else {
+                const float *p0 = &fpos[(size_t)v * 3u];
+                const float *p1 = &opos[(size_t)v * 3u];
+                const float *n0 = &fnrm[(size_t)v * 3u];
+                const float *n1 = &onrm[(size_t)v * 3u];
+                lp[0] = p0[0] * frontlerp + p1[0] * backlerp;
+                lp[1] = p0[1] * frontlerp + p1[1] * backlerp;
+                lp[2] = p0[2] * frontlerp + p1[2] * backlerp;
+                ln[0] = n0[0] * frontlerp + n1[0] * backlerp;
+                ln[1] = n0[1] * frontlerp + n1[1] * backlerp;
+                ln[2] = n0[2] * frontlerp + n1[2] * backlerp;
+            }
+            VK_Entity_TransformPointWithTransform(&transform, lp, tri.pos[k]);
+            VK_Entity_TransformNormalWithTransform(&transform, ln, tri.normal[k]);
+            tri.uv[k][0] = md2->uv[(size_t)v * 2u + 0u];
+            tri.uv[k][1] = md2->uv[(size_t)v * 2u + 1u];
+        }
+        if (!emit(&tri, userdata)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#if USE_MD5
+static bool VK_Entity_EmitRtMD5(const entity_t *ent, const refdef_t *fd,
+                                const vk_model_t *model,
+                                vk_entity_rt_emit_tri_fn emit, void *userdata)
+{
+    if (!ent || !model || !model->md5.loaded) {
+        return true;
+    }
+    const vk_md5_t *md5 = &model->md5;
+    if (!md5->num_meshes || !md5->num_joints || !md5->num_frames ||
+        !md5->meshes || !md5->skeleton_frames) {
+        return true;
+    }
+
+    uint32_t frame = 0, oldframe = 0;
+    float backlerp = 0.0f, frontlerp = 1.0f;
+    const vk_md2_t *base_mesh = VK_Entity_PrimaryAliasMesh(model);
+    uint32_t frame_count = (base_mesh && base_mesh->num_frames) ? base_mesh->num_frames : md5->num_frames;
+    if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame, ent->oldframe,
+                                          ent->backlerp, &frame, &oldframe,
+                                          &backlerp, &frontlerp)) {
+        return true;
+    }
+
+    const vk_md5_joint_t *skeleton = VK_Entity_LerpMD5Skeleton(md5, oldframe, frame, backlerp, frontlerp);
+    if (!skeleton) {
+        return false;
+    }
+
+    vk_entity_transform_t transform;
+    VK_Entity_BuildTransform(ent, &transform);
+    qhandle_t preferred_skin = VK_Entity_SelectMD5Skin(ent, md5);
+    const bool is_fullbright = (ent->flags & RF_FULLBRIGHT) != 0;
+    const bool is_viewer = (ent->flags & RF_VIEWERMODEL) != 0;
+    const bool is_no_shadow = (ent->flags & RF_NOSHADOW) != 0;
+    const bool mirrored = (ent->flags & RF_MIRRORMODEL) != 0;
+
+    for (uint32_t m = 0; m < md5->num_meshes; ++m) {
+        if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
+            (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
+            continue;
+        }
+        const vk_md5_mesh_t *mesh = &md5->meshes[m];
+        if (!mesh->num_indices || !mesh->vertices || !mesh->indices ||
+            !mesh->tcoords || !mesh->weights || !mesh->jointnums) {
+            continue;
+        }
+        if (!VK_Entity_EnsureTempMD5Vertices(mesh->num_verts)) {
+            return false;
+        }
+        qhandle_t sub_skin = (m < ENTITY_MAX_SUBOBJ_SKINS) ? ent->subobj_skins[m] : 0;
+        qhandle_t skin = sub_skin ? sub_skin : (preferred_skin ? preferred_skin : mesh->shader_image);
+        const bool is_alphatest = skin && VK_UI_IsImageTransparent(skin);
+
+        for (uint32_t idx = 0; idx < mesh->num_verts; ++idx) {
+            vec3_t lp, ln;
+            VK_Entity_MD5Vertex(mesh, skeleton, md5->num_joints, idx, lp, ln);
+            VK_Entity_TransformPointWithTransform(&transform, lp,
+                                                  vk_entity.temp_md5_vertices[idx].pos);
+            VK_Entity_TransformNormalWithTransform(&transform, ln,
+                                                   vk_entity.temp_md5_vertices[idx].normal);
+        }
+
+        for (uint32_t ti = 0; ti + 2 < mesh->num_indices; ti += 3) {
+            uint32_t idx[3] = {
+                mesh->indices[ti + 0],
+                mesh->indices[mirrored ? (ti + 2) : (ti + 1)],
+                mesh->indices[mirrored ? (ti + 1) : (ti + 2)],
+            };
+            if (idx[0] >= mesh->num_verts || idx[1] >= mesh->num_verts ||
+                idx[2] >= mesh->num_verts) {
+                continue;
+            }
+            vk_entity_rt_tri_t tri;
+            memset(&tri, 0, sizeof(tri));
+            tri.skin = skin;
+            tri.entity_flags = ent->flags;
+            tri.color_u32 = COLOR_WHITE.u32;
+            tri.is_alphatest = is_alphatest;
+            tri.is_fullbright = is_fullbright;
+            tri.is_twosided = is_alphatest;
+            tri.is_viewer_body = is_viewer;
+            tri.is_no_shadow = is_no_shadow;
+            for (int k = 0; k < 3; ++k) {
+                VectorCopy(vk_entity.temp_md5_vertices[idx[k]].pos, tri.pos[k]);
+                VectorCopy(vk_entity.temp_md5_vertices[idx[k]].normal, tri.normal[k]);
+                tri.uv[k][0] = mesh->tcoords[idx[k]].st[0];
+                tri.uv[k][1] = mesh->tcoords[idx[k]].st[1];
+            }
+            if (!emit(&tri, userdata)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+#endif
+
+static bool VK_Entity_EmitRtBspModel(const entity_t *ent, const refdef_t *fd,
+                                     const bsp_t *bsp,
+                                     vk_entity_rt_emit_tri_fn emit, void *userdata)
+{
+    if (!ent || !bsp || !bsp->models || !bsp->faces ||
+        !bsp->vertices || !bsp->edges || !bsp->surfedges) {
+        return true;
+    }
+    int model_index = ~ent->model;
+    if (model_index < 1 || model_index >= bsp->nummodels) {
+        return true;
+    }
+    const mmodel_t *model = &bsp->models[model_index];
+    if (!model->firstface || model->numfaces <= 0) {
+        return true;
+    }
+
+    vk_entity_transform_t transform;
+    VK_Entity_BuildTransform(ent, &transform);
+    const bool is_no_shadow = (ent->flags & RF_NOSHADOW) != 0;
+    const bool is_fullbright = (ent->flags & RF_FULLBRIGHT) != 0;
+
+    for (int i = 0; i < model->numfaces; ++i) {
+        const mface_t *face = &model->firstface[i];
+        if (!face || !face->texinfo || !face->firstsurfedge || face->numsurfedges < 3 || !face->plane) {
+            continue;
+        }
+        surfflags_t surf_flags = face->texinfo->draw_flags;
+        if ((face->drawflags | surf_flags) & (SURF_NODRAW | SURF_SKY)) {
+            continue;
+        }
+        if ((surf_flags & SURF_TRANS_MASK) && !(surf_flags & SURF_WARP)) {
+            continue;
+        }
+
+        const mtexinfo_t *anim_tex = VK_Entity_ResolveBspFaceTexinfo(bsp, face, ent, fd);
+        VkDescriptorSet dummy_set = VK_NULL_HANDLE;
+        float inv_tex_w = 1.0f / 64.0f, inv_tex_h = 1.0f / 64.0f;
+        bool tex_transparent = false, has_glow = false;
+        if (!VK_Entity_GetBspTexinfoTexture(bsp, anim_tex, &dummy_set,
+                                            &inv_tex_w, &inv_tex_h,
+                                            &tex_transparent, &has_glow)) {
+            continue;
+        }
+        int tex_index = (int)(anim_tex - bsp->texinfo);
+        qhandle_t skin = (tex_index >= 0 && tex_index < vk_entity.bmodel_texture_count &&
+                          vk_entity.bmodel_texture_handles)
+            ? vk_entity.bmodel_texture_handles[tex_index] : 0;
+        if (!skin) {
+            continue;
+        }
+        if (surf_flags & SURF_N64_UV) {
+            inv_tex_w *= 0.5f;
+            inv_tex_h *= 0.5f;
+        }
+        const bool is_alphatest = (surf_flags & SURF_ALPHATEST) != 0 ||
+            ((bsp->is_dk_bsp || bsp->is_sin_rbsp || bsp->is_anox_bsp) && tex_transparent);
+
+        vec3_t face_normal;
+        VectorCopy(face->plane->normal, face_normal);
+        if (face->drawflags & DSURF_PLANEBACK) {
+            VectorInverse(face_normal);
+        }
+        vec3_t world_normal;
+        VK_Entity_TransformNormalWithTransform(&transform, face_normal, world_normal);
+
+        const msurfedge_t *surfedges = face->firstsurfedge;
+        if (surfedges[0].edge >= (uint32_t)bsp->numedges) {
+            continue;
+        }
+        uint32_t i0 = VK_Entity_SurfEdgeVertexIndex(bsp, &surfedges[0]);
+        if (i0 >= (uint32_t)bsp->numvertices) {
+            continue;
+        }
+        const mvertex_t *v0 = &bsp->vertices[i0];
+        vec2_t lm0 = { 0.0f, 0.0f };
+        bool has_lm = face->lightmap != NULL && VK_World_GetFaceLightmapUV(face, v0->point, lm0);
+
+        for (int j = 1; j < face->numsurfedges - 1; ++j) {
+            if (surfedges[j].edge >= (uint32_t)bsp->numedges ||
+                surfedges[j + 1].edge >= (uint32_t)bsp->numedges) {
+                continue;
+            }
+            uint32_t i1 = VK_Entity_SurfEdgeVertexIndex(bsp, &surfedges[j]);
+            uint32_t i2 = VK_Entity_SurfEdgeVertexIndex(bsp, &surfedges[j + 1]);
+            if (i1 >= (uint32_t)bsp->numvertices || i2 >= (uint32_t)bsp->numvertices) {
+                continue;
+            }
+            const mvertex_t *verts[3] = { v0, &bsp->vertices[i1], &bsp->vertices[i2] };
+            vk_entity_rt_tri_t tri;
+            memset(&tri, 0, sizeof(tri));
+            tri.skin = skin;
+            tri.surf_flags = surf_flags;
+            tri.entity_flags = ent->flags;
+            tri.color_u32 = COLOR_WHITE.u32;
+            tri.has_lightmap = has_lm;
+            tri.is_alphatest = is_alphatest;
+            tri.is_fullbright = is_fullbright;
+            tri.is_twosided = is_alphatest;
+            tri.is_no_shadow = is_no_shadow;
+
+            for (int k = 0; k < 3; ++k) {
+                VK_Entity_TransformPointWithTransform(&transform, verts[k]->point, tri.pos[k]);
+                VectorCopy(world_normal, tri.normal[k]);
+                const double s = (double)verts[k]->point[0] * anim_tex->axis[0][0] +
+                                 (double)verts[k]->point[1] * anim_tex->axis[0][1] +
+                                 (double)verts[k]->point[2] * anim_tex->axis[0][2] +
+                                 anim_tex->offset[0];
+                const double t = (double)verts[k]->point[0] * anim_tex->axis[1][0] +
+                                 (double)verts[k]->point[1] * anim_tex->axis[1][1] +
+                                 (double)verts[k]->point[2] * anim_tex->axis[1][2] +
+                                 anim_tex->offset[1];
+                tri.uv[k][0] = (float)(s * inv_tex_w);
+                tri.uv[k][1] = (float)(t * inv_tex_h);
+                if (has_lm) {
+                    VK_World_GetFaceLightmapUV(face, verts[k]->point, tri.lm_uv[k]);
+                }
+            }
+            if (!emit(&tri, userdata)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool VK_Entity_EmitRtGeometry(const refdef_t *fd, const bsp_t *world_bsp,
+                              vk_entity_rt_emit_tri_fn emit, void *userdata)
+{
+    if (!vk_entity.initialized || !fd || !fd->entities || fd->num_entities <= 0 || !emit) {
+        return true;
+    }
+
+    for (int i = 0; i < fd->num_entities; ++i) {
+        const entity_t *ent = &fd->entities[i];
+        if (!ent->model) {
+            continue;
+        }
+        /* Skip beams, viewmodel (composited cleanly with depth-hack raster),
+         * powerup shells, and translucent FX entities. */
+        if (ent->flags & (RF_BEAM | RF_WEAPONMODEL | RF_DEPTHHACK | RF_SHELL_MASK |
+                          RF_TRANSLUCENT | RF_TRANS_ADDITIVE | RF_FLARE)) {
+            continue;
+        }
+        if (VK_Entity_Alpha(ent) < 0.95f) {
+            continue;
+        }
+
+        if (ent->model & BIT(31)) {
+            if (!VK_Entity_EmitRtBspModel(ent, fd, world_bsp, emit, userdata)) {
+                return false;
+            }
+            continue;
+        }
+        if (ent->model <= 0 || ent->model > vk_entity.num_models) {
+            continue;
+        }
+        const vk_model_t *model = &vk_entity.models[ent->model - 1];
+        if (!model->type || model->type == VK_MODEL_SPRITE) {
+            continue;
+        }
+        if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
+#if USE_MD5
+            if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
+                if (!VK_Entity_EmitRtMD5(ent, fd, model, emit, userdata)) {
+                    return false;
+                }
+                continue;
+            }
+#endif
+            if (model->type == VK_MODEL_MD2) {
+                if (model->md2_deferred) {
+                    VK_Entity_EnsureMD2Loaded((vk_model_t *)model);
+                }
+                if (!VK_Entity_EmitRtAliasMesh(ent, fd, &model->md2, -1, emit, userdata)) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if (model->type == VK_MODEL_MD3) {
+            for (uint32_t m = 0; m < model->md3.num_meshes; ++m) {
+                if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
+                    (m < 16u && (ent->hidden_mesh_mask & (1u << m)))) {
+                    continue;
+                }
+                if (model->md3.meshes[m].num_indices < 3 || !model->md3.meshes[m].num_vertices) {
+                    continue;
+                }
+                if (!VK_Entity_EmitRtAliasMesh(ent, fd, &model->md3.meshes[m], (int)m,
+                                               emit, userdata)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool VK_Entity_GetGpuBmodelShadowBuffer(const bsp_t *bsp,
                                         VkBuffer *out_buffer,
                                         uint32_t *out_stride)

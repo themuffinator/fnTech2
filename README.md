@@ -147,7 +147,10 @@ reads them without modifying them.
   turn-steady + cached far Sun CSM, blue-noise Vogel-disk PCF & perforated
   cutout shadow dithering, bilinear `textureGather` PCSS, `r_shadow_report`) +
   classic planar `gl_shadows`, gateable `r_lighting_mode` (`classic` / `hybrid` /
-  `realtime`) with automatic BSP light/emissive/Sun-sky/indirect-GI extraction
+  `realtime` plus Vulkan `rt_hybrid` hybrid raytracing and `rt_full` full path
+  tracing with dual hardware `VK_KHR_ray_query` + compute-shader binned-SAH BVH
+  backends, SVGF denoising, raytraced liquids, and zero-VRAM rollback) with
+  automatic BSP light/emissive/Sun-sky/indirect-GI extraction
   & opt-in dynamic multi-bounce GI (`r_realtime_gi 3`), projected spotlight
   cookies / 360° octahedral gobos / IESNA LM-63 photometric atlas & depth-occluded
   HDR coronas, indoor sky-exposure roof masking, & opt-in SSAO/GTAO +

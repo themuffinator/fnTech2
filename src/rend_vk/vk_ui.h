@@ -148,5 +148,24 @@ void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index);
 
 /* PERF-13: progressive mip streaming & unified asset residency hooks */
 void VK_UI_TickMipStreaming(uint64_t frame_num);
+
+/* Vulkan Ray Tracing material & image inspection helpers */
+typedef struct {
+    VkImageView albedo_view;
+    VkSampler   albedo_sampler;
+    VkImageView normal_view;
+    VkImageView orm_view;
+    VkImageView glow_view;
+    VkFormat    format;
+    uint32_t    pbr_flags;
+    bool        transparent;
+    bool        has_glowmap;
+    const char *name;
+} vk_ui_rt_image_info_t;
+
+bool VK_UI_GetRtImageInfo(qhandle_t pic, vk_ui_rt_image_info_t *out);
+VkImageView VK_UI_GetWhiteImageView(void);
+VkSampler VK_UI_GetMaterialRepeatSampler(void);
+VkSampler VK_UI_GetLinearClampSampler(void);
 void VK_UI_TouchImageForStreaming(qhandle_t handle, float distance);
 void VK_UI_UpdateAssetResidency(uint32_t evictions);

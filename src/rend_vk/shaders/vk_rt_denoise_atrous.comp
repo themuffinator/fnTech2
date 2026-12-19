@@ -1,0 +1,121 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_ubo.glsl"
+
+layout(push_constant) uniform AtrousPush {
+    int step_size;
+    int iter_index;
+    int pad0;
+    int pad1;
+} push_data;
+
+layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D in_direct;
+layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D in_indirect;
+layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D in_specular;
+layout(set = 2, binding = 3, rgba16f) uniform readonly  image2D in_nrm_depth;
+layout(set = 2, binding = 4, rgba16f) uniform readonly  image2D in_moments;
+layout(set = 2, binding = 5, rgba16f) uniform writeonly image2D out_direct;
+layout(set = 2, binding = 6, rgba16f) uniform writeonly image2D out_indirect;
+layout(set = 2, binding = 7, rgba16f) uniform writeonly image2D out_specular;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dims = ivec2(u_frame.resolution.xy);
+    if (px.x >= dims.x || px.y >= dims.y) {
+        return;
+    }
+
+    vec4 c_dir  = imageLoad(in_direct,    px);
+    vec4 c_ind  = imageLoad(in_indirect,  px);
+    vec4 c_spec = imageLoad(in_specular,  px);
+    vec4 c_nd   = imageLoad(in_nrm_depth, px);
+
+    if (c_nd.w <= 0.0 || (u_frame.flags.x & RT_FLAG_DENOISE) == 0u) {
+        imageStore(out_direct,   px, c_dir);
+        imageStore(out_indirect, px, c_ind);
+        imageStore(out_specular, px, c_spec);
+        return;
+    }
+
+    // As still-camera accumulation converges to a clean unbiased image, smoothly
+    // tighten the spatial filter so fine details sharpen to reference quality.
+    float still_fade = 1.0 / (1.0 + float(u_frame.resolution.w) * 0.025);
+    if (still_fade < 0.08) {
+        imageStore(out_direct,   px, c_dir);
+        imageStore(out_indirect, px, c_ind);
+        imageStore(out_specular, px, c_spec);
+        return;
+    }
+
+    vec3 c_n = normalize(c_nd.xyz);
+    float c_z = c_nd.w;
+    vec4 c_mom = imageLoad(in_moments, px);
+    float var_d = max(c_mom.y - c_mom.x * c_mom.x, 0.0);
+    // Boost variance slightly for freshly disoccluded pixels (low history length)
+    if (c_mom.w < 4.0) {
+        var_d = max(var_d, 0.25);
+    }
+
+    float c_luma_d = rt_luma(c_dir.rgb);
+    float c_luma_i = rt_luma(c_ind.rgb);
+    float c_luma_s = rt_luma(c_spec.rgb);
+    float phi_l_d = max(sqrt(var_d) * 3.5 * still_fade, 0.04);
+    float phi_l_i = max((sqrt(var_d) * 4.5 + 0.12) * still_fade, 0.08);
+    float phi_l_s = max((sqrt(var_d) * 2.5 + 0.06) * still_fade, 0.05);
+
+    int step_sz = max(push_data.step_size, 1);
+    float depth_sigma = max(c_z * 0.025, 1.5) * float(step_sz);
+
+    const float k_w[3] = float[3](1.0, 2.0 / 3.0, 1.0 / 6.0);
+
+    vec4 sum_dir  = c_dir;
+    vec4 sum_ind  = c_ind;
+    vec4 sum_spec = c_spec;
+    float w_dir  = 1.0;
+    float w_ind  = 1.0;
+    float w_spec = 1.0;
+
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            ivec2 q = px + ivec2(dx, dy) * step_sz;
+            if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) {
+                continue;
+            }
+            vec4 q_nd = imageLoad(in_nrm_depth, q);
+            if (q_nd.w <= 0.0) {
+                continue;
+            }
+            float kw = k_w[abs(dx)] * k_w[abs(dy)];
+            float wn = pow(max(0.0, dot(c_n, normalize(q_nd.xyz))), 64.0);
+            float wz = exp(-abs(c_z - q_nd.w) / depth_sigma);
+            float wg = kw * wn * wz * still_fade;
+            if (wg < 1e-5) {
+                continue;
+            }
+
+            vec4 q_dir  = imageLoad(in_direct,   q);
+            vec4 q_ind  = imageLoad(in_indirect, q);
+            vec4 q_spec = imageLoad(in_specular, q);
+
+            float wd = wg * exp(-abs(c_luma_d - rt_luma(q_dir.rgb)) / phi_l_d);
+            float wi = wg * exp(-abs(c_luma_i - rt_luma(q_ind.rgb)) / phi_l_i);
+            // Tighter specular edge-stopping preserves mirror reflection sharpness
+            float ws = wg * pow(max(0.0, dot(c_n, normalize(q_nd.xyz))), 32.0) *
+                       exp(-abs(c_luma_s - rt_luma(q_spec.rgb)) / phi_l_s);
+
+            sum_dir  += q_dir  * wd; w_dir  += wd;
+            sum_ind  += q_ind  * wi; w_ind  += wi;
+            sum_spec += q_spec * ws; w_spec += ws;
+        }
+    }
+
+    imageStore(out_direct,   px, vec4(rt_sanitize(sum_dir.rgb  / w_dir),  sum_dir.a  / w_dir));
+    imageStore(out_indirect, px, vec4(rt_sanitize(sum_ind.rgb  / w_ind),  sum_ind.a  / w_ind));
+    imageStore(out_specular, px, vec4(rt_sanitize(sum_spec.rgb / w_spec), c_spec.a));
+}

@@ -1550,5 +1550,64 @@ def test_own_player_shadowmaps_include_carried_weapon_and_linked_models():
     assert "ent->flags & RF_MIRRORMODEL" in frontend
 
 
+def test_vulkan_raytracing_hybrid_and_full_contracts():
+    """Vulkan Hybrid RT (rt_hybrid) & Full Path Tracing (rt_full) contracts."""
+    ml_h = (REPO_ROOT / "inc" / "renderer" / "map_lights.h").read_text(encoding="utf-8")
+    ml_c = (REPO_ROOT / "src" / "renderer" / "map_lights.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    vk_rt_h = (REPO_ROOT / "src" / "rend_vk" / "vk_rt.h").read_text(encoding="utf-8")
+    vk_rt_c = (REPO_ROOT / "src" / "rend_vk" / "vk_rt.c").read_text(encoding="utf-8")
+    vk_rt_bvh_h = (REPO_ROOT / "src" / "rend_vk" / "vk_rt_bvh.h").read_text(encoding="utf-8")
+    vk_rt_bvh_c = (REPO_ROOT / "src" / "rend_vk" / "vk_rt_bvh.c").read_text(encoding="utf-8")
+    vk_rt_spv = (REPO_ROOT / "src" / "rend_vk" / "vk_rt_spv.h").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
+
+    # 1. Unified lighting modes + OpenGL clean fallback to realtime
+    for sym in ("R_LIGHTING_RT_HYBRID", "R_LIGHTING_RT_FULL", "R_LightingMode_IsRaytraced"):
+        assert sym in ml_h
+    assert '"rt_hybrid"' in ml_c and '"rt_full"' in ml_c
+    assert "R_LightingMode_IsRaytraced(" in gl_main
+    assert "R_LIGHTING_REALTIME" in gl_main
+
+    # 2. Vulkan 1.2 + dual HW ray_query and Compute SAH BVH backends
+    assert "VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME" in vk_main
+    assert "VK_KHR_RAY_QUERY_EXTENSION_NAME" in vk_main
+    assert "VK_RT_BACKEND_HARDWARE" in vk_rt_h and "VK_RT_BACKEND_COMPUTE" in vk_rt_h
+    assert "VK_RT_BvhBuild" in vk_rt_bvh_h and "VK_RT_BvhBuild" in vk_rt_bvh_c
+    assert "vk_rt_destroy_all_gpu" in vk_rt_c
+    for sym in (
+        "vk_rt_hybrid_hw_comp_spv",
+        "vk_rt_hybrid_sw_comp_spv",
+        "vk_rt_pathtrace_hw_comp_spv",
+        "vk_rt_pathtrace_sw_comp_spv",
+        "vk_rt_denoise_temporal_comp_spv",
+        "vk_rt_denoise_atrous_comp_spv",
+        "vk_rt_composite_comp_spv",
+    ):
+        assert sym in vk_rt_spv
+
+    # 3. Pipeline integration, SSAO/SSR suppression, telemetry, and UI menus
+    assert "VK_RT_PrepareFrame" in vk_main and "VK_RT_RecordFrame" in vk_main
+    assert '"r_rt_report"' in vk_main
+    assert "VK_RT_IsActive()" in vk_post
+    assert '"raytracing":{' in vk_debug.replace('\\"', '"')
+    for cvar in (
+        "r_rt_backend",
+        "r_rt_bounces",
+        "r_rt_reflections",
+        "r_rt_gi",
+        "r_rt_denoise",
+        "r_rt_accumulate",
+        "r_rt_liquids",
+    ):
+        assert cvar in q2pro_menu
+        assert f'"{cvar}"' in rml_cpp
+
+
+
 
 

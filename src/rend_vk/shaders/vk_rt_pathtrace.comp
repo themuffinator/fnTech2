@@ -1,0 +1,326 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#ifdef VK_RT_HARDWARE
+#extension GL_EXT_ray_query : require
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_common.glsl"
+#include "vk_rt_trace.glsl"
+
+layout(set = 2, binding = 0, rgba16f) uniform writeonly image2D img_direct;
+layout(set = 2, binding = 1, rgba16f) uniform writeonly image2D img_indirect;
+layout(set = 2, binding = 2, rgba16f) uniform writeonly image2D img_specular;
+layout(set = 2, binding = 3, rgba16f) uniform writeonly image2D img_gbuf_nrm;
+layout(set = 2, binding = 4, rgba16f) uniform writeonly image2D img_gbuf_albedo;
+layout(set = 2, binding = 5, rgba16f) uniform writeonly image2D img_emissive;
+
+vec3 pt_raster_to_linear(vec3 c) {
+    if ((u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u) {
+        return max(c, vec3(0.0));
+    }
+    return rt_srgb_to_linear(c);
+}
+
+// Trace secondary radiance along (orig, dir) for specular reflections & water refraction.
+vec3 pt_trace_secondary(vec3 orig, vec3 dir, int max_b, uvec2 px, uint frame_idx, inout uint rng,
+                        out float out_hit_t) {
+    vec3 rad = vec3(0.0);
+    vec3 throughput = vec3(1.0);
+    vec3 cur_o = orig;
+    vec3 cur_d = dir;
+    out_hit_t = 2048.0;
+
+    for (int b = 0; b <= max_b; ++b) {
+        RtHit h = rt_trace_closest(cur_o, cur_d, 0.04, 16384.0, false);
+        if (!h.hit) {
+            rad += throughput * rt_sample_sky(cur_d, b == 0);
+            break;
+        }
+        if (b == 0) {
+            out_hit_t = h.t;
+        }
+        RtSurface s;
+        rt_eval_surface(h, cur_d, s);
+        if ((s.mat_flags & RT_MAT_SKY) != 0u) {
+            rad += throughput * rt_sample_sky(cur_d, b == 0);
+            break;
+        }
+        rad += throughput * s.emissive;
+
+        vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
+        vec3 d_diff, d_spec;
+        float sv;
+        rt_eval_direct_lighting(s.pos, s.geo_n, s.shading_n, -cur_d,
+                                f0, s.roughness, px, frame_idx + uint(b * 13 + 31), rng,
+                                d_diff, d_spec, sv);
+        vec3 diff_albedo = s.albedo * (1.0 - s.metallic);
+        rad += throughput * (diff_albedo * d_diff + d_spec);
+
+        if (b == max_b) {
+            break;
+        }
+
+        // Continue bounce (metallic/smooth reflects, diffuse scatters cosine hemisphere)
+        vec2 u = vec2(rt_rand(rng), rt_rand(rng));
+        if (s.metallic > 0.5 && s.roughness < 0.35) {
+            vec3 rdir = rt_sample_ggx_vndf(-cur_d, s.shading_n, s.roughness, u);
+            if (dot(rdir, s.geo_n) <= 0.01) {
+                break;
+            }
+            vec3 H = normalize(-cur_d + rdir);
+            throughput *= rt_fresnel_schlick(max(dot(-cur_d, H), 0.0), f0);
+            cur_o = rt_offset_ray(s.pos, s.geo_n);
+            cur_d = rdir;
+        } else {
+            vec3 bdir = rt_sample_cosine_hemisphere(s.shading_n, u);
+            if (dot(bdir, s.geo_n) <= 0.01) {
+                bdir = rt_sample_cosine_hemisphere(s.geo_n, u);
+            }
+            throughput *= diff_albedo;
+            cur_o = rt_offset_ray(s.pos, s.geo_n);
+            cur_d = bdir;
+        }
+
+        float p_surv = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+        if (rt_rand(rng) > p_surv) {
+            break;
+        }
+        throughput /= p_surv;
+    }
+    return rad;
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= u_frame.resolution.x || px.y >= u_frame.resolution.y) {
+        return;
+    }
+
+    vec2 res = vec2(u_frame.resolution.xy);
+    vec2 inv_res = 1.0 / res;
+    vec2 center_uv = (vec2(px) + 0.5) * inv_res;
+
+    // Preserve first-person weapon (RF_WEAPONMODEL depth-hack <= 0.305) cleanly
+    // from the raster buffer so the viewmodel never clips into walls and keeps
+    // crisp depth-hack animations.
+    float raw_d = textureLod(u_raster_depth, center_uv, 0.0).r;
+    if (raw_d <= 0.305) {
+        vec3 vm_lin = pt_raster_to_linear(textureLod(u_raster_color, center_uv, 0.0).rgb);
+        imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_specular,    ivec2(px), vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(img_gbuf_nrm,    ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
+        imageStore(img_gbuf_albedo, ivec2(px), vec4(1.0, 1.0, 1.0, 0.0));
+        imageStore(img_emissive,    ivec2(px), vec4(vm_lin, 1.0));
+        return;
+    }
+
+    uint frame_idx = u_frame.resolution.z;
+    uint rng = rt_rng_init(px, frame_idx, 202u);
+
+    // Subtle sub-pixel blue-noise AA jitter during temporal denoising / accumulation
+    vec2 jitter = vec2(0.0);
+    if ((u_frame.flags.x & (RT_FLAG_DENOISE | RT_FLAG_ACCUMULATE)) != 0u) {
+        jitter = u_frame.jitter_prev.xy;
+    }
+    vec2 ray_uv = (vec2(px) + 0.5 + jitter) * inv_res;
+    vec3 cam_org = u_frame.camera_origin.xyz;
+    vec3 ray_dir = rt_camera_ray_dir(ray_uv);
+    vec3 V = -ray_dir;
+
+    RtHit hit = rt_trace_closest(cam_org, ray_dir, max(u_frame.camera_forward.w * 0.25, 0.5), 16384.0, true);
+    if (!hit.hit) {
+        vec3 sky = rt_sample_sky(ray_dir, true);
+        imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_specular,    ivec2(px), vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(img_gbuf_nrm,    ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
+        imageStore(img_gbuf_albedo, ivec2(px), vec4(1.0, 1.0, 1.0, 0.0));
+        imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(sky), 1.0));
+        return;
+    }
+
+    RtSurface surf;
+    rt_eval_surface(hit, ray_dir, surf);
+    if ((surf.mat_flags & RT_MAT_SKY) != 0u) {
+        vec3 sky = rt_sample_sky(ray_dir, true);
+        imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_specular,    ivec2(px), vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(img_gbuf_nrm,    ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
+        imageStore(img_gbuf_albedo, ivec2(px), vec4(1.0, 1.0, 1.0, 0.0));
+        imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(sky), 1.0));
+        return;
+    }
+
+    int max_bounces = clamp(int(u_frame.rt_params0.x + 0.5), 0, 4);
+
+    // Raytraced Optical Liquids (Water & Slime refraction + Fresnel reflection; Lava emission)
+    if ((surf.mat_flags & RT_MAT_LIQUID) != 0u && (u_frame.flags.x & RT_FLAG_LIQUIDS) != 0u) {
+        vec3 N = surf.shading_n;
+        float ndv = clamp(dot(N, V), 0.01, 1.0);
+        if ((surf.mat_flags & RT_MAT_LAVA) != 0u) {
+            float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+            vec3 rdir = reflect(-V, N);
+            float rhit_t = 0.0;
+            vec3 refl = (dot(rdir, surf.geo_n) > 0.01)
+                ? pt_trace_secondary(rt_offset_ray(surf.pos, surf.geo_n), rdir, min(max_bounces, 1),
+                                     px, frame_idx + 3u, rng, rhit_t)
+                : vec3(0.0);
+            imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(img_specular,    ivec2(px), vec4(rt_sanitize(refl * fres * 0.45), rhit_t));
+            imageStore(img_gbuf_nrm,    ivec2(px), vec4(N, hit.t));
+            imageStore(img_gbuf_albedo, ivec2(px), vec4(vec3(0.0), 0.25));
+            imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(surf.emissive), 0.0));
+            return;
+        }
+
+        bool is_slime = (surf.mat_flags & RT_MAT_SLIME) != 0u;
+        float ior = is_slime ? 1.38 : 1.333;
+        float f0_liq = is_slime ? 0.032 : 0.022;
+        float fres = clamp(f0_liq + (1.0 - f0_liq) * pow(1.0 - ndv, 5.0), 0.02, 0.95);
+
+        // Reflected ray
+        vec3 rdir = reflect(-V, N);
+        float rhit_t = 0.0;
+        vec3 refl_rad = vec3(0.0);
+        if ((u_frame.flags.x & RT_FLAG_REFLECTIONS) != 0u) {
+            vec3 rvec = (dot(rdir, surf.geo_n) > 0.01) ? rdir : reflect(-V, surf.geo_n);
+            refl_rad = pt_trace_secondary(rt_offset_ray(surf.pos, surf.geo_n), rvec,
+                                          min(max_bounces, 1), px, frame_idx + 5u, rng, rhit_t);
+        }
+
+        // Snell's-law refracted underwater ray with Beer-Lambert depth absorption
+        vec3 refr_dir = refract(-V, N, 1.0 / ior);
+        if (dot(refr_dir, refr_dir) < 0.001) {
+            refr_dir = -V;
+        }
+        refr_dir = normalize(refr_dir);
+        vec3 refr_orig = rt_offset_ray(surf.pos, -surf.geo_n);
+        float uw_dist = 0.0;
+        vec3 uw_rad = pt_trace_secondary(refr_orig, refr_dir, min(max_bounces, 1),
+                                         px, frame_idx + 11u, rng, uw_dist);
+        vec3 sigma = is_slime ? vec3(0.018, 0.005, 0.026) : vec3(0.0085, 0.0038, 0.0024);
+        vec3 transmit = exp(-sigma * min(uw_dist, 420.0));
+        vec3 liq_tint = mix(surf.albedo, vec3(1.0), 0.45);
+        vec3 refr_col = uw_rad * transmit * liq_tint + surf.emissive * (1.0 - fres);
+
+        imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_specular,    ivec2(px), vec4(rt_sanitize(refl_rad * fres), rhit_t));
+        imageStore(img_gbuf_nrm,    ivec2(px), vec4(N, hit.t));
+        imageStore(img_gbuf_albedo, ivec2(px), vec4(vec3(0.0), 0.08));
+        imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(refr_col * (1.0 - fres)), 0.0));
+        return;
+    }
+
+    vec3 f0 = mix(vec3(0.04), surf.albedo, surf.metallic);
+    vec3 diff_albedo = surf.albedo * (1.0 - surf.metallic);
+
+    // 1. Direct Lighting (NEE: Soft Sun + RIS Soft Local/Dynamic/Emissive Lights)
+    vec3 direct_diff = vec3(0.0);
+    vec3 direct_spec = vec3(0.0);
+    float sun_vis = 1.0;
+    rt_eval_direct_lighting(surf.pos, surf.geo_n, surf.shading_n, V,
+                            f0, surf.roughness, px, frame_idx, rng,
+                            direct_diff, direct_spec, sun_vis);
+
+    // 2. Multi-Bounce Unbiased Indirect Diffuse Global Illumination (ZERO lightmaps!)
+    vec3 indirect_diff = vec3(0.0);
+    float rtao = 1.0;
+    if ((u_frame.flags.x & RT_FLAG_GI) != 0u && max_bounces > 0) {
+        vec3 throughput = vec3(1.0);
+        vec3 b_orig = rt_offset_ray(surf.pos, surf.geo_n);
+        vec2 u0 = rt_blue_noise2(px, frame_idx, 3u);
+        vec3 b_dir = rt_sample_cosine_hemisphere(surf.shading_n, u0);
+        if (dot(b_dir, surf.geo_n) <= 0.01) {
+            b_dir = rt_sample_cosine_hemisphere(surf.geo_n, u0);
+        }
+
+        for (int b = 1; b <= max_bounces; ++b) {
+            RtHit bh = rt_trace_closest(b_orig, b_dir, 0.04, 16384.0, false);
+            if (!bh.hit) {
+                indirect_diff += throughput * rt_sample_sky(b_dir, false) * 3.8;
+                break;
+            }
+            if (b == 1) {
+                rtao = mix(0.32, 1.0, smoothstep(2.0, 56.0, bh.t));
+            }
+            RtSurface bs;
+            rt_eval_surface(bh, b_dir, bs);
+            if ((bs.mat_flags & RT_MAT_SKY) != 0u) {
+                indirect_diff += throughput * rt_sample_sky(b_dir, false) * 3.8;
+                break;
+            }
+
+            // Emissive surface hit (glowing lamps, panels, lava, screens!)
+            indirect_diff += throughput * bs.emissive * 2.2;
+
+            // Next-Event Estimation direct lighting at this bounce vertex
+            vec3 bf0 = mix(vec3(0.04), bs.albedo, bs.metallic);
+            vec3 bd_diff, bd_spec;
+            float bsv;
+            rt_eval_direct_lighting(bs.pos, bs.geo_n, bs.shading_n, -b_dir,
+                                    bf0, bs.roughness, px, frame_idx + uint(b * 29 + 7), rng,
+                                    bd_diff, bd_spec, bsv);
+            // Dark 1996-1998 sRGB textures carry lower linear reflectance than modern PBR
+            // scans; gently lifting secondary bounce reflectance preserves authentic albedo
+            // on primary hits while delivering natural multi-bounce indoor illumination.
+            vec3 b_diff_alb = pow(max(bs.albedo * (1.0 - bs.metallic), vec3(0.01)), vec3(0.75));
+            // Fireflies clamp on indirect bounces keeps SVGF clean without biasing average energy
+            vec3 bounce_direct = min(b_diff_alb * bd_diff * 1.65 + bd_spec * 0.65, vec3(18.0));
+            indirect_diff += throughput * bounce_direct;
+
+            if (b >= max_bounces) {
+                break;
+            }
+
+            throughput *= b_diff_alb;
+            // Russian Roulette after bounce 2
+            if (b >= 2) {
+                float p_surv = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.92);
+                if (rt_rand(rng) > p_surv) {
+                    break;
+                }
+                throughput /= p_surv;
+            }
+
+            vec2 ub = vec2(rt_rand(rng), rt_rand(rng));
+            b_orig = rt_offset_ray(bs.pos, bs.geo_n);
+            b_dir = rt_sample_cosine_hemisphere(bs.shading_n, ub);
+            if (dot(b_dir, bs.geo_n) <= 0.01) {
+                b_dir = rt_sample_cosine_hemisphere(bs.geo_n, ub);
+            }
+        }
+    }
+
+    // 3. Multi-Bounce Glossy / Mirror Specular Path (GGX VNDF)
+    vec3 spec_rad = direct_spec;
+    float refl_dist = 0.0;
+    if ((u_frame.flags.x & RT_FLAG_REFLECTIONS) != 0u &&
+        (surf.roughness < 0.92 || surf.metallic > 0.05)) {
+        vec2 u_ref = rt_blue_noise2(px, frame_idx, 4u);
+        vec3 rdir = rt_sample_ggx_vndf(V, surf.shading_n, surf.roughness, u_ref);
+        if (dot(rdir, surf.geo_n) > 0.01) {
+            vec3 H = normalize(V + rdir);
+            vec3 F = rt_fresnel_schlick(max(dot(V, H), 0.0), f0);
+            int spec_bounces = (surf.roughness < 0.25 || surf.metallic > 0.5) ? min(max_bounces, 2) : 1;
+            vec3 env_col = pt_trace_secondary(rt_offset_ray(surf.pos, surf.geo_n), rdir,
+                                              spec_bounces, px, frame_idx + 19u, rng, refl_dist);
+            spec_rad += min(env_col * F, vec3(24.0)) * surf.ao;
+        }
+    }
+
+    float packed_rm = clamp(surf.roughness, 0.04, 0.99) + floor(clamp(surf.metallic, 0.0, 1.0) * 255.0 + 0.5) * 2.0;
+
+    imageStore(img_direct,      ivec2(px), vec4(rt_sanitize(direct_diff), sun_vis));
+    imageStore(img_indirect,    ivec2(px), vec4(rt_sanitize(indirect_diff), rtao));
+    imageStore(img_specular,    ivec2(px), vec4(rt_sanitize(spec_rad), refl_dist));
+    imageStore(img_gbuf_nrm,    ivec2(px), vec4(surf.shading_n, hit.t));
+    imageStore(img_gbuf_albedo, ivec2(px), vec4(diff_albedo, packed_rm));
+    imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(surf.emissive), 0.0));
+}

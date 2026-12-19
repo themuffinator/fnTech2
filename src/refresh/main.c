@@ -3642,7 +3642,18 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
     const float sun_angle_deg = Q_clipf(shadow_policy.sun_angle_deg, 0.05f, 10.0f);
 
-    gls.u_block.r11_lighting[0] = world_view ? (float)ml_info.mode : 0.0f;
+    r_lighting_mode_t gl_eff_mode = ml_info.mode;
+    if (R_LightingMode_IsRaytraced(gl_eff_mode)) {
+      static bool gl_rt_warned = false;
+      if (!gl_rt_warned) {
+        gl_rt_warned = true;
+        Com_WPrintf("OpenGL: r_lighting_mode '%s' requires the Vulkan renderer (r_renderer vulkan); falling back to realtime lighting.\n",
+                    R_LightingMode_Name(gl_eff_mode));
+      }
+      gl_eff_mode = R_LIGHTING_REALTIME;
+    }
+
+    gls.u_block.r11_lighting[0] = world_view ? (float)gl_eff_mode : 0.0f;
     gls.u_block.r11_lighting[1] = world_view ? (float)ml_info.gi_mode : 0.0f;
     gls.u_block.r11_lighting[2] = ml_info.gi_strength;
     gls.u_block.r11_lighting[3] = ml_info.direct_scale;

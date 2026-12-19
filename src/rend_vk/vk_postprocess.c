@@ -20,6 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_debug.h"
 #include "vk_entity.h"
 #include "vk_postprocess_spv.h"
+#include "vk_rt.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_volumetrics.h"
@@ -4418,9 +4419,10 @@ void VK_PostProcess_PrepareFrame(void)
 
     const bool has_depth_view =
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    vk_postprocess.ssao_active = vk_postprocess.ssao_requested && has_depth_view;
-    vk_postprocess.contact_active = vk_postprocess.contact_requested && has_depth_view;
-    vk_postprocess.ssr_active = vk_postprocess.ssr_requested && has_depth_view;
+    const bool rt_replaces_screen_fx = VK_RT_IsActive() || VK_RT_WillBeActive();
+    vk_postprocess.ssao_active = vk_postprocess.ssao_requested && has_depth_view && !rt_replaces_screen_fx;
+    vk_postprocess.contact_active = vk_postprocess.contact_requested && has_depth_view && !rt_replaces_screen_fx;
+    vk_postprocess.ssr_active = vk_postprocess.ssr_requested && has_depth_view && !rt_replaces_screen_fx;
     vk_postprocess.taa_active = vk_postprocess.taa_requested && has_depth_view;
     vk_postprocess.motion_blur_depth_active =
         vk_postprocess.motion_blur_requested && has_depth_view;
@@ -5152,6 +5154,11 @@ bool VK_PostProcess_UsesAutoExposure(void)
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
         vk_postprocess.hdr_auto_active &&
         vk_postprocess.auto_exposure_pipeline;
+}
+
+bool VK_PostProcess_UsesHdr(void)
+{
+    return vk_postprocess.initialized && vk_postprocess.hdr_active;
 }
 
 bool VK_PostProcess_RequiresSceneCopy(void)

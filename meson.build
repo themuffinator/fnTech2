@@ -1036,6 +1036,10 @@ if vulkan_found
     'src/rend_vk/vk_mesh3d.h',
     'src/rend_vk/vk_postprocess.c',
     'src/rend_vk/vk_postprocess.h',
+    'src/rend_vk/vk_rt.c',
+    'src/rend_vk/vk_rt.h',
+    'src/rend_vk/vk_rt_bvh.c',
+    'src/rend_vk/vk_rt_bvh.h',
     'src/rend_vk/vk_shadow.c',
     'src/rend_vk/vk_shadow.h',
     'src/rend_vk/vk_ui.c',
@@ -1943,6 +1947,7 @@ if get_option('unit-tests')
     'src/renderer/taa.c',
     'src/renderer/volumetrics.c',
     'src/renderer/view_setup.c',
+    'src/rend_vk/vk_rt_bvh.c',
     'src/shared/shared.c',
   ]
   renderer_test_deps = [zlib, cc.find_library('m', required: false)]

@@ -306,10 +306,31 @@ SHADER_GROUPS = (
              ("VK_FX_BLOOM_MRT=1",)),
         ),
     ),
+    (
+        REPO_ROOT / "src" / "rend_vk" / "vk_rt_spv.h",
+        (
+            ("vk_rt_hybrid.comp", "vk_rt_hybrid_hw_comp_spv",
+             ("VK_RT_HARDWARE=1",)),
+            ("vk_rt_hybrid.comp", "vk_rt_hybrid_sw_comp_spv"),
+            ("vk_rt_pathtrace.comp", "vk_rt_pathtrace_hw_comp_spv",
+             ("VK_RT_HARDWARE=1",)),
+            ("vk_rt_pathtrace.comp", "vk_rt_pathtrace_sw_comp_spv"),
+            ("vk_rt_denoise_temporal.comp", "vk_rt_denoise_temporal_comp_spv"),
+            ("vk_rt_denoise_atrous.comp", "vk_rt_denoise_atrous_comp_spv"),
+            ("vk_rt_composite.comp", "vk_rt_composite_comp_spv"),
+        ),
+    ),
 )
 
 WORDS_PER_LINE = 8
 NATIVE_TARGET_ENV = "vulkan1.0"
+RT_TARGET_ENV = "vulkan1.2"
+
+
+def target_env_for_header(output_header: Path) -> str:
+    if output_header.name == "vk_rt_spv.h":
+        return RT_TARGET_ENV
+    return NATIVE_TARGET_ENV
 GENERATOR_SCHEMA = b"fntech2-native-vulkan-embedded-shader-v2\0vulkan1.0\0spirv-opt-ssa-v2\0provenance-opstring-v1\0"
 SPIRV_OPT_PASSES = (
     "--eliminate-dead-branches",
@@ -399,10 +420,11 @@ def find_sdk_tool(name: str, explicit_path: str | None = None) -> str:
 
 def compile_shader(compiler: str, source: Path,
                    defines: tuple[str, ...] = (),
-                   optimizer: str | None = None) -> bytes:
+                   optimizer: str | None = None,
+                   target_env: str = NATIVE_TARGET_ENV) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / (source.name + ".spv")
-        cmd = [compiler, "--target-env", NATIVE_TARGET_ENV, "-V",
+        cmd = [compiler, "--target-env", target_env, "-V",
                *(f"-D{define}" for define in defines),
                str(source), "-o", str(out)]
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -412,7 +434,7 @@ def compile_shader(compiler: str, source: Path,
             raise SystemExit(f"glslangValidator failed for {source.name}")
         if optimizer is not None:
             opt_out = Path(tmp) / (source.name + ".opt.spv")
-            opt_cmd = [optimizer, "--target-env=" + NATIVE_TARGET_ENV,
+            opt_cmd = [optimizer, "--target-env=" + target_env,
                        *SPIRV_OPT_PASSES, str(out), "-o", str(opt_out)]
             opt_res = subprocess.run(opt_cmd, capture_output=True, text=True)
             if opt_res.returncode != 0:
@@ -423,11 +445,12 @@ def compile_shader(compiler: str, source: Path,
         return out.read_bytes()
 
 
-def validate_spirv(validator: str, blob: bytes, name: str) -> None:
+def validate_spirv(validator: str, blob: bytes, name: str,
+                   target_env: str = NATIVE_TARGET_ENV) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"{name}.spv"
         path.write_bytes(blob)
-        result = subprocess.run([validator, "--target-env", NATIVE_TARGET_ENV, str(path)],
+        result = subprocess.run([validator, "--target-env", target_env, str(path)],
                                 capture_output=True, text=True)
         if result.returncode != 0:
             sys.stderr.write(result.stdout)
@@ -484,6 +507,15 @@ def update_digest_for_entry(
         medium = canonical_source_bytes("../../renderer/liquid_medium.glsl")
         digest.update(len(medium).to_bytes(8, "big"))
         digest.update(medium)
+    if str(source_name).startswith("vk_rt_"):
+        rt_ubo = canonical_source_bytes("vk_rt_ubo.glsl")
+        digest.update(len(rt_ubo).to_bytes(8, "big"))
+        digest.update(rt_ubo)
+        if source_name in ("vk_rt_hybrid.comp", "vk_rt_pathtrace.comp"):
+            for inc_name in ("vk_rt_common.glsl", "vk_rt_trace.glsl"):
+                inc_bytes = canonical_source_bytes(inc_name)
+                digest.update(len(inc_bytes).to_bytes(8, "big"))
+                digest.update(inc_bytes)
 
 
 def input_digest(shaders: tuple[tuple[object, ...], ...]) -> str:
@@ -758,6 +790,7 @@ def main() -> int:
         for output_header, shaders in SHADER_GROUPS:
             if not output_header.is_file():
                 raise SystemExit(f"missing native Vulkan embedded shader header: {output_header}")
+            env = target_env_for_header(output_header)
             header = output_header.read_text(encoding="utf-8", errors="strict")
             symbols = tuple(str(entry[1]) for entry in shaders)
             modules = embedded_modules(header, symbols)
@@ -766,7 +799,7 @@ def main() -> int:
                 blob = modules[symbol]
                 verify_provenance(blob, module_provenance(entry), symbol)
                 if validator is not None:
-                    validate_spirv(validator, blob, symbol)
+                    validate_spirv(validator, blob, symbol, target_env=env)
                 module_count += 1
             if header != render_header(shaders, modules):
                 raise SystemExit(
@@ -798,6 +831,7 @@ def main() -> int:
     rendered_headers: dict[Path, str] = {}
     module_count = 0
     for output_header, shaders in SHADER_GROUPS:
+        env = target_env_for_header(output_header)
         modules: dict[str, bytes] = {}
         for entry in shaders:
             source_name, symbol, *rest = entry
@@ -805,9 +839,9 @@ def main() -> int:
             source = SHADER_DIR / source_name
             if not source.is_file():
                 raise SystemExit(f"missing shader source: {source}")
-            blob = compile_shader(compiler, source, defines, optimizer=optimizer)
+            blob = compile_shader(compiler, source, defines, optimizer=optimizer, target_env=env)
             blob = inject_provenance(blob, module_provenance(entry))
-            validate_spirv(validator, blob, symbol)
+            validate_spirv(validator, blob, symbol, target_env=env)
             module_count += 1
             modules[str(symbol)] = blob
             print(f"{source_name}: {len(blob)} bytes -> {symbol}")

@@ -53,6 +53,7 @@ version.
 #include "renderer/taa.h"
 #include "renderer/view_setup.h"
 #include "renderer/volumetrics.h"
+#include "../src/rend_vk/vk_rt_bvh.h"
 
 #if USE_VULKAN
 #include "../src/rend_vk/qvk.h"
@@ -3877,10 +3878,27 @@ static int test_rend11_realtime_lighting_and_shadows(void)
     CHECK(R_LightingMode_Parse("1") == R_LIGHTING_HYBRID);
     CHECK(R_LightingMode_Parse("realtime") == R_LIGHTING_REALTIME);
     CHECK(R_LightingMode_Parse("2") == R_LIGHTING_REALTIME);
+    CHECK(R_LightingMode_Parse("rt_hybrid") == R_LIGHTING_RT_HYBRID);
+    CHECK(R_LightingMode_Parse("hybrid_rt") == R_LIGHTING_RT_HYBRID);
+    CHECK(R_LightingMode_Parse("rthybrid") == R_LIGHTING_RT_HYBRID);
+    CHECK(R_LightingMode_Parse("3") == R_LIGHTING_RT_HYBRID);
+    CHECK(R_LightingMode_Parse("rt_full") == R_LIGHTING_RT_FULL);
+    CHECK(R_LightingMode_Parse("full_rt") == R_LIGHTING_RT_FULL);
+    CHECK(R_LightingMode_Parse("rt") == R_LIGHTING_RT_FULL);
+    CHECK(R_LightingMode_Parse("raytraced") == R_LIGHTING_RT_FULL);
+    CHECK(R_LightingMode_Parse("pathtraced") == R_LIGHTING_RT_FULL);
+    CHECK(R_LightingMode_Parse("4") == R_LIGHTING_RT_FULL);
     CHECK(R_LightingMode_Parse("unknown_mode") == R_LIGHTING_CLASSIC);
     CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_CLASSIC), "classic") == 0);
     CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_HYBRID), "hybrid") == 0);
     CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_REALTIME), "realtime") == 0);
+    CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_RT_HYBRID), "rt_hybrid") == 0);
+    CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_RT_FULL), "rt_full") == 0);
+    CHECK(!R_LightingMode_IsRaytraced(R_LIGHTING_CLASSIC));
+    CHECK(!R_LightingMode_IsRaytraced(R_LIGHTING_HYBRID));
+    CHECK(!R_LightingMode_IsRaytraced(R_LIGHTING_REALTIME));
+    CHECK(R_LightingMode_IsRaytraced(R_LIGHTING_RT_HYBRID));
+    CHECK(R_LightingMode_IsRaytraced(R_LIGHTING_RT_FULL));
 
     /* 2. 8-step logarithmic ladder radius snapping (monotone, bounded, quantized) */
     float prev_r = 0.0f;
@@ -8125,6 +8143,194 @@ static int test_shadow_frontend_own_player_carried_weapon_and_mirror_bounds(void
     return 0;
 }
 
+static uint32_t test_rt_bvh_lcg(uint32_t *state)
+{
+    *state = (*state) * 1664525u + 1013904223u;
+    return *state;
+}
+
+static float test_rt_bvh_randf(uint32_t *state)
+{
+    return (float)(test_rt_bvh_lcg(state) >> 8) * (1.0f / 16777216.0f);
+}
+
+static bool test_rt_bvh_intersect_tri(const vk_rt_bvh_input_tri_t *tri,
+                                      const float orig[3], const float dir[3],
+                                      float t_min, float t_max,
+                                      float *out_t)
+{
+    float e1[3] = { tri->p1[0] - tri->p0[0], tri->p1[1] - tri->p0[1], tri->p1[2] - tri->p0[2] };
+    float e2[3] = { tri->p2[0] - tri->p0[0], tri->p2[1] - tri->p0[1], tri->p2[2] - tri->p0[2] };
+    float pvec[3] = {
+        dir[1] * e2[2] - dir[2] * e2[1],
+        dir[2] * e2[0] - dir[0] * e2[2],
+        dir[0] * e2[1] - dir[1] * e2[0],
+    };
+    float det = e1[0] * pvec[0] + e1[1] * pvec[1] + e1[2] * pvec[2];
+    if (fabsf(det) < 1e-8f) {
+        return false;
+    }
+    float inv_det = 1.0f / det;
+    float tvec[3] = { orig[0] - tri->p0[0], orig[1] - tri->p0[1], orig[2] - tri->p0[2] };
+    float u = (tvec[0] * pvec[0] + tvec[1] * pvec[1] + tvec[2] * pvec[2]) * inv_det;
+    if (u < 0.0f || u > 1.0f) {
+        return false;
+    }
+    float qvec[3] = {
+        tvec[1] * e1[2] - tvec[2] * e1[1],
+        tvec[2] * e1[0] - tvec[0] * e1[2],
+        tvec[0] * e1[1] - tvec[1] * e1[0],
+    };
+    float v = (dir[0] * qvec[0] + dir[1] * qvec[1] + dir[2] * qvec[2]) * inv_det;
+    if (v < 0.0f || u + v > 1.0f) {
+        return false;
+    }
+    float t = (e2[0] * qvec[0] + e2[1] * qvec[1] + e2[2] * qvec[2]) * inv_det;
+    if (t < t_min || t > t_max) {
+        return false;
+    }
+    *out_t = t;
+    return true;
+}
+
+static uint32_t test_rt_bvh_max_depth(const vk_rt_bvh_t *bvh, uint32_t idx, uint32_t depth)
+{
+    if (!bvh || idx >= bvh->num_nodes) {
+        return depth;
+    }
+    const vk_rt_bvh_node_t *n = &bvh->nodes[idx];
+    if (n->tri_count > 0u) {
+        return depth;
+    }
+    uint32_t dl = test_rt_bvh_max_depth(bvh, n->first_child_or_tri, depth + 1u);
+    uint32_t dr = test_rt_bvh_max_depth(bvh, n->first_child_or_tri + 1u, depth + 1u);
+    return dl > dr ? dl : dr;
+}
+
+static int test_vk_rt_sah_bvh_build_and_trace(void)
+{
+    vk_rt_bvh_t bvh;
+    VK_RT_BvhInit(&bvh);
+
+    /* 1. Null BVH returns false; empty inputs safely yield empty BVH and zero hits */
+    CHECK(!VK_RT_BvhBuild(NULL, NULL, 0u));
+    CHECK(VK_RT_BvhBuild(&bvh, NULL, 0u));
+    CHECK(bvh.num_nodes == 0u && bvh.num_tris == 0u);
+    {
+        float o[3] = { 0.0f, 0.0f, 0.0f };
+        float d[3] = { 1.0f, 0.0f, 0.0f };
+        vk_rt_bvh_hit_t hit;
+        CHECK(!VK_RT_BvhTraceRay(&bvh, o, d, 0.01f, 1000.0f, false, &hit));
+    }
+
+    /* 2. Degenerate and NaN triangles are filtered cleanly */
+    vk_rt_bvh_input_tri_t bad_tris[3] = {
+        { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, 10u, 0u, 0u },
+        { { NAN, 0.0f, 0.0f },  { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, 11u, 0u, 0u },
+        { { 5.0f, -2.0f, -2.0f }, { 5.0f, 2.0f, -2.0f }, { 5.0f, 0.0f, 2.0f }, 42u, 7u, 1u },
+    };
+    CHECK(VK_RT_BvhBuild(&bvh, bad_tris, 3u));
+    CHECK(bvh.num_tris == 1u);
+    CHECK(bvh.num_nodes >= 1u);
+    {
+        float o[3] = { 0.0f, 0.0f, 0.0f };
+        float d[3] = { 1.0f, 0.0f, 0.0f };
+        vk_rt_bvh_hit_t hit;
+        CHECK(VK_RT_BvhTraceRay(&bvh, o, d, 0.01f, 100.0f, false, &hit));
+        CHECK(hit.tri_index == 42u);
+        CHECK(hit.mat_id == 7u);
+        CHECK_NEAR(hit.t, 5.0f, 1e-4);
+        CHECK(hit.u >= 0.0f && hit.v >= 0.0f && (hit.u + hit.v) <= 1.0001f);
+        /* Respect t_max and t_min bounds */
+        CHECK(!VK_RT_BvhTraceRay(&bvh, o, d, 0.01f, 4.5f, false, &hit));
+        CHECK(!VK_RT_BvhTraceRay(&bvh, o, d, 5.5f, 100.0f, false, &hit));
+    }
+
+    /* 3. 2000-triangle randomized stress test: exact BVH vs brute-force agreement */
+    const uint32_t kNumTris = 2000u;
+    vk_rt_bvh_input_tri_t *tris =
+        (vk_rt_bvh_input_tri_t *)malloc(kNumTris * sizeof(*tris));
+    CHECK(tris != NULL);
+    uint32_t rng = 0x51A7C0DEu;
+    for (uint32_t i = 0; i < kNumTris; ++i) {
+        float cx = (test_rt_bvh_randf(&rng) - 0.5f) * 512.0f;
+        float cy = (test_rt_bvh_randf(&rng) - 0.5f) * 512.0f;
+        float cz = (test_rt_bvh_randf(&rng) - 0.5f) * 256.0f;
+        float s  = 6.0f + test_rt_bvh_randf(&rng) * 28.0f;
+        tris[i].p0[0] = cx;
+        tris[i].p0[1] = cy;
+        tris[i].p0[2] = cz;
+        tris[i].p1[0] = cx + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].p1[1] = cy + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].p1[2] = cz + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].p2[0] = cx + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].p2[1] = cy + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].p2[2] = cz + (test_rt_bvh_randf(&rng) - 0.5f) * s;
+        tris[i].tri_index = i;
+        tris[i].mat_id = i & 15u;
+        tris[i].flags = 0u;
+    }
+
+    CHECK(VK_RT_BvhBuild(&bvh, tris, kNumTris));
+    CHECK(bvh.num_nodes > 1u && bvh.num_tris > 1900u);
+    /* Tree depth must stay safely under the 48-entry GPU compute stack */
+    uint32_t max_depth = test_rt_bvh_max_depth(&bvh, 0u, 1u);
+    CHECK(max_depth <= 44u);
+
+    uint32_t hit_count = 0u;
+    for (uint32_t r = 0; r < 256u; ++r) {
+        float orig[3] = {
+            (test_rt_bvh_randf(&rng) - 0.5f) * 600.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 600.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 300.0f,
+        };
+        float target[3] = {
+            (test_rt_bvh_randf(&rng) - 0.5f) * 320.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 320.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 180.0f,
+        };
+        float dir[3] = {
+            target[0] - orig[0],
+            target[1] - orig[1],
+            target[2] - orig[2],
+        };
+        float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (len < 1e-3f) {
+            continue;
+        }
+        dir[0] /= len; dir[1] /= len; dir[2] /= len;
+
+        bool ref_hit = false;
+        float ref_t = 2000.0f;
+        for (uint32_t i = 0; i < kNumTris; ++i) {
+            float t = 0.0f;
+            if (test_rt_bvh_intersect_tri(&tris[i], orig, dir, 0.05f, ref_t, &t)) {
+                ref_hit = true;
+                ref_t = t;
+            }
+        }
+
+        vk_rt_bvh_hit_t bvh_hit;
+        bool got_hit = VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, 2000.0f, false, &bvh_hit);
+        CHECK(got_hit == ref_hit);
+        if (ref_hit) {
+            hit_count++;
+            CHECK_NEAR(bvh_hit.t, ref_t, 1e-3);
+            vk_rt_bvh_hit_t any_hit_res;
+            CHECK(VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, ref_t + 0.5f, true, &any_hit_res));
+        } else {
+            vk_rt_bvh_hit_t any_hit_res;
+            CHECK(!VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, 2000.0f, true, &any_hit_res));
+        }
+    }
+    CHECK(hit_count >= 40u);
+
+    free(tris);
+    VK_RT_BvhFree(&bvh);
+    CHECK(bvh.nodes == NULL && bvh.tris == NULL && bvh.num_nodes == 0u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8232,6 +8438,8 @@ int main(void)
     if (test_rend_perf_polish_regressions())
         return 1;
     if (test_camera_motion_blur())
+        return 1;
+    if (test_vk_rt_sah_bvh_build_and_trace())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

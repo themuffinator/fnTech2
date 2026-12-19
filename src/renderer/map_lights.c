@@ -135,6 +135,15 @@ r_lighting_mode_t R_LightingMode_Parse(const char *str)
     if (!str || !*str) {
         return R_LIGHTING_CLASSIC;
     }
+    if (!Q_stricmp(str, "rt_full") || !Q_stricmp(str, "full_rt") ||
+        !Q_stricmp(str, "rt") || !Q_stricmp(str, "raytraced") ||
+        !Q_stricmp(str, "pathtraced") || !Q_stricmp(str, "4")) {
+        return R_LIGHTING_RT_FULL;
+    }
+    if (!Q_stricmp(str, "rt_hybrid") || !Q_stricmp(str, "hybrid_rt") ||
+        !Q_stricmp(str, "rthybrid") || !Q_stricmp(str, "3")) {
+        return R_LIGHTING_RT_HYBRID;
+    }
     if (!Q_stricmp(str, "realtime") || !Q_stricmp(str, "2") ||
         !Q_stricmp(str, "modern")) {
         return R_LIGHTING_REALTIME;
@@ -148,10 +157,12 @@ r_lighting_mode_t R_LightingMode_Parse(const char *str)
 const char *R_LightingMode_Name(r_lighting_mode_t mode)
 {
     switch (mode) {
-    case R_LIGHTING_HYBRID:   return "hybrid";
-    case R_LIGHTING_REALTIME: return "realtime";
+    case R_LIGHTING_HYBRID:    return "hybrid";
+    case R_LIGHTING_REALTIME:  return "realtime";
+    case R_LIGHTING_RT_HYBRID: return "rt_hybrid";
+    case R_LIGHTING_RT_FULL:   return "rt_full";
     case R_LIGHTING_CLASSIC:
-    default:                  return "classic";
+    default:                   return "classic";
     }
 }
 
@@ -3115,7 +3126,10 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
 
     ml_scored_light_t scored[R_MAP_LIGHTS_MAX_EXTRACTED];
     uint32_t scored_count = 0;
-    const float max_dist = (mode == R_LIGHTING_REALTIME) ? 2400.0f : 1400.0f;
+    const bool full_light_mode = (mode == R_LIGHTING_REALTIME ||
+                                  mode == R_LIGHTING_RT_HYBRID ||
+                                  mode == R_LIGHTING_RT_FULL);
+    const float max_dist = full_light_mode ? 2400.0f : 1400.0f;
     const float max_dist2 = max_dist * max_dist;
 
     for (uint32_t i = 0; i < g_ml.light_count; ++i) {
@@ -3201,7 +3215,7 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
         const bool hero_hybrid_shadow =
             (mode == R_LIGHTING_HYBRID) && ml->cast_shadow &&
             ml->radius >= 180.0f && ml->intensity >= 0.50f;
-        dl->shadow = (ml->cast_shadow && (mode == R_LIGHTING_REALTIME ||
+        dl->shadow = (ml->cast_shadow && (full_light_mode ||
                       ml->source == R_MAPLIGHT_SIDECAR || hero_hybrid_shadow))
             ? DL_SHADOW_LIGHT : DL_SHADOW_NONE;
         if (ml->is_spot) {

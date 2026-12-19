@@ -1,0 +1,106 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_ubo.glsl"
+
+layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D filt_direct;
+layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D filt_indirect;
+layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D filt_specular;
+layout(set = 2, binding = 3, rgba16f) uniform readonly  image2D gbuf_nrm_depth;
+layout(set = 2, binding = 4, rgba16f) uniform readonly  image2D gbuf_albedo;
+layout(set = 2, binding = 5, rgba16f) uniform readonly  image2D gbuf_emissive;
+layout(set = 2, binding = 6, rgba16f) uniform writeonly image2D out_final;
+
+vec3 encode_output(vec3 lin_hdr, bool is_passthrough) {
+    lin_hdr = rt_sanitize(lin_hdr);
+    if (!is_passthrough) {
+        lin_hdr *= max(u_frame.rt_params1.x, 0.1);
+    }
+    bool linear_scene = (u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u;
+    bool post_hdr     = (u_frame.flags.x & RT_FLAG_POST_HDR) != 0u;
+
+    if (linear_scene) {
+        if (post_hdr || is_passthrough) {
+            return lin_hdr;
+        }
+        // Linear scene target without vk_hdr tonemapper: apply gentle shoulder
+        // in linear light so bright lights & sun don't harshly clip at 1.0.
+        return lin_hdr / (vec3(1.0) + lin_hdr * 0.45);
+    }
+
+    // Display-referred sRGB scene target
+    if (is_passthrough) {
+        return rt_linear_to_srgb(clamp(lin_hdr, 0.0, 1.0));
+    }
+    if (post_hdr) {
+        // Postprocess will linearize & tonemap
+        return rt_linear_to_srgb(min(lin_hdr, vec3(8.0)));
+    }
+    // Built-in filmic tonemap + exact IEC sRGB OETF
+    vec3 mapped = rt_tonemap_aces_filmic(lin_hdr);
+    return rt_linear_to_srgb(mapped);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dims = ivec2(u_frame.resolution.xy);
+    if (px.x >= dims.x || px.y >= dims.y) {
+        return;
+    }
+
+    vec4 dir_v  = imageLoad(filt_direct,    px);
+    vec4 ind_v  = imageLoad(filt_indirect,  px);
+    vec4 spec_v = imageLoad(filt_specular,  px);
+    vec4 nd_v   = imageLoad(gbuf_nrm_depth, px);
+    vec4 alb_v  = imageLoad(gbuf_albedo,    px);
+    vec4 em_v   = imageLoad(gbuf_emissive,  px);
+
+    uint dbg = u_frame.flags.z;
+
+    // Sky or viewmodel passthrough pixels (gbuf_nrm_depth.w <= 0)
+    if (nd_v.w <= 0.0) {
+        vec3 col = em_v.rgb;
+        if (dbg == 4u) col = vec3(0.0, 0.0, 0.5);
+        else if (dbg == 6u) col = vec3(1.0);
+        bool is_vm_pass = (em_v.a > 0.5) && (dbg == 0u);
+        imageStore(out_final, px, vec4(encode_output(col, is_vm_pass), 1.0));
+        return;
+    }
+
+    vec3 diff_albedo = max(alb_v.rgb, vec3(0.0));
+    float gi_scale = (u_frame.flags.y == 1u)
+        ? 1.0 // Hybrid already scaled GI & baked anchor in trace shader
+        : max(u_frame.rt_params0.y, 0.0);
+
+    vec3 radiance = diff_albedo * (dir_v.rgb + ind_v.rgb * gi_scale) + spec_v.rgb + em_v.rgb;
+
+    // Apply GL_EXP2 global distance fog consistently with vk_world_shadow.frag
+    if ((u_frame.flags.x & RT_FLAG_FOG_ACTIVE) != 0u && u_frame.fog_color_density.w > 1e-6) {
+        float fd = u_frame.fog_color_density.w * nd_v.w;
+        float f = exp(-(fd * fd));
+        radiance = mix(u_frame.fog_color_density.rgb, radiance, clamp(f, 0.0, 1.0));
+    }
+
+    // Diagnostic views (r_rt_debug 1..6)
+    if (dbg == 1u) {
+        radiance = dir_v.rgb;
+    } else if (dbg == 2u) {
+        radiance = ind_v.rgb * gi_scale;
+    } else if (dbg == 3u) {
+        radiance = spec_v.rgb;
+    } else if (dbg == 4u) {
+        vec3 nvis = normalize(nd_v.xyz) * 0.5 + 0.5;
+        imageStore(out_final, px, vec4(nvis, 1.0));
+        return;
+    } else if (dbg == 5u) {
+        radiance = diff_albedo;
+    } else if (dbg == 6u) {
+        float ao_vis = clamp(ind_v.a, 0.0, 1.0);
+        imageStore(out_final, px, vec4(vec3(ao_vis), 1.0));
+        return;
+    }
+
+    imageStore(out_final, px, vec4(encode_output(radiance, false), 1.0));
+}

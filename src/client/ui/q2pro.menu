@@ -173,7 +173,8 @@ end
 
 begin effects_lighting
     title "Lighting & Shadows"
-    strings "lighting mode" r_lighting_mode classic hybrid realtime
+    strings "lighting mode" r_lighting_mode classic hybrid realtime rt_hybrid rt_full
+    action "Vulkan ray tracing..." pushmenu effects_raytracing
     values "dynamic lighting" gl_dynamic "no" "yes" "only switchable"
     toggle "auto map sun" r_sun_auto
     values "indirect GI" r_realtime_gi "off" "static" "dynamic" "multi-bounce"
@@ -188,6 +189,22 @@ begin effects_lighting
     toggle "light cookies / gobos" r_light_cookies
     toggle "IES light profiles" r_light_ies
     toggle "surface light proxies" r_surfaceLightProxies
+end
+
+begin effects_raytracing
+    title "Vulkan Ray Tracing"
+    strings "lighting mode" r_lighting_mode classic hybrid realtime rt_hybrid rt_full
+    values "tracing backend" r_rt_backend "auto" "hardware" "compute"
+    range "path bounces" r_rt_bounces 0 4 1
+    toggle "raytraced reflections" r_rt_reflections
+    toggle "raytraced GI" r_rt_gi
+    range "RT GI strength" r_rt_gi_strength 0.0 2.0 0.1
+    toggle "raytraced liquids" r_rt_liquids
+    toggle "SVGF denoiser" r_rt_denoise
+    range "denoise iterations" r_rt_denoise_iterations 0 6 1
+    toggle "still accumulation" r_rt_accumulate
+    range "sun angular radius" r_rt_sun_radius 0.0 5.0 0.25
+    range "emissive light scale" r_rt_emissive_scale 0.0 4.0 0.25
 end
 
 begin effects_volumetrics

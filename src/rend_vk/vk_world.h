@@ -46,6 +46,9 @@ bool VK_World_HasBloomEmission(void);
 bool VK_World_HasTransparentBatches(void);
 void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
                           VkDescriptorSet scene_descriptor_set);
+void VK_World_RecordAlphaEx(VkCommandBuffer cmd, const VkExtent2D *extent,
+                            VkDescriptorSet scene_descriptor_set,
+                            bool skip_liquids);
 bool VK_World_UsesRefraction(void);
 bool VK_World_HasDeferredCausticVolumes(void);
 void VK_World_RecordDeferredCaustics(VkCommandBuffer cmd, const VkExtent2D *extent,
@@ -85,3 +88,11 @@ bool VK_World_GetFaceShadowGeometry(int face_index,
                                     uint32_t *out_first_vertex,
                                     uint32_t *out_num_verts);
 const bsp_t *VK_World_GetBsp(void);
+VkImageView VK_World_GetLightmapImageView(void);
+bool VK_World_IsLightmapHdr(void);
+bool VK_World_GetRtSkyInfo(const refdef_t *fd, qhandle_t out_faces[6], float out_axis[3][4]);
+bool VK_World_GetRtFaceInfo(int face_index,
+                            qhandle_t *out_tex_handle,
+                            vec2_t out_inv_size,
+                            uint32_t *out_vertex_flags,
+                            uint8_t *out_liquid_kind);

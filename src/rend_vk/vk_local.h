@@ -198,6 +198,7 @@ typedef struct vk_context_s {
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     uint32_t vendor_id;
     VkPhysicalDeviceType device_type;
+    uint32_t instance_api_version;
     uint32_t api_version;
     uint32_t local_vram_mib;
     uint32_t vram_budget_mib;
@@ -213,6 +214,13 @@ typedef struct vk_context_s {
     bool descriptor_indexing_supported;
     bool descriptor_indexing_update_after_bind_supported;
     uint32_t max_bindless_sampled_images;
+    bool buffer_device_address_supported;
+    bool rt_acceleration_structure_supported;
+    bool rt_ray_query_supported;
+    bool rt_compute_supported;
+    uint32_t rt_min_scratch_alignment;
+    uint64_t rt_max_primitive_count;
+    uint64_t rt_max_instance_count;
     bool draw_indirect_count_supported;
     bool dynamic_rendering_supported;
     bool memory_budget_supported;
@@ -232,6 +240,14 @@ typedef struct vk_context_s {
 #if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
     PFN_vkAcquireFullScreenExclusiveModeEXT acquire_full_screen_exclusive;
     PFN_vkReleaseFullScreenExclusiveModeEXT release_full_screen_exclusive;
+#endif
+#if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
+    PFN_vkGetBufferDeviceAddressKHR get_buffer_device_address;
+    PFN_vkCreateAccelerationStructureKHR create_acceleration_structure;
+    PFN_vkDestroyAccelerationStructureKHR destroy_acceleration_structure;
+    PFN_vkGetAccelerationStructureBuildSizesKHR get_as_build_sizes;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR get_as_device_address;
+    PFN_vkCmdBuildAccelerationStructuresKHR cmd_build_acceleration_structures;
 #endif
     PFN_vkCmdDrawIndexedIndirectCountKHR cmd_draw_indexed_indirect_count;
     PFN_vkCmdBeginRenderingKHR cmd_begin_rendering;
@@ -317,6 +333,7 @@ typedef struct vk_context_s {
     // LDR resolution scaling can bypass the sampled fullscreen compositor
     // only when the presentation surface supports a filtered native blit.
     bool scaled_scene_blit_supported;
+    bool swapchain_transfer_dst_supported;
     // A full-resolution sampled copy of the presentation image is needed by
     // native refraction and by the final CRT pass. Keep this capability
     // separate from the fast scaled-scene blit so CRT can allocate its

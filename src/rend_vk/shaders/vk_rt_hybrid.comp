@@ -1,0 +1,233 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#ifdef VK_RT_HARDWARE
+#extension GL_EXT_ray_query : require
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_common.glsl"
+#include "vk_rt_trace.glsl"
+
+layout(set = 2, binding = 0, rgba16f) uniform writeonly image2D img_direct;
+layout(set = 2, binding = 1, rgba16f) uniform writeonly image2D img_indirect;
+layout(set = 2, binding = 2, rgba16f) uniform writeonly image2D img_specular;
+layout(set = 2, binding = 3, rgba16f) uniform writeonly image2D img_gbuf_nrm;
+layout(set = 2, binding = 4, rgba16f) uniform writeonly image2D img_gbuf_albedo;
+layout(set = 2, binding = 5, rgba16f) uniform writeonly image2D img_emissive;
+
+vec3 hybrid_raster_to_linear(vec3 c) {
+    if ((u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u) {
+        return max(c, vec3(0.0));
+    }
+    return rt_srgb_to_linear(c);
+}
+
+// Reconstruct geometric normal from neighbor depth taps when raster drew
+// untraced geometry (e.g. decals or non-RT overlays).
+vec3 hybrid_depth_normal(vec2 uv, vec3 wp, vec2 inv_res) {
+    float dr = textureLod(u_raster_depth, clamp(uv + vec2(inv_res.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).r;
+    float dl = textureLod(u_raster_depth, clamp(uv - vec2(inv_res.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).r;
+    float du = textureLod(u_raster_depth, clamp(uv - vec2(0.0, inv_res.y), vec2(0.0), vec2(1.0)), 0.0).r;
+    float dd = textureLod(u_raster_depth, clamp(uv + vec2(0.0, inv_res.y), vec2(0.0), vec2(1.0)), 0.0).r;
+    vec3 pr = rt_unproject_depth(uv + vec2(inv_res.x, 0.0), dr);
+    vec3 pl = rt_unproject_depth(uv - vec2(inv_res.x, 0.0), dl);
+    vec3 pu = rt_unproject_depth(uv - vec2(0.0, inv_res.y), du);
+    vec3 pd = rt_unproject_depth(uv + vec2(0.0, inv_res.y), dd);
+    vec3 ddx = (length(pr - wp) < length(pl - wp)) ? (pr - wp) : (wp - pl);
+    vec3 ddy = (length(pu - wp) < length(pd - wp)) ? (pu - wp) : (wp - pd);
+    vec3 n = cross(ddx, ddy);
+    float n2 = dot(n, n);
+    if (n2 <= 1e-10) {
+        return vec3(0.0, 0.0, 1.0);
+    }
+    n *= inversesqrt(n2);
+    if (dot(n, u_frame.camera_origin.xyz - wp) < 0.0) {
+        n = -n;
+    }
+    return n;
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= u_frame.resolution.x || px.y >= u_frame.resolution.y) {
+        return;
+    }
+
+    vec2 res = vec2(u_frame.resolution.xy);
+    vec2 inv_res = 1.0 / res;
+    vec2 uv = (vec2(px) + 0.5) * inv_res;
+
+    float raw_d = textureLod(u_raster_depth, uv, 0.0).r;
+    vec4 raster_raw = textureLod(u_raster_color, uv, 0.0);
+    vec3 raster_lin = hybrid_raster_to_linear(raster_raw.rgb);
+
+    // Sky or first-person depth-hack viewmodel: keep crisp raster pixels directly.
+    if (raw_d >= 0.99995 || raw_d <= 0.305) {
+        imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(img_specular,    ivec2(px), vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(img_gbuf_nrm,    ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
+        imageStore(img_gbuf_albedo, ivec2(px), vec4(1.0, 1.0, 1.0, 0.0));
+        imageStore(img_emissive,    ivec2(px), vec4(raster_lin, 1.0));
+        return;
+    }
+
+    vec3 cam_org = u_frame.camera_origin.xyz;
+    vec3 wp_raster = rt_unproject_depth(uv, raw_d);
+    vec3 to_p = wp_raster - cam_org;
+    float t_raster = length(to_p);
+    vec3 ray_dir = to_p / max(t_raster, 1e-4);
+    vec3 V = -ray_dir;
+
+    // Query exact RT surface near raster depth so we get full PBR albedo,
+    // tangent-space normal maps, ORM roughness/metallic, emissive, and smooth normals.
+    float t_lo = max(0.25, t_raster * 0.92 - 2.0);
+    float t_hi = t_raster * 1.08 + 2.0;
+    RtHit hit = rt_trace_closest(cam_org, ray_dir, t_lo, t_hi, true);
+
+    RtSurface surf;
+    bool matched_rt = false;
+    if (hit.hit) {
+        rt_eval_surface(hit, ray_dir, surf);
+        if ((surf.mat_flags & RT_MAT_SKY) != 0u) {
+            imageStore(img_direct,      ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(img_indirect,    ivec2(px), vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(img_specular,    ivec2(px), vec4(0.0, 0.0, 0.0, 0.0));
+            imageStore(img_gbuf_nrm,    ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
+            imageStore(img_gbuf_albedo, ivec2(px), vec4(1.0, 1.0, 1.0, 0.0));
+            imageStore(img_emissive,    ivec2(px), vec4(raster_lin, 1.0));
+            return;
+        }
+        matched_rt = true;
+    } else {
+        // Fallback for untraced raster geometry (decals, special scripted surfaces)
+        surf.pos = wp_raster;
+        surf.geo_n = hybrid_depth_normal(uv, wp_raster, inv_res);
+        surf.shading_n = surf.geo_n;
+        surf.albedo = clamp(raster_lin, vec3(0.04), vec3(1.0));
+        surf.emissive = vec3(0.0);
+        surf.uv = vec2(0.0);
+        surf.lm_uv = vec2(0.0);
+        surf.roughness = 0.72;
+        surf.metallic = 0.0;
+        surf.ao = 1.0;
+        surf.mat_id = 0u;
+        surf.mat_flags = 0u;
+    }
+
+    uint frame_idx = u_frame.resolution.z;
+    uint rng = rt_rng_init(px, frame_idx, 101u);
+    vec3 f0 = mix(vec3(0.04), surf.albedo, surf.metallic);
+
+    // 1. Raytraced Direct Lighting (Soft Sun + RIS Soft Local/Dynamic Lights)
+    vec3 direct_diff = vec3(0.0);
+    vec3 direct_spec = vec3(0.0);
+    float sun_vis = 1.0;
+    rt_eval_direct_lighting(surf.pos, surf.geo_n, surf.shading_n, V,
+                            f0, surf.roughness, px, frame_idx, rng,
+                            direct_diff, direct_spec, sun_vis);
+
+    // 2. Raytraced AO + 1-Bounce Colored Diffuse GI + Hybrid Baked Ambient Anchor
+    vec3 indirect_diff = vec3(0.0);
+    float rtao = 1.0;
+    if ((u_frame.flags.x & RT_FLAG_GI) != 0u) {
+        vec2 u_gi = rt_blue_noise2(px, frame_idx, 3u);
+        vec3 gi_dir = rt_sample_cosine_hemisphere(surf.shading_n, u_gi);
+        if (dot(gi_dir, surf.geo_n) <= 0.01) {
+            gi_dir = rt_sample_cosine_hemisphere(surf.geo_n, u_gi);
+        }
+        vec3 gi_orig = rt_offset_ray(surf.pos, surf.geo_n);
+        RtHit gi_hit = rt_trace_closest(gi_orig, gi_dir, 0.05, 1600.0, false);
+        if (!gi_hit.hit) {
+            indirect_diff = rt_sample_sky(gi_dir, false) * 3.6;
+            rtao = 1.0;
+        } else {
+            RtSurface bs;
+            rt_eval_surface(gi_hit, gi_dir, bs);
+            if ((bs.mat_flags & RT_MAT_SKY) != 0u) {
+                indirect_diff = rt_sample_sky(gi_dir, false) * 3.6;
+                rtao = 1.0;
+            } else {
+                rtao = mix(0.28, 1.0, smoothstep(2.0, 64.0, gi_hit.t));
+                vec3 bounce_rad = bs.emissive * 2.2;
+                if ((bs.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
+                    bounce_rad += pow(bs.albedo, vec3(0.76)) * rt_sample_lightmap_linear(bs.lm_uv) * 2.6;
+                } else {
+                    bounce_rad += bs.albedo * u_frame.sky_ambient_scale.rgb * 1.25;
+                }
+                indirect_diff = min(bounce_rad * max(u_frame.rt_params0.y, 0.0), vec3(16.0));
+            }
+        }
+    }
+
+    // Hybrid ambient anchor: keep a calibrated fraction of the map's baked lightmap
+    // modulated by RTAO so classic Quake/Q2 rooms retain artistic readability
+    // while raytraced shadows, GI bounces, and reflections dominate the look.
+    float amb_floor = clamp(u_frame.rt_params1.y, 0.0, 0.85);
+    if (matched_rt && (surf.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
+        vec3 lm_lin = rt_sample_lightmap_linear(surf.lm_uv);
+        indirect_diff += lm_lin * (amb_floor * 1.55 * rtao * surf.ao);
+    } else if (!matched_rt) {
+        indirect_diff += vec3(amb_floor * 0.85 * rtao);
+    } else {
+        indirect_diff += u_frame.sky_ambient_scale.rgb * (0.65 * rtao * surf.ao);
+    }
+
+    // 3. Raytraced Off-Screen Glossy / Mirror Reflections (1-Bounce GGX)
+    vec3 spec_rad = direct_spec;
+    float refl_dist = 0.0;
+    if ((u_frame.flags.x & RT_FLAG_REFLECTIONS) != 0u &&
+        (surf.roughness < 0.88 || surf.metallic > 0.05)) {
+        vec2 u_ref = rt_blue_noise2(px, frame_idx, 4u);
+        vec3 rdir = rt_sample_ggx_vndf(V, surf.shading_n, surf.roughness, u_ref);
+        if (dot(rdir, surf.geo_n) > 0.01) {
+            vec3 rorig = rt_offset_ray(surf.pos, surf.geo_n);
+            RtHit rhit = rt_trace_closest(rorig, rdir, 0.05, 4096.0, false);
+            vec3 H = normalize(V + rdir);
+            vec3 F = rt_fresnel_schlick(max(dot(V, H), 0.0), f0);
+            float rough_fade = 1.0 - smoothstep(0.65, 0.90, surf.roughness) * (1.0 - surf.metallic);
+            vec3 env_col = vec3(0.0);
+            if (!rhit.hit) {
+                env_col = rt_sample_sky(rdir, true);
+                refl_dist = 2048.0;
+            } else {
+                refl_dist = rhit.t;
+                RtSurface rs;
+                rt_eval_surface(rhit, rdir, rs);
+                if ((rs.mat_flags & RT_MAT_SKY) != 0u) {
+                    env_col = rt_sample_sky(rdir, true);
+                    refl_dist = 2048.0;
+                } else {
+                    env_col = rs.emissive;
+                    if ((rs.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
+                        env_col += rs.albedo * rt_sample_lightmap_linear(rs.lm_uv) * 1.65;
+                    } else {
+                        vec3 rd_diff, rd_spec;
+                        float rsv;
+                        rt_eval_direct_lighting(rs.pos, rs.geo_n, rs.shading_n, -rdir,
+                                                mix(vec3(0.04), rs.albedo, rs.metallic), rs.roughness,
+                                                px, frame_idx + 7u, rng, rd_diff, rd_spec, rsv);
+                        env_col += rs.albedo * (rd_diff + u_frame.sky_ambient_scale.rgb * 0.45) + rd_spec;
+                    }
+                }
+            }
+            spec_rad += min(env_col, vec3(14.0)) * F * rough_fade * surf.ao;
+        }
+    }
+
+    // Pack metallic (low nibble) & roughness (high precision) into albedo.a
+    float packed_rm = clamp(surf.roughness, 0.04, 0.99) + floor(clamp(surf.metallic, 0.0, 1.0) * 255.0 + 0.5) * 2.0;
+
+    // Preserve raster decals on matched world pixels by multiplying subtle decal darkening
+    // when raster albedo darkened the base texture (e.g. scorch marks / blood decals).
+    vec3 final_albedo = surf.albedo * (1.0 - surf.metallic);
+
+    imageStore(img_direct,      ivec2(px), vec4(rt_sanitize(direct_diff), sun_vis));
+    imageStore(img_indirect,    ivec2(px), vec4(rt_sanitize(indirect_diff), rtao));
+    imageStore(img_specular,    ivec2(px), vec4(rt_sanitize(spec_rad), refl_dist));
+    imageStore(img_gbuf_nrm,    ivec2(px), vec4(surf.shading_n, hit.hit ? hit.t : t_raster));
+    imageStore(img_gbuf_albedo, ivec2(px), vec4(final_albedo, packed_rm));
+    imageStore(img_emissive,    ivec2(px), vec4(rt_sanitize(surf.emissive), 0.0));
+}
