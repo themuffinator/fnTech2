@@ -152,7 +152,11 @@ static void dummy_command(void)
 {
     sv_client = mvd.dummy;
     sv_player = sv_client->edict;
-    ge->ClientCommand(sv_player);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientCommand(sv_player);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = NULL;
     sv_player = NULL;
 }
@@ -301,7 +305,11 @@ static void dummy_spawn(void)
 
     sv_client = mvd.dummy;
     sv_player = sv_client->edict;
-    ge->ClientBegin(sv_player);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientBegin(sv_player);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = NULL;
     sv_player = NULL;
 
@@ -398,7 +406,11 @@ static int dummy_create(void)
     // get the game a chance to reject this connection or modify the userinfo
     sv_client = newcl;
     sv_player = newcl->edict;
-    allow = ge->ClientConnect(newcl->edict, userinfo, "", false);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        allow = ge->ClientConnect(newcl->edict, userinfo, "", false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = NULL;
     sv_player = NULL;
     if (!allow) {
@@ -433,7 +445,11 @@ static void dummy_run(void)
     cmd.msec = BASE_FRAMETIME;
     sv_client = mvd.dummy;
     sv_player = sv_client->edict;
-    ge->ClientThink(sv_player, &cmd);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientThink(sv_player, &cmd);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = NULL;
     sv_player = NULL;
 

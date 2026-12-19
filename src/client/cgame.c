@@ -91,6 +91,7 @@ static const char *CG_get_configstring(int index)
 
 static void CG_Com_Error(const char *message)
 {
+    GameDll_RestoreBasedirCwdAll();
     Com_Error(ERR_DROP, "%s", message);
 }
 
@@ -212,8 +213,10 @@ static void CG_Draw_GetPicSize (int *w, int *h, const char *name)
 
 static void CG_SCR_DrawChar(int x, int y, int scale, int num, bool shadow)
 {
+    int draw_scale = max(scale, 1);
     int draw_flags = shadow ? UI_DROPSHADOW : 0;
-    R_DrawChar(x, y, draw_flags, num, apply_scr_alpha(COLOR_WHITE), scr.font_pic);
+    R_DrawStretchChar(x, y, CONCHAR_WIDTH * draw_scale, CONCHAR_HEIGHT * draw_scale,
+                      draw_flags, num, apply_scr_alpha(COLOR_WHITE), scr.font_pic);
 }
 
 static void CG_SCR_DrawPic (int x, int y, int w, int h, const char *name)
@@ -253,7 +256,7 @@ static int CG_MeasureKFontWidth(const char *str, size_t maxlen, int scale)
     int draw_scale = max(scale, 1);
     int x = 0;
     for (const char *r = str; *r && maxlen > 0; r++, maxlen--) {
-        const kfont_char_t *ch = SCR_KFontLookup(&scr.kfont, *r);
+        const kfont_char_t *ch = SCR_KFontLookup(&scr.kfont, (uint8_t)*r);
 
         if (ch)
             x += ch->w * draw_scale;
@@ -261,9 +264,25 @@ static int CG_MeasureKFontWidth(const char *str, size_t maxlen, int scale)
     return x;
 }
 
+static const char *CG_PrepareFontString(const char *str, char *buf, size_t buf_size)
+{
+    if (!str)
+        return "";
+
+    for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+        if (*p >= 0x80) {
+            UTF8_TranslitBuffer(buf, str, buf_size);
+            return buf;
+        }
+    }
+    return str;
+}
+
 static cg_vec2_t CG_SCR_MeasureFontString(const char *str, int scale)
 {
-    // TODO: 'str' may contain UTF-8, handle that.
+    char translit_buf[MAX_STRING_CHARS * 2];
+    str = CG_PrepareFontString(str, translit_buf, sizeof(translit_buf));
+
     int draw_scale = max(scale, 1);
     size_t maxlen = strlen(str);
     int num_lines = 1;
@@ -295,34 +314,50 @@ static cg_vec2_t CG_SCR_MeasureFontString(const char *str, int scale)
 
 static void CG_SCR_DrawFontString(const char *str, int x, int y, int scale, const rgba_t *color, bool shadow, text_align_t align)
 {
-    int draw_x = x;
-    if (align != LEFT) {
-        int text_width = CG_SCR_MeasureFontString(str, scale).x;
-        if (align == CENTER)
-            draw_x -= text_width / 2;
-        else if (align == RIGHT)
-            draw_x -= text_width;
-    }
+    char translit_buf[MAX_STRING_CHARS * 2];
+    str = CG_PrepareFontString(str, translit_buf, sizeof(translit_buf));
 
+    int draw_scale = max(scale, 1);
     int draw_flags = shadow ? UI_DROPSHADOW : 0;
+    if (align == CENTER)
+        draw_flags |= UI_CENTER;
+    else if (align == RIGHT)
+        draw_flags |= UI_RIGHT;
+
     color_t draw_color = apply_scr_alpha(*color);
 
-    // TODO: 'str' may contain UTF-8, handle that.
     if (!scr.kfont.pic) {
-        SCR_DrawStringMultiStretch(draw_x, y, scale, draw_flags, strlen(str), str, draw_color, scr.font_pic);
+        SCR_DrawStringMultiStretch(x, y, draw_scale, draw_flags, strlen(str), str, draw_color, scr.font_pic);
     } else {
-        SCR_DrawKStringMultiStretch(draw_x, y, scale, draw_flags, strlen(str), str, draw_color, &scr.kfont);
+        SCR_DrawKStringMultiStretch(x, y, draw_scale, draw_flags, strlen(str), str, draw_color, &scr.kfont);
     }
+}
+
+static bool cg_did_draw_text_input;
+
+void CG_BeginHudFrame(void)
+{
+    cg_did_draw_text_input = false;
+}
+
+bool CG_DidDrawTextInput(void)
+{
+    return cg_did_draw_text_input;
 }
 
 static bool CG_CL_GetTextInput(const char **msg, bool *is_team)
 {
-    // FIXME: Hook up with chat prompt
+    if (Con_GetChatInput(msg, is_team)) {
+        cg_did_draw_text_input = true;
+        return true;
+    }
     return false;
 }
 
 static int32_t CG_CL_GetWarnAmmoCount(int32_t weapon_id)
 {
+    if (weapon_id < 0 || weapon_id >= MAX_WHEEL_ITEMS)
+        return 0;
     return cl.wheel_data.weapons[weapon_id].quantity_warn;
 }
 
@@ -475,7 +510,9 @@ void CG_Load(const char* new_game, bool is_rerelease_server)
             Com_Error(ERR_DROP, "cgame functions not available");
         }
 
+        bool pushed_cwd = (is_rerelease_server && Com_GameIsQ2RE()) ? GameDll_PushBasedirCwd() : false;
         cgame = entry(&cgame_imports);
+        GameDll_PopBasedirCwd(pushed_cwd);
         if (!cgame) {
             cgame_initialized = false;
             Z_Freep(&current_game);
@@ -496,8 +533,11 @@ void CG_InitSession(void)
     if (cgame_initialized)
         CG_ShutdownSession();
 
-    if (cgame->Init)
+    if (cgame->Init) {
+        bool pushed_cwd = (current_rerelease_server && Com_GameIsQ2RE()) ? GameDll_PushBasedirCwd() : false;
         cgame->Init();
+        GameDll_PopBasedirCwd(pushed_cwd);
+    }
     cgame_initialized = true;
 }
 
@@ -505,8 +545,11 @@ void CG_ShutdownSession(void)
 {
     if (cgame && cgame_initialized) {
         cgame_initialized = false;
-        if (cgame->Shutdown)
+        if (cgame->Shutdown) {
+            bool pushed_cwd = (current_rerelease_server && Com_GameIsQ2RE()) ? GameDll_PushBasedirCwd() : false;
             cgame->Shutdown();
+            GameDll_PopBasedirCwd(pushed_cwd);
+        }
     }
 }
 

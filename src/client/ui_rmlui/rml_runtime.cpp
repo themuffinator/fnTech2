@@ -1912,8 +1912,12 @@ void RmlRuntime::Tick(double now_sec)
     if (!impl_->menu_open) return;
 
     // Reset commands and changes from the console take effect outside RmlUi.
-    if (impl_->cap_career && impl_->active_screen == "title")
+    if (impl_->cap_career && impl_->active_screen == "title" &&
+        (impl_->career_page == "sound" || impl_->career_page == "controls") &&
+        (impl_->last_career_refresh_sec < 0.0 || now_sec - impl_->last_career_refresh_sec >= 0.25)) {
+        impl_->last_career_refresh_sec = now_sec;
         impl_->RefreshCareerControls();
+    }
 
     if (impl_->settings_filter != impl_->prev_settings_filter) {
         impl_->prev_settings_filter = impl_->settings_filter;
@@ -2044,12 +2048,12 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     /* Declarative 1-5 stat slots: honor explicit host slots or synthesize from profile spec */
     int scount = hud.slot_count;
     int vals[FNTECH2_UI_MAX_HUD_SLOTS] = {};
-    std::string lbls[FNTECH2_UI_MAX_HUD_SLOTS];
+    const char *lbls[FNTECH2_UI_MAX_HUD_SLOTS] = {};
 
     if (scount > 0) {
         scount = std::clamp(scount, 1, FNTECH2_UI_MAX_HUD_SLOTS);
         for (int i = 0; i < scount; ++i) {
-            lbls[i] = hud.slot_labels[i];
+            lbls[i] = hud.slot_labels[i].c_str();
             vals[i] = hud.slot_values[i];
         }
     } else if (impl_->ui_spec && impl_->ui_spec->hud_slot_count > 0) {
@@ -2072,35 +2076,43 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->SetBound(impl_->hud_slot_count, scount, "hud_slot_count");
     }
 
+    static const char *const kSlotLblVars[FNTECH2_UI_MAX_HUD_SLOTS] = {
+        "hud_slot_lbl_0", "hud_slot_lbl_1", "hud_slot_lbl_2", "hud_slot_lbl_3", "hud_slot_lbl_4"
+    };
+    static const char *const kSlotValVars[FNTECH2_UI_MAX_HUD_SLOTS] = {
+        "hud_slot_val_0", "hud_slot_val_1", "hud_slot_val_2", "hud_slot_val_3", "hud_slot_val_4"
+    };
     char buf[32];
     for (int i = 0; i < scount; ++i) {
-        char lname[24], vname[24];
-        std::snprintf(lname, sizeof(lname), "hud_slot_lbl_%d", i);
-        std::snprintf(vname, sizeof(vname), "hud_slot_val_%d", i);
-        impl_->SetBound(impl_->hud_slot_lbl[i], lbls[i], lname);
+        if (impl_->hud_slot_lbl[i] != lbls[i]) {
+            impl_->hud_slot_lbl[i] = lbls[i];
+            if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotLblVars[i]);
+            impl_->dirty_layout = true;
+        }
         if (vals[i] != impl_->last_hud_slot_vals[i]) {
             impl_->last_hud_slot_vals[i] = vals[i];
             std::snprintf(buf, sizeof(buf), "%d", vals[i]);
-            impl_->SetBound(impl_->hud_slot_val[i], std::string(buf), vname);
+            impl_->hud_slot_val[i] = buf;
+            if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotValVars[i]);
+            impl_->dirty_layout = true;
         }
     }
 
     if (hud.fps != impl_->last_hud_fps) {
         impl_->last_hud_fps = hud.fps;
         std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
-        impl_->SetBound(impl_->hud_fps_label, std::string(buf), "hud_fps_label");
+        impl_->hud_fps_label = buf;
+        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_fps_label");
+        impl_->dirty_layout = true;
     }
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
     impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
-    std::string sub0, sub1, sub2, sub3;
-    if (!hud.subtitle_lines.empty()) {
-        if (hud.subtitle_lines.size() > 0) sub0 = hud.subtitle_lines[0];
-        if (hud.subtitle_lines.size() > 1) sub1 = hud.subtitle_lines[1];
-        if (hud.subtitle_lines.size() > 2) sub2 = hud.subtitle_lines[2];
-        if (hud.subtitle_lines.size() > 3) sub3 = hud.subtitle_lines[3];
-    } else if (!hud.subtitle_line.empty()) {
-        sub0 = hud.subtitle_line;
-    }
+    static const std::string kEmptyStr;
+    const std::string &sub0 = !hud.subtitle_lines.empty()
+        ? hud.subtitle_lines[0] : hud.subtitle_line;
+    const std::string &sub1 = hud.subtitle_lines.size() > 1 ? hud.subtitle_lines[1] : kEmptyStr;
+    const std::string &sub2 = hud.subtitle_lines.size() > 2 ? hud.subtitle_lines[2] : kEmptyStr;
+    const std::string &sub3 = hud.subtitle_lines.size() > 3 ? hud.subtitle_lines[3] : kEmptyStr;
     impl_->SetBound(impl_->hud_subtitle_line, sub0, "hud_subtitle_line");
     impl_->SetBound(impl_->hud_subtitle_line_1, sub1, "hud_subtitle_line_1");
     impl_->SetBound(impl_->hud_subtitle_line_2, sub2, "hud_subtitle_line_2");

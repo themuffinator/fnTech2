@@ -1333,11 +1333,8 @@ void GL_Volumetrics_PrepareFrame(const refdef_t *fd,
         gl_vol.frame_ubo.jitter_params[3] = 0.0f;
     }
 
-    GL_BindBuffer(GL_UNIFORM_BUFFER, gl_vol.ubo);
-    qglBufferData(GL_UNIFORM_BUFFER, sizeof(gl_vol.frame_ubo), NULL, GL_STREAM_DRAW);
-    qglBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(gl_vol.frame_ubo), &gl_vol.frame_ubo);
-    GL_BindBuffer(GL_UNIFORM_BUFFER, 0);
-    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
+    GL_RingUploadUniform(UBO_VOLUMETRICS, gl_vol.ubo, &gl_vol.frame_ubo,
+                         sizeof(gl_vol.frame_ubo), sizeof(gl_vol.frame_ubo));
 
     gl_vol.frame_active = true;
     GL_Vol_UpdateVramStats();

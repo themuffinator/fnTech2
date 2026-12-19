@@ -13,6 +13,8 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/hw_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
@@ -745,8 +747,17 @@ static void Q1_Menu_ScanSaves(bool for_save)
     }
 }
 
+static int Q1_Menu_DefaultPort(void)
+{
+    if (Com_GameIsHexenWorld()) return HW_PORT_SERVER;
+    if (Com_GameIsQW())         return QW_PORT_SERVER;
+    if (Com_GameIsHexen2())     return H2_DEFAULT_PORT;
+    return Q1_DEFAULT_PORT;
+}
+
 void Q1_Menu_Init(void)
 {
+    Q_snprintf(m_join_host, sizeof(m_join_host), "127.0.0.1:%d", Q1_Menu_DefaultPort());
     if (Com_GameIsHexen2Family()) {
         H2_Menu_Init();
         return;
@@ -1028,8 +1039,10 @@ void Q1_Menu_Draw(void)
         int visible = min(scount, 8);
         Q1_Menu_Print(bx, by, 24, 92, sc, "DISCOVERED SERVERS:", false);
         if (scount == 0) {
+            char scan_buf[48];
+            Q_snprintf(scan_buf, sizeof(scan_buf), "  Scanning UDP %d...", Q1_Menu_DefaultPort());
             Q1_Menu_Print(bx, by, 24, 104, sc,
-                          Q1_SList_IsSearching() ? "  Scanning UDP 26000..." : "  (no servers found)",
+                          Q1_SList_IsSearching() ? scan_buf : "  (no servers found)",
                           true);
         } else {
             for (int i = 0; i < visible; i++) {
@@ -1053,7 +1066,9 @@ void Q1_Menu_Draw(void)
 
     case Q1_M_NEWGAME_MP: {
         Q1_Menu_Pic(bx, by, 54, 4, sc, pic_p_multi);
-        Q1_Menu_Print(bx, by, 48, 44, sc, "START LISTEN SERVER (UDP 26000)", false);
+        char hdr_buf[64];
+        Q_snprintf(hdr_buf, sizeof(hdr_buf), "START LISTEN SERVER (UDP %d)", Q1_Menu_DefaultPort());
+        Q1_Menu_Print(bx, by, 48, 44, sc, hdr_buf, false);
         char line[64];
         Q_snprintf(line, sizeof(line), "Max Players : %d", m_mp_maxplayers);
         Q1_Menu_Print(bx, by, 64, 68, sc, line, true);

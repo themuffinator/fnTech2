@@ -1087,6 +1087,80 @@ static int test_demo_and_download_validation(void)
     return 0;
 }
 
+/* =========================================================================
+ * Test 9: FTE/MVD serverdata protocol extension tags & QW master reply parser
+ * ========================================================================= */
+
+static int test_qw_fte_extensions_and_master_reply(void)
+{
+    byte buf[128];
+    sizebuf_t sb;
+    int proto = 0;
+    uint32_t fte1 = 0, fte2 = 0, mvd1 = 0;
+
+    /* 1. Vanilla Protocol 28 */
+    SZ_Init(&sb, buf, sizeof(buf), "qw_proto_vanilla");
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION);
+    CHECK(QW_ParseServerDataProtocol(&sb, &proto, &fte1, &fte2, &mvd1));
+    CHECK(proto == QW_PROTOCOL_VERSION && fte1 == 0 && fte2 == 0 && mvd1 == 0);
+
+    /* 2. Combined FTEX + FTE2 + MVD1 + Protocol 28 */
+    SZ_Init(&sb, buf, sizeof(buf), "qw_proto_fte");
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION_FTE1);
+    SZ_WriteLong(&sb, 0x00001023);
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION_FTE2);
+    SZ_WriteLong(&sb, 0x00000042);
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION_MVD1);
+    SZ_WriteLong(&sb, 0x00000007);
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION);
+    CHECK(QW_ParseServerDataProtocol(&sb, &proto, &fte1, &fte2, &mvd1));
+    CHECK(proto == QW_PROTOCOL_VERSION);
+    CHECK(fte1 == 0x00001023u && fte2 == 0x00000042u && mvd1 == 0x00000007u);
+
+    /* 3. Non-28 protocol: parses proto=15 cleanly (caller validates == 28) */
+    SZ_Init(&sb, buf, sizeof(buf), "qw_proto_other");
+    SZ_WriteLong(&sb, 15);
+    CHECK(QW_ParseServerDataProtocol(&sb, &proto, &fte1, &fte2, &mvd1));
+    CHECK(proto == 15 && fte1 == 0 && fte2 == 0 && mvd1 == 0);
+
+    /* 4. Malformed: truncated FTE tag without mask */
+    SZ_Init(&sb, buf, sizeof(buf), "qw_proto_trunc");
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION_FTE1);
+    CHECK(!QW_ParseServerDataProtocol(&sb, &proto, &fte1, &fte2, &mvd1));
+
+    /* 5. Malformed: >8 consecutive FTE tags */
+    SZ_Init(&sb, buf, sizeof(buf), "qw_proto_flood");
+    for (int i = 0; i < 9; i++) {
+        SZ_WriteLong(&sb, QW_PROTOCOL_VERSION_FTE1);
+        SZ_WriteLong(&sb, 0);
+    }
+    SZ_WriteLong(&sb, QW_PROTOCOL_VERSION);
+    CHECK(!QW_ParseServerDataProtocol(&sb, &proto, &fte1, &fte2, &mvd1));
+
+    /* 6. Valid QW master server binary reply (\xff\xff\xff\xffd\n + 6-byte tuples) */
+    const byte master_pkt[] = {
+        0xff, 0xff, 0xff, 0xff, 'd', '\n',
+        127, 0, 0, 1, 0x6b, 0x6c,        /* 127.0.0.1:27500 */
+        0, 0, 0, 0, 0x6b, 0x6d,          /* 0.0.0.0 skipped */
+        192, 168, 1, 42, 0x6b, 0x6d,     /* 192.168.1.42:27501 */
+        10, 0, 0                         /* trailing partial tuple ignored */
+    };
+    qw_master_server_t servers[4];
+    int n = QW_SList_ParseMasterReply(master_pkt, sizeof(master_pkt), servers, 4);
+    CHECK(n == 2);
+    CHECK(servers[0].ip[0] == 127 && servers[0].ip[1] == 0 && servers[0].ip[2] == 0 && servers[0].ip[3] == 1);
+    CHECK(servers[0].port == 27500);
+    CHECK(servers[1].ip[0] == 192 && servers[1].ip[1] == 168 && servers[1].ip[2] == 1 && servers[1].ip[3] == 42);
+    CHECK(servers[1].port == 27501);
+
+    /* 7. max_out cap and malformed header */
+    CHECK(QW_SList_ParseMasterReply(master_pkt, sizeof(master_pkt), servers, 1) == 1);
+    const byte bad_hdr[] = { 0xff, 0xff, 0xff, 0xff, 'c', '\n', 127, 0, 0, 1, 0x6b, 0x6c };
+    CHECK(QW_SList_ParseMasterReply(bad_hdr, sizeof(bad_hdr), servers, 4) < 0);
+    CHECK(QW_SList_ParseMasterReply(master_pkt, 5, servers, 4) < 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_block_sequence_crc() != 0) return 1;
@@ -1097,7 +1171,8 @@ int main(void)
     if (test_bsp_qw_checksums() != 0) return 1;
     if (test_qw_progs_vm_and_builtins() != 0) return 1;
     if (test_demo_and_download_validation() != 0) return 1;
+    if (test_qw_fte_extensions_and_master_reply() != 0) return 1;
 
-    printf("qw_compat_tests: PASS (CRC, info, usercmd, netchan, pmove, BSP MD4 checksums, qwprogs VM/builtins, demos/downloads verified)\n");
+    printf("qw_compat_tests: PASS (CRC, info, usercmd, netchan, pmove, BSP MD4 checksums, qwprogs VM/builtins, demos/downloads, FTE tags/master reply verified)\n");
     return 0;
 }

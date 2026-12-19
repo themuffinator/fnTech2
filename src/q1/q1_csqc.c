@@ -1629,13 +1629,13 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
 
         case Q1_OP_EQ_F:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_float == b->_float) ? 1.0f : 0.0f; break;
         case Q1_OP_EQ_V:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] == b->vector[0] && a->vector[1] == b->vector[1] && a->vector[2] == b->vector[2]) ? 1.0f : 0.0f; break;
-        case Q1_OP_EQ_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (!strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string))) ? 1.0f : 0.0f; break;
+        case Q1_OP_EQ_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->string == b->string || !strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string))) ? 1.0f : 0.0f; break;
         case Q1_OP_EQ_E:
         case Q1_OP_EQ_FNC: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_int == b->_int) ? 1.0f : 0.0f; break;
 
         case Q1_OP_NE_F:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_float != b->_float) ? 1.0f : 0.0f; break;
         case Q1_OP_NE_V:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] != b->vector[0] || a->vector[1] != b->vector[1] || a->vector[2] != b->vector[2]) ? 1.0f : 0.0f; break;
-        case Q1_OP_NE_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string)) != 0) ? 1.0f : 0.0f; break;
+        case Q1_OP_NE_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->string != b->string && strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string)) != 0) ? 1.0f : 0.0f; break;
         case Q1_OP_NE_E:
         case Q1_OP_NE_FNC: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_int != b->_int) ? 1.0f : 0.0f; break;
 

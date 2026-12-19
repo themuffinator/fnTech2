@@ -386,7 +386,11 @@ void SV_Begin_f(void)
     }
 
     // call the game begin function
-    ge->ClientBegin(sv_player);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientBegin(sv_player);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 
     AC_ClientAnnounce(sv_client);
 }
@@ -993,8 +997,11 @@ static void SV_ExecuteUserCommand(const char *s)
         SV_Bot_OnChat(sv_client->number, strcmp(c, "say_team") == 0, Cmd_Args());
     }
 
-    if (!is_say || !svs.server_supplied_say)
+    if (!is_say || !svs.server_supplied_say) {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         ge->ClientCommand(sv_player);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 
     svs.scan_for_say_cmd = false;
     
@@ -1045,7 +1052,9 @@ static inline void SV_ClientThink(usercmd_t *cmd)
         sv_client->lastactivity = svs.realtime;
     }
 
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     ge->ClientThink(sv_player, cmd);
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
 }
 
 static void SV_SetLastFrame(int lastframe)
@@ -1128,6 +1137,7 @@ static void SV_OldClientExecuteMove(const q2proto_clc_move_t *move)
     apply_usercmd_delta(&move->moves[0], NULL, &oldest);
     apply_usercmd_delta(&move->moves[1], &oldest, &oldcmd);
     apply_usercmd_delta(&move->moves[2], &oldcmd, &newcmd);
+    sv_client->last_lightlevel = move->moves[2].lightlevel;
 
     if (sv_client->state != cs_spawned) {
         SV_SetLastFrame(-1);
@@ -1203,6 +1213,7 @@ static void SV_NewClientExecuteMove(const q2proto_clc_batch_move_t *batch_move)
         for (j = 0; j < numCmds[i]; j++) {
             cmd = &cmds[i][j];
             apply_usercmd_delta(&move_frame->moves[j], lastcmd, cmd);
+            sv_client->last_lightlevel = move_frame->moves[j].lightlevel;
             lastcmd = cmd;
         }
     }

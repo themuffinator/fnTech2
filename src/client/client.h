@@ -553,6 +553,7 @@ typedef struct {
     active_t    active;
 
     bool        ref_initialized;
+    uint32_t    ref_registration_epoch;
     unsigned    disable_screen;
 
     int         userinfo_modified;
@@ -1288,6 +1289,7 @@ void Con_GetRetainedState(con_retained_state_t *out);
 int  Con_GetRawLineCount(void);
 bool Con_GetRawLine(int index_from_oldest, con_raw_line_view_t *out);
 int  Con_GetNotifyLines(con_raw_line_view_t *out, int max_lines);
+bool Con_GetChatInput(const char **msg, bool *is_team);
 void Con_SetEditState(const char *text, int cursor_pos, int sel_anchor);
 void Con_SubmitEditLine(void);
 void Con_HistoryStep(int dir);
@@ -1519,6 +1521,9 @@ void CG_Load(const char* new_game, bool is_rerelease_server);
 void CG_InitSession(void);
 void CG_ShutdownSession(void);
 void CG_Unload(void);
+void CG_BeginHudFrame(void);
+bool CG_DidDrawTextInput(void);
+bool SCR_PB2_ColorLookup(byte code, uint8_t out_rgb[3]);
 
 //
 // Q2MP-01 demo transport & interactive demobar helpers

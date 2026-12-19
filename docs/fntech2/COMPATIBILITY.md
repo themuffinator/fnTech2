@@ -73,6 +73,30 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations)**.
+  Resolved compatibility gaps across `q2re` (re-entrant UTF-8-safe scoped
+  `basedir` CWD across server/cgame callbacks, `usercmd_t.lightlevel` server
+  wiring across all five proxies, KFont/cgame drawing and chat-input
+  suppression, `CM_ClipBoxToBrush` `surface2`, KEX interpolation guards),
+  `tfol`/`gravitybone` (eliminated missing generic Q2 HUD pic warnings), `qw`
+  and `hw` (77/72 Hz `cl_maxfps` + decoupled `cl_physfps`, high-Hz entity and
+  player interpolation, FTE/MVD `svc_serverdata` extension parsing, binary QW
+  master queries, `spec_track` fix, demo playback controls, triggers/locs,
+  profile default ports), `ufoai` (`R_Transform` scaling, alias frame translate
+  offset, `ui_node_model` lifetime), `paintball2` (`CS_SKY` `fog`/`fogd` and
+  `char_colors.tga` inline color rendering), and `sof` (OpenGL cubemap face
+  normalization, `.ghb` fallback scan cache, symmetric GL/VK `.ifl` world
+  resolution). Fixed OpenGL instanced alias O(K²) duplicate drawing and
+  same-frame SSBO collisions (pixel-identical `0.0000` MAE parity on `q2re`
+  `q2dm1`), removed synchronous GL state readbacks, eliminated Vulkan O(N²)
+  bmodel scans, 10 hot-path `FS_RefreshDirtyDirIndices()` calls, and per-frame
+  PBR table copies, and optimized QuakeC/CSQC VMs, RmlUi notify/HUD/career
+  updates, VFS `FS_SEARCH_DIRSONLY` dedup, retro colormap hashing, and launcher
+  archive scanning. Verified clean Win64 (`44 / 44`), Win32 (`44 / 44`),
+  `pytest` (`187 / 187`), and 10 live windowed OpenGL/Vulkan probes (`q2re`,
+  `paintball2`, `tfol`, `qw`, `q2`). No gate status changes
+  ([record](2026-12-19-compatibility-and-optimization-round.md),
+  [JSON](2026-12-19-compatibility-and-optimization-round.json)).
 - **2026-12-16 (Subsurface flow)**. High and Ultra completed 228 paired
   OpenGL and Vulkan motion samples on Windows x64 `q2re` across `cool1`,
   `waste2` and `fact1`. Eight paused Classic round trips were pixel-identical.

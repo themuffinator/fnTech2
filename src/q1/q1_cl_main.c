@@ -1678,8 +1678,10 @@ static void Q1_CL_CalcViewmodelOrigin(vec3_t out_vm_origin,
     else if (vs == 110) z_fudge = 1.5f;
     VectorMA(origin, z_fudge, up, origin);
 
-    cvar_t *hand_cv = Cvar_FindVar("hand");
-    cvar_t *gun_cv = Cvar_FindVar("cl_gun");
+    static cvar_t *hand_cv = NULL;
+    static cvar_t *gun_cv = NULL;
+    if (!hand_cv) hand_cv = Cvar_FindVar("hand");
+    if (!gun_cv)  gun_cv = Cvar_FindVar("cl_gun");
     int hand_mode = hand_cv ? hand_cv->integer : 2;
     int gun_mode = gun_cv ? gun_cv->integer : 1;
     vec3_t vm_ofs;
@@ -1742,7 +1744,8 @@ void Q1_CL_SpawnMuzzleFlash(int ent_num, const vec3_t ent_origin, const vec3_t e
     if (!R_EnhancedFX_IsEnabled() || !ent_origin || !ent_angles) {
         return;
     }
-    cvar_t *mz_cv = Cvar_FindVar("cl_muzzleflashes");
+    static cvar_t *mz_cv = NULL;
+    if (!mz_cv) mz_cv = Cvar_FindVar("cl_muzzleflashes");
     if (mz_cv && !mz_cv->integer) {
         return;
     }
@@ -2252,7 +2255,8 @@ static void Q1_CL_CalcViewValues(double dt)
     VectorCopy(q1_cl.viewangles, q1_cl.refdef_viewangles);
 
     if (!q1_cl.intermission) {
-        cvar_t *bobskip_cv = Cvar_FindVar("bobskip");
+        static cvar_t *bobskip_cv = NULL;
+        if (!bobskip_cv) bobskip_cv = Cvar_FindVar("bobskip");
         const bool skip_bob = (bobskip_cv && bobskip_cv->integer != 0);
 
         /* Classic NetQuake oldz stair-step vertical camera smoothing */
@@ -2288,7 +2292,8 @@ static void Q1_CL_CalcViewValues(double dt)
             /* Damage kick (scaled by REND-08 cl_viewShake 0..1) */
             float kicktime = (q1_v_kicktime && q1_v_kicktime->value > 0.01f) ? q1_v_kicktime->value : 0.5f;
             if (q1_cl.v_dmg_time > 0.0f) {
-                const cvar_t *vs = Cvar_FindVar("cl_viewShake");
+                static cvar_t *vs = NULL;
+                if (!vs) vs = Cvar_FindVar("cl_viewShake");
                 const float shake_scale = vs ? Q_clipf(vs->value, 0.0f, 1.0f) : 1.0f;
                 float frac = (q1_cl.v_dmg_time / kicktime) * shake_scale;
                 q1_cl.refdef_viewangles[ROLL] += frac * q1_cl.v_dmg_roll;
@@ -2565,8 +2570,8 @@ static void Q1_PlayerVis_BeginFrame(q1_player_vis_frame_t *pv)
         else if (tp_s && atoi(tp_s) > 0)
             pv->mode = R_PLAYERVIS_MODE_TDM;
         pv->spectating = QW_CL_IsSpectator();
-        const int track = pv->spectating ? QW_CL_GetSpectatorTrack() : -1;
-        pv->ref_entity = pv->spectating ? (track >= 0 ? track + 1 : 0) : q1_cl.viewentity;
+        const int track = pv->spectating ? QW_CL_GetSpectatorTrack() : 0;
+        pv->ref_entity = pv->spectating ? (track > 0 ? track : 0) : q1_cl.viewentity;
         pv->free_flight = pv->spectating && pv->ref_entity <= 0;
         if (pv->ref_entity >= 1 && pv->ref_entity <= q1_cl.maxclients) {
             const qw_player_info_t *ref_pi = QW_CL_GetPlayerInfo(pv->ref_entity - 1);
@@ -2584,8 +2589,8 @@ static void Q1_PlayerVis_BeginFrame(q1_player_vis_frame_t *pv)
         else if ((tp_s && atoi(tp_s) > 0) || (siege && siege->active))
             pv->mode = R_PLAYERVIS_MODE_TDM;
         pv->spectating = HW_CL_IsSpectator();
-        const int track = pv->spectating ? HW_CL_GetSpectatorTrack() : -1;
-        pv->ref_entity = pv->spectating ? (track >= 0 ? track + 1 : 0) : q1_cl.viewentity;
+        const int track = pv->spectating ? HW_CL_GetSpectatorTrack() : 0;
+        pv->ref_entity = pv->spectating ? (track > 0 ? track : 0) : q1_cl.viewentity;
         pv->free_flight = pv->spectating && pv->ref_entity <= 0;
         if (pv->ref_entity >= 1 && pv->ref_entity <= q1_cl.maxclients) {
             const hw_player_info_t *ref_pi = HW_CL_GetPlayerInfo(pv->ref_entity - 1);
@@ -3262,7 +3267,16 @@ void Q1_CL_RenderScene(void)
                 VectorCopy(ld->origin, rdl->sphere);
                 rdl->sphere[3] = rad;
                 VectorCopy(ld->direction, rdl->spot.direction);
-                qhandle_t cookie_tex = ld->cookie[0] ? R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL) : 0;
+                qhandle_t cookie_tex = 0;
+                if (ld->cookie[0]) {
+                    uint32_t epoch = q1_cls.ref_registration_epoch ? q1_cls.ref_registration_epoch : 1u;
+                    if (ld->cookie_reg_epoch != epoch) {
+                        ((rlit_light_def_t *)ld)->cookie_handle =
+                            R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL);
+                        ((rlit_light_def_t *)ld)->cookie_reg_epoch = epoch;
+                    }
+                    cookie_tex = ld->cookie_handle;
+                }
                 if (cookie_tex) {
                     rdl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_AXIS_ANGLE_TEXTURE;
                     rdl->spot.total_width = outer_rad;
@@ -3418,8 +3432,10 @@ void Q1_CL_RenderScene(void)
     /* Keep viewmodel-projected enhanced FX (3D muzzle flashes & beam muzzles)
      * locked 1:1 to cl_gunfov / cl_adjustfov across OpenGL and Vulkan. */
     {
-        cvar_t *cv_gunfov = Cvar_FindVar("cl_gunfov");
-        cvar_t *cv_adjustfov = Cvar_FindVar("cl_adjustfov");
+        static cvar_t *cv_gunfov = NULL;
+        static cvar_t *cv_adjustfov = NULL;
+        if (!cv_gunfov)    cv_gunfov = Cvar_FindVar("cl_gunfov");
+        if (!cv_adjustfov) cv_adjustfov = Cvar_FindVar("cl_adjustfov");
         if (cv_gunfov && cv_gunfov->value > 0.0f) {
             float gun_base = Cvar_ClampValue(cv_gunfov, 30.0f, 160.0f);
             float gun_fov_x = fd.fov_x, gun_fov_y = fd.fov_y;
@@ -3468,14 +3484,22 @@ void Q1_CL_Draw2D(void)
             qhandle_t font = Q1_GetConcharsFont();
             if (font) {
                 int base_scale = max(1, r_config.height / 360);
-                cvar_t *cv_scale  = Cvar_FindVar("ch_scale");
-                cvar_t *cv_x      = Cvar_FindVar("ch_x");
-                cvar_t *cv_y      = Cvar_FindVar("ch_y");
-                cvar_t *cv_health = Cvar_FindVar("ch_health");
-                cvar_t *cv_red    = Cvar_FindVar("ch_red");
-                cvar_t *cv_green  = Cvar_FindVar("ch_green");
-                cvar_t *cv_blue   = Cvar_FindVar("ch_blue");
-                cvar_t *cv_alpha  = Cvar_FindVar("ch_alpha");
+                static cvar_t *cv_scale  = NULL;
+                static cvar_t *cv_x      = NULL;
+                static cvar_t *cv_y      = NULL;
+                static cvar_t *cv_health = NULL;
+                static cvar_t *cv_red    = NULL;
+                static cvar_t *cv_green  = NULL;
+                static cvar_t *cv_blue   = NULL;
+                static cvar_t *cv_alpha  = NULL;
+                if (!cv_scale)  cv_scale  = Cvar_FindVar("ch_scale");
+                if (!cv_x)      cv_x      = Cvar_FindVar("ch_x");
+                if (!cv_y)      cv_y      = Cvar_FindVar("ch_y");
+                if (!cv_health) cv_health = Cvar_FindVar("ch_health");
+                if (!cv_red)    cv_red    = Cvar_FindVar("ch_red");
+                if (!cv_green)  cv_green  = Cvar_FindVar("ch_green");
+                if (!cv_blue)   cv_blue   = Cvar_FindVar("ch_blue");
+                if (!cv_alpha)  cv_alpha  = Cvar_FindVar("ch_alpha");
 
                 float scale_mult = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
                 int size = max(4, Q_rint(8.0f * (float)base_scale * scale_mult));
@@ -4226,38 +4250,57 @@ static void Q1_MD5_Changed(cvar_t *self)
 
 static void Q1_DemoSetSpeed_f(void)
 {
+    double cur_spd = Com_GameIsQW() ? QW_CL_DemoGetSpeed()
+                   : (Com_GameIsHexenWorld() ? HW_CL_DemoGetSpeed()
+                   : (q1_cls.demo_speed > 0.0 ? q1_cls.demo_speed : 1.0));
     if (Cmd_Argc() < 2) {
-        Com_Printf("demo_setspeed: current speed is %.2fx (usage: demo_setspeed <0.05..16.0>)\n",
-                   q1_cls.demo_speed > 0.0 ? q1_cls.demo_speed : 1.0);
+        Com_Printf("demo_setspeed: current speed is %.2fx (usage: demo_setspeed <0.05..16.0>)\n", cur_spd);
         return;
     }
     double spd = atof(Cmd_Argv(1));
     if (spd < 0.05) spd = 0.05;
     if (spd > 16.0) spd = 16.0;
-    q1_cls.demo_speed = spd;
+    if (Com_GameIsQW()) {
+        QW_CL_DemoSetSpeed(spd);
+    } else if (Com_GameIsHexenWorld()) {
+        HW_CL_DemoSetSpeed(spd);
+    } else {
+        q1_cls.demo_speed = spd;
+    }
     Com_Printf("Demo playback speed set to %.2fx\n", spd);
 }
 
 static void Q1_DemoPause_f(void)
 {
-    if (!q1_cls.demoplayback) {
+    if (!Q1_CL_IsDemoPlayback()) {
         Com_Printf("Not playing a demo.\n");
         return;
     }
-    q1_cls.demo_paused = !q1_cls.demo_paused;
-    Com_Printf("Demo playback %s.\n", q1_cls.demo_paused ? "paused" : "resumed");
+    if (Com_GameIsQW()) {
+        QW_CL_DemoPauseToggle();
+        Com_Printf("Demo playback %s.\n", QW_CL_DemoIsPaused() ? "paused" : "resumed");
+    } else if (Com_GameIsHexenWorld()) {
+        HW_CL_DemoPauseToggle();
+        Com_Printf("Demo playback %s.\n", HW_CL_DemoIsPaused() ? "paused" : "resumed");
+    } else {
+        q1_cls.demo_paused = !q1_cls.demo_paused;
+        Com_Printf("Demo playback %s.\n", q1_cls.demo_paused ? "paused" : "resumed");
+    }
 }
 
 static void Q1_DemoSeek_f(void)
 {
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: demo_seek <seconds> (current %.2fs / end %.2fs)\n",
-                   q1_cl.time, q1_cls.demo_end_time);
+        double cur_t = q1_cl.time, total_t = q1_cls.demo_end_time;
+        Q1_CL_GetDemoBarInfo(NULL, NULL, NULL, &cur_t, &total_t);
+        Com_Printf("Usage: demo_seek <seconds> (current %.2fs / end %.2fs)\n", cur_t, total_t);
         return;
     }
     double target = atof(Cmd_Argv(1));
     if (Q1_CL_DemoSeek(target)) {
-        Com_Printf("Demo seeked to %.2fs.\n", q1_cl.time);
+        double cur_t = q1_cl.time;
+        Q1_CL_GetDemoBarInfo(NULL, NULL, NULL, &cur_t, NULL);
+        Com_Printf("Demo seeked to %.2fs.\n", cur_t);
     }
 }
 
@@ -4265,7 +4308,9 @@ static void Q1_DemoRewind_f(void)
 {
     double delta = (Cmd_Argc() >= 2) ? atof(Cmd_Argv(1)) : 5.0;
     if (Q1_CL_DemoRewind(delta)) {
-        Com_Printf("Demo rewound to %.2fs.\n", q1_cl.time);
+        double cur_t = q1_cl.time;
+        Q1_CL_GetDemoBarInfo(NULL, NULL, NULL, &cur_t, NULL);
+        Com_Printf("Demo rewound to %.2fs.\n", cur_t);
     }
 }
 
@@ -4273,8 +4318,11 @@ static void Q1_DemoFF_f(void)
 {
     double delta = (Cmd_Argc() >= 2) ? atof(Cmd_Argv(1)) : 5.0;
     if (delta <= 0.0) delta = 5.0;
-    if (Q1_CL_DemoSeek(q1_cl.time + delta)) {
-        Com_Printf("Demo fast-forwarded to %.2fs.\n", q1_cl.time);
+    double cur_t = q1_cl.time;
+    Q1_CL_GetDemoBarInfo(NULL, NULL, NULL, &cur_t, NULL);
+    if (Q1_CL_DemoSeek(cur_t + delta)) {
+        Q1_CL_GetDemoBarInfo(NULL, NULL, NULL, &cur_t, NULL);
+        Com_Printf("Demo fast-forwarded to %.2fs.\n", cur_t);
     }
 }
 
@@ -4297,7 +4345,13 @@ static void Q1_DemoSpeed_f(void)
     } else if (!Q_stricmp(arg, "slower") || !Q_stricmp(arg, "-")) {
         Q1_CL_DemoAdjustSpeed(false);
     } else if (!Q_stricmp(arg, "reset")) {
-        q1_cls.demo_speed = 1.0;
+        if (Com_GameIsQW()) {
+            QW_CL_DemoSetSpeed(1.0);
+        } else if (Com_GameIsHexenWorld()) {
+            HW_CL_DemoSetSpeed(1.0);
+        } else {
+            q1_cls.demo_speed = 1.0;
+        }
         Com_Printf("Demo playback speed reset to 1.00x\n");
     } else {
         Q1_DemoSetSpeed_f();

@@ -1038,12 +1038,31 @@ Con_DrawNotify
 Draws the last few lines of output transparently over the game top
 ================
 */
+bool Con_GetChatInput(const char **msg, bool *is_team)
+{
+    static char visible_chat[MAX_FIELD_TEXT];
+
+    if (!(cls.key_dest & KEY_MESSAGE))
+        return false;
+
+    Q_strlcpy(visible_chat, con.chatPrompt.inputLine.text, sizeof(visible_chat));
+    Console_MaskInput(visible_chat);
+    if (msg)
+        *msg = visible_chat;
+    if (is_team)
+        *is_team = (con.chat == CHAT_TEAM);
+    return true;
+}
+
 static void Con_DrawChatPrompt(int v)
 {
     const char *text;
     int skip;
 
     if (!(cls.key_dest & KEY_MESSAGE))
+        return;
+
+    if (CG_DidDrawTextInput())
         return;
 
     if (con.chat == CHAT_TEAM) {

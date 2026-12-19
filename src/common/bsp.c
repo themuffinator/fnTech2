@@ -822,6 +822,8 @@ int BSP_LoadMaterials(bsp_t *bsp)
     if (bsp->numtexinfo <= 0)
         return step_id;
 
+    FS_RefreshDirtyDirIndices();
+
     // Open-addressed hash tables replace the two O(N^2) backward texinfo scans
     // (texinfo->name deduplication and material->step_id deduplication).
     uint32_t cap = 64u;

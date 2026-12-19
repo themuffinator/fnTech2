@@ -292,6 +292,7 @@ typedef struct client_s {
     unsigned        lastactivity;   // svs.realtime when user activity was last seen
     int             lastframe;      // for delta compression
     usercmd_t       lastcmd;        // for filling in big drops
+    uint8_t         last_lightlevel;// most recent client-reported lightlevel (0..255)
     int             command_msec;   // every seconds this is reset, if user
                                     // commands exhaust it, assume time cheating
     int             num_moves;      // reset every 10 seconds
@@ -843,6 +844,10 @@ static inline void SV_SetClient_Ping(const client_t *client, int ping)
     if (client && client->edict && client->edict->client)
         ((gclient_t *)client->edict->client)->ping = ping;
 }
+
+uint8_t SV_GetClientLightLevel(const edict_t *ent);
+bool SV_Q2RE_PushBasedirCwd(void);
+void SV_Q2RE_PopBasedirCwd(bool pushed);
 
 //============================================================
 

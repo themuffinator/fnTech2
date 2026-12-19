@@ -993,7 +993,16 @@ void V_RenderView(void)
                     cone_to_bounding_sphere(dl->origin, dl->cone, dl->radius, outer_rad,
                                             dl->conecos, sinf(outer_rad), dl->sphere);
                     VectorCopy(ld->direction, dl->spot.direction);
-                    qhandle_t cookie_tex = ld->cookie[0] ? R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL) : 0;
+                    qhandle_t cookie_tex = 0;
+                    if (ld->cookie[0]) {
+                        uint32_t epoch = cls.ref_registration_epoch ? cls.ref_registration_epoch : 1u;
+                        if (ld->cookie_reg_epoch != epoch) {
+                            ((rlit_light_def_t *)ld)->cookie_handle =
+                                R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL);
+                            ((rlit_light_def_t *)ld)->cookie_reg_epoch = epoch;
+                        }
+                        cookie_tex = ld->cookie_handle;
+                    }
                     if (cookie_tex) {
                         dl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_AXIS_ANGLE_TEXTURE;
                         dl->spot.total_width = outer_rad;

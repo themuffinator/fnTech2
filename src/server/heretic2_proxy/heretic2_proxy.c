@@ -1716,7 +1716,7 @@ static void h2_ge_ClientThink(edict_t *ent, usercmd_t *cmd)
         h2cmd.upmove = -200;
     else
         h2cmd.upmove = 0;
-    h2cmd.lightlevel = 128;
+    h2cmd.lightlevel = SV_GetClientLightLevel(ent);
 
     h2_export->ClientThink(gent, &h2cmd);
     sync_all_game_to_server();

@@ -137,13 +137,73 @@ UTILS
 SCR_DrawStringStretch
 ==============
 */
+static uint8_t pb2_char_colors[256][3];
+static bool    pb2_char_colors_loaded;
+
+static void SCR_PB2_LoadCharColors(void)
+{
+    pb2_char_colors_loaded = false;
+    if (!Com_GameIsPaintball2())
+        return;
+
+    byte *data = NULL;
+    int len = FS_LoadFile("pics/char_colors.tga", (void **)&data);
+    if (!data || len < 18) {
+        if (data)
+            FS_FreeFile(data);
+        return;
+    }
+
+    int id_len = data[0];
+    int img_type = data[2];
+    int w = data[12] | (data[13] << 8);
+    int h = data[14] | (data[15] << 8);
+    int bpp = data[16];
+    int desc = data[17];
+    int bytes_per_px = bpp / 8;
+
+    if (img_type == 2 && w == 16 && h == 16 && (bpp == 24 || bpp == 32) &&
+        len >= 18 + id_len + 16 * 16 * bytes_per_px) {
+        const byte *px = data + 18 + id_len;
+        bool top_down = (desc & 0x20) != 0;
+        for (int y = 0; y < 16; y++) {
+            int sy = top_down ? y : (15 - y);
+            for (int x = 0; x < 16; x++) {
+                const byte *src = px + ((sy * 16) + x) * bytes_per_px;
+                int idx = y * 16 + x;
+                pb2_char_colors[idx][0] = src[2];
+                pb2_char_colors[idx][1] = src[1];
+                pb2_char_colors[idx][2] = src[0];
+            }
+        }
+        pb2_char_colors_loaded = true;
+    }
+
+    FS_FreeFile(data);
+}
+
+bool SCR_PB2_ColorLookup(byte code, uint8_t out_rgb[3])
+{
+    if (!pb2_char_colors_loaded)
+        SCR_PB2_LoadCharColors();
+    if (!pb2_char_colors_loaded)
+        return false;
+    if (out_rgb) {
+        out_rgb[0] = pb2_char_colors[code][0];
+        out_rgb[1] = pb2_char_colors[code][1];
+        out_rgb[2] = pb2_char_colors[code][2];
+    }
+    return true;
+}
+
 int SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen,
                           const char *s, color_t color, qhandle_t font)
 {
     if (!s || !*s || maxlen == 0)
         return x;
 
-    size_t visible_len = Aspect_VisibleStringLength(s, maxlen);
+    const bool pb2_codes = Com_GameIsPaintball2();
+    size_t visible_len = Aspect_VisibleStringLengthEx(s, maxlen, pb2_codes);
 
     if ((flags & UI_CENTER) == UI_CENTER) {
         x -= (int)(visible_len * CONCHAR_WIDTH * scale) / 2;
@@ -151,18 +211,25 @@ int SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen,
         x -= (int)(visible_len * CONCHAR_WIDTH * scale);
     }
 
-    /* Fast path when no ^ color escapes are present */
-    bool has_caret = false;
+    /* Fast path when no ^ or PB2 color escapes are present */
+    bool has_escape = false;
     for (size_t i = 0; i < maxlen && s[i]; ++i) {
+        if (pb2_codes) {
+            byte uc = (byte)s[i];
+            if (uc >= 133u && uc <= 136u) {
+                has_escape = true;
+                break;
+            }
+        }
         if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
             char next = s[i + 1];
             if ((next >= '0' && next <= '9') || next == '^') {
-                has_caret = true;
+                has_escape = true;
                 break;
             }
         }
     }
-    if (!has_caret) {
+    if (!has_escape) {
         return R_DrawStringStretch(x, y, scale, flags, maxlen, s, color, font);
     }
 
@@ -173,6 +240,40 @@ int SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen,
     size_t span_start = 0;
 
     while (i < maxlen && s[i]) {
+        if (pb2_codes) {
+            byte uc = (byte)s[i];
+            if (uc == 136u) {
+                if (i > span_start) {
+                    cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags,
+                                                i - span_start, s + span_start, cur_color, font);
+                }
+                if ((i + 1) < maxlen && s[i + 1]) {
+                    uint8_t rgb[3];
+                    if (!(flags & UI_IGNORECOLOR) && SCR_PB2_ColorLookup((byte)s[i + 1], rgb)) {
+                        cur_color = COLOR_RGBA(rgb[0], rgb[1], rgb[2], color.a);
+                        cur_flags &= ~(UI_ALTCOLOR | UI_XORCOLOR);
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
+                span_start = i;
+                continue;
+            }
+            if (uc == 133u || uc == 134u || uc == 135u) {
+                if (i > span_start) {
+                    cur_x = R_DrawStringStretch(cur_x, y, scale, cur_flags,
+                                                i - span_start, s + span_start, cur_color, font);
+                }
+                if (uc == 133u && !(flags & UI_IGNORECOLOR)) {
+                    cur_color = color;
+                    cur_flags = flags & ~(UI_LEFT | UI_RIGHT);
+                }
+                i++;
+                span_start = i;
+                continue;
+            }
+        }
         if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
             char next = s[i + 1];
             uint8_t rgb[3];
@@ -231,10 +332,12 @@ void SCR_DrawStringMultiStretch(int x, int y, int scale, int flags, size_t maxle
             break;
         }
 
-        len = min(p - s, maxlen);
+        len = min((size_t)(p - s), maxlen);
         last_x = SCR_DrawStringStretch(x, y, scale, flags, len, s, color, font);
         last_y = y;
         maxlen -= len;
+        if (maxlen > 0)
+            maxlen--; // consume '\n'
 
         y += CONCHAR_HEIGHT * scale;
         s = p + 1;
@@ -246,36 +349,55 @@ void SCR_DrawStringMultiStretch(int x, int y, int scale, int flags, size_t maxle
 
 static int SCR_DrawKStringStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, const kfont_t *kfont)
 {
+    int draw_scale = max(scale, 1);
+
+    if ((flags & UI_CENTER) == UI_CENTER || (flags & UI_RIGHT)) {
+        int line_w = 0;
+        for (size_t i = 0; i < maxlen && s[i]; i++) {
+            const kfont_char_t *ch = SCR_KFontLookup(kfont, (uint8_t)s[i]);
+            if (ch)
+                line_w += ch->w * draw_scale;
+        }
+        if ((flags & UI_CENTER) == UI_CENTER)
+            x -= line_w / 2;
+        else
+            x -= line_w;
+    }
+
+    int draw_flags = flags & ~(UI_LEFT | UI_RIGHT);
     while (*s && maxlen--) {
-        x += R_DrawKFontChar(x, y, scale, flags, *s++, color, kfont);
+        x += R_DrawKFontChar(x, y, draw_scale, draw_flags, (uint8_t)*s++, color, kfont);
     }
     return x;
 }
 
 void SCR_DrawKStringMultiStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, const kfont_t *kfont)
 {
+    int     draw_scale = max(scale, 1);
     int     last_x = x;
     int     last_y = y;
 
     while (*s && maxlen) {
         const char *p = strchr(s, '\n');
         if (!p) {
-            last_x = SCR_DrawKStringStretch(x, y, scale, flags, maxlen, s, color, kfont);
+            last_x = SCR_DrawKStringStretch(x, y, draw_scale, flags, maxlen, s, color, kfont);
             last_y = y;
             break;
         }
 
-        int len = min(p - s, maxlen);
-        last_x = SCR_DrawKStringStretch(x, y, scale, flags, len, s, color, kfont);
+        size_t len = min((size_t)(p - s), maxlen);
+        last_x = SCR_DrawKStringStretch(x, y, draw_scale, flags, len, s, color, kfont);
         last_y = y;
         maxlen -= len;
+        if (maxlen > 0)
+            maxlen--; // consume '\n'
 
-        y += (kfont->line_height ? kfont->line_height : CONCHAR_HEIGHT) * scale;
+        y += (kfont->line_height ? kfont->line_height : CONCHAR_HEIGHT) * draw_scale;
         s = p + 1;
     }
 
     if (flags & UI_DRAWCURSOR && com_localTime & BIT(8))
-        R_DrawKFontChar(last_x, last_y, scale, flags, 11, color, kfont);
+        R_DrawKFontChar(last_x, last_y, draw_scale, flags & ~(UI_LEFT | UI_RIGHT), 11, color, kfont);
 }
 
 
@@ -589,7 +711,8 @@ bool SCR_DemoBar_KeyEvent(int key, bool down)
  * Strictly respects user keybindings: caller only invokes for unbound keys. */
 bool SCR_DemoBar_HandleShortcutKey(int key)
 {
-    cvar_t *sc = Cvar_FindVar("cl_demo_shortcuts");
+    static cvar_t *sc = NULL;
+    if (!sc) sc = Cvar_FindVar("cl_demo_shortcuts");
     if (sc && !sc->integer) {
         return false;
     }
@@ -644,7 +767,8 @@ static void draw_progress_bar(float progress, bool paused, int framenum)
     int bar_y, bar_h;
     int scaled_w, scaled_y;
     int fps = BASE_FRAMERATE;
-    cvar_t *ts = Cvar_FindVar("timescale");
+    static cvar_t *ts = NULL;
+    if (!ts) ts = Cvar_FindVar("timescale");
     float speed = (ts && isfinite(ts->value) && ts->value > 0.0f) ? ts->value : 1.0f;
     float inv_scale = scr.hud_scale > 0.0f ? (1.0f / scr.hud_scale) : 1.0f;
     size_t len;
@@ -1612,7 +1736,7 @@ static void scr_crosshair_changed(cvar_t *self)
             ch_scale_changed(ch_scale);
             return;
         }
-        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
                                      Com_GameIsPaintball2() || Com_GameIsKingpin() || Com_GameIsSiN()) ? IF_OPTIONAL : 0);
         scr.crosshair_pic = R_RegisterImage(va("ch%i", self->integer), IT_PIC, flags);
         if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
@@ -1767,6 +1891,30 @@ void SCR_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsBlendo()) {
+        /* Gravity Bone and Thirty Flights of Loving render custom Blendo HUDs
+         * and loading cards and do not ship stock Quake II num_*, anum_*,
+         * inventory, field_3, or damage_indicator pics. Register shared pics
+         * optionally so startup logs stay free of spurious missing-asset noise. */
+        memset(scr.sb_pics, 0, sizeof(scr.sb_pics));
+        scr.inven_pic = 0;
+        scr.field_pic = 0;
+        scr.backtile_pic = R_RegisterImage("backtile", IT_PIC, IF_PERMANENT | IF_REPEAT | IF_OPTIONAL);
+        scr.pause_pic = R_RegisterImage("pause", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.loading_pic = R_RegisterImage("loading", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.damage_display_pic = R_RegisterImage("damage_indicator", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.damage_display_width = 0;
+        scr.damage_display_height = 0;
+        scr.net_pic = R_RegisterImage("net", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.hit_marker_pic = R_RegisterImage("marker", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr_crosshair_changed(scr_crosshair);
+        if (cgame && cgame->TouchPics)
+            cgame->TouchPics();
+        scr_font_changed(scr_font);
+        CL_Wheel_Precache();
+        return;
+    }
+
     for (i = 0; i < STAT_MINUS; i++)
         scr.sb_pics[0][i] = R_RegisterPic(va("num_%d", i));
     scr.sb_pics[0][i] = R_RegisterPic("num_minus");
@@ -1800,6 +1948,9 @@ void SCR_RegisterMedia(void)
     scr.hit_marker_pic = R_RegisterImage("marker", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
 
     scr_crosshair_changed(scr_crosshair);
+
+    if (Com_GameIsPaintball2())
+        SCR_PB2_LoadCharColors();
 
     if (cgame && cgame->TouchPics)
         cgame->TouchPics();
@@ -3385,6 +3536,7 @@ static void SCR_Draw2D(void)
     /* Draw optional modern RmlUi HUD or classic cgame HUD elements
      * Note: a scaling factor of 1 is fine, we're passing a "pre-scale" HUD rect
      * and the drawing functions do the scaling */
+    CG_BeginHudFrame();
     bool modern_hud = UI_Modern_DrawHud(cls.realtime);
     R_SetScale(scr.hud_scale);
     if (!modern_hud) {

@@ -454,7 +454,7 @@ bool Aspect_ColorCodePalette(char digit, uint8_t out_rgb[3])
     return true;
 }
 
-size_t Aspect_VisibleStringLength(const char *s, size_t maxlen)
+size_t Aspect_VisibleStringLengthEx(const char *s, size_t maxlen, bool pb2_codes)
 {
     if (!s || maxlen == 0)
         return 0;
@@ -462,6 +462,19 @@ size_t Aspect_VisibleStringLength(const char *s, size_t maxlen)
     size_t visible = 0;
     size_t i = 0;
     while (i < maxlen && s[i] != '\0') {
+        if (pb2_codes) {
+            unsigned char uc = (unsigned char)s[i];
+            if (uc == 136u) {
+                i++;
+                if (i < maxlen && s[i] != '\0')
+                    i++;
+                continue;
+            }
+            if (uc == 133u || uc == 134u || uc == 135u) {
+                i++;
+                continue;
+            }
+        }
         if (s[i] == '^' && (i + 1) < maxlen && s[i + 1] != '\0') {
             char next = s[i + 1];
             if ((next >= '0' && next <= '9') || next == '^') {
@@ -475,4 +488,9 @@ size_t Aspect_VisibleStringLength(const char *s, size_t maxlen)
         i++;
     }
     return visible;
+}
+
+size_t Aspect_VisibleStringLength(const char *s, size_t maxlen)
+{
+    return Aspect_VisibleStringLengthEx(s, maxlen, false);
 }

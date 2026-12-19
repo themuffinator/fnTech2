@@ -1,0 +1,162 @@
+{
+  "record": "2026-12-19-compatibility-and-optimization-round",
+  "date": "2026-12-19",
+  "base_commit": "9e9be083",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "meson_tests_passed": 44,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "meson_tests_passed": 44,
+      "meson_tests_failed": 0
+    }
+  ],
+  "python_tests": {
+    "command": "pytest tests/ -q",
+    "passed": 187,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/qw_compat_tests.c::test_qw_fte_extensions_and_master_reply",
+    "tests/aspect_tests.c::test_uxln08_hud_aspect_digits_icons_and_colors (Paintball 2 visible string length)"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_gl_instancing_parity",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "instancing_parity": {
+        "r_gl_instancing_1_vs_0_mae": 0.0,
+        "max_channel_diff": 0,
+        "pct_pixels_gt_2": 0.0
+      }
+    },
+    {
+      "name": "q2re_vk",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "paintball2_gl",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "opengl",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "notes": "Verified char_colors.tga colored Paintball 2 text rendering on HUD/MOTD."
+    },
+    {
+      "name": "paintball2_vk",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Completed in 4.9s with +set public 0 (avoiding gamex86.dll blocking master DNS timeout)."
+    },
+    {
+      "name": "tfol_gl",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "opengl",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "missing_q2_hud_pic_warnings": 0
+    },
+    {
+      "name": "tfol_vk",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "vulkan",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "missing_q2_hud_pic_warnings": 0
+    },
+    {
+      "name": "qw_gl",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "opengl",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "observed_cvars": {
+        "cl_maxfps": "77",
+        "cl_physfps": "77"
+      }
+    },
+    {
+      "name": "qw_vk",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "observed_cvars": {
+        "cl_maxfps": "77",
+        "cl_physfps": "77"
+      }
+    },
+    {
+      "name": "q2_classic_gl",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "opengl",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0
+    },
+    {
+      "name": "q2_classic_vk",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    }
+  ]
+}

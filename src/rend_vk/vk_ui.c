@@ -4951,6 +4951,42 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
                 return true;
             }
         }
+
+        /* Soldier of Fortune animated .ifl frame lists: resolve first frame */
+        if (Com_GameIsSoF() && !parallel_io) {
+            Q_strlcpy(candidate, normalized_name, sizeof(candidate));
+            if (VK_UI_ReplaceExtension(candidate, sizeof(candidate), ".ifl")) {
+                char *ifl_buf = NULL;
+                int ifl_len = FS_LoadFileEx(candidate, (void **)&ifl_buf, pflag, TAG_RENDERER);
+                if (ifl_buf && ifl_len > 0) {
+                    char base_dir[MAX_QPATH];
+                    const char *slash = strrchr(candidate, '/');
+                    if (slash) {
+                        size_t dlen = min((size_t)(slash - candidate), sizeof(base_dir) - 1u);
+                        memcpy(base_dir, candidate, dlen);
+                        base_dir[dlen] = '\0';
+                    } else {
+                        base_dir[0] = '\0';
+                    }
+                    char resolved[MAX_QPATH];
+                    bool has_first = SoF_ResolveIFLFirstFrame(ifl_buf, (size_t)ifl_len, base_dir,
+                                                              resolved, sizeof(resolved));
+                    FS_FreeFile(ifl_buf);
+                    if (has_first &&
+                        VK_UI_LoadRgbaFromFileEx(resolved, type, alpha_key_zero, out_w, out_h,
+                                                 out_rgba, out_flags, out_compressed,
+                                                 pflag, false)) {
+                        if (out_logical_w)
+                            *out_logical_w = *out_w;
+                        if (out_logical_h)
+                            *out_logical_h = *out_h;
+                        return true;
+                    }
+                } else if (ifl_buf) {
+                    FS_FreeFile(ifl_buf);
+                }
+            }
+        }
     }
 
     return false;
@@ -5459,7 +5495,6 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -5545,7 +5580,6 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
     };
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(vk_ui.white_image);
     if (!image || !image->descriptor_set) {
@@ -5662,7 +5696,6 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -6597,7 +6630,6 @@ void VK_UI_BeginFrame(void)
 
     VK_UI_RefreshVirtualMetrics();
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
 
     vk_ui.draw_count = 0;
     vk_ui.sdf_cmd_count = 0;
@@ -7781,7 +7813,6 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**raw**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
@@ -8430,7 +8461,6 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**raw_hdr**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
@@ -8500,7 +8530,6 @@ qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
 
     const char *resolved_name = name ? name : "**lightmap**";
     const VkFormat target_fmt = is_rgba16f ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
@@ -8835,7 +8864,6 @@ VkDescriptorSet VK_UI_GetDescriptorSetForImage(qhandle_t pic)
     }
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -8895,7 +8923,6 @@ bool VK_UI_GetMaterialImageInfos(qhandle_t pic,
         return false;
     }
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
     VK_UI_ResolvePic(&pic);
 
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
@@ -9283,7 +9310,6 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
         return;
 
     VK_UI_EnsureDefaultImages();
-    FS_RefreshDirtyDirIndices();
     qhandle_t pic = texture;
     VK_UI_ResolvePic(&pic);
     vk_ui_image_t *image = VK_UI_ImageForHandle(pic);

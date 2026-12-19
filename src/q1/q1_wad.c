@@ -36,6 +36,17 @@ static uint32_t q1_pal_generation;
 
 static byte     q1_colormap[Q1_COLORMAP_BYTES];
 static bool     q1_colormap_loaded;
+static uint64_t q1_colormap_hash;
+
+static uint64_t Q1_HashColormapBytes(const byte *cm)
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < Q1_COLORMAP_BYTES; i++) {
+        h ^= (uint64_t)cm[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h ? h : 1u;
+}
 
 static q1_wad_t q1_default_wad;
 static bool     q1_default_wad_loaded;
@@ -128,6 +139,7 @@ bool Q1_Colormap_LoadFromMemory(const byte *raw, size_t len)
     }
     memcpy(q1_colormap, raw, Q1_COLORMAP_BYTES);
     q1_colormap_loaded = true;
+    q1_colormap_hash = Q1_HashColormapBytes(q1_colormap);
     Q1_RebuildPaletteTables();
     return true;
 }
@@ -153,6 +165,7 @@ bool Q1_Colormap_Load(void)
         FS_FreeFile(data);
     }
     q1_colormap_loaded = false;
+    q1_colormap_hash = 0;
     Q1_RebuildPaletteTables();
     return false;
 }
@@ -165,6 +178,11 @@ bool Q1_Colormap_IsLoaded(void)
 const byte *Q1_Colormap_Data(void)
 {
     return q1_colormap_loaded ? q1_colormap : NULL;
+}
+
+uint64_t Q1_Colormap_Hash(void)
+{
+    return q1_colormap_loaded ? q1_colormap_hash : 0u;
 }
 
 bool Q1_Palette_IsFullbright(byte idx)
@@ -210,6 +228,7 @@ bool Q1_Palette_Reload(void)
 {
     q1_pal_loaded = false;
     q1_colormap_loaded = false;
+    q1_colormap_hash = 0;
     return Q1_Palette_Load();
 }
 

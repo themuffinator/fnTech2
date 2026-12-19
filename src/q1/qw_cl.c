@@ -111,6 +111,14 @@ static struct {
     int                 validsequence;
     int                 parsecount;
     int                 oldparsecount;
+    int                 last_synced_seq;
+    double              snap_time;
+    double              prev_snap_time;
+
+    /* Negotiated protocol extension bitmasks (FTEX / FTE2 / MVD1) */
+    uint32_t            fte1_extensions;
+    uint32_t            fte2_extensions;
+    uint32_t            mvd1_extensions;
 
     qw_movevars_t       movevars;
     float               entgravity;
@@ -189,6 +197,10 @@ static cvar_t *qw_cl_nopred;
 static cvar_t *qw_cl_pushlatency;
 static cvar_t *qw_cl_noskins;
 static cvar_t *qw_cl_maxfps;
+static cvar_t *qw_cl_physfps;
+static cvar_t *qw_cl_nolerp;
+
+static void QW_CL_ReadDemoPackets(void);
 
 /* Forward declarations */
 static void QW_CL_ParseServerMessage(sizebuf_t *msg);
@@ -771,6 +783,102 @@ void QW_CL_DemoAdjustSpeed(bool faster)
     double spd = (qw_cl.demo_speed > 0.0) ? qw_cl.demo_speed : 1.0;
     spd = faster ? min(spd * 2.0, 8.0) : max(spd * 0.5, 0.25);
     qw_cl.demo_speed = spd;
+}
+
+void QW_CL_DemoSetSpeed(double speed)
+{
+    if (!qw_cl.demoplayback) return;
+    qw_cl.demo_speed = Q_clipf((float)speed, 0.05f, 16.0f);
+}
+
+double QW_CL_DemoGetSpeed(void)
+{
+    return (qw_cl.demo_speed > 0.0) ? qw_cl.demo_speed : 1.0;
+}
+
+bool QW_CL_DemoIsPaused(void)
+{
+    return qw_cl.demo_paused;
+}
+
+bool QW_CL_DemoSeek(double target_time)
+{
+    if (!qw_cl.demoplayback || !qw_cl.demoplay_file) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (target_time < 0.0) target_time = 0.0;
+
+    if (target_time < qw_cl.demo_time || qw_cl.state != QW_CA_ACTIVE) {
+        if (FS_Seek(qw_cl.demoplay_file, 0, SEEK_SET) < 0)
+            return false;
+        CL_EnhancedFX_Clear();
+        CL_LiquidSplash_Reset();
+        Q1_CL_ClearState();
+        memset(qw_cl.players, 0, sizeof(qw_cl.players));
+        memset(qw_cl.baselines, 0, sizeof(qw_cl.baselines));
+        memset(qw_cl.frames, 0, sizeof(qw_cl.frames));
+        memset(qw_cl.explosions, 0, sizeof(qw_cl.explosions));
+        QW_Pmove_DefaultMovevars(&qw_cl.movevars);
+        QW_Netchan_Setup(QW_NS_CLIENT, &qw_cl.netchan, NULL, qw_cl.qport);
+        qw_cl.demo_file_pos = 0;
+        qw_cl.demo_time = 0.0;
+        qw_cl.demo_next_time = 0.0;
+        qw_cl.demo_have_pending_hdr = false;
+        qw_cl.validsequence = 0;
+        qw_cl.last_synced_seq = 0;
+        qw_cl.sim_valid = false;
+        qw_cl.state = QW_CA_DEMOSTART;
+    }
+
+    qw_cl.demo_time = target_time;
+    for (int iter = 0; iter < 1024 && qw_cl.demoplayback; iter++) {
+        QW_CL_ReadDemoPackets();
+        if (qw_cl.state == QW_CA_ACTIVE && qw_cl.demo_have_pending_hdr &&
+            qw_cl.demo_next_time > qw_cl.demo_time) {
+            break;
+        }
+    }
+
+    if (qw_cl.demoplayback) {
+        q1_cl.time = qw_cl.demo_time;
+        q1_cl.oldtime = qw_cl.demo_time;
+        S_StopAllSounds();
+        return true;
+    }
+    return false;
+}
+
+bool QW_CL_DemoRewind(double delta_seconds)
+{
+    if (!qw_cl.demoplayback) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (delta_seconds <= 0.0) delta_seconds = 5.0;
+    double target = qw_cl.demo_time - delta_seconds;
+    if (target < 0.0) target = 0.0;
+    return QW_CL_DemoSeek(target);
+}
+
+void QW_CL_DemoStep(int delta_frames)
+{
+    if (!qw_cl.demoplayback || !delta_frames) return;
+    qw_cl.demo_paused = true;
+    double target = qw_cl.demo_time + (double)delta_frames * (1.0 / 77.0);
+    if (target < 0.0) target = 0.0;
+    QW_CL_DemoSeek(target);
+}
+
+void QW_CL_DemoSeekPercent(float percent)
+{
+    if (!qw_cl.demoplayback || qw_cl.demo_file_size <= 0) return;
+    float p = Q_clipf(percent, 0.0f, 99.5f) * 0.01f;
+    double prog = (double)qw_cl.demo_file_pos / (double)qw_cl.demo_file_size;
+    if (prog > 0.01 && qw_cl.demo_time > 0.05) {
+        double est_total = qw_cl.demo_time / prog;
+        QW_CL_DemoSeek(est_total * (double)p);
+    }
 }
 
 static bool QW_CL_DemoReadExact(void *dst, size_t n)
@@ -1420,8 +1528,10 @@ static void QW_CL_ParseDownload(sizebuf_t *msg)
 
 static void QW_CL_ParseServerData(sizebuf_t *msg)
 {
-    int proto = SZ_ReadLong(msg);
-    if (proto != QW_PROTOCOL_VERSION) {
+    int proto = 0;
+    uint32_t fte1 = 0, fte2 = 0, mvd1 = 0;
+    if (!QW_ParseServerDataProtocol(msg, &proto, &fte1, &fte2, &mvd1) ||
+        proto != QW_PROTOCOL_VERSION) {
         Com_EPrintf("QW_CL: unsupported server protocol %d (expected %d)\n",
                     proto, QW_PROTOCOL_VERSION);
         QW_CL_Disconnect();
@@ -1433,9 +1543,15 @@ static void QW_CL_ParseServerData(sizebuf_t *msg)
     memset(qw_cl.baselines, 0, sizeof(qw_cl.baselines));
     memset(qw_cl.frames, 0, sizeof(qw_cl.frames));
     memset(qw_cl.explosions, 0, sizeof(qw_cl.explosions));
+    qw_cl.fte1_extensions = fte1;
+    qw_cl.fte2_extensions = fte2;
+    qw_cl.mvd1_extensions = mvd1;
     qw_cl.num_saved_statics = 0;
     qw_cl.num_nails = 0;
     qw_cl.validsequence = 0;
+    qw_cl.last_synced_seq = 0;
+    qw_cl.snap_time = 0.0;
+    qw_cl.prev_snap_time = 0.0;
     qw_cl.sim_valid = false;
     qw_cl.entgravity = 1.0f;
     qw_cl.maxspeed = 320.0f;
@@ -1544,6 +1660,18 @@ static void QW_CL_ParseModellist(sizebuf_t *msg)
     /* All sounds & models received: load world BSP + models + sounds */
     Q1_CL_ReloadMapMedia();
 
+    /* Load optional locs/<map>.loc for QuakeWorld callouts */
+    LOC_FreeLocations();
+    if (q1_cl.model_names[1][0]) {
+        char mapbase[MAX_QPATH];
+        const char *mpath = q1_cl.model_names[1];
+        const char *slash = strrchr(mpath, '/');
+        Q_strlcpy(mapbase, slash ? slash + 1 : mpath, sizeof(mapbase));
+        char *dot = strrchr(mapbase, '.');
+        if (dot) *dot = '\0';
+        LOC_LoadLocationsForMap(mapbase);
+    }
+
     /* Ensure explosion sprite & spike model are registered if present */
     if (!qw_cl.explod_model_idx) {
         for (int i = 2; i < QW_MAX_MODELS && q1_cl.model_names[i][0]; i++) {
@@ -1616,6 +1744,7 @@ static void QW_CL_ParseServerMessage(sizebuf_t *msg)
             } else {
                 Com_Printf("%s", text);
             }
+            Cmd_ExecTrigger(text);
             break;
         }
 
@@ -2138,6 +2267,7 @@ void QW_CL_SyncRenderEntities(void)
         }
         VectorCopy(qw_cl.simvel, q1_cl.velocity);
         q1_cl.onground = (qw_cl.onground != -1);
+        q1_cl.inwater = (qw_cl.waterlevel >= 2);
         if (!qw_cl.demoplayback && !q1_cl.intermission) {
             VectorCopy(qw_cl.simangles, q1_cl.viewangles);
         }
@@ -2145,6 +2275,34 @@ void QW_CL_SyncRenderEntities(void)
 
     if (!frame) {
         return;
+    }
+
+    /* Track snapshot arrival timing for smooth high-Hz entity/player interpolation */
+    bool new_snap = (qw_cl.validsequence != qw_cl.last_synced_seq);
+    if (new_snap) {
+        qw_cl.prev_snap_time = qw_cl.snap_time;
+        qw_cl.snap_time = qw_cl.realtime;
+        qw_cl.last_synced_seq = qw_cl.validsequence;
+    }
+    bool nolerp = (qw_cl_nolerp && qw_cl_nolerp->integer != 0);
+    float interp_frac = 1.0f;
+    if (!nolerp && qw_cl.prev_snap_time > 0.0) {
+        double dt = qw_cl.snap_time - qw_cl.prev_snap_time;
+        if (dt >= 0.005 && dt <= 0.25) {
+            interp_frac = Q_clipf((float)((qw_cl.realtime - qw_cl.snap_time) / dt), 0.0f, 1.0f);
+        }
+    }
+
+    /* Compute bounded pushlatency extrapolation time for non-local players */
+    float push_sec = 0.0f;
+    if (!qw_cl.demoplayback && qw_cl_pushlatency && qw_cl_pushlatency->value != 0.0f) {
+        float pl_ms = qw_cl_pushlatency->value;
+        if (pl_ms <= -999.0f) {
+            float ping_ms = (float)qw_cl.players[qw_cl.playernum].ping;
+            pl_ms = -ping_ms * 0.5f;
+        }
+        /* Negative pushlatency pulls players forward in time (standard QW convention) */
+        push_sec = Q_clipf(-pl_ms * 0.001f, -0.10f, 0.10f);
     }
 
     /* 1. Sync all active players into entity slots 1..32 */
@@ -2164,11 +2322,38 @@ void QW_CL_SyncRenderEntities(void)
             VectorCopy(qw_cl.simangles, ent->angles);
             ent->angles[0] /= -3.0f;
             ent->angles[2] = 0.0f;
+            VectorCopy(ent->origin, ent->msg_origins[0]);
+            VectorCopy(ent->origin, ent->msg_origins[1]);
+            VectorCopy(ent->angles, ent->msg_angles[0]);
+            VectorCopy(ent->angles, ent->msg_angles[1]);
         } else {
-            VectorCopy(ps->origin, ent->origin);
-            VectorCopy(ps->viewangles, ent->angles);
-            ent->angles[0] /= -3.0f;
-            ent->angles[2] = 0.0f;
+            vec3_t target_org, target_ang;
+            VectorMA(ps->origin, push_sec, ps->velocity, target_org);
+            VectorCopy(ps->viewangles, target_ang);
+            target_ang[0] /= -3.0f;
+            target_ang[2] = 0.0f;
+
+            bool had_prev = (ent->msgtime > 0.0 && (q1_cl.mtime[0] - ent->msgtime) < 0.25);
+            if (new_snap) {
+                if (!had_prev || VectorDistance(ent->msg_origins[0], target_org) > 128.0f) {
+                    VectorCopy(target_org, ent->msg_origins[1]);
+                    VectorCopy(target_ang, ent->msg_angles[1]);
+                } else {
+                    VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
+                    VectorCopy(ent->msg_angles[0], ent->msg_angles[1]);
+                }
+                VectorCopy(target_org, ent->msg_origins[0]);
+                VectorCopy(target_ang, ent->msg_angles[0]);
+            }
+            if (nolerp) {
+                VectorCopy(ent->msg_origins[0], ent->origin);
+                VectorCopy(ent->msg_angles[0], ent->angles);
+            } else {
+                LerpVector(ent->msg_origins[1], ent->msg_origins[0], interp_frac, ent->origin);
+                for (int a = 0; a < 3; a++) {
+                    ent->angles[a] = LerpAngle(ent->msg_angles[1][a], ent->msg_angles[0][a], interp_frac);
+                }
+            }
         }
         ent->modelindex = ps->modelindex ? ps->modelindex : qw_cl.player_model_idx;
         if (ent->frame != ps->onground) {
@@ -2213,8 +2398,27 @@ void QW_CL_SyncRenderEntities(void)
         VectorCopy(ent->origin, old_org);
         bool had_prev = (ent->msgtime == q1_cl.mtime[1]);
 
-        VectorCopy(st->origin, ent->origin);
-        VectorCopy(st->angles, ent->angles);
+        if (new_snap) {
+            if (!had_prev || VectorDistance(ent->msg_origins[0], st->origin) > 128.0f) {
+                VectorCopy(st->origin, ent->msg_origins[1]);
+                VectorCopy(st->angles, ent->msg_angles[1]);
+            } else {
+                VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
+                VectorCopy(ent->msg_angles[0], ent->msg_angles[1]);
+            }
+            VectorCopy(st->origin, ent->msg_origins[0]);
+            VectorCopy(st->angles, ent->msg_angles[0]);
+        }
+
+        if (nolerp) {
+            VectorCopy(st->origin, ent->origin);
+            VectorCopy(st->angles, ent->angles);
+        } else {
+            LerpVector(ent->msg_origins[1], ent->msg_origins[0], interp_frac, ent->origin);
+            for (int a = 0; a < 3; a++) {
+                ent->angles[a] = LerpAngle(ent->msg_angles[1][a], ent->msg_angles[0][a], interp_frac);
+            }
+        }
         ent->modelindex = st->modelindex;
         if (ent->frame != st->frame) {
             ent->oldframe = ent->frame;
@@ -2439,7 +2643,10 @@ static void QW_CL_SendCmd(double frametime)
         return;
     }
 
-    int maxfps = qw_cl_maxfps ? Q_clip(qw_cl_maxfps->integer, 20, 250) : 77;
+    int phys_hz = (qw_cl_physfps && qw_cl_physfps->integer > 0)
+                      ? qw_cl_physfps->integer
+                      : (qw_cl_maxfps ? qw_cl_maxfps->integer : 77);
+    int maxfps = Q_clip(phys_hz, 20, 250);
     double interval = 1.0 / (double)maxfps;
     qw_cl.cmd_accum += frametime;
 
@@ -2449,10 +2656,14 @@ static void QW_CL_SendCmd(double frametime)
     }
     qw_cl.send_initial_cmd = false;
 
-    double msec_d = qw_cl.cmd_accum * 1000.0;
+    double msec_d = floor(qw_cl.cmd_accum * 1000.0);
     if (msec_d < 1.0) msec_d = 1.0;
     if (msec_d > 200.0) msec_d = 200.0;
-    qw_cl.cmd_accum = 0.0;
+    byte cmd_msec = (byte)Q_clip((int)msec_d, 1, 250);
+    qw_cl.cmd_accum -= (double)cmd_msec * 0.001;
+    if (qw_cl.cmd_accum < 0.0 || qw_cl.cmd_accum > 0.2) {
+        qw_cl.cmd_accum = 0.0;
+    }
 
     int seq = qw_cl.netchan.outgoing_sequence;
     qw_cl_frame_t *frame = &qw_cl.frames[seq & QW_UPDATE_MASK];
@@ -2461,7 +2672,7 @@ static void QW_CL_SendCmd(double frametime)
 
     qw_usercmd_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.msec = (byte)Q_clip((int)msec_d, 1, 250);
+    cmd.msec = cmd_msec;
 
     vec3_t angles;
     float fwd = 0.0f, side = 0.0f, up = 0.0f;
@@ -2900,6 +3111,8 @@ void QW_CL_Init(void)
     qw_cl_pushlatency = Cvar_Get("pushlatency", "-999", CVAR_ARCHIVE);
     qw_cl_noskins     = Cvar_Get("noskins", "0", CVAR_ARCHIVE);
     qw_cl_maxfps      = Cvar_Get("cl_maxfps", "77", CVAR_ARCHIVE);
+    qw_cl_physfps     = Cvar_Get("cl_physfps", "77", CVAR_ARCHIVE);
+    qw_cl_nolerp      = Cvar_Get("cl_nolerp", "0", 0);
 
     qw_cl_name->changed        = QW_CL_UserinfoCvarChanged;
     qw_cl_team->changed        = QW_CL_UserinfoCvarChanged;

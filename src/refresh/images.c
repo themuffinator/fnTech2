@@ -2156,6 +2156,52 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
         }
     }
 
+    if (Com_GameIsSoF() && (size_t)image->baselen + 5u < sizeof(image->name)) {
+        char ifl_path[MAX_QPATH];
+        memcpy(ifl_path, image->name, (size_t)image->baselen);
+        memcpy(ifl_path + image->baselen, ".ifl", 5u);
+        char *ifl_buf = NULL;
+        int ifl_len = FS_LoadFileEx(ifl_path, (void **)&ifl_buf, fs_flags, TAG_RENDERER);
+        if (ifl_buf && ifl_len > 0) {
+            char base_dir[MAX_QPATH];
+            const char *slash = strrchr(ifl_path, '/');
+            if (slash) {
+                size_t dlen = min((size_t)(slash - ifl_path), sizeof(base_dir) - 1u);
+                memcpy(base_dir, ifl_path, dlen);
+                base_dir[dlen] = '\0';
+            } else {
+                base_dir[0] = '\0';
+            }
+            char resolved[MAX_QPATH];
+            bool has_first = SoF_ResolveIFLFirstFrame(ifl_buf, (size_t)ifl_len, base_dir,
+                                                      resolved, sizeof(resolved));
+            FS_FreeFile(ifl_buf);
+            if (has_first) {
+                const char *dot = strrchr(resolved, '.');
+                imageformat_t ifl_fmt = IM_M32;
+                if (dot && dot[1]) {
+                    for (int k = 0; k < IM_MAX; k++) {
+                        if (!Q_stricmp(dot + 1, img_loaders[k].ext)) {
+                            ifl_fmt = (imageformat_t)k;
+                            break;
+                        }
+                    }
+                }
+                char saved_name[MAX_QPATH];
+                int saved_baselen = image->baselen;
+                Q_strlcpy(saved_name, image->name, sizeof(saved_name));
+                Q_strlcpy(image->name, resolved, sizeof(image->name));
+                ret = try_image_format_ex(ifl_fmt, image, pic, fs_flags, allow_compressed);
+                Q_strlcpy(image->name, saved_name, sizeof(image->name));
+                image->baselen = saved_baselen;
+                if (ret >= 0)
+                    return ret;
+            }
+        } else if (ifl_buf) {
+            FS_FreeFile(ifl_buf);
+        }
+    }
+
     return last_err;
 }
 

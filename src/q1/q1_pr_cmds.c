@@ -535,19 +535,34 @@ static void Q1_PF_Find(void)
 {
     int e = Q1_G_EDICTNUM(Q1_OFS_PARM0);
     int f = Q1_G_INT(Q1_OFS_PARM1);
-    const char *s = Q1_G_STRING(Q1_OFS_PARM2);
+    const int s_ofs = Q1_G_INT(Q1_OFS_PARM2);
+    const char *s = Q1_PR_GetString(s_ofs);
     if (!s) {
         Q1_PR_RunError("PF_Find: bad search string");
     }
+    const char s0 = s[0];
+    const bool s_empty = (s0 == '\0');
 
     for (e++; e < q1_sv.num_edicts; e++) {
         q1_edict_t *ed = Q1_EDICT_NUM(e);
         if (ed->free) continue;
         q1_eval_t *val = Q1_GetEdictFieldValue(ed, f);
         if (!val) continue;
-        const char *t = Q1_PR_GetString(val->string);
+        const int v_ofs = val->string;
+        if (v_ofs == s_ofs && v_ofs != 0) {
+            Q1_RETURN_EDICT(ed);
+            return;
+        }
+        if (v_ofs == 0) {
+            if (s_empty) {
+                Q1_RETURN_EDICT(ed);
+                return;
+            }
+            continue;
+        }
+        const char *t = Q1_PR_GetString(v_ofs);
         if (!t) continue;
-        if (!strcmp(t, s)) {
+        if (t[0] == s0 && !strcmp(t, s)) {
             Q1_RETURN_EDICT(ed);
             return;
         }

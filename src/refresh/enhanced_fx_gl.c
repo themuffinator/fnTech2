@@ -42,10 +42,17 @@ static uint32_t                     gl_efx_expand_fx_cap;
 static r_gpu_fx_distort_instance_t *gl_efx_expand_dist;
 static uint32_t                     gl_efx_expand_dist_cap;
 
-static bool gl_efx_ensure_vbo(GLuint ring_bufs[GL_RING_FRAMES],
-                              size_t ring_sizes[GL_RING_FRAMES],
-                              size_t required_bytes,
-                              GLuint *out_buf)
+static unsigned                     gl_efx_fx_vbo_frame[GL_RING_FRAMES];
+static bool                         gl_efx_fx_vbo_used[GL_RING_FRAMES];
+static unsigned                     gl_efx_fx_ssbo_frame[GL_RING_FRAMES];
+static bool                         gl_efx_fx_ssbo_used[GL_RING_FRAMES];
+
+static bool gl_efx_ensure_vbo_ex(GLuint ring_bufs[GL_RING_FRAMES],
+                                 size_t ring_sizes[GL_RING_FRAMES],
+                                 unsigned ring_frames[GL_RING_FRAMES],
+                                 bool ring_used[GL_RING_FRAMES],
+                                 size_t required_bytes,
+                                 GLuint *out_buf)
 {
     if (!required_bytes || !out_buf)
         return false;
@@ -58,21 +65,40 @@ static bool gl_efx_ensure_vbo(GLuint ring_bufs[GL_RING_FRAMES],
         return false;
 
     GL_BindBuffer(GL_ARRAY_BUFFER, buf);
+    const bool same_frame_rewrite =
+        ring_frames && ring_used && ring_used[slot] && ring_frames[slot] == glr.drawframe;
     if (ring_sizes[slot] < required_bytes) {
         size_t alloc = max(required_bytes, (size_t)65536u);
         if (ring_sizes[slot] > 0 && alloc < ring_sizes[slot] * 2u)
             alloc = ring_sizes[slot] * 2u;
         qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)alloc, NULL, GL_STREAM_DRAW);
         ring_sizes[slot] = alloc;
+    } else if (same_frame_rewrite) {
+        /* Orphan before second write in the same frame (e.g. reflection + main pass). */
+        qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)ring_sizes[slot], NULL, GL_STREAM_DRAW);
+    }
+    if (ring_frames && ring_used) {
+        ring_frames[slot] = glr.drawframe;
+        ring_used[slot] = true;
     }
     *out_buf = buf;
     return true;
 }
 
-static bool gl_efx_ensure_ssbo(GLuint ring_bufs[GL_RING_FRAMES],
-                               size_t ring_sizes[GL_RING_FRAMES],
-                               size_t required_bytes,
-                               GLuint *out_buf)
+static bool gl_efx_ensure_vbo(GLuint ring_bufs[GL_RING_FRAMES],
+                              size_t ring_sizes[GL_RING_FRAMES],
+                              size_t required_bytes,
+                              GLuint *out_buf)
+{
+    return gl_efx_ensure_vbo_ex(ring_bufs, ring_sizes, NULL, NULL, required_bytes, out_buf);
+}
+
+static bool gl_efx_ensure_ssbo_ex(GLuint ring_bufs[GL_RING_FRAMES],
+                                  size_t ring_sizes[GL_RING_FRAMES],
+                                  unsigned ring_frames[GL_RING_FRAMES],
+                                  bool ring_used[GL_RING_FRAMES],
+                                  size_t required_bytes,
+                                  GLuint *out_buf)
 {
     if (!required_bytes || !out_buf)
         return false;
@@ -85,15 +111,32 @@ static bool gl_efx_ensure_ssbo(GLuint ring_bufs[GL_RING_FRAMES],
         return false;
 
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    const bool same_frame_rewrite =
+        ring_frames && ring_used && ring_used[slot] && ring_frames[slot] == glr.drawframe;
     if (ring_sizes[slot] < required_bytes) {
         size_t alloc = max(required_bytes, (size_t)65536u);
         if (ring_sizes[slot] > 0 && alloc < ring_sizes[slot] * 2u)
             alloc = ring_sizes[slot] * 2u;
         qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)alloc, NULL, GL_STREAM_DRAW);
         ring_sizes[slot] = alloc;
+    } else if (same_frame_rewrite) {
+        /* Orphan before second write in the same frame (e.g. reflection + main pass). */
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)ring_sizes[slot], NULL, GL_STREAM_DRAW);
+    }
+    if (ring_frames && ring_used) {
+        ring_frames[slot] = glr.drawframe;
+        ring_used[slot] = true;
     }
     *out_buf = buf;
     return true;
+}
+
+static bool gl_efx_ensure_ssbo(GLuint ring_bufs[GL_RING_FRAMES],
+                               size_t ring_sizes[GL_RING_FRAMES],
+                               size_t required_bytes,
+                               GLuint *out_buf)
+{
+    return gl_efx_ensure_ssbo_ex(ring_bufs, ring_sizes, NULL, NULL, required_bytes, out_buf);
 }
 
 static void gl_efx_bind_vbo_attribs(GLuint vbo, GLsizei stride, int attr_count)
@@ -188,7 +231,11 @@ void GL_EnhancedFX_BeginFrame(void)
     if (!gl_efx_cfg.enabled || !gl_static.use_shaders ||
         (glr.fd.rdflags & RDF_NOWORLDMODEL)) {
         if (!gl_efx_cfg.enabled && gl_static.efx_atlas_vram_bytes > 0) {
-            GL_ReleaseEnhancedFXAtlases();
+            memset(gl_efx_fx_vbo_frame, 0, sizeof(gl_efx_fx_vbo_frame));
+    memset(gl_efx_fx_vbo_used, 0, sizeof(gl_efx_fx_vbo_used));
+    memset(gl_efx_fx_ssbo_frame, 0, sizeof(gl_efx_fx_ssbo_frame));
+    memset(gl_efx_fx_ssbo_used, 0, sizeof(gl_efx_fx_ssbo_used));
+    GL_ReleaseEnhancedFXAtlases();
         }
         R_EnhancedFX_UpdateRenderStats(0, 0, 0, 0.0f, 0.0f, 0.0f);
         return;
@@ -441,8 +488,11 @@ void GL_DrawEnhancedFX(void)
     if (use_ssbo) {
         const size_t bytes = (size_t)count * sizeof(r_gpu_fx_instance_t);
         GLuint ssbo = 0;
-        if (!gl_efx_ensure_ssbo(gl_static.efx_fx_ssbo,
-                                gl_static.efx_fx_ssbo_size, bytes, &ssbo))
+        if (!gl_efx_ensure_ssbo_ex(gl_static.efx_fx_ssbo,
+                                   gl_static.efx_fx_ssbo_size,
+                                   gl_efx_fx_ssbo_frame,
+                                   gl_efx_fx_ssbo_used,
+                                   bytes, &ssbo))
             return;
         qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes,
                          batch->fx_instances);
@@ -467,7 +517,9 @@ void GL_DrawEnhancedFX(void)
             dst[0] = inst; dst[1] = inst; dst[2] = inst;
             dst[3] = inst; dst[4] = inst; dst[5] = inst;
         }
-        if (!gl_efx_ensure_vbo(gl_static.efx_vbo, gl_static.efx_vbo_size, bytes, &vbo))
+        if (!gl_efx_ensure_vbo_ex(gl_static.efx_vbo, gl_static.efx_vbo_size,
+                                  gl_efx_fx_vbo_frame, gl_efx_fx_vbo_used,
+                                  bytes, &vbo))
             return;
         qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, gl_efx_expand_fx);
         c.streamedVertexBytes += bytes;
@@ -581,6 +633,10 @@ void GL_EnhancedFX_Shutdown(void)
     free(gl_efx_expand_dist);
     gl_efx_expand_dist = NULL;
     gl_efx_expand_dist_cap = 0;
+    memset(gl_efx_fx_vbo_frame, 0, sizeof(gl_efx_fx_vbo_frame));
+    memset(gl_efx_fx_vbo_used, 0, sizeof(gl_efx_fx_vbo_used));
+    memset(gl_efx_fx_ssbo_frame, 0, sizeof(gl_efx_fx_ssbo_frame));
+    memset(gl_efx_fx_ssbo_used, 0, sizeof(gl_efx_fx_ssbo_used));
     GL_ReleaseEnhancedFXAtlases();
     gl_efx_batch_ready = false;
 }

@@ -248,6 +248,10 @@ clear:
             qglEnable(GL_SCISSOR_TEST);
             qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
             draw.scissor = true;
+            draw.scissor_box[0] = r_config.crop_x;
+            draw.scissor_box[1] = gl_crop_y;
+            draw.scissor_box[2] = r_config.width;
+            draw.scissor_box[3] = r_config.height;
         } else if (draw.scissor) {
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
@@ -277,11 +281,17 @@ clear:
         goto clear;
 
     const int phys_h = R_PhysicalHeight();
+    const GLint sx = r_config.crop_x + rc.left;
+    const GLint sy = phys_h - (r_config.crop_y + rc.bottom);
+    const GLint sw = rc.right - rc.left;
+    const GLint sh = rc.bottom - rc.top;
     qglEnable(GL_SCISSOR_TEST);
-    qglScissor(r_config.crop_x + rc.left,
-               phys_h - (r_config.crop_y + rc.bottom),
-               rc.right - rc.left, rc.bottom - rc.top);
+    qglScissor(sx, sy, sw, sh);
     draw.scissor = true;
+    draw.scissor_box[0] = sx;
+    draw.scissor_box[1] = sy;
+    draw.scissor_box[2] = sw;
+    draw.scissor_box[3] = sh;
     gl_ui_scissor_active = false;
 }
 
@@ -479,6 +489,10 @@ static void GL_UI_ApplyPhysicalScissorForTarget(const clipRect_t *scissor_px, bo
                 qglEnable(GL_SCISSOR_TEST);
                 qglScissor(crop_x, gl_crop_y, r_config.width, r_config.height);
                 draw.scissor = true;
+                draw.scissor_box[0] = crop_x;
+                draw.scissor_box[1] = gl_crop_y;
+                draw.scissor_box[2] = r_config.width;
+                draw.scissor_box[3] = r_config.height;
                 gl_ui_scissor_active = false;
                 gl_ui_scissor_offscreen = false;
             }
@@ -514,6 +528,10 @@ static void GL_UI_ApplyPhysicalScissorForTarget(const clipRect_t *scissor_px, bo
     qglEnable(GL_SCISSOR_TEST);
     qglScissor(crop_x + rc.left, y_gl, w, h);
     draw.scissor = true;
+    draw.scissor_box[0] = crop_x + rc.left;
+    draw.scissor_box[1] = y_gl;
+    draw.scissor_box[2] = w;
+    draw.scissor_box[3] = h;
     gl_ui_scissor_active = true;
     gl_ui_scissor_offscreen = offscreen;
     gl_ui_scissor_rect = rc;
@@ -1096,8 +1114,7 @@ uint32_t GL_R_UI_PushLayer(const clipRect_t *scissor_px)
         return 0u;
 
     if (gl_ui_layer_sp == 0) {
-        gl_ui_layer_base_fbo = 0;
-        qglGetIntegerv(GL_FRAMEBUFFER_BINDING, &gl_ui_layer_base_fbo);
+        gl_ui_layer_base_fbo = glr.framebuffer_bound ? (GLint)FBO_SCENE : 0;
     }
 
     const int w = max(r_config.width, 1);

@@ -310,7 +310,7 @@ static void Q1_SL_QueryMaster(const char *host)
 
     char hostbuf[128];
     Q_strlcpy(hostbuf, host, sizeof(hostbuf));
-    int port = Q1_DP_MASTER_PORT;
+    int port = Com_GameIsQW() ? QW_PORT_MASTER : Q1_DP_MASTER_PORT;
     char *colon = strchr(hostbuf, ':');
     if (colon) {
         *colon = '\0';
@@ -331,8 +331,14 @@ static void Q1_SL_QueryMaster(const char *host)
         return;
     }
 
-    static const char q[] = "\xff\xff\xff\xffgetservers DarkPlaces-Quake 3 empty full\n";
-    sendto(q1_sl_sock, q, (int)(sizeof(q) - 1), 0, res->ai_addr, (int)res->ai_addrlen);
+    if (Com_GameIsQW()) {
+        /* QuakeWorld binary master query: 'c\n\0' */
+        static const char qw_q[3] = { 'c', '\n', '\0' };
+        sendto(q1_sl_sock, qw_q, (int)sizeof(qw_q), 0, res->ai_addr, (int)res->ai_addrlen);
+    } else {
+        static const char q[] = "\xff\xff\xff\xffgetservers DarkPlaces-Quake 3 empty full\n";
+        sendto(q1_sl_sock, q, (int)(sizeof(q) - 1), 0, res->ai_addr, (int)res->ai_addrlen);
+    }
     freeaddrinfo(res);
 }
 
@@ -431,6 +437,23 @@ void Q1_SList_Poll(void)
                          (struct sockaddr *)&from, &fromlen);
         if (n <= 0) {
             break;
+        }
+
+        /* Handle QuakeWorld binary master response: \xff\xff\xff\xffd\n + 6-byte IPv4/port tuples */
+        if (Com_GameIsQW() && n >= 6 &&
+            buf[0] == 0xff && buf[1] == 0xff && buf[2] == 0xff && buf[3] == 0xff &&
+            buf[4] == 'd' && buf[5] == '\n') {
+            qw_master_server_t servers[64];
+            int scount = QW_SList_ParseMasterReply(buf, (size_t)n, servers, (int)q_countof(servers));
+            for (int si = 0; si < scount && si < 32; si++) {
+                struct sockaddr_in srv;
+                memset(&srv, 0, sizeof(srv));
+                srv.sin_family = AF_INET;
+                memcpy(&srv.sin_addr.s_addr, servers[si].ip, 4);
+                srv.sin_port = htons(servers[si].port);
+                Q1_SL_SendServerInfoToAddr(&srv);
+            }
+            continue;
         }
 
         /* Handle DP master server response: \xff\xff\xff\xffgetserversResponse\... */

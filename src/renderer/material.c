@@ -2365,6 +2365,25 @@ void R_Material_CopyExtTable(r_pbr_ext_mat_table_t *out)
     r_pbr_ext_unlock();
 }
 
+bool R_Material_CopyExtTableIfChanged(uint32_t last_gen, bool force,
+                                      r_pbr_ext_mat_table_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    r_pbr_ext_lock();
+    if (r_pbr_ext_table.count == 0) {
+        r_material_reset_ext_table_locked();
+    }
+    if (!force && r_pbr_ext_table.generation == last_gen) {
+        r_pbr_ext_unlock();
+        return false;
+    }
+    *out = r_pbr_ext_table;
+    r_pbr_ext_unlock();
+    return true;
+}
+
 void R_Material_NotifyRainActivity(float intensity)
 {
     float v = Q_clipf(intensity, 0.0f, 1.0f);

@@ -310,10 +310,12 @@ void UI_DrawModelNode (uiNode_t* node, const char* source)
 		return;
 	}
 
+	/* Keep autoscale outputs alive across R_DrawModelDirect and child draws */
+	vec3_t autoScale;
+	vec3_t autoCenter;
+
 	/* autoscale? */
 	if (EXTRADATA(node).autoscale) {
-		vec3_t autoScale;
-		vec3_t autoCenter;
 		const vec2_t size = {node->box.size[0] - node->padding, node->box.size[1] - node->padding};
 		R_ModelAutoScale(size, &mi, autoScale, autoCenter);
 	}

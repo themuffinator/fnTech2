@@ -1391,7 +1391,7 @@ void VK_PBR_BeginFrame(float time_sec)
         float r10_pbr_off[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         float r10_pbr2_off[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         if (want_liquid_ibl) {
-            if (vk_pbr.sky_dirty || !vk_pbr.ibl_view) {
+            if (vk_pbr.sky_dirty || (!vk_pbr.ibl_view && !vk_pbr.ibl_upload_failed)) {
                 vk_pbr_rebuild_sky_ibl();
             }
             const uint32_t pslot = vk_pbr.ctx
@@ -1445,26 +1445,26 @@ void VK_PBR_BeginFrame(float time_sec)
     const uint32_t pslot = vk_pbr.ctx
         ? (vk_pbr.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT) : 0u;
     const r_pbr_probe_set_t *probes = R_Material_GetProbes();
-    r_pbr_ext_mat_table_t ext_copy;
-    R_Material_CopyExtTable(&ext_copy);
-    if (vk_pbr.probes_mapped[pslot] && probes &&
-        (probes->generation != vk_pbr.probes_gen[pslot] ||
-         ext_copy.generation != vk_pbr.ext_mats_gen[pslot])) {
-        vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped[pslot];
-        memset(dst, 0, sizeof(*dst));
-        dst->header[0] = (float)probes->count;
-        dst->header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
-        dst->header[2] = (float)ext_copy.count;
-        if (probes->count > 0) {
-            memcpy(dst->probes, probes->probes,
-                   (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
+    if (vk_pbr.probes_mapped[pslot] && probes) {
+        const bool probes_dirty = (probes->generation != vk_pbr.probes_gen[pslot]);
+        static r_pbr_ext_mat_table_t ext_copy;
+        if (R_Material_CopyExtTableIfChanged(vk_pbr.ext_mats_gen[pslot], probes_dirty, &ext_copy)) {
+            vk_pbr_probes_ssbo_t *dst = (vk_pbr_probes_ssbo_t *)vk_pbr.probes_mapped[pslot];
+            memset(dst, 0, sizeof(*dst));
+            dst->header[0] = (float)probes->count;
+            dst->header[1] = probes->has_deluxemap ? 1.0f : 0.0f;
+            dst->header[2] = (float)ext_copy.count;
+            if (probes->count > 0) {
+                memcpy(dst->probes, probes->probes,
+                       (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
+            }
+            if (ext_copy.count > 0) {
+                memcpy(dst->ext_mats, ext_copy.entries,
+                       (size_t)ext_copy.count * sizeof(r_pbr_ext_mat_gpu_t));
+            }
+            vk_pbr.probes_gen[pslot] = probes->generation;
+            vk_pbr.ext_mats_gen[pslot] = ext_copy.generation;
         }
-        if (ext_copy.count > 0) {
-            memcpy(dst->ext_mats, ext_copy.entries,
-                   (size_t)ext_copy.count * sizeof(r_pbr_ext_mat_gpu_t));
-        }
-        vk_pbr.probes_gen[pslot] = probes->generation;
-        vk_pbr.ext_mats_gen[pslot] = ext_copy.generation;
     }
 
     const float r10_pbr[4] = {

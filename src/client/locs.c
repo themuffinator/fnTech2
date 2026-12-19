@@ -56,7 +56,7 @@ static location_t *LOC_Alloc(const char *name)
 LOC_LoadLocations
 ==============
 */
-void LOC_LoadLocations(void)
+void LOC_LoadLocationsForMap(const char *mapname)
 {
     char path[MAX_QPATH];
     char *buffer, *s, *p;
@@ -65,8 +65,11 @@ void LOC_LoadLocations(void)
     int argc;
     int ret;
 
+    if (!mapname || !mapname[0])
+        return;
+
     // load from main directory
-    Q_concat(path, sizeof(path), "locs/", cl.mapname, ".loc");
+    Q_concat(path, sizeof(path), "locs/", mapname, ".loc");
 
     ret = FS_LoadFile(path, (void **)&buffer);
     if (!buffer) {
@@ -112,6 +115,11 @@ void LOC_LoadLocations(void)
                 count, count == 1 ? "" : "s", path);
 
     FS_FreeFile(buffer);
+}
+
+void LOC_LoadLocations(void)
+{
+    LOC_LoadLocationsForMap(cl.mapname);
 }
 
 /*

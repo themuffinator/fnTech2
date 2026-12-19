@@ -217,11 +217,15 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     SV_SetState(ss_loading);
 
     // load and spawn all other entities
-    ge->SpawnEntities(sv.name, sv.cm.entitystring, cmd->spawnpoint);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->SpawnEntities(sv.name, sv.cm.entitystring, cmd->spawnpoint);
 
-    // run two frames to allow everything to settle
-    for (i = 0; i < 2; i++, sv.framenum++)
-        ge->RunFrame(false);
+        // run two frames to allow everything to settle
+        for (i = 0; i < 2; i++, sv.framenum++)
+            ge->RunFrame(false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 
     // make sure maxclients string is correct
     sprintf(sv.configstrings[svs.csr.maxclients], "%d", svs.maxclients);

@@ -703,6 +703,13 @@ bool HW_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_spee
                           double *out_cur_time, double *out_total_time);
 void HW_CL_DemoPauseToggle(void);
 void HW_CL_DemoAdjustSpeed(bool faster);
+void HW_CL_DemoSetSpeed(double speed);
+double HW_CL_DemoGetSpeed(void);
+bool HW_CL_DemoIsPaused(void);
+bool HW_CL_DemoSeek(double target_time);
+bool HW_CL_DemoRewind(double delta_seconds);
+void HW_CL_DemoStep(int delta_frames);
+void HW_CL_DemoSeekPercent(float percent);
 
 /* Scoreboard / Siege / Render accessors for h2_sbar.c / q1_cl_main.c */
 int  HW_CL_GetMaxPlayers(void);

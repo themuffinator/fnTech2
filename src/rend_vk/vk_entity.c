@@ -792,6 +792,7 @@ typedef struct {
     uint8_t frame_submit_pass_masks[VK_ENTITY_SUBMIT_COUNT];
     vk_entity_submit_phase_t current_submit_phase;
     uint32_t showtris_category;
+    bool showtris_any;
 
 #define VK_ENTITY_MODEL_HASH_BUCKETS 256u
     vk_model_t models[MAX_MODELS];
@@ -4089,6 +4090,10 @@ static uint32_t VK_Entity_BmodelBatchHash(const vk_batch_t *b)
 
 static void VK_Entity_CoalesceGpuBmodelBatches(void)
 {
+    if (vk_entity.bmodel_instance_count <= 1u || vk_entity.batch_count <= 1u) {
+        return;
+    }
+
     // PERF-09: O(B) open-addressed hash table replacing the legacy O(B^2) scan,
     // retaining exact order-independent opaque GPU BSP coalescing semantics
     // with zero per-frame heap allocations.
@@ -4614,7 +4619,7 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
     }
     batch->vertex_count += 3;
     VK_Entity_MarkCurrentSubmitPass(alpha, a->flags);
-    if ((a->flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) == 0) {
+    if (vk_entity.showtris_any && (a->flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) == 0) {
         if (flare) {
             VK_Debug_QueueShowTrisTriangleNoDepth(
                 vk_entity.showtris_category, a->pos, b->pos, c->pos);
@@ -15011,6 +15016,8 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
            sizeof(vk_entity.frame_submit_pass_masks));
     vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_OPAQUE;
     vk_entity.showtris_category = 0;
+    vk_entity.showtris_any = VK_Debug_ShowTris(
+        VK_DEBUG_SHOWTRIS_WORLD | VK_DEBUG_SHOWTRIS_MESH | VK_DEBUG_SHOWTRIS_FX);
     vk_entity.vertex_count = 0;
     vk_entity.index_count = 0;
     vk_entity.md2_instance_count = 0;

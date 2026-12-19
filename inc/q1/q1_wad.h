@@ -70,6 +70,7 @@ bool Q1_Colormap_LoadFromMemory(const byte *raw, size_t len);
 bool Q1_Colormap_Load(void);
 bool Q1_Colormap_IsLoaded(void);
 const byte *Q1_Colormap_Data(void);
+uint64_t Q1_Colormap_Hash(void);
 bool Q1_Palette_IsFullbright(byte idx);
 
 /* Build 256-entry player shirt/pants translation map (top/bottom in 0..13). */

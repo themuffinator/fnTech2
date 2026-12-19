@@ -340,7 +340,9 @@ void SV_DropClient(client_t *client, const char *reason)
     if (oldstate == cs_spawned || (g_features->integer & GMF_WANT_ALL_DISCONNECTS)) {
         // call the prog function for removing a client
         // this will remove the body, among other things
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         ge->ClientDisconnect(client->edict);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
     }
 
     SV_Bot_OnClientDisconnect(client->number);
@@ -1253,7 +1255,9 @@ static void SVC_DirectConnect(void)
     // find a free client slot (prefer game ClientChooseSlot when a verified social_id is present)
     newcl = NULL;
     if (verified_social_id[0] && ge && ge->ClientChooseSlot) {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         edict_t *chosen = ge->ClientChooseSlot(userinfo, verified_social_id, false, NULL, 0, false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
         if (chosen) {
             int chosen_num = NUM_FOR_EDICT(chosen) - 1;
             if (chosen_num >= 0 && chosen_num < params.maxclients &&
@@ -1289,6 +1293,7 @@ static void SVC_DirectConnect(void)
     newcl->cm = &sv.cm;
     newcl->spawncount = sv.spawncount;
     newcl->maxclients = svs.maxclients;
+    newcl->last_lightlevel = 128;
     Q_strlcpy(newcl->reconnect_var, params.reconnect_var, sizeof(newcl->reconnect_var));
     Q_strlcpy(newcl->reconnect_val, params.reconnect_val, sizeof(newcl->reconnect_val));
 #if USE_FPS
@@ -1314,7 +1319,11 @@ static void SVC_DirectConnect(void)
     sv_client = newcl;
     sv_player = newcl->edict;
     newcl->edict->sv.lobby_usernum = newcl->lobby_usernum;
-    allow = ge->ClientConnect(newcl->edict, userinfo, newcl->social_id, false);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        allow = ge->ClientConnect(newcl->edict, userinfo, newcl->social_id, false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = NULL;
     sv_player = NULL;
     if (!allow) {
@@ -1920,7 +1929,9 @@ static void SV_PrepWorldFrame(void)
     if (!SV_FRAMESYNC)
         return;
 
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     ge->PrepFrame();
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
 }
 
 // pause if there is only local client on the server
@@ -1985,7 +1996,11 @@ static void SV_RunGameFrame(void)
         Nav_Frame();
     SV_Bot_PreFrame();
 
-    ge->RunFrame(true);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->RunFrame(true);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 
     SV_Bot_PostFrame();
 
@@ -2229,7 +2244,11 @@ void SV_UserinfoChanged(client_t *cl)
     int     i;
 
     // call prog code to allow overrides
-    ge->ClientUserinfoChanged(cl->edict, cl->userinfo);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientUserinfoChanged(cl->edict, cl->userinfo);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 
     // name for C code
     val = Info_ValueForKey(cl->userinfo, "name");

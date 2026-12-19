@@ -854,11 +854,23 @@ static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients)
         }
     }
 
-    const bool local_host = (Cvar_VariableInteger("sv_running") != 0);
-    const bool local_coop = local_host && (Cvar_VariableInteger("coop") > 0);
-    const bool local_dm = local_host && (Cvar_VariableInteger("deathmatch") > 0);
+    static cvar_t *cv_sv_running = NULL;
+    static cvar_t *cv_coop = NULL;
+    static cvar_t *cv_deathmatch = NULL;
+    static cvar_t *cv_ctf = NULL;
+    static cvar_t *cv_teamplay = NULL;
+    if (!cv_sv_running) cv_sv_running = Cvar_FindVar("sv_running");
+    const bool local_host = (cv_sv_running && cv_sv_running->integer != 0);
+    if (local_host) {
+        if (!cv_coop)       cv_coop = Cvar_FindVar("coop");
+        if (!cv_deathmatch) cv_deathmatch = Cvar_FindVar("deathmatch");
+        if (!cv_ctf)        cv_ctf = Cvar_FindVar("ctf");
+        if (!cv_teamplay)   cv_teamplay = Cvar_FindVar("teamplay");
+    }
+    const bool local_coop = local_host && (cv_coop && cv_coop->integer > 0);
+    const bool local_dm = local_host && (cv_deathmatch && cv_deathmatch->integer > 0);
     const bool local_team = local_host &&
-        (Cvar_VariableInteger("ctf") > 0 || Cvar_VariableInteger("teamplay") > 0);
+        ((cv_ctf && cv_ctf->integer > 0) || (cv_teamplay && cv_teamplay->integer > 0));
 
     return R_PlayerVis_InferClassicQ2Mode(
         maxclients, local_coop, local_dm, local_team,
@@ -936,9 +948,19 @@ static void CL_AddPacketEntities(void)
     const int pv_maxclients = Q_clip(cl.maxclients, 0, MAX_CLIENTS);
     const bool pv_active = (pv_maxclients > 1) && R_PlayerVis_SettingsActive(&pv_settings);
     const bool pickup_vis_profile = Com_GameIsQ2() || Com_GameIsQ2RE();
-    const bool pv_is_mp = (pv_maxclients > 1) ||
-        (Cvar_VariableInteger("sv_running") != 0 &&
-         (Cvar_VariableInteger("deathmatch") > 0 || Cvar_VariableInteger("coop") > 0));
+    static cvar_t *cv_ent_sv_running = NULL;
+    static cvar_t *cv_ent_dm = NULL;
+    static cvar_t *cv_ent_coop = NULL;
+    bool pv_is_mp = (pv_maxclients > 1);
+    if (!pv_is_mp) {
+        if (!cv_ent_sv_running) cv_ent_sv_running = Cvar_FindVar("sv_running");
+        if (cv_ent_sv_running && cv_ent_sv_running->integer != 0) {
+            if (!cv_ent_dm)   cv_ent_dm = Cvar_FindVar("deathmatch");
+            if (!cv_ent_coop) cv_ent_coop = Cvar_FindVar("coop");
+            pv_is_mp = (cv_ent_dm && cv_ent_dm->integer > 0) ||
+                       (cv_ent_coop && cv_ent_coop->integer > 0);
+        }
+    }
     const float pickup_shade_strength = r_pickup_shading_strength
         ? Q_clipf(r_pickup_shading_strength->value, 0.0f, 1.0f) : 1.0f;
     const float vwep_shade_strength = r_vwep_shading_strength
@@ -1059,8 +1081,9 @@ static void CL_AddPacketEntities(void)
         ent.backlerp = 1.0f - cl.lerpfrac;
 
 // KEX
-        if (cl.csr.extended) {
-            // TODO: must only do this on alias models
+        if (cl.csr.extended &&
+            !(renderfx & (RF_BEAM | RF_FLARE | RF_CUSTOM_LIGHT)) &&
+            !(cl.model_draw[s1->modelindex] & 0x80000000)) {
             if (cent->last_frame != cent->current_frame) {
                 ent.backlerp = Q_clipf(1.0f - ((cl.time - ((float) cent->frame_servertime - cl.frametime.time)) / 100.f), 0.0f, 1.0f);
                 ent.frame = cent->current_frame;
@@ -2390,7 +2413,8 @@ static void CL_SetupFirstPersonView(void)
 {
     // add kick angles (scaled by REND-08 cl_viewShake 0..1)
     if (cl_kickangles->integer && !(info_bobskip && info_bobskip->integer)) {
-        const cvar_t *vs = Cvar_FindVar("cl_viewShake");
+        static cvar_t *vs = NULL;
+        if (!vs) vs = Cvar_FindVar("cl_viewShake");
         const float shake_scale = vs ? Q_clipf(vs->value, 0.0f, 1.0f) : 1.0f;
         if (shake_scale > 0.0f) {
             vec3_t kickangles;

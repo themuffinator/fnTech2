@@ -1271,7 +1271,9 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
                 ignore[num_ignore++] = svs.client_pool[i].edict;
             }
         }
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         edict_t *chosen = ge->ClientChooseSlot(userinfo, "", true, ignore, num_ignore, false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
         if (chosen) {
             int ent_idx = NUM_FOR_EDICT(chosen);
             if (ent_idx >= 1 && ent_idx <= svs.maxclients) {
@@ -1323,7 +1325,9 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
     edict_t *prev_player = sv_player;
     sv_client = newcl;
     sv_player = newcl->edict;
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     bool allow = ge->ClientConnect(newcl->edict, userinfo, "", true);
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
     sv_client = prev_client;
     sv_player = prev_player;
 
@@ -1349,7 +1353,11 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
 
     sv_client = newcl;
     sv_player = newcl->edict;
-    ge->ClientBegin(newcl->edict);
+    {
+        bool pushed_begin_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientBegin(newcl->edict);
+        SV_Q2RE_PopBasedirCwd(pushed_begin_cwd);
+    }
     sv_client = prev_client;
     sv_player = prev_player;
 
@@ -1417,7 +1425,11 @@ static void bridge_emit_usercmd(void *ud, int32_t client_num, const bot_usercmd_
     sv_client = cl;
     sv_player = cl->edict;
     cl->lastcmd = ucmd;
-    ge->ClientThink(cl->edict, &ucmd);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientThink(cl->edict, &ucmd);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = prev_client;
     sv_player = prev_player;
 }
@@ -1435,7 +1447,11 @@ static void bridge_emit_client_cmd(void *ud, int32_t client_num, const char *cmd
     sv_client = cl;
     sv_player = cl->edict;
     Cmd_TokenizeString(cmd_text, false);
-    ge->ClientCommand(cl->edict);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ClientCommand(cl->edict);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     sv_client = prev_client;
     sv_player = prev_player;
 }
@@ -2185,8 +2201,10 @@ void SV_Bot_OnMapChanged(void)
         edict_t *prev_player = sv_player;
         sv_client = cl;
         sv_player = cl->edict;
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         ge->ClientUserinfoChanged(cl->edict, cl->userinfo);
         ge->ClientBegin(cl->edict);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
         sv_client = prev_client;
         sv_player = prev_player;
     }

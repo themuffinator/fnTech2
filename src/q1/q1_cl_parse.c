@@ -94,6 +94,8 @@ void Q1_CL_ReloadMapMedia(void)
     }
     BSP_Load(q1_cl.model_names[1], &q1_cl.worldmodel);
 
+    if (++q1_cls.ref_registration_epoch == 0)
+        q1_cls.ref_registration_epoch = 1;
     R_BeginRegistration(bare_map);
 
     q1_cl.model_precache[1] = 0; /* World is rendered via R_BeginRegistration */
@@ -618,6 +620,12 @@ static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
 
 bool Q1_CL_DemoSeek(double target_time)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_DemoSeek(target_time);
+    }
+    if (Com_GameIsHexenWorld()) {
+        return HW_CL_DemoSeek(target_time);
+    }
     if (!q1_cls.demoplayback || !q1_cls.demofile) {
         Com_Printf("Not playing a demo.\n");
         return false;
@@ -664,6 +672,12 @@ bool Q1_CL_DemoSeek(double target_time)
 
 bool Q1_CL_DemoRewind(double delta_seconds)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_DemoRewind(delta_seconds);
+    }
+    if (Com_GameIsHexenWorld()) {
+        return HW_CL_DemoRewind(delta_seconds);
+    }
     if (!q1_cls.demoplayback) {
         Com_Printf("Not playing a demo.\n");
         return false;
@@ -713,6 +727,14 @@ bool Q1_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_spee
 
 void Q1_CL_DemoSeekPercent(float percent)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_DemoSeekPercent(percent);
+        return;
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_DemoSeekPercent(percent);
+        return;
+    }
     if (!q1_cls.demoplayback) return;
     double dur = q1_cls.demo_end_time - q1_cls.demo_start_time;
     if (dur <= 0.001) return;
@@ -722,6 +744,14 @@ void Q1_CL_DemoSeekPercent(float percent)
 
 void Q1_CL_DemoStep(int delta_frames)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_DemoStep(delta_frames);
+        return;
+    }
+    if (Com_GameIsHexenWorld()) {
+        HW_CL_DemoStep(delta_frames);
+        return;
+    }
     if (!q1_cls.demoplayback || !delta_frames) return;
     if (q1_cls.demo_frame_count > 0 && q1_cls.demo_frames) {
         int cur = 0;
@@ -1364,8 +1394,10 @@ static bool H2_CL_ParseTempEntity(sizebuf_t *msg, int type)
         (void)tag_flags;
         (void)dur;
         if (R_EnhancedFX_IsEnabled()) {
+            static cvar_t *cv_chase = NULL;
+            if (!cv_chase) cv_chase = Cvar_FindVar("chase_active");
             const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
-                                   !(Cvar_VariableInteger("chase_active")));
+                                   !(cv_chase && cv_chase->integer));
             vec3_t bstart;
             VectorCopy(start, bstart);
             if (local_fp) {

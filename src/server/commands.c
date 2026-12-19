@@ -1119,7 +1119,9 @@ static void SV_ServerCommand_f(void)
         return;
     }
 
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     ge->ServerCommand();
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
 }
 
 static void make_mask(netadr_t *mask, netadrtype_t type, int bits)

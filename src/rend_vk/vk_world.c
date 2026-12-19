@@ -305,6 +305,16 @@ typedef struct {
     vec3_t last_ground_origin;
     lightpoint_t last_ground_point;
     bool last_ground_valid;
+    unsigned bmodel_ent_drawframe;
+    const refdef_t *bmodel_ent_fd;
+    const entity_t *bmodel_ent_ptr;
+    int bmodel_ent_num_entities;
+    int bmodel_ent_count;
+    bool bmodel_ent_overflow;
+    uint16_t bmodel_ent_indices[MAX_ENTITIES];
+    unsigned relight_weights_drawframe;
+    const refdef_t *relight_weights_fd;
+    float relight_weights[MAX_LIGHTSTYLES];
     int viewcluster1;
     int viewcluster2;
     bool last_novis;
@@ -10235,6 +10245,16 @@ skip_skybox_fallback:
     uint32_t fast_lit_receiver_lighting = 0;
     uint32_t fast_lit_pipeline_unavailable = 0;
     uint32_t fast_lit_material_ineligible = 0;
+    const bool r11_lighting_active = VK_Shadow_HasActiveR11Lighting();
+    const bool pbr_material_active = R_Material_IsActive();
+    const bool global_receiver_lighting = sun_lighting_active ||
+        r11_lighting_active || pbr_material_active;
+    const int shadow_spec = VK_Shadow_ActiveFilterSpec();
+    const VkPipeline opaque_general_pipeline =
+        (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+         vk_world.pipeline_opaque_spec[shadow_spec])
+        ? vk_world.pipeline_opaque_spec[shadow_spec]
+        : vk_world.pipeline_opaque;
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
 
@@ -10257,9 +10277,7 @@ skip_skybox_fallback:
         const bool pipeline_available = glowmapped
             ? vk_world.pipeline_fast_lit_glowmap_opaque != VK_NULL_HANDLE
             : vk_world.pipeline_fast_lit_opaque != VK_NULL_HANDLE;
-        const bool run_receiver_lighting = sun_lighting_active ||
-            VK_Shadow_HasActiveR11Lighting() ||
-            R_Material_IsActive() ||
+        const bool run_receiver_lighting = global_receiver_lighting ||
             (receiver_lighting_active && run->has_dlights);
         const bool fast_lit_receivers_inactive =
             !world_fullbright && !lightmap_debug && !run_receiver_lighting;
@@ -10312,12 +10330,6 @@ skip_skybox_fallback:
         if (is_liquid && !vk_world.liquid_pipes_attempted) {
             VK_World_EnsureLiquidPipelines();
         }
-        const int shadow_spec = VK_Shadow_ActiveFilterSpec();
-        const VkPipeline opaque_general_pipeline =
-            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
-             vk_world.pipeline_opaque_spec[shadow_spec])
-            ? vk_world.pipeline_opaque_spec[shadow_spec]
-            : vk_world.pipeline_opaque;
         const VkPipeline liquid_opaque_pipeline =
             (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
              vk_world.pipeline_liquid_opaque_spec[shadow_spec])
@@ -11799,6 +11811,12 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
 
     const bool lightmap_debug = vk_r_lightmap && vk_r_lightmap->integer &&
         !VK_World_Fullbright() && vk_world.pipeline_lightmap_debug_alpha;
+    const int shadow_spec = VK_Shadow_ActiveFilterSpec();
+    const VkPipeline alpha_general_pipeline =
+        (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+         vk_world.pipeline_alpha_spec[shadow_spec])
+        ? vk_world.pipeline_alpha_spec[shadow_spec]
+        : vk_world.pipeline_alpha;
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     /* Draw refractive/warping liquids first so transparent glass/grates/force
@@ -11820,12 +11838,6 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
         }
         const bool batch_lightmap_debug = lightmap_debug &&
             (run->vertex_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0;
-        const int shadow_spec = VK_Shadow_ActiveFilterSpec();
-        const VkPipeline alpha_general_pipeline =
-            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
-             vk_world.pipeline_alpha_spec[shadow_spec])
-            ? vk_world.pipeline_alpha_spec[shadow_spec]
-            : vk_world.pipeline_alpha;
         const VkPipeline liquid_opaque_pipeline =
             (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
              vk_world.pipeline_liquid_opaque_spec[shadow_spec])
@@ -12073,6 +12085,110 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                                 include_dynamic_lights, out_has_static_light);
 }
 
+static void VK_World_EnsureBmodelEntCache(const bsp_t *bsp)
+{
+    const refdef_t *fd = vk_world.current_fd;
+    if (!fd || !fd->entities || fd->num_entities <= 0) {
+        vk_world.bmodel_ent_count = 0;
+        vk_world.bmodel_ent_overflow = false;
+        vk_world.bmodel_ent_drawframe = vk_world.drawframe;
+        vk_world.bmodel_ent_fd = fd;
+        vk_world.bmodel_ent_ptr = fd ? fd->entities : NULL;
+        vk_world.bmodel_ent_num_entities = fd ? fd->num_entities : 0;
+        return;
+    }
+
+    if (vk_world.bmodel_ent_drawframe == vk_world.drawframe &&
+        vk_world.bmodel_ent_fd == fd &&
+        vk_world.bmodel_ent_ptr == fd->entities &&
+        vk_world.bmodel_ent_num_entities == fd->num_entities) {
+        return;
+    }
+
+    vk_world.bmodel_ent_drawframe = vk_world.drawframe;
+    vk_world.bmodel_ent_fd = fd;
+    vk_world.bmodel_ent_ptr = fd->entities;
+    vk_world.bmodel_ent_num_entities = fd->num_entities;
+    vk_world.bmodel_ent_count = 0;
+    vk_world.bmodel_ent_overflow = false;
+
+    for (int i = 0; i < fd->num_entities; i++) {
+        const entity_t *ent = &fd->entities[i];
+        const int model_index = ~ent->model;
+        if (model_index < 1 || model_index >= bsp->nummodels)
+            continue;
+        if (!bsp->models[model_index].numfaces)
+            continue;
+        if (vk_world.bmodel_ent_count < MAX_ENTITIES && i <= UINT16_MAX) {
+            vk_world.bmodel_ent_indices[vk_world.bmodel_ent_count++] = (uint16_t)i;
+        } else {
+            vk_world.bmodel_ent_overflow = true;
+            break;
+        }
+    }
+}
+
+static void VK_World_TraceBmodelsLightPoint(const bsp_t *bsp, const vec3_t origin,
+                                            const vec3_t end, int nolm_mask,
+                                            lightpoint_t *point)
+{
+    if (!vk_world.current_fd || !vk_world.current_fd->entities) {
+        return;
+    }
+
+    VK_World_EnsureBmodelEntCache(bsp);
+    const entity_t *entities = vk_world.current_fd->entities;
+    const int count = vk_world.bmodel_ent_overflow
+        ? vk_world.current_fd->num_entities
+        : vk_world.bmodel_ent_count;
+
+    for (int idx = 0; idx < count; idx++) {
+        const int i = vk_world.bmodel_ent_overflow ? idx : (int)vk_world.bmodel_ent_indices[idx];
+        const entity_t *ent = &entities[i];
+        const int model_index = ~ent->model;
+        if (model_index < 1 || model_index >= bsp->nummodels) {
+            continue;
+        }
+
+        const mmodel_t *model = &bsp->models[model_index];
+        if (!model->numfaces) {
+            continue;
+        }
+
+        const vec_t *angles = NULL;
+        if (!VectorEmpty(ent->angles)) {
+            if (fabsf(origin[0] - ent->origin[0]) > model->radius ||
+                fabsf(origin[1] - ent->origin[1]) > model->radius) {
+                continue;
+            }
+            angles = ent->angles;
+        } else {
+            vec3_t mins;
+            vec3_t maxs;
+            VectorAdd(model->mins, ent->origin, mins);
+            VectorAdd(model->maxs, ent->origin, maxs);
+            if (origin[0] < mins[0] || origin[0] > maxs[0] ||
+                origin[1] < mins[1] || origin[1] > maxs[1]) {
+                continue;
+            }
+        }
+
+        lightpoint_t transformed;
+        if (bsp->q1_data) {
+            Q1_BSP_TransformedLightPoint(&transformed, origin, end,
+                                         model->headnode, nolm_mask,
+                                         ent->origin, angles);
+        } else {
+            BSP_TransformedLightPoint(&transformed, origin, end,
+                                      model->headnode, nolm_mask,
+                                      ent->origin, angles);
+        }
+        if (transformed.fraction < point->fraction) {
+            *point = transformed;
+        }
+    }
+}
+
 static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
                                         bool apply_entity_adjust,
                                         bool include_dynamic_lights,
@@ -12099,12 +12215,17 @@ static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
 
     if (bsp->relight && bsp->relight->lightgrid.type != RLIT_LG_NONE &&
         (!vk_r_lightgrid || vk_r_lightgrid->integer)) {
-        float weights[MAX_LIGHTSTYLES];
-        for (int s = 0; s < MAX_LIGHTSTYLES; s++) {
-            weights[s] = VK_World_LightStyleWhite((byte)s);
+        if (vk_world.relight_weights_drawframe != vk_world.drawframe ||
+            vk_world.relight_weights_fd != vk_world.current_fd) {
+            for (int s = 0; s < MAX_LIGHTSTYLES; s++) {
+                vk_world.relight_weights[s] = VK_World_LightStyleWhite((byte)s);
+            }
+            vk_world.relight_weights_drawframe = vk_world.drawframe;
+            vk_world.relight_weights_fd = vk_world.current_fd;
         }
         vec3_t raw_amb;
-        if (RLIT_SampleLightgrid(bsp->relight, origin, weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
+        if (RLIT_SampleLightgrid(bsp->relight, origin, vk_world.relight_weights,
+                                 MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
             int shift = VK_World_LightmapShift();
             float shift_scale = (shift > 0) ? (float)(1 << shift)
                               : (shift < 0) ? (1.0f / (float)(1 << -shift))
@@ -12238,52 +12359,7 @@ static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
         // the static world below it supplies the actual model light.
         const bool blendo = Com_GameIsBlendo() && !bsp->relight;
         const lightpoint_t world_point = point;
-        if (vk_world.current_fd && vk_world.current_fd->entities) {
-            for (int i = 0; i < vk_world.current_fd->num_entities; i++) {
-                const entity_t *ent = &vk_world.current_fd->entities[i];
-                const int model_index = ~ent->model;
-                if (model_index < 1 || model_index >= bsp->nummodels) {
-                    continue;
-                }
-
-                const mmodel_t *model = &bsp->models[model_index];
-                if (!model->numfaces) {
-                    continue;
-                }
-
-                const vec_t *angles = NULL;
-                if (!VectorEmpty(ent->angles)) {
-                    if (fabsf(origin[0] - ent->origin[0]) > model->radius ||
-                        fabsf(origin[1] - ent->origin[1]) > model->radius) {
-                        continue;
-                    }
-                    angles = ent->angles;
-                } else {
-                    vec3_t mins;
-                    vec3_t maxs;
-                    VectorAdd(model->mins, ent->origin, mins);
-                    VectorAdd(model->maxs, ent->origin, maxs);
-                    if (origin[0] < mins[0] || origin[0] > maxs[0] ||
-                        origin[1] < mins[1] || origin[1] > maxs[1]) {
-                        continue;
-                    }
-                }
-
-                lightpoint_t transformed;
-                if (bsp->q1_data) {
-                    Q1_BSP_TransformedLightPoint(&transformed, origin, end,
-                                                 model->headnode, nolm_mask,
-                                                 ent->origin, angles);
-                } else {
-                    BSP_TransformedLightPoint(&transformed, origin, end,
-                                              model->headnode, nolm_mask,
-                                              ent->origin, angles);
-                }
-                if (transformed.fraction < point.fraction) {
-                    point = transformed;
-                }
-            }
-        }
+        VK_World_TraceBmodelsLightPoint(bsp, origin, end, nolm_mask, &point);
         vk_world.last_ground_drawframe = vk_world.drawframe;
         VectorCopy(origin, vk_world.last_ground_origin);
         vk_world.last_ground_point = point;
@@ -12357,52 +12433,7 @@ bool VK_World_GroundPoint(const vec3_t origin, lightpoint_t *out_point)
         BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
     }
 
-    if (vk_world.current_fd && vk_world.current_fd->entities) {
-        for (int i = 0; i < vk_world.current_fd->num_entities; i++) {
-            const entity_t *ent = &vk_world.current_fd->entities[i];
-            const int model_index = ~ent->model;
-            if (model_index < 1 || model_index >= bsp->nummodels) {
-                continue;
-            }
-
-            const mmodel_t *model = &bsp->models[model_index];
-            if (!model->numfaces) {
-                continue;
-            }
-
-            const vec_t *angles = NULL;
-            if (!VectorEmpty(ent->angles)) {
-                if (fabsf(origin[0] - ent->origin[0]) > model->radius ||
-                    fabsf(origin[1] - ent->origin[1]) > model->radius) {
-                    continue;
-                }
-                angles = ent->angles;
-            } else {
-                vec3_t mins;
-                vec3_t maxs;
-                VectorAdd(model->mins, ent->origin, mins);
-                VectorAdd(model->maxs, ent->origin, maxs);
-                if (origin[0] < mins[0] || origin[0] > maxs[0] ||
-                    origin[1] < mins[1] || origin[1] > maxs[1]) {
-                    continue;
-                }
-            }
-
-            lightpoint_t transformed;
-            if (bsp->q1_data) {
-                Q1_BSP_TransformedLightPoint(&transformed, origin, end,
-                                             model->headnode, nolm_mask,
-                                             ent->origin, angles);
-            } else {
-                BSP_TransformedLightPoint(&transformed, origin, end,
-                                          model->headnode, nolm_mask,
-                                          ent->origin, angles);
-            }
-            if (transformed.fraction < point.fraction) {
-                point = transformed;
-            }
-        }
-    }
+    VK_World_TraceBmodelsLightPoint(bsp, origin, end, nolm_mask, &point);
 
     if (!point.surf) {
         return false;

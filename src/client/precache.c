@@ -682,18 +682,48 @@ void CL_SetSky(void)
 
     if (Com_GameIsPaintball2()) {
         /* Paintball 2 packs fog parameters after the skybox name in CS_SKY
-         * (e.g. "pbsky4 fogd 0 0 0 0" or "fogd 0.5 0.5 0.5 0.002"). Strip
-         * the fog suffix so OpenGL and Vulkan load env/<sky><suf>.{jpg,tga,png}. */
+         * (e.g. "pbsky4 fogd 0.5 0.5 0.6 0.002" or "fog 0.5 0.5 0.5 2048").
+         * Split skybox name and activate/clear client fog symmetrically on GL & VK. */
+        cl_fog_params_t pb2_fog;
+        memset(&pb2_fog, 0, sizeof(pb2_fog));
+        const char *fog_tok = NULL;
+
         Q_strlcpy(skyname, raw_sky, sizeof(skyname));
         if (!Q_strncasecmp(skyname, "fog ", 4) || !Q_strncasecmp(skyname, "fogd ", 5)) {
+            fog_tok = raw_sky;
             Q_strlcpy(skyname, "unit1_", sizeof(skyname));
         } else {
             char *sep = strpbrk(skyname, " \t");
-            if (sep)
+            if (sep) {
+                fog_tok = raw_sky + (size_t)(sep - skyname);
+                while (*fog_tok == ' ' || *fog_tok == '\t')
+                    fog_tok++;
                 *sep = '\0';
+            }
             if (!skyname[0])
                 Q_strlcpy(skyname, "unit1_", sizeof(skyname));
         }
+
+        if (fog_tok && (!Q_strncasecmp(fog_tok, "fogd ", 5) || !Q_strncasecmp(fog_tok, "fog ", 4))) {
+            bool is_density = !Q_strncasecmp(fog_tok, "fogd ", 5);
+            const char *args = fog_tok + (is_density ? 5 : 4);
+            float r = 0.0f, g = 0.0f, b = 0.0f, v = 0.0f;
+            if (sscanf(args, "%f %f %f %f", &r, &g, &b, &v) == 4 && v > 0.0f) {
+                if (r > 1.0f || g > 1.0f || b > 1.0f) {
+                    r /= 255.0f;
+                    g /= 255.0f;
+                    b /= 255.0f;
+                }
+                pb2_fog.linear.color[0] = Q_clipf(r, 0.0f, 1.0f);
+                pb2_fog.linear.color[1] = Q_clipf(g, 0.0f, 1.0f);
+                pb2_fog.linear.color[2] = Q_clipf(b, 0.0f, 1.0f);
+                /* Engine shaders divide fd.fog.density by 64.0 before exp(-(d*z)^2). */
+                float raw_density = (!is_density && v > 1.0f) ? (2.0f / v) : v;
+                pb2_fog.linear.density = Q_clipf(raw_density * 64.0f, 0.0f, 16.0f);
+                pb2_fog.linear.sky_factor = 0.0f;
+            }
+        }
+        V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, BIT(0) | BIT(1) | BIT(2), 0, 0, &pb2_fog, 0);
         raw_sky = skyname;
     }
 
@@ -1134,6 +1164,8 @@ void CL_PrepRefresh(void)
         return;     // no map loaded
 
     // register models, pics, and skins
+    if (++cls.ref_registration_epoch == 0)
+        cls.ref_registration_epoch = 1;
     R_BeginRegistration(cl.mapname);
 
     CL_LoadState(LOAD_MODELS);

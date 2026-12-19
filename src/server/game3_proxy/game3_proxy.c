@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "../server.h"
 #include "common/game_profile.h"
+#include "common/gamedll.h"
 #include "shared/game3_shared.h"
 #include "shared/game3.h"
 #include "game3_proxy.h"
@@ -54,8 +55,6 @@ static game_export_t game_export;
 static bool game3_is_legacy_api;
 static bool game3_loadgame_pending;
 static bool game3_in_read_level;
-static char game3_saved_cwd[MAX_OSPATH];
-static int game3_cwd_depth;
 
 /*
  * Classic Quake II community mods (Rocket Arena 2, Eraser Bot, JailBreak,
@@ -81,57 +80,17 @@ static bool game3_push_basedir_cwd(void)
 {
     if (!game3_needs_basedir_cwd())
         return false;
-    if (game3_cwd_depth == 0) {
-#ifdef _WIN32
-        if (!_getcwd(game3_saved_cwd, (int)sizeof(game3_saved_cwd)))
-            return false;
-        if (_chdir(sys_basedir->string) != 0) {
-            game3_saved_cwd[0] = '\0';
-            return false;
-        }
-#else
-        if (!getcwd(game3_saved_cwd, sizeof(game3_saved_cwd)))
-            return false;
-        if (chdir(sys_basedir->string) != 0) {
-            game3_saved_cwd[0] = '\0';
-            return false;
-        }
-#endif
-    }
-    game3_cwd_depth++;
-    return true;
+    return GameDll_PushBasedirCwd();
 }
 
 static void game3_pop_basedir_cwd(bool pushed)
 {
-    if (!pushed || game3_cwd_depth <= 0)
-        return;
-    game3_cwd_depth--;
-    if (game3_cwd_depth == 0 && game3_saved_cwd[0]) {
-#ifdef _WIN32
-        (void)_chdir(game3_saved_cwd);
-#else
-        if (chdir(game3_saved_cwd) != 0) {
-            /* best effort restore */
-        }
-#endif
-        game3_saved_cwd[0] = '\0';
-    }
+    GameDll_PopBasedirCwd(pushed);
 }
 
 static void game3_restore_cwd_all(void)
 {
-    if (game3_cwd_depth > 0 && game3_saved_cwd[0]) {
-#ifdef _WIN32
-        (void)_chdir(game3_saved_cwd);
-#else
-        if (chdir(game3_saved_cwd) != 0) {
-            /* best effort restore */
-        }
-#endif
-        game3_saved_cwd[0] = '\0';
-    }
-    game3_cwd_depth = 0;
+    GameDll_RestoreBasedirCwdAll();
 }
 
 static inline game3_export_legacy_t *game3_legacy(void)
@@ -1285,6 +1244,7 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
     sync_client_pings_server_to_game();
     game3_usercmd_t game_cmd;
     ConvertToGame3_usercmd(&game_cmd, cmd);
+    game_cmd.lightlevel = SV_GetClientLightLevel(ent);
     game3_export->ClientThink(translate_edict_to_game(ent), &game_cmd);
     sync_edicts_game_to_server();
 }

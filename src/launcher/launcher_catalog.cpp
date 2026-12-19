@@ -200,6 +200,34 @@ std::uint64_t ReadLE64(const unsigned char *p)
     return std::uint64_t(ReadLE32(p)) | (std::uint64_t(ReadLE32(p + 4)) << 32);
 }
 
+bool EndsWithBspCI(const char *s, std::size_t len)
+{
+    if (len < 4) return false;
+    auto lo = [](char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+    };
+    return s[len - 4] == '.' &&
+           lo(s[len - 3]) == 'b' &&
+           lo(s[len - 2]) == 's' &&
+           lo(s[len - 1]) == 'p';
+}
+
+bool LooksLikeMapEntry(const char *s, std::size_t len)
+{
+    std::size_t off = 0;
+    while (off < len && (s[off] == '/' || s[off] == '\\')) ++off;
+    if (len - off <= 9) return false;
+    auto lo = [](char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+    };
+    if (lo(s[off + 0]) != 'm' || lo(s[off + 1]) != 'a' ||
+        lo(s[off + 2]) != 'p' || lo(s[off + 3]) != 's' ||
+        (s[off + 4] != '/' && s[off + 4] != '\\')) {
+        return false;
+    }
+    return EndsWithBspCI(s + off, len - off);
+}
+
 void RecordMapEntry(const std::string &rawPath, bool isQ1, std::map<std::string, std::string> &seen)
 {
     std::string normalized = rawPath;
@@ -263,7 +291,7 @@ void ScanPakMaps(const stdfs::path &pakPath, bool isQ1, bool isDkPak, std::map<s
         const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * stride);
         std::size_t len = 0;
         while (len < 56 && entryName[len] != '\0') ++len;
-        if (len > 0) RecordMapEntry(std::string(entryName, len), isQ1, seen);
+        if (LooksLikeMapEntry(entryName, len)) RecordMapEntry(std::string(entryName, len), isQ1, seen);
     }
 }
 
@@ -310,7 +338,9 @@ void ScanZipMaps(const stdfs::path &zipPath, bool isQ1, std::map<std::string, st
         if (next > cd.size()) break;
         if (nameLen > 0) {
             const char *entryName = reinterpret_cast<const char *>(cd.data() + pos + 46);
-            RecordMapEntry(std::string(entryName, nameLen), isQ1, seen);
+            if (LooksLikeMapEntry(entryName, nameLen)) {
+                RecordMapEntry(std::string(entryName, nameLen), isQ1, seen);
+            }
         }
         pos = next;
     }
@@ -340,7 +370,7 @@ void ScanSinMaps(const stdfs::path &sinPath, bool isQ1, std::map<std::string, st
             const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 128u);
             std::size_t len = 0;
             while (len < 120 && entryName[len] != '\0') ++len;
-            if (len > 0) RecordMapEntry(std::string(entryName, len), isQ1, seen);
+            if (LooksLikeMapEntry(entryName, len)) RecordMapEntry(std::string(entryName, len), isQ1, seen);
         }
     } else if (headLen >= 32 && std::memcmp(header, "SRPK", 4) == 0) {
         const std::uint32_t version = ReadLE32(header + 4);
@@ -363,7 +393,9 @@ void ScanSinMaps(const stdfs::path &sinPath, bool isQ1, std::map<std::string, st
             if (nofs >= namesLen) continue;
             std::size_t len = 0;
             while (nofs + len < namesLen && names[nofs + len] != '\0') ++len;
-            if (len > 0) RecordMapEntry(std::string(names.data() + nofs, len), isQ1, seen);
+            if (LooksLikeMapEntry(names.data() + nofs, len)) {
+                RecordMapEntry(std::string(names.data() + nofs, len), isQ1, seen);
+            }
         }
     }
 }
@@ -390,17 +422,16 @@ void ScanAdatMaps(const stdfs::path &datPath, std::map<std::string, std::string>
     if (!file.read(reinterpret_cast<char *>(buf.data()), std::streamsize(buf.size()))) return;
 
     const std::string stemLower = fs::Lower(fs::ToUtf8(datPath.stem()));
+    const bool isMapsDat = (stemLower == "maps");
     for (std::uint32_t i = 0; i < count; ++i) {
         const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 144u);
         std::size_t len = 0;
         while (len < 128 && entryName[len] != '\0') ++len;
-        if (len == 0) continue;
+        if (len == 0 || !EndsWithBspCI(entryName, len)) continue;
+        if (!isMapsDat && !LooksLikeMapEntry(entryName, len)) continue;
         std::string raw(entryName, len);
-        if (stemLower == "maps") {
-            std::string lower = fs::Lower(raw);
-            if (lower.rfind("maps/", 0) != 0 && lower.rfind("maps\\", 0) != 0) {
-                raw = "maps/" + raw;
-            }
+        if (isMapsDat && !LooksLikeMapEntry(entryName, len)) {
+            raw = "maps/" + raw;
         }
         RecordMapEntry(raw, false, seen);
     }

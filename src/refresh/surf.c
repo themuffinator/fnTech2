@@ -1419,6 +1419,49 @@ bool GL_EnsureInstanceSsbo(size_t required_bytes)
     return true;
 }
 
+bool GL_AllocInstanceSsbo(const void *data, size_t bytes, GLuint *out_buf, GLintptr *out_offset)
+{
+    if (!data || bytes == 0 || !out_buf || !out_offset ||
+        !(gl_config.caps & QGL_CAP_SHADER_STORAGE) || !qglGenBuffers || !qglBindBufferRange)
+        return false;
+
+    const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+    if (!gl_static.instance_ssbo[0])
+        qglGenBuffers(GL_RING_FRAMES, gl_static.instance_ssbo);
+    GLuint buf = gl_static.instance_ssbo[ring];
+    if (!buf)
+        return false;
+
+    if (gl_static.instance_ssbo_frame[ring] != glr.drawframe) {
+        gl_static.instance_ssbo_frame[ring] = glr.drawframe;
+        gl_static.instance_ssbo_offset[ring] = 0;
+    }
+
+    size_t align = (gl_config.ssbo_align > 0) ? (size_t)gl_config.ssbo_align : 256u;
+    if (align < 16u)
+        align = 16u;
+    size_t offset = (gl_static.instance_ssbo_offset[ring] + (align - 1u)) & ~(align - 1u);
+
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    if (offset + bytes > gl_static.instance_ssbo_size[ring]) {
+        /* Orphan and grow so previously queued draws in this frame keep their store intact. */
+        size_t need = offset + bytes;
+        size_t alloc_bytes = max(need, (size_t)262144u);
+        alloc_bytes = (alloc_bytes + 65535u) & ~((size_t)65535u);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)alloc_bytes, NULL, GL_STREAM_DRAW);
+        gl_static.instance_ssbo_size[ring] = alloc_bytes;
+        offset = 0;
+    }
+
+    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)offset, (GLsizeiptr)bytes, data);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    gl_static.instance_ssbo_offset[ring] = offset + bytes;
+    *out_buf = buf;
+    *out_offset = (GLintptr)offset;
+    return true;
+}
+
 void GL_ShutdownGpuDriven(void)
 {
     GL_WorldMdi_Free();
@@ -1442,6 +1485,8 @@ void GL_ShutdownGpuDriven(void)
         qglDeleteBuffers(GL_RING_FRAMES, gl_static.instance_ssbo);
         memset(gl_static.instance_ssbo, 0, sizeof(gl_static.instance_ssbo));
         memset(gl_static.instance_ssbo_size, 0, sizeof(gl_static.instance_ssbo_size));
+        memset(gl_static.instance_ssbo_offset, 0, sizeof(gl_static.instance_ssbo_offset));
+        memset(gl_static.instance_ssbo_frame, 0, sizeof(gl_static.instance_ssbo_frame));
     }
     gl_static.mdi_programs_attempted = false;
     gl_hiz_programs_attempted = false;

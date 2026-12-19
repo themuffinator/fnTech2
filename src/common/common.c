@@ -635,6 +635,9 @@ void Com_Error(error_type_t code, const char *fmt, ...)
     // overlap with one of the arguments!
     memcpy(com_errorMsg, msg, len + 1);
 
+    // restore process CWD before shutdown/longjmp if a native module error occurred
+    GameDll_RestoreBasedirCwdAll();
+
     // fix up dirty message buffers
     MSG_Init();
 

@@ -319,18 +319,19 @@ static void Q1_SV_TouchLinks(q1_edict_t *ent, q1_areanode_t *node)
 
 static void Q1_SV_FindTouchedLeafs(q1_edict_t *ent, const mnode_t *node)
 {
-    if (!node) return;
+    if (!node || ent->num_leafs >= Q1_MAX_ENT_LEAFS) return;
     if (!node->plane) {
         const mleaf_t *leaf = (const mleaf_t *)node;
         if (leaf->cluster < 0) return;
-        if (ent->num_leafs >= Q1_MAX_ENT_LEAFS) return;
         ent->leafnums[ent->num_leafs++] = leaf->cluster;
         return;
     }
 
-    int sides = BoxOnPlaneSide(ent->v.absmin, ent->v.absmax, node->plane);
+    int sides = BoxOnPlaneSideFast(ent->v.absmin, ent->v.absmax, node->plane);
     if (sides & 1) Q1_SV_FindTouchedLeafs(ent, node->children[0]);
-    if (sides & 2) Q1_SV_FindTouchedLeafs(ent, node->children[1]);
+    if ((sides & 2) && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
+        Q1_SV_FindTouchedLeafs(ent, node->children[1]);
+    }
 }
 
 void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers)

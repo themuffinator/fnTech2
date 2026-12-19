@@ -33,6 +33,10 @@ static struct {
     GLuint                  dyn_ebo;
     size_t                  dyn_vbo_bytes;
     size_t                  dyn_ebo_bytes;
+    size_t                  dyn_vbo_offset;
+    size_t                  dyn_ebo_offset;
+    unsigned                dyn_frame;
+    bool                    dyn_frame_valid;
 
     GLint                   loc_mvp;
     GLint                   loc_model;
@@ -58,6 +62,7 @@ static struct {
     GLuint                  last_tex1;
     GLuint                  last_vbo;
     GLuint                  last_ebo;
+    size_t                  last_vbo_offset;
     float                   last_color[4];
 } gl_m3d;
 
@@ -235,9 +240,10 @@ static bool M3D_EnsureProgram(void)
     return true;
 }
 
-static void M3D_BindVertexLayout(GLuint vbo, GLuint ebo)
+static void M3D_BindVertexLayout(GLuint vbo, GLuint ebo, size_t vbo_offset)
 {
-    if (gl_m3d.state_valid && gl_m3d.last_vbo == vbo && gl_m3d.last_ebo == ebo)
+    if (gl_m3d.state_valid && gl_m3d.last_vbo == vbo &&
+        gl_m3d.last_ebo == ebo && gl_m3d.last_vbo_offset == vbo_offset)
         return;
 
     if (gl_m3d.vao && qglBindVertexArray)
@@ -247,20 +253,22 @@ static void M3D_BindVertexLayout(GLuint vbo, GLuint ebo)
 
     const GLsizei stride = (GLsizei)sizeof(r_mesh3d_vertex_t);
     qglEnableVertexAttribArray(0);
-    qglVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void *)offsetof(r_mesh3d_vertex_t, pos));
+    qglVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void *)(vbo_offset + offsetof(r_mesh3d_vertex_t, pos)));
     qglEnableVertexAttribArray(1);
-    qglVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void *)offsetof(r_mesh3d_vertex_t, normal));
+    qglVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void *)(vbo_offset + offsetof(r_mesh3d_vertex_t, normal)));
     qglEnableVertexAttribArray(2);
-    qglVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (const void *)offsetof(r_mesh3d_vertex_t, uv));
+    qglVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (const void *)(vbo_offset + offsetof(r_mesh3d_vertex_t, uv)));
     qglEnableVertexAttribArray(3);
-    qglVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, (const void *)offsetof(r_mesh3d_vertex_t, lm_uv));
+    qglVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, (const void *)(vbo_offset + offsetof(r_mesh3d_vertex_t, lm_uv)));
     qglEnableVertexAttribArray(4);
-    qglVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void *)offsetof(r_mesh3d_vertex_t, rgba));
+    qglVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void *)(vbo_offset + offsetof(r_mesh3d_vertex_t, rgba)));
     gl_m3d.last_vbo = vbo;
     gl_m3d.last_ebo = ebo;
+    gl_m3d.last_vbo_offset = vbo_offset;
 }
 
-static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, uint32_t num_indices,
+static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, size_t vbo_offset,
+                            size_t ebo_offset, uint32_t num_indices,
                             const float *model_mat4, qhandle_t texture,
                             qhandle_t lightmap, uint32_t flags,
                             const float color[4])
@@ -365,10 +373,10 @@ static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, uint32_t num_indices,
         gl_m3d.last_flags = flags;
     }
 
-    M3D_BindVertexLayout(vbo, ebo);
+    M3D_BindVertexLayout(vbo, ebo, vbo_offset);
     gl_m3d.state_valid = true;
     GLenum mode = (flags & R_M3D_LINES) ? GL_LINES : GL_TRIANGLES;
-    qglDrawElements(mode, (GLsizei)num_indices, GL_UNSIGNED_INT, NULL);
+    qglDrawElements(mode, (GLsizei)num_indices, GL_UNSIGNED_INT, (const void *)ebo_offset);
 }
 
 void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
@@ -389,6 +397,7 @@ void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
     gl_m3d.state_valid = false;
     gl_m3d.last_vbo = 0;
     gl_m3d.last_ebo = 0;
+    gl_m3d.last_vbo_offset = 0;
 
     const int phys_h = R_PhysicalHeight();
     const int gl_y = phys_h - (r_config.crop_y + view->y + view->height);
@@ -484,7 +493,7 @@ void GL_R_Mesh3D_DrawCompiled(r_mesh3d_geom_t geom, const float *model_mat4,
     const gl_mesh3d_geom_slot_t *slot = &gl_m3d.geoms[geom.handle];
     if (!slot->in_use || !slot->vbo || !slot->ebo)
         return;
-    M3D_DrawBuffers(slot->vbo, slot->ebo, slot->num_indices,
+    M3D_DrawBuffers(slot->vbo, slot->ebo, 0, 0, slot->num_indices,
                     model_mat4, texture, lightmap, flags, color);
 }
 
@@ -518,26 +527,53 @@ void GL_R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_vert
 
     if (gl_m3d.vao && qglBindVertexArray)
         qglBindVertexArray(gl_m3d.vao);
-    qglBindBuffer(GL_ARRAY_BUFFER, gl_m3d.dyn_vbo);
-    if (vbytes > gl_m3d.dyn_vbo_bytes) {
-        size_t cap = max(vbytes, (size_t)65536u);
-        gl_m3d.dyn_vbo_bytes = cap;
-    }
-    qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_vbo_bytes, NULL, GL_STREAM_DRAW);
-    qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)vbytes, verts);
 
-    qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_m3d.dyn_ebo);
-    if (ibytes > gl_m3d.dyn_ebo_bytes) {
-        size_t cap = max(ibytes, (size_t)32768u);
-        gl_m3d.dyn_ebo_bytes = cap;
+    const bool new_frame = !gl_m3d.dyn_frame_valid || gl_m3d.dyn_frame != glr.drawframe;
+    if (new_frame) {
+        gl_m3d.dyn_frame = glr.drawframe;
+        gl_m3d.dyn_frame_valid = true;
     }
-    qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_ebo_bytes, NULL, GL_STREAM_DRAW);
-    qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)ibytes, indices);
+
+    /* Per-frame append buffer for dyn_vbo: orphan once per frame or on wrap/growth. */
+    size_t vbo_offset = new_frame ? 0 : ((gl_m3d.dyn_vbo_offset + 15u) & ~((size_t)15u));
+    qglBindBuffer(GL_ARRAY_BUFFER, gl_m3d.dyn_vbo);
+    if (vbytes > gl_m3d.dyn_vbo_bytes || vbo_offset + vbytes > gl_m3d.dyn_vbo_bytes || new_frame) {
+        if (vbytes > gl_m3d.dyn_vbo_bytes) {
+            size_t cap = max(vbytes, (size_t)262144u);
+            cap = (cap + 65535u) & ~((size_t)65535u);
+            gl_m3d.dyn_vbo_bytes = cap;
+        } else if (gl_m3d.dyn_vbo_bytes < 262144u) {
+            gl_m3d.dyn_vbo_bytes = 262144u;
+        }
+        qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_vbo_bytes, NULL, GL_STREAM_DRAW);
+        vbo_offset = 0;
+    }
+    qglBufferSubData(GL_ARRAY_BUFFER, (GLintptr)vbo_offset, (GLsizeiptr)vbytes, verts);
+    gl_m3d.dyn_vbo_offset = vbo_offset + vbytes;
+
+    /* Per-frame append buffer for dyn_ebo: orphan once per frame or on wrap/growth. */
+    size_t ebo_offset = new_frame ? 0 : ((gl_m3d.dyn_ebo_offset + 3u) & ~((size_t)3u));
+    qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_m3d.dyn_ebo);
+    if (ibytes > gl_m3d.dyn_ebo_bytes || ebo_offset + ibytes > gl_m3d.dyn_ebo_bytes || new_frame) {
+        if (ibytes > gl_m3d.dyn_ebo_bytes) {
+            size_t cap = max(ibytes, (size_t)131072u);
+            cap = (cap + 32767u) & ~((size_t)32767u);
+            gl_m3d.dyn_ebo_bytes = cap;
+        } else if (gl_m3d.dyn_ebo_bytes < 131072u) {
+            gl_m3d.dyn_ebo_bytes = 131072u;
+        }
+        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_ebo_bytes, NULL, GL_STREAM_DRAW);
+        ebo_offset = 0;
+    }
+    qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)ebo_offset, (GLsizeiptr)ibytes, indices);
+    gl_m3d.dyn_ebo_offset = ebo_offset + ibytes;
+
     gl_m3d.last_vbo = 0;
     gl_m3d.last_ebo = 0;
+    gl_m3d.last_vbo_offset = 0;
 
-    M3D_DrawBuffers(gl_m3d.dyn_vbo, gl_m3d.dyn_ebo, num_indices,
-                    model_mat4, texture, lightmap, flags, color);
+    M3D_DrawBuffers(gl_m3d.dyn_vbo, gl_m3d.dyn_ebo, vbo_offset, ebo_offset,
+                    num_indices, model_mat4, texture, lightmap, flags, color);
 }
 
 void GL_R_Mesh3D_EndView(void)

@@ -207,13 +207,13 @@ bool HashMap_EraseImpl(hash_map_t *map, const uint32_t key_size, const void *con
             }
 
             const uint32_t last_index = map->num_entries - 1;
-            const uint32_t last_hash = map->hasher(HashMap_GetKeyImpl(map, last_index));
-            const uint32_t last_hash_index = last_hash & (map->hash_size - 1);
-
             if (storage_index == last_index) {
                 --map->num_entries;
                 return true;
             }
+
+            const uint32_t last_hash = map->hasher(HashMap_GetKeyImpl(map, last_index));
+            const uint32_t last_hash_index = last_hash & (map->hash_size - 1);
 
             {
                 // Remove last key from index

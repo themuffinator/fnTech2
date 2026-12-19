@@ -710,7 +710,17 @@ static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
 static bool Q1_ProbeImageFile(const char *stem, char *out_path, size_t out_sz)
 {
     static const char *const exts[] = { ".png", ".tga", ".jpg", ".dds" };
+    static const uint32_t ext_bits[] = {
+        FS_EXT_BIT_PNG, FS_EXT_BIT_TGA, FS_EXT_BIT_JPG, FS_EXT_BIT_DDS
+    };
+    const uint32_t mask = FS_QueryStemExts(stem, 0);
+    if (mask == FS_EXT_BIT_NONE) {
+        return false;
+    }
     for (size_t i = 0; i < q_countof(exts); i++) {
+        if (mask != UINT32_MAX && !(mask & ext_bits[i])) {
+            continue;
+        }
         char cand[MAX_QPATH];
         if (Q_snprintf(cand, sizeof(cand), "%s%s", stem, exts[i]) < sizeof(cand) &&
             FS_FileExists(cand)) {
@@ -723,11 +733,15 @@ static bool Q1_ProbeImageFile(const char *stem, char *out_path, size_t out_sz)
 
 bool Q1_BSP_AllowExternalTextures(void)
 {
-    cvar_t *ov = Cvar_FindVar("r_override_textures");
+    static cvar_t *ov = NULL;
+    static cvar_t *l24 = NULL;
+    if (!ov)
+        ov = Cvar_FindVar("r_override_textures");
     if (ov && !ov->integer) {
         return false;
     }
-    cvar_t *l24 = Cvar_FindVar("gl_load24bit");
+    if (!l24)
+        l24 = Cvar_FindVar("gl_load24bit");
     if (l24 && !l24->integer) {
         return false;
     }
@@ -740,12 +754,8 @@ static bool Q1_VfsHasExternalTexturesDir(void)
     static bool cached_has = false;
     const uint64_t gen = FS_GetGeneration();
     if (cached_gen != gen) {
-        int count = 0;
-        void **list = FS_ListFiles("textures", NULL, FS_SEARCH_RECURSIVE, &count);
-        cached_has = (list != NULL && count > 0);
-        if (list) {
-            FS_FreeList(list);
-        }
+        cached_has = FS_HasAnyFileWithExt(
+            FS_EXT_BIT_PNG | FS_EXT_BIT_TGA | FS_EXT_BIT_JPG | FS_EXT_BIT_DDS, 0);
         cached_gen = gen;
     }
     return cached_has;
@@ -832,6 +842,7 @@ void Q1_BSP_RefreshExternalTextures(const bsp_t *bsp)
     if (!bsp || !bsp->q1_data || !bsp->q1_data->miptex) {
         return;
     }
+    FS_RefreshDirtyDirIndices();
     char map_bare[64];
     const char *base = COM_SkipPath(bsp->name);
     COM_StripExtension(map_bare, base, sizeof(map_bare));
@@ -843,11 +854,15 @@ void Q1_BSP_RefreshExternalTextures(const bsp_t *bsp)
 #else
 bool Q1_BSP_AllowExternalTextures(void)
 {
-    cvar_t *ov = Cvar_FindVar("r_override_textures");
+    static cvar_t *ov = NULL;
+    static cvar_t *l24 = NULL;
+    if (!ov)
+        ov = Cvar_FindVar("r_override_textures");
     if (ov && !ov->integer) {
         return false;
     }
-    cvar_t *l24 = Cvar_FindVar("gl_load24bit");
+    if (!l24)
+        l24 = Cvar_FindVar("gl_load24bit");
     if (l24 && !l24->integer) {
         return false;
     }
@@ -1071,6 +1086,9 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
     q1->miptex = Z_Mallocz(sizeof(q1_miptex_t) * (size_t)num_miptex);
 
     const uint32_t *pal_opaque = Q1_Palette_RGBA_Opaque();
+#if USE_REF
+    FS_RefreshDirtyDirIndices();
+#endif
 
     for (int i = 0; i < num_miptex; i++) {
         q1_miptex_t *mt = &q1->miptex[i];

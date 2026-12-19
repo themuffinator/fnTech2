@@ -1518,8 +1518,8 @@ static void GL_DrawEntities(entity_t *ent) {
 static void GL_DrawOpaqueEntities(entity_t *ent) {
   while (ent) {
     if (!gl_showorigins->integer) {
-      entity_t *next = GL_TryDrawInstancedAliasRun(ent);
-      if (next) {
+      entity_t *next = NULL;
+      if (GL_TryDrawInstancedAliasRun(ent, &next)) {
         ent = next;
         continue;
       }
@@ -1826,7 +1826,7 @@ static bool GL_EnsureRetroPaletteLut(void) {
                           ? Q1_Colormap_Data()
                           : NULL;
   uint64_t hash = R_Retro_HashPalette(d_8to24table) ^
-                  (cm ? (R_Retro_HashColormap(cm) * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
+                  (cm ? (Q1_Colormap_Hash() * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
   if (gl_retro_palette_lut_texnum && gl_retro_palette_lut_hash == hash)
     return true;
 
@@ -4120,9 +4120,10 @@ void GL_R_BeginFrame(void) {
 
 void GL_R_EndFrame(void) {
 #if defined(RENDERER_DLL)
-  int async = 0;
-  if (Cvar_VariableInteger)
-    async = Cvar_VariableInteger("cl_async");
+  static cvar_t *cv_cl_async = NULL;
+  if (!cv_cl_async && Cvar_FindVar)
+    cv_cl_async = Cvar_FindVar("cl_async");
+  int async = cv_cl_async ? cv_cl_async->integer : 0;
 #else
   extern cvar_t *cl_async;
 #endif

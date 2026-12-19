@@ -512,6 +512,47 @@ bool QW_ValidateDownloadPath(const char *rel_path)
     return true;
 }
 
+bool QW_ParseServerDataProtocol(sizebuf_t *msg, int *out_proto,
+                                uint32_t *out_fte1, uint32_t *out_fte2,
+                                uint32_t *out_mvd1)
+{
+    uint32_t fte1 = 0, fte2 = 0, mvd1 = 0;
+    if (!msg)
+        return false;
+
+    for (int iter = 0; iter < 8; iter++) {
+        if (SZ_Remaining(msg) < 4u)
+            return false;
+        int32_t proto = SZ_ReadLong(msg);
+        if (proto == (int32_t)QW_PROTOCOL_VERSION_FTE1) {
+            if (SZ_Remaining(msg) < 4u)
+                return false;
+            fte1 = (uint32_t)SZ_ReadLong(msg);
+            continue;
+        }
+        if (proto == (int32_t)QW_PROTOCOL_VERSION_FTE2) {
+            if (SZ_Remaining(msg) < 4u)
+                return false;
+            fte2 = (uint32_t)SZ_ReadLong(msg);
+            continue;
+        }
+        if (proto == (int32_t)QW_PROTOCOL_VERSION_MVD1) {
+            if (SZ_Remaining(msg) < 4u)
+                return false;
+            mvd1 = (uint32_t)SZ_ReadLong(msg);
+            continue;
+        }
+
+        if (out_proto) *out_proto = (int)proto;
+        if (out_fte1)  *out_fte1  = fte1;
+        if (out_fte2)  *out_fte2  = fte2;
+        if (out_mvd1)  *out_mvd1  = mvd1;
+        return true;
+    }
+
+    return false;
+}
+
 /* =========================================================================
  * Dual transport: In-process loopback ring + non-blocking IPv4 UDP sockets
  * ========================================================================= */

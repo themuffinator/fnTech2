@@ -118,6 +118,7 @@ bool Aspect_CalcHdHudIconSize(int raw_w, int raw_h, int logical_target,
 // (`^^` produces one literal `^`).
 bool   Aspect_ColorCodePalette(char digit, uint8_t out_rgb[3]);
 size_t Aspect_VisibleStringLength(const char *s, size_t maxlen);
+size_t Aspect_VisibleStringLengthEx(const char *s, size_t maxlen, bool pb2_codes);
 
 #ifdef __cplusplus
 }

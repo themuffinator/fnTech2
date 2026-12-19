@@ -257,6 +257,8 @@ typedef struct {
     mat4_t          hiz_prev_view_proj;
     GLuint          instance_ssbo[GL_RING_FRAMES];
     size_t          instance_ssbo_size[GL_RING_FRAMES];
+    size_t          instance_ssbo_offset[GL_RING_FRAMES];
+    unsigned        instance_ssbo_frame[GL_RING_FRAMES];
     GLuint          renderbuffer;
     GLuint          framebuffers[FBO_COUNT];
     GLuint          uniform_buffer;
@@ -1074,8 +1076,9 @@ void GL_WorldMdi_FlushPass(void);
 void GL_WorldMdi_BuildHiZ(void);
 bool GL_EnsureInstanceSsbo(size_t required_bytes);
 GLuint GL_CurrentInstanceSsbo(void);
+bool GL_AllocInstanceSsbo(const void *data, size_t bytes, GLuint *out_buf, GLintptr *out_offset);
 void GL_ShutdownGpuDriven(void);
-entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent);
+bool GL_TryDrawInstancedAliasRun(entity_t *start_ent, entity_t **out_next);
 
 void GL_RebuildLighting(void);
 void GL_FreeWorld(void);
@@ -1804,6 +1807,7 @@ void GL_Shader_CacheStoreAux(uint64_t aux_id, uint64_t source_hash,
  */
 typedef struct {
     bool        scissor;
+    GLint       scissor_box[4];
     float       scale;
     float       base_scale;
     float       virtual_width;

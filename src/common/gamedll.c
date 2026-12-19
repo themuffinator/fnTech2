@@ -29,6 +29,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wctype.h>
+#else
+#include <unistd.h>
 #endif
 
 extern cvar_t   *fs_game;
@@ -92,6 +95,124 @@ void GameDll_ReleaseClassicPreferredBases(void)
         q2_reserved_base_1000 = NULL;
     }
 #endif
+}
+
+#if defined(_WIN32)
+static wchar_t  gamedll_saved_cwd[MAX_OSPATH];
+#else
+static char     gamedll_saved_cwd[MAX_OSPATH];
+#endif
+static int      gamedll_cwd_depth;
+static bool     gamedll_cwd_changed;
+
+#if defined(_WIN32)
+static bool gamedll_paths_equal_w(const wchar_t *a, const wchar_t *b)
+{
+    size_t la = wcslen(a);
+    size_t lb = wcslen(b);
+
+    while (la > 1 && (a[la - 1] == L'\\' || a[la - 1] == L'/'))
+        la--;
+    while (lb > 1 && (b[lb - 1] == L'\\' || b[lb - 1] == L'/'))
+        lb--;
+    if (la != lb)
+        return false;
+    for (size_t i = 0; i < la; i++) {
+        wchar_t ca = a[i] == L'/' ? L'\\' : towlower(a[i]);
+        wchar_t cb = b[i] == L'/' ? L'\\' : towlower(b[i]);
+        if (ca != cb)
+            return false;
+    }
+    return true;
+}
+#endif
+
+bool GameDll_PushBasedirCwd(void)
+{
+    if (!sys_basedir || !sys_basedir->string[0])
+        return false;
+
+    if (gamedll_cwd_depth == 0) {
+        gamedll_cwd_changed = false;
+#if defined(_WIN32)
+        DWORD len = GetCurrentDirectoryW(q_countof(gamedll_saved_cwd), gamedll_saved_cwd);
+        if (len == 0 || len >= q_countof(gamedll_saved_cwd)) {
+            gamedll_saved_cwd[0] = L'\0';
+            return false;
+        }
+        wchar_t target_w[MAX_OSPATH];
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, sys_basedir->string, -1,
+                                       target_w, q_countof(target_w));
+        if (wlen <= 0) {
+            gamedll_saved_cwd[0] = L'\0';
+            return false;
+        }
+        if (!gamedll_paths_equal_w(gamedll_saved_cwd, target_w)) {
+            if (!SetCurrentDirectoryW(target_w)) {
+                gamedll_saved_cwd[0] = L'\0';
+                return false;
+            }
+            gamedll_cwd_changed = true;
+        }
+#else
+        if (!getcwd(gamedll_saved_cwd, sizeof(gamedll_saved_cwd))) {
+            gamedll_saved_cwd[0] = '\0';
+            return false;
+        }
+        if (strcmp(gamedll_saved_cwd, sys_basedir->string) != 0) {
+            if (chdir(sys_basedir->string) != 0) {
+                gamedll_saved_cwd[0] = '\0';
+                return false;
+            }
+            gamedll_cwd_changed = true;
+        }
+#endif
+    }
+
+    gamedll_cwd_depth++;
+    return true;
+}
+
+void GameDll_PopBasedirCwd(bool pushed)
+{
+    if (!pushed || gamedll_cwd_depth <= 0)
+        return;
+
+    gamedll_cwd_depth--;
+    if (gamedll_cwd_depth == 0) {
+        if (gamedll_cwd_changed && gamedll_saved_cwd[0]) {
+#if defined(_WIN32)
+            (void)SetCurrentDirectoryW(gamedll_saved_cwd);
+#else
+            if (chdir(gamedll_saved_cwd) != 0) {
+                /* best effort restore */
+            }
+#endif
+        }
+        gamedll_saved_cwd[0] = 0;
+        gamedll_cwd_changed = false;
+    }
+}
+
+void GameDll_RestoreBasedirCwdAll(void)
+{
+    if (gamedll_cwd_depth > 0 && gamedll_cwd_changed && gamedll_saved_cwd[0]) {
+#if defined(_WIN32)
+        (void)SetCurrentDirectoryW(gamedll_saved_cwd);
+#else
+        if (chdir(gamedll_saved_cwd) != 0) {
+            /* best effort restore */
+        }
+#endif
+    }
+    gamedll_saved_cwd[0] = 0;
+    gamedll_cwd_changed = false;
+    gamedll_cwd_depth = 0;
+}
+
+int GameDll_GetBasedirCwdDepth(void)
+{
+    return gamedll_cwd_depth;
 }
 
 static struct {

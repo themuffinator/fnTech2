@@ -5271,7 +5271,8 @@ int VK_Shadow_ConfiguredFilterSpec(void)
         (vk_shadow_filter_spec && !vk_shadow_filter_spec->integer)) {
         return -1;
     }
-    const cvar_t *cv = Cvar_FindVar("r_shadow_filter");
+    static cvar_t *cv = NULL;
+    if (!cv) cv = Cvar_FindVar("r_shadow_filter");
     const int f = cv ? cv->integer : (int)SHADOW_FILTER_PCF;
     switch (f) {
     case SHADOW_FILTER_HARD:
@@ -5969,7 +5970,7 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         }
     }
 
-    dlight_t dlight_buf[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
+    static dlight_t dlight_buf[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
     const dlight_t *dlights_src = fd->dlights;
     int count = orig_count;
     if (stress_target > orig_count) {

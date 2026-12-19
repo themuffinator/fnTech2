@@ -936,8 +936,8 @@ void R_Transform(const vec3_t transform, const vec3_t rotate, const vec3_t scale
     if (g_mat_stack.empty()) g_mat_stack.push_back(mat4_identity());
     Mat4& cur = g_mat_stack.back();
     if (transform) {
-        cur = mat4_mul(cur, mat4_translate(transform[0] * viddef.rx,
-                                           transform[1] * viddef.ry,
+        cur = mat4_mul(cur, mat4_translate(transform[0],
+                                           transform[1],
                                            transform[2]));
     }
     if (rotate) {
@@ -1252,20 +1252,32 @@ static void draw_alias_mesh_m3d(const model_t* mod, const mAliasMesh_t* mesh,
 
     const mAliasVertex_t* v_cur = mesh->vertexes ? (mesh->vertexes + (size_t)frame * (size_t)mesh->num_verts) : nullptr;
     const mAliasVertex_t* v_old = mesh->vertexes ? (mesh->vertexes + (size_t)oldframe * (size_t)mesh->num_verts) : nullptr;
+    vec3_t frame_trans = { 0.0f, 0.0f, 0.0f };
+    if (mod->alias.frames && mod->alias.num_frames > 0) {
+        const mAliasFrame_t& f_cur = mod->alias.frames[frame];
+        const mAliasFrame_t& f_old = mod->alias.frames[oldframe];
+        if (frame == oldframe || backlerp <= 0.001f) {
+            VectorCopy(f_cur.translate, frame_trans);
+        } else {
+            for (int k = 0; k < 3; ++k) {
+                frame_trans[k] = f_cur.translate[k] * frontlerp + f_old.translate[k] * backlerp;
+            }
+        }
+    }
 
     for (int i = 0; i < mesh->num_verts; ++i) {
         ::r_mesh3d_vertex_t& dst = verts[(size_t)i];
         if (v_cur && v_old) {
             if (frame == oldframe || backlerp <= 0.001f) {
-                dst.pos[0] = v_cur[i].point[0];
-                dst.pos[1] = v_cur[i].point[1];
-                dst.pos[2] = v_cur[i].point[2];
+                dst.pos[0] = v_cur[i].point[0] + frame_trans[0];
+                dst.pos[1] = v_cur[i].point[1] + frame_trans[1];
+                dst.pos[2] = v_cur[i].point[2] + frame_trans[2];
                 dst.normal[0] = v_cur[i].normal[0];
                 dst.normal[1] = v_cur[i].normal[1];
                 dst.normal[2] = v_cur[i].normal[2];
             } else {
                 for (int k = 0; k < 3; ++k) {
-                    dst.pos[k] = v_cur[i].point[k] * frontlerp + v_old[i].point[k] * backlerp;
+                    dst.pos[k] = frame_trans[k] + v_cur[i].point[k] * frontlerp + v_old[i].point[k] * backlerp;
                     dst.normal[k] = v_cur[i].normal[k] * frontlerp + v_old[i].normal[k] * backlerp;
                 }
             }

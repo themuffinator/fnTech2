@@ -140,9 +140,30 @@ static void DrawPic(int x, int y, const char* pic)
 
 static void CG_DrawString(int x, int y, int flags, size_t maxlen, const char *s, color_t color)
 {
+    const bool pb2_codes = Com_GameIsPaintball2();
     color_t cur = color;
     size_t i = 0;
     while (i < maxlen && s[i]) {
+        if (pb2_codes) {
+            byte uc = (byte)s[i];
+            if (uc == 136u && (i + 1) < maxlen && s[i + 1]) {
+                uint8_t rgb[3];
+                if (!(flags & UI_IGNORECOLOR) && SCR_PB2_ColorLookup((byte)s[i + 1], rgb)) {
+                    cur = COLOR_RGBA(rgb[0], rgb[1], rgb[2], color.a);
+                }
+                i += 2;
+                continue;
+            }
+            if (uc == 133u) {
+                cur = color;
+                i++;
+                continue;
+            }
+            if (uc == 134u || uc == 135u) {
+                i++;
+                continue;
+            }
+        }
         if (s[i] == '^' && (i + 1) < maxlen && s[i + 1]) {
             char next = s[i + 1];
             uint8_t rgb[3];
@@ -171,7 +192,7 @@ DrawStringEx
 */
 static void CG_DrawStringEx(int x, int y, int flags, size_t maxlen, const char *s, color_t color)
 {
-    size_t len = Aspect_VisibleStringLength(s, maxlen);
+    size_t len = Aspect_VisibleStringLengthEx(s, maxlen, Com_GameIsPaintball2());
 
     if ((flags & UI_CENTER) == UI_CENTER) {
         x -= (int)(len * CONCHAR_WIDTH / 2);
@@ -943,11 +964,20 @@ static void PB2_SanitizeHudText(char *dst, size_t dst_size, const char *src, boo
         if (stop_at_backslash && *p == '\\')
             break;
         if (*p == 136) { // PB2 UCHAR_COLOR + 1 byte
-            p++;
-            if (*p) p++;
+            if (p[1] && out + 2 < dst_size) {
+                dst[out++] = (char)*p++;
+                dst[out++] = (char)*p++;
+            } else {
+                p++;
+                if (*p) p++;
+            }
             continue;
         }
-        if (*p == 133 || *p == 134 || *p == 135) {
+        if (*p == 133) { // PB2 UCHAR_ENDFORMAT
+            dst[out++] = (char)*p++;
+            continue;
+        }
+        if (*p == 134 || *p == 135) {
             p++;
             continue;
         }
@@ -1433,7 +1463,7 @@ static void CGC_TouchPics(void)
         return;
     }
 
-    if (Com_GameIsHeretic2())
+    if (Com_GameIsHeretic2() || Com_GameIsBlendo())
         return;
 
     if (Com_GameIsDaikatana()) {

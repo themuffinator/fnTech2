@@ -7676,7 +7676,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             reflect_opaque_set = frame->reflect_opaque_descriptor_set;
         }
     } else if (frame->reflect_framebuffer && !R_Portals_IsEnabled()) {
-        const cvar_t *rw_cv = Cvar_FindVar("r_reflectivewater");
+        static cvar_t *rw_cv = NULL;
+        if (!rw_cv) rw_cv = Cvar_FindVar("r_reflectivewater");
         if (!rw_cv || rw_cv->integer <= 0) {
             VK_DestroyReflectFrameResources(ctx, frame);
         }

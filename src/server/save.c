@@ -330,7 +330,9 @@ static int write_server_file(savetype_t autosave)
 
     // write game state atomically
     size_t json_size = 0;
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     char *game_json = ge->WriteGameJson(autosave == SAVE_LEVEL_START, &json_size);
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
     if (!game_json)
         return -1;
 
@@ -411,7 +413,9 @@ static int write_level_file(bool transition)
         SZ_Clear(&msg_write);
 
         size_t json_size = 0;
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         char *level_json = ge->WriteLevelJson(transition, &json_size);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
         if (!level_json) {
             Z_Free(sv2_buf);
             return -1;
@@ -482,7 +486,9 @@ static int write_level_file(bool transition)
 
     // write game level
     size_t json_size = 0;
+    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     char *level_json = ge->WriteLevelJson(transition, &json_size);
+    SV_Q2RE_PopBasedirCwd(pushed_cwd);
     if (!level_json)
         return -1;
 
@@ -1142,7 +1148,11 @@ static int read_server_file(void)
     FS_LoadFile("save/" SAVE_CURRENT "/game.ssv", (void **)&buf);
     if (!buf)
         Com_Error(ERR_DROP, "Couldn't read game.ssv");
-    ge->ReadGameJson(buf);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ReadGameJson(buf);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     Z_Free(buf);
 
     // clear pending CM
@@ -1304,7 +1314,11 @@ static int read_level_file(void)
         size_t sav_len = 0;
         if (!Kmq2Save_ReadSavzEntryVfs(savz_path, sav_entry, SAVE_LOOKUP_FLAGS, &sav_data, &sav_len))
             Com_Error(ERR_DROP, "Couldn't read %s from %s", sav_entry, savz_path);
-        ge->ReadLevelJson((const char *)sav_data);
+        {
+            bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+            ge->ReadLevelJson((const char *)sav_data);
+            SV_Q2RE_PopBasedirCwd(pushed_cwd);
+        }
         Z_Free(sav_data);
         return 0;
     }
@@ -1315,7 +1329,11 @@ static int read_level_file(void)
     FS_LoadFile(name, (void **)&data);
     if (!data)
         Com_Error(ERR_DROP, "Couldn't read %s", name);
-    ge->ReadLevelJson(data);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->ReadLevelJson(data);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
     Z_Free(data);
     return 0;
 }
@@ -1430,8 +1448,12 @@ void SV_CheckForSavegame(const mapcmd_t *cmd)
         frames = 10 * SV_FRAMERATE;
     }
 
-    for (int i = 0; i < frames; i++, sv.framenum++)
-        ge->RunFrame(false);
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        for (int i = 0; i < frames; i++, sv.framenum++)
+            ge->RunFrame(false);
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    }
 }
 
 static bool have_enhanced_savegames(void)
@@ -1526,8 +1548,13 @@ static bool sv_save_to_slot(const char *dir, savetype_t type, bool rotate_quick,
         return false;
     }
 
-    if (!ge->CanSave())
-        return false;
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        bool can_save = ge->CanSave();
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+        if (!can_save)
+            return false;
+    }
 
     // Preserve the pre-save level-start state for restart_level once per level
     if (!save_slot_exists(SAVE_RESTART) && save_slot_exists(SAVE_CURRENT)) {

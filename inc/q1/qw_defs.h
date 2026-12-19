@@ -28,6 +28,9 @@ extern "C" {
  * ========================================================================= */
 
 #define QW_PROTOCOL_VERSION         28
+#define QW_PROTOCOL_VERSION_FTE1    (('F'<<0) + ('T'<<8) + ('E'<<16) + ('X'<<24))
+#define QW_PROTOCOL_VERSION_FTE2    (('F'<<0) + ('T'<<8) + ('E'<<16) + ('2'<<24))
+#define QW_PROTOCOL_VERSION_MVD1    (('M'<<0) + ('V'<<8) + ('D'<<16) + ('1'<<24))
 #define QW_PROGHEADER_CRC           54730u
 #define QW_CHECK_HASH               0x5157u
 
@@ -444,6 +447,40 @@ bool QW_NET_GetPacket(qw_netsrc_t sock, qw_netadr_t *from, sizebuf_t *msg);
 /* MD4 file checksum (for pmodel / emodel userinfo) */
 uint32_t QW_ComputeVFSFileChecksum(const char *vfs_path);
 
+/* Serverdata extension header parser (FTEX / FTE2 / MVD1 + base protocol 28) */
+bool QW_ParseServerDataProtocol(sizebuf_t *msg, int *out_proto,
+                                uint32_t *out_fte1, uint32_t *out_fte2,
+                                uint32_t *out_mvd1);
+
+/* Binary QuakeWorld master response parser (\xff\xff\xff\xffd\n + 6-byte IPv4/port tuples) */
+typedef struct {
+    uint8_t     ip[4];
+    uint16_t    port;
+} qw_master_server_t;
+
+static inline int QW_SList_ParseMasterReply(const byte *data, size_t len,
+                                            qw_master_server_t *out_servers, int max_servers)
+{
+    if (!data || len < 6u || !out_servers || max_servers <= 0)
+        return -1;
+    if (data[0] != 0xff || data[1] != 0xff || data[2] != 0xff || data[3] != 0xff ||
+        data[4] != 'd' || data[5] != '\n')
+        return -1;
+
+    int count = 0;
+    for (size_t pos = 6u; pos + 6u <= len && count < max_servers; pos += 6u) {
+        uint16_t port = (uint16_t)(((uint16_t)data[pos + 4u] << 8) | (uint16_t)data[pos + 5u]);
+        if ((data[pos] == 0 && data[pos + 1u] == 0 && data[pos + 2u] == 0 && data[pos + 3u] == 0) ||
+            port == 0) {
+            continue;
+        }
+        memcpy(out_servers[count].ip, data + pos, 4u);
+        out_servers[count].port = port;
+        count++;
+    }
+    return count;
+}
+
 /* =========================================================================
  * Shared QuakeWorld player movement physics (qw_pmove.c)
  * ========================================================================= */
@@ -522,6 +559,13 @@ bool QW_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_spee
                           double *out_cur_time, double *out_total_time);
 void QW_CL_DemoPauseToggle(void);
 void QW_CL_DemoAdjustSpeed(bool faster);
+void QW_CL_DemoSetSpeed(double speed);
+double QW_CL_DemoGetSpeed(void);
+bool QW_CL_DemoIsPaused(void);
+bool QW_CL_DemoSeek(double target_time);
+bool QW_CL_DemoRewind(double delta_seconds);
+void QW_CL_DemoStep(int delta_frames);
+void QW_CL_DemoSeekPercent(float percent);
 
 /* Scoreboard & skin accessors for q1_sbar.c / q1_cl_main.c */
 int  QW_CL_GetMaxPlayers(void);

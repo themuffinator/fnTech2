@@ -185,6 +185,8 @@ static bool ghb_file_exists_any(const char *candidate, char *out, size_t out_siz
 
 static void ghb_resolve_skin(const char *model_dir, const char *skin_name,
                              const char *mat_name,
+                             char *cached_dir_fallback, size_t cached_dir_fallback_size,
+                             bool *cached_dir_probed,
                              char *out_skin, size_t out_size)
 {
     out_skin[0] = '\0';
@@ -238,26 +240,34 @@ static void ghb_resolve_skin(const char *model_dir, const char *skin_name,
         }
     }
 
-    /* Fallback: scan model directory for any non-spec .tga/.m32 */
+    /* Fallback: scan model directory at most once per GHB for any non-spec .tga/.m32 */
     if (model_dir && model_dir[0]) {
-        int count = 0;
-        char **list = (char **)FS_ListFiles(model_dir, ".tga;.m32", FS_SEARCH_BYFILTER, &count);
-        if (list) {
-            for (int i = 0; i < count; i++) {
-                if (!list[i])
-                    continue;
-                if (strstr(list[i], "_spec") || strstr(list[i], "_SPEC"))
-                    continue;
-                Q_snprintf(cand, sizeof(cand), "%s/%s", model_dir, list[i]);
-                ghb_lowercase(cand);
-                if (FS_FileExists(cand)) {
-                    Q_strlcpy(out_skin, cand, out_size);
-                    break;
+        if (cached_dir_probed && cached_dir_fallback && cached_dir_fallback_size > 0) {
+            if (!*cached_dir_probed) {
+                *cached_dir_probed = true;
+                cached_dir_fallback[0] = '\0';
+                int count = 0;
+                char **list = (char **)FS_ListFiles(model_dir, ".tga;.m32", FS_SEARCH_BYFILTER, &count);
+                if (list) {
+                    for (int i = 0; i < count; i++) {
+                        if (!list[i])
+                            continue;
+                        if (strstr(list[i], "_spec") || strstr(list[i], "_SPEC"))
+                            continue;
+                        Q_snprintf(cand, sizeof(cand), "%s/%s", model_dir, list[i]);
+                        ghb_lowercase(cand);
+                        if (FS_FileExists(cand)) {
+                            Q_strlcpy(cached_dir_fallback, cand, cached_dir_fallback_size);
+                            break;
+                        }
+                    }
+                    FS_FreeList((void **)list);
                 }
             }
-            FS_FreeList((void **)list);
-            if (out_skin[0])
+            if (cached_dir_fallback[0]) {
+                Q_strlcpy(out_skin, cached_dir_fallback, out_size);
                 return;
+            }
         }
     }
 
@@ -1155,11 +1165,16 @@ int SoF_BakeGHB(const void *rawdata, size_t length,
     /* Resolve VFS skin paths for all parsed materials */
     char resolved_skins[SOF_GHB_MAX_MATERIALS][MAX_QPATH];
     memset(resolved_skins, 0, sizeof(resolved_skins));
+    char dir_fallback_skin[MAX_QPATH];
+    dir_fallback_skin[0] = '\0';
+    bool dir_fallback_probed = false;
     uint32_t skin_count = num_mats > 0 ? num_mats : 1;
     for (uint32_t i = 0; i < skin_count; i++) {
         ghb_resolve_skin(model_dir,
                          i < num_mats ? mats[i].diffuse_skin : "",
                          i < num_mats ? mats[i].name : "",
+                         dir_fallback_skin, sizeof(dir_fallback_skin),
+                         &dir_fallback_probed,
                          resolved_skins[i], sizeof(resolved_skins[i]));
     }
 

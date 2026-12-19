@@ -482,6 +482,16 @@ static int test_uxln08_hud_aspect_digits_icons_and_colors(void)
     CHECK(Aspect_VisibleStringLength("100^^ ^7OK", 64) == 7);
     CHECK(Aspect_VisibleStringLength("plain", 64) == 5);
 
+    /* Paintball 2 inline formatting codes (136+code, 133 end, 134/135 style) */
+    const char pb2_colored[] = "\x88" "RRed\x85" "Normal";
+    CHECK(Aspect_VisibleStringLengthEx(pb2_colored, 64, true) == 9);
+    CHECK(Aspect_VisibleStringLengthEx(pb2_colored, 64, false) == 12);
+    const char pb2_styled[] = "\x86" "U\x87" "I\x85" "X";
+    CHECK(Aspect_VisibleStringLengthEx(pb2_styled, 64, true) == 3);
+    const char pb2_trunc[] = "Hi\x88";
+    CHECK(Aspect_VisibleStringLengthEx(pb2_trunc, 64, true) == 2);
+    CHECK(Aspect_VisibleStringLengthEx(pb2_colored, 2, true) == 0);
+
     return 0;
 }
 

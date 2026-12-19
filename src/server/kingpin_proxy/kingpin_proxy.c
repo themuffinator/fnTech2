@@ -1310,7 +1310,7 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
         kcmd.upmove -= 200;
     }
     kcmd.impulse = 0;
-    kcmd.lightlevel = 0;
+    kcmd.lightlevel = SV_GetClientLightLevel(ent);
 
     kp_cwd_push_basedir();
     kp_export->ClientThink(ke, &kcmd);

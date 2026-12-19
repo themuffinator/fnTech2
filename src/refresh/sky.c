@@ -635,11 +635,14 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
                 if (parsed) {
                     const char *fallback = sky.faces[4][0] ? sky.faces[4] : sky.faces[0];
                     if (gl_static.use_cubemaps) {
+                        byte *face_rgba[6] = { NULL };
+                        int face_w[6] = { 0 };
+                        int face_h[6] = { 0 };
+                        int target_side = 0;
                         bool any_ok = false;
-                        static const byte black_px[4 * 4 * 4] = { 0 };
+
                         for (i = 0; i < 6; i++) {
                             const char *face = sky.faces[i][0] ? sky.faces[i] : fallback;
-                            bool uploaded = false;
                             if (face && face[0] &&
                                 Q_snprintf(pathname, sizeof(pathname), "%s.m32", face) < sizeof(pathname)) {
                                 void *raw = NULL;
@@ -647,21 +650,54 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
                                 if (raw && rlen > 0) {
                                     byte *rgba = NULL;
                                     sof_m32_info_t info;
-                                    if (SoF_DecodeM32(raw, (size_t)rlen, &rgba, &info) == Q_ERR_SUCCESS && rgba) {
-                                        uploaded = GL_UploadSoFSkyFace(i, rgba, info.width, info.height);
-                                        Z_Free(rgba);
+                                    if (SoF_DecodeM32(raw, (size_t)rlen, &rgba, &info) == Q_ERR_SUCCESS &&
+                                        rgba && info.width > 0 && info.height > 0) {
+                                        face_rgba[i] = rgba;
+                                        face_w[i] = info.width;
+                                        face_h[i] = info.height;
+                                        if (target_side == 0)
+                                            target_side = max(info.width, info.height);
+                                        any_ok = true;
                                     }
                                     FS_FreeFile(raw);
                                 }
                             }
-                            if (!uploaded) {
-                                GL_UploadSoFSkyFace(i, black_px, 4, 4);
-                            } else {
-                                any_ok = true;
+                        }
+
+                        if (!any_ok || target_side <= 0) {
+                            for (i = 0; i < 6; i++)
+                                Z_Free(face_rgba[i]);
+                            R_UnsetSky();
+                            return;
+                        }
+
+                        /* Upload all 6 faces with identical target_side x target_side
+                         * dimensions so the OpenGL cubemap is always complete. */
+                        size_t face_bytes = (size_t)target_side * (size_t)target_side * 4u;
+                        byte *scratch = FS_AllocTempMem(face_bytes);
+                        for (i = 0; i < 6; i++) {
+                            if (face_rgba[i]) {
+                                if (face_w[i] == target_side && face_h[i] == target_side) {
+                                    GL_UploadSoFSkyFace(i, face_rgba[i], target_side, target_side);
+                                } else if (scratch) {
+                                    for (int y = 0; y < target_side; y++) {
+                                        int sy = (y * face_h[i]) / target_side;
+                                        for (int x = 0; x < target_side; x++) {
+                                            int sx = (x * face_w[i]) / target_side;
+                                            memcpy(scratch + ((size_t)y * target_side + x) * 4u,
+                                                   face_rgba[i] + ((size_t)sy * face_w[i] + sx) * 4u, 4u);
+                                        }
+                                    }
+                                    GL_UploadSoFSkyFace(i, scratch, target_side, target_side);
+                                }
+                                Z_Free(face_rgba[i]);
+                            } else if (scratch) {
+                                memset(scratch, 0, face_bytes);
+                                GL_UploadSoFSkyFace(i, scratch, target_side, target_side);
                             }
                         }
-                        if (!any_ok)
-                            R_UnsetSky();
+                        if (scratch)
+                            FS_FreeTempMem(scratch);
                         return;
                     }
 

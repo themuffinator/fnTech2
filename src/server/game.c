@@ -470,6 +470,7 @@ Abort the server with a game error
 */
 static q_noreturn void PF_error(const char *msg)
 {
+    GameDll_RestoreBasedirCwdAll();
     Com_Error(ERR_DROP, "Game Error: %s", msg);
 }
 
@@ -1281,6 +1282,33 @@ static void *PF_GetExtension(const char *name)
 
 static void *game_library;
 
+uint8_t SV_GetClientLightLevel(const edict_t *ent)
+{
+    if (!ent || !ge || !ge->edicts || ge->edict_size <= 0 || !svs.client_pool)
+        return 128;
+
+    int entnum = NUM_FOR_EDICT(ent);
+    if (entnum >= 1 && entnum <= svs.maxclients) {
+        const client_t *cl = &svs.client_pool[entnum - 1];
+        if (cl->state != cs_free && !cl->is_bot)
+            return cl->last_lightlevel;
+    }
+    return 128;
+}
+
+bool SV_Q2RE_PushBasedirCwd(void)
+{
+    if (svs.game_api != Q2PROTO_GAME_RERELEASE || !Com_GameIsQ2RE())
+        return false;
+    return GameDll_PushBasedirCwd();
+}
+
+void SV_Q2RE_PopBasedirCwd(bool pushed)
+{
+    if (pushed)
+        GameDll_PopBasedirCwd(true);
+}
+
 /*
 ===============
 SV_ShutdownGameProgs
@@ -1295,7 +1323,9 @@ void SV_ShutdownGameProgs(void)
     g_customize_entity = NULL;
     g_classic_save = NULL;
     if (ge) {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         ge->Shutdown();
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
         ge = NULL;
     }
     if (game_library) {
@@ -1508,7 +1538,9 @@ void SV_InitGameProgs(void)
         else
             svs.game_api = Q2PROTO_GAME_VANILLA; // may also be Q2PROTO_GAME_Q2PRO_EXTENDED, we'll know after checking g_features
     } else {
+        bool pushed_cwd = Com_GameIsQ2RE() ? GameDll_PushBasedirCwd() : false;
         ge = entry(&import);
+        GameDll_PopBasedirCwd(pushed_cwd);
         if (!ge) {
             Com_Error(ERR_DROP, "Game library returned NULL exports");
         }
@@ -1538,17 +1570,21 @@ game_loaded:
         svs.csr = cs_remap_rerelease;
     else
         svs.csr = cs_remap_q2pro_new;
-    ge->PreInit(); // FIXME: When to call PreInit(), when Init()?
-    ge->Init();
+    {
+        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        ge->PreInit(); // FIXME: When to call PreInit(), when Init()?
+        ge->Init();
 
-    if (ge->GetExtension) {
-        g_restart_fs = (game_q2pro_restart_filesystem_t *)ge->GetExtension(game_q2pro_restart_filesystem_ext);
-        g_customize_entity = (game_q2pro_customize_entity_t *)ge->GetExtension(game_q2pro_customize_entity_ext);
-        g_classic_save = (const game_classic_save_t *)ge->GetExtension(game_classic_save_ext);
-    } else {
-        g_restart_fs = NULL;
-        g_customize_entity = NULL;
-        g_classic_save = NULL;
+        if (ge->GetExtension) {
+            g_restart_fs = (game_q2pro_restart_filesystem_t *)ge->GetExtension(game_q2pro_restart_filesystem_ext);
+            g_customize_entity = (game_q2pro_customize_entity_t *)ge->GetExtension(game_q2pro_customize_entity_ext);
+            g_classic_save = (const game_classic_save_t *)ge->GetExtension(game_classic_save_ext);
+        } else {
+            g_restart_fs = NULL;
+            g_customize_entity = NULL;
+            g_classic_save = NULL;
+        }
+        SV_Q2RE_PopBasedirCwd(pushed_cwd);
     }
 
     if (use_kingpin_abi) {

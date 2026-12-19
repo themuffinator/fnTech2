@@ -25,3 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 void *GameDll_Load(void);
 void GameDll_ReserveClassicPreferredBases(void);
 void GameDll_ReleaseClassicPreferredBases(void);
+bool GameDll_PushBasedirCwd(void);
+void GameDll_PopBasedirCwd(bool pushed);
+void GameDll_RestoreBasedirCwdAll(void);
+int  GameDll_GetBasedirCwdDepth(void);

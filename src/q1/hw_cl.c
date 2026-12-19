@@ -656,11 +656,108 @@ void HW_CL_DemoPauseToggle(void)
     if (hw_cl.demoplayback) hw_cl.demo_paused = !hw_cl.demo_paused;
 }
 
+static void HW_CL_ReadDemoPackets(void);
+
 void HW_CL_DemoAdjustSpeed(bool faster)
 {
     if (!hw_cl.demoplayback) return;
     double spd = (hw_cl.demo_speed > 0.0) ? hw_cl.demo_speed : 1.0;
     hw_cl.demo_speed = faster ? min(spd * 2.0, 8.0) : max(spd * 0.5, 0.25);
+}
+
+void HW_CL_DemoSetSpeed(double speed)
+{
+    if (!hw_cl.demoplayback) return;
+    hw_cl.demo_speed = Q_clipf((float)speed, 0.05f, 16.0f);
+}
+
+double HW_CL_DemoGetSpeed(void)
+{
+    return (hw_cl.demo_speed > 0.0) ? hw_cl.demo_speed : 1.0;
+}
+
+bool HW_CL_DemoIsPaused(void)
+{
+    return hw_cl.demo_paused;
+}
+
+bool HW_CL_DemoSeek(double target_time)
+{
+    if (!hw_cl.demoplayback || !hw_cl.demoplay_file) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (target_time < 0.0) target_time = 0.0;
+
+    if (target_time < hw_cl.demo_time || hw_cl.state != HW_CA_ACTIVE) {
+        if (FS_Seek(hw_cl.demoplay_file, 0, SEEK_SET) < 0)
+            return false;
+        CL_EnhancedFX_Clear();
+        CL_LiquidSplash_Reset();
+        Q1_CL_ClearState();
+        memset(hw_cl.players, 0, sizeof(hw_cl.players));
+        memset(hw_cl.baselines, 0, sizeof(hw_cl.baselines));
+        memset(hw_cl.frames, 0, sizeof(hw_cl.frames));
+        HW_Pmove_DefaultMovevars(&hw_cl.movevars);
+        HW_Netchan_Setup(QW_NS_CLIENT, &hw_cl.netchan, NULL);
+        hw_cl.demo_file_pos = 0;
+        hw_cl.demo_time = 0.0;
+        hw_cl.demo_next_time = 0.0;
+        hw_cl.demo_time_inited = false;
+        hw_cl.demo_have_pending_hdr = false;
+        hw_cl.validsequence = 0;
+        hw_cl.sim_valid = false;
+        hw_cl.state = HW_CA_DEMOSTART;
+    }
+
+    hw_cl.demo_time = target_time;
+    for (int iter = 0; iter < 1024 && hw_cl.demoplayback; iter++) {
+        HW_CL_ReadDemoPackets();
+        if (hw_cl.state == HW_CA_ACTIVE && hw_cl.demo_have_pending_hdr &&
+            hw_cl.demo_next_time > hw_cl.demo_time) {
+            break;
+        }
+    }
+
+    if (hw_cl.demoplayback) {
+        q1_cl.time = hw_cl.demo_time;
+        q1_cl.oldtime = hw_cl.demo_time;
+        S_StopAllSounds();
+        return true;
+    }
+    return false;
+}
+
+bool HW_CL_DemoRewind(double delta_seconds)
+{
+    if (!hw_cl.demoplayback) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (delta_seconds <= 0.0) delta_seconds = 5.0;
+    double target = hw_cl.demo_time - delta_seconds;
+    if (target < 0.0) target = 0.0;
+    return HW_CL_DemoSeek(target);
+}
+
+void HW_CL_DemoStep(int delta_frames)
+{
+    if (!hw_cl.demoplayback || !delta_frames) return;
+    hw_cl.demo_paused = true;
+    double target = hw_cl.demo_time + (double)delta_frames * (1.0 / 72.0);
+    if (target < 0.0) target = 0.0;
+    HW_CL_DemoSeek(target);
+}
+
+void HW_CL_DemoSeekPercent(float percent)
+{
+    if (!hw_cl.demoplayback || hw_cl.demo_file_size <= 0) return;
+    float p = Q_clipf(percent, 0.0f, 99.5f) * 0.01f;
+    double prog = (double)hw_cl.demo_file_pos / (double)hw_cl.demo_file_size;
+    if (prog > 0.01 && hw_cl.demo_time > 0.05) {
+        double est_total = hw_cl.demo_time / prog;
+        HW_CL_DemoSeek(est_total * (double)p);
+    }
 }
 
 static bool HW_CL_DemoReadExact(void *dst, size_t n)
@@ -2408,6 +2505,7 @@ void HW_CL_SyncRenderEntities(void)
         }
         VectorCopy(hw_cl.simvel, q1_cl.velocity);
         q1_cl.onground = (hw_cl.onground != -1);
+        q1_cl.inwater = (hw_cl.waterlevel >= 2);
         if (!hw_cl.demoplayback && !q1_cl.intermission) {
             VectorCopy(hw_cl.simangles, q1_cl.viewangles);
         }
@@ -2636,8 +2734,12 @@ static void HW_CL_SendCmd(double frametime)
     }
 
     double cmd_dt = (hw_cl.last_cmd_time > 0.0) ? (hw_cl.realtime - hw_cl.last_cmd_time) : frametime;
-    hw_cl.last_cmd_time = hw_cl.realtime;
-    int ms = Q_clip((int)(cmd_dt * 1000.0 + 0.5), 1, 250);
+    int ms = Q_clip((int)floor(cmd_dt * 1000.0), 1, 250);
+    if (hw_cl.last_cmd_time > 0.0 && cmd_dt <= 0.25) {
+        hw_cl.last_cmd_time += (double)ms * 0.001;
+    } else {
+        hw_cl.last_cmd_time = hw_cl.realtime;
+    }
 
     int slot = hw_cl.netchan.outgoing_sequence & HW_UPDATE_MASK;
     hw_cl_frame_t *frame = &hw_cl.frames[slot];

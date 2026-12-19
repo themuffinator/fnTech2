@@ -1971,6 +1971,7 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 
     kmq2_usercmd_t game_cmd;
     convert_to_kmq2_usercmd(&game_cmd, cmd);
+    game_cmd.lightlevel = SV_GetClientLightLevel(ent);
 
     active_think_edict = gent;
     kmq2_export->ClientThink(gent, &game_cmd);

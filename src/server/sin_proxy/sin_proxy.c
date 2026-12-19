@@ -2591,6 +2591,7 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 
     sin_usercmd_t game_cmd;
     convert_to_sin_usercmd(&game_cmd, cmd);
+    game_cmd.lightlevel = SV_GetClientLightLevel(ent);
     sin_export->ClientThink(gent, &game_cmd);
 
     sync_edicts_game_to_server();

@@ -66,13 +66,19 @@ static void CL_StripPaintball2Format(char *s)
 
     while (*src) {
         if (*src == PB2_UCHAR_COLOR) {
-            src++;
-            if (*src)
+            if (src[1]) {
+                *dst++ = (char)*src++;
+                *dst++ = (char)*src++;
+            } else {
                 src++;
+            }
             continue;
         }
-        if (*src == PB2_UCHAR_ENDFORMAT ||
-            *src == PB2_UCHAR_UNDERLINE ||
+        if (*src == PB2_UCHAR_ENDFORMAT) {
+            *dst++ = (char)*src++;
+            continue;
+        }
+        if (*src == PB2_UCHAR_UNDERLINE ||
             *src == PB2_UCHAR_ITALICS) {
             src++;
             continue;

@@ -1679,25 +1679,25 @@ static bool entity_instancing_eligible(const entity_t *ent, const model_t *model
     return true;
 }
 
-entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
+bool GL_TryDrawInstancedAliasRun(entity_t *start_ent, entity_t **out_next)
 {
-    if (!start_ent || !r_gl_instancing || !r_gl_instancing->integer ||
+    if (!start_ent || !out_next || !r_gl_instancing || !r_gl_instancing->integer ||
         !gl_static.use_gpu_lerp || !gl_static.use_shaders ||
-        !qglDrawElementsInstanced ||
+        !qglDrawElementsInstanced || !qglBindBufferRange ||
         (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) !=
             (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED))
-        return NULL;
+        return false;
 
     if ((gl_showtris->integer & SHOWTRIS_MESH) ||
         gl_celshading->value != 0.0f)
-        return NULL;
+        return false;
 
     if (start_ent->model <= 0 || (start_ent->model & BIT(31)))
-        return NULL;
+        return false;
 
     const model_t *model = MOD_ForHandle(start_ent->model);
     if (!entity_instancing_eligible(start_ent, model))
-        return NULL;
+        return false;
 
     unsigned start_new = 0, start_old = 0;
     resolve_alias_frames(start_ent, model, &start_new, &start_old);
@@ -1721,7 +1721,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     }
 
     if (run_count < 2u)
-        return NULL;
+        return false;
 
     glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_ALIAS_MODELS);
     glDebugGroup_t debug_group = GL_DebugGroupBegin("instanced alias models");
@@ -1731,7 +1731,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     oldframenum = start_old;
     drawshadow = SHADOW_NO;
 
-    glMeshInstance_t instances[256];
+    static glMeshInstance_t instances[256];
     uint32_t vis_count = 0;
     uint64_t union_dlight_bits = 0;
     bool any_dotshading = false;
@@ -1770,21 +1770,20 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
     if (vis_count == 0) {
         GL_DebugGroupEnd(&debug_group);
         GL_ProfileCpuEnd(&cpu);
-        return end_ent;
+        *out_next = end_ent;
+        return true;
     }
 
     const size_t bytes = (size_t)vis_count * sizeof(glMeshInstance_t);
-    if (!GL_EnsureInstanceSsbo(bytes)) {
+    GLuint inst_ssbo = 0;
+    GLintptr inst_offset = 0;
+    if (!GL_AllocInstanceSsbo(instances, bytes, &inst_ssbo, &inst_offset)) {
         GL_DebugGroupEnd(&debug_group);
         GL_ProfileCpuEnd(&cpu);
-        return NULL;
+        return false;
     }
-
-    const GLuint inst_ssbo = GL_CurrentInstanceSsbo();
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, inst_ssbo);
-    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes, instances);
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, inst_ssbo);
+    qglBindBufferRange(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, inst_ssbo,
+                       inst_offset, (GLsizeiptr)bytes);
 
     glr.ent = start_ent;
     glr.ppl_dlight_bits = union_dlight_bits;
@@ -1821,22 +1820,16 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
         bind_alias_arrays(mesh);
         GL_StateBits(state);
         const image_t *draw_skin = skin;
-    if (m_script && m_script_anim && m_script_anim_count > 0) {
-        int aframe = (int)(glr.fd.time * m_script->anim_freq);
-        if (aframe < 0)
-            aframe = 0;
-        draw_skin = m_script_anim[aframe % m_script_anim_count];
-    }
 
-    GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
-    if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
-        draw_skin < &r_images[MAX_RIMAGES] && draw_skin->mip_touch_frame != glr.drawframe) {
-        ((image_t *)draw_skin)->mip_touch_frame = glr.drawframe;
-        float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
-                         ? 16.0f
-                         : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
-        R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
-    }
+        GL_BindTexture(TMU_TEXTURE, draw_skin->texnum);
+        if (R_MipStream_IsEnabled() && draw_skin >= &r_images[R_NUM_AUTO_IMG] &&
+            draw_skin < &r_images[MAX_RIMAGES] && draw_skin->mip_touch_frame != glr.drawframe) {
+            ((image_t *)draw_skin)->mip_touch_frame = glr.drawframe;
+            float dist = (glr.ent && (glr.ent->flags & RF_WEAPONMODEL))
+                             ? 16.0f
+                             : (glr.ent ? Distance(glr.fd.vieworg, glr.ent->origin) : 128.0f);
+            R_MipStream_Touch((qhandle_t)(draw_skin - r_images), dist, glr.drawframe);
+        }
         if (skin->texnum2)
             GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
         if (gls.pbr_active) {
@@ -1855,7 +1848,8 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
 
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
-    return end_ent;
+    *out_next = end_ent;
+    return true;
 }
 
 #if USE_MD5

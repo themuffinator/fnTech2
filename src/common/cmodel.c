@@ -1187,7 +1187,7 @@ static void CM_ClipBoxToBrush(const vec3_t p1, const vec3_t p2, trace_t *trace, 
 
             if (leadside[1]) {
                 trace->plane2 = *clipplane[1];
-                trace->surface2 = &(leadside[0]->texinfo->c);
+                trace->surface2 = &(leadside[1]->texinfo->c);
             }
         }
     }

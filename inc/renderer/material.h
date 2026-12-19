@@ -346,6 +346,8 @@ uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry);
 void    R_Material_ResetExtTable(void);
 const r_pbr_ext_mat_table_t *R_Material_GetExtTable(void);
 void    R_Material_CopyExtTable(r_pbr_ext_mat_table_t *out);
+bool    R_Material_CopyExtTableIfChanged(uint32_t last_gen, bool force,
+                                         r_pbr_ext_mat_table_t *out);
 void    R_Material_NotifyRainActivity(float intensity);
 void    R_Material_SetMapWeatherWetness(float wetness);
 void    R_Material_TickWeather(float dt_sec);

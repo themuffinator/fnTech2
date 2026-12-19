@@ -213,6 +213,7 @@ typedef struct {
     int                 demo_frame_cap;
 
     int                 signon;
+    uint32_t            ref_registration_epoch;
     q1_qsocket_t        *netcon;
     sizebuf_t           message;
     byte                message_buf[Q1_MAX_MSGLEN];

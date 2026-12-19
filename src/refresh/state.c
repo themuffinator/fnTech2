@@ -258,6 +258,10 @@ void GL_Setup2D(void)
         qglEnable(GL_SCISSOR_TEST);
         qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
         draw.scissor = true;
+        draw.scissor_box[0] = r_config.crop_x;
+        draw.scissor_box[1] = gl_crop_y;
+        draw.scissor_box[2] = r_config.width;
+        draw.scissor_box[3] = r_config.height;
     } else if (draw.scissor) {
         qglDisable(GL_SCISSOR_TEST);
         draw.scissor = false;
@@ -306,22 +310,34 @@ static void GL_RotateForViewer(void)
 
 void GL_Setup3D(void)
 {
+    GLint viewport[4];
     if (glr.framebuffer_bound) {
         if (draw.scissor) {
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
         }
-        qglViewport(0, 0, glr.render_width, glr.render_height);
+        viewport[0] = 0;
+        viewport[1] = 0;
+        viewport[2] = glr.render_width;
+        viewport[3] = glr.render_height;
+        qglViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     } else {
         const int phys_h = R_PhysicalHeight();
         const int gl_y = phys_h - (r_config.crop_y + glr.fd.y + glr.fd.height);
-        qglViewport(r_config.crop_x + glr.fd.x, gl_y,
-                    glr.fd.width, glr.fd.height);
+        viewport[0] = r_config.crop_x + glr.fd.x;
+        viewport[1] = gl_y;
+        viewport[2] = glr.fd.width;
+        viewport[3] = glr.fd.height;
+        qglViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         if (R_CropActive()) {
             const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
             qglEnable(GL_SCISSOR_TEST);
             qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
             draw.scissor = true;
+            draw.scissor_box[0] = r_config.crop_x;
+            draw.scissor_box[1] = gl_crop_y;
+            draw.scissor_box[2] = r_config.width;
+            draw.scissor_box[3] = r_config.height;
         }
     }
 
@@ -345,19 +361,15 @@ void GL_Setup3D(void)
     GLbitfield clear_bits = GL_DEPTH_BUFFER_BIT | gl_static.stencil_buffer_bit;
     if (glr.fd.rdflags & RDF_NOWORLDMODEL) {
         clear_bits |= GL_COLOR_BUFFER_BIT;
-        GLint viewport[4] = {0, 0, 0, 0};
-        GLint scissor_box[4] = {0, 0, 0, 0};
-        GLboolean scissor_enabled = qglIsEnabled(GL_SCISSOR_TEST);
-        qglGetIntegerv(GL_VIEWPORT, viewport);
         if (viewport[2] > 0 && viewport[3] > 0) {
-            if (scissor_enabled)
-                qglGetIntegerv(GL_SCISSOR_BOX, scissor_box);
-            else
+            const bool scissor_enabled = draw.scissor;
+            if (!scissor_enabled)
                 qglEnable(GL_SCISSOR_TEST);
             qglScissor(viewport[0], viewport[1], viewport[2], viewport[3]);
             qglClear(clear_bits);
             if (scissor_enabled) {
-                qglScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+                qglScissor(draw.scissor_box[0], draw.scissor_box[1],
+                           draw.scissor_box[2], draw.scissor_box[3]);
             } else {
                 qglDisable(GL_SCISSOR_TEST);
             }

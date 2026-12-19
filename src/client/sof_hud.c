@@ -155,14 +155,19 @@ static void SoF_DrawTacticalCrosshair(vrect_t r, bool scoped, bool reloading)
         return;
     }
 
-    cvar_t *cv_xh = Cvar_FindVar("crosshair");
+    static cvar_t *cv_xh = NULL;
+    if (!cv_xh) cv_xh = Cvar_FindVar("crosshair");
     if (cv_xh && !cv_xh->integer)
         return;
 
-    cvar_t *cv_scale = Cvar_FindVar("ch_scale");
-    cvar_t *cv_x     = Cvar_FindVar("ch_x");
-    cvar_t *cv_y     = Cvar_FindVar("ch_y");
-    cvar_t *cv_alpha = Cvar_FindVar("ch_alpha");
+    static cvar_t *cv_scale = NULL;
+    static cvar_t *cv_x     = NULL;
+    static cvar_t *cv_y     = NULL;
+    static cvar_t *cv_alpha = NULL;
+    if (!cv_scale) cv_scale = Cvar_FindVar("ch_scale");
+    if (!cv_x)     cv_x     = Cvar_FindVar("ch_x");
+    if (!cv_y)     cv_y     = Cvar_FindVar("ch_y");
+    if (!cv_alpha) cv_alpha = Cvar_FindVar("ch_alpha");
 
     float scale = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
     float alpha = cv_alpha ? Q_clipf(cv_alpha->value, 0.0f, 1.0f) : 1.0f;

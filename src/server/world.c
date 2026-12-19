@@ -191,12 +191,13 @@ void SV_LinkEdict(const cm_t *cm, edict_t *ent, server_entity_t* sv_ent)
     } else {
         sv_ent->num_clusters = 0;
         for (i = 0; i < num_leafs; i++) {
-            if (clusters[i] == -1)
+            const int cluster = clusters[i];
+            if (cluster == -1)
                 continue;        // not a visible leaf
-            for (j = 0; j < i; j++)
-                if (clusters[j] == clusters[i])
+            for (j = 0; j < sv_ent->num_clusters; j++)
+                if (sv_ent->clusternums[j] == cluster)
                     break;
-            if (j == i) {
+            if (j == sv_ent->num_clusters) {
                 if (sv_ent->num_clusters == MAX_ENT_CLUSTERS) {
                     // assume we missed some leafs, and mark by headnode
                     sv_ent->num_clusters = -1;
@@ -204,7 +205,7 @@ void SV_LinkEdict(const cm_t *cm, edict_t *ent, server_entity_t* sv_ent)
                     break;
                 }
 
-                sv_ent->clusternums[sv_ent->num_clusters++] = clusters[i];
+                sv_ent->clusternums[sv_ent->num_clusters++] = cluster;
             }
         }
     }

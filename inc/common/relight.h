@@ -271,6 +271,8 @@ typedef struct {
     float               volumetric_intensity;
     char                cookie[MAX_QPATH];
     bool                negative;
+    qhandle_t           cookie_handle;      /* runtime cached R_RegisterImage handle */
+    uint32_t            cookie_reg_epoch;   /* cls.ref_registration_epoch when cached */
 } rlit_light_def_t;
 
 typedef struct {

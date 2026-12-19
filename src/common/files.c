@@ -4813,6 +4813,11 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 
     listfiles_t list = { .filter = filter, .flags = flags };
     path_valid_t valid = PATH_NOT_CHECKED;
+    int *dirs_ht = NULL;
+    uint32_t dirs_ht_cap = 0;
+    uint32_t dirs_ht_count = 0;
+    char last_dir[MAX_OSPATH];
+    last_dir[0] = '\0';
     const uint32_t filter_ext_mask = (filter && !(flags & FS_SEARCH_BYFILTER))
         ? fs_ext_filter_to_mask(filter)
         : UINT32_MAX;
@@ -4895,13 +4900,58 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                         continue;   // does not have directory component
                     }
                     *p = 0;
-                    for (j = 0; j < list.count; j++) {
-                        if (!FS_pathcmp(list.files[j], s)) {
+                    if (last_dir[0] && !FS_pathcmp(last_dir, s)) {
+                        continue;   // consecutive hit in sorted pak
+                    }
+                    uint32_t dh = Com_HashStringLen(s, SIZE_MAX, 0);
+                    if (!dirs_ht) {
+                        dirs_ht_cap = 64u;
+                        dirs_ht = Z_Malloc(dirs_ht_cap * sizeof(*dirs_ht));
+                        for (uint32_t k = 0; k < dirs_ht_cap; k++)
+                            dirs_ht[k] = -1;
+                        for (j = 0; j < list.count; j++) {
+                            uint32_t eh = Com_HashStringLen(list.files[j], SIZE_MAX, 0);
+                            uint32_t es = eh & (dirs_ht_cap - 1u);
+                            while (dirs_ht[es] != -1)
+                                es = (es + 1u) & (dirs_ht_cap - 1u);
+                            dirs_ht[es] = j;
+                            dirs_ht_count++;
+                        }
+                    } else if (dirs_ht_count * 2u >= dirs_ht_cap) {
+                        uint32_t new_cap = dirs_ht_cap << 1;
+                        int *new_ht = Z_Malloc(new_cap * sizeof(*new_ht));
+                        for (uint32_t k = 0; k < new_cap; k++)
+                            new_ht[k] = -1;
+                        for (uint32_t k = 0; k < dirs_ht_cap; k++) {
+                            int idx = dirs_ht[k];
+                            if (idx != -1) {
+                                uint32_t eh = Com_HashStringLen(list.files[idx], SIZE_MAX, 0);
+                                uint32_t es = eh & (new_cap - 1u);
+                                while (new_ht[es] != -1)
+                                    es = (es + 1u) & (new_cap - 1u);
+                                new_ht[es] = idx;
+                            }
+                        }
+                        Z_Free(dirs_ht);
+                        dirs_ht = new_ht;
+                        dirs_ht_cap = new_cap;
+                    }
+                    uint32_t slot = dh & (dirs_ht_cap - 1u);
+                    bool dup = false;
+                    while (dirs_ht[slot] != -1) {
+                        if (!FS_pathcmp(list.files[dirs_ht[slot]], s)) {
+                            dup = true;
                             break;
                         }
+                        slot = (slot + 1u) & (dirs_ht_cap - 1u);
                     }
-                    if (j != list.count) {
+                    Q_strlcpy(last_dir, s, sizeof(last_dir));
+                    if (dup) {
                         continue;   // already listed this directory
+                    }
+                    if (*s) {
+                        dirs_ht[slot] = list.count;
+                        dirs_ht_count++;
                     }
                 }
 
@@ -4992,6 +5042,10 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
         if (list.count >= MAX_LISTED_FILES) {
             break;
         }
+    }
+
+    if (dirs_ht) {
+        Z_Free(dirs_ht);
     }
 
     FS_FinalizeList(&list);

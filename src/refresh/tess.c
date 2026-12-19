@@ -457,49 +457,50 @@ void GL_DrawParticles(void)
         if (r_gl_instancing && r_gl_instancing->integer && gl_static.use_shaders &&
             (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) ==
                 (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED) &&
-            qglDrawArraysInstanced && !(gl_showtris->integer & SHOWTRIS_FX)) {
+            qglDrawArraysInstanced && qglBindBufferRange && !(gl_showtris->integer & SHOWTRIS_FX)) {
             const size_t hdr_bytes = sizeof(glParticleHeader_t);
             const size_t total_bytes = hdr_bytes + (size_t)std_count * sizeof(glParticleInstance_t);
-            if (GL_EnsureInstanceSsbo(total_bytes)) {
-                byte stack_buf[sizeof(glParticleHeader_t) + 1024u * sizeof(glParticleInstance_t)];
-                byte *staging = (total_bytes <= sizeof(stack_buf)) ? stack_buf : malloc(total_bytes);
-                if (staging) {
-                    glParticleHeader_t *hdr = (glParticleHeader_t *)staging;
-                    VectorCopy(glr.viewaxis[1], hdr->view_right);
-                    hdr->view_right[3] = gl_partscale->value;
-                    VectorCopy(glr.viewaxis[2], hdr->view_up);
-                    hdr->view_up[3] = 0.0f;
-                    VectorCopy(glr.viewaxis[0], hdr->view_forward);
-                    hdr->view_forward[3] = 0.0f;
-                    VectorCopy(glr.fd.vieworg, hdr->view_origin);
-                    hdr->view_origin[3] = 0.0f;
+            static byte stack_buf[sizeof(glParticleHeader_t) + 1024u * sizeof(glParticleInstance_t)];
+            byte *staging = (total_bytes <= sizeof(stack_buf)) ? stack_buf : malloc(total_bytes);
+            if (staging) {
+                glParticleHeader_t *hdr = (glParticleHeader_t *)staging;
+                VectorCopy(glr.viewaxis[1], hdr->view_right);
+                hdr->view_right[3] = gl_partscale->value;
+                VectorCopy(glr.viewaxis[2], hdr->view_up);
+                hdr->view_up[3] = 0.0f;
+                VectorCopy(glr.viewaxis[0], hdr->view_forward);
+                hdr->view_forward[3] = 0.0f;
+                VectorCopy(glr.fd.vieworg, hdr->view_origin);
+                hdr->view_origin[3] = 0.0f;
 
-                    glParticleInstance_t *dst = (glParticleInstance_t *)(staging + hdr_bytes);
-                    p = glr.fd.particles;
-                    for (int i = 0; i < glr.fd.num_particles; i++, p++) {
-                        if (p->image || p->flags)
-                            continue;
-                        VectorCopy(p->origin, dst->origin_scale);
-                        dst->origin_scale[3] = p->scale;
-                        if (p->color == -1)
-                            color = p->rgba;
-                        else
-                            color.u32 = d_8to24table[p->color & 0xff];
-                        dst->color[0] = color.r * (1.0f / 255.0f);
-                        dst->color[1] = color.g * (1.0f / 255.0f);
-                        dst->color[2] = color.b * (1.0f / 255.0f);
-                        dst->color[3] = (color.a * p->alpha) * (1.0f / 255.0f);
-                        dst++;
-                    }
+                glParticleInstance_t *dst = (glParticleInstance_t *)(staging + hdr_bytes);
+                p = glr.fd.particles;
+                for (int i = 0; i < glr.fd.num_particles; i++, p++) {
+                    if (p->image || p->flags)
+                        continue;
+                    VectorCopy(p->origin, dst->origin_scale);
+                    dst->origin_scale[3] = p->scale;
+                    if (p->color == -1)
+                        color = p->rgba;
+                    else
+                        color.u32 = d_8to24table[p->color & 0xff];
+                    dst->color[0] = color.r * (1.0f / 255.0f);
+                    dst->color[1] = color.g * (1.0f / 255.0f);
+                    dst->color[2] = color.b * (1.0f / 255.0f);
+                    dst->color[3] = (color.a * p->alpha) * (1.0f / 255.0f);
+                    dst++;
+                }
 
-                    const GLuint inst_ssbo = GL_CurrentInstanceSsbo();
-                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, inst_ssbo);
-                    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_bytes, staging);
-                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-                    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, inst_ssbo);
+                GLuint inst_ssbo = 0;
+                GLintptr inst_offset = 0;
+                const bool uploaded = GL_AllocInstanceSsbo(staging, total_bytes,
+                                                           &inst_ssbo, &inst_offset);
+                if (staging != stack_buf)
+                    free(staging);
 
-                    if (staging != stack_buf)
-                        free(staging);
+                if (uploaded) {
+                    qglBindBufferRange(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA,
+                                       inst_ssbo, inst_offset, (GLsizeiptr)total_bytes);
 
                     GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
                     GL_ExtBits(GLSEXT_INSTANCED_PARTICLE | df_ext);

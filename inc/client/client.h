@@ -80,6 +80,8 @@ void CL_SendStatusRequest(const netadr_t *address);
 bool CL_GetDemoInfo(const char *path, demoInfo_t *info);
 bool CL_CheatsOK(void);
 void CL_SetSky(void);
+void LOC_LoadLocationsForMap(const char *mapname);
+void LOC_FreeLocations(void);
 
 #if USE_CURL
 int HTTP_FetchFile(const char *url, void **data);

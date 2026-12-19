@@ -679,6 +679,7 @@ struct RmlRuntime::Impl {
     };
     int last_hud_fps = INT_MIN;
     int last_hud_inset_dp = -1;
+    double last_career_refresh_sec = -1.0;
 
     /* Mods */
     std::vector<ModItem> vis_mods;

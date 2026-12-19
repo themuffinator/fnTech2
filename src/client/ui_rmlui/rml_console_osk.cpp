@@ -1246,53 +1246,58 @@ struct RetainedConsoleOsk::Impl {
                     any_notify = true;
                     const std::string &txt = nlines[i].text;
                     int aq = static_cast<int>(nlines[i].notify_alpha * 100.0f + 0.5f);
-                    if (last_notify_text[i] != txt || last_notify_alpha_q[i] != aq) {
-                        last_notify_text[i] = txt;
+                    const bool text_changed = (last_notify_text[i] != txt);
+                    const bool was_hidden = (last_notify_alpha_q[i] < 0);
+                    const bool alpha_changed = (last_notify_alpha_q[i] != aq);
+                    if (text_changed || alpha_changed) {
                         last_notify_alpha_q[i] = aq;
                         if (el_con_notify[i]) {
-                            wrap_scratch_plain.clear();
-                            wrap_scratch_cols.clear();
-                            wrap_scratch_plain.reserve(txt.size());
-                            wrap_scratch_cols.reserve(txt.size());
-                            uint32_t cur_rgb = ColorIndexToRgb(nlines[i].color);
-                            for (size_t k = 0; k < txt.size(); ++k) {
-                                unsigned char ch = static_cast<unsigned char>(txt[k]);
-                                if (ch == '^' && k + 1 < txt.size() && txt[k + 1] >= '0' && txt[k + 1] <= '9') {
-                                    cur_rgb = CaretDigitToRgb(txt[k + 1]);
-                                    ++k;
-                                    continue;
-                                }
-                                bool alt = (ch & 0x80u) != 0;
-                                unsigned char ascii = ch & 0x7Fu;
-                                if (ascii < 32u || ascii >= 127u) {
-                                    if (ascii == '\t') {
-                                        wrap_scratch_plain.push_back(' ');
-                                        wrap_scratch_cols.push_back(cur_rgb);
+                            if (text_changed || was_hidden) {
+                                last_notify_text[i] = txt;
+                                wrap_scratch_plain.clear();
+                                wrap_scratch_cols.clear();
+                                wrap_scratch_plain.reserve(txt.size());
+                                wrap_scratch_cols.reserve(txt.size());
+                                uint32_t cur_rgb = ColorIndexToRgb(nlines[i].color);
+                                for (size_t k = 0; k < txt.size(); ++k) {
+                                    unsigned char ch = static_cast<unsigned char>(txt[k]);
+                                    if (ch == '^' && k + 1 < txt.size() && txt[k + 1] >= '0' && txt[k + 1] <= '9') {
+                                        cur_rgb = CaretDigitToRgb(txt[k + 1]);
+                                        ++k;
+                                        continue;
                                     }
-                                    continue;
+                                    bool alt = (ch & 0x80u) != 0;
+                                    unsigned char ascii = ch & 0x7Fu;
+                                    if (ascii < 32u || ascii >= 127u) {
+                                        if (ascii == '\t') {
+                                            wrap_scratch_plain.push_back(' ');
+                                            wrap_scratch_cols.push_back(cur_rgb);
+                                        }
+                                        continue;
+                                    }
+                                    wrap_scratch_plain.push_back(static_cast<char>(ascii));
+                                    wrap_scratch_cols.push_back(alt ? kAltColorRgb : cur_rgb);
                                 }
-                                wrap_scratch_plain.push_back(static_cast<char>(ascii));
-                                wrap_scratch_cols.push_back(alt ? kAltColorRgb : cur_rgb);
-                            }
-                            int starts[kConMaxSegments];
-                            uint32_t rgbs[kConMaxSegments];
-                            int nruns = wrap_scratch_plain.empty() ? 0
-                                : ConSplitColorRuns(wrap_scratch_cols.data(),
-                                                    static_cast<int>(wrap_scratch_plain.size()),
-                                                    kConMaxSegments, starts, rgbs);
-                            for (int s = 0; s < kConMaxSegments; ++s) {
-                                Rml::Element *seg = el_con_notify_segs[i][s];
-                                if (!seg) continue;
-                                if (s < nruns) {
-                                    int beg = starts[s];
-                                    int end = (s + 1 < nruns) ? starts[s + 1] : static_cast<int>(wrap_scratch_plain.size());
-                                    SetElementPlainText(seg, wrap_scratch_plain.substr(static_cast<size_t>(beg), static_cast<size_t>(end - beg)));
-                                    seg->SetProperty("color", RgbToHex(rgbs[s]));
-                                } else {
-                                    SetElementPlainText(seg, "");
+                                int starts[kConMaxSegments];
+                                uint32_t rgbs[kConMaxSegments];
+                                int nruns = wrap_scratch_plain.empty() ? 0
+                                    : ConSplitColorRuns(wrap_scratch_cols.data(),
+                                                        static_cast<int>(wrap_scratch_plain.size()),
+                                                        kConMaxSegments, starts, rgbs);
+                                for (int s = 0; s < kConMaxSegments; ++s) {
+                                    Rml::Element *seg = el_con_notify_segs[i][s];
+                                    if (!seg) continue;
+                                    if (s < nruns) {
+                                        int beg = starts[s];
+                                        int end = (s + 1 < nruns) ? starts[s + 1] : static_cast<int>(wrap_scratch_plain.size());
+                                        SetElementPlainText(seg, wrap_scratch_plain.substr(static_cast<size_t>(beg), static_cast<size_t>(end - beg)));
+                                        seg->SetProperty("color", RgbToHex(rgbs[s]));
+                                    } else {
+                                        SetElementPlainText(seg, "");
+                                    }
                                 }
+                                SetHidden(el_con_notify[i], false);
                             }
-                            SetHidden(el_con_notify[i], false);
                             char op[16];
                             std::snprintf(op, sizeof(op), "%.2f", nlines[i].notify_alpha);
                             el_con_notify[i]->SetProperty("opacity", op);

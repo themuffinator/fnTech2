@@ -2274,10 +2274,13 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
                        act == "sound" || act == "controls")) {
         SetBound(career_page, act, "career_page");
         career_focus_pending = true;
+        last_career_refresh_sec = -1.0;
+        RefreshCareerControls();
         UpdateShellPromptForScreen();
     } else if (cap_career && act == "career_reset" && host.exec_cmd) {
         if (career_page == "sound") host.exec_cmd("reset s_volume; reset ogg_volume\n");
         if (career_page == "controls") host.exec_cmd("reset sensitivity; reset m_invert_y; reset in_gamepad\n");
+        last_career_refresh_sec = -1.0;
     } else if (cap_career && (act == "load_game" || act == "save_game")) {
         if (act == "save_game" && !in_game) return;
         SetBound(load_only, act == "load_game", "load_only");

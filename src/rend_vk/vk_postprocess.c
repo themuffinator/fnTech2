@@ -1139,7 +1139,7 @@ static bool VK_PostProcess_EnsureRetroPaletteLut(void)
                             ? Q1_Colormap_Data()
                             : NULL;
     const uint64_t hash = R_Retro_HashPalette(d_8to24table) ^
-                          (cm ? (R_Retro_HashColormap(cm) * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
+                          (cm ? (Q1_Colormap_Hash() * UINT64_C(0x9e3779b97f4a7c15)) : 0u);
     if (vk_postprocess.retro_palette_lut_image &&
         vk_postprocess.retro_palette_lut_hash == hash &&
         VK_UI_GetImageView(vk_postprocess.retro_palette_lut_image)) {

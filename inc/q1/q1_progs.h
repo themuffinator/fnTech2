@@ -223,6 +223,12 @@ typedef struct {
     q1_func_t           fn_SpectatorThink;
     q1_func_t           fn_SpectatorDisconnect;
 
+    /* Pre-resolved active builtin dispatch table for loaded progs */
+    q1_builtin_t        *active_builtins;
+    byte                *active_builtin_sync;
+    int                 active_numbuiltins;
+    bool                active_has_sync;
+
     /* VM execution state */
     q1_prstack_t        stack[Q1_MAX_STACK_DEPTH];
     int                 depth;

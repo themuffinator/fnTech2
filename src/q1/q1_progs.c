@@ -622,6 +622,8 @@ void Q1_PR_Shutdown(void)
     Z_Freep(&q1_pr.globaldefs);
     Z_Freep(&q1_pr.fielddefs);
     Z_Freep(&q1_pr.progs);
+    Z_Freep(&q1_pr.active_builtins);
+    Z_Freep(&q1_pr.active_builtin_sync);
     memset(&q1_pr, 0, sizeof(q1_pr));
     q1_pr.ofs_alpha      = -1;
     q1_pr.ofs_scale      = -1;
@@ -1187,6 +1189,8 @@ static bool Q1_CheckSection(int32_t ofs, int32_t count, size_t elem_size, size_t
     return (uint64_t)ofs + bytes <= (uint64_t)total_len;
 }
 
+static inline bool H2_BuiltinNeedsGlobalSync(int idx);
+
 bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
 {
     Q1_PR_Shutdown();
@@ -1537,6 +1541,53 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.fn_SpectatorConnect      = H2_FindFuncIdx("SpectatorConnect");
     q1_pr.fn_SpectatorThink        = H2_FindFuncIdx("SpectatorThink");
     q1_pr.fn_SpectatorDisconnect   = H2_FindFuncIdx("SpectatorDisconnect");
+
+    /* Pre-resolve active builtin dispatch table once per progs load */
+    {
+        int n = 0;
+        bool has_sync = false;
+        if (q1_pr.is_hw || Com_GameIsHexenWorld()) {
+            n = max(hw_pr_numbuiltins, h2_pr_numbuiltins);
+            has_sync = true;
+        } else if (q1_pr.is_hexen2) {
+            n = h2_pr_numbuiltins;
+            has_sync = true;
+        } else if (q1_pr.is_qw || Com_GameIsQW()) {
+            n = max(qw_pr_numbuiltins, q1_pr_numbuiltins);
+            has_sync = q1_pr.is_qw;
+        } else {
+            n = q1_pr_numbuiltins;
+            has_sync = false;
+        }
+        if (n > 0) {
+            q1_pr.active_builtins = Z_Mallocz((size_t)n * sizeof(q1_builtin_t));
+            if (has_sync) {
+                q1_pr.active_builtin_sync = Z_Mallocz((size_t)n);
+            }
+            for (int bi = 0; bi < n; bi++) {
+                q1_builtin_t fn = NULL;
+                if (q1_pr.is_hw || Com_GameIsHexenWorld()) {
+                    fn = (bi < hw_pr_numbuiltins) ? hw_pr_builtins[bi] : NULL;
+                    if (!fn && bi < h2_pr_numbuiltins)
+                        fn = h2_pr_builtins[bi];
+                } else if (q1_pr.is_hexen2) {
+                    fn = h2_pr_builtins[bi];
+                } else if (q1_pr.is_qw || Com_GameIsQW()) {
+                    fn = (bi < qw_pr_numbuiltins) ? qw_pr_builtins[bi] : NULL;
+                    if (!fn)
+                        fn = Q1_PR_GetCoreBuiltin(bi);
+                } else {
+                    fn = q1_pr_builtins[bi];
+                }
+                q1_pr.active_builtins[bi] = fn;
+                if (has_sync && H2_BuiltinNeedsGlobalSync(bi)) {
+                    q1_pr.active_builtin_sync[bi] = 1;
+                }
+            }
+            q1_pr.active_numbuiltins = n;
+            q1_pr.active_has_sync = has_sync;
+        }
+    }
 
     Com_DPrintf("Q1_PR_LoadProgs: loaded v%d%s (%d stmts, %d funcs, %d globals, %d entityfields, edict=%d B)\n",
                 hdr->version, is_32bit ? " (32-bit)" : "",
@@ -2190,9 +2241,14 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
 
     const int numglobals = q1_pr.progs->numglobals;
     const int numstatements = q1_pr.progs->numstatements;
+    const int entityfields = q1_pr.progs->entityfields;
+    const int numfunctions = q1_pr.progs->numfunctions;
     const q1_dstatement32_t *const statements = q1_pr.statements;
     float *const globals = q1_pr.globals;
     const bool operands_validated = q1_pr.operands_validated;
+    const q1_builtin_t *const active_builtins = q1_pr.active_builtins;
+    const byte *const active_builtin_sync = q1_pr.active_has_sync ? q1_pr.active_builtin_sync : NULL;
+    const int active_numbuiltins = q1_pr.active_numbuiltins;
     const size_t edicts_bytes = (size_t)q1_sv.max_edicts << q1_pr.edict_shift;
     q1_eval_t switch_ref;
     int switch_type = Q1_EV_FLOAT;
@@ -2434,7 +2490,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             if (ed == Q1_EDICT_NUM(0) && q1_sv.state == Q1_SS_ACTIVE) {
                 Q1_PR_RunError("assignment to world entity");
             }
-            if (b->_int < 0 || b->_int >= q1_pr.progs->entityfields) {
+            if ((uint32_t)b->_int >= (uint32_t)entityfields) {
                 Q1_PR_RunError("field offset %d out of range", b->_int);
             }
             c->_int = (int32_t)(((byte *)&ed->v + (size_t)b->_int * 4) - q1_sv.edicts);
@@ -2447,7 +2503,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_LOAD_S:
         case Q1_OP_LOAD_FNC: {
             q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
-            if (b->_int < 0 || b->_int >= q1_pr.progs->entityfields) {
+            if ((uint32_t)b->_int >= (uint32_t)entityfields) {
                 Q1_PR_RunError("LOAD field offset %d out of range", b->_int);
             }
             const q1_eval_t *ptr = (const q1_eval_t *)((const float *)&ed->v + b->_int);
@@ -2456,7 +2512,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         }
         case Q1_OP_LOAD_V: {
             q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
-            if (b->_int < 0 || b->_int + 2 >= q1_pr.progs->entityfields) {
+            if (b->_int < 0 || b->_int + 2 >= entityfields) {
                 Q1_PR_RunError("LOAD_V field offset %d out of range", b->_int);
             }
             const q1_eval_t *ptr = (const q1_eval_t *)((const float *)&ed->v + b->_int);
@@ -2528,7 +2584,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             } else {
                 q1_pr.argc = (int)(op - Q1_OP_CALL0);
             }
-            if (!a->function || a->function < 0 || a->function >= q1_pr.progs->numfunctions) {
+            if (!a->function || a->function < 0 || a->function >= numfunctions) {
                 Q1_PR_RunError("NULL or invalid function call (%d)", a->function);
             }
             q1_pr.xstatement = s;
@@ -2536,57 +2592,20 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             local_profile = 0;
             q1_dfunction_t *newf = &q1_pr.functions[a->function];
             if (newf->first_statement < 0) {
-                int builtin_idx = -newf->first_statement;
-                if (q1_pr.is_hw || Com_GameIsHexenWorld()) {
-                    q1_builtin_t fn = (builtin_idx >= 0 && builtin_idx < hw_pr_numbuiltins)
-                                          ? hw_pr_builtins[builtin_idx]
-                                          : NULL;
-                    if (!fn && builtin_idx >= 0 && builtin_idx < h2_pr_numbuiltins) {
-                        fn = h2_pr_builtins[builtin_idx];
-                    }
-                    if (!fn) {
-                        Q1_PR_RunError("Bad HexenWorld builtin call number %d", builtin_idx);
-                    }
-                    if (H2_BuiltinNeedsGlobalSync(builtin_idx)) {
-                        Q1_PR_SyncH2GlobalsOut();
-                        fn();
-                        Q1_PR_SyncH2GlobalsIn();
-                    } else {
-                        fn();
-                    }
-                } else if (q1_pr.is_hexen2) {
-                    if (builtin_idx >= h2_pr_numbuiltins || !h2_pr_builtins[builtin_idx]) {
-                        Q1_PR_RunError("Bad Hexen II builtin call number %d", builtin_idx);
-                    }
-                    if (H2_BuiltinNeedsGlobalSync(builtin_idx)) {
-                        Q1_PR_SyncH2GlobalsOut();
-                        h2_pr_builtins[builtin_idx]();
-                        Q1_PR_SyncH2GlobalsIn();
-                    } else {
-                        h2_pr_builtins[builtin_idx]();
-                    }
-                } else if (q1_pr.is_qw || Com_GameIsQW()) {
-                    q1_builtin_t fn = (builtin_idx >= 0 && builtin_idx < qw_pr_numbuiltins)
-                                          ? qw_pr_builtins[builtin_idx]
-                                          : NULL;
-                    if (!fn) {
-                        fn = Q1_PR_GetCoreBuiltin(builtin_idx);
-                    }
-                    if (!fn) {
-                        Q1_PR_RunError("Bad QuakeWorld builtin call number %d", builtin_idx);
-                    }
-                    if (q1_pr.is_qw && H2_BuiltinNeedsGlobalSync(builtin_idx)) {
-                        Q1_PR_SyncH2GlobalsOut();
-                        fn();
-                        Q1_PR_SyncH2GlobalsIn();
-                    } else {
-                        fn();
-                    }
+                const int builtin_idx = -newf->first_statement;
+                const q1_builtin_t fn =
+                    (builtin_idx >= 0 && builtin_idx < active_numbuiltins)
+                        ? active_builtins[builtin_idx]
+                        : NULL;
+                if (q_unlikely(!fn)) {
+                    Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
+                }
+                if (active_builtin_sync && active_builtin_sync[builtin_idx]) {
+                    Q1_PR_SyncH2GlobalsOut();
+                    fn();
+                    Q1_PR_SyncH2GlobalsIn();
                 } else {
-                    if (builtin_idx >= q1_pr_numbuiltins || !q1_pr_builtins[builtin_idx]) {
-                        Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
-                    }
-                    q1_pr_builtins[builtin_idx]();
+                    fn();
                 }
                 break;
             }

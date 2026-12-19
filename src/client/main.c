@@ -3323,7 +3323,9 @@ static void CL_InitLocal(void)
     cl_predict->changed = cl_predict_changed;
     cl_kickangles = Cvar_Get("cl_kickangles", "1", CVAR_CHEAT);
     cl_warn_on_fps_rounding = Cvar_Get("cl_warn_on_fps_rounding", "1", 0);
-    cl_maxfps = Cvar_Get("cl_maxfps", "62", 0);
+    cl_maxfps = Cvar_Get("cl_maxfps",
+                         Com_GameIsQW() ? "77" : (Com_GameIsHexenWorld() ? "72" : "62"),
+                         0);
     cl_maxfps->changed = cl_sync_changed;
     cl_maxfps_unfocused = Cvar_Get("cl_maxfps_unfocused", "60", CVAR_ARCHIVE);
     cl_maxfps_unfocused->changed = cl_sync_changed;
